@@ -14,7 +14,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd); CLIENT=$1; HUB=$2; OUT=$3; MODE=${4:-enf
 XVFB=${XVFB:-$(command -v Xvfb || true)}; [ -x "$XVFB" ] || { echo "no Xvfb (set XVFB)"; exit 2; }
 N=${GPUI_DISP:-73}; DISP=:$N; PORT=${PORT:-3843}
 [ ! -e /tmp/.X11-unix/X$N ] || { echo "display $DISP is in use"; exit 2; }
-R=$(mktemp -d "$BP_TMP/sbx-desktop.XXXXXX"); mkdir -p "$OUT" "$R/home" "$R/proj" "$R/sensor-node" "$R/bin" "$R/user/.cache" "$R/user/Documents/notes" "$R/user/.ssh"
+R=$(mktemp -d "$BP_TMP/sbx-desktop.XXXXXX"); mkdir -p "$OUT" "$R/home" "$R/proj" "$R/sensor-node" "$R/bin" "$R/user/.cache" "$R/user/Documents/notes" "$R/user/.ssh" "$R/tmp"
 echo '{}' > "$R/proj/amp.kicad_pro"
 cp "$ROOT/test/agents/standin-sandbox.sh" "$R/bin/codex"; chmod +x "$R/bin/codex"
 for n in claude grok muse; do printf '#!/bin/sh\nexit 1\n' > "$R/bin/$n"; chmod +x "$R/bin/$n"; done
@@ -32,7 +32,7 @@ st=[{"select":0},{"wait":2500},{"type":say},{"send":True},{"wait":8000},{"mark":
 if mode=="enforced":
     st+=[{"action":["sandbox-allow","p1\x1f"+R+"/user/Documents/notes"]},{"wait":2500},{"mark":"sheet-after-allow"},{"wait":1500},
          {"type":"Try the notes again."},{"send":True},{"wait":8000},{"mark":"thread-after-allow"},{"wait":1500}]
-st+=[{"click":"sandbox:cell"},{"wait":800},{"click":"ui:Settings"},{"wait":3000},{"action":["settings-page","agents"]},{"wait":2500},{"read":"settings"},{"mark":"settings"},{"wait":1500}]
+st+=[{"click":"sandbox:cell"},{"wait":800},{"click":"ui:Settings"},{"wait":3000},{"action":["settings-page","agents"]},{"wait":2500},{"scroll":440},{"wait":1200},{"read":"settings"},{"mark":"settings"},{"wait":1500},{"scroll":560},{"wait":1200},{"mark":"settings-projects"},{"wait":1500}]
 json.dump(st,open(R+"/script.json","w"))
 PY
 export LC_ALL=C
@@ -41,7 +41,7 @@ set -eu
 R="'"$R"'"; ROOT="'"$ROOT"'"; HUB="'"$HUB"'"; CLIENT="'"$CLIENT"'"; OUT="'"$OUT"'"; MODE="'"$MODE"'"; PORT='"$PORT"'; DISP='"$DISP"'; XVFB="'"$XVFB"'"
 cleanup() { for f in client i3 xvfb hub; do [ -f "$R/$f.pid" ] && kill "$(cat "$R/$f.pid")" 2>/dev/null || true; done; sleep 1; cp "$R/hub.log" "$OUT/gpui-$MODE.hub.log" 2>/dev/null || true; rm -rf "$R"; }
 trap cleanup EXIT INT TERM
-export BACKPLANE_AGENTS=$R/bin BACKPLANE_NO_UPDATE=1 BACKPLANE_NAME=workbench HOME=$R/user XDG_CACHE_HOME=$R/user/.cache XDG_CONFIG_HOME=$R/user/.config XDG_DATA_HOME=$R/user/.local BACKPLANE_VAULT_KEYRING=file TMPDIR=$R
+export BACKPLANE_AGENTS=$R/bin BACKPLANE_NO_UPDATE=1 BACKPLANE_NAME=workbench HOME=$R/user XDG_CACHE_HOME=$R/user/.cache XDG_CONFIG_HOME=$R/user/.config XDG_DATA_HOME=$R/user/.local BACKPLANE_VAULT_KEYRING=file TMPDIR=$R/tmp
 [ "$MODE" != blocked ] || export BACKPLANE_BWRAP=$R/no-bwrap-here
 cd "$R/proj"
 "$HUB" --home "$R/home" --port $PORT --host 127.0.0.1 --no-tailscale --foreground > "$R/hub.log" 2>&1 &

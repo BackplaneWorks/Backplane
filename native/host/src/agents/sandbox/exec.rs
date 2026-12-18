@@ -23,11 +23,11 @@ fn paths(v: &Value) -> Vec<PathBuf> { v.as_array().into_iter().flatten().filter_
 fn strs(v: &[PathBuf]) -> Vec<String> { v.iter().map(|p| p.to_string_lossy().into_owned()).collect() }
 
 impl Job {
-    /// Landlock's rules for `sp`. `in_bwrap`: bwrap has laid the mounts (only what may be read is there; temp is private in Strict).
+    /// Landlock's rules for `sp`. `in_bwrap`: bwrap has laid the mounts (only what may be read is there; temp is the agent's own).
     /// `block_net`: the network is off and no namespace took it away.
     pub fn landlock(sp: &Spec, in_bwrap: bool, block_net: bool) -> Job {
         let mut rw = sp.rw.clone();
-        if sp.strict && in_bwrap { rw.extend(["/tmp".into(), "/var/tmp".into()]) } else { rw.extend(sp.tmp.iter().cloned()) }
+        if in_bwrap { rw.extend(super::SHARED_TMP.iter().map(PathBuf::from)) } else { rw.extend(sp.tmp.iter().cloned()) }
         // inside bwrap logins and keys are mounted read-only or gone, and a rule is by inode: the folder around them is opened as it is
         let closed: Vec<PathBuf> = if in_bwrap { vec![] } else { sp.deny.iter().chain(sp.hide.iter()).cloned().collect() };
         Job::Landlock(Rules { read_all: !sp.strict || in_bwrap, rw, ro: sp.ro.clone(), deny: closed.clone(), hide: closed, block_net, port: sp.hub_port, scope: sp.strict })

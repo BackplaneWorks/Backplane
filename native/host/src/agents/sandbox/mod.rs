@@ -150,26 +150,32 @@ pub const TOOL_DIRS: &[&str] = &[".cargo", ".rustup", ".nvm", ".bun", ".deno", "
 /// Variables whose value is a folder the child was given to keep state or caches in: writable.
 pub const STATE_ENV: &[&str] = &["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PYTHONPYCACHEPREFIX", "PYTHONUSERBASE", "CARGO_TARGET_DIR", "XDG_CACHE_HOME", "XDG_STATE_HOME", "GOCACHE", "GOMODCACHE", "npm_config_cache", "BUN_INSTALL_CACHE_DIR", "SCCACHE_DIR", "KICAD_DOCUMENTS_HOME"];
 
-/// The repository a worktree shares with its main checkout (`<dir>/.git` a file naming `gitdir:`; its `commondir`), and for a plain
-/// checkout nothing (its `.git` folder is inside the workspace already). Git writes objects, refs and the worktree's index there.
+/// The repository a worktree shares with its main checkout (`<dir>/.git` a file naming `gitdir:`), and for a plain checkout nothing
+/// (its `.git` folder is inside the workspace already). Git writes objects, refs and the worktree's index there. The file is the
+/// project's own word, so it is believed only as far as the repository agrees: see `worktree_repo`.
 pub fn git_dirs(cwd: &Path) -> Vec<PathBuf> {
-    let mut out = vec![]; let mut d = Some(cwd);
+    let mut d = Some(cwd);
     while let Some(dir) = d {
         let dot = dir.join(".git");
-        if dot.is_file() {
-            if let Some(gd) = std::fs::read_to_string(&dot).ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("gitdir:").map(|x| x.trim().to_string()))) {
-                let gd = if Path::new(&gd).is_absolute() { PathBuf::from(gd) } else { dir.join(gd) };
-                if let Some(g) = real(&gd) {
-                    let common = std::fs::read_to_string(g.join("commondir")).ok().map(|c| { let c = c.trim().to_string(); if Path::new(&c).is_absolute() { PathBuf::from(c) } else { g.join(c) } }).and_then(|c| real(&c));
-                    out.push(common.unwrap_or(g));
-                }
-            }
-            break
-        }
+        if dot.is_file() { return worktree_repo(&dot).into_iter().collect() }
         if dot.is_dir() { break }
         d = dir.parent();
     }
-    out
+    vec![]
+}
+/// The repository behind a worktree's `.git` file, only when it is one: the folder it names is `<repository>/worktrees/<name>`, that
+/// folder's own `gitdir` names this very file back (git writes it; a project cannot write it into a folder that is not its own), its
+/// `commondir` if any says the same repository, and the repository has objects and a HEAD. So a `.git` file that names `~/.ssh`, or a
+/// folder of the project's own making whose `commondir` climbs to the home folder, opens nothing.
+fn worktree_repo(dot: &Path) -> Option<PathBuf> {
+    let at = |base: &Path, t: &str| { let t = t.trim(); if Path::new(t).is_absolute() { PathBuf::from(t) } else { base.join(t) } };
+    let named = std::fs::read_to_string(dot).ok()?.lines().find_map(|l| l.strip_prefix("gitdir:").map(|x| x.trim().to_string()))?;
+    let g = real(&at(dot.parent()?, &named))?;
+    let back = real(&at(&g, &std::fs::read_to_string(g.join("gitdir")).ok()?))?;
+    if back != real(dot)? || g.parent()?.file_name()? != "worktrees" { return None }
+    let repo = g.parent()?.parent()?.to_path_buf();
+    if let Ok(c) = std::fs::read_to_string(g.join("commondir")) { if real(&at(&g, &c))? != repo { return None } }
+    (repo.join("objects").is_dir() && repo.join("HEAD").is_file()).then_some(repo)
 }
 
 /// What a launch needs to know of the hub and the thread.
@@ -185,11 +191,42 @@ pub struct Ctx<'a> {
     pub hub_port: Option<u16>,
     /// The socket file that leads to `hub_port` (bridge::outside), when the hub has one.
     pub bridge: Option<&'a Path>,
+    /// This thread's own temporary folder (`private_tmp`), for a sandbox that cannot give the agent a /tmp of its own (all but bwrap).
+    pub tmp: Option<&'a Path>,
     /// The agent's own program (after npm shims are resolved).
     pub program: &'a Path,
 }
 
 fn env_tmp() -> Vec<PathBuf> { let mut v = vec![]; if cfg!(windows) { push_real(&mut v, &std::env::temp_dir()) } else { for p in ["/tmp", "/var/tmp"] { push_real(&mut v, Path::new(p)) } if let Some(t) = std::env::var_os("TMPDIR").filter(|t| !t.is_empty()) { push_real(&mut v, Path::new(&t)) } if cfg!(target_os = "macos") { push_real(&mut v, &std::env::temp_dir()) } } v }
+
+/// Temporary folders an agent may be given: never one that is, or holds, the person's home or the hub's (a TMPDIR set to the home
+/// folder, or to a folder above it, would open everything the sandbox closes).
+pub fn safe_tmp(tmp: Vec<PathBuf>, home: &Path, hub_home: Option<&Path>) -> Vec<PathBuf> {
+    tmp.into_iter().filter(|t| t.parent().is_some() && !home.starts_with(t) && !hub_home.is_some_and(|h| h.starts_with(t))).collect()
+}
+/// The machine's shared temporary folders, which bwrap replaces with the agent's own.
+pub const SHARED_TMP: &[&str] = &["/tmp", "/var/tmp"];
+/// A temporary folder of this thread's own, made if it is not there: in the system's temporary folder (short, for the sockets tools
+/// put there), and only a real folder of this user's that no one else can enter; else under the hub's home.
+pub fn private_tmp(hub_home: &Path, thread: &str) -> Option<PathBuf> {
+    let name: String = thread.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).take(64).collect();
+    if name.is_empty() { return None }
+    let mine = |d: &Path| -> bool {
+        match std::fs::symlink_metadata(d) { Ok(m) if !m.is_dir() => return false, Ok(_) => {}, Err(_) => if make_private(d).is_err() { return false } }
+        let Ok(m) = std::fs::symlink_metadata(d) else { return false };
+        #[cfg(unix)] { use std::os::unix::fs::MetadataExt; let me = std::fs::metadata(hub_home).map(|h| h.uid()).ok(); if !m.is_dir() || Some(m.uid()) != me || m.mode() & 0o077 != 0 { return false } }
+        m.is_dir()
+    };
+    let first = std::env::temp_dir().join(format!("backplane-agent-{name}"));
+    let second = hub_home.join("sandbox").join("tmp").join(&name);
+    [first, second].into_iter().find(|d| mine(d)).and_then(|d| real(&d))
+}
+fn make_private(d: &Path) -> std::io::Result<()> {
+    if let Some(p) = d.parent() { std::fs::create_dir_all(p)? }
+    #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; std::fs::DirBuilder::new().mode(0o700).create(d) }
+    #[cfg(not(unix))] { std::fs::create_dir(d) }
+}
+fn hub_home_of(cx: &Ctx) -> Option<PathBuf> { real(cx.hub_home) }
 
 /// The spec of a launch: `policy` laid over this thread's folders.
 pub fn spec(policy: &Policy, cx: &Ctx) -> Spec {
@@ -201,7 +238,10 @@ pub fn spec(policy: &Policy, cx: &Ctx) -> Spec {
     for (k, v) in cx.env { if STATE_ENV.contains(&k.as_str()) && Path::new(v).is_absolute() { push_real(&mut s.rw, Path::new(v)) } }
     for k in STATE_ENV { if let Some(v) = std::env::var_os(k) { if !cx.env.iter().any(|(e, _)| e == k) && Path::new(&v).is_absolute() { push_real(&mut s.rw, Path::new(&v)) } } }
     for p in &policy.rw { push_real(&mut s.rw, p) }
-    s.tmp = env_tmp();
+    // temporary files: this thread's own folder; the machine's shared ones only where no such folder was made (and bwrap mounts its own /tmp over them)
+    s.tmp = match cx.tmp.and_then(real) { Some(t) => vec![t], None => safe_tmp(env_tmp(), &s.home, hub_home_of(cx).as_deref()) };
+    // a worktree's repository is opened on the project's word (its .git file): never a folder a person could not have added themselves
+    { let own: Vec<PathBuf> = cx.project_root.into_iter().chain([cx.cwd]).flat_map(git_dirs).filter(|g| policy::check_path(&g.to_string_lossy(), &s.home).is_err()).collect(); s.rw.retain(|p| !own.contains(p) || p == &s.cwd); }
     // never the whole home, the disk or the hub's own home, whatever a variable or a project's folder says: the hub's log and vault are not an agent's to write
     let hub_home = real(cx.hub_home);
     s.rw.retain(|p| p.parent().is_some() && !hub_home.as_ref().is_some_and(|h| h == p || h.starts_with(p)) || p == &s.cwd);
@@ -213,6 +253,12 @@ pub fn spec(policy: &Policy, cx: &Ctx) -> Spec {
         for p in &policy.ro { push_real(&mut s.ro, p) }
         // the hub's home is read (run files, skills, attachments) but never its vault
         if let Some(h) = &hub_home { push_real(&mut s.ro, h) }
+    }
+    else {
+        // Workspace reads everything but the machine's shared /tmp (bwrap mounts the agent's own over it): what the agent runs from there stays readable
+        let mut seen = vec![]; for d in cx.path_dirs.iter().chain(cx.hub_reads.iter()) { push_real(&mut seen, d) }
+        if let Some(p) = real(cx.program) { if let Some(d) = p.parent() { push_real(&mut seen, d) } }
+        s.ro.extend(seen.into_iter().filter(|p| SHARED_TMP.iter().any(|t| p.starts_with(t) && p != Path::new(t))));
     }
     for c in policy::credentials(cx.home) { push_real(&mut s.deny, &c) }
     if let Some(h) = &hub_home { let v = h.join("secrets"); if v.is_dir() { for e in std::fs::read_dir(&v).into_iter().flatten().flatten() { if e.file_name() != "run" { push_real(&mut s.hide, &e.path()) } } } }
@@ -236,10 +282,11 @@ pub fn launch(policy: &Policy, caps: &Caps, cx: &Ctx) -> Result<Option<Launch>, 
     let sp = spec(policy, cx);
     let helper = caps.helper.as_deref().map(|h| h.to_string_lossy().into_owned());
     let mut env: Vec<(String, String)> = vec![("BACKPLANE_SANDBOX".into(), format!("{}:{}", policy.profile.id(), st.mechanism.id()))];
+    if !matches!(st.mechanism, Mechanism::BwrapLandlock | Mechanism::Bwrap) { if let Some(t) = cx.tmp.and_then(real) { for k in ["TMPDIR", "TMP", "TEMP"] { env.push((k.into(), t.to_string_lossy().into_owned())) } } }
     let prefix = match st.mechanism {
         Mechanism::BwrapLandlock | Mechanism::Bwrap => {
             let ll = st.mechanism == Mechanism::BwrapLandlock;
-            if sp.strict { env.push(("TMPDIR".into(), "/tmp".into())) }
+            env.push(("TMPDIR".into(), "/tmp".into()));
             // the network is off in a namespace of its own: the hub's port is put back through the socket file (bridge.rs)
             let bridged = (!sp.net && caps.bwrap_net && helper.is_some()).then(|| sp.hub_port.zip(sp.bridge.clone())).flatten();
             let job = match (ll, bridged) {
@@ -284,7 +331,9 @@ pub async fn for_thread(ag: &super::Agents, th: &str, cwd: &str, program: &Path,
     let port = ag.mcp.get().map(|m| m.port);
     // only a launch that loses its loopback needs the socket: the network off, and a namespace to take it away
     let bridge = match port { Some(p) if !policy.net && caps.bwrap_net && matches!(caps.mechanism(), Mechanism::BwrapLandlock | Mechanism::Bwrap) => { let h = ag.hub.cfg.home.clone(); tokio::task::spawn_blocking(move || bridge::outside(&h, p)).await.ok().flatten() } _ => None };
-    let cx = Ctx { cwd: Path::new(cwd), project_root: (!root.is_empty()).then(|| Path::new(&root)), home: &home, hub_home: &ag.hub.cfg.home, env, path_dirs: super::proc::search_dirs(), hub_reads: &reads, hub_port: port, bridge: bridge.as_deref(), program };
+    // bwrap gives the agent a /tmp of its own; every other mechanism gets a folder of this thread's, never the machine's shared one
+    let tmp = if matches!(caps.mechanism(), Mechanism::BwrapLandlock | Mechanism::Bwrap) { None } else { let (h, t) = (ag.hub.cfg.home.clone(), th.to_string()); tokio::task::spawn_blocking(move || private_tmp(&h, &t)).await.ok().flatten() };
+    let cx = Ctx { cwd: Path::new(cwd), project_root: (!root.is_empty()).then(|| Path::new(&root)), home: &home, hub_home: &ag.hub.cfg.home, env, path_dirs: super::proc::search_dirs(), hub_reads: &reads, hub_port: port, bridge: bridge.as_deref(), tmp: tmp.as_deref(), program };
     match launch(&policy, &caps, &cx) {
         Ok(Some(l)) => { view::started(th, l.status.clone(), spec(&policy, &cx).rw); ag.hub.bump_views(); Ok(Some(l)) }
         Ok(None) => { view::started(th, status(&policy, &caps), vec![]); ag.hub.bump_views(); Ok(None) }
@@ -307,6 +356,10 @@ mod tests {
     use super::*;
     fn caps(os: &str) -> Caps { Caps { os: os.into(), helper: Some("/opt/bp/backplane-hub".into()), ..Caps::default() } }
     fn pol(p: Profile, net: bool) -> Policy { Policy { profile: p, net, ..Policy::off() } }
+    #[test] fn a_temp_folder_that_holds_the_home_is_not_opened() {
+        let tmp = vec![PathBuf::from("/tmp"), PathBuf::from("/home/user"), PathBuf::from("/home"), PathBuf::from("/"), PathBuf::from("/home/user/.cache/tmp"), PathBuf::from("/srv/hub")];
+        assert_eq!(safe_tmp(tmp, Path::new("/home/user"), Some(Path::new("/srv/hub/home"))), vec![PathBuf::from("/tmp"), PathBuf::from("/home/user/.cache/tmp")]);
+    }
     #[test] fn the_badge_says_what_is_really_in_force() {
         let full = Caps { bwrap: Some("/usr/bin/bwrap".into()), bwrap_works: true, bwrap_net: true, landlock_abi: 6, ..caps("linux") };
         assert_eq!(status(&pol(Profile::Workspace, true), &full).badge(), "bwrap+landlock");
@@ -329,7 +382,7 @@ mod tests {
         assert_eq!(status(&pol(Profile::Workspace, true), &Caps { helper: None, ..win }).badge(), "not sandboxed");
     }
     #[test] fn a_blocked_launch_is_an_error_and_an_unsandboxed_one_has_no_launcher() {
-        let d = crate::plat::tmp::dir("sbx-launch"); let cx = Ctx { cwd: &d, project_root: None, home: &d, hub_home: &d.join("hub"), env: &[], path_dirs: &[], hub_reads: &[], hub_port: None, bridge: None, program: Path::new("/bin/sh") };
+        let d = crate::plat::tmp::dir("sbx-launch"); let cx = Ctx { cwd: &d, project_root: None, home: &d, hub_home: &d.join("hub"), env: &[], path_dirs: &[], hub_reads: &[], hub_port: None, bridge: None, tmp: None, program: Path::new("/bin/sh") };
         let e = launch(&pol(Profile::Strict, true), &caps("linux"), &cx).unwrap_err(); assert!(e.contains("Strict") && e.contains("Settings"), "{e}");
         assert_eq!(launch(&pol(Profile::Workspace, true), &caps("linux"), &cx).unwrap(), None);
         assert_eq!(launch(&pol(Profile::Off, true), &caps("linux"), &cx).unwrap(), None);
@@ -342,16 +395,47 @@ mod tests {
         let (home, hub, main, wt) = (d.join("home"), d.join("home/.backplane"), d.join("proj"), d.join("proj/.backplane/worktrees/a"));
         for p in [home.join(".ssh"), home.join(".claude"), home.join(".cargo/registry"), home.join(".cargo/bin"), hub.join("secrets/run"), hub.join("secrets/vault"), main.join(".git/worktrees/a"), wt.clone(), d.join("extra"), d.join("acct")] { std::fs::create_dir_all(p).unwrap() }
         std::fs::write(wt.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/a").display())).unwrap(); std::fs::write(main.join(".git/worktrees/a/commondir"), "../..\n").unwrap();
+        std::fs::write(main.join(".git/worktrees/a/gitdir"), format!("{}\n", wt.join(".git").display())).unwrap(); std::fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap(); std::fs::create_dir_all(main.join(".git/objects")).unwrap();
         std::fs::write(home.join(".claude.json"), "{}").unwrap();
         let env = vec![("CODEX_HOME".to_string(), d.join("acct").to_string_lossy().into_owned()), ("BACKPLANE_LOCK_HOME".to_string(), hub.to_string_lossy().into_owned()), ("XDG_STATE_HOME".to_string(), hub.to_string_lossy().into_owned())];
         let p = Policy { profile: Profile::Strict, rw: vec![d.join("extra"), d.join("missing")], ..Policy::off() };
         let path = vec![home.join(".cargo/bin"), home.join(".ssh")];
-        let s = spec(&p, &Ctx { cwd: &wt, project_root: Some(&main), home: &home, hub_home: &hub, env: &env, path_dirs: &path, hub_reads: &[], hub_port: Some(4000), bridge: None, program: Path::new("/bin/sh") });
+        let s = spec(&p, &Ctx { cwd: &wt, project_root: Some(&main), home: &home, hub_home: &hub, env: &env, path_dirs: &path, hub_reads: &[], hub_port: Some(4000), bridge: None, tmp: None, program: Path::new("/bin/sh") });
         for want in [wt.clone(), main.clone(), main.join(".git"), home.join(".claude"), home.join(".claude.json"), home.join(".cargo/registry"), d.join("extra"), d.join("acct")] { assert!(s.rw.contains(&want), "{want:?} in {:?}", s.rw) }
         assert!(!s.rw.iter().any(|p| p == &hub || p == &home || p.ends_with("missing") || p.ends_with(".ssh")), "{:?}", s.rw);
         assert!(s.deny.contains(&home.join(".ssh")) && s.hide.contains(&hub.join("secrets/vault")) && !s.hide.contains(&hub.join("secrets/run")), "{:?} {:?}", s.deny, s.hide);
         assert!(s.ro.contains(&home.join(".cargo")) && s.ro.contains(&hub) && !s.ro.contains(&home.join(".ssh")), "{:?}", s.ro);
         assert!(s.strict && s.net && s.hub_port == Some(4000));
         assert_eq!(git_dirs(&main), Vec::<PathBuf>::new(), "a plain checkout's .git is inside it");
+    }
+    #[test] fn a_git_file_opens_a_repository_only_when_the_repository_names_it_back() {
+        let d = real(&crate::plat::tmp::dir("sbx-git")).unwrap(); let (home, proj, repo) = (d.join("home"), d.join("proj"), d.join("repo"));
+        for p in [home.join("Documents"), home.join(".ssh"), proj.join("fake/worktrees/x"), proj.join("fake/objects"), repo.join("worktrees/a"), repo.join("objects")] { std::fs::create_dir_all(p).unwrap() }
+        let dot = proj.join(".git"); let point = |to: &Path| std::fs::write(&dot, format!("gitdir: {}\n", to.display())).unwrap();
+        // a folder that is no worktree record of any repository: the person's documents, their keys
+        for target in [home.join("Documents"), home.join(".ssh"), home.clone()] { point(&target); assert_eq!(git_dirs(&proj), Vec::<PathBuf>::new(), "{target:?}") }
+        // a real repository that does not name this checkout back
+        std::fs::write(repo.join("HEAD"), "ref: refs/heads/main\n").unwrap(); std::fs::write(repo.join("worktrees/a/commondir"), "../..\n").unwrap();
+        point(&repo.join("worktrees/a")); assert_eq!(git_dirs(&proj), Vec::<PathBuf>::new(), "no gitdir file there");
+        std::fs::write(repo.join("worktrees/a/gitdir"), format!("{}\n", d.join("elsewhere/.git").display())).unwrap(); assert_eq!(git_dirs(&proj), Vec::<PathBuf>::new(), "it names another checkout");
+        // a record of the project's own making whose commondir climbs to the home folder
+        std::fs::write(proj.join("fake/worktrees/x/gitdir"), format!("{}\n", dot.display())).unwrap(); std::fs::write(proj.join("fake/HEAD"), "x\n").unwrap();
+        std::fs::write(proj.join("fake/worktrees/x/commondir"), format!("{}\n", home.display())).unwrap(); point(&proj.join("fake/worktrees/x"));
+        assert_eq!(git_dirs(&proj), Vec::<PathBuf>::new(), "its commondir is not the repository it lies in");
+        let s = spec(&Policy { profile: Profile::Workspace, ..Policy::off() }, &Ctx { cwd: &proj, project_root: Some(&proj), home: &home, hub_home: &home.join(".backplane"), env: &[], path_dirs: &[], hub_reads: &[], hub_port: None, bridge: None, tmp: None, program: Path::new("/bin/sh") });
+        assert!(!s.rw.iter().any(|p| p == &home || p.starts_with(home.join("Documents")) || home.starts_with(p)), "{:?}", s.rw);
+        // and the true one is opened
+        std::fs::write(repo.join("worktrees/a/gitdir"), format!("{}\n", dot.display())).unwrap(); point(&repo.join("worktrees/a")); assert_eq!(git_dirs(&proj), vec![repo.clone()]);
+    }
+    #[cfg(unix)] #[test] fn a_threads_temporary_folder_is_its_own_and_private() {
+        use std::os::unix::fs::MetadataExt;
+        let d = real(&crate::plat::tmp::dir("sbx-tmp")).unwrap(); let hub = d.join("hub"); std::fs::create_dir_all(&hub).unwrap();
+        let name = format!("t-{}-a/../b", std::process::id());
+        let t = private_tmp(&hub, &name).unwrap(); assert!(t.is_dir() && std::fs::metadata(&t).unwrap().mode() & 0o077 == 0, "{t:?}");
+        assert!(t.file_name().unwrap().to_string_lossy().ends_with("-a____b"), "a thread's name cannot climb out: {t:?}"); assert_eq!(private_tmp(&hub, &name), Some(t.clone()), "the same folder each start");
+        assert_ne!(private_tmp(&hub, &format!("t-{}-c", std::process::id())), Some(t.clone())); assert_eq!(private_tmp(&hub, ""), None);
+        let s = spec(&Policy { profile: Profile::Workspace, ..Policy::off() }, &Ctx { cwd: &d, project_root: None, home: &d.join("home"), hub_home: &hub, env: &[], path_dirs: &[], hub_reads: &[], hub_port: None, bridge: None, tmp: Some(&t), program: Path::new("/bin/sh") });
+        assert_eq!(s.tmp, vec![t.clone()], "and not the machine's shared one");
+        for p in [t, std::env::temp_dir().join(format!("backplane-agent-t-{}-c", std::process::id()))] { let _ = std::fs::remove_dir(p); }
     }
 }

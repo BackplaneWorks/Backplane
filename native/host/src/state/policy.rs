@@ -60,6 +60,9 @@ pub fn lean_keeps(k: &str) -> bool {
     if k.starts_with("limits.") { return true } // master switch for hub-enforced budgets and limits (agents/budget.rs; on by default)
     if k.starts_with("task.budget.") { return true } // optional per-task / per-thread spend budget (agents/budget.rs; off by default)
     if k.starts_with("quota.stop.") { return true } // optional unattended usage-window stop threshold (agents/quota.rs; off by default)
+    // Settings, Agents, Sandbox (present/settings.rs `sandbox`) and a thread's shield before its agent starts (present/thread.rs): the profile, the
+    // network switch and the folder lists, global and per project (a word, or at most 32 short lines each). Without them the page showed Off whatever was set.
+    if k.starts_with("sandbox.") { return true }
     // setup (present/onboard.rs): the step reached, the skipped and seen lists, done, and the last checks of this machine (a few KB, replaced each time)
     if k.starts_with("onboard.") || k == "freecad.path" { return true }
     // setup's "Where your uberbot lives" (present/onboard_alwayson.rs): the choice made and the other machine picked, a word and a short
@@ -117,6 +120,7 @@ pub fn lean_keeps_prefix_full(prefix: &str) -> bool {
         "limits.",
         "task.budget.",
         "quota.stop.",
+        "sandbox.",
         "onboard.",
         "mouse.",
     ];
@@ -428,6 +432,7 @@ mod tests {
         assert!(lean_keeps("halt.t1.oom5-1"), "the thread view draws a halt card from it");
         assert!(lean_keeps("review.ro.t1"), "the thread view draws the review bar from it (#1305)");
         assert!(lean_keeps("limits.budgets"), "limits.budgets: master budgets/limits toggle");
+        assert!(lean_keeps("sandbox.profile") && lean_keeps_full("sandbox.project.p1.rw") && lean_keeps_prefix_full("sandbox."), "Settings, Agents, Sandbox and the thread shield read the policy from it");
         for k in ["task.budget.default_usd", "task.budget.thread.t1", "task.budget.paused.t1"] { assert!(lean_keeps(k), "{k}: optional per-task budget setting and pause prompt"); }
         for k in ["quota.stop.five_hour_pct", "quota.stop.weekly_pct", "quota.stop.override.t1", "quota.stop.paused.t1"] { assert!(lean_keeps(k), "{k}: optional unattended usage-window stop setting and pause prompt"); }
         for k in ["focus.enabled", "focus.rhythm", "focus.solo_calendar"] { assert!(lean_keeps(k), "{k}: opt-in Executive Focus / Chief-of-Staff settings"); }

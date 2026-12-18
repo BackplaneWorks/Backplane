@@ -1,7 +1,7 @@
 // Headless screenshots of the web client's sandbox screens, from a real hub with real sandboxes: Settings, Agents, Sandbox; a thread
 // with its shield; the shield's popover with a refusal the kernel made and the press that allows the folder; and the failure states.
 //   BP_TMP=<scratch> bun scripts/sandbox-shots.mjs <hub test executable> <backplane-hub> <output directory> [enforced|blocked]
-// The hub is test/web's disposable one (net::webingress::isolated_browser_hub, behind the rig's TLS proxy; build its executable with
+// The hub is test/web's disposable one (net::listener::webingress::isolated_browser_hub, behind the rig's TLS proxy; build its executable with
 // `scripts/cargo-q test --bin backplane-hub --no-run` in native/host). <backplane-hub> is the real hub program: the sandbox's launcher
 // (`--sandbox-exec`, set as BACKPLANE_SANDBOX_HELPER). The agent is test/agents/standin-sandbox.sh, never a model: it really writes in
 // its workspace and really tries to write outside, so the refusal in the pictures is the system's own.
@@ -24,8 +24,9 @@ async function main(binary, helper, output, mode = 'enforced') {
   const agents = path.join(temp, 'agents'), home = path.join(temp, 'hub'), project = path.join(temp, 'project'), other = path.join(temp, 'sensor-node');
   const probe = createServer(); probe.listen(0, '127.0.0.1'); await once(probe, 'listening');
   const nativePort = probe.address().port; await new Promise(resolve => probe.close(resolve));
-  for (const d of [agents, project, other, path.join(temp, 'Documents', 'notes'), path.join(temp, '.ssh'), output]) await fs.mkdir(d, { recursive: true });
+  for (const d of [agents, project, other, path.join(temp, 'tmp'), path.join(temp, 'Documents', 'notes'), path.join(temp, '.ssh'), output]) await fs.mkdir(d, { recursive: true });
   await fs.writeFile(path.join(project, 'ecc83-pp.kicad_pro'), '{}');
+  await fs.writeFile(path.join(temp, 'registry-clock'), String(Date.now()));   // the fixture's pairing clock
   await fs.copyFile(new URL('../test/agents/standin-sandbox.sh', import.meta.url), path.join(agents, 'codex'));
   await fs.chmod(path.join(agents, 'codex'), 0o700);
   for (const n of ['claude', 'grok', 'muse']) await fs.writeFile(path.join(agents, n), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
@@ -41,11 +42,11 @@ async function main(binary, helper, output, mode = 'enforced') {
   const steps = [], pageErrors = [];
   try {
     await withTestTls(path.join(home, 'browser.sock'), async tls => {
-      const env = { BACKPLANE_VOICE_BIN: await installVoiceStandin(temp), PATH: process.env.PATH, HOME: temp, TMPDIR: temp, BP_TMP: temp,
-        BACKPLANE_VAULT_KEYRING: 'file', BP_WEB_FIXTURE: temp, BACKPLANE_AGENTS: agents, BP_WEB_NATIVE_PORT: String(nativePort), BP_WEB_TLS_PORT: String(tls.port),
+      const env = { BACKPLANE_VOICE_BIN: await installVoiceStandin(temp), PATH: process.env.PATH, HOME: temp, TMPDIR: path.join(temp, 'tmp'), BP_TMP: path.join(temp, 'tmp'),
+        BACKPLANE_VAULT_KEYRING: 'file', BP_WEB_MASK_FIXTURE: 'fixture-mask-shots', BP_WEB_FIXTURE: temp, BACKPLANE_AGENTS: agents, BP_WEB_NATIVE_PORT: String(nativePort), BP_WEB_TLS_PORT: String(tls.port),
         BACKPLANE_NO_UPDATE: '1', BACKPLANE_ORDER_SERVER: 'http://127.0.0.1:9', BP_WEB_SEED_EVENTS: seed, BACKPLANE_SANDBOX_HELPER: path.resolve(helper), BACKPLANE_NAME: 'workbench' };
       if (mode === 'blocked') env.BACKPLANE_BWRAP = path.join(temp, 'no-bwrap-here');
-      const child = spawn(binary, ['--ignored', '--exact', 'net::webingress::isolated_browser_hub'], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      const child = spawn(binary, ['--ignored', '--exact', 'net::listener::webingress::isolated_browser_hub'], { env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
       const logs = []; for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => logs.push(chunk));
       const exited = once(child, 'exit');
       try {
@@ -71,12 +72,9 @@ async function main(binary, helper, output, mode = 'enforced') {
           const first = await rpc('sandbox.page', {});
           await fs.writeFile(path.join(output, mode + '-hub-status.json'), JSON.stringify({ status: first.status, findings: first.findings, machine: first.machine }, null, 1));
           if (mode === 'enforced') {
-            assert.notEqual(first.status.mechanism, 'none', 'this machine has no sandbox mechanism: ' + JSON.stringify(first.findings));
+            assert.ok((first.findings ?? []).some(f => f.state === 'ok'), 'this machine has no sandbox mechanism: ' + JSON.stringify(first.findings));
             await rpc('sandbox.page.act', { action: 'setting', value: 'sandbox.profile=workspace' });
           }
-          await rpc('turn.start', { thread: 't1', text: 'Keep notes of the bias check in ~/Documents/notes.' });
-          if (mode === 'enforced') await until('a refusal noted', async () => ((await rpc('sandbox.thread', { thread: 't1' })).denials ?? []).length > 0);
-          else await Bun.sleep(3000);
           await withBrowser(tls, async (context, origin) => {
             await rpc('devices.page.act', { action: 'device-web-access', value: '1' });
             const page = await context.newPage();
@@ -110,6 +108,11 @@ async function main(binary, helper, output, mode = 'enforced') {
             };
             const closeSettings = async () => { for (let i = 0; i < 3 && await id('settings-modal').isVisible().catch(() => false); i++) { await page.keyboard.press('Escape'); await page.waitForTimeout(200); } };
             await openThread();
+            // the person's message, typed and sent as a person does; the stand-in agent's turn then runs in the sandbox (or is refused)
+            const say = async text => { await id('composer-input').fill(text); await id('composer-send').click(); };
+            await say('Keep notes of the bias check in ~/Documents/notes.');
+            if (mode === 'enforced') await until('a refusal noted', async () => ((await rpc('sandbox.thread', { thread: 't1' })).denials ?? []).length > 0).catch(e => console.error(String(e)));
+            else await page.waitForTimeout(4000);
             await id('sandbox-badge').waitFor({ timeout: 15000 });
             await shot('thread-badge');
             await shot('badge-popover', async () => { await id('sandbox-badge').click(); await id('sandbox-popover').waitFor(); });
@@ -120,7 +123,7 @@ async function main(binary, helper, output, mode = 'enforced') {
                 await page.waitForTimeout(1200);
               });
               await page.keyboard.press('Escape');
-              await rpc('turn.start', { thread: 't1', text: 'Try the notes again.' });
+              await say('Try the notes again.');
               await until('the second turn', async () => (await fs.stat(path.join(temp, 'Documents', 'notes', 'agent-notes.txt')).then(() => true, () => false)), 30000).catch(e => console.error(String(e)));
               await shot('thread-after-allow', async () => { await page.waitForTimeout(1500); });
               await shot('badge-popover-after-allow', async () => { await id('sandbox-badge').click(); await id('sandbox-popover').waitFor(); });

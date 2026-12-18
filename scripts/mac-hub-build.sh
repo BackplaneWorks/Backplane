@@ -15,7 +15,8 @@ $SSH $HOST "lockf -k /tmp/bp-mac-heavy.lockf sh -s" -- "$WHAT" "${TEST:--}" "$CO
 set -eu
 WHAT=${1:-both}; TEST=${2:--}; [ "$TEST" = - ] && TEST=; export BACKPLANE_COMMIT=${3:-unknown}
 ulimit -n 10240 2>/dev/null || true
-export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+[ ! -d /Applications/Xcode.app/Contents/Developer ] || export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer # a Mac with only the Command Line Tools links with those
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 export CARGO_TARGET_DIR=$HOME/bp-e2e/target CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-6}
 df -h /System/Volumes/Data | tail -1; rustc --version
 build() { # crate dir, binary

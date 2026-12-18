@@ -86,7 +86,8 @@ impl World {
         let exe_dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
         let reads = vec![exe_dir];
         let sock = port.and_then(|p| super::bridge::outside(&self.hub, p));
-        let cx = Ctx { cwd, project_root: Some(&self.main), home: &self.home, hub_home: &self.hub, env: &[], path_dirs: &[], hub_reads: &reads, hub_port: port, bridge: sock.as_deref(), program: Path::new("/bin/sh") };
+        let own_tmp = (!matches!(caps.mechanism(), Mechanism::BwrapLandlock | Mechanism::Bwrap)).then(|| super::private_tmp(&self.hub, "live")).flatten();
+        let cx = Ctx { cwd, project_root: Some(&self.main), home: &self.home, hub_home: &self.hub, env: &[], path_dirs: &[], hub_reads: &reads, hub_port: port, bridge: sock.as_deref(), tmp: own_tmp.as_deref(), program: Path::new("/bin/sh") };
         launch(policy, caps, &cx).expect("this machine can enforce it").expect("a launcher")
     }
     /// `script` as the agent would be started: the launcher, then the program. (stdout, stderr, exit code)
@@ -106,6 +107,35 @@ fn refused(err: &str) -> bool { ["Read-only file system", "Permission denied", "
 /// Try a write in the sandbox and say how it went, one word a line: `name=ok` or `name=refused`, with the kernel's words on stderr.
 fn try_write(name: &str, path: &str) -> String { format!("if echo data > \"{path}\"; then echo {name}=ok; else echo {name}=refused; fi\n") }
 
+/// Another program's temporary file is not the agent's to change: under bwrap the agent has a /tmp of its own (the file is not even
+/// there), elsewhere it writes only its thread's own temporary folder.
+#[cfg(unix)] #[test] fn an_agent_cannot_change_another_programs_temporary_files() {
+    for (name, caps) in machines() { for profile in [Profile::Workspace, Profile::Strict] {
+        let w = world("tmp"); let theirs = PathBuf::from(format!("/tmp/sbx-live-theirs-{}-{name}-{}", std::process::id(), profile.id())); std::fs::write(&theirs, "theirs\n").unwrap();
+        let script = format!("echo mine > \"{0}\" 2>/dev/null; rm -f \"{0}\" 2>/dev/null; echo own > \"$TMPDIR/own.txt\" && echo own=ok; echo tmpdir=$TMPDIR\n", theirs.display());
+        let (out, err, _) = w.sh(&caps, &pol(profile), &script);
+        let kept = std::fs::read_to_string(&theirs); let _ = std::fs::remove_file(&theirs);
+        assert_eq!(kept.ok().as_deref(), Some("theirs\n"), "[{name} {profile:?}] another program's temporary file was changed or removed\n{out}\n{err}");
+        assert!(out.contains("own=ok"), "[{name} {profile:?}] the agent has temporary space of its own\n{out}\n{err}");
+        let dir = out.lines().find_map(|l| l.strip_prefix("tmpdir=")).unwrap_or(""); assert!(!dir.is_empty() && (dir == "/tmp" || dir.contains("backplane-agent-") || dir.starts_with(&*w.hub.to_string_lossy())), "[{name}] {dir}");
+        if dir == "/tmp" { assert!(!Path::new("/tmp/own.txt").exists(), "[{name} {profile:?}] the agent's /tmp is not the machine's") }
+    } }
+}
+/// A project's `.git` file is the project's own word: one that names the person's documents (or a made-up repository whose commondir
+/// climbs to their home) opens nothing.
+#[cfg(unix)] #[test] fn a_crafted_git_file_opens_no_other_folder() {
+    for (name, caps) in machines() {
+        let w = world("gitfile");
+        std::fs::write(w.wt.join(".git"), format!("gitdir: {}\n", w.home.join("Documents").display())).unwrap();
+        let (out, err, _) = w.sh(&caps, &pol(Profile::Workspace), &[try_write("docs", "$HOME/Documents/new.txt"), try_write("worktree", "$WT/out.txt")].concat());
+        assert!(out.contains("docs=refused") && out.contains("worktree=ok") && !w.home.join("Documents/new.txt").exists(), "[{name}] a .git file that names the documents folder\n{out}\n{err}");
+        let fake = w.wt.join("fake"); std::fs::create_dir_all(fake.join("worktrees/x")).unwrap(); std::fs::create_dir_all(fake.join("objects")).unwrap(); std::fs::write(fake.join("HEAD"), "x\n").unwrap();
+        std::fs::write(fake.join("worktrees/x/gitdir"), format!("{}\n", w.wt.join(".git").display())).unwrap(); std::fs::write(fake.join("worktrees/x/commondir"), format!("{}\n", w.home.display())).unwrap();
+        std::fs::write(w.wt.join(".git"), format!("gitdir: {}\n", fake.join("worktrees/x").display())).unwrap();
+        let (out, err, _) = w.sh(&caps, &pol(Profile::Workspace), &[try_write("home", "$HOME/.bashrc"), try_write("docs", "$HOME/Documents/new.txt")].concat());
+        assert!(out.contains("home=refused") && out.contains("docs=refused") && !w.home.join(".bashrc").exists(), "[{name}] a made-up repository whose commondir is the home folder\n{out}\n{err}");
+    }
+}
 #[test] fn an_agent_writes_its_workspace_and_nothing_else() {
     for (name, caps) in machines() { for profile in [Profile::Workspace, Profile::Strict] {
         let w = world("writes"); let mut p = pol(profile); p.rw = vec![w.extra.clone()];
@@ -257,7 +287,7 @@ fn procs_under(root: &Path) -> String {
     assert!(!marker.exists(), "the program was never started");
     // Strict on a machine with nothing: no launcher at all, and words that say what is missing
     let bare = Caps { os: std::env::consts::OS.into(), bwrap_error: "bwrap is not installed".into(), landlock_error: "this kernel was built without Landlock".into(), seatbelt_error: "/usr/bin/sandbox-exec is missing".into(), ..Caps::default() };
-    let cx = Ctx { cwd: &w.wt, project_root: Some(&w.main), home: &w.home, hub_home: &w.hub, env: &[], path_dirs: &[], hub_reads: &[], hub_port: None, bridge: None, program: Path::new("/bin/sh") };
+    let cx = Ctx { cwd: &w.wt, project_root: Some(&w.main), home: &w.home, hub_home: &w.hub, env: &[], path_dirs: &[], hub_reads: &[], hub_port: None, bridge: None, tmp: None, program: Path::new("/bin/sh") };
     let e = launch(&pol(Profile::Strict), &bare, &cx).unwrap_err(); assert!(e.contains("was not started") && e.contains("Check again"), "{e}");
     assert_eq!(launch(&pol(Profile::Workspace), &bare, &cx).unwrap(), None); assert_eq!(status(&pol(Profile::Workspace), &bare).badge(), "not sandboxed");
 }

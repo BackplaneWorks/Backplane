@@ -12,6 +12,18 @@ and every client shows what is really in force: Settings → Agents → Sandbox,
 | **Workspace** | the project (the thread's folder, the project's folder, a worktree's shared git folder), the CLI's own state (`~/.claude`, `~/.codex`, …), temporary files, extra folders | everything; logins and keys (`~/.ssh`, `~/.aws`, `~/.gnupg`, …) are read-only even inside a writable folder | the agent runs, and the badge says "Not sandboxed" (struck-through shield) or names the gap |
 | **Strict** | as Workspace | the system, toolchains, the project, extra folders; the rest of the home folder, logins and keys and other projects are not there; temp is private | **the agent does not start**; the thread says what is missing and what to do |
 
+
+**Temporary files are the agent's own.** Under Bubblewrap an agent gets an empty `/tmp` and `/var/tmp` (and `TMPDIR=/tmp`) that vanish
+when it exits; the machine's shared ones, with other programs' files and sockets, are not there at all. Every other mechanism gives
+the agent one folder per thread (`backplane-agent-<thread>` in the system's temporary folder, mode 0700; `TMPDIR`, `TMP` and `TEMP`
+point at it) and no write to the shared one. A build that keeps scratch files in another folder (`BP_TMP`, a ramdisk) needs that
+folder under *Extra writable folders*.
+
+**A worktree's repository is opened only when it is one.** A project's `.git` file names the folder git writes to; the hub believes
+it only if that folder is `<repository>/worktrees/<name>`, its own `gitdir` file names this checkout back, its `commondir` says the
+same repository, the repository has `objects` and `HEAD`, and the repository is a folder a person could have added by hand (not the
+home folder, a system folder, or one with logins and keys). A crafted `.git` file opens nothing.
+
 The hub's vault (`<hub home>/secrets`) is hidden from agents in every profile. The network is a separate switch: off takes the
 internet away (cloud models stop answering); the hub's own MCP endpoint stays reachable.
 

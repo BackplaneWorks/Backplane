@@ -314,7 +314,7 @@ function mountApp(): void {
     openSettings: () => { void settings.open("agents"); },
   });
 
-  topActs.append(sandboxBadge.el, pinBtn, settleBtn, menuWrap);
+  topActs.append(pinBtn, settleBtn, menuWrap);
 
   // Right controls: Improvements, command box, settings gear
   const topRight = document.createElement("div");
@@ -379,7 +379,7 @@ function mountApp(): void {
   popoutChip.append(popoutFocusBtn, popoutChipSep, popoutDockBtn);
   topRight.append(crewHost, focusBtn, impBtn, cmdBox, settingsBtn);
   topRight.prepend(popoutChip);
-  topbar.append(sideToggle, brand, stateBox, topActs, topRight);
+  topbar.append(sideToggle, brand, stateBox, sandboxBadge.el, topActs, topRight); // the shield is its own top-bar item: a phone hides the thread's other actions, never what the agent may touch
 
   const body = document.createElement("div");
   body.className = "bp-body";
