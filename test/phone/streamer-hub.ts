@@ -7,7 +7,7 @@ const project = {id:'p1', title:'Aurora', root:'/home/alex/Aurora', updatedAt:no
 const threads = ['Review power rails with alex@example.org', 'Check lab.tail7.ts.net:3901', 'Inspect /home/alex/Aurora/layout'].map((title,i) =>
   ({id:'t'+(i+1),project:'p1',title,state:'idle',updatedAt:now-60000*i,pinned:false,settled:false,archived:false,provider:'claude',model:'stand-in',preview:'alex@example.org',waiting:0}));
 const entries = [
-  'Review the input stage in /home/alex/Aurora and send the results to alex@example.org.',
+  'Check /home/alex/Aurora on lab.tail7.ts.net with alex@example.org.',
   'The 3.3 V rail looks good. Check the output capacitor on lab.tail7.ts.net (100.66.2.3:3800).',
   'The test credential is Bearer sk-test-placeholder-123456789.',
   'I found a 10 µF capacitor. Verify the voltage rating before ordering.'
