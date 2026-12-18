@@ -6589,6 +6589,7 @@ sandbox.path.note	A full path, or ~/ for your home folder. System folders and fo
 sandbox.projects.note	A project can have a profile of its own. Default follows the choice above.	プロジェクトごとに独自のプロファイルを設定できます。「デフォルト」は上の選択に従います。	Un proyecto puede tener su propio perfil. Predeterminado sigue la elección de arriba.
 sandbox.headline.off	Not sandboxed: the sandbox is off.	サンドボックスなし: サンドボックスはオフです。	Sin sandbox: el sandbox está desactivado.
 sandbox.headline.blocked	Blocked: Strict cannot be enforced on this machine, so agents do not start.	ブロック: このマシンでは厳格を強制できないため、エージェントは起動しません。	Bloqueado: Estricto no se puede imponer en este equipo, así que los agentes no se inician.
+sandbox.not.enforced	Not enforced	強制されていません	No aplicado
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

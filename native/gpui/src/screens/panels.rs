@@ -174,7 +174,7 @@ fn sandbox_sheet(cx: &mut Context<Backplane>, light: bool, sb: &Value) -> AnyEle
             let _ = this.tx.try_send(Command::Action(action.clone(), value.clone()));
             cx.notify(); }));
     let mut s = crate::ui::with_rect(div().id("sandbox-sheet"), || "sandbox:sheet".to_string()).mt_1().mb_1().flex().flex_col().text_size(crate::scale::tpx(12.));
-    s = s.child(div().flex().items_center().gap_2().child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("SANDBOX")))
+    s = s.child(div().flex().items_center().gap_2().child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("Sandbox").to_uppercase()))
         .child(crate::art::icon(sandbox_icon(&string(sb, "icon")), 13., col)).child(div().text_color(if string(sb, "state") == "enforced" { c("text") } else { col }).child(trs(&string(sb, "headline")))));
     for g in sb["gaps"].as_array().into_iter().flatten().filter_map(Value::as_str) { s = s.child(line(trs("Not enforced"), trs(g), col)); }
     for l in sb["lines"].as_array().into_iter().flatten() { s = s.child(line(trs(&string(l, "label")), trs(&string(l, "text")), c("text"))); }
@@ -220,7 +220,9 @@ mod tests {
         p.sandbox_open.insert("h|t1".into(), true); assert!(sandbox_is_open(&p, &thread) && !sandbox_is_open(&p, &json!({"id": "h|t1"})), "an older hub's thread has no sheet");
         let icons: Vec<&str> = ["shield-check", "shield-alert", "shield-x", "shield-off"].iter().map(|i| sandbox_icon(i)).collect();
         assert_eq!(icons, ["shield-check", "shield-alert", "shield-x", "shield-off"]); assert_eq!(sandbox_icon("shield-from-a-newer-hub"), "shield");
-        for i in icons.iter().chain(["shield"].iter()) { assert!(crate::art::has_icon(i), "{i} is in assets/icons.json") }
+        // the repository's own icons.json, not the copy beside whatever binary runs this test (a build box's can be older)
+        let have: std::collections::HashMap<String, Value> = serde_json::from_str(include_str!("../../../../assets/icons.json")).unwrap();
+        for i in icons.iter().chain(["shield"].iter()) { assert!(have.contains_key(*i), "{i} is in assets/icons.json") }
         assert_ne!(sandbox_color(false, "ok"), sandbox_color(false, "warn")); assert_ne!(sandbox_color(false, "warn"), sandbox_color(false, "bad")); assert_ne!(sandbox_color(false, ""), sandbox_color(false, "ok"));
     }
 }

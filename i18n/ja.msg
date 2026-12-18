@@ -6774,3 +6774,4 @@ sandbox.path.note = フルパス、またはホームフォルダーを表す ~/
 sandbox.projects.note = プロジェクトごとに独自のプロファイルを設定できます。「デフォルト」は上の選択に従います。
 sandbox.headline.off = サンドボックスなし: サンドボックスはオフです。
 sandbox.headline.blocked = ブロック: このマシンでは厳格を強制できないため、エージェントは起動しません。
+sandbox.not.enforced = 強制されていません
