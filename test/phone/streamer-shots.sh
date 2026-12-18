@@ -39,6 +39,11 @@ elif [[ $platform == android && ${ANDROID_SERIAL:-} == emulator-* ]]; then
         adb shell "run-as $pkg sh -c 'cat > shared_prefs/data.xml'"
     adb shell input keyevent 82
     adb shell svc bluetooth disable
+    # The API 34 image sometimes leaves a Bluetooth crash dialog above the
+    # launcher, even after its Bluetooth service has stopped.
+    sleep 2
+    adb shell input keyevent KEYCODE_BACK
+    adb shell input keyevent KEYCODE_HOME
     adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS
     open_view() {
         adb shell am force-stop "$pkg"
@@ -48,7 +53,21 @@ elif [[ $platform == android && ${ANDROID_SERIAL:-} == emulator-* ]]; then
             thread) adb shell am start -W -n "$activity" --es thread t1 ;;
         esac
     }
-    shot() { adb exec-out screencap -p > "$out/$1.png"; }
+    shot() {
+        if [[ $1 != recents ]]; then
+            focus=$(adb shell dumpsys window | grep 'mCurrentFocus=' || true)
+            if [[ $focus == *bluetooth* || $focus == *Bluetooth* ]]; then
+                adb shell input keyevent KEYCODE_BACK
+                sleep 1
+                focus=$(adb shell dumpsys window | grep 'mCurrentFocus=' || true)
+            fi
+            if [[ $focus != *"$activity"* ]]; then
+                echo "Unexpected foreground window for $1: $focus" >&2
+                return 1
+            fi
+        fi
+        adb exec-out screencap -p > "$out/$1.png"
+    }
 else
     echo "Select ios or android with ANDROID_SERIAL set to a disposable emulator" >&2
     exit 1
