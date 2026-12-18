@@ -11,6 +11,7 @@ impl crate::api::Observer for Changes {
         for e in events {
             let th = e["thread"].as_str().unwrap_or_default();
             match e["$"].as_str() {
+                Some("SettingSet") if e["key"] == "privacy.streamer" => (),
                 Some("TurnChanged") => {
                     self.tools.lock().unwrap().remove(th);
                 }
@@ -138,6 +139,14 @@ async fn snapshot(hub: &Hub, changes: &Changes, bots: &Bots) -> Value {
            "approvalId":ask,"quick":quick,"approvalText":quick.as_deref().unwrap_or(&question),"pending":pending})
 }
 
+#[test]
+fn streamer_end_has_no_preview() {
+    let state = finished(&json!({}), 100);
+    assert_eq!(state["lines"], json!([]));
+    assert_eq!(state["approvalId"], "");
+    assert_eq!(state["running"], 0);
+}
+
 fn finished(previous: &Value, now: u64) -> Value {
     let mut lines = Vec::new();
     if let Some(line) = previous["lines"].get(0) {
@@ -174,7 +183,8 @@ pub(super) fn start(hub: &Arc<Hub>, bots: &Arc<Bots>, carrier: &Arc<dyn Carrier>
             if !devices.is_empty() {
                 let state = snapshot(&hub, &changes, &bots).await;
                 let now = now_s();
-                let idle = state["running"] == 0;
+                let streamer = hub.setting("privacy.streamer").await.as_deref() == Some("on");
+                let idle = streamer || state["running"] == 0;
                 if idle {
                     starts.clear();
                 }
@@ -203,7 +213,11 @@ pub(super) fn start(hub: &Arc<Hub>, bots: &Arc<Bots>, carrier: &Arc<dyn Carrier>
                         continue;
                     }
                     let final_state;
-                    let content = if event == "end" {
+                    let content = if streamer {
+                        // End only. Never reuse a pre-toggle title or approval in the final card.
+                        final_state = finished(&json!({}), now);
+                        &final_state
+                    } else if event == "end" {
                         final_state =
                             finished(sent.get(&d.token).map(|v| &v.0).unwrap_or(&state), now);
                         &final_state

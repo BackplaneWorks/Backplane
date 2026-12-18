@@ -74,9 +74,15 @@ object PhonePush {
         }.addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val open = android.app.PendingIntent.getActivity(app, key.hashCode(), intent, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
         val channelId = channel(o, soundOn)
-        val title = o.optString("title").ifEmpty { "Backplane" }
-        val quick = o.optString("quick", "")
-        val body = quick.ifEmpty { Tr.t(o.optString("body")) }
+        // FCM and catch-up may start before DataClient, or deliver an older frame after a toggle.
+        val saved = app.getSharedPreferences("data", Context.MODE_PRIVATE).getString("privacy.streamer", null)
+        val hidden = saved != null && runCatching {
+            val choices = JSONObject(saved)
+            choices.keys().asSequence().any { choices.optJSONObject(it)?.optBoolean("on") == true }
+        }.getOrDefault(true)
+        val title = if (hidden) "Backplane" else o.optString("title").ifEmpty { "Backplane" }
+        val quick = if (hidden) "" else o.optString("quick", "")
+        val body = if (hidden) "•••" else quick.ifEmpty { Tr.t(o.optString("body")) }
         val review = ask.isNotEmpty()
         val actionContext = app
         val n = android.app.Notification.Builder(app, channelId)

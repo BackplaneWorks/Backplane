@@ -1120,6 +1120,9 @@ final class DataClient {
         if choice.on && !streamer {
             UNUserNotificationCenter.current().removeAllDeliveredNotifications()
             UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+            for activity in Island.activities {
+                Task { await activity.end(nil, dismissalPolicy: .immediate) }
+            }
         }
         streamerChoices[usingKey] = choice
         restoreStreamerNames()
