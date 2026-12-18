@@ -128,7 +128,7 @@ pub fn open_ask_total(hub: &Hub) -> u64 { open_ask_counts(hub).values().sum() }
 struct AskIndex { upto: usize, open: HashMap<String, (String, usize)> }
 static ASKS: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, AskIndex>>> = std::sync::LazyLock::new(Default::default);
 /// The open asks of the tail: (ask, thread, the log line it opened at, 0-based), oldest first.
-fn open_ask_index(hub: &Hub) -> Vec<(String, String, usize)> {
+pub(crate) fn open_ask_index(hub: &Hub) -> Vec<(String, String, usize)> {
     let n = hub.store.len(); let floor = n.saturating_sub(ASK_SCAN);
     let mut all = ASKS.lock().unwrap();
     let ix = all.entry(hub.store.path().to_path_buf()).or_insert(AskIndex { upto: floor, open: HashMap::new() });

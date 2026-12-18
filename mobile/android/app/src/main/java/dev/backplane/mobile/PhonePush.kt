@@ -1,0 +1,176 @@
+package dev.backplane.mobile
+
+import android.content.Context
+import androidx.work.*
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
+import okhttp3.*
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import java.util.UUID
+
+object PhonePush {
+    fun tag(hub: String) = "push:$hub"
+    private fun seen(hub: String) = "seen:$hub"
+    fun channel(o: JSONObject, sound: Boolean) = when {
+        !sound -> NotifySound.SILENT_CHANNEL_ID
+        o.optString("kind") == "needs_you" || target(o).ask.isNotEmpty() -> "approval"
+        else -> NotifySound.CHANNEL_ID
+    }
+    fun target(o: JSONObject) = PushTarget.fromFields(
+        thread = o.optString("thread").ifEmpty { o.optString("threadId") },
+        ask = o.optString("ask").ifEmpty { o.optString("approvalId") },
+        sub = o.optString("subKey"), room = o.optString("room"),
+        url = o.optString("url"), link = o.optString("link"), hub = o.optString("hub")
+    )
+    fun channels(app: Context) {
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val alerts = android.app.NotificationChannel(NotifySound.CHANNEL_ID, "Completions", android.app.NotificationManager.IMPORTANCE_DEFAULT).apply {
+            setSound(NotifySound.soundUri(app), NotifySound.audioAttributes())
+        }
+        val silent = android.app.NotificationChannel(NotifySound.SILENT_CHANNEL_ID, "Silent", android.app.NotificationManager.IMPORTANCE_LOW).apply {
+            setSound(null, null)
+        }
+        nm.createNotificationChannel(android.app.NotificationChannel("approval", "Approvals", android.app.NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(alerts)
+        nm.createNotificationChannel(silent)
+        nm.createNotificationChannel(android.app.NotificationChannel(LiveService.CHANNEL, Msg.native_notify_channel_live, android.app.NotificationManager.IMPORTANCE_LOW))
+    }
+    @Synchronized fun show(app: Context, hub: String, o: JSONObject) {
+        val key = o.optString("key")
+        val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        o.optJSONArray("clear")?.let { keys ->
+            for (i in 0 until keys.length()) {
+                val k = keys.getString(i)
+                mark(app, hub, k)
+                nm.cancel(tag(hub), k.hashCode())
+            }
+            return
+        }
+        if (!nm.areNotificationsEnabled() || !mark(app, hub, key)) return
+        val soundOn = o.optBoolean("sound", true)
+        if (!AppSettings.alertsOn() && !o.optBoolean("through")) return
+        val target = target(o); val tid = target.thread; val ask = target.ask
+        // data/1 reserves "sub" for the numeric subscription id.
+        val sub = o.optString("subKey").ifEmpty { (o.opt("sub") as? String).orEmpty() }; val room = o.optString("room"); val url = o.optString("url")
+        channels(app)
+        // a notice of the hub's own (kind import) has no thread: its tap opens the lists
+        val intent = android.content.Intent(app, DataActivity::class.java).apply {
+            action = "dev.backplane.push.$hub.$key"
+            if (tid.isNotEmpty()) putExtra("thread", tid)
+            if (ask.isNotEmpty()) putExtra("ask", ask)
+            if (sub.isNotEmpty()) putExtra("sub", sub)
+            if (room.isNotEmpty()) putExtra("room", room)
+            if (url.isNotEmpty()) putExtra("url", url)
+            putExtra("link", o.optString("link"))
+            putExtra("hub", hub.ifEmpty { o.optString("hub") })
+        }.addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val open = android.app.PendingIntent.getActivity(app, key.hashCode(), intent, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+        val channelId = channel(o, soundOn)
+        val n = android.app.Notification.Builder(app, channelId).setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(o.optString("title").ifEmpty { "Backplane" })
+            .setVisibility(android.app.Notification.VISIBILITY_PRIVATE).setContentText(Tr.t(o.optString("body"))).setStyle(android.app.Notification.BigTextStyle().bigText(Tr.t(o.optString("body")))).apply { if (tid.isNotEmpty()) setGroup(tid) }.setNumber(o.optInt("badge")).setContentIntent(open).setAutoCancel(true).apply {
+                if (ask.isNotEmpty()) addAction(android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?, Msg.viewer_review, open).build())
+            }.build()
+        nm.notify(tag(hub), key.hashCode(), n)
+    }
+    private fun prefs(c: Context) = c.getSharedPreferences("phone-push", Context.MODE_PRIVATE)
+    @Synchronized fun mark(app: Context, hub: String, key: String): Boolean {
+        if (key.isBlank()) return false
+        val p = prefs(app)
+        val set = p.getStringSet(seen(hub), emptySet()).orEmpty()
+        if (key in set) return false
+        p.edit().putStringSet(seen(hub), (set.toList().takeLast(511) + key).toSet()).apply()
+        return true
+    }
+    fun links(c: Context): List<String> {
+        val p = c.getSharedPreferences("data", Context.MODE_PRIVATE)
+        return HubList.decode(p.getString("links", null), p.getString("link", null))
+    }
+    @Synchronized fun register(c: Context): JSONObject? {
+        val p = prefs(c)
+        val token = p.getString("token", null) ?: return null
+        val id = p.getString("installation", null) ?: UUID.randomUUID().toString().also {
+            p.edit().putString("installation", it).apply()
+        }
+        return JSONObject().put("token", token).put("installation", id).put("platform", "android")
+            .put("bundle", c.packageName).put("kind", "alert").put("name", android.os.Build.MODEL)
+    }
+    private val connected get() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+    fun schedule(c: Context) {
+        WorkManager.getInstance(c).enqueueUniquePeriodicWork("phone-push", ExistingPeriodicWorkPolicy.KEEP,
+            PeriodicWorkRequestBuilder<PendingPush>(15, TimeUnit.MINUTES).setConstraints(connected).build())
+        if (FirebaseApp.getApps(c).isNotEmpty()) {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token(c, it) }
+        }
+    }
+    fun token(c: Context, value: String) {
+        if (prefs(c).getString("token", null) == value) return
+        prefs(c).edit().putString("token", value).apply()
+        WorkManager.getInstance(c).enqueueUniqueWork("phone-token", ExistingWorkPolicy.REPLACE,
+            OneTimeWorkRequestBuilder<PendingPush>().setConstraints(connected).build())
+    }
+}
+
+class PhoneMessaging : FirebaseMessagingService() {
+    override fun onNewToken(token: String) = PhonePush.token(this, token)
+    override fun onMessageReceived(message: RemoteMessage) {
+        val o = runCatching { JSONObject(message.data["payload"] ?: return) }.getOrNull() ?: return
+        val hub = o.optString("hubKey")
+        if (PhonePush.links(this).none { Pairing.key(it) == hub }) return
+        AppSettings.init(this)
+        PhonePush.show(this, hub, o)
+    }
+}
+
+// WorkManager owns the wake lock. A bounded data/1 exchange needs no UI or long-lived service.
+class PendingPush(private val app: Context, params: WorkerParameters) : Worker(app, params) {
+    override fun doWork(): Result {
+        AppSettings.init(app)
+        val http = OkHttpClient()
+        var missed = false
+        for (link in PhonePush.links(app)) {
+            if (isStopped) break
+            if (!runCatching { fetch(http, link) }.getOrDefault(false)) missed = true
+        }
+        return if (missed && runAttemptCount < 2) Result.retry() else Result.success()
+    }
+    private fun fetch(http: OkHttpClient, link: String): Boolean {
+        val base = Pairing.socket(link) ?: return true
+        val hub = Pairing.key(link) ?: return true
+        val request = Request.Builder().url(base + (if ('?' in base) "&" else "?") + "data=1&enc=json")
+        Pairing.token(link)?.let { request.header("Authorization", "Bearer $it") }
+        val latch = CountDownLatch(1)
+        var ok = false
+        val socket = http.newWebSocket(request.build(), object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val o = runCatching { JSONObject(text) }.getOrNull() ?: return
+                when (o.optString("t")) {
+                    "hello" -> {
+                        PhonePush.register(app)?.let {
+                            webSocket.send(JSONObject().put("id", 1).put("m", "device.register").put("p", it.put("hubKey", hub)).toString())
+                        }
+                        webSocket.send("""{"id":2,"m":"push.state","p":{"pending":true}}""")
+                    }
+                    "reply" -> if (o.optInt("id") == 2) {
+                        ok = o.optBoolean("ok")
+                        val result = o.optJSONObject("result")
+                        result?.optJSONArray("keys")?.let { keys ->
+                            val active = (0 until keys.length()).map { keys.optString(it).hashCode() }.toSet()
+                            val nm = app.getSystemService(android.app.NotificationManager::class.java)
+                            nm.activeNotifications.filter { it.tag == PhonePush.tag(hub) && it.id !in active }.forEach { nm.cancel(it.tag, it.id) }
+                        }
+                        result?.optJSONArray("pending")?.let { rows ->
+                            for (i in 0 until rows.length()) rows.optJSONObject(i)?.let { PhonePush.show(app, hub, it) }
+                        }
+                        latch.countDown()
+                    }
+                }
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = latch.countDown()
+        })
+        return try { latch.await(12, TimeUnit.SECONDS) && ok } finally { socket.cancel() }
+    }
+}

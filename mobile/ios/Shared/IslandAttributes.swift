@@ -31,6 +31,8 @@ struct IslandAttributes: ActivityAttributes {
 
     struct ContentState: Codable, Hashable {
         let running: Int
+        var startedAt: Int? = nil
+        var approvalId: String? = nil
         let headline: String
         let lines: [Line]
     }

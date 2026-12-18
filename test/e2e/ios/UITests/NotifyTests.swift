@@ -190,3 +190,55 @@ final class Notify: XCTestCase {
         XCTAssertFalse(d.failed, "a notify step failed: see notify.json")
     }
 }
+
+// Run against the debug Simulator build on a dedicated Dynamic Island device.
+final class IslandScreens: XCTestCase {
+    @MainActor func testLifecycle() {
+        let app = XCUIApplication(bundleIdentifier: "dev.backplane.gpui")
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        func shot(_ name: String) {
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        for mode in ["running", "approval", "end", "minimal"] {
+            app.launchEnvironment = ["BP_ISLAND_SCENARIO": mode]
+            app.launch()
+            sleep(5)
+            XCUIDevice.shared.press(.home)
+            sleep(3)
+            for name in ["Allow", "Always Allow", "Keep"] where sb.buttons[name].exists { sb.buttons[name].tap() }
+            sleep(2)
+            if mode == "minimal" {
+                // Install a second simulator build with BASE_BUNDLE_ID=dev.backplane.second.
+                // SpringBoard coalesces activities belonging to the same app.
+                let peer = XCUIApplication(bundleIdentifier: "dev.backplane.second")
+                peer.launchEnvironment = ["BP_ISLAND_SCENARIO": "approval"]
+                peer.launch()
+                sleep(4)
+                XCUIDevice.shared.press(.home)
+                sleep(3)
+            }
+            shot(mode + "-compact")
+            if mode == "running" || mode == "approval" {
+                sb.coordinate(withNormalizedOffset: CGVector(dx: 0.36, dy: 0.04)).press(forDuration: 1.0)
+                sleep(1)
+                shot(mode + "-expanded")
+                XCUIDevice.shared.press(.home)
+                sleep(1)
+            }
+            let start = sb.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.002))
+            start.press(forDuration: 0.05, thenDragTo: sb.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.89)))
+            sleep(2)
+            for name in ["Allow", "Always Allow"] where sb.buttons[name].exists {
+                sb.buttons[name].firstMatch.tap()
+                sleep(2)
+            }
+            shot(mode + "-cover")
+            XCUIDevice.shared.press(.home)
+            sleep(1)
+            app.terminate()
+        }
+    }
+}

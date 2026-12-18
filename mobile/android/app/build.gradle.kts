@@ -48,6 +48,10 @@ android {
         resValue("string", "app_name", bpAppName)
         resValue("string", "app_id", bpAppId)
         buildConfigField("String", "URL_SCHEME", "\"$bpScheme\"")
+        // Optional Firebase Android app resources, supplied by the Play build.
+        for (name in listOf("google_app_id", "google_api_key", "gcm_defaultSenderId", "project_id")) {
+            providers.gradleProperty("bp.$name").orNull?.let { resValue("string", name, it) }
+        }
         minSdk = 26
         targetSdk = 36
         versionCode = releaseCode ?: 1
@@ -109,6 +113,8 @@ tasks.named("preBuild") { dependsOn(i18nCheck) }
 dependencies {
     val bom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(bom)
+    implementation("com.google.firebase:firebase-messaging:24.1.1")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui")

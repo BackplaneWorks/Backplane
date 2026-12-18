@@ -75,6 +75,9 @@ pub fn outcome(code: u16, body: &str) -> (u64, Option<String>) {
 }
 
 fn post(home: &Path, url: &str, token: &str, body: &str) -> Result<(u16, String), String> {
+    bearer_post(home, &format!("{url}/v1/push/send"), token, body)
+}
+pub(super) fn bearer_post(home: &Path, url: &str, token: &str, body: &str) -> Result<(u16, String), String> {
     let tmp = home.join("tmp"); std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let d = tmp.join(format!("push-ent-{}-{:x}-{}", now_ms(), std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst)));
     std::fs::DirBuilder::new().mode(0o700).create(&d).map_err(|e| e.to_string())?;
@@ -83,7 +86,7 @@ fn post(home: &Path, url: &str, token: &str, body: &str) -> Result<(u16, String)
         std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&file).and_then(|mut x| x.write_all(body.as_bytes())).map_err(|e| e.to_string())?;
         let mut c = crate::proc::std_cmd(crate::proc::Kind::Net, "curl");
         c.args(["-sS", "--proto", "=http,https", "--max-time", "10", "--max-redirs", "0", "-X", "POST", "-H", "@-", "--data-binary"]).arg(format!("@{}", file.display()))
-            .args(["-w", "\n%{http_code}", "--url"]).arg(format!("{url}/v1/push/send")).current_dir(&d)
+            .args(["-w", "\n%{http_code}", "--url"]).arg(url).current_dir(&d)
             .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
         let headers = format!("Authorization: Bearer {token}\nContent-Type: application/json\n");
         let out = super::apns::pipe_and_wait(&mut c, headers.as_bytes(), "curl is missing", "the Enterprise server did not answer")?;

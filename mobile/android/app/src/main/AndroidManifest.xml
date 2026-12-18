@@ -26,6 +26,11 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:networkSecurityConfig="@xml/network"
         android:theme="@android:style/Theme.Material.NoActionBar">
+        <service android:name=".PhoneMessaging" android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
         <!-- the data/1 app (docs/PHONE-DATA.md): native screens over plain data; the launcher -->
         <activity
             android:name=".DataActivity"

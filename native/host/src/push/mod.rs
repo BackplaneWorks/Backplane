@@ -9,13 +9,14 @@
 //! Respect, in order: a repeat is refused before it is ordered, against the told records (`repeat`); quiet hours in the person's zone hold an order until they end, a needs_you
 //! passing only when the person allows it (`notify.quiet`, `notify.quiet.urgent`); a burst is held and collapsed into one (`route`, `collapse`); a muted device hears only
 //! what the person let through. What is waiting is the book (`push.book`): the badge counts it with the open asks, and an item leaves it when its ask closes or, with no ask,
-//! when the person writes in its thread or any device opens it (`push.seen`); every device then gets a silent clear. Android has no push service here: it hears the same `PushSent`
-//! over its socket (data/1 `notify`), so it needs the app alive.
+//! when the person writes in its thread or any device opens it (`push.seen`); every device then gets a silent clear. Android also receives the same keys via FCM and periodic push.state reconciliation.
 //!
 //! One more way, 0.14's rule (src/server/push.bend: "an alert is a push of its own, raised when a thread's alert record is written, unless a desk in use is showing the
 //! thread"): a thread's `alert.<thread>` record with a kind (done, fail, ask, merged, a note, a reminder) reaches the phones too, unless a focused desk in use shows the
 //! thread (settings/alerts.rs decides that, as it does for the desk itself; `alert` below). Each is one order, through the same respect, book and collapsing as any other;
 //! the uberbot's own orders are unchanged.
+mod android;
+mod island;
 pub mod apns;
 pub mod enterprise;
 pub mod page;
@@ -651,7 +652,7 @@ impl Push {
         let sound = sound_on(hub.setting(SOUND).await.as_deref());
         let frame = apns::Frame::alert_with_sound(&say, badge, sound);
         if let Some((url, token)) = gate {
-            let (mut sent, failed, why, gw_res) = enterprise::send_detailed(hub, &url, &token, &frame, true).await;
+            let (mut sent, mut failed, mut why, gw_res) = enterprise::send_detailed(hub, &url, &token, &frame, true).await;
             let known_by_handle: HashMap<String, &Device> = devices.iter().map(|d| (page::handle(&d.token), d)).collect();
             let mut results: Vec<Value> = gw_res.iter().map(|r| {
                 let (summary, hint) = apns::diagnose(&r.reason);
@@ -672,10 +673,19 @@ impl Push {
                 let _ = hub.commit(&json!({"$":"PushSent","key":say.key,"thread":"","ask":"","kind":"test","title":say.title,"body":say.body,"badge":badge,"through":true,"sound":sound,"sent":android_devices.len(),"why":"","link":"","at":now})).await;
                 for d in &android_devices {
                     let h = page::handle(&d.token);
-                    let env = if d.env.is_empty() { "fcm" } else { d.env.as_str() };
-                    sent += 1;
-                    self.diag.lock().unwrap().devices.insert(h.clone(), DeviceDiag { last_status: "ok".into(), last_error: String::new(), last_error_hint: String::new(), last_raw_code: String::new(), last_at: now });
-                    results.push(json!({"handle": h, "name": d.name, "platform": "android", "env": env, "status": "ok", "reason": "", "hint": "", "raw_code": ""}));
+                    let error = match self.carrier.clone().send(hub.clone(), d.clone(), frame.clone()).await {
+                        Sent::Ok => { sent += 1; None }
+                        Sent::Later(raw) => Some(raw),
+                        Sent::Dead(raw) => {
+                            let _ = hub.commit(&crate::net::devices::dropped(&json!({"token":d.token}), now)).await;
+                            Some(raw)
+                        }
+                    };
+                    if let Some(raw) = &error { failed += 1; why = Some(raw.clone()); }
+                    let status = if error.is_some() { "error" } else { "ok" };
+                    let reason = error.unwrap_or_default();
+                    self.diag.lock().unwrap().devices.insert(h.clone(), DeviceDiag { last_status: status.into(), last_error: reason.clone(), last_error_hint: String::new(), last_raw_code: reason.clone(), last_at: now });
+                    results.push(json!({"handle": h, "name": d.name, "platform": "android", "env": "fcm", "status": status, "reason": reason, "hint": "", "raw_code": reason}));
                 }
             }
             let (summary, hint) = why.as_deref().map(apns::diagnose).unwrap_or_default();
@@ -705,7 +715,7 @@ impl Push {
         }
         let (mut sent, mut failed, mut first_raw) = (0u64, 0u64, String::new());
         let mut results = Vec::new();
-        for d in &ios_devices {
+        for d in ios_devices.iter().chain(&android_devices) {
             let h = page::handle(&d.token);
             match self.carrier.clone().send(hub.clone(), d.clone(), frame.clone()).await {
                 Sent::Ok => {
@@ -732,16 +742,8 @@ impl Push {
                 }
             }
         }
-        // Android devices receive live notifications over their data/1 socket via PushSent.
         if !android_devices.is_empty() {
-            let _ = hub.commit(&json!({"$":"PushSent","key":say.key,"thread":"","ask":"","kind":"test","title":say.title,"body":say.body,"badge":badge,"through":true,"sound":sound,"sent":android_devices.len(),"why":"","link":"","at":now})).await;
-            for d in &android_devices {
-                let h = page::handle(&d.token);
-                let env = if d.env.is_empty() { "fcm" } else { d.env.as_str() };
-                sent += 1;
-                self.diag.lock().unwrap().devices.insert(h.clone(), DeviceDiag { last_status: "ok".into(), last_error: String::new(), last_error_hint: String::new(), last_raw_code: String::new(), last_at: now });
-                results.push(json!({"handle": h, "name": d.name, "platform": "android", "env": env, "status": "ok", "reason": "", "hint": "", "raw_code": ""}));
-            }
+            let _ = hub.commit(&json!({"$":"PushSent","key":say.key,"thread":"","ask":"","kind":"test","title":say.title,"body":say.body,"badge":badge,"through":true,"sound":sound,"sent":sent,"why":"","link":"","at":now})).await;
         }
         let (summary, hint) = apns::diagnose(&first_raw);
         let first_code = apns::canonical_code(&first_raw);
@@ -807,7 +809,20 @@ impl crate::api::RpcHandler for PushRpc {
             let book: Book = hub.setting(BOOK).await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
             let mut keys: Vec<String> = book.open.iter().map(|i| i.key.clone()).collect(); keys.sort(); keys.dedup();
             let quiet = hub.setting(QUIET).await.unwrap_or_default();
-            vec![json!({"t":"reply","id":id,"ok":true,"result":{"keys":keys,"badge":book.badge(crate::data::open_ask_total(hub)),"quiet":if quiet.is_empty() { QUIET_DEFAULT.to_string() } else { quiet },"urgent":hub.setting(QUIET_URGENT).await.as_deref() == Some("on"),"timeout_s":desk_timeout_s(hub.setting(DESK_TIMEOUT).await.as_deref())}})]
+            let mut pending = Vec::new();
+            if p["pending"] == true {
+                let home = self.0.bots.world_read().await.triage_thread();
+                let urgent = hub.setting(QUIET_URGENT).await.as_deref() == Some("on");
+                let sound = sound_on(hub.setting(SOUND).await.as_deref());
+                let m = hub.model.read().await;
+                for key in keys.iter().rev().take(40) {
+                    let rows: Vec<_> = book.open.iter().filter(|i| &i.key == key).cloned().collect();
+                    let title = m.threads.get(&rows[0].thread).map(|t| t.title.as_str()).unwrap_or("");
+                    let say = collapse(&rows, title, &home, "");
+                    pending.push(json!({"through":urgent && say.reason=="needs_you","key":key,"title":say.title,"body":say.body,"thread":say.thread,"ask":say.ask,"subKey":say.sub,"room":say.room,"link":say.link,"kind":say.reason,"hub":hub_url(),"sound":sound}));
+                }
+            }
+            vec![json!({"t":"reply","id":id,"ok":true,"result":{"pending":pending,"keys":keys,"badge":book.badge(crate::data::open_ask_total(hub)),"quiet":if quiet.is_empty() { QUIET_DEFAULT.to_string() } else { quiet },"urgent":hub.setting(QUIET_URGENT).await.as_deref() == Some("on"),"timeout_s":desk_timeout_s(hub.setting(DESK_TIMEOUT).await.as_deref())}})]
         })
     }
 }
@@ -816,6 +831,7 @@ pub fn start_with(hub: &Arc<Hub>, bots: Arc<Bots>, carrier: Arc<dyn Carrier>) ->
     let (tx, rx) = mpsc::unbounded_channel();
     let diag = Arc::new(Mutex::new(Diagnostics::default()));
     let p = Arc::new(Push { tx, bots: bots.clone(), carrier: carrier.clone(), diag: diag.clone() });
+    island::start(hub, &bots, &carrier);
     hub.register_observer(Arc::new(Watch(p.clone())));
     hub.register_rpc(Arc::new(PushRpc(p.clone())));
     hub.register_rpc(Arc::new(page::NotifyPage(bots.clone(), p.clone())));
@@ -1032,6 +1048,11 @@ impl Worker {
         let badge = self.book.badge(self.asks());
         let sound = sound_on(self.hub.setting(SOUND).await.as_deref());
         let frame = apns::Frame::alert_with_sound(&say, badge, sound);
+        let bot = self.bots.world_read().await.bots.iter().find(|(_, b)| !b.deleted && b.thread == say.thread).map(|(id,_)|id.clone()).unwrap_or_default();
+        let mut android_frame = frame.clone();
+        android_frame.payload["botId"] = json!(bot);
+        android_frame.payload["through"] = json!(through);
+        let (a, af, aw) = self.send(devices.iter().filter(|d| android::registered(d) && (!d.mute || through)), &android_frame).await;
         let hearing: Vec<&Device> = devices.iter().filter(|d| hears(d, through)).collect();
         // no APNs key of this hub's own: the person's Enterprise gateway holds it (the phone registers its token there). Test doubles and the sink keep the carrier's path.
         let gate = if std::env::var_os("BACKPLANE_PUSH_SINK").is_none() && apns::credentials(&self.hub).await.is_none() { enterprise::credentials(&self.hub).await } else { None };
@@ -1047,6 +1068,7 @@ impl Worker {
             }
             None => self.send(hearing.iter().copied(), &frame).await,
         };
+        let (sent, failed, why) = (sent+a, failed+af, why.or(aw));
         {
             let raw = why.clone().unwrap_or_default();
             let (summary, hint) = apns::diagnose(&raw);
@@ -1085,6 +1107,7 @@ impl Worker {
         if keys.is_empty() && badge == old_badge { return }
         let devices = { let w = self.bots.world_read().await; w.devices.values().cloned().collect::<Vec<_>>() };
         let frame = apns::Frame::clear(&keys, badge);
+        let _ = self.send(devices.iter().filter(|d| android::registered(d)), &frame).await;
         // recorded first: a socket (Android, the desktop) hears the clear no later than an iOS phone does
         let _ = self.hub.commit(&json!({"$":"PushCleared","keys":keys,"badge":badge,"at":now})).await;
         if std::env::var_os("BACKPLANE_PUSH_SINK").is_none() && apns::credentials(&self.hub).await.is_none() {
