@@ -129,6 +129,10 @@ pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
     });
     hub.register_rpc(Arc::new(set::SettingSet { agents: agents.clone() }));
     hub.register_rpc(Arc::new(set::ModelsFavoriteRpc));
+    // the OS sandbox agents start in (agents/sandbox): its calls, and what this machine can enforce, asked once now so the first page and the first launch do not wait
+    if let Some(a) = &agents { hub.register_rpc(Arc::new(crate::agents::sandbox::rpc::SandboxRpc { agents: a.clone() })); 
+        // a test hub asks when a page or a launch needs it: hundreds of them start in one test run, and each probe starts three programs
+        if !cfg!(test) { let h = hub.clone(); tokio::spawn(async move { crate::agents::sandbox::rpc::probe_and_publish(&h, false).await; }); } }
     hub.register_rpc(Arc::new(telemetry::TelemetryRpc));
     hub.register_rpc(Arc::new(autopush::AutoPushRpc));
     hub.register_rpc(Arc::new(browser_start::BrowserPage));

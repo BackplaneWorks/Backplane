@@ -8,7 +8,7 @@
 //! subagents and background tasks, todo tools, the allowance stream, the legacy queue, mail provenance beyond carry,
 //! and the hub's time-driven policies (liveness, autosettle, alert/told/summary, star nudge), which belong to M4.
 mod availability;
-pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
+pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod sandbox; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
 pub mod ask; pub mod context; pub mod harness_guide; pub mod solidcad; pub mod blender; pub mod tier;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod laws;
@@ -1938,7 +1938,9 @@ impl Actor {
         // the KiCad actor its own scripts (KiStack's layout tools) name themselves by, so their edits are this thread's in the open editor
         env.push(("BACKPLANE_KICAD_ACTOR".into(), crate::files::kicad::coedit::client_name(&crate::files::kicad::coedit::Who::Agent(&th))));
         let keep = driver.take_files();
-        let spawned = if self.person { match self.person_child() { Ok(pc) => proc::spawn_person_holding(&pc, &prog, &args, std::path::Path::new(cwd), &env, keep), Err(e) => Err(std::io::Error::new(std::io::ErrorKind::Other, e)) } } else { proc::spawn_holding(&prog, &args, std::path::Path::new(cwd), self.ag.cli.dir(), &env, keep) };
+        // the OS sandbox this thread's project asks for (agents/sandbox): Strict on a machine that cannot keep it starts nothing and says what is missing
+        let boxed = match sandbox::for_thread(&self.ag, &th, cwd, &prog, &env, person_home.as_deref()).await { Ok(b) => b, Err(e) => { self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(e, "spawn", &format!("spawn-{now}")).await; return } };
+        let spawned = if self.person { match self.person_child() { Ok(pc) => proc::spawn_boxed(boxed.as_ref(), Some(&pc), &prog, &args, std::path::Path::new(cwd), None, &env, keep), Err(e) => Err(std::io::Error::new(std::io::ErrorKind::Other, e)) } } else { proc::spawn_boxed(boxed.as_ref(), None, &prog, &args, std::path::Path::new(cwd), self.ag.cli.dir(), &env, keep) };
         match spawned {
             Ok(mut p) => { self.ag.memory_watch(&th, p.pid); self.ag.stats.procs_spawned.fetch_add(1, Relaxed); self.heard = Instant::now();
                 // a fresh ledger, as a Claude spawn starts with: one a Claude process left (lifecycle mode) would let beat's Stuck end this provider's turns after 120 s of quiet thinking
@@ -2111,7 +2113,7 @@ impl Actor {
         // the speed dial too: a thread turned to Fast starts Claude again at its next turn with fast mode in its settings, on the same session
         let model = crate::settings::models::sanitize_model_now("claude", &t.model);
         let want = self.ag.world().await.setting(&format!("speed.{th}")).to_string(); let tier = speed::effective(&speed::info_now(), "claude", &model, &want);
-        let key = format!("{}|speed:{tier}|mcp:{}|skills:{}{}|cli:{}", rules::agent_key(&model, &t.runtime, &t.interaction, self.cx.think), crate::mcpx::svc::fingerprint(&th, "claude", &cwd).await, crate::skillx::svc::fingerprint(&th, "claude").await, if self.ag.in_review(&th).await { "|review" } else { "" }, // a review runs with deny rules for design files (snapguard.rs): a change of mode starts Claude again
+        let key = format!("{}|speed:{tier}|mcp:{}|skills:{}{}|cli:{}", rules::agent_key(&model, &t.runtime, &t.interaction, self.cx.think), crate::mcpx::svc::fingerprint(&th, "claude", &cwd).await, crate::skillx::svc::fingerprint(&th, "claude").await, format!("{}{}", if self.ag.in_review(&th).await { "|review" } else { "" }, sandbox::key_for(&self.ag, &th).await), // a review runs with deny rules for design files (snapguard.rs): a change of mode starts Claude again
             if self.person { self.person_prog("claude").map(|p| proc::path_stamp(&p)).unwrap_or_default() } else { self.ag.cli.cli_stamp("claude") }); // a CLI updated while the hub runs starts again at its next turn
         self.tier_set(&th, tier, now).await; self.cx.tier_want = tier.to_string(); self.cx.tier = tier.to_string();
         // a live process with a command still open (a turn in flight) is never replaced for a changed model/mode key: the message goes on its input (the CLI queues it) and the new key applies from the next process
@@ -2381,7 +2383,9 @@ impl Actor {
         let kicad_env = self.ag.kicad_env.lock().unwrap().clone();
         let host_mcp_timeout = std::env::var(rules::MCP_TOOL_TIMEOUT_VAR).ok();
         let env = rules::claude_env(self.person, &acct_env, &kicad_env, host_mcp_timeout.as_deref());
-        let p = if self.person { proc::spawn_person_holding(&self.person_child()?, &prog, &args, std::path::Path::new(cwd), &env, keep) } else { proc::spawn_holding(&prog, &args, std::path::Path::new(cwd), self.ag.cli.dir(), &env, keep) }.map_err(|e| e.to_string())?;
+        let person_home = if self.person { Some(self.person_child()?.home) } else { None };
+        let boxed = sandbox::for_thread(&self.ag, &th, cwd, &prog, &env, person_home.as_deref()).await?; // Strict on a machine that cannot keep it: no Claude, and why
+        let p = if self.person { proc::spawn_boxed(boxed.as_ref(), Some(&self.person_child()?), &prog, &args, std::path::Path::new(cwd), None, &env, keep) } else { proc::spawn_boxed(boxed.as_ref(), None, &prog, &args, std::path::Path::new(cwd), self.ag.cli.dir(), &env, keep) }.map_err(|e| e.to_string())?;
         self.ag.memory_watch(&th, p.pid);
         self.driver = None;
         self.cmds = cmds::Cmds::new(); self.wait.clear(); self.resumed = if self.person { String::new() } else { session.clone() }; self.spawn_n += 1;
@@ -2501,6 +2505,8 @@ impl Actor {
 
     /// One read's lines: deltas merged, each line judged by the command ledger and turned into events, the events committed together.
     async fn batch(&mut self, ls: Vec<String>) {
+        // what the sandbox refused, as the agent's tools said it (agents/sandbox/view.rs): the thread's badge then offers to allow the folder
+        if sandbox::view::active_of(&self.th).is_some() { let mut new = false; for l in &ls { new |= sandbox::view::note_output(&self.th, l, now_s()) } if new { self.ag.hub.bump_views() } }
         if self.codex { return self.codex_batch(ls).await }
         let st = &self.ag.stats; st.lines.fetch_add(ls.len() as u64, Relaxed); st.max_batch_lines.fetch_max(ls.len() as u64, Relaxed);
         let ls = lines::merge(ls); let pace = lines::streaming(&ls); let at = now_s(); self.heard = Instant::now();

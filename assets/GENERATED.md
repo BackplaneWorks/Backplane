@@ -5,3 +5,6 @@
 Three icons were added to `icons.json` by hand on 2026-11-10 for the project badges, from Lucide's own path data made absolute: `usb`, `plug` and `presentation`. Anything else in the file is the generator's output.
 
 Five status glyphs were added by hand on 2026-12-03 for the sidebar's rows (present/sections.rs `glyph`), from Lucide's circle icons made absolute: `circle`, `circle-alert`, `circle-x`, `circle-pause` and `circle-play` (its triangle filled).
+
+Five shield glyphs were added by hand on 2026-12-18 for the sandbox badge (agents/sandbox/view.rs `icon`), from Lucide's shield icons made
+absolute: `shield`, `shield-check` (enforced), `shield-alert` (partly enforced), `shield-x` (blocked) and `shield-off` (off or not sandboxed).

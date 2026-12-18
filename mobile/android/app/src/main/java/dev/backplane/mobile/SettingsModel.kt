@@ -39,7 +39,7 @@ enum class SettingsSectionId(
                 "accounts", "providers", "limits", "keys", "usage", "ordering" -> ACCOUNTS
                 "enterprise", "hubs", "hub", "cloud" -> ENTERPRISE
                 "notifications", "notify", "alerts", "timezone" -> NOTIFICATIONS
-                "agents", "permissions", "bots", "cats", "mcp", "skills", "rules", "writing" -> AGENTS
+                "agents", "permissions", "sandbox", "bots", "cats", "mcp", "skills", "rules", "writing" -> AGENTS
                 "voice", "ring", "audio" -> VOICE
                 "machines", "devices", "home", "pairing", "web" -> MACHINES
                 "editors", "hardware", "cad" -> EDITORS
@@ -104,6 +104,7 @@ data class SettingsCapabilities(
     val notifysettings: Boolean = false,
     val push: Boolean = false,
     val editors: Boolean = false,
+    val sandbox: Boolean = false,
 )
 
 data class SettingsSearchEntry(
@@ -137,7 +138,7 @@ object SettingsCatalog {
                 SettingsSectionId.NOTIFICATIONS,
                 SettingsSectionId.ABOUT -> true
                 SettingsSectionId.ACCOUNTS -> cap.accounts
-                SettingsSectionId.AGENTS -> cap.cats || cap.hasDeletableBots || cap.approvalcards || cap.mcpsettings
+                SettingsSectionId.AGENTS -> cap.cats || cap.hasDeletableBots || cap.approvalcards || cap.mcpsettings || cap.sandbox
                 SettingsSectionId.VOICE -> cap.voice || cap.ring
                 SettingsSectionId.MACHINES -> cap.hasHome || cap.machines || cap.devices
                 SettingsSectionId.EDITORS -> cap.editors
@@ -186,6 +187,9 @@ object SettingsCatalog {
         }
         if (cap.hasDeletableBots) {
             list += SettingsSearchEntry(SettingsSectionId.AGENTS, "bots", "Bots", "Manage or delete custom bots", listOf("bots", "delete bot", "agent"))
+        }
+        if (cap.sandbox) {
+            list += SettingsSearchEntry(SettingsSectionId.AGENTS, "sandbox", "Sandbox", "What agent CLIs may write, read and reach", listOf("sandbox", "shield", "bwrap", "landlock", "seatbelt", "strict", "workspace", "writable", "network"))
         }
         if (cap.approvalcards) {
             list += SettingsSearchEntry(SettingsSectionId.AGENTS, "permissions", "Permissions", "Saved tool approval grants", listOf("permissions", "grants", "approval", "revoke", "tools", "allow"))

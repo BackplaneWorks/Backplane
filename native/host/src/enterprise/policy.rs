@@ -2189,6 +2189,8 @@ impl PolicyState {
                     | "thread.queue"
                     | "thread.work"
                     | "thread.context"
+                    | "sandbox.page"
+                    | "sandbox.thread"
                     | "bots.list"
                     | "presence.get"
                     | "bot.tasks.get"

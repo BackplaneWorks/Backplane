@@ -54,7 +54,7 @@ use K::*;
 /// Every variant `change` renames; the test below checks each field against codec's wire names.
 /// Requests to a thing elsewhere: only these may go to a linked machine (thread.delete is not one: law far_no_delete).
 pub const METHODS: &[&str] = &["turn.start", "turn.interrupt", "ask.answer", "queue.move", "queue.remove", "queue.resume", "queue.steer", "queue.edit",
-    "thread.settle", "thread.unsettle", "thread.back", "thread.rename", "thread.btw", "thread.modes", "thread.planonce", "thread.provider", "thread.effort", "thread.speed", "thread.context", "thread.context.mcp", "bots.space", "bots.routine_run",
+    "thread.settle", "thread.unsettle", "thread.back", "thread.rename", "thread.btw", "thread.modes", "thread.planonce", "thread.provider", "thread.effort", "thread.speed", "thread.context", "thread.context.mcp", "sandbox.thread", "bots.space", "bots.routine_run",
     "thread.create", "thread.fork", "thread.archive", "thread.unarchive", "thread.pin", "thread.unpin",
     "project.add", "project.new", "project.remove", "fs.list", "fs.mkdir", "fs.find", "thread.detach", "todos.edit", "viewer.state", "boards.list",
     // never `kicad.open` (the viewer's "Open the KiCad app instead" opens a synced mirror in local KiCad via kicad/remote.rs::open_for_thread, #2378)

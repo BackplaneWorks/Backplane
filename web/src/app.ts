@@ -1,4 +1,5 @@
 import { openEditor } from "./editor";
+import { SandboxBadge, type SandboxAct, type SandboxPage, type SandboxThread } from "./sandbox";
 import {connectKeys,matchesKey,refreshKeys} from "./keybinds";
 // Backplane Web UI main shell matching GPUI native-chat.png:
 // Unified top bar (breadcrumb, STATE dot+word, Pin/Settle with icons, command box, gear),
@@ -304,7 +305,16 @@ function mountApp(): void {
   threadMenuPop.setAttribute("data-testid", "thread-menu");
   menuWrap.append(threadMenuBtn, threadMenuPop);
 
-  topActs.append(pinBtn, settleBtn, menuWrap);
+  // The OS sandbox this thread's agent runs in: shield, profile and mechanism; a press shows what it allows.
+  const sandboxAct: SandboxAct = (action, value, fields, project) => hub.rpc<SandboxPage>("sandbox.page.act", { action, value, fields, project });
+  const sandboxBadge = new SandboxBadge({
+    thread: () => (hub.hasFeature("sandbox") ? selectedThreadId : ""),
+    load: (thread) => hub.rpc<SandboxThread>("sandbox.thread", { thread }),
+    act: sandboxAct,
+    openSettings: () => { void settings.open("agents"); },
+  });
+
+  topActs.append(sandboxBadge.el, pinBtn, settleBtn, menuWrap);
 
   // Right controls: Improvements, command box, settings gear
   const topRight = document.createElement("div");
@@ -780,7 +790,7 @@ function mountApp(): void {
       }
       draftStore.clear(bot.thread);
       if (selectedThreadId === bot.thread) {
-        selectedThreadId = "";
+        selectedThreadId = ""; void sandboxBadge.refresh();
         composer.setDraft("", false, false);
         composer.setAttachments([]);
         chat.setThread(null, [], false, null, null);
@@ -1680,6 +1690,10 @@ function mountApp(): void {
     onMcpAct: async (action, value, ui, fields, extra) => hub.rpc("mcp.page.act", { action, value, ui, fields, ...(extra ?? {}) }),
     hasSkills: () => hub.hasFeature("skillsettings"),
     onSkillsPage: async (ui, fields) => hub.rpc("skill.page", { ui, fields }),
+    hasSandbox: () => hub.hasFeature("sandbox"),
+    onSandboxPage: async () => hub.rpc<SandboxPage>("sandbox.page", {}),
+    onSandboxAct: sandboxAct,
+    onSandboxChanged: () => sandboxBadge.soon(0),
     onSkillsAct: async (action, value, ui, fields) => hub.rpc("skill.page.act", { action, value, ui, fields }),
     onLoadLimits: async editors => hub.rpc("limits.get", {editors, thread:selectedThreadId}),
     onLoadEnterprise: async () => hub.rpc("enterprise", { op: "status" }),
@@ -2770,7 +2784,7 @@ function mountApp(): void {
       // a reconnect while a project's home is on show: the thread under it is opened again, the home stays
       await openThread(targetId, homeProjectId !== "");
     } else {
-      selectedThreadId = "";
+      selectedThreadId = ""; void sandboxBadge.refresh();
       workStrip.set("", null);
       subView.moved("");
       queueStrip.set("", null);
@@ -2851,6 +2865,7 @@ function mountApp(): void {
     const otherThread = selectedThreadId !== threadId;
     const prevThreadId = selectedThreadId;
     selectedThreadId = threadId;
+    if (otherThread) void sandboxBadge.refresh();
     if (otherThread) {
       const next = draftStore.switchThread(prevThreadId, threadId, composer.getDraft(), composer.getAttachments());
       composer.setDraft(next.text, false, false);
@@ -3464,6 +3479,7 @@ function mountApp(): void {
         applyNoProvider(parseNoProvider(info["provider.notice"]));
       }
       if(info["keybinds.changed"]) refreshKeys();
+      if (Object.prototype.hasOwnProperty.call(info, "sandbox.caps")) sandboxBadge.soon();
       mgmt.handleInfo(info);
       if ((homeProjectId || selectedThreadId || selectedSwarmId) && frameAffectsRail(frame as Record<string, unknown>)) {
         scheduleRailRefresh();
@@ -3478,6 +3494,8 @@ function mountApp(): void {
       return;
     }
     if (frame.t !== "d") return;
+    // a start, a stop or a settings change may have changed the thread's sandbox; many deltas make one question
+    if (selectedThreadId) sandboxBadge.soon(2500);
     const p = frame as DataPush;
     if (p.k === "info") {
       settings.refreshMcpIfOpen();

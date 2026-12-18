@@ -104,7 +104,7 @@ enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {
             return .enterprise
         case "notifications", "notify", "alerts", "timezone":
             return .notifications
-        case "agents", "permissions", "bots", "cats", "mcp", "skills", "rules", "writing":
+        case "agents", "permissions", "sandbox", "bots", "cats", "mcp", "skills", "rules", "writing":
             return .agents
         case "voice", "ring", "audio":
             return .voice
@@ -167,6 +167,7 @@ struct SettingsCapabilities: Equatable {
     var accounts: Bool = false
     var mcpsettings: Bool = false
     var approvalcards: Bool = false
+    var sandbox: Bool = false
     var cats: Bool = false
     var hasDeletableBots: Bool = false
     var voice: Bool = false
@@ -230,7 +231,7 @@ enum SettingsCatalog {
             case .accounts:
                 return cap.accounts
             case .agents:
-                return cap.cats || cap.hasDeletableBots || cap.approvalcards || cap.mcpsettings
+                return cap.cats || cap.hasDeletableBots || cap.approvalcards || cap.mcpsettings || cap.sandbox
             case .voice:
                 return cap.voice || cap.ring
             case .machines:
@@ -292,6 +293,9 @@ enum SettingsCatalog {
         }
         if cap.hasDeletableBots {
             list.append(SettingsSearchEntry(.agents, "bots", "Bots", subtitle: "Manage or delete custom bots", keywords: ["bots", "delete bot", "agent"]))
+        }
+        if cap.sandbox {
+            list.append(SettingsSearchEntry(.agents, "sandbox", "Sandbox", subtitle: "What agent CLIs may write, read and reach", keywords: ["sandbox", "shield", "bwrap", "landlock", "seatbelt", "strict", "workspace", "writable", "network"]))
         }
         if cap.approvalcards {
             list.append(SettingsSearchEntry(.agents, "permissions", "Permissions", subtitle: "Saved tool approval grants", keywords: ["permissions", "grants", "approval", "revoke", "tools", "allow"]))

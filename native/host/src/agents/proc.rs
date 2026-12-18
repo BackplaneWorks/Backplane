@@ -749,13 +749,19 @@ pub fn reaper_main() -> i32 {
 
 /// What a person's real agent runs with (SIDE-BY-SIDE.md check 6): the real HOME and the PATH worked out from it; every `BACKPLANE_*` of this hub is removed from its environment.
 pub struct PersonChild { pub home: PathBuf, pub path: std::ffi::OsString }
-pub fn spawn(program: &Path, args: &[String], cwd: &Path, extra_path: Option<&Path>, env: &[(String, String)]) -> std::io::Result<Proc> { spawn_with(crate::proc::Kind::Agent, None, program, args, cwd, extra_path, env, vec![]) }
+pub fn spawn(program: &Path, args: &[String], cwd: &Path, extra_path: Option<&Path>, env: &[(String, String)]) -> std::io::Result<Proc> { spawn_with(crate::proc::Kind::Agent, None, program, args, cwd, extra_path, env, vec![], None) }
 /// `spawn`, holding `keep` (files the agent reads) until the process ends.
-pub fn spawn_holding(program: &Path, args: &[String], cwd: &Path, extra_path: Option<&Path>, env: &[(String, String)], keep: Vec<RunFile>) -> std::io::Result<Proc> { spawn_with(crate::proc::Kind::Agent, None, program, args, cwd, extra_path, env, keep) }
+pub fn spawn_holding(program: &Path, args: &[String], cwd: &Path, extra_path: Option<&Path>, env: &[(String, String)], keep: Vec<RunFile>) -> std::io::Result<Proc> { spawn_with(crate::proc::Kind::Agent, None, program, args, cwd, extra_path, env, keep, None) }
+/// An agent CLI for a thread's turn, inside the OS sandbox `sandbox` describes (agents/sandbox: None runs it as `spawn_holding` or `spawn_person_holding` would).
+/// The launcher goes between the memory scope and the agent, below the copy guard; the agent's pipes, group, environment and exit are its own as before.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_boxed(sandbox: Option<&super::sandbox::Launch>, person: Option<&PersonChild>, program: &Path, args: &[String], cwd: &Path, extra_path: Option<&Path>, env: &[(String, String)], keep: Vec<RunFile>) -> std::io::Result<Proc> {
+    spawn_with(if person.is_some() { crate::proc::Kind::PersonTurn } else { crate::proc::Kind::Agent }, person, program, args, cwd, if person.is_some() { None } else { extra_path }, env, keep, sandbox)
+}
 /// The only place a REAL agent CLI is made on a copy (`Kind::PersonTurn`, refused unless `copy::person_turn_allowed()`); the actor calls it only for a turn the person started.
-pub fn spawn_person(person: &PersonChild, program: &Path, args: &[String], cwd: &Path, env: &[(String, String)]) -> std::io::Result<Proc> { spawn_with(crate::proc::Kind::PersonTurn, Some(person), program, args, cwd, None, env, vec![]) }
+pub fn spawn_person(person: &PersonChild, program: &Path, args: &[String], cwd: &Path, env: &[(String, String)]) -> std::io::Result<Proc> { spawn_with(crate::proc::Kind::PersonTurn, Some(person), program, args, cwd, None, env, vec![], None) }
 /// `spawn_person`, holding `keep` until the process ends.
-pub fn spawn_person_holding(person: &PersonChild, program: &Path, args: &[String], cwd: &Path, env: &[(String, String)], keep: Vec<RunFile>) -> std::io::Result<Proc> { spawn_with(crate::proc::Kind::PersonTurn, Some(person), program, args, cwd, None, env, keep) }
+pub fn spawn_person_holding(person: &PersonChild, program: &Path, args: &[String], cwd: &Path, env: &[(String, String)], keep: Vec<RunFile>) -> std::io::Result<Proc> { spawn_with(crate::proc::Kind::PersonTurn, Some(person), program, args, cwd, None, env, keep, None) }
 #[allow(clippy::too_many_arguments)]
 /// TEST HUBS ONLY: the OpenAI key variables a Codex child of a hub running stand-in agents (`BACKPLANE_AGENTS`, the stand-in folder) must not
 /// inherit from the shell that started the hub, so a lane's paid test key (the vault's `openai-test-api-key`) never reaches a Codex the hub
@@ -768,7 +774,7 @@ pub fn no_api_key(program: &Path, test_hub: bool) -> &'static [&'static str] {
     let stem = program.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
     if stem == "codex" || stem.starts_with("codex-") { &["OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORG_ID", "OPENAI_ORGANIZATION", "OPENAI_PROJECT"] } else { &[] }
 }
-fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &Path, args: &[String], cwd: &Path, extra_path: Option<&Path>, env: &[(String, String)], keep: Vec<RunFile>) -> std::io::Result<Proc> {
+fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &Path, args: &[String], cwd: &Path, extra_path: Option<&Path>, env: &[(String, String)], keep: Vec<RunFile>, sandbox: Option<&super::sandbox::Launch>) -> std::io::Result<Proc> {
     let args: Vec<String> = args.iter().map(|a| crate::settings::mask::mask(a)).collect(); // settings lane: Spawn.agent masks every launch argument
     // Windows: an npm shim runs as what it starts, and nothing else goes through cmd.exe or sh with arguments they would change (`plan`)
     // a test's stand-in (a script in the stand-in folder `extra_path`, started through bp-sh) gets its arguments as given (`plan_for`)
@@ -785,7 +791,7 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     // its own memory scope (memscope.rs): a runaway it starts is killed alone, never the hub's scope with every agent in it
     // a launch that fails for its scope (an older systemd, no user manager) starts again unscoped (memscope::spawn), never failing the agent
     let make = |wrap: Option<Vec<String>>| {
-    let mut c = crate::proc::tokio_cmd_in(kind, &program, wrap); crate::memscope::raise_oom(&mut c);
+    let mut c = crate::proc::tokio_cmd_boxed(kind, &program, wrap, sandbox.map_or(&[][..], |s| &s.prefix)); crate::memscope::raise_oom(&mut c);
     c.args(&pre).args(&args).current_dir(cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     // production: the agent runs with the merged PATH (its own children find node, git...); a test's stand-in folder comes first on the hub's own
     let mut path: Option<Vec<PathBuf>> = if person.is_none() && extra_path.is_none() {
@@ -806,6 +812,8 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
         None => { if let Some(o) = OWNER.get() { c.env("BACKPLANE_AGENT_OWNER", o).env("BACKPLANE_LOCK_HOME", o); } } // scripts/bp-lock.sh finds its hub by it (never BACKPLANE_HOME: proc::HUB_ONLY)
         Some(p) => { let (remove, set) = super::person::child_env(&p.home, &p.path, std::env::vars_os()); for k in remove { c.env_remove(k); } for (k, v) in set { c.env(k, v); } } // no BACKPLANE_* (so no owner mark either: PDEATHSIG ends it with the hub)
     }
+    // the sandbox's own variables last (Strict's private TMPDIR, the mark an agent can read to know where it runs)
+    if let Some(sb) = sandbox { for (k, v) in &sb.env { c.env(k, v); } }
     // Linux: the kernel kills the agent when the hub dies (PDEATHSIG); Windows: its Job Object does. Elsewhere the `reaper` watcher does (the whole group, grandchildren included).
     crate::plat::proc::agent_group(&mut c);
     c };

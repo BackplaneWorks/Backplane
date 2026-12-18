@@ -6547,6 +6547,48 @@ gpui.editor.opened	Opened on host desktop	ホストのデスクトップで開�
 gpui.editor.failed	Could not start editor	エディターを起動できませんでした	No se pudo iniciar el editor
 gpui.editor.close	Esc to close	Esc で閉じる	Esc para cerrar
 gpui.editor.choose	Choose editor	エディターを選択	Elegir editor
+sandbox.title	Sandbox	サンドボックス	Sandbox
+sandbox.now	Now	現在	Ahora
+sandbox.recheck	Check again	再確認	Comprobar de nuevo
+sandbox.profile	Profile	プロファイル	Perfil
+sandbox.strict	Strict	厳格	Estricto
+sandbox.workspace.allows	Workspace allows	Workspace で許可されること	Workspace permite
+sandbox.strict.allows	Strict allows	厳格で許可されること	Estricto permite
+sandbox.rw.title	Extra writable folders	追加の書き込み可能フォルダー	Carpetas adicionales con escritura
+sandbox.ro.title	Extra readable folders	追加の読み取り可能フォルダー	Carpetas adicionales de lectura
+sandbox.rw.add	Add a writable folder	書き込み可能フォルダーを追加	Añadir una carpeta con escritura
+sandbox.ro.add	Add a readable folder	読み取り可能フォルダーを追加	Añadir una carpeta de lectura
+sandbox.machine	What this machine can enforce	このマシンで強制できること	Lo que este equipo puede imponer
+sandbox.this.machine	This machine	このマシン	Este equipo
+sandbox.own	Own profile	独自のプロファイル	Perfil propio
+sandbox.partly	Partly	一部	En parte
+sandbox.writable.now	Writable now	現在書き込み可能	Escritura permitida ahora
+sandbox.set.by	Set by	設定元	Definido por
+sandbox.enforced.by	Enforced by	強制する仕組み	Impuesto por
+sandbox.writes	Writes	書き込み	Escribe
+sandbox.reads	Reads	読み取り	Lee
+sandbox.blocked.thread	Blocked in this thread	このスレッドでブロックされた操作	Bloqueado en este hilo
+sandbox.blocked.count	blocked	件ブロック	bloqueados
+sandbox.not.changed	Not changed	変更されませんでした	Sin cambios
+sandbox.checking	Checking what this machine can enforce…	このマシンで強制できることを確認中…	Comprobando lo que este equipo puede imponer…
+sandbox.off.badge	Sandbox off	サンドボックス オフ	Sandbox desactivado
+sandbox.settings	Sandbox settings	サンドボックス設定	Ajustes del sandbox
+sandbox.no.answer	The hub did not answer.	ハブから応答がありません。	El hub no respondió.
+sandbox.search.detail	What agent CLIs may write, read and reach on this machine.	エージェント CLI がこのマシンで書き込み・読み取り・接続できる範囲。	Lo que las CLI de agentes pueden escribir, leer y alcanzar en este equipo.
+sandbox.applies	Changes apply the next time a thread's agent starts. A running agent keeps the sandbox it started in.	変更はスレッドのエージェントが次に起動するときに適用されます。実行中のエージェントは起動時のサンドボックスのままです。	Los cambios se aplican la próxima vez que se inicie el agente de un hilo. Un agente en ejecución conserva el sandbox con el que se inició.
+sandbox.blurb.off	No sandbox. Agents can change any file you can.	サンドボックスなし。エージェントはあなたが変更できるすべてのファイルを変更できます。	Sin sandbox. Los agentes pueden cambiar cualquier archivo que tú puedas.
+sandbox.blurb.workspace	Agents write only the project and their own state, and read everything.	エージェントはプロジェクトと自身の状態にのみ書き込み、すべてを読み取れます。	Los agentes solo escriben en el proyecto y en su propio estado, y lo leen todo.
+sandbox.blurb.strict	Workspace, and everything outside the project and toolchains is hidden. Agents do not start if this machine cannot enforce it.	Workspace に加え、プロジェクトとツールチェーン以外をすべて隠します。このマシンで強制できない場合、エージェントは起動しません。	Workspace, y además se oculta todo lo que esté fuera del proyecto y las herramientas. Los agentes no se inician si este equipo no puede imponerlo.
+sandbox.net.on	On. Agents reach the internet.	オン。エージェントはインターネットに接続できます。	Activada. Los agentes acceden a internet.
+sandbox.net.off	Off. No internet for agents, so cloud models stop answering; Backplane's own tools stay reachable.	オフ。エージェントはインターネットに接続できないため、クラウドのモデルは応答しなくなります。Backplane 自身のツールには引き続き接続できます。	Desactivada. Los agentes no tienen internet, así que los modelos en la nube dejan de responder; las herramientas de Backplane siguen accesibles.
+sandbox.rw.none	None. Agents write only the project, their own state and temporary files.	なし。エージェントはプロジェクト、自身の状態、一時ファイルにのみ書き込みます。	Ninguna. Los agentes solo escriben en el proyecto, en su propio estado y en archivos temporales.
+sandbox.ro.none	None. Strict hides everything in your home folder but the project and toolchains.	なし。厳格ではホームフォルダー内のプロジェクトとツールチェーン以外をすべて隠します。	Ninguna. Estricto oculta todo lo que hay en tu carpeta personal salvo el proyecto y las herramientas.
+sandbox.rw.some	Agents may also write these, in every project.	エージェントはすべてのプロジェクトでこれらにも書き込めます。	Los agentes también pueden escribir en estas, en todos los proyectos.
+sandbox.ro.some	Strict agents may also read these.	厳格のエージェントはこれらも読み取れます。	Los agentes en Estricto también pueden leer estas.
+sandbox.path.note	A full path, or ~/ for your home folder. System folders and folders with logins or keys are refused.	フルパス、またはホームフォルダーを表す ~/。システムフォルダーやログイン情報・鍵を含むフォルダーは拒否されます。	Una ruta completa, o ~/ para tu carpeta personal. Se rechazan las carpetas del sistema y las que contienen credenciales o claves.
+sandbox.projects.note	A project can have a profile of its own. Default follows the choice above.	プロジェクトごとに独自のプロファイルを設定できます。「デフォルト」は上の選択に従います。	Un proyecto puede tener su propio perfil. Predeterminado sigue la elección de arriba.
+sandbox.headline.off	Not sandboxed: the sandbox is off.	サンドボックスなし: サンドボックスはオフです。	Sin sandbox: el sandbox está desactivado.
+sandbox.headline.blocked	Blocked: Strict cannot be enforced on this machine, so agents do not start.	ブロック: このマシンでは厳格を強制できないため、エージェントは起動しません。	Bloqueado: Estricto no se puede imponer en este equipo, así que los agentes no se inician.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

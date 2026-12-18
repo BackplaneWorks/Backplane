@@ -251,6 +251,7 @@ struct DataSettingsView: View {
             accounts: client.has("accounts"),
             mcpsettings: client.has("mcpsettings"),
             approvalcards: client.has("approvalcards"),
+            sandbox: client.has("sandbox"),
             cats: client.has("cats"),
             hasDeletableBots: client.bots.contains(where: { $0.delete }),
             voice: client.has("voice"),
@@ -929,6 +930,15 @@ struct DataSettingsPageView: View {
         }
 
         DataFocusSettingsCard(client: client)
+
+        if client.has("sandbox") {
+            DSettingsCard(Tr.t("Sandbox")) {
+                DSettingsBlockRow(title: nil, highlighted: isLit("sandbox")) {
+                    DataSandboxSection(client: client)
+                }
+                .id("sandbox")
+            }
+        }
 
         if client.has("approvalcards") {
             DSettingsCard(Tr.k("approval.grants.head")) {

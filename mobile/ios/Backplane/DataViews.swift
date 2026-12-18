@@ -2166,6 +2166,9 @@ struct DataThreadView: View {
                 threadTitle
             }.dflat()
             ToolbarItem(placement: .topBarTrailing) {
+                DataSandboxBadge(client: client, thread: id, state: thread?.state ?? "")
+            }.dflat()
+            ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 0) {
                     if client.streamer { StreamerBadge(compact: true) }
                     if let b = buy {

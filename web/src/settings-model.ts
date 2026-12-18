@@ -311,6 +311,7 @@ export const SETTINGS_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
   "accounts-providers": ["accounts", "api key", "token", "secret", "credential", "vault", "claude", "codex", "antigravity", "grok", "openai", "signin", "fallback", "failover"],
   "enterprise-status": ["enterprise", "cloud", "sso", "autolink", "sync", "remote", "hub"],
   "agents-permissions": ["permissions", "grants", "approval", "approvals", "revoke", "allow", "tool"],
+  "agents-sandbox": ["sandbox", "shield", "bwrap", "bubblewrap", "landlock", "seatbelt", "strict", "workspace", "writable", "isolation", "network"],
   "agents-skills": ["skill", "skills", "custom", "skill.md", "bundled", "workflow", "autocomplete", "prompt", "instructions"],
   "voice-recordings": ["ring", "pebble", "voice", "mic", "microphone", "dictation", "whisper", "note", "recording", "play", "hear", "transcribe", "audio"],
   "machines-this-browser": ["logout", "sign out", "session", "cookie", "revoke"],
