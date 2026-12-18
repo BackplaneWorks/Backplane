@@ -485,6 +485,6 @@ mod tests {
           assert_eq!(s.tmp[1..].to_vec(), mac, "then only this user's own on a Mac");
           assert!(!shown_writable(&s, &p, &cx, true).0.contains(&t), "bwrap's own /tmp is no folder to list"); }
         assert_eq!(s.tmp[0], t, "its own first"); assert!(!s.tmp.iter().any(|p| SHARED_TMP.iter().any(|x| real(Path::new(x)).is_some_and(|r| &r == p))), "and not the machine's shared one: {:?}", s.tmp);
-        for p in [t, std::env::temp_dir().join(format!("backplane-agent-t-{}-c", std::process::id()))] { let _ = std::fs::remove_dir(p); }
+        for p in [Some(t), private_tmp(&hub, &format!("t-{}-c", std::process::id()))].into_iter().flatten() { let _ = std::fs::remove_dir(p); }
     }
 }

@@ -6751,3 +6751,4 @@ sandbox.path.note = Una ruta completa, o ~/ para tu carpeta personal. Se rechaza
 sandbox.projects.note = Un proyecto puede tener su propio perfil. Predeterminado sigue la elección de arriba.
 sandbox.headline.off = Sin sandbox: el sandbox está desactivado.
 sandbox.headline.blocked = Bloqueado: Estricto no se puede imponer en este equipo, así que los agentes no se inician.
+sandbox.not.enforced = No aplicado

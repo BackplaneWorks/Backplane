@@ -89,7 +89,7 @@ mod tests {
     #[test] fn the_socket_leads_to_the_port_and_back() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let port = l.local_addr().unwrap().port();
         std::thread::spawn(move || { for mut s in l.incoming().flatten() { let mut b = String::new(); s.read_to_string(&mut b).unwrap(); s.write_all(format!("heard {b}").as_bytes()).unwrap(); } });
-        let dir = std::env::temp_dir().join(format!("bp-sbx-bridge-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::plat::tmp::dir("sbx-bridge"); // (a long folder: `outside` then keeps its socket in the short one it makes itself)
         let sock = outside(&dir, port).expect("a socket");
         assert_eq!(outside(&dir, port).as_ref(), Some(&sock), "asked again, the same socket");
         let mut u = std::os::unix::net::UnixStream::connect(&sock).unwrap();
