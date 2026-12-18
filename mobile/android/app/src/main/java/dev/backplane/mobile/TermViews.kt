@@ -43,7 +43,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
@@ -268,7 +267,7 @@ internal fun TermFull(key: String, title0: String, back: () -> Unit) {
                     selection = sc.vt.lines(scroll).joinToString("\n") { line -> line.runs.joinToString("") { it.text }.trimEnd() }.trimEnd()
                 })
                 DropdownMenuItem({ Text(Msg.android_paste, fontFamily = BpUi) }, { menu = false; paste() }, Modifier.testTag("term.menu.paste"))
-                DropdownMenuItem({ Text(Msg.android_term_copy, fontFamily = BpUi) }, { menu = false; clip.setText(AnnotatedString(sc.vt.lines(scroll).joinToString("\n") { l -> l.runs.joinToString("") { it.text } }.trimEnd())) }, Modifier.testTag("term.menu.copy"))
+                DropdownMenuItem({ Text(Msg.android_term_copy, fontFamily = BpUi) }, { menu = false; copyToClipboard(ctx, sc.vt.lines(scroll).joinToString("\n") { l -> l.runs.joinToString("") { it.text } }.trimEnd()) }, Modifier.testTag("term.menu.copy"))
             }
             selection?.let { value ->
                 AlertDialog(onDismissRequest = { selection = null },
@@ -314,7 +313,7 @@ internal fun TermFull(key: String, title0: String, back: () -> Unit) {
             if (machine != null) {
                 K(Tr.t("Copy"), tag = "Copy") {
                     val visible = sc.vt.lines(scroll).joinToString("\n") { line -> line.runs.joinToString("") { it.text }.trimEnd() }
-                    clip.setText(AnnotatedString(visible.trimEnd()))
+                    copyToClipboard(ctx, visible.trimEnd())
                 }
                 K(Msg.android_paste, tag = "Paste") { paste() }
             }

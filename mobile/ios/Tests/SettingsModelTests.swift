@@ -173,6 +173,8 @@ do {
     choice.receive(true)
     expect(choice.on && !choice.pending, "remote switch")
     let mask = StreamerMask([("private-box", "machine"), ("prototype", "Project 1")])
+    expect(mask.shown("Call +1 415 55…") == "Call •••…", "truncated phone")
+    expect(mask.shown("Call +1 415 55...") == "Call •••...", "truncated phone ASCII")
     expect(mask.shown("private-box Prototype") == "machine Project 1", "inventory")
     let inventory = StreamerMask([("Studio", "account 1")], slots: ["docs": "Project 1", "test": "Group 1"], accounts: ["Studio"])
     expect(inventory.shown("Docs") == "Project 1" && inventory.shown("test") == "Group 1", "short and generic slots")

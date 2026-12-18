@@ -1888,9 +1888,9 @@ private fun Modifier.replySwipe(r: DReplyRef?, reply: (DReplyRef) -> Unit): Modi
 /** Long-press on a message: Reply and Copy (the desktop's two under a message), then whatever else it has. */
 @Composable
 private fun ReplyMenuItems(e: DEntry, r: DReplyRef?, close: () -> Unit, reply: (DReplyRef) -> Unit, delete: (() -> Unit)? = null) {
-    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+    val copyContext = androidx.compose.ui.platform.LocalContext.current
     r?.let { DropdownMenuItem({ Text(Msg.reply_action, fontFamily = BpUi) }, { close(); reply(it) }, Modifier.testTag("thread.entry.reply.menu"), leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, null) }) }
-    if (e.text.isNotEmpty()) DropdownMenuItem({ Text(Msg.common_copy, fontFamily = BpUi) }, { close(); clip.setText(androidx.compose.ui.text.AnnotatedString(e.text)) }, Modifier.testTag("thread.entry.copy"), leadingIcon = { Icon(Icons.Default.ContentCopy, null) })
+    if (e.text.isNotEmpty()) DropdownMenuItem({ Text(Msg.common_copy, fontFamily = BpUi) }, { close(); copyToClipboard(copyContext, e.text) }, Modifier.testTag("thread.entry.copy"), leadingIcon = { Icon(Icons.Default.ContentCopy, null) })
     // Delete message (feature `delete`): asked first (DeleteMessageDialog)
     delete?.let { d -> DropdownMenuItem({ Text(Msg.thread_msg_delete, fontFamily = BpUi, color = dcs.error) }, { close(); d() }, Modifier.testTag("thread.entry.delete"), leadingIcon = { Icon(Icons.Default.Delete, null, tint = dcs.error) }) }
 }
@@ -2394,7 +2394,7 @@ private fun AskCard(tid: String, e: DEntry) {
     var revision by remember(e.id) { mutableStateOf("") }
     var expanded by remember(e.id) { mutableStateOf(false) }
     var copied by remember(e.id) { mutableStateOf(false) }
-    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+    val copyContext = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val isPlan = a?.kind == "plan"
     val isInput = a?.kind == "input"
@@ -2422,7 +2422,7 @@ private fun AskCard(tid: String, e: DEntry) {
                     }
                     Spacer(Modifier.weight(1f))
                     DBtn(if (copied) Msg.mobile_plan_copied else Msg.common_copy, false, small = true, modifier = Modifier.testTag("ask.copy")) {
-                        clip.setText(androidx.compose.ui.text.AnnotatedString(content))
+                        copyToClipboard(copyContext, content)
                         copied = true
                         scope.launch { kotlinx.coroutines.delay(1500); copied = false }
                     }

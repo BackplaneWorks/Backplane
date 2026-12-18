@@ -37,8 +37,14 @@ import kotlinx.coroutines.launch
 
 /** The system clipboard, written from the tap that asked for it. */
 fun copyToClipboard(ctx: android.content.Context, text: String) {
-    (ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-        .setPrimaryClip(android.content.ClipData.newPlainText("Backplane", Copy.exact(text)))
+    val clip = android.content.ClipData.newPlainText("Backplane", Copy.exact(text))
+    if (DataClient.streamer) {
+        // Preserve the exact paste payload while hiding the Android 13+ system preview.
+        clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    ctx.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(clip)
 }
 
 /** Whether the button was used within Copy.SHOWN_MS: the check shows, then goes by itself (one recomposition, no loop). */

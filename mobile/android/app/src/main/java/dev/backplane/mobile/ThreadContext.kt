@@ -88,8 +88,7 @@ internal fun ThreadContextSheet(thread: String, close: () -> Unit) {
                             item {
                                 Text(Tr.t("Backplane’s launch prompt. Native files are loaded by the provider."))
                                 TextButton(onClick = {
-                                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Backplane", data.optString("prompt")))
+                                    copyToClipboard(context, data.optString("prompt"))
                                 }) { Text(Tr.t("Copy prompt")) }
                             }
                             val sections = data.optJSONObject("sections")
