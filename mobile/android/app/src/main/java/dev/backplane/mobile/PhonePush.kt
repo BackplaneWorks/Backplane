@@ -74,9 +74,27 @@ object PhonePush {
         }.addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val open = android.app.PendingIntent.getActivity(app, key.hashCode(), intent, android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
         val channelId = channel(o, soundOn)
-        val n = android.app.Notification.Builder(app, channelId).setSmallIcon(R.drawable.ic_stat).setColor(0xff2475c8.toInt()).setContentTitle(o.optString("title").ifEmpty { "Backplane" })
-            .setVisibility(android.app.Notification.VISIBILITY_PRIVATE).setContentText(Tr.t(o.optString("body"))).setStyle(android.app.Notification.BigTextStyle().bigText(Tr.t(o.optString("body")))).apply { if (tid.isNotEmpty()) setGroup("$hub:$tid") }.setNumber(o.optInt("badge")).setContentIntent(open).setAutoCancel(true).apply {
-                if (ask.isNotEmpty()) addAction(android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?, Msg.viewer_review, open).build())
+        val title = o.optString("title").ifEmpty { "Backplane" }
+        val body = Tr.t(o.optString("body"))
+        val review = ask.isNotEmpty()
+        val n = android.app.Notification.Builder(app, channelId)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setColor(when {
+                review -> 0xffb55d00.toInt()
+                o.optString("kind") == "done" -> 0xff147549.toInt()
+                else -> 0xff2475c8.toInt()
+            })
+            .setVisibility(android.app.Notification.VISIBILITY_PRIVATE)
+            .setContentTitle(if (review) body.ifEmpty { title } else title)
+            .setContentText(if (review) title else body)
+            .setStyle(android.app.Notification.BigTextStyle().bigText(if (review) "$body\n$title" else body))
+            .setNumber(o.optInt("badge")).setContentIntent(open).setAutoCancel(true)
+            .apply {
+                if (tid.isNotEmpty()) setGroup("$hub:$tid")
+                if (review) {
+                    setSubText(Msg.viewer_review)
+                    addAction(android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?, Msg.viewer_review, open).build())
+                } else if (o.optString("kind") == "done") setSubText(Tr.t("Finished"))
             }.build()
         nm.notify(tag(hub), key.hashCode(), n)
     }
