@@ -2,6 +2,9 @@ import Foundation
 
 // Swarms (docs/SWARM.md, Client data; feature `swarm`): a permanent room whose members are threads. The hub's data as typed values and the few
 // decisions the phone makes from it, each a pure function with a test (Tests/SwarmModelTests.swift; Foundation only, compiled alone).
+// A swarm across linked machines (the hub's bots/xswarm.rs) is drawn in the hub's own words, the same on every client: a member elsewhere has a
+// `machine` (its badge, `@Desk`, on its chip, posts and claims; a member here has none), `room.sync` says where the swarm runs and what is wrong
+// or was just put right, a claim has its `line`, and the sheets offer the hub's `places` (This machine, then each linked one).
 
 private extension KeyedDecodingContainer {
     func s(_ k: Key) -> String { (try? decode(String.self, forKey: k)) ?? "" }
@@ -17,18 +20,38 @@ private extension KeyedDecodingContainer {
 /// A row of `swarm.list`.
 struct DSwarmRow: Codable, Equatable, Hashable, Identifiable {
     var id: String; var name: String; var project: String; var goal: String; var state: String; var reason: String; var members: Int; var last: Int
-    enum CodingKeys: String, CodingKey { case id, name, project, goal, state, reason, members, last }
-    init(id: String, name: String, project: String, state: String, members: Int = 0, last: Int = 0) {
-        self.id = id; self.name = name; self.project = project; goal = ""; self.state = state; reason = ""; self.members = members; self.last = last
+    /// one across machines: where, in the hub's line ("2 on Desk", "home: Bench · offline"); "" for a swarm of this machine alone
+    var spans = ""
+    enum CodingKeys: String, CodingKey { case id, name, project, goal, state, reason, members, last, spans }
+    init(id: String, name: String, project: String, state: String, members: Int = 0, last: Int = 0, spans: String = "") {
+        self.id = id; self.name = name; self.project = project; goal = ""; self.state = state; reason = ""; self.members = members; self.last = last; self.spans = spans
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
-        id = c.s(.id); name = c.s(.name); project = c.s(.project); goal = c.s(.goal); state = c.s(.state); reason = c.s(.reason); members = c.n(.members); last = c.n(.last)
+        id = c.s(.id); name = c.s(.name); project = c.s(.project); goal = c.s(.goal); state = c.s(.state); reason = c.s(.reason); members = c.n(.members); last = c.n(.last); spans = c.s(.spans)
     }
 }
+/// Where a member may run, as the hub words it: `value` is the machine's link ("" for this machine); one that does not answer has a `note` and is not `ok`.
+struct DSwarmPlace: Decodable, Equatable, Hashable, Identifiable {
+    var value = "", label = "", note = ""; var ok = true
+    var id: String { value }
+    enum CodingKeys: String, CodingKey { case value, label, note, ok }
+    init(value: String, label: String, note: String = "", ok: Bool = true) { self.value = value; self.label = label; self.note = note; self.ok = ok }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); value = c.s(.value); label = c.s(.label); note = c.s(.note); ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true }
+}
+/// `room.sync` of a swarm across machines: `role` home (this machine orders the board) or replica (a copy of another machine's), `state` live,
+/// reconnecting or offline, and the hub's two lines: `title` (where it runs) and `say` (what is wrong, or was just put right; `tone` warn or ok).
+struct DSwarmSync: Decodable, Equatable {
+    var role = "", state = "", title = "", say = "", tone = ""; var pending = 0
+    enum CodingKeys: String, CodingKey { case role, state, title, say, tone, pending }
+    init(state: String, title: String, say: String = "", tone: String = "") { self.state = state; self.title = title; self.say = say; self.tone = tone }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); role = c.s(.role); state = c.s(.state); title = c.s(.title); say = c.s(.say); tone = c.s(.tone); pending = c.n(.pending) }
+}
 struct DSwarmList: Decodable { var swarms: [DSwarmRow]
-    enum CodingKeys: String, CodingKey { case swarms }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); swarms = (try? c.decode([DSwarmRow].self, forKey: .swarms)) ?? [] } }
+    /// where a new swarm's member may run (empty with no machine linked)
+    var machines: [DSwarmPlace]
+    enum CodingKeys: String, CodingKey { case swarms, machines }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); swarms = (try? c.decode([DSwarmRow].self, forKey: .swarms)) ?? []; machines = (try? c.decode([DSwarmPlace].self, forKey: .machines)) ?? [] } }
 
 /// What opens the swarm screen.
 struct DSwarmRoute: Hashable { var id: String; var name: String }
@@ -36,21 +59,30 @@ struct DSwarmRoute: Hashable { var id: String; var name: String }
 /// `swarm.get`'s room.
 struct DSwarmRoom: Decodable, Equatable {
     var id = "", name = "", kind = "", project = "", goal = "", state = "", reason = "", by = ""
-    enum CodingKeys: String, CodingKey { case id, name, kind, project, goal, state, reason, by }
+    /// a swarm across machines (nil for one that is not)
+    var sync: DSwarmSync?
+    /// where a member may be added (empty with no machine linked: no choice is shown)
+    var places: [DSwarmPlace] = []
+    enum CodingKeys: String, CodingKey { case id, name, kind, project, goal, state, reason, by, sync, places }
     init() {}
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.s(.id); name = c.s(.name); kind = c.s(.kind); project = c.s(.project); goal = c.s(.goal); state = c.s(.state); reason = c.s(.reason); by = c.s(.by)
+        sync = try? c.decodeIfPresent(DSwarmSync.self, forKey: .sync); places = (try? c.decode([DSwarmPlace].self, forKey: .places)) ?? []
     }
 }
 struct DSwarmMember: Decodable, Equatable, Identifiable {
     var member = "", thread = "", name = "", color = "", provider = "", model = "", role = "", state = "", title = ""
+    /// one on another machine: that machine's name ("" here), what is wrong with reaching it ("" while it answers), and the hub's sentence of it
+    /// (its machine, the link's state, when it was last heard)
+    var machine = "", reachSay = "", about = ""
     var id: String { member }
-    enum CodingKeys: String, CodingKey { case member, thread, name, color, provider, model, role, state, title }
-    init(member: String, thread: String, name: String, state: String) { self.member = member; self.thread = thread; self.name = name; self.state = state }
+    enum CodingKeys: String, CodingKey { case member, thread, name, color, provider, model, role, state, title, machine, reachSay, about }
+    init(member: String, thread: String, name: String, state: String, machine: String = "", reachSay: String = "") { self.member = member; self.thread = thread; self.name = name; self.state = state; self.machine = machine; self.reachSay = reachSay }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         member = c.s(.member); thread = c.s(.thread); name = c.s(.name); color = c.s(.color); provider = c.s(.provider); model = c.s(.model); role = c.s(.role); state = c.s(.state); title = c.s(.title)
+        machine = c.s(.machine); reachSay = c.s(.reachSay); about = c.s(.about)
     }
 }
 struct DSwarmPost: Decodable, Equatable, Identifiable {
@@ -59,22 +91,29 @@ struct DSwarmPost: Decodable, Equatable, Identifiable {
     var guardPost = false
     var at = 0
     var copy: [DCopyPiece]?   // its code to copy (the hub's `copy: [{text, cmd}]`, md/copy.rs); nil: Copyable.spans of the text
-    enum CodingKeys: String, CodingKey { case id, from, thread, color, text, tags, reply, mentions, files, images, guardPost = "guard", held, at, copy }
-    init(id: String, from: String = "", text: String = "", tags: [String] = [], files: [String] = [], images: [String] = [], guardPost: Bool = false, held: String = "") {
-        self.id = id; self.from = from; self.text = text; self.tags = tags; self.files = files; self.images = images; self.guardPost = guardPost; self.held = held
+    /// its author's machine ("" for one here)
+    var machine = ""
+    /// made on a copy while the swarm's home is away: it waits to be sent, and says for which machine
+    var pending = false, pendingSay = ""
+    enum CodingKeys: String, CodingKey { case id, from, thread, color, text, tags, reply, mentions, files, images, guardPost = "guard", held, at, copy, machine, pending, pendingSay }
+    init(id: String, from: String = "", text: String = "", tags: [String] = [], files: [String] = [], images: [String] = [], guardPost: Bool = false, held: String = "", machine: String = "", pending: Bool = false) {
+        self.id = id; self.from = from; self.text = text; self.tags = tags; self.files = files; self.images = images; self.guardPost = guardPost; self.held = held; self.machine = machine; self.pending = pending
     }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.s(.id); from = c.s(.from); thread = c.s(.thread); color = c.s(.color); text = c.s(.text); reply = c.s(.reply); held = c.s(.held)
         tags = c.list(.tags); mentions = c.list(.mentions); files = c.list(.files); images = c.list(.images); guardPost = c.b(.guardPost); at = c.n(.at)
         copy = try? c.decode([DCopyPiece].self, forKey: .copy)
+        machine = c.s(.machine); pending = c.b(.pending); pendingSay = c.s(.pendingSay)
     }
 }
 struct DSwarmClaim: Decodable, Equatable {
     var post = "", thread = "", state = ""; var files: [String] = []
-    enum CodingKeys: String, CodingKey { case post, thread, files, state }
-    init(post: String, state: String) { self.post = post; self.state = state }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); post = c.s(.post); thread = c.s(.thread); state = c.s(.state); files = c.list(.files) }
+    /// a swarm across machines: the claim in one line ("held by critic@Desk", "waiting for builder"); `say` is set when its holder's machine is out of reach
+    var line = "", say = ""
+    enum CodingKeys: String, CodingKey { case post, thread, files, state, line, say }
+    init(post: String, state: String, line: String = "", say: String = "") { self.post = post; self.state = state; self.line = line; self.say = say }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); post = c.s(.post); thread = c.s(.thread); state = c.s(.state); files = c.list(.files); line = c.s(.line); say = c.s(.say) }
 }
 /// `swarm.get`: the room, its members with their live state, the posts (oldest first; only those after `since` when it was given) and the open claims.
 struct DSwarmBoard: Decodable, Equatable {
@@ -106,6 +145,8 @@ struct DModelsList: Decodable { var models: [String: [DModelRow]]
 struct DSwarmMemberDraft: Equatable, Identifiable {
     var id = UUID()
     var provider = ""; var model = ""; var role = ""
+    /// the linked machine it is to run on (a place's `value`), "" for this machine
+    var machine = ""
 }
 
 enum Swarm {
@@ -122,19 +163,35 @@ enum Swarm {
 
     /// A re-read after `since` added to what is shown: new posts at the end, a post already shown replaced in place (a held mark may come later).
     static func merge(_ old: [DSwarmPost], _ new: [DSwarmPost]) -> [DSwarmPost] {
-        var out = old; var at = Dictionary(old.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { a, _ in a })
+        // a post that waited for the swarm's home is listed again while it waits, and under its board id once it was sent
+        let kept = old.filter { !$0.pending }
+        var out = kept; var at = Dictionary(kept.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { a, _ in a })
         for p in new { if let i = at[p.id] { out[i] = p } else { at[p.id] = out.count; out.append(p) } }
         return out
     }
     /// What `swarm.get {since}` is given: the newest post shown, "" for the whole board.
-    static func since(_ posts: [DSwarmPost]) -> String { posts.last?.id ?? "" }
+    static func since(_ posts: [DSwarmPost]) -> String { posts.last { !$0.pending }?.id ?? "" }
+
+    /// The badge of a member that runs on another machine: `@<machine>`; nil for a member here (no badge is drawn).
+    static func badge(_ machine: String) -> String? { machine.isEmpty ? nil : "@" + machine }
+    /// Whether a post's author runs on a machine that does not answer now (its badge takes the warning colour).
+    static func off(_ p: DSwarmPost, _ members: [DSwarmMember]) -> Bool { !p.thread.isEmpty && members.contains { $0.thread == p.thread && !$0.reachSay.isEmpty } }
+    /// A claim's line in a swarm across machines, and whether its holder is out of reach; nil for a swarm of one machine (the plain waiting mark is drawn).
+    static func claimLine(_ p: DSwarmPost, _ claims: [DSwarmClaim]) -> (line: String, off: Bool)? {
+        guard let c = claims.first(where: { $0.post == p.id }), !c.line.isEmpty else { return nil }
+        return (c.line, !c.say.isEmpty)
+    }
+    /// A place as its picker row says it: its label, with its note ("Desk · offline").
+    static func placeLabel(_ p: DSwarmPlace) -> String { p.note.isEmpty ? p.label : p.label + " · " + p.note }
+    /// The place a draft is on, as the picker's button says it: the first (This machine) when its machine is not among them.
+    static func placeLabel(_ machine: String, _ places: [DSwarmPlace]) -> String { (places.first { $0.value == machine } ?? places.first).map(placeLabel) ?? "" }
 
     /// How a post is drawn: a synthesis set apart, the hub's own posts grey, a held post dimmed, else a member's or the person's.
     enum Look: Equatable { case synthesis, hub, held, plain }
     static func look(_ p: DSwarmPost) -> Look {
         if p.tags.contains("synthesis") { return .synthesis }
         if p.guardPost { return .hub }
-        if !p.held.isEmpty { return .held }
+        if !p.held.isEmpty || p.pending { return .held }
         return .plain
     }
     /// Whether a swarm post renders as the person's right-aligned user bubble (matching regular thread user messages).
@@ -177,6 +234,7 @@ enum Swarm {
         var o = ["provider": m.provider]
         let model = m.model.trimmingCharacters(in: .whitespaces), role = m.role.trimmingCharacters(in: .whitespacesAndNewlines)
         if !model.isEmpty { o["model"] = model }; if !role.isEmpty { o["role"] = role }
+        if !m.machine.isEmpty { o["machine"] = m.machine }
         return o
     }
     /// `swarm.create`'s parameters; empty goal and seed left out.

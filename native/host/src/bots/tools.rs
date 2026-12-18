@@ -347,7 +347,7 @@ impl Bots {
     #[allow(clippy::too_many_arguments)]
     async fn t_post_a(&self, b: &Bot, now: u64, room: &RoomRef, a: &Value, before: Vec<Value>, later: &mut Option<(Pending, u64)>, said: impl Fn(&RoomRef) -> Res) -> Res {
         let hop = { let w = self.world_read().await; w.hops.get(&b.id).map_or(0, |h| h.now) + 1 };
-        let who = super::swarm::Who { member: b.id.clone(), meta: b.name.to_lowercase(), name: b.name.clone(), thread: b.thread.clone(), hop, bot: true };
+        let who = super::swarm::Who { member: b.id.clone(), meta: b.name.to_lowercase(), name: b.name.clone(), thread: b.thread.clone(), hop, bot: true, mid: String::new() };
         let (ans, pending, _claim) = match self.member_post_unlocked(now, &who, room, a, before).await { Ok(x) => x, Err(e) => return fail(&e) };
         *later = Some((pending, hop));
         let r = said(room);

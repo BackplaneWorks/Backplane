@@ -1047,6 +1047,17 @@ pub fn folded_at(st: &State, key: &str) -> u64 { num(st, &format!("sidebar.fold.
 
 struct SwarmEntry { row: Value, word: &'static str, settled: bool, activity: u64 }
 
+/// A swarm's members on other machines: how many, and the row's words for it: "2 on Desk", "1 on Desk, 1 on Attic", or for a copy of another
+/// machine's swarm "home: Bench". A machine is named as the project's copies name it (`MergedProject::ids`), else "another machine".
+pub(crate) fn swarm_spans(s: &State, p: &MergedProject, room: &str, threads: &[String]) -> (usize, String) {
+    let name_of = |link: &str| p.ids.iter().find(|(m, id)| !m.is_empty() && id.split_once('~').map_or(false, |(l, _)| l == link)).map(|(m, _)| m.clone()).unwrap_or_else(|| "another machine".to_string());
+    let far: Vec<&str> = threads.iter().filter_map(|t| t.split_once('~').map(|(l, _)| l)).collect();
+    if let Some(home) = s.settings.get(&format!("room.home.{room}")).filter(|h| !h.is_empty()) { return (far.len(), format!("home: {}", name_of(home))) }
+    let mut by: Vec<(String, usize)> = vec![];
+    for l in &far { let n = name_of(l); match by.iter_mut().find(|x| x.0 == n) { Some(x) => x.1 += 1, None => by.push((n, 1)) } }
+    (far.len(), by.iter().map(|(n, k)| format!("{k} on {n}")).collect::<Vec<_>>().join(", "))
+}
+
 fn swarm_menu(hub: &str, room: &str, state: &str, word: &str, settled: bool, asking: bool) -> Value {
     let mut items = vec![];
     if !settled && word != "running" && !asking {
@@ -1182,7 +1193,10 @@ fn swarms_of(p: &MergedProject, c: &Ctx) -> Vec<SwarmEntry> {
                 let (label, tone) = badge(word, want_str);
                 let settle = if machine.is_empty() && !l.settled && word != "running" && !l.asking { qid(c.hub, room) } else { String::new() };
                 let menu = if machine.is_empty() { swarm_menu(c.hub, room, state_str, word, l.settled, l.asking) } else { json!([]) };
+                // a swarm that spans machines (bots/xswarm.rs): how many members run elsewhere and on which machines, or (a copy) the machine it runs on
+                let (remote, spans) = swarm_spans(s, p, room, &nav.threads);
                 let r = json!({
+                    "remote": remote, "spans": spans,
                     "id": qid(c.hub, room), "name": nav.name, "state": state_str, "members": nav.threads.len(),
                     "working": l.working, "monitoring": l.monitoring, "settled": l.settled,
                     "ago": crate::sidebar::ago(c.now, nav.last), "nav": format!("@room:{room}"),

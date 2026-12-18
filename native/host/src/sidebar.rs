@@ -425,7 +425,8 @@ fn swarm_rows_from(st: &State, o: &Opts, v: &mut [(&String, &crate::state::RoomN
     if v.is_empty() { return vec![] }
     v.sort_by(|a, b| b.1.created.cmp(&a.1.created).then(b.0.cmp(a.0)));
     v.iter().map(|(id, r)| { let working = swarm_working(st, r); let monitoring = swarm_monitoring(st, r);
-        json!({"id":q(o, id),"name":r.name,"state":if r.state.is_empty() { "active" } else { r.state.as_str() },"members":r.threads.len(),"working":working,"monitoring":monitoring,"ago":ago(o.now, r.last),"nav":format!("@room:{id}")}) }).collect()
+        json!({"id":q(o, id),"name":r.name,"state":if r.state.is_empty() { "active" } else { r.state.as_str() },"members":r.threads.len(),"working":working,"monitoring":monitoring,"ago":ago(o.now, r.last),"nav":format!("@room:{id}"),
+            "remote":r.threads.iter().filter(|t| t.contains('~')).count()}) }).collect()
 }
 
 struct Shelves<'a> { pinned: Vec<&'a str>, active: Vec<&'a str>, settled: Vec<&'a str>, hidden: Vec<&'a str>, snoozed: Vec<&'a str> }

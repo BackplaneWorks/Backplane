@@ -642,6 +642,16 @@ function mountApp(): void {
       void refreshSections();
       void focusView.refresh();
     },
+    // Add member, here or on a linked machine: the hub starts it there and refuses in plain words what it cannot (an unlinked or offline machine)
+    onLoadPicker: (thread) => hub.rpc("thread.picker", { thread }),
+    onAdd: async (room, m) => {
+      const p: Record<string, unknown> = { room, action: "add", provider: m.provider };
+      if (m.model) p.model = m.model;
+      if (m.role) p.role = m.role;
+      if (m.machine) p.machine = m.machine;
+      await hub.rpc("swarm.act", p);
+      void refreshSections();
+    },
     onOpenThread: (id) => { void openThread(id); },
     onLoadImage: async (entryId, path) => {
       try {

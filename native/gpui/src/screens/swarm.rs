@@ -1,6 +1,8 @@
 //! Swarms (docs/SWARM.md) from the hub's screen model: a project's swarm rows (`projects[].swarms`), the swarm page (a room page with
 //! `bot.swarm`: member chips, the goal and state, the controls, the add picker, the board as one feed, the post box) and the New swarm form
-//! (`newSwarm`). Every press is a view action the hub's presenter maps (present/swarmform.rs, `swarm-act`); nothing here decides what a swarm does.
+//! (`newSwarm`). A swarm across linked machines (bots/xswarm.rs) draws what the hub says of them: a member elsewhere carries its machine's badge
+//! (`@Desk`, from `machine`) on its chip, its posts and its claims, a member here none; `room.sync` is the strip under the state (where it runs, and
+//! what is wrong or just put right: `title`, `say`, `tone`); both forms offer the linked machines (`machines`). Every press is a view action the hub's presenter maps (present/swarmform.rs, `swarm-act`); nothing here decides what a swarm does.
 use super::{md::{self, Block, Inline, Span}, settings::{flush_fields, Field, FieldSlot}};
 use crate::{art, hub::Command, i18n::{tf, trs}, script::{Ctl, CtlEntry}, string, theme, Backplane};
 use gpui::{prelude::*, *};
@@ -20,7 +22,7 @@ pub fn nav_action(nav: &str) -> Option<(String, String)> { nav.strip_prefix("@ro
 pub fn hex(c: &str) -> Option<Rgba> { let h = c.strip_prefix('#')?; (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok().map(rgb)).flatten() }
 /// The dot for a member's live state or a swarm's state, as a thread row's dot is drawn (siderow::dot_of).
 pub fn dot_of(state: &str) -> super::siderow::Dot {
-    super::siderow::dot_of(match state { "paused" => "stalled", "idle" | "removed" | "bot" | "done" => "inactive", s => s }, "")
+    super::siderow::dot_of(match state { "paused" | "reconnecting" => "stalled", "offline" => "failed", "connecting" => "waiting", "idle" | "removed" | "bot" | "done" => "inactive", s => s }, "")
 }
 fn dot(light: bool, state: &str) -> AnyElement {
     let k = dot_of(state); let col = theme::color(light, k.token);
@@ -40,6 +42,24 @@ pub fn mention_ranges(text: &str, mentions: &[String], names: &HashMap<String, S
         if want.iter().any(|w| low[i + 1..end] == *w) { out.push(i..end) }
     }
     out
+}
+/// A machine's name on a badge: a long one is cut with an ellipsis, as the web client's badge is (the line under the title names it whole)
+fn badge_text(machine: &str) -> String { if machine.chars().count() > 24 { format!("{}…", machine.chars().take(23).collect::<String>()) } else { machine.to_string() } }
+/// The badge of a member that runs on another machine: `@<machine>`, outlined, after its name wherever the member is named (chip, post, claim). None
+/// for a member here. `off`: its machine does not answer (the badge takes the warning colour). A long machine name is cut with an ellipsis (`badge_text`).
+pub fn machine_badge(light: bool, machine: &str, off: bool) -> Option<AnyElement> {
+    if machine.is_empty() { return None }
+    let col = theme::color(light, if off { "warn" } else { "dim" });
+    Some(crate::ui::flex_label().px_1().text_size(crate::scale::tpx(10.)).border_1().border_color(if off { col } else { theme::color(light, "line") }).text_color(col).child(format!("@{}", badge_text(machine))).into_any_element())
+}
+/// A form's machine choice (`machines`: This machine, then each linked one; absent with none linked): one that is offline cannot be picked and says so.
+fn machine_picks(cx: &mut Context<Backplane>, light: bool, id: &str, row: &Value, action: &'static str, pre: &str) -> Option<AnyElement> {
+    let ms: Vec<&Value> = arr(row, "machines").collect(); if ms.is_empty() { return None }
+    Some(div().flex().flex_wrap().items_center().gap_1().children(ms.into_iter().enumerate().map(|(i, m)| {
+        let (label, note) = (string(m, "label"), string(m, "note"));
+        let label = if note.is_empty() { label } else { /* i18n-ok: the hub's two texts and a dot */ format!("{label} \u{b7} {note}") };
+        if m["ok"] == false { inert(light, label) } else { button(cx, light, format!("{id}-x{i}"), label, m["on"] == true, action, format!("{pre}{}", string(m, "value"))) }
+    }).collect::<Vec<_>>()).into_any_element())
 }
 /// The add picker's Add: `add|<provider>|<model>|<role>`.
 pub fn add_value(add: &Value, role: &str) -> String { format!("add|{}|{}|{}", string(add, "provider"), string(add, "model"), role.trim()) }
@@ -100,6 +120,8 @@ fn render_side_rows<'a>(cx: &mut Context<Backplane>, light: bool, rows: impl Ite
         let line = if need.is_object() { string(need, "line") } else {
             // its members at work, then what the one that worked last is doing (the hub's `detail`: present/home.rs `swarm_detail`)
             let base = tf("gpui.swarm.row", &[("n", r["members"].as_u64().unwrap_or(0).into()), ("w", r["working"].as_u64().unwrap_or(0).into())]); let d = string(r, "detail");
+            // one across machines says where ("2 on Desk", "home: Bench"; the hub's `spans`)
+            let base = { let sp = string(r, "spans"); if sp.is_empty() { base } else { /* i18n-ok: two texts and a dot */ format!("{base} \u{b7} {sp}") } };
             if d.trim().is_empty() { base } else { /* i18n-ok: two texts and a dot */ format!("{base} \u{b7} {}", crate::streamer::shown(&d)) } };
         let rid = string(r, "id");
         let btns: Vec<AnyElement> = need_buttons(r).into_iter().enumerate().map(|(i, (label, v))| {
@@ -342,6 +364,10 @@ pub struct BoardMeta {
     pub who: HashMap<String, Option<Rgba>>,
     pub names: HashMap<String, String>,
     pub claims: HashMap<String, String>,
+    /// a swarm across machines: each claim's line as the hub words it ("held by critic@Desk", "waiting for builder"), and whether its holder's machine is out of reach
+    pub claim_lines: HashMap<String, (String, bool)>,
+    /// each member's machine by its thread ("" here) and whether that machine does not answer
+    pub machines: HashMap<String, (String, bool)>,
 }
 
 static SWARM_FAR: AtomicBool = AtomicBool::new(false);
@@ -374,10 +400,16 @@ impl Backplane {
             who: members.iter().map(|m| (string(m, "thread"), hex(&string(m, "color")))).collect(),
             names: members.iter().map(|m| (string(m, "member"), string(m, "name"))).collect(),
             claims: arr(sw, "claims").map(|cl| (string(cl, "post"), string(cl, "state"))).collect(),
+            claim_lines: arr(sw, "claims").filter(|cl| !string(cl, "line").is_empty()).map(|cl| (string(cl, "post"), (string(cl, "line"), !string(cl, "say").is_empty()))).collect(),
+            machines: members.iter().map(|m| (string(m, "thread"), (string(m, "machine"), matches!(m["reach"].as_str(), Some("reconnecting" | "offline"))))).collect(),
         });
 
         let posts_slice = sw["posts"].as_array().map_or(&[][..], |a| a.as_slice());
-        let sigs = post_sigs(posts_slice, &meta.claims);
+        let mut sigs = post_sigs(posts_slice, &meta.claims);
+        // a row is drawn again when what the hub says of its claim or its author's machine changes
+        for sg in sigs.iter_mut() { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); sg.hash.hash(&mut h);
+            meta.claim_lines.get(&sg.id).hash(&mut h); if let Some(p) = posts_slice.iter().find(|p| p["id"].as_str() == Some(&sg.id)) { meta.machines.get(&string(p, "thread")).hash(&mut h); p["pending"].as_bool().hash(&mut h); }
+            sg.hash = h.finish(); }
         if self.screens.swarm_list_key != room_id {
             self.screens.swarm_list.reset(posts_slice.len());
             self.screens.swarm_list_key = room_id.clone();
@@ -408,6 +440,17 @@ impl Backplane {
             .child(dot(light, &state)).child(div().flex_shrink_0().text_color(c("dim")).child(state_word))
             .children((!goal.is_empty()).then(|| div().flex_1().min_w_0().text_color(c("text")).child(goal)));
 
+        // a swarm across machines: where it runs and how each machine answers (`title`), then what is wrong or just put right (`say`, in `tone`)
+        let sync = &room["sync"];
+        let strip = sync.is_object().then(|| {
+            let (say, tone) = (string(sync, "say"), string(sync, "tone"));
+            let col = match tone.as_str() { "warn" => c("warn"), "ok" => c("ok"), _ => c("dim") };
+            div().id("swarm-sync").flex().flex_wrap().items_center().gap_2().px_3().py_1().text_size(crate::scale::tpx(12.)).border_b_1().border_color(c("line")).when(tone == "warn", |d| d.bg(c("raise")))
+                .child(dot(light, match string(sync, "state").as_str() { "live" => "finished", "reconnecting" => "paused", _ => "failed" }))
+                .child(div().text_color(c("dim")).child(string(sync, "title")))
+                .children((!say.is_empty()).then(|| div().flex_1().min_w(px(240.)).text_color(col).child(say)))
+        });
+
         // the members: crisp 3px colored bar inside a clean line-bordered chip; a click opens the thread, × removes it
         let chips = div().flex().flex_wrap().gap_2().px_3().py_2().border_b_1().border_color(c("line")).children(members.iter().enumerate().map(|(i, m)| {
             let (thread, mstate) = (string(m, "thread"), string(m, "state"));
@@ -416,14 +459,18 @@ impl Backplane {
             let tip = {
                 let t = string(m, "title");
                 let pm = [string(m, "provider"), string(m, "model")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" / ");
-                [t, pm, trs(&mstate)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+                // one elsewhere: the hub's sentence of its machine, the link and when it was last heard
+                [t, pm, trs(&mstate), string(m, "about")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
             };
+            let (machine, reach_say) = (string(m, "machine"), string(m, "reachSay"));
             let mut chip = div().id(SharedString::from(format!("swarm-member-{i}"))).flex().gap_2().pr_1().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(12.))
                 .when(gone, |d| d.opacity(0.5)).tooltip(crate::keys::tip(&tip, "", light))
                 .child(div().w(px(3.)).bg(col))
-                .child(div().flex().items_center().gap_2().py_1().child(dot(light, &mstate)).child(div().text_color(col).font_weight(FontWeight::BOLD).child(string(m, "name"))));
+                .child(div().flex().items_center().gap_2().py_1().child(dot(light, &mstate)).child(div().text_color(col).font_weight(FontWeight::BOLD).child(string(m, "name")))
+                    .children(machine_badge(light, &machine, !reach_say.is_empty())));
             let role = string(m, "role");
-            if !role.is_empty() && role != string(m, "name") { chip = chip.child(div().text_color(c("faint")).child(role)); }
+            if !role.is_empty() && role != string(m, "name") { chip = chip.child(div().py_1().text_color(c("faint")).child(role)); }
+            if !reach_say.is_empty() { chip = chip.child(div().py_1().text_color(c("warn")).child(reach_say)); }
             if !thread.is_empty() && !gone {
                 let t = thread.clone();
                 chip = chip.cursor_pointer().hover(|s| s.bg(c("panel"))).on_click(cx.listener(move |this, _, window, cx| this.select(t.clone(), window, cx)));
@@ -441,6 +488,7 @@ impl Backplane {
             let a1 = add.clone();
             div().flex().flex_col().gap_2().px_3().py_2().border_b_1().border_color(c("line")).bg(c("panel"))
                 .child(picks(cx, light, "swarm-add", add, "swarm-add-provider", "swarm-add-model", ""))
+                .children(machine_picks(cx, light, "swarm-add", add, "swarm-add-machine", ""))
                 .child(div().flex().gap_2().items_center().children(field_box(light, &self.screens.fields, "sarole", 0.))
                     .child(div().id("swarm-add-cancel").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("raise")).border_color(c("line")).child(trs("Cancel")).on_click(cx.listener(|this, _, _, cx| send(this, "form-close", "@sadd", cx))))
                     .child(div().id("swarm-add-go").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).child(trs("Add")).on_click(cx.listener(move |this, _, _, cx| {
@@ -518,7 +566,7 @@ impl Backplane {
                         .on_click(cx.listener(|this, _, _, cx| super::bots::send_post(this, "rpost", "room-post", cx))))).into_any_element()
         };
 
-        div().id("room-page").size_full().occlude().bg(c("bg")).flex().flex_col().child(head).child(line).child(chips).children(picker).child(board).child(foot).into_any_element()
+        div().id("room-page").size_full().occlude().bg(c("bg")).flex().flex_col().child(head).child(line).children(strip).child(chips).children(picker).child(board).child(foot).into_any_element()
     }
 
     pub(crate) fn swarm_row(&mut self, ix: usize, meta: &BoardMeta, cx: &mut Context<Self>) -> AnyElement {
@@ -585,11 +633,17 @@ impl Backplane {
 
         let files: Vec<String> = arr(&p, "files").filter_map(|f| f.as_str().map(str::to_string)).collect();
         let claim = meta.claims.get(&id);
+        // a swarm across machines words the claim itself (whose it is, whom it waits for, a holder out of reach); one machine's shows only a wait
+        let claim_line = meta.claim_lines.get(&id).filter(|_| claim.is_some()).cloned();
         let files_el = (!files.is_empty()).then(|| {
             div().flex().flex_wrap().gap_1().pt_1()
                 .children(files.into_iter().map(|f| crate::ui::flex_label().px_1().text_size(crate::scale::tpx(11.)).bg(c("raise")).border_1().border_color(c("line")).text_color(c("dim")).child(f)))
-                .children(claim.filter(|s| s.as_str() == "waiting").map(|_| div().px_1().text_size(crate::scale::tpx(11.)).text_color(c("waiting")).border_1().border_color(c("waiting")).child(trs("waiting"))))
+                .children(claim.filter(|s| s.as_str() == "waiting" && claim_line.is_none()).map(|_| div().px_1().text_size(crate::scale::tpx(11.)).text_color(c("waiting")).border_1().border_color(c("waiting")).child(trs("waiting"))))
+                .children(claim_line.map(|(line, off)| { let col = c(if off { "warn" } else if claim.map(String::as_str) == Some("waiting") { "waiting" } else { "dim" });
+                    crate::ui::flex_label().px_1().text_size(crate::scale::tpx(11.)).text_color(col).border_1().border_color(if off { col } else { c("line") }).child(line) }))
         });
+        // a post made on a copy while its home is away: it waits, and says for which machine
+        let pending_say = if p["pending"] == true { string(&p, "pendingSay") } else { String::new() };
 
         // The person's own post: right-aligned bubble matching regular thread user messages (ui.rs `"user"`).
         if mine {
@@ -601,6 +655,7 @@ impl Backplane {
             if !held.is_empty() {
                 foot = foot.child(crate::ui::flex_label().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(tf("gpui.swarm.held", &[("why", held.clone().into())])));
             }
+            if !pending_say.is_empty() { foot = foot.child(crate::ui::flex_label().text_size(crate::scale::tpx(10.)).text_color(c("warn")).child(pending_say.clone())); }
             foot = foot.child(copy_btn).children(del);
             if !ago.is_empty() {
                 foot = foot.child(crate::ui::flex_label().child(ago));
@@ -622,12 +677,13 @@ impl Backplane {
                 div().w_full().py_2().child(crate::ui::snug_bubble_column().child(bubble.child(foot)))
             };
             return div().id(SharedString::from(format!("spost-{id}"))).group(group).w_full().flex().justify_center()
-                .child(div().w_full().min_w_0().max_w(px(930.)).px_4().when(!held.is_empty(), |d| d.opacity(0.5)).child(inner))
+                .child(div().w_full().min_w_0().max_w(px(930.)).px_4().when(!held.is_empty() || !pending_say.is_empty(), |d| d.opacity(0.5)).child(inner))
                 .into_any_element();
         }
 
         let mut head = div().flex().items_center().gap_2().flex_wrap()
-            .child(crate::ui::flex_label().font_weight(FontWeight::BOLD).text_color(edge).child(name));
+            .child(crate::ui::flex_label().font_weight(FontWeight::BOLD).text_color(edge).child(name))
+            .children({ let m = string(&p, "machine"); let off = meta.machines.get(&string(&p, "thread")).map_or(false, |x| x.1); machine_badge(light, &m, off) });
         for t in &tags {
             if synth && t == "synthesis" {
                 head = head.child(crate::ui::flex_label().px_1().text_size(crate::scale::tpx(10.)).font_weight(FontWeight::BOLD).border_1().border_color(edge).text_color(edge).child(trs(t)));
@@ -639,6 +695,7 @@ impl Backplane {
         if !held.is_empty() {
             head = head.child(crate::ui::flex_label().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(tf("gpui.swarm.held", &[("why", held.clone().into())])));
         }
+        if !pending_say.is_empty() { head = head.child(crate::ui::flex_label().text_size(crate::scale::tpx(10.)).text_color(c("warn")).child(pending_say.clone())); }
         head = head.child(div().flex_1()).child(copy_btn).children(del);
 
         let mut content = div().flex_1().min_w_0().flex().flex_col().gap_2().child(head);
@@ -657,7 +714,7 @@ impl Backplane {
         };
 
         div().id(SharedString::from(format!("spost-{id}"))).group(group).w_full().flex().justify_center()
-            .child(div().w_full().min_w_0().max_w(px(930.)).px_4().when(!held.is_empty(), |d| d.opacity(0.5)).child(card))
+            .child(div().w_full().min_w_0().max_w(px(930.)).px_4().when(!held.is_empty() || !pending_say.is_empty(), |d| d.opacity(0.5)).child(card))
             .into_any_element()
     }
 }
@@ -684,6 +741,7 @@ pub fn form(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             .child(div().w(px(22.)).flex_shrink_0().flex().flex_col().gap_1().child(div().text_color(c("faint")).child(format!("{}", i + 1)))
                 .children(can_rm.then(|| button(cx, light, format!("srow-del-{i}"), "×".into(), false, "swarm-row-del", i.to_string()))))
             .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(picks(cx, light, &format!("srow-{i}"), m, "swarm-row-provider", "swarm-row-model", &format!("{i}{SEP}")))
+                .children(machine_picks(cx, light, &format!("srow-{i}"), m, "swarm-row-machine", &format!("{i}{SEP}")))
                 .children(field_box_w(light, fields, &format!("srole.{i}"), 0., None)))
             .into_any_element()
     }).collect();
@@ -706,12 +764,14 @@ pub fn controls(data: &Value) -> Vec<(String, String, Ctl)> {
     let ns = &data["newSwarm"];
     if ns.is_object() {
         /* i18n-ok: e2e control labels */ out.push(("form-go".into(), "Start".into(), a("swarm-start", ""))); out.push(("form-cancel".into(), "Cancel".into(), a("form-close", "@snew"))); out.push(("srow-add".into(), "Add member".into(), a("swarm-row-add", "")));
-        for (i, m) in arr(ns, "members").enumerate() { for (j, p) in arr(m, "providers").enumerate() { out.push((format!("srow-{i}-p{j}"), string(p, "label"), a("swarm-row-provider", &format!("{i}{SEP}{}", string(p, "value"))))); } }
+        for (i, m) in arr(ns, "members").enumerate() { for (j, p) in arr(m, "providers").enumerate() { out.push((format!("srow-{i}-p{j}"), string(p, "label"), a("swarm-row-provider", &format!("{i}{SEP}{}", string(p, "value"))))); }
+            for (j, x) in arr(m, "machines").enumerate() { if x["ok"] != false { out.push((format!("srow-{i}-x{j}"), string(x, "label"), a("swarm-row-machine", &format!("{i}{SEP}{}", string(x, "value"))))); } } }
     }
     let sw = &data["bot"]["swarm"];
     if sw.is_object() {
         for (i, x) in arr(sw, "actions").enumerate() { out.push((format!("swarm-act-{i}"), string(x, "label"), a("swarm-act", &string(x, "value")))); }
-        /* i18n-ok: e2e control labels */ if sw["add"].is_object() { out.push(("swarm-add".into(), "Add member".into(), a("swarm-add-open", ""))); }
+        /* i18n-ok: e2e control labels */ if sw["add"].is_object() { out.push(("swarm-add".into(), "Add member".into(), a("swarm-add-open", "")));
+            for (j, x) in arr(&sw["add"], "machines").enumerate() { if x["ok"] != false { out.push((format!("swarm-add-x{j}"), string(x, "label"), a("swarm-add-machine", &string(x, "value")))); } } }
         for (i, m) in arr(sw, "members").enumerate() { let t = string(m, "thread"); if !t.is_empty() { out.push((format!("swarm-member-{i}"), string(m, "name"), Ctl::Select(t.clone()))); out.push((format!("swarm-rm-{i}"), string(m, "name"), a("swarm-act", &format!("remove|{t}")))); } }
     }
     out
@@ -728,6 +788,21 @@ mod tests {
         assert!(need_buttons(&serde_json::json!({"need":null})).is_empty(), "a swarm that needs nothing has no buttons");
         assert!(over_thread(&json!({"bot": {"kind": "room", "swarm": {}}, "thread": {"id": "h|t1"}}))); assert!(!over_thread(&json!({"bot": {"kind": "bot"}, "thread": {"id": "h|t1"}}))); assert!(!over_thread(&json!({"bot": null})));
         for n in ["", "@room:", "h|t1", "@remote:b"] { assert_eq!(nav_action(n), None, "{n}"); }
+    }
+    #[test] fn a_swarm_across_machines_offers_its_machines_and_marks_one_that_does_not_answer() {
+        // a member whose machine does not answer is not drawn idle: reconnecting as a stall, offline as a failure, one not yet heard from as waiting
+        assert_eq!((dot_of("reconnecting").token, dot_of("offline").token, dot_of("connecting").token), (dot_of("paused").token, dot_of("failed").token, dot_of("waiting").token));
+        // the forms' machine choices are controls a script can press; one that is offline is not
+        let places = json!([{"label": "This machine", "value": "", "note": "", "on": true, "ok": true}, {"label": "Desk", "value": "l1", "note": "", "on": false, "ok": true},
+            {"label": "backplane-mac01s-Mac-mini.local", "value": "l2", "note": "offline", "on": false, "ok": false}]);
+        let c = controls(&json!({"newSwarm": {"members": [{"providers": [], "machines": places.clone()}]}, "bot": {"swarm": {"actions": [], "members": [], "add": {"open": true, "machines": places}}}}));
+        let ids: Vec<&str> = c.iter().map(|x| x.0.as_str()).collect();
+        assert!(ids.contains(&"srow-0-x1") && ids.contains(&"swarm-add-x1") && ids.contains(&"swarm-add-x0"), "{ids:?}");
+        assert!(!ids.contains(&"srow-0-x2") && !ids.contains(&"swarm-add-x2"), "an offline machine cannot be pressed: {ids:?}");
+        let add = c.iter().find(|x| x.0 == "swarm-add-x1").unwrap();
+        assert!(matches!(&add.2, Ctl::Bot(k, v) if k == "act" && v == &format!("swarm-add-machine{SEP}l1")), "the press names the machine by its link");
+        // with no machine linked there is nothing to choose
+        assert!(controls(&json!({"bot": {"swarm": {"actions": [], "members": [], "add": {"open": true}}}})).iter().all(|x| !x.0.starts_with("swarm-add-x")));
     }
     #[test] fn colours_and_dots_follow_the_hubs_words() {
         assert_eq!(hex("#ff8000"), Some(rgb(0xff8000))); assert_eq!(hex("ff8000"), None); assert_eq!(hex("#fff"), None);

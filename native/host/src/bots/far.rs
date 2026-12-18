@@ -52,7 +52,7 @@ impl Bots {
         let ww = super::mesh::word(&w);
         self.machines().into_iter().find(|(id, name, _)| id.to_lowercase() == w || name.to_lowercase() == w || (!ww.is_empty() && super::mesh::word(name) == ww)).map(|(id, _, _)| id)
     }
-    fn machine_name(&self, link: &str) -> String { self.machines().into_iter().find(|m| m.0 == link).map(|m| m.1).filter(|n| !n.is_empty()).unwrap_or_else(|| link.to_string()) }
+    pub(super) fn machine_name(&self, link: &str) -> String { self.machines().into_iter().find(|m| m.0 == link).map(|m| m.1).filter(|n| !n.is_empty()).unwrap_or_else(|| link.to_string()) }
     /// Members as a set, each `name@machine` named by its link (`name@<link>`): two spellings of the same members compare equal
     fn by_link(&self, members: &[String]) -> std::collections::BTreeSet<String> {
         members.iter().map(|m| match m.rsplit_once('@') { Some((n, mach)) => self.machine_link(mach).map_or_else(|| m.clone(), |l| format!("{n}@{l}")), None => m.clone() }).collect()
@@ -154,6 +154,7 @@ impl Bots {
     /// The other machine's side: a request from `link` (the route has vouched for it)
     pub async fn far_received(self: &Arc<Self>, link: &str, m: &str, p: &Value) -> (u16, String) {
         match m {
+            m if super::xswarm::METHODS.contains(&m) => self.x_received(link, m, p).await,
             "bots.room_sync" => self.far_room_sync(link, p).await,
             "bots.room_post" => self.far_room_post(link, p).await,
             "bots.hello" => {

@@ -2256,6 +2256,34 @@ async fn lock_now(ag: &Arc<Agents>, name: &str) -> Value { ag.tool_lock_list().a
     assert_eq!(rpc(&hub, "lock.release", json!({"thread":T2,"name":"build"})).await["result"]["released"], true, "the panel's Release"); assert!(lock_now(&ag, "build").await["holder"].is_null(), "an empty lock stays listed");
     ag.shutdown();
 }
+/// A swarm member on a linked machine (bots/xswarm.rs) is one more party of the same lock on the swarm's home: one holder whatever the machine.
+#[tokio::test(flavor = "multi_thread")] async fn a_thread_of_a_linked_machine_queues_in_the_same_lock_and_its_lease_ends_when_its_machine_stays_away() {
+    const FAR: &str = "lk7~t1700009001-1"; const FAR2: &str = "lk8~t1700009002-1";
+    let (hub, ag, _h, _w) = locks_up("lkfar", |_| String::new()).await;
+    // a local thread holds; the far thread asks: it waits, it is not a second holder; asking again (a request sent twice) changes nothing
+    assert_eq!(ag.tool_lock_acquire(T1, &json!({"name":"motor"})).await.1["held"], true);
+    let r = ag.far_lock_acquire(FAR, "motor", "swarm claim").await; assert_eq!((r["held"].as_bool(), r["position"].as_u64(), r["holder"].as_str()), (Some(false), Some(1), Some(T1)), "{r}");
+    let n = len(&hub).await; let r = ag.far_lock_acquire(FAR, "motor", "swarm claim").await; assert_eq!(r["position"], 1, "a repeat keeps its place"); assert_eq!(len(&hub).await, n, "and appends nothing");
+    assert_eq!(ag.far_lock_acquire(FAR2, "motor", "").await["position"], 2, "a second machine's thread queues behind it");
+    assert_eq!(ag.lock_parties("motor").await, (T1.to_string(), true, vec![FAR.to_string(), FAR2.to_string()]));
+    assert!(ag.far_lock_acquire(T3, "motor", "").await["error"].is_string(), "only a linked machine's thread is a far party");
+    // the holder lets go: the far thread is the holder, alone; its lease runs from now
+    assert_eq!(ag.tool_lock_release(T1, &json!({"name":"motor"})).await.1, json!({"released":true}));
+    let l = lock_now(&ag, "motor").await; assert_eq!((l["holder"]["id"].as_str(), l["holder"]["kind"].as_str(), l["waiters"].as_array().map(Vec::len)), (Some(FAR), Some("far"), Some(1)), "{l}");
+    assert!(l["holder"]["lease"].as_u64().unwrap() > now_s() + crate::agents::locks::FAR_LEASE - 60, "a far holder holds on a lease: {l}");
+    assert_eq!(ag.tool_lock_acquire(T1, &json!({"name":"motor"})).await.1["held"], false, "nobody here holds it meanwhile");
+    // its machine reports: the lease is kept; a tick takes nothing from a party whose lease runs
+    ag.far_lock_renew("lk7").await; ag.locks_tick().await;
+    assert_eq!(lock_now(&ag, "motor").await["holder"]["id"], FAR);
+    // it finishes (a done on the board): released by its home, the next machine's thread is granted
+    assert!(ag.far_lock_release(FAR, "motor").await); assert!(!ag.far_lock_release(FAR, "motor").await, "a release sent twice lets nothing else go");
+    assert_eq!(lock_now(&ag, "motor").await["holder"]["id"], FAR2);
+    // that machine stays away past the lease (nothing renews it): the tick lets its thread's hold go, and the thread waiting here holds the lock
+    let mut l = crate::agents::locks::Lock::read(&lock_now(&ag, "motor").await.to_string()); l.holder.as_mut().unwrap().lease = 1; hub.commit(&json!({"$":"LockChanged","name":"motor","lock":l.json(),"at":now_s()})).await.unwrap();
+    ag.far_lock_renew("lk7").await; ag.locks_tick().await;
+    let l = lock_now(&ag, "motor").await; assert_eq!((l["holder"]["id"].as_str(), l["waiters"].as_array().map(Vec::len)), (Some(T1), Some(0)), "another machine's report renews nothing of this one's: {l}");
+    ag.shutdown();
+}
 #[tokio::test(flavor = "multi_thread")] async fn a_kicad_write_needs_the_documents_lock_and_names_its_holder() {
     // the board in boards/main/ (the main checkout's one copy); the threads name its worktree twin
     let seed = |w: &Path| { for b in ["", ".backplane/worktrees/lane/"] { for f in ["main.kicad_pro", "main.kicad_pcb", "main.kicad_sch"] { let p = w.join(format!("{b}boards/main/{f}")); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, "x").unwrap(); } } String::new() };

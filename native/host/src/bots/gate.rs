@@ -178,7 +178,11 @@ pub fn short_name(role: &str, provider: &str, model: &str, taken: &[String]) -> 
         let known = ["opus", "sonnet", "haiku", "fable", "gemini", "grok", "codex", "gpt", "muse", "pi"];
         known.iter().find(|k| m.contains(*k)).map(|k| k.to_string()).unwrap_or_else(|| match provider { "antigravity" => "gemini".into(), "" => "peer".into(), p => clean(p) })
     };
-    let base: String = base.chars().take(16).collect();
+    // at most 16 characters, cut between words when there is a word to keep (`firmware-safety`, not `firmware-safety-`; `bench`, not `bench-measuremen`)
+    let base: String = if base.chars().count() <= 16 { base } else {
+        let cut: String = base.chars().take(16).collect();
+        match cut.rfind(|c| c == '-' || c == '_') { Some(i) if i >= 4 => cut[..i].to_string(), _ => cut }
+    };
     if !taken.iter().any(|t| t.eq_ignore_ascii_case(&base)) { return base }
     (2..).map(|i| format!("{base}-{i}")).find(|c| !taken.iter().any(|t| t.eq_ignore_ascii_case(c))).unwrap()
 }
@@ -253,6 +257,10 @@ mod tests {
         assert_eq!(short_name("", "antigravity", "gemini-carbon-4", &[]), "gemini");
         assert_eq!(short_name("", "codex", "", &[]), "codex");
         assert_eq!(short_name("critic and tester", "claude", "x", &[]), "critic");
+        // a long role is cut between its words, never mid-word or on a hyphen
+        assert_eq!(short_name("firmware-safety-reviewer-for-overcurrent", "claude", "x", &[]), "firmware-safety");
+        assert_eq!(short_name("bench-measurements", "claude", "x", &[]), "bench");
+        assert_eq!(short_name("supercalifragilisticexpialidocious", "claude", "x", &[]), "supercalifragili");
         assert_eq!(short_name("", "claude", "claude-opus-5-5", &["opus".into(), "opus-2".into()]), "opus-3");
     }
     #[test] fn tags_keep_only_known_ones_once() { assert_eq!(tags_of(&["Claim".into(), "x".into(), "claim".into(), "done".into()]), vec!["claim", "done"]) }

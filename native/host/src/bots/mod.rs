@@ -40,6 +40,7 @@ pub mod sched_text;
 pub mod uber;
 pub(crate) mod ubsync;
 pub mod world;
+pub mod xswarm;
 pub use api::{bot_view_from, chat_thread, default_tab, page as bot_page, page_from as bot_page_from, room_page, view_meta as view_bots_meta};
 pub use rpc::{Bots, Inbox};
 #[cfg(test)]

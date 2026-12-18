@@ -1941,6 +1941,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let mut subs = Subs::default();
     let mut beat = tokio::time::interval(Duration::from_millis(15000)); beat.tick().await;
     let mut far_beat = tokio::time::interval(Duration::from_millis(2000)); far_beat.tick().await;
+    let mut swarm_marks: Option<HashMap<String, String>> = None;
     loop {
         tokio::select! {
             m = rx.next() => {
@@ -2140,6 +2141,10 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 { let pr = crate::net::presence::now(&hub).await; if pr != presence_sent { presence_sent = pr.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "presence", json!({"presence": pr})), json_mode)).await? { return Ok(()) } } } }
                 let h = crate::net::home::now(&hub).await;
                 if h != home_sent { home_sent = h.clone(); for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "home", json!({"home": h})), json_mode)).await? { return Ok(()) } } }
+                // a swarm's other machine went away or came back: no log line here says so, so its board is read again (`swarm.get`) as after a post
+                if let Some(b) = crate::bots::api::of(&hub) { let now = b.x_marks().await;
+                    if let Some(before) = &swarm_marks { for (r, m) in &now { if before.get(r) != Some(m) { for sub in subs.lists() { if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&d(sub, "swarm", json!({"room": r})), json_mode)).await? { return Ok(()) } } } } }
+                    swarm_marks = Some(now); }
             }
             if !subs.subs.is_empty() {
                 for f in far_pushes(&hub, &mut subs).await {

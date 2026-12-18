@@ -7,7 +7,19 @@ import SwiftUI
 private func dSwarmColor(_ css: String) -> Color { Color(css: css) ?? BackplaneDesign.faint }
 /// A member's state as a dot: the thread's own colours (dStateColor), a waiting member like an asking thread.
 private func dMemberDot(_ state: String) -> Color {
-    switch state { case "working": BackplaneDesign.ok; case "waiting", "failed": BackplaneDesign.bad; default: BackplaneDesign.faint }
+    switch state { case "working": BackplaneDesign.ok; case "waiting", "failed": BackplaneDesign.bad; case "reconnecting", "offline", "connecting": BackplaneDesign.warn; default: BackplaneDesign.faint }
+}
+/// The badge of a member that runs on another machine (`@Desk`), after its name on its chip, its posts and its claims; nothing for a member here.
+/// `off`: its machine does not answer.
+private struct DSwarmMachineBadge: View {
+    let machine: String
+    var off = false
+    var body: some View {
+        if let b = Swarm.badge(machine) {
+            Text(streamed(b)).dmono(10).foregroundStyle(off ? BackplaneDesign.warn : BackplaneDesign.dim).padding(.horizontal, 4).frame(minHeight: 16)
+                .dbox(off ? BackplaneDesign.warn : BackplaneDesign.line, fill: BackplaneDesign.raised).accessibilityIdentifier("data.swarm.machine." + machine)
+        }
+    }
 }
 
 /// One swarm on its project's list: its name, state and member count.
@@ -18,7 +30,11 @@ struct DataSwarmRow: View {
         Button(action: open) {
             HStack(spacing: 8) {
                 Image(systemName: "circle.hexagongrid").font(.system(size: 12)).foregroundStyle(row.state == "paused" ? BackplaneDesign.warn : BackplaneDesign.accent).frame(width: 16)
-                Text(row.name).dmono(13).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(row.name).dmono(13).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                    // one across machines says where, in the hub's line ("2 on Desk", "home: Bench · offline")
+                    if !row.spans.isEmpty { Text(streamed(row.spans)).dmono(10).foregroundStyle(BackplaneDesign.faint).lineLimit(1).truncationMode(.middle).accessibilityIdentifier("data.swarm.row.spans." + row.id) }
+                }
                 Spacer(minLength: 4)
                 Text(Tr.t(row.state)).dmono(11).foregroundStyle(row.state == "paused" ? BackplaneDesign.warn : BackplaneDesign.faint)
                 Text(Tr.ios_swarm_members(n: row.members)).dmono(11).foregroundStyle(BackplaneDesign.faint)
@@ -55,6 +71,7 @@ struct DataSwarmView: View {
         VStack(spacing: 0) {
             chips
             DLine()
+            if let sync = board.room.sync { syncStrip(sync); DLine() }
             head
             DLine()
             feed
@@ -81,7 +98,7 @@ struct DataSwarmView: View {
             Button(Tr.t("Remove"), role: .destructive) { if let m = removing { act("remove", ["thread": m.thread]) } }.accessibilityIdentifier("data.swarm.remove.yes")
             Button(Tr.t("Cancel"), role: .cancel) {}
         }
-        .sheet(isPresented: $adding) { DataSwarmAddSheet(client: client, room: route.id) { Task { await read() } } }
+        .sheet(isPresented: $adding) { DataSwarmAddSheet(client: client, room: route.id, places: board.room.places) { Task { await read() } } }
     }
 
     /// The members, side by side: colour, name, state; a tap opens the member's thread, a long press offers Remove.
@@ -94,12 +111,18 @@ struct DataSwarmView: View {
                         HStack(spacing: 6) {
                             Rectangle().fill(dSwarmColor(m.color)).frame(width: 4, height: 18)
                             Text(m.name).dmono(12, bold: true).foregroundStyle(m.state == "removed" ? BackplaneDesign.faint : BackplaneDesign.text).lineLimit(1)
+                            DSwarmMachineBadge(machine: m.machine, off: !m.reachSay.isEmpty)
+                            if !m.reachSay.isEmpty { Text(streamed(m.reachSay)).dmono(10).foregroundStyle(BackplaneDesign.warn).lineLimit(1) }
                             DDot(color: dMemberDot(m.state), size: 7)
                         }.padding(.horizontal, 8).frame(height: 34).dbox(fill: BackplaneDesign.panel)
                     }
                     .buttonStyle(.plain).disabled(m.thread.isEmpty)
-                    .accessibilityLabel(streamed(m.name + ", " + Tr.t(m.state))).accessibilityIdentifier("data.swarm.member." + m.name)
-                    .contextMenu { if edit.remove && !m.thread.isEmpty && m.state != "removed" { Button(Tr.t("Remove"), systemImage: "minus.circle", role: .destructive) { removing = m } } }
+                    .accessibilityLabel(streamed((m.about.isEmpty ? m.name : m.about) + ", " + Tr.t(m.state))).accessibilityIdentifier("data.swarm.member." + m.name)
+                    .contextMenu {
+                        // one elsewhere: its machine, the link's state and when it was last heard, as the hub says it
+                        if !m.about.isEmpty { Text(streamed(m.about)) }
+                        if edit.remove && !m.thread.isEmpty && m.state != "removed" { Button(Tr.t("Remove"), systemImage: "minus.circle", role: .destructive) { removing = m } }
+                    }
                 }
                 if edit.add {
                     Button { adding = true } label: { Image(systemName: "plus").font(.system(size: 13)).foregroundStyle(BackplaneDesign.dim).frame(width: 34, height: 34).dbox(fill: BackplaneDesign.panel) }
@@ -107,6 +130,21 @@ struct DataSwarmView: View {
                 }
             }.padding(.horizontal, 10).padding(.vertical, 8)
         }.background(BackplaneDesign.panel)
+    }
+
+    /// A swarm across machines: where it runs and how each machine answers, then what is wrong or was just put right, in the hub's words. Both lines
+    /// wrap: a long machine name is never cut.
+    private func syncStrip(_ sync: DSwarmSync) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            DDot(color: sync.state == "live" ? BackplaneDesign.ok : sync.state == "reconnecting" ? BackplaneDesign.warn : BackplaneDesign.bad, size: 7).padding(.top, 4)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(streamed(sync.title)).dmono(11).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("data.swarm.sync.title")
+                if !sync.say.isEmpty {
+                    Text(streamed(sync.say)).dmono(11).foregroundStyle(sync.tone == "warn" ? BackplaneDesign.warn : sync.tone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim)
+                        .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("data.swarm.sync.say")
+                }
+            }
+        }.padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading).background(BackplaneDesign.panel).accessibilityIdentifier("data.swarm.sync")
     }
 
     /// The goal, the state (with why it paused) and Pause/Resume and Stop.
@@ -131,7 +169,7 @@ struct DataSwarmView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     if !loaded { DLoading(text: Tr.t(client.conn == .online ? "Loading the thread…" : "Connecting to the hub…")) }
-                    ForEach(board.posts) { p in DataSwarmPost(post: p, claims: board.claims, hubHasCopy: client.has("copy"), allowRelativePaths: !board.room.project.isEmpty, project: board.room.project).id(p.id) }
+                    ForEach(board.posts) { p in DataSwarmPost(post: p, claims: board.claims, authorOff: Swarm.off(p, board.members), hubHasCopy: client.has("copy"), allowRelativePaths: !board.room.project.isEmpty, project: board.room.project).id(p.id) }
                 }.padding(.horizontal, 12).padding(.vertical, 10)
             }
             .modifier(DStick(atEnd: $atEnd, userScrolling: $userScrolling, initialAnchorBottom: true))
@@ -181,6 +219,7 @@ struct DataSwarmView: View {
 struct DataSwarmPost: View {
     let post: DSwarmPost
     let claims: [DSwarmClaim]
+    var authorOff = false    // its author's machine does not answer now
     var hubHasCopy = false   // feature copy: the post's `copy` is the hub's whole list
     var allowRelativePaths = false
     var project = ""
@@ -203,7 +242,8 @@ struct DataSwarmPost: View {
                         }
                         HStack(spacing: 6) {
                             ForEach(Swarm.labels(post), id: \.self) { t in Text(Tr.t(t)).dmono(10).foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 4).frame(height: 16).dbox(fill: BackplaneDesign.raised) }
-                            if look == .held { Text(Tr.ios_swarm_held(why: Tr.t(post.held))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
+                            if !post.held.isEmpty { Text(Tr.ios_swarm_held(why: Tr.t(post.held))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
+                            if post.pending && !post.pendingSay.isEmpty { Text(post.pendingSay).dmono(10).foregroundStyle(BackplaneDesign.warn).accessibilityIdentifier("data.swarm.post.pending." + post.id) }
                             Text(dAgo(Swarm.ms(post.at))).dmono(10).foregroundStyle(BackplaneDesign.faint)
                         }.dChromeCap()
                     }
@@ -214,7 +254,7 @@ struct DataSwarmPost: View {
                     Text(post.text).dmono(11).foregroundStyle(BackplaneDesign.faint).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2)
                 case .synthesis:
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) { DHeading(text: Tr.t("synthesis")); Text(who).dmono(11, bold: true).foregroundStyle(dSwarmColor(post.color)) }
+                        HStack(spacing: 6) { DHeading(text: Tr.t("synthesis")); Text(who).dmono(11, bold: true).foregroundStyle(dSwarmColor(post.color)); DSwarmMachineBadge(machine: post.machine, off: authorOff) }
                         DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, project: project)
                     }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox(BackplaneDesign.accent, fill: BackplaneDesign.panel, radius: DRadius.card).padding(.vertical, 8)
                 default:
@@ -223,13 +263,15 @@ struct DataSwarmPost: View {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 6) {
                                 Text(who).dmono(11, bold: true).foregroundStyle(dSwarmColor(post.color)).lineLimit(1)
+                                DSwarmMachineBadge(machine: post.machine, off: authorOff)
                                 ForEach(Swarm.labels(post), id: \.self) { t in Text(Tr.t(t)).dmono(10).foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 4).frame(height: 16).dbox(fill: BackplaneDesign.raised) }
                                 Spacer(minLength: 0)
                                 Text(dAgo(Swarm.ms(post.at))).dmono(10).foregroundStyle(BackplaneDesign.faint)
                             }
                             DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, project: project)
                             if !post.files.isEmpty { files }
-                            if look == .held { Text(Tr.ios_swarm_held(why: Tr.t(post.held))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
+                            if !post.held.isEmpty { Text(Tr.ios_swarm_held(why: Tr.t(post.held))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
+                            if post.pending && !post.pendingSay.isEmpty { Text(post.pendingSay).dmono(10).foregroundStyle(BackplaneDesign.warn).accessibilityIdentifier("data.swarm.post.pending." + post.id) }
                         }
                     }.fixedSize(horizontal: false, vertical: true).opacity(look == .held ? 0.5 : 1)
                 }
@@ -239,12 +281,18 @@ struct DataSwarmPost: View {
     private var who: String { post.from.isEmpty || (post.from == "you" && post.thread.isEmpty) ? Tr.t("you") : post.from }
     private var files: some View {
         let waiting = Swarm.waiting(post, claims), open = Swarm.open(post, claims)
+        // a swarm across machines words the claim itself (whose it is, whom it waits for, a holder out of reach); one machine's shows only a wait
+        let line = Swarm.claimLine(post, claims)
         return VStack(alignment: .leading, spacing: 3) {
             ForEach(post.files, id: \.self) { f in
                 HStack(spacing: 6) {
                     Text(f).dmono(11).foregroundStyle(open ? BackplaneDesign.text : BackplaneDesign.faint).lineLimit(1).truncationMode(.head)
-                    if waiting { Text(Tr.t("waiting")).dmono(10, bold: true).foregroundStyle(BackplaneDesign.warn) }
+                    if waiting && line == nil { Text(Tr.t("waiting")).dmono(10, bold: true).foregroundStyle(BackplaneDesign.warn) }
                 }.padding(.horizontal, 6).frame(height: 22).dbox(waiting ? BackplaneDesign.warn : BackplaneDesign.line, fill: BackplaneDesign.panel)
+            }
+            if let line {
+                Text(streamed(line.line)).dmono(10).foregroundStyle(line.off || waiting ? BackplaneDesign.warn : BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("data.swarm.claim.line." + post.id)
             }
         }
     }
@@ -254,6 +302,8 @@ struct DataSwarmPost: View {
 private struct DataSwarmMemberRow: View {
     @Binding var member: DSwarmMemberDraft
     let models: [String: [DModelRow]]
+    /// where it may run (the hub's places; empty with no machine linked: no choice is shown)
+    var places: [DSwarmPlace] = []
     let index: Int
     let remove: (() -> Void)?
     var body: some View {
@@ -270,6 +320,11 @@ private struct DataSwarmMemberRow: View {
                     Button(action: remove) { Image(systemName: "minus").font(.system(size: 12)).foregroundStyle(BackplaneDesign.dim).frame(width: 36, height: 36).dbox(fill: BackplaneDesign.panel) }
                         .buttonStyle(.plain).accessibilityLabel(Tr.t("Remove")).accessibilityIdentifier("data.swarm.member.remove.\(index)")
                 }
+            }
+            if !places.isEmpty {
+                Menu {
+                    ForEach(places) { p in Button(Swarm.placeLabel(p)) { member.machine = p.value }.disabled(!p.ok) }
+                } label: { pick(Swarm.placeLabel(member.machine, places)) }.accessibilityIdentifier("data.swarm.member.machine.\(index)")
             }
             TextField(Tr.k("ios.swarm.role"), text: $member.role).dmono(12).textInputAutocapitalization(.never).autocorrectionDisabled().padding(.horizontal, 8).frame(height: 34).dbox()
                 .accessibilityIdentifier("data.swarm.member.role.\(index)")
@@ -314,7 +369,7 @@ struct DataNewSwarmSheet: View {
                 DHeading(text: Tr.t("Members")).padding(.top, 4)
                 ForEach($members) { $m in
                     let i = members.firstIndex { $0.id == m.id } ?? 0, id = m.id
-                    DataSwarmMemberRow(member: $m, models: models, index: i, remove: members.count > Swarm.minMembers ? { members.removeAll { $0.id == id } } : nil)
+                    DataSwarmMemberRow(member: $m, models: models, places: client.swarmPlaces, index: i, remove: members.count > Swarm.minMembers ? { members.removeAll { $0.id == id } } : nil)
                     if i < members.count - 1 { DLine() }
                 }
                 if members.count < Swarm.maxMembers {
@@ -332,6 +387,7 @@ struct DataNewSwarmSheet: View {
         .presentationDetents([.large]).dataSheet()
         .task {
             models = await client.modelsList()
+            await client.loadSwarms()   // where a member may run, as the machines answer now
             if members.isEmpty { members = (0..<Swarm.minMembers).map { _ in Swarm.draft(models) } }
         }
     }
@@ -348,6 +404,8 @@ struct DataNewSwarmSheet: View {
 struct DataSwarmAddSheet: View {
     let client: DataClient
     let room: String
+    /// where the member may run (the board's `room.places`)
+    var places: [DSwarmPlace] = []
     let added: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var member = DSwarmMemberDraft()
@@ -360,7 +418,7 @@ struct DataSwarmAddSheet: View {
                 Text(Tr.k("ios.swarm.add")).dmono(14, bold: true); Spacer()
                 Button(Tr.t("Cancel")) { dismiss() }.dmono(13).foregroundStyle(BackplaneDesign.dim)
             }
-            DataSwarmMemberRow(member: $member, models: models, index: 0, remove: nil)
+            DataSwarmMemberRow(member: $member, models: models, places: places, index: 0, remove: nil)
             if !error.isEmpty { Text(Tr.t(error)).dmono(12).foregroundStyle(BackplaneDesign.bad) }
             HStack {
                 Spacer()
