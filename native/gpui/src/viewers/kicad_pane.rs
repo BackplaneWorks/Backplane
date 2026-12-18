@@ -542,7 +542,7 @@ pub fn screen_rekey(old: Option<(u64, u64)>, key: (u64, u64)) -> (Option<(u64, u
 /// drawn: there is a rect to show it at. `covered`: a screen of Backplane's drawn over the whole pane (Settings, the palette, the
 /// lightbox, Improvements: `covers_pane`): macOS cannot cut holes in KiCad's frame, which would stay above it, so it is hidden too.
 pub fn mac_shown(show: bool, host_visible: bool, hitbox: bool, in_page: bool, covered: bool, dialog: bool, was_visible: bool) -> bool {
-    show && host_visible && (!covered || (dialog && was_visible)) && (hitbox || (was_visible && (in_page || dialog)))
+    show && host_visible && (in_page || (dialog && was_visible)) && (!covered || (dialog && was_visible)) && (hitbox || (was_visible && (in_page || dialog)))
 }
 /// macOS: how long after the last push of a burst it is sent once more (`mac_watch`, KicadPane::mac_settle). Why: with bp.13.1 KiCad's
 /// frame ended off the last rect pushed (e2e-macos 44255662838: 496x524 visible, then 496x500, the frame kept 496x524) or never shown
@@ -2739,7 +2739,7 @@ impl Render for KicadPane {
                     });
                 },
             ).size_full())
-            .when_some(say, |d, s| d.child(div().absolute().inset_0().flex().flex_col().gap_2().items_center().justify_center().text_color(c("faint")).child(s)
+            .when_some(say, |d, s| d.child(div().absolute().inset_0().px_6().flex().flex_col().gap_3().items_center().justify_center().text_color(c("faint")).child(div().max_w(px(460.)).text_center().child(s))
                 .when_some(notice, |d, n| d.child(crate::ui::with_rect(div().id("kicad-notice-start"), || "kicad:notice-start".to_string()).max_w(px(520.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(n)))
                 .when(again, |d| d.child(crate::ui::with_rect(div().id("kicad-open-again"), || "kicad:open-again".to_string()).px_3().py_1().rounded_md().cursor_pointer()
                     .bg(c("accent")).text_color(c("text")).child(crate::i18n::t("gpui.c.kicad.open.again"))
