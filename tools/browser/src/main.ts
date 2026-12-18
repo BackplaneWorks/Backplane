@@ -1173,9 +1173,21 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
     if (a.width && a.height) o.viewport = { width: Math.round(a.width), height: Math.round(a.height) };
     const p = await ensurePage(name);
     await sizePage(o, p);
-    if (a.url) await p.goto(normalizeUrl(a.url), { waitUntil: "load", timeout: timeoutOf(a) });
-    // no address: the start page (the hub's homeUrl), only on a page that shows nothing yet
-    else if (a.homeUrl && blankPage(p.url())) await p.goto(normalizeUrl(a.homeUrl), { waitUntil: "load", timeout: timeoutOf(a) });
+    if (a.url) {
+      await p.goto(normalizeUrl(a.url), { waitUntil: "load", timeout: timeoutOf(a) });
+    } else if (a.homeUrl && blankPage(p.url())) {
+      // Single-flight the initial start-page load so concurrent `open` calls never race `p.goto(homeUrl)`
+      // and subsequent `navigate` calls wait for it via `dispatch`.
+      if (o.homeOpening) {
+        await o.homeOpening;
+      } else {
+        homeStarted.add(name);
+        const opening = p.goto(normalizeUrl(a.homeUrl), { waitUntil: "load", timeout: timeoutOf(a) }).then(() => {});
+        o.homeOpening = opening;
+        try { await opening; }
+        finally { if (o.homeOpening === opening) o.homeOpening = null; }
+      }
+    }
     await shotNow(name);
     return status(name);
   },

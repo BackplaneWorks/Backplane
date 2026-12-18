@@ -493,4 +493,51 @@ class AndroidTest(unittest.TestCase):
         self.assertEqual(len(invites), 1)
         self.assertIn('input tap 540 610', actions)  # tapped Close app on ANR dialog
 
+    def test_dismiss_anr_on_unpair_screens_and_clipped_small_dialog(self):
+        # Small-screen Pixel Launcher ANR where button text is clipped/empty and only android:id/aerr_close is clickable.
+        anr_small = ('<displays><display id="0">'
+                     '<window id="2" bounds="[60,120][480,840]" layer="1"><hierarchy rotation="0">'
+                     '<node index="0" text="Pixel Launcher isn\'t responding" resource-id="" class="android.widget.TextView" package="android" content-desc="" clickable="false" scrollable="false" enabled="true" bounds="[140,180][420,260]"/>'
+                     '<node index="1" text="" resource-id="android:id/aerr_close" class="android.widget.Button" package="android" content-desc="" clickable="true" scrollable="false" enabled="true" bounds="[160,500][260,600]"/>'
+                     '</hierarchy></window></display></displays>')
+        welcome = ('<displays><display id="0"><window id="1" bounds="[0,0][540,960]" layer="0"><hierarchy rotation="0">'
+                   + node('Welcome to Backplane', 100)
+                   + action('Get started', 200, height=72, width=200)
+                   + action('Try demo', 320, height=72, width=200)
+                   + '</hierarchy></window></display></displays>')
+        confirm = ('<displays><display id="0"><window id="1" bounds="[0,0][360,640]" layer="0"><hierarchy rotation="0">'
+                   + node('Pair with this hub?', 100)
+                   + action('Cancel', 200, height=72, x=20, width=140)
+                   + action('Pair', 200, height=72, x=180, width=140)
+                   + '</hierarchy></window></display></displays>')
+        # Rotation check sees welcome (portrait rotation=0); pair-start sees anr_small then settles on welcome;
+        # pair-confirm sees anr_small then recovers on confirm.
+        seq = [welcome, anr_small, welcome, welcome, anr_small, confirm]
+        def next_dump(): return seq.pop(0) if seq else confirm
+        actions = []
+        def adb(args, **opts):
+            cmd = args[4]
+            if cmd == 'uiautomator': return subprocess.CompletedProcess(args, 0, stdout=next_dump())
+            if cmd == 'screencap': actions.append('shot'); return subprocess.CompletedProcess(args, 0, stdout=b'\x89PNG')
+            actions.append(cmd)
+            return subprocess.CompletedProcess(args, 0, stdout=PKG if 'topResumedActivity' in cmd else '')
+        def fake_open(req, timeout=10):
+            return io.StringIO('{"link":"http://127.0.0.1:3883/pair#invite=abc"}')
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / 'fx').write_text('{"url":"http://127.0.0.1:3883","token":"test"}')
+            args = ['android.py', '--out', tmp, '--fixture', str(out / 'fx'), '--sizes', 'small', '--font', '0.85',
+                    '--orient', 'portrait', '--only', 'pair-start,pair-confirm', '--pages', '1', '--adb', 'fake']
+            with patch.object(sys, 'argv', args), patch.object(sys, 'path', sys.path[:]), patch('time.sleep'), \
+                 patch('subprocess.run', adb), patch('urllib.request.urlopen', fake_open), \
+                 patch.dict(sys.modules, PIL=None), contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+                warnings.simplefilter('ignore', ResourceWarning)
+                try: runpy.run_path(str(HERE / 'android.py'), run_name='__main__')
+                except SystemExit as e: status = e.code
+            result, = json.loads((out / 'report.json').read_text())
+        self.assertEqual(status, 0, result['new'])
+        self.assertEqual(result['new'], [])
+        self.assertEqual(actions.count('input tap 210 550'), 2)  # dismissed aerr_close before both pair-start and pair-confirm
+        self.assertIn('settings put secure anr_show_background 0', actions)
+
 if __name__ == '__main__': unittest.main()

@@ -42,7 +42,7 @@ def main():
     ap.add_argument("--client", required=True); ap.add_argument("--hub", required=True); ap.add_argument("--helper", required=True)
     ap.add_argument("--mode", default="any", choices=["frames", "cef", "fallback", "any"]); ap.add_argument("--out", default="")
     ap.add_argument("--port", type=int, default=0); ap.add_argument("--https", default="https://example.com/")
-    ap.add_argument("--exit-after", type=int, default=150)
+    ap.add_argument("--exit-after", type=int, default=180)
     a = ap.parse_args()
     a.client, a.hub, a.helper = (os.path.abspath(x) for x in (a.client, a.hub, a.helper))
     out = Path(a.out or tempfile.mkdtemp(prefix="bp-browser-e2e-")).resolve(); shutil.rmtree(out, ignore_errors=True); out.mkdir(parents=True)
@@ -80,7 +80,8 @@ def main():
         for _ in range(reports): s += [{"wait": wait // reports}, R()]
         return s
     steps = [{"select": 0}, {"wait": 2500}, {"mark": "open"}, {"click": "rail:Browser"}]
-    for _ in range(10): steps += [{"wait": 1500}, R()]
+    open_polls = 24 if (WIN and a.mode != "cef") else 10
+    for _ in range(open_polls): steps += [{"wait": 1500}, R()]
     steps += act("goto_http", B("goto", url=page), 6000, 4)
     steps += act("click_input", B("click", x=500, y=150), 1500, 1)
     steps += act("type", B("type", text="hi"), 3000)
