@@ -160,3 +160,26 @@ do {
 }
 
 print("SettingsModelTests: all 6 suites passed")
+
+do {
+    var choice = StreamerChoice()
+    choice.choose(true)
+    choice.receive(false)
+    expect(choice.on && choice.pending, "stale hello")
+    choice.choose(false)
+    choice.acknowledged(true)
+    expect(!choice.on && choice.pending, "late reply")
+    choice.acknowledged(false)
+    choice.receive(true)
+    expect(choice.on && !choice.pending, "remote switch")
+    let mask = StreamerMask([("private-box", "machine"), ("prototype", "Project 1")])
+    expect(mask.shown("private-box Prototype") == "machine Project 1", "inventory")
+    if let path = CommandLine.arguments.dropFirst().first {
+        let cases = try JSONDecoder().decode([[String]].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        for pair in cases {
+            let out = mask.shown(pair[0])
+            expect(out == pair[1], "mask \(pair[0]) -> \(out)")
+        }
+        print("Streamer: \(cases.count) fixtures passed")
+    }
+}

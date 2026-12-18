@@ -2901,3 +2901,25 @@ async fn data_bot_turn_uses_cursor_even_when_newer_messages_fill_tail() {
     assert!(bot_turn_before(&hub, "t2", cursor as usize).await.backend);
     assert!(!bot_turn_before(&hub, "t2", hub.store.len()).await.backend);
 }
+
+#[test]
+fn streamer_updates_only_on_the_exact_setting() {
+    let line = |event, key| json!({"$":event,"key":key,"value":"on"}).to_string();
+    assert!(!streamer_changed(&[line("MessagePosted","privacy.streamer"), line("SettingSet","privacy.streamer.other")]));
+    assert!(streamer_changed(&[line("SettingSet","privacy.streamer")]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streamer_precedes_subscriptions_and_survives_reconnect() {
+    let (hub, port) = up("streamer").await;
+    let mut phone = open(port, "&enc=json").await;
+    assert_eq!(next(&mut phone).await["streamer"], false);
+    let invalid = ask(&mut phone, 1, "streamer.set", json!({"on":"true"})).await;
+    assert_eq!(invalid["ok"], false);
+    hub.commit(&json!({"$":"SettingSet","key":"privacy.streamer","value":"on","at":1700000012})).await.unwrap();
+    let update = next(&mut phone).await;
+    assert_eq!(update["t"], "streamer");
+    assert_eq!(update["on"], true);
+    let mut reconnect = open(port, "&enc=json").await;
+    assert_eq!(next(&mut reconnect).await["streamer"], true);
+}

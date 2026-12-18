@@ -614,6 +614,7 @@ final class DataClient {
         }
     }
     private func close() {
+        streamerSending = false
         gen += 1
         watchdog?.cancel(); reconnectTask?.cancel()
         task?.cancel(with: .goingAway, reason: nil); task = nil
@@ -897,6 +898,7 @@ final class DataClient {
             restarting = nil
             if let b = HubRestart.back(o["hubBack"]), b.at != backShown { backShown = b.at; hubBack = HubRestart.Note(text: b.text, heard: Date()) } else { hubBack = nil }
             needsRepair = false; conn = .online; failure = ""; backoff = 0.25; plots.reset(); voice.connected()
+            heardStreamer(o["streamer"] as? Bool)
             if !onHome { downSince = nil }
             Task { await self.synchronise(g) }
             heardOffer(o["hubOffer"] as? String ?? "")
@@ -910,6 +912,7 @@ final class DataClient {
             } else if let e = o["error"] as? [String: Any] {
                 k.resume(throwing: DError(code: e["code"] as? String ?? "ERROR", message: e["message"] as? String ?? ""))
             } else { k.resume(throwing: DError(code: "ERROR", message: o["error"] as? String ?? "The hub refused")) }
+        case "streamer": heardStreamer(o["on"] as? Bool)
         case "d": push(o)
         case "voice": voice.frame(o)
         case "plot": plots.receiveJSON(o) // why a view has nothing to show (the plots themselves come as binary frames)
@@ -1105,6 +1108,57 @@ final class DataClient {
     private(set) var sections: [DSection] = []
     private(set) var groupsTo: [DGroupTo] = []
     private(set) var sideTabs: [DSideTab] = []
+    private var streamerChoices = (try? JSONDecoder().decode([String: StreamerChoice].self,
+        from: UserDefaults.standard.data(forKey: "privacy.streamer") ?? Data())) ?? [:]
+    private var streamerChoice: StreamerChoice { streamerChoices[usingKey] ?? StreamerChoice() }
+    var streamer: Bool { streamerChoice.on }
+    var streamerThread: String? { open ?? activeThreadId }
+    var streamerSettings = false
+    @ObservationIgnored private var streamerSending = false
+
+    private func saveStreamer(_ choice: StreamerChoice) {
+        if choice.on && !streamer {
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+            UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        }
+        streamerChoices[usingKey] = choice
+        UserDefaults.standard.set(try? JSONEncoder().encode(streamerChoices), forKey: "privacy.streamer")
+    }
+
+    func setStreamer(_ on: Bool, settings: Bool = false) {
+        streamerSettings = settings
+        var choice = streamerChoice
+        choice.choose(on)
+        saveStreamer(choice)
+        flushStreamer()
+    }
+
+    private func heardStreamer(_ value: Bool?) {
+        guard let value else { return }
+        var choice = streamerChoice
+        choice.receive(value)
+        saveStreamer(choice)
+        flushStreamer()
+    }
+
+    private func flushStreamer() {
+        guard !streamerSending, streamerChoice.pending, conn == .online, has("streamer") else { return }
+        let g = gen, key = usingKey, value = streamer
+        streamerSending = true
+        Task {
+            guard g == gen, key == usingKey else { return }
+            let ok = (try? await call("streamer.set", ["on": value], as: DEmpty.self)) != nil
+            guard g == gen, key == usingKey else { return }
+            streamerSending = false
+            if ok {
+                var choice = streamerChoice
+                choice.acknowledged(value)
+                saveStreamer(choice)
+                flushStreamer()
+            }
+        }
+    }
+
     var notifySoundEnabled = true
     @ObservationIgnored private var needsSoundTracker = NeedsSoundTracker()
     private func observeNeedsSound(_ list: [DSection]) {
@@ -2329,6 +2383,7 @@ final class DataClient {
 
     // MARK: alerts: only what the hub's gate lets through reaches here (native/host/src/push): an APNs push, or the same on the socket for a phone with no token
     private func notified(_ o: [String: Any]) {
+        guard !streamer else { return }
         let soundOn = notifySoundEnabled && AppSettings.shared.alertSound && (o["sound"] as? Bool ?? true)
         if UIApplication.shared.applicationState == .active {
             if needsSoundTracker.takeSlot(enabled: soundOn) { NotifySound.play() }

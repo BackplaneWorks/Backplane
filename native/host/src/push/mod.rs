@@ -1041,7 +1041,11 @@ impl Worker {
         let now = now_s();
         let (devices, home) = { let w = self.bots.world_read().await; (w.devices.values().cloned().collect::<Vec<_>>(), w.triage_thread()) };
         let title = { let m = self.hub.model.read().await; items.first().and_then(|i| m.threads.get(&i.thread)).map(|t| t.title.clone()).unwrap_or_default() };
-        let say = collapse(&items, &title, &home, &format!("{now}-{}", items.len()));
+        let mut say = collapse(&items, &title, &home, &format!("{now}-{}", items.len()));
+        if self.hub.setting("privacy.streamer").await.as_deref() == Some("on") {
+            say.title = "Backplane".into();
+            say.body = "•••".into();
+        }
         for i in &mut items { i.key = say.key.clone(); i.deferred = false; self.book.remember(&i.id, now); }
         self.book.open.extend(items.iter().cloned()); self.book.last = now; self.book.trim(now);
         let through = self.hub.setting(QUIET_URGENT).await.as_deref() == Some("on") && say.reason == "needs_you";

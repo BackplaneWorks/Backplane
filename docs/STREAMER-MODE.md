@@ -34,6 +34,29 @@ thread, the Browser tab's page, the 3D and board views) and the embedded KiCad's
 
 Turned off by hand while auto-detect sees a capture, it stays off until that capture ends or another starts.
 
-Phones: not yet (iOS could use `UIScreen.isCaptured`; masking there needs the same text filter in each app).
+## Phones
+
+Use Settings → General → Streamer mode. The badge turns it off. The two phones share
+the hub's `privacy.streamer` setting. Desktop and web retain their local switches.
+
+The data/1 hello includes a boolean `streamer`. A native phone calls `streamer.set`
+with a boolean `on`. Every connected phone gets a `streamer` frame with the current
+value, including before it subscribes to lists. Each phone remembers its own choice
+per hub and retries an unacknowledged change at the next supported hello. Older
+hubs support local masking only. An offline phone cannot change the content of
+pushes already dispatched by the hub.
+
+While enabled, a restricted workspace shows the thread list, plain-text messages,
+a concealed composer and General settings. Tools, attachments, live fragments,
+previews, QR codes, terminal and embedded views are withheld. Text stays hidden
+until `privacy.ids` arrives. The hub replaces push titles and bodies and the phones
+suppress local previews. Android excludes the app from recent-task screenshots
+on API 33+ and uses a secure window on older systems. iOS covers the workspace
+when inactive.
+
+For simulator checks, run `bun test/phone/streamer-hub.ts` and pair an isolated
+test device to the loopback fixture on port 4871. Use adb reverse on Android.
+POST to `/on` or `/off` to exercise changes from another client. The fixture has
+synthetic messages and no agent or account access.
 
 Rig: `scripts/desktop-streamer-shot.sh CLIENT HUB ASSETS OUTDIR` shoots the thread, account menu, Settings and Accounts, off and on.

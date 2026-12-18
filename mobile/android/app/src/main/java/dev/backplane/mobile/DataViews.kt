@@ -205,6 +205,12 @@ fun DataRoot() {
         androidx.compose.ui.unit.Density(baseDensity.density, AppSettings.textScaleFactor(AppSettings.textSize, baseDensity.fontScale))
     }
     CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides scaledDensity, LocalShares provides rememberShares()) {
+    if (DataClient.streamer) {
+        Box(Modifier.fillMaxSize().background(dcs.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
+            key(DataClient.usingKey) { StreamerWorkspace(page) { page = it } }
+        }
+        return@CompositionLocalProvider
+    }
     ShareOrigin { page }
     ShareOrigin { DataClient.usingKey to (DataClient.needsRepair || DataClient.adding) }
     Box(Modifier.fillMaxSize().background(dcs.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
@@ -2849,5 +2855,114 @@ fun onMachine(kind: String, mark: String): String = if (mark.isEmpty()) kind els
         Box(Modifier.width(48.dp).height(4.dp).background(dcs.outlineVariant)) { Box(Modifier.fillMaxHeight().fillMaxWidth(m.fill).background(tone)) }
         DMono(Tr.t(m.line), dcs.onSurfaceVariant, 11, Modifier.weight(1f, fill = false))
         DMono(Tr.t(m.status), if (m.state == "held") dwarn else dfaint, 11)
+    }
+}
+
+private suspend fun streamerInventory(): StreamerMask {
+    val ids = DataClient.call("privacy.ids")
+    val words = buildList<Pair<String, String>> {
+        fun addNames(key: String, alias: (Int) -> String) {
+            val list = ids.getJSONArray(key)
+            for (i in 0 until list.length()) add(list.getString(i) to alias(i + 1))
+        }
+        addNames("names") { "machine" }
+        addNames("users") { "user" }
+        addNames("emails") { "•••@•••" }
+        addNames("homes") { "~" }
+        addNames("labels") { Msg.gpui_streamer_account(it) }
+        addNames("groups") { Msg.gpui_streamer_group(it) }
+        val list = ids.getJSONArray("projects")
+        for (i in 0 until list.length()) {
+            val project = list.getJSONObject(i)
+            val alias = Msg.gpui_streamer_project(i + 1)
+            add(project.getString("title") to alias)
+            add(project.getString("folder") to alias)
+        }
+    }
+    return StreamerMask(words)
+}
+
+@Composable
+private fun StreamerWorkspace(page: Page, go: (Page) -> Unit) {
+    val settings = page == Page.Settings || page is Page.SettingsSub
+    val tid = (page as? Page.Thread)?.id
+    val title = when {
+        settings -> Msg.gpui_settings_group_general
+        tid != null -> Msg.gpui_thread
+        else -> "Backplane"
+    }
+    var mask by remember { mutableStateOf<StreamerMask?>(null) }
+    LaunchedEffect(DataClient.conn) {
+        if (DataClient.conn == DataClient.Conn.ONLINE) mask = runCatching { streamerInventory() }.getOrNull()
+    }
+    BackHandler(page != Page.Home) { go(Page.Home) }
+    Column(Modifier.fillMaxSize()) {
+        BoxWithConstraints(Modifier.fillMaxWidth().background(dcs.surfaceVariant)) {
+            val compact = maxWidth < 360.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.2f
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (page != Page.Home) IconButton(onClick = { go(Page.Home) }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, Tr.t("Back"))
+                }
+                Text(title, Modifier.weight(1f).padding(start = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                TextButton(onClick = { DataClient.setStreamer(false) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("streamer.off")) {
+                    Row(Modifier.border(1.dp, dwarn, CircleShape).background(dwarn.copy(alpha = 0.1f), CircleShape)
+                        .padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Sensors, Msg.gpui_streamer_off, Modifier.size(16.dp), tint = dwarn)
+                        if (!compact) Text(Msg.gpui_streamer_mode, Modifier.padding(start = 5.dp), color = dwarn, fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+                if (!settings) IconButton(onClick = { go(Page.Settings) }) {
+                    Icon(Icons.Default.Settings, Msg.palette_settings)
+                }
+            }
+        }
+        when {
+            settings -> SettingsSubScreen(SettingsSectionId.GENERAL, null, { go(Page.Home) },
+                { go(Page.Home) }, { go(Page.Hub(page)) }, { go(Page.Mcp) }, { go(Page.Improve) })
+            tid != null -> StreamerThread(tid, mask)
+            else -> LazyColumn {
+                items(DataClient.threads.filterNot { it.archived }, key = { it.id }) { row ->
+                    Row(Modifier.fillMaxWidth().clickable { go(Page.Thread(row.id)) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        DDot(dStateColor(row.state), 7)
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(mask?.shown(row.title) ?: "•••", maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                            val index = DataClient.projects.indexOfFirst { it.id == row.project }
+                            if (index >= 0) Text(Msg.gpui_streamer_project(index + 1), color = dcs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
+                        Icon(Icons.Default.ChevronRight, null)
+                    }
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamerThread(tid: String, mask: StreamerMask?) {
+    DisposableEffect(tid) {
+        DataClient.openThread(tid)
+        onDispose { DataClient.closeThread(tid) }
+    }
+    var draft by remember(tid) { mutableStateOf("") }
+    Column(Modifier.fillMaxSize().imePadding()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), reverseLayout = true, contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(DataClient.entries[tid].orEmpty().asReversed()) { entry ->
+                val mine = entry.kind == "user"
+                val shown = if (entry.live || entry.text.isEmpty() || (!mine && entry.kind != "assistant")) "•••" else mask?.shown(entry.text) ?: "•••"
+                Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
+                    Text(shown, Modifier.background(if (mine) dcs.primaryContainer else dcs.surfaceVariant, RoundedCornerShape(14.dp)).padding(12.dp))
+                }
+            }
+        }
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
+                visualTransformation = PasswordVisualTransformation())
+            IconButton(enabled = draft.isNotEmpty(), onClick = { DataClient.send(tid, draft); draft = "" }) {
+                Icon(Icons.AutoMirrored.Filled.Send, Msg.composer_send)
+            }
+        }
     }
 }
