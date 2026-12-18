@@ -1828,6 +1828,7 @@ object DataClient {
                 if (target.sub.isNotEmpty()) openSubFromIntent = target.thread to target.sub
                 else openFromIntent = target.thread
             }
+            target.botId.isNotEmpty() -> bots.firstOrNull { it.id == target.botId }?.let { openFromIntent = it.thread }
             target.link.startsWith("backplane://") || target.link.startsWith("bpgpui://") -> openLink(target.link, "")
         }
     }

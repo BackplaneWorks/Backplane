@@ -24,7 +24,7 @@ object PhonePush {
         thread = o.optString("thread").ifEmpty { o.optString("threadId") },
         ask = o.optString("ask").ifEmpty { o.optString("approvalId") },
         sub = o.optString("subKey"), room = o.optString("room"),
-        url = o.optString("url"), link = o.optString("link"), hub = o.optString("hub")
+        url = o.optString("url"), link = o.optString("link"), hub = o.optString("hub"), botId = o.optString("botId")
     )
     fun channels(app: Context) {
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
@@ -46,9 +46,8 @@ object PhonePush {
     @Synchronized fun show(app: Context, hub: String, o: JSONObject) {
         val key = o.optString("key")
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        o.optJSONArray("clear")?.let { keys ->
-            for (i in 0 until keys.length()) {
-                val k = keys.getString(i)
+        cleared(o)?.let { keys ->
+            for (k in keys) {
                 mark(app, hub, k)
                 nm.cancel(tag(hub), k.hashCode())
             }
@@ -64,6 +63,7 @@ object PhonePush {
         // a notice of the hub's own (kind import) has no thread: its tap opens the lists
         val intent = android.content.Intent(app, DataActivity::class.java).apply {
             action = "dev.backplane.push.$hub.$key"
+            if (target.botId.isNotEmpty()) putExtra("botId", target.botId)
             if (tid.isNotEmpty()) putExtra("thread", tid)
             if (ask.isNotEmpty()) putExtra("ask", ask)
             if (sub.isNotEmpty()) putExtra("sub", sub)
@@ -113,12 +113,17 @@ object PhonePush {
         nm.notify(tag(hub), key.hashCode(), n)
     }
     private fun prefs(c: Context) = c.getSharedPreferences("phone-push", Context.MODE_PRIVATE)
+    fun remember(set: Set<String>, key: String): Set<String>? =
+        if (key.isBlank() || key in set) null else (set.toList().takeLast(511) + key).toSet()
+    fun cleared(o: JSONObject): List<String>? = o.optJSONArray("clear")?.let { a ->
+        (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
+    }
     @Synchronized fun mark(app: Context, hub: String, key: String): Boolean {
         if (key.isBlank()) return false
         val p = prefs(app)
         val set = p.getStringSet(seen(hub), emptySet()).orEmpty()
-        if (key in set) return false
-        p.edit().putStringSet(seen(hub), (set.toList().takeLast(511) + key).toSet()).apply()
+        val updated = remember(set, key) ?: return false
+        p.edit().putStringSet(seen(hub), updated).apply()
         return true
     }
     fun links(c: Context): List<String> {
@@ -127,7 +132,7 @@ object PhonePush {
     }
     @Synchronized fun register(c: Context): JSONObject? {
         val p = prefs(c)
-        val token = p.getString("token", null) ?: return null
+        val token = p.getString("token", null) ?: p.getString("endpoint", null) ?: return null
         val id = p.getString("installation", null) ?: UUID.randomUUID().toString().also {
             p.edit().putString("installation", it).apply()
         }
@@ -140,7 +145,7 @@ object PhonePush {
             PeriodicWorkRequestBuilder<PendingPush>(15, TimeUnit.MINUTES).setConstraints(connected).build())
         if (FirebaseApp.getApps(c).isNotEmpty()) {
             FirebaseMessaging.getInstance().token.addOnSuccessListener { token(c, it) }
-        }
+        } else UnifiedPushReceiver.register(c)
     }
     fun token(c: Context, value: String) {
         if (prefs(c).getString("token", null) == value) return
@@ -165,7 +170,15 @@ class PhoneMessaging : FirebaseMessagingService() {
 class PendingPush(private val app: Context, params: WorkerParameters) : Worker(app, params) {
     override fun doWork(): Result {
         AppSettings.init(app)
-        val http = OkHttpClient()
+        val http = OkHttpClient.Builder().connectTimeout(6, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
+        try {
+            return sync(http)
+        } finally {
+            http.connectionPool.evictAll()
+            http.dispatcher.executorService.shutdown()
+        }
+    }
+    private fun sync(http: OkHttpClient): Result {
         var missed = false
         for (link in PhonePush.links(app)) {
             if (isStopped) break
@@ -185,6 +198,9 @@ class PendingPush(private val app: Context, params: WorkerParameters) : Worker(a
                 val o = runCatching { JSONObject(text) }.getOrNull() ?: return
                 when (o.optString("t")) {
                     "hello" -> {
+                        app.getSharedPreferences("phone-push", Context.MODE_PRIVATE).getString("retire", null)?.let {
+                            webSocket.send(JSONObject().put("id", 3).put("m", "device.drop").put("p", JSONObject().put("token", it)).toString())
+                        }
                         PhonePush.register(app)?.let {
                             webSocket.send(JSONObject().put("id", 1).put("m", "device.register").put("p", it.put("hubKey", hub)).toString())
                         }

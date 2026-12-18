@@ -125,7 +125,7 @@ class DataActivity : ComponentActivity() {
         room = i?.getStringExtra("room"),
         link = i?.getStringExtra("link"),
         url = i?.getStringExtra("url"),
-        hub = i?.getStringExtra("hub"),
+        hub = i?.getStringExtra("hub"), botId = i?.getStringExtra("botId"),
     )
     // backplane://enterprise/callback finishes Enterprise sign-in; backplane://thread/<id>[?ask=&sub=] opens that thread/sub/approval, backplane://room/<id> opens that room/swarm, backplane://account/<id> that account's sign-in; any other link of this app's scheme asks before it pairs
     private fun route(u: android.net.Uri) {
