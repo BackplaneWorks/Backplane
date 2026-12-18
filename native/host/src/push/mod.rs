@@ -811,6 +811,7 @@ impl crate::api::RpcHandler for PushRpc {
             let quiet = hub.setting(QUIET).await.unwrap_or_default();
             let mut pending = Vec::new();
             if p["pending"] == true {
+                let streamer = hub.setting("privacy.streamer").await.as_deref() == Some("on");
                 let home = self.0.bots.world_read().await.triage_thread();
                 let urgent = hub.setting(QUIET_URGENT).await.as_deref() == Some("on");
                 let sound = sound_on(hub.setting(SOUND).await.as_deref());
@@ -818,8 +819,13 @@ impl crate::api::RpcHandler for PushRpc {
                 for key in keys.iter().rev().take(40) {
                     let rows: Vec<_> = book.open.iter().filter(|i| &i.key == key).cloned().collect();
                     let title = m.threads.get(&rows[0].thread).map(|t| t.title.as_str()).unwrap_or("");
-                    let say = collapse(&rows, title, &home, "");
-                    pending.push(json!({"quick":crate::data::quick_approval(hub,&say.thread,&say.ask).unwrap_or_default(),"through":urgent && say.reason=="needs_you","key":key,"title":say.title,"body":say.body,"thread":say.thread,"ask":say.ask,"subKey":say.sub,"room":say.room,"link":say.link,"kind":say.reason,"hub":hub_url(),"sound":sound}));
+                    let mut say = collapse(&rows, title, &home, "");
+                    let quick = if streamer {
+                        say.title = "Backplane".into();
+                        say.body = "•••".into();
+                        String::new()
+                    } else { crate::data::quick_approval(hub,&say.thread,&say.ask).unwrap_or_default() };
+                    pending.push(json!({"quick":quick,"through":urgent && say.reason=="needs_you","key":key,"title":say.title,"body":say.body,"thread":say.thread,"ask":say.ask,"subKey":say.sub,"room":say.room,"link":say.link,"kind":say.reason,"hub":hub_url(),"sound":sound}));
                 }
             }
             vec![json!({"t":"reply","id":id,"ok":true,"result":{"pending":pending,"keys":keys,"badge":book.badge(crate::data::open_ask_total(hub)),"quiet":if quiet.is_empty() { QUIET_DEFAULT.to_string() } else { quiet },"urgent":hub.setting(QUIET_URGENT).await.as_deref() == Some("on"),"timeout_s":desk_timeout_s(hub.setting(DESK_TIMEOUT).await.as_deref())}})]
@@ -1042,7 +1048,8 @@ impl Worker {
         let (devices, home) = { let w = self.bots.world_read().await; (w.devices.values().cloned().collect::<Vec<_>>(), w.triage_thread()) };
         let title = { let m = self.hub.model.read().await; items.first().and_then(|i| m.threads.get(&i.thread)).map(|t| t.title.clone()).unwrap_or_default() };
         let mut say = collapse(&items, &title, &home, &format!("{now}-{}", items.len()));
-        if self.hub.setting("privacy.streamer").await.as_deref() == Some("on") {
+        let streamer = self.hub.setting("privacy.streamer").await.as_deref() == Some("on");
+        if streamer {
             say.title = "Backplane".into();
             say.body = "•••".into();
         }
@@ -1054,7 +1061,7 @@ impl Worker {
         let frame = apns::Frame::alert_with_sound(&say, badge, sound);
         let bot = self.bots.world_read().await.bots.iter().find(|(_, b)| !b.deleted && b.thread == say.thread).map(|(id,_)|id.clone()).unwrap_or_default();
         let mut android_frame = frame.clone();
-        let quick=crate::data::quick_approval(&self.hub,&say.thread,&say.ask).unwrap_or_default();
+        let quick = if streamer { String::new() } else { crate::data::quick_approval(&self.hub,&say.thread,&say.ask).unwrap_or_default() };
         android_frame.payload["quick"] = json!(quick);
         android_frame.payload["botId"] = json!(bot);
         android_frame.payload["through"] = json!(through);
