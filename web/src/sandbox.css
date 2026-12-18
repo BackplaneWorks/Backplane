@@ -44,10 +44,10 @@
 .bp-sbx-lines dd { margin: 0; min-width: 0; line-height: 1.4; }
 .bp-sbx-more { color: var(--dim); }
 .bp-sbx-pop-sub { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--dim); }
-.bp-sbx-denial { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
-.bp-sbx-denial-text { flex: 1; min-width: 0; line-height: 1.4; overflow-wrap: anywhere; }
+.bp-sbx-denial { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; justify-content: space-between; }
+.bp-sbx-denial-text { flex: 1 1 100%; min-width: 0; line-height: 1.4; overflow-wrap: anywhere; }
 .bp-sbx-denial-why { color: var(--dim); max-width: 45%; text-align: right; }
-.bp-sbx-denial .bp-sbx-btn { max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-sbx-denial .bp-sbx-btn { max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere; } /* whole: its end says whose the grant is */
 .bp-sbx-pop-pending { color: var(--warn); line-height: 1.4; }
 .bp-sbx-pop-applies { color: var(--dim); line-height: 1.4; }
 .bp-sbx-pop-acts { display: flex; flex-wrap: wrap; gap: 6px; }

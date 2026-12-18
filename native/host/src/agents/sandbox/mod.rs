@@ -148,6 +148,8 @@ pub const STATE_DIRS: &[&str] = &[".claude", ".claude.json", ".claude.json.backu
 pub const TOOL_DIRS: &[&str] = &[".cargo", ".rustup", ".nvm", ".bun", ".deno", ".volta", ".pyenv", ".rbenv", ".asdf", ".sdkman", ".local/bin", ".local/lib", ".local/share/fnm", ".local/share/pnpm", ".local/share/pi-node", ".local/share/mise", ".local/opt", ".npm-global", "go",
     ".gitconfig", ".config/git", ".gitignore", ".gitignore_global", ".tool-versions", ".profile", ".bashrc", ".zshrc", ".zshenv", ".inputrc", ".editorconfig", ".config/kicad", ".local/share/kicad", "Library/pnpm", "Library/Application Support/fnm", "Library/Preferences/kicad"];
 /// Variables whose value is a folder the child was given to keep state or caches in: writable.
+/// The variables of [`STATE_ENV`] the hub sets for its children itself: read from the launch, never from the hub's own environment.
+pub const HUB_SET_ENV: &[&str] = &["PYTHONPYCACHEPREFIX", "PYTHONUSERBASE"];
 pub const STATE_ENV: &[&str] = &["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PYTHONPYCACHEPREFIX", "PYTHONUSERBASE", "CARGO_TARGET_DIR", "XDG_CACHE_HOME", "XDG_STATE_HOME", "GOCACHE", "GOMODCACHE", "npm_config_cache", "BUN_INSTALL_CACHE_DIR", "SCCACHE_DIR", "KICAD_DOCUMENTS_HOME"];
 
 /// The repository a worktree shares with its main checkout (`<dir>/.git` a file naming `gitdir:`), and for a plain checkout nothing
@@ -246,7 +248,10 @@ pub fn spec(policy: &Policy, cx: &Ctx) -> Spec {
     for (k, v) in cx.env { if STATE_ENV.contains(&k.as_str()) && Path::new(v).is_absolute() { push_real(&mut s.rw, Path::new(v)) } }
     // the hub's own environment, as the agent inherits it: never a provider's store (accounts_io STORE_ENV), which the launch takes out of the
     // agent's environment or names itself in `cx.env`. The hub's own CLAUDE_CONFIG_DIR is whoever started the hub's, not this agent's.
-    for k in STATE_ENV { if crate::settings::accounts_io::STORE_ENV.contains(k) { continue } if let Some(v) = std::env::var_os(k) { if !cx.env.iter().any(|(e, _)| e == k) && Path::new(&v).is_absolute() { push_real(&mut s.rw, Path::new(&v)) } } }
+    // nor Python's cache and user base: the hub gives every child its own (`<hub home>/cache/pycache`, bp-plat proc PYCACHE), and a value the hub
+    // was started with is some other program's folder (another hub's, when this one was started from an agent's shell). Python caches nothing then.
+    for d in [crate::proc::PYCACHE.get(), crate::proc::PYUSERBASE.get()].into_iter().flatten() { if HUB_SET_ENV.iter().all(|k| std::env::var_os(k).is_none_or(|v| v.is_empty())) { push_real(&mut s.rw, d) } }
+    for k in STATE_ENV { if crate::settings::accounts_io::STORE_ENV.contains(k) || HUB_SET_ENV.contains(k) { continue } if let Some(v) = std::env::var_os(k) { if !cx.env.iter().any(|(e, _)| e == k) && Path::new(&v).is_absolute() { push_real(&mut s.rw, Path::new(&v)) } } }
     for p in &policy.rw { push_real(&mut s.rw, p) }
     // temporary files: this thread's own folder; the machine's shared ones only where no such folder was made (and bwrap mounts its own /tmp over them)
     s.tmp = match cx.tmp.and_then(real) { Some(t) => vec![t], None => safe_tmp(env_tmp(), &s.home, hub_home_of(cx).as_deref()) };
@@ -415,6 +420,7 @@ mod tests {
         assert!(!s.rw.iter().any(|p| p == &hub || p == &home || p.ends_with("missing") || p.ends_with(".ssh")), "{:?}", s.rw);
         // a provider's store comes from the launch's own variables (CODEX_HOME above), never from whoever started the hub: a hub run from inside
         // an agent's shell has that agent's CLAUDE_CONFIG_DIR, which is no folder of this thread's
+        if let Some(v) = std::env::var_os("PYTHONPYCACHEPREFIX").and_then(|v| real(Path::new(&v))) { assert!(!s.rw.contains(&v), "the hub's own PYTHONPYCACHEPREFIX {v:?} in {:?}", s.rw) }
         if let Some(v) = std::env::var_os("CLAUDE_CONFIG_DIR").and_then(|v| real(Path::new(&v))) { assert!(!s.rw.contains(&v), "the hub's own CLAUDE_CONFIG_DIR {v:?} in {:?}", s.rw) }
         assert!(STATE_ENV.iter().filter(|k| crate::settings::accounts_io::STORE_ENV.contains(k)).count() == crate::settings::accounts_io::STORE_ENV.len(), "every store variable is one the launch names itself");
         assert_eq!((kind_of(&wt, &p, &Ctx { cwd: &wt, project_root: Some(&main), home: &home, hub_home: &hub, env: &env, path_dirs: &path, hub_reads: &[], hub_port: None, bridge: None, tmp: None, program: Path::new("/bin/sh") }), kind_of(&d.join("acct"), &p, &Ctx { cwd: &wt, project_root: Some(&main), home: &home, hub_home: &hub, env: &env, path_dirs: &path, hub_reads: &[], hub_port: None, bridge: None, tmp: None, program: Path::new("/bin/sh") })), ("Project", "Agent state"));
