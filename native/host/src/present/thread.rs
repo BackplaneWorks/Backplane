@@ -3050,12 +3050,8 @@ mod tests {
 
 /// A thread's sandbox for its header: what its running agent was started in, else what its next start gets (None before the probe has answered).
 pub fn sandbox_of(st: &State, project: &str, thread: &str, hub_info: &Value) -> Option<Value> {
-    use crate::agents::sandbox::view;
-    let caps = hub_info[view::INFO].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).and_then(|v| view::caps_from(&v))?;
-    let home = std::path::PathBuf::from(crate::plat::dirs::home_or_empty());
     let get = |k: &str| st.settings.get(k).cloned().unwrap_or_default();
-    let (p, status) = view::next_status(&get, project, &home, &caps);
-    let running = view::active_of(thread);
     let title = st.projects.get(project).map(|p| p.title.as_str()).unwrap_or("");
-    Some(view::thread_view(&status, &p.rw, running.as_ref(), &caps, &home, "", (project, title), p.profile_from_project))
+    // one call into the sandbox (agents/sandbox/view.rs `header`): a program that only counts screens (bin/screen-audit.rs) has none of it
+    crate::agents::sandbox::view::header(&get, (project, title), thread, hub_info)
 }
