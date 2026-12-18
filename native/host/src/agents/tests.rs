@@ -1858,7 +1858,7 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
     let th = l["threadId"].as_str().unwrap().to_string();
     let ev = log_from(&hub, from).await;
     for (t, e) in [(&child, "medium"), (&th, "high")] { assert!(ev.iter().any(|x| is(x, "SettingSet") && x["key"] == format!("effort.{t}") && x["value"] == e), "effort.{t} = {e}") }
-    let (ok, r) = ag.tool_delegate(T1, &json!({"prompt":"child work","provider":"codex","effort":"ultra"})).await;
+    let (ok, r) = ag.tool_delegate(T1, &json!({"prompt":"child work","provider":"codex","effort":"bogus"})).await;
     assert!(!ok && r["error"].as_str().unwrap().contains("takes the efforts low, medium, high, xhigh"), "{r}");
     let n = log_from(&hub, from).await.iter().filter(|e| is(e, "ThreadCreated")).count(); assert_eq!(n, 2, "a refused spawn makes no thread");
     ag.shutdown();
