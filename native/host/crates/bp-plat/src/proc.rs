@@ -1078,8 +1078,10 @@ mod tests {
         // net/webprovision.rs: `system_proxy_identity` reads peer_cred() on /run/tailscale/tailscaled.sock (sends no bytes; returns PermissionDenied immediately on a copy);
         // net/peerws.rs: `start` and `connect_outbound` return at once on a copy, never opening an outbound socket;
         // solidcraft/embed.rs: `call`, 127.0.0.1 only, to the control channel of a SolidCraft this hub started (refused on a copy, which starts none);
-        // tray/linux.rs: local D-Bus session bus unix socket for Freedesktop SNI (`tray::start` returns a no-op immediately on a copy, never connecting)
-        const ALLOWED: [&str; 10] = ["presenter.rs", "kicad/nng.rs", "bp-kicad-core/src/nng.rs", "net/tailnet.rs", "agents/mcp_stdio.rs", "net/alwayson/tunnel.rs", "net/webprovision.rs", "net/peerws.rs", "solidcraft/embed.rs", "tray/linux.rs"];
+        // tray/linux.rs: local D-Bus session bus unix socket for Freedesktop SNI (`tray::start` returns a no-op immediately on a copy, never connecting);
+        // agents/sandbox/bridge.rs: the sandboxed agent's way to this hub's own MCP server: 127.0.0.1 only on the hub's side, and a unix socket this hub
+        // made (0700, under its own runtime folder) on the agent's side; started only for an agent this hub starts, never to another machine
+        const ALLOWED: [&str; 11] = ["presenter.rs", "kicad/nng.rs", "bp-kicad-core/src/nng.rs", "net/tailnet.rs", "agents/mcp_stdio.rs", "net/alwayson/tunnel.rs", "net/webprovision.rs", "net/peerws.rs", "solidcraft/embed.rs", "tray/linux.rs", "agents/sandbox/bridge.rs"];
         fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) { for e in std::fs::read_dir(d).unwrap().flatten() { let p = e.path(); if p.is_dir() { if p.file_name().map_or(false, |n| n == "bin") { continue } walk(&p, out) } else if p.extension().map_or(false, |x| x == "rs") { out.push(p) } } }
         let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = vec![]; walk(&host.join("src"), &mut files); walk(&host.join("crates"), &mut files);
