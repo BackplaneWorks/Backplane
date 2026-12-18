@@ -36,7 +36,8 @@ chmod +x "$T/azf"
 mkdir -p "$FAKE"; fails=0
 ok() { if [ "$1" = 0 ]; then echo "ok   $2"; else echo "FAIL $2"; fails=$((fails + 1)); fi; }
 g() { git -C "$W" "$@"; }
-export GIT_AUTHOR_NAME=i2cjak GIT_AUTHOR_EMAIL=build@amemb.com GIT_COMMITTER_NAME=i2cjak GIT_COMMITTER_EMAIL=build@amemb.com
+email=231940135+i2cjak@users.noreply.github.com
+export GIT_AUTHOR_NAME=i2cjak GIT_AUTHOR_EMAIL=$email GIT_COMMITTER_NAME=i2cjak GIT_COMMITTER_EMAIL=$email
 git init -q --bare -b main "$ORIGIN"
 W=$T/main; git clone -q "$ORIGIN" "$W" 2>/dev/null; g checkout -q -b main 2>/dev/null
 mkdir -p "$W/scripts"; cp "$ROOT/scripts/land.sh" "$ROOT/scripts/land-windows.sh" "$ROOT/scripts/bp-lock.sh" "$ROOT/scripts/hub-outside-files.py" "$ROOT/scripts/land-gate.sh" "$ROOT/scripts/i18n-gate.sh" "$W/scripts/"; printf '#!/bin/sh\nexit 0\n' > "$W/scripts/check-author.sh"; chmod +x "$W/scripts/"*.sh
@@ -90,9 +91,12 @@ LAND_TEST="printf '\n( ((\n' >> $LANE/scripts/land.sh; git -C $LANE update-index
 # 14. a token that is not i2cjak's on GitHub: no pull request is opened or merged
 echo four > "$LANE/doc4"; g add -A; g commit -qm "docs: four"
 echo CLEAN > "$FAKE/mergestate"; echo APPROVED > "$FAKE/review"; nm=$(wc -l < "$FAKE/merges"); FAKE_LOGIN=hlord2000 land > "$T/o14"; rc=$?; [ $rc != 0 ] && grep -q "not i2cjak" "$T/o14" && [ "$(wc -l < "$FAKE/merges")" = "$nm" ]; ok $? "a token that is another account's is refused before a PR (rc $rc)"
-# 15. a lane commit not made as i2cjak <build@amemb.com> is refused, with the fix
+# 15. a lane commit with the wrong author is refused, with the fix
 echo five > "$LANE/doc5"; g add -A; GIT_AUTHOR_EMAIL=x@y.org g commit -qm "docs: five"
-land > "$T/o15"; rc=$?; [ $rc != 0 ] && grep -q "not made as i2cjak <build@amemb.com>" "$T/o15" && grep -q "reset-author" "$T/o15"; ok $? "a commit by another identity is refused, with the fix (rc $rc)"
+land > "$T/o15"; rc=$?; [ $rc != 0 ] && grep -Fq "not made as i2cjak <$email>" "$T/o15" && grep -Fq "git config --local user.email $email" "$T/o15"; ok $? "a commit by another identity is refused, with the fix (rc $rc)"
+# The address alone is insufficient when the committer name differs.
+g reset -q --hard HEAD~1; GIT_COMMITTER_NAME=test g commit -qm "wrong committer" --allow-empty
+land > "$T/o15b"; rc=$?; [ $rc != 0 ] && grep -Fq "i2cjak <$email> / test <$email>" "$T/o15b"; ok $? "a mismatched committer name is refused (rc $rc)"
 # 16. main moves during the gate: the merge phase (in the land lock) rebases onto it and merges that head, with no second gate (the PR's own
 #     changes passed it; main is main: main-build.sh watches it)
 g reset -q --hard HEAD~1; git -C "$LANE" fetch -q origin main; g rebase -q origin/main; echo six > "$LANE/doc6"; g add -A; g commit -qm "docs: six"

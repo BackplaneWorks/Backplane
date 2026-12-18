@@ -2,7 +2,7 @@
 # Lands the branch checked out here on main through a pull request: main takes no direct push (ruleset 27493875: pull_request with one approving review).
 # usage: scripts/land.sh [--resume] [--dry-merge]        run from your lane's worktree, on your branch, with everything committed (no bp-lock.sh wrapper)
 #   1-3, OUTSIDE any lock (many lanes gate at once): git fetch origin main; git rebase origin/main (a conflict stops here: rebase by hand, then land
-#      again); the authors (scripts/check-author.sh, and i2cjak <build@amemb.com> for the lane's own commits); free space (LAND_MIN_FREE_GB, 10); the gate:
+#      again); the authors (scripts/check-author.sh, and i2cjak <231940135+i2cjak@users.noreply.github.com> for the lane's own commits); free space (LAND_MIN_FREE_GB, 10); the gate:
 #      scripts/land-gate.sh (LAND_TEST overrides the command), the PR's crates compiled and their touched unit tests, on a Boat box; skipped when this
 #      exact tree passed it already (<git-dir>/land-tested). No Windows, macOS, e2e, screenshot or KiCad embed suite runs at a merge: they are the
 #      release-candidate pass (docs/release-playbook.md).
@@ -118,11 +118,14 @@ rebase_or_stop() { # rebase_or_stop WHEN [nofetch]: onto origin/main as it is no
     die "$br conflicts with main $(git rev-parse --short origin/main) ($1): resolve it (git rebase origin/main), then land again (the gate runs again outside the lock); nothing pushed"; fi
   [ -n "$(git rev-list -1 origin/main..HEAD)" ] || { say "nothing to land: $br is already on origin/main"; exit 0; }
   "$here/check-author.sh" origin/main..HEAD || die "a commit has the wrong author or committer (see above)"
-  # the lane's own commits are always i2cjak <build@amemb.com>, author and committer (check-author.sh also lets the other contributor's through; a land does not)
-  odd=$(git log --format='%h %an <%ae> / %cn <%ce>' origin/main..HEAD | grep -v -x '[0-9a-f]* i2cjak <build@amemb.com> / i2cjak <build@amemb.com>' || true)
-  [ -z "$odd" ] || die "commits not made as i2cjak <build@amemb.com>:
+  # The shared checker also accepts other contributors. A lane must use the automation identity in both roles.
+  email=231940135+i2cjak@users.noreply.github.com
+  identity="i2cjak <$email>"
+  odd=$(git log --format='%h %an <%ae> / %cn <%ce>' origin/main..HEAD |
+    awk -v id="$identity" '$0 != $1 " " id " / " id')
+  [ -z "$odd" ] || die "commits not made as $identity:
 $odd
-fix: git config user.name i2cjak && git config user.email build@amemb.com (this repo's config), then re-author them: git rebase --exec 'git commit --amend --no-edit --reset-author' origin/main"; }
+fix: git config --local user.name i2cjak && git config --local user.email $email (this repo's config). Check the author and committer of your unpublished commits before landing."; }
 if [ "$phase" = gate ]; then
   rebase_or_stop "before the gate" nofetch
   free_check
