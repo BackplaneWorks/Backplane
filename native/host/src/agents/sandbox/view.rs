@@ -148,7 +148,7 @@ pub fn rows(get: &dyn Fn(&str) -> String, pg: &Page) -> Vec<Value> {
         None => r.push(row("Probe", "Not checked yet.", vec![])),
         Some(c) => for f in probe::findings(c) {
             let note = if f.fix.is_empty() { f.detail.clone() } else { format!("{} {}", f.detail, f.fix) };
-            let mut x = toned(row(f.name, &note, vec![]), match f.state { "ok" => "ok", "partial" => "warn", _ => "warn" }); x["finding"] = json!(f.state); x["mark"] = json!(match f.state { "ok" => "✓", "partial" => "◐", _ => "✕" });
+            let mut x = toned(row(f.name, &note, vec![]), match f.state { "ok" => "ok", "partial" => "warn", _ => "warn" }); x["finding"] = json!(f.state); x["mark"] = json!(match f.state { "ok" => "done", "partial" => "partial", _ => "missing" }); // the settings pages' own word for a ticked box (setup's agents)
             r.push(x);
         },
     }
@@ -267,7 +267,7 @@ mod tests {
         assert_eq!(r[at("~/.ssh")]["tone"], "bad", "a stored folder that is refused today is said so, with Remove"); assert_eq!(r[at("~/.ssh")]["buttons"][0]["action"], "sandbox-rm-rw");
         assert_eq!(r[at("Amp")]["note"], "Default: Strict."); assert!(r[at("Rover")]["note"].as_str().unwrap().starts_with("Own profile: Off. Not sandboxed") && r[at("Rover")]["changed"] == true);
         assert_eq!(r[at("Rover")]["buttons"].as_array().unwrap().len(), 4); assert_eq!(r[at("Amp")]["buttons"][0]["on"], true);
-        assert!(at("What this machine can enforce") < at("Bubblewrap") && r[at("Landlock")]["mark"] == "✓");
+        assert!(at("What this machine can enforce") < at("Bubblewrap") && r[at("Landlock")]["mark"] == "done");
         // off: no network or folder rows (they would change nothing), the machine's findings stay
         let off = labels(&rows(&none, &Page { caps: Some(&c), projects: &[], home: &h, draft: &none }));
         assert!(!off.contains(&"Network".to_string()) && !off.contains(&"Projects".to_string()) && off.contains(&"Bubblewrap".to_string()), "{off:?}");
@@ -275,7 +275,7 @@ mod tests {
         let bare = Caps { os: "linux".into(), bwrap_error: "bwrap is not installed".into(), landlock_error: "this kernel was built without Landlock".into(), ..Caps::default() };
         let w = |k: &str| if k == "sandbox.profile" { "workspace".to_string() } else { String::new() };
         let r = rows(&w, &Page { caps: Some(&bare), projects: &[], home: &h, draft: &none });
-        assert_eq!((r[1]["badge"].as_str(), r[1]["tone"].as_str()), (Some("not sandboxed"), Some("warn"))); assert!(r.iter().any(|x| x["label"] == "Bubblewrap" && x["note"].as_str().unwrap().contains("apt install bubblewrap") && x["mark"] == "✕"));
+        assert_eq!((r[1]["badge"].as_str(), r[1]["tone"].as_str()), (Some("not sandboxed"), Some("warn"))); assert!(r.iter().any(|x| x["label"] == "Bubblewrap" && x["note"].as_str().unwrap().contains("apt install bubblewrap") && x["mark"] == "missing"));
         let r = rows(&s, &Page { caps: Some(&bare), projects: &[], home: &h, draft: &none });
         assert_eq!((r[1]["badge"].as_str(), r[1]["tone"].as_str()), (Some("blocked"), Some("bad")));
         let typed = |k: &str| match k { "sbxrw" => "/etc".to_string(), "sbxrw.err" => "/etc is part of the system.".to_string(), _ => String::new() };

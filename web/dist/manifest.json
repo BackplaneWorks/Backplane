@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 844318,
+  "totalAssetGzipBytes": 844339,
   "styleTokensSha256": "42cabf2dec672dd07bf6bb9a646c129cee8f4e1630cd9c0dfdf28d53b35d7bae",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1107,7 +1107,7 @@
     "web/src/rail.ts": "b0c61ffa445647a93efed62ef02153c01f90b450c2f0f9d17be7972ee30b62b5",
     "web/src/ring-model.ts": "66368ffe8996138d4e73f041e50ac4fa573cf20ee59571af5fd1f320e29a895d",
     "web/src/sandbox.css": "b9f2aa3218dd180d1009ebfac3f206bfa6ef2987137b890063647196c80725c6",
-    "web/src/sandbox.ts": "5b9742231840f63e90b6a834f9b6e57e20c3aaf06a29595d870d77c47f352abb",
+    "web/src/sandbox.ts": "fe52a268490ff550ede12fb01cb1766db9cad18748b254228772f0d9e51eb35e",
     "web/src/second-machine.ts": "dae5492c3fc0a7f9849eb263d3185f28e26488d2a09bc332781b31cd8109fe00",
     "web/src/send-message.ts": "24331d96c6712a40c0faf3ca98974c284080aba1cca6a916fede8932e56068ae",
     "web/src/settings-model.ts": "eaa019b1ba2674b8c9e16c606c41a821e36578bbfa2563d2aabe24ad3203ae63",
@@ -1187,9 +1187,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1248964,
-      "gzipBytes": 363416,
-      "sha256": "f30eee5122d80e1dd33d55dd106b64b2132ece42b803fdb1a55dbd0701755ac7"
+      "bytes": 1249010,
+      "gzipBytes": 363437,
+      "sha256": "97dd50c5f8459411067645e96ecd6176cdfd690311b223303692ec9f8e3e878d"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1246343,
