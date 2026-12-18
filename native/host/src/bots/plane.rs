@@ -134,12 +134,27 @@ impl<'a> Ctx<'a> {
 }
 
 /// Tree.display_parent: a link to a live thread of the same project, on the same side of the archive
+#[cfg(test)]
 fn parent<'a>(st: &'a State, id: &str) -> Option<&'a str> {
     let p = st.settings.get(&format!("thread.parent.{id}")).map(String::as_str).filter(|p| !p.is_empty() && *p != id)?;
     let (a, b) = (st.threads.get(id)?, st.threads.get(p)?);
     (!a.deleted && !b.deleted && a.project == b.project && a.archived == b.archived).then_some(p)
 }
-/// Tree.* over Side.sorted (sidebar.rs keeps its own to itself): the threads on a project's pinned and active shelves, as roots of their trees
+fn parent_map(st: &State) -> crate::state::FastMap<&str, &str> {
+    st.settings_prefix("thread.parent.")
+        .filter_map(|(k, v)| {
+            let id = k.strip_prefix("thread.parent.")?;
+            (!v.is_empty() && v.as_str() != id).then_some((id, v.as_str()))
+        })
+        .collect()
+}
+fn parent_with<'a>(st: &'a State, parents: &crate::state::FastMap<&'a str, &'a str>, id: &str) -> Option<&'a str> {
+    let p = *parents.get(id)?;
+    let (a, b) = (st.threads.get(id)?, st.threads.get(p)?);
+    (!a.deleted && !b.deleted && a.project == b.project && a.archived == b.archived).then_some(p)
+}
+/// Reference O(T) per-project `live_threads` kept under `#[cfg(test)]` as an exact parity oracle.
+#[cfg(test)]
 fn live_threads<'a>(st: &'a State, project: &str, now: u64, hidden: &HashSet<&str>) -> Vec<&'a str> {
     let root = |id: &'a str| -> &'a str { let mut cur = id; for _ in 0..64 { match parent(st, cur) { Some(p) if p != id => cur = p, _ => break } } cur };
     let mut ids: Vec<&'a str> = st.threads.iter().filter(|(i, t)| t.project == project && !hidden.contains(i.as_str()) && !st.run_hidden(i)).map(|(i, _)| i.as_str()).collect(); ids.sort();
@@ -148,6 +163,60 @@ fn live_threads<'a>(st: &'a State, project: &str, now: u64, hidden: &HashSet<&st
         let t = &st.threads[id]; let until = st.snooze_until.get(id).copied().unwrap_or(0);
         if t.deleted || !matches!(shelf_at(t, until, now), Shelf::Pinned | Shelf::Active) { continue }
         let r = root(id); if seen.insert(r) { out.push(r) }
+    }
+    out
+}
+/// Tree.* over Side.sorted: single O(T) pass grouping every project's pinned and active threads as roots of their trees.
+fn live_threads_by_project<'a>(
+    st: &'a State,
+    now: u64,
+    hidden: &HashSet<&str>,
+    parents: &crate::state::FastMap<&'a str, &'a str>,
+) -> crate::state::FastMap<&'a str, Vec<&'a str>> {
+    let has_hidden = !hidden.is_empty();
+    let has_snooze = !st.snooze_until.is_empty();
+    let mut by_proj: crate::state::FastMap<&'a str, Vec<&'a str>> =
+        crate::state::FastMap::with_capacity_and_hasher(st.projects.len(), Default::default());
+    for (id, t) in &st.threads {
+        if t.deleted || (t.pebble_bits & crate::state::PB_RUN) != 0 || crate::state::is_mail_run_id(id) {
+            continue;
+        }
+        if has_hidden && hidden.contains(id.as_str()) {
+            continue;
+        }
+        let until = if has_snooze && (t.pebble_bits & crate::state::PB_SNOOZE) != 0 {
+            st.snooze_until.get(id.as_str()).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        if !matches!(shelf_at(t, until, now), Shelf::Pinned | Shelf::Active) {
+            continue;
+        }
+        by_proj.entry(t.project.as_str()).or_default().push(id.as_str());
+    }
+    let root = |id: &'a str| -> &'a str {
+        let mut cur = id;
+        for _ in 0..64 {
+            match parent_with(st, parents, cur) {
+                Some(p) if p != id => cur = p,
+                _ => break,
+            }
+        }
+        cur
+    };
+    let mut out: crate::state::FastMap<&'a str, Vec<&'a str>> =
+        crate::state::FastMap::with_capacity_and_hasher(by_proj.len(), Default::default());
+    for (pid, mut ids) in by_proj {
+        ids.sort_unstable();
+        let mut seen: HashSet<&'a str> = HashSet::with_capacity(ids.len());
+        let mut roots = Vec::with_capacity(ids.len());
+        for id in ids {
+            let r = root(id);
+            if seen.insert(r) {
+                roots.push(r);
+            }
+        }
+        out.insert(pid, roots);
     }
     out
 }
@@ -227,7 +296,8 @@ pub fn read_snap(st: &State, pw: &PlaneWorld, rooms: &[RoomNews], now: u64, idle
     let c = Ctx { st, ix: signal::index(st), asks, secrets: secrets(st), blank: blank() };
     // Plane.of.f: the live threads of every project, then the bots' own threads that wait on the person or run
     let bot_thread = |p: &str| st.bot_threads_has(p);
-    let mut hidden: HashSet<&str> = st.tasks.values().filter(|t| !bot_thread(&t.0) && st.threads.contains_key(t.1.as_str()) && parent(st, &t.1).is_some()).map(|t| t.1.as_str()).collect();
+    let parents = parent_map(st);
+    let mut hidden: HashSet<&str> = st.tasks.values().filter(|t| !bot_thread(&t.0) && st.threads.contains_key(t.1.as_str()) && parent_with(st, &parents, &t.1).is_some()).map(|t| t.1.as_str()).collect();
     // a swarm's members are its row: what the swarm wants of the person, in one line with the actions that resolve it (present/swarm_need.rs)
     hidden.extend(st.swarm_of.keys().map(String::as_str).filter(|t| crate::state::visible::swarm_member(st, t)));
     let mut all: Vec<Row> = vec![];
@@ -241,8 +311,10 @@ pub fn read_snap(st: &State, pw: &PlaneWorld, rooms: &[RoomNews], now: u64, idle
         all.push(Row { kind: "swarm", id: s.id.clone(), title: s.title.clone(), sub, state, at: s.activity });
     }
     let mut projects: Vec<(&String, &Project)> = st.projects.iter().filter(|(id, p)| !p.removed && id.as_str() != "scratch" && id.as_str() != crate::sidebar::CHATS).collect(); projects.sort_by(|a, b| b.1.created.cmp(&a.1.created).then(a.0.cmp(b.0)));
+    let by_proj = live_threads_by_project(st, now, &hidden, &parents);
     for (pid, p) in projects {
-        for id in live_threads(st, pid, now, &hidden) {
+        let Some(ids) = by_proj.get(pid.as_str()) else { continue };
+        for &id in ids {
             let (state, t) = (c.state(id), c.thread(id));
             if sec(&state) < 2 || now <= t.activity + IDLE_AGE { all.push(c.row("thread", id, id, &t.title, &p.title, state)) } // Plane.shows
         }
@@ -270,4 +342,118 @@ pub fn read_snap(st: &State, pw: &PlaneWorld, rooms: &[RoomNews], now: u64, idle
     let idle_text = if idle { section("Idle in the last day", &shown, now) } else if rest.is_empty() { String::new() } else { format!("Idle in the last day: {} (plane_read with idle: true lists them).\n", rest.len()) };
     format!("Status plane of this machine\n{}{}{}{}{}{}{}{}", if need.is_empty() && run.is_empty() { "Nothing needs you and nothing is running.\n" } else { "" },
         section("Needs you", &need, now), section("Running", &run, now), section("Bots", &cats, now), section("Rooms with unread posts", &news, now), section("Locks", &locks(&c, now), now), section("Routines", &rs, now), idle_text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn live_threads_by_project_matches_reference_oracle_across_edge_cases() {
+        let now: u64 = 1_780_000_000;
+        let mut st = State::new();
+        for p in ["p1", "p2", "p3"] {
+            st.apply(&json!({"$":"ProjectCreated","id":p,"title":p,"root":format!("/work/{p}"),"at":100}));
+        }
+        // p1: active, pinned, settled, archived, snoozed (future & expired), deleted, run_hidden, parent chain, cycle
+        for (id, proj) in [
+            ("t-act", "p1"), ("t-pin", "p1"), ("t-set", "p1"), ("t-arch", "p1"),
+            ("t-snz-fut", "p1"), ("t-snz-exp", "p1"), ("t-del", "p1"), ("t-runset", "p1"),
+            ("mailcoord-1", "p1"), ("t-root", "p1"), ("t-child1", "p1"), ("t-child2", "p1"),
+            ("t-cyc-a", "p1"), ("t-cyc-b", "p1"), ("t-hidden", "p1"),
+            ("t-p2-act", "p2"), ("t-cross-child", "p2"),
+        ] {
+            st.apply(&json!({"$":"ThreadCreated","id":id,"project":proj,"title":id,"at":now - 100}));
+        }
+        st.apply(&json!({"$":"ThreadPinned","id":"t-pin","pinned":true,"at":now - 50}));
+        st.apply(&json!({"$":"ThreadSettled","id":"t-set","at":now - 50}));
+        st.apply(&json!({"$":"ThreadArchived","id":"t-arch","archived":true,"at":now - 50}));
+        st.apply(&json!({"$":"ThreadSnoozed","id":"t-snz-fut","until":now + 3600,"at":now - 50}));
+        st.apply(&json!({"$":"ThreadSnoozed","id":"t-snz-exp","until":now - 10,"at":now - 50}));
+        st.apply(&json!({"$":"ThreadDeleted","id":"t-del","at":now - 50}));
+        st.apply(&json!({"$":"RunSet","thread":"t-runset","bot":"b1","conv":"c1","mail":"m1","at":now - 50}));
+        // Parent chain: t-child2 -> t-child1 -> t-root
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.t-child1","value":"t-root","at":now - 40}));
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.t-child2","value":"t-child1","at":now - 40}));
+        // Parent cycle: t-cyc-a <-> t-cyc-b
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.t-cyc-a","value":"t-cyc-b","at":now - 40}));
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.t-cyc-b","value":"t-cyc-a","at":now - 40}));
+        // Cross-project parent (must be ignored)
+        st.apply(&json!({"$":"SettingSet","key":"thread.parent.t-cross-child","value":"t-root","at":now - 40}));
+
+        let mut hidden: HashSet<&str> = HashSet::new();
+        hidden.insert("t-hidden");
+
+        let parents = parent_map(&st);
+        let grouped = live_threads_by_project(&st, now, &hidden, &parents);
+        for pid in ["p1", "p2", "p3"] {
+            let expected = live_threads(&st, pid, now, &hidden);
+            let actual = grouped.get(pid).cloned().unwrap_or_default();
+            assert_eq!(actual, expected, "parity mismatch for project {pid}");
+        }
+    }
+
+    #[test]
+    fn bench_plane_live_threads_11k_threads_97_projects() {
+        let now: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        let n_proj = 97usize;
+        let per_proj = 115usize; // 11,155 threads
+        let mut pids = Vec::with_capacity(n_proj);
+        for p in 0..n_proj {
+            let pid = format!("p{p}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("P{p}"),"root":format!("/work/p{p}"),"at":now - 86400 * 30}));
+            for j in 0..per_proj {
+                let idx = p * per_proj + j;
+                let tid = format!("t{idx}");
+                st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("T{idx}"),"at":now - 1000 - idx as u64}));
+                if j >= 5 {
+                    st.apply(&json!({"$":"ThreadSettled","id":tid,"at":now - 500}));
+                }
+            }
+            pids.push(pid);
+        }
+        let hidden: HashSet<&str> = HashSet::new();
+
+        // Exact parity check across all 97 projects
+        let parents = parent_map(&st);
+        let grouped = live_threads_by_project(&st, now, &hidden, &parents);
+        for pid in &pids {
+            let expected = live_threads(&st, pid, now, &hidden);
+            let actual = grouped.get(pid.as_str()).cloned().unwrap_or_default();
+            assert_eq!(actual, expected);
+        }
+
+        let iters = 5usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let mut count = 0usize;
+            for pid in &pids {
+                count += live_threads(&st, pid, now, &hidden).len();
+            }
+            std::hint::black_box(count);
+        }
+        let old_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            let pm = parent_map(&st);
+            let g = live_threads_by_project(&st, now, &hidden, &pm);
+            let mut count = 0usize;
+            for pid in &pids {
+                if let Some(v) = g.get(pid.as_str()) {
+                    count += v.len();
+                }
+            }
+            std::hint::black_box(count);
+        }
+        let new_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "BENCH_PLANE_11K ({} threads, {} projects): before_OxPT={old_ms:.3}ms after_OpT={new_ms:.3}ms ({:.1}x faster)",
+            st.threads.len(), n_proj, old_ms / new_ms.max(0.0001)
+        );
+    }
 }
