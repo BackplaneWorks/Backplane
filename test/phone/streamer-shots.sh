@@ -9,7 +9,7 @@ mkdir -p "$out"
 change() { curl --fail --silent -X POST "$fixture/$1"; }
 if [[ $platform == ios ]]; then
     export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
-    sim=$(xcrun simctl create bp-streamer com.apple.CoreSimulator.SimDeviceType.iPhone-16 "${RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-5}")
+    sim=$(xcrun simctl create bp-streamer "com.apple.CoreSimulator.SimDeviceType.${DEVICE:-iPhone-16}" "${RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-26-5}")
     trap 'xcrun simctl shutdown "$sim"; xcrun simctl delete "$sim"' EXIT
     xcrun simctl boot "$sim"
     xcrun simctl bootstatus "$sim" -b >/dev/null
@@ -19,6 +19,8 @@ if [[ $platform == ios ]]; then
         case "$1" in
             home) export SIMCTL_CHILD_BACKPLANE_SELECT="" ;;
             settings) export SIMCTL_CHILD_BACKPLANE_SELECT="@settings.general" ;;
+            accounts) export SIMCTL_CHILD_BACKPLANE_SELECT="@accounts" ;;
+            machines) export SIMCTL_CHILD_BACKPLANE_SELECT="@settings.machines" ;;
             thread) export SIMCTL_CHILD_BACKPLANE_SELECT=t1 ;;
         esac
         xcrun simctl launch --terminate-running-process "$sim" dev.backplane.gpui
@@ -44,12 +46,15 @@ elif [[ $platform == android && ${ANDROID_SERIAL:-} == emulator-* ]]; then
     sleep 2
     adb shell input keyevent KEYCODE_BACK
     adb shell input keyevent KEYCODE_HOME
+    sleep 1
+    adb exec-out screencap -p > "$out/launcher.png"
     adb shell pm grant "$pkg" android.permission.POST_NOTIFICATIONS
     open_view() {
         adb shell am force-stop "$pkg"
         case "$1" in
             home) adb shell am start -W -n "$activity" ;;
             settings) adb shell am start -W -n "$activity" -a android.intent.action.VIEW -d bpgpui://settings/general ;;
+            accounts|machines) adb shell am start -W -n "$activity" -a android.intent.action.VIEW -d "bpgpui://settings/$1" ;;
             thread) adb shell am start -W -n "$activity" --es thread t1 ;;
         esac
     }
@@ -72,7 +77,7 @@ else
     echo "Select ios or android with ANDROID_SERIAL set to a disposable emulator" >&2
     exit 1
 fi
-for view in home settings thread; do
+for view in home settings accounts machines thread; do
     change off
     open_view "$view"
     sleep 6
@@ -99,7 +104,9 @@ else
     shot landscape
     adb shell wm user-rotation free
     adb shell wm density reset
-    sleep 3
+    open_view machines
+    sleep 6
+    shot machines-dark
     adb shell input keyevent KEYCODE_APP_SWITCH
     sleep 3
     shot recents
