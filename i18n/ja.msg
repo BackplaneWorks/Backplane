@@ -6711,4 +6711,6 @@ gpui.keybinds.apply = 再度開いて適用
 gpui.keybinds.cancel = Esc で中止   ·   Backspace で解除
 gpui.keybinds.matches = 一致
 gpui.keybinds.broken = KiCad のショートカットが不正です
-android.streamer.clipboard = コピーしたテキストも非表示になります。元の内容をコピーするには配信モードをオフにしてください。
+android.streamer.clipboard = クイック承認を一時停止し、機密情報を隠したままコピーします。元の内容をコピーするには配信モードをオフにしてください。
+mobile.streamer.note = 名前、メール、パス、アドレス、キーを隠します。スレッド内の画像は表示されます。
+ios.streamer.activity = ライブアクティビティとクイック承認を一時停止します。コピーすると元のテキストが入ります。

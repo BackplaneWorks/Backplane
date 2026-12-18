@@ -6688,4 +6688,6 @@ gpui.keybinds.apply = Reopen to apply
 gpui.keybinds.cancel = Esc to cancel   ·   Backspace to clear
 gpui.keybinds.matches = Matches
 gpui.keybinds.broken = Malformed KiCad hotkey
-android.streamer.clipboard = Copy uses masked text. Turn off Streamer mode to copy originals.
+android.streamer.clipboard = Quick approvals pause. Copy uses masked text. Turn off Streamer mode to copy originals.
+mobile.streamer.note = Masks names, emails, paths, addresses and keys. Thread images stay visible.
+ios.streamer.activity = Live Activities and quick approvals pause. Copy keeps the original text.
