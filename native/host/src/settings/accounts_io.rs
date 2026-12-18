@@ -1012,9 +1012,21 @@ impl Accounts {
         let op = r["op"].as_str().ok_or(None)?;
         { if !self.inner.lock().unwrap().load_error.is_empty() { return Err(None) } }
         if op == "list" {
-            // reverify saved profiles when the picker opens after a restart: initialization/status only
+            // reverify saved profiles when the picker opens after a restart: initialization/status only, in parallel
             let todo: Vec<String> = { let g = self.inner.lock().unwrap(); g.profiles.iter().filter(|p| (p.state == "unchecked" || p.state == "expired" && p.checked_at == 0) && !g.jobs.contains_key(&p.id)).map(|p| p.id.clone()).collect() };
-            for id in todo { let _ = Box::pin(self.request_inner(&json!({"op":"status","profile":id}))).await; }
+            if todo.len() == 1 {
+                let id = &todo[0];
+                let _ = Box::pin(self.request_inner(&json!({"op":"status","profile":id}))).await;
+            } else if todo.len() > 1 {
+                let futs = todo.into_iter().map(|id| {
+                    let me = Arc::clone(self);
+                    async move {
+                        let req = json!({"op":"status","profile":id});
+                        let _ = Box::pin(me.request_inner(&req)).await;
+                    }
+                });
+                futures_util::future::join_all(futs).await;
+            }
             return Ok(self.snapshot());
         }
         if op == "add" && r["kind"] == GATEWAY { return self.add_gateway(r).await }
@@ -2852,6 +2864,57 @@ if d:
         let u = a.claude_usage(Some(&a.profile(&w).unwrap())).await.unwrap();
         assert_eq!(u.source, "claude-oauth-usage");
         assert_eq!(*seen.lock().unwrap(), ["tok-revoked", "tok-fresh-2"]);
+        let _ = std::fs::remove_dir_all(&h);
+    }
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn list_reverifies_unchecked_profiles_in_parallel() {
+        let _l = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let (h, sd) = dirs("list-parallel");
+        let overlap_dir = h.join("overlap");
+        std::fs::create_dir_all(&overlap_dir).unwrap();
+        let script = format!(r#"#!/usr/bin/env python3
+import sys, os, json, time
+ov = {ov:?}
+cfg = os.environ.get("CLAUDE_CONFIG_DIR", "")
+tag = os.path.basename(cfg) or str(os.getpid())
+if sys.argv[1:3] == ["auth", "status"]:
+    marker = os.path.join(ov, tag + ".active")
+    with open(marker, "w") as f: f.write("1")
+    time.sleep(0.25)
+    concurrent = len([x for x in os.listdir(ov) if x.endswith(".active")])
+    with open(os.path.join(ov, tag + ".seen"), "w") as f: f.write(str(concurrent))
+    try: os.remove(marker)
+    except OSError: pass
+    print(json.dumps({{"loggedIn": True, "email": f"{{tag}}@example.com", "subscriptionType": "max", "authMethod": "claude.ai", "configDirectory": cfg}}))
+    sys.exit(0)
+for l in sys.stdin:
+    try: r = json.loads(l)
+    except Exception: continue
+    rid = r.get("request_id")
+    print(json.dumps({{"type": "control_response", "response": {{"request_id": rid, "subtype": "success", "response": {{"models": [{{"value": "opus"}}]}}}}}}), flush=True)
+"#, ov = overlap_dir.to_string_lossy().as_ref());
+        std::fs::write(sd.join("claude"), script).unwrap();
+        std::fs::set_permissions(sd.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let a = mgr(&h, &sd);
+        for (lab, mail) in [("One", "one@example.com"), ("Two", "two@example.com"), ("Three", "three@example.com")] {
+            let (id, _) = a.plant("claude", lab, mail, Value::Null).await;
+            let mut g = a.inner.lock().unwrap();
+            let slot = g.profiles.iter_mut().find(|p| p.id == id).unwrap();
+            slot.state = "unchecked".into();
+            slot.checked_at = 0;
+        }
+        let t0 = std::time::Instant::now();
+        let snap = a.request(&json!({"op": "list"})).await;
+        let elapsed_ms = t0.elapsed().as_millis();
+        let profs = snap["profiles"].as_array().unwrap();
+        assert_eq!(profs.len(), 3);
+        assert!(profs.iter().all(|p| p["state"] == "connected"), "all 3 profiles verified: {profs:?}");
+        let max_seen: usize = std::fs::read_dir(&overlap_dir).unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".seen"))
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok()?.trim().parse::<usize>().ok())
+            .max()
+            .unwrap_or(0);
+        assert!(max_seen >= 2, "expected concurrent reverification of profiles (max_seen={max_seen}, elapsed={elapsed_ms}ms)");
         let _ = std::fs::remove_dir_all(&h);
     }
 }

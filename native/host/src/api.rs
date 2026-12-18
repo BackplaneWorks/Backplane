@@ -134,6 +134,19 @@ impl tokio::io::AsyncRead for Body<'_> {
 /// batch as written. Each caller's `commit_many` answer counts the events actually written for its commit.
 pub trait Transform: Send + Sync {
     fn before_commit(&self, first_seq: u64, events: Vec<Value>) -> Vec<Value>;
+    /// Process all commits in a writer batch in one call (default: calls `before_commit` per non-empty commit with
+    /// advancing `first_seq` and per-commit panic recovery). Implementations holding an internal lock (like the policy
+    /// engine) override this to acquire the lock once for the entire batch and avoid cloning events unconditionally.
+    fn before_commit_batch(&self, first_seq: u64, commits: &mut [Vec<Value>]) {
+        let mut seq = first_seq;
+        for evs in commits.iter_mut() {
+            if evs.is_empty() { continue }
+            let input = std::mem::take(evs);
+            let kept = input.clone();
+            *evs = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.before_commit(seq, input))).unwrap_or(kept);
+            seq += evs.len() as u64;
+        }
+    }
     /// The batch returned above could not be written (disk full, closed log): the policy must resync / mark its copy stale.
     fn commit_failed(&self, first_seq: u64);
 }

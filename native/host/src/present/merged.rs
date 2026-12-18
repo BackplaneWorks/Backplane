@@ -531,11 +531,31 @@ impl CachedMerged {
         let mut prev_proj_key: Option<&str> = None;
         let mut out: Vec<MergedProject<'a>> = Vec::with_capacity(self.projects.len());
         for p in &self.projects {
-            let mut threads = Vec::with_capacity(p.threads.len());
+            let mut threads: Vec<MergedThread<'a>> = Vec::with_capacity(p.threads.len());
             let mut max_th = 0u64;
-            let mut threads_sorted = true;
-            let mut prev_act = u64::MAX;
-            let mut prev_id = "";
+            // Maintain sorted order incrementally when only a handful of active threads moved up
+            // (avoiding O(N log N) re-sort of thousands of 120-byte `MergedThread`s on every view update).
+            const MAX_INCR_MOVES: usize = 16;
+            let mut incr_moves = 0usize;
+            let mut need_full_sort = false;
+            #[inline]
+            fn fix_order(threads: &mut Vec<MergedThread<'_>>, incr_moves: &mut usize, need_full_sort: &mut bool) {
+                if *need_full_sort || threads.len() < 2 { return; }
+                let last = threads.len() - 1;
+                let a = &threads[last];
+                let prev = &threads[last - 1];
+                if a.activity > prev.activity || (a.activity == prev.activity && a.id.as_ref() < prev.id.as_ref()) {
+                    if *incr_moves < MAX_INCR_MOVES {
+                        let act = a.activity;
+                        let id = a.id.as_ref();
+                        let pos = threads[..last].partition_point(|x| x.activity > act || (x.activity == act && x.id.as_ref() < id));
+                        threads[pos..=last].rotate_right(1);
+                        *incr_moves += 1;
+                    } else {
+                        *need_full_sort = true;
+                    }
+                }
+            }
             if p.all_local {
                 for t in &p.threads {
                     let off = t.id_off as usize;
@@ -546,11 +566,6 @@ impl CachedMerged {
                         None => (Cow::Borrowed(""), t.activity, t.pinned, t.archived),
                     };
                     if activity > max_th { max_th = activity; }
-                    if threads_sorted && !threads.is_empty() && (activity > prev_act || (activity == prev_act && id < prev_id)) {
-                        threads_sorted = false;
-                    }
-                    prev_act = activity;
-                    prev_id = id;
                     threads.push(MergedThread {
                         machine: Cow::Borrowed(""),
                         id: Cow::Borrowed(id),
@@ -562,6 +577,7 @@ impl CachedMerged {
                         thread,
                         status: Cow::Borrowed(""),
                     });
+                    fix_order(&mut threads, &mut incr_moves, &mut need_full_sort);
                 }
             } else {
                 for t in &p.threads {
@@ -582,11 +598,6 @@ impl CachedMerged {
                         ),
                     };
                     if activity > max_th { max_th = activity; }
-                    if threads_sorted && !threads.is_empty() && (activity > prev_act || (activity == prev_act && id < prev_id)) {
-                        threads_sorted = false;
-                    }
-                    prev_act = activity;
-                    prev_id = id;
                     let machine = self.machines_table.get(t.machine_idx as usize).map_or("", String::as_str);
                     let status = self.status_table.get(t.status_idx as usize).map_or("", String::as_str);
                     threads.push(MergedThread {
@@ -600,9 +611,10 @@ impl CachedMerged {
                         thread,
                         status: Cow::Borrowed(status),
                     });
+                    fix_order(&mut threads, &mut incr_moves, &mut need_full_sort);
                 }
             }
-            if !threads_sorted {
+            if need_full_sort {
                 threads.sort_unstable_by(|a, b| b.activity.cmp(&a.activity).then(a.id.as_ref().cmp(b.id.as_ref())));
             }
             let last_activity = p.base_activity.max(max_th);

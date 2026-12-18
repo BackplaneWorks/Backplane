@@ -540,15 +540,21 @@ impl Hub {
             let base = hub.store.len() as u64 + 1; // the 1-based line of the batch's first event (only this task appends)
             if !transforms.is_empty() {
                 prof!("commit.transforms");
-                let mut seq = base;
-                for c in batch.iter_mut() {
-                    if c.events.is_empty() { continue }
-                    for t in &transforms {
-                        let evs = std::mem::take(&mut c.events);
-                        let kept = evs.clone();
-                        c.events = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.before_commit(seq, evs))).unwrap_or(kept);
+                if batch.len() == 1 {
+                    let evs = &mut batch[0].events;
+                    if !evs.is_empty() {
+                        for t in &transforms {
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.before_commit_batch(base, std::slice::from_mut(evs))));
+                        }
                     }
-                    seq += c.events.len() as u64;
+                } else {
+                    let mut commits: Vec<Vec<Value>> = batch.iter_mut().map(|c| std::mem::take(&mut c.events)).collect();
+                    for t in &transforms {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.before_commit_batch(base, &mut commits)));
+                    }
+                    for (c, evs) in batch.iter_mut().zip(commits) {
+                        c.events = evs;
+                    }
                 }
             }
             // `_end` is a policy-side end marker (agents lane): it never reaches the log or a client, whether a transform ran, panicked or none is registered

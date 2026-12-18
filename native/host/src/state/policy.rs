@@ -141,42 +141,62 @@ impl Core {
     pub fn new() -> Core { let mut st = State::new(); st.lean = true; Core { st, tick_memo: std::sync::Mutex::new(None) } }
     pub fn from_state(st: State) -> Core { Core { st, tick_memo: std::sync::Mutex::new(None) } }
     pub fn fold_line(&mut self, l: &str) { self.st.apply_line(l); }
-    /// fold a batch and return what the policies add to it. Judged against the state before the batch, as Hub.step does. The parts are in
-    /// log order: `core` (the batch without a failed end's marks), `end` (the summary clock and alert record of a marked end), `marks` (that
-    /// failed end's `failed.<msg>`, which writes after the alert), then `after`: liveness records, told marks, quiet marks, message metadata.
-    pub fn derive(&mut self, events: &[Value]) -> Derived {
+    /// Shared derivation body operating on borrowed `(core, marks)` slices without cloning `core`, `end`, `marks`, or `live`.
+    fn derive_parts(&mut self, events: &[Value], core: &[Value], marks: &[Value]) -> (Vec<Value>, Vec<Value>, Vec<(String, String)>) {
         let now = events.iter().map(|e| gnat(e, "at", 0)).max().unwrap_or(0);
-        let (core, marks) = turnend::split_fail_marks(events);
         let live = watchdog::after(&self.st, now, events);
         let quiet = autosettle::quiet(&self.st, events);
         let reopen = autosettle::reopen(&self.st, events);
-        let ended: Vec<String> = turnend::ended_threads(&core).into_iter().map(String::from).collect();
-        let ctx = turnend::told_ctx(&self.st, &core, &ended);
+        let ended: Vec<String> = turnend::ended_threads(core).into_iter().map(String::from).collect();
+        let ctx = turnend::told_ctx(&self.st, core, &ended);
         let seq_before = self.st.seq;
         let seq = seq_before + core.len() as u64; // Alert.seq(post): the changes applied after the step's own, a failed end's mark not among them
         let pre_running: Vec<(String, bool)> = ended.iter().map(|t| (t.clone(), turnend::was_running(&self.st, t))).collect();
         let pre_due: Vec<(String, bool)> = ended.iter().map(|t| (t.clone(), turnend::sum_due(&self.st, t, now))).collect();
         let mut meta = vec![];
-        for e in &core {
+        for e in core {
             let mut m = autosettle::metadata(&self.st, e); // against the state before each change (Auto.messages.metadata)
             m.extend(crate::state::visible::meta(&self.st, e)); // a turn that starts ends a restart's cut mark (the sidebar's "Cut by a restart")
             self.st.apply(e);
             for x in &m { self.st.apply(x); }
             meta.extend(m);
         }
-        let end = turnend::ended_events_from(&self.st, &pre_running, &pre_due, seq, now, &core);
-        let mut list: Vec<Value> = core.clone();
-        list.extend(end.iter().cloned()); list.extend(marks.iter().cloned()); list.extend(live.iter().cloned());
+        let end = turnend::ended_events_from(&self.st, &pre_running, &pre_due, seq, now, core);
         // the asks the step opens get their alert records (Alerts.asks, over the state after the changes so far), then every record that alerts is marked
-        for x in end.iter().chain(&marks).chain(&live) { self.st.apply(x); }
-        let asks = turnend::alert_asks(&self.st, seq_before + list.len() as u64, &list);
-        let mut all = list.clone(); all.extend(asks.iter().cloned());
-        let told = turnend::told_marks(&ctx, &all);
+        for x in end.iter().chain(marks).chain(&live) { self.st.apply(x); }
+        let list_len = core.len() + end.len() + marks.len() + live.len();
+        let asks = turnend::alert_asks_iter(&self.st, seq_before + list_len as u64, core.iter().chain(&end).chain(marks).chain(&live));
+        let told = turnend::told_marks_iter(&ctx, core.iter().chain(&end).chain(marks).chain(&live).chain(&asks));
         for x in asks.iter().chain(&told).chain(&quiet).chain(&reopen) { self.st.apply(x); }
         let after = live.into_iter().chain(asks).chain(told).chain(quiet).chain(meta).chain(reopen).collect();
         // Sum.out: a thread whose end stamped its summary clock is asked for, over the state after the whole step
-        let asks = summary::asked(&end).into_iter().map(|id| { let input = summary::thread_input_of(&self.st, &id); (id, input) }).collect();
+        let sum_asks = summary::asked(&end).into_iter().map(|id| { let input = summary::thread_input_of(&self.st, &id); (id, input) }).collect();
+        (end, after, sum_asks)
+    }
+    /// fold a batch and return what the policies add to it. Judged against the state before the batch, as Hub.step does. The parts are in
+    /// log order: `core` (the batch without a failed end's marks), `end` (the summary clock and alert record of a marked end), `marks` (that
+    /// failed end's `failed.<msg>`, which writes after the alert), then `after`: liveness records, told marks, quiet marks, message metadata.
+    pub fn derive(&mut self, events: &[Value]) -> Derived {
+        let (core, marks) = turnend::split_fail_marks(events);
+        let (end, after, asks) = self.derive_parts(events, &core, &marks);
         Derived { core, end, marks, after, asks }
+    }
+    /// In-place `derive` for owned commit batches: zero `Value` clones in the common (non-failed-end) path,
+    /// and leaves `events` completely untouched until after all policy logic succeeds (panic-safe).
+    pub fn derive_into(&mut self, events: &mut Vec<Value>) -> Vec<(String, String)> {
+        if !turnend::has_failed_end(events) {
+            let (end, after, asks) = self.derive_parts(events, events, &[]);
+            events.extend(end);
+            events.extend(after);
+            return asks;
+        }
+        let (mut core, marks) = turnend::split_fail_marks(events);
+        let (end, after, asks) = self.derive_parts(events, &core, &marks);
+        core.extend(end);
+        core.extend(marks);
+        core.extend(after);
+        *events = core;
+        asks
     }
     /// Uncached reference tick implementation (used by tests to verify exact parity).
     #[cfg(test)]
@@ -279,14 +299,34 @@ impl Policy {
     pub fn before_commit(&self, first_seq: u64, events: Vec<Value>) -> Vec<Value> { self.before_commit_asks(first_seq, events).0 }
     /// `before_commit`, and the summaries to ask the text model for once the batch is written: (thread, the writer's input)
     pub fn before_commit_asks(&self, first_seq: u64, mut events: Vec<Value>) -> (Vec<Value>, Vec<(String, String)>) {
+        let asks = self.before_commit_batch(first_seq, std::slice::from_mut(&mut events));
+        (events, asks)
+    }
+    /// Process all commits in a writer batch under a single `state.write` lock acquisition.
+    /// Preserves exact per-commit `first_seq` accounting, booting buffer replay, and `strip_marks` semantics.
+    pub fn before_commit_batch(&self, first_seq: u64, commits: &mut [Vec<Value>]) -> Vec<(String, String)> {
         let mut g = self.lock();
-        if let Some(buf) = g.booting.as_mut() { buf.push((first_seq, events.clone())); turnend::strip_marks(&mut events); return (events, vec![]) }
-        let d = g.core.derive(&events);
-        self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
-        let mut out: Vec<Value> = d.core;
-        out.extend(d.end); out.extend(d.marks); out.extend(d.after);
-        turnend::strip_marks(&mut out);
-        (out, d.asks)
+        let mut seq = first_seq;
+        let mut all_asks = Vec::new();
+        let mut derived_any = false;
+        for evs in commits.iter_mut() {
+            if evs.is_empty() { continue }
+            if let Some(buf) = g.booting.as_mut() {
+                buf.push((seq, evs.clone()));
+                turnend::strip_marks(evs);
+                seq += evs.len() as u64;
+                continue;
+            }
+            let asks = g.core.derive_into(evs);
+            turnend::strip_marks(evs);
+            derived_any = true;
+            all_asks.extend(asks);
+            seq += evs.len() as u64;
+        }
+        if derived_any {
+            self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
+        }
+        all_asks
     }
     /// Sum.got: the writer's answer for a thread (`kind` "thread") or project: the events to commit and, for a thread whose project is due, the
     /// project's summary to ask for next (project, input). Judged against the state now.
@@ -670,6 +710,119 @@ mod tests {
         eprintln!(
             "PERF_POLICY_TICK_11K (11k threads, 1k told.*): uncached={old_us:.1}us -> memoized={new_us:.3}us ({:.1}x)",
             old_us / new_us.max(0.001)
+        );
+    }
+    #[test] fn before_commit_batch_matches_per_commit_for_normal_failed_and_booting() {
+        let seed = |p: &Policy| {
+            let mut c = Core::new();
+            c.fold_line(P);
+            c.fold_line(r#"{"$":"ThreadCreated","id":"t1","project":"p","title":"Alpha","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":10}"#);
+            c.fold_line(r#"{"$":"ThreadCreated","id":"t2","project":"p","title":"Beta","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":11}"#);
+            c.fold_line(r#"{"$":"MessagePosted","thread":"t1","msg":"u1","role":"user","text":"hello","at":12}"#);
+            c.fold_line(r#"{"$":"TurnChanged","thread":"t1","state":"running","at":13}"#);
+            c.fold_line(r#"{"$":"MessagePosted","thread":"t2","msg":"u2","role":"user","text":"world","at":14}"#);
+            c.fold_line(r#"{"$":"TurnChanged","thread":"t2","state":"running","at":15}"#);
+            let _ = p.finish_boot(c, 7, 15);
+        };
+        let commits_src = vec![
+            vec![
+                json!({"$":"MessagePosted","thread":"t1","msg":"a1","role":"assistant","text":"done!","at":20}),
+                json!({"$":"TurnChanged","thread":"t1","state":"completed","_end":true,"at":21}),
+            ],
+            vec![], // empty commit in the middle must be skipped without shifting seq
+            vec![
+                json!({"$":"AskOpened","thread":"t2","ask":"k1","tool":"shell","detail":"run ls","at":22}),
+            ],
+            vec![
+                json!({"$":"SettingSet","key":"failed.u2","value":"1","at":23}),
+                json!({"$":"TurnChanged","thread":"t2","state":"failed","_end":true,"at":23}),
+            ],
+        ];
+        let p_single = Policy::new();
+        seed(&p_single);
+        let mut single_out = Vec::new();
+        let mut single_asks = Vec::new();
+        let mut seq = 8u64;
+        for c in &commits_src {
+            if c.is_empty() {
+                single_out.push(vec![]);
+                continue;
+            }
+            let (out, asks) = p_single.before_commit_asks(seq, c.clone());
+            seq += out.len() as u64;
+            single_out.push(out);
+            single_asks.extend(asks);
+        }
+
+        let p_batch = Policy::new();
+        seed(&p_batch);
+        let mut batch_out = commits_src.clone();
+        let batch_asks = p_batch.before_commit_batch(8, &mut batch_out);
+
+        assert_eq!(batch_out, single_out, "before_commit_batch output must match per-commit before_commit_asks");
+        assert_eq!(batch_asks, single_asks, "before_commit_batch summary asks must match");
+        assert_eq!(p_batch.with_state(|s| s.seq), p_single.with_state(|s| s.seq), "final policy state seq must match");
+        assert_eq!(p_batch.with_state(|s| s.settings.clone()), p_single.with_state(|s| s.settings.clone()), "final policy settings must match");
+
+        // Booting mode: batches buffered with exact advancing first_seq and `_end` stripped
+        let p_boot_single = Policy::new();
+        let mut b_seq = 1u64;
+        let mut bs_out = Vec::new();
+        for c in &commits_src {
+            if c.is_empty() { bs_out.push(vec![]); continue; }
+            let out = p_boot_single.before_commit(b_seq, c.clone());
+            b_seq += out.len() as u64;
+            bs_out.push(out);
+        }
+        let p_boot_batch = Policy::new();
+        let mut bb_out = commits_src.clone();
+        let _ = p_boot_batch.before_commit_batch(1, &mut bb_out);
+        assert_eq!(bb_out, bs_out, "booting before_commit_batch output must match");
+        let d_single = p_boot_single.finish_boot(Core::new(), 0, 30);
+        let d_batch = p_boot_batch.finish_boot(Core::new(), 0, 30);
+        assert_eq!(d_batch, d_single, "booting replay derived events must match");
+    }
+    #[test] #[ignore] fn bench_before_commit_batch_vs_per_commit() {
+        let make_policy = || {
+            let p = Policy::new();
+            let mut c = Core::new();
+            c.fold_line(P);
+            for i in 0..16 {
+                c.st.apply(&json!({"$":"ThreadCreated","id":format!("t{i}"),"project":"p","title":format!("T{i}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":10}));
+                c.st.apply(&json!({"$":"TurnChanged","thread":format!("t{i}"),"state":"running","at":11}));
+            }
+            let _ = p.finish_boot(c, 33, 12);
+            p
+        };
+        let mk_batch = |round: u64| -> Vec<Vec<Value>> {
+            (0..8u64).map(|i| vec![
+                json!({"$":"MessagePosted","thread":format!("t{i}"),"msg":format!("m-{round}-{i}"),"role":"assistant","text":"a ".repeat(200),"at":100 + round * 10 + i}),
+            ]).collect()
+        };
+        let iters = 200u64;
+        let p1 = make_policy();
+        let t0 = std::time::Instant::now();
+        for r in 0..iters {
+            let batch = mk_batch(r);
+            for c in batch {
+                let kept = c.clone();
+                let _ = std::hint::black_box(p1.before_commit(100 + r * 8, c));
+                std::hint::black_box(kept);
+            }
+        }
+        let per_commit_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let p2 = make_policy();
+        let t1 = std::time::Instant::now();
+        for r in 0..iters {
+            let mut batch = mk_batch(r);
+            std::hint::black_box(p2.before_commit_batch(100 + r * 8, &mut batch));
+            std::hint::black_box(batch);
+        }
+        let batched_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!(
+            "BENCH_COMMIT_BATCH (8 commits/batch, 1 state.write vs 8): per_commit+clone={per_commit_us:.1}us -> batched={batched_us:.1}us ({:.2}x)",
+            per_commit_us / batched_us.max(0.001)
         );
     }
 }

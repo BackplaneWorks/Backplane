@@ -728,14 +728,25 @@ impl Groups {
         let mut up: Vec<usize> = (0..n).collect();
         fn root(up: &mut [usize], i: usize) -> usize { let mut i = i; while up[i] != i { up[i] = up[up[i]]; i = up[i]; } i }
         fn join(up: &mut [usize], a: usize, b: usize) { let (a, b) = (root(up, a), root(up, b)); if a != b { up[a.max(b)] = a.min(b); } }
+        let group_picks: crate::state::FastMap<&str, &str> = st.settings_prefix("sidebar.group.pick.")
+            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("sidebar.group.pick.").map(|id| (id, v.as_str()))).flatten())
+            .collect();
+        let group_names: crate::state::FastMap<&str, &str> = st.settings_prefix("sidebar.group.name.")
+            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("sidebar.group.name.").map(|id| (id, v.as_str()))).flatten())
+            .collect();
+        let auto_name_fast = |gid: &str, raw: &str| -> String {
+            if let Some(&n) = group_picks.get(gid) { return n.to_string() }
+            if !raw.is_empty() { return raw.to_string() }
+            gid.split_once(':').map_or(gid, |(_, r)| r).rsplit('/').next().unwrap_or(gid).to_string()
+        };
         // one automatic name, one group
-        let autos: Vec<String> = ids.iter().map(|(g, r)| fold_name(&auto_name(st, g, r))).collect();
+        let autos: Vec<String> = ids.iter().map(|(g, r)| fold_name(&auto_name_fast(g, r))).collect();
         for i in 0..n { for j in 0..i { if autos[i] == autos[j] { join(&mut up, i, j); } } }
         // a group's name: the person's name on its first id that has one, else the automatic name of its first id
         let named = |up: &mut Vec<usize>| -> Vec<String> {
             let mut by: HashMap<usize, String> = HashMap::new();
-            for i in 0..n { let r = root(up, i); let own = get(st, &format!("sidebar.group.name.{}", ids[i].0)); if !own.is_empty() && !by.contains_key(&r) { by.insert(r, own.to_string()); } }
-            (0..n).map(|i| { let r = root(up, i); by.get(&r).cloned().unwrap_or_else(|| auto_name(st, &ids[r].0, &ids[r].1)) }).collect()
+            for i in 0..n { let r = root(up, i); if let Some(&own) = group_names.get(ids[i].0.as_str()) { if !by.contains_key(&r) { by.insert(r, own.to_string()); } } }
+            (0..n).map(|i| { let r = root(up, i); by.get(&r).cloned().unwrap_or_else(|| auto_name_fast(&ids[r].0, &ids[r].1)) }).collect()
         };
         // the person named two groups alike (or one like another's automatic name): one group
         let first = named(&mut up);
@@ -1736,7 +1747,11 @@ pub fn build_and_jump_cached_with_chats(
             let mut b_vec: Vec<Th> = Vec::with_capacity(p.threads.len());
             let mut pf = ProjFlags::default();
             let mut j_vec: Option<Vec<Th>> = None;
-            let has_away = has_remote_projects && p.machines.iter().any(|m| m["dim"] == true);
+            let away_machines: Vec<&str> = if has_remote_projects {
+                p.machines.iter().filter(|m| m["dim"] == true).filter_map(|m| m["name"].as_str()).collect()
+            } else {
+                Vec::new()
+            };
             for t in &p.threads {
                 if !t.archived { pf.unarchived_count += 1; }
                 let (uber, pre_opt) = match t.src {
@@ -1757,7 +1772,7 @@ pub fn build_and_jump_cached_with_chats(
                 let has_pagehost = pre_opt.map_or(false, |p| p.has_pagehost);
                 let mut unhid = facts_here_fast_pre(t, uber, pre_opt.as_ref(), &mut kbuf);
                 if !t.machine.is_empty() {
-                    let away = has_away && p.machines.iter().any(|m| m["name"].as_str() == Some(t.machine.as_ref()) && m["dim"] == true);
+                    let away = !away_machines.is_empty() && away_machines.contains(&t.machine.as_ref());
                     let w_unhid = far_word(unhid.word, away, c.now.saturating_sub(t.activity));
                     if w_unhid != unhid.word {
                         unhid.word = w_unhid;
@@ -1995,17 +2010,20 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
       let has_swarms = !st.swarm_of.is_empty();
       let has_unread = states.iter().any(|(s, _)| s.pebble.has_any_autosettle_unread());
       let mut kbuf = String::with_capacity(64);
+      let max_recent_age = if has_unread { UNREAD_KEEP } else { super::home::RECENT };
       for (p, ths) in rows.iter().zip(facts_of) {
-          for f in ths {
-              // `p.threads` (and thus `ths`) is sorted by `activity` descending: once older than UNREAD_KEEP (14d > home::RECENT 2d), no remaining thread can be unread or recent.
-              let age = c.now.saturating_sub(f.t.activity);
-              if age > UNREAD_KEEP { break }
-              if f.t.archived || (any_active_snooze && snoozed(f, c.now)) || (has_swarms && st.swarm_of.contains_key(f.t.id.as_ref())) { continue }
-              // a result the person has not read stays (UNREAD_KEEP) and is listed first; a read one leaves after two days
-              let un = has_unread && unread_fast(f, uber, &mut kbuf);
-              if !un && !super::home::is_recent(f.word, f.t.activity, c.now, f.kid) { continue }
-              if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
-              recent.push((f.t.activity.saturating_add(if un { 1 << 40 } else { 0 }), un, RecentItem::Thread { p, f, unread: un }));
+          if c.now.saturating_sub(p.last_activity) <= max_recent_age {
+              for f in ths {
+                  // `p.threads` (and thus `ths`) is sorted by `activity` descending: once older than max_recent_age, no remaining thread can be unread or recent.
+                  let age = c.now.saturating_sub(f.t.activity);
+                  if age > max_recent_age { break }
+                  if f.t.archived || (any_active_snooze && snoozed(f, c.now)) || (has_swarms && st.swarm_of.contains_key(f.t.id.as_ref())) { continue }
+                  // a result the person has not read stays (UNREAD_KEEP) and is listed first; a read one leaves after two days
+                  let un = has_unread && unread_fast(f, uber, &mut kbuf);
+                  if !un && !super::home::is_recent(f.word, f.t.activity, c.now, f.kid) { continue }
+                  if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
+                  recent.push((f.t.activity.saturating_add(if un { 1 << 40 } else { 0 }), un, RecentItem::Thread { p, f, unread: un }));
+              }
           }
           // Keep references until after filtering and paging. A closed section
           // never needs to sort every finished swarm's members or build its JSON.
@@ -2587,8 +2605,12 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
         let label = if t.title.is_empty() { "New chat" } else { t.title.as_str() };
         push_cand!(JumpCand { rank, activity: t.activity.max(t.created), label, label_owned: None, kind: JumpKind::Chat { id: id.as_str(), word: w, t } });
     }
+    // Push all projects (rank 2) before scanning threads so `top_cands.len()` reflects all project slots immediately
+    // and keeps `need3` / `cutoff_activity` tight from the first project onward.
+    for p in rows {
+        top_cands.push(JumpCand { rank: 2, activity: 0, label: p.name.as_str(), label_owned: None, kind: JumpKind::Project(p) });
+    }
     for (pi, p) in rows.iter().enumerate() {
-        push_cand!(JumpCand { rank: 2, activity: 0, label: p.name.as_str(), label_owned: None, kind: JumpKind::Project(p) });
         if let Some(all) = pre_swarms {
             for x in &all[pi] {
                 let rank = if !x.settled && matches!(x.word, "needs" | "failed") { 0 } else if !x.settled && x.word == "running" { 1 } else { 3 };
@@ -2691,6 +2713,17 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
             _ => want(t, word),
         }
     };
+    let hub_prefix = if c.hub.is_empty() { String::new() } else { format!("{}|", c.hub) };
+    let qid_fast = |id: &str| -> String {
+        if hub_prefix.is_empty() {
+            id.to_string()
+        } else {
+            let mut s = String::with_capacity(hub_prefix.len() + id.len());
+            s.push_str(&hub_prefix);
+            s.push_str(id);
+            s
+        }
+    };
     let out: Vec<Value> = cands.into_iter().map(|item| match item.kind {
         JumpKind::Chat { id, word, t } => {
             let mt = MergedThread { machine: Cow::Borrowed(""), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(st), thread: Some(t), status: Cow::Borrowed("") };
@@ -2705,7 +2738,7 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
             m.insert("state".into(), Value::String(turn_word(word).into()));
             m.insert("want".into(), Value::String(wn.into()));
             m.insert("action".into(), Value::String("select".into()));
-            m.insert("value".into(), Value::String(qid(c.hub, id)));
+            m.insert("value".into(), Value::String(qid_fast(id)));
             m.insert("off".into(), Value::Bool(false));
             Value::Object(m)
         }
@@ -2734,7 +2767,7 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
             m.insert("label".into(), Value::String(nav.name.clone()));
             m.insert("place".into(), Value::String(p.name.clone()));
             m.insert("action".into(), Value::String("room".into()));
-            m.insert("value".into(), Value::String(qid(c.hub, room)));
+            m.insert("value".into(), Value::String(qid_fast(room)));
             m.insert("word".into(), Value::String(word.into()));
             m.insert("status".into(), Value::String(status.into()));
             m.insert("want".into(), Value::String(String::new()));
@@ -2751,7 +2784,7 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
             m.insert("state".into(), Value::String(turn_word(word).into()));
             m.insert("want".into(), Value::String(want_fast(t, word).into()));
             m.insert("action".into(), Value::String(if t.src.is_none() { String::new() } else { "select".into() }));
-            m.insert("value".into(), Value::String(qid(c.hub, &t.id)));
+            m.insert("value".into(), Value::String(qid_fast(&t.id)));
             m.insert("off".into(), Value::Bool(t.src.is_none()));
             Value::Object(m)
         }
