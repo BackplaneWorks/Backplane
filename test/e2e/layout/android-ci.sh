@@ -5,7 +5,7 @@ set -u
 SIZE=$1; ORIENT=$2; OUT=$3
 cd "$(dirname "$0")/../../.."
 adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
-adb shell settings put global window_animation_scale 0; adb shell settings put global transition_animation_scale 0; adb shell settings put global animator_duration_scale 0
+adb shell settings put global window_animation_scale 0; adb shell settings put global transition_animation_scale 0; adb shell settings put global animator_duration_scale 0; adb shell settings put secure anr_show_background 0
 chmod +x sizes-build/backplane-hub
 args=(--out "$OUT" --serial emulator-5554 --hub sizes-build/backplane-hub --apk sizes-build/app-debug.apk --pages 3)
 if [ "$SIZE" = quick ]; then args+=(--quick); else args+=(--sizes "$SIZE"); [ "$ORIENT" = both ] || args+=(--orient "$ORIENT"); fi

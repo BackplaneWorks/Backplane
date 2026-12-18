@@ -436,7 +436,10 @@ async fn waiting_save_clears_on_timeout_and_drop() {
     let r = Arc::new(r);
     let r2 = r.clone();
     let h = tokio::spawn(async move { r2.call("execute", json!({"command":"solid.box"})).await });
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    for _ in 0..100 {
+        if crate::solidcraft::embed::coedit_state_for_test(&root_str)["state"] == "waiting_save" { break }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!(crate::solidcraft::embed::coedit_state_for_test(&root_str)["state"], "waiting_save");
     h.abort();
     let _ = h.await;

@@ -60,28 +60,39 @@ fn starting_script_reply(op: &str, status: &str, banner: &str) -> serde_json::Va
     })
 }
 
+/// Whether a `404` on `/bots/<owner>/screen.jpg` should ask the hub to open the browser page:
+/// immediately on the first poll or right after a hub disconnect/error, otherwise at most once every 5 s.
+fn should_request_open(disconnected: bool, opened: Option<Instant>, now: Instant) -> bool {
+    disconnected || opened.map_or(true, |t| now.saturating_duration_since(t) > Duration::from_secs(5))
+}
+
 fn spawn_poller(base: String, owner: String, token: String, hub_open: tokio::sync::mpsc::Sender<crate::hub::Command>, flag: Arc<AtomicBool>, vis: Arc<AtomicBool>, wake_rx: std::sync::mpsc::Receiver<()>, tx: async_channel::Sender<Result<Option<Arc<RenderImage>>, String>>) {
     std::thread::Builder::new().name("browser-frames".into()).spawn(move || {
         let url = format!("{}/bots/{}/screen.jpg", base.trim_end_matches('/'), crate::screens::attach::enc(&owner));
-        let (mut last, mut failing) = (0u64, false); let mut opened: Option<std::time::Instant> = None;
+        let (mut last, mut failing, mut disconnected) = (0u64, false, false); let mut opened: Option<std::time::Instant> = None;
         let min_gap = Duration::from_millis(MIN_SHOT_GAP_MS);
         while !flag.load(Ordering::Relaxed) {
             if !vis.load(Ordering::Relaxed) { let _ = wake_rx.recv_timeout(Duration::from_millis(POLL_MS)); continue } // another tab is shown: no requests
             let fetch_at = Instant::now();
             let out = match get_bytes(&url, &token, Duration::from_secs(6), MAX_JPEG) {
                 Ok((200, body)) => {
+                    disconnected = false;
                     if fnv(&body) == last { if failing { failing = false; Some(Ok(None)) } else { None } } // the same frame: nothing to draw (but a recovery clears the status)
                     /* i18n-ok: the status is kept in English (the e2e report reads it) and drawn through trs */ else { last = fnv(&body); failing = false; Some(decode_jpeg(&body).map(Some).ok_or_else(|| "frame is not a JPEG".to_string())) }
                 }
                 Ok((404, _)) => {
                     // no page exists for this owner yet: ask the hub to open one (at most every 5 s, or immediately after a hub reconnect), its first frame follows
-                    if failing || opened.map_or(true, |t| t.elapsed() > Duration::from_secs(5)) { opened = Some(std::time::Instant::now());
-                        let _ = hub_open.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(serde_json::json!({"bot": owner, "op": "open"})), "browser")); }
+                    let now = std::time::Instant::now();
+                    if should_request_open(disconnected, opened, now) {
+                        disconnected = false;
+                        opened = Some(now);
+                        let _ = hub_open.try_send(crate::hub::Command::Rpc("bots.browser".into(), crate::screens::settings::Secret(serde_json::json!({"bot": owner, "op": "open"})), "browser"));
+                    }
                     /* i18n-ok: compared below, drawn through trs */ Some(Err("Opening the browser…".into()))
                 }
-                /* i18n-ok: drawn through trs */ Ok((502 | 503 | 504, _)) => Some(Err("Remote hub offline — reconnecting… Controls paused.".into())),
-                /* i18n-ok: drawn through trs */ Ok((c, _)) => Some(Err(format!("hub answered {c}"))),
-                /* i18n-ok: drawn through trs */ Err(e) => Some(Err(format!("hub unreachable: {e}"))),
+                /* i18n-ok: drawn through trs */ Ok((502 | 503 | 504, _)) => { disconnected = true; Some(Err("Remote hub offline — reconnecting… Controls paused.".into())) }
+                /* i18n-ok: drawn through trs */ Ok((c, _)) => { disconnected = true; Some(Err(format!("hub answered {c}"))) }
+                /* i18n-ok: drawn through trs */ Err(e) => { disconnected = true; Some(Err(format!("hub unreachable: {e}"))) }
             };
             if matches!(out, Some(Err(_))) { failing = true; }
             if let Some(msg) = out { if tx.try_send(msg).is_err() && tx.is_closed() { return } }
@@ -743,5 +754,13 @@ mod tests {
         assert_eq!(super::page_shortcut("z", true), Some(json!({"op":"press","key":"Shift+ControlOrMeta+z"})));
         assert_eq!(super::page_shortcut("y", false), Some(json!({"op":"press","key":"ControlOrMeta+y"})));
         assert_eq!(super::page_shortcut("q", false), None);
+    }
+    #[test] fn repeated_404_polls_throttle_open_requests_until_5s_or_hub_disconnect() {
+        let t0 = std::time::Instant::now();
+        assert!(super::should_request_open(false, None, t0), "first 404 opens immediately");
+        assert!(!super::should_request_open(false, Some(t0), t0 + std::time::Duration::from_millis(700)), "subsequent 404s within 5 s must not spam open");
+        assert!(!super::should_request_open(false, Some(t0), t0 + std::time::Duration::from_secs(5)), "still throttled at exactly 5 s");
+        assert!(super::should_request_open(false, Some(t0), t0 + std::time::Duration::from_millis(5001)), "retries once after >5 s");
+        assert!(super::should_request_open(true, Some(t0), t0 + std::time::Duration::from_millis(200)), "hub disconnect bypasses the 5 s wait on reconnect");
     }
 }

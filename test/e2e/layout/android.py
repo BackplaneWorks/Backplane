@@ -105,10 +105,15 @@ def dismiss_anr(t):
     for w in reversed(t['windows'] if t else []):
         if w['pkg'] == A.pkg: continue
         if not any("isn't responding" in n['text'] for n in w['nodes']): continue
-        btn = next((n for n in w['nodes'] if n['click'] and visible(n) and n['text'] in ('Close app', 'Wait')), None)
+        btn = next((n for n in w['nodes'] if n['click'] and visible(n) and (
+            n['text'] in ('Close app', 'Wait') or n['rid'] in ('android:id/aerr_close', 'android:id/aerr_wait'))), None)
+        if not btn:
+            btn = next((n for n in w['nodes'] if n['click'] and visible(n)), None)
         if btn:
             tap_node(btn); time.sleep(1.0)
-            return True
+        else:
+            sh('input keyevent KEYCODE_BACK'); time.sleep(1.0)
+        return True
     return False
 def open_link(kind, arg=None):
     u = '%s://%s' % (A.scheme, kind) + ('?url=' + urllib.parse.quote(arg, safe='') if arg else '')
@@ -272,6 +277,7 @@ def locate(st, approach=None, home=None):
     unfolded = False
     for k in range(10):
         t = home if not k and home else tree()[1]
+        if t and dismiss_anr(t): t = tree()[1]
         n = hub_picker(t) if st.get('hub_picker') else find(t, rx)
         if n: return n
         fold = st.get('unfold') and not unfolded and find(t, st['unfold'])
@@ -395,11 +401,18 @@ def settled_page():
     # A single dump can catch a fling or a late list update, even after the
     # gesture has returned. Never use a moving frame as a size witness.
     prev = None
-    for _ in range(4):
+    tries, dismissed = 0, 0
+    t = None
+    while tries < 4:
         x, t = tree(attempts=1, timeout=10)
+        if t and dismissed < 2 and dismiss_anr(t):
+            dismissed += 1
+            prev = None
+            continue
         key = page_key(t)
         if key and key == prev: return x, t
         prev = key
+        tries += 1
     if not t: raise ValueError('no view tree')
     if not prev: raise ValueError('no window of %s in last dump' % A.pkg)
     raise ValueError('scroll page did not settle')
@@ -543,6 +556,9 @@ def capture(sc, d, findings, seen, approach):
         else:
             x = settle(sc.get('settle', False))
             t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None
+            if t and dismiss_anr(t):
+                x = settle(sc.get('settle', False))
+                t = ck.parse(x, A.pkg, STATE['dpi'], STATE['size']) if x else None
         if name == 'pair-code': x, t = pair_top(x, t, pages)
         if not t: raise ValueError('no view tree')
         if pages and page_key(pages[-1]) == page_key(t): pages.pop()
@@ -585,8 +601,14 @@ def run_combo(size, orient, font):
     STATE['dpi'] = size['density']; STATE['size'] = (ph, pw) if orient == 'landscape' else (pw, ph)
     sh('am force-stop ' + A.pkg); time.sleep(1); launch()
     for _ in range(6):
-        rot = re.search(r'hierarchy rotation="(\d)"', dump() or '')
-        if rot and (rot.group(1) in ('1', '3')) == (orient == 'landscape'): break
+        x = dump() or ''
+        rot = re.search(r'hierarchy rotation="(\d)"', x)
+        if rot and (rot.group(1) in ('1', '3')) == (orient == 'landscape'):
+            try:
+                if x and dismiss_anr(ck.parse(x, A.pkg, STATE['dpi'], STATE['size'])): continue
+            except ParseError:
+                pass
+            break
         sh('cmd window user-rotation lock %d' % (1 if orient == 'landscape' else 0)); time.sleep(1.5)
     if not rot or (rot.group(1) in ('1', '3')) != (orient == 'landscape'): sys.exit('the emulator did not rotate to %s (hierarchy rotation %s): its results would be wrong' % (orient, rot and rot.group(1)))
     findings, seen, paired = [], set(), False
@@ -657,7 +679,7 @@ try:
     start_fixture()
     if A.apk:
         print(subprocess.run([A.adb, '-s', A.serial, 'install', '-r', '-g', A.apk], capture_output=True, text=True).stdout.strip()[-60:])
-    sh('pm grant %s android.permission.POST_NOTIFICATIONS' % A.pkg); sh('cmd uimode night no')
+    sh('pm grant %s android.permission.POST_NOTIFICATIONS' % A.pkg); sh('cmd uimode night no'); sh('settings put secure anr_show_background 0')
     for s, o, f in combos:
         report.append(run_combo(s, o, f))
 finally:

@@ -1703,7 +1703,10 @@ struct RootScan {
     backends: crate::files::kicad::project::Backends,
 }
 
+static ROOT_SCAN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 struct CachedRootScan {
+    gen: u64,
     scan: RootScan,
     backend_gen: u64,
     stamp: RootStamp,
@@ -1758,6 +1761,7 @@ fn scan_root_uncached(root: &str) -> CachedRootScan {
     let extra_dirs = extra_dirs_for(root, &files, &newest);
     let stamp = root_stamp(root, &extra_dirs);
     CachedRootScan {
+        gen: ROOT_SCAN_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         scan: RootScan { files, newest, mech, has_project_sch, backends },
         backend_gen: bgen,
         stamp,
@@ -1770,35 +1774,49 @@ fn scan_root_uncached(root: &str) -> CachedRootScan {
 
 fn cached_root_scan(root: &str) -> RootScan { cached_root_scan_every(root, ROOT_STAMP_MIN) }
 
-fn spawn_root_refresh(root: &str) {
+/// Install a background scan result only if the cache still holds the exact entry (`expected_gen`) that
+/// kicked off the refresh. If `forget_root_scan`, `clear_rail_sources_cache`, or a newer synchronous scan
+/// replaced or removed the entry while the refresh was in flight, discard the stale result.
+fn install_root_refresh(cache: &mut std::collections::HashMap<String, CachedRootScan>, root: String, expected_gen: u64, fresh: CachedRootScan) -> bool {
+    if cache.get(&root).is_some_and(|e| e.gen == expected_gen && e.refreshing) {
+        cache.insert(root, fresh);
+        true
+    } else {
+        false
+    }
+}
+
+fn spawn_root_refresh(root: &str, expected_gen: u64) {
     let root_owned = root.to_string();
     // a scan that panics, or no thread to be had: the entry must not stay `refreshing` for good, or it would serve this scan until
     // the hub restarts
-    struct Unmark(Option<String>);
+    struct Unmark(Option<(String, u64)>);
     impl Drop for Unmark {
         fn drop(&mut self) {
-            let Some(root) = self.0.take() else { return };
-            if let Some(e) = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).get_mut(&root) { e.refreshing = false; }
+            let Some((root, expected_gen)) = self.0.take() else { return };
+            if let Some(e) = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).get_mut(&root) {
+                if e.gen == expected_gen { e.refreshing = false; }
+            }
         }
     }
     let spawned = std::thread::Builder::new().name("viewer-sources-refresh".into()).spawn(move || {
-        let mut unmark = Unmark(Some(root_owned.clone()));
+        let mut unmark = Unmark(Some((root_owned.clone(), expected_gen)));
         let fresh = scan_root_uncached(&root_owned);
         let mut g = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
-        g.insert(root_owned, fresh);
+        install_root_refresh(&mut g, root_owned, expected_gen, fresh);
         unmark.0 = None;
     });
-    if spawned.is_err() { drop(Unmark(Some(root.to_string()))); }
+    if spawned.is_err() { drop(Unmark(Some((root.to_string(), expected_gen)))); }
 }
 
 /// What a hit on `entry` owes the disk: `None` nothing (a refresh is under way, or it was stamped within `stamp_min`), `Some(None)` a
 /// refresh (older than ROOT_SCAN_TTL; the entry is marked), `Some(Some(..))` a comparison of its stamp, made by the caller outside the lock.
-fn root_scan_due(entry: &mut CachedRootScan, stamp_min: std::time::Duration) -> Option<Option<(RootStamp, Vec<std::path::PathBuf>, std::time::Instant)>> {
+fn root_scan_due(entry: &mut CachedRootScan, stamp_min: std::time::Duration) -> Option<Option<(RootStamp, Vec<std::path::PathBuf>, u64)>> {
     if entry.refreshing { return None }
     if entry.at.elapsed() >= ROOT_SCAN_TTL { entry.refreshing = true; return Some(None) }
     if entry.checked.elapsed() < stamp_min { return None }
     entry.checked = std::time::Instant::now();
-    Some(Some((entry.stamp.clone(), entry.extra_dirs.clone(), entry.at)))
+    Some(Some((entry.stamp.clone(), entry.extra_dirs.clone(), entry.gen)))
 }
 
 /// The root's cached scan, refreshed behind the caller when it is older than ROOT_SCAN_TTL or its stamp no longer matches the disk.
@@ -1811,24 +1829,24 @@ fn cached_root_scan_every(root: &str, stamp_min: std::time::Duration) -> RootSca
         match guard.get_mut(root) {
             Some(entry) if entry.backend_gen == bgen => match root_scan_due(entry, stamp_min) {
                 None => return entry.scan.clone(),
-                Some(check) => Some((entry.scan.clone(), check)),
+                Some(check) => Some((entry.scan.clone(), entry.gen, check)),
             },
             _ => None,
         }
     };
-    if let Some((scan, check)) = hit {
+    if let Some((scan, entry_gen, check)) = hit {
         let refresh = match check {
-            None => true,
-            Some((stamp, extra_dirs, at)) => stamp != root_stamp(root, &extra_dirs) && {
+            None => Some(entry_gen),
+            Some((stamp, extra_dirs, expected_gen)) => (stamp != root_stamp(root, &extra_dirs)).then(|| {
                 // the entry this stamp was read from may have been replaced meanwhile (a refresh, forget_root_scan)
                 let mut guard = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
                 match guard.get_mut(root) {
-                    Some(entry) if entry.at == at && !entry.refreshing => { entry.refreshing = true; true }
-                    _ => false,
+                    Some(entry) if entry.gen == expected_gen && !entry.refreshing => { entry.refreshing = true; Some(expected_gen) }
+                    _ => None,
                 }
-            },
+            }).flatten(),
         };
-        if refresh { spawn_root_refresh(root); }
+        if let Some(expected_gen) = refresh { spawn_root_refresh(root, expected_gen); }
         return scan;
     }
     let fresh = scan_root_uncached(root);
@@ -3588,7 +3606,11 @@ fn build_tiles_picture(
             } else {
                 tile.source.as_str()
             };
-            if set_rel.is_empty() || set_rel == default_gerber_rel {
+            if set_rel.is_empty() {
+                !src.gerbers
+            } else if let Some(ok) = cached_gerber_set_exists(root, set_rel) {
+                !ok
+            } else if set_rel == default_gerber_rel {
                 !src.gerbers
             } else {
                 !gerber_set_resolved(root, set_rel)
@@ -5408,8 +5430,8 @@ mod tests {
         let s0 = stats(); assert!(s0 >= 10, "a scan stamps the root's folders: {s0}");
         for _ in 0..100 { assert!(root_scan_due(&mut e, long).is_none()); }
         assert_eq!(stats(), s0, "inside the interval a hit touches no file");
-        let Some(Some((stamp, extra, at))) = root_scan_due(&mut e, zero) else { panic!("a due entry is compared with the disk") };
-        assert!(at == e.at && stamp == root_stamp(&root, &extra), "nothing changed: no refresh");
+        let Some(Some((stamp, extra, entry_gen))) = root_scan_due(&mut e, zero) else { panic!("a due entry is compared with the disk") };
+        assert!(entry_gen == e.gen && stamp == root_stamp(&root, &extra), "nothing changed: no refresh");
         assert!(!e.refreshing && root_scan_due(&mut e, long).is_none(), "and the comparison is not asked again inside the interval");
         std::fs::create_dir(d.join("mech")).unwrap();
         assert!(stamp != root_stamp(&root, &extra), "a new folder changes the stamp");
@@ -5429,6 +5451,65 @@ mod tests {
         let t = std::time::Instant::now(); for _ in 0..n { std::hint::black_box(cached_root_scan_every(&root, long)); } let new_us = t.elapsed().as_secs_f64() * 1e6 / f64::from(n);
         eprintln!("ROOT_SCAN_STAMP_BENCH (warm hit, {} stats per stamp): every-call={old_us:.2}us -> throttled={new_us:.2}us ({:.1}x)", e.stamp.mtimes.len() + e.extra_dirs.len(), old_us / new_us.max(0.001));
         forget_root_scan(&root);
+    }
+
+    #[test] fn stale_root_refresh_never_overwrites_forgotten_or_newer_scan() {
+        let d = crate::plat::tmp::dir("root-stale-refresh"); let root = d.to_string_lossy().into_owned();
+        std::fs::create_dir_all(d.join("mfg/rev1")).unwrap();
+        std::fs::write(d.join("mfg/rev1/b-F_Cu.gbr"), "%FSLAX46Y46*%M02*").unwrap();
+        let mut cache = std::collections::HashMap::new();
+        let mut initial = scan_root_uncached(&root);
+        let gen1 = initial.gen;
+        initial.refreshing = true;
+        cache.insert(root.clone(), initial);
+        // A background scan captured stale pre-delete disk state
+        let stale_fresh = scan_root_uncached(&root);
+        assert!(stale_fresh.scan.newest.is_some());
+        // Meanwhile mfg/ is deleted, the cache entry is forgotten, and a new sync scan lands
+        std::fs::remove_dir_all(d.join("mfg")).unwrap();
+        cache.remove(&root);
+        assert!(!install_root_refresh(&mut cache, root.clone(), gen1, scan_root_uncached(&root)), "forgotten entry must not be repopulated by an older background refresh");
+        let newer = scan_root_uncached(&root);
+        assert!(newer.scan.newest.is_none());
+        let gen2 = newer.gen;
+        cache.insert(root.clone(), newer);
+        assert!(!install_root_refresh(&mut cache, root.clone(), gen1, stale_fresh), "stale refresh for an older generation must never overwrite a newer scan");
+        assert_eq!(cache.get(&root).unwrap().gen, gen2);
+        assert!(cache.get(&root).unwrap().scan.newest.is_none());
+        // Matching generation with refreshing=true still installs cleanly
+        cache.get_mut(&root).unwrap().refreshing = true;
+        let newest_scan = scan_root_uncached(&root);
+        let gen3 = newest_scan.gen;
+        assert!(install_root_refresh(&mut cache, root.clone(), gen2, newest_scan));
+        assert_eq!(cache.get(&root).unwrap().gen, gen3);
+    }
+
+    #[test] fn vanished_default_gerber_set_honors_explicit_refresh_over_stale_root_scan() {
+        let d = crate::plat::tmp::dir("gerber-stale-default"); let root = d.to_string_lossy().into_owned();
+        std::fs::write(d.join("unit.kicad_pcb"), "(kicad_pcb)").unwrap();
+        std::fs::create_dir_all(d.join("mfg/rev1")).unwrap();
+        std::fs::write(d.join("mfg/rev1/unit-F_Cu.gbr"), "%FSLAX46Y46*%M02*").unwrap();
+        let mut st = State::new();
+        st.apply_line(&json!({"$":"ProjectCreated","id":"p","title":"Board","root":root,"at":1}).to_string());
+        st.apply_line(&json!({"$":"ThreadCreated","id":"t","project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}).to_string());
+        let mut sess = json!({"sel":"t","rid":1,"drafts":{"@view:t":"board","@view.at":format!("0|{root}|")},"panel":false,"info":{}});
+        let LayoutOut::Ok(vo) = layout_action(&st, "h", &sess, Some(10), "en", "layout-add", r#"{"side":"right","kind":"gerbers"}"#).unwrap() else { panic!() };
+        crate::session::patch::merge(&mut sess, &vo.patch);
+        // Pin `refreshing = true` so the stale root_scan entry (still naming mfg/rev1 as default) is served as-is
+        struct ForgetRoot(String);
+        impl Drop for ForgetRoot { fn drop(&mut self) { forget_root_scan(&self.0); } }
+        let _forget = ForgetRoot(root.clone());
+        {
+            let mut g = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
+            let e = g.get_mut(&root).expect("layout_action must populate root_scan_cache for this root");
+            e.refreshing = true;
+        }
+        std::fs::remove_dir_all(d.join("mfg")).unwrap();
+        refresh_gerber_sets_for_root(&root);
+        let v = viewer_json(&st, &json!({}), &sess).unwrap();
+        assert_eq!(v["tiles"]["t2"]["key"], "", "explicitly refreshed vanished default Gerber set must not stay alive behind a stale root scan");
+        assert_eq!(v["tiles"]["t2"]["empty"], "No Gerber files in this project yet");
+        assert_eq!(v["tiles"]["t2"]["identity"]["missing"], true);
     }
 
     #[test] fn split_pane_empty_reports_only_missing_sources_and_ignores_far_machines() {
