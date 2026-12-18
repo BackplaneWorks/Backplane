@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 844338,
+  "totalAssetGzipBytes": 844351,
   "styleTokensSha256": "42cabf2dec672dd07bf6bb9a646c129cee8f4e1630cd9c0dfdf28d53b35d7bae",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1106,7 +1106,7 @@
     "web/src/queue-strip.ts": "fda687be4c6ea81edfe58353a83093cec6f4c6248d38cefa97e5373991857413",
     "web/src/rail.ts": "b0c61ffa445647a93efed62ef02153c01f90b450c2f0f9d17be7972ee30b62b5",
     "web/src/ring-model.ts": "66368ffe8996138d4e73f041e50ac4fa573cf20ee59571af5fd1f320e29a895d",
-    "web/src/sandbox.css": "b9f2aa3218dd180d1009ebfac3f206bfa6ef2987137b890063647196c80725c6",
+    "web/src/sandbox.css": "2a6925ae37365aa635cd05ccbe0e9a3946923ff75a922f51d36da2d925ac9a08",
     "web/src/sandbox.ts": "fe52a268490ff550ede12fb01cb1766db9cad18748b254228772f0d9e51eb35e",
     "web/src/second-machine.ts": "dae5492c3fc0a7f9849eb263d3185f28e26488d2a09bc332781b31cd8109fe00",
     "web/src/send-message.ts": "24331d96c6712a40c0faf3ca98974c284080aba1cca6a916fede8932e56068ae",
@@ -1227,9 +1227,9 @@
       "sha256": "e46682861b39e346fd8fd759905a7580038bf439150ac2a22459c7cd7a1b50df"
     },
     "assets/style.css": {
-      "bytes": 259388,
-      "gzipBytes": 43143,
-      "sha256": "67dec105fbd8330a81677138bb154e4522271bbbcbeebb9184e5aee8da3b9d15"
+      "bytes": 259415,
+      "gzipBytes": 43156,
+      "sha256": "8dab5b8403ad80e88dea487defde003f711ee57da46ee61b922c11f13fb7db59"
     },
     "assets/terminal.js": {
       "bytes": 312719,

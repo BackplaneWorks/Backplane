@@ -47,6 +47,8 @@ pub fn bwrap_args(sp: &Spec, net_ns: bool, helper: Option<&Path>) -> Vec<String>
     // the socket that leads to the hub's port, wherever it lies (the agent's /tmp is its own)
     if let Some(b) = sp.bridge.as_ref().filter(|_| !sp.net && net_ns) { a.extend(["--ro-bind".into(), s(b), s(b)]) }
     if sp.strict { a.extend(["--remount-ro".into(), "/".into()]) }
+    // no capability inside, whoever runs the hub: an unprivileged bwrap has none to give, a privileged one gives none
+    a.extend(["--cap-drop".into(), "ALL".into()]);
     a.extend(["--chdir".into(), s(&sp.cwd)]);
     a
 }
@@ -175,6 +177,7 @@ mod tests {
     fn pos(a: &[String], flag: &str, path: &str) -> usize { a.windows(2).position(|w| w[0] == flag && w[1] == path).unwrap_or_else(|| panic!("{flag} {path} in {a:?}")) }
     #[test] fn workspace_mounts_the_root_read_only_and_the_workspace_over_it() {
         let a = bwrap_args(&spec(false, true), true, None);
+        assert!(a.windows(2).any(|w| w[0] == "--cap-drop" && w[1] == "ALL"), "{a:?}");
         assert!(a.contains(&"--die-with-parent".to_string()) && a.contains(&"--unshare-pid".to_string()) && a.contains(&"--unshare-ipc".to_string()) && !a.contains(&"--unshare-net".to_string()));
         let root = pos(&a, "--ro-bind", "/");
         // (a machine with no /tmp folder, as Windows building these arguments in a test, has none to cover)
