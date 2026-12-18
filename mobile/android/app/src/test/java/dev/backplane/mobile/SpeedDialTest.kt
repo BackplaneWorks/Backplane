@@ -23,4 +23,30 @@ class SpeedDialTest {
         assertEquals(0, DialGeometry.nearest(3, -70.0)); assertEquals(2, DialGeometry.nearest(3, 170.0))
         assertEquals(90.0, DialGeometry.angle(10f, 10f, 20f, 10f), 0.01); assertEquals(-90.0, DialGeometry.angle(10f, 10f, 0f, 10f), 0.01)
     }
+    @Test fun effortChoicesParseNotesAndLocalizeCleanly() {
+        val p = parsePicker(JSONObject("""{"chip":"codex / gpt-6.3-astra / persistent","sections":[{"title":"Effort","action":"effort","choices":[
+            {"label":"auto","value":"","on":false,"ok":true},
+            {"label":"xhigh","value":"xhigh","on":false,"ok":true},
+            {"label":"persistent","value":"persistent","on":true,"ok":true,"note":"Keep working on long-running tasks"},
+            {"label":"deep_think","value":"deep_think","on":false,"ok":true}]}]}"""))
+        val cs = p.sections.first().choices
+        assertEquals("Keep working on long-running tasks", cs[2].note)
+        val prev = Tr.fixed
+        try {
+            Tr.fixed = "en"
+            assertEquals("Auto", effortChoiceLabel(cs[0], hasExplicitAuto = false))
+            assertEquals("Default", effortChoiceLabel(cs[0], hasExplicitAuto = true))
+            assertEquals("Extra high", effortChoiceLabel(cs[1], hasExplicitAuto = false))
+            assertEquals("Persistent", effortChoiceLabel(cs[2], hasExplicitAuto = false))
+            assertEquals("Deep think", effortChoiceLabel(cs[3], hasExplicitAuto = false))
+            Tr.fixed = "ja"
+            assertEquals("永続", effortChoiceLabel(cs[2], hasExplicitAuto = false))
+            assertEquals("非常に高", effortChoiceLabel(cs[1], hasExplicitAuto = false))
+            Tr.fixed = "es"
+            assertEquals("Persistente", effortChoiceLabel(cs[2], hasExplicitAuto = false))
+            assertEquals("Muy alto", effortChoiceLabel(cs[1], hasExplicitAuto = false))
+        } finally {
+            Tr.fixed = prev
+        }
+    }
 }

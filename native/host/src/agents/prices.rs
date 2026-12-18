@@ -63,7 +63,7 @@ pub const TABLE: &[(&str, Rate)] = &[
 ];
 
 /// The levels a model id may end in ("-high"), as Antigravity and Codex variants spell them.
-const LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
+const LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 
 /// A model as an agent names it, as OpenRouter's id: "gemini-4-neon" is "google/gemini-4-neon", "gpt-6.2-sol" "openai/gpt-6.2-sol",
 /// "claude-sonnet-5-5" "anthropic/claude-sonnet-5.5" (the trailing version's dash a dot). A provider prefix, a "[1m]" window tag and a

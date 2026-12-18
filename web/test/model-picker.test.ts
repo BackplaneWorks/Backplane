@@ -153,4 +153,33 @@ describe("Web model picker & favorites", () => {
     expect(updated.favorites[1].ok).toBe(false);
     expect(updated.favorites[1].why).toBe("not available on this machine");
   });
+
+  test("parsePickerResponse preserves all harness effort levels, CLI notes, and enterprise caps", () => {
+    const snap = parsePickerResponse({
+      picker: {
+        chip: "codex / gpt-6.3-astra / persistent",
+        sections: [
+          { title: "Provider", action: "provider", choices: [{ label: "codex", value: "codex", on: true, ok: true }] },
+          { title: "Model", action: "model", choices: [{ label: "gpt-6.3-astra", value: "gpt-6.3-astra", on: true, ok: true }] },
+          {
+            title: "Effort",
+            action: "effort",
+            choices: [
+              { label: "auto", value: "", on: false, ok: true },
+              { label: "low", value: "low", on: false, ok: true, note: "Fast responses" },
+              { label: "persistent", value: "persistent", on: true, ok: true, note: "Keep working on long-running tasks" },
+              { label: "ultra", value: "ultra", on: false, ok: false, why: "Capped at high" },
+            ],
+          },
+        ],
+      },
+    });
+    expect(snap.effort).toBe("persistent");
+    expect(snap.efforts).toEqual([
+      { value: "", label: "auto", on: false, ok: true, why: "", note: "" },
+      { value: "low", label: "low", on: false, ok: true, why: "", note: "Fast responses" },
+      { value: "persistent", label: "persistent", on: true, ok: true, why: "", note: "Keep working on long-running tasks" },
+      { value: "ultra", label: "ultra", on: false, ok: false, why: "Capped at high", note: "" },
+    ]);
+  });
 });

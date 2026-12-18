@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 /// Effort words and what they mean ("extra high" and "x-high" are xhigh).
 const EFFORTS: &[(&str, &str)] = &[("off", "off"), ("none", "off"), ("auto", "auto"), ("minimal", "minimal"), ("min", "minimal"), ("low", "low"), ("medium", "medium"), ("med", "medium"),
-    ("mid", "medium"), ("high", "high"), ("xhigh", "xhigh"), ("max", "max"), ("maximum", "max")];
+    ("mid", "medium"), ("high", "high"), ("xhigh", "xhigh"), ("max", "max"), ("maximum", "max"), ("ultra", "ultra"), ("persistent", "persistent"), ("persist", "persistent")];
 /// Words the name may carry that are not in any id: the provider's own name ("codex sol 6.2") and filler.
 const FILLER: &[&str] = &["model", "effort", "reasoning", "thinking", "agy", "google"];
 
@@ -57,17 +57,11 @@ fn rows(info: &Value, provider: &str) -> Vec<Row> {
     }).collect()
 }
 
-/// The efforts `model` of `provider` takes: what its CLI lists for it (`about.efforts`), else the provider's default list, else the levels Backplane passes.
+/// The efforts `model` of `provider` takes: every valid level its CLI lists (`about.efforts`), else the provider's default list, else `keys::levels`.
 /// Antigravity takes every level (its driver picks the model's nearest variant).
 pub fn efforts(info: &Value, provider: &str, model: &str) -> Vec<String> {
-    let levels = || crate::present::keys::levels(provider).iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    if provider == "antigravity" { return levels() }
-    let e = &info["about"][provider]["efforts"];
-    let pick = |v: &Value| v.as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>());
-    let listed = if model.is_empty() { None } else { pick(&e[model]) };
-    // a level Backplane does not pass to the CLI (Codex's "max", "ultra") is not offered: the picker keeps to the same levels (present/keys.rs)
-    let keep = |l: Vec<String>| { let lv = levels(); if lv.is_empty() { l } else { l.into_iter().filter(|x| lv.contains(x)).collect() } };
-    match listed { Some(l) => keep(l), None => pick(&e["default"]).map(keep).unwrap_or_else(levels) }
+    if provider == "antigravity" { return crate::present::keys::levels(provider).iter().map(|s| s.to_string()).collect() }
+    crate::present::keys::model_efforts(Some(info), provider, model).into_iter().filter(|e| !e.is_empty()).collect()
 }
 
 fn effort_word(w: &str) -> Option<&'static str> { EFFORTS.iter().find(|(k, _)| *k == w).map(|(_, v)| *v) }
@@ -242,10 +236,12 @@ mod tests {
         assert_eq!(ok("opencode", "openai/gpt-7"), sm("openai/gpt-7", ""));
         assert_eq!(ok("codex", ""), sm("", ""));
         assert_eq!(resolve(&info(), "codex", "sol 6.2", "High").unwrap(), Found { model: "gpt-6.2-sol".into(), effort: "high".into() }, "an effort given apart");
+        assert_eq!(resolve(&info(), "codex", "astra 6.2 persistent", "").unwrap(), Found { model: "gpt-6.2-astra".into(), effort: "persistent".into() });
+        assert_eq!(resolve(&info(), "codex", "astra 6.2 ultra", "").unwrap(), Found { model: "gpt-6.2-astra".into(), effort: "ultra".into() });
     }
     #[test] fn several_or_no_matches_name_the_closest_exact_ids() {
         let e = resolve(&info(), "codex", "sol medium", "").unwrap_err();
-        assert!(e.contains("matches several codex models") && e.contains("gpt-6.2-sol (efforts: low, medium, high, xhigh)") && e.contains("gpt-6.1-sol") && !e.contains("astra"), "{e}");
+        assert!(e.contains("matches several codex models") && e.contains("gpt-6.2-sol (efforts: low, medium, high, xhigh, max)") && e.contains("gpt-6.1-sol") && !e.contains("astra"), "{e}");
         let e = resolve(&info(), "codex", "sol 6.3 medium", "").unwrap_err();
         assert!(e.contains("is not one codex lists here") && e.contains("Closest: gpt-6.2-sol") && e.contains("model_list"), "{e}");
         let e = resolve(&info(), "codex", "neon 4", "").unwrap_err();
@@ -256,7 +252,7 @@ mod tests {
         assert!(resolve(&info(), "codex", "luna 6 high", "").unwrap_err().contains("gpt-6-luna takes the efforts low, medium"));
         assert!(resolve(&info(), "claude", "haiku", "high").unwrap_err().contains("haiku takes no effort level"));
         assert!(resolve(&info(), "codex", "sol 6.2 medium", "high").unwrap_err().contains("give one"));
-        assert_eq!(efforts(&info(), "codex", "gpt-6.2-sol"), ["low", "medium", "high", "xhigh"], "max is not a level Backplane passes to Codex");
+        assert_eq!(efforts(&info(), "codex", "gpt-6.2-sol"), ["low", "medium", "high", "xhigh", "max"], "all CLI-reported levels are preserved");
     }
     #[test] fn words_ignore_case_spacing_and_separators() {
         assert_eq!(words("sol6.2medium").1, ["sol", "6", "2", "medium"]);
@@ -266,7 +262,7 @@ mod tests {
     #[test] fn the_listing_has_each_providers_ids_labels_and_efforts() {
         let v = listing(&info(), "", "");
         let codex = v["providers"].as_array().unwrap().iter().find(|p| p["provider"] == "codex").unwrap();
-        assert_eq!(codex["models"][0], json!({"id":"gpt-6.2-sol","label":"GPT-6.2-Sol \u{b7} Frontier","efforts":["low","medium","high","xhigh"],"speeds":["normal"]}));
+        assert_eq!(codex["models"][0], json!({"id":"gpt-6.2-sol","label":"GPT-6.2-Sol \u{b7} Frontier","efforts":["low","medium","high","xhigh","max"],"speeds":["normal"]}));
         let claude = v["providers"].as_array().unwrap().iter().find(|p| p["provider"] == "claude").unwrap();
         let speeds = |id: &str| claude["models"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["speeds"].clone();
         assert_eq!((speeds("opus"), speeds("sonnet")), (json!(["normal", "fast"]), json!(["normal"])), "each model's speeds (agents/speed.rs)");

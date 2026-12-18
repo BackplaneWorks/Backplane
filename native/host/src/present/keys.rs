@@ -76,9 +76,13 @@ pub fn permissions(rt: &str) -> Value {
 }
 
 fn effort_label(e: &str) -> String { if e.is_empty() { "auto".into() } else { e.to_string() } }
-/// The effort levels Backplane passes to each provider's CLI.
+/// Whether `e` is a well-formed effort level identifier from a provider CLI (ASCII lowercase/alphanumeric/`_`/`-`, never "default").
+pub fn is_valid_effort(e: &str) -> bool {
+    !e.is_empty() && e.len() <= 32 && e.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-') && e != "default"
+}
+/// Fallback effort levels per provider when a CLI has not reported per-model efforts (`about.<provider>.efforts`).
 pub fn levels(provider: &str) -> &'static [&'static str] {
-    match provider { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["low", "medium", "high", "xhigh"], "grok" => &["low", "medium", "high"],
+    match provider { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "grok" => &["low", "medium", "high"],
         "muse" => &["minimal", "low", "medium", "high", "xhigh", "max"], "pi" => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         "omp" => &["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"],
         "antigravity" => &["minimal", "low", "medium", "high", "xhigh", "max"], _ => &[] } // antigravity: each model shows only the variants agy has (about.efforts)
@@ -771,13 +775,34 @@ pub fn with_catalog(info: &Value, provider: &str, cat: &[Value]) -> Value {
 }
 /// The agents the picker offers, in its order, with what each is (dim beside its name: 0.14's ModelPick.product).
 pub const AGENTS: &[(&str, &str)] = &[("claude", "Claude Code"), ("codex", "Codex CLI"), ("grok", "Grok CLI"), ("muse", "Muse Code"), ("antigravity", "Google"), ("opencode", "OpenCode"), ("pi", "Pi"), ("omp", "Oh My Pi")];
-/// Effort.chips.about: the levels `model` of `provider` takes, its default ("") first: those its CLI says that model takes (Claude, Codex, Pi and Oh My Pi
-/// report them per model), kept to the levels Backplane passes on for the provider; none when it takes none.
-pub fn model_efforts(models: Option<&Value>, provider: &str, model: &str) -> Vec<&'static str> {
-    let lv = levels(provider);
-    let known = models.and_then(|m| m["about"][provider]["efforts"].get(if model.is_empty() { "default" } else { model })).and_then(Value::as_array);
-    let take: Vec<&'static str> = match known { Some(xs) => lv.iter().copied().filter(|l| xs.iter().any(|x| x == l)).collect(), None => lv.to_vec() };
-    if take.is_empty() { vec![] } else { std::iter::once("").chain(take).collect() }
+/// Effort.chips.about: the levels `model` of `provider` takes, its default ("") first: every valid level its CLI reports for that model
+/// (or for `"default"` when the model has no entry of its own), falling back to `levels(provider)` when the CLI did not report any;
+/// none when the model explicitly lists `[]` or the provider takes no effort.
+pub fn model_efforts(models: Option<&Value>, provider: &str, model: &str) -> Vec<String> {
+    let about_eff = models.and_then(|m| m["about"][provider].get("efforts"));
+    let known = about_eff.and_then(|e| e.get(if model.is_empty() { "default" } else { model })).and_then(Value::as_array)
+        .or_else(|| if model.is_empty() { None } else { about_eff.and_then(|e| e.get("default")).and_then(Value::as_array) });
+    let take: Vec<String> = match known {
+        Some(xs) => {
+            let mut out = Vec::new();
+            for x in xs.iter().filter_map(Value::as_str) {
+                if is_valid_effort(x) && !out.iter().any(|y: &String| y == x) { out.push(x.to_string()); }
+            }
+            out
+        }
+        None => levels(provider).iter().map(|s| (*s).to_string()).collect(),
+    };
+    if take.is_empty() { vec![] } else { std::iter::once(String::new()).chain(take).collect() }
+}
+/// Optional CLI-provided description for an effort level on `(provider, model)` (e.g. Codex's `supported_reasoning_levels[].description`).
+fn effort_note(models: Option<&Value>, provider: &str, model: &str, effort: &str) -> String {
+    if effort.is_empty() { return String::new() }
+    let notes = models.and_then(|m| m["about"][provider].get("effort_notes"));
+    let key = if model.is_empty() { "default" } else { model };
+    notes.and_then(|n| n.get(key)).and_then(|m| m.get(effort)).and_then(Value::as_str)
+        .or_else(|| notes.and_then(|n| n.get("default")).and_then(|m| m.get(effort)).and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string()
 }
 /// Whether `agent` can run here, by the models info: its CLI found by the last detection. Before the CLIs were asked (the built-in value, a test hub) nothing
 /// is known to be missing and Claude's built-in aliases count. The one answer the picker, `&` mentions, Settings and a new thread's agent all read.
@@ -809,9 +834,13 @@ pub fn picker_with(provider: &str, model: &str, effort: &str, reading: &str, mod
     let model = crate::settings::models::sanitize_model(provider, model, models);
     let model = model.as_str();
     let label = format!("{} · {}{}{}", provider, if model.is_empty() { "default" } else { model }, if effort.is_empty() { String::new() } else { format!(" · {}", effort_label(effort)) }, usage_tail(provider, reading));
-    let choice = |l: String, v: &str, on: bool| json!({"label": l, "value": v, "on": on});
     let es = model_efforts(models, provider, model);
-    let efforts: Vec<Value> = es.iter().map(|e| choice(effort_label(e), e, *e == effort || *e == format!("@{provider}"))).collect();
+    let efforts: Vec<Value> = es.iter().map(|e| {
+        let mut c = json!({"label": effort_label(e), "value": e, "on": e == effort || *e == format!("@{provider}")});
+        let note = effort_note(models, provider, model, e);
+        if !note.is_empty() { c["note"] = json!(note); }
+        c
+    }).collect();
     let providers: Vec<Value> = AGENTS.iter().map(|(p, what)| { let v = format!("@{p}"); let (ok, why) = agent_ok(models, p);
         let note = if !ok { if why.starts_with("not installed") { "not installed".to_string() } else { why.clone() } } else { support_note(models, p).map_or_else(|| what.to_string(), |(n, old)| if old { n } else { format!("{what} · {n}") }) };
         json!({"label": p, "value": v, "on": v == effort || *p == provider, "note": note, "ok": ok}) }).collect();
@@ -1955,8 +1984,15 @@ mod tests {
         assert_eq!(row("antigravity")["note"], "not installed"); assert_eq!(picker_agents(Some(&m))["antigravity"]["why"], "not installed: install Google's Antigravity CLI (agy), or Settings > Agents installs it"); assert_eq!(row("claude")["ok"], true);
         assert_eq!(row("opencode")["ok"], true, "installed though it lists nothing: Settings says why");
         let mut unasked = m.clone(); unasked["probed"] = json!(false); assert_eq!(agent_ok(Some(&unasked), "grok"), (true, String::new()), "before the CLIs are asked nothing is missing");
-        assert_eq!(p["efforts"].as_array().unwrap().iter().map(|c| c["value"].as_str().unwrap()).collect::<Vec<_>>(), ["", "low", "medium", "high", "xhigh"], "kept to the levels Backplane passes to Codex");
+        assert_eq!(p["efforts"].as_array().unwrap().iter().map(|c| c["value"].as_str().unwrap()).collect::<Vec<_>>(), ["", "low", "medium", "high", "xhigh", "max", "ultra"], "all CLI-reported Codex levels are offered");
         assert_eq!(p["chip"], "codex / gpt-6.1-sol / xhigh"); assert_eq!(p["models"][1]["note"], "GPT-6.1-Sol · Latest workhorse");
+        let mut mp = m.clone();
+        mp["about"]["codex"]["efforts"]["gpt-6.1-sol"] = json!(["low", "high", "ultra", "persistent", "deep_think"]);
+        mp["about"]["codex"]["effort_notes"] = json!({"gpt-6.1-sol": {"persistent": "Keep working on long-running tasks"}});
+        let pp = picker_with("codex", "gpt-6.1-sol", "persistent", "", Some(&mp));
+        assert_eq!(pp["efforts"].as_array().unwrap().iter().map(|c| c["value"].as_str().unwrap()).collect::<Vec<_>>(), ["", "low", "high", "ultra", "persistent", "deep_think"]);
+        let persist = pp["efforts"].as_array().unwrap().iter().find(|c| c["value"] == "persistent").unwrap();
+        assert_eq!(persist["on"], true); assert_eq!(persist["note"], "Keep working on long-running tasks");
         assert_eq!(picker_with("opencode", "", "", "", Some(&m))["chip"], "opencode / default", "an agent with no efforts");
         let a = picker_agents(Some(&m)); assert_eq!(a["opencode"]["why"], "lists no models: sign in with `opencode auth login`"); assert_eq!(a["codex"]["models"].as_array().unwrap().len(), 3);
         let (parsed, cached) = picker_agents_of(Some(&m.to_string())); assert_eq!(cached, a); assert!(parsed.is_some()); assert_eq!(picker_agents_of(Some(&m.to_string())).1, a, "made once per text");

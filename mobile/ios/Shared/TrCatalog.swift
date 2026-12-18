@@ -1608,7 +1608,9 @@ tools.tip.forkthread	A new thread that goes on from here	ここから続く新�
 tools.tip.back	Send what this fork did to the thread it came from, with its next message	分岐先で行った作業を、次のメッセージとともに元のスレッドへ送る	Enviar lo que hizo esta bifurcación al hilo del que vino, con su siguiente mensaje
 tools.tip.terminal	A shell in the thread's folder (ctrl+j)	スレッドのフォルダーでシェルを開く（ctrl+j）	Una shell en la carpeta del hilo (ctrl+j)
 tools.tip.panel	Board, schematic, 3D, Mech, files, diff and browser beside the thread	基板、回路図、3D、機構、ファイル、差分、ブラウザーをスレッドの横に表示	Placa, esquemático, 3D, Mech, archivos, diff y navegador junto al hilo
+model.level.default	default	既定	predeterminado
 model.level.auto	auto	自動	auto
+model.level.off	off	オフ	desactivado
 model.level.none	none	なし	ninguno
 model.level.minimal	minimal	最低	mínimo
 model.level.low	low	低	bajo
@@ -1616,6 +1618,8 @@ model.level.medium	medium	中	medio
 model.level.high	high	高	alto
 model.level.xhigh	xhigh	非常に高	muy alto
 model.level.max	max	最大	máx.
+model.level.ultra	ultra	ウルトラ	ultra
+model.level.persistent	persistent	永続	persistente
 model.col.agent	Agent	エージェント	Agente
 model.col.model	Model	モデル	Modelo
 model.col.effort	Effort	推論の強さ	Esfuerzo

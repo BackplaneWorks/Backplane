@@ -9,7 +9,7 @@ import type { DeliveryView } from "./delivery-ladder";
 import { applyTriggerChoice, findTriggerAtCaret } from "./composer-triggers";
 import { ComposerPills } from "./composer-pills";
 import type { MessageRef } from "./user-refs";
-import { t, trs } from "./i18n";
+import { getLocale, t, trs } from "./i18n";
 import {
   applyFavoriteKeysToSnapshot,
   buildPickerViewModel,
@@ -1132,17 +1132,51 @@ export class ComposerView {
       lbl.className = "bp-mp-efforts-lbl";
       lbl.textContent = t("model.col.effort", "Effort");
       effFrag.appendChild(lbl);
+      const hasExplicitAuto = vm.efforts.some((e) => e.value === "auto");
+      const labelForEffort = (value: string, fallback: string): string => {
+        const key = value === "" ? (hasExplicitAuto ? "default" : "auto") : value.toLowerCase();
+        let text: string;
+        switch (key) {
+          case "default": text = t("model.level.default", "default"); break;
+          case "auto": text = t("model.level.auto", "auto"); break;
+          case "off": text = t("model.level.off", "off"); break;
+          case "none": text = t("model.level.none", "none"); break;
+          case "minimal": text = t("model.level.minimal", "minimal"); break;
+          case "low": text = t("model.level.low", "low"); break;
+          case "medium": text = t("model.level.medium", "medium"); break;
+          case "high": text = t("model.level.high", "high"); break;
+          case "xhigh":
+            text = getLocale() === "en" ? t("ios.effort.xhigh", "Extra high") : t("model.level.xhigh", "xhigh");
+            break;
+          case "max": text = t("model.level.max", "max"); break;
+          case "ultra": text = t("model.level.ultra", "ultra"); break;
+          case "persistent": text = t("model.level.persistent", "persistent"); break;
+          default: text = (fallback || key).replace(/[_-]+/g, " "); break;
+        }
+        return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+      };
       for (const ef of vm.efforts) {
         const b = document.createElement("button");
         b.type = "button";
         b.className = "bp-mp-effort" + (ef.on ? " active" : "");
-        b.textContent = ef.label;
+        b.disabled = !ef.ok;
+        b.textContent = labelForEffort(ef.value, ef.label);
+        const tip = !ef.ok && ef.why ? trs(ef.why) : (ef.note ? trs(ef.note) : "");
+        if (tip) b.title = tip;
         b.addEventListener("click", () => {
+          if (!ef.ok) return;
           void Promise.resolve(this.cb.onSelectEffort?.(ef.value)).then(() => {
             if (this.modelPickerOpen) void this.reloadModelPicker();
           });
         });
         effFrag.appendChild(b);
+      }
+      const activeNote = vm.efforts.find((ef) => ef.on && ef.ok && ef.note)?.note || "";
+      if (activeNote) {
+        const noteEl = document.createElement("div");
+        noteEl.className = "bp-mp-effort-note";
+        noteEl.textContent = trs(activeNote);
+        effFrag.appendChild(noteEl);
       }
       this.modelPickerEffortsEl.replaceChildren(effFrag);
       this.modelPickerEffortsEl.classList.remove("bp-hidden");

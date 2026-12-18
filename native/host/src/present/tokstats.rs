@@ -774,7 +774,7 @@ pub fn insights(x: &In) -> Vec<Value> {
     // 3. High reasoning effort warning
     let turns = part(x.tv, 0);
     let (tok, cost_nano) = totals(x.tv);
-    if matches!(x.effort, "xhigh" | "max") && (turns >= 3 || x.quota_left.is_some_and(|l| l <= 50)) {
+    if matches!(x.effort, "xhigh" | "max" | "ultra" | "persistent") && (turns >= 3 || x.quota_left.is_some_and(|l| l <= 50)) {
         push(&mut out, "warn", format!("High reasoning effort ({})", x.effort),
             "Switch to medium or low effort for routine edits and checks to reduce token burn.".into());
     }

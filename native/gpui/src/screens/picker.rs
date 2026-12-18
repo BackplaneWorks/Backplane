@@ -33,7 +33,20 @@ pub fn for_provider(picker: &Value, agents: &Value, provider: &str) -> Vec<Secti
     let unmarked = |v: &Value| -> Vec<Choice> { choices(v).into_iter().map(|c| Choice { on: false, ..c }).collect() };
     if provider.is_empty() || provider == provider_of(&own) {
         // the thread's own lists; the effort column is the agent's (its default model's) when the hub sent it: the thread's own model's are on its row only when they differ
-        let Some(es) = agents[bare(&provider_of(&own))]["efforts"].as_array().map(|_| unmarked(&agents[bare(&provider_of(&own))]["efforts"])) else { return own };
+        let Some(mut es) = agents[bare(&provider_of(&own))]["efforts"].as_array().map(|_| unmarked(&agents[bare(&provider_of(&own))]["efforts"])) else { return own };
+        if let Some(own_eff) = own.iter().find(|s| s.action == "effort") {
+            for c in &mut es {
+                if let Some(m) = own_eff.choices.iter().find(|x| x.value == c.value) {
+                    c.ok = m.ok;
+                    if !m.note.is_empty() { c.note = m.note.clone(); }
+                }
+            }
+            for m in &own_eff.choices {
+                if !es.iter().any(|c| c.value == m.value) {
+                    es.push(Choice { on: false, ..m.clone() });
+                }
+            }
+        }
         let mut out: Vec<Section> = own.into_iter().filter(|s| s.action != "effort").collect();
         /* i18n-ok: section titles, drawn through trs in head */ if !es.is_empty() { out.push(Section { title: "Effort", action: "effort", choices: es }); }
         return out
@@ -88,13 +101,12 @@ impl Cursor {
     }
 }
 
-// ---- the effort meter (0.14's ModelPick.steps / .bars) ----
-/// The scale the meter draws its steps in: auto (the agent's own default, ""), then the levels from none to max.
-const SCALE: [&str; 10] = ["", "off", "none", "auto", "minimal", "low", "medium", "high", "xhigh", "max"];
-/// The steps always drawn, whether the model takes them or not.
-const COMMON: [&str; 6] = ["", "low", "medium", "high", "xhigh", "max"];
+// ---- the effort chips (ordered by scale, localized, with CLI descriptions) ----
+/// Canonical order for known effort levels: agent default ("") first, then off/none/auto/minimal/low/medium/high/xhigh/max/ultra/persistent.
+/// Any future harness-defined level outside this table is appended in the order its CLI reported it.
+const SCALE: [&str; 12] = ["", "off", "none", "auto", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 #[derive(Clone, Debug, PartialEq)]
-pub struct Step { pub level: String, pub on: bool }
+pub struct Step { pub level: String, pub on: bool, pub note: String }
 /// The levels the cursor's model takes ("" first; none when it takes none): its own list when the hub sent one, else its agent's,
 /// filtered by `ok` so organization effort caps disable disallowed levels cleanly.
 pub fn levels(rows: &[Section], model: &str) -> Vec<String> {
@@ -117,23 +129,90 @@ pub fn levels(rows: &[Section], model: &str) -> Vec<String> {
         .map(|s| s.choices.iter().filter(|c| c.ok).map(|c| c.value.clone()).collect())
         .unwrap_or_default()
 }
-/// The meter for levels `es`: the common steps and any other level the agent takes, in the scale's order; a step not in `es` is drawn but cannot be picked.
+/// Order effort ids by `SCALE` with any unknown harness-specific levels appended in their reported order.
 pub fn steps(es: &[String]) -> Vec<Step> {
     let has = |x: &str| es.iter().any(|e| e == x);
-    let mut v: Vec<Step> = SCALE.iter().filter(|x| COMMON.contains(x) || has(x)).map(|x| Step { level: x.to_string(), on: has(x) }).collect();
-    v.extend(es.iter().filter(|e| !SCALE.contains(&e.as_str())).map(|e| Step { level: e.clone(), on: true }));
+    let mut v: Vec<Step> = SCALE.iter().filter(|x| has(x)).map(|x| Step { level: x.to_string(), on: true, note: String::new() }).collect();
+    for e in es {
+        if !SCALE.contains(&e.as_str()) && !v.iter().any(|s| s.level == *e) {
+            v.push(Step { level: e.clone(), on: true, note: String::new() });
+        }
+    }
     v
 }
-/// The step lit for effort `e`: `e` when the meter takes it, else the agent's default; None when the model takes no effort.
+/// Effort chips for `model`: every level the model supports (ordered by `SCALE`, with unknown levels appended),
+/// keeping enterprise-capped levels visible as disabled (`on: false`) with their cap reason or CLI description in `note`.
+pub fn steps_for(rows: &[Section], model: &str) -> Vec<Step> {
+    let effort_sec = rows.iter().find(|s| s.action == "effort");
+    let raw: Vec<String> = if let Some(own) = rows
+        .iter()
+        .find(|s| s.action == "model")
+        .and_then(|s| s.choices.iter().find(|c| c.value == model))
+        .and_then(|c| c.efforts.clone())
+    {
+        own
+    } else {
+        effort_sec.map(|s| s.choices.iter().map(|c| c.value.clone()).collect()).unwrap_or_default()
+    };
+    let mut out = steps(&raw);
+    if let Some(sec) = effort_sec {
+        for s in &mut out {
+            if let Some(c) = sec.choices.iter().find(|c| c.value == s.level) {
+                s.on = c.ok;
+                s.note = c.note.clone();
+            }
+        }
+    }
+    out
+}
+/// The step lit for effort `e`: `e` when the model takes it, else the agent's default; None when the model takes no effort.
 pub fn lit(ss: &[Step], e: &str) -> Option<String> {
     let on: Vec<&Step> = ss.iter().filter(|s| s.on).collect();
     if on.iter().any(|s| s.level == e) { Some(e.to_string()) } else if on.iter().any(|s| s.level.is_empty()) { Some(String::new()) } else { None }
 }
-/// A step's word under its bar (short: the column is narrow).
-pub fn step_word(e: &str) -> &str { match e { "" => "auto", "medium" => "med", "minimal" => "min", x => x } }
-/// A step's word on this meter: the agent's own default is "def" where the agent also has a level called auto (Oh My Pi).
-pub fn word<'a>(e: &'a str, ss: &[Step]) -> &'a str { if e.is_empty() && ss.iter().any(|s| s.level == "auto") { "def" } else { step_word(e) } }
-/// More (Up, Right) or less (Down, Left) effort from the step lit, stopping at the ends; a meter with nothing to pick leaves it.
+fn cap_first(s: &str) -> String {
+    let mut cs = s.chars();
+    match cs.next() {
+        Some(c) => c.to_uppercase().collect::<String>() + cs.as_str(),
+        None => String::new(),
+    }
+}
+fn effort_i18n_key(id: &str) -> Option<&'static str> {
+    match id {
+        "default" => Some("model.level.default"),
+        "auto" => Some("model.level.auto"),
+        "off" => Some("model.level.off"),
+        "none" => Some("model.level.none"),
+        "minimal" => Some("model.level.minimal"),
+        "low" => Some("model.level.low"),
+        "medium" => Some("model.level.medium"),
+        "high" => Some("model.level.high"),
+        "xhigh" => Some("model.level.xhigh"),
+        "max" => Some("model.level.max"),
+        "ultra" => Some("model.level.ultra"),
+        "persistent" => Some("model.level.persistent"),
+        _ => None,
+    }
+}
+/// Clean localized label for an effort level: resolves `model.level.*` (distinguishing the agent's own
+/// default from an explicit `"auto"` level, and displaying `"Extra high"` in English for `"xhigh"`),
+/// falling back to a humanized form for future harness-defined levels.
+pub fn effort_label(e: &str, ss: &[Step]) -> String {
+    let id = if e.is_empty() {
+        if ss.iter().any(|s| s.level == "auto") { "default" } else { "auto" }
+    } else {
+        e
+    };
+    if let Some(key) = effort_i18n_key(id) {
+        let translated = crate::i18n::t(key);
+        if id == "xhigh" && translated == "xhigh" {
+            return crate::i18n::t("ios.effort.xhigh");
+        }
+        return cap_first(&translated);
+    }
+    cap_first(id.replace(['_', '-'], " ").trim())
+}
+/// More (Up, Right) or less (Down, Left) effort from the step lit, stopping at the ends; a model with nothing to pick leaves it.
 fn step(c: &Cursor, ss: &[Step], more: bool) -> String {
     let on: Vec<&str> = ss.iter().filter(|s| s.on).map(|s| s.level.as_str()).collect();
     let Some(now) = lit(ss, &c.effort) else { return c.effort.clone() };
@@ -452,9 +531,9 @@ pub fn thumb(track: f32, view: f32, max: f32, y: f32) -> Option<(f32, f32)> {
     let h = (track * view / (view + max)).clamp(24., track); Some(((track - h) * (y / max).clamp(0., 1.), h))
 }
 
-/// The note under the meter: what the thread's agent runs at, or that the cursor's model takes no effort.
+/// The note under the effort chips: what the thread's agent runs at, or that the cursor's model takes no effort.
 pub fn meter_note(ss: &[Step], provider: &str, own: &Cursor) -> String {
-    if ss.iter().all(|s| !s.on) { crate::i18n::tf("gpui.picker.no.effort", &[("agent", bare(provider).into())]) } else { crate::i18n::tf("gpui.picker.now", &[("effort", step_word(&own.effort).into())]) }
+    if ss.iter().all(|s| !s.on) { crate::i18n::tf("gpui.picker.no.effort", &[("agent", bare(provider).into())]) } else { crate::i18n::tf("gpui.picker.now", &[("effort", effort_label(&own.effort, ss).into())]) }
 }
 
 pub fn view(cx: &mut Context<Backplane>, light: bool, thread: &Value, open: bool, pick: &Pick, favs: &[String], f: &Fit) -> Option<AnyElement> {
@@ -562,20 +641,44 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, thread: &Value, open: bool
     let (view_h, max, y) = (f32::from(pick.scroll.bounds().size.height), f32::from(pick.scroll.max_offset().height), -f32::from(pick.scroll.offset().y));
     let bar = thumb(view_h, view_h, max, y).map(|(top, h)| div().absolute().top(px(top)).right(px(2.)).w(px(6.)).h(px(h)).bg(c("faint")).opacity(0.7));
     let search = pick.search.clone().map(|s| div().mx_3().mb_1().px_2().py_1().border_1().border_color(c("line")).flex().items_center().gap_2().child(div().flex_shrink_0().text_color(c("faint")).child("⌕")).child(div().flex_1().min_w_0().overflow_hidden().child(s)));
-    // the effort column: a bar a step, higher to the right, the chosen one lit and those below it filled; a step the model does not take drawn disabled
-    let ss = steps(&levels(&rows, &cur.model));
+    // the effort column: wrapping localized chips for the levels this model supports (including harness-specific modes
+    // like Codex's `persistent`), with disabled chips for organization-capped levels and CLI descriptions on hover and below
+    let ss = steps_for(&rows, &cur.model);
     let on_now = lit(&ss, &cur.effort);
-    let below = |i: usize| on_now.as_ref().and_then(|l| ss.iter().position(|s| &s.level == l)).map_or(false, |at| i < at);
-    let mut meter = div().flex().items_end().gap(z(4.)).px_3().pt_2();
+    let active_note = on_now
+        .as_deref()
+        .and_then(|l| ss.iter().find(|s| s.level == l))
+        .map(|s| s.note.as_str())
+        .filter(|n| !n.is_empty());
+    let mut chips = div().flex().flex_wrap().items_center().gap(z(6.)).px_3().pt_2();
     for (i, s) in ss.iter().enumerate() {
-        let (litd, fill, level, ok) = (on_now.as_deref() == Some(s.level.as_str()), below(i), s.level.clone(), s.on);
-        let tone = if litd { c("accent") } else if fill { c("dim") } else { c("line") };
-        meter = meter.child(div().id(SharedString::from(format!("pick-e-{i}"))).flex_1().min_w_0().flex().flex_col().items_center().gap_1().when(ok, |d| d.cursor_pointer()).when(!ok, |d| d.opacity(0.35))
-            .child(div().w(z(14.)).h(z(6. + 5. * i as f32)).bg(tone))
-            .child(div().max_w_full().overflow_hidden().whitespace_nowrap().text_size(z(10.)).text_color(if litd { c("accent") } else { c("faint") }).child(word(&s.level, &ss).to_string()))
-            .when(ok, |d| d.on_click(cx.listener(move |this, _, _, cx| this.picker_press(2, &level, cx)))));
+        let (litd, level, ok) = (on_now.as_deref() == Some(s.level.as_str()), s.level.clone(), s.on);
+        let label = effort_label(&s.level, &ss);
+        let tip = if !s.note.is_empty() {
+            format!("{label}\n{}", crate::i18n::trs(&s.note))
+        } else {
+            String::new()
+        };
+        let chip = div()
+            .id(SharedString::from(format!("pick-e-{i}")))
+            .px_2()
+            .py(px(3. * f.s))
+            .border_1()
+            .border_color(c(if litd { "accent" } else { "line" }))
+            .bg(c(if litd { "raise" } else { "panel" }))
+            .text_size(z(11.))
+            .text_color(c(if litd { "accent" } else { "dim" }))
+            .when(litd, |d| d.font_weight(FontWeight::SEMIBOLD))
+            .when(ok, |d| d.cursor_pointer().hover(|st| st.bg(c("raise")).text_color(c("text"))))
+            .when(!ok, |d| d.opacity(0.45))
+            .when(!tip.is_empty(), |d| d.tooltip(tip_of(tip, light)))
+            .child(label)
+            .when(ok, |d| d.on_click(cx.listener(move |this, _, _, cx| this.picker_press(2, &level, cx))));
+        chips = chips.child(chip);
     }
-    /* i18n-ok: section titles, drawn through trs in head */ let effort_body = div().flex().flex_col().child(head(2, "Effort")).child(meter)
+    /* i18n-ok: section titles, drawn through trs in head */ let effort_body = div().flex().flex_col().child(head(2, "Effort"))
+        .when(!ss.is_empty(), |d| d.child(chips))
+        .children(active_note.map(|n| div().px_3().pt_2().text_size(z(11.)).text_color(c("dim")).child(crate::i18n::trs(n))))
         .child(div().px_3().pt_2().pb_2().text_size(z(11.)).text_color(c("faint")).child(meter_note(&ss, &cur.provider, &own)))
         /* i18n-ok: section titles, drawn through trs in head */ .child(div().border_t_1().border_color(c("line")).child(head(3, "Speed")).child(speed_body));
     // an installed CLI older than Backplane supports: still offered, with what it needs and an Update button (the CLI's own updater, run by the hub)
@@ -1035,10 +1138,12 @@ mod tests {
     }
     #[test] fn the_meter_draws_the_common_steps_and_the_agents_own_and_lights_what_applies() {
         let ss = steps(&lv(&["", "low", "high"]));
-        assert_eq!(ss.iter().map(|s| (s.level.as_str(), s.on)).collect::<Vec<_>>(), [("", true), ("low", true), ("medium", false), ("high", true), ("xhigh", false), ("max", false)]);
+        assert_eq!(ss.iter().map(|s| (s.level.as_str(), s.on)).collect::<Vec<_>>(), [("", true), ("low", true), ("high", true)]);
         assert_eq!(lit(&ss, "high").as_deref(), Some("high")); assert_eq!(lit(&ss, "max").as_deref(), Some(""), "a level the model does not take: its default");
-        let omp = steps(&lv(&["", "off", "auto", "minimal", "low"])); assert_eq!(omp.iter().map(|s| s.level.as_str()).collect::<Vec<_>>(), ["", "off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"]);
-        let none = steps(&[]); assert!(none.iter().all(|s| !s.on)); assert_eq!(lit(&none, "high"), None); assert_eq!(none.len(), 6, "drawn, all disabled");
+        let omp = steps(&lv(&["", "off", "auto", "minimal", "low"])); assert_eq!(omp.iter().map(|s| s.level.as_str()).collect::<Vec<_>>(), ["", "off", "auto", "minimal", "low"]);
+        let codex = steps(&lv(&["", "persistent", "low", "ultra", "xhigh", "max", "deep_think"]));
+        assert_eq!(codex.iter().map(|s| s.level.as_str()).collect::<Vec<_>>(), ["", "low", "xhigh", "max", "ultra", "persistent", "deep_think"], "known levels follow SCALE; future harness levels append in order");
+        let none = steps(&[]); assert!(none.is_empty()); assert_eq!(lit(&none, "high"), None);
         assert_eq!(steps(&lv(&["", "turbo"])).last().unwrap().level, "turbo", "a level off the scale goes last");
         let (p, a) = fixture(); let rows = for_provider(&p, &a, "@codex");
         assert_eq!(levels(&rows, "gpt"), lv(&["", "low", "medium"]), "the model's own levels"); assert_eq!(levels(&rows, ""), lv(&["", "low", "xhigh"]), "else its agent's");
@@ -1046,8 +1151,12 @@ mod tests {
         let a2 = serde_json::json!({"claude": {"efforts": [{"value": ""}, {"value": "low"}, {"value": "high"}]}});
         let own_rows = for_provider(&h, &a2, "@claude"); assert_eq!(levels(&own_rows, "haiku"), lv(&[]), "on haiku, which takes none"); assert_eq!(levels(&own_rows, "opus"), lv(&["", "low", "high"]), "opus takes the agent's");
         assert_eq!(Cursor::own(&parse(&h)).model, "haiku");
-        assert_eq!((word("", &omp), word("auto", &omp), word("", &ss)), ("def", "auto", "auto"), "two autos are told apart");
-        assert_eq!(meter_note(&none, "@grok", &Cursor::own(&parse(&p))), "grok takes no effort setting"); assert_eq!(step_word("medium"), "med"); assert_eq!(step_word(""), "auto");
+        assert_eq!((effort_label("", &omp), effort_label("auto", &omp), effort_label("", &ss)), ("Default".into(), "Auto".into(), "Auto".into()), "two autos are told apart");
+        assert_eq!(effort_label("xhigh", &codex), "Extra high");
+        assert_eq!(effort_label("persistent", &codex), "Persistent");
+        assert_eq!(effort_label("deep_think", &codex), "Deep think");
+        assert_eq!(meter_note(&none, "@grok", &Cursor::own(&parse(&p))), "grok takes no effort setting");
+        assert_eq!(meter_note(&ss, "@claude", &Cursor::own(&parse(&p))), "Now: High");
     }
     #[test] fn another_agent_shows_its_own_models_and_starts_on_its_default() {
         let (p, a) = fixture(); let s = parse(&p); let own = Cursor::own(&s);
@@ -1218,10 +1327,56 @@ mod tests {
         let rows = parse(&p);
         let lv = levels(&rows, "opus");
         assert_eq!(lv, vec!["", "low", "medium"]);
-        let ss = steps(&lv);
+        let ss = steps_for(&rows, "opus");
         assert!(ss.iter().find(|s| s.level == "medium").unwrap().on);
-        assert!(!ss.iter().find(|s| s.level == "high").unwrap().on);
-        assert!(!ss.iter().find(|s| s.level == "max").unwrap().on);
+        let high = ss.iter().find(|s| s.level == "high").unwrap();
+        let max = ss.iter().find(|s| s.level == "max").unwrap();
+        assert!(!high.on && high.note == "Capped at medium");
+        assert!(!max.on && max.note == "Capped at medium");
+    }
+    #[test] fn effort_labels_localize_and_preserve_notes_across_providers() {
+        let s = |xs: &[&str]| xs.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        let ss = steps(&s(&["", "low", "medium", "high", "xhigh", "ultra", "persistent", "deep_think"]));
+        assert_eq!(effort_label("", &ss), "Auto");
+        assert_eq!(effort_label("xhigh", &ss), "Extra high");
+        assert_eq!(effort_label("ultra", &ss), "Ultra");
+        assert_eq!(effort_label("persistent", &ss), "Persistent");
+        assert_eq!(effort_label("deep_think", &ss), "Deep think");
+
+        // When explicit "auto" is also offered (e.g. OMP), "" renders as Default
+        let omp_ss = steps(&s(&["", "off", "auto", "high"]));
+        assert_eq!(effort_label("", &omp_ss), "Default");
+        assert_eq!(effort_label("auto", &omp_ss), "Auto");
+        assert_eq!(effort_label("off", &omp_ss), "Off");
+
+        // for_provider preserves per-model CLI notes and enterprise caps on the active provider
+        let picker = serde_json::json!({
+            "providers": [{"label": "codex", "value": "@codex", "on": true, "ok": true}],
+            "models": [{"label": "gpt-6.3-astra", "value": "gpt-6.3-astra", "on": true, "ok": true, "efforts": ["", "low", "high", "persistent"]}],
+            "efforts": [
+                {"label": "auto", "value": "", "on": false, "ok": true},
+                {"label": "low", "value": "low", "on": false, "ok": true, "note": "Fast responses"},
+                {"label": "high", "value": "high", "on": false, "ok": true},
+                {"label": "persistent", "value": "persistent", "on": true, "ok": true, "note": "Keep working on long-running tasks"}
+            ]
+        });
+        let agents = serde_json::json!({
+            "codex": {
+                "ok": true,
+                "models": [{"label": "gpt-6.3-astra", "value": "gpt-6.3-astra", "efforts": ["", "low", "high", "persistent"]}],
+                "efforts": [
+                    {"label": "auto", "value": ""},
+                    {"label": "low", "value": "low"},
+                    {"label": "high", "value": "high"},
+                    {"label": "persistent", "value": "persistent"}
+                ]
+            }
+        });
+        let rows = for_provider(&picker, &agents, "@codex");
+        let ss = steps_for(&rows, "gpt-6.3-astra");
+        let p = ss.iter().find(|s| s.level == "persistent").unwrap();
+        assert!(p.on && p.note == "Keep working on long-running tasks", "{p:?}");
+        assert_eq!(ss.iter().find(|s| s.level == "low").unwrap().note, "Fast responses");
     }
     #[test] fn permissions_choices_and_rpc_match_hub_contract() {
         let th = serde_json::json!({

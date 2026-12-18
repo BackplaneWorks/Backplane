@@ -144,8 +144,11 @@ pub fn json_to_file(args: &mut [String], flag: &str, dir: &std::path::Path, name
     args[i + 1] = f.path().to_string_lossy().into_owned();
     Ok(Some(f))
 }
-/// AG.Effort.of("claude", e): the levels Claude takes.
-pub fn effort_ok(e: &str) -> bool { ["low", "medium", "high", "xhigh", "max"].contains(&e) }
+/// AG.Effort.of("claude", e): any explicit effort token Claude Code accepts (`low`, `medium`, `high`,
+/// `xhigh`, `max`, or future CLI-advertised levels), leaving empty / `auto` / `default` / `off` / `none` unset.
+pub fn effort_ok(e: &str) -> bool {
+    !matches!(e, "" | "auto" | "default" | "off" | "none") && crate::present::keys::is_valid_effort(e)
+}
 /// The MCP servers Claude is given: Backplane's own, and pcbparts (a free parts-search MCP).
 pub fn mcp_config(url: &str) -> String { format!("{{\"mcpServers\":{{\"backplane\":{{\"type\":\"http\",\"url\":{}}},\"pcbparts\":{{\"type\":\"http\",\"url\":\"https://pcbparts.dev/mcp\"}}}}}}", serde_json::to_string(url).unwrap_or_default()) }
 /// Agent.key: what a process was started with; a turn asking for another restarts it.

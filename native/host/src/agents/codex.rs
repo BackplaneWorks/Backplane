@@ -57,11 +57,18 @@ pub fn resolve_codex_home(
 pub fn backplane_mcp_approval(runtime: &str) -> &'static str {
     if runtime == "approval-required" { "writes" } else { "approve" }
 }
+/// Whether `e` is an explicit Codex `model_reasoning_effort` value.
+/// Accepts any valid lowercase token advertised by Codex CLI (`low`, `medium`, `high`, `xhigh`, `max`,
+/// `ultra`, `persistent`, or future harness-defined levels) while leaving empty / `"auto"` / `"default"` /
+/// `"off"` to Codex's own configured default and rejecting unsafe tokens.
+pub fn effort_ok(e: &str) -> bool {
+    !matches!(e, "" | "auto" | "default" | "off") && crate::present::keys::is_valid_effort(e)
+}
 /// Codex profile TOML (`$CODEX_HOME/<profile>.config.toml`): carries `developer_instructions`, reasoning settings,
 /// and all MCP server configs off the command line so argv stays tiny on every OS (never hits Windows' 32K limit).
 pub fn profile_toml(a: &ArgsIn) -> String {
     let mut lines: Vec<String> = vec![];
-    if ["low", "medium", "high", "xhigh"].contains(&a.effort) { lines.push(format!("model_reasoning_effort = {}", Value::String(a.effort.into()))); }
+    if effort_ok(a.effort) { lines.push(format!("model_reasoning_effort = {}", Value::String(a.effort.into()))); }
     if a.think { lines.push("model_reasoning_summary = \"detailed\"".into()); }
     // Never load Codex's built-in ChatGPT Apps/Connectors (`codex_apps`: Gmail, Calendar, etc.):
     // under full-access / --dangerously-bypass-approvals-and-sandbox they bypass Backplane's approval gates.
@@ -108,7 +115,7 @@ pub fn args(a: &ArgsIn) -> Vec<String> {
     let mut v: Vec<String> = if a.session.is_empty() { vec!["exec".into(), "--json".into(), "--skip-git-repo-check".into()] } else { vec!["exec".into(), "resume".into(), a.session.into(), "--json".into(), "--skip-git-repo-check".into()] };
     v.extend(sandbox_for(a.runtime, !a.session.is_empty()));
     if !a.model.is_empty() { v.push("-m".into()); v.push(a.model.into()) }
-    if ["low", "medium", "high", "xhigh"].contains(&a.effort) { v.push("-c".into()); v.push(format!("model_reasoning_effort=\"{}\"", a.effort)) }
+    if effort_ok(a.effort) { v.push("-c".into()); v.push(format!("model_reasoning_effort=\"{}\"", a.effort)) }
     if a.think { v.push("-c".into()); v.push("model_reasoning_summary=\"detailed\"".into()) }
     for i in a.images { v.push("--image".into()); v.push(i.clone()) }
     // Never load Codex's built-in ChatGPT Apps/Connectors (`codex_apps`: Gmail, Calendar, etc.):
@@ -353,6 +360,19 @@ mod tests {
         assert!(!vp.iter().any(|x| x.contains("developer_instructions") || x.contains("mcp_servers") || x == "hi"), "{vp:?}");
         let bp = args_with_profile(&ArgsIn { session: "S", runtime: "full-access", ..a }, "bp-2"); assert_eq!(&bp[..7], ["exec", "-p", "bp-2", "resume", "S", "--json", "--skip-git-repo-check"]);
         let toml = profile_toml(&a); assert!(toml.contains("developer_instructions = \"P\\\"q\"") && toml.contains("mcp_servers.backplane.url = \"http://u\"") && toml.contains("model_reasoning_effort = \"high\"") && toml.contains("features.apps = false") && toml.contains("mcp_servers.backplane.tool_timeout_sec = 86400"));
+    }
+    #[test] fn codex_passes_all_valid_effort_levels_and_skips_defaults_and_unsafe_tokens() {
+        let base = ArgsIn { model: "gpt-6.3-astra", session: "", runtime: "auto", effort: "", think: false, images: &[], mcp_url: "http://u", pcbparts: "", prompt: "P", text: "hi", extra: &[] };
+        for eff in ["low", "medium", "high", "xhigh", "max", "ultra", "persistent", "deep_think"] {
+            let a = ArgsIn { effort: eff, ..base };
+            assert!(args(&a).windows(2).any(|w| w == ["-c", &format!("model_reasoning_effort=\"{eff}\"")]), "args should pass {eff}");
+            assert!(profile_toml(&a).contains(&format!("model_reasoning_effort = \"{eff}\"")), "profile_toml should pass {eff}");
+        }
+        for skip in ["", "auto", "default", "off", "HIGH", "high\nfoo", "a b"] {
+            let a = ArgsIn { effort: skip, ..base };
+            assert!(!args(&a).iter().any(|x| x.contains("model_reasoning_effort")), "args should omit {skip:?}");
+            assert!(!profile_toml(&a).contains("model_reasoning_effort"), "profile_toml should omit {skip:?}");
+        }
     }
     #[test] fn backplane_mcp_approval_prevents_exec_mode_cancellation() {
         let base = ArgsIn { model: "m", session: "", runtime: "auto-accept-edits", effort: "", think: false, images: &[], mcp_url: "http://u", pcbparts: "https://p", prompt: "P", text: "hi", extra: &[] };

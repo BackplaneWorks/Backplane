@@ -575,8 +575,9 @@ struct DSearch: Decodable { var threads: [DThread]; var projects: [DProject]; va
 struct DChoice: Decodable, Identifiable {
     var label: String; var value: String; var on: Bool; var ok: Bool; var why: String; var id: String { value }
     var cost: String // a speed detent's cost against Normal ("×2 cost"), "" when none is known
-    enum CodingKeys: String, CodingKey { case label, value, on, ok, why, cost }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); value = c.str(.value); label = c.str(.label).isEmpty ? c.str(.value) : c.str(.label); on = c.bool(.on); ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true; why = c.str(.why); cost = c.str(.cost) }
+    var note: String // CLI description (e.g. Codex effort note), "" when none
+    enum CodingKeys: String, CodingKey { case label, value, on, ok, why, cost, note }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); value = c.str(.value); label = c.str(.label).isEmpty ? c.str(.value) : c.str(.label); on = c.bool(.on); ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true; why = c.str(.why); cost = c.str(.cost); note = c.str(.note) }
 }
 struct DPickerSection: Decodable, Identifiable {
     var title: String; var action: String; var choices: [DChoice]; var id: String { action }

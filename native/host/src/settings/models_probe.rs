@@ -98,20 +98,43 @@ pub fn codex_models(text: &str) -> Vec<String> {
     let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     v["models"].as_array().into_iter().flatten().filter(|o| o.get("visibility").and_then(Value::as_str).unwrap_or("list") == "list").map(|o| gs(o, "slug")).filter(|s| !s.is_empty()).map(str::to_string).collect()
 }
-/// About.codex: "GPT-6.1-Sol · Latest workhorse model..." a model, and the reasoning levels each takes.
+/// About.codex: "GPT-6.1-Sol · Latest workhorse model..." a model, the reasoning levels each takes, and any descriptions Codex gives for them.
 pub fn codex_about(cli: &str, text: &str) -> Value {
     let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-    let (mut labels, mut efforts, mut speeds) = (Map::new(), Map::new(), Map::new()); labels.insert("default".into(), json!("Codex's configured default"));
+    let (mut labels, mut efforts, mut effort_notes, mut speeds) = (Map::new(), Map::new(), Map::new(), Map::new());
+    let (mut default_efforts, mut default_notes) = (Vec::<String>::new(), Map::new());
+    labels.insert("default".into(), json!("Codex's configured default"));
     for o in v["models"].as_array().into_iter().flatten() {
         let s = gs(o, "slug"); if s.is_empty() { continue }
+        let listed = o.get("visibility").and_then(Value::as_str).unwrap_or("list") == "list";
         labels.insert(s.into(), json!([gs(o, "display_name"), gs(o, "description")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")));
-        if let Some(ls) = o.get("supported_reasoning_levels").and_then(Value::as_array) { efforts.insert(s.into(), Value::Array(ls.iter().filter_map(|l| l.get("effort").cloned()).collect())); }
+        if let Some(ls) = o.get("supported_reasoning_levels").and_then(Value::as_array) {
+            let mut m_effs = Vec::new();
+            let mut m_notes = Map::new();
+            for l in ls {
+                let eff = gs(l, "effort");
+                if eff.is_empty() { continue }
+                m_effs.push(json!(eff));
+                if listed && !default_efforts.iter().any(|x| x == eff) { default_efforts.push(eff.to_string()); }
+                let desc = gs(l, "description").trim();
+                if !desc.is_empty() {
+                    m_notes.insert(eff.into(), json!(desc));
+                    if listed && !default_notes.contains_key(eff) { default_notes.insert(eff.into(), json!(desc)); }
+                }
+            }
+            efforts.insert(s.into(), Value::Array(m_effs));
+            if !m_notes.is_empty() { effort_notes.insert(s.into(), Value::Object(m_notes)); }
+        }
         // the speed tiers this account's catalog offers the model (agents/speed.rs): `additional_speed_tiers` ["fast", "ultrafast"], or a `service_tiers` row by that id
         let tiers: Vec<Value> = crate::agents::speed::MODES.iter().filter(|m| o["additional_speed_tiers"].as_array().map_or(false, |a| a.iter().any(|x| x == *m))
             || o["service_tiers"].as_array().map_or(false, |a| a.iter().any(|x| x["id"] == **m))).map(|m| json!(m)).collect();
         if !tiers.is_empty() { speeds.insert(s.into(), Value::Array(tiers)); }
     }
-    json!({"cli": cli, "labels": labels, "efforts": efforts, "speeds": speeds})
+    if !default_efforts.is_empty() { efforts.insert("default".into(), json!(default_efforts)); }
+    if !default_notes.is_empty() { effort_notes.insert("default".into(), Value::Object(default_notes)); }
+    let mut out = json!({"cli": cli, "labels": labels, "efforts": efforts, "speeds": speeds});
+    if !effort_notes.is_empty() { out["effort_notes"] = Value::Object(effort_notes); }
+    out
 }
 fn bullet(l: &str) -> Option<&str> { let t = l.trim(); t.strip_prefix("* ").or_else(|| t.strip_prefix("- ")).and_then(|r| r.split(' ').next()).filter(|s| !s.is_empty()) }
 /// `grok models`: "  * grok-4.6 (default)" / "  - grok-4.5" lines.
@@ -133,17 +156,17 @@ pub fn opencode_lines(out: &str) -> String { out.lines().map(str::trim_end).filt
 pub fn pi_rows(out: &str) -> Vec<(String, bool)> {
     out.lines().skip(1).filter_map(|l| { let f: Vec<&str> = l.split_whitespace().collect(); (f.len() >= 6).then(|| (format!("{}/{}", f[0], f[1]), f[4] == "yes")) }).collect()
 }
-const PI_THINKS: &[&str] = &["off", "minimal", "low", "medium", "high"];
 pub fn pi_about(cli: &str, rows: &[(String, bool)]) -> Value {
-    let mut efforts = Map::new(); efforts.insert("default".into(), json!(PI_THINKS));
-    for (id, thinks) in rows { efforts.insert(id.clone(), if *thinks { json!(PI_THINKS) } else { json!([]) }); }
+    let pi_levels = crate::agents::providers::pi::PI_LEVELS;
+    let mut efforts = Map::new(); efforts.insert("default".into(), json!(pi_levels));
+    for (id, thinks) in rows { efforts.insert(id.clone(), if *thinks { json!(pi_levels) } else { json!([]) }); }
     json!({"cli": cli, "labels": {"default": "Pi's configured default"}, "efforts": efforts})
 }
 /// `omp models --json`: each model's selector "provider/id", its name and the thinking levels it takes (null: none); its sessions also take off and auto.
 pub fn omp_list(out: &str) -> Vec<Value> { serde_json::from_str::<Value>(out).ok().and_then(|v| v["models"].as_array().cloned()).unwrap_or_default() }
 pub fn omp_about(cli: &str, xs: &[Value]) -> Value {
     let (mut labels, mut efforts) = (Map::new(), Map::new());
-    labels.insert("default".into(), json!("Oh My Pi's configured default")); efforts.insert("default".into(), json!(["off", "auto", "minimal", "low", "medium", "high"]));
+    labels.insert("default".into(), json!("Oh My Pi's configured default")); efforts.insert("default".into(), json!(crate::agents::providers::pi::OMP_LEVELS));
     for o in xs {
         let s = gs(o, "selector"); if s.is_empty() { continue }
         labels.insert(s.into(), json!(format!("{} · {s}", gs(o, "name"))));
@@ -392,9 +415,15 @@ mod tests {
         assert_eq!(claude_models(&one), ["opus", "claude-fable-5-1[1m]", "claude-fable-5-2[1m]", "haiku"], "the [1m] of the family's row carries over");
     }
     #[test] fn codex_reads_its_cache_and_hides_what_it_hides() {
-        let t = r#"{"models":[{"slug":"gpt-6.1-sol","visibility":"list","display_name":"GPT-6.1-Sol","description":"Latest workhorse","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]},{"slug":"gpt-reserve","visibility":"hide","display_name":"R"}]}"#;
-        assert_eq!(codex_models(t), ["gpt-6.1-sol"]); let a = codex_about("codex 1.2", t);
-        assert_eq!(a["labels"]["gpt-6.1-sol"], "GPT-6.1-Sol · Latest workhorse"); assert_eq!(a["labels"]["default"], "Codex's configured default"); assert_eq!(a["efforts"]["gpt-6.1-sol"], json!(["low", "high"]));
+        let t = r#"{"models":[{"slug":"gpt-6.1-sol","visibility":"list","display_name":"GPT-6.1-Sol","description":"Latest workhorse","supported_reasoning_levels":[{"effort":"low","description":"Fast"},{"effort":"high","description":"Deep"}]},{"slug":"gpt-6.3-astra","visibility":"list","display_name":"GPT-6.3-Astra","description":"Frontier","supported_reasoning_levels":[{"effort":"low","description":"Fast"},{"effort":"ultra","description":"Maximum reasoning with automatic task delegation"},{"effort":"persistent","description":"Keep working on long-running tasks"}]},{"slug":"gpt-reserve","visibility":"hide","display_name":"R","supported_reasoning_levels":[{"effort":"secret","description":"Hidden"}]}]}"#;
+        assert_eq!(codex_models(t), ["gpt-6.1-sol", "gpt-6.3-astra"]); let a = codex_about("codex 1.2", t);
+        assert_eq!(a["labels"]["gpt-6.1-sol"], "GPT-6.1-Sol · Latest workhorse"); assert_eq!(a["labels"]["default"], "Codex's configured default");
+        assert_eq!(a["efforts"]["gpt-6.1-sol"], json!(["low", "high"]));
+        assert_eq!(a["efforts"]["gpt-6.3-astra"], json!(["low", "ultra", "persistent"]));
+        assert_eq!(a["efforts"]["default"], json!(["low", "high", "ultra", "persistent"]), "default takes ordered union of listed models only");
+        assert_eq!(a["effort_notes"]["gpt-6.3-astra"]["persistent"], "Keep working on long-running tasks");
+        assert_eq!(a["effort_notes"]["default"]["ultra"], "Maximum reasoning with automatic task delegation");
+        assert!(a["effort_notes"]["default"].get("secret").is_none());
         assert!(codex_models("not json").is_empty());
         assert!(a["speeds"].get("gpt-6.1-sol").is_none(), "a model with no speed tier takes Normal only");
         // the account's catalog: Fast by `additional_speed_tiers`, UltraFast by a `service_tiers` row
@@ -414,9 +443,9 @@ mod tests {
     #[test] fn pi_and_omp_list_their_models_and_thinking() {
         let rows = pi_rows("provider model context max-out thinking images\nanthropic claude-x 1M 128K yes yes\nopenai small 1M 128K no no\nshort row\n");
         assert_eq!(rows, [("anthropic/claude-x".to_string(), true), ("openai/small".to_string(), false)]);
-        let a = pi_about("pi 1.4", &rows); assert_eq!(a["efforts"]["openai/small"], json!([])); assert_eq!(a["efforts"]["anthropic/claude-x"][0], "off");
+        let a = pi_about("pi 1.4", &rows); assert_eq!(a["efforts"]["openai/small"], json!([])); assert_eq!(a["efforts"]["anthropic/claude-x"], json!(["off", "minimal", "low", "medium", "high", "xhigh", "max"]));
         let xs = omp_list(r#"{"models":[{"selector":"openai-codex/gpt-5","name":"GPT-5","thinking":["low","high"]},{"selector":"x/y","name":"Y","thinking":null}]}"#);
-        let a = omp_about("omp 2", &xs); assert_eq!(a["labels"]["openai-codex/gpt-5"], "GPT-5 · openai-codex/gpt-5"); assert_eq!(a["efforts"]["openai-codex/gpt-5"], json!(["off", "auto", "low", "high"])); assert_eq!(a["efforts"]["x/y"], json!([]));
+        let a = omp_about("omp 2", &xs); assert_eq!(a["labels"]["openai-codex/gpt-5"], "GPT-5 · openai-codex/gpt-5"); assert_eq!(a["efforts"]["openai-codex/gpt-5"], json!(["off", "auto", "low", "high"])); assert_eq!(a["efforts"]["default"], json!(["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"])); assert_eq!(a["efforts"]["x/y"], json!([]));
     }
     #[test] fn the_info_says_what_is_installed_and_the_cache_reads_back() {
         let none = info_of(&Found::default()); let v: Value = serde_json::from_str(&none).unwrap();

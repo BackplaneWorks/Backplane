@@ -222,6 +222,30 @@ internal fun marked(text: String, q: String, c: Color) = androidx.compose.ui.tex
     append(text); DataFind.marks(text, q).forEach { addStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = c), it.first, it.last + 1) }
 }
 
+/** Localized, clean display label for an effort choice (uses `model.level.*` with fallback humanization for new harness levels). */
+internal fun effortChoiceLabel(c: DChoice, hasExplicitAuto: Boolean): String {
+    val raw = if (c.value.isEmpty()) (if (hasExplicitAuto) "default" else "auto") else c.value.lowercase()
+    val translated = when (raw) {
+        "default" -> Msg.model_level_default
+        "auto" -> Msg.model_level_auto
+        "off" -> Msg.model_level_off
+        "none" -> Msg.model_level_none
+        "minimal" -> Msg.model_level_minimal
+        "low" -> Msg.model_level_low
+        "medium" -> Msg.model_level_medium
+        "high" -> Msg.model_level_high
+        "xhigh" -> if (Tr.lang == "en") Msg.ios_effort_xhigh else Msg.model_level_xhigh
+        "max" -> Msg.model_level_max
+        "ultra" -> Msg.model_level_ultra
+        "persistent" -> Msg.model_level_persistent
+        else -> {
+            val k = "model.level.$raw"
+            if (Tr.has(k)) Tr.key(k) else c.label.ifEmpty { raw }.replace('_', ' ').replace('-', ' ')
+        }
+    }
+    return translated.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+}
+
 /** The picker the composer's chip opens: the hub's sections, the one in force marked. On a thread a press is the desktop's own request; before a thread exists it is
  *  remembered and sent with `thread.create`. It stays open, so a model and an effort are one visit. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -254,13 +278,16 @@ fun PickerSheet(thread: String?, choice: DNewThreadChoice, choose: (DNewThreadCh
             picker?.sections?.forEach { s ->
                 DMono(Tr.t(s.title).uppercase(), dfaint, 11, Modifier.padding(start = 14.dp, top = 14.dp, bottom = 4.dp))
                 if (s.dial) SpeedDial(s.choices) { c -> press(s, c) }
+                val hasExplicitAuto = s.action == "effort" && s.choices.any { it.value == "auto" }
                 s.choices.forEach { c ->
+                    val displayLabel = if (s.action == "effort") effortChoiceLabel(c, hasExplicitAuto) else Tr.t(c.label)
                     Row(Modifier.fillMaxWidth().background(if (c.on) dcs.surfaceContainerHigh else Color.Transparent).clickable(enabled = c.ok) { press(s, c) }.heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 6.dp).testTag("pick.${s.action}.${c.value}"), verticalAlignment = Alignment.CenterVertically) {
                         DMono(if (c.on) "✓" else "", dcs.primary, 13, Modifier.width(24.dp))
                         if (s.action == "provider") { ProviderMark(c.value, 16.dp); Spacer(Modifier.width(8.dp)) }
                         Column {
-                            Text(Tr.t(c.label), color = if (c.ok) dcs.onSurface else dfaint, fontFamily = BpMono, fontSize = 13.sp)
+                            Text(displayLabel, color = if (c.ok) dcs.onSurface else dfaint, fontFamily = BpMono, fontSize = 13.sp)
                             if (!c.ok && c.why.isNotEmpty()) DMono(Tr.t(c.why), dfaint, 11)
+                            if (c.ok && c.note.isNotEmpty()) DMono(Tr.t(c.note), dfaint, 11)
                             if (c.cost.isNotEmpty()) DMono(Tr.t(c.cost), dfaint, 11)
                         }
                     }

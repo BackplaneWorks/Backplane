@@ -222,7 +222,7 @@ data class DMemory(val done: Long, val total: Long, val state: String, val line:
 }
 fun parseMemory(o: JSONObject?) = o?.takeIf { it.has("total") }?.let { DMemory(it.lng("done"), it.lng("total"), it.str("state"), it.str("line"), it.str("status"), it.str("lines"), it.str("viewLine")) }
 // the picker under the composer (`thread.picker`): sections the hub lists, drawn in order; a press is `thread.pick`
-data class DChoice(val label: String, val value: String, val on: Boolean, val ok: Boolean, val why: String, val cost: String = "") // cost: a speed detent's against Normal
+data class DChoice(val label: String, val value: String, val on: Boolean, val ok: Boolean, val why: String, val cost: String = "", val note: String = "") // cost: a speed detent's against Normal; note: CLI description (e.g. Codex effort note)
 data class DPickerSection(val title: String, val action: String, val choices: List<DChoice>, val dial: Boolean = false) // dial: the speed dial (issue #1166)
 data class DPicker(val chip: String, val sections: List<DPickerSection>)
 /** What a new thread will run with, chosen before it exists. */
@@ -230,7 +230,7 @@ data class DNewThreadChoice(val provider: String? = null, val model: String? = n
     fun set(action: String, value: String) = when (action) { "provider" -> copy(provider = value, model = "", effort = "", speed = ""); "model" -> copy(model = value); "effort" -> copy(effort = value); "speed" -> copy(speed = value); else -> copy(runtime = value) }
     fun into(p: JSONObject, skipEmpty: Boolean = false): JSONObject { listOf("provider" to provider, "model" to model, "effort" to effort, "runtime" to runtime, "speed" to speed).forEach { (k, v) -> if (v != null && (v.isNotEmpty() || !skipEmpty)) p.put(k, v) }; return p }
 }
-fun parsePicker(o: JSONObject) = DPicker(o.str("chip"), o.optJSONArray("sections").list { s -> DPickerSection(s.str("title"), s.str("action"), s.optJSONArray("choices").list { c -> DChoice(c.str("label").ifEmpty { c.str("value") }, c.str("value"), c.optBoolean("on"), c.optBoolean("ok", true), c.str("why"), c.str("cost")) }, s.optBoolean("dial")) })
+fun parsePicker(o: JSONObject) = DPicker(o.str("chip"), o.optJSONArray("sections").list { s -> DPickerSection(s.str("title"), s.str("action"), s.optJSONArray("choices").list { c -> DChoice(c.str("label").ifEmpty { c.str("value") }, c.str("value"), c.optBoolean("on"), c.optBoolean("ok", true), c.str("why"), c.str("cost"), c.str("note")) }, s.optBoolean("dial")) })
 /** The speed dial's geometry, the desktop's (native/gpui/src/screens/dial.rs): detents 90° apart within 240°, centred on twelve o'clock, clockwise positive. */
 object DialGeometry {
     fun angles(n: Int): List<Double> { if (n <= 1) return if (n == 1) listOf(0.0) else emptyList(); val step = minOf(240.0 / (n - 1), 90.0); val from = -step * (n - 1) / 2; return (0 until n).map { from + step * it } }

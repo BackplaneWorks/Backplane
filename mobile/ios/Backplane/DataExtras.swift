@@ -108,6 +108,26 @@ struct DataSearchResults: View {
     }
 }
 
+/// Localized, clean display label for an effort choice (uses `model.level.*` with fallback humanization for new harness levels).
+fileprivate func effortChoiceLabel(_ c: DChoice, hasExplicitAuto: Bool) -> String {
+    let raw = c.value.isEmpty ? (hasExplicitAuto ? "default" : "auto") : c.value.lowercased()
+    let key = "model.level." + raw
+    let translated: String
+    if raw == "xhigh" && Tr.lang == "en" {
+        translated = Tr.k("ios.effort.xhigh")
+    } else {
+        let looked = Tr.k(key)
+        if looked != key {
+            translated = looked
+        } else {
+            let src = c.label.isEmpty ? raw : c.label
+            translated = src.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+        }
+    }
+    guard let first = translated.first else { return translated }
+    return String(first).uppercased() + translated.dropFirst()
+}
+
 /// The picker the composer's chip opens: the hub's sections, the one in force marked. On a thread a press is the desktop's own request; before a thread exists it is
 /// remembered and sent with `thread.create`. It stays open, so a model and an effort are one visit.
 struct DataPickerSheet: View {
@@ -140,15 +160,14 @@ struct DataPickerSheet: View {
                     ForEach(picker?.sections ?? []) { s in
                         DHeading(text: Tr.t(s.title)).padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 6)
                         if s.dial { DSpeedDial(choices: s.choices) { c in press(s, c) }.padding(.horizontal, 16).padding(.vertical, 6) }
+                        let hasExplicitAuto = s.action == "effort" && s.choices.contains { $0.value == "auto" }
                         ForEach(s.choices) { c in
                             let rawLabel = Tr.t(c.label)
                             let split = s.action == "model" ? rawLabel.components(separatedBy: " · ") : [rawLabel]
                             let baseLabel = split.first ?? rawLabel
                             let displayLabel: String = {
-                                let lower = baseLabel.lowercased()
-                                if lower == "xhigh" { return Tr.t("Extra high") }
-                                if lower == "default" { return Tr.t("Default") }
-                                if s.action == "effort", !baseLabel.isEmpty { return baseLabel.prefix(1).uppercased() + baseLabel.dropFirst() }
+                                if s.action == "effort" { return effortChoiceLabel(c, hasExplicitAuto: hasExplicitAuto) }
+                                if baseLabel.lowercased() == "default" { return Tr.t("Default") }
                                 return baseLabel
                             }()
                             let modelId = s.action == "model" ? (split.count > 1 ? split[1] : (c.value != baseLabel ? c.value : "")) : ""
@@ -159,6 +178,7 @@ struct DataPickerSheet: View {
                                         Text(displayLabel).dui(17).foregroundStyle(c.ok ? BackplaneDesign.text : BackplaneDesign.faint)
                                         if !modelId.isEmpty { Text(verbatim: modelId).dmono(12).foregroundStyle(BackplaneDesign.faint) }
                                         if !c.ok, !c.why.isEmpty { Text(Tr.t(c.why)).dui(12).foregroundStyle(BackplaneDesign.faint) }
+                                        if c.ok, !c.note.isEmpty { Text(Tr.t(c.note)).dui(12).foregroundStyle(BackplaneDesign.faint) }
                                         if !c.cost.isEmpty { Text(Tr.t(c.cost)).dui(12).foregroundStyle(BackplaneDesign.faint) }
                                     }
                                     Spacer(minLength: 8)

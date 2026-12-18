@@ -1829,12 +1829,22 @@ html.light .bp-model-picker {
   font-size: 11px;
   cursor: pointer;
 }
-.bp-mp-effort:hover { background: var(--raise); color: var(--text); }
+.bp-mp-effort:hover:not(:disabled) { background: var(--raise); color: var(--text); }
 .bp-mp-effort.active {
   background: var(--raise);
   border-color: var(--accent);
   color: var(--accent);
   font-weight: 600;
+}
+.bp-mp-effort:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.bp-mp-effort-note {
+  width: 100%;
+  font-size: 11px;
+  color: var(--faint);
+  line-height: 1.3;
 }
 .bp-composer-memory {
   display: flex;

@@ -106,16 +106,16 @@ impl EffortCap {
         }
     }
 
-    /// Map a Backplane effort level (`""`, `"auto"`, `"off"`, `"minimal"`, `"low"`,
-    /// `"medium"`, `"high"`, `"xhigh"`, `"max"`) to its corresponding `EffortCap` tier.
-    /// Returns `None` for empty/auto/off/minimal (never exceeds a cap).
+    /// Map a Backplane effort level (`""`, `"auto"`, `"default"`, `"off"`, `"none"`, `"minimal"`,
+    /// `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`, `"ultra"`, `"persistent"`) to its corresponding
+    /// `EffortCap` tier. Returns `None` for empty/auto/default/off/none/minimal (never exceeds a cap).
     pub fn from_effort_str(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "" | "auto" | "off" | "minimal" => None,
+            "" | "auto" | "default" | "off" | "none" | "minimal" => None,
             "low" => Some(EffortCap::Low),
             "medium" | "med" => Some(EffortCap::Medium),
             "high" => Some(EffortCap::High),
-            "xhigh" | "max" => Some(EffortCap::Max),
+            "xhigh" | "max" | "ultra" | "persistent" => Some(EffortCap::Max),
             // Unknown non-empty effort fails closed as Max so it cannot bypass caps.
             _ => Some(EffortCap::Max),
         }

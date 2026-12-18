@@ -11,6 +11,9 @@ export interface PickerEffortChoice {
   value: string;
   label: string;
   on: boolean;
+  ok: boolean;
+  why: string;
+  note: string;
 }
 
 export interface PickerProviderGroup {
@@ -219,6 +222,9 @@ export function parsePickerResponse(raw: unknown, fallbackFavKeys: string[] = []
     value: asStr(e.value),
     label: asStr(e.label) || "auto",
     on: e.on === true,
+    ok: e.ok !== false,
+    why: asStr(e.why),
+    note: asStr(e.note),
   }));
 
   const agentsObj = asObj(picker.agents);
