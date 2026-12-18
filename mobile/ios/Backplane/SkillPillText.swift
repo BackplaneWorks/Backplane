@@ -441,8 +441,8 @@ struct DSkillCard: View {
     private var state: String { Tr.k(ref.missing ? "skill.pill.missing" : ref.state == "file" ? "skill.pill.file" : "skill.pill.ok") }
     private var title: Text {
         ref.isSkill
-            ? Text(verbatim: "$").foregroundStyle(ref.missing ? BackplaneDesign.faint : BackplaneDesign.accent) + Text(verbatim: ref.shown).foregroundStyle(ref.missing ? BackplaneDesign.dim : BackplaneDesign.text)
-            : Text(verbatim: ref.shown).foregroundStyle(BackplaneDesign.text)
+            ? Text(verbatim: streamed("$")).foregroundStyle(ref.missing ? BackplaneDesign.faint : BackplaneDesign.accent) + Text(verbatim: ref.shown).foregroundStyle(ref.missing ? BackplaneDesign.dim : BackplaneDesign.text)
+            : Text(verbatim: streamed(ref.shown)).foregroundStyle(BackplaneDesign.text)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -453,7 +453,7 @@ struct DSkillCard: View {
                     Text(ref.kindWord).dmono(11).foregroundStyle(BackplaneDesign.faint)
                 }
                 if ref.isSkill { Text(state).dui(13).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
-                if !ref.desc.isEmpty { Text(verbatim: ref.desc).dui(13).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true) }
+                if !ref.desc.isEmpty { Text(verbatim: streamed(ref.desc)).dui(13).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true) }
             }
             .accessibilityElement(children: .combine).accessibilityIdentifier("data.skill.card")
             if let open {

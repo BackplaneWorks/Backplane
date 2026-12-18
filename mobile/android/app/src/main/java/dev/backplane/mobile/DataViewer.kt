@@ -1557,7 +1557,7 @@ private fun FilesTab(
                     }.testTag("file.${e.name}")) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             androidx.compose.material3.Icon(if (e.dir) Icons.Default.Folder else Icons.Default.Description, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(10.dp))
-                            Text(e.name, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1)
+                            Text(streamed(e.name), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, maxLines = 1)
                             if (!e.dir) DMono(size(e.size))
                         }
                         DLine()
@@ -1576,8 +1576,8 @@ private fun LinedText(text: String, line: Int) {
     LazyColumn(Modifier.fillMaxSize().testTag("preview.text"), state = st) {
         items(lines.size) { i ->
             Row(Modifier.fillMaxWidth().background(if (i + 1 == line) dcs.primary.copy(alpha = .22f) else Color.Transparent).then(if (i + 1 == line) Modifier.testTag("preview.line") else Modifier).padding(vertical = 1.dp)) {
-                Text("${i + 1}", Modifier.width(44.dp).padding(end = 8.dp), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.End)
-                Text(lines[i].ifEmpty { " " }, color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp)
+                Text(streamed("${i + 1}"), Modifier.width(44.dp).padding(end = 8.dp), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, textAlign = androidx.compose.ui.text.style.TextAlign.End)
+                Text(streamed(lines[i].ifEmpty { " " }), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp)
             }
         }
     }
@@ -1651,7 +1651,7 @@ private fun FilePreview(thread: DThread, path: String, line: Int = 0, close: () 
                 val text = remember(b) { String(b, Charsets.UTF_8).take(200_000) }
                 if (line > 0) { LinedText(text, line); return@Column }
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp).testTag("preview.text")) {
-                    if (ext(path) == "md" || ext(path) == "markdown") MdText(text, thread = thread.id, soft = true, basePath = path) else Text(text, color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp)
+                    if (ext(path) == "md" || ext(path) == "markdown") MdText(text, thread = thread.id, soft = true, basePath = path) else Text(streamed(text), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp)
                 }
             }
             else -> DMono(Msg.android_file_nopreview(size(b.size.toLong())), dcs.onSurfaceVariant, 12, Modifier.padding(16.dp))
@@ -1709,7 +1709,7 @@ private fun QuickEdit(thread: DThread, path: String, b: ByteArray, saved: (ByteA
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(dcs.primary))
         } else {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp).testTag("preview.text")) {
-                if (ext(path) == "md" || ext(path) == "markdown") MdText(text.text, thread = thread.id, soft = true, basePath = path) else Text(text.text, color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp)
+                if (ext(path) == "md" || ext(path) == "markdown") MdText(text.text, thread = thread.id, soft = true, basePath = path) else Text(streamed(text.text), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp)
             }
         }
     }
@@ -1896,8 +1896,8 @@ private fun DiffTab(thread: DThread) {
     val scope = rememberCoroutineScope()
     val canAct = !diff.isNullOrBlank() && nogit.isEmpty() && !acting && !thread.id.contains('~')
     if (asking.isNotEmpty()) AlertDialog(onDismissRequest = { asking = "" }, shape = dShapeDialog,
-        title = { Text(if (asking == "commit_push") Msg.palette_commit else Msg.android_diff_pr, fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-        text = { Text(if (asking == "commit_push") Msg.android_diff_commit_ask else Msg.android_diff_pr_ask, fontFamily = BpUi, fontSize = 14.sp) },
+        title = { Text(streamed(if (asking == "commit_push") Msg.palette_commit else Msg.android_diff_pr), fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        text = { Text(streamed(if (asking == "commit_push") Msg.android_diff_commit_ask else Msg.android_diff_pr_ask), fontFamily = BpUi, fontSize = 14.sp) },
         confirmButton = { DBtn(if (asking == "commit_push") Msg.palette_commit else Msg.android_diff_pr, true, modifier = Modifier.testTag("diff.act.confirm")) { val a = asking; asking = ""; acting = true; said = ""; saidBad = false
             scope.launch { said = try { DataClient.gitAct(thread.id, a) } catch (e: Exception) { saidBad = true; e.message ?: Msg.android_failed_generic } finally { acting = false }; n++ } } },
         dismissButton = { DBtn(Msg.common_cancel, false, modifier = Modifier.testTag("diff.act.cancel")) { asking = "" } })
@@ -1941,7 +1941,7 @@ private fun DiffFiles(thread: DThread, d: String) {
             val r = "−${p.removed}"; val j = sum.lastIndexOf(r); if (j >= 0) addStyle(androidx.compose.ui.text.SpanStyle(color = bad), j, j + r.length)
         }
     }
-    Text(sumText, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).testTag("diff.summary"), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    Text(streamed(sumText), Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).testTag("diff.summary"), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     DLine()
     val density = androidx.compose.ui.platform.LocalDensity.current
     LazyColumn(Modifier.fillMaxSize().testTag("diff.list")) {
@@ -1967,9 +1967,9 @@ private fun DiffFileHead(f: DiffModel.File, i: Int, shown: Boolean, toggle: () -
             val cut = f.path.lastIndexOf('/')
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 // (aligned to its end: a cut folder's "…" sits against the name, with no gap)
-                if (cut >= 0) Text(f.path.substring(0, cut + 1), Modifier.weight(1f, fill = false), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = 1,
+                if (cut >= 0) Text(streamed(f.path.substring(0, cut + 1)), Modifier.weight(1f, fill = false), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.End)
-                Text(f.path.substring(cut + 1), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(streamed(f.path.substring(cut + 1)), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
             Spacer(Modifier.width(8.dp))
             val word = when (f.state) { "new" -> Msg.mobile_diff_new; "deleted" -> Msg.mobile_diff_deleted; "renamed" -> Msg.mobile_diff_renamed; "binary" -> Msg.mobile_diff_binary; else -> "" }
@@ -1994,11 +1994,11 @@ private fun DiffLineRow(l: DiffModel.Line, gutter: androidx.compose.ui.unit.Dp) 
     val text = when (l.kind) { '+', '-', ' ' -> "${l.kind}${l.text}"; else -> l.text }
     Row(Modifier.fillMaxWidth().background(bg).padding(end = 8.dp)) {
         listOf(l.old, l.new).forEach { n ->
-            Text(if (n > 0) "$n" else "", Modifier.width(gutter).padding(top = 2.dp), color = dfaint, fontFamily = BpMono, fontSize = 10.sp, maxLines = 1, softWrap = false,
+            Text(streamed(if (n > 0) "$n" else ""), Modifier.width(gutter).padding(top = 2.dp), color = dfaint, fontFamily = BpMono, fontSize = 10.sp, maxLines = 1, softWrap = false,
                 textAlign = androidx.compose.ui.text.style.TextAlign.End)
         }
         Spacer(Modifier.width(8.dp))
-        Text(text.ifEmpty { " " }, Modifier.weight(1f).padding(vertical = 1.dp), color = fg, fontFamily = BpMono, fontSize = 12.sp, softWrap = true)
+        Text(streamed(text.ifEmpty { " " }), Modifier.weight(1f).padding(vertical = 1.dp), color = fg, fontFamily = BpMono, fontSize = 12.sp, softWrap = true)
     }
 }
 
@@ -2039,7 +2039,7 @@ private fun ReportPage(thread: DThread, kind: String, ticks: Boolean) {
             if (ticks) tasks.forEachIndexed { i, t ->
                 Row(Modifier.fillMaxWidth().clickable { scope.launch { runCatching { DataClient.tick(thread.id, i) }.onSuccess { n -> if (n.isNotEmpty()) tasks = n } } }.padding(vertical = 6.dp).testTag("review.task.$i"), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(16.dp).border(BorderStroke(1.dp, dcs.outlineVariant)).background(if (t.done) dcs.primary else dcs.surfaceVariant)); Spacer(Modifier.width(10.dp))
-                    Text(t.text, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp)
+                    Text(streamed(t.text), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp)
                 }
             }
             if (it.md.isEmpty() && it.line.isEmpty() && it.err.isEmpty() && tasks.isEmpty()) DText(Msg.android_nothing, dcs.onSurfaceVariant, 13)
@@ -2063,8 +2063,8 @@ private fun CommentsPage(thread: DThread) {
                 Column(Modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, if (c.resolved) dcs.outlineVariant else dcs.primary.copy(alpha = .6f)), dShapeCard).padding(10.dp)) {
                     Row { DMono((c.by.ifEmpty { Msg.android_you }) + if (c.resolved) " · " + Msg.android_resolved else "", dcs.onSurfaceVariant, 11, Modifier.weight(1f))
                         DText(if (c.resolved) Msg.android_reopen else Msg.android_resolve, dcs.primary, 12, bold = true, lines = 1, modifier = Modifier.clickable { scope.launch { runCatching { DataClient.comment(thread.id, if (c.resolved) "reopen" else "resolve") { put("id", c.id) } }; load() } }.testTag("review.resolve.${c.id}")) }
-                    Text(c.text, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
-                    l.filter { it.parent == c.id }.forEach { r -> Text("↳ " + r.text, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp)) }
+                    Text(streamed(c.text), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp))
+                    l.filter { it.parent == c.id }.forEach { r -> Text(streamed("↳ " + r.text), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp)) }
                 }
             }
         }
@@ -2117,8 +2117,8 @@ private fun ProbeCard(info: String, lit: Int, modifier: Modifier, close: () -> U
     // the words can be selected (a long press), and Copy takes them all: what was picked and its values (the person: the value at the foot should copy)
     Row(modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surfaceVariant.copy(alpha = .94f)).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(start = 12.dp, top = 6.dp, bottom = 6.dp).testTag("viewer.info"), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f)) { androidx.compose.foundation.text.selection.SelectionContainer { Column {
-            Text(head, color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            if (rest.isNotEmpty() || lit > 1) Text(listOf(rest, if (lit > 1) Msg.android_probe_lit(lit) else "").filter { it.isNotEmpty() }.joinToString(" · "), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text(streamed(head), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (rest.isNotEmpty() || lit > 1) Text(streamed(listOf(rest, if (lit > 1) Msg.android_probe_lit(lit) else "").filter { it.isNotEmpty() }.joinToString(" · ")), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         } } }
         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { CopyButton(listOf(head, rest).filter { it.isNotEmpty() }.joinToString("\n"), tag = "viewer.info.copy", size = 18) }
         Box(Modifier.size(44.dp).clickable(onClick = close).testTag("viewer.info.close"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, Msg.common_close, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }

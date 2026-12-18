@@ -76,7 +76,7 @@ internal fun AccountsScreen(back: () -> Unit, open: (String) -> Unit) {
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 if (ProviderMarks.spec(pid) != null) ProviderMark(pid, 18.dp)
-                                Text(Tr.t(pv.optString("add")), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                Text(streamed(Tr.t(pv.optString("add"))), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                 Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(18.dp))
                             }
                             if (idx < addable.lastIndex) DLine()
@@ -102,7 +102,7 @@ internal fun AccountsScreen(back: () -> Unit, open: (String) -> Unit) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Text(Tr.t(gAdd), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    Text(streamed(Tr.t(gAdd)), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                     Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(18.dp))
                                 }
                             }
@@ -136,7 +136,7 @@ internal fun AccountsScreen(back: () -> Unit, open: (String) -> Unit) {
         }
     }
     adding?.let { pv ->
-        AlertDialog(shape = dShapeDialog, onDismissRequest = { adding = null }, title = { Text(Tr.t(pv.optString("add")), fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        AlertDialog(shape = dShapeDialog, onDismissRequest = { adding = null }, title = { Text(streamed(Tr.t(pv.optString("add"))), fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
             text = { DField(name, { name = it }, Msg.android_account_name_hint, Modifier.testTag("accounts.add.name")) },
             confirmButton = { TextButton(onClick = {
                 adding = null
@@ -180,7 +180,7 @@ internal fun UsageBar(b: JSONObject) {
 private fun PersonCard(e: JSONObject, open: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().clip(dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).background(dcs.surfaceVariant).padding(10.dp).testTag("accounts.person.${e.optString("key")}"),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(e.optString("title"), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        Text(streamed(e.optString("title")), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         e.optJSONArray("logins").objects().forEachIndexed { i, l ->
             if (i > 0) DLine()
             val profile = l.optString("profile")
@@ -215,7 +215,7 @@ private fun AccountRow(a: JSONObject, onClick: () -> Unit) {
         Box(Modifier.padding(top = 5.dp)) { DDot(tone(a.optString("tone")), 8) }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(a.optString("label"), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(streamed(a.optString("label")), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 DMono(Tr.t(a.optString("line")), tone(a.optString("tone")), 11)
             }
             if (a.optString("email").isNotEmpty()) DMono(a.optString("email"), dcs.onSurfaceVariant, 11)
@@ -273,7 +273,7 @@ internal fun AccountScreen(id: String, start: Boolean, back: () -> Unit, moved: 
                 if (x.optString("hold").isNotEmpty()) DMono(Tr.t(x.optString("hold")), dwarn, 12)
                 x.optJSONObject("signin")?.let { s ->
                     DLine()
-                    Text(Tr.t(s.optString("text")), color = if (s.optBoolean("done")) dok else dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, modifier = Modifier.testTag("account.signin.text"))
+                    Text(streamed(Tr.t(s.optString("text"))), color = if (s.optBoolean("done")) dok else dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, modifier = Modifier.testTag("account.signin.text"))
                     val url = s.optString("url")
                     // a device code goes to the clipboard with the press that opens the provider's page, ready to paste there
                     val deviceCode = s.optString("code")
@@ -283,7 +283,7 @@ internal fun AccountScreen(id: String, start: Boolean, back: () -> Unit, moved: 
                     }
                     val c = s.optString("code")
                     if (c.isNotEmpty()) {
-                        Text(c, color = dcs.onSurface, fontFamily = BpMono, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("account.signin.code"))
+                        StreamerCover(code = true) { Text(c, color = dcs.onSurface, fontFamily = BpMono, fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("account.signin.code")) }
                         CopyChip(Msg.android_copy_code, c, Modifier.testTag("account.signin.copycode"))
                     }
                     if (s.optBoolean("paste")) {
@@ -306,7 +306,7 @@ internal fun AccountScreen(id: String, start: Boolean, back: () -> Unit, moved: 
             }
         }
     }
-    if (confirm) AlertDialog(shape = dShapeDialog, onDismissRequest = { confirm = false }, text = { Text(Tr.t(a?.optString("remove") ?: ""), fontFamily = BpUi, fontSize = 14.sp) },
+    if (confirm) AlertDialog(shape = dShapeDialog, onDismissRequest = { confirm = false }, text = { Text(streamed(Tr.t(a?.optString("remove") ?: "")), fontFamily = BpUi, fontSize = 14.sp) },
         confirmButton = { TextButton(onClick = { confirm = false; scope.launch { act("remove") } }) { Text(Msg.common_remove, color = dcs.error, fontFamily = BpUi) } },
         dismissButton = { TextButton(onClick = { confirm = false }) { Text(Msg.android_keep, fontFamily = BpUi) } })
 }

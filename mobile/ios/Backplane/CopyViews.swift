@@ -47,7 +47,7 @@ struct DCopyButton: View {
         .focusable(true).focused($focused)
         .onKeyPress(keys: ["c"]) { k in if k.modifiers.contains(.command) { copy(); return .handled }; return .ignored }
         .onKeyPress(.return) { copy(); return .handled }
-        .accessibilityLabel(copied ? Tr.t("Copied") : (label ?? Tr.t("Copy")))
+        .accessibilityLabel(streamed(copied ? Tr.t("Copied") : (label ?? Tr.t("Copy"))))
         .accessibilityValue(Copyable.exact(text))
         .accessibilityIdentifier("copy.button")
     }
@@ -85,7 +85,7 @@ struct DCopyValue: View {
     let value: String
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
-            Text(verbatim: shown).dmono(11).foregroundStyle(BackplaneDesign.dim).textSelection(.enabled)
+            Text(verbatim: streamed(shown)).dmono(11).foregroundStyle(BackplaneDesign.dim).textSelection(.enabled)
             DCopyButton(text: value)
         }
     }

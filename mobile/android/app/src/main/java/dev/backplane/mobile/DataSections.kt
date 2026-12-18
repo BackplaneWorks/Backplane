@@ -474,7 +474,7 @@ fun StatusPill(pill: StatusPillModel, modifier: Modifier = Modifier, dot: Boolea
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (dot) Box(Modifier.size(6.dp).background(fg, CircleShape))
-        Text(Tr.t(pill.label), color = fg, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text(streamed(Tr.t(pill.label)), color = fg, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 
@@ -503,7 +503,7 @@ fun SectionHead(s: DSection, onLong: (() -> Unit)?) {
                 Spacer(Modifier.width(6.dp))
                 val sColor = when (s.summaryTone) { "wait" -> dwarn; "ok" -> dok; else -> dfaint }
                 Text(
-                    "· " + s.summary.split(" · ").joinToString(" · ") { Tr.t(it) },
+                    streamed("· " + s.summary.split(" · ").joinToString(" · ") { Tr.t(it) }),
                     color = sColor,
                     fontFamily = BpMono,
                     fontSize = 11.sp,
@@ -523,7 +523,7 @@ fun SectionHead(s: DSection, onLong: (() -> Unit)?) {
                         .testTag("home.section.headact.${s.id}"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(Tr.t(act.label), color = dcs.primary, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(streamed(Tr.t(act.label)), color = dcs.primary, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
             if (s.fold) {
@@ -548,7 +548,7 @@ fun NoteSectionRow(s: DSection) {
             if (s.count > 0) DMono("${s.count}", dfaint, 11)
             if (s.summary.isNotEmpty()) {
                 Text(
-                    "· " + s.summary,
+                    streamed("· " + s.summary),
                     color = dcs.onSurfaceVariant,
                     fontFamily = BpUi,
                     fontSize = 12.sp,
@@ -568,7 +568,7 @@ fun NoteSectionRow(s: DSection) {
                         .testTag("home.section.headact.${s.id}"),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(Tr.t(act.label), color = dcs.primary, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(streamed(Tr.t(act.label)), color = dcs.primary, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
@@ -649,7 +649,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                 Box(Modifier.padding(top = 6.dp, end = 6.dp).size(6.dp).background(dok, CircleShape))
                             }
                             Text(
-                                r.title,
+                                streamed(r.title),
                                 color = dcs.onSurface,
                                 fontFamily = BpUi,
                                 fontSize = 15.sp,
@@ -681,7 +681,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                         contentAlignment = Alignment.CenterStart,
                                     ) {
                                         Text(
-                                            r.project,
+                                            streamed(r.project),
                                             color = dcs.primary,
                                             fontFamily = BpUi,
                                             fontSize = 12.sp,
@@ -694,7 +694,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                 if ((pill != null && need == null || showProjLink) && meta.isNotEmpty()) Text("·", color = dfaint, fontFamily = BpUi, fontSize = 12.sp)
                                 if (meta.isNotEmpty()) {
                                     Text(
-                                        meta,
+                                        streamed(meta),
                                         color = dcs.onSurfaceVariant,
                                         fontFamily = BpUi,
                                         fontSize = 12.sp,
@@ -710,7 +710,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                         r.actions.forEachIndexed { idx, a ->
                                             val primary = idx == 0 || a.label == "Resume"
                                             Text(
-                                                Tr.t(a.label),
+                                                streamed(Tr.t(a.label)),
                                                 color = if (primary) dcs.primary else dcs.onSurfaceVariant,
                                                 fontFamily = BpUi,
                                                 fontSize = 12.sp,
@@ -728,7 +728,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                         }
                         if (r.kind != "wait" && sectionId != "running" && r.wake.isEmpty() && r.detail.isNotEmpty()) {
                             Text(
-                                r.detail,
+                                streamed(r.detail),
                                 color = if (r.word == "needs" || r.word == "failed") dcs.onSurface else dcs.onSurfaceVariant,
                                 fontFamily = BpUi,
                                 fontSize = 13.sp,
@@ -755,7 +755,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Top) {
                                 DMono("${Msg.android_find_next}:", dwarn, 11, bold = true)
                                 Text(
-                                    r.next,
+                                    streamed(r.next),
                                     color = dcs.onSurface,
                                     fontFamily = BpUi,
                                     fontSize = 12.sp,
@@ -778,7 +778,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                     }
                     if (r.hide.isNotEmpty()) DropdownMenuItem(text = { Text(Msg.common_hide, fontFamily = BpUi) }, onClick = { menu = false; DataClient.sidebarAct("thread-hide", r.hide) }, modifier = Modifier.testTag("home.section.hide.${r.id}"))
                     // a chat in no project: Move to project… opens the hub's list of projects (`sub`); every other item is a thread.act
-                    acts.forEach { m -> DropdownMenuItem(text = { Text(Tr.t(m.label), fontFamily = BpUi) }, onClick = { menu = false; if (DMenuItem.isMove(m)) moveSheet = m else DataClient.sectionThreadAct(r.id, m.id) }, modifier = Modifier.testTag("home.section.${m.id}.${r.id}")) }
+                    acts.forEach { m -> DropdownMenuItem(text = { Text(streamed(Tr.t(m.label)), fontFamily = BpUi) }, onClick = { menu = false; if (DMenuItem.isMove(m)) moveSheet = m else DataClient.sectionThreadAct(r.id, m.id) }, modifier = Modifier.testTag("home.section.${m.id}.${r.id}")) }
                 }
             }
             if (need != null) SwarmNeedLine(r, need, indent, { open(r.nav) }, openThread)
@@ -910,7 +910,7 @@ fun SectionProject(r: DSecRow, faded: Boolean, onClick: () -> Unit, onLong: () -
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(r.title, Modifier.weight(1f, fill = false), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = if (r.pinned || r.needsCount > 0) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text(streamed(r.title), Modifier.weight(1f, fill = false), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = if (r.pinned || r.needsCount > 0) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     if (r.pinned) Icon(Icons.Default.PushPin, Msg.tools_pinned, tint = dcs.primary, modifier = Modifier.size(12.dp))
                 }
                 if (r.dots.size > 1) {
@@ -929,7 +929,7 @@ fun SectionProject(r: DSecRow, faded: Boolean, onClick: () -> Unit, onLong: () -
                 Spacer(Modifier.width(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Box(Modifier.size(6.dp).background(dcs.primary, CircleShape))
-                    Text(Msg.gpui_sections_running(r.running), color = dcs.primary, fontFamily = BpUi, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(streamed(Msg.gpui_sections_running(r.running)), color = dcs.primary, fontFamily = BpUi, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
             if (r.age.isNotEmpty()) {
@@ -960,10 +960,10 @@ fun WaitingProjectRow(r: DSecRow, onClick: () -> Unit, onLong: () -> Unit) {
         ) {
             if (r.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (dcs.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), null, Modifier.size(16.dp))
             else Icon(badgeGlyph(r.icon), null, tint = runCatching { Color(android.graphics.Color.parseColor(r.css)) }.getOrDefault(dcs.onSurfaceVariant), modifier = Modifier.size(16.dp))
-            Text(r.title, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text(streamed(r.title), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (r.waitTag.isNotEmpty() || r.waitWhen.isNotEmpty()) {
                 val waitText = listOf(r.waitTag, r.waitWhen).filter { it.isNotEmpty() }.joinToString(" · ") { Tr.t(it) }
-                Text(waitText, color = if (r.waitOver) dcs.error else dwarn, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(streamed(waitText), color = if (r.waitOver) dcs.error else dwarn, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
     }
@@ -999,7 +999,7 @@ fun AgendaRow(r: DSecRow, open: (String) -> Unit, openSwarm: (String) -> Unit = 
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    r.title,
+                    streamed(r.title),
                     color = dcs.onSurface,
                     fontFamily = BpUi,
                     fontSize = 14.sp,
@@ -1080,11 +1080,11 @@ private fun MemoryConflictCard(conflict: DMemConflict) {
     val text = conflict.text() ?: return
     Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant).testTag("home.ask.memory")) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(text, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp)
+            Text(streamed(text), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp)
             for (choice in conflict.shownChoices()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     choice.time()?.let { DMono(it, dcs.onSurfaceVariant, 11) }
-                    Text(choice.preview, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, lineHeight = 19.sp)
+                    Text(streamed(choice.preview), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, lineHeight = 19.sp)
                     choice.keep()?.let { label ->
                         DBtn(label, false, enabled = DataClient.memConflictBusy.isEmpty()) {
                             DataClient.memConflictKeep(conflict.key, choice.rn)
@@ -1110,11 +1110,11 @@ fun SecondMachinePromptCard(p: DSecondMachinePrompt) {
             Icon(Icons.Outlined.Computer, null, tint = dcs.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp).size(16.dp))
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(text, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.testTag("home.ask.second_machine.text"))
+                Text(streamed(text), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, modifier = Modifier.testTag("home.ask.second_machine.text"))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     p.buttons().forEach { (id, label, primary) -> DBtn(label, primary, enabled = !busy, modifier = Modifier.testTag("home.ask.second_machine.$id")) { DataClient.secondMachineAct(id) } }
                 }
-                p.hint()?.let { Text(it, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.testTag("home.ask.second_machine.hint")) }
+                p.hint()?.let { Text(streamed(it), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.testTag("home.ask.second_machine.hint")) }
             }
         }
         DLine()
@@ -1319,8 +1319,8 @@ fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) ->
                 buy?.let { b ->
                     Box(Modifier.heightIn(min = 48.dp).clickable(enabled = !buying) { asking = true }.testTag("project.page.buy"), contentAlignment = Alignment.Center) { DText(Tr.t(b.label), dcs.primary, 14, Modifier.padding(horizontal = 12.dp, vertical = 12.dp), bold = true, lines = 1) }
                     if (asking) AlertDialog(onDismissRequest = { asking = false }, shape = dShapeDialog,
-                        title = { Text(Msg.android_buy_ask(pr.title), fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-                        text = if (b.tip.isEmpty()) null else { { Text(Tr.t(b.tip), fontFamily = BpUi, fontSize = 14.sp) } },
+                        title = { Text(streamed(Msg.android_buy_ask(pr.title)), fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+                        text = if (b.tip.isEmpty()) null else { { Text(streamed(Tr.t(b.tip)), fontFamily = BpUi, fontSize = 14.sp) } },
                         confirmButton = { DBtn(Msg.android_buy_it, true, modifier = Modifier.testTag("project.page.buy.confirm")) { asking = false; buying = true; failed = ""
                             scope.launch { try { val t = DataClient.buy(b.thread); if (t.isNotEmpty()) open(t) } catch (e: Exception) { failed = e.message ?: Msg.android_buy_failed } finally { buying = false } } } },
                         dismissButton = { DBtn(Msg.common_cancel, false, modifier = Modifier.testTag("project.page.buy.cancel")) { asking = false } })

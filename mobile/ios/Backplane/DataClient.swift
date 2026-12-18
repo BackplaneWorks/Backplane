@@ -313,6 +313,7 @@ final class DataClient {
         #if DEBUG || BP_MEASURE
         if let l = ProcessInfo.processInfo.environment["BACKPLANE_LINK"] { links = l.split(separator: " ").map(String.init); pairingUnavailable = false }
         #endif
+        restoreStreamerNames()
         loadCache()
         voice.client = self
         IslandDecision.answer = { [weak self] key, params in
@@ -1112,8 +1113,7 @@ final class DataClient {
         from: UserDefaults.standard.data(forKey: "privacy.streamer") ?? Data())) ?? [:]
     private var streamerChoice: StreamerChoice { streamerChoices[usingKey] ?? StreamerChoice() }
     var streamer: Bool { streamerChoice.on }
-    var streamerThread: String? { open ?? activeThreadId }
-    var streamerSettings = false
+    var streamerMasks: [String: StreamerMask] = [:]
     @ObservationIgnored private var streamerSending = false
 
     private func saveStreamer(_ choice: StreamerChoice) {
@@ -1122,11 +1122,11 @@ final class DataClient {
             UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
         }
         streamerChoices[usingKey] = choice
+        restoreStreamerNames()
         UserDefaults.standard.set(try? JSONEncoder().encode(streamerChoices), forKey: "privacy.streamer")
     }
 
-    func setStreamer(_ on: Bool, settings: Bool = false) {
-        streamerSettings = settings
+    func setStreamer(_ on: Bool) {
         var choice = streamerChoice
         choice.choose(on)
         saveStreamer(choice)

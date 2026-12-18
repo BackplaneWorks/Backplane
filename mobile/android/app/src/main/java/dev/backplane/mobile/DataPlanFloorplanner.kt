@@ -608,7 +608,7 @@ internal fun PlanFloorplannerPanel(fallbackProject: String) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        label,
+                        streamed(label),
                         color = (if (active) dcs.onPrimary else if (emptyL) dfaint else dcs.onSurfaceVariant).copy(alpha = if (emptyL && !active) 0.65f else 1f),
                         fontFamily = BpMono,
                         fontSize = 11.sp,
@@ -1428,7 +1428,7 @@ private fun PlanMiniChip(label: String, active: Boolean, onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            label,
+            streamed(label),
             color = if (active) dcs.onPrimary else dcs.onSurfaceVariant,
             fontFamily = BpUi,
             fontSize = 12.sp,

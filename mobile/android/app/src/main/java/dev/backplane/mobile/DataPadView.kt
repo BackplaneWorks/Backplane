@@ -89,7 +89,7 @@ fun DrawPadSheet(close: () -> Unit, attach: (ByteArray) -> Unit) {
         tick.let { } // read, so the sheet recomposes on each change
         Column(Modifier.fillMaxWidth().padding(10.dp).clip(dShapeDialog).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeDialog).padding(12.dp).testTag("pad"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(Msg.draw_title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            Text(hint(pad.tool), Modifier.testTag("pad.hint"), color = dfaint, fontFamily = BpUi, fontSize = 13.sp) // wraps: the Box tool's hint is long
+            Text(streamed(hint(pad.tool)), Modifier.testTag("pad.hint"), color = dfaint, fontFamily = BpUi, fontSize = 13.sp) // wraps: the Box tool's hint is long
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 listOf(Triple(PadTool.Pen, "pen", Msg.android_pad_pen), Triple(PadTool.Boxes, "box", Msg.android_pad_box), Triple(PadTool.Eraser, "eraser", Msg.android_pad_eraser)).forEach { (t, id, label) ->
                     DBtn(label, pad.tool == t, modifier = Modifier.testTag("pad.$id")) { pad.setTool(t); touched() }

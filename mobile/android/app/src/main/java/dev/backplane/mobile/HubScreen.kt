@@ -69,8 +69,8 @@ internal fun HubScreen(back: () -> Unit) {
 
     asking?.let { a ->
         AlertDialog(onDismissRequest = { asking = null }, shape = dShapeDialog,
-            title = { Text(Tr.t(a.label) + if (Tr.lang == "ja") "？" else "?", fontFamily = BpUi, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
-            text = if (a.text.isEmpty()) null else { { Text(Tr.t(a.text), fontFamily = BpUi, fontSize = 14.sp) } },
+            title = { Text(streamed(Tr.t(a.label) + if (Tr.lang == "ja") "？" else "?"), fontFamily = BpUi, fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold) },
+            text = if (a.text.isEmpty()) null else { { Text(streamed(Tr.t(a.text)), fontFamily = BpUi, fontSize = 14.sp) } },
             confirmButton = { DBtn(Tr.t(a.label), true, modifier = Modifier.testTag("hub.confirm")) { send(a) } },
             dismissButton = { DBtn(Msg.common_cancel, false, modifier = Modifier.testTag("hub.cancel")) { asking = null } })
     }
@@ -79,15 +79,15 @@ internal fun HubScreen(back: () -> Unit) {
         DBar(Msg.android_hub, back)
         Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             DMono(DataClient.hubAddr, dcs.onSurfaceVariant, 12)   // where the hub is reached: these requests go to its address
-            Text(Tr.t(panel.text), Modifier.testTag("hub.text"), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
+            Text(streamed(Tr.t(panel.text)), Modifier.testTag("hub.text"), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
             panel.actions.forEach { a -> DBtn(Tr.t(a.label), false, !busy, Modifier.fillMaxWidth().testTag("hub.action.${a.id}")) { asking = a } }
-            if (answer.isNotEmpty()) Text(Tr.t(answer), Modifier.testTag("hub.answer"), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp)
-            if (progress.isNotEmpty()) Text(Tr.t(progress), Modifier.testTag("hub.progress"), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp)
+            if (answer.isNotEmpty()) Text(streamed(Tr.t(answer)), Modifier.testTag("hub.answer"), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp)
+            if (progress.isNotEmpty()) Text(streamed(Tr.t(progress)), Modifier.testTag("hub.progress"), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp)
             if (fetch != HubFetch.Loading) DBtn(Msg.common_refresh, false, !busy, Modifier.testTag("hub.refresh")) { fetch = HubFetch.Loading; scope.launch { load() } }
             panel.incidents.forEach { i ->
                 DLine()
                 DMono(dStamp(i.atMs), dfaint)
-                Text(listOf(i.what, i.why, i.did).filter { it.isNotEmpty() }.joinToString(" · ") { Tr.t(it) }, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp)
+                Text(streamed(listOf(i.what, i.why, i.did).filter { it.isNotEmpty() }.joinToString(" · ") { Tr.t(it) }), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp)
             }
         }
     }
@@ -101,7 +101,7 @@ internal fun HubBanner(open: () -> Unit) {
     Column(Modifier.testTag("hub.banner").clickable(onClick = open)) {
         Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             DDot(if (n.warn) dwarn else dfaint, 8); Spacer(Modifier.width(8.dp))
-            Text(Tr.t(n.text), color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(streamed(Tr.t(n.text)), color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         DLine()
     }
@@ -139,7 +139,7 @@ internal fun TelemetryBanner(settings: () -> Unit) {
     LaunchedEffect(n.token, owner) { owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) { DataClient.telemetryShown(n.token) } }
     Column(Modifier.testTag("telemetry.banner")) {
         Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(Tr.t(n.text), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(streamed(Tr.t(n.text)), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.width(8.dp))
             DText(Tr.t(n.off.ifEmpty { "Turn off" }), dcs.primary, 13, Modifier.testTag("telemetry.off").clickable { DataClient.telemetryAct("off") }.padding(horizontal = 4.dp, vertical = 4.dp), bold = true, lines = 1)
             DText(Tr.t(n.settings.ifEmpty { "Settings" }), dcs.onSurfaceVariant, 13, Modifier.testTag("telemetry.settings").clickable(onClick = settings).padding(horizontal = 4.dp, vertical = 4.dp), lines = 1)
@@ -166,7 +166,7 @@ internal fun StarBanner() {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Default.Star, null, tint = dcs.primary, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp))
-            Text(Tr.t(s.text), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(streamed(Tr.t(s.text)), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         val action = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {

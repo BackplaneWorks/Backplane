@@ -196,10 +196,12 @@ struct DeviceManagerView: View {
                         TimelineView(.periodic(from: .now, by: 1)) { clock in
                             VStack(alignment: .leading, spacing: 12) {
                                 if clock.date < invitation.expires {
-                                    Text(invitation.code).font(.mono(.largeTitle, weight: .bold)).privacySensitive()
+                                    StreamerCover(code: true) {
+                                    Text(verbatim: invitation.code).font(.mono(.largeTitle, weight: .bold)).privacySensitive()
                                     Text(Tr.ios_hub_address(address: invitation.address))
                                     Text(Tr.t("Expires ")).font(.footnote) + Text(invitation.expires, style: .relative).font(.footnote)
                                     QRCodeView(rows: invitation.qr).privacySensitive()
+                                    }
                                     HStack {
                                         DCopyButton(text: invitation.link, label: Tr.t("Copy link"))
                                         ShareLink(Tr.t("Share"), item: invitation.link)

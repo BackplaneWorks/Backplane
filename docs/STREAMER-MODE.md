@@ -46,13 +46,17 @@ per hub and retries an unacknowledged change at the next supported hello. Older
 hubs support local masking only. An offline phone cannot change the content of
 pushes already dispatched by the hub.
 
-While enabled, a restricted workspace shows the thread list, plain-text messages,
-a concealed composer and General settings. Tools, attachments, live fragments,
-previews, QR codes, terminal and embedded views are withheld. Text stays hidden
-until `privacy.ids` arrives. The hub replaces push titles and bodies and the phones
-suppress local previews. Android excludes the app from recent-task screenshots
-on API 33+ and uses a secure window on older systems. iOS covers the workspace
-when inactive.
+Both phones mask the strings displayed in their native views and cache the
+identifier inventory per hub. The original data stays available for actions, links
+and copying. Pairing codes, QR views and terminal surfaces have a separate
+cover that can be lifted intentionally. A screen capture starting on iOS turns
+the setting on. The phones suppress local notification previews and the hub
+replaces push titles and bodies. iOS covers the app when inactive. Android
+excludes the app from recent-task screenshots on API 33+ and uses a secure
+window while paused or on older systems.
+
+Pictures, embedded web pages and text actively being edited can still contain
+personal information. Check them before sharing.
 
 For simulator checks, run `bun test/phone/streamer-hub.ts` and pair an isolated
 test device to the loopback fixture on port 4871. Use adb reverse on Android.

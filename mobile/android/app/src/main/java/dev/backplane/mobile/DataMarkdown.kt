@@ -353,7 +353,8 @@ fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, c
     }
     val dark = dcs.background.red < .5f
     val pal = remember(dcs, dark, color) { MdPalette(color, color, dcs.surfaceContainerHigh, dcs.primary, dark) }
-    val blocks = remember(src, soft) { mdBlocks(src, soft) }
+    val display = streamed(src)
+    val blocks = remember(display, soft) { mdBlocks(display, soft) }
     val chat = LocalChatTerm.current?.takeIf { DataClient.has("termChat") }
     CompositionLocalProvider(LocalUriHandler provides uriHandler) {
         SelectionContainer { MdBlocks(blocks, pal, resolvedThread.ifEmpty { null }, modifier, copy, chat, fontSize, mono, allowRelativePaths, fillWidth) }
@@ -372,14 +373,14 @@ private fun MdBlocks(blocks: List<MdBlock>, pal: MdPalette, tid: String?, modifi
         blocks.forEachIndexed { idx, b ->
             key(idx) {
                 when (b) {
-                    is MdBlock.P -> { val r = mdInlineCopy(b.text, pal, copy, chat != null, allowRelativePaths); Text(r.text, color = pal.text, fontSize = fontSize.sp, lineHeight = lh, fontFamily = face, inlineContent = mdInlineContent(r, chat)) }
-                    is MdBlock.H -> { val r = mdInlineCopy(b.text, pal, copy, chat != null, allowRelativePaths); Text(r.text, Modifier.padding(top = 4.dp), color = pal.text, fontSize = (heading(b.level) + up).sp, lineHeight = (heading(b.level) + up + 7).sp, fontWeight = FontWeight.Bold, fontFamily = face, inlineContent = mdInlineContent(r, chat)) }
+                    is MdBlock.P -> { val r = mdInlineCopy(b.text, pal, copy, chat != null, allowRelativePaths); Text(streamed(r.text), color = pal.text, fontSize = fontSize.sp, lineHeight = lh, fontFamily = face, inlineContent = mdInlineContent(r, chat)) }
+                    is MdBlock.H -> { val r = mdInlineCopy(b.text, pal, copy, chat != null, allowRelativePaths); Text(streamed(r.text), Modifier.padding(top = 4.dp), color = pal.text, fontSize = (heading(b.level) + up).sp, lineHeight = (heading(b.level) + up + 7).sp, fontWeight = FontWeight.Bold, fontFamily = face, inlineContent = mdInlineContent(r, chat)) }
                     is MdBlock.Li -> Row(Modifier.padding(start = (b.depth * 14).dp)) {
                         if (b.task >= 0) Box(Modifier.padding(top = 3.dp, end = 8.dp).size(13.dp).border(BorderStroke(1.dp, if (b.task == 1) dcs.primary else dcs.outline)).background(if (b.task == 1) dcs.primary else Color.Transparent), contentAlignment = Alignment.Center) {
                             if (b.task == 1) Text("✓", color = dcs.onPrimary, fontSize = 10.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold)
-                        } else Text(b.marker, Modifier.widthIn(min = 18.dp).padding(end = 4.dp), color = dcs.onSurfaceVariant, fontSize = fontSize.sp, lineHeight = lh, fontFamily = face)
+                        } else Text(streamed(b.marker), Modifier.widthIn(min = 18.dp).padding(end = 4.dp), color = dcs.onSurfaceVariant, fontSize = fontSize.sp, lineHeight = lh, fontFamily = face)
                         val r = mdInlineCopy(b.text, pal, copy, chat != null, allowRelativePaths)
-                        Text(r.text, color = if (b.task == 1) dcs.onSurfaceVariant else pal.text, fontSize = fontSize.sp, lineHeight = lh, fontFamily = face,
+                        Text(streamed(r.text), color = if (b.task == 1) dcs.onSurfaceVariant else pal.text, fontSize = fontSize.sp, lineHeight = lh, fontFamily = face,
                             textDecoration = if (b.task == 1) TextDecoration.LineThrough else null, inlineContent = mdInlineContent(r, chat))
                     }
                     is MdBlock.Code -> CodeBlock(b, copy.blockCmd(b.text, b.lang), chat)
@@ -402,11 +403,11 @@ private fun CodeBlock(b: MdBlock.Code, cmd: Boolean, chat: ChatTerm?) {
     Column(Modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard)) {
         // the block's bar: its language, Run in terminal for a command, and Copy (always there: a touch screen has no hover)
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(b.lang, Modifier.weight(1f), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp)
+            Text(streamed(b.lang), Modifier.weight(1f), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp)
             if (cmd && chat != null) RunButton(b.text, chat::run, word = true, tag = "md.run")
             CopyButton(b.text, word = true, tag = "md.copy")
         }
-        Text(b.text, Modifier.horizontalScroll(rememberScrollState()).padding(start = 10.dp, end = 10.dp, bottom = 10.dp), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, lineHeight = 17.sp, softWrap = false)
+        Text(streamed(b.text), Modifier.horizontalScroll(rememberScrollState()).padding(start = 10.dp, end = 10.dp, bottom = 10.dp), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, lineHeight = 17.sp, softWrap = false)
     }
 }
 
@@ -436,7 +437,7 @@ private fun ImageBlock(b: MdBlock.Img, tid: String?) {
     if (full && m != null) ZoomPicDialog({ full = false }) { mod, close -> ZoomPic(m, b.alt, mod, close) }
     when {
         m != null -> androidx.compose.foundation.Image(m, b.alt, Modifier.widthIn(max = (m.width / 2).dp).heightIn(max = 360.dp).clip(RoundedCornerShape(8.dp)).border(BorderStroke(1.dp, dcs.outlineVariant), RoundedCornerShape(8.dp)).clickable { full = true }.testTag("md.image"), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
-        failed -> Text(b.alt.ifEmpty { b.url }, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp)
+        failed -> Text(streamed(b.alt.ifEmpty { b.url }), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp)
         else -> Box(Modifier.fillMaxWidth().height(96.dp).background(dcs.surfaceVariant))
     }
 }

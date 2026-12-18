@@ -62,7 +62,7 @@ fun CopyButton(text: String, modifier: Modifier = Modifier, word: Boolean = fals
         .clickable(onClickLabel = Msg.common_copy) { copyToClipboard(ctx, text); copied = true }
         .padding(horizontal = 4.dp, vertical = 3.dp).testTag(tag), verticalAlignment = Alignment.CenterVertically) {
         Icon(if (copied) Icons.Default.Check else Icons.Default.ContentCopy, null, tint = c, modifier = Modifier.size(size.dp))
-        if (word) { Spacer(Modifier.width(4.dp)); Text(label, color = c, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1) }
+        if (word) { Spacer(Modifier.width(4.dp)); Text(streamed(label), color = c, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1) }
     }
 }
 
@@ -76,7 +76,7 @@ fun RunButton(cmd: String, run: (String) -> Unit, modifier: Modifier = Modifier,
         .clickable(onClickLabel = label) { run(cmd) }
         .padding(horizontal = 4.dp, vertical = 3.dp).testTag(tag), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Terminal, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(size.dp))
-        if (word) { Spacer(Modifier.width(4.dp)); Text(label, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1) }
+        if (word) { Spacer(Modifier.width(4.dp)); Text(streamed(label), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1) }
     }
 }
 
@@ -92,7 +92,7 @@ fun CopyChip(label: String, text: String, modifier: Modifier = Modifier, compact
         .clickable { copyToClipboard(ctx, text); copied = true }
         .heightIn(min = if (compact) 32.dp else 44.dp).padding(horizontal = if (compact) 10.dp else 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(if (copied) Icons.Default.Check else Icons.Default.ContentCopy, null, tint = if (copied) dok else dcs.onSurfaceVariant, modifier = Modifier.size(14.dp))
-        Spacer(Modifier.width(6.dp)); Text(shown, color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 12.sp else 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1)
+        Spacer(Modifier.width(6.dp)); Text(streamed(shown), color = dcs.onSurface, fontFamily = BpUi, fontSize = if (compact) 12.sp else 14.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1)
     }
 }
 

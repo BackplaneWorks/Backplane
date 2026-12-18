@@ -525,7 +525,7 @@ struct DViewerRailBadgeView: View {
                 .frame(width: 6, height: 6)
                 .accessibilityHidden(true)
         } else if badge.tone == "bad" || badge.tone == "ok" {
-            Text(verbatim: badge.text)
+            Text(verbatim: streamed(badge.text))
                 .dmono(10)
                 .foregroundStyle(Color.white)
                 .padding(.horizontal, 4)
@@ -534,7 +534,7 @@ struct DViewerRailBadgeView: View {
                 .accessibilityHidden(true)
         } else if badge.tone == "warn" {
             // Outlined pill distinguishes warn from solid bad in greyscale
-            Text(verbatim: badge.text)
+            Text(verbatim: streamed(badge.text))
                 .dmono(10)
                 .foregroundStyle(toneColor)
                 .padding(.horizontal, 4)
@@ -546,7 +546,7 @@ struct DViewerRailBadgeView: View {
                 )
                 .accessibilityHidden(true)
         } else {
-            Text(verbatim: badge.text)
+            Text(verbatim: streamed(badge.text))
                 .dmono(10)
                 .foregroundStyle(toneColor)
                 .padding(.horizontal, 4)
@@ -1048,7 +1048,7 @@ private struct CADViewerHUD: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("cad.hud.collapse")
-                        .accessibilityLabel(CADHudCopy.showHudLabel)
+                        .accessibilityLabel(streamed(CADHudCopy.showHudLabel))
                         .accessibilityHint(CADHudCopy.showHudHint)
                     }
                     Spacer()
@@ -1134,7 +1134,7 @@ private struct CADViewerHUD: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("cad.hud.projection")
-            .accessibilityLabel(CADHudCopy.projectionLabel(ortho))
+            .accessibilityLabel(streamed(CADHudCopy.projectionLabel(ortho)))
             .accessibilityHint(CADHudCopy.projectionHint(ortho))
 
             Divider().frame(height: 20).overlay(BackplaneDesign.line)
@@ -1158,7 +1158,7 @@ private struct CADViewerHUD: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("cad.hud.shading")
-            .accessibilityLabel(CADHudCopy.shadingLabel(shading))
+            .accessibilityLabel(streamed(CADHudCopy.shadingLabel(shading)))
             .accessibilityHint(CADHudCopy.shadingHint())
 
             if bodies.count > 1 {
@@ -1184,7 +1184,7 @@ private struct CADViewerHUD: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("cad.hud.bodies")
-                .accessibilityLabel(CADHudCopy.bodiesButtonLabel(visible: visibleCount, total: bodies.count))
+                .accessibilityLabel(streamed(CADHudCopy.bodiesButtonLabel(visible: visibleCount, total: bodies.count)))
             }
 
             Divider().frame(height: 20).overlay(BackplaneDesign.line)
@@ -1201,7 +1201,7 @@ private struct CADViewerHUD: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("cad.hud.collapse")
-            .accessibilityLabel(CADHudCopy.hideHudLabel)
+            .accessibilityLabel(streamed(CADHudCopy.hideHudLabel))
             .accessibilityHint(CADHudCopy.hideHudHint)
         }
         .padding(.horizontal, 4)
@@ -1307,7 +1307,7 @@ private struct CADViewerHUD: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("cad.hud.body.\(body.id)")
-                        .accessibilityLabel(CADHudCopy.bodyRowLabel(body, visible: visible))
+                        .accessibilityLabel(streamed(CADHudCopy.bodyRowLabel(body, visible: visible)))
                         .accessibilityHint(CADHudCopy.bodyRowHint(visible))
                     }
                 }
@@ -1361,7 +1361,7 @@ private struct CADViewerHUD: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("cad.hud.fit")
-            .accessibilityLabel(CADHudCopy.fitLabel)
+            .accessibilityLabel(streamed(CADHudCopy.fitLabel))
             .accessibilityHint(CADHudCopy.fitHint)
         }
         .padding(.horizontal, 4)
@@ -1393,7 +1393,7 @@ private struct CADViewerHUD: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
-        .accessibilityLabel(CADHudCopy.presetLabel(preset))
+        .accessibilityLabel(streamed(CADHudCopy.presetLabel(preset)))
         .accessibilityHint(CADHudCopy.presetHint(preset, active: active))
         .accessibilityAddTraits(active ? [.isSelected] : [])
     }
@@ -1498,7 +1498,7 @@ private struct DataSolidCraftWebSheet: View {
                         .foregroundStyle(isError ? BackplaneDesign.bad : BackplaneDesign.accent)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if isError && (loadFailed || !statusError.isEmpty) {
-                        Button(copied ? Tr.k("solidcraft.web.copied") : Tr.k("common.copy")) {
+                        Button(streamed(copied ? Tr.k("solidcraft.web.copied") : Tr.k("common.copy"))) {
                             let payload = [note, stageLabel.isEmpty ? "" : "stage: \(stageLabel)", diagLog.joined(separator: "\n")]
                                 .filter { !$0.isEmpty }
                                 .joined(separator: "\n")
@@ -2115,7 +2115,7 @@ struct DataFilePreview: View {
                 }.buttonStyle(.plain).accessibilityIdentifier("data.preview.back")
                 Spacer()
                 if let d = data, line == 0, DHTMLReportPreview.isPreviewable(path: path, data: d) {
-                    Button(previewHTML ? Tr.t("Source") : Tr.t("Preview")) { previewHTML.toggle() }
+                    Button(streamed(previewHTML ? Tr.t("Source") : Tr.t("Preview"))) { previewHTML.toggle() }
                         .buttonStyle(DButton(primary: !previewHTML, compact: true))
                         .accessibilityIdentifier("data.preview.html.toggle")
                 }
@@ -2259,7 +2259,7 @@ struct DataBrowserTab: View {
                         HStack(spacing: 6) {
                             ForEach(BrowserInput.keyButtons.indices, id: \.self) { i in
                                 let b = BrowserInput.keyButtons[i]
-                                Button(b.0) { press(b.1) }.buttonStyle(DButton(primary: false)).accessibilityIdentifier("data.browser.key." + b.1)
+                                Button(streamed(b.0)) { press(b.1) }.buttonStyle(DButton(primary: false)).accessibilityIdentifier("data.browser.key." + b.1)
                             }
                         }
                     }
@@ -2422,7 +2422,7 @@ struct DataDiffTab: View {
                 Button(Tr.t("Refresh")) { n += 1 }.accessibilityIdentifier("data.diff.refresh")
             }
                 .padding(8).background(BackplaneDesign.panel)
-            if !said.isEmpty { Text(verbatim: said).dmono(11).foregroundStyle(saidBad || said.split(separator: "\n").contains { $0.hasPrefix("error") } ? BackplaneDesign.bad : BackplaneDesign.dim).textSelection(.enabled).lineLimit(6)
+            if !said.isEmpty { Text(verbatim: streamed(said)).dmono(11).foregroundStyle(saidBad || said.split(separator: "\n").contains { $0.hasPrefix("error") } ? BackplaneDesign.bad : BackplaneDesign.dim).textSelection(.enabled).lineLimit(6)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 4).background(BackplaneDesign.panel).accessibilityIdentifier("data.diff.said") }
             Divider()
             if !err.isEmpty { Text(Tr.t(err)).foregroundStyle(BackplaneDesign.bad).font(.footnote).padding(16) }
@@ -2446,7 +2446,7 @@ struct DataDiffTab: View {
             Spacer(minLength: 0)
         }
         .confirmationDialog(asking == "commit_push" ? Tr.t("Commit & push") : Tr.k("android.diff.pr"), isPresented: Binding(get: { !asking.isEmpty }, set: { if !$0 { asking = "" } }), titleVisibility: .visible) {
-            Button(asking == "commit_push" ? Tr.t("Commit & push") : Tr.k("android.diff.pr")) {
+            Button(streamed(asking == "commit_push" ? Tr.t("Commit & push") : Tr.k("android.diff.pr"))) {
                 let a = asking; asking = ""; acting = true; said = ""; saidBad = false
                 Task { do { said = try await client.gitAct(thread.id, a) } catch { said = error.localizedDescription; saidBad = true }; acting = false; n += 1 }
             }.accessibilityIdentifier("data.diff.act.confirm")
@@ -2491,13 +2491,13 @@ struct DataDiffTab: View {
         HStack(spacing: 6) {
             Image(systemName: shown ? "chevron.down" : "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 16)
             HStack(spacing: 0) {
-                if !folder(f.path).isEmpty { Text(verbatim: folder(f.path)).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
-                Text(verbatim: name(f.path)).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1).layoutPriority(1)
+                if !folder(f.path).isEmpty { Text(verbatim: streamed(folder(f.path))).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
+                Text(verbatim: streamed(name(f.path))).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1).layoutPriority(1)
             }
             Spacer(minLength: 8)
             if stateWord(f.state).isEmpty {
-                Text(verbatim: "+" + String(f.added)).dmono(11).foregroundStyle(BackplaneDesign.ok)
-                Text(verbatim: "−" + String(f.removed)).dmono(11).foregroundStyle(BackplaneDesign.bad)
+                Text(verbatim: streamed("+" + String(f.added))).dmono(11).foregroundStyle(BackplaneDesign.ok)
+                Text(verbatim: streamed("−" + String(f.removed))).dmono(11).foregroundStyle(BackplaneDesign.bad)
             } else {
                 Text(stateWord(f.state)).dmono(11).foregroundStyle(BackplaneDesign.dim)
             }
@@ -2511,9 +2511,9 @@ struct DataDiffTab: View {
     private func lineRow(_ l: DiffModel.Line, _ w: CGFloat) -> some View {
         let text = (l.kind == "+" || l.kind == "-" || l.kind == " ") ? String(l.kind) + l.text : l.text
         return HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text(verbatim: l.old > 0 ? String(l.old) : " ").dmono(10).foregroundStyle(BackplaneDesign.faint).lineLimit(1).frame(width: w, alignment: .trailing)
-            Text(verbatim: l.new > 0 ? String(l.new) : " ").dmono(10).foregroundStyle(BackplaneDesign.faint).lineLimit(1).frame(width: w, alignment: .trailing)
-            Text(verbatim: text.isEmpty ? " " : text).dmono(12).foregroundStyle(lineColor(l.kind))
+            Text(verbatim: streamed(l.old > 0 ? String(l.old) : " ")).dmono(10).foregroundStyle(BackplaneDesign.faint).lineLimit(1).frame(width: w, alignment: .trailing)
+            Text(verbatim: streamed(l.new > 0 ? String(l.new) : " ")).dmono(10).foregroundStyle(BackplaneDesign.faint).lineLimit(1).frame(width: w, alignment: .trailing)
+            Text(verbatim: streamed(text.isEmpty ? " " : text)).dmono(12).foregroundStyle(lineColor(l.kind))
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 8)
         }
         .padding(.vertical, 1).padding(.trailing, 8).background(lineTint(l.kind))
@@ -2565,7 +2565,7 @@ struct DataReviewTab: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) { ForEach(["Checks", "BOM", "Comments", "Release"], id: \.self) { p in
-                Button(Tr.t(p)) { page = p }.buttonStyle(.bordered).tint(p == page ? BackplaneDesign.accent : .secondary).accessibilityIdentifier("data.review.page." + p) } ; Spacer() }
+                Button(streamed(Tr.t(p))) { page = p }.buttonStyle(.bordered).tint(p == page ? BackplaneDesign.accent : .secondary).accessibilityIdentifier("data.review.page." + p) } ; Spacer() }
                 .padding(8).background(BackplaneDesign.panel)
             Divider()
             switch page {
@@ -2589,7 +2589,7 @@ struct DataReportPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Button(Tr.t(ticks ? "Run checks" : "Refresh")) { run += 1 }.buttonStyle(.bordered).accessibilityIdentifier("data.review.run")
+                Button(streamed(Tr.t(ticks ? "Run checks" : "Refresh"))) { run += 1 }.buttonStyle(.bordered).accessibilityIdentifier("data.review.run")
                 if !err.isEmpty { Text(Tr.t(err)).foregroundStyle(BackplaneDesign.bad).font(.footnote) }
                 if let r = rep {
                     if !r.line.isEmpty { Text(Tr.t(r.line)).font(.system(.footnote, design: .monospaced).bold()).foregroundStyle(BackplaneDesign.accent) }
@@ -2622,7 +2622,7 @@ struct DataCommentsPage: View {
                         ForEach(l.filter { $0.parent.isEmpty }) { c in
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack { Text((c.by.isEmpty ? Tr.t("you") : c.by) + (c.resolved ? " · " + Tr.t("resolved") : "")).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary); Spacer()
-                                    Button(Tr.t(c.resolved ? "reopen" : "resolve")) { Task { try? await client.comment(thread.id, c.resolved ? "reopen" : "resolve", ["id": c.id]); await load() } }.font(.caption).accessibilityIdentifier("data.review.resolve." + c.id) }
+                                    Button(streamed(Tr.t(c.resolved ? "reopen" : "resolve"))) { Task { try? await client.comment(thread.id, c.resolved ? "reopen" : "resolve", ["id": c.id]); await load() } }.font(.caption).accessibilityIdentifier("data.review.resolve." + c.id) }
                                 Text(c.text).font(.system(.footnote, design: .monospaced))
                                 ForEach(l.filter { $0.parent == c.id }) { r in Text("↳ " + r.text).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary) }
                             }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(c.resolved ? Color.secondary.opacity(0.3) : BackplaneDesign.accent.opacity(0.6)))

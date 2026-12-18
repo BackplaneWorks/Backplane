@@ -174,6 +174,11 @@ do {
     expect(choice.on && !choice.pending, "remote switch")
     let mask = StreamerMask([("private-box", "machine"), ("prototype", "Project 1")])
     expect(mask.shown("private-box Prototype") == "machine Project 1", "inventory")
+    let inventory = StreamerMask([("Studio", "account 1")], slots: ["docs": "Project 1", "test": "Group 1"], accounts: ["Studio"])
+    expect(inventory.shown("Docs") == "Project 1" && inventory.shown("test") == "Group 1", "short and generic slots")
+    expect(inventory.shown("studio Studio") == "studio account 1", "case-sensitive account")
+    expect(inventory.shown("https://lab.tail7.ts.net:8443/x") == "https://•••.ts.net:8443/x", "URL structure")
+    expect(inventory.shown("bp1:http://hub:1:peer:abc") == "bp1:http://hub:1:•••", "machine invite")
     if let path = CommandLine.arguments.dropFirst().first {
         let cases = try JSONDecoder().decode([[String]].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         for pair in cases {

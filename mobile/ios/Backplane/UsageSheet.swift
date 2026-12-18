@@ -691,7 +691,7 @@ struct DUsageContentView: View {
                             .background(isSel ? BackplaneDesign.raised : .clear)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(bar.tip ?? "\(bar.tokens ?? "") \(bar.model ?? "")")
+                        .accessibilityLabel(streamed(bar.tip ?? "\(bar.tokens ?? "") \(bar.model ?? "")"))
                     }
                 }
                 .frame(height: 28)
@@ -921,7 +921,7 @@ struct DUsageContentView: View {
                 if let btns = b.buttons, !btns.isEmpty {
                     DUsageFlowLayout(spacing: 6, lineSpacing: 6) {
                         ForEach(btns) { btn in
-                            Button(Tr.t(btn.label)) { onBudgetAction(btn.action, btn.value ?? "") }
+                            Button(streamed(Tr.t(btn.label))) { onBudgetAction(btn.action, btn.value ?? "") }
                                 .dui(12, weight: .medium)
                                 .foregroundStyle(BackplaneDesign.text)
                                 .padding(.horizontal, 10)
@@ -956,7 +956,7 @@ struct DUsageContentView: View {
                     if !acts.isEmpty {
                         HStack(spacing: 8) {
                             ForEach(acts) { a in
-                                Button(Tr.t(a.label)) { onAction(a.id) }
+                                Button(streamed(Tr.t(a.label))) { onAction(a.id) }
                                     .dui(13, weight: .medium)
                                     .foregroundStyle(BackplaneDesign.text)
                                     .padding(.horizontal, 12)

@@ -1,6 +1,7 @@
 package dev.backplane.mobile
 
 import android.os.Bundle
+import androidx.compose.ui.Modifier
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,6 +13,17 @@ import kotlinx.coroutines.launch
 
 // The launcher: the data/1 app (docs/PHONE-DATA.md). No engine; the hub sends plain data and these screens draw it.
 class DataActivity : ComponentActivity() {
+    private val paused = androidx.compose.runtime.mutableStateOf(false)
+
+    private fun protectSnapshot(protectedMode: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!protectedMode)
+        // Older releases lack a separate recents policy. On newer phones
+        // allow the sanitized foreground to be streamed.
+        val flag = android.view.WindowManager.LayoutParams.FLAG_SECURE
+        if (protectedMode && (paused.value || android.os.Build.VERSION.SDK_INT < 33)) window.addFlags(flag)
+        else window.clearFlags(flag)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Skip Android 12+ 250ms splash exit reveal animation so cached frame 0 is immediately visible and touchable.
@@ -82,12 +94,15 @@ class DataActivity : ComponentActivity() {
         if (!initialPush.isEmpty) DataClient.applyPushTarget(initialPush)
         setContent {
             val protectedMode = DataClient.streamer
-            androidx.compose.runtime.SideEffect {
-                if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!protectedMode)
-                else if (protectedMode) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            androidx.compose.runtime.SideEffect { protectSnapshot(protectedMode) }
+            Theme(AppSettings.appearance) {
+                androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+                    DataRoot()
+                    if (protectedMode && paused.value) {
+                        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().background(dcs.background))
+                    }
+                }
             }
-            Theme(AppSettings.appearance) { DataRoot() }
         }
     }
     override fun onNewIntent(intent: android.content.Intent) {
@@ -159,6 +174,16 @@ class DataActivity : ComponentActivity() {
         }
         else DataClient.askLink = u.toString()
     }
-    override fun onResume() { super.onResume(); DataClient.foreground = true; DataClient.foreground(); DataVoice.background(false) }
-    override fun onPause() { super.onPause(); DataClient.background(); DataVoice.background(true) }
+    override fun onResume() {
+        super.onResume()
+        paused.value = false
+        protectSnapshot(DataClient.streamer)
+        DataClient.foreground = true; DataClient.foreground(); DataVoice.background(false)
+    }
+    override fun onPause() {
+        paused.value = true
+        protectSnapshot(DataClient.streamer)
+        super.onPause()
+        DataClient.background(); DataVoice.background(true)
+    }
 }

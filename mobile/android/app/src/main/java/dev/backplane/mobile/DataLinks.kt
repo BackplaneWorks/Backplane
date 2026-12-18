@@ -132,7 +132,7 @@ fun DataClient.say(note: String) {
 @Composable
 fun BoxScope.LinkNote() {
     val n = DataClient.linkNote
-    if (n.isNotEmpty()) Text(Tr.t(n), Modifier.align(Alignment.BottomCenter).padding(bottom = 70.dp, start = 16.dp, end = 16.dp).background(dcs.surfaceContainerHigh, dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 12.dp, vertical = 9.dp).testTag("link.note"),
+    if (n.isNotEmpty()) Text(streamed(Tr.t(n)), Modifier.align(Alignment.BottomCenter).padding(bottom = 70.dp, start = 16.dp, end = 16.dp).background(dcs.surfaceContainerHigh, dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 12.dp, vertical = 9.dp).testTag("link.note"),
         color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp)
 }
 
@@ -155,9 +155,9 @@ fun LinkText(text: String, thread: String, modifier: Modifier = Modifier, color:
         }
     }
     val height = if (lineHeight > 0) lineHeight.sp else androidx.compose.ui.unit.TextUnit.Unspecified; val face = if (mono) BpMono else BpUi
-    if (pills == null) SelectionContainer { Text(styled, modifier, color = color, fontSize = size.sp, lineHeight = height, fontFamily = face) }
+    if (pills == null) SelectionContainer { Text(streamed(styled), modifier, color = color, fontSize = size.sp, lineHeight = height, fontFamily = face) }
     else Box(modifier) {
-        SelectionContainer { Text(styled, pills.modifier, color = color, fontSize = size.sp, lineHeight = height, fontFamily = face, onTextLayout = { pills.layout = it }) }
+        SelectionContainer { Text(streamed(styled), pills.modifier, color = color, fontSize = size.sp, lineHeight = height, fontFamily = face, onTextLayout = { pills.layout = it }) }
         MessagePillPopup(pills, thread)
     }
 }

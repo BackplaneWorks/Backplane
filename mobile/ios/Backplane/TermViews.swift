@@ -56,7 +56,7 @@ struct DataTermCard: View {
                         .buttonStyle(.plain).accessibilityIdentifier("term.card.stop")
                 }
             }.padding(.horizontal, 8).frame(minHeight: 34).background(BackplaneDesign.raised)
-            TermCardSurface(screen: screen, rev: screen.rev).accessibilityIdentifier("term.card.screen")
+            StreamerCover { TermCardSurface(screen: screen, rev: screen.rev).accessibilityIdentifier("term.card.screen") }
         }
         .clipShape(RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1))
         .contentShape(Rectangle())
@@ -164,12 +164,12 @@ struct TermFullView: View {
             }.padding(.horizontal, 8).frame(minHeight: 44).background(BackplaneDesign.panel)
             // what Run in terminal could not do here
             if !terms.notice.isEmpty { Text(Tr.t(terms.notice)).dmono(11).foregroundStyle(BackplaneDesign.warn).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4).background(BackplaneDesign.panel).accessibilityIdentifier("term.notice") }
-            TermInputRepresentable(key: route.key, screen: screen, rev: screen.rev, scroll: scroll, fontSize: font, terms: terms, handle: handle, onFont: { font = $0 }, onScroll: { scroll = $0 })
+            StreamerCover { TermInputRepresentable(key: route.key, screen: screen, rev: screen.rev, scroll: scroll, fontSize: font, terms: terms, handle: handle, onFont: { font = $0 }, onScroll: { scroll = $0 }) }
         }
         .background(Color(red: 0x0d / 255, green: 0x0f / 255, blue: 0x12 / 255))
         .sheet(isPresented: $selecting) {
             NavigationStack {
-                ScrollView { Text(verbatim: selection).dmono(13).textSelection(.enabled).padding() }
+                ScrollView { Text(verbatim: streamed(selection)).dmono(13).textSelection(.enabled).padding() }
                     .navigationTitle(Tr.k("native.text.select.title"))
                     .toolbar { Button(Tr.t("Close")) { selecting = false } }
             }

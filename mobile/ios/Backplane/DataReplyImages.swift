@@ -90,7 +90,7 @@ struct DReplyTile: View {
             if let i = await DReplyStore.thumb(pic) { decoded = i } else { failed = true }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(name)
+        .accessibilityLabel(streamed(name))
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier(decoded != nil ? "reply.image" : failed ? "reply.image.unavailable" : "reply.image.loading")
     }

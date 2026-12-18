@@ -138,7 +138,7 @@ struct DataPendingVideoThumb: View {
                             Spacer()
                             HStack {
                                 Spacer()
-                                Text(verbatim: duration)
+                                Text(verbatim: streamed(duration))
                                     .dmono(9, bold: true)
                                     .foregroundStyle(.white)
                                     .padding(.horizontal, 4).padding(.vertical, 1)
@@ -204,7 +204,7 @@ struct DataVideoChip: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: "play.circle.fill").font(.system(size: 15)).foregroundStyle(BackplaneDesign.accent)
-                    Text(verbatim: file.name).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.middle).frame(maxWidth: 200, alignment: .leading)
+                    Text(verbatim: streamed(file.name)).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.middle).frame(maxWidth: 200, alignment: .leading)
                 }
                 .contentShape(Rectangle())
             }

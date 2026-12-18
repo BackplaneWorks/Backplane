@@ -382,7 +382,7 @@ struct McpTile: View {
     var body: some View {
         let c = McpRow.hex(bg).map { Color(red: Double(($0 >> 16) & 255) / 255, green: Double(($0 >> 8) & 255) / 255, blue: Double($0 & 255) / 255) } ?? BackplaneDesign.raised
         let t = text.isEmpty ? "·" : text
-        Text(verbatim: t).font(.mono(size: size * (t.count > 1 ? 0.36 : 0.46), weight: .bold)).foregroundStyle(.white)
+        Text(verbatim: streamed(t)).font(.mono(size: size * (t.count > 1 ? 0.36 : 0.46), weight: .bold)).foregroundStyle(.white)
             .frame(width: size, height: size).background(c)
             .overlay(Rectangle().strokeBorder(Color.white.opacity(scheme == .dark ? 0.10 : 0), lineWidth: 1))
             .accessibilityHidden(true)

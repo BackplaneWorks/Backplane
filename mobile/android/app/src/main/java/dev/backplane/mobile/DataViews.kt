@@ -106,11 +106,11 @@ internal fun dAgo(ms: Long): String {
     return when { ms <= 0 -> ""; s < 60 -> Msg.android_ago_now; s < 3600 -> Msg.android_ago_m(s / 60); s < 86400 -> Msg.android_ago_h(s / 3600); else -> Msg.android_ago_d(s / 86400) }
 }
 @Composable internal fun DMono(t: String, c: Color = dcs.onSurfaceVariant, size: Int = 11, modifier: Modifier = Modifier, bold: Boolean = false, lines: Int = 1) =
-    Text(t, modifier, color = c, fontFamily = BpMono, fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis)
+    Text(streamed(t), modifier, color = c, fontFamily = BpMono, fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis)
 /** Interface text (titles, sentences, labels of controls) in the system face; [DMono] stays for code, paths, ids, meta lines and the small uppercase labels. */
 @Composable internal fun DText(t: String, c: Color = dcs.onSurface, size: Int = 14, modifier: Modifier = Modifier, bold: Boolean = false, lines: Int = Int.MAX_VALUE) =
     // one line keeps the theme's line height (rows stay as tall as they were); a paragraph reads closer, as the settings' notes do
-    Text(t, modifier, color = c, fontFamily = BpUi, fontSize = size.sp, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis,
+    Text(streamed(t), modifier, color = c, fontFamily = BpUi, fontSize = size.sp, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis,
         lineHeight = if (lines == 1) androidx.compose.ui.unit.TextUnit.Unspecified else (size + 5).sp)
 @Composable internal fun DDot(c: Color, size: Int = 6) = Box(Modifier.size(size.dp).background(c))
 @Composable internal fun DLine() = Box(Modifier.fillMaxWidth().height(1.dp).background(dcs.outlineVariant))
@@ -205,11 +205,8 @@ fun DataRoot() {
         androidx.compose.ui.unit.Density(baseDensity.density, AppSettings.textScaleFactor(AppSettings.textSize, baseDensity.fontScale))
     }
     CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides scaledDensity, LocalShares provides rememberShares()) {
-    if (DataClient.streamer) {
-        Box(Modifier.fillMaxSize().background(dcs.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
-            key(DataClient.usingKey) { StreamerWorkspace(page) { page = it } }
-        }
-        return@CompositionLocalProvider
+    LaunchedEffect(DataClient.usingKey, DataClient.streamer, DataClient.conn) {
+        DataClient.loadStreamerNames()
     }
     ShareOrigin { page }
     ShareOrigin { DataClient.usingKey to (DataClient.needsRepair || DataClient.adding) }
@@ -283,7 +280,7 @@ internal fun DBar(
             if (titleMenu == null) {
                 if (!subtitle.isNullOrEmpty()) {
                     Column(Modifier.weight(1f).padding(vertical = 2.dp), verticalArrangement = Arrangement.Center) {
-                        Text(title.ifEmpty { Msg.thread_new }, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(streamed(title.ifEmpty { Msg.thread_new }), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Row(
                             Modifier
                                 .let { m -> if (onSubtitleClick != null) m.clickable(onClick = onSubtitleClick) else m }
@@ -291,7 +288,7 @@ internal fun DBar(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                subtitle,
+                                streamed(subtitle),
                                 color = if (onSubtitleClick != null) dcs.primary else dcs.onSurfaceVariant,
                                 fontFamily = BpUi,
                                 fontSize = 11.sp,
@@ -307,19 +304,20 @@ internal fun DBar(
                         }
                     }
                 } else {
-                    Text(title.ifEmpty { Msg.thread_new }, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(streamed(title.ifEmpty { Msg.thread_new }), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             else {
                 var open by remember { mutableStateOf(false) }
                 Box(Modifier.weight(1f)) {
                     Row(Modifier.clickable { open = true }.padding(vertical = 12.dp).testTag("home.hub"), verticalAlignment = Alignment.CenterVertically) {
-                        Text(title, color = dcs.onSurface, fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Text(streamed(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                         Spacer(Modifier.width(4.dp)); Icon(Icons.Default.ArrowDropDown, null, tint = dcs.onSurfaceVariant)
                     }
                     DropdownMenu(open, { open = false }) { titleMenu { open = false } }
                 }
             }
+            if (DataClient.streamer) StreamerBadge(titleMenu != null || !subtitle.isNullOrBlank())
             trailing()
         }
         DLine()
@@ -424,9 +422,9 @@ private fun PairScreen(onDemo: (() -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp)) {
         DMono("BACKPLANE", dcs.primary, 13, bold = true)
         Spacer(Modifier.height(8.dp))
-        Text(if (DataClient.needsRepair) Msg.android_pair_repair else if (DataClient.adding) Msg.android_hub_add else Msg.native_pair_title, color = dcs.onSurface, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        Text(streamed(if (DataClient.needsRepair) Msg.android_pair_repair else if (DataClient.adding) Msg.android_hub_add else Msg.native_pair_title), color = dcs.onSurface, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(4.dp))
-        Text(if (DataClient.needsRepair) Msg.android_pair_revoked else Msg.android_pair_paste, color = dcs.onSurfaceVariant, fontSize = 14.sp)
+        Text(streamed(if (DataClient.needsRepair) Msg.android_pair_revoked else Msg.android_pair_paste), color = dcs.onSurfaceVariant, fontSize = 14.sp)
         Spacer(Modifier.height(16.dp))
         EnterpriseCard(inSettings = false, onConnected = {})
         Spacer(Modifier.height(16.dp))
@@ -439,7 +437,7 @@ private fun PairScreen(onDemo: (() -> Unit)? = null) {
         }
         val codeFocus = remember { FocusRequester() }
         DField(text, { text = it }, "http://host:3787/pair#invite=…", Modifier.testTag("pair.field"), single = true, keyboard = KeyboardOptions(imeAction = ImeAction.Done), actions = KeyboardActions(onDone = { pairGo() }), mono = true)
-        if (DataClient.pairingError.isNotEmpty()) { Spacer(Modifier.height(8.dp)); Text(Tr.t(DataClient.pairingError), color = dcs.onSurfaceVariant, fontSize = 13.sp) }
+        if (DataClient.pairingError.isNotEmpty()) { Spacer(Modifier.height(8.dp)); Text(streamed(Tr.t(DataClient.pairingError)), color = dcs.onSurfaceVariant, fontSize = 13.sp) }
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DBtn(Msg.native_pair_action, true, text.isNotBlank() && !DataClient.pairingBusy, Modifier.testTag("pair.go")) { pairGo() }
@@ -494,7 +492,7 @@ internal fun DField(v: String, on: (String) -> Unit, hint: String, modifier: Mod
     val face = if (mono) BpMono else BpUi; val size = if (mono) 13.sp else 15.sp
     var focused by remember { mutableStateOf(false) }
     Box(modifier.fillMaxWidth().clip(dShape).background(dview).border(dFieldLine(line, focused), dShape).padding(horizontal = 10.dp, vertical = 10.dp)) {
-        if (v.isEmpty()) Text(hint, color = dfaint, fontFamily = face, fontSize = size, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (v.isEmpty()) Text(streamed(hint), color = dfaint, fontFamily = face, fontSize = size, maxLines = 1, overflow = TextOverflow.Ellipsis)
         BasicTextField(v, on, textStyle = TextStyle(color = dcs.onSurface, fontFamily = face, fontSize = size), cursorBrush = SolidColor(dcs.primary), singleLine = single, maxLines = if (single) 1 else lines, keyboardOptions = keyboard, keyboardActions = actions, modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.let { m -> focus?.let { m.focusRequester(it) } ?: m })
     }
 }
@@ -512,10 +510,10 @@ internal fun DBtn(label: String, primary: Boolean, enabled: Boolean = true, modi
         if (busy) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 CircularProgressIndicator(Modifier.size(if (small) 11.dp else 13.dp), strokeWidth = 1.5.dp, color = fg)
-                Text(label, color = fg, fontFamily = BpUi, fontSize = if (small) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold, maxLines = lines)
+                Text(streamed(label), color = fg, fontFamily = BpUi, fontSize = if (small) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold, maxLines = lines)
             }
         } else {
-            Text(label, color = fg, fontFamily = BpUi, fontSize = if (small) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold, maxLines = lines)
+            Text(streamed(label), color = fg, fontFamily = BpUi, fontSize = if (small) 12.sp else 14.sp, fontWeight = FontWeight.SemiBold, maxLines = lines)
         }
     }
 }
@@ -625,16 +623,16 @@ internal fun ModelChip(text: String, tag: String, modifier: Modifier = Modifier,
             } else null
             if (reset != null) {
                 Column(Modifier.weight(1f)) {
-                    Text(text.substringBeforeLast(" · "), color = dcs.onSurface, fontFamily = BpMono, fontSize = 11.sp,
+                    Text(streamed(text.substringBeforeLast(" · ")), color = dcs.onSurface, fontFamily = BpMono, fontSize = 11.sp,
                         lineHeight = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${text.substringAfterLast(" · ")} · $reset", color = dcs.onSurface, fontFamily = BpMono,
+                    Text(streamed("${text.substringAfterLast(" · ")} · $reset"), color = dcs.onSurface, fontFamily = BpMono,
                         fontSize = 11.sp, lineHeight = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             } else if (parts.size == 3 && pv.isNotEmpty()) {
                 val model = if (parts[1] == "default") Msg.common_default else parts[1]
                 val effort = if (parts[2] == "auto") Msg.model_level_auto else Tr.t(parts[2])
                 Text(
-                    "$model\n$effort",
+                    streamed("$model\n$effort"),
                     color = dcs.onSurface,
                     fontFamily = BpMono,
                     fontSize = 11.sp,
@@ -721,7 +719,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
     }
     Column(Modifier.fillMaxSize().background(dcs.surfaceVariant)) {
         DBar(DataClient.hubName.ifEmpty { "Backplane" }, null, { dismiss ->
-            DataClient.links.drop(1).mapNotNull { Pairing.key(it) }.forEach { k -> DropdownMenuItem({ Text(DataClient.hubLabel(k), fontFamily = BpMono) }, { dismiss(); DataClient.useHub(k) }, Modifier.testTag("home.hub.use.$k")) }
+            DataClient.links.drop(1).mapNotNull { Pairing.key(it) }.forEach { k -> DropdownMenuItem({ Text(streamed(DataClient.hubLabel(k)), fontFamily = BpMono) }, { dismiss(); DataClient.useHub(k) }, Modifier.testTag("home.hub.use.$k")) }
             DropdownMenuItem({ Text(Msg.android_hub_add, fontFamily = BpUi) }, { dismiss(); DataClient.pairingError = ""; DataClient.adding = true }, Modifier.testTag("home.hub.add"))
             if (termsOn()) DropdownMenuItem({ Text(Msg.android_terminals, fontFamily = BpUi) }, { dismiss(); termsOpen(null) }, Modifier.testTag("home.hub.terms"))
         }) {
@@ -927,9 +925,9 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                                 else DMono("@", dcs.primary, 15, bold = true)
                                                 Spacer(Modifier.width(10.dp))
                                                 // the name keeps its width; a long note (a move that failed) takes what is left and is cut with an ellipsis, never the name
-                                                Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                                Text(streamed(b.name), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                                 Spacer(Modifier.width(10.dp))
-                                                Text(onMachine(Tr.t(b.note).ifEmpty { Msg.bots_mood_sleep }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                                Text(streamed(onMachine(Tr.t(b.note).ifEmpty { Msg.bots_mood_sleep }, b.mark)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                                     textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
                                             }
                                         }
@@ -949,8 +947,8 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                                 if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, 26.dp, botNeeds(b))
                                                 else DMono("@", dcs.primary, 14, bold = true)
                                                 Spacer(Modifier.width(10.dp))
-                                                Text(b.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
-                                                Text(onMachine(Tr.t(b.note).ifEmpty { Msg.bots_mood_sleep }, b.mark), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
+                                                Text(streamed(b.name), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
+                                                Text(streamed(onMachine(Tr.t(b.note).ifEmpty { Msg.bots_mood_sleep }, b.mark)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
                                             }
                                         }
                                     }
@@ -970,15 +968,15 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                                     DMono("#", dcs.primary, 14, bold = true)
                                                 }
                                                 Spacer(Modifier.width(10.dp))
-                                                Text(r.name, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
-                                                if (r.mark.isNotEmpty()) Text(r.mark, color = dfaint, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1)
+                                                Text(streamed(r.name), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
+                                                if (r.mark.isNotEmpty()) Text(streamed(r.mark), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1)
                                             }
                                         }
                                     }
                                     if (uberBot == null && bots.isEmpty() && rooms.isEmpty()) {
                                         item("crew.empty") {
                                             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp).testTag("crew.empty")) {
-                                                Text(if (DataClient.listsLoaded) Msg.mobile_crew_empty else Msg.viewer_loading, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 14.sp)
+                                                Text(streamed(if (DataClient.listsLoaded) Msg.mobile_crew_empty else Msg.viewer_loading), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 14.sp)
                                             }
                                         }
                                     }
@@ -1006,7 +1004,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                         item("bench.empty") {
                                             if (!none) LaunchedEffect(DataClient.projects.size) { DataClient.loadSections() }
                                             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Text(if (DataClient.listsLoaded && none) Msg.android_projects_none else Msg.viewer_loading, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
+                                                Text(streamed(if (DataClient.listsLoaded && none) Msg.android_projects_none else Msg.viewer_loading), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
                                                 if (DataClient.listsLoaded && none) { Spacer(Modifier.height(12.dp)); DBtn(Msg.android_project_add, true, true, onClick = addProject) }
                                             }
                                         }
@@ -1054,7 +1052,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                 items(DataClient.bots.filter { it.uber && it.thread.isNotEmpty() }, key = { "u:${it.id}" }) { b -> SidebarRow("@", b.name, onMachine(Msg.android_kind_uberbot, b.mark), lead = botCat(b)) { open(b.thread) } }
                 item("empty") {
                     Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(if (DataClient.listsLoaded) Msg.android_projects_none else Msg.viewer_loading, color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
+                        Text(streamed(if (DataClient.listsLoaded) Msg.android_projects_none else Msg.viewer_loading), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
                         if (DataClient.listsLoaded) { Spacer(Modifier.height(12.dp)); DBtn(Msg.android_project_add, true, true, onClick = addProject) }
                     }
                 }
@@ -1142,7 +1140,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
         // Delete room (a long press on a room the hub offers it for): asked first, then `room.delete`
         roomDelete?.let { r ->
             val del = rememberCoroutineScope()
-            AlertDialog(shape = dShapeDialog, onDismissRequest = { roomDelete = null }, title = { Text(Msg.native_bot_delete_ask(r.name)) },
+            AlertDialog(shape = dShapeDialog, onDismissRequest = { roomDelete = null }, title = { Text(streamed(Msg.native_bot_delete_ask(r.name))) },
                 confirmButton = { TextButton({ roomDelete = null; del.launch { runCatching { DataClient.roomDelete(r.id) } } }, Modifier.testTag("room.delete.yes")) { Text(Msg.rooms_delete, color = dcs.error) } },
                 dismissButton = { TextButton({ roomDelete = null }) { Text(Msg.common_cancel) } })
         }
@@ -1199,9 +1197,9 @@ private fun ThreadRow(t: DThread, onClick: () -> Unit, depth: Int = 0, kids: Int
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (t.pinned) { Icon(Icons.Default.PushPin, Msg.tools_pinned, tint = dcs.primary, modifier = Modifier.size(11.dp)); Spacer(Modifier.width(5.dp)) }
                 if (t.provider.isNotEmpty()) { ProviderMark(t.provider, 12.dp); Spacer(Modifier.width(6.dp)) }
-                Text(t.title.ifEmpty { Msg.thread_new }, color = dcs.onSurface, fontSize = 15.sp, fontFamily = BpUi, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(streamed(t.title.ifEmpty { Msg.thread_new }), color = dcs.onSurface, fontSize = 15.sp, fontFamily = BpUi, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (t.preview.isNotEmpty()) Text(t.preview.replace("**", "").replace("`", ""), color = dfaint, fontSize = 13.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (t.preview.isNotEmpty()) Text(streamed(t.preview.replace("**", "").replace("`", "")), color = dfaint, fontSize = 13.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(8.dp))
         Row(Modifier.padding(top = 9.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1791,8 +1789,8 @@ private fun ThoughtRow(tid: String, e: DEntry, open: Boolean, toggle: () -> Unit
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp).testTag("thought.${e.id}")) {
         Row(Modifier.fillMaxWidth().heightIn(min = 32.dp).clickable(onClick = toggle).testTag("thought.head.${e.id}"), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, if (open) Msg.common_hide else Msg.common_show, tint = dfaint, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(6.dp))
-            Text(Tr.t(e.label.ifEmpty { "thinking" }), color = dfaint, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-            if (!open) { Spacer(Modifier.width(8.dp)); Text(DataFold.thoughtLine(e.text), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }
+            Text(streamed(Tr.t(e.label.ifEmpty { "thinking" })), color = dfaint, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            if (!open) { Spacer(Modifier.width(8.dp)); Text(streamed(DataFold.thoughtLine(e.text)), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)) }
         }
         if (open) Row(Modifier.padding(start = 6.dp, top = 2.dp, bottom = 4.dp).height(IntrinsicSize.Min)) {
             Box(Modifier.width(1.dp).fillMaxHeight().background(dcs.outlineVariant)); Spacer(Modifier.width(10.dp))
@@ -1810,8 +1808,8 @@ private fun ToolRow(e: DEntry) {
     // an Agent call opens its subagent's own view (feature subview); any other call shows all of itself
     val sub = e.tool?.sub.orEmpty().takeIf { it.isNotEmpty() && DataClient.has("subview") }; val openSub = LocalOpenSub.current
     Row(Modifier.fillMaxWidth().clickable { if (sub != null) openSub(sub) else whole = !whole }.padding(start = 8.dp, top = 3.dp, bottom = 3.dp).testTag(if (sub != null) "tool.sub.$sub" else "tool.${e.id}"), verticalAlignment = Alignment.CenterVertically) {
-        if (name.isNotEmpty()) { Text(Tr.t(name), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(8.dp)) }
-        Text(what, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = if (whole) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (name.isNotEmpty()) { Text(streamed(Tr.t(name)), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(8.dp)) }
+        Text(streamed(what), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = if (whole) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
         if (sub != null) { Spacer(Modifier.width(8.dp)); DMono(Msg.android_open, dcs.primary, 12); Icon(Icons.Default.ChevronRight, null, tint = dcs.primary, modifier = Modifier.size(14.dp)) }
     }
 }
@@ -1834,7 +1832,7 @@ private fun BtwCard(b: DataClient.Btw, close: () -> Unit) {
             DMono(Msg.native_composer_btw(b.q), modifier = Modifier.weight(1f))
             IconButton(onClick = close, modifier = Modifier.testTag("thread.btw.close")) { Icon(Icons.Default.Close, Msg.common_close, tint = dcs.onSurfaceVariant) }
         }
-        Text(b.a, color = dcs.onSurface, fontSize = 13.sp, modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()))
+        Text(streamed(b.a), color = dcs.onSurface, fontSize = 13.sp, modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()))
     }
 }
 
@@ -1844,7 +1842,7 @@ private fun SecretBox(tid: String, name0: String, asked: DataClient.SecretAsk?, 
     val scope = rememberCoroutineScope()
     var name by remember(tid, name0) { mutableStateOf(name0) }; var value by remember(tid, name0) { mutableStateOf("") }; var err by remember(tid, name0) { mutableStateOf("") }
     Column(Modifier.fillMaxWidth().clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.primary), dShapeCard).padding(12.dp).testTag("thread.secret"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(if (name0.isEmpty()) Msg.android_secret_new else Msg.android_secret_named(name0), color = dcs.onSurface, fontSize = 13.sp)
+        Text(streamed(if (name0.isEmpty()) Msg.android_secret_new else Msg.android_secret_named(name0)), color = dcs.onSurface, fontSize = 13.sp)
         asked?.purpose?.takeIf { it.isNotEmpty() }?.let { DMono(it) }
         if (name0.isEmpty()) DField(name, { name = it }, Msg.bots_name, Modifier.testTag("thread.secret.name"), mono = true)
         Box(Modifier.fillMaxWidth().clip(dShape).background(dcs.surface).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).padding(12.dp)) {
@@ -1900,7 +1898,7 @@ private fun ReplyMenuItems(e: DEntry, r: DReplyRef?, close: () -> Unit, reply: (
 /** The confirm of Delete message: what goes, and that an agent that read it still knows it. */
 @Composable
 private fun DeleteMessageDialog(title: String, dismiss: () -> Unit, go: () -> Unit) {
-    AlertDialog(shape = dShapeDialog, onDismissRequest = dismiss, title = { Text(title) }, text = { Text(Msg.thread_msg_delete_note, fontSize = 13.sp) },
+    AlertDialog(shape = dShapeDialog, onDismissRequest = dismiss, title = { Text(streamed(title)) }, text = { Text(Msg.thread_msg_delete_note, fontSize = 13.sp) },
         confirmButton = { TextButton({ dismiss(); go() }, Modifier.testTag("thread.delete.yes")) { Text(Msg.common_delete, color = dcs.error) } },
         dismissButton = { TextButton(dismiss) { Text(Msg.common_cancel) } })
 }
@@ -1937,7 +1935,7 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
             }
             e.restore?.takeIf { asking }?.let { r ->
                 AlertDialog(shape = dShapeDialog, onDismissRequest = { asking = false }, title = { Text(Msg.thread_restore_ask) },
-                    text = { Column { Text(r.info, fontFamily = BpMono, fontSize = 12.sp); Spacer(Modifier.height(6.dp)); Text(Msg.thread_restore_note, fontSize = 13.sp) } },
+                    text = { Column { Text(streamed(r.info), fontFamily = BpMono, fontSize = 12.sp); Spacer(Modifier.height(6.dp)); Text(Msg.thread_restore_note, fontSize = 13.sp) } },
                     confirmButton = { TextButton({ asking = false; DataClient.restore(tid, r) }, Modifier.testTag("thread.restore.yes")) { Text(Msg.thread_restore_go, color = dcs.error) } },
                     dismissButton = { TextButton({ asking = false }) { Text(Msg.common_cancel) } })
             }
@@ -1982,9 +1980,9 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
             val md = e.text.contains('`') || !e.copy.isNullOrEmpty()
             Row(Modifier.fillMaxWidth().then(if (long == true) Modifier.clickable { open = !open }.testTag("thread.note.fold") else Modifier).padding(horizontal = 14.dp, vertical = 4.dp)) {
                 val c = if (e.tone == "error") dcs.error else dcs.onSurfaceVariant
-                if (e.label.isNotEmpty()) { Text(Tr.t(e.label), color = c, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(8.dp)) }
+                if (e.label.isNotEmpty()) { Text(streamed(Tr.t(e.label)), color = c, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(8.dp)) }
                 Column(Modifier.weight(1f)) {
-                    if (long != false && !open) Text(if (md) e.text.replace("`", "") else e.text, color = c, fontFamily = BpMono, fontSize = 12.sp, lineHeight = if (md) 18.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+                    if (long != false && !open) Text(streamed(if (md) e.text.replace("`", "") else e.text), color = c, fontFamily = BpMono, fontSize = 12.sp, lineHeight = if (md) 18.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
                         maxLines = 2, overflow = TextOverflow.Ellipsis, onTextLayout = { if (long == null) long = it.hasVisualOverflow })
                     else if (md) MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy")), color = c, fontSize = 12, mono = true, allowRelativePaths = threadAllowsRelativePaths(tid))
                     else LinkText(e.text, tid, color = c, size = 12)
@@ -2001,7 +1999,7 @@ private fun PushInline(md: String, tid: String, size: Int, modifier: Modifier = 
     SideEffect { MdLinks.ctx = ctx.applicationContext; MdLinks.thread = tid }
     val scheme = dcs; val dark = !dlight
     val pal = remember(scheme, dark, color) { MdPalette(color, color, scheme.surfaceContainerHigh, scheme.primary, dark) }
-    Text(mdInline(md, pal, allowRelativePaths = false), modifier, color = color, fontSize = size.sp, lineHeight = (size + 6).sp, fontFamily = BpUi,
+    Text(mdInline(streamed(md), pal, allowRelativePaths = false), modifier, color = color, fontSize = size.sp, lineHeight = (size + 6).sp, fontFamily = BpUi,
         fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis)
 }
 
@@ -2061,7 +2059,7 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
             DMono(if (push.items.size == 1) first.badge else Msg.push_card_updates(push.items.size), faint, 10, bold = true)
             Column(Modifier.weight(1f)) {
                 first.project?.let { Project(it) }
-                Text(first.title, color = scheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(streamed(first.title), color = scheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             DMono(dStamp(e.at), faint, 10)
         }
@@ -2166,7 +2164,7 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(Modifier.alignByBaseline()) { Kind(item.tone, item.badge) }
                         if (open) PushInline(item.titleText, tid, 14, Modifier.weight(1f).alignByBaseline(), bold = true)
-                        else Text(item.title, color = scheme.onSurface, fontSize = 14.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).alignByBaseline())
+                        else Text(streamed(item.title), color = scheme.onSurface, fontSize = 14.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).alignByBaseline())
                         if (opens) DMono(if (open) "⌄" else "›", faint, 13, Modifier.alignByBaseline())
                     }
                     if (open) Detail(item, folds = false, open = true) {}
@@ -2191,7 +2189,7 @@ private fun HandoffCard(tid: String, e: DEntry) {
                 DMono(gitBadge, dcs.primary, 10, Modifier.clip(dShape).background(dcs.surfaceContainer).padding(horizontal = 6.dp, vertical = 2.dp).testTag("handoff.git"))
             }
         }
-        Text(h.summary, color = dcs.onSurface, fontSize = 14.sp, fontFamily = BpUi, modifier = Modifier.padding(top = 6.dp).testTag("handoff.summary"))
+        Text(streamed(h.summary), color = dcs.onSurface, fontSize = 14.sp, fontFamily = BpUi, modifier = Modifier.padding(top = 6.dp).testTag("handoff.summary"))
         if (h.note.isNotEmpty()) DMono(Msg.android_handoff_note(h.note), dcs.onSurfaceVariant, 12, Modifier.padding(top = 4.dp), lines = 4)
         h.refs.forEachIndexed { i, r ->
             val mark = when (r.kind) { "thread" -> "▸"; "message" -> "“"; "board" -> "▦"; else -> "·" }
@@ -2357,7 +2355,7 @@ private fun ProjectedApproval(card: org.json.JSONObject, summary: String, open: 
                                         val preset = presets.optJSONObject(index) ?: continue
                                         val until = preset.optLong("until_ms")
                                         val title = HubSays.line(action.optString(APPROVAL_LABEL_KEY), HubSays.args(preset.optJSONArray("args")))
-                                        if (until > 0 && title != null) DropdownMenuItem(text = { Text(title) }, onClick = {
+                                        if (until > 0 && title != null) DropdownMenuItem(text = { Text(streamed(title)) }, onClick = {
                                             longer = false
                                             answer(APPROVAL_UNTIL_TIME, until)
                                         })
@@ -2486,7 +2484,7 @@ private fun AskCard(tid: String, e: DEntry) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, border), dShapeCard).padding(12.dp).testTag("ask.card")) {
         val heading = if (a != null && a.head.isNotEmpty()) Tr.t(a.head) else if (a?.open == true) Msg.android_ask_open else Msg.android_ask_done
         DMono(heading, dfaint, 11, lines = Int.MAX_VALUE)
-        Text(a?.question ?: e.text, color = dcs.onSurface, fontSize = 13.sp, fontFamily = BpMono, modifier = Modifier.padding(vertical = 6.dp))
+        Text(streamed(a?.question ?: e.text), color = dcs.onSurface, fontSize = 13.sp, fontFamily = BpMono, modifier = Modifier.padding(vertical = 6.dp))
         if (a != null && a.open) {
             val hasOptions = a.options.isNotEmpty()
             val isMulti = a.multi && hasOptions
@@ -2537,9 +2535,9 @@ private fun botCat(b: DataClient.Bot): (@Composable () -> Unit)? =
 @Composable
 internal fun BotDeleteDialog(b: DataClient.Bot, done: () -> Unit) {
     val del = rememberCoroutineScope()
-    AlertDialog(shape = dShapeDialog, onDismissRequest = done, title = { Text(b.ask.title.ifEmpty { "" }.let { if (it.isEmpty()) Msg.native_bot_delete_ask(b.name) else Tr.t(it) }) },
-        text = if (b.ask.body.isEmpty()) null else ({ Text(Tr.t(b.ask.body), Modifier.testTag("bot.delete.body")) }),
-        confirmButton = { TextButton({ done(); del.launch { runCatching { DataClient.botDelete(b.id) } } }, Modifier.testTag("bot.delete.yes")) { Text(if (b.ask.yes.isEmpty()) Msg.bots_delete else Tr.t(b.ask.yes), color = dcs.error) } },
+    AlertDialog(shape = dShapeDialog, onDismissRequest = done, title = { Text(streamed(b.ask.title.ifEmpty { "" }.let { if (it.isEmpty()) Msg.native_bot_delete_ask(b.name) else Tr.t(it) })) },
+        text = if (b.ask.body.isEmpty()) null else ({ Text(streamed(Tr.t(b.ask.body)), Modifier.testTag("bot.delete.body")) }),
+        confirmButton = { TextButton({ done(); del.launch { runCatching { DataClient.botDelete(b.id) } } }, Modifier.testTag("bot.delete.yes")) { Text(streamed(if (b.ask.yes.isEmpty()) Msg.bots_delete else Tr.t(b.ask.yes)), color = dcs.error) } },
         dismissButton = { TextButton(done) { Text(Msg.common_cancel) } })
 }
 
@@ -2553,7 +2551,7 @@ internal fun BotsSettings() {
     SettingsSection("bots", Msg.bots_settings_head, upper = true)
     bots.forEach { b ->
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(b.name, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(streamed(b.name), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             DBtn(Msg.bots_delete, false, modifier = Modifier.testTag("settings.bot.delete.${b.id}"), danger = true) { ask = b }
         }
     }
@@ -2593,7 +2591,7 @@ internal fun FolderBrowser(start: String?, label: String, tag: String, refusal: 
     LaunchedEffect(path) { try { val (p, par, d) = DataClient.dirs(path); cur = p; parent = par; dirs = d; err = "" } catch (e: Exception) { err = e.message ?: "" } }
     Column(Modifier.fillMaxSize()) {
         DMono(cur, dcs.onSurface, 12, Modifier.padding(12.dp))
-        err.ifEmpty { refusal }.takeIf { it.isNotEmpty() }?.let { Text(Tr.t(it), color = dcs.error, modifier = Modifier.padding(horizontal = 12.dp)) }
+        err.ifEmpty { refusal }.takeIf { it.isNotEmpty() }?.let { Text(streamed(Tr.t(it)), color = dcs.error, modifier = Modifier.padding(horizontal = 12.dp)) }
         LazyColumn(Modifier.weight(1f)) {
             if (parent != null) item { FolderRow("..") { path = parent } }
             items(dirs) { d -> FolderRow(d) { path = cur.trimEnd('/') + "/" + d } }
@@ -2604,7 +2602,7 @@ internal fun FolderBrowser(start: String?, label: String, tag: String, refusal: 
 }
 @Composable private fun FolderRow(name: String, onClick: () -> Unit) {
     Column(Modifier.clickable(onClick = onClick)) {
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Folder, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(10.dp)); Text(name, color = dcs.onSurface, fontSize = 14.sp) }
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Default.Folder, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(10.dp)); Text(streamed(name), color = dcs.onSurface, fontSize = 14.sp) }
         DLine()
     }
 }
@@ -2641,7 +2639,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
         Column(Modifier.weight(1f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (where.isNotEmpty()) DMono(where + if ((owner?.newOn?.size ?: 0) > 1) " ▾" else "", dfaint, 11, Modifier.testTag("new.where").clickable(enabled = (owner?.newOn?.size ?: 0) > 1) { pickRun = true })
             DField(text, { text = it }, Msg.android_thread_new_hint, Modifier.weight(1f, fill = false).heightIn(min = if (compactHeight) 48.dp else 120.dp).focusRequester(focus).testTag("new.text"), 8, dcs.primary)
-            if (err.isNotEmpty()) Text(Tr.t(err), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
+            if (err.isNotEmpty()) Text(streamed(Tr.t(err)), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
             val ctx = androidx.compose.ui.platform.LocalContext.current
             val pendingVideos = remember { mutableStateListOf<android.net.Uri>() }
             PendingPics(pending, "new")
@@ -2796,7 +2794,7 @@ private fun OrderCard(thread: String, o: DataClient.Order, cancelling: Boolean, 
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).clip(dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).background(dcs.surfaceVariant).padding(10.dp).testTag("thread.order"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.weight(1f).clickable { folded = !folded }.padding(vertical = 6.dp).testTag("thread.order.fold"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(if (o.name.isEmpty()) Msg.android_order_head else Msg.android_order_named(o.name), Modifier.weight(1f), maxLines = 1, color = dcs.onSurface)
+                Text(streamed(if (o.name.isEmpty()) Msg.android_order_head else Msg.android_order_named(o.name)), Modifier.weight(1f), maxLines = 1, color = dcs.onSurface)
                 if (folded && o.total.isNotEmpty()) DMono(o.total, dcs.onSurface, 12, bold = true)
                 DMono(if (folded) Msg.gpui_c_term_expand else Msg.gpui_c_term_collapse, dcs.primary, 12)
             }
@@ -2858,12 +2856,44 @@ fun onMachine(kind: String, mark: String): String = if (mark.isEmpty()) kind els
     }
 }
 
-private suspend fun streamerInventory(): StreamerMask {
-    val ids = DataClient.call("privacy.ids")
+@Composable
+private fun StreamerBadge(busy: Boolean) {
+    val compact = busy || androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360 ||
+        androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.2f
+    TextButton(onClick = { DataClient.setStreamer(false) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("streamer.off")) {
+        Row(Modifier.border(1.dp, dwarn, CircleShape).background(dwarn.copy(alpha = 0.1f), CircleShape)
+            .padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Sensors, Msg.gpui_streamer_off, Modifier.size(16.dp), tint = dwarn)
+            if (!compact) Text(Msg.gpui_streamer_mode, Modifier.padding(start = 5.dp), color = dwarn,
+                fontFamily = BpUi, fontSize = 11.sp, maxLines = 1)
+        }
+    }
+}
+
+internal fun streamerInventory(ids: org.json.JSONObject): StreamerMask {
+    val slots = mutableMapOf<String, String>()
+    val accounts = mutableSetOf<String>()
     val words = buildList<Pair<String, String>> {
+        fun slot(name: String, label: String, group: Boolean = false) {
+            val key = name.lowercase()
+            if (key.isEmpty()) return
+            slots[key] = label
+            if (key.length >= 3 && key !in StreamerCommon.projects && !(group && key in StreamerCommon.groups)) add(name to label)
+        }
         fun addNames(key: String, alias: (Int) -> String) {
             val list = ids.getJSONArray(key)
-            for (i in 0 until list.length()) add(list.getString(i) to alias(i + 1))
+            for (i in 0 until list.length()) {
+                val name = list.getString(i)
+                if (key == "labels") accounts.add(name)
+                if (key == "groups") { slot(name, alias(i + 1), true); continue }
+                if (key == "names" && (name.length < 3 || name.lowercase() in StreamerCommon.hosts)) continue
+                if (key == "users" && name.length < 4) continue
+                if (key in listOf("emails", "labels") && '@' in name) {
+                    val local = name.substringBefore('@')
+                    if (local.length >= 4 && local.lowercase() !in StreamerCommon.locals) add(local to "user")
+                }
+                add(name to if (key == "names" && ' ' in name) "•••" else alias(i + 1))
+            }
         }
         addNames("names") { "machine" }
         addNames("users") { "user" }
@@ -2875,94 +2905,23 @@ private suspend fun streamerInventory(): StreamerMask {
         for (i in 0 until list.length()) {
             val project = list.getJSONObject(i)
             val alias = Msg.gpui_streamer_project(i + 1)
-            add(project.getString("title") to alias)
-            add(project.getString("folder") to alias)
+            slot(project.getString("title"), alias)
+            slot(project.getString("folder"), alias)
         }
     }
-    return StreamerMask(words)
+    return StreamerMask(words, slots, accounts)
 }
 
 @Composable
-private fun StreamerWorkspace(page: Page, go: (Page) -> Unit) {
-    val settings = page == Page.Settings || page is Page.SettingsSub
-    val tid = (page as? Page.Thread)?.id
-    val title = when {
-        settings -> Msg.gpui_settings_group_general
-        tid != null -> Msg.gpui_thread
-        else -> "Backplane"
-    }
-    var mask by remember { mutableStateOf<StreamerMask?>(null) }
-    LaunchedEffect(DataClient.conn) {
-        if (DataClient.conn == DataClient.Conn.ONLINE) mask = runCatching { streamerInventory() }.getOrNull()
-    }
-    BackHandler(page != Page.Home) { go(Page.Home) }
-    Column(Modifier.fillMaxSize()) {
-        BoxWithConstraints(Modifier.fillMaxWidth().background(dcs.surfaceVariant)) {
-            val compact = maxWidth < 360.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.2f
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (page != Page.Home) IconButton(onClick = { go(Page.Home) }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, Tr.t("Back"))
-                }
-                Text(title, Modifier.weight(1f).padding(start = 10.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = { DataClient.setStreamer(false) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("streamer.off")) {
-                    Row(Modifier.border(1.dp, dwarn, CircleShape).background(dwarn.copy(alpha = 0.1f), CircleShape)
-                        .padding(horizontal = 9.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Sensors, Msg.gpui_streamer_off, Modifier.size(16.dp), tint = dwarn)
-                        if (!compact) Text(Msg.gpui_streamer_mode, Modifier.padding(start = 5.dp), color = dwarn, fontSize = 11.sp, maxLines = 1)
-                    }
-                }
-                if (!settings) IconButton(onClick = { go(Page.Settings) }) {
-                    Icon(Icons.Default.Settings, Msg.palette_settings)
-                }
-            }
-        }
-        when {
-            settings -> SettingsSubScreen(SettingsSectionId.GENERAL, null, { go(Page.Home) },
-                { go(Page.Home) }, { go(Page.Hub(page)) }, { go(Page.Mcp) }, { go(Page.Improve) })
-            tid != null -> StreamerThread(tid, mask)
-            else -> LazyColumn {
-                items(DataClient.threads.filterNot { it.archived }, key = { it.id }) { row ->
-                    Row(Modifier.fillMaxWidth().clickable { go(Page.Thread(row.id)) }.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        DDot(dStateColor(row.state), 7)
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(mask?.shown(row.title) ?: "•••", maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
-                            val index = DataClient.projects.indexOfFirst { it.id == row.project }
-                            if (index >= 0) Text(Msg.gpui_streamer_project(index + 1), color = dcs.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        }
-                        Icon(Icons.Default.ChevronRight, null)
-                    }
-                    HorizontalDivider()
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StreamerThread(tid: String, mask: StreamerMask?) {
-    DisposableEffect(tid) {
-        DataClient.openThread(tid)
-        onDispose { DataClient.closeThread(tid) }
-    }
-    var draft by remember(tid) { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().imePadding()) {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), reverseLayout = true, contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            items(DataClient.entries[tid].orEmpty().asReversed()) { entry ->
-                val mine = entry.kind == "user"
-                val shown = if (entry.live || entry.text.isEmpty() || (!mine && entry.kind != "assistant")) "•••" else mask?.shown(entry.text) ?: "•••"
-                Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
-                    Text(shown, Modifier.background(if (mine) dcs.primaryContainer else dcs.surfaceVariant, RoundedCornerShape(14.dp)).padding(12.dp))
-                }
-            }
-        }
-        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(draft, { draft = it }, Modifier.weight(1f), singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password),
-                visualTransformation = PasswordVisualTransformation())
-            IconButton(enabled = draft.isNotEmpty(), onClick = { DataClient.send(tid, draft); draft = "" }) {
-                Icon(Icons.AutoMirrored.Filled.Send, Msg.composer_send)
-            }
+internal fun StreamerCover(code: Boolean = false, content: @Composable () -> Unit) {
+    if (!DataClient.streamer) { content(); return }
+    var revealed by remember { mutableStateOf(false) }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        if (revealed) content()
+        else if (code) Text(Msg.gpui_streamer_qr, color = dcs.onSurfaceVariant, fontFamily = BpUi)
+        else Icon(Icons.Default.Lock, null, tint = dwarn)
+        TextButton(onClick = { revealed = !revealed }) {
+            Text(if (revealed) Msg.gpui_streamer_conceal else Msg.gpui_streamer_reveal, fontFamily = BpUi)
         }
     }
 }

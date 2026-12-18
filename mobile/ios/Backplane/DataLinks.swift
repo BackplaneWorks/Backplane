@@ -143,7 +143,7 @@ struct DLinkText: View {
         _scaled = ScaledMetric(wrappedValue: size, relativeTo: .footnote)
     }
     var body: some View {
-        Text(dLinked(text, size: scaled, mono: mono)).textSelection(.enabled)
+        Text(dLinked(streamed(text), size: scaled, mono: mono)).textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in dMdOpen(url, thread: thread) })
     }
 }

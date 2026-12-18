@@ -210,12 +210,12 @@ internal fun MessagePillPopup(m: MessagePills, thread: String) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 DMono(ref.word.take(1), if (ref.missing) dcs.onSurfaceVariant else dcs.primary, 13, bold = true)
                 if (ref.skill) DMono(ref.label, dcs.onSurface, 13, Modifier.weight(1f, fill = false), bold = true)
-                else Text(ref.label, Modifier.padding(start = 5.dp).weight(1f, fill = false).testTag("pill.popup.label"), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                else Text(streamed(ref.label), Modifier.padding(start = 5.dp).weight(1f, fill = false).testTag("pill.popup.label"), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.width(8.dp)); DMono(pillKind(ref), dfaint, 10, Modifier.testTag("pill.popup.kind"))
             }
-            if (ref.skill) Text(when (ref.state) { "missing" -> Msg.skill_pill_missing; "file" -> Msg.skill_pill_file; else -> Msg.skill_pill_ok },
+            if (ref.skill) Text(streamed(when (ref.state) { "missing" -> Msg.skill_pill_missing; "file" -> Msg.skill_pill_file; else -> Msg.skill_pill_ok }),
                 Modifier.padding(top = 4.dp).testTag("skill.pill.state"), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp)
-            if (ref.desc.isNotEmpty()) Text(ref.desc, Modifier.padding(top = 6.dp).testTag(if (ref.skill) "skill.pill.desc" else "pill.popup.desc"), color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp)
+            if (ref.desc.isNotEmpty()) Text(streamed(ref.desc), Modifier.padding(top = 6.dp).testTag(if (ref.skill) "skill.pill.desc" else "pill.popup.desc"), color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp)
             ref.link?.let { url -> DBtn(Msg.pill_open, primary = true, small = true, modifier = Modifier.padding(top = 10.dp).testTag("pill.popup.open")) { m.open = null; DataClient.openLink(url, thread) } }
         }
     }
@@ -291,7 +291,7 @@ internal fun ComposerField(tid: String, v: TextFieldValue, on: (TextFieldValue) 
             .onFocusChanged { focused = it.isFocused },
         decorationBox = { inner ->
             Box(Modifier.padding(10.dp), contentAlignment = Alignment.CenterStart) {
-                if (v.text.isEmpty()) Text(hint, color = dfaint, fontFamily = BpUi, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (v.text.isEmpty()) Text(streamed(hint), color = dfaint, fontFamily = BpUi, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Box(Modifier.fillMaxWidth().heightIn(max = tallest).verticalScroll(scroll).drawBehind { layout?.let { drawPills(it, pills) } }) {
                     inner()
                 }

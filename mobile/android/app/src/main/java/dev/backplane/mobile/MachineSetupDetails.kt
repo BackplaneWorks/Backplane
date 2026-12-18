@@ -25,12 +25,12 @@ internal fun MachineSetupDetails(row: JSONObject, pendingLabel: (String, String)
     val phase = row.optString("phase")
     if (row.has("vmId") || row.has("provider")) machinePhases[phase]?.let { badge ->
         val color = when (phase) { "failed" -> dcs.error; "paired", "signed-in" -> dok; else -> dcs.primary }
-        Text(Tr.t(badge), Modifier.background(color.copy(alpha = .12f), CircleShape).padding(horizontal = 8.dp, vertical = 3.dp),
+        Text(streamed(Tr.t(badge)), Modifier.background(color.copy(alpha = .12f), CircleShape).padding(horizontal = 8.dp, vertical = 3.dp),
             color = color, fontFamily = BpMono, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     }
     row.optString("deviceCode").takeIf { it.isNotEmpty() }?.let { code ->
         Row(Modifier.fillMaxWidth().background(dcs.surfaceVariant, dShape).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(code, Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text(streamed(code), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             CopyChip(Tr.t("Copy"), code)
         }
     }
@@ -45,8 +45,8 @@ internal fun MachineSetupDetails(row: JSONObject, pendingLabel: (String, String)
                 null -> "machines.setup.ui.unknown"
             })
             Row(Modifier.semantics(mergeDescendants = true) { stateDescription = status }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(when (done) { true -> "✓"; false -> "×"; null -> "?" }, color = when (done) { true -> dok; false -> dwarn; null -> dfaint })
-                Text(Tr.t(check.optString("label")), color = dcs.onSurface, fontSize = 13.sp)
+                Text(streamed(when (done) { true -> "✓"; false -> "×"; null -> "?" }), color = when (done) { true -> dok; false -> dwarn; null -> dfaint })
+                Text(streamed(Tr.t(check.optString("label"))), color = dcs.onSurface, fontSize = 13.sp)
             }
             check.optJSONArray("buttons")?.let { buttons ->
                 for (n in 0 until buttons.length()) {
@@ -60,8 +60,8 @@ internal fun MachineSetupDetails(row: JSONObject, pendingLabel: (String, String)
     for (key in listOf("moves", "stays")) {
         val items = ready.optJSONArray(key) ?: continue
         if (items.length() > 0) {
-            Text(Tr.key("machines.setup.ui." + key), color = dcs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text((0 until items.length()).joinToString(" · ") { Tr.t(items.getString(it)) }, color = dcs.onSurfaceVariant, fontSize = 13.sp)
+            Text(streamed(Tr.key("machines.setup.ui." + key)), color = dcs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(streamed((0 until items.length()).joinToString(" · ") { Tr.t(items.getString(it)) }), color = dcs.onSurfaceVariant, fontSize = 13.sp)
         }
     }
 }

@@ -317,7 +317,7 @@ struct DataPadView: View {
             Text(hint).dmono(11).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("data.pad.hint")
             HStack(spacing: 6) {
                 ForEach([(PadTool.pen, "Pen"), (.boxes, "Box"), (.eraser, "Eraser")], id: \.1) { t, label in
-                    Button(Tr.t(label)) { pad.setTool(t) }.buttonStyle(DButton(primary: pad.tool == t)).accessibilityIdentifier("data.pad." + label.lowercased())
+                    Button(streamed(Tr.t(label))) { pad.setTool(t) }.buttonStyle(DButton(primary: pad.tool == t)).accessibilityIdentifier("data.pad." + label.lowercased())
                         .accessibilityAddTraits(pad.tool == t ? .isSelected : [])
                 }
             }
@@ -325,7 +325,7 @@ struct DataPadView: View {
                 ForEach(padColors.indices, id: \.self) { i in
                     let on = pad.next % padColors.count == i
                     Button { pad.setColor(i) } label: { Rectangle().fill(Color(cgColor: cg(padColors[i]))).frame(width: 28, height: 28).padding(on ? 3 : 1).overlay(Rectangle().strokeBorder(on ? BackplaneDesign.text : BackplaneDesign.line, lineWidth: on ? 3 : 1)) }
-                        .buttonStyle(.plain).accessibilityLabel(Tr.ios_pad_colour(n: String(i + 1))).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("data.pad.color.\(i)")
+                        .buttonStyle(.plain).accessibilityLabel(streamed(Tr.ios_pad_colour(n: String(i + 1)))).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("data.pad.color.\(i)")
                 }
             }
             GeometryReader { geo in
@@ -352,7 +352,7 @@ struct DataPadView: View {
             .onChange(of: pressing) { _, on in if !on { DispatchQueue.main.async { if pad.dragging { pad.cancel() } } } }
             HStack(spacing: 6) {
                 Button(Tr.t("Undo")) { pad.undo() }.buttonStyle(DButton()).disabled(!pad.canUndo).accessibilityIdentifier("data.pad.undo")
-                Button(Tr.t(pad.picked != nil ? "Delete" : "Clear")) { pad.delete() }.buttonStyle(DButton()).disabled(pad.isEmpty).accessibilityIdentifier("data.pad.delete")
+                Button(streamed(Tr.t(pad.picked != nil ? "Delete" : "Clear"))) { pad.delete() }.buttonStyle(DButton()).disabled(pad.isEmpty).accessibilityIdentifier("data.pad.delete")
                 Spacer(minLength: 0)
                 Button(Tr.t("Cancel")) { dismiss() }.buttonStyle(DButton()).accessibilityIdentifier("data.pad.cancel")
                 Button(Tr.t("Attach")) { if let d = padPicture(pad) { attach(d) }; dismiss() }.buttonStyle(DButton(primary: true)).disabled(pad.isEmpty).accessibilityIdentifier("data.pad.attach")

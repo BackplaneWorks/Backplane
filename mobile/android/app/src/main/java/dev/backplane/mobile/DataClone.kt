@@ -156,8 +156,8 @@ internal fun CloneBody(ask: CloneAsk?, opened: (String?) -> Unit) {
             }
         }
         // a refusal for this folder (or an address the hub can't read, once nothing is suggested for it)
-        if (d != null && d.error.isNotEmpty() && (d.known || r?.repos.isNullOrEmpty())) Text(hubWords(d.error), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.dest.error"))
-        if (err.isNotEmpty()) Text(hubWords(err), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.error"))
+        if (d != null && d.error.isNotEmpty() && (d.known || r?.repos.isNullOrEmpty())) Text(streamed(hubWords(d.error)), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.dest.error"))
+        if (err.isNotEmpty()) Text(streamed(hubWords(err)), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.error"))
         DBtn(Msg.android_clone_go, true, d != null && d.known && d.ok && d.repo.isNotEmpty() && !busy, Modifier.testTag("clone.go")) {
             val go = d ?: return@DBtn
             busy = true; err = ""
@@ -193,7 +193,7 @@ private fun SigninPanel() {
             else -> {
                 DMono(Msg.android_clone_signin_code, dcs.onSurfaceVariant, 12, lines = 2)
                 if (s.code.isNotEmpty()) {
-                    Text(s.code, color = dcs.onSurface, fontFamily = BpMono, fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("clone.signin.code"))
+                    Text(streamed(s.code), color = dcs.onSurface, fontFamily = BpMono, fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("clone.signin.code"))
                     CopyChip(Msg.android_copy_code, s.code, Modifier.testTag("clone.signin.copy"))
                 }
                 if (s.url.isNotEmpty()) DBtn(Msg.android_signin_open, true, modifier = Modifier.testTag("clone.signin.open")) {
@@ -209,15 +209,15 @@ private fun SigninPanel() {
 private fun CloneProgress(j: CloneJob, signing: Boolean, setSigning: (Boolean) -> Unit, opened: (String?) -> Unit, back: () -> Unit) {
     val scope = rememberCoroutineScope()
     var err by remember(j.id) { mutableStateOf("") }
-    Text(j.name.ifEmpty { j.repo }, color = dcs.onSurface, fontFamily = BpMono, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("clone.job.title"))
+    Text(streamed(j.name.ifEmpty { j.repo }), color = dcs.onSurface, fontFamily = BpMono, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.testTag("clone.job.title"))
     if (j.destShown.isNotEmpty()) DMono(j.destShown, dfaint, 12, lines = 2)
     // a failure says why in its error; the phase it stopped in is not news
     if (j.phase.isNotEmpty() && j.state != "failed") DMono(hubWords(j.phase), dcs.onSurfaceVariant, 13, Modifier.testTag("clone.job.phase"))
     if (j.running) { val p = j.pct; if (p == null) LinearProgressIndicator(Modifier.fillMaxWidth().testTag("clone.job.bar")) else LinearProgressIndicator({ p / 100f }, Modifier.fillMaxWidth().testTag("clone.job.bar")) }
     if (j.detail.isNotEmpty()) DMono(j.detail, dfaint, 12, Modifier.testTag("clone.job.detail"))
-    if (j.error.isNotEmpty()) Text(hubWords(j.error), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.job.error"))
+    if (j.error.isNotEmpty()) Text(streamed(hubWords(j.error)), color = dcs.error, fontSize = 13.sp, modifier = Modifier.testTag("clone.job.error"))
     j.notes.forEach { DMono(hubWords(it), dcs.onSurface, 12, Modifier.testTag("clone.job.note"), lines = 6) }
-    if (err.isNotEmpty()) Text(hubWords(err), color = dcs.error, fontSize = 13.sp)
+    if (err.isNotEmpty()) Text(streamed(hubWords(err)), color = dcs.error, fontSize = 13.sp)
     if (signing) SigninPanel()
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         when {

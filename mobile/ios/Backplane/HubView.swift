@@ -78,7 +78,7 @@ struct DataHubView: View {
         }
         .task(id: Wait(from: waitFrom, active: phase == .active)) { await poll() }
         .alert(Tr.t(asking?.label ?? "") + "?", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { a in
-            Button(Tr.t(a.label)) { send(a) }
+            Button(streamed(Tr.t(a.label))) { send(a) }
             Button(Tr.t("Cancel"), role: .cancel) {}
         } message: { a in if !a.text.isEmpty { Text(Tr.t(a.text)) } }
     }
@@ -142,9 +142,9 @@ struct DataTelemetryBanner: View {
                 HStack(spacing: 8) {
                     Text(Tr.t(n.text)).dui(13).foregroundStyle(BackplaneDesign.text).lineLimit(3)
                     Spacer(minLength: 0)
-                    Button(n.off.isEmpty ? Tr.t("Turn off") : Tr.t(n.off)) { client.telemetryAct("off") }
+                    Button(streamed(n.off.isEmpty ? Tr.t("Turn off") : Tr.t(n.off))) { client.telemetryAct("off") }
                         .buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("telemetry.off")
-                    Button(n.settings.isEmpty ? Tr.t("Settings") : Tr.t(n.settings)) { client.openSettings = true }
+                    Button(streamed(n.settings.isEmpty ? Tr.t("Settings") : Tr.t(n.settings))) { client.openSettings = true }
                         .dui(13).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("telemetry.settings")
                     Button { client.telemetryAct("close") } label: { Image(systemName: "xmark").font(.system(size: 12)).foregroundStyle(BackplaneDesign.dim).frame(width: 28, height: 28) }
                         .accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("telemetry.close")
@@ -169,7 +169,7 @@ struct DataStarBanner: View {
                     Text(Tr.t(s.text)).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
                 }
                 HStack(spacing: 8) {
-                    Button(Tr.t(s.label.isEmpty ? "Star on GitHub" : s.label)) { if let u = URL(string: s.url) { openURL(u) }; client.starDecide("open") }
+                    Button(streamed(Tr.t(s.label.isEmpty ? "Star on GitHub" : s.label))) { if let u = URL(string: s.url) { openURL(u) }; client.starDecide("open") }
                         .buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("star.open")
                     Button(Tr.t("Later")) { client.starDecide("later") }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("star.later")
                     Spacer(minLength: 4)
@@ -220,7 +220,7 @@ struct DataMigrationCard: View {
                     if !c.buttons.isEmpty {
                         HStack(spacing: 8) {
                             ForEach(Array(c.buttons.enumerated()), id: \.offset) { _, b in
-                                Button(Tr.t(b.label)) { client.migrationAct(b) }.buttonStyle(DButton(primary: b.on)).disabled(client.migrationBusy)
+                                Button(streamed(Tr.t(b.label))) { client.migrationAct(b) }.buttonStyle(DButton(primary: b.on)).disabled(client.migrationBusy)
                                     .accessibilityIdentifier("migration.button.\(b.value)")
                             }
                         }

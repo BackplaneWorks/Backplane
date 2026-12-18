@@ -376,8 +376,8 @@ internal fun NotifySettings(highlighted: Boolean = false) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(cat.title(), color = dcs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text(cat.note(), color = dcs.onSurfaceVariant, fontSize = 12.sp)
+                    Text(streamed(cat.title()), color = dcs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(streamed(cat.note()), color = dcs.onSurfaceVariant, fontSize = 12.sp)
                 }
                 Switch(checked = checked, onCheckedChange = { on ->
                     scope.launch { DataNotify.act("setting", "${cat.key}=${if (on) "on" else "off"}") }
@@ -403,7 +403,7 @@ internal fun NotifySettings(highlighted: Boolean = false) {
             }
         }
         Text(
-            if (curTimeout == "0") Msg.push_ui_timeout_off_note else Msg.push_ui_timeout_note,
+            streamed(if (curTimeout == "0") Msg.push_ui_timeout_off_note else Msg.push_ui_timeout_note),
             color = dcs.onSurfaceVariant,
             fontSize = 12.sp,
         )
@@ -494,7 +494,7 @@ internal fun NotifySettings(highlighted: Boolean = false) {
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(PushNotifyLogic.displayDeviceName(dev.name), color = dcs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(streamed(PushNotifyLogic.displayDeviceName(dev.name)), color = dcs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 DMono(if (dev.platform == "android") Msg.push_ui_platform_android else Msg.push_ui_platform_ios, dcs.onSurfaceVariant, size = 10)
                                 DMono(PushNotifyLogic.envLabel(dev.env), if (dev.env == "sandbox") dwarn else dcs.onSurfaceVariant, size = 10)
@@ -518,7 +518,7 @@ internal fun NotifySettings(highlighted: Boolean = false) {
                                 .padding(8.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(PushNotifyLogic.errorMessageForRawCode(dev.lastRawCode), color = dcs.onSurface, fontSize = 12.sp)
+                            Text(streamed(PushNotifyLogic.errorMessageForRawCode(dev.lastRawCode)), color = dcs.onSurface, fontSize = 12.sp)
                             if (dev.lastRawCode.isNotEmpty()) {
                                 DMono(Msg.push_ui_err_code(dev.lastRawCode), dcs.onSurfaceVariant, size = 10, lines = 2)
                             }
@@ -541,7 +541,7 @@ internal fun NotifySettings(highlighted: Boolean = false) {
             Text(Msg.push_ui_test_disabled_nodevices, color = dcs.onSurfaceVariant, fontSize = 12.sp)
         }
         if (DataNotify.testError.isNotEmpty()) {
-            Text(DataNotify.testError, color = dcs.error, fontSize = 12.sp)
+            Text(streamed(DataNotify.testError), color = dcs.error, fontSize = 12.sp)
         } else {
             val res = DataNotify.testOutcome
             if (res != null) {
@@ -555,7 +555,7 @@ internal fun NotifySettings(highlighted: Boolean = false) {
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (res.suppressed) {
-                        Text(PushNotifyLogic.reasonMessage(res.reasonCode) ?: Msg.push_ui_test_suppressed, color = dcs.onSurface, fontSize = 12.sp)
+                        Text(streamed(PushNotifyLogic.reasonMessage(res.reasonCode) ?: Msg.push_ui_test_suppressed), color = dcs.onSurface, fontSize = 12.sp)
                         DBtn(Msg.push_ui_test_anyway, primary = true, small = true) {
                             scope.launch { DataNotify.sendTest(force = true) }
                         }
@@ -566,7 +566,7 @@ internal fun NotifySettings(highlighted: Boolean = false) {
                             else -> Msg.push_ui_test_sent(res.sent)
                         }
                         Text(
-                            summary,
+                            streamed(summary),
                             color = if (res.failed > 0) dcs.error else dok,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,

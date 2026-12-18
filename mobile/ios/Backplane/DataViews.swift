@@ -23,9 +23,9 @@ private struct ComposerModelLabel: View {
                     Text("\(label[separator.upperBound...]) · \(reset)").dmono(11).minimumScaleFactor(0.8)
                 }
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel(Tr.ios_model_label(model: "\(label) · \(Tr.gpui_combo_resets(when: reset))"))
+                .accessibilityLabel(streamed(Tr.ios_model_label(model: "\(label) · \(Tr.gpui_combo_resets(when: reset))")))
             } else {
-                Text(label).dui(13, weight: .medium).accessibilityLabel(Tr.ios_model_label(model: label))
+                Text(label).dui(13, weight: .medium).accessibilityLabel(streamed(Tr.ios_model_label(model: label)))
             }
         }
         .foregroundStyle(BackplaneDesign.text).lineLimit(1)
@@ -64,16 +64,7 @@ struct DataRoot: View {
 
     var body: some View {
         Group {
-            if client.streamer {
-                StreamerWorkspace(client: client)
-                    .id(client.usingKey)
-                    .overlay {
-                        if phase != .active {
-                            Color(uiColor: .systemBackground).ignoresSafeArea()
-                                .overlay { Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(BackplaneDesign.warn) }
-                        }
-                    }
-            } else if demoMode && (client.links.isEmpty || client.needsRepair) {
+            if demoMode && (client.links.isEmpty || client.needsRepair) {
                 DemoWorkspaceView { demoMode = false }
             } else if client.links.isEmpty || client.needsRepair {
                 NavigationStack {
@@ -86,7 +77,7 @@ struct DataRoot: View {
                                     NavigationLink { DataHubView(client: client) } label: { Text(Tr.t("Hub")) }.buttonStyle(DButton()).accessibilityIdentifier("repair.hub")
                                     // revoked here: the other paired hubs are one tap away
                                     ForEach(client.links.dropFirst().compactMap { Pairing.key($0) }, id: \.self) { k in
-                                        Button(Tr.ios_hub_use(hub: k)) { client.useHub(k) }.buttonStyle(DButton()).accessibilityIdentifier("repair.use.\(k)")
+                                        Button(streamed(Tr.ios_hub_use(hub: k))) { client.useHub(k) }.buttonStyle(DButton()).accessibilityIdentifier("repair.use.\(k)")
                                     }
                                 }.padding(12)
                             }
@@ -104,7 +95,7 @@ struct DataRoot: View {
                     .sheet(isPresented: Binding(get: { client.migrationOpen && client.migration.card != nil }, set: { client.migrationOpen = $0 })) { DataMigrationCard(client: client) }
             }
         }
-        .overlay { if !client.streamer, let l = client.askLink { AskPairView(client: client, link: l) } }
+        .overlay { if let l = client.askLink { AskPairView(client: client, link: l) } }
         .tint(BackplaneDesign.accent)
         .preferredColorScheme(settings.colorScheme)
         .modifier(TextSizeModifier(size: settings.dynamicType))
@@ -123,12 +114,26 @@ struct DataRoot: View {
             if let e = ProcessInfo.processInfo.environment["BACKPLANE_ENTERPRISE"] { await enterpriseJourney(e.split(separator: " ").map(String.init)) }
             #endif
         }
+        .task(id: "\(client.usingKey)-\(client.streamer)-\(client.conn.rawValue)") {
+            client.restoreStreamerNames()
+            await client.loadStreamerNames()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.capturedDidChangeNotification)) { _ in
+            if UIScreen.main.isCaptured && !client.streamer { client.setStreamer(true) }
+        }
+        .onAppear { if UIScreen.main.isCaptured && !client.streamer { client.setStreamer(true) } }
+        .overlay {
+            if client.streamer && phase != .active {
+                Color(uiColor: .systemBackground).ignoresSafeArea()
+                    .overlay { Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(BackplaneDesign.warn) }
+            }
+        }
         .onChange(of: phase) { _, p in
             if p == .background { client.setForeground(false); client.backgroundFlush(); client.terms.pause(); client.voice.background(true) }
             if p == .inactive { client.setForeground(false); client.backgroundFlush() }
             if p == .active { client.setForeground(true); client.terms.resume(); client.foreground(); client.voice.background(false) }
         }
-        .fullScreenCover(item: Binding(get: { client.streamer ? nil : client.terms.fullscreen }, set: { client.terms.fullscreen = $0 })) { route in TermFullView(client: client, route: route).id(route.key) }
+        .fullScreenCover(item: Binding(get: { client.terms.fullscreen }, set: { client.terms.fullscreen = $0 })) { route in TermFullView(client: client, route: route).id(route.key) }
         .onChange(of: client.pendingThread, initial: true) { _, id in if let id { path.append(id); client.pendingThread = nil } }
         .onChange(of: client.linkTarget) { _, t in if let t { follow(t); client.linkTarget = nil } }
         .overlay(alignment: .bottom) { if !client.streamer { DDownloadStrip() } }
@@ -345,7 +350,7 @@ struct DataThreadsView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(client.conn == .offline ? BackplaneDesign.bad : BackplaneDesign.warn)
             }
-            .accessibilityLabel(Tr.t(client.conn == .offline ? "Retry" : "Connecting"))
+            .accessibilityLabel(streamed(Tr.t(client.conn == .offline ? "Retry" : "Connecting")))
             .accessibilityIdentifier("data.conn.status")
         }
     }
@@ -440,14 +445,14 @@ struct DataThreadsView: View {
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
                     ForEach(client.links.dropFirst().compactMap { Pairing.key($0) }, id: \.self) { k in
-                        Button(k) { client.useHub(k) }.accessibilityIdentifier("data.hub.use.\(k)")
+                        Button(streamed(k)) { client.useHub(k) }.accessibilityIdentifier("data.hub.use.\(k)")
                     }
                     if client.has("terms") { Button(Tr.t("Terminals")) { path.append(DTermsRoute(project: "")) }.accessibilityIdentifier("data.hub.terms") }
                     if sectioned {
                         Menu(Tr.t("Tabs")) {
-                            Button(crewTabTitle) { Task { await client.sidebarAct("tabs-order", "crew,focus,projects") } }
-                            Button(focusTabTitle) { Task { await client.sidebarAct("tabs-order", "focus,projects,crew") } }
-                            Button(projectsTabTitle) { Task { await client.sidebarAct("tabs-order", "projects,focus,crew") } }
+                            Button(streamed(crewTabTitle)) { Task { await client.sidebarAct("tabs-order", "crew,focus,projects") } }
+                            Button(streamed(focusTabTitle)) { Task { await client.sidebarAct("tabs-order", "focus,projects,crew") } }
+                            Button(streamed(projectsTabTitle)) { Task { await client.sidebarAct("tabs-order", "projects,focus,crew") } }
                         }
                     }
                     Button(Tr.t("Add a hub")) { client.pairingError = ""; client.adding = true }.accessibilityIdentifier("data.hub.add")
@@ -459,6 +464,7 @@ struct DataThreadsView: View {
                     }.frame(maxWidth: 120, alignment: .leading) // keep compact so trailing buttons (and the crew pill) never overflow into iOS 26's "…" menu
                 }.accessibilityIdentifier("data.hub")
             }.dflat()
+            if client.streamer { ToolbarItem(placement: .principal) { StreamerBadge(compact: true) }.dflat() }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 sidebarConnStatus
                 // the crew in the bar, from every tab: Bub one press away, and the switcher beside it (one view, so it never pushes the others into "…")
@@ -517,7 +523,7 @@ struct DataThreadsView: View {
             Button(Tr.t("Keep it"), role: .cancel) {}
         }
         .confirmationDialog(pickNew?.title ?? "", isPresented: Binding(get: { pickNew != nil }, set: { if !$0 { pickNew = nil } }), titleVisibility: .visible) {
-            ForEach(pickNew?.newOn ?? [], id: \.value) { n in Button(n.displayLabel) { newThread = n.value; pickNew = nil }.accessibilityIdentifier("data.thread.new.on." + n.value) }
+            ForEach(pickNew?.newOn ?? [], id: \.value) { n in Button(streamed(n.displayLabel)) { newThread = n.value; pickNew = nil }.accessibilityIdentifier("data.thread.new.on." + n.value) }
         }
         .sheet(isPresented: $addingProject) { DataNewProjectSheet(client: client) }
         .sheet(isPresented: $crewSheet, onDismiss: { let go = crewAfter; crewAfter = nil; go?() }) { crewSwitcher }
@@ -897,10 +903,10 @@ struct DataThreadsView: View {
                 }
             }
             .contextMenu { if !r.menu.isEmpty { sectionMenu(r) } else {
-                Button(Tr.t(r.pinned ? "Unpin project" : "Pin project"), systemImage: "pin") { Task { await client.sidebarAct("project-pin", r.key) } }
+                Button(streamed(Tr.t(r.pinned ? "Unpin project" : "Pin project")), systemImage: "pin") { Task { await client.sidebarAct("project-pin", r.key) } }
                 if let p = client.projects.first(where: { $0.id == r.id }) { Button(Tr.t("Badge"), systemImage: "paintpalette") { badgeProject = p } }
-                if client.has("swarm") { Button(Tr.ios_swarm_new_in(project: r.title), systemImage: "circle.hexagongrid") { newSwarm = r.id } }
-                ForEach(client.groupsTo, id: \.value) { g in Button(Tr.gpui_sections_move_to(group: g.label)) { Task { await client.sidebarAct("group-move", r.key + "\u{1f}" + g.value) } } }
+                if client.has("swarm") { Button(streamed(Tr.ios_swarm_new_in(project: r.title)), systemImage: "circle.hexagongrid") { newSwarm = r.id } }
+                ForEach(client.groupsTo, id: \.value) { g in Button(streamed(Tr.gpui_sections_move_to(group: g.label))) { Task { await client.sidebarAct("group-move", r.key + "\u{1f}" + g.value) } } }
             } }
     }
 
@@ -1002,26 +1008,26 @@ struct DataThreadsView: View {
         let proj = client.projects.first(where: { $0.id == r.id })
         ForEach(DMenuItem.phone(r.menu, swarms: client.has("swarm"))) { it in
             switch it.id {
-            case "pin": Button(Tr.t(it.label), systemImage: "pin") { Task { await client.sidebarAct("project-pin", it.value) } }
-            case "swarm": Button(Tr.t(it.label), systemImage: "circle.hexagongrid") { newSwarm = r.id }
-            case "rename": if let p = proj { Button(Tr.t(it.label), systemImage: "pencil") { projectTitle = p.title; renamingProject = p } }
-            case "badge": if let p = proj { Button(Tr.t(it.label), systemImage: "paintpalette") { badgeProject = p } }
+            case "pin": Button(streamed(Tr.t(it.label)), systemImage: "pin") { Task { await client.sidebarAct("project-pin", it.value) } }
+            case "swarm": Button(streamed(Tr.t(it.label)), systemImage: "circle.hexagongrid") { newSwarm = r.id }
+            case "rename": if let p = proj { Button(streamed(Tr.t(it.label)), systemImage: "pencil") { projectTitle = p.title; renamingProject = p } }
+            case "badge": if let p = proj { Button(streamed(Tr.t(it.label)), systemImage: "paintpalette") { badgeProject = p } }
             case "move": Menu {
                     ForEach(it.sub, id: \.value) { g in
                         let label = SidebarText.groupTarget(g.label, id: g.id, value: g.value)
-                        if g.id == "new-group" { Button(label, systemImage: "plus") { groupTitle = ""; newGroupFor = r.key } }
-                        else { Button(label) { Task { await client.sidebarAct("group-move", g.value) } } }
+                        if g.id == "new-group" { Button(streamed(label), systemImage: "plus") { groupTitle = ""; newGroupFor = r.key } }
+                        else { Button(streamed(label)) { Task { await client.sidebarAct("group-move", g.value) } } }
                     }
-                } label: { Label(Tr.t(it.label), systemImage: "folder") }
+                } label: { Label(streamed(Tr.t(it.label)), systemImage: "folder") }
             case "wait", "wait-more": Menu {
                     ForEach(it.sub) { sub in
-                        Button(Tr.t(sub.label)) { Task { await client.sidebarAct(sub.action.isEmpty ? "project-wait" : sub.action, sub.value) } }
+                        Button(streamed(Tr.t(sub.label))) { Task { await client.sidebarAct(sub.action.isEmpty ? "project-wait" : sub.action, sub.value) } }
                     }
-                } label: { Label(Tr.t(it.label), systemImage: "clock") }
-            case "resume": Button(Tr.t(it.label), systemImage: "play") { Task { await client.sidebarAct(it.action.isEmpty ? "project-wait" : it.action, it.value) } }
+                } label: { Label(streamed(Tr.t(it.label)), systemImage: "clock") }
+            case "resume": Button(streamed(Tr.t(it.label)), systemImage: "play") { Task { await client.sidebarAct(it.action.isEmpty ? "project-wait" : it.action, it.value) } }
             // Make quiet / Back to Active (an older hub: Archive)
-            case "archive", "quiet": Button(Tr.t(it.label), systemImage: "moon") { Task { await client.sidebarAct("project-archive", it.value) } }
-            case "remove": if let p = proj { Button(Tr.t(it.label), systemImage: "trash", role: .destructive) { projectMenu = p } }
+            case "archive", "quiet": Button(streamed(Tr.t(it.label)), systemImage: "moon") { Task { await client.sidebarAct("project-archive", it.value) } }
+            case "remove": if let p = proj { Button(streamed(Tr.t(it.label)), systemImage: "trash", role: .destructive) { projectMenu = p } }
             default: EmptyView()
             }
         }
@@ -1052,7 +1058,7 @@ struct DataThreadsView: View {
                         if client.has("cats") { DBouncingBotCat(client: client, look: b.look, color: b.color, size: 28, bouncing: botNeeds(b)) } else { Text(verbatim: "@").dmono(16, bold: true).foregroundStyle(BackplaneDesign.accent) }
                     }
                     .padding(.horizontal, 4).frame(minHeight: 36).contentShape(Rectangle()).onTapGesture { path.append(b.thread) }
-                    .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel(b.name).accessibilityIdentifier("data.home.bub")
+                    .accessibilityElement(children: .ignore).accessibilityAddTraits(.isButton).accessibilityLabel(streamed(b.name)).accessibilityIdentifier("data.home.bub")
                     .accessibilityAction { path.append(b.thread) }
                 }
                 Group {
@@ -1060,7 +1066,7 @@ struct DataThreadsView: View {
                         ForEach(asking, id: \.self) { i in
                             if client.has("cats") { DBouncingBotCat(client: client, look: others[i].look, color: others[i].color, size: 20, bouncing: true) }
                         }
-                        if count > 0 { Text(verbatim: asking.isEmpty ? "\(count)" : "+\(count)").dmono(11).foregroundStyle(plan.hiddenAsks ? BackplaneDesign.bad : BackplaneDesign.dim) }
+                        if count > 0 { Text(verbatim: streamed(asking.isEmpty ? "\(count)" : "+\(count)")).dmono(11).foregroundStyle(plan.hiddenAsks ? BackplaneDesign.bad : BackplaneDesign.dim) }
                         Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).foregroundStyle(BackplaneDesign.dim)
                     }.padding(.horizontal, 4).frame(minHeight: 36).contentShape(Rectangle())
                 }
@@ -1160,14 +1166,14 @@ struct DataThreadsView: View {
             }.buttonStyle(.plain).accessibilityIdentifier("data.project." + p.id)
             if client.has("terms") {
                 Button { path.append(DTermsRoute(project: p.id)) } label: { Image(systemName: "terminal").font(.system(size: 13)).foregroundStyle(BackplaneDesign.dim).frame(width: 36, height: 40).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).accessibilityLabel(Tr.ios_project_terms(project: p.title)).accessibilityIdentifier("data.terms." + p.id)
+                    .buttonStyle(.plain).accessibilityLabel(streamed(Tr.ios_project_terms(project: p.title))).accessibilityIdentifier("data.terms." + p.id)
             }
             if client.has("swarm") && p.mark == nil {
                 Button { newSwarm = p.id } label: { Image(systemName: "circle.hexagongrid").font(.system(size: 13)).foregroundStyle(BackplaneDesign.dim).frame(width: 36, height: 40).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).accessibilityLabel(Tr.ios_swarm_new_in(project: p.title)).accessibilityIdentifier("data.swarm.new." + p.id)
+                    .buttonStyle(.plain).accessibilityLabel(streamed(Tr.ios_swarm_new_in(project: p.title))).accessibilityIdentifier("data.swarm.new." + p.id)
             }
             Button { if p.newOn.count > 1 { pickNew = p } else { newThread = p.id } } label: { Image(systemName: "plus").font(.system(size: 14)).foregroundStyle(BackplaneDesign.dim).frame(width: 40, height: 40).contentShape(Rectangle()) }
-                .buttonStyle(.plain).accessibilityLabel(Tr.ios_project_newthread(project: p.title)).accessibilityIdentifier("data.thread.new." + p.id)
+                .buttonStyle(.plain).accessibilityLabel(streamed(Tr.ios_project_newthread(project: p.title))).accessibilityIdentifier("data.thread.new." + p.id)
         }
         .padding(.leading, 10).padding(.trailing, 2).background(flash == p.id ? BackplaneDesign.accent.opacity(0.18) : Color.clear).id("project." + p.id).dataRow()
         .contextMenu { if client.has("actions") { Button(Tr.t("Rename"), systemImage: "pencil") { projectTitle = p.title; renamingProject = p }; Button(Tr.t("Badge"), systemImage: "paintpalette") { badgeProject = p }; Button(Tr.t("Remove project"), systemImage: "trash", role: .destructive) { projectMenu = p } } }
@@ -1185,7 +1191,7 @@ struct DataThreadsView: View {
             .contextMenu { if client.has("actions") { DataThreadActions(client: client, thread: t, renaming: $renaming, deleting: $deleting) } }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if client.has("actions") {
-                    Button(Tr.t(t.settled ? "Unsettle" : "Settle")) { Task { await client.threadAct(t.id, t.settled ? "unsettle" : "settle") } }.tint(BackplaneDesign.ok)
+                    Button(streamed(Tr.t(t.settled ? "Unsettle" : "Settle"))) { Task { await client.threadAct(t.id, t.settled ? "unsettle" : "settle") } }.tint(BackplaneDesign.ok)
                 }
             }
             .onAppear { client.prefetch(t.id) }
@@ -1252,7 +1258,7 @@ struct DataMachineChips: View {
                         Button { client.pickMachine(c.value) } label: {
                             Text(dAway(c.displayLabel, c.away)).dmono(11).foregroundStyle(c.on ? BackplaneDesign.accent : BackplaneDesign.dim).padding(.horizontal, 10).frame(height: 28)
                                 .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(c.on ? BackplaneDesign.accent : BackplaneDesign.faint.opacity(0.5), lineWidth: 1)).contentShape(RoundedRectangle(cornerRadius: DRadius.control)).opacity(c.away && !c.on ? 0.55 : 1)
-                        }.buttonStyle(.plain).accessibilityLabel(c.displayHint).accessibilityIdentifier("data.machine." + (c.value.isEmpty ? "all" : c.value))
+                        }.buttonStyle(.plain).accessibilityLabel(streamed(c.displayHint)).accessibilityIdentifier("data.machine." + (c.value.isEmpty ? "all" : c.value))
                     }
                 }.padding(.horizontal, 10).padding(.bottom, 8)
             }.accessibilityIdentifier("data.machines")
@@ -1272,7 +1278,7 @@ struct DataThreadRow: View {
                     if kids > 0 {
                         Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
                             .frame(width: 22, height: 22).contentShape(Rectangle()).highPriorityGesture(TapGesture().onEnded { toggle() })
-                            .accessibilityLabel(open ? Tr.ios_kids_hide(n: kids) : Tr.ios_kids_show(n: kids)).accessibilityAddTraits(.isButton).accessibilityIdentifier("data.thread.kids." + thread.id)
+                            .accessibilityLabel(streamed(open ? Tr.ios_kids_hide(n: kids) : Tr.ios_kids_show(n: kids))).accessibilityAddTraits(.isButton).accessibilityIdentifier("data.thread.kids." + thread.id)
                     } else { Color.clear.frame(width: 22, height: 22) }
                 }.padding(.top, -2)
                 DStatusDot(thread: thread).padding(.top, 5).frame(width: 14)
@@ -1409,7 +1415,7 @@ struct DataNewThreadSheet: View {
             if !whereLine.isEmpty {
                 Button { if (owner?.newOn.count ?? 0) > 1 { pickRun = true } } label: { Text(whereLine + ((owner?.newOn.count ?? 0) > 1 ? " ▾" : "")).dmono(11).foregroundStyle(BackplaneDesign.faint) }
                     .buttonStyle(.plain).accessibilityIdentifier("data.thread.new.where")
-                    .confirmationDialog(owner?.title ?? "", isPresented: $pickRun) { ForEach(owner?.newOn ?? [], id: \.value) { n in Button(n.displayLabel) { target = n.value } } }
+                    .confirmationDialog(owner?.title ?? "", isPresented: $pickRun) { ForEach(owner?.newOn ?? [], id: \.value) { n in Button(streamed(n.displayLabel)) { target = n.value } } }
             }
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $text).dmono(13).scrollContentBackground(.hidden).padding(6).focused($typing).onAppear { typing = true }.accessibilityIdentifier("data.thread.new.text")
@@ -1439,7 +1445,7 @@ struct DataNewThreadSheet: View {
                         }
                         .padding(.horizontal, 10).frame(maxWidth: .infinity, minHeight: 40, alignment: .leading).dbox(fill: BackplaneDesign.panel)
                     }
-                        .buttonStyle(.plain).accessibilityLabel(Tr.ios_model_label(model: chip)).accessibilityIdentifier("data.thread.new.model")
+                        .buttonStyle(.plain).accessibilityLabel(streamed(Tr.ios_model_label(model: chip))).accessibilityIdentifier("data.thread.new.model")
                 } else { Spacer() }
                 Menu {
                     Button(Tr.t("Choose a photo"), systemImage: "photo") { photoLibrary = true }
@@ -1452,7 +1458,7 @@ struct DataNewThreadSheet: View {
                     Image(systemName: "pencil.tip").font(.system(size: 15)).foregroundStyle(client.canSendImages ? BackplaneDesign.dim : BackplaneDesign.faint).frame(width: 40, height: 40).dbox(fill: BackplaneDesign.panel)
                 }
                 .disabled(!client.canSendImages || pending.count >= 4).accessibilityLabel(Tr.t("Draw")).accessibilityIdentifier("data.thread.new.draw")
-                Button(Tr.t(busy ? "Starting…" : "Start")) { Task { await start() } }.buttonStyle(DButton(primary: true)).disabled(busy).accessibilityIdentifier("data.thread.new.start")
+                Button(streamed(Tr.t(busy ? "Starting…" : "Start"))) { Task { await start() } }.buttonStyle(DButton(primary: true)).disabled(busy).accessibilityIdentifier("data.thread.new.start")
             }
             Spacer(minLength: 0)
         }
@@ -1585,7 +1591,7 @@ private struct DataBtwCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text(verbatim: "btw · \(btw.q)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(verbatim: streamed("btw · \(btw.q)")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 Spacer()
                 Button(action: close) { Image(systemName: "xmark") }.buttonStyle(.plain).accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("thread.btw.close")
             }
@@ -1765,7 +1771,7 @@ struct DataThreadView: View {
                     .lineLimit(1)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Tr.t(client.conn == .offline ? "Retry" : "Connecting"))
+            .accessibilityLabel(streamed(Tr.t(client.conn == .offline ? "Retry" : "Connecting")))
             .accessibilityIdentifier("data.thread.conn")
         }
     }
@@ -2083,7 +2089,7 @@ struct DataThreadView: View {
                             }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(Tr.t("Open project home") + ": " + route.title)
+                        .accessibilityLabel(streamed(Tr.t("Open project home") + ": " + route.title))
                         .accessibilityIdentifier("data.thread.project")
                         Text("·").dui(11).foregroundStyle(BackplaneDesign.faint)
                     }
@@ -2113,7 +2119,7 @@ struct DataThreadView: View {
                     }.accessibilityIdentifier("data.chat.term")
                 }
             }
-            if let b = buy { Button(Tr.t(b.label), systemImage: "cart") { startBuy() } }
+            if let b = buy { Button(streamed(Tr.t(b.label)), systemImage: "cart") { startBuy() } }
             // the find bar when the hub has `find`; else the older sheet of hits
             if client.has("find") { Button(Tr.k("ios.find.bar"), systemImage: "magnifyingglass") { findOpen = true; findFocus = true } }
             else if client.has("search") { Button(Tr.t("Search in thread"), systemImage: "magnifyingglass") { finding = true } }
@@ -2141,9 +2147,10 @@ struct DataThreadView: View {
             ToolbarItem(placement: .principal) {
                 threadTitle
             }.dflat()
+            if client.streamer { ToolbarItem(placement: .topBarTrailing) { StreamerBadge(compact: true) }.dflat() }
             if let b = buy {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { startBuy() } label: { Image(systemName: "cart").foregroundStyle(BackplaneDesign.accent) }.disabled(buying).accessibilityLabel(Tr.t(b.label)).accessibilityIdentifier("data.thread.buy")
+                    Button { startBuy() } label: { Image(systemName: "cart").foregroundStyle(BackplaneDesign.accent) }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.thread.buy")
                 }.dflat()
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -2433,7 +2440,7 @@ struct DataThreadView: View {
                         .onLongPressGesture(minimumDuration: 0.4, perform: { if !on { micPress(); holdStarted = true } }, onPressingChanged: { pressing in
                             if !pressing && holdStarted { holdStarted = false; client.voice.sendOnEnd(id); micPress() }
                         })
-                        .accessibilityAddTraits(.isButton).accessibilityLabel(Tr.t(on ? "Stop dictation" : "Dictate")).accessibilityIdentifier("data.mic")
+                        .accessibilityAddTraits(.isButton).accessibilityLabel(streamed(Tr.t(on ? "Stop dictation" : "Dictate"))).accessibilityIdentifier("data.mic")
                 }
                 // "+" menu: Attach photo/camera/file, Draw, and Plan mode
                 Menu {
@@ -2449,7 +2456,7 @@ struct DataThreadView: View {
                             Button(Tr.k("gpui.planmode.scope.once")) { Task { try? await client.setPlanMode(id, target: .once) } }
                             Button(Tr.k("gpui.planmode.scope.always")) { Task { try? await client.setPlanMode(id, target: .always) } }
                         } label: {
-                            Label(planActive ? planPhaseLabel(pm) : Tr.k("gpui.mgmt.plan.tab"), systemImage: planActive ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
+                            Label(streamed(planActive ? planPhaseLabel(pm) : Tr.k("gpui.mgmt.plan.tab")), systemImage: planActive ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
                         }.accessibilityIdentifier("data.composer.plan")
                     }
                 } label: {
@@ -2461,7 +2468,7 @@ struct DataThreadView: View {
                     Button(Tr.t("Stop")) { Task { await client.interrupt(id) } }.buttonStyle(DButton(danger: true)).accessibilityLabel(Tr.t("Stop")).accessibilityIdentifier("thread.send")
                 } else {
                     let sendLbl = client.commandOf(text)?.label ?? (planPrimary ? Tr.k("gpui.mgmt.plan.tab") : Tr.t("Send"))
-                    Button(client.commandOf(text) != nil ? Tr.t(sendLbl) : sendLbl) { send() }.buttonStyle(DButton(primary: true)).disabled(blank || !uploading.isEmpty).accessibilityIdentifier("thread.send")
+                    Button(streamed(client.commandOf(text) != nil ? Tr.t(sendLbl) : sendLbl)) { send() }.buttonStyle(DButton(primary: true)).disabled(blank || !uploading.isEmpty).accessibilityIdentifier("thread.send")
                 }
             }.dChromeCap()
         )
@@ -2728,7 +2735,7 @@ private struct DataBotTasks: View {
                 }
                 ForEach(row.allowed_actions, id: \.id) { action in
                     if let label = DPresenceArg.line(action.label_key, values: [:]), row.state != "outcome_unknown" || action.id != "run_again" {
-                        Button(label) {
+                        Button(streamed(label)) {
                             guard busy == nil, client.conn == .online else { return }
                             busy = row.id
                             failed = false
@@ -2878,7 +2885,7 @@ struct DataFoldRow: View, Equatable {
                     Spacer(minLength: 0)
                 }.padding(.horizontal, 10).frame(minHeight: 38).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1)).contentShape(RoundedRectangle(cornerRadius: DRadius.card))
             }
-            .buttonStyle(.plain).dChromeCap().accessibilityLabel(Tr.t(fold.label)).accessibilityValue(Tr.t(open ? "open" : "shut")).accessibilityIdentifier("data.fold." + fold.id)
+            .buttonStyle(.plain).dChromeCap().accessibilityLabel(streamed(Tr.t(fold.label))).accessibilityValue(Tr.t(open ? "open" : "shut")).accessibilityIdentifier("data.fold." + fold.id)
             if open { ForEach(fold.items) { DataToolRow(entry: $0) }.padding(.leading, 8) }
         }.accessibilityIdentifier("data.entry.tool")
     }
@@ -2906,7 +2913,7 @@ struct DataThoughtRow: View {
                     Spacer(minLength: 0)
                 }.padding(.vertical, 3).frame(minHeight: 32).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).accessibilityLabel(Tr.t("thinking") + ": " + DataFold.thoughtLine(entry.text)).accessibilityValue(Tr.t(open ? "open" : "shut")).accessibilityIdentifier("data.thought." + entry.id)
+            .buttonStyle(.plain).accessibilityLabel(streamed(Tr.t("thinking") + ": " + DataFold.thoughtLine(entry.text))).accessibilityValue(Tr.t(open ? "open" : "shut")).accessibilityIdentifier("data.thought." + entry.id)
             if open {
                 DataMarkdown(text: entry.text, thread: thread, entry: entry.id, images: [], copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), allowRelativePaths: dThreadAllowsRelativePaths(client, thread))
                     .opacity(0.85).padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.line).frame(width: 1) }.padding(.leading, 6)
@@ -3012,7 +3019,7 @@ struct DataEntryRow: View {
                         if !entry.text.isEmpty {
                             // its reference words as pills in the words' place (feature skillrefs); a message without one is drawn as before
                             let refs = client.has("skillrefs") ? entry.pills : [:]
-                            if refs.isEmpty { DLinkText(text: entry.text, thread: thread).foregroundStyle(BackplaneDesign.text).lineSpacing(3) }
+                            if refs.isEmpty || streamed(entry.text) != entry.text { DLinkText(text: entry.text, thread: thread).foregroundStyle(BackplaneDesign.text).lineSpacing(3) }
                             else { DSkillText(text: entry.text, refs: refs, thread: thread, open: { client.openRef($0) }) }
                         }
                     }.padding(.horizontal, 10).padding(.vertical, 8).dbox(fill: BackplaneDesign.raised, radius: DRadius.card)
@@ -3026,7 +3033,7 @@ struct DataEntryRow: View {
                         // spoken: the mic, and how sure the engine was (edited when typed in); just sent by voice: Undo, for a moment
                         if let v = entry.voice {
                             Image(systemName: "mic").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
-                                .accessibilityLabel(Tr.voice_mark_tip(stt: v.stt, conf: String(Int((v.conf ?? 0) * 100))) + (v.edited ? " · " + Tr.t("edited") : "")).accessibilityIdentifier("data.entry.voice")
+                                .accessibilityLabel(streamed(Tr.voice_mark_tip(stt: v.stt, conf: String(Int((v.conf ?? 0) * 100))) + (v.edited ? " · " + Tr.t("edited") : ""))).accessibilityIdentifier("data.entry.voice")
                             if let c = v.conf { Text("\(Int(c * 100))%" + (v.edited ? " · " + Tr.t("edited") : "")).dmono(10).foregroundStyle(BackplaneDesign.faint) }
                         }
                         if let r = client.voice.recent, r.thread == thread, entry.clientId == r.cid || entry.id == r.cid || entry.id == "local:" + r.cid {
@@ -3210,7 +3217,7 @@ struct DPushInline: View {
     var color: Color = BackplaneDesign.text
     @ScaledMetric(relativeTo: .footnote) private var unit: CGFloat = 13
     var body: some View {
-        Text(dMdInline(md, size: unit * size / 13, bold: bold, textColor: color, ui: true, allowRelativePaths: false))
+        Text(dMdInline(streamed(md), size: unit * size / 13, bold: bold, textColor: color, ui: true, allowRelativePaths: false))
             .foregroundStyle(color).lineSpacing(2).multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
             .environment(\.openURL, OpenURLAction { url in dMdOpen(url, thread: thread) })
@@ -3297,7 +3304,7 @@ struct DataPushCard: View {
                 if isAcked { Text(Tr.k("push.card.markunread")).dmono(11).foregroundStyle(BackplaneDesign.dim) }
                 else { Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.dim) }
             }.frame(minWidth: 28, minHeight: 28).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(Tr.k(isAcked ? "push.card.markunread" : "push.card.markread")).accessibilityIdentifier("push.ack")
+        }.buttonStyle(.plain).accessibilityLabel(streamed(Tr.k(isAcked ? "push.card.markunread" : "push.card.markread"))).accessibilityIdentifier("push.ack")
     }
     private func pill(_ l: DPushLink, primary: Bool) -> some View {
         Button { open(l.url) } label: {
@@ -3579,15 +3586,15 @@ struct DataAskCard: View {
                 if let label = action.label {
                     switch action.id {
                     case "allow_once":
-                        Button(label) { answerApproval(card) }.buttonStyle(DButton(primary: true)).disabled(approvalBusy || client.conn != .online)
+                        Button(streamed(label)) { answerApproval(card) }.buttonStyle(DButton(primary: true)).disabled(approvalBusy || client.conn != .online)
                     case "allow_session":
                         if let tool = card.tool, !tool.isEmpty {
-                            Button(Tr.approval_action_session_tool(tool: tool)) { answerApproval(card, scope: "session") }
+                            Button(streamed(Tr.approval_action_session_tool(tool: tool))) { answerApproval(card, scope: "session") }
                                 .buttonStyle(DButton(lines: 3)).disabled(approvalBusy || client.conn != .online)
                         }
                     case "allow_project":
                         if let tool = card.tool, !tool.isEmpty, let project = DPresenceArg.vars(action.args)["project"], !project.isEmpty {
-                            Button(Tr.approval_action_project_tool(tool: tool, project: project)) { answerApproval(card, scope: "this_project") }
+                            Button(streamed(Tr.approval_action_project_tool(tool: tool, project: project))) { answerApproval(card, scope: "this_project") }
                                 .buttonStyle(DButton(lines: 3)).disabled(approvalBusy || client.conn != .online)
                         }
                     case "allow_until":
@@ -3597,14 +3604,14 @@ struct DataAskCard: View {
                             Menu {
                                 ForEach(card.presets) { preset in
                                     if let title = DPresenceArg.line(action.label_key, values: DPresenceArg.vars(preset.args)) {
-                                        Button(title) { answerApproval(card, scope: "until_time", until: preset.until_ms) }
+                                        Button(streamed(title)) { answerApproval(card, scope: "until_time", until: preset.until_ms) }
                                     }
                                 }
                             } label: { Text(Tr.k("approval.action.allow.longer")) }
                                 .buttonStyle(DButton()).disabled(approvalBusy || client.conn != .online)
                         }
                     case "deny":
-                        Button(label) { answerApproval(card, deny: true) }.buttonStyle(DButton(danger: true)).disabled(approvalBusy || client.conn != .online)
+                        Button(streamed(label)) { answerApproval(card, deny: true) }.buttonStyle(DButton(danger: true)).disabled(approvalBusy || client.conn != .online)
                     default: EmptyView()
                     }
                 }
@@ -3674,7 +3681,7 @@ struct DataAskCard: View {
                         }
                         return answer.trimmingCharacters(in: .whitespacesAndNewlines)
                     }()
-                    Button(Tr.t(isMulti ? "Submit" : "Send")) {
+                    Button(streamed(Tr.t(isMulti ? "Submit" : "Send"))) {
                         Task { await client.answer(thread, ask: ask.id, option: combined) }
                     }.buttonStyle(DButton(primary: true)).disabled(combined.isEmpty)
                 }
@@ -3697,14 +3704,14 @@ struct DataAskCard: View {
                     .overlay(Capsule().strokeBorder(PhaseColor.input.opacity(0.65), lineWidth: 1))
             }
             Spacer(minLength: 4)
-            Button(Tr.k(copied ? "mobile.plan.copied" : "common.copy")) {
+            Button(streamed(Tr.k(copied ? "mobile.plan.copied" : "common.copy"))) {
                 UIPasteboard.general.string = content
                 copied = true
                 Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
             }
             .buttonStyle(DButton(compact: true))
             .accessibilityIdentifier("data.ask.copy")
-            Button(Tr.k(expanded ? "gpui.mgmt.plan.compact" : "gpui.mgmt.plan.expand")) {
+            Button(streamed(Tr.k(expanded ? "gpui.mgmt.plan.compact" : "gpui.mgmt.plan.expand"))) {
                 expanded.toggle()
             }
             .buttonStyle(DButton(compact: true))
@@ -3861,7 +3868,7 @@ struct DataViewerBackgroundSection: View {
                     (label: Tr.k("settings.theme.dark"), value: "dark"),
                     (label: Tr.k("ios.viewerbg.custom"), value: "custom")
                 ], id: \.value) { opt in
-                    Button(opt.label) { settings.viewerBg = opt.value }
+                    Button(streamed(opt.label)) { settings.viewerBg = opt.value }
                         .buttonStyle(DButton(primary: settings.viewerBg == opt.value, compact: true))
                         .accessibilityAddTraits(settings.viewerBg == opt.value ? .isSelected : [])
                 }
@@ -3903,7 +3910,7 @@ struct DataUpdateSection: View {
         VStack(alignment: .leading, spacing: 12) {
             if let u = status {
                 HStack {
-                    Text(verbatim: "Backplane \(u.current)").dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text)
+                    Text(verbatim: streamed("Backplane \(u.current)")).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text)
                     Spacer()
                 }
                 Text(Tr.t(u.line)).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("settings.update.line")
@@ -3939,11 +3946,11 @@ struct DataUpdateSection: View {
             Text(Tr.t("Update Backplane and all installed AI provider CLIs across this computer and paired machines.")).dui(12).foregroundStyle(BackplaneDesign.dim)
             HStack(spacing: 8) {
                 if failedCount > 0 && !isRunning {
-                    Button("\(Tr.t("Retry failed")) (\(failedCount))") {
+                    Button(streamed("\(Tr.t("Retry failed")) (\(failedCount))")) {
                         Task { await retryFailedFleet() }
                     }.buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("settings.fleet.retryFailed")
                 }
-                Button(Tr.t(isRunning ? "Updating…" : "Update all machines & providers")) {
+                Button(streamed(Tr.t(isRunning ? "Updating…" : "Update all machines & providers"))) {
                     Task { await startFleet() }
                 }.buttonStyle(DButton(primary: failedCount == 0 || isRunning, compact: true)).disabled(isRunning).accessibilityIdentifier("settings.fleet.start")
                 if isRunning {
@@ -4056,7 +4063,7 @@ struct DataAttachmentImage: View {
                 DPictureView(image: decoded.image, animated: decoded.animated, contentMode: .fit)
                     .frame(maxWidth: 220, maxHeight: 220).onTapGesture { full = true }.dImageMenu(decoded.image, data: data)
             }
-            else if failed { Label(attachment.name, systemImage: "photo").font(.footnote).foregroundStyle(.secondary) }
+            else if failed { Label(streamed(attachment.name), systemImage: "photo").font(.footnote).foregroundStyle(.secondary) }
             else { ProgressView().frame(width: 80, height: 80) }
         }
         .task(id: attachment.id) {
@@ -4104,7 +4111,7 @@ struct DataReviewBar: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(Tr.t(bar.text)).dmono(12).foregroundStyle(bar.on ? BackplaneDesign.text : BackplaneDesign.dim).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("thread.review.text")
-            Button(Tr.t(bar.button)) { press() }.buttonStyle(DButton(compact: true)).disabled(!enabled).accessibilityIdentifier("thread.review.button")
+            Button(streamed(Tr.t(bar.button))) { press() }.buttonStyle(DButton(compact: true)).disabled(!enabled).accessibilityIdentifier("thread.review.button")
         }
         .padding(.horizontal, 10).padding(.vertical, 6).background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(bar.on ? BackplaneDesign.warn : BackplaneDesign.line, lineWidth: 1))
         .padding(.horizontal, 12).padding(.vertical, 6).accessibilityElement(children: .contain).accessibilityIdentifier("thread.review")
@@ -4119,7 +4126,7 @@ struct DataNoProviderBanner: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(Tr.t(n.head)).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text).accessibilityIdentifier("provider.notice.head")
                 if !n.text.isEmpty { Text(Tr.t(n.text)).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("provider.notice.text") }
-                Button(n.button.isEmpty ? Tr.t("Open Settings → Accounts") : Tr.t(n.button)) { client.openAccounts = true }
+                Button(streamed(n.button.isEmpty ? Tr.t("Open Settings → Accounts") : Tr.t(n.button))) { client.openAccounts = true }
                     .buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("provider.notice.button")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -4151,7 +4158,7 @@ struct DataOrderCard: View {
                     }.padding(.vertical, 5).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityIdentifier("thread.order.fold")
                 if !folded && canCancel && order.canCancelOrDismiss {
-                    Button(Tr.t(order.cancellable ? "Cancel" : "Dismiss")) {
+                    Button(streamed(Tr.t(order.cancellable ? "Cancel" : "Dismiss"))) {
                         if order.cancelNeedsConfirm { confirmCancel = true } else { onCancel() }
                     }
                     .buttonStyle(.plain)
@@ -4201,7 +4208,7 @@ struct DataOrderCard: View {
                                             Button(Tr.t("Re-quote")) { onRequote(order.requotePrompt) }.buttonStyle(DButton(primary: primary)).accessibilityIdentifier("thread.order.requote")
                                         case .pay(let primary):
                                             if let u = order.payURL {
-                                                Button(Tr.t(order.label.isEmpty ? "Buy now" : order.label)) { openURL(u) }.buttonStyle(DButton(primary: primary)).accessibilityIdentifier("thread.order.pay")
+                                                Button(streamed(Tr.t(order.label.isEmpty ? "Buy now" : order.label))) { openURL(u) }.buttonStyle(DButton(primary: primary)).accessibilityIdentifier("thread.order.pay")
                                             }
                                         }
                                     }
@@ -4231,7 +4238,7 @@ struct AskPairView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(Tr.t("Pair with this hub?")).font(.title2.weight(.semibold))
-            Text(verbatim: Pairing.invitation(link)?.origin.absoluteString ?? Pairing.key(link) ?? "").font(.system(.body, design: .monospaced))
+            Text(verbatim: streamed(Pairing.invitation(link)?.origin.absoluteString ?? Pairing.key(link) ?? "")).font(.system(.body, design: .monospaced))
             Text(Tr.t("A link opened this. Pair only with a hub you know.")).font(.footnote).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 Button(Tr.t("Cancel")) { client.askLink = nil }.buttonStyle(PairActionStyle()).accessibilityIdentifier("pair.ask.cancel")
@@ -4359,7 +4366,7 @@ private struct DThreadContext: View {
                                     }
                                     if !config.error.isEmpty { Text(config.error).font(.caption).foregroundStyle(.red) }
                                     if let action = action(for: config.state) {
-                                        Button(Tr.t(action.label)) { Task { await load(action: action.id, config: config) } }.disabled(busy)
+                                        Button(streamed(Tr.t(action.label))) { Task { await load(action: action.id, config: config) } }.disabled(busy)
                                     }
                                 } header: {
                                     Text(config.path).textCase(nil)
@@ -4390,7 +4397,7 @@ private struct DThreadContext: View {
     }
 
     private func code(_ text: String) -> some View {
-        Text(verbatim: text).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+        Text(verbatim: streamed(text)).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
     }
 
     @ViewBuilder private func promptSection(_ label: String, _ text: String) -> some View {
@@ -4426,7 +4433,7 @@ struct DataFileChip: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "doc").font(.system(size: 13)).foregroundStyle(BackplaneDesign.dim)
-            Text(verbatim: name).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220, alignment: .leading)
+            Text(verbatim: streamed(name)).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.middle).frame(maxWidth: 220, alignment: .leading)
             if let remove { Button(action: remove) { Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(BackplaneDesign.dim).frame(width: 28, height: 28) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Remove")) }
         }.padding(.leading, 8).padding(.trailing, remove == nil ? 10 : 2).frame(minHeight: 32)
         .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))

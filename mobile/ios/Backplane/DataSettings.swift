@@ -199,7 +199,7 @@ struct DSettingsAdvancedCard<Content: View>: View {
                         .dui(14, weight: .medium)
                         .foregroundStyle(BackplaneDesign.text)
                     if let count, count > 0 {
-                        Text(verbatim: "\(count)")
+                        Text(verbatim: streamed("\(count)"))
                             .dmono(11)
                             .foregroundStyle(BackplaneDesign.dim)
                             .padding(.horizontal, 6)
@@ -560,8 +560,6 @@ struct DataSettingsPageView: View {
             }
             .background(BackplaneDesign.background)
             .dataBar(Tr.t(section.pageHeader))
-            .onAppear { if !client.streamer { client.streamerSettings = true } }
-            .onDisappear { if !client.streamer { client.streamerSettings = false } }
             .refreshable { if section == .voice && client.has("ring") { await client.ring.load() } }
             .onAppear {
                 let target: String? = {
@@ -638,9 +636,9 @@ struct DataSettingsPageView: View {
     // MARK: 1. General
 
     @ViewBuilder private var generalPage: some View {
-        DSettingsCard(Tr.k("gpui.streamer.section")) {
-            DSettingsRow(title: Tr.k("gpui.streamer.mode")) {
-                Toggle(Tr.k("gpui.streamer.mode"), isOn: Binding(get: { client.streamer }, set: { client.setStreamer($0, settings: true) }))
+        DSettingsCard(Tr.k("settings.privacy")) {
+            DSettingsRow(title: Tr.k("gpui.streamer.mode"), subtitle: Tr.k("gpui.streamer.note")) {
+                Toggle(Tr.k("gpui.streamer.mode"), isOn: Binding(get: { client.streamer }, set: { client.setStreamer($0) }))
                     .labelsHidden().accessibilityIdentifier("settings.streamer")
             }
         }
@@ -648,7 +646,7 @@ struct DataSettingsPageView: View {
             DSettingsBlockRow(title: Tr.t("Theme"), highlighted: isLit("theme")) {
                 FlowRow(spacing: 8) {
                     ForEach([(label: Tr.t("System"), value: "system"), (label: Tr.t("Light"), value: "light"), (label: Tr.t("Dark"), value: "dark")], id: \.value) { opt in
-                        Button(opt.label) { settings.appearance = opt.value }
+                        Button(streamed(opt.label)) { settings.appearance = opt.value }
                             .buttonStyle(DButton(primary: settings.appearance == opt.value, compact: true))
                             .accessibilityAddTraits(settings.appearance == opt.value ? .isSelected : [])
                     }
@@ -665,7 +663,7 @@ struct DataSettingsPageView: View {
                         (label: Tr.k("settings.lang.ja"), value: "ja"),
                         (label: Tr.k("settings.lang.es"), value: "es")
                     ], id: \.value) { opt in
-                        Button(opt.label) { settings.lang = opt.value }
+                        Button(streamed(opt.label)) { settings.lang = opt.value }
                             .buttonStyle(DButton(primary: settings.lang == opt.value, compact: true))
                             .accessibilityAddTraits(settings.lang == opt.value ? .isSelected : [])
                     }
@@ -702,7 +700,7 @@ struct DataSettingsPageView: View {
         return DSettingsBlockRow(title: Tr.t("Text size"), subtitle: Tr.k("settings.textsize.note"), highlighted: isLit("textsize")) {
             FlowRow(spacing: 8) {
                 ForEach(presets, id: \.value) { opt in
-                    Button(opt.label) { settings.textSize = opt.value }
+                    Button(streamed(opt.label)) { settings.textSize = opt.value }
                         .buttonStyle(DButton(primary: settings.textSize == opt.value, compact: true))
                         .accessibilityAddTraits(settings.textSize == opt.value ? .isSelected : [])
                 }
@@ -795,7 +793,7 @@ struct DataSettingsPageView: View {
             .id("diagnostics")
             DLine()
             DSettingsRow(title: Tr.t("Hubs")) {
-                Text(verbatim: "\(keys.count)").dmono(12).foregroundStyle(BackplaneDesign.dim)
+                Text(verbatim: streamed("\(keys.count)")).dmono(12).foregroundStyle(BackplaneDesign.dim)
             }
         }
 
@@ -1012,7 +1010,7 @@ struct DataSettingsPageView: View {
                                 .accessibilityIdentifier("settings.home.stale")
                         }
                         if client.presence?.offers("move_here") ?? h.canMoveHere, !DataMachinesSection.movesHome(client) {
-                            Button(client.presence.map { Tr.presence_act_move_here(bot: $0.name) } ?? Tr.k("home.move.here")) {
+                            Button(streamed(client.presence.map { Tr.presence_act_move_here(bot: $0.name) } ?? Tr.k("home.move.here"))) {
                                 Task { await client.moveHomeHere() }
                             }
                             .buttonStyle(DButton(primary: true, compact: true))
@@ -1131,7 +1129,7 @@ struct DataSettingsPageView: View {
             .id("diagnostics")
             DLine()
             DSettingsRow(title: Tr.t("Hubs")) {
-                Text(verbatim: "\(client.links.count)").dmono(12).foregroundStyle(BackplaneDesign.dim)
+                Text(verbatim: streamed("\(client.links.count)")).dmono(12).foregroundStyle(BackplaneDesign.dim)
             }
         }
 
@@ -1181,7 +1179,7 @@ extension View {
     func botDeleteDialog(client: DataClient, bot: Binding<DBot?>) -> some View {
         let a = bot.wrappedValue.map(DBotAsk.of)
         return confirmationDialog(a?.title ?? "", isPresented: Binding(get: { bot.wrappedValue != nil }, set: { if !$0 { bot.wrappedValue = nil } }), titleVisibility: .visible) {
-            Button(a?.yes ?? Tr.t("Delete bot"), role: .destructive) { if let b = bot.wrappedValue { Task { await client.botDelete(b.id) } } }
+            Button(streamed(a?.yes ?? Tr.t("Delete bot")), role: .destructive) { if let b = bot.wrappedValue { Task { await client.botDelete(b.id) } } }
             Button(Tr.t("Cancel"), role: .cancel) {}
         } message: { if let body = a?.body, !body.isEmpty { Text(body) } }
     }
@@ -1204,7 +1202,7 @@ struct DUsageBar: View {
             HStack(spacing: 8) {
                 Text(bar.name).dmono(11).foregroundStyle(BackplaneDesign.faint)
                 fill.frame(maxWidth: 120)
-                Text(verbatim: "\(Int(bar.used.rounded()))%").dmono(11).foregroundStyle(tone)
+                Text(verbatim: streamed("\(Int(bar.used.rounded()))%")).dmono(11).foregroundStyle(tone)
             }
         } else {
             VStack(alignment: .leading, spacing: 4) {
@@ -1295,7 +1293,7 @@ private struct DataPermissionsSection: View {
                         if let duration = grant.duration { Text(duration).dmono(11).foregroundStyle(BackplaneDesign.dim) }
                         if grant.status == "active" {
                             HStack(spacing: 8) {
-                                Button(Tr.k(confirming == grant.id ? "approval.grants.confirm" : "approval.grants.revoke")) {
+                                Button(streamed(Tr.k(confirming == grant.id ? "approval.grants.confirm" : "approval.grants.revoke"))) {
                                     if confirming == grant.id { Task { await update(revoke: grant.id) } }
                                     else { confirming = grant.id }
                                 }.buttonStyle(DButton(danger: true, compact: true)).disabled(busy || client.conn != .online)

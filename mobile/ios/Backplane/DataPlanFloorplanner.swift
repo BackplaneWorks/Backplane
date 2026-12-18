@@ -255,7 +255,7 @@ struct DataPlanFloorplannerView: View {
                             .buttonStyle(DButton(primary: showCanvas, compact: true))
                         Spacer(minLength: 4)
                         if !panel.stackupSummary.isEmpty || !panel.impedances.isEmpty {
-                            Button(Tr.k("gpui.mgmt.plan.stackup.short") + (stackupOpen ? " ▾" : " ▸")) {
+                            Button(streamed(Tr.k("gpui.mgmt.plan.stackup.short") + (stackupOpen ? " ▾" : " ▸"))) {
                                 stackupOpen.toggle()
                             }
                             .buttonStyle(DButton(primary: stackupOpen, compact: true))
@@ -505,7 +505,7 @@ struct DataPlanFloorplannerView: View {
                     }
                     if !guide.primaryAction.isEmpty && !guide.primaryLabel.isEmpty {
                         HStack(spacing: 8) {
-                            Button(guide.primaryLabel) {
+                            Button(streamed(guide.primaryLabel)) {
                                 triggerPrimaryAction(guide.primaryAction, blockerId: guide.blockerItem?.id ?? "", pro: pro)
                             }
                             .buttonStyle(DButton(primary: true, danger: guide.primaryAction == "stop", compact: true))
@@ -715,7 +715,7 @@ struct DataPlanFloorplannerView: View {
                     Text(subtitle).dmono(10).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail)
                 }
                 Spacer(minLength: 4)
-                Button(Tr.k("gpui.mgmt.plan.stackup.short") + (stackupOpen ? " ▾" : " ▸")) {
+                Button(streamed(Tr.k("gpui.mgmt.plan.stackup.short") + (stackupOpen ? " ▾" : " ▸"))) {
                     stackupOpen.toggle()
                 }
                 .buttonStyle(DButton(primary: stackupOpen, compact: true))
@@ -1515,7 +1515,7 @@ private struct PlanItemInspectorSheet: View {
                     Button(Tr.t("Approve")) { onApprove(true); dismiss() }.buttonStyle(DButton(primary: true, compact: true))
                     Button(Tr.k("gpui.mgmt.plan.reject")) { onApprove(false); dismiss() }.buttonStyle(DButton(danger: true, compact: true))
                 }
-                Button(Tr.k(item.locked ? "gpui.mgmt.plan.unlock" : "gpui.mgmt.plan.lock")) {
+                Button(streamed(Tr.k(item.locked ? "gpui.mgmt.plan.unlock" : "gpui.mgmt.plan.lock"))) {
                     onCommit(PlanOptimisticPatch(locked: !item.locked))
                 }.buttonStyle(DButton(compact: true))
                 if !item.locked {
@@ -1546,7 +1546,7 @@ private struct PlanItemInspectorSheet: View {
                     HStack(spacing: 6) {
                         ForEach(moveOpts, id: \.self) { ml in
                             let title = PlanFloorplannerLogic.layerDisplayTitle(ml, copper: copper, allLayers: allLayers)
-                            Button(title) {
+                            Button(streamed(title)) {
                                 if ml != curLayer {
                                     onCommit(PlanOptimisticPatch(layer: ml))
                                     dismiss()

@@ -800,6 +800,32 @@ object DataClient {
     private val choice get() = choices[usingKey] ?: StreamerChoice()
     val streamer get() = choice.on
     private var streamerSending = false
+    private val masks = mutableStateMapOf<String, StreamerMask>()
+
+    fun display(text: String): String {
+        if (text.isEmpty() || !streamer) return text
+        var result = masks[usingKey]?.shown(text) ?: "•••"
+        for (asks in secretAsks.values) for (ask in asks) {
+            if (ask.name.isNotEmpty()) result = result.replace(ask.name, "•••", ignoreCase = true)
+        }
+        return result
+    }
+
+    suspend fun loadStreamerNames() {
+        if (!streamer) return
+        val key = usingKey
+        if (key.isEmpty()) return
+        val slot = "streamer.ids.$key"
+        if (key !in masks) prefs().getString(slot, null)?.let { raw ->
+            runCatching { streamerInventory(JSONObject(raw)) }.getOrNull()?.let { masks[key] = it }
+        }
+        if (conn != Conn.ONLINE) return
+        val ids = runCatching { call("privacy.ids") }.getOrNull() ?: return
+        if (key != usingKey) return
+        val mask = runCatching { streamerInventory(ids) }.getOrNull() ?: return
+        prefs().edit().putString(slot, ids.toString()).apply()
+        masks[key] = mask
+    }
 
     private fun saveStreamer(next: StreamerChoice) {
         if (next.on && !streamer) {
