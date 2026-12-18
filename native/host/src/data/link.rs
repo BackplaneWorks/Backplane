@@ -264,7 +264,7 @@ pub(crate) async fn resolve(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     } else {
         (url, 0)
     };
-    let parsed = if bp_clean.starts_with("backplane://") { crate::md::refs::parse(bp_clean) } else { crate::md::refs::bare(bp_clean) };
+    let parsed = crate::present::linkopen::destination(bp_clean);
     let mut bp_file: Option<(String, String, u64)> = None;
     if let Some(r) = parsed {
         if r.kind == "file" {

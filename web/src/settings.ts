@@ -1663,6 +1663,23 @@ export class SettingsModal {
       frag.appendChild(errBanner);
     }
 
+    // Browsers require a user gesture for this device's notification permission.
+    if (typeof Notification !== "undefined" && Notification.permission === "default" &&
+        typeof Notification.requestPermission === "function") {
+      const allow = document.createElement("button");
+      allow.type = "button";
+      allow.className = "bp-btn";
+      allow.textContent = t("ios.alerts.allow", "Allow alerts");
+      allow.addEventListener("click", async () => {
+        allow.disabled = true;
+        try {
+          if (await Notification.requestPermission() !== "default") allow.remove();
+        } catch { /* Permission may be blocked by browser policy. */ }
+        finally { allow.disabled = false; }
+      });
+      frag.appendChild(allow);
+    }
+
     // Section 1: What to notify me about
     const sec1 = document.createElement("div");
     sec1.className = "bp-notify-sec-head";

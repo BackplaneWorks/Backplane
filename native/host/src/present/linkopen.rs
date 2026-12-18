@@ -15,17 +15,27 @@ pub enum Plan {
     Note(&'static str),
 }
 
+/// Both link-open and data/1 link.resolve look up the same destination. A notification's
+/// query selects a view within it. Leave message fragments and open?thread= intact.
+pub(crate) fn destination(url: &str) -> Option<crate::md::refs::Ref> {
+    use crate::md::refs;
+    if !url.starts_with("backplane://") { return refs::bare(url) }
+    if url.starts_with("backplane://thread/") || url.starts_with("backplane://room/") {
+        let (path, fragment) = url.split_at(url.find('#').unwrap_or(url.len()));
+        if let Some((base, _)) = path.split_once('?') {
+            return refs::parse(&format!("{base}{fragment}"));
+        }
+    }
+    refs::parse(url)
+}
+
 /// `here` is this machine's name: a thread link may name a machine by its link id or its name (`crate::mirror::thread_ref`).
 pub fn plan(st: &State, far: &[(String, &State)], here: &str, url: &str, now: u64) -> Plan {
     if url.is_empty() || url.len() > 4096 { return Plan::Note("That link is empty.") }
     // the app-scheme aliases are the same link
     let alias = ["bpgpui://", "backplane-gpui://"].iter().find_map(|p| url.trim().strip_prefix(p)).map(|r| format!("backplane://{r}"));
     let url = alias.as_deref().unwrap_or(url).trim();
-    // Only thread and room targets carry notification parameters. Keep open?thread= intact.
-    let url = if url.starts_with("backplane://thread/") || url.starts_with("backplane://room/") {
-        url.split(['?', '#']).next().unwrap_or(url)
-    } else { url };
-    let parsed = if url.starts_with("backplane://") { crate::md::refs::parse(url) } else { crate::md::refs::bare(url) };
+    let parsed = destination(url);
     let Some(r) = parsed else { return Plan::Note(if url.starts_with("backplane://") { "That link is not one this hub knows." } else { "That link does not open here." }) };
     let id = r.rest.first().cloned().unwrap_or_default();
     match r.kind.as_str() {

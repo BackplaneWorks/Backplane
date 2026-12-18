@@ -863,6 +863,8 @@ async fn reselect_from_native_picker_without_opening_settings_first() {
     assert_eq!((live["kind"].as_str(), live["handoff"]["summary"].as_str()), (Some("handoff"), Some("Routing the rail.")), "{live}");
     // a link to the message the card names: its thread, and the message
     let r = ask(&mut ws, 3, "link.resolve", json!({"url":"backplane://thread/t1#m1"})).await; assert_eq!((r["result"]["kind"].as_str(), r["result"]["thread"].as_str(), r["result"]["msg"].as_str()), (Some("thread"), Some("t1"), Some("m1")), "{r}");
+    let target = ask(&mut ws, 6, "link.resolve", json!({"url":"backplane://thread/t1?ask=q1&sub=c9#m1"})).await;
+    assert_eq!(target["result"], r["result"]);
     // the popup rows say what the writing model made of a thread, else its project
     let r = ask(&mut ws, 4, "mentions.list", json!({"q":"fir","kind":">"})).await; assert_eq!(r["result"]["items"][0]["detail"], "alpha", "{r}");
     hub.commit(&json!({"$":"SettingSet","key":"summary.t1","value":"Routing the rail; DRC left.","at":1700000060})).await.unwrap();
