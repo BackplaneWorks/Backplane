@@ -24,6 +24,7 @@ pub mod sch_plan;
 pub mod sch_tool;
 #[cfg(test)] pub(crate) mod sch_tests;
 pub mod knew;
+pub mod kimport;
 pub mod ksim_parts;
 pub mod ksim_tool;
 pub mod kroute;

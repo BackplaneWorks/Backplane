@@ -346,6 +346,8 @@ impl Agents {
             let caps = crate::files::kicad::ipc::runtime(&self.hub).await.caps;
             return kedit::describe::run_offline(a["ops"].as_array().map(Vec::as_slice).unwrap_or(&[]), board, Some(&caps), kedit::EXTRA);
         }
+        // another tool's design (JLC EDA / EasyEDA, ...) brought into a new project by KiCad's own importers (kicad/kimport.rs)
+        if !a["import"].is_null() { return self.kicad_import(thread, path, a).await }
         if !crate::plat::fs::is_abs(path) { return fail("path must be the absolute path of the board (.kicad_pcb) or schematic (.kicad_sch) to edit. What kicad_edit can do needs no path: {ops: [{describe: true}]}") }
         let creating = !a["create"].is_null() && a["create"] != json!(false);
         // schematic capture (kicad/sch_tool.rs): pins, localsym, plan_check, audit, nets and render are answered without KiCad;
@@ -506,6 +508,47 @@ impl Agents {
                 (false, out)
             }
         }
+    }
+    /// `kicad_edit {path, import}`: the design file `import` names (a JLC EDA / EasyEDA Std or Pro project or export, a zip of one, or
+    /// another tool's design) made a new KiCad project at `path` by `kicad-cli import` (kicad/kimport.rs), never over anything there; then
+    /// committed to main as a save is, checked (ERC and DRC counts) and shown.
+    async fn kicad_import(self: &Arc<Self>, thread: &str, path: &str, a: &Value) -> (bool, Value) {
+        use crate::files::kicad::kimport;
+        let Some(src) = a["import"].as_str().map(str::to_string) else { return fail("import is the absolute path of the file to bring in: a JLC EDA / EasyEDA .epro, .epro2, .json export or .zip (or another tool's design KiCad imports)") };
+        if !a["create"].is_null() && a["create"] != json!(false) { return fail("import makes the new project itself: send it without create") }
+        if a["ops"].as_array().is_some_and(|o| !o.is_empty()) { return fail("import runs alone: once it answers, send the ops for the imported board or schematic in a call of their own") }
+        if !crate::plat::fs::is_abs(path) { return fail("path is the absolute path of the new project's .kicad_pro, e.g. \"<root>/boards/<name>/<name>.kicad_pro\"") }
+        if crate::copy::on() { return fail("this hub runs on a copy of a real log and writes no design files: nothing was imported") }
+        let routed = kc::route(path);
+        let cwd = self.world().await.cwd(thread);
+        let root = if cwd.is_empty() { String::new() } else { kc::design_root(&cwd) };
+        let (r2, s2) = (routed.clone(), src.clone());
+        let plan = match tokio::task::spawn_blocking(move || {
+            let dir = std::path::Path::new(&r2).parent().and_then(kimport::dir_state);
+            let p = kimport::plan(&r2, &s2, std::path::Path::new(&s2).is_file(), dir)?;
+            if !root.is_empty() { crate::files::fm::check_win_under(std::path::Path::new(&root), &r2)? }
+            Ok::<_, String>(p)
+        }).await { Ok(Ok(p)) => p, Ok(Err(e)) => return fail(&e), Err(e) => return fail(&e.to_string()) };
+        let pro = format!("{}/{}.kicad_pro", plan.dir.to_string_lossy(), plan.stem);
+        if let Err(e) = self.write_guard(thread, &pro).await { return fail(&e) }
+        let rt = crate::files::kicad::ipc::runtime(&self.hub).await;
+        let mut v = match kimport::run(&rt.cli, &plan).await { Ok(v) => v,
+            // a file that is not a JLC EDA / EasyEDA design by its name and head is said so: the person may have attached something else
+            Err(e) if !kimport::importable(&src) => return fail(&format!("{e} ({} does not look like a JLC EDA / EasyEDA project or export either; KiCad's importers read the formats `kicad-cli import --help` lists)", src.rsplit(['/', '\\']).next().unwrap_or(&src))),
+            Err(e) => return fail(&e) };
+        self.design_record_note(thread, "save", &format!("Imported from {}", src.rsplit(['/', '\\']).next().unwrap_or(&src))).await;
+        crate::net::farwatch::notify_changed(&self.hub.cfg.home);
+        // KiCad's own check of what came in: it loads, and how much it says (an import keeps the source's rules, not KiCad's)
+        if a["check"].as_bool().unwrap_or(true) {
+            for (k, doc) in [("erc", v["schematic"].as_str().map(str::to_string)), ("drc", v["board"].as_str().map(str::to_string))] {
+                let Some(doc) = doc else { continue };
+                v[k] = match crate::files::kicad::checkrun::report_of(&self.hub, &doc).await { Some(r) => kimport::check_counts(&r), None => json!("not run (no kicad-cli, or it took longer than 90 s)") };
+            }
+        }
+        let shown = v["schematic"].as_str().or(v["board"].as_str()).map(str::to_string);
+        if let Some(s) = shown { if a["show"].as_bool().unwrap_or(true) && self.viewer_show(thread, &s, "", false, false).await.0 { v["shown"] = json!(s) } }
+        v["next"] = json!("Edit the imported board or schematic with kicad_edit {path, ops} (without import). The importer keeps the source's footprints and symbols in the project's own libraries beside them.");
+        (true, v)
     }
     /// What `kicad_edit`'s `create` would write for `path` (kicad/knew.rs): the new board or root schematic, and the project file when its
     /// folder has none. Refused, with nothing written: a path that exists, a second project in a folder, a setting KiCad has no such value for.
