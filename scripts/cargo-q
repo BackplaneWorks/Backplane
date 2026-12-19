@@ -48,6 +48,19 @@ run_cargo() {
   ( trap - INT; [ -z "$t" ] || export TMPDIR=$t; exec nice -n 10 cargo "$@" <&0 9>&- ) & pid=$!
   wait "$pid"; status=$?; pid=; return "$status"
 }
+# oom_counts: the kernel's OOM kills so far, "CGROUP MACHINE" (this job's cgroup v2 memory.events, and /proc/vmstat: every job on the machine)
+oom_counts() { local g c m; g=$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null | head -1)
+  c=$(awk '$1 == "oom_kill" {print $2}' "/sys/fs/cgroup$g/memory.events" 2>/dev/null); m=$(awk '$1 == "oom_kill" {print $2}' /proc/vmstat 2>/dev/null); echo "${c:-0} ${m:-0}"; }
+# compiler_killed LOG "CGROUP MACHINE": cargo's log says rustc ended by SIGKILL (no diagnostic of its own: the kernel or a supervisor stopped it).
+# Says so in one line, with what the kernel counted since the counts given: its own cgroup's OOM kill (confirmed), the machine's (likely), or
+# neither (possible). 1 when the log holds no killed compiler (an ordinary compile error stays what it is).
+compiler_killed() { local log=$1 was=($2) now why total
+  grep -q -E "process didn't exit successfully: .*rustc.*\(signal: 9, SIGKILL" "$log" 2>/dev/null || return 1
+  now=($(oom_counts)); total=$(awk '/^MemTotal:/ {print int($2 / 1048576 + 0.5)}' /proc/meminfo 2>/dev/null)
+  if [ "${now[0]:-0}" -gt "${was[0]:-0}" ]; then why="out of memory (the kernel's OOM killer, in this job's cgroup)"
+  elif [ "${now[1]:-0}" -gt "${was[1]:-0}" ]; then why="likely out of memory (the kernel's OOM killer ran on this machine during the compile)"
+  else why="possibly out of memory (no OOM kill counted)"; fi
+  echo "cargo-q: the compiler was killed (SIGKILL), $why, on ${BP_ON_BOAT:+a Boat box with }${total:-?} GiB: this is not a result for the change (no compiler error, no test ran)" >&2; }
 # The hub's integration tests require the normal executable too. Two rustc
 # processes for main.rs at once can exhaust a 16 GiB worker or the shared
 # desktop slice. For a plain suite, build the harness first, as dev-build
@@ -69,8 +82,12 @@ if [ "$1" = test ] && [[ "$PWD" = */native/host ]] && [ "${#j[@]}" -gt 0 ]; then
     harness_jobs=${j[1]}
     if [ -n "${BP_ON_BOAT:-}" ] && [ "$(bq_mem_gb)" -lt 20 ]; then harness_jobs=1; fi
     echo "cargo-q: compiling the hub harness before the integration executable (-j $harness_jobs)" >&2
+    oom0=$(oom_counts)
     run_cargo test -j "$harness_jobs" "${flags[@]}" --no-run --bin backplane-hub > "$t/harness.log" 2>&1 || {
       rc=$?; cat "$t/harness.log" >&2
+      # The compiler was killed, it did not reject the code: on a Boat box that is exit 95 (this box could not hold this job; scripts/lib-boat.sh
+      # may run it on another), never a pass and never the change's own failure (101). Here on the desktop the line is said and the code kept.
+      if [ "$rc" = 101 ] && compiler_killed "$t/harness.log" "$oom0" && [ -n "${BP_ON_BOAT:-}" ]; then rc=95; fi
     }
   fi
 fi
