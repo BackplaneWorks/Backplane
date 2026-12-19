@@ -12,6 +12,8 @@ pub struct PendingCtx {
     pub at: Point<Pixels>,
     pub is_schematic: bool,
     pub file: String,
+    /// the plot's key (`0|root|path`): what an Optimize tracks names to the hub
+    pub key: String,
     pub click_mm: (f32, f32),
     pub view_mm: [f32; 4],
     pub pick: super::plot::Pick,
@@ -966,6 +968,7 @@ pub fn format_plot_chat_context(
 pub fn plot_ctx_menu_items(
     is_schematic: bool,
     file: &str,
+    key: &str,
     card: Option<&super::plot::Card>,
     pick: Option<&super::plot::Pick>,
     click_mm: (f32, f32),
@@ -988,6 +991,13 @@ pub fn plot_ctx_menu_items(
             if let Some(n) = net {
                 let prompt = format!("{full_ctx}\nPlease rip up and cleanly reroute net {n} around this area:"); // i18n-ok: prompt sent to agent
                 items.push(super::ctxmenu::item(&crate::i18n::tf("gpui.plot.ctx.reroute.net", &[("net", n.into())]), super::ctxmenu::LOCAL_ASK_AI, &prompt, false));
+                // #2016 KiCad's Optimize Selected Tracks on the picked track's line, or on its whole net; the hub refills the pours and saves
+                if let Some(at) = optimize_point(key, c, pick, click_mm) {
+                    let layer = c.rows.iter().find(|r| r.0 == "layer").map(|r| r.1.trim()).unwrap_or("");
+                    let call = |scope: &str| serde_json::json!({"m": "kicad.optimize", "p": {"key": key, "kind": "track", "net": n, "layer": layer, "at": [at.0, at.1], "scope": scope}}).to_string();
+                    items.push(super::ctxmenu::item(&crate::i18n::t("gpui.plot.ctx.optimize.track"), super::ctxmenu::LOCAL_RPC, &call("line"), false));
+                    items.push(super::ctxmenu::item(&crate::i18n::tf("gpui.plot.ctx.optimize.net", &[("net", n.into())]), super::ctxmenu::LOCAL_RPC, &call("net"), false));
+                }
             }
         }
     }
@@ -997,12 +1007,29 @@ pub fn plot_ctx_menu_items(
     items
 }
 
+/// Where on a picked track an Optimize tracks names it (mm): on the stroke's segment nearest the click, the point nearest it kept off the
+/// segment's ends (its middle half), on a live board's track; None for
+/// anything else (a schematic, a version from history or a comparison, a pad, a via, a pour).
+pub fn optimize_point(key: &str, card: &super::plot::Card, pick: Option<&super::plot::Pick>, click_mm: (f32, f32)) -> Option<(f64, f64)> {
+    let mut k = key.splitn(3, '|'); let (kind, _root, path) = (k.next()?, k.next()?, k.next().unwrap_or(""));
+    if kind != "0" || path.starts_with("git\t") || path.starts_with("diff\n") || card.title.trim() != "track" { return None }
+    let p = pick.filter(|p| p.kind == 1 && p.pts.len() >= 4)?;
+    let (cx, cy) = (click_mm.0 as f64, click_mm.1 as f64);
+    let pts: Vec<(f64, f64)> = p.pts.chunks_exact(2).map(|q| (q[0] as f64 / 1000.0, q[1] as f64 / 1000.0)).collect();
+    pts.windows(2).map(|w| { let ((ax, ay), (bx, by)) = (w[0], w[1]); let (dx, dy) = (bx - ax, by - ay); let l2 = dx * dx + dy * dy;
+        let t = if l2 == 0.0 { 0.0 } else { (((cx - ax) * dx + (cy - ay) * dy) / l2).clamp(0.0, 1.0) }; let near = (ax + t * dx, ay + t * dy);
+        // (named away from the segment's ends: at a junction the other branches' tracks touch it there)
+        let t = t.clamp(0.25, 0.75); (near, (ax + t * dx, ay + t * dy)) })
+        .min_by(|a, b| ((a.0 .0 - cx).hypot(a.0 .1 - cy)).total_cmp(&(b.0 .0 - cx).hypot(b.0 .1 - cy)))
+        .map(|(_, (x, y))| ((x * 1e4).round() / 1e4, (y * 1e4).round() / 1e4))
+}
+
 /// Open a deferred right-click context menu once the hub's `kicad.info` card arrives for the right-clicked piece.
 pub fn flush_pending_ctx(app: &mut Backplane, slot: usize, cx: &mut Context<Backplane>) {
     let pending = app.screens.pv(slot).pending_ctx.take();
     let Some(p) = pending else { return };
     let card = app.screens.pv(slot).card.clone();
-    let items = plot_ctx_menu_items(p.is_schematic, &p.file, card.as_ref(), Some(&p.pick), p.click_mm, p.view_mm);
+    let items = plot_ctx_menu_items(p.is_schematic, &p.file, &p.key, card.as_ref(), Some(&p.pick), p.click_mm, p.view_mm);
     if !items.is_empty() {
         app.ctx_open(p.at, items, cx);
     }
@@ -1025,7 +1052,7 @@ fn right_click_at(app: &mut Backplane, slot: usize, key: &str, off: u32, pos: Po
             let already = app.screens.pv(slot).picked.as_ref() == Some(&p);
             let existing_card = if already { app.screens.pv(slot).card.clone() } else { None };
             if let Some(card) = existing_card {
-                let items = plot_ctx_menu_items(is_schematic, &file, Some(&card), Some(&p), click_mm, view_mm);
+                let items = plot_ctx_menu_items(is_schematic, &file, key, Some(&card), Some(&p), click_mm, view_mm);
                 app.ctx_open(pos, items, cx);
                 return;
             }
@@ -1034,7 +1061,7 @@ fn right_click_at(app: &mut Backplane, slot: usize, key: &str, off: u32, pos: Po
             let pv = app.screens.pv(slot);
             pv.card = None;
             pv.picked = Some(p.clone());
-            pv.pending_ctx = Some(PendingCtx { at: pos, is_schematic, file, click_mm, view_mm, pick: p.clone() });
+            pv.pending_ctx = Some(PendingCtx { at: pos, is_schematic, file, key: key.to_string(), click_mm, view_mm, pick: p.clone() });
             app.screens.pick_slot = Some(slot);
             let req = serde_json::json!({"key": key, "at": p.chunk, "idx": p.info});
             if slot >= 3 { dock_request(app, slot, "pick", req); }
@@ -1042,7 +1069,7 @@ fn right_click_at(app: &mut Backplane, slot: usize, key: &str, off: u32, pos: Po
         }
         None => {
             let card = app.screens.pv(slot).card.clone();
-            let items = plot_ctx_menu_items(is_schematic, &file, card.as_ref(), None, click_mm, view_mm);
+            let items = plot_ctx_menu_items(is_schematic, &file, key, card.as_ref(), None, click_mm, view_mm);
             app.ctx_open(pos, items, cx);
         }
     }
@@ -2589,7 +2616,19 @@ mod tests {
     #[test] fn pcb_right_click_menu_formats_trace_net_coords_and_view_region() {
         let card = super::super::plot::card("track;net=/DDR_DQ14;layer=In2.Cu;width=0.1").unwrap();
         let pick = super::super::plot::Pick { chunk: 2, info: 5, layer: 6, area: 900, kind: 1, pts: vec![142_350., 68_100., 142_350., 69_400.], r: 50. };
-        let items = plot_ctx_menu_items(false, "boards/bga-ddr3-tuned/bga-ddr3-tuned.kicad_pcb", Some(&card), Some(&pick), (142.35, 68.75), [139.2, 65.4, 148.9, 71.1]);
+        let key = "0|/proj|/proj/boards/bga-ddr3-tuned/bga-ddr3-tuned.kicad_pcb";
+        let all = plot_ctx_menu_items(false, "boards/bga-ddr3-tuned/bga-ddr3-tuned.kicad_pcb", key, Some(&card), Some(&pick), (142.40, 68.75), [139.2, 65.4, 148.9, 71.1]);
+        assert_eq!(all.len(), 6);
+        // #2016: Optimize tracks on the picked line (the point on its stroke nearest the click) or on its net, both as the hub's kicad.optimize
+        assert_eq!((all[2].label.as_str(), all[3].label.as_str()), ("Optimize track", "Optimize all /DDR_DQ14 tracks"));
+        let call: serde_json::Value = serde_json::from_str(&all[2].value).unwrap();
+        assert_eq!((all[2].action.as_str(), call), (super::super::ctxmenu::LOCAL_RPC, serde_json::json!({"m": "kicad.optimize", "p": {"key": key, "kind": "track", "net": "/DDR_DQ14", "layer": "In2.Cu", "at": [142.35, 68.75], "scope": "line"}})));
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&all[3].value).unwrap()["p"]["scope"], "net");
+        assert_eq!(optimize_point(key, &card, Some(&pick), (142.35, 68.0)), Some((142.35, 68.425)), "a click at an end names a point a quarter in");
+        for (k, c) in [("0|/proj|git\tg\tc\tb\t/proj/b.kicad_pcb", "track;net=A"), ("1|/proj|/proj/a.kicad_sch", "track;net=A"), (key, "via;net=A")] {
+            assert_eq!(optimize_point(k, &super::super::plot::card(c).unwrap(), Some(&pick), (142.4, 68.75)), None, "{k} {c}");
+        }
+        let items: Vec<_> = all.into_iter().filter(|i| i.action != super::super::ctxmenu::LOCAL_RPC).collect();
         assert_eq!(items.len(), 4);
         assert_eq!(items[0].label, "Send track (/DDR_DQ14) to chat\u{2026}");
         assert_eq!(items[0].action, super::super::ctxmenu::LOCAL_ASK_AI);
@@ -2608,7 +2647,7 @@ mod tests {
 
         // Schematic right-click omits PCB-only reroute shortcut and labels context as Schematic Selection
         let sch_card = super::super::plot::card("symbol;ref=U1;value=STM32MP157CAAx").unwrap();
-        let sch_items = plot_ctx_menu_items(true, "top.kicad_sch", Some(&sch_card), None, (50.0, 25.0), [10.0, 10.0, 90.0, 60.0]);
+        let sch_items = plot_ctx_menu_items(true, "top.kicad_sch", "1|/proj|/proj/top.kicad_sch", Some(&sch_card), None, (50.0, 25.0), [10.0, 10.0, 90.0, 60.0]);
         assert_eq!(sch_items.len(), 3);
         assert_eq!(sch_items[0].label, "Send symbol (U1) to chat\u{2026}");
         assert!(sch_items[0].value.starts_with("Schematic Selection (top.kicad_sch):"));

@@ -28,6 +28,42 @@ const ST: &str = "type.googleapis.com/kiapi.schematic.types.";
 /// placement is still read once, for where its pins are), and a footprint's value or reference is updated as that one field. Without it,
 /// today's way: the whole item KiCad placed, `footprint_field`, the whole footprint without its body.
 pub const FIELD_FIXES: &str = "api-field-fixes";
+/// The fork's capability (bp.13.8) for `kiapi.backplane.OptimizeTracks`: the router's Optimize Selected Tracks on given tracks, headless (#2016).
+pub const OPTIMIZE_TRACKS: &str = "optimize-tracks";
+const OPTIMIZE: &str = "OptimizeTracks";
+/// What an `optimize` op names: selectors ({kind: track|arc, ...match}), track or arc ids, and nets, parts or pads (the nets on them).
+#[derive(Debug, Default, PartialEq)]
+struct OptimizeTargets { sels: Vec<Value>, ids: Vec<String>, names: Vec<String> }
+/// A KiCad id: 8-4-4-4-12 hex.
+fn is_kiid(s: &str) -> bool { let p: Vec<&str> = s.split('-').collect(); p.len() == 5 && p.iter().zip([8, 4, 4, 4, 12]).all(|(x, n)| x.len() == n && x.chars().all(|c| c.is_ascii_hexdigit())) }
+fn optimize_targets(t: &Value) -> Result<OptimizeTargets, String> {
+    const SAY: &str = "optimize takes nets, parts, pads or track ids (\"/LED*\", [\"R3\", \"U1.4\"]), a selector {kind: \"track\", net, layer, near: [x, y, r]}, or \"selection\"";
+    let mut o = OptimizeTargets::default();
+    let list = match t { Value::Array(a) => a.clone(), Value::Null => vec![], x => vec![x.clone()] };
+    if list.is_empty() { return Err(SAY.into()) }
+    for x in list { match x {
+        Value::String(s) if s.trim().is_empty() || s == "selection" => return Err(SAY.into()),
+        Value::String(s) if is_kiid(&s) => o.ids.push(s),
+        Value::String(s) => o.names.push(s),
+        Value::Object(_) => { let mut sel = x; let kind = sel["kind"].as_str().unwrap_or("track").to_string();
+            if !matches!(kind.as_str(), "track" | "arc") { return Err(format!("optimize works on tracks and arcs, not `{kind}`")) }
+            sel["kind"] = json!(kind); o.sels.push(sel) }
+        _ => return Err(SAY.into()),
+    } }
+    Ok(o)
+}
+/// The board viewer's Optimize tracks (#2016, `kicad.optimize`): the op for the copper the person picked, from its card (`kind` track, its
+/// `net` and `layer`) and a point on it (`at`, mm): `scope` "net" every track of that net, else the picked track's line.
+pub fn viewer_optimize_op(p: &Value) -> Result<Value, String> {
+    // (an arc's line is one KiCad's optimizer leaves as it is)
+    if p["kind"].as_str().unwrap_or("track") != "track" { return Err("Pick a track to optimize".into()) }
+    let net = p["net"].as_str().unwrap_or("").trim(); if net.is_empty() { return Err("This track is on no net".into()) }
+    if p["scope"] == "net" { return Ok(json!({"optimize": {"kind": "track", "net": net}})) }
+    let (Some(x), Some(y)) = (p["at"][0].as_f64().filter(|v| v.is_finite()), p["at"][1].as_f64().filter(|v| v.is_finite())) else { return Err("Pick a track to optimize".into()) };
+    let mut sel = json!({"kind": "track", "net": net, "near": [x, y, 0.05]});
+    if let Some(l) = p["layer"].as_str().filter(|l| !l.is_empty()) { sel["layer"] = json!(l) }
+    Ok(json!({"optimize": sel}))
+}
 /// Rows one `find` answers with when no `limit` is given.
 pub const ROWS: usize = 200;
 /// The characters one `find` answers with at most (about six thousand tokens): a board's every pad near a point was fifty thousand, more than a
@@ -1620,7 +1656,7 @@ pub fn full_type(ty: &str) -> String {
             | "GetCustomDesignRules" | "SetCustomDesignRules" | "GetBoardOrigin" | "SetBoardOrigin" | "GetPadShapeAsPolygon" | "FlipItems" | "PlaceFootprintFromLibrary" | "GetBoardBoundingBox" | "ImportNetlist" | "GetGraphicsDefaults" => B,
         "GetSchematicHierarchy" | "GetSchematicNetlist" | "PlaceSymbolFromLibrary" => S,
         "EditCustomRules" | "GetNotices" | "GetAgentChanges" | "UndoAgentChange" => "kiapi.backplane.coedit.",
-        "SketchRoute" | "GetCapabilities" => "kiapi.backplane.",
+        "SketchRoute" | "GetCapabilities" | "OptimizeTracks" => "kiapi.backplane.",
         "GetItems" | "GetItemsById" | "CreateItems" | "UpdateItems" | "DeleteItems" | "BeginCommit" | "EndCommit" | "OpenDocument" | "CloseDocument" | "RevertDocument" | "SaveDocument" | "GetOpenDocuments" | "GetNetClasses" | "SetNetClasses"
             | "GetNetClassAssignments" | "SetNetClassAssignments" | "GetBoundingBox" | "GetTitleBlockInfo" | "SetTitleBlockInfo" | "GetPageSettings" | "SetPageSettings" | "GetTextVariables" | "SetTextVariables" | "ReloadLibrary" | "LoadAllLibraries" | "GetLibraryStatuses" | "GetVersion" | "Ping" => C,
         _ => return ty.to_string(),
@@ -2283,7 +2319,7 @@ impl Run<'_> {
         if self.closed { return Err("the document was closed by an earlier op".into()) }
         // what the check's `new` is about: the nets a route names, the parts placed, moved or set by reference, a new track's net; anything else
         // (a delete, a rule, a selector) has no such list, and then every new finding is this edit's
-        match verb(op) { "describe" | "find" | "corridor" | "route" | "place" | "check" | "reload_library" | "revert" | "close" | "lib_inspect" | "lib_search" | "lib_table" | "lib_items" | "lib_item" | "lib_save" | "lib_import" => {}
+        match verb(op) { "describe" | "find" | "corridor" | "route" | "optimize" | "place" | "check" | "reload_library" | "revert" | "close" | "lib_inspect" | "lib_search" | "lib_table" | "lib_items" | "lib_item" | "lib_save" | "lib_import" => {}
             "stackup" if !stackup::writes(&op["stackup"]) => {}
             "import_netlist" => if op["import_netlist"]["dry_run"].as_bool() != Some(true) { self.touch_all = true },
             "place_footprint" => for it in match &op["place_footprint"] { Value::Array(a) => a.clone(), o => vec![o.clone()] } {
@@ -2899,6 +2935,48 @@ impl Run<'_> {
                 let r = self.c.call("kiapi.backplane.coedit.EditCustomRules", json!({"board": self.doc, "upsert": up.into_iter().map(rule_msg).collect::<Result<Vec<_>, _>>()?, "remove": rm.iter().map(|r| r["remove"].clone()).collect::<Vec<_>>()})).await?;
                 if r["status"] == "CRS_INVALID" { return Err(format!("the rules do not parse: {}", r["error_text"].as_str().unwrap_or(""))) }
                 Ok(json!({"rules": r["rules"].as_array().into_iter().flatten().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>()})) }
+            // #2016: KiCad's own Optimize Selected Tracks (the fork's headless OptimizeTracks) on the lines of the tracks named, in this
+            // call's commit; the pours are refilled after it with the rest of the call's copper
+            "optimize" => {
+                if !self.board { return Err("optimize works on a board's tracks".into()) }
+                if !self.c.caps().iter().any(|c| c == OPTIMIZE_TRACKS) { return Err(format!("this KiCad runtime cannot optimize tracks (it lacks the `{OPTIMIZE_TRACKS}` capability): update KiCad's runtime")) }
+                let target = &op["optimize"];
+                let obtuse = op.get("obtuse").map(|v| v.as_bool().ok_or("optimize obtuse is true or false")).transpose()?.unwrap_or(false);
+                self.settle(i).await?;
+                let (ids, nets) = if target.as_str() == Some("selection") { (vec![], vec![]) } else {
+                    let picked = optimize_targets(target)?;
+                    // tracks and arcs, by selector ({kind, net, layer, near}: what the board viewer sends), by id, or by net (a part or pad: its nets)
+                    let mut raws: Vec<Value> = vec![];
+                    for sel in &picked.sels { for (raw, _) in self.pick(sel).await? { raws.push(raw) } }
+                    if !picked.ids.is_empty() || !picked.names.is_empty() {
+                        let mut all: Vec<Value> = vec![]; for kind in ["track", "arc"] { for (raw, _) in self.items(kind).await? { all.push(raw) } }
+                        if let Some(id) = picked.ids.iter().find(|x| !all.iter().any(|r| r["id"]["value"].as_str() == Some(x.as_str()))) { return Err(format!("no track or arc has the id {id}")) }
+                        let mut want: Vec<String> = vec![];
+                        for p in &picked.names {
+                            let mut of: Vec<String> = all.iter().filter_map(|r| r["net"]["name"].as_str()).filter(|n| !n.is_empty() && net_match(p, n)).map(str::to_string).collect();
+                            if of.is_empty() { let (r, pad) = p.rsplit_once('.').map_or((p.as_str(), None), |(r, n)| (r, Some(n)));
+                                for (fp, _) in self.items("footprint").await? { for row in pad_rows(&fp) { let (pr, net) = (row["ref"].as_str().unwrap_or(""), row["net"].as_str().unwrap_or(""));
+                                    if !net.is_empty() && !of.iter().any(|x| x == net) && (pr == p || (pr == r && pad == row["pad"].as_str())) { of.push(net.to_string()) } } } }
+                            if of.is_empty() { return Err(format!("no net, part or track matches `{p}`")) }
+                            want.extend(of);
+                        }
+                        raws.extend(all.into_iter().filter(|r| picked.ids.iter().any(|x| r["id"]["value"].as_str() == Some(x.as_str())) || r["net"]["name"].as_str().is_some_and(|n| want.iter().any(|w| w == n))));
+                    }
+                    let (mut ids, mut nets): (Vec<Value>, Vec<String>) = (vec![], vec![]);
+                    for raw in raws { let id = raw["id"].clone(); if id["value"].as_str().is_none_or(str::is_empty) || ids.contains(&id) { continue } ids.push(id);
+                        if let Some(n) = raw["net"]["name"].as_str().filter(|n| !n.is_empty() && !nets.iter().any(|x| x == n)) { nets.push(n.to_string()) } }
+                    if ids.is_empty() { return Err(format!("no track matches {target}")) }
+                    (ids, nets)
+                };
+                self.begin_update().await?;
+                let r = self.c.call(&format!("kiapi.backplane.{OPTIMIZE}"), json!({"board": self.doc, "items": ids, "require_obtuse_angles": obtuse})).await?;
+                self.cache.clear();
+                let n = |k: &str| r[k].as_i64().unwrap_or(0);
+                // (nothing changed: nothing of the check's is this op's)
+                if n("optimized") > 0 { self.refill_all = true; if nets.is_empty() { self.touch_all = true } else { self.touched.extend(nets) } }
+                Ok(json!({"considered": n("considered"), "optimized": n("optimized"), "skipped": n("skipped"), "skipped_diff_pair": n("skipped_diff_pair"), "skipped_arcs": n("skipped_arcs"),
+                    "skipped_locked": n("skipped_locked"), "tracks_removed": r["removed"].as_array().map_or(0, Vec::len), "tracks_added": r["changed"].as_array().map_or(0, Vec::len)}))
+            }
             "refill" => { self.wrote = true; self.end("CMA_COMMIT", "").await?; let zs = match &op["refill"] { Value::Array(a) => a.iter().map(|i| json!({"value": i})).collect(), _ => vec![] };
                 self.c.call(&format!("{B}RefillZones"), json!({"board": self.doc, "zones": zs})).await?; Ok(json!({"refilled": true})) }
             "reload_library" => {
@@ -3732,6 +3810,7 @@ mod tests {
                     "definition": {"id": msg["lib_id"], "items": [{"@type": format!("{BT}Pad"), "id": {"value": "np1"}, "number": "1", "net": {"name": ""}, "position": msg["position"]}]}}}),
                 "ReloadLibrary" if msg["nickname"].as_array().is_some_and(|a| a.contains(&json!("Missing"))) => json!({"code":"LCS_NOT_FOUND"}),
                 "ReloadLibrary" if msg["scope"] == "LTS_PROJECT" && msg["nickname"].as_array().is_some_and(|a| a.contains(&json!("GlobalOnly"))) => json!({"code":"LCS_NOT_FOUND"}),
+                "OptimizeTracks" => json!({"considered": msg["items"].as_array().map_or(0, Vec::len), "optimized": 1, "skipped": 0, "changed": [{"value": "t9"}], "removed": msg["items"].clone()}),
                 "ImportNetlist" => json!({"error_count": 0, "warning_count": 1, "new_footprint_count": 2, "report": "Updated 2 footprints"}),
                 "GetPageSettings" => json!({"page_size": "PS_A4", "orientation": "PO_LANDSCAPE"}),
                 "GetTitleBlockInfo" => json!({"title": "Old Title", "revision": "0.1", "company": "Old Co", "comment1": "Keep me"}),
@@ -3759,6 +3838,33 @@ mod tests {
     fn names(f: &Fake) -> Vec<String> { f.log.lock().unwrap().iter().map(|(t, _)| t.clone()).collect() }
     fn sent(f: &Fake, ty: &str) -> Value { f.log.lock().unwrap().iter().find(|(t, _)| t == ty).map(|(_, m)| m.clone()).unwrap_or(Value::Null) }
     fn go(f: &Fake, a: Value) -> Result<Value, String> { go_on(f, "/p/b.kicad_pcb", a) }
+    /// #2016: optimize names tracks (by net, selector, part, id or KiCad's selection), sends KiCad's OptimizeTracks inside the call's commit, and
+    /// refills every pour before the save; without the runtime's capability nothing is sent.
+    #[test] fn optimize_sends_the_tracks_in_the_commit_and_refills() {
+        let tail = |f: &Fake| names(f).into_iter().filter(|n| !matches!(n.as_str(), "GetOpenDocuments" | "OpenDocument" | "GetItems")).collect::<Vec<_>>();
+        let f = fake(None); let e = go(&f, json!({"ops": [{"optimize": "GND"}]})).unwrap_err();
+        assert!(e.contains("optimize-tracks"), "{e}"); assert!(!names(&f).iter().any(|n| n == "OptimizeTracks" || n == "SaveDocument"));
+        let ok = |ops: Value| { let mut f = fake(None); f.caps = vec![OPTIMIZE_TRACKS.into()]; let out = go(&f, json!({"ops": ops})); (f, out) };
+        for target in [json!("GND"), json!("GN*"), json!({"kind": "track", "layer": "F.Cu", "near": [150, 112.4, 0.1]}), json!(["R1"])] {
+            let (f, out) = ok(json!([{"optimize": target}])); let out = out.unwrap_or_else(|e| panic!("{target}: {e}"));
+            assert_eq!(tail(&f), ["BeginCommit", "OptimizeTracks", "EndCommit", "RefillZones", "SaveDocument"], "{target}");
+            assert_eq!(sent(&f, "OptimizeTracks")["items"], json!([{"value": "t1"}]), "{target}"); assert_eq!(sent(&f, "OptimizeTracks")["require_obtuse_angles"], false);
+            assert_eq!((out["results"][0]["optimized"].clone(), out["results"][0]["considered"].clone(), out["results"][0]["tracks_added"].clone()), (json!(1), json!(1), json!(1)), "{out}");
+        }
+        let (f, out) = ok(json!([{"optimize": "selection", "obtuse": true}])); out.unwrap();
+        assert_eq!(sent(&f, "OptimizeTracks")["items"], json!([])); assert_eq!(sent(&f, "OptimizeTracks")["require_obtuse_angles"], true);
+        for (bad, says) in [(json!("NOPE"), "no net, part or track matches `NOPE`"), (json!({"kind": "track", "near": [0, 0, 0.1]}), "no track matches"), (json!({"kind": "via"}), "not `via`"),
+            (json!("00000000-0000-0000-0000-000000000001"), "no track or arc has the id"), (json!([]), "optimize takes")] {
+            let (f, out) = ok(json!([{"optimize": bad}])); let e = out.unwrap_err(); assert!(e.contains(says), "{bad}: {e}"); assert!(!names(&f).iter().any(|n| n == "OptimizeTracks" || n == "SaveDocument"), "{bad}");
+        }
+        assert_eq!(viewer_optimize_op(&json!({"kind": "track", "net": "GND", "layer": "F.Cu", "at": [150.0, 112.4]})).unwrap(), json!({"optimize": {"kind": "track", "net": "GND", "layer": "F.Cu", "near": [150.0, 112.4, 0.05]}}));
+        assert_eq!(viewer_optimize_op(&json!({"kind": "track", "net": "GND", "scope": "net"})).unwrap(), json!({"optimize": {"kind": "track", "net": "GND"}}));
+        for bad in [json!({"kind": "via", "net": "GND", "at": [1, 2]}), json!({"kind": "track", "net": "", "at": [1, 2]}), json!({"kind": "track", "net": "GND"})] { assert!(viewer_optimize_op(&bad).is_err(), "{bad}") }
+        let (f, out) = ok(json!([viewer_optimize_op(&json!({"kind": "track", "net": "GND", "layer": "F.Cu", "at": [150.0, 112.4]})).unwrap()])); out.unwrap();
+        assert_eq!(sent(&f, "OptimizeTracks")["items"], json!([{"value": "t1"}]), "the viewer's pick finds its track");
+        assert_eq!(full_type("OptimizeTracks"), "kiapi.backplane.OptimizeTracks");
+        assert!(writes(&json!([{"optimize": "GND"}])));
+    }
     fn go_on(f: &Fake, path: &str, a: Value) -> Result<Value, String> { tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(run(f, path, &a)) }
 
     /// Kestrel reports 06 and 12.4: a set or move after a change KiCad shows only once the commit ends (a swap, an add) ends the commit

@@ -142,6 +142,11 @@ pub const OPS: &[OpDoc] = &[
             k("ripup", "true: take the nets' old tracks up first"), k("budget", "search seconds (60; 300 at most)"), k("atomic", "true: a failed net skips every change of this route")], true)
         .ex(&[r#"{"route": ["/SDA", "/SCL"], "layers": ["F.Cu"], "vias": false}"#, r#"{"route": ["/USB_D+", "/USB_D-"], "ripup": true, "atomic": true}"#])
         .notes(&["Answers per net: length, vias, layers, or `failed` with why. Do not work out track coordinates yourself."]),
+    OpDoc::new("optimize", "routing", On::Board, Mode::Commit, "KiCad's Optimize Selected Tracks on the lines of the tracks named: segments merged, corners straightened, pad entries cleaned; the pours refilled after.", "nets or parts: \"/LED*\", [\"R3\", \"U1.4\"]; track ids; {kind: \"track\", net, layer, near: [x, y, r]}; or \"selection\" (what is selected in KiCad)")
+        .top(&[k("obtuse", "true: keep the optimized lines to obtuse corners")], true)
+        .ex(&[r#"{"optimize": "/LED*"}"#, r#"{"optimize": {"kind": "track", "net": "/SDA", "layer": "F.Cu", "near": [120.5, 80.2, 0.1]}}"#])
+        .notes(&["Each track stands for its whole line (between pads, vias and junctions). Differential pair members, lines with arcs and locked lines are skipped; a line whose optimized form would collide is left as it is. Answers considered, optimized and skipped (with why)."])
+        .wants("optimize-tracks"),
     OpDoc::new("corridor", "routing", On::Board, Mode::Read, "Measure the free width of a straight cross-section against what a net or pair needs.", "{from, to, layer, net | nets, width?, gap?}")
         .arg(&[req("from", PT), req("to", PT), req("layer", "\"In2.Cu\""), k("net", "one net"), k("nets", "[\"D+\", \"D-\"] a pair"), k("width", "mm"), k("gap", "mm")], false)
         .ex(&[r#"{"corridor": {"from": [139.6, 20], "to": [139.6, 21], "layer": "In2.Cu", "nets": ["D+", "D-"]}}"#]),

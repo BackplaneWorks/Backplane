@@ -106,6 +106,16 @@ function segDist2D(px: number, py: number, ax: number, ay: number, bx: number, b
   return Math.hypot(px - ax - t * dx, py - ay - t * dy);
 }
 
+/** The point of segment a-b nearest p within its middle half (where Optimize tracks names a picked track). */
+export function segNearest2D(px: number, py: number, ax: number, ay: number, bx: number, by: number): [number, number] {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const l2 = dx * dx + dy * dy;
+  // (kept off the segment's ends, its middle half: at a junction the other branches' tracks touch it there)
+  const t = l2 > 0 ? Math.max(0.25, Math.min(0.75, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+  return [ax + t * dx, ay + t * dy];
+}
+
 function pointInPoly2D(pts: Float32Array, at: number, n: number, x: number, y: number): boolean {
   let inside = false;
   let j = n - 1;
@@ -123,6 +133,8 @@ function pointInPoly2D(pts: Float32Array, at: number, n: number, x: number, y: n
 export interface PickHit {
   at: number;
   idx: number;
+  /** A stroke's point nearest the click, in plot units (a track's: where Optimize tracks names it). */
+  on?: [number, number];
 }
 
 export interface Plot2DCallbacks {
@@ -659,6 +671,7 @@ export class Plot2DViewer {
         const p = ch.pieces[pi];
         if (wx < p.x0 - tol || wx > p.x1 + tol || wy < p.y0 - tol || wy > p.y1 + tol) continue;
         let dist = Infinity;
+        let near: [number, number] | undefined;
         if (p.kind === 2) {
           dist = Math.max(0, Math.hypot(wx - pts[p.at], wy - pts[p.at + 1]) - ch.r);
         } else if (p.kind === 0 && p.n >= 3) {
@@ -675,8 +688,9 @@ export class Plot2DViewer {
           dist = Math.max(0, Math.hypot(wx - pts[p.at], wy - pts[p.at + 1]) - ch.r);
         } else {
           for (let i = 1; i < p.n; i++) {
-            const d = segDist2D(wx, wy, pts[p.at + (i - 1) * 2], pts[p.at + (i - 1) * 2 + 1], pts[p.at + i * 2], pts[p.at + i * 2 + 1]);
-            if (d < dist) dist = d;
+            const [ax, ay, bx, by] = [pts[p.at + (i - 1) * 2], pts[p.at + (i - 1) * 2 + 1], pts[p.at + i * 2], pts[p.at + i * 2 + 1]];
+            const d = segDist2D(wx, wy, ax, ay, bx, by);
+            if (d < dist) { dist = d; near = segNearest2D(wx, wy, ax, ay, bx, by); }
           }
           dist = Math.max(0, dist - ch.r);
         }
@@ -691,7 +705,7 @@ export class Plot2DViewer {
           bestOn = on;
           bestArea = area;
           bestLayer = ch.layer;
-          best = { at: ci, idx: p.info };
+          best = near ? { at: ci, idx: p.info, on: near } : { at: ci, idx: p.info };
         }
       }
     }

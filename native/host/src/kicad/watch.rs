@@ -1187,7 +1187,7 @@ pub fn board_under_root(root: &str, board: &str) -> bool {
 }
 
 impl RpcHandler for KicadRpc {
-    fn methods(&self) -> &'static [&'static str] { &["kicad.redline", "kicad.watch", "kicad.watch.set", "kicad.refine", "kicad.big", "kicad.info", "kicad.warm", "kicad.probe", "kicad.open", "kicad.install", "viewer.state", "history.steps"] }
+    fn methods(&self) -> &'static [&'static str] { &["kicad.redline", "kicad.watch", "kicad.watch.set", "kicad.refine", "kicad.big", "kicad.info", "kicad.warm", "kicad.probe", "kicad.open", "kicad.install", "kicad.optimize", "viewer.state", "history.steps"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -1290,6 +1290,27 @@ impl RpcHandler for KicadRpc {
                 "kicad.probe" => {
                     let m = self.0.probe(who.client, &s("key"), &s("name"), &s("value")).await;
                     vec![json!({"t":"reply","id":id,"ok":true,"result":{"matches": m.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>()}})]
+                }
+                // #2016 the board viewer's Optimize tracks: KiCad's optimizer on the picked track's line (or its net), on the live board this client
+                // watches, through kicad_edit as the thread it shows (its one-writer lock; the pours refilled and the board saved after)
+                "kicad.optimize" => {
+                    let fail = |e: &str| vec![json!({"t":"reply","id":id,"ok":false,"error":e})];
+                    let key = s("key");
+                    let watched = self.0.st.lock().unwrap().subs.get(&who.client).is_some_and(|subs| subs.iter().any(|sub| sub.key == key));
+                    let file = self.0.st.lock().unwrap().srcs.get(&key).filter(|src| src.kind == 0).map(|src| src.file.clone());
+                    let Some(file) = file.filter(|f| watched && f.ends_with(".kicad_pcb") && hist_kind(f) == 0 && crate::files::threadpath::absolute(f)) else { return fail("Optimize works on the live board shown here") };
+                    let op = match super::kedit::viewer_optimize_op(p) { Ok(op) => op, Err(e) => return fail(&e) };
+                    // the thread the edit goes as: the one this connection shows (desktop), or the one a browser names; the board must be of its
+                    // project (its root, or its worktree's main copy), so a board of another project shown beside it is never saved as this thread
+                    let Some(thread) = crate::session::target_thread(who.client).or_else(|| Some(s("thread")).filter(|t| !t.is_empty())) else { return fail("Open the board in a thread") };
+                    let root = { let m = hub.model().await; m.threads.get(&thread).and_then(|t| if !t.worktree.is_empty() { Some(super::canonical::design_root(&t.worktree)) } else { m.projects.get(&t.project).filter(|p| !p.removed).map(|p| p.root.clone()) }) };
+                    if !root.is_some_and(|r| !r.is_empty() && super::is_under(&file, &r)) { return fail("That board is not of this thread's project") }
+                    let Some(ag) = super::bomedit::agents() else { return fail("The hub's agents are not running") };
+                    let (ok, r) = ag.tool_kicad_edit(&thread, &json!({"path": file, "ops": [op], "message": "Optimize tracks", "show": false, "person_seen": true, "check": false})).await;
+                    if !ok { return fail(r["error"].as_str().unwrap_or("Optimize failed")) }
+                    // optimized in KiCad but the pours or the save did not follow: said, never a success
+                    if let Some(e) = r["refill_error"].as_str().or(r["not_saved"].as_str()) { return fail(e) }
+                    vec![json!({"t":"reply","id":id,"ok":true,"result": r["results"][0].clone()})]
                 }
                 "kicad.redline" => {
                     let fail = |e: &str| vec![json!({"t":"reply","id":id,"ok":false,"error":e})];

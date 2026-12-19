@@ -102,6 +102,8 @@ async fn shown_to_person(gui: &embed::GuiRoute) -> bool {
 static AGENTS: OnceLock<Weak<crate::agents::Agents>> = OnceLock::new();
 /// The agents (for the schematic's named lock); main.rs gives them once they run.
 pub fn set_agents(a: &Arc<crate::agents::Agents>) { let _ = AGENTS.set(Arc::downgrade(a)); }
+/// The agents main.rs gave (None before they run): what a viewer action that edits a document goes through (one writer, its lock).
+pub fn agents() -> Option<Arc<crate::agents::Agents>> { AGENTS.get().and_then(Weak::upgrade) }
 
 /// The schematic the project's GUI KiCad has open. Err when it stays busy (a task running, AS_BUSY) past BUSY_WAIT: it may well have the
 /// schematic open, so the headless path never writes the file behind its back; the panel shows the edit as waiting.

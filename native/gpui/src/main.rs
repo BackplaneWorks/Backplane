@@ -336,6 +336,7 @@ impl Backplane {
             Event::Rpc("browser-teach",ok,why)=>if !ok {
                 if let Some((_,page))=&self.screens.browser { page.read(cx).tools.clone().update(cx,|t,cx|t.error(why,cx)); }
             },
+            Event::Rpc("ctx-rpc",ok,why)=>{if !ok {self.error=why;cx.notify();}},
             Event::Rpc("mgmt",ok,why)=>{self.screens.mgmt.error=if ok{String::new()}else{why};cx.notify();},
             Event::Rpc("models-fav",ok,why)=>self.picker_fav_replied(ok,&why,cx),
             Event::Rpc("models-fav-migrate",ok,why)=>self.picker_fav_migrate_replied(ok,&why,cx),
