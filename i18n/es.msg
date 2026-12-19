@@ -2518,6 +2518,8 @@ gpui.c.kicad.closing.ask = KiCad espera una respuesta antes de cerrarse: «{titl
 gpui.c.solid.load.big = Cargarlo de todos modos
 gpui.c.solid.loading.big = Cargándolo de todos modos…
 gpui.c.solid.big.next = Cargarlo puede tardar y usar mucha memoria.
+gpui.c.card.datasheet = Hoja de datos
+gpui.c.card.search.part = Buscar pieza
 
 # ---- gpui-d: setup, pairing, hubs, palette, picker, projects, composer, menus ----
 gpui.assets.missing = Faltan recursos en {dir}: {files}

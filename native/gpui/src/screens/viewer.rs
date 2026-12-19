@@ -1084,9 +1084,9 @@ fn plot_loading(cx: &mut Context<Backplane>, light: bool, slot: usize, viewer: &
 }
 /// Called from the warm-handoff `if editing` branch with `origin/main`'s exact signature; passes `editing = true` explicitly down to `plot_pane_inner`.
 fn plot_pane(cx: &mut Context<Backplane>, light: bool, slot: usize, open: &str, viewer: &Value, frame: Option<&super::plot::Frame>, pv: &mut super::plotview::PlotView, layers: bool, sheets: &[super::plot::Sheet], refs: &[(String, Vec<String>)], actions: Option<Header>) -> AnyElement {
-    plot_pane_inner(cx, light, slot, open, viewer, frame, pv, layers, sheets, refs, actions, true, None, None, None)
+    plot_pane_inner(cx, light, slot, open, viewer, frame, pv, layers, sheets, refs, actions, true, None, None, None, None)
 }
-pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: usize, open: &str, viewer: &Value, frame: Option<&super::plot::Frame>, pv: &mut super::plotview::PlotView, layers: bool, sheets: &[super::plot::Sheet], refs: &[(String, Vec<String>)], actions: Option<Header>, editing: bool, clock: Option<&mut super::panestate::LoadingClock>, retrying: Option<&std::collections::HashMap<String, std::time::Instant>>, last_retry: Option<std::time::Instant>) -> AnyElement {
+pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: usize, open: &str, viewer: &Value, frame: Option<&super::plot::Frame>, pv: &mut super::plotview::PlotView, layers: bool, sheets: &[super::plot::Sheet], refs: &[(String, Vec<String>)], actions: Option<Header>, editing: bool, clock: Option<&mut super::panestate::LoadingClock>, retrying: Option<&std::collections::HashMap<String, std::time::Instant>>, last_retry: Option<std::time::Instant>, reg: Option<&Reg>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let gerbers = viewer["gerbers"] == true;
     let say = super::panestate::loading_for(open, gerbers);
@@ -1250,7 +1250,7 @@ pub(super) fn plot_pane_inner(cx: &mut Context<Backplane>, light: bool, slot: us
     }
     // Legacy Split's panes (slots 1 and 2) show the probe chip in their top bar; standalone (slot 0) and docked tiles (slot >= 3) show the bottom-left inspector card.
     if let Some(card) = pv.card.clone().filter(|_| !pv.markup.open && shows_pick_card(slot)) {
-        area = area.child(pick_card_overlay(cx, light, &slot.to_string(), Some(slot), &card));
+        area = area.child(pick_card_overlay(cx, reg, light, &slot.to_string(), Some(slot), &card));
     }
     col = col.child(area.when(slot == 0 && !editing, |d| main_body(d)));
     if hb { col = col.child(super::histbar::bar_el(cx, light, pv, &vkey)); }
@@ -1277,19 +1277,22 @@ pub(super) fn solid_probe_card(viewer: &Value, mounted_cards: impl IntoIterator<
     Some(best)
 }
 
-/// Shared bottom-left part/net inspector overlay for 2D board/schematic panes and 3D board panes.
-pub(super) fn pick_card_overlay(cx: &mut Context<Backplane>, light: bool, id_suffix: &str, slot: Option<usize>, card: &super::plot::Card) -> Stateful<Div> {
+/// Shared bottom-left part/net inspector overlay for 2D board/schematic panes and 3D board panes. With the window's text registry (`reg`) its words
+/// select and copy as a document's do; each row has a copy button under the pointer, the head one copies the whole card, and a part with a
+/// datasheet or a part number gets Datasheet and Search part, opened in the system browser (issue #2581).
+pub(super) fn pick_card_overlay(cx: &mut Context<Backplane>, reg: Option<&Reg>, light: bool, id_suffix: &str, slot: Option<usize>, card: &super::plot::Card) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
     let words = probe_words(card);
     let full = std::iter::once(trs(&card.title)).chain(card.rows.iter().map(|(k, v)| format!("{}: {v}", trs(k)))).collect::<Vec<_>>().join("\n");
-    let mut name = div().id(SharedString::from(format!("pick-name-{id_suffix}"))).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.)).font_weight(FontWeight::BOLD).child(words.join(" · "));
+    let text = |s: String| -> AnyElement { match reg { Some(r) => timeline::line_text(r, light, s, ""), None => div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(s).into_any_element() } };
+    let mut name = div().id(SharedString::from(format!("pick-name-{id_suffix}"))).flex_1().min_w_0().overflow_hidden().text_size(crate::scale::tpx(12.)).font_weight(FontWeight::BOLD).child(text(words.join(" · ")));
     if let Some(s) = slot {
         name = name.cursor_pointer().tooltip(crate::keys::tip(&trs("Bring it into view"), "", light))
             .on_click(cx.listener(move |this, _, _, cx| { super::plotview::bring_into_view(this, s); cx.notify(); }));
     }
-    let mut box_ = div().id(SharedString::from(format!("pick-card-{id_suffix}"))).absolute().left_2().bottom_2().max_w(px(280.)).flex().flex_col().gap(px(2.)).px_2().py_1().text_size(crate::scale::tpx(11.)).border_1().border_color(c("accent")).bg(c("panel")).occlude()
-        .tooltip(crate::keys::tip(&full, "", light))
-        .child(div().flex().items_center().gap_2().child(name)
+    let mut box_ = div().id(SharedString::from(format!("pick-card-{id_suffix}"))).absolute().left_2().bottom_2().max_w(px(300.)).flex().flex_col().gap(px(2.)).px_2().py_1().text_size(crate::scale::tpx(11.)).border_1().border_color(c("accent")).bg(c("panel")).occlude()
+        .child(div().flex().items_center().gap_1().child(name)
+            .child(super::copyable::button(light, format!("pick-copy-{id_suffix}"), full.clone(), super::copyable::Opts { word: false, always: true }, cx))
             /* i18n-ok: Esc is a key name */ .child(div().id(SharedString::from(format!("pick-close-{id_suffix}"))).flex_none().p(px(2.)).cursor_pointer().hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip(&trs("Clear"), "Esc", light)).child(crate::art::icon("x", 12., c("dim")))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     for pv in this.screens.plots.mounted() { pv.card = None; pv.picked = None; pv.lit.clear(); }
@@ -1297,15 +1300,45 @@ pub(super) fn pick_card_overlay(cx: &mut Context<Backplane>, light: bool, id_suf
                     cx.notify();
                 }))));
     for (k, v) in card_rows(card) {
-        box_ = box_.child(div().flex().gap_2().child(div().w(crate::scale::tpx(58.)).flex_none().text_color(c("dim")).child(trs(&k))).child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(v)));
+        let shown = div().flex_1().min_w_0().child(text(v.clone()));
+        box_ = box_.child(div().flex().gap_2().child(div().w(crate::scale::tpx(64.)).flex_none().whitespace_nowrap().overflow_hidden().text_color(c("dim")).child(trs(&k)))
+            .child(div().flex_1().min_w_0().child(super::copyable::value(light, format!("pick-{k}-{id_suffix}"), shown, v, false, cx))));
     }
-    box_
+    let links = card_links(card);
+    if !links.is_empty() {
+        let mut row = div().flex().gap_1().pt(px(2.));
+        for (i, (label, url)) in links.into_iter().enumerate() {
+            let tip = url.clone();
+            row = row.child(div().id(SharedString::from(format!("pick-link-{i}-{id_suffix}"))).flex().items_center().gap_1().px_1().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel")))
+                .tooltip(crate::keys::tip(&tip, "", light))
+                .child(crate::art::icon(if label == CARD_DATASHEET { "file-text" } else { "search" }, 11., c("dim"))).child(trs(label))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| { cx.stop_propagation(); cx.open_url(&url) }));
+        }
+        box_ = box_.child(row);
+    }
+    match reg { Some(_) => doc_text(cx, box_), None => box_ }
+}
+/* i18n-ok: drawn through trs */ const CARD_DATASHEET: &str = "Datasheet";
+/* i18n-ok: drawn through trs */ const CARD_SEARCH: &str = "Search part";
+/// A part's card's links (issue #2581): its datasheet when the hub gave a web address for it, and a search for its LCSC number, else its part
+/// number (the BOM's Search on Web).
+pub fn card_links(card: &super::plot::Card) -> Vec<(&'static str, String)> {
+    let get = |k: &str| card.rows.iter().find(|r| r.0 == k).map(|r| r.1.trim().to_string()).filter(|v| !v.is_empty());
+    let mut v = vec![];
+    if let Some(d) = get("datasheet").filter(|d| (d.starts_with("https://") || d.starts_with("http://")) && !d.contains(char::is_whitespace)) { v.push((CARD_DATASHEET, d)); }
+    let search = match get("lcsc") {
+        Some(l) => Some(format!("https://www.lcsc.com/search?q={}", super::mgmt_bom::url_encode_query(&l))),
+        None => get("mpn").and_then(|m| super::mgmt_bom::web_search_url(&m, "")),
+    };
+    if let Some(u) = search { v.push((CARD_SEARCH, u)); }
+    v
 }
 
 /// Board or schematic: the plot the hub sent for this file.
-fn plot_page(cx: &mut Context<Backplane>, light: bool, open: &str, viewer: &Value, plot: &super::plot::Store, pv: &mut super::plotview::PlotView, actions: Header) -> AnyElement {
+fn plot_page(cx: &mut Context<Backplane>, reg: Option<&Reg>, light: bool, open: &str, viewer: &Value, plot: &super::plot::Store, pv: &mut super::plotview::PlotView, actions: Header) -> AnyElement {
     let last_retry = pv.last_retry;
-    plot_pane_inner(cx, light, 0, open, viewer, plot.frame.as_ref(), pv, true, &plot.sheets, &plot.sheet_refs, Some(actions), false, None, Some(&plot.retrying), last_retry)
+    plot_pane_inner(cx, light, 0, open, viewer, plot.frame.as_ref(), pv, true, &plot.sheets, &plot.sheet_refs, Some(actions), false, None, Some(&plot.retrying), last_retry, reg)
 }
 
 /// Split's panes by the words 0.14 kept (split.hide): "sch" the schematic, "pcb" the board, "3d" its 3D model.
@@ -1431,13 +1464,17 @@ fn split_bar(cx: &mut Context<Backplane>, light: bool, hide: &str, probed: Optio
     }
     pane_header(light, actions.identity, tools, actions.controls)
 }
-/// The card's rows beyond its head: what kind of piece (the info's title) and its footprint, layer and type, at most four (the ref, value and net are the head).
+/// The card's rows beyond its head: what kind of piece (the info's title), the part's numbers (MPN, LCSC) and its footprint, layer and type,
+/// at most four besides the numbers (the ref, value and net are the head; the datasheet is a link under them).
 pub fn card_rows(card: &super::plot::Card) -> Vec<(String, String)> {
     let get = |k: &str| card.rows.iter().find(|r| r.0 == k).map(|r| r.1.trim().to_string()).filter(|v| !v.is_empty());
     let mut v = vec![];
     if card.rows.iter().any(|r| r.0 == "ref" && !r.1.is_empty()) { v.push(("piece".to_string(), card.title.clone())); }
+    /* i18n-ok: row labels, drawn through trs */ let numbers: Vec<(String, String)> = [("mpn", "MPN"), ("lcsc", "LCSC")].iter().filter_map(|(k, l)| get(k).map(|x| (l.to_string(), x))).collect();
+    let n = numbers.len();
+    v.extend(numbers);
     for k in ["footprint", "layer", "type", "shape"] { if let Some(x) = get(k) { v.push((k.to_string(), x)); } }
-    v.truncate(4); v
+    v.truncate(4 + n); v
 }
 /// What the probe chip says: the part's reference (else what was tapped), its value and its net, as 0.14's Probe.label named a probe by its ref or net.
 pub fn probe_words(card: &super::plot::Card) -> Vec<String> {
@@ -1466,8 +1503,8 @@ fn split_page(cx: &mut Context<Backplane>, light: bool, viewer: &Value, plot: &s
     let pane = |id: &str, head: Div, body: AnyElement| crate::ui::with_rect(div().flex().flex_col().min_w_0().min_h_0().child(head).child(crate::ui::with_rect(div().relative().flex_1().min_h_0().min_w_0().child(body), || format!("tile-body:{id}"))), || format!("tile:{id}"));
     // the schematic pane's sheets (0.14's combo-sheets): the sheet on show in its head, the hierarchy in a menu under it
     let sheets_el = split_sheets(cx, light, &plot.sheets, &string(panes[0], "key"), sch_pv);
-    let sch = s_on.then(|| { /* i18n-ok: split_head draws the name through trs */ let h = split_head(cx, light, "sch", "Schematic", sheets_el); let b = plot_pane_inner(cx, light, 1, "schematic", panes[0], plot.frame_for(&string(panes[0], "key")), sch_pv, false, &plot.sheets, &plot.sheet_refs, None, false, Some(&mut *clock), Some(&plot.retrying), last_retry); pane("sch", h, b) });
-    let brd = b_on.then(|| { /* i18n-ok: split_head draws the name through trs */ let h = split_head(cx, light, "pcb", "Board", None); let b = plot_pane_inner(cx, light, 2, "board", panes[1], plot.frame_for(&string(panes[1], "key")), brd_pv, false, &[], &[], None, false, Some(&mut *clock), Some(&plot.retrying), last_retry); pane("pcb", h, b) });
+    let sch = s_on.then(|| { /* i18n-ok: split_head draws the name through trs */ let h = split_head(cx, light, "sch", "Schematic", sheets_el); let b = plot_pane_inner(cx, light, 1, "schematic", panes[0], plot.frame_for(&string(panes[0], "key")), sch_pv, false, &plot.sheets, &plot.sheet_refs, None, false, Some(&mut *clock), Some(&plot.retrying), last_retry, None); pane("sch", h, b) });
+    let brd = b_on.then(|| { /* i18n-ok: split_head draws the name through trs */ let h = split_head(cx, light, "pcb", "Board", None); let b = plot_pane_inner(cx, light, 2, "board", panes[1], plot.frame_for(&string(panes[1], "key")), brd_pv, false, &[], &[], None, false, Some(&mut *clock), Some(&plot.retrying), last_retry, None); pane("pcb", h, b) });
     let d3 = t_on.then(|| {
         let want3 = string(panes[2], "key");
         let empty3 = string(panes[2], "empty");
@@ -1710,7 +1747,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
                     .on_click(cx.listener(|this, _, _, cx| { let h = this.screens.kicad_window; this.kicad_popin(cx); if let Some(h) = h { let _ = h.update(cx, |_, w, _| w.remove_window()); } })))
                 .into_any_element()
         } else if let Some(f)=markup_frame.filter(|_|pv.markup.open) {
-            let overlay=plot_pane_inner(cx,light,0,open,viewer,Some(f),pv,true,&plot.sheets,&plot.sheet_refs,None,false,None,None,None);
+            let overlay=plot_pane_inner(cx,light,0,open,viewer,Some(f),pv,true,&plot.sheets,&plot.sheet_refs,None,false,None,None,None,None);
             div().flex_1().min_h_0().relative().child(div().absolute().inset_0().child(e))
                 .child(div().id("markup-editor").absolute().inset_0().occlude().flex().flex_col().bg(theme::color(light,"bg"))
                     .child(div().px_2().text_size(px(11.)).text_color(theme::color(light,"faint")).child(trs("Marking the saved design · Save in KiCad to include edits")))
@@ -1756,7 +1793,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
         else if open == "files" && viewer["files"].is_object() { let a = header(cx); super::filesui::files_page(cx, light, &viewer["files"], files_ui, a) }
         else if matches!(open, "image" | "pdf" | "text") && viewer["file"].is_object() { let a = acts(cx); super::filesui::preview_page(cx, reg, light, open, viewer, files_ui, images, target, a) }
         else if open == "review" && viewer["review"].is_object() { let a = header(cx); review_page(cx, reg, light, &viewer["review"], &mut pv.loading, a, review_panel) }
-        else if matches!(open, "board" | "schematic") { let a = header(cx); plot_page(cx, light, open, viewer, plot, pv, a) }
+        else if matches!(open, "board" | "schematic") { let a = header(cx); plot_page(cx, Some(reg), light, open, viewer, plot, pv, a) }
         else if open == "split" { let have = solid.map(|s| s.read(cx).shown_key().to_string()).unwrap_or_default(); let a = header(cx); let b = crate::viewers::boards::pane_tool(cx, light, viewer, &pv.boards); let lr = pv.last_retry; split_page(cx, light, viewer, plot, split_pv.unwrap(), &mut pv.loading, lr, solid, &have, b, a) }
         else if open == "mech" && !mech_native(thread) {
             let h = header(cx);
@@ -1846,7 +1883,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
             };
             let probe_card = (open == "3d" && ready).then(|| solid_probe_card(viewer, pv.card.clone())).flatten();
             let model = if let Some(card) = probe_card {
-                div().relative().flex_1().min_h_0().flex().flex_col().child(model).child(pick_card_overlay(cx, light, "3d", None, &card)).into_any_element()
+                div().relative().flex_1().min_h_0().flex().flex_col().child(model).child(pick_card_overlay(cx, Some(reg), light, "3d", None, &card)).into_any_element()
             } else {
                 model
             };
@@ -2310,6 +2347,18 @@ mod tests {
         let c = super::super::plot::card("pad 1;net=GND;type=smd;shape=custom;ref=H9;value=M2 standoff;footprint=SMTSO;layer=F.Cu").unwrap();
         let r = card_rows(&c);
         assert_eq!(r.len(), 4); assert_eq!(r[0], ("piece".to_string(), "pad 1".to_string())); assert_eq!(r[1].0, "footprint");
+        assert!(card_links(&c).is_empty(), "a part with no numbers and no datasheet has no links");
+    }
+    /// Issue #2581: a part's numbers are rows of their own (to copy), and its datasheet and a search for it are links.
+    #[test] fn a_parts_card_shows_its_numbers_and_links() {
+        let c = super::super::plot::card("pad 1;net=GND;type=smd;shape=custom;ref=R6;value=220k;footprint=R_0402;mpn=RC0402 FR;lcsc=C25768;datasheet=https://example.com/r.pdf?x=1;layer=F.Cu").unwrap();
+        let r = card_rows(&c);
+        assert_eq!(r.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["piece", "MPN", "LCSC", "footprint", "layer", "type"]);
+        assert_eq!(r[1].1, "RC0402 FR");
+        assert_eq!(card_links(&c), [(CARD_DATASHEET, "https://example.com/r.pdf?x=1".to_string()), (CARD_SEARCH, "https://www.lcsc.com/search?q=C25768".to_string())]);
+        // no LCSC number: the part number is searched; a datasheet that is not a web address is no link
+        let c = super::super::plot::card("symbol;ref=U1;value=LDO;mpn=AP2112K-3.3;datasheet=file:///x.pdf").unwrap();
+        assert_eq!(card_links(&c), [(CARD_SEARCH, "https://www.google.com/search?q=AP2112K-3.3".to_string())]);
     }
     #[test] fn the_probe_chip_names_a_part_by_its_reference() {
         let c = super::super::plot::card("fp_poly;ref=C5;value=47uF 100V;net=GND").unwrap();

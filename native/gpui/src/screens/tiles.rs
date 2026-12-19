@@ -217,9 +217,10 @@ pub(crate) fn page(app: &mut Backplane, cx: &mut Context<Backplane>, light: bool
                     picture["key"] = json!(key);
                     plot.frame_for(key).filter(|frame| frame.key == *key)
                 });
+                let reg = app.screens.reg.clone();
                 let pv = &mut app.screens.plots[slot];
                 super::viewer::plot_pane_inner(cx,light,slot,if kind == "gerbers" { "board" } else { kind },
-                    &picture,frame,pv,focused,&plot.sheets,&plot.sheet_refs,None,false,None,Some(&plot.retrying),pv.last_retry)
+                    &picture,frame,pv,focused,&plot.sheets,&plot.sheet_refs,None,false,None,Some(&plot.retrying),pv.last_retry,Some(&reg))
             } else { panestate::view(light,&PaneState::loading(panestate::loading_for(kind,kind == "gerbers")),None) }
         } else if let Some(page) = super::tile_pages::body_with_panel(&app.screens, thread, row, light, cx,
             if focused && kind == "review" { review_panel.take() } else { None }) {
@@ -227,7 +228,7 @@ pub(crate) fn page(app: &mut Backplane, cx: &mut Context<Backplane>, light: bool
         } else if let Some(solid) = app.screens.tile_solid(id) {
             let probe_card = (kind == "3d").then(|| super::viewer::solid_probe_card(viewer, app.screens.plots.mounted_cards())).flatten();
             if let Some(card) = probe_card {
-                div().relative().size_full().child(solid.clone()).child(super::viewer::pick_card_overlay(cx, light, id, None, &card)).into_any_element()
+                div().relative().size_full().child(solid.clone()).child(super::viewer::pick_card_overlay(cx, Some(&app.screens.reg.clone()), light, id, None, &card)).into_any_element()
             } else {
                 solid.clone().into_any_element()
             }

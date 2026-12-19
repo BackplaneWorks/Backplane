@@ -124,7 +124,19 @@ fn fp_ref_val<'s>(x: &'s Sx) -> (&'s str, &'s str) {
     let r = prop(x, "Reference"); let v = prop(x, "Value");
     (if r.is_empty() { fp_text_val(x, "reference") } else { r }, if v.is_empty() { fp_text_val(x, "value") } else { v })
 }
-fn info_footprint(x: &Sx) -> String { let (r, v) = fp_ref_val(x); format!("{}{}{}", kv("ref", r), kv("value", v), kv("footprint", x.arg(0))) }
+fn info_footprint(x: &Sx) -> String { let (r, v) = fp_ref_val(x); format!("{}{}{}{}", kv("ref", r), kv("value", v), kv("footprint", x.arg(0)), part_kv(x)) }
+/// Field names a part number goes by (case aside), as the BOM reads them (kicad/bom.rs).
+const MPN_FIELDS: [&str; 8] = ["mpn", "manufacturer_part_number", "manufacturer part number", "mfr pn", "mfr part number", "mfr. part #", "part number", "partnumber"];
+const LCSC_FIELDS: [&str; 6] = ["lcsc", "lcsc part", "lcsc part #", "lcsc part number", "jlcpcb part #", "jlc part"];
+/// A part's own numbers for its card: `;mpn=`, `;lcsc=` and `;datasheet=` (a web address only; KiCad's "~" and file paths are left out),
+/// from a footprint's or a symbol's properties. A value with the info's separators in it is left out rather than cut.
+pub fn part_kv(x: &Sx) -> String {
+    let named = |names: &[&str]| x.args().iter().find(|c| c.name() == "property" && names.iter().any(|n| c.arg(0).eq_ignore_ascii_case(n))).map(|c| c.arg(1).trim()).unwrap_or("");
+    fn clean(v: &str) -> &str { if v.contains([';', '\0', '\u{1}', '\n', '\r']) { "" } else { v } }
+    let ds = prop(x, "Datasheet").trim();
+    let web = (ds.starts_with("https://") || ds.starts_with("http://")) && !ds.contains(char::is_whitespace);
+    format!("{}{}{}", kv("mpn", clean(named(&MPN_FIELDS))), kv("lcsc", clean(named(&LCSC_FIELDS))), kv("datasheet", if web { clean(ds) } else { "" }))
+}
 
 /// Board.kind: "gr_line" -> 0 line, ... "poly" 4; "segment" 0, "arc" 1; anything else 9
 fn kind(name: &str) -> u8 {
@@ -372,6 +384,16 @@ mod tests {
         let x = parse(b"(footprint \"F\" (at 10 20 90))"); let (p, q) = (fp_place(&x), Place::new(10.0, 20.0, rad(90.0)));
         assert_eq!((p.x, p.y, p.c, p.s), (q.x, q.y, q.c, q.s));
         let x = parse(b"(footprint \"F\" (at 1 2 3) (transform (translate 0 0) (rotate 0)))"); let p = fp_place(&x); assert_eq!((p.x, p.y, p.c, p.s), (0.0, 0.0, 1.0, 0.0));
+    }
+    /// A tapped part's card carries its part number, LCSC number and datasheet address, under any of the names a BOM reads (issue #2581).
+    #[test] fn a_parts_card_carries_its_numbers_and_datasheet() {
+        let x = parse(b"(footprint \"R:R_0402\" (property \"Reference\" \"R6\") (property \"Value\" \"220k\") (property \"Datasheet\" \"https://example.com/r.pdf?x=1\") (property \"Manufacturer Part Number\" \"RC0402\") (property \"LCSC\" \"C25768\"))");
+        assert_eq!(info_footprint(&x), ";ref=R6;value=220k;footprint=R:R_0402;mpn=RC0402;lcsc=C25768;datasheet=https://example.com/r.pdf?x=1");
+        // KiCad's "no datasheet" (~), a file path and a value with the info's separator in it say nothing
+        for ds in ["~", "${KIPRJMOD}/r.pdf", "https://a;b"] {
+            let t = format!("(footprint \"F\" (property \"Reference\" \"U1\") (property \"Datasheet\" \"{ds}\") (property \"MPN\" \"A;B\"))");
+            assert_eq!(info_footprint(&parse(t.as_bytes())), ";ref=U1;footprint=F", "{ds}");
+        }
     }
     #[test] fn a_track_names_its_net_as_its_pads_do() {
         let fs: Vec<&[u8]> = vec![b"(net 0 \"\")", b"(net 12 \"GND\")", b"(segment (start 0 0) (end 1 0) (width 0.25) (layer \"B.Cu\") (net 12) (uuid \"s\"))", b"(via (at 1 1) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net 12) (uuid \"v\"))", b"(segment (start 0 0) (end 1 0) (width 0.25) (layer \"B.Cu\") (net \"VCC\") (uuid \"t\"))"];
