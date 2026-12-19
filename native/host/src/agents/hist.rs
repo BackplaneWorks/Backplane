@@ -56,7 +56,7 @@ pub async fn code_dir(hub: &crate::hub::Hub, th: &str, cwd: &str) -> String {
 /// GitJob checkpoint0: a new thread's first turn is checkpoint 0 (inside a git repository only).
 pub async fn checkpoint0(cwd: String, thread: String) { if cwd.is_empty() || crate::copy::on() || !fgit::is_repo(&cwd).await { return } if fgit::checkpoint_count(&cwd, &thread).await == 0 { let _ = fgit::checkpoint_capture(&cwd, &thread, 0).await; } }
 /// GitJob checkpoint: the work tree at a turn's end, as the next turn number.
-pub async fn checkpoint(cwd: String, thread: String) { if cwd.is_empty() || crate::copy::on() || !fgit::is_repo(&cwd).await { return } let n = fgit::checkpoint_count(&cwd, &thread).await; let _ = fgit::checkpoint_capture(&cwd, &thread, n).await; }
+pub async fn checkpoint(cwd: String, thread: String) { if cwd.is_empty() || crate::copy::on() || !fgit::is_repo(&cwd).await { return } let _ = fgit::checkpoint_next(&cwd, &thread).await; }
 
 #[cfg(test)]
 mod tests {

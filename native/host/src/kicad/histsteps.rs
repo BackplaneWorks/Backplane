@@ -394,6 +394,23 @@ const STEPS_LIMIT: Duration = Duration::from_secs(30);
 /// Which of `commits` the git dir `g` has (a read: rev-list of the commits themselves, missing ones ignored), None when it was not read by
 /// `until` (or within GIT_LIMIT). Killed with its future: a request given up or replaced leaves no git running.
 async fn have(g: &str, commits: &[String], until: Instant) -> Option<std::collections::HashSet<String>> {
+    // #2310: the commits a folder was found to have, kept (a step's commit stays: its steps ref holds it); a panel opened again, or
+    // asking again after a new step, starts no git when every commit asked for is known there
+    static FOUND: Mutex<Option<HashMap<String, (Instant, std::collections::HashSet<String>)>>> = Mutex::new(None);
+    const KEPT: Duration = Duration::from_secs(600);
+    {
+        let f = FOUND.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, h)) = f.as_ref().and_then(|m| m.get(g)) { if at.elapsed() < KEPT && commits.iter().all(|c| h.contains(c)) { return Some(commits.iter().cloned().collect()) } }
+    }
+    let got = have_git(g, commits, until).await?;
+    let mut f = FOUND.lock().unwrap_or_else(|e| e.into_inner()); let m = f.get_or_insert_with(Default::default);
+    if m.len() > 64 { m.clear() }
+    let e = m.entry(g.to_string()).or_insert_with(|| (Instant::now(), Default::default()));
+    if e.0.elapsed() >= KEPT { *e = (Instant::now(), Default::default()) }
+    e.1.extend(got.iter().cloned());
+    Some(got)
+}
+async fn have_git(g: &str, commits: &[String], until: Instant) -> Option<std::collections::HashSet<String>> {
     let left = until.saturating_duration_since(Instant::now()).min(GIT_LIMIT);
     if left.is_zero() { return None }
     let g = norm_win_sep(cfg!(windows), g);

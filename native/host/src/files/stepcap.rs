@@ -1,0 +1,169 @@
+//! Git.step.capture in the hub (#2310), for a folder inside a git repository: what scripts/step.sh does there, with git started directly
+//! and only where a git is needed. Through sh a step was bp-sh, sh and some 75 more processes (18 of them git), 1.2 s after every tool call
+//! on a Windows machine with Defender on; here it is three reads at once, then `add`, `write-tree` and, when the files changed, the commit,
+//! its ref and its file list. A folder outside git (its steps in `.backplane/history.git`, the trust registry) is still the script's: `capture`
+//! answers None for it.
+//!
+//! The answer is the script's, line for line: the step's commit, the one before (or nothing), the git dir and the top, then
+//! `git diff-tree -r -z --no-commit-id --name-status --root`; "" when nothing changed or there is nothing to step.
+use super::git::{self, Ran};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// The KiCad pattern and Altium's (any case), as step.sh names them.
+const SPEC: &str = "*.kicad_[ps][cr][boh]";
+const ALTIUM: [(&str, &str); 3] = [(":(icase)*.pcbdoc", ".pcbdoc"), (":(icase)*.schdoc", ".schdoc"), (":(icase)*.prjpcb", ".prjpcb")];
+/// Left out of every step: KiCad's autosaves and backups, Altium's own History/ backups (a KiCad file in a folder of that name stays).
+const EXCLUDE: [&str; 8] = [":(exclude)*_autosave-*", ":(exclude)*-backups/*", ":(exclude,icase)History/*.schdoc", ":(exclude,icase)*/History/*.schdoc",
+    ":(exclude,icase)History/*.pcbdoc", ":(exclude,icase)*/History/*.pcbdoc", ":(exclude,icase)History/*.prjpcb", ":(exclude,icase)*/History/*.prjpcb"];
+const BACKPLANE: [(&str, &str); 4] = [("GIT_AUTHOR_NAME", "Backplane"), ("GIT_AUTHOR_EMAIL", "backplane@localhost"), ("GIT_COMMITTER_NAME", "Backplane"), ("GIT_COMMITTER_EMAIL", "backplane@localhost")];
+
+/// `name` (a file name, no folder) is one SPEC matches: `.kicad_` then [ps][cr][boh].
+fn kicad(path: &str) -> bool {
+    let Some(i) = path.rfind(".kicad_") else { return false };
+    let e = path[i + 7..].as_bytes();
+    e.len() == 3 && b"ps".contains(&e[0]) && b"cr".contains(&e[1]) && b"boh".contains(&e[2])
+}
+/// Which patterns the listed paths match (step.sh: a pattern that matches nothing makes `git add` refuse): SPEC, then each of Altium's.
+pub fn specs_of<'a>(paths: impl Iterator<Item = &'a str>) -> Vec<&'static str> {
+    let mut hit = [false; 4];
+    for p in paths {
+        let low = p.to_ascii_lowercase();
+        let mut any = false;
+        for (i, (_, ext)) in ALTIUM.iter().enumerate() { if low.ends_with(ext) { hit[i + 1] = true; any = true } }
+        // git listed it, so some pattern matched: when it is no Altium file, the KiCad one did (whatever case git compared in)
+        if kicad(p) || !any { hit[0] = true }
+    }
+    std::iter::once(SPEC).chain(ALTIUM.iter().map(|x| x.0)).zip(hit).filter_map(|(s, h)| h.then_some(s)).collect()
+}
+
+/// step.sh's `find`: a design file within four folders of `dir`, hidden folders (but `.` itself), node_modules and photo/music libraries
+/// not looked in. Only asked when the thread has no steps and git tracks no design file.
+pub fn design_file_near(dir: &Path) -> bool {
+    fn pruned(name: &str) -> bool {
+        let l = name.to_ascii_lowercase();
+        name.starts_with('.') || name == "node_modules" || [".photoslibrary", ".photolibrary", ".migratedphotolibrary", ".tvlibrary", ".musiclibrary"].iter().any(|x| l.ends_with(x))
+            || l.starts_with("photo booth library") || l == "addressbook"
+    }
+    fn design(name: &str) -> bool {
+        let l = name.to_ascii_lowercase();
+        name.ends_with(".kicad_pcb") || name.ends_with(".kicad_sch") || name.ends_with(".kicad_pro") || [".pcbdoc", ".schdoc", ".prjpcb"].iter().any(|x| l.ends_with(x))
+    }
+    fn walk(d: &Path, depth: usize) -> bool {
+        let Ok(rd) = std::fs::read_dir(d) else { return false };
+        let mut subs = vec![];
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(t) = e.file_type() else { continue };
+            if t.is_dir() { if !pruned(&name) { subs.push(e.path()) } } else if design(&name) { return true }
+        }
+        depth < 4 && subs.iter().any(|s| walk(s, depth + 1))
+    }
+    walk(dir, 1)
+}
+
+/// What a step's private index held when this hub last added the tracked design files to it: their list, and the index's own size and
+/// time after. The same list and an index nobody else wrote since: they are in it already, and `add -f` is not started again.
+static FORCED: std::sync::Mutex<Option<HashMap<String, (u64, Stamp)>>> = std::sync::Mutex::new(None);
+type Stamp = (u64, Option<std::time::SystemTime>);
+fn stamp(p: &str) -> Option<Stamp> { let m = std::fs::metadata(p).ok()?; Some((m.len(), m.modified().ok())) }
+fn list_hash(v: &[String]) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); v.hash(&mut h); h.finish() }
+
+/// One step at a time for each private index in this hub; step.sh's `mkdir` lock beside it keeps out a script running there too.
+fn local_lock(idx: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    static L: std::sync::Mutex<Option<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>> = std::sync::Mutex::new(None);
+    let mut g = L.lock().unwrap_or_else(|e| e.into_inner());
+    g.get_or_insert_with(Default::default).entry(idx.to_string()).or_default().clone()
+}
+/// step.sh's lock folder (`<git dir>/backplane-<name>.steps.lock`, our pid inside), removed when dropped. Taken over when its owner is
+/// gone or it is older than a step can take; given up after a minute, as the script does (the step is then left out).
+struct DirLock(PathBuf);
+impl Drop for DirLock { fn drop(&mut self) { if std::fs::read_to_string(self.0.join("pid")).ok().as_deref().map(str::trim) == Some(&std::process::id().to_string()) { let _ = std::fs::remove_dir_all(&self.0); } } }
+async fn dir_lock(p: PathBuf) -> Option<DirLock> {
+    for _ in 0..600 {
+        if std::fs::create_dir(&p).is_ok() { let _ = std::fs::write(p.join("pid"), std::process::id().to_string()); return Some(DirLock(p)) }
+        let owner: Option<u32> = std::fs::read_to_string(p.join("pid")).ok().and_then(|s| s.trim().parse().ok());
+        let old = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > std::time::Duration::from_secs(120));
+        // a pid of another hub or a script (on Windows an MSYS pid, not one OpenProcess knows): only age decides for it
+        if old || owner.is_some_and(|o| o != std::process::id() && !cfg!(windows) && !crate::plat::proc::alive(o)) { let _ = std::fs::remove_dir_all(&p); continue }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    None
+}
+
+fn ok(r: &Ran) -> Option<String> { (r.code == 0).then(|| r.out.trim().to_string()) }
+
+/// The step, or None when the script must take it (no git repository here, or git's environment points elsewhere).
+pub async fn capture(cwd: &str, name: &str) -> Option<String> {
+    let d = git::dirs_of(cwd).await?;
+    // step.sh's top: as opened when that is the same folder (dirs_of), and its git dir spelled through that top too
+    let gd = match d.common.strip_suffix("/.git") { Some(real) if d.common.starts_with(real) && !d.top.is_empty() && real != d.top && same_dir(real, &d.top) => format!("{}/.git", d.top), _ => d.common.clone() };
+    let pd = d.git_dir.clone();
+    let reference = format!("refs/backplane/checkpoints/{name}/steps");
+    let idx = format!("{pd}/backplane-{name}.steps.index");
+    let mut pathspecs: Vec<&str> = vec![SPEC]; pathspecs.extend(ALTIUM.iter().map(|x| x.0));
+    let mut ls: Vec<&str> = vec!["ls-files", "-z", "-t", "--cached", "--others", "--exclude-standard", "--"]; ls.extend(&pathspecs);
+    // three reads at once: the repository's own filters (blanked for `add`), the step ref with its tree, and the design files
+    let fer = ["for-each-ref", "--format=%(objectname) %(tree)", reference.as_str()];
+    let (safe, tip, listed) = tokio::join!(
+        git::safe_env(cwd),
+        git::proc_ro("git", &fer, cwd, &[]),
+        git::run_stdout_bytes_ro(cwd, &ls),
+    );
+    let (prev, prev_tree) = match ok(&tip) { Some(t) => { let mut w = t.split_whitespace(); (w.next().unwrap_or("").to_string(), w.next().unwrap_or("").to_string()) } None => return None };
+    let listed = listed.ok()?;
+    let (mut cached, mut others, mut seen): (Vec<String>, Vec<String>, HashSet<String>) = (vec![], vec![], HashSet::new());
+    for e in listed.split(|b| *b == 0).filter(|e| e.len() > 2) {
+        let (tag, path) = (e[0], String::from_utf8_lossy(&e[2..]).into_owned());
+        if tag == b'?' { others.push(path) } else if seen.insert(path.clone()) { cached.push(path) } // an unmerged file is listed once a stage
+    }
+    // nothing to step: no steps yet, no design file git tracks and none on disk near (step.sh's gate)
+    if prev.is_empty() && cached.is_empty() { let dir = PathBuf::from(cwd); if !tokio::task::spawn_blocking(move || design_file_near(&dir)).await.unwrap_or(false) { return Some(String::new()) } }
+    let specs = specs_of(cached.iter().chain(others.iter()).map(String::as_str));
+    if specs.is_empty() { return Some(String::new()) }
+    let held = local_lock(&idx); let _held = held.lock().await;
+    let Some(_lock) = dir_lock(PathBuf::from(format!("{pd}/backplane-{name}.steps.lock"))).await else { return Some(String::new()) };
+    let _ = std::fs::remove_file(format!("{idx}.lock"));
+    let env: Vec<(&str, &str)> = safe.iter().map(|(k, v)| (k.as_str(), v.as_str())).chain([("GIT_INDEX_FILE", idx.as_str())]).collect();
+    // the tracked design files, ignored or not, into the step's index (`git ls-files | xargs git add -f`); not again while it holds them
+    let h = list_hash(&cached);
+    let same = FORCED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&idx).copied()).is_some_and(|(lh, st)| lh == h && stamp(&idx) == Some(st));
+    if !cached.is_empty() && !same {
+        let mut stdin = Vec::new(); for p in &cached { stdin.extend_from_slice(p.as_bytes()); stdin.push(0) }
+        let _ = git::proc_in("git", &["--literal-pathspecs", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], cwd, &env, &stdin).await;
+    }
+    let mut add: Vec<&str> = vec!["add", "-A", "--"]; add.extend(&specs); add.extend(EXCLUDE);
+    let _ = git::proc("git", &add, cwd, &env).await;
+    let tree = ok(&git::proc("git", &["write-tree"], cwd, &env).await)?;
+    if let Some(st) = stamp(&idx) { FORCED.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(idx.clone(), (h, st)); }
+    if if prev.is_empty() { tree == empty_tree(&tree) } else { tree == prev_tree } { return Some(String::new()) }
+    let mut ct: Vec<&str> = vec!["commit-tree", "--no-gpg-sign", "-m", "backplane step"]; if !prev.is_empty() { ct.extend(["-p", prev.as_str()]) } ct.push(&tree);
+    let c = ok(&git::proc("git", &ct, cwd, &BACKPLANE).await)?;
+    let zero = "0".repeat(c.len());
+    ok(&git::proc("git", &["update-ref", &reference, &c, if prev.is_empty() { &zero } else { &prev }], cwd, &[]).await)?;
+    let mut dt: Vec<&str> = vec!["diff-tree", "-r", "-z", "--no-commit-id", "--name-status", "--root"]; if !prev.is_empty() { dt.push(&prev) } dt.push(&c);
+    let files = git::run_stdout_bytes_ro(cwd, &dt).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    Some(format!("{c}\n{prev}\n{gd}\n{}\n{files}", d.top))
+}
+/// The empty tree of the hash `like` is spelled in (`git hash-object -t tree /dev/null`).
+fn empty_tree(like: &str) -> &'static str { if like.len() == 64 { "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" } else { "4b825dc642cb6eb9a060e54bf8d69288fbee4904" } }
+fn same_dir(a: &str, b: &str) -> bool { matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn the_patterns_a_step_adds_are_the_ones_that_match() {
+        assert_eq!(specs_of(["b.kicad_pcb", "s.kicad_sch", "p.kicad_pro"].into_iter()), vec![SPEC]);
+        assert_eq!(specs_of(["hw/Board.PcbDoc", "x.KICAD_PCB"].into_iter()), vec![SPEC, ":(icase)*.pcbdoc"], "an upper-case KiCad name git listed is still KiCad's");
+        assert_eq!(specs_of(["a.SchDoc", "b.PRJPCB"].into_iter()), vec![":(icase)*.schdoc", ":(icase)*.prjpcb"]);
+        assert!(specs_of(std::iter::empty()).is_empty());
+        assert!(kicad("a/b.kicad_sch") && kicad("x.kicad_pro") && kicad("x.kicad_prl") == false && !kicad("x.kicad_pcb.bak"));
+    }
+    #[test] fn a_design_file_is_found_within_four_folders_but_not_in_hidden_ones() {
+        let d = crate::plat::tmp::dir("stepcap-near");
+        assert!(!design_file_near(&d));
+        std::fs::create_dir_all(d.join(".hidden")).unwrap(); std::fs::write(d.join(".hidden/b.kicad_pcb"), "").unwrap(); assert!(!design_file_near(&d));
+        std::fs::create_dir_all(d.join("a/b/c/d/e")).unwrap(); std::fs::write(d.join("a/b/c/d/e/x.kicad_sch"), "").unwrap(); assert!(!design_file_near(&d), "five folders down");
+        std::fs::write(d.join("a/b/c/x.SchDoc"), "").unwrap(); assert!(design_file_near(&d));
+    }
+}
