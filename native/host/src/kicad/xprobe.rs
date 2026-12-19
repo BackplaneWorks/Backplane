@@ -857,6 +857,11 @@ mod tests {
         std::fs::write(dir.join("build/ignored.kicad_pro"), "{}").unwrap();
         std::fs::write(dir.join("venv/ignored.kicad_pro"), "{}").unwrap();
 
+        // Linux can coalesce the fixture setup and the later file creation
+        // into the same mtime tick. Give this mtime-based test a known
+        // baseline without sleeping or touching the cache after the scan.
+        #[cfg(target_os = "linux")]
+        std::fs::File::open(&dir).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
         let root = dir.to_string_lossy().to_string();
         let w0 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
         let t_cold = std::time::Instant::now();
