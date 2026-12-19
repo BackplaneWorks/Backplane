@@ -99,9 +99,15 @@ pub fn raw_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(p)
 }
 /// The first lines of a text file for the preview, bounded.
+/// Reads only the first `max` bytes; the same bytes `read` would have given cut at `max`, decoded the same lossy way.
 pub fn read_text(root: &Path, rel: &str, max: usize) -> Result<String, String> {
-    let b = read(root, rel)?; let cut = b.len().min(max);
-    Ok(String::from_utf8_lossy(&b[..cut]).into_owned())
+    use std::io::Read;
+    let p = raw_path(root, rel)?;
+    let len = std::fs::symlink_metadata(&p).map_err(|_| "no such file".to_string())?.len();
+    if len as usize > MAX_WRITE { return Err("too large to download here".into()) }
+    let mut b = Vec::with_capacity((len as usize).min(max));
+    std::fs::File::open(&p).map_err(|e| e.to_string())?.take(max as u64).read_to_end(&mut b).map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&b).into_owned())
 }
 
 
@@ -290,5 +296,19 @@ mod tests {
             assert!(!r.join("notes ").exists());
         }
         let _ = std::fs::remove_dir_all(&b);
+    }
+    #[test] fn read_text_bounds_read_to_max_bytes() {
+        let b = tmp("bounded");
+        std::fs::write(b.join("big.txt"), "abcdefghij0123456789").unwrap();
+        assert_eq!(read_text(&b, "big.txt", 10).unwrap(), "abcdefghij");
+        assert_eq!(read_text(&b, "big.txt", 100).unwrap(), "abcdefghij0123456789");
+        // a cut inside a character decodes as before: the partial bytes become one U+FFFD
+        std::fs::write(b.join("u.txt"), "aé€z").unwrap();
+        for max in 0..=8 { let all = std::fs::read(b.join("u.txt")).unwrap(); let cut = all.len().min(max);
+            assert_eq!(read_text(&b, "u.txt", max).unwrap(), String::from_utf8_lossy(&all[..cut]), "max {max}"); }
+        assert_eq!(read_text(&b, "u.txt", 2).unwrap(), "a\u{FFFD}");
+        assert!(read_text(&b, "missing.txt", 10).is_err());
+        std::fs::write(b.join("huge.bin"), vec![b'x'; MAX_WRITE + 1]).unwrap();
+        assert_eq!(read_text(&b, "huge.bin", 10).unwrap_err(), "too large to download here");
     }
 }
