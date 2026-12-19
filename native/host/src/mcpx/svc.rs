@@ -27,7 +27,16 @@ pub struct Mcpx {
     scan: Mutex<Value>,
     /// the last refusal of a desktop press, said at the top of the page until the next press
     notice: Mutex<String>,
+    /// itself, for the coalesced state.json write and page refresh after a tool call (`flush_soon`)
+    me: Weak<Mcpx>,
+    /// a flush is waiting; calls meanwhile change `st` and leave the write to it
+    flush_pending: std::sync::atomic::AtomicBool,
+    /// one writer of state.json (and its .tmp) at a time
+    saving: Mutex<()>,
+    #[cfg(test)] saves: std::sync::atomic::AtomicUsize,
 }
+/// How long tool calls are gathered before state.json is written and the page refreshed once.
+const FLUSH_AFTER: std::time::Duration = std::time::Duration::from_millis(750);
 static ME: OnceLock<Arc<Mcpx>> = OnceLock::new();
 pub fn get() -> Option<Arc<Mcpx>> { ME.get().cloned() }
 /// This machine's name, for "runs on <name>".
@@ -50,7 +59,8 @@ pub(super) fn service(hub: &Arc<Hub>, ag: Weak<Agents>, user_home: PathBuf) -> A
     let st: HashMap<String, St> = std::fs::read_to_string(home.join("mcp/state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let oauth = OAuthManager::new(home.clone(), hub.clone());
     hub.register_http(Arc::new(oauth::CallbackRoute(Arc::downgrade(&oauth))));
-    let m = Arc::new(Mcpx { hub: hub.clone(), ag, oauth: oauth.clone(), list: Mutex::new(List::load(&home)), home, user_home, st: Mutex::new(st), checking: Default::default(), auth_asks: Default::default(), scan: Mutex::new(Value::Null), notice: Default::default() });
+    let m = Arc::new_cyclic(|me| Mcpx { hub: hub.clone(), ag, oauth: oauth.clone(), list: Mutex::new(List::load(&home)), home, user_home, st: Mutex::new(st), checking: Default::default(), auth_asks: Default::default(), scan: Mutex::new(Value::Null), notice: Default::default(),
+        me: me.clone(), flush_pending: Default::default(), saving: Default::default(), #[cfg(test)] saves: Default::default() });
     {
         let mw = Arc::downgrade(&m);
         oauth.set_on_change(Arc::new(move |sid: &str| {
@@ -95,7 +105,11 @@ impl Mcpx {
     pub fn list(&self) -> List { self.list.lock().unwrap().clone() }
     pub fn st(&self, id: &str) -> St { self.st.lock().unwrap().get(id).cloned().unwrap_or_default() }
     pub fn checking(&self, id: &str) -> bool { self.checking.lock().unwrap().contains(id) }
-    fn save_st(&self) { let t = serde_json::to_string(&*self.st.lock().unwrap()).unwrap_or_default(); let p = self.home.join("mcp/state.json"); let _ = std::fs::create_dir_all(self.home.join("mcp")); let tmp = p.with_extension("tmp"); if std::fs::write(&tmp, t).is_ok() { let _ = crate::plat::fs::rename(tmp, p); } }
+    fn save_st(&self) {
+        let _w = self.saving.lock().unwrap_or_else(|e| e.into_inner()); // the snapshot is taken inside, so the last write is the newest state
+        #[cfg(test)] self.saves.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let t = serde_json::to_string(&*self.st.lock().unwrap()).unwrap_or_default(); let p = self.home.join("mcp/state.json"); let _ = std::fs::create_dir_all(self.home.join("mcp")); let tmp = p.with_extension("tmp"); if std::fs::write(&tmp, t).is_ok() { let _ = crate::plat::fs::rename(tmp, p); }
+    }
 
     /// Changes the list: `f` edits a copy; it is kept only when every server is valid, then saved and shown.
     pub async fn change<T>(&self, f: impl FnOnce(&mut List) -> Result<T, String>) -> Result<T, String> {
@@ -323,13 +337,27 @@ impl Mcpx {
     pub fn used(&self, id: &str, tool: &str, ok: bool, err: &str) {
         { let mut m = self.st.lock().unwrap(); let e = m.entry(id.to_string()).or_default(); e.used_at = now_s(); e.used_tool = tool.into(); e.used_n += 1;
           if !ok { e.err_at = now_s(); e.err = format!("{tool}: {err}").chars().take(300).collect(); } }
-        self.save_st(); self.publish_soon();
+        self.flush_soon();
     }
     pub fn failed(&self, id: &str, err: &str, stderr: &str) {
         { let mut m = self.st.lock().unwrap(); let e = m.entry(id.to_string()).or_default(); e.err_at = now_s(); e.err = err.chars().take(300).collect(); e.stderr = health::tail(stderr); }
-        self.save_st(); self.publish_soon();
+        self.flush_soon();
     }
-    fn publish_soon(&self) { if let Some(m) = get() { tokio::spawn(async move { m.publish().await }); } }
+    /// Writes state.json (off the async threads) and refreshes the page once per `FLUSH_AFTER` however many tool calls came in.
+    /// The pending mark is cleared before the write, which reads `st` as it is then: a call that lands after the clear schedules the next flush.
+    /// Without a runtime (or while being dropped) it writes at once, as before.
+    fn flush_soon(&self) {
+        use std::sync::atomic::Ordering;
+        let (Some(m), Ok(rt)) = (self.me.upgrade(), tokio::runtime::Handle::try_current()) else { self.save_st(); return };
+        if self.flush_pending.swap(true, Ordering::AcqRel) { return }
+        rt.spawn(async move {
+            tokio::time::sleep(FLUSH_AFTER).await;
+            m.flush_pending.store(false, Ordering::Release);
+            let w = m.clone();
+            let _ = tokio::task::spawn_blocking(move || w.save_st()).await;
+            m.publish().await;
+        });
+    }
 
     /// The live check; its report is kept for the card. On 401, discovers RFC 9728/8414 OAuth metadata automatically.
     pub async fn test(self: &Arc<Self>, id: &str) -> Result<Report, String> {
@@ -478,5 +506,27 @@ mod tests {
         let sse_srv = Server { id: "legacy".into(), transport: "sse".into(), ..Default::default() };
         let sse_res = Resolved { transport: "sse".into(), url: "https://example.com/sse".into(), ..Default::default() };
         assert_eq!(Mcpx::spec_value(&sse_srv, &sse_res), json!({"transport":"sse","url":"https://example.com/sse","headers":[],"disabled_tools":[],"oauth":false}));
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rapid_tool_calls_write_state_once_and_keep_the_last() {
+        use std::sync::atomic::Ordering;
+        let home = crate::plat::tmp::dir("mcpx-flush");
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "test".into(), listen: "127.0.0.1:3799".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let m = service(&hub, Default::default(), home.to_path_buf());
+        let state = || -> HashMap<String, St> { std::fs::read_to_string(home.join("mcp/state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default() };
+        let until = |n: usize| { let m = m.clone(); async move { for _ in 0..100 { if m.saves.load(Ordering::Relaxed) >= n { return } tokio::time::sleep(std::time::Duration::from_millis(50)).await; } } };
+        for i in 0..50 { m.used("fetch", &format!("t{i}"), i != 49, "boom"); }
+        assert_eq!(m.saves.load(Ordering::Relaxed), 0, "nothing is written on the call itself");
+        until(1).await;
+        tokio::time::sleep(FLUSH_AFTER * 2).await;
+        assert_eq!(m.saves.load(Ordering::Relaxed), 1, "fifty calls, one write");
+        let s = &state()["fetch"];
+        assert_eq!((s.used_n, s.used_tool.as_str(), s.err.as_str()), (50, "t49", "t49: boom"));
+        // a call after that flush is not lost: it schedules the next one
+        m.failed("fetch", "gone", "");
+        until(2).await;
+        assert_eq!(m.saves.load(Ordering::Relaxed), 2);
+        assert_eq!(state()["fetch"].err, "gone");
     }
 }
