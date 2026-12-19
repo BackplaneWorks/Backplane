@@ -540,16 +540,54 @@ pub fn cmdline_len(program: &Path, pre: &[String], args: &[String]) -> usize {
     for a in pre.iter().chain(args.iter()) { total += 1 + one(a); }
     total
 }
-/// Measures the final command line before spawning on every OS. Logs if it nears Windows' 32K limit; on Windows, refuses before CreateProcess.
+/// Linux's MAX_ARG_STRLEN: the most bytes one argument or one environment string (`K=V`) may hold (32 pages); execve refuses a longer one
+/// with E2BIG ("Argument list too long", os error 7), whatever the stack limit.
+pub const UNIX_ARG_LIMIT: usize = 128 * 1024;
+/// Our guard below it for one argument or environment string, and for all the arguments together: ARG_MAX, which the environment shares,
+/// is 1 MiB on macOS and a quarter of the stack limit (usually 2 MiB) on Linux.
+pub const UNIX_ARG_GUARD: usize = 100 * 1024;
+pub const UNIX_ARGV_GUARD: usize = 512 * 1024;
+/// The words a start refused for its command line's size says (`check_cmdline`, `check_env`, `too_long`): settings/fallback.rs reads them
+/// as a provider that cannot start here, and moves the turn down the fallback order.
+pub const CMDLINE_TOO_LONG: &str = "is too long for this system";
+/// Measures the final command line before spawning on every OS, and refuses one the OS would: on Windows past the safe share of
+/// CreateProcess's 32K; on Unix an argument past the safe share of 128 KiB (Linux's limit for one) or all of them past 512 KiB.
 pub fn check_cmdline(program: &Path, pre: &[String], args: &[String], windows: bool) -> Result<usize, String> {
     let len = cmdline_len(program, pre, args);
-    if len > WIN_CMDLINE_GUARD {
-        eprintln!("agents: command line for {} is {len} chars (Windows guard {WIN_CMDLINE_GUARD}, limit {WIN_CMDLINE_LIMIT})", program.display());
-        if windows {
-            return Err(format!("command line for {} is {len} characters, past the safe Windows limit ({WIN_CMDLINE_GUARD} of {WIN_CMDLINE_LIMIT}); move instructions or prompt off argv", program.display()));
+    if windows {
+        if len > WIN_CMDLINE_GUARD {
+            eprintln!("agents: command line for {} is {len} chars (Windows guard {WIN_CMDLINE_GUARD}, limit {WIN_CMDLINE_LIMIT})", program.display());
+            return Err(format!("the command line for {} {CMDLINE_TOO_LONG}: {len} characters, past the safe Windows limit ({WIN_CMDLINE_GUARD} of {WIN_CMDLINE_LIMIT}); move instructions or prompt off argv", name_of(program)));
         }
+        return Ok(len)
+    }
+    let all = || pre.iter().chain(args.iter());
+    let longest = all().map(|a| a.len() + 1).max().unwrap_or(0);
+    let total: usize = program.as_os_str().len() + 1 + all().map(|a| a.len() + 1).sum::<usize>();
+    if longest > UNIX_ARG_GUARD || total > UNIX_ARGV_GUARD {
+        eprintln!("agents: command line for {} has a {longest}-byte argument, {total} bytes in all (guards {UNIX_ARG_GUARD} and {UNIX_ARGV_GUARD})", program.display());
+        return Err(format!("the command line for {} {CMDLINE_TOO_LONG}: its longest argument is {} KiB and all of them {} KiB (one may hold {} KiB here, all {} KiB safely); move instructions or prompt off argv",
+            name_of(program), longest.div_ceil(1024), total.div_ceil(1024), UNIX_ARG_GUARD / 1024, UNIX_ARGV_GUARD / 1024));
     }
     Ok(len)
+}
+/// Each environment string an agent is given, checked as `check_cmdline` checks an argument: on Unix one `K=V` past the safe share of
+/// Linux's 128 KiB; on Windows a value past the 32,767 characters one variable may hold.
+pub fn check_env(program: &Path, env: &[(String, String)], windows: bool) -> Result<(), String> {
+    let (limit, unit) = if windows { (WIN_CMDLINE_GUARD, "characters") } else { (UNIX_ARG_GUARD, "bytes") };
+    match env.iter().find(|(k, v)| k.len() + v.len() + 2 > limit) {
+        Some((k, v)) => Err(format!("the environment for {} {CMDLINE_TOO_LONG}: {k} holds {} {unit} (one may hold {limit} safely)", name_of(program), v.len())),
+        None => Ok(()),
+    }
+}
+fn name_of(program: &Path) -> String { program.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| program.display().to_string()) }
+/// A start the OS refused for the size of what it was given (E2BIG, `Argument list too long`, os error 7 on Linux and macOS), said in the
+/// words `check_cmdline` uses, so the turn moves down the fallback order with why. Any other error is as it was.
+pub fn too_long(program: &Path, e: std::io::Error) -> std::io::Error {
+    #[cfg(unix)] const E2BIG: i32 = 7;
+    #[cfg(not(unix))] const E2BIG: i32 = -1;
+    if e.raw_os_error() != Some(E2BIG) { return e }
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("the command line for {} {CMDLINE_TOO_LONG} ({e})", name_of(program)))
 }
 
 /// A file an agent reads when it starts, holding what must not be on its command line (Claude's MCP config on Windows: it can hold tokens).
@@ -782,6 +820,7 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     let api_vars = no_api_key(program, extra_path.is_some()); // by the CLI asked for, before an npm shim or bp-sh stands in for it; test hubs only
     let (program, pre) = plan_for(program, &args, cfg!(windows), &|| find_in(search_dirs(), "node", true), standin).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     check_cmdline(&program, &pre, &args, cfg!(windows)).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+    check_env(&program, env, cfg!(windows)).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     let managed_front = if person.is_none() && extra_path.is_none() {
         let tools = crate::settings::tools_install::tools_dir();
         crate::settings::tools_install::path_in_dir(&program, &tools, cfg!(windows)).then_some(tools)
@@ -817,7 +856,7 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     // Linux: the kernel kills the agent when the hub dies (PDEATHSIG); Windows: its Job Object does. Elsewhere the `reaper` watcher does (the whole group, grandchildren included).
     crate::plat::proc::agent_group(&mut c);
     c };
-    let mut child = crate::memscope::spawn(crate::memscope::wrap("agent"), crate::memscope::Evidence::Stderr, make)?;
+    let mut child = crate::memscope::spawn(crate::memscope::wrap("agent"), crate::memscope::Evidence::Stderr, make).map_err(|e| too_long(&program, e))?;
     let pid = child.id().unwrap_or(0);
     crate::plat::proc::adopt(pid, true); crate::memscope::cap_job(pid, "agent"); // Windows: its Job Object's memory limit (Linux: its scope)
     watch_group(pid);
@@ -1527,8 +1566,6 @@ mod tests {
         let mut lines: Vec<(&str, Vec<String>)> = vec![("claude", ca)];
         for p in ["codex", "grok", "muse", "opencode", "pi", "omp"] {
             let mut made = providers::driver(p).unwrap_or_else(|| panic!("{p}"));
-            if p == "codex" { made.driver = Box::new(providers::codex::CodexDriver::for_windows()); }
-            if p == "pi" { made.driver = Box::new(providers::pi::PiDriver::for_windows()); }
             made.driver.prepare(&a).unwrap_or_else(|e| panic!("{p} prepare: {e}"));
             let v = made.driver.argv(&a);
             lines.push((made.cli, v));
@@ -1581,13 +1618,13 @@ mod tests {
         let (p1, p2, p3) = (cf_mcp.path().to_path_buf(), cf_prompt.path().to_path_buf(), cf_set.path().to_path_buf());
         drop((cf_mcp, cf_prompt, cf_set));
         assert!(!p1.exists() && !p2.exists() && !p3.exists(), "claude run files removed on drop");
-        let mut os_c = textgen::args_for("claude", "haiku", &prompt, true);
+        let mut os_c = textgen::args("claude", "haiku", &prompt);
         let os_cf = rules::system_prompt_to_run_file(&mut os_c, &rdir, "os.system.md").unwrap().unwrap();
         check("claude-oneshot", "C:\\Users\\x\\claude.exe", &os_c);
         assert_eq!(std::fs::read_to_string(os_cf.path()).unwrap(), prompt);
         let osp = os_cf.path().to_path_buf(); drop(os_cf); assert!(!osp.exists());
         // 2. Codex (turn + one-shot)
-        let mut cx = providers::codex::CodexDriver::for_windows();
+        let mut cx = providers::codex::CodexDriver::new();
         cx.prepare(&a).unwrap();
         let cx_argv = cx.argv(&a);
         check("codex", "C:\\Users\\x\\codex.exe", &cx_argv);
@@ -1596,11 +1633,11 @@ mod tests {
         let cx_p = cx_files[0].path().to_path_buf();
         assert!(std::fs::read_to_string(&cx_p).unwrap().contains("SYS_CANARY_START"));
         drop(cx_files); assert!(!cx_p.exists(), "codex profile file removed on exit");
-        let os_x = textgen::args_for("codex", "gpt-5-nano", &prompt, true);
+        let os_x = textgen::args("codex", "gpt-5-nano", &prompt);
         check("codex-oneshot", "C:\\Users\\x\\codex.exe", &os_x);
         assert_eq!(os_x.last().map(String::as_str), Some("-"));
         // 3. Pi (private RunFile cleaned up on exit + full 200K handoff via RPC stdin)
-        let mut pi = providers::pi::PiDriver::for_windows();
+        let mut pi = providers::pi::PiDriver::new();
         pi.prepare(&a).unwrap();
         let pi_argv = pi.argv(&a);
         check("pi", "C:\\Users\\x\\pi.exe", &pi_argv);

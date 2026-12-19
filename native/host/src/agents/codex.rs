@@ -26,23 +26,20 @@ pub const BEARER_VAR: &str = "BACKPLANE_MCP_BEARER_TOKEN";
 pub fn split_key(url: &str) -> (&str, &str) { match url.split_once("?k=") { Some((u, k)) => (u, k), None => (url, "") } }
 /// What Codex's env carries for the thread's MCP key (nothing when the url has none).
 pub fn bearer_env(url: &str) -> Vec<(String, String)> { let k = split_key(url).1; if k.is_empty() { vec![] } else { vec![(BEARER_VAR.to_string(), k.to_string())] } }
-/// Resolves the `CODEX_HOME` directory where Backplane writes its per-turn Windows profile file (`bp-<unique>.config.toml`).
+/// Resolves the `CODEX_HOME` directory where Backplane writes its per-turn profile file (`bp-<unique>.config.toml`), on every OS.
 /// Must match the `CODEX_HOME` that `proc::spawn_with` hands to `codex`:
-/// - Non-Windows: unused (empty).
 /// - Named account (`acct_codex_home` from `acct_env`): that account's `CODEX_HOME` (restored after `STORE_ENV` scrub).
 /// - Test mode (stand-in agents): empty so the driver falls back to `proc::run_dir`.
 /// - Side-by-side person mode: `<person_home>/.codex`.
 /// - Default login: `<user_home>/.codex` — never an inherited `$CODEX_HOME`, because `proc::spawn_with` strips
 ///   `STORE_ENV` (including `CODEX_HOME`) before spawning default-login agents so they use the user's default login.
 pub fn resolve_codex_home(
-    windows: bool,
     acct_codex_home: Option<&str>,
     test_mode: bool,
     person: bool,
     person_home: Option<&std::path::Path>,
     user_home: &str,
 ) -> String {
-    if !windows { return String::new() }
     if let Some(dir) = acct_codex_home.filter(|d| !d.is_empty()) { return dir.to_string() }
     if test_mode { return String::new() }
     if person { return person_home.map(|h| h.join(".codex").to_string_lossy().into_owned()).unwrap_or_default() }
@@ -65,7 +62,8 @@ pub fn effort_ok(e: &str) -> bool {
     !matches!(e, "" | "auto" | "default" | "off") && crate::present::keys::is_valid_effort(e)
 }
 /// Codex profile TOML (`$CODEX_HOME/<profile>.config.toml`): carries `developer_instructions`, reasoning settings,
-/// and all MCP server configs off the command line so argv stays tiny on every OS (never hits Windows' 32K limit).
+/// and all MCP server configs off the command line so argv stays tiny on every OS (never Windows' 32K limit, nor Linux's
+/// 128 KiB a single argument may hold: E2BIG).
 pub fn profile_toml(a: &ArgsIn) -> String {
     let mut lines: Vec<String> = vec![];
     if effort_ok(a.effort) { lines.push(format!("model_reasoning_effort = {}", Value::String(a.effort.into()))); }
@@ -93,8 +91,8 @@ pub fn profile_toml(a: &ArgsIn) -> String {
     if !a.prompt.is_empty() { lines.push(format!("developer_instructions = {}", Value::String(a.prompt.into()))); }
     lines.join("\n") + "\n"
 }
-/// Codex.args with a profile file (`-p <profile>`) and stdin prompt (`-`): keeps instructions, MCP configs, and the
-/// prompt/handoff completely off argv. Any non-`-c` extra flags stay on argv.
+/// Codex.args: head (fresh or resume), sandbox, model, images, with a profile file (`-p <profile>`, [`profile_toml`]) and the prompt on
+/// stdin (`-`): instructions, MCP configs, and the prompt/handoff stay completely off argv. Any non-`-c` extra flags stay on argv.
 pub fn args_with_profile(a: &ArgsIn, profile: &str) -> Vec<String> {
     let mut v: Vec<String> = vec!["exec".into()];
     if !profile.is_empty() { v.push("-p".into()); v.push(profile.into()); }
@@ -110,31 +108,6 @@ pub fn args_with_profile(a: &ArgsIn, profile: &str) -> Vec<String> {
     }
     v.push("-".into()); v
 }
-/// Codex.args: head (fresh or resume), sandbox, model, effort, summaries, images, the MCP servers, the instructions, the text.
-pub fn args(a: &ArgsIn) -> Vec<String> {
-    let mut v: Vec<String> = if a.session.is_empty() { vec!["exec".into(), "--json".into(), "--skip-git-repo-check".into()] } else { vec!["exec".into(), "resume".into(), a.session.into(), "--json".into(), "--skip-git-repo-check".into()] };
-    v.extend(sandbox_for(a.runtime, !a.session.is_empty()));
-    if !a.model.is_empty() { v.push("-m".into()); v.push(a.model.into()) }
-    if effort_ok(a.effort) { v.push("-c".into()); v.push(format!("model_reasoning_effort=\"{}\"", a.effort)) }
-    if a.think { v.push("-c".into()); v.push("model_reasoning_summary=\"detailed\"".into()) }
-    for i in a.images { v.push("--image".into()); v.push(i.clone()) }
-    // Never load Codex's built-in ChatGPT Apps/Connectors (`codex_apps`: Gmail, Calendar, etc.):
-    // under full-access / --dangerously-bypass-approvals-and-sandbox they bypass Backplane's approval gates.
-    v.push("-c".into()); v.push("features.apps=false".into());
-    // the key is not in argv (F-009): the bare endpoint here, the key in the env var Codex sends as `Authorization: Bearer` (`bearer_env`)
-    v.push("-c".into()); v.push(format!("mcp_servers.backplane.url=\"{}\"", split_key(a.mcp_url).0));
-    v.push("-c".into()); v.push(format!("mcp_servers.backplane.bearer_token_env_var=\"{BEARER_VAR}\""));
-    v.push("-c".into()); v.push(format!("mcp_servers.backplane.default_tools_approval_mode=\"{}\"", backplane_mcp_approval(a.runtime)));
-    v.push("-c".into()); v.push(format!("mcp_servers.backplane.tool_timeout_sec={}", TOOL_TIMEOUT_SEC));
-    if !a.pcbparts.is_empty() {
-        v.push("-c".into()); v.push(format!("mcp_servers.pcbparts.url=\"{}\"", a.pcbparts));
-        v.push("-c".into()); v.push(format!("mcp_servers.pcbparts.default_tools_approval_mode=\"{}\"", backplane_mcp_approval(a.runtime)));
-    }
-    v.extend(a.extra.iter().cloned());
-    v.push("-c".into()); v.push(format!("developer_instructions={}", Value::String(a.prompt.into())));
-    v.push(a.text.into()); v
-}
-
 /// Codex.kind: the line types read (others are ignored).
 fn todo_data(it: &Value) -> String {
     let xs: Vec<Value> = it.get("items").and_then(Value::as_array).map(|a| a.iter().enumerate().map(|(i, x)| {
@@ -242,29 +215,29 @@ pub fn error_text(o: &Value) -> &'static str {
 
 const WIN_206_HINT_SANDBOX: &str = "Hint (Windows): Codex's Windows sandbox can hit Windows' 32K command-line or 260-char path limit (os error 206). Try switching this thread's runtime to Full access, enabling Windows Long Paths (LongPathsEnabled=1), or moving the project to a shorter path.";
 const WIN_206_HINT_FULL: &str = "Hint (Windows): Windows' 260-char path limit or Codex CLI's command-line limit was hit (os error 206). Try enabling Windows Long Paths (LongPathsEnabled=1), moving the project to a shorter path, and updating Codex CLI.";
-const WIN_PROFILE_HINT: &str = "Hint (Windows): Backplane passes Codex instructions via a per-turn profile file (<CODEX_HOME>/bp-*.config.toml) to avoid os error 206. Update Codex CLI to v0.167+ (Settings > Agents > Codex) so `-p <profile>` loads profile files.";
+const PROFILE_HINT: &str = "Hint: Backplane passes Codex its instructions in a per-turn profile file (<CODEX_HOME>/bp-*.config.toml) to keep them off the command line, which they outgrow. Update Codex CLI to v0.167+ (Settings > Agents > Codex) so `-p <profile>` loads profile files.";
 
-/// Detects Windows-specific Codex failure strings (`os error 206` / `filename or extension is too long`,
-/// or an older Codex CLI that does not recognize Backplane's `bp-*` profile file) and returns a concise,
-/// actionable hint. Returns `None` on non-Windows or for unrelated errors.
+/// Detects Codex failure strings with a known way out and returns a concise, actionable hint: on Windows `os error 206` /
+/// `filename or extension is too long`; on every OS an older Codex CLI that does not recognize Backplane's `bp-*` profile file.
+/// Returns `None` for unrelated errors.
 pub fn windows_error_hint(msg: &str, runtime: &str, windows: bool) -> Option<&'static str> {
-    if !windows { return None }
     let l = msg.to_ascii_lowercase();
+    if l.contains("config profile") && l.contains("bp-") && l.contains("not found") {
+        return Some(PROFILE_HINT);
+    }
+    if !windows { return None }
     if l.contains("os error 206") || l.contains("filename or extension is too long") {
         // "" and "full-access" both map to --dangerously-bypass-approvals-and-sandbox (`sandbox()`).
         let full = runtime.is_empty() || runtime == "full-access";
         return Some(if full { WIN_206_HINT_FULL } else { WIN_206_HINT_SANDBOX });
     }
-    if l.contains("config profile") && l.contains("bp-") && l.contains("not found") {
-        return Some(WIN_PROFILE_HINT);
-    }
     None
 }
 
-/// Appends [`windows_error_hint`] once to a Codex error message on Windows (leaves other errors and OSes untouched).
+/// Appends [`windows_error_hint`] once to a Codex error message (leaves other errors untouched).
 pub fn enrich_error(msg: String, runtime: &str, windows: bool) -> String {
     let Some(hint) = windows_error_hint(&msg, runtime, windows) else { return msg };
-    if msg.contains("Hint (Windows):") { return msg }
+    if msg.contains("Hint (Windows):") || msg.contains(PROFILE_HINT) { return msg }
     let trimmed = msg.trim_end();
     if trimmed.is_empty() { hint.to_string() } else { format!("{trimmed}\n\n{hint}") }
 }
@@ -342,20 +315,18 @@ mod tests {
     #[test] fn codex_argv_has_no_mcp_key_but_its_env_does() {
         let canary = "CANARY0123456789abcdef"; let url = format!("http://127.0.0.1:9/mcp/t1.2?k={canary}");
         let a = ArgsIn { model: "m", session: "", runtime: "auto", effort: "", think: false, images: &[], mcp_url: &url, pcbparts: "https://p", prompt: "P", text: "hi", extra: &[] };
-        let v = args(&a); assert!(!v.iter().any(|x| x.contains(canary) || x.contains("?k=")), "{v:?}");
-        assert!(v.contains(&"mcp_servers.backplane.url=\"http://127.0.0.1:9/mcp/t1.2\"".to_string()) && v.contains(&format!("mcp_servers.backplane.bearer_token_env_var=\"{BEARER_VAR}\"")));
+        let v = args_with_profile(&a, "bp-1"); assert!(!v.iter().any(|x| x.contains(canary) || x.contains("?k=")), "{v:?}");
+        let toml = profile_toml(&a); assert!(!toml.contains(canary) && !toml.contains("?k="), "{toml}");
+        assert!(toml.contains("mcp_servers.backplane.url = \"http://127.0.0.1:9/mcp/t1.2\"") && toml.contains(&format!("mcp_servers.backplane.bearer_token_env_var = \"{BEARER_VAR}\"")), "{toml}");
         assert_eq!(bearer_env(&url), vec![(BEARER_VAR.to_string(), canary.to_string())]); assert!(bearer_env("http://u").is_empty());
     }
     #[test] fn args_fresh_and_resumed() {
         let a = ArgsIn { model: "m", session: "", runtime: "auto", effort: "high", think: true, images: &["/i.png".into()], mcp_url: "http://u", pcbparts: "https://p", prompt: "P\"q", text: "hi", extra: &[] };
-        let v = args(&a); assert_eq!(&v[..3], ["exec", "--json", "--skip-git-repo-check"]); assert_eq!(v.last().unwrap(), "hi");
+        // every OS: instructions and MCP config live in the profile TOML, the prompt on stdin (`-`)
+        let v = args_with_profile(&a, "bp-1");
         assert!(v.windows(2).any(|w| w == ["-s", "workspace-write"])); assert!(v.windows(2).any(|w| w == ["-m", "m"])); assert!(v.windows(2).any(|w| w == ["--image", "/i.png"]));
-        assert!(v.contains(&"developer_instructions=\"P\\\"q\"".to_string())); assert!(v.contains(&"mcp_servers.backplane.url=\"http://u\"".to_string()));
-        assert!(v.windows(2).any(|w| w == ["-c", "mcp_servers.backplane.tool_timeout_sec=86400"]), "Codex's 60 s default would cut a long kicad_edit: {v:?}");
-        assert!(v.windows(2).any(|w| w == ["-c", "features.apps=false"]), "codex args must disable built-in apps connector: {v:?}");
-        let b = args(&ArgsIn { session: "S", runtime: "full-access", ..a }); assert_eq!(&b[..5], ["exec", "resume", "S", "--json", "--skip-git-repo-check"]); assert!(b.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
-        assert!(b.windows(2).any(|w| w == ["-c", "features.apps=false"]), "resumed full-access codex args must disable built-in apps connector: {b:?}");
-        // Windows profile mode: instructions and MCP config live in the profile TOML, prompt on stdin (`-`)
+        let b = args_with_profile(&ArgsIn { session: "S", runtime: "full-access", ..a }, "bp-2"); assert!(b.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+        assert!(profile_toml(&a).contains("mcp_servers.backplane.tool_timeout_sec = 86400"), "Codex's 60 s default would cut a long kicad_edit");
         let vp = args_with_profile(&a, "bp-1"); assert_eq!(&vp[..5], ["exec", "-p", "bp-1", "--json", "--skip-git-repo-check"]); assert_eq!(vp.last().unwrap(), "-");
         assert!(!vp.iter().any(|x| x.contains("developer_instructions") || x.contains("mcp_servers") || x == "hi"), "{vp:?}");
         let bp = args_with_profile(&ArgsIn { session: "S", runtime: "full-access", ..a }, "bp-2"); assert_eq!(&bp[..7], ["exec", "-p", "bp-2", "resume", "S", "--json", "--skip-git-repo-check"]);
@@ -365,12 +336,10 @@ mod tests {
         let base = ArgsIn { model: "gpt-6.3-astra", session: "", runtime: "auto", effort: "", think: false, images: &[], mcp_url: "http://u", pcbparts: "", prompt: "P", text: "hi", extra: &[] };
         for eff in ["low", "medium", "high", "xhigh", "max", "ultra", "persistent", "deep_think"] {
             let a = ArgsIn { effort: eff, ..base };
-            assert!(args(&a).windows(2).any(|w| w == ["-c", &format!("model_reasoning_effort=\"{eff}\"")]), "args should pass {eff}");
             assert!(profile_toml(&a).contains(&format!("model_reasoning_effort = \"{eff}\"")), "profile_toml should pass {eff}");
         }
         for skip in ["", "auto", "default", "off", "HIGH", "high\nfoo", "a b"] {
             let a = ArgsIn { effort: skip, ..base };
-            assert!(!args(&a).iter().any(|x| x.contains("model_reasoning_effort")), "args should omit {skip:?}");
             assert!(!profile_toml(&a).contains("model_reasoning_effort"), "profile_toml should omit {skip:?}");
         }
     }
@@ -378,15 +347,11 @@ mod tests {
         let base = ArgsIn { model: "m", session: "", runtime: "auto-accept-edits", effort: "", think: false, images: &[], mcp_url: "http://u", pcbparts: "https://p", prompt: "P", text: "hi", extra: &[] };
         for rt in ["auto-accept-edits", "auto", "full-access", ""] {
             let a = ArgsIn { runtime: rt, ..base };
-            let v = args(&a);
-            assert!(v.windows(2).any(|w| w == ["-c", "mcp_servers.backplane.default_tools_approval_mode=\"approve\""]), "args runtime={rt:?}: {v:?}");
-            assert!(v.windows(2).any(|w| w == ["-c", "mcp_servers.pcbparts.default_tools_approval_mode=\"approve\""]), "args pcbparts runtime={rt:?}: {v:?}");
             let toml = profile_toml(&a);
             assert!(toml.contains("mcp_servers.backplane.default_tools_approval_mode = \"approve\""), "toml runtime={rt:?}: {toml}");
             assert!(toml.contains("mcp_servers.pcbparts.default_tools_approval_mode = \"approve\""), "toml pcbparts runtime={rt:?}: {toml}");
         }
         let ro = ArgsIn { runtime: "approval-required", ..base };
-        assert!(args(&ro).windows(2).any(|w| w == ["-c", "mcp_servers.backplane.default_tools_approval_mode=\"writes\""]));
         assert!(profile_toml(&ro).contains("mcp_servers.backplane.default_tools_approval_mode = \"writes\""));
     }
     #[test] fn resume_never_passes_short_sandbox_flag_and_preserves_sandbox_mode() {
@@ -401,10 +366,10 @@ mod tests {
         for &(rt, want_fresh, want_resume) in cases {
             let fresh = ArgsIn { session: "", runtime: rt, ..base };
             let resumed = ArgsIn { session: "S", runtime: rt, ..base };
-            for (kind, v) in [("args", args(&fresh)), ("args_with_profile", args_with_profile(&fresh, "bp-1"))] {
+            for (kind, v) in [("args_with_profile", args_with_profile(&fresh, "bp-1"))] {
                 assert!(v.windows(want_fresh.len()).any(|w| w == want_fresh), "fresh {kind} runtime={rt:?} missing {want_fresh:?}: {v:?}");
             }
-            for (kind, v) in [("args", args(&resumed)), ("args_with_profile", args_with_profile(&resumed, "bp-2"))] {
+            for (kind, v) in [("args_with_profile", args_with_profile(&resumed, "bp-2"))] {
                 let rpos = v.iter().position(|x| x == "resume").unwrap_or_else(|| panic!("{kind} missing resume: {v:?}"));
                 let after = &v[rpos + 1..];
                 assert!(!after.iter().any(|x| x == "-s" || x == "--sandbox"), "resumed {kind} runtime={rt:?} must not pass -s/--sandbox after resume: {v:?}");
@@ -499,21 +464,19 @@ mod tests {
         assert!(e206.events[0]["summary"].as_str().unwrap().contains("os error 206") && e206.events[0]["summary"].as_str().unwrap().contains("Full access"));
         let u = c.codex_line(&ev(r#"{"type":"context.usage","used":5,"window":100}"#), "codex", "m", 5); assert_eq!(u.events[0]["used"], 5);
     }
-    #[test] fn resolve_codex_home_matches_spawn_env_on_windows() {
+    #[test] fn resolve_codex_home_matches_spawn_env_on_every_os() {
         use std::path::Path;
-        // Non-Windows: profile files are not used
-        assert_eq!(resolve_codex_home(false, Some("C:/acct"), false, false, None, "C:/Users/me"), "");
         // Named account: uses the account's own CODEX_HOME (restored by proc::spawn_with after STORE_ENV scrub)
-        assert_eq!(resolve_codex_home(true, Some("C:/bp/accounts/codex-1"), false, false, None, "C:/Users/me"), "C:/bp/accounts/codex-1");
+        assert_eq!(resolve_codex_home(Some("C:/bp/accounts/codex-1"), false, false, None, "C:/Users/me"), "C:/bp/accounts/codex-1");
         // Test mode without named account: empty so driver falls back to run_dir
-        assert_eq!(resolve_codex_home(true, None, true, false, None, "C:/Users/me"), "");
+        assert_eq!(resolve_codex_home(None, true, false, None, "C:/Users/me"), "");
         // Side-by-side person mode: person_home/.codex (or empty if unavailable)
-        assert_eq!(resolve_codex_home(true, None, false, true, Some(Path::new("/person")), "/user"), Path::new("/person").join(".codex").to_string_lossy());
-        assert_eq!(resolve_codex_home(true, None, false, true, None, "/user"), "");
+        assert_eq!(resolve_codex_home(None, false, true, Some(Path::new("/person")), "/user"), Path::new("/person").join(".codex").to_string_lossy());
+        assert_eq!(resolve_codex_home(None, false, true, None, "/user"), "");
         // Default login: always user_home/.codex (never an inherited CODEX_HOME stripped by STORE_ENV)
-        assert_eq!(resolve_codex_home(true, None, false, false, None, "/user"), Path::new("/user").join(".codex").to_string_lossy());
-        assert_eq!(resolve_codex_home(true, Some(""), false, false, None, "/user"), Path::new("/user").join(".codex").to_string_lossy());
-        assert_eq!(resolve_codex_home(true, None, false, false, None, ""), "");
+        assert_eq!(resolve_codex_home(None, false, false, None, "/user"), Path::new("/user").join(".codex").to_string_lossy());
+        assert_eq!(resolve_codex_home(Some(""), false, false, None, "/user"), Path::new("/user").join(".codex").to_string_lossy());
+        assert_eq!(resolve_codex_home(None, false, false, None, ""), "");
     }
     #[test] fn windows_codex_error_hints_cover_206_and_profile_compat() {
         // Sandboxed runtimes (auto / approval-required): recommend Full access + LongPaths + shorter path
@@ -532,7 +495,10 @@ mod tests {
         // Unrelated profile name or non-206 error stays untouched
         assert_eq!(enrich_error("Error: config profile `custom` not found".into(), "auto", true), "Error: config profile `custom` not found");
         assert_eq!(enrich_error("network timeout".into(), "auto", true), "network timeout");
-        // Idempotent (never appends twice) and never alters non-Windows errors
+        // the profile hint on every OS (Linux and macOS use the profile too)
+        let unix_prof = enrich_error("Error: config profile `bp-9-1` not found".into(), "auto", false);
+        assert!(unix_prof.contains("v0.167+"), "{unix_prof}"); assert_eq!(enrich_error(unix_prof.clone(), "auto", false), unix_prof);
+        // Idempotent (never appends twice) and never alters non-Windows 206 errors
         assert_eq!(enrich_error(auto_msg.clone(), "auto", true), auto_msg);
         assert_eq!(enrich_error("os error 206".into(), "auto", false), "os error 206");
     }
