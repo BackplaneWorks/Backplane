@@ -613,12 +613,15 @@ impl Element for SelText {
         styled.paint(id, inspector, bounds, rl, &mut (), window, cx);
         for (h, style) in pre.iter() { window.set_cursor_style(*style, h); }
         for ch in self.chips.iter_mut() { if let Some(el) = ch.el.as_mut() { el.paint(window, cx); } }
-        // the pointer coming onto a code span or leaving it draws the frame again, which shows or hides its buttons
+        // the pointer coming onto a code span or leaving it draws the view it is in again (not the whole window), which shows or hides its buttons
         let hot: Vec<(Vec<Bounds<Pixels>>, bool)> = self.chips.iter().filter(|c| !c.hot.is_empty()).map(|c| (c.hot.clone(), c.shown)).collect();
         if !hot.is_empty() && !crate::art::rects_on() {
-            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+            let owner = window.try_current_view();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble { return }
-                if hot.iter().any(|(h, shown)| h.iter().any(|b| b.contains(&e.position)) != *shown) { window.refresh(); }
+                if hot.iter().any(|(h, shown)| h.iter().any(|b| b.contains(&e.position)) != *shown) {
+                    match owner { Some(v) => cx.notify(v), None => window.refresh() }
+                }
             });
         }
         let mut r = self.reg.borrow_mut(); if let Some(o) = r.at(&self.id, self.idx) { r.blocks[o].layout = Some(BlockLayout::Text(layout)); }
