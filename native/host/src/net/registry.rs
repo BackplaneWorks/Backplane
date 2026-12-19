@@ -150,20 +150,72 @@ pub fn merge(machines: &[Value]) -> Vec<RegProject> {
 // ---- the home's store -----------------------------------------------------------------------------------------------------------------
 fn key_of(machine: &str) -> String { format!("registry.m.{machine}") }
 async fn index(hub: &Hub) -> Vec<String> { hub.setting("registry.index").await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default() }
+struct PutCacheEntry {
+    digest: String,
+    seen: u64,
+    in_index: bool,
+}
+fn put_cache() -> &'static Mutex<HashMap<(std::path::PathBuf, String), PutCacheEntry>> {
+    static P: OnceLock<Mutex<HashMap<(std::path::PathBuf, String), PutCacheEntry>>> = OnceLock::new();
+    P.get_or_init(Default::default)
+}
+fn rows_digest(rows: &Value) -> String {
+    let mut r = rows.clone();
+    r["seen"] = json!(0);
+    super::quiet::digest(&r)
+}
 /// Keep a machine's rows (on the home). Unchanged rows (but `seen`) are not written again unless ten minutes went by.
 pub async fn put(hub: &Hub, rows: &Value) -> Result<(), String> {
+    put_with_digest(hub, rows, None).await
+}
+async fn put_with_digest(hub: &Hub, rows: &Value, precomputed_digest: Option<&str>) -> Result<(), String> {
     // one at a time: two machines' rows arriving together must not each write an index without the other
     static ONE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new(); let _one = ONE.get_or_init(Default::default).lock().await;
     let machine = rows["machine"].as_str().unwrap_or("").trim().to_string();
     if machine.is_empty() || machine.len() > 200 || machine.contains(['\n', '"']) { return Err("machine".into()) }
+    let rows_seen = rows["seen"].as_u64().unwrap_or(0);
+    let cache_key = (hub.cfg.home.clone(), machine.clone());
+    let digest: std::borrow::Cow<'_, str> = match precomputed_digest {
+        Some(d) => std::borrow::Cow::Borrowed(d),
+        None => std::borrow::Cow::Owned(rows_digest(rows)),
+    };
+    let cached = put_cache().lock().unwrap().get(&cache_key).map(|e| (e.digest.clone(), e.seen, e.in_index));
+    let in_index = if let Some((old_digest, old_seen, old_in_index)) = cached {
+        if old_digest == digest.as_ref() && rows_seen < old_seen.saturating_add(AGAIN) {
+            return Ok(());
+        }
+        old_in_index
+    } else {
+        let old: Option<Value> = hub.setting(&key_of(&machine)).await.and_then(|v| serde_json::from_str(&v).ok());
+        let old_seen = old.as_ref().and_then(|o| o["seen"].as_u64()).unwrap_or(0);
+        let same_content = old.as_ref().map_or(false, |o| o["projects"] == rows["projects"] && o["threads"] == rows["threads"]);
+        if same_content && rows_seen < old_seen.saturating_add(AGAIN) {
+            let ix = index(hub).await;
+            put_cache().lock().unwrap().insert(cache_key, PutCacheEntry {
+                digest: digest.into_owned(),
+                seen: old_seen,
+                in_index: ix.contains(&machine),
+            });
+            return Ok(());
+        }
+        false
+    };
     let now = crate::hub::now_ms() / 1000;
-    let old: Option<Value> = hub.setting(&key_of(&machine)).await.and_then(|v| serde_json::from_str(&v).ok());
-    let same = old.as_ref().map_or(false, |o| o["projects"] == rows["projects"] && o["threads"] == rows["threads"] && rows["seen"].as_u64().unwrap_or(0) < o["seen"].as_u64().unwrap_or(0) + AGAIN);
-    if same { return Ok(()) }
     let mut ev = vec![json!({"$":"SettingSet","key":key_of(&machine),"value":rows.to_string(),"at":now})];
-    let mut ix = index(hub).await;
-    if !ix.contains(&machine) { ix.push(machine.clone()); ev.push(json!({"$":"SettingSet","key":"registry.index","value":json!(ix).to_string(),"at":now})); }
-    hub.commit_many(&ev).await.map(|_| ()).map_err(|e| e.to_string())
+    if !in_index {
+        let mut ix = index(hub).await;
+        if !ix.contains(&machine) {
+            ix.push(machine.clone());
+            ev.push(json!({"$":"SettingSet","key":"registry.index","value":json!(ix).to_string(),"at":now}));
+        }
+    }
+    hub.commit_many(&ev).await.map(|_| ()).map_err(|e| e.to_string())?;
+    put_cache().lock().unwrap().insert(cache_key, PutCacheEntry {
+        digest: digest.into_owned(),
+        seen: rows_seen,
+        in_index: true,
+    });
+    Ok(())
 }
 /// A machine that is no longer linked: the rows it sent are forgotten here, and the home (this hub, when it keeps the registry) drops its entry,
 /// so it is never drawn as a machine that is off. A name a live link still has is kept (two links, one name: the other is still linked).
@@ -172,6 +224,7 @@ pub async fn forget(hub: &Arc<Hub>, machine: &str) {
     let live = crate::net::start::peering().map_or(false, |p| p.table.with(|t| t.live().iter().any(|r| r.name == machine)));
     if machine.is_empty() || live { return }
     received().lock().unwrap().remove(machine);
+    put_cache().lock().unwrap().remove(&(hub.cfg.home.clone(), machine.to_string()));
     let mut ix = index(hub).await;
     if ix.iter().any(|m| m == machine) {
         ix.retain(|m| m != machine);
@@ -205,6 +258,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
         // its rows say its projects' origins (the sidebar keys its copies at once); the home keeps them in its log, any other hub in memory
         "registry.put" => {
             let renewed;
+            let mut verified_digest: Option<&str> = None;
             let rows=if let Some(hash)=p["digest"].as_str(){
                 let Some(name)=p["machine"].as_str() else{return json!({"ok":false})};
                 let Some(mut old)=received().lock().unwrap().get(name).cloned() else{return json!({"ok":false})};
@@ -212,6 +266,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 if super::quiet::digest(&old)!=hash || !p["seen"].is_u64(){return json!({"ok":false})}
                 old["seen"]=p["seen"].clone();
                 renewed=old;
+                verified_digest = Some(hash);
                 &renewed
             }else{&p["rows"]};
             let machine = rows["machine"].as_str().unwrap_or("").to_string();
@@ -219,7 +274,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let orig_changed = hub.mirrors().origins_from_rows(link, rows);
             received().lock().unwrap().insert(machine, rows.clone());
             // (kept in the log only where the uberbot lives: it moves with home.move; elsewhere it is a copy, refreshed as it comes)
-            let r = if !crate::net::homemove::uber(hub).await.is_empty() { put(hub, rows).await } else { Ok(()) };
+            let r = if !crate::net::homemove::uber(hub).await.is_empty() { put_with_digest(hub, rows, verified_digest).await } else { Ok(()) };
             let reg_changed = set_cached(merge(&with_received(all(hub).await)));
             if reg_changed { hub.mirrors().bump(); }
             if orig_changed || reg_changed { hub.mirrors().publish(hub).await; }
@@ -347,7 +402,15 @@ async fn cached_rows(machine: &str) -> Option<(Arc<Value>, Arc<String>, (u64, u6
     cached_rows_with(rows_cache(), policies.as_ref(), machine).await
 }
 
-async fn send_rows(hub: &Arc<Hub>, link: &str, machine: &str, base_rows: &Value, digest: &str, now: u64) {
+async fn send_rows(
+    hub: &Arc<Hub>,
+    link: &str,
+    machine: &str,
+    base_rows: &Value,
+    digest: &str,
+    now: u64,
+    full_payload: &OnceLock<Value>,
+) {
     use super::quiet::{Action, Plan, Poll};
     let plan = Plan::for_peer(&hub.cfg.home, link, Poll::Registry, digest.to_owned());
     if plan.action == Action::Skip || (!plan.negotiated && !due(link, digest, now)) {
@@ -358,18 +421,25 @@ async fn send_rows(hub: &Arc<Hub>, link: &str, machine: &str, base_rows: &Value,
     };
     if plan.action == Action::Check {
         let p = json!({"machine":machine,"seen":now,"digest":digest});
-        let (code, text) = hub.far_raw(link, "registry.put", &p).await;
+        let (code, text) = {
+            prof!("net.registry.rpc.wait");
+            hub.far_raw(link, "registry.put", &p).await
+        };
         if ok(code, &text) {
             plan.ack(Value::Null);
             sent(link, digest, now);
             return;
         }
     }
-    let mut rows = base_rows.clone();
-    rows["seen"] = json!(now);
-    let (code, text) = hub
-        .far_raw(link, "registry.put", &json!({"rows":rows}))
-        .await;
+    let payload = full_payload.get_or_init(|| {
+        let mut rows = base_rows.clone();
+        rows["seen"] = json!(now);
+        json!({"rows": rows})
+    });
+    let (code, text) = {
+        prof!("net.registry.rpc.wait");
+        hub.far_raw(link, "registry.put", payload).await
+    };
     if ok(code, &text) {
         plan.ack(Value::Null);
         sent(link, digest, now)
@@ -379,23 +449,31 @@ async fn send_rows(hub: &Arc<Hub>, link: &str, machine: &str, base_rows: &Value,
 /// Send this hub's rows to the home (when they changed, or ten minutes went by) and read the merged list back. Best effort: a home that does
 /// not answer leaves the last list in place.
 pub async fn tick(hub: &Arc<Hub>, machine: &str) {
-    prof!("net.registry.tick");
     if machine.is_empty() { return }
     let now = crate::hub::now_ms() / 1000;
-    let Some((base_rows, digest, state_key, local_synced_rev)) = cached_rows(machine).await else { return };
+    let Some((base_rows, digest, state_key, local_synced_rev)) = ({
+        prof!("net.registry.tick");
+        cached_rows(machine).await
+    }) else { return };
     let home = home_link(hub).await;
+    // Lazily construct `{"rows": rows_with_seen}` at most once per tick and share it across local `put` and peer `send_rows`.
+    let full_payload: OnceLock<Value> = OnceLock::new();
     match &home {
         None => {
             let mut wrote_local = false;
             if due("", &digest, now) {
-                let mut rows = (*base_rows).clone();
-                rows["seen"] = json!(now);
-                if put(hub, &rows).await.is_ok() {
+                let payload = full_payload.get_or_init(|| {
+                    let mut rows = (*base_rows).clone();
+                    rows["seen"] = json!(now);
+                    json!({"rows": rows})
+                });
+                if put_with_digest(hub, &payload["rows"], Some(&digest)).await.is_ok() {
                     sent("", &digest, now);
                     wrote_local = true;
                 }
             }
             if wrote_local || local_synced_rev != Some(state_key) {
+                prof!("net.registry.tick");
                 let base = all(hub).await;
                 set_cached(merge(&with_received(base)));
                 if let Some(c) = rows_cache().lock().unwrap().as_mut() {
@@ -406,23 +484,35 @@ pub async fn tick(hub: &Arc<Hub>, machine: &str) {
             }
         }
         Some(link) => {
-            send_rows(hub, link, machine, &base_rows, &digest, now).await;
-            let (code, text) = hub.far_raw(link, "registry.get", &json!({})).await;
-            let mut v: Vec<Value> = if code == 200 { serde_json::from_str::<Value>(&text).ok().filter(|v| v["ok"] == true).and_then(|v| v["machines"].as_array().cloned()).unwrap_or_default() } else { vec![] };
-            if !v.iter().any(|r| r["machine"].as_str() == Some(machine)) {
-                let mut rows = (*base_rows).clone();
-                rows["seen"] = json!(now);
-                v.push(rows);
+            send_rows(hub, link, machine, &base_rows, &digest, now, &full_payload).await;
+            let (code, text) = {
+                prof!("net.registry.rpc.wait");
+                hub.far_raw(link, "registry.get", &json!({})).await
+            };
+            {
+                prof!("net.registry.tick");
+                let mut v: Vec<Value> = if code == 200 { serde_json::from_str::<Value>(&text).ok().filter(|v| v["ok"] == true).and_then(|v| v["machines"].as_array().cloned()).unwrap_or_default() } else { vec![] };
+                if !v.iter().any(|r| r["machine"].as_str() == Some(machine)) {
+                    let mut rows = (*base_rows).clone();
+                    rows["seen"] = json!(now);
+                    v.push(rows);
+                }
+                set_cached(merge(&with_received(v)));
             }
-            set_cached(merge(&with_received(v)));
         }
     }
     // every other machine of the owner's hears this hub's rows too: its sidebar keys this hub's copies by them even when it cannot call this one.
     // Only the owner's own verified machines (`far_machines`, and `far_raw` refuses any other link): project folders, thread titles and states never
     // go to a machine linked for sharing or to another person's hub; and a hub takes `registry.put` only from its owner's own machines (net/rpc.rs)
-    for (link, _, _) in hub.far_machines() {
-        if Some(&link) == home.as_ref() { continue }
-        send_rows(hub, &link, machine, &base_rows, &digest, now).await;
+    let peers: Vec<String> = hub.far_machines().into_iter()
+        .map(|(link, _, _)| link)
+        .filter(|link| Some(link) != home.as_ref())
+        .collect();
+    if !peers.is_empty() {
+        let futs = peers.iter().map(|link| {
+            send_rows(hub, link, machine, &base_rows, &digest, now, &full_payload)
+        });
+        futures_util::future::join_all(futs).await;
     }
 }
 
@@ -757,5 +847,58 @@ mod tests {
         assert_eq!(rows4["machine"], "laptop");
 
         eprintln!("bench_cached_rows_hit (11710 threads, 100 projects): {:.0}ns ({:.3}us) per tick hit", hit_ns, hit_ns / 1000.0);
+    }
+
+    #[tokio::test]
+    async fn put_cache_preserves_again_semantics_and_invalidates_on_forget() {
+        let dir = crate::plat::tmp::dir("reg-put-cache");
+        let hub = Hub::start(
+            crate::hub::Cfg { home: dir.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let rows_v1 = json!({"machine":"box-a","seen":1000,"projects":[{"key":"k1","name":"P1","origin":"","id":"p1","folder":"/p1"}],"threads":[]});
+        let rows_v1_soon = json!({"machine":"box-a","seen":1000 + AGAIN - 1,"projects":[{"key":"k1","name":"P1","origin":"","id":"p1","folder":"/p1"}],"threads":[]});
+        let rows_v1_again = json!({"machine":"box-a","seen":1000 + AGAIN,"projects":[{"key":"k1","name":"P1","origin":"","id":"p1","folder":"/p1"}],"threads":[]});
+        let rows_v2 = json!({"machine":"box-a","seen":1000 + AGAIN + 1,"projects":[{"key":"k1","name":"P1-renamed","origin":"","id":"p1","folder":"/p1"}],"threads":[]});
+
+        // 1. First put writes rows + registry.index
+        put(&hub, &rows_v1).await.unwrap();
+        let len_after_first = hub.store.len();
+        assert_eq!(index(&hub).await, vec!["box-a".to_string()]);
+        assert_eq!(hub.setting(&key_of("box-a")).await.unwrap(), rows_v1.to_string());
+
+        // 2. Unchanged rows within AGAIN: cache hit -> no log write
+        put(&hub, &rows_v1_soon).await.unwrap();
+        assert_eq!(hub.store.len(), len_after_first, "unchanged rows within AGAIN must not write");
+
+        // 3. Unchanged rows at >= old_seen + AGAIN: writes refreshed `seen`, skips redundant index write
+        put(&hub, &rows_v1_again).await.unwrap();
+        assert_eq!(hub.store.len(), len_after_first + 1, "AGAIN refresh must write exactly 1 SettingSet (not index)");
+        assert_eq!(hub.setting(&key_of("box-a")).await.unwrap(), rows_v1_again.to_string());
+
+        // 4. Content change within AGAIN: writes immediately
+        let len_before_v2 = hub.store.len();
+        put(&hub, &rows_v2).await.unwrap();
+        assert_eq!(hub.store.len(), len_before_v2 + 1, "content change must write");
+        assert_eq!(hub.setting(&key_of("box-a")).await.unwrap(), rows_v2.to_string());
+
+        // 5. forget() clears both store index and put_cache so a subsequent put re-adds to index
+        forget(&hub, "box-a").await;
+        assert!(index(&hub).await.is_empty());
+        let len_after_forget = hub.store.len();
+        put(&hub, &rows_v2).await.unwrap();
+        assert_eq!(hub.store.len(), len_after_forget + 2, "put after forget must write both rows and registry.index");
+        assert_eq!(index(&hub).await, vec!["box-a".to_string()]);
+
+        // 6. Microbenchmark: cached put_with_digest hit (no disk/setting read, no JSON parse)
+        let dig_v2 = rows_digest(&rows_v2);
+        let iters = 1_000usize;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            put_with_digest(&hub, &rows_v2, Some(&dig_v2)).await.unwrap();
+        }
+        let cached_ns = t0.elapsed().as_nanos() as f64 / iters as f64;
+        eprintln!("bench_registry_put_cached_hit: {:.0}ns ({:.3}us) per call", cached_ns, cached_ns / 1000.0);
+        drop(dir);
     }
 }

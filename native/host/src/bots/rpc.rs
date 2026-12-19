@@ -252,7 +252,7 @@ impl Bots {
         let init_seen = w.lines_seen();
         let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), xs: Default::default(), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), ckpt_in_flight: Default::default(), inflight: Default::default(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         super::projindex::register_hub(&hub, &b);
-        { let g = b.world.read().await; b.refresh_threads(&g); }
+        { let mut g = b.world.write().await; g.ensure_recall_threads_seeded(); b.refresh_threads(&g, super::world::DIRTY_ALL); }
         { let me = b.clone(); crate::ckpt::register(move |store| {
             // Fast pre-check without acquiring `bots.world` when fewer than 5,000 lines have been folded since the last save.
             let target = me.world_seen.load(std::sync::atomic::Ordering::Acquire);
@@ -306,13 +306,22 @@ impl Bots {
     /// the threads that are live bots' (a tool list asks without waiting for the world lock). Refreshed only when the world catches up (`world()`): a path that starts a bot's agent
     /// without touching the world first would list no bot tools for that whole process (tools/list is read once at start), and a deleted bot's thread stays listed until the
     /// next catch-up (its calls are refused). Today a bot's first turn goes through `say`, which does; a new path (bot_create, a far-mirrored bot, uber promotion) must refresh.
-    fn refresh_threads(&self, w: &World) {
-        let mut t: std::collections::HashMap<String, String> = w.bots.values().filter(|b| !b.deleted && !b.thread.is_empty()).map(|b| (b.thread.clone(), b.id.clone())).collect();
-        t.extend(w.mail.runs.values().filter(|r| r.live).filter_map(|r| w.run_bot(&r.thread).map(|b| (r.thread.clone(), b.id.clone())))); // a run and a back office work as their bot (Bots.route: Run.bot)
-        *self.mail_lists.write().unwrap() = super::mail::tools::lists(w);
-        *self.threads.write().unwrap() = t;
-        *self.recall_on.write().unwrap() = super::recall::on_threads(w);
-        *self.swarm.members.write().unwrap() = w.member_rooms.iter().filter(|(_, rs)| rs.iter().any(|r| w.room(r).map_or(false, |x| x.live()))).map(|(t, _)| t.clone()).collect();
+    fn refresh_threads(&self, w: &World, mask: u8) {
+        if mask == 0 { return }
+        if mask & super::world::DIRTY_THREADS != 0 {
+            let mut t: std::collections::HashMap<String, String> = w.bots.values().filter(|b| !b.deleted && !b.thread.is_empty()).map(|b| (b.thread.clone(), b.id.clone())).collect();
+            t.extend(w.mail.runs.values().filter(|r| r.live).filter_map(|r| w.run_bot(&r.thread).map(|b| (r.thread.clone(), b.id.clone())))); // a run and a back office work as their bot (Bots.route: Run.bot)
+            *self.threads.write().unwrap() = t;
+        }
+        if mask & super::world::DIRTY_MAIL_LISTS != 0 {
+            *self.mail_lists.write().unwrap() = super::mail::tools::lists(w);
+        }
+        if mask & super::world::DIRTY_RECALL != 0 {
+            *self.recall_on.write().unwrap() = super::recall::on_threads(w);
+        }
+        if mask & super::world::DIRTY_SWARM_MEMBERS != 0 {
+            *self.swarm.members.write().unwrap() = w.member_rooms.iter().filter(|(_, rs)| rs.iter().any(|r| w.room(r).map_or(false, |x| x.live()))).map(|(t, _)| t.clone()).collect();
+        }
     }
     pub fn is_bot_thread(&self, th: &str) -> bool { self.threads.read().unwrap().contains_key(th) }
     /// The bot a thread works for (its own thread, a live run's), as last folded: what a tool list is decided by (google/tools.rs; every call checks again).
@@ -329,8 +338,10 @@ impl Bots {
             if g.lines_seen() >= from && g.lines_seen() < from + lines.len() {
                 prof!("bots.world.sync");
                 g.apply_preloaded(&self.hub.store, from, &lines);
-                if g.take_threads_dirty() {
-                    self.refresh_threads(g);
+                let mask = g.take_dirty_mask();
+                if mask != 0 {
+                    if mask & super::world::DIRTY_RECALL != 0 { g.ensure_recall_threads_seeded(); }
+                    self.refresh_threads(g, mask);
                 }
                 self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
             }
@@ -344,8 +355,10 @@ impl Bots {
             if let Err(e) = g.sync(&self.hub.store) { eprintln!("bots: reading the log: {e:#}") }
         }
         if behind > 0 {
-            if g.take_threads_dirty() {
-                self.refresh_threads(g);
+            let mask = g.take_dirty_mask();
+            if mask != 0 {
+                if mask & super::world::DIRTY_RECALL != 0 { g.ensure_recall_threads_seeded(); }
+                self.refresh_threads(g, mask);
             }
             self.world_seen.store(g.lines_seen(), std::sync::atomic::Ordering::Release);
         }

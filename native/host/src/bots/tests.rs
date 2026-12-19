@@ -3317,3 +3317,104 @@ async fn bots_say_inflight_dedup_without_world_write_lock() {
     assert_eq!(inbox.calls.load(std::sync::atomic::Ordering::SeqCst), 2, "inflight entry must be cleaned up after deliver completes");
     drop(home);
 }
+
+#[test]
+fn dirty_mask_granular_and_recall_thread_on_incremental() {
+    use super::world::{DIRTY_MAIL_LISTS, DIRTY_RECALL, DIRTY_SWARM_MEMBERS, DIRTY_THREADS, World};
+    use std::collections::HashSet;
+
+    let mut w = World::default();
+    assert_eq!(w.dirty_mask(), 0);
+
+    // RunSet / TurnChanged only dirty THREADS | MAIL_LISTS (never RECALL or SWARM_MEMBERS)
+    w.apply("BotSet", &json!({"$":"BotSet","id":"b1","name":"Ada","thread":"tb1","look":1,"persona":"","at":1}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_THREADS | DIRTY_MAIL_LISTS | DIRTY_RECALL);
+
+    w.apply("RunSet", &json!({"$":"RunSet","thread":"tr1","bot":"b1","conv":"c1","mail":"m1","at":2}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_THREADS | DIRTY_MAIL_LISTS);
+
+    w.apply("TurnChanged", &json!({"$":"TurnChanged","thread":"tr1","state":"completed","at":3}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_THREADS | DIRTY_MAIL_LISTS);
+
+    w.apply("TurnChanged", &json!({"$":"TurnChanged","thread":"tr1","state":"completed","at":4}));
+    assert_eq!(w.dirty_mask(), 0, "already-ended run must not set any dirty bit");
+
+    // RoomSet / RoomDeleted only dirty SWARM_MEMBERS
+    w.apply("RoomSet", &json!({"$":"RoomSet","id":"r1","name":"Swarm","members":"thread:t1","kind":"swarm","state":"","at":5}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_SWARM_MEMBERS);
+
+    w.apply("RoomDeleted", &json!({"$":"RoomDeleted","id":"r1","at":6}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_SWARM_MEMBERS);
+
+    // UberSet / UberOp only dirty THREADS | MAIL_LISTS
+    w.apply("UberSet", &json!({"$":"UberSet","bot":"b1","uid":"u1","at":7}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_THREADS | DIRTY_MAIL_LISTS);
+
+    w.apply("UberOp", &json!({"$":"UberOp","uid":"u1","op":"noop","at":8}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_THREADS | DIRTY_MAIL_LISTS);
+
+    // SettingSet: mail.on / uber.* / mail.private.owner.* -> THREADS | MAIL_LISTS; recall.* -> RECALL
+    w.apply("SettingSet", &json!({"$":"SettingSet","key":"mail.on","value":"on","at":9}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_THREADS | DIRTY_MAIL_LISTS);
+
+    w.apply("SettingSet", &json!({"$":"SettingSet","key":"mail.private.owner.tpriv","value":"b1","at":10}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_THREADS | DIRTY_MAIL_LISTS);
+
+    w.apply("SettingSet", &json!({"$":"SettingSet","key":"recall.bots","value":"on","at":11}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_RECALL);
+
+    // Incremental recall.thread.* transitions: on -> off -> empty -> on
+    w.apply("SettingSet", &json!({"$":"SettingSet","key":"recall.thread.tA","value":"on","at":12}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_RECALL);
+    w.apply("SettingSet", &json!({"$":"SettingSet","key":"recall.thread.tB","value":"on","at":13}));
+    let _ = w.take_dirty_mask();
+    assert_eq!(super::recall::on_threads(&w), HashSet::from(["tb1".into(), "tA".into(), "tB".into()]));
+
+    w.apply("SettingSet", &json!({"$":"SettingSet","key":"recall.thread.tA","value":"off","at":14}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_RECALL);
+    assert_eq!(super::recall::on_threads(&w), HashSet::from(["tb1".into(), "tB".into()]));
+
+    w.apply("SettingSet", &json!({"$":"SettingSet","key":"recall.thread.tB","value":"","at":15}));
+    assert_eq!(super::recall::on_threads(&w), HashSet::from(["tb1".into()]));
+
+    w.apply("SettingSet", &json!({"$":"SettingSet","key":"recall.thread.tC","value":"on","at":16}));
+    w.apply("BotDeleted", &json!({"$":"BotDeleted","id":"b1","at":17}));
+    assert_eq!(w.take_dirty_mask(), DIRTY_THREADS | DIRTY_MAIL_LISTS | DIRTY_RECALL);
+    assert_eq!(super::recall::on_threads(&w), HashSet::from(["tC".into()]));
+
+    // Checkpoint round-trip via compacted DiskMap (simulating 10k settings on disk)
+    let dir = crate::plat::tmp::dir("bots-recall-inc");
+    for i in 0..10_000usize {
+        w.settings.insert(format!("room.auto.r{i:05}"), "1".to_string());
+    }
+    let bin_path = dir.join("bots_settings.bin");
+    w.settings.compact_to(&bin_path).unwrap();
+    let ser = serde_json::to_string(&w).unwrap();
+    let mut loaded: World = serde_json::from_str(&ser).unwrap();
+    // Before seeding, fallback still returns exact parity
+    assert_eq!(super::recall::on_threads(&loaded), HashSet::from(["tC".into()]));
+    // After seeding (what World::load / Bots::start does), incremental cache is used with zero DiskMap scans
+    loaded.seed_recall_threads();
+    assert_eq!(super::recall::on_threads(&loaded), HashSet::from(["tC".into()]));
+    loaded.apply("SettingSet", &json!({"$":"SettingSet","key":"recall.thread.tD","value":"on","at":18}));
+    assert_eq!(super::recall::on_threads(&loaded), HashSet::from(["tC".into(), "tD".into()]));
+
+    // Microbenchmark: compacted 10k-key DiskMap scan vs incremental recall::on_threads
+    let iters = 100usize;
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(loaded.settings.entries_with_prefix("recall.thread."));
+    }
+    let disk_scan_us = t0.elapsed().as_micros() as f64 / iters as f64;
+
+    let t1 = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(super::recall::on_threads(&loaded));
+    }
+    let inc_us = t1.elapsed().as_micros() as f64 / iters as f64;
+    eprintln!(
+        "BOTS_RECALL_INCREMENTAL_BENCH (10k DiskMap keys): disk_prefix_scan={disk_scan_us:.1}us -> incremental_on_threads={inc_us:.2}us ({:.1}x faster)",
+        disk_scan_us / inc_us.max(0.01)
+    );
+    drop(dir);
+}

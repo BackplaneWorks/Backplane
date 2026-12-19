@@ -110,12 +110,22 @@ pub struct World {
     #[serde(default)] pub recall_v2: HashMap<String, super::recall::kept::Kept>,
     /// Executive Focus & Chief-of-Staff state (opt-in extension of the uberbot)
     #[serde(default)] pub focus: super::focus::FocusState,
-    /// Set by `apply` whenever an event is folded that could change `Bots::refresh_threads`
-    /// (`threads`, `mail_lists`, `recall_on`, or `swarm.members`). Avoids running `DiskMap` scans
-    /// and `mail::tools::lists` on every `bots.world.sync` when unrelated events were folded.
-    #[serde(skip)] threads_dirty: bool,
+    /// Bitmask set by `apply` whenever an event is folded that could change one of the caches
+    /// updated by `Bots::refresh_threads` (`DIRTY_THREADS`, `DIRTY_MAIL_LISTS`, `DIRTY_RECALL`,
+    /// `DIRTY_SWARM_MEMBERS`). Lets `bots.world.sync` refresh only the affected cache(s).
+    #[serde(skip)] dirty_mask: u8,
+    /// Incremental in-memory set of thread IDs whose `recall.thread.<id>` setting is `"on"`.
+    /// Seeded once on checkpoint load (or first sync) and maintained O(1) in `apply` so
+    /// `recall::on_threads` never scans `DiskMap` during `bots.world.sync`.
+    #[serde(skip)] recall_thread_on: HashSet<String>,
+    #[serde(skip)] recall_threads_seeded: bool,
     seen: usize, line: usize,
 }
+pub(crate) const DIRTY_THREADS: u8 = 1 << 0;
+pub(crate) const DIRTY_MAIL_LISTS: u8 = 1 << 1;
+pub(crate) const DIRTY_RECALL: u8 = 1 << 2;
+pub(crate) const DIRTY_SWARM_MEMBERS: u8 = 1 << 3;
+pub(crate) const DIRTY_ALL: u8 = DIRTY_THREADS | DIRTY_MAIL_LISTS | DIRTY_RECALL | DIRTY_SWARM_MEMBERS;
 /// A line the mailroom answers once it is in the log. A step answers inside the step, on the state before it;
 /// here the line is noted as it folds, with what that state knew (the run live when its turn ended), and answered right after.
 #[derive(Clone, Debug, PartialEq)]
@@ -154,10 +164,37 @@ pub fn mem_at(bot: &str, key: &str) -> String { format!("{bot}/{key}") }
 
 impl World {
     pub fn seen(&self) -> usize { self.seen }
-    pub(crate) fn take_threads_dirty(&mut self) -> bool { std::mem::replace(&mut self.threads_dirty, false) }
-    pub(crate) fn clear_threads_dirty(&mut self) { self.threads_dirty = false; }
+    pub(crate) fn take_dirty_mask(&mut self) -> u8 { std::mem::replace(&mut self.dirty_mask, 0) }
+    pub(crate) fn clear_threads_dirty(&mut self) { self.dirty_mask = 0; }
+    /// Populate `recall_thread_on` once from `settings.entries_with_prefix("recall.thread.")`.
+    pub(crate) fn seed_recall_threads(&mut self) {
+        self.recall_thread_on = self.settings
+            .entries_with_prefix("recall.thread.")
+            .into_iter()
+            .filter(|(_, v)| v == "on")
+            .map(|(k, _)| k["recall.thread.".len()..].to_string())
+            .collect();
+        self.recall_threads_seeded = true;
+    }
+    /// Seed `recall_thread_on` if not yet seeded (O(1) no-op on empty or already-seeded worlds).
+    pub(crate) fn ensure_recall_threads_seeded(&mut self) {
+        if !self.recall_threads_seeded {
+            if self.settings.is_empty() {
+                self.recall_threads_seeded = true;
+            } else {
+                self.seed_recall_threads();
+            }
+        }
+    }
+    pub(crate) fn recall_thread_on_cached(&self) -> Option<&HashSet<String>> {
+        self.recall_threads_seeded.then_some(&self.recall_thread_on)
+    }
     #[cfg(test)]
-    pub(crate) fn is_threads_dirty(&self) -> bool { self.threads_dirty }
+    pub(crate) fn dirty_mask(&self) -> u8 { self.dirty_mask }
+    #[cfg(test)]
+    pub(crate) fn take_threads_dirty(&mut self) -> bool { self.take_dirty_mask() != 0 }
+    #[cfg(test)]
+    pub(crate) fn is_threads_dirty(&self) -> bool { self.dirty_mask != 0 }
     pub fn bot(&self, id: &str) -> Option<&Bot> { self.bots.get(id) }
     /// Bots.live: made and not deleted
     pub fn live(&self, id: &str) -> bool { self.bots.get(id).map_or(false, |b| !b.deleted) }
@@ -294,6 +331,7 @@ impl World {
         crate::ckpt::saved("bots", w.seen);
         if crate::ckpt::check_on() { let (s, n, a) = (store.clone(), w.seen, serde_json::to_value(&w).unwrap_or_default()); std::thread::spawn(move || { let mut f = World::default(); let _ = f.sync_to(&s, n); crate::ckpt::check("bots world", a, serde_json::to_value(&f).unwrap_or_default()) }); }
         if w.settings.len() > 2_000 { let _ = w.settings.compact_to(&crate::ckpt::dir(store.path()).join("bots_settings.bin")); }
+        w.seed_recall_threads();
         Some(w)
     }
     /// Save what is folded (the log lines `seen` covers, which the caller's `sync` has just brought up to date).
@@ -426,9 +464,9 @@ impl World {
                 self.mail.bot_named(&id, s(e, "name"));
                 let (look, auto, color) = super::catrig::of_event(e);
                 self.bots.insert(id.clone(), Bot { id, name: s(e, "name").into(), thread, look, auto, color, persona: s(e, "persona").into(), created: if deleted { at } else { created }, deleted: false });
-                self.threads_dirty = true;
+                self.dirty_mask |= DIRTY_THREADS | DIRTY_MAIL_LISTS | DIRTY_RECALL;
             }
-            "BotDeleted" => { self.mail.bot_deleted(&id); if let Some(x) = self.bots.get_mut(&id) { x.deleted = true } else { self.bots.insert(id.clone(), Bot { id, name: String::new(), thread: String::new(), look: 0, auto: false, color: String::new(), persona: String::new(), created: 0, deleted: true }); } self.threads_dirty = true; }
+            "BotDeleted" => { self.mail.bot_deleted(&id); if let Some(x) = self.bots.get_mut(&id) { x.deleted = true } else { self.bots.insert(id.clone(), Bot { id, name: String::new(), thread: String::new(), look: 0, auto: false, color: String::new(), persona: String::new(), created: 0, deleted: true }); } self.dirty_mask |= DIRTY_THREADS | DIRTY_MAIL_LISTS | DIRTY_RECALL; }
             "RoomSet" => {
                 let old = self.rooms.get(&id).cloned().filter(|r| !r.deleted);
                 let (created, was) = old.as_ref().map_or((at, (false, false)), |r| (r.created, (r.ephemeral, r.closed)));
@@ -445,12 +483,12 @@ impl World {
                 if membership_or_life_changed {
                     for th in o.map(|r| r.threads()).unwrap_or_default() { if let Some(v) = self.member_rooms.get_mut(&th) { v.retain(|x| x != &id); if v.is_empty() { self.member_rooms.remove(&th); } } }
                     for th in room.threads() { let v = self.member_rooms.entry(th).or_default(); if !v.contains(&id) { v.push(id.clone()) } }
-                    self.threads_dirty = true;
+                    self.dirty_mask |= DIRTY_SWARM_MEMBERS;
                 }
                 self.rooms.insert(id, room);
             }
             "RoomDeleted" => { if let Some(r) = self.rooms.get_mut(&id) { r.deleted = true; for th in r.threads() { if let Some(v) = self.member_rooms.get_mut(&th) { v.retain(|x| x != &id); if v.is_empty() { self.member_rooms.remove(&th); } } } }
-                else { self.rooms.insert(id.clone(), Room { id, name: String::new(), members: vec![], created: 0, deleted: true, ephemeral: false, closed: false, last: 0, kind: String::new(), project: String::new(), goal: String::new(), by: String::new(), state: String::new(), reason: String::new(), budget: Default::default() }); } self.threads_dirty = true; }
+                else { self.rooms.insert(id.clone(), Room { id, name: String::new(), members: vec![], created: 0, deleted: true, ephemeral: false, closed: false, last: 0, kind: String::new(), project: String::new(), goal: String::new(), by: String::new(), state: String::new(), reason: String::new(), budget: Default::default() }); } self.dirty_mask |= DIRTY_SWARM_MEMBERS; }
             "ProjectCreated" => { self.projects.insert(id, (s(e, "title").into(), s(e, "root").into(), false)); }
             "ProjectRemoved" => { if let Some(p) = self.projects.get_mut(&id) { p.2 = true } }
             "ProjectStateSet" => { self.project_state.entry(id).or_default().apply(e); }
@@ -464,7 +502,7 @@ impl World {
                 if st != "running" { self.steps.push(StepEnd::Turn { thread: th.into(), state: st.into(), run }) }
                 if ["completed", "failed", "interrupted"].contains(&st) {
                     self.mail.run_end(th);
-                    if run_was_live { self.threads_dirty = true; }
+                    if run_was_live { self.dirty_mask |= DIRTY_THREADS | DIRTY_MAIL_LISTS; }
                 }
                 // Room.answer: the turn that starts is owed to the room its message came from; one that completes with the room still owed posts its reply there
                 if let Some(rt) = self.room_turns.get_mut(th) {
@@ -477,7 +515,7 @@ impl World {
             "TurnUsage" => { if let Some(rs) = self.member_rooms.get(s(e, "thread")) { let t = ["input", "output", "cwrite", "reasoning"].iter().map(|k| n(e, k)).sum::<u64>(); for r in rs { self.room_used.entry(r.clone()).or_default().tokens += t } } }
             "ThreadLaunched" => { self.launched.insert(id, s(e, "by").into()); }
             "ActivityLogged" => { if s(e, "kind") == "fallback-blocked" { let th = s(e, "thread"); self.steps.push(StepEnd::Fallback { thread: th.into(), run: self.mail.run_of(th).filter(|r| r.live).cloned() }) } }
-            "RunSet" => { self.mail.run_set(s(e, "thread"), s(e, "bot"), s(e, "conv"), s(e, "mail"), at); self.threads_dirty = true; }
+            "RunSet" => { self.mail.run_set(s(e, "thread"), s(e, "bot"), s(e, "conv"), s(e, "mail"), at); self.dirty_mask |= DIRTY_THREADS | DIRTY_MAIL_LISTS; }
             "CharterSet" => { self.mail.charter_set(s(e, "bot"), s(e, "text")); }
             "DecisionLogged" => { self.mail.decision(super::mail::mailbox::Decision { id, bot: s(e, "bot").into(), conv: s(e, "conv").into(), run: s(e, "run").into(), text: s(e, "text").into(), reason: s(e, "reason").into(), at }); }
             "ModesSet" => { self.modes.insert(id, (s(e, "runtime").into(), s(e, "interaction").into(), s(e, "model").into())); }
@@ -569,16 +607,29 @@ impl World {
                                    if s(e, "url").is_empty() { old.as_ref().map(|o| o.url.clone()).unwrap_or_default() } else { s(e, "url").into() });
                 self.peers.insert(id.clone(), Peer { id, name, url, created: old.map_or(at, |o| if o.revoked { at } else { o.created }), revoked: b(e, "revoked") });
             }
-            "UberSet" => { self.settings.insert("uber.bot".into(), s(e, "bot").into()); self.settings.insert("uber.uid".into(), s(e, "uid").into()); self.ub.apply(e); self.threads_dirty = true; }
-            "UberOp" => { self.ub.apply(e); self.threads_dirty = true; }
+            "UberSet" => { self.settings.insert("uber.bot".into(), s(e, "bot").into()); self.settings.insert("uber.uid".into(), s(e, "uid").into()); self.ub.apply(e); self.dirty_mask |= DIRTY_THREADS | DIRTY_MAIL_LISTS; }
+            "UberOp" => { self.ub.apply(e); self.dirty_mask |= DIRTY_THREADS | DIRTY_MAIL_LISTS; }
             "SettingSet" => {
+                if !self.recall_threads_seeded && self.settings.is_empty() {
+                    self.recall_threads_seeded = true;
+                }
                 let k = s(e, "key");
-                if k == "mail.on" || k == "uber.bot" || k == "uber.uid" || k.starts_with("mail.private.owner.") || k == "recall.bots" || k.starts_with("recall.bot.") || k.starts_with("recall.thread.") {
-                    self.threads_dirty = true;
+                if k == "mail.on" || k == "uber.bot" || k == "uber.uid" || k.starts_with("mail.private.owner.") {
+                    self.dirty_mask |= DIRTY_THREADS | DIRTY_MAIL_LISTS;
+                }
+                if k == "recall.bots" || k.starts_with("recall.bot.") || k.starts_with("recall.thread.") {
+                    self.dirty_mask |= DIRTY_RECALL;
                 }
                 if uber_setting(k) { self.ub.apply(e); }
                 if kept(k) {
                     let v = s(e, "value");
+                    if let Some(tid) = k.strip_prefix("recall.thread.") {
+                        if v == "on" {
+                            self.recall_thread_on.insert(tid.to_string());
+                        } else {
+                            self.recall_thread_on.remove(tid);
+                        }
+                    }
                     if !v.is_empty() {
                         // Once a private mailroom lane has published (`said`) or been handed over (`handed`),
                         // its escalation `mail.private.note.<lane>` is never read again (escalate.rs `private_lost`).

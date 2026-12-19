@@ -1265,7 +1265,7 @@ fn is_done_fold(f: &Th) -> bool {
 
 /// One project row: the merged row (`merged::row_json`) with its counts and its visible threads (Needs you's are not repeated under it).
 #[allow(clippy::too_many_arguments)]
-fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEntry], wait: Option<&Wait>, gid: &str, groups_list: &[(String, String)], folders: &HashMap<String, Vec<TaskFolder>>, folder_of_thread: &HashMap<&str, &str>, peering_live: Option<&[(String, String)]>, lookups: &SidebarLookups<'_>, any_active_snooze: bool, pflags: Option<ProjFlags>, is_held: bool) -> Value {
+fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEntry], wait: Option<&Wait>, gid: &str, groups_list: &[(String, String)], folders: &HashMap<String, Vec<TaskFolder>>, folder_of_thread: &HashMap<&str, &str>, peering_live: Option<&[(String, String)]>, lookups: &SidebarLookups<'_>, any_active_snooze: bool, pflags: Option<&ProjFlags>, is_held: bool) -> Value {
     let mut r = match pflags {
         Some(pf) => super::merged::row_json_with_count(p, pf.unarchived_count),
         None => super::merged::row_json(p),
@@ -1706,13 +1706,33 @@ pub fn build_and_jump_cached(st: &State, rows: &[MergedProject], bub: &Value, c:
     (s, j)
 }
 
-#[derive(Clone, Copy, Default)]
 struct ProjFlags {
     has_needs: bool,
     has_running: bool,
     has_shows_unsnoozed: bool,
     special_count: usize,
+    /// Indices into `facts_build[pi]` where `f.needs || f.show` so `jump` can visit only
+    /// special threads in O(special_count) without scanning non-special threads.
+    special_indices: Vec<u32>,
+    /// Maximum `t.activity` among listed threads in `facts_build[pi]`.
+    max_activity: u64,
+    /// Whether `facts_build[pi]` is ordered by `t.activity` descending (always true from `merged_projects`).
+    threads_desc: bool,
     unarchived_count: usize,
+}
+impl Default for ProjFlags {
+    fn default() -> Self {
+        Self {
+            has_needs: false,
+            has_running: false,
+            has_shows_unsnoozed: false,
+            special_count: 0,
+            special_indices: Vec::new(),
+            max_activity: 0,
+            threads_desc: true,
+            unarchived_count: 0,
+        }
+    }
 }
 
 /// Combined `build` + `jump` + `move_targets` sharing `facts_here`, `SwarmCache`, `swarms_by_proj`, and `Groups::of`.
@@ -1762,6 +1782,7 @@ pub fn build_and_jump_cached_with_chats(
         for (pi, p) in rows.iter().enumerate() {
             let mut b_vec: Vec<Th> = Vec::with_capacity(p.threads.len());
             let mut pf = ProjFlags::default();
+            let mut prev_act = u64::MAX;
             let mut j_vec: Option<Vec<Th>> = None;
             let away_machines: Vec<&str> = if has_remote_projects {
                 p.machines.iter().filter(|m| m["dim"] == true).filter_map(|m| m["name"].as_str()).collect()
@@ -1810,7 +1831,14 @@ pub fn build_and_jump_cached_with_chats(
                         if b_th.needs { pf.has_needs = true; }
                         if !b_th.needs && b_th.show && !b_th.kid && live(b_th.word) { pf.has_running = true; }
                         if (b_th.show && !b_th.kid) || b_th.needs || matches!(b_th.word, "running" | "monitoring" | "limit") { pf.has_shows_unsnoozed = true; }
-                        if b_th.needs || b_th.show { pf.special_count += 1; }
+                        if b_th.needs || b_th.show {
+                            pf.special_count += 1;
+                            pf.special_indices.push(b_vec.len() as u32);
+                        }
+                        let act = b_th.t.activity;
+                        if act > pf.max_activity { pf.max_activity = act; }
+                        if act > prev_act { pf.threads_desc = false; }
+                        prev_act = act;
                         b_vec.push(b_th);
                     }
                     if let Some(jv) = j_vec.as_mut() {
@@ -1823,7 +1851,14 @@ pub fn build_and_jump_cached_with_chats(
                     if unhid.needs { pf.has_needs = true; }
                     if !unhid.needs && unhid.show && !unhid.kid && live(unhid.word) { pf.has_running = true; }
                     if (unhid.show && !unhid.kid) || unhid.needs || matches!(unhid.word, "running" | "monitoring" | "limit") { pf.has_shows_unsnoozed = true; }
-                    if unhid.needs || unhid.show { pf.special_count += 1; }
+                    if unhid.needs || unhid.show {
+                        pf.special_count += 1;
+                        pf.special_indices.push(b_vec.len() as u32);
+                    }
+                    let act = unhid.t.activity;
+                    if act > pf.max_activity { pf.max_activity = act; }
+                    if act > prev_act { pf.threads_desc = false; }
+                    prev_act = act;
                     b_vec.push(unhid);
                 }
             }
@@ -1867,6 +1902,7 @@ pub(crate) fn perf_breakdown(st: &State, rows: &[MergedProject], bub: &Value, c:
         for p in rows {
             let mut b_vec: Vec<Th> = Vec::with_capacity(p.threads.len());
             let mut pf = ProjFlags::default();
+            let mut prev_act = u64::MAX;
             for t in &p.threads {
                 if !t.archived { pf.unarchived_count += 1; }
                 let unhid = facts_here_fast_pre(t, uber_local, Some(&pre_local), &mut kbuf);
@@ -1874,7 +1910,14 @@ pub(crate) fn perf_breakdown(st: &State, rows: &[MergedProject], bub: &Value, c:
                     if unhid.needs { pf.has_needs = true; }
                     if !unhid.needs && unhid.show && !unhid.kid && live(unhid.word) { pf.has_running = true; }
                     if (unhid.show && !unhid.kid) || unhid.needs || matches!(unhid.word, "running" | "monitoring" | "limit") { pf.has_shows_unsnoozed = true; }
-                    if unhid.needs || unhid.show { pf.special_count += 1; }
+                    if unhid.needs || unhid.show {
+                        pf.special_count += 1;
+                        pf.special_indices.push(b_vec.len() as u32);
+                    }
+                    let act = unhid.t.activity;
+                    if act > pf.max_activity { pf.max_activity = act; }
+                    if act > prev_act { pf.threads_desc = false; }
+                    prev_act = act;
                     b_vec.push(unhid);
                 }
             }
@@ -2186,7 +2229,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
         wait: Option<&'a Wait>,
         gid: String,
         settle_ready: bool,
-        pflags: Option<ProjFlags>,
+        pflags: Option<&'a ProjFlags>,
     }
     let all = Groups::of_with(st, rows, &lookups);
     let groups_list = all.list();
@@ -2236,7 +2279,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
                 _ => ths.iter().any(|f| (!any_active_snooze || !snoozed(f, c.now)) && ((f.show && !f.kid) || f.needs || matches!(f.word, "running" | "monitoring" | "limit"))),
             };
         let settle_ready = !shows && pin == 0 && wait_ref.is_none() && !lookups.is_quiet(p, c.now) && p.last_activity > 0 && p.last_activity.saturating_add(SETTLE_AFTER) <= c.now && lookups.visited_at(p).saturating_add(ACTIVE) <= c.now;
-        let item = ProjItem { p, ths: ths.as_slice(), sw: sw.as_slice(), wait: wait_ref, gid, settle_ready, pflags: facts_flags.map(|ff| ff[pi]) };
+        let item = ProjItem { p, ths: ths.as_slice(), sw: sw.as_slice(), wait: wait_ref, gid, settle_ready, pflags: facts_flags.map(|ff| &ff[pi]) };
         if pin > 0 { pinned.push((pin, item)); continue }
         // a project that waits on the world is in Waiting, the soonest to ask first (one with no date last, the longest wait first); it stays
         // there while the person is in it, so no row moves under the pointer. One whose wait is due has left it: its row of Needs you is the
@@ -2608,76 +2651,141 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
             }
         }};
     }
+    // Push all projects (rank 2) before scanning chats/threads so `top_cands.len()` reflects all project slots immediately
+    // and keeps `need3` / `cutoff_activity` tight from the start.
+    for p in rows {
+        top_cands.push(JumpCand { rank: 2, activity: 0, label: p.name.as_str(), label_owned: None, kind: JumpKind::Project(p) });
+    }
     let pre_local = StateFactsPre::of(st);
     for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
         let Some(t) = st.threads.get(id) else { continue };
         if t.deleted || t.archived || st.run_hidden_fast(id, pre_local.has_runs) || crate::state::visible::swarm_member(st, id) { continue }
         let w = status_of_thread_pre(st, id, t, &pre_local);
         let se = settled_of_thread(t);
-        let vis = if !se { true } else {
-            t.pinned || live(w) || owns_work(st, id) || (abnormal(w) && !looked_of_thread(st, id, t) && own(st, id))
-        };
-        let rank = if w == "needs" { 0 } else if vis { 1 } else { 3 };
-        let label = if t.title.is_empty() { "New chat" } else { t.title.as_str() };
-        push_cand!(JumpCand { rank, activity: t.activity.max(t.created), label, label_owned: None, kind: JumpKind::Chat { id: id.as_str(), word: w, t } });
-    }
-    // Push all projects (rank 2) before scanning threads so `top_cands.len()` reflects all project slots immediately
-    // and keeps `need3` / `cutoff_activity` tight from the first project onward.
-    for p in rows {
-        top_cands.push(JumpCand { rank: 2, activity: 0, label: p.name.as_str(), label_owned: None, kind: JumpKind::Project(p) });
-    }
-    for (pi, p) in rows.iter().enumerate() {
-        if let Some(all) = pre_swarms {
-            for x in &all[pi] {
-                let rank = if !x.settled && matches!(x.word, "needs" | "failed") { 0 } else if !x.settled && x.word == "running" { 1 } else { 3 };
-                let title = x.row["title"].as_str().unwrap_or("");
-                push_cand!(JumpCand { rank, activity: x.activity, label: title, label_owned: None, kind: JumpKind::LiveSwarm { p, entry: x } });
-            }
+        let rank = if w == "needs" {
+            0
+        } else if !se || t.pinned || live(w) || owns_work(st, id) || (abnormal(w) && !looked_of_thread(st, id, t) && own(st, id)) {
+            1
         } else {
-            for x in swarm_cache.swarms_of(p, c) {
-                let rank = if !x.settled && matches!(x.word, "needs" | "failed") { 0 } else if !x.settled && x.word == "running" { 1 } else { 3 };
-                let title = x.row["title"].as_str().unwrap_or("").to_string();
-                push_cand!(JumpCand { rank, activity: x.activity, label: "", label_owned: Some(title), kind: JumpKind::LiveSwarmOwned { p, entry: x } });
+            3
+        };
+        let act = t.activity.max(t.created);
+        if rank == 3 && (top_cands.len() >= JUMP || act < cutoff_activity) { continue }
+        let label = if t.title.is_empty() { "New chat" } else { t.title.as_str() };
+        push_cand!(JumpCand { rank, activity: act, label, label_owned: None, kind: JumpKind::Chat { id: id.as_str(), word: w, t } });
+    }
+    // Pass 1 (when `pre_facts` + `ProjFlags` are available): collect all live swarms, override projects,
+    // and O(special_count) special threads first so `top_cands.len()` (and `need3`) is finalized before
+    // any rank-3 thread scan begins.
+    if let Some((pf, ov, Some(ff))) = pre_facts {
+        for (pi, p) in rows.iter().enumerate() {
+            if let Some(all) = pre_swarms {
+                for x in &all[pi] {
+                    let rank = if !x.settled && matches!(x.word, "needs" | "failed") { 0 } else if !x.settled && x.word == "running" { 1 } else { 3 };
+                    let title = x.row["title"].as_str().unwrap_or("");
+                    push_cand!(JumpCand { rank, activity: x.activity, label: title, label_owned: None, kind: JumpKind::LiveSwarm { p, entry: x } });
+                }
+            } else {
+                for x in swarm_cache.swarms_of(p, c) {
+                    let rank = if !x.settled && matches!(x.word, "needs" | "failed") { 0 } else if !x.settled && x.word == "running" { 1 } else { 3 };
+                    let title = x.row["title"].as_str().unwrap_or("").to_string();
+                    push_cand!(JumpCand { rank, activity: x.activity, label: "", label_owned: Some(title), kind: JumpKind::LiveSwarmOwned { p, entry: x } });
+                }
             }
-        }
-        if top_cands.len() < JUMP {
-            swarm_cache.for_each_ended_swarm(p, |_, _, room, nav| {
-                push_cand!(JumpCand { rank: 3, activity: nav.last, label: nav.name.as_str(), label_owned: None, kind: JumpKind::EndedSwarm { p, room: room.as_str(), nav } });
-            });
-        }
-        if let Some((pf, ov, flags_opt)) = pre_facts {
-            let has_ov = ov.contains_key(&pi);
-            let list = ov.get(&pi).map(Vec::as_slice).unwrap_or_else(|| pf[pi].as_slice());
-            let mut rem_special = if !has_ov { flags_opt.map(|ff| ff[pi].special_count) } else { None };
-            // O(1) project skip: when a project has 0 special (needs/show) threads and either rank-3
-            // slots are already full or even its newest thread is older than `cutoff_activity`, skip it entirely.
-            if rem_special == Some(0) && (top_cands.len() >= JUMP || p.last_activity < cutoff_activity) {
-                continue;
-            }
-            for f in list {
-                let t = f.t;
-                if f.needs || f.show {
-                    if let Some(rs) = rem_special.as_mut() { *rs = rs.saturating_sub(1); }
+            if let Some(list) = ov.get(&pi) {
+                for f in list {
+                    let t = f.t;
+                    if f.needs || f.show {
+                        let rank = if f.needs { 0 } else { 1 };
+                        let label = if t.title.is_empty() { "New thread" } else { t.title.as_ref() };
+                        top_cands.push(JumpCand { rank, activity: t.activity, label, label_owned: None, kind: JumpKind::Thread { p, t, word: f.word } });
+                    } else if top_cands.len() < JUMP && t.activity >= cutoff_activity {
+                        let label = if t.title.is_empty() { "New thread" } else { t.title.as_ref() };
+                        push_cand!(JumpCand { rank: 3, activity: t.activity, label, label_owned: None, kind: JumpKind::Thread { p, t, word: f.word } });
+                    }
+                }
+            } else if !ff[pi].special_indices.is_empty() {
+                let list = pf[pi].as_slice();
+                for &idx in &ff[pi].special_indices {
+                    let f = &list[idx as usize];
+                    let t = f.t;
                     let rank = if f.needs { 0 } else { 1 };
                     let label = if t.title.is_empty() { "New thread" } else { t.title.as_ref() };
                     top_cands.push(JumpCand { rank, activity: t.activity, label, label_owned: None, kind: JumpKind::Thread { p, t, word: f.word } });
-                } else {
-                    if top_cands.len() >= JUMP || t.activity < cutoff_activity {
-                        if rem_special == Some(0) { break }
+                }
+            }
+        }
+        // Pass 2: only if rank-3 slots remain (`top_cands.len() < JUMP`), scan ended swarms and
+        // non-special threads, skipping projects with `max_activity < cutoff_activity` in O(1)
+        // and breaking early within each descending project as soon as `t.activity < cutoff_activity`.
+        if top_cands.len() < JUMP {
+            for (pi, p) in rows.iter().enumerate() {
+                swarm_cache.for_each_ended_swarm(p, |_, _, room, nav| {
+                    if nav.last >= cutoff_activity {
+                        push_cand!(JumpCand { rank: 3, activity: nav.last, label: nav.name.as_str(), label_owned: None, kind: JumpKind::EndedSwarm { p, room: room.as_str(), nav } });
+                    }
+                });
+                if ov.contains_key(&pi) { continue }
+                let pflags = &ff[pi];
+                if pflags.max_activity < cutoff_activity { continue }
+                let desc = pflags.threads_desc;
+                for f in &pf[pi] {
+                    if f.needs || f.show { continue }
+                    let t = f.t;
+                    if t.activity < cutoff_activity {
+                        if desc { break }
                         continue
                     }
                     let label = if t.title.is_empty() { "New thread" } else { t.title.as_ref() };
                     push_cand!(JumpCand { rank: 3, activity: t.activity, label, label_owned: None, kind: JumpKind::Thread { p, t, word: f.word } });
                 }
             }
-        } else {
-            for t in &p.threads {
-                let f = facts_unhidden(p, t, c.now);
-                if !listed(&f) { continue }
-                let rank = if f.needs { 0 } else if f.show { 1 } else { 3 };
-                if rank == 3 && t.activity < cutoff_activity { continue }
-                let label = if t.title.is_empty() { "New thread" } else { t.title.as_ref() };
-                push_cand!(JumpCand { rank, activity: t.activity, label, label_owned: None, kind: JumpKind::Thread { p, t, word: f.word } });
+        }
+    } else {
+        for (pi, p) in rows.iter().enumerate() {
+            if let Some(all) = pre_swarms {
+                for x in &all[pi] {
+                    let rank = if !x.settled && matches!(x.word, "needs" | "failed") { 0 } else if !x.settled && x.word == "running" { 1 } else { 3 };
+                    let title = x.row["title"].as_str().unwrap_or("");
+                    push_cand!(JumpCand { rank, activity: x.activity, label: title, label_owned: None, kind: JumpKind::LiveSwarm { p, entry: x } });
+                }
+            } else {
+                for x in swarm_cache.swarms_of(p, c) {
+                    let rank = if !x.settled && matches!(x.word, "needs" | "failed") { 0 } else if !x.settled && x.word == "running" { 1 } else { 3 };
+                    let title = x.row["title"].as_str().unwrap_or("").to_string();
+                    push_cand!(JumpCand { rank, activity: x.activity, label: "", label_owned: Some(title), kind: JumpKind::LiveSwarmOwned { p, entry: x } });
+                }
+            }
+            if top_cands.len() < JUMP {
+                swarm_cache.for_each_ended_swarm(p, |_, _, room, nav| {
+                    push_cand!(JumpCand { rank: 3, activity: nav.last, label: nav.name.as_str(), label_owned: None, kind: JumpKind::EndedSwarm { p, room: room.as_str(), nav } });
+                });
+            }
+            if let Some((pf, ov, _)) = pre_facts {
+                let list = ov.get(&pi).map(Vec::as_slice).unwrap_or_else(|| pf[pi].as_slice());
+                for f in list {
+                    let t = f.t;
+                    if f.needs || f.show {
+                        let rank = if f.needs { 0 } else { 1 };
+                        let label = if t.title.is_empty() { "New thread" } else { t.title.as_ref() };
+                        top_cands.push(JumpCand { rank, activity: t.activity, label, label_owned: None, kind: JumpKind::Thread { p, t, word: f.word } });
+                    } else {
+                        if top_cands.len() >= JUMP || t.activity < cutoff_activity {
+                            continue
+                        }
+                        let label = if t.title.is_empty() { "New thread" } else { t.title.as_ref() };
+                        push_cand!(JumpCand { rank: 3, activity: t.activity, label, label_owned: None, kind: JumpKind::Thread { p, t, word: f.word } });
+                    }
+                }
+            } else {
+                for t in &p.threads {
+                    let f = facts_unhidden(p, t, c.now);
+                    if !listed(&f) { continue }
+                    let rank = if f.needs { 0 } else if f.show { 1 } else { 3 };
+                    if rank == 3 && t.activity < cutoff_activity { continue }
+                    let label = if t.title.is_empty() { "New thread" } else { t.title.as_ref() };
+                    push_cand!(JumpCand { rank, activity: t.activity, label, label_owned: None, kind: JumpKind::Thread { p, t, word: f.word } });
+                }
             }
         }
     }
