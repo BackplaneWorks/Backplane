@@ -17,6 +17,13 @@ export function isAllowedVideoFile(file: { type?: string; name?: string }): bool
   return ALLOWED_VIDEO_MIMES.has((file.type || "").toLowerCase()) || VIDEO_EXT_RE.test(file.name || "");
 }
 
+const PDF_EXT_RE = /\.pdf$/i;
+
+/** A PDF the composer takes as a file (uploaded with `POST /attach`, like a video), not as a picture: some browsers give a dropped one no type. */
+export function isAllowedPdfFile(file: { type?: string; name?: string }): boolean {
+  return (file.type || "").toLowerCase() === "application/pdf" || PDF_EXT_RE.test(file.name || "");
+}
+
 export function attachedFileUrl(path: string, inline: boolean): string {
   return `/file?path=${encodeURIComponent(path)}${inline ? "&inline=1" : ""}`;
 }

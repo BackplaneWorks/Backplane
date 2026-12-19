@@ -1579,6 +1579,9 @@ html.light .bp-code-block { background: var(--panel); }
   background: var(--panel);
 }
 .bp-attach-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
+.bp-attach-doc { display:flex; flex-direction:column; justify-content:center; gap:6px; padding:8px 26px 8px 10px; box-sizing:border-box }
+.bp-attach-doc-kind { align-self:flex-start; padding:1px 5px; border:1px solid var(--line); color:var(--dim); font:600 10px/14px var(--mono) }
+.bp-attach-doc-name { color:var(--text); font:12px/16px system-ui; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere }
 .bp-entry-picture { position: relative; max-width: 100%; }
 .bp-entry-picture img { display: block; max-width: min(420px, 100%); }
 .bp-image-number {

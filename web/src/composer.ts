@@ -92,7 +92,7 @@ export interface ComposerCallbacks {
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-import { isAllowedVideoFile } from "./video-attach";
+import { isAllowedPdfFile, isAllowedVideoFile } from "./video-attach";
 const MAX_ATTACHMENTS = 8;
 const ALLOWED_IMAGE_MIMES = new Set(["image/bmp", "image/x-ms-bmp", "image/tiff", "image/png", "image/jpeg", "image/webp", "image/gif"]);
 function isAllowedVideo(file: File): boolean {
@@ -263,7 +263,7 @@ export class ComposerView {
 
     this.fileInput = document.createElement("input");
     this.fileInput.type = "file";
-    this.fileInput.accept = "image/bmp,image/tiff,image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,video/x-m4v,video/3gpp";
+    this.fileInput.accept = "image/bmp,image/tiff,image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,video/x-m4v,video/3gpp,application/pdf,.pdf";
     this.fileInput.multiple = true;
     this.fileInput.className = "bp-hidden";
     this.fileInput.setAttribute("data-testid", "composer-file-input");
@@ -392,8 +392,8 @@ export class ComposerView {
     this.attachBtn = document.createElement("button");
     this.attachBtn.type = "button";
     this.attachBtn.className = "icon bp-composer-tool";
-    this.attachBtn.title = t("web.composer.attach", "Attach image");
-    this.attachBtn.setAttribute("aria-label", t("web.composer.attach", "Attach image"));
+    this.attachBtn.title = t("web.composer.attach", "Attach file");
+    this.attachBtn.setAttribute("aria-label", t("web.composer.attach", "Attach file"));
     this.attachBtn.setAttribute("data-testid", "composer-attach");
     this.attachBtn.appendChild(makeComposerIcon([
       "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48",
@@ -496,7 +496,7 @@ export class ComposerView {
       for (let i = 0; i < items.length; i++) {
         if (items[i].kind === "file") {
           const f = items[i].getAsFile();
-          if (f && (ALLOWED_IMAGE_MIMES.has(f.type) || isAllowedVideo(f))) files.push(f);
+          if (f && (ALLOWED_IMAGE_MIMES.has(f.type) || isAllowedVideo(f) || isAllowedPdfFile(f))) files.push(f);
         }
       }
       if (files.length > 0) {
@@ -1285,8 +1285,8 @@ export class ComposerView {
   public refreshLocale(): void {
     this.renderModelChip();
     this.textarea.placeholder = t("composer.placeholder", "Ask anything: @bot, >thread, %project, #room, $skill, /btw");
-    this.attachBtn.title = t("web.composer.attach", "Attach image");
-    this.attachBtn.setAttribute("aria-label", t("web.composer.attach", "Attach image"));
+    this.attachBtn.title = t("web.composer.attach", "Attach file");
+    this.attachBtn.setAttribute("aria-label", t("web.composer.attach", "Attach file"));
     this.voiceBtn.title = t("web.composer.voice", "Voice dictation");
     this.voiceBtn.setAttribute("aria-label", t("web.composer.voice", "Voice dictation"));
     this.modelBtn.title = t("composer.model.tip", "Choose the model and effort");
@@ -1455,7 +1455,8 @@ export class ComposerView {
     this.clearError();
     for (const file of files) {
       const isVid = isAllowedVideo(file);
-      if (!ALLOWED_IMAGE_MIMES.has(file.type) && !isVid) {
+      const isPdf = !isVid && isAllowedPdfFile(file);
+      if (!ALLOWED_IMAGE_MIMES.has(file.type) && !isVid && !isPdf) {
         this.showError(t("web.composer.unsupported", "Unsupported media type: {type}", { type: file.type || file.name }));
         continue;
       }
@@ -1475,6 +1476,18 @@ export class ComposerView {
           mime: file.type || "video/mp4",
           data: "",
           previewUrl: URL.createObjectURL(file),
+          file,
+        });
+        continue;
+      }
+      if (isPdf) {
+        // the original file goes to the hub as it is (POST /attach on send), the chip shows its name
+        this.attachments.push({
+          name: file.name || `document-${this.attachments.length + 1}.pdf`,
+          mime: "application/pdf",
+          data: "",
+          previewUrl: "",
+          bytes: file.size,
           file,
         });
         continue;
@@ -1586,7 +1599,18 @@ export class ComposerView {
       const n = att.file ? 0 : ++number;
       const chip = document.createElement("div");
       chip.className = "bp-attach-chip";
-      if (att.file) {
+      if (att.file && att.mime === "application/pdf") {
+        chip.classList.add("bp-attach-doc");
+        chip.title = att.name;
+        chip.setAttribute("data-testid", "composer-attachment-file");
+        const icon = document.createElement("span");
+        icon.className = "bp-attach-doc-kind";
+        icon.textContent = "PDF";
+        const label = document.createElement("span");
+        label.className = "bp-attach-doc-name";
+        label.textContent = att.name;
+        chip.append(icon, label);
+      } else if (att.file) {
         const vid = document.createElement("video");
         vid.src = att.previewUrl;
         vid.muted = true;

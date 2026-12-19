@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { attachedFileUrl, isAllowedVideoFile, isVideoAttachment } from "../src/video-attach";
+import { attachedFileUrl, isAllowedPdfFile, isAllowedVideoFile, isVideoAttachment } from "../src/video-attach";
 
 describe("web video attachments", () => {
   it("recognizes video MIME types and extensions without matching images or PDFs", () => {
@@ -14,6 +14,16 @@ describe("web video attachments", () => {
     expect(isVideoAttachment("image/png", "photo.png")).toBe(false);
     expect(isVideoAttachment(undefined, "datasheet.pdf")).toBe(false);
     expect(isVideoAttachment(undefined, "")).toBe(false);
+  });
+
+  it("takes a PDF by its type or, untyped, by its name, and nothing else (#2556)", () => {
+    expect(isAllowedPdfFile({ type: "application/pdf", name: "datasheet.pdf" })).toBe(true);
+    expect(isAllowedPdfFile({ type: "application/pdf", name: "" })).toBe(true);
+    expect(isAllowedPdfFile({ type: "", name: "LM358 Datasheet.PDF" })).toBe(true);
+    expect(isAllowedPdfFile({ type: "image/png", name: "photo.png" })).toBe(false);
+    expect(isAllowedPdfFile({ type: "application/zip", name: "board.zip" })).toBe(false);
+    expect(isAllowedPdfFile({ type: "", name: "notes.pdf.txt" })).toBe(false);
+    expect(isAllowedVideoFile({ type: "application/pdf", name: "datasheet.pdf" })).toBe(false);
   });
 
   it("builds inline and download /file URLs with percent-encoded paths", () => {

@@ -3196,9 +3196,10 @@ function mountApp(): void {
     );
   }
 
-  async function uploadAttachedFile(threadId: string, file: File): Promise<{ name: string; path: string }> {
+  async function uploadAttachedFile(threadId: string, file: File, shown?: string): Promise<{ name: string; path: string }> {
     const key = Math.random().toString(16).slice(2, 10);
-    const name = file.name || "video.mp4";
+    // the composer's chip name (an unnamed pasted file has one of its own, e.g. document-1.pdf): the hub's chip and its kind come from it
+    const name = shown || file.name || "video.mp4";
     const url = `/attach?thread=${encodeURIComponent(threadId)}&key=${encodeURIComponent(key)}&name=${encodeURIComponent(name)}`;
     const resp = await fetch(url, {
       method: "POST",
