@@ -23,6 +23,7 @@ import sys
 
 from kipy import KiCad
 from kipy.board_types import to_concrete_board_shape
+from kipy.errors import ConnectionError as KiCadConnectionError
 from kipy.proto.board.board_types_pb2 import BoardLayer, PadType
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import polygonize, unary_union
@@ -176,13 +177,19 @@ def find_socket(board_path):
         if path != target:
             raise SystemExit(f"KICAD_API_SOCKET={env} has {path} open, not {target}: refusing")
         return env
-    seen, hits = [], []
+    seen, hits, dead, failed = [], [], 0, 0
     for sock in _sockets():
         try:
             path = _open_board(KiCad(socket_path="ipc://" + sock, client_name=CLIENT,
                                      timeout_ms=15000))
         except Exception as e:
-            seen.append(f"{sock}: {type(e).__name__}")
+            seen.append(f"{sock}: {type(e).__name__}: {e}")
+            # a connection error: nothing answered in time; anything else: it answered, but the
+            # board query failed (no board open there, an API error, a reply that did not decode)
+            if isinstance(e, KiCadConnectionError):
+                dead += 1
+            else:
+                failed += 1
             continue
         seen.append(f"{sock}: {path}")
         if path == target:
@@ -192,8 +199,17 @@ def find_socket(board_path):
     if hits:
         raise SystemExit(f"{len(hits)} KiCad servers have {board_path} open; only one may. Servers:\n  "
                          + "\n  ".join(seen))
-    raise SystemExit(f"no KiCad API server has {board_path} open; open it with kicad_ipc OpenDocument first, "
-                     "or set KICAD_API_SOCKET. Servers seen:\n  " + "\n  ".join(seen or ["none"]))
+    # Backplane's KiCad servers end themselves when idle (a headless one after 10 minutes,
+    # `--idle-exit 600`), and an exited one can leave its socket file behind
+    raise SystemExit(f"no KiCad API server has {board_path} open. Backplane's KiCad servers stop by "
+                     "themselves when idle; one kicad_edit call on the board (e.g. "
+                     "{ops: [{find: ...}], save: false}) starts one and opens the board again, or open "
+                     "it with kicad_ipc OpenDocument, or set KICAD_API_SOCKET."
+                     + (f" {dead} socket(s) refused the connection or did not answer: a stale socket of a"
+                        " KiCad that has exited, or one too busy to answer." if dead else "")
+                     + (f" {failed} server(s) answered but the board query failed: no board open there"
+                        " (open it with kicad_ipc OpenDocument), or the error shown." if failed else "")
+                     + " Servers seen:\n  " + "\n  ".join(seen or ["none"]))
 
 
 def load(board_path, socket=None):
