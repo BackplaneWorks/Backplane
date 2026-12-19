@@ -527,7 +527,7 @@ pub fn command(p: &Plan) -> Option<(String, Vec<String>)> {
     match p {
         Plan::Winget(id) => Some(("winget".into(), v(&["install", "--id", id, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements"]))),
         Plan::Sh(script, args) => { let mut a = v(&["-c", script, "sh"]); a.extend(args.iter().cloned()); Some(("sh".into(), a)) }
-        Plan::Ps(c) => Some(("powershell".into(), v(&["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", c]))),
+        Plan::Ps(c) => Some(("powershell".into(), v(&["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", c]))),
         Plan::Run(prog, args) => Some((prog.clone(), args.clone())),
         Plan::Link(_) | Plan::Direct(_) => None,
     }
@@ -857,7 +857,7 @@ mod tests {
         assert_eq!(tools_dir_in(false, None, None, "/h"), Path::new("/h/.local/share/backplane/tools/bin"));
     }
     #[test] fn commands_never_use_a_shell_where_the_vendor_has_a_powershell_installer() {
-        let (p, a) = command(&Plan::Ps(CLAUDE_PS)).unwrap(); assert_eq!(p, "powershell"); assert!(a.contains(&"-NonInteractive".to_string()) && a.last().unwrap() == CLAUDE_PS);
+        let (p, a) = command(&Plan::Ps(CLAUDE_PS)).unwrap(); assert_eq!(p, "powershell"); assert!(a.contains(&"-NonInteractive".to_string()) && a.windows(2).any(|w| w == ["-WindowStyle", "Hidden"]) && a.last().unwrap() == CLAUDE_PS);
         let (p, a) = command(&Plan::Winget("FreeCAD.FreeCAD")).unwrap(); assert_eq!(p, "winget"); assert!(a.contains(&"--silent".to_string()) && a.contains(&"--accept-package-agreements".to_string()) && a.contains(&"FreeCAD.FreeCAD".to_string()));
         assert_eq!(command(&Plan::Link("https://x")), None);
     }

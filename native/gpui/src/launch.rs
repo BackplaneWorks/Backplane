@@ -391,10 +391,10 @@ mod tests {
         let mut files = vec![];
         walk(&src, &mut files);
         let mut bad = vec![];
-        for f in files {
+        for f in &files {
             let name = f.to_string_lossy().replace('\\', "/");
             if name.ends_with("tests.rs") { continue }
-            let text = std::fs::read_to_string(&f).unwrap();
+            let text = std::fs::read_to_string(f).unwrap();
             let lines = non_test(&text);
             for (i, &l) in lines.iter().enumerate() {
                 let t = l.trim_start();
@@ -427,6 +427,26 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "unguarded Command::new without launch::no_window / launch::detached: {bad:?}");
+
+        // Every non-test background PowerShell command in GPUI must pass -WindowStyle Hidden alongside CREATE_NO_WINDOW.
+        let mut bad_ps = vec![];
+        for f in &files {
+            let name = f.to_string_lossy().replace('\\', "/");
+            if name.ends_with("tests.rs") { continue }
+            let text = std::fs::read_to_string(f).unwrap();
+            let lines = non_test(&text);
+            for (i, &l) in lines.iter().enumerate() {
+                let t = l.trim_start();
+                if t.starts_with("//") { continue }
+                if t.contains("Command::new(\"powershell") || t.contains("prog: windows_powershell()") {
+                    let window = lines[i..(i + 15).min(lines.len())].join(" ");
+                    if !(window.contains("-WindowStyle") && window.contains("Hidden")) {
+                        bad_ps.push(format!("{name}:{}", i + 1));
+                    }
+                }
+            }
+        }
+        assert!(bad_ps.is_empty(), "GPUI PowerShell spawn missing -WindowStyle Hidden: {bad_ps:?}");
     }
 
     #[test]

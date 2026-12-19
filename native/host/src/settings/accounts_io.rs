@@ -408,8 +408,9 @@ fn stranded_store(root: &Path, p: &Profile) -> Option<String> {
 struct Rpc { stdin: ChildStdin, next: u64, pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, ()>>>>>, notes: mpsc::UnboundedReceiver<Value>, child: Child }
 impl Rpc {
     async fn open(prog: &Path, env: &[(String, String)], named: bool) -> Result<Rpc, ()> {
-        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Agent, prog);
-        c.args(["-c", "cli_auth_credentials_store=\"file\"", "-c", "features.daemon_auto_start=false", "-c", "analytics.enabled=false", "app-server", "--listen", "stdio://"]);
+        let (prog, pre) = crate::agents::proc::unshim_for_probe(prog);
+        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Agent, &prog);
+        c.args(&pre).args(["-c", "cli_auth_credentials_store=\"file\"", "-c", "features.daemon_auto_start=false", "-c", "analytics.enabled=false", "app-server", "--listen", "stdio://"]);
         apply_env(&mut c, env, named);
         c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
         let mut child = spawn(&mut c).await.map_err(|_| ())?;
@@ -621,8 +622,9 @@ impl Accounts {
     /// account's job for ever). On expiry the child is killed and this is an error; the child is killed on drop too, so a cancelled caller leaves none.
     async fn cli_within(&self, limit: Duration, p: Option<&Profile>, program: &str, args: &[&str]) -> Result<(i32, Value), ()> {
         let prog = (self.resolve)(program).map_err(|_| ())?;
+        let (prog, pre) = crate::agents::proc::unshim_for_probe(&prog);
         let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Agent, &prog);
-        c.args(args); c.current_dir(&self.root); apply_env(&mut c, &self.environment(p)?, p.is_some());
+        c.args(&pre).args(args); c.current_dir(&self.root); apply_env(&mut c, &self.environment(p)?, p.is_some());
         c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
         let mut child = spawn(&mut c).await.map_err(|_| ())?;
         let mut out = child.stdout.take().ok_or(())?;
@@ -645,8 +647,9 @@ impl Accounts {
     }
     async fn claude_read_with(&self, p: Option<&Profile>, want: &str, read_limit: Duration, exit_grace: Duration) -> Result<Value, String> {
         let prog = (self.resolve)("claude").map_err(|_| "The Claude CLI was not found on this machine.".to_string())?;
+        let (prog, pre) = crate::agents::proc::unshim_for_probe(&prog);
         let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Agent, &prog);
-        c.args(claude_pre(p)); c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
+        c.args(&pre).args(claude_pre(p)); c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
         c.current_dir(&self.root); apply_env(&mut c, &self.environment(p).map_err(|_| "This account's private folder could not be verified.".to_string())?, p.is_some());
         c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
         let mut child = spawn(&mut c).await.map_err(|_| "The Claude CLI could not be started.".to_string())?;
@@ -1289,8 +1292,9 @@ impl Accounts {
             self.run_setup_token(&aid, cand, cmds, deadline).await
         } else {
             let Ok(prog) = (self.resolve)("claude") else { return self.cancel(&aid, "failed", "cli_start") };
+            let (prog, pre) = crate::agents::proc::unshim_for_probe(&prog);
             let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Agent, &prog);
-            c.args(["auth", "login", "--claudeai"]);
+            c.args(&pre).args(["auth", "login", "--claudeai"]);
             let Ok(mut env) = self.environment(Some(&cand)) else { return self.cancel(&aid, "failed", "cli_start") }; env.push(("BROWSER".into(), "/bin/true".into())); // the CLI prints its own authorization link; no browser is opened here
             apply_env(&mut c, &env, true);
             c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);

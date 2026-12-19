@@ -16,9 +16,10 @@ const SLOW: Duration = Duration::from_secs(45);
 
 /// What a program said: its exit, its stdout and stderr; None when it could not start or ran out of time.
 async fn run_with_path(kind: Kind, cmd: &Path, args: &[&str], path: Option<&std::ffi::OsStr>, limit: Duration) -> Option<(i32, String, String)> {
-    let mut c = proc::tokio_cmd(kind, cmd);
+    let (prog, pre) = if matches!(kind, Kind::Agent) { crate::agents::proc::unshim_for_probe(cmd) } else { (cmd.to_path_buf(), vec![]) };
+    let mut c = proc::tokio_cmd(kind, &prog);
     if let Some(p) = path { c.env("PATH", p); }
-    c.args(args);
+    c.args(&pre).args(args);
     output_of(c, limit).await
 }
 async fn run(kind: Kind, cmd: &Path, args: &[&str], limit: Duration) -> Option<(i32, String, String)> {
@@ -83,7 +84,8 @@ pub fn agy_models_signed(code: i32, out: &str, err: &str) -> &'static str {
     else { "unknown" }
 }
 fn agy_probe_cmd(cmd: &Path, path: Option<&std::ffi::OsStr>, home: &Path, args: &[&str]) -> tokio::process::Command {
-    let mut c = proc::tokio_cmd(Kind::Agent, cmd);
+    let (prog, pre) = crate::agents::proc::unshim_for_probe(cmd);
+    let mut c = proc::tokio_cmd(Kind::Agent, &prog);
     if let Some(p) = path { c.env("PATH", p); }
     c.env("AGY_CLI_DISABLE_AUTO_UPDATE", "1");
     for k in crate::agents::providers::agy_cli::storage_unset_here(home) {
@@ -92,7 +94,7 @@ fn agy_probe_cmd(cmd: &Path, path: Option<&std::ffi::OsStr>, home: &Path, args: 
     if crate::agents::providers::agy_cli::storage_need_ssh_here(home) {
         c.env("SSH_CONNECTION", "backplane");
     }
-    c.args(args);
+    c.args(&pre).args(args);
     c
 }
 /// Run read-only `agy usage` (falling back to `agy models` for 1.5.10–1.5.21 or non-quota plans) within a single shared

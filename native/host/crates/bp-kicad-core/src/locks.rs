@@ -101,14 +101,113 @@ pub fn inspect_file(path: &Path) -> Option<Seen> {
     Some(s)
 }
 
-/// A process's command line, its arguments split by NUL (Linux /proc; Windows Win32_Process.CommandLine; elsewhere `ps`, split at spaces).
+/// Split a Windows command line into NUL-separated arguments (respecting double quotes) so `program_of` and `parent_pid_arg`
+/// handle paths with spaces such as `"C:\Program Files\KiCad\10.0\bin\kicad.exe" --parent-pid 42`.
+pub(crate) fn split_win_cmdline(raw: &str) -> String {
+    let mut args = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut any = false;
+    for ch in raw.trim().chars() {
+        match ch {
+            '"' => { in_quotes = !in_quotes; any = true; }
+            c if c.is_whitespace() && !in_quotes => {
+                if any || !cur.is_empty() {
+                    args.push(std::mem::take(&mut cur));
+                    any = false;
+                }
+            }
+            c => { cur.push(c); any = true; }
+        }
+    }
+    if any || !cur.is_empty() { args.push(cur); }
+    args.join("\0")
+}
+
+/// Windows: read another process's command line directly via `NtQueryInformationProcess(ProcessCommandLineInformation)`
+/// without spawning `powershell.exe` or touching WMI/CIM.
+#[cfg(windows)]
+fn win_cmdline_native(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+    const STATUS_BUFFER_OVERFLOW: i32 = 0x8000_0005_u32 as i32;
+    const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+    const STATUS_BUFFER_TOO_SMALL: i32 = 0xC000_0023_u32 as i32;
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *const u16,
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtQueryInformationProcess(
+            process_handle: HANDLE,
+            process_information_class: u32,
+            process_information: *mut core::ffi::c_void,
+            process_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    if pid == 0 { return None }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() { return None }
+        let mut buf: Vec<usize> = vec![0usize; 512]; // 4 KiB aligned buffer
+        let mut needed: u32 = 0;
+        let mut status = NtQueryInformationProcess(
+            h,
+            PROCESS_COMMAND_LINE_INFORMATION,
+            buf.as_mut_ptr().cast(),
+            (buf.len() * std::mem::size_of::<usize>()) as u32,
+            &mut needed,
+        );
+        if matches!(status, STATUS_INFO_LENGTH_MISMATCH | STATUS_BUFFER_TOO_SMALL | STATUS_BUFFER_OVERFLOW)
+            && needed > 0
+            && (needed as usize) <= (1 << 20)
+        {
+            let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+            buf.resize(words, 0);
+            status = NtQueryInformationProcess(
+                h,
+                PROCESS_COMMAND_LINE_INFORMATION,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * std::mem::size_of::<usize>()) as u32,
+                &mut needed,
+            );
+        }
+        CloseHandle(h);
+        if status < 0 || buf.len() * std::mem::size_of::<usize>() < std::mem::size_of::<UnicodeString>() {
+            return None;
+        }
+        let us = &*(buf.as_ptr().cast::<UnicodeString>());
+        if us.buffer.is_null() || us.length < 2 {
+            return None;
+        }
+        let base = buf.as_ptr() as usize;
+        let end = base + buf.len() * std::mem::size_of::<usize>();
+        let ptr = us.buffer as usize;
+        let byte_len = us.length as usize;
+        if ptr < base || ptr > end || byte_len > end - ptr || ptr % std::mem::align_of::<u16>() != 0 {
+            return None;
+        }
+        let slice = std::slice::from_raw_parts(us.buffer, byte_len / 2);
+        let raw = String::from_utf16_lossy(slice);
+        Some(split_win_cmdline(&raw))
+    }
+}
+
+/// A process's command line, its arguments split by NUL (Linux /proc; Windows NtQueryInformationProcess; elsewhere `ps`, split at spaces).
 pub fn cmdline_of(pid: u32) -> String {
     if let Ok(b) = std::fs::read(format!("/proc/{pid}/cmdline")) { return String::from_utf8_lossy(&b).to_string() }
     #[cfg(windows)]
     {
-        let q = format!("(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine");
-        return crate::proc::std_cmd(crate::proc::Kind::Local, "powershell").args(["-NoProfile", "-NonInteractive", "-Command", &q]).output().ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().replace(' ', "\0")).unwrap_or_default();
+        return win_cmdline_native(pid).unwrap_or_default();
     }
     #[allow(unreachable_code)]
     crate::proc::std_cmd(crate::proc::Kind::Local, "ps").args(["-o", "command=", "-p", &pid.to_string()]).output().ok()
@@ -308,6 +407,18 @@ mod tests {
         assert!(matches!(classify(Some(&seen(Some(true), Some(55), "/rt/kicad.real\0--parent-pid\0999", "desktop")), 10, "h", "desktop"), Verdict::Foreign { .. }), "another Backplane's KiCad");
         assert!(matches!(classify(Some(&seen(Some(false), None, "", "laptop")), 10, "h", "desktop"), Verdict::Foreign { .. }), "written on another computer: open there, perhaps");
         assert_eq!(parent_pid_arg("a\0--parent-pid\042\0b"), Some(42));
+        let win = split_win_cmdline(r#""C:\Program Files\KiCad\10.0\bin\kicad.exe" --embedded --parent-pid 42 "C:\work\a b.kicad_pro""#);
+        assert_eq!(parent_pid_arg(&win), Some(42));
+        assert_eq!(win.split('\0').next(), Some(r"C:\Program Files\KiCad\10.0\bin\kicad.exe"));
+        assert!(win.contains("--embedded"));
+    }
+    #[cfg(windows)]
+    #[test] fn windows_cmdline_of_reads_own_process_without_spawning_powershell() {
+        let cmd = cmdline_of(std::process::id());
+        assert!(!cmd.is_empty(), "NtQueryInformationProcess must return current process command line");
+        let exe = std::env::current_exe().unwrap();
+        let stem = exe.file_stem().unwrap().to_string_lossy().to_ascii_lowercase();
+        assert!(cmd.to_ascii_lowercase().contains(&stem), "cmdline {cmd:?} should name {stem}");
     }
     /// Windows: a lock held the way bp.13's KiCad holds it (the .lck open, its byte at 0x40000000 locked) reads held, and Restart Manager
     /// names the process that has it open (here this test's own: holder_pid leaves the hub's own pid out, rm_pids does not)

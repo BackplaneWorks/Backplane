@@ -459,6 +459,16 @@ pub fn unshim(p: &Path, node: &dyn Fn() -> Option<PathBuf>) -> Option<(PathBuf, 
     };
     cmd_target(&std::fs::read_to_string(&cmd).ok()?, cmd.parent()?, node)
 }
+/// On Windows, unwrap an npm `.cmd` / `#!/bin/sh` shim directly to its target `.exe` or `node.exe <script>` so background
+/// probes and account/onboard checks never bounce through `cmd.exe` or `bp-sh`/`sh.exe`.
+pub fn unshim_for_probe(cmd: &Path) -> (PathBuf, Vec<String>) {
+    if cfg!(windows) {
+        if let Some((prog, pre)) = unshim(cmd, &|| find_in(search_dirs(), "node", true)) {
+            return (prog, pre);
+        }
+    }
+    (cmd.to_path_buf(), vec![])
+}
 /// What an npm .cmd shim's text starts (see [`unshim`]): the last command that passes `%*` on, its `%dp0%` (the shim's folder) made real.
 /// Both of npm's forms: `"%dp0%\node_modules\...\claude.exe" %*` and `"%_prog%" "%dp0%\node_modules\...\codex.js" %*` (`_prog` is node);
 /// cmd-shim's older `"%~dp0\node.exe" "%~dp0\..\x.js" %*` too. Anything else (another variable, a program not there) is None.

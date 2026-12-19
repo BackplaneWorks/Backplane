@@ -225,7 +225,7 @@ case "$format:$magic" in
     # Pass native paths as environment values, never interpolate shell text.
     BP_KICAD_ZIP=$(cygpath -w "$pkg") \
     BP_KICAD_OUT=$(cygpath -w "$stage/unpack") \
-    BP_KICAD_ROOT=$root "$powershell" -NoProfile -NonInteractive -Command '
+    BP_KICAD_ROOT=$root "$powershell" -NoProfile -NonInteractive -WindowStyle Hidden -Command '
       $ErrorActionPreference="Stop"
       Add-Type -AssemblyName System.IO.Compression.FileSystem
       $zip=[IO.Compression.ZipFile]::OpenRead($env:BP_KICAD_ZIP)
