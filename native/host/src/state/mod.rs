@@ -485,6 +485,11 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
         "mcp.",
         "room.heard.",
         "room.claim.",
+        "room.auto.",
+        "room.joined.",
+        "room.xused.",
+        "room.xlinks.",
+        "room.xout.",
         "autosettle.quiet.",
         "autosettle.audience.",
         "summary.at.",
@@ -1262,7 +1267,8 @@ impl State {
             "MessagePosted" => {
                 let th = s(e, "thread")?; let id = s(e, "msg")?; let role = s(e, "role")?; let at = n(e, "at")?; let text = s(e, "text")?;
                 let from = link_from(id);
-                if self.run_hidden(th) && (from.is_empty() || from == th || self.run_hidden(from)) {
+                let ended_swarm_member = self.threads.get(th).is_some_and(|t| (t.pebble_bits & PB_SWARM_MEMBER) != 0 && (t.pebble_bits & PB_LIVE_SWARM_MEMBER) == 0);
+                if (self.run_hidden(th) || ended_swarm_member) && (from.is_empty() || from == th || self.run_hidden(from)) {
                     sidebar_skip = true;
                 }
                 if role == "user" { let t = self.thread_mut(th); t.activity = at; t.unsettled_at = at; self.sync_pebble_thread(th); }
@@ -1271,7 +1277,8 @@ impl State {
             }
             "TurnChanged" => {
                 let th = s(e, "thread")?; let st = Turn::parse(s(e, "state")?).unwrap_or(Turn::Idle); let at = n(e, "at")?;
-                let hidden = self.run_hidden(th);
+                let ended_swarm_member = self.threads.get(th).is_some_and(|t| (t.pebble_bits & PB_SWARM_MEMBER) != 0 && (t.pebble_bits & PB_LIVE_SWARM_MEMBER) == 0);
+                let hidden = self.run_hidden(th) || ended_swarm_member;
                 let prev = self.threads.get(th).map(|t| (t.turn, t.activity));
                 self.todos_turn(st, th, at);
                 self.settings.remove(&format!("turn.live.{th}")); // a turn's running numbers are its own: one that began or ended has none yet

@@ -70,8 +70,6 @@ pub struct World {
     pub settings: crate::ckpt::DiskMap,
     /// message id filed in a bot's thread -> its 1-based log line (Hub.has_msg; Rto.resolve reads the text from the log)
     #[serde(with = "crate::ckpt::pairs")] msgs: HashMap<(String, String), usize>, bot_threads: HashSet<String>,
-    /// messages being delivered (decided, not yet filed by the agent): a request sent again meanwhile is the same request
-    #[serde(skip)] pub inflight: HashSet<(String, String)>,
     /// the uberbot's ops and registers, folded by the state lane's fold (UberOp, UberSet, machine.id, uber.offer, uber.link.*): only those lines reach it
     pub ub: crate::state::State,
     /// the mailroom (ML.Box)
@@ -300,6 +298,34 @@ impl World {
     }
     /// Save what is folded (the log lines `seen` covers, which the caller's `sync` has just brought up to date).
     pub fn save(&self, store: &Store) { if crate::ckpt::due("bots", self.seen) { crate::ckpt::save_json(&Self::ckpt_path(store), store, self.seen, crate::ckpt::stamps::BOTS, self); crate::ckpt::saved("bots", self.seen) } }
+    /// Advance `ckpt/bots.json` off-lock by loading the existing on-disk checkpoint,
+    /// folding only the tail lines up to `target_lines`, and saving atomically.
+    /// Returns `true` if a valid checkpoint was found on disk (and advanced if needed),
+    /// or `false` if no valid checkpoint exists on disk (caller falls back to an in-memory snapshot).
+    pub fn advance_checkpoint(store: &Store, target_lines: usize) -> bool {
+        let Some(mut w) = crate::ckpt::load_json::<World>(
+            &Self::ckpt_path(store),
+            store,
+            crate::ckpt::stamps::BOTS,
+            |w: &World| w.seen,
+        ) else {
+            return false;
+        };
+        let target = target_lines.min(store.len());
+        if w.seen < target {
+            if let Err(e) = w.sync_to(store, target) {
+                eprintln!("checkpoint: bots advance fold failed: {e:#}");
+                return false;
+            }
+            w.steps.clear();
+            w.clear_threads_dirty();
+        }
+        if w.settings.needs_compaction() {
+            let _ = w.settings.compact_to(&crate::ckpt::dir(store.path()).join("bots_settings.bin"));
+        }
+        w.save(store);
+        true
+    }
     pub fn sync(&mut self, store: &Store) -> anyhow::Result<()> { self.sync_to(store, store.len()) }
     /// Fold lines pre-read outside `bots.world` starting at 0-based `from`.
     pub fn apply_preloaded(&mut self, store: &Store, from: usize, lines: &[String]) {
@@ -336,10 +362,24 @@ impl World {
     pub fn apply_numbered(&mut self, line: usize, text: &str) { self.line = line; self.apply_line(text); self.seen = self.seen.max(line); self.steps.clear(); }
     pub fn apply_line(&mut self, line: &str) {
         let Some(t) = crate::session::event_type(line) else { return };
-        const READ: [&str; 61] = ["RecallNotedV2", "RecallViewV2", "RecallNoted", "RecallView", "TurnUsage", "MessageFrom", "DeviceRegistered", "DeviceDropped", "DevicePrefs", "ThreadLaunched", "ActivityLogged", "RunSet", "CharterSet", "DecisionLogged", "ModesSet", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "RoomPosted", "HookSet", "HookHit", "RoutineSet", "RoutineDeleted", "RoutineFired",
-            "MemorySaved", "MemoryForgot", "SpaceSet", "SpacePageSet", "PeerSet", "RoutinePlan", "RoutineSlot", "RoutineDone", "SettingSet", "MessagePosted", "ThreadCreated", "TaskSet", "UberSet", "UberOp", "ConvSet", "MailPosted", "MailMarked", "MailTagged", "TurnChanged", "AskOpened", "AskClosed", "QueueTaken", "BotWoke", "ProjectCreated", "ProjectRemoved", "MessageDeleted", "RoomPostDeleted",
-            "FocusPillarSet", "FocusDecisionSet", "FocusDecisionActed", "FocusCommitmentSet", "FocusCommitmentActed", "FocusBriefLogged", "FocusOvernightLaunched", "FocusCalendarBlockLogged", "ProjectStateSet"];
-        if !READ.contains(&t) { return }
+        if !matches!(
+            t,
+            "RecallNotedV2" | "RecallViewV2" | "RecallNoted" | "RecallView" | "TurnUsage" | "MessageFrom"
+            | "DeviceRegistered" | "DeviceDropped" | "DevicePrefs" | "ThreadLaunched" | "ActivityLogged"
+            | "RunSet" | "CharterSet" | "DecisionLogged" | "ModesSet" | "BotSet" | "BotDeleted"
+            | "RoomSet" | "RoomDeleted" | "RoomPosted" | "HookSet" | "HookHit" | "RoutineSet"
+            | "RoutineDeleted" | "RoutineFired" | "MemorySaved" | "MemoryForgot" | "SpaceSet"
+            | "SpacePageSet" | "PeerSet" | "RoutinePlan" | "RoutineSlot" | "RoutineDone"
+            | "SettingSet" | "MessagePosted" | "ThreadCreated" | "TaskSet" | "UberSet" | "UberOp"
+            | "ConvSet" | "MailPosted" | "MailMarked" | "MailTagged" | "TurnChanged" | "AskOpened"
+            | "AskClosed" | "QueueTaken" | "BotWoke" | "ProjectCreated" | "ProjectRemoved"
+            | "MessageDeleted" | "RoomPostDeleted" | "FocusPillarSet" | "FocusDecisionSet"
+            | "FocusDecisionActed" | "FocusCommitmentSet" | "FocusCommitmentActed"
+            | "FocusBriefLogged" | "FocusOvernightLaunched" | "FocusCalendarBlockLogged"
+            | "ProjectStateSet"
+        ) {
+            return;
+        }
         // cheap tests before a parse: most lines of a big log are messages of other threads and settings nobody here reads
         if t == "SettingSet" {
             // Most settings are irrelevant. Check the key once instead of scanning
@@ -401,10 +441,13 @@ impl World {
                 let room = Room { id: id.clone(), name: s(e, "name").into(), members: members_of(s(e, "members")), created, deleted: false, ephemeral, closed, last: at,
                     kind: keep("kind", o.map(|r| &r.kind)), project: keep("project", o.map(|r| &r.project)), goal: keep("goal", o.map(|r| &r.goal)), by: keep("by", o.map(|r| &r.by)),
                     state: keep("state", o.map(|r| &r.state)), reason: keep("reason", o.map(|r| &r.reason)), budget };
-                for th in o.map(|r| r.threads()).unwrap_or_default() { if let Some(v) = self.member_rooms.get_mut(&th) { v.retain(|x| x != &id); if v.is_empty() { self.member_rooms.remove(&th); } } }
-                for th in room.threads() { let v = self.member_rooms.entry(th).or_default(); if !v.contains(&id) { v.push(id.clone()) } }
+                let membership_or_life_changed = o.map_or(true, |prev| prev.members != room.members || prev.live() != room.live());
+                if membership_or_life_changed {
+                    for th in o.map(|r| r.threads()).unwrap_or_default() { if let Some(v) = self.member_rooms.get_mut(&th) { v.retain(|x| x != &id); if v.is_empty() { self.member_rooms.remove(&th); } } }
+                    for th in room.threads() { let v = self.member_rooms.entry(th).or_default(); if !v.contains(&id) { v.push(id.clone()) } }
+                    self.threads_dirty = true;
+                }
                 self.rooms.insert(id, room);
-                self.threads_dirty = true;
             }
             "RoomDeleted" => { if let Some(r) = self.rooms.get_mut(&id) { r.deleted = true; for th in r.threads() { if let Some(v) = self.member_rooms.get_mut(&th) { v.retain(|x| x != &id); if v.is_empty() { self.member_rooms.remove(&th); } } } }
                 else { self.rooms.insert(id.clone(), Room { id, name: String::new(), members: vec![], created: 0, deleted: true, ephemeral: false, closed: false, last: 0, kind: String::new(), project: String::new(), goal: String::new(), by: String::new(), state: String::new(), reason: String::new(), budget: Default::default() }); } self.threads_dirty = true; }
@@ -428,10 +471,10 @@ impl World {
                     if st == "running" { rt.1 = std::mem::take(&mut rt.0); rt.2 = 0 }
                     else { let (room, line) = (std::mem::take(&mut rt.1), rt.2); if st == "completed" && !room.is_empty() && line > 0 { self.steps.push(StepEnd::RoomReply { thread: th.into(), room, line }) } }
                 }
-                if let Some(rs) = self.member_rooms.get(th).cloned() { self.member_turns.insert(th.into(), st.into());
-                    if st == "running" { for r in rs { self.room_used.entry(r).or_default().turns += 1 } } }
+                if let Some(rs) = self.member_rooms.get(th) { self.member_turns.insert(th.into(), st.into());
+                    if st == "running" { for r in rs { self.room_used.entry(r.clone()).or_default().turns += 1 } } }
                 self.turns.insert(th.into(), st.into()); }
-            "TurnUsage" => { if let Some(rs) = self.member_rooms.get(s(e, "thread")).cloned() { let t = ["input", "output", "cwrite", "reasoning"].iter().map(|k| n(e, k)).sum::<u64>(); for r in rs { self.room_used.entry(r).or_default().tokens += t } } }
+            "TurnUsage" => { if let Some(rs) = self.member_rooms.get(s(e, "thread")) { let t = ["input", "output", "cwrite", "reasoning"].iter().map(|k| n(e, k)).sum::<u64>(); for r in rs { self.room_used.entry(r.clone()).or_default().tokens += t } } }
             "ThreadLaunched" => { self.launched.insert(id, s(e, "by").into()); }
             "ActivityLogged" => { if s(e, "kind") == "fallback-blocked" { let th = s(e, "thread"); self.steps.push(StepEnd::Fallback { thread: th.into(), run: self.mail.run_of(th).filter(|r| r.live).cloned() }) } }
             "RunSet" => { self.mail.run_set(s(e, "thread"), s(e, "bot"), s(e, "conv"), s(e, "mail"), at); self.threads_dirty = true; }
@@ -459,7 +502,9 @@ impl World {
             "MessageDeleted" => { self.recall_v2.remove(s(e, "thread")); self.msgs.remove(&(s(e, "thread").to_string(), s(e, "msg").to_string())); }
             "RoomPosted" => {
                 // Room.answer: a bot that posted in the room it was asked in has answered there itself
-                if let (Some(room), Some(th)) = (self.rooms.get(s(e, "room")).map(|r| r.name.to_lowercase()), self.named(s(e, "from")).map(|b| b.thread.clone())) { if let Some(rt) = self.room_turns.get_mut(&th) { if rt.1.to_lowercase() == room { rt.1.clear() } } }
+                if !self.room_turns.is_empty() {
+                    if let (Some(room), Some(th)) = (self.rooms.get(s(e, "room")).map(|r| r.name.to_lowercase()), self.named(s(e, "from")).map(|b| b.thread.clone())) { if let Some(rt) = self.room_turns.get_mut(&th) { if rt.1.to_lowercase() == room { rt.1.clear() } } }
+                }
                 if let Some(r) = self.rooms.get_mut(s(e, "room")) { r.last = r.last.max(at) }
                 { let meta = post_meta(e); if !meta.person() && !meta.hub() { self.room_used.entry(s(e, "room").to_string()).or_default().posts += 1 }
                   let keep = super::gate::keep(self.rooms.get(s(e, "room")).filter(|r| r.swarm()).map_or(0, |r| r.members.len()));
@@ -528,7 +573,7 @@ impl World {
             "UberOp" => { self.ub.apply(e); self.threads_dirty = true; }
             "SettingSet" => {
                 let k = s(e, "key");
-                if k == "mail.on" || k == "uber.bot" || k == "uber.uid" || k.starts_with("mail.private.owner.") || k.starts_with("recall.") {
+                if k == "mail.on" || k == "uber.bot" || k == "uber.uid" || k.starts_with("mail.private.owner.") || k == "recall.bots" || k.starts_with("recall.bot.") || k.starts_with("recall.thread.") {
                     self.threads_dirty = true;
                 }
                 if uber_setting(k) { self.ub.apply(e); }

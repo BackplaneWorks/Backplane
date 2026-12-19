@@ -3142,3 +3142,178 @@ async fn bots_world_read_preload_tail_single_flight() {
         "16 concurrent bots.world_read().await callers must execute preload_tail exactly once (single-flight)"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bots_world_rwlock_readers_after_steps_and_dirty_gating() {
+    let (hub, bots, _r) = start("bots-rwlock-after-dirty", "").await;
+    let ada = bot(&hub, "ada").await;
+    let now = 1_800_000_100u64;
+    let _ = bots.world_read().await;
+
+    // 1. Holding tx_lock() must NOT block concurrent world_read() or no-op after_steps().
+    hub.commit_many(&[
+        json!({"$":"SettingSet","key":"agent.model","value":"rwlock-test","at":now}),
+    ]).await.unwrap();
+    let tx = bots.tx_lock().await;
+    tokio::time::timeout(std::time::Duration::from_secs(2), bots.after_steps())
+        .await
+        .expect("after_steps() with empty steps must not block on tx_lock()");
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(16));
+    let t0 = std::time::Instant::now();
+    let mut futs = Vec::new();
+    for _ in 0..16 {
+        let b = bots.clone();
+        let bar = barrier.clone();
+        futs.push(tokio::spawn(async move {
+            bar.wait().await;
+            for _ in 0..500 {
+                let w = b.world_read().await;
+                assert_eq!(w.setting("agent.model", ""), "rwlock-test");
+            }
+        }));
+    }
+    for f in futs { f.await.unwrap(); }
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    drop(tx);
+    eprintln!("BOTS_WORLD_READ_BENCH: 16x500=8000 concurrent world_read() under tx_lock took {elapsed_ms:.2}ms ({:.2}us/op)", elapsed_ms * 1000.0 / 8000.0);
+
+    // 2. Narrow threads_dirty gating: RoomSet metadata-only & non-thread recall.* must NOT dirty.
+    hub.commit_many(&[
+        json!({"$":"RoomSet","id":"r-sw","name":"Swarm","members":"thread:t1\nthread:t2","kind":"swarm","state":"","reason":"","at":now + 1}),
+    ]).await.unwrap();
+    {
+        let w = bots.world_read().await;
+        assert!(!w.is_threads_dirty());
+    }
+    assert!(bots.swarm.members.read().unwrap().contains("t1"));
+    assert!(bots.swarm.members.read().unwrap().contains("t2"));
+
+    // Metadata-only RoomSet (same members, still live) must not set threads_dirty on World::apply.
+    {
+        let mut w_probe = super::world::World::default();
+        w_probe.apply("RoomSet", &json!({"$":"RoomSet","id":"r-sw","name":"Swarm","members":"thread:t1","kind":"swarm","state":"","at":now + 1}));
+        assert!(w_probe.take_threads_dirty(), "new room must mark threads_dirty");
+        w_probe.apply("RoomSet", &json!({"$":"RoomSet","id":"r-sw","name":"Swarm renamed","members":"thread:t1","kind":"swarm","state":"paused","reason":"idle","at":now + 2}));
+        assert!(!w_probe.is_threads_dirty(), "RoomSet with unchanged members & live() must NOT mark threads_dirty");
+        w_probe.apply("RoomSet", &json!({"$":"RoomSet","id":"r-sw","name":"Swarm","members":"thread:t1\nthread:t2","kind":"swarm","state":"","at":now + 3}));
+        assert!(w_probe.take_threads_dirty(), "RoomSet adding a member MUST mark threads_dirty");
+        w_probe.apply("RoomSet", &json!({"$":"RoomSet","id":"r-sw","name":"Swarm","members":"thread:t1\nthread:t2","closed":true,"kind":"swarm","state":"","at":now + 4}));
+        assert!(w_probe.take_threads_dirty(), "RoomSet changing live() MUST mark threads_dirty");
+        w_probe.apply("SettingSet", &json!({"$":"SettingSet","key":"recall.stats.t1","value":"42","at":now + 5}));
+        assert!(!w_probe.is_threads_dirty(), "non-switch recall.* setting must NOT mark threads_dirty");
+        w_probe.apply("SettingSet", &json!({"$":"SettingSet","key":"recall.thread.t1","value":"on","at":now + 6}));
+        assert!(w_probe.take_threads_dirty(), "recall.thread.* setting MUST mark threads_dirty");
+    }
+
+    // 3. Off-lock bots.json checkpoint parity via World::advance_checkpoint.
+    let mut batch = Vec::with_capacity(120);
+    for i in 0..120u64 {
+        batch.push(json!({"$":"RoomPosted","id":format!("p-seed-{i}"),"room":"r-sw","from":"you","text":format!("seed {i}"),"hop":0,"at":now + 10 + i}));
+    }
+    hub.commit_many(&batch).await.unwrap();
+    {
+        let w = bots.world_read().await;
+        // Seed initial ckpt/bots.json directly via save_json.
+        let path = crate::ckpt::dir(hub.store.path()).join("bots.json");
+        crate::ckpt::save_json(&path, &hub.store, w.lines_seen(), crate::ckpt::stamps::BOTS, &*w);
+        crate::ckpt::saved("bots", w.lines_seen());
+    }
+    let mut tail = Vec::with_capacity(5_100);
+    for i in 0..5_100u64 {
+        tail.push(json!({"$":"SettingSet","key":format!("room.auto.r-{i}"),"value":"1","at":now + 200 + i}));
+    }
+    tail.push(json!({"$":"MemorySaved","bot":ada,"key":"k-ckpt","kind":"fact","text":"hello","tags":"","at":now + 6000}));
+    hub.commit_many(&tail).await.unwrap();
+    let target = hub.store.len();
+    // Advance checkpoint completely off-lock (without touching Bots.world).
+    let t_adv = std::time::Instant::now();
+    let advanced = super::world::World::advance_checkpoint(&hub.store, target);
+    let adv_ms = t_adv.elapsed().as_secs_f64() * 1000.0;
+    assert!(advanced, "advance_checkpoint must succeed when ckpt/bots.json exists");
+    let loaded = super::world::World::load(&hub.store).expect("advanced bots.json must load cleanly");
+    let mut fresh = super::world::World::default();
+    fresh.sync_to(&hub.store, target).unwrap();
+    fresh.steps.clear();
+    let mut v_loaded = serde_json::to_value(&loaded).unwrap();
+    let mut v_fresh = serde_json::to_value(&fresh).unwrap();
+    for v in [&mut v_loaded, &mut v_fresh] {
+        for field in ["post_ids", "bot_threads"] {
+            if let Some(arr) = v.get_mut(field).and_then(|x| x.as_array_mut()) {
+                arr.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            }
+        }
+        if let Some(arr) = v.get_mut("mail").and_then(|m| m.get_mut("ids")).and_then(|x| x.as_array_mut()) {
+            arr.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+        }
+    }
+    assert_eq!(
+        v_loaded,
+        v_fresh,
+        "off-lock advance_checkpoint must produce exact serialized parity with fresh replay"
+    );
+    eprintln!("BOTS_CKPT_ADVANCE_BENCH: 5101-line off-lock advance_checkpoint={adv_ms:.2}ms (0ms bots.world hold)");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bots_say_inflight_dedup_without_world_write_lock() {
+    struct SlowInbox {
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    impl Inbox for SlowInbox {
+        fn deliver<'a>(&'a self, _thread: &'a str, _msg: &'a str, _text: &'a str, _origin: Option<(String, String, String)>) -> crate::api::Fut<'a, Result<(), String>> {
+            Box::pin(async move {
+                let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                if n == 1 {
+                    self.entered.notify_one();
+                    self.release.notified().await;
+                }
+                Ok(())
+            })
+        }
+        fn stop<'a>(&'a self, _thread: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
+        fn ride<'a>(&'a self, _thread: &'a str, _id: &'a str, _text: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn note<'a>(&'a self, _thread: &'a str, _id: &'a str, _text: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+    }
+    let home = crate::plat::tmp::dir("bots-say-inflight");
+    let hub = Hub::start(
+        Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+        Arc::new(Canned { reply: json!({}) }),
+    ).await.unwrap();
+    let inbox = Arc::new(SlowInbox {
+        entered: Arc::new(tokio::sync::Notify::new()),
+        release: Arc::new(tokio::sync::Notify::new()),
+        calls: Default::default(),
+    });
+    let bots = Bots::start_with(hub.clone(), inbox.clone()).await;
+    let ada = bot(&hub, "ada").await;
+
+    let h1 = hub.clone();
+    let a1 = ada.clone();
+    let t1 = tokio::spawn(async move {
+        rpc(&h1, "bots.say", json!({"bot": a1, "text": "hello", "msg": "dup-1"})).await
+    });
+    inbox.entered.notified().await;
+
+    // While t1 is in-flight inside inbox.deliver:
+    // 1. world_read() must be immediately acquirable.
+    let _w = tokio::time::timeout(std::time::Duration::from_secs(1), bots.world_read())
+        .await
+        .expect("world_read() must not block while bots.say is in-flight");
+    drop(_w);
+    // 2. A retry with the same msg must be deduplicated without invoking deliver a second time.
+    let dup = rpc(&hub, "bots.say", json!({"bot": ada, "text": "hello", "msg": "dup-1"})).await;
+    assert_eq!(dup["ok"], true);
+    assert_eq!(inbox.calls.load(std::sync::atomic::Ordering::SeqCst), 1, "in-flight duplicate msg must not deliver twice");
+
+    inbox.release.notify_one();
+    let r1 = t1.await.unwrap();
+    assert_eq!(r1["ok"], true);
+    // 3. After completion, inflight entry is removed (a subsequent call with same msg if not filed would proceed).
+    let r2 = rpc(&hub, "bots.say", json!({"bot": ada, "text": "hello", "msg": "dup-1"})).await;
+    assert_eq!(r2["ok"], true);
+    assert_eq!(inbox.calls.load(std::sync::atomic::Ordering::SeqCst), 2, "inflight entry must be cleaned up after deliver completes");
+    drop(home);
+}

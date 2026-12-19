@@ -295,7 +295,7 @@ impl Bots {
     }) }
     /// What the log's new lines ask of the mailroom (Run.after, Run.fallback): a run's end, a managed thread's ask, another bot's report, a lane cut off
     pub async fn after_steps(self: &Arc<Self>) {
-        let (steps, on) = { let mut w = self.world().await; (std::mem::take(&mut w.steps), w.setting("mail.on", "off") == "on" || !w.uber_bot().is_empty()) };
+        let (steps, on) = self.take_steps().await;
         if crate::copy::on() || steps.is_empty() { return }
         let mut report: Vec<String> = steps.iter().filter_map(|s| match s { StepEnd::Turn { thread, .. } | StepEnd::Fallback { thread, .. } => Some(thread.clone()), _ => None }).collect();
         if on && steps.iter().any(|s| matches!(s, StepEnd::Turn { thread, .. } if thread.starts_with("mailcoord-"))) {
@@ -352,6 +352,7 @@ impl Bots {
         let (me, mut rx) = (Arc::downgrade(self), self.hub.subscribe());
         tokio::spawn(async move { loop {
             match rx.recv().await { Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {} Err(_) => return }
+            while matches!(rx.try_recv(), Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))) {}
             let Some(b) = me.upgrade() else { return };
             #[cfg(test)] let n = b.hub.store.len();
             b.after_steps().await;

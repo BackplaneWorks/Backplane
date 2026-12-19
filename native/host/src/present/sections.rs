@@ -1076,8 +1076,8 @@ fn swarm_menu(hub: &str, room: &str, state: &str, word: &str, settled: bool, ask
 /// avoiding repeated `sidebar::live_swarms` + `rooms_nav` scans per project.
 struct SwarmCache<'a> {
     states: Vec<&'a State>,
-    live_by_state_proj: HashMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav, crate::sidebar::SwarmRow)>>,
-    ended_by_state_proj: HashMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav)>>,
+    live_by_state_proj: crate::state::FastMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav, crate::sidebar::SwarmRow)>>,
+    ended_by_state_proj: crate::state::FastMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav)>>,
 }
 
 impl<'a> SwarmCache<'a> {
@@ -1095,16 +1095,16 @@ impl<'a> SwarmCache<'a> {
                 }
             }
         }
-        let mut live_by_state_proj: HashMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav, crate::sidebar::SwarmRow)>> = HashMap::new();
-        let mut ended_by_state_proj: HashMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav)>> = HashMap::new();
+        let mut live_by_state_proj: crate::state::FastMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav, crate::sidebar::SwarmRow)>> = Default::default();
+        let mut ended_by_state_proj: crate::state::FastMap<(usize, &'a str), Vec<(&'a String, &'a crate::state::RoomNav)>> = Default::default();
         for s in &unique {
             let s = *s;
             let ptr = s as *const State as usize;
             let has_live_swarm = s.rooms_nav.values().any(|r| r.swarm_live());
-            let mut live_map: HashMap<String, crate::sidebar::SwarmRow> = if has_live_swarm {
+            let mut live_map: crate::state::FastMap<String, crate::sidebar::SwarmRow> = if has_live_swarm {
                 crate::sidebar::live_swarms(s).into_iter().map(|r| (r.id.clone(), r)).collect()
             } else {
-                HashMap::new()
+                Default::default()
             };
             for (room, nav) in &s.rooms_nav {
                 if nav.swarm_live() {
@@ -1130,8 +1130,9 @@ impl<'a> SwarmCache<'a> {
         let mut out = vec![];
         for &s in &self.states {
             let ptr = s as *const State as usize;
-            for (machine, pid) in p.ids.iter().filter(|(_, pid)| s.projects.contains_key(pid.as_str())) {
+            for (machine, pid) in p.ids.iter() {
                 let Some(rooms) = self.live_by_state_proj.get(&(ptr, pid.as_str())) else { continue };
+                if !s.projects.contains_key(pid.as_str()) { continue }
                 for (room, nav, l) in rooms {
                     let word = l.word;
                     let state_str = if nav.state.is_empty() { "active" } else { nav.state.as_str() };
@@ -1162,8 +1163,9 @@ impl<'a> SwarmCache<'a> {
         if self.ended_by_state_proj.is_empty() { return }
         for &s in &self.states {
             let ptr = s as *const State as usize;
-            for (machine, pid) in p.ids.iter().filter(|(_, pid)| s.projects.contains_key(pid.as_str())) {
+            for (machine, pid) in p.ids.iter() {
                 let Some(rooms) = self.ended_by_state_proj.get(&(ptr, pid.as_str())) else { continue };
+                if !s.projects.contains_key(pid.as_str()) { continue }
                 for (room, nav) in rooms {
                     f(s, machine, room, nav);
                 }
