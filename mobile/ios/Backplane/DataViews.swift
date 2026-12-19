@@ -2071,6 +2071,8 @@ struct DataThreadView: View {
         threadWithDraft
         .onChange(of: id) { oldId, newId in
             if oldId != newId {
+                openViewer = false
+                designSession = DesignSession()
                 client.closeThread(oldId)
                 text = client.drafts[newId] ?? ""
                 notice = ""

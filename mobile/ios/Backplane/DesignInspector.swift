@@ -63,7 +63,7 @@ struct DesignInspector: View {
                                         Text(row.1).multilineTextAlignment(.leading)
                                         Image(systemName: "scope")
                                     }.frame(minHeight: 44)
-                                }
+                                }.accessibilityIdentifier("design.probe." + row.0)
                             } else { Text(row.1).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
                         }.font(.system(.footnote, design: .monospaced)).accessibilityIdentifier("data.viewer.info.row")
                     }

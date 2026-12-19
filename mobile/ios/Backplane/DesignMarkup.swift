@@ -79,16 +79,15 @@ final class DesignInk: UIView {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         defer { cancel() }
         if let t = touches.first { extend(t) }
-        guard let mark = stroke, let draft else { return }
-        if mark.tool == .zone && mark.points.count < 3 { return }
-        if (mark.tool == .arrow || mark.tool == .box) && mark.points.first == mark.points.last { return }
+        guard let mark = stroke?.completed(), let draft else { return }
+        guard draft.used + mark.points.count <= 8192 else { return }
         draft.marks.append(mark)
     }
 
     override func draw(_ rect: CGRect) {
         guard let camera, let draft else { return }
         var marks = draft.marks
-        if let stroke { marks.append(stroke) }
+        if let stroke { marks.append(stroke.completed() ?? stroke) }
         var number = 0
         for mark in marks {
             let points = mark.points.map(camera.screen)
@@ -153,7 +152,7 @@ struct DesignMarkupBar: View {
                     }.accessibilityLabel(tool.title).accessibilityIdentifier("design.tool." + tool.rawValue)
                         .accessibilityAddTraits(tool == draft.tool ? .isSelected : [])
                 }
-                Button { _ = draft.marks.popLast() } label: {
+                Button { _ = draft.marks.popLast(); camera.canvas?.drawReview(draft) } label: {
                     Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
                 }.disabled(draft.marks.isEmpty).accessibilityLabel(Tr.k("ios.pad.undo"))
                 Button { confirm = true } label: {
@@ -168,7 +167,14 @@ struct DesignMarkupBar: View {
             NavigationStack {
                 Form {
                     Text(Tr.gpui_redline_count(n: String(draft.marks.count)))
-                    TextField(Tr.k("gpui.redline.label"), text: $draft.note, axis: .vertical)
+                    ForEach(draft.marks.indices, id: \.self) { i in
+                        HStack {
+                            Image(systemName: draft.marks[i].tool.icon)
+                            TextField(Tr.k("gpui.redline.label"), text: $draft.marks[i].label)
+                                .accessibilityIdentifier("design.label.\(i)")
+                        }
+                    }
+                    TextField(Tr.k("review.note"), text: $draft.note, axis: .vertical)
                         .lineLimit(2...6).accessibilityIdentifier("design.note")
                     if !failure.isEmpty { Text(failure).foregroundStyle(BackplaneDesign.bad) }
                     Button(Tr.k("gpui.redline.send")) { send() }
@@ -185,6 +191,7 @@ struct DesignMarkupBar: View {
         request["thread"] = thread
         request["key"] = draft.key
         request["note"] = draft.note
+        request["labels"] = draft.marks.map(\.label)
         request["marks"] = draft.marks.map(\.fields)
         request["off"] = layers?.off ?? 0
         request["dim"] = layers?.dim ?? 0

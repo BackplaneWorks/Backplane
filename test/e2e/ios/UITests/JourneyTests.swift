@@ -598,8 +598,10 @@ final class Journeys: XCTestCase {
         Thread.sleep(forTimeInterval: 2); d.shot("checks")
         let finding = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.checks.row.'")).firstMatch
         if finding.waitForExistence(timeout: 30) {
-            d.step("a picked finding offers Fix with agent", act: { d.tap(finding) }, expect: { d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.checks.fix.'")).firstMatch.exists })
+            d.step("a finding offers Fix with agent", act: {}, expect: { d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.checks.fix.'")).firstMatch.exists })
+            d.tap(finding)
             d.shot("checks-picked")
+            if !d.el("mgmt.close").exists { d.tap(d.el("mgmt.tab.checks")) }
         } else { d.note("no findings in this project's checks") }
         d.step("the close button shuts the panel", act: { d.tap(d.el("mgmt.close")) }, expect: { !d.el("mgmt.checks.src.all").exists && d.el("mgmt.tab.bom").exists })
     }
@@ -1392,16 +1394,24 @@ extension Journeys {
         shot("inspect")
         XCTAssertFalse(d.label("No matches").exists)
         XCTAssertTrue(d.label("C101").exists)
+        d.app.buttons["design.probe.net"].firstMatch.tap()
+        guard see("data.viewer.info.close") else { return }
+        shot("net")
+        XCTAssertFalse(d.label("No matches").exists)
         tap("data.viewer.info.close")
         tap("design.fit")
         tap("mgmt.tab.bom")
         guard see("mgmt.bom.filter") else { return }
         shot("bom")
+        d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.bom.row.'")).firstMatch.tap()
+        guard see("mgmt.bom.row.edit") else { return }
+        shot("part")
         tap("mgmt.tab.checks")
         guard see("mgmt.checks.rows") else { return }
         shot("checks")
         let finding = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.checks.row.'")).firstMatch
-        if finding.exists { finding.tap(); shot("finding") }
+        guard d.step("DRC finding", act: { self.d.tap(finding) }, expect: { self.d.el("data.viewer.info.close").exists }) else { return }
+        shot("finding")
         if d.el("mgmt.close").exists { tap("mgmt.close") }
         tap("data.vtab.Schematic")
         guard see("data.viewer.sheets"), see("design.markup") else { return }
@@ -1411,9 +1421,19 @@ extension Journeys {
             tap("data.viewer.sheets")
             shot("sheets")
             let child = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.pick.' AND identifier CONTAINS 'ampli_ht'")).firstMatch
-            if child.exists { child.tap(); sleep(2); shot("subsheet") }
-            else { d.app.swipeDown() }
+            guard d.step("Child sheet", act: {}, expect: { child.exists }) else { return }
+            child.tap(); sleep(2); shot("subsheet")
         }
+        tap("design.markup")
+        tap("design.tool.Pin")
+        d.app.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.59)).tap()
+        shot("sheet-markup")
+        tap("design.review")
+        guard see("design.label.0") else { return }
+        tap("design.label.0")
+        d.el("design.label.0").typeText("Verify this connection")
+        tap("design.send")
+        guard see("design.search") else { return }
         tap("data.vtab.Board")
         guard see("design.comment") else { return }
         tap("design.fit")
@@ -1461,5 +1481,18 @@ extension Journeys {
         guard see("data.viewer.layers") else { return }
         sleep(2)
         shot("gerbers")
+        tap("data.vtab.Board")
+        tap("mgmt.tab.bom")
+        guard see("mgmt.bom.filter") else { return }
+        shot("landscape-bom")
+        tap("mgmt.close")
+        XCUIDevice.shared.orientation = .portrait
+        tap("data.vtab.Schematic")
+        guard see("data.viewer.sheets") else { return }
+        d.app.navigationBars.buttons.firstMatch.tap()
+        guard see("data.thread.design") else { return }
+        d.app.buttons["data.thread.design"].firstMatch.tap()
+        guard see("data.viewer.sheets") else { return }
+        shot("resume")
     }
 }

@@ -147,6 +147,7 @@ private func plainViewer(open: String, source: String, picked: String, off: UInt
     var tab = ""
     var board = ""
     var sheet = ""
+    var instance = ""
     var drafts: [String: DesignDraft] = [:]
 }
 
@@ -167,12 +168,27 @@ struct DataViewerView: View {
     // the project's boards (two or more: the hub's `boards`): a pick shows that board on Board, Schematic, 3D and Split, as the desktop's Boards menu does
     @State private var boardPick = ""
     @State private var sheetPick = ""
+    @State private var instance = ""
     @State private var choosing: String?
     @State private var mgmtOpen = ""
     @State private var focus: DesignFocus?
     @State private var drafts: [String: DesignDraft] = [:]
 
-    private func openSheet(_ file: String) {
+    private func selectBoard(for path: String, in files: DProjectFiles) {
+        let file = DesignFocus.relative(path, root: files.root)
+        guard !file.isEmpty else { return }
+        if let selected = files.boards.first(where: {
+            let sch = $0.isDefault ? files.sch : $0.sch
+            return $0.value == file || DesignFocus.relative(sch, root: files.root) == file
+        }) {
+            boardPick = selected.value
+        }
+    }
+
+    private func openSheet(_ id: String) {
+        let row = client.sheets.first { $0.id == id }
+        let file = row?.file ?? id
+        instance = row?.id ?? ""
         target = nil
         sheetPick = file == client.sheets.first?.file ? "" : file
         if focus?.point != nil { focus = nil }
@@ -183,6 +199,7 @@ struct DataViewerView: View {
         if page == "Schematic" {
             let match = client.sheets.first { !$0.file.isEmpty && ($0.file == sheet || $0.name == sheet.split(separator: "/").last.map(String.init)) }
             sheetPick = match?.file ?? ""
+            instance = match?.id ?? ""
         }
         target = nil
         var selected = spot
@@ -194,6 +211,7 @@ struct DataViewerView: View {
     init(client: DataClient, thread: DThread, openFile: String = "", line: Int = 0, tab openTab: String = "", session: DesignSession? = nil) {
         self.session = session
         _boardPick = State(initialValue: session?.board ?? "")
+        _instance = State(initialValue: session?.instance ?? "")
         _sheetPick = State(initialValue: session?.sheet ?? "")
         _drafts = State(initialValue: session?.drafts ?? [:])
         self.client = client; self.thread = thread; self.openFile = openFile; self.line = line
@@ -222,7 +240,7 @@ struct DataViewerView: View {
             hasProjectRail ? "1" : "0",
             hasGerbers ? "1" : "0",
             liveThread?.state ?? "",
-            String(liveThread?.updatedAt ?? 0),
+            String(liveThread?.state == "working" ? 0 : (liveThread?.updatedAt ?? 0)),
             files?.root ?? "",
             files?.pcb ?? "",
             files?.sch ?? "",
@@ -401,8 +419,9 @@ struct DataViewerView: View {
                     let bn = boardName(on.label)
                     DataPickerHead(what: Tr.t("Board"), name: bn.0, sub: bn.1) { choosing = "boards" }.accessibilityIdentifier("data.viewer.boards")
                 }
-                if tab == "Schematic", client.sheets.count > 1 {
-                    let on = client.sheets.first { $0.file == schPath } ?? client.sheets[0]
+                if tab == "Schematic", client.sheets.count > 1,
+                   client.sheets.first?.file == (board?.sch.isEmpty == false ? board?.sch : files?.sch) {
+                    let on = client.sheets.first { $0.id == instance && $0.file == schPath } ?? client.sheets.first { $0.file == schPath } ?? client.sheets[0]
                     DataPickerHead(what: Tr.t("Sheet"), name: on.name, sub: Tr.ios_viewer_sheets_n(n: client.sheets.count)) { choosing = "sheets" }.accessibilityIdentifier("data.viewer.sheets")
                 }
             }
@@ -522,18 +541,26 @@ struct DataViewerView: View {
             session?.tab = tab
             session?.board = boardPick
             session?.sheet = sheetPick
+            session?.instance = instance
             session?.drafts = drafts
             Task { try? await client.watch(thread.id, kind: "") }
         }
-        .onChange(of: boardPick) { _, _ in sheetPick = ""; focus = nil; mgmtOpen = "" }
+        .onChange(of: target?.path) { _, path in
+            // A file selected in Files must also drive the picker, 3D and BOM.
+            if let path, let files { selectBoard(for: path, in: files) }
+        }
+        .onChange(of: files?.boards) { _, _ in
+            if let path = target?.path, let files { selectBoard(for: path, in: files) }
+        }
+        .onChange(of: boardPick) { _, _ in sheetPick = ""; instance = ""; focus = nil; mgmtOpen = "" }
         .onChange(of: tab) { _, _ in mgmtOpen = ""; if let f = focus, f.point != nil && tab != f.page { focus = nil } }
         .sheet(isPresented: Binding(get: { choosing != nil }, set: { if !$0 { choosing = nil } })) {
             if choosing == "boards", let on = files?.board(boardPick) {
                 DataPickerList(title: Tr.t("Boards"), search: (files?.boards.count ?? 0) > 6, rows: (files?.boards ?? []).map { b in let (n, f) = boardName(b.label); return DataPickerRow(id: b.value, name: n, sub: [f, b.isDefault ? Tr.t("Default board") : ""].filter { !$0.isEmpty }.joined(separator: " · "), on: b.value == on.value, depth: 0) }) { v in boardPick = v; target = nil; choosing = nil }
             } else {
                 let cur = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (files?.board(boardPick)?.sch ?? "") : sheetPick)
-                let onFile = (client.sheets.first { $0.file == cur } ?? client.sheets.first)?.file ?? ""
-                DataPickerList(title: Tr.t("Sheets"), search: client.sheets.count > 10, rows: client.sheets.enumerated().map { i, s in DataPickerRow(id: s.file, name: s.name, sub: (s.file as NSString).lastPathComponent, on: s.file == onFile, depth: s.depth, path: DSheet.path(client.sheets, i)) }) { v in openSheet(v); choosing = nil }
+                let current = client.sheets.first { $0.id == instance && $0.file == cur } ?? client.sheets.first { $0.file == cur } ?? client.sheets.first
+                DataPickerList(title: Tr.t("Sheets"), search: client.sheets.count > 10, rows: client.sheets.enumerated().map { i, s in DataPickerRow(id: s.id, name: s.name, sub: (s.file as NSString).lastPathComponent, on: s.id == current?.id, depth: s.depth, path: DSheet.path(client.sheets, i)) }) { v in openSheet(v); choosing = nil }
             }
         }
     }
@@ -686,7 +713,7 @@ struct DataPlotTab: View {
     @State private var point: [Float]?
     @State private var refresh = 0
     private var relative: String { DesignFocus.relative(file, root: root) }
-    private var reviewing: Bool { !thread.id.hasPrefix("project-home-") && !relative.isEmpty && comparing.isEmpty }
+    private var reviewing: Bool { !thread.id.hasPrefix("project-home-") && !root.isEmpty && !relative.isEmpty && comparing.isEmpty }
 
     @Environment(\.colorScheme) private var scheme
     @State private var layers: DLayers?
@@ -751,7 +778,7 @@ struct DataPlotTab: View {
             }
             if kind == "schematic", let focus, focus.name == "ref", hits.isEmpty, !info.isEmpty,
                let other = client.sheets.first(where: { $0.refs.contains(focus.value) }), other.file != file {
-                Button { openSheet(other.file) } label: {
+                Button { openSheet(other.id) } label: {
                     Label(Tr.k("viewer.sheet.open") + " · " + other.name, systemImage: "arrow.turn.down.right")
                         .padding(.horizontal, 12).frame(minHeight: 44).background(BackplaneDesign.panel)
                 }.padding(.top, 54)
@@ -777,7 +804,7 @@ struct DataPlotTab: View {
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button(Tr.k("tour.done")) { note = nil } } }
             }.presentationDetents([.medium, .large])
         }
-        .task(id: "\(relative)|\(thread.updatedAt)|\(refresh)|\(reviewing)|\(client.conn == .online)") {
+        .task(id: "\(relative)|\(thread.state == "working" ? 0 : thread.updatedAt)|\(refresh)|\(reviewing)|\(client.conn == .online)") {
             guard reviewing, client.conn == .online else { pins = []; return }
             guard let all = try? await client.comments(thread.id), !Task.isCancelled else { return }
             let replies = Dictionary(grouping: all, by: \.parent)
@@ -785,7 +812,10 @@ struct DataPlotTab: View {
                 ReviewPin(id: $0.id, x: $0.x, y: $0.y, resolved: $0.resolved, count: replies[$0.id]?.count ?? 0)
             }
         }
-        .task(id: ProbeRequest(at: frame?.at, focus: focus)) {
+        .onChange(of: frame?.at) { _, _ in
+            if focus == nil { clearPick() }
+        }
+        .task(id: ProbeRequest(at: frame?.at, focus: focus, drawing: draft != nil)) {
             guard let frame, !three, frame.none.isEmpty, draft == nil else { return }
             if focus == nil {
                 if jump != nil { hits = []; info = ""; jump = nil; point = nil }
@@ -801,7 +831,7 @@ struct DataPlotTab: View {
         }
         .task(id: "\(kind)|\(path)|\(bits)") { if !three && bits != 0 { act("", "", bits) } }
     }
-    private struct ProbeRequest: Equatable { var at: Date?; var focus: DesignFocus? }
+    private struct ProbeRequest: Equatable { var at: Date?; var focus: DesignFocus?; var drawing: Bool }
 
     private func clearPick() {
         focus = nil
@@ -2771,7 +2801,7 @@ struct DataCommentsPage: View {
             }.padding(8).background(BackplaneDesign.panel)
         }
         .disabled(busy)
-        .task(id: thread.updatedAt) { if anchor?.parent.isEmpty != true { await load() } }
+        .task(id: thread.state == "working" ? 0 : thread.updatedAt) { if anchor?.parent.isEmpty != true { await load() } }
     }
 
     private func comment(_ c: DComment, all: [DComment]) -> some View {
