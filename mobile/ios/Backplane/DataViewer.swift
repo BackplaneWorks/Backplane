@@ -70,6 +70,7 @@ extension DataClient {
     /// a 3D view shows its own cached model once the hub names that model's file among the view's.
     func watch(_ thread: String, kind: String, path: String = "", board: String = "", tree: String = "") async throws {
         var p: [String: Any] = ["thread": thread, "kind": kind]; if !path.isEmpty { p["path"] = path }; if !board.isEmpty { p["board"] = board }; if !tree.isEmpty { p["tree"] = tree }
+        if kind == "schematic" { p["sheets"] = true }
         let slot = kind.hasPrefix("3d") ? [hubName, thread, kind, path].joined(separator: "|") : ""
         // (a stop changes nothing here: it may come after the next viewer has begun, and that one drops the last one's plots itself)
         var serial = 0
@@ -174,6 +175,13 @@ struct DataViewerView: View {
     @State private var focus: DesignFocus?
     @State private var drafts: [String: DesignDraft] = [:]
 
+    @State private var pendingSheet: String?
+    private var sheets: [DSheet] {
+        guard let files else { return [] }
+        let top = files.board(boardPick)?.sch ?? ""
+        return client.hierarchy.sheets(root: files.root, top: top.isEmpty ? files.sch : top)
+    }
+
     private func selectBoard(for path: String, in files: DProjectFiles) {
         let file = DesignFocus.relative(path, root: files.root)
         guard !file.isEmpty else { return }
@@ -186,20 +194,24 @@ struct DataViewerView: View {
     }
 
     private func openSheet(_ id: String) {
-        let row = client.sheets.first { $0.id == id }
+        let row = sheets.first { $0.id == id }
         let file = row?.file ?? id
         instance = row?.id ?? ""
         target = nil
-        sheetPick = file == client.sheets.first?.file ? "" : file
-        if focus?.point != nil { focus = nil }
+        sheetPick = file == sheets.first?.file ? "" : file
+        if pendingSheet != nil || focus?.point != nil || focus?.name == "g" { focus = nil }
+        pendingSheet = nil
     }
 
-    private func locate(_ page: String, _ spot: DesignFocus, _ sheet: String) {
+    private func locate(_ destination: String, _ spot: DesignFocus, _ sheet: String) {
+        let page = destination.isEmpty ? tab : destination
         mgmtOpen = ""
-        if page == "Schematic" {
-            let match = client.sheets.first { !$0.file.isEmpty && ($0.file == sheet || $0.name == sheet.split(separator: "/").last.map(String.init)) }
-            sheetPick = match?.file ?? ""
+        pendingSheet = nil
+        if page == "Schematic", !sheet.isEmpty {
+            let match = DSheet.match(sheets, path: sheet)
+            sheetPick = match?.file == sheets.first?.file ? "" : match?.file ?? ""
             instance = match?.id ?? ""
+            if match == nil && sheet != "/" { pendingSheet = sheet }
         }
         target = nil
         var selected = spot
@@ -419,10 +431,9 @@ struct DataViewerView: View {
                     let bn = boardName(on.label)
                     DataPickerHead(what: Tr.t("Board"), name: bn.0, sub: bn.1) { choosing = "boards" }.accessibilityIdentifier("data.viewer.boards")
                 }
-                if tab == "Schematic", client.sheets.count > 1,
-                   client.sheets.first?.file == (board?.sch.isEmpty == false ? board?.sch : files?.sch) {
-                    let on = client.sheets.first { $0.id == instance && $0.file == schPath } ?? client.sheets.first { $0.file == schPath } ?? client.sheets[0]
-                    DataPickerHead(what: Tr.t("Sheet"), name: on.name, sub: Tr.ios_viewer_sheets_n(n: client.sheets.count)) { choosing = "sheets" }.accessibilityIdentifier("data.viewer.sheets")
+                if tab == "Schematic", sheets.count > 1 {
+                    let on = sheets.first { $0.id == instance && $0.file == schPath } ?? sheets.first { $0.file == schPath } ?? sheets[0]
+                    DataPickerHead(what: Tr.t("Sheet"), name: on.name, sub: Tr.ios_viewer_sheets_n(n: sheets.count)) { choosing = "sheets" }.accessibilityIdentifier("data.viewer.sheets")
                 }
             }
             let shownTarget = target?.tab == tab ? target?.path : nil
@@ -446,7 +457,7 @@ struct DataViewerView: View {
                     }
                 case "Schematic":
                     ZStack(alignment: .bottom) {
-                        DataPlotTab(client: client, thread: thread, kind: "schematic", path: schPath, has: files == nil || !(files?.sch ?? "").isEmpty || board != nil || target != nil, none: "No schematic in this project yet", tree: board?.sch ?? "", openSheet: openSheet, file: schPath.isEmpty ? files?.sch ?? "" : schPath, root: files?.root ?? "", focus: $focus, drafts: $drafts)
+                        DataPlotTab(client: client, thread: thread, kind: "schematic", path: schPath, has: files == nil || !(files?.sch ?? "").isEmpty || board != nil || target != nil, none: "No schematic in this project yet", tree: board?.sch ?? "", openSheet: openSheet, sheets: sheets, awaitingSheet: pendingSheet, file: schPath.isEmpty ? files?.sch ?? "" : schPath, root: files?.root ?? "", focus: $focus, drafts: $drafts)
                             .id("sch|" + schPath)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .padding(.bottom, client.has("mgmt") ? 44 : 0).allowsHitTesting(mgmtOpen.isEmpty).accessibilityHidden(!mgmtOpen.isEmpty)
@@ -552,15 +563,23 @@ struct DataViewerView: View {
         .onChange(of: files?.boards) { _, _ in
             if let path = target?.path, let files { selectBoard(for: path, in: files) }
         }
-        .onChange(of: boardPick) { _, _ in sheetPick = ""; instance = ""; focus = nil; mgmtOpen = "" }
+        .onChange(of: sheets) { _, rows in
+            if let path = pendingSheet, let match = DSheet.match(rows, path: path) {
+                pendingSheet = nil
+                sheetPick = match.file == rows.first?.file ? "" : match.file
+                instance = match.id
+            }
+        }
+        .onChange(of: focus) { _, next in if next == nil { pendingSheet = nil } }
+        .onChange(of: boardPick) { _, _ in pendingSheet = nil; sheetPick = ""; instance = ""; focus = nil; mgmtOpen = "" }
         .onChange(of: tab) { _, _ in mgmtOpen = ""; if let f = focus, f.point != nil && tab != f.page { focus = nil } }
         .sheet(isPresented: Binding(get: { choosing != nil }, set: { if !$0 { choosing = nil } })) {
             if choosing == "boards", let on = files?.board(boardPick) {
                 DataPickerList(title: Tr.t("Boards"), search: (files?.boards.count ?? 0) > 6, rows: (files?.boards ?? []).map { b in let (n, f) = boardName(b.label); return DataPickerRow(id: b.value, name: n, sub: [f, b.isDefault ? Tr.t("Default board") : ""].filter { !$0.isEmpty }.joined(separator: " · "), on: b.value == on.value, depth: 0) }) { v in boardPick = v; target = nil; choosing = nil }
             } else {
                 let cur = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (files?.board(boardPick)?.sch ?? "") : sheetPick)
-                let current = client.sheets.first { $0.id == instance && $0.file == cur } ?? client.sheets.first { $0.file == cur } ?? client.sheets.first
-                DataPickerList(title: Tr.t("Sheets"), search: client.sheets.count > 10, rows: client.sheets.enumerated().map { i, s in DataPickerRow(id: s.id, name: s.name, sub: (s.file as NSString).lastPathComponent, on: s.id == current?.id, depth: s.depth, path: DSheet.path(client.sheets, i)) }) { v in openSheet(v); choosing = nil }
+                let current = sheets.first { $0.id == instance && $0.file == cur } ?? sheets.first { $0.file == cur } ?? sheets.first
+                DataPickerList(title: Tr.t("Sheets"), search: sheets.count > 10, rows: sheets.enumerated().map { i, s in DataPickerRow(id: s.id, name: s.name, sub: (s.file as NSString).lastPathComponent, on: s.id == current?.id, depth: s.depth, path: DSheet.path(sheets, i)) }) { v in openSheet(v); choosing = nil }
             }
         }
     }
@@ -701,6 +720,8 @@ struct DataPlotTab: View {
     /// The schematic whose sheets the hub reads (a picked board's top sheet; "" the project's own).
     var tree: String = ""
     var openSheet: (String) -> Void = { _ in }
+    var sheets: [DSheet] = []
+    var awaitingSheet: String?
     var file = ""
     var root = ""
     @Binding var focus: DesignFocus?
@@ -727,7 +748,12 @@ struct DataPlotTab: View {
     private var three: Bool { kind == "3d" }
     var body: some View {
         let head = three ? "0|" : kind == "schematic" ? "1|" : "0|"
-        let frame = client.plots.frame.flatMap { $0.key.hasPrefix(head) ? $0 : nil }
+        let expected = PlotStore.keys(kind: kind, root: root, path: path)
+        let frame = client.plots.frame.flatMap { plot -> PlotFrame? in
+            guard plot.key.hasPrefix(head) else { return nil }
+            if !three && !root.isEmpty && comparing.isEmpty && !expected.isEmpty && !expected.contains(plot.key) { return nil }
+            return plot
+        }
         let mesh = three ? client.plots.mesh.flatMap { $0.key.hasPrefix("2|") ? $0 : nil } : nil
         let draft = reviewing ? frame.flatMap { drafts[$0.key] } : nil
         let parts = mesh.flatMap { client.plots.parts.parts($0.key) }
@@ -744,7 +770,7 @@ struct DataPlotTab: View {
                 }, sheet: openSheet, onNote: { x, y in
                     if reviewing { note = DesignNote(x: x, y: y) }
                 }, onPin: { note = DesignNote(parent: $0) }, pins: reviewing ? pins : [], draft: draft,
-                    highlights: hits, focusID: jump, focusPoint: point, childSheets: kind == "schematic" ? DSheet.children(client.sheets, of: path.isEmpty ? (client.sheets.first?.file ?? file) : path) : [])
+                    highlights: hits, focusID: jump, focusPoint: point, childSheets: kind == "schematic" ? DSheet.children(sheets, of: path.isEmpty ? (sheets.first?.file ?? file) : path) : [])
                 .accessibilityIdentifier("data.viewer.surface")
                 .accessibilityValue([frame?.key, mesh?.mesh == nil ? nil : mesh?.key].compactMap { $0 }.joined(separator: "\n")) // what is on show, by the hub's keys (the switch tests read it)
             }
@@ -777,7 +803,7 @@ struct DataPlotTab: View {
                 controls(frame, bits: bits, present: present)
             }
             if kind == "schematic", let focus, focus.name == "ref", hits.isEmpty, !info.isEmpty,
-               let other = client.sheets.first(where: { $0.refs.contains(focus.value) }), other.file != file {
+               let other = sheets.first(where: { $0.refs.contains(focus.value) }), other.file != file {
                 Button { openSheet(other.id) } label: {
                     Label(Tr.k("viewer.sheet.open") + " · " + other.name, systemImage: "arrow.turn.down.right")
                         .padding(.horizontal, 12).frame(minHeight: 44).background(BackplaneDesign.panel)
@@ -808,17 +834,21 @@ struct DataPlotTab: View {
             guard reviewing, client.conn == .online else { pins = []; return }
             guard let all = try? await client.comments(thread.id), !Task.isCancelled else { return }
             let replies = Dictionary(grouping: all, by: \.parent)
-            pins = all.filter { $0.parent.isEmpty && DesignFocus.relative($0.file, root: root) == relative }.map {
+            pins = all.filter { $0.parent.isEmpty && $0.kind != "code" && $0.line == 0 && DesignFocus.relative($0.file, root: root) == relative }.map {
                 ReviewPin(id: $0.id, x: $0.x, y: $0.y, resolved: $0.resolved, count: replies[$0.id]?.count ?? 0)
             }
         }
         .onChange(of: frame?.at) { _, _ in
             if focus == nil { clearPick() }
         }
-        .task(id: ProbeRequest(at: frame?.at, focus: focus, drawing: draft != nil)) {
+        .task(id: ProbeRequest(at: frame?.at, focus: focus, drawing: draft != nil, awaiting: awaitingSheet)) {
             guard let frame, !three, frame.none.isEmpty, draft == nil else { return }
             if focus == nil {
                 if jump != nil { hits = []; info = ""; jump = nil; point = nil }
+                return
+            }
+            if let awaitingSheet {
+                info = Tr.k("gpui.no.matches") + " · " + awaitingSheet
                 return
             }
             await probe(frame)
@@ -831,7 +861,7 @@ struct DataPlotTab: View {
         }
         .task(id: "\(kind)|\(path)|\(bits)") { if !three && bits != 0 { act("", "", bits) } }
     }
-    private struct ProbeRequest: Equatable { var at: Date?; var focus: DesignFocus?; var drawing: Bool }
+    private struct ProbeRequest: Equatable { var at: Date?; var focus: DesignFocus?; var drawing: Bool; var awaiting: String? }
 
     private func clearPick() {
         focus = nil
@@ -853,7 +883,8 @@ struct DataPlotTab: View {
             return
         }
         do {
-            let result: DesignMatches = try await client.call("viewer.probe", ["key": frame.key, "name": focus.name, "value": focus.probeValue])
+            guard let value = focus.probeValue(for: frame.key) else { clearPick(); return }
+            let result: DesignMatches = try await client.call("viewer.probe", ["key": frame.key, "name": focus.name, "value": value])
             guard !Task.isCancelled, client.plots.frame?.at == frame.at else { return }
             point = nil
             hits = result.matches
@@ -2506,10 +2537,13 @@ struct DTicked: Decodable { var ticked: DReport
     enum CodingKeys: String, CodingKey { case ticked }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); ticked = try c.decode(DReport.self, forKey: .ticked) } }
 struct DComment: Decodable, Identifiable {
+    let kind: String
+    let line: Int
     var file: String; var x: Double; var y: Double
     var id: String; var text: String; var by: String; var parent: String; var resolved: Bool
-    enum CodingKeys: String, CodingKey { case id, text, by, parent, resolved, file, x, y }
+    enum CodingKeys: String, CodingKey { case id, text, by, parent, resolved, file, x, y, kind, l0 }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); text = c.str(.text); by = c.str(.by); parent = c.str(.parent); resolved = c.bool(.resolved)
+        kind = c.str(.kind); line = Int(c.int(.l0))
         file = c.str(.file); x = (try? c.decode(Double.self, forKey: .x)) ?? 0; y = (try? c.decode(Double.self, forKey: .y)) ?? 0
     }
 }

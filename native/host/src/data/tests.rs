@@ -3018,6 +3018,9 @@ fn browser_pause_shows_the_question_without_implicitly_confirming() {
 
 #[test]
 fn schematic_watch_forwards_sheet_hierarchy() {
-    assert!(ext::wants_value(&json!({"t":"sheets", "slot":"", "gen":"2", "rows":"0\t0\tRoot\troot.kicad_sch"})));
-    assert!(!ext::wants_value(&json!({"t":"unrelated"})));
+    let tree = json!({"t":"sheets", "slot":"", "gen":"2", "rows":"0\t0\tRoot\troot.kicad_sch"});
+    assert!(ext::wants_value(&tree, true));
+    assert!(!ext::wants_value(&tree, false));
+    assert!(ext::wants_value(&json!({"t":"plot"}), false));
+    assert!(!ext::wants_value(&json!({"t":"unrelated"}), true));
 }

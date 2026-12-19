@@ -15,10 +15,10 @@ The baseline is main at `290c63ba4c`. The native phone uses the hub's data/1 soc
 
 ## Wire contracts and limits
 
-- `viewer.watch` owns the current plots. The hub now forwards existing `sheets` notifications to data clients. The phone reads `sheets` rows, boxes and reference tables. `viewer.info` and `viewer.probe` use chunk and piece indices from that watch. A replacement frame invalidates a probe in flight.
+- `viewer.watch` owns the current plots. The hub forwards existing `sheets` notifications only to watches that opt in. Each new connection starts a fresh generation sequence. The phone checks the project root and top sheet before using the tree. The phone reads sheet rows, boxes and reference tables. Repeated sheet instances have separate picker entries but share the hub’s file-level plot and reference table. `viewer.info` and `viewer.probe` use chunk and piece indices from that watch. A replacement frame invalidates a probe in flight.
 - `review.comment` takes a project-relative file and design mm. A reply is an add with a parent ID. `review.list` folds comments for one thread. Project-only viewers require a thread for review.
 - `viewer.redline` takes the held plot key, viewport, visible layer masks, theme, marks and note. Freehand, arrow, numbered pin, box and keepout are sent in design mm. The hub renders the PNG and resolves intersections. Drag a diagonal for a rectangular keepout or trace its outline. Add labels to individual marks before sending. Zoom or pan before drawing. Use Undo to remove the last mark.
-- `kicad.checks.list` supplies full anchors on demand for a selected rule. A finding without a place, net or reference stays in the panel.
+- `kicad.checks.list` supplies full anchors on demand for a selected rule. A finding without a place, net or reference stays in the panel. The row menu offers Open in KiCad on the desktop and Fix with agent. The BOM opens a reference in the current design view.
 - The native viewer does not embed the desktop editor. Board and schematic share inspection. Split, 3D and STEP do not support sketching. No new RPC, event variant or dictionary entry is required.
 
 ## Regression checks

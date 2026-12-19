@@ -1904,6 +1904,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     // Subscribe before taking the hello snapshot so live notice/log changes during setup are never missed.
     let (mut changes, mut frames) = (hub.changed.subscribe(), hub.frames.subscribe());
     let mut seen = hub.store.len();
+    let mut wants_sheets = false;
     let mut catching_up = false;
     let (hub_offer, notice, migrating) = if browser.is_some() {
         (String::new(), Value::Null, Value::Null)
@@ -2015,6 +2016,8 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     tx.send(pack(&json!({"t":"reply","id":v["id"],"ok":false,"error":denial.message,"errorCode":denial.code}), json_mode)).await?;
                     continue
                 }
+                // Opt in per watch. Clients predating this field keep their old frame set.
+                if method == "viewer.watch" { wants_sheets = params["sheets"] == true }
                 if waits_far(&v) {
                     let is_browser = browser.is_some();
                     let (hub, late, id, m, p) = (hub.clone(), late_tx.clone(), v["id"].clone(), v["m"].as_str().unwrap_or("").to_string(), v.get("p").cloned().unwrap_or(Value::Null));
@@ -2129,7 +2132,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                             if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&f, json_mode)).await? { return Ok(()) }
                         }
                     },
-                    Out::Value(v) => if ext::wants_value(&v) {
+                    Out::Value(v) => if ext::wants_value(&v, wants_sheets) {
                         // a plot's "none" is binary like the plots (one decoder in the app); a browser frame's announcement is JSON
                         let frame = if v["t"] == "plot" { let mut b = Vec::new(); cbor_plain(&v, &mut b); Message::Binary(b.into()) } else { pack(&v, json_mode) };
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, frame).await? { return Ok(()) }

@@ -598,7 +598,9 @@ final class Journeys: XCTestCase {
         Thread.sleep(forTimeInterval: 2); d.shot("checks")
         let finding = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.checks.row.'")).firstMatch
         if finding.waitForExistence(timeout: 30) {
-            d.step("a finding offers Fix with agent", act: {}, expect: { d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.checks.fix.'")).firstMatch.exists })
+            let more = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.checks.actions.'")).firstMatch
+            d.step("a finding offers Fix with agent", act: { d.tap(more) }, expect: { d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.checks.fix.'")).firstMatch.exists })
+            d.app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.1)).tap()
             d.tap(finding)
             d.shot("checks-picked")
             if !d.el("mgmt.close").exists { d.tap(d.el("mgmt.tab.checks")) }
@@ -1474,9 +1476,10 @@ extension Journeys {
         sleep(4)
         shot("3d")
         XCUIDevice.shared.orientation = .landscapeLeft
-        guard d.step("Viewer rotated to landscape", act: {}, expect: {
-            self.d.app.frame.width > self.d.app.frame.height
-        }) else { return }
+        d.step("Viewer rotated to landscape", timeout: 12, act: {}, expect: {
+            let window = self.d.app.windows.firstMatch.frame
+            return window.width > window.height
+        })
         shot("landscape")
         tap("data.vtab.Board")
         guard see("data.vtab.Gerbers") else { return }

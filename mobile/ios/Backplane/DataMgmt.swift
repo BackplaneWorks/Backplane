@@ -223,7 +223,7 @@ private struct DataBomPanel: View {
                     HStack {
                         Button(Tr.k("queue.edit")) { editing = l }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("mgmt.bom.row.edit")
                         ForEach(l.refs, id: \.self) { ref in
-                            Button { locate("Board", DesignFocus(value: ref), "") } label: {
+                            Button { locate("", DesignFocus(value: ref), "") } label: {
                                 Label(ref, systemImage: "scope").dmono(13).padding(.horizontal, 8).frame(minHeight: 44)
                             }
                         }
@@ -359,8 +359,7 @@ private struct DataChecksPanel: View {
                     for anchor in finding.anchors {
                         guard var target = anchor.focus else { continue }
                         target.title = mStr(row, "title")
-                        let tab = anchor.doc == "sch" ? "Schematic" : anchor.doc == "file" ? "Gerbers" : "Board"
-                        locate(tab, target, anchor.sheet ?? "")
+                        locate(anchor.page, target, anchor.sheet ?? "")
                         return
                     }
                     break
@@ -373,7 +372,7 @@ private struct DataChecksPanel: View {
 
     private func finding(_ r: [String: Any]) -> some View {
         let id = mStr(r, "id"); let names = mStr(r, "names"); let title = mStr(r, "title"); let on = sel == id
-        return VStack(alignment: .leading, spacing: 4) {
+        return HStack(spacing: 8) {
             Button { sel = id; pending = id } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Tr.t(title)).dui(14).foregroundStyle(BackplaneDesign.text).multilineTextAlignment(.leading)
@@ -381,8 +380,9 @@ private struct DataChecksPanel: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).frame(minHeight: 44).accessibilityIdentifier("mgmt.checks.row.\(id)")
                 .task(id: pending) { if pending == id { await jump(r); if pending == id { pending = nil } } }
-            HStack {
-                if on && pending == id { ProgressView() }
+            if on && pending == id { ProgressView() }
+            Menu {
+                Button(Tr.k("palette.kicad")) { Task { await client.checksFocus(id) } }
                 Button(Tr.k("gpui.mgmt.checks.fix")) {
                     Task {
                         do {
@@ -390,8 +390,10 @@ private struct DataChecksPanel: View {
                             if !text.isEmpty && !thread.isEmpty { client.send(thread, text); said = Tr.k("android.mgmt.sent") }
                         } catch { said = Tr.t(error.localizedDescription) }
                     }
-                }.buttonStyle(DButton(compact: true)).frame(minHeight: 44).accessibilityIdentifier("mgmt.checks.fix.\(id)")
-            }
+                }.accessibilityIdentifier("mgmt.checks.fix.\(id)")
+            } label: {
+                Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
+            }.accessibilityLabel(Tr.k("common.more")).accessibilityIdentifier("mgmt.checks.actions.\(id)")
         }
         .padding(.horizontal, 12).padding(.vertical, 8).background(on ? BackplaneDesign.panel : BackplaneDesign.background)
     }
