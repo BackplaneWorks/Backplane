@@ -132,6 +132,7 @@ private struct BomLine: Identifiable, Equatable {
 private struct DataBomPanel: View {
     @Bindable var client: DataClient
     let locate: DesignLocate
+    @Environment(\.verticalSizeClass) private var verticalSize
     @State private var shortages = false
     @State private var q = ""
     @State private var editing: BomLine?
@@ -145,29 +146,11 @@ private struct DataBomPanel: View {
             let shown = lines.filter { (!shortages || (!$0.dnp && ["low", "out"].contains($0.stock?.kind ?? ""))) && Mgmt.matches(q, refs: $0.refs, value: $0.value, footprint: $0.footprint, mpn: $0.mpn, fab: $0.fab, dnp: $0.dnp) }
             let started = lines.contains { !$0.mpn.isEmpty || !$0.fab.isEmpty }
             VStack(alignment: .leading, spacing: 0) {
-                // what it holds, where from, the cost a board
-                ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) {
-                    Text(Tr.gpui_mgmt_bom_summary(parts: mInt(d, "parts"), lines: lines.count)).dmono(11).foregroundStyle(BackplaneDesign.dim)
-                    let live = mStr(d, "source") == "kicad"
-                    MgmtPill(text: Tr.k(live ? "history.live" : "gpui.mgmt.bom.saved.state"), color: live ? BackplaneDesign.accent : BackplaneDesign.dim, line: live ? BackplaneDesign.accent : BackplaneDesign.line)
-                    let priced = mInt(d, "priced"); let looked = mInt(d, "lookups")
-                    if priced > 0 && mInt(d, "checking") == 0, let cost = mNum(d, "cost") {
-                        Text(priced < looked ? Tr.gpui_mgmt_bom_cost_least(cost: Mgmt.money(cost)) : Tr.gpui_mgmt_bom_cost(cost: Mgmt.money(cost))).dmono(11).foregroundStyle(BackplaneDesign.dim)
-                    }
-                    if mFlag(d, "paused") { Text(Tr.k("gpui.mgmt.bom.paused")).dmono(11).foregroundStyle(BackplaneDesign.faint) }
-                    Spacer(minLength: 0)
-                }.lineLimit(1).padding(.horizontal, 12).padding(.vertical, 6) }
-                // where stock and prices come from (the hub's words)
-                let stockNote = mStr(d, "stock_note")
-                if !stockNote.isEmpty {
-                    Text(Tr.t(stockNote)).dui(12).foregroundStyle(BackplaneDesign.faint).lineLimit(3).padding(.horizontal, 12).padding(.bottom, 4)
-                }
-                // a line's editor, in the panel (not a sheet over it): the drawing stays in view
                 if let ed = editing { ScrollView { DataBomEdit(client: client, line: ed) { editing = nil }.id(ed.id) } }
                 else {
                     HStack {
-                    TextField(Tr.k("gpui.mgmt.filter"), text: $q).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .padding(.horizontal, 10).frame(minHeight: 44).dbox().accessibilityIdentifier("mgmt.bom.filter")
+                        TextField(Tr.k("gpui.mgmt.filter"), text: $q).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .padding(.horizontal, 10).frame(minHeight: 44).dbox().accessibilityIdentifier("mgmt.bom.filter")
                         Button { shortages.toggle() } label: {
                             Image(systemName: shortages ? "exclamationmark.triangle.fill" : "exclamationmark.triangle").frame(width: 44, height: 44)
                         }.accessibilityLabel(Tr.k("gpui.mgmt.bom.stock")).accessibilityAddTraits(shortages ? .isSelected : [])
@@ -175,7 +158,25 @@ private struct DataBomPanel: View {
                 }
                 DLine()
                 if editing == nil { ScrollView {
-                    LazyVStack(spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        // what it holds, where from, the cost a board
+                        ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) {
+                            Text(Tr.gpui_mgmt_bom_summary(parts: mInt(d, "parts"), lines: lines.count)).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                            let live = mStr(d, "source") == "kicad"
+                            MgmtPill(text: Tr.k(live ? "history.live" : "gpui.mgmt.bom.saved.state"), color: live ? BackplaneDesign.accent : BackplaneDesign.dim, line: live ? BackplaneDesign.accent : BackplaneDesign.line)
+                            let priced = mInt(d, "priced"); let looked = mInt(d, "lookups")
+                            if priced > 0 && mInt(d, "checking") == 0, let cost = mNum(d, "cost") {
+                                Text(priced < looked ? Tr.gpui_mgmt_bom_cost_least(cost: Mgmt.money(cost)) : Tr.gpui_mgmt_bom_cost(cost: Mgmt.money(cost))).dmono(11).foregroundStyle(BackplaneDesign.dim)
+                            }
+                            if mFlag(d, "paused") { Text(Tr.k("gpui.mgmt.bom.paused")).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                            Spacer(minLength: 0)
+                        }.lineLimit(1).padding(.horizontal, 12).padding(.vertical, 6) }
+                        // where stock and prices come from (the hub's words)
+                        let stockNote = mStr(d, "stock_note")
+                        if !stockNote.isEmpty {
+                            Text(Tr.t(stockNote)).dui(12).foregroundStyle(BackplaneDesign.faint).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 12).padding(.bottom, 4)
+                        }
+                        DLine()
                         if lines.isEmpty { note(Tr.k("gpui.mgmt.bom.noparts")) } else if shown.isEmpty { note(Tr.k("gpui.mgmt.bom.nomatch")) }
                         ForEach(shown) { l in
                             row(l, started: started)
@@ -198,16 +199,20 @@ private struct DataBomPanel: View {
         let desc = ["\(l.qty)×", l.value, Mgmt.pkg(l.footprint)].filter { !$0.isEmpty }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 0) {
             Button { sel = sel == l.id ? "" : l.id } label: {
-                VStack(alignment: .leading, spacing: 5) {
+                let compact = verticalSize == .compact
+                let layout = compact ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
+                                     : AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+                layout {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(Mgmt.refsFit(l.refs, max: 22)).dmono(14, bold: true).foregroundStyle(faint)
-                        Spacer(minLength: 0)
+                        if !compact { Spacer(minLength: 0) }
                         if l.dnp { MgmtPill(text: Tr.k("gpui.mgmt.bom.dnp"), color: BackplaneDesign.faint) }
                         else if let s = l.stock {
                             Text(Tr.k("gpui.mgmt.bom.stock") + " " + stockText(s)).dmono(12).foregroundStyle(mgmtTone(s.tone))
                         }
                     }
                     Text(desc).dui(14).foregroundStyle(BackplaneDesign.dim)
+                    if compact { Spacer(minLength: 0) }
                     if !l.mpn.isEmpty { Text(l.mpn).dmono(13).foregroundStyle(faint) }
                     else if !l.dnp { Text(Tr.k("gpui.mgmt.bom.nompn")).dmono(12).foregroundStyle(started ? BackplaneDesign.warn : BackplaneDesign.dim) }
                     if !l.dnp {
@@ -215,7 +220,7 @@ private struct DataBomPanel: View {
                         if !price.isEmpty { Text(price).dmono(12).foregroundStyle(BackplaneDesign.dim) }
                     }
                 }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                    .padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    .padding(.vertical, compact ? 6 : 12).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("mgmt.bom.row.\(l.id)")
             if sel == l.id {
                 Text(l.footprint).dmono(12).textSelection(.enabled)
