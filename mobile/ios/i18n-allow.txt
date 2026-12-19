@@ -9,3 +9,12 @@ Outbox.swift | Edit | the outbox rows take the hub's queue row shape (English, l
 Outbox.swift | Remove | the same: a queue row button in the hub's words, translated where the strip draws it
 EnterpriseViews.swift | bpe_u_… | the shape of an account token, its fixed prefix
 PlotView.swift | dist=%.0f pan=%.0f,%.0f f=%.3f,%.3f,%.3f liftJump=%.3f | DEBUG-only 3D camera metrics read by gesture tests in a fixed format
+DataClient.swift | Sensor board · Rev C | Simulator-only example of a user-supplied thread title for the ActivityKit test
+DataClient.swift | USB-C power delivery · Rev F / controller validation | Simulator-only example of a user-supplied thread title for the ActivityKit test
+DataClient.swift | Bootloader recovery tests | Simulator-only example of a user-supplied thread title for the ActivityKit test
+DataClient.swift | Battery charger | Simulator-only example of a user-supplied thread title for the ActivityKit test
+IslandAttributes.swift | Hub | Static AppIntents parameter metadata requires a LocalizedStringResource
+IslandAttributes.swift | Thread | Static AppIntents parameter metadata requires a LocalizedStringResource
+IslandAttributes.swift | Request | Static AppIntents parameter metadata requires a LocalizedStringResource
+IslandAttributes.swift | Details | Static AppIntents parameter metadata requires a LocalizedStringResource
+IslandAttributes.swift | Allow | Static AppIntents parameter metadata requires a LocalizedStringResource

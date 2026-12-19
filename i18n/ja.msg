@@ -6821,3 +6821,6 @@ sandbox.projects.note = プロジェクトごとに独自のプロファイル�
 sandbox.headline.off = サンドボックスなし: サンドボックスはオフです。
 sandbox.headline.blocked = ブロック: このマシンでは厳格を強制できないため、エージェントは起動しません。
 sandbox.not.enforced = 強制されていません
+
+ios.island.overdue = 更新が遅れています
+ios.island.outdated = 未更新

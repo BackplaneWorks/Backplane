@@ -6636,6 +6636,8 @@ sandbox.projects.note	A project can have a profile of its own. Default follows t
 sandbox.headline.off	Not sandboxed: the sandbox is off.	サンドボックスなし: サンドボックスはオフです。	Sin sandbox: el sandbox está desactivado.
 sandbox.headline.blocked	Blocked: Strict cannot be enforced on this machine, so agents do not start.	ブロック: このマシンでは厳格を強制できないため、エージェントは起動しません。	Bloqueado: Estricto no se puede imponer en este equipo, así que los agentes no se inician.
 sandbox.not.enforced	Not enforced	強制されていません	No aplicado
+ios.island.overdue	Update overdue	更新が遅れています	Actualización pendiente
+ios.island.outdated	Stale	未更新	Sin actualizar
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

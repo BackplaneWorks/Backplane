@@ -6798,3 +6798,6 @@ sandbox.projects.note = Un proyecto puede tener su propio perfil. Predeterminado
 sandbox.headline.off = Sin sandbox: el sandbox está desactivado.
 sandbox.headline.blocked = Bloqueado: Estricto no se puede imponer en este equipo, así que los agentes no se inician.
 sandbox.not.enforced = No aplicado
+
+ios.island.overdue = Actualización pendiente
+ios.island.outdated = Sin actualizar
