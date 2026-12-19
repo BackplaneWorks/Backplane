@@ -18,6 +18,11 @@ pub fn quote_arg(a: &str) -> String {
 pub fn command_line(cmd: &[String]) -> String { cmd.iter().map(|a| quote_arg(a)).collect::<Vec<_>>().join(" ") }
 /// The label a writable folder gets: Low integrity, no write up, inherited by the files and folders in it.
 pub const LOW_LABEL_SDDL: &str = "S:(ML;OICI;NW;;;LW)";
+/// `CREATE_SUSPENDED | CREATE_NO_WINDOW`: start the restricted child paused so it enters its Job Object before its first
+/// instruction, and with a hidden console so sandboxed agent CLIs never open or hold a visible terminal window on Windows.
+pub const CREATION_FLAGS: u32 = 0x0000_0004 | 0x0800_0000;
+/// `STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW`: pass our redirected pipes and request `SW_HIDE` for any initial window.
+pub const STARTUP_FLAGS: u32 = 0x0000_0100 | 0x0000_0001;
 
 #[cfg(not(windows))]
 pub fn run(_rw: &[PathBuf], cmd: &[String]) -> i32 { eprintln!("backplane sandbox: the restricted token is Windows'; {} was not started", cmd.first().map(String::as_str).unwrap_or("")); super::exec::EXIT_SETUP }
@@ -33,7 +38,8 @@ mod sys {
     use windows_sys::Win32::Security::{CreateRestrictedToken, CreateWellKnownSid, GetSecurityDescriptorSacl, SetTokenInformation, TokenIntegrityLevel, WinLowLabelSid, ACL, DISABLE_MAX_PRIVILEGE, LABEL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SID_AND_ATTRIBUTES, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY};
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
     use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD};
-    use windows_sys::Win32::System::Threading::{CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_SUSPENDED, INFINITE, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW};
+    use windows_sys::Win32::System::Threading::{CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, ResumeThread, TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, INFINITE, PROCESS_INFORMATION, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
     const SE_GROUP_INTEGRITY: u32 = 0x20;
     struct Handle(HANDLE);
@@ -85,11 +91,11 @@ mod sys {
             if SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&lim as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(), std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) == 0 { return fail(last("the job's limits")) }
             let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS { UIRestrictionsClass: JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_GLOBALATOMS | JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_WRITECLIPBOARD };
             SetInformationJobObject(job.0, JobObjectBasicUIRestrictions, (&ui as *const JOBOBJECT_BASIC_UI_RESTRICTIONS).cast(), std::mem::size_of::<JOBOBJECT_BASIC_UI_RESTRICTIONS>() as u32);
-            let mut si: STARTUPINFOW = std::mem::zeroed(); si.cb = std::mem::size_of::<STARTUPINFOW>() as u32; si.dwFlags = STARTF_USESTDHANDLES;
+            let mut si: STARTUPINFOW = std::mem::zeroed(); si.cb = std::mem::size_of::<STARTUPINFOW>() as u32; si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE as u16;
             si.hStdInput = GetStdHandle(STD_INPUT_HANDLE); si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE); si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
             let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
             let mut line = wide(std::ffi::OsStr::new(&command_line(cmd)));
-            if CreateProcessAsUserW(token.0, std::ptr::null(), line.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1, CREATE_SUSPENDED, std::ptr::null(), std::ptr::null(), &si, &mut pi) == 0 { return fail(last(&format!("starting {}", cmd[0]))) }
+            if CreateProcessAsUserW(token.0, std::ptr::null(), line.as_mut_ptr(), std::ptr::null(), std::ptr::null(), 1, CREATE_SUSPENDED | CREATE_NO_WINDOW, std::ptr::null(), std::ptr::null(), &si, &mut pi) == 0 { return fail(last(&format!("starting {}", cmd[0]))) }
             let (proc_, thread) = (Handle(pi.hProcess), Handle(pi.hThread));
             // in the job before it runs a single instruction: nothing it starts can be outside it
             if AssignProcessToJobObject(job.0, proc_.0) == 0 { let e = last("putting the agent in its job"); TerminateProcess(proc_.0, 1); return fail(e) }
@@ -112,6 +118,16 @@ mod tests {
         assert_eq!(quote_arg("say \"hi\""), "\"say \\\"hi\\\"\""); assert_eq!(quote_arg("a\\\"b"), "\"a\\\\\\\"b\""); assert_eq!(quote_arg("C:\\x\\y"), "C:\\x\\y");
         assert_eq!(command_line(&["C:\\Program Files\\node.exe".into(), "cli.js".into(), "-p".into(), "".into()]), "\"C:\\Program Files\\node.exe\" cli.js -p \"\"");
         assert!(LOW_LABEL_SDDL.contains("NW") && LOW_LABEL_SDDL.contains("LW") && LOW_LABEL_SDDL.contains("OICI"));
+        assert_eq!(CREATION_FLAGS & 0x0000_0004, 0x0000_0004, "CREATE_SUSPENDED");
+        assert_eq!(CREATION_FLAGS & 0x0800_0000, 0x0800_0000, "CREATE_NO_WINDOW prevents visible console popups");
+        assert_eq!(STARTUP_FLAGS & 0x0000_0100, 0x0000_0100, "STARTF_USESTDHANDLES");
+        assert_eq!(STARTUP_FLAGS & 0x0000_0001, 0x0000_0001, "STARTF_USESHOWWINDOW");
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED, STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES};
+            assert_eq!(CREATION_FLAGS, CREATE_SUSPENDED | CREATE_NO_WINDOW);
+            assert_eq!(STARTUP_FLAGS, STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW);
+        }
     }
     /// The real thing, on Windows: a restricted Low child writes the folder it is given and is refused the one beside it.
     #[cfg(windows)]

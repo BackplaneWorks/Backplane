@@ -1054,10 +1054,10 @@ mod tests {
         walk(&host.join("src"), &mut files);
         walk(&host.join("crates"), &mut files);
         let mut bad_flags = vec![];
-        for f in files {
+        for f in &files {
             let name = f.to_string_lossy().replace('\\', "/");
             if name.ends_with("tests.rs") || name.ends_with("copy_gate.rs") || name.ends_with("copy_outs.rs") || name.contains("/tests/") || CLEAR_ALLOWED.iter().any(|a| name.ends_with(a)) { continue }
-            let text = std::fs::read_to_string(&f).unwrap();
+            let text = std::fs::read_to_string(f).unwrap();
             let code = non_test_code(&text);
             for (i, l) in code.lines().enumerate() {
                 let t = l.trim_start();
@@ -1067,6 +1067,41 @@ mod tests {
             }
         }
         assert!(bad_flags.is_empty(), "creation_flags() clears CREATE_NO_WINDOW (include NO_WINDOW or allowlist GUI launch): {bad_flags:?}");
+
+        // 3. Every raw Win32 CreateProcess* call in non-test host code (e.g. sandbox CreateProcessAsUserW) must set CREATE_NO_WINDOW
+        //    (except ConPTY in term/pty_windows.rs, which attaches a headless pseudo console via EXTENDED_STARTUPINFO_PRESENT).
+        const RAW_CREATE_ALLOWED: [&str; 1] = ["term/pty_windows.rs"];
+        const RAW_APIS: [&str; 5] = ["CreateProcessW(", "CreateProcessA(", "CreateProcessAsUserW(", "CreateProcessWithTokenW(", "CreateProcessWithLogonW("];
+        let mut bad_raw = vec![];
+        let mut bad_ps = vec![];
+        for f in &files {
+            let name = f.to_string_lossy().replace('\\', "/");
+            if name.ends_with("tests.rs") || name.ends_with("copy_gate.rs") || name.ends_with("copy_outs.rs") || name.contains("/tests/") { continue }
+            let text = std::fs::read_to_string(f).unwrap();
+            let code = non_test_code(&text);
+            let lines: Vec<&str> = code.lines().collect();
+            for (i, &l) in lines.iter().enumerate() {
+                let t = l.trim_start();
+                if t.starts_with("//") { continue }
+                if !RAW_CREATE_ALLOWED.iter().any(|a| name.ends_with(a)) && RAW_APIS.iter().any(|api| t.contains(api)) {
+                    let window = lines[i.saturating_sub(2)..(i + 4).min(lines.len())].join("\n");
+                    let has_no_win = window.contains("CREATE_NO_WINDOW") || window.contains("NO_WINDOW") || window.contains("0x0800_0000") || window.contains("0x08000000");
+                    if !has_no_win { bad_raw.push(format!("{name}:{}", i + 1)); }
+                }
+                // 4. Any background PowerShell invocation in non-test host code must pass -WindowStyle Hidden.
+                let is_ps_spawn = t.contains("powershell -NoProfile")
+                    || t.contains("\"$powershell\" -")
+                    || ((t.contains("Plan::Ps(") || t.contains("std_cmd(") || t.contains("tokio_cmd(") || t.contains("Command::new("))
+                        && (t.contains("\"powershell\"") || t.contains("\"powershell.exe\"")));
+                if is_ps_spawn && !t.contains("fn ") {
+                    let window = lines[i..(i + 4).min(lines.len())].join(" ");
+                    let hidden = window.contains("-WindowStyle") && window.contains("Hidden");
+                    if !hidden { bad_ps.push(format!("{name}:{}", i + 1)); }
+                }
+            }
+        }
+        assert!(bad_raw.is_empty(), "Win32 CreateProcess* call missing CREATE_NO_WINDOW: {bad_raw:?}");
+        assert!(bad_ps.is_empty(), "background PowerShell invocation missing -WindowStyle Hidden: {bad_ps:?}");
     }
 
     /// A raw socket to another machine is not a child process, so the gate above does not see it: every non-test connect is on this list,

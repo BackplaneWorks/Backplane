@@ -19,7 +19,7 @@ pub const REFUSALS: &str = "refused.log";
 pub fn gui_shim_text(program: &str, log: &Path) -> String { if cfg!(windows) { cmd_gui_text(program, log) } else { sh_gui_text(program, &log.to_string_lossy()) } }
 fn cmd_gui_text(program: &str, log: &Path) -> String {
     let l = log.to_string_lossy();
-    format!("@echo off\r\nrem Backplane: {program} is not for agents\r\npowershell -NoProfile -NonInteractive -Command \"$s=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID); $c=Get-CimInstance Win32_Process -Filter ('ProcessId='+$s.ParentProcessId); $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$c.ParentProcessId); Add-Content -LiteralPath '{l}' -Value ('caller '+$p.ProcessId+' '+$p.Name+': '+$p.CommandLine+' :: {program} '+$c.CommandLine)\" >nul 2>&1\r\necho {GUI_REFUSAL} 1>&2\r\nexit /b 1\r\n")
+    format!("@echo off\r\nrem Backplane: {program} is not for agents\r\npowershell -NoProfile -NonInteractive -WindowStyle Hidden -Command \"$s=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID); $c=Get-CimInstance Win32_Process -Filter ('ProcessId='+$s.ParentProcessId); $p=Get-CimInstance Win32_Process -Filter ('ProcessId='+$c.ParentProcessId); Add-Content -LiteralPath '{l}' -Value ('caller '+$p.ProcessId+' '+$p.Name+': '+$p.CommandLine+' :: {program} '+$c.CommandLine)\" >nul 2>&1\r\necho {GUI_REFUSAL} 1>&2\r\nexit /b 1\r\n")
 }
 /// The POSIX sh refusal (Linux, macOS, and Git Bash / MSYS2 / Cygwin on Windows, where `log` is in sh_path's form): LF line endings only.
 fn sh_gui_text(program: &str, log: &str) -> String {
@@ -291,6 +291,7 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(shims.join("kicad-cli")).unwrap().lines().last().unwrap(), format!("exec '{}' \"$@\"", cli.display().to_string().replace('\\', "/")), "sh names the program with \"/\" (Windows)");
         assert!(GUI_PROGRAMS.iter().all(|p| std::fs::read_to_string(shims.join(p)).unwrap().contains("not for agents")), "every GUI sh shim refuses");
+        assert!(GUI_PROGRAMS.iter().all(|p| std::fs::read_to_string(shims.join(format!("{p}.cmd"))).unwrap().contains("-WindowStyle Hidden")), "every GUI cmd shim hides powershell");
         let _ = std::fs::remove_dir_all(&d);
     }
     /// (1) quoting: an apostrophe, a space, non-ASCII, `$` and a backtick in the runtime's path, run under /bin/sh against a stand-in exe;

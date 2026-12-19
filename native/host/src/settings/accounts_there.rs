@@ -190,8 +190,9 @@ const CHECK_FOR_MS: u64 = 60_000;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 async fn run(cmd: &std::path::Path, args: &[&str]) -> Option<(i32, String, String)> {
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Agent, cmd);
-    c.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    let (prog, pre) = crate::agents::proc::unshim_for_probe(cmd);
+    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Agent, &prog);
+    c.args(&pre).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = tokio::time::timeout(TIMEOUT, c.output()).await.ok()?.ok()?;
     Some((out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
 }
