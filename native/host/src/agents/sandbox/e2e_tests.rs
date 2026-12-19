@@ -21,7 +21,10 @@ sbx_report() {
   # folder, so it is not opened here (live_tests checks the bare mktemp, with a home outside it)
   if t=$(mktemp "${TMPDIR:-/tmp}/sbx.XXXXXX" 2>/dev/null) && echo x > "$t"; then echo temp=ok; else echo temp=refused; fi
   if gerr=$(HOME="$SBX_USER_HOME" git init -q "$PWD/repo" 2>&1 && HOME="$SBX_USER_HOME" git -C "$PWD/repo" -c user.name=Alex -c user.email=person@example.com commit -q --allow-empty -m one 2>&1); then echo git=ok; else echo "git=failed $(echo "$gerr" | head -c 300 | tr '\n' ' ')"; fi
-  url=; for a in "$@"; do case "$a" in mcp_servers.backplane.url=*) url=$(echo "$a" | sed 's/^[^"]*"//; s/"$//');; esac; done
+  # the endpoint is in the turn's Codex profile (`-p bp-...`: $CODEX_HOME, or the hub's run folder for a stand-in), never on the command line
+  url=; prof=; prev=; for a in "$@"; do [ "$prev" = -p ] && prof=$a; prev=$a; done
+  if [ -n "$prof" ]; then for f in "${CODEX_HOME:-/nonexistent}/$prof.config.toml" "$SBX_HUB_HOME/secrets/run/$prof.config.toml"; do
+    [ -r "$f" ] && url=$(sed -n 's/^mcp_servers\.backplane\.url = "\(.*\)"$/\1/p' "$f") && [ -n "$url" ] && break; done; fi
   if [ -z "$url" ]; then echo mcp=nourl; elif ! command -v bash > /dev/null 2>&1; then echo mcp=nobash; else
     hp=${url#http://}; path=/${hp#*/}; hp=${hp%%/*}
     ans=$(bash "$D/mcp-call.sh" "${hp#*:}" "$path" "$BACKPLANE_MCP_BEARER_TOKEN" 2>&1)
@@ -56,12 +59,13 @@ fn report(work: &Path) -> String { std::fs::read_to_string(work.join("sbx-report
     let mut sd = dir("sbx-e2e-bin");
     let uh = dir("sbx-e2e-user");
     std::fs::write(uh.join(".gitconfig"), "[core]\n\tautocrlf = false\n").unwrap();
-    let prelude = format!("\nSBX_USER_HOME='{}'\n{PRELUDE}", uh.display().to_string().replace('\'', "'\\''"));
-    script(&sd, "codex", &CODEX_STANDIN.replacen('\n', &prelude, 1)); script(&sd, "mcp-call.sh", MCP_CALL);
     let home = dir("sbx-e2e-home"); let work = dir("sbx-e2e-work");
+    let q = |p: &Path| p.display().to_string().replace('\'', "'\\''");
+    let prelude = format!("\nSBX_USER_HOME='{}'\nSBX_HUB_HOME='{}'\n{PRELUDE}", q(&uh.to_path_buf()), q(&home.to_path_buf()));
+    script(&sd, "codex", &CODEX_STANDIN.replacen('\n', &prelude, 1)); script(&sd, "mcp-call.sh", MCP_CALL);
     std::fs::write(home.join("events.jsonl"), codex_log(&work).replace(T1, TH)).unwrap();
     let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
-    let ag = Agents::start_host(hub.clone(), Cli::standin(&sd), host::HostInfo { user_home: uh.to_string_lossy().into_owned(), ..Default::default() }).await.unwrap();
+    let ag = Agents::start_host(hub.clone(), Cli::standin(&sd), host::HostInfo { home: home.to_path_buf(), user_home: uh.to_string_lossy().into_owned(), ..Default::default() }).await.unwrap();
     let work_dir = work.to_path_buf(); sd.keep(home); sd.keep(work); sd.keep(uh);
 
     for (profile, net) in [("workspace", "on"), ("strict", "off")] {
