@@ -687,10 +687,10 @@ impl Plots {
           if st.subs.values().flatten().any(|s| solid_kind(s.key.split('|').next().and_then(|k| k.parse().ok()).unwrap_or(0)) && st.srcs.get(&s.key).map_or(false, |x| x.file == pcb)) { return }
           if st.prewarmed.len() > 64 { st.prewarmed.clear() }
           st.prewarmed.insert(pcb.to_string(), rev);
-          st.warming.insert(pcb.to_string(), stop.clone()); }
+          Self::start_warming(&mut st.warming, pcb, &stop); }
         let (me, hub, pcb, home) = (self.clone(), hub.clone(), pcb.to_string(), self.home.clone());
         tokio::spawn(async move {
-            if !is_altium_board(&pcb) && !Self::board3d_native(&hub).await { me.st.lock().unwrap().warming.remove(&pcb); return }
+            if !is_altium_board(&pcb) && !Self::board3d_native(&hub).await { let mut st = me.st.lock().unwrap(); if st.warming.get(&pcb).map_or(false, |w| Arc::ptr_eq(w, &stop)) { st.warming.remove(&pcb); } return }
             let cli = super::ipc::runtime(&hub).await.cli;
             let _ = tokio::task::spawn_blocking(move || {
                 let bytes = std::fs::read(&pcb).unwrap_or_default();
@@ -707,6 +707,11 @@ impl Plots {
                 match r { Ok(Ok((n, fresh, ms))) if fresh > 0 => eprintln!("pcb3d: prewarm {pcb}: {fresh} of {n} part models to convert, {ms:.0} ms{}", if stopped() { " (stopped: its 3D view converts them)" } else { "" }), Ok(Err(e)) => eprintln!("pcb3d: prewarm {pcb}: {e}"), _ => {} }
             }).await;
         });
+    }
+    /// A board's new prewarm takes its place in `warming`; the one it replaces (an older revision's, still converting) is told to stop, so
+    /// rapid saves do not stack conversions, and a 3D view that opens later (start_parts) can still stop the one running.
+    fn start_warming(warming: &mut HashMap<String, Arc<std::sync::atomic::AtomicBool>>, pcb: &str, stop: &Arc<std::sync::atomic::AtomicBool>) {
+        if let Some(prev) = warming.insert(pcb.to_string(), stop.clone()) { if !Arc::ptr_eq(&prev, stop) { prev.store(true, std::sync::atomic::Ordering::Relaxed) } }
     }
     /// A Mech part shown: the project's other STEP parts (its mech/ folder) meshed ahead, one at a time, at a low priority, so a press on
     /// their chip shows them in a moment instead of after FreeCAD's seconds. A project at a time; parts already meshed are skipped, and at
@@ -1370,6 +1375,21 @@ mod tests {
     }
     /// A thread switched away from and back to: the 3D model this client was sent is not sent again while the client still holds it and the
     /// hub's model is the one sent; a client that dropped it, a model made again, or one past LEFT_MODELS is sent whole.
+    /// #2010: a board's newer prewarm stops the older one it replaces (rapid saves do not stack conversions), keeps another board's
+    /// running, and leaves the newest one's stop where start_parts finds it.
+    #[test] fn a_newer_prewarm_stops_the_older_one() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        let mut w: HashMap<String, Arc<AtomicBool>> = HashMap::new();
+        let (r1, r2, other) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        Plots::start_warming(&mut w, "/p/a.kicad_pcb", &r1);
+        Plots::start_warming(&mut w, "/p/b.kicad_pcb", &other);
+        assert!(!r1.load(Relaxed) && !other.load(Relaxed));
+        Plots::start_warming(&mut w, "/p/a.kicad_pcb", &r2);
+        assert!(r1.load(Relaxed), "the older revision's prewarm is told to stop");
+        assert!(!r2.load(Relaxed) && !other.load(Relaxed), "the newest one and another board's keep going");
+        assert!(Arc::ptr_eq(&w["/p/a.kicad_pcb"], &r2) && w.len() == 2);
+        Plots::start_warming(&mut w, "/p/a.kicad_pcb", &r2); assert!(!r2.load(Relaxed), "the same one again does not stop itself");
+    }
     #[test] fn a_model_left_by_a_switch_is_not_sent_again_while_the_client_holds_it() {
         let m = |b: u8| vec![b; 8];
         let mut left = vec![];
