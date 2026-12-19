@@ -561,3 +561,27 @@ async fn bench_driver_sync_cold_vs_checkpoint_and_single_flight() {
         cold_ms / tail_ms.max(0.001),
     );
 }
+
+#[tokio::test]
+async fn phone_input_uses_css_pixels_and_drains_before_handback() {
+    let (hub, d, log, _tmp) = setup("phone-input").await;
+    let fit = json!({"bot":"b1","op":"viewport","mobile":true,"width":390,"height":740});
+    assert_eq!(rpc(&hub, "bots.browser", fit.clone()).await["ok"], false);
+    for p in [
+        json!({"bot":"b1","op":"takeover"}), fit,
+        json!({"bot":"b1","op":"click","x":500,"y":500,"secondTap":true}),
+        json!({"bot":"b1","op":"scroll","x":250,"y":750,"shown":320,"dx":-5,"dy":50}),
+        json!({"bot":"b1","op":"type","text":"last"}),
+        json!({"bot":"b1","op":"handback"}),
+    ] { assert_eq!(rpc(&hub, "bots.browser", p).await["ok"], true); }
+    assert!(d.br.agent_drives_ok("b1").await);
+    let calls = sent(&log);
+    let find = |op: &str| calls.iter().find(|r| r["op"] == op).unwrap();
+    assert_eq!(find("resize")["dpr"], 2);
+    assert_eq!(find("click")["secondTap"], true);
+    let scroll = find("scroll");
+    // The fake helper always reports 1280x800, just like a fixed embedded page.
+    assert_eq!((scroll["x"].as_u64(), scroll["y"].as_u64()), (Some(320), Some(600)));
+    assert_eq!((scroll["dx"].as_f64(), scroll["dy"].as_f64()), (Some(-20.), Some(200.)));
+    assert_eq!(find("type")["text"], "last");
+}

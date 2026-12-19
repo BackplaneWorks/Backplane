@@ -1232,7 +1232,8 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
             }
             _ => { // browser
                 if !known_any(hub, &*hub.model().await, th) { return Err(err("unknown thread")) }
-                for q in browser_requests(th, p).map_err(|e| err(&e))? { rpc(hub, c, "bots.browser", q).await?; }
+                let owner = if is_browser { th.to_owned() } else { crate::term::driver::browser_owner(hub, th) };
+                for q in browser_requests(&owner, p).map_err(|e| err(&e))? { rpc(hub, c, "bots.browser", q).await?; }
                 Ok(json!({}))
             }
         }

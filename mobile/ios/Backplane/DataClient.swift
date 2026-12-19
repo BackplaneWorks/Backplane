@@ -121,8 +121,8 @@ final class DataClient {
     let terms = TermStore()
     /// Bots' cats (feature cats): rigs kept by look, colour and mood.
     let cats = CatStore()
-    private(set) var shot = 0
-    private(set) var shotBot = ""
+    @ObservationIgnored var browserPanes: [UUID: BrowserPane] = [:]
+    var browserGeneration: Int { gen }
     private(set) var bots: [DBot] = []
     private(set) var work: [String: DWork] = [:]
     // a subagent's own view (feature subview): read whole, then pushed whole as it moves; one open at a time
@@ -932,9 +932,11 @@ final class DataClient {
                 // back after a crash, said while this app stayed joined (Android: heardBack): once per note, as at hello
                 if let b = HubRestart.back(info["hub.back"]), b.at != backShown { backShown = b.at; hubBack = HubRestart.Note(text: b.text, heard: Date()); restartStrip() }
                 if info.keys.contains("provider.notice") { noProvider = DNoProvider.of(info["provider.notice"]) }
+                for pane in browserPanes.values { pane.receive(info) }
                 heardMgmt(info)
             }
-        case "shot": shotBot = o["bot"] as? String ?? ""; shot = (o["n"] as? Int) ?? ((o["n"] as? Double).map(Int.init) ?? 0)
+        case "shot":
+            for pane in browserPanes.values where pane.owner == o["bot"] as? String { pane.refresh() }
         default: break
         }
     }

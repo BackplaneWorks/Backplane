@@ -12,6 +12,11 @@ for c in cases("keys") {
     check(g == (c["want"] as! [[String]]), c["name"] as! String, g)
     check(BrowserInput.next(text) == c["next"] as! String, (c["name"] as! String) + " (next)", BrowserInput.next(text).unicodeScalars.count)
 }
+for c in cases("points") {
+    let n = { (k: String) in (c[k] as! NSNumber).doubleValue }
+    let g = BrowserInput.point(n("x"), n("y"), width: n("width"), height: n("height"))
+    check([g.0, g.1] == (c["want"] as! [Int]), c["name"] as! String, g)
+}
 for c in cases("scroll") {
     let n = { (k: String) in (c[k] as! NSNumber).doubleValue }
     let g = BrowserInput.scroll(n("dx"), n("dy"), image: n("image"), shown: n("shown")); let w = c["want"] as! [Int]

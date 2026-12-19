@@ -106,6 +106,8 @@ type Shot = {
   lastHash: bigint;
   pending: Buffer | null;
   timer: ReturnType<typeof setTimeout> | null;
+  sharp?: ReturnType<typeof setTimeout>;
+  castHash?: bigint;
   // the screencast runs (only while some client shows the page)
   casting: boolean;
   capture: (() => Promise<void>) | null;
@@ -123,6 +125,7 @@ type Owner = {
   tabs: Page[];
   active: Page | null;
   viewport: { width: number; height: number };
+  beforePhone?: { width: number; height: number; dpr: number };
   dpr: number;
   console: Json[];
   shot: Shot;
@@ -791,7 +794,20 @@ async function startShots(o: Owner): Promise<void> {
   s.on("Page.screencastFrame", (e: any) => {
     s.send("Page.screencastFrameAck", { sessionId: e.sessionId }).catch(() => {});
     if (o.shot.cdp !== s) return;
-    o.shot.pending = Buffer.from(e.data, "base64");
+    const jpeg = Buffer.from(e.data, "base64");
+    // Chrome casts at CSS resolution even at DPR 2. Keep motion cheap, then
+    // replace the resting frame with a device-resolution still for reading.
+    if (o.beforePhone) {
+      const hash = Bun.hash(jpeg) as bigint;
+      if (hash === o.shot.castHash) return;
+      o.shot.castHash = hash;
+      if (o.shot.sharp) clearTimeout(o.shot.sharp);
+      o.shot.sharp = setTimeout(() => {
+        o.shot.sharp = undefined;
+        if (o.shot.cdp === s && watched(o) && o.beforePhone) void shotNow(o.name, hash);
+      }, 145);
+    }
+    o.shot.pending = jpeg;
     scheduleShot(o);
   });
   o.shot.casting = false;
@@ -856,6 +872,8 @@ setInterval(() => {
 async function stopShots(o: Owner): Promise<void> {
   const s = o.shot.cdp;
   o.shot.cdp = null;
+  o.shot.castHash = undefined;
+  if (o.shot.sharp) clearTimeout(o.shot.sharp);
   o.shot.pending = null;
   o.shot.casting = false;
   const release = o.shot.capture; o.shot.capture = null;
@@ -868,6 +886,8 @@ async function stopShots(o: Owner): Promise<void> {
 
 function clearShot(o: Owner): void {
   o.shot.cdp = null;
+  o.shot.castHash = undefined;
+  if (o.shot.sharp) clearTimeout(o.shot.sharp);
   o.shot.pending = null;
   o.shot.casting = false;
   const release = o.shot.capture; o.shot.capture = null;
@@ -878,11 +898,12 @@ function clearShot(o: Owner): void {
 
 // a page that painted before its screencast began sends nothing until it
 // paints again: after a navigation its frame is taken once by hand
-async function shotNow(name: string): Promise<void> {
+async function shotNow(name: string, afterCast?: bigint): Promise<void> {
   const o = owners.get(name);
   const s = o?.shot.cdp;
   if (!o || !s) return;
-  const r: any = await s.send("Page.captureScreenshot", { format: "jpeg", quality: 70 }).catch(() => null);
+  const r: any = await s.send("Page.captureScreenshot", { format: "jpeg", quality: o.beforePhone ? 86 : 70 }).catch(() => null);
+  if (afterCast !== undefined && (o.shot.castHash !== afterCast || !o.beforePhone)) return;
   if (!r?.data || o.shot.cdp !== s) return;
   o.shot.pending ??= Buffer.from(r.data, "base64");
   scheduleShot(o);
@@ -1215,9 +1236,19 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
     return status(name);
   },
   async resize(a, name) {
+    const o = ownerFor(name);
+    if (a.restorePhone) {
+      if (!o.beforePhone) return {};
+      a = o.beforePhone;
+      delete o.beforePhone;
+    }
     const width = Math.round(Number(a.width)), height = Math.round(Number(a.height));
     if (!(width > 0 && height > 0 && width <= 4096 && height <= 4096)) throw new Error("resize needs width and height in 1..4096");
-    const o = ownerFor(name);
+    // Attached desktop pages own their geometry. Fit the frame on the phone instead.
+    if (a.phone && (engine === "cef" || (o.active && externalPages.has(o.active)))) return {};
+    o.shot.castHash = undefined;
+    if (a.phone) o.beforePhone ??= { ...o.viewport, dpr: o.dpr };
+    else delete o.beforePhone;
     o.viewport = { width, height };
     if (typeof a.dpr === "number" && Number.isFinite(a.dpr)) {
       o.dpr = Math.max(1, Math.min(2, a.dpr));
@@ -1321,7 +1352,12 @@ const handlers: Record<string, (a: Json, name: string) => Promise<any>> = {
     const clickCount = a.clickCount ?? 1;
     const t = targetOf(p, a);
     if (t) await t.click({ button, clickCount, timeout: timeoutOf(a) });
-    else if (typeof a.x === "number" && typeof a.y === "number") await p.mouse.click(a.x, a.y, { button, clickCount });
+    else if (a.secondTap && typeof a.x === "number" && typeof a.y === "number") {
+      // The first tap was sent immediately. click({clickCount: 2}) would add two more.
+      await p.mouse.move(a.x, a.y);
+      await p.mouse.down({ button, clickCount: 2 });
+      await p.mouse.up({ button, clickCount: 2 });
+    } else if (typeof a.x === "number" && typeof a.y === "number") await p.mouse.click(a.x, a.y, { button, clickCount });
     else throw new Error("click needs x and y, selector, locator, or ref");
     return {};
   },

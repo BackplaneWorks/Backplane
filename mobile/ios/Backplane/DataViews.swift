@@ -1993,6 +1993,9 @@ struct DataThreadView: View {
         VStack(spacing: 0) {
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
+            if let thread, client.has("browser") {
+                BrowserEntry(client: client, thread: thread).id(thread.id + client.usingKey)
+            }
             if let w = client.work[id], !w.rows.isEmpty { DataWorkPanel(client: client, thread: id, work: w) }
             if client.has("tasks"), let bot = client.bots.first(where: { $0.thread == id }) {
                 DataBotTasks(client: client, bot: bot.id, threadState: thread?.state ?? "")

@@ -23,7 +23,11 @@ pub(crate) struct RunRec { bot: String, slug: String, pub(crate) state: Run }
 pub(crate) struct DState { pub(crate) teach: Teach, pub(crate) runs: HashMap<String, RunRec> }
 type Waiters = std::sync::Mutex<HashMap<String, (String, oneshot::Sender<String>)>>;
 /// What the person did on a page, in order (one worker per page, so mouse down and up keep their order).
-struct Input { op: String, p: Value }
+enum Input {
+    Action { op: String, p: Value },
+    Fit(Value),
+    HandBack { wake: bool, done: oneshot::Sender<()> },
+}
 pub type Wake = Arc<dyn Fn(&str, String) + Send + Sync>;
 pub struct Driver {
     hub: Arc<Hub>,
@@ -244,6 +248,12 @@ impl Driver {
             "viewport" => {
                 let (w, h) = (p.get("width").and_then(Value::as_u64).unwrap_or(0), p.get("height").and_then(Value::as_u64).unwrap_or(0));
                 if !(64..=4096).contains(&w) || !(64..=4096).contains(&h) { return Some(Err("viewport needs width and height in 64..4096".into())) }
+                if p["mobile"] == true {
+                    if b.drive != "takeover" { return Some(Err("take over the browser first".into())) }
+                    let args = json!({"width":w,"height":h,"dpr":2,"phone":true});
+                    let queued = self.enqueue(bot, Input::Fit(args));
+                    return Some(if queued { Ok(Value::Null) } else { Err("browser input queue full".into()) })
+                }
                 let dpr = p.get("dpr").and_then(Value::as_f64).filter(|d| d.is_finite()).map(|d| d.clamp(1.0, 2.0));
                 drop(g);
                 let (me, bot) = (self.clone(), bot.to_string());
@@ -264,39 +274,68 @@ impl Driver {
             }
             "takeover" => { let nb = b.takeover(); if !self.set_teach(&mut g, nb).await { return Some(Err("too many pages are taken over".into())) } Some(Ok(Value::Null)) }
             "handback" => {
-                let was_takeover = b.drive == "takeover";
-                let nb = b.handback();
-                self.set_teach(&mut g, nb).await;
+                if b.drive != "takeover" { return Some(Ok(Value::Null)) }
+                // Wait behind the last keystroke, without holding the driver lock.
+                let (tx, rx) = oneshot::channel();
+                if !self.enqueue(bot, Input::HandBack { wake: true, done: tx }) { return Some(Err("browser input queue full".into())) }
                 drop(g);
-                if was_takeover {
-                    let tabs = self.br.tabs_of(bot).await;
-                    self.wake(bot, teach::handback_msg(tabs.as_deref()));
-                }
-                Some(Ok(Value::Null))
+                Some(rx.await.map(|_| Value::Null).map_err(|_| "browser stopped".into()))
             }
             _ => {
-                // the person's input goes through only while they have the browser; the reply is at once and the input runs in order on the page's queue
                 if b.drive.is_empty() { return Some(Err("take over the browser first".into())) }
-                drop(g); self.enqueue(bot, Input { op: op.into(), p: p.clone() }); Some(Ok(Value::Null))
+                let queued = self.enqueue(bot, Input::Action { op: op.into(), p: p.clone() });
+                Some(if queued { Ok(Value::Null) } else { Err("browser input queue full".into()) })
             }
         }
     }
-    /// One ordered queue and worker per page: down and up keep their order, and a slow helper never holds a reply.
-    fn enqueue(self: &Arc<Self>, bot: &str, i: Input) {
+    /// A handoff is the only input that waits for earlier actions to finish.
+    fn enqueue(self: &Arc<Self>, bot: &str, i: Input) -> bool {
         let mut q = self.queues.lock().unwrap();
         if !q.contains_key(bot) {
-            if q.len() >= MAX_PAGES { return }
+            if q.len() >= MAX_PAGES { return false }
             let (tx, mut rx) = mpsc::channel::<Input>(INPUT_QUEUE); q.insert(bot.to_string(), tx);
             let (me, bot) = (self.clone(), bot.to_string());
-            tokio::spawn(async move { while let Some(i) = rx.recv().await { me.input(&bot, &i).await } });
+            tokio::spawn(async move {
+                let mut phone = false;
+                while let Some(i) = rx.recv().await {
+                    match i {
+                        Input::Action { op, p } => {
+                            if !me.br.agent_drives_ok(&bot).await { me.input(&bot, &op, &p).await }
+                        }
+                        Input::Fit(args) => {
+                            if me.br.drive_of(&bot).await == "takeover" {
+                                me.br.ask(&bot, "resize", &args).await;
+                                phone = true;
+                            }
+                        }
+                        Input::HandBack { wake, done } => {
+                            if phone {
+                                me.br.ask(&bot, "resize", &json!({"restorePhone":true})).await;
+                                phone = false;
+                            }
+                            let mut g = me.st.lock().await;
+                            let b = g.teach.get(&bot);
+                            if b.drive == "takeover" {
+                                me.set_teach(&mut g, b.handback()).await;
+                                drop(g);
+                                if wake {
+                                    let tabs = me.br.tabs_of(&bot).await;
+                                    me.wake(&bot, teach::handback_msg(tabs.as_deref()));
+                                }
+                            }
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            });
         }
-        let _ = q.get(bot).unwrap().try_send(i); // a full queue drops the newest input
+        q.get(bot).unwrap().try_send(i).is_ok()
     }
-    async fn input(&self, bot: &str, i: &Input) {
-        let (p, op) = (&i.p, i.op.as_str());
+    async fn input(&self, bot: &str, op: &str, p: &Value) {
         if !matches!(op, "click" | "mouse" | "type" | "press" | "scroll" | "navigate" | "back" | "forward" | "reload" | "tabs") { return }
-        let (vw, vh) = if matches!(op, "click" | "mouse") { self.viewport(bot).await } else { (1280, 800) };
-        let (x, y) = task::scale(p.get("x").and_then(Value::as_u64).unwrap_or(0), p.get("y").and_then(Value::as_u64).unwrap_or(0), 1000, 1000, vw, vh);
+        let pointed = op == "scroll" && p["x"].is_u64() && p["y"].is_u64();
+        let (vw, vh) = if pointed || matches!(op, "click" | "mouse") { self.viewport(bot).await } else { (1280, 800) };
+        let (x, y) = task::scale(p["x"].as_u64().unwrap_or(0).min(1000), p["y"].as_u64().unwrap_or(0).min(1000), 1000, 1000, vw, vh);
         let num = |k: &str| p.get(k).filter(|v| v.is_number()).cloned();
         let button = match s(p, "button") { b @ ("right" | "middle") => Some(b), _ => None };
         let args = match op {
@@ -304,10 +343,23 @@ impl Driver {
                 let home = if p["new"] == true { self.br.home_url().await } else { None };
                 toolbar_args_with_home("tabs", p, home.as_deref())
             }
-            "click" => { let mut o = json!({"x":x,"y":y}); if let Some(b) = button { o["button"] = json!(b); } o }
+            "click" => { let mut o = json!({"x":x,"y":y}); if p["secondTap"] == true { o["secondTap"] = json!(true); } if let Some(b) = button { o["button"] = json!(b); } o }
             "mouse" => { let t = s(p, "type"); let mut o = json!({"type": if t == "down" || t == "up" { t } else { "move" }, "x":x, "y":y}); if let Some(b) = button { o["button"] = json!(b); } o }
             "type" => json!({"text": s(p, "text")}), "press" => json!({"key": s(p, "key")}), "navigate" => json!({"url": s(p, "url")}),
-            "scroll" => { let mut o = serde_json::Map::new(); if let Some(v) = num("dx") { o.insert("dx".into(), v); } if let Some(v) = num("dy") { o.insert("dy".into(), v); } Value::Object(o) }
+            "scroll" => {
+                let mut o = if pointed { json!({"x":x,"y":y}) } else { json!({}) };
+                // Deltas in displayed image units. JPEG resolution can differ from CSS width.
+                let shown = p["shown"].as_f64().filter(|w| pointed && *w > 0.);
+                for k in ["dx", "dy"] {
+                    if let Some(v) = num(k) {
+                        o[k] = match shown {
+                            Some(w) => json!((v.as_f64().unwrap_or(0.) * vw as f64 / w).clamp(-8192., 8192.)),
+                            None => v,
+                        };
+                    }
+                }
+                o
+            }
             _ => json!({}),
         };
         let line = self.br.ask(bot, op, &args).await;
@@ -451,7 +503,18 @@ impl Driver {
         let w = self.waiters.lock().unwrap().remove(ask); match w { Some((_, tx)) => { let _ = tx.send(answer.to_string()); true } None => false }
     }
     /// The person's answer also hands the browser back (TeachBack).
-    async fn back(&self, bot: &str) { let mut g = self.st.lock().await; let nb = g.teach.get(bot).handback(); if nb.drive != g.teach.get(bot).drive { self.set_teach(&mut g, nb).await; } }
+    async fn back(self: &Arc<Self>, bot: &str) {
+        if self.br.drive_of(bot).await != "takeover" { return }
+        // A paused task resumes from its answer. Never also wake a second agent turn.
+        let sender = self.queues.lock().unwrap().get(bot).cloned();
+        if let Some(sender) = sender {
+            let (done, rx) = oneshot::channel();
+            if sender.send(Input::HandBack { wake: false, done }).await.is_ok() && rx.await.is_ok() { return }
+        }
+        let mut g = self.st.lock().await;
+        let b = g.teach.get(bot);
+        if b.drive == "takeover" { self.set_teach(&mut g, b.handback()).await; }
+    }
 
     pub async fn task_block(&self, owner: &str) -> String {
         if !Self::safe(owner) { return String::new() }
@@ -509,7 +572,7 @@ impl Driver {
         if shot { self.br.ask(bot, "screenshot", &json!({"path": dir.join(teach::step_file(n)).to_string_lossy(), "fullPage": false})).await; }
         (true, json!({"ok":true,"shot": if shot { format!("/bots/{bot}/tasks/shot?run={run}&f={}", teach::step_file(n)) } else { String::new() }}))
     }
-    async fn pause(&self, thread: &str, a: &Value, now: u64) -> (bool, Value) {
+    async fn pause(self: &Arc<Self>, thread: &str, a: &Value, now: u64) -> (bool, Value) {
         let owner = browser_owner(&self.hub, thread); let bot = owner.as_str(); let run = s(a, "run");
         if !teach::run_ok(run) || !Self::safe(bot) { return (false, json!({"error":"no such run"})) }
         let (n, kind, risky) = (a.get("n").and_then(Value::as_u64).unwrap_or(now), if s(a, "kind").is_empty() { "stuck" } else { s(a, "kind") }, a.get("risky").and_then(Value::as_bool).unwrap_or(false));
