@@ -8,6 +8,7 @@
 //! subagents and background tasks, todo tools, the allowance stream, the legacy queue, mail provenance beyond carry,
 //! and the hub's time-driven policies (liveness, autosettle, alert/told/summary, star nudge), which belong to M4.
 mod availability;
+mod discovery;
 pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod sandbox; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
 pub mod ask; pub mod context; pub mod harness_guide; pub mod solidcad; pub mod blender; pub mod tier;
 #[cfg(test)] mod tests;
@@ -321,6 +322,7 @@ impl Agents {
         let bot_prompt = match self.mailroom() { Some(m) => m.prompt_tiered(th, tier).await, None => String::new() };
         let (base_part, include_hardware) = self.prompt_base_tiered(th, cwd, tier, !bot_prompt.is_empty(), turn_text).await;
         let mut base = format!("{base_part}{bot_prompt}");
+        if discovery::compact(provider) { base.push_str(discovery::GUIDE); }
         if let Some(driver) = crate::term::driver::get(&self.hub) {
             let tasks = driver.task_block(&crate::term::driver::browser_owner(&self.hub, th)).await;
             if !tasks.is_empty() { base.push_str("\n"); base.push_str(&tasks); }

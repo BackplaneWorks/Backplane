@@ -1950,6 +1950,7 @@ impl PolicyState {
             | "work_cancel"
             | "ask_user"
             | "permission_prompt"
+            | "tool_search"
             | "harness_guide"
             | "told_check" | "told_mark" | "task_board_list" | "task_board_add"
             | "task_board_update" | "task_board_remove" | "task_board_import"

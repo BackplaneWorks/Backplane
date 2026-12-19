@@ -1,0 +1,45 @@
+{
+  "core": [
+    "files_read", "files_write", "files_list", "files_rename", "files_delete",
+    "ask_user", "viewer_show", "viewer_render", "kicad_edit", "kicad_select",
+    "thread_launch", "thread_read", "work_run", "secret_run", "harness_guide"
+  ],
+  "withParts": [
+    "files_read", "files_write", "files_list", "files_rename", "files_delete",
+    "ask_user", "viewer_show", "kicad_edit", "kicad_select",
+    "model_list", "thread_list", "thread_read", "work_run", "secret_run", "harness_guide"
+  ],
+  "partsHelp": {
+    "thread_read": "Read status and recent activity. Check status.phase. Monitoring means work continues after the turn. Only complete means all work has ended.",
+    "thread_list": "List project threads by activity, optionally on a paired machine.",
+    "kicad_edit": "Edit or read a KiCad design. Before use call harness_guide with topic kicad for the full operation reference."
+  },
+  "tools": [
+    {
+      "name": "tool_search",
+      "description": "Find Backplane tools by name, prefix or keywords. Returns signatures. Set schema=true with an exact name for full help. Invoke a match with tool_call.",
+      "annotations": {"readOnlyHint": true},
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {"type": "string"},
+          "schema": {"type": "boolean"},
+          "offset": {"type": "integer", "minimum": 0}
+        },
+        "required": ["query"]
+      }
+    },
+    {
+      "name": "tool_call",
+      "description": "Call one Backplane tool from tool_search with its usual arguments and permissions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "arguments": {"type": "object", "additionalProperties": true}
+        },
+        "required": ["name", "arguments"]
+      }
+    }
+  ]
+}

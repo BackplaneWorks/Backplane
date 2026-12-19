@@ -251,6 +251,15 @@ pub fn compact_tools_for_frontier(
         tools.retain(|t| t.get("name").and_then(Value::as_str) != Some("altium_write"));
     }
 
+    shorten(tools, has_kicad_files);
+
+    // 5. Ensure `harness_guide` is listed for progressive disclosure
+    if !tools.iter().any(|t| t.get("name").and_then(Value::as_str) == Some(TOOL_NAME)) {
+        tools.push(tool_def());
+    }
+}
+
+pub(super) fn shorten(tools: &mut [Value], has_kicad_files: bool) {
     // 4. Compact verbose descriptions while preserving every non-obvious gotcha and 100% of `inputSchema`
     for t in tools.iter_mut() {
         let name = t.get("name").and_then(Value::as_str).unwrap_or("").to_string();
@@ -259,11 +268,6 @@ pub fn compact_tools_for_frontier(
         } else if let Some(concise) = concise_description(&name, has_kicad_files) {
             t["description"] = json!(concise);
         }
-    }
-
-    // 5. Ensure `harness_guide` is listed for progressive disclosure
-    if !tools.iter().any(|t| t.get("name").and_then(Value::as_str) == Some(TOOL_NAME)) {
-        tools.push(tool_def());
     }
 }
 
