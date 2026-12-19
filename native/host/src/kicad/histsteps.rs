@@ -404,6 +404,9 @@ async fn have(g: &str, commits: &[String], until: Instant) -> Option<std::collec
     Some(r.out.lines().map(|l| l.trim().to_string()).filter(|l| l.len() >= 7).collect())
 }
 
+/// `have` for files/git_bench.rs (#2310), with history.steps' own time limit.
+#[cfg(test)] pub(crate) async fn have_for_bench(g: &str, commits: &[String]) -> Option<std::collections::HashSet<String>> { have(g, commits, Instant::now() + STEPS_LIMIT).await }
+
 /// The run now going for each request key, and where its answer comes.
 struct Run { n: u64, stop: tokio::task::AbortHandle, answer: watch::Receiver<Option<Value>> }
 fn runs() -> &'static Mutex<HashMap<String, Run>> { static R: OnceLock<Mutex<HashMap<String, Run>>> = OnceLock::new(); R.get_or_init(Default::default) }

@@ -14,6 +14,7 @@ pub mod ops;
 pub mod watch_dir;
 pub mod tools;
 pub mod git;
+#[cfg(test)] mod git_bench;
 pub mod hunks;
 pub mod codeview;
 pub mod snapshot;
