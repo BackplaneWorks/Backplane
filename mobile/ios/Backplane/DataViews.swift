@@ -2174,19 +2174,24 @@ struct DataThreadView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 DataSandboxBadge(client: client, thread: id, state: thread?.state ?? "")
             }.dflat()
+            if let b = buy {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { startBuy() } label: {
+                        Image(systemName: "cart").foregroundStyle(BackplaneDesign.accent).frame(width: 44, height: 44)
+                    }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.thread.buy")
+                }.dflat()
+            }
+            // Keep the viewer beside the menu even when the hub's Buy action arrives later.
+            if client.has("viewers") && !client.streamer {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { openViewer = true } label: {
+                        Image(systemName: "square.grid.2x2").frame(width: 44, height: 44)
+                    }.accessibilityLabel(Tr.t("Viewer")).accessibilityIdentifier("data.thread.design")
+                }.dflat()
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 0) {
                     if client.streamer { StreamerBadge(compact: true) }
-                    if client.has("viewers") && !client.streamer {
-                        Button { openViewer = true } label: {
-                            Image(systemName: "square.grid.2x2").frame(width: 44, height: 44)
-                        }.accessibilityLabel(Tr.t("Viewer")).accessibilityIdentifier("data.thread.design")
-                    }
-                    if let b = buy {
-                        Button { startBuy() } label: {
-                            Image(systemName: "cart").foregroundStyle(BackplaneDesign.accent).frame(width: 44, height: 44)
-                        }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.thread.buy")
-                    }
                     threadMenu.frame(minWidth: 44, minHeight: 44)
                 }
             }.dflat()
