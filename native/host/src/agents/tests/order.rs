@@ -112,12 +112,13 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
 }
 
 // ---- quotes, against a stand-in order server ----
-#[derive(Default)] struct Fake { hits: Vec<String>, upload: String, polls: usize, ready_after: usize, order: Value, pilot: bool, refuse: bool, flaky: usize, fails: bool, notes_paid: bool, during: Option<Box<dyn FnOnce() + Send>>, mute: bool, broken: bool, short: bool, chosen: String, choice_code: u16 }
+#[derive(Default)] struct Fake { hits: Vec<String>, upload: String, polls: usize, ready_after: usize, order: Value, pilot: bool, refuse: bool, flaky: usize, fails: bool, notes_paid: bool, during: Option<Box<dyn FnOnce() + Send>>, mute: bool, broken: bool, short: bool, chosen: String, choice_code: u16, later: bool }
 type Shared = Arc<StdMutex<Fake>>;
 const WAIT: &str = "Wait for the part, all 5 assembled · $140.00 · about 23 days";
 const FEWER: &str = "Assemble 3 of 5, 2 come bare · $112.40 · about 9 days";
 const TOKEN: &str = "tok-0123456789abcdef-secret";
 fn answer_of(f: &mut Fake, line: &str) -> (u16, Value) {
+    if line.starts_with("GET /v1/catalog ") { let mut o = vec![json!({"key":"layers"})]; if f.later { o.extend(["via_fill", "impedance", "stackup"].map(|k| json!({"key":k}))) } return (200, json!({"kinds":{"pcb":{"options":o}}})) }
     if line.starts_with("POST /v1/quotes/q_fake1/notes ") { return if f.notes_paid { (409, json!({"detail":"this quote is already paid; email us to change its notes"})) } else { (200, json!({"ok":true})) } }
     if line.starts_with("POST /v1/quotes/q_fake1/choice ") {
         if f.choice_code != 0 { return (f.choice_code, json!({"error":"no"})) }
@@ -357,15 +358,32 @@ async fn short_rig(name: &str) -> (super::lost::Rig, Shared, Value) {
     std::fs::write(o.join("gerbers/Required_impedance_control.xlsx"), "PK").unwrap();
     std::fs::write(o.join("manifest.json"), json!({
         "spec": 1, "ship_to": "US", "ship_region": "CA",
-        "parts": [{"name": "Main", "kind": "pcb", "qty": 5, "options": {"layers": 4, "via_fill": "epoxy_filled", "impedance": true, "stackup": "example"}}],
+        "parts": [{"name": "Main", "kind": "pcb", "qty": 5, "options": {"layers": 4, "via_fill": "epoxy_filled", "impedance": 50, "back_drill": true}}],
         "files": {"gerbers/a.gtl": "abc", "gerbers/Required_impedance_control.xlsx": "def"}
     }).to_string()).unwrap();
     let from = len(&r.hub).await;
     let (ok, t) = call(&r.ag, "order_quote", json!({"dir": "mfg/bad"})).await;
     assert!(!ok, "must fail early before asking person: {t}");
-    assert!(t.contains("unknown option for pcb: via_fill") && t.contains("Required_impedance_control.xlsx"), "{t}");
+    assert!(t.contains("unknown option for pcb: back_drill") && !t.contains("unknown option for pcb: via_fill") && t.contains("Required_impedance_control.xlsx"), "{t}");
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")), "no approval card opened for invalid manifest");
+    r.ag.shutdown();
+}
+
+// #2147: via fill, impedance and a stackup are asked for only while the order server's own list has them, and the person is never asked to send files for nothing
+#[tokio::test(flavor = "multi_thread")] async fn an_option_the_order_server_lacks_is_refused_before_the_person_is_asked() {
+    let (r, f, d) = buy_rig("or-later", 0).await; let o = d.join("mfg/1");
+    let man = |opts: Value| std::fs::write(o.join("manifest.json"), json!({"spec":1,"ship_to":"Germany","parts":[{"name":"Main","kind":"pcb","qty":5,"options":opts}],"files":{"gerbers.zip":sha("ZIPBYTES")}}).to_string()).unwrap();
+    man(json!({"layers":4,"via_fill":"epoxy_filled","stackup":"XX04161H-7628"}));
+    let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await;
+    assert!(!ok && t.contains("does not take via_fill, stackup yet") && t.contains("nothing was sent"), "{t}");
+    tokio::time::sleep(Duration::from_millis(150)).await; assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")), "nobody is asked");
+    assert_eq!(f.lock().unwrap().hits, ["GET /v1/catalog HTTP/1.1"], "only the public list was read"); assert!(f.lock().unwrap().upload.is_empty());
+    // a server that has them: the person is asked as ever
+    f.lock().unwrap().later = true; let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "{t}"); ask_of(&r, from).await;
+    // one that cannot be reached: refused, and a board without them is not held up by it
+    set(&r.hub, "order.server", "http://127.0.0.1:9").await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(!ok && t.contains("could not be asked whether it takes via_fill"), "{t}");
+    man(json!({"layers":4})); let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "{t}");
     r.ag.shutdown();
 }
 
