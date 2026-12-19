@@ -734,6 +734,45 @@ pub fn setup_component_reason_for(
     }
 }
 
+/// This node's MagicDNS name from `tailscale status --json`, lower case and without the root dot ("" when it has none).
+fn node_name(status: &Value) -> String {
+    status["Self"]["DNSName"].as_str().unwrap_or("").trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Why Tailscale cannot give this computer a private HTTPS address now, read from
+/// `tailscale status --json` (`raw`, "" when the command failed); None when it can.
+/// A running node whose `CertDomains` is null or empty has a tailnet without HTTPS
+/// certificates: no mapping can ever verify there, whatever else is set up. A status
+/// without the field (an older daemon) is not judged by it.
+pub fn tailnet_https_blocker(raw: &str) -> Option<&'static str> {
+    let status = serde_json::from_str::<Value>(raw).ok().filter(Value::is_object);
+    let Some(status) = status else {
+        return Some("Backplane could not read Tailscale's status. Start Tailscale and sign in, then Backplane will retry.");
+    };
+    let state = status["BackendState"].as_str();
+    match state {
+        None | Some("Running") => {}
+        Some("NeedsLogin") => return Some("Sign in to Tailscale to set up HTTPS forwarding."),
+        Some("NeedsMachineAuth") => return Some("Approve this computer in the Tailscale admin console to set up HTTPS forwarding."),
+        Some("Stopped") => return Some("Tailscale is not connected. Connect it to set up HTTPS forwarding."),
+        Some("Starting" | "NoState") => return Some("Tailscale is starting. Backplane will retry."),
+        Some(_) => return Some("Start and sign in to Tailscale to set up HTTPS forwarding."),
+    }
+    let running = state.is_some();
+    let no_certs = status.get("CertDomains").is_some_and(|d| d.as_array().is_none_or(Vec::is_empty));
+    if running && no_certs {
+        return Some("Your tailnet has no HTTPS certificates. Turn on HTTPS Certificates in the Tailscale admin console (DNS page), then Backplane will retry.");
+    }
+    if node_name(&status).is_empty() {
+        return Some(if running {
+            "This computer has no Tailscale DNS name. Turn on MagicDNS and HTTPS Certificates in the Tailscale admin console (DNS page)."
+        } else {
+            "Start and sign in to Tailscale to set up HTTPS forwarding."
+        });
+    }
+    None
+}
+
 fn quote_posix_arg(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\\''"))
 }
@@ -902,20 +941,26 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
             if let Some(reason) = missing_setup_component() {
                 status_row["reason"] = Value::from(reason);
             } else {
-                let status: Value = serde_json::from_str(&ts.status().await).unwrap_or(Value::Null);
+                let status_raw = ts.status().await;
+                let status: Value = serde_json::from_str(&status_raw).unwrap_or(Value::Null);
                 let mut config: Value =
                     serde_json::from_str(&ts.serve_status().await).unwrap_or(Value::Null);
-                let node = status["Self"]["DNSName"]
-                    .as_str()
-                    .unwrap_or("")
-                    .trim_end_matches('.')
-                    .to_ascii_lowercase();
+                let node = node_name(&status);
                 let service = hub
                     .setting("web.service")
                     .await
                     .unwrap_or_else(|| "bp".into());
-                if node.is_empty() {
-                    status_row["reason"] = Value::from("Start and sign in to Tailscale to set up HTTPS forwarding.");
+                if let Some(reason) = tailnet_https_blocker(&status_raw) {
+                    status_row["reason"] = Value::from(reason);
+                    // A mapping saved by an earlier run may still forward to its port (#1316): hold that
+                    // port while HTTPS cannot be set up, so no other account can take it in the meantime.
+                    if reserved_listener.is_none() {
+                        if let Some(saved) = crate::plat::fs::canonicalize(&directory).ok().and_then(|d| read_saved_port(&d)) {
+                            if let Ok(tcp) = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, saved)).await {
+                                reserved_listener = Some(std::sync::Arc::new(tcp));
+                            }
+                        }
+                    }
                 } else {
                     match ensure_protected_directory(&directory) {
                         Err(_) => {
@@ -1125,27 +1170,40 @@ pub async fn monitor(hub: std::sync::Arc<crate::hub::Hub>, ts: &dyn super::Tails
             } else {
                 BackendTarget::Unix(dir.join("browser.sock"))
             };
+            let node_known = serde_json::from_str::<Value>(&ts.status().await)
+                .is_ok_and(|status| !node_name(&status).is_empty());
             let ts_status_raw = ts.serve_status().await;
             let ts_config: Value = serde_json::from_str(&ts_status_raw).unwrap_or(Value::Null);
             let root_required = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let root_required_cb = std::sync::Arc::clone(&root_required);
-            cleanup_pending = !cleanup_disabled_target(ts, &service, &target, |scope, host, port, tgt| async move {
-                let outcome = match tgt {
-                    #[cfg(target_os = "linux")]
-                    BackendTarget::Unix(path) => remove_private_mapping(scope.as_deref(), &host, port, &path).await,
-                    _ => remove_private_mapping_cli(&ts_config, scope.as_deref(), &host, port, &tgt).await,
-                };
-                if outcome == RemoveOutcome::RootRequired {
-                    root_required_cb.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                outcome == RemoveOutcome::Removed
-            }).await;
+            let port_file_absent = matches!(std::fs::symlink_metadata(dir.join("backend-port")), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+            cleanup_pending = if !node_known && matches!(target, BackendTarget::Unix(_)) && port_file_absent {
+                // No loopback port was ever reserved (it is saved before any mapping is made, and its file is
+                // confirmed absent: an unreadable or malformed one keeps cleanup pending), and a Unix
+                // socket mapping of an older build reaches only our private directory: there is nothing
+                // that another account could take over, and Tailscale cannot be asked now. Browser access is off.
+                false
+            } else {
+                !cleanup_disabled_target(ts, &service, &target, |scope, host, port, tgt| async move {
+                    let outcome = match tgt {
+                        #[cfg(target_os = "linux")]
+                        BackendTarget::Unix(path) => remove_private_mapping(scope.as_deref(), &host, port, &path).await,
+                        _ => remove_private_mapping_cli(&ts_config, scope.as_deref(), &host, port, &tgt).await,
+                    };
+                    if outcome == RemoveOutcome::RootRequired {
+                        root_required_cb.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    outcome == RemoveOutcome::Removed
+                }).await
+            };
             if cleanup_pending {
                 if root_required.load(std::sync::atomic::Ordering::Relaxed) {
                     let diag = super::super::tailnet::format_serve_root_required_diagnostic(&ts_status_raw);
                     let payload = super::super::tailnet::serve_root_required_payload(&ts_status_raw, None, None);
                     publish_serve401(&hub, &mut previous_serve401, &payload.to_string()).await;
                     status_row["reason"] = Value::from(diag);
+                } else if !node_known {
+                    status_row["reason"] = Value::from("Browser access is off. Tailscale is not running or signed in, so Backplane cannot yet remove the HTTPS forwarding it set up. It keeps the local port reserved and will retry.");
                 } else {
                     status_row["reason"] = Value::from("Browser access is off. Tailscale mapping removal could not be confirmed.");
                 }
@@ -1423,6 +1481,40 @@ mod tests {
             assert!(setup_component_reason(true, |candidate| candidate != path).unwrap().contains(path));
         }
         assert!(setup_component_reason(true, |_| true).is_none());
+    }
+
+    #[test]
+    fn https_blocker_names_the_tailnet_cause() {
+        let ready = json!({"BackendState":"Running","Self":{"DNSName":"mac.tail1.ts.net."},"CertDomains":["mac.tail1.ts.net"]});
+        assert_eq!(tailnet_https_blocker(&ready.to_string()), None);
+        // #2529: running and signed in, but the tailnet has no HTTPS certificates
+        let no_certs = json!({"BackendState":"Running","Self":{"DNSName":"mac.tail1.ts.net."},"CertDomains":null});
+        let reason = tailnet_https_blocker(&no_certs.to_string()).unwrap();
+        assert!(reason.contains("no HTTPS certificates") && reason.contains("admin console (DNS page)"), "{reason}");
+        assert!(!reason.contains("sign in"), "{reason}");
+        for certs in [json!([]), Value::Null, json!("")] {
+            let mut status = no_certs.clone();
+            status["Self"]["DNSName"] = json!("");
+            status["CertDomains"] = certs;
+            assert_eq!(tailnet_https_blocker(&status.to_string()), Some(reason));
+        }
+        let mut certs_no_name = ready.clone();
+        certs_no_name["Self"]["DNSName"] = json!("");
+        assert!(tailnet_https_blocker(&certs_no_name.to_string()).unwrap().contains("MagicDNS"));
+        for (state, says) in [("NeedsLogin", "Sign in"), ("Stopped", "not connected"), ("NeedsMachineAuth", "Approve"), ("Starting", "starting")] {
+            let mut status = ready.clone();
+            status["BackendState"] = json!(state);
+            assert!(tailnet_https_blocker(&status.to_string()).unwrap().contains(says), "{state}");
+        }
+        for unreadable in ["", "null", "not json"] {
+            assert!(tailnet_https_blocker(unreadable).unwrap().contains("could not read Tailscale's status"), "{unreadable:?}");
+        }
+        let mut older = ready.clone();
+        older.as_object_mut().unwrap().remove("CertDomains");
+        assert_eq!(tailnet_https_blocker(&older.to_string()), None, "a daemon without CertDomains is not judged by it");
+        // a status without BackendState (an older daemon) is judged by its DNS name alone
+        assert_eq!(tailnet_https_blocker(&json!({"Self":{"DNSName":"node.example.ts.net."}}).to_string()), None);
+        assert!(tailnet_https_blocker(&json!({"Self":{}}).to_string()).unwrap().contains("Start and sign in"));
     }
 
     #[tokio::test]
