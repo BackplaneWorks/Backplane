@@ -55,13 +55,20 @@ bo_box() { local i=$1 name=bp-build-$1 rec id st n=0 j mem
   while [ "$n" -lt 40 ]; do
     rec=$(bo_b list --all --json 2>/dev/null | bo_py 'import sys,json
 n=sys.argv[1]
-try: s=[x for x in json.load(sys.stdin)["sandboxes"] if x.get("name")==n and x.get("state") not in ("deleted","deleting")]
+try: a=json.load(sys.stdin)["sandboxes"]; s=[x for x in a if x.get("name")==n and x.get("state") not in ("deleted","deleting")]
 except Exception: sys.exit(1)
 s.sort(key=lambda x: x["state"] in ("stopped", "archived"))   # a running box before a stopped one (`list` without --all leaves the stopped ones out)
-print(*(s[0]["id"], int(s[0].get("memoryGB") or 0), s[0]["state"]) if s else ("", 0, "none"))' "$name") || { bo_say "cannot list sandboxes"; return 1; }
-    id=${rec%% *}; st=${rec##* }; mem=${rec#* }; mem=${mem%% *}
-    # its memory, for the jobs that need a large box (lib-boat-affinity.sh bo_order)
-    case "$mem" in ''|0|*[!0-9]*) ;; *) [ "$(cat "$(bo_dir)/boat.$i.mem" 2> /dev/null)" = "$mem" ] || echo "$mem" > "$(bo_dir)/boat.$i.mem";; esac
+print(*(s[0]["id"], s[0]["state"]) if s else ("", "none"))
+# then the memory of every pool box, "mem N GB" (a running one before a stopped one of the same name), for lib-boat-affinity.sh
+import re
+m={}
+for x in sorted(a, key=lambda x: x.get("state") in ("stopped", "archived"), reverse=True):
+    k=re.fullmatch(r"bp-build-(\d+)", x.get("name") or "")
+    if k and x.get("state") not in ("deleted","deleting") and x.get("memoryGB"): m[k.group(1)]=int(x["memoryGB"])
+for k in m: print("mem", k, m[k])' "$name") || { bo_say "cannot list sandboxes"; return 1; }
+    # the pool's memory, for the jobs that need a large box (lib-boat-affinity.sh bo_order): written when it is new or has changed
+    while read -r j id mem; do [ "$j" = mem ] || continue; [ "$(cat "$(bo_dir)/boat.$id.mem" 2> /dev/null)" = "$mem" ] || echo "$mem" > "$(bo_dir)/boat.$id.mem"; done <<< "$rec"
+    rec=${rec%%$'\n'*}; id=${rec% *}; st=${rec##* }
     case "$st" in
       ready|idle|running|provisioned) echo "$id"; return 0;;
       stopped|archived) bo_say "resuming $name ($id)"; bo_b resume "$id" > /dev/null 2>&1 || { bo_say "resume of $id failed"; return 1; };;
