@@ -25,6 +25,15 @@ macro_rules! prof_lock {
         { $e }
     }};
 }
+/// `prof_lock_map!(guard, |g| ...)`: transform a guard from `prof_lock!` (e.g. `RwLockWriteGuard::downgrade`) while keeping its hold timer.
+macro_rules! prof_lock_map {
+    ($g:expr, $f:expr) => {{
+        #[cfg(feature = "dev-profile")]
+        { bp_prof::Held::map($g, $f) }
+        #[cfg(not(feature = "dev-profile"))]
+        { #[inline(always)] fn apply<G, H>(g: G, f: impl FnOnce(G) -> H) -> H { f(g) } apply($g, $f) }
+    }};
+}
 macro_rules! prof_trace {
     ($name:expr, $f:expr) => {{
         #[cfg(feature = "dev-profile")]

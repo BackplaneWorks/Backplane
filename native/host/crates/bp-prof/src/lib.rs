@@ -303,13 +303,19 @@ impl LockTimer {
         let now = Instant::now(); let ns = now.duration_since(self.t0).as_nanos() as u64; record(self.wait, ns);
         // a wait long enough to matter is part of the trace's story; an uncontended one would only flood it
         if ns >= 100_000 { if let Some(t) = current() { t.lock().unwrap().add_done(self.wait, self.t0, ns) } }
-        Held { g, hold: self.hold, t: now }
+        Held { timer: HoldTimer { hold: self.hold, t: now }, g }
     }
 }
+struct HoldTimer { hold: &'static str, t: Instant }
+impl Drop for HoldTimer { fn drop(&mut self) { record(self.hold, self.t.elapsed().as_nanos() as u64) } }
 /// A lock guard that records how long it was held when dropped. Derefs to the guard it wraps.
-pub struct Held<G> { g: G, hold: &'static str, t: Instant }
-impl<G> Held<G> { pub fn inner(&mut self) -> &mut G { &mut self.g } }
-impl<G> Drop for Held<G> { fn drop(&mut self) { record(self.hold, self.t.elapsed().as_nanos() as u64) } }
+pub struct Held<G> { timer: HoldTimer, g: G }
+impl<G> Held<G> {
+    pub fn inner(&mut self) -> &mut G { &mut self.g }
+    /// Transform the wrapped guard (e.g. downgrading a write guard to a read guard) while keeping the same hold timer.
+    #[inline]
+    pub fn map<H>(self, f: impl FnOnce(G) -> H) -> Held<H> { Held { timer: self.timer, g: f(self.g) } }
+}
 impl<G: std::ops::Deref> std::ops::Deref for Held<G> { type Target = G::Target; fn deref(&self) -> &G::Target { &self.g } }
 impl<G: std::ops::DerefMut> std::ops::DerefMut for Held<G> { fn deref_mut(&mut self) -> &mut G::Target { &mut self.g } }
 
@@ -360,5 +366,17 @@ mod tests {
         let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let m = Mutex::new(5); { let g = LockTimer::start("lock.wait.t", "lock.hold.t").acquired(m.lock().unwrap()); assert_eq!(*g, 5); }
         let d = drain(); assert_eq!(d.hists["lock.wait.t"].n, 1); assert_eq!(d.hists["lock.hold.t"].n, 1);
+    }
+    #[test] fn held_map_preserves_hold_timer() {
+        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        struct Wrap<G>(G);
+        impl<G: std::ops::Deref> std::ops::Deref for Wrap<G> { type Target = G::Target; fn deref(&self) -> &Self::Target { &self.0 } }
+        let m = Mutex::new(9);
+        {
+            let g = LockTimer::start("lock.wait.m", "lock.hold.m").acquired(m.lock().unwrap());
+            let g = g.map(Wrap);
+            assert_eq!(*g, 9);
+        }
+        let d = drain(); assert_eq!(d.hists["lock.wait.m"].n, 1); assert_eq!(d.hists["lock.hold.m"].n, 1);
     }
 }

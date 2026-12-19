@@ -398,7 +398,7 @@ impl Bots {
                 let pre = self.preload_tail();
                 let mut g = prof_lock!("bots.world", self.world.write().await);
                 self.sync_world_locked(&mut g, pre).await;
-                let g = g.downgrade();
+                let g = prof_lock_map!(g, |g| g.downgrade());
                 drop(_claim);
                 return g;
             }
