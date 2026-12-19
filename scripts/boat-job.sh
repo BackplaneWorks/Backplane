@@ -38,12 +38,42 @@ if [ -z "${BP_BOAT_IDX:-}" ]; then
   export BJ_PIDFILE; BJ_PIDFILE=$(mktemp "${TMPDIR:-/tmp}/boat-job.XXXXXX")
   child=; stop() { local p; p=$(cat "$BJ_PIDFILE" 2>/dev/null); [ -n "$p" ] && kill -"$1" "$p" 2>/dev/null; [ -n "$child" ] && wait "$child"; rm -f "$BJ_PIDFILE"; exit "$2"; }
   trap 'stop TERM 143' TERM HUP; trap 'stop INT 130' INT
-  t0=$(date +%s); n=0
+  # Keep bo_try as the sole lease owner. When all boxes are busy, probe
+  # locks in one process instead of forking flock for every box every tick.
+  # A competing waiter may win the race back to bo_try, so keep one deadline.
+  start=$(python3 -I -c 'import time; print(time.monotonic())') || exit 98
   while :; do
     bo_try "$0" "${ARGS[@]}" & child=$!; wait "$child"; rc=$?; child=
     [ "$rc" = 200 ] || { rm -f "$BJ_PIDFILE"; exit "$rc"; }
-    w=$(( $(date +%s) - t0 )); [ -n "$WAIT" ] && [ "$w" -ge "$WAIT" ] && { say "no Boat box free within $WAIT s"; rm -f "$BJ_PIDFILE"; exit 75; }
-    [ $((n % 12)) = 0 ] && say "every Boat box is busy; waiting ($w s)"; n=$((n + 1)); sleep 5
+    python3 -I - "$(bo_dir)" "${BP_BOAT_POOL:-2}" "$WAIT" "$start" "$$" <<'PYWAIT' &
+import fcntl, os, sys, time
+directory, pool, wait, start, parent = sys.argv[1:]
+start = float(start)
+limit = int(wait) if wait else float("inf")
+locks = [open(os.path.join(directory, f"boat.{i}"), "a") for i in range(int(pool))]
+report = 0
+while os.getppid() == int(parent):
+    elapsed = time.monotonic() - start
+    if elapsed >= limit:
+        sys.exit(75)
+    if elapsed >= report:
+        print(f"boat-job: every Boat box is busy; waiting ({int(elapsed)} s)", file=sys.stderr)
+        report = elapsed + 60
+    for lock in locks:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            continue
+        sys.exit(0)  # closes descriptors, then bo_try races for the free lease
+    time.sleep(min(0.1, limit - elapsed))
+sys.exit(98)
+PYWAIT
+    probe=$!; wait "$probe"; rc=$?
+    if [ "$rc" != 0 ]; then
+      rm -f "$BJ_PIDFILE"
+      [ "$rc" = 75 ] && { say "no Boat box free within $WAIT s"; exit 75; }
+      exit 98
+    fi
   done
 fi
 
@@ -72,8 +102,10 @@ body="export CI=1; ulimit -s 65536 2>/dev/null; $rm_art exec timeout -k 30 $TIME
 # the job script on the box (bo_run's, with its own traps here so a cancel still copies the artifacts back)
 s=$({ echo '#!/bin/bash'; echo 'export PATH="$HOME/.cargo/bin:/usr/local/cargo/bin:$HOME/.bun/bin:/usr/local/bin:$PATH" BP_NO_BOAT=1 BP_ON_BOAT=1 BP_JOB=$HOME/.bpjobs/'"$job"
            bo_env; echo 'cd ~/ws/src || exit 96'; printf '%s\n' "$body"; })
-bo_b exec "$id" --timeout 60 "echo $(printf '%s\n' "$s" | base64 -w0) | base64 -d > ~/.bpjobs/$job/run.sh" > /dev/null || { say "could not start the job on $id"; rc=98; finish; }
-python3 -I "$HERE/boat-run.py" "$id" bash "/home/user/.bpjobs/$job/run.sh" > >(tee "$OUT/job.log") 2> >(tee -a "$OUT/job.log" >&2) & pid=$!
+# Install and exec in one detached call. A reconnect attaches to the same
+# process, and an installation failure is still infrastructure status 98.
+launch="echo $(printf '%s\n' "$s" | base64 -w0) | base64 -d > ~/.bpjobs/$job/run.sh || exit 98; exec bash ~/.bpjobs/$job/run.sh"
+python3 -I "$HERE/boat-run.py" "$id" "$launch" > >(tee "$OUT/job.log") 2> >(tee -a "$OUT/job.log" >&2) & pid=$!
 wait "$pid"; rc=$?; pid=
 case "$rc" in
   124) say "timed out after $TIMEOUT s" ;;
