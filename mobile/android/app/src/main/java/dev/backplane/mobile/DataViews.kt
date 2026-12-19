@@ -2007,8 +2007,8 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
         "user" -> Column(Modifier.fillMaxWidth().replySwipe(rr, reply).padding(start = 32.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), horizontalAlignment = Alignment.End) {
             // a reply: what it answers, a tap goes there
             e.replyTo?.let { r -> DMono(Msg.gpui_b_in_reply_to(r.quote), dfaint, modifier = Modifier.clickable { goTo(r.id) }.padding(bottom = 3.dp).testTag("thread.entry.replyto")) }
-            e.localImages.forEach { Pic(it, 160); Spacer(Modifier.height(4.dp)) }
-            e.attachments.filter { e.localImages.isEmpty() }.forEach { PicById(it.id, 160); Spacer(Modifier.height(4.dp)) }
+            e.localImages.forEach { PicZoomable(it, 160, zoom = true); Spacer(Modifier.height(4.dp)) }
+            e.attachments.filter { e.localImages.isEmpty() }.forEach { PicById(it.id, 160, zoom = true); Spacer(Modifier.height(4.dp)) }
             e.attached.forEach {
                 if (VideoMedia.isVideoName(it.name)) VideoChip(it, Modifier.padding(bottom = 4.dp).testTag("thread.entry.video"))
                 else FileChip(it.name, Modifier.padding(bottom = 4.dp).testTag("thread.entry.file"))

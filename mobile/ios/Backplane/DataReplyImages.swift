@@ -226,14 +226,16 @@ private struct DReplyPage: View {
 }
 
 /// UIKit's zooming scroll view around one picture: pinch, pan when zoomed, double tap in and out. At fitted size a downward pan reports
-/// itself (`drag`: distance, ended, speed) so the viewer can be swiped away; sideways pans go to the pages.
-private struct DZoom: UIViewRepresentable {
+/// itself (`drag`: distance, ended, speed) so the viewer can be swiped away; sideways pans go to the pages. Without `drag` (DImageFull)
+/// there is no swipe-down.
+struct DZoom: UIViewRepresentable {
     let decoded: DDecodedImage
     let active: Bool
-    let drag: (CGFloat, Bool, CGFloat) -> Void
+    var drag: ((CGFloat, Bool, CGFloat) -> Void)? = nil
     func makeUIView(context: Context) -> DZoomView { let v = DZoomView(); v.set(decoded); v.setActive(active); v.drag = drag; return v }
     func updateUIView(_ v: DZoomView, context: Context) {
-        if v.decoded !== decoded { v.set(decoded) }
+        // the same picture in a fresh wrapper (DImageFull makes one each render) keeps its zoom
+        if v.decoded?.image !== decoded.image || v.decoded?.animated !== decoded.animated { v.set(decoded) }
         v.setActive(active)
         v.drag = drag
         if !active { v.fit(animated: false) } // a page left behind is fitted again when it is next shown
@@ -315,7 +317,7 @@ final class DZoomView: UIScrollView, UIScrollViewDelegate {
         }
     }
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-        if g === down { let v = down.velocity(in: self); return fitted && v.y > 0 && v.y > abs(v.x) * 1.2 }
+        if g === down { let v = down.velocity(in: self); return drag != nil && fitted && v.y > 0 && v.y > abs(v.x) * 1.2 }
         return super.gestureRecognizerShouldBegin(g)
     }
 }
