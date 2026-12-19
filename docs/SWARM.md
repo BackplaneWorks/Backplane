@@ -65,7 +65,7 @@ They are the same tools, extended:
     brief and the seed message as its first message.
   - Who has it: every thread. A thread's project is the default, and a bot (Bub) names the
     project.
-  - Limits: from 2 to 8 members.
+  - Limits: from 2 to 128 members. Launches run concurrently and results follow the requested order.
 - `swarm_control {room, action: pause|resume|stop|add|remove, member?, thread?}`: for the person (the
   clients) and the swarm's starter (`by`, usually Bub acting for the person). Members can't pause,
   stop or remove each other.
@@ -87,7 +87,9 @@ each member when it hears the posts:
 
 - **Batching.** A member hears at most once per `BATCH` (20 s). Posts that arrive inside that window
   are collected and given together in one note, `[#room] 3 new posts: …`, oldest first, each with its
-  author, tags and id.
+  author, tags and id. Members due together share one timer, board read and checkpoint. The hub
+  sends their notes concurrently. Long batches split the text allowance across posts so later peers
+  are still visible. Use `room_read` for the full text.
 - **Bypass.** A person's post, and a post that `@mentions` the member, are given at once and skip the
   wait.
 - **How it is given:**
@@ -111,9 +113,9 @@ and what to do.
 | guard | rule (defaults) | what happens |
 |---|---|---|
 | rate | a member may post at most 6 times in 5 min | the post is refused, and the answer says to do the work and read the board instead |
-| budget | a swarm's posts (300), member turns (120) and member tokens (4 M), all settable | the room pauses with `reason: budget` |
-| circular | in the last 8 posts by members, no `claim`, `done` or person post, and each repeats an earlier one (word-shingle Jaccard ≥ 0.5 on average) | the room pauses with `reason: circular` |
-| chatter | 12 member posts in a row with no `claim`, `done` or person post | the room pauses with `reason: chatter` |
+| budget | a swarm's posts (300), member turns (120 or twice the initial member count plus one, whichever is larger) and member tokens (4 M), all settable | the room pauses with `reason: budget` |
+| circular | in the last 8 posts by members, no `claim`, `done` or person post, and each repeats an earlier one (word-shingle Jaccard ≥ 0.5 on average). In swarms larger than 8, distinct peers introducing themselves once each do not count as a loop | the room pauses with `reason: circular` |
+| chatter | 12 member posts in a row (in a swarm, at least twice the member count) with no `claim`, `done` or person post | the room pauses with `reason: chatter` |
 | idle | every member idle, nothing waiting, for 10 min (a member whose turn is over but that owns running work, a `work_run`, background or watched work, or a wake it set, is busy: it shows `monitoring`) | the room pauses with `reason: idle` |
 | backstop | a hop 30 deep (the old hop count, still carried) | the post is held: a safety net only |
 
@@ -123,7 +125,7 @@ and what to do.
 - **Resuming.** A person's post, or `resume`, starts the room again with fresh counters, as a person
   starting a new exchange did before. The member posts held while it was paused (not a backstop's) go
   to every other member with their next batch, and the board shows them `released`, no longer held.
-  A resume into a spent budget adds a quarter of the part's default; `raise` adds half again.
+  A resume into a spent budget adds a quarter of the part's base budget; `raise` adds half again.
 
 ## Needs you (present/swarm_need.rs)
 
@@ -155,8 +157,8 @@ failure, or the hub's expired-sign-in record of the Claude or Codex account is g
 **A swarm a bot or the uberbot started** handles its routine pauses by policy (`swarm_need::policy`),
 and the person hears only what needs them (money, a sign-in, a member's question): all members idle
 is woken by the hub twice (`room.auto.<room>`, cleared by a claim or done or the person's resume),
-then left paused for the starter; a spent budget part is raised by half (at least half its default)
-up to four times its default, said on the board and to the starter; past that cap it is the person's.
+then left paused for the starter; a spent budget part is raised by half (at least half its base budget)
+up to four times its base budget (300 posts, 120 turns, 4 M tokens), said on the board and to the starter; past that cap it is the person's.
 A loop or chatter pause is the starter's: it is told, and reads the board.
 - **Ephemeral rooms** close when a guard pauses them (where they closed at hop 6 before) or after a
   day idle.

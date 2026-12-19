@@ -70,6 +70,30 @@ describe("Swarm web model and view parity", () => {
     expect(code.querySelectorAll("strong").length).toBe(0);
   });
 
+  test("all chips remain accessible and Add stays available up to 128 members", async () => {
+    const host = document.createElement("div");
+    const board = (n: number) => parseSwarmBoard({
+      ...SAMPLE_BOARD,
+      members: Array.from({ length: n }, (_, i) => ({
+        ...SAMPLE_BOARD.members[0], member: `thread:t${i}`, thread: `t${i}`, name: `peer-${i}`,
+      })),
+    });
+    let current = board(64);
+    const view = new SwarmView(host, {
+      onLoad: async () => current, onPost: async () => {}, onAct: async () => {},
+      onOpenThread: () => {}, onAdd: async () => {}, onLoadImage: async () => null,
+    });
+    view.open("r1");
+    await view.refresh(false);
+    expect(host.querySelectorAll(".bp-swarm-chip").length).toBe(64);
+    expect(host.querySelector('[data-testid="swarm-add-open"]')).not.toBeNull();
+    current = board(128);
+    await view.refresh(false);
+    expect(host.querySelectorAll(".bp-swarm-chip").length).toBe(128);
+    expect(host.querySelector('[data-testid="swarm-add-open"]')).toBeNull();
+    view.hide();
+  });
+
   test("SwarmView renders posts incrementally and preserves untouched post DOM nodes", async () => {
     const host = document.createElement("div");
     let current = parseSwarmBoard(SAMPLE_BOARD);

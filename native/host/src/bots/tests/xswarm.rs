@@ -207,7 +207,7 @@ fn futures_now(f: impl std::future::Future<Output = Value>) -> Value { tokio::ta
     wait_for("the queued claim's answer", || p.pb.notes.lock().unwrap().iter().any(|n| n.0 == crit && n.2.contains("waits") && n.2.contains("src/driver.rs (held by designer)"))).await;
     let ba = board(&p.ha, &room).await; assert_eq!(ba["room"]["sync"]["state"], "live");
     let cl = ba["claims"].as_array().unwrap(); assert_eq!(cl.len(), 2); assert_eq!(cl.iter().filter(|c| c["state"] == "held").count(), 1, "still one holder: {cl:?}");
-    p.b.give_now(&room, &crit).await; // (it heard the claim a moment ago, so what it missed would come as one batch a little later: asked for now)
+    p.b.give_due(&room, u64::MAX).await; // (it heard the claim a moment ago, so what it missed would come as one batch a little later: asked for now)
     wait_for("the member elsewhere to hear what it missed", || rides_to(&p.pb, &crit).iter().any(|r| r.contains("progress note 0") && r.contains("progress note 2"))).await;
     assert_eq!(board(&p.hb, &room).await["posts"].as_array().unwrap().iter().filter(|x| x["pending"] == true).count(), 0);
     // a restart of the home loses its senders: the minute tick starts them again and the copy catches up

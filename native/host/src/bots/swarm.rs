@@ -155,14 +155,28 @@ impl ThreadInfo {
     pub fn word(&self) -> &'static str { if self.gone { "removed" } else if self.asking { "waiting" } else { match self.turn.as_str() { "running" => "working", "failed" => "failed", _ if self.busy > 0 => "monitoring", _ => "idle" } } }
 }
 
-/// The batching clock of the member threads: when each was last given the board, and when it is due next (a timer runs for it).
+/// One clock per room. Peers with the same deadline share a timer and board snapshot.
 #[derive(Default)]
-pub struct Give { me: std::sync::OnceLock<Weak<Bots>>, pub(super) members: std::sync::RwLock<HashSet<String>>, last: Mutex<HashMap<(String, String), u64>>, due: Mutex<HashMap<(String, String), u64>>,
-    /// the posts a resume released (held while the swarm was paused), each member's to hear with its next batch
-    released: Mutex<HashMap<(String, String), Vec<Value>>> }
+struct RoomClock {
+    last: HashMap<String, u64>,
+    due: HashMap<String, u64>,
+}
+#[derive(Default)]
+pub struct Give {
+    me: OnceLock<Weak<Bots>>,
+    pub(super) members: std::sync::RwLock<HashSet<String>>,
+    clocks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<RoomClock>>>>,
+    /// Posts released by a resume, each member's to hear with its next batch.
+    released: Mutex<HashMap<(String, String), Vec<Arc<Value>>>>,
+}
+impl Give {
+    fn clock(&self, room: &str) -> Arc<tokio::sync::Mutex<RoomClock>> {
+        self.clocks.lock().unwrap().entry(room.to_owned()).or_default().clone()
+    }
+}
 
 pub const NAMES: [&str; 2] = ["swarm_create", "swarm_control"];
-pub const MAX_MEMBERS: usize = 8;
+pub const MAX_MEMBERS: usize = 128;
 
 /// The lock a claim on `file` takes: a KiCad board or schematic's own design lock (agents/design.rs), else `file-<fnv64 of the path from the root>`.
 pub fn lock_for(root: &str, file: &str) -> String {
@@ -208,18 +222,40 @@ Keep posts short and new: repeating yourself or talking without claiming or fini
 }
 
 /// What a member is given: the posts it has not heard, oldest first.
-pub fn batch_note(room: &Room, posts: &[Value], names: &HashMap<String, String>) -> String {
+fn batch_note(room: &Room, posts: &[&Value]) -> String {
+    use std::fmt::Write;
     let mut s = format!("[#{}] {} new post{} on the board (room {}):", room.name, posts.len(), if posts.len() == 1 { "" } else { "s" }, room.id);
-    let mut used = 0usize;
-    for p in posts {
-        let who = if p["guard"] == true { "hub".to_string() } else { gs(p, "from").to_string() };
-        let tags: Vec<&str> = p["tags"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-        let mut text: String = gs(p, "text").chars().take(1500).collect(); if text.len() < gs(p, "text").len() { text.push_str(" …") }
-        let line = format!("\n- {who}{} ({}{}): {text}", if tags.is_empty() { String::new() } else { format!(" [{}]", tags.join(", ")) }, gs(p, "id"), if gs(p, "reply").is_empty() { String::new() } else { format!(", re {}", gs(p, "reply")) });
-        used += line.len(); if used > 12000 { s.push_str("\n- … (room_read for the rest)"); break }
-        s.push_str(&line);
+    // Reserve the authors and post ids first. Share the remaining bytes across the batch
+    // so a long first post cannot crowd the last peer (or an urgent mention) out of the note.
+    let mut lines = Vec::with_capacity(posts.len());
+    let mut left = 12000usize;
+    let mut clipped = false;
+    for &p in posts {
+        let who = if p["guard"] == true { "hub" } else { gs(p, "from") };
+        let mut line = format!("\n- {who}");
+        if let Some(tags) = p["tags"].as_array().filter(|a| !a.is_empty()) {
+            let _ = write!(line, " [{}]", tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "));
+        }
+        let _ = write!(line, " ({}", gs(p, "id"));
+        let reply = gs(p, "reply");
+        if !reply.is_empty() { let _ = write!(line, ", re {reply}"); }
+        line.push_str("): ");
+        if line.len() > left { clipped = true; break }
+        left -= line.len();
+        lines.push((line, gs(p, "text")));
     }
-    let _ = names;
+    let mut remaining = lines.len();
+    for (line, text) in lines {
+        let bytes = left / remaining;
+        let end = text.char_indices().take_while(|(i, c)| i + c.len_utf8() <= bytes)
+            .take(1500).last().map_or(0, |(i, c)| i + c.len_utf8());
+        s.push_str(&line);
+        s.push_str(&text[..end]);
+        left -= end;
+        remaining -= 1;
+        clipped |= end < text.len();
+    }
+    if clipped { s.push_str("\n- … (room_read for the rest)") }
     if room.paused() && !room.ended() { s.push_str(&format!("\nThe swarm is paused ({}): nobody is woken by posts until the person resumes it.", room.reason)) }
     if room.ended() { s.push_str("\nThe swarm is over: nothing more is needed from you here.") }
     else { s.push_str(&format!("\nAnswer with room_post {{room: \"{}\"}} when you have something new; end your turn when you are waiting on others.", room.id)) }
@@ -232,6 +268,7 @@ pub fn names(w: &World, room: &Room) -> Vec<(String, String)> {
     room.members.iter().map(|m| { let n = if m.starts_with(THREAD) { member_meta(w, &room.id, m)["name"].as_str().unwrap_or("peer").to_string() } else { w.bot(m).map(|b| b.name.clone()).unwrap_or_else(|| m.clone()) }; (m.clone(), n) }).collect()
 }
 pub(super) fn mentioned_members(w: &World, room: &Room, text: &str) -> Vec<String> {
+    if !text.contains('@') { return Vec::new() }
     gate::mentions(&crate::agents::refs::mask_header_mentions(text), &names(w, room))
 }
 fn tags_arg(a: &Value) -> Vec<String> {
@@ -314,18 +351,19 @@ impl Bots {
     pub(super) async fn member_post_unlocked(&self, now: u64, who: &Who, rr: &RoomRef, a: &Value, before: Vec<Value>) -> Result<(Value, Pending, Option<ClaimReq>), String> {
         let text = gs(a, "text").trim().to_string(); if text.is_empty() { return Err("a post needs text".into()) }
         let tags = gate::tags_of(&tags_arg(a));
-        let (rec, budget, used, mut v, clear_auto) = {
+        let (rec, budget, used, lim, mut v, clear_auto) = {
             let w = self.world_read().await;
             let rec = w.rooms.get(&rr.id).filter(|r| !r.deleted).cloned();
             if let Some(r) = &rec { if r.ended() { return Err(format!("the swarm #{} is over ({}): its members are not woken any more", r.name, r.state)) } }
             let posts: Vec<PostMeta> = w.room_meta.get(&rr.id).map(|q| q.iter().cloned().collect()).unwrap_or_default();
             let meta = PostMeta { id: String::new(), member: who.meta.clone(), tags: tags.clone(), text: text.chars().take(gate::TEXT).collect(), at: now, held: false };
             let on = budgets_on(&w);
-            let (budget, lim) = if on { (rec.as_ref().map(|r| r.budget).unwrap_or_default(), &LIMITS) } else { (Budget::default(), &gate::UNLIMITED_LIMITS) };
+            let budget = rec.as_ref().filter(|_| on).map(|r| r.budget).unwrap_or_default();
+            let lim = gate::room_limits(rec.as_ref().filter(|r| r.swarm()).map_or(0, |r| r.members.len()), on);
             let used = xswarm::used_all(&w, &rr.id);
-            let v = gate::verdict(&posts, &meta, rec.as_ref().map_or(false, Room::paused), who.hop, &budget, &used, lim);
+            let v = gate::verdict(&posts, &meta, rec.as_ref().map_or(false, Room::paused), who.hop, &budget, &used, &lim);
             let clear_auto = tags.iter().any(|t| t == "claim" || t == "done") && !w.setting(&auto_key(&rr.id), "").is_empty();
-            (rec, budget, used, v, clear_auto)
+            (rec, budget, used, lim, v, clear_auto)
         };
         // a bot's swarm whose budget ran out is raised by policy (up to its cap) and the post goes on; past the cap it is the person's
         if v == Verdict::Pause("budget") { if let Some(r) = &rec { let next = Budget { posts: used.posts + 1, ..used }; if self.raise_by_policy_unlocked(r, &next, now).await { v = Verdict::Live } } }
@@ -346,7 +384,7 @@ impl Bots {
             if !ms.is_empty() { f.insert("mentions".into(), json!(ms)); }
             let (post_evs, pending) = self.post_plan(&w, now, &who.thread, &who.name, if who.bot { &who.member } else { "" }, rr, &text, who.hop, &mid, before, Heard { live: held.is_none(), fields: f });
             let pause_plan = if let (Verdict::Pause(why), Some(r)) = (&v, &rec) {
-                let note = gate::pause_text(why, &LIMITS);
+                let note = gate::pause_text(why, &lim);
                 // a swarm across machines names whose post tripped the guard, and where that member runs ("critic@Desk")
                 let note = if r.swarm() && !xswarm::links_of(r).is_empty() && !who.bot && !who.thread.is_empty() {
                     let mach = if farid::is(&who.thread) { self.x_machine(&farid::link(&who.thread)) } else { String::new() };
@@ -469,51 +507,120 @@ impl Bots {
     // ---- delivery: a member thread hears the board at most once a batch window, at once for the person or a mention ----
     pub(super) async fn give_later(&self, room: &str, threads: &[String], urgent: &[String], now: u64) {
         let Some(me) = self.arc() else { return };
+        let clock = self.swarm.clock(room);
+        let mut clock = clock.lock().await;
+        let urgent: HashSet<_> = urgent.iter().collect();
+        let mut ready = Vec::new();
+        let mut timers: HashSet<_> = clock.due.values().copied().collect();
         for th in threads {
-            if crate::net::far::is(th) { continue } // a member elsewhere hears the board from its own machine's copy (bots/xswarm.rs)
-            let key = (room.to_string(), th.clone());
-            let last = self.swarm.last.lock().unwrap().get(&key).copied().unwrap_or(0);
-            let at = gate::due(last, now, urgent.contains(th), &LIMITS);
-            { let mut d = self.swarm.due.lock().unwrap(); if d.get(&key).map_or(false, |x| *x <= at) { continue } d.insert(key.clone(), at); }
-            let b = me.clone(); let (room, th) = (room.to_string(), th.clone());
-            if at <= now { b.give_now(&room, &th).await } else { tokio::spawn(async move { tokio::time::sleep(std::time::Duration::from_secs(at - now)).await; b.give_now(&room, &th).await }); }
+            if farid::is(th) { continue } // its own machine gives it the board
+            let at = gate::due(clock.last.get(th).copied().unwrap_or(0), now, urgent.contains(th), &LIMITS);
+            if at <= now {
+                clock.due.remove(th);
+                ready.push(th.clone());
+            } else {
+                clock.due.insert(th.clone(), at);
+                if !timers.insert(at) { continue }
+                let (b, room) = (Arc::downgrade(&me), room.to_owned());
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(at - now)).await;
+                    if let Some(b) = b.upgrade() { b.give_due(&room, at).await }
+                });
+            }
         }
+        self.give_ready(room, clock, ready).await;
     }
-    /// Give `th` every post of the room it has not heard (not its own, not a held one), as one note.
-    pub(super) async fn give_now(&self, room: &str, th: &str) {
-        let key = (room.to_string(), th.to_string());
-        self.swarm.due.lock().unwrap().remove(&key);
-        let member = format!("{THREAD}{th}");
-        let (r, hk, heard, joined, lines) = {
+
+    /// A mention may have superseded a timer. Never drain a later window with a stale timer.
+    pub(super) async fn give_due(&self, room: &str, at: u64) {
+        let clock = self.swarm.clock(room);
+        let mut clock = clock.lock().await;
+        let mut ready = Vec::new();
+        clock.due.retain(|th, due| {
+            if *due > at { return true }
+            ready.push(th.clone());
+            false
+        });
+        self.give_ready(room, clock, ready).await;
+    }
+
+    /// Serialize reading and advancing this room's watermarks, never the inbox deliveries.
+    async fn give_ready(&self, room: &str, mut clock: tokio::sync::MutexGuard<'_, RoomClock>, ready: Vec<String>) {
+        if ready.is_empty() { return }
+        let (r, lines, recipients) = {
             let w = self.world_read().await;
-            let Some(r) = w.room(room).cloned() else { return }; if !r.members.contains(&member) || r.ended() { return }
-            let hk = format!("room.heard.{room}.{member}"); let heard = w.setting(&hk, "");
-            let joined = if heard.is_empty() { w.setting(&format!("room.joined.{room}.{member}"), "") } else { String::new() };
-            let lines = w.room_lines.get(room).cloned().unwrap_or_default();
-            (r, hk, heard, joined, lines)
+            let Some(r) = w.room(room).filter(|r| !r.ended()) else { return };
+            let members: HashSet<_> = r.members.iter().collect();
+            let mut recipients = Vec::new();
+            for th in ready {
+                let member = format!("{THREAD}{th}");
+                if !members.contains(&member) { continue }
+                let hk = format!("room.heard.{room}.{member}");
+                let mut since = w.setting(&hk, "");
+                if since.is_empty() { since = w.setting(&format!("room.joined.{room}.{member}"), "") }
+                recipients.push((th, hk, since));
+            }
+            (r.clone(), w.room_lines.get(room).cloned().unwrap_or_default(), recipients)
         };
-        let mut out: Vec<Value> = self.read_room_events(&lines, 200, &heard).into_iter().map(|(_, e)| (*e).clone()).collect();
-        // a member that joined later hears what came after it joined (the board before is its room_read)
-        if heard.is_empty() { if let Some(i) = out.iter().position(|e| gs(e, "id") == joined) { out.drain(..=i); } }
-        let mut posts: Vec<Value> = out.into_iter().filter(|e| gs(e, "thread") != th && gs(e, "held").is_empty()).collect();
-        // what a resume released: the posts held while it was paused, before the new ones
-        let rel: Vec<Value> = self.swarm.released.lock().unwrap().remove(&key).unwrap_or_default().into_iter().filter(|e| gs(e, "thread") != th && !posts.iter().any(|p| p["id"] == e["id"])).collect();
-        if !rel.is_empty() { posts.splice(0..0, rel); }
-        if posts.is_empty() { return }
-        let back = |me: &Self| { let rel: Vec<Value> = posts.iter().filter(|p| !gs(p, "held").is_empty()).cloned().collect(); if !rel.is_empty() { me.swarm.released.lock().unwrap().entry(key.clone()).or_default().splice(0..0, rel); } };
-        // the newest post it heard now (a released one is older than its mark: the mark stays where it is)
-        let newest = posts.iter().rev().find(|p| gs(p, "held").is_empty()).map(|p| gs(p, "id").to_string());
-        let last = posts.last().map(|p| gs(p, "id").to_string()).unwrap_or_default();
-        // only the person's word steers a running turn; a mention got here early, but a peer never restarts a running non-Claude turn (it would never finish)
-        let person = posts.iter().any(|p| gs(p, "from") == "you" && p["guard"] != true);
-        let note = batch_note(&r, &posts, &HashMap::new());
+        let events = self.read_room_events(&lines, 200, "");
+        let positions: HashMap<_, _> = events.iter().enumerate().map(|(i, (_, e))| (gs(e, "id"), i + 1)).collect();
         let now = now_s();
-        if let Some(n) = &newest { if self.hub.commit(&json!({"$":"SettingSet","key":hk,"value":n,"at":now})).await.is_err() { back(self); return } }
-        self.swarm.last.lock().unwrap().insert(key.clone(), now);
-        let Some(info) = self.inbox.info(th).await else { back(self); return }; if info.gone { return }
-        let id = format!("room:{room}:{last}");
-        // a running non-Claude turn takes it with its next Backplane tool result or at its end (never restarted by a peer's post); the person's post steers
-        let _ = if !person && info.turn == "running" && info.provider != "claude" { self.inbox_defer(th, &id, &note).await } else { self.inbox_ride(th, &id, &note).await };
+        // Copy only shared references under the release lock. Building notes for a large
+        // room must not block other rooms. A peer still starting keeps its unread cursor.
+        let batches = {
+            let released = self.swarm.released.lock().unwrap();
+            recipients.into_iter().map(|(th, hk, since)| {
+                let key = (room.to_owned(), th);
+                let held = released.get(&key).cloned().unwrap_or_default();
+                (key, hk, since, held)
+            }).collect::<Vec<_>>()
+        };
+        let mut pending = Vec::new();
+        for (key, hk, since, held) in batches {
+            let start = positions.get(since.as_str()).copied().unwrap_or(0);
+            let mut posts: Vec<&Value> = held.iter().map(Arc::as_ref).collect();
+            posts.extend(events[start..].iter().map(|(_, e)| e.as_ref())
+                .filter(|p| gs(p, "thread") != key.1 && gs(p, "held").is_empty()));
+            let Some(last) = posts.last() else { continue };
+            // Released posts can predate the watermark. Only advance it for live posts.
+            let mark = (posts.len() > held.len()).then(|| json!({"$":"SettingSet","key":hk,"value":last["id"],"at":now}));
+            let person = posts.iter().any(|p| gs(p, "from") == "you" && p["guard"] != true);
+            let id = format!("room:{room}:{}", gs(last, "id"));
+            let note = batch_note(&r, &posts);
+            pending.push(async move {
+                let info = self.inbox.info(&key.1).await.filter(|i| !i.gone)?;
+                let defer = !person && info.turn == "running" && info.provider != "claude";
+                Some((mark, (key, held.len(), defer, id, note)))
+            });
+        }
+        let mut marks = Vec::new();
+        let mut notes = Vec::new();
+        for (mark, note) in futures_util::future::join_all(pending).await.into_iter().flatten() {
+            marks.extend(mark);
+            notes.push(note);
+        }
+        if !marks.is_empty() && self.hub.commit_many(&marks).await.is_err() { return }
+        {
+            let mut released = self.swarm.released.lock().unwrap();
+            for (key, held, ..) in &notes {
+                clock.last.insert(key.1.clone(), now);
+                if *held > 0 {
+                    if let Some(q) = released.get_mut(key) {
+                        q.drain(..*held);
+                        if q.is_empty() { released.remove(key); }
+                    }
+                }
+            }
+        }
+        drop(clock);
+        futures_util::future::join_all(notes.into_iter().map(|((_, th), _, defer, id, note)| async move {
+            // Only the person's word steers a running non-Claude turn. Peer posts ride the next tool result or turn end.
+            if defer {
+                let _ = self.inbox_defer(&th, &id, &note).await;
+            } else {
+                let _ = self.inbox_ride(&th, &id, &note).await;
+            }
+        })).await;
     }
     /// The minute tick: a member that has posts it never heard (a restart cut its timer) is given them; a member whose turn failed has its cause read (a sign-in is
     /// the person's: its row says so, and the member goes on by itself once the sign-in works again); an active swarm whose members are all idle for
@@ -532,9 +639,8 @@ impl Bots {
                 else if farid::is(&th) && info.is_none() { all_idle = false }
                 else if info.as_ref().map_or(false, |i| matches!(i.word(), "working" | "monitoring" | "waiting")) { all_idle = false }
                 infos.push((th.clone(), info));
-                if r.paused() { continue }
-                let due = self.swarm.due.lock().unwrap().contains_key(&(r.id.clone(), th.clone())); if !due { self.give_later(&r.id, &[th.clone()], &[], now).await }
             }
+            if !r.paused() { self.give_later(&r.id, &r.threads(), &[], now).await }
             if home.is_some() { continue } // a copy of another machine's swarm: its home runs the guards (bots/xswarm.rs)
             self.members_failed(&r, &infos, now).await;
             if r.paused() {
@@ -566,7 +672,7 @@ impl Bots {
                 let Some(cur) = w.room(&r.id).cloned() else { continue };
                 if cur.paused() { continue }
                 let used = xswarm::used_all(&w, &r.id);
-                let why = if budgets_on(&w) && cur.budget.hit(&used).is_some() { Some("budget") } else if all_idle && now.saturating_sub(cur.last) >= LIMITS.idle && self.swarm.due.lock().unwrap().keys().all(|k| k.0 != r.id) { Some("idle") } else { None };
+                let why = if budgets_on(&w) && cur.budget.hit(&used).is_some() { Some("budget") } else if all_idle && now.saturating_sub(cur.last) >= LIMITS.idle && self.swarm.clock(&r.id).try_lock().is_ok_and(|clock| clock.due.is_empty()) { Some("idle") } else { None };
                 // the idle pause names the members it could not ask: "critic@Desk (Desk out of reach for 12 minutes)"
                 let extra = if why == Some("idle") && !away.is_empty() { format!(" Out of reach: {}.", away.iter().map(|(th, since)| { let mach = self.x_machine(&farid::link(th));
                     format!("{} ({mach} out of reach for {})", xswarm::label(&member_name(&w, &cur.id, &format!("{THREAD}{th}")), &mach), xswarm::away_for(now.saturating_sub(*since))) }).collect::<Vec<_>>().join(", ")) } else { String::new() };
@@ -668,7 +774,7 @@ impl Bots {
     }
     fn release_held_lines(&self, r: &Room, lines: &[usize]) {
         let posts: Vec<Value> = self.read_room_events(lines, 200, "").into_iter().map(|(_, e)| (*e).clone()).collect();
-        let held = held_since_resume(&posts); // (called before the resume is committed: what was held since the last one)
+        let held: Vec<_> = held_since_resume(&posts).into_iter().map(Arc::new).collect(); // (called before the resume is committed: what was held since the last one)
         if held.is_empty() { return }
         let mut m = self.swarm.released.lock().unwrap();
         // (each post once: a resume whose commit failed, then the next one, queues the same posts again)
@@ -795,7 +901,7 @@ impl Bots {
                     if links[i].is_none() { evs.push(json!({"$":"SettingSet","key":format!("room.member.{rid}.{THREAD}{tid}"),"value":meta.to_string(),"at":now})); }
                     plan.push((tid, nm, m.clone(), links[i].clone(), meta));
                 }
-                let budget = if budgets_on(&w) { gate::SWARM_BUDGET.apply_patch(a.get("budget")) } else { Budget::default() };
+                let budget = if budgets_on(&w) { gate::swarm_budget(ms.len()).apply_patch(a.get("budget")) } else { Budget::default() };
                 let members: Vec<String> = plan.iter().filter(|p| p.3.is_none()).map(|p| format!("{THREAD}{}", p.0)).collect();
                 let set = json!({"$":"RoomSet","id":rid,"name":topic,"members":members.join("\n"),"ephemeral":false,"closed":false,"kind":"swarm","project":project,"goal":goal,"by":by,"state":"","reason":"","budget":budget,"at":now});
                 let mut all = vec![set]; all.extend(evs);
@@ -815,28 +921,43 @@ impl Bots {
         // what a member of a swarm that spans machines is told besides: who runs where, and that a claim reaches every machine while files do not
         let spans: Vec<String> = plan.iter().filter_map(|p| p.3.as_deref().map(|l| format!("{} on {}", p.1, self.x_machine(l)))).collect();
         let spans_note = if spans.is_empty() { String::new() } else { format!("\n\nThis swarm spans machines: {}; the others run on the machine it was started on. Each machine works in its own checkout of the project: a claim locks its paths for every machine, but files travel only through git, so say on the board what you pushed.", spans.join(", ")) };
+        // All local ids are already on the board. Poll every launch concurrently, including
+        // linked machines, and report outcomes in the requested order even if they finish out of order.
+        let mut launches = Vec::with_capacity(plan.len());
         for (tid, nm, m, link, meta) in &plan {
             let peers: Vec<String> = names.iter().filter(|x| *x != nm).cloned().collect();
             let prov = gs(m, "provider");
             let model = crate::settings::models::sanitize_model_now(prov, gs(m, "model"));
             let tier = crate::agents::tier::ModelTier::classify(prov, &model, &tier_ov, &tier_extra);
             let mut prompt = brief_for_tier(&topic, &rid, &goal, nm, gs(m, "role"), &peers, false, tier); prompt.push_str(&spans_note); if !seed.is_empty() { prompt.push_str(&format!("\n\nTo start with:\n{seed}")) }
-            if let Some(link) = link {
-                let mach = self.x_machine(link);
-                match self.x_join(link, &rid, &topic, &goal, &budget, &project, meta, m, &prompt, &member_title(nm, &topic), "", &self.id("j", now)).await {
-                    Ok(there) => { let th = farid::id(link, &there);
-                        match self.member_joined(&rid, &th, link, meta, None).await { Ok(()) => started.push(json!({"thread":th,"name":nm,"machine":mach})), Err(e) => failed.push(format!("{}: {e}", xswarm::label(nm, &mach))) } }
-                    Err(e) => { failed.push(format!("{}: {e}", xswarm::label(nm, &mach))); failures.push(json!({"member":nm,"machine":mach,"error":e})) }
+            let (rid, topic, goal, project, budget) = (&rid, &topic, &goal, &project, &budget);
+            launches.push(async move {
+                if let Some(link) = link {
+                    let mach = self.x_machine(link);
+                    let there = self.x_join(link, rid, topic, goal, budget, project, meta, m, &prompt, &member_title(nm, topic), "", &self.id("j", now)).await
+                        .map_err(|e| (format!("{}: {e}", xswarm::label(nm, &mach)), Some(json!({"member":nm,"machine":mach,"error":e}))))?;
+                    let th = farid::id(link, &there);
+                    self.member_joined(rid, &th, link, meta, None).await
+                        .map_err(|e| (format!("{}: {e}", xswarm::label(nm, &mach)), None))?;
+                    return Ok(json!({"thread":th,"name":nm,"machine":mach}))
                 }
-                continue
+                let mut args = json!({"project":project,"prompt":prompt,"provider":prov,"model":model,"title":member_title(nm, topic),"subthread":false,"report":false,"_id":tid});
+                if !gs(m, "account").is_empty() { args["account"] = m["account"].clone() }
+                match self.inbox.launch(by, args).await {
+                    Ok(t) if &t == tid => Ok(json!({"thread":t,"name":nm})),
+                    Ok(t) => Err((format!("{nm}: started as {t}, not the id the room lists"), None)),
+                    Err(mut e) => {
+                        e["member"] = json!(nm);
+                        Err((format!("{nm}: {}", gs(&e, "error")), Some(e)))
+                    }
+                }
+            });
+        }
+        for result in futures_util::future::join_all(launches).await {
+            match result {
+                Ok(row) => started.push(row),
+                Err((why, detail)) => { failed.push(why); failures.extend(detail); }
             }
-            let mut args = json!({"project":project,"prompt":prompt,"provider":prov,"model":model,"title":member_title(nm, &topic),"subthread":false,"report":false,"_id":tid});
-            if !gs(m, "account").is_empty() { args["account"] = m["account"].clone() }
-            match self.inbox.launch(by, args).await { Ok(t) if &t == tid => started.push(json!({"thread":t,"name":nm})), Ok(t) => failed.push(format!("{nm}: started as {t}, not the id the room lists")), Err(mut e) => {
-                failed.push(format!("{nm}: {}", gs(&e, "error")));
-                e["member"] = json!(nm);
-                failures.push(e);
-            } }
         }
         if !failed.is_empty() { // a member that did not start is no member
             let _tx = self.tx_lock().await;
@@ -1289,11 +1410,11 @@ pub fn defs() -> Vec<Value> {
             "project":{"type":"string","description":"The project's name or id (default: this thread's; bots must give one)."},
             "topic":{"type":"string","description":"The swarm's name, a few words."},
             "goal":{"type":"string","description":"What it is to achieve, in a line."},
-            "members":{"type":"array","description":"2 to 8 members.","items":{"type":"object","properties":{"provider":{"type":"string","description":"claude, codex, antigravity, grok, opencode, pi, omp, muse"},"model":{"type":"string"},"role":{"type":"string","description":"A hint of its strength (its name on the board comes from it)."},"account":{"type":"string"},
+            "members":{"type":"array","description":format!("2 to {MAX_MEMBERS} members."),"minItems":2,"maxItems":MAX_MEMBERS,"items":{"type":"object","properties":{"provider":{"type":"string","description":"claude, codex, antigravity, grok, opencode, pi, omp, muse"},"model":{"type":"string"},"role":{"type":"string","description":"A hint of its strength (its name on the board comes from it)."},"account":{"type":"string"},
                 "machine":{"type":"string","description":"Run this member on another of the person's linked machines (its name or link id, from machine_list); left out: this machine. It shows on the board as name@machine."},
                 "project":{"type":"string","description":"With machine: the project there, when it is not the same project (matched by its git remote, then its name)."}},"required":["provider"]}},
             "seed":{"type":"string","description":"The first message every member gets after the brief: the problem, its context, paths."},
-            "budget":{"type":"object","description":"Optional limits: posts, turns, tokens (defaults 300, 120, 4000000; 0 = unlimited; all unlimited when limits.budgets is off).","properties":{"posts":{"type":"number"},"turns":{"type":"number"},"tokens":{"type":"number"}}}},"required":["topic","members"]}},
+            "budget":{"type":"object","description":"Optional limits: posts, turns, tokens (defaults 300, max(120, 2 × members + 1), 4000000; 0 = unlimited; all unlimited when limits.budgets is off).","properties":{"posts":{"type":"number"},"turns":{"type":"number"},"tokens":{"type":"number"}}}},"required":["topic","members"]}},
         {"name":"swarm_control","description":"For the swarm's starter acting for the person: pause, resume, stop it, add or remove a member, or change its budget. Members cannot control it; they post on the board.","inputSchema":{"type":"object","properties":{
             "room":{"type":"string","description":"The swarm's room id or name."},
             "action":{"type":"string","enum":["pause","resume","raise","stop","add","remove","budget","signin","retry","move"]},

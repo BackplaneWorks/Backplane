@@ -339,7 +339,7 @@ private struct DataSwarmMemberRow: View {
     }
 }
 
-/// New swarm: topic, goal, seed and 2 to 8 members; Start sends `swarm.create` and opens the swarm.
+/// New swarm: topic, goal, seed and 2 to 128 members; Start sends `swarm.create` and opens the swarm.
 struct DataNewSwarmSheet: View {
     let client: DataClient
     let project: String

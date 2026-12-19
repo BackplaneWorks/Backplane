@@ -150,7 +150,7 @@ struct DSwarmMemberDraft: Equatable, Identifiable {
 }
 
 enum Swarm {
-    static let minMembers = 2, maxMembers = 8
+    static let minMembers = 2, maxMembers = 128
 
     /// Whether a room link opens a swarm's board: the hub's `link.resolve` says so (`swarm`), or the swarm list here knows the room. The room
     /// list holds no swarm, so a swarm Bub linked to said "That room is not on this hub." (Dec 2026).
@@ -225,7 +225,7 @@ enum Swarm {
     static func providers(_ models: [String: [DModelRow]]) -> [String] { models.filter { $0.value.contains { $0.ok } }.keys.sorted() }
     /// A new member row: the first provider, its default model.
     static func draft(_ models: [String: [DModelRow]]) -> DSwarmMemberDraft { DSwarmMemberDraft(provider: providers(models).first ?? "") }
-    /// The sheet can send: a topic and from 2 to 8 members, each with a provider.
+    /// The sheet can send: a topic and from 2 to 128 members, each with a provider.
     static func canCreate(topic: String, members: [DSwarmMemberDraft]) -> Bool {
         !topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (minMembers...maxMembers).contains(members.count) && members.allSatisfy { !$0.provider.isEmpty }
     }

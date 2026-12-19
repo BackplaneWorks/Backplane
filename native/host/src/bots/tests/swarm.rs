@@ -4,7 +4,10 @@ use crate::bots::swarm::ThreadInfo;
 use std::collections::HashMap;
 
 #[derive(Default)]
-pub(super) struct Peers { /// locks as a real hub keeps them (a FIFO queue behind each holder, a freed lock granted to the next, `lock_parties` answered): the tests of claims across machines
+pub(super) struct Peers {
+    launch_barrier: std::sync::OnceLock<tokio::sync::Barrier>,
+    ride_barrier: std::sync::OnceLock<tokio::sync::Barrier>,
+    /// locks as a real hub keeps them (a FIFO queue behind each holder, a freed lock granted to the next, `lock_parties` answered): the tests of claims across machines
     pub(super) fifo: std::sync::atomic::AtomicBool, pub(super) queue: StdMutex<HashMap<String, Vec<String>>>,
     pub(super) launched: StdMutex<Vec<Value>>, pub(super) rides: StdMutex<Vec<(String, String, String)>>, pub(super) notes: StdMutex<Vec<(String, String, String)>>, pub(super) got: StdMutex<Vec<(String, String)>>,
     pub(super) turn: StdMutex<HashMap<String, String>>, pub(super) locks: StdMutex<HashMap<String, String>>, pub(super) why: StdMutex<HashMap<String, String>>, pub(super) busy: StdMutex<HashMap<String, u64>>,
@@ -14,14 +17,18 @@ impl Inbox for Arc<Peers> {
     fn deliver<'a>(&'a self, th: &'a str, _msg: &'a str, text: &'a str, _o: Option<(String, String, String)>) -> Fut<'a, Result<(), String>> { Box::pin(async move { self.got.lock().unwrap().push((th.into(), text.into())); Ok(()) }) }
     fn stop<'a>(&'a self, _th: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
     fn note<'a>(&'a self, th: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move { self.notes.lock().unwrap().push((th.into(), id.into(), text.into())); Ok(()) }) }
-    fn ride<'a>(&'a self, th: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move { self.rides.lock().unwrap().push((th.into(), id.into(), text.into())); Ok(()) }) }
+    fn ride<'a>(&'a self, th: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move { self.rides.lock().unwrap().push((th.into(), id.into(), text.into()));
+        if let Some(b) = self.ride_barrier.get() { b.wait().await; }
+        Ok(()) }) }
     fn info<'a>(&'a self, th: &'a str) -> Fut<'a, Option<ThreadInfo>> { Box::pin(async move {
         let known = th == "t-boss" || th == "t-bot" || self.launched.lock().unwrap().iter().any(|a| a["_id"] == th);
         if !known { return None }
         let provider = self.launched.lock().unwrap().iter().find(|a| a["_id"] == th).map(|a| a["provider"].as_str().unwrap_or("").to_string()).unwrap_or("claude".into());
         Some(ThreadInfo { provider, turn: self.turn.lock().unwrap().get(th).cloned().unwrap_or_else(|| "completed".into()), project: "p1".into(), root: "/w".into(), why: self.why.lock().unwrap().get(th).cloned().unwrap_or_default(), busy: self.busy.lock().unwrap().get(th).copied().unwrap_or(0), ..Default::default() })
     }) }
-    fn launch<'a>(&'a self, _by: &'a str, a: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async move { let id = a["_id"].as_str().unwrap().to_string(); self.launched.lock().unwrap().push(a); Ok(id) }) }
+    fn launch<'a>(&'a self, _by: &'a str, a: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async move { let id = a["_id"].as_str().unwrap().to_string(); self.launched.lock().unwrap().push(a);
+        if let Some(b) = self.launch_barrier.get() { b.wait().await; }
+        Ok(id) }) }
     fn claim<'a>(&'a self, th: &'a str, files: Vec<String>, _n: String) -> Fut<'a, Vec<(String, String, bool, String)>> { Box::pin(async move {
         let mut l = self.locks.lock().unwrap(); let fifo = self.fifo.load(std::sync::atomic::Ordering::SeqCst); let mut q = self.queue.lock().unwrap();
         files.into_iter().map(|f| { let n = crate::bots::swarm::lock_for("/w", &f); let h = l.entry(n.clone()).or_insert_with(|| th.to_string()).clone();
@@ -50,6 +57,83 @@ pub(super) async fn hub_of(name: &str) -> (crate::hub::TestHub, Arc<Bots>, Arc<P
 }
 pub(super) fn rides_to(p: &Peers, th: &str) -> Vec<String> { p.rides.lock().unwrap().iter().filter(|r| r.0 == th).map(|r| r.2.clone()).collect() }
 pub(super) async fn post(b: &Arc<Bots>, th: &str, a: Value) -> (bool, Value) { b.tool_call(th, "room_post", &a).await }
+
+#[tokio::test]
+async fn swarm_64_peers_launch_together_and_hear_the_same_board_in_batches() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    let (hub, bots, peers) = hub_of("parallel").await;
+    let member = json!({"provider":"antigravity", "model":"gemini-helium"});
+    let args = json!({"topic":"parallel", "seed":"seed-end", "members":vec![member; 64]});
+    // No launch can return before the last launch starts.
+    peers.launch_barrier.set(tokio::sync::Barrier::new(64)).unwrap();
+    let (ok, r) = timeout(Duration::from_secs(10), bots.tool_call("t-boss", "swarm_create", &args))
+        .await.expect("all 64 launches must be in flight together");
+    assert!(ok, "{r}");
+    let room = r["room"].as_str().unwrap();
+    let threads = {
+        let w = bots.world().await;
+        let rm = w.room(room).unwrap();
+        assert!(rm.budget.turns > 128);
+        rm.threads()
+    };
+    assert_eq!(threads.len(), 64);
+    assert_eq!(threads.iter().collect::<std::collections::HashSet<_>>().len(), 64);
+    let rows = r["members"].as_array().unwrap();
+    assert_eq!(rows.len(), 64);
+    let launches = peers.launched.lock().unwrap().clone();
+    assert_eq!(launches.len(), 64);
+    for (i, th) in threads.iter().enumerate() {
+        assert_eq!(rows[i]["thread"], th.as_str());
+        let a = launches.iter().find(|a| a["_id"] == th.as_str()).unwrap();
+        let prompt = a["prompt"].as_str().unwrap();
+        assert!(prompt.contains(room) && prompt.ends_with("seed-end") && prompt.len() < 4096);
+        assert!(rows.iter().all(|row| prompt.contains(row["name"].as_str().unwrap())));
+        assert!(bots.member_of(th));
+    }
+    // The initial fan-out must not wait for an earlier inbox to finish.
+    peers.ride_barrier.set(tokio::sync::Barrier::new(64)).unwrap();
+    let first = json!({"room":room,"text":"share initial ideas"});
+    let posted = timeout(Duration::from_secs(10), rpc(&hub, "swarm.post", first)).await.unwrap();
+    assert_eq!(posted["ok"], true);
+    assert_eq!(peers.rides.lock().unwrap().len(), 64);
+    // Every member posts a similar introduction at once. Feed the real post path,
+    // including the guards, with enough multibyte text to overflow a single note.
+    let burst = threads.iter().enumerate().map(|(i, th)| {
+        post(&bots, th, json!({"room":room, "text":format!("item-{i}: {}", "電".repeat(500)), "tags":["idea"]}))
+    });
+    for (ok, reply) in futures_util::future::join_all(burst).await {
+        assert!(ok && reply["held"].is_null() && reply["paused"].is_null(), "{reply}");
+    }
+    assert_eq!(peers.rides.lock().unwrap().len(), 64);
+    timeout(Duration::from_secs(10), bots.give_due(room, u64::MAX)).await.unwrap();
+    bots.give_due(room, u64::MAX).await;
+    for (i, th) in threads.iter().enumerate() {
+        let notes = rides_to(&peers, th);
+        assert_eq!(notes.len(), 2);
+        let note = &notes[1];
+        assert!(note.contains("63 new posts") && note.len() < 12500 && note.contains("room_read"));
+        for j in 0..64 { assert_eq!(note.contains(&format!("item-{j}:")), i != j); }
+    }
+    let board = rpc(&hub, "swarm.get", json!({"room":room})).await;
+    assert_eq!(board["result"]["members"].as_array().unwrap().len(), 64);
+}
+
+#[tokio::test]
+async fn swarm_create_and_add_obey_the_same_limit_as_the_schema() {
+    let (_hub, bots, peers) = hub_of("capacity").await;
+    let schema = &crate::bots::swarm::defs()[0]["inputSchema"]["properties"]["members"];
+    assert_eq!(schema["maxItems"], 128);
+    assert_eq!(schema["description"], "2 to 128 members.");
+    let args = |n| json!({"topic":"full","members":vec![json!({"provider":"codex"}); n]});
+    assert!(!bots.tool_call("t-boss", "swarm_create", &args(129)).await.0);
+    assert!(peers.launched.lock().unwrap().is_empty());
+    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &args(128)).await;
+    assert!(ok, "{r}");
+    assert_eq!(r["members"].as_array().unwrap().len(), 128);
+    let (ok, e) = bots.swarm_control("t-boss", &json!({"room":r["room"],"action":"add","provider":"codex"})).await;
+    assert!(!ok && e["error"].as_str().unwrap().contains("128"), "{e}");
+}
 
 #[tokio::test] async fn a_swarm_of_three_peers_wakes_batches_claims_guards_and_ends_with_a_synthesis() {
     let (hub, bots, peers) = hub_of("three").await;

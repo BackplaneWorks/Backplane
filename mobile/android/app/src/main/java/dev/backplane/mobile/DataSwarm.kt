@@ -110,7 +110,7 @@ object SwarmParse {
 
 /** What the swarm UI decides, pure (tested in SwarmUiTest). */
 object SwarmUi {
-    const val MIN = 2; const val MAX = 8
+    const val MIN = 2; const val MAX = 128
     /** the swarms a project's list shows: active or paused, as the hub ordered them (newest first) */
     fun live(all: List<DSwarm>, project: String) = all.filter { it.project == project && (it.state == "active" || it.state == "paused") }
     fun ended(state: String) = state == "stopped" || state == "done"
@@ -484,7 +484,7 @@ private fun MemberPickRow(n: Int, pick: DSwarmPick, models: List<Pair<String, Li
 
 private fun loadModels(scope: kotlinx.coroutines.CoroutineScope, into: (List<Pair<String, List<DModel>>>) -> Unit) { scope.launch { runCatching { Swarms.models() }.onSuccess(into) } }
 
-/** New swarm, from a project: topic, goal, seed and 2 to 8 members; Start sends `swarm.create` and opens the swarm. */
+/** New swarm, from a project: topic, goal, seed and 2 to 128 members; Start sends `swarm.create` and opens the swarm. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NewSwarmSheet(project: String, close: () -> Unit, created: (String) -> Unit) {

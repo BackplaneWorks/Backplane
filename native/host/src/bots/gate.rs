@@ -2,7 +2,7 @@
 //! a bots' exchange) is bounded the same way. They replace the old fixed hop cap; the hop count is still carried and kept only as a backstop.
 use std::collections::HashSet;
 
-/// What the gate knows of one post (folded from RoomPosted in `world`): the newest `KEEP` of a room are kept.
+/// What the gate knows of one post (folded from RoomPosted in `world`): the newest `keep(members)` of a room are kept.
 #[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PostMeta {
     pub id: String,
@@ -25,6 +25,8 @@ impl PostMeta {
     pub fn fresh(&self) -> bool { self.person() || (self.hub() && self.has("resume")) }
 }
 pub const KEEP: usize = 64;
+/// Retain enough posts for two full rounds without expanding the similarity search.
+pub fn keep(members: usize) -> usize { KEEP.max(members * 2) }
 pub const TEXT: usize = 400;
 
 pub const TAGS: [&str; 6] = ["idea", "critique", "claim", "done", "question", "synthesis"];
@@ -39,6 +41,8 @@ pub struct Limits {
     pub chatter: usize,
     /// the circular guard looks at this many member posts and fires at this mean similarity
     pub circ_n: usize, pub circ_sim: f64,
+    /// Similar introductions by separate peers are not a conversation loop.
+    pub allow_intros: bool,
     /// every member idle this long (swarms)
     pub idle: u64,
     /// a hop this deep is held whatever the guards say (the old cap's safety net)
@@ -46,14 +50,27 @@ pub struct Limits {
     /// a member hears at most once in this many seconds (thread members)
     pub batch: u64,
 }
-pub const LIMITS: Limits = Limits { rate_n: 6, rate_win: 300, chatter: 12, circ_n: 8, circ_sim: 0.5, idle: 600, backstop: 30, batch: 20 };
+pub const LIMITS: Limits = Limits { rate_n: 6, rate_win: 300, chatter: 12, circ_n: 8, circ_sim: 0.5, allow_intros: false, idle: 600, backstop: 30, batch: 20 };
 /// Limits when `limits.budgets = off`: disables post-rate, consecutive-post chatter, and hop-backstop caps (0 = disabled).
 pub const UNLIMITED_LIMITS: Limits = Limits { rate_n: 0, chatter: 0, backstop: 0, ..LIMITS };
+
+pub fn room_limits(members: usize, budgets: bool) -> Limits {
+    let base = if budgets { LIMITS } else { UNLIMITED_LIMITS };
+    Limits {
+        chatter: if budgets { base.chatter.max(2 * members) } else { 0 },
+        allow_intros: members > base.circ_n,
+        ..base
+    }
+}
 
 /// A swarm's budget (`RoomSet.budget`); 0 is no limit.
 #[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Budget { #[serde(default)] pub posts: u64, #[serde(default)] pub turns: u64, #[serde(default)] pub tokens: u64 }
 pub const SWARM_BUDGET: Budget = Budget { posts: 300, turns: 120, tokens: 4_000_000 };
+/// Allow an initial turn and a follow-up per peer before the next post can trip the guard.
+pub fn swarm_budget(members: usize) -> Budget {
+    Budget { turns: SWARM_BUDGET.turns.max(2 * members as u64 + 1), ..SWARM_BUDGET }
+}
 impl Budget {
     /// Apply an optional JSON budget patch (`{posts?, turns?, tokens?}`): explicitly passing `0` clears a field to unlimited; omitted fields keep `self`.
     pub fn apply_patch(mut self, raw: Option<&serde_json::Value>) -> Budget {
@@ -103,11 +120,19 @@ pub fn shingles(t: &str) -> HashSet<u64> {
     if w.len() < 2 { return w.iter().map(|x| h(x)).collect() }
     w.windows(2).map(|p| h(&format!("{} {}", p[0], p[1]))).collect()
 }
-pub fn jaccard(a: &HashSet<u64>, b: &HashSet<u64>) -> f64 { if a.is_empty() && b.is_empty() { return 1.0 } let i = a.intersection(b).count() as f64; let u = a.union(b).count() as f64; if u == 0.0 { 0.0 } else { i / u } }
+pub fn jaccard(a: &HashSet<u64>, b: &HashSet<u64>) -> f64 { if a.is_empty() && b.is_empty() { return 1.0 } let i = a.intersection(b).count() as f64; let u = (a.len() + b.len()) as f64 - i; if u == 0.0 { 0.0 } else { i / u } }
 
 /// circular: the last `circ_n` member posts (since fresh) hold no progress, and each repeats an earlier post of the room (its best match among
 /// all posts kept before it) by `circ_sim` on average
 pub fn circular(posts: &[PostMeta], lim: &Limits) -> bool {
+    if lim.allow_intros {
+        // A burst of first posts isn't a loop, even if another peer posted twice earlier.
+        let fresh = since_fresh(posts);
+        let mut tail = HashSet::new();
+        let mut authors = fresh.iter().rev().filter(|p| !p.hub()).map(|p| &p.member);
+        if authors.by_ref().take(lim.circ_n).all(|m| tail.insert(m)) && !authors.any(|m| tail.contains(m)) { return false }
+    }
+    let posts = &posts[posts.len().saturating_sub(KEEP + 1)..];
     let all: Vec<&PostMeta> = posts.iter().filter(|p| !p.hub()).collect();
     let fresh = since_fresh(posts).iter().filter(|p| !p.hub()).count();
     if fresh < lim.circ_n || all.len() < lim.circ_n + 1 { return false }
@@ -197,6 +222,31 @@ mod tests {
     const L: Limits = LIMITS;
     const NONE: Budget = Budget { posts: 0, turns: 0, tokens: 0 };
 
+    #[test]
+    fn swarm_colors_and_guards_cover_two_full_rounds() {
+        assert_eq!(color(usize::MAX), COLORS[COLORS.len() - 1]);
+        assert_eq!(room_limits(3, true), LIMITS);
+        for n in [64, 128] {
+            let lim = room_limits(n, true);
+            assert_eq!(lim.chatter, n * 2);
+            assert!(keep(n) >= lim.chatter);
+            assert_eq!(room_limits(n, false).chatter, 0);
+            let mut posts = Vec::new();
+            for i in 0..n {
+                assert_eq!(color(i), color(i + COLORS.len()));
+                let next = p("", &format!("thread:{i}"), &["idea"], "starting a review", 100);
+                assert_eq!(verdict(&posts, &next, false, 1, &NONE, &NONE, &lim), Verdict::Live);
+                posts.push(next);
+            }
+            assert_eq!(verdict(&posts, &posts[0], false, 1, &NONE, &NONE, &lim), Verdict::Pause("circular"));
+            let distinct: Vec<_> = (0..n * 2).map(|i| p("", &format!("thread:{}", i % n), &["idea"], &format!("idea-{i}x"), 100)).collect();
+            let last = distinct.len() - 1;
+            assert_eq!(verdict(&distinct[..last-1], &distinct[last-1], false, 1, &NONE, &NONE, &lim), Verdict::Live);
+            assert_eq!(verdict(&distinct[..last], &distinct[last], false, 1, &NONE, &NONE, &lim), Verdict::Pause("chatter"));
+            assert!(pause_text("chatter", &lim).contains(&(2 * n).to_string()));
+            assert_eq!(verdict(&distinct[..last], &p("", "thread:0", &["claim"], "mine", 100), false, 1, &NONE, &NONE, &lim), Verdict::Live);
+        }
+    }
     #[test] fn the_rate_guard_refuses_a_seventh_post_in_five_minutes_and_lets_it_through_after() {
         let posts: Vec<PostMeta> = (0..6).map(|i| p(&format!("p{i}"), "thread:a", &["idea"], &format!("thought number {i} about pumps"), 100 + i)).collect();
         assert!(matches!(verdict(&posts, &p("x", "thread:a", &[], "one more", 110), false, 1, &NONE, &NONE, &L), Verdict::Refuse(_)));

@@ -73,7 +73,7 @@ check(xl.swarms[0].spans == "2 on Desk · offline" && xl.machines.count == 2 && 
 
 // the state line's controls, as the desktop's room page offers them
 check(Swarm.actions("active") == ["pause", "stop"] && Swarm.actions("paused") == ["resume", "stop"] && Swarm.actions("done") == [] && Swarm.actions("stopped") == [], "actions")
-check(Swarm.canEditMembers("active", count: 3) == (true, true) && Swarm.canEditMembers("paused", count: 8) == (false, true) && Swarm.canEditMembers("done", count: 3) == (false, false), "members can change while it lives")
+check(Swarm.canEditMembers("active", count: 3) == (true, true) && Swarm.canEditMembers("paused", count: 128) == (false, true) && Swarm.canEditMembers("done", count: 3) == (false, false), "members can change while it lives")
 
 // New swarm: providers with a model the hub can run, rows, what is sent
 let models = try! JSONDecoder().decode(DModelsList.self, from: Data(#"{"models":{"codex":[],"claude":[{"value":"opus","label":"Opus 5.5","ok":true,"why":""}],"grok":[{"value":"g4","label":"g4","ok":false,"why":"no CLI"}],"antigravity":[{"value":"gemini","ok":true}]}}"#.utf8)).models
@@ -82,7 +82,8 @@ check(models["antigravity"]?[0].label == "gemini", "a model with no label shows 
 check(Swarm.draft(models).provider == "antigravity" && Swarm.draft([:]).provider == "", "a new row takes the first provider")
 let two = [DSwarmMemberDraft(provider: "claude", model: "opus", role: " critic "), DSwarmMemberDraft(provider: "antigravity")]
 check(Swarm.canCreate(topic: "debounce", members: two), "a topic and two members")
-check(!Swarm.canCreate(topic: "  ", members: two) && !Swarm.canCreate(topic: "x", members: [two[0]]) && !Swarm.canCreate(topic: "x", members: Array(repeating: two[0], count: 9)), "no topic, one or nine members")
+check(!Swarm.canCreate(topic: "  ", members: two) && !Swarm.canCreate(topic: "x", members: [two[0]]) && !Swarm.canCreate(topic: "x", members: Array(repeating: two[0], count: 129)), "no topic, one or too many members")
+check(Swarm.canCreate(topic: "x", members: Array(repeating: two[0], count: 128)), "128 members fit")
 check(!Swarm.canCreate(topic: "x", members: [two[0], DSwarmMemberDraft()]), "every member needs a provider")
 let p = Swarm.createParams(project: "p", topic: " debounce ", goal: "", seed: "It bounces.", members: two)
 check(p["project"] as? String == "p" && p["topic"] as? String == "debounce" && p["goal"] == nil && p["seed"] as? String == "It bounces.", "create params", p)
