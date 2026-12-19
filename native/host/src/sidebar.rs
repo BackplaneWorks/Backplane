@@ -164,14 +164,40 @@ fn tree_before(a: (&str, &Thread), b: (&str, &Thread)) -> std::cmp::Ordering { (
 
 struct Row<'a> { id: &'a str, t: &'a Thread, depth: usize, expanded: bool, children: usize }
 
-/// Tree.rows: the roots in the order given, each followed (when open) by its children, depth first
+/// Tree.rows: the roots in the order given, each followed (when open) by its children, depth first.
+/// Pre-collects `selected`'s ancestors and the sparse `thread.tree.*` overrides once instead of doing
+/// per-row `format!` + 150k-entry `BTreeMap` lookups and repeated ancestor walks.
 fn tree_rows<'a>(st: &'a State, roots: &[&'a str], selected: &str, kids_by: &HashMap<&'a str, Vec<&'a str>>) -> Vec<Row<'a>> {
-    let mut out = vec![]; let mut stack: Vec<(&str, usize)> = roots.iter().rev().map(|r| (*r, 0)).collect();
+    let mut selected_ancestors: Vec<&str> = Vec::new();
+    if !selected.is_empty() {
+        let mut cur = selected;
+        for _ in 0..64 {
+            if cur.is_empty() { break }
+            let p = display_parent(st, cur);
+            if p.is_empty() { break }
+            selected_ancestors.push(p);
+            cur = p;
+        }
+    }
+    let tree_overrides: HashMap<&str, bool> = st.settings_prefix("thread.tree.")
+        .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("thread.tree.").map(|id| (id, v == "1"))).flatten())
+        .collect();
+    let has_overrides = !tree_overrides.is_empty();
+    let has_anc = !selected_ancestors.is_empty();
+    let mut out = Vec::with_capacity(roots.len());
+    let mut stack: Vec<(&str, usize)> = roots.iter().rev().map(|r| (*r, 0)).collect();
     let mut fuel = 1 + st.threads.len();
     while let Some((id, depth)) = stack.pop() {
         if fuel == 0 { break } fuel -= 1;
         let kids: &[&str] = kids_by.get(id).map(|v| v.as_slice()).unwrap_or(&[]);
-        let open = tree_open(st, id, selected);
+        let open = if has_overrides {
+            match tree_overrides.get(id) {
+                Some(&v) => v,
+                None => has_anc && selected_ancestors.contains(&id),
+            }
+        } else {
+            has_anc && selected_ancestors.contains(&id)
+        };
         out.push(Row { id, t: &st.threads[id], depth, expanded: open, children: kids.len() });
         if open { for k in kids.iter().rev() { stack.push((k, depth + 1)); } }
     }
@@ -791,6 +817,8 @@ impl Plan<'_> {
             let mut a: Vec<&str> = sh.hidden.iter().copied().filter(|id| st.threads[*id].archived && !st.threads[*id].deleted).collect();
             a.sort_by(|a, b| rank(&st.threads[*b]).cmp(&rank(&st.threads[*a])));
             let n = a.len(); (a, n)
+        } else if !p.proj_has_kid {
+            (vec![], sh.hidden.len())
         } else {
             (vec![], sh.hidden.iter().filter(|id| st.threads[**id].archived && !st.threads[**id].deleted).count())
         };
@@ -1243,6 +1271,83 @@ mod bounded_tests {
         }
         let avg_ms = t0.elapsed().as_secs_f64() * 1000.0 / 20.0;
         eprintln!("SIDEBAR_PLAN_BENCH: 5k_threads_50_projs_ordered avg={avg_ms:.2}ms");
+    }
+
+    #[test]
+    fn tree_rows_fast_parity_and_bench() {
+        let mut st = State::new();
+        st.lean = true;
+        let now = 2_000_000u64;
+        st.apply(&json!({"$":"ProjectCreated","id":"p0","title":"Main","root":"/p0","at":100}));
+        // Seed 150,000 realistic settings (matching live hub scale) + sparse thread.tree.* overrides
+        for i in 0..150_000u32 {
+            st.settings.insert(format!("tok.t.t{i:06}"), "1/100/0/0/100/0/100/1/1".into());
+        }
+        let mut roots_vec: Vec<String> = Vec::with_capacity(4000);
+        let mut kids_owned: HashMap<String, Vec<String>> = HashMap::new();
+        for i in 0..4000u32 {
+            let tid = format!("tr-{i:04}");
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p0","title":format!("Thread {i}"),"at":now - 1000 + i as u64}));
+            roots_vec.push(tid.clone());
+            if i < 20 {
+                let kid = format!("tk-{i:04}");
+                st.apply(&json!({"$":"ThreadCreated","id":kid,"project":"p0","title":format!("Kid {i}"),"at":now - 500 + i as u64}));
+                st.apply(&json!({"$":"ThreadParentSet","id":kid,"parent":tid,"at":now - 500 + i as u64}));
+                kids_owned.entry(tid).or_default().push(kid);
+            }
+        }
+        st.settings.insert("thread.tree.tr-0001".into(), "1".into());
+        st.settings.insert("thread.tree.tr-0002".into(), "0".into());
+        st.settings.insert("thread.tree.tr-0003".into(), "".into());
+        let selected = "tk-0003"; // child of tr-0003 -> tr-0003 must auto-open via ancestor
+
+        let roots: Vec<&str> = roots_vec.iter().map(String::as_str).collect();
+        let kids_by: HashMap<&str, Vec<&str>> = kids_owned.iter()
+            .map(|(k, v)| (k.as_str(), v.iter().map(String::as_str).collect()))
+            .collect();
+
+        // Legacy reference implementation (per-row tree_open with format! + BTreeMap lookup + ancestor walk)
+        fn tree_rows_legacy<'a>(st: &'a State, roots: &[&'a str], selected: &str, kids_by: &HashMap<&'a str, Vec<&'a str>>) -> Vec<Row<'a>> {
+            let mut out = vec![];
+            let mut stack: Vec<(&str, usize)> = roots.iter().rev().map(|r| (*r, 0)).collect();
+            let mut fuel = 1 + st.threads.len();
+            while let Some((id, depth)) = stack.pop() {
+                if fuel == 0 { break } fuel -= 1;
+                let kids: &[&str] = kids_by.get(id).map(|v| v.as_slice()).unwrap_or(&[]);
+                let open = tree_open(st, id, selected);
+                out.push(Row { id, t: &st.threads[id], depth, expanded: open, children: kids.len() });
+                if open { for k in kids.iter().rev() { stack.push((k, depth + 1)); } }
+            }
+            out
+        }
+
+        let legacy = tree_rows_legacy(&st, &roots, selected, &kids_by);
+        let fast = tree_rows(&st, &roots, selected, &kids_by);
+        fn sig<'a>(rows: &[Row<'a>]) -> Vec<(&'a str, usize, bool, usize)> {
+            rows.iter().map(|r| (r.id, r.depth, r.expanded, r.children)).collect()
+        }
+        assert_eq!(sig(&fast), sig(&legacy), "optimized tree_rows must match legacy byte-for-byte");
+        assert!(fast.iter().any(|r| r.id == "tk-0001" && r.depth == 1), "explicit thread.tree=1 must expand");
+        assert!(!fast.iter().any(|r| r.id == "tk-0002"), "explicit thread.tree=0 must stay collapsed");
+        assert!(fast.iter().any(|r| r.id == "tk-0003" && r.depth == 1), "selected child's ancestor must auto-expand");
+
+        let iters = 50u32;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(tree_rows_legacy(&st, &roots, selected, &kids_by));
+        }
+        let legacy_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(tree_rows(&st, &roots, selected, &kids_by));
+        }
+        let fast_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "TREE_ROWS_BENCH (4k roots, 150k settings): legacy={legacy_ms:.3}ms/op -> fast={fast_ms:.3}ms/op ({:.1}x)",
+            legacy_ms / fast_ms.max(0.0001)
+        );
     }
 
 }

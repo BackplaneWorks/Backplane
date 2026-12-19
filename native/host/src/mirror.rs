@@ -22,20 +22,43 @@ pub struct Mirrors { st: RwLock<HashMap<String, State>>, names: OnceLock<Names>,
     /// each linked machine's `models` info JSON string (from `/far/ws` `hello`/`models` or `machine_list`), by link id
     models: RwLock<HashMap<String, String>>,
     /// moves when what the merged rows are made of moves (an origin learned, a machine away or back): `publish` redraws the clients then
-    gen: std::sync::atomic::AtomicU64, published: std::sync::atomic::AtomicU64 }
+    gen: std::sync::atomic::AtomicU64,
+    /// moves only when mirror state read by `view.enrich` / `view_bots_meta` changes (`here`, `away`, `forget`/`clear`, or mirrored `BotSet`/`BotDeleted`)
+    enrich_gen: std::sync::atomic::AtomicU64,
+    published: std::sync::atomic::AtomicU64 }
 
 impl Mirrors {
     pub fn set_names(&self, n: Names) { let _ = self.names.set(n); }
     /// This machine's name as the linked machines know it (`botnet::name`), for the sidebar's machine switcher.
-    pub fn set_here(&self, name: &str) { *self.here.write().unwrap() = name.to_string(); self.gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+    pub fn set_here(&self, name: &str) {
+        let mut g = self.here.write().unwrap();
+        if *g == name { return; }
+        *g = name.to_string();
+        drop(g);
+        self.gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     pub fn here(&self) -> String { self.here.read().unwrap().clone() }
     /// Monotonic generation bumped when origins, rels, away status, or `here` changes.
     pub fn generation(&self) -> u64 { self.gen.load(std::sync::atomic::Ordering::Relaxed) }
+    /// Narrower generation bumped only when `here`, `away`, mirror link membership, or mirrored bots change (used by `ENRICH_CACHE` and `VIEW_BOTS_META_CACHE`).
+    pub fn enrich_generation(&self) -> u64 { self.enrich_gen.load(std::sync::atomic::Ordering::Relaxed) }
     /// Fold renamed events of one link.
     pub fn fold(&self, link: &str, events: &[Value]) {
-        let mut g = self.st.write().unwrap();
-        let st = g.entry(link.to_string()).or_insert_with(|| { let mut s = State::new(); s.lean = true; s });
-        for e in events { st.apply(e); }
+        let mut bot_changed = false;
+        {
+            let mut g = self.st.write().unwrap();
+            let st = g.entry(link.to_string()).or_insert_with(|| { let mut s = State::new(); s.lean = true; s });
+            for e in events {
+                if matches!(e["$"].as_str(), Some("BotSet" | "BotDeleted" | "UberSet")) {
+                    bot_changed = true;
+                }
+                st.apply(e);
+            }
+        }
+        if bot_changed {
+            self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     /// Whether the mirror of `link` holds that machine's bot `bot` (its own id there), live.
     pub fn has_bot(&self, link: &str, bot: &str) -> bool { self.st.read().unwrap().get(link).map_or(false, |s| s.bots_nav.contains_key(&format!("{link}~{bot}")) || s.bots_nav.contains_key(bot)) }
@@ -47,7 +70,11 @@ impl Mirrors {
         g.values().find(|s| s.threads.get(id).map_or(false, |t| !t.deleted)).map(f)
     }
     /// A link's history was replaced.
-    pub fn forget(&self, link: &str) { self.st.write().unwrap().remove(link); }
+    pub fn forget(&self, link: &str) {
+        if self.st.write().unwrap().remove(link).is_some() {
+            self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     /// Record a linked machine's `models` info JSON string. Returns `true` when it changed.
     pub fn set_models(&self, link: &str, models: &str) -> bool {
         const MAX_MODELS_BYTES: usize = 512 << 10;
@@ -67,7 +94,14 @@ impl Mirrors {
         if self.models.write().unwrap().remove(link).is_some() { self.bump(); }
     }
     /// Every mirror is given again after a rebuild.
-    pub fn clear(&self) { self.st.write().unwrap().clear(); }
+    pub fn clear(&self) {
+        let mut g = self.st.write().unwrap();
+        if !g.is_empty() {
+            g.clear();
+            drop(g);
+            self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     /// `(link, thread count, project count)` of what is folded, for tests and diagnostics.
     pub fn counts(&self) -> Vec<(String, usize, usize)> {
         let mut v: Vec<_> = self.st.read().unwrap().iter().map(|(l, s)| (l.clone(), s.threads.len(), s.projects.len())).collect(); v.sort(); v
@@ -289,10 +323,10 @@ pub fn unify(local: &[(String, String)], far: &[(String, String)]) -> HashMap<St
 
 impl Mirrors {
     /// The origins a linked machine says its projects have (machine_list's `origin`), by the mirror's id `<link>~<id>`; replaces that link's.
-    pub fn set_origins(&self, link: &str, projects: &[(String, String)]) { self.set_origins_keyed(link, &projects.iter().map(|(i, o)| (i.clone(), o.clone(), String::new())).collect::<Vec<_>>()) }
+    pub fn set_origins(&self, link: &str, projects: &[(String, String)]) { let _ = self.set_origins_keyed(link, &projects.iter().map(|(i, o)| (i.clone(), o.clone(), String::new())).collect::<Vec<_>>()); }
     /// `set_origins` with the key each project has on its machine (`present::merged::key_of`): an origin key names the project's folder inside
     /// its repository after the origin (`github.com/o/r/boards/a`), which is kept as its `rel`. A machine of 0.16.0 or older sends the origin alone.
-    pub fn set_origins_keyed(&self, link: &str, projects: &[(String, String, String)]) {
+    pub fn set_origins_keyed(&self, link: &str, projects: &[(String, String, String)]) -> bool {
         let pre = format!("{link}~");
         let moved = { let mut r = self.rels.write().unwrap();
           let mine = |r: &HashMap<String, String>| { let mut v: Vec<(String, String)> = r.iter().filter(|(k, _)| k.starts_with(&pre)).map(|(k, v)| (k.clone(), v.clone())).collect(); v.sort(); v };
@@ -305,7 +339,9 @@ impl Mirrors {
         g.retain(|k, _| !k.starts_with(&pre));
         for (id, o) in projects { if !o.is_empty() { g.insert(format!("{pre}{id}"), o.clone()); } }
         let after: Vec<(String, String)> = { let mut v: Vec<_> = g.iter().filter(|(k, _)| k.starts_with(&pre)).map(|(k, v)| (k.clone(), v.clone())).collect(); v.sort(); v };
-        if self.known.write().unwrap().insert(link.to_string()) || before != after || moved { self.bump() }
+        let changed = self.known.write().unwrap().insert(link.to_string()) || before != after || moved;
+        if changed { self.bump(); }
+        changed
     }
     /// A mirrored project's origin: "" when its machine said it has none, `UNKNOWN` ("?") while that machine has not said yet (asked at once:
     /// `present::merged` never keys such a project by machine/id, which would show one repository twice; it takes the registry's key or waits).
@@ -320,7 +356,7 @@ impl Mirrors {
     pub fn rel(&self, far_id: &str) -> String { self.rels.read().unwrap().get(far_id).cloned().unwrap_or_default() }
     /// Whether a linked machine answered when last asked (the origin watch asks each one every minute).
     pub fn set_away(&self, link: &str, away: bool) { let mut g = self.away.write().unwrap(); let was = g.contains(link); if away { g.insert(link.to_string()); } else { g.remove(link); }
-        { let mut at = self.away_at.write().unwrap(); if !away { at.remove(link); } else if !was { at.insert(link.to_string(), crate::hub::now_ms()); } } if was != away { eprintln!("machines: {link} {}", if away { "is away" } else { "answers" }); drop(g); self.bump() } }
+        { let mut at = self.away_at.write().unwrap(); if !away { at.remove(link); } else if !was { at.insert(link.to_string(), crate::hub::now_ms()); } } if was != away { eprintln!("machines: {link} {}", if away { "is away" } else { "answers" }); drop(g); self.bump(); self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed); } }
     /// Since when `link` has not answered (unix ms), None while it answers.
     pub fn away_since(&self, link: &str) -> Option<u64> { if !self.away.read().unwrap().contains(link) { return None } Some(self.away_at.read().unwrap().get(link).copied().unwrap_or(0)) }
     pub fn bump(&self) { self.gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
@@ -443,12 +479,14 @@ fn live_chips_with(names: &[(String, String)], away: &std::collections::HashSet<
     }
 }
 /// A machine's origins as its own registry rows say them (`registry.put` from it: the path that works when this hub cannot call it).
-impl Mirrors { pub fn origins_from_rows(&self, link: &str, rows: &Value) {
+impl Mirrors { pub fn origins_from_rows(&self, link: &str, rows: &Value) -> bool {
     let ps = keyed_rows(&rows["projects"]);
     if rows["projects"].is_array() {
         let mut versions = self.registry_versions.lock().unwrap();
         *versions.entry(link.to_owned()).or_default() += 1;
         self.set_origins_keyed(link, &ps)
+    } else {
+        false
     }
 } }
 /// `[{id, origin, key}]` (machine_list's projects, a registry row's) as `(id, origin, key)`.
