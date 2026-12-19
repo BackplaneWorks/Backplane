@@ -255,11 +255,11 @@ pub fn line(w: &World, hit: &Hit, word: &str) -> String {
     }
 }
 /// Context-aware reference line for thread `sel`: when a bot/assistant thread receives a `%project` reference,
-/// tell it explicitly to work inside that project's folder or launch a thread in it rather than writing files into its own bot worktree (#2410).
+/// tell it to build there through a thread launched in that project (whose design files are committed from there), never by writing files into its own bot worktree (#2410).
 pub fn line_for(w: &World, sel: &str, hit: &Hit, word: &str) -> String {
     let base = line(w, hit, word);
     if hit.kind == "project" && !w.bot(sel).is_empty() {
-        format!("{base} To work in this project, put its files under that folder or use thread_launch with project \"{}\"; do not create its files in your own bot worktree.", hit.id)
+        format!("{base} To build in this project, use thread_launch with project \"{}\" (its design files are committed from there); do not create its files in your own bot worktree.", hit.id)
     } else {
         base
     }
