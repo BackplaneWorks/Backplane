@@ -6798,3 +6798,6 @@ sandbox.projects.note = A project can have a profile of its own. Default follows
 sandbox.headline.off = Not sandboxed: the sandbox is off.
 sandbox.headline.blocked = Blocked: Strict cannot be enforced on this machine, so agents do not start.
 sandbox.not.enforced = Not enforced
+
+ios.island.overdue = Update overdue
+ios.island.outdated = Stale

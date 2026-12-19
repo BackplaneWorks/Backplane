@@ -100,7 +100,7 @@ private struct Detail: View {
                             HStack {
                                 Text(status.lines[1].title).lineLimit(1).truncationMode(.middle)
                                 Spacer(minLength: 4)
-                                if status.running > 2 { Text("+\(status.running - 2) more") }
+                                if status.running > 2 { Text(Tr.ios_island_more(n: status.running - 2)) }
                             }.font(.caption.bold()).foregroundStyle(status.tint)
                         }
                     }
@@ -117,7 +117,7 @@ struct IslandWidget: Widget {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 7) {
                     Image(systemName: ctx.isStale ? "clock.badge.exclamationmark" : s.symbol).foregroundStyle(ctx.isStale ? .gray : s.tint)
-                    Text(Tr.t(ctx.isStale ? "Update overdue" : s.headline))
+                    Text(ctx.isStale ? Tr.k("ios.island.overdue") : Tr.t(s.headline))
                         .font(.subheadline.bold()).lineLimit(1)
                     if s.running > 0 {
                         Text(s.countLabel).font(.caption.bold().monospacedDigit())
@@ -135,7 +135,7 @@ struct IslandWidget: Widget {
             let s = ctx.state
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label(ctx.isStale ? "Stale" : s.countLabel, systemImage: ctx.isStale ? "clock.badge.exclamationmark" : s.symbol)
+                    Label(ctx.isStale ? Tr.k("ios.island.outdated") : s.countLabel, systemImage: ctx.isStale ? "clock.badge.exclamationmark" : s.symbol)
                         .foregroundStyle(ctx.isStale ? .gray : s.tint).font(.caption.bold()).padding(.leading, 10)
                 }
                 DynamicIslandExpandedRegion(.trailing) { Elapsed(status: s).padding(.trailing, 14) }
