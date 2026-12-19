@@ -82,10 +82,18 @@ bo_env() { local v; for v in $(compgen -e); do
 # bo_sync ID ROOT JOB: the worktree at ROOT, exactly, in ~/ws/src on the box (prune + throttled disk guard in one exec round-trip)
 bo_sync() { local id=$1 root=$2 job=$3 lf rc=0 out every=${BP_BOAT_GUARD_EVERY:-300}
   lf=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-list.XXXXXX") || return 1
-  git -C "$root" ls-files -z --cached --others --exclude-standard > "$lf" || { rm -f "$lf"; return 1; }
-  rsync -rlp --checksum --no-times --ignore-missing-args --from0 --files-from="$lf" -e "$BO_HERE/boat-ssh.sh" "$root/" "$id:/home/user/ws/src/" > /dev/null || rc=$?
+  # --cached includes unstaged deletions. Subtract the R records before
+  # sending either list, even when the whole parent directory disappeared.
+  (set -o pipefail
+   git -C "$root" ls-files -zt --cached --deleted --others --exclude-standard |
+     python3 -IS -c 'import sys
+rows = sys.stdin.buffer.read().split(b"\0")
+deleted = {r[2:] for r in rows if r.startswith(b"R ")}
+sys.stdout.buffer.writelines(r[2:]+b"\0" for r in rows if r and r[2:] not in deleted)' > "$lf"
+  ) || { rm -f "$lf"; return 1; }
+  rsync -dlp --checksum --no-times --from0 --files-from="$lf" -e "$BO_HERE/boat-ssh.sh" "$root/" "$id:/home/user/ws/src/" > /dev/null || rc=$?
   if [ "$rc" = 0 ]; then
-    local cmd="mkdir -p ~/.bpjobs/$job && echo $(gzip -c "$lf" | base64 -w0) | base64 -d | gunzip > ~/.bpjobs/$job/list && python3 -I ~/ws/src/scripts/boat-prune.py ~/ws/src ~/.bpjobs/$job/list"
+    local cmd="mkdir -p ~/.bpjobs/$job && echo $(gzip -c "$lf" | base64 -w0) | base64 -d | gunzip > ~/.bpjobs/$job/list && python3 -IS ~/ws/src/scripts/boat-prune.py ~/ws/src ~/.bpjobs/$job/list"
     cmd="$cmd && { now=\$(date +%s); last=\$(cat ~/.bpjobs/.guard-ts 2>/dev/null || echo 0); if [ \$((now - last)) -ge $every ]; then echo \$now > ~/.bpjobs/.guard-ts; python3 -I ~/ws/src/scripts/boat-disk.py guard --high ${BP_BOAT_DISK_HIGH:-70} --low ${BP_BOAT_DISK_LOW:-55} || true; fi; }"
     out=$(bo_b exec "$id" --json --timeout 900 "$cmd" 2>/dev/null) || rc=$?
     if [ "$rc" = 0 ]; then
@@ -113,16 +121,36 @@ bo_run() { local id=$1 job=$2 cwd=$3 body=$4 s
              # agent CLIs a job installed in the home go (scripts/boat-agents-clean.sh; Boat's own stay, warned about): one that cannot go makes the box unusable (98)
              echo '[ ! -f ~/ws/src/scripts/boat-agents-clean.sh ] || bash ~/ws/src/scripts/boat-agents-clean.sh || exit 98'
              printf 'cd ~/ws/src/%q || exit 96\n' "$cwd"; printf '%s\n' "$body"; })
-  bo_b exec "$id" --timeout 60 "echo $(printf '%s\n' "$s" | base64 -w0) | base64 -d > ~/.bpjobs/$job/run.sh" > /dev/null || return 98
-  python3 -I "$BO_HERE/boat-run.py" "$id" bash "/home/user/.bpjobs/$job/run.sh" & BO_PID=$!
+  # Stage the script in the detached command itself. Keep run.sh for diagnostics
+  # and exec bash so cancellation and the command exit status still reach boat-run.
+  local encoded
+  encoded=$(printf '%s\n' "$s" | base64 -w0) || return 98
+  python3 -I "$BO_HERE/boat-run.py" "$id" "echo $encoded | base64 -d > ~/.bpjobs/$job/run.sh || exit 98; exec bash ~/.bpjobs/$job/run.sh" & BO_PID=$!
   trap 'kill -TERM "$BO_PID" 2>/dev/null; wait "$BO_PID" 2>/dev/null; exit 143' TERM HUP; trap 'kill -INT "$BO_PID" 2>/dev/null; wait "$BO_PID" 2>/dev/null; exit 130' INT
   wait "$BO_PID"; local rc=$?; trap - TERM HUP INT; [ "$rc" = 97 ] && { bo_say "lost the connection to $id; running locally instead"; return 98; }; return "$rc"; }
 
 # bo_pull ID JOB REMOTEBASE LOCALBASE [BASIS]: the files listed in the job's `artifacts` (paths relative to REMOTEBASE), verified against the job's `sha256`, into LOCALBASE
 bo_pull() { local id=$1 job=$2 rb=$3 lb=$4 lf sf rc=0
-  lf=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-art.XXXXXX"); sf=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-sha.XXXXXX")
-  bo_b exec "$id" --json --timeout 60 "cat ~/.bpjobs/$job/artifacts" 2>/dev/null | bo_py 'import sys,json;sys.stdout.write(json.load(sys.stdin)["stdout"])' > "$lf"
-  bo_b exec "$id" --json --timeout 60 "cat ~/.bpjobs/$job/sha256" 2>/dev/null | bo_py 'import sys,json;sys.stdout.write(json.load(sys.stdin)["stdout"])' > "$sf"
+  lf=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-art.XXXXXX") || return 99
+  sf=$(mktemp "${BP_TMP:-${TMPDIR:-/tmp}}/bo-sha.XXXXXX") || { rm -f "$lf"; return 99; }
+  # One exec. A slash alone cannot be a relative artifact name. Require both
+  # delimiters so a missing or truncated response cannot look like an empty build.
+  local out
+  if ! out=$(bo_b exec "$id" --json --timeout 60 "cd ~/.bpjobs/$job && cat artifacts && echo / && cat sha256 && echo /") ||
+     ! printf '%s\n' "$out" | bo_out | bo_py 'import re, sys
+parts = sys.stdin.buffer.read().split(b"/\n")
+if len(parts) != 3: sys.exit(1)
+files, hashes, end = parts
+names = files.splitlines()
+if end or any(not p or p.startswith(b"/") or b".." in p.split(b"/") for p in names):
+    sys.exit(1)
+lines = hashes.splitlines()
+if len(names) != len(lines) or any(not re.fullmatch(b"[0-9a-f]{64}  ", h[:66]) or h[66:] != p for h,p in zip(lines,names)):
+    sys.exit(1)
+open(sys.argv[1], "wb").write(files)
+open(sys.argv[2], "wb").write(hashes)' "$lf" "$sf"; then
+    bo_say "could not verify artifact manifest"; rm -f "$lf" "$sf"; return 99
+  fi
   [ -s "$lf" ] || { rm -f "$lf" "$sf"; return 0; }
   mkdir -p "$lb"
   local -a delta=()
