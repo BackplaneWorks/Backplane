@@ -36,7 +36,7 @@ function createHarness() {
   const refreshedQueues: string[] = [];
   const revokedUrls: string[] = [];
   const rpcCalls: Array<{ method: string; params: Record<string, unknown>; defer: Deferred<{ entry?: EntryItem }> }> = [];
-  const uploadCalls: Array<{ threadId: string; file: File; defer: Deferred<{ name: string; path: string }> }> = [];
+  const uploadCalls: Array<{ threadId: string; file: File; name?: string; defer: Deferred<{ name: string; path: string }> }> = [];
   const pendingSends: Promise<void>[] = [];
 
   const textarea = {
@@ -76,9 +76,9 @@ function createHarness() {
             queuePlainText: () => {},
             upsertEntry: (entry) => upserted.push(entry),
             removeEntry: (id) => removed.push(id),
-            uploadAttachedFile: (threadId, file) => {
+            uploadAttachedFile: (threadId, file, name) => {
               const d = deferred<{ name: string; path: string }>();
-              uploadCalls.push({ threadId, file, defer: d });
+              uploadCalls.push({ threadId, file, name, defer: d });
               return d.promise;
             },
             rpc: <T>(method: string, params: Record<string, unknown>) => {
@@ -352,5 +352,51 @@ describe("sendMessage + ComposerView.submit draft preservation (issue #2566)", (
     expect(h.composer.restoreDraftIfEmpty("/compact")).toBe(true);
     expect(h.textarea.value).toBe("/compact");
     expect(h.draftChanges).toEqual(["/compact"]);
+  });
+
+  test("a PDF goes as the original file: chip before send, POST /attach, then its path in the message (#2556)", async () => {
+    const h = createHarness();
+    const pdf = new File(["%PDF-1.7"], "LM358 datasheet.pdf", { type: "application/pdf" });
+    const untyped = new File(["%PDF-1.4"], "errata.pdf", { type: "" });
+    const unnamed = new File(["%PDF-1.5"], "", { type: "application/pdf" });
+    (h.composer as unknown as { addFiles: (f: File[]) => void }).addFiles([pdf, untyped, unnamed]);
+    const pending = h.composer.getAttachments();
+    expect(pending.map((a) => [a.name, a.mime, a.data, a.file])).toEqual([
+      ["LM358 datasheet.pdf", "application/pdf", "", pdf],
+      ["errata.pdf", "application/pdf", "", untyped],
+      ["document-3.pdf", "application/pdf", "", unnamed],
+    ]);
+    // a file, not a picture: no [Image n] token is written into the draft
+    expect(h.textarea.value).toBe("");
+
+    h.composer.setDraft("Check U3 against this");
+    h.submit();
+    expect(h.composer.getAttachments()).toEqual([]);
+    // the bubble shows the file names while the upload runs
+    expect(h.upserted[0].attachments?.map((a) => [a.name, a.mime])).toEqual([
+      ["LM358 datasheet.pdf", "application/pdf"],
+      ["errata.pdf", "application/pdf"],
+      ["document-3.pdf", "application/pdf"],
+    ]);
+    expect(h.uploadCalls.map((c) => [c.threadId, c.file, c.name])).toEqual([["thread-1", pdf, "LM358 datasheet.pdf"]]);
+    h.uploadCalls[0].defer.resolve({ name: pdf.name, path: "/h/attachments/thread-1/k1-LM358 datasheet.pdf" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(h.uploadCalls.map((c) => c.file)).toEqual([pdf, untyped]);
+    h.uploadCalls[1].defer.resolve({ name: untyped.name, path: "/h/attachments/thread-1/k2-errata.pdf" });
+    await new Promise((r) => setTimeout(r, 0));
+    // a PDF the clipboard gave no name uploads under its chip's name, so the hub keeps it a PDF (not the video fallback)
+    expect(h.uploadCalls[2].name).toBe("document-3.pdf");
+    h.uploadCalls[2].defer.resolve({ name: "document-3.pdf", path: "/h/attachments/thread-1/k3-document-3.pdf" });
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(h.rpcCalls).toHaveLength(1);
+    expect(h.rpcCalls[0].method).toBe("message.send");
+    expect(h.rpcCalls[0].params.text).toBe(
+      "Check U3 against this\n\n[attachment: /h/attachments/thread-1/k1-LM358 datasheet.pdf]\n[attachment: /h/attachments/thread-1/k2-errata.pdf]\n[attachment: /h/attachments/thread-1/k3-document-3.pdf]",
+    );
+    expect(h.rpcCalls[0].params.attachments).toBeUndefined();
+    h.rpcCalls[0].defer.resolve({});
+    await Promise.all(h.pendingSends);
+    expect(h.errors).toHaveLength(0);
   });
 });

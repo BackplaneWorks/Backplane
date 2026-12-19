@@ -5492,7 +5492,7 @@ web.chat.answer.placeholder	Type answer…	回答を入力…	Escribe una respue
 web.chat.answer.btn	Answer	回答	Responder
 web.chat.answered	Answered: {answer}	回答済み: {answer}	Respondido: {answer}
 web.chat.review.mode	Review mode	レビューモード	Modo de revisión
-web.composer.attach	Attach image	画像を添付	Adjuntar imagen
+web.composer.attach	Attach file	ファイルを添付	Adjuntar archivo
 web.composer.voice	Voice dictation	音声入力	Dictado por voz
 web.composer.unsupported	Unsupported image type: {type}	未対応の画像形式です: {type}	Tipo de imagen no compatible: {type}
 web.composer.maximages	At most {max} images per message.	1 件のメッセージに添付できる画像は最大 {max} 枚です。	Como máximo {max} imágenes por mensaje.

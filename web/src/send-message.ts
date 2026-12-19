@@ -45,7 +45,7 @@ export interface SendMessageContext {
   }): void;
   upsertEntry(entry: EntryItem): void;
   removeEntry(id: string): void;
-  uploadAttachedFile(threadId: string, file: File): Promise<{ name: string; path: string }>;
+  uploadAttachedFile(threadId: string, file: File, name?: string): Promise<{ name: string; path: string }>;
   rpc<T>(method: string, params: Record<string, unknown>): Promise<T>;
   refreshQueue(threadId: string): void;
   composer: SendMessageComposer;
@@ -109,7 +109,7 @@ export async function sendMessage(
   try {
     const uploaded: Array<{ name: string; path: string }> = [];
     for (const v of videos) {
-      uploaded.push(await ctx.uploadAttachedFile(threadId, v.file));
+      uploaded.push(await ctx.uploadAttachedFile(threadId, v.file, v.name));
     }
     const trimmed = text.trimEnd();
     const fullText = uploaded.length > 0
