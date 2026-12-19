@@ -2901,6 +2901,7 @@ async fn a_dollar_skill_of_the_persons_own_reaches_the_agent_as_a_slash_command_
 #[cfg(test)] mod recall;
 #[cfg(test)] mod note;
 #[cfg(test)] mod order;
+#[cfg(all(target_os="linux", any(target_arch="x86_64", target_arch="aarch64")))] mod code_mode;
 #[cfg(test)] mod checkpoint;
 #[cfg(test)] mod snapguard;
 
@@ -4497,7 +4498,7 @@ async fn eager_discovery_invokes_the_original_thread_scoped_tool() {
     assert_eq!(tool_text(&found)["name"], "bot_echo");
     let (_, r) = rpc_mcp(&ag, T1, "", "tools/call", call.clone()).await;
     assert_eq!(r["result"]["content"][0]["text"], format!("echo {T1} 5"));
-    for p in [find, call] {
+    for p in [find, call, json!({"name":"bot_echo","arguments":{"x":5}})] {
         let (_, hidden) = rpc_mcp(&ag, "t1700001001-1", "", "tools/call", p).await;
         assert_eq!(tool_text(&hidden)["error"], "unknown tool");
     }

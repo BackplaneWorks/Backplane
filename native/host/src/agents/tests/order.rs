@@ -32,13 +32,13 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
 #[tokio::test(flavor = "multi_thread")] async fn ordering_off_lists_no_order_tool_and_refuses_one_remembered() {
     let r = rig("or-off", "result", SESSION_OK).await; set(&r.hub, "order.enabled", "off").await; tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!names(&r.ag).await.iter().any(|n| n.starts_with("order_")));
-    let (ok, t) = call(&r.ag, "order_review", json!({"action":"record","verdict":"ok"})).await; assert!(!ok); assert!(t.contains(crate::settings::order::OFF), "{t}");
+    let (ok, t) = call(&r.ag, "order_review", json!({"action":"record","verdict":"ok"})).await; assert!(!ok); assert!(t.contains("unknown tool"), "{t}");
     assert!(!cwd(&r.ag).await.join(".backplane/review.json").exists(), "nothing is recorded");
     r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn only_a_buy_thread_may_ask_and_its_answer_is_the_persons_message() {
     let r = rig("or-ask", "result", SESSION_OK).await;
-    let (ok, t) = call(&r.ag, "order_ask", json!({"question":"How many?"})).await; assert!(!ok); assert!(t.contains(crate::settings::order::NOT_BUY), "{t}");
+    let (ok, t) = call(&r.ag, "order_ask", json!({"question":"How many?"})).await; assert!(!ok); assert!(t.contains("unknown tool"), "{t}");
     set(&r.hub, &format!("buy.{T1}"), "t0").await; tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(names(&r.ag).await.contains(&"order_ask".to_string()));
     let from = len(&r.hub).await;
@@ -327,7 +327,7 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
 }
 #[tokio::test(flavor = "multi_thread")] async fn the_order_tools_are_refused_with_ordering_off_even_mid_order() {
     let (r, f, _d) = buy_rig("or-offq", 0).await; set(&r.hub, "order.enabled", "off").await; tokio::time::sleep(Duration::from_millis(100)).await;
-    for (n, a) in [("order_quote", json!({"dir":"mfg/1"})), ("order_status", json!({})), ("order_ask", json!({"question":"?"}))] { let (ok, t) = call(&r.ag, n, a).await; assert!(!ok && t.contains(crate::settings::order::OFF), "{n}: {t}") }
+    for (n, a) in [("order_quote", json!({"dir":"mfg/1"})), ("order_status", json!({})), ("order_ask", json!({"question":"?"}))] { let (ok, t) = call(&r.ag, n, a).await; assert!(!ok && t.contains("unknown tool"), "{n}: {t}") }
     assert!(f.lock().unwrap().hits.is_empty()); r.ag.shutdown();
 }
 /// BACKPLANE_COPY is read once a process, so the copy's half runs in a child (the shape of net/copy_outs.rs).
