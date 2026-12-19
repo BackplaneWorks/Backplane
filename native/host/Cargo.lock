@@ -72,7 +72,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
 name = "backplane-hub"
-version = "0.17.1"
+version = "0.17.3"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -149,11 +149,11 @@ dependencies = [
 
 [[package]]
 name = "bp-bundled"
-version = "0.17.1"
+version = "0.17.3"
 
 [[package]]
 name = "bp-kicad-core"
-version = "0.17.1"
+version = "0.17.3"
 dependencies = [
  "bp-plat",
  "flate2",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "bp-md"
-version = "0.17.1"
+version = "0.17.3"
 dependencies = [
  "pulldown-cmark",
  "serde_json",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "bp-plat"
-version = "0.17.1"
+version = "0.17.3"
 dependencies = [
  "libc",
  "serde_json",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "bp-prof"
-version = "0.17.1"
+version = "0.17.3"
 dependencies = [
  "serde_json",
 ]

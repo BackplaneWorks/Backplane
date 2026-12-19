@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Verify a stable Backplane app release directory before publication.
+
+Usage: scripts/backplane-verify-release-assets.py DIR --version 0.17.3 --expected-commit SHA
+The signed manifest covers native archives. SHA256SUMS also covers the installer,
+legacy upgrade bundles and Android packages. Check the Android signers separately.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+import zipfile
+
+KEYS = Path(__file__).resolve().parents[1] / "native/host/src/update"
+PLATFORMS = ("linux-x64", "linux-arm64", "darwin-arm64", "windows-x64")
+SIGNED = {"manifest.json", "manifest.json.sig", "manifest.json.keyid"}
+
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def digest(f):
+    h = hashlib.sha256()
+    while block := f.read(1024 * 1024):
+        h.update(block)
+    return h.hexdigest()
+
+
+def checksums(text, expected):
+    sums = {}
+    for line in text.splitlines():
+        m = re.fullmatch(r"([a-f0-9]{64})  ([^/\\]+)", line)
+        check(m, f"expected a digest and bare filename in SHA256SUMS: {line!r}")
+        sha, name = m.groups()
+        check(name not in sums, f"duplicate checksum for {name}")
+        sums[name] = sha
+    check(sums.keys() == expected, f"wrong checksum entries: {sums.keys() ^ expected}")
+    return sums
+
+
+def tar_entries(path, wanted):
+    entries = {}
+    with tarfile.open(path, "r|gz") as archive:
+        for entry in archive:
+            name = entry.name.removeprefix("./")
+            if name in wanted:
+                check(entry.isfile() and name not in entries, f"bad entry {name} in {path}")
+                with archive.extractfile(entry) as stream:
+                    entries[name] = digest(stream)
+    check(entries.keys() == wanted.keys(), f"missing entries in {path}: {wanted.keys() - entries.keys()}")
+    for name, sha in wanted.items():
+        check(entries[name] == sha, f"unexpected {name} in {path}")
+
+
+def verify(root, version, commit):
+    check(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), "expected stable version X.Y.Z")
+    check(re.fullmatch(r"[0-9a-f]{40}", commit), "expected full commit SHA")
+    tag = f"v{version}"
+    prefix = f"backplane-{tag}-"
+    native = {p: prefix + p + "-native." + ("zip" if p == "windows-x64" else "tar.gz")
+              for p in PLATFORMS}
+    compat = {p: prefix + p + ("-cef" if p == "linux-x64" else "") + ".tar.gz"
+              for p in PLATFORMS if p != "windows-x64"}
+    payload = set(native.values()) | set(compat.values()) | {
+        "install.sh", prefix + "android.apk", prefix + "android.aab"}
+    expected = payload | SIGNED | {"SHA256SUMS"}
+    present = {p.name for p in root.iterdir()}
+    check(present == expected, f"unexpected or missing files: {present ^ expected}")
+    for name in expected:
+        path = root / name
+        check(not path.is_symlink() and path.is_file() and path.stat().st_size, f"bad file {name}")
+    sums = checksums((root / "SHA256SUMS").read_text(), payload)
+    check((root / "manifest.json.keyid").read_bytes() == (KEYS / "release.keyid").read_bytes(),
+          "wrong signing identity")
+    subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey",
+                    KEYS / "release.pub", "-in", root / "manifest.json", "-sigfile",
+                    root / "manifest.json.sig"], check=True)
+    manifest = json.loads((root / "manifest.json").read_bytes())
+    assets = {p: {"name": n, "sha256": sums[n], "size": (root / n).stat().st_size}
+              for p, n in native.items()}
+    check(manifest == {"schema": 1, "tag": tag, "version": version, "channel": "stable",
+                       "commit": commit, "assets": assets}, "signed manifest disagrees with release")
+    hashes = {}
+    for name in sorted(expected):
+        with (root / name).open("rb") as f:
+            hashes[name] = digest(f)
+        if name in payload:
+            check(hashes[name] == sums[name], f"wrong SHA-256 for {name}")
+    installer = (root / "install.sh").read_text()
+    subprocess.run(["sh", "-n", root / "install.sh"], check=True)
+    check(tag in installer, "wrong installer version")
+    for p, name in native.items():
+        if p == "windows-x64":
+            with zipfile.ZipFile(root / name) as archive:
+                check(archive.namelist().count("COMMIT") == 1 and
+                      archive.read("COMMIT") == (commit + "\n").encode(), f"wrong commit in {name}")
+            continue
+        check(hashes[name] in installer, f"wrong installer hash for {p}")
+        tar_entries(root / name, {"COMMIT": hashlib.sha256((commit + "\n").encode()).hexdigest()})
+        base = f"backplane-{p}/"
+        contents = {base + f: hashes[f] for f in SIGNED}
+        contents[base + "native.tar.gz"] = hashes[name]
+        for member, value in [("NATIVE", name), ("VERSION", tag)]:
+            contents[base + member] = hashlib.sha256((value + "\n").encode()).hexdigest()
+        tar_entries(root / compat[p], contents)
+    for name, sha in hashes.items():
+        print(f"{sha}  {name}")
+
+
+if __name__ == "__main__":
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("directory", type=Path)
+    args.add_argument("--version", required=True)
+    args.add_argument("--expected-commit", required=True)
+    options = args.parse_args()
+    verify(options.directory, options.version, options.expected_commit)

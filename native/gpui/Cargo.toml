@@ -1,6 +1,6 @@
 [package]
 name = "backplane-gpui"
-version = "0.17.1"
+version = "0.17.3"
 edition = "2024"
 publish = false
 default-run = "backplane-gpui"
