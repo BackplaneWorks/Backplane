@@ -19,6 +19,9 @@ pub struct Package { pub platform: &'static str, pub version: &'static str, pub 
 const MAC_15: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.13.6", release: "backplane-kicad-v10.99.0-bp.13.6", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.13.6.tar.gz", sha256: "bf8ac75a6e009dbe9941397ab3188901c25b2f3c1e123f128ce1f381f3723808", format: "tar.gz", cli: "bin/kicad-cli", size: 1118273079, caps: &[], min_os: &[15, 0] };
 // scripts/kicad-pin.py updates one line per platform. The signed feed can supply a newer compatible pin.
 pub const LINUX: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.17.3", release: "backplane-kicad-v10.99.0-bp.17.3", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.17.3.tar.gz", sha256: "fedefdc866a843acd2247dcdd97b3a672cd6e8e1700bb20ccb75ec084d151623", format: "tar.gz", cli: "bin/kicad-cli", size: 1036206624, caps: &[], min_os: &[] };
+// linux-aarch64 (#1871): no runtime with this asset is published yet. Until scripts/kicad-pin.py writes this line from one, its fields fail
+// `check_package` and `pick` says none is published for this computer (NoPackage), as before.
+pub const LINUX_ARM: Package = Package { platform: "linux-aarch64", version: "", release: "", asset: "", sha256: "PIN-ME", format: "tar.gz", cli: "bin/kicad-cli", size: 0, caps: &[], min_os: &[] };
 pub const MAC: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.17.3", release: "backplane-kicad-v10.99.0-bp.17.3", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.17.3.tar.gz", sha256: "2754b32f9f99739af60ed0e66f4a096ea7f379004aa5248059a7c6f8db84fa6d", format: "tar.gz", cli: "bin/kicad-cli", size: 1119681963, caps: &[], min_os: &[26, 0] };
 pub const WINDOWS: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.17.3", release: "backplane-kicad-v10.99.0-bp.17.3", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.17.3.zip", sha256: "ea8d926579529898c7a55d49b5aae3c924566ecee56d8522448025013bc337f4", format: "zip", cli: "bin/kicad-cli.exe", size: 877410300, caps: &[], min_os: &[] };
 /// A package's download in words: "about 1.1 GB", "about 980 MB"; "about 1 GB" while its size is not known (a placeholder pin).
@@ -39,6 +42,8 @@ fn pick_on(os: &str, arch: &str, have: &str) -> Option<&'static Package> {
     let arch = match arch.as_str() { "amd64" | "x64" => "x86_64", "aarch64" => "arm64", a => a };
     match (os.as_str(), arch) {
         ("linux", "x86_64") => Some(&LINUX),
+        // a placeholder pin is never offered (`LINUX_ARM`)
+        ("linux", "arm64") if check_package(&LINUX_ARM).is_ok() => Some(&LINUX_ARM),
         ("darwin", "arm64") if too_old(&MAC, have).is_some() => Some(&MAC_15),
         ("darwin", "arm64") => Some(&MAC),
         ("windows", "x86_64") => Some(&WINDOWS),
@@ -164,7 +169,7 @@ pub const SCRIPT: &str = r#"set -eu
 parent=$1; platform=$2; version=$3; release=$4; asset=$5; pinned=$6; format=$7; cli=$8
 fail() { echo "$*" >&2; exit 1; }
 case "$platform:$format:$cli" in
-  linux-x86_64:tar.gz:bin/kicad-cli|darwin-arm64:tar.gz:bin/kicad-cli|windows-x86_64:zip:bin/kicad-cli.exe) ;;
+  linux-x86_64:tar.gz:bin/kicad-cli|linux-aarch64:tar.gz:bin/kicad-cli|darwin-arm64:tar.gz:bin/kicad-cli|windows-x86_64:zip:bin/kicad-cli.exe) ;;
   *) fail 'No published Backplane KiCad package for this hub platform' ;;
 esac
 # Windows: the hub hands over a native path (C:\Users\Some Name\...): the shell works on its unix form, and every use below is quoted
@@ -304,7 +309,7 @@ pub fn check_fields(platform: &str, version: &str, release: &str, asset: &str, s
     if release != format!("backplane-kicad-v{version}") { return Err("Invalid runtime release".into()) }
     if asset != format!("backplane-kicad-{platform}-{version}.{format}") { return Err("Invalid runtime archive".into()) }
     if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)) { return Err("Invalid pinned digest".into()) }
-    if !matches!((platform, format), ("linux-x86_64" | "darwin-arm64", "tar.gz") | ("windows-x86_64", "zip")) { return Err("No published Backplane KiCad package for this hub platform".into()) }
+    if !matches!((platform, format), ("linux-x86_64" | "linux-aarch64" | "darwin-arm64", "tar.gz") | ("windows-x86_64", "zip")) { return Err("No published Backplane KiCad package for this hub platform".into()) }
     Ok(())
 }
 /// The digest SHA256SUMS lists for `asset` ("<hex>  <name>", the name maybe after `*` or `./`).
@@ -942,6 +947,19 @@ mod tests {
         assert_eq!(pick("windows", "x86_64"), Some(&WINDOWS)); assert_eq!(pick("MINGW64_NT-10.0", "x86_64"), Some(&WINDOWS));
         assert_eq!(pick("linux", "aarch64"), None); assert_eq!(pick("macos", "x86_64"), None);
         for p in [&LINUX, &MAC, &MAC_15, &WINDOWS] { assert_eq!(p.release, format!("backplane-kicad-v{}", p.version)); assert_eq!(p.asset, format!("backplane-kicad-{}-{}.{}", p.platform, p.version, p.format)); assert_eq!(p.sha256.len(), 64) }
+    }
+    /// #1871: Linux on ARM64 has its platform everywhere a pin is checked, and its compiled pin is offered once kicad-pin.py fills it in.
+    #[test] fn linux_arm64_is_offered_only_once_its_pin_is_published() {
+        assert_eq!((LINUX_ARM.platform, LINUX_ARM.format, LINUX_ARM.cli), ("linux-aarch64", "tar.gz", "bin/kicad-cli"));
+        match check_package(&LINUX_ARM) {
+            Ok(()) => { assert_eq!(pick("linux", "aarch64"), Some(&LINUX_ARM)); assert_eq!(pick("Linux", "arm64"), Some(&LINUX_ARM)); assert!(LINUX_ARM.size > 0) }
+            Err(_) => { assert_eq!(LINUX_ARM.sha256, "PIN-ME", "only the placeholder fails"); assert_eq!(pick("linux", "aarch64"), None); assert_eq!(pick("Linux", "arm64"), None) }
+        }
+        let v = "10.99.0-bp.17.4"; let sha = "a".repeat(64);
+        assert_eq!(check_fields("linux-aarch64", v, &format!("backplane-kicad-v{v}"), &format!("backplane-kicad-linux-aarch64-{v}.tar.gz"), &sha, "tar.gz"), Ok(()));
+        assert!(check_fields("linux-aarch64", v, &format!("backplane-kicad-v{v}"), &format!("backplane-kicad-linux-aarch64-{v}.zip"), &sha, "zip").is_err(), "a zip for Linux");
+        assert!(check_fields("linux-arm64", v, &format!("backplane-kicad-v{v}"), &format!("backplane-kicad-linux-arm64-{v}.tar.gz"), &sha, "tar.gz").is_err(), "the runtime says linux-aarch64");
+        assert!(SCRIPT.contains("|linux-aarch64:tar.gz:bin/kicad-cli|"), "the script installs it");
     }
 
     #[test] fn a_mac_older_than_the_runtimes_floor_is_refused_with_its_reason() {

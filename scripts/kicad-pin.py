@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Pin a Backplane KiCad release in native/host/src/kicad/install.rs: download, verify, fill in.
 
-usage: scripts/kicad-pin.py <tag> [--platforms linux-x86_64,windows-x86_64,darwin-arm64] [--dir DIR] [--check] [--feed URL] [--json FILE]
+usage: scripts/kicad-pin.py <tag> [--platforms linux-x86_64,linux-aarch64,windows-x86_64,darwin-arm64] [--dir DIR] [--check] [--feed URL] [--json FILE]
   <tag>  e.g. backplane-kicad-v10.99.0-bp.13 (the release in install.rs FROM)
 
-For each platform named (default: all three):
+For each platform named (default: linux-x86_64, windows-x86_64 and darwin-arm64, and linux-aarch64 when SHA256SUMS lists it):
   - its asset (backplane-kicad-<platform>-<version>.<tar.gz|zip>) must have a line in the release's SHA256SUMS;
   - the asset is downloaded (gh release download, into DIR, default $BP_TMP/kicad-pin/<tag>) and its sha256 must equal that line
     (the tarball's own SHA256SUMS line is the pin, never GitHub's artifact digest);
   - its manifest.json (the one root folder's) must say that platform and version; Windows and macOS must have the capability
     global-tables-seeded and a backplaneLibrary pin; macOS must say its minOs;
-  - its install.rs line (LINUX, WINDOWS, MAC) gets that version, release, asset, digest, size in bytes and minimum macOS version.
+  - its install.rs line (LINUX, LINUX_ARM, WINDOWS, MAC) gets that version, release, asset, digest, size in bytes and minimum macOS version.
 --feed URL reads SHA256SUMS and the assets from a staged http(s) folder instead of the release (a build before its tag; the hub installs
 from the same folder with BACKPLANE_KICAD_FEED). --check verifies and prints without writing. Nothing is written unless every platform asked for passes.
 --json FILE writes the checked pins as JSON ({platform: {version, release, asset, sha256, size, caps, min_os}}) instead of install.rs: what
@@ -20,7 +20,9 @@ import hashlib, json, os, re, subprocess, sys, tarfile, zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 INSTALL = os.path.join(ROOT, "native/host/src/kicad/install.rs")
-CONST = {"linux-x86_64": ("LINUX", "tar.gz"), "windows-x86_64": ("WINDOWS", "zip"), "darwin-arm64": ("MAC", "tar.gz")}
+CONST = {"linux-x86_64": ("LINUX", "tar.gz"), "linux-aarch64": ("LINUX_ARM", "tar.gz"), "windows-x86_64": ("WINDOWS", "zip"), "darwin-arm64": ("MAC", "tar.gz")}
+# Every release has these; linux-aarch64 (#1871) is pinned by default only from a release that has it.
+REQUIRED = ["linux-x86_64", "windows-x86_64", "darwin-arm64"]
 
 
 def die(msg):
@@ -72,9 +74,8 @@ def main():
     tag = args[0]; check = "--check" in args
     global FEED
     if "--feed" in args: FEED = args[args.index("--feed") + 1]
-    plats = list(CONST)
-    if "--platforms" in args: plats = args[args.index("--platforms") + 1].split(",")
-    for p in plats:
+    plats = args[args.index("--platforms") + 1].split(",") if "--platforms" in args else None
+    for p in plats or []:
         if p not in CONST: die(f"unknown platform {p}")
     version = tag.removeprefix("backplane-kicad-v")
     if not re.fullmatch(r"\d+\.\d+\.\d+-bp\.\d+(\.\d+)?", version): die(f"{tag} is not backplane-kicad-v<version>")
@@ -86,6 +87,7 @@ def main():
     for line in open(os.path.join(d, "SHA256SUMS")):
         f = line.split()
         if len(f) == 2: sums[f[1].lstrip("*").removeprefix("./")] = f[0].lower()
+    if plats is None: plats = REQUIRED + [p for p in CONST if p not in REQUIRED and f"backplane-kicad-{p}-{version}.{CONST[p][1]}" in sums]
     pins = {}; feed = {}
     for p in plats:
         const, fmt = CONST[p]
@@ -101,8 +103,8 @@ def main():
         bad = []
         if m.get("platform") != p: bad.append(f"platform {m.get('platform')!r}")
         if m.get("version") != version: bad.append(f"version {m.get('version')!r}")
-        if p != "linux-x86_64" and "global-tables-seeded" not in caps: bad.append("no global-tables-seeded")
-        if p != "linux-x86_64" and not (m.get("backplaneLibrary") or {}).get("commit"): bad.append("no backplaneLibrary pin")
+        if not p.startswith("linux-") and "global-tables-seeded" not in caps: bad.append("no global-tables-seeded")
+        if not p.startswith("linux-") and not (m.get("backplaneLibrary") or {}).get("commit"): bad.append("no backplaneLibrary pin")
         if p == "darwin-arm64" and not (isinstance(m.get("minOs"), str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", m["minOs"])):
             bad.append("missing or invalid minOs")
         if bad: die(f"{asset}: manifest {', '.join(bad)}")

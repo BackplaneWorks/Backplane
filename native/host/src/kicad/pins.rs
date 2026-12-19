@@ -3,7 +3,7 @@
 //! same check (`update::rel::verify`) as a release's manifest. The hub fetches it at start, every six hours and when an editor opens at Edit, and
 //! takes a platform's pin from it only when the whole document verifies, its sequence is not below the last one seen, it has not expired, every
 //! field passes `install::check_package`, and the pin is newer than the one compiled in (`install::older`), for this platform, and allows this hub
-//! (`min_hub`). Anything else leaves the compiled pin (`install::LINUX`, `MAC`, `WINDOWS`), offline included. The last good document is kept in
+//! (`min_hub`). Anything else leaves the compiled pin (`install::LINUX`, `LINUX_ARM`, `MAC`, `WINDOWS`), offline included. The last good document is kept in
 //! `<home>/kicad-pins/pins.json`, so a replayed older one is refused after a restart too. The download it names is still checked against its
 //! sha256 and the release's SHA256SUMS by `install::fetch`, and comes only from the KiCad release `install::FROM` names.
 use super::install::{self, Package};
@@ -23,7 +23,7 @@ pub const MAX_SIZE: u64 = 8 << 30;
 /// How often the feed is read, and how soon after the last try an editor opening at Edit reads it again.
 pub const EVERY: u64 = 6 * 3600;
 pub const NUDGE: u64 = 15 * 60;
-const PLATFORMS: [&str; 3] = ["linux-x86_64", "darwin-arm64", "windows-x86_64"];
+const PLATFORMS: [&str; 4] = ["linux-x86_64", "linux-aarch64", "darwin-arm64", "windows-x86_64"];
 
 /// One platform's pin, as signed.
 #[derive(Clone, Debug, PartialEq)]
@@ -52,7 +52,7 @@ pub fn open(envelope: &[u8], keys: &[(String, [u8; 32])]) -> Result<Doc, String>
 }
 
 /// The signed body: `{"schema":1,"kind","sequence","expires","pins":{<platform>:{version,release,asset,sha256,size,min_hub,caps?,min_os?}}}`.
-/// Any field that is wrong refuses the whole document: it was signed, so a bad field is a mistake in it, and nothing of it is trusted.
+/// A platform this hub does not know is skipped. Any field that is wrong refuses the whole document: it was signed, so a bad field is a mistake in it, and nothing of it is trusted.
 pub fn parse(body: &[u8]) -> Result<Doc, String> {
     let v: Value = serde_json::from_slice(body).map_err(|_| "the pin document's body is not JSON".to_string())?;
     if v["schema"].as_u64() != Some(1) { return Err("the pin document is from a newer Backplane".into()) }
@@ -61,7 +61,9 @@ pub fn parse(body: &[u8]) -> Result<Doc, String> {
     let expires = v["expires"].as_u64().filter(|n| *n > 0).ok_or("the pin document has no expiry")?;
     let mut pins = vec![];
     for (plat, p) in v["pins"].as_object().ok_or("the pin document lists no pins")? {
-        let compiled = compiled(plat).ok_or_else(|| format!("the pin document names an unknown platform {plat:?}"))?;
+        // a platform this hub does not know is skipped, not refused: hubs before #1871 refused a whole document for one, so a new platform's
+        // pin froze every older hub's feed. It is signed like the rest; this hub has no compiled pin, format or launcher to check it against.
+        let Some(compiled) = compiled(plat) else { continue };
         let s = |k: &str| p[k].as_str().map(str::to_string).ok_or_else(|| format!("{plat}: no {k}"));
         let caps = match &p["caps"] { Value::Null => vec![], Value::Array(a) => a.iter().map(|c| c.as_str().map(str::to_string)).collect::<Option<Vec<_>>>().ok_or_else(|| format!("{plat}: caps is not a list of names"))?, _ => return Err(format!("{plat}: caps is not a list")) };
         if caps.len() > 256 || !caps.iter().all(|c| !c.is_empty() && c.len() <= 64 && c.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')) { return Err(format!("{plat}: a capability name is malformed")) }
@@ -79,7 +81,7 @@ fn os_numbers(s: &str) -> Option<Vec<u32>> {
     (!v.is_empty() && v.len() <= 4).then_some(v)
 }
 /// The compiled pin of a platform, whose format and launcher a feed pin keeps (they are the platform's, never the document's).
-fn compiled(platform: &str) -> Option<&'static Package> { [&install::LINUX, &install::MAC, &install::WINDOWS].into_iter().find(|p| p.platform == platform && PLATFORMS.contains(&platform)) }
+fn compiled(platform: &str) -> Option<&'static Package> { [&install::LINUX, &install::LINUX_ARM, &install::MAC, &install::WINDOWS].into_iter().find(|p| p.platform == platform && PLATFORMS.contains(&platform)) }
 
 /// Whether `new` may replace `prev` (the last good document): never an expired one, never a lower sequence (an old document replayed), and
 /// never another document under the same sequence. The same document again is fine (nothing changes).
@@ -331,8 +333,13 @@ mod tests {
             ("caps not names", &|e| e["caps"] = serde_json::json!(["Has Space"])),
             ("min_os junk", &|e| e["min_os"] = "fifteen".into()),
         ] { assert!(with(f).is_err(), "{why}"); }
-        let unknown = open(&seal(&body(4, 2_000_000_000, serde_json::json!({"freebsd-x86_64": entry("linux-x86_64", feed())})), &pair(3), "k1"), &keys());
-        assert!(unknown.unwrap_err().contains("unknown platform"));
+        // a platform this hub does not know is skipped, the rest taken (a newer document may add one)
+        let unknown = open(&seal(&body(4, 2_000_000_000, serde_json::json!({"freebsd-x86_64": entry("linux-x86_64", feed()), "linux-x86_64": entry("linux-x86_64", feed())})), &pair(3), "k1"), &keys()).unwrap();
+        assert_eq!(unknown.pins.iter().map(|p| p.platform.as_str()).collect::<Vec<_>>(), ["linux-x86_64"]);
+        // linux-aarch64 is known (#1871): its fields are checked as a tarball's
+        let arm = open(&seal(&body(4, 2_000_000_000, serde_json::json!({"linux-aarch64": entry("linux-aarch64", feed())})), &pair(3), "k1"), &keys()).unwrap();
+        assert_eq!(arm.pins[0].platform, "linux-aarch64");
+        assert!(open(&seal(&body(4, 2_000_000_000, serde_json::json!({"linux-aarch64": entry("linux-x86_64", feed())})), &pair(3), "k1"), &keys()).unwrap_err().contains("Invalid runtime archive"), "an x86_64 tarball under aarch64");
         let wrong_fmt = open(&seal(&body(4, 2_000_000_000, serde_json::json!({"windows-x86_64": entry("linux-x86_64", feed())})), &pair(3), "k1"), &keys());
         assert!(wrong_fmt.unwrap_err().contains("Invalid runtime archive"), "a Linux tarball under Windows");
         for (k, v) in [("sequence", serde_json::json!(0)), ("expires", serde_json::json!(null)), ("kind", serde_json::json!("x")), ("schema", serde_json::json!(2))] {
