@@ -210,10 +210,16 @@ pub const TRANSIENT_HOLD_S: u64 = 300;
 /// How long a provider whose CLI is not installed here is held before a turn tries it again (it may be installed, or the home may come back to a machine that has it).
 pub const MISSING_HOLD_S: u64 = 900;
 /// Words that say a provider's CLI is not on this machine: the hub's own (`<cli> is not installed (looked in ...)`, a runner's "Antigravity is not installed: ..."),
-/// or a start whose program vanished. Never a usage limit, never the agent's own reply.
+/// or a start whose program vanished; or that the OS would not start it with what it was given ([`too_long_text`]). Never a usage limit, never the agent's own reply.
 pub fn missing_text(s: &str) -> bool {
     let low = s.to_lowercase();
-    low.contains(" is not installed") || low.contains("not installed for the person") || (low.starts_with("could not start") && low.contains("no such file or directory"))
+    low.contains(" is not installed") || low.contains("not installed for the person") || (low.starts_with("could not start") && low.contains("no such file or directory")) || too_long_text(&low)
+}
+/// A start the OS refused for its command line's or environment's size (agents/proc.rs `check_cmdline`, `check_env`, or execve's E2BIG): the
+/// provider cannot take this turn here, so it is held as a missing one is and the turn goes down the order, saying why.
+pub fn too_long_text(s: &str) -> bool {
+    let low = s.to_lowercase();
+    low.starts_with("could not start") && (low.contains(crate::agents::proc::CMDLINE_TOO_LONG) || low.contains("argument list too long"))
 }
 /// A turn that failed because its provider is not installed here: held like a limit on the whole provider, for [`MISSING_HOLD_S`], so the order moves the request on.
 pub fn missing(p: &str, o: &Value, now: u64) -> Option<Limit> {

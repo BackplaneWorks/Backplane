@@ -367,10 +367,10 @@ mod launch_tests {
             } else if id == "pi" {
                 let p = &argv.windows(2).find(|a| a[0] == "--append-system-prompt").unwrap()[1];
                 fs::read_to_string(p).unwrap_or_else(|_| p.clone())
-            } else if cfg!(windows) {
+            } else {
                 let profile = argv.windows(2).find(|a| a[0] == "-p" || a[0] == "--profile").unwrap();
                 fs::read_to_string(crate::agents::proc::run_dir(&home).join(format!("{}.config.toml", profile[1]))).unwrap()
-            } else { argv.join("\n") };
+            };
             assert!(payload.contains(expected), "{id}");
             assert!(!payload.contains("NATIVE AGENT TEXT"), "{id}");
             drop(driver.take_files());

@@ -249,17 +249,22 @@ pub fn next(w: &World) -> Next {
         let here = fb::provider_name(&w.provider); let from_name = if w.managed() { format!("{here} ({})", w.name(&cur_id)) } else { here.clone() };
         let say = match missing_here(w) {
             // its CLI is not on this machine: say that, never a limit it did not meet (Nov 15: "Switched to Grok: Claude ran out (resets 18:08)" on a Mac without Claude)
-            true => format!("Switched to {}: {here} is not installed on this machine", w.target_name(&to, &account)),
-            false => switched_line(&w.target_name(&to, &account), &from_name, reset, auth, &w.zone(), at),
+            Some(Missing::NotInstalled) => format!("Switched to {}: {here} is not installed on this machine", w.target_name(&to, &account)),
+            // Dec 19: three "could not start codex: Argument list too long (os error 7)" rows for a Bub turn; the next one says what happened and goes on
+            Some(Missing::TooLong) => format!("Switched to {}: {here} could not start here (its command line was too long for this system)", w.target_name(&to, &account)),
+            None => switched_line(&w.target_name(&to, &account), &from_name, reset, auth, &w.zone(), at),
         };
         return Next::Chain { to, account, say };
     }
     wait_everything(w, &profiles, &from.key(), &cur_id, cur_epoch)
 }
-/// The thread's provider is held because its CLI is not installed here (`on_missing`'s hold, its reason the start's error).
-fn missing_here(w: &World) -> bool {
+enum Missing { NotInstalled, TooLong }
+/// The thread's provider is held because its CLI is not installed here, or the OS would not start it (`on_missing`'s hold, its reason the start's error).
+fn missing_here(w: &World) -> Option<Missing> {
     let o = serde_json::from_str::<Value>(&w.get(&fb::Limit::key(&w.provider))).unwrap_or(Value::Null);
-    fb::hold_active(&o, w.now) && fb::missing_text(o["reason"].as_str().unwrap_or(""))
+    let why = o["reason"].as_str().unwrap_or("");
+    if !(fb::hold_active(&o, w.now) && fb::missing_text(why)) { return None }
+    Some(if fb::too_long_text(why) { Missing::TooLong } else { Missing::NotInstalled })
 }
 /// When the hold on a provider with no accounts (or on its model) ends: 0 unknown.
 fn provider_hold(w: &World, t: &fb::Target) -> u64 {
@@ -1381,6 +1386,10 @@ mod tests {
         assert!(fb::missing_text("could not start grok: No such file or directory (os error 2)"));
         assert!(fb::missing("antigravity", &json!({"type":"item.completed","item":{"type":"agent_message","text":"grok is not installed"}}), 1000).is_none(), "an agent's own words are not it");
         assert!(!fb::missing_text("You've hit your usage limit")); assert!(!fb::missing_text("could not start claude: permission denied"));
+        // a start the OS refused for its size goes down the order too (E2BIG as execve says it, and as proc::check_cmdline says it first)
+        assert!(fb::too_long_text("could not start codex: Argument list too long (os error 7)") && fb::missing_text("could not start codex: Argument list too long (os error 7)"));
+        assert!(fb::too_long_text(&format!("could not start codex: the command line for codex {}: its longest argument is 300 KiB", crate::agents::proc::CMDLINE_TOO_LONG)));
+        assert!(!fb::too_long_text("bash: /usr/bin/ls: Argument list too long"), "an agent's own shell's E2BIG is not its start");
         // the hub as it starts (the default order on): held, the same request restarted, and the restart goes on to Claude
         let w = ordered("antigravity", "gemini-4-carbon", &[]);
         let v = on_limit(&w, &l, true, "triage this webhook"); assert!(v.drop_turn_end && v.act.is_some(), "{:?}", keys(&v.events));
@@ -1389,6 +1398,13 @@ mod tests {
             assert_eq!(to.provider, "claude");
             assert!(say.ends_with(": Antigravity is not installed on this machine") && !say.contains("ran out"), "the line says why, never a limit it did not meet: {say}") } n => panic!("{n:?}") }
         assert_eq!(next(&held.clone_at(1000 + fb::MISSING_HOLD_S + 1)), Next::Stay, "tried again once the hold is over");
+        // Dec 19: a start the OS refused for its size goes on down the order, saying so (not "not installed", not a limit)
+        let w = ordered("codex", "gpt-6", &[]);
+        let tl = fb::missing_limit("codex", "could not start codex: Argument list too long (os error 7)", 1000);
+        let v = on_limit(&w, &tl, true, "triage this webhook"); assert!(v.drop_turn_end && v.act.is_some(), "{:?}", keys(&v.events));
+        match next(&w.with(&v.events)) { Next::Chain { to, say, .. } => {
+            assert_ne!(to.provider, "codex");
+            assert!(say.ends_with(": Codex could not start here (its command line was too long for this system)") && !say.contains("not installed") && !say.contains("ran out"), "{say}") } n => panic!("{n:?}") }
     }
     #[test] fn transient_failures_reconnect_with_backoff_then_go_down_the_order() {
         let goaway = json!({"type":"turn.failed","message":"agent executor error: generating and executing: stream reading error: http2: server sent GOAWAY and closed the connection; LastStreamID=129, ErrCode=NO_ERROR, debug=\"server_shutting_down\""});

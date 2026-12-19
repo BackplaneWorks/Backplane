@@ -607,7 +607,7 @@ fn codex_exec_line_ok(inv: &str, rest: &str, prompt: &str, windows: bool) -> boo
     let argv: Vec<String> = if trimmed.is_empty() { vec![] } else { trimmed.split(|&b| b == 0).map(|s| String::from_utf8_lossy(s).into_owned()).collect() };
     let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
     let stdin_text = std::fs::read_to_string(&stdin).unwrap_or_default();
-    assert!(codex_carry_args_ok(&argv_refs, &stdin_text, cfg!(windows)), "argv={argv:?} stdin={stdin_text:?}"); ag.shutdown();
+    assert!(codex_carry_args_ok(&argv_refs, &stdin_text, true), "every OS: a profile and stdin; argv={argv:?} stdin={stdin_text:?}"); ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_restart_carries_on_at_most_a_burst_at_once() {
     let sd = dir("cb-bin"); script(&sd, "claude", DEAF);
@@ -1317,11 +1317,9 @@ async fn codex_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Te
         assert_eq!(ag.stats.procs_exited.load(Relaxed), (i + 1) as u64, "codex turn {t:?} process was not reaped");
     }
     let argv = std::fs::read_to_string(sd.join("argv.log")).unwrap_or_default(); let ls = codex_argv_runs(&argv);
-    assert!(ls.len() >= 2 && codex_exec_line_ok(&ls[0], "--json --skip-git-repo-check", "one", cfg!(windows)) && codex_exec_line_ok(&ls[1], "resume cs-1 --json", "two", cfg!(windows)), "{argv}");
-    if cfg!(windows) {
-        let stdin = std::fs::read_to_string(sd.join("stdin.log")).unwrap_or_default();
-        assert_eq!(stdin.lines().collect::<Vec<_>>(), ["one", "two"], "windows prompts arrive on stdin: {stdin:?}");
-    }
+    assert!(ls.len() >= 2 && codex_exec_line_ok(&ls[0], "--json --skip-git-repo-check", "one", true) && codex_exec_line_ok(&ls[1], "resume cs-1 --json", "two", true), "{argv}");
+    let stdin = std::fs::read_to_string(sd.join("stdin.log")).unwrap_or_default();
+    assert_eq!(stdin.lines().collect::<Vec<_>>(), ["one", "two"], "prompts arrive on stdin on every OS: {stdin:?}");
     let ev = log_from(&hub, 0).await; let us: Vec<&Value> = ev.iter().filter(|e| is(e, "TurnUsage")).collect();
     assert_eq!(us.len(), 1, "the same totals are one turn's usage"); ag.shutdown();
 }
@@ -3326,8 +3324,8 @@ impl mailroom::Mailroom for ChatRoom {
     ag.shutdown();
 }
 
-/// Windows 32K CreateProcess limit workaround: a 200K-character handoff + 20K instructions stays completely off Codex's
-/// argv on Windows (profile TOML + stdin `-`), passes `check_cmdline` and `plan`, carries the full 200K handoff verbatim
+/// Windows 32K CreateProcess limit workaround (every OS since Dec 19: Linux's E2BIG): a 200K-character handoff + 20K instructions stays
+/// completely off Codex's argv (profile TOML + stdin `-`), passes `check_cmdline` and `plan`, carries the full 200K handoff verbatim
 /// on stdin, and cleans up the private profile file when the turn ends.
 #[test] fn a_200k_codex_handoff_stays_off_argv_on_windows_and_keeps_full_context() {
     use crate::agents::providers::{codex::CodexDriver, Driver, TurnIn};
@@ -3348,7 +3346,7 @@ impl mailroom::Mailroom for ChatRoom {
         codex_home: codex_home.to_string_lossy().into(),
         ..Default::default()
     };
-    let mut drv = CodexDriver::for_windows();
+    let mut drv = CodexDriver::new();
     drv.prepare(&a).unwrap();
     let argv = drv.argv(&a);
     let stdin_lines = drv.start(&a);
@@ -3371,6 +3369,67 @@ impl mailroom::Mailroom for ChatRoom {
     assert!(!prof_path.exists(), "profile config file removed when turn ends");
 }
 
+/// Dec 19 2026: a Bub turn on Codex failed three times with "could not start codex: Argument list too long (os error 7)". On Linux and macOS
+/// Codex had its instructions as `-c developer_instructions=...` and the turn's text as an argument, and Bub's (memory, project index,
+/// triage) were past Linux's 128 KiB for one argument (MAX_ARG_STRLEN), so execve refused them (E2BIG). Every OS now takes the Windows
+/// way: a profile file and stdin; and a command line that would still be too long is refused before execve, in words the fallback order reads.
+#[test] fn a_bub_sized_codex_turn_starts_on_every_os_with_nothing_big_on_its_command_line() {
+    use crate::agents::providers::{codex::CodexDriver, Driver, TurnIn};
+    let d = dir("cx-e2big"); let codex_home = d.join("codex-home");
+    let instructions = format!("BUB_SYS_START\n{}\nBUB_SYS_END", "Memory tree, project index and triage assessment line.\n".repeat(6000)); // ~330 KB
+    let text = format!("BUB_TEXT_START\n{}\nBUB_TEXT_END", "A triage note the turn carries.\n".repeat(6000)); // ~190 KB
+    assert!(instructions.len() > proc::UNIX_ARG_LIMIT * 2 && text.len() > proc::UNIX_ARG_LIMIT, "{} {}", instructions.len(), text.len());
+    let mcp_args: Vec<String> = (0..40).flat_map(|i| ["-c".to_string(), format!("mcp_servers.s{i}.url=\"http://127.0.0.1:{}/mcp\"", 40000 + i)]).collect();
+    let a = TurnIn { thread: "t-bub".into(), cwd: d.to_string_lossy().into(), home: d.to_string_lossy().into(), model: "gpt-6".into(), runtime: "full-access".into(),
+        effort: "high".into(), text: text.clone(), prompt: instructions.clone(), mcp_url: "http://127.0.0.1:41231/mcp/t-bub.1?k=SECRETKEY".into(),
+        pcbparts_url: crate::mcpx::gen::PCBPARTS.into(), codex_home: codex_home.to_string_lossy().into(),
+        mcp: crate::mcpx::svc::Launch { codex_args: mcp_args, ..Default::default() }, ..Default::default() };
+    // what the old Unix argv was: the instructions alone, one argument, past what execve takes
+    assert!(format!("developer_instructions={}", serde_json::Value::String(instructions.clone())).len() > proc::UNIX_ARG_LIMIT, "the old argv would hit E2BIG");
+    for session in ["", "S-bub"] {
+        let a = TurnIn { session: session.into(), ..a.clone() };
+        let mut drv = CodexDriver::new(); drv.prepare(&a).unwrap();
+        let argv = drv.argv(&a);
+        assert_eq!(argv.last().map(String::as_str), Some("-"), "{argv:?}");
+        let longest = argv.iter().map(String::len).max().unwrap_or(0); let total: usize = argv.iter().map(|x| x.len() + 1).sum();
+        assert!(longest < 512 && total < 2048, "nothing of variable size on argv: longest {longest}, total {total}: {argv:?}");
+        assert!(!argv.iter().any(|x| x.contains("BUB_SYS_START") || x.contains("BUB_TEXT_START") || x.contains("developer_instructions") || x.contains("mcp_servers") || x.contains("SECRETKEY")), "{argv:?}");
+        for windows in [false, true] { proc::check_cmdline(Path::new("codex"), &[], &argv, windows).unwrap_or_else(|e| panic!("windows={windows}: {e}")); }
+        assert_eq!(drv.start(&a), vec![text.clone()], "the whole text on stdin");
+        let prof = argv.windows(2).find(|w| w[0] == "-p").map(|w| w[1].clone()).expect("a profile on every OS");
+        let path = codex_home.join(format!("{prof}.config.toml"));
+        let toml = std::fs::read_to_string(&path).unwrap();
+        assert!(toml.contains("BUB_SYS_START") && toml.contains("BUB_SYS_END") && toml.contains("mcp_servers.s39.url") && !toml.contains("SECRETKEY"));
+        drop(drv); assert!(!path.exists(), "the profile goes when the turn does");
+        // and execve takes it: the same argv, through a real start (sh ignores what follows `-c true`)
+        #[cfg(unix)] { let st = std::process::Command::new("/bin/sh").arg("-c").arg("true").arg("sh").args(&argv).status().unwrap(); assert!(st.success()); }
+    }
+    // a command line still too big is refused before execve, in the words settings/fallback.rs reads (the turn goes down the order)
+    let big = vec!["exec".to_string(), "x".repeat(proc::UNIX_ARG_LIMIT + 1)];
+    let e = proc::check_cmdline(Path::new("/usr/bin/codex"), &[], &big, false).unwrap_err();
+    assert!(e.contains(proc::CMDLINE_TOO_LONG) && e.contains("codex"), "{e}");
+    assert!(crate::settings::fallback::too_long_text(&format!("could not start codex: {e}")), "{e}");
+    let many: Vec<String> = (0..8).map(|_| "y".repeat(90 * 1024)).collect();
+    assert!(proc::check_cmdline(Path::new("codex"), &[], &many, false).is_err(), "all the arguments together are bounded too");
+    let env = vec![("BIG".to_string(), "z".repeat(proc::UNIX_ARG_LIMIT))];
+    assert!(proc::check_env(Path::new("codex"), &env, false).unwrap_err().contains(proc::CMDLINE_TOO_LONG));
+    assert!(proc::check_env(Path::new("codex"), &[("K".into(), "v".into())], false).is_ok());
+    // execve's own E2BIG, should anything else ever reach it, says the same
+    #[cfg(target_os = "linux")] {
+        let raw = std::process::Command::new("/bin/sh").arg("-c").arg("true").arg("x".repeat(proc::UNIX_ARG_LIMIT + 1)).status().unwrap_err();
+        assert_eq!(raw.raw_os_error(), Some(7), "{raw}");
+        let said = proc::too_long(Path::new("/usr/bin/codex"), raw).to_string();
+        assert!(said.contains(proc::CMDLINE_TOO_LONG) && said.contains("os error 7"), "{said}");
+        assert!(crate::settings::fallback::too_long_text(&format!("could not start codex: {said}")));
+    }
+}
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")] async fn a_too_long_start_never_reaches_execve_and_says_why() {
+    // through the hub's own spawn: the guard answers, not E2BIG
+    let d = dir("cx-e2big-spawn");
+    let r = proc::spawn(Path::new("/bin/sh"), &["-c".into(), "true".into(), "x".repeat(proc::UNIX_ARG_LIMIT + 1)], &d, None, &[]);
+    let e = r.err().expect("refused"); assert!(e.to_string().contains(proc::CMDLINE_TOO_LONG), "{e}");
+}
 #[tokio::test(flavor = "multi_thread")] async fn zero_provider_turn_start_refuses_cleanly_and_homemove_replay_bypasses_guard() {
     let sd = dir("np-ag-bin");
     perf_standin(&sd, 1);

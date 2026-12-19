@@ -1920,7 +1920,7 @@ impl Actor {
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return }
         let person_home = if self.person { self.person_child().ok().map(|pc| pc.home) } else { None };
         let acct_codex_home = acct_env.iter().find(|(k, _)| k == "CODEX_HOME").map(|(_, v)| v.as_str());
-        let codex_home = codex::resolve_codex_home(cfg!(windows), acct_codex_home, self.ag.cli.test_mode(), self.person, person_home.as_deref(), &self.ag.host.user_home);
+        let codex_home = codex::resolve_codex_home(acct_codex_home, self.ag.cli.test_mode(), self.person, person_home.as_deref(), &self.ag.host.user_home);
         let settings = { let w = self.ag.world().await; providers::SETTINGS.iter().map(|k| (k.to_string(), w.setting(k).to_string())).collect() };
         let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session, runtime: t.runtime.clone(), interaction: t.interaction.clone(), effort, think, text: body, images: imgs, prompt, mcp_url: url.clone(), pcbparts_url: String::new(), gen: gen.clone(), settings, mcp: mcp_launch, speed: String::new(), speed_args: vec![], codex_home };
         let a = providers::TurnIn { pcbparts_url: if a.mcp.pcbparts { crate::mcpx::gen::PCBPARTS.into() } else { String::new() }, ..a };

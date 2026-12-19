@@ -225,10 +225,9 @@ pub fn line(a: &mut Acp, t: &Turn, o: &Value) -> Out {
 }
 
 /// The driver of one Pi turn.
-pub struct PiDriver { acp: Acp, turn: Turn, windows: bool, prompt_path: Option<String>, prompt_file: Option<crate::agents::proc::RunFile> }
+pub struct PiDriver { acp: Acp, turn: Turn, prompt_path: Option<String>, prompt_file: Option<crate::agents::proc::RunFile> }
 impl PiDriver {
-    pub fn new() -> PiDriver { PiDriver { acp: Acp::default(), turn: Turn::default(), windows: cfg!(windows), prompt_path: None, prompt_file: None } }
-    pub fn for_windows() -> PiDriver { PiDriver { windows: true, ..Self::new() } }
+    pub fn new() -> PiDriver { PiDriver { acp: Acp::default(), turn: Turn::default(), prompt_path: None, prompt_file: None } }
 }
 impl Default for PiDriver { fn default() -> Self { Self::new() } }
 
@@ -244,10 +243,10 @@ pub fn kistack_arg(home: &str) -> Vec<String> {
     if d.is_dir() { vec!["--skill".into(), d.to_string_lossy().into_owned()] } else { vec![] }
 }
 
-/// PiRun.prompt: what `--append-system-prompt` is given. Windows (`windows`): a file of the instructions (pi takes text or a path), as no
-/// launcher there carries their newlines (agents/proc.rs `carries`); elsewhere the text.
-pub fn prompt_arg(dir: &std::path::Path, thread: &str, prompt: &str, windows: bool) -> String {
-    if !windows { return prompt.to_string() }
+/// PiRun.prompt: what `--append-system-prompt` is given: a file of the instructions (pi takes text or a path), on every OS. As text they
+/// would outgrow a command line (Windows' 32K, Linux's 128 KiB for one argument: E2BIG), and no Windows launcher carries their newlines
+/// (agents/proc.rs `carries`). Only when the file cannot be written, the text.
+pub fn prompt_arg(dir: &std::path::Path, thread: &str, prompt: &str) -> String {
     let n = format!("{}.prompt.md", safe(thread));
     if write_atomic(dir, &n, prompt).is_ok() { dir.join(n).to_string_lossy().into_owned() } else { prompt.to_string() }
 }
@@ -257,10 +256,9 @@ impl Driver for PiDriver {
     fn install_hint(&self) -> Option<String> { Some("Install Pi (https://pi.dev), then sign in: run `pi` and use /login.".into()) }
     /// Proto.gone
     fn exit_why(&self, _code: i32) -> Option<String> { Some("pi exited before the turn ended (is it signed in? run `pi` and use /login)".into()) }
-    /// On Windows, writes the instructions to a private 0600 file inside a 0700 run dir (removed when the process exits via `take_files`),
-    /// so long prompts never enter argv or risk CreateProcess's 32K limit. Linux/macOS unchanged.
+    /// Writes the instructions to a private 0600 file inside a 0700 run dir (removed when the process exits via `take_files`), on every OS,
+    /// so long prompts never enter argv (Windows' 32K CreateProcess limit, Linux's 128 KiB per argument).
     fn prepare(&mut self, a: &TurnIn) -> Result<(), String> {
-        if !self.windows { return Ok(()) }
         let dir = crate::agents::proc::run_dir(std::path::Path::new(&a.home));
         let name = format!("pi-{}-{}.prompt.md", safe(&a.thread), crate::agents::proc::unique());
         let file = crate::agents::proc::RunFile::private(&dir, &name, &a.prompt).map_err(|e| format!("could not write Pi prompt file: {e}"))?;
@@ -274,7 +272,7 @@ impl Driver for PiDriver {
         let _ = write_atomic(&dir, "backplane.js", EXT);
         let prompt = match &self.prompt_path {
             Some(p) => p.clone(),
-            None => prompt_arg(&dir, &a.thread, &a.prompt, self.windows),
+            None => prompt_arg(&dir, &a.thread, &a.prompt),
         };
         let mut v = args(&session(&a.session, &a.thread, &a.gen), &dir.join("backplane.js").to_string_lossy(), &prompt, &a.model, &a.effort);
         v.extend(kistack_arg(&a.home)); v
@@ -348,10 +346,10 @@ mod tests {
         let dir = crate::plat::tmp::uncreated("pi-argv"); a.home = dir.to_string_lossy().into();
         let v = d.argv(&a);
         let ext = dir.join("pi").join("backplane.js").to_string_lossy().into_owned();
-        let prompt = if cfg!(windows) { dir.join("pi").join("t1.prompt.md").to_string_lossy().into_owned() } else { "P".into() };
+        let prompt = dir.join("pi").join("t1.prompt.md").to_string_lossy().into_owned();
         assert_eq!(v, vec!["--mode", "rpc", "--session-id", "bp-t1-9-0", "-e", &ext, "--append-system-prompt", &prompt, "--model", "anthropic/claude-x", "--thinking", "high"]);
         assert_eq!(std::fs::read_to_string(dir.join("pi/backplane.js")).unwrap(), EXT);
-        if cfg!(windows) { assert_eq!(std::fs::read_to_string(dir.join("pi/t1.prompt.md")).unwrap(), "P"); }
+        assert_eq!(std::fs::read_to_string(dir.join("pi/t1.prompt.md")).unwrap(), "P", "the instructions are in a file on every OS");
         assert_eq!(d.env(&a), vec![("BACKPLANE_PI_MCP".to_string(), a.mcp_url.clone()), ("BACKPLANE_PI_PCBPARTS".into(), a.pcbparts_url.clone()), ("BACKPLANE_PI_MODE".into(), "ask".into())]);
         a.model = "default".into(); a.effort = "".into(); a.session = "sess-1".into();
         assert_eq!(d.argv(&a)[3], "sess-1"); assert_eq!(d.argv(&a).len(), 8);

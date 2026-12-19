@@ -1,15 +1,15 @@
-//! Codex: the reference driver. On Unix, `codex exec --json` takes the turn as arguments as before.
-//! On Windows, CreateProcessW caps the command line at 32,767 characters (os error 206), so instructions and MCP config
-//! go in a private per-turn profile file (`$CODEX_HOME/bp-<unique>.config.toml`, removed when the turn ends) and the
-//! prompt/handoff goes over stdin (`-`), keeping argv short and the full context intact.
+//! Codex: the reference driver. `codex exec --json` takes nothing of variable size on its command line, on any OS: instructions and MCP
+//! config go in a private per-turn profile file (`$CODEX_HOME/bp-<unique>.config.toml`, removed when the turn ends) and the prompt/handoff
+//! goes over stdin (`-`). On Windows, CreateProcessW caps the whole command line at 32,767 characters (os error 206); on Linux one argument
+//! may be at most 128 KiB (MAX_ARG_STRLEN) and all of them with the environment about 2 MiB, past which execve fails with E2BIG
+//! ("Argument list too long", os error 7), as a Bub turn with its memory and project index did when its instructions were an argument.
 use super::{Driver, Made, Reaction, TurnIn};
 use serde_json::Value;
 use crate::agents::{codex as c, proc};
 
-pub struct CodexDriver { windows: bool, profile: Option<String>, profile_file: Option<proc::RunFile> }
+pub struct CodexDriver { profile: Option<String>, profile_file: Option<proc::RunFile> }
 impl CodexDriver {
-    pub fn new() -> Self { Self { windows: cfg!(windows), profile: None, profile_file: None } }
-    pub fn for_windows() -> Self { Self { windows: true, profile: None, profile_file: None } }
+    pub fn new() -> Self { Self { profile: None, profile_file: None } }
     fn extra(a: &TurnIn) -> Vec<String> { [a.mcp.codex_args.clone(), crate::mcpx::gen::codex_approve(&a.mcp.ids, &a.runtime), a.speed_args.clone()].concat() }
     fn args_in<'a>(a: &'a TurnIn, extra: &'a [String]) -> c::ArgsIn<'a> {
         c::ArgsIn { model: &a.model, session: &a.session, runtime: &a.runtime, effort: &a.effort, think: a.think, images: &a.images, mcp_url: &a.mcp_url, pcbparts: &a.pcbparts_url, prompt: &a.prompt, text: &a.text, extra }
@@ -18,7 +18,6 @@ impl CodexDriver {
 impl Default for CodexDriver { fn default() -> Self { Self::new() } }
 impl Driver for CodexDriver {
     fn prepare(&mut self, a: &TurnIn) -> Result<(), String> {
-        if !self.windows { return Ok(()) }
         let extra = Self::extra(a);
         let toml = c::profile_toml(&Self::args_in(a, &extra));
         let dir = if !a.codex_home.is_empty() { std::path::PathBuf::from(&a.codex_home) } else { proc::run_dir(std::path::Path::new(&a.home)) };
@@ -28,19 +27,16 @@ impl Driver for CodexDriver {
         self.profile_file = Some(file);
         Ok(())
     }
+    /// `prepare` names the profile; without it (never in a turn: the actor fails one whose `prepare` failed) the profile flag is left out,
+    /// and still nothing of variable size goes on the command line
     fn argv(&self, a: &TurnIn) -> Vec<String> {
         let extra = Self::extra(a);
-        let ai = Self::args_in(a, &extra);
-        match &self.profile {
-            Some(name) => c::args_with_profile(&ai, name),
-            None => c::args(&ai),
-        }
+        c::args_with_profile(&Self::args_in(a, &extra), self.profile.as_deref().unwrap_or(""))
     }
     /// a remote server's secret headers (mcpx gen::codex: env_http_headers)
     fn env(&self, a: &TurnIn) -> Vec<(String, String)> { [a.mcp.codex_env.clone(), c::bearer_env(&a.mcp_url)].concat() }
-    fn start(&mut self, a: &TurnIn) -> Vec<String> {
-        if self.windows { vec![if a.text.is_empty() { " ".into() } else { a.text.clone() }] } else { vec![] }
-    }
+    /// the prompt over stdin (`-`); never empty, as `codex exec -` refuses "No prompt provided via stdin"
+    fn start(&mut self, a: &TurnIn) -> Vec<String> { vec![if a.text.is_empty() { " ".into() } else { a.text.clone() }] }
     fn on_line(&mut self, line: &Value) -> Reaction { if line.is_object() { Reaction { send: vec![], shapes: vec![line.clone()] } } else { Reaction::default() } }
     fn closes_stdin(&self) -> bool { true }
     fn take_files(&mut self) -> Vec<proc::RunFile> { self.profile_file.take().into_iter().collect() }
