@@ -3015,3 +3015,9 @@ fn browser_pause_shows_the_question_without_implicitly_confirming() {
     assert_eq!(ask["options"][0]["id"], "confirm");
     assert_eq!(ask["state"], "open");
 }
+
+#[test]
+fn schematic_watch_forwards_sheet_hierarchy() {
+    assert!(ext::wants_value(&json!({"t":"sheets", "slot":"", "gen":"2", "rows":"0\t0\tRoot\troot.kicad_sch"})));
+    assert!(!ext::wants_value(&json!({"t":"unrelated"})));
+}
