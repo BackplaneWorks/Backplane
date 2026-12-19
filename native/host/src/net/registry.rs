@@ -46,32 +46,80 @@ const MAX_THREADS: usize = 300;
 /// A machine's rows are sent again after this long even when nothing changed (s): the home's `seen` says the machine was up.
 const AGAIN: u64 = super::quiet::Poll::Registry.interval();
 
+/// A thread's status word from a precomputed `needs` flag (no lookups).
+#[inline]
+fn status_word(t: &crate::state::Thread, needs: bool) -> &'static str {
+    if needs { return "needs" }
+    match t.turn {
+        Turn::Running => "running",
+        Turn::Failed => "failed",
+        Turn::Interrupted => "interrupted",
+        _ => if crate::shelf::shelf_of(t) == crate::shelf::Shelf::Settled { "done" } else { "idle" },
+    }
+}
+
+/// A thread's status word, taking `&Thread` directly (no `st.threads.get` lookup).
+#[inline]
+pub fn status_of(st: &State, id: &str, t: &crate::state::Thread) -> &'static str {
+    status_word(t, t.pending > 0 || st.pebble.has_open_ask(id))
+}
+
 /// A thread's status word, as the sidebar sections classify it (lane J's `present::sections::status`; this is its stand-in until that lands:
 /// the same words). An open ask or a waiting permission is "needs".
 pub fn status(st: &State, id: &str) -> &'static str {
     let Some(t) = st.threads.get(id) else { return "idle" };
-    if t.pending > 0 || st.pebble.has_open_ask(id) { return "needs" }
-    match t.turn { Turn::Running => "running", Turn::Failed => "failed", Turn::Interrupted => "interrupted", _ => if crate::shelf::shelf_of(t) == crate::shelf::Shelf::Settled { "done" } else { "idle" } }
+    status_of(st, id, t)
 }
 
 /// This machine's rows: `{machine, seen, projects:[{key,name,origin,id,folder}], threads:[{key,id,title,status,activity,pinned}]}`. Pure.
 /// `origin` and `rel` read a project's root: its origin, its folder in the repository (the key is `present::merged::local_keys`').
 pub fn rows_of(st: &State, machine: &str, now: u64, origin: &dyn Fn(&str) -> String, rel: &dyn Fn(&str) -> String) -> Value {
-    let mut projects = vec![]; let mut keys: HashMap<&str, String> = HashMap::new();
-    let all = crate::present::merged::local_keys(st, machine, origin, rel);
-    let mut ps: Vec<_> = st.projects.iter().filter(|(id, p)| !p.removed && id.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(id)).collect();
+    let mut ps: Vec<(&String, &crate::state::Project)> = st.projects.iter()
+        .filter(|(id, p)| !p.removed && id.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(id))
+        .collect();
     ps.sort_by(|a, b| a.0.cmp(b.0));
-    for (id, p) in ps {
+
+    let mut proj_inputs: Vec<(String, u64, String, String, String)> = Vec::with_capacity(ps.len());
+    for (id, p) in &ps {
         let o = origin(&p.root);
+        let r = rel(&p.root);
+        let link = st.settings.get(&format!("project.link.{id}")).cloned().unwrap_or_default();
+        proj_inputs.push(((*id).clone(), p.created, o, r, link));
+    }
+    let all = crate::present::merged::keys_of(&proj_inputs, "", machine);
+
+    let mut projects = Vec::with_capacity(ps.len());
+    let mut keys: crate::state::FastMap<&str, String> = crate::state::FastMap::with_capacity_and_hasher(ps.len(), Default::default());
+    for ((id, p), (_, _, o, _, _)) in ps.into_iter().zip(proj_inputs.into_iter()) {
         let key = all[id.as_str()].clone();
         projects.push(json!({"key":key,"name":p.title,"origin":o,"id":id,"folder":p.root}));
         keys.insert(id.as_str(), key);
     }
-    let mut ts: Vec<(&String, &crate::state::Thread)> = st.threads.iter().filter(|(id, t)| !t.deleted && !st.run_hidden(id) && keys.contains_key(t.project.as_str())).collect();
-    ts.sort_by(|a, b| (status(st, b.0) == "needs").cmp(&(status(st, a.0) == "needs")).then(b.1.activity.max(b.1.created).cmp(&a.1.activity.max(a.1.created))).then(a.0.cmp(b.0)));
-    let threads: Vec<Value> = ts.into_iter().filter(|(id, t)| !t.archived || status(st, id) == "needs").take(MAX_THREADS).map(|(id, t)| {
+
+    let has_open_asks = st.pebble.has_any_open_ask();
+    let has_runs = !st.runs.is_empty();
+    let mut ts: Vec<(bool, u64, &str, &crate::state::Thread)> = Vec::new();
+    for (id, t) in &st.threads {
+        if t.deleted { continue }
+        let id_str = id.as_str();
+        let needs = t.pending > 0 || (has_open_asks && st.pebble.has_open_ask(id_str));
+        if t.archived && !needs { continue }
+        if st.run_hidden_fast(id_str, has_runs) { continue }
+        if !keys.contains_key(t.project.as_str()) { continue }
+        ts.push((needs, t.activity.max(t.created), id_str, t));
+    }
+    let cmp = |a: &(bool, u64, &str, &crate::state::Thread), b: &(bool, u64, &str, &crate::state::Thread)| {
+        b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(b.2))
+    };
+    if ts.len() > MAX_THREADS {
+        ts.select_nth_unstable_by(MAX_THREADS, cmp);
+        ts.truncate(MAX_THREADS);
+    }
+    ts.sort_unstable_by(cmp);
+
+    let threads: Vec<Value> = ts.into_iter().map(|(needs, activity, id, t)| {
         let title: String = t.title.chars().take(80).collect();
-        json!({"key":keys[t.project.as_str()],"id":id,"title":title,"status":status(st, id),"activity":t.activity.max(t.created),"pinned":t.pinned})
+        json!({"key":keys[t.project.as_str()],"id":id,"title":title,"status":status_word(t, needs),"activity":activity,"pinned":t.pinned})
     }).collect();
     json!({"machine":machine,"seen":now,"projects":projects,"threads":threads})
 }
@@ -194,7 +242,112 @@ async fn home_link(hub: &Arc<Hub>) -> Option<String> {
 fn last() -> &'static Mutex<HashMap<String, (String, u64)>> { static L: OnceLock<Mutex<HashMap<String, (String, u64)>>> = OnceLock::new(); L.get_or_init(Default::default) }
 fn due(dest: &str, digest: &str, now: u64) -> bool { last().lock().unwrap().get(dest).map_or(true, |(d, at)| d != digest || now >= at + AGAIN) }
 fn sent(dest: &str, digest: &str, now: u64) { last().lock().unwrap().insert(dest.to_string(), (digest.to_string(), now)); }
-async fn send_rows(hub: &Arc<Hub>, link: &str, rows: &Value, digest: &str, now: u64) {
+struct RowsCache {
+    machine: String,
+    state_id: u64,
+    state_rev: u64,
+    roots_gen: u64,
+    /// `rows_of` computed with `seen: 0`.
+    base_rows: Arc<Value>,
+    /// `super::quiet::digest(&base_rows)`.
+    digest: Arc<String>,
+    /// Last `(state_id, state_rev)` for which local `home.is_none()` synced `cached` via `all(hub)`.
+    local_synced_rev: Option<(u64, u64)>,
+}
+
+fn rows_cache() -> &'static Mutex<Option<RowsCache>> {
+    static C: OnceLock<Mutex<Option<RowsCache>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+trait StateReader {
+    fn read_state<R>(&self, f: impl FnOnce(&State) -> R) -> Option<R>;
+}
+impl StateReader for crate::statehost::Policies {
+    fn read_state<R>(&self, f: impl FnOnce(&State) -> R) -> Option<R> { self.with_state(f) }
+}
+
+/// Resolve `(base_rows_with_seen_0, digest, state_key, local_synced_rev)` using `cache`.
+/// On cache hit: a single ~50ns `state.read` checking `(state_id, rev)`.
+/// On cache miss: collects active project roots under a tiny `state.read`, resolves `(origin, rel)` outside
+/// `state.read` (warm: 2 RwLock reads; cold: `spawn_blocking`), then runs `rows_of` with pure in-memory lookups.
+async fn cached_rows_with(
+    cache: &Mutex<Option<RowsCache>>,
+    reader: &impl StateReader,
+    machine: &str,
+) -> Option<(Arc<Value>, Arc<String>, (u64, u64), Option<(u64, u64)>)> {
+    let roots_gen = crate::mirror::roots_cache_gen();
+    let cached = {
+        let g = cache.lock().unwrap();
+        g.as_ref()
+            .filter(|c| c.machine == machine && c.roots_gen == roots_gen)
+            .map(|c| ((c.state_id, c.state_rev), Arc::clone(&c.base_rows), Arc::clone(&c.digest), c.local_synced_rev))
+    };
+    let cached_key = cached.as_ref().map(|x| x.0);
+    let miss_roots = reader.read_state(|st| {
+        let key = (st.state_id.0, st.rev);
+        if cached_key == Some(key) {
+            return None;
+        }
+        let roots: Vec<String> = st.projects.iter()
+            .filter(|(id, p)| !p.removed && id.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(id) && !p.root.is_empty())
+            .map(|(_, p)| p.root.clone())
+            .collect();
+        Some(roots)
+    })?;
+    let Some(roots) = miss_roots else {
+        let (key, base_rows, digest, local_synced_rev) = cached.unwrap();
+        return Some((base_rows, digest, key, local_synced_rev));
+    };
+
+    let root_map = crate::mirror::origins_and_rels_of_roots_async(roots).await;
+    let roots_gen_after = crate::mirror::roots_cache_gen();
+    let (base_rows, final_key, any_missing) = reader.read_state(|st| {
+        let missing = std::cell::Cell::new(false);
+        let origin = |r: &str| {
+            if r.is_empty() { return String::new(); }
+            match root_map.get(r) {
+                Some((o, _)) => o.clone(),
+                None => { missing.set(true); String::new() }
+            }
+        };
+        let rel = |r: &str| {
+            if r.is_empty() { return String::new(); }
+            match root_map.get(r) {
+                Some((_, rel)) => rel.clone(),
+                None => { missing.set(true); String::new() }
+            }
+        };
+        let rows = rows_of(st, machine, 0, &origin, &rel);
+        (rows, (st.state_id.0, st.rev), missing.get())
+    })?;
+    let digest = Arc::new(super::quiet::digest(&base_rows));
+    let base_rows = Arc::new(base_rows);
+    let prev_synced = {
+        let mut g = cache.lock().unwrap();
+        let prev_synced = g.as_ref().and_then(|c| c.local_synced_rev);
+        if !any_missing {
+            *g = Some(RowsCache {
+                machine: machine.to_string(),
+                state_id: final_key.0,
+                state_rev: final_key.1,
+                roots_gen: roots_gen_after,
+                base_rows: Arc::clone(&base_rows),
+                digest: Arc::clone(&digest),
+                local_synced_rev: prev_synced,
+            });
+        }
+        prev_synced
+    };
+    Some((base_rows, digest, final_key, prev_synced))
+}
+
+async fn cached_rows(machine: &str) -> Option<(Arc<Value>, Arc<String>, (u64, u64), Option<(u64, u64)>)> {
+    let policies = crate::statehost::policies()?;
+    cached_rows_with(rows_cache(), policies.as_ref(), machine).await
+}
+
+async fn send_rows(hub: &Arc<Hub>, link: &str, machine: &str, base_rows: &Value, digest: &str, now: u64) {
     use super::quiet::{Action, Plan, Poll};
     let plan = Plan::for_peer(&hub.cfg.home, link, Poll::Registry, digest.to_owned());
     if plan.action == Action::Skip || (!plan.negotiated && !due(link, digest, now)) {
@@ -204,7 +357,7 @@ async fn send_rows(hub: &Arc<Hub>, link: &str, rows: &Value, digest: &str, now: 
         code == 200 && serde_json::from_str::<Value>(text).is_ok_and(|v| v["ok"] == true)
     };
     if plan.action == Action::Check {
-        let p = json!({"machine":rows["machine"],"seen":rows["seen"],"digest":digest});
+        let p = json!({"machine":machine,"seen":now,"digest":digest});
         let (code, text) = hub.far_raw(link, "registry.put", &p).await;
         if ok(code, &text) {
             plan.ack(Value::Null);
@@ -212,6 +365,8 @@ async fn send_rows(hub: &Arc<Hub>, link: &str, rows: &Value, digest: &str, now: 
             return;
         }
     }
+    let mut rows = base_rows.clone();
+    rows["seen"] = json!(now);
     let (code, text) = hub
         .far_raw(link, "registry.put", &json!({"rows":rows}))
         .await;
@@ -224,29 +379,51 @@ async fn send_rows(hub: &Arc<Hub>, link: &str, rows: &Value, digest: &str, now: 
 /// Send this hub's rows to the home (when they changed, or ten minutes went by) and read the merged list back. Best effort: a home that does
 /// not answer leaves the last list in place.
 pub async fn tick(hub: &Arc<Hub>, machine: &str) {
+    prof!("net.registry.tick");
     if machine.is_empty() { return }
     let now = crate::hub::now_ms() / 1000;
-    let Some(rows) = crate::statehost::policies().and_then(|p| p.with_state(|st| rows_of(st, machine, now, &|r| crate::mirror::origin_of_root(r), &|r| crate::mirror::repo_rel_of_root(r)))) else { return };
-    let digest = { let mut r = rows.clone(); r["seen"] = json!(0); super::quiet::digest(&r) };
+    let Some((base_rows, digest, state_key, local_synced_rev)) = cached_rows(machine).await else { return };
     let home = home_link(hub).await;
-    let base = match &home {
-        None => { if due("", &digest, now) && put(hub, &rows).await.is_ok() { sent("", &digest, now) } all(hub).await }
+    match &home {
+        None => {
+            let mut wrote_local = false;
+            if due("", &digest, now) {
+                let mut rows = (*base_rows).clone();
+                rows["seen"] = json!(now);
+                if put(hub, &rows).await.is_ok() {
+                    sent("", &digest, now);
+                    wrote_local = true;
+                }
+            }
+            if wrote_local || local_synced_rev != Some(state_key) {
+                let base = all(hub).await;
+                set_cached(merge(&with_received(base)));
+                if let Some(c) = rows_cache().lock().unwrap().as_mut() {
+                    if (c.state_id, c.state_rev) == state_key {
+                        c.local_synced_rev = Some(state_key);
+                    }
+                }
+            }
+        }
         Some(link) => {
-            send_rows(hub,link,&rows,&digest,now).await;
+            send_rows(hub, link, machine, &base_rows, &digest, now).await;
             let (code, text) = hub.far_raw(link, "registry.get", &json!({})).await;
             let mut v: Vec<Value> = if code == 200 { serde_json::from_str::<Value>(&text).ok().filter(|v| v["ok"] == true).and_then(|v| v["machines"].as_array().cloned()).unwrap_or_default() } else { vec![] };
-            if !v.iter().any(|r| r["machine"].as_str() == Some(machine)) { v.push(rows.clone()) }
-            v
+            if !v.iter().any(|r| r["machine"].as_str() == Some(machine)) {
+                let mut rows = (*base_rows).clone();
+                rows["seen"] = json!(now);
+                v.push(rows);
+            }
+            set_cached(merge(&with_received(v)));
         }
-    };
+    }
     // every other machine of the owner's hears this hub's rows too: its sidebar keys this hub's copies by them even when it cannot call this one.
     // Only the owner's own verified machines (`far_machines`, and `far_raw` refuses any other link): project folders, thread titles and states never
     // go to a machine linked for sharing or to another person's hub; and a hub takes `registry.put` only from its owner's own machines (net/rpc.rs)
     for (link, _, _) in hub.far_machines() {
-        if Some(&link) == home.as_ref(){continue}
-        send_rows(hub,&link,&rows,&digest,now).await;
+        if Some(&link) == home.as_ref() { continue }
+        send_rows(hub, &link, machine, &base_rows, &digest, now).await;
     }
-    set_cached(merge(&with_received(base)));
 }
 
 /// Whether a Boat account is connected, so the picker's "A Boat (fresh clone)" can run (lane F's always-on Boat fills this in; until then off).
@@ -369,5 +546,216 @@ mod tests {
         let m = merge(&[r, old]);
         let merged_ids: Vec<&str> = m[0].threads.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(merged_ids, ["desktop~t1", "oldbox~t7"]);
+    }
+
+    /// Reference (pre-optimization) implementation of `rows_of` for byte-for-byte parity testing & benchmarking.
+    fn status_legacy(st: &State, id: &str) -> &'static str {
+        let Some(t) = st.threads.get(id) else { return "idle" };
+        if t.pending > 0 || st.pebble.has_open_ask(id) { return "needs" }
+        match t.turn { Turn::Running => "running", Turn::Failed => "failed", Turn::Interrupted => "interrupted", _ => if crate::shelf::shelf_of(t) == crate::shelf::Shelf::Settled { "done" } else { "idle" } }
+    }
+
+    fn rows_of_legacy(st: &State, machine: &str, now: u64, origin: &dyn Fn(&str) -> String, rel: &dyn Fn(&str) -> String) -> Value {
+        let mut projects = vec![]; let mut keys: HashMap<&str, String> = HashMap::new();
+        let all = crate::present::merged::local_keys(st, machine, origin, rel);
+        let mut ps: Vec<_> = st.projects.iter().filter(|(id, p)| !p.removed && id.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(id)).collect();
+        ps.sort_by(|a, b| a.0.cmp(b.0));
+        for (id, p) in ps {
+            let o = origin(&p.root);
+            let key = all[id.as_str()].clone();
+            projects.push(json!({"key":key,"name":p.title,"origin":o,"id":id,"folder":p.root}));
+            keys.insert(id.as_str(), key);
+        }
+        let mut ts: Vec<(&String, &crate::state::Thread)> = st.threads.iter().filter(|(id, t)| !t.deleted && !st.run_hidden(id) && keys.contains_key(t.project.as_str())).collect();
+        ts.sort_by(|a, b| (status_legacy(st, b.0) == "needs").cmp(&(status_legacy(st, a.0) == "needs")).then(b.1.activity.max(b.1.created).cmp(&a.1.activity.max(a.1.created))).then(a.0.cmp(b.0)));
+        let threads: Vec<Value> = ts.into_iter().filter(|(id, t)| !t.archived || status_legacy(st, id) == "needs").take(MAX_THREADS).map(|(id, t)| {
+            let title: String = t.title.chars().take(80).collect();
+            json!({"key":keys[t.project.as_str()],"id":id,"title":title,"status":status_legacy(st, id),"activity":t.activity.max(t.created),"pinned":t.pinned})
+        }).collect();
+        json!({"machine":machine,"seen":now,"projects":projects,"threads":threads})
+    }
+
+    #[test]
+    fn rows_of_matches_legacy_byte_for_byte_with_ties_archived_needs_and_cap() {
+        let mut evs: Vec<Value> = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/r/alpha","at":1}),
+            json!({"$":"ProjectCreated","id":"p2","title":"Beta","root":"/r/beta","at":2}),
+            json!({"$":"ProjectCreated","id":"p3","title":"AlphaClone","root":"/r/alpha2","at":3}),
+            json!({"$":"ProjectCreated","id":"p4","title":"Removed","root":"/r/rem","at":4}),
+            json!({"$":"ProjectRemoved","id":"p4","at":5}),
+            json!({"$":"ProjectCreated","id":crate::sidebar::SCRATCH,"title":"Scratch","root":"/r/s","at":6}),
+            json!({"$":"SettingSet","key":"project.link.p2","value":"custom/link","at":7}),
+        ];
+        // 350 active threads with deliberate activity ties so `id` tie-breaking and MAX_THREADS=300 cap are exercised
+        for i in 0..350u64 {
+            let tid = format!("t-{i:04}");
+            let proj = match i % 3 { 0 => "p1", 1 => "p2", _ => "p3" };
+            let act = 1000 + (i / 5) * 10; // groups of 5 share identical activity
+            evs.push(json!({"$":"ThreadCreated","id":tid,"project":proj,"title":format!("Thread {i} {}", "x".repeat(90)),"at":act}));
+            if i % 7 == 0 { evs.push(json!({"$":"TurnChanged","thread":tid,"state":"running","at":act})); }
+            else if i % 11 == 0 { evs.push(json!({"$":"TurnChanged","thread":tid,"state":"failed","at":act})); }
+            else if i % 13 == 0 { evs.push(json!({"$":"TurnChanged","thread":tid,"state":"interrupted","at":act})); }
+            else if i % 17 == 0 { evs.push(json!({"$":"ThreadSettled","thread":tid,"at":act})); }
+            if i % 19 == 0 { evs.push(json!({"$":"ThreadPinned","thread":tid,"pinned":true,"at":act})); }
+            if i % 23 == 0 { evs.push(json!({"$":"ThreadDeleted","thread":tid,"at":act})); }
+        }
+        // Archived threads: some plain archived (excluded), some with pending > 0 or open ask (included & needs-first!)
+        for i in 0..40u64 {
+            let tid = format!("arch-{i:03}");
+            evs.push(json!({"$":"ThreadCreated","id":tid,"project":"p1","title":format!("Archived {i}"),"at":500 + (i / 3)}));
+            evs.push(json!({"$":"ThreadArchived","thread":tid,"archived":true,"at":510}));
+            if i == 5 || i == 15 {
+                evs.push(json!({"$":"PendingChanged","thread":tid,"count":1,"at":520}));
+            }
+            if i == 10 || i == 20 {
+                evs.push(json!({"$":"AskOpened","id":format!("ask-{i}"),"thread":tid,"at":525}));
+            }
+            if i == 25 {
+                // Opened then closed ask on archived thread -> must NOT be included
+                evs.push(json!({"$":"AskOpened","id":"ask-closed","thread":tid,"at":526}));
+                evs.push(json!({"$":"AskClosed","id":"ask-closed","at":527}));
+            }
+        }
+        // Active threads with open asks & pending sharing identical activity to verify needs tie-breaking
+        evs.push(json!({"$":"ThreadCreated","id":"need-b","project":"p1","title":"Need B","at":1200}));
+        evs.push(json!({"$":"ThreadCreated","id":"need-a","project":"p1","title":"Need A","at":1200}));
+        evs.push(json!({"$":"AskOpened","id":"ask-nb","thread":"need-b","at":1201}));
+        evs.push(json!({"$":"PendingChanged","thread":"need-a","count":2,"at":1201}));
+        // Hidden mailroom runs
+        evs.push(json!({"$":"ThreadCreated","id":"run123-1","project":"p1","title":"Run","at":9999}));
+        evs.push(json!({"$":"ThreadCreated","id":"tr-run","project":"p1","title":"RunSet","at":9999}));
+        evs.push(json!({"$":"RunSet","thread":"tr-run","bot":"b1","conv":"c1","mail":"m1","at":9999}));
+
+        let s = st(&evs);
+        let origin = |r: &str| match r {
+            "/r/alpha" | "/r/alpha2" => "github.com/o/alpha".to_string(),
+            _ => String::new(),
+        };
+        let rel = |r: &str| if r == "/r/alpha2" { "sub".to_string() } else { String::new() };
+
+        let got = rows_of(&s, "desktop", 4242, &origin, &rel);
+        let want = rows_of_legacy(&s, "desktop", 4242, &origin, &rel);
+        assert_eq!(got.to_string(), want.to_string(), "rows_of must match legacy byte-for-byte");
+
+        let ths = got["threads"].as_array().unwrap();
+        assert_eq!(ths.len(), MAX_THREADS);
+        // First 6 threads must be all "needs" (need-a, need-b at 1200, then archived needs arch-020, arch-015, arch-010, arch-005)
+        let top_needs: Vec<(&str, &str)> = ths.iter().take(6).map(|t| (t["id"].as_str().unwrap(), t["status"].as_str().unwrap())).collect();
+        assert_eq!(top_needs, [
+            ("need-a", "needs"),
+            ("need-b", "needs"),
+            ("arch-020", "needs"),
+            ("arch-015", "needs"),
+            ("arch-010", "needs"),
+            ("arch-005", "needs"),
+        ]);
+        // Closed-ask archived thread must not appear
+        assert!(!ths.iter().any(|t| t["id"] == "arch-025"));
+    }
+
+    #[test]
+    fn bench_rows_of_production_scale() {
+        // Production-scale fixture matching the 2026-12-19 audit: 100 projects, 11,710 threads
+        // (~85% archived, ~15% active, ~30 needs threads).
+        let mut s = State::new();
+        s.lean = true;
+        for p in 0..100u64 {
+            s.apply(&json!({"$":"ProjectCreated","id":format!("p{p:03}"),"title":format!("Project {p}"),"root":format!("/home/user/repo-{p:03}"),"at":100 + p}));
+        }
+        for i in 0..11_710u64 {
+            let tid = format!("t-{i:05}");
+            let proj = format!("p{:03}", i % 100);
+            let at = 1_700_000_000 + i * 10;
+            s.apply(&json!({"$":"ThreadCreated","id":tid,"project":proj,"title":format!("Thread title number {i} for project {proj}"),"at":at}));
+            if i < 9_950 {
+                s.apply(&json!({"$":"ThreadArchived","thread":tid,"archived":true,"at":at + 1}));
+            }
+            if i % 600 == 0 {
+                s.apply(&json!({"$":"PendingChanged","thread":tid,"count":1,"at":at + 2}));
+            } else if i % 1_000 == 500 {
+                s.apply(&json!({"$":"AskOpened","id":format!("ask-{i}"),"thread":tid,"at":at + 2}));
+            } else if i % 50 == 0 {
+                s.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":at + 2}));
+            }
+        }
+        let origins: HashMap<String, String> = (0..100u64).map(|p| (format!("/home/user/repo-{p:03}"), format!("github.com/org/repo-{p:03}"))).collect();
+        let origin = |r: &str| origins.get(r).cloned().unwrap_or_default();
+        let rel = |_: &str| String::new();
+
+        // Exact byte-for-byte parity at production scale
+        let legacy = rows_of_legacy(&s, "desktop", 1_700_999_999, &origin, &rel);
+        let fast = rows_of(&s, "desktop", 1_700_999_999, &origin, &rel);
+        assert_eq!(fast.to_string(), legacy.to_string(), "production-scale rows_of must match legacy byte-for-byte");
+
+        let iters = 10;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(rows_of_legacy(&s, "desktop", 1_700_999_999, &origin, &rel));
+        }
+        let legacy_us = t0.elapsed().as_micros() as f64 / iters as f64;
+
+        let t1 = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(rows_of(&s, "desktop", 1_700_999_999, &origin, &rel));
+        }
+        let fast_us = t1.elapsed().as_micros() as f64 / iters as f64;
+
+        eprintln!(
+            "bench_rows_of_production_scale (11710 threads, 100 projects): legacy={:.2}ms ({:.0}us) -> fast={:.2}ms ({:.0}us) ({:.1}x faster)",
+            legacy_us / 1000.0, legacy_us, fast_us / 1000.0, fast_us, legacy_us / fast_us.max(1.0)
+        );
+    }
+
+    struct LocalReader(RwLock<State>);
+    impl StateReader for LocalReader {
+        fn read_state<R>(&self, f: impl FnOnce(&State) -> R) -> Option<R> { Some(f(&self.0.read().unwrap())) }
+    }
+
+    #[tokio::test]
+    async fn cached_rows_memoizes_and_invalidates_on_state_or_machine_change() {
+        let mut s = State::new();
+        s.lean = true;
+        for p in 0..100u64 {
+            s.apply(&json!({"$":"ProjectCreated","id":format!("p{p:03}"),"title":format!("Project {p}"),"root":"","at":100 + p}));
+        }
+        for i in 0..11_710u64 {
+            let tid = format!("t-{i:05}");
+            let proj = format!("p{:03}", i % 100);
+            let at = 1_700_000_000 + i * 10;
+            s.apply(&json!({"$":"ThreadCreated","id":tid,"project":proj,"title":format!("Thread {i}"),"at":at}));
+            if i < 9_950 {
+                s.apply(&json!({"$":"ThreadArchived","thread":tid,"archived":true,"at":at + 1}));
+            }
+        }
+        let reader = LocalReader(RwLock::new(s));
+        let cache = Mutex::new(None);
+
+        // Cold miss
+        let (rows1, dig1, key1, _) = cached_rows_with(&cache, &reader, "desktop").await.unwrap();
+        // Warm hit: exact same Arc instances
+        let t0 = std::time::Instant::now();
+        let hit_iters = 1000;
+        let mut last_hit = None;
+        for _ in 0..hit_iters {
+            last_hit = cached_rows_with(&cache, &reader, "desktop").await;
+        }
+        let hit_ns = t0.elapsed().as_nanos() as f64 / hit_iters as f64;
+        let (rows2, dig2, key2, _) = last_hit.unwrap();
+        assert!(Arc::ptr_eq(&rows1, &rows2), "unchanged state must hit RowsCache");
+        assert!(Arc::ptr_eq(&dig1, &dig2));
+        assert_eq!(key1, key2);
+
+        // State mutation (MessagePosted updating thread activity) must invalidate RowsCache via st.rev
+        assert!(reader.0.write().unwrap().apply(&json!({"$":"MessagePosted","thread":"t-11709","msg":"m1","role":"user","text":"ping","at":1_900_000_000})));
+        let (rows3, dig3, key3, _) = cached_rows_with(&cache, &reader, "desktop").await.unwrap();
+        assert!(!Arc::ptr_eq(&rows1, &rows3), "state mutation must invalidate RowsCache");
+        assert_ne!(dig1, dig3);
+        assert_ne!(key1, key3);
+
+        // Machine name change must invalidate RowsCache
+        let (rows4, _, _, _) = cached_rows_with(&cache, &reader, "laptop").await.unwrap();
+        assert_eq!(rows4["machine"], "laptop");
+
+        eprintln!("bench_cached_rows_hit (11710 threads, 100 projects): {:.0}ns ({:.3}us) per tick hit", hit_ns, hit_ns / 1000.0);
     }
 }
