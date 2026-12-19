@@ -59,9 +59,12 @@ repo=${LAND_REPO:-$(git remote get-url origin | sed -E 's#^.*github\.com[:/]([^/
 ghi() { GH_TOKEN=$("$gh_prog" auth token --user i2cjak 2>/dev/null) || GH_TOKEN=; [ -n "$GH_TOKEN" ] || die "no gh login for i2cjak (gh auth login as i2cjak; the active account is not used)"; export GH_TOKEN
   # a write (a pull request opened or merged) only as i2cjak: ask GitHub whose token this is, in this very environment, before it runs
   case "$1 $2" in "pr create"|"pr merge"|"pr close"|"pr comment"|"pr edit")
-    who=$("$gh_prog" api user --jq .login 2>/dev/null) || who=
+    # (asked once for a token: the same token is the same account for the seconds a land takes; a token that changed is asked about again)
+    # (gh_who below, in the land's own shell before its first write, is what a `$(ghi pr create ...)` then finds already asked)
+    gh_who
     [ "$who" = i2cjak ] || die "refusing 'gh $1 $2': the token it would use is ${who:-unknown} on GitHub, not i2cjak (gh auth token --user i2cjak must be i2cjak's; never gh auth switch or login)";; esac
   "$gh_prog" "$@"; }
+gh_who() { [ "${GH_TOKEN:-}" = "${who_tok:-}" ] && [ -n "${who_tok:-}" ] || { who=$("$gh_prog" api user --jq .login 2>/dev/null) || who=; who_tok=${GH_TOKEN:-}; }; }
 "$gh_prog" auth token --user i2cjak >/dev/null 2>&1 || die "no gh login for i2cjak (gh auth login as i2cjak; the active account is not used)"
 # git against origin as i2cjak too (the credential helper is gh's, which would use the active account): the token is in the environment of that one
 # git process alone (a subshell; never printed, stored, or exported into the gate), and nothing switches the active gh account
@@ -153,7 +156,8 @@ h0=$(date +%s)
 # inside the lock: rebased onto main as it is now (no gate again: the PR's own changes passed it; main is main), pushed, merged on that head
 while :; do
   n=$((n + 1))
-  rebase_or_stop "in the land lock"
+  # (the first time round, origin/main was fetched a moment ago, in the lock, by the stale-copy check above; a retry fetches again)
+  if [ "$n" = 1 ] && [ "$phase" = merge ]; then rebase_or_stop "in the land lock" nofetch; else rebase_or_stop "in the land lock"; fi
   sha=$(git rev-parse HEAD)
   # main moved since the gate: the catalogs generated from i18n/*.msg again (a second; a .msg change of main's merges cleanly into a branch whose
   # catalogs were made without it: Nov 20, 5,890 lines of Msg.kt), on the rebased tree
@@ -165,9 +169,11 @@ while :; do
   [ "$br" != main ] && [ "$br" != master ] || die "refusing to push $br: land.sh never pushes to main, only a lane's branch (main takes the pull request's merge)"
   gitr push -q --force-with-lease origin "HEAD:refs/heads/$br" || die "could not push $br to origin (see above); nothing landed"
   num=$(pr_number)
+  GH_TOKEN=$("$gh_prog" auth token --user i2cjak 2>/dev/null) || GH_TOKEN=; export GH_TOKEN; gh_who   # whose token the writes below use: asked here once, checked by ghi at each write
   if [ -z "$num" ]; then
     url=$(ghi pr create -R "$repo" --fill --base main --head "$br") || die "could not open the pull request for $br"
-    num=$(pr_number); [ -n "$num" ] || num=${url##*/}
+    num=${url##*/}; case "$num" in ''|*[!0-9]*) num=$(pr_number);; esac   # the number ends the URL gh printed; asked for only when it does not
+    [ -n "$num" ] || die "opened a pull request for $br ($url) but could not read its number; run scripts/land.sh --resume"
     say "opened PR #$num $url"
   else say "PR #$num is open for $br"; fi
   # its state: GitHub works out mergeability a moment after a push, and its head must be the sha pushed
