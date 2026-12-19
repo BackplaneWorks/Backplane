@@ -126,12 +126,13 @@ fn fp_ref_val<'s>(x: &'s Sx) -> (&'s str, &'s str) {
 }
 fn info_footprint(x: &Sx) -> String { let (r, v) = fp_ref_val(x); format!("{}{}{}{}", kv("ref", r), kv("value", v), kv("footprint", x.arg(0)), part_kv(x)) }
 /// Field names a part number goes by (case aside), as the BOM reads them (kicad/bom.rs).
-const MPN_FIELDS: [&str; 8] = ["mpn", "manufacturer_part_number", "manufacturer part number", "mfr pn", "mfr part number", "mfr. part #", "part number", "partnumber"];
+const MPN_FIELDS: [&str; 9] = ["mpn", "manufacturer_part_number", "manufacturer part number", "mfr pn", "pn", "mfr part number", "mfr. part #", "part number", "partnumber"];
 const LCSC_FIELDS: [&str; 6] = ["lcsc", "lcsc part", "lcsc part #", "lcsc part number", "jlcpcb part #", "jlc part"];
 /// A part's own numbers for its card: `;mpn=`, `;lcsc=` and `;datasheet=` (a web address only; KiCad's "~" and file paths are left out),
 /// from a footprint's or a symbol's properties. A value with the info's separators in it is left out rather than cut.
 pub fn part_kv(x: &Sx) -> String {
-    let named = |names: &[&str]| x.args().iter().find(|c| c.name() == "property" && names.iter().any(|n| c.arg(0).eq_ignore_ascii_case(n))).map(|c| c.arg(1).trim()).unwrap_or("");
+    // the first of its names with a value (an empty field or KiCad's "~" is no value)
+    let named = |names: &[&str]| x.args().iter().filter(|c| c.name() == "property" && names.iter().any(|n| c.arg(0).eq_ignore_ascii_case(n))).map(|c| c.arg(1).trim()).find(|v| !v.is_empty() && *v != "~").unwrap_or("");
     fn clean(v: &str) -> &str { if v.contains([';', '\0', '\u{1}', '\n', '\r']) { "" } else { v } }
     let ds = prop(x, "Datasheet").trim();
     let web = (ds.starts_with("https://") || ds.starts_with("http://")) && !ds.contains(char::is_whitespace);
@@ -394,6 +395,9 @@ mod tests {
             let t = format!("(footprint \"F\" (property \"Reference\" \"U1\") (property \"Datasheet\" \"{ds}\") (property \"MPN\" \"A;B\"))");
             assert_eq!(info_footprint(&parse(t.as_bytes())), ";ref=U1;footprint=F", "{ds}");
         }
+        // an empty or "~" field under one name gives way to a value under another
+        let x = parse(b"(footprint \"F\" (property \"MPN\" \"~\") (property \"Manufacturer Part Number\" \"\") (property \"PN\" \"AP2112K\"))");
+        assert_eq!(part_kv(&x), ";mpn=AP2112K");
     }
     #[test] fn a_track_names_its_net_as_its_pads_do() {
         let fs: Vec<&[u8]> = vec![b"(net 0 \"\")", b"(net 12 \"GND\")", b"(segment (start 0 0) (end 1 0) (width 0.25) (layer \"B.Cu\") (net 12) (uuid \"s\"))", b"(via (at 1 1) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net 12) (uuid \"v\"))", b"(segment (start 0 0) (end 1 0) (width 0.25) (layer \"B.Cu\") (net \"VCC\") (uuid \"t\"))"];

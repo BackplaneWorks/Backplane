@@ -1288,7 +1288,11 @@ pub(super) fn pick_card_overlay(cx: &mut Context<Backplane>, reg: Option<&Reg>, 
     let mut name = div().id(SharedString::from(format!("pick-name-{id_suffix}"))).flex_1().min_w_0().overflow_hidden().text_size(crate::scale::tpx(12.)).font_weight(FontWeight::BOLD).child(text(words.join(" · ")));
     if let Some(s) = slot {
         name = name.cursor_pointer().tooltip(crate::keys::tip(&trs("Bring it into view"), "", light))
-            .on_click(cx.listener(move |this, _, _, cx| { super::plotview::bring_into_view(this, s); cx.notify(); }));
+            // a drag over the words selects them; only a press and release in place brings the part into view
+            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                if let ClickEvent::Mouse(m) = e { let d = m.up.position - m.down.position; if f32::from(d.x).abs() > 4. || f32::from(d.y).abs() > 4. { return } }
+                super::plotview::bring_into_view(this, s); cx.notify();
+            }));
     }
     let mut box_ = div().id(SharedString::from(format!("pick-card-{id_suffix}"))).absolute().left_2().bottom_2().max_w(px(300.)).flex().flex_col().gap(px(2.)).px_2().py_1().text_size(crate::scale::tpx(11.)).border_1().border_color(c("accent")).bg(c("panel")).occlude()
         .child(div().flex().items_center().gap_1().child(name)
