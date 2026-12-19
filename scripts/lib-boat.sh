@@ -20,6 +20,7 @@ BO_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$BO_HERE/lib-boat-ssh.sh"   # boat ssh/scp/rsync work under a hardened ~/.ssh/config
 # Every place that counts boxes reads this one. Two was the default while eleven boxes stood stopped (Dec 24: 15 land gates in line behind it).
 BP_BOAT_POOL=${BP_BOAT_POOL:-11}
+. "$BO_HERE/lib-boat-affinity.sh"   # which box a job tries first: the one whose target directory is warm for it
 bo_dir() { echo "${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks}"; }
 bo_say() { echo "boat: $*" >&2; }
 bo_b() { boat --no-update "$@"; }
@@ -44,20 +45,23 @@ bo_ready() {
 }
 bo_down() { mkdir -p "$(bo_dir)"; : > "$(bo_dir)/boat.down"; bo_say "$*; building locally (no offload for ${BP_BOAT_COOLDOWN:-300}s)"; }
 
-# bo_try CMD...: run CMD under the first free boat lease (BP_BOAT_IDX=N in its environment). 200 = every lease is taken; 98 = CMD said the box was unavailable.
-bo_try() { local d n=${BP_BOAT_POOL:-2} i rc; d=$(bo_dir); mkdir -p "$d"
-  for ((i = 0; i < n; i++)); do flock -n -E 200 -o "$d/boat.$i" env BP_BOAT_IDX=$i "$@"; rc=$?; [ "$rc" -ne 200 ] && return "$rc"; done; return 200; }
+# bo_try CMD...: run CMD under the first free boat lease (BP_BOAT_IDX=N in its environment). 200 = every lease is taken (or CMD said "not this box": 200 too, and the next one is tried); 98 = CMD said the box was unavailable.
+bo_try() { local d n=${BP_BOAT_POOL:-2} i rc key; d=$(bo_dir); mkdir -p "$d"
+  key=$(bo_key "${@:2}")   # the boxes in the order of lib-boat-affinity.sh: warm for this job first, then from its home box round
+  for i in $(bo_order "$d" "$n" "$key"); do flock -n -E 200 -o "$d/boat.$i" env BP_BOAT_IDX=$i BP_BOAT_KEY="$key" "$@"; rc=$?; [ "$rc" -ne 200 ] && return "$rc"; done; return 200; }
 
 # bo_box IDX: print the id of pool box bp-build-IDX, running (started, resumed or created from the snapshot)
-bo_box() { local i=$1 name=bp-build-$1 rec id st n=0 j
+bo_box() { local i=$1 name=bp-build-$1 rec id st n=0 j mem
   while [ "$n" -lt 40 ]; do
     rec=$(bo_b list --all --json 2>/dev/null | bo_py 'import sys,json
 n=sys.argv[1]
 try: s=[x for x in json.load(sys.stdin)["sandboxes"] if x.get("name")==n and x.get("state") not in ("deleted","deleting")]
 except Exception: sys.exit(1)
 s.sort(key=lambda x: x["state"] in ("stopped", "archived"))   # a running box before a stopped one (`list` without --all leaves the stopped ones out)
-print(*(s[0]["id"], s[0]["state"]) if s else ("", "none"))' "$name") || { bo_say "cannot list sandboxes"; return 1; }
-    id=${rec% *}; st=${rec##* }
+print(*(s[0]["id"], int(s[0].get("memoryGB") or 0), s[0]["state"]) if s else ("", 0, "none"))' "$name") || { bo_say "cannot list sandboxes"; return 1; }
+    id=${rec%% *}; st=${rec##* }; mem=${rec#* }; mem=${mem%% *}
+    # its memory, for the jobs that need a large box (lib-boat-affinity.sh bo_order)
+    case "$mem" in ''|0|*[!0-9]*) ;; *) [ "$(cat "$(bo_dir)/boat.$i.mem" 2> /dev/null)" = "$mem" ] || echo "$mem" > "$(bo_dir)/boat.$i.mem";; esac
     case "$st" in
       ready|idle|running|provisioned) echo "$id"; return 0;;
       stopped|archived) bo_say "resuming $name ($id)"; bo_b resume "$id" > /dev/null 2>&1 || { bo_say "resume of $id failed"; return 1; };;
@@ -207,8 +211,17 @@ bo_cargo() { local i=${BP_BOAT_IDX} id job root rel slug body rc lt tdir args=()
   else body+=$'\n'"exec bash ~/ws/src/scripts/cargo-q $(printf '%q ' "${args[@]}")"; fi
   bo_run "$id" "$job" "$rel" "$body"; rc=$?
   if [ "$rc" = 98 ]; then bo_down "the run could not start"; bo_finish "$i" "$id" "$job"; return 98; fi
+  # 95 (scripts/cargo-q on the box): the compiler was killed there, most likely for memory: no result for this change, and nothing wrong with Boat
+  # (no bo_down). This box is left out for this job from now on (bo_unfit), and the job goes to the next box that may hold it: 200 tells bo_try
+  # "not this box". When no other box of the pool may hold it, 95 is the result: a failure, said plainly, never a pass.
+  if [ "$rc" = 95 ] && [ -n "${BP_BOAT_KEY:-}" ] && [ "${BP_BOAT_AFFINITY:-1}" != 0 ]; then
+    bo_unfit "$(bo_dir)" "$i" "$BP_BOAT_KEY"; bo_finish "$i" "$id" "$job"
+    if [ -n "$(bo_order "$(bo_dir)" "${BP_BOAT_POOL:-2}" "$BP_BOAT_KEY")" ]; then bo_say "bp-build-$i is too small for this job (the compiler was killed there): trying another box"; return 200; fi
+    bo_say "bp-build-$i is too small for this job (the compiler was killed there), and no other box of the pool (${BP_BOAT_POOL:-2}) can take it: failed without a result (a larger box: BP_BOAT_TYPE, scripts/boat-pool.sh)"; return 95
+  fi
   if [ -n "$build" ] && [ "$rc" = 0 ]; then
     tdir=${CARGO_TARGET_DIR:-}; [ -n "$tdir" ] || { lt=$(cargo locate-project --workspace --message-format plain 2> /dev/null) && tdir=$(dirname "$lt")/target; }
     if [ -z "$tdir" ] || ! bo_pull "$id" "$job" "/home/user/target/$slug" "$tdir"; then bo_say "could not copy the build back"; rc=1; fi
   fi
+  [ "$rc" = 95 ] || bo_warm "$(bo_dir)" "$i" "${BP_BOAT_KEY:-}"   # the command ran there (passed or not): that box now holds this build
   bo_finish "$i" "$id" "$job"; return "$rc"; }
