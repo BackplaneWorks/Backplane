@@ -968,6 +968,21 @@ impl State {
         }
         self.threads.get_mut(id).unwrap()
     }
+    /// Startup trims lean settings after replay or checkpoint restore. Keep
+    /// the working sets and their thread bits consistent with those removals.
+    pub(crate) fn trim_cold_run_settings(&mut self, cold_runs: &HashSet<String>) {
+        if cold_runs.is_empty() { return }
+        self.settings.retain(|k, _| {
+            if k.starts_with("mail.private.owner.") { return true }
+            let drop = k.split('.').any(|part| (part.starts_with("run-") || part.starts_with("mailcoord-")) && cold_runs.contains(part));
+            if drop && (k.starts_with("bg.") || k.starts_with("watch.") || k.starts_with("order.wait.")) {
+                if let pebble::BitSync::One(id, bit, false) = self.pebble.on_setting(k, "") {
+                    if let Some(t) = self.threads.get_mut(id) { t.pebble_bits &= !bit; }
+                }
+            }
+            !drop
+        });
+    }
     fn set(&mut self, k: &str, v: &str) {
         if self.lean && !fam::policy::lean_keeps(k) { return }
         let kept; let v = if self.lean { kept = fam::policy::lean_value(k, v); kept.as_str() } else { v };
@@ -1249,6 +1264,7 @@ impl State {
                 self.threads.insert(id.into(), Thread { project: s(e, "project")?.into(), title: s(e, "title")?.into(), created: at, activity: at, turn: Turn::Idle, pending: 0,
                     archived: false, override_: Override::None, settled_at: 0, unsettled_at: 0, pinned: false, pinned_at: 0, worktree_mode: mode == "worktree",
                     branch: s(e, "branch")?.into(), worktree: s(e, "worktree")?.into(), provider: s(e, "provider")?.into(), model: s(e, "model")?.into(), session: String::new(), deleted: false, pebble_bits });
+                self.pebble.sync_busy_turn(id, false);
                 if self.pebble.task_all_children(id).is_some() { self.sync_non_bot_task_children(id); }
                 self.sync_pebble_thread(id);
             }
@@ -1285,15 +1301,21 @@ impl State {
                 if st == Turn::Running && at > 0 { self.ext.turn_start.insert(th.into(), at); }
                 let plan_removed = st != Turn::Running && self.settings.remove(&format!("plan.executing.{th}")).is_some();
                 let t = self.thread_mut(th); t.activity = t.activity.max(at); t.turn = st;
+                let busy = crate::shelf::busy(t.turn, t.pending);
                 let noop = !plan_removed && matches!(prev, Some((pt, pa)) if pt == st && at <= pa);
                 if hidden || noop { sidebar_skip = true; }
+                self.pebble.sync_busy_turn(th, busy);
                 self.sync_pebble_thread(th);
             }
             "PendingChanged" => {
                 let th = s(e, "thread")?; let c = n(e, "count")?;
                 let prev = self.threads.get(th).map(|t| t.pending);
                 if self.run_hidden(th) || prev == Some(c) { sidebar_skip = true; }
-                self.thread_mut(th).pending = c; self.pebble.on_pending(th, c);
+                let t = self.thread_mut(th);
+                t.pending = c;
+                let busy = crate::shelf::busy(t.turn, t.pending);
+                self.pebble.on_pending(th, c);
+                self.pebble.sync_busy_turn(th, busy);
             }
             "ActivityLogged" => { let th = s(e, "thread")?; let id = s(e, "act")?; s(e, "tone")?; s(e, "kind")?; s(e, "summary")?; let at = n(e, "at")?; self.post(th, id); fam::on_post(self, th, id, at, None); }
             "ThreadSettled" => {
@@ -1460,17 +1482,22 @@ impl State {
                 let is_held = msg.starts_with("fallback:held:");
                 if !self.pebble.is_bot_thread(th) && !is_held { sidebar_skip = true; }
                 if msg.starts_with("handoff:") { let x = self.ext.sess.entry(th.into()).or_default(); x.handed = e.get("at").and_then(Value::as_u64).unwrap_or(0); x.why = fam::ext::handoff_why(msg).into(); }
-                self.queue.entry(th.into()).or_default().push((msg.into(), text.into()));
+                let q = self.queue.entry(th.into()).or_default();
+                q.push((msg.into(), text.into()));
+                self.pebble.sync_queue(th, q);
                 if is_held { self.set_thread_bit(th, PB_FALLBACK_HELD, true); } }
             "QueueTaken" => { let th = s(e, "thread")?;
                 if !self.pebble.is_bot_thread(th) && !self.queue.get(th).is_some_and(|q| q.iter().any(|(m, _)| m.starts_with("fallback:held:"))) { sidebar_skip = true; }
                 self.queue.insert(th.into(), vec![]);
+                self.pebble.sync_queue(th, &[]);
                 self.set_thread_bit(th, PB_FALLBACK_HELD, false); }
             "QueueEdited" => { let (th, msg, text) = (s(e, "thread")?, s(e, "msg")?, s(e, "text")?); for q in self.queue.entry(th.into()).or_default() { if q.0 == msg { q.1 = text.into(); } } }
             "QueueRemoved" | "QueueTakenOne" => { let (th, msg) = (s(e, "thread")?, s(e, "msg")?);
                 let is_held = msg.starts_with("fallback:held:");
                 if !self.pebble.is_bot_thread(th) && !is_held { sidebar_skip = true; }
-                self.queue.entry(th.into()).or_default().retain(|q| q.0 != msg);
+                let q = self.queue.entry(th.into()).or_default();
+                q.retain(|item| item.0 != msg);
+                self.pebble.sync_queue(th, q);
                 if is_held { self.sync_fallback_held(th); } }
             "QueueMoved" => {
                 let (th, msg, to) = (s(e, "thread")?, s(e, "msg")?, n(e, "to")? as usize);

@@ -268,6 +268,11 @@ impl Store {
             }
         }
     }
+    /// Held lines only accumulate within a store instance. Caches of immutable
+    /// line projections use this generation to invalidate on quarantine.
+    pub(crate) fn quarantine_count(&self) -> usize {
+        self.inner.held.read().unwrap_or_else(|e| e.into_inner()).len()
+    }
     fn is_held(&self, i: usize) -> bool { let h = self.inner.held.read().unwrap_or_else(|e| e.into_inner()); !h.is_empty() && h.contains(&i) }
 
     fn index_path(log: &Path) -> PathBuf { crate::ckpt::dir(log).join("index.bin") }

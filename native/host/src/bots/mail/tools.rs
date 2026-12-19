@@ -270,32 +270,194 @@ impl Bots {
         if owner.is_empty() || !shape { return (true, json!({"error":"mail_context requires a live owner-scoped mailroom run and only query/before arguments"})) }
         let q: String = gs(a, "query").chars().take(200).collect::<String>().to_lowercase(); let before = a.get("before").and_then(Value::as_u64).unwrap_or(0);
         // Snapshot the thread's own entries in ONE model.read lock, jump directly past `before` in O(log N),
-        // and hydrate newest-first in progressive batches (64 -> 256 -> 512) off the model lock.
+        // and do the archive work off the model lock.
         let snap = { let m = self.hub.model().await; m.own_ents_snap(&owner) };
         let mut ents = snap.read();
         if before > 0 {
             let cut = ents.partition_point(|e| (e.seq as u64) < before);
             ents.truncate(cut);
         }
-        let mut rows: Vec<Value> = vec![];
-        let mut end = ents.len();
-        let mut batch_idx = 0usize;
-        while rows.len() < 21 && end > 0 {
-            let batch_size = match batch_idx { 0 => 64, 1 => 256, _ => 512 };
-            batch_idx += 1;
-            let start = end.saturating_sub(batch_size);
-            let chunk: Vec<crate::model::Ent> = ents[start..end].iter().rev().copied().collect();
-            end = start;
-            let Ok(hydrated) = crate::model::hydrate_rows(&self.hub.store, &chunk, true) else {
-                return (true, json!({"error":"Owner history unavailable; do not infer missing context or acknowledge an important ask. Escalate to the coordinator."}))
-            };
-            for r in hydrated.iter().filter(|r| r.kind == "msg" && r.thread == owner && (before == 0 || r.seq < before) && (q.is_empty() || r.text.to_lowercase().contains(&q))) {
-                if rows.len() < 21 && !rows.iter().any(|x| x["seq"] == r.seq) {
-                    rows.push(json!({"seq":r.seq,"id":r.id,"role":r.role,"text":r.text,"at":r.at}))
-                }
-            }
-        }
+        let Ok(mut rows) = context_rows(&self.hub.store, &self.context_cache, &owner, &ents, &q) else {
+            return (true, json!({"error":"Owner history unavailable; do not infer missing context or acknowledge an important ask. Escalate to the coordinator."}))
+        };
         let next = if rows.len() > 20 { rows[19]["seq"].as_u64().unwrap_or(0) } else { 0 }; rows.truncate(20);
         (true, json!({"owner":owner,"link":super::route::ref_uri("thread", &owner),"messages":rows,"next":next}))
+    }
+}
+
+/// Search only messages in the current owner snapshot. Anchor blocks at the
+/// oldest end so an append changes just the last block. Check every sequence
+/// number on a hit: deletion can leave the same endpoints and change the middle.
+pub(crate) struct ContextBlock {
+    owner: String,
+    entries: Box<[crate::model::Ent]>,
+    messages: Box<[(usize, Box<str>)]>,
+}
+
+// Two generations per hub. The cap fits a ~49k-entry coordinator history
+// (about 12 MiB of message text) without retaining activity payloads.
+pub(crate) type ContextCache = crate::retained::Cache<(u32, usize), Arc<ContextBlock>, 256, { 16 << 20 }>;
+
+fn context_rows(
+    store: &crate::store::Store,
+    cache: &std::sync::Mutex<ContextCache>,
+    owner: &str,
+    ents: &[crate::model::Ent],
+    q: &str,
+) -> anyhow::Result<Vec<Value>> {
+    let mut rows = Vec::new();
+    let mut matches = Vec::new();
+    if !q.is_empty() {
+        let generation = store.quarantine_count();
+        for chunk in ents.chunks(512).rev() {
+            let key = (chunk[0].seq, generation);
+            let hit = cache.lock().unwrap().get(key);
+            let block = match hit.filter(|b| b.owner == owner && b.entries.starts_with(chunk)) {
+                Some(b) => b,
+                None => {
+                    // A Vec collected in place may retain the much larger
+                    // Row allocation. Charge and keep only the used slice.
+                    let messages: Box<[_]> = crate::model::hydrate_rows(store, chunk, true)?.into_iter()
+                        .enumerate().filter(|(_, r)| r.kind == "msg" && r.thread == owner)
+                        .map(|(i, r)| (i, r.text.to_lowercase().into_boxed_str())).collect();
+                    let bytes = 128 + owner.len() + std::mem::size_of_val(chunk)
+                        + std::mem::size_of_val(messages.as_ref())
+                        + messages.iter().map(|(_, text)| text.len() + 16).sum::<usize>();
+                    let b = Arc::new(ContextBlock { owner: owner.into(), entries: chunk.into(), messages });
+                    cache.lock().unwrap().put(key, Arc::clone(&b), bytes);
+                    b
+                }
+            };
+            for (i, text) in block.messages.iter().rev() {
+                if *i < chunk.len() && text.contains(q) && matches.last() != Some(&chunk[*i]) {
+                    matches.push(chunk[*i]);
+                    if matches.len() == 21 { break }
+                }
+            }
+            if matches.len() == 21 { break }
+        }
+        matches.reverse();
+    }
+    // A search hydrates at most 21 results in one batch. Keep the cheaper
+    // progressive tail read for an unfiltered page.
+    let ents = if q.is_empty() { ents } else { &matches };
+    let mut end = ents.len();
+    let mut size = 64;
+    while rows.len() < 21 && end > 0 {
+        let start = end.saturating_sub(size);
+        let chunk: Vec<_> = ents[start..end].iter().rev().copied().collect();
+        end = start;
+        size = (size * 4).min(512);
+        for r in crate::model::hydrate_rows(store, &chunk, true)? {
+            if r.kind == "msg" && r.thread == owner && !rows.iter().any(|x: &Value| x["seq"] == r.seq) {
+                rows.push(json!({"seq":r.seq,"id":r.id,"role":r.role,"text":r.text,"at":r.at}));
+                if rows.len() == 21 { break }
+            }
+        }
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+    use crate::{model::{Ent, Model}, store::Store};
+
+    // Previous progressive scan, including activity hydration and the 21st
+    // result used to decide whether to offer another page.
+    fn scan(store: &Store, ents: &[Ent], q: &str) -> Vec<Value> {
+        let mut rows = vec![];
+        let mut end = ents.len();
+        let mut size = 64;
+        while end > 0 {
+            let start = end.saturating_sub(size);
+            let chunk: Vec<_> = ents[start..end].iter().rev().copied().collect();
+            for r in crate::model::hydrate_rows(store, &chunk, true).unwrap() {
+                if r.kind == "msg" && r.thread == "owner" && r.text.to_lowercase().contains(q) {
+                    rows.push(json!({"seq":r.seq,"id":r.id,"role":r.role,"text":r.text,"at":r.at}));
+                    if rows.len() == 21 { return rows }
+                }
+            }
+            size = (size * 4).min(512);
+            end = start;
+        }
+        rows
+    }
+
+    fn history(dir: &std::path::Path, n: usize) -> Store {
+        let path = dir.join("events.jsonl");
+        let mut log = String::new();
+        let body = "ordinary text ".repeat(38);
+        for i in 0..n {
+            let row = if i % 9 < 4 {
+                json!({"$":"MessagePosted","thread":"owner","msg":format!("m{i}"),"at":i,"role":"user","text":format!("Café {i} {body}")})
+            } else {
+                json!({"$":"ActivityLogged","thread":"owner","act":format!("a{i}"),"tone":"tool","kind":"tool","summary":"activity only","at":i})
+            };
+            log.push_str(&row.to_string());
+            log.push('\n');
+        }
+        std::fs::write(&path, log).unwrap();
+        Store::open(&path).unwrap()
+    }
+
+    #[test]
+    fn mail_context_search_matches_scan_across_pages_and_edits() {
+        let dir = crate::plat::tmp::dir("mail-context-search");
+        let store = history(&dir, 1150);
+        let cache = Default::default();
+        let mut model = Model::build(&store).unwrap();
+        let check = |m: &Model, end: usize, q: &str| {
+            let entries = m.own_ents_snap("owner").read();
+            let entries = &entries[..end.min(entries.len())];
+            let got = context_rows(&store, &cache, "owner", entries, q).unwrap();
+            assert_eq!(got, scan(&store, entries, q), "end={end} query={q}");
+            got
+        };
+        for q in ["", "café", "activity only", "fé 1 ", "no such text"] {
+            for end in [1150, 1044, 512, 511, 0] { check(&model, end, q); }
+        }
+        let entries = model.own_ents_snap("owner").read();
+        assert!(context_rows(&store, &cache, "other", &entries, "café").unwrap().is_empty());
+        assert_eq!(check(&model, 1150, "fé 1 ").len(), 1);
+        for event in [
+            json!({"$":"MessageDeleted","thread":"owner","msg":"m1","at":1151}),
+            json!({"$":"MessagePosted","thread":"owner","msg":"new","role":"user","text":"CAFÉ new","at":1152}),
+        ] {
+            let line = event.to_string();
+            store.append(&line).unwrap();
+            model.apply_line(store.len() as u32, &line);
+            model.settle(&store);
+        }
+        assert!(check(&model, 1150, "fé 1 ").is_empty());
+        assert_eq!(check(&model, 1150, "café")[0]["id"], "new");
+        store.quarantine(0, &store.get(0).unwrap());
+        assert!(check(&model, 1150, "fé 0 ").is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_mail_context_prod_scale() {
+        let dir = crate::plat::tmp::dir("mail-context-search");
+        let store = history(&dir, 49_039);
+        let rep = store.compact(&crate::store::CompactConfig {
+            trigger_bytes: 2 << 20, hot_target_bytes: 256 << 10, segment_bytes: 4 << 20,
+            frame_bytes: 256 << 10, min_archive_bytes: 1 << 20,
+        }).unwrap();
+        assert!(rep.lines_archived > 45_000);
+        let entries = Model::build(&store).unwrap().own_ents_snap("owner").read();
+        let cache = Default::default();
+        for mode in ["scan", "cold", "warm"] {
+            store.reset_get_many_calls();
+            let start = std::time::Instant::now();
+            let rows = if mode == "scan" { scan(&store, &entries, "missing") }
+                else { context_rows(&store, &cache, "owner", &entries, if mode == "cold" { "missing" } else { "absent" }).unwrap() };
+            eprintln!("mail_context {mode}: {:?}, {} batches, {} entries", start.elapsed(), store.get_many_calls(), store.get_many_items());
+            assert!(rows.is_empty());
+            if mode == "warm" { assert_eq!(store.get_many_calls(), 0); }
+        }
+        store.reset_get_many_calls();
+        assert_eq!(context_rows(&store, &cache, "owner", &entries, "fé 1 ").unwrap().len(), 1);
+        assert!(store.get_many_calls() <= 1 && store.get_many_items() <= 1);
     }
 }

@@ -158,12 +158,7 @@ fn read_log(hub: &Hub) -> (Core, u64) {
             .filter(|(id, t)| (id.starts_with("run-") || id.starts_with("mailcoord-")) && t.turn != crate::state::Turn::Running && t.activity < run_cutoff)
             .map(|(id, _)| id.clone())
             .collect();
-        if !cold_runs.is_empty() {
-            core.st.settings.retain(|k, _| {
-                if k.starts_with("mail.private.owner.") { return true }
-                !k.split('.').any(|part| (part.starts_with("run-") || part.starts_with("mailcoord-")) && cold_runs.contains(part))
-            });
-        }
+        core.st.trim_cold_run_settings(&cold_runs);
     }
     core.st.threads.shrink_to_fit();
     core.st.ext.sum.shrink_to_fit();

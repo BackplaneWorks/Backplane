@@ -48,6 +48,28 @@ fn state(w: &World, thread: &str) -> &'static str {
     if open("approval") { "approval" } else if open("question") { "input" } else { match w.turns.get(thread).map(String::as_str) { Some("running") => "working", Some("failed") => "failed", _ => "ready" } }
 }
 fn room_json(r: &super::world::Room) -> Value { json!({"id":r.id,"name":r.name,"members":r.members}) }
+/// A later 24-hour cutoff can only shorten the newest-first prefix.
+/// Keep the timestamps of *all* posts in it: even a post by the person
+/// terminates the scan if its timestamp crosses the cutoff.
+pub(super) struct NewsWindow {
+    len: usize,
+    last_line: usize,
+    seen: u64,
+    at: u64,
+    unread: usize,
+    // None for oversized rooms: retain the exact count for the same cutoff.
+    posts: Option<Vec<(u64, bool)>>,
+}
+
+impl NewsWindow {
+    fn count(&self, seen: u64) -> usize {
+        if seen == self.seen { return self.unread }
+        self.posts.iter().flatten().take_while(|(at, _)| *at > seen).filter(|(_, other)| *other).count()
+    }
+}
+
+pub(super) type NewsCache = crate::retained::Cache<(String, usize), Arc<NewsWindow>, 512, { 512 << 10 }>;
+
 /// World.rooms: the listed rooms (live, permanent, not a direct room), by id: what room_list, bot_whoami and plane_read show. An ephemeral room is no bot's context.
 fn rooms(w: &World) -> Vec<&super::world::Room> { let mut v: Vec<_> = w.rooms.values().filter(|r| r.listed() && !r.id.starts_with("dm:")).collect(); v.sort_by(|a, b| a.id.cmp(&b.id)); v }
 /// the open ephemeral rooms bot `me` is in, by id: its own exchanges, found by id or topic, never listed
@@ -495,13 +517,14 @@ impl Bots {
     pub(super) async fn room_news_unlocked(&self, now: u64) -> Vec<super::plane::RoomNews> {
         let seen_map = self.hub.settings_with_prefix("room.seen.").await;
         let default_seen = now.saturating_sub(86400);
+        let generation = self.hub.store.quarantine_count();
         enum Slot {
-            Hit(super::plane::RoomNews),
+            Hit { id: String, name: String, window: Arc<NewsWindow>, seen: u64 },
             Miss { id: String, name: String, lines: Vec<usize>, seen: u64 },
         }
         let slots: Vec<Slot> = {
             let w = self.world_read().await;
-            let cache = self.room_news_cache.lock().unwrap();
+            let mut cache = self.room_news_cache.lock().unwrap();
             let mut key_buf = String::with_capacity(48);
             rooms(&w).into_iter().map(|r| {
                 let lines = w.room_lines.get(&r.id).map(Vec::as_slice).unwrap_or(&[]);
@@ -514,9 +537,9 @@ impl Bots {
                     .get(key_buf.as_str())
                     .and_then(|v| v.parse::<u64>().ok())
                     .unwrap_or(default_seen);
-                if let Some(&(c_len, c_last, c_seen, c_unread, c_at)) = cache.get(&r.id) {
-                    if c_len == len && c_last == last_line && (c_seen == seen || (c_unread == 0 && c_at <= seen && seen >= c_seen)) {
-                        return Slot::Hit(super::plane::RoomNews { id: r.id.clone(), name: r.name.clone(), unread: c_unread, at: c_at });
+                if let Some(c) = cache.get((r.id.clone(), generation)) {
+                    if c.len == len && c.last_line == last_line && (seen == c.seen || (seen > c.seen && c.posts.is_some())) {
+                        return Slot::Hit { id: r.id.clone(), name: r.name.clone(), window: c, seen };
                     }
                 }
                 Slot::Miss { id: r.id.clone(), name: r.name.clone(), lines: lines.to_vec(), seen }
@@ -539,14 +562,24 @@ impl Bots {
         } else {
             self.hub.store.get_many(&last_idxs).unwrap_or_default()
         };
-        let mut updates: Vec<(String, (usize, usize, u64, usize, u64))> = Vec::new();
+        let mut updates = Vec::new();
         let mut out = Vec::with_capacity(slots.len());
         for (slot, pos) in slots.into_iter().zip(last_pos) {
             let Slot::Miss { id, name, lines, seen } = slot else {
-                if let Slot::Hit(rn) = slot { out.push(rn); }
+                if let Slot::Hit { id, name, window, seen } = slot {
+                    out.push(super::plane::RoomNews { id, name, unread: window.count(seen), at: window.at });
+                }
                 continue;
             };
             let (mut unread, mut last) = (0, 0);
+            let mut posts = Some(Vec::new());
+            let mut record = |at, other: bool| {
+                if other { unread += 1 }
+                if let Some(p) = &mut posts {
+                    if p.len() < 16_384 { p.push((at, other)); } else { posts = None; }
+                }
+            };
+            let mut complete = true;
             if let Some(p) = pos {
                 let mut need_older = false;
                 if let Some(raw) = newest_raw.get(p) {
@@ -554,39 +587,44 @@ impl Bots {
                         let at = e["at"].as_u64().unwrap_or(0);
                         last = at;
                         if at > seen {
-                            if e["from"] != "you" { unread += 1 }
+                            record(at, e["from"] != "you");
                             need_older = true;
                         }
                     } else {
                         need_older = true;
                     }
                 } else {
+                    complete = false;
                     need_older = true;
                 }
                 if need_older && lines.len() > 1 {
                     for chunk in lines[..lines.len() - 1].rchunks(32) {
                         let idxs: Vec<usize> = chunk.iter().rev().copied().filter(|&l| l > 0).map(|l| l - 1).collect();
-                        let Ok(raws) = self.hub.store.get_many(&idxs) else { break };
+                        let Ok(raws) = self.hub.store.get_many(&idxs) else { complete = false; break };
                         let mut done = false;
                         for raw in raws {
                             let Ok(e) = serde_json::from_str::<Value>(&raw) else { continue };
                             let at = e["at"].as_u64().unwrap_or(0);
                             if last == 0 { last = at }
                             if at <= seen { done = true; break }
-                            if e["from"] != "you" { unread += 1 }
+                            record(at, e["from"] != "you");
                         }
                         if done { break }
                     }
                 }
             }
             let last_line = lines.last().copied().unwrap_or(0);
-            updates.push((id.clone(), (lines.len(), last_line, seen, unread, last)));
+            if complete {
+                updates.push((id.clone(), NewsWindow { len: lines.len(), last_line, seen, at: last, unread, posts }));
+            }
             out.push(super::plane::RoomNews { id, name, unread, at: last });
         }
         if !updates.is_empty() {
             let mut cache = self.room_news_cache.lock().unwrap();
-            if cache.len() > out.len() * 2 + 64 { cache.clear(); }
-            for (k, v) in updates { cache.insert(k, v); }
+            for (id, window) in updates {
+                let bytes = 128 + id.capacity() + window.posts.as_ref().map_or(0, Vec::capacity) * std::mem::size_of::<(u64, bool)>();
+                cache.put((id, generation), Arc::new(window), bytes);
+            }
         }
         out
     }
@@ -911,6 +949,71 @@ mod perf_tests {
         assert!(calls3 <= 3, "only changed rooms should hit store.get_many, got {calls3}");
         assert_eq!(news3.iter().find(|n| n.id == "r-05").map(|n| (n.unread, n.at)), Some((0, now - 10)));
         assert_eq!(news3.iter().find(|n| n.id == "r-00").map(|n| (n.unread, n.at)), Some((1, now)));
+    }
+
+    #[tokio::test]
+    async fn room_news_sliding_cutoff_preserves_order_and_seen_changes() {
+        let dir = crate::plat::tmp::dir("room-news-shift");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+        let now = 2_000_000u64;
+        let cutoff = now - 86400;
+        let mut events = vec![json!({"$":"RoomSet","id":"r","name":"Room","at":1})];
+        // The newest-first scan stops even on an out-of-order post by "you".
+        for (i, (offset, from)) in [(0,"b"), (1800,"b"), (900,"you"), (2700,"b")].into_iter().enumerate() {
+            events.push(json!({"$":"RoomPosted","room":"r","id":format!("p{i}"),"from":from,"text":"x","at":cutoff + offset}));
+        }
+        hub.commit_many(&events).await.unwrap();
+        assert_eq!(bots.room_news_unlocked(now).await[0].unread, 2);
+        hub.store.reset_get_many_calls();
+        for (shift, expected) in [(899, 2), (900, 1), (2700, 0), (100, 2)] {
+            let news = bots.room_news_unlocked(now + shift).await;
+            assert_eq!((news[0].unread, news[0].at), (expected, cutoff + 2700));
+        }
+        assert_eq!(hub.store.get_many_calls(), 0);
+        assert_eq!(bots.room_news_unlocked(now - 1).await[0].unread, 3);
+        hub.commit(&json!({"$":"RoomPostDeleted","room":"r","id":"p3","at":now})).await.unwrap();
+        assert_eq!(bots.room_news_unlocked(now + 900).await[0].unread, 0);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn bench_room_news_prod_scale() {
+        let dir = crate::plat::tmp::dir("room-news-bench");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let now = 2_000_000u64;
+        let mut events = vec![];
+        for i in 0..242 {
+            let id = format!("r{i}");
+            events.push(json!({"$":"RoomSet","id":id,"name":id,"at":1}));
+            for j in 0..if i < 24 { 96 } else { 1 } {
+                let at = if i < 24 { now - 7200 + j } else { 10 };
+                events.push(json!({"$":"RoomPosted","room":id,"id":format!("p{i}-{j}"),"from":"bot","text":"post ".repeat(100),"at":at}));
+            }
+        }
+        hub.commit_many(&events).await.unwrap();
+        let report = hub.store.compact(&crate::store::CompactConfig {
+            trigger_bytes: 256 << 10, hot_target_bytes: 64 << 10, segment_bytes: 512 << 10,
+            frame_bytes: 64 << 10, min_archive_bytes: 128 << 10,
+        }).unwrap();
+        assert!(report.lines_archived > 2000);
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+        for shift in [0, 900] {
+            hub.store.reset_get_many_calls();
+            let start = std::time::Instant::now();
+            let news = bots.room_news_unlocked(now + shift).await;
+            let calls = hub.store.get_many_calls();
+            eprintln!("room_news +{shift}s: {:?}, {calls} batches", start.elapsed());
+            assert_eq!(news.len(), 242);
+            assert_eq!(news.iter().map(|r| r.unread).sum::<usize>(), 24 * 96);
+            assert_eq!(calls, if shift == 0 { 73 } else { 0 });
+        }
     }
 
     #[tokio::test]

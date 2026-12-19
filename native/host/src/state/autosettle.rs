@@ -5,16 +5,16 @@
 //! the version, as hub does at start. The tick runs it first on such a home.
 use super::ext::Sum;
 use super::json::*;
-use crate::state::{Override, State, Thread, Turn};
+use crate::state::{FastMap, FastSet, Override, State, Thread, Turn};
 use crate::shelf::{shelf_of, Shelf};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::HashMap;
 
 fn lines(text: &str) -> Vec<&str> { text.split('\n').filter(|l| !l.is_empty()).collect() }
 fn num_setting(st: &State, key: &str, fallback: u64) -> u64 { nat_read(&st.get(key, "")).unwrap_or(fallback) }
 /// Auto.seconds: minutes (at most a year) as seconds
 fn seconds(st: &State, key: &str, fallback_min: u64) -> u64 { num_setting(st, key, fallback_min).min(525600) * 60 }
-fn keys_pre<'a>(st: &'a State, pre: &str) -> Vec<&'a String> { st.settings_prefix(pre).map(|(k, _)| k).collect() }
 
 fn improvement(th: &str) -> bool {
     th.strip_prefix("improvement-").map_or(false, |k| k.chars().count() == 32 && k.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)))
@@ -27,79 +27,119 @@ fn seed_id(known: bool, th: &str) -> String {
     if ps.len() != 2 { return String::new() }
     match (nat_read(ps[0]), nat_read(ps[1])) { (Some(_), Some(n)) => format!("m{}-{}", ps[0], n + 1), _ => String::new() }
 }
-fn seed_for(st: &State, th: &str, workers: &HashSet<String>) -> String {
-    let dflt = if improvement(th) { format!("improvement-request-{}", &th[12..]) } else { seed_id(workers.contains(th), th) };
+fn seed_for(st: &State, th: &str, workers: &FastMap<&str, &str>) -> String {
+    let dflt = if improvement(th) { format!("improvement-request-{}", &th[12..]) } else { seed_id(workers.contains_key(th), th) };
     st.get(&format!("autosettle.seed.{th}"), &dflt)
 }
 /// Auto.direct.seed: the seed message is not the person's own word
 fn direct_seed(id: &str, text_is_direct: bool, seed: &str) -> bool { if !seed.is_empty() && id == seed { false } else { text_is_direct } }
 
 /// Launch.by: who launched a thread (the setting launch.<id> is the report flag and then the launcher)
-fn launch_by(st: &State, th: &str) -> String { st.get(&format!("launch.{th}"), "").chars().skip(1).collect() }
+fn launch_by<'a>(st: &'a State, th: &str) -> &'a str { launch_by_ref(st, th, &mut String::new()) }
+fn launch_by_ref<'a>(st: &'a State, th: &str, kbuf: &mut String) -> &'a str {
+    kbuf.clear();
+    kbuf.push_str("launch.");
+    kbuf.push_str(th);
+    let Some(v) = st.settings.get(kbuf.as_str()) else { return "" };
+    let mut chars = v.chars();
+    chars.next();
+    chars.as_str()
+}
 fn launch_reports(st: &State, th: &str) -> bool { let v = st.get(&format!("launch.{th}"), ""); v.starts_with('1') && v.chars().count() > 1 }
 
-pub struct Index { workers: HashSet<String>, owned: HashSet<String>, work: HashSet<String> }
+pub struct Index<'a> {
+    workers: FastMap<&'a str, &'a str>,
+    owned: FastSet<Cow<'a, str>>,
+    work: FastSet<&'a str>,
+    working: FastSet<&'a str>,
+}
+
+/// Handoffs keep owners live but do not reopen settled threads. Open children
+/// are already covered by tasks for ownership and are added separately for wakes.
+fn working_ids<'a>(st: &'a State, mut handoff: impl FnMut(&'a str)) -> FastSet<&'a str> {
+    let mut ids: FastSet<_> = st.pebble.busy_turn_threads()
+        .chain(st.pebble.nonempty_bg_threads())
+        .chain(st.pebble.nonempty_watch_threads())
+        .chain(st.pebble.order_waits()).collect();
+    for (id, working) in st.pebble.queued_threads() {
+        if working { ids.insert(id); } else { handoff(id); }
+    }
+    ids
+}
 
 /// Auto.index: workers (tasks' children), the threads that hold something open, and the owners those pull in
-pub fn index(st: &State) -> Index {
-    let mut workers = HashSet::new(); let mut live: HashSet<String> = HashSet::new();
-    let mut parents: HashMap<String, String> = HashMap::new();
+pub fn index<'a>(st: &'a State) -> Index<'a> {
+    let mut live: FastSet<Cow<'a, str>> = FastSet::default();
+    let mut parents: FastMap<&'a str, &'a str> = FastMap::with_capacity_and_hasher(st.tasks.len(), Default::default());
     for (id, (p, c, terminal, _)) in &st.tasks {
-        workers.insert(c.clone());
-        if !(*terminal && st.ext.delivered.contains(id)) { live.insert(c.clone()); live.insert(p.clone()); }
-        parents.insert(c.clone(), p.clone());
+        if !(*terminal && st.ext.delivered.contains(id)) {
+            live.insert(Cow::Borrowed(c.as_str()));
+            live.insert(Cow::Borrowed(p.as_str()));
+        }
+        parents.insert(c.as_str(), p.as_str());
     }
+    let mut kbuf = String::with_capacity(64);
     // locks: holder and waiters (O(active_locks) via PebbleIndex)
     for name in st.pebble.active_lock_names() {
-        let l = parse_or_null(&st.get(&format!("lock.{name}"), ""));
-        if let h @ (Value::Object(_) | Value::String(_) | Value::Bool(_) | Value::Number(_) | Value::Array(_)) = gobj(&l, "holder") { live.insert(gstr(h, "thread", "").to_string()); }
-        for w in elems(gobj(&l, "waiters")) { live.insert(gstr(w, "thread", "").to_string()); }
-    }
-    for (th, open) in st.asks.values() { if *open { live.insert(th.clone()); } }
-    for k in keys_pre(st, "secret.ask.") { live.insert(gstr(&parse_or_null(&st.get(k, "")), "thread", "").to_string()); }
-    for (th, q) in &st.queue { if !q.is_empty() { live.insert(th.clone()); } }
-    for (id, t) in &st.threads { if t.turn == Turn::Running || t.pending > 0 { live.insert(id.clone()); } }
-    // Work.rows.map & running work ids in a single pass over bg./watch./order.wait. (no double-scan)
-    let mut work = HashSet::new();
-    for (pre, n) in [("bg.", 3), ("watch.", 6)] {
-        for (k, v) in st.settings_prefix(pre) {
-            let mut any = false;
-            for row in v.split('\n').filter(|l| !l.is_empty()) {
-                any = true;
-                work.insert(row.split('\t').next().unwrap_or("").to_string());
-            }
-            let th = &k[n..];
-            if any && !th.is_empty() { live.insert(th.to_string()); }
+        kbuf.clear();
+        kbuf.push_str("lock.");
+        kbuf.push_str(name);
+        let l = parse_or_null(st.settings.get(kbuf.as_str()).map_or("", String::as_str));
+        if let h @ (Value::Object(_) | Value::String(_) | Value::Bool(_) | Value::Number(_) | Value::Array(_)) = gobj(&l, "holder") {
+            let th = gstr(h, "thread", "");
+            if !th.is_empty() { live.insert(Cow::Owned(th.to_string())); }
+        }
+        for w in elems(gobj(&l, "waiters")) {
+            let th = gstr(w, "thread", "");
+            if !th.is_empty() { live.insert(Cow::Owned(th.to_string())); }
         }
     }
-    for (k, v) in st.settings_prefix("order.wait.") {
-        let th = &k[11..];
-        if !th.is_empty() && !v.is_empty() { live.insert(th.to_string()); }
+    for th in st.pebble.open_ask_threads() { live.insert(Cow::Borrowed(th)); }
+    for (_, v) in st.settings_prefix("secret.ask.") {
+        let parsed = parse_or_null(v);
+        let th = gstr(&parsed, "thread", "");
+        if !th.is_empty() { live.insert(Cow::Owned(th.to_string())); }
+    }
+    let working = working_ids(st, |th| { live.insert(Cow::Borrowed(th)); });
+    live.extend(working.iter().copied().map(Cow::Borrowed));
+    let mut work = FastSet::default();
+    for pre in ["bg.", "watch."] {
+        for (_, v) in st.settings_prefix(pre) {
+            for row in v.split('\n').filter(|l| !l.is_empty()) {
+                work.insert(row.split('\t').next().unwrap_or(""));
+            }
+        }
     }
     // wake subscriptions: thread waits link, work waits keep the subscriber live while the work runs, unknown kinds hold
-    let mut links: HashMap<String, Vec<String>> = HashMap::new();
-    for key in keys_pre(st, "wakes.by.") {
-        for id in lines(&st.get(key, "")) {
-            let o = parse_or_null(&st.get(&format!("wake.{id}"), ""));
+    let mut links: FastMap<String, Vec<String>> = FastMap::default();
+    for (_, v) in st.settings_prefix("wakes.by.") {
+        for id in lines(v) {
+            kbuf.clear();
+            kbuf.push_str("wake.");
+            kbuf.push_str(id);
+            let o = parse_or_null(st.settings.get(kbuf.as_str()).map_or("", String::as_str));
             let (kind, target, by) = (gstr(&o, "kind", ""), gstr(&o, "target", ""), gstr(&o, "by", ""));
             match kind {
                 "thread" => links.entry(target.to_string()).or_default().insert(0, by.to_string()),
-                "work" => if work.contains(target) { live.insert(by.to_string()); },
+                "work" => if work.contains(target) && !by.is_empty() { live.insert(Cow::Owned(by.to_string())); },
                 "file" | "pr" => {}
-                _ => { live.insert(by.to_string()); }
+                _ => if !by.is_empty() { live.insert(Cow::Owned(by.to_string())); }
             }
         }
     }
-    let parent = |id: &str| { let by = launch_by(st, id); if by.is_empty() { parents.get(id).cloned().unwrap_or_default() } else { by } };
-    let mut owned: HashSet<String> = HashSet::new();
-    let mut pending: Vec<String> = live.into_iter().collect();
+    let mut owned: FastSet<Cow<'a, str>> = FastSet::with_capacity_and_hasher(live.len(), Default::default());
+    let mut pending: Vec<Cow<'a, str>> = live.into_iter().collect();
     while let Some(id) = pending.pop() {
-        if id.is_empty() || owned.contains(&id) { continue }
-        owned.insert(id.clone());
-        pending.push(parent(&id));
-        if let Some(ns) = links.get(&id) { pending.extend(ns.iter().cloned()); }
+        if id.is_empty() || owned.contains(id.as_ref()) { continue }
+        let by = launch_by_ref(st, id.as_ref(), &mut kbuf);
+        let par = if !by.is_empty() { by } else { parents.get(id.as_ref()).copied().unwrap_or("") };
+        if !par.is_empty() { pending.push(Cow::Borrowed(par)); }
+        if let Some(ns) = links.remove(id.as_ref()) {
+            pending.extend(ns.into_iter().map(Cow::Owned));
+        }
+        owned.insert(id);
     }
-    Index { workers, owned, work }
+    Index { workers: parents, owned, work, working }
 }
 
 /// Auto.allow: a completed, idle, read, reported, quiet thread on the active shelf with no override settles
@@ -108,14 +148,14 @@ pub fn allow(turn: Turn, work: bool, ask: bool, unread: bool, delivered: bool, q
 }
 /// Auto.wake.active.kind: a subscription that still holds its subscriber (work and thread waits while the target owns work; file and pr
 /// subscriptions are passive; unknown kinds are held)
-pub fn wake_active_kind(kind: &str, target: &str, work: &HashSet<String>, owned: &HashSet<String>) -> bool {
+fn wake_active_kind(kind: &str, target: &str, work: &FastSet<&str>, owned: &FastSet<Cow<'_, str>>) -> bool {
     match kind { "work" => work.contains(target), "thread" => owned.contains(target), "file" | "pr" => false, _ => true }
 }
 /// Auto.expired.work: a work dependency whose target is no longer running work, past the worker grace
 pub fn expired_work(kind: &str, live: bool, old: bool) -> bool { kind == "work" && !live && old }
 
 fn worker(st: &State, th: &str, ix: &Index) -> bool {
-    improvement(th) || !launch_by(st, th).is_empty() || !st.get(&format!("thread.parent.{th}"), "").is_empty() || ix.workers.contains(th) || th.starts_with("run") || th.starts_with("mailcoord-")
+    improvement(th) || !launch_by(st, th).is_empty() || !st.get(&format!("thread.parent.{th}"), "").is_empty() || ix.workers.contains_key(th) || th.starts_with("run") || th.starts_with("mailcoord-")
 }
 fn addr(st: &State, by: &str) -> String {
     if let Some((bot, _)) = st.bot_threads.iter().find(|(_, t)| t.as_str() == by) { return format!("bot:{bot}") }
@@ -128,8 +168,8 @@ fn reported(st: &State, th: &str, sum: &Sum, activity: u64) -> bool {
     let after = activity.max(sum.output_at);
     let rep = st.get(&format!("autosettle.report.{th}"), "");
     if !rep.is_empty() && nat_read(&rep).unwrap_or(0) >= after { return true }
-    let report = sum.sent.get(&by).copied().unwrap_or(0);
-    let a = addr(st, &by);
+    let report = sum.sent.get(by).copied().unwrap_or(0);
+    let a = addr(st, by);
     let delivery = num_setting(st, &format!("autosettle.delivery.{th}\t{a}"), 0);
     // Auto.old.reports: before the migration the launch mails themselves are the receipts
     let mail = if st.get("autosettle.version", "") != "1" { st.ext.reports.get(&format!("{th}\t{a}")).copied().unwrap_or(0) } else { 0 };
@@ -202,14 +242,30 @@ pub fn upgrade(st: &State, now: u64) -> Vec<Value> {
 /// plus the earliest timestamp `next_due` at which any settle or wake expiry could fire if `st` does not change.
 pub fn changes_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
     let ix = index(st);
-    let (mut out, mut next_due) = settles_with_due(st, now, &ix);
+    changes_with_due_indexed(st, now, &ix)
+}
+
+/// The minute tick shares one pass over busy threads, queues and work rows.
+pub(super) fn tick_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
+    let ix = index(st);
+    let (mut events, due) = changes_with_due_indexed(st, now, &ix);
+    events.extend(post_for(st, now, ix.working));
+    (events, due)
+}
+
+fn changes_with_due_indexed(st: &State, now: u64, ix: &Index<'_>) -> (Vec<Value>, u64) {
+    let (mut out, mut next_due) = settles_with_due(st, now, ix);
     let window = seconds(st, "settle.idle.minutes", 15);
-    for key in keys_pre(st, "wakes.by.") {
+    let mut kbuf = String::with_capacity(64);
+    for (key, val) in st.settings_prefix("wakes.by.") {
         let th = &key[9..];
         let blank = Thread::blank(); let t = st.threads.get(th).unwrap_or(&blank);
         let retired = shelf_of(t) == Shelf::Settled && t.turn == Turn::Completed && !ix.owned.contains(th);
-        for id in lines(&st.get(key, "")) {
-            let o = parse_or_null(&st.get(&format!("wake.{id}"), ""));
+        for id in lines(val) {
+            kbuf.clear();
+            kbuf.push_str("wake.");
+            kbuf.push_str(id);
+            let o = parse_or_null(st.settings.get(kbuf.as_str()).map_or("", String::as_str));
             let (kind, target) = (gstr(&o, "kind", ""), gstr(&o, "target", ""));
             let active = wake_active_kind(kind, target, &ix.work, &ix.owned);
             let old = window > 0 && now >= gnat(&o, "created", now).saturating_add(window);
@@ -240,20 +296,28 @@ fn improvement_seed(th: &str) -> String { if improvement(th) { format!("improvem
 /// settle holds until a message came after it; an automatic one never holds against work. `working` is Lifecycle.working: a turn, a pending ask
 /// count, a queued message, unfinished child tasks or rows.
 pub fn tick_post(st: &State, now: u64) -> Vec<Value> {
-    let mut out: Vec<(&String, &Thread)> = st.threads.iter().filter(|(_, t)| {
-        if shelf_of(t) != Shelf::Settled { return false }
-        let lapsed = if t.override_ == Override::ForcedSettled { t.unsettled_at > t.settled_at } else { true };
-        lapsed
-    }).collect();
-    out.sort_by(|a, b| a.0.cmp(b.0));
-    out.into_iter().filter(|(id, t)| working(st, id, t) && st.get(&format!("project.dormant.{}", t.project), "") != "on")
-        .map(|(id, _)| json!({"$": "ThreadWoke", "id": id, "at": now})).collect()
+    post_for(st, now, working_ids(st, |_| {}))
 }
-fn working(st: &State, id: &str, t: &Thread) -> bool {
-    let rows = |k: &str| st.get(&format!("{k}{id}"), "").split('\n').filter(|l| !l.is_empty()).count();
-    let waiting = st.queue.get(id).map_or(false, |q| q.iter().any(|(m, _)| !m.starts_with("handoff:")));
-    let busy = super::ext::open_kids(st, id) + rows("bg.") + rows("watch.") + if st.get(&format!("order.wait.{id}"), "").is_empty() { 0 } else { 1 };
-    t.turn == Turn::Running || t.pending > 0 || waiting || busy > 0
+
+fn post_for<'a>(st: &'a State, now: u64, mut cands: FastSet<&'a str>) -> Vec<Value> {
+    for (id, &n) in &st.ext.kids_open {
+        if n > 0 { cands.insert(id.as_str()); }
+    }
+    if cands.is_empty() { return vec![] }
+    let mut woke: Vec<&str> = Vec::new();
+    let mut kbuf = String::with_capacity(48);
+    for id in cands {
+        let Some(t) = st.threads.get(id) else { continue };
+        if shelf_of(t) != Shelf::Settled { continue }
+        if t.override_ == Override::ForcedSettled && t.unsettled_at <= t.settled_at { continue }
+        kbuf.clear();
+        kbuf.push_str("project.dormant.");
+        kbuf.push_str(&t.project);
+        if st.settings.get(kbuf.as_str()).map(String::as_str) == Some("on") { continue }
+        woke.push(id);
+    }
+    woke.sort_unstable();
+    woke.into_iter().map(|id| json!({"$": "ThreadWoke", "id": id, "at": now})).collect()
 }
 
 /// Shelve.auto.messages: a settled thread reopens (ThreadWoke) when a message is posted to it, unless the settle is a manual one made after the message,
@@ -362,12 +426,12 @@ mod tests {
     }
     #[test] fn autosettle_human_followup_is_personal() { assert!(direct_seed("human-followup", super::super::ext::direct("human-followup", "More work"), "m100-4")); }
     #[test] fn autosettle_finished_work_wake_not_running() {
-        let none = HashSet::new();
-        for owned in [HashSet::new(), ["ended".to_string()].into_iter().collect(), ["x".to_string()].into_iter().collect()] { assert!(!wake_active_kind("work", "ended", &none, &owned)); }
+        let none = FastSet::default();
+        for owned in [FastSet::default(), [Cow::Borrowed("ended")].into_iter().collect(), [Cow::Borrowed("x")].into_iter().collect()] { assert!(!wake_active_kind("work", "ended", &none, &owned)); }
     }
     #[test] fn autosettle_live_thread_wake_held() {
-        let owned: HashSet<String> = ["t".to_string()].into_iter().collect();
-        assert!(wake_active_kind("thread", "t", &HashSet::new(), &owned));
+        let owned: FastSet<Cow<'_, str>> = [Cow::Borrowed("t")].into_iter().collect();
+        assert!(wake_active_kind("thread", "t", &FastSet::default(), &owned));
     }
     #[test] fn autosettle_live_work_subscription_never_expires() { for old in B { assert!(!expired_work("work", true, old)); } }
     #[test] fn autosettle_active_file_subscription_never_expires() { for live in B { for old in B { assert!(!expired_work("file", live, old)); } } }
@@ -443,5 +507,100 @@ mod tests {
         assert_eq!((ev[0]["key"].as_str(), ev[0]["value"].as_str()), (Some("autosettle.read.t1"), Some("a1")));
         st.apply(&ev[0]); assert!(read(&st, "t1", 10).is_empty());
         assert!(read(&st, "nothing", 10).is_empty());
+    }
+    /// Naive O(T log T) reference implementation of `tick_post` for parity & benchmark verification.
+    fn tick_post_naive(st: &State, now: u64) -> Vec<Value> {
+        let working_ref = |id: &str, t: &Thread| -> bool {
+            let rows = |k: &str| st.get(&format!("{k}{id}"), "").split('\n').filter(|l| !l.is_empty()).count();
+            let waiting = st.queue.get(id).map_or(false, |q| q.iter().any(|(m, _)| !m.starts_with("handoff:")));
+            let busy = super::super::ext::open_kids(st, id) + rows("bg.") + rows("watch.") + if st.get(&format!("order.wait.{id}"), "").is_empty() { 0 } else { 1 };
+            t.turn == Turn::Running || t.pending > 0 || waiting || busy > 0
+        };
+        let mut out: Vec<(&String, &Thread)> = st.threads.iter().filter(|(_, t)| {
+            if shelf_of(t) != Shelf::Settled { return false }
+            if t.override_ == Override::ForcedSettled { t.unsettled_at > t.settled_at } else { true }
+        }).collect();
+        out.sort_by(|a, b| a.0.cmp(b.0));
+        out.into_iter().filter(|(id, t)| working_ref(id, t) && st.get(&format!("project.dormant.{}", t.project), "") != "on")
+            .map(|(id, _)| json!({"$": "ThreadWoke", "id": id, "at": now})).collect()
+    }
+    #[test]
+    fn lean_startup_trim_removes_cold_work_from_ownership_and_wakes() {
+        let mut st = State::new();
+        st.lean = true;
+        for id in ["run-cold", "mailcoord-old", "run-live"] {
+            assert!(st.apply(&json!({"$":"ThreadCreated","id":id,"project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1})));
+            assert!(st.apply(&json!({"$":"ThreadSettled","id":id,"manual":false,"at":10})));
+            for pre in ["bg.", "watch.", "order.wait.", "mail.private.owner."] {
+                assert!(st.apply(&json!({"$":"SettingSet","key":format!("{pre}{id}"),"value":"work"})));
+            }
+        }
+        st.rebuild_pebble_index();
+        assert_eq!(tick_post(&st, 20).len(), 3);
+        st.trim_cold_run_settings(&["run-cold".into(), "mailcoord-old".into()].into_iter().collect());
+        assert_eq!(tick_post(&st, 20), tick_post_naive(&st, 20));
+        assert_eq!(tick_post(&st, 20), [json!({"$":"ThreadWoke","id":"run-live","at":20})]);
+        let ix = index(&st);
+        assert!(ix.owned.contains("run-live"));
+        for id in ["run-cold", "mailcoord-old"] {
+            assert!(!ix.owned.contains(id));
+            assert_eq!(st.get(&format!("mail.private.owner.{id}"), ""), "work");
+        }
+    }
+    #[test] fn tick_post_inverted_parity_all_working_sources() {
+        let mut st = State::new();
+        let mk = |id: &str, p: &str| format!(r#"{{"$":"ThreadCreated","id":"{id}","project":"{p}","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}}"#);
+        let ids = ["t_run", "t_pend", "t_queue", "t_handoff", "t_kid", "t_kid_child", "t_bg", "t_watch", "t_order", "t_dorm", "t_forced_held", "t_forced_lapsed", "t_active", "t_del", "t_idle"];
+        for id in ids {
+            let p = if id == "t_dorm" { "pd" } else { "p" };
+            assert!(st.apply_line(&mk(id, p)));
+        }
+        st.apply_line(r#"{"$":"SettingSet","key":"project.dormant.pd","value":"on","at":1}"#);
+        for id in ids {
+            if id == "t_active" { continue }
+            let manual = matches!(id, "t_forced_held" | "t_forced_lapsed");
+            assert!(st.apply_line(&format!(r#"{{"$":"ThreadSettled","id":"{id}","manual":{manual},"at":10}}"#)));
+        }
+        assert!(st.apply_line(r#"{"$":"TurnChanged","thread":"t_run","state":"running","at":11}"#));
+        assert!(st.apply_line(r#"{"$":"PendingChanged","thread":"t_pend","count":2,"at":11}"#));
+        assert!(st.apply_line(r#"{"$":"TurnQueued","thread":"t_queue","msg":"q1","text":"hi","at":11}"#));
+        assert!(st.apply_line(r#"{"$":"TurnQueued","thread":"t_handoff","msg":"handoff:fork","text":"hi","at":11}"#));
+        assert!(st.apply_line(r#"{"$":"TaskDelegated","task":"tk1","parent":"t_kid","child":"t_kid_child","depth":1,"at":11}"#));
+        assert!(st.apply_line(r#"{"$":"WorkSet","thread":"t_bg","kind":"bg","rows":"w1\trunning","at":11}"#));
+        assert!(st.apply_line(r#"{"$":"WorkSet","thread":"t_watch","kind":"watch","rows":"w2\twatching","at":11}"#));
+        assert!(st.apply_line(r#"{"$":"SettingSet","key":"order.wait.t_order","value":"1","at":11}"#));
+        assert!(st.apply_line(r#"{"$":"TurnChanged","thread":"t_dorm","state":"running","at":11}"#));
+        assert!(st.apply_line(r#"{"$":"TurnChanged","thread":"t_forced_held","state":"running","at":11}"#));
+        assert!(st.apply_line(r#"{"$":"TurnChanged","thread":"t_forced_lapsed","state":"running","at":11}"#));
+        assert!(st.apply_line(r#"{"$":"MessagePosted","thread":"t_forced_lapsed","msg":"m1","role":"user","text":"go","at":12}"#));
+        assert!(st.apply_line(r#"{"$":"TurnChanged","thread":"t_active","state":"running","at":11}"#));
+        assert!(st.apply_line(r#"{"$":"TurnChanged","thread":"t_del","state":"running","at":11}"#));
+        assert!(st.apply_line(r#"{"$":"ThreadDeleted","id":"t_del","at":12}"#));
+
+        assert_eq!(tick_post(&st, 100), tick_post_naive(&st, 100), "inverted tick_post must match naive O(T log T) exactly");
+        let woke = tick_post(&st, 100);
+        assert_eq!(woke.iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["t_bg", "t_forced_lapsed", "t_kid", "t_order", "t_pend", "t_queue", "t_run", "t_watch"]);
+        // Also verify parity after rebuild_pebble_index (checkpoint reload path).
+        st.rebuild_pebble_index();
+        assert_eq!(tick_post(&st, 100), woke);
+        for event in [
+            json!({"$":"TurnQueued","thread":"t_handoff","msg":"q2","text":"queued"}),
+            json!({"$":"QueueTakenOne","thread":"t_handoff","msg":"q2"}),
+            json!({"$":"QueueTaken","thread":"t_queue"}),
+            json!({"$":"PendingChanged","thread":"t_run","count":1}),
+            json!({"$":"TurnChanged","thread":"t_run","state":"completed","at":13}),
+            json!({"$":"PendingChanged","thread":"t_run","count":0}),
+            json!({"$":"WorkSet","thread":"t_bg","kind":"bg","rows":"\n"}),
+            json!({"$":"SettingSet","key":"watch.t_watch","value":""}),
+            json!({"$":"SettingSet","key":"order.wait.t_order","value":""}),
+            json!({"$":"TaskStateSet","task":"tk1","state":"done","summary":""}),
+        ] {
+            assert!(st.apply(&event), "{event}");
+            assert_eq!(tick_post(&st, 100), tick_post_naive(&st, 100), "{event}");
+            let (mut events, due) = changes_with_due(&st, 100);
+            events.extend(tick_post_naive(&st, 100));
+            assert_eq!(tick_with_due(&st, 100), (events, due));
+        }
     }
 }
