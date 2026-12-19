@@ -21,6 +21,10 @@ class BrowserInputTest {
         assertEquals(c.getString("name"), want, BrowserInput.keys(c.optString("old", BrowserInput.SENTINEL), text))
         assertEquals(c.getString("name") + " (next)", c.getString("next"), BrowserInput.next(text))
     }
+    @Test fun points() = each("points") { c ->
+        val w = c.getJSONArray("want")
+        assertEquals(c.getString("name"), w.getInt(0) to w.getInt(1), BrowserInput.point(c.getDouble("x"), c.getDouble("y"), c.getDouble("width"), c.getDouble("height")))
+    }
     @Test fun scroll() = each("scroll") { c ->
         val w = c.getJSONArray("want")
         assertEquals(c.getString("name"), w.getInt(0) to w.getInt(1), BrowserInput.scroll(c.getDouble("dx"), c.getDouble("dy"), c.getDouble("image"), c.getDouble("shown")))

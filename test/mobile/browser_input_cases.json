@@ -1,6 +1,13 @@
 {
  "_": "The Browser tab's key field and drag (iOS BrowserInput.swift, Android BrowserInput.kt). The field starts as one zero-width space (the sentinel) so a Backspace on it is seen. keys: the field's text before (old, default the sentinel) and after (text) as the ops sent, compared by code point (what is kept at both ends is not sent again; each removed character other than the sentinel is a Backspace, the sentinel alone removed is one); next: what the field holds after (the sentinel again when it is gone, after an Enter or a Tab, or past 64 characters after it). scroll: a drag on the picture in page pixels.",
+ "points": [
+  {"name":"portrait center", "x":195, "y":360, "width":390, "height":720, "want":[500,500]},
+  {"name":"landscape target", "x":633, "y":64, "width":844, "height":256, "want":[750,250]},
+  {"name":"drag outside", "x":-10, "y":701, "width":360, "height":700, "want":[0,1000]},
+  {"name":"before layout", "x":1, "y":2, "width":0, "height":0, "want":[0,0]}
+ ],
  "keys": [
+  {"name":"cumulative IME commit", "old":"\u200bAnd", "text":"\u200bAndroid", "want":[["type","roid"]], "next":"\u200bAndroid"},
   {
    "name": "unchanged",
    "text": "\u200b",

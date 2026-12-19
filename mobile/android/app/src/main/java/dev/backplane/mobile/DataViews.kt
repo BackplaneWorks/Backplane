@@ -34,6 +34,8 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -1396,12 +1398,28 @@ internal fun computePrependAnchorIndex(prevFirstId: String?, newRowIds: List<Str
 private fun ThreadScreen(id: String, viewer: () -> Unit, hub: () -> Unit, go: (String) -> Unit, settings: () -> Unit, openProject: (DSecRow) -> Unit = {}, back: () -> Unit) {
     // the chat's own terminal (feature termChat): a project thread's in its folder, a bot's chat (the uberbot's too) in the home folder
     val ct = rememberChatTerm(RunInTerminal.threadKey(id))
-    CompositionLocalProvider(LocalChatTerm provides ct) { ThreadBody(id, viewer, hub, go, settings, openProject, back, ct) }
+    var browsing by rememberSaveable(id, DataClient.usingKey) { mutableStateOf(false) }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    // Keep the list and draft mounted. The activity already applies safe and keyboard insets.
+    Box(Modifier.fillMaxSize()) {
+        Box(if (browsing) Modifier.clearAndSetSemantics {} else Modifier) {
+            CompositionLocalProvider(LocalChatTerm provides ct) {
+                ThreadBody(id, viewer, hub, go, settings, openProject, back, ct) {
+                    focus.clearFocus()
+                    browsing = true
+                }
+            }
+        }
+        if (browsing) DataClient.threads.firstOrNull { it.id == id }?.let { thread ->
+            BackHandler { browsing = false }
+            Surface(Modifier.fillMaxSize()) { BrowserTab(thread, { browsing = false }, true) }
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (String) -> Unit, settings: () -> Unit, openProject: (DSecRow) -> Unit, back: () -> Unit, chatTerm: ChatTerm?) {
+private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (String) -> Unit, settings: () -> Unit, openProject: (DSecRow) -> Unit, back: () -> Unit, chatTerm: ChatTerm?, openBrowser: () -> Unit) {
     val scope = rememberCoroutineScope()
     DisposableEffect(id) { DataClient.openThread(id); onDispose { DataClient.closeThread(id) } }
     val thread = DataClient.threads.firstOrNull { it.id == id }
@@ -1643,6 +1661,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         if (DataClient.has("tasks")) DataClient.bots.firstOrNull { it.thread == id }?.let { bot ->
             key(DataClient.usingKey, bot.id) { BotTasksPanel(bot.id, thread?.state) }
         }
+        if (thread != null && DataClient.has("browser")) BrowserEntry(thread, openBrowser)
         PushBar(id, all)
         // Keep a pending question near the composer when the conversation is shorter than the pane.
         val openQuestion = list.lastOrNull()?.ask?.let { it.open && it.kind == "input" } == true

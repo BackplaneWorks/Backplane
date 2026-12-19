@@ -569,6 +569,11 @@ fn ask_entry(e: &Value, answered: Option<&str>) -> Value {
     let pick = tool == crate::settings::order::PICK_TOOL;
     let spec = if kind == "input" { crate::agents::ask::parse_stored(s(e, "options")) } else { None };
     let q = if pick { format!("{detail}\n{}\n{}", s(e, "options").lines().filter(|l| !l.trim().is_empty()).map(|l| format!("\u{2022} {}", l.trim())).collect::<Vec<_>>().join("\n"), crate::settings::order::PICK_PHONE_HINT) }
+        else if kind == "browser" && tool == "task_pause" {
+            serde_json::from_str::<Value>(detail).ok()
+                .and_then(|v| v["question"].as_str().filter(|q| !q.is_empty()).map(str::to_owned))
+                .unwrap_or_else(|| "Browser".into())
+        }
         else if kind == "approval" && tool == "order_quote" { format!("Send these files for a quote?\n{detail}") }
         else if kind == "approval" { if detail.is_empty() { tool.to_string() } else { format!("{tool}: {detail}") } } else { detail.to_string() };
     let oauth_server = tool.strip_prefix("mcp_oauth:");
@@ -1765,10 +1770,13 @@ async fn handle_for(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, v: &Value, is
             ("thread", th) if hub.model().await.threads.get(th).map_or(false, |t| !t.deleted) || hub.far().map_or(false, |f| f.has(th)) => { subs.next += 1; subs.subs.push((subs.next, Topic::Thread(th.into()))); far_seed(hub, subs, th); Ok(json!({"sub":subs.next})) }
             ("browser", th) if ext::known_any(hub, &*hub.model().await, th) => {
                 subs.next += 1;
-                subs.subs.push((subs.next, Topic::Browser(th.into())));
+                // Native phones use this owner for shot notifications and the JPEG path.
+                let owner = if is_browser { th.to_owned() } else { crate::term::driver::browser_owner(hub, th) };
+                let th = owner.as_str();
+                subs.subs.push((subs.next, Topic::Browser(owner.clone())));
                 let info = hub.info_arc();
                 Ok(json!({"sub":subs.next,
-                    "tabs":s(&info, &format!("browser.tabs.{th}")),
+                    "owner":owner, "tabs":s(&info, &format!("browser.tabs.{th}")),
                     "drive":s(&info, &format!("drive.{th}"))}))
             }
             ("browser" | "thread", _) => Err(err("unknown thread")),

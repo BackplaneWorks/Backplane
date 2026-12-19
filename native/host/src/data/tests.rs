@@ -2810,6 +2810,7 @@ async fn browser_watch_seeds_the_address_and_pushes_control_changes() {
     let watch = |thread| json!({"topic":"browser", "thread":thread});
     assert_eq!(ask(&mut ws, 1, "subscribe", watch("missing")).await["ok"], false);
     let reply = ask(&mut ws, 2, "subscribe", watch("t1")).await;
+    assert_eq!(reply["result"]["owner"], "t1");
     assert_eq!(reply["result"]["tabs"], "initial");
     assert_eq!(reply["result"]["drive"], "");
     hub.set_info("drive.t2", "teach").await;
@@ -3002,4 +3003,15 @@ async fn diff_page_journey(name: &str) {
     let r = ask(&mut ws, 93, "viewer.diff", json!({"thread":"t9"})).await; assert_eq!(r["ok"], true, "{r}");
     let r = ask(&mut ws, 94, "review.list", json!({"thread":"t9"})).await; assert!(r["result"]["comments"].as_array().map_or(0, Vec::len) >= 1, "{r}");
     assert_eq!(ask(&mut ws, 11, "review.code", json!({"thread":"t9","op":"send","ids":[a]})).await["ok"], false, "a sent comment is not sent twice");
+}
+
+#[test]
+fn browser_pause_shows_the_question_without_implicitly_confirming() {
+    let e = json!({"kind":"browser","tool":"task_pause","id":"q1",
+        "detail":crate::term::teach::pause_detail("t1","order-1","order",1,"check","Submit order?",true),
+        "options":crate::term::teach::pause_options(true)});
+    let ask = &ask_entry(&e, None)["ask"];
+    assert_eq!(ask["question"], "Submit order?");
+    assert_eq!(ask["options"][0]["id"], "confirm");
+    assert_eq!(ask["state"], "open");
 }

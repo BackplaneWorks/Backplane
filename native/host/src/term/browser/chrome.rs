@@ -47,7 +47,43 @@ async fn real_chrome_through_the_driver_preview_teach_and_task() {
     // a take-over refuses the agent; the person clicks the button by frame thousandths
     assert_eq!(rpc(&hub, "bots.browser", json!({"bot":bot,"op":"takeover"})).await["ok"], true);
     let (ok, b) = preview(&hub, bot, "preview_click", &json!({"locator":"role=button[name='Go']"})).await; assert!(!ok && text(&b) == REFUSAL);
+    // The phone changes the CSS viewport only for the duration of its takeover.
+    let metrics = "[innerWidth,innerHeight,devicePixelRatio]";
+    let before = beval(&drv, bot, metrics).await;
+    assert_eq!(rpc(&hub, "bots.browser", json!({"bot":bot,"op":"viewport","mobile":true,"width":390,"height":730})).await["ok"], true);
+    let mut sized = false;
+    for _ in 0..50 {
+        if beval(&drv, bot, metrics).await == json!([390,730,2]) { sized = true; break }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(sized);
+    // Tap the top-left quarter and scroll inside it. An unpointed wheel at
+    // the page centre would miss this pane. A double tap sends two clicks total.
+    beval(&drv, bot, r#"(() => {
+        const pane = document.createElement("div");
+        pane.id = "pane";
+        pane.style = "position:fixed;inset:0 50% 50% 0;overflow:auto;background:white";
+        pane.innerHTML = "<div style='height:2000px'></div>";
+        window.clicks = [];
+        pane.onclick = e => window.clicks.push(e.detail);
+        document.body.append(pane);
+    })()"#).await;
+    for op in [
+        json!({"bot":bot,"op":"click","x":250,"y":250}),
+        json!({"bot":bot,"op":"click","x":250,"y":250,"secondTap":true}),
+        json!({"bot":bot,"op":"scroll","x":250,"y":250,"shown":390,"dy":120}),
+    ] { assert_eq!(rpc(&hub, "bots.browser", op).await["ok"], true); }
+    let mut scrolled = false;
+    for _ in 0..50 {
+        if beval(&drv, bot, "document.querySelector('#pane').scrollTop > 0").await == true { scrolled = true; break }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(scrolled);
+    assert_eq!(beval(&drv, bot, "window.clicks").await, json!([1,2]));
+    beval(&drv, bot, "document.querySelector('#pane').remove()").await;
     assert_eq!(rpc(&hub, "bots.browser", json!({"bot":bot,"op":"handback"})).await["ok"], true);
+
+    assert_eq!(eval(&hub, bot, metrics).await, before);
 
     // teaching: the person's own clicks and typing are recorded; a password keeps only its label
     assert_eq!(eval(&hub, bot, "document.title='start'").await, json!("start"));

@@ -41,8 +41,13 @@ enum BrowserInput {
         let s = image / shown
         return (Int((-dx * s).rounded()), Int((-dy * s).rounded()))
     }
-    /// A drag sends its scroll in steps of at least this many page pixels (and the rest when the finger lifts).
-    static let step = 48
+    /// Location in the fitted image, in thousandths. Dragging past an edge stays on that edge.
+    static func point(_ x: Double, _ y: Double, width: Double, height: Double) -> (Int, Int) {
+        func axis(_ value: Double, _ span: Double) -> Int {
+            span > 0 ? Int(min(1000, max(0, value * 1000 / span))) : 0
+        }
+        return (axis(x, width), axis(y, height))
+    }
     /// Finger travel, in points, under which a touch is a tap (a click), not a drag.
     static let slop = 10.0
 }

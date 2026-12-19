@@ -528,8 +528,14 @@ object DataClient {
             "hub.restarting" -> { o.optString("text").takeIf { it.isNotEmpty() }?.let { restarting = RestartNote(it, System.currentTimeMillis()); strip() } }
             "telemetry.notice" -> { telemetryNotice = DTelemetryNotice.of(o.optJSONObject("notice")) }
             "migrating" -> heardMigrating(o)
-            "info" -> o.optJSONObject("info")?.let { if (it.has("hub.offer")) heardOffer(it.optString("hub.offer")); if (it.has("hub.back")) heardBack(it.optString("hub.back")); if (it.has("provider.notice")) noProvider = DNoProvider.of(it.opt("provider.notice")); heardMgmt(it) }
-            "shot" -> { shotBot = o.optString("bot"); shot = o.optLong("n") }
+            "info" -> o.optJSONObject("info")?.let { info ->
+                browserPanes.forEach { it.receive(info) }
+                if (info.has("hub.offer")) heardOffer(info.optString("hub.offer"))
+                if (info.has("hub.back")) heardBack(info.optString("hub.back"))
+                if (info.has("provider.notice")) noProvider = DNoProvider.of(info.opt("provider.notice"))
+                heardMgmt(info)
+            }
+            "shot" -> browserPanes.forEach { if (it.owner == o.optString("bot")) it.refresh() }
         }
     }
 
@@ -1620,8 +1626,8 @@ object DataClient {
     /** Debug builds: the viewer tab the opened thread's viewer starts on (the intent's `vtab`). */
     var openViewerTab: String? = null
     val plots = PlotStore()
-    var shot by mutableStateOf(0L); private set   // the browser page's newest frame announced by the hub (any thread: the tab compares the bot it shows)
-    var shotBot by mutableStateOf(""); private set
+    internal val browserPanes = mutableSetOf<BrowserPane>()
+    internal val browserGeneration get() = gen
     var foreground by mutableStateOf(true)
     fun threadAct(tid: String, action: String, title: String = "") = scope.launch {
         try {
@@ -2194,7 +2200,16 @@ object DataClient {
         if (r.optBoolean("conflict")) Saved.Conflict(r.optString("sha")) else Saved.Ok(r.optString("sha"))
     }.getOrElse { Saved.Failed(it.message ?: "save failed") }
     suspend fun fileBytes(tid: String, path: String): ByteArray? = withContext(Dispatchers.IO) { httpGet("/files/get", "thread=" + android.net.Uri.encode(tid) + "&path=" + android.net.Uri.encode(path)) }
-    suspend fun screenBytes(tid: String): ByteArray? = withContext(Dispatchers.IO) { httpGet("/bots/" + android.net.Uri.encode(tid) + "/screen.jpg", "") }
+    private val screens by lazy { http.newBuilder().callTimeout(6, TimeUnit.SECONDS).build() }
+    suspend fun screenBytes(tid: String): ByteArray? {
+        val l = link ?: return null
+        val u = Pairing.http(l, "/bots/" + android.net.Uri.encode(tid) + "/screen.jpg", "", token = false) ?: return null
+        val token = Pairing.token(l) ?: return null
+        val request = Request.Builder().url(u).header("Authorization", "Bearer $token").build()
+        return withContext(Dispatchers.IO) {
+            runCatching { screens.newCall(request).execute().use { if (it.isSuccessful) it.body?.bytes() else null } }.getOrNull()
+        }
+    }
 
     // ---- diff and review (features diff, review; the hub's git.diff and review.* requests)
     /** The Diff header's Commit & push (`commit_push`) and PR (`commit_push_pr`): the hub's git in the thread's folder; git's answer lines. */

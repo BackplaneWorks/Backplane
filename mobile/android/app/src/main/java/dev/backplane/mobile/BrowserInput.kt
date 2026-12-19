@@ -45,6 +45,9 @@ internal object BrowserInput {
         return (-dx * s).roundHalfAway() to (-dy * s).roundHalfAway()
     }
     private fun Double.roundHalfAway(): Int = if (this < 0) -((-this).roundToInt()) else roundToInt()
-    /** A drag sends its scroll in steps of at least this many page pixels (and the rest when the finger lifts). */
-    const val STEP = 48
+    /** Location in the fitted image, in thousandths. Dragging past an edge stays on that edge. */
+    fun point(x: Double, y: Double, width: Double, height: Double): Pair<Int, Int> {
+        fun axis(value: Double, span: Double) = if (span <= 0) 0 else (value * 1000 / span).toInt().coerceIn(0, 1000)
+        return axis(x, width) to axis(y, height)
+    }
 }
