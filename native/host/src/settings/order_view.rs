@@ -298,6 +298,10 @@ pub fn specs_of(m: &Value, sides: &dyn Fn(&Value) -> String) -> Value {
         row("Surface finish", { let f = o["finish"].as_str().unwrap_or(if pcb { FINISH_DEFAULT } else { "" }); let w = finish_words(f); if w.is_empty() { f.to_string() } else { w.to_string() } });
         row("Copper weight", { let c = or("copper_oz", "1"); if c.is_empty() { c } else { format!("{c} oz") } });
         if o["panelized"].as_bool() == Some(true) { row("Delivery format", "Panelized".into()) }
+        match o["via_fill"].as_str() { Some("plugged") => row("Vias", "Plugged".into()), Some("epoxy_filled") => row("Vias", "Epoxy filled and capped".into()), _ => {} }
+        if pcb { let z = num(&o["impedance"]); if !z.is_empty() { let t = num(&o["impedance_tolerance_pct"]); row("Impedance control", format!("{z} Ω ±{}%", if t.is_empty() { "10".into() } else { t })) } }
+        // the stackup by its build, without the fab's name in front: "XX04161H-7628" is "04161H-7628"
+        if pcb { row("Stackup", o["stackup"].as_str().unwrap_or("").trim_start_matches(|c: char| c.is_ascii_alphabetic()).to_string()) }
         row("Quantity", { let q = num(&p["qty"]); if q.is_empty() { "1".into() } else { q } });
         let asm = num(&p["assemble"]); let asm = if asm.is_empty() { "0".to_string() } else { asm };
         if asm == "0" { row("Assembled", "No".into()) } else { row("Assembled", asm); row("Assembly sides", sides(p)) }

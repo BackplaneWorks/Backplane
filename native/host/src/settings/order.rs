@@ -225,7 +225,7 @@ struct Rec { id: String, token: String, thread: String, server: String, boards: 
 /// Returns `None` for an unrecognized kind so callers do not false-positive on future kinds.
 pub fn allowed_fab_options(kind: &str) -> Option<&'static [&'static str]> {
     Some(match kind {
-        "pcb" => &["layers", "thickness_mm", "color", "finish", "copper_oz", "castellated", "gold_fingers", "panelized"],
+        "pcb" => &["layers", "thickness_mm", "color", "finish", "copper_oz", "castellated", "gold_fingers", "panelized", "via_fill", "impedance", "impedance_tolerance_pct", "stackup"],
         "flex" => &["layers", "thickness_mm", "coverlay", "stiffener", "emi_shield", "gold_uin", "gold_fingers"],
         "hdi" => &["layers", "thickness_mm", "steps", "laminate", "color", "finish", "via_fill", "castellated", "gold_fingers", "edge_plating"],
         "aluminum" => &["thickness_mm", "color", "finish"],
@@ -270,12 +270,7 @@ pub fn validate_manifest(m: &Value, files: &[String]) -> Vec<String> {
         if !bad.is_empty() {
             let allowed = allowed_fab_options(kind).unwrap_or(&[]).join(", ");
             let list = bad.iter().map(|k| format!("unknown option for {kind}: {k}")).collect::<Vec<_>>().join("; ");
-            let hint = if kind == "pcb" && bad.iter().any(|k| matches!(k.as_str(), "via_fill" | "impedance" | "impedance_tolerance_pct" | "stackup")) {
-                "  Keep required specifications and contact the fab directly if the order cannot express them."
-            } else {
-                ""
-            };
-            problems.push(format!("{list} (allowed for {kind}: {allowed}).{hint}"));
+            problems.push(format!("{list} (allowed for {kind}: {allowed})."));
         }
     }
     for f in files {
@@ -703,6 +698,11 @@ mod tests {
         let panel_sp = specs_of(&json!({"parts":[{"name":"Panel","kind":"pcb","qty":5,"options":{"layers":4,"finish":"enig","panelized":true}}]}), &|_| String::new());
         let panel_rows = panel_sp[0]["rows"].as_array().unwrap().iter().map(|r| format!("{}={}", r["label"].as_str().unwrap(), r["value"].as_str().unwrap())).collect::<Vec<_>>().join("; ");
         assert!(panel_rows.contains("Delivery format=Panelized"), "{panel_rows}");
+        // #2147: via fill, impedance control and the stackup are shown before paying; the standard build shows none of them
+        let rf = specs_of(&json!({"parts":[{"name":"RF","kind":"pcb","qty":5,"options":{"layers":4,"via_fill":"epoxy_filled","impedance":50,"stackup":"XX04161H-7628"}}]}), &|_| String::new());
+        let rf_rows: String = rf[0]["rows"].as_array().unwrap().iter().map(|r| format!("{}={}", r["label"].as_str().unwrap(), r["value"].as_str().unwrap())).collect::<Vec<_>>().join("; ");
+        assert!(rf_rows.contains("Vias=Epoxy filled and capped") && rf_rows.contains("Impedance control=50 Ω ±10%") && rf_rows.contains("Stackup=04161H-7628"), "{rf_rows}");
+        assert!(!panel_rows.contains("Vias") && !panel_rows.contains("Impedance") && !panel_rows.contains("Stackup"), "{panel_rows}");
         assert_eq!(sides_in_csv("Ref,Side\nR1,top\n"), "Top side"); assert_eq!(sides_in_csv("Ref,X\nR1,1\n"), "");
         // shown on the card once the quote is there, not before
         let mut q = ready(false); q["id"] = json!("q_spec"); let quoted = card("L", false, false, false, false, &sum(&q), "");
@@ -908,8 +908,8 @@ mod tests {
         assert!(unknown_fab_options("pcb", &json!({"layers": 4, "thickness_mm": 1.6, "finish": "enig", "castellated": true, "panelized": true})).is_empty());
         assert!(unknown_fab_options("hdi", &json!({"layers": 6, "via_fill": "epoxy_filled", "steps": 2})).is_empty());
         assert_eq!(
-            unknown_fab_options("pcb", &json!({"layers": 4, "via_fill": "epoxy_filled", "impedance": true, "impedance_tolerance_pct": 10, "stackup": "example"})),
-            vec!["impedance", "impedance_tolerance_pct", "stackup", "via_fill"]
+            unknown_fab_options("pcb", &json!({"layers": 4, "via_fill": "epoxy_filled", "impedance": 50, "impedance_tolerance_pct": 10, "stackup": "example", "back_drill": true, "blind_vias": true})),
+            vec!["back_drill", "blind_vias"]
         );
         assert!(is_accepted_order_file("main/gerbers/board-F_Cu.gtl"));
         assert!(is_accepted_order_file("main/gerbers/board-In1_Cu.g1"));
@@ -924,10 +924,13 @@ mod tests {
             "b.drl", "b.xln", "b.exc", "drill.txt", "b.nc", "b.cnc", "g.zip", "bom.csv", "p.step", "p.STP", "p.dxf", "overprint-print-review.json", "README.md", "a.b/c.gtl"] { assert!(is_accepted_order_file(&format!("main/{ok}")), "{ok}") }
         for bad in ["p.stl", "p.3mf", "p.obj", "p.iges", "p.igs", "b.pos", "b.bom", "b.cpl", "b.xy", "b.mnt", "b.mnb", "f.xlsx", "n.pdf", "run.sh", "b.g", "b.gabcd", "b.g-1", "b.gé", "noext", ".gbr", "a.gtl/noext", "b.fcbo", "b.fcts"] { assert!(!is_accepted_order_file(&format!("main/{bad}")), "{bad}") }
 
-        let bad = json!({"parts": [{"name": "Main", "kind": "pcb", "options": {"layers": 4, "via_fill": "epoxy_filled", "stackup": "example"}}]});
+        // #2147: a rigid board carries via fill, impedance control and a stackup; an option the server doesn't know still fails early
+        let ok = json!({"parts": [{"name": "Main", "kind": "pcb", "options": {"layers": 4, "via_fill": "epoxy_filled", "impedance": 50, "impedance_tolerance_pct": 10, "stackup": "example"}}]});
+        assert!(validate_manifest(&ok, &["main/gerbers/board-F_Cu.gtl".into()]).is_empty());
+        let bad = json!({"parts": [{"name": "Main", "kind": "pcb", "options": {"layers": 4, "via_fill": "epoxy_filled", "back_drill": true}}]});
         let probs = validate_manifest(&bad, &["main/gerbers/board-F_Cu.gtl".into(), "main/gerbers/Required_impedance_control.xlsx".into()]);
         assert_eq!(probs.len(), 2, "{probs:?}");
-        assert!(probs[0].contains("unknown option for pcb: stackup") && probs[0].contains("unknown option for pcb: via_fill"), "{}", probs[0]);
+        assert!(probs[0].contains("unknown option for pcb: back_drill") && !probs[0].contains("unknown option for pcb: via_fill"), "{}", probs[0]);
         assert!(probs[1].contains("file type not accepted") && probs[1].contains("Required_impedance_control.xlsx"), "{}", probs[1]);
     }
 }

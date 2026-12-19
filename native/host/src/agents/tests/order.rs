@@ -490,13 +490,13 @@ async fn quoted_rig(name: &str, pilot: bool) -> (super::lost::Rig, Shared) {
     std::fs::write(o.join("gerbers/Required_impedance_control.xlsx"), "PK").unwrap();
     std::fs::write(o.join("manifest.json"), json!({
         "spec": 1, "ship_to": "US", "ship_region": "CA",
-        "parts": [{"name": "Main", "kind": "pcb", "qty": 5, "options": {"layers": 4, "via_fill": "epoxy_filled", "impedance": true, "stackup": "example"}}],
+        "parts": [{"name": "Main", "kind": "pcb", "qty": 5, "options": {"layers": 4, "via_fill": "epoxy_filled", "impedance": 50, "back_drill": true}}],
         "files": {"gerbers/a.gtl": "abc", "gerbers/Required_impedance_control.xlsx": "def"}
     }).to_string()).unwrap();
     let from = len(&r.hub).await;
     let (ok, t) = call(&r.ag, "order_quote", json!({"dir": "mfg/bad"})).await;
     assert!(!ok, "must fail early before asking person: {t}");
-    assert!(t.contains("unknown option for pcb: via_fill") && t.contains("Required_impedance_control.xlsx"), "{t}");
+    assert!(t.contains("unknown option for pcb: back_drill") && !t.contains("unknown option for pcb: via_fill") && t.contains("Required_impedance_control.xlsx"), "{t}");
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")), "no approval card opened for invalid manifest");
     r.ag.shutdown();
