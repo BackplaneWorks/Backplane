@@ -1919,8 +1919,14 @@ impl PolicyState {
         if !self.is_enforced() {
             return Ok(());
         }
+        // Even tools without a capability require a valid session. Recovery
+        // (sign out, refresh) is a separate RPC, never an agent tool.
+        if let Some(d) = self.fail_closed_denial(None) {
+            return Err(d);
+        }
+        let tool_name = tool_name.strip_prefix("mcp__backplane__").unwrap_or(tool_name);
         match tool_name {
-            // Always allow introspection/safe coordination reads so agents can report refusals.
+            // Explicit introspection and coordination exceptions for active sessions.
             "orchestrator_capabilities"
             | "model_list"
             | "account_list"
@@ -1944,9 +1950,14 @@ impl PolicyState {
             | "work_cancel"
             | "ask_user"
             | "permission_prompt"
+            | "harness_guide"
+            | "told_check" | "told_mark" | "task_board_list" | "task_board_add"
+            | "task_board_update" | "task_board_remove" | "task_board_import"
+            | "wake_list" | "wake_cancel" | "memory_search" | "memory_zoom"
             | "settings_inspect" => Ok(()),
 
             // LLM & delegation
+            "wake_on" => self.check_capability(Capability::AiLlmUse),
             "thread_launch" | "delegate_task" | "thread_send" => {
                 self.check_capability(Capability::AiLlmUse)?;
                 let prov = args["provider"].as_str().unwrap_or("");
@@ -1994,7 +2005,10 @@ impl PolicyState {
                 }
                 Ok(())
             }
-            n if n.starts_with("preview_") => {
+            "preview_snapshot" | "preview_click" | "preview_type" | "preview_press"
+            | "preview_scroll" | "preview_evaluate" | "preview_wait_for" | "preview_resize"
+            | "preview_status" | "task_list" | "task_get" | "task_save" | "task_run"
+            | "task_step" | "task_pause" | "task_end" => {
                 self.check_capability(Capability::MachinesRemoteBrowser)
             }
 
@@ -2024,6 +2038,14 @@ impl PolicyState {
             | "review_comments" | "plan_get" | "fab_profile" | "gerber_verify" => {
                 self.check_capability(Capability::BoardsRead)
             }
+            "design_review" | "design_review_judged" => {
+                self.check_capability(Capability::BoardsRead)?;
+                self.check_capability(Capability::AiLlmUse)
+            }
+            "tscircuit_export" => {
+                self.check_capability(Capability::BoardsRead)?;
+                self.check_capability(Capability::ToolsShellExec)
+            }
             "review_comment" => self.check_capability(Capability::BoardsComment),
             "kicad_edit"
             | "kicad_ipc"
@@ -2044,42 +2066,58 @@ impl PolicyState {
             }
             "blender_library" | "blender_status" | "blender_inspect" => self.check_capability(Capability::BoardsRead),
             "blender_exec" | "blender_runtime" | "blender_open" => self.check_capability(Capability::ToolsShellExec),
-            n if n.starts_with("blender_") => self.check_capability(Capability::BoardsWrite),
-            n if n.starts_with("solidcraft_") => {
-                if matches!(
-                    n,
-                    "solidcraft_inspect_design"
-                        | "solidcraft_measure"
-                        | "solidcraft_body_topology"
-                        | "solidcraft_pending"
-                        | "solidcraft_skill_reference"
-                        | "solidcraft_look"
-                        | "solidcraft_summary"
-                        | "solidcraft_status"
-                        | "solidcraft_find_commands"
-                ) {
-                    self.check_capability(Capability::BoardsRead)
-                } else {
-                    self.check_capability(Capability::BoardsWrite)
-                }
+            "blender_material" | "blender_render" | "blender_import" | "blender_stage"
+            | "blender_swatches" => self.check_capability(Capability::BoardsWrite),
+            "solidcraft_inspect_design" | "solidcraft_measure" | "solidcraft_body_topology"
+            | "solidcraft_pending" | "solidcraft_skill_reference" | "solidcraft_look"
+            | "solidcraft_summary" | "solidcraft_status" | "solidcraft_find_commands"
+            | "solidcraft_version" | "solidcraft_list_commands" | "solidcraft_describe_command"
+            | "solidcraft_running" | "solidcraft_check_parameters" => {
+                self.check_capability(Capability::BoardsRead)
+            }
+            "solidcraft_call" | "solidcraft_checkpoint" | "solidcraft_batch"
+            | "solidcraft_call_command" | "solidcraft_cancel" | "solidcraft_compare_picture"
+            | "solidcraft_execute" | "solidcraft_export" | "solidcraft_new_design"
+            | "solidcraft_open" | "solidcraft_redo" | "solidcraft_save" | "solidcraft_screenshot"
+            | "solidcraft_set_parameter" | "solidcraft_undo" | "solidcraft_run_script" => {
+                self.check_capability(Capability::BoardsWrite)
             }
 
             // Orders
             "order_status" | "order_review" => self.check_capability(Capability::OrdersRead),
-            "order_quote" | "order_ask" => self.check_capability(Capability::OrdersWrite),
+            "order_quote" | "order_ask" | "order_cancel" => self.check_capability(Capability::OrdersWrite),
 
             // Swarms & Rooms
-            "swarm_create" | "swarm_control" => self.check_capability(Capability::CollabRoomsUse),
+            "swarm_create" | "swarm_control" | "room_post" | "room_read" | "room_create"
+            | "room_list" | "room_keep" | "room_join" | "room_leave" => {
+                self.check_capability(Capability::CollabRoomsUse)
+            }
+            "bot_create" | "routine_set" | "routine_delete" => {
+                self.check_capability(Capability::ComputeBotsManage)
+            }
+            "bot_whoami" | "bot_list" | "bot_send" | "memory_save" | "memory_recall"
+            | "memory_forget" | "memory_list" | "space_set" | "space_get" | "space_page"
+            | "routine_list" | "project_list" | "project_create" | "project_state_set"
+            | "voice_dictionary_add" | "plane_read" | "notify_person" | "remind_person"
+            | "person_timezone" | "focus_calendar_block" | "focus_publish_brief"
+            | "focus_set_pillar" | "focus_snapshot" | "focus_stage_decision"
+            | "focus_track_commitment" => self.check_capability(Capability::ComputeBotsOperate),
+            "mail_context" | "mail_dispose" | "mail_done" | "mail_list" | "mail_read"
+            | "mail_search" | "mail_snooze" | "mail_tag" | "gmail_search" | "gmail_read"
+            | "gmail_send" | "gmail_draft" | "calendar_events" | "calendar_create"
+            | "calendar_update" | "calendar_delete" | "google_accounts" => {
+                self.check_capability(Capability::MailManage)
+            }
 
             // Settings
             "settings_propose" => Ok(()),
 
             // External MCP tool calls (e.g. mcp__<server>__<tool>)
             n if n.starts_with("mcp__") => {
-                let server = n
-                    .strip_prefix("mcp__")
-                    .and_then(|rest| rest.split("__").next())
-                    .unwrap_or("");
+                let (server, tool) = n[5..].split_once("__").ok_or_else(|| self.unknown_tool())?;
+                if server.is_empty() || tool.is_empty() || server.eq_ignore_ascii_case("backplane") {
+                    return Err(self.unknown_tool());
+                }
                 if server == "pcbparts" {
                     self.check_capability(Capability::PartsRead)
                 } else {
@@ -2087,7 +2125,17 @@ impl PolicyState {
                 }
             }
 
-            _ => Ok(()),
+            _ => Err(self.unknown_tool()),
+        }
+    }
+
+    fn unknown_tool(&self) -> PolicyDenial {
+        PolicyDenial {
+            capability: None,
+            source: ResolutionSource::PolicyUnavailable,
+            seat_tier: self.resolved().map(|p| p.seat_tier),
+            code: "enterprise_unknown_tool",
+            message: "Blocked: no Enterprise policy rule for this tool.".into(),
         }
     }
 
@@ -2096,8 +2144,12 @@ impl PolicyState {
         if !self.is_enforced() {
             return Ok(());
         }
+        if let Some(d) = self.fail_closed_denial(None) {
+            return Err(d);
+        }
         let lower = tool_name.trim().to_ascii_lowercase();
         match lower.as_str() {
+            "read" | "glob" | "grep" | "ls" | "notebookread" | "todowrite" | "toolsearch" => Ok(()),
             "bash" | "shell" | "run_command" | "exec" | "terminal" => {
                 self.check_capability(Capability::ToolsShellExec)?;
                 let cmd = input["command"]
@@ -3408,11 +3460,44 @@ mod tests {
             assert!(state.check_rpc("turn.start", &json!({})).is_err());
             assert!(state.check_rpc("viewer.redline", &json!({})).is_err());
             assert!(state.check_rpc("kicad.redline", &json!({})).is_err());
-            assert!(state.check_tool("terminal_open", &json!({})).is_err());
+            for name in ["terminal_open", "files_read", "settings_propose", "thread_update",
+                         "permission_prompt", "order_cancel", "not_registered", "mcp__demo__read"] {
+                let denial = state.check_tool(name, &json!({})).unwrap_err();
+                assert_eq!(denial.code, state.fail_closed_denial(None).unwrap().code, "{name}");
+            }
+            assert!(state.check_permission_prompt("Read", &json!({})).is_err());
             // Auth/lifecycle RPCs still allowed so user can sign out or re-sign-in.
             assert!(state.check_rpc("enterprise", &json!({"op": "sign_out"})).is_ok());
             assert!(state.check_rpc("enterprise.act", &json!({"action": "enterprise-logout"})).is_ok());
         }
+    }
+
+    #[test]
+    fn enterprise_tools_require_an_explicit_rule_and_cancel_requires_order_write() {
+        let resp = parse_policy_response(&sample_policy_json().to_string()).unwrap();
+        let mut policy = resolve_policy(None, Some(&resp), 1000);
+        for cap in &mut policy.effective.capabilities {
+            cap.allowed = true;
+            cap.org_hard_denied = false;
+            cap.seat_tier_blocked = false;
+        }
+        let active = PolicyState::Active(policy.clone());
+        for name in ["unknown", "execute_code", "preview_unknown", "blender_unknown",
+                     "solidcraft_unknown", "mcp__backplane__unknown", "mcp__bogus"] {
+            assert_eq!(active.check_tool(name, &json!({})).unwrap_err().code,
+                       "enterprise_unknown_tool", "{name}");
+        }
+        assert!(active.check_tool("order_cancel", &json!({})).is_ok());
+        for cap in &mut policy.effective.capabilities {
+            cap.allowed = false;
+        }
+        let denied = PolicyState::Active(policy);
+        for name in ["order_cancel", "mcp__backplane__order_cancel"] {
+            assert_eq!(denied.check_tool(name, &json!({})).unwrap_err().capability,
+                       Some(Capability::OrdersWrite));
+        }
+        assert!(denied.check_tool("unclassified", &json!({})).is_err());
+        assert!(denied.check_tool("files_read", &json!({})).is_ok());
     }
 
     #[test]
