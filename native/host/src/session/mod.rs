@@ -870,10 +870,10 @@ impl Hub {
             payload: Arc<EnrichPayload>,
         }
         static ENRICH_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<EnrichCached>>> = std::sync::LazyLock::new(Default::default);
-        const ENRICH_TTL: std::time::Duration = std::time::Duration::from_millis(60_000);
+        const ENRICH_TTL: std::time::Duration = std::time::Duration::from_millis(300_000);
 
         let enrich_info_gen = self.enrich_info_gen();
-        let mirror_gen = self.mirrors().generation();
+        let mirror_gen = self.mirrors().enrich_generation();
         let enrich_net_gen = crate::net::enrich_state_gen();
         let policy = crate::statehost::policy_of(self);
         let policy_rev = policy.as_ref().map_or(0, |p| p.enrich_rev());

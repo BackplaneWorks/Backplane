@@ -22,8 +22,24 @@ pub fn generation() -> u64 { GEN.load(std::sync::atomic::Ordering::Relaxed) }
 pub fn cached() -> Vec<RegProject> { (**slot().read().unwrap()).clone() }
 /// Shared `Arc` to the cached registry (avoids cloning the `Vec<RegProject>` on every view update).
 pub fn cached_arc() -> Arc<Vec<RegProject>> { slot().read().unwrap().clone() }
-/// Replace the cached copy (after a sync with the home).
-pub fn set_cached(v: Vec<RegProject>) { *slot().write().unwrap() = Arc::new(v); GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+/// Replace the cached copy (after a sync with the home). Returns `true` only when the
+/// merged registry actually changed, preserving the `Arc` identity (and downstream `JoinKey` /
+/// `WorldKey` / `SidebarSnapCache` hits) on unchanged periodic syncs.
+pub fn set_cached(v: Vec<RegProject>) -> bool {
+    {
+        let cur = slot().read().unwrap();
+        if **cur == v {
+            return false;
+        }
+    }
+    let mut g = slot().write().unwrap();
+    if **g == v {
+        return false;
+    }
+    *g = Arc::new(v);
+    GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    true
+}
 
 /// At most this many threads a machine sends (the newest, and every one that needs the person): a row of the sidebar, not an archive.
 const MAX_THREADS: usize = 300;
@@ -152,11 +168,13 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             }else{&p["rows"]};
             let machine = rows["machine"].as_str().unwrap_or("").to_string();
             if machine.is_empty() { return json!({"ok":false,"error":"machine"}) }
-            hub.mirrors().origins_from_rows(link, rows);
+            let orig_changed = hub.mirrors().origins_from_rows(link, rows);
             received().lock().unwrap().insert(machine, rows.clone());
             // (kept in the log only where the uberbot lives: it moves with home.move; elsewhere it is a copy, refreshed as it comes)
             let r = if !crate::net::homemove::uber(hub).await.is_empty() { put(hub, rows).await } else { Ok(()) };
-            set_cached(merge(&with_received(all(hub).await))); hub.mirrors().bump(); hub.mirrors().publish(hub).await;
+            let reg_changed = set_cached(merge(&with_received(all(hub).await)));
+            if reg_changed { hub.mirrors().bump(); }
+            if orig_changed || reg_changed { hub.mirrors().publish(hub).await; }
             match r { Ok(()) => json!({"ok":true}), Err(e) => json!({"ok":false,"error":e}) }
         }
         "registry.get" => json!({"ok":true,"machines":all(hub).await}),

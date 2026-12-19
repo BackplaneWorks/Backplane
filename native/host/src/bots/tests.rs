@@ -2664,6 +2664,95 @@ async fn bench_enrich_shown_miss_under_info_churn() {
 }
 
 #[tokio::test]
+async fn enrich_cache_survives_unrelated_mirror_and_registry_churn() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (hub, bots, _r) = start("enrich-mirror-churn", "").await;
+    let sh = crate::statehost::start_unshared(hub.clone());
+    for _ in 0..100 { if sh.enrich_rev() > 0 { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+    assert!(sh.enrich_rev() > 0, "statehost must finish booting");
+    let ada = bot(&hub, "ada").await;
+    let _ = rpc(&hub, "bots.uber", json!({"bot": ada})).await;
+    let _ = bots.world_read().await;
+
+    // Warm ENRICH_CACHE and VIEW_BOTS_META_CACHE
+    let mut seed = serde_json::Map::new();
+    hub.enrich_shown(&mut seed, None).await;
+    let acq_after_seed = bots.world_acquires.load(Relaxed);
+    let eg0 = hub.mirrors().enrich_generation();
+
+    // 1. Unrelated Mirrors mutations (xswarm bump, set_models, origins_from_rows) must NOT bump enrich_generation
+    //    or invalidate ENRICH_CACHE / VIEW_BOTS_META_CACHE.
+    hub.mirrors().bump();
+    hub.mirrors().set_models("L1", r#"{"claude":[]}"#);
+    hub.mirrors().origins_from_rows("L1", &json!({"projects":[{"id":"p1","origin":"github.com/o/r","key":"github.com/o/r"}]}));
+    assert_eq!(hub.mirrors().enrich_generation(), eg0, "unrelated mirror bumps must not bump enrich_generation");
+    let mut after_unrelated = serde_json::Map::new();
+    hub.enrich_shown(&mut after_unrelated, None).await;
+    assert_eq!(bots.world_acquires.load(Relaxed), acq_after_seed, "ENRICH_CACHE must hit across unrelated mirror bumps");
+    assert_eq!(after_unrelated, seed, "cached enrich_shown must match seed exactly");
+
+    // 2. Unchanged registry::set_cached must preserve Arc pointer and not bump registry::generation()
+    let reg_sample = vec![crate::present::merged::RegProject {
+        key: "github.com/o/r".into(),
+        name: "R".into(),
+        origin: "github.com/o/r".into(),
+        machines: vec![],
+        threads: vec![],
+    }];
+    let _ = crate::net::registry::set_cached(reg_sample.clone());
+    let ptr0 = std::sync::Arc::as_ptr(&crate::net::registry::cached_arc());
+    let rgen0 = crate::net::registry::generation();
+    assert!(!crate::net::registry::set_cached(reg_sample), "identical registry must return false");
+    assert_eq!(std::sync::Arc::as_ptr(&crate::net::registry::cached_arc()), ptr0, "Arc pointer must stay stable");
+    assert_eq!(crate::net::registry::generation(), rgen0, "registry::generation must not bump on identical data");
+
+    // 3. Enrich-relevant mirror mutations (set_away, set_here, BotSet in fold) MUST bump enrich_generation immediately
+    hub.mirrors().set_away("L1", true);
+    let eg1 = hub.mirrors().enrich_generation();
+    assert!(eg1 > eg0, "set_away change must bump enrich_generation");
+    hub.mirrors().set_away("L1", true);
+    assert_eq!(hub.mirrors().enrich_generation(), eg1, "idempotent set_away must not bump enrich_generation");
+    hub.mirrors().set_here("desk-a");
+    let eg2 = hub.mirrors().enrich_generation();
+    assert!(eg2 > eg1, "set_here change must bump enrich_generation");
+    hub.mirrors().set_here("desk-a");
+    assert_eq!(hub.mirrors().enrich_generation(), eg2, "idempotent set_here must not bump enrich_generation");
+    hub.mirrors().fold("L1", &[json!({"$":"BotSet","id":"L1~b1","name":"farbot","at":1})]);
+    let eg3 = hub.mirrors().enrich_generation();
+    assert!(eg3 > eg2, "mirrored BotSet must bump enrich_generation");
+
+    // 4. Deterministic benchmark: before (spurious miss on every mirror bump) vs after (cache hit across mirror bumps)
+    let iters = 200u32;
+    let mut warm = serde_json::Map::new();
+    hub.enrich_shown(&mut warm, None).await;
+    let t0 = std::time::Instant::now();
+    for i in 0..iters {
+        // Simulate before: force miss by toggling set_away (bumps enrich_generation)
+        hub.mirrors().set_away("L-bench", i % 2 == 0);
+        let mut o = serde_json::Map::new();
+        hub.enrich_shown(&mut o, None).await;
+        std::hint::black_box(&o);
+    }
+    let before_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+    let mut warm2 = serde_json::Map::new();
+    hub.enrich_shown(&mut warm2, None).await;
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters {
+        // After: unrelated mirrors.bump() (xswarm/registry/models) keeps ENRICH_CACHE hot
+        hub.mirrors().bump();
+        let mut o = serde_json::Map::new();
+        hub.enrich_shown(&mut o, None).await;
+        std::hint::black_box(&o);
+    }
+    let after_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+    eprintln!(
+        "ENRICH_MIRROR_CHURN_BENCH: before_miss={before_us:.2}us/op -> after_hit={after_us:.2}us/op ({:.1}x)",
+        before_us / after_us.max(0.001)
+    );
+}
+
+#[tokio::test]
 async fn idle_mail_ticks_fast_path_and_facts_from_8k_threads_bench() {
     use std::sync::atomic::Ordering::Relaxed;
     let (hub, bots, _r) = start("facts-8k", "").await;

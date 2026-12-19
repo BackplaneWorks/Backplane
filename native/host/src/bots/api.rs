@@ -301,7 +301,7 @@ pub(crate) struct ViewMetaCached {
 }
 pub async fn view_meta(hub: &Arc<Hub>, conflict_uid: &str, here_name: &str) -> ViewBotsMeta {
     if let Some(b) = of(hub) {
-        let mirror_gen = hub.mirrors().generation();
+        let mirror_gen = hub.mirrors().enrich_generation();
         let enrich_rev = crate::statehost::policy_of(hub).map_or(0, |p| p.enrich_rev());
         let store_len = hub.store.len();
         let seen_now = b.world_seen_now();

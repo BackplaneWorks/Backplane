@@ -2418,6 +2418,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         let (projects, projects_page) = if skip_plan {
             (vec![], Value::Null)
         } else {
+        prof!("present.unified.projects");
         let plan = plan_opt.as_ref().unwrap();
         // the project that draws a merged row (this hub's, else a linked machine's) -> the other copies shown in it: (machine, state, plan, far id)
         let owner_live=|l: &str| st.projects.contains_key(l) || far.iter().any(|(_,f)|f.projects.contains_key(l));
@@ -2695,6 +2696,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
           let rows=match pre_merged {
               Some(r)=>r,
               None=>{
+                  prof!("present.unified.hydrate");
                   owned_rows=match env.cached_merged {
                       Some(cm) => cm.hydrate(st, far),
                       None => match (env.mirrors, env.reg_keep) {
@@ -2872,7 +2874,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             shown["activeSettled"] = Value::Object(as_map);
         }
         // Conversation history: the Scratch chats. 0.14 stopped new ones and kept these; a search opens the group by itself, and the palette jumps to any of them
-        { let open=flag(&session,"conversation-history") || !query.is_empty(); let (rows,history)=plan.legacy(open);
+        { prof!("present.unified.legacy"); let open=flag(&session,"conversation-history") || !query.is_empty(); let (rows,history)=plan.legacy(open);
           // the group's row stays while any chat is in it, the open one too (it has its row under the group, never under a project)
           let live = if rows.is_empty() { 0 } else if history.is_empty() { rows.len() } else {
               let hist_ids: HashSet<&str> = history.iter().filter_map(|h| h["id"].as_str()).collect();
@@ -2913,6 +2915,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             let has_shared_inv = shared_inv.is_some();
             // Populate Tier 2.5 SidebarCore on a core miss so subsequent misses with different
             // `target_kind`/`target_id`/`generation`/`epoch`/`native_key` reuse `CoreFields` with zero clones.
+            prof!("present.unified.pack");
             if shared_core.is_none() {
                 if let Some(ck) = core_key {
                     let mut core_map = serde_json::Map::with_capacity(CORE_SHOWN_KEYS.len());

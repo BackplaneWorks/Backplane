@@ -5,7 +5,8 @@ use super::{policy::{self, Policy, Profile}, probe, Caps, Mechanism, State, Stat
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
+use std::time::{Duration, Instant};
 
 /// The hub's info key the probe's answer is kept under (JSON text), for the presenter's pure pages.
 pub const INFO: &str = "sandbox.caps";
@@ -181,9 +182,19 @@ pub struct Denial { pub path: String, /* "write" or "network" */ pub what: &'sta
 #[derive(Clone, Debug)]
 pub struct Active { pub status: Status, pub rw: Vec<PathBuf>, /* what each of `rw` is, in its order ("Project", "Agent state"…); a missing one is unnamed */ pub kinds: Vec<&'static str>, pub denials: Vec<Denial> }
 static ACTIVE: Mutex<Option<HashMap<String, Active>>> = Mutex::new(None);
+/// Monotonic revision bumped whenever `ACTIVE` is mutated (`started`, `ended`, or a new denial in `note_output`).
+static ACTIVE_REV: AtomicU64 = AtomicU64::new(1);
+#[inline]
+fn bump_active_rev() { ACTIVE_REV.fetch_add(1, Ordering::Release); }
 fn active<R>(f: impl FnOnce(&mut HashMap<String, Active>) -> R) -> R { let mut g = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()); f(g.get_or_insert_with(HashMap::new)) }
-pub fn started(thread: &str, status: Status, rw: Vec<PathBuf>, kinds: Vec<&'static str>) { active(|m| { m.insert(thread.to_string(), Active { status, rw, kinds, denials: vec![] }); }) }
-pub fn ended(thread: &str) { active(|m| { m.remove(thread); }) }
+pub fn started(thread: &str, status: Status, rw: Vec<PathBuf>, kinds: Vec<&'static str>) {
+    active(|m| { m.insert(thread.to_string(), Active { status, rw, kinds, denials: vec![] }); });
+    bump_active_rev();
+}
+pub fn ended(thread: &str) {
+    let removed = active(|m| m.remove(thread).is_some());
+    if removed { bump_active_rev(); }
+}
 pub fn active_of(thread: &str) -> Option<Active> { active(|m| m.get(thread).cloned()) }
 
 const REFUSALS: &[&str] = &["Read-only file system", "Permission denied", "Operation not permitted", "EROFS", "EACCES", "EPERM", "read-only file system", "permission denied", "operation not permitted", "Access is denied"];
@@ -207,11 +218,13 @@ pub fn note_output(thread: &str, text: &str, now: u64) -> bool {
     if !REFUSALS.iter().any(|r| text.contains(r)) { return false }
     // an agent's line is JSON: its tool output's own lines and quotes are escaped in it
     let unescaped; let text = if text.contains('\\') { unescaped = text.replace("\\n", "\n").replace("\\\"", "\"").replace("\\u0027", "'"); unescaped.as_str() } else { text };
-    active(|m| { let Some(a) = m.get_mut(thread) else { return false }; if !matches!(a.status.state, State::Enforced | State::Degraded) || a.status.mechanism == Mechanism::None { return false }
+    let new = active(|m| { let Some(a) = m.get_mut(thread) else { return false }; if !matches!(a.status.state, State::Enforced | State::Degraded) || a.status.mechanism == Mechanism::None { return false }
         let mut new = false;
         for p in refused_paths(text, &a.rw) { if !a.denials.iter().any(|d| d.path == p) { a.denials.push(Denial { path: p, what: "write", at: now }); new = true } }
         if a.denials.len() > 8 { let cut = a.denials.len() - 8; a.denials.drain(..cut); }
-        new })
+        new });
+    if new { bump_active_rev(); }
+    new
 }
 
 /// What a folder to allow would be for a refused path: the path itself when it is a folder, else the folder it is in.
@@ -246,13 +259,164 @@ pub fn thread_view(next: &Status, next_rw: &[PathBuf], running: Option<&Active>,
     v["actions"] = json!(actions);
     v
 }
-/// A thread's sandbox for its header, from the settings and the probe's answer in the hub's info bag (None before the probe has answered).
-pub fn header(get: &dyn Fn(&str) -> String, project: (&str, &str), thread: &str, hub_info: &Value) -> Option<Value> {
+struct CapsCached {
+    raw: String,
+    gen: u64,
+    caps: Arc<Caps>,
+}
+static CAPS_GEN: AtomicU64 = AtomicU64::new(1);
+static CAPS_CACHE: Mutex<Option<CapsCached>> = Mutex::new(None);
+
+fn parse_caps_cached(raw: &str) -> Option<(u64, Arc<Caps>)> {
+    {
+        let g = CAPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = g.as_ref() {
+            if c.raw == raw {
+                return Some((c.gen, Arc::clone(&c.caps)));
+            }
+        }
+    }
+    let v = serde_json::from_str::<Value>(raw).ok()?;
+    let caps = Arc::new(caps_from(&v)?);
+    let gen = CAPS_GEN.fetch_add(1, Ordering::Relaxed);
+    let mut g = CAPS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *g = Some(CapsCached { raw: raw.to_string(), gen, caps: Arc::clone(&caps) });
+    Some((gen, caps))
+}
+
+#[derive(PartialEq, Eq)]
+struct HeaderKey {
+    caps_gen: u64,
+    active_rev: u64,
+    home: String,
+    project_id: String,
+    project_title: String,
+    thread: String,
+    hub_profile: String,
+    hub_net: String,
+    hub_rw: String,
+    hub_ro: String,
+    proj_profile: String,
+    proj_net: String,
+    proj_rw: String,
+    proj_ro: String,
+}
+struct HeaderCached {
+    key: HeaderKey,
+    value: Value,
+    has_denials: bool,
+    built_at: Instant,
+}
+static HEADER_CACHE: Mutex<Vec<HeaderCached>> = Mutex::new(Vec::new());
+const HEADER_CACHE_CAP: usize = 32;
+/// Only entries with active denials perform `Path::is_dir()` disk checks; refresh those after 30s.
+const HEADER_DENIAL_TTL: Duration = Duration::from_secs(30);
+
+/// Uncached reference implementation of `header`, used by parity tests and cache misses.
+fn header_uncached(get: &dyn Fn(&str) -> String, project: (&str, &str), thread: &str, hub_info: &Value) -> Option<Value> {
     let caps = hub_info[INFO].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).and_then(|v| caps_from(&v))?;
     let home = PathBuf::from(crate::plat::dirs::home_or_empty());
     let (p, status) = next_status(get, project.0, &home, &caps);
     let running = active_of(thread);
     Some(thread_view(&status, &p.rw, running.as_ref(), &caps, &home, "", project, p.profile_from_project))
+}
+
+/// A thread's sandbox for its header, from the settings and the probe's answer in the hub's info bag (None before the probe has answered).
+pub fn header(get: &dyn Fn(&str) -> String, project: (&str, &str), thread: &str, hub_info: &Value) -> Option<Value> {
+    let caps_raw = hub_info[INFO].as_str()?;
+    let (caps_gen, caps) = parse_caps_cached(caps_raw)?;
+    let home_str = crate::plat::dirs::home_or_empty();
+    let active_rev = ACTIVE_REV.load(Ordering::Acquire);
+    let hub_profile = get(policy::PROFILE);
+    let hub_net = get(policy::NET);
+    let hub_rw = get(policy::RW);
+    let hub_ro = get(policy::RO);
+    let (proj_profile, proj_net, proj_rw, proj_ro) = if project.0.is_empty() {
+        (String::new(), String::new(), String::new(), String::new())
+    } else {
+        let mut kbuf = String::with_capacity(policy::PROJECT_PREFIX.len() + project.0.len() + 8);
+        let mut read_part = |part: &str| {
+            kbuf.clear();
+            kbuf.push_str(policy::PROJECT_PREFIX);
+            kbuf.push_str(project.0);
+            kbuf.push('.');
+            kbuf.push_str(part);
+            get(&kbuf)
+        };
+        (read_part("profile"), read_part("net"), read_part("rw"), read_part("ro"))
+    };
+    {
+        let mut cache = HEADER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(idx) = cache.iter().position(|c| {
+            c.key.caps_gen == caps_gen
+                && c.key.active_rev == active_rev
+                && c.key.thread == thread
+                && c.key.project_id == project.0
+                && c.key.project_title == project.1
+                && c.key.home == home_str
+                && c.key.hub_profile == hub_profile
+                && c.key.hub_net == hub_net
+                && c.key.hub_rw == hub_rw
+                && c.key.hub_ro == hub_ro
+                && c.key.proj_profile == proj_profile
+                && c.key.proj_net == proj_net
+                && c.key.proj_rw == proj_rw
+                && c.key.proj_ro == proj_ro
+                && (!c.has_denials || c.built_at.elapsed() < HEADER_DENIAL_TTL)
+        }) {
+            let last = cache.len() - 1;
+            if idx != last {
+                let entry = cache.remove(idx);
+                cache.push(entry);
+            }
+            return Some(cache[last].value.clone());
+        }
+    }
+    let home = PathBuf::from(&home_str);
+    let cached_get = |k: &str| -> String {
+        match k {
+            policy::PROFILE => hub_profile.clone(),
+            policy::NET => hub_net.clone(),
+            policy::RW => hub_rw.clone(),
+            policy::RO => hub_ro.clone(),
+            _ => match policy::split_project_key(k) {
+                Some((id, "profile")) if id == project.0 => proj_profile.clone(),
+                Some((id, "net")) if id == project.0 => proj_net.clone(),
+                Some((id, "rw")) if id == project.0 => proj_rw.clone(),
+                Some((id, "ro")) if id == project.0 => proj_ro.clone(),
+                _ => get(k),
+            },
+        }
+    };
+    let (p, status) = next_status(&cached_get, project.0, &home, &caps);
+    let running = active_of(thread);
+    let has_denials = running.as_ref().is_some_and(|a| !a.denials.is_empty());
+    let value = thread_view(&status, &p.rw, running.as_ref(), &caps, &home, "", project, p.profile_from_project);
+    let key = HeaderKey {
+        caps_gen,
+        active_rev,
+        home: home_str,
+        project_id: project.0.to_string(),
+        project_title: project.1.to_string(),
+        thread: thread.to_string(),
+        hub_profile,
+        hub_net,
+        hub_rw,
+        hub_ro,
+        proj_profile,
+        proj_net,
+        proj_rw,
+        proj_ro,
+    };
+    {
+        let mut cache = HEADER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|c| c.key != key);
+        if cache.len() >= HEADER_CACHE_CAP {
+            cache.remove(0);
+        }
+        cache.push(HeaderCached { key, value: value.clone(), has_denials, built_at: Instant::now() });
+    }
+    Some(value)
 }
 /// The small object a thread's header carries: enough for the badge at rest (the sheet asks `sandbox.thread`).
 pub fn badge_of(v: &Value) -> Value { json!({"badge": v["badge"], "label": v["label"], "icon": v["icon"], "state": v["state"], "tone": v["tone"], "headline": v["headline"], "denied": v["denials"].as_array().map_or(0, |d| d.len())}) }
@@ -344,5 +508,95 @@ mod tests {
         assert!(m.contains("bwrap is not installed") && m.contains("Check again") && m.contains("Workspace"), "{m}");
         // it reads like a missing provider ("… is not installed"), which would send the turn down the fallback order: the launcher tells them apart
         assert!(is_blocked_message(&m) && is_blocked_message(&format!("could not start claude: {m}")) && !is_blocked_message("could not start codex: codex is not installed"));
+    }
+
+    #[test] fn header_cache_parity_invalidation_and_bench() {
+        let d = crate::plat::tmp::dir("sbx-hdr-bench");
+        let deny_dir = d.join("blocked-out");
+        std::fs::create_dir_all(&deny_dir).unwrap();
+        let c = full();
+        let info = json!({ INFO: caps_json(&c).to_string() });
+        let th = format!("t-hdr-{}", std::process::id());
+        let profile = std::cell::RefCell::new("workspace".to_string());
+        let proj_profile = std::cell::RefCell::new(String::new());
+        let rw_extra = std::cell::RefCell::new(String::new());
+        let get = |k: &str| match k {
+            policy::PROFILE => profile.borrow().clone(),
+            policy::RW => rw_extra.borrow().clone(),
+            "sandbox.project.p1.profile" => proj_profile.borrow().clone(),
+            _ => String::new(),
+        };
+
+        // 1. Missing caps -> None
+        assert_eq!(header(&get, ("p1", "Amp"), &th, &json!({})), None);
+
+        // 2. Parity across hub/project settings, title changes, and active lifecycle
+        let h1 = header(&get, ("p1", "Amp"), &th, &info).unwrap();
+        let u1 = header_uncached(&get, ("p1", "Amp"), &th, &info).unwrap();
+        assert_eq!(h1, u1, "cold header must match uncached");
+        let h1_hit = header(&get, ("p1", "Amp"), &th, &info).unwrap();
+        assert_eq!(h1_hit, u1, "cached header hit must match uncached");
+
+        // Project title change invalidates
+        let h_title = header(&get, ("p1", "Rover"), &th, &info).unwrap();
+        assert_eq!(h_title, header_uncached(&get, ("p1", "Rover"), &th, &info).unwrap());
+        assert_eq!(h_title["project_title"], "Rover");
+
+        // Project profile override invalidates
+        *proj_profile.borrow_mut() = "strict".into();
+        let h_strict = header(&get, ("p1", "Amp"), &th, &info).unwrap();
+        assert_eq!(h_strict, header_uncached(&get, ("p1", "Amp"), &th, &info).unwrap());
+        assert_eq!(h_strict["profile"], "strict");
+        *proj_profile.borrow_mut() = String::new();
+
+        // Active agent start + refusal on disk + end all invalidate via ACTIVE_REV
+        let st = super::super::status(&Policy { profile: Profile::Workspace, ..Policy::off() }, &c);
+        started(&th, st, vec![d.join("proj")], vec!["Project"]);
+        let h_started = header(&get, ("p1", "Amp"), &th, &info).unwrap();
+        assert_eq!(h_started, header_uncached(&get, ("p1", "Amp"), &th, &info).unwrap());
+
+        assert!(note_output(&th, &format!("sh: {}: Read-only file system", deny_dir.join("a.txt").display()), 42));
+        let h_denied = header(&get, ("p1", "Amp"), &th, &info).unwrap();
+        let u_denied = header_uncached(&get, ("p1", "Amp"), &th, &info).unwrap();
+        assert_eq!(h_denied, u_denied, "active denial must invalidate and match uncached");
+        assert_eq!(h_denied["denials"].as_array().unwrap().len(), 1);
+
+        // Benchmark with active denial (disk stat in uncached vs cached)
+        let iters = 1000u32;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(header_uncached(&get, ("p1", "Amp"), &th, &info));
+        }
+        let uncached_deny_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(header(&get, ("p1", "Amp"), &th, &info));
+        }
+        let cached_deny_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        ended(&th);
+        let h_ended = header(&get, ("p1", "Amp"), &th, &info).unwrap();
+        assert_eq!(h_ended, header_uncached(&get, ("p1", "Amp"), &th, &info).unwrap());
+        assert_eq!(h_ended["denials"].as_array().unwrap().len(), 0);
+
+        // Benchmark idle (no active denial)
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(header_uncached(&get, ("p1", "Amp"), &th, &info));
+        }
+        let uncached_idle_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(header(&get, ("p1", "Amp"), &th, &info));
+        }
+        let cached_idle_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        eprintln!(
+            "SANDBOX_HEADER_BENCH: idle uncached={uncached_idle_us:.2}us/op -> cached={cached_idle_us:.2}us/op ({:.1}x) | denial uncached={uncached_deny_us:.2}us/op -> cached={cached_deny_us:.2}us/op ({:.1}x)",
+            uncached_idle_us / cached_idle_us.max(0.001),
+            uncached_deny_us / cached_deny_us.max(0.001),
+        );
     }
 }
