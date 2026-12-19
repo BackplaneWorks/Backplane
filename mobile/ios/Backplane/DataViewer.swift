@@ -426,14 +426,16 @@ struct DataViewerView: View {
             let pcbPath = target?.tab == "Board" ? target!.path : (board?.pcb ?? "")
             let schPath = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (board?.sch ?? "") : sheetPick)
             let pickerLayout = verticalSize == .compact ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
-            pickerLayout {
-                if let on = board, ["Board", "Schematic", "3D", "Split"].contains(tab) {
-                    let bn = boardName(on.label)
-                    DataPickerHead(what: Tr.t("Board"), name: bn.0, sub: bn.1) { choosing = "boards" }.accessibilityIdentifier("data.viewer.boards")
-                }
-                if tab == "Schematic", sheets.count > 1 {
-                    let on = sheets.first { $0.id == instance && $0.file == schPath } ?? sheets.first { $0.file == schPath } ?? sheets[0]
-                    DataPickerHead(what: Tr.t("Sheet"), name: on.name, sub: Tr.ios_viewer_sheets_n(n: sheets.count)) { choosing = "sheets" }.accessibilityIdentifier("data.viewer.sheets")
+            if verticalSize != .compact || mgmtOpen.isEmpty {
+                pickerLayout {
+                    if let on = board, ["Board", "Schematic", "3D", "Split"].contains(tab) {
+                        let bn = boardName(on.label)
+                        DataPickerHead(what: Tr.t("Board"), name: bn.0, sub: bn.1) { choosing = "boards" }.accessibilityIdentifier("data.viewer.boards")
+                    }
+                    if tab == "Schematic", sheets.count > 1 {
+                        let on = sheets.first { $0.id == instance && $0.file == schPath } ?? sheets.first { $0.file == schPath } ?? sheets[0]
+                        DataPickerHead(what: Tr.t("Sheet"), name: on.name, sub: Tr.ios_viewer_sheets_n(n: sheets.count)) { choosing = "sheets" }.accessibilityIdentifier("data.viewer.sheets")
+                    }
                 }
             }
             let shownTarget = target?.tab == tab ? target?.path : nil
