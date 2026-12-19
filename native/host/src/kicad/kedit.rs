@@ -583,14 +583,17 @@ fn library_free(report: &mut Value, src: &str) {
 /// `touched` (nets and references the edit worked on; empty: everything) keeps a finding on something else out of `new`: a refill or the first
 /// save of a file moves findings about on a large board (a pour's island elsewhere, a library warning), and those are `elsewhere`: their count and the first three.
 pub fn check_delta(before: &Value, after: &Value, touched: &[String]) -> Value {
-    let (mut was, now) = (findings(before).iter().map(|f| finding_key(f)).collect::<Vec<_>>(), findings(after)); let left = now.len(); let (mut new, mut elsewhere) = (vec![], vec![]);
+    // what was there, as a count per key: each finding now takes one of its key's (the same multiset match as a linear search, in O(n))
+    let mut was: std::collections::HashMap<String, usize> = std::collections::HashMap::new(); let mut was_total = 0usize;
+    for f in findings(before) { *was.entry(finding_key(&f)).or_insert(0) += 1; was_total += 1 }
+    let now = findings(after); let left = now.len(); let (mut new, mut elsewhere) = (vec![], vec![]);
     let on = |f: &str| touched.is_empty() || touched.iter().any(|t| f.contains(&format!("[{t}]")) || f.split(|c: char| !(c.is_alphanumeric() || c == '#' || c == '_')).any(|w| w == t));
-    for f in now { match was.iter().position(|w| *w == finding_key(&f)) { Some(i) => { was.swap_remove(i); } None if on(&f) => new.push(f), None => elsewhere.push(f) } }
+    for f in now { match was.get_mut(&finding_key(&f)).filter(|c| **c > 0) { Some(c) => { *c -= 1; was_total -= 1 } None if on(&f) => new.push(f), None => elsewhere.push(f) } }
     let by = if after["sheets"].is_array() { "KiCad's ERC of the saved schematic" } else { "KiCad's DRC of the saved board, schematic parity included" };
     let mut o = json!({"by": by, "new": new.iter().take(12).collect::<Vec<_>>(), "left": left});
     if new.len() > 12 { o["more"] = json!(new.len() - 12) }
     if !elsewhere.is_empty() { o["elsewhere"] = json!({"count": elsewhere.len(), "first": elsewhere.iter().take(3).collect::<Vec<_>>(), "note": "on items this edit did not work on: a refill or the file's first save moves such findings about; they are this edit's only if its copper cut a pour there"}) }
-    if !was.is_empty() { o["gone"] = json!(was.len()) }
+    if was_total > 0 { o["gone"] = json!(was_total) }
     o
 }
 
@@ -3536,6 +3539,31 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    // check_delta as it was before #2010 (linear search + swap_remove): the count-map match must give the same answer.
+    fn old_check_delta(before: &Value, after: &Value, touched: &[String]) -> Value {
+        let (mut was, now) = (findings(before).iter().map(|f| finding_key(f)).collect::<Vec<_>>(), findings(after)); let left = now.len(); let (mut new, mut elsewhere) = (vec![], vec![]);
+        let on = |f: &str| touched.is_empty() || touched.iter().any(|t| f.contains(&format!("[{t}]")) || f.split(|c: char| !(c.is_alphanumeric() || c == '#' || c == '_')).any(|w| w == t));
+        for f in now { match was.iter().position(|w| *w == finding_key(&f)) { Some(i) => { was.swap_remove(i); } None if on(&f) => new.push(f), None => elsewhere.push(f) } }
+        let by = if after["sheets"].is_array() { "KiCad's ERC of the saved schematic" } else { "KiCad's DRC of the saved board, schematic parity included" };
+        let mut o = json!({"by": by, "new": new.iter().take(12).collect::<Vec<_>>(), "left": left});
+        if new.len() > 12 { o["more"] = json!(new.len() - 12) }
+        if !elsewhere.is_empty() { o["elsewhere"] = json!({"count": elsewhere.len(), "first": elsewhere.iter().take(3).collect::<Vec<_>>(), "note": "on items this edit did not work on: a refill or the file's first save moves such findings about; they are this edit's only if its copper cut a pour there"}) }
+        if !was.is_empty() { o["gone"] = json!(was.len()) }
+        o
+    }
+    #[test] fn check_delta_count_map_matches_the_linear_match() {
+        let mut x = 7u64; let mut r = move |m: u64| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (x >> 33) % m };
+        let mk = |n: usize, r: &mut dyn FnMut(u64) -> u64| -> Value { let v: Vec<Value> = (0..n).map(|_| { let (k, net, at) = (r(4), r(6), r(5)); let ty = ["clearance", "unconnected_items", "shorting_items", "track_dangling"][k as usize];
+            json!({"type": ty, "description": "d", "severity": "error",
+                "items": [{"description": format!("Pad {} [/N{net}] of R{} on F.Cu", r(3), r(4)), "pos": {"x": at as f64 * 0.5 + r(2) as f64 * 1e-4, "y": 1.0}}]}) }).collect();
+            json!({"violations": v, "unconnected_items": [], "schematic_parity": []}) };
+        for round in 0..300 {
+            let (nb, na) = (r(40) as usize, r(40) as usize); let (b4, aft) = (mk(nb, &mut r), mk(na, &mut r));
+            let touched: Vec<String> = match round % 3 { 0 => vec![], 1 => vec!["/N1".into()], _ => vec!["R2".into(), "/N3".into()] };
+            assert_eq!(check_delta(&b4, &aft, &touched), old_check_delta(&b4, &aft, &touched), "round {round}");
+            assert_eq!(check_delta(&aft, &aft, &touched), old_check_delta(&aft, &aft, &touched));
+        }
+    }
     #[test] fn units_and_names() {
         assert_eq!(mm(&json!("157250000")), 157.25); assert_eq!(nm(98.5), json!("98500000")); assert_eq!(nm(-0.000001), json!("-1"));
         assert_eq!((layer_name("BL_In1_Cu"), layer_enum("Edge.Cuts"), layer_enum("BL_F_Cu")), ("In1.Cu".into(), "BL_Edge_Cuts".into(), "BL_F_Cu".into()));
