@@ -31,3 +31,8 @@ precondition(zone.completed()?.points == zone.points)
 precondition(DesignMark(tool: .arrow, points: [p]).completed() == nil)
 let repeated = DSheet.rows("0\t0\tTop\tt\n1\t0\tLeft\tl\n1\t0\tRight\tl")
 precondition(repeated[1].id != repeated[2].id)
+
+var board = DesignViewport(size: CGSize(width: 390, height: 600), offset: .zero, scale: 1)
+board.focus(SIMD4(10000, 45000, 130000, 120000), minimum: 0.001)
+let start = board.screen([10, 45]), end = board.screen([130, 120])
+precondition(start.x >= 0 && start.y >= 52 && end.x <= 390 && end.y <= 339)
