@@ -240,6 +240,10 @@ pub struct PebbleIndex {
     launch_parent: HashMap<String, String>,
     launch_children: HashMap<String, HashSet<String>>,
     pending_threads: HashSet<String>,
+    /// All threads (including deleted) with `turn == Turn::Running || pending > 0`, for O(busy) autosettle indexing.
+    busy_turn_threads: HashSet<String>,
+    /// Non-empty queues only (State retains drained keys). True for any non-handoff.
+    queued: HashMap<String, bool>,
     looked_at: HashMap<String, u64>,
     read_at: HashMap<String, u64>,
     looked_since: u64,
@@ -463,6 +467,7 @@ impl PebbleIndex {
         for (tid, (parent, child, terminal, _)) in &st.tasks {
             idx.on_task(tid, parent, child, *terminal);
         }
+        for (id, q) in &st.queue { idx.sync_queue(id, q); }
         for (aid, (th, open)) in &st.asks {
             if *open {
                 idx.on_ask_opened(aid, th);
@@ -554,6 +559,9 @@ impl PebbleIndex {
         let mut activity_vec: Vec<(Reverse<u64>, u32)> = Vec::with_capacity(n_threads);
         let mut settled_vec: Vec<(Reverse<u64>, u32)> = Vec::with_capacity(n_threads);
         for (id, t) in &st.threads {
+            if t.turn == super::Turn::Running || t.pending > 0 {
+                idx.busy_turn_threads.insert(id.clone());
+            }
             if t.deleted {
                 continue;
             }
@@ -1255,6 +1263,23 @@ impl PebbleIndex {
         }
     }
 
+    pub fn sync_queue(&mut self, id: &str, q: &[(String, String)]) {
+        if q.is_empty() { self.queued.remove(id); }
+        else { self.queued.insert(id.into(), q.iter().any(|(msg, _)| !msg.starts_with("handoff:"))); }
+    }
+
+    pub fn queued_threads(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.queued.iter().map(|(id, &working)| (id.as_str(), working))
+    }
+
+    pub fn sync_busy_turn(&mut self, thread: &str, busy: bool) {
+        if busy {
+            if !self.busy_turn_threads.contains(thread) { self.busy_turn_threads.insert(thread.to_string()); }
+        } else {
+            self.busy_turn_threads.remove(thread);
+        }
+    }
+
     pub fn remove_thread(&mut self, id: &str) {
         self.pending_threads.remove(id);
         if let Some(old_proj) = self.thread_project.remove(id) {
@@ -1519,6 +1544,18 @@ impl PebbleIndex {
 
     pub fn order_waits(&self) -> impl Iterator<Item = &str> {
         self.order_wait.iter().map(String::as_str)
+    }
+
+    pub fn busy_turn_threads(&self) -> impl Iterator<Item = &str> {
+        self.busy_turn_threads.iter().map(String::as_str)
+    }
+
+    pub fn nonempty_bg_threads(&self) -> impl Iterator<Item = &str> {
+        self.nonempty_bg.iter().map(String::as_str)
+    }
+
+    pub fn nonempty_watch_threads(&self) -> impl Iterator<Item = &str> {
+        self.nonempty_watch.iter().map(String::as_str)
     }
 
     #[inline]

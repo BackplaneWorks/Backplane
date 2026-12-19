@@ -220,8 +220,7 @@ impl Core {
                 }
             }
         }
-        let (mut v, mut next_due) = autosettle::changes_with_due(&self.st, now_s);
-        v.extend(autosettle::tick_post(&self.st, now_s));
+        let (mut v, mut next_due) = autosettle::tick_with_due(&self.st, now_s);
         let (told_ev, told_due) = turnend::told_prune_with_due(&self.st, now_s);
         v.extend(told_ev);
         next_due = next_due.min(told_due);
@@ -829,6 +828,75 @@ mod tests {
             "BENCH_COMMIT_BATCH (8 commits/batch, 1 state.write vs 8): per_commit+clone={per_commit_us:.1}us -> batched={batched_us:.1}us ({:.2}x)",
             per_commit_us / batched_us.max(0.001)
         );
+    }
+    #[test]
+    fn shared_tick_matches_uncached_with_ownership_and_multiple_wakes() {
+        let mut c = Core::new();
+        c.fold_line(P);
+        c.fold_line(T);
+        for e in [
+            json!({"$":"ThreadCreated","id":"child","project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+            json!({"$":"TurnChanged","thread":"t1","state":"completed","at":5}),
+            json!({"$":"SettingSet","key":"settle.personal.minutes","value":"1"}),
+            json!({"$":"TaskDelegated","task":"k","parent":"t1","child":"child","depth":1}),
+            json!({"$":"ThreadSettled","id":"child","manual":false,"at":9}),
+            json!({"$":"TurnQueued","thread":"child","msg":"handoff:x","text":"x"}),
+            json!({"$":"TaskStateSet","task":"k","state":"done","summary":"done"}),
+            json!({"$":"TaskDelivered","task":"k"}),
+            json!({"$":"QueueTaken","thread":"child"}),
+            json!({"$":"ThreadSettled","id":"t1","manual":false,"at":10}),
+            json!({"$":"WorkSet","thread":"t1","kind":"bg","rows":"job\trunning"}),
+            json!({"$":"PendingChanged","thread":"child","count":1}),
+            json!({"$":"SettingSet","key":"order.wait.child","value":"1"}),
+            json!({"$":"SettingSet","key":"project.dormant.p","value":"on"}),
+        ] {
+            assert!(c.st.apply(&e), "{e}");
+            for now in [64, 65, 1000] {
+                assert_eq!(c.tick(now), c.tick_uncached(now), "{e}");
+            }
+        }
+    }
+
+    #[test] #[ignore] fn bench_core_tick_prod_scale() {
+        let mut c = Core::new();
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.version","value":"1","at":1}));
+        for i in 0..12_000usize {
+            let id = format!("t{i:05}");
+            let proj = format!("p{:02}", i % 100);
+            c.st.apply(&json!({"$":"ThreadCreated","id":id,"project":proj,"title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":100}));
+            c.st.apply(&json!({"$":"TurnChanged","thread":id,"state":"completed","at":105}));
+            if i < 11_500 {
+                c.st.apply(&json!({"$":"ThreadSettled","id":id,"manual":false,"at":200}));
+            }
+        }
+        for i in 0..2_000usize {
+            let tid = format!("tk{i:04}");
+            let p = format!("t{:05}", i % 100);
+            let c_id = format!("t{:05}", 100 + i);
+            c.st.apply(&json!({"$":"TaskDelegated","task":tid,"parent":p,"child":c_id,"depth":1,"at":110}));
+            c.st.apply(&json!({"$":"TaskStateSet","task":tid,"state":"done","summary":"ok","at":120}));
+            c.st.apply(&json!({"$":"TaskDelivered","task":tid,"at":121}));
+        }
+        for i in 0..160_000usize {
+            c.st.settings.insert(format!("tok.1b.t.x{i:06}"), "1/2/3/4/5/6".into());
+        }
+
+        assert_eq!(c.st.tasks.len(), 2_000);
+        assert_eq!(c.st.ext.delivered.len(), 2_000);
+        assert!(c.tick(500).is_empty());
+        let iters = 40;
+        let mut tick = std::time::Duration::ZERO;
+        let mut post = std::time::Duration::ZERO;
+        for i in 0..iters {
+            c.st.apply(&json!({"$":"SettingSet","key":"liveness.t00001","value":i.to_string(),"at":501}));
+            let start = std::time::Instant::now();
+            assert!(std::hint::black_box(c.tick(560)).is_empty());
+            tick += start.elapsed();
+            let start = std::time::Instant::now();
+            assert!(std::hint::black_box(autosettle::tick_post(&c.st, 560)).is_empty());
+            post += start.elapsed();
+        }
+        eprintln!("12k threads, 160k settings, 2k tasks, mean over {iters}: tick {:?}, post {:?}", tick / iters, post / iters);
     }
 }
 
