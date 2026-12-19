@@ -917,7 +917,7 @@ fn lib_free_config(hub: &Hub, version: &str) -> PathBuf {
 /// kicad-cli at a low priority, in a scope of its own outside the hub's where systemd can make one (Linux: `systemd-run --user --scope`
 /// in bpkicad.slice, MemoryMax 50%, so a runaway run is stopped alone and the hub's scope is never the one picked), then `nice -n 15`;
 /// below-normal priority on Windows. Its folder is the root: every path is absolute.
-fn low_priority(argv: &[String]) -> tokio::process::Command {
+pub(crate) fn low_priority(argv: &[String]) -> tokio::process::Command {
     #[cfg(unix)] let mut c = {
         // only where the hub's probe found scopes usable (memscope.rs), with only the properties this systemd takes
         let scope = cfg!(target_os = "linux") && std::env::var_os("BACKPLANE_CHECKS_NO_SCOPE").is_none() && !NO_SCOPE.load(std::sync::atomic::Ordering::Relaxed) && crate::memscope::usable() && on_path("systemd-run")

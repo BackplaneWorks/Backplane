@@ -114,6 +114,36 @@ resolves the name rightly behaves the same under this.
 the schematic, two sheets, the board, every refusal with the files byte for byte as they were, and `kicad-cli sch erc`
 and `pcb drc` on the result.
 
+## Imported designs
+
+JLC EDA / EasyEDA designs (issue #2417) and other tools' come in through KiCad's own importers, run headless by
+`kicad-cli import` (the runtime's command that makes a project from one or more non-KiCad files). Backplane parses and
+translates nothing itself (`native/host/src/kicad/kimport.rs`; `Agents::kicad_import` in `agents/design.rs`).
+
+`kicad_edit {path: "<root>/boards/<name>/<name>.kicad_pro", import: "<file>"}`, no `ops`, no `create`:
+
+| Source | What KiCad reads |
+|---|---|
+| EasyEDA / JLC EDA Std | a schematic or board `.json` export, a zipped backup of the project |
+| EasyEDA / JLC EDA Pro | `.epro`, a zipped project; `.epro2` (Pro v3) |
+| Others | whatever `kicad-cli import` detects: Altium, Eagle, CADSTAR, P-CAD, PADS, ... |
+
+- **Never over anything.** The project's folder must not be there or be empty. kicad-cli writes into a hidden staging
+  folder beside it (`.<name>.import-<id>`), which becomes the project's folder by one rename once the import is whole;
+  a failed import, or a folder that gained files meanwhile, leaves nothing behind.
+- **One project to a folder, its board named like it.** A Pro project keeps several boards, each written under its own
+  name. The one whose footprints carry most of the schematic's references (then most footprints) is renamed
+  `<name>.kicad_pcb`, with its `.kicad_dru`; the others stay beside it. The importer's `*-lib-table.bak` are dropped.
+- The parts go to project libraries beside the design (`<board>-import-fps.pretty`, `<source>-import-syms.kicad_sym`),
+  listed in the project's library tables by `${KIPRJMOD}`.
+- The answer: `project`, `schematic`, `sheets`, `board`, `other_boards`, `libraries`, `notes` (what the importer said:
+  substituted fonts, footprints kept in several versions) and `erc`/`drc` counts from kicad-cli (`check: false` skips
+  them). An imported design keeps the source's rules, so its check is a starting point, not a verdict. The files are
+  committed to main as a save is, and the schematic (else the board) is shown.
+
+An attached file reaches the agent as a path; the system prompt's project section says to import a JLC EDA file this
+way. Export to JLC EDA is not done.
+
 ## The geometry is the hub's
 
 An agent asked to route seven nets through a file wrote a clearance search in Python first; asked through the old
