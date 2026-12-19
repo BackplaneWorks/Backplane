@@ -1552,11 +1552,22 @@ internal fun EditorMenu(tid: String, path: String, line: Int = 1, col: Int = 1, 
         val button = Modifier.clickable(onClickLabel = Msg.editor_open) {
             if (path.isEmpty()) launchEditor() else expanded = true
         }
-        Text(if (labelled) Msg.editor_open + " ↗" else "↗",
-            if (compact) button.padding(horizontal = 2.dp)
-            else Modifier.padding(horizontal = 4.dp).clip(dShape).background(dcs.surfaceVariant)
-                .then(button).padding(horizontal = 10.dp, vertical = 8.dp),
-            color = dcs.primary, fontSize = if (labelled) 12.sp else if (compact) 14.sp else 18.sp, maxLines = 1)
+        if (compact) {
+            Text("↗", button.padding(horizontal = 2.dp), color = dcs.primary, fontSize = 14.sp, maxLines = 1)
+        } else {
+            Box(
+                Modifier.padding(horizontal = 4.dp).defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).then(button),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (labelled) Msg.editor_open + " ↗" else "↗",
+                    Modifier.clip(dShape).background(dcs.surfaceVariant).padding(horizontal = 10.dp, vertical = 8.dp),
+                    color = dcs.primary,
+                    fontSize = if (labelled) 12.sp else 18.sp,
+                    maxLines = 1,
+                )
+            }
+        }
         androidx.compose.material3.DropdownMenu(expanded, { expanded = false }) {
             androidx.compose.material3.DropdownMenuItem(text = { Text(Msg.editor_desktop) }, onClick = { launchEditor() })
             if (!DataClient.streamer && path.isNotEmpty()) androidx.compose.material3.DropdownMenuItem(text = { Text(Msg.android_download_share + " · " + path.substringAfterLast('/').substringBeforeLast("#L").replace(Regex(""":\d+(?::\d+)?$"""), ""), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, onClick = {

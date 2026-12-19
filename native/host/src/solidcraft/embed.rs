@@ -1297,6 +1297,23 @@ pub fn next_part(root: &str) -> String {
 pub fn is_live(root: &str) -> bool {
     snapshot(root).is_live()
 }
+/// Whether a live SolidCraft window session for `root` is still starting up (before its control channel is ready).
+pub fn is_starting(root: &str) -> bool {
+    let s = snapshot(root);
+    s.is_live() && s.state == "starting"
+}
+/// Wait until the SolidCraft window for `root` leaves `"starting"` (becomes ready, stops, or fails).
+/// Returns `true` if the session is still live once startup finishes.
+pub async fn wait_started(root: &str) -> bool {
+    let notify = ready_notifier(root);
+    loop {
+        let notified = notify.notified();
+        let s = snapshot(root);
+        if !s.is_live() { return false }
+        if s.state != "starting" { return true }
+        let _ = tokio::time::timeout(Duration::from_millis(250), notified).await;
+    }
+}
 #[cfg(test)]
 pub fn set_live_for_test(root: &str, live: bool) {
     with(root, |s| {
@@ -2697,6 +2714,10 @@ mod tests {
         assert_eq!(r["state"], "starting", "{r}");
         assert_eq!(r["remote"], rem_proj, "{r}");
         assert_eq!(r["sync"]["state"], "synced", "{r}");
+        // Give the background mirror loop time to receive the initial farwatch baseline while SolidCraft is still starting;
+        // it must not overwrite `sync.state` with a false "conflict" while the window is starting.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(snapshot(&r["root"].as_str().unwrap()).sync["state"], "synced", "mirror must not flash conflict while SolidCraft is starting");
         let mirror = super::super::remote::cache_dir(&viewer.home, &link, "p1");
         assert_eq!(r["root"], mirror.to_string_lossy().as_ref(), "{r}");
         assert_eq!(std::fs::read(mirror.join("mech/case.sc")).unwrap(), b"sc-remote-v1");

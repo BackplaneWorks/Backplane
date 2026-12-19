@@ -58,6 +58,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -277,7 +278,9 @@ internal fun DBar(
     subtitleTag: String = "",
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    Column(Modifier.background(dcs.surfaceVariant)) {
+    // Stay above scrolling siblings (LazyColumn/ScrollView) so clipped list items
+    // never occlude top bar buttons in draw or Compose accessibility bounds.
+    Column(Modifier.zIndex(1f).background(dcs.surfaceVariant)) {
         // The project link needs its own full line at larger font scales.
         val barHeight = if (subtitle.isNullOrEmpty()) Modifier.height(48.dp) else Modifier.heightIn(min = 48.dp)
         Row(Modifier.fillMaxWidth().then(barHeight).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
