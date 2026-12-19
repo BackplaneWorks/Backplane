@@ -3191,7 +3191,7 @@ async fn lines_at_least(sd: &Path, n: usize) -> Vec<Value> { for _ in 0..100 { l
     ag.wake_ride(T1, "rep-2", "a launched thread reported").await.unwrap();
     let ev = log_from(&hub, from2).await;
     assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "steer"), "a report steers too: {ev:?}");
-    let prompt_log = sd.join(if cfg!(windows) { "stdin.log" } else { "argv.log" });
+    let prompt_log = sd.join("stdin.log"); // the prompt is on stdin on every OS
     let mut logged = String::new();
     for _ in 0..100 {
         logged = std::fs::read_to_string(&prompt_log).unwrap_or_default();
