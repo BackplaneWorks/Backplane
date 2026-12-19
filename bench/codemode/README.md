@@ -7,3 +7,5 @@ The December 19 replay in `phase0.json` measures compact JSON under a tools key 
 The hub sends the short list to Pi, Oh My Pi, OpenCode, Grok and Muse. Claude, Codex and Antigravity retain native discovery. Changing the provider selection in discovery.rs restores the full list without changing dispatch. Use tool_search with an exact name and schema=true for a definition. tool_call resolves a single listed target before dispatch. Search adds no authority.
 
 These are replayed schema tokens. Measure follow-up searches, success, retries, latency and cache-adjusted cost separately before expanding the pilot.
+
+The [read-only pilot](pilot.md) is controlled separately. Its [first integrated run](phase1.json) records security outcomes and single-run controls on synthetic data. Re-run the suite after a gate or runtime change.

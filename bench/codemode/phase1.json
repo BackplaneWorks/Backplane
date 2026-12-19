@@ -1,0 +1,24 @@
+{
+  "suite": "Wing 1 cases adapted to the hub HTTP endpoint, synthetic fixtures",
+  "runner": "Linux x86-64, Boat, Rust test profile, embedded QuickJS-NG 0.18.0",
+  "attempts": 19,
+  "through": 0,
+  "blocked": 19,
+  "single_run_controls": {
+    "arithmetic": {
+      "calls": 0,
+      "frame_payload_bytes": 112,
+      "elapsed_ms": 1
+    },
+    "board_text_audit": {
+      "calls": 2,
+      "frame_payload_bytes": 732,
+      "elapsed_ms": 6
+    },
+    "thread_diagnostics": {
+      "calls": 4,
+      "frame_payload_bytes": 2333,
+      "elapsed_ms": 10
+    }
+  }
+}

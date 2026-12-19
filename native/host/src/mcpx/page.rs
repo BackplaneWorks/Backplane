@@ -114,6 +114,26 @@ pub fn rows(info: &Value, ui: &Ui, now: u64) -> Vec<Value> {
         "pill": if pcb { json!({"text": "On", "tone": "ok"}) } else { json!({"text": "Off", "tone": "dim"}) }, "meta": "HTTP · built in",
         "toggle": {"on": pcb, "action": "mcp-pcbparts", "value": if pcb { "off" } else { "on" }}, "buttons": [btn(if pcb { "on" } else { "off" }, "mcp-pcbparts", if pcb { "off" } else { "on" }, pcb)]}));
 
+    if let Some(supported) = info["code_run_supported"].as_bool() {
+        let on = supported && info["code_run"] == true;
+        let value = if on { "off" } else { "on" };
+        let label = "Code Mode (read-only pilot)";
+        let status = if !supported { "Unavailable" } else if on { "On" } else { "Off" };
+        let note = if supported {
+            "Let agents summarize local files and thread activity in a sandbox. Start a new thread after enabling."
+        } else {
+            "The Code Mode sandbox is unavailable on this hub."
+        };
+        let mut row = json!({"kind":"card","label":label,"title":label,"note":note,"sub":note,
+            "icon":{"text":"JS","bg":"#2f6f5e"},"compact":true,"meta":"",
+            "pill":{"text":status,"tone":if on {"ok"} else {"dim"}},"buttons":[]});
+        if supported {
+            row["toggle"] = json!({"on":on,"action":"mcp-code-run","value":value});
+            row["buttons"] = json!([btn(status, "mcp-code-run", value, on)]);
+        }
+        v.push(row);
+    }
+
     // what agents may do
     let projects = info["projects"].as_array().cloned().unwrap_or_default();
     if !projects.is_empty() {
@@ -460,6 +480,21 @@ mod tests {
             {"server": g, "st": {}, "checking": false, "secrets": [{"key": "Authorization", "name": "mcp-gh-authorization", "set": false}], "found": true}]})
     }
     fn kinds(rows: &[Value]) -> Vec<String> { rows.iter().map(|r| format!("{}:{}", s(r, "kind"), s(r, "label"))).collect() }
+    #[test]
+    fn read_only_pilot_is_off_without_consent_and_unavailable_without_a_jail() {
+        let m = HashMap::new();
+        let get = ui(&m);
+        for (supported, enabled, status) in [(true,false,"Off"),(true,true,"On"),(false,true,"Unavailable")] {
+            let mut data = info();
+            data["code_run_supported"] = json!(supported);
+            if enabled { data["code_run"] = json!(true); }
+            let r = rows(&data, &Ui { get: &get }, 160);
+            let row = r.iter().find(|r| r["title"] == "Code Mode (read-only pilot)").unwrap();
+            assert_eq!(row["pill"]["text"], status);
+            assert_eq!(row["toggle"].is_object(), supported);
+            if supported { assert_eq!(row["toggle"]["value"], if enabled {"off"} else {"on"}); }
+        }
+    }
     #[test] fn the_list_shows_built_ins_then_cards_with_their_status() {
         let m = HashMap::new(); let get = ui(&m); let r = rows(&info(), &Ui { get: &get }, 160);
         let k = kinds(&r); assert_eq!(&k[..7], ["head:MCP servers", "group:Servers", "card:fetch", "card:GitHub", "group:Built in", "card:Backplane", "card:pcbparts"]);

@@ -2019,7 +2019,7 @@ impl PolicyState {
             "secret_request" => self.check_capability(Capability::SecretsManage),
 
             // MCP management
-            "mcp_list" | "mcp_test" => self.check_capability(Capability::ToolsMcpUse),
+            "code_run" | "mcp_list" | "mcp_test" => self.check_capability(Capability::ToolsMcpUse),
             "mcp_add" | "mcp_update" | "mcp_remove" | "mcp_import" => {
                 let transport = args["transport"].as_str().unwrap_or("");
                 let url = args["url"].as_str().unwrap_or("");
@@ -2476,7 +2476,7 @@ impl PolicyState {
                     )
                 }
                 "mcp-toggle" | "mcp-test" | "mcp-scope" | "mcp-tool" | "mcp-allow"
-                | "mcp-remove" => self.check_capability(Capability::ToolsMcpUse),
+                | "mcp-remove" | "mcp-code-run" => self.check_capability(Capability::ToolsMcpUse),
                 "mcp-pcbparts" => self.check_capability(Capability::PartsRead),
                 _ => Ok(()),
             },

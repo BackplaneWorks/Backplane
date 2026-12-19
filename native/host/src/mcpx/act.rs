@@ -60,6 +60,14 @@ pub async fn act(m: &Arc<Mcpx>, action: &str, value: &str, ui: &Ui<'_>) -> Resul
                 Ok(()) }).await?; Ok(Map::new())
         }
         "mcp-tool" => { let (id, tool, _) = split3(value); m.change(|l| { let s = l.servers.iter_mut().find(|s| s.id == id).ok_or("no such server")?; if let Some(i) = s.disabled_tools.iter().position(|t| t == tool) { s.disabled_tools.remove(i); } else { s.disabled_tools.push(tool.into()) } Ok(()) }).await?; Ok(Map::new()) }
+        "mcp-code-run" => {
+            if value != "off" && (value != "on" || !crate::agents::mcp::pilot::SUPPORTED) {
+                return Err("Code Mode sandbox unavailable on this platform".into());
+            }
+            set(&m.hub, crate::agents::mcp::pilot::SETTING, value).await?;
+            m.publish().await;
+            Ok(Map::new())
+        }
         "mcp-pcbparts" => { set(&m.hub, svc::PCBPARTS_KEY, if value == "off" { "off" } else { "on" }).await?; m.publish().await; Ok(Map::new()) }
         "mcp-allow" => { let (p, v) = value.split_once('=').ok_or("project=allow|ask")?; if !info["projects"].as_array().into_iter().flatten().any(|x| x[0] == p) { return Err("no such project".into()) }
             set(&m.hub, &svc::allow_key(p), if v == "allow" { "allow" } else { "" }).await?; m.publish().await; Ok(Map::new()) }

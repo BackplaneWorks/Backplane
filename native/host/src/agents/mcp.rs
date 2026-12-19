@@ -5,6 +5,8 @@
 //! lists (delegation and tasks, work/wake/lock, secrets, terminals, browser, kicad_ipc, deploy, review, told, task board,
 //! settings) is not listed here and answers "unknown tool": it belongs to the stream that owns that area.
 //! tools/list is the JS hub's own definitions (fixtures/mcp-tools.json) for the tools implemented, plus the order tools, which depend on the thread (settings/order.rs).
+mod gate;
+pub(crate) mod pilot;
 use super::{lines::hub_id, now_s, Agents};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -551,6 +553,7 @@ impl Mcp {
         tools.extend(super::blender::tools());
         // Frontier tier: progressive disclosure (`harness_guide`), omit dead CAD tools on pure software projects, keep full hardware tools on CAD/greenfield/hardware-intent threads
         if tier.is_frontier() { super::harness_guide::compact_tools_for_frontier(&mut tools, kicad_active, has_alt, has_mech || hardware_active, alt_inst); }
+        if pilot::enabled(ag).await { tools.push(pilot::definition()); }
         if compact { super::discovery::add(&mut tools); }
         (tools, compact, kicad_active)
     }
@@ -586,35 +589,23 @@ impl Mcp {
     async fn call(&self, ag: &Arc<Agents>, thread: &str, gen: &str, id: &Value, p: &Value, sock: &mut TcpStream) -> Option<Value> {
         // Resolve once before every rule, permission, mailroom, remote and write
         // check. No recursive dispatch and no separate execution path.
-        let discovery = if matches!(sv(p, "name"), "tool_call" | "tool_search") {
-            let (tools, compact, _) = self.catalog(ag, thread).await;
-            if !compact { return Some(result(id, shaped(false, &json!({"error":"unknown tool"})))) }
-            tools
-        } else { Vec::new() };
-        let p = if sv(p, "name") == "tool_call" {
+        let (discovery, compact, _) = self.catalog(ag, thread).await;
+        let p = if sv(p, "name") == "tool_call" && compact {
             let Some(target) = super::discovery::target(&discovery, &p["arguments"]) else {
                 return Some(result(id, shaped(false, &json!({"error":"unknown tool"}))))
             };
             target
         } else { p };
-        let name = sv(p, "name"); let a = p.get("arguments").cloned().unwrap_or(Value::Null);
-        const READS: [&str; 7] = ["account_list", "orchestrator_capabilities", "model_list", "thread_list", "thread_read", "thread_wait", "thread_wait_now"];
-        if !gen.is_empty() && ag.gen_of(thread).map_or(true, |g| g != gen) && !READS.contains(&name) { // Gen.refused
-            return Some(result(id, content(false, &json!({"error":"stale process: this agent process is no longer the thread's, so it may read but not change anything"})))) }
-        // Rules.gate: an enforced standing rule refuses the call (an error result; for the permission prompt, a deny) unless the person's latest message says its word
-        { let tool = if name == "permission_prompt" { sv(&a, "tool_name") } else { name };
-          let why = ag.rule_refusal(thread, tool).await;
-          if !why.is_empty() { return Some(if name == "permission_prompt" { result(id, perm_text(&perm_deny(&why))) } else { result(id, shaped(false, &json!(why))) }) } }
-        // Backplane Enterprise per-user policy gate (fail-closed when enrolled).
-        if name == "permission_prompt" {
-            if let Err(denial) = crate::enterprise::policy::check_permission_prompt(&ag.hub.cfg.home, sv(&a, "tool_name"), a.get("input").unwrap_or(&Value::Null)) {
-                return Some(result(id, perm_text(&perm_deny(&denial.message))));
-            }
-        } else if let Err(denial) = crate::enterprise::policy::check_tool(&ag.hub.cfg.home, name, &a) {
-            let mut body = if matches!(name, "thread_launch" | "delegate_task") && matches!(denial.code, "enterprise_provider_blocked" | "enterprise_model_blocked") {
-                ag.launch_error(&a, sv(&a, "provider"), denial.message).await
-            } else { json!({"error": denial.message}) };
-            body["errorCode"] = json!(denial.code);
+        let name = sv(p, "name");
+        let mut a = p.get("arguments").cloned().unwrap_or(Value::Null);
+        let caller = gate::Caller { server:self, ag, thread, gen };
+        if let Err(d) = caller.authorize(name, &mut a, &discovery, None).await {
+            let reason = d.body.as_str().unwrap_or_else(|| sv(&d.body, "error"));
+            if name == "permission_prompt" { return Some(result(id, perm_text(&perm_deny(reason)))) }
+            let mut body = if matches!(name, "thread_launch" | "delegate_task") && matches!(d.code, Some("enterprise_provider_blocked" | "enterprise_model_blocked")) {
+                ag.launch_error(&a, sv(&a, "provider"), reason.to_string()).await
+            } else { d.body };
+            if let Some(code) = d.code { body["errorCode"] = json!(code); }
             return Some(result(id, shaped(false, &body)));
         }
         if name == "permission_prompt" {
@@ -622,15 +613,15 @@ impl Mcp {
             return self.permit(ag, thread, id, &a, sock).await
         }
         if name == super::ask::TOOL {
-            if let Some(m) = ag.mailroom() { if let Some((ok, body)) = m.gate(thread, name, &a).await { return Some(result(id, shaped(ok, &body))) } }
             return self.ask_user(ag, thread, id, &a, sock).await
         }
-        if let Some(m) = ag.mailroom() { if let Some((ok, body)) = m.gate(thread, name, &a).await { return Some(result(id, shaped(ok, &body))) } } // Hub.mcp.charter
         // a thread or a machine elsewhere (agents/far.rs): asked there, as a signed request, only over a link that is one of the owner's own
         if let Some((ok, body)) = ag.far_route(thread, name, &a).await { return Some(result(id, shaped(ok, &body))) }
         // a tool that needs a local thing (a board, a file of a project) asked by a thread of no project here: what it names is on another machine (agents/far.rs)
         if let Some(why) = ag.not_here(thread, name, &a).await { return Some(result(id, shaped(false, &json!({"error": why})))) }
         let (ok, body) = match name {
+            "code_run" => pilot::run(&caller, &a, sock).await,
+            n if gate::local_read(n) => caller.read(n, &a).await,
             "tool_search" => super::discovery::search(&discovery, &a),
             super::harness_guide::TOOL_NAME => super::harness_guide::call(ag, thread, &a).await,
             n if n.starts_with("blender_") => { let cwd = ag.world().await.cwd(thread); super::blender::call(&ag.hub, &cwd, name, &a).await },
@@ -638,8 +629,6 @@ impl Mcp {
             "orchestrator_capabilities" => ag.tool_caps(thread).await,
             // the exact model ids and efforts per agent, so a loose name ("sol6.2medium") is never passed on as a model (settings/model_find.rs)
             "model_list" => (true, crate::settings::model_find::listing(&crate::settings::models::info_value(), sv(&a, "provider"), sv(&a, "query"))),
-            "thread_list" => ag.tool_list(thread).await,
-            "thread_read" => ag.tool_read(thread, &a).await,
             "review_comment" => ag.tool_review_comment(thread, &a).await,
             "review_comments" => ag.tool_review_comments(thread).await,
             "work_run" => ag.tool_work_run(thread, &a).await,

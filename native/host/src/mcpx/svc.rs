@@ -412,7 +412,8 @@ impl Mcpx {
         }).collect();
         let mut projects = projects; projects.sort_by(|a, b| a[1].as_str().cmp(&b[1].as_str()));
         let mut bots = bots; bots.sort_by(|a, b| a[1].as_str().cmp(&b[1].as_str()));
-        json!({"servers": servers, "projects": projects, "bots": bots, "allow": allow, "pcbparts": self.pcbparts().await, "scan": self.last_scan(), "notice": self.notice.lock().unwrap().clone(),
+        let code_run = self.hub.setting(crate::agents::mcp::pilot::SETTING).await.as_deref() == Some("on");
+        json!({"code_run":code_run, "code_run_supported":crate::agents::mcp::pilot::SUPPORTED, "servers": servers, "projects": projects, "bots": bots, "allow": allow, "pcbparts": self.pcbparts().await, "scan": self.last_scan(), "notice": self.notice.lock().unwrap().clone(),
             "gallery_added": list.servers.iter().filter_map(|s| s.source.strip_prefix("gallery:").map(str::to_string)).collect::<Vec<_>>(), "machine": machine(), "home": self.user_home.to_string_lossy()})
     }
     pub async fn publish(&self) { let v = self.info().await; self.hub.set_info("mcp", &v.to_string()).await; }
