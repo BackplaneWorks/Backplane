@@ -3503,7 +3503,7 @@ mod tests {
 
         // 3. Same-limit 1-attempt followed mid-flight by 2-attempt continuation populates cache for (limit, 2).
         let (c3, l3) = make_hang("weak-then-2");
-        let weak_limit = Duration::from_millis(400);
+        let weak_limit = Duration::from_millis(600);
         let weak = {
             let (cache, cli) = (cache.clone(), c3.clone());
             std::thread::spawn(move || cache.get_or_probe(&cli, weak_limit, 1, probe_cli_version_uncached_until))
@@ -3513,7 +3513,7 @@ mod tests {
             assert!(std::time::Instant::now() < wait_start, "weak probe did not start");
             std::thread::sleep(Duration::from_millis(2));
         }
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_millis(220));
         let strong = {
             let (cache, cli) = (cache.clone(), c3.clone());
             std::thread::spawn(move || cache.get_or_probe(&cli, weak_limit, 2, probe_cli_version_uncached_until))

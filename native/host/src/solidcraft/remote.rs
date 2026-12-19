@@ -963,6 +963,13 @@ pub fn start_mirror(hub: Arc<Hub>, link: String, project_id: String, mirror_root
                     }
                     match watch_res {
                         Ok(next_sig) => {
+                            if super::embed::is_starting(&mirror_root) && !super::embed::wait_started(&mirror_root).await {
+                                // Window exited while starting; flush any local edits and stop the mirror loop.
+                                if dir.is_dir() {
+                                    let _ = sync_push(&hub, &link, &project_id, "").await;
+                                }
+                                break;
+                            }
                             let unsaved = match super::embed::unsaved_docs_checked(&mirror_root).await {
                                 Ok(u) => u,
                                 Err(why) => {

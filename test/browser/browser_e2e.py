@@ -80,7 +80,8 @@ def main():
         for _ in range(reports): s += [{"wait": wait // reports}, R()]
         return s
     steps = [{"select": 0}, {"wait": 2500}, {"mark": "open"}, {"click": "rail:Browser"}]
-    open_polls = 24 if (WIN and a.mode != "cef") else 10
+    # Headless Chromium startup in frames/fallback mode can take >15s on cold CI VMs on any OS.
+    open_polls = 24 if a.mode != "cef" else 10
     for _ in range(open_polls): steps += [{"wait": 1500}, R()]
     steps += act("goto_http", B("goto", url=page), 6000, 4)
     steps += act("click_input", B("click", x=500, y=150), 1500, 1)

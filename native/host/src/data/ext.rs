@@ -277,9 +277,29 @@ pub fn for_browser(mut v: Value) -> Value {
     v
 }
 
+/// Fast-path dispatch for diff/review requests (`viewer.diff`, `viewer.review`, `viewer.hunk`,
+/// `viewer.git`, `review.*`) so they never enter the large `data::call_core` or `ext::call` debug
+/// stack frames, keeping worker stack usage well under 1 MiB on Windows/macOS/Linux debug builds.
+pub async fn call_fast(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, _is_browser: bool) -> Option<Result<Value, Value>> {
+    if matches!(m, "viewer.diff" | "viewer.review" | "viewer.hunk" | "viewer.git" | "review.page" | "review.tick" | "review.comment" | "review.code" | "review.list") {
+        return review_boxed(hub, c, m, p).await;
+    }
+    None
+}
+
+#[inline(never)]
+fn review_boxed<'a>(hub: &'a Arc<Hub>, c: &'a mut Conn, m: &'a str, p: &'a Value) -> crate::api::Fut<'a, Option<Result<Value, Value>>> {
+    Box::pin(review(hub, c, m, p))
+}
+
+#[inline(never)]
+pub fn call_boxed<'a>(hub: &'a Arc<Hub>, c: &'a mut Conn, m: &'a str, p: &'a Value, is_browser: bool) -> crate::api::Fut<'a, Option<Result<Value, Value>>> {
+    Box::pin(call(hub, c, m, p, is_browser))
+}
+
 pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Option<Result<Value, Value>> {
     Some(match m {
-        "thread.act" => thread_act(hub, c, p).await,
+        "thread.act" => Box::pin(thread_act(hub, c, p)).await,
         "thread.move_project" => {
             let (th, proj) = (s(p, "thread"), s(p, "project"));
             if th.is_empty() || proj.is_empty() { Err(err("thread and project")) } else {
@@ -306,7 +326,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 rpc(hub, c, "thread.move_machine", q).await.map(|r| r["result"].clone())
             }
         }
-        "chats.list" => chats(hub, p).await,
+        "chats.list" => Box::pin(chats(hub, p)).await,
         "device.register" | "device.drop" | "device.prefs" | "push.seen" | "push.clear" | "desk.look" => rpc(hub, c, m, p.clone()).await.map(|_| json!({})),
         "push.state" | "push.status" | "push.test" => rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone()),
         "push.prefs" => {
@@ -330,18 +350,18 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             }
         }
         "badge.list" => Ok(crate::present::badge::list()),
-        "accounts.page" | "account.view" | "account.act" => accounts(hub, c, m, p).await.map(|v| if is_browser { for_browser(v) } else { v }),
-        "search" => search(hub, p).await,
+        "accounts.page" | "account.view" | "account.act" => Box::pin(accounts(hub, c, m, p)).await.map(|v| if is_browser { for_browser(v) } else { v }),
+        "search" => Box::pin(search(hub, p)).await,
         // find in a thread (Ctrl+F on the desktop): every message with every word, oldest first, for next and previous
         "find" => { let th = s(p, "thread"); if !known_thread(&*hub.model().await, th) { return Some(Err(err("unknown thread"))) }
             if s(p, "q").len() > 256 { return Some(Err(err("The search is too long."))) }
             let mut r = crate::session::search::find_for(hub, th, s(p, "q")).await;
             if let Some(a) = r["matches"].as_array_mut() { for h in a { if let Some(t) = h["at"].as_u64() { h["at"] = json!(ms(t)) } } }
             Ok(r) }
-        "history.list" => history(hub, p).await,
+        "history.list" => Box::pin(history(hub, p)).await,
         // setup on a phone (present/onboard.rs): the hub's own step list, `step` held by the app
         "onboard.view" | "onboard.act" => rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone()),
-        "composer.run" => composer_run(hub, c, p).await,
+        "composer.run" => Box::pin(composer_run(hub, c, p)).await,
         // the value goes from this frame to the vault and nowhere else: no log, no message, no argv
         "secret.set" => rpc(hub, c, "secret.set", json!({"name":s(p, "name"),"value":s(p, "value"),"purpose":s(p, "purpose"),"thread":s(p, "thread")})).await.map(|_| json!({})),
         "secret.dismiss" => rpc(hub, c, "secret.dismiss", json!({"name":s(p, "name")})).await.map(|_| json!({})),
@@ -384,7 +404,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             let r = if same { rpc(hub, c, "thread.modes", json!({"thread":th,"model":s(p, "model")})).await } else { rpc(hub, c, "thread.provider", q).await };
             match r { Ok(_) => thread_now(hub, th).await.map(|t| json!({"thread":t})), Err(e) => Err(e) }
         }
-        "thread.picker" => picker(hub, p).await,
+        "thread.picker" => Box::pin(picker(hub, p)).await,
         "keybinds.list" | "keybinds.sync" | "keybinds.set" => rpc(hub, c, m, p.clone()).await.map(result),
         "models.favorite" => rpc(hub, c, "models.favorite", p.clone()).await.map(result),
         "thread.planonce" => {
@@ -413,14 +433,14 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             };
             match r { Ok(_) => thread_now(hub, th).await.map(|t| json!({"thread":t})), Err(e) => Err(e) }
         }
-        "mentions.list" => mentions(hub, p).await,
+        "mentions.list" => Box::pin(mentions(hub, p)).await,
         // a draft's reference words (`@bot >thread %project #room &model ~machine $skill`), as a sent message's `refs`: the composer draws each as a pill
         "mentions.resolve" => { use crate::session::composer::mention as mn; let (th, text) = (s(p, "thread").to_string(), s(p, "text").to_string());
             if text.len() > 65536 { return Some(Ok(json!({"refs": []}))) }
             let mut refs = if mn::has_ref_word(&text) { crate::statehost::with_state_of(hub, |st| mn::refs_plain(st, &text)).unwrap_or_default() } else { vec![] };
             if mn::has_skill_word(&text) { refs.extend(tokio::task::spawn_blocking(move || super::skill_scope_of(&th).map(|sc| mn::skill_refs(&sc, &text)).unwrap_or_default()).await.unwrap_or_default()); }
             Ok(json!({"refs": refs})) }
-        "viewer.redline" | "viewer.files" | "viewer.eda" | "viewer.watch" | "viewer.probe" | "viewer.info" | "viewer.layers" | "viewer.refs" | "viewer.compare" | "viewer.rail" | "viewer.follow" | "viewer.layout" | "viewer.layout.act" | "files.entries" | "mech.list" | "browser" => viewers(hub, c, m, p, is_browser).await?,
+        "viewer.redline" | "viewer.files" | "viewer.eda" | "viewer.watch" | "viewer.probe" | "viewer.info" | "viewer.layers" | "viewer.refs" | "viewer.compare" | "viewer.rail" | "viewer.follow" | "viewer.layout" | "viewer.layout.act" | "files.entries" | "mech.list" | "browser" => Box::pin(viewers(hub, c, m, p, is_browser)).await?,
         // the side explorer and the editor (files/explore.rs): a file loaded with its hash, the guarded save, trash, duplicate, new file and
         // the other `files.op`s (`files.act {thread, op, path, to?, text?, base?}`), git's badges, and the OS's reveal / open on this machine
         "files.load" => rpc(hub, c, "files.op", json!({"thread":s(p, "thread"),"op":"load","path":s(p, "path")})).await.map(result),
@@ -483,11 +503,11 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             }
         }
         "privacy.ids" => rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone()),
-        "voice.start" | "voice.stop" | "voice.act" | "voice.view" | "voice.key" | "voice.page" | "voice.page.act" | "voice.always" => voice(hub, c, m, p).await,
+        "voice.start" | "voice.stop" | "voice.act" | "voice.view" | "voice.key" | "voice.page" | "voice.page.act" | "voice.always" => Box::pin(voice(hub, c, m, p)).await,
         "machines.page" | "machines.page.act" | "devices.page" | "devices.page.act" | "notify.page" | "notify.page.act" | "ring.list" | "ring.get" | "ring.search" | "ring.hear" | "ring.send" | "ring.setup" | "ring.page" | "ring.page.act" | "mcp.page" | "mcp.page.act" | "skill.page" | "skill.page.act" | "browser.page" | "browser.page.act" | "sandbox.page" | "sandbox.page.act" | "sandbox.thread" => {
             rpc(hub, c, m, p.clone()).await.map(|mut r| { if let Some(o) = r.as_object_mut() { for k in ["t", "id", "ok"] { o.remove(k); } } r })
         }
-        "viewer.diff" | "viewer.review" | "viewer.hunk" | "viewer.git" | "review.page" | "review.tick" | "review.comment" | "review.code" | "review.list" => Box::pin(review(hub, c, m, p)).await?, // boxed: held many futures deep (see `review`)
+        "viewer.diff" | "viewer.review" | "viewer.hunk" | "viewer.git" | "review.page" | "review.tick" | "review.comment" | "review.code" | "review.list" => review_boxed(hub, c, m, p).await?,
         "thread.work" => Ok(json!({"thread":s(p, "thread"),"subs":work_now(hub, s(p, "thread")).await})),
         // feature "subview": one subagent's own timeline (present/panels.rs `sub_view`), opened from its fold row's `tool.sub` or its Subagents row's `key`
         "thread.sub" => { let (th, k) = (s(p, "thread"), s(p, "key")); if th.is_empty() || k.is_empty() { return Some(Err(err("thread and key"))) }

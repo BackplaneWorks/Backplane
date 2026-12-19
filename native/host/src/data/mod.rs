@@ -1181,7 +1181,19 @@ fn attachment_get(hub: &Hub, p: &Value) -> Result<Value, Value> {
     Ok(out)
 }
 
+#[inline(never)]
+fn call_core_boxed<'a>(hub: &'a Arc<Hub>, c: &'a mut Conn, m: &'a str, p: &'a Value, is_browser: bool) -> crate::api::Fut<'a, Result<Value, Value>> {
+    Box::pin(call_core(hub, c, m, p, is_browser))
+}
+
 async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Result<Value, Value> {
+    if let Some(r) = ext::call_fast(hub, c, m, p, is_browser).await {
+        return r;
+    }
+    call_core_boxed(hub, c, m, p, is_browser).await
+}
+
+async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Result<Value, Value> {
     match m {
         "projects.list" => {
             // a machine just linked whose origins are not known yet is asked first (bounded), so its copies are in the merged rows of this answer
@@ -1391,7 +1403,7 @@ async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool
         // Improvements: the projects of every machine a request may go to (searched on the hub) and the last one chosen, as the desktop gets them
         "improvements.projects" | "improvements.project" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
         "turn.interrupt" => { rpc(hub, c, "turn.interrupt", json!({"thread":s(p, "thread")})).await?; Ok(json!({})) }
-        _ => match ext::call(hub, c, m, p, is_browser).await { Some(r) => r, None => Err(err("unknown method")) },
+        _ => match ext::call_boxed(hub, c, m, p, is_browser).await { Some(r) => r, None => Err(err("unknown method")) },
     }
 }
 
@@ -1841,18 +1853,23 @@ async fn send_frame<T: futures_util::Sink<Message, Error = tokio_tungstenite::tu
     Ok(true)
 }
 
+#[inline(never)]
+fn handle_for_boxed<'a>(hub: &'a Arc<Hub>, c: &'a mut Conn, subs: &'a mut Subs, v: &'a Value, is_browser: bool) -> crate::api::Fut<'a, Value> {
+    Box::pin(handle_for(hub, c, subs, v, is_browser))
+}
+
 /// `z`: the codec the request asked for and this hub has (`wire::z::choose`), None for frames as they are.
 pub async fn socket(hub: Arc<Hub>, s: TcpStream, json_mode: bool, token: String, host: String, z: Option<&'static str>) -> Result<()> {
     let _ = s.set_nodelay(true);
-    socket_with_reg(hub, s, json_mode, Principal::Native(token), host, None, z).await
+    Box::pin(socket_with_reg(hub, s, json_mode, Principal::Native(token), host, None, z)).await
 }
 
 pub async fn socket_with<S: AsyncRead + AsyncWrite + Unpin + Send>(hub: Arc<Hub>, stream: S, json_mode: bool, principal: Principal, host: String) -> Result<()> {
-    socket_with_reg(hub, stream, json_mode, principal, host, None, None).await
+    Box::pin(socket_with_reg(hub, stream, json_mode, principal, host, None, None)).await
 }
 /// `socket_with`, its frames compressed with `z` (the browser's socket asks with `z=deflate`).
 pub async fn socket_with_z<S: AsyncRead + AsyncWrite + Unpin + Send>(hub: Arc<Hub>, stream: S, json_mode: bool, principal: Principal, host: String, z: Option<&'static str>) -> Result<()> {
-    socket_with_reg(hub, stream, json_mode, principal, host, None, z).await
+    Box::pin(socket_with_reg(hub, stream, json_mode, principal, host, None, z)).await
 }
 
 async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
@@ -2028,7 +2045,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     });
                     continue
                 }
-                let r = handle_for(&hub, &mut conn, &mut subs, &v, browser.is_some()).await;
+                let r = handle_for_boxed(&hub, &mut conn, &mut subs, &v, browser.is_some()).await;
                 if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, pack(&r, json_mode)).await? { return Ok(()) }
             }
             r = late_rx.recv() => {

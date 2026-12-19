@@ -20,7 +20,7 @@ sbx_report() {
   # its own temporary folder (TMPDIR). A Mac's mktemp with no name goes to the user's folder whatever TMPDIR says: this fixture's home is in that
   # folder, so it is not opened here (live_tests checks the bare mktemp, with a home outside it)
   if t=$(mktemp "${TMPDIR:-/tmp}/sbx.XXXXXX" 2>/dev/null) && echo x > "$t"; then echo temp=ok; else echo temp=refused; fi
-  if git init -q "$PWD/repo" 2>/dev/null && git -C "$PWD/repo" -c user.name=Alex -c user.email=person@example.com commit -q --allow-empty -m one 2>/dev/null; then echo git=ok; else echo git=failed; fi
+  if gerr=$(HOME="$SBX_USER_HOME" git init -q "$PWD/repo" 2>&1 && HOME="$SBX_USER_HOME" git -C "$PWD/repo" -c user.name=Alex -c user.email=person@example.com commit -q --allow-empty -m one 2>&1); then echo git=ok; else echo "git=failed $(echo "$gerr" | head -c 300 | tr '\n' ' ')"; fi
   url=; for a in "$@"; do case "$a" in mcp_servers.backplane.url=*) url=$(echo "$a" | sed 's/^[^"]*"//; s/"$//');; esac; done
   if [ -z "$url" ]; then echo mcp=nourl; elif ! command -v bash > /dev/null 2>&1; then echo mcp=nobash; else
     hp=${url#http://}; path=/${hp#*/}; hp=${hp%%/*}
@@ -54,9 +54,15 @@ fn report(work: &Path) -> String { std::fs::read_to_string(work.join("sbx-report
     }
     probe::set(real.clone());
     let mut sd = dir("sbx-e2e-bin");
-    script(&sd, "codex", &CODEX_STANDIN.replacen('\n', PRELUDE, 1)); script(&sd, "mcp-call.sh", MCP_CALL);
-    let (hub, ag, home, work) = start("sbx-e2e", |w| codex_log(w).replace(T1, TH), |_| Cli::standin(&sd)).await;
-    let work_dir = work.to_path_buf(); sd.keep(home); sd.keep(work);
+    let uh = dir("sbx-e2e-user");
+    std::fs::write(uh.join(".gitconfig"), "[core]\n\tautocrlf = false\n").unwrap();
+    let prelude = format!("\nSBX_USER_HOME='{}'\n{PRELUDE}", uh.display().to_string().replace('\'', "'\\''"));
+    script(&sd, "codex", &CODEX_STANDIN.replacen('\n', &prelude, 1)); script(&sd, "mcp-call.sh", MCP_CALL);
+    let home = dir("sbx-e2e-home"); let work = dir("sbx-e2e-work");
+    std::fs::write(home.join("events.jsonl"), codex_log(&work).replace(T1, TH)).unwrap();
+    let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    let ag = Agents::start_host(hub.clone(), Cli::standin(&sd), host::HostInfo { user_home: uh.to_string_lossy().into_owned(), ..Default::default() }).await.unwrap();
+    let work_dir = work.to_path_buf(); sd.keep(home); sd.keep(work); sd.keep(uh);
 
     for (profile, net) in [("workspace", "on"), ("strict", "off")] {
         let _ = std::fs::remove_file(work_dir.join("sbx-report.txt")); let _ = std::fs::remove_file(sd.join("escape"));
