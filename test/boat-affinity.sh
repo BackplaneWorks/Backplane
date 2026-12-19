@@ -83,7 +83,9 @@ perm "$(bo_order "$d" 4 native-guard.build | tr '\n' ' ')" 4
 echo 32 > "$d/boat.1.mem"; perm "$(bo_order "$d" 4 native-gpui.build | tr '\n' ' ')" 4
 for i in 0 1 2 3; do bo_unfit "$d" "$i" native-guard.build; done
 eq all-unfit "$(bo_order "$d" 4 native-guard.build)" ""
-rc=0; (cd "$T/r/native/host" && mkdir -p ../guard && cd ../guard && BP_BOAT_POOL=4 bo_try sh -c 'exit 0' test) || rc=$?; eq try-all-unfit "$rc" 200
+# (every box unfit before the job starts: 95 at once with the reason, the job not run, never "all taken" and a 45 minute wait)
+rc=0; (cd "$T/r/native/host" && mkdir -p ../guard && cd ../guard && BP_BOAT_POOL=4 bo_try sh -c 'echo ran > "$0"' "$T/ran-unfit" test) 2> "$T/err" || rc=$?; eq try-all-unfit "$rc" 95
+[ ! -e "$T/ran-unfit" ] || fail "the job ran on an unfit box"; grep -q 'no box of the pool (4) can run this job (native-guard.build)' "$T/err" || fail "all unfit: no reason said"
 # 11. "not this box" (200 from the job, what bo_cargo answers to cargo-q's 95): bo_try goes on to the next box in the order
 rm -rf "$d"; mkdir -p "$d"
 o=$(cd "$T/r/native/gpui" && BP_BOAT_POOL=3 bo_try bash -c '. "$0/scripts/lib-boat-affinity.sh"; echo "$BP_BOAT_IDX" >> "$BUILD_LOCK_DIR/tried"; [ "$(wc -l < "$BUILD_LOCK_DIR/tried")" -ge 2 ] || { bo_unfit "$BUILD_LOCK_DIR" "$BP_BOAT_IDX" "$BP_BOAT_KEY"; exit 200; }; echo ran-on "$BP_BOAT_IDX"' "$root" test)
