@@ -1013,7 +1013,7 @@ pub(super) fn markdown_column() -> Div {
 }
 
 /// An image, PDF or text file the hub opened from the Files tab: a bar (Back, name, Download) over the preview.
-pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, light: bool, open: &str, viewer: &Value, ui: &FilesUi, images: &super::images::Images, target: Option<&Target>, actions: AnyElement) -> AnyElement {
+pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, parsed: &mut super::timeline::ParseCache, light: bool, open: &str, viewer: &Value, ui: &FilesUi, images: &super::images::Images, target: Option<&Target>, actions: AnyElement) -> AnyElement {
     prof!("ui.viewer.preview");
     let c = |n: &str| theme::color(light, n);
     let url = viewer["file"]["url"].as_str().unwrap_or("").to_string();
@@ -1132,8 +1132,8 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
                 return preview.child(bar).child(div().flex_1().min_h_0().child(body)).into_any_element();
             }
             let rendered = (d.view == super::codeedit::View::Rendered && viewer["file"]["blocks"].as_array().map_or(false, |b| !b.is_empty())).then(|| {
-                let blocks: Vec<Value> = viewer["file"]["blocks"].as_array().cloned().unwrap_or_default();
-                let parsed = super::md::parse(&blocks);
+                let blocks = viewer["file"]["blocks"].as_array().map(Vec::as_slice).unwrap_or_default();
+                let parsed = parsed.doc(&format!("doc:file:{url}"), blocks);
                 let doc = super::timeline::Doc { imgs: images, target };
                 div().id("fm-md").size_full().overflow_y_scroll().track_scroll(&ui.preview_scroll).child(markdown_page().child(markdown_column().text_size(crate::scale::tpx(14.))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
@@ -1146,8 +1146,8 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, lig
         "pdf" if ui.pdf.png.is_empty() => div().p_3().text_color(c("dim")).child(trs("Drawing the page…")).into_any_element(),
         _ if viewer["file"]["blocks"].as_array().map_or(false, |b| !b.is_empty()) => {
             // a Markdown note: the hub sent its nodes, drawn as the chat draws a reply
-            let blocks: Vec<Value> = viewer["file"]["blocks"].as_array().cloned().unwrap_or_default();
-            let parsed = super::md::parse(&blocks);
+            let blocks = viewer["file"]["blocks"].as_array().map(Vec::as_slice).unwrap_or_default();
+            let parsed = parsed.doc(&format!("doc:file:{url}"), blocks);
             let doc = super::timeline::Doc { imgs: images, target };
             div().flex().flex_col().gap_3().p_3().text_size(crate::scale::tpx(14.))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
