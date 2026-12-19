@@ -48,12 +48,15 @@ wipe() { [ "$APPLY" = 1 ] || return 0; if [ -L "$1" ] || [ ! -d "$1" ]; then rm 
 # What processes hold: cwd, executable, open files (what lsof lists), and the dirs their TMPDIR / CARGO_TARGET_DIR name. Read once.
 # its own lists (what processes hold, their environments, the work notes: 2 MB on a busy desktop) are made outside every folder it measures: made in
 # $BP_TMP (lib-bptmp.sh sets TMPDIR there) they counted against that folder's cap and a run on a busy machine evicted one entry too many
-SCR=$(mktemp -d "${GC_SCRATCH:-${XDG_RUNTIME_DIR:-/tmp}}/bp-gc.XXXXXX"); HELD=$SCR/held; ENVS=$SCR/envs; NOTED=$SCR/noted; : > "$HELD"; : > "$ENVS"; : > "$NOTED"
-trap 'rm -f "$HELD" "$ENVS" "$NOTED" "$HELD.wt"; rmdir "$SCR" 2>/dev/null' EXIT
+SCR=$(mktemp -d "${GC_SCRATCH:-${XDG_RUNTIME_DIR:-/tmp}}/bp-gc.XXXXXX"); HELD=$SCR/held; ENVS=$SCR/envs; NOTED=$SCR/noted; NL=$SCR/nl; : > "$HELD"; : > "$ENVS"; : > "$NOTED"; echo > "$NL"
+trap 'rm -f "$HELD" "$ENVS" "$NOTED" "$HELD.wt" "$NL"; rmdir "$SCR" 2>/dev/null' EXIT
+# procs NAME: every process's /proc/PID/NAME (environ, cmdline) as lines, each file ending its own line. One cat and one tr for all of them: a tr per
+# process was 1.4 s a scan on a desktop with 800 processes, and live() scans twice for every folder it is asked about.
+procs() { local f a=(); for f in /proc/[0-9]*/"$1"; do a+=("$f" "$NL"); done; cat -- "${a[@]}" 2>/dev/null | tr '\0' '\n'; }
 # the hub's work notes (noted, below): GC_WORK_NOTES (dirs; tests), else the hub home its jobs are given, and every Backplane home of this user
 if [ -n "${GC_WORK_NOTES+x}" ]; then WN=$GC_WORK_NOTES; else WN="${BACKPLANE_LOCK_HOME:+$BACKPLANE_LOCK_HOME/work} ${BACKPLANE_HOME:+$BACKPLANE_HOME/work} $(ls -d "$HOME"/.backplane*/home/work "$HOME"/.backplane/work 2>/dev/null | tr '\n' ' ')"; fi
 for w in $WN; do [ -d "$w" ] && find "$w" -mindepth 2 -maxdepth 2 -name cmd -mmin -$(( ${GC_WORK_HOURS:-24} * 60 )) -exec cat {} + 2>/dev/null; done > "$NOTED"
-for e in /proc/[0-9]*/environ; do tr '\0' '\n' < "$e" 2>/dev/null | grep -aE '^(TMPDIR|CARGO_TARGET_DIR)='; done 2>/dev/null | sort -u > "$ENVS"
+procs environ | grep -aE '^(TMPDIR|CARGO_TARGET_DIR)=' | sort -u > "$ENVS"
 { find /proc/[0-9]*/cwd /proc/[0-9]*/exe -maxdepth 0 -printf '%l\n'; find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%l\n'; sed 's/^[A-Z_]*=//' "$ENVS"; } 2>/dev/null \
   | sed 's/ (deleted)$//' | grep '^/' | sort -u > "$HELD"
 # kept DIR: a .bp-keep someone put there, never one git tracks in that checkout (Nov 16: the repo carried an empty .bp-keep at its root since Oct 21, so every
@@ -65,9 +68,9 @@ live() { local q=$1; kept "$q" && return 1
   find /proc/[0-9]*/cwd /proc/[0-9]*/exe -maxdepth 0 -printf '%l\n' 2>/dev/null | sed 's/ (deleted)$//' | awk -v q="$q" 'BEGIN{p = q "/"} $0 == q || index($0, p) == 1 {f = 1; exit} END{exit !f}' && return 1
   find /proc/[0-9]*/fd -mindepth 1 -maxdepth 1 -printf '%l\n' 2>/dev/null | sed 's/ (deleted)$//' | awk -v q="$q" 'BEGIN{p = q "/"} $0 == q || index($0, p) == 1 {f = 1; exit} END{exit !f}' && return 1
   local qre; qre=$(printf '%s' "$q" | sed 's/[][\\.^$*+?(){}|]/\\&/g')
-  grep -qsaE "^(TMPDIR|CARGO_TARGET_DIR)=$qre(/|$)" <(for e in /proc/[0-9]*/environ; do tr '\0' '\n' < "$e"; done 2>/dev/null) && return 1
+  grep -qsaE "^(TMPDIR|CARGO_TARGET_DIR)=$qre(/|$)" <(procs environ) && return 1
   # a process naming it in its command line: an ssh master's ControlPath socket is no open file (Nov 17, bp-kembed-remote-*/cm of a running remote suite)
-  grep -qsaE "(^|[=:[:space:]])$qre(/|[[:space:]]|$)" <(for c in /proc/[0-9]*/cmdline; do tr '\0' '\n' < "$c"; done 2>/dev/null) && return 1
+  grep -qsaE "(^|[=:[:space:]])$qre(/|[[:space:]]|$)" <(procs cmdline) && return 1
   noted "$q" && return 1
   return 0; }
 # noted PATH: a work_run note of the last GC_WORK_HOURS (24: background work runs 2 h at most) names it, as written ($HOME, ~) or through bp-tmp's link to the
