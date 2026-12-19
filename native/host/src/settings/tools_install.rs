@@ -542,7 +542,7 @@ pub fn command(p: &Plan) -> Option<(String, Vec<String>)> {
     match p {
         Plan::Winget(id) => Some(("winget".into(), v(&["install", "--id", id, "-e", "--silent", "--accept-package-agreements", "--accept-source-agreements"]))),
         Plan::Sh(script, args) => { let mut a = v(&["-c", script, "sh"]); a.extend(args.iter().cloned()); Some(("sh".into(), a)) }
-        Plan::Ps(c) => Some(("powershell".into(), v(&["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", c]))),
+        Plan::Ps(c) => Some(("powershell".into(), v(&["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-Command", c]))),
         Plan::Run(prog, args) => Some((prog.clone(), args.clone())),
         Plan::Link(_) | Plan::Direct(_) => None,
     }
@@ -786,6 +786,11 @@ mod tests {
     use super::*;
 
     #[cfg(unix)] fn exe(p: &Path, body: &str) { crate::plat::tmp::exe(p, body) }
+    #[test] fn powershell_installer_hides_window() {
+        let (p, a) = command(&Plan::Ps(CLAUDE_PS)).unwrap();
+        assert_eq!(p, "powershell");
+        assert!(a.contains(&"-NonInteractive".to_string()) && a.windows(2).any(|w| w == ["-WindowStyle", "Hidden"]) && a.last().unwrap() == CLAUDE_PS);
+    }
     #[cfg(unix)] fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("tools-{n}")) }
     #[cfg(unix)] fn tar_gz_fixture(serve: &Path, archive: &str, inner_name: &str, body: &str) -> (String, u64) {
         let pkg = serve.join(format!("pkg-{inner_name}"));

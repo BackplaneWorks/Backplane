@@ -164,7 +164,14 @@ fn shortcut(prefix: &Path) {
     /* i18n-ok: a PowerShell command */ let ps = format!("$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath = '{}'; $s.WorkingDirectory = '{}'; $s.WindowStyle = 7; $s.IconLocation = '{},0'; $s.Description = 'Backplane'; $s.Save()",
         q(&lnk), q(&prefix.join("backplane.exe")), q(prefix), q(&prefix.join("backplane.exe")));
     use std::os::windows::process::CommandExt;
-    let _ = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &ps]).creation_flags(0x0800_0000).status();
+    use std::process::Stdio;
+    let _ = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps]) // i18n-ok: PowerShell CLI args
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status();
 }
 
 fn contains_ci(haystack: &[u8], needle: &[u8]) -> bool {
@@ -224,7 +231,15 @@ pub fn repair_start_menu_shortcut_in(appdata: &Path, prefix: &Path, current_exe:
     let Some(icon_exe) = choose_icon_exe(prefix.join("backplane.exe"), exe_has_icon(&prefix.join("backplane.exe")), current_exe.to_path_buf(), exe_has_icon(current_exe)) else { return false }; // i18n-ok: Windows binary name
     let ps = shortcut_icon_repair_ps(&lnk, prefix, &icon_exe);
     use std::os::windows::process::CommandExt;
-    std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &ps]).creation_flags(0x0800_0000).status().is_ok_and(|s| s.success()) // i18n-ok: PowerShell CLI args
+    use std::process::Stdio;
+    std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps]) // i18n-ok: PowerShell CLI args
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x0800_0000)
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Background self-heal on Windows when running from an installed `CURRENT` build: refreshes a stale `<prefix>\backplane.exe`

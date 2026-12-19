@@ -606,6 +606,8 @@ pub fn spec_for_with_linux_actions(f: &Value, os: &str, override_cmd: Option<&st
                 args: vec![
                     "-NoProfile".into(),
                     "-NonInteractive".into(),
+                    "-WindowStyle".into(), // i18n-ok: a system name or script, never drawn
+                    "Hidden".into(), // i18n-ok: a system name or script, never drawn
                     "-ExecutionPolicy".into(),
                     "Bypass".into(), // i18n-ok: a system name or script, never drawn
                     "-Command".into(),
@@ -658,6 +660,27 @@ fn remember_shown(key: String, id: String) {
     v.push((key, id));
     if v.len() > KEPT { v.remove(0); }
 }
+/// Wait for a short-lived notification helper process up to `limit`, killing and reaping it if stalled
+/// so background `powershell.exe` instances can never accumulate on Windows.
+fn wait_bounded(mut child: std::process::Child, limit: Duration) {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+const WIN_NOTIFY_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Shows the notification and keeps its id/tag under the alert's key; a missing notifier binary is not an error.
 pub fn show(f: &Value) {
     if !is_enabled() {
@@ -690,7 +713,8 @@ pub fn show(f: &Value) {
     // `notify-send` cannot tell of a click: shown over the bus, or with it as before
     #[cfg(target_os = "linux")]
     let words = (!over && !linux_wait && !url.is_empty()).then(|| spec.args[spec.args.len() - 2..].to_vec()).map(|mut v| { let body = v.pop().unwrap_or_default(); (v.pop().unwrap_or_default(), body) });
-    if os == "windows" && !over && !key.is_empty() {
+    let win_toast = os == "windows" && !over;
+    if win_toast && !key.is_empty() {
         remember_shown(key.clone(), win_tag(&key));
     }
     let mut cmd = std::process::Command::new(spec.prog);
@@ -709,10 +733,14 @@ pub fn show(f: &Value) {
         });
         return;
     }
-    let _ = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map(|mut c| {
+    let stdout = if win_toast { std::process::Stdio::null() } else { std::process::Stdio::piped() };
+    let _ = cmd.stdin(std::process::Stdio::null()).stdout(stdout).stderr(std::process::Stdio::null()).spawn().map(|c| {
         std::thread::spawn(move || {
+            if win_toast {
+                wait_bounded(c, WIN_NOTIFY_TIMEOUT);
+                return;
+            }
             let Ok(o) = c.wait_with_output() else { return };
-            if os == "windows" && !over { return }
             let id = String::from_utf8_lossy(&o.stdout).trim().to_string();
             remember_shown(key, id);
         });
@@ -732,6 +760,8 @@ pub fn close_spec_for_with(key: &str, id: &str, os: &str, override_cmd: Option<&
                 args: vec![
                     "-NoProfile".into(),
                     "-NonInteractive".into(),
+                    "-WindowStyle".into(), // i18n-ok: a system name or script, never drawn
+                    "Hidden".into(), // i18n-ok: a system name or script, never drawn
                     "-ExecutionPolicy".into(),
                     "Bypass".into(), // i18n-ok: a system name or script, never drawn
                     "-Command".into(),
@@ -800,6 +830,10 @@ pub fn clear(f: &Value) {
         super::waiters::close(id, cmd);
         return;
     }
+    if os == "windows" {
+        let _ = cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|c| { std::thread::spawn(move || wait_bounded(c, WIN_NOTIFY_TIMEOUT)); });
+        return;
+    }
     run_apart(cmd);
 }
 /// Starts `cmd` with no input or output and leaves it to a thread that only reaps it.
@@ -840,6 +874,7 @@ mod tests { use super::*;
         let s = spec_for_with(&f, "windows", None);
         assert!(s.prog.to_ascii_lowercase().ends_with("powershell.exe"), "{}", s.prog);
         assert!(s.args.contains(&"-NoProfile".to_string()) && s.args.contains(&"-NonInteractive".to_string()));
+        assert!(s.args.windows(2).any(|w| w == ["-WindowStyle", "Hidden"]), "{:?}", s.args);
         // dynamic user/agent text must never be interpolated into the PowerShell script itself
         let script = s.args.last().unwrap();
         assert!(!script.contains("$(calc)") && !script.contains("<script>") && script.contains("ToastNotificationManager") && script.contains("CreateTextNode"));
@@ -859,6 +894,7 @@ mod tests { use super::*;
         // answered ask dismisses the matching tag in Windows Action Center
         let c = close_spec_for_with("ask-t1", tag, "windows", None).unwrap();
         assert!(c.prog.to_ascii_lowercase().ends_with("powershell.exe"));
+        assert!(c.args.windows(2).any(|w| w == ["-WindowStyle", "Hidden"]), "{:?}", c.args);
         assert!(c.args.last().unwrap().contains("History.Remove"));
         assert_eq!(c.env.iter().find(|(k, _)| k == "BP_NOTIFY_TAG").unwrap().1, tag);
         assert_eq!(c.env.iter().find(|(k, _)| k == "BP_NOTIFY_AUMID").unwrap().1, WIN_AUMID);
