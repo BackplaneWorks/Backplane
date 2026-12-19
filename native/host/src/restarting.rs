@@ -95,6 +95,7 @@ pub fn on_exit() {
         ag.shutdown();
     }
     crate::term::browser::begin_shutdown();
+    if let Some(m) = crate::mcpx::svc::get() { m.flush_now(); } // a tool call's coalesced state.json write still waiting (#2010)
     announce();
     crate::tray::shutdown();
     crate::files::kicad::embed::shutdown_all();

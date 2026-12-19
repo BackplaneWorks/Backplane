@@ -107,8 +107,13 @@ impl Mcpx {
     pub fn checking(&self, id: &str) -> bool { self.checking.lock().unwrap().contains(id) }
     fn save_st(&self) {
         let _w = self.saving.lock().unwrap_or_else(|e| e.into_inner()); // the snapshot is taken inside, so the last write is the newest state
-        #[cfg(test)] self.saves.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let t = serde_json::to_string(&*self.st.lock().unwrap()).unwrap_or_default(); let p = self.home.join("mcp/state.json"); let _ = std::fs::create_dir_all(self.home.join("mcp")); let tmp = p.with_extension("tmp"); if std::fs::write(&tmp, t).is_ok() { let _ = crate::plat::fs::rename(tmp, p); }
+        #[cfg(test)] self.saves.fetch_add(1, std::sync::atomic::Ordering::Release); // counted once the file is in place, so a test that sees it can read it
+    }
+    /// The hub is ending (restarting::on_exit): a tool call's state still waiting for its coalesced flush is written now, so a restart within
+    /// FLUSH_AFTER of the call keeps it, as the synchronous write before #2010 did. The page refresh is moot then.
+    pub fn flush_now(&self) {
+        if self.flush_pending.swap(false, std::sync::atomic::Ordering::AcqRel) { self.save_st() }
     }
 
     /// Changes the list: `f` edits a copy; it is kept only when every server is valid, then saved and shown.
@@ -515,7 +520,7 @@ mod tests {
         let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
         let m = service(&hub, Default::default(), home.to_path_buf());
         let state = || -> HashMap<String, St> { std::fs::read_to_string(home.join("mcp/state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default() };
-        let until = |n: usize| { let m = m.clone(); async move { for _ in 0..100 { if m.saves.load(Ordering::Relaxed) >= n { return } tokio::time::sleep(std::time::Duration::from_millis(50)).await; } } };
+        let until = |n: usize| { let m = m.clone(); async move { for _ in 0..100 { if m.saves.load(Ordering::Acquire) >= n { return } tokio::time::sleep(std::time::Duration::from_millis(50)).await; } } };
         for i in 0..50 { m.used("fetch", &format!("t{i}"), i != 49, "boom"); }
         assert_eq!(m.saves.load(Ordering::Relaxed), 0, "nothing is written on the call itself");
         until(1).await;
@@ -528,5 +533,11 @@ mod tests {
         until(2).await;
         assert_eq!(m.saves.load(Ordering::Relaxed), 2);
         assert_eq!(state()["fetch"].err, "gone");
+        // the hub ending before the flush is due writes the waiting state at once, and the later flush finds nothing more to add
+        m.used("fetch", "last", true, "");
+        m.flush_now();
+        assert_eq!(m.saves.load(Ordering::Acquire), 3);
+        assert_eq!(state()["fetch"].used_tool, "last");
+        m.flush_now(); assert_eq!(m.saves.load(Ordering::Acquire), 3, "nothing pending: no second write");
     }
 }
