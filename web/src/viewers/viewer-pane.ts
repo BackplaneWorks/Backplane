@@ -1337,6 +1337,41 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     plot2d?.setHighlights([]);
   }
 
+  /** #2016: the picked track's Optimize actions (its line, or its whole net) on a live board: KiCad's optimizer, the pours refilled, saved. */
+  function optimizeButtons(key: string, info: string, on: [number, number] | undefined): HTMLElement | null {
+    const [title, ...fields] = info.split(";");
+    const path = key.split("|").slice(2).join("|");
+    if (title !== "track" || !on || !key.startsWith("0|") || path.startsWith("git\t") || path.startsWith("diff\n")) return null;
+    const field = (k: string) => fields.find((f) => f.startsWith(k + "="))?.slice(k.length + 1) || "";
+    const net = field("net");
+    if (!net) return null;
+    const bar = document.createElement("div");
+    bar.className = "bp-v-info-rows";
+    const note = document.createElement("span");
+    note.className = "bp-v-info-chip";
+    note.hidden = true;
+    const button = (label: string, scope: "line" | "net") => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "bp-v-info-chip";
+      b.textContent = label;
+      b.addEventListener("click", async () => {
+        for (const x of bar.querySelectorAll("button")) (x as HTMLButtonElement).disabled = true;
+        try {
+          const r = await api.hub.rpc<{ optimized?: number; considered?: number }>("viewer.optimize", { key, thread: threadId, kind: "track", net, layer: field("layer"), at: [on[0] / 1000, on[1] / 1000], scope });
+          note.textContent = `${r.optimized ?? 0}/${r.considered ?? 0}`;
+        } catch (e) {
+          note.textContent = e instanceof Error ? e.message : String(e);
+        }
+        note.hidden = false;
+        for (const x of bar.querySelectorAll("button")) (x as HTMLButtonElement).disabled = false;
+      });
+      return b;
+    };
+    bar.append(button(t("gpui.plot.ctx.optimize.track", "Optimize track"), "line"), button(t("gpui.plot.ctx.optimize.net", "Optimize all {net} tracks", { net }), "net"), note);
+    return bar;
+  }
+
   function renderProbeCard(info: string): { ref?: string; net?: string } {
     const parts = info.split(";").filter(Boolean);
     const title = parts.shift() || info;
@@ -1384,7 +1419,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     return { ref: ref || undefined, net: net || undefined };
   }
 
-  async function onPick2D(hit: { at: number; idx: number } | null): Promise<void> {
+  async function onPick2D(hit: { at: number; idx: number; on?: [number, number] } | null): Promise<void> {
     if (!hit) {
       clearProbe();
       return;
@@ -1401,6 +1436,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         return;
       }
       const { ref, net } = renderProbeCard(info);
+      const opt = optimizeButtons(key, info, hit.on);
+      if (opt) infoEl.append(opt);
       const queries: Array<[string, string]> = [];
       if (ref) queries.push(["ref", ref]);
       if (net) queries.push(["net", net]);

@@ -43,6 +43,8 @@ pub const LOCAL_FILE_REVEAL: &str = "local:file-reveal";
 pub const LOCAL_COPY: &str = "local:copy";
 pub const LOCAL_QUOTE: &str = "local:quote";
 pub const LOCAL_ASK_AI: &str = "local:ask-ai";
+/// A hub request the item makes (its value: {"m": method, "p": params}); a refusal is shown as the window's error (`Event::Rpc("ctx-rpc")`).
+pub const LOCAL_RPC: &str = "local:rpc";
 pub const LOCAL_COPY_IMAGE: &str = "local:copy-image";
 /// A picture's Save image as…: the original file, at full size (images.rs `Save`).
 pub const LOCAL_SAVE_IMAGE: &str = "local:save-image";
@@ -353,6 +355,9 @@ impl Backplane {
             Some((a, v)) if a == LOCAL_COPY => { self.ctx_close(cx); cx.write_to_clipboard(ClipboardItem::new_string(v)); return }
             Some((a, v)) if a == LOCAL_QUOTE => { self.ctx_close(cx); self.quote_into_composer(&v, window, cx); return }
             Some((a, v)) if a == LOCAL_ASK_AI => { self.ctx_close(cx); self.insert_context_into_composer(&v, window, cx); return }
+            Some((a, v)) if a == LOCAL_RPC => { self.ctx_close(cx);
+                if let Ok(c) = serde_json::from_str::<Value>(&v) { if let Some(m) = c["m"].as_str() { let _ = self.tx.try_send(Command::Rpc(m.to_string(), super::settings::Secret(c["p"].clone()), "ctx-rpc")); } }
+                return }
             Some((a, v)) if a == LOCAL_URL_OPEN => { self.ctx_close(cx); cx.open_url(&v); return }
             Some((a,v)) if a == "local:editor-link" => {
                 self.ctx_close(cx);

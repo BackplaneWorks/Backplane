@@ -2531,7 +2531,7 @@ impl PolicyState {
             "review.comment" | "review.tick" => self.check_capability(Capability::BoardsComment),
             "kicad.checks.run" | "kicad.checks.fix" | "kicad.export10" | "plan.approve"
             | "plan.enable" | "plan.update" | "plan.seed" | "plan.stop" | "plan.resume" | "plan.verify"
-            | "fab.intent" => self.check_capability(Capability::BoardsWrite),
+            | "fab.intent" | "kicad.optimize" | "viewer.optimize" => self.check_capability(Capability::BoardsWrite),
             "thread.order" => self.check_capability(Capability::OrdersRead),
             "order.buy" | "order.cancel" | "thread.buy" => self.check_capability(Capability::OrdersApprove),
 

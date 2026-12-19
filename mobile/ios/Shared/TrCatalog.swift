@@ -6410,6 +6410,8 @@ web.browser.interrupted	Hub connection interrupted — waiting to reconnect…	�
 web.browser.dismiss	Dismiss download	ダウンロードの通知を閉じる	Ocultar descarga
 gpui.plot.ctx.send.item	Send {target} to chat…	{target} をチャットに送る…	Enviar {target} al chat…
 gpui.plot.ctx.reroute.net	Ask AI to reroute {net}…	AIに {net} の再配線を依頼…	Pedir a la IA reenrutar {net}…
+gpui.plot.ctx.optimize.track	Optimize track	配線を最適化	Optimizar pista
+gpui.plot.ctx.optimize.net	Optimize all {net} tracks	{net} の配線をすべて最適化	Optimizar todas las pistas de {net}
 gpui.plot.ctx.send.region	Send visible area to chat…	表示範囲をチャットに送る…	Enviar área visible al chat…
 gpui.plot.ctx.copy.info	Copy location & info	位置と情報をコピー	Copiar ubicación e info
 gpui.kicad.unattached	KiCad started, but its window could not attach into this pane (the hub and Backplane may be running on different Windows desktops or privilege levels). Open KiCad as a separate app, or restart Backplane normally.	KiCad は起動しましたが、ウィンドウをこのペインに組み込めませんでした（ハブと Backplane が異なる Windows デスクトップまたは権限レベルで実行されている可能性があります）。KiCad を別アプリとして開くか、Backplane を通常どおり再起動してください。	KiCad se inició, pero su ventana no pudo acoplarse a este panel (el hub y Backplane pueden ejecutarse en distintos escritorios o niveles de privilegio de Windows). Abre KiCad como aplicación separada o reinicia Backplane normalmente.
@@ -10538,6 +10540,9 @@ ios.island.outdated	Stale	未更新	Sin actualizar
 
     /// gpui.plot.ctx.reroute.net = Ask AI to reroute {net}…
     static func gpui_plot_ctx_reroute_net(net: String) -> String { f("gpui.plot.ctx.reroute.net", ["net": net]) }
+
+    /// gpui.plot.ctx.optimize.net = Optimize all {net} tracks
+    static func gpui_plot_ctx_optimize_net(net: String) -> String { f("gpui.plot.ctx.optimize.net", ["net": net]) }
 
     /// gpui.redline.drag = Drag to move {tool} · Esc cancels
     static func gpui_redline_drag(tool: String) -> String { f("gpui.redline.drag", ["tool": tool]) }
