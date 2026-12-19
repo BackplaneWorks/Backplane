@@ -103,6 +103,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 memchr = "2" # binary marker scan in devprof_gate_tests
 
 [build-dependencies]
+cc = "1"
 # the Windows icon and VERSIONINFO resources (build.rs, native/winres.rs)
 embed-resource = "3.0"
 

@@ -82,6 +82,7 @@ dependencies = [
  "bp-md",
  "bp-plat",
  "bp-prof",
+ "cc",
  "cfb",
  "ed25519-compact",
  "embed-resource",

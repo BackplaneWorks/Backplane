@@ -1,0 +1,2 @@
+# Keep upstream sources byte-for-byte for offline verification.
+quickjs/** linguist-vendored -whitespace
