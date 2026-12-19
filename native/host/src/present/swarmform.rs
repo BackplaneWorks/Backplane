@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 pub use super::botforms::Out;
 pub const MIN: usize = 2;
-pub const MAX: usize = 8;
+pub const MAX: usize = crate::bots::swarm::MAX_MEMBERS;
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 fn draft<'a>(session: &'a Value, k: &str) -> &'a str { s(&session["drafts"], k) }
 fn known(p: &str) -> bool { super::keys::AGENTS.iter().any(|(a, _)| *a == p) }
@@ -185,12 +185,12 @@ mod tests {
         crate::session::pages::apply_reads(&crate::session::dispatch::StateFacts(&st), "h", &mut s, &[json!({"kind": "history.refs", "method": "swarm.create", "id": 5, "ok": true, "result": {"room": "r9-1"}})]);
         assert_eq!(crate::present::screen::go_made(&st, &mut s), Some(json!({"kind": "room", "id": "r9-1"})));
     }
-    #[test] fn a_swarm_keeps_two_to_eight_members() {
+    #[test] fn a_swarm_keeps_two_to_128_members() {
         let st = st(); let mut s = sess(json!({}));
         run(&st, &mut s, "swarm-new", "p1");
         run(&st, &mut s, "swarm-row-del", "0"); assert_eq!(rows(&s).len(), 2, "never fewer than two");
-        for _ in 0..10 { run(&st, &mut s, "swarm-row-add", ""); }
-        assert_eq!(rows(&s).len(), 8); assert_eq!(new_swarm(&st, &s, &agents(), &[]).unwrap()["canAdd"], false);
+        for _ in 0..130 { run(&st, &mut s, "swarm-row-add", ""); }
+        assert_eq!(rows(&s).len(), 128); assert_eq!(new_swarm(&st, &s, &agents(), &[]).unwrap()["canAdd"], false);
         assert!(act(&st, "h", &s, "swarm-row-provider", "0\u{1f}nobody").is_none(), "an unknown agent is not ours");
         run(&st, &mut s, "form-close", "@snew"); assert!(new_swarm(&st, &s, &agents(), &[]).is_none());
         assert!(act(&st, "h", &s, "swarm-row-add", "").is_none(), "a row action with the form shut is not ours");
@@ -236,6 +236,6 @@ mod tests {
         assert!(a["models"].as_array().unwrap().iter().any(|m| m["value"] == "gpt-6" && m["on"] == true));
         run(&st, &mut s, "form-close", "@sadd"); assert_eq!(add_block(&s, &sw, &agents()).unwrap()["open"], false);
         assert!(add_block(&s, &json!({"ended": true}), &agents()).is_none());
-        let full = json!({"members": (0..8).map(|i| json!({"thread": format!("t{i}"), "state": "idle"})).collect::<Vec<_>>()}); assert!(add_block(&s, &full, &agents()).is_none());
+        let full = json!({"members": (0..MAX).map(|i| json!({"thread": format!("t{i}"), "state": "idle"})).collect::<Vec<_>>()}); assert!(add_block(&s, &full, &agents()).is_none());
     }
 }

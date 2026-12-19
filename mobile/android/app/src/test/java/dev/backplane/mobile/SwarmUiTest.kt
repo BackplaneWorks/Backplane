@@ -68,10 +68,10 @@ class SwarmUiTest {
         val syn = b.posts[0].copy(tags = listOf("synthesis", "done"))
         assertTrue(SwarmUi.synthesis(syn)); assertEquals(listOf("done"), SwarmUi.labels(syn))
     }
-    @Test fun newSwarmNeedsATopicAndTwoToEightMembers() {
+    @Test fun newSwarmNeedsATopicAndTwoTo128Members() {
         val m = DSwarmPick("claude")
         assertFalse(SwarmUi.canCreate("", listOf(m, m))); assertFalse(SwarmUi.canCreate("t", listOf(m)))
-        assertTrue(SwarmUi.canCreate("t", List(8) { m })); assertFalse(SwarmUi.canCreate("t", List(9) { m }))
+        assertTrue(SwarmUi.canCreate("t", List(128) { m })); assertFalse(SwarmUi.canCreate("t", List(129) { m }))
         assertEquals("""{"provider":"codex"}""", DSwarmPick("codex", "", " ").json().toString())
         assertEquals(setOf("provider", "model", "role"), DSwarmPick("claude", "opus", "critic").json().keySet())
     }

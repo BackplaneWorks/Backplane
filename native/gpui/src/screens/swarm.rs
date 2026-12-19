@@ -452,7 +452,7 @@ impl Backplane {
         });
 
         // the members: crisp 3px colored bar inside a clean line-bordered chip; a click opens the thread, × removes it
-        let chips = div().flex().flex_wrap().gap_2().px_3().py_2().border_b_1().border_color(c("line")).children(members.iter().enumerate().map(|(i, m)| {
+        let chips = div().id("swarm-members").max_h(crate::scale::tpx(112.)).overflow_y_scroll().flex().flex_wrap().gap_2().px_3().py_2().border_b_1().border_color(c("line")).children(members.iter().enumerate().map(|(i, m)| {
             let (thread, mstate) = (string(m, "thread"), string(m, "state"));
             let col = hex(&string(m, "color")).unwrap_or(c("rule"));
             let gone = mstate == "removed";
@@ -721,24 +721,24 @@ impl Backplane {
 
 // ---- New swarm ----
 
-/// What Start waits for, from the hub's own enable condition (`ok`: a topic, and two to eight members): None when Start is on, else the first thing
+/// What Start waits for, from the hub's own enable condition (`ok`: a topic, and 2 to 128 members): None when Start is on, else the first thing
 /// missing, in English (drawn through trs).
 pub fn start_waits(ns: &Value) -> Option<&'static str> {
     if ns["ok"] == true { return None }
     if string(ns, "topic").trim().is_empty() { return Some("Needs a topic") } // i18n-ok: drawn through trs in form
-    Some("Needs two to eight members") // i18n-ok: drawn through trs in form
+    Some("Needs 2 to 128 members") // i18n-ok: drawn through trs in form
 }
 
-/// The New swarm form over the main area, in the page column (as a project's page): topic, goal, seed; two to eight members, each an agent, a model and a
+/// The New swarm form over the main area, in the page column (as a project's page): topic, goal, seed; 2 to 128 members, each an agent, a model and a
 /// role; Cancel and Start, and beside a grey Start what it waits for. Every box and rule ends on the column's right edge.
 pub fn form(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, data: &Value) -> Option<AnyElement> {
     let ns = &data["newSwarm"]; if !ns.is_object() { return None }
     let c = |n: &str| theme::color(light, n);
     let can_rm = ns["canRemove"] == true;
     let rows: Vec<AnyElement> = arr(ns, "members").enumerate().map(|(i, m)| {
-        div().flex().gap_3().py_2().border_t_1().border_color(c("line"))
+        div().flex().flex_shrink_0().gap_3().py_2().border_t_1().border_color(c("line"))
             // the indent: the member's number, and its × under it, so the chips and the Role box end where the boxes above do
-            .child(div().w(px(22.)).flex_shrink_0().flex().flex_col().gap_1().child(div().text_color(c("faint")).child(format!("{}", i + 1)))
+            .child(div().w(crate::scale::tpx(32.)).flex_shrink_0().flex().flex_col().gap_1().child(div().text_color(c("faint")).child(format!("{}", i + 1)))
                 .children(can_rm.then(|| button(cx, light, format!("srow-del-{i}"), "×".into(), false, "swarm-row-del", i.to_string()))))
             .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(picks(cx, light, &format!("srow-{i}"), m, "swarm-row-provider", "swarm-row-model", &format!("{i}{SEP}")))
                 .children(machine_picks(cx, light, &format!("srow-{i}"), m, "swarm-row-machine", &format!("{i}{SEP}")))
@@ -820,8 +820,8 @@ mod tests {
     #[test] fn swarm_form_says_what_start_waits_for() {
         assert_eq!(start_waits(&json!({"ok": true, "topic": "Motor"})), None);
         assert_eq!(start_waits(&json!({"ok": false, "topic": "  "})), Some("Needs a topic"));
-        assert_eq!(start_waits(&json!({"ok": false, "topic": "Motor"})), Some("Needs two to eight members"));
-        for w in ["Needs a topic", "Needs two to eight members"] { assert!(crate::i18n::catalog().japanese(w).is_some(), "{w}"); }
+        assert_eq!(start_waits(&json!({"ok": false, "topic": "Motor"})), Some("Needs 2 to 128 members"));
+        for w in ["Needs a topic", "Needs 2 to 128 members"] { assert!(crate::i18n::catalog().japanese(w).is_some(), "{w}"); }
     }
     #[test] fn the_add_value_is_what_the_presenter_maps() {
         assert_eq!(add_value(&json!({"provider": "codex", "model": "gpt-6"}), " critic "), "add|codex|gpt-6|critic");

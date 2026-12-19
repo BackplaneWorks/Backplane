@@ -85,7 +85,7 @@ pub struct World {
     /// `RoomPostDeleted` lines not yet taken out of `room_lines`: (room, post id, the delete's own line). The posts are held as log lines, so the
     /// post's line is found in the log right after the line is applied (`sync_to`, which has the store). Never saved.
     #[serde(skip)] room_dead: Vec<(String, String, usize)>,
-    /// what the guards read of a room's newest posts (gate::KEEP of them), oldest first
+    /// what the guards read of a room's newest posts (gate::keep of them), oldest first
     #[serde(default)] pub room_meta: HashMap<String, std::collections::VecDeque<super::gate::PostMeta>>,
     /// a room's use against its budget: member posts, member turns started, member tokens (since the room was made)
     #[serde(default)] pub room_used: HashMap<String, super::gate::Budget>,
@@ -462,7 +462,8 @@ impl World {
                 if let (Some(room), Some(th)) = (self.rooms.get(s(e, "room")).map(|r| r.name.to_lowercase()), self.named(s(e, "from")).map(|b| b.thread.clone())) { if let Some(rt) = self.room_turns.get_mut(&th) { if rt.1.to_lowercase() == room { rt.1.clear() } } }
                 if let Some(r) = self.rooms.get_mut(s(e, "room")) { r.last = r.last.max(at) }
                 { let meta = post_meta(e); if !meta.person() && !meta.hub() { self.room_used.entry(s(e, "room").to_string()).or_default().posts += 1 }
-                  let q = self.room_meta.entry(s(e, "room").to_string()).or_default(); q.push_back(meta); while q.len() > super::gate::KEEP { q.pop_front(); } }
+                  let keep = super::gate::keep(self.rooms.get(s(e, "room")).filter(|r| r.swarm()).map_or(0, |r| r.members.len()));
+                  let q = self.room_meta.entry(s(e, "room").to_string()).or_default(); q.push_back(meta); while q.len() > keep { q.pop_front(); } }
                 self.room_lines.entry(s(e, "room").to_string()).or_default().push(self.line); if self.settings.get("mail.on").map_or(true, |v| v.as_ref() != "on") { self.mail.room_post(&id, s(e, "room"), s(e, "from"), s(e, "text"), at); } self.post_ids.insert(id); }
             "ConvSet" => { self.mail.conv_set(&id, s(e, "subject"), s(e, "kind"), super::mail::mailbox::lines_of(s(e, "parts")), s(e, "project"), super::mail::mailbox::lines_of(s(e, "tags")), at); }
             "MailPosted" => { self.mail.mail(super::mail::Hdr { id, conv: s(e, "conv").into(), from: s(e, "from").into(), to: s(e, "to").into(), kind: s(e, "kind").into(), r#ref: s(e, "ref").into(), want: s(e, "want").into(), head: s(e, "head").into(), size: n(e, "size"), at }); }

@@ -4610,7 +4610,7 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-swarm-spacer { flex: 1; }
 .bp-swarm-acts { display: flex; align-items: center; gap: 6px; }
 .bp-danger-text { color: var(--bad); }
-.bp-swarm-members { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+.bp-swarm-members { display: flex; flex-wrap: wrap; max-height: min(112px, 25vh); overflow-y: auto; overflow-wrap: anywhere; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--line); }
 .bp-swarm-chip { display: inline-flex; align-items: stretch; gap: 6px; padding-right: 6px; border: 1px solid var(--line); background: var(--raise); font-size: 12px; }
 .bp-swarm-chip.clickable { cursor: pointer; }
 .bp-swarm-chip.clickable:hover { background: var(--panel); }

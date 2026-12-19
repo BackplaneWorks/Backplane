@@ -591,7 +591,7 @@ export class SwarmView {
       acts.appendChild(btn);
     }
     const ended = swarmEnded(b.room.state);
-    if (!ended && this.cb.onAdd && b.members.filter((m) => m.state !== "removed").length < 8) {
+    if (!ended && this.cb.onAdd && b.members.filter((m) => m.state !== "removed").length < 128) {
       const addBtn = el("button", "bp-btn-ghost", trs("Add member"));
       addBtn.type = "button";
       addBtn.setAttribute("data-testid", "swarm-add-open");
