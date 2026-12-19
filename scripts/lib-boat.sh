@@ -45,9 +45,12 @@ bo_ready() {
 }
 bo_down() { mkdir -p "$(bo_dir)"; : > "$(bo_dir)/boat.down"; bo_say "$*; building locally (no offload for ${BP_BOAT_COOLDOWN:-300}s)"; }
 
-# bo_try CMD...: run CMD under the first free boat lease (BP_BOAT_IDX=N in its environment). 200 = every lease is taken (or CMD said "not this box": 200 too, and the next one is tried); 98 = CMD said the box was unavailable.
+# bo_try CMD...: run CMD under the first free boat lease (BP_BOAT_IDX=N in its environment). 200 = every lease is taken (or CMD said "not this box": 200 too, and the next one is tried); 98 = CMD said the box was unavailable; 95 = no box of the pool can hold this job.
 bo_try() { local d n=${BP_BOAT_POOL:-2} i rc key; d=$(bo_dir); mkdir -p "$d"
   key=$(bo_key "${@:2}")   # the boxes in the order of lib-boat-affinity.sh: warm for this job first, then from its home box round
+  # no box of the pool may run this job (each is marked unfit for it: the compiler was killed there): 95 at once, a failure with its reason,
+  # rather than "all taken" and a wait that no box would ever end
+  if [ "$n" -gt 0 ] && [ -z "$(bo_order "$d" "$n" "$key")" ]; then bo_say "no box of the pool ($n) can run this job ($key): the compiler was killed on each (BUILD_LOCK_DIR/boat.N.unfit/$key); failed without a result (a larger box: BP_BOAT_TYPE, scripts/boat-pool.sh)"; return 95; fi
   for i in $(bo_order "$d" "$n" "$key"); do flock -n -E 200 -o "$d/boat.$i" env BP_BOAT_IDX=$i BP_BOAT_KEY="$key" "$@"; rc=$?; [ "$rc" -ne 200 ] && return "$rc"; done; return 200; }
 
 # bo_box IDX: print the id of pool box bp-build-IDX, running (started, resumed or created from the snapshot)
