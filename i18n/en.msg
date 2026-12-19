@@ -2517,6 +2517,8 @@ gpui.c.kicad.closing.ask = KiCad is waiting for an answer before it closes: "{ti
 gpui.c.solid.load.big = Load it anyway
 gpui.c.solid.loading.big = Loading it anyway…
 gpui.c.solid.big.next = Loading it may take a while and a lot of memory.
+gpui.c.card.datasheet = Datasheet
+gpui.c.card.search.part = Search part
 
 # ---- gpui-d: setup, pairing, hubs, palette, picker, projects, composer, menus ----
 gpui.assets.missing = Assets missing in {dir}: {files}

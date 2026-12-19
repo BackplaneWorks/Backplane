@@ -2540,6 +2540,8 @@ gpui.c.kicad.closing.ask = KiCad は閉じる前に応答を待っています:�
 gpui.c.solid.load.big = それでも読み込む
 gpui.c.solid.loading.big = それでも読み込み中…
 gpui.c.solid.big.next = 読み込みには時間と多くのメモリがかかることがあります。
+gpui.c.card.datasheet = データシート
+gpui.c.card.search.part = 部品を検索
 
 # ---- gpui-d: setup, pairing, hubs, palette, picker, projects, composer, menus ----
 gpui.assets.missing = {dir} にアセットがありません: {files}

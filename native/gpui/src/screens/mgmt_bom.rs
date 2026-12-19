@@ -291,7 +291,7 @@ pub fn ask_ai_component_context(l: &Value, alts: Option<&[Value]>) -> String {
     }
     parts.join("\n\n")
 }
-fn url_encode_query(q: &str) -> String {
+pub(crate) fn url_encode_query(q: &str) -> String {
     let mut out = String::with_capacity(q.len());
     for b in q.bytes() {
         match b {

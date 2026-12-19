@@ -51,7 +51,7 @@ struct DesignInspector: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(DPick.rows(info).enumerated()), id: \.offset) { _, row in
+                    ForEach(Array(DPick.rows(info).filter { $0.0 != "datasheet" }.enumerated()), id: \.offset) { _, row in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             if !row.0.isEmpty { Text(Tr.t(row.0)).foregroundStyle(.secondary).frame(width: 80, alignment: .leading) }
                             if ["ref", "symbol", "net", "g"].contains(row.0) {
@@ -66,6 +66,16 @@ struct DesignInspector: View {
                                 }.accessibilityIdentifier("design.probe." + row.0)
                             } else { Text(row.1).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
                         }.font(.system(.footnote, design: .monospaced)).accessibilityIdentifier("data.viewer.info.row")
+                    }
+                    // the datasheet and a search for the part (issue #2581), in the system browser
+                    let links = DPick.links(info)
+                    if !links.isEmpty {
+                        HStack(spacing: 16) {
+                            ForEach(Array(links.enumerated()), id: \.offset) { _, l in
+                                Link(destination: l.1) { Label(l.0 ? Tr.k("gpui.c.card.datasheet") : Tr.k("gpui.c.card.search.part"), systemImage: l.0 ? "doc.text" : "magnifyingglass").frame(minHeight: 44) }
+                                    .accessibilityIdentifier(l.0 ? "data.viewer.info.datasheet" : "data.viewer.info.search")
+                            }
+                        }.font(.footnote)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 10)
             }

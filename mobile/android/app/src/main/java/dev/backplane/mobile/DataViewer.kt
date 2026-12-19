@@ -2112,8 +2112,17 @@ object Probe {
         val fs = info.substringBefore('\u0000').split(';').map { it.trim() }.filter { it.isNotEmpty() }
         val kind = fs.firstOrNull { '=' !in it }.orEmpty(); val ref = part(info)
         val head = listOf(kind, ref).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { fs.firstOrNull().orEmpty() }
-        val rest = fs.filter { '=' in it && !it.startsWith("ref=") && !it.startsWith("symbol=") && !it.startsWith("g=") }.joinToString(" · ") { it.substringBefore('=') + " " + it.substringAfter('=') }
+        val rest = fs.filter { '=' in it && !it.startsWith("ref=") && !it.startsWith("symbol=") && !it.startsWith("g=") && !it.startsWith("datasheet=") }.joinToString(" · ") { it.substringBefore('=') + " " + it.substringAfter('=') }
         return head to rest
+    }
+    /** A part's links (issue #2581), as the desktop's card (screens/viewer.rs `card_links`): its datasheet when the hub gave a web address, and a
+     *  search for its LCSC number, else its part number. (true: the datasheet, false: the search) to the address. */
+    fun links(info: String): List<Pair<Boolean, String>> = buildList {
+        val ds = field(info, "datasheet").trim()
+        if ((ds.startsWith("https://") || ds.startsWith("http://")) && ds.none { it.isWhitespace() }) add(true to ds)
+        val lcsc = field(info, "lcsc").trim(); val mpn = field(info, "mpn").trim()
+        val q = { t: String -> java.net.URLEncoder.encode(t, "UTF-8") }
+        if (lcsc.isNotEmpty()) add(false to "https://www.lcsc.com/search?q=${q(lcsc)}") else if (mpn.isNotEmpty()) add(false to "https://www.google.com/search?q=${q(mpn)}")
     }
 }
 
@@ -2127,6 +2136,10 @@ private fun ProbeCard(info: String, lit: Int, modifier: Modifier, close: () -> U
             Text(streamed(head), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (rest.isNotEmpty() || lit > 1) Text(streamed(listOf(rest, if (lit > 1) Msg.android_probe_lit(lit) else "").filter { it.isNotEmpty() }.joinToString(" · ")), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         } } }
+        val uri = androidx.compose.ui.platform.LocalUriHandler.current
+        for ((sheet, url) in Probe.links(info)) Box(Modifier.size(44.dp).clickable { runCatching { uri.openUri(url) } }.testTag(if (sheet) "viewer.info.datasheet" else "viewer.info.search"), contentAlignment = Alignment.Center) {
+            Icon(if (sheet) Icons.Default.Description else Icons.Default.Search, if (sheet) Msg.gpui_c_card_datasheet else Msg.gpui_c_card_search_part, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        }
         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { CopyButton(listOf(head, rest).filter { it.isNotEmpty() }.joinToString("\n"), tag = "viewer.info.copy", size = 18) }
         Box(Modifier.size(44.dp).clickable(onClick = close).testTag("viewer.info.close"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, Msg.common_close, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
     }

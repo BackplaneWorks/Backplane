@@ -263,7 +263,7 @@ fn symbol(out: &mut Vec<Item>, x: &Sx, key: &str, sig: u32, c: &Ctx) {
     let suf = suffix(units, unit);
     let rf = format!("{}{suf}", prop(x, "Reference"));
     let dnp = flag(x, "dnp");
-    let info: Info = Arc::from(format!("symbol{}{}{}{}{}{}", kv("ref", &rf), kv("value", prop(x, "Value")), kv("lib", id), kv("footprint", prop(x, "Footprint")), if dnp { ";dnp=yes" } else { "" }, tag(c.nets, key)));
+    let info: Info = Arc::from(format!("symbol{}{}{}{}{}{}{}", kv("ref", &rf), kv("value", prop(x, "Value")), kv("lib", id), kv("footprint", prop(x, "Footprint")), board::part_kv(x), if dnp { ";dnp=yes" } else { "" }, tag(c.nets, key)));
     let start = out.len();
     if let Some(lib) = m {
         for (pi, p) in lib.parts.iter().enumerate() {

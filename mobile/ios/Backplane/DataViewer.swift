@@ -709,6 +709,20 @@ enum DPick {
             return ("", f)
         }
     }
+    /// A part's links (issue #2581), as the desktop's card (screens/viewer.rs `card_links`): its datasheet when the hub gave a web address, and a
+    /// search for its LCSC number, else its part number. (true: the datasheet, false: the search) and the address.
+    static func links(_ info: String) -> [(Bool, URL)] {
+        let r = rows(info.components(separatedBy: "\u{0}").first ?? "")
+        let get = { (k: String) in (r.first { $0.0 == k }?.1 ?? "").trimmingCharacters(in: .whitespaces) }
+        var out: [(Bool, URL)] = []
+        let ds = get("datasheet")
+        if (ds.hasPrefix("https://") || ds.hasPrefix("http://")) && !ds.contains(where: { $0.isWhitespace }), let u = URL(string: ds) { out.append((true, u)) }
+        let q = { (t: String) in t.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.~"))) ?? "" }
+        let (lcsc, mpn) = (get("lcsc"), get("mpn"))
+        let s = !lcsc.isEmpty ? "https://www.lcsc.com/search?q=\(q(lcsc))" : !mpn.isEmpty ? "https://www.google.com/search?q=\(q(mpn))" : ""
+        if let u = URL(string: s), !s.isEmpty { out.append((false, u)) }
+        return out
+    }
 }
 
 // Board, Schematic and 3D: the hub's plot on the Metal view

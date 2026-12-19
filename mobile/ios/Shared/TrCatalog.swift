@@ -3001,6 +3001,8 @@ gpui.c.kicad.closing.ask	KiCad is waiting for an answer before it closes: "{titl
 gpui.c.solid.load.big	Load it anyway	それでも読み込む	Cargarlo de todos modos
 gpui.c.solid.loading.big	Loading it anyway…	それでも読み込み中…	Cargándolo de todos modos…
 gpui.c.solid.big.next	Loading it may take a while and a lot of memory.	読み込みには時間と多くのメモリがかかることがあります。	Cargarlo puede tardar y usar mucha memoria.
+gpui.c.card.datasheet	Datasheet	データシート	Hoja de datos
+gpui.c.card.search.part	Search part	部品を検索	Buscar pieza
 gpui.assets.missing	Assets missing in {dir}: {files}	{dir} にアセットがありません: {files}	Faltan recursos en {dir}: {files}
 gpui.connecting	Connecting…	接続中…	Conectando…
 gpui.connected	Connected	接続済み	Conectado
