@@ -35,6 +35,9 @@ else:
     sys.exit(97)
 
 out = {"stdout": 0, "stderr": 0}  # bytes already written, per stream
+# Recover quickly from one dropped attach. Keep the existing two minutes
+# of retry delays for a sustained outage (3 seconds of backoff, then 117).
+delays = (0.2, 0.4, 0.8, 1.6) + (3,) * 39
 fails = 0
 while True:
     p = subprocess.Popen(["boat", "--no-update", "exec", box, "--json", "--attach", str(pid)], stdout=subprocess.PIPE, text=True, bufsize=1)
@@ -53,15 +56,17 @@ while True:
                 fd = sys.stdout.buffer if t == "stdout" else sys.stderr.buffer
                 fd.write(data[skip:]); fd.flush()
                 out[t] += len(data) - skip
+                # Replayed bytes alone are not progress. Otherwise a transport
+                # repeatedly dropping after the same prefix retries forever.
+                fails = 0
             seen[t] = end
-            fails = 0
         elif t == "exit":
             done = True
             code = j.get("exitCode")
             sys.exit(code if code is not None else 128 + (j.get("signal") or 1))
     p.wait()
-    fails += 1
-    if fails > 40:
+    if fails >= len(delays):
         sys.stderr.write("boat-run: lost the connection to %s\n" % box)
         sys.exit(97)
-    time.sleep(3)
+    time.sleep(delays[fails])
+    fails += 1
