@@ -1704,6 +1704,7 @@ struct DataThreadView: View {
     @State private var findAt: Int?        // the current match in findRes.matches (ThreadFind)
     @FocusState private var findFocus: Bool
     @State private var openViewer = false
+    @State private var designSession = DesignSession()
     private let at: String?                // opened at this message (a search hit)
     private let onOpenProject: ((DProjectRoute) -> Void)?
     @State private var hintsDismissed = false
@@ -2174,6 +2175,11 @@ struct DataThreadView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 0) {
                     if client.streamer { StreamerBadge(compact: true) }
+                    if client.has("viewers") && !client.streamer {
+                        Button { openViewer = true } label: {
+                            Image(systemName: "square.grid.2x2").frame(width: 44, height: 44)
+                        }.accessibilityLabel(Tr.t("Viewer")).accessibilityIdentifier("data.thread.design")
+                    }
                     if let b = buy {
                         Button { startBuy() } label: {
                             Image(systemName: "cart").foregroundStyle(BackplaneDesign.accent).frame(width: 44, height: 44)
@@ -2188,7 +2194,7 @@ struct DataThreadView: View {
     private var threadDestinations: some View {
         threadNavigation
         .navigationDestination(isPresented: $openViewer) {
-            if let t = thread { DataViewerView(client: client, thread: t) }
+            if let t = thread { DataViewerView(client: client, thread: t, session: designSession) }
             else { DLoading(text: Tr.t("Loading…")) }
         }
         .sheet(isPresented: $finding) { DataFindInThread(client: client, thread: id) { m in finding = false; findGo = m } }

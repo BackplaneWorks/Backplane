@@ -1347,3 +1347,119 @@ extension XCUIElement {
     func tapIfThere() { if exists && isHittable { tap() } }
     func clearIfThere() { guard exists, let v = value as? String, !v.isEmpty else { return }; tap(); typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: v.count)) }
 }
+
+// A disposable data/1 hub with stand-in agents, a populated KiCad project and Gerbers.
+// This journey writes a review and sends a sketch. Require an explicit test thread.
+extension Journeys {
+    func test_design_review() throws {
+        d = Driver("design-review")
+        let thread = d.env["HUB_VIEWER_THREAD"] ?? ""
+        try XCTSkipIf(thread.isEmpty, "Set HUB_VIEWER_THREAD to a disposable stand-in thread")
+        defer { XCUIDevice.shared.orientation = .portrait; d.finish() }
+        d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": thread]
+        d.app.launch()
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        let skip = d.app.buttons["Skip"]
+        if skip.waitForExistence(timeout: 2) { skip.tap() }
+        func see(_ id: String) -> Bool {
+            d.step(id, timeout: 25, act: {}, expect: { self.d.el(id).exists })
+        }
+        func shot(_ name: String) { sleep(1); d.shot(name) }
+        func tap(_ id: String) { d.tap(d.el(id)) }
+        guard see("data.thread.design") else { return }
+        shot("thread")
+        d.app.buttons["data.thread.design"].firstMatch.tap()
+        guard see("data.vtab.Board") else { return }
+        tap("data.vtab.Board")
+        guard see("design.search") else { return }
+        tap("design.fit")
+        shot("board")
+        tap("data.viewer.boards")
+        shot("boards")
+        let selected = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.pick.'")).firstMatch
+        if selected.exists { selected.tap() }
+        guard see("design.search") else { return }
+        tap("data.viewer.layers")
+        shot("layers")
+        tap("data.viewer.layers")
+        tap("design.search")
+        guard see("design.query") else { return }
+        d.el("design.query").tap()
+        d.el("design.query").typeText("C101")
+        tap("design.locate")
+        guard see("data.viewer.info.close") else { return }
+        shot("inspect")
+        XCTAssertFalse(d.label("No matches").exists)
+        XCTAssertTrue(d.label("C101").exists)
+        tap("data.viewer.info.close")
+        tap("design.fit")
+        tap("mgmt.tab.bom")
+        guard see("mgmt.bom.filter") else { return }
+        shot("bom")
+        tap("mgmt.tab.checks")
+        guard see("mgmt.checks.rows") else { return }
+        shot("checks")
+        let finding = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'mgmt.checks.row.'")).firstMatch
+        if finding.exists { finding.tap(); shot("finding") }
+        if d.el("mgmt.close").exists { tap("mgmt.close") }
+        tap("data.vtab.Schematic")
+        guard see("data.viewer.sheets"), see("design.markup") else { return }
+        sleep(2)
+        shot("schematic")
+        if d.el("data.viewer.sheets").exists {
+            tap("data.viewer.sheets")
+            shot("sheets")
+            let child = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.pick.' AND identifier CONTAINS 'ampli_ht'")).firstMatch
+            if child.exists { child.tap(); sleep(2); shot("subsheet") }
+            else { d.app.swipeDown() }
+        }
+        tap("data.vtab.Board")
+        guard see("design.comment") else { return }
+        tap("design.fit")
+        tap("design.comment")
+        guard see("data.review.composer") else { return }
+        d.type(d.el("data.review.composer"), "Check clearance")
+        tap("data.review.add")
+        let pin = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'pin-'")).firstMatch
+        guard d.step("Anchored pin", act: {}, expect: { pin.exists }) else { return }
+        shot("pin")
+        pin.tap()
+        guard see("data.review.composer") else { return }
+        d.type(d.el("data.review.composer"), "Check here too")
+        tap("data.review.add")
+        shot("reply")
+        d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.review.resolve.'")).firstMatch.tap()
+        shot("resolved")
+        d.app.buttons["Done"].firstMatch.tap()
+        tap("design.markup")
+        guard see("design.review") else { return }
+        func location(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            d.app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        }
+        location(0.3, 0.55).press(forDuration: 0.2, thenDragTo: location(0.5, 0.46))
+        tap("design.tool.Arrow")
+        location(0.7, 0.65).press(forDuration: 0.2, thenDragTo: location(0.53, 0.56))
+        tap("design.tool.Pin")
+        location(0.5, 0.52).tap()
+        tap("design.tool.Polygon")
+        location(0.24, 0.59).press(forDuration: 0.2, thenDragTo: location(0.4, 0.65))
+        shot("markup")
+        tap("design.review")
+        guard see("design.send") else { return }
+        shot("send")
+        tap("design.send")
+        guard see("design.search") else { return }
+        tap("data.vtab.3D")
+        sleep(4)
+        shot("3d")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        shot("landscape")
+        tap("data.vtab.Board")
+        guard see("data.vtab.Gerbers") else { return }
+        tap("data.vtab.Gerbers")
+        guard see("data.viewer.layers") else { return }
+        sleep(2)
+        shot("gerbers")
+    }
+}

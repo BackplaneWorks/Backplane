@@ -21,14 +21,17 @@ private struct MgmtPill: View {
 }
 
 /// The strip under the board or schematic (the desktop's strip under the pane): a tab for each panel the hub has and this app draws (BOM, Checks,
-/// Plan), with the hub's badge; the open panel sits over the lower part of the screen, the drawing still in view above it (Plan takes the pane).
+/// Plan), with the hub's badge; the open panel fills the available height, leaving the strip accessible.
 /// `project`: what the panels are of; `home`: the viewer's project, a change of which closes the panel; `thread`: where a finding's fix is sent.
+typealias DesignLocate = (String, DesignFocus, String) -> Void
+
 struct DataMgmtStrip: View {
     @Bindable var client: DataClient
     let project: String
     var home: String = ""
     let thread: String
     @Binding var open: String
+    let locate: DesignLocate
 
     private struct Tab: Identifiable, Equatable { var id: String; var label: String }
 
@@ -62,7 +65,7 @@ struct DataMgmtStrip: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity).background(BackplaneDesign.background)
                 } else if !open.isEmpty {
                     DLine()
-                    DataMgmtPanel(client: client, id: open, thread: thread).containerRelativeFrame(.vertical) { h, _ in h * 0.5 }
+                    DataMgmtPanel(client: client, id: open, thread: thread, locate: locate)
                 }
                 DLine()
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -102,10 +105,11 @@ struct DataMgmtPanel: View {
     @Bindable var client: DataClient
     let id: String
     let thread: String
+    let locate: DesignLocate
     var body: some View {
         let _ = client.mgmtRev
         Group {
-            if id == "bom" { DataBomPanel(client: client) } else { DataChecksPanel(client: client, thread: thread) }
+            if id == "bom" { DataBomPanel(client: client, locate: locate) } else { DataChecksPanel(client: client, thread: thread, locate: locate) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(BackplaneDesign.background)
@@ -127,6 +131,8 @@ private struct BomLine: Identifiable, Equatable {
 // MARK: BOM: two-line rows (references and stock; quantity, value, package, MPN, price, class); a tap picks a line, Edit writes its MPN or DNP
 private struct DataBomPanel: View {
     @Bindable var client: DataClient
+    let locate: DesignLocate
+    @State private var shortages = false
     @State private var q = ""
     @State private var editing: BomLine?
     @State private var sel = ""
@@ -136,11 +142,11 @@ private struct DataBomPanel: View {
     var body: some View {
         if let d = client.mgmtObject("bom") {
             let lines = mObjs(d["lines"]).map(BomLine.init)
-            let shown = lines.filter { Mgmt.matches(q, refs: $0.refs, value: $0.value, footprint: $0.footprint, mpn: $0.mpn, fab: $0.fab, dnp: $0.dnp) }
+            let shown = lines.filter { (!shortages || (!$0.dnp && ["low", "out"].contains($0.stock?.kind ?? ""))) && Mgmt.matches(q, refs: $0.refs, value: $0.value, footprint: $0.footprint, mpn: $0.mpn, fab: $0.fab, dnp: $0.dnp) }
             let started = lines.contains { !$0.mpn.isEmpty || !$0.fab.isEmpty }
             VStack(alignment: .leading, spacing: 0) {
                 // what it holds, where from, the cost a board
-                HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 8) {
                     Text(Tr.gpui_mgmt_bom_summary(parts: mInt(d, "parts"), lines: lines.count)).dmono(11).foregroundStyle(BackplaneDesign.dim)
                     let live = mStr(d, "source") == "kicad"
                     MgmtPill(text: Tr.k(live ? "history.live" : "gpui.mgmt.bom.saved.state"), color: live ? BackplaneDesign.accent : BackplaneDesign.dim, line: live ? BackplaneDesign.accent : BackplaneDesign.line)
@@ -150,20 +156,25 @@ private struct DataBomPanel: View {
                     }
                     if mFlag(d, "paused") { Text(Tr.k("gpui.mgmt.bom.paused")).dmono(11).foregroundStyle(BackplaneDesign.faint) }
                     Spacer(minLength: 0)
-                }.lineLimit(1).padding(.horizontal, 12).padding(.vertical, 6)
+                }.lineLimit(1).padding(.horizontal, 12).padding(.vertical, 6) }
                 // where stock and prices come from (the hub's words)
                 let stockNote = mStr(d, "stock_note")
                 if !stockNote.isEmpty {
                     Text(Tr.t(stockNote)).dui(12).foregroundStyle(BackplaneDesign.faint).lineLimit(3).padding(.horizontal, 12).padding(.bottom, 4)
                 }
                 // a line's editor, in the panel (not a sheet over it): the drawing stays in view
-                if let ed = editing { DataBomEdit(client: client, line: ed) { editing = nil }.id(ed.id) }
+                if let ed = editing { ScrollView { DataBomEdit(client: client, line: ed) { editing = nil }.id(ed.id) } }
                 else {
+                    HStack {
                     TextField(Tr.k("gpui.mgmt.filter"), text: $q).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .padding(.horizontal, 10).frame(minHeight: 36).dbox().padding(.horizontal, 12).padding(.bottom, 6).accessibilityIdentifier("mgmt.bom.filter")
+                        .padding(.horizontal, 10).frame(minHeight: 44).dbox().accessibilityIdentifier("mgmt.bom.filter")
+                        Button { shortages.toggle() } label: {
+                            Image(systemName: shortages ? "exclamationmark.triangle.fill" : "exclamationmark.triangle").frame(width: 44, height: 44)
+                        }.accessibilityLabel(Tr.k("gpui.mgmt.bom.stock")).accessibilityAddTraits(shortages ? .isSelected : [])
+                    }.padding(.horizontal, 12).padding(.bottom, 6)
                 }
                 DLine()
-                ScrollView {
+                if editing == nil { ScrollView {
                     LazyVStack(spacing: 0) {
                         if lines.isEmpty { note(Tr.k("gpui.mgmt.bom.noparts")) } else if shown.isEmpty { note(Tr.k("gpui.mgmt.bom.nomatch")) }
                         ForEach(shown) { l in
@@ -171,7 +182,7 @@ private struct DataBomPanel: View {
                             DLine()
                         }
                     }
-                }.scrollDismissesKeyboard(.immediately).accessibilityIdentifier("mgmt.bom.rows")
+                }.scrollDismissesKeyboard(.immediately).accessibilityIdentifier("mgmt.bom.rows") }
             }
             // another board's BOM: no row of the last one stays picked or open
             .onChange(of: client.mgmtDigest) { _, _ in sel = ""; editing = nil }
@@ -185,34 +196,42 @@ private struct DataBomPanel: View {
     private func row(_ l: BomLine, started: Bool) -> some View {
         let faint = l.dnp ? BackplaneDesign.faint : BackplaneDesign.text
         let desc = ["\(l.qty)×", l.value, Mgmt.pkg(l.footprint)].filter { !$0.isEmpty }.joined(separator: " · ")
-        return Button { sel = sel == l.id ? "" : l.id } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 8) {
-                    Text(Mgmt.refsFit(l.refs, max: 18)).dmono(13, bold: true).foregroundStyle(faint).frame(maxWidth: .infinity, alignment: .leading)
-                    if l.dnp { MgmtPill(text: Tr.k("gpui.mgmt.bom.dnp"), color: BackplaneDesign.faint, line: BackplaneDesign.line) }
-                    else if let s = l.stock { Text(stockText(s)).dmono(12).foregroundStyle(mgmtTone(s.tone)) }
-                }
-                HStack(spacing: 8) {
-                    Text(desc).dmono(11).foregroundStyle(BackplaneDesign.dim)
-                    Group {
-                        if !l.mpn.isEmpty { Text(l.mpn).foregroundStyle(faint) }
-                        else if started && !l.dnp { Text(Tr.k("gpui.mgmt.bom.nompn")).foregroundStyle(BackplaneDesign.warn) }
-                        else { Text("") }
-                    }.dmono(11).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
-                    if !l.dnp, let p = l.price { Text(Mgmt.money(p)).dmono(11).foregroundStyle(BackplaneDesign.dim) }
-                    if !l.dnp && !l.cls.isEmpty { Text(Tr.t(l.cls)).dmono(10).foregroundStyle(BackplaneDesign.faint) }
-                }
-                if sel == l.id {
-                    Button(Tr.k("queue.edit")) { editing = l }.buttonStyle(DButton(compact: true)).padding(.top, 4).accessibilityIdentifier("mgmt.bom.row.edit")
+        return VStack(alignment: .leading, spacing: 0) {
+            Button { sel = sel == l.id ? "" : l.id } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(Mgmt.refsFit(l.refs, max: 22)).dmono(14, bold: true).foregroundStyle(faint)
+                        Spacer(minLength: 0)
+                        if l.dnp { MgmtPill(text: Tr.k("gpui.mgmt.bom.dnp"), color: BackplaneDesign.faint) }
+                        else if let s = l.stock {
+                            Text(Tr.k("gpui.mgmt.bom.stock") + " " + stockText(s)).dmono(12).foregroundStyle(mgmtTone(s.tone))
+                        }
+                    }
+                    Text(desc).dui(14).foregroundStyle(BackplaneDesign.dim)
+                    if !l.mpn.isEmpty { Text(l.mpn).dmono(13).foregroundStyle(faint) }
+                    else if !l.dnp { Text(Tr.k("gpui.mgmt.bom.nompn")).dmono(12).foregroundStyle(started ? BackplaneDesign.warn : BackplaneDesign.dim) }
+                    if !l.dnp {
+                        let price = [l.fab, l.price.map(Mgmt.money) ?? "", Tr.t(l.cls)].filter { !$0.isEmpty }.joined(separator: " · ")
+                        if !price.isEmpty { Text(price).dmono(12).foregroundStyle(BackplaneDesign.dim) }
+                    }
+                }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("mgmt.bom.row.\(l.id)")
+            if sel == l.id {
+                Text(l.footprint).dmono(12).textSelection(.enabled)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        Button(Tr.k("queue.edit")) { editing = l }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("mgmt.bom.row.edit")
+                        ForEach(l.refs, id: \.self) { ref in
+                            Button { locate("Board", DesignFocus(value: ref), "") } label: {
+                                Label(ref, systemImage: "scope").dmono(13).padding(.horizontal, 8).frame(minHeight: 44)
+                            }
+                        }
+                    }
                 }
             }
-            .lineLimit(1).padding(.horizontal, 12).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
-            .background(sel == l.id ? BackplaneDesign.panel : BackplaneDesign.background).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        // Android's long press: the line's editor
-        .contextMenu { Button { editing = l } label: { Label(Tr.k("queue.edit"), systemImage: "pencil") } }
-        .accessibilityIdentifier("mgmt.bom.row.\(l.id)")
+        }.padding(.horizontal, 12).background(sel == l.id ? BackplaneDesign.panel : BackplaneDesign.background)
+            .contextMenu { Button { editing = l } label: { Label(Tr.k("queue.edit"), systemImage: "pencil") } }
     }
 }
 
@@ -272,11 +291,13 @@ private struct MgmtRow: Identifiable {
     init(_ o: [String: Any]) { self.o = o }
 }
 
-// MARK: Checks: DRC/ERC and every other source, by rule, worst first; a tap picks a finding (and shows it in the open KiCad), "Fix with agent" sends it to the thread
+// MARK: Checks: DRC/ERC and every other source, by rule, worst first; a tap picks a finding (and shows it on the phone), "Fix with agent" sends it to the thread
 private struct DataChecksPanel: View {
     @Bindable var client: DataClient
     let thread: String
+    let locate: DesignLocate
     @State private var src = ""
+    @State private var pending: String?
     @State private var sel = ""
     @State private var said = ""
 
@@ -326,16 +347,42 @@ private struct DataChecksPanel: View {
         }
     }
 
+    private func jump(_ row: [String: Any]) async {
+        let id = mStr(row, "id"), project = client.mgmtProject
+        var offset = 0
+        do {
+            while pending == id && client.mgmtProject == project {
+                let page: DesignFindings = try await client.call("kicad.checks.list",
+                    ["project": project, "source": mStr(row, "source"), "rule": mStr(row, "rule"), "limit": 200, "offset": offset])
+                guard pending == id, client.mgmtProject == project, !Task.isCancelled else { return }
+                if let finding = page.findings.first(where: { $0.id == id }) {
+                    for anchor in finding.anchors {
+                        guard var target = anchor.focus else { continue }
+                        target.title = mStr(row, "title")
+                        let tab = anchor.doc == "sch" ? "Schematic" : anchor.doc == "file" ? "Gerbers" : "Board"
+                        locate(tab, target, anchor.sheet ?? "")
+                        return
+                    }
+                    break
+                }
+                offset += page.findings.count
+                if page.findings.isEmpty || offset >= page.total { break }
+            }
+        } catch { said = error.localizedDescription }
+    }
+
     private func finding(_ r: [String: Any]) -> some View {
         let id = mStr(r, "id"); let names = mStr(r, "names"); let title = mStr(r, "title"); let on = sel == id
         return VStack(alignment: .leading, spacing: 4) {
-            Button { sel = id; Task { await client.checksFocus(id) } } label: {
+            Button { sel = id; pending = id } label: {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(Tr.t(title)).dui(14).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(Tr.t(title)).dui(14).foregroundStyle(BackplaneDesign.text).multilineTextAlignment(.leading)
                     if !names.isEmpty { Text(names).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityIdentifier("mgmt.checks.row.\(id)")
-            if on {
+            }.buttonStyle(.plain).frame(minHeight: 44).accessibilityIdentifier("mgmt.checks.row.\(id)")
+                .task(id: pending) { if pending == id { await jump(r); if pending == id { pending = nil } } }
+            HStack {
+                if on && pending == id { ProgressView() }
                 Button(Tr.k("gpui.mgmt.checks.fix")) {
                     Task {
                         do {
@@ -343,7 +390,7 @@ private struct DataChecksPanel: View {
                             if !text.isEmpty && !thread.isEmpty { client.send(thread, text); said = Tr.k("android.mgmt.sent") }
                         } catch { said = Tr.t(error.localizedDescription) }
                     }
-                }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("mgmt.checks.fix.\(id)")
+                }.buttonStyle(DButton(compact: true)).frame(minHeight: 44).accessibilityIdentifier("mgmt.checks.fix.\(id)")
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 8).background(on ? BackplaneDesign.panel : BackplaneDesign.background)
