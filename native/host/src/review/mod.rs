@@ -151,7 +151,8 @@ fn newest_outputs_for(root: &Path, pcb: Option<&str>) -> (Option<checks::Outputs
 }
 
 /// The deterministic checkers that read only files (no kicad-cli): fab, bom, outputs, assembly, mech. `bom_lines` is the published BOM.
-fn run_files(home: &Path, root: &Path, bom_lines: &[Value], for_order: bool) -> (Vec<Finding>, Vec<String>) {
+/// `server`: the order server, asked only for an order that wants an option it learned later ("": there is none to ask).
+fn run_files(home: &Path, root: &Path, bom_lines: &[Value], for_order: bool, server: &str) -> (Vec<Finding>, Vec<String>) {
     let (fab_files, pcb, pcb_path) = read_files(root);
     let mut out: Vec<Finding> = vec![]; let mut skipped: Vec<String> = vec![];
     let c = fab::choice(root);
@@ -159,10 +160,24 @@ fn run_files(home: &Path, root: &Path, bom_lines: &[Value], for_order: bool) -> 
     // Check every part before export, even when there is no board or fab profile.
     // Use the same contract as order_quote, which checks the exported manifest.
     if for_order {
+        let mut offered = None;
         for (path, part) in &parsed {
             if part["order"] == false { continue }
             let kind = part["kind"].as_str().unwrap_or_default();
-            let bad = crate::settings::order::unknown_fab_options(kind, &part["options"]);
+            let mut bad = crate::settings::order::unknown_fab_options(kind, &part["options"]);
+            let later = crate::settings::order::later_options(kind, &part["options"]);
+            if !later.is_empty() {
+                match offered.get_or_insert_with(|| crate::settings::order::offered(home, server)) {
+                    Ok(has) => bad.extend(later.iter().filter(|k| !has.iter().any(|h| h == *k)).map(|k| k.to_string())),
+                    Err(why) => out.push(checks::finding(
+                        "fab", "error", "fab_order_options_unknown",
+                        format!("{path}: the order server could not be asked whether it takes these {kind} options: {}", later.join(", ")),
+                        format!("{why}."),
+                        vec![checks::file_anchor(path)],
+                        "Run the order review again once the order server answers. Keep the requirement.",
+                    )),
+                }
+            }
             if bad.is_empty() { continue }
             out.push(checks::finding(
                 "fab", "error", "fab_order_options",
@@ -672,7 +687,9 @@ async fn gather(hub: &Arc<Hub>, root: &Path, pro: &str, scope: &str, from: Insta
     let files = async {
         let (lines, open) = if pro.is_empty() { (vec![], None) } else { bom_lines(hub, pro, (!save).then_some(PartsWait { from, done })).await };
         let (home, r) = (hub.cfg.home.clone(), root.to_path_buf());
-        tokio::task::spawn_blocking(move || (run_files(&home, &r, &lines, for_order), open.filter(|_| may_be_assembled(&r)))).await.map_err(|_| "the review failed".to_string())
+        let server = if !for_order || hub.setting("order.enabled").await.as_deref() == Some("off") { String::new() }
+            else { crate::settings::fab::server_of(&hub.setting("order.server").await.unwrap_or_default()) };
+        tokio::task::spawn_blocking(move || (run_files(&home, &r, &lines, for_order, &server), open.filter(|_| may_be_assembled(&r)))).await.map_err(|_| "the review failed".to_string())
     };
     if save {
         let ((mut fs, mut skipped), _) = files.await?;
@@ -865,9 +882,20 @@ mod tests {
         put(root.join("b.fab.json"), r#"{"kind":"pcb","options":{"layers":4,"via_fill":"epoxy_filled","impedance":50,"impedance_tolerance_pct":10,"stackup":"example"}}"#);
         put(root.join("c.fab.json"), r#"{"kind":"hdi","options":{"via_fill":"epoxy_filled"}}"#);
         put(root.join("d.fab.json"), r#"{"kind":"pcb","order":false,"options":{"via_fill":"plugged"}}"#);
-        let (ordinary, _) = run_files(&home, &root, &[], false);
+        let (ordinary, _) = run_files(&home, &root, &[], false, "");
         assert!(ordinary.iter().all(|f| f.rule != "fab_order_options"));
-        let (fs, skipped) = run_files(&home, &root, &[], true);
+        // an order server that knows the later options has nothing against them; one that cannot be asked, or lacks them, does
+        let server = |keys: &str| {
+            let list = json!({"kinds": {"pcb": {"options": keys.split(' ').map(|k| json!({"key": k})).collect::<Vec<_>>()}}}).to_string();
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://{}", l.local_addr().unwrap());
+            std::thread::spawn(move || for mut c in l.incoming().flatten() { use std::io::{Read, Write}; let _ = c.read(&mut [0u8; 4096]);
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{list}", list.len()); });
+            url
+        };
+        let rule = |s: &str| run_files(&home, &root, &[], true, s).0.iter().filter(|f| f.rule.starts_with("fab_order_options")).map(|f| f.rule.clone()).collect::<Vec<_>>();
+        assert!(rule(&server("layers finish via_fill impedance impedance_tolerance_pct stackup")).is_empty());
+        assert_eq!(rule(""), ["fab_order_options_unknown"]);
+        let (fs, skipped) = run_files(&home, &root, &[], true, &server("layers finish"));
         let run = run_json(1, "order", "fp", &Value::Null, &fs, &skipped, 0);
         let mut cached = run.clone();
         cached["fingerprint"] = json!(crate::settings::order::fingerprint(&root));
@@ -963,7 +991,7 @@ mod tests {
         put(r.join("b/b.fab.json"), r#"{"kind":"pcb","name":"B","qty":5,"options":{"layers":2},"features":{"width_mm":30,"height_mm":20}}"#);
         put(r.join("mech/c.fab.json"), r#"{"kind":"3dp","name":"Case"}"#);
         let lines = vec![json!({"refs": ["R1"], "qty": 1, "mpn": "", "dnp": false})];
-        let (fs, sk) = run_files(&h, r, &lines, false);
+        let (fs, sk) = run_files(&h, r, &lines, false, "");
         let src = |s: &str| fs.iter().filter(|f| f.source == s).map(|f| f.rule.as_str()).collect::<Vec<_>>();
         assert!(src("fab").contains(&"fab_rules_section") && src("fab").contains(&"fab_limit"), "{:?}", src("fab"));
         assert_eq!(src("bom"), ["bom_no_mpn"]); assert_eq!(src("outputs"), ["outputs_none"]);
