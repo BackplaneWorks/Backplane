@@ -418,7 +418,7 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
         guard hiCount.0 + hiCount.1 > 0 else { return }
         // white on a dark page; on a light page white only fades the lit piece away, so there it is the accent blue
         let light = 0.299 * bg.x + 0.587 * bg.y + 0.114 * bg.z > 0.5
-        layer(cb, t, &u, color: light ? SIMD4(0.114, 0.435, 0.839, 1) : SIMD4(1, 1, 1, 0.8), caps: [(hiCaps, 0..<hiCount.0, 1)], tris: [(hiTris, 0..<hiCount.1, 1)])
+        layer(cb, t, &u, color: light ? SIMD4(1, 0.55, 0.02, 1) : SIMD4(1, 0.88, 0.2, 1), caps: [(hiCaps, 0..<hiCount.0, 1)], tris: [(hiTris, 0..<hiCount.1, 1)])
     }
 
     func draw(in view: MTKView) {
@@ -1070,9 +1070,10 @@ final class PlotCanvas: MTKView {
     func focus(_ b: SIMD4<Float>) {
         guard !three, bounds.width > 0, bounds.height > 0 else { return }
         fling = .zero
-        let size = SIMD2(Float(bounds.width), Float(bounds.height))
-        renderer.scale = max(fit, min(size.x / max(8000, b.z - b.x), size.y / max(8000, b.w - b.y)) * 0.62)
-        renderer.off = size * SIMD2(0.5, 0.34) - SIMD2(b.x + b.z, b.y + b.w) * renderer.scale / 2
+        var camera = viewport
+        camera.focus(b, minimum: fit * zmin)
+        renderer.scale = camera.scale
+        renderer.off = camera.offset
         fitted = true
         setNeedsDisplay()
     }

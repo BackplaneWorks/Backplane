@@ -16,6 +16,18 @@ struct DesignViewport {
         return CGPoint(x: CGFloat(p.x), y: CGFloat(p.y))
     }
 
+    /// Leave room for the plot tools and the inspector, even for board-wide nets.
+    mutating func focus(_ box: SIMD4<Float>, minimum: Float) {
+        let w = Float(size.width), h = Float(size.height)
+        let top = min(52, h * 0.24)
+        let bottom = min(245, h * 0.46) + 16
+        let usable = max(1, h - top - bottom)
+        let zoom = min(w / max(8000, box.z - box.x), usable / max(8000, box.w - box.y))
+        scale = max(minimum, zoom * 0.83)
+        let center = SIMD2(box.x + box.z, box.y + box.w) / 2
+        offset = SIMD2(w / 2, top + usable / 2) - center * scale
+    }
+
     var fields: [String: Any] {
         ["center": mm(CGPoint(x: size.width / 2, y: size.height / 2)),
          "scale": scale * 1000, "size": [size.width, size.height]]

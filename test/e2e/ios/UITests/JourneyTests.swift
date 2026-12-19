@@ -1394,7 +1394,7 @@ extension Journeys {
         shot("inspect")
         XCTAssertFalse(d.label("No matches").exists)
         XCTAssertTrue(d.label("C101").exists)
-        d.app.buttons["design.probe.net"].firstMatch.tap()
+        d.app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'HT'")).firstMatch.tap()
         guard see("data.viewer.info.close") else { return }
         shot("net")
         XCTAssertFalse(d.label("No matches").exists)
