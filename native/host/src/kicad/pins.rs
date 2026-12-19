@@ -31,6 +31,8 @@ pub struct Pin { pub platform: String, pub version: String, pub release: String,
 /// A verified document. `raw`: the envelope's bytes as fetched, which is what the cache keeps (it is verified again when read back).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Doc { pub sequence: u64, pub expires: u64, pub pins: Vec<Pin>, pub raw: Vec<u8>,
+    /// The signed body's bytes: what "the same document" means under one sequence, platforms this hub skips included.
+    pub body: Vec<u8>,
     /// Signed by the E2E's test key (feature `e2e-trust` only): its pins are all below rel's ceiling, so none is newer than a real compiled pin,
     /// and a test pin is compared with the installed runtime only.
     pub test: bool }
@@ -74,7 +76,7 @@ pub fn parse(body: &[u8]) -> Result<Doc, String> {
         install::check_fields(compiled.platform, &pin.version, &pin.release, &pin.asset, &pin.sha256, compiled.format).map_err(|e| format!("{plat}: {e}"))?;
         pins.push(pin);
     }
-    Ok(Doc { sequence, expires, pins, raw: vec![], test: false })
+    Ok(Doc { sequence, expires, pins, raw: vec![], body: body.to_vec(), test: false })
 }
 fn os_numbers(s: &str) -> Option<Vec<u32>> {
     let v: Vec<u32> = s.split('.').map(|x| (!x.is_empty() && x.len() <= 4).then(|| x.parse().ok()).flatten()).collect::<Option<_>>()?;
@@ -89,7 +91,7 @@ pub fn admit(prev: Option<&Doc>, new: Doc, now: u64) -> Result<Doc, String> {
     if new.expires <= now { return Err("the pin document has expired".into()) }
     if let Some(p) = prev {
         if new.sequence < p.sequence { return Err(format!("the pin document's sequence {} is below the last one seen ({})", new.sequence, p.sequence)) }
-        if new.sequence == p.sequence && (new.pins != p.pins || new.expires != p.expires) { return Err(format!("another pin document under sequence {}", new.sequence)) }
+        if new.sequence == p.sequence && (new.body != p.body || new.pins != p.pins || new.expires != p.expires) { return Err(format!("another pin document under sequence {}", new.sequence)) }
     }
     Ok(new)
 }
@@ -313,6 +315,11 @@ mod tests {
         assert!(admit(Some(&d4), d4.clone(), NOW).is_ok(), "the same one again");
         let other4 = open(&seal(&body(4, 2_000_000_000, serde_json::json!({"linux-x86_64": entry("linux-x86_64", later())})), &pair(3), "k1"), &keys()).unwrap();
         assert!(admit(Some(&d4), other4, NOW).unwrap_err().contains("another pin document"));
+        // the same pins this hub reads, but another entry for a platform it skips: still another document under that sequence
+        let skipped = |e: Value| open(&seal(&body(4, 2_000_000_000, serde_json::json!({"linux-x86_64": entry("linux-x86_64", feed()), "riscv64-linux": e})), &pair(3), "k1"), &keys()).unwrap();
+        let (a, b) = (skipped(entry("linux-x86_64", feed())), skipped(entry("linux-x86_64", later())));
+        assert_eq!(a.pins, b.pins);
+        assert!(admit(Some(&a), b, NOW).unwrap_err().contains("another pin document"));
         let old = open(&seal(&body(6, NOW - 1, serde_json::json!({})), &pair(3), "k1"), &keys()).unwrap();
         assert!(admit(Some(&d5), old.clone(), NOW).unwrap_err().contains("expired")); assert!(admit(None, old, NOW).is_err());
     }

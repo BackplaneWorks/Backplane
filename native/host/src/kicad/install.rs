@@ -945,7 +945,7 @@ mod tests {
         assert_eq!(pick("linux", "x86_64"), Some(&LINUX)); assert_eq!(pick("Linux", "amd64"), Some(&LINUX));
         assert_eq!(pick_on("macos", "aarch64", "26.0"), Some(&MAC)); assert_eq!(pick_on("Darwin", "arm64", "26.1"), Some(&MAC));
         assert_eq!(pick("windows", "x86_64"), Some(&WINDOWS)); assert_eq!(pick("MINGW64_NT-10.0", "x86_64"), Some(&WINDOWS));
-        assert_eq!(pick("linux", "aarch64"), None); assert_eq!(pick("macos", "x86_64"), None);
+        assert_eq!(pick("linux", "riscv64"), None); assert_eq!(pick("macos", "x86_64"), None);
         for p in [&LINUX, &MAC, &MAC_15, &WINDOWS] { assert_eq!(p.release, format!("backplane-kicad-v{}", p.version)); assert_eq!(p.asset, format!("backplane-kicad-{}-{}.{}", p.platform, p.version, p.format)); assert_eq!(p.sha256.len(), 64) }
     }
     /// #1871: Linux on ARM64 has its platform everywhere a pin is checked, and its compiled pin is offered once kicad-pin.py fills it in.
@@ -1008,8 +1008,8 @@ mod tests {
             ("linux", "x86_64", "stock", "", Offer), ("macos", "aarch64", "old", "", Offer), ("windows", "x86_64", "broken", "", Offer),
             ("linux", "x86_64", "missing", "failed", Offer), ("linux", "x86_64", "missing", "running", Wait), ("linux", "x86_64", "stock", "running", Wait),
             ("linux", "x86_64", "checking", "", Wait), ("linux", "x86_64", "", "", Wait),
-            ("linux", "aarch64", "missing", "", NoPackage), ("macos", "x86_64", "missing", "", NoPackage), ("linux", "aarch64", "stock", "", NoPackage), ("macos", "x86_64", "stock", "", NoPackage),
-            ("linux", "aarch64", "ok", "", Nothing), ("linux", "aarch64", "checking", "", Wait),
+            ("linux", "riscv64", "missing", "", NoPackage), ("macos", "x86_64", "missing", "", NoPackage), ("linux", "riscv64", "stock", "", NoPackage), ("macos", "x86_64", "stock", "", NoPackage),
+            ("linux", "riscv64", "ok", "", Nothing), ("linux", "riscv64", "checking", "", Wait),
         ];
         for (os, arch, status, state, want) in table { assert_eq!(decide(pick(os, arch), status, "", state), *want, "{os} {arch} {status} {state}"); }
     }
