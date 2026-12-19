@@ -287,12 +287,16 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     }
 
     // the picked piece, drawn bright over everything
-    func highlight(_ c: PlotChunk?, _ p: PlotChunk.Piece?) {
-        guard let c, let p else { hiCaps = nil; hiTris = nil; hiCount = (0, 0); hiLayer = -1; return }
-        hiCaps = buffer(Array(c.caps[(p.caps.lowerBound * 5)..<(p.caps.upperBound * 5)]))
-        hiTris = buffer(Array(c.tris[(p.tris.lowerBound * 6)..<(p.tris.upperBound * 6)]))
-        hiCount = (p.caps.count, p.tris.count * 3)
-        hiLayer = c.layer
+    func highlight(_ pieces: [(PlotChunk, PlotChunk.Piece)]) {
+        var caps = [Float](), tris = [Float]()
+        for (c, p) in pieces {
+            caps.append(contentsOf: c.caps[(p.caps.lowerBound * 5)..<(p.caps.upperBound * 5)])
+            tris.append(contentsOf: c.tris[(p.tris.lowerBound * 6)..<(p.tris.upperBound * 6)])
+        }
+        hiCaps = buffer(caps)
+        hiTris = buffer(tris)
+        hiCount = (caps.count / 5, tris.count / 2)
+        hiLayer = pieces.first?.0.layer ?? -1
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
@@ -638,6 +642,31 @@ final class PlotCanvas: MTKView {
     var onNote: (Double, Double) -> Void = { _, _ in }
     var onPin: (String) -> Void = { _ in }
     weak var cameraController: PlotCameraController?
+    private let ink = DesignInk()
+    private let location = UIImageView(image: UIImage(systemName: "scope", withConfiguration: UIImage.SymbolConfiguration(pointSize: 32, weight: .bold)))
+    var finding: [Float]? {
+        didSet {
+            guard finding != nil else { location.removeFromSuperview(); return }
+            location.tintColor = .systemRed
+            location.isUserInteractionEnabled = false
+            addSubview(location)
+            layoutPins()
+        }
+    }
+    var viewport: DesignViewport { DesignViewport(size: bounds.size, offset: renderer.off, scale: renderer.scale) }
+    func drawReview(_ draft: DesignDraft?) {
+        if ink.draft !== draft || (draft == nil && ink.superview != nil) {
+            ink.removeFromSuperview()
+            ink.draft = draft
+            if draft != nil {
+                fling = .zero
+                ink.frame = bounds
+                ink.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                addSubview(ink)
+            }
+        }
+        if draft != nil { ink.setNeedsDisplay() }
+    }
     private var pins: [ReviewPin] = []
     private var pinLanguage = ""
     private var pinViews: [String: UIButton] = [:]
@@ -677,7 +706,7 @@ final class PlotCanvas: MTKView {
         savePose(); stateKey = key; pendingPose = Self.poses[key]
         fitted = false; box = []; edge = []; solid = []; chunks = []
         renderer.load([], fresh: []); renderer.load(mesh: nil); renderer.load(parts: nil); renderer.slab([], color: 0)
-        renderer.highlight(nil, nil); renderer.hiddenBodies = []; fling = .zero; orbitVel = .zero; orbitTransition = nil; gestureEngine.reset()
+        renderer.highlight([]); renderer.hiddenBodies = []; fling = .zero; orbitVel = .zero; orbitTransition = nil; gestureEngine.reset()
     }
     private func restorePose() {
         guard let pose = pendingPose, bounds.width > 0 else { return }
@@ -729,6 +758,7 @@ final class PlotCanvas: MTKView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         super.touchesBegan(touches, with: event)
+        fling = .zero
         // Any finger down stops coasting inertia or an in-flight camera preset transition immediately.
         orbitVel = .zero
         orbitTransition = nil
@@ -916,7 +946,15 @@ final class PlotCanvas: MTKView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let sizeChanged = bounds.size != lastLayoutSize
+        let oldSize = lastLayoutSize
+        let sizeChanged = bounds.size != oldSize
+        if sizeChanged && fitted && !three && box.count == 4 && bounds.width > 0 && bounds.height > 0 && oldSize.width > 0 && oldSize.height > 0 {
+            let middle = SIMD2(Float(oldSize.width), Float(oldSize.height)) / 2
+            let center = (middle - renderer.off) / renderer.scale
+            let oldFit = margin * min(Float(oldSize.width) / max(1, box[2] - box[0]), Float(oldSize.height) / max(1, box[3] - box[1]))
+            if abs(renderer.scale - oldFit) < oldFit * 0.001 { renderer.scale = fit }
+            renderer.off = SIMD2(Float(bounds.width), Float(bounds.height)) / 2 - center * renderer.scale
+        }
         if sizeChanged { lastLayoutSize = bounds.size }
         if !fitted { if box.count < 4, solid.count == 6 { fitSolid(solid) } else { refit() } }
         if pendingPose != nil { restorePose(); setNeedsDisplay() }
@@ -1005,13 +1043,34 @@ final class PlotCanvas: MTKView {
     }
 
     // the picked piece ("chunk,info" of the held chunks), drawn bright
-    func mark(_ picked: String) {
-        let ps = picked.split(separator: ",").compactMap { Int($0) }
-        if ps.count == 2, ps[0] < chunks.count, let p = chunks[ps[0]].pieces.first(where: { $0.info == ps[1] }) {
-            renderer.highlight(chunks[ps[0]], p)
-        } else {
-            renderer.highlight(nil, nil)
+    func mark(_ picked: String, matches: [[Int]] = [], jump: Bool = false) {
+        let single = picked.split(separator: ",").compactMap { Int($0) }
+        let ids = matches.isEmpty ? [single] : matches
+        var wanted: [Int: Set<Int>] = [:]
+        for pair in ids where pair.count == 2 { wanted[pair[0], default: []].insert(pair[1]) }
+        var pieces: [(PlotChunk, PlotChunk.Piece)] = []
+        for (i, indices) in wanted where chunks.indices.contains(i) {
+            let chunk = chunks[i]
+            guard renderer.shown(chunk.layer) else { continue }
+            for piece in chunk.pieces where indices.contains(piece.info) { pieces.append((chunk, piece)) }
         }
+        renderer.highlight(pieces)
+        if jump, var b = pieces.first?.1.box {
+            for (_, p) in pieces {
+                b = SIMD4(min(b.x, p.box.x), min(b.y, p.box.y), max(b.z, p.box.z), max(b.w, p.box.w))
+            }
+            focus(b)
+        }
+        setNeedsDisplay()
+    }
+
+    func focus(_ b: SIMD4<Float>) {
+        guard !three, bounds.width > 0, bounds.height > 0 else { return }
+        fling = .zero
+        let size = SIMD2(Float(bounds.width), Float(bounds.height))
+        renderer.scale = max(fit, min(size.x / max(8000, b.z - b.x), size.y / max(8000, b.w - b.y)) * 0.62)
+        renderer.off = size * SIMD2(0.5, 0.34) - SIMD2(b.x + b.z, b.y + b.w) * renderer.scale / 2
+        fitted = true
         setNeedsDisplay()
     }
 
@@ -1212,6 +1271,7 @@ final class PlotCanvas: MTKView {
     }
 
     private func layoutPins() {
+        if let finding { location.center = viewport.screen(finding) }
         for p in pins {
             guard let b = pinViews[p.id] else { continue }
             b.isHidden = three
@@ -1225,6 +1285,7 @@ final class PlotCanvas: MTKView {
         super.setNeedsDisplay()
         guard renderer != nil else { return }
         layoutPins()
+        if ink.draft != nil { ink.setNeedsDisplay() }
         #if DEBUG
         if three {
             let o = renderer.orbit
@@ -1258,6 +1319,7 @@ final class PlotCanvas: MTKView {
         }
         var cands: [[String: Any]] = []
         for (ci, c) in chunks.enumerated() {
+            guard renderer.shown(c.layer) else { continue }
             if let face, !face.isEmpty, !face.contains(c.layer) { continue }
             for piece in c.pieces {
                 let b = piece.box
@@ -1329,6 +1391,11 @@ final class PlotCanvas: MTKView {
 }
 
 extension PlotCanvas: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let v = touch.view else { return true }
+        return v === self || (!v.isDescendant(of: ink) && !(v is UIControl))
+    }
+
     // Allow simultaneous pinch + pan ONLY among PlotCanvas's own gesture recognizers;
     // never share touches with parent ScrollViews, sheets, or UINavigationController's interactive pop.
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
@@ -1357,6 +1424,13 @@ struct PlotCanvasView: UIViewRepresentable {
     var sheet: (String) -> Void = { _ in }
     var onNote: (Double, Double) -> Void = { _, _ in }
     var onPin: (String) -> Void = { _ in }
+
+    var pins: [ReviewPin] = []
+    var draft: DesignDraft?
+    var highlights: [[Int]] = []
+    var focusID: UUID?
+    var focusPoint: [Float]?
+    var childSheets: [DSheet] = []
 
     func makeUIView(context: Context) -> UIView {
         guard let c = PlotCanvas(canvas: .zero) else {
@@ -1393,11 +1467,17 @@ struct PlotCanvasView: UIViewRepresentable {
             guard n.count == 4 else { return nil }
             return (s.value, [min(n[0], n[2]) * 1000, min(n[1], n[3]) * 1000, max(n[0], n[2]) * 1000, max(n[1], n[3]) * 1000])
         }
+        for child in childSheets {
+            let n = child.box.split(separator: " ").compactMap { Float($0) }
+            guard n.count == 4 else { continue }
+            c.sheetHits.append((child.file, n.map { $0 * 1000 }))
+        }
         c.onNote = onNote
         c.onPin = onPin
         c.cameraController = cameraController
         cameraController?.canvas = c
-        c.setPins(viewer.comments?.pins ?? [], lang: lang)
+        c.setPins(draft == nil ? (viewer.comments?.pins ?? pins) : [], lang: lang)
+        c.drawReview(draft)
         c.renderer.top = viewer.top
         c.renderer.bottom = viewer.bottom
         c.renderer.orbit.fov = viewer.fov
@@ -1411,6 +1491,7 @@ struct PlotCanvasView: UIViewRepresentable {
             c.renderer.liftLayer = viewer.lift ?? 255
             c.setNeedsDisplay()
         }
+        let changed = frame?.at != context.coordinator.shown || viewer.off != context.coordinator.hidden
         if let f = frame, f.at != context.coordinator.shown || (viewer.look ?? []) != context.coordinator.look {
             context.coordinator.shown = f.at
             context.coordinator.look = viewer.look ?? []
@@ -1439,15 +1520,27 @@ struct PlotCanvasView: UIViewRepresentable {
             context.coordinator.partsCount = parts?.groups.count ?? 0
             c.showParts(parts)
         }
-        if viewer.picked != context.coordinator.picked {
-            context.coordinator.picked = viewer.picked
-            c.mark(viewer.picked)
+        let state = context.coordinator
+        let jump = focusID != nil && focusID != state.focusID
+        if changed || jump || viewer.picked != state.picked || highlights != state.highlights {
+            state.picked = viewer.picked
+            state.hidden = viewer.off
+            state.highlights = highlights
+            state.focusID = focusID
+            c.finding = focusPoint
+            c.mark(viewer.picked, matches: highlights, jump: jump)
+            if jump, let p = focusPoint, p.count == 2 {
+                c.focus(SIMD4(p[0], p[1], p[0], p[1]) * 1000)
+            }
         }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     final class Coordinator {
+        var focusID: UUID?
+        var hidden: UInt32?
+        var highlights: [[Int]] = []
         var source = ""
         var shown: Date?
         var look: [UInt32] = []

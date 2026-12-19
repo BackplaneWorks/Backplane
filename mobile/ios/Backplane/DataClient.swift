@@ -558,6 +558,7 @@ final class DataClient {
         projects = []; threads = []; entries = [:]; older = [:]; loadedThreads = []; listsLoaded = false; open = nil; queues = [:]; queueError = [:]
         features = []; sections = []; groupsTo = []; sideTabs = []; bots = []; rooms = []; swarms = []
         needsSoundTracker.reset()
+        sheets = []; sheetsGen = 0
         mgmt = [:]; mgmtDigest = ""; mgmtProject = ""; mgmtAsked = ""; mgmtRev += 1
         if clearDisk, let k = link.flatMap({ Pairing.key($0) }) {
             try? FileManager.default.removeItem(at: Self.cacheURL(for: k))
@@ -921,7 +922,12 @@ final class DataClient {
         case "voice": voice.frame(o)
         case "plot": plots.receiveJSON(o) // why a view has nothing to show (the plots themselves come as binary frames)
         // a schematic's sheets (kicad/watch.rs `sheets`): the newest tree only (`gen` only grows)
-        case "sheets": let g = Int64(o["gen"] as? String ?? "") ?? 0; if g >= sheetsGen { sheetsGen = g; sheets = DSheet.rows(o["rows"] as? String ?? "") }
+        case "sheets":
+            let g = Int64(o["gen"] as? String ?? "") ?? 0
+            if g >= sheetsGen {
+                sheetsGen = g
+                sheets = DSheet.rows(o["rows"] as? String ?? "", boxes: o["boxes"] as? String ?? "", refs: o["refs"] as? String ?? "")
+            }
         case "star": star = DStarOffer.of(o["offer"])
         case "hub.restarting": if let t = HubRestart.restarting(o) { restarting = HubRestart.Note(text: t, heard: Date()); restartStrip() }
         case "telemetry.notice": telemetryNotice = DTelemetryNotice.of(o["notice"])

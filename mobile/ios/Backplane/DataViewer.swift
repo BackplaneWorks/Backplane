@@ -5,7 +5,7 @@ import WebKit
 
 // The viewer over a thread on the phone (the same tabs as the desktop's right rail and the Android app's DataViewer.kt): Board, Schematic, 3D, Mech, Files, Browser,
 // on the data/1 viewer requests (native/host/src/data/ext.rs). Plots and models arrive as the hub's own binary frames (DataClient routes them to `plots`)
-// and are drawn by the app's Metal view (PlotCanvasView: pinch, pan, orbit, tap to inspect). Written without a simulator run: compile-checked only.
+// and are drawn by the app's Metal view (PlotCanvasView: pinch, pan, orbit, tap to inspect).
 
 /// `file` and `line`: a link to a file (src/x.rs:12) opens the viewer at it
 struct DViewerRoute: Hashable { var id: String; var file = ""; var line = 0; var tab = "" }   // tab: the page to open on (the project page's Board / Schematic / 3D / Files)
@@ -51,18 +51,6 @@ struct DInfo: Decodable { var info: String
     enum CodingKeys: String, CodingKey { case info }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); info = c.str(.info) } }
 
-/// One sheet of the schematic on show: its depth in the hierarchy, whether it has none of its own, its name and its file.
-struct DSheet: Identifiable, Equatable { var depth: Int; var leaf: Bool; var name: String; var file: String; var id: String { file + "|" + name }
-    /// The sheets above row `i` (its parent's name, theirs...), outermost first, without the top sheet: "Power / Regulators" (the desktop's sheets.rs `path`).
-    static func path(_ sheets: [DSheet], _ i: Int) -> String {
-        guard sheets.indices.contains(i) else { return "" }
-        var d = sheets[i].depth; var up: [String] = []
-        for s in sheets[..<i].reversed() where s.depth < d { d = s.depth; if d == 0 { break }; up.append(s.name) }
-        return up.reversed().joined(separator: " / ")
-    }
-    /// The rows of a `sheets` message: `depth TAB leaf TAB name TAB file` a line (the desktop's plot.rs `sheet_rows`).
-    static func rows(_ text: String) -> [DSheet] { text.split(separator: "\n").compactMap { l in let f = l.split(separator: "\t", omittingEmptySubsequences: false).map(String.init); return f.count < 4 ? nil : DSheet(depth: Int(f[0]) ?? 0, leaf: f[1] == "1", name: f[2], file: f[3]) } }
-}
 /// A board's name (its file's stem) and the folder it is in, from the hub's label (`Nodes/NodeGimbal/X/X`): the name always shows whole.
 func boardName(_ label: String) -> (String, String) { if let i = label.lastIndex(of: "/") { return (String(label[label.index(after: i)...]), String(label[..<i])) }; return (label, "") }
 
@@ -154,7 +142,17 @@ private func plainViewer(open: String, source: String, picked: String, off: UInt
     return try? JSONDecoder().decode(Viewer.self, from: Data(j.utf8))
 }
 
+// Retained by the thread while the person returns to chat. A fresh thread gets its own session.
+@MainActor final class DesignSession {
+    var tab = ""
+    var board = ""
+    var sheet = ""
+    var drafts: [String: DesignDraft] = [:]
+}
+
 struct DataViewerView: View {
+    private let session: DesignSession?
+    @Environment(\.verticalSizeClass) private var verticalSize
     let client: DataClient
     let thread: DThread
     var openFile = ""
@@ -171,7 +169,33 @@ struct DataViewerView: View {
     @State private var sheetPick = ""
     @State private var choosing: String?
     @State private var mgmtOpen = ""
-    init(client: DataClient, thread: DThread, openFile: String = "", line: Int = 0, tab openTab: String = "") {
+    @State private var focus: DesignFocus?
+    @State private var drafts: [String: DesignDraft] = [:]
+
+    private func openSheet(_ file: String) {
+        target = nil
+        sheetPick = file == client.sheets.first?.file ? "" : file
+        if focus?.point != nil { focus = nil }
+    }
+
+    private func locate(_ page: String, _ spot: DesignFocus, _ sheet: String) {
+        mgmtOpen = ""
+        if page == "Schematic" {
+            let match = client.sheets.first { !$0.file.isEmpty && ($0.file == sheet || $0.name == sheet.split(separator: "/").last.map(String.init)) }
+            sheetPick = match?.file ?? ""
+        }
+        target = nil
+        var selected = spot
+        selected.page = page
+        focus = selected
+        tab = page
+        railState = railState.onLocalSelect()
+    }
+    init(client: DataClient, thread: DThread, openFile: String = "", line: Int = 0, tab openTab: String = "", session: DesignSession? = nil) {
+        self.session = session
+        _boardPick = State(initialValue: session?.board ?? "")
+        _sheetPick = State(initialValue: session?.sheet ?? "")
+        _drafts = State(initialValue: session?.drafts ?? [:])
         self.client = client; self.thread = thread; self.openFile = openFile; self.line = line
         // a linked file opens where it belongs: a board or schematic in its tab, a model in Mech, anything else previewed in Files
         let e = ext(openFile)
@@ -179,7 +203,8 @@ struct DataViewerView: View {
         _target = State(initialValue: e == "kicad_pcb" || e == "pcbdoc" ? ("Board", openFile) : e == "kicad_sch" || e == "schdoc" ? ("Schematic", openFile) : cadExt.contains(e) ? ("Mech", openFile) : nil)
         _railState = State(initialValue: ViewerRailState(threadId: thread.id))
         // a page asked for by name (the project page's buttons) is the person's own pick: the rail's reply keeps it
-        if !openTab.isEmpty && tabs.contains(openTab) { _tab = State(initialValue: openTab); _railState = State(initialValue: ViewerRailState(threadId: thread.id).onLocalSelect()) }
+        let initial = openTab.isEmpty ? session?.tab ?? "" : openTab
+        if !initial.isEmpty && tabs.contains(initial) { _tab = State(initialValue: initial); _railState = State(initialValue: ViewerRailState(threadId: thread.id).onLocalSelect()) }
     }
     var body: some View {
         let hasRail = client.has("rail")
@@ -228,17 +253,11 @@ struct DataViewerView: View {
                                 let out = railState.tap(item, currentTab: tab)
                                 railState = out.state
                                 if out.tabChanged {
+                                    mgmtOpen = ""
                                     if ViewerRail.isSplitDesignTab(out.tab) { lastDesignTab = out.tab }
-                                    if out.stopWatch {
-                                        Task {
-                                            try? await client.watch(thread.id, kind: "")
-                                            target = nil
-                                            tab = out.tab
-                                        }
-                                    } else {
-                                        target = nil
-                                        tab = out.tab
-                                    }
+                                    target = nil
+                                    tab = out.tab
+                                    if out.stopWatch { Task { try? await client.watch(thread.id, kind: "") } }
                                 }
                             } label: {
                                 VStack(spacing: 0) {
@@ -249,8 +268,8 @@ struct DataViewerView: View {
                                             DViewerRailBadgeView(badge: badge)
                                         }
                                     }
-                                    .padding(.horizontal, 14)
-                                    .frame(minHeight: 42)
+                                    .padding(.horizontal, 10)
+                                    .frame(minWidth: 44, minHeight: 42)
                                     Rectangle()
                                         .fill(active ? BackplaneDesign.accent : Color.clear)
                                         .frame(height: 2)
@@ -275,7 +294,7 @@ struct DataViewerView: View {
                 }
                 }
                 .overlay(alignment: .trailing) {
-                    LinearGradient(colors: [BackplaneDesign.panel.opacity(0), BackplaneDesign.panel], startPoint: .leading, endPoint: .trailing).frame(width: 24).allowsHitTesting(false)
+                    LinearGradient(colors: [BackplaneDesign.panel.opacity(0), BackplaneDesign.panel], startPoint: .leading, endPoint: .trailing).frame(width: 12).allowsHitTesting(false)
                 }
                 if gerbersToggle.visible {
                     Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)
@@ -299,6 +318,7 @@ struct DataViewerView: View {
                         }
                         .background(BackplaneDesign.panel)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .accessibilityIdentifier("data.vtab.Gerbers")
                     .accessibilityAddTraits(gerbersToggle.active ? [.isSelected] : [])
                 }
@@ -323,6 +343,7 @@ struct DataViewerView: View {
                         }
                         .background(BackplaneDesign.panel)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .accessibilityIdentifier("data.vtab.Split")
                     .accessibilityLabel(Tr.t("Split"))
                     .accessibilityAddTraits(splitToggle.active ? [.isSelected] : [])
@@ -372,16 +393,18 @@ struct DataViewerView: View {
                 DLine()
             }
             let board = files?.board(boardPick)
-            if let on = board, ["Board", "Schematic", "3D", "Split"].contains(tab) {
-                // the board on show, its name whole and its folder under it; Change lists every board of the project (the hub's list)
-                let bn = boardName(on.label)
-                DataPickerHead(what: Tr.t("Board"), name: bn.0, sub: bn.1) { choosing = "boards" }.accessibilityIdentifier("data.viewer.boards")
-            }
+            let pcbPath = target?.tab == "Board" ? target!.path : (board?.pcb ?? "")
             let schPath = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (board?.sch ?? "") : sheetPick)
-            if tab == "Schematic", client.sheets.count > 1 {
-                // the sheet on show (the hub's `sheets`, read from the board's top sheet); Change lists the hierarchy
-                let on = client.sheets.first { $0.file == schPath } ?? client.sheets[0]
-                DataPickerHead(what: Tr.t("Sheet"), name: on.name, sub: Tr.ios_viewer_sheets_n(n: client.sheets.count)) { choosing = "sheets" }.accessibilityIdentifier("data.viewer.sheets")
+            let pickerLayout = verticalSize == .compact ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            pickerLayout {
+                if let on = board, ["Board", "Schematic", "3D", "Split"].contains(tab) {
+                    let bn = boardName(on.label)
+                    DataPickerHead(what: Tr.t("Board"), name: bn.0, sub: bn.1) { choosing = "boards" }.accessibilityIdentifier("data.viewer.boards")
+                }
+                if tab == "Schematic", client.sheets.count > 1 {
+                    let on = client.sheets.first { $0.file == schPath } ?? client.sheets[0]
+                    DataPickerHead(what: Tr.t("Sheet"), name: on.name, sub: Tr.ios_viewer_sheets_n(n: client.sheets.count)) { choosing = "sheets" }.accessibilityIdentifier("data.viewer.sheets")
+                }
             }
             let shownTarget = target?.tab == tab ? target?.path : nil
             let panelsOf = PlanFloorplannerLogic.resolveMgmtProject(
@@ -394,25 +417,27 @@ struct DataViewerView: View {
                 switch tab {
                 case "Board":
                     ZStack(alignment: .bottom) {
-                        DataPlotTab(client: client, thread: thread, kind: "board", path: target?.tab == "Board" ? target!.path : (board?.pcb ?? ""), has: files == nil || !(files?.pcb ?? "").isEmpty || board != nil || target != nil, none: "No board in this project yet")
+                        DataPlotTab(client: client, thread: thread, kind: "board", path: pcbPath, has: files == nil || !(files?.pcb ?? "").isEmpty || board != nil || target != nil, none: "No board in this project yet", file: pcbPath.isEmpty ? files?.pcb ?? "" : pcbPath, root: files?.root ?? "", focus: $focus, drafts: $drafts)
+                            .id("board|" + pcbPath)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .allowsHitTesting(mgmtOpen.isEmpty)
+                            .padding(.bottom, client.has("mgmt") ? 44 : 0).allowsHitTesting(mgmtOpen.isEmpty).accessibilityHidden(!mgmtOpen.isEmpty)
                         if client.has("mgmt") {
-                            DataMgmtStrip(client: client, project: panelsOf, home: files?.root ?? "", thread: thread.id, open: $mgmtOpen)
+                            DataMgmtStrip(client: client, project: panelsOf, home: files?.root ?? "", thread: thread.id, open: $mgmtOpen, locate: locate)
                         }
                     }
                 case "Schematic":
                     ZStack(alignment: .bottom) {
-                        DataPlotTab(client: client, thread: thread, kind: "schematic", path: schPath, has: files == nil || !(files?.sch ?? "").isEmpty || board != nil || target != nil, none: "No schematic in this project yet", tree: board?.sch ?? "")
+                        DataPlotTab(client: client, thread: thread, kind: "schematic", path: schPath, has: files == nil || !(files?.sch ?? "").isEmpty || board != nil || target != nil, none: "No schematic in this project yet", tree: board?.sch ?? "", openSheet: openSheet, file: schPath.isEmpty ? files?.sch ?? "" : schPath, root: files?.root ?? "", focus: $focus, drafts: $drafts)
+                            .id("sch|" + schPath)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .allowsHitTesting(mgmtOpen.isEmpty)
+                            .padding(.bottom, client.has("mgmt") ? 44 : 0).allowsHitTesting(mgmtOpen.isEmpty).accessibilityHidden(!mgmtOpen.isEmpty)
                         if client.has("mgmt") {
-                            DataMgmtStrip(client: client, project: panelsOf, home: files?.root ?? "", thread: thread.id, open: $mgmtOpen)
+                            DataMgmtStrip(client: client, project: panelsOf, home: files?.root ?? "", thread: thread.id, open: $mgmtOpen, locate: locate)
                         }
                     }
                 // unknown files (no hub yet) still open the 3D view: it shows the model it showed last
-                case "3D": DataPlotTab(client: client, thread: thread, kind: "3d", path: board?.pcb ?? "", has: files == nil || !(files?.pcb ?? "").isEmpty || board != nil, none: "No board in this project yet")
-                case "Gerbers": DataPlotTab(client: client, thread: thread, kind: "gerbers", path: "", has: true, none: "No Gerber files in this project yet")
+                case "3D": DataPlotTab(client: client, thread: thread, kind: "3d", path: board?.pcb ?? "", has: files == nil || !(files?.pcb ?? "").isEmpty || board != nil, none: "No board in this project yet", focus: $focus, drafts: $drafts)
+                case "Gerbers": DataPlotTab(client: client, thread: thread, kind: "gerbers", path: "", has: true, none: "No Gerber files in this project yet", focus: $focus, drafts: $drafts)
                 case "Split": DataSplitTab(client: client, thread: thread, files: files, board: board)
                 case "Diff": DataDiffTab(client: client, thread: thread)
                 case "Review": DataReviewTab(client: client, thread: thread)
@@ -493,15 +518,22 @@ struct DataViewerView: View {
                 railState = railState.onFailure(req, hasRail: client.has("rail"))
             }
         }
-        .onDisappear { Task { try? await client.watch(thread.id, kind: "") } }
-        .onChange(of: boardPick) { _, _ in sheetPick = "" }
+        .onDisappear {
+            session?.tab = tab
+            session?.board = boardPick
+            session?.sheet = sheetPick
+            session?.drafts = drafts
+            Task { try? await client.watch(thread.id, kind: "") }
+        }
+        .onChange(of: boardPick) { _, _ in sheetPick = ""; focus = nil; mgmtOpen = "" }
+        .onChange(of: tab) { _, _ in mgmtOpen = ""; if let f = focus, f.point != nil && tab != f.page { focus = nil } }
         .sheet(isPresented: Binding(get: { choosing != nil }, set: { if !$0 { choosing = nil } })) {
             if choosing == "boards", let on = files?.board(boardPick) {
                 DataPickerList(title: Tr.t("Boards"), search: (files?.boards.count ?? 0) > 6, rows: (files?.boards ?? []).map { b in let (n, f) = boardName(b.label); return DataPickerRow(id: b.value, name: n, sub: [f, b.isDefault ? Tr.t("Default board") : ""].filter { !$0.isEmpty }.joined(separator: " · "), on: b.value == on.value, depth: 0) }) { v in boardPick = v; target = nil; choosing = nil }
             } else {
                 let cur = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (files?.board(boardPick)?.sch ?? "") : sheetPick)
                 let onFile = (client.sheets.first { $0.file == cur } ?? client.sheets.first)?.file ?? ""
-                DataPickerList(title: Tr.t("Sheets"), search: client.sheets.count > 10, rows: client.sheets.enumerated().map { i, s in DataPickerRow(id: s.file, name: s.name, sub: (s.file as NSString).lastPathComponent, on: s.file == onFile, depth: s.depth, path: DSheet.path(client.sheets, i)) }) { v in sheetPick = v == client.sheets.first?.file ? "" : v; target = nil; choosing = nil }
+                DataPickerList(title: Tr.t("Sheets"), search: client.sheets.count > 10, rows: client.sheets.enumerated().map { i, s in DataPickerRow(id: s.file, name: s.name, sub: (s.file as NSString).lastPathComponent, on: s.file == onFile, depth: s.depth, path: DSheet.path(client.sheets, i)) }) { v in openSheet(v); choosing = nil }
             }
         }
     }
@@ -574,9 +606,8 @@ struct DataPickerHead: View {
                 }
                 Spacer(minLength: 0)
                 Text(Tr.t("Change")).dmono(12, bold: true).foregroundStyle(BackplaneDesign.accent)
-            }.padding(.horizontal, 12).padding(.vertical, 8).contentShape(Rectangle())
-        }.buttonStyle(.plain)
-        DLine()
+            }.padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(.plain).overlay(alignment: .bottom) { DLine() }
     }
 }
 /// `path`: a sheet's parent path ("Power / Regulators"), shown in place of `sub` while a search lists the rows flat.
@@ -625,7 +656,7 @@ enum DPick {
         return (n(b, "c")!, n(b, "p")!)
     }
     static func rows(_ info: String) -> [(String, String)] {
-        info.replacingOccurrences(of: "\u{0}", with: ";").split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.prefix(10).map { f in
+        info.replacingOccurrences(of: "\u{0}", with: ";").split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.map { f in
             if let e = f.firstIndex(of: "=") { return (String(f[..<e]), String(f[f.index(after: e)...])) }
             return ("", f)
         }
@@ -642,6 +673,21 @@ struct DataPlotTab: View {
     let none: String
     /// The schematic whose sheets the hub reads (a picked board's top sheet; "" the project's own).
     var tree: String = ""
+    var openSheet: (String) -> Void = { _ in }
+    var file = ""
+    var root = ""
+    @Binding var focus: DesignFocus?
+    @Binding var drafts: [String: DesignDraft]
+    @State private var pins: [ReviewPin] = []
+    @State private var note: DesignNote?
+    @State private var searching = false
+    @State private var hits: [[Int]] = []
+    @State private var jump: UUID?
+    @State private var point: [Float]?
+    @State private var refresh = 0
+    private var relative: String { DesignFocus.relative(file, root: root) }
+    private var reviewing: Bool { !thread.id.hasPrefix("project-home-") && !relative.isEmpty && comparing.isEmpty }
+
     @Environment(\.colorScheme) private var scheme
     @State private var layers: DLayers?
     @State private var refs: [DRef]?
@@ -656,18 +702,22 @@ struct DataPlotTab: View {
         let head = three ? "0|" : kind == "schematic" ? "1|" : "0|"
         let frame = client.plots.frame.flatMap { $0.key.hasPrefix(head) ? $0 : nil }
         let mesh = three ? client.plots.mesh.flatMap { $0.key.hasPrefix("2|") ? $0 : nil } : nil
+        let draft = reviewing ? frame.flatMap { drafts[$0.key] } : nil
         let parts = mesh.flatMap { client.plots.parts.parts($0.key) }
         let present = Set(frame?.chunks.map { $0.layer } ?? [])
         let bits = present.filter { $0 >= 0 && $0 < 32 }.reduce(UInt32(0)) { $0 | (1 << UInt32($1)) }
         ZStack(alignment: .topLeading) {
             if let v = plainViewer(open: three ? "3d" : kind, source: kind + "|" + path, picked: picked, off: layers?.off ?? 0, dim: layers?.dim ?? 0, lift: layers?.lift ?? 255, light: scheme == .light) {
-                PlotCanvasView(frame: (frame?.none.isEmpty ?? true) ? frame : nil, mesh: mesh, parts: parts, scope: thread.id, viewer: v, cameraController: three ? cameraController : nil, pick: { p in
+                PlotCanvasView(frame: (frame?.none.isEmpty ?? true) ? frame : nil, mesh: mesh, parts: parts, scope: thread.id, viewer: v, cameraController: cameraController, pick: { p in
                     // the canvas says what lies under the finger as candidates; the smallest is what the tap means. Nothing there: deselect.
+                    clearPick()
                     guard let (at, idx) = DPick.best(p), let f = frame else { info = ""; picked = ""; return }
                     picked = "\(at),\(idx)"
-                    Task { let t = await client.info(f.key, at: at, idx: idx); if picked == "\(at),\(idx)" { info = t.isEmpty ? "piece \(at),\(idx)" : t } }
-                })
-                .ignoresSafeArea(.container, edges: .bottom)
+                    Task { let t = await client.info(f.key, at: at, idx: idx); if client.plots.frame?.at == f.at && picked == "\(at),\(idx)" { info = t.isEmpty ? "piece \(at),\(idx)" : t } }
+                }, sheet: openSheet, onNote: { x, y in
+                    if reviewing { note = DesignNote(x: x, y: y) }
+                }, onPin: { note = DesignNote(parent: $0) }, pins: reviewing ? pins : [], draft: draft,
+                    highlights: hits, focusID: jump, focusPoint: point, childSheets: kind == "schematic" ? DSheet.children(client.sheets, of: path.isEmpty ? (client.sheets.first?.file ?? file) : path) : [])
                 .accessibilityIdentifier("data.viewer.surface")
                 .accessibilityValue([frame?.key, mesh?.mesh == nil ? nil : mesh?.key].compactMap { $0 }.joined(separator: "\n")) // what is on show, by the hub's keys (the switch tests read it)
             }
@@ -692,34 +742,56 @@ struct DataPlotTab: View {
             else if !say.isEmpty { Text(Tr.t(say)).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity) }
             else if three && (mesh?.mesh == nil || mesh?.decoding == true) { DLoading(text: Tr.t("Loading 3D model…")) }
             else if frame == nil && !three { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-            if !three && !present.isEmpty && client.features.contains("layers"), let l = layers {
-                HStack(spacing: 6) {
-                    chip(Tr.t(l.layerHead), id: "data.viewer.layers", on: l.layerMode > 0) { refs = nil; menu.toggle() }
-                    if kind != "gerbers" {
-                        if comparing.isEmpty {
-                            chip(Tr.t("Compare"), id: "data.viewer.compare", on: refs != nil) { menu = false; if refs != nil { refs = nil } else { Task { refs = await client.refs(thread.id) } } }
-                        } else {
-                            chip(Tr.t("Close compare"), id: "data.viewer.compare.close", on: true) { close() }
-                        }
-                    }
-                }.padding(8)
-                if menu { DataLayerMenu(layers: l, present: present) { a, v in act(a, v, bits) }.padding(.top, 44).padding(.leading, 8) }
-                if let rows = refs { DataRefMenu(rows: rows) { c in refs = nil; open(c) }.padding(.top, 44).padding(.leading, 8) }
+            if let draft {
+                DesignMarkupBar(client: client, thread: thread.id, camera: cameraController, layers: layers, draft: draft) {
+                    drafts[draft.key] = nil
+                }
+            } else if !three, let frame, !present.isEmpty {
+                controls(frame, bits: bits, present: present)
             }
-            if !info.isEmpty {
-                // a card over the viewer's foot: the viewer keeps its size and camera
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack { Text(Tr.t("PICKED")).font(.system(.caption, design: .monospaced).bold()).foregroundStyle(BackplaneDesign.accent); Spacer(); Button(Tr.t("close")) { info = ""; picked = "" }.font(.caption).accessibilityIdentifier("data.viewer.info.close") }
-                    ForEach(Array(DPick.rows(info).enumerated()), id: \.offset) { _, r in
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            if !r.0.isEmpty { Text(Tr.t(r.0)).foregroundStyle(.secondary).frame(width: 84, alignment: .leading) }
-                            Text(r.1).textSelection(.enabled).lineLimit(2)
-                        }.font(.system(.footnote, design: .monospaced)).accessibilityElement(children: .combine).accessibilityIdentifier("data.viewer.info.row")
-                    }
-                }.padding(10).background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(.secondary.opacity(0.4)))
-                .accessibilityElement(children: .contain).accessibilityIdentifier("data.viewer.info")
-                .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            if kind == "schematic", let focus, focus.name == "ref", hits.isEmpty, !info.isEmpty,
+               let other = client.sheets.first(where: { $0.refs.contains(focus.value) }), other.file != file {
+                Button { openSheet(other.file) } label: {
+                    Label(Tr.k("viewer.sheet.open") + " · " + other.name, systemImage: "arrow.turn.down.right")
+                        .padding(.horizontal, 12).frame(minHeight: 44).background(BackplaneDesign.panel)
+                }.padding(.top, 54)
             }
+            if !info.isEmpty && draft == nil && !menu && refs == nil {
+                GeometryReader { geo in
+                    DesignInspector(info: info, source: frame?.key ?? "") { next in
+                        clearPick()
+                        focus = next
+                    }
+                    .frame(maxWidth: 470).frame(height: info.contains(";") ? min(245, geo.size.height * 0.46) : min(112, geo.size.height * 0.45))
+                    .padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                }
+            }
+        }
+        .sheet(isPresented: $searching) {
+            DesignSearch { next in clearPick(); focus = next }
+        }
+        .sheet(item: $note, onDismiss: { refresh += 1 }) { n in
+            NavigationStack {
+                DataCommentsPage(client: client, thread: thread, anchor: n, file: relative, kind: kind)
+                    .navigationTitle(Tr.k("review.comments")).navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button(Tr.k("tour.done")) { note = nil } } }
+            }.presentationDetents([.medium, .large])
+        }
+        .task(id: "\(relative)|\(thread.updatedAt)|\(refresh)|\(reviewing)|\(client.conn == .online)") {
+            guard reviewing, client.conn == .online else { pins = []; return }
+            guard let all = try? await client.comments(thread.id), !Task.isCancelled else { return }
+            let replies = Dictionary(grouping: all, by: \.parent)
+            pins = all.filter { $0.parent.isEmpty && DesignFocus.relative($0.file, root: root) == relative }.map {
+                ReviewPin(id: $0.id, x: $0.x, y: $0.y, resolved: $0.resolved, count: replies[$0.id]?.count ?? 0)
+            }
+        }
+        .task(id: ProbeRequest(at: frame?.at, focus: focus)) {
+            guard let frame, !three, frame.none.isEmpty, draft == nil else { return }
+            if focus == nil {
+                if jump != nil { hits = []; info = ""; jump = nil; point = nil }
+                return
+            }
+            await probe(frame)
         }
         .background(BackplaneDesign.view)
         .task(id: kind + "|" + path + "|\(has)|\(client.conn == .online)") {
@@ -729,18 +801,89 @@ struct DataPlotTab: View {
         }
         .task(id: "\(kind)|\(path)|\(bits)") { if !three && bits != 0 { act("", "", bits) } }
     }
+    private struct ProbeRequest: Equatable { var at: Date?; var focus: DesignFocus? }
+
+    private func clearPick() {
+        focus = nil
+        info = ""
+        picked = ""
+        hits = []
+        point = nil
+        jump = nil
+    }
+
+    private func probe(_ frame: PlotFrame) async {
+        guard let focus else { return }
+        if let p = focus.point {
+            guard focus.page == (kind == "board" ? "Board" : kind == "gerbers" ? "Gerbers" : "Schematic") else { return }
+            hits = []
+            point = p
+            jump = focus.id
+            info = focus.title
+            return
+        }
+        do {
+            let result: DesignMatches = try await client.call("viewer.probe", ["key": frame.key, "name": focus.name, "value": focus.probeValue])
+            guard !Task.isCancelled, client.plots.frame?.at == frame.at else { return }
+            point = nil
+            hits = result.matches
+            jump = focus.id
+            guard let first = hits.first, first.count == 2 else { info = Tr.k("gpui.no.matches") + " · " + focus.value; return }
+            let detail = await client.info(frame.key, at: first[0], idx: first[1])
+            if !Task.isCancelled { info = detail.isEmpty ? focus.value : detail }
+        } catch { if !Task.isCancelled { info = error.localizedDescription } }
+    }
+
+    @ViewBuilder private func controls(_ frame: PlotFrame, bits: UInt32, present: Set<Int>) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 0) {
+                if let l = layers {
+                    chip(Tr.t(l.layerHead), id: "data.viewer.layers", on: l.layerMode > 0 || menu) { refs = nil; menu.toggle() }
+                }
+                Button { cameraController.fit() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44) }
+                    .accessibilityLabel(Tr.k("viewer.fit")).accessibilityIdentifier("design.fit")
+                if kind != "gerbers" {
+                    Button { menu = false; refs = nil; searching = true } label: { Image(systemName: "magnifyingglass").frame(width: 44, height: 44) }
+                        .accessibilityLabel(Tr.k("common.search")).accessibilityIdentifier("design.search")
+                    if reviewing {
+                        Button { menu = false; refs = nil; clearPick(); drafts[frame.key] = DesignDraft(key: frame.key) } label: {
+                            Image(systemName: "pencil.and.scribble").frame(width: 44, height: 44)
+                        }.accessibilityLabel(Tr.k("gpui.redline.open")).accessibilityIdentifier("design.markup")
+                        Button {
+                            if let c = cameraController.canvas {
+                                let m = c.viewport.mm(CGPoint(x: c.bounds.midX, y: c.bounds.midY))
+                                note = DesignNote(x: Double(m[0]), y: Double(m[1]))
+                            }
+                        } label: { Image(systemName: "bubble.left").frame(width: 44, height: 44) }
+                            .accessibilityLabel(Tr.k("native.review.comment")).accessibilityIdentifier("design.comment")
+                    }
+                    if comparing.isEmpty {
+                        chip(Tr.t("Compare"), id: "data.viewer.compare", on: refs != nil) { menu = false; if refs != nil { refs = nil } else { Task { refs = await client.refs(thread.id) } } }
+                    } else {
+                        chip(Tr.t("Close compare"), id: "data.viewer.compare.close", on: true) { close() }
+                    }
+                }
+            }.background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.control))
+        }.fixedSize(horizontal: false, vertical: true).padding(6)
+        if menu, let layers { DataLayerMenu(layers: layers, present: present) { a, v in act(a, v, bits) }.padding(.top, 54).padding(.leading, 6) }
+        if let rows = refs { DataRefMenu(rows: rows) { c in refs = nil; open(c) }.padding(.top, 54).padding(.leading, 6) }
+    }
     private func chip(_ label: String, id: String, on: Bool, _ tap: @escaping () -> Void) -> some View {
         Button(action: tap) { Text(label).dui(13, weight: .medium).foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.text).padding(.horizontal, 12).frame(minHeight: 36).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1)) }
             .accessibilityIdentifier(id)
     }
     /// A press: the hub answers what it does; a comparison on show keeps its marks to the active layer.
-    private var layerKind: String { kind == "gerbers" ? "board" : kind }
     private func act(_ action: String, _ value: String, _ present: UInt32) {
         Task {
-            guard let r = await client.layers(layerKind, present: present, own: layers?.own ?? 0, focus: layers?.focus ?? "", action: action, value: value) else { return }
+            let own = layers?.own ?? 0, focus = layers?.focus ?? ""
+            var result = await client.layers(kind, present: present, own: own, focus: focus, action: action, value: value)
+            if result == nil && kind == "gerbers" {
+                result = await client.layers("board", present: present, own: own, focus: focus, action: action, value: value)
+            }
+            guard let r = result else { return }
             let moved = (layers?.layerBits ?? 0) != r.layerBits
             layers = r
-            if moved && !comparing.isEmpty { try? await client.compare(thread.id, kind: layerKind, commit: comparing, bits: r.layerBits, path: path) }
+            if moved && !comparing.isEmpty { try? await client.compare(thread.id, kind: kind, commit: comparing, bits: r.layerBits, path: path) }
         }
     }
     private func open(_ commit: String) {
@@ -759,20 +902,20 @@ struct DataLayerMenu: View {
     let act: (String, String) -> Void
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
                 if layers.layerModes {
                     HStack(spacing: 4) {
                         ForEach(Array([Tr.k("viewer.layers.all"), Tr.k("viewer.layers.dim"), Tr.k("viewer.layers.only")].enumerated()), id: \.offset) { i, label in
-                            Button { act("mode", String(i)) } label: { Text(label).font(.system(.footnote, design: .monospaced)).foregroundStyle(layers.layerMode == i ? BackplaneDesign.accent : .primary).padding(.horizontal, 8).padding(.vertical, 3).overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(layers.layerMode == i ? BackplaneDesign.accent : .secondary.opacity(0.4))) }
+                            Button { act("mode", String(i)) } label: { Text(label).font(.system(.footnote, design: .monospaced)).foregroundStyle(layers.layerMode == i ? BackplaneDesign.accent : .primary).padding(.horizontal, 8).frame(minHeight: 44).overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(layers.layerMode == i ? BackplaneDesign.accent : .secondary.opacity(0.4))) }
                                 .accessibilityIdentifier("data.layer.mode.\(i)")
                         }
                     }
                 }
                 ForEach((layers.layerList + layers.layerMarks).filter { present.contains($0.layer) }, id: \.layer) { l in
                     HStack(spacing: 10) {
-                        Button { act("toggle", String(l.layer)) } label: { Rectangle().fill(l.on ? BackplaneDesign.accent : Color.clear).frame(width: 14, height: 14).overlay(Rectangle().stroke(.secondary.opacity(0.5))) }
+                        Button { act("toggle", String(l.layer)) } label: { Rectangle().fill(l.on ? BackplaneDesign.accent : Color.clear).frame(width: 18, height: 18).overlay(Rectangle().stroke(.secondary.opacity(0.5))).frame(width: 44, height: 44).contentShape(Rectangle()) }.accessibilityLabel(l.name).accessibilityAddTraits(l.on ? .isSelected : [])
                             .accessibilityIdentifier("data.layer.box.\(l.layer)")
-                        Button { act("pick", String(l.layer)) } label: { Text(l.name).font(.system(.footnote, design: .monospaced)).foregroundStyle(l.active ? BackplaneDesign.accent : .primary) }
+                        Button { act("pick", String(l.layer)) } label: { Text(l.name).font(.system(.footnote, design: .monospaced)).foregroundStyle(l.active ? BackplaneDesign.accent : .primary).frame(minHeight: 44).contentShape(Rectangle()) }
                             .accessibilityIdentifier("data.layer.name.\(l.layer)")
                     }
                 }
@@ -1984,11 +2127,11 @@ struct EditorMenu: View {
                         defer { preparing = false }
                         if link {
                             let reply = try? await client.call("files.reveal", ["thread": thread, "path": path, "how": "editor-uri-link"], as: EditorReply.self)
-                            guard let relative = reply?.relative else { failure = "Could not resolve the file."; return }
+                            guard let relative = reply?.relative else { failure = Tr.k("ios.file.unread"); return }
                             sharePath = relative
                         } else { sharePath = path }
                         share = await client.fileBytes(thread, sharePath)
-                        if share == nil { failure = "Could not read the file." }
+                        if share == nil { failure = Tr.k("ios.file.unread") }
                     }
                 }
             }
@@ -2002,13 +2145,13 @@ struct EditorMenu: View {
             }
         }.accessibilityLabel(Tr.k("editor.open")).disabled(preparing)
         .alert(Tr.k("editor.open"), isPresented: Binding(get: { !failure.isEmpty }, set: { if !$0 { failure = "" } })) {
-            Button("OK") { failure = "" }
+            Button(Tr.k("native.common.ok")) { failure = "" }
         } message: { Text(verbatim: failure) }
         .sheet(isPresented: Binding(get: { share != nil }, set: { if !$0 { share = nil } })) {
             if let share {
                 let name = String(sharePath.split(separator: "/").last ?? "file")
                 ShareLink(item: DSharedFile(name: name, data: share), preview: SharePreview(name)) {
-                    Label("Share " + name, systemImage: "square.and.arrow.up")
+                    Label(Tr.k("ios.share") + " " + name, systemImage: "square.and.arrow.up")
                 }.presentationDetents([.medium])
             }
         }
@@ -2332,9 +2475,14 @@ struct DReportReply: Decodable { var report: DReport
 struct DTicked: Decodable { var ticked: DReport
     enum CodingKeys: String, CodingKey { case ticked }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); ticked = try c.decode(DReport.self, forKey: .ticked) } }
-struct DComment: Decodable, Identifiable { var id: String; var text: String; var by: String; var parent: String; var resolved: Bool
-    enum CodingKeys: String, CodingKey { case id, text, by, parent, resolved }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); text = c.str(.text); by = c.str(.by); parent = c.str(.parent); resolved = c.bool(.resolved) } }
+struct DComment: Decodable, Identifiable {
+    var file: String; var x: Double; var y: Double
+    var id: String; var text: String; var by: String; var parent: String; var resolved: Bool
+    enum CodingKeys: String, CodingKey { case id, text, by, parent, resolved, file, x, y }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); text = c.str(.text); by = c.str(.by); parent = c.str(.parent); resolved = c.bool(.resolved)
+        file = c.str(.file); x = (try? c.decode(Double.self, forKey: .x)) ?? 0; y = (try? c.decode(Double.self, forKey: .y)) ?? 0
+    }
+}
 struct DGitText: Decodable { var text: String
     enum CodingKeys: String, CodingKey { case text }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); text = (try? c.decode(String.self, forKey: .text)) ?? "" } }
@@ -2579,37 +2727,92 @@ struct DataReportPage: View {
 struct DataCommentsPage: View {
     let client: DataClient
     let thread: DThread
+    var anchor: DesignNote?
+    var file = ""
+    var kind = ""
+    @Environment(\.dismiss) private var dismiss
     @State private var list: [DComment]?
     @State private var draft = ""
+    @State private var reply = ""
+    @State private var busy = false
     @State private var err = ""
+    private var parent: String { anchor?.parent ?? reply }
+
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: 10) {
                     if !err.isEmpty { Text(Tr.t(err)).foregroundStyle(BackplaneDesign.bad).font(.footnote) }
-                    if let l = list {
-                        if l.isEmpty { Text(Tr.t("No comments yet. Add one below; the agent reads the open ones with its next message.")).font(.footnote).foregroundStyle(.secondary) }
-                        ForEach(l.filter { $0.parent.isEmpty }) { c in
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack { Text((c.by.isEmpty ? Tr.t("you") : c.by) + (c.resolved ? " · " + Tr.t("resolved") : "")).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary); Spacer()
-                                    Button(streamed(Tr.t(c.resolved ? "reopen" : "resolve"))) { Task { try? await client.comment(thread.id, c.resolved ? "reopen" : "resolve", ["id": c.id]); await load() } }.font(.caption).accessibilityIdentifier("data.review.resolve." + c.id) }
-                                Text(c.text).font(.system(.footnote, design: .monospaced))
-                                ForEach(l.filter { $0.parent == c.id }) { r in Text("↳ " + r.text).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary) }
-                            }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(c.resolved ? Color.secondary.opacity(0.3) : BackplaneDesign.accent.opacity(0.6)))
+                    if let anchor, anchor.parent.isEmpty {
+                        Text(file).dmono(13)
+                        Text(Tr.native_review_place(x: String(format: "%.2f", anchor.x), y: String(format: "%.2f", anchor.y))).dmono(13)
+                    } else if let l = list {
+                        if l.isEmpty { Text(Tr.k("ios.review.comments.none")).font(.footnote).foregroundStyle(.secondary) }
+                        ForEach(l.filter { $0.parent.isEmpty && (anchor == nil || $0.id == parent) }) { c in
+                            comment(c, all: l)
                         }
-                    } else { ProgressView() }
+                    } else if err.isEmpty { ProgressView() }
                 }.padding(12)
-            }.accessibilityIdentifier("data.review.comments")
+            }.refreshable { await load() }.accessibilityIdentifier("data.review.comments")
             Divider()
+            if !reply.isEmpty {
+                HStack {
+                    Text(list?.first { $0.id == reply }?.text ?? "").lineLimit(1).font(.caption)
+                    Spacer()
+                    Button(Tr.k("common.cancel")) { reply = "" }
+                }.padding(.horizontal, 12)
+            }
             HStack {
-                TextField(Tr.t("A review comment"), text: $draft, axis: .vertical).dmono(13).padding(8).dbox().accessibilityIdentifier("data.review.composer")
-                Button(Tr.t("Add")) { let t = draft; draft = ""; Task { do { try await client.comment(thread.id, "add", ["text": t]) } catch { err = error.localizedDescription }; await load() } }
-                    .buttonStyle(DButton(primary: true)).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityIdentifier("data.review.add")
+                TextField(Tr.k("ios.review.comment.field"), text: $draft, axis: .vertical).lineLimit(1...5)
+                    .dmono(14).padding(8).frame(minHeight: 44).dbox().accessibilityIdentifier("data.review.composer")
+                Button(Tr.k(parent.isEmpty ? "common.add" : "review.reply")) { add() }
+                    .buttonStyle(DButton(primary: true)).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .accessibilityIdentifier("data.review.add")
             }.padding(8).background(BackplaneDesign.panel)
         }
-        .task { await load() }
+        .disabled(busy)
+        .task(id: thread.updatedAt) { if anchor?.parent.isEmpty != true { await load() } }
     }
-    private func load() async { do { list = try await client.comments(thread.id) } catch { err = error.localizedDescription } }
+
+    private func comment(_ c: DComment, all: [DComment]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text((c.by.isEmpty ? Tr.t("you") : c.by) + (c.resolved ? " · " + Tr.k("ios.review.resolved") : "")).dmono(12).foregroundStyle(.secondary)
+            if !c.file.isEmpty { Text(c.file + " · " + Tr.native_review_place(x: String(format: "%.2f", c.x), y: String(format: "%.2f", c.y))).dmono(11).foregroundStyle(.secondary) }
+            Text(c.text).font(.body).textSelection(.enabled)
+            ForEach(all.filter { $0.parent == c.id }) { r in Text("↳ " + r.text).font(.footnote).foregroundStyle(.secondary) }
+            HStack(spacing: 24) {
+                if anchor == nil { Button(Tr.k("review.reply")) { reply = c.id }.frame(minHeight: 44) }
+                Button(Tr.k(c.resolved ? "ios.review.reopen" : "ios.review.resolve")) {
+                    perform(c.resolved ? "reopen" : "resolve", ["id": c.id])
+                }.frame(minHeight: 44).accessibilityIdentifier("data.review.resolve." + c.id)
+            }
+        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox()
+    }
+
+    private func add() {
+        var p: [String: Any] = ["text": draft, "parent": parent]
+        if let anchor, parent.isEmpty {
+            p["file"] = file; p["x"] = anchor.x; p["y"] = anchor.y; p["kind"] = kind
+        }
+        perform("add", p)
+    }
+    private func perform(_ op: String, _ extra: [String: Any]) {
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await client.comment(thread.id, op, extra)
+                if op == "add" {
+                    draft = ""; reply = ""
+                    if anchor?.parent.isEmpty == true { dismiss(); return }
+                }
+                await load()
+            } catch { err = error.localizedDescription }
+        }
+    }
+    private func load() async {
+        do { list = try await client.comments(thread.id); err = "" } catch { err = error.localizedDescription }
+    }
 }
 
 /// An address as typed: with a scheme it is as it is; a local or numeric host (localhost, 127.x, 10.x, 192.168.x, host:port) is http, anything else https.

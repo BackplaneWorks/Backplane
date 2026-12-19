@@ -1,0 +1,120 @@
+import Foundation
+
+/// The plot uses µm, UIKit uses points and both review APIs use design mm (Y down).
+struct DesignViewport {
+    var size: CGSize
+    var offset: SIMD2<Float>
+    var scale: Float
+
+    func mm(_ point: CGPoint) -> [Float] {
+        let p = (SIMD2(Float(point.x), Float(point.y)) - offset) / (scale * 1000)
+        return [p.x, p.y]
+    }
+
+    func screen(_ mm: [Float]) -> CGPoint {
+        let p = SIMD2(mm[0], mm[1]) * (scale * 1000) + offset
+        return CGPoint(x: CGFloat(p.x), y: CGFloat(p.y))
+    }
+
+    var fields: [String: Any] {
+        ["center": mm(CGPoint(x: size.width / 2, y: size.height / 2)),
+         "scale": scale * 1000, "size": [size.width, size.height]]
+    }
+}
+
+struct DesignMark {
+    enum Tool: String, CaseIterable {
+        case pen = "Pen", arrow = "Arrow", pin = "Pin", box = "Box", zone = "Polygon"
+    }
+    let tool: Tool
+    var points: [[Float]]
+    var intent: String { tool == .zone ? "Keepout" : "Issue" }
+    var color: Int { tool == .zone ? 0xffaa22 : 0xff465a }
+    var fields: [String: Any] {
+        ["tool": tool.rawValue, "points": points, "intent": intent, "color": color, "stroke_px": 2.6]
+    }
+}
+
+struct DesignFocus: Equatable, Identifiable {
+    let id = UUID()
+    var name = "ref"
+    var value = ""
+    var source = ""
+    var point: [Float]?
+    var title = ""
+    var page = ""
+
+    var probeValue: String {
+        source.isEmpty || name == "ref" ? value : source + "\u{1}" + value
+    }
+
+    static func relative(_ file: String, root: String) -> String {
+        let path = file.replacingOccurrences(of: "\\", with: "/")
+        let prefix = root.replacingOccurrences(of: "\\", with: "/") + "/"
+        return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+    }
+}
+
+struct DesignMatches: Decodable { let matches: [[Int]] }
+
+struct DesignFindings: Decodable {
+    struct Anchor: Decodable {
+        let doc: String
+        let reference, net, sheet: String?
+        let x, y: Float?
+        var focus: DesignFocus? {
+            if let x, let y { return DesignFocus(point: [x, y]) }
+            if let reference, !reference.isEmpty { return DesignFocus(value: reference) }
+            if let net, !net.isEmpty { return DesignFocus(name: "net", value: net) }
+            return nil
+        }
+    }
+    struct Finding: Decodable { let id: String; let anchors: [Anchor] }
+    let findings: [Finding]
+    let total: Int
+}
+
+/// One sheet of the schematic on show: its depth in the hierarchy, whether it has none of its own, its name and its file.
+struct DSheet: Identifiable, Equatable { var depth: Int; var leaf: Bool; var name: String; var file: String; var box = ""; var refs = Set<String>(); var id: String { file + "|" + name }
+    /// The sheets above row `i` (its parent's name, theirs...), outermost first, without the top sheet: "Power / Regulators" (the desktop's sheets.rs `path`).
+    static func path(_ sheets: [DSheet], _ i: Int) -> String {
+        guard sheets.indices.contains(i) else { return "" }
+        var d = sheets[i].depth; var up: [String] = []
+        for s in sheets[..<i].reversed() where s.depth < d { d = s.depth; if d == 0 { break }; up.append(s.name) }
+        return up.reversed().joined(separator: " / ")
+    }
+    /// The hub sends pre-order rows and one list of boxes per parent, in child order.
+    static func rows(_ text: String, boxes: String = "", refs: String = "") -> [DSheet] {
+        func table(_ text: String) -> [String: [String]] {
+            var result = [String: [String]]()
+            for line in text.split(separator: "\n") {
+                let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
+                if let key = fields.first { result[String(key)] = fields.dropFirst().map(String.init) }
+            }
+            return result
+        }
+        let rectangles = table(boxes), names = table(refs).mapValues { Set($0) }
+        var result = [DSheet]()
+        var stack: [(file: String, next: Int)] = []
+        for line in text.split(separator: "\n") {
+            let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            guard f.count >= 4, let depth = Int(f[0]), (0...stack.count).contains(depth) else { continue }
+            stack.removeLast(stack.count - depth)
+            var row = DSheet(depth: depth, leaf: f[1] == "1", name: f[2], file: f[3])
+            row.refs = names[row.file] ?? []
+            if depth > 0 {
+                let parent = stack[depth - 1]
+                if let cells = rectangles[parent.file], cells.indices.contains(parent.next) { row.box = cells[parent.next] }
+                stack[depth - 1].next += 1
+            }
+            stack.append((row.file, 0))
+            result.append(row)
+        }
+        return result
+    }
+    static func children(_ rows: [DSheet], of file: String) -> [DSheet] {
+        guard let index = rows.firstIndex(where: { $0.file == file }) else { return [] }
+        let depth = rows[index].depth
+        return rows.dropFirst(index + 1).prefix { $0.depth > depth }.filter { $0.depth == depth + 1 && !$0.leaf }
+    }
+}

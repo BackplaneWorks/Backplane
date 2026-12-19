@@ -103,6 +103,7 @@ run reply-draft ReplyDraftTests.swift "" ReplyDraft.swift
 run skill-pills SkillPillsTests.swift "$ROOT/test/fixtures/skill_pills.json" SkillPills.swift
 run message-delete MessageDeleteTests.swift "" MessageDelete.swift
 run mgmt-logic MgmtLogicTests.swift "" MgmtLogic.swift
+run design-review DesignReviewTests.swift "" DesignReview.swift
 run viewer-rail ViewerRailTests.swift "" ViewerRail.swift
 run hub-restart HubRestartTests.swift "" HubRestart.swift
 run link-grammar LinkGrammarTests.swift "" DataLinkGrammar.swift
