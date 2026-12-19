@@ -110,8 +110,7 @@ final class DataClient {
     private(set) var settledBusy: Set<String> = []
     let plots = PlotStore()
     /// The sheets of the schematic on show (the hub's `sheets`), top first.
-    var sheets: [DSheet] = []
-    var sheetsGen: Int64 = 0
+    var hierarchy = DesignHierarchy()
     let voice = VoiceModel()
     let machines = MachinesModel()
     let notify = NotifyModel()
@@ -558,7 +557,7 @@ final class DataClient {
         projects = []; threads = []; entries = [:]; older = [:]; loadedThreads = []; listsLoaded = false; open = nil; queues = [:]; queueError = [:]
         features = []; sections = []; groupsTo = []; sideTabs = []; bots = []; rooms = []; swarms = []
         needsSoundTracker.reset()
-        sheets = []; sheetsGen = 0
+        hierarchy = DesignHierarchy()
         mgmt = [:]; mgmtDigest = ""; mgmtProject = ""; mgmtAsked = ""; mgmtRev += 1
         if clearDisk, let k = link.flatMap({ Pairing.key($0) }) {
             try? FileManager.default.removeItem(at: Self.cacheURL(for: k))
@@ -883,6 +882,7 @@ final class DataClient {
             guard (o["proto"] as? String)?.hasPrefix("data/") == true else { failure = "This hub does not speak the phone data protocol (update it)."; lost(g, failure); return }
             inflater = (o["z"] as? String) == "deflate" ? RawInflater() : nil
             features = Set((o["features"] as? [String]) ?? [])
+            hierarchy = DesignHierarchy()
             let incomingEpoch = o["epoch"] as? String
             if let ep = incomingEpoch, !ep.isEmpty {
                 if !hubEpoch.isEmpty && hubEpoch != ep {
@@ -921,13 +921,7 @@ final class DataClient {
         case "d": push(o)
         case "voice": voice.frame(o)
         case "plot": plots.receiveJSON(o) // why a view has nothing to show (the plots themselves come as binary frames)
-        // a schematic's sheets (kicad/watch.rs `sheets`): the newest tree only (`gen` only grows)
-        case "sheets":
-            let g = Int64(o["gen"] as? String ?? "") ?? 0
-            if g >= sheetsGen {
-                sheetsGen = g
-                sheets = DSheet.rows(o["rows"] as? String ?? "", boxes: o["boxes"] as? String ?? "", refs: o["refs"] as? String ?? "")
-            }
+        case "sheets": hierarchy.receive(o)
         case "star": star = DStarOffer.of(o["offer"])
         case "hub.restarting": if let t = HubRestart.restarting(o) { restarting = HubRestart.Note(text: t, heard: Date()); restartStrip() }
         case "telemetry.notice": telemetryNotice = DTelemetryNotice.of(o["notice"])

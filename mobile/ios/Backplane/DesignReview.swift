@@ -79,8 +79,25 @@ struct DesignFocus: Equatable, Identifiable {
     var title = ""
     var page = ""
 
-    var probeValue: String {
-        source.isEmpty || name == "ref" ? value : source + "\u{1}" + value
+    func probeValue(for target: String) -> String? {
+        switch name {
+        case "g":
+            guard source == target || target.hasPrefix("0|") else { return nil }
+            return source + "\u{1}" + value
+        case "net" where source.hasPrefix("0|") && target.hasPrefix("1|"):
+            return source + "\u{1}" + value
+        default: return value
+        }
+    }
+
+    static func clipped(_ text: String, bytes: Int) -> String {
+        guard text.utf8.count > bytes else { return text }
+        var result = ""
+        for character in text {
+            if result.utf8.count + String(character).utf8.count > bytes { break }
+            result.append(character)
+        }
+        return result
     }
 
     static func relative(_ file: String, root: String) -> String {
@@ -97,6 +114,10 @@ struct DesignFindings: Decodable {
         let doc: String
         let reference, net, sheet: String?
         let x, y: Float?
+        var page: String {
+            if doc == "sch" { return "Schematic" }
+            return doc == "file" && x != nil && y != nil ? "Gerbers" : "Board"
+        }
         var focus: DesignFocus? {
             if let x, let y { return DesignFocus(point: [x, y]) }
             if let reference, !reference.isEmpty { return DesignFocus(value: reference) }
@@ -157,9 +178,42 @@ struct DSheet: Identifiable, Equatable {
         }
         return result
     }
+    static func match(_ rows: [DSheet], path: String) -> DSheet? {
+        if path.isEmpty || path == "/" { return rows.first }
+        if let file = rows.first(where: { $0.file == path }) { return file }
+        let segments = path.split(separator: "/").map(String.init)
+        var trail: [String] = []
+        for row in rows where row.depth > 0 {
+            guard row.depth <= trail.count + 1 else { continue }
+            trail = Array(trail.prefix(row.depth - 1)) + [row.name]
+            if !row.cycle && trail == segments { return row }
+        }
+        return nil
+    }
+
     static func children(_ rows: [DSheet], of file: String) -> [DSheet] {
         guard let index = rows.firstIndex(where: { $0.file == file }) else { return [] }
         let depth = rows[index].depth
         return rows.dropFirst(index + 1).prefix { $0.depth > depth }.filter { $0.depth == depth + 1 && !$0.cycle }
+    }
+}
+
+/// A connection owns one live sheet tree. A reconnect starts a new generation sequence.
+struct DesignHierarchy {
+    private var root = ""
+    private var generation: Int64 = 0
+    private var rows: [DSheet] = []
+
+    mutating func receive(_ message: [String: Any]) {
+        guard (message["slot"] as? String ?? "").isEmpty,
+              let project = message["root"] as? String, let text = message["rows"] as? String,
+              let next = Int64(message["gen"] as? String ?? ""), next >= generation else { return }
+        root = project
+        generation = next
+        rows = DSheet.rows(text, boxes: message["boxes"] as? String ?? "", refs: message["refs"] as? String ?? "")
+    }
+
+    func sheets(root project: String, top: String) -> [DSheet] {
+        project == root && rows.first?.file == top ? rows : []
     }
 }

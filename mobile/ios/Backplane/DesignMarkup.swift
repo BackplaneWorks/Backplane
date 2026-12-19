@@ -171,11 +171,15 @@ struct DesignMarkupBar: View {
                         HStack {
                             Image(systemName: draft.marks[i].tool.icon)
                             TextField(Tr.k("gpui.redline.label"), text: $draft.marks[i].label)
+                                .onChange(of: draft.marks[i].label) { _, text in
+                                    draft.marks[i].label = DesignFocus.clipped(text, bytes: 200)
+                                }
                                 .accessibilityIdentifier("design.label.\(i)")
                         }
                     }
                     TextField(Tr.k("review.note"), text: $draft.note, axis: .vertical)
                         .lineLimit(2...6).accessibilityIdentifier("design.note")
+                        .onChange(of: draft.note) { _, text in draft.note = DesignFocus.clipped(text, bytes: 16384) }
                     if !failure.isEmpty { Text(failure).foregroundStyle(BackplaneDesign.bad) }
                     Button(Tr.k("gpui.redline.send")) { send() }
                         .disabled(sending).accessibilityIdentifier("design.send")
