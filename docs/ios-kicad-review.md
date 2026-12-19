@@ -6,7 +6,7 @@ The baseline is main at `290c63ba4c`. The native phone uses the hub's data/1 soc
 
 | Workflow | Desktop and browser | iOS before this change | iOS review workflow |
 | --- | --- | --- | --- |
-| Projects and sheets | Desktop board selection, sheet hierarchy, sheet links and cross-probes. Browser board and sheet controls. | Board, file and sheet pickers, split panes, history and Gerbers. The data client discarded sheet boxes and references. | Tap a sheet symbol or pick a row. The inspector offers another sheet for a missing reference when the hub knows it. |
+| Projects and sheets | Desktop board selection, sheet hierarchy, sheet links and cross-probes. Browser board and sheet controls. | Board, file and sheet pickers, split panes, history and Gerbers. The data socket filtered out sheet notifications. The client also discarded sheet boxes and references. | Tap a sheet symbol or pick a row. The inspector offers another sheet for a missing reference when the hub knows it. |
 | Navigation and rendering | GPUI plot and solid renderers, docked panes, linked selection. Browser canvas and 3D views. | Native Metal, cached chunks, progressive model parts, pose cache, pan, pinch, orbit, double tap, face presets and STEP viewer. Thread menu opened a new viewer. | Thread shortcut retains board, sheet, tab and pending sketches while the conversation is mounted. Fit and rotation use the current canvas size. |
 | Inspection | GPUI and browser query held pieces with info and probe. | A tap lit one piece. The card could run under the management strip. All, Dim, Only and individual layer toggles already existed. | Search the exact reference or net. Tap a reference, net or connected group in the inspector to light the matching visible geometry. Select Board or Schematic to carry the probe across. |
 | Review | GPUI supports KiCad selection comments, review threads and markup. Browser offers comments and plotted markup. | The review page added and resolved comments. The canvas had unused pin hooks. | Hold to anchor a comment, tap a pin to reply or resolve. The bubble button anchors at the viewport centre. The pencil starts markup. Review comments stay in the review log. Sending a sketch posts a message to the agent. |
@@ -15,9 +15,9 @@ The baseline is main at `290c63ba4c`. The native phone uses the hub's data/1 soc
 
 ## Wire contracts and limits
 
-- `viewer.watch` owns the current plots. The phone reads `sheets` rows, boxes and reference tables. `viewer.info` and `viewer.probe` use chunk and piece indices from that watch. A replacement frame invalidates a probe in flight.
+- `viewer.watch` owns the current plots. The hub now forwards existing `sheets` notifications to data clients. The phone reads `sheets` rows, boxes and reference tables. `viewer.info` and `viewer.probe` use chunk and piece indices from that watch. A replacement frame invalidates a probe in flight.
 - `review.comment` takes a project-relative file and design mm. A reply is an add with a parent ID. `review.list` folds comments for one thread. Project-only viewers require a thread for review.
-- `viewer.redline` takes the held plot key, viewport, visible layer masks, theme, marks and note. Freehand, arrow, numbered pin, box and keepout are sent in design mm. The hub renders the PNG and resolves intersections. Zoom or pan before drawing. Use Undo to remove the last mark.
+- `viewer.redline` takes the held plot key, viewport, visible layer masks, theme, marks and note. Freehand, arrow, numbered pin, box and keepout are sent in design mm. The hub renders the PNG and resolves intersections. Drag a diagonal for a rectangular keepout or trace its outline. Add labels to individual marks before sending. Zoom or pan before drawing. Use Undo to remove the last mark.
 - `kicad.checks.list` supplies full anchors on demand for a selected rule. A finding without a place, net or reference stays in the panel.
 - The native viewer does not embed the desktop editor. Board and schematic share inspection. Split, 3D and STEP do not support sketching. No new RPC, event variant or dictionary entry is required.
 

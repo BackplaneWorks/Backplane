@@ -28,6 +28,29 @@ struct DesignMark {
     }
     let tool: Tool
     var points: [[Float]]
+    var label = ""
+
+    /// Drag a diagonal for a rectangular keepout, or trace the boundary for a freeform one.
+    func completed() -> DesignMark? {
+        guard let a = points.first, let b = points.last else { return nil }
+        switch tool {
+        case .arrow: return a == b ? nil : self
+        case .box: return a[0] == b[0] || a[1] == b[1] ? nil : self
+        case .zone:
+            let dx = b[0] - a[0], dy = b[1] - a[1]
+            let tolerance = (dx * dx + dy * dy) * 0.04
+            let traced = points.contains { q in
+                abs((q[0] - a[0]) * dy - (q[1] - a[1]) * dx) > tolerance
+            }
+            if traced || (a == b && points.count > 3) { return self }
+            guard dx != 0, dy != 0 else { return nil }
+            var rectangle = self
+            rectangle.points = [a, [b[0], a[1]], b, [a[0], b[1]]]
+            return rectangle
+        case .pin, .pen: return self
+        }
+    }
+
     var intent: String { tool == .zone ? "Keepout" : "Issue" }
     var color: Int { tool == .zone ? 0xffaa22 : 0xff465a }
     var fields: [String: Any] {
@@ -74,8 +97,17 @@ struct DesignFindings: Decodable {
     let total: Int
 }
 
-/// One sheet of the schematic on show: its depth in the hierarchy, whether it has none of its own, its name and its file.
-struct DSheet: Identifiable, Equatable { var depth: Int; var leaf: Bool; var name: String; var file: String; var box = ""; var refs = Set<String>(); var id: String { file + "|" + name }
+/// The second column flags a cycle. Several sibling instances can use the same file.
+struct DSheet: Identifiable, Equatable {
+    var depth: Int
+    var cycle: Bool
+    var name: String
+    var file: String
+    var box = ""
+    var refs = Set<String>()
+    var ordinal = 0
+    var id: String { file + "|" + String(ordinal) }
+
     /// The sheets above row `i` (its parent's name, theirs...), outermost first, without the top sheet: "Power / Regulators" (the desktop's sheets.rs `path`).
     static func path(_ sheets: [DSheet], _ i: Int) -> String {
         guard sheets.indices.contains(i) else { return "" }
@@ -100,7 +132,8 @@ struct DSheet: Identifiable, Equatable { var depth: Int; var leaf: Bool; var nam
             let f = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             guard f.count >= 4, let depth = Int(f[0]), (0...stack.count).contains(depth) else { continue }
             stack.removeLast(stack.count - depth)
-            var row = DSheet(depth: depth, leaf: f[1] == "1", name: f[2], file: f[3])
+            var row = DSheet(depth: depth, cycle: f[1] == "1", name: f[2], file: f[3])
+            row.ordinal = result.count
             row.refs = names[row.file] ?? []
             if depth > 0 {
                 let parent = stack[depth - 1]
@@ -115,6 +148,6 @@ struct DSheet: Identifiable, Equatable { var depth: Int; var leaf: Bool; var nam
     static func children(_ rows: [DSheet], of file: String) -> [DSheet] {
         guard let index = rows.firstIndex(where: { $0.file == file }) else { return [] }
         let depth = rows[index].depth
-        return rows.dropFirst(index + 1).prefix { $0.depth > depth }.filter { $0.depth == depth + 1 && !$0.leaf }
+        return rows.dropFirst(index + 1).prefix { $0.depth > depth }.filter { $0.depth == depth + 1 && !$0.cycle }
     }
 }

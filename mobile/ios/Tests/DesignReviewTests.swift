@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 let camera = DesignViewport(size: CGSize(width: 400, height: 300), offset: SIMD2(-50, 75), scale: 0.01)
 let p = camera.mm(CGPoint(x: 200, y: 150))
@@ -23,3 +24,10 @@ let tree = DSheet.rows("0\t0\tTop\tt\n1\t0\tLeft\tl\n2\t0\tDeep\td\n1\t0\tRight\
 precondition(DSheet.children(tree, of: "t").map(\.box) == ["1 2 3 4", "5 6 7 8"])
 precondition(DSheet.children(tree, of: "r").isEmpty)
 precondition(tree[3].refs.contains("C1"))
+
+let diagonal = DesignMark(tool: .zone, points: [[0, 1], [2, 3], [4, 5]])
+precondition(diagonal.completed()?.points == [[0, 1], [4, 1], [4, 5], [0, 5]])
+precondition(zone.completed()?.points == zone.points)
+precondition(DesignMark(tool: .arrow, points: [p]).completed() == nil)
+let repeated = DSheet.rows("0\t0\tTop\tt\n1\t0\tLeft\tl\n1\t0\tRight\tl")
+precondition(repeated[1].id != repeated[2].id)

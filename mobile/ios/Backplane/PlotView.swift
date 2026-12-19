@@ -868,6 +868,7 @@ final class PlotCanvas: MTKView {
     /// Fits either a standalone 3D solid (`solid`) or a board (`box`), smoothly animating when requested.
     func fitCurrent(animated: Bool = true) {
         if !three {
+            fling = .zero
             refit()
             return
         }
@@ -1038,6 +1039,8 @@ final class PlotCanvas: MTKView {
             }
         }
         guard maxX > minX, maxY > minY else { return frameBox }
+        // When cropping saves little, include the whole drawing frame and its title.
+        if maxX - minX > fw * 0.7 || maxY - minY > fh * 0.7 { return frameBox }
         let dx = (maxX - minX) * 0.08, dy = (maxY - minY) * 0.08
         return [minX - dx, minY - dy, maxX + dx, maxY + dy]
     }
@@ -1244,7 +1247,12 @@ final class PlotCanvas: MTKView {
         for p in ps where pinViews[p.id] == nil {
             let b = UIButton(type: .custom)
             b.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
-            let box = UIView(frame: CGRect(x: 11, y: 11, width: 22, height: 22))
+            let box = UIView(frame: CGRect(x: 8, y: 8, width: 28, height: 28))
+            box.layer.cornerRadius = 14
+            box.layer.shadowColor = UIColor.black.cgColor
+            box.layer.shadowOpacity = 0.3
+            box.layer.shadowRadius = 2
+            box.layer.shadowOffset = CGSize(width: 0, height: 1)
             box.isUserInteractionEnabled = false
             box.tag = 1
             let n = UILabel(frame: box.bounds)
@@ -1261,10 +1269,10 @@ final class PlotCanvas: MTKView {
         }
         for p in ps {
             guard let b = pinViews[p.id], let box = b.viewWithTag(1), let n = box.viewWithTag(2) as? UILabel else { continue }
-            box.backgroundColor = tintColor.withAlphaComponent(p.resolved ? 0.4 : 1)
+            box.backgroundColor = p.resolved ? .systemGray : .systemIndigo
             box.layer.borderColor = UIColor.white.cgColor
             box.layer.borderWidth = 1.5
-            n.text = p.count > 0 ? String(p.count) : ""
+            n.text = p.resolved ? "✓" : p.count > 0 ? String(p.count) : "•••"
             b.accessibilityLabel = Tr.native_review_pin(kind: p.count > 0 ? "replies" : "none", count: String(p.count))
         }
         layoutPins()
@@ -1470,7 +1478,7 @@ struct PlotCanvasView: UIViewRepresentable {
         for child in childSheets {
             let n = child.box.split(separator: " ").compactMap { Float($0) }
             guard n.count == 4 else { continue }
-            c.sheetHits.append((child.file, n.map { $0 * 1000 }))
+            c.sheetHits.append((child.id, n.map { $0 * 1000 }))
         }
         c.onNote = onNote
         c.onPin = onPin
@@ -1522,7 +1530,7 @@ struct PlotCanvasView: UIViewRepresentable {
         }
         let state = context.coordinator
         let jump = focusID != nil && focusID != state.focusID
-        if changed || jump || viewer.picked != state.picked || highlights != state.highlights {
+        if changed || focusID != state.focusID || viewer.picked != state.picked || highlights != state.highlights {
             state.picked = viewer.picked
             state.hidden = viewer.off
             state.highlights = highlights
