@@ -247,24 +247,39 @@ pub fn row_json(f: &Finding) -> Value {
     if f.fix.starts_with("Re-export") { v["fix_kind"] = json!("reexport") }
     v
 }
-/// The panel's groups: one per check and rule, the worst severity first, then the most findings; each with its count and its first
-/// `per` rows (errors first within it). Excluded findings are their own groups, last.
-pub fn groups(fs: &[Finding], per: usize) -> Vec<Value> {
-    let mut keys: Vec<(String, String, bool)> = vec![];
-    for f in fs { let k = (f.source.clone(), f.rule.clone(), f.severity == "excluded"); if !keys.contains(&k) { keys.push(k) } }
-    let mut gs: Vec<(u8, usize, Value)> = keys.into_iter().map(|(src, rule, ex)| {
-        let mut items: Vec<&Finding> = fs.iter().filter(|f| f.source == src && f.rule == rule && (f.severity == "excluded") == ex).collect();
+/// Findings bucketed by (check, rule, excluded) once, in first-seen order, each bucket's rows errors first; then the worst severity
+/// first, then the most findings (a stable sort: ties keep first-seen order). `groups_within` renders these at each row budget
+/// without walking `fs` again per group.
+type Bucket<'a> = (u8, &'a str, &'a str, bool, String, Vec<&'a Finding>);
+fn sorted_buckets(fs: &[Finding]) -> Vec<Bucket<'_>> {
+    let mut index: std::collections::HashMap<(&str, &str, bool), usize> = std::collections::HashMap::new();
+    let mut buckets: Vec<(&str, &str, bool, Vec<&Finding>)> = Vec::new();
+    for f in fs {
+        let key = (f.source.as_str(), f.rule.as_str(), f.severity == "excluded");
+        let i = *index.entry(key).or_insert_with(|| { buckets.push((key.0, key.1, key.2, Vec::new())); buckets.len() - 1 });
+        buckets[i].3.push(f);
+    }
+    let mut gs: Vec<Bucket<'_>> = buckets.into_iter().map(|(src, rule, ex, mut items)| {
         items.sort_by_key(|f| rank(&f.severity));
         let worst = items.first().map(|f| rank(&f.severity)).unwrap_or(3);
         let sev = items.first().map(|f| f.severity.clone()).unwrap_or_default();
-        (worst, items.len(), json!({"source": src, "rule": rule, "severity": sev, "excluded": ex, "n": items.len(), "rows": items.iter().take(per).map(|f| row_json(f)).collect::<Vec<_>>()}))
+        (worst, src, rule, ex, sev, items)
     }).collect();
-    gs.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
-    gs.into_iter().map(|g| g.2).collect()
+    gs.sort_by(|a, b| a.0.cmp(&b.0).then(b.5.len().cmp(&a.5.len())));
+    gs
 }
+fn render_groups(buckets: &[Bucket<'_>], per: usize) -> Vec<Value> {
+    buckets.iter().map(|(_, src, rule, ex, sev, items)| {
+        json!({"source": src, "rule": rule, "severity": sev, "excluded": ex, "n": items.len(), "rows": items.iter().take(per).map(|f| row_json(f)).collect::<Vec<_>>()})
+    }).collect()
+}
+/// The panel's groups: one per check and rule, the worst severity first, then the most findings; each with its count and its first
+/// `per` rows (errors first within it). Excluded findings are their own groups, last.
+pub fn groups(fs: &[Finding], per: usize) -> Vec<Value> { render_groups(&sorted_buckets(fs), per) }
 /// The panel's groups within `budget` bytes of JSON: as many rows per group as fit (at most 25, at least none).
 pub fn groups_within(fs: &[Finding], budget: usize) -> Vec<Value> {
-    for per in [25usize, 12, 6, 3, 1, 0] { let g = groups(fs, per); if serde_json::to_string(&g).map_or(0, |t| t.len()) <= budget || per == 0 { return g } }
+    let buckets = sorted_buckets(fs);
+    for per in [25usize, 12, 6, 3, 1, 0] { let g = render_groups(&buckets, per); if serde_json::to_string(&g).map_or(0, |t| t.len()) <= budget || per == 0 { return g } }
     vec![]
 }
 
@@ -535,6 +550,46 @@ mod tests {
         assert_eq!(names(&d[1]), "C76 · U3");
         let big: Vec<Finding> = (0..600).map(|i| Finding { id: format!("drc:{i}"), source: "drc".into(), severity: "warning".into(), rule: format!("r{}", i % 15), title: "x".repeat(60), ..Default::default() }).collect();
         let g = groups_within(&big, 40_000); assert!(serde_json::to_string(&g).unwrap().len() <= 40_000); assert_eq!(g.iter().map(|x| x["n"].as_u64().unwrap()).sum::<u64>(), 600, "every finding is counted");
+    }
+    // The O(groups x findings) grouping as it was before #2010: the bucketed one must give the very same groups, in the same order.
+    /// The panel's groups: one per check and rule, the worst severity first, then the most findings; each with its count and its first
+    /// `per` rows (errors first within it). Excluded findings are their own groups, last.
+    fn old_groups(fs: &[Finding], per: usize) -> Vec<Value> {
+        let mut keys: Vec<(String, String, bool)> = vec![];
+        for f in fs { let k = (f.source.clone(), f.rule.clone(), f.severity == "excluded"); if !keys.contains(&k) { keys.push(k) } }
+        let mut gs: Vec<(u8, usize, Value)> = keys.into_iter().map(|(src, rule, ex)| {
+            let mut items: Vec<&Finding> = fs.iter().filter(|f| f.source == src && f.rule == rule && (f.severity == "excluded") == ex).collect();
+            items.sort_by_key(|f| rank(&f.severity));
+            let worst = items.first().map(|f| rank(&f.severity)).unwrap_or(3);
+            let sev = items.first().map(|f| f.severity.clone()).unwrap_or_default();
+            (worst, items.len(), json!({"source": src, "rule": rule, "severity": sev, "excluded": ex, "n": items.len(), "rows": items.iter().take(per).map(|f| row_json(f)).collect::<Vec<_>>()}))
+        }).collect();
+        gs.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
+        gs.into_iter().map(|g| g.2).collect()
+    }
+    /// The panel's groups within `budget` bytes of JSON: as many rows per group as fit (at most 25, at least none).
+    fn old_groups_within(fs: &[Finding], budget: usize) -> Vec<Value> {
+        for per in [25usize, 12, 6, 3, 1, 0] { let g = old_groups(fs, per); if serde_json::to_string(&g).map_or(0, |t| t.len()) <= budget || per == 0 { return g } }
+        vec![]
+    }
+    fn gen_findings(n: usize, seed: u64) -> Vec<Finding> {
+        let mut x = seed; let mut r = move |m: u64| { x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (x >> 33) % m };
+        let sevs = ["error", "warning", "info", "excluded", "other"];
+        (0..n).map(|i| Finding { id: format!("f{i}"), source: ["drc", "erc", "bom"][r(3) as usize].into(), severity: sevs[r(5) as usize].into(),
+            rule: format!("rule{}", r(40)), title: format!("t{}", r(1000)), detail: "d".repeat(r(30) as usize), fix: format!("fix {i}"), ..Default::default() }).collect()
+    }
+    #[test] fn bucketed_groups_match_the_old_grouping() {
+        for (n, seed) in [(0usize, 1u64), (1, 2), (7, 3), (60, 4), (500, 5), (2000, 6)] {
+            let fs = gen_findings(n, seed);
+            for per in [0usize, 1, 3, 25] { assert_eq!(groups(&fs, per), old_groups(&fs, per), "n={n} per={per}") }
+            for budget in [0usize, 500, 5_000, 40_000, usize::MAX] { assert_eq!(groups_within(&fs, budget), old_groups_within(&fs, budget), "n={n} budget={budget}") }
+        }
+        let d = drc(DRC).unwrap(); assert_eq!(groups(&d, 25), old_groups(&d, 25));
+        // timing on 5k findings (report only; `--nocapture` shows it)
+        let fs = gen_findings(5000, 42);
+        let t = std::time::Instant::now(); for _ in 0..5 { std::hint::black_box(old_groups_within(&fs, 20_000)); } let old_ms = t.elapsed().as_secs_f64() * 1e3 / 5.0;
+        let t = std::time::Instant::now(); for _ in 0..5 { std::hint::black_box(groups_within(&fs, 20_000)); } let new_ms = t.elapsed().as_secs_f64() * 1e3 / 5.0;
+        eprintln!("perf#2010 findings groups_within 5k: old {old_ms:.2} ms, new {new_ms:.2} ms");
     }
     #[test] fn the_list_filters_and_sorts() {
         let d = drc(DRC).unwrap();
