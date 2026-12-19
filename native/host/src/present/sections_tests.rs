@@ -1772,3 +1772,69 @@ fn hydrate_incremental_reorder_parity_and_bench_11k() {
     assert_eq!(s_comb, s_solo, "11.4k sections parity");
     assert_eq!(j_comb, j_solo, "11.4k jump parity");
 }
+
+#[test]
+fn jump_special_indices_parity_with_old_specials_chats_and_saturation() {
+    use crate::present::merged::{merged_projects_in, CachedMerged};
+
+    let mut st = State::new();
+    let now = 1_750_000_000u64;
+    // 100 projects, 11,755 threads total, including old special threads buried at the very tail of large projects
+    // and hundreds of settled + active CHATS threads.
+    st.apply(&json!({"$":"ProjectCreated","id":crate::sidebar::CHATS,"title":"Quick Chats","root":"","at":now - 10_000_000}));
+    for ci in 0..250u64 {
+        let tid = format!("chat_{ci:03}");
+        let act = now - 86400 * 60 + ci * 50;
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":crate::sidebar::CHATS,"title":format!("Chat {ci:03}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-4-6","at":act}));
+        if ci < 230 {
+            st.apply(&json!({"$":"ThreadSettled","thread":tid,"at":act + 1}));
+        }
+        if ci == 10 {
+            st.apply(&json!({"$":"AskOpened","id":"ask-chat-10","thread":tid,"at":act + 2}));
+        } else if ci == 20 {
+            st.apply(&json!({"$":"ThreadPinned","thread":tid,"pinned":true,"at":act + 2}));
+        }
+    }
+    let n_projs = 100usize;
+    for pi in 0..n_projs {
+        let pid = format!("p{pi:02}");
+        st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi:02}"),"root":format!("/home/user/work/p{pi:02}"),"at":now - 10_000_000}));
+        let count = if pi == 0 { 2_000 } else { 96 }; // ~11,504 project threads + 250 chats = 11,754 threads
+        for ti in 0..count {
+            let tid = format!("t{pi:02}_{ti:04}");
+            // Deliberate ties on activity
+            let act = now - 86400 * 90 + (pi as u64) * 500 + ((ti / 3) as u64) * 15;
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {pi:02}-{ti:04}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-4-6","at":act}));
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":act}));
+            st.apply(&json!({"$":"ThreadSettled","thread":tid,"at":act + 1}));
+            // Bury a few special (pinned / running / needs) threads at the VERY OLDEST end (ti == 0, 1)
+            if ti == 0 && pi % 4 == 0 {
+                st.apply(&json!({"$":"ThreadPinned","thread":tid,"pinned":true,"at":act + 2}));
+            } else if ti == 1 && pi % 7 == 0 {
+                st.apply(&json!({"$":"AskOpened","id":format!("ask-{pi}"),"thread":tid,"at":act + 2}));
+            } else if ti == 2 && pi % 11 == 0 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":act + 2}));
+            }
+        }
+    }
+    for si in 0..60usize {
+        let pi = si % n_projs;
+        let pid = format!("p{pi:02}");
+        st.apply(&json!({"$":"RoomSet","id":format!("sw-{si}"),"name":format!("Swarm {si}"),"members":"","kind":"swarm","project":pid,"state":if si < 8 { "active" } else { "done" },"at":now - 500 - si as u64}));
+    }
+
+    let fresh = merged_projects_in(&st, &[], &|_| false, &|_| String::new(), &|_| String::new(), "here", &[], &|_| String::new(), &|_| String::new());
+    let cm = CachedMerged::from_merged(&fresh, &st, &[]);
+    let hydrated = cm.hydrate(&st, &[]);
+    let open = HashSet::new();
+    let c = Ctx { hub: "h", now, query: "", open: &open, selected: "t00_0000" };
+
+    let (_, j_comb, _, _) = build_and_jump_cached_with_chats(&st, &hydrated, &Value::Null, &c, None, None, None);
+    let j_solo = jump(&st, &fresh, &c);
+    assert_eq!(j_comb, j_solo, "optimized jump with special_indices/cutoff/chats must match standalone jump identically");
+    assert_eq!(j_comb.as_array().unwrap().len(), JUMP);
+
+    // Benchmark standalone jump vs optimized jump_with_overrides (via perf_breakdown)
+    let bd = perf_breakdown(&st, &hydrated, &Value::Null, &c, 20);
+    eprintln!("JUMP_11K_BENCH (threads={} projs={}): {bd}", st.threads.len(), n_projs);
+}
