@@ -118,7 +118,7 @@ impl<G: std::ops::DerefMut<Target = World>> std::ops::DerefMut for WorldGuard<'_
     fn deref_mut(&mut self) -> &mut World { &mut self.guard }
 }
 
-pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, pub(super) xs: super::xswarm::XState, world: RwLock<World>, world_seen: std::sync::atomic::AtomicUsize, preloading: std::sync::atomic::AtomicBool, preload_done: tokio::sync::Notify, #[cfg(test)] pub(crate) preload_calls: std::sync::atomic::AtomicUsize, pub(super) inbox: Arc<dyn Inbox>, pub(crate) router: std::sync::OnceLock<Arc<dyn super::mail::file::Router>>, last_id: std::sync::Mutex<(u64, u64)>, pub(crate) owner_link: std::sync::OnceLock<Arc<dyn super::mail::owner::OwnerLink>>, pub(crate) owner_busy: std::sync::atomic::AtomicBool, pub(crate) done_timer_at: std::sync::atomic::AtomicU64, star: std::sync::OnceLock<Arc<StarPrompt>>, threads: std::sync::RwLock<std::collections::HashMap<String, String>>, pub(crate) mail_lists: std::sync::RwLock<std::collections::HashMap<String, Vec<&'static str>>>, pub(super) far: super::far::FarState, pub(super) swarm: super::swarm::Give,
+pub struct Bots { pub hub: Arc<Hub>, tx: Mutex<()>, pub(super) xs: super::xswarm::XState, world: RwLock<World>, world_seen: std::sync::atomic::AtomicUsize, preloading: std::sync::atomic::AtomicBool, preload_done: tokio::sync::Notify, ckpt_in_flight: std::sync::atomic::AtomicBool, inflight: std::sync::Mutex<std::collections::HashSet<(String, String)>>, #[cfg(test)] pub(crate) preload_calls: std::sync::atomic::AtomicUsize, pub(super) inbox: Arc<dyn Inbox>, pub(crate) router: std::sync::OnceLock<Arc<dyn super::mail::file::Router>>, last_id: std::sync::Mutex<(u64, u64)>, pub(crate) owner_link: std::sync::OnceLock<Arc<dyn super::mail::owner::OwnerLink>>, pub(crate) owner_busy: std::sync::atomic::AtomicBool, pub(crate) done_timer_at: std::sync::atomic::AtomicU64, star: std::sync::OnceLock<Arc<StarPrompt>>, threads: std::sync::RwLock<std::collections::HashMap<String, String>>, pub(crate) mail_lists: std::sync::RwLock<std::collections::HashMap<String, Vec<&'static str>>>, pub(super) far: super::far::FarState, pub(super) swarm: super::swarm::Give,
     /// the threads that run with infinite context (recall::on_threads), as last folded, and the memory tree's engine (Bots::start installs it)
     pub(crate) recall_on: std::sync::RwLock<std::collections::HashSet<String>>, pub(crate) recall: std::sync::OnceLock<Arc<super::recall::Recall>>,
     pub(crate) view_meta_cache: std::sync::Mutex<Option<super::api::ViewMetaCached>>,
@@ -250,14 +250,27 @@ impl Bots {
         }).await.unwrap_or_default();
         let mut w = w; w.steps.clear(); w.clear_threads_dirty(); // what the start folded was answered when it happened
         let init_seen = w.lines_seen();
-        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), xs: Default::default(), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
+        let b = Arc::new(Bots { hub: hub.clone(), tx: Mutex::new(()), xs: Default::default(), world: RwLock::new(w), world_seen: std::sync::atomic::AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), ckpt_in_flight: Default::default(), inflight: Default::default(), #[cfg(test)] preload_calls: Default::default(), inbox, router: Default::default(), last_id: Default::default(), owner_link: Default::default(), owner_busy: Default::default(), done_timer_at: Default::default(), star: Default::default(), threads: Default::default(), mail_lists: Default::default(), far: Default::default(), swarm: Default::default(), recall_on: Default::default(), recall: Default::default(), view_meta_cache: Default::default(), room_news_cache: Default::default(), intents: Default::default(), #[cfg(test)] quiet: Default::default(), #[cfg(test)] world_acquires: Default::default() });
         super::projindex::register_hub(&hub, &b);
         { let g = b.world.read().await; b.refresh_threads(&g); }
         { let me = b.clone(); crate::ckpt::register(move |store| {
             // Fast pre-check without acquiring `bots.world` when fewer than 5,000 lines have been folded since the last save.
-            if !crate::ckpt::due("bots", me.world_seen.load(std::sync::atomic::Ordering::Acquire)) { return; }
+            let target = me.world_seen.load(std::sync::atomic::Ordering::Acquire);
+            if !crate::ckpt::due("bots", target) { return; }
+            if me.ckpt_in_flight.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_err() {
+                return;
+            }
+            struct CkptGuard<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for CkptGuard<'_> {
+                fn drop(&mut self) { self.0.store(false, std::sync::atomic::Ordering::Release); }
+            }
+            let _guard = CkptGuard(&me.ckpt_in_flight);
+            if World::advance_checkpoint(store, target) {
+                return;
+            }
+            // Cold fallback: no valid `ckpt/bots.json` on disk yet; seed it once from memory.
             let snap = {
-                let g = me.world.blocking_read();
+                let g = prof_lock!("bots.world", me.world.blocking_read());
                 if crate::ckpt::due("bots", g.lines_seen()) { Some(g.clone()) } else { None }
             };
             if let Some(w) = snap { w.save(store); }
@@ -383,12 +396,11 @@ impl Bots {
             {
                 let _claim = PreloadClaim { flag: &self.preloading, notify: &self.preload_done };
                 let pre = self.preload_tail();
-                {
-                    let mut g = prof_lock!("bots.world", self.world.write().await);
-                    self.sync_world_locked(&mut g, pre).await;
-                }
+                let mut g = prof_lock!("bots.world", self.world.write().await);
+                self.sync_world_locked(&mut g, pre).await;
+                let g = g.downgrade();
                 drop(_claim);
-                return prof_lock!("bots.world", self.world.read().await);
+                return g;
             }
             let notified = self.preload_done.notified();
             tokio::pin!(notified);
@@ -397,6 +409,24 @@ impl Bots {
                 notified.await;
             }
         }
+    }
+    /// Drain pending `World::steps` for `after_steps()`.
+    /// Uses a shared `world_read()` fast path when `steps` is empty (99% of commits), avoiding both
+    /// `tx_lock()` and exclusive `world.write()` contention on every log commit.
+    pub(super) async fn take_steps(&self) -> (Vec<super::world::StepEnd>, bool) {
+        {
+            let w = self.world_read().await;
+            if w.steps.is_empty() {
+                return (Vec::new(), false);
+            }
+        }
+        let mut g = prof_lock!("bots.world", self.world.write().await);
+        if g.steps.is_empty() {
+            return (Vec::new(), false);
+        }
+        let steps = std::mem::take(&mut g.steps);
+        let on = g.setting("mail.on", "off") == "on" || !g.uber_bot().is_empty();
+        (steps, on)
     }
     /// The world caught up with the log; the guard holds both the writer transaction lock (`tx`) and exclusive access to `World`.
     pub async fn world(&self) -> impl std::ops::DerefMut<Target = World> + Send + '_ {
@@ -601,12 +631,21 @@ impl Bots {
         let (evs, offer) = f(msg, now); (evs, offer.map(|o| (c, o)))
     }
     async fn say(&self, id: &Value, bot: &str, text: &str, msg: &str, to: &str, star: Option<u64>) -> Vec<Value> {
+        struct InflightGuard<'a> {
+            set: &'a std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+            key: (String, String),
+        }
+        impl Drop for InflightGuard<'_> {
+            fn drop(&mut self) {
+                self.set.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.key);
+            }
+        }
         let mut _tx = self.tx_lock().await;
         let check = {
             let w = self.world_read().await;
             if !w.live(bot) { return vec![err(id, "no such bot")] }
             let th = w.bot(bot).map(|b| b.thread.clone()).unwrap_or_default();
-            if !msg.is_empty() && (w.has_msg(&th, msg) || w.inflight.contains(&(th.clone(), msg.to_string()))) { return vec![ok(id)] }
+            if !msg.is_empty() && (w.has_msg(&th, msg) || self.inflight.lock().unwrap_or_else(|e| e.into_inner()).contains(&(th.clone(), msg.to_string()))) { return vec![ok(id)] }
             th
         };
         if star.is_some() && !text.trim().is_empty() {
@@ -616,26 +655,29 @@ impl Bots {
             }
             _tx = self.tx_lock().await;
         }
-        let (th, text, mid, evs, offer) = {
-            let pre = self.preload_tail();
-            let mut w = prof_lock!("bots.world", self.world.write().await);
-            self.sync_world_locked(&mut w, pre).await;
+        let (th, text, mid, evs, offer, _inflight_guard) = {
+            let w = self.world_read().await;
             if !w.live(bot) { return vec![err(id, "no such bot")] }
             let th = if check.is_empty() { w.bot(bot).map(|b| b.thread.clone()).unwrap_or_default() } else { check };
-            if !msg.is_empty() && (w.has_msg(&th, msg) || w.inflight.contains(&(th.clone(), msg.to_string()))) { return vec![ok(id)] }
+            let now = now_s(); let mid = if msg.is_empty() { self.id("m", now) } else { msg.to_string() };
+            let key = (th.clone(), mid.clone());
+            {
+                let mut inf = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+                if !msg.is_empty() && (w.has_msg(&th, msg) || inf.contains(&key)) { return vec![ok(id)] }
+                inf.insert(key.clone());
+            }
+            let guard = InflightGuard { set: &self.inflight, key };
             let q = if to.is_empty() { None } else { self.quoted(&w, &th, to) };
             let text = reply::resolve(to, q.as_deref(), text);
-            let now = now_s(); let mid = if msg.is_empty() { self.id("m", now) } else { msg.to_string() };
-            w.inflight.insert((th.clone(), mid.clone()));
             let (extra, offer) = self.star_for(star, &mid, &text, now);
             let mut evs = vec![json!({"$":"BotWoke","bot":bot,"hop":0,"at":now})]; evs.extend(extra);
-            (th, text, mid, evs, offer)
+            (th, text, mid, evs, offer, guard)
         };
         let woke = self.hub.commit_many(&evs).await;
         if woke.is_ok() { if let Some((c, f)) = offer { self.hub.push(c, f); } }
         drop(_tx);
         let r = match woke { Ok(_) => self.inbox.deliver(&th, &mid, &text, None).await, Err(e) => Err(format!("{e:#}")) };
-        self.world.write().await.inflight.remove(&(th, mid));
+        drop(_inflight_guard);
         match r { Ok(()) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
     }
 

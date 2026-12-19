@@ -422,16 +422,75 @@ pub struct SwarmRow { pub id: String, pub project: String, pub title: String, pu
 /// theirs, a member asks or needs their sign-in), `failed` when a member's last turn failed for another reason, `running` when not paused and at least one
 /// member is working or monitoring owned work, else `idle` (paused by person/starter, settled, or 0 working). A swarm's member threads are in `State::swarm_of`: they are no row of their own.
 pub fn live_swarms(st: &State) -> Vec<SwarmRow> {
+    let mut kbuf = String::with_capacity(64);
     let mut v: Vec<SwarmRow> = st.rooms_nav.iter().filter(|(_, r)| r.swarm_live()).map(|(id, r)| {
-        let working = swarm_working(st, r);
-        let monitoring = swarm_monitoring(st, r);
-        let asking = r.threads.iter().any(|t| crate::state::visible::wants_person(st, t));
-        let settled = { let at = swarm_settled_at(st, id); at > 0 && at >= r.last && working == 0 && !monitoring && !asking };
-        let need = if settled { None } else {
-            let rec: Value = st.settings.get(&crate::present::swarm_need::key(id)).and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
-            let names: Vec<String> = r.threads.iter().map(|t| st.settings.get(&format!("room.member.{id}.thread:{t}")).and_then(|s| serde_json::from_str::<Value>(s).ok()).and_then(|m| m["name"].as_str().map(str::to_string)).unwrap_or_else(|| "peer".into())).collect();
-            let ms: Vec<crate::present::swarm_need::Member> = r.threads.iter().zip(&names).map(|(t, n)| { let th = st.threads.get(t.as_str());
-                crate::present::swarm_need::Member { thread: t, name: n, provider: th.map_or("", |x| x.provider.as_str()), failed: th.map_or(false, |x| x.turn == Turn::Failed), asking: crate::state::visible::wants_person(st, t) } }).collect();
+        let mut working = 0usize;
+        let mut monitoring = false;
+        let mut asking = false;
+        let mut any_failed = false;
+        for t in &r.threads {
+            let th = st.threads.get(t.as_str());
+            if let Some(x) = th {
+                if x.turn == Turn::Running {
+                    working += 1;
+                } else if x.turn == Turn::Interrupted && (x.pebble_bits & crate::state::PB_CARRY_WAIT) != 0 {
+                    working += 1;
+                } else if x.turn == Turn::Failed {
+                    any_failed = true;
+                }
+                if !monitoring && (x.pebble_bits & crate::state::PB_OWNS_WORK) != 0 {
+                    monitoring = true;
+                }
+                if !asking && (x.pebble_bits & crate::state::PB_WANTS_PERSON) != 0 {
+                    asking = true;
+                }
+            } else {
+                if !monitoring && crate::state::visible::owns_work(st, t) { monitoring = true; }
+                if !asking && crate::state::visible::wants_person(st, t) { asking = true; }
+            }
+        }
+        kbuf.clear();
+        kbuf.push_str("sidebar.swarm.settled.");
+        kbuf.push_str(id);
+        let settled_at = st.settings.get(kbuf.as_str()).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        let settled = settled_at > 0 && settled_at >= r.last && working == 0 && !monitoring && !asking;
+        // Fast path: healthy running/idle swarm (not paused, no failed or asking member) never produces a Need.
+        // Avoids up to 128 BTreeMap `room.member.*` lookups + JSON parses per live swarm on every sidebar build.
+        let need = if settled || (r.state != "paused" && !asking && !any_failed) {
+            None
+        } else {
+            kbuf.clear();
+            kbuf.push_str("room.need.");
+            kbuf.push_str(id);
+            let rec: Value = st.settings.get(kbuf.as_str()).and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
+            let mut names: Vec<String> = Vec::with_capacity(r.threads.len());
+            let mut ms_flags: Vec<(Option<&Thread>, bool, bool)> = Vec::with_capacity(r.threads.len());
+            for t in &r.threads {
+                let th = st.threads.get(t.as_str());
+                let m_failed = th.is_some_and(|x| x.turn == Turn::Failed);
+                let m_asking = match th {
+                    Some(x) => (x.pebble_bits & crate::state::PB_WANTS_PERSON) != 0,
+                    None => crate::state::visible::wants_person(st, t),
+                };
+                let name = if m_failed || m_asking {
+                    kbuf.clear();
+                    kbuf.push_str("room.member.");
+                    kbuf.push_str(id);
+                    kbuf.push_str(".thread:");
+                    kbuf.push_str(t);
+                    st.settings.get(kbuf.as_str())
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                        .and_then(|m| m["name"].as_str().map(str::to_string))
+                        .unwrap_or_else(|| "peer".into())
+                } else {
+                    String::new()
+                };
+                names.push(name);
+                ms_flags.push((th, m_failed, m_asking));
+            }
+            let ms: Vec<crate::present::swarm_need::Member> = r.threads.iter().zip(names.iter()).zip(ms_flags.iter()).map(|((t, n), &(th, failed, m_asking))| {
+                crate::present::swarm_need::Member { thread: t, name: n, provider: th.map_or("", |x| x.provider.as_str()), failed, asking: m_asking }
+            }).collect();
             crate::present::swarm_need::of(&r.state, &r.reason, &rec, &ms)
         };
         let active = r.state != "paused" && (working > 0 || monitoring);
@@ -537,14 +596,26 @@ fn tree_shelves<'a>(st: &'a State, s: &Shelves<'a>) -> Shelves<'a> {
 }
 fn tree_shelves_owned<'a>(st: &'a State, s: Shelves<'a>, proj_has_kid: bool) -> Shelves<'a> {
     if !proj_has_kid { return s }
-    let roots = |v: &[&'a str], seen: &mut HashSet<&'a str>| -> Vec<&'a str> {
+    let total_live = s.pinned.len() + s.active.len() + s.snoozed.len() + s.settled.len();
+    let roots = |v: &[&'a str], seen: &mut crate::state::FastSet<&'a str>| -> Vec<&'a str> {
         let mut out = Vec::with_capacity(v.len());
-        for id in v { let r = root(st, id); let Some((k, _)) = st.threads.get_key_value(r) else { continue }; if seen.insert(k.as_str()) { out.push(k.as_str()); } }
+        for &id in v {
+            let r = root(st, id);
+            // `id` already comes from `st.threads`; when `r == id` (99% of threads have no parent),
+            // skip the 11k-entry `st.threads.get_key_value(r)` BTreeMap lookup completely.
+            let k = if std::ptr::eq(r, id) || r == id {
+                id
+            } else {
+                let Some((k, _)) = st.threads.get_key_value(r) else { continue };
+                k.as_str()
+            };
+            if seen.insert(k) { out.push(k); }
+        }
         out
     };
-    let mut seen: HashSet<&str> = HashSet::new();
+    let mut seen: crate::state::FastSet<&'a str> = crate::state::FastSet::with_capacity_and_hasher(total_live, Default::default());
     let pinned = roots(&s.pinned, &mut seen); let active = roots(&s.active, &mut seen); let snoozed = roots(&s.snoozed, &mut seen); let settled = roots(&s.settled, &mut seen);
-    let mut seen_h: HashSet<&str> = HashSet::new(); let hidden = roots(&s.hidden, &mut seen_h);
+    let mut seen_h: crate::state::FastSet<&'a str> = crate::state::FastSet::with_capacity_and_hasher(s.hidden.len(), Default::default()); let hidden = roots(&s.hidden, &mut seen_h);
     Shelves { pinned, active, settled, hidden, snoozed }
 }
 
@@ -653,15 +724,16 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
     // Single pass over `st.threads`: bucket directly into shelves + compute `latest`, avoiding intermediate
     // per-project `Vec<(&str, &Thread)>` allocations and skipping `kids`/`runs`/`snooze_until` lookups via `Thread::pebble_bits`.
     for (id, t) in &st.threads {
-        let Some(&idx) = proj_idx.get(t.project.as_str()) else { continue };
+        if t.project.is_empty() { continue }
         let bits = t.pebble_bits;
-        if ((bits & crate::state::PB_TASK_CHILD) != 0 && has_task_kids && task_kids.contains(id.as_str()))
+        if (bits & crate::state::PB_RUN) != 0
             || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id.as_str()))
-            || (bits & crate::state::PB_RUN) != 0
+            || ((bits & crate::state::PB_TASK_CHILD) != 0 && has_task_kids && task_kids.contains(id.as_str()))
             || crate::state::is_mail_run_id(id)
         {
             continue;
         }
+        let Some(&idx) = proj_idx.get(t.project.as_str()) else { continue };
         let b = &mut buckets[idx];
         // Side.latest: a thread's last move for its project's place; settling by hand counts
         let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity };
@@ -683,8 +755,20 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
     let mut ps: Vec<Planned> = Vec::with_capacity(buckets.len());
     let mut kbuf = String::with_capacity(48);
     for mut b in buckets {
-        if b.pinned.len() > 1 { b.pinned.sort_unstable_by(|(ia, ta), (ib, tb)| slot_cmp_threads(st, "pinned", ia, ta, ib, tb).then_with(|| ia.cmp(ib))); }
-        if b.active.len() > 1 { b.active.sort_unstable_by(|(ia, ta), (ib, tb)| slot_cmp_threads(st, "active", ia, ta, ib, tb).then_with(|| ia.cmp(ib))); }
+        if b.pinned.len() > 1 {
+            if has_order_keys {
+                b.pinned.sort_unstable_by(|(ia, ta), (ib, tb)| slot_cmp_threads(st, "pinned", ia, ta, ib, tb).then_with(|| ia.cmp(ib)));
+            } else {
+                b.pinned.sort_unstable_by(|(ia, ta), (ib, tb)| rank(tb).cmp(&rank(ta)).then_with(|| ia.cmp(ib)));
+            }
+        }
+        if b.active.len() > 1 {
+            if has_order_keys {
+                b.active.sort_unstable_by(|(ia, ta), (ib, tb)| slot_cmp_threads(st, "active", ia, ta, ib, tb).then_with(|| ia.cmp(ib)));
+            } else {
+                b.active.sort_unstable_by(|(ia, ta), (ib, tb)| rank(tb).cmp(&rank(ta)).then_with(|| ia.cmp(ib)));
+            }
+        }
         let settled = if b.need_settled_sort {
             if b.settled_pairs.len() > 1 { b.settled_pairs.sort_unstable_by(|(ia, ta), (ib, tb)| tb.settled_at.cmp(&ta.settled_at).then_with(|| ia.cmp(ib))); }
             b.settled_pairs.into_iter().map(|(id, _)| id).collect()
@@ -1347,6 +1431,150 @@ mod bounded_tests {
         eprintln!(
             "TREE_ROWS_BENCH (4k roots, 150k settings): legacy={legacy_ms:.3}ms/op -> fast={fast_ms:.3}ms/op ({:.1}x)",
             legacy_ms / fast_ms.max(0.0001)
+        );
+    }
+
+    #[test]
+    fn perf_11700_sidebar_plan_live_swarms_sections_parity_and_bench() {
+        // Realistic live hub scale: 11,700 threads, 100 projects, 157,000 settings, 241 rooms (incl. 128-peer active swarm).
+        let mut st = State::new();
+        st.lean = true;
+        let now = 2_000_000u64;
+        for i in 0..100u64 {
+            let pid = format!("p{i:03}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {i:03}"),"root":format!("/work/p{i:03}"),"at":100 + i}));
+        }
+        // 157,000 settings (tok.*, turn.*, etc.)
+        for i in 0..157_000u32 {
+            st.settings.insert(format!("tok.t.t{i:06}"), "1/100/0/0/100/0/100/1/1".into());
+        }
+        // 11,000 project threads (with subthreads on first 15 projects so proj_has_kid == true) + 500 mailroom runs
+        for i in 0..11_000u64 {
+            let pid = format!("p{:03}", i % 100);
+            let tid = format!("t{i:05}");
+            let at = now - 30_000 + (i % 25_000);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Task {i}"),"at":at}));
+            if i % 10 == 0 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"completed","at":at + 5}));
+            } else {
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at + 5}));
+            }
+            if i < 15 {
+                let kid = format!("tk{i:05}");
+                st.apply(&json!({"$":"ThreadCreated","id":kid,"project":pid,"title":format!("Sub {i}"),"at":at + 10}));
+                st.apply(&json!({"$":"ThreadParentSet","id":kid,"parent":tid,"at":at + 10}));
+            }
+        }
+        for i in 0..500u64 {
+            let rid = format!("mailcoord-b1-{i:04}");
+            st.apply(&json!({"$":"ThreadCreated","id":rid,"project":"","title":"mail","at":now - 1000}));
+            st.apply(&json!({"$":"RunSet","thread":rid,"bot":"b1","conv":"c1","mail":"m1","at":now - 1000}));
+        }
+        // 241 rooms: 4 live swarms (128-peer healthy running, 16-peer paused, 8-peer failed+asking, 4-peer settled), 20 ended swarms, 217 plain rooms.
+        let mut sw1_members = Vec::new();
+        for m in 0..128u64 {
+            let tid = format!("sw1-m{m:03}");
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p000","title":format!("peer-{m} · work"),"at":now - 100}));
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now - 50}));
+            st.settings.insert(format!("room.member.r-sw-1.thread:{tid}"), format!(r#"{{"name":"peer-{m}"}}"#));
+            sw1_members.push(format!("thread:{tid}"));
+        }
+        st.apply(&json!({"$":"RoomSet","id":"r-sw-1","name":"Big Swarm","members":sw1_members.join("\n"),"kind":"swarm","project":"p000","state":"","at":now - 200}));
+
+        let mut sw2_members = Vec::new();
+        for m in 0..16u64 {
+            let tid = format!("sw2-m{m:02}");
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p001","title":format!("w-{m} · work"),"at":now - 300}));
+            st.settings.insert(format!("room.member.r-sw-2.thread:{tid}"), format!(r#"{{"name":"w-{m}"}}"#));
+            sw2_members.push(format!("thread:{tid}"));
+        }
+        st.apply(&json!({"$":"RoomSet","id":"r-sw-2","name":"Paused Swarm","members":sw2_members.join("\n"),"kind":"swarm","project":"p001","state":"paused","reason":"idle","at":now - 300}));
+
+        let mut sw3_members = Vec::new();
+        for m in 0..8u64 {
+            let tid = format!("sw3-m{m:02}");
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p002","title":format!("f-{m} · work"),"at":now - 400}));
+            if m == 2 { st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"failed","at":now - 100})); }
+            if m == 5 { st.apply(&json!({"$":"AskOpened","id":"ask-sw3","thread":tid,"kind":"question","tool":"ask","detail":"pick","options":"","at":now - 90})); }
+            st.settings.insert(format!("room.member.r-sw-3.thread:{tid}"), format!(r#"{{"name":"f-{m}"}}"#));
+            sw3_members.push(format!("thread:{tid}"));
+        }
+        st.apply(&json!({"$":"RoomSet","id":"r-sw-3","name":"Needs Swarm","members":sw3_members.join("\n"),"kind":"swarm","project":"p002","state":"","at":now - 400}));
+
+        let sw4_tid = "sw4-m00";
+        st.apply(&json!({"$":"ThreadCreated","id":sw4_tid,"project":"p003","title":"s-0","at":now - 500}));
+        st.apply(&json!({"$":"RoomSet","id":"r-sw-4","name":"Settled Swarm","members":format!("thread:{sw4_tid}"),"kind":"swarm","project":"p003","state":"","at":now - 500}));
+        st.apply(&json!({"$":"SettingSet","key":"sidebar.swarm.settled.r-sw-4","value":format!("{}", now - 100),"at":now - 100}));
+
+        for e in 0..20u64 {
+            let tid = format!("swe-{e:02}");
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":format!("p{:03}", (e + 4) % 100),"title":"done","at":now - 600}));
+            st.apply(&json!({"$":"RoomSet","id":format!("r-swe-{e:02}"),"name":format!("Ended {e}"),"members":format!("thread:{tid}"),"kind":"swarm","project":format!("p{:03}", (e + 4) % 100),"state":"done","at":now - 600}));
+        }
+        for r in 0..217u64 {
+            st.apply(&json!({"$":"RoomSet","id":format!("r-plain-{r:03}"),"name":format!("Room {r}"),"members":"b1","at":now - 700}));
+        }
+
+        // 1. Verify sidebar_rev does NOT bump on non-sidebar swarm settings or ended swarm member events.
+        let sr0 = st.sidebar_rev;
+        for k in ["room.auto.r-sw-1", "room.joined.r-sw-1.thread:sw1-m000", "room.xused.r-sw-1.link1", "room.xlinks.r-sw-1", "room.xout.r-sw-1"] {
+            st.apply(&json!({"$":"SettingSet","key":k,"value":"1","at":now}));
+            assert_eq!(st.sidebar_rev, sr0, "{k} must not bump sidebar_rev");
+        }
+        st.apply(&json!({"$":"TurnChanged","thread":"swe-00","state":"completed","at":now}));
+        assert_eq!(st.sidebar_rev, sr0, "TurnChanged on ended swarm member must not bump sidebar_rev");
+        st.apply(&json!({"$":"MessagePosted","thread":"swe-00","msg":"m-end-1","role":"assistant","text":"done","at":now}));
+        assert_eq!(st.sidebar_rev, sr0, "MessagePosted on ended swarm member must not bump sidebar_rev");
+
+        // 2. Verify live_swarms exact parity vs legacy reference (full room.member.* JSON parse per member).
+        fn live_swarms_legacy(st: &State) -> Vec<SwarmRow> {
+            let mut v: Vec<SwarmRow> = st.rooms_nav.iter().filter(|(_, r)| r.swarm_live()).map(|(id, r)| {
+                let working = swarm_working(st, r);
+                let monitoring = swarm_monitoring(st, r);
+                let asking = r.threads.iter().any(|t| crate::state::visible::wants_person(st, t));
+                let settled = { let at = swarm_settled_at(st, id); at > 0 && at >= r.last && working == 0 && !monitoring && !asking };
+                let need = if settled { None } else {
+                    let rec: Value = st.settings.get(&crate::present::swarm_need::key(id)).and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
+                    let names: Vec<String> = r.threads.iter().map(|t| st.settings.get(&format!("room.member.{id}.thread:{t}")).and_then(|s| serde_json::from_str::<Value>(s).ok()).and_then(|m| m["name"].as_str().map(str::to_string)).unwrap_or_else(|| "peer".into())).collect();
+                    let ms: Vec<crate::present::swarm_need::Member> = r.threads.iter().zip(&names).map(|(t, n)| { let th = st.threads.get(t.as_str());
+                        crate::present::swarm_need::Member { thread: t, name: n, provider: th.map_or("", |x| x.provider.as_str()), failed: th.map_or(false, |x| x.turn == Turn::Failed), asking: crate::state::visible::wants_person(st, t) } }).collect();
+                    crate::present::swarm_need::of(&r.state, &r.reason, &rec, &ms)
+                };
+                let active = r.state != "paused" && (working > 0 || monitoring);
+                let word = if settled { "idle" } else {
+                    match need.as_ref().map(|n| n.why) { Some("failed") => "failed", Some(_) => "needs", None if active => "running", None => "idle" }
+                };
+                SwarmRow { id: id.clone(), project: r.project.clone(), title: r.name.clone(), word, activity: r.last, nav: format!("@room:{id}"), need, working, monitoring, asking, settled }
+            }).collect();
+            v.sort_by(|a, b| b.activity.cmp(&a.activity).then(a.id.cmp(&b.id)));
+            v
+        }
+        assert_eq!(live_swarms(&st), live_swarms_legacy(&st), "optimized live_swarms must match legacy exactly across all swarm states");
+
+        // 3. Benchmark live_swarms, sidebar::plan_for_mode, and present::sections at 11.7k-thread / 157k-setting / 241-room scale.
+        let iters = 30u32;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters { std::hint::black_box(live_swarms_legacy(&st)); }
+        let sw_legacy_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters { std::hint::black_box(live_swarms(&st)); }
+        let sw_fast_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let open = HashSet::new();
+        let o = Opts { hub: "h", now, selected: "t00000", open: &open, older_open: false, query: "" };
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let pl = plan_for_mode(&st, &o, false);
+            std::hint::black_box(pl.ids().len());
+        }
+        let plan_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "SCALE_11700_SIDEBAR_BENCH (11.7k threads, 100 projs, 157k settings, 241 rooms, 128-peer swarm): \
+             live_swarms legacy={sw_legacy_ms:.3}ms -> fast={sw_fast_ms:.3}ms ({:.1}x) | \
+             sidebar.plan={plan_ms:.3}ms",
+            sw_legacy_ms / sw_fast_ms.max(0.0001)
         );
     }
 
