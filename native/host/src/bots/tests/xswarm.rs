@@ -125,7 +125,7 @@ async fn wait_for(what: &str, f: impl Fn() -> bool) { for _ in 0..400 { if f() {
     assert_eq!(c2["claim"]["state"], "waiting", "{c2}"); assert!(c2["note"].as_str().unwrap().contains("src/encoder.rs (held by designer)") && c2["note"].as_str().unwrap().contains("don't edit"), "{c2}");
     level(&p, &room).await;
     // both boards show both claims, whose they are and from where, and who the waiting one waits for
-    wait_for("the copy's claims", || futures_now(board(&p.hb, &room))["claims"].as_array().map_or(0, Vec::len) >= 2).await;
+    wait_for("the copy's claims", || futures_now(board(&p.hb, &room))["claims"].as_array().map_or(false, |a| a.iter().any(|c| c["post"] == c1["post"]) && a.iter().any(|c| c["post"] == c2["post"]))).await;
     let bb = board(&p.hb, &room).await; let cb = bb["claims"].as_array().unwrap().iter().find(|c| c["post"] == c2["post"]).unwrap();
     assert_eq!((cb["state"].clone(), cb["label"].clone(), cb["holder"].clone()), (json!("waiting"), json!("critic"), json!("designer@Bench")), "{bb}");
     let ba = board(&p.ha, &room).await; let ca = ba["claims"].as_array().unwrap().iter().find(|c| c["post"] == c2["post"]).unwrap();
