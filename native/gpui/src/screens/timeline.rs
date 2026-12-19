@@ -1486,6 +1486,27 @@ fn parsed_bytes(v: &Vec<Block>) -> usize {
     }).sum::<usize>()
 }
 
+/// Hashes a JSON value by its whole structure (kinds, lengths, keys, values), for keying a parse of the hub's nodes.
+pub(crate) fn hash_json_value(v: &Value, h: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    match v {
+        Value::Null => 0u8.hash(h),
+        Value::Bool(b) => { 1u8.hash(h); b.hash(h); }
+        Value::Number(n) => { 2u8.hash(h); n.to_string().hash(h); }
+        Value::String(s) => { 3u8.hash(h); s.hash(h); }
+        Value::Array(a) => { 4u8.hash(h); a.len().hash(h); for x in a { hash_json_value(x, h); } }
+        Value::Object(m) => { 5u8.hash(h); m.len().hash(h); for (k, x) in m { k.hash(h); hash_json_value(x, h); } }
+    }
+}
+fn doc_key(nodes: &[Value]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    crate::i18n::tag().hash(&mut h);
+    nodes.len().hash(&mut h);
+    for n in nodes { hash_json_value(n, &mut h); }
+    h.finish()
+}
+
 type Parsed<T> = std::collections::HashMap<String, (u64, u64, Rc<Vec<T>>, usize)>;
 fn remember<T>(cache: &mut Parsed<T>, id: &str, f: u64, tick: u64, value: &Rc<Vec<T>>, cost: usize) {
     cache.remove(id);
@@ -1530,6 +1551,12 @@ impl ParseCache {
     }
     pub fn get(&mut self, id: &str, text: &str, nodes: &[Value]) -> Rc<Vec<Block>> {
         self.get_with(id, text, nodes, 0, |_| {})
+    }
+    /// A document drawn from the hub's nodes alone (a file preview, a review or release note): parsed again only when the nodes or the
+    /// language change, not on every frame that draws it. `id` names the slot it is drawn in; there is no source text to fingerprint, so
+    /// the key is the nodes' structure (and the language, which the parse's "more blocks" line is written in).
+    pub fn doc(&mut self, id: &str, nodes: &[Value]) -> Rc<Vec<Block>> {
+        self.get_with(id, "", nodes, doc_key(nodes), |_| {})
     }
     pub fn get_with(&mut self, id: &str, text: &str, nodes: &[Value], extra: u64, post: impl FnOnce(&mut Vec<Block>)) -> Rc<Vec<Block>> {
         let f = fingerprint(text, nodes, extra);
@@ -2712,6 +2739,42 @@ mod tests {
         let a = c.get("e1", "hi", &n); let b = c.get("e1", "hi", &n);
         assert!(Rc::ptr_eq(&a, &b), "unchanged text is not parsed again");
         let d = c.get("e1", "hi there", &n); assert!(!Rc::ptr_eq(&a, &d));
+    }
+
+    fn json_hash(v: &Value) -> u64 { use std::hash::Hasher; let mut h = std::collections::hash_map::DefaultHasher::new(); hash_json_value(v, &mut h); h.finish() }
+    #[test] fn hash_json_value_is_structural() {
+        let v = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
+        assert_eq!(json_hash(&v(r#"{"tag":"p","kids":[{"text":"hi"}]}"#)), json_hash(&v(r#"{"tag":"p","kids":[{"text":"hi"}]}"#)));
+        // a value, a key, the order in an array, the kind and the nesting each count
+        assert_ne!(json_hash(&v(r#"{"text":"hi"}"#)), json_hash(&v(r#"{"text":"ho"}"#)));
+        assert_ne!(json_hash(&v(r#"{"text":"hi"}"#)), json_hash(&v(r#"{"alt":"hi"}"#)));
+        assert_ne!(json_hash(&v(r#"{"a":1,"b":2}"#)), json_hash(&v(r#"{"a":2,"b":1}"#)));
+        assert_ne!(json_hash(&v(r#"["a","b"]"#)), json_hash(&v(r#"["b","a"]"#)));
+        assert_ne!(json_hash(&v(r#"["ab"]"#)), json_hash(&v(r#"["a","b"]"#)));
+        assert_ne!(json_hash(&v(r#"[["a"],"b"]"#)), json_hash(&v(r#"[["a","b"]]"#)));
+        assert_ne!(json_hash(&v(r#"{"a":"b"}"#)), json_hash(&v(r#"["a","b"]"#)));
+        assert_ne!(json_hash(&v("1")), json_hash(&v(r#""1""#)));
+        assert_ne!(json_hash(&v("null")), json_hash(&v("false")));
+        assert_ne!(json_hash(&v("true")), json_hash(&v("false")));
+    }
+    #[test] fn the_doc_cache_reparses_only_when_the_nodes_or_language_change() {
+        let mut c = ParseCache::default();
+        let n: Vec<Value> = serde_json::from_str(r#"[{"tag":"p","kids":[{"text":"hi"}]}]"#).unwrap();
+        let a = c.doc("doc:file:a.md", &n); let b = c.doc("doc:file:a.md", &n.clone());
+        assert!(Rc::ptr_eq(&a, &b), "the same nodes are not parsed again");
+        // the same number of nodes with other text in them (the row cache's text+len key would miss this)
+        let m: Vec<Value> = serde_json::from_str(r#"[{"tag":"p","kids":[{"text":"ho"}]}]"#).unwrap();
+        let d = c.doc("doc:file:a.md", &m); assert!(!Rc::ptr_eq(&a, &d));
+        assert_eq!(md::plain(match &d[0] { Block::Para(s) => s, _ => panic!("a paragraph") }), "ho");
+        // another slot keeps its own entry
+        let e = c.doc("doc:review:pane:summary", &n); assert!(!Rc::ptr_eq(&d, &e));
+        assert!(Rc::ptr_eq(&d, &c.doc("doc:file:a.md", &m)));
+        // the language the "more blocks" line is written in is part of the key
+        let many: Vec<Value> = (0..md::MAX_BLOCKS + 1).map(|i| serde_json::json!({"tag":"p","kids":[{"text": i.to_string()}]})).collect();
+        let en = crate::i18n::with_lang("en", || c.doc("doc:file:long.md", &many));
+        let ja = crate::i18n::with_lang("ja", || c.doc("doc:file:long.md", &many));
+        assert!(!Rc::ptr_eq(&en, &ja), "a change of language parses again");
+        assert!(Rc::ptr_eq(&ja, &crate::i18n::with_lang("ja", || c.doc("doc:file:long.md", &many))));
     }
 
     #[test] fn wrap_flow_lines_keeps_chips_with_adjacent_punctuation_and_wraps_cleanly() {

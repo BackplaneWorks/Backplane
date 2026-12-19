@@ -2,7 +2,7 @@
 //! Files (folder rows), Diff (the thread's changes) and Review (the report as Markdown, page chips) are drawn here from
 //! the hub's rows; every press is the view action the row names. The board, schematic and 3D pages draw plot chunks
 //! (screens::plot, next). Pure parsing below, tested; the element code only lays the rows out.
-use super::{md, timeline::{self, Reg}};
+use super::timeline::{self, Reg};
 use crate::{hub::Command, i18n::{t, tf, trs}, string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
@@ -1549,16 +1549,16 @@ fn split_page(cx: &mut Context<Backplane>, light: bool, viewer: &Value, plot: &s
     div().size_full().flex().flex_col().child(bar).child(body).into_any_element()
 }
 
-fn review_page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, review: &Value, clock: &mut super::panestate::LoadingClock, actions: Header, shared: Option<AnyElement>) -> AnyElement {
+fn review_page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::ParseCache, light: bool, review: &Value, clock: &mut super::panestate::LoadingClock, actions: Header, shared: Option<AnyElement>) -> AnyElement {
     let bar = pane_header(light, actions.identity, review_tools(cx, review), actions.controls);
-    review_body(cx, reg, light, review, Some(clock), Some(bar), shared)
+    review_body(cx, reg, parsed, "pane", light, review, Some(clock), Some(bar), shared)
 }
 
 pub(super) fn review_tools(cx: &Context<Backplane>, review: &Value) -> Vec<Tool> {
     arr(review, "tabs").enumerate().map(|(i, t)| command(cx, format!("rv-{i}"), trs(&string(t, "label")), t["on"] == true, "rv-page", string(t, "page"))).collect()
 }
 
-pub(super) fn review_body(cx: &mut Context<Backplane>, reg: &Reg, light: bool, review: &Value, clock: Option<&mut super::panestate::LoadingClock>, bar: Option<AnyElement>, shared: Option<AnyElement>) -> AnyElement {
+pub(super) fn review_body(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::ParseCache, slot: &str, light: bool, review: &Value, clock: Option<&mut super::panestate::LoadingClock>, bar: Option<AnyElement>, shared: Option<AnyElement>) -> AnyElement {
     let standalone = bar.is_some();
     let c = |n: &str| theme::color(light, n);
     let mut col = div().flex().flex_col().gap_2().p_3();
@@ -1598,7 +1598,7 @@ pub(super) fn review_body(cx: &mut Context<Backplane>, reg: &Reg, light: bool, r
     }
     if blocks.is_empty() { col = col.child(div().text_color(c("dim")).child(if review["busy"] == true { trs("Working…") } else { trs(&string(review, "note")) })); }
     else {
-        let parsed = md::parse(&blocks);
+        let parsed = parsed.doc(&format!("doc:review:{slot}:{page}"), &blocks);
         let mut body = div().flex().flex_col().gap_3()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
@@ -1609,11 +1609,12 @@ pub(super) fn review_body(cx: &mut Context<Backplane>, reg: &Reg, light: bool, r
     if review["release"].is_object() {
         col = col.child(doc_text(cx, div().text_color(c("dim"))).child(timeline::line_text(reg, light, trs(&string(&review["release"], "note")), "")));
         let nodes = review["release"]["blocks"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let parsed = parsed.doc(&format!("doc:release:{slot}:{page}"), nodes);
         let rel = div().flex().flex_col().gap_3()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, e, w, cx| this.doc_down(e, w, cx)))
             .on_mouse_move(cx.listener(|this, e, _, cx| this.doc_move(e, cx)))
-            .children(timeline::blocks(cx, reg, light, &md::parse(nodes), "release"));
+            .children(timeline::blocks(cx, reg, light, &parsed, "release"));
         col = col.child(rel);
     }
     div().flex().flex_col().children(bar).child(if standalone { main_body(col) } else { col }).into_any_element()
@@ -1667,7 +1668,7 @@ pub(super) fn solidcraft_full_tool(cx: &Context<Backplane>, full: bool) -> Tool 
 }
 
 /// The panel (None while nothing is open). 520 px wide, between the thread and the rail.
-pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &super::filesui::FilesUi, images: &super::images::Images, target: Option<&super::attach::Target>, thread: &Value, plot: &super::plot::Store, pv: &mut super::plotview::PlotView, split_pv: Option<[&mut super::plotview::PlotView; 2]>, solid: Option<&Entity<crate::viewers::solid::SolidPage>>, browser: Option<&Entity<crate::viewers::browser::BrowserPage>>, editor: Option<&Entity<crate::viewers::kicad_pane::KicadPane>>, solidcraft: Option<&Entity<crate::viewers::solidcraft_pane::SolidCraftPane>>, update: Option<AnyElement>, review_panel: Option<AnyElement>, checks: &super::mgmt_checks::State, tile_menu: &super::tile_menu::State) -> AnyElement {
+pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::ParseCache, light: bool, files_ui: &super::filesui::FilesUi, images: &super::images::Images, target: Option<&super::attach::Target>, thread: &Value, plot: &super::plot::Store, pv: &mut super::plotview::PlotView, split_pv: Option<[&mut super::plotview::PlotView; 2]>, solid: Option<&Entity<crate::viewers::solid::SolidPage>>, browser: Option<&Entity<crate::viewers::browser::BrowserPage>>, editor: Option<&Entity<crate::viewers::kicad_pane::KicadPane>>, solidcraft: Option<&Entity<crate::viewers::solidcraft_pane::SolidCraftPane>>, update: Option<AnyElement>, review_panel: Option<AnyElement>, checks: &super::mgmt_checks::State, tile_menu: &super::tile_menu::State) -> AnyElement {
     let shared_scroll = review_panel.is_some();
     // KiCad itself in the pane (its Board, Schematic or 3D): its frames switch at once, and it stays until the hub moves the pane (kicad_pane.rs)
     let local = editor.is_some() && editor_local(thread);
@@ -1795,8 +1796,8 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, light: bool, files_ui: &supe
     else if diff_on { let a = header(cx); diff_page(cx, reg, light, &thread["diff"], a) }
         else if open == "files" && viewer["files"].is_object() && files_ui.video.is_some() { let a = acts(cx); super::filesui::video::page(cx, light, files_ui.video.as_ref().unwrap(), images, target, &files_ui.video_box, a) }
         else if open == "files" && viewer["files"].is_object() { let a = header(cx); super::filesui::files_page(cx, light, &viewer["files"], files_ui, a) }
-        else if matches!(open, "image" | "pdf" | "text") && viewer["file"].is_object() { let a = acts(cx); super::filesui::preview_page(cx, reg, light, open, viewer, files_ui, images, target, a) }
-        else if open == "review" && viewer["review"].is_object() { let a = header(cx); review_page(cx, reg, light, &viewer["review"], &mut pv.loading, a, review_panel) }
+        else if matches!(open, "image" | "pdf" | "text") && viewer["file"].is_object() { let a = acts(cx); super::filesui::preview_page(cx, reg, parsed, light, open, viewer, files_ui, images, target, a) }
+        else if open == "review" && viewer["review"].is_object() { let a = header(cx); review_page(cx, reg, parsed, light, &viewer["review"], &mut pv.loading, a, review_panel) }
         else if matches!(open, "board" | "schematic") { let a = header(cx); plot_page(cx, Some(reg), light, open, viewer, plot, pv, a) }
         else if open == "split" { let have = solid.map(|s| s.read(cx).shown_key().to_string()).unwrap_or_default(); let a = header(cx); let b = crate::viewers::boards::pane_tool(cx, light, viewer, &pv.boards); let lr = pv.last_retry; split_page(cx, light, viewer, plot, split_pv.unwrap(), &mut pv.loading, lr, solid, &have, b, a) }
         else if open == "mech" && !mech_native(thread) {

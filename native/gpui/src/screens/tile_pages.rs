@@ -151,7 +151,7 @@ fn browser_tile(viewer: &Value) -> Option<&str> {
 }
 
 pub(super) fn body_with_panel(
-    screens: &Screens,
+    screens: &mut Screens,
     thread: &Value,
     row: &Value,
     light: bool,
@@ -183,6 +183,7 @@ pub(super) fn body_with_panel(
             filesui::preview_page(
                 cx,
                 &screens.reg,
+                &mut screens.parsed,
                 light,
                 v["open"].as_str()?,
                 v,
@@ -238,7 +239,7 @@ pub(super) fn body_with_panel(
         }
         "diff" if data["files"].is_array() => viewer::diff_body(cx, &screens.reg, light, data, None),
         "review" if data.is_object() => {
-            viewer::review_body(cx, &screens.reg, light, data, None, None, review_panel)
+            viewer::review_body(cx, &screens.reg, &mut screens.parsed, id, light, data, None, None, review_panel)
         }
         "diff" | "review" => missing(light, active),
         "browser" if browser_tile(v) != Some(id) => missing(light, false),

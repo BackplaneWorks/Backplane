@@ -222,7 +222,7 @@ pub(crate) fn page(app: &mut Backplane, cx: &mut Context<Backplane>, light: bool
                 super::viewer::plot_pane_inner(cx,light,slot,if kind == "gerbers" { "board" } else { kind },
                     &picture,frame,pv,focused,&plot.sheets,&plot.sheet_refs,None,false,None,Some(&plot.retrying),pv.last_retry,Some(&reg))
             } else { panestate::view(light,&PaneState::loading(panestate::loading_for(kind,kind == "gerbers")),None) }
-        } else if let Some(page) = super::tile_pages::body_with_panel(&app.screens, thread, row, light, cx,
+        } else if let Some(page) = super::tile_pages::body_with_panel(&mut app.screens, thread, row, light, cx,
             if focused && kind == "review" { review_panel.take() } else { None }) {
             page
         } else if let Some(solid) = app.screens.tile_solid(id) {
