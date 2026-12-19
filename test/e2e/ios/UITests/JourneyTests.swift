@@ -1474,6 +1474,9 @@ extension Journeys {
         sleep(4)
         shot("3d")
         XCUIDevice.shared.orientation = .landscapeLeft
+        guard d.step("Viewer rotated to landscape", act: {}, expect: {
+            self.d.app.frame.width > self.d.app.frame.height
+        }) else { return }
         shot("landscape")
         tap("data.vtab.Board")
         guard see("data.vtab.Gerbers") else { return }
