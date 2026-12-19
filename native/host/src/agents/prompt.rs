@@ -137,6 +137,12 @@ pub fn mech(fc: &str, render: &str) -> String {
     format!("<backplane_mechanical>\nKeep the Mech picker focused on top-level assemblies. Update an existing entry when the assembly changes. Only when asked to show another existing model, add its project-relative catalog path to the mechShow array in .backplane.json, preserving all other settings, then use viewer_show (kind mech). Never create, move or delete CAD files just to curate Mech.\nFor mechanical work, use FreeCAD in `mech/` and follow the bundled `freecad` skill.\nShow the saved STEP with `viewer_show` (kind `mech`), or render PNG views for your own inspection with `viewer_render`.{renderer}\n{setup}\n</backplane_mechanical>")
 }
 
+/// #2410: a run called "Done" on a clean board that was not the board asked for (another MCU, twice the fan headers, no USB-C, regulator or
+/// sensor). ERC/DRC say the files are clean, not that the request is met: before it reports a design finished the agent checks the request item
+/// by item against what it saved, ends with that list, and names every unmet or substituted item instead of calling the work done.
+pub const DONE_CHECK: &str = "Done means what the person asked for exists. Before you report a design finished, save it, list each thing they asked for (named parts and MCU, counts such as headers or channels, connectors, rails and regulators, sensors, protection, where the files go) and check each against the saved design read back with its own tools (KiCad: `kicad_edit` `{find: {kind: \"symbol\"}}` or `{kind: \"footprint\"}`), not from memory. End your reply with that list, each item met, or not met and why. ERC/DRC clean is not done. Never swap a named part, change a count or drop an item without the person's OK: ask with `ask_user` first, also when a part cannot be had, and until they answer list that item as not met. While any item is unmet, say the work is not done and what remains; never call it done.";
+/// #2410: a bot's (the assistant's) folder is its own workspace; a design asked for in a project belongs in that project.
+pub const BOT_WORKSPACE: &str = "This folder is your bot's own workspace, not one of the person's projects. A design they ask for in a project (a `%project` reference, or a project they name) is built in that project: launch a thread there (`thread_launch` with its `project`), which commits its design files, instead of writing them from here. Build here only when they ask for it here, and name the folder used in your reply.";
 pub fn min_version() -> &'static str { "10.99.0-bp.4" }
 pub fn why(text: &str) -> String { text.lines().next().unwrap_or("").trim().chars().take(160).collect() }
 
@@ -362,6 +368,8 @@ pub fn build(e: &PromptEnv) -> String {
     } else if has_kicad && !e.all.is_empty() {
         blocks.push(format!("Additional KiCad project files (relative to the main checkout):\n{}", e.all));
     }
+    if e.is_bot { blocks.push(format!("<backplane_bot_workspace>{BOT_WORKSPACE}</backplane_bot_workspace>")); }
+    blocks.push(format!("<backplane_done>{DONE_CHECK}</backplane_done>"));
     blocks.extend([orchestration(e.may_delegate, &e.models), background().into(), order_project(e.orders_on)]);
     let mac_note = macos_privacy(cfg!(target_os = "macos"));
     if !mac_note.is_empty() { blocks.push(mac_note.into()); }
@@ -412,6 +420,7 @@ Live browser: `preview_*` tools (`preview_snapshot` first, act by ref).</runtime
     // 2. Project root & active CAD/hardware context (included on CAD repos, empty/greenfield projects, and hardware-intent turns; omitted on pure coding repos)
     if include_hardware {
         let mut cad_lines: Vec<String> = vec![format!("Project root: `{}`.", e.root)];
+        if e.is_bot { cad_lines.push(BOT_WORKSPACE.into()); }
         if canonical_tscircuit {
             cad_lines.push(format!(
                 "tscircuit entry: `{}`. Edit TypeScript directly; inspect with `viewer_show`/`viewer_render` and export with `tscircuit_export`.",
@@ -492,6 +501,7 @@ save milestones and inspect visually with `viewer_render`/`viewer_show`.".into()
                 _ => {}
             }
         }
+        cad_lines.push(DONE_CHECK.into());
         // Project intent, layout, and ordering invariants (concise, only on hardware/CAD projects)
         cad_lines.push(
             "Project files: update `.backplane/intent.md` (`# Goal`, `# Parts`, `# Notes`; no progress/todos) inline only when goals, parts, or constraints change. \
@@ -509,11 +519,12 @@ Use `jlc_search`/`jlc_stock_check`/`jlc_get_part`/`cse_search`/`cse_get_kicad` f
         blocks.push(format!("<cad>\n{}\n</cad>", cad_lines.join("\n")));
     } else if !e.is_bot {
         blocks.push(format!(
-            "<project>Project root: `{}`. Update `.backplane/intent.md` (`# Goal`, `# Parts`, `# Notes`; no progress/todos) inline only when the person states a new goal, part, or constraint.</project>",
+            "<project>Project root: `{}`. Update `.backplane/intent.md` (`# Goal`, `# Parts`, `# Notes`; no progress/todos) inline only when the person states a new goal, part, or constraint. {DONE_CHECK}</project>",
             e.root
         ));
     } else {
-        blocks.push(format!("<project>Project root: `{}`.</project>", e.root));
+        // a bot's hardware request may use no word `has_hardware_intent` knows, or reach a process started on a chat turn: both rules ride every bot prompt
+        blocks.push(format!("<project>Project root: `{}`. {BOT_WORKSPACE} {DONE_CHECK}</project>", e.root));
     }
 
     // 3. Orchestration & background work (single crisp block)
@@ -892,5 +903,32 @@ pub(crate) mod tests {
         bot.greenfield = true;
         let bs = build(&bot);
         assert!(!bs.contains("<cad>") && !bs.contains("<kistack_skills"), "{bs}");
+    }
+    /// #2410: an assistant thread built an Arduino board with six fan headers where an RP2040 board with three, USB-C, a 3.3 V regulator and a
+    /// temperature sensor was asked for, in its own worktree, and called it done because ERC/DRC were clean.
+    #[test] fn hardware_prompts_check_the_request_before_done_and_bots_build_in_the_named_project() {
+        let std_env = gold_env();
+        let mut fr_hw = gold_env(); fr_hw.tier = super::super::tier::ModelTier::Frontier; fr_hw.hardware_intent = true;
+        for (name, e) in [("standard", &std_env), ("frontier", &fr_hw)] {
+            let p = build(e);
+            assert!(p.contains(DONE_CHECK), "{name}: {p}");
+            assert!(!p.contains(BOT_WORKSPACE), "{name}: a project thread is not told it is in a bot workspace");
+        }
+        assert!(DONE_CHECK.contains("ERC/DRC clean is not done") && DONE_CHECK.contains("not from memory") && DONE_CHECK.contains("`ask_user` first, also when a part cannot be had") && DONE_CHECK.contains("list that item as not met") && DONE_CHECK.contains("never call it done"));
+        assert!(DONE_CHECK.contains("{find: {kind: \"symbol\"}}"), "names a read-back op kicad_edit has");
+        let (mut std_bot, mut fr_bot) = (gold_env(), fr_hw.clone()); std_bot.is_bot = true; fr_bot.is_bot = true;
+        for (name, e) in [("standard", &std_bot), ("frontier", &fr_bot)] {
+            let p = build(e);
+            assert!(p.contains(BOT_WORKSPACE) && p.contains(DONE_CHECK), "{name}: {p}");
+        }
+        // in the frontier `<cad>` block, the bot line comes straight after the root it qualifies, ahead of "New KiCad project: create it ..."
+        let p = build(&fr_bot); let (root, bot, new) = (p.find("Project root:").unwrap(), p.find(BOT_WORKSPACE).unwrap(), p.find("New KiCad project").unwrap());
+        assert!(root < bot && bot < new, "{p}");
+        assert!(BOT_WORKSPACE.contains("`thread_launch` with its `project`") && BOT_WORKSPACE.contains("name the folder used"));
+        // without a hardware word (or on a process started for a chat turn) a frontier bot still has both, and a project thread the done rule
+        let mut fr_chat_bot = fr_bot.clone(); fr_chat_bot.hardware_intent = false;
+        let p = build(&fr_chat_bot); assert!(!p.contains("<cad>") && p.contains(BOT_WORKSPACE) && p.contains(DONE_CHECK), "{p}");
+        let mut fr_chat = fr_hw.clone(); fr_chat.hardware_intent = false;
+        let p = build(&fr_chat); assert!(!p.contains("<cad>") && !p.contains(BOT_WORKSPACE) && p.contains(DONE_CHECK), "{p}");
     }
 }
