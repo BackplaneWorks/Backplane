@@ -1,6 +1,6 @@
 #!/bin/bash
 # Feature replyImages on an iOS simulator on the Mac, headless, through real gestures (XCUITest ReplyImagesE2E/test_reply_images),
-# against a temp-home hub on this machine.
+# against a temp-home hub on this machine; and a picture the person sent (thread tuser) in the same zooming viewer (test_user_image, #2540).
 #   test/e2e/ios/reply-images.sh HUB_BIN [OUT]
 # Env:
 #   MAC_DIR      folder on hs-mac-mini (default bp-reply-images) where ios/build/dd was built by scripts/mobile/ios-check.sh
@@ -10,6 +10,7 @@
 #   PORT         hub loopback port (default 3863)
 #   SIM          simulator device name (default bp-reply-images)
 #   MAC_SSH      ssh wrapper (defaults to worktree or main build/gpui/mac-ssh)
+#   TESTS        which tests (default "test_reply_images test_user_image")
 set -euo pipefail
 
 HUB=$(realpath "${1:?usage: reply-images.sh HUB_BIN [OUT]}")
@@ -115,9 +116,9 @@ for a in claude codex grok muse; do
   chmod 755 "$H/bin/$a"
 done
 
-python3 - "$H/home/events.jsonl" "$H/proj" "$MSG_FILE" "$SHOTS" "$CHECK_UNAVAILABLE" <<'PY'
-import json, sys, time
-out_path, proj_dir, msg_file, shots_dir, check_unavail = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "1"
+python3 - "$H/home/events.jsonl" "$H/proj" "$MSG_FILE" "$SHOTS" "$CHECK_UNAVAILABLE" "$H/home" <<'PY'
+import json, os, sys, time
+out_path, proj_dir, msg_file, shots_dir, check_unavail, home = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] == "1", sys.argv[6]
 now = int(time.time())
 text = open(msg_file, encoding="utf-8").read().replace("$SHOTS", shots_dir).strip()
 ev = [
@@ -132,6 +133,16 @@ if check_unavail:
         "text": f"Single inline shot:\n{shots_dir}/single.png\n\nAnd a missing file:\n{shots_dir}/missing.png",
         "at": now + 2,
     })
+# a picture the person sent, kept by the hub as a phone's upload is (<home>/attachments/<thread>/<key>-<name>, the message's `attachments`)
+att = os.path.join(home, "attachments", "tuser"); os.makedirs(att, mode=0o700, exist_ok=True)
+pngs = sorted(n for n in os.listdir(shots_dir) if n.endswith(".png"))
+pic = open(os.path.join(shots_dir, "before-project.png" if "before-project.png" in pngs else pngs[0]), "rb").read()
+with open(os.path.join(att, "0123abcd-sent.png"), "wb") as f: f.write(pic)
+ev += [
+    {"$": "ThreadCreated", "id": "tuser", "project": "p1", "title": "A photo I sent", "env": "local", "branch": "", "worktree": "", "provider": "claude", "model": "", "at": now + 3},
+    {"$": "MessagePosted", "thread": "tuser", "msg": "mu1", "role": "user", "text": "look at this photo", "at": now + 3,
+     "attachments": [{"id": "tuser~0123abcd-sent.png", "name": "sent.png", "mime": "image/png", "bytes": len(pic)}]},
+]
 with open(out_path, "w", encoding="utf-8") as f:
     for e in ev:
         f.write(json.dumps(e, separators=(",", ":")) + "\n")
@@ -163,6 +174,8 @@ TOK=$(cat "$H/home/token")
 RSYNC_RSH="$M" rsync -a --delete "$ROOT/test/e2e/ios/" "hs-mac-mini:$MAC_DIR/e2e/"
 
 EXPECT_TOTAL=${EXPECT_TOTAL:-8}
+TESTS=${TESTS:-test_reply_images test_user_image}
+ONLY=$(for t in $TESTS; do printf ' -only-testing:BackplaneE2E/ReplyImagesE2E/%s' "$t"; done)
 EXPECT_CAROUSEL=${EXPECT_CAROUSEL:-"1 / 5"}
 EXPECT_CAROUSEL_NEXT=${EXPECT_CAROUSEL_NEXT:-"2 / 5"}
 
@@ -196,7 +209,7 @@ TEST_RUNNER_EXPECT_CAROUSEL_NEXT='$EXPECT_CAROUSEL_NEXT' \
 TEST_RUNNER_CHECK_UNAVAILABLE='$CHECK_UNAVAILABLE' \
   xcodebuild test-without-building -project e2e/E2E.xcodeproj -scheme BackplaneE2E -sdk iphonesimulator \
   -destination \"platform=iOS Simulator,id=\$U\" -derivedDataPath e2e-dd \
-  CODE_SIGNING_ALLOWED=NO -only-testing:BackplaneE2E/ReplyImagesE2E/test_reply_images > \"\$RUN_DIR/out/xcodebuild.log\" 2>&1 || test_rc=\$?
+  CODE_SIGNING_ALLOWED=NO$ONLY > \"\$RUN_DIR/out/xcodebuild.log\" 2>&1 || test_rc=\$?
 rm -f \"\$RUN_DIR/token\"
 xcrun simctl shutdown \"\$U\" 2>/dev/null || true
 echo \"REMOTE_OUT=\$RUN_DIR/out\"
@@ -212,20 +225,26 @@ if [ -n "$REMOTE_OUT" ]; then
   esac
 fi
 
-python3 - "$OUT/reply-images.json" <<'PY' 2>&1 | tee -a "$OUT/run.log"
+python3 - "$OUT" $TESTS <<'PY' 2>&1 | tee -a "$OUT/run.log"
 import json, sys
-try:
-    r = json.load(open(sys.argv[1]))
-except Exception:
-    print("no reply-images.json: the test did not run")
-    sys.exit(0)
-print("status", r.get("status"))
-for s in r["metrics"]["steps"]:
-    print(" ", "ok  " if s.get("ok") else "FAIL", s["do"])
-for n in r.get("notes", []):
-    print("  note", n[:200])
+names = {"test_reply_images": "reply-images", "test_user_image": "user-image"}
+for t in sys.argv[2:]:
+    n = names.get(t, t)
+    try:
+        r = json.load(open(f"{sys.argv[1]}/{n}.json"))
+    except Exception:
+        print(f"no {n}.json: the test did not run")
+        continue
+    print(n, "status", r.get("status"))
+    for s in r["metrics"]["steps"]:
+        print(" ", "ok  " if s.get("ok") else "FAIL", s["do"])
+    for x in r.get("notes", []):
+        print("  note", x[:200])
 PY
 
-[ -f "$OUT/reply-images.json" ] || { [ "$rc" = 0 ] && rc=5; }
+for t in $TESTS; do
+  case $t in test_reply_images) n=reply-images ;; test_user_image) n=user-image ;; *) n=$t ;; esac
+  [ -f "$OUT/$n.json" ] || { [ "$rc" = 0 ] && rc=5; }
+done
 echo "xcodebuild exit $rc"
 exit "$rc"

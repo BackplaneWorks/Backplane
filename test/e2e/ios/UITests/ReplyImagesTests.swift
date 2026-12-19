@@ -175,4 +175,37 @@ final class ReplyImagesE2E: XCTestCase {
             d.shot("unavailable")
         }
     }
+
+    /// #2540: a picture the person sent opens in the same zooming view as a reply's: double tap and pinch zoom, a drag pans while zoomed.
+    func test_user_image() {
+        d = Driver("user-image"); defer { d.finish() }
+        d.app.terminate()
+        d.app.launchArguments = ["-app.alerts", "<false/>"]
+        d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": "tuser"]
+        d.app.launch(); d.skipTour()
+        // the picture keeps its own identifier, or SwiftUI gives it its message's (as in JourneyTests' test_data_image)
+        let own = d.el("data.entry.image"), inRow = d.app.images["data.entry.user"]
+        var sent: XCUIElement { own.exists ? own : inRow }
+        guard d.step("the sent picture is shown", timeout: 30, act: {}, expect: { sent.exists && sent.isHittable }) else { return }
+        d.shot("sent")
+        // the zooming view says its zoom as its value ("1.0x" fitted); SwiftUI may name it image.full or keep the view's own identifier
+        let page = d.app.descendants(matching: .any).matching(NSPredicate(format: "(identifier == 'image.full' OR identifier == 'reply.viewer.page') AND value ENDSWITH 'x'")).firstMatch
+        guard d.step("a tap opens it full size, fitted", timeout: 15, act: { sent.tap() }, expect: {
+            page.exists && d.el("image.full.close").exists && abs(self.zoomRatio(page) - 1) < 0.1
+        }) else { return }
+        d.shot("full")
+        d.step("double-tap zooms in", timeout: 10, act: { page.doubleTap() }, expect: { self.zoomRatio(page) > 1.5 })
+        sleep(1)
+        let before = page.screenshot().pngRepresentation
+        d.step("a drag pans the zoomed picture", timeout: 10, act: {
+            let a = page.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.6))
+            let b = page.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.4))
+            a.press(forDuration: 0.05, thenDragTo: b)
+        }, expect: { self.zoomRatio(page) > 1.5 && page.screenshot().pngRepresentation != before })
+        d.shot("panned")
+        d.step("double-tap fits it again", timeout: 10, act: { page.doubleTap() }, expect: { abs(self.zoomRatio(page) - 1) < 0.1 })
+        d.step("pinch zooms in", timeout: 10, act: { page.pinch(withScale: 2.2, velocity: 1.5) }, expect: { self.zoomRatio(page) > 1.3 })
+        d.note("zoom after pinch: \(page.value ?? "nil")")
+        d.step("Close", timeout: 10, act: { d.tap(d.el("image.full.close")) }, expect: { !d.el("image.full.close").exists && sent.exists })
+    }
 }

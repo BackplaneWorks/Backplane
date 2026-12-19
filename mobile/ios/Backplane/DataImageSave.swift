@@ -39,7 +39,7 @@ extension View {
     }
 }
 
-/// A picture at full size over everything: pinch to zoom, Close, Save to Photos and Share image.
+/// A picture at full size over everything: pinch or double-tap to zoom, drag to pan when zoomed, Close, Save to Photos and Share image.
 struct DImageFull: View {
     let image: UIImage
     var data: Data? = nil
@@ -47,16 +47,12 @@ struct DImageFull: View {
     var reserveControls = false
     let close: () -> Void
     @State private var note = ""
-    @State private var zoom: CGFloat = 1
-    @GestureState private var pinch: CGFloat = 1
     @State private var decodedAnim: AnimatedImage?
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            DPictureView(image: image, animated: animated ?? decodedAnim, contentMode: .fit)
-                .scaleEffect(max(1, zoom * pinch))
-                .gesture(MagnificationGesture().updating($pinch) { v, s, _ in s = v }.onEnded { zoom = min(6, max(1, zoom * $0)) })
-                .onTapGesture(count: 2) { zoom = zoom > 1 ? 1 : 2.5 }
+            // the same zooming view as a reply's pictures: pinch, pan when zoomed, double tap in and out
+            DZoom(decoded: DDecodedImage(image: image, animated: animated ?? decodedAnim), active: true)
                 .dImageMenu(image, data: data)
                 .accessibilityIdentifier("image.full")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
