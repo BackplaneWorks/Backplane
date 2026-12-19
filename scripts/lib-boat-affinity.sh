@@ -16,7 +16,8 @@
 #      on a box). The marker holds the box's memory then; a box that has since grown (boat.N.mem, written by bo_box) is tried again.
 #   b. for a key with a known need (bo_need: the hub's build, 24 GB), a box known to have less, as long as the pool has one known to have enough.
 #      Boxes whose memory is not known yet come after the ones known to have enough.
-# So the order may be shorter than the pool, or empty (every box unfit): bo_try then says "all taken" (200) and the caller waits or gives up as before.
+# So the order may be shorter than the pool (its boxes busy: bo_try says "all taken", 200, and the caller waits as before), or empty (every box
+# unfit): bo_try then answers 95 at once with the reason, a failure without a result, rather than a wait no box would end.
 # Otherwise only the order changes: the same leases (flock), the same pool, the same job on whichever box it gets; a busy box is passed over as before.
 # A marker is a hint, never a promise: a box made again from the snapshot is cold whatever its marker says, and the job that finds it so warms it.
 # BP_BOAT_AFFINITY=0: the old order (0, 1, 2, ...), and no marker is written.
