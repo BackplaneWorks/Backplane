@@ -461,8 +461,16 @@ impl Mcp {
         }
     }
 
-    /// Compute the live MCP `tools/list` payload for `thread` (shared by JSON-RPC `"tools/list"` and `--harness-audit`).
+    /// The initial provider payload. Discovery and authorization use the complete
+    /// thread-specific catalog, including tools omitted from this projection.
     pub async fn list_tools(&self, ag: &Arc<Agents>, thread: &str) -> Vec<Value> {
+        let (tools, compact, kicad) = self.catalog(ag, thread).await;
+        if !compact { return tools }
+        let parts = match crate::mcpx::svc::get() { Some(m) => m.pcbparts().await, None => true };
+        super::discovery::initial(tools, kicad, parts)
+    }
+
+    async fn catalog(&self, ag: &Arc<Agents>, thread: &str) -> (Vec<Value>, bool, bool) {
         let mut tools = self.tools.clone();
         if let Some(driver) = crate::term::driver::get(&ag.hub) {
             let owner = crate::term::driver::browser_owner(&ag.hub, thread);
@@ -470,7 +478,7 @@ impl Mcp {
         }
         tools.extend(crate::settings::order::listed(ag, thread).await);
         for s in ag.tool_sets() { tools.extend(s.list(thread)) }
-        let (cwd, tier, is_bot, th_hw, th_title) = {
+        let (cwd, tier, is_bot, th_hw, th_title, compact) = {
             let w = ag.world().await;
             let cwd = w.cwd(thread);
             let t = w.threads.get(thread);
@@ -480,7 +488,7 @@ impl Mcp {
             let model = crate::settings::models::sanitize_model_now(&prov, &raw_model);
             let tier = super::tier::ModelTier::classify(&prov, &model, &w.setting(super::tier::SETTING_TIER), &w.setting(super::tier::SETTING_FRONTIER_MODELS));
             let is_bot = !w.bot(thread).is_empty();
-            (cwd, tier, is_bot, th_hw, th_title)
+            (cwd, tier, is_bot, th_hw, th_title, super::discovery::compact(&prov))
         };
         let (alt_tools, has_design, has_ki, has_alt, has_mech, alt_inst, greenfield, hw_intent) = if cwd.is_empty() {
             (AltiumTools::None, false, false, false, false, false, false, th_hw || super::prompt::has_hardware_intent(&th_title))
@@ -543,7 +551,8 @@ impl Mcp {
         tools.extend(super::blender::tools());
         // Frontier tier: progressive disclosure (`harness_guide`), omit dead CAD tools on pure software projects, keep full hardware tools on CAD/greenfield/hardware-intent threads
         if tier.is_frontier() { super::harness_guide::compact_tools_for_frontier(&mut tools, kicad_active, has_alt, has_mech || hardware_active, alt_inst); }
-        tools
+        if compact { super::discovery::add(&mut tools); }
+        (tools, compact, kicad_active)
     }
 
     /// Mcp.text: one JSON-RPC message from an agent of `thread`; None: a notification (no reply).
@@ -575,6 +584,19 @@ impl Mcp {
     }
 
     async fn call(&self, ag: &Arc<Agents>, thread: &str, gen: &str, id: &Value, p: &Value, sock: &mut TcpStream) -> Option<Value> {
+        // Resolve once before every rule, permission, mailroom, remote and write
+        // check. No recursive dispatch and no separate execution path.
+        let discovery = if matches!(sv(p, "name"), "tool_call" | "tool_search") {
+            let (tools, compact, _) = self.catalog(ag, thread).await;
+            if !compact { return Some(result(id, shaped(false, &json!({"error":"unknown tool"})))) }
+            tools
+        } else { Vec::new() };
+        let p = if sv(p, "name") == "tool_call" {
+            let Some(target) = super::discovery::target(&discovery, &p["arguments"]) else {
+                return Some(result(id, shaped(false, &json!({"error":"unknown tool"}))))
+            };
+            target
+        } else { p };
         let name = sv(p, "name"); let a = p.get("arguments").cloned().unwrap_or(Value::Null);
         const READS: [&str; 7] = ["account_list", "orchestrator_capabilities", "model_list", "thread_list", "thread_read", "thread_wait", "thread_wait_now"];
         if !gen.is_empty() && ag.gen_of(thread).map_or(true, |g| g != gen) && !READS.contains(&name) { // Gen.refused
@@ -609,6 +631,7 @@ impl Mcp {
         // a tool that needs a local thing (a board, a file of a project) asked by a thread of no project here: what it names is on another machine (agents/far.rs)
         if let Some(why) = ag.not_here(thread, name, &a).await { return Some(result(id, shaped(false, &json!({"error": why})))) }
         let (ok, body) = match name {
+            "tool_search" => super::discovery::search(&discovery, &a),
             super::harness_guide::TOOL_NAME => super::harness_guide::call(ag, thread, &a).await,
             n if n.starts_with("blender_") => { let cwd = ag.world().await.cwd(thread); super::blender::call(&ag.hub, &cwd, name, &a).await },
             "machine_list" => ag.tool_machines(thread).await,

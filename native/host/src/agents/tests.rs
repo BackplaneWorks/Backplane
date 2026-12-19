@@ -4480,3 +4480,26 @@ async fn agents_advance_checkpoint_off_lock_parity_and_single_flight_preload() {
     ag.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn eager_discovery_invokes_the_original_thread_scoped_tool() {
+    let sd = dir("discovery-bin");
+    perf_standin(&sd, 1);
+    let (_, ag, _home, _work) = start("discovery", |w| base_log(w, 2, "").replace("claude", "pi"), |_| Cli::standin(&sd)).await;
+    ag.add_tools(Arc::new(TestTools));
+    let (_, l) = rpc_mcp(&ag, T1, "", "tools/list", json!({})).await;
+    let tools = l["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|t| t["name"] == "tool_search"));
+    assert!(!tools.iter().any(|t| t["name"] == "bot_echo"));
+    let find = json!({"name":"tool_search","arguments":{"query":"bot_echo","schema":true}});
+    let call = json!({"name":"tool_call","arguments":{"name":"bot_echo","arguments":{"x":5}}});
+    let (_, found) = rpc_mcp(&ag, T1, "", "tools/call", find.clone()).await;
+    assert_eq!(tool_text(&found)["name"], "bot_echo");
+    let (_, r) = rpc_mcp(&ag, T1, "", "tools/call", call.clone()).await;
+    assert_eq!(r["result"]["content"][0]["text"], format!("echo {T1} 5"));
+    for p in [find, call] {
+        let (_, hidden) = rpc_mcp(&ag, "t1700001001-1", "", "tools/call", p).await;
+        assert_eq!(tool_text(&hidden)["error"], "unknown tool");
+    }
+    ag.shutdown();
+}
