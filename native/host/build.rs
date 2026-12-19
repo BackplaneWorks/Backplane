@@ -12,7 +12,32 @@ fn write_if_changed(path: &Path, content: &str) {
     fs::write(path, content).unwrap();
 }
 
+// Build a separate executable. Embedding it keeps the hub and jail at the same
+// revision in dev cuts and release archives. No runtime package or PATH lookup.
+fn build_worker() {
+    println!("cargo:rerun-if-changed=cm-jail");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
+        || !matches!(env::var("CARGO_CFG_TARGET_ARCH").as_deref(), Ok("x86_64" | "aarch64"))
+    {
+        return;
+    }
+    let out = std::path::PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let bridge = fs::read_to_string("cm-jail/bridge.js").unwrap();
+    write_if_changed(&out.join("bridge.h"), &format!("{bridge:?}"));
+    let mut cc = cc::Build::new();
+    let status = cc.opt_level(2).debug(false).warnings(false)
+        .get_compiler().to_command()
+        .args(["-DNDEBUG", "-fvisibility=hidden", "-fstack-protector-strong", "-fPIE",
+               "-pie", "-Wl,-z,relro,-z,now", "-Icm-jail/quickjs", "-I"])
+        .arg(&out)
+        .args(["cm-jail/worker.c", "cm-jail/quickjs/quickjs.c", "cm-jail/quickjs/dtoa.c",
+               "cm-jail/quickjs/libregexp.c", "cm-jail/quickjs/libunicode.c", "-lm", "-pthread", "-o"])
+        .arg(out.join("cm-jail")).status().expect("compile cm-jail");
+    assert!(status.success(), "cm-jail build failed");
+}
+
 fn main() {
+    build_worker();
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/fold_inputs.rs");
     let mut out = String::new();
