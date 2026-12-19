@@ -67,8 +67,10 @@ thread_local! { static DRAG: RefCell<Option<Drag>> = const { RefCell::new(None) 
 
 fn dragging(key: &str) -> bool { DRAG.with(|d| d.borrow().as_ref().map_or(false, |d| d.key == key)) }
 /// The drag's end: on any release of the left button, wherever it happens.
-fn end_drag() -> bool {
-    match DRAG.with(|d| d.borrow_mut().take()) { Some(d) => { d.src.dragging(false); true } None => false }
+fn end_drag() -> bool { end_drag_key().is_some() }
+/// As `end_drag`, naming the bar whose drag it ended.
+fn end_drag_key() -> Option<&'static str> {
+    DRAG.with(|d| d.borrow_mut().take()).map(|d| { d.src.dragging(false); d.key })
 }
 
 /// The bar, over the right edge of its parent (which must be `relative` and as tall as what scrolls). `key` names the bar (one drag at a time).
@@ -93,6 +95,9 @@ pub fn bar(key: &'static str, src: Src, light: bool) -> AnyElement {
             window.paint_quad(gpui::fill(Bounds::new(point(x, b.origin.y + px(top)), gpui::size(px(WIDTH), px(h))), fill));
             window.set_cursor_style(CursorStyle::Arrow, &hitbox);
             let y0 = f32::from(b.origin.y);
+            // Drawn again: only the view this bar (and the content it scrolls, its sibling) is painted in; the whole window when not in one.
+            let owner = window.try_current_view();
+            let repaint = move |window: &mut gpui::Window, cx: &mut gpui::App| match owner { Some(v) => cx.notify(v), None => window.refresh() };
             // press: on the thumb it is taken; above or below it, a page that way
             let (s, hb) = (src.clone(), hitbox.clone());
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
@@ -106,15 +111,17 @@ pub fn bar(key: &'static str, src: Src, light: bool) -> AnyElement {
                 } else {
                     s.set(page(off, track_h, max, if y < top { -1 } else { 1 }));
                 }
-                window.refresh();
+                repaint(window, cx);
             });
             // the pointer over the strip or not: drawn again only when that changes
             let hb = hitbox.clone();
-            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, _| {
-                if phase == DispatchPhase::Bubble && hb.is_hovered(window) != hovered { window.refresh(); }
+            window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && hb.is_hovered(window) != hovered { repaint(window, cx); }
             });
-            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, _| {
-                if phase == DispatchPhase::Capture && e.button == MouseButton::Left && end_drag() { window.refresh(); }
+            // a release ends whichever bar's drag is on; another bar's may be in another view, so then the whole window
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                if phase != DispatchPhase::Capture || e.button != MouseButton::Left { return }
+                match end_drag_key() { Some(k) if k == key => repaint(window, cx), Some(_) => window.refresh(), None => {} }
             });
             { // The first drag event can arrive before another frame paints.
                 let s = src.clone();
@@ -122,9 +129,9 @@ pub fn bar(key: &'static str, src: Src, light: bool) -> AnyElement {
                     if phase != DispatchPhase::Capture { return }
                     let Some(grab) = DRAG.with(|d| d.borrow().as_ref().filter(|d| d.key == key).map(|d| d.grab)) else { return };
                     cx.stop_propagation();
-                    if e.pressed_button != Some(MouseButton::Left) { end_drag(); window.refresh(); return }
+                    if e.pressed_button != Some(MouseButton::Left) { end_drag(); repaint(window, cx); return }
                     let o = offset_for_thumb_top(track_h, max, f32::from(e.position.y) - y0 - grab);
-                    if (o - s.offset()).abs() >= 0.5 { s.set(o); window.refresh(); }
+                    if (o - s.offset()).abs() >= 0.5 { s.set(o); repaint(window, cx); }
                 });
             }
         },
