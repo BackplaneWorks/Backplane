@@ -298,6 +298,72 @@ pub fn origins_and_rels_of_roots(roots: &[&str]) -> HashMap<String, (String, Str
     }
     out
 }
+/// Async batch lookup of `(origin, repo_rel)` for `roots`: acquires each cache `RwLock::read` once
+/// on the fast path (zero blocking I/O when warm), and offloads any cold cache misses to `spawn_blocking`.
+pub async fn origins_and_rels_of_roots_async(roots: Vec<String>) -> HashMap<String, (String, String)> {
+    let mut origins: Vec<Option<String>> = vec![None; roots.len()];
+    let mut rels: Vec<Option<String>> = vec![None; roots.len()];
+    {
+        let oc = ORIGIN_CACHE.get_or_init(Default::default).read().unwrap();
+        for (i, r) in roots.iter().enumerate() {
+            if r.is_empty() { origins[i] = Some(String::new()); continue }
+            if let Some((_, o)) = oc.get(r.as_str()) { origins[i] = Some(o.clone()); }
+        }
+    }
+    {
+        let rc = REPO_REL_CACHE.get_or_init(Default::default).read().unwrap();
+        for (i, r) in roots.iter().enumerate() {
+            if r.is_empty() { rels[i] = Some(String::new()); continue }
+            if let Some((_, rel)) = rc.get(r.as_str()) { rels[i] = Some(rel.clone()); }
+        }
+    }
+    let mut missing_origins: Vec<String> = Vec::new();
+    let mut missing_rels: Vec<String> = Vec::new();
+    let mut out = HashMap::with_capacity(roots.len());
+    for (i, r) in roots.iter().enumerate() {
+        let o = origins[i].take();
+        let rel = rels[i].take();
+        if o.is_none() { missing_origins.push(r.clone()); }
+        if rel.is_none() { missing_rels.push(r.clone()); }
+        out.insert(r.clone(), (o.unwrap_or_default(), rel.unwrap_or_default()));
+    }
+    if missing_origins.is_empty() && missing_rels.is_empty() {
+        return out;
+    }
+    let resolved = tokio::task::spawn_blocking(move || {
+        let o_updates: Vec<(String, String)> = missing_origins.into_iter().map(|r| { let v = compute_origin(&r); (r, v) }).collect();
+        let r_updates: Vec<(String, String)> = missing_rels.into_iter().map(|r| { let v = compute_repo_rel(&r); (r, v) }).collect();
+        let now = std::time::Instant::now();
+        let mut changed = false;
+        if !o_updates.is_empty() {
+            let mut w = ORIGIN_CACHE.get_or_init(Default::default).write().unwrap();
+            for (r, v) in &o_updates {
+                let prev = w.insert(r.clone(), (now, v.clone()));
+                if prev.map_or(true, |(_, old)| old != *v) { changed = true; }
+            }
+        }
+        if !r_updates.is_empty() {
+            let mut w = REPO_REL_CACHE.get_or_init(Default::default).write().unwrap();
+            for (r, v) in &r_updates {
+                let prev = w.insert(r.clone(), (now, v.clone()));
+                if prev.map_or(true, |(_, old)| old != *v) { changed = true; }
+            }
+        }
+        if changed {
+            ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        (o_updates, r_updates)
+    }).await;
+    if let Ok((o_updates, r_updates)) = resolved {
+        for (r, v) in o_updates {
+            if let Some(entry) = out.get_mut(&r) { entry.0 = v; }
+        }
+        for (r, v) in r_updates {
+            if let Some(entry) = out.get_mut(&r) { entry.1 = v; }
+        }
+    }
+    out
+}
 /// A project folder's normalized origin ("" for none), read from its git config (no process), kept cached (stale-while-revalidate).
 pub fn origin_of_root(root: &str) -> String {
     if root.is_empty() { return String::new() }
