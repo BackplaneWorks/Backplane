@@ -6828,3 +6828,8 @@ sandbox.not.enforced = 強制されていません
 
 ios.island.overdue = 更新が遅れています
 ios.island.outdated = 未更新
+mobile.kicad.code.title = KiCad コードモード
+mobile.kicad.code.detail = エージェントがサンドボックス内の JavaScript で KiCad の設計を調べ、変更をまとめて適用できるようにします。利用するには新しいスレッドを開始してください。
+mobile.kicad.code.linux = 対応する Linux ハブが必要です。
+mobile.kicad.code.load = 設定を読み込めませんでした。
+mobile.kicad.code.save = 設定を保存できませんでした。

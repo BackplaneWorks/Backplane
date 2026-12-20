@@ -6642,6 +6642,11 @@ sandbox.headline.blocked	Blocked: Strict cannot be enforced on this machine, so 
 sandbox.not.enforced	Not enforced	強制されていません	No aplicado
 ios.island.overdue	Update overdue	更新が遅れています	Actualización pendiente
 ios.island.outdated	Stale	未更新	Sin actualizar
+mobile.kicad.code.title	KiCad Code Mode	KiCad コードモード	Modo de código de KiCad
+mobile.kicad.code.detail	Let agents use sandboxed JavaScript to inspect KiCad designs and apply a batch of edits. Start a new thread to use it.	エージェントがサンドボックス内の JavaScript で KiCad の設計を調べ、変更をまとめて適用できるようにします。利用するには新しいスレッドを開始してください。	Permite que los agentes usen JavaScript en un entorno aislado para inspeccionar diseños de KiCad y aplicar varios cambios a la vez. Inicia un hilo nuevo para usarlo.
+mobile.kicad.code.linux	Requires a supported Linux hub.	対応する Linux ハブが必要です。	Se necesita un servidor de Backplane compatible con Linux.
+mobile.kicad.code.load	Could not load setting.	設定を読み込めませんでした。	No se pudo cargar el ajuste.
+mobile.kicad.code.save	Could not save setting.	設定を保存できませんでした。	No se pudo guardar el ajuste.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

@@ -1056,12 +1056,12 @@ struct DataSettingsPageView: View {
 
     private var labsPage: some View {
         DSettingsCard {
-            DSettingsBlockRow(title: "KiCad Code Mode", subtitle: codeNote, highlighted: isLit("kicad-code")) {
+            DSettingsBlockRow(title: Tr.k("mobile.kicad.code.title"), subtitle: codeNote, highlighted: isLit("kicad-code")) {
                 HStack {
-                    Text("Beta").dui(12, weight: .medium).padding(.horizontal, 8).padding(.vertical, 3)
+                    Text(Tr.k("settings.channel.beta")).dui(12, weight: .medium).padding(.horizontal, 8).padding(.vertical, 3)
                         .foregroundStyle(BackplaneDesign.accent).background(BackplaneDesign.raised, in: Capsule())
                     Spacer()
-                    Toggle("KiCad Code Mode", isOn: Binding(get: { codeMode }, set: { next in
+                    Toggle(Tr.k("mobile.kicad.code.title"), isOn: Binding(get: { codeMode }, set: { next in
                         codeSaving = true
                         Task {
                             defer { codeSaving = false }
@@ -1080,11 +1080,11 @@ struct DataSettingsPageView: View {
                 let reply: LabsReply = try await client.call("limits.get", [:])
                 codeSupported = reply.kicadCodeSupported == true
                 codeMode = reply.kicadCode == true
-                codeNote = codeSupported ? Self.codeDetail : "Requires a supported Linux hub."
+                codeNote = codeSupported ? Self.codeDetail : Tr.k("mobile.kicad.code.linux")
             } catch { codeNote = error.localizedDescription }
         }
     }
-    private static let codeDetail = "Let agents use sandboxed JavaScript to inspect KiCad designs and apply a batch of edits. Start a new thread to use it."
+    private static var codeDetail: String { Tr.k("mobile.kicad.code.detail") }
 
     private struct DLimitsReply: Decodable {
         var edaBackend: String

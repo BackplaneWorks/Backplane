@@ -859,20 +859,20 @@ internal fun SettingsSubScreen(
                     var enabled by remember { mutableStateOf(false) }
                     var saving by remember { mutableStateOf(false) }
                     var note by remember { mutableStateOf("Loading…") }
-                    val detail = "Let agents use sandboxed JavaScript to inspect KiCad designs and apply a batch of edits. Start a new thread to use it."
+                    val detail = Msg.mobile_kicad_code_detail
                     val scope = rememberCoroutineScope()
                     LaunchedEffect(DataClient.conn) {
                         supported = false
                         runCatching { DataClient.labsConfig() }.onSuccess { (available, on) ->
                             supported = available
                             enabled = on
-                            note = if (available) detail else "Requires a supported Linux hub."
-                        }.onFailure { note = it.message ?: "Could not load setting." }
+                            note = if (available) detail else Msg.mobile_kicad_code_linux
+                        }.onFailure { note = it.message ?: Msg.mobile_kicad_code_load }
                     }
                     SettingsCard(modifier = anchorMod("kicad-code")) {
-                        SettingsBlockRow("KiCad Code Mode", note, highlighted = isLit("kicad-code")) {
+                        SettingsBlockRow(Msg.mobile_kicad_code_title, note, highlighted = isLit("kicad-code")) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Badge { Text("Beta") }
+                                Badge { Text(Msg.settings_channel_beta) }
                                 Spacer(Modifier.weight(1f))
                                 Switch(checked = enabled, enabled = supported && !saving, onCheckedChange = { next ->
                                     saving = true
@@ -880,7 +880,7 @@ internal fun SettingsSubScreen(
                                         runCatching { DataClient.setKicadCode(next) }.onSuccess {
                                             enabled = next
                                             note = detail
-                                        }.onFailure { note = it.message ?: "Could not save setting." }
+                                        }.onFailure { note = it.message ?: Msg.mobile_kicad_code_save }
                                         saving = false
                                     }
                                 })
