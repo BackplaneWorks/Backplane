@@ -20,7 +20,10 @@ PORT = int(sys.argv[5]) if len(sys.argv) > 5 else 3893
 N = int(sys.argv[6]) if len(sys.argv) > 6 else 79
 XV = os.environ.get('XVFB') or os.path.expanduser('~/.cache/xvfb-root/usr/bin/Xvfb')
 XLIB = os.environ.get('XVFB_LIB', os.path.expanduser('~/.cache/xvfb-root/usr/lib/x86_64-linux-gnu'))
-W, H, FPS = 1440, 900, 30
+# GPUI_SCROLL_4K=1 isolates draw time on a code-heavy viewport, without
+# running a competing screen encoder. The ordinary mode checks all frames.
+heavy = os.getenv("GPUI_SCROLL_4K") == "1"
+W, H, FPS = (3840, 2160, 30) if heavy else (1440, 900, 30)
 rows, procs = [], []
 P = lambda *a: os.path.join(OUT, *a)
 def log(i, ok, ev):
@@ -48,6 +51,8 @@ for i in range(400):
     for j in range(300 if i in (200, 399) else 6):
         ev.append({'$': 'ActivityLogged', 'thread': 't_long', 'act': 'a%d-%d' % (i, j), 'tone': 'tool', 'kind': 'shell', 'summary': 'rg -n "net_%d_%d" boards/main --max-count 3' % (i, j), 'at': at + 1})
     text = 'Answer %d. The board has %d nets left to route.\n\n- Placement: unchanged\n- Routing: %d tracks\n\nWhat I checked:\n\n1. DRC\n2. ERC\n3. The BOM' % (i, 400 - i, i * 7)
+    if heavy and i >= 360:
+        text += '\n\n```rust\n' + '\n'.join('let route_%d = board.trace(net_%d, layer, current_limit_ma, spacing, trace_length);' % (j,j) for j in range(24)) + '\n```'
     if i % 4 == 2: text += '\n\n| Pin | Net |\n|---|---|\n| 1 | REF |\n| 2 | GND |\n\n```rust\nfn route(n: u32) -> u32 {\n    n.saturating_sub(1)\n}\n```'
     if i % 3 == 0: text += '\n\n**Review** the `limit` change:\n\n```diff\n- limit = 120\n+ limit = 160\n```'
     if i % 5 == 0: text += '\n\nThe render: %s' % P('proj', 'pic%d.png' % (i // 5 % 8))
@@ -74,9 +79,10 @@ def metrics(): return [json.loads(l.split('GPUI_METRIC ', 1)[1]) for l in open(P
 
 try:
     if os.path.exists('/tmp/.X11-unix/X%d' % N): sys.exit('display :%d is in use' % N)
-    spawn([HUB, '--home', P('home'), '--port', str(PORT), '--host', '127.0.0.1', '--no-tailscale', '--foreground'], 'hub.log')
+    hub = spawn([HUB, '--home', P('home'), '--port', str(PORT), '--host', '127.0.0.1', '--no-tailscale', '--foreground'], 'hub.log')
     import urllib.request
     for _ in range(240):
+        if hub.poll() is not None: sys.exit("hub failed to start, see hub.log")
         try: urllib.request.urlopen('http://127.0.0.1:%d/hello' % PORT, timeout=1); break
         except Exception: time.sleep(0.5)
     spawn([XV, ':%d' % N, '-screen', '0', '%dx%dx24' % (W, H), '-nolisten', 'tcp', '-xkbdir', '/usr/share/X11/xkb'], 'xvfb.log', dict(env, LD_LIBRARY_PATH=XLIB)); time.sleep(2)
@@ -88,16 +94,18 @@ try:
     steps = [{'wait': 5000}, {'select': 0}, {'wait': 2500}, {'select': 1}, {'wait': 2500}, {'select': 0}, {'wait': 2500}, {'mark': 'open'}, {'select': 1}, {'wait': 3000},
              {'mark': 'up'}] + [{'scroll': -16}] * 100 + [{'mark': 'ticks'}] + [{'scroll': -900}, {'type': 'x'}, {'wait': 120}] * 25 + [{'mark': 'stop'}, {'wait': 4000}, {'mark': 'end'}] + [{'scroll': -20000}, {'wait': 250}] * 120 + [{'wait': 2000}, {'read': 'timeline'}, {'scroll_state': 'top'}, {'mark': 'top'}]
     # a message sent from the top: the stand-in answers while the reader is scrolled up again; then back to the bottom, which must hold it
-    steps += [{'type': 'zqecho zqscrollstream LATE-ARRIVAL-77'}, {'send': True}, {'wait': 1450}, {'mark': 'pinned'}] + [{'scroll': -20000}, {'wait': 150}] * 8 + [{'mark': 'reading'}] + [{'wait': 6000}, {'scroll_state': 'away'}, {'mark': 'back'}]
+    steps += [{'type': 'zqecho zqscrollstream LATE-ARRIVAL-77'}, {'send': True}, {'wait': 1450}, {'mark': 'pinned'}] + [{'scroll': -20000}, {'wait': 150}] * 8 + [{'wait': 500}, {'mark': 'reading'}] + [{'wait': 2500}, {'mark': 'later'}, {'wait': 3000}, {'scroll_state': 'away'}, {'mark': 'back'}]
     steps += [{'scroll': 20000}, {'wait': 120}] * 120 + [{'wait': 2000}, {'read': 'timeline'}, {'scroll_state': 'bottom'}, {'mark': 'bottom'}]
+    if heavy: steps = steps[:steps.index({'mark':'ticks'})+1]
     json.dump(steps, open(P('script.json'), 'w'))
     t_rec = time.time()
-    rec = spawn(['ffmpeg', '-v', 'error', '-y', '-f', 'x11grab', '-framerate', str(FPS), '-video_size', '%dx%d' % (W, H), '-i', ':%d' % N, '-t', '120', '-threads', '2', '-compression_level', '2', P('frames/f_%04d.png')], 'ffmpeg.log', denv)
+    rec = None if heavy else spawn(['ffmpeg', '-v', 'error', '-y', '-f', 'x11grab', '-framerate', str(FPS), '-video_size', '%dx%d' % (W, H), '-i', ':%d' % N, '-t', '120', '-threads', '2', '-compression_level', '2', P('frames/f_%04d.png')], 'ffmpeg.log', denv)
     client = spawn([CLIENT, '--url', 'http://127.0.0.1:%d' % PORT, '--token-file', P('home/token'), '--script', P('script.json'), '--exit-after', '1000'], 'client.log', cenv)
     t_client = time.time()
     client.wait(timeout=360)
-    try: os.killpg(rec.pid, signal.SIGINT); rec.wait(timeout=20)
-    except Exception: pass
+    if rec:
+        try: os.killpg(rec.pid, signal.SIGINT); rec.wait(timeout=20)
+        except Exception: pass
 finally:
     cleanup()
 
@@ -128,13 +136,15 @@ if 'up' in marks and 'ticks' in marks:
             previous, distance = now, 0
     log('anchor', len(drift) >= 90 and max(drift) <= 1,
         'matched %d steps, worst displacement error %.4f px' % (len(drift), max(drift, default=0)))
+if heavy:
+    sys.exit(0 if len(samples) == 100 and rows and all(r['ok'] for r in rows) and len(costs) >= 90 else 1)
 frames = sorted(glob.glob(P('frames/f_*.png')))
 # frame k was grabbed about (t_rec + k/FPS); the client's clock is epoch ms. ffmpeg starts within a few frames of t_rec: the checks allow for that.
 def frame_at(epoch_ms): return max(0, int(round((epoch_ms / 1000.0 - t_rec) * FPS)))
 # the timeline: right of the sidebar, above the composer, left of the right rail. The caret and the "Working" dots are outside it.
 BOX = (int(W * 0.20), int(H * 0.12), int(W * 0.94), int(H * 0.80))
 def tl(i): return Image.open(frames[i]).crop(BOX).convert('L').resize((540, 306))
-for name in ('pinned','reading','top','bottom','up','ticks','stop'):
+for name in ('pinned','reading','later','top','bottom','up','ticks','stop'):
     if name in marks and frames:
         shutil.copy(frames[min(len(frames)-1, max(0, frame_at(marks[name])-4))], P(name+'.png'))
 def diff(a, b): return ImageStat.Stat(ImageChops.difference(a, b)).mean[0]

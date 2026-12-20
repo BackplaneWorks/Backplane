@@ -102,7 +102,13 @@ while True:
         elif "zqecho" in text:
             say = "echo: " + text
             if "zqscrollstream" in text:
-                for chunk in range(42):
+                for chunk in range(56):
+                    # Provisional text stays hidden in the transcript. Publish
+                    # completed checkpoints in the same turn as well.
+                    if chunk in (1, 7, 20, 32, 45):
+                        out({"type": "assistant", "message": {"id": "checkpoint-%d" % chunk, "role": "assistant",
+                             "content": [{"type": "text", "text": "Channel %d verified.\n\nCurrent limit: 160 mA\n\nReference: 3.3 V" % chunk}],
+                             "model": "claude-fake"}, "session_id": sid})
                     out({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0,
                          "delta": {"type": "text_delta", "text": "Routing trace %d. " % chunk}}, "session_id": sid})
                     time.sleep(0.12)

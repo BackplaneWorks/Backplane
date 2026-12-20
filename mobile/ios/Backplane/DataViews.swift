@@ -1876,9 +1876,11 @@ struct DataThreadView: View {
                 if list.isEmpty && client.loadedThreads.contains(id) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(BackplaneDesign.dim).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
                 else if list.isEmpty { DLoading(text: Tr.t(client.conn == .online ? "Loading…" : "Connecting to the hub…")).padding(.top, 40) }
                 if thread?.state == "working" { DWorkingRow() }
-                Color.clear.frame(height: 1).id("end")
+                // Include the six-point inset in the scroll target so a later
+                // content-size clamp lands at the same offset as scrollTo.
+                Color.clear.frame(height: 7).id("end")
             }
-            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
+            .padding(.horizontal, 14).padding(.top, 10)
             .background(DPrependProbe(position: prependPosition))
         }
         // Stay ahead of a reader even if the next page adds only a folded row.
