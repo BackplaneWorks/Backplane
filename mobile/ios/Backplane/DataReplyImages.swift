@@ -12,7 +12,12 @@ struct DReplyOpen: Identifiable { let entry: String; let all: [String]; let star
 
 /// Pictures read through the hub, decoded: small copies for the thread, whole ones for the viewer.
 @MainActor enum DReplyStore {
-    static let thumbs = NSCache<NSString, DDecodedImage>()
+    static let thumbs: NSCache<NSString, DDecodedImage> = {
+        let cache = NSCache<NSString, DDecodedImage>()
+        cache.countLimit = 32
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
     static let fulls: NSCache<NSString, DDecodedImage> = { let c = NSCache<NSString, DDecodedImage>(); c.countLimit = 6; return c }()
     /// The longest side a thread's copy is decoded at (points x screen scale are well under it).
     static let thumbSide: CGFloat = 1400
@@ -30,7 +35,9 @@ struct DReplyOpen: Identifiable { let entry: String; let all: [String]; let star
         guard let d = await bytes(pic) else { return nil }
         let side = thumbSide
         guard let i = await Task.detached(priority: .userInitiated, operation: { DDecodedImage.decode(d, maxPixelSize: side) }).value else { return nil }
-        thumbs.setObject(i, forKey: pic.id as NSString); return i
+        let cost = i.image.cgImage.map { $0.bytesPerRow * $0.height } ?? Int(side * side * 4)
+        thumbs.setObject(i, forKey: pic.id as NSString, cost: cost)
+        return i
     }
     static func full(_ pic: DReplyPic) async -> (DDecodedImage, Data)? {
         guard let d = await bytes(pic) else { return nil }
@@ -51,16 +58,52 @@ struct DReplySlot: View {
     }
 }
 
+/// Keep the bottom edge of an image above the viewport stationary relative
+/// to the following text. Setting bounds preserves the current pan velocity.
+struct DImageHeightProbe: UIViewRepresentable {
+    final class View: UIView {
+        private var lastSize: CGSize = .zero
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            let previous = lastSize
+            lastSize = bounds.size
+            guard previous.height > 0, previous.width == bounds.width else { return }
+            let delta = bounds.height - previous.height
+            guard abs(delta) > 0.25 else { return }
+            var ancestor = superview
+            while let parent = ancestor, !(parent is UIScrollView) { ancestor = parent.superview }
+            guard let scroll = ancestor as? UIScrollView else { return }
+            // UIKit already clamps a shrinking transcript to its new end.
+            // A second correction there would pull the reader off the tail.
+            let remaining = scroll.contentSize.height + scroll.adjustedContentInset.bottom - scroll.bounds.maxY
+            if delta < 0 && remaining <= 1 { return }
+            let oldBottom = convert(CGPoint.zero, to: scroll).y + previous.height
+            guard oldBottom <= scroll.bounds.minY + scroll.adjustedContentInset.top else { return }
+            var rect = scroll.bounds
+            rect.origin.y += delta
+            scroll.bounds = rect
+        }
+    }
+    func makeUIView(context: Context) -> View {
+        let view = View()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+    func updateUIView(_ view: View, context: Context) {}
+}
+
 /// A picture in the thread: a placeholder while it loads, the picture, or a tile that says it is unavailable (with its file name).
 struct DReplyTile: View {
     let pic: DReplyPic
     let carousel: Bool
     let tap: () -> Void
+    @State private var nearby = false
+    @State private var reservedHeight: CGFloat = 160
     @State private var decoded: DDecodedImage?
     @State private var failed = false
     private var name: String { ReplyImages.name(pic.path) }
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if let decoded {
                 if carousel {
                     DPictureView(image: decoded.image, animated: decoded.animated, contentMode: .fit)
@@ -69,7 +112,12 @@ struct DReplyTile: View {
                     DPictureView(image: decoded.image, animated: decoded.animated, contentMode: .fit)
                         .frame(maxWidth: min(decoded.image.size.width, 520), maxHeight: 360).dbox(radius: 8)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                            if height > 0 { reservedHeight = height }
+                        }
                 }
+            } else if !nearby && !carousel {
+                Rectangle().fill(BackplaneDesign.panel).frame(height: reservedHeight).dbox(radius: 8)
             } else {
                 VStack(spacing: 8) {
                     if failed {
@@ -78,16 +126,25 @@ struct DReplyTile: View {
                     } else { ProgressView() }
                     Text(name).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle)
                 }
-                .padding(12).frame(maxWidth: .infinity, minHeight: carousel ? nil : (failed ? 96 : 160), maxHeight: carousel ? .infinity : nil)
+                .padding(12).frame(maxWidth: .infinity, minHeight: carousel ? nil : reservedHeight, maxHeight: carousel ? .infinity : nil)
                 .background(BackplaneDesign.panel).dbox(radius: 8)
             }
         }
         .contentShape(Rectangle())
         .onTapGesture { tap() }
         .dImageMenu(decoded?.image)
-        .task(id: pic) {
-            failed = false
-            if let i = await DReplyStore.thumb(pic) { decoded = i } else { failed = true }
+        .background { if !carousel { DImageHeightProbe() } }
+        .onGeometryChange(for: Bool.self) { geometry in
+            guard let viewport = geometry.bounds(of: .scrollView) else { return true }
+            return viewport.insetBy(dx: 0, dy: -viewport.height)
+                .intersects(CGRect(origin: .zero, size: geometry.size))
+        } action: { nearby = $0 }
+        .task(id: nearby || carousel ? pic : nil) {
+            guard nearby || carousel else { decoded = nil; return }
+            let result = await DReplyStore.thumb(pic)
+            guard !Task.isCancelled else { return }
+            decoded = result
+            failed = result == nil
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(streamed(name))

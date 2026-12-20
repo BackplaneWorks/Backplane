@@ -505,7 +505,7 @@ private struct DMdImage: View {
     @State private var nearby = false
     @State private var reservedHeight: CGFloat = 96
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if (nearby || full), let i = img ?? DMdPics.cache.object(forKey: url as NSString) {
                 // tap for the full size; a long press saves it to Photos or shares it
                 DPictureView(image: i.image, animated: i.animated, contentMode: .fit)
@@ -518,6 +518,7 @@ private struct DMdImage: View {
             else if failed { Text(alt.isEmpty ? url : alt).dmono(12).foregroundStyle(BackplaneDesign.dim) }
             else { Rectangle().fill(BackplaneDesign.panel).frame(height: reservedHeight) }
         }.frame(maxWidth: .infinity, alignment: .leading)
+        .background(DImageHeightProbe())
         // VStack mounts the entire history. Decode only within a viewport
         // of the screen and retain measured height after dropping the bitmap.
         .onGeometryChange(for: Bool.self) { geometry in
