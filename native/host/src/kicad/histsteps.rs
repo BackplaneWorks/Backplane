@@ -396,18 +396,22 @@ const STEPS_LIMIT: Duration = Duration::from_secs(30);
 async fn have(g: &str, commits: &[String], until: Instant) -> Option<std::collections::HashSet<String>> {
     // #2310: the commits a folder was found to have, kept (a step's commit stays: its steps ref holds it); a panel opened again, or
     // asking again after a new step, starts no git when every commit asked for is known there
-    static FOUND: Mutex<Option<HashMap<String, (Instant, std::collections::HashSet<String>)>>> = Mutex::new(None);
+    // kept for the folder as it is: one moved aside and made again (step.sh's untrusted history.git) is another folder
+    type Seen = (Instant, Option<std::time::SystemTime>, std::collections::HashSet<String>);
+    static FOUND: Mutex<Option<HashMap<String, Seen>>> = Mutex::new(None);
     const KEPT: Duration = Duration::from_secs(600);
-    {
+    let made = std::fs::metadata(norm_win_sep(cfg!(windows), g)).and_then(|m| m.created()).ok();
+    if made.is_some() {
         let f = FOUND.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, h)) = f.as_ref().and_then(|m| m.get(g)) { if at.elapsed() < KEPT && commits.iter().all(|c| h.contains(c)) { return Some(commits.iter().cloned().collect()) } }
+        if let Some((at, born, h)) = f.as_ref().and_then(|m| m.get(g)) { if at.elapsed() < KEPT && *born == made && commits.iter().all(|c| h.contains(c)) { return Some(commits.iter().cloned().collect()) } }
     }
     let got = have_git(g, commits, until).await?;
+    if made.is_none() { return Some(got) }
     let mut f = FOUND.lock().unwrap_or_else(|e| e.into_inner()); let m = f.get_or_insert_with(Default::default);
     if m.len() > 64 { m.clear() }
-    let e = m.entry(g.to_string()).or_insert_with(|| (Instant::now(), Default::default()));
-    if e.0.elapsed() >= KEPT { *e = (Instant::now(), Default::default()) }
-    e.1.extend(got.iter().cloned());
+    let e = m.entry(g.to_string()).or_insert_with(|| (Instant::now(), made, Default::default()));
+    if e.0.elapsed() >= KEPT || e.1 != made { *e = (Instant::now(), made, Default::default()) }
+    e.2.extend(got.iter().cloned());
     Some(got)
 }
 async fn have_git(g: &str, commits: &[String], until: Instant) -> Option<std::collections::HashSet<String>> {
