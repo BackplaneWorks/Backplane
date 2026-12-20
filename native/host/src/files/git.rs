@@ -431,14 +431,6 @@ fn copy_index(src: &str, idx: &str) -> bool {
     if !done { let _ = std::fs::remove_file(idx); }
     done
 }
-/// Whether the repository of git dir `gd` names its objects with SHA-1 (`index_copyable` reads 20-byte ids): its config (the common one for a
-/// linked worktree) sets no other `extensions.objectFormat`. False when that config cannot be read.
-fn sha1_repo(gd: &str) -> bool {
-    let p = Path::new(gd);
-    let common = std::fs::read_to_string(p.join("commondir")).ok().map(|c| { let c = c.trim(); if Path::new(c).is_absolute() { std::path::PathBuf::from(c) } else { p.join(c) } }).unwrap_or_else(|| p.to_path_buf());
-    let Ok(cfg) = std::fs::read_to_string(common.join("config")) else { return false };
-    !cfg.lines().any(|l| { let l = l.trim().to_ascii_lowercase().replace(' ', "").replace('\t', ""); l.starts_with("objectformat=") && !l.starts_with("objectformat=sha1") })
-}
 /// Whether an index file (`<git dir>/index`) may be copied to seed a private one: a version 2, 3 or 4 index of SHA-1 entries none of which is
 /// marked assume-unchanged (`update-index --assume-unchanged`: `add -A` would keep its old blob, where the rebuilt seed has no such mark).
 /// None when it cannot be read that far (the seed is then rebuilt with git, as before).
@@ -483,7 +475,7 @@ pub(crate) async fn seed_in(cwd: &str, gd: &str, idx: &str) -> Result<(), String
     if !Path::new(&src).is_file() { let _ = std::fs::remove_file(idx); return Ok(()) }
     // #2310: the real index copied as it is (skip-worktree bits and its stat cache with it: `add -A` then hashes only what changed),
     // as files/snapshot.rs seeds its own; it was ls-files, read-tree and update-index, three git starts each snapshot
-    if !split_index_in(gd) && sha1_repo(gd) && copy_index(&src, idx) { return Ok(()) }
+    if !split_index_in(gd) && dirs_of(cwd).await.is_some_and(|d| d.object_format == "sha1") && copy_index(&src, idx) { return Ok(()) }
     let raw = run_stdout_bytes(cwd, &["ls-files", "-t", "--full-name", "--stage", "-z", "--", ":/"]).await?;
     let (listing, skip) = parse_ls_files_tagged_stage(&raw);
     seq(run_idx(cwd, idx, &["read-tree", "--empty"]).await, false)?;
@@ -682,7 +674,7 @@ fn logical_top(cwd: &str, cdup: &str, real_top: &str) -> String {
 }
 /// A repository's folders as git names them: the common git dir, the top as the caller opened it (`logical_top`) and this checkout's own git dir.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Dirs { pub common: String, pub top: String, pub git_dir: String }
+pub struct Dirs { pub common: String, pub top: String, pub git_dir: String, /** `sha1` or `sha256` */ pub object_format: String }
 /// What `<top>/.git` was when its folders were read: a folder, or a worktree's `gitdir:` file (its length and time).
 #[derive(Clone, Copy, PartialEq)]
 enum DotGit { Dir, File(u64, Option<std::time::SystemTime>) }
@@ -730,12 +722,12 @@ fn dirs_keep(cwd: &str, dirs: &Dirs, cdup: &str) {
 pub async fn dirs_of(cwd: &str) -> Option<Dirs> {
     if !super::threadpath::absolute(cwd) || !Path::new(cwd).is_dir() { return None }
     if let Some(d) = dirs_kept(cwd) { return Some(d) }
-    let r = read("git", &["rev-parse", "--show-toplevel", "--show-cdup", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir"], cwd, &[]).await;
+    let r = read("git", &["rev-parse", "--show-toplevel", "--show-cdup", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir", "--show-object-format"], cwd, &[]).await;
     if r.code != 0 { return None }
     let mut lines = r.out.lines();
-    let (raw_top, cdup, gd, own) = (lines.next().unwrap_or(""), lines.next().unwrap_or("").trim(), lines.next().unwrap_or(""), lines.next().unwrap_or(""));
+    let (raw_top, cdup, gd, own, fmt) = (lines.next().unwrap_or(""), lines.next().unwrap_or("").trim(), lines.next().unwrap_or(""), lines.next().unwrap_or(""), lines.next().unwrap_or("").trim());
     if raw_top.is_empty() || gd.is_empty() || own.is_empty() { return None }
-    let d = Dirs { common: gd.to_string(), top: logical_top(cwd, cdup, raw_top), git_dir: own.to_string() };
+    let d = Dirs { common: gd.to_string(), top: logical_top(cwd, cdup, raw_top), git_dir: own.to_string(), object_format: fmt.to_string() };
     dirs_keep(cwd, &d, cdup);
     Some(d)
 }
@@ -1206,9 +1198,9 @@ mod tests {
         g(&d, &["update-index", "--no-assume-unchanged", "--index-version", "4", "b.kicad_pcb"]).await;
         assert_eq!(index_copyable(&std::fs::read(format!("{gd}/index")).unwrap()), Some(true));
         assert_eq!(index_copyable(b"DIRC"), None); assert_eq!(index_copyable(b"nope"), None);
-        // a SHA-256 repository's index is never copied (its ids are 32 bytes)
-        assert!(sha1_repo(&gd));
-        let s256 = tmp("sha256"); std::fs::write(format!("{s256}/config"), "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectFormat = sha256\n").unwrap(); assert!(!sha1_repo(&s256));
+        // a SHA-256 repository's index is never copied (its ids are 32 bytes): git names the format
+        assert_eq!(dirs_of(&d).await.unwrap().object_format, "sha1");
+        let s256 = tmp("sha256"); if g(&s256, &["init", "-q", "--object-format=sha256"]).await.code == 0 { assert_eq!(dirs_of(&s256).await.unwrap().object_format, "sha256") }
     }
     /// #2310: a folder's repository folders are kept, and given up when a folder between it and the top becomes a repository of its own,
     /// or the repository goes; HEAD is read from its file as git would read it.
