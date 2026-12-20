@@ -43,12 +43,19 @@ fn name(t: &Value) -> &str {
     t["name"].as_str().unwrap_or("")
 }
 
-pub fn target<'a>(tools: &[Value], a: &'a Value) -> Option<&'a Value> {
+// A provider can prompt for the wrapper before the hub checks thread visibility.
+// Both checks resolve exactly one unqualified Backplane name and the same input.
+pub(crate) fn call_target(a: &Value) -> Option<(&str, &Value)> {
     let n = name(a);
     (!matches!(n, "" | "tool_call" | "tool_search")
-        && a["arguments"].is_object()
-        && tools.iter().any(|t| name(t) == n))
-    .then_some(a)
+        && !n.starts_with("mcp__")
+        && a["arguments"].is_object())
+    .then_some((n, &a["arguments"]))
+}
+
+pub fn target<'a>(tools: &[Value], a: &'a Value) -> Option<&'a Value> {
+    let (n, _) = call_target(a)?;
+    tools.iter().any(|t| name(t) == n).then_some(a)
 }
 
 fn signature(t: &Value) -> Value {

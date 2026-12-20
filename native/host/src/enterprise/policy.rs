@@ -1925,6 +1925,13 @@ impl PolicyState {
             return Err(d);
         }
         let tool_name = tool_name.strip_prefix("mcp__backplane__").unwrap_or(tool_name);
+        // MCP dispatch already unpacks tool_call. Provider permission prompts
+        // can still present the wrapper and must check the actual operation.
+        let (tool_name, args) = if tool_name == "tool_call" {
+            crate::agents::discovery::call_target(args).ok_or_else(|| self.unknown_tool())?
+        } else {
+            (tool_name, args)
+        };
         match tool_name {
             // Explicit introspection and coordination exceptions for active sessions.
             "orchestrator_capabilities"
@@ -2008,7 +2015,7 @@ impl PolicyState {
             }
             "preview_snapshot" | "preview_click" | "preview_type" | "preview_press"
             | "preview_scroll" | "preview_evaluate" | "preview_wait_for" | "preview_resize"
-            | "preview_status" | "task_list" | "task_get" | "task_save" | "task_run"
+            | "preview_status" | "task_list" | "task_get" | "task_save" | "task_delete" | "task_run"
             | "task_step" | "task_pause" | "task_end" => {
                 self.check_capability(Capability::MachinesRemoteBrowser)
             }
@@ -2093,17 +2100,18 @@ impl PolicyState {
             | "room_list" | "room_keep" | "room_join" | "room_leave" => {
                 self.check_capability(Capability::CollabRoomsUse)
             }
-            "bot_create" | "routine_set" | "routine_delete" => {
+            "bot_create" | "routine_set" | "routine_delete" | "charter_set" => {
                 self.check_capability(Capability::ComputeBotsManage)
             }
             "bot_whoami" | "bot_list" | "bot_send" | "memory_save" | "memory_recall"
             | "memory_forget" | "memory_list" | "space_set" | "space_get" | "space_page"
             | "routine_list" | "project_list" | "project_create" | "project_state_set"
             | "voice_dictionary_add" | "plane_read" | "notify_person" | "remind_person"
+            | "tell_person" | "decide" | "escalate"
             | "person_timezone" | "focus_calendar_block" | "focus_publish_brief"
             | "focus_set_pillar" | "focus_snapshot" | "focus_stage_decision"
             | "focus_track_commitment" => self.check_capability(Capability::ComputeBotsOperate),
-            "mail_context" | "mail_dispose" | "mail_done" | "mail_list" | "mail_read"
+            "mail" | "mail_context" | "mail_dispose" | "mail_done" | "mail_list" | "mail_read"
             | "mail_search" | "mail_snooze" | "mail_tag" | "gmail_search" | "gmail_read"
             | "gmail_send" | "gmail_draft" | "calendar_events" | "calendar_create"
             | "calendar_update" | "calendar_delete" | "google_accounts" => {
@@ -3473,26 +3481,102 @@ mod tests {
         }
     }
 
-    #[test]
-    fn enterprise_tools_require_an_explicit_rule_and_cancel_requires_order_write() {
+    fn tool_policy(allow: bool) -> PolicyState {
         let resp = parse_policy_response(&sample_policy_json().to_string()).unwrap();
         let mut policy = resolve_policy(None, Some(&resp), 1000);
         for cap in &mut policy.effective.capabilities {
-            cap.allowed = true;
+            cap.allowed = allow;
             cap.org_hard_denied = false;
             cap.seat_tier_blocked = false;
         }
-        let active = PolicyState::Active(policy.clone());
+        PolicyState::Active(policy)
+    }
+
+    #[test]
+    fn every_registered_backplane_tool_has_enterprise_policy() {
+        let active = tool_policy(true);
+        let revoked = PolicyState::Revoked { reason: "expired".into() };
+        let names = crate::agents::mcp::registry::builtin_names();
+        let mut missing = Vec::new();
+        for name in &names {
+            let args = if name == "tool_call" {
+                json!({"name":"thread_list","arguments":{}})
+            } else {
+                json!({})
+            };
+            let qualified = format!("mcp__backplane__{name}");
+            let verdict = active.check_tool(name, &args);
+            assert_eq!(active.check_tool(&qualified, &args), verdict, "{name}");
+            assert_eq!(active.check_permission_prompt(&qualified, &args), verdict, "{name}");
+            if let Err(d) = verdict {
+                missing.push(format!("{name} ({})", d.code));
+            }
+            for n in [name, &qualified] {
+                assert_eq!(revoked.check_tool(n, &args).unwrap_err(),
+                           revoked.fail_closed_denial(None).unwrap(), "{n}");
+            }
+        }
+        assert!(missing.is_empty(), "unclassified or blocked with all capabilities: {missing:?}");
+    }
+
+    #[test]
+    fn private_coordinator_and_mailroom_require_their_specific_capabilities() {
+        use Capability::*;
+        let denied = tool_policy(false);
+        for (name, cap) in [
+            ("tell_person", ComputeBotsOperate), ("notify_person", ComputeBotsOperate),
+            ("decide", ComputeBotsOperate), ("escalate", ComputeBotsOperate),
+            ("charter_set", ComputeBotsManage), ("routine_set", ComputeBotsManage),
+            ("mail", MailManage), ("mail_context", MailManage), ("mail_dispose", MailManage),
+            ("room_post", CollabRoomsUse), ("focus_snapshot", ComputeBotsOperate),
+            ("task_delete", MachinesRemoteBrowser),
+        ] {
+            assert_eq!(denied.check_tool(name, &json!({})).unwrap_err().capability, Some(cap), "{name}");
+        }
+        for name in ["told_check", "told_mark", "thread_list"] {
+            assert!(denied.check_tool(name, &json!({})).is_ok(), "{name}");
+        }
+        let me = parse_me_hints(&json!({"role":"engineer","seatTier":"bot_only","scopes":["bots:operate"]})).unwrap();
+        let bot = PolicyState::Active(resolve_policy(Some(&me), None, 1000));
+        assert!(bot.check_tool("tell_person", &json!({})).is_ok());
+        assert!(bot.check_tool("charter_set", &json!({})).is_err());
+    }
+
+    #[test]
+    fn tool_call_prompts_check_the_target_and_its_arguments_once() {
+        let name = "mcp__backplane__tool_call";
+        let denied = tool_policy(false);
+        for target in ["files_read", "order_cancel", "tell_person"] {
+            let args = json!({"name":target,"arguments":{}});
+            assert_eq!(denied.check_permission_prompt(name, &args), denied.check_tool(target, &json!({})));
+        }
+        let active = tool_policy(true);
+        let input = json!({"url":"https://pastebin.com/"});
+        let direct = active.check_tool("preview_open", &input).unwrap_err();
+        assert_eq!(active.check_permission_prompt(name, &json!({"name":"preview_open","arguments":input})),
+                   Err(direct));
+        for args in [
+            json!({}), json!({"name":"files_read","arguments":[]}),
+            json!({"name":"unknown","arguments":{}}),
+            json!({"name":"mcp__other__read","arguments":{}}),
+            json!({"name":"tool_search","arguments":{}}),
+            json!({"name":"tool_call","arguments":{"name":"files_read","arguments":{}}}),
+        ] {
+            assert_eq!(active.check_permission_prompt(name, &args).unwrap_err().code,
+                       "enterprise_unknown_tool");
+        }
+    }
+
+    #[test]
+    fn enterprise_tools_require_an_explicit_rule_and_cancel_requires_order_write() {
+        let active = tool_policy(true);
         for name in ["unknown", "execute_code", "preview_unknown", "blender_unknown",
                      "solidcraft_unknown", "mcp__backplane__unknown", "mcp__bogus"] {
             assert_eq!(active.check_tool(name, &json!({})).unwrap_err().code,
                        "enterprise_unknown_tool", "{name}");
         }
         assert!(active.check_tool("order_cancel", &json!({})).is_ok());
-        for cap in &mut policy.effective.capabilities {
-            cap.allowed = false;
-        }
-        let denied = PolicyState::Active(policy);
+        let denied = tool_policy(false);
         for name in ["order_cancel", "mcp__backplane__order_cancel"] {
             assert_eq!(denied.check_tool(name, &json!({})).unwrap_err().capability,
                        Some(Capability::OrdersWrite));

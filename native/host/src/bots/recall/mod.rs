@@ -695,8 +695,9 @@ pub fn zoom_def() -> Value {
     json!({"name":"memory_zoom","description":"Open a line of your memory view (the <chat> your turn started with). memory_zoom(id, n) gives the two lines line id+n was made from; memory_zoom(id, 1) gives message id whole, with who wrote it and when (a long one a page at a time: pass `at` as the answer says). A name that is no line, such as memory_zoom(0, 0), lists the tree's roots.",
         "inputSchema":{"type":"object","properties":{"id":{"type":"integer","description":"the first message the line covers (the number before +)"},"n":{"type":"integer","description":"how many messages it covers (the number after +)"},"at":{"type":"integer","description":"where a long message's page starts, in characters"}},"required":["id","n"]}})
 }
+pub(crate) fn defs() -> Vec<Value> { vec![zoom_def(), search::definition()] }
 impl ToolSet for Tools {
-    fn list(&self, thread: &str) -> Vec<Value> { if self.0.on(thread) { vec![zoom_def(), search::definition()] } else { vec![] } }
+    fn list(&self, thread: &str) -> Vec<Value> { if self.0.on(thread) { defs() } else { vec![] } }
     fn owns(&self, name: &str) -> bool { matches!(name, "memory_zoom" | "memory_search") }
     fn call<'a>(&'a self, thread: &'a str, _name: &'a str, a: &'a Value) -> Fut<'a, (bool, Value)> {
         Box::pin(async move {
