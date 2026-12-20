@@ -6805,3 +6805,8 @@ sandbox.not.enforced = Not enforced
 
 ios.island.overdue = Update overdue
 ios.island.outdated = Stale
+mobile.kicad.code.title = KiCad Code Mode
+mobile.kicad.code.detail = Let agents use sandboxed JavaScript to inspect KiCad designs and apply a batch of edits. Start a new thread to use it.
+mobile.kicad.code.linux = Requires a supported Linux hub.
+mobile.kicad.code.load = Could not load setting.
+mobile.kicad.code.save = Could not save setting.

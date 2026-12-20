@@ -6805,3 +6805,8 @@ sandbox.not.enforced = No aplicado
 
 ios.island.overdue = Actualización pendiente
 ios.island.outdated = Sin actualizar
+mobile.kicad.code.title = Modo de código de KiCad
+mobile.kicad.code.detail = Permite que los agentes usen JavaScript en un entorno aislado para inspeccionar diseños de KiCad y aplicar varios cambios a la vez. Inicia un hilo nuevo para usarlo.
+mobile.kicad.code.linux = Se necesita un servidor de Backplane compatible con Linux.
+mobile.kicad.code.load = No se pudo cargar el ajuste.
+mobile.kicad.code.save = No se pudo guardar el ajuste.
