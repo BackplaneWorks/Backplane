@@ -23,6 +23,9 @@ impl RpcHandler for SettingSet {
             }
             if p["key"] == "keybinds" { return vec![json!({"t":"reply","id":id,"ok":false,"error":"Use keybinds.set"})] }
             let (key, value) = (p.get("key").and_then(Value::as_str).unwrap_or(""), p.get("value").and_then(Value::as_str).unwrap_or(""));
+            if key == crate::agents::mcp::kicad_code::SETTING && !(value == "off" || value == "on" && crate::agents::mcp::pilot::SUPPORTED) {
+                return vec![json!({"t":"reply","id":id,"ok":false,"error":"KiCad Code Mode needs on or off and a supported Linux hub"})]
+            }
             if (key == "eda.backend" || key.starts_with(crate::files::kicad::project::PROJECT_SETTING_PREFIX)) && !matches!(value, "" | "auto" | "kicad" | "tscircuit") {
                 return vec![json!({"t":"reply","id":id,"ok":false,"error":"Choose auto, kicad or tscircuit"})]
             }

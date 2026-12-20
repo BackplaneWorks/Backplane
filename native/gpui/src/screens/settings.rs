@@ -457,6 +457,7 @@ pub fn nav_icon(page: &str) -> &'static str {
         "voice" => "mic",
         "machines" | "devices" => "terminal",
         "editors" | "cad" => "circuit-board",
+        "labs" => "flask-conical",
         "about" => "book",
         "threads" => "message-square", "git" => "git-branch", "mcp" => "plug", "skills" => "zap", "writing" => "square-pen", "ordering" => "shopping-cart",
         "network" => "globe", "browser" => "external-link", "keys" => "code", "timezone" => "clock", "rules" => "circle-check", "usage" => "gauge", "privacy" => "file-text",
@@ -474,6 +475,7 @@ pub fn page_header(page: &str) -> Option<(&'static str, &'static str)> {
         /* i18n-ok: drawn through trs by settings dialog header */ "voice" => ("Voice & Audio", "Dictation, microphone, and ring recordings."),
         /* i18n-ok: drawn through trs by settings dialog header */ "machines" => ("Machines & Pairing", "Paired phones, browsers, and linked computers."),
         /* i18n-ok: drawn through trs by settings dialog header */ "editors" => ("Hardware & Editors", "KiCad, tscircuit, SolidCraft, FreeCAD, and routing."),
+        /* i18n-ok: drawn through trs by settings dialog header */ "labs" => ("Labs", "Try experimental features on this hub."),
         /* i18n-ok: drawn through trs by settings dialog header */ "about" => ("About & System", "Updates, privacy, licences, and setup."),
         _ => return None,
     })
@@ -1267,6 +1269,11 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
                 div().flex().items_start().gap_2().child(mark).child(label.min_w_0().when(done && quiet, |d| d.text_color(c("dim")))) }
             None => label,
         };
+        let label = if r.raw["beta"] == true {
+            div().flex().items_center().gap_2().child(label.min_w_0())
+                .child(div().flex_none().px_1().border_1().border_color(c("accent"))
+                    .text_size(crate::scale::tpx(10.5)).text_color(c("accent")).child(trs("Beta")))
+        } else { label };
         // changed from what a fresh install has: a mark after the label on its line, and Reset when the row says what puts it back (the label stays where it is)
         left = if r.raw["changed"] != true || r.buttons.iter().any(|b| b.action == "local:streamer") { left.child(label) } else {
             let mut line = div().flex().items_center().gap_2().text_size(crate::scale::tpx(13.)).child(label.min_w_0()).child(div().flex_none().size(px(6.)).bg(c("accent")));
@@ -2356,13 +2363,14 @@ mod tests {
             ("voice", "Voice", "Workspace"),
             ("machines", "Machines", "Workspace"),
             ("editors", "Editors", "Workspace"),
+            ("labs", "Labs", "System"),
             ("about", "About", "System"),
         ];
         let nav: Vec<(String, String)> = pages.iter().map(|(id, t, _)| ((*id).into(), (*t).into())).collect();
         let groups: HashMap<String, String> = pages.iter().map(|(id, _, g)| ((*id).into(), (*g).into())).collect();
         let lines = nav_lines(&nav, &groups, &HashMap::new(), &HashMap::new(), &device_finds(&device_rows(&crate::local::Local::default())), "");
         assert_eq!(heads(&lines), ["App", "Workspace", "System"]);
-        assert_eq!(ids(&lines), ["general", "@keys", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "editors", "about"]);
+        assert_eq!(ids(&lines), ["general", "@keys", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "editors", "labs", "about"]);
         let mut seen_ids = HashSet::new();
         let mut seen_titles = HashSet::new();
         let mut cur_head = String::new();
@@ -2454,7 +2462,7 @@ mod tests {
     }
     #[test] fn every_page_has_an_icon_in_the_set_and_the_search_filters_titles_by_substring() {
         let set: Value = serde_json::from_str(include_str!("../../../../assets/icons.json")).unwrap();
-        for p in ["appearance", "threads", "notifications", "timezone", "agents", "writing", "keys", "mcp", "skills", "voice", "rules", "usage", "git", "cad", "browser", "mouse", "ordering", "devices", "machines", "network", "setup", "privacy", "about", "developer", "@device", "@keys", "@hubs", "@accounts", "zzz"] { assert!(set.get(nav_icon(p)).is_some(), "{p}: {}", nav_icon(p)); }
+        for p in ["appearance", "threads", "notifications", "timezone", "agents", "writing", "keys", "mcp", "skills", "voice", "rules", "usage", "git", "cad", "browser", "mouse", "ordering", "devices", "machines", "network", "setup", "privacy", "about", "labs", "developer", "@device", "@keys", "@hubs", "@accounts", "zzz"] { assert!(set.get(nav_icon(p)).is_some(), "{p}: {}", nav_icon(p)); }
         assert!(nav_matches("Appearance", "") && nav_matches("Appearance", " ear") && nav_matches("Appearance", "APP") && !nav_matches("Appearance", "zzz"));
     }
     #[test] fn a_box_and_its_buttons_share_a_line_while_the_box_keeps_140_px() {

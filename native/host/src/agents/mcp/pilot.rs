@@ -31,7 +31,7 @@ pub(super) async fn run(caller: &Caller<'_>, args: &Value, sock: &TcpStream) -> 
         let Some(code) = args["code"].as_str().filter(|s| s.len() <= 32768) else {
             return fail("expected code up to 32768 bytes");
         };
-        return match linux::run(caller, code, sock).await {
+        return match linux::run(caller, code, sock, None).await {
             Ok(value) => (true, value),
             Err(reason) => fail(reason),
         };
@@ -50,7 +50,7 @@ pub(super) async fn run(caller: &Caller<'_>, args: &Value, sock: &TcpStream) -> 
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-mod linux {
+pub(super) mod linux {
     use super::super::gate::{local_read, Budget};
     use super::*;
     use crate::{
@@ -134,13 +134,17 @@ mod linux {
         input.write_all(&buf).await.map_err(|_| INVALID)
     }
 
-    async fn check(caller: &Caller<'_>) -> Res<()> {
+    async fn check(caller: &Caller<'_>, cad: bool) -> Res<()> {
         if !caller.current()
-            || !enabled(caller.ag).await
+            || !(if cad {
+                super::super::kicad_code::enabled(caller.ag).await
+            } else {
+                enabled(caller.ag).await
+            })
             || !caller.ag.world().await.running(caller.thread)
             || crate::enterprise::policy::check_tool(
                 &caller.ag.hub.cfg.home,
-                "code_run",
+                if cad { "kicad_code" } else { "code_run" },
                 &Value::Null,
             )
             .is_err()
@@ -156,25 +160,26 @@ mod linux {
         code: &str,
         b: &mut Budget,
         eval: u64,
+        rows: Option<&Value>,
     ) -> Res<Value> {
         let mut input = child.stdin.take().ok_or(UNAVAILABLE)?;
         let mut output = child.stdout.take().ok_or(UNAVAILABLE)?;
         if receive(&mut output, b).await.map_err(|_| UNAVAILABLE)? != json!({"t":"ready"}) {
             return Err(UNAVAILABLE);
         }
-        check(caller).await?;
-        send(
-            &mut input,
-            b,
-            &json!({"t":"eval","id":1,"timeout_ms":5000,"code":code}),
-        )
-        .await?;
+        check(caller, rows.is_some()).await?;
+        let mut req = json!({"t":"eval","id":1,"timeout_ms":5000,"code":code});
+        if let Some(rows) = rows {
+            req["rows"] = rows.clone();
+        }
+        send(&mut input, b, &req).await?;
         loop {
             let frame = receive(&mut output, b).await?;
-            check(caller).await?;
+            check(caller, rows.is_some()).await?;
             match frame["t"].as_str() {
                 Some("call")
-                    if frame["eval_id"] == 1
+                    if rows.is_none()
+                        && frame["eval_id"] == 1
                         && frame["call_id"].as_u64() == Some(b.calls as u64 + 1) =>
                 {
                     let name = frame["tool"].as_str().ok_or(INVALID)?;
@@ -198,6 +203,15 @@ mod linux {
                     send(&mut input, b, &msg).await?;
                 }
                 Some("eval_res") if frame["id"] == 1 => {
+                    if rows.is_some() && frame["ok"] != true && frame["kind"] == "error" {
+                        let message: String = frame["err"]
+                            .as_str()
+                            .unwrap_or("script failed")
+                            .chars()
+                            .take(1024)
+                            .collect();
+                        return Ok(json!({"error":mask::mask(&message),"stage":"script"}));
+                    }
                     if frame["ok"] != true {
                         return Err(match frame["kind"].as_str() {
                             Some("timeout") => "Code Mode timeout",
@@ -208,7 +222,15 @@ mod linux {
                     if result.to_string().len() > 32768 {
                         return Err(SIZE);
                     }
-                    mask::json(&mut result);
+                    if rows.is_some() {
+                        let original = result.clone();
+                        mask::json(&mut result);
+                        if original != result {
+                            return Err("redacted script result");
+                        }
+                    } else {
+                        mask::json(&mut result);
+                    }
                     // Wrap even object results. Never interpret a script value as
                     // an MCP content block, a question, or a message.
                     return Ok(json!({"value":result,"calls":b.calls}));
@@ -218,7 +240,12 @@ mod linux {
         }
     }
 
-    pub(super) async fn run(caller: &Caller<'_>, code: &str, sock: &TcpStream) -> Res<Value> {
+    pub(in crate::agents::mcp) async fn run(
+        caller: &Caller<'_>,
+        code: &str,
+        sock: &TcpStream,
+        rows: Option<&Value>,
+    ) -> Res<Value> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let _permit = SLOTS
             .try_acquire()
@@ -230,14 +257,14 @@ mod linux {
         let cancelled = async {
             loop {
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                if check(caller).await.is_err() {
+                if check(caller, rows.is_some()).await.is_err() {
                     break;
                 }
             }
         };
         let mut probe = [0; 1];
         let outcome = tokio::select! {
-            value = evaluate(caller,&mut child,code,&mut budget,eval) => value,
+            value = evaluate(caller,&mut child,code,&mut budget,eval,rows) => value,
             _ = tokio::time::sleep(Duration::from_secs(5)) => Err("Code Mode timeout"),
             _ = sock.peek(&mut probe) => Err("Code Mode client disconnected"),
             _ = cancelled => Err("Code Mode cancelled"),

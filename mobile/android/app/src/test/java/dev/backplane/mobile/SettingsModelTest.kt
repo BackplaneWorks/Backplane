@@ -12,17 +12,17 @@ class SettingsModelTest {
     fun canonicalSectionOrderAndLabelsMatchContract() {
         val ids = SettingsSectionId.entries
         assertEquals(
-            listOf("general", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "editors", "about"),
+            listOf("general", "accounts", "enterprise", "notifications", "agents", "voice", "machines", "editors", "labs", "about"),
             ids.map { it.slug },
         )
         assertEquals(
-            listOf("General", "Accounts", "Enterprise", "Notifications", "Agents", "Voice", "Machines", "Editors", "About"),
+            listOf("General", "Accounts", "Enterprise", "Notifications", "Agents", "Voice", "Machines", "Editors", "Labs", "About"),
             ids.map { it.navLabel },
         )
         assertEquals(
             listOf(
                 "General", "Accounts & Providers", "Enterprise & Cloud", "Notifications",
-                "Agents & Permissions", "Voice & Audio", "Machines & Pairing", "Hardware & Editors", "About & System",
+                "Agents & Permissions", "Voice & Audio", "Machines & Pairing", "Hardware & Editors", "Labs", "About & System",
             ),
             ids.map { it.pageHeader },
         )

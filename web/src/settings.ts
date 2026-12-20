@@ -132,6 +132,7 @@ export interface SkillPageReply {
 }
 
 export type HubLimitKey =
+  | "labs.kicad_code"
   | "eda.backend"
   | "person.tz"
   | "task.budget.default_usd"
@@ -145,6 +146,8 @@ export interface HubLimitsSnapshot {
   timeZone?: string;
   timeZoneAuto?: string;
   edaBackend?: string;
+  kicadCodeSupported?: boolean;
+  kicadCode?: boolean;
   tscircuitCli?: string;
 }
 
@@ -280,6 +283,9 @@ function makeNavIcon(kind: SettingsPageMeta["icon"]): SVGSVGElement {
       add("path", { d: "M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" });
       add("path", { d: "M13.73 21a2 2 0 0 1-3.46 0" });
       break;
+    case "flask-conical":
+      add("path", { d: "M8 2h8M10 2v8L4.7 20.5a1 1 0 0 0 .9 1.5h12.8a1 1 0 0 0 .9-1.5L14 10V2M7 16h10" });
+      break;
     case "sliders":
       add("path", { d: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" });
       break;
@@ -363,6 +369,7 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
       return t("gpui.settings.group.agents", fallback);
     case "voice":
       return t("settings.voice", fallback);
+    case "labs":
     case "keybinds": return fallback;
     case "editors":
       return t("eda.editors", fallback);
@@ -650,7 +657,7 @@ export class SettingsModal {
     void this.loadDevices();
     if (this.activePage === "voice") void this.loadRing();
     if (this.activePage === "agents") { void this.loadMcp(); void this.loadSkills(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
-    if (this.activePage === "editors") void this.loadLimits();
+    if (this.activePage === "editors" || this.activePage === "labs") void this.loadLimits();
     if (this.activePage === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (this.activePage === "enterprise") { void this.loadEnterprise(); }
     if (this.activePage === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
@@ -1141,7 +1148,7 @@ export class SettingsModal {
         this.render();
         if (p.id === "voice") void this.loadRing();
         if (p.id === "agents") { void this.loadMcp(); void this.loadSkills(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
-        if (p.id === "editors") void this.loadLimits();
+        if (p.id === "editors" || p.id === "labs") void this.loadLimits();
     if (p.id === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
         if (p.id === "enterprise") void this.loadEnterprise();
         if (p.id === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
@@ -1171,7 +1178,7 @@ export class SettingsModal {
     this.render();
     if (item.pageId === "voice") void this.loadRing();
     if (item.pageId === "agents") { void this.loadMcp(); void this.loadSkills(); void this.sandboxUi()?.refresh(); void this.loadApprovalGrants(); void this.loadFocusSettings(); }
-    if (item.pageId === "editors") void this.loadLimits();
+    if (item.pageId === "editors" || item.pageId === "labs") void this.loadLimits();
     if (item.pageId === "accounts") { void this.accountsPanel?.load(); void this.loadLimits(); }
     if (item.pageId === "enterprise") void this.loadEnterprise();
     if (item.pageId === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
@@ -1260,6 +1267,26 @@ export class SettingsModal {
         this.renderRingPage(frag);
         break;
       case "keybinds": frag.append(keybindPage()); break;
+      case "labs": {
+        const available = this.hubLimits.kicadCodeSupported === true;
+        const note = this.limitsError || (this.limitsLoading ? "Loading…" : available
+          ? "Let agents use sandboxed JavaScript to inspect KiCad designs and apply a batch of edits. Start a new thread to use it."
+          : "Requires a Linux x86-64 or ARM64 hub with sandbox support.");
+        const row = this.makeSwitchRow("KiCad Code Mode", note, this.hubLimits.kicadCode === true,
+          "kicad-code", "kicad-code", async next => {
+            sw.disabled = true;
+            await this.saveHubLimit("labs.kicad_code", next ? "on" : "off");
+            this.renderPane();
+          });
+        const sw = row.querySelector("button")!;
+        sw.disabled = !available || !this.cb.onSetLimit;
+        const badge = document.createElement("span");
+        badge.className = "bp-settings-beta";
+        badge.textContent = "Beta";
+        row.querySelector(".bp-settings-row-title")!.append(badge);
+        frag.append(row);
+        break;
+      }
       case "editors": {
         frag.appendChild(this.makeSegmentedRow(t("eda.backend", "EDA backend"),
           t("eda.backend.detail", "Use either automatically, or prefer one when a project has both."),
@@ -2097,7 +2124,7 @@ export class SettingsModal {
     if (!this.cb.onLoadLimits) return;
     const gen = ++this.limitsGen;
     this.limitsLoading = !this.limitsLoaded;
-    if (this.limitsLoading && this.openState && (this.activePage === "accounts" || this.activePage === "notifications" || this.activePage === "editors")) {
+    if (this.limitsLoading && this.openState && (this.activePage === "accounts" || this.activePage === "notifications" || this.activePage === "editors" || this.activePage === "labs")) {
       this.renderPane();
     }
     try {
@@ -2113,7 +2140,7 @@ export class SettingsModal {
     } finally {
       if (gen === this.limitsGen) {
         this.limitsLoading = false;
-        if (this.openState && (this.activePage === "accounts" || this.activePage === "notifications" || this.activePage === "editors")) {
+        if (this.openState && (this.activePage === "accounts" || this.activePage === "notifications" || this.activePage === "editors" || this.activePage === "labs")) {
           this.renderPane();
         }
       }
@@ -2127,7 +2154,8 @@ export class SettingsModal {
       if (updated && typeof updated === "object") {
         this.hubLimits = { ...this.hubLimits, ...updated };
       } else {
-        if (key === "eda.backend") this.hubLimits.edaBackend = value;
+        if (key === "labs.kicad_code") this.hubLimits.kicadCode = value === "on";
+        else if (key === "eda.backend") this.hubLimits.edaBackend = value;
         else if (key === "person.tz") this.hubLimits.timeZone = value === "auto" ? "" : value;
         else if (key === "task.budget.default_usd") this.hubLimits.budgetDefault = value;
         else if (key === "quota.stop.five_hour_pct") this.hubLimits.quotaFiveHour = value;
@@ -2137,7 +2165,8 @@ export class SettingsModal {
       return true;
     } catch (e) {
       const msg = e instanceof Error && e.message ? e.message : "Could not save setting.";
-      if (key === "task.budget.default_usd") this.budgetError = msg;
+      if (key === "labs.kicad_code") this.limitsError = msg;
+      else if (key === "task.budget.default_usd") this.budgetError = msg;
       else if (key === "quota.stop.five_hour_pct") this.q5hError = msg;
       else if (key === "quota.stop.weekly_pct") this.qwkError = msg;
       return false;

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Canonical 9-section Settings IA shared 1:1 across GPUI, Web, iOS, and Android.
+/// Canonical Settings IA shared 1:1 across GPUI, Web, iOS, and Android.
 /// Order, slugs, nav labels, and page headers are locked across all four clients.
 enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {
     case general
@@ -11,6 +11,7 @@ enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {
     case voice
     case machines
     case editors
+    case labs
     case about
 
     var id: String { rawValue }
@@ -26,6 +27,7 @@ enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {
         case .voice: "Voice"
         case .machines: "Machines"
         case .editors: "Editors"
+        case .labs: "Labs"
         case .about: "About"
         }
     }
@@ -41,6 +43,7 @@ enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {
         case .voice: "Voice & Audio"
         case .machines: "Machines & Pairing"
         case .editors: "Hardware & Editors"
+        case .labs: "Labs"
         case .about: "About & System"
         }
     }
@@ -56,6 +59,7 @@ enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {
         case .voice: "waveform"
         case .machines: "desktopcomputer"
         case .editors: "wrench.and.screwdriver"
+        case .labs: "flask"
         case .about: "info.circle"
         }
     }
@@ -65,7 +69,7 @@ enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general, .accounts, .enterprise, .notifications: 0
         case .agents, .voice, .machines, .editors: 1
-        case .about: 2
+        case .labs, .about: 2
         }
     }
 
@@ -110,6 +114,7 @@ enum SettingsSectionId: String, CaseIterable, Identifiable, Hashable {
             return .voice
         case "machines", "devices", "home", "pairing", "web":
             return .machines
+        case "labs": return .labs
         case "editors", "hardware", "cad":
             return .editors
         case "about", "updates", "privacy", "setup", "diagnostics", "advanced", "improvements", "improve", "network", "import", "developer":
@@ -222,7 +227,7 @@ struct SettingsSearchHit: Identifiable, Equatable {
 
 /// Pure, unit-tested Settings IA visibility and search engine.
 enum SettingsCatalog {
-    /// Returns visible sections in canonical 9-section order, hiding empty/unsupported sections (e.g. Editors on mobile).
+    /// Returns visible sections in canonical order, hiding empty/unsupported sections (e.g. Editors on mobile).
     static func visibleSections(for cap: SettingsCapabilities) -> [SettingsSectionId] {
         SettingsSectionId.allCases.filter { section in
             switch section {
@@ -236,7 +241,7 @@ enum SettingsCatalog {
                 return cap.voice || cap.ring
             case .machines:
                 return cap.hasHome || cap.machines || cap.devices
-            case .editors:
+            case .labs, .editors:
                 return cap.editors
             }
         }
@@ -322,6 +327,9 @@ enum SettingsCatalog {
         }
         if cap.devices {
             list.append(SettingsSearchEntry(.machines, "devices", "Paired devices", subtitle: "Phones, web access, and QR pairing", keywords: ["devices", "phone", "qr", "web ui", "shared files", "add device"]))
+        }
+        if cap.editors {
+            list.append(SettingsSearchEntry(.labs, "kicad-code", "KiCad Code Mode", subtitle: "Sandboxed scripts for KiCad", keywords: ["labs", "beta", "experimental"]))
         }
         // About
         list += [

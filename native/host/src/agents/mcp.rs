@@ -12,6 +12,7 @@ pub(crate) mod registry;
 pub use registry::Registered;
 #[cfg(not(test))]
 pub use ToolSet as Registered;
+pub(crate) mod kicad_code;
 pub(crate) mod pilot;
 use super::{lines::hub_id, now_s, Agents};
 use serde_json::{json, Value};
@@ -564,7 +565,12 @@ impl Mcp {
         // Frontier tier: progressive disclosure (`harness_guide`), omit dead CAD tools on pure software projects, keep full hardware tools on CAD/greenfield/hardware-intent threads
         if tier.is_frontier() { super::harness_guide::compact_tools_for_frontier(&mut tools, kicad_active, has_alt, has_mech || hardware_active, alt_inst); }
         if pilot::enabled(ag).await { tools.push(pilot::definition()); }
+        if kicad_code::enabled(ag).await && tools.iter().any(|t| t["name"] == "kicad_edit") {
+            tools.push(kicad_code::definition());
+            always_load(&mut tools, "kicad_code");
+        }
         if compact { super::discovery::add(&mut tools); }
+        if !compact { kicad_code::compact(&mut tools); }
         (tools, compact, kicad_active)
     }
 
@@ -630,6 +636,7 @@ impl Mcp {
         // a tool that needs a local thing (a board, a file of a project) asked by a thread of no project here: what it names is on another machine (agents/far.rs)
         if let Some(why) = ag.not_here(thread, name, &a).await { return Some(result(id, shaped(false, &json!({"error": why})))) }
         let (ok, body) = match name {
+            "kicad_code" => kicad_code::run(&caller, &a, sock).await,
             "code_run" => pilot::run(&caller, &a, sock).await,
             n if gate::local_read(n) => caller.read(n, &a).await,
             "tool_search" => super::discovery::search(&discovery, &a),

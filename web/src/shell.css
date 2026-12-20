@@ -6246,3 +6246,12 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .bp-tool-fold-row:has(.bp-open-editor) .bp-tool-fold-detail { flex:0 1 auto }
 .bp-tool-fold-row .bp-open-editor, .bp-home-title-row .bp-open-editor { border-color:var(--line); color:var(--accent); background:var(--panel) }
 .bp-home-title-row .bp-open-editor { margin-left:auto }
+
+.bp-settings-beta {
+  margin-inline-start: 8px;
+  padding: 1px 5px;
+  border: 1px solid currentColor;
+  color: var(--accent);
+  font-size: 11px;
+  vertical-align: middle;
+}

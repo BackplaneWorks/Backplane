@@ -15,14 +15,16 @@
             send(stringify({__proto__: null, t:"call", eval_id:id, call_id, tool, args}));
         });
     }
-    globalThis.callTool = callTool;
+    const cad = req.rows !== undefined;
+    if (!cad) globalThis.callTool = callTool;
     (async () => {
         try {
-            const val = await new AsyncFunction(req.code)();
+            const val = cad ? await new AsyncFunction("rows", req.code)(req.rows) : await new AsyncFunction(req.code)();
             send(stringify({__proto__: null, t:"eval_res", id, ok:true, val:val ?? null}));
         } catch (e) {
             const kind = e instanceof InternalError && e.message === "out of memory" ? "oom" : "error";
-            send(stringify({__proto__: null, t:"eval_res", id, ok:false, kind, err:kind}));
+            const err = cad ? (String(e) + "\n" + String(e?.stack ?? "").replace(/<input>:(\d+):/g, (_, n) => "script:" + Math.max(1, Number(n)-2) + ":").split("\n").slice(0, 3).join("\n")).slice(0, 1024) : kind;
+            send(stringify({__proto__: null, t:"eval_res", id, ok:false, kind, err}));
         }
     })();
     return msg => {

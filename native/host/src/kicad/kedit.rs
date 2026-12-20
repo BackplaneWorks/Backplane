@@ -684,7 +684,12 @@ pub fn row(kind: &str, raw: &Value, with_fields: bool) -> Value {
     };
     if matches!(kind, "footprint" | "symbol") {
         attrs::enrich_item_attrs(kind, raw, &mut r);
-        if with_fields { r["fields"] = fields_of(kind, raw); }
+        if with_fields {
+            r["fields"] = fields_of(kind, raw);
+            if kind == "footprint" && raw["definition"]["id"]["entry_name"].is_string() {
+                r["lib"] = json!(lib_id(&raw["definition"]["id"]));
+            }
+        }
     }
     r
 }
