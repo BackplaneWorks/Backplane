@@ -2927,24 +2927,25 @@ enum ThreadScrollAnchor {
 private struct DTopLoadObserver: ViewModifier {
     let cursor: String?
     let onArrive: () -> Void
-    @State private var near = false
+    private struct Runway: Equatable {
+        let inside: Bool
+        let cursor: String?
+    }
     @State private var chained = 0
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: Bool.self) { geo in
-                ThreadScrollLogic.isNearTop(offsetY: Double(geo.contentOffset.y), topInset: Double(geo.contentInsets.top),
-                    contentHeight: Double(geo.contentSize.height), viewportHeight: Double(geo.containerSize.height))
-            } action: { _, inside in
-                near = inside
-                chained = 0
-                if inside { onArrive() }
-            }
-            .task(id: cursor) {
-                guard cursor != nil, near, chained < 3 else { return }
-                // Allow the layout of the inserted page to leave the runway.
-                try? await Task.sleep(for: .milliseconds(32))
-                guard !Task.isCancelled, near else { return }
+            // Sample the cursor together with the new layout. A tall page
+            // moves us out of range before we can ask for another one.
+            content.onScrollGeometryChange(for: Runway.self) { geo in
+                let inside = ThreadScrollLogic.isNearTop(offsetY: Double(geo.contentOffset.y),
+                    topInset: Double(geo.contentInsets.top), contentHeight: Double(geo.contentSize.height),
+                    viewportHeight: Double(geo.containerSize.height))
+                return Runway(inside: inside, cursor: inside ? cursor : nil)
+            } action: { old, new in
+                guard new.inside, new.cursor != nil else { chained = 0; return }
+                if !old.inside { chained = 0 }
+                guard chained < 4 else { return }
                 chained += 1
                 onArrive()
             }

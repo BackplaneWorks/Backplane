@@ -1215,8 +1215,7 @@ export class ChatView {
     const prevRowCount = this.displayRows.length;
     const prevFirstKey = this.displayRows[0]?.key ?? "";
     const anchor = this.captureViewportAnchor();
-    const seen = new Set(this.entries.map((e) => e.id));
-    const add = older.filter((e) => !isHiddenEntry(e) && !seen.has(e.id));
+    const add = older.filter((e) => !isHiddenEntry(e) && !this.entryIndices.has(e.id));
     this.entries = [...add, ...this.entries];
     this.hasMore = hasMore;
 
@@ -1229,7 +1228,7 @@ export class ChatView {
       return;
     }
 
-    this.rebuildDisplayRows();
+    this.rebuildDisplayRows(add.length);
     this.renderPushSummaryBar();
     this.renderOlderStatus();
     // A leading tool fold can acquire a new key when an earlier run joins
@@ -1651,12 +1650,19 @@ export class ChatView {
     return true;
   }
 
-  private rebuildDisplayRows(): void {
+  private rebuildDisplayRows(prepended = 0): void {
+    // A prepend can merge the first tool fold and change reply durations
+    // up to the first existing user message. Everything from that user
+    // onward has the same context and can keep its rows and measurements.
+    const boundary = prepended ? this.displayRows.findIndex(row =>
+      row.kind === "entry" && row.entry.kind === "user" && row.entry.at) : -1;
+    const resume = boundary >= 0 ? this.entryIndices.get(this.displayRows[boundary].key) : undefined;
+    const end = resume === undefined ? this.entries.length : prepended + resume;
     const rows: DisplayRow[] = [];
-    this.entryIndices.clear();
+    if (resume === undefined) this.entryIndices.clear();
     this.displayCount = 0;
     let lastUserAt = 0;
-    for (let i = 0; i < this.entries.length; i++) {
+    for (let i = 0; i < end; i++) {
       const entry = this.entries[i];
       this.entryIndices.set(entry.id, i);
       if (entry.kind === "user" && entry.at) lastUserAt = entry.at;
@@ -1711,9 +1717,24 @@ export class ChatView {
         prevUserAt: entry.kind === "assistant" ? lastUserAt : undefined,
       });
     }
+    if (resume !== undefined) {
+      for (let i = end; i < this.entries.length; i++) {
+        this.entryIndices.set(this.entries[i].id, i);
+        if (!isFoldableEntry(this.entries[i])) this.displayCount++;
+      }
+      for (let i = boundary; i < this.displayRows.length; i++) rows.push(this.displayRows[i]);
+      for (let i = 0; i < boundary; i++) this.rowIndices.delete(this.displayRows[i].key);
+      const old = this.heightIndex;
+      if (old) {
+        const prefix = rows.length - (this.displayRows.length - boundary);
+        this.heightIndex = new RowHeights(rows.slice(0, prefix).map(row => this.heightOf(row) + this.rowGap)
+          .concat(old.values.slice(boundary)));
+      }
+    } else {
+      this.heightIndex = undefined;
+      this.rowIndices.clear();
+    }
     this.displayRows = rows;
-    this.heightIndex = undefined;
-    this.rowIndices.clear();
     rows.forEach((row, i) => this.rowIndices.set(row.key, i));
   }
 
@@ -2083,16 +2104,17 @@ export class ChatView {
       }
     }
     if (scrollToBottom && !savedRevise) this.scrollToBottom();
-    this.rowObserver?.disconnect();
+    const observed = new Set(this.mountedBounds.map(row => row.el));
     this.mountedBounds = [];
     if (this.rowObserver && vh > 0) {
       const origin = this.scrollEl.scrollTop - this.scrollEl.getBoundingClientRect().top;
       for (const { el } of mountedRows) {
         const rect = el.getBoundingClientRect();
         this.mountedBounds.push({ el, top: origin + rect.top, bottom: origin + rect.bottom });
-        this.rowObserver.observe(el, { box: "border-box" });
+        if (!observed.delete(el)) this.rowObserver.observe(el, { box: "border-box" });
       }
     }
+    for (const el of observed) this.rowObserver?.unobserve(el);
     this.updateLatestPill();
   }
 

@@ -28,6 +28,10 @@ try {
     await page.exposeFunction("shot", async name => {
       if (process.argv[2]) await page.screenshot({path:process.argv[2]+width+"-"+name+".png"});
     });
+    await page.mouse.move(width/2, 420);
+    await page.exposeFunction("wheelTrace", async () => {
+      for (let i=0; i<40; i++) await page.mouse.wheel(0,-32);
+    });
     const result = await page.evaluate(async source => {
       const {ChatView} = await import(URL.createObjectURL(new Blob([source], {type:"text/javascript"})));
       let requests = 0;
@@ -44,10 +48,10 @@ try {
         return {id:"e"+i, at:1700000000000+i*1000, kind:["user","tool","tool","assistant"][i%4],
           images: i%12 === 7 ? ["/scope.png"] : [],
           label:"Read schematic", text:i%4===0 ? "Review the current limit on channel "+i :
-          "### Channel "+i+"\n\n**Current limit** changed after [review](https://example.com).\n\n```diff\n- max = 120\n+ max = 160\n```"};
+          "### Channel "+i+"\n\n**Current limit** changed after [review](https://example.com).\n\n```diff\n- max = 120\n+ max = 160\n```\n\n| Pin | Net |\n|---|---|\n| 1 | REF |\n| 2 | GND |\n\n```rust\nfn route(n: u32) -> u32 {\n    n.saturating_sub(1)\n}\n```"};
       });
       const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-      chat.setThread({id:"test"},rows(100,20000),true,null,null);
+      chat.setThread({id:"test"},rows(500,20000),true,null,null);
       const s = document.querySelector(".bp-timeline-scroll");
       const mounted = () => [...s.querySelectorAll(".bp-timeline-list > [data-entry-id]")];
       const visible = () => mounted().find(el => el.getBoundingClientRect().bottom > 0 && el.getBoundingClientRect().top < s.clientHeight);
@@ -70,13 +74,35 @@ try {
       await frame();
       const work = {probes, calls:ticks.length, ms:ticks.reduce((a,b)=>a+b,0), blank,
         p95Frame:frames.slice(1).map((t,i)=>t-frames[i]).sort((a,b)=>a-b)[94]};
+      // Spacer corrections change scrollTop while the visible row stays
+      // still. Track screen motion using a common row between frames.
+      let wheelPx = 0, wheelFrame = 0, wheelBlank = 0;
+      let tracked = visible(), lastY = tracked.getBoundingClientRect().top;
+      const track = () => {
+        if (tracked?.isConnected) wheelPx += tracked.getBoundingClientRect().top - lastY;
+        tracked = visible();
+        if (!tracked) wheelBlank++;
+        lastY = tracked?.getBoundingClientRect().top ?? 0;
+        wheelFrame = requestAnimationFrame(track);
+      };
+      track();
+      ticks = [];
+      let longTasks = 0;
+      const observer = new PerformanceObserver(list => { longTasks += list.getEntries().length; });
+      observer.observe({type:"longtask"});
+      await window.wheelTrace();
+      await frame(); await frame();
+      observer.disconnect();
+      cancelAnimationFrame(wheelFrame);
+      const wheel = {wheelPx, wheelBlank, wheelCalls:ticks.length,
+        wheelMs:ticks.reduce((a,b)=>a+b,0), longTasks};
       s.scrollTop = 680;
       await frame(); await frame();
       const anchor = visible();
       const y = () => anchor.getBoundingClientRect().top;
       await window.shot("before");
       const before = y(), t = performance.now();
-      chat.prependEntries(rows(0,100),false);
+      chat.prependEntries(rows(400,100),false);
       const prependMs = performance.now()-t;
       await frame(); await frame();
       const jump = y()-before;
@@ -89,13 +115,20 @@ try {
       upper.append(img);
       await img.decode(); await frame(); await frame();
       const mediaJump = y()-before-jump;
+      await window.shot("decoded");
       const draft = {id:"live", kind:"assistant", at:1700100000000, text:"Draft"};
       const position = y();
       chat.upsertEntry(draft);
       for(let i=0;i<20;i++) chat.upsertEntry({...draft,text:"Draft "+i});
       await frame(); await frame();
       const streamJump = y()-position;
+      await window.shot("reading");
       const stats = chat.getVirtualStats();
+      const start400 = performance.now();
+      chat.prependEntries(rows(0,400),false);
+      const prepend400 = performance.now()-start400;
+      await frame(); await frame();
+      const jump400 = y()-position-streamJump;
       s.scrollTop += 460;
       await frame(); await frame();
       await window.shot("media");
@@ -103,6 +136,7 @@ try {
       await frame(); await frame();
       chat.upsertEntry({...draft,text:"Draft\n\n".repeat(8)});
       await frame(); await frame();
+      await window.shot("pinned");
       const followGap = s.scrollHeight-s.scrollTop-s.clientHeight;
       if (!s.querySelector('[data-entry-id="live"]')?.textContent.includes("Draft")) throw Error("missing updated tail");
       s.scrollTop -= 20;
@@ -111,7 +145,8 @@ try {
       chat.upsertEntry({...draft,text:"Draft\n\n".repeat(10)});
       await frame(); await frame();
       const tug = s.scrollTop-held;
-      return {...work, requests, prependMs, jump, mediaJump, streamJump, followGap, tug, ...stats};
+      await window.shot("detached");
+      return {...work, ...wheel, requests, prependMs, prepend400, jump400, jump, mediaJump, streamJump, followGap, tug, ...stats};
     }, await bundle.outputs[0].text());
     console.log(width, JSON.stringify(result));
     await page.mouse.move(width/2, 420);
@@ -120,6 +155,9 @@ try {
     await page.waitForFunction(top => document.querySelector(".bp-timeline-scroll").scrollTop < top-100, initial, {timeout:3000});
     if (!process.env.SCROLL_BASELINE) {
       assert.equal(result.blank, 0);
+      assert.equal(result.wheelBlank, 0);
+      assert.ok(Math.abs(result.wheelPx-1280) < 2);
+      assert.ok(Math.abs(result.jump400)<1);
       assert.equal(result.requests, 1);
       assert.ok(Math.abs(result.tug) < 1 && Math.abs(result.followGap) < 1 && Math.abs(result.streamJump) < 1);
       assert.ok(Math.abs(result.jump) < 1 && Math.abs(result.mediaJump) < 1);
