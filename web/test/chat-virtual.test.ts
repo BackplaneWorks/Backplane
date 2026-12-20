@@ -294,6 +294,24 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     expect(chat.getVirtualStats().mountedRows).toBeLessThan(40);
   });
 
+  test("prepend joins a tool run and keeps the existing user suffix indexed", () => {
+    const { chat } = mountChat();
+    const newer = makeEntries(400, "new");
+    const tool = { kind: "tool", text: "reading", at: 4 };
+    const first = { ...tool, id: "t1" };
+    chat.setThread({ id: "t1" } as any, [first, ...newer], true, null, null);
+    const suffix = (chat as any).displayRows[1];
+    chat.prependEntries([...makeEntries(400, "old"), { ...tool, id: "t0" }, first], true);
+    const rows = (chat as any).displayRows;
+    expect(rows[400].run.map((t: EntryItem) => t.id)).toEqual(["t0", "t1"]);
+    expect(rows[401]).toBe(suffix);
+    expect((chat as any).rowIndices.has("fold:t1")).toBe(false);
+    chat.upsertEntry({ ...newer[399], text: "updated" });
+    expect(rows.at(-1).entry.text).toBe("updated");
+    expect(chat.getVirtualStats().displayCount).toBe(800);
+    expect(chat.getVirtualStats().totalEntries).toBe(802);
+  });
+
   test("prependEntries shifts scrollTop by prepended height and keeps DOM bounded", () => {
     const { chat, scrollEl } = mountChat();
     const thread = { id: "t1", project: "p1", title: "Big", state: "idle", updatedAt: 1 };

@@ -13,6 +13,7 @@ private Xvfb with its own i3, the screen captured by ffmpeg x11grab at 30 fps. C
 usage: gpui-open-flash.py CLIENT_BIN HUB_BIN ASSETS_DIR OUT [PORT] [DISPLAY_N]   -> OUT/rows.json, OUT/frames/*.png, one line per check
 env: XVFB (default ~/.cache/xvfb-root/usr/bin/Xvfb) XVFB_LIB (its libraries). Needs ffmpeg (x11grab), i3, Python PIL."""
 import os, sys, json, time, shutil, subprocess, tempfile, glob, signal
+from statistics import median
 from PIL import Image, ImageChops, ImageStat, ImageDraw
 CLIENT, HUB, ASSETS, OUT = [os.path.abspath(a) for a in sys.argv[1:5]]
 PORT = int(sys.argv[5]) if len(sys.argv) > 5 else 3893
@@ -47,6 +48,7 @@ for i in range(400):
     for j in range(300 if i in (200, 399) else 6):
         ev.append({'$': 'ActivityLogged', 'thread': 't_long', 'act': 'a%d-%d' % (i, j), 'tone': 'tool', 'kind': 'shell', 'summary': 'rg -n "net_%d_%d" boards/main --max-count 3' % (i, j), 'at': at + 1})
     text = 'Answer %d. The board has %d nets left to route.\n\n- Placement: unchanged\n- Routing: %d tracks\n\nWhat I checked:\n\n1. DRC\n2. ERC\n3. The BOM' % (i, 400 - i, i * 7)
+    if i % 4 == 2: text += '\n\n| Pin | Net |\n|---|---|\n| 1 | REF |\n| 2 | GND |\n\n```rust\nfn route(n: u32) -> u32 {\n    n.saturating_sub(1)\n}\n```'
     if i % 3 == 0: text += '\n\n**Review** the `limit` change:\n\n```diff\n- limit = 120\n+ limit = 160\n```'
     if i % 5 == 0: text += '\n\nThe render: %s' % P('proj', 'pic%d.png' % (i // 5 % 8))
     ev.append({'$': 'MessagePosted', 'thread': 't_long', 'msg': 'r%d' % i, 'role': 'assistant', 'text': text, 'at': at + 2})
@@ -80,17 +82,17 @@ try:
     spawn([XV, ':%d' % N, '-screen', '0', '%dx%dx24' % (W, H), '-nolisten', 'tcp', '-xkbdir', '/usr/share/X11/xkb'], 'xvfb.log', dict(env, LD_LIBRARY_PATH=XLIB)); time.sleep(2)
     open(P('i3.conf'), 'w').write('font pango:monospace 8\nnew_window none\nfor_window [class=".*"] border none\ndefault_border none\nhide_edge_borders both\nipc-socket %s/i3.sock\n' % RUN)
     denv = dict(env, DISPLAY=':%d' % N); spawn(['i3', '-c', P('i3.conf')], 'i3.log', denv); time.sleep(1)
-    cenv = dict(denv, VK_ICD_FILENAMES=(sorted(glob.glob('/usr/share/vulkan/icd.d/lvp_icd*.json')) or ['/usr/share/vulkan/icd.d/lvp_icd.json'])[0], LP_NUM_THREADS='4', BACKPLANE_GPUI_ASSETS=ASSETS, BACKPLANE_GPUI_RECTS='1')
+    cenv = dict(denv, VK_ICD_FILENAMES=(sorted(glob.glob('/usr/share/vulkan/icd.d/lvp_icd*.json')) or ['/usr/share/vulkan/icd.d/lvp_icd.json'])[0], LP_NUM_THREADS='4', BACKPLANE_GPUI_ASSETS=ASSETS, BACKPLANE_GPUI_RECTS='1', BACKPLANE_GPUI_FRAMETIME='0')
     # typing while history is read: each key's picture of the newest page lands between pages (a live turn does the same with Bub)
     # the short thread first, then the long one opened from it; then the reader scrolls up into its history and stops
     steps = [{'wait': 5000}, {'select': 0}, {'wait': 2500}, {'select': 1}, {'wait': 2500}, {'select': 0}, {'wait': 2500}, {'mark': 'open'}, {'select': 1}, {'wait': 3000},
-             {'mark': 'up'}] + [{'scroll': -16}] * 100 + [{'scroll': -900}, {'type': 'x'}, {'wait': 120}] * 25 + [{'mark': 'stop'}, {'wait': 4000}, {'mark': 'end'}] + [{'scroll': -20000}, {'wait': 250}] * 120 + [{'wait': 2000}, {'read': 'timeline'}, {'scroll_state': 'top'}, {'mark': 'top'}]
+             {'mark': 'up'}] + [{'scroll': -16}] * 100 + [{'mark': 'ticks'}] + [{'scroll': -900}, {'type': 'x'}, {'wait': 120}] * 25 + [{'mark': 'stop'}, {'wait': 4000}, {'mark': 'end'}] + [{'scroll': -20000}, {'wait': 250}] * 120 + [{'wait': 2000}, {'read': 'timeline'}, {'scroll_state': 'top'}, {'mark': 'top'}]
     # a message sent from the top: the stand-in answers while the reader is scrolled up again; then back to the bottom, which must hold it
-    steps += [{'type': 'zqecho LATE-ARRIVAL-77'}, {'send': True}, {'wait': 300}] + [{'scroll': -20000}, {'wait': 150}] * 20 + [{'wait': 6000}, {'scroll_state': 'away'}, {'mark': 'back'}]
+    steps += [{'type': 'zqecho zqscrollstream LATE-ARRIVAL-77'}, {'send': True}, {'wait': 1450}, {'mark': 'pinned'}] + [{'scroll': -20000}, {'wait': 150}] * 8 + [{'mark': 'reading'}] + [{'wait': 6000}, {'scroll_state': 'away'}, {'mark': 'back'}]
     steps += [{'scroll': 20000}, {'wait': 120}] * 120 + [{'wait': 2000}, {'read': 'timeline'}, {'scroll_state': 'bottom'}, {'mark': 'bottom'}]
     json.dump(steps, open(P('script.json'), 'w'))
     t_rec = time.time()
-    rec = spawn(['ffmpeg', '-v', 'error', '-y', '-f', 'x11grab', '-framerate', str(FPS), '-video_size', '%dx%d' % (W, H), '-i', ':%d' % N, '-t', '120', '-vf', 'scale=%d:-1' % (W // 2), P('frames/f_%04d.png')], 'ffmpeg.log', denv)
+    rec = spawn(['ffmpeg', '-v', 'error', '-y', '-f', 'x11grab', '-framerate', str(FPS), '-video_size', '%dx%d' % (W, H), '-i', ':%d' % N, '-t', '120', '-threads', '2', '-compression_level', '2', P('frames/f_%04d.png')], 'ffmpeg.log', denv)
     client = spawn([CLIENT, '--url', 'http://127.0.0.1:%d' % PORT, '--token-file', P('home/token'), '--script', P('script.json'), '--exit-after', '1000'], 'client.log', cenv)
     t_client = time.time()
     client.wait(timeout=360)
@@ -105,12 +107,36 @@ if samples:
     print('small scroll to next frame (ms)', len(samples), 'p50', samples[len(samples)//2], 'p95', samples[int(len(samples)*0.95)])
 start = next((m['epoch_ms'] for m in ms if m.get('event') == 'process_start'), None)
 marks = {m['name']: m['epoch_ms'] for m in ms if m.get('event') == 'mark'}
+if 'up' in marks and 'ticks' in marks:
+    def during(m): return marks['up'] <= m['epoch_ms'] < marks['ticks']
+    draw = [json.loads(line.split('GPUI_FRAME ', 1)[1]) for line in open(P('client.log'), errors='replace') if 'GPUI_FRAME ' in line]
+    costs = sorted(m['ms'] for m in draw if m['phase'] == 'draw' and during(m))
+    if costs:
+        print('CPU draw wall time excluding present (ms)', len(costs), 'p50', median(costs), 'p95', costs[int(len(costs)*0.95)])
+    # Match the same rendered message control between successive frames,
+    # accounting for any coalesced script steps. Never compare unrelated rows.
+    previous, drift, distance = {}, [], 0
+    for m in ms:
+        if not during(m): continue
+        if m.get('event') == 'input' and m.get('step') == 'scroll:-16':
+            distance += 16
+        if m.get('event') == 'probes':
+            now = {r['id']: r['y'] for r in m['rects'] if r['id'].startswith('msgcopy:')}
+            common = now.keys() & previous.keys()
+            if distance and common:
+                drift.append(max(abs(now[k] - previous[k] - distance) for k in common))
+            previous, distance = now, 0
+    log('anchor', len(drift) >= 90 and max(drift) <= 1,
+        'matched %d steps, worst displacement error %.4f px' % (len(drift), max(drift, default=0)))
 frames = sorted(glob.glob(P('frames/f_*.png')))
 # frame k was grabbed about (t_rec + k/FPS); the client's clock is epoch ms. ffmpeg starts within a few frames of t_rec: the checks allow for that.
 def frame_at(epoch_ms): return max(0, int(round((epoch_ms / 1000.0 - t_rec) * FPS)))
-# the timeline: right of the sidebar, above the composer, left of the right rail (half-size frames). The caret and the "Working" dots are outside it.
-BOX = (int(W * 0.10), int(H * 0.06), int(W * 0.47), int(H * 0.42))
-def tl(i): return Image.open(frames[i]).convert('L').crop(BOX)
+# the timeline: right of the sidebar, above the composer, left of the right rail. The caret and the "Working" dots are outside it.
+BOX = (int(W * 0.20), int(H * 0.12), int(W * 0.94), int(H * 0.80))
+def tl(i): return Image.open(frames[i]).crop(BOX).convert('L').resize((540, 306))
+for name in ('pinned','reading','top','bottom','up','ticks','stop'):
+    if name in marks and frames:
+        shutil.copy(frames[min(len(frames)-1, max(0, frame_at(marks[name])-4))], P(name+'.png'))
 def diff(a, b): return ImageStat.Stat(ImageChops.difference(a, b)).mean[0]
 need = [k for k in ('open', 'up', 'stop', 'end') if k not in marks]
 if need or not frames: log('rig', False, 'missing marks %s or no frames (%d)' % (need, len(frames)))
@@ -122,12 +148,11 @@ else:
     # the first change is the long thread drawn; nothing after it within the 3 s the reader looks at it
     log('open', len(changes) >= 1 and all(c - changes[0] <= 1 for c in changes), 'timeline changes after open at frames %s (want one, or two adjacent: the frame boundary)' % changes[:12])
     # a page whose reply came back stale (the view moved on while it was out: a key typed) is asked again; only the pages that landed count
-    # The warmup visit releases its history on switch (history::release_pages).
-    # Check both visits independently, including any duplicate warmup reads.
-    pages = [(m['epoch_ms'] >= marks['open'], m.get('page')) for m in ms
-             if m.get('event') == 'history' and m.get('landed', True) and m.get('page') is not None]
-    twice = sorted({p for p in pages if p is not None and pages.count(p) > 1})
-    log('pages', any(after for after, _ in pages) and not twice, '%d pages read, read twice: %s' % (len(pages), twice[:8]))
+    # The short warmup snapshot should survive a switch under the cache
+    # budget. No second request for its first page should be necessary.
+    pages = [m['page'] for m in ms if m.get('event') == 'history' and m.get('landed', True) and m.get('page') is not None]
+    twice = sorted({p for p in pages if pages.count(p) > 1})
+    log('pages', len(pages) > 1 and not twice, '%d pages read, read twice: %s' % (len(pages), twice[:8]))
     s, e = frame_at(marks['stop']) + int(FPS * 0.7), min(len(frames) - 1, frame_at(marks['end']) - 4)
     seq = [tl(i) for i in range(s, e)]
     moved = [s + i + 1 for i in range(len(seq) - 1) if diff(seq[i], seq[i + 1]) > 0.4]

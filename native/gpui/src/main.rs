@@ -872,7 +872,13 @@ pub(crate) fn window_options(bounds: Bounds<Pixels>, title: impl Into<SharedStri
 struct ThreadCache(Vec<(String, Value, usize)>);
 impl ThreadCache {
     fn keep(&mut self, id: String, mut thread: Value) {
-        screens::history::release_pages(&mut thread);
+        // A tool-heavy tail can occupy just a few visible rows. Keep a
+        // small, already-filled viewport across switches so the first paint
+        // need not wait for its history page a second time. Long or heavy
+        // threads still drop reloadable pages before entering the cache.
+        let small = thread["entries"].as_array().is_some_and(|rows| rows.len() <= 48)
+            && json_budget::weight(&thread) <= THREAD_CACHE_BYTES / THREAD_CACHE_CAP;
+        if !small { screens::history::release_pages(&mut thread); }
         self.keep_snapshot(id, thread, THREAD_CACHE_BYTES);
     }
 
@@ -1108,6 +1114,19 @@ mod tests {
     use super::{APP_ID, ThreadCache, THREAD_CACHE_BYTES, place_in, window_options};
     use gpui::{Bounds, WindowBounds, point, px, size};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn thread_cache_keeps_short_filled_viewports_and_releases_long_history() {
+        let mut cache = ThreadCache::default();
+        for count in [12, 80] {
+            let mut rows = vec![serde_json::json!({"historyPage":"cursor","id":"older"}); count];
+            rows.push(serde_json::json!({"id":"newest"}));
+            cache.keep("t".into(), serde_json::json!({"entries":rows,"historyOlder":"next"}));
+            let restored = cache.take("t").unwrap();
+            assert_eq!(restored["entries"].as_array().unwrap().len(), if count == 12 { 13 } else { 1 });
+            assert_eq!(restored["historyOlder"], if count == 12 { "next" } else { "cursor" });
+        }
+    }
 
     #[test]
     fn thread_cache_evicts_whole_snapshots_and_rejects_oversize_replacements() {

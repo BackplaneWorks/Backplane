@@ -13,6 +13,14 @@ class ThreadScrollTest {
         assertFalse(ThreadScroll.inRunway(false, 17, 100))
     }
 
+    @Test fun finalDeltaDuringMotionFollowsOnlyAtRestAndWhilePinned() {
+        val pinned = ThreadScroll.shouldFollow(true, moving = true, canScrollForward = false)
+        assertFalse(ThreadScroll.canFollowTail(pinned, moving = true))
+        assertTrue(ThreadScroll.canFollowTail(pinned, moving = false))
+        val detached = ThreadScroll.shouldFollow(true, moving = true, canScrollForward = true)
+        assertFalse(ThreadScroll.canFollowTail(detached, moving = false))
+    }
+
     @Test fun streamingAndPrependingLeaveMotionAlone() {
         assertTrue(ThreadScroll.shouldFollow(true, moving = false, canScrollForward = true))
         assertFalse(ThreadScroll.shouldFollow(true, moving = true, canScrollForward = true))

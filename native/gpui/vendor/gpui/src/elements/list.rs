@@ -355,7 +355,13 @@ impl ListState {
         } else {
             state.scroll_top(&state.logical_scroll_top())
         };
-        state.logical_scroll_top = Some(state.position_at((start_pixel_offset + distance).max(px(0.))));
+        let y = (start_pixel_offset + distance).max(px(0.));
+        let top = if state.logical_scroll_top.is_some() {
+            state.relative_position(state.logical_scroll_top(), distance, y)
+        } else {
+            state.position_at(y)
+        };
+        state.logical_scroll_top = Some(top);
     }
 
     /// Scroll the list to the given offset
@@ -567,7 +573,7 @@ impl StateInner {
         if self.alignment == ListAlignment::Bottom && delta.y <= px(0.) && new_scroll_top == scroll_max && scroll_max > px(0.) {
             self.logical_scroll_top = None;
         } else {
-            self.logical_scroll_top = Some(self.position_at(new_scroll_top));
+            self.logical_scroll_top = Some(self.relative_position(effective_top, -delta.y, new_scroll_top));
         }
 
         if self.scroll_handler.is_some() {
@@ -607,6 +613,33 @@ impl StateInner {
             Bias::Right,
         );
         start.estimated_height(self.estimated_row_height()) + logical_scroll_top.offset_in_item
+    }
+
+    // An estimate is safe for thumb seeks and page jumps. For a gesture
+    // crossing an unknown height, keep the old row as the pixel anchor
+    // until layout can consume the delta using actual heights.
+    fn relative_position(&self, anchor: ListOffset, delta: Pixels, y: Pixels) -> ListOffset {
+        let target = self.position_at(y);
+        let viewport = self.last_layout_bounds.map_or(px(0.), |b| b.size.height);
+        if delta.abs() > viewport || anchor.item_ix == self.items.summary().count {
+            return target;
+        }
+        let prefix = |ix| self.items.find::<ListItemSummary, _>((), &Count(ix), Bias::Right).0;
+        let offset = anchor.offset_in_item + delta;
+        // Leading overdraw may have measured a loading placeholder. Resolve
+        // even a cached predecessor from its bottom edge, so a decoded
+        // picture cannot push the old visible rows down on entry.
+        if offset < px(0.) && anchor.item_ix > 0 && offset >= -viewport {
+            if y == px(0.) && prefix(anchor.item_ix).unrendered_count == 0 {
+                return target;
+            }
+            return ListOffset { item_ix: anchor.item_ix, offset_in_item: offset };
+        }
+        if offset >= px(0.) && (anchor.offset_in_item < px(0.) ||
+            prefix(anchor.item_ix).unrendered_count != prefix(target.item_ix).unrendered_count) {
+            return ListOffset { item_ix: anchor.item_ix, offset_in_item: offset };
+        }
+        target
     }
 
     fn position_at(&self, y: Pixels) -> ListOffset {
@@ -687,6 +720,21 @@ impl StateInner {
 
         let mut cursor = old_items.cursor::<Count>(());
 
+        // Resolve a backward gesture before the forward pass. Reuse the
+        // elements so even expensive markdown rows are laid out just once.
+        let mut preceding = VecDeque::new();
+        if scroll_top.offset_in_item < px(0.) && self.logical_scroll_top.is_some() {
+            while scroll_top.offset_in_item < px(0.) && scroll_top.item_ix > 0 {
+                scroll_top.item_ix -= 1;
+                let mut element = render_item(scroll_top.item_ix, window, cx);
+                let size = element.layout_as_root(available_item_space, window, cx);
+                scroll_top.offset_in_item += size.height;
+                preceding.push_front((element, size));
+            }
+            scroll_top.offset_in_item = scroll_top.offset_in_item.max(px(0.));
+            self.logical_scroll_top = Some(scroll_top);
+        }
+
         // Render items after the scroll top, including those in the trailing overdraw
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
         for (ix, item) in cursor.by_ref().enumerate() {
@@ -701,8 +749,11 @@ impl StateInner {
             // If we're within the visible area or the height wasn't cached, render and measure the item's element
             if visible_height < available_height || size.is_none() {
                 let item_index = scroll_top.item_ix + ix;
-                let mut element = render_item(item_index, window, cx);
-                let element_size = element.layout_as_root(available_item_space, window, cx);
+                let (element, element_size) = preceding.pop_front().unwrap_or_else(|| {
+                    let mut element = render_item(item_index, window, cx);
+                    let size = element.layout_as_root(available_item_space, window, cx);
+                    (element, size)
+                });
                 changed |= size != Some(element_size);
                 size = Some(element_size);
                 if visible_height < available_height {
@@ -812,6 +863,24 @@ impl StateInner {
             cursor.seek(&Count(measured_range.end), Bias::Right);
             new_items.append(cursor.suffix(), ());
             self.items = new_items;
+        }
+
+        // A downward gesture can cross several previously unknown rows.
+        // Normalize only after writing all their measurements to the tree.
+        while item_layouts.len() > 1 && scroll_top.offset_in_item >= item_layouts[0].size.height {
+            let skipped = item_layouts.pop_front().unwrap();
+            scroll_top.offset_in_item -= skipped.size.height;
+            scroll_top.item_ix += 1;
+            if self.logical_scroll_top.is_some() {
+                self.logical_scroll_top = Some(scroll_top);
+            }
+            if rendered_focused_item {
+                let mut focus = old_items.cursor::<Count>(());
+                focus.seek(&Count(skipped.index), Bias::Right);
+                if focus.item().is_some_and(|item| item.contains_focused(window, cx)) {
+                    rendered_focused_item = false;
+                }
+            }
         }
 
         // If none of the visible items are focused, check if an off-screen item is focused

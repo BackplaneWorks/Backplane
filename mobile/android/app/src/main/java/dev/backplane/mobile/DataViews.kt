@@ -1427,6 +1427,8 @@ internal object ThreadScroll {
     fun canRestore(following: Boolean, moving: Boolean, anchor: String): Boolean =
         !following && !moving && anchor.isNotEmpty()
 
+    fun canFollowTail(following: Boolean, moving: Boolean): Boolean = following && !moving
+
     fun shouldFollow(following: Boolean, moving: Boolean, canScrollForward: Boolean): Boolean =
         if (moving) !canScrollForward else following
 }
@@ -1511,7 +1513,11 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         }
     }
     suspend fun toEnd() { if (!state.isScrollInProgress && state.layoutInfo.totalItemsCount > 0) state.scrollToItem(state.layoutInfo.totalItemsCount - 1, Int.MAX_VALUE) }
-    LaunchedEffect(rows.size, list.lastOrNull()?.text?.length, thread?.state) { if (stick) toEnd() }
+    // A final delta can land during a fling. Re-evaluate on idle even if
+    // no further text arrives, but leave a detached reader where they are.
+    LaunchedEffect(rows.size, list.lastOrNull()?.text?.length, thread?.state, state.isScrollInProgress, state.canScrollForward, stick) {
+        if (ThreadScroll.canFollowTail(stick, state.isScrollInProgress) && state.canScrollForward) toEnd()
+    }
     // the keyboard opening: a reader at the end (or within ~80 dp of it) keeps the newest row above the composer while the list shrinks; one who
     // had scrolled up stays where they are
     @OptIn(ExperimentalLayoutApi::class)
