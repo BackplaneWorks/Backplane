@@ -1120,19 +1120,33 @@ impl Recent {
             import_v014: import_v014.as_ref(),
             ..ViewEnv::default()
         };
-        // Trigger stale-while-revalidate background refresh of git origin/repo_rel and hardware-folder caches
-        // when due, so `present.recent` and `state.read` never stall on synchronous disk scans.
+        // Ensure any uncached project roots are resolved off `state.read` before `present.recent.join`
+        // / `present.timeline`, and trigger stale-while-revalidate background refresh when due, so
+        // `lock.hold.state.read` never stalls on synchronous disk / `.git/config` walks.
         let roots_due = crate::mirror::roots_cache_due();
         let hw_due = super::sections::hardware_cache_due_for(1);
-        if roots_due || hw_due {
-            if let Some(roots) = policies.with_state(|st| st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).collect::<Vec<_>>()) {
+        if let Some((missing_roots, all_roots)) = policies.with_state(|st| {
+            let missing = crate::mirror::missing_project_roots(
+                st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
+            );
+            let all = if roots_due || hw_due {
+                st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
+            (missing, all)
+        }) {
+            if !missing_roots.is_empty() {
+                crate::mirror::warm_missing_roots(&missing_roots);
+            }
+            if !all_roots.is_empty() {
                 if roots_due && hw_due {
-                    crate::mirror::warm_project_roots_async(roots.clone());
-                    super::sections::warm_hardware_cache_async(roots);
+                    crate::mirror::warm_project_roots_async(all_roots.clone());
+                    super::sections::warm_hardware_cache_async(all_roots);
                 } else if roots_due {
-                    crate::mirror::warm_project_roots_async(roots);
+                    crate::mirror::warm_project_roots_async(all_roots);
                 } else {
-                    super::sections::warm_hardware_cache_async(roots);
+                    super::sections::warm_hardware_cache_async(all_roots);
                 }
             }
         }
@@ -8807,6 +8821,172 @@ mod selected_thread_tests {
         eprintln!(
             "PERF_10K_AFTER: present.sections={sections_only_ms:.3}ms | present.jump={:.3}ms | diff_with_snaps(hot)={diff_hot_ms:.3}ms | diff_with_snaps(cold)={diff_cold_ms:.3}ms | ops_into_json={ops_json_ms:.3}ms | ops={ops_len}",
             sections_plus_jump_ms - sections_only_ms
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn perf_timeline_delta_join_bench() {
+        use crate::presenter::DeferredEntries;
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        // --- 1. view.delta: DeferredEntries base_id change + running tail (32 rich entries) ---
+        let md_body = |i: usize| format!(
+            "### Step {i}\n\nChecked net `VCC_3V3` and **U{i}** clearance in `boards/main/main.kicad_pcb`.\n\n{}",
+            (0..8).map(|k| format!("- Item {k}: verified trace width **0.25 mm** and via drill `0.3 mm` on layer `F.Cu` ({i}.{k})\n")).collect::<String>()
+        );
+        let mk_entry = |i: usize, extra: &str| {
+            let text = format!("{}{extra}", md_body(i));
+            let blocks = bp_md::nodes_json(&bp_md::render(&text));
+            json!({"id": format!("m{i}"), "kind": "assistant", "text": text, "blocks": blocks, "images": [], "stamp": "12:00"})
+        };
+        let rows1: Vec<Value> = (0..32).map(|i| mk_entry(i, "")).collect();
+        let mut rows2 = rows1.clone();
+        rows2[31] = mk_entry(31, "\nStreaming chunk added.");
+        let working = Arc::new(json!({"id": "@working:t0", "kind": "assistant", "text": "Working", "blocks": bp_md::nodes_json(&bp_md::render("Working")), "images": [], "stamp": ""}));
+        let de1 = DeferredEntries { base_id: 100, base: Arc::new(crate::retained::Packed::timeline(rows1)), tail: vec![Arc::clone(&working)] };
+        let de2 = DeferredEntries { base_id: 101, base: Arc::new(crate::retained::Packed::timeline(rows2)), tail: vec![Arc::clone(&working)] };
+        // Warm HOT_PACKED once (simulating steady-state active thread)
+        let _ = de1.base_hot();
+        let _ = de2.base_hot();
+        let old_def = json!({"shown": {"thread": {"title": "T", "entries": Value::Null}}});
+        let new_def = json!({"shown": {"thread": {"title": "T", "entries": Value::Null}}});
+        let ctx = crate::delta::SnapDiffCtx {
+            old_snap: None, new_snap: None, old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+            old_picker_agents: None, new_picker_agents: None,
+            old_thread_entries: Some(&de1), new_thread_entries: Some(&de2),
+            old_viewer_mech: None, new_viewer_mech: None, old_project_page: None, new_project_page: None,
+        };
+        let iters = 200usize;
+        // Before simulation: materialize_cow() + diff() on every tick
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            let om = de1.materialize_cow();
+            let nm = de2.materialize_cow();
+            let o = json!({"shown": {"thread": {"title": "T", "entries": om.into_owned()}}});
+            let n = json!({"shown": {"thread": {"title": "T", "entries": nm.into_owned()}}});
+            std::hint::black_box(crate::delta::diff(&o, &n).unwrap());
+        }
+        let delta_before_ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
+        // After: zero-clone diff_with_snaps using base_hot() + VirtualArray
+        let t1 = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(crate::delta::diff_with_snaps(&old_def, &new_def, &ctx).unwrap());
+        }
+        let delta_after_ms = t1.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        // --- 2a. present.timeline: ProcessedBlocksCache cold bytes JSON re-parse vs hot-decoded tier ---
+        let mut st = State::new();
+        let dir = crate::plat::tmp::dir("perf-tl-swr");
+        for d in 0..40 {
+            let sub = dir.join(format!("dir_{d:02}")).join("sub");
+            std::fs::create_dir_all(&sub).unwrap();
+            if d == 25 {
+                std::fs::write(sub.join("main.kicad_pcb"), "(kicad_pcb)").unwrap();
+            }
+        }
+        let root_str = dir.to_string_lossy().to_string();
+        let roots_arr = [root_str.as_str()];
+        st.apply(&json!({"$": "ProjectCreated", "id": "p0", "title": "P0", "root": root_str, "at": 1}));
+        st.apply(&json!({"$": "ThreadCreated", "id": "t0", "project": "p0", "title": "T0", "env": "local", "provider": "claude", "model": "", "branch": "", "worktree": "", "at": 2}));
+        let mut page_rows: Vec<Value> = (0..32).map(|i| {
+            json!({"id": format!("m{i}"), "msg": true, "role": "assistant", "akind": "", "text": md_body(i), "at": 100 + i as u64})
+        }).collect();
+        let session = json!({"drafts": {}, "folds": {}});
+        let hub_info = json!({"models": "{}"});
+        let make_params = |rows: &[Value], suffix: &str| {
+            let mut r = rows.to_vec();
+            r[31]["text"] = json!(format!("{}{suffix}", md_body(31)));
+            json!({"page": {"thread": "t0", "rows": r, "pageSize": 32}, "now": 200_000})
+        };
+        // Prime caches
+        super::super::thread::clear_timeline_cache_for_test();
+        let p0 = make_params(&page_rows, " v0");
+        let _ = super::super::thread::thread_object_checked_with_session_and_info_defer(&st, "h", "t0", &p0, &session, &hub_info, "", false, true).unwrap();
+
+        // Simulate before (cold bytes tier only: release_buffers() clears hot tier before each streaming miss)
+        let tl_iters = 50usize;
+        let t_tl_before = Instant::now();
+        for i in 1..=tl_iters {
+            crate::retained::release_buffers();
+            let p = make_params(&page_rows, &format!(" cold-{i}"));
+            std::hint::black_box(super::super::thread::thread_object_checked_with_session_and_info_defer(&st, "h", "t0", &p, &session, &hub_info, "", false, true).unwrap());
+        }
+        let tl_before_ms = t_tl_before.elapsed().as_secs_f64() * 1e3 / tl_iters as f64;
+
+        // After (hot-decoded ProcessedBlocksCache tier stays warm across streaming misses)
+        let t_tl_after = Instant::now();
+        for i in 1..=tl_iters {
+            let p = make_params(&page_rows, &format!(" hot-{i}"));
+            std::hint::black_box(super::super::thread::thread_object_checked_with_session_and_info_defer(&st, "h", "t0", &p, &session, &hub_info, "", false, true).unwrap());
+        }
+        let tl_after_ms = t_tl_after.elapsed().as_secs_f64() * 1e3 / tl_iters as f64;
+        let _ = &mut page_rows;
+
+        // --- 2b. bp-md::links: blocking BFS walk vs SWR stale hit ---
+        let swr_iters = 100usize;
+        let t_bfs = Instant::now();
+        for _ in 0..swr_iters {
+            std::hint::black_box(bp_md::links::rel_exists_in_roots(&roots_arr, "main.kicad_pcb"));
+        }
+        let bfs_ms = t_bfs.elapsed().as_secs_f64() * 1e3 / swr_iters as f64;
+        let tiny_ttl = Duration::from_millis(1);
+        assert!(bp_md::links::rel_exists_in_roots_cached_with_ttl(&roots_arr, "main.kicad_pcb", tiny_ttl));
+        std::thread::sleep(Duration::from_millis(5));
+        let t_swr = Instant::now();
+        for _ in 0..swr_iters {
+            std::hint::black_box(bp_md::links::rel_exists_in_roots_cached_with_ttl(&roots_arr, "main.kicad_pcb", tiny_ttl));
+        }
+        let swr_ms = t_swr.elapsed().as_secs_f64() * 1e3 / swr_iters as f64;
+
+        // --- 3. present.recent.join at 101 projects / 12,000 threads / 160,000 settings + cold git roots ---
+        let mut st_big = State::new();
+        let git_base = crate::plat::tmp::dir("perf-join-roots");
+        let mut cold_roots = Vec::new();
+        for p in 0..101 {
+            let root = if p < 20 {
+                let r = git_base.join(format!("repo_{p:02}"));
+                let g = r.join(".git");
+                std::fs::create_dir_all(&g).unwrap();
+                std::fs::write(g.join("config"), format!("[remote \"origin\"]\n\turl = https://github.com/org/repo-{p}.git\n")).unwrap();
+                let s = r.to_string_lossy().to_string();
+                cold_roots.push(s.clone());
+                s
+            } else {
+                String::new()
+            };
+            st_big.apply(&json!({"$": "ProjectCreated", "id": format!("p{p}"), "title": format!("Proj {p}"), "root": root, "at": 1000 + p as u64}));
+        }
+        for t in 0..12_000 {
+            st_big.apply(&json!({"$": "ThreadCreated", "id": format!("t{t}"), "project": format!("p{}", t % 101), "title": format!("Thread {t}"), "env": "local", "provider": "claude", "model": "", "branch": "", "worktree": "", "at": 2000 + t as u64}));
+        }
+        for s in 0..160_000 {
+            st_big.settings.insert(format!("k.{s:06}"), "1".into());
+        }
+        let m = crate::mirror::Mirrors::default();
+        let t_join_cold = Instant::now();
+        std::hint::black_box(join_full_with_merged_reg(&st_big, &[], &m, &[]));
+        let join_cold_ms = t_join_cold.elapsed().as_secs_f64() * 1e3;
+
+        // Warm off-lock and measure on-lock join_full_with_merged_reg
+        let missing = crate::mirror::missing_project_roots(cold_roots.iter().map(String::as_str));
+        assert!(missing.is_empty());
+        let join_iters = 20usize;
+        let t_join_warm = Instant::now();
+        for _ in 0..join_iters {
+            std::hint::black_box(join_full_with_merged_reg(&st_big, &[], &m, &[]));
+        }
+        let join_warm_ms = t_join_warm.elapsed().as_secs_f64() * 1e3 / join_iters as f64;
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&git_base);
+        eprintln!(
+            "PERF_TIMELINE_DELTA_JOIN:\n  view.delta(32e+tail): before={delta_before_ms:.3}ms after={delta_after_ms:.3}ms ({:.1}x)\n  present.timeline(32e miss): before={tl_before_ms:.3}ms after={tl_after_ms:.3}ms ({:.1}x)\n  bp-md.rel_exists(bare design): before(BFS)={bfs_ms:.3}ms after(SWR)={swr_ms:.4}ms ({:.0}x)\n  present.recent.join(101p/12kt/160ks): cold_on_lock={join_cold_ms:.3}ms warm_after_offlock={join_warm_ms:.3}ms ({:.2}x)",
+            delta_before_ms / delta_after_ms.max(1e-6),
+            tl_before_ms / tl_after_ms.max(1e-6),
+            bfs_ms / swr_ms.max(1e-6),
+            join_cold_ms / join_warm_ms.max(1e-6),
         );
     }
 }

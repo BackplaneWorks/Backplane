@@ -251,6 +251,56 @@ fn warm_project_roots_inner(roots: &[String]) -> bool {
 pub fn warm_project_roots(roots: &[String]) {
     let _ = warm_project_roots_inner(roots);
 }
+/// Return roots absent from `ORIGIN_CACHE` or `REPO_REL_CACHE` (zero disk I/O, zero allocations when all warm).
+pub fn missing_project_roots<'a>(roots: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let oc = ORIGIN_CACHE.get_or_init(Default::default).read().unwrap();
+    let rc = REPO_REL_CACHE.get_or_init(Default::default).read().unwrap();
+    let mut missing = Vec::new();
+    for r in roots {
+        if !r.is_empty() && (!oc.contains_key(r) || !rc.contains_key(r)) {
+            missing.push(r.to_string());
+        }
+    }
+    missing
+}
+/// Synchronously populate `ORIGIN_CACHE` and `REPO_REL_CACHE` only for roots currently absent from
+/// those caches (leaving expired entries to stale-while-revalidate `warm_project_roots_async`).
+/// Intended to be called off `state.read` before `present.recent.join` / `present.timeline`.
+pub fn warm_missing_roots(roots: &[String]) {
+    if roots.is_empty() { return }
+    let oc = ORIGIN_CACHE.get_or_init(Default::default);
+    let rc = REPO_REL_CACHE.get_or_init(Default::default);
+    let missing_origins: Vec<String> = {
+        let g = oc.read().unwrap();
+        roots.iter().filter(|r| !r.is_empty() && !g.contains_key(r.as_str())).cloned().collect()
+    };
+    let missing_rels: Vec<String> = {
+        let g = rc.read().unwrap();
+        roots.iter().filter(|r| !r.is_empty() && !g.contains_key(r.as_str())).cloned().collect()
+    };
+    let mut changed = false;
+    if !missing_origins.is_empty() {
+        let updates: Vec<(String, String)> = missing_origins.into_iter().map(|r| { let v = compute_origin(&r); (r, v) }).collect();
+        let now = std::time::Instant::now();
+        let mut w = oc.write().unwrap();
+        for (r, v) in updates {
+            let prev = w.insert(r, (now, v.clone()));
+            if prev.map_or(true, |(_, old)| old != v) { changed = true; }
+        }
+    }
+    if !missing_rels.is_empty() {
+        let updates: Vec<(String, String)> = missing_rels.into_iter().map(|r| { let v = compute_repo_rel(&r); (r, v) }).collect();
+        let now = std::time::Instant::now();
+        let mut w = rc.write().unwrap();
+        for (r, v) in updates {
+            let prev = w.insert(r, (now, v.clone()));
+            if prev.map_or(true, |(_, old)| old != v) { changed = true; }
+        }
+    }
+    if changed {
+        ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 /// Stale-while-revalidate background refresh of `origin_of_root` / `repo_rel_of_root` for `roots`, guarded by `ROOTS_WARM_INFLIGHT`.
 pub fn warm_project_roots_async(roots: Vec<String>) {
     if roots.is_empty() { return }
@@ -648,6 +698,30 @@ mod origin_tests {
         let _ = repo_rel_of_root(&root);
         assert!(!warm_project_roots_inner(&[root.clone()]), "re-warming unchanged roots must not report a change or bump roots_cache_gen");
         warm_project_roots_async(vec![root]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test] fn missing_project_roots_and_warm_missing_roots() {
+        let d = crate::plat::tmp::dir("mirror-missing-warm");
+        let git_dir = d.join(".git");
+        let sub = d.join("boards").join("a");
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(git_dir.join("config"), "[remote \"origin\"]\n\turl = https://github.com/org/repo.git\n").unwrap();
+        let sub_s = sub.to_string_lossy().to_string();
+
+        assert_eq!(missing_project_roots([sub_s.as_str()]), vec![sub_s.clone()]);
+        let g0 = roots_cache_gen();
+        warm_missing_roots(&[sub_s.clone()]);
+        assert!(roots_cache_gen() > g0, "warming missing root must bump roots_cache_gen");
+        assert!(missing_project_roots([sub_s.as_str()]).is_empty(), "warmed root must no longer be missing");
+
+        let meta = origins_and_rels_of_roots(&[sub_s.as_str()]);
+        assert_eq!(meta.get(&sub_s), Some(&("github.com/org/repo".to_string(), "boards/a".to_string())));
+
+        // Calling warm_missing_roots again on already-warm roots is a no-op
+        let g1 = roots_cache_gen();
+        warm_missing_roots(&[sub_s]);
+        assert_eq!(roots_cache_gen(), g1);
         let _ = std::fs::remove_dir_all(&d);
     }
     #[test] fn peer_models_store_validates_bumps_gen_and_forgets() {

@@ -53,23 +53,158 @@ fn materialize_path(at: &[StepRef<'_>]) -> Vec<Step> {
     }).collect()
 }
 
-fn extract_unique_idents(b: &[Value]) -> Option<Vec<(u8, &str)>> {
-    let mut ids: Vec<(u8, &str)> = Vec::with_capacity(b.len());
-    if b.len() <= 8 {
-        for v in b {
+fn extract_unique_idents_iter<'a>(len: usize, iter: impl Iterator<Item = &'a Value>) -> Option<Vec<(u8, &'a str)>> {
+    let mut ids: Vec<(u8, &'a str)> = Vec::with_capacity(len);
+    if len <= 8 {
+        for v in iter {
             let id = ident_ref(v)?;
             if ids.contains(&id) { return None; }
             ids.push(id);
         }
     } else {
-        let mut seen: std::collections::HashSet<(u8, &str)> = std::collections::HashSet::with_capacity(b.len());
-        for v in b {
+        let mut seen: std::collections::HashSet<(u8, &'a str)> = std::collections::HashSet::with_capacity(len);
+        for v in iter {
             let id = ident_ref(v)?;
             if !seen.insert(id) { return None; }
             ids.push(id);
         }
     }
     Some(ids)
+}
+
+fn extract_unique_idents(b: &[Value]) -> Option<Vec<(u8, &str)>> {
+    extract_unique_idents_iter(b.len(), b.iter())
+}
+
+#[derive(Clone, Copy)]
+struct VirtualArray<'a> {
+    base: &'a [Value],
+    tail: &'a [std::sync::Arc<Value>],
+}
+
+impl<'a> VirtualArray<'a> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.base.len() + self.tail.len()
+    }
+    #[inline]
+    fn get(&self, idx: usize) -> &'a Value {
+        if idx < self.base.len() {
+            &self.base[idx]
+        } else {
+            self.tail[idx - self.base.len()].as_ref()
+        }
+    }
+    #[inline]
+    fn iter(&self) -> impl DoubleEndedIterator<Item = &'a Value> {
+        self.base.iter().chain(self.tail.iter().map(|v| v.as_ref()))
+    }
+}
+
+fn unkeyed_virtual(a: VirtualArray<'_>, b: VirtualArray<'_>) -> Vec<Spec> {
+    let (lo, ln) = (a.len(), b.len());
+    let p = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+    let s = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count().min(lo - p).min(ln - p);
+    let mut v: Vec<Spec> = (0..p).map(Spec::Old).collect();
+    v.extend(b.iter().skip(p).take(ln - s - p).cloned().map(Spec::New));
+    v.extend((lo - s..lo).map(Spec::Old));
+    v
+}
+
+/// Zero-clone array diff over `(base, tail)` virtual slices with exact parity to `diff_plain`
+/// on materialized `Value::Array`s (including keyed identity diffing, prefix/suffix fallback,
+/// and `fuel` accounting).
+fn diff_virtual_arrays<'a>(
+    a: VirtualArray<'a>,
+    b: VirtualArray<'a>,
+    at: &mut Vec<StepRef<'a>>,
+    ops: &mut Vec<Op>,
+    fuel: &mut usize,
+) -> bool {
+    if *fuel == 0 { return false }
+    *fuel -= 1;
+    if a.len() == b.len() {
+        let ops_mark = ops.len();
+        let fuel_mark = *fuel;
+        let mut same_idents = true;
+        for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+            if ident_ref(x) != ident_ref(y) {
+                same_idents = false;
+                break;
+            }
+            at.push(StepRef::At(i));
+            if !diff_plain(x, y, at, ops, fuel) { return false }
+            at.pop();
+        }
+        if same_idents {
+            return true;
+        }
+        ops.truncate(ops_mark);
+        *fuel = fuel_mark;
+    }
+    if let Some(new_ids) = extract_unique_idents_iter(b.len(), b.iter()) {
+        let mut old_pos: std::collections::HashMap<(u8, &str), usize> = std::collections::HashMap::with_capacity(a.len());
+        for (i, v) in a.iter().enumerate() {
+            if let Some(id) = ident_ref(v) { old_pos.entry(id).or_insert(i); }
+        }
+        let mut specs = Vec::with_capacity(b.len());
+        let mut reused: Vec<(usize, usize)> = Vec::with_capacity(b.len());
+        for (j, (x, id)) in b.iter().zip(new_ids).enumerate() {
+            match old_pos.get(&id).copied() {
+                Some(i) => { specs.push(Spec::Old(i)); reused.push((i, j)); }
+                None => specs.push(Spec::New(x.clone())),
+            }
+        }
+        ops.push(Op::Rebuild(materialize_path(at), specs));
+        for (i, j) in reused {
+            at.push(StepRef::At(j));
+            if !diff_plain(a.get(i), b.get(j), at, ops, fuel) { return false }
+            at.pop();
+        }
+    } else {
+        ops.push(Op::Rebuild(materialize_path(at), unkeyed_virtual(a, b)));
+    }
+    true
+}
+
+/// Diff `shown.thread.entries` directly against `DeferredEntries::base_hot()` (`PackedRef` / `HOT_PACKED`)
+/// and `&tail` without deep-cloning `base` or bypassing `HOT_PACKED`.
+fn diff_deferred_entries(
+    oe_opt: Option<&crate::presenter::DeferredEntries>,
+    ne_opt: Option<&crate::presenter::DeferredEntries>,
+    x: &Value,
+    y: &Value,
+    at: &[StepRef<'_>],
+    key: &str,
+    ops: &mut Vec<Op>,
+    fuel: &mut usize,
+) -> bool {
+    let old_base_ref = oe_opt.map(|e| e.base_hot());
+    let new_base_ref = ne_opt.map(|e| e.base_hot());
+    let old_val: &Value = old_base_ref.as_deref().unwrap_or(x);
+    let new_val: &Value = new_base_ref.as_deref().unwrap_or(y);
+    let mut sub_at: Vec<StepRef<'_>> = Vec::with_capacity(at.len() + 2);
+    sub_at.extend_from_slice(at);
+    sub_at.push(StepRef::Key(key));
+    match (old_val.as_array(), new_val.as_array()) {
+        (Some(old_base), Some(new_base)) => {
+            let old_tail: &[std::sync::Arc<Value>] = oe_opt.map_or(&[], |e| e.tail.as_slice());
+            let new_tail: &[std::sync::Arc<Value>] = ne_opt.map_or(&[], |e| e.tail.as_slice());
+            let a = VirtualArray { base: old_base.as_slice(), tail: old_tail };
+            let b = VirtualArray { base: new_base.as_slice(), tail: new_tail };
+            diff_virtual_arrays(a, b, &mut sub_at, ops, fuel)
+        }
+        _ => {
+            if *fuel == 0 { return false }
+            *fuel -= 1;
+            let new_owned = match ne_opt {
+                Some(ne) => ne.materialize(),
+                None => y.clone(),
+            };
+            ops.push(Op::Set(materialize_path(&sub_at), new_owned));
+            true
+        }
+    }
 }
 
 /// Context for resolving elided `shown.<key>`, `shown.thread.pickerAgents`,
@@ -560,12 +695,7 @@ fn diff_node<'a>(
                                             continue;
                                         }
                                     }
-                                    let old_mat = oe.materialize_cow();
-                                    let new_mat = ne.materialize_cow();
-                                    let mut sub_at: Vec<StepRef<'_>> = Vec::with_capacity(at.len() + 1);
-                                    sub_at.extend_from_slice(at);
-                                    sub_at.push(StepRef::Key(ka.as_str()));
-                                    if !diff_node(old_mat.as_ref(), new_mat.as_ref(), &mut sub_at, ops, fuel, &[], None) { return false }
+                                    if !diff_deferred_entries(Some(oe), Some(ne), x, y, at, ka.as_str(), ops, fuel) { return false }
                                     continue;
                                 }
                                 (Some(oe), Some(ne)) if oe.tail.is_empty() && ne.tail.is_empty()
@@ -581,14 +711,7 @@ fn diff_node<'a>(
                                     continue;
                                 }
                                 (oe_opt, ne_opt) if oe_opt.is_some() || ne_opt.is_some() => {
-                                    let old_mat = oe_opt.map(|e| e.materialize_cow());
-                                    let new_mat = ne_opt.map(|e| e.materialize_cow());
-                                    let rx = old_mat.as_deref().unwrap_or(x);
-                                    let ry = new_mat.as_deref().unwrap_or(y);
-                                    let mut sub_at: Vec<StepRef<'_>> = Vec::with_capacity(at.len() + 1);
-                                    sub_at.extend_from_slice(at);
-                                    sub_at.push(StepRef::Key(ka.as_str()));
-                                    if !diff_node(rx, ry, &mut sub_at, ops, fuel, &[], None) { return false }
+                                    if !diff_deferred_entries(oe_opt, ne_opt, x, y, at, ka.as_str(), ops, fuel) { return false }
                                     continue;
                                 }
                                 _ => {}
@@ -1410,5 +1533,115 @@ mod tests {
         assert!(!a.disjoint(&pack(&["b", "c"])));
         assert!(!a.disjoint(&pack(&["c", "c"])));
         assert!(!a.disjoint(&pack(&[""])));
+    }
+
+    #[test]
+    fn deferred_entries_zero_clone_matches_materialized_diff() {
+        use crate::presenter::DeferredEntries;
+        use std::sync::Arc;
+
+        let make_row = |id: &str, text: &str| json!({"id": id, "kind": "assistant", "text": text, "blocks": [{"tag": "p", "kids": [{"text": text}]}]});
+        let make_de = |base_id: u64, rows: Vec<Value>, tail: Vec<Value>| DeferredEntries {
+            base_id,
+            base: Arc::new(crate::retained::Packed::timeline(rows)),
+            tail: tail.into_iter().map(Arc::new).collect(),
+        };
+        let check_parity = |label: &str, old_de: Option<&DeferredEntries>, new_de: Option<&DeferredEntries>, old_inline: Value, new_inline: Value| {
+            let old_full = json!({"shown": {"thread": {"title": "T", "entries": old_de.map_or_else(|| old_inline.clone(), |e| e.materialize())}}});
+            let new_full = json!({"shown": {"thread": {"title": "T", "entries": new_de.map_or_else(|| new_inline.clone(), |e| e.materialize())}}});
+            let old_def = json!({"shown": {"thread": {"title": "T", "entries": if old_de.is_some() { Value::Null } else { old_inline }}}});
+            let new_def = json!({"shown": {"thread": {"title": "T", "entries": if new_de.is_some() { Value::Null } else { new_inline }}}});
+            let ctx = SnapDiffCtx {
+                old_snap: None, new_snap: None,
+                old_bots_in_body: false, new_bots_in_body: false, skip_inv: false,
+                old_picker_agents: None, new_picker_agents: None,
+                old_thread_entries: old_de, new_thread_entries: new_de,
+                old_viewer_mech: None, new_viewer_mech: None,
+                old_project_page: None, new_project_page: None,
+            };
+            let ops_def = diff_with_snaps(&old_def, &new_def, &ctx).unwrap();
+            let ops_full = diff(&old_full, &new_full).unwrap();
+            assert_eq!(ops_def, ops_full, "{label}: zero-clone ops must match materialized diff");
+            assert_eq!(apply(&ops_def, &old_full), new_full, "{label}: applying ops must produce new_full");
+        };
+
+        let base1: Vec<Value> = (0..12).map(|i| make_row(&format!("m{i}"), &format!("body {i} {}", "x".repeat(120)))).collect();
+        let mut base2 = base1.clone();
+        base2[11] = make_row("m11", &"updated body 11 ".repeat(10));
+        let mut base3 = base1.clone();
+        base3.push(make_row("m12", &"appended message ".repeat(10)));
+        let mut base_reordered = base1.clone();
+        base_reordered.swap(2, 9);
+        base_reordered.remove(5);
+        base_reordered.push(make_row("m99", "new tail"));
+
+        let working = make_row("@working:t1", "Working");
+        let stream1 = make_row("@live:1", "streaming chunk 1");
+        let stream2 = make_row("@live:1", "streaming chunk 2");
+
+        // 1. Different base_id, same length + in-place edit, with running tail
+        let de1 = make_de(1, base1.clone(), vec![working.clone()]);
+        let de2 = make_de(2, base2.clone(), vec![working.clone()]);
+        check_parity("diff-base-same-len-tail", Some(&de1), Some(&de2), Value::Null, Value::Null);
+
+        // 2. Different base_id, appended message + running tail
+        let de3 = make_de(3, base3.clone(), vec![working.clone()]);
+        check_parity("diff-base-append-tail", Some(&de1), Some(&de3), Value::Null, Value::Null);
+
+        // 3. Different base_id, reordered + removed + inserted + running tail
+        let de_reord = make_de(4, base_reordered, vec![stream2.clone(), working.clone()]);
+        check_parity("diff-base-reordered-tail", Some(&de1), Some(&de_reord), Value::Null, Value::Null);
+
+        // 4. Same base_id, tail streaming edit + duplicate-id tail forcing virtual fallback
+        let de_s1 = make_de(1, base1.clone(), vec![stream1.clone(), working.clone()]);
+        let de_s2 = make_de(1, base1.clone(), vec![stream2.clone(), working.clone()]);
+        check_parity("same-base-stream-tail", Some(&de_s1), Some(&de_s2), Value::Null, Value::Null);
+        let de_dup = make_de(1, base1.clone(), vec![make_row("m0", "dup"), working.clone()]);
+        check_parity("same-base-dup-tail-fallback", Some(&de_s1), Some(&de_dup), Value::Null, Value::Null);
+
+        // 5. Unkeyed entries (prefix/suffix fallback)
+        let unkeyed1: Vec<Value> = (0..6).map(|i| json!({"text": format!("plain {i} {}", "z".repeat(200))})).collect();
+        let mut unkeyed2 = unkeyed1.clone();
+        unkeyed2[3] = json!({"text": "changed middle"});
+        let de_u1 = make_de(10, unkeyed1, vec![json!({"text": "tail"})]);
+        let de_u2 = make_de(11, unkeyed2, vec![json!({"text": "tail"})]);
+        check_parity("unkeyed-prefix-suffix", Some(&de_u1), Some(&de_u2), Value::Null, Value::Null);
+
+        // 6. One side deferred, other side inline (array or non-array)
+        check_parity("deferred-to-inline-array", Some(&de1), None, Value::Null, Value::Array(base3.clone()));
+        check_parity("inline-array-to-deferred", None, Some(&de3), Value::Array(base1.clone()), Value::Null);
+        check_parity("inline-null-to-deferred", None, Some(&de3), Value::Null, Value::Null);
+
+        // 7. HOT_PACKED borrow check: base_hot() returns Shared after first decode
+        assert!(matches!(de1.base_hot(), crate::retained::PackedRef::Shared(_)));
+        assert!(matches!(de1.base_hot(), crate::retained::PackedRef::Shared(_)));
+
+        // 8. Fuel exhaustion parity between diff_virtual_arrays and diff_plain
+        let a_mat = de1.materialize();
+        let b_mat = de_reord.materialize();
+        for start_fuel in [0usize, 1, 2, 5, 15, 40] {
+            let mut ops_p = Vec::new();
+            let mut at_p = Vec::new();
+            let mut fuel_p = start_fuel;
+            let ok_p = diff_plain(&a_mat, &b_mat, &mut at_p, &mut ops_p, &mut fuel_p);
+
+            let mut ops_v = Vec::new();
+            let mut at_v = Vec::new();
+            let mut fuel_v = start_fuel;
+            let ob = de1.base_hot();
+            let nb = de_reord.base_hot();
+            let ok_v = diff_virtual_arrays(
+                VirtualArray { base: ob.as_array().unwrap(), tail: &de1.tail },
+                VirtualArray { base: nb.as_array().unwrap(), tail: &de_reord.tail },
+                &mut at_v,
+                &mut ops_v,
+                &mut fuel_v,
+            );
+            assert_eq!(ok_v, ok_p, "fuel={start_fuel}: completion must match");
+            assert_eq!(fuel_v, fuel_p, "fuel={start_fuel}: remaining fuel must match");
+            if ok_p {
+                assert_eq!(ops_v, ops_p, "fuel={start_fuel}: ops must match");
+            }
+        }
     }
 }

@@ -57,7 +57,7 @@ mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
     // the dialog's picture of a settings proposal (settings/proposal.rs) needs the hub: the audit draws the plain card
     pub mod proposal { pub const TOOL: &str = "settings_proposal"; pub fn card_of(_: &str, _: &str, _: &dyn Fn(&str) -> Option<String>) -> Option<serde_json::Value> { None } }
 }
-#[path="../present/thread.rs"] mod thread;
+#[path="../present/thread.rs"] pub mod thread;
 #[path="../present/badge.rs"] #[allow(dead_code)] mod badge;
 #[path="../present/mailpush.rs"] #[allow(dead_code)] mod mailpush;
 #[path="../present/pushtext.rs"] #[allow(dead_code)] mod pushtext;
@@ -84,7 +84,7 @@ mod identity_context {
     pub fn browser(_: &Value, _: &str) -> (String, String) { Default::default() }
     pub fn far_exists(_: &str, _: &str) -> Option<bool> { None }
 }
-mod present { pub use crate::{keys, ready, swarm_need, tokstats}; }
+mod present { pub use crate::{keys, ready, swarm_need, thread, tokstats}; }
 // the issue links' repository (present/thread.rs): the audit reads no project's git config, so it links nothing
 mod mirror { pub fn origin_of_root(_: &str) -> String { String::new() } }
 /// kicad/follow.rs keeps the hub to redraw the views after a follow; the audit has none.
