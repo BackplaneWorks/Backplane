@@ -265,8 +265,8 @@ fn plan_inner(f: &Fold, at: u64, id: &Value, method: &str, p: &Value, cx: &Ctx) 
                 json!({"$":"SettingSet","key":format!("plan.once.{th}"),"value":flag,"at":at})], id)
         }
         "thread.effort" => {
-            let provider = f.threads.get(&th).map(|t| t.provider.as_str()).unwrap_or("");
-            done(vec![json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(provider, &s(p, "effort", "")),"at":at})], id)
+            let (provider, model) = f.threads.get(&th).map(|t| (t.provider.as_str(), t.model.as_str())).unwrap_or(("", ""));
+            done(vec![json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(provider, model, &s(p, "effort", "")),"at":at})], id)
         }
         // the speed dial (agents/speed.rs): "" Normal, "fast", "ultrafast"; kept per thread, a turn runs it only where the thread's model takes it
         "thread.speed" => {
@@ -372,8 +372,13 @@ fn levels(provider: &str) -> &'static [&'static str] {
         "omp" => &["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"],
         "antigravity" => &["minimal", "low", "medium", "high", "xhigh", "max"], _ => &[] } // as present/keys.rs: the driver maps a level to agy's nearest variant
 }
-/// AG.Effort.of: the effort a provider takes: e when it offers it, else its default ("").
-fn effort_of(provider: &str, e: &str) -> String { if levels(provider).contains(&e) { e.to_string() } else { String::new() } }
+/// AG.Effort.of: the effort a provider takes: e when it offers it, else its default (""). Besides the provider's fixed levels, any level the model's own
+/// CLI lists (Codex `max`, `ultra`, `persistent`: the picker shows them) is kept, so a phone's or the desktop's press is not turned back into auto.
+fn effort_of(provider: &str, model: &str, e: &str) -> String { effort_in(&crate::settings::models::info_value(), provider, model, e) }
+fn effort_in(info: &Value, provider: &str, model: &str, e: &str) -> String {
+    let listed = || crate::present::keys::is_valid_effort(e) && crate::settings::model_find::efforts(info, provider, model).iter().any(|x| x == e);
+    if levels(provider).contains(&e) || listed() { e.to_string() } else { String::new() }
+}
 
 fn runtime_of(x: &str) -> &'static str { ["approval-required", "auto-accept-edits", "auto", "full-access"].into_iter().find(|r| *r == x).unwrap_or("full-access") }
 
@@ -562,7 +567,8 @@ fn switch(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx, auto: bool) -> Opt
             let mut q = json!({"thread": th, "model": m}); if let Some(o) = p.as_object() { for (k, v) in o { if k != "provider" && k != "effort" { q[k] = v.clone() } } }
             if let Some(pl) = modes(f, at, id, &q) { ev.extend(pl.events.into_iter().filter(|e| e["$"] == "ModesSet")) }
         }
-        if let Some(e) = p.get("effort").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(&to, e),"at":at})) }
+        let now = if p.get("model").is_some() { model.clone() } else { f.threads.get(&th).map(|t| t.model.clone()).unwrap_or_default() };
+        if let Some(e) = p.get("effort").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(&to, &now, e),"at":at})) }
         ev.extend(hold(f, &th, at));
         return done(ev, id)
     }
@@ -572,7 +578,7 @@ fn switch(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx, auto: bool) -> Opt
     let mut ev: Vec<Value> = vec![];
     for (m, _) in f.queue(&th) { if m.starts_with("handoff:switch:") { ev.push(json!({"$":"QueueRemoved","thread":th,"msg":m,"at":at})) } }
     ev.push(json!({"$":"ProviderSet","id":th,"provider":to,"model":model,"at":at}));
-    if let Some(e) = p.get("effort").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(&to, e),"at":at})) }
+    if let Some(e) = p.get("effort").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(&to, &model, e),"at":at})) }
     // what `to` has not seen, less Backplane's own switch notes ("Now on codex"): going back to the agent whose session the thread holds, with nothing
     // done meanwhile, resumes that session with no handoff
     let missed_es: Vec<Line> = if seen == 0 {
@@ -831,7 +837,14 @@ fn start(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
 mod effort_tests {
     /// An Antigravity thread keeps the effort the picker chose (its levels are agy's variants, mapped by the driver); one no provider knows is auto.
     #[test] fn antigravity_keeps_its_effort() {
-        for e in ["low", "medium", "high", "xhigh", "max", "minimal"] { assert_eq!(super::effort_of("antigravity", e), e) }
-        assert_eq!(super::effort_of("antigravity", "turbo"), ""); assert_eq!(super::effort_of("antigravity", ""), "");
+        for e in ["low", "medium", "high", "xhigh", "max", "minimal"] { assert_eq!(super::effort_of("antigravity", "", e), e) }
+        assert_eq!(super::effort_of("antigravity", "", "turbo"), ""); assert_eq!(super::effort_of("antigravity", "", ""), "");
+    }
+    #[test] fn a_level_the_models_cli_lists_is_kept_not_turned_back_into_auto() {
+        let info = serde_json::json!({"about":{"codex":{"efforts":{"gpt-x":["low","medium","high","xhigh","max","ultra","persistent"]}}}});
+        for e in ["max", "ultra", "persistent", "xhigh"] { assert_eq!(super::effort_in(&info, "codex", "gpt-x", e), e) }
+        assert_eq!(super::effort_in(&info, "codex", "gpt-x", "turbo"), "", "a level the model does not list");
+        let small = serde_json::json!({"about":{"codex":{"efforts":{"gpt-mini":["low","medium","high"]}}}});
+        assert_eq!(super::effort_in(&small, "codex", "gpt-mini", "persistent"), "", "a model that does not list it");
     }
 }

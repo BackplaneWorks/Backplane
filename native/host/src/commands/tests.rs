@@ -436,7 +436,7 @@ async fn queue(h: &Arc<Hub>, th: &str, msg: &str, text: &str) { h.commit(&json!(
     let h = hub("switch2").await;
     mk(&h, "w1").await; let (e, r) = ask(&h, "thread.provider", json!({"thread":"w1","provider":"claude"})).await; assert_eq!(r, ok()); assert!(e.is_empty(), "same provider, nothing waiting: {e:?}");
     // an effort the new provider does not offer is kept as its default
-    let (e, _) = ask(&h, "thread.provider", json!({"thread":"w1","provider":"codex","effort":"max"})).await; assert_eq!(e[1], json!({"$":"SettingSet","key":"effort.w1","value":"","at":0}));
+    let (e, _) = ask(&h, "thread.provider", json!({"thread":"w1","provider":"codex","effort":"minimal"})).await; assert_eq!(e[1], json!({"$":"SettingSet","key":"effort.w1","value":"","at":0}));
     // each provider keeps its own session: a new one starts fresh, coming back resumes the one it had (State.switch.n)
     mk(&h, "w2").await; h.commit(&json!({"$":"SessionSet","id":"w2","session":"S1","at":9})).await.unwrap();
     h.commit(&json!({"$":"ProviderSet","id":"w2","provider":"codex","model":"","at":9})).await.unwrap();
