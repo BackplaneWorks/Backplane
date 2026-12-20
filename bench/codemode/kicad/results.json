@@ -1,0 +1,498 @@
+[
+  {
+    "source": {
+      "StickHub.kicad_pcb": "cee5a90f8803791cc55498d2576ed1f3416060d37701a02d4ec2937073c76051",
+      "StickHub.kicad_pro": "6aab11fbfb87800e24865f043716eb881e06b7ba6f20aac97192098e6afbd1b7",
+      "StickHub.kicad_sch": "c4dd7bce0731c5b933c7acd5bd2158f58a0b15179afd9e18b832932c0ab16e26"
+    },
+    "candidate_first": true,
+    "candidate": {
+      "catalog": 22869,
+      "kicad": 4228,
+      "tasks": {
+        "schematic": {
+          "input": 47555,
+          "reuse": 22869,
+          "output": 97,
+          "calls": 1,
+          "ms": 1145.0,
+          "new_reply": 1720
+        },
+        "board": {
+          "input": 25884,
+          "reuse": 24686,
+          "output": 253,
+          "calls": 1,
+          "ms": 2291.3,
+          "new_reply": 945
+        },
+        "bom": {
+          "input": 26132,
+          "reuse": 25884,
+          "output": 220,
+          "calls": 1,
+          "ms": 197.7,
+          "new_reply": 28
+        },
+        "ecc83": {
+          "input": 26253,
+          "reuse": 26132,
+          "output": 94,
+          "calls": 1,
+          "ms": 294.1,
+          "new_reply": 27
+        }
+      },
+      "total": {
+        "input": 125824,
+        "reuse": 99571,
+        "output": 664,
+        "calls": 4,
+        "ms": 3928.1,
+        "new_reply": 2720,
+        "usd_cold": 0.32452,
+        "usd_reuse": 0.10049
+      },
+      "inventory": [
+        25,
+        15,
+        13
+      ]
+    },
+    "baseline": {
+      "catalog": 26723,
+      "kicad": 8082,
+      "tasks": {
+        "schematic": {
+          "input": 85241,
+          "reuse": 55049,
+          "output": 225,
+          "calls": 2,
+          "ms": 1073.3,
+          "new_reply": 3244
+        },
+        "board": {
+          "input": 81517,
+          "reuse": 70353,
+          "output": 369,
+          "calls": 2,
+          "ms": 1697.8,
+          "new_reply": 10795
+        },
+        "bom": {
+          "input": 87479,
+          "reuse": 84328,
+          "output": 141,
+          "calls": 2,
+          "ms": 221.4,
+          "new_reply": 3010
+        },
+        "ecc83": {
+          "input": 94532,
+          "reuse": 90584,
+          "output": 146,
+          "calls": 2,
+          "ms": 390.5,
+          "new_reply": 3802
+        }
+      },
+      "total": {
+        "input": 348769,
+        "reuse": 300314,
+        "output": 881,
+        "calls": 8,
+        "ms": 3383.0,
+        "new_reply": 20851,
+        "usd_cold": 0.88514,
+        "usd_reuse": 0.20943
+      },
+      "inventory": [
+        25,
+        15,
+        13
+      ]
+    },
+    "verified": {
+      "nets": 47,
+      "pins": 266,
+      "normalized_equal": true,
+      "restored": true,
+      "erc": 0,
+      "drc": 0,
+      "parity": 0,
+      "edits": 32
+    }
+  },
+  {
+    "source": {
+      "StickHub.kicad_pcb": "cee5a90f8803791cc55498d2576ed1f3416060d37701a02d4ec2937073c76051",
+      "StickHub.kicad_pro": "6aab11fbfb87800e24865f043716eb881e06b7ba6f20aac97192098e6afbd1b7",
+      "StickHub.kicad_sch": "c4dd7bce0731c5b933c7acd5bd2158f58a0b15179afd9e18b832932c0ab16e26"
+    },
+    "candidate_first": false,
+    "baseline": {
+      "catalog": 26723,
+      "kicad": 8082,
+      "tasks": {
+        "schematic": {
+          "input": 85237,
+          "reuse": 55048,
+          "output": 223,
+          "calls": 2,
+          "ms": 898.3,
+          "new_reply": 3243
+        },
+        "board": {
+          "input": 81507,
+          "reuse": 70346,
+          "output": 367,
+          "calls": 2,
+          "ms": 1431.7,
+          "new_reply": 10794
+        },
+        "bom": {
+          "input": 87464,
+          "reuse": 84315,
+          "output": 139,
+          "calls": 2,
+          "ms": 211.1,
+          "new_reply": 3010
+        },
+        "ecc83": {
+          "input": 94513,
+          "reuse": 90567,
+          "output": 144,
+          "calls": 2,
+          "ms": 280.0,
+          "new_reply": 3802
+        }
+      },
+      "total": {
+        "input": 348721,
+        "reuse": 300276,
+        "output": 873,
+        "calls": 8,
+        "ms": 2821.1,
+        "new_reply": 20849,
+        "usd_cold": 0.8849,
+        "usd_reuse": 0.20928
+      },
+      "inventory": [
+        25,
+        15,
+        13
+      ]
+    },
+    "candidate": {
+      "catalog": 22869,
+      "kicad": 4228,
+      "tasks": {
+        "schematic": {
+          "input": 47553,
+          "reuse": 22869,
+          "output": 96,
+          "calls": 1,
+          "ms": 1137.2,
+          "new_reply": 1719
+        },
+        "board": {
+          "input": 25880,
+          "reuse": 24684,
+          "output": 252,
+          "calls": 1,
+          "ms": 2408.7,
+          "new_reply": 944
+        },
+        "bom": {
+          "input": 26127,
+          "reuse": 25880,
+          "output": 219,
+          "calls": 1,
+          "ms": 209.5,
+          "new_reply": 28
+        },
+        "ecc83": {
+          "input": 26247,
+          "reuse": 26127,
+          "output": 93,
+          "calls": 1,
+          "ms": 303.8,
+          "new_reply": 27
+        }
+      },
+      "total": {
+        "input": 125807,
+        "reuse": 99560,
+        "output": 660,
+        "calls": 4,
+        "ms": 4059.2,
+        "new_reply": 2718,
+        "usd_cold": 0.32442,
+        "usd_reuse": 0.10041
+      },
+      "inventory": [
+        25,
+        15,
+        13
+      ]
+    },
+    "verified": {
+      "nets": 47,
+      "pins": 266,
+      "normalized_equal": true,
+      "restored": true,
+      "erc": 0,
+      "drc": 0,
+      "parity": 0,
+      "edits": 32
+    }
+  },
+  {
+    "source": {
+      "StickHub.kicad_pcb": "cee5a90f8803791cc55498d2576ed1f3416060d37701a02d4ec2937073c76051",
+      "StickHub.kicad_pro": "6aab11fbfb87800e24865f043716eb881e06b7ba6f20aac97192098e6afbd1b7",
+      "StickHub.kicad_sch": "c4dd7bce0731c5b933c7acd5bd2158f58a0b15179afd9e18b832932c0ab16e26"
+    },
+    "candidate_first": true,
+    "candidate": {
+      "catalog": 22869,
+      "kicad": 4228,
+      "tasks": {
+        "schematic": {
+          "input": 47553,
+          "reuse": 22869,
+          "output": 96,
+          "calls": 1,
+          "ms": 1283.5,
+          "new_reply": 1719
+        },
+        "board": {
+          "input": 25880,
+          "reuse": 24684,
+          "output": 252,
+          "calls": 1,
+          "ms": 2538.8,
+          "new_reply": 944
+        },
+        "bom": {
+          "input": 26127,
+          "reuse": 25880,
+          "output": 219,
+          "calls": 1,
+          "ms": 234.8,
+          "new_reply": 28
+        },
+        "ecc83": {
+          "input": 26247,
+          "reuse": 26127,
+          "output": 93,
+          "calls": 1,
+          "ms": 407.5,
+          "new_reply": 27
+        }
+      },
+      "total": {
+        "input": 125807,
+        "reuse": 99560,
+        "output": 660,
+        "calls": 4,
+        "ms": 4464.6,
+        "new_reply": 2718,
+        "usd_cold": 0.32442,
+        "usd_reuse": 0.10041
+      },
+      "inventory": [
+        25,
+        15,
+        13
+      ]
+    },
+    "baseline": {
+      "catalog": 26723,
+      "kicad": 8082,
+      "tasks": {
+        "schematic": {
+          "input": 85237,
+          "reuse": 55048,
+          "output": 223,
+          "calls": 2,
+          "ms": 949.7,
+          "new_reply": 3243
+        },
+        "board": {
+          "input": 81507,
+          "reuse": 70346,
+          "output": 367,
+          "calls": 2,
+          "ms": 1614.5,
+          "new_reply": 10794
+        },
+        "bom": {
+          "input": 87464,
+          "reuse": 84315,
+          "output": 139,
+          "calls": 2,
+          "ms": 210.6,
+          "new_reply": 3010
+        },
+        "ecc83": {
+          "input": 94513,
+          "reuse": 90567,
+          "output": 144,
+          "calls": 2,
+          "ms": 283.9,
+          "new_reply": 3802
+        }
+      },
+      "total": {
+        "input": 348721,
+        "reuse": 300276,
+        "output": 873,
+        "calls": 8,
+        "ms": 3058.7,
+        "new_reply": 20849,
+        "usd_cold": 0.8849,
+        "usd_reuse": 0.20928
+      },
+      "inventory": [
+        25,
+        15,
+        13
+      ]
+    },
+    "verified": {
+      "nets": 47,
+      "pins": 266,
+      "normalized_equal": true,
+      "restored": true,
+      "erc": 0,
+      "drc": 0,
+      "parity": 0,
+      "edits": 32
+    }
+  },
+  {
+    "source": {
+      "StickHub.kicad_pcb": "cee5a90f8803791cc55498d2576ed1f3416060d37701a02d4ec2937073c76051",
+      "StickHub.kicad_pro": "6aab11fbfb87800e24865f043716eb881e06b7ba6f20aac97192098e6afbd1b7",
+      "StickHub.kicad_sch": "c4dd7bce0731c5b933c7acd5bd2158f58a0b15179afd9e18b832932c0ab16e26"
+    },
+    "candidate_first": false,
+    "baseline": {
+      "catalog": 26723,
+      "kicad": 8082,
+      "tasks": {
+        "schematic": {
+          "input": 85241,
+          "reuse": 55049,
+          "output": 225,
+          "calls": 2,
+          "ms": 956.0,
+          "new_reply": 3244
+        },
+        "board": {
+          "input": 81517,
+          "reuse": 70353,
+          "output": 369,
+          "calls": 2,
+          "ms": 1553.0,
+          "new_reply": 10795
+        },
+        "bom": {
+          "input": 87479,
+          "reuse": 84328,
+          "output": 141,
+          "calls": 2,
+          "ms": 205.3,
+          "new_reply": 3010
+        },
+        "ecc83": {
+          "input": 94532,
+          "reuse": 90584,
+          "output": 146,
+          "calls": 2,
+          "ms": 278.5,
+          "new_reply": 3802
+        }
+      },
+      "total": {
+        "input": 348769,
+        "reuse": 300314,
+        "output": 881,
+        "calls": 8,
+        "ms": 2992.8,
+        "new_reply": 20851,
+        "usd_cold": 0.88514,
+        "usd_reuse": 0.20943
+      },
+      "inventory": [
+        25,
+        15,
+        13
+      ]
+    },
+    "candidate": {
+      "catalog": 22869,
+      "kicad": 4228,
+      "tasks": {
+        "schematic": {
+          "input": 47555,
+          "reuse": 22869,
+          "output": 97,
+          "calls": 1,
+          "ms": 1238.2,
+          "new_reply": 1720
+        },
+        "board": {
+          "input": 25884,
+          "reuse": 24686,
+          "output": 253,
+          "calls": 1,
+          "ms": 2426.9,
+          "new_reply": 945
+        },
+        "bom": {
+          "input": 26132,
+          "reuse": 25884,
+          "output": 220,
+          "calls": 1,
+          "ms": 208.4,
+          "new_reply": 28
+        },
+        "ecc83": {
+          "input": 26253,
+          "reuse": 26132,
+          "output": 94,
+          "calls": 1,
+          "ms": 306.3,
+          "new_reply": 27
+        }
+      },
+      "total": {
+        "input": 125824,
+        "reuse": 99571,
+        "output": 664,
+        "calls": 4,
+        "ms": 4179.8,
+        "new_reply": 2720,
+        "usd_cold": 0.32452,
+        "usd_reuse": 0.10049
+      },
+      "inventory": [
+        25,
+        15,
+        13
+      ]
+    },
+    "verified": {
+      "nets": 47,
+      "pins": 266,
+      "normalized_equal": true,
+      "restored": true,
+      "erc": 0,
+      "drc": 0,
+      "parity": 0,
+      "edits": 32
+    }
+  }
+]
