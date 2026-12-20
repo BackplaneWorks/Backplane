@@ -34,8 +34,12 @@ pub fn browser(hs: Headers) -> bool {
     origin_ok(header(hs, "origin"), header(hs, "host")) && !header(hs, "sec-fetch-site").eq_ignore_ascii_case("cross-site")
 }
 
+fn bearer_matches(hs: Headers, token: &str) -> bool {
+    header_count(hs, "authorization") == 1
+        && crate::auth::Auth::bearer_from_header(header(hs, "authorization")).is_some_and(|b| same(b, token))
+}
 fn cookie_has(hs: Headers, token: &str) -> bool {
-    header(hs, "cookie").split(';').any(|c| same(c.trim(), &format!("bp_token={token}")))
+    crate::auth::Auth::bp_token_from_headers(hs).is_some_and(|c| same(c, token))
 }
 /// H.Http.param: only the second `?` segment is the query (`/x?a?&token=T` has no token).
 pub fn param(path: &str, name: &str) -> String {
@@ -44,17 +48,17 @@ pub fn param(path: &str, name: &str) -> String {
 }
 /// Auth.credential: the bearer, the ?token= or a bp_token cookie equals `token`; an empty token admits nobody.
 pub fn credential(hs: Headers, path: &str, token: &str) -> bool {
-    !token.is_empty() && (same(header(hs, "authorization"), &format!("Bearer {token}")) || same(&param(path, "token"), token) || cookie_has(hs, token))
+    !token.is_empty() && (bearer_matches(hs, token) || same(&param(path, "token"), token) || cookie_has(hs, token))
 }
 /// Auth.allowed
 pub fn allowed(hs: Headers, path: &str, token: &str) -> bool { browser(hs) && credential(hs, path, token) }
 /// Auth.cache_request: GET only by construction; the bearer or the cookie, never ?token=.
 pub fn cache_request(method: &str, hs: Headers, token: &str) -> bool {
-    method == "GET" && browser(hs) && !token.is_empty() && (same(header(hs, "authorization"), &format!("Bearer {token}")) || cookie_has(hs, token))
+    method == "GET" && browser(hs) && !token.is_empty() && (bearer_matches(hs, token) || cookie_has(hs, token))
 }
 /// Auth.pair: pairing proves the shared secret in the bearer; it never inherits a localhost exemption.
 pub fn pair(hs: Headers, token: &str) -> bool {
-    browser(hs) && !token.is_empty() && same(header(hs, "authorization"), &format!("Bearer {token}"))
+    browser(hs) && !token.is_empty() && bearer_matches(hs, token)
 }
 
 /// Auth.owner.hosts: the listener's own authorities, from its tailnet address and Self.DNSName only.

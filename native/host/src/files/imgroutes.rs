@@ -1,7 +1,7 @@
 //! The HTTP side of message images (mimg.rs) and attachments (attach.rs): GET /message-image, the subscriber that keeps a snapshot of each
 //! image an assistant message names, and (once api::Body exists in the tree) POST /attach.
 use super::{fm, mimg, serve};
-use crate::{api::{Fut, HttpHandler, HttpReply}, auth::{Auth, Req}, hub::Hub};
+use crate::{api::{Fut, HttpHandler, HttpReply}, auth::Req, hub::Hub};
 use serde_json::Value;
 use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
 
@@ -23,13 +23,6 @@ pub fn start(hub: &Arc<Hub>) {
 const CATCH_UP: std::time::Duration = std::time::Duration::from_secs(5);
 const CHUNK: usize = 200;
 
-/// Conn.get.k i=8: /message-image needs the hub's own credential on top of Conn.allowed (Auth.credential: bearer, ?token= or cookie equal to
-/// the hub token; a paired device's token does not open it).
-fn root_credential(hub: &Hub, req: &Req) -> bool {
-    let tok = std::fs::read_to_string(hub.cfg.home.join("token")).unwrap_or_default(); let tok = tok.trim();
-    let given = Auth::credential(req);
-    !tok.is_empty() && given.len() == tok.len() && given.bytes().zip(tok.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
-}
 fn pct(s: &str) -> String { // Att.unpct: percent-decoded, `+` stays, a bad escape stays
     let b = s.as_bytes(); let mut o = Vec::with_capacity(b.len()); let mut i = 0;
     let hx = |c: u8| (c as char).to_digit(16);
@@ -68,9 +61,10 @@ pub async fn find_snapshot(hub: &Arc<Hub>, retained: Option<&Arc<AtomicUsize>>, 
 struct MessageImage { retained: Arc<AtomicUsize> }
 impl HttpHandler for MessageImage {
     fn routes(&self) -> &'static [&'static str] { &["/message-image"] }
+    /// Hub HTTP middleware (`wire::require_http_auth` / `webingress`) already authenticated the caller
+    /// (hub root token, paired device token from `devices-v1.json`/`Registry`, or paired browser cookie).
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, req: &'a Req) -> Fut<'a, HttpReply> {
         Box::pin(async move {
-            if !root_credential(hub, req) { return HttpReply::text("401 Unauthorized", "this Backplane needs its pairing token") }
             snapshot_response(hub, req, Some(&self.retained)).await
         })
     }
@@ -191,10 +185,39 @@ mod tests {
     }
 
     fn png() -> Vec<u8> { let mut p = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0]; p.extend([0u8; 16]); p }
-    async fn get(hub: &Arc<Hub>, tok: &str, entry: &str, path: &str) -> HttpReply {
-        let req = Req { method: "GET".into(), target: format!("/message-image?entry={entry}&path={}&token={tok}", path.replace('/', "%2F")), headers: vec![], body: vec![], peer: None, trusted: false };
-        MessageImage { retained: Arc::new(AtomicUsize::new(usize::MAX)) }.call(hub, &req).await
+
+    async fn serve_port(hub: &Arc<Hub>) -> u16 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = l.accept().await else { break };
+                let h = hub.clone();
+                tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; });
+            }
+        });
+        port
     }
+
+    async fn raw_get(port: u16, target: &str, extra_headers: &str) -> (String, String, Vec<u8>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        s.write_all(format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra_headers}Connection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.unwrap();
+        let split = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8_lossy(&out[..split]).into_owned();
+        let status = head.lines().next().unwrap_or("").strip_prefix("HTTP/1.1 ").unwrap_or("").to_string();
+        (status, head, out[split + 4..].to_vec())
+    }
+
+    async fn get(port: u16, tok: &str, entry: &str, path: &str) -> (String, String, Vec<u8>) {
+        let target = format!("/message-image?entry={entry}&path={}", path.replace('/', "%2F"));
+        let auth = if tok.is_empty() { String::new() } else { format!("Authorization: Bearer {tok}\r\n") };
+        raw_get(port, &target, &auth).await
+    }
+
     // Hub.thread: a message committed live is snapshotted by the loop; one that is only in the log (no ref) is found by the bounded scan;
     // deleted threads, other entries, other spellings and a wrong credential get nothing
     #[tokio::test] async fn message_images_live_scanned_and_refused() {
@@ -205,27 +228,109 @@ mod tests {
         std::fs::write(home.join("events.jsonl"), [ev(json!({"$":"ProjectCreated","id":"p1","title":"p","root":"/x","at":1})), ev(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2})),
             ev(json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"D","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":3})), ev(json!({"$":"ThreadDeleted","id":"t2","at":4})),
             ev(json!({"$":"MessagePosted","thread":"t1","msg":"old1","role":"assistant","text":format!("older {pb}"),"at":5})), ev(json!({"$":"MessagePosted","thread":"t2","msg":"gone1","role":"assistant","text":format!("gone {pb}"),"at":6}))].join("\n") + "\n").unwrap();
+        std::fs::write(home.join("token"), "0123456789abcdef-test-token\n").unwrap(); // the hub token file (main.rs makes it at start)
         let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
         start(&hub);
-        std::fs::write(home.join("token"), "0123456789abcdef-test-token\n").unwrap(); // the hub token file (main.rs makes it at start)
+        let port = serve_port(&hub).await;
         let tok = std::fs::read_to_string(home.join("token")).unwrap().trim().to_string();
         // live: committed after start, snapshotted by the loop
         hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"live1","role":"assistant","text":format!("see {pa} please"),"at":7})).await.unwrap();
         for _ in 0..100 { if mimg::lookup(&home, "live1", &pa).is_ok() { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
-        let r = get(&hub, &tok, "live1", &pa).await; assert_eq!((r.status, r.body.as_slice()), ("200 OK", png().as_slice())); assert!(r.extra.contains("Accept-Ranges: bytes") && r.ctype == "image/png");
+        let (st, head, body) = get(port, &tok, "live1", &pa).await; assert_eq!((st.as_str(), body.as_slice()), ("200 OK", png().as_slice())); assert!(head.contains("Accept-Ranges: bytes") && head.contains("Content-Type: image/png"), "{head}");
         // an older message: no ref, found in the log, authorised by its own text
-        let r = get(&hub, &tok, "old1", &pb).await; assert_eq!(r.status, "200 OK");
+        let (st, _, _) = get(port, &tok, "old1", &pb).await; assert_eq!(st, "200 OK");
         // a ref hub wrote (no thread) of a deleted thread's message: the scan finds the thread and refuses; a live thread's gets its thread written
         let dir = home.join("message-images"); let snap = mimg::snapshot(&home, "gone1", &pb, "t2").unwrap(); let nm = snap.path.file_name().unwrap().to_string_lossy().into_owned();
         std::fs::write(dir.join(mimg::ref_name("gone1", &pb)), format!("{{\"image\":\"{nm}\"}}")).unwrap(); assert!(mimg::lookup(&home, "gone1", &pb).unwrap().thread.is_none());
-        assert_eq!(get(&hub, &tok, "gone1", &pb).await.status, "404 Not Found");
+        assert_eq!(get(port, &tok, "gone1", &pb).await.0, "404 Not Found");
         let snap = mimg::snapshot(&home, "old1", &pb, "t1").unwrap(); let nm = snap.path.file_name().unwrap().to_string_lossy().into_owned();
         std::fs::write(dir.join(mimg::ref_name("old1", &pb)), format!("{{\"image\":\"{nm}\"}}")).unwrap();
-        assert_eq!(get(&hub, &tok, "old1", &pb).await.status, "200 OK"); assert_eq!(mimg::lookup(&home, "old1", &pb).unwrap().thread.as_deref(), Some("t1"));
+        assert_eq!(get(port, &tok, "old1", &pb).await.0, "200 OK"); assert_eq!(mimg::lookup(&home, "old1", &pb).unwrap().thread.as_deref(), Some("t1"));
         // refusals: a deleted thread's message, a path the message did not name, an unknown entry, a wrong or missing credential, a non-image path
-        for (e, p) in [("gone1", pb.as_str()), ("old1", pa.as_str()), ("live1", pb.as_str()), ("nope", pa.as_str()), ("live1", "/etc/passwd"), ("live1", "/x/../a.png")] { assert_eq!(get(&hub, &tok, e, p).await.status, "404 Not Found", "{e} {p}") }
-        assert_eq!(get(&hub, "wrong", "live1", &pa).await.status, "401 Unauthorized"); assert_eq!(get(&hub, "", "live1", &pa).await.status, "401 Unauthorized");
+        for (e, p) in [("gone1", pb.as_str()), ("old1", pa.as_str()), ("live1", pb.as_str()), ("nope", pa.as_str()), ("live1", "/etc/passwd"), ("live1", "/x/../a.png")] { assert_eq!(get(port, &tok, e, p).await.0, "404 Not Found", "{e} {p}") }
+        assert_eq!(get(port, "wrong", "live1", &pa).await.0, "401 Unauthorized"); assert_eq!(get(port, "", "live1", &pa).await.0, "401 Unauthorized");
+    }
+
+    #[tokio::test] async fn message_image_accepts_root_and_paired_device_tokens_and_rejects_revoked_or_missing() {
+        use sha2::{Digest, Sha256};
+        let home = crate::plat::tmp::canonical("mi-paired-auth");
+        let a = home.join("src/render.png");
+        std::fs::create_dir_all(a.parent().unwrap()).unwrap();
+        std::fs::write(&a, png()).unwrap();
+        let pa = a.to_string_lossy().into_owned();
+        let ev = |v: Value| v.to_string();
+        std::fs::write(home.join("events.jsonl"), [
+            ev(json!({"$":"ProjectCreated","id":"p1","title":"p","root":"/x","at":1})),
+            ev(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2})),
+            ev(json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"assistant","text":format!("render\n{pa}"),"at":3})),
+        ].join("\n") + "\n").unwrap();
+        let root_tok = "0123456789abcdef-root-token";
+        let dev_live = "0123456789abcdef0123456789abcdef";
+        let dev_revoked = "fedcba9876543210fedcba9876543210";
+        let dev_unknown = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let dev_live_id = "11111111111111111111111111111111";
+        let dev_rev_id = "22222222222222222222222222222222";
+        std::fs::write(home.join("token"), format!("{root_tok}\n")).unwrap();
+        let hash = |s: &str| hex::encode(Sha256::digest(s.as_bytes()));
+        std::fs::write(home.join("devices-v1.json"), json!({
+            "version": 1,
+            "owner": hash(root_tok),
+            "devices": [
+                {"id": dev_live_id, "name": "Remote Desktop", "hash": hash(dev_live), "revoked": false, "lastSeen": 1},
+                {"id": dev_rev_id, "name": "Old Laptop", "hash": hash(dev_revoked), "revoked": true, "lastSeen": 1}
+            ],
+            "invitations": []
+        }).to_string()).unwrap();
+
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.17.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        start(&hub);
+        let port = serve_port(&hub).await;
+        let path_q = format!("/message-image?entry=m1&path={}", pa.replace('/', "%2F"));
+
+        // (a) Root token via Bearer, Cookie, and ?token=
+        let (st, _, body) = raw_get(port, &path_q, &format!("Authorization: Bearer {root_tok}\r\n")).await;
+        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", png().as_slice()), "root Bearer");
+        let (st, _, body) = raw_get(port, &path_q, &format!("Cookie: bp_token={root_tok}\r\n")).await;
+        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", png().as_slice()), "root Cookie");
+        let (st, _, body) = raw_get(port, &format!("{path_q}&token={root_tok}"), "").await;
+        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", png().as_slice()), "root query");
+
+        // (b) Paired device token from devices-v1.json via Bearer (including lowercase scheme), Cookie, and ?token=
+        let (st, _, body) = raw_get(port, &path_q, &format!("Authorization: Bearer {dev_live}\r\n")).await;
+        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", png().as_slice()), "paired device Bearer");
+        let (st, _, body) = raw_get(port, &path_q, &format!("Authorization: bearer {dev_live}\r\n")).await;
+        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", png().as_slice()), "paired device lowercase bearer");
+        let (st, _, body) = raw_get(port, &path_q, &format!("Cookie: bp_token={dev_live}\r\n")).await;
+        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", png().as_slice()), "paired device Cookie");
+        let (st, _, body) = raw_get(port, &format!("{path_q}&token={dev_live}"), "").await;
+        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", png().as_slice()), "paired device query");
+
+        // (c) Revoked and invalid/unknown tokens -> 401 with WWW-Authenticate: Bearer
+        for (label, hdr) in [
+            ("revoked", format!("Authorization: Bearer {dev_revoked}\r\n")),
+            ("unknown-hex", format!("Authorization: Bearer {dev_unknown}\r\n")),
+            ("wrong", "Authorization: Bearer wrong\r\n".to_string()),
+        ] {
+            let (st, head, _) = raw_get(port, &path_q, &hdr).await;
+            assert_eq!(st, "401 Unauthorized", "{label}: {head}");
+            assert!(head.contains("WWW-Authenticate: Bearer"), "{label}: {head}");
+        }
+
+        // (d) Missing token -> 401 with WWW-Authenticate: Bearer
+        let (st, head, _) = raw_get(port, &path_q, "").await;
+        assert_eq!(st, "401 Unauthorized", "missing: {head}");
+        assert!(head.contains("WWW-Authenticate: Bearer"), "missing: {head}");
+
+        // Live pairing::Registry integration: enrolling a fresh device works, and revoking it immediately returns 401.
+        let reg = Arc::new(crate::net::pairing::Registry::open(&home, root_tok).unwrap());
+        hub.auth.set_pairing(reg.clone());
+        let (st, _, body) = raw_get(port, &path_q, &format!("Authorization: Bearer {dev_live}\r\n")).await;
+        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", png().as_slice()), "registry-backed live device");
+        assert_eq!(reg.revoke(dev_live_id)["ok"], true);
+        let (st, _, _) = raw_get(port, &path_q, &format!("Authorization: Bearer {dev_live}\r\n")).await;
+        assert_eq!(st, "401 Unauthorized", "immediately denied after live revoke");
     }
 
     /// Minimal valid 2-frame animated GIF89a (2x2) with NETSCAPE2.0 loop extension and two image descriptors.
@@ -256,14 +361,15 @@ mod tests {
             ev(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2})),
             ev(json!({"$":"MessagePosted","thread":"t1","msg":"g1","role":"assistant","text":format!("look {pg}"),"at":3})),
         ].join("\n") + "\n").unwrap();
+        std::fs::write(home.join("token"), "0123456789abcdef-test-token\n").unwrap();
         let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
         start(&hub);
-        std::fs::write(home.join("token"), "0123456789abcdef-test-token\n").unwrap();
-        let r = get(&hub, "0123456789abcdef-test-token", "g1", &pg).await;
-        assert_eq!(r.status, "200 OK");
-        assert_eq!(r.ctype, "image/gif");
-        assert_eq!(r.body, raw, "animated GIF bytes must be served verbatim without flattening");
+        let port = serve_port(&hub).await;
+        let (st, head, body) = get(port, "0123456789abcdef-test-token", "g1", &pg).await;
+        assert_eq!(st, "200 OK");
+        assert!(head.contains("Content-Type: image/gif"), "{head}");
+        assert_eq!(body, raw, "animated GIF bytes must be served verbatim without flattening");
     }
 
     #[tokio::test] async fn room_post_images_are_snapshotted_and_served() {
@@ -280,14 +386,15 @@ mod tests {
             ev(json!({"$":"RoomPosted","id":"rp1","room":"r1","from":"opus","thread":"t1","text":format!("render {pa}"),"at":4})),
             ev(json!({"$":"RoomPosted","id":"rp-guard","room":"r1","from":"hub","guard":true,"text":format!("guard {pa}"),"at":5})),
         ].join("\n") + "\n").unwrap();
+        std::fs::write(home.join("token"), "0123456789abcdef-test-token\n").unwrap();
         let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
         start(&hub);
-        std::fs::write(home.join("token"), "0123456789abcdef-test-token\n").unwrap();
-        let r = get(&hub, "0123456789abcdef-test-token", "rp1", &pa).await;
-        assert_eq!((r.status, r.body.as_slice()), ("200 OK", png().as_slice()));
-        let rg = get(&hub, "0123456789abcdef-test-token", "rp-guard", &pa).await;
-        assert_eq!(rg.status, "404 Not Found");
+        let port = serve_port(&hub).await;
+        let (st, _, body) = get(port, "0123456789abcdef-test-token", "rp1", &pa).await;
+        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", png().as_slice()));
+        let (st, _, _) = get(port, "0123456789abcdef-test-token", "rp-guard", &pa).await;
+        assert_eq!(st, "404 Not Found");
         // Live commit via retain_line
         hub.commit(&json!({"$":"RoomPosted","id":"rp2","room":"r1","from":"opus","thread":"t1","text":format!("live {pa}"),"at":6})).await.unwrap();
         for _ in 0..100 { if mimg::lookup(&home, "rp2", &pa).is_ok() { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
@@ -319,27 +426,28 @@ mod tests {
             ev(json!({"$":"MessagePosted","thread":"t1","msg":"sym-old","role":"assistant","text":format!("board\n{ok_p}"),"at":3})),
             ev(json!({"$":"MessagePosted","thread":"t1","msg":"sym-bad","role":"assistant","text":format!("bad\n{bad_p}"),"at":4})),
         ].join("\n") + "\n").unwrap();
+        std::fs::write(home.join("token"), "0123456789abcdef-test-token\n").unwrap();
         let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.17.2".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
         start(&hub);
-        std::fs::write(home.join("token"), "0123456789abcdef-test-token\n").unwrap();
+        let port = serve_port(&hub).await;
         let tok = "0123456789abcdef-test-token";
 
         // Scanned message with symlink pointing into shared project serves 200 OK
-        let r = get(&hub, tok, "sym-old", &ok_p).await;
-        assert_eq!((r.status, r.body.as_slice()), ("200 OK", v1.as_slice()));
+        let (st, _, body) = get(port, tok, "sym-old", &ok_p).await;
+        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", v1.as_slice()));
         // Updating the render later does not alter the earlier message's snapshot
         std::fs::write(&shared, &v2).unwrap();
-        let r_after = get(&hub, tok, "sym-old", &ok_p).await;
-        assert_eq!((r_after.status, r_after.body.as_slice()), ("200 OK", v1.as_slice()));
+        let (st, _, body) = get(port, tok, "sym-old", &ok_p).await;
+        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", v1.as_slice()));
         // Live commit via retain_loop snapshots the updated render through the symlink
         hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"sym-live","role":"assistant","text":format!("updated\n{ok_p}"),"at":5})).await.unwrap();
         for _ in 0..100 { if mimg::lookup(&home, "sym-live", &ok_p).is_ok() { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
-        let r_live = get(&hub, tok, "sym-live", &ok_p).await;
-        assert_eq!((r_live.status, r_live.body.as_slice()), ("200 OK", v2.as_slice()));
+        let (st, _, body) = get(port, tok, "sym-live", &ok_p).await;
+        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", v2.as_slice()));
         // Symlink pointing outside shared roots is still refused
-        let r_bad = get(&hub, tok, "sym-bad", &bad_p).await;
-        assert_eq!(r_bad.status, "404 Not Found");
+        let (st, _, _) = get(port, tok, "sym-bad", &bad_p).await;
+        assert_eq!(st, "404 Not Found");
     }
     #[test]
     fn snapshot_with_roots_allows_symlink_to_shared_project_and_preserves_snapshot() {

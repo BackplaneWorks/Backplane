@@ -1468,22 +1468,16 @@ fn ensure_gzip(
 /// Returns a `Set-Cookie: bp_token=...` header when the request authenticated via `Authorization: Bearer`
 /// (and does not already send a matching `bp_token` cookie), so embedded WebViews get subresource/fetch cookies.
 pub fn cookie_bootstrap_header(req: &Req) -> String {
-    let Some(tok) = req.header("authorization").strip_prefix("Bearer ") else {
+    let Some(tok) = crate::auth::Auth::bearer(req) else {
         return String::new();
     };
-    if tok.is_empty()
-        || !tok
-            .bytes()
-            .all(|b| (0x21..=0x7e).contains(&b) && b != b';' && b != b',')
+    if !tok
+        .bytes()
+        .all(|b| (0x21..=0x7e).contains(&b) && b != b';' && b != b',')
     {
         return String::new();
     }
-    let existing = req
-        .header("cookie")
-        .split(';')
-        .find_map(|c| c.trim().strip_prefix("bp_token="))
-        .unwrap_or("");
-    if existing == tok {
+    if crate::auth::Auth::bp_token_cookie(req) == Some(tok) {
         return String::new();
     }
     let secure = if req.header("x-forwarded-proto").eq_ignore_ascii_case("https") {

@@ -1,6 +1,6 @@
 //! Images in messages: fetched once from the hub (`/message-image?entry=&path=` for a reply's images, the hub's
 //! `url` for attachments), kept bounded, and drawn when they arrive. The fetch runs on a thread of its own; the
-//! window repaints while any is loading (glue.rs). The token goes in the query as for /attach and is never logged.
+//! window repaints while any is loading (glue.rs). The credential travels in `Authorization: Bearer` and is never logged.
 use super::attach::Target;
 use gpui::{actions, prelude::*, *};
 use std::{collections::{HashMap, VecDeque}, io::{Read, Write}, net::TcpStream, sync::{Arc, Condvar, Mutex}, time::Duration};
@@ -90,13 +90,14 @@ fn svg_dims(b: &[u8]) -> Option<(u32, u32)> {
     (w.is_finite() && h.is_finite() && w >= 1. && h >= 1. && w <= SVG_MAX_SIDE && h <= SVG_MAX_SIDE).then(|| (w.round() as u32, h.round() as u32))
 }
 
-/// A GET request for a path on the hub, with the token appended to the query (except `/s/` shares, which carry their own token).
+/// A GET request for a path on the hub, carrying the credential in `Authorization: Bearer` (except `/s/` shares, which carry their own token).
 pub fn request(t: &Target, url: &str) -> String {
-    if url.starts_with("/s/") || t.token.is_empty() {
-        /* i18n-ok: file signatures and an HTTP request */ return format!("GET {url} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", t.addr);
-    }
-    let sep = if url.contains('?') { '&' } else { '?' };
-    /* i18n-ok: file signatures and an HTTP request */ format!("GET {url}{sep}token={} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", t.token, t.addr)
+    let auth = if url.starts_with("/s/") || t.token.is_empty() {
+        String::new()
+    } else {
+        /* i18n-ok: HTTP auth header */ format!("Authorization: Bearer {}\r\n", t.token)
+    };
+    /* i18n-ok: file signatures and an HTTP request */ format!("GET {url} HTTP/1.1\r\nHost: {}\r\n{auth}Connection: close\r\n\r\n", t.addr)
 }
 
 /// Split an HTTP response into (status, body); None when it is not a complete head.
@@ -783,12 +784,16 @@ mod tests {
         assert!(im.s.0.lock().unwrap().workers <= WORKERS);
         assert_eq!(im.s.0.lock().unwrap().items.len(), 200, "everything drawn this frame is kept");
     }
-    #[test] fn the_request_carries_the_token_in_the_query() {
+    #[test] fn the_request_carries_the_token_in_authorization_header() {
         let t = Target { addr: "h:1".into(), token: "tok".into(), tls: false };
-        assert!(request(&t, "/message-image?entry=e1&path=%2Fa.png").starts_with("GET /message-image?entry=e1&path=%2Fa.png&token=tok HTTP/1.1\r\nHost: h:1\r\n"));
-        assert!(request(&t, "/img").starts_with("GET /img?token=tok "));
+        let req = request(&t, "/message-image?entry=e1&path=%2Fa.png");
+        assert_eq!(req, "GET /message-image?entry=e1&path=%2Fa.png HTTP/1.1\r\nHost: h:1\r\nAuthorization: Bearer tok\r\nConnection: close\r\n\r\n");
+        assert!(!req.contains("token="), "token must travel in Authorization header, not URL query: {req}");
+        assert_eq!(request(&t, "/img"), "GET /img HTTP/1.1\r\nHost: h:1\r\nAuthorization: Bearer tok\r\nConnection: close\r\n\r\n");
         let share = "/s/0123456789abcdef0123456789abcdef0123456789abcdef/a.png";
         assert_eq!(request(&t, share), format!("GET {share} HTTP/1.1\r\nHost: h:1\r\nConnection: close\r\n\r\n"));
+        let empty = Target { addr: "h:1".into(), token: String::new(), tls: false };
+        assert_eq!(request(&empty, "/img"), "GET /img HTTP/1.1\r\nHost: h:1\r\nConnection: close\r\n\r\n");
     }
     #[test] fn responses_split_into_status_and_body() {
         assert_eq!(split(b"HTTP/1.1 200 OK\r\nA: b\r\n\r\nBODY"), Some((200, &b"BODY"[..]))); assert_eq!(split(b"HTTP/1.1 404 Not Found\r\n\r\n").unwrap().0, 404); assert!(split(b"HTTP/1.1 200").is_none());
@@ -799,7 +804,15 @@ mod tests {
         for (status, body, ok) in [("200 OK", png.clone(), true), ("404 Not Found", b"<html>no</html>".to_vec(), false)] {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap().to_string();
             let b2 = body.clone();
-            let srv = std::thread::spawn(move || { let (mut s, _) = l.accept().unwrap(); let mut b = [0u8; 2048]; let _ = s.read(&mut b); let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b2.len()); let _ = s.write_all(&b2); });
+            let srv = std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let mut b = [0u8; 2048];
+                let n = s.read(&mut b).unwrap_or(0);
+                let req = String::from_utf8_lossy(&b[..n]);
+                assert!(req.contains("Authorization: Bearer t\r\n") && !req.contains("token="), "{req}");
+                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b2.len());
+                let _ = s.write_all(&b2);
+            });
             let t = Target { addr, token: "t".into(), tls: false };
             assert_eq!(fetch(&t, "/message-image?entry=e&path=p").is_some(), ok);
             srv.join().unwrap();

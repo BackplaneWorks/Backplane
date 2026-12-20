@@ -58,10 +58,7 @@ impl AuthRoutes {
     }
 
     fn secret(req: &Req) -> String {
-        let b = req.header("authorization");
-        if let Some(t) = b.strip_prefix("Bearer ") { return t.to_string() }
-        let cookie = req.header("cookie").split(';').find_map(|c| c.trim().strip_prefix("bp_token=").map(str::to_string)).unwrap_or_default();
-        if cookie.is_empty() { owner::param(&req.target, "token") } else { cookie }
+        crate::auth::Auth::credential(req)
     }
     /// A private invitation made from inside the hub (Settings → Devices → Add a device): the same one `POST /auth/invitations` makes, with the QR code of its link.
     /// Its `addresses` (`plan::plan`) carry no QR code here: the page draws the one for the address it shows.
@@ -119,7 +116,7 @@ impl AuthRoutes {
         let denied = || Outcome { reply: json_reply("401 Unauthorized", &json!({"error":"pairing_required"}), ""), close: vec![], unpeer: None };
         let (op, secret) = if route == "/auth/enroll" {
             if !(req.method == "POST" && owner::browser(hs)) { return Some(denied()) }
-            ("enroll", req.header("authorization").chars().skip(7).collect::<String>())
+            ("enroll", crate::auth::Auth::bearer(req).unwrap_or("").to_string())
         } else {
             let token = self.reg.resolve(&Self::secret(req), client, route);
             let want = match route { "/auth/devices" => "GET", _ => "POST" };

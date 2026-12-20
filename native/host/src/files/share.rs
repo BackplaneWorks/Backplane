@@ -526,7 +526,7 @@ pub fn inline_ok(ctype: &str) -> bool { matches!(ctype, "image/png" | "image/jpe
 pub fn refusal(status: &str, why: &str) -> Vec<u8> { refusal_with(status, why, "") }
 /// A 416 says the file's size (`Content-Range: bytes */<size>`, RFC 9110): a client that has every byte knows it is done.
 pub fn unsatisfiable(size: u64) -> Vec<u8> { refusal_with("416 Range Not Satisfiable", "range not satisfiable", &format!("Content-Range: bytes */{size}\r\n")) }
-fn refusal_with(status: &str, why: &str, extra: &str) -> Vec<u8> {
+pub fn refusal_with(status: &str, why: &str, extra: &str) -> Vec<u8> {
     let mut v = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: private, no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; sandbox\r\nCross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n{extra}\r\n", why.len()).into_bytes();
     v.extend_from_slice(why.as_bytes()); v
 }

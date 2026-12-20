@@ -36,6 +36,11 @@ pub(crate) fn settings_info(key: &str) -> bool { matches!(key, "web.status" | "t
 #[cfg(test)] mod status_tests{use super::*;use core::prelude::v1::test;
     #[test] fn a_rail_signal_asks_for_the_picture_again(){for k in ["rail.diff","rail.term","kicad.checks.ab12","browser.tabs.t1"]{assert!(rail_info(k),"{k}");}for k in ["railx","kicad.progress.x","mgmt.checks","models"]{assert!(!rail_info(k),"{k}");}}
     #[test] fn web_status_info_asks_for_the_picture_again(){for k in ["web.status","tailscale.serve401"]{assert!(settings_info(k),"{k}");}for k in ["models","tailscale"]{assert!(!settings_info(k),"{k}");}}
+    #[test] fn ws_request_sends_bearer_header_not_query_token(){
+        let req=ws_request("wss://remote.ts.net:8451/","0123456789abcdef0123456789abcdef\n").unwrap();
+        assert!(!req.uri().to_string().contains("token="),"{}",req.uri());
+        assert_eq!(req.headers().get("authorization").and_then(|v|v.to_str().ok()),Some("Bearer 0123456789abcdef0123456789abcdef"));
+    }
     #[test] fn a_routine_forms_refusal_is_drawn_on_the_form_only(){assert!(form_shows_refusal("bots.routine"));assert!(!form_shows_refusal("thread.create"));}
     /* i18n-ok: test */ #[test] fn a_refused_view_or_command_leaves_the_connection_label_alone(){assert_eq!(status_for(&Event::Refused("View request refused: \"PRESENTER_UNAVAILABLE\"".into())),None);assert_eq!(status_for(&Event::Error("Hub disconnected".into())),Some("Disconnected"));assert_eq!(status_for(&Event::Accepted),None);}
     /* i18n-ok: test */ #[test] fn the_disconnect_banner_goes_on_reconnect_even_during_setup(){assert!(clears_on_connect(&disconnected_text(),true,true));assert!(clears_on_connect(&disconnected_text(),false,false));assert!(clears_on_connect("Pairing refused",false,true));assert!(!clears_on_connect("Pairing refused",true,true),"a refusal setup shows stays until the person acts");
@@ -870,12 +875,19 @@ fn dock_watch_request(request: &Value, thread: &Value) -> Value {
     }
     json!({"thread":thread["id"], "picture":thread["viewer"]["tiles"], "tiles":tiles, "pending":true})
 }
+fn ws_request(hub:&str,token:&str)->Result<tokio_tungstenite::tungstenite::handshake::client::Request> {
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest,http::header::{AUTHORIZATION,HeaderValue}};
+    let url=format!("{}/ws?view=1&mobile=1&z=deflate&up=1&upv=2&dict={}",hub.trim_end_matches('/'),wire::view_keys::version());
+    let mut req=url.into_client_request()?;
+    /* i18n-ok: HTTP auth header */ req.headers_mut().insert(AUTHORIZATION,HeaderValue::from_str(&format!("Bearer {}",token.trim()))?);
+    Ok(req)
+}
 async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mut VecDeque<Command>,events:&async_channel::Sender<Event>,v:&mut View,back:Option<String>)->Result<SessionEnd> {
     let token=std::fs::read_to_string(&config.token_file)?;
     /* i18n-ok: connection errors, logged as GPUI_LOG disconnect */ ensure!(token.trim().chars().all(|c|c.is_ascii_alphanumeric()||c=='-'||c=='_'),"invalid token file");
-    let url=format!("{}/ws?view=1&mobile=1&z=deflate&up=1&upv=2&dict={}&token={}",config.hub.trim_end_matches('/'),wire::view_keys::version(),token.trim());
+    let req=ws_request(&config.hub,&token)?;
     let limits=WebSocketConfig::default().max_message_size(Some(64<<20)).max_frame_size(Some(64<<20));
-    let (socket,_)=tokio::time::timeout(Duration::from_secs(5),tokio_tungstenite::connect_async_with_config(url,Some(limits),true)).await??;
+    let (socket,_)=tokio::time::timeout(Duration::from_secs(5),tokio_tungstenite::connect_async_with_config(req,Some(limits),true)).await??;
     let (sink,mut source)=socket.split();let mut sink=wire::Requests::new(sink);let mut last=tokio::time::Instant::now();let mut inflater:Option<wire::Inflater>=None;
     let mut heartbeat=tokio::time::interval(Duration::from_secs(10));
     let mut dock_watch: Option<(u64, Value)> = None;
