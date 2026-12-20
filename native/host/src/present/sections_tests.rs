@@ -1838,3 +1838,227 @@ fn jump_special_indices_parity_with_old_specials_chats_and_saturation() {
     let bd = perf_breakdown(&st, &hydrated, &Value::Null, &c, 20);
     eprintln!("JUMP_11K_BENCH (threads={} projs={}): {bd}", st.threads.len(), n_projs);
 }
+
+#[test]
+fn hw_ttl_expiry_no_thundering_herd_and_missing_roots() {
+    use std::sync::atomic::Ordering;
+
+    // Wait briefly if another test's background hw worker is draining.
+    for _ in 0..200 {
+        if !HW_WORKER_INFLIGHT.load(Ordering::Acquire) && !HW_WARM_ALL_INFLIGHT.load(Ordering::Acquire) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    let expired_at = std::time::Instant::now().checked_sub(HW_TTL + std::time::Duration::from_secs(10)).unwrap();
+
+    // Part A: When warm_hardware_cache_async is in flight (HW_WARM_ALL_INFLIGHT = true),
+    // 101 expired entries must serve stale values immediately with 0 spawns and 0 pending inserts.
+    let folders_a: Vec<String> = (0..101).map(|i| format!("/nonexistent-bp-hw-herd-a-{i}")).collect();
+    {
+        let mut m = hw_cache().write().unwrap_or_else(|e| e.into_inner());
+        for (i, f) in folders_a.iter().enumerate() {
+            m.insert(f.clone(), (expired_at, i % 2 == 0));
+        }
+    }
+    HW_WARM_ALL_INFLIGHT.store(true, Ordering::Release);
+    let spawns_before_a = HW_SPAWN_COUNT.load(Ordering::Relaxed);
+    for (i, f) in folders_a.iter().enumerate() {
+        assert_eq!(hardware(f), i % 2 == 0, "stale cached value must be served immediately");
+    }
+    let spawns_after_a = HW_SPAWN_COUNT.load(Ordering::Relaxed);
+    HW_WARM_ALL_INFLIGHT.store(false, Ordering::Release);
+    assert_eq!(
+        spawns_after_a - spawns_before_a,
+        0,
+        "expired hardware() calls while HW_WARM_ALL_INFLIGHT is true must spawn 0 background tasks"
+    );
+
+    // Part B: Even when HW_WARM_ALL_INFLIGHT is false (e.g. standalone sidebar.sections / page),
+    // 101 expired entries must coalesce onto at most 1 background worker (never 101 OS threads).
+    let folders_b: Vec<String> = (0..101).map(|i| format!("/nonexistent-bp-hw-herd-b-{i}")).collect();
+    {
+        let mut m = hw_cache().write().unwrap_or_else(|e| e.into_inner());
+        for (i, f) in folders_b.iter().enumerate() {
+            m.insert(f.clone(), (expired_at, i % 3 == 0));
+        }
+    }
+    let spawns_before_b = HW_SPAWN_COUNT.load(Ordering::Relaxed);
+    for (i, f) in folders_b.iter().enumerate() {
+        let _ = hardware(f);
+        let _ = i;
+    }
+    let spawns_after_b = HW_SPAWN_COUNT.load(Ordering::Relaxed);
+    assert!(
+        spawns_after_b - spawns_before_b <= 2,
+        "101 expired hardware() calls must coalesce onto a single worker (got {} spawns)",
+        spawns_after_b - spawns_before_b
+    );
+
+    // Wait for worker to drain and verify refreshed timestamps are fresh.
+    for _ in 0..400 {
+        if !HW_WORKER_INFLIGHT.load(Ordering::Acquire) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    {
+        let m = hw_cache().read().unwrap_or_else(|e| e.into_inner());
+        for f in &folders_b {
+            let (at, v) = m.get(f).copied().expect("refreshed entry must exist");
+            assert!(at.elapsed() < HW_TTL, "coalesced worker must refresh {f}");
+            assert!(!v, "nonexistent folder must refresh to false");
+        }
+    }
+
+    // Part C: missing_hardware_roots detects cold folders and warm_hardware_cache populates them.
+    let cold: Vec<String> = (0..3).map(|i| format!("/nonexistent-bp-hw-cold-{i}")).collect();
+    let missing = missing_hardware_roots(cold.iter().map(String::as_str));
+    assert_eq!(missing.len(), 3, "all 3 cold roots must be reported missing");
+    warm_hardware_cache(&missing);
+    let missing_after = missing_hardware_roots(cold.iter().map(String::as_str));
+    assert!(missing_after.is_empty(), "warm_hardware_cache must populate all missing roots");
+}
+
+#[test]
+fn bench_12k_remote_sections_and_jump_parity() {
+    use crate::present::merged::{merged_projects_in, CachedMerged};
+
+    let mut st = State::new();
+    let mut far_st = State::new();
+    let n_projs = 101usize;
+    let n_threads_per = 115usize; // ~11,615 local + ~500 remote = 12,115 threads
+    let now = 1_750_000_000u64;
+
+    for pi in 0..n_projs {
+        let pid = format!("p{pi:03}");
+        let root = format!("/home/user/work/p{pi:03}");
+        st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi:03}"),"root":root,"at":now - 10_000_000}));
+        if pi < 4 {
+            st.apply(&json!({"$":"SettingSet","key":format!("sidebar.pin.here/{pid}"),"value":(now - 1000 + pi as u64).to_string(),"at":now - 1000}));
+        } else if pi < 16 {
+            st.apply(&json!({"$":"SettingSet","key":format!("sidebar.visit.{pid}"),"value":(now - (pi as u64) * 3600).to_string(),"at":now - 1000}));
+        }
+        // Populate threads with varied recency (spread across projects so proj_order matters)
+        let proj_age_offset = ((pi * 37) % n_projs) as u64 * 7200;
+        for ti in 0..n_threads_per {
+            let tid = format!("t{pi:03}_{ti:03}");
+            let act = if ti < 8 {
+                now - proj_age_offset - (ti as u64) * 900
+            } else if ti < 25 {
+                now - 5 * 86400 - proj_age_offset - (ti as u64) * 600
+            } else {
+                now - 25 * 86400 - (pi as u64) * 300 - (ti as u64) * 600
+            };
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {pi:03}-{ti:03}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-4-6","at":act}));
+            let turn_st = if pi < 4 && ti == 0 {
+                "running"
+            } else if pi < 2 && ti == 1 {
+                "failed"
+            } else {
+                "completed"
+            };
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":turn_st,"at":act}));
+            if ti > 2 {
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"at":act + 10}));
+            }
+        }
+        // Paired remote machine owns copies of the first 25 projects (500 remote threads total)
+        if pi < 25 {
+            let rpid = format!("link1~rp{pi:03}");
+            far_st.apply(&json!({"$":"ProjectCreated","id":rpid,"title":format!("Project {pi:03}"),"root":format!("/Users/user/work/p{pi:03}"),"at":now - 10_000_000}));
+            for rti in 0..20usize {
+                let rtid = format!("link1~rt{pi:03}_{rti:02}");
+                let act = now - 3600 - (pi as u64) * 400 - (rti as u64) * 1200;
+                far_st.apply(&json!({"$":"ThreadCreated","id":rtid,"project":rpid,"title":format!("Remote {pi:03}-{rti:02}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-4-6","at":act}));
+                far_st.apply(&json!({"$":"TurnChanged","thread":rtid,"state":if rti == 0 && pi < 2 { "failed" } else { "completed" },"at":act}));
+                if rti > 0 {
+                    far_st.apply(&json!({"$":"ThreadSettled","id":rtid,"at":act + 10}));
+                }
+            }
+        }
+    }
+    // Hide one remote failed thread to exercise fj_overrides
+    st.apply(&json!({"$":"SettingSet","key":"sidebar.hide.link1~rt000_00","value":now.to_string(),"at":now}));
+    // 243 rooms (5 live swarms, 200 ended swarms, 38 regular rooms)
+    for si in 0..243usize {
+        let pi = si % n_projs;
+        let pid = format!("p{pi:03}");
+        if si < 5 {
+            st.apply(&json!({"$":"RoomSet","id":format!("sw-{si}"),"name":format!("Live Swarm {si}"),"members":"","kind":"swarm","project":pid,"state":"active","at":now - 300}));
+        } else if si < 205 {
+            st.apply(&json!({"$":"RoomSet","id":format!("sw-{si}"),"name":format!("Ended Swarm {si}"),"members":"","kind":"swarm","project":pid,"state":"done","at":now - 86400 * 2 - si as u64 * 120}));
+        } else {
+            st.apply(&json!({"$":"RoomSet","id":format!("rm-{si}"),"name":format!("Room {si}"),"members":"","kind":"room","project":pid,"state":"active","at":now - 86400}));
+        }
+    }
+    // Fill settings to ~162,581
+    let cur_settings = st.settings.len();
+    for i in cur_settings..162_581 {
+        st.settings.insert(format!("tok.t.filler{i:06}"), "1/100/200/0/50/0/1000/1/1".to_string());
+    }
+
+    let far: Vec<(String, &State)> = vec![("mac-mini".to_string(), &far_st)];
+    let roots: Vec<String> = st.projects.values().map(|p| p.root.clone()).collect();
+    warm_hardware_cache(&roots);
+
+    let merged = merged_projects_in(
+        &st,
+        &far,
+        &|_| false,
+        &|pid| {
+            let num = pid.rsplit('p').next().unwrap_or(pid);
+            format!("github.com/acme/repo-{num}")
+        },
+        &|_| String::new(),
+        "desk",
+        &[],
+        &|_| String::new(),
+        &|_| String::new(),
+    );
+    let cm = CachedMerged::from_merged(&merged, &st, &far);
+    let hydrated = cm.hydrate(&st, &far);
+    let open = HashSet::new();
+    let c = Ctx { hub: "h", now, query: "", open: &open, selected: "t000_000" };
+
+    // 100% parity check with remote projects + hidden remote thread + ended swarms
+    let (s_comb, j_comb, g_comb) = build_and_jump_cached_with_groups(&st, &hydrated, &Value::Null, &c, None, None);
+    let s_solo = build(&st, &merged, &Value::Null, &c);
+    let j_solo = jump(&st, &merged, &c);
+    let g_solo = move_targets(&st, &merged);
+    assert_eq!(s_comb, s_solo, "12k remote combined sections must match standalone build");
+    assert_eq!(j_comb, j_solo, "12k remote combined jump must match standalone jump");
+    assert_eq!(g_comb, g_solo, "12k remote combined groupsTo must match standalone move_targets");
+
+    let iters = 15usize;
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(build_and_jump_cached_with_groups(&st, &hydrated, &Value::Null, &c, Some(Value::Null), Some(Value::Null)));
+    }
+    let sec_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t1 = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(build_and_jump_cached_with_groups(&st, &hydrated, &Value::Null, &c, None, None));
+    }
+    let sec_jump_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t2 = std::time::Instant::now();
+    for _ in 0..iters {
+        let s = build(&st, &hydrated, &Value::Null, &c);
+        let g = move_targets(&st, &hydrated);
+        let j = jump(&st, &hydrated, &c);
+        std::hint::black_box((s, g, j));
+    }
+    let separate_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    eprintln!(
+        "BENCH_12K_REMOTE (threads={} settings={} projs={} rooms={}): sec_cached={sec_ms:.3}ms | single_pass_sec+jump+groups={sec_jump_ms:.3}ms | separate_sec+groups+jump={separate_ms:.3}ms | jump_delta={:.3}ms",
+        st.threads.len() + far[0].1.threads.len(),
+        st.settings.len(),
+        st.projects.len(),
+        st.rooms_nav.len(),
+        sec_jump_ms - sec_ms
+    );
+}

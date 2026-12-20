@@ -78,7 +78,6 @@ impl Bots {
     pub(crate) async fn facts_from_extra(&self, input: FactsInput, report: &[String], extra: &[String], now: u64) -> Facts {
         let th = input.th;
         let viewed = self.hub.viewed_threads(now);
-        let mut set = std::collections::HashMap::new();
         let mut keys: Vec<String> = vec!["notify.needs".into(), "notify.settled".into()];
         keys.extend(input.bot_threads.iter().map(|t| format!("alert.{t}")));
         if !th.is_empty() { keys.push(format!("effort.{th}")); for p in ["claude", "codex"] { keys.push(format!("account.thread.{th}.{p}")) } }
@@ -88,7 +87,8 @@ impl Bots {
                 keys.push(format!("autosettle.read.{t}"));
             }
         }
-        for k in keys { if let Some(v) = self.hub.setting(&k).await { set.insert(k, v); } }
+        let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let set: std::collections::HashMap<String, String> = self.hub.settings_batch(&[], &key_refs).await.into_iter().collect();
         let (threads, roots, th_snap, report_snaps, live_report, mut running_or_failed) = {
             let m = self.hub.model().await;
             let cap = input.bot_threads.len() + input.live_run_threads.len() + report.len() + extra.len() + 16;
@@ -344,7 +344,13 @@ impl Bots {
             if !ok { eprintln!("bots: a room answer could not be posted: {r}") }
         }
         // a mail run or back office that ended keeps no agent process: one is left per run otherwise, and an uberbot's routines start several an hour. A later delivery resumes it by its session.
-        for th in ended { let idle = self.hub.model().await.threads.get(&th).map_or(true, |t| t.turn != "running"); if idle { self.inbox.stop(&th).await } }
+        let idle_ended: Vec<String> = if ended.is_empty() {
+            Vec::new()
+        } else {
+            let m = self.hub.model().await;
+            ended.into_iter().filter(|th| m.threads.get(th).map_or(true, |t| t.turn != "running")).collect()
+        };
+        for th in idle_ended { self.inbox.stop(&th).await }
     }
     /// Follows the log for `after_steps`. The start's fold owes nothing: what it folded is dropped first.
     pub fn start_after(self: &Arc<Self>) {

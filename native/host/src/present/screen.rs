@@ -1120,13 +1120,17 @@ impl Recent {
             import_v014: import_v014.as_ref(),
             ..ViewEnv::default()
         };
-        // Ensure any uncached project roots are resolved off `state.read` before `present.recent.join`
-        // / `present.timeline`, and trigger stale-while-revalidate background refresh when due, so
-        // `lock.hold.state.read` never stalls on synchronous disk / `.git/config` walks.
+        // Ensure any uncached project roots and hardware-folder flags are resolved off `state.read`
+        // before `present.recent.join` / `present.sections` / `present.timeline`, and trigger
+        // stale-while-revalidate background refresh when due, so `lock.hold.state.read` never stalls
+        // on synchronous disk / `.git/config` / KiCad directory walks.
         let roots_due = crate::mirror::roots_cache_due();
-        let hw_due = super::sections::hardware_cache_due_for(1);
-        if let Some((missing_roots, all_roots)) = policies.with_state(|st| {
+        let hw_due = super::sections::hardware_cache_due();
+        if let Some((missing_roots, missing_hw, all_roots)) = policies.with_state(|st| {
             let missing = crate::mirror::missing_project_roots(
+                st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
+            );
+            let missing_hw = super::sections::missing_hardware_roots(
                 st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
             );
             let all = if roots_due || hw_due {
@@ -1134,10 +1138,13 @@ impl Recent {
             } else {
                 Vec::new()
             };
-            (missing, all)
+            (missing, missing_hw, all)
         }) {
             if !missing_roots.is_empty() {
                 crate::mirror::warm_missing_roots(&missing_roots);
+            }
+            if !missing_hw.is_empty() {
+                super::sections::warm_hardware_cache(&missing_hw);
             }
             if !all_roots.is_empty() {
                 if roots_due && hw_due {
