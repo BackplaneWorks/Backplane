@@ -3,6 +3,41 @@ use blade_graphics as gpu;
 use std::sync::Arc;
 use util::ResultExt;
 
+#[cfg(target_os = "linux")]
+static AUTO_NARROWED_VK_DRIVER_FILES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Record whether `VK_DRIVER_FILES` was narrowed automatically by the application rather than set
+/// by the user. When `true` and Vulkan context initialization fails on Linux, `BladeContext::new`
+/// unsets `VK_DRIVER_FILES` and retries once with default Vulkan ICD discovery.
+#[cfg(target_os = "linux")]
+pub fn set_vk_driver_files_auto_narrowed(narrowed: bool) {
+    AUTO_NARROWED_VK_DRIVER_FILES.store(narrowed, std::sync::atomic::Ordering::Release);
+}
+
+/// Pure retry helper for auto-narrowed `VK_DRIVER_FILES` fallback (Backplane patch, PATCH.md).
+/// Re-exported so the client can unit-test the fallback state machine deterministically.
+#[cfg(target_os = "linux")]
+pub fn init_gpu_with_vk_driver_fallback<T, E: std::fmt::Debug>(
+    mut init: impl FnMut() -> Result<T, E>,
+    should_retry: impl Fn(&E) -> bool,
+    take_auto_narrowed: impl FnOnce() -> bool,
+    clear_vk_driver_files: impl FnOnce(),
+) -> Result<T, E> {
+    match init() {
+        Ok(ctx) => Ok(ctx),
+        Err(err) if should_retry(&err) && take_auto_narrowed() => {
+            log::warn!(
+                "Vulkan init failed with auto-narrowed VK_DRIVER_FILES ({err:?}); \
+                 unsetting VK_DRIVER_FILES and retrying with default ICD discovery"
+            );
+            clear_vk_driver_files();
+            init()
+        }
+        Err(err) => Err(err),
+    }
+}
+
 #[cfg_attr(target_os = "macos", derive(Clone))]
 pub struct BladeContext {
     pub(super) gpu: Arc<gpu::Context>,
@@ -21,17 +56,37 @@ impl BladeContext {
                 None
             }
         };
-        let gpu = Arc::new(
-            unsafe {
-                gpu::Context::init(gpu::ContextDesc {
-                    presentation: true,
-                    validation: false,
-                    device_id: device_id_forced.unwrap_or(0),
-                    ..Default::default()
-                })
-            }
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?,
-        );
+        let desc = gpu::ContextDesc {
+            presentation: true,
+            validation: false,
+            device_id: device_id_forced.unwrap_or(0),
+            ..Default::default()
+        };
+        #[cfg(target_os = "linux")]
+        let ctx = init_gpu_with_vk_driver_fallback(
+            || unsafe { gpu::Context::init(desc.clone()) },
+            |err| {
+                !matches!(
+                    err,
+                    gpu::NotSupportedError::Platform(gpu::PlatformError::Loading(_))
+                )
+            },
+            || AUTO_NARROWED_VK_DRIVER_FILES.swap(false, std::sync::atomic::Ordering::AcqRel),
+            || {
+                // SAFETY: Linux clients call `BladeContext::new()` before `LinuxCommon::new()`
+                // spawns worker/timer threads and before `main()` starts background threads. On
+                // the primary incompatible-ICD failure path, Vulkan fails before creating any
+                // instance or driver threads (late post-instance failures are a best-effort recovery
+                // before panicking startup).
+                unsafe {
+                    std::env::remove_var("VK_DRIVER_FILES");
+                }
+            },
+        )
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        #[cfg(not(target_os = "linux"))]
+        let ctx = unsafe { gpu::Context::init(desc) }.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let gpu = Arc::new(ctx);
         Ok(Self { gpu })
     }
 }
