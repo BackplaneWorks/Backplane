@@ -201,14 +201,12 @@ impl TokenStore {
 }
 
 fn bearer_secret(req: &Req) -> Option<&str> {
-    let h = req.header("authorization");
-    h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")).map(str::trim).filter(|s| !s.is_empty())
+    crate::auth::Auth::bearer(req).map(str::trim).filter(|s| !s.is_empty())
 }
 
-/// Token management requires an explicit paired bearer credential.
+/// Token management requires an explicit paired bearer credential (root or paired device).
 fn hub_admin_allowed(hub: &Hub, req: &Req) -> bool {
-    req.param("token").is_empty() && req.header("authorization").starts_with("Bearer ")
-        && bearer_secret(req).is_some() && req.header("cookie").is_empty() && hub.auth.allowed(req)
+    hub.auth.bearer_allowed(req)
 }
 
 async fn validate_projects(hub: &Hub, projects: &[String]) -> Result<Vec<String>, String> {

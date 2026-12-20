@@ -31,10 +31,15 @@ pub fn enc(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
-/// The request head of a POST /attach.
+/// The request head of a POST /attach, authenticating via `Authorization: Bearer`.
 pub fn head(t: &Target, thread: &str, key: &str, name: &str, len: u64) -> String {
-    /* i18n-ok: an HTTP request */ format!("POST /attach?thread={}&key={}&name={}&token={} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        enc(thread), enc(key), enc(name), t.token, t.addr, len)
+    let auth = if t.token.is_empty() {
+        String::new()
+    } else {
+        /* i18n-ok: HTTP auth header */ format!("Authorization: Bearer {}\r\n", t.token)
+    };
+    /* i18n-ok: an HTTP request */ format!("POST /attach?thread={}&key={}&name={} HTTP/1.1\r\nHost: {}\r\n{auth}Content-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        enc(thread), enc(key), enc(name), t.addr, len)
 }
 
 /// The body of an HTTP response, de-chunked when the reply is `Transfer-Encoding: chunked`.
@@ -415,7 +420,8 @@ mod tests {
     #[test] fn the_request_head_is_a_post_with_length_and_an_encoded_name() {
         let t = Target { addr: "127.0.0.1:3799".into(), token: "tok".into(), tls: false };
         let h = head(&t, "t1", "0a0b0c0d", "my pic (1).png", 42);
-        assert!(h.starts_with("POST /attach?thread=t1&key=0a0b0c0d&name=my%20pic%20%281%29.png&token=tok HTTP/1.1\r\n"), "{h}");
+        assert!(h.starts_with("POST /attach?thread=t1&key=0a0b0c0d&name=my%20pic%20%281%29.png HTTP/1.1\r\n"), "{h}");
+        assert!(h.contains("Authorization: Bearer tok\r\n") && !h.contains("token="), "{h}");
         assert!(h.contains("Content-Length: 42\r\n") && h.ends_with("\r\n\r\n") && h.contains("Host: 127.0.0.1:3799"));
     }
     #[test] fn target_needs_a_clean_token() {

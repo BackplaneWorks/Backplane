@@ -1311,10 +1311,10 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
         if registry.and_then(|r| crate::auth::browser_device(&r, &req, &login)).is_none() {
             asset_json_response("401 Unauthorized", json!({"state":"unpaired"}))
         } else {
-            let result = if req.route() == "/message-image" {
-                crate::files::imgroutes::snapshot_response(&hub, &req, None).await
-            } else if let Some(handler) = hub.http_for(req.route()) {
+            let result = if let Some(handler) = hub.http_for(req.route()) {
                 handler.call(&hub, &req).await
+            } else if req.route() == "/message-image" {
+                crate::files::imgroutes::snapshot_response(&hub, &req, None).await
             } else {
                 crate::api::HttpReply::text("404 Not Found", "Unavailable")
             };

@@ -77,6 +77,49 @@ fn origin_matches_authority(origin_lower: &str, authority: &str, scheme: &str) -
     }
 }
 
+/// Which credential transports an HTTP route accepts alongside browser origin checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpAuth {
+    /// Root or paired device token via `Authorization: Bearer`, `Cookie: bp_token=`, or `?token=`.
+    Standard,
+    /// Root or paired device token via `Authorization: Bearer` or `Cookie: bp_token=` (never `?token=`).
+    HeaderOrCookie,
+    /// Root or paired device token strictly via `Authorization: Bearer` (no `?token=` or `Cookie`).
+    BearerOnly,
+}
+
+/// Verified caller credential returned by `Auth::authenticate`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthGrant {
+    pub token: String,
+    pub is_root: bool,
+}
+
+enum CookieToken<'a> {
+    Absent,
+    One(&'a str),
+    Duplicate,
+}
+
+fn extract_bp_token<'a>(headers: &'a [(String, String)]) -> CookieToken<'a> {
+    let mut values = headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+        .flat_map(|(_, h)| h.split(';'))
+        .filter_map(|part| part.trim().strip_prefix("bp_token="));
+    let Some(first) = values.next() else {
+        return CookieToken::Absent;
+    };
+    if values.next().is_some() {
+        return CookieToken::Duplicate;
+    }
+    if first.is_empty() {
+        CookieToken::Absent
+    } else {
+        CookieToken::One(first)
+    }
+}
+
 pub struct Auth { root: String, devices: Vec<(String, bool)>, pairing: std::sync::OnceLock<std::sync::Arc<dyn crate::api::Pairing>> }
 impl Auth {
     pub fn load(home: &Path) -> Auth {
@@ -93,10 +136,56 @@ impl Auth {
     }
     /// From now on the pairing registry decides which device credentials hold (devices-v1.json is no longer read).
     pub fn set_pairing(&self, p: std::sync::Arc<dyn crate::api::Pairing>) { let _ = self.pairing.set(p); }
-    /// The credential a request presents: bearer, else cookie, else ?token=.
+    /// Extract a non-empty Bearer token from a single `Authorization` header value (RFC 6750/9110: scheme is ASCII case-insensitive).
+    pub fn bearer_from_header(header: &str) -> Option<&str> {
+        let (scheme, rest) = header.split_once(' ')?;
+        (scheme.eq_ignore_ascii_case("bearer") && !rest.is_empty()).then_some(rest)
+    }
+    fn has_bearer_scheme(header: &str) -> bool {
+        header.split_once(' ').is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+    }
+    /// Extract a single `Authorization: Bearer <token>` from `r`. Returns `None` if absent, non-Bearer, empty, or duplicated.
+    pub fn bearer(r: &Req) -> Option<&str> {
+        single_header(r, "authorization").and_then(Self::bearer_from_header)
+    }
+    /// Extract a single non-empty `bp_token` cookie value across all `Cookie` headers.
+    /// Returns `None` if absent, empty, or duplicated (only `Path=/` `bp_token` cookies are issued).
+    pub fn bp_token_from_headers(headers: &[(String, String)]) -> Option<&str> {
+        match extract_bp_token(headers) {
+            CookieToken::One(v) => Some(v),
+            CookieToken::Absent | CookieToken::Duplicate => None,
+        }
+    }
+    /// Extract a single non-empty `bp_token` cookie value from `r`.
+    pub fn bp_token_cookie(r: &Req) -> Option<&str> {
+        Self::bp_token_from_headers(&r.headers)
+    }
+    /// Extract a non-empty `?token=` query parameter from `r`.
+    pub fn query_token(r: &Req) -> Option<String> {
+        let t = r.param("token");
+        (!t.is_empty()).then_some(t)
+    }
+    /// Shared credential extraction from raw headers and target (`Authorization: Bearer`, else `bp_token` cookie, else `?token=`).
+    /// Fails closed (returns `""`) on duplicate `Authorization` headers, empty `Bearer `, or duplicate `bp_token` cookies.
+    pub fn credential_from_parts(headers: &[(String, String)], target: &str) -> String {
+        if headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("authorization")).count() > 1 {
+            return String::new();
+        }
+        if let Some((_, auth)) = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("authorization")) {
+            if Self::has_bearer_scheme(auth) {
+                return Self::bearer_from_header(auth).unwrap_or("").to_string();
+            }
+        }
+        match extract_bp_token(headers) {
+            CookieToken::One(c) => return c.to_string(),
+            CookieToken::Duplicate => return String::new(),
+            CookieToken::Absent => {}
+        }
+        crate::net::owner::param(target, "token")
+    }
+    /// The credential a request presents: `Authorization: Bearer`, else `bp_token` cookie, else `?token=`.
     pub fn credential(r: &Req) -> String {
-        if let Some(b) = r.header("authorization").strip_prefix("Bearer ") { return b.to_string() }
-        let c = Self::cookie(r); if c.is_empty() { r.param("token") } else { c }
+        Self::credential_from_parts(&r.headers, &r.target)
     }
     pub fn with_root(root: &str) -> Auth { Auth { root: root.to_string(), devices: vec![], pairing: Default::default() } }
     /// Origin is absent (a native client) or the host's own (or a trusted loopback tailscale-serve HTTPS proxy's
@@ -131,32 +220,90 @@ impl Auth {
             && single_header(r, "x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"))
             && single_header(r, "x-forwarded-host").is_some_and(|xfh| origin_matches_authority(&o, xfh, "https"))
     }
-    fn cookie(r: &Req) -> String {
-        r.header("cookie").split(';').find_map(|c| c.trim().strip_prefix("bp_token=").map(str::to_string)).unwrap_or_default()
+    /// Verify `secret` against the hub's root token (`<home>/token`) or a live paired device's 32-hex credential
+    /// (from the live `pairing::Registry`, or `devices-v1.json` loaded at startup).
+    fn verify_secret(&self, secret: &str) -> Option<AuthGrant> {
+        if self.root.is_empty() || secret.is_empty() {
+            return None;
+        }
+        if same(&self.root, secret) {
+            return Some(AuthGrant { token: self.root.clone(), is_root: true });
+        }
+        if secret.len() != 32 || !secret.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
+        if let Some(p) = self.pairing.get() {
+            return p.holds(secret).then(|| AuthGrant { token: secret.to_string(), is_root: false });
+        }
+        let d = digest(secret);
+        self.devices
+            .iter()
+            .any(|(h, revoked)| !*revoked && same(h, &d))
+            .then(|| AuthGrant { token: secret.to_string(), is_root: false })
     }
-    /// Pairing.resolve: the credential the request presents (bearer, else cookie, else ?token=),
-    /// the hub token itself, or a paired device's 32-hex token; "" when none holds.
-    fn resolve(&self, r: &Req) -> String {
-        let bearer = r.header("authorization");
-        let secret = if let Some(b) = bearer.strip_prefix("Bearer ") { b.to_string() } else {
-            let c = Self::cookie(r); if c.is_empty() { r.param("token") } else { c } };
-        if secret.is_empty() || same(&self.root, &secret) { return self.root.clone() }
-        if secret.len() != 32 || !secret.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) { return String::new() }
-        if let Some(p) = self.pairing.get() { return if p.holds(&secret) { secret } else { String::new() } }
-        let d = digest(&secret);
-        if self.devices.iter().any(|(h, revoked)| !*revoked && same(h, &d)) { secret } else { String::new() }
+    /// Single shared HTTP authentication validator: checks browser origin rules, extracts the credential
+    /// permitted by `mode`, and verifies it against both the hub root token and paired device tokens.
+    pub fn authenticate(&self, r: &Req, mode: HttpAuth) -> Option<AuthGrant> {
+        if self.root.is_empty() || !Self::browser(r) {
+            return None;
+        }
+        // Fail closed on duplicate Authorization headers.
+        if r.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("authorization")).count() > 1 {
+            return None;
+        }
+        let secret: std::borrow::Cow<'_, str> = match mode {
+            HttpAuth::BearerOnly => {
+                if !r.param("token").is_empty()
+                    || r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+                {
+                    return None;
+                }
+                std::borrow::Cow::Borrowed(Self::bearer(r)?)
+            }
+            HttpAuth::HeaderOrCookie => {
+                if let Some(auth) = single_header(r, "authorization") {
+                    if Self::has_bearer_scheme(auth) {
+                        std::borrow::Cow::Borrowed(Self::bearer_from_header(auth)?)
+                    } else {
+                        std::borrow::Cow::Borrowed(Self::bp_token_cookie(r)?)
+                    }
+                } else {
+                    std::borrow::Cow::Borrowed(Self::bp_token_cookie(r)?)
+                }
+            }
+            HttpAuth::Standard => {
+                if let Some(auth) = single_header(r, "authorization") {
+                    if Self::has_bearer_scheme(auth) {
+                        std::borrow::Cow::Borrowed(Self::bearer_from_header(auth)?)
+                    } else {
+                        match extract_bp_token(&r.headers) {
+                            CookieToken::One(c) => std::borrow::Cow::Borrowed(c),
+                            CookieToken::Duplicate => return None,
+                            CookieToken::Absent => std::borrow::Cow::Owned(Self::query_token(r)?),
+                        }
+                    }
+                } else {
+                    match extract_bp_token(&r.headers) {
+                        CookieToken::One(c) => std::borrow::Cow::Borrowed(c),
+                        CookieToken::Duplicate => return None,
+                        CookieToken::Absent => std::borrow::Cow::Owned(Self::query_token(r)?),
+                    }
+                }
+            }
+        };
+        self.verify_secret(secret.as_ref())
     }
-    /// Auth.allowed: browser rules, then a credential equal to the resolved token.
+    /// Auth.allowed: browser rules, then a root or paired device credential via Bearer, `bp_token` cookie, or `?token=`.
     pub fn allowed(&self, r: &Req) -> bool {
-        let t = self.resolve(r);
-        Self::browser(r) && !t.is_empty() && (same(r.header("authorization"), &format!("Bearer {t}")) || same(&r.param("token"), &t) || same(&Self::cookie(r), &t))
+        self.authenticate(r, HttpAuth::Standard).is_some()
     }
-    /// Auth.cache_request: GET, browser rules, and the bearer or the cookie (never ?token=) equal to the RESOLVED credential: the hub token, or a paired
-    /// device's own (a phone's first step after pairing is `GET /client/capabilities` with its device token as the bearer).
+    /// Auth.cache_request: GET, browser rules, and a root or paired device credential via Bearer or `bp_token` cookie (never `?token=`).
     pub fn paired_request(&self, r: &Req) -> bool {
-        if r.method != "GET" || !Self::browser(r) || self.root.is_empty() { return false }
-        let t = self.resolve(r);
-        !t.is_empty() && (same(r.header("authorization"), &format!("Bearer {t}")) || same(&Self::cookie(r), &t))
+        r.method == "GET" && self.authenticate(r, HttpAuth::HeaderOrCookie).is_some()
+    }
+    /// Strict bearer-only authentication (browser rules + root or paired device `Authorization: Bearer`, no `?token=` or `Cookie`).
+    pub fn bearer_allowed(&self, r: &Req) -> bool {
+        self.authenticate(r, HttpAuth::BearerOnly).is_some()
     }
 }
 
@@ -302,12 +449,55 @@ mod tests {
             assert_eq!(a.allowed(&req("/x", &[("authorization", &format!("Bearer {tok}"))])), admitted, "revoked = {revoked}");
         }
     }
-    #[test] fn param_takes_the_second_segment_like_the_param() {
-        let r = req("/ws?token=abc?x=1&y=2", &[]);
-        assert_eq!(r.param("token"), "abc", "a second '?' ends the query");
-        assert_eq!(r.param("x"), "", "nothing after the second '?' is read");
+    #[test] fn param_is_the_second_question_mark_segment() {
+        assert_eq!(r_param_check("/ws?token=abc?x=1&y=2", "token"), "abc");
+        assert_eq!(r_param_check("/ws?token=abc?x=1&y=2", "x"), "");
         assert_eq!(req("/ws?a=1&token=t", &[]).param("token"), "t");
         assert_eq!(req("/ws", &[]).param("token"), "");
         assert_eq!(req("?token=z", &[]).param("token"), "z");
+    }
+    fn r_param_check(t: &str, k: &str) -> String { req(t, &[]).param(k) }
+
+    #[test] fn authenticate_modes_and_header_hardening() {
+        let dir = crate::plat::tmp::dir("auth-modes");
+        let root = "root-secret-token";
+        let dev = "0123456789abcdef0123456789abcdef";
+        let rev = "fedcba9876543210fedcba9876543210";
+        std::fs::write(dir.join("token"), root).unwrap();
+        std::fs::write(
+            dir.join("devices-v1.json"),
+            serde_json::json!({
+                "devices": [
+                    {"hash": digest(dev), "revoked": false},
+                    {"hash": digest(rev), "revoked": true},
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let a = Auth::load(&dir);
+
+        // Root & paired device grants identify root vs paired device cleanly across all modes.
+        let g_root = a.authenticate(&req("/x", &[("Authorization", &format!("Bearer {root}"))]), HttpAuth::Standard).unwrap();
+        assert_eq!(g_root, AuthGrant { token: root.into(), is_root: true });
+        let g_dev = a.authenticate(&req("/x", &[("Authorization", &format!("bearer {dev}"))]), HttpAuth::Standard).unwrap();
+        assert_eq!(g_dev, AuthGrant { token: dev.into(), is_root: false });
+        assert!(a.authenticate(&req("/x", &[("Authorization", &format!("BEARER {dev}"))]), HttpAuth::BearerOnly).is_some());
+
+        // BearerOnly rejects query token and cookies even with valid Authorization header.
+        assert!(!a.bearer_allowed(&req(&format!("/x?token={dev}"), &[("Authorization", &format!("Bearer {dev}"))])));
+        assert!(!a.bearer_allowed(&req("/x", &[("Authorization", &format!("Bearer {dev}")), ("Cookie", "other=1")])));
+        assert!(a.bearer_allowed(&req("/x", &[("Authorization", &format!("Bearer {dev}"))])));
+
+        // HeaderOrCookie accepts Bearer and Cookie, rejects ?token=.
+        assert!(a.authenticate(&req("/x", &[("Cookie", &format!("bp_token={dev}"))]), HttpAuth::HeaderOrCookie).is_some());
+        assert!(a.authenticate(&req(&format!("/x?token={dev}"), &[]), HttpAuth::HeaderOrCookie).is_none());
+
+        // Revoked, empty Bearer (must not fall back to ?token=), duplicate Authorization, and duplicate bp_token cookies fail closed.
+        assert!(a.authenticate(&req("/x", &[("Authorization", &format!("Bearer {rev}"))]), HttpAuth::Standard).is_none());
+        assert!(a.authenticate(&req(&format!("/x?token={root}"), &[("Authorization", "Bearer ")]), HttpAuth::Standard).is_none());
+        assert!(a.authenticate(&req("/x", &[("Authorization", "Bearer wrong"), ("Authorization", &format!("Bearer {root}"))]), HttpAuth::Standard).is_none());
+        assert!(a.authenticate(&req("/x", &[("Cookie", &format!("bp_token=wrong; bp_token={root}"))]), HttpAuth::Standard).is_none());
+        assert!(a.authenticate(&req(&format!("/x?token={root}"), &[("Cookie", &format!("bp_token=wrong; bp_token={root}"))]), HttpAuth::Standard).is_none());
     }
 }

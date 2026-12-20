@@ -545,3 +545,156 @@ async fn json_patch_needs_a_client_offer_and_restarts_empty() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn http_auth_consistency_across_hub_endpoints_for_root_and_paired_devices() {
+    use sha2::{Digest, Sha256};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let top = crate::plat::tmp::canonical("wire-http-auth-audit");
+    let (home, proj) = (top.join("home"), top.join("proj"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&proj).unwrap();
+
+    let mut png = vec![
+        0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a,
+        0, 0, 0, 13, b'I', b'H', b'D', b'R',
+        0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0,
+    ];
+    png.extend([0u8; 16]);
+    let img_path = proj.join("render.png");
+    std::fs::write(&img_path, &png).unwrap();
+    let img_s = img_path.to_string_lossy().into_owned();
+    let img_enc = img_s.replace('/', "%2F");
+
+    let root_tok = "0123456789abcdef-root-audit";
+    let dev_live = "0123456789abcdef0123456789abcdef";
+    let dev_revoked = "fedcba9876543210fedcba9876543210";
+    let hash = |s: &str| hex::encode(Sha256::digest(s.as_bytes()));
+    std::fs::write(home.join("token"), format!("{root_tok}\n")).unwrap();
+    std::fs::write(
+        home.join("devices-v1.json"),
+        json!({
+            "version": 1,
+            "owner": hash(root_tok),
+            "devices": [
+                {"id": "11111111111111111111111111111111", "name": "Desktop", "hash": hash(dev_live), "revoked": false, "lastSeen": 1},
+                {"id": "22222222222222222222222222222222", "name": "Revoked", "hash": hash(dev_revoked), "revoked": true, "lastSeen": 1}
+            ],
+            "invitations": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("events.jsonl"),
+        [
+            json!({"$":"ProjectCreated","id":"p1","title":"p","root":proj.to_string_lossy(),"at":1}).to_string(),
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}).to_string(),
+            json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"assistant","text":format!("see {img_s}"),"at":3}).to_string(),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let cfg = hub::Cfg {
+        home: home.to_path_buf(),
+        version: "0.17.3".into(),
+        commit: "c".into(),
+        listen: "127.0.0.1:0".into(),
+        os: "linux".into(),
+        arch: "x64".into(),
+    };
+    let hub = Hub::start(cfg, Arc::new(presenter::Canned { reply: json!({}) })).await.unwrap();
+    crate::files::start(hub.clone());
+    hub.register_http(Arc::new(crate::settings::diagnostics_http::DiagnosticsJson));
+    let (blob_sha, _) = crate::files::blob::register_file(&hub.cfg.home, img_path.clone(), "image/png").unwrap();
+    let blob_url = format!("/blob/{blob_sha}");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    {
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((s, _)) = listener.accept().await else { break };
+                let h = hub.clone();
+                tokio::spawn(async move { let _ = serve(h, s).await; });
+            }
+        });
+    }
+
+    async fn send(port: u16, method: &str, path: &str, auth_hdr: Option<&str>, body: &[u8]) -> (u16, String) {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let auth = auth_hdr.map(|h| format!("Authorization: {h}\r\n")).unwrap_or_default();
+        let cl = if method == "POST" { format!("Content-Length: {}\r\n", body.len()) } else { String::new() };
+        s.write_all(format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}{cl}Connection: close\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        if !body.is_empty() {
+            s.write_all(body).await.unwrap();
+        }
+        let mut raw = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut raw)).await;
+        let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(raw.len());
+        let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+        let code = head.lines().next().unwrap_or("").split_whitespace().nth(1).and_then(|c| c.parse::<u16>().ok()).unwrap_or(0);
+        (code, head)
+    }
+
+    // Every hub-authenticated HTTP route must accept both root and active paired device tokens via Authorization: Bearer,
+    // and reject revoked, invalid, or missing tokens with 401 + WWW-Authenticate: Bearer.
+    let routes: Vec<(&str, String, &[u8], u16)> = vec![
+        ("GET", format!("/message-image?entry=m1&path={img_enc}"), &[], 200),
+        ("GET", format!("/img?path={img_enc}"), &[], 200),
+        ("GET", blob_url, &[], 200),
+        ("GET", "/webimg?url=http%3A%2F%2F127.0.0.1%2Fa.png".to_string(), &[], 400),
+        ("GET", format!("/file?path={img_enc}"), &[], 200),
+        ("GET", "/files/get?thread=t1&path=render.png".to_string(), &[], 200),
+        ("POST", "/attach?thread=t1&key=k1&name=pic.png".to_string(), &png, 200),
+        ("GET", "/client/capabilities".to_string(), &[], 200),
+        ("GET", "/debug/diagnostics.json".to_string(), &[], 200),
+    ];
+
+    for (method, path, body, ok_status) in &routes {
+        let root_hdr = format!("Bearer {root_tok}");
+        let dev_hdr = format!("Bearer {dev_live}");
+        let dev_lower_hdr = format!("bearer {dev_live}");
+        let rev_hdr = format!("Bearer {dev_revoked}");
+
+        let (code, head) = send(port, method, path, Some(&root_hdr), body).await;
+        assert_eq!(code, *ok_status, "{method} {path} with root token: {head}");
+
+        let (code, head) = send(port, method, path, Some(&dev_hdr), body).await;
+        assert_eq!(code, *ok_status, "{method} {path} with paired device token: {head}");
+
+        let (code, head) = send(port, method, path, Some(&dev_lower_hdr), body).await;
+        assert_eq!(code, *ok_status, "{method} {path} with lowercase bearer scheme: {head}");
+
+        for (label, hdr) in [("revoked", Some(rev_hdr.as_str())), ("invalid", Some("Bearer nope")), ("missing", None)] {
+            let (code, head) = send(port, method, path, hdr, body).await;
+            assert_eq!(code, 401, "{method} {path} ({label}): {head}");
+            assert!(head.contains("WWW-Authenticate: Bearer"), "{method} {path} ({label}) missing WWW-Authenticate: {head}");
+        }
+    }
+
+    // /client/capabilities strictly refuses ?token= even for a valid paired device token.
+    let (code, _) = send(port, "GET", &format!("/client/capabilities?token={dev_live}"), None, &[]).await;
+    assert_eq!(code, 401);
+
+    // WebSocket upgrade with paired device token in Authorization: Bearer (no ?token= in URL) succeeds,
+    // while revoked or missing credentials are rejected with 401.
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::header::{AUTHORIZATION, HeaderValue}};
+    let ws_url = format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor");
+    let mut ws_req = ws_url.as_str().into_client_request().unwrap();
+    ws_req.headers_mut().insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {dev_live}")).unwrap());
+    let (mut ws, _) = connect_async(ws_req).await.expect("paired device WS upgrade via Authorization: Bearer");
+    let first = tokio::time::timeout(Duration::from_secs(3), ws.next()).await.unwrap();
+    assert!(matches!(first, Some(Ok(Message::Binary(_)))), "expected CBOR greeting frame");
+
+    let mut rev_req = ws_url.as_str().into_client_request().unwrap();
+    rev_req.headers_mut().insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {dev_revoked}")).unwrap());
+    assert!(connect_async(rev_req).await.is_err(), "revoked device must be refused on /ws");
+    assert!(connect_async(ws_url).await.is_err(), "missing token must be refused on /ws");
+}

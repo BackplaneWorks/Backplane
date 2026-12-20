@@ -3,7 +3,7 @@
 //! the listener and calls `serve`. Behaviour that is hub's at the edge lives here: junk frames get
 //! `{id 0, "malformed request"}`, a view method on the plain stream gets STALE_CONNECTION, the changes a request committed go
 //! out before its reply, `/hello`, pairing and header rules.
-use crate::{auth::{Auth, Req}, cbor, hub::{self, Conn, Hub}};
+use crate::{auth::{AuthGrant, HttpAuth, Req}, cbor, hub::{self, Conn, Hub}};
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -97,6 +97,62 @@ pub fn landing_page(name: &str, version: &str) -> String {
 <li>To use this hub from the computer you are on: Settings &rarr; Hubs &rarr; Add a hub.</li>\
 <li>On a phone: scan the QR code from Settings &rarr; Devices.</li></ul></body></html>")
 }
+/// Response shape when the central HTTP auth gate denies a request.
+#[derive(Clone, Copy)]
+enum AuthReject {
+    /// Plain text 401 (WebSocket upgrade, streaming uploads).
+    Plain,
+    /// Hardened media-header 401 for registered `HttpHandler` routes (`/message-image`, `/img`, `/webimg`, `/blob`, etc.).
+    Media,
+    /// Hardened file-route 401 (`/file`, `/files/get`, `/solidcraft-web`).
+    File,
+    /// JSON 401 (`/solidcraft-web/save`).
+    Json,
+    /// Capabilities 401 (`/client/capabilities`).
+    Capabilities,
+}
+
+/// Single shared HTTP authentication gate for all hub-authenticated routes in `wire`.
+/// Validates root (`<home>/token`) and paired device (`devices-v1.json` / `pairing::Registry`)
+/// credentials uniformly through `hub.auth.authenticate`, returning a standard `401 Unauthorized`
+/// with `WWW-Authenticate: Bearer` on failure.
+fn require_http_auth(hub: &Hub, req: &Req, mode: HttpAuth, style: AuthReject) -> std::result::Result<AuthGrant, Vec<u8>> {
+    if let Some(grant) = hub.auth.authenticate(req, mode) {
+        return Ok(grant);
+    }
+    Err(match style {
+        AuthReject::Plain => response(
+            "401 Unauthorized",
+            "text/plain; charset=utf-8",
+            "WWW-Authenticate: Bearer\r\n",
+            b"this Backplane needs its pairing token",
+        ),
+        AuthReject::Media => response_for(
+            "401 Unauthorized",
+            "text/plain; charset=utf-8",
+            &format!("WWW-Authenticate: Bearer\r\nCache-Control: private, no-store\r\n{}", crate::files::serve::MEDIA_SECURITY_HEADERS),
+            b"this Backplane needs its pairing token",
+        ),
+        AuthReject::File => crate::files::share::refusal_with(
+            "401 Unauthorized",
+            "this Backplane needs its pairing token",
+            "WWW-Authenticate: Bearer\r\n",
+        ),
+        AuthReject::Json => response(
+            "401 Unauthorized",
+            "application/json",
+            "WWW-Authenticate: Bearer\r\nCache-Control: private, no-store\r\n",
+            b"{\"ok\":false,\"error\":\"this Backplane needs its pairing token\"}",
+        ),
+        AuthReject::Capabilities => response(
+            "401 Unauthorized",
+            "text/plain",
+            "WWW-Authenticate: Bearer\r\nCache-Control: no-store\r\n",
+            b"paired authentication required",
+        ),
+    })
+}
+
 pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
     // health first: it asks nothing of the views, the presenter, the log or the credentials
     if req.route() == "/healthz" {
@@ -109,7 +165,11 @@ pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
     // a streaming upload: credential first (unless the handler decides itself), then the size, then the handler reads the body
     if let Some(h) = hub.http_for(req.route()).filter(|h| h.takes_body()) {
         if req.method != "POST" { s.write_all(&response("405 Method Not Allowed", "text/plain; charset=utf-8", "", b"POST only")).await.ok(); crate::plat::net::refused_close(&mut s).await; return Ok(()) }
-        if !(h.own_auth() || hub.auth.allowed(&req)) { s.write_all(&response("401 Unauthorized", "text/plain; charset=utf-8", "", b"this Backplane needs its pairing token")).await.ok(); crate::plat::net::refused_close(&mut s).await; return Ok(()) }
+        if !h.own_auth() {
+            if let Err(deny) = require_http_auth(hub, &req, HttpAuth::Standard, AuthReject::Plain) {
+                s.write_all(&deny).await.ok(); crate::plat::net::refused_close(&mut s).await; return Ok(());
+            }
+        }
         let len = req.header("content-length").trim().parse::<u64>().ok();
         // only the framing is the wire's: the handler refuses a size it will not take (with its own JSON answer) before `proceed()`
         let st = if !req.header("transfer-encoding").is_empty() || len.is_none() { Some("411 Length Required") } else { None };
@@ -124,15 +184,19 @@ pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
     // a project's file, and a share's: streamed off the disk, ranged (files/share.rs); never held whole in memory
     if req.route() == "/file" || req.route() == "/files/get" || req.route().starts_with("/s/") {
         let shared = req.route().starts_with("/s/");
-        if !shared && !hub.auth.allowed(&req) { s.write_all(&crate::files::share::refusal("401 Unauthorized", "this Backplane needs its pairing token")).await.ok(); s.shutdown().await.ok(); return Ok(()) }
+        if !shared {
+            if let Err(deny) = require_http_auth(hub, &req, HttpAuth::Standard, AuthReject::File) {
+                s.write_all(&deny).await.ok(); s.shutdown().await.ok(); return Ok(());
+            }
+        }
         let h = hub.arc();
         let r = if shared { crate::files::share::serve_share(&h, &mut s, crate::files::share::Who::Share, &req.peer.map(|p| p.ip().to_string()).unwrap_or_default(), &req).await } else if req.route() == "/file" { crate::files::share::serve_file(&h, &mut s, crate::files::share::Who::Native, &req).await } else { crate::files::share::serve_files_get(&h, &mut s, crate::files::share::Who::Native, &req).await };
         if r.is_ok() { s.shutdown().await.ok(); }
         return Ok(());
     }
     if matches!(req.method.as_str(), "GET" | "HEAD") && (req.route() == "/solidcraft-web" || req.route().starts_with("/solidcraft-web/")) {
-        if !hub.auth.allowed(&req) {
-            s.write_all(&crate::files::share::refusal("401 Unauthorized", "this Backplane needs its pairing token")).await.ok();
+        if let Err(deny) = require_http_auth(hub, &req, HttpAuth::Standard, AuthReject::File) {
+            s.write_all(&deny).await.ok();
             s.shutdown().await.ok();
             return Ok(());
         }
@@ -143,8 +207,8 @@ pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
         return Ok(());
     }
     if matches!(req.method.as_str(), "POST" | "PUT") && req.route() == "/solidcraft-web/save" {
-        if !hub.auth.allowed(&req) {
-            s.write_all(&response("401 Unauthorized", "application/json", "Cache-Control: private, no-store\r\n", b"{\"ok\":false,\"error\":\"this Backplane needs its pairing token\"}")).await.ok();
+        if let Err(deny) = require_http_auth(hub, &req, HttpAuth::Standard, AuthReject::Json) {
+            s.write_all(&deny).await.ok();
             crate::plat::net::refused_close(&mut s).await;
             return Ok(());
         }
@@ -214,24 +278,33 @@ pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
             let body = cbor::encode(&hello_body(&hub.cfg.version, &hub.cfg.commit, crate::copy::person_turn_allowed()));
             response("200 OK", "application/cbor", "", &body)
         }
-        "/client/capabilities" => if hub.auth.paired_request(&req) {
-            response("200 OK", "application/json", "Cache-Control: no-store\r\n", serde_json::to_string(&hub::capabilities())?.as_bytes())
-        } else { response("401 Unauthorized", "text/plain", "Cache-Control: no-store\r\n", b"paired authentication required") },
+        "/client/capabilities" => if req.method == "GET" {
+            match require_http_auth(hub, &req, HttpAuth::HeaderOrCookie, AuthReject::Capabilities) {
+                Ok(_) => response("200 OK", "application/json", "Cache-Control: no-store\r\n", serde_json::to_string(&hub::capabilities())?.as_bytes()),
+                Err(deny) => deny,
+            }
+        } else {
+            response("401 Unauthorized", "text/plain", "WWW-Authenticate: Bearer\r\nCache-Control: no-store\r\n", b"paired authentication required")
+        },
         // the address typed into a browser, and a pairing link (`/pair#invite=...`, whose invite stays in the fragment, which never reaches the hub): a plain page, nothing secret, no credential
         "/" | "/pair" if req.method == "GET" || req.method == "HEAD" => {
             let body = landing_page(&crate::net::botnet::name().await, &hub.cfg.version);
             response_for("200 OK", "text/html; charset=utf-8", "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n", if req.method == "HEAD" { b"" } else { body.as_bytes() })
         }
         other => match hub.http_for(other) {
-            // DEFAULT-DENY: the credential is checked here for every route unless its handler says `own_auth`
-            Some(h) if h.own_auth() || hub.auth.allowed(&req) => {
+            // DEFAULT-DENY: the credential is checked here through `require_http_auth` for every route unless its handler says `own_auth`
+            Some(h) => {
+                if !h.own_auth() {
+                    if let Err(deny) = require_http_auth(hub, &req, HttpAuth::Standard, AuthReject::Media) {
+                        s.write_all(&deny).await?; s.shutdown().await.ok(); return Ok(());
+                    }
+                }
                 let mut r = h.call_with(&hub.arc(), &req, hub.fresh_client()).await;
                 if matches!(other, "/far/log" | "/far/rpc" | "/far/push") {
                     crate::net::botnet::compress_reply(&mut r, req.header("accept-encoding"));
                 }
                 response_for(r.status, &r.ctype, &r.extra, &r.body)
             }
-            Some(_) => response_for("401 Unauthorized", "text/plain; charset=utf-8", &format!("Cache-Control: private, no-store\r\n{}", crate::files::serve::MEDIA_SECURITY_HEADERS), b"this Backplane needs its pairing token"),
             // The routes between the owner's machines (/far/rpc, /far/push, /far/log, /far/tunnel) are registered a moment after the hub
             // starts serving, once the mirrors are open (net::farhttp_start). A linked machine that asks in that moment is told "not yet",
             // which it tries again; "not found" would be the owner's answer, and a message held for this machine would be given up for good.
@@ -252,7 +325,7 @@ pub fn change_gap(cost: Duration) -> Duration { cost.clamp(Duration::from_millis
 pub async fn socket(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool) -> Result<()> {
     socket_inner(hub, s, cbor_wanted, String::new(), false, None, false).await
 }
-/// `token` is the credential the /ws upgrade presented (`Auth::credential`).
+/// `token` is the verified credential from `require_http_auth` (`AuthGrant.token`).
 /// `z`: the frame codec the request asked for and this hub has (wire/z.rs), None for frames as they are.
 pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token: String, local_view_socket: bool, z: Option<&'static str>, up: bool) -> Result<()> {
     let _ = s.set_nodelay(true);
@@ -431,23 +504,26 @@ pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()
         return crate::net::peerws::accept(hub, s, req, head_len).await;
     }
     if req.route() == "/ws" && req.header("upgrade").eq_ignore_ascii_case("websocket") {
-        if !hub.auth.allowed(&req) {
-            let mut sink = vec![0u8; head_len]; s.read_exact(&mut sink).await?;
-            s.write_all(&response("401 Unauthorized", "text/plain; charset=utf-8", "", b"this Backplane needs its pairing token")).await?; s.shutdown().await.ok(); return Ok(());
-        }
-        if req.param("data") == "1" { return crate::data::socket(hub, s, req.param("enc") == "json", Auth::credential(&req), req.header("host").to_string(), z::choose(&req.param("z"))).await } // the phone data API (docs/PHONE-DATA.md)
+        let grant = match require_http_auth(&hub, &req, HttpAuth::Standard, AuthReject::Plain) {
+            Ok(g) => g,
+            Err(deny) => {
+                let mut sink = vec![0u8; head_len]; s.read_exact(&mut sink).await?;
+                s.write_all(&deny).await?; s.shutdown().await.ok(); return Ok(());
+            }
+        };
+        if req.param("data") == "1" { return crate::data::socket(hub, s, req.param("enc") == "json", grant.token, req.header("host").to_string(), z::choose(&req.param("z"))).await } // the phone data API (docs/PHONE-DATA.md)
         let (view, mobile) = (req.param("view") == "1", req.param("mobile") == "1");
         // BACKPLANE_WS_DEBUG=1: what the client offers on the upgrade (does it ask for permessage-deflate?), once per connection, to stderr
         if std::env::var("BACKPLANE_WS_DEBUG").map_or(false, |v| v == "1") { eprintln!("ws upgrade: extensions={:?} user-agent={:?}", req.header("sec-websocket-extensions"), req.header("user-agent")) }
         if !view { // the plain wire stream: log, live, changes, deltas
-            return wire(hub, s, req.param("since").parse().unwrap_or(0), req.param("origin"), Auth::credential(&req)).await;
+            return wire(hub, s, req.param("since").parse().unwrap_or(0), req.param("origin"), grant.token).await;
         }
         if !mobile { // renderer web is dropped
             let mut sink = vec![0u8; head_len]; s.read_exact(&mut sink).await?;
             s.write_all(&response("400 Bad Request", "text/plain; charset=utf-8", "", b"this hub serves renderer mobile only")).await?; s.shutdown().await.ok(); return Ok(());
         }
         let local = local_view_socket(req.peer.is_some_and(|p| p.ip().is_loopback()), &req.headers);
-        return socket_inner(hub, s, req.param("enc") == "cbor", Auth::credential(&req), local, z::choose(&req.param("z")), req.param("up") == "1" && req.param("upv") == "2" && req.param("dict")==cbor::view_keys::version()).await;
+        return socket_inner(hub, s, req.param("enc") == "cbor", grant.token, local, z::choose(&req.param("z")), req.param("up") == "1" && req.param("upv") == "2" && req.param("dict")==cbor::view_keys::version()).await;
     }
     let mut sink = vec![0u8; head_len]; s.read_exact(&mut sink).await?;
     http(&hub, s, req).await

@@ -158,10 +158,7 @@ impl Peering {
 }
 
 fn bearer_or_cookie_or_query(r: &PReq) -> String {
-    let b = r.header("authorization");
-    if let Some(t) = b.strip_prefix("Bearer ") { return t.to_string() }
-    let c = r.header("cookie").split(';').find_map(|c| c.trim().strip_prefix("bp_token=").map(str::to_string)).unwrap_or_default();
-    if c.is_empty() { r.param("token") } else { c }
+    crate::auth::Auth::credential_from_parts(&r.headers, &r.target)
 }
 /// The address a hub that nobody can reach gives the machine it links to: "reach me over my reverse link" (net/alwayson/tunnel.rs). It is a
 /// well-formed address that never resolves (`.invalid`), so a call that does not go over the link fails at once instead of reaching anything.
