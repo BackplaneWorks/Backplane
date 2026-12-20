@@ -535,7 +535,14 @@ impl Enterprise {
         match fetch_policy(self.home(), base_url.to_string(), token.to_string()).await {
             PolicyFetch::Ok(resp) => {
                 let resolved = policy::resolve_policy(me_hints, Some(&resp), now_ms());
-                let tr = policy::set_active(&self.home(), resolved);
+                let home = self.home();
+                let tr = tokio::task::spawn_blocking(move || policy::set_active(&home, resolved))
+                    .await
+                    .unwrap_or(policy::PolicyTransition {
+                        privileges_dropped: false,
+                        seat_downgraded: false,
+                        vm_use_revoked: false,
+                    });
                 if tr.vm_use_revoked {
                     crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
                 }
@@ -543,7 +550,14 @@ impl Enterprise {
             }
             PolicyFetch::LegacyNotSupported => {
                 let resolved = policy::resolve_policy(me_hints, None, now_ms());
-                let tr = policy::set_active(&self.home(), resolved);
+                let home = self.home();
+                let tr = tokio::task::spawn_blocking(move || policy::set_active(&home, resolved))
+                    .await
+                    .unwrap_or(policy::PolicyTransition {
+                        privileges_dropped: false,
+                        seat_downgraded: false,
+                        vm_use_revoked: false,
+                    });
                 if tr.vm_use_revoked {
                     crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
                 }

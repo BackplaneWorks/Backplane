@@ -2898,9 +2898,10 @@ pub fn set_active(home: &Path, mut policy: ResolvedPolicy) -> PolicyTransition {
                 .into()
         };
     }
-    write_cache(home, &policy);
+    let policy_for_cache = policy.clone();
     g.insert(key, PolicyState::Active(policy));
     drop(g);
+    write_cache(home, &policy_for_cache);
     finish_initial_sync(home);
     PolicyTransition {
         privileges_dropped: dropped,
@@ -3096,6 +3097,29 @@ pub fn apply_to_picker(mut picker: Value, state: &PolicyState, provider: &str) -
     picker
 }
 
+fn strip_setting_synced_at(raw: &str) -> Option<Value> {
+    let mut v: Value = serde_json::from_str(raw.trim()).ok()?;
+    if let Some(res) = v.get_mut("resolved").and_then(Value::as_object_mut) {
+        res.remove("syncedAtMs");
+    }
+    Some(v)
+}
+
+/// True when two encoded `enterprise.policy` settings are semantically identical,
+/// ignoring the periodic refresh timestamp (`resolved.syncedAtMs`).
+pub fn setting_unchanged(prev: &str, encoded: &str) -> bool {
+    if prev == encoded {
+        return true;
+    }
+    if prev.trim().is_empty() || encoded.trim().is_empty() {
+        return false;
+    }
+    match (strip_setting_synced_at(prev), strip_setting_synced_at(encoded)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// Publish the current policy state into `hub.info` and (when `!copy::on()`) into the hub's
 /// lean state setting `enterprise.policy` so `present/` views stay in sync with zero IO.
 pub async fn publish_to_hub(hub: &std::sync::Arc<crate::hub::Hub>) {
@@ -3104,8 +3128,8 @@ pub async fn publish_to_hub(hub: &std::sync::Arc<crate::hub::Hub>) {
     hub.set_info(INFO_KEY, &summary).await;
     if !crate::copy::on() {
         let encoded = st.to_setting();
-        let prev = hub.setting(SETTING_KEY).await.unwrap_or_default();
-        if prev != encoded {
+        let prev = hub.setting_lean(SETTING_KEY).await.unwrap_or_default();
+        if !setting_unchanged(&prev, &encoded) {
             let at = crate::hub::now_ms() / 1000;
             let _ = hub
                 .commit(&json!({"$": "SettingSet", "key": SETTING_KEY, "value": encoded, "at": at}))
@@ -3745,5 +3769,75 @@ mod tests {
         );
 
         clear(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn publish_to_hub_skips_commit_when_only_synced_at_ms_changes() {
+        let dir = crate::plat::tmp::dir("ent-policy-noop");
+        let sec = super::super::Secrets {
+            url: "https://enterprise.example.com".into(),
+            token: "bpe_u_noop_test_tok".into(),
+            org_slug: "acme".into(),
+            email: "dev@example.com".into(),
+            org_name: "Acme".into(),
+            display_name: "Dev".into(),
+            expires_at: String::new(),
+        };
+        super::super::write_secrets(&dir, &sec).unwrap();
+        clear(&dir);
+        let hub = crate::hub::Hub::start(
+            crate::hub::Cfg {
+                home: dir.to_path_buf(),
+                version: "0.1.0-dev".into(),
+                commit: "c".into(),
+                listen: "x".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+
+        let resp = parse_policy_response(&sample_policy_json().to_string()).unwrap();
+        let pol1 = resolve_policy(None, Some(&resp), 1_700_000_000_000);
+        set_active(&dir, pol1);
+        publish_to_hub(&hub).await;
+        let len_after_first = hub.store.len();
+        let info1: Value = serde_json::from_str(hub.info_now()[INFO_KEY].as_str().unwrap()).unwrap();
+        assert_eq!(info1["syncedAtMs"], 1_700_000_000_000u64);
+
+        // 5-minute refresh with identical policy and only syncedAtMs advanced:
+        // hub.info updates to the fresh syncedAtMs, while events.jsonl gets ZERO commits!
+        let pol2 = resolve_policy(None, Some(&resp), 1_700_000_300_000);
+        assert!(setting_unchanged(
+            &PolicyState::Active(pol2.clone()).to_setting(),
+            &hub.setting(SETTING_KEY).await.unwrap()
+        ));
+        set_active(&dir, pol2);
+        publish_to_hub(&hub).await;
+        assert_eq!(
+            hub.store.len(),
+            len_after_first,
+            "syncedAtMs-only refresh must not append a duplicate enterprise.policy SettingSet"
+        );
+        let info2: Value = serde_json::from_str(hub.info_now()[INFO_KEY].as_str().unwrap()).unwrap();
+        assert_eq!(info2["syncedAtMs"], 1_700_000_300_000u64);
+
+        // Semantic policy change (e.g. maxEffort tightened) MUST commit immediately!
+        let mut v_changed = sample_policy_json();
+        v_changed["governancePolicy"]["maxEffort"] = json!("low");
+        let resp_changed = parse_policy_response(&v_changed.to_string()).unwrap();
+        let pol3 = resolve_policy(None, Some(&resp_changed), 1_700_000_600_000);
+        set_active(&dir, pol3);
+        publish_to_hub(&hub).await;
+        assert_eq!(
+            hub.store.len(),
+            len_after_first + 1,
+            "semantic enterprise.policy change must commit immediately"
+        );
+
+        clear(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
