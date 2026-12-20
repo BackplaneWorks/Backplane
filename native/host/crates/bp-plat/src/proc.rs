@@ -193,12 +193,11 @@ fn hub_only_present() -> Vec<std::ffi::OsString> { std::env::vars_os().map(|(k, 
 
 fn dead(program: &str, why: &str) -> String { eprintln!("{why}"); format!("/nonexistent/backplane-copy-refused/{}", program.rsplit('/').next().unwrap_or(program)) }
 
-/// `tokio::process::Command::new`, gated.
-pub fn tokio_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> tokio::process::Command {
+fn tokio_cmd_inner<S: AsRef<OsStr>>(kind: Kind, program: S, lower_qos: bool) -> tokio::process::Command {
     let p = program.as_ref().to_string_lossy().into_owned();
     let mut c = match refusal(kind, &p) { None => { let (prog, pre) = crate::plat::hub::launch(program.as_ref()); let mut c = tokio::process::Command::new(prog); c.args(pre); c } Some(why) => tokio::process::Command::new(dead(&p, &why)) };
     crate::plat::proc::default_signals_tokio(&mut c);
-    if background_qos(kind) { crate::plat::proc::lower_priority_tokio(&mut c); }
+    if lower_qos && background_qos(kind) { crate::plat::proc::lower_priority_tokio(&mut c); }
     // Windows: no console window for what the hub starts, whether or not the hub has a console to share (a guard's, a task's); own_group keeps it
     #[cfg(windows)] c.creation_flags(crate::plat::proc::NO_WINDOW | if background_qos(kind) { crate::plat::proc::BELOW_NORMAL_PRIORITY_CLASS } else { 0 });
     if scrubbed(kind) { for k in hub_only_present() { c.env_remove(k); } }
@@ -207,6 +206,33 @@ pub fn tokio_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> tokio::process::Com
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
     for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
     c
+}
+
+/// `tokio::process::Command::new`, gated.
+pub fn tokio_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> tokio::process::Command {
+    tokio_cmd_inner(kind, program, true)
+}
+
+/// `tokio_cmd` for lightweight short-lived probes (usage, quota, models, version, auth status)
+/// that must keep exact `Kind` copy-refusal, `HUB_ONLY` env scrubbing, and Windows `NO_WINDOW`,
+/// but omit Unix `pre_exec` priority lowering so Linux stays on fast `posix_spawn`/`vfork`
+/// instead of a 14–21 ms whole-hub `fork()` taking kernel `mmap_lock` in write mode.
+#[allow(dead_code)] // bp-plot includes this file
+pub fn tokio_cmd_probe<S: AsRef<OsStr>>(kind: Kind, program: S) -> tokio::process::Command {
+    tokio_cmd_inner(kind, program, false)
+}
+
+/// Spawn a `tokio::process::Command` on the blocking thread pool (entering the current Tokio runtime)
+/// so even if a `pre_exec` hook forces `fork()`, it never stalls a Tokio async worker thread.
+#[allow(dead_code)] // bp-plot includes this file
+pub async fn spawn_off_worker(mut c: tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    let handle = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let _g = handle.enter();
+        c.spawn()
+    })
+    .await
+    .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?
 }
 /// `tokio_cmd`, in a memory scope of its own when `wrap` is given (memscope.rs: systemd-run's arguments, the program after them). A refused
 /// program is never wrapped. The caller raises its oom_score_adj (memscope::raise_oom).
@@ -1344,6 +1370,16 @@ mod tests {
         assert!(child_nice >= 10 && child_nice >= parent_nice, "Shell child nice={child_nice} parent={parent_nice}");
         let local_nice = nice_of(Kind::Local).await;
         assert_eq!(local_nice, parent_nice, "Local child keeps parent nice");
+        // Probe commands skip Unix pre_exec nice-lowering so Linux stays on fast posix_spawn/vfork.
+        let mut probe_child = spawn_off_worker({
+            let mut c = tokio_cmd_probe(Kind::Agent, "sh");
+            c.stdin(std::process::Stdio::piped());
+            c
+        }).await.unwrap();
+        let probe_nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, probe_child.id().unwrap() as _) };
+        drop(probe_child.stdin.take());
+        assert!(wait(&mut probe_child).await.unwrap().success());
+        assert_eq!(probe_nice, parent_nice, "tokio_cmd_probe keeps parent nice (no pre_exec fork)");
     }
 
     #[test]

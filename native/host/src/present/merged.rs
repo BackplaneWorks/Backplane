@@ -435,9 +435,8 @@ impl CachedMerged {
             if std::ptr::eq(s, st) { return Some(0); }
             far.iter().position(|(_, f)| std::ptr::eq(*f, s)).map(|i| (i + 1) as u16)
         };
-        let bytes = list.iter().flat_map(|p| &p.threads)
-            .map(|t| t.id.len() + if t.src.is_none() { t.title.len() } else { 0 }).sum();
-        let mut id_arena = String::with_capacity(bytes);
+        let est_threads: usize = list.iter().map(|p| p.threads.len()).sum();
+        let mut id_arena = String::with_capacity(est_threads.saturating_mul(20));
         let mut machines_table: Vec<String> = vec![String::new()];
         let mut status_table: Vec<String> = vec![String::new()];
         let intern = |table: &mut Vec<String>, s: &str| -> u16 {

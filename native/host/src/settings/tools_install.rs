@@ -452,9 +452,12 @@ pub fn codex_repair_plan(tools: &Path, os: &str, arch: &str, installed_version: 
 pub(crate) async fn repair_codex_in(hub: &Arc<Hub>, tools: &Path, os: &str, tag: &str, bundle: CodexBundle, path_override: Option<&std::ffi::OsStr>) -> Result<bool, String> {
     if crate::copy::on() || !codex_needs_companion_repair(tools, os) { return Ok(false) }
     let codex_path = tools.join(codex_binary_name(os));
-    let mut ver_cmd = crate::proc::tokio_cmd(crate::proc::Kind::Agent, &codex_path);
+    let mut ver_cmd = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, &codex_path);
     ver_cmd.arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let installed_version = match tokio::time::timeout(std::time::Duration::from_secs(10), ver_cmd.output()).await {
+    let installed_version = match tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let child = crate::proc::spawn_off_worker(ver_cmd).await?;
+        child.wait_with_output().await
+    }).await {
         Ok(Ok(o)) if o.status.success() => {
             let out = String::from_utf8_lossy(&o.stdout);
             Some(if out.trim().is_empty() { String::from_utf8_lossy(&o.stderr).into_owned() } else { out.into_owned() })

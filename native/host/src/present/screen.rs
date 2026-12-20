@@ -13,13 +13,13 @@ use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, sync::{Arc, OnceLock, Weak}};
 
 /// Fine-grained stamp for `merged_projects_in` / `join_full_with_merged_reg`:
-/// ignores high-frequency non-topology events (assistant messages, `ActivityLogged`, `UsageSet`, settings, etc.).
+/// ignores high-frequency non-topology events (assistant messages, `ActivityLogged`, `UsageSet`, settings,
+/// and hidden/scratch/chats/mail-run thread creations that `merged_projects_core` skips).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct JoinStateStamp {
     ptr: usize,
     join_rev: u64,
     projects: usize,
-    threads: usize,
 }
 impl JoinStateStamp {
     fn of(st: &State) -> Self {
@@ -27,7 +27,6 @@ impl JoinStateStamp {
             ptr: st as *const State as usize,
             join_rev: st.join_rev,
             projects: st.projects.len(),
-            threads: st.threads.len(),
         }
     }
 }
@@ -1120,13 +1119,25 @@ impl Recent {
             import_v014: import_v014.as_ref(),
             ..ViewEnv::default()
         };
-        // Ensure any uncached project roots and hardware-folder flags are resolved off `state.read`
-        // before `present.recent.join` / `present.sections` / `present.timeline`, and trigger
+        // Ensure any uncached project roots, hardware-folder flags, viewed-thread skill index,
+        // and already-loaded page `linkable` entries are resolved off `state.read` before
+        // `present.recent.join` / `present.sections` / `present.timeline`, and trigger
         // stale-while-revalidate background refresh when due, so `lock.hold.state.read` never stalls
-        // on synchronous disk / `.git/config` / KiCad directory walks.
+        // on synchronous disk / `.git/config` / KiCad / skill / file-link walks.
+        let viewed_thread = match text(&params["target"], "kind") {
+            "thread" => Some(text(&params["target"], "id")),
+            "bot" => params["botPage"]["thread"].as_str(),
+            _ => None,
+        }
+        .filter(|t| !t.is_empty());
+        if let Some(rows) = params.get("page").and_then(|p| p.get("rows")).and_then(Value::as_array) {
+            crate::files::share::warm_linkable_page_rows(rows);
+        } else if let Some(th) = viewed_thread {
+            super::thread::warm_cached_page_linkable_if_loaded(th);
+        }
         let roots_due = crate::mirror::roots_cache_due();
         let hw_due = super::sections::hardware_cache_due();
-        if let Some((missing_roots, missing_hw, all_roots)) = policies.with_state(|st| {
+        if let Some((missing_roots, missing_hw, all_roots, missing_skill_cwd)) = policies.with_state(|st| {
             let missing = crate::mirror::missing_project_roots(
                 st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
             );
@@ -1138,8 +1149,15 @@ impl Recent {
             } else {
                 Vec::new()
             };
-            (missing, missing_hw, all)
+            let missing_skill_cwd = viewed_thread.and_then(|th| {
+                let cwd = crate::session::composer::mention::thread_skill_facts(st, th).0;
+                (!cwd.is_empty() && !crate::agents::skills::popup_index_cached(&cwd)).then_some(cwd)
+            });
+            (missing, missing_hw, all, missing_skill_cwd)
         }) {
+            if let Some(cwd) = missing_skill_cwd {
+                let _ = crate::agents::skills::popup_index(&cwd);
+            }
             if !missing_roots.is_empty() {
                 crate::mirror::warm_missing_roots(&missing_roots);
             }
@@ -1400,7 +1418,10 @@ fn merged_list_with_reg<'a>(st: &'a State, far: &[(String, &'a State)], m: &crat
     let root_meta = crate::mirror::origins_and_rels_of_roots(&local_roots);
     let local_origin = |r: &str| root_meta.get(r).map(|(o, _)| o.clone()).unwrap_or_default();
     let local_rel = |r: &str| root_meta.get(r).map(|(_, rel)| rel.clone()).unwrap_or_default();
-    let mut list = super::merged::merged_projects_in(st, far, &|n| m.mark(n)["away"] == true, &|id| m.origin(id), &|id| m.rel(id), &here, reg, &local_origin, &local_rel);
+    // Precompute `away` flags once per linked machine (avoiding repeated mirror mutex locks + JSON mark allocations per project).
+    let away_map: crate::state::FastMap<&str, bool> = far.iter().map(|(n, _)| (n.as_str(), m.mark(n)["away"] == true)).collect();
+    let away = |n: &str| away_map.get(n).copied().unwrap_or_else(|| m.mark(n)["away"] == true);
+    let mut list = super::merged::merged_projects_in(st, far, &away, &|id| m.origin(id), &|id| m.rel(id), &here, reg, &local_origin, &local_rel);
     crate::mirror::live_chips_all(m, &mut list); // (a linked machine whose history has not come yet is on, not off)
     list
 }
@@ -8994,6 +9015,209 @@ mod selected_thread_tests {
             tl_before_ms / tl_after_ms.max(1e-6),
             bfs_ms / swr_ms.max(1e-6),
             join_cold_ms / join_warm_ms.max(1e-6),
+        );
+    }
+
+    #[test]
+    fn join_rev_ignores_hidden_chats_scratch_and_mail_run_threads() {
+        let mut st = State::new();
+        st.lean = true;
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/tmp/p1","at":10})));
+        let jr0 = st.join_rev;
+        // Hidden/non-project threads skipped by merged_projects_core must NOT bump join_rev.
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"c1","project":"chats","title":"Chat","env":"local","provider":"claude","model":"","branch":"","worktree":"","at":11})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"s1","project":"scratch","title":"Scratch","env":"local","provider":"claude","model":"","branch":"","worktree":"","at":12})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"mailcoord-123","project":"p1","title":"Mail","env":"local","provider":"claude","model":"","branch":"","worktree":"","at":13})));
+        assert!(st.apply(&json!({"$":"RunSet","thread":"mailcoord-123","run":"r1","at":14})));
+        assert!(st.apply(&json!({"$":"ThreadDeleted","id":"c1","at":15})));
+        assert_eq!(st.join_rev, jr0, "chats/scratch/mail-run thread lifecycle must not bump join_rev");
+        // A real project thread MUST bump join_rev.
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Real","env":"local","provider":"claude","model":"","branch":"","worktree":"","at":16})));
+        assert_ne!(st.join_rev, jr0, "real project ThreadCreated must bump join_rev");
+    }
+
+    /// Comprehensive before/after benchmark for the 3 live dev-profile hotspots:
+    /// 1. `tokio_cmd(Kind::Agent)` (pre_exec fork) vs `tokio_cmd_probe(Kind::Agent)` (posix_spawn) with resident heap
+    /// 2. `present.timeline` 32-row page: cold linkable vs pre-warmed + lazy CachedPageSource HIT + post-trim 1-row append
+    /// 3. `present.recent.join` (`join_full_with_merged_reg` + `CachedMerged::from_merged`) at 12,133 threads / 101 projects / 163,468 settings
+    #[ignore]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn perf_fork_timeline_window_bench() {
+        use std::time::Instant;
+
+        // 1. Fork (tokio_cmd with pre_exec) vs posix_spawn (tokio_cmd_probe) with 256 MB resident memory
+        let mut resident: Vec<u8> = vec![0u8; 256 << 20];
+        for i in (0..resident.len()).step_by(4096) {
+            resident[i] = (i & 0xff) as u8;
+        }
+        std::hint::black_box(resident.as_slice());
+
+        #[cfg(unix)]
+        let (fork_ms, probe_ms) = {
+            let iters = 20usize;
+            // Warmup
+            let _ = crate::proc::tokio_cmd(crate::proc::Kind::Agent, "/bin/true").status().await;
+            let _ = crate::proc::spawn_off_worker(crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, "/bin/true")).await.unwrap().wait().await;
+
+            let t0 = Instant::now();
+            for _ in 0..iters {
+                let mut child = crate::proc::tokio_cmd(crate::proc::Kind::Agent, "/bin/true").spawn().unwrap();
+                let _ = child.wait().await;
+            }
+            let fork_ms = t0.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+            let t1 = Instant::now();
+            for _ in 0..iters {
+                let mut child = crate::proc::spawn_off_worker(crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, "/bin/true")).await.unwrap();
+                let _ = child.wait().await;
+            }
+            let probe_ms = t1.elapsed().as_secs_f64() * 1e3 / iters as f64;
+            (fork_ms, probe_ms)
+        };
+        #[cfg(not(unix))]
+        let (fork_ms, probe_ms): (f64, f64) = (0.0, 0.0);
+        drop(resident);
+
+        // 2. present.timeline: 32-row rich markdown page (cold linkable vs pre-warmed, lazy hit, post-trim miss)
+        let dir = crate::plat::tmp::dir("perf-3h-tl");
+        std::fs::write(dir.join("main.rs"), "fn main() {}\n").unwrap();
+        let mut st_tl = State::new();
+        st_tl.lean = true;
+        let base_at: u64 = 1_780_000_000;
+        st_tl.apply(&json!({"$":"ProjectCreated","id":"p1","title":"App","root":dir.to_string_lossy(),"at":base_at}));
+        st_tl.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Main","provider":"claude","model":"opus","at":base_at}));
+        let mut rows: Vec<Value> = Vec::with_capacity(32);
+        for i in 0..32usize {
+            let role = if i % 2 == 0 { "user" } else { "assistant" };
+            let text = if role == "assistant" {
+                format!(
+                    "## Step {i}\nChecked `{}/main.rs` and `{}/missing_{i}.rs`.\n\n```rust\nfn step_{i}() -> usize {{ {} }}\n```\n- Verified item {i}\n- Next check #42",
+                    dir.display(),
+                    dir.display(),
+                    i * 7
+                )
+            } else {
+                format!("Please inspect step {i} in {}/main.rs", dir.display())
+            };
+            rows.push(json!([
+                (i + 1).to_string(),
+                (i + 1).to_string(),
+                format!("m-{i}"),
+                "t1",
+                "",
+                "msg",
+                role,
+                "",
+                text,
+                (base_at + i as u64 + 1).to_string()
+            ]));
+        }
+        let fp = super::super::thread::fingerprint_rows(&rows, false);
+        let pj_arc = Arc::new(json!({
+            "thread": "t1",
+            "rows": rows,
+            "pageSize": 32,
+            "backendBefore": false,
+        }));
+        let stub_params = json!({
+            "now": (base_at + 120) * 1000,
+            "page": {
+                "thread": "t1",
+                "before": 0,
+                "backendBefore": false,
+                "_fp": fp.to_json(),
+                "_fpBb": false,
+                "pageSize": 32,
+            },
+            "window": {"remaining": 0},
+            "session": {"info": {}, "drafts": {}},
+            "hubInfo": {},
+        });
+        let session = json!({"info": {}, "drafts": {}});
+        let hub_info = json!({});
+
+        // Pre-warm linkable off-lock
+        crate::files::share::warm_linkable_page_rows(pj_arc["rows"].as_array().unwrap());
+        super::super::thread::clear_timeline_cache_for_test();
+        let _g = super::super::thread::CachedPageGuard::set(Some(Arc::clone(&pj_arc)));
+        let t_tl_cold = Instant::now();
+        let _ = super::super::thread::thread_object_checked_with_session_and_info_defer(
+            &st_tl, "h", "t1", &stub_params, &session, &hub_info, "", false, true,
+        ).unwrap();
+        let tl_cold_ms = t_tl_cold.elapsed().as_secs_f64() * 1e3;
+        drop(_g);
+
+        // Measure TimelineCache HIT with lazy CachedPageSource (zero page_json load)
+        let lazy_loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ll = Arc::clone(&lazy_loads);
+        let pj_for_lazy = Arc::clone(&pj_arc);
+        let _g_lazy = super::super::thread::CachedPageGuard::set_source(Some(
+            super::super::thread::CachedPageSource::lazy("t1".into(), move || {
+                ll.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Arc::clone(&pj_for_lazy)
+            }),
+        ));
+        let hit_iters = 200usize;
+        let t_tl_hit = Instant::now();
+        for _ in 0..hit_iters {
+            std::hint::black_box(
+                super::super::thread::thread_object_checked_with_session_and_info_defer(
+                    &st_tl, "h", "t1", &stub_params, &session, &hub_info, "", false, true,
+                ).unwrap(),
+            );
+        }
+        let tl_hit_ms = t_tl_hit.elapsed().as_secs_f64() * 1e3 / hit_iters as f64;
+        assert_eq!(lazy_loads.load(std::sync::atomic::Ordering::SeqCst), 0, "lazy page_json must never load on HIT");
+        drop(_g_lazy);
+
+        // Measure post-trim 1-row append (TimelineCache miss after release_hot_processed_blocks)
+        super::super::thread::release_hot_processed_blocks();
+        let mut rows2 = pj_arc["rows"].as_array().unwrap().clone();
+        rows2.remove(0);
+        rows2.push(json!(["33", "33", "m-32", "t1", "", "msg", "assistant", "", "Final update for step 32.", (base_at + 40).to_string()]));
+        let fp2 = super::super::thread::fingerprint_rows(&rows2, false);
+        let pj2 = Arc::new(json!({"thread": "t1", "rows": rows2, "pageSize": 32, "backendBefore": false}));
+        let stub2 = json!({
+            "now": (base_at + 125) * 1000,
+            "page": {"thread": "t1", "before": 0, "backendBefore": false, "_fp": fp2.to_json(), "_fpBb": false, "pageSize": 32},
+            "window": {"remaining": 0},
+            "session": {"info": {}, "drafts": {}},
+            "hubInfo": {},
+        });
+        let _g2 = super::super::thread::CachedPageGuard::set(Some(pj2));
+        let t_tl_post_trim = Instant::now();
+        let _ = super::super::thread::thread_object_checked_with_session_and_info_defer(
+            &st_tl, "h", "t1", &stub2, &session, &hub_info, "", false, true,
+        ).unwrap();
+        let tl_post_trim_ms = t_tl_post_trim.elapsed().as_secs_f64() * 1e3;
+        drop(_g2);
+
+        // 3. present.recent.join (join_full_with_merged_reg + CachedMerged::from_merged) at 12,133 threads / 101 projects / 163,468 settings
+        let mut st_big = State::new();
+        st_big.lean = true;
+        for p in 0..101usize {
+            st_big.apply(&json!({"$": "ProjectCreated", "id": format!("p{p}"), "title": format!("Proj {p}"), "root": "", "at": 1000 + p as u64}));
+        }
+        for t in 0..12_133usize {
+            st_big.apply(&json!({"$": "ThreadCreated", "id": format!("t{t}"), "project": format!("p{}", t % 101), "title": format!("Thread {t}"), "env": "local", "provider": "claude", "model": "", "branch": "", "worktree": "", "at": 2000 + t as u64}));
+        }
+        for s in 0..163_468usize {
+            st_big.settings.insert(format!("k.{s:06}"), "1".into());
+        }
+        let m = crate::mirror::Mirrors::default();
+        let join_iters = 10usize;
+        let t_join = Instant::now();
+        for _ in 0..join_iters {
+            let (j, mm) = join_full_with_merged_reg(&st_big, &[], &m, &[]);
+            let cm = super::super::merged::CachedMerged::from_merged(&mm, &st_big, &[]);
+            std::hint::black_box((j, cm));
+        }
+        let join_ms = t_join.elapsed().as_secs_f64() * 1e3 / join_iters as f64;
+
+        let _ = std::fs::remove_dir_all(&dir);
+        eprintln!(
+            "PERF_3_HOTSPOTS:\n  1. spawn (256MB RSS): tokio_cmd(fork)={fork_ms:.3}ms vs tokio_cmd_probe(posix_spawn)={probe_ms:.3}ms ({:.1}x)\n  2. present.timeline (32r): cold={tl_cold_ms:.3}ms | lazy_hit={tl_hit_ms:.4}ms (0 page_json loads) | post_trim_append={tl_post_trim_ms:.3}ms\n  3. present.recent.join (101p/12133t/163468s + CachedMerged): {join_ms:.3}ms",
+            fork_ms / probe_ms.max(1e-6),
         );
     }
 }

@@ -689,18 +689,36 @@ fn liveness_sidebar_fields(raw: &str) -> (bool, std::borrow::Cow<'_, str>) {
 /// `ThreadArchived`, `ThreadSettled`, `ThreadUnsettled`) do NOT invalidate `JoinKey` because `CachedMerged::hydrate`
 /// reads live `title`, `activity`, `pinned`, and `archived` directly from `State::threads` and re-sorts only the
 /// affected project if needed.
+/// Whether `kind` + `e` can affect `merged_projects_in` / `join_full_with_merged_reg`.
+/// Skips `scratch`, `chats`, and `is_mail_run_id` threads which `merged_projects_core` always excludes.
 #[inline]
-fn event_affects_join(kind: &str) -> bool {
-    matches!(
-        kind,
-        "ProjectCreated"
-            | "ProjectRemoved"
-            | "ThreadCreated"
-            | "ThreadProjectSet"
-            | "ThreadDeleted"
-            | "ThreadMerged"
-            | "RunSet"
-    )
+fn is_hidden_join_project(proj: &str) -> bool {
+    proj == "scratch" || proj == "chats" || proj.ends_with("~chats") || proj.ends_with("~scratch")
+}
+
+#[inline]
+fn event_affects_join_for(st: &State, kind: &str, e: &Value) -> bool {
+    match kind {
+        "ProjectCreated" | "ProjectRemoved" | "ThreadProjectSet" | "ThreadMerged" => true,
+        "ThreadCreated" => {
+            let proj = s(e, "project").unwrap_or("");
+            let id = s(e, "id").unwrap_or("");
+            !is_hidden_join_project(proj) && !is_mail_run_id(id)
+        }
+        "ThreadDeleted" => {
+            let id = s(e, "id").or_else(|| s(e, "thread")).unwrap_or("");
+            if is_mail_run_id(id) { return false }
+            st.threads.get(id).map_or(true, |t| {
+                !is_hidden_join_project(&t.project) && (t.pebble_bits & PB_RUN) == 0
+            })
+        }
+        "RunSet" => {
+            let id = s(e, "thread").or_else(|| s(e, "id")).unwrap_or("");
+            if is_mail_run_id(id) { return false }
+            st.threads.get(id).map_or(true, |t| !is_hidden_join_project(&t.project))
+        }
+        _ => false,
+    }
 }
 
 /// Conservative skip-list of events proven never to mutate fields read by `SidebarSnap` or `InvariantEntry`
@@ -1262,7 +1280,7 @@ impl State {
             Some(sidebar_skip) => {
                 self.seq += 1;
                 self.rev = self.rev.wrapping_add(1);
-                if event_affects_join(kind) {
+                if event_affects_join_for(self, kind, e) {
                     self.join_rev = self.join_rev.wrapping_add(1);
                 }
                 if matches!(kind, "RoomSet" | "RoomDeleted") {

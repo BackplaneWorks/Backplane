@@ -110,10 +110,20 @@ fn claude_code_error(url: &str, code: &str) -> &'static str {
 /// A provider CLI's spawn, again for a moment when exec says ETXTBSY: a CLI written just before it runs (an update in place, a test's stand-in) is "busy" while any
 /// fork made in that instant still holds the writer's descriptor, until that fork execs or exits. Under load other threads fork all the time, and the sign-in
 /// failed with "could not start" (accounts_io tests in parallel: 3 of 24 runs before, 0 of 88 after, one ETXTBSY retry seen).
-async fn spawn(c: &mut tokio::process::Command) -> std::io::Result<Child> {
+async fn spawn(mut c: tokio::process::Command) -> std::io::Result<Child> {
     let mut n = 0;
+    let handle = tokio::runtime::Handle::current();
     loop {
-        match c.spawn() {
+        let h = handle.clone();
+        let (cmd, res) = tokio::task::spawn_blocking(move || {
+            let _g = h.enter();
+            let r = c.spawn();
+            (c, r)
+        })
+        .await
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+        c = cmd;
+        match res {
             Err(e) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY) && n < 40 => { n += 1; if cfg!(test) { eprintln!("accounts_io: ETXTBSY on spawn, retry {n}") } tokio::time::sleep(Duration::from_millis(25)).await }
             r => { if let Err(e) = &r { if cfg!(test) { eprintln!("accounts_io: spawn {:?} failed: {e} (os {:?})", c.as_std().get_program(), e.raw_os_error()) } } return r }
         }
@@ -416,11 +426,11 @@ fn stranded_store(root: &Path, p: &Profile) -> Option<String> {
 struct Rpc { stdin: ChildStdin, next: u64, pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, ()>>>>>, notes: mpsc::UnboundedReceiver<Value>, child: Child }
 impl Rpc {
     async fn open(prog: &Path, env: &[(String, String)], named: bool) -> Result<Rpc, ()> {
-        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Agent, prog);
+        let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, prog);
         c.args(["-c", "cli_auth_credentials_store=\"file\"", "-c", "features.daemon_auto_start=false", "-c", "analytics.enabled=false", "app-server", "--listen", "stdio://"]);
         apply_env(&mut c, env, named);
         c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
-        let mut child = spawn(&mut c).await.map_err(|_| ())?;
+        let mut child = spawn(c).await.map_err(|_| ())?;
         let (stdin, stdout) = (child.stdin.take().ok_or(())?, child.stdout.take().ok_or(())?);
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, ()>>>>> = Default::default();
         let (tx, notes) = mpsc::unbounded_channel();
@@ -667,10 +677,10 @@ impl Accounts {
     /// account's job for ever). On expiry the child is killed and this is an error; the child is killed on drop too, so a cancelled caller leaves none.
     async fn cli_within(&self, limit: Duration, p: Option<&Profile>, program: &str, args: &[&str]) -> Result<(i32, Value), ()> {
         let prog = (self.resolve)(program).map_err(|_| ())?;
-        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Agent, &prog);
+        let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, &prog);
         c.args(args); c.current_dir(&self.root); apply_env(&mut c, &self.environment(p)?, p.is_some());
         c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
-        let mut child = spawn(&mut c).await.map_err(|_| ())?;
+        let mut child = spawn(c).await.map_err(|_| ())?;
         let mut out = child.stdout.take().ok_or(())?;
         let mut buf = Vec::new();
         let ran = tokio::time::timeout(limit, async {
@@ -691,11 +701,11 @@ impl Accounts {
     }
     async fn claude_read_with(&self, p: Option<&Profile>, want: &str, read_limit: Duration, exit_grace: Duration) -> Result<Value, String> {
         let prog = (self.resolve)("claude").map_err(|_| "The Claude CLI was not found on this machine.".to_string())?;
-        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Agent, &prog);
+        let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, &prog);
         c.args(claude_pre(p)); c.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]);
         c.current_dir(&self.root); apply_env(&mut c, &self.environment(p).map_err(|_| "This account's private folder could not be verified.".to_string())?, p.is_some());
         c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
-        let mut child = spawn(&mut c).await.map_err(|_| "The Claude CLI could not be started.".to_string())?;
+        let mut child = spawn(c).await.map_err(|_| "The Claude CLI could not be started.".to_string())?;
         let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             crate::proc::kill_wait(child, Duration::from_secs(2)).await;
             return Err("The Claude CLI could not be started.".to_string());
@@ -1337,12 +1347,12 @@ impl Accounts {
             self.run_setup_token(&aid, cand, cmds, deadline).await
         } else {
             let Ok(prog) = (self.resolve)("claude") else { return self.cancel(&aid, "failed", "cli_start") };
-            let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Agent, &prog);
+            let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, &prog);
             c.args(["auth", "login", "--claudeai"]);
             let Ok(mut env) = self.environment(Some(&cand)) else { return self.cancel(&aid, "failed", "cli_start") }; env.push(("BROWSER".into(), "/bin/true".into())); // the CLI prints its own authorization link; no browser is opened here
             apply_env(&mut c, &env, true);
             c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
-            let Ok(mut child) = spawn(&mut c).await else { return self.cancel(&aid, "failed", "cli_start") };
+            let Ok(mut child) = spawn(c).await else { return self.cancel(&aid, "failed", "cli_start") };
             let (mut stdin, so, se) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
             let (otx, mut orx) = mpsc::unbounded_channel::<Vec<u8>>();
             let readers: [Box<dyn tokio::io::AsyncRead + Unpin + Send>; 2] = [Box::new(so), Box::new(se)];

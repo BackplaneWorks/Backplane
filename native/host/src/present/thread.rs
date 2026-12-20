@@ -1373,6 +1373,7 @@ struct CachedTimeline {
     watched_projects: Vec<super::mailpush::ProjectWatch>,
     has_refs: bool,
     ref_rev: u64,
+    watched_linkable_ver: Option<u64>,
     has_timed_io: bool,
     built_at: std::time::Instant,
 }
@@ -1388,6 +1389,7 @@ fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State, projects: &s
     let idx = guard.iter().position(|e| {
         if !lookup.matches(&e.key) { return false; }
         if e.has_timed_io && e.built_at.elapsed() >= TIMELINE_IO_TTL { return false; }
+        if e.watched_linkable_ver.is_some_and(|v| v != crate::files::share::linkable_version()) { return false; }
         if e.has_refs && e.ref_rev != st.ref_rev { return false; }
         if !e.watched_projects.iter().all(|w| projects.unchanged(w)) { return false; }
         for (sk, sv) in &e.watched_settings {
@@ -1442,20 +1444,20 @@ struct ProcessedBlocksCache {
     /// Bounded hot-decoded tier (cleared by `crate::retained::release_buffers()` / `trim_when_idle()`)
     /// so active/streaming pages avoid repeating `serde_json::from_slice` on unchanged entries during
     /// `TimelineCache` misses.
-    hot: crate::retained::Cache<ProcessedBlocksKey, (Vec<Value>, bool, std::time::Instant), PROCESSED_HOT_CAP, PROCESSED_HOT_BYTES>,
+    hot: crate::retained::Cache<ProcessedBlocksKey, (std::sync::Arc<Vec<Value>>, bool, std::time::Instant), PROCESSED_HOT_CAP, PROCESSED_HOT_BYTES>,
     /// Compact cold byte tier kept across idle trims.
     cold: crate::retained::Cache<ProcessedBlocksKey, (std::sync::Arc<[u8]>, bool, std::time::Instant), 512, { 512 << 10 }>,
 }
 
 impl ProcessedBlocksCache {
-    fn get_hot(&mut self, key: ProcessedBlocksKey) -> Option<(Vec<Value>, bool)> {
+    fn get_hot(&mut self, key: ProcessedBlocksKey) -> Option<(std::sync::Arc<Vec<Value>>, bool)> {
         let (blocks, io, _) = self.hot.get_if(key, |(_, io, at)| !io || at.elapsed() < TIMELINE_IO_TTL)?;
         Some((blocks, io))
     }
     fn get_cold(&mut self, key: ProcessedBlocksKey) -> Option<(std::sync::Arc<[u8]>, bool, std::time::Instant)> {
         self.cold.get_if(key, |(_, io, at)| !io || at.elapsed() < TIMELINE_IO_TTL)
     }
-    fn put_hot(&mut self, key: ProcessedBlocksKey, blocks: Vec<Value>, weight: usize, has_timed_io: bool, at: std::time::Instant) {
+    fn put_hot(&mut self, key: ProcessedBlocksKey, blocks: std::sync::Arc<Vec<Value>>, weight: usize, has_timed_io: bool, at: std::time::Instant) {
         self.hot.evict(&key);
         let cost = key.len.max(weight);
         if cost <= PROCESSED_HOT_ITEM_MAX {
@@ -1506,8 +1508,8 @@ fn processed_blocks(
     };
     let cold_hit = {
         let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hit) = g.get_hot(key) {
-            return hit;
+        if let Some((hit, io)) = g.get_hot(key) {
+            return ((*hit).clone(), io);
         }
         g.get_cold(key)
     };
@@ -1516,7 +1518,7 @@ fn processed_blocks(
             let weight = crate::json_budget::array_weight(&blocks);
             if text.len().max(weight) <= PROCESSED_HOT_ITEM_MAX {
                 let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
-                g.put_hot(key, blocks.clone(), weight, io, at);
+                g.put_hot(key, std::sync::Arc::new(blocks.clone()), weight, io, at);
             }
             return (blocks, io);
         }
@@ -1531,30 +1533,126 @@ fn processed_blocks(
     {
         let weight = crate::json_budget::array_weight(&b);
         let now = std::time::Instant::now();
-        let bytes = (text.len() <= 512 << 10 && weight <= 512 << 10)
-            .then(|| serde_json::to_vec(&b).ok()).flatten();
-        let hot_clone = (text.len().max(weight) <= PROCESSED_HOT_ITEM_MAX).then(|| b.clone());
-        let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(hc) = hot_clone {
-            g.put_hot(key, hc, weight, io, now);
+        let pack_cold = text.len() <= 512 << 10 && weight <= 512 << 10;
+        let put_in_hot = text.len().max(weight) <= PROCESSED_HOT_ITEM_MAX;
+        if put_in_hot || pack_cold {
+            let shared = std::sync::Arc::new(b.clone());
+            if put_in_hot {
+                let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
+                g.put_hot(key, std::sync::Arc::clone(&shared), weight, io, now);
+            }
+            if pack_cold {
+                // Keep `serde_json::to_vec` off `state.read` when a Tokio runtime is active.
+                // Under `cfg(test)` `processed_blocks_cache()` is thread-local (except under `memory-bench`
+                // shared mode), so only offload when targeting the process-wide cache.
+                #[cfg(not(test))]
+                let can_offload = true;
+                #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+                let can_offload = crate::memory_bench::SHARED.load(std::sync::atomic::Ordering::Relaxed);
+                #[cfg(all(test, not(all(feature = "memory-bench", target_os = "linux"))))]
+                let can_offload = false;
+                if can_offload {
+                    if let Ok(h) = tokio::runtime::Handle::try_current() {
+                        #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+                        let pending = crate::memory_bench::Pending::new();
+                        h.spawn_blocking(move || {
+                            let bytes = serde_json::to_vec(&*shared).ok();
+                            let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
+                            g.put_cold(key, bytes, io, now);
+                            drop(g);
+                            drop(shared);
+                            #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
+                            drop(pending);
+                        });
+                    } else {
+                        let bytes = serde_json::to_vec(&*shared).ok();
+                        let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
+                        g.put_cold(key, bytes, io, now);
+                    }
+                } else {
+                    let bytes = serde_json::to_vec(&*shared).ok();
+                    let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
+                    g.put_cold(key, bytes, io, now);
+                }
+            }
         }
-        g.put_cold(key, bytes, io, now);
     }
     (b, io)
 }
 
-std::thread_local! {
-    static CACHED_PAGE_JSON: std::cell::RefCell<Option<std::sync::Arc<Value>>> = const { std::cell::RefCell::new(None) };
+/// Lazy or pre-loaded source for `page_json` bound on the presenter thread via `CachedPageGuard`.
+/// On a `TimelineCache` hit, `Lazy` never inflates or JSON-parses `page_json`.
+#[derive(Clone)]
+pub(crate) struct CachedPageSource {
+    thread: String,
+    loaded: std::sync::Arc<std::sync::OnceLock<std::sync::Arc<Value>>>,
+    loader: Option<std::sync::Arc<dyn Fn() -> std::sync::Arc<Value> + Send + Sync>>,
 }
 
-/// RAII guard binding a cached `page_json` (`Arc<Value>`) on the presenter thread so `present.timeline`
-/// avoids cloning 32 rows into `params["page"]` on `TimelineCache` hits and borrows them directly on misses.
+impl CachedPageSource {
+    pub(crate) fn from_arc(page: std::sync::Arc<Value>) -> Self {
+        let thread = page["thread"].as_str().unwrap_or("").to_string();
+        let loaded = std::sync::Arc::new(std::sync::OnceLock::new());
+        let _ = loaded.set(page);
+        Self { thread, loaded, loader: None }
+    }
+    pub(crate) fn lazy(thread: String, loader: impl Fn() -> std::sync::Arc<Value> + Send + Sync + 'static) -> Self {
+        Self {
+            thread,
+            loaded: std::sync::Arc::new(std::sync::OnceLock::new()),
+            loader: Some(std::sync::Arc::new(loader)),
+        }
+    }
+    #[inline]
+    pub(crate) fn thread_matches(&self, thread: &str) -> bool {
+        self.thread == thread
+    }
+    #[inline]
+    pub(crate) fn try_loaded(&self) -> Option<std::sync::Arc<Value>> {
+        self.loaded.get().map(std::sync::Arc::clone)
+    }
+    pub(crate) fn load(&self) -> std::sync::Arc<Value> {
+        if let Some(v) = self.loaded.get() {
+            return std::sync::Arc::clone(v);
+        }
+        let v = self.loader.as_ref().expect("CachedPageSource loader")();
+        let _ = self.loaded.set(std::sync::Arc::clone(&v));
+        v
+    }
+}
+
+std::thread_local! {
+    static CACHED_PAGE_JSON: std::cell::RefCell<Option<CachedPageSource>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Pre-warm `files::share::linkable` for the currently bound `CACHED_PAGE_JSON` if it is already
+/// decoded in memory (never triggering lazy decompression on a `TimelineCache` hit).
+pub(crate) fn warm_cached_page_linkable_if_loaded(thread: &str) {
+    let loaded = CACHED_PAGE_JSON.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|s| s.thread_matches(thread))
+            .and_then(|s| s.try_loaded())
+    });
+    if let Some(pj) = loaded {
+        if let Some(rows) = pj.get("rows").and_then(Value::as_array) {
+            crate::files::share::warm_linkable_page_rows(rows);
+        }
+    }
+}
+
+/// RAII guard binding a cached `page_json` source on the presenter thread so `present.timeline`
+/// avoids cloning (and on cold `WindowPageCache` hits, avoids even decompressing) 32 rows on
+/// `TimelineCache` hits, and borrows them directly on misses.
 pub(crate) struct CachedPageGuard {
-    prev: Option<std::sync::Arc<Value>>,
+    prev: Option<CachedPageSource>,
 }
 
 impl CachedPageGuard {
     pub(crate) fn set(page: Option<std::sync::Arc<Value>>) -> Self {
+        Self::set_source(page.map(CachedPageSource::from_arc))
+    }
+    pub(crate) fn set_source(page: Option<CachedPageSource>) -> Self {
         let prev = CACHED_PAGE_JSON.with(|c| std::mem::replace(&mut *c.borrow_mut(), page));
         Self { prev }
     }
@@ -1635,25 +1733,45 @@ pub(super) fn thread_with_projects(
     if let Some(reason)=metadata_refusal(st,thread) { return Err(reason) }
     let page = params.get("page").ok_or("page.missing")?;
     if page["thread"].as_str() != Some(thread) { return Err("page.owner") }
-    let cached_page_arc: Option<std::sync::Arc<Value>> = if page.get("rows").and_then(Value::as_array).is_none() {
-        CACHED_PAGE_JSON.with(|c| c.borrow().as_ref().filter(|p| p["thread"].as_str() == Some(thread)).map(std::sync::Arc::clone))
+    let inline_rows = page.get("rows").and_then(Value::as_array).map(Vec::as_slice);
+    let cached_page_source: Option<CachedPageSource> = if inline_rows.is_none() {
+        CACHED_PAGE_JSON.with(|c| c.borrow().as_ref().filter(|s| s.thread_matches(thread)).cloned())
     } else {
         None
     };
-    let rows_slice: &[Value] = match page.get("rows").and_then(Value::as_array) {
-        Some(a) => a.as_slice(),
-        None => cached_page_arc.as_ref().and_then(|p| p.get("rows")).and_then(Value::as_array).map(Vec::as_slice).ok_or("page.rows-missing")?,
-    };
-    let source_page = cached_page_arc.as_deref().unwrap_or(page);
-    let fold_boundary = source_page["foldBoundary"].as_str();
-    let page_size = source_page["pageSize"].as_u64()
-        .unwrap_or(32).min(rows_slice.len() as u64) as usize;
+    if inline_rows.is_none() && cached_page_source.is_none() {
+        return Err("page.rows-missing");
+    }
+    // Keep `cached_page_source` lazy on `TimelineCache` hits when `params["page"]` carries
+    // `pageSize` (and optional `foldBoundary`) plus precomputed `_fp`. Only inflate/load eagerly
+    // if the stub lacks `pageSize` or `_fp` (legacy callers/tests).
+    let mut cached_page_arc: Option<std::sync::Arc<Value>> = None;
     let t = st.threads.get(thread).ok_or("thread.missing")?;
     let is_chat = t.project == crate::sidebar::CHATS;
     // Mob.think.hide: a thought (tone "thinking") shows only while the setting `think` is on
     let think_on = st.settings.get("agent.thinking").map_or(false, |v| v == "on");
     // Bot.private: in a bot's conversation the hub's reports and notes to the bot are not rows
     let bot = st.bot_threads_has(thread);
+    let backend_before = bot && page["backendBefore"] == true;
+    let precomputed_fp = (page.get("_fpBb").and_then(Value::as_bool) == Some(backend_before))
+        .then(|| page.get("_fp").and_then(RowsFingerprint::from_json))
+        .flatten();
+    let (fold_boundary_owned, page_size): (Option<String>, usize) = if let Some(rows) = inline_rows {
+        let fb = page["foldBoundary"].as_str().map(str::to_string);
+        let ps = page["pageSize"].as_u64().unwrap_or(32).min(rows.len() as u64) as usize;
+        (fb, ps)
+    } else if let (Some(ps), Some(_)) = (page.get("pageSize").and_then(Value::as_u64), precomputed_fp) {
+        let fb = page["foldBoundary"].as_str().map(str::to_string);
+        (fb, ps as usize)
+    } else {
+        let pj = cached_page_source.as_ref().unwrap().load();
+        let rows_len = pj.get("rows").and_then(Value::as_array).ok_or("page.rows-missing")?.len();
+        let fb = pj["foldBoundary"].as_str().map(str::to_string);
+        let ps = pj["pageSize"].as_u64().unwrap_or(32).min(rows_len as u64) as usize;
+        cached_page_arc = Some(pj);
+        (fb, ps)
+    };
+    let fold_boundary = fold_boundary_owned.as_deref();
     let zone = person_zone(st);
     let running = t.turn == Turn::Running;
     let now_ms = params["now"].as_u64().unwrap_or(0);
@@ -1693,11 +1811,18 @@ pub(super) fn thread_with_projects(
 
     let has_incoming = params["incoming"].as_array().is_some_and(|a| !a.is_empty());
     let cache_lookup = if !has_incoming {
-        let backend_before = bot && page["backendBefore"] == true;
-        let rows_fp = if page.get("_fpBb").and_then(Value::as_bool) == Some(backend_before) {
-            page.get("_fp").and_then(RowsFingerprint::from_json).unwrap_or_else(|| fingerprint_rows(rows_slice, backend_before))
-        } else {
-            fingerprint_rows(rows_slice, backend_before)
+        let rows_fp = match precomputed_fp {
+            Some(fp) => fp,
+            None => {
+                let rows_ref: &[Value] = match inline_rows {
+                    Some(a) => a,
+                    None => {
+                        let pj = cached_page_arc.get_or_insert_with(|| cached_page_source.as_ref().unwrap().load());
+                        pj.get("rows").and_then(Value::as_array).map(Vec::as_slice).ok_or("page.rows-missing")?
+                    }
+                };
+                fingerprint_rows(rows_ref, backend_before)
+            }
         };
         let now_day = zone.as_ref().map(|z| z.wall(now_ms / 1000) / 86400);
         let fold_override = (params["action"] == "fold").then(|| params["value"].as_str().unwrap_or(""));
@@ -1741,6 +1866,14 @@ pub(super) fn thread_with_projects(
         let (ev, de) = timeline(&cached);
         (ev, de, cached.push_summary.clone(), cached.why.clone(), cached.newest_id.clone())
     } else {
+        let rows_slice: &[Value] = match inline_rows {
+            Some(a) => a,
+            None => {
+                let pj = cached_page_arc.get_or_insert_with(|| cached_page_source.as_ref().unwrap().load());
+                pj.get("rows").and_then(Value::as_array).map(Vec::as_slice).ok_or("page.rows-missing")?
+            }
+        };
+        let page_size = page_size.min(rows_slice.len());
         let es = page_ents(&rows_slice[..page_size], thread).ok_or("row.malformed-or-foreign")?;
         if let Some(reason)=es.iter().find_map(row_refusal) { return Err(reason) }
         let newest_id = es.last().map(|e| e.id.clone()); // U.Hold.newest over the whole page (a hidden thought included)
@@ -1804,10 +1937,17 @@ pub(super) fn thread_with_projects(
         let push_summary = super::mailpush::apply_acks_and_summary(&mut entries, ack_all_at, &is_id_acked);
         // Signal.why: the first error of the thread's last turn (newest first, stopping at the person's message), at most 400 characters
         let why: String = es.iter().rev().take_while(|e| !(e.msg && e.role == "user")).find(|e| !e.msg && e.role == "error").map(|e| e.text.trim().chars().take(400).collect()).unwrap_or_default();
-        // Only mark `has_timed_io` when `filter_blocks` actually ran filesystem checks, `files` links were attached,
+        // Track `files::share::linkable_version()` instead of blanket 30s `TIMELINE_IO_TTL` eviction
+        // when `files` links were attached: invalidates immediately on root/file changes without
+        // rebuilding all 32 rows every 30s on steady-state coding threads.
+        let watched_linkable_ver = entries
+            .iter()
+            .any(|e| e.get("files").is_some())
+            .then(crate::files::share::linkable_version);
+        // Only mark `has_timed_io` when `filter_blocks` actually ran filesystem checks,
         // or a user message resolves disk-backed `$skill` / external `~machine` / `&model` references
         // (plain `@bot`/`>thread`/`%project`/`#room` refs depend solely on `st.ref_rev` and must not evict every 30s).
-        let mut has_timed_io = blocks_had_timed_io.get() || entries.iter().any(|e| e.get("files").is_some());
+        let mut has_timed_io = blocks_had_timed_io.get();
         // halt cards (agents/halt.rs): a turn ended out of memory or out of context, its row drawn as a card with its actions
         for e in entries.iter_mut() { if e["kind"] == "act" { let id = e["id"].as_str().unwrap_or("").to_string();
             let raw = record_setting(crate::agents::halt::key(thread, &id));
@@ -1862,6 +2002,7 @@ pub(super) fn thread_with_projects(
                 watched_projects,
                 has_refs,
                 ref_rev: st.ref_rev,
+                watched_linkable_ver,
                 has_timed_io,
                 built_at: std::time::Instant::now(),
             });
@@ -3227,6 +3368,75 @@ let rv = incoming_info("m9", "user", "please look\n\n**Code review** · 2 commen
         let ext_io = timeline_cache().lock().unwrap_or_else(|e| e.into_inner())
             .iter().rev().find(|e| e.key.thread == "t-iso").map(|e| e.has_timed_io);
         assert_eq!(ext_io, Some(true), "~machine/$skill refs must retain TIMELINE_IO_TTL");
+    }
+
+    #[test]
+    fn lazy_cached_page_source_never_loads_on_timeline_cache_hit() {
+        use crate::state::State;
+        use serde_json::json;
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        st.lean = true;
+        let base_at: u64 = 1_780_000_000;
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"App","root":"/home/user/app","at":base_at})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-lazy","project":"p1","title":"Main","provider":"claude","model":"opus","at":base_at})));
+        let rows = vec![
+            json!(["1", "1", "u-1", "t-lazy", "", "msg", "user", "", "Hello", (base_at + 1).to_string()]),
+            json!(["2", "2", "a-1", "t-lazy", "", "msg", "assistant", "", "World", (base_at + 2).to_string()]),
+        ];
+        let fp = fingerprint_rows(&rows, false);
+        let full_page = Arc::new(json!({
+            "thread": "t-lazy",
+            "rows": rows,
+            "pageSize": 2,
+            "foldBoundary": "u-1",
+            "backendBefore": false,
+        }));
+        let stub_params = json!({
+            "now": (base_at + 60) * 1000,
+            "page": {
+                "thread": "t-lazy",
+                "before": 0,
+                "backendBefore": false,
+                "_fp": fp.to_json(),
+                "_fpBb": false,
+                "pageSize": 2,
+                "foldBoundary": "u-1",
+            },
+            "window": {"remaining": 0},
+            "session": {"info": {}, "drafts": {}},
+            "hubInfo": {},
+        });
+        let session = json!({"info": {}, "drafts": {}});
+        let hub_info = json!({});
+
+        let loads = Arc::new(AtomicUsize::new(0));
+        let make_source = |full_page: &Arc<Value>, loads: &Arc<AtomicUsize>| {
+            let p = Arc::clone(full_page);
+            let l = Arc::clone(loads);
+            CachedPageSource::lazy("t-lazy".into(), move || {
+                l.fetch_add(1, Ordering::SeqCst);
+                Arc::clone(&p)
+            })
+        };
+
+        // 1. First call is a TimelineCache MISS: must load once.
+        let _g1 = CachedPageGuard::set_source(Some(make_source(&full_page, &loads)));
+        let (v1, _, _, _) = thread_object_checked_with_session_and_info_defer(
+            &st, "h", "t-lazy", &stub_params, &session, &hub_info, "", false, false,
+        ).unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 1, "cache miss must load lazy page once");
+        drop(_g1);
+
+        // 2. Second call is a TimelineCache HIT: must NEVER invoke the lazy loader!
+        let _g2 = CachedPageGuard::set_source(Some(make_source(&full_page, &loads)));
+        let (v2, _, _, _) = thread_object_checked_with_session_and_info_defer(
+            &st, "h", "t-lazy", &stub_params, &session, &hub_info, "", false, false,
+        ).unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 1, "cache hit must NOT inflate/load lazy page_json");
+        assert_eq!(v1["entries"], v2["entries"]);
     }
 }
 
