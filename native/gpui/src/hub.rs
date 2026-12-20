@@ -225,12 +225,12 @@ impl View {
         if let Some((page_id,_))=self.paging.take() {self.older_reqs.insert(page_id);}
     }
     /// A draft revision can overtake a page without changing threads.
-    /// Retry once pending view updates drain. A new selection clears want_page.
+    /// Retry once pending view updates drain. Keep any queued disclosure refreshes.
     fn requeue_stale_page(&mut self, target: &Value, cursor: &str) -> bool {
-        if target != &self.target || self.view_id.is_empty() || self.want_page.is_some() {
+        if target != &self.target || self.view_id.is_empty() {
             return false;
         }
-        self.want_page = Some(cursor.to_owned());
+        self.queue_page(cursor.to_owned());
         true
     }
     /// Recover from a `view.page` reply that failed, dropped a delta, or went stale before returning to newest.
@@ -342,10 +342,13 @@ impl View {
         v.view_id = "view".into();
         assert!(!v.requeue_stale_page(&json!({"kind":"thread","id":"other"}), "cursor"));
         assert!(v.requeue_stale_page(&target, "cursor"));
-        assert!(!v.requeue_stale_page(&target, "other"));
-        assert_eq!(v.want_page.as_deref(), Some("cursor"));
+        v.queue_page("disclosure".into());
+        assert!(v.requeue_stale_page(&target, "cursor"));
+        assert!(v.requeue_stale_page(&target, "other"));
+        assert_eq!(v.want_pages.iter().map(String::as_str).collect::<Vec<_>>(),
+                   ["cursor", "disclosure", "other"]);
         v.clear_older();
-        assert_eq!(v.want_page, None);
+        assert!(v.want_pages.is_empty());
     }
 
     #[test] fn finish_failed_page_clears_older_on_and_guards_empty_view_id() {
