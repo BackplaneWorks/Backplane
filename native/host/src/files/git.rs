@@ -431,6 +431,14 @@ fn copy_index(src: &str, idx: &str) -> bool {
     if !done { let _ = std::fs::remove_file(idx); }
     done
 }
+/// Whether the repository of git dir `gd` names its objects with SHA-1 (`index_copyable` reads 20-byte ids): its config (the common one for a
+/// linked worktree) sets no other `extensions.objectFormat`. False when that config cannot be read.
+fn sha1_repo(gd: &str) -> bool {
+    let p = Path::new(gd);
+    let common = std::fs::read_to_string(p.join("commondir")).ok().map(|c| { let c = c.trim(); if Path::new(c).is_absolute() { std::path::PathBuf::from(c) } else { p.join(c) } }).unwrap_or_else(|| p.to_path_buf());
+    let Ok(cfg) = std::fs::read_to_string(common.join("config")) else { return false };
+    !cfg.lines().any(|l| { let l = l.trim().to_ascii_lowercase().replace(' ', "").replace('\t', ""); l.starts_with("objectformat=") && !l.starts_with("objectformat=sha1") })
+}
 /// Whether an index file (`<git dir>/index`) may be copied to seed a private one: a version 2, 3 or 4 index of SHA-1 entries none of which is
 /// marked assume-unchanged (`update-index --assume-unchanged`: `add -A` would keep its old blob, where the rebuilt seed has no such mark).
 /// None when it cannot be read that far (the seed is then rebuilt with git, as before).
@@ -475,7 +483,7 @@ pub(crate) async fn seed_in(cwd: &str, gd: &str, idx: &str) -> Result<(), String
     if !Path::new(&src).is_file() { let _ = std::fs::remove_file(idx); return Ok(()) }
     // #2310: the real index copied as it is (skip-worktree bits and its stat cache with it: `add -A` then hashes only what changed),
     // as files/snapshot.rs seeds its own; it was ls-files, read-tree and update-index, three git starts each snapshot
-    if !split_index_in(gd) && copy_index(&src, idx) { return Ok(()) }
+    if !split_index_in(gd) && sha1_repo(gd) && copy_index(&src, idx) { return Ok(()) }
     let raw = run_stdout_bytes(cwd, &["ls-files", "-t", "--full-name", "--stage", "-z", "--", ":/"]).await?;
     let (listing, skip) = parse_ls_files_tagged_stage(&raw);
     seq(run_idx(cwd, idx, &["read-tree", "--empty"]).await, false)?;
@@ -703,8 +711,8 @@ fn dirs_kept(cwd: &str) -> Option<Dirs> {
     let k = g.as_ref()?.get(cwd)?;
     if k.at.elapsed() > DIRS_KEPT { return None }
     let top = up(cwd, k.depth)?;
-    // the same folder still: a symlink on the way that now leads to another repository is another top
-    (dot_git(&top) == Some(k.dot) && std::fs::canonicalize(&top).ok() == k.real).then(|| k.dirs.clone())
+    // the same folder still: a symlink anywhere on the way that now leads elsewhere makes it another folder
+    (dot_git(&top) == Some(k.dot) && std::fs::canonicalize(cwd).ok() == k.real).then(|| k.dirs.clone())
 }
 fn dirs_keep(cwd: &str, dirs: &Dirs, cdup: &str) {
     if git_env_set() { return }
@@ -714,7 +722,7 @@ fn dirs_keep(cwd: &str, dirs: &Dirs, cdup: &str) {
     let mut g = DIRS.lock().unwrap_or_else(|e| e.into_inner());
     let m = g.get_or_insert_with(Default::default);
     if m.len() >= DIRS_MAX { m.retain(|_, k| k.at.elapsed() <= DIRS_KEPT); if m.len() >= DIRS_MAX { m.clear() } }
-    let real = std::fs::canonicalize(&top).ok(); if real.is_none() { return }
+    let real = std::fs::canonicalize(cwd).ok(); if real.is_none() { return }
     m.insert(cwd.to_string(), Known { dirs: dirs.clone(), depth, dot, real, at: std::time::Instant::now() });
 }
 /// The folders of the repository `cwd` is in (`Dirs`), None outside one (or for a relative or missing `cwd`). One `git rev-parse` the
@@ -1198,6 +1206,9 @@ mod tests {
         g(&d, &["update-index", "--no-assume-unchanged", "--index-version", "4", "b.kicad_pcb"]).await;
         assert_eq!(index_copyable(&std::fs::read(format!("{gd}/index")).unwrap()), Some(true));
         assert_eq!(index_copyable(b"DIRC"), None); assert_eq!(index_copyable(b"nope"), None);
+        // a SHA-256 repository's index is never copied (its ids are 32 bytes)
+        assert!(sha1_repo(&gd));
+        let s256 = tmp("sha256"); std::fs::write(format!("{s256}/config"), "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectFormat = sha256\n").unwrap(); assert!(!sha1_repo(&s256));
     }
     /// #2310: a folder's repository folders are kept, and given up when a folder between it and the top becomes a repository of its own,
     /// or the repository goes; HEAD is read from its file as git would read it.
