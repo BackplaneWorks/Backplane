@@ -1420,6 +1420,17 @@ private fun ThreadScreen(id: String, viewer: () -> Unit, hub: () -> Unit, go: (S
     }
 }
 
+internal object ThreadScroll {
+    fun inRunway(following: Boolean, first: Int, visible: Int): Boolean =
+        !following && visible > 0 && first <= visible.coerceIn(4, 16)
+
+    fun canRestore(following: Boolean, moving: Boolean, anchor: String): Boolean =
+        !following && !moving && anchor.isNotEmpty()
+
+    fun shouldFollow(following: Boolean, moving: Boolean, canScrollForward: Boolean): Boolean =
+        if (moving) !canScrollForward else following
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (String) -> Unit, settings: () -> Unit, openProject: (DSecRow) -> Unit, back: () -> Unit, chatTerm: ChatTerm?, openBrowser: () -> Unit) {
@@ -1453,17 +1464,20 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     val latestRows by rememberUpdatedState(rows)
     val latestHasOlder by rememberUpdatedState(hasOlderHeader)
     LaunchedEffect(state, id) {
-        snapshotFlow { Triple(state.isScrollInProgress, state.canScrollForward, state.firstVisibleItemIndex to state.firstVisibleItemScrollOffset) }
-            .collect { (moving, more, pos) ->
+        // During motion observe only edge transitions. Reading the pixel
+        // offset here on every tick used to write two Compose states per frame.
+        snapshotFlow { state.isScrollInProgress to state.canScrollForward }
+            .collect { (moving, more) ->
+                stick = ThreadScroll.shouldFollow(stick, moving, more)
                 if (moving) {
-                    stick = !more
                     DataClient.markFirstLocalAction("thread_scroll")
-                }
-                val entryId = SnapshotCache.captureAnchorEntryId(pos.first, latestRows, latestHasOlder)
-                if (entryId.isNotEmpty()) {
-                    anchoredEntryId = entryId
-                    anchoredOffsetPx = pos.second
-                    if (!moving) DataClient.updateScrollAnchor(id, entryId, pos.second, stick)
+                } else {
+                    val entryId = SnapshotCache.captureAnchorEntryId(state.firstVisibleItemIndex, latestRows, latestHasOlder)
+                    if (entryId.isNotEmpty()) {
+                        anchoredEntryId = entryId
+                        anchoredOffsetPx = state.firstVisibleItemScrollOffset
+                        DataClient.updateScrollAnchor(id, entryId, anchoredOffsetPx, stick)
+                    }
                 }
             }
     }
@@ -1475,21 +1489,28 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     }
     // auto-load earlier pages when scrolling near the top (matching Web & GPUI)
     LaunchedEffect(state, id) {
-        snapshotFlow { state.firstVisibleItemIndex to (DataClient.older[id] != null) }
-            .collect { (firstIdx, hasOlder) ->
-                if (!stick && hasOlder && firstIdx <= 2) DataClient.loadOlder(id)
+        var chained = 0
+        snapshotFlow {
+            val near = ThreadScroll.inRunway(stick, state.firstVisibleItemIndex, state.layoutInfo.visibleItemsInfo.size)
+            if (near) DataClient.older[id] else null
+        }.collect { cursor ->
+            if (cursor == null) chained = 0
+            else if (chained < 4) {
+                chained++
+                DataClient.loadOlder(id)
             }
+        }
     }
     // preserve scroll anchor by stable entry ID + pixel offset whenever rows change (older prepend OR reconnect delta) while scrolled up
     LaunchedEffect(rows.firstOrNull()?.id, rows.size, hasOlderHeader) {
-        if (!stick && anchoredEntryId.isNotEmpty()) {
+        if (ThreadScroll.canRestore(stick, state.isScrollInProgress, anchoredEntryId)) {
             val resolved = SnapshotCache.resolveScrollAnchorIndex(ScrollAnchor(anchoredEntryId, anchoredOffsetPx, stick = false), rows, hasOlderHeader)
             if (resolved != null && (state.firstVisibleItemIndex != resolved.first || state.firstVisibleItemScrollOffset != resolved.second)) {
                 state.scrollToItem(resolved.first, resolved.second)
             }
         }
     }
-    suspend fun toEnd() { if (state.layoutInfo.totalItemsCount > 0) state.scrollToItem(state.layoutInfo.totalItemsCount - 1, Int.MAX_VALUE) }
+    suspend fun toEnd() { if (!state.isScrollInProgress && state.layoutInfo.totalItemsCount > 0) state.scrollToItem(state.layoutInfo.totalItemsCount - 1, Int.MAX_VALUE) }
     LaunchedEffect(rows.size, list.lastOrNull()?.text?.length, thread?.state) { if (stick) toEnd() }
     // the keyboard opening: a reader at the end (or within ~80 dp of it) keeps the newest row above the composer while the list shrinks; one who
     // had scrolled up stays where they are
@@ -1672,7 +1693,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             contentPadding = PaddingValues(vertical = 8.dp),
             verticalArrangement = if (openQuestion) Arrangement.Bottom else Arrangement.Top) {
             if (DataClient.older[id] != null) item("older") { Box(Modifier.fillMaxWidth().clickable { DataClient.loadOlder(id) }.padding(10.dp), contentAlignment = Alignment.Center) { DMono(Msg.android_load_earlier, dfaint) } }
-            items(rows, key = { it.id }) { r ->
+            items(rows, key = { it.id }, contentType = { it is DRow.Fold }) { r ->
                 Box(Modifier.background(if (found == r.id) dcs.primary.copy(alpha = .16f) else Color.Transparent)) {
                 when (r) {
                     is DRow.Entry -> EntryRow(id, r.entry, goTo = { jump(it, true) }, reply = { DataClient.startReply(id, it) })

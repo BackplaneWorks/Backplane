@@ -452,14 +452,32 @@ export function shouldShowLatestPill(scrollHeight: number, scrollTop: number, cl
   return clientHeight > 0 && (scrollHeight - scrollTop - clientHeight) > WEB_LATEST_FAR_PX;
 }
 
-let prefixScratch = new Float64Array(0);
-function ensurePrefixScratch(len: number): Float64Array {
-  if (prefixScratch.length < len) {
-    let cap = Math.max(256, prefixScratch.length || 256);
-    while (cap < len) cap *= 2;
-    prefixScratch = new Float64Array(cap);
+/** Fenwick tree of row heights including the flex gap. Rebuild on edits,
+ * update only the measured rows while scrolling through a stable history. */
+export class RowHeights {
+  private readonly tree: Float64Array;
+  constructor(readonly values: number[]) {
+    this.tree = new Float64Array(values.length + 1);
+    for (let i = 1; i < this.tree.length; i++) {
+      this.tree[i] += values[i - 1];
+      const parent = i + (i & -i);
+      if (parent < this.tree.length) this.tree[parent] += this.tree[i];
+    }
   }
-  return prefixScratch;
+
+  prefix(count: number): number {
+    let sum = 0;
+    for (let i = count; i > 0; i -= i & -i) sum += this.tree[i];
+    return sum;
+  }
+
+  measure(index: number, height: number): number {
+    const delta = height - this.values[index];
+    if (!delta) return 0;
+    this.values[index] = height;
+    for (let i = index + 1; i < this.tree.length; i += i & -i) this.tree[i] += delta;
+    return delta;
+  }
 }
 
 interface ViewportAnchor {
@@ -479,22 +497,17 @@ interface ViewportAnchor {
  * `forceIncludeIdx` when jumping to an earlier entry).
  */
 export function computeVirtualWindow(
-  heights: readonly number[],
+  heights: readonly number[] | RowHeights,
   scrollTop: number,
   viewportHeight: number,
   overscanPx = VIRTUAL_OVERSCAN_PX,
   fallbackWindow = VIRTUAL_FALLBACK_WINDOW,
   forceIncludeIdx = -1,
 ): VirtualWindow {
-  const n = heights.length;
+  const index = heights instanceof RowHeights ? heights : new RowHeights(heights.map(h => h > 0 ? h : 80));
+  const n = index.values.length;
   if (n === 0) return { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
-
-  const prefix = ensurePrefixScratch(n + 1);
-  prefix[0] = 0;
-  for (let i = 0; i < n; i++) {
-    prefix[i + 1] = prefix[i] + (heights[i] > 0 ? heights[i] : 80);
-  }
-  const totalPx = prefix[n];
+  const totalPx = index.prefix(n);
 
   if (viewportHeight <= 0) {
     const win = Math.max(1, fallbackWindow);
@@ -511,8 +524,8 @@ export function computeVirtualWindow(
     return {
       start,
       end,
-      topPx: prefix[start],
-      bottomPx: Math.max(0, totalPx - prefix[end + 1]),
+      topPx: index.prefix(start),
+      bottomPx: Math.max(0, totalPx - index.prefix(end + 1)),
       totalPx,
     };
   }
@@ -520,22 +533,22 @@ export function computeVirtualWindow(
   const loPx = Math.max(0, scrollTop - overscanPx);
   const hiPx = Math.max(loPx, scrollTop + viewportHeight + overscanPx);
 
-  // Binary search first i where prefix[i + 1] > loPx
+  // Binary search first i where index.prefix(i + 1) > loPx
   let lo = 0;
   let hi = n - 1;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (prefix[mid + 1] <= loPx) lo = mid + 1;
+    if (index.prefix(mid + 1) <= loPx) lo = mid + 1;
     else hi = mid;
   }
   let start = lo;
 
-  // Binary search last i where prefix[i] < hiPx
+  // Binary search last i where index.prefix(i) < hiPx
   lo = start;
   hi = n - 1;
   while (lo < hi) {
     const mid = (lo + hi + 1) >>> 1;
-    if (prefix[mid] < hiPx) lo = mid;
+    if (index.prefix(mid) < hiPx) lo = mid;
     else hi = mid - 1;
   }
   let end = lo;
@@ -548,8 +561,8 @@ export function computeVirtualWindow(
   return {
     start,
     end,
-    topPx: prefix[start],
-    bottomPx: Math.max(0, totalPx - prefix[end + 1]),
+    topPx: index.prefix(start),
+    bottomPx: Math.max(0, totalPx - index.prefix(end + 1)),
     totalPx,
   };
 }
@@ -617,6 +630,8 @@ export class ChatView {
   private thread: ThreadItem | null = null;
   private entries: EntryItem[] = [];
   private displayRows: DisplayRow[] = [];
+  private heightIndex?: RowHeights;
+  private rowIndices = new Map<string, number>();
   private entryIndices = new Map<string, number>();
   private displayCount = 0;
   private foldRevision = 0;
@@ -624,6 +639,10 @@ export class ChatView {
   private rowCache = new Map<string, CachedRow>();
   private lastWindow: VirtualWindow = { start: 0, end: -1, topPx: 0, bottomPx: 0, totalPx: 0 };
   private scrollRafId = 0;
+  // Coordinates in scroll content space survive native momentum between frames.
+  private mountedBounds: { el: HTMLElement; top: number; bottom: number }[] = [];
+  private rowObserver?: ResizeObserver;
+  private rowGap = 0;
   private slowOlderTimer: ReturnType<typeof setTimeout> | null = null;
   private hasMore = false;
   private loadingOlder = false;
@@ -688,10 +707,11 @@ export class ChatView {
       this.updateLatestPill();
       this.prefetchChainCount = 0;
       this.maybeTriggerOlderPrefetch();
-      this.scheduleScrollReconcile();
+      if (!this.viewportCovered()) this.scheduleScrollReconcile();
     }, { passive: true });
 
     if (typeof ResizeObserver !== "undefined") {
+      this.rowObserver = new ResizeObserver(() => this.rowsResized());
       let lastHeight = 0;
       const ro = new ResizeObserver(() => {
         const h = this.scrollEl.clientHeight;
@@ -712,6 +732,7 @@ export class ChatView {
     // When inline images finish decoding, keep bottom-follow pinned to the true end
     // (or preserve the current viewport anchor if scrolled up).
     this.listEl.addEventListener("load", () => {
+      if (this.rowObserver) return;
       if (this.pinnedToBottom) {
         this.scrollToBottom();
       } else {
@@ -815,7 +836,11 @@ export class ChatView {
     this.olderSlowVisible = false;
     this.olderError = "";
     this.prefetchChainCount = 0;
+    this.rowObserver?.disconnect();
+    this.mountedBounds = [];
     this.displayRows = [];
+    this.heightIndex = undefined;
+    this.rowIndices.clear();
     this.entryIndices.clear();
     this.displayCount = 0;
     this.rowHeights.clear();
@@ -923,7 +948,7 @@ export class ChatView {
     this.renderOlderStatus();
   }
 
-  private captureViewportAnchor(heights?: readonly number[]): ViewportAnchor | null {
+  private captureViewportAnchor(): ViewportAnchor | null {
     const vh = this.scrollEl.clientHeight;
     if (vh <= 0 || this.displayRows.length === 0) return null;
 
@@ -937,8 +962,8 @@ export class ChatView {
           const key = el.getAttribute?.("data-entry-id");
           if (!key) continue;
           const r = el.getBoundingClientRect();
-          if (r.bottom > scrollRect.top + 0.5) {
-            const idx = this.displayRows.findIndex((row) => row.key === key);
+          if (r.bottom > scrollRect.top + 0.5 && r.top < scrollRect.bottom) {
+            const idx = this.rowIndices.get(key) ?? -1;
             const fallbackKeys: string[] = [];
             if (idx >= 0) {
               for (let k = idx + 1; k < Math.min(this.displayRows.length, idx + 5); k++) {
@@ -959,35 +984,52 @@ export class ChatView {
 
     // Virtual/headless fallback: resolve anchor row + offset from exact prefix sum at current scrollTop.
     const scrollTop = Math.max(0, this.scrollEl.scrollTop);
-    let acc = 0;
-    for (let i = 0; i < this.displayRows.length; i++) {
-      const h = heights ? heights[i] : this.heightOf(this.displayRows[i]);
-      if (acc + h > scrollTop || i === this.displayRows.length - 1) {
-        const fallbackKeys: string[] = [];
-        for (let k = i + 1; k < Math.min(this.displayRows.length, i + 5); k++) {
-          fallbackKeys.push(this.displayRows[k].key);
-        }
-        return {
-          key: this.displayRows[i].key,
-          fallbackKeys,
-          mode: "virtual",
-          viewportOffset: acc - scrollTop,
-          offsetInRow: Math.max(0, scrollTop - acc),
-        };
-      }
-      acc += h;
-    }
-    return null;
+    const index = this.heightIndex ??= new RowHeights(
+      this.displayRows.map(row => this.heightOf(row) + this.rowGap),
+    );
+    const { start, topPx } = computeVirtualWindow(index, scrollTop, vh, 0);
+    return {
+      key: this.displayRows[start].key,
+      fallbackKeys: this.displayRows.slice(start + 1, start + 5).map(row => row.key),
+      mode: "virtual",
+      viewportOffset: topPx - scrollTop,
+      offsetInRow: Math.max(0, scrollTop - topPx),
+    };
   }
 
   private resolveAnchorRowIndex(anchor: ViewportAnchor): number {
-    let idx = this.displayRows.findIndex((r) => r.key === anchor.key);
+    let idx = this.rowIndices.get(anchor.key) ?? -1;
     if (idx >= 0) return idx;
     for (const fb of anchor.fallbackKeys) {
-      idx = this.displayRows.findIndex((r) => r.key === fb);
+      idx = this.rowIndices.get(fb) ?? -1;
       if (idx >= 0) return idx;
     }
     return -1;
+  }
+
+  private viewportCovered(): boolean {
+    const rows = this.mountedBounds;
+    if (!rows.length) return false;
+    const top = this.scrollEl.scrollTop;
+    const margin = VIRTUAL_OVERSCAN_PX / 3;
+    return (this.lastWindow.start === 0 || top >= rows[0].top + margin) &&
+      (this.lastWindow.end === this.displayRows.length - 1 ||
+        top + this.scrollEl.clientHeight <= rows[rows.length - 1].bottom - margin);
+  }
+
+  private rowsResized(): void {
+    const top = this.scrollEl.scrollTop;
+    let drift = 0;
+    let changed = false;
+    for (const row of this.mountedBounds) {
+      const delta = row.el.getBoundingClientRect().height - (row.bottom - row.top);
+      if (Math.abs(delta) < 0.01) continue;
+      changed = true;
+      if (row.bottom <= top) drift += delta;
+    }
+    if (!changed || !this.scrollEl.clientHeight) return;
+    if (!this.pinnedToBottom && drift) this.scrollEl.scrollTop = top + drift;
+    this.reconcileWindow(this.pinnedToBottom);
   }
 
   private scheduleScrollReconcile(): void {
@@ -1190,21 +1232,25 @@ export class ChatView {
     this.rebuildDisplayRows();
     this.renderPushSummaryBar();
     this.renderOlderStatus();
-    const anchorIdx = anchor ? this.resolveAnchorRowIndex(anchor) : -1;
-    const addedRows = prevFirstKey
-      ? Math.max(0, this.displayRows.findIndex((r) => r.key === prevFirstKey))
-      : Math.max(0, this.displayRows.length - prevRowCount);
+    // A leading tool fold can acquire a new key when an earlier run joins
+    // it. The row-count difference still gives the exact prefix in that case.
+    const addedRows = this.rowIndices.get(prevFirstKey) ??
+      Math.max(0, this.displayRows.length - prevRowCount);
 
+    if (anchor?.key === prevFirstKey && !this.rowIndices.has(prevFirstKey) && this.displayRows[addedRows]?.kind === "fold") {
+      anchor.key = this.displayRows[addedRows].key;
+    }
+    const anchorIdx = anchor ? this.resolveAnchorRowIndex(anchor) : -1;
     let addedPx = 0;
     for (let i = 0; i < addedRows; i++) {
-      addedPx += this.heightOf(this.displayRows[i]);
+      addedPx += this.heightOf(this.displayRows[i]) + this.rowGap;
     }
 
-    if (this.scrollEl.clientHeight > 0 && addedPx > 0) {
-      this.scrollEl.scrollTop = prevScrollTop + addedPx;
-      this.reconcileWindow(false, anchorIdx, anchor ?? undefined);
-    } else {
-      this.reconcileWindow(false, anchorIdx, anchor ?? undefined);
+    // Choose the new window before writing scrollTop. A browser would clamp
+    // a large prepend against the old, shorter scrollHeight.
+    const target = this.scrollEl.clientHeight > 0 ? prevScrollTop + addedPx : undefined;
+    this.reconcileWindow(false, anchorIdx, anchor ?? undefined, target);
+    if (target === undefined) {
       const delta = this.scrollEl.scrollHeight - prevScrollHeight;
       if (delta > 0) this.scrollEl.scrollTop = prevScrollTop + delta;
     }
@@ -1226,9 +1272,17 @@ export class ChatView {
   public upsertEntry(entry: EntryItem): void {
     if (isHiddenEntry(entry)) return;
     let idx = this.entryIndices.get(entry.id) ?? -1;
-    // A closed tail drawer has a fixed single-line height. Append or patch it
-    // without reconciling the viewport, changing focus or measuring any rows.
     const tail = this.displayRows[this.displayRows.length - 1];
+    // Streaming text replaces one row without changing the fold boundaries,
+    // indices or ask cards. An offscreen reply needs no DOM work at all.
+    if (tail?.kind === "entry" && tail.key === entry.id && idx === this.entries.length - 1 &&
+        tail.entry.kind === "assistant" && entry.kind === "assistant" &&
+        entry.text.trim() && !entry.push && !tail.entry.push) {
+      this.entries[idx] = tail.entry = entry;
+      if (this.lastWindow.end === this.displayRows.length - 1) this.reconcileWindow(this.isNearBottom());
+      return;
+    }
+    // A closed tail drawer has a fixed single-line height.
     if (tail?.kind === "fold" && isFoldableEntry(entry) && !entry.clientId &&
         !this.openFolds.has(tail.firstId) && tail.run.at(-1) === this.entries.at(-1)) {
       const offset = idx - (this.entries.length - tail.run.length);
@@ -1286,7 +1340,7 @@ export class ChatView {
 
     if (!el) {
       let offsetPx = 0;
-      for (let i = 0; i < idx; i++) offsetPx += this.heightOf(this.displayRows[i]);
+      for (let i = 0; i < idx; i++) offsetPx += this.heightOf(this.displayRows[i]) + this.rowGap;
       const vh = this.scrollEl.clientHeight || 600;
       this.scrollEl.scrollTop = Math.max(0, offsetPx - Math.floor(vh / 3));
       this.reconcileWindow(false, idx);
@@ -1334,7 +1388,9 @@ export class ChatView {
 
   private isNearBottom(): boolean {
     const el = this.scrollEl;
-    return el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    // ScrollTop is fractional on high-DPI displays. Leave only a rounding
+    // allowance so the first upward wheel tick detaches a streaming reply.
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= 2;
   }
 
   private scrollToBottom(): void {
@@ -1656,6 +1712,9 @@ export class ChatView {
       });
     }
     this.displayRows = rows;
+    this.heightIndex = undefined;
+    this.rowIndices.clear();
+    rows.forEach((row, i) => this.rowIndices.set(row.key, i));
   }
 
   private heightOf(row: DisplayRow): number {
@@ -1882,7 +1941,7 @@ export class ChatView {
     return empty;
   }
 
-  private reconcileWindow(scrollToBottom: boolean, forceIncludeIdx = -1, anchorOverride?: ViewportAnchor): void {
+  private reconcileWindow(scrollToBottom: boolean, forceIncludeIdx = -1, anchorOverride?: ViewportAnchor, targetTop?: number): void {
     let savedRevise: {
       askId: string;
       start: number | null;
@@ -1909,21 +1968,24 @@ export class ChatView {
     const n = this.displayRows.length;
     if (n === 0) return;
 
-    const heights = new Array<number>(n);
-    let totalEst = 0;
-    for (let i = 0; i < n; i++) {
-      const h = this.heightOf(this.displayRows[i]);
-      heights[i] = h;
-      totalEst += h;
+    // A spacer replaces both a row and its flex gap. Keep one gap per
+    // virtual row so mounting a batch never changes the scroll extent by N gaps.
+    if (typeof getComputedStyle === "function") {
+      const gap = parseFloat(getComputedStyle(this.listEl).rowGap) || 0;
+      if (gap !== this.rowGap) this.heightIndex = undefined;
+      this.rowGap = gap;
     }
-
+    const heights = this.heightIndex ??= new RowHeights(
+      this.displayRows.map(row => this.heightOf(row) + this.rowGap),
+    );
+    const totalEst = heights.prefix(n);
     const vh = this.scrollEl.clientHeight;
     const anchor = !scrollToBottom && vh > 0
-      ? (anchorOverride ?? this.captureViewportAnchor(heights))
+      ? (anchorOverride ?? this.captureViewportAnchor())
       : null;
     const effectiveScrollTop = scrollToBottom && vh > 0
       ? Math.max(0, totalEst - vh)
-      : this.scrollEl.scrollTop;
+      : targetTop ?? this.scrollEl.scrollTop;
 
     const win = computeVirtualWindow(
       heights,
@@ -1966,6 +2028,8 @@ export class ChatView {
       }
     }
 
+    if (targetTop !== undefined) this.scrollEl.scrollTop = targetTop;
+
     // Record exact rendered heights (subpixel when layout available) and preserve 0-px visual anchor.
     let heightDeltaAboveAnchor = 0;
     const anchorIdx = anchor ? this.resolveAnchorRowIndex(anchor) : -1;
@@ -1974,10 +2038,10 @@ export class ChatView {
         const rectH = typeof m.el.getBoundingClientRect === "function" ? m.el.getBoundingClientRect().height : 0;
         const oh = rectH > 0 ? rectH : m.el.offsetHeight;
         if (oh > 0) {
-          const prevH = heights[m.idx];
+          const delta = heights.measure(m.idx, oh + this.rowGap);
           this.rowHeights.set(m.key, oh);
           if (anchorIdx >= 0 && m.idx < anchorIdx) {
-            heightDeltaAboveAnchor += (oh - prevH);
+            heightDeltaAboveAnchor += delta;
           }
         }
       }
@@ -2019,6 +2083,16 @@ export class ChatView {
       }
     }
     if (scrollToBottom && !savedRevise) this.scrollToBottom();
+    this.rowObserver?.disconnect();
+    this.mountedBounds = [];
+    if (this.rowObserver && vh > 0) {
+      const origin = this.scrollEl.scrollTop - this.scrollEl.getBoundingClientRect().top;
+      for (const { el } of mountedRows) {
+        const rect = el.getBoundingClientRect();
+        this.mountedBounds.push({ el, top: origin + rect.top, bottom: origin + rect.bottom });
+        this.rowObserver.observe(el, { box: "border-box" });
+      }
+    }
     this.updateLatestPill();
   }
 
@@ -2595,6 +2669,7 @@ export class ChatView {
         if (this.openFolds.has(firstId)) this.openFolds.delete(firstId);
         else this.openFolds.add(firstId);
         this.rowHeights.delete(`fold:${firstId}`);
+        this.heightIndex = undefined;
         const top = this.scrollEl.scrollTop;
         this.reconcileWindow(false);
         this.scrollEl.scrollTop = top;

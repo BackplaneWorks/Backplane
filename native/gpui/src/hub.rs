@@ -224,6 +224,15 @@ impl View {
         self.want_pages.clear();
         if let Some((page_id,_))=self.paging.take() {self.older_reqs.insert(page_id);}
     }
+    /// A draft revision can overtake a page without changing threads.
+    /// Retry once pending view updates drain. A new selection clears want_page.
+    fn requeue_stale_page(&mut self, target: &Value, cursor: &str) -> bool {
+        if target != &self.target || self.view_id.is_empty() || self.want_page.is_some() {
+            return false;
+        }
+        self.want_page = Some(cursor.to_owned());
+        true
+    }
     /// Recover from a `view.page` reply that failed, dropped a delta, or went stale before returning to newest.
     /// Always clears `older_on`; returns a follow-up `view.page("")` request only when the same open view is still active.
     fn finish_failed_page(&mut self, target: &Value) -> Option<Value> {
@@ -326,6 +335,19 @@ impl View {
         let after_req = v.request("view.update", json!({}));
         assert!(!v.older_reqs.contains(&after_req["id"].as_u64().unwrap()));
     }
+    #[test] fn stale_page_retries_only_for_the_same_open_thread() {
+        let mut v = View::fresh(&test_config());
+        let target = v.target.clone();
+        assert!(!v.requeue_stale_page(&target, "cursor"));
+        v.view_id = "view".into();
+        assert!(!v.requeue_stale_page(&json!({"kind":"thread","id":"other"}), "cursor"));
+        assert!(v.requeue_stale_page(&target, "cursor"));
+        assert!(!v.requeue_stale_page(&target, "other"));
+        assert_eq!(v.want_page.as_deref(), Some("cursor"));
+        v.clear_older();
+        assert_eq!(v.want_page, None);
+    }
+
     #[test] fn finish_failed_page_clears_older_on_and_guards_empty_view_id() {
         let mut v = View::fresh(&test_config());
         let same_target = v.target.clone();
@@ -1065,7 +1087,9 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                         // finished below all the same)
                         if stale_wants_update(v.pending.values().map(|(_,_,m)|m.as_str())) {v.dirty=true;}
                         if let Some(cursor)=paged {
-                            let _=events.send(Event::Older(cursor,None)).await;
+                            if !v.requeue_stale_page(&target, &cursor) {
+                                let _=events.send(Event::Older(cursor,None)).await;
+                            }
                             if let Some(request)=v.finish_failed_page(&target){sink.send(Message::Binary(wire::encode(&request).into())).await?;}
                         }
                         if v.dirty&&v.pending.is_empty()&&!v.view_id.is_empty(){v.dirty=false;let request=v.request("view.update",json!({}));sink.send(Message::Binary(wire::encode(&request).into())).await?;}

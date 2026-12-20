@@ -84,13 +84,14 @@ enum ThreadScrollLogic {
         return velocityX > 0 && abs(velocityX) > abs(velocityY) * 2.0
     }
 
-    /// Distance from the top edge (in points) within which a scroll counts as having reached the top (#2427).
+    /// Leave room to cross the trigger on short pages, even when opening at the bottom.
     static let topLoadThreshold: Double = 40
 
     /// Whether the viewport is near the top of a conversation taller than the viewport (#2427).
     static func isNearTop(offsetY: Double, topInset: Double, contentHeight: Double, viewportHeight: Double) -> Bool {
         guard viewportHeight > 0, contentHeight > viewportHeight else { return false }
-        return (offsetY + topInset) <= topLoadThreshold
+        let runway = min(viewportHeight, (contentHeight - viewportHeight) * 0.5)
+        return (offsetY + topInset) <= max(topLoadThreshold, runway)
     }
 
     /// Whether arriving near the top should fetch one earlier page: only a reader who scrolled there by hand, with older history left (#2427).

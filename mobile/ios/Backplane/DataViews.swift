@@ -1535,6 +1535,48 @@ struct DataNewThreadSheet: View {
 
 // MARK: one thread
 
+/// One probe per conversation. The VStack lays out all rows, so its
+/// measured height includes merged folds and removal of the final header.
+@MainActor private final class DPrependPosition {
+    weak var probe: DPrependProbe.View?
+    func capture() -> Bool { probe?.capture() ?? false }
+}
+
+private struct DPrependProbe: UIViewRepresentable {
+    let position: DPrependPosition
+    final class View: UIView {
+        private weak var scroll: UIScrollView?
+        private var pending: (height: CGFloat, offset: CGFloat, time: TimeInterval)?
+        func capture() -> Bool {
+            var parent = superview
+            while let p = parent, !(p is UIScrollView) { parent = p.superview }
+            guard let scroller = parent as? UIScrollView, bounds.height > 0 else { return false }
+            scroll = scroller
+            pending = (bounds.height, scroller.bounds.minY, ProcessInfo.processInfo.systemUptime)
+            return true
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard let prior = pending, let scroll else { return }
+            pending = nil
+            guard ProcessInfo.processInfo.systemUptime - prior.time < 0.5 else { return }
+            let delta = bounds.height - prior.height
+            guard abs(delta) > 0.25 else { return }
+            // Avoid a programmatic scroll animation interrupting deceleration.
+            var rect = scroll.bounds
+            rect.origin.y = prior.offset + delta
+            scroll.bounds = rect
+        }
+    }
+    func makeUIView(context: Context) -> View {
+        let view = View()
+        view.isUserInteractionEnabled = false
+        position.probe = view
+        return view
+    }
+    func updateUIView(_ view: View, context: Context) { position.probe = view }
+}
+
 private final class DScrollGeomBox {
     var visibleMinY: Double = 0
     var visibleMaxY: Double = 0
@@ -1711,6 +1753,7 @@ struct DataThreadView: View {
     @State private var mentionSelection: NSRange?
     @State private var caret: (at: Int, rev: Int)?
     @State private var prependAnchor: String?
+    @State private var prependPosition = DPrependPosition()
     @State private var initialFillPages = 0
     // the draft's reference words of every sigil (feature skillrefs): the refs the hub gave (mentions.resolve) or a pick made, by the word as written,
     // and the words asked about since this thread opened or the hub came back (a word asked and not known has no ref: it stays text)
@@ -1796,6 +1839,17 @@ struct DataThreadView: View {
     }
 
     // Keep the layout and modifier chains in separate expressions for the Swift type checker.
+    private func readEarlier() {
+        client.loadOlder(id) {
+            guard !atEnd else { return }
+            // Measure at delivery so motion while the request was in flight
+            // is part of the retained position.
+            if !prependPosition.capture() {
+                prependAnchor = DataFold.rows(list, running: running).first?.id
+            }
+        }
+    }
+
     private var messageList: some View {
         ScrollView {
             // A VStack, not a LazyVStack: once a message with a picture and words was sent, the lazy stack's placement never settled
@@ -1805,9 +1859,8 @@ struct DataThreadView: View {
                 // a tap, as on Android: in a VStack every row appears at once, so an onAppear here would pull the whole history page by page
                 if client.older[id] != nil {
                     Button {
-                        prependAnchor = DataFold.rows(list, running: running).first?.id
                         atEnd = false
-                        client.loadOlder(id)
+                        readEarlier()
                     } label: { Text(Tr.t("load earlier")).dui(13).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, minHeight: 36) }
                         .buttonStyle(.plain).accessibilityIdentifier("data.thread.older")
                 }
@@ -1826,13 +1879,12 @@ struct DataThreadView: View {
                 Color.clear.frame(height: 1).id("end")
             }
             .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
+            .background(DPrependProbe(position: prependPosition))
         }
-        // reaching the top by hand asks for one earlier page (#2427): once per arrival (the observer reports only the change to "near the top"),
-        // and never from the first layout or an anchor being restored, where the list passes through the top on its own
-        .modifier(DTopLoadObserver {
+        // Stay ahead of a reader even if the next page adds only a folded row.
+        .modifier(DTopLoadObserver(cursor: client.older[id]) {
             guard ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: userHasScrolled, atEnd: atEnd, restoringAnchor: restoringAnchor, hasOlder: client.older[id] != nil) else { return }
-            prependAnchor = DataFold.rows(list, running: running).first?.id
-            client.loadOlder(id)
+            readEarlier()
         })
         .modifier(DInitialFillObserver(enabled: fullWindowReady && atEnd && client.loadedThreads.contains(id) && client.older[id] != nil) { contentH, viewH in
             if ThreadScrollLogic.shouldAutoFillViewport(
@@ -2870,17 +2922,31 @@ enum ThreadScrollAnchor {
     }
 }
 
-/// Calls `onArrive` each time the `ScrollView` comes near its top (iOS 18+): a Bool, so resting at the top or scrolling elsewhere
-/// calls nothing, and the next call needs the reader to leave the top and come back (#2427).
+/// A bounded chain for short pages. A new cursor can trigger another
+/// request only while the reader is still in the runway.
 private struct DTopLoadObserver: ViewModifier {
+    let cursor: String?
     let onArrive: () -> Void
+    @State private var near = false
+    @State private var chained = 0
+
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.onScrollGeometryChange(for: Bool.self) { geo in
                 ThreadScrollLogic.isNearTop(offsetY: Double(geo.contentOffset.y), topInset: Double(geo.contentInsets.top),
                     contentHeight: Double(geo.contentSize.height), viewportHeight: Double(geo.containerSize.height))
-            } action: { _, near in
-                if near { onArrive() }
+            } action: { _, inside in
+                near = inside
+                chained = 0
+                if inside { onArrive() }
+            }
+            .task(id: cursor) {
+                guard cursor != nil, near, chained < 3 else { return }
+                // Allow the layout of the inserted page to leave the runway.
+                try? await Task.sleep(for: .milliseconds(32))
+                guard !Task.isCancelled, near else { return }
+                chained += 1
+                onArrive()
             }
         } else {
             content

@@ -351,21 +351,11 @@ impl ListState {
         let start_pixel_offset = if state.alignment == ListAlignment::Bottom && state.logical_scroll_top.is_none() {
             let padding = state.last_padding.unwrap_or_default();
             let viewport_h = state.last_layout_bounds.map_or(px(0.), |b| b.size.height);
-            (state.items.summary().height + padding.top + padding.bottom - viewport_h).max(px(0.))
+            (state.estimated_total_height() + padding.top + padding.bottom - viewport_h).max(px(0.))
         } else {
-            let current_offset = state.logical_scroll_top();
-            let mut cursor = state.items.cursor::<ListItemSummary>(());
-            cursor.seek(&Count(current_offset.item_ix), Bias::Right);
-            cursor.start().height + current_offset.offset_in_item
+            state.scroll_top(&state.logical_scroll_top())
         };
-        let mut cursor = state.items.cursor::<ListItemSummary>(());
-        let new_pixel_offset = (start_pixel_offset + distance).max(px(0.));
-        cursor.seek(&Height(new_pixel_offset), Bias::Right);
-
-        state.logical_scroll_top = Some(ListOffset {
-            item_ix: cursor.start().count,
-            offset_in_item: (new_pixel_offset - cursor.start().height).max(px(0.)),
-        });
+        state.logical_scroll_top = Some(state.position_at((start_pixel_offset + distance).max(px(0.))));
     }
 
     /// Scroll the list to the given offset
@@ -396,12 +386,13 @@ impl ListState {
         } else {
             let mut cursor = state.items.cursor::<ListItemSummary>(());
             cursor.seek(&Count(ix + 1), Bias::Right);
-            let bottom = cursor.start().height + padding.top;
+            let avg = state.estimated_row_height();
+            let bottom = cursor.start().estimated_height(avg) + padding.top;
             let goal_top = px(0.).max(bottom - height + padding.bottom);
 
-            cursor.seek(&Height(goal_top), Bias::Left);
+            cursor.seek(&EstimatedY(goal_top, avg), Bias::Left);
             let start_ix = cursor.start().count;
-            let start_item_top = cursor.start().height;
+            let start_item_top = cursor.start().estimated_height(avg);
 
             if start_ix >= scroll_top.item_ix {
                 scroll_top.item_ix = start_ix;
@@ -535,8 +526,9 @@ impl StateInner {
     fn visible_range(&self, height: Pixels, scroll_top: &ListOffset) -> Range<usize> {
         let mut cursor = self.items.cursor::<ListItemSummary>(());
         cursor.seek(&Count(scroll_top.item_ix), Bias::Right);
-        let start_y = cursor.start().height + scroll_top.offset_in_item;
-        cursor.seek_forward(&Height(start_y + height), Bias::Left);
+        let avg = self.estimated_row_height();
+        let start_y = cursor.start().estimated_height(avg) + scroll_top.offset_in_item;
+        cursor.seek_forward(&EstimatedY(start_y + height, avg), Bias::Left);
         scroll_top.item_ix..cursor.start().count + 1
     }
 
@@ -557,7 +549,7 @@ impl StateInner {
 
         let padding = self.last_padding.unwrap_or_default();
         let scroll_max =
-            (self.items.summary().height + padding.top + padding.bottom - height).max(px(0.));
+            (self.estimated_total_height() + padding.top + padding.bottom - height).max(px(0.));
         // Use the live logical_scroll_top if a splice happened since paint, preventing stale-offset jumps.
         let count = self.items.summary().count;
         let effective_top = self.logical_scroll_top.map(|mut o| {
@@ -575,15 +567,7 @@ impl StateInner {
         if self.alignment == ListAlignment::Bottom && delta.y <= px(0.) && new_scroll_top == scroll_max && scroll_max > px(0.) {
             self.logical_scroll_top = None;
         } else {
-            let (start, ..) =
-                self.items
-                    .find::<ListItemSummary, _>((), &Height(new_scroll_top), Bias::Right);
-            let item_ix = start.count;
-            let offset_in_item = new_scroll_top - start.height;
-            self.logical_scroll_top = Some(ListOffset {
-                item_ix,
-                offset_in_item,
-            });
+            self.logical_scroll_top = Some(self.position_at(new_scroll_top));
         }
 
         if self.scroll_handler.is_some() {
@@ -622,7 +606,16 @@ impl StateInner {
             &Count(logical_scroll_top.item_ix),
             Bias::Right,
         );
-        start.height + logical_scroll_top.offset_in_item
+        start.estimated_height(self.estimated_row_height()) + logical_scroll_top.offset_in_item
+    }
+
+    fn position_at(&self, y: Pixels) -> ListOffset {
+        let avg = self.estimated_row_height();
+        let (start, ..) = self.items.find::<ListItemSummary, _>((), &EstimatedY(y, avg), Bias::Right);
+        ListOffset {
+            item_ix: start.count,
+            offset_in_item: (y - start.estimated_height(avg)).max(px(0.)),
+        }
     }
 
     fn layout_all_items(
@@ -678,6 +671,7 @@ impl StateInner {
     ) -> LayoutItemsResponse {
         let old_items = self.items.clone();
         let mut measured_items = VecDeque::new();
+        let mut changed = false;
         let mut item_layouts = VecDeque::new();
         let mut rendered_height = padding.top;
         let mut max_item_width = px(0.);
@@ -709,6 +703,7 @@ impl StateInner {
                 let item_index = scroll_top.item_ix + ix;
                 let mut element = render_item(item_index, window, cx);
                 let element_size = element.layout_as_root(available_item_space, window, cx);
+                changed |= size != Some(element_size);
                 size = Some(element_size);
                 if visible_height < available_height {
                     item_layouts.push_back(ItemLayout {
@@ -744,6 +739,7 @@ impl StateInner {
                     let item_index = cursor.start().0;
                     let mut element = render_item(item_index, window, cx);
                     let element_size = element.layout_as_root(available_item_space, window, cx);
+                    changed |= item.size() != Some(element_size);
                     let focus_handle = item.focus_handle();
                     rendered_height += element_size.height;
                     measured_items.push_front(ListItem::Measured {
@@ -791,6 +787,7 @@ impl StateInner {
                 let size = if let ListItem::Measured { size, .. } = item {
                     *size
                 } else {
+                    changed = true;
                     let mut element = render_item(cursor.start().0, window, cx);
                     element.layout_as_root(available_item_space, window, cx)
                 };
@@ -805,13 +802,17 @@ impl StateInner {
             }
         }
 
-        let measured_range = cursor.start().0..(cursor.start().0 + measured_items.len());
-        let mut cursor = old_items.cursor::<Count>(());
-        let mut new_items = cursor.slice(&Count(measured_range.start), Bias::Right);
-        new_items.extend(measured_items, ());
-        cursor.seek(&Count(measured_range.end), Bias::Right);
-        new_items.append(cursor.suffix(), ());
-        self.items = new_items;
+        // A pure scroll through measured items leaves the persistent tree
+        // intact. Still render all visible rows for input and selection.
+        if changed {
+            let measured_range = cursor.start().0..(cursor.start().0 + measured_items.len());
+            let mut cursor = old_items.cursor::<Count>(());
+            let mut new_items = cursor.slice(&Count(measured_range.start), Bias::Right);
+            new_items.extend(measured_items, ());
+            cursor.seek(&Count(measured_range.end), Bias::Right);
+            new_items.append(cursor.suffix(), ());
+            self.items = new_items;
+        }
 
         // If none of the visible items are focused, check if an off-screen item is focused
         // and include it to be rendered after the visible items so keyboard interaction continues
@@ -951,40 +952,8 @@ impl StateInner {
 
         if self.alignment == ListAlignment::Bottom && new_scroll_top == scroll_max && scroll_max > px(0.) {
             self.logical_scroll_top = None;
-        } else if self.items.summary().unestimated_count == 0 {
-            let (start, _, _) =
-                self.items
-                    .find::<ListItemSummary, _>((), &Height(new_scroll_top), Bias::Right);
-
-            let item_ix = start.count;
-            let offset_in_item = (new_scroll_top - start.height).max(px(0.));
-            self.logical_scroll_top = Some(ListOffset {
-                item_ix,
-                offset_in_item,
-            });
         } else {
-            // Map proportional scrollbar offset smoothly across measured + unestimated items.
-            let avg = self.estimated_row_height();
-            let count = self.items.summary().count;
-            let mut acc = px(0.);
-            let mut chosen = ListOffset { item_ix: count.saturating_sub(1), offset_in_item: px(0.) };
-            for (ix, item) in self.items.iter().enumerate() {
-                let h = match item {
-                    ListItem::Measured { size, .. } => size.height,
-                    ListItem::Unmeasured { estimated_height, .. } => {
-                        if *estimated_height > px(0.) { *estimated_height } else { avg }
-                    }
-                };
-                if acc + h > new_scroll_top || ix + 1 == count {
-                    chosen = ListOffset {
-                        item_ix: ix,
-                        offset_in_item: (new_scroll_top - acc).clamp(px(0.), h),
-                    };
-                    break;
-                }
-                acc += h;
-            }
-            self.logical_scroll_top = Some(chosen);
+            self.logical_scroll_top = Some(self.position_at(new_scroll_top));
         }
     }
 }
@@ -1267,6 +1236,23 @@ impl<'a> sum_tree::Dimension<'a, ListItemSummary> for Height {
 impl sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for Count {
     fn cmp(&self, other: &ListItemSummary, _: ()) -> std::cmp::Ordering {
         self.0.partial_cmp(&other.count).unwrap()
+    }
+}
+
+// A sum tree prefix carries both measured pixels and the number of rows
+// with no measurement yet. Use the same estimate for both directions of
+// the mapping, including drag seeks, without walking from the first row.
+struct EstimatedY(Pixels, Pixels);
+
+impl ListItemSummary {
+    fn estimated_height(&self, avg: Pixels) -> Pixels {
+        self.height + avg * self.unestimated_count as f32
+    }
+}
+
+impl sum_tree::SeekTarget<'_, ListItemSummary, ListItemSummary> for EstimatedY {
+    fn cmp(&self, other: &ListItemSummary, _: ()) -> std::cmp::Ordering {
+        self.0.partial_cmp(&other.estimated_height(self.1)).unwrap()
     }
 }
 

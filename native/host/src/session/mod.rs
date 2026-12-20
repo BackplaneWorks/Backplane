@@ -1187,7 +1187,8 @@ impl Hub {
             if hit.is_some() {
                 (hit, None, None, sub_raw)
             } else {
-                (None, Some(wkey_ref.to_owned()), Some(m.display_snap(thread, before)), sub_raw)
+                let context = (before != 0).then(|| m.context_snap(thread, 128));
+                (None, Some(wkey_ref.to_owned()), Some((m.display_snap(thread, before), context)), sub_raw)
             }
         };
         let sub_snap = match sub_raw {
@@ -1211,7 +1212,7 @@ impl Hub {
                 sub_log_ready: sub_snap,
             });
         }
-        let ents_snap = ents_snap_opt?;
+        let (ents_snap, context) = ents_snap_opt?;
         // Resolve disk slices + hydrate page/context + compute window off the tokio async worker thread.
         let store = self.store.clone();
         let thread_owned = thread.to_string();
@@ -1221,7 +1222,7 @@ impl Hub {
         if let Some(a) = p.get("anchor") { req_map.insert("anchor".into(), a.clone()); }
         let blocking = tokio::task::spawn_blocking(prof_carry!(move || {
             let (resolved, picks) = ents_snap.pick(32);
-            let ctx_e = if before != 0 { Some(resolved.latest_context_ents(128)) } else { None };
+            let ctx_e = context.map(|snap| snap.resolve().latest_context_ents(128));
             let older_p = if bot {
                 picks.picks.iter().min_by_key(|e| e.ord).copied().map(|oldest| resolved.page_picks_before_ent(oldest, 32))
             } else {

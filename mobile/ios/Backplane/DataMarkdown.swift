@@ -111,6 +111,7 @@ private final class DMdCache {
     nonisolated(unsafe) static let blocks: NSCache<NSString, Box<[DMdBlock]>> = {
         let c = NSCache<NSString, Box<[DMdBlock]>>()
         c.countLimit = 512
+        c.totalCostLimit = 4 << 20
         return c
     }()
     nonisolated(unsafe) static let inline: NSCache<NSString, Box<AttributedString>> = {
@@ -124,7 +125,7 @@ private final class Box<T> { let v: T; init(_ v: T) { self.v = v } }
 func dMdBlocks(_ src: String) -> [DMdBlock] {
     if let c = DMdCache.blocks.object(forKey: src as NSString) { return c.v }
     let b = parseBlocks(src.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n"))
-    DMdCache.blocks.setObject(Box(b), forKey: src as NSString); return b
+    DMdCache.blocks.setObject(Box(b), forKey: src as NSString, cost: src.utf8.count); return b
 }
 
 // MARK: inline
@@ -246,7 +247,12 @@ func dMdInline(_ text: String, size: CGFloat, bold: Bool = false, textColor: Col
 // MARK: pictures
 
 final class DMdPics {
-    nonisolated(unsafe) static let cache = NSCache<NSString, DDecodedImage>()
+    nonisolated(unsafe) static let cache: NSCache<NSString, DDecodedImage> = {
+        let cache = NSCache<NSString, DDecodedImage>()
+        cache.countLimit = 48
+        cache.totalCostLimit = 32 << 20
+        return cache
+    }()
     static func load(_ url: String) async -> DDecodedImage? {
         if let i = cache.object(forKey: url as NSString) { return i }
         let data: Data?
@@ -271,7 +277,12 @@ final class DMdPics {
         }
         guard let d = data,
               let dec = await Task.detached(priority: .userInitiated, operation: { DDecodedImage.decode(d, maxPixelSize: 1400) }).value else { return nil }
-        cache.setObject(dec, forKey: url as NSString); return dec
+        let bytes = (dec.animated?.frames ?? [dec.image]).reduce(0) { total, frame in
+            guard let cg = frame.cgImage else { return total }
+            return total + cg.bytesPerRow * cg.height
+        }
+        cache.setObject(dec, forKey: url as NSString, cost: bytes)
+        return dec
     }
 }
 
@@ -354,7 +365,13 @@ private func dMdNames(_ b: DMdBlock, _ path: String) -> Bool {
     default: return false
     }
 }
-private final class DMdLayouts { nonisolated(unsafe) static let cache = NSCache<NSString, Box<ReplyImages.Layout>>() }
+private final class DMdLayouts {
+    nonisolated(unsafe) static let cache: NSCache<NSString, Box<ReplyImages.Layout>> = {
+        let cache = NSCache<NSString, Box<ReplyImages.Layout>>()
+        cache.countLimit = 512
+        return cache
+    }()
+}
 func dMdLayout(_ text: String, images: [String]) -> ReplyImages.Layout {
     if images.isEmpty { return ReplyImages.Layout(text: text, slots: [], loose: []) }
     let key = images.joined(separator: "\n") + "\u{0}" + text
@@ -485,18 +502,36 @@ private struct DMdImage: View {
     @State private var img: DDecodedImage?
     @State private var failed = false
     @State private var full = false
+    @State private var nearby = false
+    @State private var reservedHeight: CGFloat = 96
     var body: some View {
         Group {
-            if let i = img ?? DMdPics.cache.object(forKey: url as NSString) {
+            if (nearby || full), let i = img ?? DMdPics.cache.object(forKey: url as NSString) {
                 // tap for the full size; a long press saves it to Photos or shares it
                 DPictureView(image: i.image, animated: i.animated, contentMode: .fit)
                     .frame(maxWidth: i.image.size.width, maxHeight: 360).dbox(radius: 8).onTapGesture { full = true }.dImageMenu(i.image)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if height > 0 { reservedHeight = height }
+                    }
                     .fullScreenCover(isPresented: $full) { DImageFull(image: i.image, animated: i.animated) { full = false } }.accessibilityIdentifier("md.image")
             }
             else if failed { Text(alt.isEmpty ? url : alt).dmono(12).foregroundStyle(BackplaneDesign.dim) }
-            else { Rectangle().fill(BackplaneDesign.panel).frame(height: 96) }
+            else { Rectangle().fill(BackplaneDesign.panel).frame(height: reservedHeight) }
         }.frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: url) { if img == nil { img = await DMdPics.load(url); failed = img == nil } }
+        // VStack mounts the entire history. Decode only within a viewport
+        // of the screen and retain measured height after dropping the bitmap.
+        .onGeometryChange(for: Bool.self) { geometry in
+            guard let viewport = geometry.bounds(of: .scrollView) else { return true }
+            return viewport.insetBy(dx: 0, dy: -viewport.height)
+                .intersects(CGRect(origin: .zero, size: geometry.size))
+        } action: { nearby = $0 }
+        .task(id: nearby || full ? url : nil) {
+            guard nearby || full else { img = nil; return }
+            let loaded = await DMdPics.load(url)
+            guard !Task.isCancelled else { return }
+            img = loaded
+            failed = loaded == nil
+        }
     }
 }
 

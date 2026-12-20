@@ -585,6 +585,7 @@ final class DataClient {
         c.queryItems = (c.queryItems ?? []) + [URLQueryItem(name: "data", value: "1"), URLQueryItem(name: "enc", value: "json"), URLQueryItem(name: "z", value: "deflate")]
         guard let url = c.url else { return }
         close()
+        olderRequests.removeAll()
         gen += 1
         let g = gen
         conn = .connecting
@@ -619,6 +620,7 @@ final class DataClient {
     }
     private func close() {
         streamerSending = false
+        olderRequests.removeAll()
         gen += 1
         watchdog?.cancel(); reconnectTask?.cancel()
         task?.cancel(with: .goingAway, reason: nil); task = nil
@@ -1547,6 +1549,7 @@ final class DataClient {
     }
     func closeThread(_ id: String) {
         guard ConnectLifecycle.shouldCloseActiveThread(closingId: id, currentOpenId: open) else { return }
+        olderRequests[id] = nil
         open = nil
         if activeThreadId == id { activeThreadId = nil; scheduleSave() }
         sendDeskLook(force: false)
@@ -1576,18 +1579,32 @@ final class DataClient {
         await loadQueue(id)
         await loadWork(id)
     }
-    func loadOlder(_ id: String) {
-        guard let cursor = older[id], conn == .online else { return }
-        older[id] = nil // one page in flight
-        let g = gen
+    // A request token keeps the header mounted during a fetch. Switching
+    // threads or reconnecting invalidates old replies, including parse work.
+    @ObservationIgnored private var olderRequests: [String: UUID] = [:]
+    func loadOlder(_ id: String, beforePrepend: (() -> Void)? = nil) {
+        guard let cursor = older[id], conn == .online, olderRequests[id] == nil else { return }
+        let token = UUID()
+        olderRequests[id] = token
         Task {
-            guard let r: DEntriesPage = try? await call("thread.entries", ["thread": id, "limit": 40, "before": cursor]), g == gen else { older[id] = cursor; return }
+            defer { if olderRequests[id] == token { olderRequests[id] = nil } }
+            guard let raw = try? await callRaw("thread.entries", ["thread": id, "limit": 40, "before": cursor]),
+                  olderRequests[id] == token, older[id] == cursor else { return }
+            let page = await Task.detached(priority: .userInitiated) { () -> DEntriesPage? in
+                guard let page = try? JSONDecoder().decode(DEntriesPage.self, from: raw) else { return nil }
+                for row in page.entries where row.kind == "assistant" && (64...32768).contains(row.text.utf8.count) {
+                    _ = dMdBlocks(row.text)
+                }
+                return page
+            }.value
+            guard let r = page, olderRequests[id] == token, older[id] == cursor else { return }
             flushText()
-            let have = Set((entries[id] ?? []).map(\.id))
-            let fresh = r.entries.filter { !have.contains($0.id) }
+            var have = Set((entries[id] ?? []).map(\.id))
+            let fresh = r.entries.filter { have.insert($0.id).inserted }
+            if !fresh.isEmpty { beforePrepend?() }
             entries[id] = fresh + (entries[id] ?? [])
-            older[id] = r.next
-            recordPageBoundary(id, firstEntryId: fresh.first?.id ?? r.entries.first?.id, cursorBefore: r.next)
+            older[id] = r.next == cursor ? nil : r.next
+            recordPageBoundary(id, firstEntryId: fresh.first?.id ?? r.entries.first?.id, cursorBefore: older[id])
             dirtyThreads.insert(id)
             scheduleSave()
         }

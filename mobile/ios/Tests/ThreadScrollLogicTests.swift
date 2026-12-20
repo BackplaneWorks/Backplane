@@ -134,7 +134,9 @@ check(
 // 9. Reaching the top by hand loads one earlier page (#2427).
 check(ThreadScrollLogic.isNearTop(offsetY: 12, topInset: 0, contentHeight: 1600, viewportHeight: 700), "near the top of a scrollable list")
 check(ThreadScrollLogic.isNearTop(offsetY: -20, topInset: 44, contentHeight: 1600, viewportHeight: 700), "top inset counted")
-check(!ThreadScrollLogic.isNearTop(offsetY: 300, topInset: 0, contentHeight: 1600, viewportHeight: 700), "mid-list is not near the top")
+check(ThreadScrollLogic.isNearTop(offsetY: 300, topInset: 0, contentHeight: 1600, viewportHeight: 700), "prefetch before reaching the edge")
+check(!ThreadScrollLogic.isNearTop(offsetY: 451, topInset: 0, contentHeight: 1600, viewportHeight: 700), "stay clear of the bottom half")
+check(!ThreadScrollLogic.isNearTop(offsetY: 710, topInset: 0, contentHeight: 16000, viewportHeight: 700), "cap runway at one screen")
 check(!ThreadScrollLogic.isNearTop(offsetY: 0, topInset: 0, contentHeight: 400, viewportHeight: 700), "a list shorter than the viewport is never near the top")
 check(ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: true, atEnd: false, restoringAnchor: false, hasOlder: true), "a reader who scrolled to the top loads earlier")
 check(!ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: false, atEnd: false, restoringAnchor: false, hasOlder: true), "first layout at the top loads nothing")

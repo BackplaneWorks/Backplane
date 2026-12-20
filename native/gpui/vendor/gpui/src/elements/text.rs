@@ -419,7 +419,7 @@ struct TextLayoutInner {
     len: usize,
     /// Backplane: the text filter's map (None: drawn as given)
     map: Option<Arc<TextMap>>,
-    lines: SmallVec<[WrappedLine; 1]>,
+    lines: Arc<[WrappedLine]>,
     line_height: Pixels,
     wrap_width: Option<Pixels>,
     /// Backplane: the width an ellipsis text was cut to (a later measure at another width lays it out again)
@@ -501,27 +501,29 @@ impl TextLayout {
                 // the next measure (another width, or none), and the uncovered rest of the text was
                 // drawn in the fallback (sans) font. The width is measured in the runs' own font
                 // (e.g. mono notes), not the inherited text style's.
-                let mut runs = runs.clone();
-                let text = if let Some(truncate_width) = truncate_width {
+                let mut truncated_runs;
+                let (text, runs) = if let Some(truncate_width) = truncate_width {
+                    truncated_runs = runs.clone();
                     let font = runs.first().map(|r| r.font.clone()).unwrap_or_else(|| text_style.font());
                     let mut line_wrapper = cx.text_system().line_wrapper(font, font_size);
-                    line_wrapper.truncate_line(
+                    let truncated = line_wrapper.truncate_line(
                         text.clone(),
                         truncate_width,
                         &truncation_suffix,
-                        &mut runs,
-                    )
+                        &mut truncated_runs,
+                    );
+                    (truncated, &truncated_runs)
                 } else {
-                    text.clone()
+                    (text.clone(), &runs)
                 };
                 let len = text.len();
 
                 let Some(lines) = window
                     .text_system()
-                    .shape_text(
+                    .paragraph(
                         text,
                         font_size,
-                        &runs,
+                        runs,
                         wrap_width,            // Wrap if we know the width.
                         text_style.line_clamp, // Limit the number of lines if line_clamp is set.
                     )
@@ -541,7 +543,7 @@ impl TextLayout {
                 };
 
                 let mut size: Size<Pixels> = Size::default();
-                for line in &lines {
+                for line in lines.iter() {
                     let line_size = line.size(line_height);
                     size.height += line_size.height;
                     size.width = size.width.max(line_size.width).ceil();
@@ -591,7 +593,7 @@ impl TextLayout {
             let h: f32 = element_state.lines.iter().map(|l| f32::from(l.size(line_height).height)).sum();
             crate::audit::text(text, bounds, w, h, &window.content_mask());
         }
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             line.paint_background(
                 line_origin,
                 line_height,
@@ -644,7 +646,7 @@ impl TextLayout {
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             let line_bottom = line_origin.y + line.size(line_height).height;
             if position.y > line_bottom {
                 line_origin.y = line_bottom;
@@ -681,7 +683,7 @@ impl TextLayout {
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
 
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             let line_end_ix = line_start_ix + line.len();
             if index < line_start_ix {
                 break;
@@ -713,7 +715,7 @@ impl TextLayout {
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
 
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             let line_end_ix = line_start_ix + line.len();
             if index < line_start_ix {
                 break;
@@ -743,7 +745,7 @@ impl TextLayout {
         let mut out = Vec::new();
         let mut line_origin = bounds.origin;
         let mut line_start_ix = 0;
-        for line in &element_state.lines {
+        for line in element_state.lines.iter() {
             let line_end_ix = line_start_ix + line.len();
             if end <= line_start_ix {
                 break;

@@ -6,6 +6,7 @@ mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 
 const {
   ChatView,
+  RowHeights,
   computeVirtualWindow,
   pushLinks,
   pushLinkTarget,
@@ -31,6 +32,21 @@ function makeEntries(count: number, prefix = "e"): EntryItem[] {
 }
 
 describe("computeVirtualWindow", () => {
+  test("incremental height changes agree with a fresh prefix sum on both edges", () => {
+    const heights = Array.from({ length: 8193 }, (_, i) => 20 + (i % 73) / 4);
+    const index = new RowHeights(heights.slice());
+    for (const i of [0, 400, 719, 4096, 8192, 0]) {
+      heights[i] += 113.5;
+      expect(index.measure(i, heights[i])).toBe(113.5);
+      const top = heights.slice(0, i).reduce((a, b) => a + b, 0);
+      expect(index.prefix(i)).toBe(top);
+      const win = computeVirtualWindow(index, top, heights[i], 0);
+      expect(win.start).toBe(i);
+      expect(win.end).toBe(i);
+      expect(win.topPx).toBe(top);
+    }
+  });
+
   test("handles empty list", () => {
     expect(computeVirtualWindow([], 0, 800)).toEqual({
       start: 0,
