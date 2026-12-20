@@ -83,9 +83,11 @@ async fn dir_lock(p: PathBuf) -> Option<DirLock> {
     for _ in 0..600 {
         if std::fs::create_dir(&p).is_ok() { let _ = std::fs::write(p.join("pid"), std::process::id().to_string()); return Some(DirLock(p)) }
         let owner: Option<u32> = std::fs::read_to_string(p.join("pid")).ok().and_then(|s| s.trim().parse().ok());
-        let old = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > std::time::Duration::from_secs(120));
-        // a pid of another hub or a script (on Windows an MSYS pid, not one OpenProcess knows): only age decides for it
-        if old || owner.is_some_and(|o| o != std::process::id() && !cfg!(windows) && !crate::plat::proc::alive(o)) { let _ = std::fs::remove_dir_all(&p); continue }
+        // this hub's own lock is a step still running (captures run on a task of their own, never dropped half way): waited for. Another
+        // owner's is taken over when that process is gone (step.sh: `kill -0`), or, as a pid of a script on Windows is an MSYS one that
+        // no Windows call knows, when the lock is older than any step takes
+        let old = std::fs::metadata(&p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > std::time::Duration::from_secs(600));
+        if owner.is_some_and(|o| o != std::process::id() && (old || !crate::plat::proc::alive(o))) { let _ = std::fs::remove_dir_all(&p); continue }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     None
@@ -95,6 +97,8 @@ fn ok(r: &Ran) -> Option<String> { (r.code == 0).then(|| r.out.trim().to_string(
 
 /// The step, or None when the script must take it (no git repository here, or git's environment points elsewhere).
 pub async fn capture(cwd: &str, name: &str) -> Option<String> {
+    // a copy writes nothing in a real repository (step.sh through `sh` was refused there): no lock, no index, no ref
+    if crate::copy::on() { return Some(String::new()) }
     let d = git::dirs_of(cwd).await?;
     // step.sh's top: as opened when that is the same folder (dirs_of), and its git dir spelled through that top too
     let gd = match d.common.strip_suffix("/.git") { Some(real) if d.common.starts_with(real) && !d.top.is_empty() && real != d.top && same_dir(real, &d.top) => format!("{}/.git", d.top), _ => d.common.clone() };
@@ -126,10 +130,15 @@ pub async fn capture(cwd: &str, name: &str) -> Option<String> {
     let _ = std::fs::remove_file(format!("{idx}.lock"));
     let env: Vec<(&str, &str)> = safe.iter().map(|(k, v)| (k.as_str(), v.as_str())).chain([("GIT_INDEX_FILE", idx.as_str())]).collect();
     // the tracked design files, ignored or not, into the step's index (`git ls-files | xargs git add -f`); not again while it holds them
-    let h = list_hash(&cached);
-    let same = FORCED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&idx).copied()).is_some_and(|(lh, st)| lh == h && stamp(&idx) == Some(st));
-    if !cached.is_empty() && !same {
-        let mut stdin = Vec::new(); for p in &cached { stdin.extend_from_slice(p.as_bytes()); stdin.push(0) }
+    // a tracked file missing from the disk is out of the index after `add -A`, and must be forced in again once it is back: while one is
+    // missing nothing is kept (the next step runs `add -f` again)
+    // (only the ones on disk: one missing made the script's whole `add -f` refuse)
+    let there: Vec<String> = { let (base, list) = (PathBuf::from(cwd), cached.clone()); tokio::task::spawn_blocking(move || list.into_iter().filter(|p| base.join(p).exists()).collect()).await.unwrap_or_default() };
+    let all_there = there.len() == cached.len();
+    let h = if all_there { list_hash(&cached) } else { 0 };
+    let same = all_there && FORCED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&idx).copied()).is_some_and(|(lh, st)| lh == h && stamp(&idx) == Some(st));
+    if !there.is_empty() && !same {
+        let mut stdin = Vec::new(); for p in &there { stdin.extend_from_slice(p.as_bytes()); stdin.push(0) }
         let _ = git::proc_in("git", &["--literal-pathspecs", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"], cwd, &env, &stdin).await;
     }
     let mut add: Vec<&str> = vec!["add", "-A", "--"]; add.extend(&specs); add.extend(EXCLUDE);

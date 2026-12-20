@@ -419,6 +419,45 @@ async fn own_git_dir(cwd: &str) -> Result<String, String> {
     if let Some(d) = dirs_of(cwd).await { return Ok(d.git_dir) }
     seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, false)
 }
+/// `src` (a real index) copied to `idx` with its own modification time: git takes an entry whose file changed in the second the index was
+/// written for racily clean only by comparing with the index file's time, and a copy dated now hid such an edit (a file rewritten at
+/// once with the same size was kept as it was, measured on Windows). False when it is not copied (`index_copyable`, or any error).
+fn copy_index(src: &str, idx: &str) -> bool {
+    // the time first: an index git writes again meanwhile gives newer bytes under an older time, which only makes git look again
+    let Ok(when) = std::fs::metadata(src).and_then(|m| m.modified()) else { return false };
+    let Ok(b) = std::fs::read(src) else { return false };
+    if index_copyable(&b) != Some(true) { return false }
+    let done = std::fs::write(idx, &b).is_ok() && std::fs::OpenOptions::new().write(true).open(idx).and_then(|f| f.set_modified(when)).is_ok();
+    if !done { let _ = std::fs::remove_file(idx); }
+    done
+}
+/// Whether an index file (`<git dir>/index`) may be copied to seed a private one: a version 2, 3 or 4 index of SHA-1 entries none of which is
+/// marked assume-unchanged (`update-index --assume-unchanged`: `add -A` would keep its old blob, where the rebuilt seed has no such mark).
+/// None when it cannot be read that far (the seed is then rebuilt with git, as before).
+pub fn index_copyable(b: &[u8]) -> Option<bool> {
+    if b.len() < 12 || &b[..4] != b"DIRC" { return None }
+    let v = u32::from_be_bytes(b[4..8].try_into().ok()?); let n = u32::from_be_bytes(b[8..12].try_into().ok()?) as usize;
+    if !(2..=4).contains(&v) { return None }
+    const HASH: usize = 20; // a SHA-256 repository's entries are longer: they do not parse, and the seed is rebuilt
+    let mut at = 12;
+    for _ in 0..n {
+        let start = at; let fl = at + 40 + HASH;
+        let flags = u16::from_be_bytes(b.get(fl..fl + 2)?.try_into().ok()?);
+        if flags & 0x8000 != 0 { return Some(false) }
+        let mut name = fl + 2; if flags & 0x4000 != 0 { if v < 3 { return None } name += 2 }
+        if v == 4 {
+            while *b.get(name)? & 0x80 != 0 { name += 1 } name += 1; // the prefix length (a varint)
+            at = name + b.get(name..)?.iter().position(|&c| c == 0)? + 1;
+        } else {
+            let len = b.get(name..)?.iter().position(|&c| c == 0)?;
+            if (flags & 0xfff) as usize != 0xfff && (flags & 0xfff) as usize != len { return None }
+            at = start + ((name - start + len + 8) & !7);
+        }
+        if at > b.len() { return None }
+    }
+    // what follows the entries is extensions and the checksum: the last 20 bytes
+    (at + HASH <= b.len()).then_some(true)
+}
 /// Whether this git dir's index may be split (`core.splitIndex`: a `sharedindex.*` beside it). A split index is not copied: it names a
 /// shared file git may drop.
 fn split_index_in(gd: &str) -> bool {
@@ -436,7 +475,7 @@ pub(crate) async fn seed_in(cwd: &str, gd: &str, idx: &str) -> Result<(), String
     if !Path::new(&src).is_file() { let _ = std::fs::remove_file(idx); return Ok(()) }
     // #2310: the real index copied as it is (skip-worktree bits and its stat cache with it: `add -A` then hashes only what changed),
     // as files/snapshot.rs seeds its own; it was ls-files, read-tree and update-index, three git starts each snapshot
-    if !split_index_in(gd) && std::fs::copy(&src, idx).is_ok() { return Ok(()) }
+    if !split_index_in(gd) && copy_index(&src, idx) { return Ok(()) }
     let raw = run_stdout_bytes(cwd, &["ls-files", "-t", "--full-name", "--stage", "-z", "--", ":/"]).await?;
     let (listing, skip) = parse_ls_files_tagged_stage(&raw);
     seq(run_idx(cwd, idx, &["read-tree", "--empty"]).await, false)?;
@@ -505,46 +544,61 @@ async fn capped(cwd: &str, args: &[&str], env: &[(&str, &str)], safe: bool) -> R
     let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git");
     c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied()).envs(extra.iter().map(|(k, v)| (k.as_str(), v.as_str()))).envs(env.iter().copied()).kill_on_drop(false);
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
-    match crate::proc::output(&mut c).await {
-        Ok(o) => { let mut out = cap(&o.stdout); out.push_str(&String::from_utf8_lossy(&o.stderr)); Ran { code: o.status.code().unwrap_or(1), out } }
-        Err(e) => Ran { code: 127, out: e.to_string() },
-    }
+    // git's stdout read a line at a time through the cap, as the script's pipe into awk did: a huge diff is never held whole
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = match c.spawn() { Ok(ch) => ch, Err(e) => return Ran { code: 127, out: e.to_string() } };
+    let (o, e) = (child.stdout.take(), child.stderr.take());
+    let mut k = Cap::default();
+    let read_o = async { if let Some(o) = o { let mut r = tokio::io::BufReader::new(o); let mut l = Vec::new();
+        loop { l.clear(); match r.read_until(b'\n', &mut l).await { Ok(0) | Err(_) => break, Ok(_) => { if l.last() == Some(&b'\n') { l.pop(); } k.line(&l) } } } } };
+    let mut err = Vec::new();
+    let read_e = async { if let Some(mut e) = e { let _ = e.read_to_end(&mut err).await; } };
+    tokio::join!(read_o, read_e);
+    let code = crate::proc::wait(&mut child).await.ok().and_then(|s| s.code()).unwrap_or(1);
+    let mut out = k.end(); out.push_str(&String::from_utf8_lossy(&err));
+    Ran { code, out }
 }
 /// diff_cap.sh's awk, byte for byte: a file whose changes pass 64 KB, or that would take the whole past 128 KB, is its header and one
 /// "Too big to show here" line; past 150 files the rest are counted on one line.
 pub fn cap(diff: &[u8]) -> String {
+    let mut k = Cap::default();
+    let body = diff.strip_suffix(b"\n").unwrap_or(diff);
+    if !diff.is_empty() { for l in body.split(|b| *b == b'\n') { k.line(l) } }
+    k.end()
+}
+/// `cap`, a line (without its newline) at a time.
+#[derive(Default)]
+struct Cap { out: Vec<u8>, infile: bool, inbody: bool, big: bool, head: Vec<u8>, body: Vec<u8>, adds: u64, dels: u64, size: usize, total: usize, files: usize, extra: usize, skip: bool }
+impl Cap {
     const PER: usize = 65536; const MAX: usize = 131072; const MAXFILES: usize = 150;
-    struct F { infile: bool, inbody: bool, big: bool, head: Vec<u8>, body: Vec<u8>, adds: u64, dels: u64, size: usize }
-    let mut out: Vec<u8> = Vec::with_capacity(diff.len().min(MAX + 4096));
-    let mut f = F { infile: false, inbody: false, big: false, head: vec![], body: vec![], adds: 0, dels: 0, size: 0 };
-    let (mut total, mut files, mut extra, mut skip) = (0usize, 0usize, 0usize, false);
-    fn flush(f: &mut F, out: &mut Vec<u8>, total: &mut usize) {
-        if !f.infile { return }
-        if f.big { out.extend_from_slice(&f.head); out.extend_from_slice(format!("@@ -0,0 +0,0 @@\n\\ Too big to show here: +{} -{} lines\n", f.adds, f.dels).as_bytes()) }
-        else { out.extend_from_slice(&f.head); out.extend_from_slice(&f.body); *total += f.size }
-        *f = F { infile: false, inbody: false, big: false, head: vec![], body: vec![], adds: 0, dels: 0, size: 0 };
+    fn flush(&mut self) {
+        if !self.infile { return }
+        if self.big { self.out.extend_from_slice(&self.head); self.out.extend_from_slice(format!("@@ -0,0 +0,0 @@\n\\ Too big to show here: +{} -{} lines\n", self.adds, self.dels).as_bytes()) }
+        else { self.out.extend_from_slice(&self.head); self.out.extend_from_slice(&self.body); self.total += self.size }
+        self.infile = false; self.inbody = false; self.big = false; self.head.clear(); self.body.clear(); self.adds = 0; self.dels = 0; self.size = 0;
     }
-    let mut lines: Vec<&[u8]> = diff.split(|b| *b == b'\n').collect();
-    if lines.last().is_some_and(|l| l.is_empty()) { lines.pop(); }
-    for l in lines {
+    fn line(&mut self, l: &[u8]) {
         if l.starts_with(b"diff --git ") {
-            flush(&mut f, &mut out, &mut total); files += 1;
-            if files > MAXFILES { extra += 1; skip = true; continue }
-            f.infile = true;
+            self.flush(); self.files += 1;
+            if self.files > Self::MAXFILES { self.extra += 1; self.skip = true; return }
+            self.infile = true;
         }
-        if skip { continue }
-        if !f.infile { out.extend_from_slice(l); out.push(b'\n'); continue }
-        if !f.inbody && l.starts_with(b"@@ ") { f.inbody = true }
-        if !f.inbody { f.head.extend_from_slice(l); f.head.push(b'\n'); continue }
-        match l.first() { Some(b'+') => f.adds += 1, Some(b'-') => f.dels += 1, _ => {} }
-        if f.big { continue }
-        f.size += l.len() + 1;
-        if f.size > PER || total + f.size > MAX { f.big = true; f.body.clear(); continue }
-        f.body.extend_from_slice(l); f.body.push(b'\n');
+        if self.skip { return }
+        if !self.infile { self.out.extend_from_slice(l); self.out.push(b'\n'); return }
+        if !self.inbody && l.starts_with(b"@@ ") { self.inbody = true }
+        if !self.inbody { self.head.extend_from_slice(l); self.head.push(b'\n'); return }
+        match l.first() { Some(b'+') => self.adds += 1, Some(b'-') => self.dels += 1, _ => {} }
+        if self.big { return }
+        self.size += l.len() + 1;
+        if self.size > Self::PER || self.total + self.size > Self::MAX { self.big = true; self.body.clear(); return }
+        self.body.extend_from_slice(l); self.body.push(b'\n');
     }
-    flush(&mut f, &mut out, &mut total);
-    if extra > 0 { out.extend_from_slice(format!("\\ {extra} more changed files not shown here\n").as_bytes()) }
-    String::from_utf8_lossy(&out).into_owned()
+    fn end(mut self) -> String {
+        self.flush();
+        if self.extra > 0 { self.out.extend_from_slice(format!("\\ {} more changed files not shown here\n", self.extra).as_bytes()) }
+        String::from_utf8_lossy(&self.out).into_owned()
+    }
 }
 /// A read's stdout to the byte (no stderr merged, no lossy UTF-8), with the safe environment and `env`: the diff a hunk's patch is built from.
 pub(crate) async fn run_ro_bytes(cwd: &str, args: &[&str], env: &[(&str, &str)]) -> Result<Vec<u8>, String> {
@@ -597,7 +651,10 @@ pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
 pub async fn step_capture(cwd: &str, thread: &str, reg: &str) -> String {
     if !super::threadpath::absolute(cwd) { return String::new() }
     // #2310: inside a git repository the hub takes the step itself (files/stepcap.rs); a folder outside git goes through the script
-    if let Some(out) = super::stepcap::capture(cwd, &b64url(thread)).await { return out }
+    // on a task of its own: a caller that stops waiting (agents/mod.rs hist_worker's limit) does not drop it half way, with its lock let go
+    // while its git still writes the step's index
+    let (c, n) = (cwd.to_string(), b64url(thread));
+    match tokio::spawn(async move { super::stepcap::capture(&c, &n).await }).await { Ok(Some(out)) => return out, Ok(None) => {}, Err(_) => return String::new() }
     let r = sh(STEP, &[cwd, &b64url(thread), reg], "/", &[]).await; if r.code == 0 { r.out } else { String::new() } }
 /// Compute the logical top-level path when `cwd` was reached through a symlink (e.g. macOS `/var` -> `/private/var`),
 /// preserving the path prefix the caller opened so History matches `<top>/<file>`.
@@ -625,7 +682,7 @@ fn dot_git(top: &Path) -> Option<DotGit> {
     let m = std::fs::symlink_metadata(top.join(".git")).ok()?;
     if m.is_dir() { Some(DotGit::Dir) } else if m.is_file() { Some(DotGit::File(m.len(), m.modified().ok())) } else { None }
 }
-struct Known { dirs: Dirs, depth: usize, dot: DotGit, at: std::time::Instant }
+struct Known { dirs: Dirs, depth: usize, dot: DotGit, real: Option<std::path::PathBuf>, at: std::time::Instant }
 /// #2310: each folder's `Dirs`, read with one `git rev-parse` and then kept: a panel opening, a step after each tool call and a turn's
 /// checkpoint asked git again every time (40 ms a start on a Windows machine with Defender on). Kept while the `.git` the top had is
 /// unchanged and no folder between `cwd` and the top has gained one of its own, for at most DIRS_KEPT; git's own environment
@@ -646,7 +703,8 @@ fn dirs_kept(cwd: &str) -> Option<Dirs> {
     let k = g.as_ref()?.get(cwd)?;
     if k.at.elapsed() > DIRS_KEPT { return None }
     let top = up(cwd, k.depth)?;
-    (dot_git(&top) == Some(k.dot)).then(|| k.dirs.clone())
+    // the same folder still: a symlink on the way that now leads to another repository is another top
+    (dot_git(&top) == Some(k.dot) && std::fs::canonicalize(&top).ok() == k.real).then(|| k.dirs.clone())
 }
 fn dirs_keep(cwd: &str, dirs: &Dirs, cdup: &str) {
     if git_env_set() { return }
@@ -656,7 +714,8 @@ fn dirs_keep(cwd: &str, dirs: &Dirs, cdup: &str) {
     let mut g = DIRS.lock().unwrap_or_else(|e| e.into_inner());
     let m = g.get_or_insert_with(Default::default);
     if m.len() >= DIRS_MAX { m.retain(|_, k| k.at.elapsed() <= DIRS_KEPT); if m.len() >= DIRS_MAX { m.clear() } }
-    m.insert(cwd.to_string(), Known { dirs: dirs.clone(), depth, dot, at: std::time::Instant::now() });
+    let real = std::fs::canonicalize(&top).ok(); if real.is_none() { return }
+    m.insert(cwd.to_string(), Known { dirs: dirs.clone(), depth, dot, real, at: std::time::Instant::now() });
 }
 /// The folders of the repository `cwd` is in (`Dirs`), None outside one (or for a relative or missing `cwd`). One `git rev-parse` the
 /// first time, none after (`DIRS`).
@@ -1112,6 +1171,33 @@ mod tests {
                 else { assert!(la[1].len() == 40 && la[4].starts_with("M\0") && la[4].contains("b.kicad_pcb\0") && !la[4].contains("sch"), "only the board changed: {a:?}") }
             }
         }
+    }
+    /// Review of #2310: a tracked but ignored design file that went away and came back is in the step again (the hub does not skip
+    /// `add -f` while a tracked file is missing), and a file marked assume-unchanged is checkpointed as it is on disk (its index is
+    /// rebuilt, not copied, with the mark).
+    #[tokio::test] async fn an_ignored_file_back_again_and_an_assumed_unchanged_one_are_still_taken() {
+        let d = tmp("stepback"); let home = tmp("stepbackhome"); let reg = format!("{home}/history.trusted");
+        g(&d, &["init", "-q"]).await; g(&d, &["config", "core.autocrlf", "false"]).await;
+        std::fs::write(format!("{d}/.gitignore"), "*.kicad_pro\n").unwrap(); std::fs::write(format!("{d}/b.kicad_pro"), "{}").unwrap(); std::fs::write(format!("{d}/b.kicad_pcb"), "(p)").unwrap();
+        g(&d, &["add", "-A"]).await; g(&d, &["add", "-f", "b.kicad_pro"]).await; g(&d, &["commit", "-qm", "i"]).await;
+        let has = |c: String| { let d = d.to_string(); async move { g(&d, &["cat-file", "-e", &format!("{c}:b.kicad_pro")]).await.code == 0 } };
+        let s1 = step_capture(&d, "th", &reg).await; assert!(has(s1.lines().next().unwrap().to_string()).await, "{s1:?}");
+        std::fs::remove_file(format!("{d}/b.kicad_pro")).unwrap();
+        let s2 = step_capture(&d, "th", &reg).await; assert!(!has(s2.lines().next().unwrap().to_string()).await, "its deletion is a step: {s2:?}");
+        std::fs::write(format!("{d}/b.kicad_pro"), "{\"back\": 1}").unwrap();
+        let s3 = step_capture(&d, "th", &reg).await; assert!(!s3.is_empty() && has(s3.lines().next().unwrap().to_string()).await, "back in the step: {s3:?}");
+        // assume-unchanged: the copied index would keep the old blob
+        let gd = format!("{d}/.git");
+        assert_eq!(index_copyable(&std::fs::read(format!("{gd}/index")).unwrap()), Some(true));
+        g(&d, &["update-index", "--assume-unchanged", "b.kicad_pcb"]).await;
+        assert_eq!(index_copyable(&std::fs::read(format!("{gd}/index")).unwrap()), Some(false));
+        std::fs::write(format!("{d}/b.kicad_pcb"), "(p edited)").unwrap();
+        let c = checkpoint_next(&d, "th").await.unwrap();
+        assert_eq!(g(&d, &["show", &format!("{c}:b.kicad_pcb")]).await.out, "(p edited)", "the edit is in the checkpoint");
+        // an index of version 4 parses too
+        g(&d, &["update-index", "--no-assume-unchanged", "--index-version", "4", "b.kicad_pcb"]).await;
+        assert_eq!(index_copyable(&std::fs::read(format!("{gd}/index")).unwrap()), Some(true));
+        assert_eq!(index_copyable(b"DIRC"), None); assert_eq!(index_copyable(b"nope"), None);
     }
     /// #2310: a folder's repository folders are kept, and given up when a folder between it and the top becomes a repository of its own,
     /// or the repository goes; HEAD is read from its file as git would read it.
