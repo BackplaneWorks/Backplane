@@ -273,6 +273,69 @@ pub struct State {
     /// thread title/model/provider/deleted) changes.
     #[serde(skip)]
     pub settings_usage_rev: u64,
+    /// Fine-grained monotonic counter bumped only when state read by `Core::tick`
+    /// (`autosettle`, `told_prune`, `input_prune`) may have changed.
+    #[serde(skip)]
+    pub tick_rev: u64,
+    /// Fine-grained monotonic counter bumped only when `told.*` settings change.
+    #[serde(skip)]
+    pub told_rev: u64,
+}
+
+#[inline]
+pub(crate) fn setting_affects_tick(k: &str) -> bool {
+    k.starts_with("settle.")
+        || k.starts_with("autosettle.")
+        || k.starts_with("launch.")
+        || k.starts_with("fallback.input.")
+        || k.starts_with("thread.parent.")
+        || k.starts_with("bg.")
+        || k.starts_with("watch.")
+        || k.starts_with("order.wait.")
+        || k.starts_with("lock.")
+        || k.starts_with("locks.")
+        || k.starts_with("secret.ask.")
+        || k.starts_with("wake.")
+        || k.starts_with("wakes.")
+        || k.starts_with("project.dormant.")
+        || k.starts_with("told.")
+}
+
+#[inline]
+fn event_affects_tick(kind: &str) -> bool {
+    !matches!(
+        kind,
+        "SettingSet"
+            | "ProjectCreated"
+            | "ProjectRemoved"
+            | "ProjectOrdered"
+            | "ThreadRenamed"
+            | "ThreadOrdered"
+            | "ThreadForked"
+            | "WorktreeSet"
+            | "WorktreeSkipped"
+            | "WorktreeRemoved"
+            | "SessionSet"
+            | "ModesSet"
+            | "ProviderSet"
+            | "UsageSet"
+            | "TurnUsage"
+            | "RunSet"
+            | "UberSet"
+            | "RoomSet"
+            | "RoomDeleted"
+            | "RoomPosted"
+            | "RoomRead"
+            | "UberOp"
+            | "Reminded"
+            | "DeploySet"
+            | "DeviceSet"
+            | "DeviceRemoved"
+            | "NavSet"
+            | "RoutineSet"
+            | "RoutineDeleted"
+            | "TodosSet"
+    )
 }
 
 #[inline]
@@ -754,6 +817,8 @@ impl State {
         self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
         self.usage_kids_global_rev = self.usage_kids_global_rev.wrapping_add(1);
         self.settings_usage_rev = self.settings_usage_rev.wrapping_add(1);
+        self.tick_rev = self.tick_rev.wrapping_add(1);
+        self.told_rev = self.told_rev.wrapping_add(1);
     }
     /// Populate only the minimal `PebbleIndex` fields read by `State::fold` that can affect
     /// serialized `State` fields (`bot_threads_has` -> `thread.parent.<child>` on `TaskDelegated`).
@@ -972,16 +1037,39 @@ impl State {
     /// the working sets and their thread bits consistent with those removals.
     pub(crate) fn trim_cold_run_settings(&mut self, cold_runs: &HashSet<String>) {
         if cold_runs.is_empty() { return }
+        let mut unread_sync: Vec<String> = Vec::new();
+        let mut secret_sync: Vec<String> = Vec::new();
         self.settings.retain(|k, _| {
             if k.starts_with("mail.private.owner.") { return true }
             let drop = k.split('.').any(|part| (part.starts_with("run-") || part.starts_with("mailcoord-")) && cold_runs.contains(part));
-            if drop && (k.starts_with("bg.") || k.starts_with("watch.") || k.starts_with("order.wait.")) {
-                if let pebble::BitSync::One(id, bit, false) = self.pebble.on_setting(k, "") {
-                    if let Some(t) = self.threads.get_mut(id) { t.pebble_bits &= !bit; }
+            if drop {
+                if k.starts_with("bg.") || k.starts_with("watch.") || k.starts_with("order.wait.")
+                    || k.starts_with("launch.") || k.starts_with("thread.parent.") || k.starts_with("secret.ask.")
+                {
+                    match self.pebble.on_setting(k, "") {
+                        pebble::BitSync::One(id, bit, false) => {
+                            if let Some(t) = self.threads.get_mut(id) { t.pebble_bits &= !bit; }
+                        }
+                        pebble::BitSync::Secret { old: Some(old_th), .. } => {
+                            secret_sync.push(old_th);
+                        }
+                        _ => {}
+                    }
+                } else if let Some(tid) = k.strip_prefix("autosettle.output.").or_else(|| k.strip_prefix("autosettle.read.")) {
+                    unread_sync.push(tid.to_string());
                 }
             }
             !drop
         });
+        for th in secret_sync {
+            let on = self.pebble.has_secret_ask(&th);
+            self.set_thread_bit(&th, PB_SECRET_ASK, on);
+        }
+        for tid in unread_sync {
+            self.sync_autosettle_unread(&tid);
+        }
+        self.tick_rev = self.tick_rev.wrapping_add(1);
+        self.told_rev = self.told_rev.wrapping_add(1);
     }
     fn set(&mut self, k: &str, v: &str) {
         if self.lean && !fam::policy::lean_keeps(k) { return }
@@ -1035,6 +1123,12 @@ impl State {
             changed
         };
         if !changed { return }
+        if setting_affects_tick(k) {
+            self.tick_rev = self.tick_rev.wrapping_add(1);
+            if k.starts_with("told.") {
+                self.told_rev = self.told_rev.wrapping_add(1);
+            }
+        }
         let old_thread_parent = k.strip_prefix("thread.parent.").and_then(|cid| self.pebble.thread_parent(cid).map(str::to_string));
         match self.pebble.on_setting(k, v) {
             pebble::BitSync::None => {}
@@ -1203,6 +1297,9 @@ impl State {
                 }
                 if event_affects_ref(kind) {
                     self.ref_rev = self.ref_rev.wrapping_add(1);
+                }
+                if event_affects_tick(kind) {
+                    self.tick_rev = self.tick_rev.wrapping_add(1);
                 }
                 if matches!(
                     kind,

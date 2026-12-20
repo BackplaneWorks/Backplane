@@ -27,25 +27,33 @@ fn seed_id(known: bool, th: &str) -> String {
     if ps.len() != 2 { return String::new() }
     match (nat_read(ps[0]), nat_read(ps[1])) { (Some(_), Some(n)) => format!("m{}-{}", ps[0], n + 1), _ => String::new() }
 }
-fn seed_for(st: &State, th: &str, workers: &FastMap<&str, &str>) -> String {
-    let dflt = if improvement(th) { format!("improvement-request-{}", &th[12..]) } else { seed_id(workers.contains_key(th), th) };
-    st.get(&format!("autosettle.seed.{th}"), &dflt)
+#[inline]
+fn get_prefixed<'a>(st: &'a State, pre: &str, th: &str, kbuf: &mut String) -> &'a str {
+    kbuf.clear();
+    kbuf.push_str(pre);
+    kbuf.push_str(th);
+    st.settings.get(kbuf.as_str()).map_or("", String::as_str)
+}
+#[inline]
+fn num_setting_ref(st: &State, pre: &str, th: &str, kbuf: &mut String) -> u64 {
+    nat_read(get_prefixed(st, pre, th, kbuf)).unwrap_or(0)
+}
+fn seed_for_ref<'a>(st: &'a State, th: &str, workers: &FastMap<&str, &str>, kbuf: &mut String) -> Cow<'a, str> {
+    let v = get_prefixed(st, "autosettle.seed.", th, kbuf);
+    if !v.is_empty() {
+        return Cow::Borrowed(v);
+    }
+    if improvement(th) {
+        Cow::Owned(format!("improvement-request-{}", &th[12..]))
+    } else {
+        Cow::Owned(seed_id(workers.contains_key(th), th))
+    }
 }
 /// Auto.direct.seed: the seed message is not the person's own word
 fn direct_seed(id: &str, text_is_direct: bool, seed: &str) -> bool { if !seed.is_empty() && id == seed { false } else { text_is_direct } }
 
 /// Launch.by: who launched a thread (the setting launch.<id> is the report flag and then the launcher)
-fn launch_by<'a>(st: &'a State, th: &str) -> &'a str { launch_by_ref(st, th, &mut String::new()) }
-fn launch_by_ref<'a>(st: &'a State, th: &str, kbuf: &mut String) -> &'a str {
-    kbuf.clear();
-    kbuf.push_str("launch.");
-    kbuf.push_str(th);
-    let Some(v) = st.settings.get(kbuf.as_str()) else { return "" };
-    let mut chars = v.chars();
-    chars.next();
-    chars.as_str()
-}
-fn launch_reports(st: &State, th: &str) -> bool { let v = st.get(&format!("launch.{th}"), ""); v.starts_with('1') && v.chars().count() > 1 }
+fn launch_by<'a>(st: &'a State, th: &str) -> &'a str { st.pebble.launch_parent(th) }
 
 pub struct Index<'a> {
     workers: FastMap<&'a str, &'a str>,
@@ -95,24 +103,24 @@ pub fn index<'a>(st: &'a State) -> Index<'a> {
         }
     }
     for th in st.pebble.open_ask_threads() { live.insert(Cow::Borrowed(th)); }
-    for (_, v) in st.settings_prefix("secret.ask.") {
-        let parsed = parse_or_null(v);
-        let th = gstr(&parsed, "thread", "");
-        if !th.is_empty() { live.insert(Cow::Owned(th.to_string())); }
-    }
+    for th in st.pebble.secret_ask_threads() { live.insert(Cow::Borrowed(th)); }
     let working = working_ids(st, |th| { live.insert(Cow::Borrowed(th)); });
     live.extend(working.iter().copied().map(Cow::Borrowed));
     let mut work = FastSet::default();
-    for pre in ["bg.", "watch."] {
-        for (_, v) in st.settings_prefix(pre) {
-            for row in v.split('\n').filter(|l| !l.is_empty()) {
-                work.insert(row.split('\t').next().unwrap_or(""));
-            }
+    for th in st.pebble.nonempty_bg_threads() {
+        for row in get_prefixed(st, "bg.", th, &mut kbuf).split('\n').filter(|l| !l.is_empty()) {
+            work.insert(row.split('\t').next().unwrap_or(""));
+        }
+    }
+    for th in st.pebble.nonempty_watch_threads() {
+        for row in get_prefixed(st, "watch.", th, &mut kbuf).split('\n').filter(|l| !l.is_empty()) {
+            work.insert(row.split('\t').next().unwrap_or(""));
         }
     }
     // wake subscriptions: thread waits link, work waits keep the subscriber live while the work runs, unknown kinds hold
     let mut links: FastMap<String, Vec<String>> = FastMap::default();
     for (_, v) in st.settings_prefix("wakes.by.") {
+        if v.is_empty() { continue }
         for id in lines(v) {
             kbuf.clear();
             kbuf.push_str("wake.");
@@ -131,7 +139,7 @@ pub fn index<'a>(st: &'a State) -> Index<'a> {
     let mut pending: Vec<Cow<'a, str>> = live.into_iter().collect();
     while let Some(id) = pending.pop() {
         if id.is_empty() || owned.contains(id.as_ref()) { continue }
-        let by = launch_by_ref(st, id.as_ref(), &mut kbuf);
+        let by = launch_by(st, id.as_ref());
         let par = if !by.is_empty() { by } else { parents.get(id.as_ref()).copied().unwrap_or("") };
         if !par.is_empty() { pending.push(Cow::Borrowed(par)); }
         if let Some(ns) = links.remove(id.as_ref()) {
@@ -154,62 +162,121 @@ fn wake_active_kind(kind: &str, target: &str, work: &FastSet<&str>, owned: &Fast
 /// Auto.expired.work: a work dependency whose target is no longer running work, past the worker grace
 pub fn expired_work(kind: &str, live: bool, old: bool) -> bool { kind == "work" && !live && old }
 
+#[derive(Clone, Copy)]
+struct SettleCfg {
+    idle: u64,
+    personal_window: u64,
+    settle_done: bool,
+    v1: bool,
+}
+impl SettleCfg {
+    fn from_state(st: &State) -> Self {
+        Self {
+            idle: seconds(st, "settle.idle.minutes", 15),
+            personal_window: seconds(st, "settle.personal.minutes", 0),
+            settle_done: st.settings.get("settle.done").map(String::as_str) == Some("on"),
+            v1: st.settings.get("autosettle.version").map(String::as_str) == Some("1"),
+        }
+    }
+}
+
+#[inline]
 fn worker(st: &State, th: &str, ix: &Index) -> bool {
-    improvement(th) || !launch_by(st, th).is_empty() || !st.get(&format!("thread.parent.{th}"), "").is_empty() || ix.workers.contains_key(th) || th.starts_with("run") || th.starts_with("mailcoord-")
+    th.starts_with("run")
+        || th.starts_with("mailcoord-")
+        || improvement(th)
+        || ix.workers.contains_key(th)
+        || !launch_by(st, th).is_empty()
+        || st.pebble.has_thread_parent(th)
 }
 fn addr(st: &State, by: &str) -> String {
     if let Some((bot, _)) = st.bot_threads.iter().find(|(_, t)| t.as_str() == by) { return format!("bot:{bot}") }
     if by.is_empty() || by == "person" || by == "you" { "person".into() } else if by == "backplane" { "backplane".into() } else if by.contains(':') { by.into() } else { format!("thread:{by}") }
 }
 /// Auto.report: a launched thread reports back to its launcher before it settles
-fn reported(st: &State, th: &str, sum: &Sum, activity: u64) -> bool {
+fn reported_fast(st: &State, th: &str, sum: Option<&Sum>, activity: u64, v1: bool, kbuf: &mut String) -> bool {
     let by = launch_by(st, th);
-    if by.is_empty() || !launch_reports(st, th) { return true }
-    let after = activity.max(sum.output_at);
-    let rep = st.get(&format!("autosettle.report.{th}"), "");
-    if !rep.is_empty() && nat_read(&rep).unwrap_or(0) >= after { return true }
-    let report = sum.sent.get(by).copied().unwrap_or(0);
+    if by.is_empty() { return true }
+    let lv = get_prefixed(st, "launch.", th, kbuf);
+    if !(lv.starts_with('1') && lv.chars().count() > 1) { return true }
+    let after = activity.max(sum.map_or(0, |s| s.output_at));
+    let rep = get_prefixed(st, "autosettle.report.", th, kbuf);
+    if !rep.is_empty() && nat_read(rep).unwrap_or(0) >= after { return true }
+    let report = sum.and_then(|s| s.sent.get(by).copied()).unwrap_or(0);
     let a = addr(st, by);
-    let delivery = num_setting(st, &format!("autosettle.delivery.{th}\t{a}"), 0);
+    kbuf.clear();
+    kbuf.push_str("autosettle.delivery.");
+    kbuf.push_str(th);
+    kbuf.push('\t');
+    kbuf.push_str(&a);
+    let delivery = st.settings.get(kbuf.as_str()).and_then(|v| nat_read(v)).unwrap_or(0);
     // Auto.old.reports: before the migration the launch mails themselves are the receipts
-    let mail = if st.get("autosettle.version", "") != "1" { st.ext.reports.get(&format!("{th}\t{a}")).copied().unwrap_or(0) } else { 0 };
+    let mail = if !v1 {
+        kbuf.clear();
+        kbuf.push_str(th);
+        kbuf.push('\t');
+        kbuf.push_str(&a);
+        st.ext.reports.get(kbuf.as_str()).copied().unwrap_or(0)
+    } else { 0 };
     report.max(mail.max(delivery)) >= after
 }
 fn snooze(st: &State, th: &str) -> u64 { st.snooze_until.get(th).copied().unwrap_or(0) }
 
 /// Auto.due + earliest deadline timestamp when `due` could become true if state does not change (`u64::MAX` if never).
-fn due_or_next(st: &State, th: &str, t: &Thread, now: u64, ix: &Index) -> (bool, u64) {
+fn due_or_next_cfg(st: &State, th: &str, t: &Thread, now: u64, ix: &Index, cfg: &SettleCfg, kbuf: &mut String) -> (bool, u64) {
     if !(t.turn == Turn::Completed && shelf_of(t) == Shelf::Active && t.override_ == Override::None) { return (false, u64::MAX) }
-    let empty = Sum::default(); let sum = st.ext.sum.get(th).unwrap_or(&empty);
+    if t.pending > 0 || ix.owned.contains(th) { return (false, u64::MAX) }
     let w = worker(st, th, ix);
-    let seed = seed_for(st, th, &ix.workers);
-    // personal: one of its own user messages that is the person's and not the seed (the first two are kept)
-    let personal = sum.person.iter().any(|id| direct_seed(id, true, &seed));
-    let output = st.get(&format!("autosettle.output.{th}"), &sum.output);
-    let audience = st.get(&format!("autosettle.audience.{th}"), "");
-    let person = personal || audience == "person" || (!sum.found && audience.is_empty());
-    let unread = (person || !w) && !output.is_empty() && output != st.get(&format!("autosettle.read.{th}"), "");
-    let idle = seconds(st, "settle.idle.minutes", 15);
-    let window = if w { idle } else if !unread && st.get("settle.done", "off") == "on" { idle } else { seconds(st, "settle.personal.minutes", 0) };
-    if window == 0 { return (false, u64::MAX) }
-    if !allow(t.turn, ix.owned.contains(th), t.pending > 0, unread, reported(st, th, sum, t.activity), true, shelf_of(t), t.override_) {
-        return (false, u64::MAX)
+    let window = if w {
+        if cfg.idle == 0 { return (false, u64::MAX) }
+        if st.pebble.is_autosettle_unread(th) {
+            let sum = st.ext.sum.get(th);
+            let personal = sum.is_some_and(|s| !s.person.is_empty() && {
+                let seed = seed_for_ref(st, th, &ix.workers, kbuf);
+                s.person.iter().any(|id| direct_seed(id, true, &seed))
+            });
+            if personal { return (false, u64::MAX) }
+            let audience = get_prefixed(st, "autosettle.audience.", th, kbuf);
+            if audience == "person" || (!sum.is_some_and(|s| s.found) && audience.is_empty()) {
+                return (false, u64::MAX);
+            }
+        }
+        cfg.idle
+    } else {
+        if !cfg.settle_done && cfg.personal_window == 0 { return (false, u64::MAX) }
+        if st.pebble.is_autosettle_unread(th) { return (false, u64::MAX) }
+        let win = if cfg.settle_done { cfg.idle } else { cfg.personal_window };
+        if win == 0 { return (false, u64::MAX) }
+        win
+    };
+    let sum = st.ext.sum.get(th);
+    if !reported_fast(st, th, sum, t.activity, cfg.v1, kbuf) {
+        return (false, u64::MAX);
     }
-    let deadline = sum.quiet.max(t.activity).max(num_setting(st, &format!("autosettle.quiet.{th}"), 0).max(snooze(st, th))).saturating_add(window);
+    let sum_quiet = sum.map_or(0, |s| s.quiet);
+    let quiet = num_setting_ref(st, "autosettle.quiet.", th, kbuf);
+    let deadline = sum_quiet.max(t.activity).max(quiet.max(snooze(st, th))).saturating_add(window);
     (now >= deadline, deadline)
 }
 
 /// Auto.due: the thread settles now
 pub fn due(st: &State, th: &str, t: &Thread, now: u64, ix: &Index) -> bool {
-    due_or_next(st, th, t, now, ix).0
+    let cfg = SettleCfg::from_state(st);
+    let mut kbuf = String::with_capacity(64);
+    due_or_next_cfg(st, th, t, now, ix, &cfg, &mut kbuf).0
 }
 
 /// Auto.go: ThreadSettled for the threads that are due, plus earliest settle deadline across non-settled candidates.
 fn settles_with_due(st: &State, now: u64, ix: &Index) -> (Vec<Value>, u64) {
+    let cfg = SettleCfg::from_state(st);
+    if cfg.idle == 0 && cfg.personal_window == 0 {
+        return (Vec::new(), u64::MAX);
+    }
     let mut out = Vec::new();
     let mut next_due = u64::MAX;
+    let mut kbuf = String::with_capacity(64);
     for (th, t) in &st.threads {
-        let (is_due, deadline) = due_or_next(st, th, t, now, ix);
+        let (is_due, deadline) = due_or_next_cfg(st, th, t, now, ix, &cfg, &mut kbuf);
         if is_due {
             out.push(json!({"$": "ThreadSettled", "id": th, "manual": false, "at": now}));
         } else if deadline < next_due {
@@ -258,6 +325,7 @@ fn changes_with_due_indexed(st: &State, now: u64, ix: &Index<'_>) -> (Vec<Value>
     let window = seconds(st, "settle.idle.minutes", 15);
     let mut kbuf = String::with_capacity(64);
     for (key, val) in st.settings_prefix("wakes.by.") {
+        if val.is_empty() { continue }
         let th = &key[9..];
         let blank = Thread::blank(); let t = st.threads.get(th).unwrap_or(&blank);
         let retired = shelf_of(t) == Shelf::Settled && t.turn == Turn::Completed && !ix.owned.contains(th);
