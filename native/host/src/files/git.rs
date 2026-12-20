@@ -34,8 +34,10 @@ async fn spawn_in(cmd: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], kil
     c.args(args).current_dir(cwd).envs(GIT_ENV.iter().copied()).envs(env.iter().copied()).kill_on_drop(kill);
     // a listed read on a copy must not refresh the real repository's index or take its lock while a live agent works there (git status would)
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
-    // the exit through proc::output (proc::wait): tokio's own output() waits for SIGCHLD once the pipes close, and a macOS hub that misses it waits for ever (#1108, #1110)
-    match crate::proc::output_in(&mut c, stdin).await {
+    // the exit through proc::output (proc::wait): tokio's own output() waits for SIGCHLD once the pipes close, and a macOS hub that misses it waits for ever (#1108, #1110).
+    // When `kill` is set (bounded reads), isolate in a process group / Windows Job Object so dropping the future kills descendants too.
+    let res = if kill { crate::proc::output_in_group(&mut c, stdin).await } else { crate::proc::output_in(&mut c, stdin).await };
+    match res {
         Ok(o) => { let mut out = String::from_utf8_lossy(&o.stdout).into_owned(); out.push_str(&String::from_utf8_lossy(&o.stderr)); Ran { code: o.status.code().unwrap_or(1), out } }
         Err(e) => Ran { code: 127, out: e.to_string() },
     }
@@ -1287,12 +1289,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")] async fn a_read_past_its_limit_is_killed() {
         let d = crate::plat::tmp::dir("git-read-within"); let pidf = d.join("pid"); let pf = pidf.to_string_lossy().into_owned();
         let t0 = std::time::Instant::now();
-        let r = read_within(std::time::Duration::from_millis(500), "sh", &["-c", "echo $$ > \"$1\"; exec sleep 30", "sh", &pf], "/", &[]).await;
+        // On Windows (Git for Windows / MSYS2), `$$` is the MSYS2 POSIX PID rather than the Win32 PID that `plat::proc::alive` checks;
+        // `/proc/$$/winpid` holds the real Windows PID and is absent on Unix, where `$$` is the OS PID.
+        let r = read_within(std::time::Duration::from_millis(800), "sh", &["-c", "p=; { read -r p < /proc/$$/winpid; } 2>/dev/null || true; [ -n \"$p\" ] || p=$$; echo \"$p\" > \"$1\"; exec sleep 30", "sh", &pf], "/", &[]).await;
         assert_eq!(r.code, 124, "{}", r.out); assert!(t0.elapsed() < std::time::Duration::from_secs(5));
-        let pid: u32 = std::fs::read_to_string(&pidf).unwrap().trim().parse().unwrap();
+        let pid: u32 = std::fs::read_to_string(&pidf).expect("child wrote its pid file before timeout").trim().parse().unwrap();
         let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while crate::plat::proc::alive(pid) && std::time::Instant::now() < end { tokio::time::sleep(std::time::Duration::from_millis(50)).await }
-        assert!(!crate::plat::proc::alive(pid), "the child was killed");
+        assert!(!crate::plat::proc::alive(pid), "the child (pid {pid}) was killed");
         assert_eq!(read_within(std::time::Duration::from_secs(10), "sh", &["-c", "echo ok"], "/", &[]).await.out.trim(), "ok");
     }
     #[test] fn a_copy_refuses_every_command_not_listed_as_a_read() {

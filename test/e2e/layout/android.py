@@ -307,10 +307,22 @@ def advance_threads(t):
     swipe_up()
 
 def toolbar_title(t):
-    # The first TextView is the toolbar title. A matching message lower down is not enough.
+    # The toolbar title sits outside any scrolling container at the top of the window.
+    # DBar uses zIndex(1f) so scrolled items never occlude top-bar buttons, which places
+    # DBar after zIndex=0 siblings in Compose's uiautomator XML tree; pick the leftmost
+    # visible non-scrolling TextView in the topmost horizontal band.
     if not t or sum(w['pkg'] == A.pkg for w in t['windows']) != 1: return None
-    header = next((n for n in app_nodes(t) if n['cls'].endswith('.TextView')), None)
-    if header and visible(header): return header
+    w, = [w for w in t['windows'] if w['pkg'] == A.pkg]
+    nodes = w['nodes']
+    headers = [
+        n for n in nodes
+        if n['cls'].endswith('.TextView') and visible(n)
+        and not any(nodes[a]['scroll'] for a in ck._anc(w, n['i']))
+    ]
+    if not headers: return None
+    top = min(headers, key=lambda n: (n['b'][1], n['b'][0], n['i']))
+    band = [n for n in headers if n['b'][1] < top['b'][3]]
+    return min(band, key=lambda n: (n['b'][0], n['b'][1], n['i']))
 
 def on_thread(t, title):
     header = toolbar_title(t)

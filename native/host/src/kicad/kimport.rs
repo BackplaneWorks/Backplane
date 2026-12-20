@@ -93,7 +93,7 @@ pub fn settle(stage: &Path, stem: &str) -> Result<Value, String> {
         let sch_texts: Vec<String> = schs.iter().filter_map(|s| std::fs::read_to_string(stage.join(s)).ok()).collect();
         if let Some(main) = main_board(&texts, &sch_texts) {
             let from = main.trim_end_matches(".kicad_pcb").to_string();
-            std::fs::rename(stage.join(&main), stage.join(&own)).map_err(|e| format!("could not name the board {own}: {e}"))?;
+            crate::plat::fs::rename(stage.join(&main), stage.join(&own)).map_err(|e| format!("could not name the board {own}: {e}"))?;
             // the project's list of its boards (this KiCad's multi-board projects) names the board by its new name too
             let pro_path = stage.join(&pro);
             if let Ok(t) = std::fs::read_to_string(&pro_path) {
@@ -103,7 +103,7 @@ pub fn settle(stage: &Path, stem: &str) -> Result<Value, String> {
                 if t2 != t { std::fs::write(&pro_path, t2).map_err(|e| format!("could not update {pro}: {e}"))? }
             }
             let dru = stage.join(format!("{from}.kicad_dru"));
-            if dru.is_file() && !stage.join(format!("{stem}.kicad_dru")).exists() { let _ = std::fs::rename(dru, stage.join(format!("{stem}.kicad_dru"))); }
+            if dru.is_file() && !stage.join(format!("{stem}.kicad_dru")).exists() { let _ = crate::plat::fs::rename(dru, stage.join(format!("{stem}.kicad_dru"))); }
             boards = names(".kicad_pcb");
         }
     }
@@ -156,7 +156,7 @@ pub fn commit(stage: &Path, dir: &Path) -> Result<Vec<String>, String> {
         Some(true) => { std::fs::remove_dir(dir).map_err(|e| format!("could not use {}: {e}", dir.display()))? }
         None => {}
     }
-    std::fs::rename(stage, dir).map_err(|e| format!("could not move the imported project into {}: {e}", dir.display()))?;
+    crate::plat::fs::rename(stage, dir).map_err(|e| format!("could not move the imported project into {}: {e}", dir.display()))?;
     let mut v: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path().to_string_lossy().into_owned()).collect();
     v.sort(); Ok(v)
 }
@@ -254,7 +254,7 @@ mod tests {
         assert!(stage.join("w.kicad_dru").is_file() && !stage.join("PCB1.kicad_pcb").exists() && !stage.join("fp-lib-table.bak").exists());
         // the folder: made empty meanwhile is taken; holding a file is refused and the person's file stays
         let dir = d.join("w"); std::fs::create_dir(&dir).unwrap();
-        let created = commit(&stage, &dir).unwrap(); assert!(created.iter().any(|c| c.ends_with("/w/w.kicad_pcb")) && !stage.exists());
+        let created = commit(&stage, &dir).unwrap(); assert!(created.iter().any(|c| Path::new(c) == dir.join("w.kicad_pcb")) && !stage.exists(), "created={created:?}");
         let s2 = d.join(".v.import-2"); std::fs::create_dir(&s2).unwrap(); let dir2 = d.join("v"); std::fs::create_dir(&dir2).unwrap(); std::fs::write(dir2.join("mine.txt"), "mine").unwrap();
         assert!(commit(&s2, &dir2).is_err()); assert_eq!(std::fs::read_to_string(dir2.join("mine.txt")).unwrap(), "mine");
         // nothing made: refused
