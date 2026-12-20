@@ -569,9 +569,28 @@ impl Backplane {
     }
     /// A run of tool calls opened or shut. A row read for history is outside the hub's newest page, so its page is read again to show it.
     pub(crate) fn fold_click(&self, value: String) {
-        let page = self.data["thread"]["entries"].as_array().into_iter().flatten().find(|e| e["value"].as_str() == Some(&value)).map(|e| crate::string(e, history::PAGE_KEY)).unwrap_or_default();
-        let _ = self.tx.try_send(Command::Action("fold".into(), value));
-        if !page.is_empty() { let _ = self.tx.try_send(Command::History(page)); }
+        let rows = self.data["thread"]["entries"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let Some(i) = rows.iter().position(|e| e["value"].as_str() == Some(&value)) else {
+            let _ = self.tx.try_send(Command::Action("fold".into(), value));
+            return;
+        };
+        // Apply the same choice to every block before refreshing older pages.
+        // A nested thought or a legacy fold sends only its own action.
+        let mut pages = Vec::new();
+        let mut send = |row: &Value, action: String| {
+            let _ = self.tx.try_send(Command::Action("fold".into(), action));
+            if let Some(page) = row[history::PAGE_KEY].as_str().filter(|s| !s.is_empty()) {
+                if !pages.iter().any(|p| p == page) { pages.push(page.to_owned()); }
+            }
+        };
+        if rows[i]["activity"].is_object() {
+            for row in history::activity_blocks(&rows[i..]) {
+                if let Some(key) = row["id"].as_str().and_then(|s| s.strip_prefix("fold:")) {
+                    send(row, format!("{}{key}", if value.starts_with('1') { "1" } else { "0" }));
+                }
+            }
+        } else { send(&rows[i], value); }
+        for page in pages { let _ = self.tx.try_send(Command::History(page)); }
     }
     /// A picture was applied: the drafts, the asks' boxes and the settings fields follow what the hub just drew.
     pub(crate) fn picture_applied(&mut self, cx: &mut Context<Self>) {

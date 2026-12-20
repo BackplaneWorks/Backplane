@@ -1,6 +1,6 @@
 import Foundation
 
-// A thread's rows as the desktop draws them: a run of tool calls and design steps is one row, opened with a tap (the hub's present/thread.rs `entries`, whose
+// A thread's rows as the desktop draws them: a run of thoughts, tool calls and design steps is one row, opened with a tap (the hub's present/thread.rs `entries`, whose
 // words test/mobile/fold_labels.json holds this file to; scripts/mobile/fold-check.sh runs it). The same as the Android app's DataFold.kt. Pure: entries in, rows out.
 struct DFold: Equatable, Identifiable {
     var id: String          // the run's first entry
@@ -16,27 +16,44 @@ enum DRow: Equatable, Identifiable {
 }
 
 enum DataFold {
-    static func folds(_ e: DEntry) -> Bool { e.kind == "tool" || e.kind == "step" }
+    static func isThought(_ e: DEntry) -> Bool {
+        e.kind == "note" && (e.tone == "thinking" || (e.folds && e.tone.isEmpty))
+    }
+
+    private static func hasContent(_ e: DEntry) -> Bool {
+        e.ask != nil || e.push != nil || !e.card.isEmpty || !e.attachments.isEmpty ||
+        !e.images.isEmpty || !e.attached.isEmpty || !e.files.isEmpty || !e.refs.isEmpty
+    }
+
+    static func folds(_ e: DEntry) -> Bool {
+        (e.kind == "tool" || e.kind == "step" || isThought(e)) && e.tone != "error" && !hasContent(e)
+    }
 
     private static func calls(_ n: Int) -> String { "\(n) tool \(n == 1 ? "call" : "calls")" }
     private static func steps(_ n: Int) -> String { "\(n) design \(n == 1 ? "change" : "changes")" }
 
     static func label(_ run: [DEntry], live: Bool) -> String {
         let tools = run.filter { $0.kind == "tool" }
-        let d = run.count - tools.count
-        guard let last = tools.last else { return steps(d) }
-        if live {
+        let d = run.filter { $0.kind == "step" }.count
+        var parts: [String] = []
+        if run.contains(where: isThought) { parts.append("thinking") }
+        if !tools.isEmpty { parts.append(calls(tools.count)) }
+        if let last = tools.last, live, run.last.map(isThought) != true {
             let name = last.tool?.name ?? ""
             let first = String((last.text.split(separator: "\n", omittingEmptySubsequences: false).first ?? "").prefix(160)).trimmingCharacters(in: .whitespacesAndNewlines)
             let what = name == "To-do" || first.isEmpty ? name : first
-            return calls(tools.count) + (d == 0 ? "" : " · " + steps(d)) + " · running: " + what
+            if d > 0 { parts.append(steps(d)) }
+            parts.append("running: " + what)
+        } else {
+            var names: [String] = []
+            for t in tools {
+                if let n = t.tool?.name, n != "To-do", !names.contains(n) { names.append(n) }
+                if names.count > 3 { break }
+            }
+            if !names.isEmpty { parts.append(names.prefix(3).joined(separator: ", ") + (names.count > 3 ? ", …" : "")) }
+            if d > 0 { parts.append(steps(d)) }
         }
-        var names: [String] = []
-        for t in tools { if let n = t.tool?.name, n != "To-do", !names.contains(n) { names.append(n) } }
-        var out = calls(tools.count)
-        if !names.isEmpty { out += " · " + names.prefix(3).joined(separator: ", ") + (names.count > 3 ? ", …" : "") }
-        if d > 0 { out += " · " + steps(d) }
-        return out
+        return parts.joined(separator: " · ")
     }
 
     /// A thought shut (data/1 `folds`): its first line with words, " …" when more follows (the desktop's screens/thought.rs `head_line`; test/mobile/thought_lines.json).
@@ -52,7 +69,8 @@ enum DataFold {
         // A :stopped message was committed when the turn was interrupted.
         let entries = all.filter { e in
             let partial = e.kind == "assistant" && (e.live || (e.id.hasPrefix("live:") && !e.id.hasSuffix(":stopped")))
-            return !e.agentOnly && !partial
+            let blank = e.kind == "assistant" && e.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !hasContent(e)
+            return !e.agentOnly && !partial && !blank
         }
         var out: [DRow] = []; var i = 0
         while i < entries.count {

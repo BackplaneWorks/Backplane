@@ -17,6 +17,13 @@ def head(): t = think_id(); return (ctrls().get(t) or {}).get('rect') if t else 
 # paragraphs, the last one's words included) and gives it the keyboard; Enter shuts it, Space opens it again, a click shuts it. Shots f27-*.png.
 if want('F27'):
     chord('ctrl k'); pause(1); xin('type', 'Thinks first'); pause(1); xin('key', 'Return'); pause(2.5)
+    drawer = 'fold:fold:tk-th1'
+    found = until(lambda: drawer in ctrls(), 12)
+    heads = [k for k in ctrls() if k.startswith('fold:fold:')]
+    f_run = shot('f27-activity')
+    summary = ctrls().get(drawer, {}).get('label')
+    log('F27', found and heads == [drawer] and summary == 'thinking · 2 tool calls · Read, Bash' and think_id() is None, 'one closed drawer across two turns %s (%s)' % (heads, f_run))
+    click_ctl(drawer)
     found = until(lambda: think_id() is not None, 20); tid = think_id(); h0 = head()
     shut0 = found and body() is None and h0 is not None and h0['h'] < 34
     f_shut = shot('f27-folded')

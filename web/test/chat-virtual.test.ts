@@ -161,6 +161,58 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     return { chat, container, scrollEl, listEl, getLoadOlderCalls: () => loadOlderCalls };
   }
 
+  const thought = (id: string, text = "Checking **status**"): EntryItem =>
+    ({ id, kind: "note", label: "thinking", tone: "thinking", folds: true, text, at: 1 });
+  const call = (id: string): EntryItem => ({ id, kind: "tool", tool: { name: "Bash" }, text: "pwd", at: 2 });
+
+  test("one stable drawer through thinking, tools, and another internal turn, including while open", () => {
+    const { chat, listEl } = mountChat();
+    chat.setThread({ id: "t1" } as any, [thought("a")], false, null, null);
+    const header = listEl.querySelector(".bp-tool-fold-head");
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+    for (const e of [call("b"), thought("c"), call("d"),
+      { id: "hidden", kind: "user", agentOnly: true, text: "resume", at: 3 },
+      { id: "blank", kind: "assistant", text: " ", at: 4 }, thought("e")]) {
+      chat.upsertEntry(e);
+      expect(chat.getVirtualStats().totalRows).toBe(1);
+      expect(listEl.querySelector(".bp-tool-fold-head")).toBe(header);
+    }
+    expect(header.textContent).toContain("thinking · 2 tool calls · Bash");
+    expect(listEl.querySelector(".bp-tool-fold-list")).toBeNull();
+    header.dispatchEvent({ type: "click" });
+    chat.upsertEntry(call("f"));
+    chat.upsertEntry(thought("e", "[Report](https://example.com)"));
+    expect(header.getAttribute("aria-expanded")).toBe("true");
+    expect(header.textContent).toContain("thinking · 3 tool calls · Bash");
+    expect(listEl.querySelector(".bp-tool-fold-head")).toBe(header);
+    expect(listEl.querySelectorAll(".bp-tool-fold-row").map((r: any) => r.getAttribute("data-entry-id")))
+      .toEqual(["a", "b", "c", "d", "e", "f"]);
+    expect(listEl.querySelector("strong").textContent).toBe("status");
+    expect(listEl.querySelector("a").textContent).toBe("Report");
+    chat.prependEntries([call("earlier")], false);
+    expect(chat.getVirtualStats().totalRows).toBe(1);
+    expect(listEl.querySelector(".bp-tool-fold-head").getAttribute("aria-expanded")).toBe("true");
+    expect(listEl.querySelectorAll(".bp-tool-fold-row").length).toBe(7);
+  });
+
+  test("messages, links, attachments, errors and question cards stay outside activity", () => {
+    for (const boundary of [
+      { kind: "user", text: "Proceed" },
+      { kind: "assistant", text: "[Report](https://example.com)" },
+      { kind: "assistant", text: "", attachments: [{ name: "report.txt" }] },
+      { kind: "note", tone: "error", text: "Steered: failure" },
+      ...["approval", "input"].map(kind => ({ kind: "ask", text: "", ask: {
+        id: "q", state: "open" as const, question: "Proceed?", kind, options: [{ id: "yes", label: "Yes" }],
+      } })),
+    ]) {
+      const { chat, listEl } = mountChat();
+      chat.setThread({ id: "t1" } as any, [thought("a"), call("b"), { id: "v", at: 3, ...boundary }, thought("c")], false, null, null);
+      expect(chat.getVirtualStats().totalRows).toBe(3);
+      expect(listEl.querySelectorAll(".bp-tool-fold-head").length).toBe(2);
+      if (boundary.kind === "ask") expect(listEl.querySelector(".bp-ask-card")).not.toBeNull();
+    }
+  });
+
   test("a streaming drawer keeps its header and scroll position without rebuilding the list", () => {
     const { chat, listEl, scrollEl } = mountChat();
     const tool = (i: number, text = "read"): EntryItem => ({ id: `tool-${i}`, kind: "tool", label: "shell", text, at: i });

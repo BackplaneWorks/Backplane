@@ -11,5 +11,9 @@
   {"live": true, "rows": [{"akind": "Bash", "name": "Bash", "text": "   "}], "label": "1 tool call · running: Bash"},
   {"live": true, "rows": [{"akind": "TodoWrite", "name": "To-do", "text": "plan"}], "label": "1 tool call · running: To-do"},
   {"live": true, "rows": [{"akind": "Bash", "name": "Bash", "text": "make"}, {"step": true, "akind": "step", "name": "", "text": "{}"}], "label": "1 tool call · 1 design change · running: make"},
-  {"live": true, "rows": [{"step": true, "akind": "step", "name": "", "text": "{}"}], "label": "1 design change"}
+  {"live": true, "rows": [{"step": true, "akind": "step", "name": "", "text": "{}"}], "label": "1 design change"},
+  {"live": true, "rows": [{"thought": true, "akind": "thinking", "name": "thinking", "text": "Starting"}], "label": "thinking"},
+  {"live": true, "rows": [{"thought": true, "akind": "thinking", "name": "thinking", "text": "Starting"}, {"akind": "Bash", "name": "Bash", "text": "ls"}], "label": "thinking · 1 tool call · running: ls"},
+  {"live": true, "rows": [{"akind": "Read", "name": "Read", "text": "log"}, {"thought": true, "akind": "thinking", "name": "thinking", "text": "Checking"}], "label": "thinking · 1 tool call · Read"},
+  {"live": false, "rows": [{"thought": true, "akind": "thinking", "name": "thinking", "text": "Starting"}, {"akind": "Bash", "name": "Bash", "text": "ls"}, {"thought": true, "akind": "thinking", "name": "thinking", "text": "Checking"}, {"akind": "Read", "name": "Read", "text": "log"}, {"step": true, "akind": "step", "name": "", "text": "{}"}], "label": "thinking · 2 tool calls · Bash, Read · 1 design change"}
 ]
