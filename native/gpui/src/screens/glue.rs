@@ -574,23 +574,20 @@ impl Backplane {
             let _ = self.tx.try_send(Command::Action("fold".into(), value));
             return;
         };
-        // Apply the same choice to every block before refreshing older pages.
-        // A nested thought or a legacy fold sends only its own action.
         let mut pages = Vec::new();
-        let mut send = |row: &Value, action: String| {
-            let _ = self.tx.try_send(Command::Action("fold".into(), action));
+        let mut blocks = Vec::new();
+        let mut note_page = |row: &Value| {
             if let Some(page) = row[history::PAGE_KEY].as_str().filter(|s| !s.is_empty()) {
                 if !pages.iter().any(|p| p == page) { pages.push(page.to_owned()); }
             }
         };
         if rows[i]["activity"].is_object() {
             for row in history::activity_blocks(&rows[i..]) {
-                if let Some(key) = row["id"].as_str().and_then(|s| s.strip_prefix("fold:")) {
-                    send(row, format!("{}{key}", if value.starts_with('1') { "1" } else { "0" }));
-                }
+                blocks.push(crate::string(row, "id"));
+                note_page(row);
             }
-        } else { send(&rows[i], value); }
-        for page in pages { let _ = self.tx.try_send(Command::History(page)); }
+        } else { note_page(&rows[i]); }
+        let _ = self.tx.try_send(Command::Fold { value, blocks, pages });
     }
     /// A picture was applied: the drafts, the asks' boxes and the settings fields follow what the hub just drew.
     pub(crate) fn picture_applied(&mut self, cx: &mut Context<Self>) {
