@@ -199,6 +199,19 @@ impl DiskModel {
         if self.file.read_exact_at(&mut raw, s.off).is_err() { return Vec::new() }
         (0..s.len as usize).map(|i| Ent { seq: crate::ckpt::le32(&raw, i * 8), ord: crate::ckpt::le32(&raw, i * 8 + 4) }).collect()
     }
+    // Same partition as before_seq, using only the sequence field. Search
+    // after releasing the model lock, then read the selected range contiguously.
+    fn before_in_slice(&self, s: DiskSlice, seq: u64) -> Option<usize> {
+        let (mut lo, mut hi) = (0, s.len as usize);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let mut raw = [0; 4];
+            self.file.read_exact_at(&mut raw, s.off + mid as u64 * 8).ok()?;
+            if (u32::from_le_bytes(raw) as u64) < seq { lo = mid + 1; }
+            else { hi = mid; }
+        }
+        Some(lo)
+    }
     fn read_slice_tail(&self, s: DiskSlice, n: usize) -> Vec<Ent> {
         let take = (s.len as usize).min(n);
         if take == 0 { return Vec::new() }
@@ -359,13 +372,19 @@ pub(crate) struct ThreadPageStamp {
 pub(crate) struct ThreadEntsSnap {
     disk: Option<std::sync::Arc<DiskModel>>,
     seq_at: SeqAt,
+    keep: usize,
+    omitted: Omitted,
     own_disk: Option<DiskSlice>,
     own_tail: Vec<Ent>,
     sent_disk: Option<DiskSlice>,
     sent_tail: Vec<Ent>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Omitted { older: usize, newer: usize }
+
 pub(crate) struct ResolvedThreadEnts {
+    omitted: Omitted,
     own: Vec<Ent>,
     sent: Vec<Ent>,
     seq_at: u64,
@@ -377,16 +396,29 @@ impl ThreadEntsSnap {
             SeqAt::Known(s) => s,
             SeqAt::Disk(idx) => self.disk.as_ref().and_then(|d| d.all_at(idx)).map_or(TOP, |s| s as u64),
         };
-        let join = |slice: Option<DiskSlice>, tail: Vec<Ent>| {
+        let mut omitted = self.omitted;
+        let mut join = |slice: Option<DiskSlice>, tail: Vec<Ent>| {
             let (Some(d), Some(s)) = (&self.disk, slice) else { return tail };
             if s.len == 0 { return tail }
-            let mut prefix = d.read_slice(s);
+            let mut prefix = if self.keep == usize::MAX {
+                d.read_slice(s)
+            } else {
+                // A RAM cursor follows every checkpoint entry.
+                let end = match self.seq_at {
+                    SeqAt::Known(_) => s.len as usize,
+                    SeqAt::Disk(_) => d.before_in_slice(s, seq_at).unwrap_or(s.len as usize),
+                };
+                let take = end.min(self.keep - tail.len());
+                omitted.newer += s.len as usize - end;
+                omitted.older += end - take;
+                d.read_slice_tail(DiskSlice { len: end as u32, ..s }, take)
+            };
             prefix.extend(tail);
             prefix
         };
         let own = join(self.own_disk, self.own_tail);
         let sent = join(self.sent_disk, self.sent_tail);
-        ResolvedThreadEnts { own, sent, seq_at }
+        ResolvedThreadEnts { own, sent, seq_at, omitted }
     }
 }
 
@@ -410,7 +442,6 @@ impl Page {
 
 pub(crate) struct DisplaySnap {
     entries: ThreadEntsSnap,
-    skipped: usize,
     older_folds: usize,
     newer_folds: usize,
     folds: Vec<u32>,
@@ -422,8 +453,8 @@ impl DisplaySnap {
     pub(crate) fn pick(self, limit: usize) -> (ResolvedThreadEnts, PagePicks) {
         let entries = self.entries.resolve();
         let (mut i, mut j) = (before_seq(&entries.own, entries.seq_at), before_seq(&entries.sent, entries.seq_at));
-        let available = i + j + self.skipped;
-        let above = entries.own.len() - i + entries.sent.len() - j;
+        let available = i + j + entries.omitted.older;
+        let above = entries.omitted.newer + entries.own.len() - i + entries.sent.len() - j;
         let cap = DISPLAY_BLOCK + available % DISPLAY_BLOCK;
         let budget = limit.clamp(1, 32);
         let reserve = cap.min(available).min(budget + self.folds.len());
@@ -454,16 +485,22 @@ impl DisplaySnap {
             newer: newer as u64,
             total: (count + newer) as u64,
         });
-        (entries, PagePicks { display, picks, below: (self.skipped + i + j) as u64, above: above as u64, ids })
+        (entries, PagePicks { display, below: (available - picks.len()) as u64, picks, above: above as u64, ids })
     }
 }
 
 impl ResolvedThreadEnts {
     pub(crate) fn page_picks(&self, before: u64, limit: usize) -> PagePicks {
-        page_picks_from_slices(&self.own, &self.sent, before, self.seq_at, limit)
+        let mut page = page_picks_from_slices(&self.own, &self.sent, before, self.seq_at, limit);
+        page.below += self.omitted.older as u64;
+        if before != 0 { page.above += self.omitted.newer as u64; }
+        page
     }
     pub(crate) fn page_picks_before_ent(&self, oldest: Ent, limit: usize) -> PagePicks {
-        page_picks_from_slices(&self.own, &self.sent, oldest.ord as u64, oldest.seq as u64, limit)
+        let mut page = page_picks_from_slices(&self.own, &self.sent, oldest.ord as u64, oldest.seq as u64, limit);
+        page.below += self.omitted.older as u64;
+        page.above += self.omitted.newer as u64;
+        page
     }
     pub(crate) fn latest_context_ents(&self, max_ents: usize) -> Vec<Ent> {
         let (mut i, mut j) = (self.own.len(), self.sent.len());
@@ -551,12 +588,27 @@ fn page_picks_from_slices(own: &[Ent], sent: &[Ent], before: u64, seq_at: u64, l
     let cap = limit.min(32);
     let lim = cap + LOOKAHEAD;
     let (a, b) = (before_seq(own, seq_at), before_seq(sent, seq_at));
-    let mut picks: Vec<Ent> = own[a.saturating_sub(lim)..a].iter().chain(sent[b.saturating_sub(lim)..b].iter()).copied().collect();
-    picks.sort_by(|x, y| y.seq.cmp(&x.seq)); picks.truncate(lim);
-    let below = if picks.len() == lim { let l = picks.last().unwrap().seq as u64; (before_seq(own, l) + before_seq(sent, l)) as u64 } else { 0 };
+    // Both indexes are appended in increasing ordinal and sequence order.
+    // Merge backwards until the page and its lookahead are complete.
+    let (mut i, mut j) = (a, b);
+    let mut picks = Vec::with_capacity(lim.min(a + b));
+    let mut ids = Vec::with_capacity(cap.min(a + b));
+    while picks.len() < lim && i + j > 0 {
+        let entry = if j == 0 || (i != 0 && own[i - 1].seq >= sent[j - 1].seq) {
+            i -= 1;
+            own[i]
+        } else {
+            j -= 1;
+            sent[j]
+        };
+        let ord = entry.ord as u64;
+        if ids.len() < cap && (before == 0 || ord < before) && ids.last() != Some(&ord) {
+            ids.push(ord);
+        }
+        picks.push(entry);
+    }
+    let below = (i + j) as u64;
     let above = if before != 0 { ((own.len() - a) + (sent.len() - b)) as u64 } else { 0 };
-    let mut ords: Vec<u64> = picks.iter().map(|e| e.ord as u64).collect(); ords.sort_unstable_by(|x, y| y.cmp(x)); ords.dedup();
-    let ids = ords.into_iter().filter(|n| before == 0 || *n < before).take(cap).collect();
     PagePicks { display: None, picks, below, above, ids }
 }
 
@@ -1176,33 +1228,39 @@ impl Model {
     /// Pure in-memory snapshot of a thread's `own` and `sent` index slices + `Arc<DiskModel>`,
     /// taken under a brief `model.read()` guard so all `model.bin` `pread`s run outside the lock.
     pub(crate) fn thread_ents_snap(&self, thread: &str, before: u64) -> ThreadEntsSnap {
-        self.ents_snapshot(thread, before, usize::MAX).0
+        self.ents_snapshot(thread, before, usize::MAX)
+    }
+
+    /// The current conversation context always comes from the live tail,
+    /// even when the display page itself precedes a history cursor.
+    pub(crate) fn context_snap(&self, thread: &str, limit: usize) -> ThreadEntsSnap {
+        self.ents_snapshot(thread, 0, limit)
     }
 
     /// Preview takes eight rows and the ordinary lookahead. Limit each side
     /// independently so the newest 25 merged entries are always available.
     pub(crate) fn preview_snap(&self, thread: &str) -> ThreadEntsSnap {
-        self.ents_snapshot(thread, 0, 8 + LOOKAHEAD).0
+        self.ents_snapshot(thread, 0, 8 + LOOKAHEAD)
     }
 
     /// data/1 pages are limited in raw entries. Retain two pages for bot
     /// context. The lookahead alone is enough to decide whether to page again.
     pub(crate) fn data_snap(&self, thread: &str, before: u64) -> ThreadEntsSnap {
-        self.ents_snapshot(thread, before, if before == 0 { 2 * (32 + LOOKAHEAD) } else { usize::MAX }).0
+        self.ents_snapshot(thread, before, 2 * (32 + LOOKAHEAD))
     }
 
     /// The live page only needs a fixed tail, including a second lookahead page for bot turn context.
     pub(crate) fn display_snap(&self, thread: &str, before: u64) -> DisplaySnap {
-        let (entries, skipped) = self.ents_snapshot(thread, before, if before == 0 { DISPLAY_BLOCK * 2 + 32 + 2 * LOOKAHEAD } else { usize::MAX });
+        let entries = self.ents_snapshot(thread, before, DISPLAY_BLOCK * 2 + 32 + 2 * LOOKAHEAD);
         let folds = self.folds.get(thread).map_or(&[][..], Vec::as_slice);
         let end = if before == 0 { folds.len() } else { folds.partition_point(|&ord| (ord as u64) < before) };
         DisplaySnap {
-            entries, skipped, older_folds: end, newer_folds: folds.len() - end,
+            entries, older_folds: end, newer_folds: folds.len() - end,
             folds: folds[end.saturating_sub(DISPLAY_BLOCK * 2)..end].to_vec(),
         }
     }
 
-    fn ents_snapshot(&self, thread: &str, before: u64, keep: usize) -> (ThreadEntsSnap, usize) {
+    fn ents_snapshot(&self, thread: &str, before: u64, keep: usize) -> ThreadEntsSnap {
         let bound = if before == 0 { TOP } else { before };
         let dlen = self.disk.as_ref().map_or(0, |d| d.all_len);
         let seq_at = if bound > self.next_ord as u64 {
@@ -1217,24 +1275,21 @@ impl Model {
         };
         let own_disk = if self.own_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.own.get(thread).copied()) };
         let sent_disk = if self.sent_mat.contains(thread) { None } else { self.disk.as_ref().and_then(|d| d.sent.get(thread).copied()) };
-        let mut skipped = 0;
-        let mut tail = |disk: Option<DiskSlice>, ram: Option<&Vec<Ent>>| {
+        let mut omitted = Omitted::default();
+        let mut tail = |ram: Option<&Vec<Ent>>| {
             let ram = ram.map_or(&[][..], Vec::as_slice);
-            let skip = ram.len().saturating_sub(keep);
-            skipped += skip;
-            let ram = ram[skip..].to_vec();
-            let disk = disk.map(|mut d| {
-                let omit = (d.len as usize).saturating_sub(keep - ram.len());
-                skipped += omit;
-                d.off += omit as u64 * 8;
-                d.len -= omit as u32;
-                d
-            });
-            (disk, ram)
+            // Each new entry receives a fresh ordinal in sequence order.
+            // Deletion leaves holes but never reorders either index.
+            let end = if before == 0 || keep == usize::MAX { ram.len() }
+                else { ram.partition_point(|e| (e.ord as u64) < before) };
+            let start = end.saturating_sub(keep);
+            omitted.older += start;
+            omitted.newer += ram.len() - end;
+            ram[start..end].to_vec()
         };
-        let (own_disk, own_tail) = tail(own_disk, self.own.get(thread));
-        let (sent_disk, sent_tail) = tail(sent_disk, self.sent.get(thread));
-        (ThreadEntsSnap { disk: self.disk.clone(), seq_at, own_disk, own_tail, sent_disk, sent_tail }, skipped)
+        let own_tail = tail(self.own.get(thread));
+        let sent_tail = tail(self.sent.get(thread));
+        ThreadEntsSnap { disk: self.disk.clone(), seq_at, own_disk, own_tail, sent_disk, sent_tail, keep, omitted }
     }
 
     /// Pure in-memory snapshot of a thread's (or `@sub:<thread>` log's) `own` slice for `tail_ents` outside `model.read()`.
@@ -1455,6 +1510,62 @@ mod tests {
         let s = Store::open(&_t).unwrap();
         TestStore { s, _t }
     }
+    #[test] fn older_cursor_is_bounded_and_matches_full_index() {
+        let mut model = Model::default();
+        for i in 1..=100_000 {
+            model.next_ord = i;
+            model.all.push(i);
+            let index = if i % 3 == 0 { &mut model.sent } else { &mut model.own };
+            index.entry("t".into()).or_default().push(Ent { seq: i, ord: i });
+        }
+        let latest = model.context_snap("t", 128).resolve();
+        assert_eq!(latest.own.len(), 128);
+        assert_eq!(latest.sent.len(), 128);
+        assert_eq!(latest.latest_context_ents(128), model.thread_ents_snap("t", 0).resolve().latest_context_ents(128));
+        // Reference implementation from the full-index path. Keep its
+        // sort/truncate independent from the reverse merge under test.
+        let reference = |before| {
+            let full = model.thread_ents_snap("t", before).resolve();
+            let lim = 32 + LOOKAHEAD;
+            let a = before_seq(&full.own, full.seq_at);
+            let b = before_seq(&full.sent, full.seq_at);
+            let mut picks: Vec<_> = full.own[a.saturating_sub(lim)..a].iter()
+                .chain(&full.sent[b.saturating_sub(lim)..b]).copied().collect();
+            picks.sort_by(|x, y| y.seq.cmp(&x.seq));
+            picks.truncate(lim);
+            let below = if picks.len() == lim {
+                let last = picks.last().unwrap().seq as u64;
+                (before_seq(&full.own, last) + before_seq(&full.sent, last)) as u64
+            } else { 0 };
+            let above = (full.own.len() + full.sent.len() - a - b) as u64;
+            let mut ids: Vec<_> = picks.iter().map(|e| e.ord as u64).collect();
+            ids.sort_unstable_by(|x, y| y.cmp(x));
+            ids.dedup();
+            ids.retain(|n| *n < before);
+            ids.truncate(32);
+            PagePicks { display: None, picks, below, above, ids }
+        };
+        for before in [1, 2, 49, 128, 384, 50_000, 99_999, 100_001] {
+            let bounded = model.data_snap("t", before).resolve();
+            assert!(bounded.own.len() + bounded.sent.len() <= 4 * (32 + LOOKAHEAD));
+            let a = reference(before);
+            let b = bounded.page_picks(before, 32);
+            assert_eq!((&a.picks, &a.ids, a.above, a.below), (&b.picks, &b.ids, b.above, b.below));
+            let (_, display) = model.display_snap("t", before).pick(32);
+            assert_eq!(display.picks, a.picks);
+            assert_eq!((display.above, display.below), (a.above, a.below));
+        }
+        for bounded in [false, true] {
+            let t = std::time::Instant::now();
+            for before in 50000..51000 {
+                let page = if bounded { model.data_snap("t", before).resolve().page_picks(before, 32) }
+                    else { reference(before) };
+                std::hint::black_box(page);
+            }
+            eprintln!("1000 older pages, bounded={bounded}: {:?}", t.elapsed());
+        }
+    }
+
     #[test] fn display_snapshot_work_is_bounded_on_a_long_tool_run() {
         let mut model = Model::default();
         for i in 1..=10000 {
@@ -1589,6 +1700,11 @@ mod tests {
         assert_eq!(loaded.setting_seq("k.0199"), Some(201));
         assert_eq!(loaded.settings_with_prefix("k.01").count(), 100);
         assert_eq!(loaded.count("t1"), 2);
+        for before in [1, 2, 3] {
+            let full = loaded.thread_ents_snap("t1", before).resolve().page_picks(before, 32);
+            let bounded = loaded.data_snap("t1", before).resolve().page_picks(before, 32);
+            assert_eq!((full.picks, full.above, full.below), (bounded.picks, bounded.above, bounded.below));
+        }
         let pg = loaded.page(&s, "t1", 0, 10).unwrap();
         assert_eq!(pg.rows.len(), 2);
         // Apply live delta: remove one key, add one key, append one message

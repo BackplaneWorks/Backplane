@@ -1035,6 +1035,8 @@ button.bp-proj-quick:hover { color: var(--accent); }
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
 }
 .bp-older-status.is-start {
+  position: relative;
+  top: 0;
   color: var(--faint);
   letter-spacing: 0.02em;
 }
@@ -1200,9 +1202,9 @@ button.bp-proj-quick:hover { color: var(--accent); }
 .bp-reply-strip-drop { padding: 0 10px; color: var(--dim); }
 .bp-reply-strip-drop:hover { color: var(--bad); }
 .bp-entry-images { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-.bp-reply-img { max-width: 420px; max-height: 300px; border: 1px solid var(--line); }
+.bp-reply-img { max-width: min(100%, 420px); max-height: 300px; border: 1px solid var(--line); }
 .bp-video-card { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
-.bp-reply-video { max-width: 420px; max-height: 300px; border: 1px solid var(--line); background: #000; display: block; }
+.bp-reply-video { max-width: min(100%, 420px); max-height: 300px; border: 1px solid var(--line); background: #000; display: block; }
 .bp-video-pill { text-decoration: none; color: inherit; }
 
 .bp-tool-pill {

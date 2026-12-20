@@ -328,10 +328,23 @@ impl TextSystem {
     }
 }
 
+// Text leaves are reconstructed during scrolling. Share immutable shaped
+// lines across those leaves. Bounds, hit tests and the filter's byte map
+// stay on the element. Separate widths are common in one flex layout.
+type ParagraphKey = (SharedString, Pixels, Option<Pixels>, Option<usize>);
+type ParagraphValue = (Vec<TextRun>, Arc<[WrappedLine]>);
+
+#[derive(Default)]
+struct ParagraphCache {
+    entries: FxHashMap<ParagraphKey, ParagraphValue>,
+    order: std::collections::VecDeque<ParagraphKey>,
+}
+
 /// The GPUI text layout subsystem.
 #[derive(Deref)]
 pub struct WindowTextSystem {
     line_layout_cache: LineLayoutCache,
+    paragraphs: Mutex<ParagraphCache>,
     #[deref]
     text_system: Arc<TextSystem>,
 }
@@ -339,6 +352,7 @@ pub struct WindowTextSystem {
 impl WindowTextSystem {
     pub(crate) fn new(text_system: Arc<TextSystem>) -> Self {
         Self {
+            paragraphs: Mutex::default(),
             line_layout_cache: LineLayoutCache::new(text_system.platform_text_system.clone()),
             text_system,
         }
@@ -401,6 +415,41 @@ impl WindowTextSystem {
             text,
             decoration_runs,
         }
+    }
+
+    pub(crate) fn paragraph(
+        &self,
+        text: SharedString,
+        font_size: Pixels,
+        runs: &[TextRun],
+        wrap_width: Option<Pixels>,
+        line_clamp: Option<usize>,
+    ) -> Result<Arc<[WrappedLine]>> {
+        // Bound both the number and size of retained paragraphs. A WrappedLine
+        // carries inline decoration storage even for a single newline.
+        if text.len() > 2048 || runs.len() > 32 || text.bytes().filter(|b| *b == b'\n').take(4).count() == 4 {
+            return self.shape_text(text, font_size, runs, wrap_width, line_clamp)
+                .map(|v| v.into_vec().into());
+        }
+        let key = (text.clone(), font_size, wrap_width, line_clamp);
+        if let Some((styles, lines)) = self.paragraphs.lock().entries.get(&key)
+            && styles == runs
+        {
+            return Ok(lines.clone());
+        }
+        let lines: Arc<[WrappedLine]> = self.shape_text(text, font_size, runs, wrap_width, line_clamp)?
+            .into_vec().into();
+        let mut cache = self.paragraphs.lock();
+        if !cache.entries.contains_key(&key) {
+            if cache.order.len() == 256 {
+                if let Some(oldest) = cache.order.pop_front() {
+                    cache.entries.remove(&oldest);
+                }
+            }
+            cache.order.push_back(key.clone());
+        }
+        cache.entries.insert(key, (runs.to_vec(), lines.clone()));
+        Ok(lines)
     }
 
     /// Shape a multi line string of text, at the given font_size, for painting to the screen.

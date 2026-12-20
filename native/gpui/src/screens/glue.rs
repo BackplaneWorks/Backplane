@@ -942,6 +942,17 @@ mod splice_tests {
     use serde_json::json;
     fn list(n: usize) -> ListState { ListState::new(n, ListAlignment::Bottom, px(100.)) }
     fn rows(ids: &[&str]) -> Vec<Value> { ids.iter().map(|i| json!({"id": i, "text": i})).collect() }
+    #[core::prelude::v1::test] fn scroll_crosses_unmeasured_history_and_reverses_exactly() {
+        let l = list(8192);
+        l.scroll_to(ListOffset { item_ix: 4096, offset_in_item: px(30.) });
+        l.scroll_by(px(-1600.));
+        assert!(l.logical_scroll_top().item_ix < 4096);
+        l.scroll_by(px(1600.));
+        let top = l.logical_scroll_top();
+        assert_eq!((top.item_ix, f32::from(top.offset_in_item)), (4096, 30.));
+        l.scroll_by(px(-1_000_000.));
+        assert_eq!(l.logical_scroll_top().item_ix, 0);
+    }
     #[core::prelude::v1::test] fn a_row_grown_in_place_keeps_the_reader_inside_it() {
         let l = list(5); l.scroll_to(ListOffset { item_ix: 4, offset_in_item: px(30.) });
         for _ in 0..3 { splice_keeping(&l, 4..5, 1); }

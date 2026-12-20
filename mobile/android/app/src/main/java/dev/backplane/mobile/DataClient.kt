@@ -361,6 +361,8 @@ object DataClient {
     private fun close() {
         streamerSending = false
         gen++
+        olderRequests.values.toList().forEach { it.cancel() }
+        olderRequests.clear()
         watchdog?.cancel(); reconnect?.cancel()
         ws?.cancel(); ws = null
         inflater?.end(); inflater = null
@@ -1221,6 +1223,7 @@ object DataClient {
         }
     }
     fun closeThread(id: String) {
+        olderRequests.remove(id)?.cancel()
         if (open == id) open = null
         saveThreadNow(id)
         sendDeskLook(force = false)
@@ -1273,19 +1276,36 @@ object DataClient {
         r.optJSONObject("thread")?.let { upsert(parseThread(it)) }
         save()
     }
+    // Keep the header and cursor stable until the response lands. Removing
+    // the header at dispatch shifts every visible row during a fling.
+    private val olderRequests = mutableMapOf<String, Job>()
     fun loadOlder(id: String) {
         val cursor = older[id] ?: return
-        if (conn != Conn.ONLINE) return
-        older = older - id
+        if (conn != Conn.ONLINE || olderRequests[id]?.isActive == true) return
         val g = gen
-        scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val r = runCatching { call("thread.entries", JSONObject().put("thread", id).put("limit", 40).put("before", cursor)) }.getOrNull()
-            if (r == null || g != gen) { older = older + (id to cursor); return@launch }
+                ?: return@launch
+            if (g != gen || older[id] != cursor) return@launch
+            val page = withContext(Dispatchers.Default) {
+                parseEntries(r.optJSONArray("entries")).also { rows ->
+                    for (row in rows) {
+                        ensureActive()
+                        if (row.kind == "assistant" && row.text.length in 64..32768) mdBlocks(row.text)
+                    }
+                }
+            }
+            if (g != gen || older[id] != cursor) return@launch
             flushTextDeltas()
-            val have = (entries[id] ?: emptyList()).map { it.id }.toSet()
-            entries = entries + (id to parseEntries(r.optJSONArray("entries")).filter { it.id !in have } + (entries[id] ?: emptyList()))
-            if (!r.isNull("next")) older = older + (id to r.optString("next"))
+            val current = entries[id].orEmpty()
+            val have = current.mapTo(HashSet()) { it.id }
+            entries = entries + (id to (page.filter { have.add(it.id) } + current))
+            val next = r.optString("next").takeUnless { r.isNull("next") || it.isEmpty() || it == cursor }
+            older = if (next == null) older - id else older + (id to next)
         }
+        olderRequests[id] = job
+        job.invokeOnCompletion { if (olderRequests[id] === job) olderRequests.remove(id) }
+        job.start()
     }
 
     // ---- pushes

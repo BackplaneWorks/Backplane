@@ -47,6 +47,7 @@ for i in range(400):
     for j in range(300 if i in (200, 399) else 6):
         ev.append({'$': 'ActivityLogged', 'thread': 't_long', 'act': 'a%d-%d' % (i, j), 'tone': 'tool', 'kind': 'shell', 'summary': 'rg -n "net_%d_%d" boards/main --max-count 3' % (i, j), 'at': at + 1})
     text = 'Answer %d. The board has %d nets left to route.\n\n- Placement: unchanged\n- Routing: %d tracks\n\nWhat I checked:\n\n1. DRC\n2. ERC\n3. The BOM' % (i, 400 - i, i * 7)
+    if i % 3 == 0: text += '\n\n**Review** the `limit` change:\n\n```diff\n- limit = 120\n+ limit = 160\n```'
     if i % 5 == 0: text += '\n\nThe render: %s' % P('proj', 'pic%d.png' % (i // 5 % 8))
     ev.append({'$': 'MessagePosted', 'thread': 't_long', 'msg': 'r%d' % i, 'role': 'assistant', 'text': text, 'at': at + 2})
 ev.append({'$': 'ThreadCreated', 'id': 't_short', 'project': 'p1', 'title': 'Short thread', 'env': 'local', 'branch': '', 'worktree': '', 'provider': 'claude', 'model': '', 'at': now + 400 * 60 + 5})
@@ -83,7 +84,7 @@ try:
     # typing while history is read: each key's picture of the newest page lands between pages (a live turn does the same with Bub)
     # the short thread first, then the long one opened from it; then the reader scrolls up into its history and stops
     steps = [{'wait': 5000}, {'select': 0}, {'wait': 2500}, {'select': 1}, {'wait': 2500}, {'select': 0}, {'wait': 2500}, {'mark': 'open'}, {'select': 1}, {'wait': 3000},
-             {'mark': 'up'}] + [{'scroll': -900}, {'type': 'x'}, {'wait': 120}] * 25 + [{'mark': 'stop'}, {'wait': 4000}, {'mark': 'end'}] + [{'scroll': -20000}, {'wait': 250}] * 120 + [{'wait': 2000}, {'read': 'timeline'}, {'scroll_state': 'top'}, {'mark': 'top'}]
+             {'mark': 'up'}] + [{'scroll': -16}] * 100 + [{'scroll': -900}, {'type': 'x'}, {'wait': 120}] * 25 + [{'mark': 'stop'}, {'wait': 4000}, {'mark': 'end'}] + [{'scroll': -20000}, {'wait': 250}] * 120 + [{'wait': 2000}, {'read': 'timeline'}, {'scroll_state': 'top'}, {'mark': 'top'}]
     # a message sent from the top: the stand-in answers while the reader is scrolled up again; then back to the bottom, which must hold it
     steps += [{'type': 'zqecho LATE-ARRIVAL-77'}, {'send': True}, {'wait': 300}] + [{'scroll': -20000}, {'wait': 150}] * 20 + [{'wait': 6000}, {'scroll_state': 'away'}, {'mark': 'back'}]
     steps += [{'scroll': 20000}, {'wait': 120}] * 120 + [{'wait': 2000}, {'read': 'timeline'}, {'scroll_state': 'bottom'}, {'mark': 'bottom'}]
@@ -99,6 +100,9 @@ finally:
     cleanup()
 
 ms = metrics()
+samples = sorted(m['latency_ms'] for m in ms if m.get('step') == 'scroll:-16' and 'latency_ms' in m)
+if samples:
+    print('small scroll to next frame (ms)', len(samples), 'p50', samples[len(samples)//2], 'p95', samples[int(len(samples)*0.95)])
 start = next((m['epoch_ms'] for m in ms if m.get('event') == 'process_start'), None)
 marks = {m['name']: m['epoch_ms'] for m in ms if m.get('event') == 'mark'}
 frames = sorted(glob.glob(P('frames/f_*.png')))
@@ -118,9 +122,12 @@ else:
     # the first change is the long thread drawn; nothing after it within the 3 s the reader looks at it
     log('open', len(changes) >= 1 and all(c - changes[0] <= 1 for c in changes), 'timeline changes after open at frames %s (want one, or two adjacent: the frame boundary)' % changes[:12])
     # a page whose reply came back stale (the view moved on while it was out: a key typed) is asked again; only the pages that landed count
-    pages = [m.get('page') for m in ms if m.get('event') == 'history' and m.get('landed', True)]
+    # The warmup visit releases its history on switch (history::release_pages).
+    # Check both visits independently, including any duplicate warmup reads.
+    pages = [(m['epoch_ms'] >= marks['open'], m.get('page')) for m in ms
+             if m.get('event') == 'history' and m.get('landed', True) and m.get('page') is not None]
     twice = sorted({p for p in pages if p is not None and pages.count(p) > 1})
-    log('pages', len(pages) > 0 and not twice, '%d pages read, read twice: %s' % (len(pages), twice[:8]))
+    log('pages', any(after for after, _ in pages) and not twice, '%d pages read, read twice: %s' % (len(pages), twice[:8]))
     s, e = frame_at(marks['stop']) + int(FPS * 0.7), min(len(frames) - 1, frame_at(marks['end']) - 4)
     seq = [tl(i) for i in range(s, e)]
     moved = [s + i + 1 for i in range(len(seq) - 1) if diff(seq[i], seq[i + 1]) > 0.4]

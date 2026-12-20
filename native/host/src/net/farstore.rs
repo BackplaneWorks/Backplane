@@ -387,7 +387,7 @@ impl FarView for FarStore {
         let Some(m) = self.get(&far::link(thread)) else { return vec![] };
         let snap = {
             let model = m.model.read().unwrap();
-            model.thread_ents_snap(thread, 0)
+            model.context_snap(thread, 128)
         };
         let ents = snap.resolve().latest_context_ents(128);
         Model::hydrate_latest_context(&m.events, &ents).unwrap_or_default()
