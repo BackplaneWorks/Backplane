@@ -11,7 +11,7 @@ static VERSION: OnceLock<String> = OnceLock::new();
 pub fn set_version(v: &str) { let _ = VERSION.set(v.to_string()); }
 pub fn version() -> &'static str { VERSION.get().map(String::as_str).unwrap_or("") }
 
-/// The 9 canonical Settings pages (1:1 across GPUI, Web, iOS, Android): single-noun nav labels, full headers on each page.
+/// The canonical Settings pages (1:1 across GPUI, Web, iOS, Android): single-noun nav labels, full headers on each page.
 pub const PAGES: &[(&str, &str)] = &[
     ("general", "General"),
     ("accounts", "Accounts"),
@@ -21,6 +21,7 @@ pub const PAGES: &[(&str, &str)] = &[
     ("voice", "Voice"),
     ("machines", "Machines"),
     ("editors", "Editors"),
+    ("labs", "Labs"),
     ("about", "About"),
 ];
 /// Full page header title and crisp 1-line subtitle for each canonical page.
@@ -34,15 +35,16 @@ pub fn page_meta(id: &str) -> (&'static str, &'static str) {
         "voice" => ("Voice & Audio", "Dictation, microphone, and ring recordings."),
         "machines" => ("Machines & Pairing", "Paired phones, browsers, and linked computers."),
         "editors" => ("Hardware & Editors", "KiCad, tscircuit, SolidCraft, FreeCAD, and routing."),
+        "labs" => ("Labs", "Try experimental features on this hub."),
         "about" => ("About & System", "Updates, privacy, licences, and setup."),
         _ => ("Settings", ""),
     }
 }
-/// The menu's 3 clean groups, preserving exact 1..9 section order.
+/// The menu's 3 clean groups, preserving section order.
 pub const GROUPS: &[(&str, &[&str])] = &[
     ("App", &["general", "accounts", "enterprise", "notifications"]),
     ("Workspace", &["agents", "voice", "machines", "editors"]),
-    ("System", &["about"]),
+    ("System", &["labs", "about"]),
 ];
 /// Other names a page is found by in a client's search (`aka` on its menu row, one a line).
 const AKA: &[(&str, &[&str])] = &[
@@ -54,6 +56,7 @@ const AKA: &[(&str, &[&str])] = &[
     ("voice", &["Ring", "Ring & recordings", "Pebble", "Dictation", "Microphone", "Mic", "Audio", "Speech", "Transcribe"]),
     ("machines", &["Devices", "Web UI", "Phone", "Pair a phone", "QR code", "Browser access", "Paired devices", "Shared files", "Web address", "Proxy", "LAN", "Network", "Tailscale", "Home"]),
     ("editors", &["CAD", "Hardware", "KiCad", "FreeCAD", "SolidCraft", "Mech", "3D", "Viewer", "PCB", "Schematic", "Board", "EDA"]),
+    ("labs", &["KiCad Code Mode", "Beta", "Experimental", "Scripts"]),
     ("about", &["About and updates", "Updates", "Version", "Licences", "Privacy", "Telemetry", "Anonymous usage", "Setup", "Developer", "Import from 0.14", "First run", "Network", "Tailscale", "Proxy", "VPN", "Offline", "Firewall"]),
 ];
 fn aka(id: &str) -> String { AKA.iter().find(|(p, _)| *p == id).map_or(String::new(), |(_, a)| a.join("\n")) }
@@ -65,7 +68,7 @@ pub fn palette_pages() -> Value {
     CACHED.clone()
 }
 pub fn group_of(id: &str) -> &'static str { GROUPS.iter().find(|(_, ps)| ps.contains(&id)).map_or("", |(g, _)| *g) }
-/// Map any legacy page id to its canonical 9-section slug so saved sessions, deep links, and palette shortcuts never break.
+/// Map any legacy page id to its canonical slug so saved sessions, deep links, and palette shortcuts never break.
 pub fn canon(id: &str) -> &str {
     match id {
         "appearance" | "threads" | "mouse" | "git" | "browser" => "general",
@@ -1808,6 +1811,17 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
             r
         }
         "editors" => empty_says(cad(st, session, info)),
+        "labs" => {
+            use crate::agents::mcp::{kicad_code::SETTING, pilot::SUPPORTED};
+            let mut r = if SUPPORTED {
+                row("KiCad Code Mode", "Let agents use sandboxed JavaScript to inspect KiCad designs and apply a batch of edits. Start a new thread to use it.",
+                    chips(&["off", "on"], onoff(set(st, SETTING, "off") == "on"), SETTING))
+            } else {
+                row("KiCad Code Mode", "Requires a Linux x86-64 or ARM64 hub with sandbox support.", vec![])
+            };
+            r["beta"] = json!(true);
+            vec![r]
+        }
         "about" => {
             let mut r = updates(st, info);
             r.extend(about(info));
@@ -2353,9 +2367,21 @@ mod tests {
         assert_eq!(rows[0]["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["value"].clone()).collect::<Vec<_>>(), [json!("voice.engine=cloud")]);
     }
 
+    #[test] fn labs_switch_reflects_the_hub_setting_and_defaults_off() {
+        let labs = |v: &State| rows_of(v, &json!({}), &json!({}), "labs").remove(0);
+        let row = labs(&st(&[]));
+        assert_eq!(row["beta"], true);
+        if crate::agents::mcp::pilot::SUPPORTED {
+            assert_eq!(row["buttons"][0]["on"], true);
+            assert_eq!(row["buttons"][1]["value"], "labs.kicad_code=on");
+            assert_eq!(labs(&st(&[("labs.kicad_code", "on")]))["buttons"][1]["on"], true);
+        } else {
+            assert_eq!(row["buttons"], json!([]));
+        }
+    }
     #[test] fn the_menu_lists_the_ported_pages_each_a_settings_page_button() {
         let v = view(&st(&[]), &json!({"open": {"settings": true}, "drafts": {}}), &json!({}));
-        assert_eq!(labels(&v), ["General", "Accounts", "Enterprise", "Notifications", "Agents", "Voice", "Machines", "Editors", "About"]);
+        assert_eq!(labels(&v), ["General", "Accounts", "Enterprise", "Notifications", "Agents", "Voice", "Machines", "Editors", "Labs", "About"]);
         let groups: Vec<&str> = v["rows"].as_array().unwrap().iter().map(|r| r["group"].as_str().unwrap()).collect();
         let mut names = groups.clone(); names.dedup();
         assert_eq!(names, ["App", "Workspace", "System"], "every page is in a group, and a group's pages are together");

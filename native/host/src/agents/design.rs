@@ -103,7 +103,9 @@ impl Agents {
         if doc.is_empty() || kc::split_worktree(&doc).is_some() { return Ok(routed) } // none (the IPC check names that), or an explicit experiment copy
         // A co-editing KiCad has the document open: agents and the person edit it live, together (docs/kicad-coedit.md); only
         // whole-document commands still take the lock (an annotation or a netlist import rewrites everything).
-        if crate::files::kicad::ipc::coedit_live(&routed) && !structural(ty) { return Ok(routed) }
+        // Code Mode plans against a snapshot. Take its named writer lock before
+        // the second read even when individual live IPC edits can co-edit.
+        if ty != "kicad_code" && crate::files::kicad::ipc::coedit_live(&routed) && !structural(ty) { return Ok(routed) }
         self.doc_gate(thread, &doc).await.map(|_| routed)
     }
     /// The gate for an agent's own tool call (`kicad_ipc`, `kicad_edit`): a write to a document nobody holds takes its lock for this

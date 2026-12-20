@@ -2026,6 +2026,10 @@ impl PolicyState {
             "secret_request" => self.check_capability(Capability::SecretsManage),
 
             // MCP management
+            "kicad_code" => {
+                self.check_capability(Capability::ToolsMcpUse)?;
+                self.check_capability(Capability::BoardsWrite)
+            }
             "code_run" | "mcp_list" | "mcp_test" => self.check_capability(Capability::ToolsMcpUse),
             "mcp_add" | "mcp_update" | "mcp_remove" | "mcp_import" => {
                 let transport = args["transport"].as_str().unwrap_or("");

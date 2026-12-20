@@ -7,20 +7,20 @@ func expect(_ cond: Bool, _ msg: String, file: StaticString = #file, line: UInt 
     }
 }
 
-// 1. Canonical 9-section order, slugs, nav labels, and page headers
+// 1. Canonical order, slugs, nav labels, and page headers
 do {
     let ids = SettingsSectionId.allCases
     expect(ids.map(\.rawValue) == [
         "general", "accounts", "enterprise", "notifications",
-        "agents", "voice", "machines", "editors", "about"
+        "agents", "voice", "machines", "editors", "labs", "about"
     ], "canonical slug order mismatch")
     expect(ids.map(\.navLabel) == [
         "General", "Accounts", "Enterprise", "Notifications",
-        "Agents", "Voice", "Machines", "Editors", "About"
+        "Agents", "Voice", "Machines", "Editors", "Labs", "About"
     ], "canonical navLabel mismatch")
     expect(ids.map(\.pageHeader) == [
         "General", "Accounts & Providers", "Enterprise & Cloud", "Notifications",
-        "Agents & Permissions", "Voice & Audio", "Machines & Pairing", "Hardware & Editors", "About & System"
+        "Agents & Permissions", "Voice & Audio", "Machines & Pairing", "Hardware & Editors", "Labs", "About & System"
     ], "canonical pageHeader mismatch")
 }
 

@@ -47,6 +47,7 @@ private fun SettingsSectionId.iconVector(): ImageVector = when (this) {
     SettingsSectionId.VOICE -> Icons.Default.GraphicEq
     SettingsSectionId.MACHINES -> Icons.Default.Computer
     SettingsSectionId.EDITORS -> Icons.Default.Build
+    SettingsSectionId.LABS -> Icons.Default.Science
     SettingsSectionId.ABOUT -> Icons.Default.Info
 }
 
@@ -853,6 +854,40 @@ internal fun SettingsSubScreen(
                     }
                 }
 
+                SettingsSectionId.LABS -> {
+                    var supported by remember { mutableStateOf(false) }
+                    var enabled by remember { mutableStateOf(false) }
+                    var saving by remember { mutableStateOf(false) }
+                    var note by remember { mutableStateOf("Loading…") }
+                    val detail = "Let agents use sandboxed JavaScript to inspect KiCad designs and apply a batch of edits. Start a new thread to use it."
+                    val scope = rememberCoroutineScope()
+                    LaunchedEffect(DataClient.conn) {
+                        supported = false
+                        runCatching { DataClient.labsConfig() }.onSuccess { (available, on) ->
+                            supported = available
+                            enabled = on
+                            note = if (available) detail else "Requires a supported Linux hub."
+                        }.onFailure { note = it.message ?: "Could not load setting." }
+                    }
+                    SettingsCard(modifier = anchorMod("kicad-code")) {
+                        SettingsBlockRow("KiCad Code Mode", note, highlighted = isLit("kicad-code")) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Badge { Text("Beta") }
+                                Spacer(Modifier.weight(1f))
+                                Switch(checked = enabled, enabled = supported && !saving, onCheckedChange = { next ->
+                                    saving = true
+                                    scope.launch {
+                                        runCatching { DataClient.setKicadCode(next) }.onSuccess {
+                                            enabled = next
+                                            note = detail
+                                        }.onFailure { note = it.message ?: "Could not save setting." }
+                                        saving = false
+                                    }
+                                })
+                            }
+                        }
+                    }
+                }
                 SettingsSectionId.EDITORS -> {
                     var edaBackend by remember { mutableStateOf("auto") }
                     var tscircuitCli by remember { mutableStateOf("") }

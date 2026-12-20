@@ -1,6 +1,6 @@
 import SwiftUI
 
-// Settings: unified 9-section IA matching GPUI, Web, iOS, and Android (SettingsModel.swift).
+// Settings: unified IA matching GPUI, Web, iOS, and Android (SettingsModel.swift).
 // Every AppSettings key, hub RPC, legacy DSettingsPage route, and accessibility identifier is preserved.
 
 /// Legacy & canonical page enum for Settings navigation (kept backward-compatible for deep links & tests).
@@ -13,6 +13,7 @@ enum DSettingsPage: String, CaseIterable {
     case voice = "settings.voice"
     case machines = "settings.machines"
     case editors = "settings.editors"
+    case labs = "settings.labs"
     case about = "settings.about"
     // Legacy aliases (routed to their canonical section)
     case permissions = "settings.permissions"
@@ -504,6 +505,10 @@ struct DataSettingsPageView: View {
     @Bindable private var settings = AppSettings.shared
     @State private var forgetKey: String?
     @State private var activeHighlight: String?
+    @State private var codeMode = false
+    @State private var codeSupported = false
+    @State private var codeSaving = false
+    @State private var codeNote = "Loading…"
     @State private var edaBackend: String = "auto"
     @State private var tscircuitCli: String = ""
     @State private var edaSaving = false
@@ -551,6 +556,7 @@ struct DataSettingsPageView: View {
                     case .voice: voicePage
                     case .machines: machinesPage
                     case .editors: editorsPage
+                    case .labs: labsPage
                     case .about: aboutPage
                     }
                 }
@@ -1042,6 +1048,43 @@ struct DataSettingsPageView: View {
     }
 
     // MARK: 8. Hardware & Editors
+
+    private struct LabsReply: Decodable {
+        var kicadCode: Bool?
+        var kicadCodeSupported: Bool?
+    }
+
+    private var labsPage: some View {
+        DSettingsCard {
+            DSettingsBlockRow(title: "KiCad Code Mode", subtitle: codeNote, highlighted: isLit("kicad-code")) {
+                HStack {
+                    Text("Beta").dui(12, weight: .medium).padding(.horizontal, 8).padding(.vertical, 3)
+                        .foregroundStyle(BackplaneDesign.accent).background(BackplaneDesign.raised, in: Capsule())
+                    Spacer()
+                    Toggle("KiCad Code Mode", isOn: Binding(get: { codeMode }, set: { next in
+                        codeSaving = true
+                        Task {
+                            defer { codeSaving = false }
+                            do {
+                                let _: DEmpty = try await client.call("limits.set", ["key": "labs.kicad_code", "value": next ? "on" : "off"])
+                                codeMode = next
+                                codeNote = Self.codeDetail
+                            } catch { codeNote = error.localizedDescription }
+                        }
+                    })).labelsHidden().disabled(!codeSupported || codeSaving)
+                }
+            }.id("kicad-code")
+        }.task(id: client.conn) {
+            codeSupported = false
+            do {
+                let reply: LabsReply = try await client.call("limits.get", [:])
+                codeSupported = reply.kicadCodeSupported == true
+                codeMode = reply.kicadCode == true
+                codeNote = codeSupported ? Self.codeDetail : "Requires a supported Linux hub."
+            } catch { codeNote = error.localizedDescription }
+        }
+    }
+    private static let codeDetail = "Let agents use sandboxed JavaScript to inspect KiCad designs and apply a batch of edits. Start a new thread to use it."
 
     private struct DLimitsReply: Decodable {
         var edaBackend: String

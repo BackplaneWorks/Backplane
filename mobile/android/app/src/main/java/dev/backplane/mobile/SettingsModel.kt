@@ -1,7 +1,7 @@
 package dev.backplane.mobile
 
 /**
- * Canonical 9-section Settings IA shared 1:1 across GPUI, Web, iOS, and Android.
+ * Canonical Settings IA shared 1:1 across GPUI, Web, iOS, and Android.
  * Order, slugs, single-noun nav labels, and page headers are locked across all four clients.
  */
 enum class SettingsSectionId(
@@ -18,6 +18,7 @@ enum class SettingsSectionId(
     VOICE("voice", "Voice", "Voice & Audio", 1),
     MACHINES("machines", "Machines", "Machines & Pairing", 1),
     EDITORS("editors", "Editors", "Hardware & Editors", 1),
+    LABS("labs", "Labs", "Labs", 2),
     ABOUT("about", "About", "About & System", 2);
 
     val testTag: String
@@ -42,6 +43,7 @@ enum class SettingsSectionId(
                 "agents", "permissions", "sandbox", "bots", "cats", "mcp", "skills", "rules", "writing" -> AGENTS
                 "voice", "ring", "audio" -> VOICE
                 "machines", "devices", "home", "pairing", "web" -> MACHINES
+                "labs" -> LABS
                 "editors", "hardware", "cad" -> EDITORS
                 "about", "updates", "privacy", "setup", "diagnostics", "advanced", "improvements", "improve", "network", "import", "developer" -> ABOUT
                 else -> null
@@ -141,7 +143,7 @@ object SettingsCatalog {
                 SettingsSectionId.AGENTS -> cap.cats || cap.hasDeletableBots || cap.approvalcards || cap.mcpsettings || cap.sandbox
                 SettingsSectionId.VOICE -> cap.voice || cap.ring
                 SettingsSectionId.MACHINES -> cap.hasHome || cap.machines || cap.devices
-                SettingsSectionId.EDITORS -> cap.editors
+                SettingsSectionId.LABS, SettingsSectionId.EDITORS -> cap.editors
             }
         }
 
@@ -215,6 +217,7 @@ object SettingsCatalog {
         if (cap.devices) {
             list += SettingsSearchEntry(SettingsSectionId.MACHINES, "devices", "Paired devices", "Phones, web access, and QR pairing", listOf("devices", "phone", "qr", "web ui", "shared files", "add device"))
         }
+        if (cap.editors) list += SettingsSearchEntry(SettingsSectionId.LABS, "kicad-code", "KiCad Code Mode", "Sandboxed scripts for KiCad", listOf("labs", "beta", "experimental"))
         // About
         list += SettingsSearchEntry(SettingsSectionId.ABOUT, "updates", "Updates", "Hub version and release channel", listOf("updates", "version", "stable", "beta", "check now", "upgrade"))
         list += SettingsSearchEntry(SettingsSectionId.ABOUT, "improvements", "Improvements", "Send feedback or ideas", listOf("improvements", "feedback", "suggestions", "bugs"))

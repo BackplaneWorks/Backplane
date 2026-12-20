@@ -3,7 +3,7 @@
 
 export type WebThemePref = "auto" | "dark" | "light";
 export type WebLocalePref = "auto" | "en" | "es" | "ja";
-export type SettingsPageId = "general" | "accounts" | "enterprise" | "notifications" | "agents" | "voice" | "machines" | "editors" | "keybinds" | "about";
+export type SettingsPageId = "general" | "accounts" | "enterprise" | "notifications" | "agents" | "voice" | "machines" | "editors" | "keybinds" | "labs" | "about";
 export type SettingsGroupId = "general" | "workspace" | "system";
 
 export interface SettingsGroupMeta {
@@ -19,7 +19,7 @@ export interface SettingsPageMeta {
   /** Full page header title (1:1 across all 4 clients). */
   headerTitle: string;
   subtitle: string;
-  icon: "sun" | "user" | "globe" | "bell" | "cpu" | "mic" | "link" | "sliders" | "zap" | "info";
+  icon: "sun" | "user" | "globe" | "bell" | "cpu" | "mic" | "link" | "sliders" | "zap" | "flask-conical" | "info";
   keywords: string[];
 }
 
@@ -64,6 +64,7 @@ export function canonSettingsPage(raw: string | null | undefined): SettingsPageI
     case "home":
     case "web":
       return "machines";
+    case "labs": return "labs";
     case "about":
     case "privacy":
     case "setup":
@@ -278,6 +279,11 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
   {
     id: "editors", group: "workspace", title: "Editors", headerTitle: "Hardware & Editors",
     subtitle: "PCB and schematic editors.", icon: "sliders", keywords: ["eda", "backend", "tscircuit", "kicad", "board", "schematic"],
+  },
+  {
+    id: "labs", group: "system", title: "Labs", headerTitle: "Labs",
+    subtitle: "Try experimental features on this hub.", icon: "flask-conical",
+    keywords: ["beta", "kicad code mode", "experimental", "scripts"],
   },
   {
     id: "about",

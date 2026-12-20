@@ -106,7 +106,8 @@ impl Caller<'_> {
                 | "thread_wait"
                 | "thread_wait_now"
         );
-        let strict = nested || name == "code_run";
+        let kicad = name == "kicad_code";
+        let strict = nested || name == "code_run" || kicad;
         if (strict || !self.gen.is_empty() && !status) && !self.current() {
             return Err(Denial::new(
                 "stale process: this agent process is no longer the thread's",
@@ -126,7 +127,14 @@ impl Caller<'_> {
             return Err(Denial::new("not a local pilot read"));
         }
         let ag = self.ag;
-        if strict && (!super::pilot::enabled(ag).await || !ag.world().await.running(self.thread)) {
+        if strict
+            && (!ag.world().await.running(self.thread)
+                || if kicad {
+                    !super::kicad_code::enabled(ag).await
+                } else {
+                    !super::pilot::enabled(ag).await
+                })
+        {
             return Err(Denial::new("Code Mode is disabled or the turn ended"));
         }
         // Codex exec has no interactive approval transport. Enforce its
