@@ -453,6 +453,48 @@ class AndroidTest(unittest.TestCase):
         self.assertEqual((status, errors), (1, ['cleanup']))
         self.assertFalse(any('KEYCODE_DEL' in a for a in actions))
 
+    def test_zindex_toolbar_after_body(self):
+        # DBar uses Modifier.zIndex(1f) so scrolled LazyColumn items never occlude top-bar buttons;
+        # Compose emits higher-zIndex siblings after zIndex=0 body/scrollers in uiautomator dumps.
+        name, prompt = 'settings-improvements', 'What would you like to improve?'
+        args = name, page(node('Improvements'))
+        form = scroller(node('Improvements', 150), node(prompt, 185), action('Open', 214), node('Project', 280))
+        z_improvements = page(form, node('Improvements', 30))
+        z_about = page(form, node('About', 30))
+        self.assertEqual(drive(*args, *settled(z_improvements, z_improvements))[:2], (0, []))
+        self.assertEqual(drive(*args, *settled(z_about, z_about))[:2], (1, [name, 'Improvements', prompt]))
+
+        def z_composer(i, draft='', working=False, msg='earlier message'):
+            badge = node('BETA', 28).replace('[10,28][210,48]', '[400,28][480,48]')
+            return page(
+                scroller(node(msg, 150)),
+                node('working' if working else 'finished', 100),
+                node(draft, 200, 'EditText', attrs='focused="true"'),
+                node('Stop' if working else 'Send', 250),
+                node('e2e thread %d' % i, 30),
+                node('proj', 52),
+                badge,
+            )
+
+        draft = 'stream a long turn for the layout check'
+        s_idle, s_draft, s_busy = z_composer(1), z_composer(1, draft), z_composer(1, working=True)
+        self.assertEqual(drive('streaming', s_idle, s_draft, s_busy, s_busy, s_busy, s_busy, s_idle)[:2], (0, []))
+        # A message inside the scroller naming e2e thread 1 must not fool toolbar_title on e2e thread 2,
+        # nor may a non-scrollable short body emitted before DBar.
+        wrong = z_composer(2, working=True, msg='e2e thread 1')
+        self.assertEqual(drive('streaming', s_idle, s_draft, wrong, wrong, *([wrong] * 6))[:2], (1, ['e2e thread 1', 'cleanup']))
+        flat_wrong = page(
+            node('e2e thread 1', 150),
+            node('working', 100),
+            node('', 200, 'EditText', attrs='focused="true"'),
+            node('Stop', 250),
+            node('e2e thread 2', 30),
+        )
+        self.assertEqual(drive('streaming', s_idle, s_draft, flat_wrong, flat_wrong, *([flat_wrong] * 6))[:2], (1, ['e2e thread 1', 'cleanup']))
+
+        k_idle, k_typed = z_composer(2), z_composer(2, 'typing with the keyboard open')
+        self.assertEqual(drive('composer-keyboard', k_idle, k_typed, k_typed, k_idle)[:2], (0, []))
+
     def test_dismiss_anr_and_reuse_invite(self):
         anr = ('<displays><display id="0">'
                '<window id="1" bounds="[0,0][1080,2400]" layer="0"><hierarchy rotation="1">'

@@ -123,6 +123,20 @@ pub mod proc {
     pub fn inherit(c: &mut tokio::process::Command, f: &std::fs::File) { use std::os::fd::AsRawFd; let fd = f.as_raw_fd(); unsafe { c.pre_exec(move || { libc::fcntl(fd, libc::F_SETFD, 0); Ok(()) }); } }
     /// After the spawn of a child given `own_group` / `agent_group`: nothing to do on Unix (the group is the leader's pid).
     pub fn adopt(_pid: u32, _die_with_hub: bool) {}
+    /// Process-group scope for a single bounded command (`output_in_group`): uses `process_group(0)` so spawns keep `posix_spawn`.
+    #[allow(dead_code)] // bp-plot includes plat/unix.rs
+    pub struct ScopedGroup(u32);
+    #[allow(dead_code)]
+    impl ScopedGroup {
+        pub fn prepare(c: &mut tokio::process::Command) { c.process_group(0); }
+        pub fn attach(pid: u32) -> Self { Self(pid) }
+        pub fn disarm(&mut self) { self.0 = 0; }
+    }
+    impl Drop for ScopedGroup {
+        fn drop(&mut self) {
+            if self.0 > 0 { kill_group(self.0, KILL); self.0 = 0; }
+        }
+    }
     /// Signal the process group a leader made (`kill(-pid, sig)`). True if it was sent.
     /// Never 0 or 1 (`kill(0)`/`kill(-1)`: our own group, every process we may signal), never past i32 (it would wrap), never the hub's own pid or group (under the guard the hub
     /// leads its group: a stale pid equal to ours would end the hub with the signal, a SIGKILL the guard can only call "killed by signal 9").

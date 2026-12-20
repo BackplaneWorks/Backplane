@@ -580,10 +580,25 @@ pub async fn output(c: &mut tokio::process::Command) -> std::io::Result<std::pro
 /// `output`, with `stdin` fed to the child whole before its pipes are read (as a shell's `git ... < file`): the write ends and closes, so a child
 /// that reads its input to the end never holds the wait.
 pub async fn output_in(c: &mut tokio::process::Command, stdin: Option<&[u8]>) -> std::io::Result<std::process::Output> {
+    output_in_inner(c, stdin, false).await
+}
+/// Like [`output_in`], but runs the child in its own process group / Windows Job Object and kills the whole group if the
+/// future is dropped before the child exits (bounded reads under `tokio::time::timeout`).
+#[allow(dead_code)] // bp-plot includes this file
+pub async fn output_in_group(c: &mut tokio::process::Command, stdin: Option<&[u8]>) -> std::io::Result<std::process::Output> {
+    output_in_inner(c, stdin, true).await
+}
+async fn output_in_inner(c: &mut tokio::process::Command, stdin: Option<&[u8]>, group: bool) -> std::io::Result<std::process::Output> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    if group {
+        crate::plat::proc::ScopedGroup::prepare(c);
+        c.kill_on_drop(true);
+    }
     match stdin { Some(_) => { c.stdin(std::process::Stdio::piped()); } None => { c.stdin(std::process::Stdio::null()); } }
     c.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = c.spawn()?;
+    // Declared after `child` so Rust drops `guard` first (killing the process group / unnamed Job Object before `child` is reaped).
+    let mut guard = if group { Some(crate::plat::proc::ScopedGroup::attach(child.id().unwrap_or(0))) } else { None };
     let (si, mut o, mut e) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let write_i = async move {
@@ -596,6 +611,7 @@ pub async fn output_in(c: &mut tokio::process::Command, stdin: Option<&[u8]>) ->
     let read_e = async { if let Some(p) = e.as_mut() { p.read_to_end(&mut stderr).await.map(|_| ()) } else { Ok(()) } };
     let (_, ro, re) = tokio::join!(write_i, read_o, read_e); ro?; re?;
     let status = wait(&mut child).await?;
+    if let Some(g) = guard.as_mut() { g.disarm(); }
     Ok(std::process::Output { status, stdout, stderr })
 }
 /// A child that was killed and is no longer needed: kill it, then reap it in the background with [`wait`] (for at most a minute), instead of dropping

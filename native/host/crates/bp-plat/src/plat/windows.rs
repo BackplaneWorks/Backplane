@@ -232,6 +232,49 @@ pub mod proc {
         { let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner()); k.retain(|(p, h)| if *p == pid { unsafe { CloseHandle(*h as HANDLE); } false } else { true }); }
         ok || kill(pid, sig)
     }
+    /// Unnamed Job Object scoped to a single bounded command (`output_in_group`): avoids polluting the global
+    /// `STARTED` PID map or reusing `Local\backplane-group-<pid>` job names across frequent short-lived reads,
+    /// and preserves any creation flags (`CREATE_NO_WINDOW`, priority class) already set on the command.
+    #[allow(dead_code)] // bp-plot includes plat/windows.rs
+    pub struct ScopedGroup(HANDLE);
+    unsafe impl Send for ScopedGroup {}
+    unsafe impl Sync for ScopedGroup {}
+    #[allow(dead_code)]
+    impl ScopedGroup {
+        pub fn prepare(_c: &mut tokio::process::Command) {}
+        pub fn attach(pid: u32) -> Self {
+            if pid == 0 { return Self(std::ptr::null_mut()) }
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() { return Self(std::ptr::null_mut()) }
+                let p = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+                if !p.is_null() {
+                    let ok = AssignProcessToJobObject(job, p) != 0;
+                    CloseHandle(p);
+                    if ok { return Self(job) }
+                }
+                CloseHandle(job);
+                Self(std::ptr::null_mut())
+            }
+        }
+        pub fn disarm(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CloseHandle(self.0); }
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
+    impl Drop for ScopedGroup {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    TerminateJobObject(self.0, 1);
+                    CloseHandle(self.0);
+                }
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
     pub fn kill(pid: u32, _sig: i32) -> bool {
         if pid == 0 { return false }
         unsafe { let h = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid); if h.is_null() { return false }

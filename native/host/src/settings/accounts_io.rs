@@ -2690,7 +2690,7 @@ for l in sys.stdin:
     /// #1108: a CLI that answered and closed its output but never exits (or whose exit the hub misses) held `cli`, and so the account's job, for ever.
     #[tokio::test(flavor = "multi_thread")] async fn a_cli_that_answers_but_never_exits_is_killed_at_the_limit() {
         let (h, _sd) = dirs("hang"); let (prog, pidf) = (h.join("hang.sh"), h.join("hang.pid"));
-        std::fs::write(&prog, format!("#!/bin/sh\necho $$ > '{}'\necho '{{\"loggedIn\":true}}'\nexec >&-\nexec sleep 30\n", pidf.display())).unwrap();
+        std::fs::write(&prog, format!("#!/bin/sh\np=; {{ read -r p < /proc/$$/winpid; }} 2>/dev/null || true\n[ -n \"$p\" ] || p=$$\necho \"$p\" > '{}'\necho '{{\"loggedIn\":true}}'\nexec >&-\nexec sleep 30\n", pidf.display())).unwrap();
         std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
         let p2 = prog.clone(); let a = Accounts::open(&h, Arc::new(move |_: &str| Ok(p2.clone())));
         let t0 = std::time::Instant::now();
