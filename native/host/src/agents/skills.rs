@@ -505,6 +505,12 @@ pub fn index(env: &Env, cwd: &str) -> Arc<Vec<Found>> {
 pub fn invalidate_popup_cache() {
     if let Some(m) = POPUP_CACHE.get() { m.lock().unwrap().clear(); }
 }
+/// True when `popup_index(cwd)` can be served from `POPUP_CACHE` without synchronous disk I/O
+/// (or when no skills environment is configured).
+pub fn popup_index_cached(cwd: &str) -> bool {
+    if ENV.get().is_none() { return true }
+    POPUP_CACHE.get().is_some_and(|m| m.lock().unwrap().contains_key(cwd))
+}
 /// The popup's index, over the environment set at start, cached in memory with stale-while-revalidate so rapid keystrokes, sends and picture renders never block on filesystem stats once warm.
 pub fn popup_index(cwd: &str) -> Arc<Vec<Found>> {
     let Some(e) = ENV.get() else { return Arc::new(vec![]) };

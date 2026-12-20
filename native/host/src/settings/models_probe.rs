@@ -226,11 +226,12 @@ fn unshim_cmd(cmd: &Path) -> (PathBuf, Vec<String>) {
 /// [`run`] with `unset` taken out of the child's environment (used for `agy models` so an SSH-started hub reads a keyring sign-in).
 async fn run_unset(cmd: &Path, args: &[&str], env: &[(&str, &str)], unset: &[&str], limit: Duration) -> Option<(i32, String, String)> {
     let (prog, pre) = unshim_cmd(cmd);
-    let mut c = proc::tokio_cmd(Kind::Agent, &prog);
+    let mut c = proc::tokio_cmd_probe(Kind::Agent, &prog);
     if let Some(p) = probe_path() { c.env("PATH", p); }
     for k in unset { c.env_remove(k); }
-    c.args(&pre).args(args).envs(env.iter().copied()).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let out = tokio::time::timeout(limit, c.output()).await.ok()?.ok()?;
+    c.args(&pre).args(args).envs(env.iter().copied()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    let child = tokio::time::timeout(limit, proc::spawn_off_worker(c)).await.ok()?.ok()?;
+    let out = tokio::time::timeout(limit, child.wait_with_output()).await.ok()?.ok()?;
     Some((out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
 }
 /// The PATH a probe runs with: the one a turn of that agent gets (agents/proc.rs `Cli::child_path`), so a CLI whose launcher needs node finds it here as there.
@@ -251,10 +252,10 @@ pub fn version_or_why(cmd: &Path, r: Option<(i32, String, String)>) -> String {
 /// Closes stdin and waits up to `grace` for the child to exit cleanly (draining stdout) before killing it.
 async fn ask(cmd: &Path, args: &[&str], lines: &[&str], done: fn(&str) -> bool, limit: Duration, grace: Duration) -> String {
     let (prog, pre) = unshim_cmd(cmd);
-    let mut c = proc::tokio_cmd(Kind::Agent, &prog);
+    let mut c = proc::tokio_cmd_probe(Kind::Agent, &prog);
     if let Some(p) = probe_path() { c.env("PATH", p); }
     c.args(&pre).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
-    let Ok(mut child) = c.spawn() else { return String::new() };
+    let Ok(mut child) = proc::spawn_off_worker(c).await else { return String::new() };
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         proc::kill_wait(child, Duration::from_secs(2)).await;
         return String::new();

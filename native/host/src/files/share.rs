@@ -30,9 +30,13 @@ pub const DEFAULT_LIFE_S: u64 = 86400;
 /// The folders files are served from, real paths. Kept fresh by `Fresh` (every project and thread change); read by the presenter, which is synchronous.
 /// By hub home (one hub a process in use; tests run several).
 /// One snapshot each: every root, and the browser's (made together, from the same model, so the two always agree).
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct Snap { all: Vec<PathBuf>, browser: Vec<PathBuf>, projects: Vec<(String, PathBuf)> }
 static ROOTS: LazyLock<RwLock<std::collections::HashMap<PathBuf, Snap>>> = LazyLock::new(Default::default);
+static LINKABLE_VER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+/// Monotonic version bumped whenever `files::share` roots change or a background `linkable`
+/// refresh observes a different result. `TimelineCache` tracks this instead of blanket 30s eviction.
+pub fn linkable_version() -> u64 { LINKABLE_VER.load(std::sync::atomic::Ordering::Relaxed) }
 /// The roots of this process's hub (the presenter's).
 pub fn roots() -> Vec<PathBuf> { roots_at(&HOME.read().unwrap().clone()) }
 pub fn roots_at(home: &Path) -> Vec<PathBuf> { ROOTS.read().unwrap().get(home).map(|s| s.all.clone()).unwrap_or_default() }
@@ -260,28 +264,85 @@ fn rule(who: Who, roots: &[PathBuf], home: &Path, real: &Path) -> Result<(), &'s
     Ok(())
 }
 
+const LINKABLE_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
+static LINKABLE_SEEN: LazyLock<std::sync::Mutex<std::collections::HashMap<u64, (std::time::Instant, Vec<Value>)>>> = LazyLock::new(Default::default);
+static LINKABLE_INFLIGHT: LazyLock<std::sync::Mutex<std::collections::HashSet<u64>>> = LazyLock::new(Default::default);
+
+#[inline]
+fn linkable_key(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// Pre-warm uncached `linkable` entries off `state.read` (e.g. in `window_for`'s `spawn_blocking`
+/// or before `policies.with_state` in `present/screen.rs`) so `present.timeline` never blocks
+/// `state.read` on synchronous `fs::canonicalize` / `fs::metadata` syscalls.
+pub fn warm_linkable_texts<'a>(texts: impl IntoIterator<Item = &'a str>) {
+    let mut missing: Vec<(u64, &str)> = Vec::new();
+    {
+        let g = LINKABLE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        for t in texts {
+            if !t.contains('/') { continue }
+            let key = linkable_key(t);
+            if !g.contains_key(&key) && !missing.iter().any(|(k, _)| *k == key) {
+                missing.push((key, t));
+            }
+        }
+    }
+    if missing.is_empty() { return }
+    let computed: Vec<(u64, Vec<Value>)> = missing.into_iter().map(|(k, t)| (k, linkable_now(t))).collect();
+    let now = std::time::Instant::now();
+    let mut g = LINKABLE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() + computed.len() > 2048 {
+        g.retain(|_, (at, _)| at.elapsed() < LINKABLE_LOOK * 3);
+    }
+    for (k, v) in computed {
+        g.insert(k, (now, v));
+    }
+}
+
+/// Pre-warm `linkable` for any uncached assistant/incoming message rows in a timeline page off `state.read`.
+pub fn warm_linkable_page_rows(rows: &[Value]) {
+    warm_linkable_texts(rows.iter().filter_map(|r| {
+        if r.get("kind").and_then(Value::as_str) != Some("msg") { return None }
+        let text = r.get("text").and_then(Value::as_str)?;
+        if !text.contains('/') { return None }
+        // Assistant messages and incoming cards (which may have role "user" or "assistant") run `linkable`.
+        let role = r.get("role").and_then(Value::as_str).unwrap_or("");
+        if role != "user" || text.starts_with('[') {
+            Some(text)
+        } else {
+            None
+        }
+    }));
+}
+
 /// What a client draws for a file an assistant message names: `{path, name, size, open}`; `open` is "view" when Backplane's viewers draw it
 /// (a board, schematic, 3D model, image, PDF or text note) and "download" otherwise. In the message's spelling.
 pub fn linkable(text: &str) -> Vec<Value> {
-    // the presenter draws often: what a text names is looked at again at most every LOOK (stale-while-revalidate)
-    use std::{collections::{HashMap, HashSet}, hash::{Hash, Hasher}, sync::Mutex, time::{Duration, Instant}};
-    const LOOK: Duration = Duration::from_secs(10);
-    static SEEN: LazyLock<Mutex<HashMap<u64, (Instant, Vec<Value>)>>> = LazyLock::new(Default::default);
-    static INFLIGHT: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Default::default);
+    // the presenter draws often: what a text names is looked at again at most every LINKABLE_LOOK (stale-while-revalidate)
+    use std::time::Instant;
     if !text.contains('/') { return vec![] }
-    let key = { let mut h = std::collections::hash_map::DefaultHasher::new(); text.hash(&mut h); h.finish() };
-    if let Some((at, v)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
-        if at.elapsed() < LOOK { return v }
-        if INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+    let key = linkable_key(text);
+    if let Some((at, v)) = LINKABLE_SEEN.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
+        if at.elapsed() < LINKABLE_LOOK { return v }
+        if LINKABLE_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
             let owned = text.to_string();
+            let prev = v.clone();
             let refresh = move || {
                 let fresh = linkable_now(&owned);
+                let changed = fresh != prev;
                 {
-                    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-                    if g.len() > 2048 { g.retain(|_, (at, _)| at.elapsed() < LOOK * 3); }
+                    let mut g = LINKABLE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.len() > 2048 { g.retain(|_, (at, _)| at.elapsed() < LINKABLE_LOOK * 3); }
                     g.insert(key, (Instant::now(), fresh));
                 }
-                INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                if changed {
+                    LINKABLE_VER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                LINKABLE_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
             };
             if let Ok(h) = tokio::runtime::Handle::try_current() {
                 h.spawn_blocking(refresh);
@@ -292,8 +353,8 @@ pub fn linkable(text: &str) -> Vec<Value> {
         return v;
     }
     let v = linkable_now(text);
-    let mut g = SEEN.lock().unwrap_or_else(|e| e.into_inner());
-    if g.len() > 2048 { g.retain(|_, (at, _)| at.elapsed() < LOOK * 3) }
+    let mut g = LINKABLE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() > 2048 { g.retain(|_, (at, _)| at.elapsed() < LINKABLE_LOOK * 3) }
     g.insert(key, (Instant::now(), v.clone()));
     v
 }
@@ -460,7 +521,13 @@ pub async fn refresh(hub: &Arc<Hub>) {
     let snap = tokio::task::spawn_blocking(move || build_snap(raw_projects, raw_worktrees, &home, &extra))
         .await
         .unwrap_or_default();
-    ROOTS.write().unwrap().insert(hub.cfg.home.clone(), snap);
+    let mut g = ROOTS.write().unwrap();
+    let changed = g.get(&hub.cfg.home).is_none_or(|old| *old != snap);
+    g.insert(hub.cfg.home.clone(), snap);
+    drop(g);
+    if changed {
+        LINKABLE_VER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 // ---- streaming ----

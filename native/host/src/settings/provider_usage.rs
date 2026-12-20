@@ -192,25 +192,26 @@ fn agy_usage_env_here(home: &Path) -> Vec<(&'static str, &'static str)> {
 /// [`run`] with `env` added and `unset` taken out of the CLI's environment (agy's sign-in store: agy_cli.rs `storage_unset` / `storage_need_ssh`).
 async fn run_env_unset(cmd: &Path, args: &[&str], limit: Duration, env: &[(&str, &str)], unset: &[&str]) -> Option<(i32, String, String)> {
     let (prog, pre) = unshim_cmd(cmd);
-    let mut c = proc::tokio_cmd(Kind::Agent, &prog);
+    let mut c = proc::tokio_cmd_probe(Kind::Agent, &prog);
     for k in unset { c.env_remove(k); }
     for (k, v) in env { c.env(k, v); }
     if let Some(p) = Cli::from_env().child_path() { c.env("PATH", p); }
     // a read in its own scratch folder, so nothing the CLI writes beside its working folder lands in a project
     let tmp = std::env::temp_dir(); c.current_dir(&tmp);
-    c.args(&pre).args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
-    let out = tokio::time::timeout(limit, c.output()).await.ok()?.ok()?;
+    c.args(&pre).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    let child = tokio::time::timeout(limit, proc::spawn_off_worker(c)).await.ok()?.ok()?;
+    let out = tokio::time::timeout(limit, child.wait_with_output()).await.ok()?.ok()?;
     Some((out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
 }
 fn last_line(e: &str) -> String { e.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").chars().take(160).collect() }
 /// JSON-RPC over stdio: each request sent once the answer to the one before it came (an ACP agent reads its `initialize` first); the last answer's `result`.
 async fn rpc(cmd: &Path, args: &[&str], reqs: &[Value], limit: Duration) -> Result<Value, String> {
     let (prog, pre) = unshim_cmd(cmd);
-    let mut c = proc::tokio_cmd(Kind::Agent, &prog);
+    let mut c = proc::tokio_cmd_probe(Kind::Agent, &prog);
     if let Some(p) = Cli::from_env().child_path() { c.env("PATH", p); }
     c.current_dir(std::env::temp_dir());
     c.args(&pre).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
-    let mut child = c.spawn().map_err(|_| "it did not start".to_string())?;
+    let mut child = proc::spawn_off_worker(c).await.map_err(|_| "it did not start".to_string())?;
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err("it did not start".into()) };
     let r = tokio::time::timeout(limit, async {
         let mut lines = tokio::io::BufReader::new(stdout).lines(); let mut last = Value::Null;

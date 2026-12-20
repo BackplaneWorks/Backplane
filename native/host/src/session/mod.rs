@@ -327,6 +327,9 @@ impl WindowValue {
             Self { live: std::sync::Mutex::new(Arc::downgrade(b)), packed: pb },
         )
     }
+    fn try_load_hot(&self) -> Option<Arc<Value>> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
+    }
     fn load(&self) -> Arc<Value> {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(value) = live.upgrade() { return value; }
@@ -340,19 +343,24 @@ struct CachedWindowPage {
     key: WindowPageKey,
     window: WindowValue,
     page_json: WindowValue,
+    window_expanded_bytes: usize,
     expanded_bytes: usize,
     bytes: usize,
     bb: bool,
     fp_bb: bool,
     rows_fp: crate::present::thread::RowsFingerprint,
+    page_size: usize,
+    fold_boundary: Option<String>,
 }
 
 struct WindowForOut {
     window: Arc<Value>,
-    page_json: Arc<Value>,
+    page_source: crate::present::thread::CachedPageSource,
     bb: bool,
     fp_bb: bool,
     rows_fp: crate::present::thread::RowsFingerprint,
+    page_size: usize,
+    fold_boundary: Option<String>,
     sub_log_ready: Option<SubLogSnap>,
 }
 
@@ -368,7 +376,7 @@ static WINDOW_PAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<Arc<CachedWin
 struct HotWindow {
     source: std::sync::Weak<CachedWindowPage>,
     _window: Arc<Value>,
-    _page: Arc<Value>,
+    _page: Option<Arc<Value>>,
     reused: bool,
     bytes: usize,
 }
@@ -381,21 +389,28 @@ pub(crate) fn release_hot_windows() {
     drop(entries);
 }
 
-fn promote_window(hit: &Arc<CachedWindowPage>, window: &Arc<Value>, page: &Arc<Value>, reused: bool) {
-    if hit.expanded_bytes > HOT_WINDOW_BYTES || (!reused && hit.expanded_bytes > HOT_WINDOW_BYTES * 3 / 4) { return; }
+fn promote_window(hit: &Arc<CachedWindowPage>, window: &Arc<Value>, page: Option<&Arc<Value>>, reused: bool) {
+    let entry_bytes = if page.is_some() { hit.expanded_bytes } else { hit.window_expanded_bytes };
+    if entry_bytes > HOT_WINDOW_BYTES || (!reused && entry_bytes > HOT_WINDOW_BYTES * 3 / 4) { return; }
     let mut hot = HOT_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
     let source = Arc::downgrade(hit);
     if let Some(i) = hot.iter().position(|v| v.source.ptr_eq(&source)) {
         let mut item = hot.remove(i);
         item.reused |= reused;
+        if let Some(pj) = page {
+            if item._page.is_none() {
+                item._page = Some(pj.clone());
+                item.bytes = hit.expanded_bytes;
+            }
+        }
         hot.push(item);
         return;
     }
-    let mut total = hit.expanded_bytes + hot.iter().map(|v| v.bytes).sum::<usize>();
+    let mut total = entry_bytes + hot.iter().map(|v| v.bytes).sum::<usize>();
     // Allow immediate A -> B -> A returns, but reserve one quarter for
     // repeat visits. A cold scan cannot fill the entire decoded budget.
     let mut fresh = if reused { 0 } else {
-        hit.expanded_bytes + hot.iter().filter(|v| !v.reused).map(|v| v.bytes).sum::<usize>()
+        entry_bytes + hot.iter().filter(|v| !v.reused).map(|v| v.bytes).sum::<usize>()
     };
     let mut old = Vec::new();
     while hot.len() >= 24 || total > HOT_WINDOW_BYTES || fresh > HOT_WINDOW_BYTES * 3 / 4 {
@@ -407,9 +422,21 @@ fn promote_window(hit: &Arc<CachedWindowPage>, window: &Arc<Value>, page: &Arc<V
         if !v.reused { fresh = fresh.saturating_sub(v.bytes); }
         old.push(v);
     }
-    hot.push(HotWindow { source, _window: window.clone(), _page: page.clone(), reused, bytes: hit.expanded_bytes });
+    hot.push(HotWindow { source, _window: window.clone(), _page: page.cloned(), reused, bytes: entry_bytes });
     drop(hot);
     if !old.is_empty() { crate::present::screen::drop_off_thread(old); }
+}
+
+fn promote_window_page(hit: &Arc<CachedWindowPage>, page: &Arc<Value>) {
+    if hit.expanded_bytes > HOT_WINDOW_BYTES { return; }
+    let mut hot = HOT_WINDOWS.lock().unwrap_or_else(|e| e.into_inner());
+    let source = Arc::downgrade(hit);
+    if let Some(item) = hot.iter_mut().find(|v| v.source.ptr_eq(&source)) {
+        if item._page.is_none() {
+            item._page = Some(page.clone());
+            item.bytes = hit.expanded_bytes;
+        }
+    }
 }
 
 struct WindowPageKeyRef<'a> {
@@ -685,7 +712,7 @@ impl Hub {
         // infinite context (bots/recall/progress.rs): how far the shown thread's memory is written, for its context chip
         if let (Some(th), Some(o)) = (shown.as_deref(), params.as_object_mut()) { if let Some(m) = crate::bots::recall::progress::shown(&self.cfg.home, th) { o.insert("memory".into(), m); } }
         let (window, page_json_arc, sub_log_ready) = match { prof!("view.window_for"); self.window_for(p, before, shown.as_deref()).await } {
-            Some(out) => (Some(out.window), Some((out.page_json, out.bb, out.fp_bb, out.rows_fp)), out.sub_log_ready),
+            Some(out) => (Some(out.window), Some((out.page_source, out.bb, out.fp_bb, out.rows_fp, out.page_size, out.fold_boundary)), out.sub_log_ready),
             None => (None, None, None),
         };
         // The Rust presenter only checks `window.is_object()` and `window.remaining`; line 336 inserts the full `window` into `result` after presentation.
@@ -693,22 +720,27 @@ impl Hub {
             o.insert("window".into(), if self.presenter.wants_log() { (**w).clone() } else { json!({"remaining": w["remaining"]}) });
         }
         let has_page = page_json_arc.is_some();
-        let cached_page_for_presenter: Option<Arc<Value>> = if let Some((pj_arc, bb, fp_bb, rows_fp)) = page_json_arc {
+        let cached_page_for_presenter: Option<crate::present::thread::CachedPageSource> = if let Some((page_source, bb, fp_bb, rows_fp, page_size, fold_boundary)) = page_json_arc {
             if self.presenter.wants_log() {
-                params["page"] = (*pj_arc).clone();
+                params["page"] = (*page_source.load()).clone();
                 None
             } else {
-                // Pass a lightweight stub with precomputed `_fp` in `params["page"]` and bind `pj_arc` via
-                // `CachedPageGuard` on the presenter thread: zero 32-row clone on `TimelineCache` hit, zero-copy borrow on miss.
+                // Pass a lightweight stub with precomputed `_fp`, `pageSize`, and `foldBoundary` in `params["page"]`
+                // and bind `page_source` lazily via `CachedPageGuard` on the presenter thread: zero 32-row clone
+                // AND zero `page_json` inflate/parse on `TimelineCache` hit, zero-copy borrow on miss.
                 let th = shown.as_deref().unwrap_or("");
-                let mut stub = Map::with_capacity(5);
+                let mut stub = Map::with_capacity(7);
                 stub.insert("thread".into(), Value::String(th.to_string()));
                 stub.insert("before".into(), json!(before));
                 stub.insert("backendBefore".into(), json!(bb));
                 stub.insert("_fp".into(), rows_fp.to_json());
                 stub.insert("_fpBb".into(), json!(fp_bb));
+                stub.insert("pageSize".into(), json!(page_size));
+                if let Some(fb) = fold_boundary {
+                    stub.insert("foldBoundary".into(), Value::String(fb));
+                }
                 params["page"] = Value::Object(stub);
-                Some(pj_arc)
+                Some(page_source)
             }
         } else {
             None
@@ -753,7 +785,7 @@ impl Hub {
         // lock while a commit holds it), and on a runtime worker they held up every other connection's reads and writes scheduled there
         let presented = { let pr = self.presenter.clone(); let rt = tokio::runtime::Handle::current();
             match tokio::task::spawn_blocking(prof_carry!(move || {
-                let _page_guard = crate::present::thread::CachedPageGuard::set(cached_page_for_presenter);
+                let _page_guard = crate::present::thread::CachedPageGuard::set_source(cached_page_for_presenter);
                 let mut originals = crate::retained::Originals::default();
                 let res = originals.run(|| { prof!("present.view"); rt.block_on(pr.view_presented(&params)) });
                 drop(_page_guard);
@@ -1134,13 +1166,18 @@ impl Hub {
             let mut pj = page_json(thread, before, page);
             pj["backendBefore"] = json!(bb);
             let fp_bb = bot && bb;
+            let rows_len = pj["rows"].as_array().map_or(0, Vec::len);
+            let page_size = pj["pageSize"].as_u64().unwrap_or(32).min(rows_len as u64) as usize;
+            let fold_boundary = pj["foldBoundary"].as_str().map(str::to_string);
             let rows_fp = crate::present::thread::fingerprint_rows(pj["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]), fp_bb);
             return Some(WindowForOut {
                 window: Arc::new(w),
-                page_json: Arc::new(pj),
+                page_source: crate::present::thread::CachedPageSource::from_arc(Arc::new(pj)),
                 bb,
                 fp_bb,
                 rows_fp,
+                page_size,
+                fold_boundary,
                 sub_log_ready: None,
             });
         }
@@ -1200,15 +1237,34 @@ impl Hub {
             None => None,
         };
         if let Some(hit) = cached_hit {
-            let window = hit.window.load();
-            let page_json = hit.page_json.load();
-            promote_window(&hit, &window, &page_json, true);
+            let window = match hit.window.try_load_hot() {
+                Some(w) => w,
+                None => {
+                    let h = Arc::clone(&hit);
+                    tokio::task::spawn_blocking(move || h.window.load()).await.ok()?
+                }
+            };
+            let hot_page = hit.page_json.try_load_hot();
+            promote_window(&hit, &window, hot_page.as_ref(), true);
+            let page_source = match hot_page {
+                Some(pj) => crate::present::thread::CachedPageSource::from_arc(pj),
+                None => {
+                    let h = Arc::clone(&hit);
+                    crate::present::thread::CachedPageSource::lazy(hit.key.thread.clone(), move || {
+                        let pj = h.page_json.load();
+                        promote_window_page(&h, &pj);
+                        pj
+                    })
+                }
+            };
             return Some(WindowForOut {
                 window,
-                page_json,
+                page_source,
                 bb: hit.bb,
                 fp_bb: hit.fp_bb,
                 rows_fp: hit.rows_fp,
+                page_size: hit.page_size,
+                fold_boundary: hit.fold_boundary.clone(),
                 sub_log_ready: sub_snap,
             });
         }
@@ -1264,7 +1320,9 @@ impl Hub {
                 let mut pj = page_json(&thread_owned, before, page);
                 pj["backendBefore"] = json!(bb);
                 let fp_bb = bot && bb;
-                let rows_fp = crate::present::thread::fingerprint_rows(pj["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]), fp_bb);
+                let rows = pj["rows"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                crate::files::share::warm_linkable_page_rows(rows);
+                let rows_fp = crate::present::thread::fingerprint_rows(rows, fp_bb);
                 Some(Ok((w, pj, bb, fp_bb, rows_fp)))
             } else {
                 Some(Err((page, bb, req)))
@@ -1303,6 +1361,9 @@ impl Hub {
                 (w, pj, bb, fp_bb, rows_fp)
             }
         };
+        let rows_len = pj["rows"].as_array().map_or(0, Vec::len);
+        let page_size = pj["pageSize"].as_u64().unwrap_or(32).min(rows_len as u64) as usize;
+        let fold_boundary = pj["foldBoundary"].as_str().map(str::to_string);
         let window_arc = Arc::new(w);
         let pj_arc = Arc::new(pj);
         if let Some(wkey) = cache_key_opt {
@@ -1311,6 +1372,7 @@ impl Hub {
             let (window, page_json) = WindowValue::pair(&window_arc, w_expanded, &pj_arc, pj_expanded);
             let cached = Arc::new(CachedWindowPage {
                 key: wkey,
+                window_expanded_bytes: w_expanded,
                 expanded_bytes: w_expanded + pj_expanded,
                 bytes: window.packed.bytes() + page_json.packed.bytes(),
                 window,
@@ -1318,16 +1380,20 @@ impl Hub {
                 bb,
                 fp_bb,
                 rows_fp,
+                page_size,
+                fold_boundary: fold_boundary.clone(),
             });
-            promote_window(&cached, &window_arc, &pj_arc, false);
+            promote_window(&cached, &window_arc, Some(&pj_arc), false);
             window_page_cache_put(cached);
         }
         Some(WindowForOut {
             window: window_arc,
-            page_json: pj_arc,
+            page_source: crate::present::thread::CachedPageSource::from_arc(pj_arc),
             bb,
             fp_bb,
             rows_fp,
+            page_size,
+            fold_boundary,
             sub_log_ready: sub_snap,
         })
     }
@@ -1549,7 +1615,7 @@ mod nohelper_tests {
         let t0 = std::time::Instant::now();
         for _ in 0..iters {
             let out = h.window_for(&req, 0, Some("t1")).await.unwrap();
-            std::hint::black_box((out.window, out.page_json, out.rows_fp));
+            std::hint::black_box((out.window, out.page_source.try_loaded(), out.rows_fp));
         }
         let ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
         eprintln!("WINDOW_FOR_32ROW_BENCH: {ms:.3}ms/call ({iters} iters)");
@@ -1570,13 +1636,34 @@ mod nohelper_tests {
         let req = json!({"target": {"kind": "thread", "id": "t1"}});
         let first = h.window_for(&req, 0, Some("t1")).await.unwrap();
         let second = h.window_for(&req, 0, Some("t1")).await.unwrap();
+        let first_pj = first.page_source.load();
+        let second_pj = second.page_source.load();
         assert!(Arc::ptr_eq(&first.window, &second.window), "unchanged thread must hit WINDOW_PAGE_CACHE for window");
-        assert!(Arc::ptr_eq(&first.page_json, &second.page_json), "unchanged thread must hit WINDOW_PAGE_CACHE for page_json");
+        assert!(Arc::ptr_eq(&first_pj, &second_pj), "unchanged thread must hit WINDOW_PAGE_CACHE for page_json");
         assert_eq!(first.rows_fp, second.rows_fp);
-        let observed = Arc::downgrade(&first.page_json);
-        drop((first, second));
+        let observed = Arc::downgrade(&first_pj);
+        drop((first, second, first_pj, second_pj));
         let first = h.window_for(&req, 0, Some("t1")).await.unwrap();
-        assert!(observed.ptr_eq(&Arc::downgrade(&first.page_json)), "hot page should survive between requests");
+        let first_pj = first.page_source.load();
+        assert!(observed.ptr_eq(&Arc::downgrade(&first_pj)), "hot page should survive between requests");
+
+        // After release_hot_windows() (and once the background async packer releases its Arc),
+        // a cache hit must keep page_source lazy (not decoded) until .load() is called.
+        drop(first_pj);
+        drop(first);
+        release_hot_windows();
+        let wait_end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while observed.strong_count() > 0 && std::time::Instant::now() < wait_end {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(observed.strong_count(), 0, "async packer + release_hot_windows must release page_json Arc");
+        let cold_hit = h.window_for(&req, 0, Some("t1")).await.unwrap();
+        assert!(cold_hit.page_source.try_loaded().is_none(), "post-trim window_for hit must leave page_json lazy");
+        assert_eq!(cold_hit.page_size, 1);
+        let cold_pj = cold_hit.page_source.load();
+        assert_eq!(cold_pj["rows"].as_array().unwrap().len(), 1);
+        let first_pj = cold_pj;
+        let first_rows_fp = cold_hit.rows_fp;
 
         // Changing anchor must not return stale anchor
         let req_anchor = json!({"target": {"kind": "thread", "id": "t1"}, "anchor": {"id": "m1", "offset": 42}});
@@ -1586,9 +1673,10 @@ mod nohelper_tests {
         // Appending a new message must invalidate WINDOW_PAGE_CACHE immediately
         h.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"m2","role":"assistant","text":"world","at":20})).await.unwrap();
         let after = h.window_for(&req, 0, Some("t1")).await.unwrap();
-        assert!(!Arc::ptr_eq(&first.page_json, &after.page_json), "new message must invalidate WINDOW_PAGE_CACHE");
-        assert_eq!(after.page_json["rows"].as_array().unwrap().len(), 2);
-        assert_ne!(first.rows_fp, after.rows_fp);
+        let after_pj = after.page_source.load();
+        assert!(!Arc::ptr_eq(&first_pj, &after_pj), "new message must invalidate WINDOW_PAGE_CACHE");
+        assert_eq!(after_pj["rows"].as_array().unwrap().len(), 2);
+        assert_ne!(first_rows_fp, after.rows_fp);
         let _ = std::fs::remove_dir_all(&home);
     }
 }
