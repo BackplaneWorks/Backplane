@@ -1468,31 +1468,56 @@ fn visited_at(st: &State, p: &MergedProject) -> u64 { p.here.as_ref().map_or(0, 
 /// The bench's order: by the person's last visit; a project never visited (every one, at the upgrade) by its last activity.
 fn bench_rank(st: &State, p: &MergedProject) -> u64 { match visited_at(st, p) { 0 => p.last_activity, v => v } }
 const HW_TTL: std::time::Duration = std::time::Duration::from_secs(300);
-fn hw_cache() -> &'static std::sync::Mutex<HashMap<String, (std::time::Instant, bool)>> {
-    static HW: std::sync::OnceLock<std::sync::Mutex<HashMap<String, (std::time::Instant, bool)>>> = std::sync::OnceLock::new();
+fn hw_cache() -> &'static std::sync::RwLock<HashMap<String, (std::time::Instant, bool)>> {
+    static HW: std::sync::OnceLock<std::sync::RwLock<HashMap<String, (std::time::Instant, bool)>>> = std::sync::OnceLock::new();
     HW.get_or_init(Default::default)
 }
-fn hw_inflight() -> &'static std::sync::Mutex<HashSet<String>> {
-    static INFLIGHT: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> = std::sync::OnceLock::new();
-    INFLIGHT.get_or_init(Default::default)
+fn hw_pending() -> &'static std::sync::Mutex<HashSet<String>> {
+    static PENDING: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+    PENDING.get_or_init(Default::default)
 }
-static HW_WARM_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Whether any cached hardware-folder entry is past its 300s TTL (or cold entries remain uncached) and should be refreshed in the background.
+/// True while a full-project-list `warm_hardware_cache_async` sweep is queued or running.
+/// While set, `hardware()` serves stale cached entries immediately with zero mutex locks and zero `spawn_blocking` calls.
+static HW_WARM_ALL_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// True while the single coalesced background hardware-refresh worker is running.
+static HW_WORKER_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(test)]
+static HW_SPAWN_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Return all non-empty project roots not yet present in `hw_cache()`, so callers can pre-warm them off `state.read`.
+pub fn missing_hardware_roots<'a>(roots: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let m = hw_cache().read().unwrap_or_else(|e| e.into_inner());
+    let mut out = Vec::new();
+    for r in roots {
+        if !r.is_empty() && !m.contains_key(r) {
+            out.push(r.to_string());
+        }
+    }
+    out
+}
+/// Whether any cached hardware-folder entry is past its 300s TTL and should be refreshed in the background.
 pub fn hardware_cache_due() -> bool {
-    if HW_WARM_INFLIGHT.load(std::sync::atomic::Ordering::Relaxed) { return false }
-    let m = hw_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if HW_WARM_ALL_INFLIGHT.load(std::sync::atomic::Ordering::Acquire)
+        || HW_WORKER_INFLIGHT.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return false;
+    }
+    let m = hw_cache().read().unwrap_or_else(|e| e.into_inner());
     m.values().any(|(at, _)| at.elapsed() >= HW_TTL)
 }
 /// Like `hardware_cache_due`, also returns true if fewer than `min_entries` folders have been warmed yet.
 pub fn hardware_cache_due_for(min_entries: usize) -> bool {
-    if HW_WARM_INFLIGHT.load(std::sync::atomic::Ordering::Relaxed) { return false }
-    let m = hw_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if HW_WARM_ALL_INFLIGHT.load(std::sync::atomic::Ordering::Acquire)
+        || HW_WORKER_INFLIGHT.load(std::sync::atomic::Ordering::Acquire)
+    {
+        return false;
+    }
+    let m = hw_cache().read().unwrap_or_else(|e| e.into_inner());
     m.len() < min_entries || m.values().any(|(at, _)| at.elapsed() >= HW_TTL)
 }
 /// Refresh expired (or missing) `hardware(folder)` entries outside `state.read` so `present.sections` never stalls on disk I/O.
 pub fn warm_hardware_cache(roots: &[String]) {
     let due: Vec<String> = {
-        let m = hw_cache().lock().unwrap_or_else(|e| e.into_inner());
+        let m = hw_cache().read().unwrap_or_else(|e| e.into_inner());
         roots.iter()
             .filter(|r| !r.is_empty() && m.get(r.as_str()).map_or(true, |(at, _)| at.elapsed() >= HW_TTL))
             .cloned()
@@ -1503,24 +1528,44 @@ pub fn warm_hardware_cache(roots: &[String]) {
         .map(|folder| { let v = crate::files::kicad::canonical::hardware(&folder); (folder, v) })
         .collect();
     let now = std::time::Instant::now();
-    let mut m = hw_cache().lock().unwrap_or_else(|e| e.into_inner());
+    let mut m = hw_cache().write().unwrap_or_else(|e| e.into_inner());
     for (folder, v) in updates {
         m.insert(folder, (now, v));
     }
 }
-/// Stale-while-revalidate background refresh of `hardware(folder)` for `roots`, guarded by `HW_WARM_INFLIGHT`.
-pub fn warm_hardware_cache_async(roots: Vec<String>) {
-    if roots.is_empty() { return }
-    if HW_WARM_INFLIGHT.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_err() {
+/// Spawn at most one coalesced background worker to drain `hw_pending()` sequentially, preventing a
+/// thundering herd of N concurrent `spawn_blocking` OS threads when `HW_TTL` expires.
+fn kick_hw_worker() {
+    if HW_WORKER_INFLIGHT.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_err() {
         return;
     }
+    #[cfg(test)]
+    HW_SPAWN_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     struct Reset;
     impl Drop for Reset {
-        fn drop(&mut self) { HW_WARM_INFLIGHT.store(false, std::sync::atomic::Ordering::Release); }
+        fn drop(&mut self) {
+            HW_WARM_ALL_INFLIGHT.store(false, std::sync::atomic::Ordering::Release);
+            HW_WORKER_INFLIGHT.store(false, std::sync::atomic::Ordering::Release);
+        }
     }
     let work = move || {
-        let _guard = Reset;
-        warm_hardware_cache(&roots);
+        let mut _guard = Some(Reset);
+        loop {
+            let batch: Vec<String> = {
+                let mut p = hw_pending().lock().unwrap_or_else(|e| e.into_inner());
+                p.drain().collect()
+            };
+            if batch.is_empty() {
+                drop(_guard.take());
+                let more = !hw_pending().lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                if more && HW_WORKER_INFLIGHT.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_ok() {
+                    _guard = Some(Reset);
+                    continue;
+                }
+                break;
+            }
+            warm_hardware_cache(&batch);
+        }
     };
     if let Ok(h) = tokio::runtime::Handle::try_current() {
         h.spawn_blocking(work);
@@ -1528,34 +1573,42 @@ pub fn warm_hardware_cache_async(roots: Vec<String>) {
         std::thread::spawn(work);
     }
 }
+/// Stale-while-revalidate background refresh of `hardware(folder)` for `roots`, coalesced onto a single
+/// background worker and guarded by `HW_WARM_ALL_INFLIGHT`.
+pub fn warm_hardware_cache_async(roots: Vec<String>) {
+    if roots.is_empty() { return }
+    if HW_WARM_ALL_INFLIGHT.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_err() {
+        return;
+    }
+    {
+        let mut p = hw_pending().lock().unwrap_or_else(|e| e.into_inner());
+        for r in roots {
+            if !r.is_empty() {
+                p.insert(r);
+            }
+        }
+    }
+    kick_hw_worker();
+}
 /// `kicad::canonical::hardware` of a project's folder, remembered for five minutes: the sidebar asks for every project at every picture.
-/// On TTL expiry, serves the stale cached value immediately and refreshes in the background so `present.sections` never blocks `state.read` on disk I/O.
+/// On TTL expiry, serves the stale cached value immediately and coalesces any refresh onto a single background worker
+/// (or skips queuing completely when `HW_WARM_ALL_INFLIGHT` is already running) so `present.sections` never blocks `state.read`
+/// or triggers a `spawn_blocking` thundering herd.
 fn hardware(folder: &str) -> bool {
     if folder.is_empty() { return false }
     let m = hw_cache();
-    if let Some((at, v)) = m.lock().unwrap_or_else(|e| e.into_inner()).get(folder).copied() {
+    if let Some((at, v)) = m.read().unwrap_or_else(|e| e.into_inner()).get(folder).copied() {
         if at.elapsed() < HW_TTL {
             return v;
         }
-        let mut inflight = hw_inflight().lock().unwrap_or_else(|e| e.into_inner());
-        if inflight.insert(folder.to_string()) {
-            drop(inflight);
-            let f = folder.to_string();
-            let refresh = move || {
-                let fresh = crate::files::kicad::canonical::hardware(&f);
-                hw_cache().lock().unwrap_or_else(|e| e.into_inner()).insert(f.clone(), (std::time::Instant::now(), fresh));
-                hw_inflight().lock().unwrap_or_else(|e| e.into_inner()).remove(&f);
-            };
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn_blocking(refresh);
-            } else {
-                std::thread::spawn(refresh);
-            }
+        if !HW_WARM_ALL_INFLIGHT.load(std::sync::atomic::Ordering::Acquire) {
+            hw_pending().lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_string());
+            kick_hw_worker();
         }
         return v;
     }
     let v = crate::files::kicad::canonical::hardware(folder);
-    m.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_string(), (std::time::Instant::now(), v));
+    m.write().unwrap_or_else(|e| e.into_inner()).insert(folder.to_string(), (std::time::Instant::now(), v));
     v
 }
 // json! serializes embedded Values again. Move the finished rows, including their menus.
@@ -1658,19 +1711,7 @@ fn chat_row_with_projects(st: &State, c: &Ctx, id: &str, t: &crate::state::Threa
 
 /// The sections, top to bottom. `bub` is the uberbot's sidebar row (screen.rs `bots`), or null.
 pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value {
-    prof!("present.sections");
-    let mut facts_of: Vec<Vec<Th>> = Vec::with_capacity(rows.len());
-    for p in rows {
-        let mut v = Vec::with_capacity(p.threads.len());
-        for t in &p.threads {
-            let f = facts(st, p, t, c.now);
-            if listed(&f) { v.push(f); }
-        }
-        facts_of.push(v);
-    }
-    let swarm_cache = SwarmCache::new(rows);
-    let swarms_by_proj: Vec<Vec<SwarmEntry>> = rows.iter().map(|p| swarm_cache.swarms_of(p, c)).collect();
-    build_with(st, rows, bub, c, &facts_of, None, &swarm_cache, &swarms_by_proj, false, None).0
+    build_and_jump_cached_with_groups(st, rows, bub, c, Some(Value::Null), Some(Value::Null)).0
 }
 
 /// Earliest `now` timestamp at which `jump` could change without any state/mirror/registry mutation
@@ -1784,7 +1825,7 @@ pub fn build_and_jump_cached_with_chats(
             let mut pf = ProjFlags::default();
             let mut prev_act = u64::MAX;
             let mut j_vec: Option<Vec<Th>> = None;
-            let away_machines: Vec<&str> = if has_remote_projects {
+            let away_machines: Vec<&str> = if has_remote_projects && p.machines.iter().any(|m| m["dim"] == true) {
                 p.machines.iter().filter(|m| m["dim"] == true).filter_map(|m| m["name"].as_str()).collect()
             } else {
                 Vec::new()
@@ -2642,7 +2683,9 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
                 let need3 = JUMP.saturating_sub(top_cands.len());
                 if need3 > 0 && cand.activity >= cutoff_activity {
                     r3_cands.push(cand);
-                    if r3_cands.len() >= need3 * 2 {
+                    if cutoff_activity == 0 && r3_cands.len() == need3 {
+                        cutoff_activity = r3_cands.iter().map(|c| c.activity).min().unwrap_or(0);
+                    } else if r3_cands.len() >= need3 * 2 {
                         r3_cands.select_nth_unstable_by(need3 - 1, cmp);
                         cutoff_activity = r3_cands[need3 - 1].activity;
                         r3_cands.truncate(need3);
@@ -2715,19 +2758,16 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
                 }
             }
         }
-        // Pass 2: only if rank-3 slots remain (`top_cands.len() < JUMP`), scan ended swarms and
-        // non-special threads, skipping projects with `max_activity < cutoff_activity` in O(1)
-        // and breaking early within each descending project as soon as `t.activity < cutoff_activity`.
+        // Pass 2: only if rank-3 slots remain (`top_cands.len() < JUMP`), scan non-special threads
+        // in descending `max_activity` project order so `cutoff_activity` rises immediately and
+        // remaining older projects break in O(1); then scan ended swarms (only projects that have them).
         if top_cands.len() < JUMP {
-            for (pi, p) in rows.iter().enumerate() {
-                swarm_cache.for_each_ended_swarm(p, |_, _, room, nav| {
-                    if nav.last >= cutoff_activity {
-                        push_cand!(JumpCand { rank: 3, activity: nav.last, label: nav.name.as_str(), label_owned: None, kind: JumpKind::EndedSwarm { p, room: room.as_str(), nav } });
-                    }
-                });
-                if ov.contains_key(&pi) { continue }
+            let mut proj_order: Vec<usize> = (0..rows.len()).filter(|&pi| !ov.contains_key(&pi) && ff[pi].max_activity >= cutoff_activity).collect();
+            proj_order.sort_unstable_by(|&a, &b| ff[b].max_activity.cmp(&ff[a].max_activity));
+            for pi in proj_order {
                 let pflags = &ff[pi];
-                if pflags.max_activity < cutoff_activity { continue }
+                if pflags.max_activity < cutoff_activity { break }
+                let p = &rows[pi];
                 let desc = pflags.threads_desc;
                 for f in &pf[pi] {
                     if f.needs || f.show { continue }
@@ -2738,6 +2778,15 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
                     }
                     let label = if t.title.is_empty() { "New thread" } else { t.title.as_ref() };
                     push_cand!(JumpCand { rank: 3, activity: t.activity, label, label_owned: None, kind: JumpKind::Thread { p, t, word: f.word } });
+                }
+            }
+            if !swarm_cache.ended_by_state_proj.is_empty() {
+                for p in rows {
+                    swarm_cache.for_each_ended_swarm(p, |_, _, room, nav| {
+                        if nav.last >= cutoff_activity {
+                            push_cand!(JumpCand { rank: 3, activity: nav.last, label: nav.name.as_str(), label_owned: None, kind: JumpKind::EndedSwarm { p, room: room.as_str(), nav } });
+                        }
+                    });
                 }
             }
         }

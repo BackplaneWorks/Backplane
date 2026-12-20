@@ -623,8 +623,8 @@ async fn ask_entry_for(hub: &Hub, e: &Value, answered: Option<&str>) -> Value {
             .and_then(|v| v["items"].as_array().cloned())
             .map(|xs| xs.into_iter().filter_map(|i| i["key"].as_str().map(str::to_string)).collect())
             .unwrap_or_else(|| vec!["fallback.on".into(), "fallback.chain".into()]);
-        let mut stored = HashMap::new();
-        for k in keys { if let Some(v) = hub.setting(&k).await { stored.insert(k, v); } }
+        let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let stored = hub.settings_batch(&[], &key_refs).await;
         if let Some(p) = crate::settings::proposal::card_of(opts, &from, &|k| stored.get(k).cloned()) {
             entry["ask"]["proposal"] = p;
             entry["ask"]["head"] = json!("Suggested settings");
@@ -1209,13 +1209,55 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             let Some(pol) = crate::statehost::policies() else { return Err(err("state is starting")) };
             let open: std::collections::HashSet<String> = p["open"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
             let (q, key, done) = (s(p, "query").to_string(), s(p, "page").to_string(), p["pageDone"] == true);
+            let want_jump = p["jump"] == true;
             let now = crate::hub::now_ms() / 1000;
+            let roots_due = crate::mirror::roots_cache_due();
+            let hw_due = crate::present::sections::hardware_cache_due();
+            if let Some((missing_roots, missing_hw, all_roots)) = pol.with_state(|st| {
+                let missing = crate::mirror::missing_project_roots(
+                    st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
+                );
+                let missing_hw = crate::present::sections::missing_hardware_roots(
+                    st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
+                );
+                let all = if roots_due || hw_due {
+                    st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                (missing, missing_hw, all)
+            }) {
+                if !missing_roots.is_empty() {
+                    crate::mirror::warm_missing_roots(&missing_roots);
+                }
+                if !missing_hw.is_empty() {
+                    crate::present::sections::warm_hardware_cache(&missing_hw);
+                }
+                if !all_roots.is_empty() {
+                    if roots_due && hw_due {
+                        crate::mirror::warm_project_roots_async(all_roots.clone());
+                        crate::present::sections::warm_hardware_cache_async(all_roots);
+                    } else if roots_due {
+                        crate::mirror::warm_project_roots_async(all_roots);
+                    } else {
+                        crate::present::sections::warm_hardware_cache_async(all_roots);
+                    }
+                }
+            }
             pol.with_state(|st| crate::present::merged::merged_of(st, hub.mirrors(), |rows| {
                 let c = crate::present::sections::Ctx { hub: "", now, query: &q, open: &open, selected: "" };
-                let mut v = json!({"sections": crate::present::sections::build(st, &rows, &Value::Null, &c), "groupsTo": crate::present::sections::move_targets(st, &rows)});
+                let (sections, jump, groups_to) = crate::present::sections::build_and_jump_cached_with_groups(
+                    st,
+                    &rows,
+                    &Value::Null,
+                    &c,
+                    if want_jump { None } else { Some(Value::Null) },
+                    None,
+                );
                 // the sidebar's tabs (in the person's saved order, defaulting to Focus, Projects, Crew) with their counts, as the window's `sideTabs`
-                v["tabs"] = crate::present::sections::tabs_for(st, &v["sections"], 0);
-                if p["jump"] == true { v["jump"] = crate::present::sections::jump(st, &rows, &c); }
+                let tabs = crate::present::sections::tabs_for(st, &sections, 0);
+                let mut v = json!({"sections": sections, "groupsTo": groups_to, "tabs": tabs});
+                if want_jump { v["jump"] = jump; }
                 if !key.is_empty() { v["page"] = crate::present::sections::page(st, &rows, &key, &c, done); }
                 v
             })).ok_or_else(|| err("state is starting"))
