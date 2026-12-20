@@ -251,9 +251,17 @@ impl Tokens for MemTokens {
     fn del(&self, id: &str) { self.0.lock().unwrap().remove(id); }
     fn open(&self) -> bool { true }
 }
+/// How long before a profile's allowance reading is marked `"stale"` in `Profile::public`.
+/// Kept above the 300s background refresh interval so an in-flight poll never races the
+/// staleness boundary and flickers `'ok' -> 'stale' -> 'ok'`.
+pub const ALLOWANCE_STALE_S: u64 = 360;
+
 impl Profile {
     fn public(&self) -> Value {
-        let allowance = self.allowance.as_ref().map(|a| { let mut a = a.clone(); if now_s().saturating_sub(a["at"].as_u64().unwrap_or(0)) > 300 { a["state"] = json!("stale") } a });
+        self.public_at(now_s())
+    }
+    fn public_at(&self, now: u64) -> Value {
+        let allowance = self.allowance.as_ref().map(|a| { let mut a = a.clone(); if now.saturating_sub(a["at"].as_u64().unwrap_or(0)) > ALLOWANCE_STALE_S { a["state"] = json!("stale") } a });
         json!({"id":self.id,"provider":self.provider,"label":self.label,"epoch":self.epoch,"state":self.state,"identity":self.identity,"checkedAt":self.checked_at,"catalog":self.catalog,"allowance":allowance,"message":self.message,"expiredAt":self.expired_at,
             "kind":self.kind,"origin":self.origin,"madeAt":self.made_at,"tokenExpiresAt":self.expires_at,"baseUrl":self.base_url})
     }
@@ -539,18 +547,56 @@ impl Accounts {
         })?;
         Ok(n)
     }
-    /// Writes the registry (temp file, then rename). The revision moves only when the file is good; a failure is the op's failure.
-    fn save(&self, g: &mut Inner) -> Result<(), ()> {
-        let body = json!({"version":1,"profiles":g.profiles.iter().map(|p| { let mut o = json!({"id":p.id,"provider":p.provider,"label":p.label,"epoch":p.epoch,"fingerprint":p.fingerprint,"store":p.store}); if p.expired_at > 0 && p.state == "expired" { o["expiredAt"] = json!(p.expired_at) }
+    /// Serializes the persisted registry fields (`profiles.json`); volatile check fields (`checkedAt`, `catalog`, `allowance`) are excluded.
+    fn registry_body(profiles: &[Profile]) -> String {
+        json!({"version":1,"profiles":profiles.iter().map(|p| { let mut o = json!({"id":p.id,"provider":p.provider,"label":p.label,"epoch":p.epoch,"fingerprint":p.fingerprint,"store":p.store}); if p.expired_at > 0 && p.state == "expired" { o["expiredAt"] = json!(p.expired_at) }
             // a sync account's identity is what it was made with (its token cannot ask who it is): kept, as are where it came from and its token's dates. Never the token.
             if p.kind == SYNC { o["kind"] = json!(SYNC); o["origin"] = json!(p.origin); o["madeAt"] = json!(p.made_at); o["expiresAt"] = json!(p.expires_at); o["email"] = p.identity["email"].clone(); o["plan"] = p.identity["plan"].clone(); }
             // a gateway: its base URL (never its key)
             if p.kind == GATEWAY { o["kind"] = json!(GATEWAY); o["baseUrl"] = json!(p.base_url); }
-            o }).collect::<Vec<_>>()}).to_string();
-        let tmp = self.root.join(format!("profiles.json.{}.tmp", new_id()));
-        let w = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).and_then(|mut f| { std::io::Write::write_all(&mut f, body.as_bytes())?; f.sync_all() }).and_then(|_| crate::plat::fs::rename(&tmp, self.root.join("profiles.json")));
+            o }).collect::<Vec<_>>()}).to_string()
+    }
+    fn write_registry_file(root: &Path, body: &str) -> Result<(), ()> {
+        let tmp = root.join(format!("profiles.json.{}.tmp", new_id()));
+        let w = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).and_then(|mut f| { std::io::Write::write_all(&mut f, body.as_bytes())?; f.sync_all() }).and_then(|_| crate::plat::fs::rename(&tmp, root.join("profiles.json")));
         if w.is_err() { let _ = std::fs::remove_file(&tmp); return Err(()) }
+        Ok(())
+    }
+    /// Writes the registry (temp file, then rename). The revision moves only when the file is good; a failure is the op's failure.
+    fn save(&self, g: &mut Inner) -> Result<(), ()> {
+        let body = Self::registry_body(&g.profiles);
+        Self::write_registry_file(&self.root, &body)?;
         g.revision += 1; Ok(())
+    }
+    /// Applies a background `refresh()` check result to one profile: skips the synchronous `profiles.json` rewrite + `fsync`
+    /// when none of the persisted registry fields changed, and offloads disk `fsync` to `spawn_blocking` when they did.
+    async fn update_checked(&self, id: &str, np: Profile) -> Result<(), ()> {
+        let needs_write = {
+            let mut g = self.inner.lock().unwrap();
+            let before = Self::registry_body(&g.profiles);
+            let mut next_profiles = g.profiles.clone();
+            if let Some(slot) = next_profiles.iter_mut().find(|p| p.id == id) {
+                *slot = merge_checked(slot, np.clone());
+            }
+            let after = Self::registry_body(&next_profiles);
+            if before == after {
+                g.profiles = next_profiles;
+                g.revision += 1;
+                None
+            } else {
+                Some((self.root.clone(), after))
+            }
+        };
+        if let Some((root, body)) = needs_write {
+            let ok = tokio::task::spawn_blocking(move || Self::write_registry_file(&root, &body)).await.unwrap_or(Err(()));
+            ok?;
+            let mut g = self.inner.lock().unwrap();
+            if let Some(slot) = g.profiles.iter_mut().find(|p| p.id == id) {
+                *slot = merge_checked(slot, np);
+            }
+            g.revision += 1;
+        }
+        Ok(())
     }
     /// One profile changed and the registry written.
     fn update(&self, id: &str, f: impl FnOnce(&mut Profile)) -> Result<(), ()> { self.mutate_save(|g| { if let Some(p) = g.profiles.iter_mut().find(|p| p.id == id) { f(p) } }) }
@@ -943,6 +989,8 @@ impl Drop for Job<'_> { fn drop(&mut self) { self.a.end(&self.id, &self.what) } 
 pub struct LaunchPlan { pub program: PathBuf, pub env: Vec<(String, String)>, pub args: Vec<String> }
 
 impl Accounts {
+    /// Current snapshot revision counter (cheap lock-only read so watch loops avoid re-serializing unchanged snapshots).
+    pub fn revision(&self) -> u64 { self.inner.lock().unwrap().revision }
     pub fn snapshot(&self) -> Value {
         let g = self.inner.lock().unwrap();
         let profiles: Vec<Value> = g.profiles.iter().map(|p| { let mut o = p.public(); if g.default_login.get(&p.provider).map_or(false, |d| same_login(d, &o)) { o["sameAsDefault"] = json!(true) } o }).collect();
@@ -1531,7 +1579,7 @@ impl Accounts {
             self.inner.lock().unwrap().refresh_at.insert(id.clone(), now);
             let dead = self.profile(&id).map_or(false, |p| p.state == "expired");
             let Ok(_job) = self.hold(&id, "refresh", !dead) else { continue };
-            if let Ok(p) = self.profile(&id) { if let Ok(np) = self.verify(&p, false).await { let _ = self.update(&id, |slot| *slot = merge_checked(slot, np)); } }
+            if let Ok(p) = self.profile(&id) { if let Ok(np) = self.verify(&p, false).await { let _ = self.update_checked(&id, np).await; } }
         }
         self.read_defaults(now).await;
     }
@@ -2916,5 +2964,23 @@ for l in sys.stdin:
             .unwrap_or(0);
         assert!(max_seen >= 2, "expected concurrent reverification of profiles (max_seen={max_seen}, elapsed={elapsed_ms}ms)");
         let _ = std::fs::remove_dir_all(&h);
+    }
+
+    #[test]
+    fn allowance_staleness_has_grace_above_300s_poll_interval() {
+        let p = Profile {
+            id: "p1".into(),
+            provider: "claude".into(),
+            label: "Work".into(),
+            epoch: 1,
+            state: "connected".into(),
+            allowance: Some(json!({"provider":"claude","state":"ok","at":1000,"windows":[]})),
+            ..Default::default()
+        };
+        // At +301s (while the 300s poll is in flight), state stays "ok" instead of flickering to "stale"
+        assert_eq!(p.public_at(1301)["allowance"]["state"], "ok");
+        assert_eq!(p.public_at(1000 + ALLOWANCE_STALE_S)["allowance"]["state"], "ok");
+        // Past the grace window (361s), a genuinely missed/failed poll transitions to "stale"
+        assert_eq!(p.public_at(1000 + ALLOWANCE_STALE_S + 1)["allowance"]["state"], "stale");
     }
 }

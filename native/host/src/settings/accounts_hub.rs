@@ -55,22 +55,66 @@ pub fn gateway_models_by_provider(snapshot: &Value) -> std::collections::BTreeMa
     by
 }
 
+fn strip_allowance_times(v: &Value) -> Value {
+    let mut v = v.clone();
+    if let Some(m) = v.as_object_mut() {
+        m.remove("at");
+        m.remove("attempted_at");
+    }
+    v
+}
+
 /// Accounts.changes.still: the inventory judged by its content, not by every look's numbers. The revision (each client's own signal to
-/// re-read the live snapshot) and the readings' `at`/`attempted_at` are out of the comparison: the 5-minute recheck bumps the revision
-/// and re-times the readings whether or not it learned anything, and `changes` then wrote the whole inventory again — the log kept a
-/// copy each time, 57% of one 16-hour log's bytes. What a restart still needs decides: profiles (ids, epochs, states, identities,
-/// catalogs, messages), their windows and resets, the defaults, the error. A kept reading older than [`super::provider_usage::KEEP_S`]
-/// writes again, so an `at` a staleness reader works from never goes fully stale (the same rule `worth` keeps the providers' own
-/// readings by).
+/// re-read the live snapshot), each profile's `checkedAt`, and the readings' `at`/`attempted_at` are out of the comparison: the 5-minute
+/// recheck bumps the revision and re-times the readings whether or not it learned anything, and `changes` then wrote the whole inventory
+/// again — the log kept a copy each time. What a restart still needs decides: profiles (ids, epochs, states, identities, catalogs,
+/// messages), their windows and resets, the defaults, the error. A kept reading older than [`super::provider_usage::KEEP_S`] writes again,
+/// so an `at` a staleness reader works from never goes fully stale (the same rule `worth` keeps the providers' own readings by).
 fn bare(v: &Value) -> Value {
-    let strip = |v: &Value| { let mut v = v.clone(); if let Some(m) = v.as_object_mut() { m.remove("at"); m.remove("attempted_at"); } v };
     let mut o = v.clone();
     if let Some(m) = o.as_object_mut() {
         m.remove("revision");
-        for k in ["default_allowance", "default_allowance_codex"] { if let Some(a) = m.get_mut(k) { if !a.is_null() { *a = strip(a); } } }
-        if let Some(ps) = m.get_mut("profiles").and_then(Value::as_array_mut) { for p in ps.iter_mut() { if let Some(a) = p.get_mut("allowance") { if !a.is_null() { *a = strip(a); } } } }
+        for k in ["default_allowance", "default_allowance_codex"] {
+            if let Some(a) = m.get_mut(k) {
+                if !a.is_null() { *a = strip_allowance_times(a); }
+            }
+        }
+        if let Some(ps) = m.get_mut("profiles").and_then(Value::as_array_mut) {
+            for p in ps.iter_mut() {
+                if let Some(pm) = p.as_object_mut() {
+                    pm.remove("checkedAt");
+                    if let Some(a) = pm.get_mut("allowance") {
+                        if !a.is_null() { *a = strip_allowance_times(a); }
+                    }
+                }
+            }
+        }
     }
     o
+}
+/// True when an active `account.limit.*` hold on a connected profile waits on a newer `checkedAt` (auth hold)
+/// or `allowance.at` (limit hold) that this snapshot now provides, so `sweep_holds` can clear it immediately.
+fn hold_cleared_by_times(get: &dyn Fn(&str) -> String, old: &Value, new: &Value) -> bool {
+    for p in new["profiles"].as_array().into_iter().flatten() {
+        let (pv, id, ep) = (p["provider"].as_str().unwrap_or(""), p["id"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0));
+        if pv.is_empty() || id.is_empty() || p["state"] != "connected" { continue }
+        let raw = get(&fb::hold_key(pv, id, ep));
+        if raw.is_empty() { continue }
+        let Ok(h) = serde_json::from_str::<Value>(&raw) else { continue };
+        let hat = h["at"].as_u64().unwrap_or(0);
+        if hat == 0 { continue }
+        let old_p = old["profiles"].as_array().and_then(|a| a.iter().find(|x| x["id"] == id));
+        if h["auth"] == true {
+            let old_c = old_p.and_then(|x| x["checkedAt"].as_u64()).unwrap_or(0);
+            let new_c = p["checkedAt"].as_u64().unwrap_or(0);
+            if new_c > hat && old_c <= hat { return true }
+        } else {
+            let old_a = old_p.and_then(|x| x["allowance"]["at"].as_u64()).unwrap_or(0);
+            let new_a = p["allowance"]["at"].as_u64().unwrap_or(0);
+            if new_a > hat && old_a <= hat { return true }
+        }
+    }
+    false
 }
 /// The newest reading time an inventory holds (0 with none: nothing to go stale).
 fn newest_at(v: &Value) -> u64 {
@@ -89,7 +133,12 @@ pub fn changes(get: &dyn Fn(&str) -> String, snapshot: &Value, at: u64) -> Vec<V
     let (old, new) = (serde_json::from_str::<Value>(&stored).unwrap_or(Value::Null), serde_json::from_str::<Value>(&value).unwrap_or(Value::Null));
     let newest = newest_at(&old);
     let same = !stored.is_empty() && bare(&old) == bare(&new);
-    if !same || (newest > 0 && at.saturating_sub(newest) >= super::provider_usage::KEEP_S) { out.push(set("accounts.inventory", value)) }
+    if !same
+        || (newest > 0 && at.saturating_sub(newest) >= super::provider_usage::KEEP_S)
+        || hold_cleared_by_times(get, &old, &new)
+    {
+        out.push(set("accounts.inventory", value));
+    }
     if snapshot["error"].as_str().unwrap_or("").is_empty() {
         let ids: Vec<&str> = snapshot["profiles"].as_array().map(|a| a.iter().filter_map(|p| p["id"].as_str()).collect()).unwrap_or_default();
         for provider in ["claude", "codex"] {
@@ -101,10 +150,35 @@ pub fn changes(get: &dyn Fn(&str) -> String, snapshot: &Value, at: u64) -> Vec<V
     }
     out
 }
+/// Whether a default-login allowance reading warrants a `SettingSet` commit: skips timestamp-only
+/// refreshes (`at` / `attempted_at`) until [`super::provider_usage::KEEP_S`] unless semantic fields
+/// changed or an active hold on the CLI's own login waits on a newer `at`.
+fn allowance_worth(get: &dyn Fn(&str) -> String, key: &str, provider: &str, new: &Value, at: u64) -> bool {
+    let stored = get(key);
+    if stored.is_empty() { return true }
+    let Ok(old) = serde_json::from_str::<Value>(&stored) else { return true };
+    if strip_allowance_times(&old) != strip_allowance_times(new) { return true }
+    let old_ts = old["attempted_at"].as_u64().unwrap_or(0).max(old["at"].as_u64().unwrap_or(0));
+    if old_ts > 0 && at.saturating_sub(old_ts) >= super::provider_usage::KEEP_S { return true }
+    let raw = get(&fb::hold_key(provider, "", 0));
+    if !raw.is_empty() {
+        if let Ok(h) = serde_json::from_str::<Value>(&raw) {
+            let hat = h["at"].as_u64().unwrap_or(0);
+            let old_a = old["at"].as_u64().unwrap_or(0);
+            let new_a = new["at"].as_u64().unwrap_or(0);
+            if hat > 0 && new_a > hat && old_a <= hat { return true }
+        }
+    }
+    false
+}
 /// Hub.accounts.allowance: the default Claude login's windows, kept as a setting once the collector has a reading.
 pub fn allowance(get: &dyn Fn(&str) -> String, snapshot: &Value, now: u64, at: u64) -> Option<Value> {
     let o = &snapshot["default_allowance"];
-    if o["provider"] == "claude" && matches!(o["source"].as_str(), Some("claude-cli-usage" | "claude-oauth-usage")) && o["attempted_at"].as_u64().unwrap_or(0) <= now && get("allowance.claude") != o.to_string() {
+    if o["provider"] == "claude"
+        && matches!(o["source"].as_str(), Some("claude-cli-usage" | "claude-oauth-usage"))
+        && o["attempted_at"].as_u64().unwrap_or(0) <= now
+        && allowance_worth(get, "allowance.claude", "claude", o, at)
+    {
         Some(json!({"$":"SettingSet","key":"allowance.claude","value":o.to_string(),"at":at}))
     } else { None }
 }
@@ -113,7 +187,11 @@ pub fn allowances(get: &dyn Fn(&str) -> String, snapshot: &Value, now: u64, at: 
     let mut out = vec![];
     if let Some(e) = allowance(get, snapshot, now, at) { out.push(e) }
     let c = &snapshot["default_allowance_codex"];
-    if c["provider"] == "codex" && c["source"].as_str() == Some("codex-app-server") && c["attempted_at"].as_u64().unwrap_or(0) <= now && get("allowance.codex") != c.to_string() {
+    if c["provider"] == "codex"
+        && c["source"].as_str() == Some("codex-app-server")
+        && c["attempted_at"].as_u64().unwrap_or(0) <= now
+        && allowance_worth(get, "allowance.codex", "codex", c, at)
+    {
         out.push(json!({"$":"SettingSet","key":"allowance.codex","value":c.to_string(),"at":at}));
     }
     out
@@ -127,9 +205,31 @@ pub fn retired(binding_raw: &str, inventory: &str) -> bool {
     b["epoch"].as_u64().unwrap_or(0) != p["epoch"].as_u64().unwrap_or(0) || p["id"].as_str().unwrap_or("").is_empty() || p["state"] == "disconnected"
 }
 
+/// Non-deleted running threads `(id, provider)` in O(running) via `PebbleIndex`, falling back to `hub.model().await` when policy state is not booted.
+pub(crate) async fn running_threads(hub: &Arc<Hub>) -> Vec<(String, String)> {
+    if let Some(running) = crate::statehost::with_state_of(hub, |st| {
+        st.pebble
+            .busy_turn_threads()
+            .filter_map(|id| {
+                let t = st.threads.get(id)?;
+                (!t.deleted && t.turn == crate::state::Turn::Running)
+                    .then(|| (id.to_string(), t.provider.clone()))
+            })
+            .collect::<Vec<_>>()
+    }) {
+        return running;
+    }
+    let m = hub.model().await;
+    m.threads
+        .iter()
+        .filter(|(_, t)| !t.deleted && t.turn == "running")
+        .map(|(id, t)| (id.clone(), t.provider.clone()))
+        .collect()
+}
+
 /// The threads running under this profile (Hub.accounts.active).
 async fn active(hub: &Arc<Hub>, profile: &str) -> bool {
-    let running: Vec<(String, String)> = { let m = hub.model().await; m.threads.iter().filter(|(_, t)| !t.deleted && t.turn == "running").map(|(id, t)| (id.clone(), t.provider.clone())).collect() };
+    let running = running_threads(hub).await;
     for (id, provider) in running { if serde_json::from_str::<Value>(&hub.setting(&accounts::binding_key(&id, &provider)).await.unwrap_or_default()).map_or(false, |b| b["id"] == profile) { return true } }
     false
 }
@@ -227,22 +327,40 @@ pub fn live_info(snapshot: &Value) -> String {
 pub async fn found(hub: &Arc<Hub>, agents: &Option<Arc<Agents>>, snapshot: &Value) { found_seen(hub, agents, snapshot, &mut Seen::new()).await }
 pub async fn found_seen(hub: &Arc<Hub>, agents: &Option<Arc<Agents>>, snapshot: &Value, seen: &mut Seen) {
     let at = now_ms() / 1000;
-    let settings = hub.settings_batch(&[], &["accounts.inventory", "account.default.claude", "account.default.codex", "allowance.claude", "allowance.codex"]).await;
+    let ak_c = alert_key("claude");
+    let ak_o = alert_key("codex");
+    let mut settings = hub
+        .settings_batch(
+            &["account.limit."],
+            &[
+                "accounts.inventory",
+                "account.default.claude",
+                "account.default.codex",
+                "allowance.claude",
+                "allowance.codex",
+                &ak_c,
+                &ak_o,
+                "tz.machine",
+            ],
+        )
+        .await;
     let get = |k: &str| settings.get(k).cloned().unwrap_or_default();
     let mut evs = changes(&get, snapshot, at);
     evs.extend(allowances(&get, snapshot, at, at));
+    let inv_committed = evs.iter().any(|e| e["key"] == "accounts.inventory");
     if !evs.is_empty() { let _ = hub.commit_many(&evs).await; }
     // a sign-in or sign-out: the CLI that did it is found again at once (one installed by hand since the last detection shows in the picker now)
-    if evs.iter().any(|e| e["key"] == "accounts.inventory") && models_probe_needed(&get("accounts.inventory"), snapshot) { super::models_probe::refresh_soon(hub); }
-    super::provider_notice::publish(hub).await;
+    if inv_committed && models_probe_needed(&get("accounts.inventory"), snapshot) { super::models_probe::refresh_soon(hub); }
     let inventory = public(snapshot);
+    let effective_inv = if inv_committed { inventory.as_str() } else { settings.get("accounts.inventory").map(String::as_str).unwrap_or("") };
+    super::provider_notice::publish_with_inventory(hub, effective_inv).await;
     // not broadcast: the live profiles go only to clients granted account access (the `accounts` request)
     // threads whose account changed under them
     // One cut at a time, with the running turns read inside it: the watch runs from its own 1-second loop and from callers (a sign-out, a test), and two runs that both
     // read a turn as running each cut it, so one turn was interrupted and logged twice (restart_e2e's retire-watch test under load counted the second cut).
     static CUTTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one_cut = CUTTING.lock().await;
-    let running: Vec<(String, String)> = { let m = hub.model().await; m.threads.iter().filter(|(_, t)| !t.deleted && t.turn == "running").map(|(id, t)| (id.clone(), t.provider.clone())).collect() };
+    let running = running_threads(hub).await;
     let run_settings = if running.is_empty() {
         std::collections::BTreeMap::new()
     } else {
@@ -274,28 +392,38 @@ pub async fn found_seen(hub: &Arc<Hub>, agents: &Option<Arc<Agents>>, snapshot: 
     // back: the alert is over, and every thread the expiry stopped goes on
     for id in &back {
         let provider = profiles.iter().find(|p| p["id"] == id.as_str()).and_then(|p| p["provider"].as_str()).unwrap_or("").to_string();
-        if !hub.setting(&alert_key(&provider)).await.unwrap_or_default().is_empty() { let _ = hub.commit_many(&[json!({"$":"SettingSet","key":alert_key(&provider),"value":"","at":at})]).await; }
+        let akey = alert_key(&provider);
+        let had = settings.get(&akey).map_or(false, |v| !v.is_empty())
+            || (!matches!(provider.as_str(), "claude" | "codex") && !hub.setting(&akey).await.unwrap_or_default().is_empty());
+        if had {
+            let _ = hub.commit_many(&[json!({"$":"SettingSet","key":akey,"value":"","at":at})]).await;
+            settings.remove(&akey);
+        }
         if let Some(a) = agents { let n = super::driver::signed_in(a, id, at).await; if n > 0 { eprintln!("accounts: {n} thread(s) go on after a sign-in") } }
     }
     // a sync token near its end: the same one alert, a month ahead, until it is renewed (or removed)
     {
-        let (cur, zone) = (hub.setting(&alert_key("claude")).await.unwrap_or_default(), hub.setting("tz.machine").await.unwrap_or_default());
-        if renew_over(&cur, &profiles, at) { let _ = hub.commit_many(&[json!({"$":"SettingSet","key":alert_key("claude"),"value":"","at":at})]).await; }
-        else if let Some(rec) = renew_alert(&profiles, &|k: &str| if k == alert_key("claude") { cur.clone() } else { String::new() }, &zone, at) {
-            let _ = hub.commit_many(&[json!({"$":"SettingSet","key":alert_key("claude"),"value":rec.to_string(),"at":at})]).await;
+        let cur = settings.get(&ak_c).cloned().unwrap_or_default();
+        let zone = settings.get("tz.machine").cloned().unwrap_or_default();
+        if renew_over(&cur, &profiles, at) {
+            let _ = hub.commit_many(&[json!({"$":"SettingSet","key":ak_c,"value":"","at":at})]).await;
+            settings.remove(&ak_c);
+        } else if let Some(rec) = renew_alert(&profiles, &|k: &str| if k == ak_c { cur.clone() } else { String::new() }, &zone, at) {
+            let val = rec.to_string();
+            let _ = hub.commit_many(&[json!({"$":"SettingSet","key":ak_c,"value":val,"at":at})]).await;
+            settings.insert(ak_c.clone(), val);
         }
     }
     // still dead with nothing to take over: the one alert (the push module sends it in the uberbot's name)
     let dead: Vec<&str> = seen.iter().filter(|(_, (_, d))| *d).map(|(id, _)| id.as_str()).collect();
     if dead.is_empty() { return }
-    let ak_c = alert_key("claude");
-    let ak_o = alert_key("codex");
-    let mut held = hub.settings_batch(&["account.limit."], &[&ak_c, &ak_o]).await;
     for id in dead {
-        let get = |k: &str| held.get(k).cloned().unwrap_or_default();
+        let get = |k: &str| settings.get(k).cloned().unwrap_or_default();
         if let Some(rec) = signin_alert(&profiles, &get, at, id) {
             let key = alert_key(rec["provider"].as_str().unwrap_or(""));
-            let _ = hub.commit_many(&[json!({"$":"SettingSet","key":key,"value":rec.to_string(),"at":at})]).await; held.insert(key, rec.to_string());
+            let val = rec.to_string();
+            let _ = hub.commit_many(&[json!({"$":"SettingSet","key":key,"value":val,"at":at})]).await;
+            settings.insert(key, val);
         }
     }
 }
@@ -441,15 +569,19 @@ pub fn start_cli(hub: &Arc<Hub>, agents: Option<Arc<Agents>>, cli: crate::agents
     super::accounts_sync::start(hub, mgr.clone());
     let (h, m) = (hub.clone(), mgr.clone());
     tokio::spawn(async move {
-        let (mut last, mut seen) = (String::new(), Seen::new());
+        let (mut last_rev, mut last, mut seen) = (None::<u64>, String::new(), Seen::new());
         loop {
             // the background recheck of connected accounts: never on a copy of a log, never on a test hub (stand-in agents) unless its rig asks (BACKPLANE_USAGE_READ)
             if !crate::copy::on() && (std::env::var_os("BACKPLANE_AGENTS").is_none() || std::env::var("BACKPLANE_USAGE_READ").map_or(false, |v| v == "1")) { let m2 = m.clone(); tokio::spawn(async move { m2.refresh().await }); }
-            let snap = m.snapshot(); let text = snap.to_string();
-            if text != last {
-                last = text; found_seen(&h, &agents, &snap, &mut seen).await; h.set_info("accounts.live", &live_info(&snap)).await;
-                // a gateway account's models are ones that provider's threads may run (settings/models.rs `accepts`): told to every client, and every view drawn again
-                if super::models::set_accepts_map(gateway_models_by_provider(&snap)) { let live_info = super::models::info(); h.push_all(&json!({"t":"info","info":{"models":&live_info,"models.all":super::models::all()}})); crate::net::peerws::announce_models(&h.cfg.home, &live_info); h.bump_views(); }
+            let rev = m.revision();
+            if last_rev != Some(rev) {
+                last_rev = Some(rev);
+                let snap = m.snapshot(); let text = snap.to_string();
+                if text != last {
+                    last = text; found_seen(&h, &agents, &snap, &mut seen).await; h.set_info("accounts.live", &live_info(&snap)).await;
+                    // a gateway account's models are ones that provider's threads may run (settings/models.rs `accepts`): told to every client, and every view drawn again
+                    if super::models::set_accepts_map(gateway_models_by_provider(&snap)) { let live_info = super::models::info(); h.push_all(&json!({"t":"info","info":{"models":&live_info,"models.all":super::models::all()}})); crate::net::peerws::announce_models(&h.cfg.home, &live_info); h.bump_views(); }
+                }
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
@@ -667,6 +799,162 @@ mod tests {
         eprintln!("BENCH rpc.accounts(list+thread)={elapsed_ms:.2}ms");
         assert!(elapsed_ms < 50.0, "rpc.accounts too slow: {elapsed_ms:.2}ms");
         rpc.revoke(&who);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn checked_at_only_polls_are_suppressed_unless_clearing_an_auth_hold() {
+        let with = |rev: u64, checked: u64, at: u64| json!({
+            "version": 1, "revision": rev, "error": "", "default_login": json!({}),
+            "profiles": [{
+                "id": "w", "provider": "claude", "label": "Work", "epoch": 2, "state": "connected",
+                "checkedAt": checked,
+                "identity": {"email": "alex@example.com"},
+                "allowance": {"provider": "claude", "state": "ok", "at": at, "attempted_at": at, "windows": [{"scope": "five_hour", "used_percent": 15.0}]}
+            }]
+        });
+        let stored = public(&with(2, 1000, 1000));
+        let poll = with(3, 1300, 1300);
+        // 5-minute poll that only bumps revision, checkedAt, and allowance.{at,attempted_at} -> zero commits
+        assert!(
+            changes(&|k| if k == "accounts.inventory" { stored.clone() } else { String::new() }, &poll, 1300).is_empty(),
+            "checkedAt + allowance timestamp-only refresh must not rewrite accounts.inventory"
+        );
+        // With an active auth hold recorded at t=1100, a newer checkedAt=1300 MUST commit so sweep_holds can clear it
+        let hold_k = fb::hold_key("claude", "w", 2);
+        let hold_v = json!({"scope": "claude", "auth": true, "at": 1100, "reset": 0}).to_string();
+        let evs = changes(&|k| {
+            if k == "accounts.inventory" { stored.clone() }
+            else if k == hold_k { hold_v.clone() }
+            else { String::new() }
+        }, &poll, 1300);
+        assert_eq!(evs.len(), 1, "auth hold waiting on newer checkedAt must commit");
+        assert_eq!(evs[0]["key"], "accounts.inventory");
+        // Once stored checkedAt is already past the hold timestamp, subsequent checkedAt bumps suppress again
+        let stored_after = public(&with(3, 1300, 1300));
+        let poll2 = with(4, 1600, 1600);
+        assert!(
+            changes(&|k| {
+                if k == "accounts.inventory" { stored_after.clone() }
+                else if k == hold_k { hold_v.clone() }
+                else { String::new() }
+            }, &poll2, 1600).is_empty()
+        );
+    }
+
+    #[test]
+    fn allowances_suppress_timestamp_only_polls_until_keep_s_or_semantic_change() {
+        let mk = |at: u64, pct: f64| json!({
+            "default_allowance": {
+                "provider": "claude", "source": "claude-oauth-usage", "state": "ok",
+                "at": at, "attempted_at": at,
+                "windows": [{"scope": "five_hour", "used_percent": pct}]
+            },
+            "default_allowance_codex": {
+                "provider": "codex", "source": "codex-app-server", "state": "ok",
+                "at": at, "attempted_at": at,
+                "windows": [{"scope": "codex", "used_percent": pct}]
+            }
+        });
+        let s0 = mk(1000, 20.0);
+        let stored_c = s0["default_allowance"].to_string();
+        let stored_o = s0["default_allowance_codex"].to_string();
+        let get = |k: &str| match k {
+            "allowance.claude" => stored_c.clone(),
+            "allowance.codex" => stored_o.clone(),
+            _ => String::new(),
+        };
+        // 5-minute timestamp-only poll -> zero commits
+        let s5m = mk(1300, 20.0);
+        assert!(allowances(&get, &s5m, 1300, 1300).is_empty(), "5-minute timestamp-only poll must not commit");
+        // KEEP_S (1800s) heartbeat -> both commit to keep staleness timestamps fresh
+        let s30m = mk(1000 + super::super::provider_usage::KEEP_S, 20.0);
+        let hb = allowances(&get, &s30m, 1000 + super::super::provider_usage::KEEP_S, 1000 + super::super::provider_usage::KEEP_S);
+        assert_eq!(hb.iter().map(|e| e["key"].as_str().unwrap()).collect::<Vec<_>>(), ["allowance.claude", "allowance.codex"]);
+        // Real semantic change (used_percent changed) -> commits immediately
+        let schanged = mk(1300, 35.0);
+        let ch = allowances(&get, &schanged, 1300, 1300);
+        assert_eq!(ch.iter().map(|e| e["key"].as_str().unwrap()).collect::<Vec<_>>(), ["allowance.claude", "allowance.codex"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn found_seen_skips_noop_5m_commits_and_pebble_running_threads_scales_on_12k_threads() {
+        let home = crate::plat::tmp::dir("acc-hub-12k-bench");
+        let hub = Hub::start(
+            crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+        // Seed 12,016 threads (3 running, 1 deleted-running, rest idle) to mirror live production scale
+        let mut evs = Vec::with_capacity(12_024);
+        for i in 0..12_016usize {
+            evs.push(json!({"$":"ThreadCreated","id":format!("t{i}"),"project":"p1","title":"T","provider":if i % 2 == 0 { "claude" } else { "codex" },"model":"opus","at":100 + i as u64}));
+        }
+        for i in [5usize, 4000, 11999, 7777] {
+            evs.push(json!({"$":"TurnChanged","thread":format!("t{i}"),"state":"running","at":20000}));
+        }
+        evs.push(json!({"$":"ThreadDeleted","id":"t7777","at":20001}));
+        hub.commit_many(&evs).await.unwrap();
+        // Boot isolated policy state with PebbleIndex for this hub
+        let _pol = crate::statehost::start_unshared(hub.clone());
+        for _ in 0..100 {
+            if crate::statehost::with_state_of(&hub, |st| st.threads.len() >= 12_016).unwrap_or(false) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(crate::statehost::with_state_of(&hub, |st| st.threads.len() >= 12_016).unwrap_or(false), "policy state booted");
+
+        // 1. Parity check: PebbleIndex fast path matches full model scan exactly
+        let mut fast = running_threads(&hub).await;
+        fast.sort();
+        let mut legacy: Vec<(String, String)> = {
+            let m = hub.model().await;
+            m.threads.iter().filter(|(_, t)| !t.deleted && t.turn == "running").map(|(id, t)| (id.clone(), t.provider.clone())).collect()
+        };
+        legacy.sort();
+        assert_eq!(fast, legacy, "PebbleIndex running_threads must match full model scan");
+        assert_eq!(fast.len(), 3);
+
+        // 2. Microbenchmark: 100 iterations of PebbleIndex O(running) vs full model.read O(12,016)
+        let iters = 100usize;
+        let t_fast = std::time::Instant::now();
+        for _ in 0..iters {
+            let r = running_threads(&hub).await;
+            std::hint::black_box(r);
+        }
+        let fast_us = t_fast.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t_legacy = std::time::Instant::now();
+        for _ in 0..iters {
+            let m = hub.model().await;
+            let r: Vec<(String, String)> = m.threads.iter().filter(|(_, t)| !t.deleted && t.turn == "running").map(|(id, t)| (id.clone(), t.provider.clone())).collect();
+            std::hint::black_box(r);
+        }
+        let legacy_us = t_legacy.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        eprintln!(
+            "BENCH running_threads(12016 threads, 3 running): pebble={fast_us:.2}us vs model_scan={legacy_us:.2}us (speedup={:.1}x)",
+            legacy_us / fast_us.max(0.01)
+        );
+
+        // 3. found_seen() commits once on initial snapshot, then ZERO times on 5-minute timestamp-only polls
+        let mk_snap = |rev: u64, ts: u64| json!({
+            "version": 1, "revision": rev, "error": "", "default_login": json!({}),
+            "default_allowance": {"provider":"claude","source":"claude-oauth-usage","state":"ok","at":ts,"attempted_at":ts,"windows":[{"scope":"five_hour","used_percent":12.0}]},
+            "default_allowance_codex": {"provider":"codex","source":"codex-app-server","state":"ok","at":ts,"attempted_at":ts,"windows":[{"scope":"codex","used_percent":8.0}]},
+            "profiles": [{
+                "id": "p1", "provider": "claude", "label": "Work", "epoch": 1, "state": "connected",
+                "checkedAt": ts, "identity": {"email": "alex@example.com"},
+                "allowance": {"provider": "claude", "state": "ok", "at": ts, "attempted_at": ts, "windows": [{"scope": "five_hour", "used_percent": 12.0}]}
+            }]
+        });
+        let now = now_ms() / 1000;
+        let mut seen = Seen::new();
+        found_seen(&hub, &None, &mk_snap(1, now - 600), &mut seen).await;
+        let len_after_first = hub.store.len();
+        found_seen(&hub, &None, &mk_snap(2, now - 300), &mut seen).await;
+        found_seen(&hub, &None, &mk_snap(3, now), &mut seen).await;
+        assert_eq!(hub.store.len(), len_after_first, "timestamp-only 5-minute polls must produce zero log commits");
+
         let _ = std::fs::remove_dir_all(&home);
     }
 }

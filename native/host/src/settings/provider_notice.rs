@@ -183,6 +183,12 @@ pub fn override_for_test(hub: &Arc<Hub>, probed_here: bool, models: Value) -> Te
 }
 
 pub async fn for_hub(hub: &Arc<Hub>) -> Option<Notice> {
+    let inventory = hub.setting("accounts.inventory").await.unwrap_or_default();
+    for_hub_with_inventory(hub, &inventory)
+}
+
+/// Evaluate the provider notice using an already-fetched `accounts.inventory` value (no `model.read` lock).
+pub fn for_hub_with_inventory(hub: &Arc<Hub>, inventory: &str) -> Option<Notice> {
     #[cfg(test)]
     let test_override = TEST_MODELS
         .lock()
@@ -202,8 +208,7 @@ pub async fn for_hub(hub: &Arc<Hub>) -> Option<Notice> {
     if !probed_here {
         return None;
     }
-    let inventory = hub.setting("accounts.inventory").await.unwrap_or_default();
-    check(&models, &inventory)
+    check(&models, inventory)
 }
 
 pub async fn send_guard(hub: &Arc<Hub>) -> Option<&'static str> {
@@ -212,6 +217,12 @@ pub async fn send_guard(hub: &Arc<Hub>) -> Option<&'static str> {
 
 pub async fn publish(hub: &Arc<Hub>) {
     let val = for_hub(hub).await.map_or_else(String::new, |n| n.json().to_string());
+    let _ = hub.set_info(INFO_KEY, &val).await;
+}
+
+/// Publish the provider notice using an already-fetched `accounts.inventory` value (avoids a redundant `hub.setting()` call).
+pub async fn publish_with_inventory(hub: &Arc<Hub>, inventory: &str) {
+    let val = for_hub_with_inventory(hub, inventory).map_or_else(String::new, |n| n.json().to_string());
     let _ = hub.set_info(INFO_KEY, &val).await;
 }
 
