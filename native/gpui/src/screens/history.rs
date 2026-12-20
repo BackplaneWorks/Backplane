@@ -278,7 +278,15 @@ fn splice_plan(rows: &[Value], page: &[Value], first: usize, j: usize) -> (usize
     let shared: HashSet<&str> = rows.iter().map(id).collect();
     let last_in_page = page.iter().rposition(|r| shared.contains(id(r))).unwrap_or(j);
     let last = rows.iter().rposition(|r| id(r) == id(&page[last_in_page])).unwrap_or(first);
-    (if j > 0 && first <= 1 { 0 } else { first }, last, last_in_page)
+    // In a page ending at a fold, its header can be the final shared
+    // anchor. Its children are part of the replacement in both directions.
+    // Otherwise the refreshed header opens without any rows, or shuts but
+    // leaves the old children in the list.
+    let through_children = |entries: &[Value], index: usize| {
+        let Some(run) = id(&entries[index]).strip_prefix("fold:") else { return index };
+        index + entries[index + 1..].iter().take_while(|e| e["run"].as_str() == Some(run)).count()
+    };
+    (if j > 0 && first <= 1 { 0 } else { first }, through_children(rows, last), through_children(page, last_in_page))
 }
 /// `splice` and what it changed (as `changed(&rows, &spliced, 0)` says), without copying the rows held: they are moved, and only the stretch the
 /// page replaces is compared. A long thread read far back holds thousands of rows; each page that lands used to copy and compare all of them.
@@ -565,6 +573,20 @@ mod tests {
         assert_eq!(ids(&got)[..2], ["m", "h0"]); assert_eq!(ids(&got)[got.len() - 3..], ["y", "z", "n"]);
         assert_eq!(merge_point(&rows(&held), &rows(&["m", "y", "z", "n"])), Some(202));
     }
+    #[test] fn refreshing_a_page_ending_at_a_fold_adds_and_removes_just_its_children() {
+        let mut shut = rows(&["m", "fold:a", "fold:d", "d", "reply"]);
+        shut[1]["kind"] = json!("fold"); shut[1]["open"] = json!(false);
+        shut[3]["run"] = json!("d");
+        let mut open = shut[..2].to_vec();
+        open[1]["open"] = json!(true);
+        open.push(json!({"id":"a", "run":"a", "tone":"thinking"}));
+        open.push(json!({"id":"b", "run":"a", "tone":"tool"}));
+        let (expanded, _, _) = splice_changed(shut.clone(), open);
+        assert_eq!(ids(&expanded), ["m","fold:a","a","b","fold:d","d","reply"]);
+        let (closed, _, _) = splice_changed(expanded, shut[..2].to_vec());
+        assert_eq!(closed, shut);
+    }
+
     #[test] fn a_mixed_run_has_one_header_even_across_history_blocks() {
         let head = |id: &str, n: usize, thinking: bool, names: &[&str]| json!({"kind":"fold", "id":id, "activity":{
             "calls":n, "thinking":thinking, "steps":0, "steers":0, "names":names }});
