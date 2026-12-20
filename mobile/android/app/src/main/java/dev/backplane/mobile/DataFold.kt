@@ -1,6 +1,6 @@
 package dev.backplane.mobile
 
-// A thread's rows as the desktop draws them: a run of tool calls and design steps is one row, opened with a tap (the hub's present/thread.rs `entries`, whose
+// A thread's rows as the desktop draws them: a run of thoughts, tool calls and design steps is one row, opened with a tap (the hub's present/thread.rs `entries`, whose
 // words test/mobile/fold_labels.json holds this file to: DataFoldTest). The same as the iOS app's DataFold.swift. Pure: entries in, rows out.
 data class DFold(val id: String, val items: List<DEntry>, val label: String, val live: Boolean)
 
@@ -11,7 +11,12 @@ sealed interface DRow {
 }
 
 object DataFold {
-    fun folds(e: DEntry) = e.kind == "tool" || e.kind == "step"
+    fun isThought(e: DEntry) = e.kind == "note" && (e.tone == "thinking" || (e.folds && e.tone.isEmpty()))
+
+    private fun hasContent(e: DEntry) = e.ask != null || e.push != null || e.card.isNotEmpty() ||
+        e.attachments.isNotEmpty() || e.images.isNotEmpty() || e.attached.isNotEmpty() || e.files.isNotEmpty() || e.refs.isNotEmpty()
+
+    fun folds(e: DEntry) = (e.kind == "tool" || e.kind == "step" || isThought(e)) && e.tone != "error" && !hasContent(e)
     private fun calls(n: Int) = "$n tool ${if (n == 1) "call" else "calls"}"
     private fun steps(n: Int) = "$n design ${if (n == 1) "change" else "changes"}"
 
@@ -24,19 +29,23 @@ object DataFold {
 
     fun label(run: List<DEntry>, live: Boolean): String {
         val tools = run.filter { it.kind == "tool" }
-        val d = run.size - tools.size
-        val last = tools.lastOrNull() ?: return steps(d)
-        if (live) {
+        val d = run.count { it.kind == "step" }
+        val parts = mutableListOf<String>()
+        if (run.any(::isThought)) parts += "thinking"
+        if (tools.isNotEmpty()) parts += calls(tools.size)
+        val last = tools.lastOrNull()
+        if (last != null && live && !isThought(run.last())) {
             val name = last.tool?.name ?: ""
             val first = last.text.split('\n').first().take(160).trim()
             val what = if (name == "To-do" || first.isEmpty()) name else first
-            return calls(tools.size) + (if (d == 0) "" else " · " + steps(d)) + " · running: " + what
+            if (d > 0) parts += steps(d)
+            parts += "running: $what"
+        } else {
+            val names = tools.asSequence().mapNotNull { it.tool?.name }.filter { it != "To-do" }.distinct().take(4).toList()
+            if (names.isNotEmpty()) parts += names.take(3).joinToString(", ") + if (names.size > 3) ", …" else ""
+            if (d > 0) parts += steps(d)
         }
-        val names = tools.mapNotNull { it.tool?.name }.filter { it != "To-do" }.distinct()
-        var out = calls(tools.size)
-        if (names.isNotEmpty()) out += " · " + names.take(3).joinToString(", ") + if (names.size > 3) ", …" else ""
-        if (d > 0) out += " · " + steps(d)
-        return out
+        return parts.joinToString(" · ")
     }
 
     /** `running`: the thread's turn runs, so a run at the very end of the thread is still growing. */
@@ -45,7 +54,7 @@ object DataFold {
         // A :stopped message was committed when the turn was interrupted.
         val entries = all.filterNot { e ->
             val partial = e.kind == "assistant" && (e.live || (e.id.startsWith("live:") && !e.id.endsWith(":stopped")))
-            e.agentOnly || partial
+            e.agentOnly || partial || (e.kind == "assistant" && e.text.isBlank() && !hasContent(e))
         }
         val out = ArrayList<DRow>(); var i = 0
         while (i < entries.size) {

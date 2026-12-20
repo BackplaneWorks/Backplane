@@ -8,4 +8,11 @@ seed += [{'$': 'SettingSet', 'key': 'agent.thinking', 'value': 'on', 'at': now +
          {'$': 'ThreadPinned', 'id': 't7', 'pinned': True, 'at': now + 6},
          {'$': 'MessagePosted', 'thread': 't7', 'msg': 'tk0', 'role': 'user', 'text': 'zqshort check the vias before the pour', 'at': now + 6},
          {'$': 'ActivityLogged', 'thread': 't7', 'act': 'tk-th1', 'tone': 'thinking', 'kind': 'thinking', 'summary': THOUGHT, 'at': now + 7},
-         {'$': 'MessagePosted', 'thread': 't7', 'msg': 'tk1', 'role': 'assistant', 'text': 'Three vias under U3 are too close to the pour; I moved them 0.1 mm out.', 'at': now + 8}]
+         {'$': 'ActivityLogged', 'thread': 't7', 'act': 'tk-tool', 'tone': 'tool', 'kind': 'Read', 'summary': 'board.txt', 'at': now + 8},
+         {'$': 'ActivityLogged', 'thread': 't7', 'act': 'tk-th2', 'tone': 'thinking', 'kind': 'thinking', 'summary': 'Check the planes.', 'at': now + 9},
+         {'$': 'TurnChanged', 'thread': 't7', 'state': 'completed', 'at': now + 10},
+         {'$': 'TurnChanged', 'thread': 't7', 'state': 'running', 'at': now + 11},
+         {'$': 'ActivityLogged', 'thread': 't7', 'act': 'tk-th3', 'tone': 'thinking', 'kind': 'thinking', 'summary': 'Verify the updated board.', 'at': now + 12},
+         {'$': 'ActivityLogged', 'thread': 't7', 'act': 'tk-tool2', 'tone': 'tool', 'kind': 'Bash', 'summary': 'git status', 'at': now + 13},
+         {'$': 'MessagePosted', 'thread': 't7', 'msg': 'tk1', 'role': 'assistant', 'text': 'Three vias under U3 are too close to the pour; I moved them 0.1 mm out.', 'at': now + 14},
+         {'$': 'TurnChanged', 'thread': 't7', 'state': 'completed', 'at': now + 15}]

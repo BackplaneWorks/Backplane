@@ -1675,9 +1675,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             items(rows, key = { it.id }) { r ->
                 Box(Modifier.background(if (found == r.id) dcs.primary.copy(alpha = .16f) else Color.Transparent)) {
                 when (r) {
-                    // a thought: folded to its first line, opened with a tap, kept open or shut as a run of tool calls is
-                    is DRow.Entry -> if (r.entry.folds) ThoughtRow(id, r.entry, r.entry.id in openRuns) { openRuns = if (r.entry.id in openRuns) openRuns - r.entry.id else openRuns + r.entry.id } else EntryRow(id, r.entry, goTo = { jump(it, true) }, reply = { DataClient.startReply(id, it) })
-                    is DRow.Fold -> FoldRow(r.fold, r.fold.id in openRuns) { openRuns = if (r.fold.id in openRuns) openRuns - r.fold.id else openRuns + r.fold.id }
+                    is DRow.Entry -> EntryRow(id, r.entry, goTo = { jump(it, true) }, reply = { DataClient.startReply(id, it) })
+                    is DRow.Fold -> FoldRow(id, r.fold, openRuns) { key -> openRuns = if (key in openRuns) openRuns - key else openRuns + key }
                 }
                 }
             }
@@ -1851,13 +1850,19 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
 
 /** A run of tool calls as one line (the desktop's fold row): a tap opens it, each call a line of its own. */
 @Composable
-private fun FoldRow(f: DFold, open: Boolean, toggle: () -> Unit) {
+private fun FoldRow(tid: String, f: DFold, openRuns: Set<String>, toggle: (String) -> Unit) {
+    val open = f.id in openRuns
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).clip(dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).clickable(onClick = toggle).padding(horizontal = 8.dp).testTag("fold.${f.id}"), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).clip(dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).clickable { toggle(f.id) }.padding(horizontal = 8.dp).testTag("fold.${f.id}"), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, if (open) Msg.common_hide else Msg.common_show, tint = dcs.onSurfaceVariant, modifier = Modifier.size(15.dp)); Spacer(Modifier.width(8.dp))
             DMono(Tr.t(f.label), dcs.onSurfaceVariant, 12)
         }
-        if (open) f.items.forEach { ToolRow(it) }
+        if (open) f.items.forEach { e ->
+            if (DataFold.isThought(e)) {
+                val key = "thought:${e.id}"
+                ThoughtRow(tid, e, key in openRuns) { toggle(key) }
+            } else ToolRow(e)
+        }
     }
 }
 

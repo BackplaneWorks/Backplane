@@ -801,6 +801,10 @@ impl Backplane {
                 }
             }
             "fold" => {
+                let Some(label) = crate::screens::history::activity_header(self.data["thread"]["entries"].as_array().unwrap(), ei) else {
+                    return div().size_0().into_any_element()
+                };
+                let text = label.as_str();
                 let value = string(e, "value");
                 self.screens.parts.rows_ctl.push(CtlEntry { id: format!("fold:{id}"), label: text.to_owned(), ctl: Ctl::Fold(value.clone()) });
                 // the label is one clipped line beside the chevron, never wider than the row; the chevron is centred on it

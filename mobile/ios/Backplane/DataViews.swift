@@ -1813,13 +1813,11 @@ struct DataThreadView: View {
                 }
                 ForEach(DataFold.rows(list, running: running)) { r in
                     switch r {
-                    // a thought: folded to its first line, opened with a tap, kept open or shut as a run of tool calls is
-                    case .entry(let e) where e.folds: DataThoughtRow(client: client, thread: id, entry: e, open: Binding(get: { openRuns.contains(e.id) }, set: { if $0 { openRuns.insert(e.id) } else { openRuns.remove(e.id) } })).id(e.id)
                     case .entry(let e): DataEntryRow(client: client, thread: id, entry: e, goTo: { mark = $0; findGo = $0 }, reply: { client.startReply(id, $0) })
                         // the message a find or a search hit went to
                         .background { if mark == e.id { Rectangle().fill(BackplaneDesign.accent.opacity(0.12)).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.accent).frame(width: 2) }.padding(-4).accessibilityElement().accessibilityLabel(Tr.k("ios.thread.marked")).accessibilityIdentifier("data.thread.marked") } }
                         .id(e.id)
-                    case .fold(let f): DataFoldRow(fold: f, open: Binding(get: { openRuns.contains(f.id) }, set: { if $0 { openRuns.insert(f.id) } else { openRuns.remove(f.id) } })).equatable().id("fold:" + f.id)
+                    case .fold(let f): DataFoldRow(client: client, thread: id, fold: f, openRuns: $openRuns).id(r.id)
                     }
                 }
                 if list.isEmpty && client.loadedThreads.contains(id) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(BackplaneDesign.dim).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
@@ -2909,15 +2907,16 @@ private struct DInitialFillObserver: ViewModifier {
     }
 }
 
-struct DataFoldRow: View, Equatable {
+struct DataFoldRow: View {
+    let client: DataClient
+    let thread: String
     let fold: DFold
-    @Binding var open: Bool
-    static func == (lhs: DataFoldRow, rhs: DataFoldRow) -> Bool {
-        lhs.fold == rhs.fold && lhs.open == rhs.open
-    }
+    @Binding var openRuns: Set<String>
+    private var open: Bool { openRuns.contains(fold.id) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Button { open.toggle() } label: {
+            Button { openRuns.formSymmetricDifference([fold.id]) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.dim).frame(width: 12)
                     Text(Tr.t(fold.label)).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
@@ -2925,7 +2924,17 @@ struct DataFoldRow: View, Equatable {
                 }.padding(.horizontal, 10).frame(minHeight: 38).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1)).contentShape(RoundedRectangle(cornerRadius: DRadius.card))
             }
             .buttonStyle(.plain).dChromeCap().accessibilityLabel(streamed(Tr.t(fold.label))).accessibilityValue(Tr.t(open ? "open" : "shut")).accessibilityIdentifier("data.fold." + fold.id)
-            if open { ForEach(fold.items) { DataToolRow(entry: $0) }.padding(.leading, 8) }
+            if open {
+                ForEach(fold.items) { e in
+                    if DataFold.isThought(e) {
+                        let key = "thought:" + e.id
+                        DataThoughtRow(client: client, thread: thread, entry: e, open: Binding(
+                            get: { openRuns.contains(key) },
+                            set: { if $0 { openRuns.insert(key) } else { openRuns.remove(key) } }
+                        ))
+                    } else { DataToolRow(entry: e) }
+                }.padding(.leading, 8)
+            }
         }.accessibilityIdentifier("data.entry.tool")
     }
 }

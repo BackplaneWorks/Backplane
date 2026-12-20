@@ -391,7 +391,7 @@ impl ThreadEntsSnap {
 }
 
 pub(crate) fn fold_member(tone: &str, kind: &str) -> bool {
-    matches!(tone, "tool" | "step") || (tone == "info" && kind == "steer")
+    matches!(tone, "tool" | "step" | "thinking") || (tone == "info" && kind == "steer")
 }
 
 // Bound the payload even for an uninterrupted run of thousands of tools. Align the

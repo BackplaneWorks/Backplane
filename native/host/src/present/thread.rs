@@ -218,7 +218,6 @@ fn tool(e: &Ent) -> bool { !e.msg && crate::model::fold_member(&e.role, &e.akind
 /// A steer's own row (agents/rules.rs `steer_summary`: "Steered: <the message that cut in>"). It is the turn's bookkeeping, not what was said, so it sits in
 /// the run of tool calls around it (or a run of its own), shut until the person opens it (Nov 30: two of them stood whole in Bub's chat and ran off its edge).
 pub(crate) fn is_steer(e: &Ent) -> bool { !e.msg && e.role == "info" && e.akind == "steer" }
-fn steers_label(s: usize) -> String { format!("{} {}", s, if s == 1 { "steer" } else { "steers" }) }
 /// Run.detail: the most of one call's text an open run shows. The log keeps a call's summary (a command, a path, a steer's words), short by its writers'
 /// own cuts; an older or another provider's row may be any size, and a row is laid out whole, so what is past this is counted, not drawn.
 pub const DETAIL_MAX: usize = 4000;
@@ -240,32 +239,38 @@ fn short(k: &str) -> String {
         None => k.to_string() }
 }
 pub(crate) fn shown_name(k: &str) -> String { if todo(k) { "To-do".into() } else if k == "halt" { "Stopped".into() } else { short(k) } } // halt: a turn ended out of memory or context (agents/halt.rs); the phones draw it as a note
-fn calls(n: usize) -> String { format!("{} tool {}", n, if n == 1 { "call" } else { "calls" }) }
 
-fn steps_label(d: usize) -> String { format!("{} design {}", d, if d == 1 { "change" } else { "changes" }) }
-fn is_step(e: &Ent) -> bool { !e.msg && e.role == "step" }
-/// Fold.label / Fold.label.live: the tool calls of a run (its design steps are counted apart)
-pub(crate) fn label(run: &[Ent], live: bool) -> String {
-    let calls_: Vec<&Ent> = run.iter().filter(|e| !is_step(e) && !is_steer(e)).collect();
-    let (n, s) = (calls_.len(), run.iter().filter(|e| is_steer(e)).count()); let d = run.len() - n - s;
-    // the steers of the run are said last, after its calls and design changes ("1 tool call · shell · 2 steers"; alone, "2 steers")
-    let steers = |sep: bool| if s == 0 { String::new() } else { format!("{}{}", if sep { " · " } else { "" }, steers_label(s)) };
-    if n == 0 { return if d == 0 { steers(false) } else { format!("{}{}", steps_label(d), steers(true)) } }
-    if live {
-        let last = calls_[n - 1];
-        let first = last.text.split('\n').next().unwrap_or("").chars().take(160).collect::<String>();
-        let what = if todo(&last.akind) { shown_name(&last.akind) } else { let t = first.trim(); if t.is_empty() { shown_name(&last.akind) } else { t.to_string() } };
-        return format!("{}{}{} · running: {}", calls(n), if d == 0 { String::new() } else { format!(" · {}", steps_label(d)) }, steers(true), what);
+#[path = "../../../activity.rs"]
+mod activity;
+
+/// A thought ends the previous running call. Steps and steers remain separate counts.
+fn summary(run: &[Ent], live: bool) -> activity::Summary {
+    let mut result = activity::Summary::default();
+    let mut current = None;
+    for e in run {
+        match e.role.as_str() {
+            THINK => { result.thinking = true; current = None; }
+            "tool" => {
+                result.calls += 1;
+                current = Some(e);
+                if result.names.len() < 4 && !todo(&e.akind) { result.name(short(&e.akind)); }
+            }
+            "step" => result.steps += 1,
+            _ if is_steer(e) => result.steers += 1,
+            _ => {}
+        }
     }
-    let mut ks: Vec<String> = Vec::new();
-    for e in &calls_ { if todo(&e.akind) { continue } let s = short(&e.akind); if !ks.contains(&s) { ks.push(s) } }
-    let mut out = calls(n);
-    if !ks.is_empty() { out += " · "; out += &ks.iter().take(3).cloned().collect::<Vec<_>>().join(", "); if ks.len() > 3 { out += ", …" } }
-    if d > 0 { out += " · "; out += &steps_label(d) }
-    out += &steers(true);
-    out
+    if let Some(last) = current.filter(|_| live) {
+        let first = last.text.split('\n').next().unwrap_or("").chars().take(160).collect::<String>();
+        result.running = Some(if todo(&last.akind) || first.trim().is_empty() { shown_name(&last.akind) } else { first.trim().to_string() });
+    }
+    result
 }
 
+#[cfg(test)]
+fn label(run: &[Ent], live: bool) -> String { summary(run, live).label() }
+
+fn is_step(e: &Ent) -> bool { !e.msg && e.role == "step" }
 /// Step.base: the design as it was before the edits (a thread's first step taken at a turn's start, or an older record that says only that it is first) is no change
 pub(crate) fn step_base(e: &Ent) -> bool {
     is_step(e) && e.text.contains("\"p\":\"\"") && (e.text.contains("\"w\":\"start\"") || !e.text.contains("\"w\":"))
@@ -536,6 +541,9 @@ fn blank(e: &Ent) -> bool { e.msg && ((e.role == "assistant" && white(&e.text)) 
 fn fold_shown(es: &[Ent]) -> Vec<Ent> {
     let (mut out, mut p, mut noise) = (Vec::new(), String::new(), Noise::default());
     for e in es {
+        // A review card already contains its comments. Their hidden rows
+        // cannot separate two otherwise adjacent activities.
+        if !e.msg && crate::files::kicad::review::in_card(&e.role, &e.akind, &e.text) { continue }
         let b = blank(e);
         if !noise.shown(e.msg, &e.role, &e.akind, &e.text) { continue } // routine bookkeeping, a repeated warning (`Noise`)
         let dup = !e.msg && ((e.akind == "restart" && e.text == "Continuing after the restart" && p.starts_with(CARRY))
@@ -611,22 +619,40 @@ fn entries_w_with_blocks(es: &[Ent], boundary: Option<&str>, running: bool, wait
     // Mob.imgs.seen: the images of the newest 30 replies are found
     let newest_replies: std::collections::HashSet<&str> = es.iter().rev().filter(|e| e.msg && e.role == "assistant").take(30).map(|e| e.id.as_str()).collect();
     let mut out = Vec::new(); let mut i = 0;
+    let mut prior_open = false;
     while i < vis.len() {
         let e = &vis[i];
         if tool(e) {
             let mut j = i + 1; while j < vis.len() && tool(&vis[j]) && boundary != Some(vis[j].id.as_str()) { j += 1 }
             // the turn's newest run is live while the turn runs, follow-ups the person sent after it notwithstanding
             let run = &vis[i..j]; let live = running && vis[j..].iter().all(|e| e.msg && e.role == "user"); let id = &run[0].id;
-            let o = open(id);
-            out.push(json!({"id": format!("fold:{id}"), "kind": "fold", "text": label(run, live), "open": o, "live": live, "value": format!("{}{}", if o { "0" } else { "1" }, id)}));
-            if o { for (k, r) in run.iter().enumerate() { let mut a = act(r, id); if live && k + 1 == run.len() && !is_step(r) && !is_steer(r) { a["now"] = json!(true) } out.push(a) } }
+            // The window keeps block anchors for paging. A new block at the
+            // streaming tail inherits the open state of the preceding block.
+            let continuation = i > 0 && tool(&vis[i - 1]);
+            let o = open(id) || (continuation && prior_open);
+            prior_open = o;
+            let counts = summary(run, live);
+            let mut head = json!({"id": format!("fold:{id}"), "kind": "fold", "text": counts.label(), "open": o, "live": live, "value": format!("{}{}", if o { "0" } else { "1" }, id)});
+            // Only edge runs or a run split by the block boundary can meet
+            // more activity when GPUI lays a new page over the rows it holds.
+            if i == 0 || j == vis.len() || continuation || tool(&vis[j]) { head["activity"] = json!(counts) }
+            out.push(head);
+            if o {
+                for (k, r) in run.iter().enumerate() {
+                    let mut a = if r.role == THINK {
+                        let mut thought = plain_act_with_blocks(r, render_blocks);
+                        thought["run"] = json!(id);
+                        fold_thought_with_blocks(thought, open, render_blocks)
+                    } else { act(r, id) };
+                    if live && k + 1 == run.len() && r.role == "tool" { a["now"] = json!(true) }
+                    out.push(a);
+                }
+            }
             i = j; continue;
         }
         // a zone that cannot be known degrades the time stamps (empty), not the screen
         let c = zone.map(|z| clock(e.at, now, z));
-        // said by the review's card (the person's "Code review" message): not a second time as a line of its own
-        if !e.msg && crate::files::kicad::review::in_card(&e.role, &e.akind, &e.text) { i += 1; continue }
-        if !e.msg { let mut a = plain_act_with_blocks(e, render_blocks); if restart_note(e) { a["text"] = json!(carry_row(c.as_deref().unwrap_or(""))) } out.push(fold_thought_with_blocks(a, open, render_blocks)); i += 1; continue }
+        if !e.msg { let mut a = plain_act_with_blocks(e, render_blocks); if restart_note(e) { a["text"] = json!(carry_row(c.as_deref().unwrap_or(""))) } out.push(a); i += 1; continue }
         if e.role == "user" && e.text.starts_with(CARRY) {
             out.push(json!({"id": e.id, "kind": "act", "tone": "info restart", "label": "restart", "text": carry_row(c.as_deref().unwrap_or(""))}));
         } else if let Some(inc) = incoming_info(&e.id, &e.role, &e.text) {
@@ -739,7 +765,7 @@ fn plain_act_with_blocks(e: &Ent, render_blocks: &dyn Fn(&str, bool) -> Vec<Valu
             if let Some(v) = c.get(src_k).and_then(Value::as_str).filter(|s| !s.is_empty()) { out[dst_k] = json!(v); }
         }
         return out } }
-    let text = if e.akind == "result" && e.text.trim().is_empty() { "The turn ended with an error; the agent gave no reason.".to_string() } else if e.text == e.akind { String::new() } else { e.text.clone() };
+    let text = if e.akind == "result" && e.text.trim().is_empty() { "The turn ended with an error; the agent gave no reason.".to_string() } else if e.role != THINK && e.text == e.akind { String::new() } else { e.text.clone() };
     let tone = if e.akind == "restart" { "info restart".to_string() } else { e.role.clone() };
     // a review act's summary is JSON for the fold (files/rv.rs): the row says it in words ("Comment", "src/a.rs:12-14: why?")
     let rv = e.role == crate::files::kicad::review::TONE;
@@ -754,11 +780,11 @@ fn plain_act_with_blocks(e: &Ent, render_blocks: &dyn Fn(&str, bool) -> Vec<Valu
 }
 /// The tone of a thought the agent sent (agents/lines.rs, codex.rs).
 pub const THINK: &str = "thinking";
-/// Fold.think.open: a thought opens and shuts as a run of tool calls does, by the person's `fold:<id>` choice (shut until opened); `value` is the
-/// `fold` action that flips it, and an open one carries its Markdown `blocks`, drawn as a reply's.
+/// The first thought can also be the run's anchor. Give its Markdown disclosure
+/// a separate choice so opening the thought never toggles its parent.
 fn fold_thought_with_blocks(mut a: Value, open: &dyn Fn(&str) -> bool, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Value {
     if a["folds"] != true { return a }
-    let id = a["id"].as_str().unwrap_or("").to_string(); let o = open(&id);
+    let id = format!("thought:{}", a["id"].as_str().unwrap_or("")); let o = open(&id);
     a["open"] = json!(o); a["value"] = json!(format!("{}{id}", if o { "0" } else { "1" }));
     if o {
         let t = a["text"].as_str().unwrap_or("");
@@ -1981,7 +2007,7 @@ mod tests {
     #[test] fn the_fold_label_table_the_phones_share() {
         let v: Value = serde_json::from_str(include_str!("../../../../test/mobile/fold_labels.json")).unwrap();
         for c in v.as_array().unwrap() {
-            let run: Vec<Ent> = c["rows"].as_array().unwrap().iter().map(|r| Ent { id: "a".into(), msg: false, role: if r["step"] == true { "step".into() } else { "tool".into() }, akind: r["akind"].as_str().unwrap().into(), text: r["text"].as_str().unwrap().into(), at: 1 }).collect();
+            let run: Vec<Ent> = c["rows"].as_array().unwrap().iter().map(|r| Ent { id: "a".into(), msg: false, role: if r["thought"] == true { THINK.into() } else if r["step"] == true { "step".into() } else { "tool".into() }, akind: r["akind"].as_str().unwrap().into(), text: r["text"].as_str().unwrap().into(), at: 1 }).collect();
             for (e, r) in run.iter().zip(c["rows"].as_array().unwrap()) { if !is_step(e) { assert_eq!(shown_name(&e.akind), r["name"].as_str().unwrap()); } }
             assert_eq!(label(&run, c["live"] == true), c["label"].as_str().unwrap());
         }
@@ -1992,7 +2018,7 @@ mod tests {
     fn as_helper(v: &Value) -> Value {
         let mut v = v.clone();
         if let Some(viewer) = v.get_mut("viewer").and_then(Value::as_object_mut) { assert_eq!(viewer.remove("mode").unwrap()["want"], "viewer"); assert!(viewer.get("tiled").is_none()); viewer.remove("runtime"); viewer.remove("rail"); viewer.remove("has"); viewer.remove("layout"); viewer.remove("tiles"); viewer.remove("showToken"); }
-        let fix = |e: &mut Value| { if let Some(h) = e.as_object_mut().and_then(|o| o.remove("hover")) { e["stamp"] = h } if let Some(o) = e.as_object_mut() { o.remove("now"); } };
+        let fix = |e: &mut Value| { if let Some(h) = e.as_object_mut().and_then(|o| o.remove("hover")) { e["stamp"] = h } if let Some(o) = e.as_object_mut() { o.remove("now"); o.remove("activity"); } };
         match &mut v { Value::Array(a) => a.iter_mut().for_each(fix), Value::Object(o) => {
             if let Some(Value::Array(a)) = o.get_mut("entries") { a.iter_mut().for_each(fix) }
             if let Some(Value::Array(asks)) = o.get_mut("asks") {
@@ -2173,21 +2199,65 @@ mod tests {
         assert!(row(true, "").get("unread").is_none() && row(false, "u2").get("unread").is_none(), "read, or the turn over: as any other");
         assert_eq!(row(true, "u")["stamp"], "21:57", "another id in the list is not this one");
     }
-    // #1325 (Fold.think): a thought is a fold of its own: shut until the person opens it, its whole text kept either way, Markdown blocks once open,
-    // the `fold` action's value flipping it; the phones get `folds` on its note
+    // A thought inside the activity drawer keeps its own Markdown disclosure.
     #[test] fn a_thought_folds_and_opens_by_the_persons_choice() {
         let th = Ent { id: "th1".into(), msg: false, role: THINK.into(), akind: THINK.into(), text: "First I check the vias.\n\nThen the **planes**.".into(), at: 1699999001 };
         let es = [m("u", "user", "go", 1699999000), th.clone(), m("a1", "assistant", "done", 1699999002)];
-        let row = |open: bool| entries_w(&es, false, false, "", &|id| open && id == "th1", 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap().into_iter().find(|e| e["id"] == "th1").unwrap();
+        let row = |open: bool| entries_w(&es, false, false, "", &|id| id == "th1" || (open && id == "thought:th1"), 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap().into_iter().find(|e| e["id"] == "th1").unwrap();
         let shut = row(false);
-        assert_eq!((shut["folds"].as_bool(), shut["open"].as_bool(), shut["value"].as_str(), shut["text"].as_str()), (Some(true), Some(false), Some("1th1"), Some(th.text.as_str())), "{shut}");
+        assert_eq!((shut["folds"].as_bool(), shut["open"].as_bool(), shut["value"].as_str(), shut["text"].as_str()), (Some(true), Some(false), Some("1thought:th1"), Some(th.text.as_str())), "{shut}");
         assert!(shut.get("blocks").is_none(), "a shut thought sends no blocks");
         let open = row(true);
-        assert_eq!((open["open"].as_bool(), open["value"].as_str()), (Some(true), Some("0th1")));
+        assert_eq!((open["open"].as_bool(), open["value"].as_str()), (Some(true), Some("0thought:th1")));
         assert_eq!(open["blocks"].as_array().map(|b| b.len()), Some(2), "two paragraphs: {open}");
         let tool = entries_w(&[tl("t1", "Bash", "ls", 1699999001)], false, false, "", &|_| true, 1700000000_000, Some(&Rule::utc()), &|_| 0, 0).unwrap();
         assert!(tool.iter().all(|e| e.get("folds").is_none()), "a tool call is no thought");
         let empty = Ent { text: String::new(), ..th.clone() }; assert!(plain_act(&empty).get("folds").is_none(), "an empty thought has nothing to open");
+    }
+    #[test] fn mixed_activity_stays_one_fold_through_streaming_and_internal_turns() {
+        let thought = |id: &str| Ent { role: THINK.into(), ..tl(id, THINK, "Checking **status**", 1) };
+        let es = [
+            thought("a"), tl("b", "Bash", "pwd", 2), thought("c"), tl("d", "Read", "log", 4),
+            m("blank", "assistant", "  ", 5),
+            Ent { role: "info".into(), ..tl("git", "git", "Snapshot before turn 2: abc123 (work)", 6) },
+            thought("e"), tl("f", "Bash", "ls", 8), thought("g"),
+        ];
+        for end in 1..=es.len() {
+            let rows = shown(&es[..end], true, false);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["id"], "fold:a");
+            assert_eq!(rows[0]["value"], "1a");
+            assert_eq!(rows[0]["open"], false);
+            let open = entries(&es[..end], true, &|id| id == "a", 0, None, &|_| 0, 0).unwrap();
+            assert_eq!(open[0]["value"], "0a");
+            assert_eq!(open[1]["open"], false);
+            assert!(open[1..].iter().all(|r| r["run"] == "a"));
+            if end == 4 { assert_eq!(rows[0]["text"], "thinking · 2 tool calls · running: log") }
+            if end == es.len() {
+                assert_eq!(rows[0]["text"], "thinking · 3 tool calls · Bash, Read");
+                assert!(open.iter().all(|r| r.get("now").is_none()));
+                assert_eq!(open.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), ["fold:a","a","b","c","d","e","f","g"]);
+            }
+        }
+    }
+    #[test] fn paging_a_live_run_keeps_its_children_open_across_the_block_boundary() {
+        let es = [tl("a", "Bash", "pwd", 1), Ent { role: THINK.into(), ..tl("b", THINK, "Checking", 2) }, tl("c", "Read", "log", 3)];
+        let rows = entries_w_with_blocks(&es, Some("b"), true, false, "", &|id| id == "a", 0, None, &|_| 0, 0, &|_, _| vec![]).unwrap();
+        assert_eq!(rows[0]["activity"]["calls"], 1);
+        assert_eq!(rows[2]["activity"]["thinking"], true);
+        assert_eq!(rows[2]["activity"]["calls"], 1);
+        assert_eq!(rows[2]["open"], true);
+        assert_eq!(rows[3]["open"], false);
+        assert_eq!(rows[4]["now"], true);
+    }
+    #[test] fn mixed_folds_stop_at_visible_messages_and_errors() {
+        for middle in [m("boundary", "assistant", "[Report](https://example.com)", 2),
+            m("boundary", "user", "[attachment: /project/result.txt]", 2),
+            Ent { role: "error".into(), ..tl("boundary", "result", "Access denied", 2) }] {
+            let es = [Ent { role: THINK.into(), ..tl("a", THINK, "Checking", 1) }, middle, tl("b", "Bash", "pwd", 3)];
+            let rows = shown(&es, false, false);
+            assert_eq!(rows.iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>(), ["fold:a", "boundary", "fold:b"]);
+        }
     }
     // s03: in an open fold of the running turn, the call that runs is marked
     #[test] fn the_running_call_in_an_open_fold_is_marked() {

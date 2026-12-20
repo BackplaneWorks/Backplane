@@ -13,12 +13,19 @@ struct DSections: Decodable {}   // DataSections.swift's: DataModels only decode
 SW
 $M hs-mac-mini "cd $D && cat > main.swift" <<'SW'
 import Foundation
-struct Row: Decodable { var step: Bool?; var name: String; var text: String }
+struct Row: Decodable { var step: Bool?; var thought: Bool?; var name: String; var text: String }
 struct Case: Decodable { var live: Bool; var rows: [Row]; var label: String }
+func thought(_ id: String, _ text: String) -> DEntry {
+    var e = DEntry(id: id, kind: "note", text: text, at: 1)
+    e.folds = true
+    e.tone = "thinking"
+    return e
+}
 let cases = try JSONDecoder().decode([Case].self, from: Data(contentsOf: URL(fileURLWithPath: "fold_labels.json")))
 var bad = 0
 for c in cases {
     let run: [DEntry] = c.rows.enumerated().map { i, r in
+        if r.thought == true { return thought("a\(i)", r.text) }
         var e = DEntry(id: "a\(i)", kind: r.step == true ? "step" : "tool", text: r.text, at: 1)
         if r.step != true { e.tool = DTool(name: r.name, summary: r.text, state: "done") }
         return e
@@ -39,6 +46,21 @@ let partials = DataFold.rows([
 ], running: true)
 if partials.map(\.id) != ["live:t:42:stopped", "fold:1"] { print("partial replies", partials); bad += 1 }
 if case .fold(let f)? = partials.last, !f.live { print("partial hid the running tool"); bad += 1 }
+// A new internal turn has no visible reply. Every streaming prefix keeps the same anchor.
+var internalNote = DEntry(id: "hidden", kind: "user", text: "resume", at: 4)
+internalNote.agentOnly = true
+let mixed = [thought("a", "Checking"), t("b"), thought("c", "Reading"), t("d"),
+             DEntry(id: "blank", kind: "assistant", text: " ", at: 3), internalNote, thought("e", "Resumed"), t("f")]
+for n in 1...mixed.count {
+    let rows = DataFold.rows(Array(mixed.prefix(n)), running: true)
+    if rows.map(\.id) != ["fold:a"] { print("prefix", n, rows); bad += 1 }
+}
+if case .fold(let f)? = DataFold.rows(mixed, running: false).first, f.items.map(\.id) != ["a","b","c","d","e","f"] { bad += 1 }
+for kind in ["assistant", "user", "ask", "note"] {
+    let boundary = DEntry(id: "visible", kind: kind, text: "See [report](https://example.com)", at: 5)
+    let ids = DataFold.rows(mixed + [boundary, t("g")], running: false).map(\.id)
+    if ids != ["fold:a", "visible", "fold:g"] { print(kind, ids); bad += 1 }
+}
 // a shut thought's line (#1325), held to the desktop's table
 struct Line: Decodable { var text: String; var line: String }
 for l in try JSONDecoder().decode([Line].self, from: Data(contentsOf: URL(fileURLWithPath: "thought_lines.json"))) where DataFold.thoughtLine(l.text) != l.line { print("thought want \(l.line) got \(DataFold.thoughtLine(l.text))"); bad += 1 }

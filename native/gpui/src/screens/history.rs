@@ -2,8 +2,43 @@
 //! it asked for, so the window keeps what it has read here: `merge` lays each new picture of the newest page over the rows held, `splice` lays a
 //! page read for history into them, and `changed` says which rows the timeline's list must measure again. Pages overlap by half, so a page finds
 //! its place by the rows it shares. Pure: no window, no hub.
+use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::{HashMap, HashSet}, ops::Range};
+
+#[path = "../../../activity.rs"]
+mod activity;
+
+/// Adjacent blocks are separate anchors for history overlap, but one disclosure
+/// for the reader. Only children of the open run may intervene.
+pub(crate) fn activity_blocks(rows: &[Value]) -> impl Iterator<Item = &Value> {
+    rows.iter().take_while(|r| r["run"].is_string() || r["activity"].is_object())
+        .filter(|r| r["kind"] == "fold")
+}
+
+/// None for a continuation. Leave old hubs' ordinary headers alone.
+pub(crate) fn activity_header(rows: &[Value], i: usize) -> Option<String> {
+    let head = &rows[i];
+    if head["activity"].is_object() {
+        if i > 0 && (rows[i-1]["run"].is_string() || rows[i-1]["activity"].is_object()) { return None }
+        let mut blocks = activity_blocks(&rows[i..]).peekable();
+        blocks.next();
+        if blocks.peek().is_some() {
+            let Ok(mut total) = activity::Summary::deserialize(&head["activity"]) else { return Some(head["text"].as_str().unwrap_or_default().to_owned()) };
+            for block in blocks {
+                let Ok(part) = activity::Summary::deserialize(&block["activity"]) else { continue };
+                total.thinking |= part.thinking;
+                total.calls += part.calls;
+                total.steps += part.steps;
+                total.steers += part.steers;
+                total.running = part.running;
+                for name in part.names { total.name(name); }
+            }
+            return Some(total.label())
+        }
+    }
+    Some(head["text"].as_str().unwrap_or_default().to_owned())
+}
 
 /// The most rows held for one thread. The list draws only what is on screen, so this bounds memory, not frame time.
 pub const MAX_ROWS: usize = 8192;
@@ -530,6 +565,19 @@ mod tests {
         assert_eq!(ids(&got)[..2], ["m", "h0"]); assert_eq!(ids(&got)[got.len() - 3..], ["y", "z", "n"]);
         assert_eq!(merge_point(&rows(&held), &rows(&["m", "y", "z", "n"])), Some(202));
     }
+    #[test] fn a_mixed_run_has_one_header_even_across_history_blocks() {
+        let head = |id: &str, n: usize, thinking: bool, names: &[&str]| json!({"kind":"fold", "id":id, "activity":{
+            "calls":n, "thinking":thinking, "steps":0, "steers":0, "names":names }});
+        let mut rows = vec![head("fold:a", 80, true, &["Bash", "Read"]), head("fold:b", 20, false, &["Read", "Edit"]),
+            json!({"kind":"assistant","id":"reply"}), head("fold:c", 1, false, &["Write"])];
+        assert_eq!(activity_header(&rows, 0).unwrap(), "thinking · 100 tool calls · Bash, Read, Edit");
+        assert!(activity_header(&rows, 1).is_none());
+        rows.insert(1, json!({"kind":"act","tone":"thinking","run":"a","id":"a","folds":true}));
+        assert_eq!(activity_header(&rows, 0).unwrap(), "thinking · 100 tool calls · Bash, Read, Edit");
+        assert!(activity_header(&rows, 2).is_none());
+        assert_eq!(activity_blocks(&rows).map(id).collect::<Vec<_>>(), ["fold:a", "fold:b"]);
+    }
+
     #[test] fn streaming_a_fold_repaints_without_remeasuring_or_replaying_arrival() {
         let head = |n| json!({"kind":"fold","id":"fold:a","text":format!("{n} calls"),"open":false});
         let mut held = rows(&["prompt"]);

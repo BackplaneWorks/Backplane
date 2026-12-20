@@ -34,7 +34,7 @@ fn white(s: &str) -> bool { s.chars().all(|c| matches!(c, ' ' | '\n' | '\r' | '\
 const NOTES: [&str; 4] = ["The quote is posted in this thread. ", "The quote could not be worked out: ", "The files were not taken: ", "The person chose not to send the files (Not now)."];
 fn note(x: &str) -> bool { NOTES.iter().any(|h| x.starts_with(&format!("[Backplane] {h}"))) }
 /// Fold.blank: a message that shows nothing
-fn blank(e: &E) -> bool { (e.msg && (e.private || (e.role == "assistant" && white(&e.text)) || (e.role == "system" && note(&e.text)))) || (!e.msg && e.kind == "ride" && super::thread::quiet_act(&e.role, &e.kind, &e.text)) }
+fn blank(e: &E) -> bool { (e.msg && (e.private || (e.role == "assistant" && white(&e.text)) || (e.role == "system" && note(&e.text)))) || (!e.msg && (super::thread::quiet_act(&e.role, &e.kind, &e.text) || crate::files::kicad::review::in_card(&e.role, &e.kind, &e.text))) }
 const CARRY: &str = "Backplane restarted while you were working. Continue where you left off.";
 fn api_err(x: &str) -> bool { x.starts_with("API Error") }
 fn told(x: &str) -> bool { x.starts_with(CARRY) }
@@ -65,7 +65,7 @@ fn roles(es: &[E], boundary: Option<&str>, open: &dyn Fn(&str) -> bool) -> Vec<R
     while i < es.len() {
         if tool(&es[i]) {
             let mut j = i + 1; while j < es.len() && tool(&es[j]) && boundary != Some(es[j].id.as_str()) { j += 1 }
-            let o = open(&es[i].id);
+            let o = open(&es[i].id) || matches!(out.last(), Some(Role::Head { open: true, .. } | Role::In { open: true }));
             out.push(Role::Head { id: es[i].id.clone(), open: o });
             for _ in i + 1..j { out.push(Role::In { open: o }) }
             i = j;
@@ -83,7 +83,7 @@ fn spread(es: &[E], rs: Vec<Role>) -> Vec<Role> {
 fn context_roles(es: &[E], rs: Vec<Role>, open: &dyn Fn(&str) -> bool) -> Vec<Role> {
     let (mut out, mut prev) = (Vec::new(), false);
     for (e, r) in es.iter().zip(rs) {
-        let role = match r { Role::Head { id, .. } => { let o = open(&id); Role::Head { id, open: o } } Role::In { open: was } => Role::In { open: if blank(e) { was } else { prev } }, s => s };
+        let role = match r { Role::Head { id, open: was } => Role::Head { open: was || open(&id), id }, Role::In { open: was } => Role::In { open: if blank(e) { was } else { prev } }, s => s };
         prev = match &role { Role::Head { open, .. } => *open, Role::In { .. } => prev, Role::Show => false };
         out.push(role);
     }
@@ -190,7 +190,7 @@ mod tests {
 "#));
         }
         for i in 1..=80 {
-            let (tone, kind) = match i { 2 => ("step", "design"), 3 => ("info", "steer"), _ => ("tool", "shell") };
+            let (tone, kind) = match i { 2 => ("step", "design"), 3 => ("info", "steer"), 4 | 5 => ("thinking", "thinking"), _ => ("tool", "shell") };
             log.push_str(&format!(r#"{{"$":"ActivityLogged","thread":"t","act":"a{i}","tone":"{tone}","kind":"{kind}","summary":"read","at":100}}
 "#));
         }

@@ -159,7 +159,7 @@ describe("chat tool/steer fold drawers (PR #1807 parity)", () => {
         mkTool("t3", "Edit", "b"),
         mkTool("t4", "Grep", "c"),
       ]),
-    ).toBe("4 tool calls · Bash, Read, Edit");
+    ).toBe("4 tool calls · Bash, Read, Edit, …");
   });
 
   test("bounds fold detail to 4000 code points", () => {

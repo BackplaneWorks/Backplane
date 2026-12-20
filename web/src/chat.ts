@@ -152,6 +152,7 @@ export interface EntryItem {
   /** "review": the person's code review from the Diff page; its label is its heading ("Code review · 2 comments on 1 file") */
   card?: string;
   tone?: string;
+  folds?: boolean;
   at: number;
   clientId?: string;
   localState?: "sending" | "queued" | "failed";
@@ -267,9 +268,19 @@ export function isSteerEntry(entry: EntryItem): boolean {
   return /^Steered:\s*/i.test(entry.text || "");
 }
 
-/** Whether an entry folds into a collapsible tool-call / steer drawer. */
+function isThought(entry: EntryItem): boolean {
+  return entry.kind === "note" && (entry.tone === "thinking" || (!entry.tone && entry.folds === true));
+}
+
+function hasContent(entry: EntryItem): boolean {
+  return Boolean(entry.ask || entry.card || entry.push || entry.handoff || entry.images?.length ||
+    entry.attachments?.length || entry.attached?.length || entry.files?.length || entry.refs?.length);
+}
+
+/** Only activity goes in a drawer. A visible card, file or error always breaks the run. */
 export function isFoldableEntry(entry: EntryItem): boolean {
-  return entry.kind === "tool" || entry.kind === "step" || isSteerEntry(entry);
+  if (entry.tone === "error" || entry.tone === "warn" || hasContent(entry)) return false;
+  return entry.kind === "tool" || entry.kind === "step" || isThought(entry) || isSteerEntry(entry);
 }
 
 /** Strip the leading "Steered: " prefix for an open steer row (matching present/thread.rs). */
@@ -294,6 +305,7 @@ export function formatFoldLabel(run: EntryItem[]): string {
 }
 
 interface FoldSummary {
+  thinking: boolean;
   calls: number;
   steps: number;
   steers: number;
@@ -301,26 +313,27 @@ interface FoldSummary {
 }
 
 function addToFold(summary: FoldSummary, e: EntryItem): void {
-  if (isSteerEntry(e)) summary.steers++;
+  if (isThought(e)) summary.thinking = true;
+  else if (isSteerEntry(e)) summary.steers++;
   else if (e.kind === "step") summary.steps++;
   else {
     summary.calls++;
     const name = (e.tool?.name || e.label || "").trim();
-    if (name && summary.kinds.length < 3 && !summary.kinds.includes(name)) summary.kinds.push(name);
+    if (name && name !== "To-do" && summary.kinds.length < 4 && !summary.kinds.includes(name)) summary.kinds.push(name);
   }
 }
 
 function summarizeFold(run: EntryItem[]): FoldSummary {
-  const summary: FoldSummary = { calls: 0, steps: 0, steers: 0, kinds: [] };
+  const summary: FoldSummary = { thinking: false, calls: 0, steps: 0, steers: 0, kinds: [] };
   for (const e of run) addToFold(summary, e);
   return summary;
 }
 
-function foldLabel({ calls, steps, steers, kinds }: FoldSummary): string {
-  const parts: string[] = [];
+function foldLabel({ thinking, calls, steps, steers, kinds }: FoldSummary): string {
+  const parts: string[] = thinking ? ["thinking"] : [];
   if (calls > 0) {
     parts.push(`${calls} ${calls === 1 ? "tool call" : "tool calls"}`);
-    if (kinds.length > 0) parts.push(kinds.join(", "));
+    if (kinds.length > 0) parts.push(kinds.slice(0, 3).join(", ") + (kinds.length > 3 ? ", …" : ""));
   }
   if (steps > 0) {
     parts.push(`${steps} ${steps === 1 ? "design change" : "design changes"}`);
@@ -390,8 +403,10 @@ function attachTimelineCopyHandler(scrollEl: HTMLElement): void {
 function isHiddenEntry(e: EntryItem): boolean {
   // Older hubs may include a provisional assistant entry on open or subscribe.
   if (e.agentOnly || (e.kind === "assistant" && e.live)) return true;
+  if (hasContent(e) || e.tone === "error" || e.tone === "warn") return false;
+  if (e.kind === "assistant" && !e.text?.trim()) return true;
   // Match desktop GPUI: routine git snapshot/repo-init notes are not drawn in the chat timeline.
-  if (e.kind === "note") {
+  if (e.kind === "note" && !isThought(e)) {
     const txt = (e.text || "").trim();
     if (
       txt.startsWith("Made this folder a git repository") ||
@@ -1227,7 +1242,7 @@ export class ChatView {
           const old = tail.run[offset];
           this.entries[idx] = tail.run[offset] = entry;
           if (old.kind !== entry.kind || old.label !== entry.label ||
-              old.tool?.name !== entry.tool?.name || isSteerEntry(old) !== isSteerEntry(entry)) {
+              old.tool?.name !== entry.tool?.name || isThought(old) !== isThought(entry) || isSteerEntry(old) !== isSteerEntry(entry)) {
             tail.summary = summarizeFold(tail.run);
           }
         }
@@ -1597,6 +1612,12 @@ export class ChatView {
           this.entryIndices.set(this.entries[i].id, i);
         }
         const firstId = run[0]?.id || "fold";
+        // Prepending history can extend an already open run to an earlier anchor.
+        if (this.openFolds.size) {
+          for (const e of run) {
+            if (e.id !== firstId && this.openFolds.delete(e.id)) this.openFolds.add(firstId);
+          }
+        }
         rows.push({ kind: "fold", key: `fold:${firstId}`, firstId, run, summary: summarizeFold(run), revision: ++this.foldRevision });
         continue;
       }
@@ -2593,7 +2614,8 @@ export class ChatView {
       list.className = "bp-tool-fold-list";
       list.setAttribute("data-testid", `tool-fold-list-${firstId}`);
       for (const [index, item] of run.entries()) {
-        const steer = isSteerEntry(item);
+        const thought = isThought(item);
+        const steer = !thought && isSteerEntry(item);
         const old = list.childNodes[index] as HTMLElement | undefined;
         const row = old ?? document.createElement("div");
         row.className = "bp-tool-fold-row" + (steer ? " is-steer" : "");
@@ -2601,7 +2623,7 @@ export class ChatView {
 
         const tag = old?.querySelector<HTMLElement>(".bp-tool-fold-tag") ?? document.createElement("span");
         tag.className = "bp-tool-fold-tag";
-        const name = steer
+        const name = thought ? trs("thinking") : steer
           ? "steer"
           : item.kind === "step"
             ? "step"
@@ -2613,10 +2635,23 @@ export class ChatView {
           : item.kind === "step"
             ? item.label || item.text || ""
             : item.text || item.tool?.summary || "";
-        const detail = old?.querySelector<HTMLElement>(".bp-tool-fold-detail") ?? document.createElement("span");
+        const detail = old?.querySelector<HTMLElement>(".bp-tool-fold-detail") ?? document.createElement("div");
         detail.className = "bp-tool-fold-detail";
-        const text = formatFoldDetail(rawDetail);
-        if (detail.textContent !== text) detail.textContent = text;
+        if (thought) {
+          // Keep complete Markdown and clickable links. Appending a call must
+          // not rebuild already visible thoughts or disturb a text selection.
+          const digest = entryTextDigest(item);
+          if (detail.getAttribute("data-thought") !== digest) {
+            detail.replaceChildren(renderMarkdown(rawDetail, {
+              onEditor: this.cb.onEditor, onOpenLink: this.cb.onOpenLink, allowRelativePaths: this.allowsRelativePaths(),
+            }));
+            detail.setAttribute("data-thought", digest);
+          }
+        } else {
+          if (detail.getAttribute("data-thought")) detail.removeAttribute("data-thought");
+          const text = formatFoldDetail(rawDetail);
+          if (detail.textContent !== text) detail.textContent = text;
+        }
 
         if (!old) { row.append(tag, detail); list.appendChild(row); }
         row.querySelector(".bp-open-editor")?.remove();
