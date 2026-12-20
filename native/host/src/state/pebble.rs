@@ -978,7 +978,11 @@ impl PebbleIndex {
                     }
                 }
             }
-            let by = v.get(1..).unwrap_or("");
+            let by = {
+                let mut chars = v.chars();
+                chars.next();
+                chars.as_str()
+            };
             if !by.is_empty() {
                 self.launch_parent.insert(child.to_string(), by.to_string());
                 self.launch_children.entry(by.to_string()).or_default().insert(child.to_string());

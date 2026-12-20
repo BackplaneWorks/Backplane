@@ -136,14 +136,18 @@ pub fn lean_value(k: &str, v: &str) -> String {
 }
 
 #[derive(Clone, Copy)]
-struct TickMemo { state_id: u64, seq: u64, next_due_s: u64 }
+struct TickMemo { state_id: u64, tick_rev: u64, next_due_s: u64 }
+#[derive(Clone, Copy)]
+struct ToldMemo { state_id: u64, told_rev: u64, next_due_s: u64 }
+#[derive(Default)]
+struct TickMemos { tick: Option<TickMemo>, told: Option<ToldMemo> }
 
 /// What `Core::derive` makes of a batch, in log order (see there)
 pub struct Derived { pub core: Vec<Value>, pub end: Vec<Value>, pub marks: Vec<Value>, pub after: Vec<Value>, pub asks: Vec<(String, String)> }
-pub struct Core { pub st: State, tick_memo: std::sync::Mutex<Option<TickMemo>> }
+pub struct Core { pub st: State, tick_memo: std::sync::Mutex<TickMemos> }
 impl Core {
-    pub fn new() -> Core { let mut st = State::new(); st.lean = true; Core { st, tick_memo: std::sync::Mutex::new(None) } }
-    pub fn from_state(st: State) -> Core { Core { st, tick_memo: std::sync::Mutex::new(None) } }
+    pub fn new() -> Core { let mut st = State::new(); st.lean = true; Core { st, tick_memo: std::sync::Mutex::new(TickMemos::default()) } }
+    pub fn from_state(st: State) -> Core { Core { st, tick_memo: std::sync::Mutex::new(TickMemos::default()) } }
     pub fn fold_line(&mut self, l: &str) { self.st.apply_line(l); }
     /// Shared derivation body operating on borrowed `(core, marks)` slices without cloning `core`, `end`, `marks`, or `live`.
     fn derive_parts(&mut self, events: &[Value], core: &[Value], marks: &[Value]) -> (Vec<Value>, Vec<Value>, Vec<(String, String)>) {
@@ -212,22 +216,39 @@ impl Core {
         v
     }
     pub fn tick(&self, now_s: u64) -> Vec<Value> {
-        let (sid, seq) = (self.st.state_id.0, self.st.seq);
+        let (sid, tick_rev, told_rev) = (self.st.state_id.0, self.st.tick_rev, self.st.told_rev);
+        let mut told_memo_due: Option<u64> = None;
         if let Ok(g) = self.tick_memo.lock() {
-            if let Some(m) = g.as_ref() {
-                if m.state_id == sid && m.seq == seq && now_s < m.next_due_s {
+            if let Some(m) = g.tick {
+                if m.state_id == sid && m.tick_rev == tick_rev && now_s < m.next_due_s {
                     return vec![];
+                }
+            }
+            if let Some(tm) = g.told {
+                if tm.state_id == sid && tm.told_rev == told_rev && now_s < tm.next_due_s {
+                    told_memo_due = Some(tm.next_due_s);
                 }
             }
         }
         let (mut v, mut next_due) = autosettle::tick_with_due(&self.st, now_s);
-        let (told_ev, told_due) = turnend::told_prune_with_due(&self.st, now_s);
+        let (told_ev, told_due) = match told_memo_due {
+            Some(due) => (vec![], due),
+            None => {
+                let (ev, due) = turnend::told_prune_with_due(&self.st, now_s);
+                if ev.is_empty() {
+                    if let Ok(mut g) = self.tick_memo.lock() {
+                        g.told = Some(ToldMemo { state_id: sid, told_rev, next_due_s: due });
+                    }
+                }
+                (ev, due)
+            }
+        };
         v.extend(told_ev);
         next_due = next_due.min(told_due);
         v.extend(turnend::input_prune(&self.st, now_s));
         if v.is_empty() {
             if let Ok(mut g) = self.tick_memo.lock() {
-                *g = Some(TickMemo { state_id: sid, seq, next_due_s: next_due });
+                g.tick = Some(TickMemo { state_id: sid, tick_rev, next_due_s: next_due });
             }
         }
         v
@@ -897,6 +918,155 @@ mod tests {
             post += start.elapsed();
         }
         eprintln!("12k threads, 160k settings, 2k tasks, mean over {iters}: tick {:?}, post {:?}", tick / iters, post / iters);
+    }
+
+    #[test]
+    fn tick_rev_and_told_rev_memo_parity_and_isolation() {
+        let mut c = Core::new();
+        c.fold_line(P);
+        c.fold_line(T);
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.version","value":"1","at":1}));
+        c.st.apply(&json!({"$":"SettingSet","key":"settle.personal.minutes","value":"10","at":1}));
+        c.st.apply(&json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"hi","at":100}));
+        c.st.apply(&json!({"$":"MessagePosted","thread":"t1","msg":"a1","role":"assistant","text":"ok","at":101}));
+        c.st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"completed","at":102}));
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.read.t1","value":"a1","at":102}));
+        c.st.apply(&json!({"$":"SettingSet","key":"told.k1000-1","value":"1","at":1000}));
+        // Prime both TickMemo and ToldMemo (t1 due at 102+600=702).
+        assert!(c.tick(500).is_empty());
+        let trev0 = c.st.tick_rev;
+        let told_rev0 = c.st.told_rev;
+
+        // Non-tick settings and events must NOT bump tick_rev or told_rev.
+        for e in [
+            json!({"$":"SettingSet","key":"liveness.t1","value":"{\"at\":501}","at":501}),
+            json!({"$":"SettingSet","key":"tok.1b.t.t1","value":"1/2/3/4/5/6","at":501}),
+            json!({"$":"SettingSet","key":"sidebar.visit.t1","value":"501","at":501}),
+            json!({"$":"SettingSet","key":"summary.at.t1","value":"501","at":501}),
+            json!({"$":"SettingSet","key":"alert.t1","value":"{\"kind\":\"done\"}","at":501}),
+            json!({"$":"ThreadRenamed","id":"t1","title":"New","at":502}),
+            json!({"$":"ThreadOrdered","id":"t1","section":"active","key":"a0","at":502}),
+            json!({"$":"ModesSet","id":"t1","model":"m","runtime":"auto","interaction":"","at":502}),
+        ] {
+            assert!(c.st.apply(&e), "{e}");
+            assert_eq!(c.st.tick_rev, trev0, "non-tick event bumped tick_rev: {e}");
+            assert_eq!(c.st.told_rev, told_rev0, "non-tick event bumped told_rev: {e}");
+            assert_eq!(c.tick(600), c.tick_uncached(600), "{e}");
+        }
+        // Deadline still fires at exact second 702 despite memo.
+        let ev702 = c.tick(702);
+        assert_eq!(ev702, c.tick_uncached(702));
+        assert!(ev702.iter().any(|e| e["$"] == "ThreadSettled" && e["id"] == "t1"), "{ev702:?}");
+
+        // Tick-relevant non-told event bumps tick_rev but NOT told_rev; ToldMemo still fires at exact expiry.
+        c.st.apply(&json!({"$":"ThreadSettled","id":"t1","manual":false,"at":702}));
+        assert_ne!(c.st.tick_rev, trev0);
+        assert_eq!(c.st.told_rev, told_rev0);
+        let told_exp = 1000 + turnend::TOLD_KEEP_S;
+        assert!(c.tick(told_exp).is_empty());
+        assert_eq!(c.tick(told_exp), c.tick_uncached(told_exp));
+        let ev_told = c.tick(told_exp + 1);
+        assert_eq!(ev_told, c.tick_uncached(told_exp + 1));
+        assert!(ev_told.iter().any(|e| e["key"] == "told.k1000-1"), "{ev_told:?}");
+
+        // Adding a told.* setting bumps both tick_rev and told_rev.
+        let tr = c.st.tick_rev;
+        let tlr = c.st.told_rev;
+        c.st.apply(&json!({"$":"SettingSet","key":"told.k2000-1","value":"1","at":2000}));
+        assert_ne!(c.st.tick_rev, tr);
+        assert_ne!(c.st.told_rev, tlr);
+    }
+
+    #[test]
+    fn autosettle_fast_path_parity_worker_personal_unread_report_and_trim() {
+        let mut c = Core::new();
+        c.fold_line(P);
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.version","value":"1","at":1}));
+        c.st.apply(&json!({"$":"SettingSet","key":"settle.idle.minutes","value":"10","at":1}));
+        for id in ["p_read", "p_unread", "run-w1", "run-cold", "w_launched", "w_secret", "w_parent"] {
+            c.st.apply(&json!({"$":"ThreadCreated","id":id,"project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":10}));
+            c.st.apply(&json!({"$":"MessagePosted","thread":id,"msg":format!("u-{id}"),"role":"user","text":"work","at":20}));
+            c.st.apply(&json!({"$":"MessagePosted","thread":id,"msg":format!("a-{id}"),"role":"assistant","text":"done","at":25}));
+            c.st.apply(&json!({"$":"TurnChanged","thread":id,"state":"completed","at":30}));
+        }
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.read.p_read","value":"a-p_read","at":31}));
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.audience.run-w1","value":"worker","at":31}));
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.audience.run-cold","value":"worker","at":31}));
+        c.st.apply(&json!({"$":"ThreadLaunched","id":"w_launched","by":"p_read","report":true,"at":15}));
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.read.w_launched","value":"a-w_launched","at":31}));
+        c.st.apply(&json!({"$":"SettingSet","key":"thread.parent.w_parent","value":"p_read","at":15}));
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.read.w_parent","value":"a-w_parent","at":31}));
+        c.st.apply(&json!({"$":"SettingSet","key":"secret.ask.s1","value":"{\"thread\":\"w_secret\"}","at":25}));
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.read.w_secret","value":"a-w_secret","at":31}));
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.quiet.w_parent","value":"100","at":100}));
+
+        // Check parity across all combinations of settle.done and settle.personal.minutes.
+        for (done, pmin) in [("off", "0"), ("on", "0"), ("off", "5"), ("on", "5")] {
+            c.st.apply(&json!({"$":"SettingSet","key":"settle.done","value":done,"at":35}));
+            c.st.apply(&json!({"$":"SettingSet","key":"settle.personal.minutes","value":pmin,"at":35}));
+            for now in [300, 330, 629, 630, 699, 700, 1000] {
+                assert_eq!(c.tick(now), c.tick_uncached(now), "done={done} pmin={pmin} now={now}");
+            }
+        }
+        // Verify report receipt unblocks w_launched.
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.report.w_launched","value":"35","at":35}));
+        assert_eq!(c.tick(1000), c.tick_uncached(1000));
+        assert!(c.tick(1000).iter().any(|e| e["id"] == "w_launched"));
+        // Verify trim_cold_run_settings keeps PebbleIndex in sync and preserves parity.
+        c.st.trim_cold_run_settings(&["run-cold".into()].into_iter().collect());
+        assert_eq!(c.tick(1000), c.tick_uncached(1000));
+        c.st.rebuild_pebble_index();
+        assert_eq!(c.tick(1000), c.tick_uncached(1000));
+    }
+
+    #[test] #[ignore] fn bench_core_tick_active_candidates() {
+        let mut c = Core::new();
+        c.st.apply(&json!({"$":"SettingSet","key":"autosettle.version","value":"1","at":1}));
+        for i in 0..12_000usize {
+            let id = format!("t{i:05}");
+            let proj = format!("p{:02}", i % 100);
+            c.st.apply(&json!({"$":"ThreadCreated","id":id,"project":proj,"title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":100}));
+            c.st.apply(&json!({"$":"TurnChanged","thread":id,"state":"completed","at":105}));
+            // 8,500 active completed unsettled candidates (matching real checkpoint shape), 3,500 settled.
+            if i >= 8_500 {
+                c.st.apply(&json!({"$":"ThreadSettled","id":id,"manual":false,"at":200}));
+            }
+        }
+        for i in 0..550usize {
+            let tid = format!("tk{i:04}");
+            let p = format!("t{:05}", i % 100);
+            let c_id = format!("t{:05}", 100 + i);
+            c.st.apply(&json!({"$":"TaskDelegated","task":tid,"parent":p,"child":c_id,"depth":1,"at":110}));
+            c.st.apply(&json!({"$":"TaskStateSet","task":tid,"state":"done","summary":"ok","at":120}));
+            c.st.apply(&json!({"$":"TaskDelivered","task":tid,"at":121}));
+        }
+        for i in 0..2_000usize {
+            c.st.apply(&json!({"$":"SettingSet","key":format!("told.k1000-{i}"),"value":"1","at":1000}));
+        }
+        for i in 0..160_000usize {
+            c.st.settings.insert(format!("tok.1b.t.x{i:06}"), "1/2/3/4/5/6".into());
+        }
+        c.st.rebuild_pebble_index();
+        assert!(c.tick(500).is_empty());
+        let iters = 40u32;
+        let mut miss = std::time::Duration::ZERO;
+        let mut hit = std::time::Duration::ZERO;
+        for i in 0..iters {
+            // Non-tick setting churn (liveness.*): hits TickMemo.
+            c.st.apply(&json!({"$":"SettingSet","key":"liveness.t00001","value":i.to_string(),"at":501}));
+            let t = std::time::Instant::now();
+            assert!(std::hint::black_box(c.tick(560)).is_empty());
+            hit += t.elapsed();
+            // Tick-relevant churn (autosettle.quiet.*): full tick miss (with ToldMemo hit).
+            c.st.apply(&json!({"$":"SettingSet","key":"autosettle.quiet.t00001","value":(501 + i).to_string(),"at":501}));
+            let t = std::time::Instant::now();
+            assert!(std::hint::black_box(c.tick(560)).is_empty());
+            miss += t.elapsed();
+        }
+        eprintln!(
+            "12k threads (8.5k active completed), 160k settings, 550 tasks, 2k told, mean over {iters}: memo_hit={:?}, tick_miss={:?}",
+            hit / iters, miss / iters
+        );
     }
 }
 

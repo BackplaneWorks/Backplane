@@ -65,12 +65,12 @@ pub fn told_prune_with_due(st: &State, now: u64) -> (Vec<Value>, u64) {
         };
         return (vec![], next_due);
     }
-    let mut ks: Vec<(String, u64)> = st.settings_prefix("told.").filter_map(|(k, v)| {
+    let mut ks: Vec<(&str, u64)> = st.settings_prefix("told.").filter_map(|(k, v)| {
         let id = k.strip_prefix("told.")?;
         let at = told_stamp(id).unwrap_or_else(|| gnat(&parse_or_null(v), "at", 0));
-        Some((k.clone(), at))
+        Some((k.as_str(), at))
     }).collect();
-    ks.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    ks.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
     let ev = ks.into_iter().enumerate().filter(|(i, (_, at))| *i >= TOLD_MAX || at.saturating_add(TOLD_KEEP_S) < now)
         .map(|(_, (k, _))| json!({"$": "SettingSet", "key": k, "value": "", "at": now})).collect();
     (ev, now)
