@@ -3948,7 +3948,12 @@ mod thread_binding_tests {
     }
     #[test] fn thread_root_binds_the_complete_recorded_thread_and_window() {
         for lean in [false,true] {
-            let (st,p,expected)=fixture(lean);
+            let (st,p,mut expected)=fixture(lean);
+            // The recorded helper predates paging metadata. The last Bash
+            // call is the only fold at a page edge in this thread.
+            let edge=expected["entries"].as_array_mut().unwrap().last_mut().unwrap();
+            assert_eq!(edge["text"], "1 tool call · Bash");
+            edge["activity"]=json!({"thinking":false,"calls":1,"steps":0,"steers":0,"names":["Bash"],"running":null});
             let out=recent(&st,&p).expect("plain thread root is supported");
             // the Allowance chip's text (keys.rs `allowance`), the picker's other agents (`pickerAgents`) and the masked box and the composer's commands (`secretBox`, `commands`; `btw` is the helper's own key) are Backplane's own: the recorded helper reply has no such keys
             let bare=|mut t:Value|{ assert!(t["viewer"].get("tiled").is_none()); t["viewer"].as_object_mut().unwrap().remove("runtime"); assert_eq!(t["viewer"].as_object_mut().unwrap().remove("mode").unwrap()["want"], "viewer"); assert!(t["viewer"].as_object_mut().unwrap().remove("rail").unwrap().is_array()); assert!(t["viewer"].as_object_mut().unwrap().remove("has").unwrap().is_object()); assert!(t["viewer"].as_object_mut().unwrap().remove("layout").unwrap().is_object()); assert!(t["viewer"].as_object_mut().unwrap().remove("tiles").unwrap().is_object()); assert_eq!(t["viewer"].as_object_mut().unwrap().remove("showToken").unwrap(), true); for k in ["allowance","combo","pickerAgents","secretBox","commands","project","subView","planOnce","planMode","review","unanswered","budget","quota","mechView"] { t.as_object_mut().unwrap().remove(k); } t["picker"]=crate::present::keys::as_helper(&t["picker"]); t };
