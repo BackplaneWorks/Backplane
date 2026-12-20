@@ -1284,6 +1284,7 @@ impl DeferredEntries {
     pub fn with_tail(base_id: u64, base: std::sync::Arc<Value>, tail: Vec<std::sync::Arc<Value>>) -> Self {
         Self { base_id, base: std::sync::Arc::new(std::sync::Arc::unwrap_or_clone(base).into()), tail }
     }
+    pub fn base_hot(&self) -> crate::retained::PackedRef<'_> { self.base.get_hot() }
     pub fn materialize(&self) -> Value { self.materialize_cow().into_owned() }
     pub fn materialize_cow(&self) -> std::borrow::Cow<'_, Value> {
         let mut base = self.base.get();
@@ -1432,26 +1433,57 @@ struct ProcessedBlocksKey {
     rel_roots_h: u64,
 }
 
+const PROCESSED_HOT_CAP: usize = 128;
+const PROCESSED_HOT_BYTES: usize = 2 << 20;
+const PROCESSED_HOT_ITEM_MAX: usize = 512 << 10;
+
 #[derive(Default)]
-struct ProcessedBlocksCache(crate::retained::Cache<ProcessedBlocksKey, (std::sync::Arc<[u8]>, bool, std::time::Instant), 512, { 512 << 10 }>);
+struct ProcessedBlocksCache {
+    /// Bounded hot-decoded tier (cleared by `crate::retained::release_buffers()` / `trim_when_idle()`)
+    /// so active/streaming pages avoid repeating `serde_json::from_slice` on unchanged entries during
+    /// `TimelineCache` misses.
+    hot: crate::retained::Cache<ProcessedBlocksKey, (Vec<Value>, bool, std::time::Instant), PROCESSED_HOT_CAP, PROCESSED_HOT_BYTES>,
+    /// Compact cold byte tier kept across idle trims.
+    cold: crate::retained::Cache<ProcessedBlocksKey, (std::sync::Arc<[u8]>, bool, std::time::Instant), 512, { 512 << 10 }>,
+}
 
 impl ProcessedBlocksCache {
-    fn get(&mut self, key: ProcessedBlocksKey) -> Option<(std::sync::Arc<[u8]>, bool)> {
-        let (blocks, io, _) = self.0.get_if(key, |(_, io, at)| !io || at.elapsed() < TIMELINE_IO_TTL)?;
+    fn get_hot(&mut self, key: ProcessedBlocksKey) -> Option<(Vec<Value>, bool)> {
+        let (blocks, io, _) = self.hot.get_if(key, |(_, io, at)| !io || at.elapsed() < TIMELINE_IO_TTL)?;
         Some((blocks, io))
     }
-    fn put(&mut self, key: ProcessedBlocksKey, bytes: Option<Vec<u8>>, has_timed_io: bool, at: std::time::Instant) {
-        self.0.evict(&key);
+    fn get_cold(&mut self, key: ProcessedBlocksKey) -> Option<(std::sync::Arc<[u8]>, bool, std::time::Instant)> {
+        self.cold.get_if(key, |(_, io, at)| !io || at.elapsed() < TIMELINE_IO_TTL)
+    }
+    fn put_hot(&mut self, key: ProcessedBlocksKey, blocks: Vec<Value>, weight: usize, has_timed_io: bool, at: std::time::Instant) {
+        self.hot.evict(&key);
+        let cost = key.len.max(weight);
+        if cost <= PROCESSED_HOT_ITEM_MAX {
+            self.hot.put(key, (blocks, has_timed_io, at), cost);
+        }
+    }
+    fn put_cold(&mut self, key: ProcessedBlocksKey, bytes: Option<Vec<u8>>, has_timed_io: bool, at: std::time::Instant) {
+        self.cold.evict(&key);
         if let Some(bytes) = bytes {
             let cost = key.len.max(bytes.len() + 32);
             if cost <= 512 << 10 {
-                self.0.put(key, (bytes.into(), has_timed_io, at), cost);
+                self.cold.put(key, (bytes.into(), has_timed_io, at), cost);
             }
         }
     }
 }
 
 presenter_cache!(processed_blocks_cache: ProcessedBlocksCache = ProcessedBlocksCache::default());
+
+/// Release the hot-decoded `ProcessedBlocksCache` tier (called by `crate::retained::release_buffers()`
+/// / `trim_when_idle()`), keeping the compact cold byte tier intact.
+pub(crate) fn release_hot_processed_blocks() {
+    let old = {
+        let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut g.hot)
+    };
+    drop(old);
+}
 
 fn processed_blocks(
     text: &str,
@@ -1472,9 +1504,22 @@ fn processed_blocks(
         unbound,
         rel_roots_h,
     };
-    let cached = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner()).get(key);
-    if let Some((bytes, io)) = cached {
-        if let Ok(blocks) = serde_json::from_slice(&bytes) { return (blocks, io); }
+    let cold_hit = {
+        let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = g.get_hot(key) {
+            return hit;
+        }
+        g.get_cold(key)
+    };
+    if let Some((bytes, io, at)) = cold_hit {
+        if let Ok(blocks) = serde_json::from_slice::<Vec<Value>>(&bytes) {
+            let weight = crate::json_budget::array_weight(&blocks);
+            if text.len().max(weight) <= PROCESSED_HOT_ITEM_MAX {
+                let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
+                g.put_hot(key, blocks.clone(), weight, io, at);
+            }
+            return (blocks, io);
+        }
     }
     // The processed cache owns these nodes. Going through md_blocks would
     // retain a second, unfiltered tree for every entry presented on desktop.
@@ -1484,10 +1529,16 @@ fn processed_blocks(
     }
     let io = filter_blocks(&mut b);
     {
-        let bytes = (text.len() <= 512 << 10 && crate::json_budget::array_weight(&b) <= 512 << 10)
+        let weight = crate::json_budget::array_weight(&b);
+        let now = std::time::Instant::now();
+        let bytes = (text.len() <= 512 << 10 && weight <= 512 << 10)
             .then(|| serde_json::to_vec(&b).ok()).flatten();
+        let hot_clone = (text.len().max(weight) <= PROCESSED_HOT_ITEM_MAX).then(|| b.clone());
         let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
-        g.put(key, bytes, io, std::time::Instant::now());
+        if let Some(hc) = hot_clone {
+            g.put_hot(key, hc, weight, io, now);
+        }
+        g.put_cold(key, bytes, io, now);
     }
     (b, io)
 }
@@ -1994,6 +2045,47 @@ mod tests {
         cache.put(key, 1, &nodes);
         assert!(cache.get(key).is_none());
         assert_eq!(cache.len(), 0);
+    }
+    #[test]
+    fn processed_blocks_hot_tier_hits_and_clears_on_release_buffers() {
+        clear_timeline_cache_for_test();
+        let text = "## Heading\n\nSome **bold** text and `code` for hot-tier verification.";
+        let filter_calls = std::cell::Cell::new(0usize);
+        let filter = |_b: &mut Vec<Value>| -> bool {
+            filter_calls.set(filter_calls.get() + 1);
+            false
+        };
+        let (b1, io1) = processed_blocks(text, false, "", 0, true, 0, &filter);
+        assert!(!io1);
+        assert_eq!(filter_calls.get(), 1);
+        {
+            let g = processed_blocks_cache().lock().unwrap();
+            assert_eq!(g.hot.len(), 1, "miss must populate hot tier");
+            assert_eq!(g.cold.len(), 1, "miss must populate cold byte tier");
+        }
+        // Second call hits hot tier directly without re-running markdown/filter
+        let (b2, io2) = processed_blocks(text, false, "", 0, true, 0, &filter);
+        assert_eq!(b1, b2);
+        assert_eq!(io1, io2);
+        assert_eq!(filter_calls.get(), 1);
+
+        // release_buffers() clears hot tier while preserving compact cold tier
+        crate::retained::release_buffers();
+        {
+            let g = processed_blocks_cache().lock().unwrap();
+            assert_eq!(g.hot.len(), 0, "release_buffers() must clear hot tier");
+            assert_eq!(g.cold.len(), 1, "release_buffers() must keep cold byte tier");
+        }
+
+        // Third call decodes from cold tier and promotes back to hot tier without re-running filter
+        let (b3, io3) = processed_blocks(text, false, "", 0, true, 0, &filter);
+        assert_eq!(b1, b3);
+        assert_eq!(io1, io3);
+        assert_eq!(filter_calls.get(), 1);
+        {
+            let g = processed_blocks_cache().lock().unwrap();
+            assert_eq!(g.hot.len(), 1, "cold hit must promote back into hot tier");
+        }
     }
     #[test] fn a_handoff_is_a_card_and_its_message_is_the_agents() {
         let card = json!({"from":"t1","title":"First","note":"n","summary":"Routing.","refs":[{"kind":"thread","label":"First","url":"backplane://thread/t1","thread":"t1"}]});

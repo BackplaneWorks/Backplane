@@ -211,17 +211,150 @@ pub fn rel_exists_in_roots(roots: &[&str], href: &str) -> bool {
     false
 }
 
-/// Short-TTL (10 s) cached wrapper around `rel_exists_in_roots` for hot presentation paths (`present.timeline`),
-/// avoiding repeated synchronous `stat` / `find_named` directory walks on every `view.update`.
-pub fn rel_exists_in_roots_cached(roots: &[&str], href: &str) -> bool {
-    use std::{
-        collections::HashMap,
-        hash::{Hash, Hasher},
-        sync::{Mutex, OnceLock},
-        time::{Duration, Instant},
+/// Collect all design filenames (`!design_kind(name).is_empty()`) reachable via the exact same
+/// 5-level BFS traversal as `find_named`, so multiple bare design-file checks in one root share a single walk.
+fn scan_design_names(root: &str) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    if root.is_empty() { return names; }
+    let mut level = vec![std::path::PathBuf::from(root)];
+    for _ in 0..5 {
+        let mut next = vec![];
+        for d in level {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            let mut es: Vec<_> = rd.flatten().collect();
+            es.sort_by_key(|e| e.file_name());
+            for e in es {
+                let n = e.file_name().to_string_lossy().to_string();
+                let Ok(ft) = e.file_type() else { continue };
+                if ft.is_file() && !design_kind(&n).is_empty() {
+                    names.insert(n);
+                } else if ft.is_dir() && !n.starts_with('.') && !matches!(n.as_str(), "target" | "node_modules" | "build" | "backup" | "backups") {
+                    next.push(e.path());
+                }
+            }
+            if next.len() > 400 { next.truncate(400); }
+        }
+        level = next;
+    }
+    names
+}
+
+enum RelRefreshJob {
+    Rel { key: u64, roots: Vec<String>, href: String },
+    RootDesigns { root: String },
+}
+
+static REL_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, (std::time::Instant, bool)>>> = std::sync::OnceLock::new();
+static REL_INFLIGHT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u64>>> = std::sync::OnceLock::new();
+static ROOT_DESIGNS_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, std::sync::Arc<std::collections::HashSet<String>>)>>> = std::sync::OnceLock::new();
+static ROOT_DESIGNS_INFLIGHT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+static REL_REFRESH_TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<RelRefreshJob>> = std::sync::OnceLock::new();
+
+fn rel_refresh_tx() -> &'static std::sync::mpsc::SyncSender<RelRefreshJob> {
+    REL_REFRESH_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<RelRefreshJob>(256);
+        let _ = std::thread::Builder::new()
+            .name("bp-md-rel-swr".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    match job {
+                        RelRefreshJob::Rel { key, roots, href } => {
+                            let refs: Vec<&str> = roots.iter().map(String::as_str).collect();
+                            let fresh = rel_exists_in_roots(&refs, &href);
+                            let cache = REL_CACHE.get_or_init(Default::default);
+                            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+                            if g.len() > 4096 {
+                                g.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(90));
+                                if g.len() > 4096 { g.clear(); }
+                            }
+                            g.insert(key, (std::time::Instant::now(), fresh));
+                            drop(g);
+                            REL_INFLIGHT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                        }
+                        RelRefreshJob::RootDesigns { root } => {
+                            let set = std::sync::Arc::new(scan_design_names(&root));
+                            let cache = ROOT_DESIGNS_CACHE.get_or_init(Default::default);
+                            let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+                            if g.len() > 256 {
+                                g.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(90));
+                                if g.len() > 256 { g.clear(); }
+                            }
+                            g.insert(root.clone(), (std::time::Instant::now(), set));
+                            drop(g);
+                            ROOT_DESIGNS_INFLIGHT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&root);
+                        }
+                    }
+                }
+            });
+        tx
+    })
+}
+
+fn root_has_design_cached(root: &str, name: &str, ttl: std::time::Duration) -> bool {
+    let cache = ROOT_DESIGNS_CACHE.get_or_init(Default::default);
+    if let Some((at, set)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(root).cloned() {
+        if at.elapsed() >= ttl {
+            let inflight = ROOT_DESIGNS_INFLIGHT.get_or_init(Default::default);
+            if inflight.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_string()) {
+                if rel_refresh_tx().try_send(RelRefreshJob::RootDesigns { root: root.to_string() }).is_err() {
+                    inflight.lock().unwrap_or_else(|e| e.into_inner()).remove(root);
+                }
+            }
+        }
+        return set.contains(name);
+    }
+    let set = std::sync::Arc::new(scan_design_names(root));
+    let found = set.contains(name);
+    let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() > 256 {
+        g.retain(|_, (at, _)| at.elapsed() < ttl.saturating_mul(3));
+        if g.len() > 256 { g.clear(); }
+    }
+    g.insert(root.to_string(), (std::time::Instant::now(), set));
+    found
+}
+
+fn rel_exists_in_roots_with_design_cache(roots: &[&str], href: &str, ttl: std::time::Duration) -> bool {
+    let h = href.trim();
+    if h.is_empty() || h.contains(['\0', '\n']) || h.contains("://") { return false }
+    let no_line = strip_line_suffix(h);
+    let no_frag = no_line.split(['?', '#']).next().unwrap_or(no_line);
+    let decoded = refs::unpct(no_frag);
+    let normalized = if cfg!(windows) && decoded.contains('\\') {
+        std::borrow::Cow::Owned(decoded.replace('\\', "/"))
+    } else {
+        std::borrow::Cow::Borrowed(decoded.as_str())
     };
-    const TTL: Duration = Duration::from_secs(10);
-    static CACHE: OnceLock<Mutex<HashMap<u64, (Instant, bool)>>> = OnceLock::new();
+    let rel = normalized.trim_start_matches("./");
+    let safe_rel = !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.starts_with('\\')
+        && !rel.contains('\0')
+        && rel.split(['/', '\\']).all(|p| p != "..")
+        && !(cfg!(windows) && rel.contains(':'));
+    if !safe_rel { return false }
+    for r in roots {
+        if !r.is_empty() && std::path::Path::new(r).join(rel).is_file() { return true }
+    }
+    if !rel.contains('/') && !design_kind(rel).is_empty() {
+        for r in roots {
+            if !r.is_empty() && root_has_design_cached(r, rel, ttl) { return true }
+        }
+    }
+    false
+}
+
+/// Stale-while-revalidate (30 s fresh TTL) cached wrapper around `rel_exists_in_roots` for hot
+/// presentation paths (`present.timeline`). Cold lookups resolve accurately (sharing a per-root
+/// bare-design-file index); stale hits return immediately and refresh asynchronously in the background
+/// so `lock.hold.state.read` never stalls on synchronous `read_dir` walks.
+pub fn rel_exists_in_roots_cached(roots: &[&str], href: &str) -> bool {
+    rel_exists_in_roots_cached_with_ttl(roots, href, std::time::Duration::from_secs(30))
+}
+
+#[doc(hidden)]
+pub fn rel_exists_in_roots_cached_with_ttl(roots: &[&str], href: &str, ttl: std::time::Duration) -> bool {
+    use std::hash::{Hash, Hasher};
     let key = {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         roots.len().hash(&mut h);
@@ -232,20 +365,37 @@ pub fn rel_exists_in_roots_cached(roots: &[&str], href: &str) -> bool {
         href.hash(&mut h);
         h.finish()
     };
-    let cache = CACHE.get_or_init(Default::default);
+    let cache = REL_CACHE.get_or_init(Default::default);
     if let Some(&(at, ok)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        if at.elapsed() < TTL {
-            return ok;
+        if at.elapsed() >= ttl {
+            let inflight = REL_INFLIGHT.get_or_init(Default::default);
+            if inflight.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+                let job = RelRefreshJob::Rel {
+                    key,
+                    roots: roots.iter().map(|r| (*r).to_string()).collect(),
+                    href: href.to_string(),
+                };
+                if rel_refresh_tx().try_send(job).is_err() {
+                    inflight.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                }
+            }
         }
+        return ok;
     }
-    let ok = rel_exists_in_roots(roots, href);
+    let ok = rel_exists_in_roots_with_design_cache(roots, href, ttl);
     let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
     if g.len() > 4096 {
-        g.retain(|_, (at, _)| at.elapsed() < TTL);
+        g.retain(|_, (at, _)| at.elapsed() < ttl.saturating_mul(3));
         if g.len() > 4096 { g.clear(); }
     }
-    g.insert(key, (Instant::now(), ok));
+    g.insert(key, (std::time::Instant::now(), ok));
     ok
+}
+
+#[cfg(test)]
+pub fn clear_rel_cache_for_test() {
+    if let Some(c) = REL_CACHE.get() { c.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+    if let Some(c) = ROOT_DESIGNS_CACHE.get() { c.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
 }
 
 /// Remove relative `file: true` links from rendered Markdown nodes when `allow_rel(href)` returns `false`,
@@ -633,5 +783,57 @@ mod tests {
         filter_file_links(&mut nodes, &|_| false);
         let s = serde_json::to_string(&nodes).unwrap();
         assert!(s.contains(&format!(r#"{{"tag":"img","kids":[],"src":"/s/{tok}/chart.png","alt":"chart"}}"#)), "{s}");
+    }
+
+    #[test]
+    fn rel_exists_in_roots_cached_swr_refreshes_in_background() {
+        clear_rel_cache_for_test();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("bp-md-swr-test-{}-{nonce}", std::process::id()));
+        let sub = dir.join("boards").join("b1");
+        std::fs::create_dir_all(&sub).unwrap();
+        let a_file = dir.join("a.txt");
+        let m_file = dir.join("missing.txt");
+        let sch_file = sub.join("main.kicad_sch");
+        std::fs::write(&a_file, "ok").unwrap();
+        std::fs::write(&sch_file, "(kicad_sch)").unwrap();
+
+        let root_str = dir.to_string_lossy().to_string();
+        let roots = [root_str.as_str()];
+        let short_ttl = std::time::Duration::from_millis(5);
+
+        // 1. Cold lookups resolve accurately (including bare design file via per-root index)
+        assert!(rel_exists_in_roots_cached_with_ttl(&roots, "a.txt", short_ttl));
+        assert!(!rel_exists_in_roots_cached_with_ttl(&roots, "missing.txt", short_ttl));
+        assert!(rel_exists_in_roots_cached_with_ttl(&roots, "main.kicad_sch", short_ttl));
+        assert!(!rel_exists_in_roots_cached_with_ttl(&roots, "absent.step", short_ttl));
+
+        // 2. Mutate filesystem: remove a.txt, create missing.txt
+        std::fs::remove_file(&a_file).unwrap();
+        std::fs::write(&m_file, "now-here").unwrap();
+
+        // Within long TTL, cached values are served without disk I/O
+        assert!(rel_exists_in_roots_cached_with_ttl(&roots, "a.txt", std::time::Duration::from_secs(30)));
+        assert!(!rel_exists_in_roots_cached_with_ttl(&roots, "missing.txt", std::time::Duration::from_secs(30)));
+
+        // 3. Wait past short TTL: first call returns stale value immediately and triggers SWR refresh
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        assert!(rel_exists_in_roots_cached_with_ttl(&roots, "a.txt", short_ttl), "stale hit returns prior value immediately");
+        assert!(!rel_exists_in_roots_cached_with_ttl(&roots, "missing.txt", short_ttl), "stale hit returns prior value immediately");
+
+        // 4. Background worker updates the cache shortly after
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut refreshed = false;
+        while std::time::Instant::now() < deadline {
+            let a_now = rel_exists_in_roots_cached_with_ttl(&roots, "a.txt", std::time::Duration::from_secs(30));
+            let m_now = rel_exists_in_roots_cached_with_ttl(&roots, "missing.txt", std::time::Duration::from_secs(30));
+            if !a_now && m_now {
+                refreshed = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(refreshed, "SWR background worker must refresh stale entries");
     }
 }

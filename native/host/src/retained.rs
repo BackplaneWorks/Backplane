@@ -160,6 +160,7 @@ pub(crate) fn release_buffers() {
     let buffers = std::mem::take(&mut *POOL.lock().unwrap_or_else(|e| e.into_inner()));
     drop(buffers);
     release_hot_packed();
+    crate::present::thread::release_hot_processed_blocks();
 }
 
 // Bounded hot-decoded tier for active sidebar/snap Packed values so view.delta
