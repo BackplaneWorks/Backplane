@@ -480,6 +480,8 @@ impl WaylandClient {
             }
         });
 
+        let gpu_context = BladeContext::new().expect("Unable to init GPU context");
+
         let event_loop = EventLoop::<WaylandClientStatePtr>::try_new().unwrap();
 
         let (common, main_receiver) = LinuxCommon::new(event_loop.get_signal());
@@ -497,8 +499,6 @@ impl WaylandClient {
                 }
             })
             .unwrap();
-
-        let gpu_context = BladeContext::new().expect("Unable to init GPU context");
 
         let seat = seat.unwrap();
         let globals = Globals::new(

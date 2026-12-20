@@ -912,51 +912,239 @@ pub(crate) fn trim_allocator() {
     }
 }
 
-/// Choose a hardware Vulkan ICD path on Linux from detected PCI vendor IDs + available ICD manifests,
+/// Whether an ICD manifest filename architecture tag (e.g. `x86_64`, `i686`, `aarch64`) matches `target_arch`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn vulkan_icd_arch_matches(tag: &str, target_arch: &str) -> bool {
+    match target_arch {
+        "x86_64" => tag.eq_ignore_ascii_case("x86_64") || tag.eq_ignore_ascii_case("amd64"),
+        "aarch64" => tag.eq_ignore_ascii_case("aarch64") || tag.eq_ignore_ascii_case("arm64"),
+        "x86" => {
+            tag.eq_ignore_ascii_case("x86")
+                || tag.eq_ignore_ascii_case("i686")
+                || tag.eq_ignore_ascii_case("i586")
+                || tag.eq_ignore_ascii_case("i486")
+                || tag.eq_ignore_ascii_case("i386")
+        }
+        "arm" => {
+            tag.eq_ignore_ascii_case("arm")
+                || tag.eq_ignore_ascii_case("armv6l")
+                || tag.eq_ignore_ascii_case("armv7")
+                || tag.eq_ignore_ascii_case("armv7l")
+                || tag.eq_ignore_ascii_case("armv7h")
+                || tag.eq_ignore_ascii_case("armv7hl")
+                || tag.eq_ignore_ascii_case("armhf")
+                || tag.eq_ignore_ascii_case("armel")
+        }
+        "powerpc64" => {
+            tag.eq_ignore_ascii_case("powerpc64")
+                || tag.eq_ignore_ascii_case("ppc64le")
+                || tag.eq_ignore_ascii_case("ppc64")
+        }
+        other => tag.eq_ignore_ascii_case(other),
+    }
+}
+
+/// Rank a Vulkan ICD manifest path for `prefix` (`nvidia_icd`, `radeon_icd`, `intel_icd`) on `target_arch`:
+/// - `Some(0)` for an explicit current-arch manifest (e.g. `nvidia_icd.x86_64.json` on `x86_64`)
+/// - `Some(1)` for a plain archless manifest (e.g. `nvidia_icd.json`)
+/// - `None` for foreign-arch manifests (e.g. `nvidia_icd.i686.json` on `x86_64`) or unrelated files.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn vulkan_icd_match_tier(path: &str, prefix: &str, target_arch: &str) -> Option<u8> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let stem = name.strip_suffix(".json")?;
+    if stem == prefix {
+        return Some(1);
+    }
+    let tag = stem.strip_prefix(prefix)?.strip_prefix('.')?;
+    if !tag.is_empty() && vulkan_icd_arch_matches(tag, target_arch) {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn vulkan_icd_dir_priority(path: &str) -> u8 {
+    if path.starts_with("/etc/vulkan/icd.d/") {
+        0
+    } else if path.starts_with("/usr/share/vulkan/icd.d/") {
+        1
+    } else {
+        2
+    }
+}
+
+/// Check whether an ELF header's class (32/64-bit) and `e_machine` match `target_arch`.
+/// Non-ELF inputs (e.g. linker scripts) return `true` so we never false-reject them.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn elf_header_matches_arch(header: &[u8], target_arch: &str) -> bool {
+    if header.len() < 20 || &header[0..4] != b"\x7fELF" {
+        return true;
+    }
+    let ei_class = header[4]; // 1 = ELFCLASS32, 2 = ELFCLASS64
+    let ei_data = header[5]; // 1 = ELFDATA2LSB, 2 = ELFDATA2MSB
+    let e_machine = match ei_data {
+        1 => u16::from_le_bytes([header[18], header[19]]),
+        2 => u16::from_be_bytes([header[18], header[19]]),
+        _ => return false,
+    };
+    match target_arch {
+        "x86_64" => ei_class == 2 && e_machine == 62,
+        "aarch64" => ei_class == 2 && e_machine == 183,
+        "x86" => ei_class == 1 && e_machine == 3,
+        "arm" => ei_class == 1 && e_machine == 40,
+        "riscv64" => ei_class == 2 && e_machine == 243,
+        "powerpc64" => ei_class == 2 && e_machine == 21,
+        "s390x" => ei_class == 2 && e_machine == 22,
+        "loongarch64" => ei_class == 2 && e_machine == 258,
+        _ => true,
+    }
+}
+
+/// Verify that a Vulkan ICD JSON manifest is parseable, has a non-empty `ICD.library_path`,
+/// does not declare a foreign `ICD.library_arch`, and (when `library_path` is a concrete file path
+/// without dynamic linker `$` tokens) points to an existing library whose ELF header matches `target_arch`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn icd_manifest_matches_arch(manifest_path: &std::path::Path, target_arch: &str) -> bool {
+    let Ok(raw) = std::fs::read_to_string(manifest_path) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let icd = &v["ICD"]; // i18n-ok: Vulkan ICD manifest JSON key
+    let expected_bits = match target_arch {
+        "x86_64" | "aarch64" | "riscv64" | "powerpc64" | "s390x" | "loongarch64" => Some("64"),
+        "x86" | "arm" => Some("32"),
+        _ => None,
+    };
+    if let (Some(decl), Some(want)) = (icd["library_arch"].as_str(), expected_bits) {
+        if decl != want {
+            return false;
+        }
+    }
+    let Some(lib) = icd["library_path"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    // Bare SONAMEs (`libGLX_nvidia.so.0`) and dynamic string tokens (`$LIB`, `$ORIGIN`) are resolved by ld.so for our arch.
+    if !lib.contains('/') || lib.contains('$') {
+        return true;
+    }
+    let lib_path = if std::path::Path::new(lib).is_absolute() {
+        std::path::PathBuf::from(lib)
+    } else {
+        manifest_path.parent().unwrap_or(std::path::Path::new(".")).join(lib)
+    };
+    let Ok(mut f) = std::fs::File::open(&lib_path) else {
+        return false;
+    };
+    let mut header = [0u8; 20];
+    let mut read_total = 0;
+    while read_total < header.len() {
+        match std::io::Read::read(&mut f, &mut header[read_total..]) {
+            Ok(0) => break,
+            Ok(n) => read_total += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+    elf_header_matches_arch(&header[..read_total], target_arch)
+}
+
+/// Return all matching hardware Vulkan ICD manifest paths for `target_arch` in deterministic priority order:
+/// NVIDIA (when `/dev/nvidia0` is accessible and PCI `0x10de` is present), then Radeon (`0x1002`), then Intel (`0x8086`).
+/// Foreign-architecture manifests (e.g. `.i686.`, `.i386.`, `.x86.` on 64-bit) are excluded; within each vendor,
+/// manifests explicitly matching `target_arch` (e.g. `nvidia_icd.x86_64.json`) take priority over plain `<vendor>_icd.json`,
+/// `/etc/vulkan/icd.d` takes priority over `/usr/share/vulkan/icd.d`, and ties break lexicographically so `read_dir` order
+/// never causes nondeterminism.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn select_hardware_vulkan_icd_candidates_for_arch(
+    vendors: &[&str],
+    has_nvidia_dev: bool,
+    available_icds: &[&str],
+    target_arch: &str,
+) -> Vec<String> {
+    let collect = |prefix: &str| {
+        let mut hits: Vec<(u8, u8, &str)> = available_icds
+            .iter()
+            .filter_map(|p| {
+                let tier = vulkan_icd_match_tier(p, prefix, target_arch)?;
+                Some((tier, vulkan_icd_dir_priority(p), *p))
+            })
+            .collect();
+        hits.sort_unstable();
+        hits.dedup_by(|a, b| a.2 == b.2);
+        hits.into_iter().map(|(_, _, p)| p.to_string())
+    };
+    let mut out = Vec::new();
+    if has_nvidia_dev && vendors.iter().any(|v| v.eq_ignore_ascii_case("0x10de")) {
+        out.extend(collect("nvidia_icd"));
+    }
+    if vendors.iter().any(|v| v.eq_ignore_ascii_case("0x1002")) {
+        out.extend(collect("radeon_icd"));
+    }
+    if vendors.iter().any(|v| v.eq_ignore_ascii_case("0x8086")) {
+        out.extend(collect("intel_icd"));
+    }
+    out
+}
+
+/// Choose a hardware Vulkan ICD path for `target_arch` from detected PCI vendor IDs + available ICD manifests,
 /// avoiding loading unused Mesa/LLVM/lavapipe ICDs (+49 MB RSS) when a hardware GPU is active.
-/// Matches both Debian/Ubuntu (`radeon_icd.json`) and Fedora/Arch (`radeon_icd.x86_64.json`) filenames.
+/// Filters out foreign-architecture manifests (e.g. `.i686.json` on 64-bit), prefers `<vendor>_icd.<arch>.json`,
+/// and falls back to plain `<vendor>_icd.json`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn select_hardware_vulkan_icd_for_arch(
+    vendors: &[&str],
+    has_nvidia_dev: bool,
+    available_icds: &[&str],
+    target_arch: &str,
+) -> Option<String> {
+    select_hardware_vulkan_icd_candidates_for_arch(vendors, has_nvidia_dev, available_icds, target_arch)
+        .into_iter()
+        .next()
+}
+
+/// Choose a hardware Vulkan ICD path on Linux for the current target architecture (`std::env::consts::ARCH`).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn select_hardware_vulkan_icd(
     vendors: &[&str],
     has_nvidia_dev: bool,
     available_icds: &[&str],
 ) -> Option<String> {
-    let find = |prefix: &str| {
-        available_icds
-            .iter()
-            .find(|p| {
-                let name = p.rsplit('/').next().unwrap_or(p);
-                name.starts_with(prefix) && name.ends_with(".json")
-            })
-            .map(|s| (*s).to_string())
-    };
-    if has_nvidia_dev && vendors.iter().any(|v| v.eq_ignore_ascii_case("0x10de")) {
-        if let Some(p) = find("nvidia_icd") {
-            return Some(p);
-        }
-    }
-    if vendors.iter().any(|v| v.eq_ignore_ascii_case("0x1002")) {
-        if let Some(p) = find("radeon_icd") {
-            return Some(p);
-        }
-    }
-    if vendors.iter().any(|v| v.eq_ignore_ascii_case("0x8086")) {
-        if let Some(p) = find("intel_icd") {
-            return Some(p);
-        }
-    }
-    None
+    select_hardware_vulkan_icd_for_arch(vendors, has_nvidia_dev, available_icds, std::env::consts::ARCH)
 }
 
-/// Process-start memory hygiene (must run at top of `main` before spawning threads or initializing Vulkan):
-/// 1. Cap glibc malloc arenas to 1 (so `malloc_trim(0)` reclaims freed heap from worker/hub threads too) and lower mmap threshold.
-/// 2. Narrow Vulkan ICD enumeration to the active hardware GPU when `VK_DRIVER_FILES`/`VK_ICD_FILENAMES` are unset.
+/// Choose the highest-priority hardware Vulkan ICD manifest for `target_arch` that also passes
+/// JSON + ELF architecture validation (`icd_manifest_matches_arch`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn select_validated_hardware_vulkan_icd_for_arch(
+    vendors: &[&str],
+    has_nvidia_dev: bool,
+    available_icds: &[&str],
+    target_arch: &str,
+) -> Option<String> {
+    select_hardware_vulkan_icd_candidates_for_arch(vendors, has_nvidia_dev, available_icds, target_arch)
+        .into_iter()
+        .find(|p| icd_manifest_matches_arch(std::path::Path::new(p), target_arch))
+}
+
+/// Process-start allocator hygiene (must run at top of `main` before allocating or spawning threads):
+/// cap glibc malloc arenas to 1 (so `malloc_trim(0)` reclaims freed heap from worker/hub threads too)
+/// and lower the mmap threshold.
 fn init_memory_hygiene() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     unsafe {
         libc::mallopt(libc::M_ARENA_MAX, 1);
         libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
     }
+}
+
+/// Narrow Vulkan ICD enumeration on Linux to the active hardware GPU when `VK_DRIVER_FILES` and
+/// `VK_ICD_FILENAMES` are unset (avoids loading unused Mesa/LLVM/lavapipe ICDs, saving ~49 MB RSS).
+/// Must run single-threaded right before `Application::new()` (after early exits and `selfupdate::at_launch`
+/// so trial/helper child processes do not inherit an auto-narrowed `VK_DRIVER_FILES` without the fallback flag).
+fn init_vulkan_icd_hygiene() {
     #[cfg(target_os = "linux")]
     if std::env::var_os("VK_DRIVER_FILES").is_none()
         && std::env::var_os("VK_ICD_FILENAMES").is_none()
@@ -976,21 +1164,30 @@ fn init_memory_hygiene() {
         let mut icds = Vec::new();
         for dir in ["/etc/vulkan/icd.d", "/usr/share/vulkan/icd.d"] {
             if let Ok(entries) = std::fs::read_dir(dir) {
+                let mut dir_icds = Vec::new();
                 for entry in entries.flatten() {
                     if let Some(s) = entry.path().to_str() {
                         if s.ends_with(".json") {
-                            icds.push(s.to_string());
+                            dir_icds.push(s.to_string());
                         }
                     }
                 }
+                dir_icds.sort();
+                icds.extend(dir_icds);
             }
         }
         let vendor_refs: Vec<&str> = vendors.iter().map(|s| s.as_str()).collect();
         let icd_refs: Vec<&str> = icds.iter().map(|s| s.as_str()).collect();
         let has_nvidia_dev = std::fs::File::open("/dev/nvidia0").is_ok();
-        if let Some(icd) = select_hardware_vulkan_icd(&vendor_refs, has_nvidia_dev, &icd_refs) {
-            // SAFETY: called single-threaded at the start of `main()` before spawning threads.
+        if let Some(icd) = select_validated_hardware_vulkan_icd_for_arch(
+            &vendor_refs,
+            has_nvidia_dev,
+            &icd_refs,
+            std::env::consts::ARCH,
+        ) {
+            // SAFETY: called single-threaded before `Application::new()` or any background thread starts.
             unsafe { std::env::set_var("VK_DRIVER_FILES", icd); }
+            gpui::set_vk_driver_files_auto_narrowed(true);
         }
     }
 }
@@ -1037,10 +1234,15 @@ fn main()->anyhow::Result<()> {
     }
     #[cfg(windows)] install::heal_installed_guard_and_shortcut();
     if !special {
-        if !cfg!(target_os = "macos") { screens::desk::start_instance_server(); }
         screens::desk::install_native_delegate();
     }
+    init_vulkan_icd_hygiene();
     let app=Application::new().with_assets(art::Assets);
+    // Start the single-instance IPC listener thread after Application::new() so Linux Vulkan ICD
+    // fallback in BladeContext::new() can safely unset VK_DRIVER_FILES while still single-threaded.
+    if !special && !cfg!(target_os = "macos") {
+        screens::desk::start_instance_server();
+    }
     // macOS hands a backplane:// link to the app itself, at launch and while it runs
     app.on_open_urls(|urls|for u in urls {if pairing::is_link(&u) {let _=OPENED.0.try_send(u);}});
     app.run(move|cx:&mut App|{
@@ -1274,20 +1476,326 @@ mod tests {
             crate::select_hardware_vulkan_icd(&[], false, &icds),
             None
         );
-        // Fedora / Arch arch-suffixed manifests
-        let arch_icds = [
+        // Current host arch manifest via select_hardware_vulkan_icd
+        let host_nvidia = format!("/usr/share/vulkan/icd.d/nvidia_icd.{}.json", std::env::consts::ARCH);
+        let host_foreign = if std::env::consts::ARCH == "x86" {
+            "/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json"
+        } else {
+            "/usr/share/vulkan/icd.d/nvidia_icd.i686.json"
+        };
+        assert_eq!(
+            crate::select_hardware_vulkan_icd(&["0x10de"], true, &[host_foreign, host_nvidia.as_str()]).as_deref(),
+            Some(host_nvidia.as_str())
+        );
+    }
+
+    #[test]
+    fn hardware_vulkan_icd_selection_filters_foreign_arches_regardless_of_order() {
+        // Issue #2671: Fedora/Arch multilib with both 32-bit i686 and 64-bit x86_64 manifests in either read_dir order.
+        let i686_first = [
+            "/usr/share/vulkan/icd.d/lvp_icd.i686.json",
             "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.i686.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json",
+            "/usr/share/vulkan/icd.d/radeon_icd.i686.json",
             "/usr/share/vulkan/icd.d/radeon_icd.x86_64.json",
+            "/usr/share/vulkan/icd.d/intel_icd.i686.json",
             "/usr/share/vulkan/icd.d/intel_icd.x86_64.json",
         ];
+        let x86_64_first = [
+            "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json",
+            "/usr/share/vulkan/icd.d/lvp_icd.i686.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.i686.json",
+            "/usr/share/vulkan/icd.d/radeon_icd.x86_64.json",
+            "/usr/share/vulkan/icd.d/radeon_icd.i686.json",
+            "/usr/share/vulkan/icd.d/intel_icd.x86_64.json",
+            "/usr/share/vulkan/icd.d/intel_icd.i686.json",
+        ];
+        for list in [&i686_first[..], &x86_64_first[..]] {
+            assert_eq!(
+                crate::select_hardware_vulkan_icd_for_arch(&["0x1002", "0x10de"], true, list, "x86_64").as_deref(),
+                Some("/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json")
+            );
+            assert_eq!(
+                crate::select_hardware_vulkan_icd_for_arch(&["0x1002"], false, list, "x86_64").as_deref(),
+                Some("/usr/share/vulkan/icd.d/radeon_icd.x86_64.json")
+            );
+            assert_eq!(
+                crate::select_hardware_vulkan_icd_for_arch(&["0x8086"], false, list, "x86_64").as_deref(),
+                Some("/usr/share/vulkan/icd.d/intel_icd.x86_64.json")
+            );
+        }
+
+        // Foreign-only and non-dot-delimited suffix manifests must never be selected on 64-bit.
+        let foreign_only = [
+            "/usr/share/vulkan/icd.d/nvidia_icd.i686.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.i386.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.x86.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.aarch64.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd32.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd_extra.json",
+            "/usr/share/vulkan/icd.d/radeon_icd.i686.json",
+            "/usr/share/vulkan/icd.d/intel_icd.i386.json",
+            "/usr/share/vulkan/icd.d/intel_hasvk_icd.x86_64.json",
+        ];
+        assert_eq!(crate::select_hardware_vulkan_icd_for_arch(&["0x10de"], true, &foreign_only, "x86_64"), None);
+        assert_eq!(crate::select_hardware_vulkan_icd_for_arch(&["0x1002"], false, &foreign_only, "x86_64"), None);
+        assert_eq!(crate::select_hardware_vulkan_icd_for_arch(&["0x8086"], false, &foreign_only, "x86_64"), None);
+
+        // On aarch64, x86_64/i686 are rejected and aarch64 is selected.
         assert_eq!(
-            crate::select_hardware_vulkan_icd(&["0x1002"], false, &arch_icds).as_deref(),
+            crate::select_hardware_vulkan_icd_for_arch(&["0x10de"], true, &foreign_only, "aarch64").as_deref(),
+            Some("/usr/share/vulkan/icd.d/nvidia_icd.aarch64.json")
+        );
+        assert_eq!(
+            crate::select_hardware_vulkan_icd_for_arch(&["0x1002"], false, &x86_64_first, "aarch64"),
+            None
+        );
+
+        // Hybrid GPU: if only 32-bit NVIDIA manifest exists, fall through to 64-bit Radeon instead of picking i686.
+        let hybrid_missing_64_nv = [
+            "/usr/share/vulkan/icd.d/nvidia_icd.i686.json",
+            "/usr/share/vulkan/icd.d/radeon_icd.i686.json",
+            "/usr/share/vulkan/icd.d/radeon_icd.x86_64.json",
+        ];
+        assert_eq!(
+            crate::select_hardware_vulkan_icd_for_arch(&["0x1002", "0x10de"], true, &hybrid_missing_64_nv, "x86_64").as_deref(),
             Some("/usr/share/vulkan/icd.d/radeon_icd.x86_64.json")
         );
+    }
+
+    #[test]
+    fn hardware_vulkan_icd_selection_prefers_arch_match_over_plain_and_etc_over_usr() {
+        let plain_first = [
+            "/usr/share/vulkan/icd.d/nvidia_icd.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.i686.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json",
+        ];
+        let arch_first = [
+            "/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.json",
+            "/usr/share/vulkan/icd.d/nvidia_icd.i686.json",
+        ];
+        for list in [&plain_first[..], &arch_first[..]] {
+            assert_eq!(
+                crate::select_hardware_vulkan_icd_for_arch(&["0x10de"], true, list, "x86_64").as_deref(),
+                Some("/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json")
+            );
+        }
+        // Fallback to plain manifest when no arch-suffixed match exists.
         assert_eq!(
-            crate::select_hardware_vulkan_icd(&["0x8086"], false, &arch_icds).as_deref(),
-            Some("/usr/share/vulkan/icd.d/intel_icd.x86_64.json")
+            crate::select_hardware_vulkan_icd_for_arch(
+                &["0x10de"],
+                true,
+                &[
+                    "/usr/share/vulkan/icd.d/nvidia_icd.i686.json",
+                    "/usr/share/vulkan/icd.d/nvidia_icd.json",
+                ],
+                "x86_64",
+            )
+            .as_deref(),
+            Some("/usr/share/vulkan/icd.d/nvidia_icd.json")
         );
+        // /etc/vulkan/icd.d wins over /usr/share/vulkan/icd.d within the same tier regardless of order.
+        let etc_and_usr = [
+            "/usr/share/vulkan/icd.d/radeon_icd.x86_64.json",
+            "/etc/vulkan/icd.d/radeon_icd.x86_64.json",
+        ];
+        assert_eq!(
+            crate::select_hardware_vulkan_icd_for_arch(&["0x1002"], false, &etc_and_usr, "x86_64").as_deref(),
+            Some("/etc/vulkan/icd.d/radeon_icd.x86_64.json")
+        );
+    }
+
+    #[test]
+    fn vulkan_icd_elf_header_validation_handles_endianness_arches_and_non_elf() {
+        fn fake_elf(class: u8, data: u8, machine: u16) -> [u8; 20] {
+            let mut h = [0u8; 20];
+            h[0..4].copy_from_slice(b"\x7fELF");
+            h[4] = class; // 1 = 32-bit, 2 = 64-bit
+            h[5] = data; // 1 = LE, 2 = BE
+            let [b0, b1] = if data == 2 { machine.to_be_bytes() } else { machine.to_le_bytes() };
+            h[18] = b0;
+            h[19] = b1;
+            h
+        }
+
+        let elf_x86_64 = fake_elf(2, 1, 62);
+        let elf_i386 = fake_elf(1, 1, 3);
+        let elf_aarch64 = fake_elf(2, 1, 183);
+        let elf_s390x_be = fake_elf(2, 2, 22);
+
+        assert!(crate::elf_header_matches_arch(&elf_x86_64, "x86_64"));
+        assert!(!crate::elf_header_matches_arch(&elf_i386, "x86_64"));
+        assert!(!crate::elf_header_matches_arch(&elf_aarch64, "x86_64"));
+        assert!(crate::elf_header_matches_arch(&elf_i386, "x86"));
+        assert!(crate::elf_header_matches_arch(&elf_aarch64, "aarch64"));
+        assert!(!crate::elf_header_matches_arch(&elf_x86_64, "aarch64"));
+        assert!(crate::elf_header_matches_arch(&elf_s390x_be, "s390x"));
+        assert!(!crate::elf_header_matches_arch(&elf_s390x_be, "x86_64"));
+        // Non-ELF (e.g. linker script) or short files are not false-rejected.
+        assert!(crate::elf_header_matches_arch(b"INPUT(libvulkan.so)", "x86_64"));
+        assert!(crate::elf_header_matches_arch(b"\x7fELF\x02", "x86_64"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vulkan_icd_manifest_validation_rejects_mismatched_or_broken_libraries() {
+        fn fake_elf_le(class: u8, machine: u16) -> [u8; 20] {
+            let mut h = [0u8; 20];
+            h[0..4].copy_from_slice(b"\x7fELF");
+            h[4] = class;
+            h[5] = 1;
+            let [lo, hi] = machine.to_le_bytes();
+            h[18] = lo;
+            h[19] = hi;
+            h
+        }
+
+        let dir = crate::tmp::dir("vk-icd-test");
+        let lib64 = dir.join("libGLX_nvidia_64.so.0");
+        let lib32 = dir.join("libGLX_nvidia_32.so.0");
+        let lib64_link = dir.join("libGLX_nvidia_link.so.0");
+        std::fs::write(&lib64, fake_elf_le(2, 62)).unwrap();
+        std::fs::write(&lib32, fake_elf_le(1, 3)).unwrap();
+        std::os::unix::fs::symlink(&lib64, &lib64_link).unwrap();
+
+        let write_icd = |name: &str, body: serde_json::Value| {
+            let p = dir.join(name);
+            std::fs::write(&p, body.to_string()).unwrap();
+            p
+        };
+
+        // Bare SONAME and $LIB token accepted
+        let bare = write_icd("bare.json", serde_json::json!({"ICD": {"library_path": "libGLX_nvidia.so.0"}}));
+        let token = write_icd("token.json", serde_json::json!({"ICD": {"library_path": "/usr/lib/$LIB/libvulkan_radeon.so"}}));
+        assert!(crate::icd_manifest_matches_arch(&bare, "x86_64"));
+        assert!(crate::icd_manifest_matches_arch(&token, "x86_64"));
+
+        // Concrete library paths (including symlinks and relative paths) validated by ELF header
+        let good64 = write_icd("nvidia_icd.x86_64.json", serde_json::json!({"ICD": {"library_path": lib64.to_str().unwrap()}}));
+        let sym64 = write_icd("sym64.json", serde_json::json!({"ICD": {"library_path": lib64_link.to_str().unwrap()}}));
+        let bad32 = write_icd("nvidia_icd.json", serde_json::json!({"ICD": {"library_path": lib32.to_str().unwrap()}}));
+        let rel64 = write_icd("radeon_icd.x86_64.json", serde_json::json!({"ICD": {"library_path": "./libGLX_nvidia_64.so.0"}}));
+        let missing = write_icd("missing.json", serde_json::json!({"ICD": {"library_path": dir.join("does_not_exist.so").to_str().unwrap()}}));
+        let decl32 = write_icd("decl32.json", serde_json::json!({"ICD": {"library_path": "libGLX_nvidia.so.0", "library_arch": "32"}}));
+        let decl64 = write_icd("decl64.json", serde_json::json!({"ICD": {"library_path": "libGLX_nvidia.so.0", "library_arch": "64"}}));
+        let malformed = dir.join("malformed.json");
+        std::fs::write(&malformed, "{not json").unwrap();
+
+        assert!(crate::icd_manifest_matches_arch(&good64, "x86_64"));
+        assert!(!crate::icd_manifest_matches_arch(&good64, "aarch64"));
+        assert!(crate::icd_manifest_matches_arch(&sym64, "x86_64"));
+        assert!(!crate::icd_manifest_matches_arch(&sym64, "x86"));
+        assert!(!crate::icd_manifest_matches_arch(&bad32, "x86_64"));
+        assert!(crate::icd_manifest_matches_arch(&bad32, "x86"));
+        assert!(crate::icd_manifest_matches_arch(&rel64, "x86_64"));
+        assert!(!crate::icd_manifest_matches_arch(&missing, "x86_64"));
+        assert!(!crate::icd_manifest_matches_arch(&decl32, "x86_64"));
+        assert!(crate::icd_manifest_matches_arch(&decl32, "x86"));
+        assert!(crate::icd_manifest_matches_arch(&decl64, "x86_64"));
+        assert!(!crate::icd_manifest_matches_arch(&decl64, "x86"));
+        assert!(!crate::icd_manifest_matches_arch(&malformed, "x86_64"));
+
+        // Shared pipeline skips plain nvidia_icd.json whose ELF is 32-bit and falls through to valid 64-bit Radeon manifest.
+        let bad32_s = bad32.to_string_lossy().to_string();
+        let rel64_s = rel64.to_string_lossy().to_string();
+        let picked = crate::select_validated_hardware_vulkan_icd_for_arch(
+            &["0x1002", "0x10de"],
+            true,
+            &[bad32_s.as_str(), rel64_s.as_str()],
+            "x86_64",
+        );
+        assert_eq!(picked.as_deref(), Some(rel64_s.as_str()));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn gpu_init_fallback_retries_once_only_when_vk_driver_files_was_auto_narrowed() {
+        use std::cell::Cell;
+
+        // 1. Happy path: first init succeeds -> VK_DRIVER_FILES stays narrowed.
+        let calls = Cell::new(0);
+        let cleared = Cell::new(false);
+        let ok: Result<&str, &str> = gpui::init_gpu_with_vk_driver_fallback(
+            || {
+                calls.set(calls.get() + 1);
+                Ok("gpu")
+            },
+            |_| true,
+            || true,
+            || cleared.set(true),
+        );
+        assert_eq!(ok, Ok("gpu"));
+        assert_eq!(calls.get(), 1);
+        assert!(!cleared.get());
+
+        // 2. Auto-narrowed VK_DRIVER_FILES yields NoSupportedDeviceFound -> clears once and retries -> succeeds.
+        let calls = Cell::new(0);
+        let cleared = Cell::new(false);
+        let recovered: Result<&str, &str> = gpui::init_gpu_with_vk_driver_fallback(
+            || {
+                let n = calls.get() + 1;
+                calls.set(n);
+                if n == 1 { Err("NoSupportedDeviceFound") } else { Ok("gpu-default") }
+            },
+            |e| *e != "Loading",
+            || true,
+            || cleared.set(true),
+        );
+        assert_eq!(recovered, Ok("gpu-default"));
+        assert_eq!(calls.get(), 2);
+        assert!(cleared.get());
+
+        // 3. User-supplied VK_DRIVER_FILES (auto_narrowed == false) -> never cleared, never retried.
+        let calls = Cell::new(0);
+        let cleared = Cell::new(false);
+        let err: Result<&str, &str> = gpui::init_gpu_with_vk_driver_fallback(
+            || {
+                calls.set(calls.get() + 1);
+                Err("NoSupportedDeviceFound")
+            },
+            |_| true,
+            || false,
+            || cleared.set(true),
+        );
+        assert_eq!(err, Err("NoSupportedDeviceFound"));
+        assert_eq!(calls.get(), 1);
+        assert!(!cleared.get());
+
+        // 4. Loader error (libvulkan missing) -> should_retry is false -> no useless retry.
+        let calls = Cell::new(0);
+        let cleared = Cell::new(false);
+        let err: Result<&str, &str> = gpui::init_gpu_with_vk_driver_fallback(
+            || {
+                calls.set(calls.get() + 1);
+                Err("Loading")
+            },
+            |e| *e != "Loading",
+            || true,
+            || cleared.set(true),
+        );
+        assert_eq!(err, Err("Loading"));
+        assert_eq!(calls.get(), 1);
+        assert!(!cleared.get());
+
+        // 5. Both attempts fail -> clears once, retries once (2 attempts total), returns retry error.
+        let calls = Cell::new(0);
+        let cleared = Cell::new(0);
+        let err: Result<&str, &str> = gpui::init_gpu_with_vk_driver_fallback(
+            || {
+                let n = calls.get() + 1;
+                calls.set(n);
+                if n == 1 { Err("first") } else { Err("second") }
+            },
+            |_| true,
+            || true,
+            || cleared.set(cleared.get() + 1),
+        );
+        assert_eq!(err, Err("second"));
+        assert_eq!(calls.get(), 2);
+        assert_eq!(cleared.get(), 1);
     }
 
     #[test]
