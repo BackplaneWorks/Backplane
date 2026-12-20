@@ -18,8 +18,7 @@ pub fn rows(text: &str) -> Vec<Value> {
     text.lines().filter_map(|l| { let mut it = l.splitn(3, '\t'); let (k, sz, n) = (it.next()?, it.next()?, it.next()?); Some(json!({"name":n,"kind":if k == "d" {"folder"} else {"file"},"size":sz.parse::<u64>().unwrap_or(0)})) }).collect()
 }
 
-impl ToolSet for Tools {
-    fn list(&self, _thread: &str) -> Vec<Value> { vec![
+pub(crate) fn defs() -> Vec<Value> { vec![
         schema("files_list", "List a folder of this thread's project (folders first). Same listing as the Files tab. path is from the project root, \"\" for the root.", json!({"path":s("folder, from the project root")}), &[]),
         schema("files_mkdir", "Create a folder in the project (visible in the Files tab).", json!({"path":s("new folder, from the project root")}), &["path"]),
         schema("files_rename", "Rename a file or folder in the project (same folder; to is a plain name).", json!({"path":s("existing path"),"to":s("new name")}), &["path", "to"]),
@@ -28,6 +27,8 @@ impl ToolSet for Tools {
         schema("files_read", "Read the start of a text file in the project.", json!({"path":s("file path"),"max":{"type":"number","description":"bytes, default 65536"}}), &["path"]),
         schema("files_show", "Open the Files tab on a folder, for the person.", json!({"path":s("folder, from the project root")}), &[]),
     ] }
+impl ToolSet for Tools {
+    fn list(&self, _thread: &str) -> Vec<Value> { defs() }
     fn owns(&self, name: &str) -> bool { NAMES.contains(&name) }
     fn call<'a>(&'a self, thread: &'a str, name: &'a str, a: &'a Value) -> Fut<'a, (bool, Value)> {
         Box::pin(async move {

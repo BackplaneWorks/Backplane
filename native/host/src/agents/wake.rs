@@ -166,7 +166,7 @@ impl Wakes {
 }
 
 pub struct WakeTools(Arc<Wakes>);
-const NAMES: [&str; 3] = ["wake_on", "wake_list", "wake_cancel"];
+pub(super) const NAMES: [&str; 3] = ["wake_on", "wake_list", "wake_cancel"];
 fn fail(m: &str) -> (bool, Value) { (false, json!({"error":m})) }
 
 impl super::mcp::ToolSet for WakeTools {

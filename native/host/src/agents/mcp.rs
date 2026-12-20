@@ -6,6 +6,12 @@
 //! settings) is not listed here and answers "unknown tool": it belongs to the stream that owns that area.
 //! tools/list is the JS hub's own definitions (fixtures/mcp-tools.json) for the tools implemented, plus the order tools, which depend on the thread (settings/order.rs).
 mod gate;
+#[cfg(test)]
+pub(crate) mod registry;
+#[cfg(test)]
+pub use registry::Registered;
+#[cfg(not(test))]
+pub use ToolSet as Registered;
 pub(crate) mod pilot;
 use super::{lines::hub_id, now_s, Agents};
 use serde_json::{json, Value};
@@ -52,6 +58,11 @@ pub fn altium_schdoc_lint(spec: &Value) -> Option<Value> {
     }
     None
 }
+fn tscircuit_def() -> Value {
+    json!({"name":"tscircuit_export","description":"Compile a project TSX or Circuit JSON file and return its cached export path. Gerbers include fabrication and assembly files.",
+        "inputSchema":{"type":"object","properties":{"path":{"type":"string"},"format":{"type":"string","enum":["circuit-json","schematic-svg","pcb-svg","glb","gerbers","kicad_pcb","kicad_sch","kicad_zip"]}},"required":["path","format"]}})
+}
+
 pub const TOOLS_JSON: &str = include_str!("../../../../test/agents/fixtures/mcp-tools.json");
 pub const IMPLEMENTED: &[&str] = &["orchestrator_capabilities", "model_list", "review_comment", "review_comments", "work_run", "work_watch", "work_list", "work_cancel", "work_unwatch", "lock_acquire", "lock_release", "lock_cancel", "lock_list", "account_list", "thread_launch", "machine_list", "delegate_task", "task_status", "task_cancel", "thread_list", "thread_read", "thread_send", "thread_reply", "thread_update", "thread_wait", "thread_interrupt", "thread_settle", "viewer_show", "viewer_render", "permission_prompt", "ask_user", "kicad_ipc", "kicad_edit", "kicad_ipc_status", "kicad_select", "kicad_bring_back", "altium_status", "altium_script", "altium_write", "terminal_open", "terminal_read", "terminal_send", "terminal_close", "preview_open", "preview_navigate", "preview_snapshot", "preview_click", "preview_type", "preview_press", "preview_scroll", "preview_evaluate", "preview_wait_for", "preview_resize", "preview_status", "secret_request", "secret_list", "secret_run", "settings_inspect", "settings_propose"];
 const MAX_BODY: usize = 4 << 20;
@@ -535,8 +546,7 @@ impl Mcp {
         let kicad_active = has_ki || (!has_alt && hardware_active);
         let project = cwd.clone();
         if !project.is_empty() && tokio::task::spawn_blocking(move || crate::files::kicad::project::circuit_entry(std::path::Path::new(&project)).is_some()).await.unwrap_or(false) {
-            tools.push(json!({"name":"tscircuit_export","description":"Compile a project TSX or Circuit JSON file and return its cached export path. Gerbers include fabrication and assembly files.",
-                "inputSchema":{"type":"object","properties":{"path":{"type":"string"},"format":{"type":"string","enum":["circuit-json","schematic-svg","pcb-svg","glb","gerbers","kicad_pcb","kicad_sch","kicad_zip"]}},"required":["path","format"]}}));
+            tools.push(tscircuit_def());
         }
         match alt_tools {
             AltiumTools::All => {}

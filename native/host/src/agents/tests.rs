@@ -1994,6 +1994,7 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
 }
 
 struct TestTools;
+impl mcp::Registered for TestTools {}
 impl mcp::ToolSet for TestTools {
     fn list(&self, thread: &str) -> Vec<Value> { if thread == T1 { vec![json!({"name":"bot_echo","description":"x","inputSchema":{"type":"object"}})] } else { vec![] } }
     fn owns(&self, name: &str) -> bool { name == "bot_echo" }

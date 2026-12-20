@@ -11,7 +11,7 @@ fn fail(m: &str) -> Res { (false, json!({"error":m})) }
 fn gs<'a>(a: &'a Value, k: &str) -> &'a str { a.get(k).and_then(Value::as_str).unwrap_or("") }
 
 const MAIL: [&str; 7] = ["mail", "mail_list", "mail_read", "mail_search", "mail_tag", "mail_snooze", "mail_done"];
-const OWN: [&str; 13] = ["mail", "mail_list", "mail_read", "mail_search", "mail_tag", "mail_snooze", "mail_done", "decide", "escalate", "charter_set", "mail_dispose", "mail_context", "tell_person"];
+pub(crate) const OWN: [&str; 13] = ["mail", "mail_list", "mail_read", "mail_search", "mail_tag", "mail_snooze", "mail_done", "decide", "escalate", "charter_set", "mail_dispose", "mail_context", "tell_person"];
 
 fn def(name: &str, about: &str, props: Value, req: &[&str]) -> Value { json!({"name":name,"description":about,"inputSchema":{"type":"object","properties":props,"required":req}}) }
 fn p(ty: &str, about: &str) -> Value { json!({"type":ty,"description":about}) }

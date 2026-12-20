@@ -52,6 +52,7 @@ async fn set(hub: &Hub, key: &str, val: &str) {
 
 // An advertised, read-annotated external tool is still outside the guest API.
 struct External;
+impl mcp::Registered for External {}
 impl mcp::ToolSet for External {
     fn list(&self, _: &str) -> Vec<Value> {
         ["mcp__approved__post","mcp__pcbparts__jlc_search","solidcraft_call"].iter()
