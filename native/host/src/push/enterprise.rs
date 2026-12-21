@@ -8,17 +8,11 @@ use std::{io::Write, path::Path, sync::{atomic::{AtomicU64, Ordering}, Arc}}; us
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
-fn is_loopback_http(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else { return false };
-    let host_port = rest.split('/').next().unwrap_or("");
-    if host_port.starts_with("[::1]") { return true }
-    let host = host_port.split(':').next().unwrap_or("");
-    matches!(host, "127.0.0.1" | "localhost")
-}
-
+/// `https://host[:port]`, or `http://` to a loopback host, with no userinfo, query or fragment: the one Enterprise URL rule
+/// (`net::enterprise_hub::normalize_enterprise_url`), so the bearer token only goes to the host the person sees.
 pub fn allowed_url(url: &str) -> bool {
-    let u = url.trim_end_matches('/');
-    (u.starts_with("https://") && u.len() > "https://".len()) || is_loopback_http(u)
+    let u = url.trim();
+    !u.is_empty() && crate::net::enterprise_hub::normalize_enterprise_url(u).is_ok()
 }
 
 /// The server's URL and the person's token, when both are set in `<home>/secrets/enterprise.json`.
@@ -27,7 +21,7 @@ pub async fn credentials(hub: &Arc<Hub>) -> Option<(String, String)> {
     let v: Value = serde_json::from_str(&text).ok()?;
     let raw_url = v["url"].as_str()?.trim();
     if !allowed_url(raw_url) { return None }
-    let url = raw_url.trim_end_matches('/').to_string();
+    let url = crate::net::enterprise_hub::normalize_enterprise_url(raw_url).ok()?;
     let token = v["token"].as_str()?.trim().to_string();
     (!token.is_empty()).then_some((url, token))
 }
@@ -126,6 +120,12 @@ mod tests {
         std::fs::write(dir.join("events.jsonl"), "").unwrap(); std::fs::write(dir.join("token"), "tok").unwrap();
         let h = Hub::start(Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
         crate::hub::TestHub::new(h, dir)
+    }
+    #[test] fn allowed_url_is_the_strict_enterprise_rule() {
+        assert!(allowed_url("https://enterprise.backplaneworks.com")); assert!(allowed_url("http://127.0.0.1:9000/")); assert!(allowed_url("http://[::1]:9000"));
+        for bad in ["", "http://[::1]@evil.example", "http://[::1].evil.example", "http://127.0.0.1@evil.example", "https://a.example@evil.example", "https://a.example?x", "http://evil.example", "https://a.example:x"] {
+            assert!(!allowed_url(bad), "{bad}");
+        }
     }
     fn frame() -> Frame { Frame { push_type: "alert", priority: 10, collapse: "k1".into(), payload: json!({"aps":{"badge":1}}) } }
     /// A server that answers one request with `status` and `reply`, and hands back the raw request it got.

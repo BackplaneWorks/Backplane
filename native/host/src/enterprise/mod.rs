@@ -75,17 +75,15 @@ pub struct Enterprise {
 }
 
 /// Normalize and validate an Enterprise server URL.
-/// Empty defaults to `DEFAULT_URL`. Requires `https://` (or loopback `http://127.0.0.1:...` / `http://localhost:...` for local tests).
+/// Empty defaults to `DEFAULT_URL`. Requires `https://` (or loopback `http://127.0.0.1:...` / `http://localhost:...` / `http://[::1]:...` for local tests).
+/// One validator for every path that stores or sends to this URL (sign-in, token entry, `enterprise.sync` from a peer, push):
+/// `crate::net::enterprise_hub::normalize_enterprise_url`, which also refuses userinfo (`https://trusted@evil`), query, fragment and bad ports,
+/// so the bearer token and PKCE code only ever go to the host the person sees.
 pub fn normalize_url(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    let candidate = if trimmed.is_empty() { DEFAULT_URL } else { trimmed };
-    if candidate.chars().any(char::is_control) || candidate.contains(' ') {
+    if raw.trim().chars().any(char::is_control) || raw.trim().contains(' ') {
         return Err("Server URL contains invalid characters.".into());
     }
-    if !crate::push::enterprise::allowed_url(candidate) {
-        return Err("Server URL must use https://.".into());
-    }
-    Ok(candidate.trim_end_matches('/').to_string())
+    crate::net::enterprise_hub::normalize_enterprise_url(raw)
 }
 
 /// Validate an optional organization slug (`a-z`, `0-9`, `-`, 2-63 chars when non-empty).
@@ -1193,6 +1191,16 @@ mod tests {
         assert!(normalize_url("ftp://enterprise.example.com").is_err());
         assert!(normalize_url("https://").is_err());
         assert!(normalize_url("https://example.com\nX-Inject: 1").is_err());
+        // the host the person sees is the host that gets the token
+        assert!(normalize_url("https://enterprise.backplaneworks.com@evil.example").is_err(), "userinfo");
+        assert!(normalize_url("https://enterprise.backplaneworks.com?x=1").is_err(), "query");
+        assert!(normalize_url("https://enterprise.backplaneworks.com#x").is_err(), "fragment");
+        assert!(normalize_url("http://[::1]@evil.example").is_err(), "fake IPv6 loopback");
+        assert!(normalize_url("http://127.0.0.1@evil.example").is_err(), "fake v4 loopback");
+        assert!(normalize_url("http://localhost.evil.example").is_err());
+        assert!(normalize_url("https://enterprise.example.com:44x3").is_err(), "port must be digits");
+        assert_eq!(normalize_url("http://[::1]:8080").unwrap(), "http://[::1]:8080");
+        assert_eq!(normalize_url("https://enterprise.example.com:8443/").unwrap(), "https://enterprise.example.com:8443");
     }
 
     #[test]
