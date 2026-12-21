@@ -6814,3 +6814,4 @@ mobile.kicad.code.save = No se pudo guardar el ajuste.
 project.create = Nuevo proyecto
 project.create.menu = Nuevo proyecto…
 project.create.detail = Abrir una carpeta o clonar un repositorio
+project.create.group = Nuevo

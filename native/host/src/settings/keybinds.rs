@@ -678,7 +678,7 @@ fn catalog(overrides: &Map) -> Vec<Value> {
                 "Move down through conversations in this project",
             ),
             "uber" => ("Uberbot chat", "Open the workspace assistant"),
-            "new-project" => ("New Project", "Open a folder or clone a repository"),
+            "new-project" => ("New project", "Open a folder or clone a repository"),
             "new-chat" => ("New chat", "Start a conversation outside a project"),
             "always" => (
                 "Always-on dictation",

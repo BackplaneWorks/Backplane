@@ -423,8 +423,8 @@ struct DataThreadsView: View {
                         Button { query = ""; searching = false; searchFocus = false } label: { Image(systemName: "xmark").frame(width: 44, height: 40).foregroundStyle(BackplaneDesign.dim) }
                             .accessibilityLabel(Tr.t("Cancel")).accessibilityIdentifier("data.search.cancel")
                     } else {
-                        Button { addingProject = true } label: { Text(Tr.t("New Project")).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.accent).frame(minHeight: 44).fixedSize(horizontal: true, vertical: false) }
-                            .accessibilityLabel(Tr.t("New Project")).accessibilityIdentifier("data.project.add")
+                        Button { addingProject = true } label: { Text(Tr.t("New project")).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.accent).frame(minHeight: 44).fixedSize(horizontal: true, vertical: false) }
+                            .accessibilityLabel(Tr.t("New project")).accessibilityIdentifier("data.project.add")
                     }
                 }.padding(.horizontal, 10).padding(.vertical, 8)
             }
@@ -450,7 +450,7 @@ struct DataThreadsView: View {
                 HStack(spacing: 4) {
                     Menu {
                         Button { addingProject = true } label: {
-                            Label(Tr.t("New Project"), systemImage: "folder.badge.plus")
+                            Label(Tr.t("New project"), systemImage: "folder.badge.plus")
                         }.accessibilityIdentifier("data.hub.newProject")
                         ForEach(client.links.dropFirst().compactMap { Pairing.key($0) }, id: \.self) { k in
                             Button(streamed(k)) { client.useHub(k) }.accessibilityIdentifier("data.hub.use.\(k)")
@@ -890,7 +890,7 @@ struct DataThreadsView: View {
         noProjects
         if !client.projects.isEmpty || !client.listsLoaded {
             Button { addingProject = true } label: {
-                HStack(spacing: 8) { Image(systemName: "folder.badge.plus").font(.system(size: 14, weight: .medium)).frame(width: 20); Text(Tr.t("New Project")).dui(15, weight: .medium); Spacer(minLength: 0) }
+                HStack(spacing: 8) { Image(systemName: "folder.badge.plus").font(.system(size: 14, weight: .medium)).frame(width: 20); Text(Tr.t("New project")).dui(15, weight: .medium); Spacer(minLength: 0) }
                     .foregroundStyle(BackplaneDesign.accent).padding(.leading, 14).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.project.add")
         }
@@ -941,7 +941,7 @@ struct DataThreadsView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(Tr.t("No projects yet")).dui(16, weight: .semibold)
                 Text(Tr.t("A project is a folder on your hub's computer. Add one to start a thread.")).dui(14).foregroundStyle(BackplaneDesign.dim)
-                Button(Tr.t("New Project")) { addingProject = true }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("data.project.add.empty")
+                Button(Tr.t("New project")) { addingProject = true }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("data.project.add.empty")
             }.padding(14).dataRow(BackplaneDesign.background)
         }
     }
@@ -1347,7 +1347,7 @@ struct DataNewProjectSheet: View {
                 if cloning && client.has("clone") { DataCloneView(client: client, form: clone, finish: finish) } else { folder }
             }
             .background(BackplaneDesign.panel)
-            .dataBar(Tr.t("New Project"), back: false)
+            .dataBar(Tr.t("New project"), back: false)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(Tr.t("Cancel")) { dismiss() }.dmono(13) }.dflat()
                 ToolbarItem(placement: .confirmationAction) {

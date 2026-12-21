@@ -1267,7 +1267,7 @@ export class SettingsModal {
         this.renderRingPage(frag);
         break;
       case "keybinds": frag.append(keybindPage({
-        title: t("project.create", "New Project"),
+        title: t("project.create", "New project"),
         detail: t("project.create.detail", "Open a folder or clone a repository"),
       })); break;
       case "labs": {

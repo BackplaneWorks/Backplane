@@ -39,7 +39,7 @@ pub const TABLE: &[Entry] = &[
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("always", "Always-on dictation: listen or mute", "Window", "secondary-shift-m", Rebind),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("new", "New thread", "Timeline", "secondary-n", Rebind),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("new-chat", "New chat (no project)", "Sidebar", "secondary-shift-n", Rebind),
-    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("new-project", "New Project", "Sidebar", "secondary-alt-p", Rebind),
+    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("new-project", "New project", "Sidebar", "secondary-alt-p", Rebind),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("streamer", "Streamer mode", "Privacy", "secondary-alt-shift-s", Rebind),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("settle", "Settle or unsettle the thread", "Timeline", "secondary-shift-s", Rebind),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("rename", "Rename the open thread", "Sidebar", "f2", Fixed),

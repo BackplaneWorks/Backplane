@@ -6270,9 +6270,14 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 }
 .bp-create-actions button { flex: 1 0 auto; border: 1px solid var(--line); padding: 6px; font-size: 12px; }
 .bp-create-actions [data-testid="sidebar-add-project"] { color: var(--accent); font-weight: 600; }
-.bp-app-trigger { display: flex; align-items: center; gap: 6px; padding: 0; }
-.bp-app-menu { margin: 0; inset: 36px auto auto 10px; background: var(--panel); border: 1px solid var(--line); padding: 4px 0; }
-.bp-app-menu button { display: flex; width: 100%; justify-content: space-between; gap: 24px; padding: 8px 12px; font-size: 13px; }
+.bp-app-trigger { display: flex; flex: none; align-items: center; gap: 5px; padding: 0 7px; min-height: 24px; border: 1px solid var(--line); }
+.bp-app-menu button[hidden], .bp-create-actions button[hidden] { display: none; }
+.bp-app-menu { max-width: calc(100vw - 20px); margin: 0; inset: 36px auto auto 10px; background: var(--panel); border: 1px solid var(--line); padding: 4px 0; }
+.bp-app-menu button { display: flex; width: 100%; justify-content: space-between; gap: 16px; padding: 8px 12px; font-size: 13px; }
 .bp-app-menu span { color: var(--dim); }
 .bp-app-trigger:hover, .bp-app-menu button:hover, .bp-create-actions button:hover { background: var(--raise); }
 @media (pointer: coarse) { .bp-create-actions button, .bp-app-menu button { min-height: 44px; align-items: center; } }
+@media (max-width: 580px) {
+  .bp-app-menu:popover-open { left: 8px !important; }
+  .bp-app-trigger { min-height: 32px; }
+}

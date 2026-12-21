@@ -6837,3 +6837,4 @@ mobile.kicad.code.save = 設定を保存できませんでした。
 project.create = 新規プロジェクト
 project.create.menu = 新規プロジェクト…
 project.create.detail = フォルダーを開くかリポジトリをクローン
+project.create.group = 新規

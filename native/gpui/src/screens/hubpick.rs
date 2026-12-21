@@ -266,7 +266,7 @@ fn note_of(e: &Entry) -> &'static str {
 }
 /// The top of the sidebar: the hub in use, and, open, the others and "Add a hub". Registers its controls for scripts.
 /// `lead` and `tail`: the sidebar's own buttons on the same row (fold before the name; New chat at its end), so the machine
-/// and the sidebar's actions are one row over New Project and the search box.
+/// and the sidebar's actions are one row over New project and the search box.
 pub fn picker(this: &Backplane, cx: &mut Context<Backplane>, light: bool, ctl: &mut Vec<crate::script::CtlEntry>, lead: AnyElement, tail: Vec<AnyElement>) -> Div {
     use crate::script::{Ctl, CtlEntry};
     let c = |n: &str| theme::color(light, n);

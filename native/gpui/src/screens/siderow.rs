@@ -423,6 +423,29 @@ pub fn strip_projects(data: &Value) -> Vec<(String, String, &Value)> {
 }
 
 impl Backplane {
+    pub(crate) fn create_actions(&self, cx: &mut Context<Self>, light: bool) -> Div {
+        let c = |n: &str| theme::color(light, n);
+        let project = crate::i18n::trs("New project");
+        let thread = crate::i18n::trs("New thread");
+        let can_thread = !crate::keys::new_target(&self.data, &self.selected, self.project_page.as_deref()).is_empty();
+        // The two buttons wrap together at narrow widths or large text sizes.
+        let units = |s: &str| s.chars().map(|ch| if ch.is_ascii() { 1 } else { 2 }).sum::<usize>();
+        let both = (units(&project) + units(&thread)) as f32 * crate::scale::s() * 7.3 + 86.;
+        let stack = can_thread && (self.local.sidebar_px as f32) < both;
+        let button = || div().flex().items_center().justify_center().gap_1().min_h(crate::scale::tpx(28.))
+            .when(!stack, |d| d.flex_grow()).cursor_pointer().border_1().border_color(c("line"))
+            .text_size(crate::scale::tpx(12.)).bg(c("panel")).hover(|s| s.bg(c("raise")));
+        div().mx(px(10.)).flex_none().flex().gap(px(6.)).when(stack, |d| d.flex_col())
+            /* i18n-ok: preserve the existing driver id */ .child(crate::ui::with_rect(button().id("add-project"), || "ui:Add project".to_string())
+                .tooltip(crate::keys::tip("New project", &crate::keys::hint(&self.local, "new-project"), light))
+                .on_click(cx.listener(|this, _, _, cx| this.new_project(cx)))
+                .child(crate::ui::ic(light, "folder-plus", 15., "accent"))
+                .text_color(c("accent")).font_weight(FontWeight::SEMIBOLD).child(project))
+            .when(can_thread, |d| d.child(button().id("new-project-thread")
+                .tooltip(crate::keys::tip("New thread", &crate::keys::hint(&self.local, "new"), light))
+                .on_click(cx.listener(|this, _, _, cx| this.new_thread(cx))).child(thread)))
+    }
+
     /// The folded sidebar: a 44 px strip (0.14's View.strip) with the unfold chevron where the fold chevron was, over the projects' badges,
     /// each in its colour; a badge opens its project's page.
     pub(crate) fn side_strip(&self, cx: &mut Context<Self>, light: bool) -> Vec<AnyElement> {
@@ -432,6 +455,11 @@ impl Backplane {
             div().h(crate::scale::tpx(HOST_ROW)).px_2().flex().items_center().child(crate::ui::with_rect(div().id("unfold-sidebar"), || /* i18n-ok: a control id */ "ui:Unfold sidebar".to_string()).cursor_pointer()
                 .tooltip(crate::keys::tip(&crate::i18n::trs("Unfold the sidebar"), &crate::keys::hint(&self.local, "sidebar"), light)).child(crate::ui::ic(light, "chevron-right", 16., "dim"))
                 .on_click(cx.listener(|this, _, _, cx| this.side_flip(cx)))).into_any_element(),
+            div().id("strip-new-project").w_full().h(crate::scale::tpx(32.)).flex_none().flex().items_center().justify_center()
+                .cursor_pointer().hover(|s| s.bg(c("raise"))).border_b_1().border_color(c("line"))
+                .tooltip(crate::keys::tip("New project", &crate::keys::hint(&self.local, "new-project"), light))
+                .child(crate::ui::ic(light, "folder-plus", 17., "accent"))
+                .on_click(cx.listener(|this, _, _, cx| this.new_project(cx))).into_any_element(),
         ];
         for (pid, title, p) in strip_projects(&self.data) {
             let on = self.project_page.as_deref() == Some(pid.as_str());
