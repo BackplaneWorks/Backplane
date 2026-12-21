@@ -306,16 +306,28 @@ private struct DataSwarmMemberRow: View {
     var places: [DSwarmPlace] = []
     let index: Int
     let remove: (() -> Void)?
+    @State private var showModelSheet = false
     var body: some View {
+        let choices = models[member.provider] ?? []
+        let modelLabel = member.model.isEmpty ? Tr.t("default") : (choices.first { $0.value == member.model }?.label ?? member.model)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Menu {
                     ForEach(Swarm.providers(models), id: \.self) { p in Button(streamed(p)) { member.provider = p; member.model = "" } }
                 } label: { pick(member.provider.isEmpty ? Tr.t("Provider") : member.provider, provider: member.provider) }.accessibilityIdentifier("data.swarm.member.provider.\(index)")
-                Menu {
-                    Button(Tr.t("default")) { member.model = "" }
-                    ForEach(models[member.provider] ?? [], id: \.value) { m in Button(streamed(m.label)) { member.model = m.value }.disabled(!m.ok) }
-                } label: { pick(member.model.isEmpty ? Tr.t("default") : (models[member.provider]?.first { $0.value == member.model }?.label ?? member.model)) }.accessibilityIdentifier("data.swarm.member.model.\(index)")
+                if choices.count > 8 {
+                    Button { showModelSheet = true } label: { pick(modelLabel) }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("data.swarm.member.model.\(index)")
+                        .sheet(isPresented: $showModelSheet) {
+                            DataSwarmModelSheet(choices: choices, selected: $member.model)
+                        }
+                } else {
+                    Menu {
+                        Button(Tr.t("default")) { member.model = "" }
+                        ForEach(choices, id: \.value) { m in Button(streamed(m.label)) { member.model = m.value }.disabled(!m.ok) }
+                    } label: { pick(modelLabel) }.accessibilityIdentifier("data.swarm.member.model.\(index)")
+                }
                 if let remove {
                     Button(action: remove) { Image(systemName: "minus").font(.system(size: 12)).foregroundStyle(BackplaneDesign.dim).frame(width: 36, height: 36).dbox(fill: BackplaneDesign.panel) }
                         .buttonStyle(.plain).accessibilityLabel(Tr.t("Remove")).accessibilityIdentifier("data.swarm.member.remove.\(index)")
@@ -336,6 +348,73 @@ private struct DataSwarmMemberRow: View {
             Text(s).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1); Spacer(minLength: 0); Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(BackplaneDesign.dim)
         }
             .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 36).dbox(fill: BackplaneDesign.panel)
+    }
+}
+
+/// Searchable model picker sheet for swarm members when a provider exposes a large model catalog.
+private struct DataSwarmModelSheet: View {
+    let choices: [DModelRow]
+    @Binding var selected: String
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    var body: some View {
+        let filtered = Swarm.filterModels(choices, query: query)
+        let showDefault = Swarm.matchesModelQuery(query, fields: ["default", Tr.t("Default")])
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(Tr.t("Model")).dui(17, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                Spacer()
+                Button(Tr.t("Done")) { dismiss() }.dui(16, weight: .semibold).foregroundStyle(BackplaneDesign.accent).accessibilityIdentifier("data.swarm.model.done")
+            }.padding(.horizontal, 16).frame(height: 52)
+            DLine()
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(BackplaneDesign.faint)
+                TextField(Tr.k("gpui.search.models"), text: $query)
+                    .dmono(14)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("data.swarm.model.search")
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(BackplaneDesign.faint)
+                    }.buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12).frame(height: 36).dbox()
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            DLine()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if showDefault {
+                        Button { selected = ""; dismiss() } label: {
+                            HStack {
+                                Text(Tr.t("Default")).dui(16).foregroundStyle(BackplaneDesign.text)
+                                Spacer()
+                                if selected.isEmpty { Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)).foregroundStyle(BackplaneDesign.accent) }
+                            }.padding(.horizontal, 16).padding(.vertical, 10).frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityIdentifier("data.swarm.pick.model.default")
+                    }
+                    ForEach(filtered, id: \.value) { m in
+                        Button { selected = m.value; dismiss() } label: {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(streamed(m.label)).dui(16).foregroundStyle(m.ok ? BackplaneDesign.text : BackplaneDesign.faint)
+                                    if m.label != m.value { Text(verbatim: streamed(m.value)).dmono(12).foregroundStyle(BackplaneDesign.faint) }
+                                    if !m.ok, !m.why.isEmpty { Text(Tr.t(m.why)).dui(12).foregroundStyle(BackplaneDesign.faint) }
+                                }
+                                Spacer(minLength: 8)
+                                if selected == m.value { Image(systemName: "checkmark").font(.system(size: 14, weight: .semibold)).foregroundStyle(BackplaneDesign.accent) }
+                            }.padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain).disabled(!m.ok).accessibilityIdentifier("data.swarm.pick.model.\(m.value)")
+                    }
+                    if !showDefault && filtered.isEmpty {
+                        Text(Tr.t("Nothing matches")).dui(13).foregroundStyle(BackplaneDesign.faint).padding(.horizontal, 16).padding(.vertical, 12)
+                    }
+                }.padding(.bottom, 16)
+            }
+        }
+        .background(BackplaneDesign.panel)
+        .presentationDetents([.large]).presentationDragIndicator(.visible).dataSheet()
     }
 }
 

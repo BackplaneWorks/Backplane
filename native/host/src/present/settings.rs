@@ -441,6 +441,40 @@ fn sandbox(st: &State, session: &Value, info: &Value) -> Vec<Value> {
 }
 
 const PROVIDERS: &[&str] = &["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp"];
+/// Collect all model ids for `prov` (default sentinel first, deduplicated, no artificial truncation cap),
+/// keeping `current` in the list when `keep_current` is true.
+fn model_ids<'a>(models: &'a Value, prov: &str, default_val: &'a str, current: &'a str, keep_current: bool) -> Vec<&'a str> {
+    let mut ids: Vec<&'a str> = vec![default_val];
+    for id in models[prov].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if !id.is_empty() && id != "default" && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if keep_current && !current.is_empty() && !ids.contains(&current) {
+        ids.push(current);
+    }
+    ids
+}
+/// Searchable dropdown metadata (`select`) for a Settings model row so large provider catalogs (e.g. Pi) are
+/// scrollable and filterable without rendering a wall of chips.
+fn model_select(id: &str, key: &str, current: &str, ids: &[&str], labels: &Value) -> Value {
+    let current_label = if current.is_empty() { "default" } else { current };
+    let options: Vec<Value> = ids.iter().map(|&m| {
+        let lbl = if m.is_empty() { "default" } else { m };
+        let note = labels[lbl].as_str().unwrap_or("");
+        let mut o = json!({"value": format!("{key}={m}"), "label": lbl});
+        if !note.is_empty() && note != lbl { o["note"] = json!(note); }
+        o
+    }).collect();
+    json!({
+        "id": id,
+        "action": "setting",
+        "current": format!("{key}={current}"),
+        "currentLabel": current_label,
+        "placeholder": "Search models",
+        "options": options,
+    })
+}
 /// Settings > Agents, as far as the hub knows it: the default provider and model for new threads and thinking. The page adds the failover order (`fallback`) and the writing model (`writing`) under it, both under Advanced.
 fn agents(st: &State, info: &Value) -> Vec<Value> {
     let models: Value = info["models"].as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or(Value::Null);
@@ -450,14 +484,15 @@ fn agents(st: &State, info: &Value) -> Vec<Value> {
     let model_clean = crate::settings::models::sanitize_model(prov, raw_model, models.is_object().then_some(&models));
     let model = model_clean.as_str();
     let updates = agent_updates(&models, info);
-    let mut ids: Vec<&str> = vec![""];
-    ids.extend(models[prov].as_array().into_iter().flatten().filter_map(Value::as_str).take(12));
-    if !ids.contains(&model) { ids.push(model); }
-    let label = models["about"][prov]["labels"][if model.is_empty() { "default" } else { model }].as_str().unwrap_or("");
+    let ids = model_ids(&models, prov, "", model, true);
+    let labels = &models["about"][prov]["labels"];
+    let label = labels[if model.is_empty() { "default" } else { model }].as_str().unwrap_or("");
+    let mut model_row = row("Model", &format!("{}: {}", if model.is_empty() { "default" } else { model }, label), chips(&ids, model, "agent.model"));
+    model_row["select"] = model_select("agent-model", "agent.model", model, &ids, labels);
     vec![
         intro("Provider and model for new threads", "Each thread keeps its own; change it from the composer."),
         row("Provider", &if !super::keys::is_installed(&models, prov) { format!("{prov} is not installed") } else if cli.contains("--version failed") || cli.starts_with('/') { "Default CLI provider.".to_string() } else { cli.to_string() }, chips(PROVIDERS, prov, "agent.provider")),
-        row("Model", &format!("{}: {}", if model.is_empty() { "default" } else { model }, label), chips(&ids, model, "agent.model")),
+        model_row,
     ].into_iter().chain(updates).chain([
         row("Bots: infinite context (beta)", "Summarize older turns in background for long bot histories.", chips(&["on", "off"], onoff(set(st, "recall.bots", "off") == "on"), "recall.bots")),
         row("Show thinking", "Display collapsed reasoning traces for supported models.", chips(&["on", "off"], set(st, "agent.thinking", "off"), "agent.thinking")),
@@ -1054,12 +1089,13 @@ fn writing(st: &State, info: &Value) -> Vec<Value> {
     let raw_model = set(st, "text.model", "").trim();
     let model_clean = crate::settings::models::sanitize_model(prov, raw_model, models.is_object().then_some(&models));
     let model = model_clean.as_str();
-    let mut ids: Vec<&str> = vec![""];
-    ids.extend(models[prov].as_array().into_iter().flatten().filter_map(Value::as_str).take(12));
-    if !ids.contains(&model) { ids.push(model); }
+    let ids = model_ids(&models, prov, "", model, true);
+    let labels = &models["about"][prov]["labels"];
+    let mut model_row = row("Model for titles, branch names and commit messages", &format!("{}: the provider's light model unless one is chosen.", if model.is_empty() { "default" } else { model }), chips(&ids, model, "text.model"));
+    model_row["select"] = model_select("text-model", "text.model", model, &ids, labels);
     vec![
         row("Writing: provider", "A small model keeps this cheap. It names each thread from its first message.", chips(TEXT, prov, "text.provider")),
-        row("Model for titles, branch names and commit messages", &format!("{}: the provider's light model unless one is chosen.", if model.is_empty() { "default" } else { model }), chips(&ids, model, "text.model")),
+        model_row,
     ]
 }
 
@@ -1330,11 +1366,13 @@ fn fallback(st: &State, info: &Value) -> Vec<Value> {
     if fb::show(&chain) != fb::DEFAULT_CHAIN { v.push(row("Default order", "Claude, Codex, Antigravity, Grok.", vec![btn("Use the default order", "setting", &format!("fallback.chain={}", fb::DEFAULT_CHAIN), false)])) }
     let providers: Vec<&str> = PROVIDERS.iter().copied().filter(|p| caps[p].as_array().map_or(false, |a| !a.is_empty()) || accounts(p) > 0).collect();
     let ap = { let p = set(st, "fallback.add.provider", "codex"); if providers.contains(&p) { p } else { providers.first().copied().unwrap_or("codex") } };
-    let mut models: Vec<&str> = vec!["default"]; models.extend(caps[ap].as_array().into_iter().flatten().filter_map(Value::as_str).take(16));
+    let models = model_ids(&caps, ap, "default", "default", false);
     let am = { let m = set(st, "fallback.add.model", "default"); if models.contains(&m) { m } else { "default" } };
     if !providers.is_empty() {
         v.push(row("Add a provider", "Choose an installed provider, and a model or its default, then add it to the end.", chips(&providers, ap, "fallback.add.provider")));
-        v.push(row("Add a model", "Only installed models can be saved. Duplicate entries are not allowed.", chips(&models, am, "fallback.add.model")));
+        let mut add_model_row = row("Add a model", "Only installed models can be saved. Duplicate entries are not allowed.", chips(&models, am, "fallback.add.model"));
+        add_model_row["select"] = model_select("fallback-add-model", "fallback.add.model", am, &models, &caps["about"][ap]["labels"]);
+        v.push(add_model_row);
         let target = fb::Target { provider: ap.to_string(), model: if am == "default" { String::new() } else { am.to_string() } };
         let mut next = chain.clone(); next.push(target.clone());
         let there = fb::has(&chain, &target.key());
@@ -3214,6 +3252,47 @@ mod tests {
         let r = page_rows(&st(&[("agent.provider", "codex"), ("agent.model", "opus")]), "agents", json!({}));
         assert!(r[3]["note"].as_str().unwrap().starts_with("default:"), "mismatched agent.model sanitized on display: {}", r[3]);
         assert!(!r[3]["buttons"].as_array().unwrap().iter().any(|b| b["label"] == "opus"), "no bogus opus chip under codex");
+    }
+    #[test] fn settings_model_pickers_do_not_truncate_large_catalogs_and_expose_searchable_select() {
+        let many: Vec<String> = (0..64).map(|i| format!("openrouter/model-{i:02}")).collect();
+        let info = json!({"models": json!({
+            "pi": many,
+            "claude": many,
+            "about": {
+                "pi": {"cli": "pi 1.0", "labels": {"default": "Pi's configured default", "openrouter/model-42": "Model 42"}},
+                "claude": {"cli": "claude 1.0", "labels": {"default": "Claude Code's own default"}}
+            }
+        }).to_string()});
+        // 1. Settings > Agents > Model (was truncated at 12)
+        let r = page_rows(&st(&[("agent.provider", "pi"), ("agent.model", "openrouter/model-42")]), "agents", info.clone());
+        let m = by(&r, "Model");
+        assert_eq!(m["buttons"].as_array().unwrap().len(), 65, "default + all 64 Pi models");
+        assert_eq!(m["select"]["id"], "agent-model");
+        assert_eq!(m["select"]["action"], "setting");
+        assert_eq!(m["select"]["current"], "agent.model=openrouter/model-42");
+        assert_eq!(m["select"]["currentLabel"], "openrouter/model-42");
+        assert_eq!(m["select"]["placeholder"], "Search models");
+        let opts = m["select"]["options"].as_array().unwrap();
+        assert_eq!(opts.len(), 65);
+        assert_eq!(opts[0]["value"], "agent.model=");
+        assert_eq!(opts[0]["label"], "default");
+        assert_eq!(opts[43]["value"], "agent.model=openrouter/model-42");
+        assert_eq!(opts[43]["note"], "Model 42");
+        // 2. Settings > Agents > Writing model (was truncated at 12)
+        let w = by(&r, "Model for titles, branch names and commit messages");
+        assert_eq!(w["buttons"].as_array().unwrap().len(), 65, "default + all 64 models in writing picker");
+        assert_eq!(w["select"]["id"], "text-model");
+        assert_eq!(w["select"]["options"].as_array().unwrap().len(), 65);
+        // 3. Failover order > Add a model (was truncated at 16)
+        let fb = page_rows(&st(&[("fallback.add.provider", "pi"), ("fallback.add.model", "openrouter/model-55")]), "accounts", info);
+        let add = by(&fb, "Add a model");
+        assert_eq!(add["buttons"].as_array().unwrap().len(), 65, "default + all 64 Pi models in failover picker");
+        assert_eq!(add["select"]["id"], "fallback-add-model");
+        assert_eq!(add["select"]["current"], "fallback.add.model=openrouter/model-55");
+        assert_eq!(add["select"]["currentLabel"], "openrouter/model-55");
+        assert_eq!(add["select"]["options"].as_array().unwrap().len(), 65);
+        assert!(fb.iter().any(|row| row["label"] == "pi/openrouter/model-55" && row["buttons"].as_array().map_or(false, |b| !b.is_empty())),
+            "55th model must remain selected and addable to failover chain");
     }
 
     #[test] fn the_boat_hub_rows_show_its_cost_and_warn_before_the_plan_runs_out() {

@@ -126,4 +126,19 @@ class SwarmUiTest {
         assertTrue(SwarmUi.isRoomPostMine(""))
         assertFalse(SwarmUi.isRoomPostMine("Mochi"))
     }
+    @Test fun modelFilterPreservesAndSearchesLargeModelCatalogsWithoutTruncation() {
+        val choices = listOf(DChoice("default", "", true, true, "", "", "Pi's configured default")) +
+            (0 until 120).map { i ->
+                val id = "openrouter/model-%03d".format(i)
+                DChoice(id, id, false, true, "", "", if (i == 95) "Reasoning flagship" else "")
+            }
+        assertEquals(121, ModelFilter.filterChoices(choices, "").size)
+        assertEquals(listOf("openrouter/model-095"), ModelFilter.filterChoices(choices, "reasoning flagship").map { it.value })
+        assertEquals(listOf("openrouter/model-119"), ModelFilter.filterChoices(choices, "model-119").map { it.value })
+        assertTrue(ModelFilter.filterChoices(choices, "does-not-exist").isEmpty())
+
+        val swarmModels = (0 until 120).map { i -> DModel("openrouter/model-%03d".format(i), if (i == 42) "Fast Coder" else "openrouter/model-%03d".format(i), true, "") }
+        assertEquals(120, ModelFilter.filterModels(swarmModels, "").size)
+        assertEquals(listOf("openrouter/model-042"), ModelFilter.filterModels(swarmModels, "fast coder").map { it.value })
+    }
 }

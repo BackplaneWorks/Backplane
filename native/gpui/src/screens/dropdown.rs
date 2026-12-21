@@ -11,6 +11,7 @@ const POPOVER_ID: &str = "settings-select";
 pub struct SelectOption {
     pub value: String,
     pub label: String,
+    pub note: String,
     pub offset: String,
     pub abbr: String,
 }
@@ -55,7 +56,7 @@ pub fn parse(raw: &Value) -> Option<Select> {
         let value = string(x, "value");
         if value.is_empty() { return None; }
         let label = { let l = string(x, "label"); if l.is_empty() { value.clone() } else { l } };
-        Some(SelectOption { value, label, offset: string(x, "offset"), abbr: string(x, "abbr") })
+        Some(SelectOption { value, label, note: string(x, "note"), offset: string(x, "offset"), abbr: string(x, "abbr") })
     }).collect();
     if options.is_empty() { return None; }
     Some(Select { id, action, current, current_label, placeholder, options })
@@ -99,8 +100,13 @@ fn norm_words(s: &str) -> String {
     s.chars().map(|c| if c == '/' || c == '_' || c == '-' { ' ' } else { c.to_ascii_lowercase() }).collect()
 }
 
+/// Display text for an option: `value` when a trailing `offset` is shown separately (time zones), else `label`.
+pub fn option_primary(opt: &SelectOption) -> &str {
+    if opt.offset.is_empty() { &opt.label } else { &opt.value }
+}
+
 /// Rank how well `opt` matches query `q` (0 = no match, higher = better match).
-/// Matches city, region, IANA name, abbreviation (EST, JST, CET…), and UTC/GMT offset (UTC-5, +05:30…).
+/// Matches display label/id, slash-separated leaf (city or model name), optional note, abbreviation, and UTC/GMT offset.
 pub fn rank(opt: &SelectOption, q: &str) -> u8 {
     let trimmed = q.trim();
     if trimmed.is_empty() { return 1; }
@@ -109,10 +115,14 @@ pub fn rank(opt: &SelectOption, q: &str) -> u8 {
     let terms: Vec<String> = q_low.split_whitespace().map(str::to_string).collect();
     if terms.is_empty() { return 1; }
 
-    let val_low = opt.value.to_ascii_lowercase();
-    let val_norm = norm_words(&opt.value);
-    let city_raw = opt.value.rsplit('/').next().unwrap_or(&opt.value);
+    let primary = option_primary(opt);
+    let val_low = primary.to_ascii_lowercase();
+    let val_norm = norm_words(primary);
+    let localized_low = if primary == "default" { trs("default").to_lowercase() } else { String::new() };
+    let city_raw = primary.rsplit('/').next().unwrap_or(primary);
     let city_norm = norm_words(city_raw);
+    let note_low = opt.note.to_ascii_lowercase();
+    let note_norm = norm_words(&opt.note);
     let abbr_low = opt.abbr.to_ascii_lowercase();
     let abbr_words: Vec<&str> = abbr_low.split_whitespace().collect();
     let off_toks = offset_tokens(&opt.offset);
@@ -120,7 +130,9 @@ pub fn rank(opt: &SelectOption, q: &str) -> u8 {
     let term_matches = |t: &str| -> bool {
         let t_norm = norm_words(t);
         val_low.contains(t)
+            || (!localized_low.is_empty() && localized_low.contains(t))
             || (!t_norm.trim().is_empty() && val_norm.contains(t_norm.trim()))
+            || (!note_low.is_empty() && (note_low.contains(t) || (!t_norm.trim().is_empty() && note_norm.contains(t_norm.trim()))))
             || abbr_words.iter().any(|a| a.starts_with(t))
             || off_toks.iter().any(|o| o == t || o.starts_with(t))
     };
@@ -275,6 +287,7 @@ pub fn control(cx: &mut Context<Backplane>, light: bool, sel: &Select, ui: &Sele
     let c = |n: &str| theme::color(light, n);
     let open = ui.open.as_deref() == Some(sel.id.as_str());
     let sel_click = sel.clone();
+    let current_text = if sel.current_label == "default" { trs("default") } else { sel.current_label.clone() };
     let trigger = div()
         .id(SharedString::from(format!("set-select-{}", sel.id)))
         .w(px(w))
@@ -291,7 +304,7 @@ pub fn control(cx: &mut Context<Backplane>, light: bool, sel: &Select, ui: &Sele
         .hover(|s| s.border_color(c(if open { "accent" } else { "dim" })))
         .cursor_pointer()
         .text_size(crate::scale::tpx(12.))
-        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(sel.current_label.clone()))
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(current_text))
         .child(div().flex_none().child(crate::art::icon("chevron-down", 12., c("dim"))))
         .on_click(cx.listener(move |this, _, window, cx| toggle(this, sel_click.clone(), window, cx)));
 
@@ -308,12 +321,49 @@ pub fn control(cx: &mut Context<Backplane>, light: bool, sel: &Select, ui: &Sele
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&ui.scroll)
-            .p_1();
+            .p_1()
+            .pr(px(10.));
         for (n, &i) in rows.iter().enumerate() {
             let opt = &sel.options[i];
             let is_cur = opt.value == sel.current;
             let action = sel.action.clone();
             let value = opt.value.clone();
+            let raw_primary = option_primary(opt);
+            let primary_text = if raw_primary == "default" { trs("default") } else { raw_primary.to_string() };
+            let show_note = opt.offset.is_empty() && !opt.note.is_empty() && opt.note != raw_primary;
+            let label_col = if show_note {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_color(c(if is_cur { "accent" } else { "text" }))
+                            .child(primary_text),
+                    )
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(crate::scale::tpx(10.5))
+                            .text_color(c("dim"))
+                            .child(trs(&opt.note)),
+                    )
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_color(c(if is_cur { "accent" } else { "text" }))
+                    .child(primary_text)
+            };
             list = list.child(
                 div()
                     .id(SharedString::from(format!("set-select-{}-opt-{i}", sel.id)))
@@ -329,16 +379,7 @@ pub fn control(cx: &mut Context<Backplane>, light: bool, sel: &Select, ui: &Sele
                     .border_color(if is_cur { c("accent") } else { gpui::transparent_black().into() })
                     .when(hi == Some(n), |d| d.bg(c("raise")))
                     .hover(|s| s.bg(c("raise")))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(c(if is_cur { "accent" } else { "text" }))
-                            .child(opt.value.clone()),
-                    )
+                    .child(label_col)
                     .when(!opt.offset.is_empty(), |d| {
                         d.child(
                             div()
@@ -354,6 +395,9 @@ pub fn control(cx: &mut Context<Backplane>, light: bool, sel: &Select, ui: &Sele
         if rows.is_empty() {
             list = list.child(div().px_2().py_2().text_color(c("dim")).child(trs("Nothing matches")));
         }
+        let (view_h, max, y) = (f32::from(ui.scroll.bounds().size.height), f32::from(ui.scroll.max_offset().height), -f32::from(ui.scroll.offset().y));
+        let bar = super::picker::thumb(view_h, view_h, max, y).map(|(top, h)| div().absolute().top(px(top)).right(px(2.)).w(px(6.)).h(px(h)).bg(c("faint")).opacity(0.7));
+        let list_wrap = div().relative().flex().flex_col().flex_1().min_h_0().child(list).children(bar);
         let clear = (!q.is_empty()).then(|| {
             div()
                 .id(SharedString::from(format!("set-select-{}-clear", sel.id)))
@@ -386,7 +430,7 @@ pub fn control(cx: &mut Context<Backplane>, light: bool, sel: &Select, ui: &Sele
                 .child(div().flex_1().min_w_0().child(f))
                 .children(clear)
         });
-        let menu_w = w.max(320.);
+        let menu_w = w.max(380.);
         let menu = div()
             .id(SharedString::from(format!("set-select-{}-menu", sel.id)))
             .mt(px(2.))
@@ -406,7 +450,7 @@ pub fn control(cx: &mut Context<Backplane>, light: bool, sel: &Select, ui: &Sele
                 cx.notify();
             }))
             .children(search_box)
-            .child(list);
+            .child(list_wrap);
         wrap = wrap.child(
             div()
                 .absolute()
@@ -425,13 +469,13 @@ mod tests {
 
     fn sample_options() -> Vec<SelectOption> {
         vec![
-            SelectOption { value: "America/Los_Angeles".into(), label: "America/Los_Angeles (UTC-08:00)".into(), offset: "UTC-08:00".into(), abbr: "PST PDT".into() },
-            SelectOption { value: "America/New_York".into(), label: "America/New_York (UTC-05:00)".into(), offset: "UTC-05:00".into(), abbr: "EST EDT".into() },
-            SelectOption { value: "UTC".into(), label: "UTC (UTC+00:00)".into(), offset: "UTC+00:00".into(), abbr: "UTC".into() },
-            SelectOption { value: "Europe/London".into(), label: "Europe/London (UTC+00:00)".into(), offset: "UTC+00:00".into(), abbr: "GMT BST".into() },
-            SelectOption { value: "Europe/Helsinki".into(), label: "Europe/Helsinki (UTC+02:00)".into(), offset: "UTC+02:00".into(), abbr: "EET EEST".into() },
-            SelectOption { value: "Asia/Kolkata".into(), label: "Asia/Kolkata (UTC+05:30)".into(), offset: "UTC+05:30".into(), abbr: "IST".into() },
-            SelectOption { value: "Asia/Tokyo".into(), label: "Asia/Tokyo (UTC+09:00)".into(), offset: "UTC+09:00".into(), abbr: "JST".into() },
+            SelectOption { value: "America/Los_Angeles".into(), label: "America/Los_Angeles (UTC-08:00)".into(), note: String::new(), offset: "UTC-08:00".into(), abbr: "PST PDT".into() },
+            SelectOption { value: "America/New_York".into(), label: "America/New_York (UTC-05:00)".into(), note: String::new(), offset: "UTC-05:00".into(), abbr: "EST EDT".into() },
+            SelectOption { value: "UTC".into(), label: "UTC (UTC+00:00)".into(), note: String::new(), offset: "UTC+00:00".into(), abbr: "UTC".into() },
+            SelectOption { value: "Europe/London".into(), label: "Europe/London (UTC+00:00)".into(), note: String::new(), offset: "UTC+00:00".into(), abbr: "GMT BST".into() },
+            SelectOption { value: "Europe/Helsinki".into(), label: "Europe/Helsinki (UTC+02:00)".into(), note: String::new(), offset: "UTC+02:00".into(), abbr: "EET EEST".into() },
+            SelectOption { value: "Asia/Kolkata".into(), label: "Asia/Kolkata (UTC+05:30)".into(), note: String::new(), offset: "UTC+05:30".into(), abbr: "IST".into() },
+            SelectOption { value: "Asia/Tokyo".into(), label: "Asia/Tokyo (UTC+09:00)".into(), note: String::new(), offset: "UTC+09:00".into(), abbr: "JST".into() },
         ]
     }
 
@@ -477,5 +521,40 @@ mod tests {
         assert_eq!(shown_ix(None, &rows, &sel.options, &sel.current), Some(1), "defaults to current selection");
         assert_eq!(step(Some(1), 1, rows.len()), 0, "wraps down");
         assert_eq!(step(Some(0), -1, rows.len()), 1, "wraps up");
+    }
+
+    #[test]
+    fn model_select_displays_labels_filters_large_catalogs_and_ignores_setting_key_prefix() {
+        let mut opts = vec![serde_json::json!({"value": "agent.model=", "label": "default", "note": "Pi's configured default"})];
+        for i in 0..100 {
+            opts.push(serde_json::json!({
+                "value": format!("agent.model=openrouter/model-{i:02}"),
+                "label": format!("openrouter/model-{i:02}"),
+                "note": if i == 77 { "Special Reasoning Model" } else { "" }
+            }));
+        }
+        let raw = serde_json::json!({
+            "label": "Model",
+            "select": {
+                "id": "agent-model",
+                "action": "setting",
+                "current": "agent.model=openrouter/model-77",
+                "currentLabel": "openrouter/model-77",
+                "placeholder": "Search models",
+                "options": opts
+            }
+        });
+        let sel = parse(&raw).unwrap();
+        assert_eq!(sel.options.len(), 101);
+        assert_eq!(option_primary(&sel.options[0]), "default");
+        assert_eq!(option_primary(&sel.options[78]), "openrouter/model-77");
+        assert_eq!(filter(&sel.options, "").len(), 101, "no artificial truncation");
+        let by_leaf: Vec<&str> = filter(&sel.options, "model-77").into_iter().map(|i| sel.options[i].label.as_str()).collect();
+        assert_eq!(by_leaf, vec!["openrouter/model-77"]);
+        let by_note: Vec<&str> = filter(&sel.options, "special reasoning").into_iter().map(|i| sel.options[i].label.as_str()).collect();
+        assert_eq!(by_note, vec!["openrouter/model-77"]);
+        let by_def: Vec<&str> = filter(&sel.options, "default").into_iter().map(|i| sel.options[i].label.as_str()).collect();
+        assert_eq!(by_def, vec!["default"]);
+        assert!(filter(&sel.options, "agent.model").is_empty(), "setting key prefix in value must not falsely match every model");
     }
 }

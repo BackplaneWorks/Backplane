@@ -4643,6 +4643,11 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-swarm-post-pending { color: var(--warn, #e5a93c); font-size: 10px; }
 .bp-swarm-add { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .bp-swarm-add-machines { display: flex; flex-wrap: wrap; gap: 4px; }
+.bp-swarm-add-model-section { display: flex; flex-direction: column; gap: 4px; }
+.bp-swarm-add-model-search { max-width: 360px; padding: 3px 6px; border: 1px solid var(--line); background: var(--view); color: var(--text); font: inherit; font-size: 12px; outline: none; }
+.bp-swarm-add-model-search:focus { border-color: var(--accent); }
+.bp-swarm-add-models { max-height: 150px; overflow-y: auto; align-content: flex-start; }
+.bp-swarm-add-empty { color: var(--faint); font-size: 12px; padding: 2px 4px; }
 .bp-swarm-add-row { display: flex; gap: 6px; align-items: center; }
 .bp-swarm-add-role { flex: 1; min-width: 0; max-width: 560px; padding: 3px 6px; border: 1px solid var(--line); background: var(--view); color: var(--text); font: inherit; font-size: 12px; }
 .bp-swarm-pick { padding: 3px 8px; border: 1px solid var(--line); background: var(--raise); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; overflow-wrap: anywhere; }

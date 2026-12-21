@@ -138,8 +138,10 @@ struct DataPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var picker: DPicker?
     @State private var error = ""
+    @State private var query = ""
     private func load() async { do { picker = try await client.picker(thread: thread, choice); error = "" } catch { self.error = error.localizedDescription } }
     private func press(_ s: DPickerSection, _ c: DChoice) {
+        if s.action == "provider" { query = "" }
         Task {
             if let thread { do { try await client.pick(thread, action: s.action, value: c.value) } catch { self.error = error.localizedDescription; return } }
             else { choice.set(s.action, c.value) }
@@ -154,15 +156,39 @@ struct DataPickerSheet: View {
                 Button(Tr.t("Done")) { dismiss() }.dui(16, weight: .semibold).foregroundStyle(BackplaneDesign.accent).accessibilityIdentifier("data.picker.done")
             }.padding(.horizontal, 16).frame(height: 52)
             DLine()
+            if picker?.sections.contains(where: { $0.action == "model" }) == true {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(BackplaneDesign.faint)
+                    TextField(Tr.k("gpui.search.models"), text: $query)
+                        .dmono(14)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("data.picker.search")
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(BackplaneDesign.faint)
+                        }.buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12).frame(height: 36).dbox()
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                DLine()
+            }
             if !error.isEmpty { Text(Tr.t(error)).dui(13).foregroundStyle(BackplaneDesign.bad).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 8).accessibilityIdentifier("data.picker.error") }
             ScrollView {
                 // (a plain stack: Model's default and Effort's auto both have the value "", and a lazy stack draws the second blank)
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(picker?.sections ?? []) { s in
+                        let visibleChoices = s.action == "model"
+                            ? s.choices.filter { Swarm.matchesModelQuery(query, fields: [$0.value, $0.label, $0.note]) }
+                            : s.choices
                         DHeading(text: Tr.t(s.title)).padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 6)
-                        if s.dial { DSpeedDial(choices: s.choices) { c in press(s, c) }.padding(.horizontal, 16).padding(.vertical, 6) }
-                        let hasExplicitAuto = s.action == "effort" && s.choices.contains { $0.value == "auto" }
-                        ForEach(s.choices) { c in
+                        if s.dial { DSpeedDial(choices: visibleChoices) { c in press(s, c) }.padding(.horizontal, 16).padding(.vertical, 6) }
+                        let hasExplicitAuto = s.action == "effort" && visibleChoices.contains { $0.value == "auto" }
+                        if s.action == "model" && visibleChoices.isEmpty && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Text(Tr.t("Nothing matches")).dui(13).foregroundStyle(BackplaneDesign.faint).padding(.horizontal, 16).padding(.vertical, 8)
+                        }
+                        ForEach(visibleChoices) { c in
                             let rawLabel = Tr.t(c.label)
                             let split = s.action == "model" ? rawLabel.components(separatedBy: " · ") : [rawLabel]
                             let baseLabel = split.first ?? rawLabel

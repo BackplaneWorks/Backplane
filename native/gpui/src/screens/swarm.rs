@@ -168,8 +168,25 @@ pub fn need_buttons(r: &Value) -> Vec<(String, String)> {
 
 // ---- typed fields ----
 
+const MODEL_SEARCH_THRESHOLD: usize = 8;
+
+fn has_many_models(row: &Value) -> bool {
+    arr(row, "models").filter(|m| !string(m, "value").is_empty()).count() > MODEL_SEARCH_THRESHOLD
+}
+
+/// Filter a swarm member's model choices by multi-word case-insensitive query across label, value, and note,
+/// returning `(original_index, model)` pairs so element IDs remain stable while filtering.
+pub fn filter_models<'a>(models: &'a [Value], q: &str) -> Vec<(usize, &'a Value)> {
+    let words: Vec<String> = q.trim().to_lowercase().split_whitespace().map(str::to_string).collect();
+    if words.is_empty() { return models.iter().enumerate().collect(); }
+    models.iter().enumerate().filter(|(_, m)| {
+        let hay = format!("{} {} {}", string(m, "value"), string(m, "label"), string(m, "note")).to_lowercase();
+        words.iter().all(|w| hay.contains(w.as_str()))
+    }).collect()
+}
+
 /// The typed fields these screens need (screens::settings::sync keeps one input each): the New swarm form's topic, goal, seed and each member's role;
-/// the add picker's role (held here until Add).
+/// the add picker's role (held here until Add), plus local model search filters when a provider lists many models.
 pub fn form_fields(data: &Value) -> Vec<Field> {
     let f = |name: String, hint: &str, value: String, vault: bool| Field { name, hint: trs(hint), secret: false, value, vault };
     let mut out = vec![];
@@ -178,9 +195,19 @@ pub fn form_fields(data: &Value) -> Vec<Field> {
         out.push(f("stopic".into(), "Topic", string(ns, "topic"), false)); // i18n-ok: a hint, drawn through trs in f
         out.push(f("sgoal".into(), "Goal, in a line", string(ns, "goal"), false)); // i18n-ok: a hint, drawn through trs in f
         out.push(f("sseed".into(), "First message to every member", string(ns, "seed"), false)); // i18n-ok: a hint, drawn through trs in f
-        for (i, m) in arr(ns, "members").enumerate() { out.push(f(format!("srole.{i}"), "Role (optional)", string(m, "role"), false)); } // i18n-ok: a hint, drawn through trs in f
+        for (i, m) in arr(ns, "members").enumerate() {
+            out.push(f(format!("srole.{i}"), "Role (optional)", string(m, "role"), false)); // i18n-ok: a hint, drawn through trs in f
+            if has_many_models(m) {
+                out.push(f(format!("smfind.{i}"), "Search models", String::new(), true)); // i18n-ok: a hint, drawn through trs in f
+            }
+        }
     }
-    if data["bot"]["swarm"]["add"]["open"] == true { out.push(f("sarole".into(), "Role (optional)", String::new(), true)); } // i18n-ok: a hint, drawn through trs in f
+    if data["bot"]["swarm"]["add"]["open"] == true {
+        out.push(f("sarole".into(), "Role (optional)", String::new(), true)); // i18n-ok: a hint, drawn through trs in f
+        if has_many_models(&data["bot"]["swarm"]["add"]) {
+            out.push(f("safind".into(), "Search models", String::new(), true)); // i18n-ok: a hint, drawn through trs in f
+        }
+    }
     out
 }
 pub fn focus_target(data: &Value) -> Option<String> { data["newSwarm"].is_object().then(|| "stopic".to_string()) }
@@ -191,7 +218,19 @@ pub fn close_form(data: &Value) -> Option<Command> {
 
 // ---- controls ----
 
-fn send(this: &mut Backplane, a: &str, v: &str, cx: &mut Context<Backplane>) { flush_fields(this); let _ = this.tx.try_send(act(a, v)); cx.notify(); }
+fn send(this: &mut Backplane, a: &str, v: &str, cx: &mut Context<Backplane>) {
+    if a == "swarm-add-provider" {
+        if let Some(s) = this.screens.fields.get("safind").map(|s| s.input.clone()) { s.update(cx, |i, cx| i.set(String::new(), cx)); }
+    } else if a == "swarm-row-provider" {
+        if let Some((idx, _)) = v.split_once(SEP) {
+            if let Some(s) = this.screens.fields.get(&format!("smfind.{idx}")).map(|s| s.input.clone()) { s.update(cx, |i, cx| i.set(String::new(), cx)); }
+        }
+    } else if a == "swarm-row-del" {
+        let inputs: Vec<_> = this.screens.fields.iter().filter(|(k, _)| k.starts_with("smfind.")).map(|(_, s)| s.input.clone()).collect();
+        for s in inputs { s.update(cx, |i, cx| i.set(String::new(), cx)); }
+    }
+    flush_fields(this); let _ = this.tx.try_send(act(a, v)); cx.notify();
+}
 fn button(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: bool, a: &'static str, v: String) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let d = div().id(SharedString::from(id)).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().whitespace_nowrap();
@@ -216,20 +255,35 @@ fn field_box_w(light: bool, fields: &HashMap<String, FieldSlot>, name: &str, min
     fields.get(name).map(|s| div().w_full().when_some(max, |d, m| d.max_w(px(m))).min_h(px(min_h)).px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(s.input.clone()).into_any_element())
 }
 /// An agent's and its models' choices: `pa`/`ma` are the actions, `pre` goes before each value (a member row's index).
-fn picks(cx: &mut Context<Backplane>, light: bool, id: &str, row: &Value, pa: &'static str, ma: &'static str, pre: &str) -> AnyElement {
+fn picks(cx: &mut Context<Backplane>, light: bool, id: &str, row: &Value, fields: &HashMap<String, FieldSlot>, find_field: &str, pa: &'static str, ma: &'static str, pre: &str) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let provs = div().flex().flex_wrap().gap_1().children(arr(row, "providers").enumerate().map(|(i, p)| {
         let label = string(p, "label");
         if p["ok"] == false { return inert(light, label) }
         button(cx, light, format!("{id}-p{i}"), label, p["on"] == true, pa, format!("{pre}{}", string(p, "value")))
     }).collect::<Vec<_>>());
-    let models = div().id(SharedString::from(format!("{id}-models"))).flex().flex_wrap().gap_1().max_h(px(58.)).overflow_y_scroll().children(arr(row, "models").enumerate().map(|(i, m)| {
-        let (label, note) = (string(m, "label"), string(m, "note"));
-        let label = if label == "default" { trs("default") } else { label };
-        let el = button(cx, light, format!("{id}-m{i}"), label, m["on"] == true, ma, format!("{pre}{}", string(m, "value")));
-        if note.is_empty() { el } else { div().id(SharedString::from(format!("{id}-mt{i}"))).tooltip(crate::keys::tip(&note, "", light)).child(el).into_any_element() }
-    }).collect::<Vec<_>>());
-    div().flex().flex_col().gap_1().child(provs).child(div().text_color(c("dim")).child(models)).into_any_element()
+    let all_models: Vec<Value> = arr(row, "models").cloned().collect();
+    let many = has_many_models(row);
+    let q = if many { fields.get(find_field).map(|s| s.input.read(cx).content.to_string()).unwrap_or_default() } else { String::new() };
+    let shown = filter_models(&all_models, &q);
+    let find_box = many.then(|| fields.get(find_field).map(|s| {
+        div().w_full().max_w(px(360.)).px_2().py(px(3.)).flex().items_center().gap_1()
+            .border_1().border_color(c("line")).bg(c("view")).text_size(crate::scale::tpx(12.))
+            .child(crate::art::icon("search", 12., c("dim")))
+            .child(div().flex_1().min_w_0().child(s.input.clone()))
+    })).flatten();
+    let mut models_el = div().id(SharedString::from(format!("{id}-models"))).flex().flex_wrap().gap_1().max_h(px(if many { 140. } else { 58. })).overflow_y_scroll();
+    if shown.is_empty() {
+        models_el = models_el.child(div().px_1().py_1().text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(trs("Nothing matches")));
+    } else {
+        models_el = models_el.children(shown.into_iter().map(|(orig_idx, m)| {
+            let (label, note) = (string(m, "label"), string(m, "note"));
+            let label = if label == "default" { trs("default") } else { label };
+            let el = button(cx, light, format!("{id}-m{orig_idx}"), label, m["on"] == true, ma, format!("{pre}{}", string(m, "value")));
+            if note.is_empty() { el } else { div().id(SharedString::from(format!("{id}-mt{orig_idx}"))).tooltip(crate::keys::tip(&note, "", light)).child(el).into_any_element() }
+        }).collect::<Vec<_>>());
+    }
+    div().flex().flex_col().gap_1().child(provs).children(find_box).child(div().text_color(c("dim")).child(models_el)).into_any_element()
 }
 
 // ---- the swarm page ----
@@ -487,7 +541,7 @@ impl Backplane {
         let picker = (add["open"] == true).then(|| {
             let a1 = add.clone();
             div().flex().flex_col().gap_2().px_3().py_2().border_b_1().border_color(c("line")).bg(c("panel"))
-                .child(picks(cx, light, "swarm-add", add, "swarm-add-provider", "swarm-add-model", ""))
+                .child(picks(cx, light, "swarm-add", add, &self.screens.fields, "safind", "swarm-add-provider", "swarm-add-model", ""))
                 .children(machine_picks(cx, light, "swarm-add", add, "swarm-add-machine", ""))
                 .child(div().flex().gap_2().items_center().children(field_box(light, &self.screens.fields, "sarole", 0.))
                     .child(div().id("swarm-add-cancel").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("raise")).border_color(c("line")).child(trs("Cancel")).on_click(cx.listener(|this, _, _, cx| send(this, "form-close", "@sadd", cx))))
@@ -740,7 +794,7 @@ pub fn form(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             // the indent: the member's number, and its × under it, so the chips and the Role box end where the boxes above do
             .child(div().w(crate::scale::tpx(32.)).flex_shrink_0().flex().flex_col().gap_1().child(div().text_color(c("faint")).child(format!("{}", i + 1)))
                 .children(can_rm.then(|| button(cx, light, format!("srow-del-{i}"), "×".into(), false, "swarm-row-del", i.to_string()))))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(picks(cx, light, &format!("srow-{i}"), m, "swarm-row-provider", "swarm-row-model", &format!("{i}{SEP}")))
+            .child(div().flex_1().min_w_0().flex().flex_col().gap_1().child(picks(cx, light, &format!("srow-{i}"), m, fields, &format!("smfind.{i}"), "swarm-row-provider", "swarm-row-model", &format!("{i}{SEP}")))
                 .children(machine_picks(cx, light, &format!("srow-{i}"), m, "swarm-row-machine", &format!("{i}{SEP}")))
                 .children(field_box_w(light, fields, &format!("srole.{i}"), 0., None)))
             .into_any_element()
@@ -914,5 +968,15 @@ mod tests {
         assert!(post_bubble_wide(&"word ".repeat(20), 1, false));
         assert!(post_bubble_wide("short", 2, false));
         assert!(post_bubble_wide("short", 1, true));
+    }
+    #[test] fn swarm_model_filter_searches_large_lists_without_truncation() {
+        let ms: Vec<Value> = (0..40).map(|i| json!({"label": format!("openrouter/model-{i:02}"), "value": format!("openrouter/model-{i:02}"), "note": if i == 33 { "Fast coder" } else { "" }})).collect();
+        assert_eq!(filter_models(&ms, "").len(), 40);
+        assert_eq!(filter_models(&ms, "model-33").len(), 1);
+        assert_eq!(filter_models(&ms, "fast coder").len(), 1);
+        assert!(filter_models(&ms, "nonexistent").is_empty());
+        let p = json!({"bot": {"swarm": {"add": {"open": true, "models": ms}}}});
+        let f = form_fields(&p);
+        assert!(f.iter().any(|x| x.name == "safind" && x.vault), "large model list adds local search field");
     }
 }

@@ -341,7 +341,7 @@ export class SwarmView {
   private addEl: HTMLElement;
   private addOpen = false;
   /** Add member's form as filled so far: it is drawn again when its choices arrive or one is picked */
-  private addForm = { provider: "", model: "", machine: "", role: "" };
+  private addForm = { provider: "", model: "", machine: "", role: "", modelQuery: "" };
   private addAgents: PickerProviderGroup[] | null = null;
   private addAgentsFor = "";
   private membersEl: HTMLElement;
@@ -757,16 +757,56 @@ export class SwarmView {
     };
     const agents = this.addAgents ?? [];
     const group = agents.find((g) => g.provider === f.provider);
-    const provRow = agents.length > 0 ? pickRow("bp-swarm-add-agents", "swarm-add-provider", agents.map((g) => ({ value: g.provider, label: g.label || g.provider, ok: g.ok, why: g.why })), f.provider, (v) => { f.provider = v; f.model = ""; }) : null;
-    const models = [{ value: "", label: trs("default"), ok: true, why: "" }, ...(group?.models ?? []).filter((m) => m.value).map((m) => ({ value: m.value, label: m.label || m.value, ok: m.ok, why: m.why }))];
-    const modelRow = group && models.length > 1 ? pickRow("bp-swarm-add-models", "swarm-add-model", models, f.model, (v) => { f.model = v; }) : null;
+    const provRow = agents.length > 0 ? pickRow("bp-swarm-add-agents", "swarm-add-provider", agents.map((g) => ({ value: g.provider, label: g.label || g.provider, ok: g.ok, why: g.why })), f.provider, (v) => { f.provider = v; f.model = ""; f.modelQuery = ""; }) : null;
+    const models = [{ value: "", label: trs("default"), ok: true, why: "", note: "" }, ...(group?.models ?? []).filter((m) => m.value).map((m) => ({ value: m.value, label: m.label || m.value, ok: m.ok, why: m.why, note: m.note || "" }))];
+    let modelSection: HTMLElement | null = null;
+    if (group && models.length > 1) {
+      modelSection = el("div", "bp-swarm-add-model-section");
+      const listEl = el("div", "bp-swarm-add-machines bp-swarm-add-models");
+      const renderModels = () => {
+        listEl.replaceChildren();
+        const words = f.modelQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+        const filtered = words.length === 0
+          ? models
+          : models.filter((c) => {
+              const hay = `${c.value} ${c.label} ${c.note}`.toLowerCase();
+              return words.every((w) => hay.includes(w));
+            });
+        if (filtered.length === 0) {
+          listEl.appendChild(el("span", "bp-swarm-add-empty", t("gpui.nothing.matches", "Nothing matches")));
+          return;
+        }
+        for (const c of filtered) {
+          const btn = el("button", "bp-swarm-pick" + (c.value === f.model ? " on" : ""), c.label);
+          btn.type = "button";
+          btn.disabled = !c.ok;
+          if (c.why) btn.title = c.why;
+          else if (c.note && c.note !== c.label) btn.title = c.note;
+          btn.setAttribute("data-testid", `swarm-add-model-${c.value || "default"}`);
+          btn.addEventListener("click", () => { f.model = c.value; renderModels(); });
+          listEl.appendChild(btn);
+        }
+      };
+      if (models.filter((m) => m.value !== "").length > 8) {
+        const search = document.createElement("input");
+        search.type = "search";
+        search.className = "bp-swarm-add-model-search";
+        search.placeholder = t("gpui.search.models", "Search models");
+        search.value = f.modelQuery;
+        search.setAttribute("data-testid", "swarm-add-model-search");
+        search.addEventListener("input", () => { f.modelQuery = search.value; renderModels(); });
+        modelSection.appendChild(search);
+      }
+      renderModels();
+      modelSection.appendChild(listEl);
+    }
     const choices = swarmMachineChoices(b.room.places);
     if (!choices.some((c) => c.value === f.machine && c.ok)) f.machine = "";
     const picks = choices.length > 0 ? pickRow("", "swarm-add-machine", choices.map((c) => ({ value: c.value, label: c.label, ok: c.ok, why: "" })), f.machine, (v) => { f.machine = v; }) : null;
     if (picks) for (const btn of Array.from(picks.children)) { const id = btn.getAttribute("data-testid") ?? ""; if (id === "swarm-add-machine-default") btn.setAttribute("data-testid", "swarm-add-machine-here"); }
     const cancel = el("button", "bp-btn-ghost", t("common.cancel", "Cancel"));
     cancel.type = "button";
-    cancel.addEventListener("click", () => { this.addOpen = false; this.addForm = { provider: "", model: "", machine: "", role: "" }; this.renderAdd(); });
+    cancel.addEventListener("click", () => { this.addOpen = false; this.addForm = { provider: "", model: "", machine: "", role: "", modelQuery: "" }; this.renderAdd(); });
     const go = el("button", "primary", trs("Add"));
     go.type = "button";
     go.setAttribute("data-testid", "swarm-add-go");
@@ -774,7 +814,7 @@ export class SwarmView {
       go.disabled = true;
       void this.cb.onAdd?.(b.room.id, { provider: f.provider, model: f.model, role: role.value.trim(), machine: f.machine }).then(() => {
         this.addOpen = false;
-        this.addForm = { provider: "", model: "", machine: "", role: "" };
+        this.addForm = { provider: "", model: "", machine: "", role: "", modelQuery: "" };
         this.setError("");
         return this.refresh(false, this.gen);
       }).catch((e) => {
@@ -785,7 +825,7 @@ export class SwarmView {
     const row = el("div", "bp-swarm-add-row");
     row.append(role, cancel, go);
     if (provRow) this.addEl.appendChild(provRow);
-    if (modelRow) this.addEl.appendChild(modelRow);
+    if (modelSection) this.addEl.appendChild(modelSection);
     if (picks) this.addEl.appendChild(picks);
     this.addEl.appendChild(row);
   }
