@@ -280,6 +280,12 @@ pub struct State {
     /// Fine-grained monotonic counter bumped only when `told.*` settings change.
     #[serde(skip)]
     pub told_rev: u64,
+    /// Fine-grained monotonic counter bumped only on events that can affect `net::registry::rows_of`.
+    #[serde(skip)]
+    pub registry_rev: u64,
+    /// Fine-grained monotonic counter bumped only when `registry.index` or `registry.m.*` settings change.
+    #[serde(skip)]
+    pub registry_settings_rev: u64,
 }
 
 #[inline]
@@ -837,6 +843,8 @@ impl State {
         self.settings_usage_rev = self.settings_usage_rev.wrapping_add(1);
         self.tick_rev = self.tick_rev.wrapping_add(1);
         self.told_rev = self.told_rev.wrapping_add(1);
+        self.registry_rev = self.registry_rev.wrapping_add(1);
+        self.registry_settings_rev = self.registry_settings_rev.wrapping_add(1);
     }
     /// Populate only the minimal `PebbleIndex` fields read by `State::fold` that can affect
     /// serialized `State` fields (`bot_threads_has` -> `thread.parent.<child>` on `TaskDelegated`).
@@ -1088,6 +1096,8 @@ impl State {
         }
         self.tick_rev = self.tick_rev.wrapping_add(1);
         self.told_rev = self.told_rev.wrapping_add(1);
+        self.registry_rev = self.registry_rev.wrapping_add(1);
+        self.registry_settings_rev = self.registry_settings_rev.wrapping_add(1);
     }
     fn set(&mut self, k: &str, v: &str) {
         if self.lean && !fam::policy::lean_keeps(k) { return }
@@ -1321,6 +1331,26 @@ impl State {
                 }
                 if matches!(
                     kind,
+                    "ProjectCreated"
+                        | "ProjectRemoved"
+                        | "ThreadCreated"
+                        | "ThreadRenamed"
+                        | "ThreadProjectSet"
+                        | "ThreadArchived"
+                        | "ThreadDeleted"
+                        | "ThreadPinned"
+                        | "ThreadSettled"
+                        | "ThreadUnsettled"
+                        | "ThreadWoke"
+                        | "ThreadMerged"
+                        | "RunSet"
+                        | "AskOpened"
+                        | "AskClosed"
+                ) {
+                    self.registry_rev = self.registry_rev.wrapping_add(1);
+                }
+                if matches!(
+                    kind,
                     "TurnUsage" | "ThreadCreated" | "ThreadRenamed" | "ThreadDeleted" | "ProviderSet"
                 ) {
                     self.settings_usage_rev = self.settings_usage_rev.wrapping_add(1);
@@ -1402,7 +1432,16 @@ impl State {
                 if (self.run_hidden(th) || ended_swarm_member) && (from.is_empty() || from == th || self.run_hidden(from)) {
                     sidebar_skip = true;
                 }
-                if role == "user" { let t = self.thread_mut(th); t.activity = at; t.unsettled_at = at; self.sync_pebble_thread(th); }
+                if role == "user" {
+                    let t = self.thread_mut(th);
+                    let prev_act = t.activity;
+                    let prev_unsettled = t.unsettled_at;
+                    t.activity = at; t.unsettled_at = at;
+                    if !self.run_hidden(th) && (prev_act != at || prev_unsettled != at) {
+                        self.registry_rev = self.registry_rev.wrapping_add(1);
+                    }
+                    self.sync_pebble_thread(th);
+                }
                 self.post(th, id); fam::on_post(self, th, id, at, Some((role, text)));
                 if role == "assistant" { self.sync_autosettle_unread(th); }
             }
@@ -1419,6 +1458,9 @@ impl State {
                 let busy = crate::shelf::busy(t.turn, t.pending);
                 let noop = !plan_removed && matches!(prev, Some((pt, pa)) if pt == st && at <= pa);
                 if hidden || noop { sidebar_skip = true; }
+                if !self.run_hidden(th) && !matches!(prev, Some((pt, pa)) if pt == st && at <= pa) {
+                    self.registry_rev = self.registry_rev.wrapping_add(1);
+                }
                 self.pebble.sync_busy_turn(th, busy);
                 self.sync_pebble_thread(th);
             }
@@ -1426,6 +1468,7 @@ impl State {
                 let th = s(e, "thread")?; let c = n(e, "count")?;
                 let prev = self.threads.get(th).map(|t| t.pending);
                 if self.run_hidden(th) || prev == Some(c) { sidebar_skip = true; }
+                else { self.registry_rev = self.registry_rev.wrapping_add(1); }
                 let t = self.thread_mut(th);
                 t.pending = c;
                 let busy = crate::shelf::busy(t.turn, t.pending);
@@ -1473,6 +1516,14 @@ impl State {
             "SettingSet" => {
                 let (k, v) = (s(e, "key")?, s(e, "value")?);
                 if is_enrich_setting(k) { self.enrich_rev = self.enrich_rev.wrapping_add(1); }
+                if k == "registry.index" || k.starts_with("registry.m.") {
+                    self.registry_settings_rev = self.registry_settings_rev.wrapping_add(1);
+                }
+                if k.starts_with("project.link.") || k.starts_with("run.") {
+                    if self.settings.get(k).map(String::as_str) != Some(v) {
+                        self.registry_rev = self.registry_rev.wrapping_add(1);
+                    }
+                }
                 self.set(k, v);
             }
             "ThreadParentSet" => { let (id, p) = (s(e, "id")?, s(e, "parent")?); self.set(&format!("thread.parent.{id}"), p); }

@@ -5207,6 +5207,7 @@ mod selected_thread_tests {
                 new_viewer_mech: pr.viewer_mech.as_ref(),
                 old_project_page: first.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 new_project_page: pr.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                old_window: None, new_window: None,
             };
             let ops = crate::delta::diff_with_snaps(&body1, &body2, &ctx).unwrap();
             d_diff += t.elapsed();
@@ -5488,6 +5489,7 @@ mod selected_thread_tests {
             new_viewer_mech: def_hit.viewer_mech.as_ref(),
             old_project_page: def_miss.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
             new_project_page: def_hit.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            old_window: None, new_window: None,
         };
         let ops_snap = crate::delta::diff_with_snaps(&def_miss.value, &def_hit.value, &ctx_same).unwrap();
         let ops_full = crate::delta::diff(&full_miss, &full_draft).unwrap();
@@ -5512,6 +5514,7 @@ mod selected_thread_tests {
             new_viewer_mech: def_page.viewer_mech.as_ref(),
             old_project_page: def_miss.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
             new_project_page: def_page.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            old_window: None, new_window: None,
         };
         let ops_page = crate::delta::diff_with_snaps(&def_miss.value, &def_page.value, &ctx_page).unwrap();
         let ops_page_full = crate::delta::diff(&full_miss, &full_page).unwrap();
@@ -5569,6 +5572,7 @@ mod selected_thread_tests {
                 new_viewer_mech: p_def.viewer_mech.as_ref(),
                 old_project_page: def_miss.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 new_project_page: p_def.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                old_window: None, new_window: None,
             };
             let ops_s = crate::delta::diff_with_snaps(&def_miss.value, &p_def.value, &ctx).unwrap();
             let _ = crate::delta::ops_into_json(ops_s, "");
@@ -6299,6 +6303,7 @@ mod selected_thread_tests {
                 new_viewer_mech: def_next.viewer_mech.as_ref(),
                 old_project_page: base_def.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
                 new_project_page: def_next.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+                old_window: None, new_window: None,
             };
             let ops_s = crate::delta::diff_with_snaps(&base_def.value, &def_next.value, &ctx).unwrap();
             std::hint::black_box(ops_s);
@@ -6673,6 +6678,7 @@ mod selected_thread_tests {
             new_viewer_mech: s2_vm.as_ref(),
             old_project_page: None,
             new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_def = crate::delta::diff_with_snaps(&s1_def_wrap, &s2_def_wrap, &s_ctx).unwrap();
         let ops_full = crate::delta::diff(&s1_full_wrap, &s2_full_wrap).unwrap();
@@ -6696,6 +6702,7 @@ mod selected_thread_tests {
                 new_viewer_mech: vm2.as_ref(),
                 old_project_page: None,
                 new_project_page: None,
+                old_window: None, new_window: None,
             };
             let _ = crate::delta::diff_with_snaps(&s1_def_wrap, &w2, &ctx).unwrap();
         }
@@ -7852,6 +7859,7 @@ mod selected_thread_tests {
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: Some(&def_vm), new_viewer_mech: Some(&def_vm),
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_def = crate::delta::diff_with_snaps(&def_body_1, &def_body_2, &ctx).unwrap();
         let ops_full = crate::delta::diff(&full_body_1, &full_body_2).unwrap();
@@ -8320,6 +8328,7 @@ mod selected_thread_tests {
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: Some((id_quiet, v_quiet.as_ref())),
             new_project_page: Some((id_rail, v_rail.as_ref())),
+            old_window: None, new_window: None,
         };
         let ops_def = crate::delta::diff_with_snaps(&def_a, &def_b, &ctx_change).unwrap();
         let ops_full = crate::delta::diff(&full_a, &full_b).unwrap();
@@ -8428,6 +8437,7 @@ mod selected_thread_tests {
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: Some((pp_id, pp_arc.as_ref())),
             new_project_page: Some((pp_id, pp_arc.as_ref())),
+            old_window: None, new_window: None,
         };
         let t0 = std::time::Instant::now();
         for _ in 0..iters {
@@ -8623,6 +8633,7 @@ mod selected_thread_tests {
             new_viewer_mech: p2.viewer_mech.as_ref(),
             old_project_page: p1.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
             new_project_page: p2.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            old_window: None, new_window: None,
         };
         let ctx_set = crate::delta::SnapDiffCtx {
             old_snap: p1_set.snap.as_deref(), new_snap: p2_set.snap.as_deref(),
@@ -8636,6 +8647,7 @@ mod selected_thread_tests {
             new_viewer_mech: p2_set.viewer_mech.as_ref(),
             old_project_page: p1_set.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
             new_project_page: p2_set.project_page.as_ref().map(|(id, v)| (*id, v.as_ref())),
+            old_window: None, new_window: None,
         };
 
         let iters_d = 20;
@@ -8804,6 +8816,7 @@ mod selected_thread_tests {
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let td_hot = std::time::Instant::now();
         let ops_hot = crate::delta::diff_with_snaps(&b1, &b2, &ctx).unwrap();
@@ -8885,6 +8898,7 @@ mod selected_thread_tests {
             old_picker_agents: None, new_picker_agents: None,
             old_thread_entries: Some(&de1), new_thread_entries: Some(&de2),
             old_viewer_mech: None, new_viewer_mech: None, old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let iters = 200usize;
         // Before simulation: materialize_cow() + diff() on every tick

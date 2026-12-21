@@ -1554,6 +1554,15 @@ impl PebbleIndex {
         self.busy_turn_threads.iter().map(String::as_str)
     }
 
+    pub fn pending_threads(&self) -> impl Iterator<Item = &str> {
+        self.pending_threads.iter().map(String::as_str)
+    }
+
+    /// Live, non-deleted, non-run-hidden thread slots ordered by `activity.max(created)` descending.
+    pub fn by_activity_slots(&self) -> impl Iterator<Item = &ThreadSlot> {
+        self.by_activity.iter().filter_map(|&(_, slot_id)| self.slots.get(slot_id as usize)?.as_ref())
+    }
+
     pub fn nonempty_bg_threads(&self) -> impl Iterator<Item = &str> {
         self.nonempty_bg.iter().map(String::as_str)
     }

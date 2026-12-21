@@ -596,11 +596,32 @@ impl Store {
     pub(crate) fn cached_row(&self, seq: u32, cut: bool) -> Option<std::sync::Arc<crate::model::Row>> {
         self.inner.rows.lock().ok()?.get((seq, cut))
     }
+    pub(crate) fn cached_rows_batch(&self, ents: &[crate::model::Ent], cut: bool) -> Vec<Option<std::sync::Arc<crate::model::Row>>> {
+        let mut out = Vec::with_capacity(ents.len());
+        let Ok(mut rc) = self.inner.rows.lock() else {
+            out.resize(ents.len(), None);
+            return out;
+        };
+        for e in ents {
+            out.push(rc.get((e.seq, cut)));
+        }
+        out
+    }
     pub(crate) fn cache_row(&self, seq: u32, cut: bool, row: &crate::model::Row) {
         let cost = row_cost(row);
         if cost > ROW_BYTES { return; }
         let row = Arc::new(row.clone());
         if let Ok(mut rc) = self.inner.rows.lock() { rc.put((seq, cut), row, cost); }
+    }
+    pub(crate) fn cache_rows_batch(&self, rows: &[(u32, std::sync::Arc<crate::model::Row>)], cut: bool) {
+        if rows.is_empty() { return; }
+        let Ok(mut rc) = self.inner.rows.lock() else { return; };
+        for (seq, row) in rows {
+            let cost = row_cost(row);
+            if cost <= ROW_BYTES {
+                rc.put((*seq, cut), Arc::clone(row), cost);
+            }
+        }
     }
     pub(crate) fn cached_attachments(&self, line: usize) -> Option<Option<serde_json::Value>> {
         self.inner.att.lock().ok()?.get(line)
