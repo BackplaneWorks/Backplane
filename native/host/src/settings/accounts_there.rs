@@ -218,6 +218,27 @@ async fn checks(hub: &Arc<Hub>, fresh: bool) -> Value {
 }
 fn forget_checks(hub: &Hub) { CHECKED.lock().unwrap().retain(|(h, _, _)| *h != hub.cfg.home) }
 
+/// Only send the structured handoff. Raw PTY lines can repeat a URL, a pasted
+/// response or a wrapped token. Apply this on both sides for mixed-version pairs.
+fn handoffs(mut data: Value) -> Value {
+    for p in data.get_mut("providers").and_then(Value::as_array_mut).into_iter().flatten() {
+        let id = s(p, "id");
+        if !matches!(id, "claude" | "codex" | "agy") || !p["session"].is_object() { continue }
+        let sess = &p["session"];
+        let url = s(sess, "url");
+        let blocked = sess["blocked"] == true || (!url.is_empty() && !super::signin_remote::provider_link(id, url));
+        let active = !blocked && sess["running"] == true && !url.is_empty();
+        let code = s(sess, "code");
+        p["session"] = json!({
+            "running": sess["running"] == true, "state": s(sess, "state"), "blocked": blocked,
+            "url": if active { url } else { "" },
+            "code": if active && id == "codex" && code.len() <= 20 && code_in(code) == code { code } else { "" },
+            "lines": []
+        });
+    }
+    data
+}
+
 /// The state of this machine for a client elsewhere: each provider with its check, its install and its sign-in's terminal; the Claude sync tokens here.
 pub async fn state(hub: &Arc<Hub>, fresh: bool) -> Value {
     let found = checks(hub, fresh).await;
@@ -239,7 +260,7 @@ pub async fn state(hub: &Arc<Hub>, fresh: bool) -> Value {
     };
     // Google for this machine's bots (google/): its own sign-in, a refresh token of its own, never one copied from the machine that asks
     if let Some(g) = google_of(hub) { providers.push(g.there().await) }
-    json!({"providers": providers, "sync": sync, "os": hub.cfg.os})
+    handoffs(json!({"providers": providers, "sync": sync, "os": hub.cfg.os}))
 }
 
 /// The id of Google's row (not a CLI: the hub's own OAuth sign-in, google/mod.rs `there`).
@@ -498,7 +519,7 @@ async fn local(hub: &Arc<Hub>, making: &str) -> Value {
 }
 async fn publish(hub: &Arc<Hub>) {
     let p = panel(hub);
-    let v = if p.link.is_empty() { Value::Null } else { json!({"link": p.link, "name": p.name, "data": p.data, "error": p.error, "at": p.at, "syncError":p.sync_error,"local": local(hub, &p.sync).await, "keymode": p.keymode}) };
+    let v = if p.link.is_empty() { Value::Null } else { json!({"link": p.link, "name": p.name, "data": handoffs(p.data), "error": p.error, "at": p.at, "syncError":p.sync_error,"local": local(hub, &p.sync).await, "keymode": p.keymode}) };
     hub.set_info("signin.there", &v.to_string()).await;
 }
 // ---- every machine's summary (Settings, Machines' set-up checklist) ----
@@ -860,6 +881,19 @@ mod tests {
 
         assert_eq!(submit_writes("", true), vec![b"\r".to_vec()]);
         assert_eq!(submit_writes("", false), vec![b"\r".to_vec()]);
+    }
+    #[test] fn provider_handoffs_strip_raw_screens_and_callback_credentials_before_publication() {
+        let data = json!({"providers":[
+            {"id":"claude","session":{"running":true,"url":"https://claude.ai/oauth/authorize?code=secret","lines":["secret"]}},
+            {"id":"codex","session":{"running":true,"url":"https://auth.openai.com/codex/device","code":"TEST-1234","lines":["secret"]}},
+            {"id":"agy","session":{"running":true,"url":"https://accounts.google.com/o/oauth2/auth?redirect_uri=https://antigravity.google/oauth-callback","code":"secret","lines":["secret"]}}
+        ]});
+        let out = handoffs(data);
+        assert_eq!(out, handoffs(out.clone()));
+        assert!(!out.to_string().contains("secret"));
+        assert_eq!(out["providers"][0]["session"]["blocked"], true);
+        assert_eq!(out["providers"][1]["session"]["code"], "TEST-1234");
+        assert_eq!(out["providers"][2]["session"]["blocked"], false);
     }
     #[test] fn agy_real_pty_menu_and_oauth_url_parse_through_vt() {
         // Real agy 1.5.25 startup login-method menu in a 500x30 PTY (alternate screen + bracketed paste + kitty kbd)

@@ -67,10 +67,11 @@ if name == "opencode":  # the same, typed as a plain line
         sys.exit(0)
     sys.exit(1)
 if name == "agy":
-    print("Welcome to Antigravity CLI.\nYou are not signed in. Press Enter to sign in with Google.", flush=True)
-    sys.stdin.readline()
-    print("Signed in as agy@example.com. Type /quit to leave.", flush=True)
-    for line in sys.stdin:
-        if line.strip() == "/quit": sys.exit(0)
+    if a or not os.environ.get("SSH_CONNECTION"): sys.exit(1)
+    print("Select login method:\n > 1. Google OAuth", flush=True)
+    if sys.stdin.readline() != "\n": sys.exit(1)
+    print("https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=AGYSTATE", flush=True)
+    if sys.stdin.readline().strip() != "AGY-FAKE-RESPONSE": sys.exit(1)
+    signed("approved")
     sys.exit(0)
 sys.exit(1)

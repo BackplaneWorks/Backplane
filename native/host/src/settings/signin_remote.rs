@@ -53,9 +53,58 @@ pub fn quiet_login_for(provider: &str, prog: &str, args: &[String], unix: bool) 
     ("/usr/bin/env".to_string(), a)
 }
 
+/// The linked hub extracts the last HTTPS link on a CLI screen. Check it here too,
+/// before turning it into an open/copy button, including when the peer is older.
+pub fn provider_link(provider: &str, url: &str) -> bool {
+    use super::accounts_io::{query_pairs, sign_in_url};
+    if url.len() > 8192 || !url.starts_with("https://") || url.contains(['#', '\\'])
+        || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false
+    }
+    let endpoint = url.split('?').next().unwrap_or_default();
+    match provider {
+        "codex" => return matches!(url, "https://auth.openai.com/codex/device" | "https://chatgpt.com/device"),
+        "claude" => {
+            if !matches!(endpoint, "https://claude.ai/oauth/authorize" | "https://claude.com/cai/oauth/authorize")
+                || sign_in_url(url, provider).is_empty() { return false }
+        }
+        "agy" => {
+            if !matches!(endpoint, "https://accounts.google.com/o/oauth2/auth" | "https://accounts.google.com/o/oauth2/v2/auth") { return false }
+        }
+        _ => return true,
+    }
+    let mut redirect = false;
+    for (key, value) in query_pairs(url) {
+        match key.to_ascii_lowercase().as_str() {
+            "access_token" | "refresh_token" | "id_token" | "client_secret" | "code_verifier"
+            | "redirect" | "redirect_url" | "continue" | "next" | "return_to" => return false,
+            "code" if provider != "claude" || key != "code" || value != "true" => return false,
+            "redirect_uri" => {
+                if redirect || key != "redirect_uri" { return false }
+                redirect = match provider {
+                    "claude" => matches!(value.as_str(), "https://platform.claude.com/oauth/code/callback" | "https://console.anthropic.com/oauth/code/callback"),
+                    _ => value == "https://antigravity.google/oauth-callback",
+                };
+                if !redirect { return false }
+            }
+            _ => {}
+        }
+    }
+    // Shortened Claude links carry an opaque query in place of OAuth parameters.
+    redirect || (provider == "claude" && url.split_once('?').is_some_and(|(_, q)| {
+        !q.is_empty() && q.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn remote_provider_links_match_the_cli_handoffs() {
+        assert!(provider_link("claude", "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"));
+        assert!(provider_link("claude", "https://claude.ai/oauth/authorize?z-oxvJ9x8y7z"));
+        assert!(provider_link("agy", "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback"));
+        assert!(provider_link("codex", "https://auth.openai.com/codex/device"));
+    }
     #[test] fn only_a_window_on_a_machine_with_a_screen_gets_the_localhost_callback_sign_in() {
         assert_eq!(login_mode("browser", true, false), "browser", "the desktop window on the hub's own machine");
         assert_eq!(login_mode("browser", false, false), "device", "a phone, a browser tab, a window on another machine");

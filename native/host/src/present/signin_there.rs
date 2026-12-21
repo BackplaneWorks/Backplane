@@ -36,6 +36,17 @@ pub fn provider_row(link: &str, name: &str, p: &Value, keymode: bool) -> Value {
     let sess = &p["session"]; let inst = &p["install"];
     if sess["running"] == true {
         let (url, code) = (s(sess, "url"), s(sess, "code"));
+        let stop = || vec![btn("Stop", "machine-signin-stop", &v, false)];
+        let waiting = || row(&format!("{title}: signing in on {name}"), "Waiting for sign-in instructions. If this takes too long, stop and sign in again.", stop());
+        if sess["blocked"] == true || (!url.is_empty() && !crate::settings::signin_remote::provider_link(id, url)) {
+            return toned(row(title, "Unrecognized sign-in link. Stop and sign in again.", stop()), "bad")
+        }
+        if url.is_empty() && matches!(id, "codex" | "claude" | "agy") { return waiting() }
+        if id == "codex" && (code.is_empty() || code.len() > 20 || crate::settings::accounts_there::code_in(code) != code) {
+            return waiting()
+        }
+        // A hyphenated word on a paste-based provider's screen is never a device code.
+        let code = if matches!(id, "claude" | "agy") { "" } else { code };
         let send = btn(if keymode { "Send the key" } else { "Send" }, "secret-save", &format!("{}\u{1f}{v}", if keymode { "@signin-key" } else { "@signin" }), false);
         // a sign-in with a link is two steps in words: its screen, the terminal keys and the key mode are for the ones with none (a CLI
         // that signs in only in its own terminal)
@@ -44,11 +55,13 @@ pub fn provider_row(link: &str, name: &str, p: &Value, keymode: bool) -> Value {
             if !code.is_empty() {
                 b.push(btn("Copy the code", "copy", code, false));
                 b.push(btn("Stop", "machine-signin-stop", &v, false));
-                return row(
+                let mut r = row(
                     &format!("{title}: signing in on {name}"),
                     &format!("1. Open the link and sign in.\n2. Enter the device code shown below.\nThis updates automatically once you finish in the browser — no code to paste back."),
                     b,
-                )
+                );
+                r["deviceCode"] = json!(code);
+                return r
             }
             b.push(send); b.push(btn("Stop", "machine-signin-stop", &v, false));
             let mut r = row(&format!("{title}: signing in on {name}"), "1. Open the link and sign in.\n2. Paste the code the page shows into the box, then Send.", b);
@@ -169,8 +182,9 @@ pub fn rows(link: &str, info: &Value) -> Vec<Value> {
         let mut x = provider_row(link, name, pv, keymode(s(pv, "id")));
         let sess = &pv["session"];
         let phase = if sess["running"] == true {
-            if !s(sess,"code").is_empty() && !s(sess,"url").is_empty() { x["deviceCode"] = sess["code"].clone(); "device-code" }
-            else if !s(sess,"url").is_empty() { "oauth" } else { "signing-in" }
+            if x["tone"] == "bad" { "failed" }
+            else if !s(&x,"deviceCode").is_empty() { "device-code" }
+            else if x["buttons"].as_array().is_some_and(|bs| bs.iter().any(|b| b["action"] == "open-url")) { "oauth" } else { "signing-in" }
         } else if s(&pv["install"],"state") == "running" { "installing" }
         else if s(&pv["install"],"state") == "failed" || s(sess,"state") == "failed" || (s(sess,"state").starts_with("exited ") && s(sess,"state") != "exited 0") { "failed" }
         else if s(pv,"signed") == "yes" || (s(pv,"kind") == "google" && !s(pv,"who").is_empty() && pv["expired"] != true) { "signed-in" }
@@ -272,19 +286,57 @@ mod tests {
         assert_eq!(all.iter().flat_map(|x| x["buttons"].as_array().unwrap()).filter(|b| b["on"] == true).count(), 1, "the link is the one lit button while a sign-in runs");
         // no code on the screen (e.g. Claude, Antigravity): the page shows one to paste back
         let mut d = data(); d["providers"][1]["session"]["code"] = json!("");
+        let pending = &rows("p1", &info(d.clone(), json!({}), ""))[3];
+        assert_eq!(actions(pending), ["machine-signin-stop"]);
+        assert_eq!(pending["phase"], "signing-in");
+        d["providers"][1]["id"] = json!("claude");
+        d["providers"][1]["session"]["url"] = json!("https://claude.ai/oauth/authorize?short-link");
+        d["providers"][1]["session"]["code"] = json!("ABCD-EFGH");
         let paste = &rows("p1", &info(d, json!({}), ""))[3];
+        assert_eq!(paste["phase"], "oauth");
+        assert!(paste["deviceCode"].is_null());
         assert_eq!(paste["note"], "1. Open the link and sign in.\n2. Paste the code the page shows into the box, then Send.");
         assert_eq!(actions(paste), ["open-url", "copy", "secret-save", "machine-signin-stop"]);
         assert_eq!(paste["fields"][0], json!({"name":"sikeys","hint":"The code the page shows","secret":true,"vault":true,"value":""}), "masked, held by the client, never a draft");
-        assert!(paste["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "secret-save" && b["value"] == "@signin\u{1f}p1\u{1f}codex"));
+        assert!(paste["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "secret-save" && b["value"] == "@signin\u{1f}p1\u{1f}claude"));
         // no link: the CLI signs in interactively in an embedded terminal attached to the remote sign-in PTY
         let mut d = data(); d["providers"][1]["session"]["url"] = json!(""); d["providers"][1]["session"]["code"] = json!("");
+        for id in ["codex", "agy", "claude"] {
+            d["providers"][1]["id"] = json!(id);
+            let pending = &rows("p1", &info(d.clone(), json!({}), ""))[3];
+            assert_eq!(actions(pending), ["machine-signin-stop"]);
+            assert!(pending["signinTerm"].is_null());
+        }
+        d["providers"][1]["id"] = json!("pi");
+        d["providers"][1]["title"] = json!("Pi");
         let i = info(d, json!({}), "");
         let t = rows("p1", &i)[3].clone();
         assert_eq!(t["note"], "Open the link");
         assert_eq!(actions(&t), ["machine-signin-term", "machine-signin-stop"]);
-        assert_eq!(t["signinTerm"], json!({"link":"p1","provider":"codex","key":"p1~q:signin-codex","machineName":"boat-hub","title":"Codex"}));
+        assert_eq!(t["signinTerm"], json!({"link":"p1","provider":"pi","key":"p1~q:signin-pi","machineName":"boat-hub","title":"Pi"}));
         assert!(t["fields"].is_null(), "interactive terminal sign-in has no fake key box");
+    }
+    #[test] fn blocked_cli_links_offer_only_stop_and_do_not_echo_link_or_code() {
+        for (id, url) in [
+            ("codex", "https://auth.openai.com.evil.example/codex/device"),
+            ("codex", "https://auth.openai.com@evil.example/codex/device"),
+            ("codex", "https://auth.openai.com/codex/device?next=https://evil.example"),
+            ("claude", "https://claude.ai/oauth/authorize?code=secret"),
+            ("claude", "https://claude.ai/oauth/authorize?code=true#access_token=secret"),
+            ("claude", "https://claude.ai/oauth/authorize?%72edirect_uri=https%3A%2F%2Fevil.example"),
+            ("claude", "https://claude.ai/oauth/authorize?redirect_uri=https://platform.claude.com/oauth/code/callback&redirect_uri=https://evil.example"),
+            ("agy", "https://accounts.google.com/o/oauth2/auth?redirect_uri=https://antigravity.google.evil.example/oauth-callback"),
+            ("agy", "https://accounts.google.com/o/oauth2/auth?redirect_uri=https://antigravity.google/oauth-callback&%69d_token=secret"),
+        ] {
+            let mut d = data();
+            d["providers"][1]["id"] = json!(id);
+            d["providers"][1]["session"]["url"] = json!(url);
+            let r = &rows("p1", &info(d, json!({}), ""))[3];
+            assert_eq!(actions(r), ["machine-signin-stop"]);
+            assert_eq!(r["phase"], "failed");
+            assert!(r["fields"].is_null() && r["deviceCode"].is_null());
+            assert!(!r.to_string().contains("https://") && !r.to_string().contains("ABCD-EFGH"));
+        }
     }
     #[test] fn the_sync_token_is_made_here_and_said_to_reach_that_machine() {
         let none = sync_row("p1", "boat-hub", &json!({"sync":[]}), &json!({}));
