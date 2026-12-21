@@ -1055,6 +1055,17 @@ fn entries_of(text: &str) -> Vec<Value> {
     text.lines().filter_map(|l| { let mut it = l.splitn(3, '\t'); let (k, size, name) = (it.next()?, it.next()?, it.next()?);
         Some(json!({"dir":k.starts_with('d'),"size":size.parse::<u64>().unwrap_or(0),"name":name})) }).collect()
 }
+async fn viewer_files(hub: &Hub, thread: &str, root: &str) -> Value {
+    use crate::files::kicad::{boards, gerber, histsteps, project};
+    let f = project::read(root);
+    let default = f.pcb.strip_prefix(&format!("{root}/")).unwrap_or("");
+    let list = boards::pick(&boards::find(std::path::Path::new(root)), default);
+    let eb = project::backends(root);
+    let active = histsteps::active_board(hub, thread, root, &list).await;
+    json!({"root":root,"pro":f.pro,"pcb":f.pcb,"sch":f.sch,"cad":eb.active,"edaBackends":eb.available,
+        "boards":machines::board_rows(root, &list, default),"activeBoard":active,"hasGerbers":gerber::has_gerbers(std::path::Path::new(root))})
+}
+
 async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Option<Result<Value, Value>> {
     let th = s(p, "thread");
     Some(async {
@@ -1062,9 +1073,12 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
             // the docking layout for this device (data/layout.rs, feature `layout`)
             "viewer.layout" | "viewer.layout.act" => super::layout::call(hub, c, m, p).await,
             "viewer.files" if machines::is_far(th) => { let (_, root) = machines::far_root(hub, th).ok_or_else(|| err("that thread has no folder"))?;
-                let r = result(rpc(hub, c, "boards.list", json!({"thread":th})).await?); let mut v = machines::board_files(&root, s(&r, "board_default"));
+                let r = result(rpc(hub, c, "boards.list", json!({"thread":th,"activeBoard":true})).await?);
+                let mut v = machines::board_files(&root, s(&r, "board_default"));
                 let list: Vec<String> = r["board_list"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-                v["boards"] = machines::board_rows(&root, &list, s(&r, "board_default")); v["hasGerbers"] = json!(false); Ok(v) }
+                v["boards"] = machines::board_rows(&root, &list, s(&r, "board_default"));
+                v["activeBoard"] = json!(s(&r, "activeBoard"));
+                v["hasGerbers"] = json!(false); Ok(v) }
             "viewer.refs" | "viewer.compare" if machines::is_far(th) => Err(err("That is shown on its own machine only for now.")),
             "mech.list" if machines::is_far(th) => {
                 let (_, root) = machines::far_root(hub, th).ok_or_else(|| err("that thread has no folder"))?;
@@ -1085,12 +1099,10 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
             }
             // `boards`: the project's boards for the viewer's picker (two or more; the desktop's Boards menu, `boards.list`), each with the files its pages watch
             // the design's folder: the main checkout for a hardware project's thread with a code worktree (which holds no board), as boards.list reads it
-            "viewer.files" => { let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?); let f = crate::files::kicad::project::read(&root);
-                let bd = f.pcb.strip_prefix(&format!("{root}/")).unwrap_or("").to_string();
-                let list = crate::files::kicad::boards::pick(&crate::files::kicad::boards::find(std::path::Path::new(&root)), &bd);
-                let has_gerbers = crate::files::kicad::gerber::has_gerbers(std::path::Path::new(&root));
-                let eb = crate::files::kicad::project::backends(&root);
-                Ok(json!({"root":root,"pro":f.pro,"pcb":f.pcb,"sch":f.sch,"cad":eb.active,"edaBackends":eb.available,"boards":machines::board_rows(&root, &list, &bd),"hasGerbers":has_gerbers})) }
+            "viewer.files" => {
+                let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?);
+                Ok(viewer_files(hub, th, &root).await)
+            }
             "viewer.eda" => {
                 if machines::is_far(th) { return Err(err("switching EDA backend on another machine is not supported yet")) }
                 let backend = s(p, "backend");
@@ -1098,12 +1110,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 let root = crate::files::kicad::canonical::design_root(&root_of(hub, th).await?);
                 let key = format!("{}{root}", crate::files::kicad::project::PROJECT_SETTING_PREFIX);
                 rpc(hub, c, "setting.set", json!({"key": key, "value": backend})).await?;
-                let f = crate::files::kicad::project::read(&root);
-                let bd = f.pcb.strip_prefix(&format!("{root}/")).unwrap_or("").to_string();
-                let list = crate::files::kicad::boards::pick(&crate::files::kicad::boards::find(std::path::Path::new(&root)), &bd);
-                let has_gerbers = crate::files::kicad::gerber::has_gerbers(std::path::Path::new(&root));
-                let eb = crate::files::kicad::project::backends(&root);
-                Ok(json!({"root":root,"pro":f.pro,"pcb":f.pcb,"sch":f.sch,"cad":eb.active,"edaBackends":eb.available,"boards":machines::board_rows(&root, &list, &bd),"hasGerbers":has_gerbers}))
+                Ok(viewer_files(hub, th, &root).await)
             }
             "viewer.watch" if s(p, "kind") == "layout" => super::layout::watch(hub, c, p).await,
             "viewer.watch" => {

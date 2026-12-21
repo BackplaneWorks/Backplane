@@ -1015,6 +1015,42 @@ impl RpcHandler for FakeStar {
     let r = ask(&mut ws, 4, "viewer.watch", json!({"thread":"t1","kind":"split","board":"/etc/x.kicad_pcb"})).await; assert_eq!(r["ok"], false, "{r}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn data_viewer_uses_the_threads_latest_saved_board() {
+    let repo = crate::plat::tmp::dir("viewer-active-board");
+    let root = repo.join("PCB").join("Design");
+    let alt = "boards/alternate/alternate.kicad_pcb";
+    std::fs::create_dir_all(root.join("boards/alternate")).unwrap();
+    for file in ["controller.kicad_pcb", "controller.kicad_pro", alt, "boards/alternate/alternate.kicad_pro"] {
+        std::fs::write(root.join(file), "").unwrap();
+    }
+    let more = [
+        json!({"$":"ProjectCreated","id":"p-view","title":"Design","root":root,"at":1700000100}),
+        json!({"$":"ThreadProjectSet","id":"t1","project":"p-view","at":1700000101}),
+        json!({"$":"ThreadProjectSet","id":"t2","project":"p-view","at":1700000102}),
+    ].map(|event| format!("{event}\n")).concat();
+    let (hub, port) = up_with("active-board", &more).await;
+    let mut ws = open(port, "&enc=json").await;
+    let _ = next(&mut ws).await;
+    let query = |thread| json!({"thread":thread});
+    let step = |id, before, when, files: &[&str]| json!({"$":"ActivityLogged","thread":"t1","act":format!("step:{id}"),
+        "tone":"step","kind":"kicad","at":1700000110,"summary":json!({"c":id,"p":before,"t":repo.to_path_buf(),"f":files,"w":when}).to_string()});
+    hub.commit(&step("base", "", "start", &["A\tPCB/Design/controller.kicad_pcb", "A\tPCB/Design/boards/alternate/alternate.kicad_pcb"])).await.unwrap();
+    assert_eq!(ask(&mut ws, 1, "viewer.files", query("t1")).await["result"]["activeBoard"], "");
+    hub.commit(&step("edit", "base", "", &["M\tPCB/Design/boards/alternate/alternate.kicad_pcb"])).await.unwrap();
+    hub.commit(&step("next-turn", "edit", "start", &["M\tPCB/Design/controller.kicad_pcb"])).await.unwrap();
+    let shown = ask(&mut ws, 2, "viewer.files", query("t1")).await;
+    assert_eq!(shown["result"]["activeBoard"], alt, "{shown}");
+    assert_eq!(shown["result"]["boards"][0]["value"], "controller.kicad_pcb", "the project default remains available");
+    assert_eq!(ask(&mut ws, 3, "viewer.files", query("t2")).await["result"]["activeBoard"], "");
+    // multi-board step is ambiguous, so previous single-board change stays active
+    hub.commit(&step("both", "next-turn", "", &["M\tPCB/Design/controller.kicad_pcb", "M\tPCB/Design/boards/alternate/alternate.kicad_pcb"])).await.unwrap();
+    assert_eq!(ask(&mut ws, 4, "viewer.files", query("t1")).await["result"]["activeBoard"], alt);
+    // schematic-only step on controller resolves to controller
+    hub.commit(&step("edit-default-sch", "both", "", &["M\tPCB/Design/controller.kicad_sch"])).await.unwrap();
+    assert_eq!(ask(&mut ws, 5, "viewer.files", query("t1")).await["result"]["activeBoard"], "controller.kicad_pcb");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn data_the_queue_and_buy_it_answer_for_a_thread() {
     let (_hub, port) = up("queuebuy").await;
     let mut ws = open(port, "&enc=json").await; let hello = next(&mut ws).await;
