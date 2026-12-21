@@ -1907,7 +1907,7 @@ export class ChatView {
       chatBtn.type = "button";
       chatBtn.className = `bp-ob-btn${hasProj ? " is-primary" : ""}`;
       chatBtn.setAttribute("data-testid", "empty-new-chat");
-      chatBtn.textContent = trs("New chat");
+      chatBtn.textContent = trs("New chat (no project)");
       chatBtn.addEventListener("click", () => this.cb.onNewChat?.());
       acts.append(chatBtn);
     }

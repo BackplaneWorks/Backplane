@@ -6269,7 +6269,7 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
   cursor: pointer; font: inherit; background: transparent; color: var(--text); border: none;
 }
 .bp-create-actions button { flex: 1 0 auto; border: 1px solid var(--line); padding: 6px; font-size: 12px; }
-.bp-create-actions [data-testid="sidebar-add-project"] { color: var(--accent); font-weight: 600; }
+.bp-create-actions [data-testid="sidebar-add-project"] { display: inline-flex; align-items: center; justify-content: center; gap: 4px; color: var(--accent); font-weight: 600; }
 .bp-app-trigger { display: flex; flex: none; align-items: center; gap: 5px; padding: 0 7px; min-height: 24px; border: 1px solid var(--line); }
 .bp-app-menu button[hidden], .bp-create-actions button[hidden] { display: none; }
 .bp-app-menu { max-width: calc(100vw - 20px); margin: 0; inset: 36px auto auto 10px; background: var(--panel); border: 1px solid var(--line); padding: 4px 0; }
