@@ -69,6 +69,11 @@ for c in cases("may_create") {
     let g = EnterpriseLogic.mayCreate(permissions: c["permissions"] as? [String] ?? [])
     check(g == (c["want"] as? Bool ?? false), str(c, "name"), g)
 }
+for c in cases("create_conflict") {
+    let after = EnterpriseLogic.hubs(c["after"])
+    let g = EnterpriseLogic.resolveCreateConflict(triedName: str(c, "tried"), meUserId: str(c, "me"), afterHubs: after)
+    check(g.kind == str(c, "want_kind") && g.value == str(c, "want_value"), str(c, "name"), g)
+}
 let v = EnterpriseLogic.newVerifier()
 check(v.count == 43 && v != EnterpriseLogic.newVerifier() && EnterpriseLogic.challenge(v).count == 43, "a fresh verifier is 43 characters and its own", v.count)
 print("\(passed) passed, \(failed) failed")

@@ -115,6 +115,8 @@ enum EnterpriseLogic {
     /// One of the person's Cloud Hubs, from GET /v1/vms.
     struct CloudHub: Equatable, Identifiable {
         let id, name, state, tunnel, region: String
+        var assignedUserId: String = ""
+        var kind: String = ""
     }
     /// What a Cloud Hub's row says.
     enum Status: String { case online, starting, stopping, stopped }
@@ -127,8 +129,12 @@ enum EnterpriseLogic {
             let state = r["state"] as? String ?? ""
             guard state != "terminated" else { return nil }
             let name = (r["name"] as? String ?? "").filter { !$0.isNewline }
+            let assigned = ((r["assignedUserId"] as? String) ?? (r["assigned_user_id"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let kind = (r["kind"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return CloudHub(id: id, name: name.isEmpty ? String(id.prefix(8)) : String(name.prefix(80)), state: state,
-                            tunnel: r["tunnelState"] as? String ?? "", region: r["region"] as? String ?? "")
+                            tunnel: r["tunnelState"] as? String ?? "", region: r["region"] as? String ?? "",
+                            assignedUserId: assigned, kind: kind)
         }
     }
     static func isUUID(_ s: String) -> Bool {
@@ -221,6 +227,42 @@ enum EnterpriseLogic {
     /// True when `/v1/me` permissions include `vm:manage`.
     static func mayCreate(permissions: [String]) -> Bool {
         permissions.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "vm:manage" }
+    }
+
+    enum CreateConflictResolution: Equatable {
+        case adopt(String)
+        case retry(String)
+
+        var kind: String {
+            switch self {
+            case .adopt: return "adopt"
+            case .retry: return "retry"
+            }
+        }
+        var value: String {
+            switch self {
+            case .adopt(let id): return id
+            case .retry(let name): return name
+            }
+        }
+    }
+
+    /// Resolves HTTP 409 on `POST /v1/vms` after re-fetching `GET /v1/vms`:
+    /// if a non-terminated Cloud Hub assigned to `meUserId` already has `triedName`, adopt it instead of creating a duplicate.
+    static func resolveCreateConflict(triedName: String, meUserId: String, afterHubs: [CloudHub]) -> CreateConflictResolution {
+        let want = triedName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let me = meUserId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !me.isEmpty, let mine = afterHubs.first(where: {
+            $0.kind != "desktop"
+                && $0.state != "terminated"
+                && $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == want
+                && $0.assignedUserId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == me
+        }) {
+            return .adopt(mine.id)
+        }
+        var taken = afterHubs.map(\.name)
+        taken.append(triedName)
+        return .retry(freshName(taken: taken))
     }
 
     /// Pure derivation of the live 5-step Cloud Hub onboarding progress (`Signing in` → `Creating Cloud Hub` →

@@ -433,13 +433,30 @@ object EnterpriseAuth {
                 }
                 var (code, body) = post(baseUrl, "/v1/vms", tok, bodyObj.toString())
                 if (code == 409) {
-                    taken += name
-                    name = EnterpriseLogic.freshName(taken)
-                    bodyObj = EnterpriseLogic.createBody(name, userId)
-                    if (bodyObj != null) {
-                        val retry = post(baseUrl, "/v1/vms", tok, bodyObj.toString())
-                        code = retry.first
-                        body = retry.second
+                    val (listCode, listBody) = get(baseUrl, "/v1/vms", tok)
+                    if (listCode == 200) {
+                        val after = EnterpriseLogic.parseVms(listBody)
+                        hubs = after
+                        hubsLoaded = true
+                        EnterpriseStore.putVmNames(after.associate { it.id to it.name })
+                    }
+                    when (val res = EnterpriseLogic.resolveCreateConflict(name, userId, hubs)) {
+                        is EnterpriseLogic.CreateConflictResolution.Adopt -> {
+                            if (autoConnect) autoConnectHubId = res.value
+                            val existing = hubs.firstOrNull { it.id == res.value }
+                            if (existing != null && existing.canWake) wakeHub(res.value)
+                            else ensurePolling()
+                            return@launch
+                        }
+                        is EnterpriseLogic.CreateConflictResolution.Retry -> {
+                            name = res.value
+                            bodyObj = EnterpriseLogic.createBody(name, userId)
+                            if (bodyObj != null) {
+                                val retry = post(baseUrl, "/v1/vms", tok, bodyObj.toString())
+                                code = retry.first
+                                body = retry.second
+                            }
+                        }
                     }
                 }
                 when (code) {
