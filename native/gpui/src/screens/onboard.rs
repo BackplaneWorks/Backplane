@@ -129,8 +129,27 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
 }
 
-/// The sign-in page to open after Continue: the hub's, on the welcome/account step only, and only a web address.
-pub fn open_once(step: &str, url: &str) -> Option<String> { (matches!(step, "welcome" | "cloud") && settings::openable(url)).then(|| url.to_string()) }
+/// The sign-in page to open after Continue: the hub's, on the welcome/account step only, and strictly HTTPS or loopback HTTP with no userinfo.
+pub fn open_once(step: &str, url: &str) -> Option<String> {
+    (matches!(step, "welcome" | "cloud") && super::enterprise::is_safe_auth_url(url)).then(|| url.to_string())
+}
+
+/// Resolves the live 5-phase Cloud Hub onboarding stepper for `enterprise_form`, either from
+/// `ef["cloud_progress"]` or synthesized from `ef["mode"]` (`waiting` → `signing_in`, `provisioning` → `creating`).
+pub fn onboard_cloud_progress(ef: &Value) -> Option<super::enterprise::CloudProgressView> {
+    let raw = if ef["cloudProgress"].is_object() { &ef["cloudProgress"] } else { &ef["cloud_progress"] };
+    if let Some(cp) = super::enterprise::cloud_progress_view(raw) {
+        return Some(cp);
+    }
+    let phase = match ef["mode"].as_str().unwrap_or("") {
+        "waiting" => "signing_in",
+        "creating" => "creating",
+        "booting" | "provisioning" => "booting",
+        "pairing" => "pairing",
+        _ => return None,
+    };
+    super::enterprise::cloud_progress_view(&serde_json::json!({ "phase": phase }))
+}
 
 /// A sign-in finished while setup is up: the checks run again, so the step turns done.
 pub fn accounts_changed(this: &mut Backplane) {
@@ -220,6 +239,60 @@ fn inline_field(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Strin
         .on_mouse_down(MouseButton::Left, move |_, window, cx| { window.focus(&h); cx.stop_propagation(); })
         .child(slot.input.clone())
         .into_any_element())
+}
+
+fn cloud_stepper(light: bool, cp: &super::enterprise::CloudProgressView) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let mut box_el = div()
+        .id("setup-cloud-stepper")
+        .w_full()
+        .p_3()
+        .bg(c("panel"))
+        .border_1()
+        .border_color(c(if cp.is_failed { "bad" } else { "line" }))
+        .flex()
+        .flex_col()
+        .gap_2();
+    let mut header = div().flex().items_center().justify_between().gap_2()
+        .child(div().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(trs("Cloud Hub setup")));
+    if !cp.elapsed_label.is_empty() {
+        header = header.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(cp.elapsed_label.clone()));
+    }
+    box_el = box_el.child(header);
+    for (i, step) in cp.steps.iter().enumerate() {
+        let (mark_el, lbl_color, weight) = match step.state {
+            "done" => (
+                div().size(px(12.)).bg(c("ok")).flex().items_center().justify_center().child(crate::art::icon("check", 9., c("on-accent"))).into_any_element(),
+                c("dim"),
+                FontWeight::NORMAL,
+            ),
+            "active" => (
+                div().size(px(10.)).bg(c("accent")).into_any_element(),
+                c("text"),
+                FontWeight::SEMIBOLD,
+            ),
+            "failed" => (
+                div().size(px(12.)).bg(c("bad")).flex().items_center().justify_center().child(crate::art::icon("circle-alert", 9., c("on-accent"))).into_any_element(),
+                c("bad"),
+                FontWeight::SEMIBOLD,
+            ),
+            _ => (
+                div().size(px(10.)).border_1().border_color(c("line")).into_any_element(),
+                c("faint"),
+                FontWeight::NORMAL,
+            ),
+        };
+        box_el = box_el.child(
+            div()
+                .id(SharedString::from(format!("setup-cloud-step-{i}")))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(14.)).h(px(14.)).flex_shrink_0().flex().items_center().justify_center().child(mark_el))
+                .child(div().text_size(crate::scale::tpx(12.)).font_weight(weight).text_color(lbl_color).child(trs(step.label))),
+        );
+    }
+    box_el.into_any_element()
 }
 
 fn error_banner(light: bool, title: &str, detail: &str) -> AnyElement {
@@ -366,10 +439,31 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
 
         match ef_mode.as_str() {
             "waiting" => {
+                if let Some(cp) = onboard_cloud_progress(ef) {
+                    body = body.child(cloud_stepper(light, &cp));
+                }
                 let url = string(ef, "open_url");
                 body = body.child(div().w_full().flex().flex_col().gap_2().pt_2()
                     .child(action_btn(cx, light, "setup-ef-open", trs("Open sign-in page"), "open-url".into(), url, true, true))
                     .child(action_btn(cx, light, "setup-ef-cancel", trs("Cancel"), "ob-cloud-cancel".into(), String::new(), false, true)));
+            }
+            "provisioning" | "creating" | "booting" | "pairing" => {
+                if let Some(cp) = onboard_cloud_progress(ef) {
+                    body = body.child(cloud_stepper(light, &cp));
+                    if cp.is_failed {
+                        let detail = if cp.error.is_empty() { trs("Cloud Hub setup did not finish.") } else { cp.error.clone() };
+                        body = body.child(error_banner(light, "Cloud Hub setup failed", &detail));
+                        let mut acts = div().w_full().flex().flex_col().gap_2().pt_1();
+                        if cp.can_retry {
+                            acts = acts.child(action_btn(cx, light, "setup-ef-retry", trs("Try again"), cp.retry_action, cp.retry_value, true, true));
+                        }
+                        acts = acts.child(action_btn(cx, light, "setup-ef-local-fallback", trs("Use local instead"), "ob-cloud-local".into(), String::new(), false, true));
+                        body = body.child(acts);
+                    } else {
+                        body = body.child(div().w_full().flex().flex_col().gap_2().pt_1()
+                            .child(action_btn(cx, light, "setup-ef-cancel", trs("Cancel"), "ob-cloud-cancel".into(), String::new(), false, true)));
+                    }
+                }
             }
             "policy_blocked" => {
                 body = body.child(error_banner(light, &string(ef, "error_title"), &string(ef, "error_detail")));
@@ -379,6 +473,16 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                     .child(action_btn(cx, light, "setup-ef-signout", trs("Sign out"), "ob-cloud-signout".into(), String::new(), false, true)));
             }
             "signed_in" => {
+                if let Some(cp) = onboard_cloud_progress(ef) {
+                    body = body.child(cloud_stepper(light, &cp));
+                    if cp.is_failed {
+                        let detail = if cp.error.is_empty() { trs("Cloud Hub setup did not finish.") } else { cp.error.clone() };
+                        body = body.child(error_banner(light, "Cloud Hub setup failed", &detail));
+                        if cp.can_retry {
+                            body = body.child(action_btn(cx, light, "setup-ef-retry", trs("Try again"), cp.retry_action, cp.retry_value, true, true));
+                        }
+                    }
+                }
                 let mut card = div().w_full().p_4().flex().flex_col().gap_2().bg(c("panel")).border_1().border_color(c("line"))
                     .child(div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::SEMIBOLD).child(string(ef, "who")));
                 let seat_line = string(ef, "seat_line");
@@ -389,9 +493,19 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                 if !link_note.is_empty() {
                     card = card.child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs(&link_note)));
                 }
-                card = card.child(div().pt_2().flex().gap_2()
+                let mut btns = div().pt_2().flex().flex_wrap().gap_2();
+                if ef["can_create_hub"] == true {
+                    btns = btns.child(action_btn(cx, light, "setup-ef-create-hub", trs("Create Cloud Hub"), "enterprise-vm-create".into(), String::new(), true, false));
+                }
+                let one_bub_act = string(ef, "one_bub_action");
+                if !one_bub_act.is_empty() {
+                    let lbl = { let l = string(ef, "one_bub_label"); if l.is_empty() { trs("Move Uberbot to Cloud Hub") } else { trs(&l) } };
+                    btns = btns.child(action_btn(cx, light, "setup-ef-one-bub", lbl, one_bub_act, string(ef, "one_bub_value"), true, false));
+                }
+                btns = btns
                     .child(action_btn(cx, light, "setup-ef-manage", trs("Manage"), "ob-open-accounts".into(), String::new(), false, false))
-                    .child(action_btn(cx, light, "setup-ef-signout", trs("Sign out"), "ob-cloud-signout".into(), String::new(), false, false)));
+                    .child(action_btn(cx, light, "setup-ef-signout", trs("Sign out"), "ob-cloud-signout".into(), String::new(), false, false));
+                card = card.child(btns);
                 body = body.child(card);
             }
             _ => {
@@ -656,8 +770,24 @@ mod tests {
     #[test] fn the_sign_in_page_opens_only_on_the_welcome_or_account_step_and_only_a_web_address() {
         assert_eq!(open_once("welcome", "https://cloud.example.com/start?x=1").as_deref(), Some("https://cloud.example.com/start?x=1"));
         assert_eq!(open_once("cloud", "https://cloud.example.com/start?x=1").as_deref(), Some("https://cloud.example.com/start?x=1"));
+        assert_eq!(open_once("welcome", "http://127.0.0.1:8787/start").as_deref(), Some("http://127.0.0.1:8787/start"));
         assert_eq!(open_once("welcome", ""), None); assert_eq!(open_once("setup", "https://cloud.example.com/start"), None);
         assert_eq!(open_once("welcome", "file:///etc/passwd"), None); assert_eq!(open_once("welcome", "backplane://settings"), None);
+        assert_eq!(open_once("welcome", "http://evil.example/start"), None);
+        assert_eq!(open_once("welcome", "https://enterprise.backplaneworks.com@evil.example/start"), None);
+    }
+    #[test] fn onboard_cloud_progress_derives_stepper_from_hub_progress_or_waiting_mode() {
+        let w = onboard_cloud_progress(&serde_json::json!({"mode": "waiting"})).unwrap();
+        assert_eq!(w.steps[0].state, "active");
+        assert_eq!(w.steps[1].state, "todo");
+        let p = onboard_cloud_progress(&serde_json::json!({
+            "mode": "provisioning",
+            "cloud_progress": {"phase": "pairing", "startedMs": 1000, "phaseMs": 31000}
+        })).unwrap();
+        assert_eq!(p.steps[2].state, "done");
+        assert_eq!(p.steps[3].state, "active");
+        assert_eq!(p.elapsed_label, "30s");
+        assert!(onboard_cloud_progress(&serde_json::json!({"mode": "idle"})).is_none());
     }
     #[test] fn enter_in_the_name_box_launches_on_the_last_step_and_says_hello_in_the_cat_control() {
         let own = serde_json::json!({"id": "start", "rows": [{"label": "Your assistant", "fields": [{"name": "obubername"}]}]});

@@ -15,14 +15,18 @@ import {
   SETTINGS_PAGES,
   canonSettingsPage,
   filterSettingsNav,
+  formatCloudProgress,
   formatEnterpriseAutolink,
+  formatRemoteHubStatus,
   machinesView,
   parseBudgetUsd,
   parseQuotaStopPct,
   rankSearchItems,
   resolveTheme,
   settingRowSlug,
+  type CloudProgressInput,
   type EnterpriseAutolinkStatus,
+  type RemoteHubStatus,
   type SettingsGroupId,
   type SettingsPageId,
   type SettingsPageMeta,
@@ -161,7 +165,9 @@ export interface EnterpriseStatus {
   connection_status?: string;
   error?: string;
   backup?: { at?: number; sent?: number; restored?: number; error?: string | null } | null;
-  remote_hub?: { configured?: boolean; status?: string; label?: string; url?: string } | null;
+  remote_hub?: RemoteHubStatus | null;
+  cloudProgress?: CloudProgressInput | null;
+  cloud_progress?: CloudProgressInput | null;
   autolink?: EnterpriseAutolinkStatus | null;
   sync_result?: { sent?: number; restored?: number } | null;
 }
@@ -2658,20 +2664,20 @@ export class SettingsModal {
 
     const detail = document.createElement("div");
     detail.className = "bp-settings-row-detail";
+    const rhView = st?.connected
+      ? formatRemoteHubStatus(st.remote_hub, {
+          cloudVm: t("enterprise.remote.cloud.vm", "Cloud VM"),
+          online: t("enterprise.remote.online", "Online"),
+          offline: t("enterprise.remote.offline", "Offline"),
+          configured: t("enterprise.remote.configured", "Configured"),
+        })
+      : null;
     if (st?.connected) {
       const parts: string[] = [];
       if (st.email) parts.push(st.email);
       if (st.org_name) parts.push(st.org_name);
       if (st.url) parts.push(st.url);
-      if (st.remote_hub?.configured) {
-        const rhLabel = st.remote_hub.label || t("enterprise.remote.cloud.vm", "Cloud VM");
-        const rhSt = st.remote_hub.status === "up" || st.remote_hub.status === "online"
-          ? t("enterprise.remote.online", "Online")
-          : t("enterprise.remote.configured", "Configured");
-        // one name for it everywhere: a Cloud VM (never "Cloud Hub: Cloud VM")
-        const vm = t("enterprise.remote.cloud.vm", "Cloud VM");
-        parts.push(rhLabel === vm ? `${vm}: ${rhSt}` : `${vm} ${rhLabel}: ${rhSt}`);
-      }
+      if (rhView) parts.push(rhView.text);
       detail.textContent = parts.join(" · ");
     } else {
       detail.textContent = t(
@@ -2680,6 +2686,27 @@ export class SettingsModal {
       );
     }
     info.appendChild(detail);
+
+    const cpView = st?.connected ? formatCloudProgress(st.cloudProgress ?? st.cloud_progress) : null;
+    if (cpView) {
+      const stepEl = document.createElement("div");
+      stepEl.className = "bp-settings-row-detail" + (cpView.isFailed ? " bp-bad" : "");
+      stepEl.setAttribute("data-testid", "enterprise-cloud-progress");
+      const summary = cpView.steps
+        .map((s) => {
+          const mark = s.state === "done" ? "✓" : s.state === "active" ? "●" : s.state === "failed" ? "!" : "○";
+          return `${mark} ${trs(s.label)}`;
+        })
+        .join("  →  ");
+      stepEl.textContent = cpView.elapsedLabel ? `${summary} (${cpView.elapsedLabel})` : summary;
+      info.appendChild(stepEl);
+      if (cpView.error) {
+        const errEl = document.createElement("div");
+        errEl.className = "bp-settings-row-detail bp-bad";
+        errEl.textContent = trs(cpView.error);
+        info.appendChild(errEl);
+      }
+    }
 
     let linkView: ReturnType<typeof formatEnterpriseAutolink> = null;
     if (st?.connected && st.autolink?.enabled === true) {
@@ -2782,6 +2809,25 @@ export class SettingsModal {
           linkBtn("enterprise-autolink-reconnect", t(linkView.isUnlinked ? "enterprise.autolink.link" : "enterprise.autolink.reconnect"), true);
         }
         if (linkView.canUnlink) linkBtn("enterprise-autolink-unlink", t("enterprise.autolink.unlink"), false);
+      }
+      if (rhView?.canWake) {
+        const wakeBtn = document.createElement("button");
+        wakeBtn.type = "button";
+        wakeBtn.className = "bp-link-btn";
+        wakeBtn.disabled = this.enterpriseBusy;
+        wakeBtn.setAttribute("data-testid", "enterprise-remote-wake");
+        wakeBtn.textContent = trs(rhView.isSleeping ? "Wake Cloud Hub" : "Reconnect Cloud Hub");
+        wakeBtn.addEventListener("click", () => {
+          if (this.enterpriseBusy) return;
+          this.enterpriseBusy = true;
+          this.enterpriseMsg = null;
+          this.renderPane();
+          void this.loadEnterprise().finally(() => {
+            this.enterpriseBusy = false;
+            if (this.openState && this.activePage === "enterprise") this.renderPane();
+          });
+        });
+        btns.appendChild(wakeBtn);
       }
     } else {
       const link = document.createElement("a");

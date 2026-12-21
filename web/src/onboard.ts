@@ -3,6 +3,12 @@
 // Driven exclusively by the hub presenter (`onboard.view` / `onboard.act` with `{ web: true }`).
 import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
 import { getLocale, t, trs } from "./i18n";
+import {
+  formatCloudProgress,
+  isSafeAuthUrl,
+  type CloudProgressInput,
+  type CloudProgressView,
+} from "./settings-model";
 
 export interface OnboardStepRail {
   id: string;
@@ -23,7 +29,7 @@ export interface OnboardChoiceCard {
 }
 
 export interface OnboardEnterpriseForm {
-  mode: "idle" | "waiting" | "signed_in" | "policy_blocked" | string;
+  mode: "idle" | "waiting" | "provisioning" | "creating" | "booting" | "pairing" | "signed_in" | "policy_blocked" | string;
   org?: string;
   server_url?: string;
   show_server?: boolean;
@@ -37,6 +43,12 @@ export interface OnboardEnterpriseForm {
   seat_line?: string;
   seat_tier?: string;
   link_note?: string;
+  cloudProgress?: CloudProgressInput | null;
+  cloud_progress?: CloudProgressInput | null;
+  can_create_hub?: boolean;
+  one_bub_action?: string;
+  one_bub_label?: string;
+  one_bub_value?: string;
 }
 
 export interface OnboardButton {
@@ -248,7 +260,51 @@ function svgIcon(kind: "cloud" | "laptop" | "check-circle" | "alert-circle" | "c
 }
 
 function isOpenableUrl(url: string): boolean {
-  return url.startsWith("https://") || url.startsWith("http://");
+  return isSafeAuthUrl(url);
+}
+
+export function resolveOnboardCloudProgress(ef: OnboardEnterpriseForm | null | undefined): CloudProgressView | null {
+  if (!ef) return null;
+  const fromHub = formatCloudProgress(ef.cloudProgress ?? ef.cloud_progress);
+  if (fromHub) return fromHub;
+  const modePhase = ef.mode === "waiting"
+    ? "signing_in"
+    : ef.mode === "creating"
+      ? "creating"
+      : ef.mode === "booting" || ef.mode === "provisioning"
+        ? "booting"
+        : ef.mode === "pairing"
+          ? "pairing"
+          : "";
+  return modePhase ? formatCloudProgress({ phase: modePhase }) : null;
+}
+
+function makeCloudStepper(cp: CloudProgressView): HTMLElement {
+  const wrap = el("div", `bp-ob-account-card bp-ob-cloud-stepper${cp.isFailed ? " is-failed" : ""}`);
+  wrap.setAttribute("data-testid", "ob-cloud-stepper");
+  const head = el("div", "bp-ob-card-top");
+  head.append(el("div", "bp-ob-field-label", trs("Cloud Hub setup")));
+  if (cp.elapsedLabel) {
+    const timer = el("span", "bp-ob-counter", cp.elapsedLabel);
+    timer.setAttribute("data-testid", "ob-cloud-elapsed");
+    head.append(timer);
+  }
+  wrap.append(head);
+
+  const list = el("div", "bp-ob-cloud-steps");
+  for (const step of cp.steps) {
+    const item = el("div", `bp-ob-row-labelline is-${step.state}`);
+    item.setAttribute("data-testid", `ob-cloud-step-${step.id}`);
+    item.setAttribute("data-state", step.state);
+    const mark = el("span", `bp-ob-mark is-${step.state}`);
+    if (step.state === "done") mark.textContent = "✓";
+    else if (step.state === "active") mark.textContent = "●";
+    else if (step.state === "failed") mark.textContent = "!";
+    item.append(mark, el("span", "bp-ob-row-label", trs(step.label)));
+    list.append(item);
+  }
+  wrap.append(list);
+  return wrap;
 }
 
 function formatCounter(raw: string): string {
@@ -651,7 +707,9 @@ export function renderOnboardTour(
     if (tour.body) col.append(el("p", "bp-ob-focal-subhead", translateOrgSummary(tour)));
 
     const stack = el("div", "bp-ob-ef-stack");
+    const cp = resolveOnboardCloudProgress(ef);
     if (ef.mode === "waiting") {
+      if (cp) stack.append(makeCloudStepper(cp));
       const openBtn = el("button", "bp-ob-btn is-primary bp-ob-btn-full", trs("Open sign-in page"));
       openBtn.type = "button";
       openBtn.addEventListener("click", () => triggerBtn("open-url", ef.open_url || ""));
@@ -659,6 +717,30 @@ export function renderOnboardTour(
       cancelBtn.type = "button";
       cancelBtn.addEventListener("click", () => cb.onAction("ob-cloud-cancel", ""));
       stack.append(openBtn, cancelBtn);
+    } else if (ef.mode === "provisioning" || ef.mode === "creating" || ef.mode === "booting" || ef.mode === "pairing") {
+      if (cp) {
+        stack.append(makeCloudStepper(cp));
+        if (cp.isFailed) {
+          stack.append(makeErrorBanner("Cloud Hub setup failed", cp.error || "Cloud Hub setup did not finish."));
+          if (cp.canRetry) {
+            const retryBtn = el("button", "bp-ob-btn is-primary bp-ob-btn-full", trs("Try again"));
+            retryBtn.type = "button";
+            retryBtn.setAttribute("data-testid", "ob-ef-retry");
+            retryBtn.addEventListener("click", () => cb.onAction(cp.retryAction, cp.retryValue));
+            stack.append(retryBtn);
+          }
+          const localBtn = el("button", "bp-ob-btn bp-ob-btn-full", trs("Use local instead"));
+          localBtn.type = "button";
+          localBtn.setAttribute("data-testid", "ob-ef-local-fallback");
+          localBtn.addEventListener("click", () => cb.onAction("ob-cloud-local", ""));
+          stack.append(localBtn);
+        } else {
+          const cancelBtn = el("button", "bp-ob-btn bp-ob-btn-full", trs("Cancel"));
+          cancelBtn.type = "button";
+          cancelBtn.addEventListener("click", () => cb.onAction("ob-cloud-cancel", ""));
+          stack.append(cancelBtn);
+        }
+      }
     } else if (ef.mode === "policy_blocked") {
       stack.append(makeErrorBanner(ef.error_title || "", ef.error_detail || ""));
       const gBtn = el("button", "bp-ob-btn is-primary bp-ob-btn-full", trs("Continue with Google"));
@@ -672,11 +754,38 @@ export function renderOnboardTour(
       soBtn.addEventListener("click", () => cb.onAction("ob-cloud-signout", ""));
       stack.append(gBtn, ghBtn, soBtn);
     } else if (ef.mode === "signed_in") {
+      if (cp) {
+        stack.append(makeCloudStepper(cp));
+        if (cp.isFailed) {
+          stack.append(makeErrorBanner("Cloud Hub setup failed", cp.error || "Cloud Hub setup did not finish."));
+          if (cp.canRetry) {
+            const retryBtn = el("button", "bp-ob-btn is-primary bp-ob-btn-full", trs("Try again"));
+            retryBtn.type = "button";
+            retryBtn.setAttribute("data-testid", "ob-ef-retry");
+            retryBtn.addEventListener("click", () => cb.onAction(cp.retryAction, cp.retryValue));
+            stack.append(retryBtn);
+          }
+        }
+      }
       const card = el("div", "bp-ob-account-card");
       card.append(el("div", "bp-ob-account-who", ef.who || ""));
       if (ef.seat_line) card.append(el("div", "bp-ob-seat-pill", trs(ef.seat_line)));
       if (ef.link_note) card.append(el("div", "bp-ob-row-note", trs(ef.link_note)));
       const btns = el("div", "bp-ob-row-btns");
+      if (ef.can_create_hub) {
+        const cBtn = el("button", "bp-ob-btn is-primary", trs("Create Cloud Hub"));
+        cBtn.type = "button";
+        cBtn.setAttribute("data-testid", "ob-ef-create-hub");
+        cBtn.addEventListener("click", () => cb.onAction("enterprise-vm-create", ""));
+        btns.append(cBtn);
+      }
+      if (ef.one_bub_action) {
+        const bBtn = el("button", "bp-ob-btn is-primary", trs(ef.one_bub_label || "Move Uberbot to Cloud Hub"));
+        bBtn.type = "button";
+        bBtn.setAttribute("data-testid", "ob-ef-one-bub");
+        bBtn.addEventListener("click", () => cb.onAction(ef.one_bub_action!, ef.one_bub_value || ""));
+        btns.append(bBtn);
+      }
       const mBtn = el("button", "bp-ob-btn", trs("Manage"));
       mBtn.type = "button";
       mBtn.addEventListener("click", () => triggerBtn("ob-open-accounts", ""));
