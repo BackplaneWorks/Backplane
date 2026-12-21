@@ -6665,6 +6665,7 @@ cloud.onboard.pairing	Pairing this device…	このデバイスをペアリン�
 cloud.onboard.sleeping	Sleeping — wakes on open	スリープ中 — 開くと起動します	En reposo — se despierta al abrir
 cloud.onboard.retry	Retry	再試行	Reintentar
 cloud.onboard.err.create	Could not create a Cloud Hub	Cloud Hubを作成できませんでした	No se pudo crear un Cloud Hub
+cloud.onboard.err.admin	Only admins can create Cloud Hubs. Ask an admin to create one for you.	Cloud Hubを作成できるのは管理者のみです。管理者に作成を依頼してください。	Solo los administradores pueden crear Cloud Hubs. Pide a un administrador que cree uno para ti.
 cloud.onboard.err.quota	Your account has reached its Cloud Hub limit	アカウントのCloud Hub上限に達しました	Tu cuenta alcanzó el límite de Cloud Hubs
 cloud.onboard.err.timeout	Cloud Hub took too long to come online	Cloud Hubの起動がタイムアウトしました	Cloud Hub tardó demasiado en ponerse en línea
 """#

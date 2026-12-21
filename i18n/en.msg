@@ -6831,5 +6831,6 @@ cloud.onboard.pairing = Pairing this device…
 cloud.onboard.sleeping = Sleeping — wakes on open
 cloud.onboard.retry = Retry
 cloud.onboard.err.create = Could not create a Cloud Hub
+cloud.onboard.err.admin = Only admins can create Cloud Hubs. Ask an admin to create one for you.
 cloud.onboard.err.quota = Your account has reached its Cloud Hub limit
 cloud.onboard.err.timeout = Cloud Hub took too long to come online

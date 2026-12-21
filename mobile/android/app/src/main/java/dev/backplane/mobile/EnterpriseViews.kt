@@ -256,13 +256,17 @@ private fun SignedInBody(onConnected: () -> Unit) {
     if (EnterpriseAuth.hubs.isEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DText(Msg.mobile_enterprise_hubs_none, dcs.onSurfaceVariant, 13, Modifier.testTag("enterprise.hubs.empty"))
-            DBtn(
-                if (EnterpriseAuth.creatingHub) Msg.cloud_onboard_creating else Msg.cloud_onboard_create,
-                true,
-                !EnterpriseAuth.creatingHub,
-                Modifier.fillMaxWidth().testTag("enterprise.hubs.create"),
-            ) {
-                EnterpriseAuth.createHub()
+            if (EnterpriseAuth.mayCreate) {
+                DBtn(
+                    if (EnterpriseAuth.creatingHub) Msg.cloud_onboard_creating else Msg.cloud_onboard_create,
+                    true,
+                    !EnterpriseAuth.creatingHub,
+                    Modifier.fillMaxWidth().testTag("enterprise.hubs.create"),
+                ) {
+                    EnterpriseAuth.createHub()
+                }
+            } else {
+                DText(Msg.cloud_onboard_err_admin, dfaint, 12, Modifier.testTag("enterprise.hubs.adminonly"))
             }
         }
     } else {

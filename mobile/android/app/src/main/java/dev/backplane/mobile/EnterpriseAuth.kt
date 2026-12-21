@@ -48,6 +48,8 @@ object EnterpriseAuth {
     var policyState by mutableStateOf(""); private set
     var seatTier by mutableStateOf(""); private set
     var pricingEnabled by mutableStateOf(false); private set
+    var userId by mutableStateOf(""); private set
+    var mayCreate by mutableStateOf(false); private set
 
     var providers by mutableStateOf<List<EnterpriseLogic.EnterpriseProvider>>(emptyList()); private set
     var socialProviders by mutableStateOf<List<String>>(listOf("google", "github")); private set
@@ -79,6 +81,8 @@ object EnterpriseAuth {
             policyState = acct.policyState
             seatTier = acct.seatTier
             pricingEnabled = acct.pricingEnabled
+            userId = acct.userId
+            mayCreate = acct.mayCreate
             signedIn = true
             scope.launch {
                 refreshProfile()
@@ -321,7 +325,9 @@ object EnterpriseAuth {
                         policyState = prof?.policyState.orEmpty()
                         seatTier = prof?.seatTier.orEmpty()
                         pricingEnabled = prof?.pricingEnabled == true
-                        EnterpriseStore.saveAccount(url, orgSlug, orgName, email, displayName, "", policyState, seatTier, pricingEnabled)
+                        userId = prof?.userId.orEmpty()
+                        mayCreate = prof?.mayCreate == true
+                        EnterpriseStore.saveAccount(url, orgSlug, orgName, email, displayName, "", policyState, seatTier, pricingEnabled, userId, mayCreate)
                         EnterpriseStore.clearPending()
                         signedIn = true
                         signingIn = false
@@ -363,7 +369,9 @@ object EnterpriseAuth {
                 policyState = prof.policyState
                 seatTier = prof.seatTier
                 pricingEnabled = prof.pricingEnabled
-                EnterpriseStore.saveAccount(baseUrl, orgSlug, orgName, email, displayName, "", policyState, seatTier, pricingEnabled)
+                userId = prof.userId
+                mayCreate = prof.mayCreate
+                EnterpriseStore.saveAccount(baseUrl, orgSlug, orgName, email, displayName, "", policyState, seatTier, pricingEnabled, userId, mayCreate)
             }
             401, 403 -> error = Msg.mobile_enterprise_expired
         }
@@ -404,15 +412,36 @@ object EnterpriseAuth {
         autoConnectHubId = null
     }
 
-    fun createHub(name: String = "Cloud Hub", autoConnect: Boolean = true) {
+    fun createHub(autoConnect: Boolean = true) {
         val tok = EnterpriseStore.loadToken() ?: return
         if (creatingHub) return
         creatingHub = true
         error = ""
         scope.launch {
             try {
-                val payload = JSONObject().put("name", name).toString()
-                val (code, body) = post(baseUrl, "/v1/vms", tok, payload)
+                if (userId.isEmpty() || !mayCreate) refreshProfile()
+                if (!mayCreate) {
+                    error = Msg.cloud_onboard_err_admin
+                    return@launch
+                }
+                val taken = hubs.map { it.name }.toMutableList()
+                var name = EnterpriseLogic.freshName(taken)
+                var bodyObj = EnterpriseLogic.createBody(name, userId)
+                if (bodyObj == null) {
+                    error = Msg.cloud_onboard_err_create
+                    return@launch
+                }
+                var (code, body) = post(baseUrl, "/v1/vms", tok, bodyObj.toString())
+                if (code == 409) {
+                    taken += name
+                    name = EnterpriseLogic.freshName(taken)
+                    bodyObj = EnterpriseLogic.createBody(name, userId)
+                    if (bodyObj != null) {
+                        val retry = post(baseUrl, "/v1/vms", tok, bodyObj.toString())
+                        code = retry.first
+                        body = retry.second
+                    }
+                }
                 when (code) {
                     in 200..299 -> {
                         val created = runCatching { JSONObject(body) }.getOrNull()?.let { EnterpriseLogic.parseVm(it) }
@@ -424,7 +453,8 @@ object EnterpriseAuth {
                         ensurePolling()
                     }
                     401 -> error = Msg.mobile_enterprise_expired
-                    402, 409 -> error = Msg.cloud_onboard_err_quota
+                    402 -> error = Msg.cloud_onboard_err_quota
+                    403 -> error = Msg.cloud_onboard_err_admin
                     429 -> error = Msg.ios_enterprise_too_many
                     0 -> error = Msg.mobile_enterprise_err_unreachable
                     else -> error = Msg.cloud_onboard_err_create
@@ -493,6 +523,8 @@ object EnterpriseAuth {
         policyState = ""
         seatTier = ""
         pricingEnabled = false
+        userId = ""
+        mayCreate = false
         providers = emptyList()
         hubs = emptyList()
         hubsLoaded = false

@@ -300,6 +300,7 @@ class EnterpriseLogicTest {
                 pairing = c.getBoolean("pairing"),
                 connected = c.getBoolean("connected"),
                 error = c.getString("error"),
+                mayCreate = c.optBoolean("may_create", true),
             )
             val wantCompleted = c.getJSONArray("completed").let { a -> (0 until a.length()).map { a.getString(it) } }
             val name = c.getString("name")
@@ -308,6 +309,27 @@ class EnterpriseLogicTest {
             assertEquals(name, c.getString("action"), g.action.kind)
             assertEquals(name, c.getString("hub_id"), g.action.hubId)
             assertEquals(name, c.getBoolean("failed"), g.failed)
+        }
+        for (i in 0 until arr("fresh_name").length()) {
+            val c = arr("fresh_name").getJSONObject(i)
+            val taken = c.getJSONArray("taken").let { a -> (0 until a.length()).map { a.getString(it) } }
+            assertEquals(c.getString("name"), c.getString("want"), EnterpriseLogic.freshName(taken))
+        }
+        for (i in 0 until arr("create_body").length()) {
+            val c = arr("create_body").getJSONObject(i)
+            val g = EnterpriseLogic.createBody(c.getString("hub_name"), c.getString("user_id"))
+            val wantUid = c.getString("want_user_id")
+            if (wantUid.isEmpty()) {
+                assertNull(c.getString("name"), g)
+            } else {
+                assertEquals(c.getString("name"), c.getString("want_name"), g?.optString("name"))
+                assertEquals(c.getString("name"), wantUid, g?.optString("assignedUserId"))
+            }
+        }
+        for (i in 0 until arr("may_create").length()) {
+            val c = arr("may_create").getJSONObject(i)
+            val perms = c.getJSONArray("permissions").let { a -> (0 until a.length()).map { a.getString(it) } }
+            assertEquals(c.getString("name"), c.getBoolean("want"), EnterpriseLogic.mayCreate(perms))
         }
     }
 }

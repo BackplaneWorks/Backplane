@@ -6831,5 +6831,6 @@ cloud.onboard.pairing = Vinculando este dispositivo…
 cloud.onboard.sleeping = En reposo — se despierta al abrir
 cloud.onboard.retry = Reintentar
 cloud.onboard.err.create = No se pudo crear un Cloud Hub
+cloud.onboard.err.admin = Solo los administradores pueden crear Cloud Hubs. Pide a un administrador que cree uno para ti.
 cloud.onboard.err.quota = Tu cuenta alcanzó el límite de Cloud Hubs
 cloud.onboard.err.timeout = Cloud Hub tardó demasiado en ponerse en línea

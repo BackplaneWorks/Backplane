@@ -115,12 +115,16 @@ struct EnterpriseHubsView: View {
             else if ep.hubs.isEmpty, ep.hubsError.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(Tr.k("mobile.enterprise.hubs.none")).dui(13).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("enterprise.hubs.none")
-                    Button(ep.creating ? Tr.k("cloud.onboard.creating") : Tr.k("cloud.onboard.create")) {
-                        Task { await ep.createHub() }
+                    if ep.mayCreate {
+                        Button(ep.creating ? Tr.k("cloud.onboard.creating") : Tr.k("cloud.onboard.create")) {
+                            Task { await ep.createHub() }
+                        }
+                        .buttonStyle(DButton(primary: true))
+                        .disabled(ep.creating)
+                        .accessibilityIdentifier("enterprise.hubs.create")
+                    } else {
+                        Text(Tr.k("cloud.onboard.err.admin")).dui(12).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("enterprise.hubs.adminonly")
                     }
-                    .buttonStyle(DButton(primary: true))
-                    .disabled(ep.creating)
-                    .accessibilityIdentifier("enterprise.hubs.create")
                 }
             }
             ForEach(ep.hubs) { h in row(h) }
