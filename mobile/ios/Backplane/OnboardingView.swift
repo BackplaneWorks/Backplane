@@ -839,8 +839,15 @@ struct OnboardingView: View {
             waking: !ep.waking.isEmpty,
             pairing: ep.autoConnectHubId != nil && primaryHub?.id == ep.autoConnectHubId,
             connected: false,
-            error: previewHubs == nil ? ep.hubsError : ""
+            error: previewHubs == nil ? ep.hubsError : "",
+            mayCreate: previewHubs != nil || ep.mayCreate
         )
+        let stepperErr: String = {
+            if previewHubs != nil { return "" }
+            if !ep.hubsError.isEmpty { return ep.hubsError }
+            if ep.hubsLoaded && displayedHubs.isEmpty && !ep.mayCreate { return Tr.k("cloud.onboard.err.admin") }
+            return ""
+        }()
 
         return VStack(alignment: .leading, spacing: isLandscape ? 12 : 16) {
             Text(Tr.k("onboard.ready.title"))
@@ -849,7 +856,7 @@ struct OnboardingView: View {
                 .accessibilityIdentifier("onboard.ready.title")
 
             // Live 5-phase Cloud Hub onboarding stepper (Signing in -> Creating Cloud Hub -> Booting -> Pairing this device -> Ready)
-            cloudProgressStepper(progress, error: previewHubs == nil ? ep.hubsError : "", isLandscape: isLandscape)
+            cloudProgressStepper(progress, error: stepperErr, isLandscape: isLandscape)
 
             // Single org-configured summary card (no duplicate org name in subhead)
             VStack(alignment: .leading, spacing: 5) {

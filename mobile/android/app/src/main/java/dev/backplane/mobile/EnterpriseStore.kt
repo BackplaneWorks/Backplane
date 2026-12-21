@@ -31,6 +31,8 @@ object EnterpriseStore {
     private const val KEY_POLICY_STATE = "policy.state"
     private const val KEY_SEAT_TIER = "seat.tier"
     private const val KEY_PRICING_ENABLED = "pricing.enabled"
+    private const val KEY_USER_ID = "user.id"
+    private const val KEY_MAY_CREATE = "may.create"
     private const val KEY_VM_NAMES = "vm.names"
 
     private const val KEY_PENDING_URL = "pending.url"
@@ -52,6 +54,8 @@ object EnterpriseStore {
         val policyState: String = "",
         val seatTier: String = "",
         val pricingEnabled: Boolean = false,
+        val userId: String = "",
+        val mayCreate: Boolean = false,
     )
 
     fun init(ctx: Context) {
@@ -123,6 +127,8 @@ object EnterpriseStore {
         policyState: String = "",
         seatTier: String = "",
         pricingEnabled: Boolean = false,
+        userId: String = "",
+        mayCreate: Boolean = false,
     ) {
         if (app == null) return
         prefs.edit()
@@ -134,6 +140,8 @@ object EnterpriseStore {
             .putString(KEY_POLICY_STATE, policyState)
             .putString(KEY_SEAT_TIER, seatTier)
             .putBoolean(KEY_PRICING_ENABLED, pricingEnabled)
+            .putString(KEY_USER_ID, userId)
+            .putBoolean(KEY_MAY_CREATE, mayCreate)
             .apply { if (expiresAt.isNotEmpty()) putString(KEY_EXPIRES_AT, expiresAt) }
             .apply()
     }
@@ -151,6 +159,8 @@ object EnterpriseStore {
             policyState = prefs.getString(KEY_POLICY_STATE, "") ?: "",
             seatTier = prefs.getString(KEY_SEAT_TIER, "") ?: "",
             pricingEnabled = prefs.getBoolean(KEY_PRICING_ENABLED, false),
+            userId = prefs.getString(KEY_USER_ID, "") ?: "",
+            mayCreate = prefs.getBoolean(KEY_MAY_CREATE, false),
         )
     }
 

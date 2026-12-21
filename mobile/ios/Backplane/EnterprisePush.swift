@@ -62,12 +62,18 @@ final class EnterprisePush {
     private static let urlKey = "app.enterprise.url"
     private static let emailKey = "app.enterprise.email"
     private static let orgKey = "app.enterprise.org"
+    private static let userIdKey = "app.enterprise.userid"
+    private static let mayCreateKey = "app.enterprise.maycreate"
 
     private(set) var baseURL: String
     private(set) var accountEmail: String
     private(set) var signedIn: Bool
     /// The org slug the person last signed in with ("" for Google / GitHub): the form starts with it.
     private(set) var org: String
+    /// UUID of the signed-in user from GET /v1/me (required for assignedUserId on POST /v1/vms).
+    private(set) var userId: String
+    /// True when GET /v1/me permissions include vm:manage.
+    private(set) var mayCreate: Bool
     var busy = false
     var lastError = ""
     var lastStatus = ""
@@ -92,6 +98,8 @@ final class EnterprisePush {
         baseURL = url
         accountEmail = d.string(forKey: Self.emailKey) ?? ""
         org = d.string(forKey: Self.orgKey) ?? ""
+        userId = d.string(forKey: Self.userIdKey) ?? ""
+        mayCreate = d.bool(forKey: Self.mayCreateKey)
         signedIn = !url.isEmpty && EnterpriseStore.load() != nil
     }
 
@@ -135,14 +143,19 @@ final class EnterprisePush {
         let (code, data) = await send(req)
         switch code {
         case 200:
-            let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let email = o?["email"] as? String ?? ""
+            let o = try? JSONSerialization.jsonObject(with: data)
+            let prof = EnterpriseLogic.parseProfile(o)
+            let email = prof?.email ?? ((o as? [String: Any])?["email"] as? String ?? "")
+            let uid = prof?.userId ?? ""
+            let canCreate = prof?.mayCreate ?? false
             let slug = EnterpriseLogic.org(org)
             guard EnterpriseStore.save(t) else { return Tr.t("The token could not be saved on this phone") }
             let d = UserDefaults.standard
             d.set(base, forKey: Self.urlKey); d.set(email, forKey: Self.emailKey); d.set(slug, forKey: Self.orgKey)
+            d.set(uid, forKey: Self.userIdKey); d.set(canCreate, forKey: Self.mayCreateKey)
             if base != baseURL { hubs = []; hubsLoaded = false }
-            baseURL = base; accountEmail = email; self.org = slug; signedIn = true; expired = false; lastError = ""; lastStatus = ""; hubsError = ""
+            baseURL = base; accountEmail = email; self.org = slug; userId = uid; mayCreate = canCreate
+            signedIn = true; expired = false; lastError = ""; lastStatus = ""; hubsError = ""
             return nil
         case 401, 403: return Tr.t("That token was not accepted")
         default: return words(code)
@@ -196,7 +209,9 @@ final class EnterprisePush {
         EnterpriseStore.delete()
         UserDefaults.standard.removeObject(forKey: Self.urlKey)
         UserDefaults.standard.removeObject(forKey: Self.emailKey)
-        baseURL = ""; accountEmail = ""; signedIn = false; expired = false; lastError = ""; lastStatus = ""
+        UserDefaults.standard.removeObject(forKey: Self.userIdKey)
+        UserDefaults.standard.removeObject(forKey: Self.mayCreateKey)
+        baseURL = ""; accountEmail = ""; userId = ""; mayCreate = false; signedIn = false; expired = false; lastError = ""; lastStatus = ""
         hubs = []; hubsLoaded = false; hubsError = ""; waking = []; creating = false; autoConnectHubId = nil
     }
 
@@ -231,15 +246,49 @@ final class EnterprisePush {
         waking = waking.filter { id in hubs.contains { $0.id == id && EnterpriseLogic.status($0) != .online } }
     }
 
-    /// Creates a new Cloud Hub via POST /v1/vms and polls until it is online.
-    func createHub(name: String = "Cloud Hub", autoConnect: Bool = true) async {
+    /// Refreshes `/v1/me` to keep `userId` and `mayCreate` (`vm:manage`) current.
+    func refreshProfile() async {
+        guard !baseURL.isEmpty, let t = EnterpriseStore.load() else { return }
+        let (code, data) = await send(request(baseURL, "/v1/me", token: t))
+        guard code == 200, let prof = EnterpriseLogic.parseProfile(try? JSONSerialization.jsonObject(with: data)) else { return }
+        let d = UserDefaults.standard
+        if !prof.email.isEmpty { accountEmail = prof.email; d.set(prof.email, forKey: Self.emailKey) }
+        userId = prof.userId; mayCreate = prof.mayCreate
+        d.set(prof.userId, forKey: Self.userIdKey); d.set(prof.mayCreate, forKey: Self.mayCreateKey)
+    }
+
+    /// Creates a new Cloud Hub assigned to the signed-in user (`POST /v1/vms` with `assignedUserId`) and polls until online.
+    /// Refuses to create an unassigned hub when `userId` is missing/invalid; retries once with a fresh name on HTTP 409.
+    func createHub(autoConnect: Bool = true) async {
         guard !baseURL.isEmpty, let t = EnterpriseStore.load(), !creating else { return }
         creating = true; hubsError = ""
-        let (code, data) = await send(request(baseURL, "/v1/vms", token: t, method: "POST", body: ["name": name]))
+        if userId.isEmpty || !mayCreate { await refreshProfile() }
+        guard mayCreate else {
+            creating = false
+            hubsError = Tr.k("cloud.onboard.err.admin")
+            return
+        }
+        var taken = hubs.map(\.name)
+        var name = EnterpriseLogic.freshName(taken: taken)
+        guard var body = EnterpriseLogic.createBody(name: name, userId: userId) else {
+            creating = false
+            hubsError = Tr.k("cloud.onboard.err.create")
+            return
+        }
+        var (code, data) = await send(request(baseURL, "/v1/vms", token: t, method: "POST", body: body))
+        if code == 409 {
+            taken.append(name)
+            name = EnterpriseLogic.freshName(taken: taken)
+            if let retryBody = EnterpriseLogic.createBody(name: name, userId: userId) {
+                body = retryBody
+                (code, data) = await send(request(baseURL, "/v1/vms", token: t, method: "POST", body: body))
+            }
+        }
         creating = false
         guard (200..<300).contains(code) else {
             if code == 401 { expired = true; hubsError = Tr.k("mobile.enterprise.expired") }
-            else if code == 402 || code == 409 { hubsError = Tr.k("cloud.onboard.err.quota") }
+            else if code == 402 { hubsError = Tr.k("cloud.onboard.err.quota") }
+            else if code == 403 { hubsError = Tr.k("cloud.onboard.err.admin") }
             else if code == 0 || code == 429 { hubsError = words(code) }
             else { hubsError = Tr.k("cloud.onboard.err.create") + " (\(code))" }
             return

@@ -41,7 +41,8 @@ for c in cases("cloud_progress") {
         waking: c["waking"] as? Bool ?? false,
         pairing: c["pairing"] as? Bool ?? false,
         connected: c["connected"] as? Bool ?? false,
-        error: str(c, "error")
+        error: str(c, "error"),
+        mayCreate: c["may_create"] as? Bool ?? true
     )
     let wantCompleted = c["completed"] as? [String] ?? []
     let ok = g.phase.rawValue == str(c, "phase")
@@ -50,6 +51,23 @@ for c in cases("cloud_progress") {
         && g.action.hubId == str(c, "hub_id")
         && g.failed == (c["failed"] as? Bool ?? false)
     check(ok, str(c, "name"), g)
+}
+for c in cases("fresh_name") {
+    let g = EnterpriseLogic.freshName(taken: c["taken"] as? [String] ?? [])
+    check(g == str(c, "want"), str(c, "name"), g)
+}
+for c in cases("create_body") {
+    let g = EnterpriseLogic.createBody(name: str(c, "hub_name"), userId: str(c, "user_id"))
+    let wantUid = str(c, "want_user_id")
+    if wantUid.isEmpty {
+        check(g == nil, str(c, "name"), g as Any)
+    } else {
+        check(g?["name"] == str(c, "want_name") && g?["assignedUserId"] == wantUid, str(c, "name"), g as Any)
+    }
+}
+for c in cases("may_create") {
+    let g = EnterpriseLogic.mayCreate(permissions: c["permissions"] as? [String] ?? [])
+    check(g == (c["want"] as? Bool ?? false), str(c, "name"), g)
 }
 let v = EnterpriseLogic.newVerifier()
 check(v.count == 43 && v != EnterpriseLogic.newVerifier() && EnterpriseLogic.challenge(v).count == 43, "a fresh verifier is 43 characters and its own", v.count)

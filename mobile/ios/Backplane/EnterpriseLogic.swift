@@ -196,6 +196,33 @@ enum EnterpriseLogic {
         let failed: Bool
     }
 
+    static let baseHubName = "Cloud Hub"
+
+    /// Picks a Cloud Hub name not already in `taken` (case-insensitive, trimmed): `"Cloud Hub"`, `"Cloud Hub 2"`, …
+    static func freshName(taken: [String]) -> String {
+        let lower = Set(taken.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+        if !lower.contains(baseHubName.lowercased()) { return baseHubName }
+        for i in 2..<1000 {
+            let cand = "\(baseHubName) \(i)"
+            if !lower.contains(cand.lowercased()) { return cand }
+        }
+        return "\(baseHubName) 1000"
+    }
+
+    /// Body for `POST /v1/vms`: always binds `assignedUserId` (UUID-validated) so a member's hub is never created unassigned.
+    /// Returns nil when `userId` is missing or not a valid UUID.
+    static func createBody(name: String, userId: String) -> [String: String]? {
+        let uid = userId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard isUUID(uid) else { return nil }
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["name": n.isEmpty ? baseHubName : n, "assignedUserId": uid]
+    }
+
+    /// True when `/v1/me` permissions include `vm:manage`.
+    static func mayCreate(permissions: [String]) -> Bool {
+        permissions.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "vm:manage" }
+    }
+
     /// Pure derivation of the live 5-step Cloud Hub onboarding progress (`Signing in` → `Creating Cloud Hub` →
     /// `Booting` → `Pairing this device` → `Ready`) with wake-on-open and actionable recovery/retry.
     static func cloudProgress(
@@ -207,7 +234,8 @@ enum EnterpriseLogic {
         waking: Bool = false,
         pairing: Bool = false,
         connected: Bool = false,
-        error: String = ""
+        error: String = "",
+        mayCreate: Bool = true
     ) -> CloudProgress {
         let hasErr = !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         if !signedIn {
@@ -251,6 +279,14 @@ enum EnterpriseLogic {
                 failed: hasErr
             )
         }
+        if !mayCreate {
+            return CloudProgress(
+                phase: .creating,
+                completed: [.signingIn],
+                action: .none,
+                failed: true
+            )
+        }
         return CloudProgress(
             phase: .creating,
             completed: [.signingIn],
@@ -268,9 +304,11 @@ enum EnterpriseLogic {
         let policyState: String
         let seatTier: String
         let pricingEnabled: Bool
+        let userId: String
+        let mayCreate: Bool
     }
 
-    /// Parses GET /v1/me (or /v1/auth/me) JSON into account, org, policy state, and seat tier metadata.
+    /// Parses GET /v1/me (or /v1/auth/me) JSON into account, org, policy state, seat tier, userId, and vm:manage permission.
     static func parseProfile(_ json: Any?) -> AccountProfile? {
         guard let o = json as? [String: Any] else { return nil }
         let email = (o["email"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -280,14 +318,20 @@ enum EnterpriseLogic {
         let policyState = ((o["policyState"] as? String) ?? (o["policy_state"] as? String) ?? (policyObj?["state"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let seatTier = ((o["seatTier"] as? String) ?? (o["seat_tier"] as? String) ?? (policyObj?["seatTier"] as? String) ?? (o["plan"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let pricingEnabled = (o["pricingEnabled"] as? Bool) ?? (o["pricing_enabled"] as? Bool) ?? (o["showPricing"] as? Bool) ?? (policyObj?["pricingEnabled"] as? Bool) ?? false
-        if email.isEmpty && orgName.isEmpty && orgSlug.isEmpty && policyState.isEmpty { return nil }
+        let rawUid = ((o["userId"] as? String) ?? (o["user_id"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let userId = isUUID(rawUid) ? rawUid : ""
+        let perms = (o["permissions"] as? [String]) ?? []
+        let canCreate = mayCreate(permissions: perms)
+        if email.isEmpty && orgName.isEmpty && orgSlug.isEmpty && policyState.isEmpty && userId.isEmpty { return nil }
         return AccountProfile(
             email: email,
             orgName: orgName,
             orgSlug: orgSlug,
             policyState: policyState,
             seatTier: seatTier,
-            pricingEnabled: pricingEnabled
+            pricingEnabled: pricingEnabled,
+            userId: userId,
+            mayCreate: canCreate
         )
     }
 }

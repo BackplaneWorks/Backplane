@@ -828,7 +828,13 @@ private fun ReadyStep(
             else -> null
         }
         val primaryHub = hubs.firstOrNull { it.canConnect }
-        val errText = if (isPreview) "" else EnterpriseAuth.error
+        val rawErr = if (isPreview) "" else EnterpriseAuth.error
+        val canCreate = isPreview || EnterpriseAuth.mayCreate
+        val errText = when {
+            rawErr.isNotEmpty() -> rawErr
+            !isPreview && EnterpriseAuth.hubsLoaded && hubs.isEmpty() && !canCreate -> Msg.cloud_onboard_err_admin
+            else -> ""
+        }
         val progress = EnterpriseLogic.cloudProgress(
             signedIn = true,
             signingIn = false,
@@ -838,7 +844,8 @@ private fun ReadyStep(
             waking = !isPreview && EnterpriseAuth.wakingIds.isNotEmpty(),
             pairing = !isPreview && EnterpriseAuth.autoConnectHubId != null && primaryHub?.id == EnterpriseAuth.autoConnectHubId,
             connected = false,
-            error = errText,
+            error = rawErr,
+            mayCreate = canCreate,
         )
 
         LaunchedEffect(hubs, EnterpriseAuth.autoConnectHubId, isPreview) {

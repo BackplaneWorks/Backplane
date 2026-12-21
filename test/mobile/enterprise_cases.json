@@ -93,6 +93,25 @@
     {"name": "failed booting offers retry", "signed_in": true, "signing_in": false, "hubs_loaded": true,
      "hubs": [{"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "stopped", "tunnelState": "stopped", "region": "us-east-2"}],
      "creating": false, "waking": false, "pairing": false, "connected": false, "error": "wake failed",
-     "phase": "booting", "completed": ["signing_in", "creating"], "action": "retry", "hub_id": "", "failed": true}
+     "phase": "booting", "completed": ["signing_in", "creating"], "action": "retry", "hub_id": "", "failed": true},
+    {"name": "no hubs and no vm:manage hides create", "signed_in": true, "signing_in": false, "hubs_loaded": true, "hubs": [],
+     "creating": false, "waking": false, "pairing": false, "connected": false, "error": "", "may_create": false,
+     "phase": "creating", "completed": ["signing_in"], "action": "none", "hub_id": "", "failed": true}
+  ],
+  "fresh_name": [
+    {"name": "empty list uses Cloud Hub", "taken": [], "want": "Cloud Hub"},
+    {"name": "case-insensitive Cloud Hub collision picks 2", "taken": ["  cloud hub  "], "want": "Cloud Hub 2"},
+    {"name": "fills gap when 1 and 2 taken", "taken": ["Cloud Hub", "Cloud Hub 2", "Lab"], "want": "Cloud Hub 3"}
+  ],
+  "create_body": [
+    {"name": "valid uuid binds assignedUserId", "hub_name": "Cloud Hub", "user_id": "0B0E4C2A-1111-4222-8333-444455556666",
+     "want_name": "Cloud Hub", "want_user_id": "0b0e4c2a-1111-4222-8333-444455556666"},
+    {"name": "missing user_id refused", "hub_name": "Cloud Hub", "user_id": "", "want_name": "", "want_user_id": ""},
+    {"name": "non-uuid user_id refused", "hub_name": "Cloud Hub", "user_id": "not-a-uuid", "want_name": "", "want_user_id": ""}
+  ],
+  "may_create": [
+    {"name": "vm:manage allowed", "permissions": ["vm:use", "vm:manage"], "want": true},
+    {"name": "vm:use only denied", "permissions": ["vm:use"], "want": false},
+    {"name": "empty permissions denied", "permissions": [], "want": false}
   ]
 }

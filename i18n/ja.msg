@@ -6854,5 +6854,6 @@ cloud.onboard.pairing = このデバイスをペアリングしています…
 cloud.onboard.sleeping = スリープ中 — 開くと起動します
 cloud.onboard.retry = 再試行
 cloud.onboard.err.create = Cloud Hubを作成できませんでした
+cloud.onboard.err.admin = Cloud Hubを作成できるのは管理者のみです。管理者に作成を依頼してください。
 cloud.onboard.err.quota = アカウントのCloud Hub上限に達しました
 cloud.onboard.err.timeout = Cloud Hubの起動がタイムアウトしました

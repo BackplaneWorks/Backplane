@@ -225,6 +225,8 @@ object EnterpriseLogic {
         val policyState: String = "",
         val seatTier: String = "",
         val pricingEnabled: Boolean = false,
+        val userId: String = "",
+        val mayCreate: Boolean = false,
     )
 
     fun parseProfile(json: String): EnterpriseProfile? {
@@ -248,8 +250,13 @@ object EnterpriseLogic {
             o.optBoolean("pricing_enabled", false) ||
             o.optBoolean("showPricing", false) ||
             (policyObj?.optBoolean("pricingEnabled", false) == true)
-        if (email.isEmpty() && orgName.isEmpty() && orgSlug.isEmpty() && policyState.isEmpty()) return null
-        return EnterpriseProfile(email, displayName, orgName, orgSlug, role, policyState, seatTier, pricingEnabled)
+        val rawUid = o.optString("userId").ifEmpty { o.optString("user_id") }.trim().lowercase()
+        val userId = if (uuidRegex.matches(rawUid)) rawUid else ""
+        val permsArr = o.optJSONArray("permissions")
+        val perms = if (permsArr == null) emptyList() else (0 until permsArr.length()).map { permsArr.optString(it) }
+        val canCreate = mayCreate(perms)
+        if (email.isEmpty() && orgName.isEmpty() && orgSlug.isEmpty() && policyState.isEmpty() && userId.isEmpty()) return null
+        return EnterpriseProfile(email, displayName, orgName, orgSlug, role, policyState, seatTier, pricingEnabled, userId, canCreate)
     }
 
     enum class CloudHubStatus { ONLINE, STARTING, STOPPING, STOPPED }
@@ -373,6 +380,31 @@ object EnterpriseLogic {
         val failed: Boolean,
     )
 
+    const val BASE_HUB_NAME = "Cloud Hub"
+
+    /** Pick a Cloud Hub name not already in `taken` (case-insensitive, trimmed): `"Cloud Hub"`, `"Cloud Hub 2"`, ... */
+    fun freshName(taken: List<String>): String {
+        val lower = taken.map { it.trim().lowercase() }.toSet()
+        if (BASE_HUB_NAME.lowercase() !in lower) return BASE_HUB_NAME
+        for (i in 2 until 1000) {
+            val cand = "$BASE_HUB_NAME $i"
+            if (cand.lowercase() !in lower) return cand
+        }
+        return "$BASE_HUB_NAME 1000"
+    }
+
+    /** Body for `POST /v1/vms`: always binds `assignedUserId` (UUID-validated) so a member's hub is never created unassigned. */
+    fun createBody(name: String, userId: String): JSONObject? {
+        val uid = userId.trim().lowercase()
+        if (!uuidRegex.matches(uid)) return null
+        val cleanName = name.trim().ifEmpty { BASE_HUB_NAME }
+        return JSONObject().put("name", cleanName).put("assignedUserId", uid)
+    }
+
+    /** True when `/v1/me` permissions include `vm:manage`. */
+    fun mayCreate(permissions: List<String>): Boolean =
+        permissions.any { it.trim() == "vm:manage" }
+
     fun cloudProgress(
         signedIn: Boolean,
         signingIn: Boolean,
@@ -383,6 +415,7 @@ object EnterpriseLogic {
         pairing: Boolean = false,
         connected: Boolean = false,
         error: String = "",
+        mayCreate: Boolean = true,
     ): CloudProgress {
         val hasErr = error.trim().isNotEmpty()
         if (!signedIn) {
@@ -429,6 +462,14 @@ object EnterpriseLogic {
                 listOf(CloudPhase.SIGNING_IN, CloudPhase.CREATING),
                 if (hasErr) CloudProgressAction.Retry else CloudProgressAction.WakeAndOpen(stopped.id),
                 hasErr,
+            )
+        }
+        if (!mayCreate) {
+            return CloudProgress(
+                CloudPhase.CREATING,
+                listOf(CloudPhase.SIGNING_IN),
+                CloudProgressAction.None,
+                true,
             )
         }
         return CloudProgress(
