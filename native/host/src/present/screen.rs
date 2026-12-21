@@ -2569,6 +2569,11 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
 
         // Tier 2 (InvariantCache): reuse `rooms`, `groupsTo`, and `jump` when WorldKey + hub match and `now_s < jump_valid_until`.
         // When `defer_snap && query.is_empty() && snap_eligible`, share `Arc<InvValues>` directly into `SnapFields` with zero JSON clones.
+        let (inv_key, zero_clone_inv, jump_cache_key, mut reused_jump_packed, rooms_shown, rooms_arc, cached_groups_to, mut cached_jump, mut inv_id, mut shared_inv): (
+            Option<InvariantKey>, bool, Option<JumpCacheKey>, Option<(crate::retained::Packed, u64)>,
+            Value, Option<Arc<Value>>, Option<Value>, Option<Value>, u64, Option<Arc<InvValues>>,
+        ) = {
+        prof!("present.unified.inv");
         let inv_key = env.world_key.map(|wk| InvariantKey { world: wk.clone(), hub: hub.to_string() });
         let cached_inv_arc: Option<Arc<InvariantEntry>> = inv_key.as_ref().and_then(|ik| {
             env.cache.and_then(|cm| cm.lock().ok().and_then(|c| {
@@ -2628,6 +2633,8 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                 }
             }
         }
+        (inv_key, zero_clone_inv, jump_cache_key, reused_jump_packed, rooms_shown, rooms_arc, cached_groups_to, cached_jump, inv_id, shared_inv)
+        };
         let pages = {
             let mut pm = serde_json::Map::with_capacity(5);
             pm.insert("version".into(), json!(1));
@@ -2711,7 +2718,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             sm.insert("legacy".into(), Value::Array(vec![]));
             sm.insert("thread".into(), shown_thread);
             sm.insert("rooms".into(), rooms_shown);
-            sm.insert("bots".into(), Value::Array(bots(st, far, un, hub, opts.now)));
+            sm.insert("bots".into(), Value::Array({ prof!("present.unified.bots"); bots(st, far, un, hub, opts.now) }));
             sm.insert("theme".into(), Value::String(setting(st, "ui.theme").into()));
             sm.insert("notifySound".into(), Value::Bool(crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str))));
             sm.insert("mouse".into(), json!({"2d":setting(st,"mouse.2d"),"3d":setting(st,"mouse.3d"),"invert":setting(st,"mouse.invert"),"natural":setting(st,crate::mouse::NATURAL_SCROLL_KEY),"nav":setting(st,crate::mouse::NAV_KEY)}));

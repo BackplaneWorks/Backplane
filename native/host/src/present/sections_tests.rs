@@ -2062,3 +2062,124 @@ fn bench_12k_remote_sections_and_jump_parity() {
         sec_jump_ms - sec_ms
     );
 }
+
+#[test]
+fn perf_jump_rev_invalidation_and_12k_sidebar_parity_bench() {
+    let mut st = State::default();
+    let now: u64 = 1_750_000_000;
+    // 101 projects, 12,255 threads (~35% delegated task children), 243 rooms, bots, hidden runs & mail runs
+    for pi in 0..101usize {
+        let pid = format!("p{pi:03}");
+        st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {pi:03}"),"root":format!("/home/user/p{pi:03}"),"at":now - 500_000 + pi as u64}));
+    }
+    st.apply(&json!({"$":"ThreadCreated","id":"t_bot","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now - 100_000}));
+    st.apply(&json!({"$":"BotSet","id":"bub","name":"Bub","thread":"t_bot","look":1,"persona":"","at":now - 100_000}));
+    st.apply(&json!({"$":"ThreadCreated","id":"mailcoord-bub-1","project":"p000","title":"Mail","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now - 90_000}));
+    st.apply(&json!({"$":"ThreadCreated","id":"run-bub-1","project":"p000","title":"Run","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now - 90_000}));
+    st.apply(&json!({"$":"SettingSet","key":"mail.private.owner.mailcoord-bub-1","value":"bub","at":now - 90_000}));
+
+    let mut task_n = 0usize;
+    for i in 0..12_252usize {
+        let tid = format!("t{i:05}");
+        let pid = format!("p{:03}", i % 101);
+        let at = now - (12_252 - i as u64) * 20;
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Task thread {i}"),"env":"local","branch":"main","worktree":"","provider":"claude","model":"claude-sonnet-4-5","at":at}));
+        if i % 3 == 1 && i >= 101 {
+            let parent = format!("t{:05}", i - 101);
+            task_n += 1;
+            st.apply(&json!({"$":"TaskDelegated","task":format!("tk-{task_n}"),"parent":parent,"child":tid,"depth":1,"provider":"claude","model":"sonnet","at":at}));
+            st.apply(&json!({"$":"ThreadParentSet","id":tid,"parent":parent,"at":at}));
+        }
+        if i >= 12_230 {
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":at + 1}));
+            if i >= 12_245 {
+                st.apply(&json!({"$":"AskOpened","id":format!("ask-{i}"),"thread":tid,"kind":"approval","at":at + 2}));
+            }
+        }
+    }
+    for ri in 0..243usize {
+        let rid = format!("rm-{ri:03}");
+        if ri < 40 {
+            let state = if ri < 10 { "active" } else { "done" };
+            st.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Swarm {ri}"),"kind":"swarm","project":format!("p{:03}", ri % 20),"state":state,"members":format!("thread:t{:05}", 12_000 + ri),"at":now - 200 + ri as u64}));
+        } else {
+            st.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Room {ri}"),"kind":"room","project":"","state":"active","members":"","at":now - 200 + ri as u64}));
+        }
+    }
+
+    let merged = crate::present::merged::merged_projects(&st, &[], &|_| false, &|_| String::new(), "", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&merged, &st, &[]);
+    let open = HashSet::new();
+    let c = Ctx { hub: "h", now, query: "", open: &open, selected: "t12250" };
+
+    // 1. Exact JSON parity: combined (using ProjFlags + special_indices + selected_idx) vs standalone build + jump
+    let hydrated = cm.hydrate(&st, &[]);
+    let (s_comb, j_comb, _, _) = build_and_jump_cached_with_chats(&st, &hydrated, &Value::Null, &c, None, None, None);
+    let s_solo = build(&st, &merged, &Value::Null, &c);
+    let j_solo = jump(&st, &merged, &c);
+    assert_eq!(s_comb, s_solo, "12k combined sections must match standalone build byte-for-byte");
+    assert_eq!(j_comb, j_solo, "12k combined jump must match standalone jump byte-for-byte");
+
+    // 2. Verify jump_rev does NOT bump on non-jump mutations AND jump output is byte-for-byte identical
+    let jump_before = jump(&st, &crate::present::merged::merged_projects(&st, &[], &|_| false, &|_| String::new(), "", &[]), &c);
+    let jr0 = st.jump_rev;
+    for ev in [
+        json!({"$":"SettingSet","key":"autosettle.unread.t12200","value":"1","at":now + 1}),
+        json!({"$":"SettingSet","key":"sidebar.folder.p000","value":"f1:Design","at":now + 1}),
+        json!({"$":"SettingSet","key":"sidebar.folder_of.t12200","value":"f1","at":now + 1}),
+        json!({"$":"SettingSet","key":"sidebar.attention","value":"off","at":now + 1}),
+        json!({"$":"SettingSet","key":"project.pick.p000","value":"cpu:blue","at":now + 1}),
+        json!({"$":"SettingSet","key":"ui.theme","value":"dark","at":now + 1}),
+        json!({"$":"TurnQueued","thread":"t12200","msg":"m-q1","text":"hi","at":now + 2}),
+        json!({"$":"QueueTaken","thread":"t12200","at":now + 3}),
+        json!({"$":"ProviderSet","id":"t12200","provider":"codex","model":"gpt-5","at":now + 4}),
+        json!({"$":"ThreadSnoozed","id":"t12200","until":now + 3600,"at":now + 5}),
+        json!({"$":"ThreadUnsnoozed","id":"t12200","at":now + 6}),
+        json!({"$":"RoomPosted","room":"rm-050","msg":"r1","from":"bub","text":"hello","at":now + 7}),
+        json!({"$":"RoomDeleted","id":"rm-051","at":now + 8}),
+        json!({"$":"MessagePosted","thread":"t_bot","msg":"mb1","role":"assistant","text":"done","at":now + 9}),
+        json!({"$":"TurnChanged","thread":"t_bot","state":"running","at":now + 10}),
+        json!({"$":"MessagePosted","thread":"mailcoord-bub-1","msg":"mm1","role":"assistant","text":"ok","at":now + 11}),
+        json!({"$":"TurnChanged","thread":"run-bub-1","state":"running","at":now + 12}),
+    ] {
+        st.apply(&ev);
+    }
+    assert_eq!(st.jump_rev, jr0, "jump_rev must NOT bump on non-jump settings, non-fallback queues, non-swarm rooms, or bot/mail-run events");
+    let jump_after_non_jump = jump(&st, &crate::present::merged::merged_projects(&st, &[], &|_| false, &|_| String::new(), "", &[]), &c);
+    assert_eq!(jump_after_non_jump, jump_before, "jump output must be byte-for-byte identical after non-jump mutations");
+
+    // 3. Verify jump_rev DOES bump on jump-affecting mutations
+    let mut expect_bump = |label: &str, ev: Value| {
+        let prev = st.jump_rev;
+        st.apply(&ev);
+        assert_ne!(st.jump_rev, prev, "jump_rev MUST bump on {label}");
+    };
+    expect_bump("fallback:held TurnQueued", json!({"$":"TurnQueued","thread":"t12200","msg":"fallback:held:1","text":"","at":now + 20}));
+    expect_bump("QueueTaken clearing fallback:held", json!({"$":"QueueTaken","thread":"t12200","at":now + 21}));
+    expect_bump("swarm RoomPosted", json!({"$":"RoomPosted","room":"rm-000","msg":"sw1","from":"bub","text":"hi","at":now + 22}));
+    expect_bump("swarm RoomDeleted", json!({"$":"RoomDeleted","id":"rm-001","at":now + 23}));
+    expect_bump("project thread TurnChanged", json!({"$":"TurnChanged","thread":"t12200","state":"running","at":now + 24}));
+    expect_bump("sidebar.look setting", json!({"$":"SettingSet","key":"sidebar.look.t12200","value":(now + 25).to_string(),"at":now + 25}));
+
+    // 4. Release benchmarks at 12,255 threads / ~4,050 tasks / 243 rooms
+    let hydrated = cm.hydrate(&st, &[]);
+    let sopts = crate::sidebar::Opts { hub: "h", now, selected: "t12250", open: &open, older_open: false, query: "" };
+    let iters = 20usize;
+    let t_plan = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(crate::sidebar::plan_for_mode(&st, &sopts, false));
+    }
+    let plan_ms = t_plan.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+    let breakdown = perf_breakdown(&st, &hydrated, &Value::Null, &c, iters);
+    let t_sec = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(build_and_jump_cached_with_chats(&st, &hydrated, &Value::Null, &c, Some(Value::Null), Some(Value::Null), Some(Value::Null)));
+    }
+    let sec_ms = t_sec.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+    eprintln!(
+        "PERF_12K_SIDEBAR_AND_JUMP (threads={} tasks={} projs={} rooms={}): sidebar.plan={plan_ms:.3}ms | sections={sec_ms:.3}ms | breakdown=({breakdown})",
+        st.threads.len(), st.tasks.len(), st.projects.len(), st.rooms_nav.len()
+    );
+}

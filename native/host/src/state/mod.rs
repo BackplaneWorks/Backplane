@@ -465,11 +465,35 @@ pub(crate) fn setting_affects_jump(k: &str) -> bool {
         || k.starts_with("sidebar.pin.")
         || k.starts_with("sidebar.hide.")
         || k.starts_with("sidebar.group.")
+        || k.starts_with("sidebar.group_name.")
         || k.starts_with("sidebar.snooze.")
         || k.starts_with("sidebar.order.")
         || k.starts_with("sidebar.section.")
+        || k.starts_with("sidebar.folder.")
+        || k.starts_with("sidebar.folder_of.")
+        || k.starts_with("sidebar.pane.")
+        || k.starts_with("sidebar.archived.")
+        || k.starts_with("sidebar.quiet.")
+        || k.starts_with("sidebar.swept")
+        || k == "sidebar.attention"
+        || k == "sidebar.view"
+        || k == "sidebar.tabs"
+        || k.starts_with("autosettle.unread.")
         || k.starts_with("project.color.")
         || k.starts_with("project.icon.")
+        || k.starts_with("project.pick.")
+        || k.starts_with("project.wait.")
+        || k.starts_with("project.group.")
+        || k.starts_with("project.pin.")
+        || k.starts_with("thread.parent.")
+        || k.starts_with("thread.tree.")
+        || k.starts_with("ui.")
+        || k.starts_with("mouse.")
+        || k.starts_with("focus.")
+        || k.starts_with("home.")
+        || k.starts_with("accounts.")
+        || k.starts_with("room.")
+        || (k.starts_with("order.") && !k.starts_with("order.wait."))
         || k.starts_with("bot.")
         || k.starts_with("mail."))
 }
@@ -1208,7 +1232,11 @@ impl State {
         };
         if bump_sidebar {
             self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
-            if setting_affects_jump(k) {
+            let hidden_liveness = liveness_tid.is_some_and(|tid| {
+                !self.swarm_of.contains_key(tid)
+                    && (self.run_hidden(tid) || is_mail_run_id(tid) || self.pebble.is_bot_thread(tid))
+            });
+            if !hidden_liveness && setting_affects_jump(k) {
                 self.jump_rev = self.jump_rev.wrapping_add(1);
             }
             // Bump `chats_rev` conservatively whenever a sidebar-affecting setting might touch Quick Chats
@@ -1285,6 +1313,13 @@ impl State {
     pub fn apply(&mut self, e: &Value) -> bool {
         let Some(kind) = s(e, "$") else { return false };
         if !KNOWN.contains(&kind) { return false }
+        // Pre-fold checks for jump_rev soundness on deletions / queue clears.
+        let was_swarm_room = kind == "RoomDeleted"
+            && s(e, "id").is_some_and(|rid| self.rooms_nav.get(rid).is_some_and(|r| r.kind == "swarm"));
+        let was_limit_held = matches!(kind, "QueueTaken" | "QueueRemoved" | "QueueTakenOne")
+            && s(e, "thread").is_some_and(|tid| {
+                self.threads.get(tid).is_some_and(|t| (t.pebble_bits & PB_LIMIT_HELD) != 0)
+            });
         // Change.decode is lenient: a missing or mistyped field takes its default and the event still counts; only an unknown `$` is dropped
         match self.fold(kind, e) {
             Some(sidebar_skip) => {
@@ -1299,11 +1334,34 @@ impl State {
                 if !sidebar_skip && event_affects_sidebar(kind) {
                     self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
                     let touches_jump = match kind {
-                        "BotSet" | "BotDeleted" => false,
+                        "BotSet" | "BotDeleted"
+                        | "ProviderSet"
+                        | "ThreadOrderSet" | "ProjectOrderSet"
+                        | "ThreadSnoozed" | "ThreadUnsnoozed"
+                        | "ThreadParentSet" => false,
+                        "TurnQueued" => e.get("msg").and_then(Value::as_str).is_some_and(|m| m.starts_with("fallback:held:")),
+                        "QueueTaken" | "QueueRemoved" | "QueueTakenOne" => was_limit_held,
                         "RoomSet" => {
-                            let rid = s(e, "id").unwrap_or("");
-                            s(e, "kind") == Some("swarm")
+                            let rid = e.get("id").and_then(Value::as_str).unwrap_or("");
+                            e.get("kind").and_then(Value::as_str) == Some("swarm")
                                 || self.rooms_nav.get(rid).is_some_and(|r| r.kind == "swarm")
+                        }
+                        "RoomPosted" => {
+                            let rid = e.get("room").and_then(Value::as_str).unwrap_or("");
+                            self.rooms_nav.get(rid).is_some_and(|r| r.kind == "swarm")
+                        }
+                        "RoomDeleted" => was_swarm_room,
+                        "MessagePosted" | "TurnChanged" | "PendingChanged"
+                        | "AskOpened"
+                        | "ThreadRenamed" | "ThreadSettled" | "ThreadUnsettled" | "ThreadWoke"
+                        | "ThreadPinned" | "ThreadArchived" | "ThreadDeleted" => {
+                            let tid = e.get("thread").and_then(Value::as_str)
+                                .filter(|t| !t.is_empty())
+                                .or_else(|| e.get("id").and_then(Value::as_str))
+                                .unwrap_or("");
+                            tid.is_empty()
+                                || self.swarm_of.contains_key(tid)
+                                || !(self.run_hidden(tid) || is_mail_run_id(tid) || self.pebble.is_bot_thread(tid))
                         }
                         _ => true,
                     };

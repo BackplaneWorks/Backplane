@@ -1271,15 +1271,27 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEn
         None => super::merged::row_json(p),
     };
     // what runs: a turn running (one that also asks the person counts here and in Needs you), work it owns, a turn held for a reset
-    let running = if pflags.is_some_and(|pf| !pf.has_running && !pf.has_needs) {
+    let running = if !any_active_snooze {
+        match pflags {
+            Some(pf) => pf.running_count_unsnoozed,
+            None => ths.iter().filter(|f| matches!(f.word, "running" | "monitoring" | "limit") || (f.word == "needs" && f.t.thread.or_else(|| f.t.src.and_then(|s| s.threads.get(f.t.id.as_ref()))).map_or(false, |x| x.turn == Turn::Running))).count(),
+        }
+    } else if pflags.is_some_and(|pf| pf.running_count_unsnoozed == 0) {
         0
     } else {
-        ths.iter().filter(|f| !any_active_snooze || !snoozed(f, c.now)).filter(|f| matches!(f.word, "running" | "monitoring" | "limit") || (f.word == "needs" && f.t.thread.or_else(|| f.t.src.and_then(|s| s.threads.get(f.t.id.as_ref()))).map_or(false, |x| x.turn == Turn::Running))).count()
+        ths.iter().filter(|f| !snoozed(f, c.now)).filter(|f| matches!(f.word, "running" | "monitoring" | "limit") || (f.word == "needs" && f.t.thread.or_else(|| f.t.src.and_then(|s| s.threads.get(f.t.id.as_ref()))).map_or(false, |x| x.turn == Turn::Running))).count()
     };
-    let needs = if pflags.is_some_and(|pf| !pf.has_needs) {
+    let needs = if !any_active_snooze {
+        match pflags {
+            Some(pf) => pf.needs_count_unsnoozed,
+            None => ths.iter().filter(|f| f.needs).count(),
+        }
+    } else if pflags.is_some_and(|pf| !pf.has_needs) {
         0
+    } else if let Some(pf) = pflags {
+        pf.special_indices.iter().map(|&idx| &ths[idx as usize]).filter(|f| f.needs && !snoozed(f, c.now)).count()
     } else {
-        ths.iter().filter(|f| f.needs && (!any_active_snooze || !snoozed(f, c.now))).count()
+        ths.iter().filter(|f| f.needs && !snoozed(f, c.now)).count()
     };
     let q = c.query;
     let every = !attention_only(st);
@@ -1327,14 +1339,44 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEn
         let under = under_active + done_total + sw_unfolded.len() + proj_folders.len();
         (rows, done_rows, done_count, done_open, if done_count > 0 { done_toggle } else { String::new() }, folded, under)
     } else {
-        let mut shown: Vec<&Th> = if q.is_empty() && !is_held && pflags.is_some_and(|pf| pf.special_count == 0) {
-            Vec::new()
+        let mut shown: Vec<&Th> = if q.is_empty() {
+            if let Some(pf) = pflags {
+                if !is_held && pf.special_count == 0 {
+                    Vec::new()
+                } else {
+                    let mut v: Vec<&Th> = Vec::with_capacity(pf.special_indices.len() + usize::from(pf.selected_idx.is_some()));
+                    let mut saw_sel = false;
+                    for &idx in &pf.special_indices {
+                        if pf.selected_idx == Some(idx) { saw_sel = true; }
+                        let f = &ths[idx as usize];
+                        if filed_ids.contains(f.t.id.as_ref()) { continue }
+                        let snz = any_active_snooze && snoozed(f, c.now);
+                        if (!f.needs || snz) && ((f.show && !f.kid && !snz) || on_show(f)) {
+                            v.push(f);
+                        }
+                    }
+                    if !saw_sel {
+                        if let Some(sidx) = pf.selected_idx {
+                            let f = &ths[sidx as usize];
+                            if !filed_ids.contains(f.t.id.as_ref()) {
+                                let snz = any_active_snooze && snoozed(f, c.now);
+                                if !f.needs || snz {
+                                    v.push(f);
+                                }
+                            }
+                        }
+                    }
+                    v
+                }
+            } else {
+                ths.iter().filter(|f| {
+                    if filed_ids.contains(f.t.id.as_ref()) { return false }
+                    let snz = any_active_snooze && snoozed(f, c.now);
+                    (!f.needs || snz) && ((f.show && !f.kid && !snz) || on_show(f))
+                }).collect()
+            }
         } else {
-            ths.iter().filter(|f| if q.is_empty() {
-                if filed_ids.contains(f.t.id.as_ref()) { return false }
-                let snz = any_active_snooze && snoozed(f, c.now);
-                (!f.needs || snz) && ((f.show && !f.kid && !snz) || on_show(f))
-            } else { crate::sidebar::word_hit(&f.t.title, q) }).collect()
+            ths.iter().filter(|f| crate::sidebar::word_hit(&f.t.title, q)).collect()
         };
         // a pinned thread is a fixed row of its project: first, where it was pinned, whatever runs or stops below it (and never cut by UNDER)
         if q.is_empty() { shown.sort_by_key(|f| pin_rank(f)); }
@@ -1752,8 +1794,11 @@ struct ProjFlags {
     has_running: bool,
     has_shows_unsnoozed: bool,
     special_count: usize,
-    /// Indices into `facts_build[pi]` where `f.needs || f.show` so `jump` can visit only
-    /// special threads in O(special_count) without scanning non-special threads.
+    running_count_unsnoozed: usize,
+    needs_count_unsnoozed: usize,
+    selected_idx: Option<u32>,
+    /// Indices into `facts_build[pi]` where `f.needs || f.show` so `jump`, `needs`, `running`,
+    /// `snoozed`, and `project_row` can visit only special threads in O(special_count).
     special_indices: Vec<u32>,
     /// Maximum `t.activity` among listed threads in `facts_build[pi]`.
     max_activity: u64,
@@ -1768,6 +1813,9 @@ impl Default for ProjFlags {
             has_running: false,
             has_shows_unsnoozed: false,
             special_count: 0,
+            running_count_unsnoozed: 0,
+            needs_count_unsnoozed: 0,
+            selected_idx: None,
             special_indices: Vec::new(),
             max_activity: 0,
             threads_desc: true,
@@ -1869,12 +1917,21 @@ pub fn build_and_jump_cached_with_chats(
                         Th { t: unhid.t, word: unhid.word, show: unhid.show, needs: unhid.needs, kid: unhid.kid, settled: unhid.settled }
                     };
                     if listed_pre(&b_th, has_pagehost) {
-                        if b_th.needs { pf.has_needs = true; }
+                        if b_th.needs { pf.has_needs = true; pf.needs_count_unsnoozed += 1; }
+                        if matches!(b_th.word, "running" | "monitoring" | "limit")
+                            || (b_th.word == "needs" && b_th.t.thread.or_else(|| b_th.t.src.and_then(|s| s.threads.get(b_th.t.id.as_ref()))).map_or(false, |x| x.turn == Turn::Running))
+                        {
+                            pf.running_count_unsnoozed += 1;
+                        }
                         if !b_th.needs && b_th.show && !b_th.kid && live(b_th.word) { pf.has_running = true; }
                         if (b_th.show && !b_th.kid) || b_th.needs || matches!(b_th.word, "running" | "monitoring" | "limit") { pf.has_shows_unsnoozed = true; }
+                        let idx = b_vec.len() as u32;
                         if b_th.needs || b_th.show {
                             pf.special_count += 1;
-                            pf.special_indices.push(b_vec.len() as u32);
+                            pf.special_indices.push(idx);
+                        }
+                        if !c.selected.is_empty() && b_th.t.id == c.selected {
+                            pf.selected_idx = Some(idx);
                         }
                         let act = b_th.t.activity;
                         if act > pf.max_activity { pf.max_activity = act; }
@@ -1889,12 +1946,21 @@ pub fn build_and_jump_cached_with_chats(
                     if let Some(jv) = j_vec.as_mut() {
                         jv.push(Th { t: unhid.t, word: unhid.word, show: unhid.show, needs: unhid.needs, kid: unhid.kid, settled: unhid.settled });
                     }
-                    if unhid.needs { pf.has_needs = true; }
+                    if unhid.needs { pf.has_needs = true; pf.needs_count_unsnoozed += 1; }
+                    if matches!(unhid.word, "running" | "monitoring" | "limit")
+                        || (unhid.word == "needs" && unhid.t.thread.or_else(|| unhid.t.src.and_then(|s| s.threads.get(unhid.t.id.as_ref()))).map_or(false, |x| x.turn == Turn::Running))
+                    {
+                        pf.running_count_unsnoozed += 1;
+                    }
                     if !unhid.needs && unhid.show && !unhid.kid && live(unhid.word) { pf.has_running = true; }
                     if (unhid.show && !unhid.kid) || unhid.needs || matches!(unhid.word, "running" | "monitoring" | "limit") { pf.has_shows_unsnoozed = true; }
+                    let idx = b_vec.len() as u32;
                     if unhid.needs || unhid.show {
                         pf.special_count += 1;
-                        pf.special_indices.push(b_vec.len() as u32);
+                        pf.special_indices.push(idx);
+                    }
+                    if !c.selected.is_empty() && unhid.t.id == c.selected {
+                        pf.selected_idx = Some(idx);
                     }
                     let act = unhid.t.activity;
                     if act > pf.max_activity { pf.max_activity = act; }
@@ -1948,12 +2014,21 @@ pub(crate) fn perf_breakdown(st: &State, rows: &[MergedProject], bub: &Value, c:
                 if !t.archived { pf.unarchived_count += 1; }
                 let unhid = facts_here_fast_pre(t, uber_local, Some(&pre_local), &mut kbuf);
                 if listed_pre(&unhid, pre_local.has_pagehost) {
-                    if unhid.needs { pf.has_needs = true; }
+                    if unhid.needs { pf.has_needs = true; pf.needs_count_unsnoozed += 1; }
+                    if matches!(unhid.word, "running" | "monitoring" | "limit")
+                        || (unhid.word == "needs" && unhid.t.thread.or_else(|| unhid.t.src.and_then(|s| s.threads.get(unhid.t.id.as_ref()))).map_or(false, |x| x.turn == Turn::Running))
+                    {
+                        pf.running_count_unsnoozed += 1;
+                    }
                     if !unhid.needs && unhid.show && !unhid.kid && live(unhid.word) { pf.has_running = true; }
                     if (unhid.show && !unhid.kid) || unhid.needs || matches!(unhid.word, "running" | "monitoring" | "limit") { pf.has_shows_unsnoozed = true; }
+                    let idx = b_vec.len() as u32;
                     if unhid.needs || unhid.show {
                         pf.special_count += 1;
-                        pf.special_indices.push(b_vec.len() as u32);
+                        pf.special_indices.push(idx);
+                    }
+                    if !c.selected.is_empty() && unhid.t.id == c.selected {
+                        pf.selected_idx = Some(idx);
                     }
                     let act = unhid.t.activity;
                     if act > pf.max_activity { pf.max_activity = act; }
@@ -2016,12 +2091,23 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
     // Needs you: every machine's, approvals first, then questions, then stops, newest first within each
     let mut needs: Vec<(u8, u64, Value)> = vec![];
     for (pi, (p, ths)) in rows.iter().zip(facts_of).enumerate() {
-        if facts_flags.is_some_and(|ff| !ff[pi].has_needs) { continue }
-        for f in ths.iter().filter(|f| f.needs && (!any_active_snooze || !snoozed(f, c.now))) {
-            if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
-            let r = with_project_mark(thread_row_needs_with_peering(c.hub, c.now, p, f, c.selected, Some(&peering_live)), p);
-            let rank = match r["want"].as_str().unwrap_or("") { "approval" => 0, "question" | "sign-in" => 1, "failed" => 2, _ => 3 };
-            needs.push((rank, f.t.activity, r));
+        if let Some(ff) = facts_flags {
+            if !ff[pi].has_needs { continue }
+            for &idx in &ff[pi].special_indices {
+                let f = &ths[idx as usize];
+                if !f.needs || (any_active_snooze && snoozed(f, c.now)) { continue }
+                if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
+                let r = with_project_mark(thread_row_needs_with_peering(c.hub, c.now, p, f, c.selected, Some(&peering_live)), p);
+                let rank = match r["want"].as_str().unwrap_or("") { "approval" => 0, "question" | "sign-in" => 1, "failed" => 2, _ => 3 };
+                needs.push((rank, f.t.activity, r));
+            }
+        } else {
+            for f in ths.iter().filter(|f| f.needs && (!any_active_snooze || !snoozed(f, c.now))) {
+                if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
+                let r = with_project_mark(thread_row_needs_with_peering(c.hub, c.now, p, f, c.selected, Some(&peering_live)), p);
+                let rank = match r["want"].as_str().unwrap_or("") { "approval" => 0, "question" | "sign-in" => 1, "failed" => 2, _ => 3 };
+                needs.push((rank, f.t.activity, r));
+            }
         }
     }
     // a live swarm that waits on the person (a guard paused it, a member asks) or whose member failed: in Needs you, opening its page
@@ -2072,7 +2158,17 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
         let mut running: Vec<(u64, Value)> = vec![];
         for (pi, ((p, ths), (sw, wait))) in rows.iter().zip(facts_of).zip(swarms_by_proj.iter().zip(&waits_by_proj)).enumerate() {
             let waits = wait.is_some();
-            if !facts_flags.is_some_and(|ff| !ff[pi].has_running) {
+            if let Some(ff) = facts_flags {
+                if ff[pi].has_running {
+                    for &idx in &ff[pi].special_indices {
+                        let f = &ths[idx as usize];
+                        if f.needs || !f.show || f.kid || !live(f.word) || (any_active_snooze && snoozed(f, c.now)) { continue }
+                        if waits && order_only(f) { continue }
+                        if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
+                        running.push((f.t.activity, with_project_mark(thread_row_with_peering(c.hub, c.now, p, f, &[], "", Some(&peering_live)), p)));
+                    }
+                }
+            } else {
                 for f in ths.iter().filter(|f| !f.needs && f.show && !f.kid && live(f.word) && (!any_active_snooze || !snoozed(f, c.now))) {
                     // a thread that only watches its order while the project waits on the fab: the project's row of Waiting stands for it
                     if waits && order_only(f) { continue }
@@ -2203,11 +2299,25 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
         vec![]
     } else {
       let mut snz: Vec<(u64, Value)> = vec![];
-      for (p, ths) in rows.iter().zip(facts_of) { for f in ths.iter().filter(|f| snoozed(f, c.now) && !f.kid && (f.show || f.needs)) {
-          if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
-          let mut r = with_project_mark(thread_row_with_peering(c.hub, c.now, p, f, &[], "", Some(&peering_live)), p); let until = snooze_end(f);
-          r["wake"] = json!(format!("{}|off", qid(c.hub, &f.t.id))); r["until"] = json!(until); r["ago"] = json!(crate::sidebar::ago(until, c.now)); r["status"] = json!("snoozed"); r["glyph"] = json!("clock"); r["tone"] = json!(""); r["want"] = json!(""); r["label"] = json!(""); r["snooze"] = json!([]); r["settle"] = json!("");
-          snz.push((until, r)); } }
+      for (pi, (p, ths)) in rows.iter().zip(facts_of).enumerate() {
+          if let Some(ff) = facts_flags {
+              for &idx in &ff[pi].special_indices {
+                  let f = &ths[idx as usize];
+                  if !snoozed(f, c.now) || f.kid { continue }
+                  if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
+                  let mut r = with_project_mark(thread_row_with_peering(c.hub, c.now, p, f, &[], "", Some(&peering_live)), p); let until = snooze_end(f);
+                  r["wake"] = json!(format!("{}|off", qid(c.hub, &f.t.id))); r["until"] = json!(until); r["ago"] = json!(crate::sidebar::ago(until, c.now)); r["status"] = json!("snoozed"); r["glyph"] = json!("clock"); r["tone"] = json!(""); r["want"] = json!(""); r["label"] = json!(""); r["snooze"] = json!([]); r["settle"] = json!("");
+                  snz.push((until, r));
+              }
+          } else {
+              for f in ths.iter().filter(|f| snoozed(f, c.now) && !f.kid && (f.show || f.needs)) {
+                  if !c.query.is_empty() && !hit(&f.t.title, c.query) && !hit(&p.name, c.query) { continue }
+                  let mut r = with_project_mark(thread_row_with_peering(c.hub, c.now, p, f, &[], "", Some(&peering_live)), p); let until = snooze_end(f);
+                  r["wake"] = json!(format!("{}|off", qid(c.hub, &f.t.id))); r["until"] = json!(until); r["ago"] = json!(crate::sidebar::ago(until, c.now)); r["status"] = json!("snoozed"); r["glyph"] = json!("clock"); r["tone"] = json!(""); r["want"] = json!(""); r["label"] = json!(""); r["snooze"] = json!([]); r["settle"] = json!("");
+                  snz.push((until, r));
+              }
+          }
+      }
       for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
         let Some(t) = st.threads.get(id) else { continue };
         if t.deleted || t.archived || st.run_hidden(id) || crate::state::visible::swarm_member(st, id) { continue }
@@ -2284,6 +2394,11 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
     };
     let held: String = if c.selected.is_empty() {
         String::new()
+    } else if let Some(ff) = facts_flags {
+        rows.iter().zip(ff)
+            .find(|(_, pf)| pf.selected_idx.is_some())
+            .map(|(p, _)| p.key.clone())
+            .unwrap_or_default()
     } else if let Some(sel_proj) = st.threads.get(c.selected).map(|t| t.project.as_str()) {
         rows.iter().zip(facts_of)
             .find(|(p, ths)| p.here.as_deref() == Some(sel_proj) && ths.iter().any(|f| f.t.id == c.selected))
