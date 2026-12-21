@@ -1,6 +1,6 @@
 import { openEditor } from "./editor";
 import { SandboxBadge, type SandboxAct, type SandboxPage, type SandboxThread } from "./sandbox";
-import {connectKeys,matchesKey,refreshKeys} from "./keybinds";
+import {connectKeys,matchesKey,refreshKeys,shortcut} from "./keybinds";
 // Backplane Web UI main shell matching GPUI native-chat.png:
 // Unified top bar (breadcrumb, STATE dot+word, Pin/Settle with icons, command box, gear),
 // sidebar (This computer, ACTIVE/BOTS/ROOMS, bottom-left Connected status),
@@ -259,7 +259,22 @@ function mountApp(): void {
   const planTopBadge = document.createElement("span");
   planTopBadge.className = "bp-plan-top-badge bp-hidden";
   planTopBadge.setAttribute("data-testid", "plan-top-badge");
-  brand.append(logo, brandName, sep1, projCrumb, sep2, threadCrumb, planTopBadge);
+  const menuButton = document.createElement("button");
+  menuButton.type = "button";
+  menuButton.className = "bp-app-trigger";
+  menuButton.setAttribute("aria-label", "Backplane");
+  menuButton.append(logo, brandName, "⌄");
+  const menu = document.createElement("div");
+  menu.popover = "auto";
+  menu.className = "bp-app-menu";
+  menuButton.popoverTargetElement = menu;
+  const projectItem = document.createElement("button");
+  const chatItem = document.createElement("button");
+  projectItem.type = chatItem.type = "button";
+  projectItem.onclick = () => executePaletteAction({ type: "new-project" });
+  chatItem.onclick = () => { menu.hidePopover(); executePaletteAction({ type: "new-chat" }); };
+  menu.append(projectItem, chatItem);
+  brand.append(menuButton, menu, sep1, projCrumb, sep2, threadCrumb, planTopBadge);
 
   // STATE indicator (desktop)
   const stateBox = document.createElement("div");
@@ -880,7 +895,7 @@ function mountApp(): void {
     },
     hasRoomView: true,
     onSelectSwarm: (id) => { openSwarm(id); },
-    onAddProject: () => addProject.open({ mode: "folder" }),
+    onAddProject: () => executePaletteAction({ type: "new-project" }),
     onSettleSwarm: (roomId) => {
       void hub.rpc("sidebar.act", { action: "swarm-settle", value: roomId })
         .then(() => refreshSections())
@@ -917,7 +932,7 @@ function mountApp(): void {
       if (activeRailKind !== "terminal") openViewer("terminal");
     },
     onFocusComposer: () => { composer.focus(); },
-    onAddProject: () => { addProject.open({ mode: "folder" }); },
+    onAddProject: () => executePaletteAction({ type: "new-project" }),
     onNewChat: () => { void createThread(CHATS); },
     onStarterPrompt: (text) => {
       composer.setDraft(text);
@@ -1461,6 +1476,10 @@ function mountApp(): void {
       case "new-thread":
         void createThread(act.projectId);
         break;
+      case "new-project":
+        if (menu.matches(":popover-open")) menu.hidePopover();
+        if (!addProject.isOpen()) addProject.open({ mode: "folder" });
+        break;
       case "new-chat":
         void createThread(CHATS);
         break;
@@ -1529,6 +1548,24 @@ function mountApp(): void {
     onExecute: executePaletteAction,
   });
 
+  function refreshCreate() {
+    const name = t("project.create", "New Project");
+    const hint = shortcut("new-project");
+    const button = document.querySelector<HTMLButtonElement>('[data-testid="sidebar-add-project"]');
+    if (button) {
+      button.textContent = name;
+      button.title = hint ? name + " (" + hint + ")" : name;
+    }
+    projectItem.textContent = t("project.create.menu", "New Project…");
+    if (hint) {
+      const key = document.createElement("span");
+      key.textContent = hint;
+      projectItem.append(key);
+    }
+    chatItem.textContent = t("chats.new.noproject", "New chat (no project)");
+  }
+  refreshCreate();
+  window.addEventListener("bp-keybinds-changed", refreshCreate);
   const addProject = new AddProjectDialog(root, {
     hub,
     onProjectAdded: (project) => {
@@ -3384,6 +3421,7 @@ function mountApp(): void {
     settingsBtn.setAttribute("aria-label", t("palette.settings", "Settings"));
     updateHeader();
     sidebar.refreshLocale();
+    refreshCreate();
     chat.refreshLocale();
     composer.refreshLocale();
     rail.render();
@@ -3667,6 +3705,11 @@ function mountApp(): void {
     const key = e.key.toLowerCase();
     if(e.defaultPrevented||e.isComposing)return;
     if(!settings.isOpen()&&!palette.isOpen()&&!(e.target instanceof Element&&e.target.closest(".cm-editor,.xterm"))){
+      if (matchesKey(e, "new-project", "secondary-alt-p")) {
+        e.preventDefault();
+        if (!e.repeat) executePaletteAction({ type: "new-project" });
+        return;
+      }
       const act:Record<string,PaletteAction>={
         term:{type:"rail",id:"terminal"},files:{type:"rail",id:"files"},diff:{type:"rail",id:"diff"},
         sidebar:{type:"sidebar"},prev:{type:"prev-thread"},next:{type:"next-thread"},
@@ -3757,7 +3800,7 @@ function mountApp(): void {
 
   // Streamer mode (streamer.ts, the desktop's streamer.rs): the page's own projects and groups at once, the hub's identifiers
   // (privacy.ids: account emails and labels, machines, home, login) as soon as they come
-  const streamerDom = new StreamerDom(document.body, () => setStreamer(!isStreamerOn()), brandName);
+  const streamerDom = new StreamerDom(document.body, () => setStreamer(!isStreamerOn()), menuButton);
   let hubIds: Ids = emptyIds();
   const pageIds = (): Ids => {
     const ids = emptyIds();

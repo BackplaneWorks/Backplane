@@ -339,6 +339,8 @@ impl Backplane {
             // the window's own items: the menu shuts as Esc shuts it (an armed Delete is disarmed), then the item opens its place
             Some((a, v)) if a == "local:thread-context" => { self.ctx_close(cx); super::thread_context::open(self, v, cx); return }
             Some((a, v)) if a == LOCAL_SEARCH => { self.ctx_close(cx); self.find_open_for(&v, cx); return }
+            Some((a, _)) if a == "local:new-project" => { self.new_project(cx); return }
+            Some((a, _)) if a == "local:new-chat" => { self.ctx_close(cx); self.new_chat(cx); return }
             Some((a, v)) if a == LOCAL_INTENT => { self.ctx_close(cx); self.open_project(v, cx); return }
             Some((a, v)) if a == PREVIEW_OPEN || a == PREVIEW_REVEAL => {
                 self.ctx_close(cx);
@@ -451,6 +453,8 @@ pub fn render(cx: &mut Context<Backplane>, light: bool, m: &Menu) -> AnyElement 
         let danger = it.confirm;
         list = list.child(crate::ui::with_rect(div().id(SharedString::from(format!("ctx-{i}"))), { let (l, pr) = (it.label.clone(), m.probe); move || format!("{pr}:{l}") }).px_3().py_1().cursor_pointer().text_color(if armed || danger { c("bad") } else { c("text") })
             .when(armed, |d| d.font_weight(FontWeight::BOLD)).when(armed || lit, |d| d.bg(c("raise"))).child(label)
+            .when(it.action == "local:new-project" || it.action == "local:new-chat", |d| d.flex().items_center().justify_between().gap_4()
+                .child(div().text_color(c("dim")).child(it.value.clone())))
             // one highlight: the pointer over a row moves the keyboard's there (the row's hover look is the highlight)
             .on_hover(cx.listener(move |this, over: &bool, _, cx| if let Some(m) = this.screens.ctx.as_mut() {
                 let to = if *over { Some(i) } else if m.cur == Some(i) { None } else { m.cur };

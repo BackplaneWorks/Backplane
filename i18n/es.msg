@@ -6810,3 +6810,7 @@ mobile.kicad.code.detail = Permite que los agentes usen JavaScript en un entorno
 mobile.kicad.code.linux = Se necesita un servidor de Backplane compatible con Linux.
 mobile.kicad.code.load = No se pudo cargar el ajuste.
 mobile.kicad.code.save = No se pudo guardar el ajuste.
+
+project.create = Nuevo proyecto
+project.create.menu = Nuevo proyecto…
+project.create.detail = Abrir una carpeta o clonar un repositorio

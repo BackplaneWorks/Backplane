@@ -261,6 +261,7 @@ native.thread.subagents
 native.thread.todos
 native.thread.waiting
 palette.search
+project.create
 sidebar.add.project
 sidebar.nothing
 sidebar.older

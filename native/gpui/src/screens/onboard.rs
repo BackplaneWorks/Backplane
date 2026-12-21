@@ -632,7 +632,7 @@ pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool
         else { d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line"))).child(label) }
     };
     let acts = div().flex().flex_wrap().gap_2().pt_1()
-        .child(mk_btn("empty-add-project", trs("Add project"), !has_projects).on_click(cx.listener(|this, _, _, cx| {
+        .child(mk_btn("empty-add-project", trs("New Project"), !has_projects).on_click(cx.listener(|this, _, _, cx| {
             let _ = this.tx.try_send(super::projects::open_cmd());
             cx.notify();
         })))

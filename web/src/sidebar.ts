@@ -591,7 +591,7 @@ export interface SidebarCallbacks {
   onNeedAct?: (a: NeedAction) => Promise<void>;
   /** this client has a room view: a need's `board` opens it */
   hasRoomView?: boolean;
-  /** The + beside the projects' heading: Add project. */
+  /** The New Project action above search. */
   onAddProject?: () => void;
   /** Settle/dismiss a swarm row (`sidebar.act` `swarm-settle`). */
   onSettleSwarm?: (roomId: string) => void;
@@ -1132,7 +1132,6 @@ export class SidebarView {
   private creatingFolderForProject = "";
   private renamingFolderId = "";
   private collapsedProjects = new Set<string>();
-  private addShown = false;
 
   private sections: SidebarSection[] | null = null;
   private sectionsQuery = "";
@@ -1200,7 +1199,7 @@ export class SidebarView {
     const quickAdd = document.createElement("button");
     quickAdd.type = "button";
     quickAdd.className = "icon bp-side-add";
-    quickAdd.textContent = "+";
+    quickAdd.textContent = t("thread.new", "New thread");
     quickAdd.title = t("thread.new", "New thread");
     quickAdd.setAttribute("aria-label", t("thread.new", "New thread"));
     quickAdd.setAttribute("data-testid", "sidebar-new-thread");
@@ -1209,7 +1208,7 @@ export class SidebarView {
       if (firstProj) this.cb.onNewThread(firstProj);
     });
 
-    hostActs.append(newChat, quickAdd);
+    hostActs.append(newChat);
     hostRow.append(hostLeft, hostActs);
 
     const head = document.createElement("div");
@@ -1228,7 +1227,18 @@ export class SidebarView {
       this.cb.onFilterChange?.(this.filterText);
     });
 
-    head.append(this.filterInput);
+    const actions = document.createElement("div");
+    actions.className = "bp-create-actions";
+    if (this.cb.onAddProject) {
+      const create = document.createElement("button");
+      create.type = "button";
+      create.dataset.testid = "sidebar-add-project";
+      create.textContent = t("project.create", "New Project");
+      create.addEventListener("click", () => this.cb.onAddProject?.());
+      actions.append(create);
+    }
+    actions.append(quickAdd);
+    head.append(actions, this.filterInput);
 
     // 30px worded mode tabs row: Focus | Projects | Crew
     this.tabsEl = document.createElement("div");
@@ -1455,6 +1465,11 @@ export class SidebarView {
   }
 
   public refreshLocale(): void {
+    const thread = this.el.querySelector<HTMLElement>('[data-testid="sidebar-new-thread"]');
+    if (thread) {
+      thread.textContent = thread.title = t("thread.new", "New thread");
+      thread.setAttribute("aria-label", thread.title);
+    }
     const ph = t("sidebar.search.hint", "Search…");
     this.filterInput.placeholder = ph;
     this.filterInput.setAttribute("aria-label", ph);
@@ -1957,26 +1972,6 @@ export class SidebarView {
     };
   }
 
-  /** A projects heading with optional headAction (e.g. "Settle 3") and Add project's + at its right (first projects heading only). */
-  /** The sidebar's one Add project "+", on the first projects head drawn (none once drawn). */
-  private addProjectButton(): HTMLElement | null {
-    if (!this.cb.onAddProject || this.addShown) return null;
-    this.addShown = true;
-    const add = document.createElement("button");
-    add.type = "button";
-    add.className = "bp-side-sec-plus bp-side-sec-btn";
-    add.textContent = "+";
-    const tip = t("sidebar.add.project", "Add project");
-    add.title = tip;
-    add.setAttribute("aria-label", tip);
-    add.setAttribute("data-testid", "sidebar-add-project");
-    add.addEventListener("click", (e) => {
-      e.stopPropagation();
-      this.cb.onAddProject?.();
-    });
-    return add;
-  }
-
   /** Chats' "+": a new chat with no project. */
   private newChatButton(): HTMLElement | null {
     if (!this.cb.onNewChat) return null;
@@ -1994,9 +1989,8 @@ export class SidebarView {
   private projectsHead(title: string, headAction?: SectionHeadAction): HTMLElement {
     const head = document.createElement("div");
     head.className = "bp-side-section-head";
-    const showAdd = Boolean(this.cb.onAddProject && !this.addShown);
     const showAct = Boolean(headAction && headAction.label && headAction.action && this.cb.onSidebarAct);
-    if (!showAdd && !showAct) {
+    if (!showAct) {
       head.textContent = title;
       return head;
     }
@@ -2018,22 +2012,6 @@ export class SidebarView {
         this.cb.onSidebarAct?.(headAction.action, headAction.value);
       });
       right.appendChild(actBtn);
-    }
-    if (showAdd) {
-      this.addShown = true;
-      const add = document.createElement("button");
-      add.type = "button";
-      add.className = "bp-side-sec-plus bp-side-sec-btn";
-      add.textContent = "+";
-      const tip = t("sidebar.add.project", "Add project");
-      add.title = tip;
-      add.setAttribute("aria-label", tip);
-      add.setAttribute("data-testid", "sidebar-add-project");
-      add.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.cb.onAddProject?.();
-      });
-      right.appendChild(add);
     }
     head.appendChild(right);
     return head;
@@ -3121,8 +3099,7 @@ export class SidebarView {
 
         if (isFoldable) {
           const count = q ? projRows.length : (sec.count ?? projRows.length);
-          const plus = this.addProjectButton();
-          secWrap.appendChild(this.makeFoldHead(sec, sec.title.toUpperCase(), count, Boolean(sec.open) || Boolean(q), "", plus ? [plus] : []));
+          secWrap.appendChild(this.makeFoldHead(sec, sec.title.toUpperCase(), count, Boolean(sec.open) || Boolean(q), "", []));
         } else {
           const count = q ? projRows.length : (sec.count ?? projRows.length);
           const titleWithCount = count > 0 ? `${sec.title.toUpperCase()} ${count}` : sec.title.toUpperCase();
@@ -3788,7 +3765,6 @@ export class SidebarView {
   }
 
   public render(): void {
-    this.addShown = false;
     if (this.workspaceStatus) {
       const el = document.createElement("div");
       el.className = "bp-side-empty";

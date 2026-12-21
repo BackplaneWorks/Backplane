@@ -6,7 +6,7 @@ use crate::i18n::{tr, trs};
 use gpui::{actions, prelude::*, *};
 use serde_json::Value;
 
-actions!(keys, [NewThread, NewChat, OpenDiff, OpenFiles, StopTurn, ModelPicker, PrevThread, NextThread, GoBack, GoForward, UberChat, AlwaysOn, SettleThread, StreamerToggle, FocusComposer, CycleLayers, PerfOverlay,
+actions!(keys, [NewProject, NewThread, NewChat, OpenDiff, OpenFiles, StopTurn, ModelPicker, PrevThread, NextThread, GoBack, GoForward, UberChat, AlwaysOn, SettleThread, StreamerToggle, FocusComposer, CycleLayers, PerfOverlay,
     AccountMenu, Account1, Account2, Account3, Account4, Account5, Account6, Account7, Account8, Account9,
     PickUp, PickDown, PickLeft, PickRight, PickTab, PickBackTab, PickEnter, MenuUp, MenuDown, MenuHome, MenuEnd, MenuEnter,
     Project1, Project2, Project3, Project4, Project5, Project6, Project7, Project8, Project9,
@@ -140,6 +140,13 @@ pub fn hint(l: &Local, id: &str) -> String { match find(id) { Some(x) if x.kind 
 /// The place of the chats that belong to no project (the hub's `sidebar::CHATS`): `new-thread` with it starts one, in a folder of its own.
 pub const CHATS: &str = "chats";
 impl Backplane {
+    pub(crate) fn new_project(&mut self, cx: &mut Context<Self>) {
+        self.ctx_close(cx);
+        if !self.data["folders"].is_object() {
+            let _ = self.tx.try_send(crate::screens::projects::open_cmd());
+            cx.notify();
+        }
+    }
     /// New chat: a thread in no project, opened as soon as the hub has made it. No picker, nothing to choose.
     pub(crate) fn new_chat(&mut self, cx: &mut Context<Self>) { self.arm_new(); let _ = self.tx.try_send(Command::Action("new-thread".into(), CHATS.into())); cx.notify(); }
 }
@@ -174,7 +181,7 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
         /* i18n-ok: key contexts */ KeyBinding::new("secondary-a", crate::SelectAllKey, Some(&format!("{NOT_FIELD} && !Composer"))),
         KeyBinding::new(&k("sidebar"), crate::ToggleSidebarKey, APP_SHORTCUT), KeyBinding::new(&k("search"), crate::FocusSearchKey, APP_SHORTCUT),
         KeyBinding::new(&k("palette"), crate::OpenPaletteKey, APP_SHORTCUT), KeyBinding::new("secondary-shift-p", crate::OpenPaletteKey, APP_SHORTCUT),
-        KeyBinding::new(&k("new"), NewThread, APP_SHORTCUT), KeyBinding::new(&k("new-chat"), NewChat, APP_SHORTCUT), KeyBinding::new(&k("diff"), OpenDiff, APP_SHORTCUT), KeyBinding::new(&k("files"), OpenFiles, APP_SHORTCUT),
+        KeyBinding::new(&k("new-project"), NewProject, APP_SHORTCUT), KeyBinding::new(&k("new"), NewThread, APP_SHORTCUT), KeyBinding::new(&k("new-chat"), NewChat, APP_SHORTCUT), KeyBinding::new(&k("diff"), OpenDiff, APP_SHORTCUT), KeyBinding::new(&k("files"), OpenFiles, APP_SHORTCUT),
         KeyBinding::new(&k("stop"), StopTurn, APP_SHORTCUT), KeyBinding::new(&k("models"), ModelPicker, APP_SHORTCUT), KeyBinding::new(&k("account"), AccountMenu, APP_SHORTCUT),
         KeyBinding::new(&k("prev"), PrevThread, APP_SHORTCUT), KeyBinding::new(&k("next"), NextThread, APP_SHORTCUT),
         // back and forward through the places this window showed (screens/navhist.rs), as a mouse's thumb buttons; a field, the shell and a web page keep the chord
@@ -236,13 +243,14 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
 pub fn window_bindings(mac: bool) -> Vec<KeyBinding> {
     if mac { vec![KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-w", CloseWindow, None), KeyBinding::new("cmd-h", HideApp, None), KeyBinding::new("alt-cmd-h", HideOthers, None)] } else { vec![] }
 }
-/// The macOS menus: Backplane (Hide Backplane, Hide Others, Show All, Quit Backplane) and Window (Close Window), each with its key from
-/// `window_bindings`. Installed at launch and again when the language changes; nothing elsewhere.
+/// The macOS menus: Backplane (Hide Backplane, Hide Others, Show All, Quit Backplane) File and Window.
+/// Reinstall after language or binding changes so labels and shortcuts stay in sync.
 pub fn install_menus(cx: &mut App) {
     if !mac() { return }
     cx.set_menus(vec![
         Menu { name: "Backplane".into(), items: vec![MenuItem::action(tr("Hide Backplane").into_owned(), HideApp), MenuItem::action(tr("Hide Others").into_owned(), HideOthers), MenuItem::action(tr("Show All").into_owned(), ShowAll),
             MenuItem::separator(), MenuItem::action(tr("Quit Backplane").into_owned(), Quit)] },
+        Menu { name: tr("File").into_owned().into(), items: vec![MenuItem::action(tr("New Project…").into_owned(), NewProject)] },
         Menu { name: tr("Window").into_owned().into(), items: vec![MenuItem::action(tr("Close Window").into_owned(), CloseWindow)] },
     ]);
 }
@@ -273,7 +281,7 @@ fn pad_bindings(all: &[KeyBinding], close: &str) -> Vec<KeyBinding> {
     }
     v
 }
-pub fn bind_all(cx: &mut App, l: &Local) { cx.clear_key_bindings(); cx.bind_keys(bindings(l)); prof_only! { crate::devprof::bind(cx); } }
+pub fn bind_all(cx: &mut App, l: &Local) { cx.clear_key_bindings(); cx.bind_keys(bindings(l)); install_menus(cx); prof_only! { crate::devprof::bind(cx); } }
 
 /// The sidebar's threads, project by project: (project id, thread ids).
 pub fn sidebar(data: &Value) -> Vec<(String, Vec<String>)> {
@@ -560,6 +568,7 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
         let pid = new_target(&this.data, &this.selected, this.project_page.as_deref());
         if !pid.is_empty() { this.arm_new(); let _ = this.tx.try_send(Command::Action("new-thread".into(), pid)); cx.notify(); }
     });
+    let el = on!(el, NewProject, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.new_project(cx));
     let el = on!(el, NewChat, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.new_chat(cx));
     let el = on!(el, OpenDiff, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.key_rail("diff", "", cx));
     let el = on!(el, OpenFiles, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.key_rail("view-kind", "files", cx));
@@ -698,7 +707,7 @@ mod tests {
     #[test] fn global_scope_keys_work_everywhere_including_the_composer() {
         for ctx in [&[][..], &["Composer"][..], &["TextInput"][..]] {
             assert_eq!(d("ctrl-k", ctx), "backplane::OpenPaletteKey"); assert_eq!(d("ctrl-shift-p", ctx), "backplane::OpenPaletteKey");
-            assert_eq!(d("ctrl-n", ctx), "keys::NewThread"); assert_eq!(d("ctrl-b", ctx), "backplane::ToggleSidebarKey");
+            assert_eq!(d("ctrl-alt-p", ctx), "keys::NewProject"); assert_eq!(d("ctrl-n", ctx), "keys::NewThread"); assert_eq!(d("ctrl-b", ctx), "backplane::ToggleSidebarKey");
             assert_eq!(d("ctrl-.", ctx), "keys::StopTurn"); assert_eq!(d("ctrl-m", ctx), "keys::ModelPicker");
         }
     }
@@ -836,6 +845,19 @@ mod tests {
             if mac() && k == "ctrl-c" { continue } // Cmd+C copies in the terminal on a Mac (the secondary chord is its own)
             assert_eq!(d(k, &["Terminal"]), "", "{k} must reach the shell");
         }
+    }
+    #[test] fn new_project_obeys_registry_and_keyboard_ownership() {
+        let mut local = Local::default();
+        assert!(rebindable("new-project"));
+        local.shortcuts.insert("new-project".into(), "ctrl-alt-g".into());
+        assert_eq!(does(&local, "secondary-alt-p", &[]), "");
+        assert_eq!(does(&local, "ctrl-alt-g", &["Composer"]), "keys::NewProject");
+        for owner in ["FilesDoc", "Terminal", "DrawPad"] {
+            assert_eq!(does(&local, "ctrl-alt-g", &[owner]), "");
+        }
+        local.shortcuts.insert("new-project".into(), String::new());
+        assert_eq!(hint(&local, "new-project"), "");
+        assert_eq!(does(&local, "ctrl-alt-g", &[]), "");
     }
     #[test] fn registry_clears_and_rebinds_without_intercepting_typing() {
         let mut local=Local::default();

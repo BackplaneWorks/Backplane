@@ -1246,7 +1246,7 @@ fn main()->anyhow::Result<()> {
     // macOS hands a backplane:// link to the app itself, at launch and while it runs
     app.on_open_urls(|urls|for u in urls {if pairing::is_link(&u) {let _=OPENED.0.try_send(u);}});
     app.run(move|cx:&mut App|{
-        art::load_fonts(cx);bind_all(cx,&local::Local::load());keys::install_menus(cx);prof_only!{devprof::start();}
+        art::load_fonts(cx);bind_all(cx,&local::Local::load());prof_only!{devprof::start();}
         cx.on_action(|_:&keys::Quit,cx|{#[cfg(target_os="macos")] crate::viewers::native_child::cancel_yield(); quit_later(cx)}); // Cmd+Q and Backplane → Quit Backplane: this client only, the hub runs on
         // Cmd+H, Alt+Cmd+H and Backplane → Hide Backplane / Hide Others / Show All (#1198): KiCad's embedded editor, another app's window, leaves
         // the screen with ours through the pane's watch (kicad_pane mac_watch: our window is no longer visible) and comes back with it

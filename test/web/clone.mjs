@@ -145,7 +145,17 @@ async function main(binary, output) {
             await testId('timeline').waitFor();
             await shot('clone-0-paired');
 
-            // 1. the sidebar's +: Open folder, a folder browser
+            // Menu, keyboard and sidebar must all reach the same folder picker.
+            await page.locator('.bp-app-trigger').click();
+            await page.getByRole('button', { name: /^New Project…/ }).click();
+            await testId('folder-browser').waitFor();
+            await page.keyboard.press('Escape');
+            await testId('add-project').waitFor({ state: 'hidden' });
+            await page.keyboard.press('ControlOrMeta+Alt+p');
+            await testId('folder-browser').waitFor();
+            await page.keyboard.press('Escape');
+            await testId('add-project').waitFor({ state: 'hidden' });
+            assert.equal(await testId('sidebar-add-project').innerText(), 'New Project');
             await testId('sidebar-add-project').click();
             await testId('add-project').waitFor();
             await testId('folder-browser').waitFor();

@@ -8,7 +8,7 @@
   width: 264px;
 }
 
-/* ---- Compact Top Chrome (94px total: 30px host + 34px search + 30px tabs; zero crew rows above list) ---- */
+/* ---- Compact top chrome with a wrapping creation row above search ---- */
 .bp-side-host {
   height: 30px;
   padding: 0 8px 0 8px;
@@ -51,7 +51,7 @@
 }
 
 .bp-side-head {
-  height: 34px;
+  height: auto; flex: none; flex-direction: column; align-items: stretch;
   padding: 3px 10px 5px 12px;
   border-bottom: 0;
   box-sizing: border-box;

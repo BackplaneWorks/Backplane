@@ -63,7 +63,10 @@ function chord(s: string) {
     .join("-");
 }
 function pressed(e: KeyboardEvent) {
-  const key = e.key.toLowerCase().replace("arrow", "").replace(" ", "space");
+  // Option+P can arrive as π on macOS. Use the letter for modified
+  // commands only, never for characters typed with Option or AltGr.
+  const physical = e.metaKey && e.altKey && /^Key[A-Z]$/.test(e.code);
+  const key = (physical ? e.code.slice(3) : e.key).toLowerCase().replace("arrow", "").replace(" ", "space");
   return [
     e.metaKey && "super",
     e.ctrlKey && "ctrl",
@@ -132,6 +135,7 @@ async function refresh(manual = false) {
       }
     }
     state = data;
+    window.dispatchEvent(new Event("bp-keybinds-changed"));
     refreshView();
   }
 }
@@ -163,7 +167,7 @@ function button(name: string, action: () => void, on = false) {
   b.onclick = action;
   return b;
 }
-export function keybindPage() {
+export function keybindPage(project: Pick<Binding, "title" | "detail">) {
   const root = el("div", "", "kb"),
     tools = el("div", "", "kb-tools"),
     tabs = el("div", "", "kb-tools"),
@@ -271,7 +275,8 @@ export function keybindPage() {
   }
   function draw() {
     reset.textContent = scope === "All" ? "Reset all" : "Reset scope";
-    const scoped = state.rows.filter(
+    const bindings = state.rows.map(r => r.id === "new-project" ? { ...r, ...project } : r);
+    const scoped = bindings.filter(
       (r) =>
         (scope === "All" || r.scope === scope) && matchQuery(r, search.value),
     );
@@ -295,7 +300,7 @@ export function keybindPage() {
           el(
             "span",
             String(
-              state.rows.filter(
+              bindings.filter(
                 (r) =>
                   (s === "All" || r.scope === s) &&
                   (!modified || r.modified) &&
@@ -316,7 +321,7 @@ export function keybindPage() {
     const rank = (r: Binding) =>
       scopes.indexOf(r.scope) * 10 +
       (r.id === "new" ? 0 : r.id === "palette" ? 1 : 2);
-    const rows = state.rows
+    const rows = bindings
       .filter(
         (r) =>
           (!conflicts || r.conflict) &&

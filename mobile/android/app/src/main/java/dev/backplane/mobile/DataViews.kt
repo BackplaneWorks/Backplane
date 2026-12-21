@@ -784,6 +784,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
     }
     Column(Modifier.fillMaxSize().background(dcs.surfaceVariant)) {
         DBar(DataClient.hubName.ifEmpty { "Backplane" }, null, { dismiss ->
+            DropdownMenuItem({ Text(Msg.project_create, fontFamily = BpUi) }, { dismiss(); addProject() }, Modifier.testTag("home.hub.newProject"))
             DataClient.links.drop(1).mapNotNull { Pairing.key(it) }.forEach { k -> DropdownMenuItem({ Text(streamed(DataClient.hubLabel(k)), fontFamily = BpMono) }, { dismiss(); DataClient.useHub(k) }, Modifier.testTag("home.hub.use.$k")) }
             DropdownMenuItem({ Text(Msg.android_hub_add, fontFamily = BpUi) }, { dismiss(); DataClient.pairingError = ""; DataClient.adding = true }, Modifier.testTag("home.hub.add"))
             if (termsOn()) DropdownMenuItem({ Text(Msg.android_terminals, fontFamily = BpUi) }, { dismiss(); termsOpen(null) }, Modifier.testTag("home.hub.terms"))
@@ -963,9 +964,9 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                             DMono("$count", badgeColor, 11, bold = tone == "bad")
                                         }
                                         Spacer(Modifier.weight(1f))
-                                        if (tabId == "projects") {
-                                            IconButton(onClick = addProject, modifier = Modifier.size(32.dp).testTag("home.add")) {
-                                                Icon(Icons.Default.Add, Msg.sidebar_add_project, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                        if (tabId == "projects" && !(openNow && DataClient.listsLoaded && DataClient.projects.isEmpty() && !benchShows(partition.bench))) {
+                                            TextButton(onClick = addProject, modifier = Modifier.testTag("home.add")) {
+                                                Text(Msg.project_create, fontFamily = BpUi, fontSize = 14.sp)
                                             }
                                         }
                                     }
@@ -1070,7 +1071,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                             if (!none) LaunchedEffect(DataClient.projects.size) { DataClient.loadSections() }
                                             Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                                 Text(streamed(if (DataClient.listsLoaded && none) Msg.android_projects_none else Msg.viewer_loading), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
-                                                if (DataClient.listsLoaded && none) { Spacer(Modifier.height(12.dp)); DBtn(Msg.android_project_add, true, true, onClick = addProject) }
+                                                if (DataClient.listsLoaded && none) { Spacer(Modifier.height(12.dp)); DBtn(Msg.project_create, true, true, Modifier.testTag("home.add"), onClick = addProject) }
                                             }
                                         }
                                     } else {
@@ -1099,7 +1100,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
         } else {
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (DataClient.has("search")) Box(Modifier.weight(1f)) { DField(q, { q = it }, Msg.android_search_hint, Modifier.testTag("home.searchfield")) } else Spacer(Modifier.weight(1f))
-            IconButton(onClick = addProject, modifier = Modifier.testTag("home.add")) { Icon(Icons.Default.Add, Msg.sidebar_add_project, tint = dcs.onSurfaceVariant) }
+            TextButton(onClick = addProject, modifier = Modifier.testTag("home.add")) { Text(Msg.project_create, fontFamily = BpUi) }
         }
         MachineChips()
         DLine()
@@ -1118,7 +1119,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                 item("empty") {
                     Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(streamed(if (DataClient.listsLoaded) Msg.android_projects_none else Msg.viewer_loading), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
-                        if (DataClient.listsLoaded) { Spacer(Modifier.height(12.dp)); DBtn(Msg.android_project_add, true, true, onClick = addProject) }
+                        if (DataClient.listsLoaded) { Spacer(Modifier.height(12.dp)); DBtn(Msg.project_create, true, true, onClick = addProject) }
                     }
                 }
             }
@@ -2746,7 +2747,7 @@ private fun FolderScreen(ask: CloneAsk?, back: () -> Unit, added: (String) -> Un
     ShareOrigin { clone }
     var err by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
-        DBar(Msg.android_project_add, back)
+        DBar(Msg.project_create, back)
         if (can) ModeSwitch(clone) { shares.onOriginChange(clone, it); clone = it }
         if (can && clone) Box(Modifier.weight(1f)) { CloneBody(ask, cloned) }
         else Box(Modifier.weight(1f)) {

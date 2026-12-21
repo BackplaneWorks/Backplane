@@ -610,6 +610,7 @@ fn category(id: &str) -> &str {
 }
 fn synonyms(id: &str) -> &'static str {
     match id {
+        "new-project" => "create add folder clone git",
         "new" | "new-chat" => "create start message conversation chat",
         "palette" => "launcher run commands actions shortcuts",
         "term" => "terminal shell console command line tty",
@@ -643,7 +644,7 @@ fn catalog(overrides: &Map) -> Vec<Value> {
         }
         let scope = match e.id {
             "files" | "term" => "Files & Terminal",
-            "new" | "new-chat" => "Global",
+            "new" | "new-chat" | "new-project" => "Global",
             _ => match e.scope {
                 "Composer" | "Timeline" => "Chat",
                 "Viewer" => "Viewer",
@@ -677,6 +678,7 @@ fn catalog(overrides: &Map) -> Vec<Value> {
                 "Move down through conversations in this project",
             ),
             "uber" => ("Uberbot chat", "Open the workspace assistant"),
+            "new-project" => ("New Project", "Open a folder or clone a repository"),
             "new-chat" => ("New chat", "Start a conversation outside a project"),
             "always" => (
                 "Always-on dictation",

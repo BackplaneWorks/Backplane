@@ -14,6 +14,7 @@ export type PaletteAction =
   | { type: "next-thread" }
   | { type: "command"; word: string; runDirectly: boolean }
   | { type: "new-thread"; projectId: string }
+  | { type: "new-project" }
   | { type: "new-chat" }
   | { type: "move-project" }
   | { type: "improvements" }
@@ -284,6 +285,8 @@ export function buildPaletteItems(state: PaletteState, labels: PaletteLabels = D
     shortcut: typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "⌘⌥⇧S" : "Ctrl+Alt+Shift+S",
     action: { type: "streamer" },
   });
+
+  out.push({ label: t("project.create", "New Project"), place: "", kind: "action", action: { type: "new-project" } });
 
   // a chat in no project: always offered, whatever is open
   out.push({
