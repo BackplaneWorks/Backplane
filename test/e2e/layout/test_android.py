@@ -582,4 +582,143 @@ class AndroidTest(unittest.TestCase):
         self.assertEqual(actions.count('input tap 210 550'), 2)  # dismissed aerr_close before both pair-start and pair-confirm
         self.assertIn('settings put secure anr_show_background 0', actions)
 
+    def _run_small_portrait_f13(self, seq, only='thread-viewer'):
+        seq = list(seq)
+        actions = []
+        def adb(args, **opts):
+            cmd = args[4]
+            if cmd == 'uiautomator':
+                reply = seq.pop(0).replace('rotation="1"', 'rotation="0"')
+                return subprocess.CompletedProcess(args, 0, stdout=reply)
+            if cmd == 'screencap':
+                actions.append('shot')
+                return subprocess.CompletedProcess(args, 0, stdout=b'\x89PNG')
+            actions.append(cmd)
+            return subprocess.CompletedProcess(args, 0, stdout=PKG if 'topResumedActivity' in cmd else '')
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            (out / 'fx').write_text('{"url":"http://127.0.0.1:3883","token":"test"}')
+            args = ['android.py', '--out', tmp, '--fixture', str(out / 'fx'), '--sizes', 'small', '--font', '1.3',
+                    '--orient', 'portrait', '--only', only, '--pages', '3', '--adb', 'fake']
+            with patch.object(sys, 'argv', args), patch.object(sys, 'path', sys.path[:]), patch('time.sleep'), \
+                 patch('subprocess.run', adb), patch('urllib.request.urlopen', return_value=io.StringIO('{"link":"test"}')), \
+                 patch.dict(sys.modules, PIL=None), contextlib.redirect_stdout(io.StringIO()), warnings.catch_warnings():
+                warnings.simplefilter('ignore', ResourceWarning)
+                try: runpy.run_path(str(HERE / 'android.py'), run_name='__main__')
+                except SystemExit as e: status = e.code
+            result, = json.loads((out / 'report.json').read_text())
+        return status, result['new'], actions
+
+    def test_thread_viewer_scroll_small_portrait_f13(self):
+        # Reproduce small portrait f1.3 (360x640 dp): fixed project header ends at y=284,
+        # leaving a 356 dp LazyColumn (>= H/2 = 320 dp) with 151 dp rows and e2e thread 0
+        # in the middle of DONE (6). locate_thread must drag inside [284, 640] with >=450 ms
+        # overlap and never emit a 300 ms swipe_up fling (512 -> 256).
+        def proj_list(*rows):
+            return page(
+                node('+ New thread in proj', 80),
+                f'<node package="{PKG}" class="android.widget.ScrollView" bounds="[0,284][360,640]">'
+                + ''.join(rows) + '</node>',
+                node('proj', 30),
+            )
+        home = home_page(
+            f'<node package="{PKG}" class="android.widget.ScrollView" bounds="[0,208][360,616]">'
+            + folder(578) + '</node>'
+        )
+        p0 = proj_list(node('DONE (6)', 290), node('e2e thread 1', 330), node('e2e thread 4', 481))
+        p1 = proj_list(node('e2e thread 5', 340), node('e2e thread 0', 491))
+        viewer_top = page(node('Viewer · e2e thread 0', 30), node('Files', 80, 'HorizontalScrollView'),
+                          scroller(node('fixtures', 150), node('readme.txt', 250)))
+        status, new, actions = self._run_small_portrait_f13([
+            home, page(node('Pair')), home, p0, p1, page(node('Viewer', 30)), *settled(viewer_top, viewer_top),
+        ])
+        self.assertEqual((status, new), (0, []))
+        viewer_tap = actions.index('input tap 110 40')
+        swipes = [list(map(int, a.split()[2:])) for a in actions[:viewer_tap] if a.startswith('input swipe')]
+        self.assertTrue(swipes)
+        for sw in swipes:
+            x1, y1, x2, y2, ms = sw
+            self.assertEqual((x1, x2), (180, 180))
+            self.assertTrue(284 < y2 < y1 < 640, sw)
+            self.assertGreaterEqual(ms, 450)
+
+    def test_thread_lookup_reverses_only_on_stall_and_unfolds(self):
+        # Walking >4 steps on a short list must not rewind prematurely at k == 4;
+        # wait through Loading..., reverse when stalled or when GOAL & NOTES is reached
+        # (even if a row's relative age ticks), unfold a closed DONE (6), then scan down.
+        def proj_list(*rows):
+            return page(
+                node('+ New thread in proj', 50),
+                f'<node package="{PKG}" class="android.widget.ScrollView" bounds="[0,284][360,640]">'
+                + ''.join(rows) + '</node>',
+                node('proj', 30),
+            )
+        home = home_page(
+            f'<node package="{PKG}" class="android.widget.ScrollView" bounds="[0,208][360,616]">'
+            + folder(578) + '</node>'
+        )
+        loading = page(node('proj', 30), node('Loading…', 150))
+        steps = [proj_list(node(f'e2e thread {i}', 340)) for i in (1, 2, 3, 4, 5)]
+        bottom_goal = proj_list(node('e2e thread 5', 340), node('24m', 370), node('GOAL &amp; NOTES', 520))
+        closed_fold = proj_list(node('DONE (6)', 310), node('GOAL &amp; NOTES', 360))
+        found = proj_list(node('e2e thread 0', 420))
+        viewer_top = page(node('Viewer · e2e thread 0', 30), node('Files', 80, 'HorizontalScrollView'),
+                          scroller(node('fixtures', 150), node('readme.txt', 250)))
+        status, new, actions = self._run_small_portrait_f13([
+            home, page(node('Pair')), home,
+            loading, *steps, bottom_goal,  # 5 forward drags + GOAL & NOTES at bottom -> reverses immediately
+            closed_fold,                   # taps DONE (6), resets direction downward
+            steps[0], found,               # scans down to e2e thread 0
+            page(node('Viewer', 30)), *settled(viewer_top, viewer_top),
+        ])
+        self.assertEqual((status, new), (0, []))
+        viewer_tap = actions.index('input tap 110 40')
+        swipes = [list(map(int, a.split()[2:])) for a in actions[:viewer_tap] if a.startswith('input swipe')]
+        dirs = ['down' if y1 > y2 else 'up' for _, y1, _, y2, _ in swipes]
+        self.assertEqual(dirs, ['down'] * 5 + ['up', 'down'])
+        self.assertIn('input tap 110 320', actions[:viewer_tap])  # tapped DONE (6)
+
+    def test_thread_lookup_clipped_edge_and_home_retry(self):
+        # 1) A single slow Home sample does NOT double-tap ^proj$; two consecutive Home
+        #    samples (swallowed tap, even with e2e thread 0 visible in UNREAD) retry ^proj$ once.
+        # 2) If e2e thread 0 is clipped at the list bottom (y2 == 640), nudge carefully
+        #    inside the list before tapping.
+        def proj_list(*rows):
+            return page(
+                node('+ New thread in proj', 50),
+                f'<node package="{PKG}" class="android.widget.ScrollView" bounds="[0,284][360,640]">'
+                + ''.join(rows) + '</node>',
+                node('proj', 30),
+            )
+        home_with_unread = home_page(
+            f'<node package="{PKG}" class="android.widget.ScrollView" bounds="[0,208][360,616]">'
+            + node('e2e thread 0', 320) + folder(578) + '</node>'
+        )
+        clipped = proj_list(node('e2e thread 0', 620))  # bounds [10,620][210,640] -> y2 == bottom
+        clear = proj_list(node('e2e thread 0', 460))
+        viewer_top = page(node('Viewer · e2e thread 0', 30), node('Files', 80, 'HorizontalScrollView'),
+                          scroller(node('fixtures', 150), node('readme.txt', 250)))
+        # Slow navigation (1 Home sample, then ProjectPageScreen): must NOT double-tap ^proj$.
+        status, new, actions = self._run_small_portrait_f13([
+            home_with_unread, page(node('Pair')), home_with_unread,
+            home_with_unread, clear,
+            page(node('Viewer', 30)), *settled(viewer_top, viewer_top),
+        ])
+        self.assertEqual((status, new), (0, []))
+        taps = [a for a in actions if a.startswith('input tap')]
+        self.assertEqual(taps, ['input tap 110 10', 'input tap 110 588', 'input tap 110 470', 'input tap 110 40'])
+
+        # Swallowed tap (2 consecutive Home samples): retries ^proj$ once, then nudges clipped thread 0.
+        status, new, actions = self._run_small_portrait_f13([
+            home_with_unread, page(node('Pair')), home_with_unread,
+            home_with_unread, home_with_unread,
+            clipped, clear,
+            page(node('Viewer', 30)), *settled(viewer_top, viewer_top),
+        ])
+        self.assertEqual((status, new), (0, []))
+        taps = [a for a in actions if a.startswith('input tap')]
+        self.assertEqual(taps, ['input tap 110 10', 'input tap 110 588', 'input tap 110 588',
+                                'input tap 110 470', 'input tap 110 40'])
+        self.assertNotIn('input tap 110 330', taps)  # never tapped Home's UNREAD e2e thread 0
+
 if __name__ == '__main__': unittest.main()
