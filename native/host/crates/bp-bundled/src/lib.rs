@@ -14,6 +14,7 @@ pub const BUNDLED_FILES: &[(&str, &str)] = &[
     ("skills/kicad-schematic-capture/references/plan-format.md", include_str!("../../../../../deploy/skills/kicad-schematic-capture/references/plan-format.md")),
     ("skills/freecad/SKILL.md", include_str!("../../../../../deploy/skills/freecad/SKILL.md")),
     ("skills/blender-render/SKILL.md", include_str!("../../../../../deploy/skills/blender-render/SKILL.md")),
+    ("skills/sexcrandr/SKILL.md", include_str!("../../../../../deploy/skills/sexcrandr/SKILL.md")),
     ("skills/solidcraft-cad/SKILL.md", include_str!("../../../../../deploy/skills/solidcraft-cad/SKILL.md")),
     ("skills/kicad-ipc/SKILL.md", include_str!("../../../../../deploy/skills/kicad-ipc/SKILL.md")),
     ("skills/add-mcp-server/SKILL.md", include_str!("../../../../../deploy/skills/add-mcp-server/SKILL.md")),

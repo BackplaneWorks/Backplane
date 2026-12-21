@@ -85,7 +85,8 @@ fn format_cad_guide(sc: &str, fc: &str, sc_skill: Option<&str>, fc_skill: Option
     format!(
         "{sc_line}\n{fc_line}\n\
 Altium: use `altium_write` (and `altium_status`/`altium_script` on Windows) for `.PrjPcb`/`.SchDoc`/`.PcbDoc`; read bundled `altium` skill{alt_s} first; never write binary Altium files directly.\n\
-For product shots read the bundled `blender-render` skill. Use `blender_runtime` and `blender_library`, then `blender_import`, `blender_material`, `blender_stage` and `blender_render` on exported geometry.\n\
+For photoreal PCB studio renders and interactive 3D inspection read the bundled `sexcrandr` skill and use `sexcrandr_render` / `sexcrandr_open` (`sexcrandr_status` to probe).\n\
+For general 3D product shots read the bundled `blender-render` skill. Use `blender_runtime` and `blender_library`, then `blender_import`, `blender_material`, `blender_stage` and `blender_render` on exported geometry.\n\
 Visual verification: must inspect 3D/STEP/GLB/STL models with `viewer_render` (PNG inspection) and `viewer_show` (kind `mech`)."
     )
 }
@@ -241,6 +242,9 @@ pub fn compact_tools_for_frontier(
             let n = t.get("name").and_then(Value::as_str).unwrap_or("");
             if n.starts_with("blender_") {
                 return matches!(n, "blender_library" | "blender_runtime");
+            }
+            if n.starts_with("sexcrandr_") {
+                return n == "sexcrandr_status";
             }
             !CAD_FAB_ONLY.contains(&n)
         });

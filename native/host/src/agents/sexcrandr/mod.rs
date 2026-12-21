@@ -1,0 +1,708 @@
+//! Photoreal native PCB studio renderer (`sexcrandr` / UI name `SexyRendr`).
+//!
+//! Exposes `sexcrandr_status`, `sexcrandr_render`, and `sexcrandr_open` to agents, plus
+//! `open_viewer` for the GPUI viewer toolbar's **SexyRendr** companion window button.
+pub(crate) mod runtime;
+
+use crate::{
+    files::kicad::{canonical, ipc, project},
+    hub::Hub,
+    proc::{std_cmd, tokio_cmd, Kind},
+};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+    process::Stdio,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::time::timeout;
+
+pub const SHOTS: &[&str] = &[
+    "hero", "closeup", "corner", "edge", "top", "bottom", "front", "back", "left", "right",
+];
+pub const STUDIOS: &[&str] = &["dark", "light", "kicad", "transparent"];
+pub const MODES: &[&str] = &["pathtrace", "deferred"];
+pub const HDRIS: &[&str] = &[
+    "",
+    "studio_small_09",
+    "studio_kontrast_03",
+    "ferndale_studio_11",
+    "wooden_studio_09",
+    "wooden_studio_15",
+    "neon_photostudio",
+    "aerodynamics_workshop",
+    "machine_shop_02",
+    "autoshop_01",
+    "artist_workshop",
+    "paul_lobe_haus",
+    "venice_sunset",
+    "shanghai_bund",
+];
+
+pub fn tools() -> Vec<Value> {
+    let size = json!({"type":"integer","minimum":128,"maximum":4096});
+    vec![
+        json!({
+            "name": "sexcrandr_status",
+            "description": "Probe the native SexyRendr (sexcrandr) wgpu-native GPU Path Tracer & Deferred PCB studio renderer, shaders, kicad-cli, and available shots and HDRIs.",
+            "annotations": {"readOnlyHint": true},
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "sexcrandr_render",
+            "description": "Render a photoreal Cycles-grade studio PNG of a KiCad PCB using native SexyRendr (wgpu-native Metal/Vulkan GPU 4-bounce MIS path tracer + OIDN v2.5.1, organic FR4 weave, solder fillets, procedural 3D fallbacks, macro bokeh DoF, Blender 5 AgX). Auto-detects the project's .kicad_pcb if pcb is omitted.",
+            "annotations": {"readOnlyHint": false},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pcb": {"type": "string", "description": "Optional path to a .kicad_pcb (relative to project or absolute inside project). Defaults to the project's PCB."},
+                    "out": {"type": "string", "description": "Optional output PNG path under the project (default renders/<board>_<shot>.png)."},
+                    "shot": {"type": "string", "enum": SHOTS, "description": "Camera preset (default hero)."},
+                    "studio": {"type": "string", "enum": STUDIOS, "description": "Backdrop preset (default dark)."},
+                    "hdri": {"type": "string", "enum": HDRIS, "description": "Optional bundled CC0 studio or environment HDRI name (empty = procedural 4-softbox studio)."},
+                    "mode": {"type": "string", "enum": MODES, "description": "Render engine mode (default pathtrace: GPU multi-bounce MIS path tracer + OIDN; deferred: ultra-fast studio rasterizer)."},
+                    "width": size,
+                    "height": size,
+                    "samples": {"type": "integer", "minimum": 1, "maximum": 256, "description": "Accumulation samples (default 32 for path tracing + OIDN, 64 for deferred; up to 256)."},
+                    "ortho": {"type": "boolean", "description": "Orthographic projection (default false)."},
+                    "dof": {"type": "boolean", "description": "Physical bokeh depth of field (default true)."},
+                    "mat": {"type": "boolean", "description": "Sleek matte-black metric cutting mat tabletop with Backplane logo (default true). Set false for plain obsidian slate."},
+                    "fstop": {"type": "number", "minimum": 1.4, "maximum": 64.0},
+                    "focus_offset": {"type": "number", "minimum": -15.0, "maximum": 15.0, "description": "Optional fine focus nudge in mm."},
+                    "focus_stack": {"type": "integer", "minimum": 1, "maximum": 11, "description": "Optional photographic focus-stack plane count (legacy Filament mode)."},
+                    "exposure": {"type": "number", "minimum": -6.0, "maximum": 6.0},
+                    "yaw": {"type": "number", "minimum": -360.0, "maximum": 360.0},
+                    "pitch": {"type": "number", "minimum": -90.0, "maximum": 90.0},
+                    "watermark": {"type": "boolean", "description": "Stamp bottom-left Backplane lockup and render specs (default false)."},
+                    "force_prepare": {"type": "boolean", "description": "Force re-synthesizing board PBR textures and 3D fallbacks."}
+                },
+                "required": [],
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "sexcrandr_open",
+            "description": "Launch the interactive native SexyRendr companion studio window (wgpu Metal/Vulkan + live progressive path tracer + Dear ImGui) detached on a KiCad PCB.",
+            "annotations": {"readOnlyHint": false},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "pcb": {"type": "string", "description": "Optional path to a .kicad_pcb. Defaults to the project's PCB."},
+                    "shot": {"type": "string", "enum": SHOTS},
+                    "studio": {"type": "string", "enum": STUDIOS},
+                    "hdri": {"type": "string", "enum": HDRIS},
+                    "mat": {"type": "boolean", "description": "Sleek matte-black metric cutting mat tabletop (default true)."},
+                    "width": size,
+                    "height": size,
+                    "force_prepare": {"type": "boolean"}
+                },
+                "required": [],
+                "additionalProperties": false
+            }
+        }),
+    ]
+}
+
+fn gpu_api_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Metal"
+    } else if cfg!(windows) {
+        "D3D12"
+    } else {
+        "Vulkan"
+    }
+}
+
+fn backend_label(is_wgpu: bool, mode: &str) -> String {
+    let api = gpu_api_label();
+    if is_wgpu {
+        if mode == "deferred" {
+            format!("wgpu Deferred ({api})")
+        } else {
+            format!("wgpu Path Tracer + OIDN ({api})")
+        }
+    } else {
+        format!("Google Filament ({api})")
+    }
+}
+
+fn safe_rel_path(root: &Path, raw: &str) -> Result<PathBuf> {
+    let p = Path::new(raw);
+    ensure!(!raw.is_empty(), "Empty path");
+    if p.is_absolute() {
+        let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let parent = p
+            .parent()
+            .and_then(|d| d.canonicalize().ok())
+            .unwrap_or_else(|| p.to_path_buf());
+        ensure!(
+            parent.starts_with(&canon_root) || p.starts_with(&canon_root),
+            "Path escapes project root"
+        );
+        return Ok(p.to_path_buf());
+    }
+    for c in p.components() {
+        ensure!(
+            !matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)),
+            "Path cannot traverse outside project root"
+        );
+    }
+    Ok(root.join(p))
+}
+
+fn resolve_pcb(project_root: &Path, explicit: Option<&str>) -> Result<PathBuf> {
+    if let Some(raw) = explicit.filter(|s| !s.trim().is_empty()) {
+        let p = safe_rel_path(project_root, raw)?;
+        ensure!(
+            p.extension().and_then(|e| e.to_str()) == Some("kicad_pcb") && p.is_file(),
+            "PCB file not found: {}",
+            p.display()
+        );
+        return Ok(p);
+    }
+    let root_str = project_root.to_string_lossy();
+    let files = project::read(&canonical::design_root(&root_str));
+    if !files.pcb.is_empty() && Path::new(&files.pcb).is_file() {
+        return Ok(PathBuf::from(files.pcb));
+    }
+    let direct = project::read(&root_str);
+    if !direct.pcb.is_empty() && Path::new(&direct.pcb).is_file() {
+        return Ok(PathBuf::from(direct.pcb));
+    }
+    bail!(
+        "No .kicad_pcb found in {}. Pass the `pcb` path explicitly.",
+        project_root.display()
+    )
+}
+
+fn validate(op: &str, args: &Value) -> Result<()> {
+    let obj = args.as_object().ok_or_else(|| anyhow!("Expected JSON object arguments"))?;
+    if let Some(shot) = obj.get("shot").and_then(Value::as_str) {
+        ensure!(SHOTS.contains(&shot), "Unknown shot preset: {shot}");
+    }
+    if let Some(studio) = obj.get("studio").and_then(Value::as_str) {
+        ensure!(STUDIOS.contains(&studio), "Unknown studio backdrop: {studio}");
+    }
+    if let Some(hdri) = obj.get("hdri").and_then(Value::as_str) {
+        ensure!(HDRIS.contains(&hdri), "Unknown studio HDRI: {hdri}");
+    }
+    if let Some(mode) = obj.get("mode").and_then(Value::as_str) {
+        ensure!(MODES.contains(&mode), "Unknown render mode: {mode}");
+    }
+    for dim in ["width", "height"] {
+        if let Some(v) = obj.get(dim).and_then(Value::as_i64) {
+            ensure!((128..=4096).contains(&v), "{dim} must be between 128 and 4096");
+        }
+    }
+    if let Some(spp) = obj.get("samples").and_then(Value::as_i64) {
+        ensure!((1..=256).contains(&spp), "samples must be between 1 and 256");
+    }
+    if let Some(fs) = obj.get("focus_stack").and_then(Value::as_i64) {
+        ensure!((1..=11).contains(&fs), "focus_stack must be between 1 and 11");
+    }
+    if op == "render" {
+        if let Some(out) = obj.get("out").and_then(Value::as_str) {
+            ensure!(
+                out.to_ascii_lowercase().ends_with(".png"),
+                "out path must end with .png"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Spawn the native SexyRendr interactive window detached (matches `kicad/open.rs`).
+pub fn spawn_detached(
+    inst: &runtime::Installation,
+    scene_json: &Path,
+    shot: &str,
+    studio: &str,
+    hdri: &str,
+    mat: bool,
+    width: i64,
+    height: i64,
+) -> Result<u32> {
+    let mut cmd = std_cmd(Kind::Local, &inst.bin);
+    cmd.env("SEXCRANDR_ASSETS_DIR", &inst.assets)
+        .arg("--scene")
+        .arg(scene_json)
+        .arg("--shot")
+        .arg(shot)
+        .arg("--studio")
+        .arg(studio)
+        .arg("--width")
+        .arg(width.to_string())
+        .arg("--height")
+        .arg(height.to_string());
+    if !hdri.is_empty() {
+        cmd.arg("--hdri").arg(hdri);
+    }
+    if !mat {
+        cmd.arg("--no-mat");
+    }
+    if let Some(parent) = scene_json.parent() {
+        cmd.current_dir(parent);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    crate::plat::proc::own_group(&mut cmd);
+    let mut child = cmd
+        .spawn()
+        .with_context(|| format!("Could not start SexyRendr at {}", inst.bin.display()))?;
+    let pid = child.id();
+    crate::plat::proc::adopt(pid, false);
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
+}
+
+async fn ensure_scene(
+    hub: &Arc<Hub>,
+    inst: &runtime::Installation,
+    pcb: &Path,
+    force: bool,
+) -> Result<(PathBuf, Option<Value>)> {
+    if !force {
+        if let Some(prep_cli) = &inst.prep_cli {
+            let rt = ipc::runtime(hub).await;
+            let meta = runtime::prepare_scene(&hub.cfg.home, prep_cli, pcb, &rt.cli, false).await?;
+            let sj = PathBuf::from(
+                meta["scene_json"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("Missing scene_json from preparation"))?,
+            );
+            return Ok((sj, Some(meta)));
+        }
+        if let Some(cached) = runtime::latest_cached_scene(pcb) {
+            return Ok((cached, None));
+        }
+        bail!("SexyRendr scene preparation helper (`sexcrandr-py/cli.py`) not found beside hub");
+    }
+    let prep_cli = inst
+        .prep_cli
+        .as_deref()
+        .ok_or_else(|| anyhow!("SexyRendr scene preparation helper not found beside hub"))?;
+    let rt = ipc::runtime(hub).await;
+    let meta = runtime::prepare_scene(&hub.cfg.home, prep_cli, pcb, &rt.cli, true).await?;
+    let sj = PathBuf::from(
+        meta["scene_json"]
+            .as_str()
+            .ok_or_else(|| anyhow!("Missing scene_json from preparation"))?,
+    );
+    Ok((sj, Some(meta)))
+}
+
+async fn run(hub: &Arc<Hub>, project_dir: &Path, op: &str, args: &Value) -> Result<Value> {
+    validate(op, args)?;
+    let inst = runtime::probe(&hub.cfg.home);
+    if op == "status" {
+        let rt = ipc::runtime(hub).await;
+        let is_wgpu = inst.as_ref().map(|i| i.is_wgpu).unwrap_or(false);
+        return Ok(json!({
+            "available": inst.is_some(),
+            "engine": if is_wgpu { "wgpu" } else { "filament" },
+            "backend": backend_label(is_wgpu, "pathtrace"),
+            "binary": inst.as_ref().map(|i| i.bin.display().to_string()),
+            "assets": inst.as_ref().map(|i| i.assets.display().to_string()),
+            "prep_cli": inst.as_ref().and_then(|i| i.prep_cli.as_ref()).map(|p| p.display().to_string()),
+            "kicad_cli": if rt.cli.is_empty() { Value::Null } else { json!(rt.cli) },
+            "modes": MODES,
+            "shots": SHOTS,
+            "studios": STUDIOS,
+            "hdris": HDRIS.iter().filter(|h| !h.is_empty()).collect::<Vec<_>>(),
+        }));
+    }
+
+    let inst = inst.ok_or_else(|| {
+        anyhow!(
+            "Native SexyRendr binary (`backplane-sexcrandr`) and compiled assets not found beside the hub. Build with `scripts/build-sexcrandr.sh` or set BACKPLANE_SEXCRANDR."
+        )
+    })?;
+
+    let pcb = resolve_pcb(project_dir, args.get("pcb").and_then(Value::as_str))?;
+    let shot = args.get("shot").and_then(Value::as_str).unwrap_or("hero");
+    let studio = args.get("studio").and_then(Value::as_str).unwrap_or("dark");
+    let hdri = args.get("hdri").and_then(Value::as_str).unwrap_or("");
+    let force = args.get("force_prepare").and_then(Value::as_bool).unwrap_or(false);
+    let (scene_json, prep_meta) = ensure_scene(hub, &inst, &pcb, force).await?;
+
+    if op == "open" {
+        let width = args.get("width").and_then(Value::as_i64).unwrap_or(1600);
+        let height = args.get("height").and_then(Value::as_i64).unwrap_or(1000);
+        let mat = args.get("mat").and_then(Value::as_bool).unwrap_or(true);
+        let pid = spawn_detached(&inst, &scene_json, shot, studio, hdri, mat, width, height)?;
+        return Ok(json!({
+            "opened": pcb.display().to_string(),
+            "scene": scene_json.display().to_string(),
+            "engine": if inst.is_wgpu { "wgpu" } else { "filament" },
+            "backend": backend_label(inst.is_wgpu, "pathtrace"),
+            "pid": pid,
+        }));
+    }
+
+    if op == "render" {
+        let mode = args.get("mode").and_then(Value::as_str).unwrap_or("pathtrace");
+        let default_samples = if inst.is_wgpu && mode == "pathtrace" { 32 } else { 64 };
+        let width = args.get("width").and_then(Value::as_i64).unwrap_or(1920);
+        let height = args.get("height").and_then(Value::as_i64).unwrap_or(1080);
+        let samples = args.get("samples").and_then(Value::as_i64).unwrap_or(default_samples);
+        let ortho = args.get("ortho").and_then(Value::as_bool).unwrap_or(false);
+        let dof = args.get("dof").and_then(Value::as_bool).unwrap_or(true);
+        let mat = args.get("mat").and_then(Value::as_bool).unwrap_or(true);
+        let watermark = args.get("watermark").and_then(Value::as_bool).unwrap_or(false);
+
+        let stem = pcb
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("board");
+        let default_out = format!("renders/{stem}_{shot}.png");
+        let out_raw = args
+            .get("out")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&default_out);
+        let out_path = safe_rel_path(project_dir, out_raw)?;
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let started = Instant::now();
+        let mut cmd = tokio_cmd(Kind::Shell, &inst.bin);
+        cmd.env("SEXCRANDR_ASSETS_DIR", &inst.assets)
+            .arg("--headless")
+            .arg("--scene")
+            .arg(&scene_json)
+            .arg("--shot")
+            .arg(shot)
+            .arg("--studio")
+            .arg(studio)
+            .arg("--width")
+            .arg(width.to_string())
+            .arg("--height")
+            .arg(height.to_string())
+            .arg("--samples")
+            .arg(samples.to_string())
+            .arg("--out")
+            .arg(&out_path);
+        if inst.is_wgpu {
+            cmd.arg("--assets").arg(&inst.assets);
+            if mode == "pathtrace" {
+                cmd.arg("--pathtrace").arg("--oidn");
+            }
+        }
+        if !hdri.is_empty() {
+            cmd.arg("--hdri").arg(hdri);
+        }
+        if ortho {
+            cmd.arg("--ortho");
+        }
+        if !dof {
+            cmd.arg("--no-dof");
+        }
+        if !mat {
+            cmd.arg("--no-mat");
+        }
+        if !inst.is_wgpu {
+            if let Some(fs) = args.get("focus_stack").and_then(Value::as_i64).filter(|&v| v > 1) {
+                cmd.arg("--focus-stack").arg(fs.to_string());
+            }
+        }
+        for (k, flag) in [
+            ("fstop", "--fstop"),
+            ("focus_offset", "--focus-offset"),
+            ("exposure", "--exposure"),
+            ("yaw", "--yaw"),
+            ("pitch", "--pitch"),
+        ] {
+            if let Some(v) = args.get(k).and_then(Value::as_f64) {
+                cmd.arg(flag).arg(format!("{v:.4}"));
+            }
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let output = timeout(Duration::from_secs(180), cmd.output())
+            .await
+            .context("SexyRendr render timed out after 180s")??;
+        ensure!(
+            output.status.success() && out_path.is_file(),
+            "SexyRendr render failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+
+        let renderer_label = format!("{}, {samples} spp", backend_label(inst.is_wgpu, mode));
+        if watermark {
+            if let Some(prep_cli) = &inst.prep_cli {
+                let board_name = pcb
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("board.kicad_pcb");
+                runtime::apply_watermark(
+                    &hub.cfg.home,
+                    prep_cli,
+                    &out_path,
+                    &scene_json,
+                    board_name,
+                    &renderer_label,
+                    shot,
+                )
+                .await?;
+            }
+        }
+
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        return Ok(json!({
+            "path": out_path.display().to_string(),
+            "pcb": pcb.display().to_string(),
+            "shot": shot,
+            "studio": studio,
+            "hdri": hdri,
+            "width": width,
+            "height": height,
+            "samples": samples,
+            "watermark": watermark,
+            "renderer": renderer_label,
+            "elapsed_ms": elapsed_ms,
+            "board_size_mm": prep_meta.as_ref().and_then(|m| m.get("board_size_mm")).cloned(),
+            "layer_count": prep_meta.as_ref().and_then(|m| m.get("layer_count")).cloned(),
+        }));
+    }
+
+    bail!("Unknown sexcrandr operation: {op}")
+}
+
+pub async fn call(hub: &Arc<Hub>, project_dir: &str, name: &str, args: &Value) -> (bool, Value) {
+    let args = if args.is_null() {
+        json!({})
+    } else {
+        args.clone()
+    };
+    let op = name.strip_prefix("sexcrandr_").unwrap_or("");
+    match run(hub, Path::new(project_dir), op, &args).await {
+        Ok(v) => (true, v),
+        Err(e) => (false, json!({"error": format!("{e:#}")})),
+    }
+}
+
+/// RPC handler for `sexcrandr.open {thread, key}` triggered by the GPUI **SexyRendr** toolbar button.
+pub async fn open_viewer(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<String, String> {
+    if crate::copy::on() {
+        return Err("a copy of the log opens nothing".into());
+    }
+    let publish_launch = |hub: &Arc<Hub>, payload: Value| {
+        let h = Arc::clone(hub);
+        async move {
+            let _ = h.set_info("sexcrandr.launch", &payload.to_string()).await;
+        }
+    };
+
+    let inst = match runtime::probe(&hub.cfg.home) {
+        Some(i) => i,
+        None => {
+            let msg = "SexyRendr (`backplane-sexcrandr`) is not installed beside the hub".to_string();
+            publish_launch(hub, json!({"state":"failed","board":"","stage":"Installation missing","error":msg})).await;
+            return Err(msg);
+        }
+    };
+    let key = if key.is_empty() {
+        crate::files::kicad::watch::viewer_state(thread).1["key"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    } else {
+        key.to_string()
+    };
+    let mut parts = key.splitn(3, '|');
+    let _kind = parts.next().unwrap_or("");
+    let kroot = parts.next().unwrap_or("");
+    let kfile = parts.next().unwrap_or("");
+
+    let pcb = if kfile.ends_with(".kicad_pcb") && Path::new(kfile).is_file() {
+        PathBuf::from(kfile)
+    } else {
+        let root = if !kroot.is_empty() {
+            PathBuf::from(kroot)
+        } else {
+            crate::files::root_of(hub, thread)
+                .await
+                .unwrap_or_default()
+        };
+        match resolve_pcb(&root, None) {
+            Ok(p) => p,
+            Err(e) => {
+                let msg = e.to_string();
+                publish_launch(hub, json!({"state":"failed","board":"","stage":"Board not found","error":msg})).await;
+                return Err(msg);
+            }
+        }
+    };
+
+    let board_name = pcb
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("board.kicad_pcb")
+        .to_string();
+
+    publish_launch(
+        hub,
+        json!({
+            "state": "running",
+            "board": board_name,
+            "stage": "Checking PCB cache & board metadata...",
+            "step": 1,
+            "total": 5
+        }),
+    )
+    .await;
+
+    let result = async {
+        let scene_json = if let Some(prep_cli) = &inst.prep_cli {
+            let rt = ipc::runtime(hub).await;
+            let hub_for_cb = Arc::clone(hub);
+            let board_for_cb = board_name.clone();
+            let meta = runtime::prepare_scene_with_progress(
+                &hub.cfg.home,
+                prep_cli,
+                &pcb,
+                &rt.cli,
+                false,
+                move |step, total, stage| {
+                    let h = Arc::clone(&hub_for_cb);
+                    let b = board_for_cb.clone();
+                    tokio::spawn(async move {
+                        let _ = h
+                            .set_info(
+                                "sexcrandr.launch",
+                                &json!({
+                                    "state": "running",
+                                    "board": b,
+                                    "stage": stage,
+                                    "step": step,
+                                    "total": total,
+                                })
+                                .to_string(),
+                            )
+                            .await;
+                    });
+                },
+            )
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+            PathBuf::from(
+                meta["scene_json"]
+                    .as_str()
+                    .ok_or_else(|| "Missing scene_json from preparation".to_string())?,
+            )
+        } else if let Some(cached) = runtime::latest_cached_scene(&pcb) {
+            cached
+        } else {
+            return Err("SexyRendr scene preparation helper (`sexcrandr-py/cli.py`) not found beside hub".into());
+        };
+
+        publish_launch(
+            hub,
+            json!({
+                "state": "running",
+                "board": board_name,
+                "stage": "Launching SexyRendr studio window...",
+                "step": 5,
+                "total": 5
+            }),
+        )
+        .await;
+
+        spawn_detached(&inst, &scene_json, "hero", "dark", "", true, 1600, 1000)
+            .map_err(|e| format!("{e:#}"))?;
+        Ok::<String, String>(pcb.display().to_string())
+    }
+    .await;
+
+    match &result {
+        Ok(_) => {
+            publish_launch(
+                hub,
+                json!({
+                    "state": "done",
+                    "board": board_name,
+                    "stage": "Opened in SexyRendr",
+                    "step": 5,
+                    "total": 5
+                }),
+            )
+            .await;
+            let h_clear = Arc::clone(hub);
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(900)).await;
+                let _ = h_clear.set_info("sexcrandr.launch", "").await;
+            });
+        }
+        Err(why) => {
+            publish_launch(
+                hub,
+                json!({
+                    "state": "failed",
+                    "board": board_name,
+                    "stage": "Launch failed",
+                    "error": why
+                }),
+            )
+            .await;
+        }
+    }
+
+    let now = crate::agents::now_ms();
+    let (tone, summary) = match &result {
+        Ok(_) => ("info", format!("Opened {board_name} in SexyRendr")),
+        Err(why) => ("warn", format!("SexyRendr: {why}")),
+    };
+    let _ = hub
+        .commit(&json!({
+            "$": "ActivityLogged",
+            "thread": thread,
+            "act": format!("sexcrandr-open:{now}"),
+            "tone": tone,
+            "kind": "kicad",
+            "summary": summary,
+            "at": now
+        }))
+        .await;
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schemas_validate_shots_dims_and_reject_bad_inputs() {
+        assert_eq!(tools().len(), 3);
+        assert!(validate("render", &json!({"shot":"hero","width":1920,"height":1080,"samples":64})).is_ok());
+        assert!(validate("render", &json!({"shot":"invalid"})).is_err());
+        assert!(validate("render", &json!({"studio":"bogus"})).is_err());
+        assert!(validate("render", &json!({"hdri":"missing_hdri"})).is_err());
+        assert!(validate("render", &json!({"width":64})).is_err());
+        assert!(validate("render", &json!({"samples":999})).is_err());
+        assert!(validate("render", &json!({"out":"bad.jpg"})).is_err());
+    }
+
+    #[test]
+    fn safe_rel_path_blocks_traversal() {
+        let tmp = crate::plat::tmp::dir("sexcrandr-path");
+        let root = tmp.path();
+        assert!(safe_rel_path(root, "renders/hero.png").is_ok());
+        assert!(safe_rel_path(root, "../escape.png").is_err());
+        assert!(safe_rel_path(root, "/etc/passwd").is_err());
+    }
+}

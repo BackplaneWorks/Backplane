@@ -2080,6 +2080,9 @@ impl PolicyState {
             "blender_exec" | "blender_runtime" | "blender_open" => self.check_capability(Capability::ToolsShellExec),
             "blender_material" | "blender_render" | "blender_import" | "blender_stage"
             | "blender_swatches" => self.check_capability(Capability::BoardsWrite),
+            "sexcrandr_status" => self.check_capability(Capability::BoardsRead),
+            "sexcrandr_render" => self.check_capability(Capability::BoardsWrite),
+            "sexcrandr_open" => self.check_capability(Capability::ToolsShellExec),
             "solidcraft_inspect_design" | "solidcraft_measure" | "solidcraft_body_topology"
             | "solidcraft_pending" | "solidcraft_skill_reference" | "solidcraft_look"
             | "solidcraft_summary" | "solidcraft_status" | "solidcraft_find_commands"

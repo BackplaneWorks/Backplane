@@ -297,7 +297,7 @@ fn btn(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: 
         d.border_color(gpui::transparent_black()).text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text")))
     };
     let cmd = std::cell::RefCell::new(Some(cmd));
-    d.child(label).on_click(cx.listener(move |this, _, _, cx| { if let Some(Command::Action(a, v)) = cmd.borrow().as_ref().map(|c| match c { Command::Action(a, v) => Command::Action(a.clone(), v.clone()), _ => Command::Page(String::new()) }) { let _ = this.tx.try_send(Command::Action(a, v)); } cx.notify(); })).into_any_element()
+    d.child(label).on_click(cx.listener(move |this, _, _, cx| { if let Some(Command::Action(a, v)) = cmd.borrow().as_ref().map(|c| match c { Command::Action(a, v) => Command::Action(a.clone(), v.clone()), _ => Command::Page(String::new()) }) { if a == "sexcrandr-open" { super::sexcrandr_modal::start(this, &v, cx); } let _ = this.tx.try_send(Command::Action(a, v)); } cx.notify(); })).into_any_element()
 }
 
 /// Mech: a chip per part over the part's 3D; the bar stays on the header's line, and empty/loading states sit centred in the pane body below it.
@@ -772,6 +772,11 @@ fn pane_actions(cx: &mut Context<Backplane>, light: bool, thread: &Value, target
         }
     }
     let offer = kicad_offer(edit_design(viewer, viewer["open"].as_str().unwrap_or("")), gerbers, diff_on, editing, crate::viewers::kicad_pane::can_embed(target.map(|t| t.addr.as_str()), thread));
+    if !gerbers && !diff_on && matches!(open_page, "board" | "3d" | "split") && page_document(viewer, open_page).unwrap_or_else(|| has_design(viewer)) { // i18n-ok: rail page kinds
+        if has_leading { row = row.child(toolbar_divider(light).mx(px(2.))); }
+        has_leading = true;
+        row = row.child(btn(cx, light, "sexcrandr-open".into(), "SexyRendr".into(), false, Command::Action("sexcrandr-open".into(), shown_key(viewer)))); // i18n-ok: product name
+    }
     if offer == KicadOffer::Pane {
         if has_leading { row = row.child(toolbar_divider(light).mx(px(2.))); }
         has_leading = true;
@@ -879,6 +884,9 @@ fn header_actions(cx: &Context<Backplane>, light: bool, thread: &Value, target: 
             tools.push(status("follow-line", say, if paused { "warn" } else { "dim" }));
             if paused { tools.push(command(cx, "follow-resume", t("gpui.follow.resume"), false, "follow", "resume".into())); }
         }
+    }
+    if !gerbers && !diff_on && matches!(open_page, "board" | "3d" | "split") && page_document(viewer, open_page).unwrap_or_else(|| has_design(viewer)) { // i18n-ok: rail page kinds
+        tools.push(hint(command(cx, "sexcrandr-open", "SexyRendr".into(), false, "sexcrandr-open", shown_key(viewer)), trs("Open board in SexyRendr photoreal 3D studio"), "")); // i18n-ok: product name
     }
     match kicad_offer(edit_design(viewer, viewer["open"].as_str().unwrap_or("")), gerbers, diff_on, false, crate::viewers::kicad_pane::can_embed(addr, thread)) {
         KicadOffer::Pane => {

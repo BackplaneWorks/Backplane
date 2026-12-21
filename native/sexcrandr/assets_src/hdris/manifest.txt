@@ -1,0 +1,16 @@
+# Pinned Poly Haven CC0 studio & environmental HDRIs fetched by scripts/build-sexcrandr.sh
+# Format: <filename> <resolution> <sha256>
+# Source: https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/<res>/<stem>_<res>.hdr (License: CC0)
+aerodynamics_workshop.hdr 2k a7a96d5216f5ab162aeae007e14c0fb90c9ad8e7cd504a4ab05323947b208f3a
+artist_workshop.hdr       1k f6da9025acadb1149c973fe2bef53d55f4e7144285a87ec1a357520fbcad4767
+autoshop_01.hdr           2k d6c700aadd0133186d6c7ac258dfb2bc5b1bfa0ace73483f77cf85fcf4abc932
+ferndale_studio_11.hdr    1k 739bb5d1a47b3e2b60da67e55131ce1a966b7521bb9e0390eadde9fdace9cf3d
+machine_shop_02.hdr       1k 51daf55cce4919262ddab7f224cff97f66daf341a5c96d31ef6a43b71ff18c99
+neon_photostudio.hdr      1k f9dabe9dc6a37157a0d771cb92411ba7d9eb17df2b816cc12daec02b33cf78f2
+paul_lobe_haus.hdr        1k d933e4b75c0c7197e06facbfebaba6b99022c001815e4ebeeec0c89b43458d9b
+shanghai_bund.hdr         2k ed4be21489e86a915bc872072e7e6d83c163a2d2fbb1c260979f7b9224a3322b
+studio_kontrast_03.hdr    1k dcfd2cc6ba8f400d339371349049d30e0a259f46bc0ace371b0acf6c802ae0fe
+studio_small_09.hdr       1k e7cfda5f4e98e623db12b8bfd0184e048488e4855d9c83e2751fb44a32e80c45
+venice_sunset.hdr         2k cbfac020ee17ab36016ccc7fbe9020b828587b9864af6ecda0a93089914889a6
+wooden_studio_09.hdr      1k 29ccc004660ae082fa11a602e160f98051d792f3af94d9eb6715d2e3fec5dd95
+wooden_studio_15.hdr      1k f32ce9e334e66758f9be3506480ee446eef13bf13bef90f386bad94e1839ffcb
