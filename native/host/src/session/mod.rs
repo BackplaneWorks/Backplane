@@ -504,10 +504,181 @@ fn window_page_cache_put(entry: Arc<CachedWindowPage>) {
     g.push(entry);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LatestContextKey {
+    store_path: std::path::PathBuf,
+    thread: String,
+    stamp: crate::model::ThreadPageStamp,
+    bot: bool,
+}
+
+struct LatestContextKeyRef<'a> {
+    store_path: &'a std::path::Path,
+    thread: &'a str,
+    stamp: crate::model::ThreadPageStamp,
+    bot: bool,
+}
+
+impl LatestContextKeyRef<'_> {
+    fn matches(&self, k: &LatestContextKey) -> bool {
+        k.bot == self.bot
+            && k.stamp == self.stamp
+            && k.thread == self.thread
+            && k.store_path.as_path() == self.store_path
+    }
+
+    fn to_owned(&self) -> LatestContextKey {
+        LatestContextKey {
+            store_path: self.store_path.to_path_buf(),
+            thread: self.thread.to_string(),
+            stamp: self.stamp,
+            bot: self.bot,
+        }
+    }
+}
+
+const LATEST_CONTEXT_CACHE_CAP: usize = 128;
+
+static LATEST_CONTEXT_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<Vec<(LatestContextKey, Arc<Vec<crate::model::Row>>)>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::with_capacity(LATEST_CONTEXT_CACHE_CAP)));
+
+fn latest_context_cache_get(key: &LatestContextKeyRef<'_>) -> Option<Arc<Vec<crate::model::Row>>> {
+    let mut g = LATEST_CONTEXT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let idx = g.iter().position(|(k, _)| key.matches(k))?;
+    let last = g.len() - 1;
+    if idx != last {
+        let item = g.remove(idx);
+        g.push(item);
+    }
+    g.last().map(|(_, v)| Arc::clone(v))
+}
+
+fn latest_context_cache_put(key: LatestContextKey, rows: Arc<Vec<crate::model::Row>>) {
+    let mut g = LATEST_CONTEXT_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|(k, _)| *k != key);
+    while g.len() >= LATEST_CONTEXT_CACHE_CAP {
+        g.remove(0);
+    }
+    g.push((key, rows));
+}
+
+fn pack_latest_context(found_u: Option<crate::model::Row>, found_a: Option<crate::model::Row>) -> Vec<crate::model::Row> {
+    let mut out = Vec::with_capacity(2);
+    if let Some(u) = found_u { out.push(u); }
+    if let Some(a) = found_a { out.push(a); }
+    out.sort_by(|a, b| b.seq.cmp(&a.seq));
+    out
+}
+
+fn hydrate_latest_from_recent(
+    store: &crate::store::Store,
+    recent_u: &[u32],
+    recent_a: &[u32],
+    bot: bool,
+) -> (Option<crate::model::Row>, Option<crate::model::Row>) {
+    let u_take = recent_u.len().min(if bot { 8 } else { 1 });
+    let a_take = recent_a.len().min(if bot { 4 } else { 2 });
+    if u_take == 0 && a_take == 0 {
+        return (None, None);
+    }
+    let mut ents = Vec::with_capacity(u_take + a_take);
+    for &seq in &recent_u[..u_take] { ents.push(crate::model::Ent { seq, ord: 0 }); }
+    for &seq in &recent_a[..a_take] { ents.push(crate::model::Ent { seq, ord: 0 }); }
+    let mut found_u = None;
+    let mut found_a = None;
+    if let Ok(rows) = crate::model::hydrate_rows(store, &ents, true) {
+        for (i, r) in rows.into_iter().enumerate() {
+            if i < u_take {
+                if found_u.is_none() && crate::present::window::latest_context_role(&r, bot) == Some(true) {
+                    found_u = Some(r);
+                }
+            } else if found_a.is_none() && crate::present::window::latest_context_role(&r, bot) == Some(false) {
+                found_a = Some(r);
+            }
+        }
+    }
+    let rem_u = if found_u.is_none() { &recent_u[u_take..] } else { &[] };
+    let rem_a = if found_a.is_none() { &recent_a[a_take..] } else { &[] };
+    if !rem_u.is_empty() || !rem_a.is_empty() {
+        let mut rem_ents = Vec::with_capacity(rem_u.len() + rem_a.len());
+        for &seq in rem_u { rem_ents.push(crate::model::Ent { seq, ord: 0 }); }
+        for &seq in rem_a { rem_ents.push(crate::model::Ent { seq, ord: 0 }); }
+        if let Ok(rows) = crate::model::hydrate_rows(store, &rem_ents, true) {
+            for (i, r) in rows.into_iter().enumerate() {
+                if i < rem_u.len() {
+                    if found_u.is_none() && crate::present::window::latest_context_role(&r, bot) == Some(true) {
+                        found_u = Some(r);
+                    }
+                } else if found_a.is_none() && crate::present::window::latest_context_role(&r, bot) == Some(false) {
+                    found_a = Some(r);
+                }
+            }
+        }
+    }
+    (found_u, found_a)
+}
+
+fn scan_latest_context_missing(
+    store: &crate::store::Store,
+    ents: &[crate::model::Ent],
+    bot: bool,
+    found_u: &mut Option<crate::model::Row>,
+    found_a: &mut Option<crate::model::Row>,
+    init_chunk: usize,
+) {
+    let mut off = 0usize;
+    let mut chunk_sz = init_chunk.max(16);
+    while off < ents.len() && !(found_u.is_some() && found_a.is_some()) {
+        let end = (off + chunk_sz).min(ents.len());
+        let Ok(rows) = crate::model::hydrate_rows(store, &ents[off..end], true) else { break };
+        for r in rows {
+            match crate::present::window::latest_context_role(&r, bot) {
+                Some(true) if found_u.is_none() => *found_u = Some(r),
+                Some(false) if found_a.is_none() => *found_a = Some(r),
+                _ => {}
+            }
+            if found_u.is_some() && found_a.is_some() {
+                return;
+            }
+        }
+        off = end;
+        chunk_sz = (chunk_sz * 2).min(1024);
+    }
+}
+
+struct LatestCtxResolve {
+    key: LatestContextKey,
+    recent_u: Vec<u32>,
+    recent_a: Vec<u32>,
+    tail: Option<crate::model::ThreadEntsSnap>,
+}
+
+enum LatestCtxPlan {
+    None,
+    Cached(Arc<Vec<crate::model::Row>>),
+    Resolve(Box<LatestCtxResolve>),
+}
+
+struct FallbackNeedFull {
+    stamp: crate::model::ThreadPageStamp,
+    found_u: Option<crate::model::Row>,
+    found_a: Option<crate::model::Row>,
+    already_checked: usize,
+}
+
+enum FallbackCtx {
+    Ready(Arc<Vec<crate::model::Row>>),
+    NeedFull(Box<FallbackNeedFull>),
+}
+
 #[cfg(test)]
 pub(crate) fn clear_window_page_cache_for_test() {
     HOT_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     if let Ok(mut g) = WINDOW_PAGE_CACHE.lock() {
+        g.clear();
+    }
+    if let Ok(mut g) = LATEST_CONTEXT_CACHE.lock() {
         g.clear();
     }
 }
@@ -1224,8 +1395,30 @@ impl Hub {
             if hit.is_some() {
                 (hit, None, None, sub_raw)
             } else {
-                let context = (before != 0).then(|| m.context_snap(thread, 128));
-                (None, Some(wkey_ref.to_owned()), Some((m.display_snap(thread, before), context)), sub_raw)
+                let ctx_plan = if before == 0 {
+                    LatestCtxPlan::None
+                } else {
+                    let ckey_ref = LatestContextKeyRef {
+                        store_path: self.store.path(),
+                        thread,
+                        stamp,
+                        bot,
+                    };
+                    if let Some(cached) = latest_context_cache_get(&ckey_ref) {
+                        LatestCtxPlan::Cached(cached)
+                    } else {
+                        let recent_u = m.recent_user_seqs(thread);
+                        let recent_a = m.recent_assistant_seqs(thread);
+                        let tail = (recent_u.is_empty() || recent_a.is_empty()).then(|| m.context_snap(thread, 128));
+                        LatestCtxPlan::Resolve(Box::new(LatestCtxResolve {
+                            key: ckey_ref.to_owned(),
+                            recent_u,
+                            recent_a,
+                            tail,
+                        }))
+                    }
+                };
+                (None, Some(wkey_ref.to_owned()), Some((m.display_snap(thread, before), ctx_plan)), sub_raw)
             }
         };
         let sub_snap = match sub_raw {
@@ -1268,7 +1461,7 @@ impl Hub {
                 sub_log_ready: sub_snap,
             });
         }
-        let (ents_snap, context) = ents_snap_opt?;
+        let (ents_snap, ctx_plan) = ents_snap_opt?;
         // Resolve disk slices + hydrate page/context + compute window off the tokio async worker thread.
         let store = self.store.clone();
         let thread_owned = thread.to_string();
@@ -1278,7 +1471,6 @@ impl Hub {
         if let Some(a) = p.get("anchor") { req_map.insert("anchor".into(), a.clone()); }
         let blocking = tokio::task::spawn_blocking(prof_carry!(move || {
             let (resolved, picks) = ents_snap.pick(32);
-            let ctx_e = context.map(|snap| snap.resolve().latest_context_ents(128));
             let older_p = if bot {
                 picks.picks.iter().min_by_key(|e| e.ord).copied().map(|oldest| resolved.page_picks_before_ent(oldest, 32))
             } else {
@@ -1298,23 +1490,34 @@ impl Hub {
             } else {
                 false
             };
-            let (ctx, need_full_ctx) = if let Some(ents) = ctx_e {
-                let rows = crate::model::Model::hydrate_latest_context(&store, &ents).unwrap_or_default();
-                let has_u = rows.iter().any(|r| r.kind == "msg" && r.role == "user");
-                let has_a = rows.iter().any(|r| r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty());
-                if (has_u && has_a) || ents.len() < 128 {
-                    (rows, false)
-                } else {
-                    (rows, true)
-                }
-            } else {
-                (vec![], false)
-            };
             req_map.insert("backendBefore".into(), json!(bb));
             let req = Value::Object(req_map);
-            if need_full_ctx {
-                return Some(Err((page, bb, req)));
-            }
+            let ctx: Arc<Vec<crate::model::Row>> = match ctx_plan {
+                LatestCtxPlan::None => Arc::new(Vec::new()),
+                LatestCtxPlan::Cached(cached) => cached,
+                LatestCtxPlan::Resolve(resolve) => {
+                    let LatestCtxResolve { key, recent_u, recent_a, tail } = *resolve;
+                    let (mut found_u, mut found_a) = hydrate_latest_from_recent(&store, &recent_u, &recent_a, bot);
+                    if found_u.is_some() && found_a.is_some() {
+                        let ctx_arc = Arc::new(pack_latest_context(found_u, found_a));
+                        latest_context_cache_put(key, Arc::clone(&ctx_arc));
+                        ctx_arc
+                    } else if let Some(snap) = tail {
+                        let ctx_e = snap.resolve().latest_context_ents(128);
+                        let checked = ctx_e.len();
+                        scan_latest_context_missing(&store, &ctx_e, bot, &mut found_u, &mut found_a, 16);
+                        if (found_u.is_some() && found_a.is_some()) || checked < 128 {
+                            let ctx_arc = Arc::new(pack_latest_context(found_u, found_a));
+                            latest_context_cache_put(key, Arc::clone(&ctx_arc));
+                            ctx_arc
+                        } else {
+                            return Some(Err((page, bb, req, FallbackCtx::NeedFull(Box::new(FallbackNeedFull { stamp: key.stamp, found_u, found_a, already_checked: checked })))));
+                        }
+                    } else {
+                        return Some(Err((page, bb, req, FallbackCtx::NeedFull(Box::new(FallbackNeedFull { stamp: key.stamp, found_u, found_a, already_checked: 0 })))));
+                    }
+                }
+            };
             let w = crate::present::window::window_in(&page, &ctx, &epoch_owned, before, &req, bot);
             if let Some(w) = w {
                 let mut pj = page_json(&thread_owned, before, page);
@@ -1325,25 +1528,46 @@ impl Hub {
                 let rows_fp = crate::present::thread::fingerprint_rows(rows, fp_bb);
                 Some(Ok((w, pj, bb, fp_bb, rows_fp)))
             } else {
-                Some(Err((page, bb, req)))
+                Some(Err((page, bb, req, FallbackCtx::Ready(ctx))))
             }
         }))
         .await
         .ok()??;
         let (w, pj, bb, fp_bb, rows_fp) = match blocking {
             Ok(done) => done,
-            Err((page, bb, req)) => {
-                let ctx = if before != 0 {
-                    let snap = { let m = self.model().await; m.thread_ents_snap(thread, 0) };
-                    let store = self.store.clone();
-                    tokio::task::spawn_blocking(prof_carry!(move || {
-                        let all_ents = snap.resolve().latest_context_ents(usize::MAX);
-                        crate::model::Model::hydrate_latest_context(&store, &all_ents).unwrap_or_default()
-                    }))
-                    .await
-                    .unwrap_or_default()
-                } else {
-                    vec![]
+            Err((page, bb, req, fallback_ctx)) => {
+                let ctx: Arc<Vec<crate::model::Row>> = match fallback_ctx {
+                    FallbackCtx::Ready(c) => c,
+                    FallbackCtx::NeedFull(nf) => {
+                        let FallbackNeedFull { stamp: prev_stamp, mut found_u, mut found_a, mut already_checked } = *nf;
+                        let (stamp2, snap) = {
+                            let m = self.model().await;
+                            (m.thread_page_stamp(thread), m.thread_ents_snap(thread, 0))
+                        };
+                        if stamp2 != prev_stamp {
+                            found_u = None;
+                            found_a = None;
+                            already_checked = 0;
+                        }
+                        let store = self.store.clone();
+                        let key = LatestContextKey {
+                            store_path: self.store.path().to_path_buf(),
+                            thread: thread.to_string(),
+                            stamp: stamp2,
+                            bot,
+                        };
+                        tokio::task::spawn_blocking(prof_carry!(move || {
+                            let all_ents = snap.resolve().latest_context_ents(usize::MAX);
+                            let skip = already_checked.min(all_ents.len());
+                            let init_chunk = if skip > 0 { 256 } else { 16 };
+                            scan_latest_context_missing(&store, &all_ents[skip..], bot, &mut found_u, &mut found_a, init_chunk);
+                            let ctx_arc = Arc::new(pack_latest_context(found_u, found_a));
+                            latest_context_cache_put(key, Arc::clone(&ctx_arc));
+                            ctx_arc
+                        }))
+                        .await
+                        .unwrap_or_else(|_| Arc::new(Vec::new()))
+                    }
                 };
                 let w = if let Some(w) = crate::present::window::window_in(&page, &ctx, &self.epoch, before, &req, bot) {
                     w
@@ -1677,6 +1901,197 @@ mod nohelper_tests {
         assert!(!Arc::ptr_eq(&first_pj, &after_pj), "new message must invalidate WINDOW_PAGE_CACHE");
         assert_eq!(after_pj["rows"].as_array().unwrap().len(), 2);
         assert_ne!(first_rows_fp, after.rows_fp);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn window_for_latest_context_cache_indexed_fallback_bot_sent_and_delete_parity() {
+        clear_window_page_cache_for_test();
+        let home = crate::plat::tmp::dir("win-latest-ctx");
+        let mut lines = String::new();
+        lines.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"/tmp\",\"at\":1}\n");
+        lines.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T1\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
+        lines.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t2\",\"project\":\"p1\",\"title\":\"T2\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
+        lines.push_str("{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"u1\",\"role\":\"user\",\"text\":\"initial prompt\",\"at\":10}\n");
+        lines.push_str("{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"a1\",\"role\":\"assistant\",\"text\":\"initial answer\",\"at\":11}\n");
+        for i in 0..3000u32 {
+            lines.push_str(&format!(
+                "{{\"$\":\"ActivityLogged\",\"thread\":\"t1\",\"act\":\"act{i}\",\"tone\":\"tool\",\"kind\":\"Bash\",\"summary\":\"cmd {i}\",\"at\":{}}}\n",
+                20 + i
+            ));
+        }
+        lines.push_str("{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"a_blank\",\"role\":\"assistant\",\"text\":\"   \\n\",\"at\":4000}\n");
+        std::fs::write(home.join("events.jsonl"), lines).unwrap();
+
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let req = json!({"target": {"kind": "thread", "id": "t1"}});
+
+        // Reference oracle: window_in with full Model::latest_context
+        let oracle_for = |before: u64| {
+            let h = h.clone();
+            let req = req.clone();
+            async move {
+                let m = h.model().await;
+                let (_, picks) = m.display_snap("t1", before).pick(32);
+                let page = crate::model::Model::hydrate_page(&h.store, picks).unwrap();
+                let ctx = m.latest_context(&h.store, "t1").unwrap();
+                crate::present::window::window_in(&page, &ctx, &h.epoch, before, &req, false).unwrap()
+            }
+        };
+
+        // 1. Cold miss on indexed thread: 1 page hydration + 1 recent-seq hydration (<= 2 store.get_many calls)
+        h.store.reset_get_many_calls();
+        let p1 = h.window_for(&req, 2000, Some("t1")).await.unwrap();
+        let cold_indexed_calls = h.store.get_many_calls();
+        assert!(cold_indexed_calls <= 2, "indexed cold window_for must take <= 2 get_many calls (got {cold_indexed_calls})");
+        assert_eq!(p1.window["contextMessages"], json!(["a1", "u1"]));
+        assert_eq!(*p1.window, oracle_for(2000).await);
+
+        // 2. Warm LATEST_CONTEXT_CACHE across 20 distinct before != 0 scroll pages: 0 context get_many calls (<= 1 page call each)
+        h.store.reset_get_many_calls();
+        for k in 0..20u64 {
+            let before = 1900 - k * 50;
+            let out = h.window_for(&req, before, Some("t1")).await.unwrap();
+            assert_eq!(out.window["contextMessages"], json!(["a1", "u1"]));
+        }
+        let warm_calls = h.store.get_many_calls();
+        assert!(warm_calls <= 20, "20 warm scroll pages must do 0 context get_many calls (got {warm_calls} total calls)");
+
+        // 3. Pre-checkpoint fallback: clear recent_assistant_seqs to simulate older ckpt/model.bin
+        clear_window_page_cache_for_test();
+        {
+            let mut m = h.model.write().await;
+            m.threads.get_mut("t1").unwrap().recent_assistant_seqs.clear();
+        }
+        h.store.reset_get_many_calls();
+        let fb = h.window_for(&req, 1500, Some("t1")).await.unwrap();
+        let fb_calls = h.store.get_many_calls();
+        assert!(fb_calls <= 12, "pre-checkpoint progressive fallback must take <= 12 get_many calls (got {fb_calls})");
+        assert_eq!(fb.window["contextMessages"], json!(["a1", "u1"]));
+        assert_eq!(*fb.window, oracle_for(1500).await);
+        // Immediate next scroll page hits LATEST_CONTEXT_CACHE with <= 1 get_many call (page only)
+        h.store.reset_get_many_calls();
+        let fb2 = h.window_for(&req, 1400, Some("t1")).await.unwrap();
+        assert!(h.store.get_many_calls() <= 1, "post-fallback scroll must hit LATEST_CONTEXT_CACHE");
+        assert_eq!(fb2.window["contextMessages"], json!(["a1", "u1"]));
+
+        // 4. Stamp invalidation on append (including cross-thread sent) and on MessageDeleted
+        h.commit(&json!({"$":"MessagePosted","thread":"t2","msg":"t:t1:sent_a2","role":"assistant","text":"cross-thread answer","at":5000})).await.unwrap();
+        let after_sent = h.window_for(&req, 1400, Some("t1")).await.unwrap();
+        assert_eq!(after_sent.window["contextMessages"], json!(["t:t1:sent_a2", "u1"]));
+        assert_eq!(*after_sent.window, oracle_for(1400).await);
+
+        h.commit(&json!({"$":"MessageDeleted","thread":"t2","msg":"t:t1:sent_a2","at":5001})).await.unwrap();
+        let after_del = h.window_for(&req, 1400, Some("t1")).await.unwrap();
+        assert_eq!(after_del.window["contextMessages"], json!(["a1", "u1"]));
+        assert_eq!(*after_del.window, oracle_for(1400).await);
+
+        // 5. bot == true with bot_private user messages: skips private user prompts and matches window_in(..., bot=true)
+        let mut bot_lines = String::new();
+        bot_lines.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"/tmp\",\"at\":1}\n");
+        bot_lines.push_str("{\"$\":\"ThreadCreated\",\"id\":\"bt\",\"project\":\"p1\",\"title\":\"Bot\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
+        bot_lines.push_str("{\"$\":\"MessagePosted\",\"thread\":\"bt\",\"msg\":\"u_vis\",\"role\":\"user\",\"text\":\"hey bot\",\"at\":10}\n");
+        bot_lines.push_str("{\"$\":\"MessagePosted\",\"thread\":\"bt\",\"msg\":\"a_vis\",\"role\":\"assistant\",\"text\":\"hi person\",\"at\":11}\n");
+        for i in 0..10u32 {
+            bot_lines.push_str(&format!(
+                "{{\"$\":\"MessagePosted\",\"thread\":\"bt\",\"msg\":\"u_priv{i}\",\"role\":\"user\",\"text\":\"[Backplane] internal note {i}\",\"at\":{}}}\n",
+                20 + i
+            ));
+        }
+        let bot_path = home.join("bot_events.jsonl");
+        std::fs::write(&bot_path, bot_lines).unwrap();
+        let bs = crate::store::Store::open(&bot_path).unwrap();
+        let bm = crate::model::Model::build(&bs).unwrap();
+        let (fu, fa) = hydrate_latest_from_recent(&bs, &bm.recent_user_seqs("bt"), &bm.recent_assistant_seqs("bt"), true);
+        let packed = pack_latest_context(fu, fa);
+        assert_eq!(packed.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), vec!["a_vis", "u_vis"]);
+        let (_, bpicks) = bm.display_snap("bt", 4).pick(32);
+        let bpage = crate::model::Model::hydrate_page(&bs, bpicks).unwrap();
+        let all_bot_rows = crate::model::hydrate_rows(&bs, &bm.latest_context_ents("bt", usize::MAX), true).unwrap();
+        let breq = json!({"target": {"kind": "bot", "id": "bt"}, "backendBefore": false});
+        let w_packed = crate::present::window::window_in(&bpage, &packed, "ep", 4, &breq, true).unwrap();
+        let w_full = crate::present::window::window_in(&bpage, &all_bot_rows, "ep", 4, &breq, true).unwrap();
+        assert_eq!(w_packed, w_full);
+        assert_eq!(w_packed["contextMessages"], json!(["a_vis", "u_vis"]));
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn bench_view_page_latest_context_3000_entries_20_pages() {
+        clear_window_page_cache_for_test();
+        let home = crate::plat::tmp::dir("bench-latest-ctx");
+        let mut lines = String::new();
+        lines.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"/tmp\",\"at\":1}\n");
+        lines.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T1\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
+        lines.push_str("{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"u1\",\"role\":\"user\",\"text\":\"build full board layout\",\"at\":10}\n");
+        for i in 0..2900u32 {
+            lines.push_str(&format!(
+                "{{\"$\":\"ActivityLogged\",\"thread\":\"t1\",\"act\":\"act{i}\",\"tone\":\"tool\",\"kind\":\"Bash\",\"summary\":\"tool call {i}: running kicad drc check on layer F.Cu\",\"at\":{}}}\n",
+                20 + i
+            ));
+        }
+        lines.push_str("{\"$\":\"MessagePosted\",\"thread\":\"t1\",\"msg\":\"a1\",\"role\":\"assistant\",\"text\":\"all checks passed\",\"at\":4000}\n");
+        std::fs::write(home.join("events.jsonl"), lines).unwrap();
+
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let req = json!({"target": {"kind": "thread", "id": "t1"}});
+        let befores: Vec<u64> = (0..20u64).map(|k| 2500 - k * 80).collect();
+
+        // Simulate BEFORE (old uncached chunks(16) full-thread scan repeated on each of 20 scroll pages)
+        let old_store = crate::store::Store::open(&home.join("events.jsonl")).unwrap();
+        let all_ents = { let m = h.model().await; m.latest_context_ents("t1", usize::MAX) };
+        old_store.reset_get_many_calls();
+        let t_old = std::time::Instant::now();
+        for _ in &befores {
+            let (mut hu, mut ha) = (false, false);
+            for chunk in all_ents.chunks(16) {
+                let rows = crate::model::hydrate_rows(&old_store, chunk, true).unwrap();
+                for r in rows {
+                    if hu && ha { break; }
+                    if r.kind == "msg" && r.role == "user" { hu = true; }
+                    else if r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty() { ha = true; }
+                }
+                if hu && ha { break; }
+            }
+            std::hint::black_box((hu, ha));
+        }
+        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0;
+        let old_calls = old_store.get_many_calls();
+
+        // AFTER (A): Indexed recent_*_seqs + LATEST_CONTEXT_CACHE across 20 scroll pages
+        clear_window_page_cache_for_test();
+        h.store.reset_get_many_calls();
+        let t_idx = std::time::Instant::now();
+        for &b in &befores {
+            let out = h.window_for(&req, b, Some("t1")).await.unwrap();
+            assert_eq!(out.window["contextMessages"], json!(["a1", "u1"]));
+        }
+        let idx_ms = t_idx.elapsed().as_secs_f64() * 1000.0;
+        let idx_calls = h.store.get_many_calls();
+
+        // AFTER (B): Cold-checkpoint fallback (empty recent_user_seqs) + LATEST_CONTEXT_CACHE across 20 scroll pages
+        clear_window_page_cache_for_test();
+        {
+            let mut m = h.model.write().await;
+            m.threads.get_mut("t1").unwrap().recent_user_seqs.clear();
+        }
+        h.store.reset_get_many_calls();
+        let t_fb = std::time::Instant::now();
+        for &b in &befores {
+            let out = h.window_for(&req, b, Some("t1")).await.unwrap();
+            assert_eq!(out.window["contextMessages"], json!(["a1", "u1"]));
+        }
+        let fb_ms = t_fb.elapsed().as_secs_f64() * 1000.0;
+        let fb_calls = h.store.get_many_calls();
+
+        eprintln!(
+            "VIEW_PAGE_LATEST_CTX_BENCH (2902 entries, 20 scroll pages): BEFORE_chunks16_uncached={old_ms:.2}ms ({old_calls} get_many) | AFTER_indexed+cache={idx_ms:.2}ms ({idx_calls} get_many) | AFTER_cold_ckpt_fallback+cache={fb_ms:.2}ms ({fb_calls} get_many)"
+        );
+        assert!(idx_calls <= 21, "indexed+cache must do <= 21 get_many calls total (got {idx_calls})");
+        assert!(fb_calls <= 32, "cold_ckpt_fallback+cache must do <= 32 get_many calls total (got {fb_calls})");
         let _ = std::fs::remove_dir_all(&home);
     }
 }

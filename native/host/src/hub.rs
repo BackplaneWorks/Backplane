@@ -202,6 +202,17 @@ impl Hub {
         let (ftx, _) = broadcast::channel(1024);
         let model = match bots { Some(feed) => Model::open_with(&store, feed)?, None => Model::open(&store)? };
         crate::startup::mark("model built");
+        // Pre-warm git-origin and KiCad hardware-folder caches off-thread as soon as `model.projects`
+        // is loaded — well before `statehost` finishes booting and before the first `rpc.view.open` /
+        // `rpc.view.update` enters `present.recent`, eliminating the cold ~155 ms first-view stall.
+        let warm_roots: Vec<String> = model.projects.values()
+            .filter(|p| !p.removed && !p.root.is_empty())
+            .map(|p| p.root.clone())
+            .collect();
+        if !warm_roots.is_empty() {
+            crate::mirror::warm_project_roots_async(warm_roots.clone());
+            crate::present::sections::warm_hardware_cache_async(warm_roots);
+        }
         let hub = Arc::new(Hub { cfg, auth, epoch, presenter, store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
             quiet: Default::default(), rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), enrich_info_cache: Default::default(), setting_cache: Default::default(), returns_memo: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default() });
         let _ = hub.me.set(Arc::downgrade(&hub));
