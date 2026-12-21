@@ -1374,6 +1374,7 @@ struct CachedTimeline {
     has_refs: bool,
     ref_rev: u64,
     watched_linkable_ver: Option<u64>,
+    watched_skills_ver: Option<u64>,
     watched_rel_ver: Option<u64>,
     watched_rel_hrefs: Vec<String>,
     last_rel_poke: std::sync::Mutex<std::time::Instant>,
@@ -1395,6 +1396,7 @@ fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State, projects: &s
         if e.has_timed_io && e.built_at.elapsed() >= TIMELINE_IO_TTL { return false; }
         if e.watched_rel_ver.is_some_and(|v| v != cur_rel_ver) { return false; }
         if e.watched_linkable_ver.is_some_and(|v| v != crate::files::share::linkable_version()) { return false; }
+        if e.watched_skills_ver.is_some_and(|v| v != crate::agents::skills::popup_cache_gen()) { return false; }
         if e.has_refs && e.ref_rev != st.ref_rev { return false; }
         if !e.watched_projects.iter().all(|w| projects.unchanged(w)) { return false; }
         for (sk, sv) in &e.watched_settings {
@@ -1645,6 +1647,23 @@ impl CachedPageSource {
 
 std::thread_local! {
     static CACHED_PAGE_JSON: std::cell::RefCell<Option<CachedPageSource>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Non-blocking counterpart to `warm_cached_page_linkable_if_loaded`: schedules a single background
+/// task for any uncached message rows in the already-loaded `CACHED_PAGE_JSON` and calls `on_changed`
+/// when any newly resolved message contains linkable files.
+pub(crate) fn warm_cached_page_linkable_if_loaded_async(thread: &str, on_changed: impl FnOnce() + Send + 'static) {
+    let loaded = CACHED_PAGE_JSON.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|s| s.thread_matches(thread))
+            .and_then(|s| s.try_loaded())
+    });
+    if let Some(pj) = loaded {
+        if let Some(rows) = pj.get("rows").and_then(Value::as_array) {
+            crate::files::share::warm_linkable_page_rows_async(rows, on_changed);
+        }
+    }
 }
 
 /// Pre-warm `files::share::linkable` for the currently bound `CACHED_PAGE_JSON` if it is already
@@ -1912,6 +1931,9 @@ pub(super) fn thread_with_projects(
         let es: Vec<Ent> = es.into_iter().filter(|e| think_on || !(!e.msg && e.role == "thinking")).collect();
         let backend = if bot { backend_replies_for_page(&rows_slice[page_size..], thread, &es, page["backendBefore"] == true) } else { Default::default() };
         let es: Vec<Ent> = es.into_iter().filter(|e| !(bot && e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id)))).collect();
+        let linkable_ver_start = crate::files::share::linkable_version();
+        let skills_ver_start = crate::agents::skills::popup_cache_gen();
+        let _ = crate::files::share::take_cold_miss();
         let watched_settings: std::cell::RefCell<Vec<(String, String)>> = std::cell::RefCell::new(Vec::new());
         let record_setting = |k: String| -> String {
             let v = st.settings.get(&k).cloned().unwrap_or_default();
@@ -1984,12 +2006,11 @@ pub(super) fn thread_with_projects(
         // Signal.why: the first error of the thread's last turn (newest first, stopping at the person's message), at most 400 characters
         let why: String = es.iter().rev().take_while(|e| !(e.msg && e.role == "user")).find(|e| !e.msg && e.role == "error").map(|e| e.text.trim().chars().take(400).collect()).unwrap_or_default();
         // Track `files::share::linkable_version()` instead of blanket 30s `TIMELINE_IO_TTL` eviction
-        // when `files` links were attached: invalidates immediately on root/file changes without
-        // rebuilding all 32 rows every 30s on steady-state coding threads.
-        let watched_linkable_ver = entries
-            .iter()
-            .any(|e| e.get("files").is_some())
-            .then(crate::files::share::linkable_version);
+        // when `files` links were attached OR a cold non-blocking miss queued background warming:
+        // invalidates immediately when newly discovered files arrive without rebuilding steady-state threads.
+        let had_linkable_miss = crate::files::share::take_cold_miss();
+        let watched_linkable_ver = (had_linkable_miss || entries.iter().any(|e| e.get("files").is_some()))
+            .then_some(linkable_ver_start);
         // Relative file links are tracked via `watched_rel_ver` (`bp_md::links::rel_cache_version()`)
         // + non-blocking `poke_rel_cache` instead of 30s hard-TTL eviction. Only mark `has_timed_io`
         // when a user message resolves disk-backed `$skill` or external `~machine`/`&provider/model`
@@ -2004,6 +2025,7 @@ pub(super) fn thread_with_projects(
         // the thread's skills and ref index, looked up once and only when a message names one
         let mut watched_projects = Vec::new();
         let mut has_refs = false;
+        let mut has_skill_word = false;
         for e in entries.iter_mut() {
             if let Some(push) = e.get_mut("push") {
                 projects.enrich(push, |w| {
@@ -2028,11 +2050,13 @@ pub(super) fn thread_with_projects(
                 if crate::session::composer::mention::has_skill_word(&text) {
                     has_refs = true;
                     has_timed_io = true;
+                    has_skill_word = true;
                     refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), &text));
                 }
                 if !refs.is_empty() { e["refs"] = Value::Array(refs); }
             }
         }
+        let watched_skills_ver = has_skill_word.then_some(skills_ver_start);
         if let Some(lookup) = cache_lookup {
             let key = lookup.into_owned();
             let mut ws = watched_settings.into_inner();
@@ -2060,6 +2084,7 @@ pub(super) fn thread_with_projects(
                 has_refs,
                 ref_rev: st.ref_rev,
                 watched_linkable_ver,
+                watched_skills_ver,
                 watched_rel_ver: watched_rel_ver.get(),
                 watched_rel_hrefs: rel_hrefs,
                 last_rel_poke: std::sync::Mutex::new(now),

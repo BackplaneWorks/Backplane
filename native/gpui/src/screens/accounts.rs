@@ -75,7 +75,7 @@ pub fn state_word(snap: &Value, id: &str, state: &str) -> (String, &'static str)
 /// Whether the hub is waiting for the person or the provider (so the page asks again every couple of seconds).
 pub fn wants_poll(snap: &Value) -> bool {
     snap["attempts"].as_array().map_or(false, |a| a.iter().any(is_live))
-        || profiles(snap).iter().any(|p| p["state"] == "connecting")
+        || profiles(snap).iter().any(|p| matches!(p["state"].as_str(), Some("connecting" | "unchecked")))
 }
 /// The identity line of a profile: "Claude · a@b.com · max".
 pub fn identity(p: &Value) -> String {

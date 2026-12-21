@@ -5,9 +5,9 @@ use super::{compact, now_s, tree, Kept, Leaf, Part, Reader, Recall, Store, BATCH
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Audit {
-    through: usize,
+    pub(super) through: usize,
     pub(super) bad: HashSet<Part>,
 }
 
@@ -160,6 +160,7 @@ impl Recall {
             };
             kept = checked;
             *audit = updated;
+            self.mark_ckpt_dirty();
         }
         audit.mask(&mut kept, leaves.len());
         kept

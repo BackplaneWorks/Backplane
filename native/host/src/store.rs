@@ -157,6 +157,8 @@ struct Inner {
     get_many_calls: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     get_many_items: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    range_calls: std::sync::atomic::AtomicUsize,
 }
 
 /// Two-generation bounded cache of parsed `model::Row`s keyed by `(1-based seq, cut)`.
@@ -236,6 +238,8 @@ impl Store {
                 get_many_calls: std::sync::atomic::AtomicUsize::new(0),
                 #[cfg(test)]
                 get_many_items: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                range_calls: std::sync::atomic::AtomicUsize::new(0),
             }),
             torn_bytes,
             bad,
@@ -498,6 +502,10 @@ impl Store {
         self.inner.get_many_calls.store(0, std::sync::atomic::Ordering::Relaxed);
         self.inner.get_many_items.store(0, std::sync::atomic::Ordering::Relaxed);
     }
+    #[cfg(test)]
+    pub fn range_calls(&self) -> usize { self.inner.range_calls.load(std::sync::atomic::Ordering::Relaxed) }
+    #[cfg(test)]
+    pub fn reset_range_calls(&self) { self.inner.range_calls.store(0, std::sync::atomic::Ordering::Relaxed); }
 
     /// Read multiple arbitrary 0-based lines in input order, coalescing nearby byte spans into batched `pread`s
     /// and grouping archived lines by `(segment, frame)` so each zstd frame is decoded at most once.
@@ -633,6 +641,8 @@ impl Store {
     /// Lines a..b (clamped), read seamlessly across zstd archive segments and the active hot log.
     pub fn range(&self, a: usize, b: usize) -> Result<Vec<String>> {
         prof!("store.range");
+        #[cfg(test)]
+        self.inner.range_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (arch_part, hot_part, arch_n, hot_a) = {
             let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
             let total = idx.len();

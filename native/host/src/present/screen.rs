@@ -85,6 +85,7 @@ struct WorldKey {
     registry_ptr: usize,
     registry_len: usize,
     roots_gen: u64,
+    hw_gen: u64,
 }
 impl WorldKey {
     fn of(st: &State, far: &[(String, &State)], m: &crate::mirror::Mirrors, reg: &Arc<Vec<super::merged::RegProject>>) -> Self {
@@ -95,6 +96,7 @@ impl WorldKey {
             registry_ptr: Arc::as_ptr(reg) as usize,
             registry_len: reg.len(),
             roots_gen: crate::mirror::roots_cache_gen(),
+            hw_gen: super::sections::hw_cache_gen(),
         }
     }
 }
@@ -1119,11 +1121,16 @@ impl Recent {
             import_v014: import_v014.as_ref(),
             ..ViewEnv::default()
         };
-        // Ensure any uncached project roots, hardware-folder flags, viewed-thread skill index,
-        // and already-loaded page `linkable` entries are resolved off `state.read` before
-        // `present.recent.join` / `present.sections` / `present.timeline`, and trigger
-        // stale-while-revalidate background refresh when due, so `lock.hold.state.read` never stalls
-        // on synchronous disk / `.git/config` / KiCad / skill / file-link walks.
+        // Trigger non-blocking single-flight background warmers for any cold-miss project roots,
+        // hardware-folder flags, viewed-thread skill index, and already-loaded page `linkable`
+        // entries — and run `present.recent` under non-blocking guards so neither `present.recent`
+        // self-time nor `lock.hold.state.read` ever stalls on synchronous disk / `.git/config` /
+        // KiCad / skill / file-link walks. When a background warmer discovers non-empty/changed
+        // data, it bumps its cache generation and calls `hub.bump_views()` to redraw immediately.
+        let bump_on_warm = {
+            let h = Arc::downgrade(&_hub);
+            move || { if let Some(h) = h.upgrade() { h.bump_views(); } }
+        };
         let viewed_thread = match text(&params["target"], "kind") {
             "thread" => Some(text(&params["target"], "id")),
             "bot" => params["botPage"]["thread"].as_str(),
@@ -1131,9 +1138,9 @@ impl Recent {
         }
         .filter(|t| !t.is_empty());
         if let Some(rows) = params.get("page").and_then(|p| p.get("rows")).and_then(Value::as_array) {
-            crate::files::share::warm_linkable_page_rows(rows);
+            crate::files::share::warm_linkable_page_rows_async(rows, bump_on_warm.clone());
         } else if let Some(th) = viewed_thread {
-            super::thread::warm_cached_page_linkable_if_loaded(th);
+            super::thread::warm_cached_page_linkable_if_loaded_async(th, bump_on_warm.clone());
         }
         let roots_due = crate::mirror::roots_cache_due();
         let hw_due = super::sections::hardware_cache_due();
@@ -1156,27 +1163,31 @@ impl Recent {
             (missing, missing_hw, all, missing_skill_cwd)
         }) {
             if let Some(cwd) = missing_skill_cwd {
-                let _ = crate::agents::skills::popup_index(&cwd);
+                crate::agents::skills::warm_popup_index_then(cwd, bump_on_warm.clone());
             }
             if !missing_roots.is_empty() {
-                crate::mirror::warm_missing_roots(&missing_roots);
+                crate::mirror::warm_missing_roots_async_then(missing_roots, bump_on_warm.clone());
             }
             if !missing_hw.is_empty() {
-                super::sections::warm_hardware_cache(&missing_hw);
+                super::sections::warm_missing_hardware_async_then(missing_hw, bump_on_warm.clone());
             }
             if !all_roots.is_empty() {
                 if roots_due && hw_due {
-                    crate::mirror::warm_project_roots_async(all_roots.clone());
-                    super::sections::warm_hardware_cache_async(all_roots);
+                    crate::mirror::warm_project_roots_async_then(all_roots.clone(), bump_on_warm.clone());
+                    super::sections::warm_hardware_cache_async_then(all_roots, bump_on_warm.clone());
                 } else if roots_due {
-                    crate::mirror::warm_project_roots_async(all_roots);
+                    crate::mirror::warm_project_roots_async_then(all_roots, bump_on_warm.clone());
                 } else {
-                    super::sections::warm_hardware_cache_async(all_roots);
+                    super::sections::warm_hardware_cache_async_then(all_roots, bump_on_warm.clone());
                 }
             }
         }
         let m=_hub.mirrors();
         let need_far_origins = matches!(text(params, "action"), "proj-go" | "link-file" | "swarm-need" | "link-open");
+        let _nb_roots = crate::mirror::NonblockingRootsGuard::enter();
+        let _nb_hw = super::sections::NonblockingHwGuard::enter();
+        let _nb_skills = crate::agents::skills::NonblockingSkillsGuard::enter();
+        let _nb_link = crate::files::share::NonblockingLinkableGuard::enter_with(Arc::new(bump_on_warm));
         match policies.with_state(|st|m.shown(|far| {
             let reg = crate::net::registry::cached_arc();
             let join_key = JoinKey::of(st, far, m, &reg);
@@ -5670,7 +5681,7 @@ mod selected_thread_tests {
             let mut jk = JoinKey::of(st_ref, &far_vec, &m, &reg);
             jk.roots_gen = 0;
             let mut wk = WorldKey::of(st_ref, &far_vec, &m, &reg);
-            wk.roots_gen = 0;
+            wk.roots_gen = 0; wk.hw_gen = 0;
             let join_hit;
             let cached_j = cache.lock().unwrap().join.as_ref().filter(|(k, _, _, _)| *k == jk).map(|(_, j, cm, _)| (Arc::clone(j), Arc::clone(cm)));
             let (j_arc, cm_arc, pre_m) = match cached_j {
@@ -5919,7 +5930,7 @@ mod selected_thread_tests {
 
         let cache = std::sync::Mutex::new(RecentCache::default());
         let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
-        wk.roots_gen = 0;
+        wk.roots_gen = 0; wk.hw_gen = 0;
 
         let req_v1 = make_req("v1", "t0", base_s);
         let req_v2 = make_req("v2", "t1", base_s);
@@ -6184,7 +6195,7 @@ mod selected_thread_tests {
 
         let cache = std::sync::Mutex::new(RecentCache::default());
         let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
-        wk.roots_gen = 0;
+        wk.roots_gen = 0; wk.hw_gen = 0;
         let env_def = ViewEnv {
             hub_info: Some(&hub_info),
             models_val: Some(models_val.as_ref()),
@@ -6249,7 +6260,7 @@ mod selected_thread_tests {
         // 4. Running thread always has just the working indicator after the cached history
         st.apply(&json!({"$":"TurnChanged","thread":"t0","state":"running","at":base_s - 5}));
         let mut wk_r = WorldKey::of(&st, &far_vec, &m, &reg);
-        wk_r.roots_gen = 0;
+        wk_r.roots_gen = 0; wk_r.hw_gen = 0;
         let env_r = ViewEnv { world_key: Some(&wk_r), ..env_def };
         let p_run1 = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_update, env_r).unwrap();
         let p_run2 = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_update, env_r).unwrap();
@@ -6272,7 +6283,7 @@ mod selected_thread_tests {
         // 5. Focused before/after benchmark (30 iters)
         st.apply(&json!({"$":"TurnChanged","thread":"t0","state":"completed","at":base_s - 1}));
         let mut wk_b = WorldKey::of(&st, &far_vec, &m, &reg);
-        wk_b.roots_gen = 0;
+        wk_b.roots_gen = 0; wk_b.hw_gen = 0;
         let env_b = ViewEnv { world_key: Some(&wk_b), ..env_def };
         let base_def = recent_unified_with_merged_env_presented(&st, &far_vec, &un, None, &req_open, env_b).unwrap();
         let base_full = recent_unified_with_merged_env(&st, &far_vec, &un, None, &req_open, env_full).unwrap();
@@ -6428,7 +6439,7 @@ mod selected_thread_tests {
         };
 
         let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
-        wk.roots_gen = 0;
+        wk.roots_gen = 0; wk.hw_gen = 0;
         let env_def = ViewEnv {
             hub_info: Some(&hub_info),
             models_val: Some(models_val.as_ref()),
@@ -6511,7 +6522,7 @@ mod selected_thread_tests {
         }
         assert_eq!(st.sidebar_rev, rev_before, "non-sidebar settings must not bump sidebar_rev");
         let mut wk_after = WorldKey::of(&st, &far_vec, &m, &reg);
-        wk_after.roots_gen = 0;
+        wk_after.roots_gen = 0; wk_after.hw_gen = 0;
         assert_eq!(wk_after, wk, "WorldKey must remain unchanged across non-sidebar settings");
     }
 
@@ -6730,7 +6741,7 @@ mod selected_thread_tests {
         // Warmup
         {
             let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
-            wk.roots_gen = 0;
+            wk.roots_gen = 0; wk.hw_gen = 0;
             let env = ViewEnv {
                 hub_info: Some(&hub_info), models_val: Some(models_val.as_ref()), models_probed_here: Some(true),
                 cache: Some(&cache), world_key: Some(&wk), reg_keep: Some(&reg), mirrors: Some(&m),
@@ -6742,7 +6753,7 @@ mod selected_thread_tests {
         for i in 0..10usize {
             let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
             wk.st.sidebar_rev = wk.st.sidebar_rev.wrapping_add(i as u64 + 1);
-            wk.roots_gen = 0;
+            wk.roots_gen = 0; wk.hw_gen = 0;
             let env = ViewEnv {
                 hub_info: Some(&hub_info),
                 models_val: Some(models_val.as_ref()),
@@ -7068,7 +7079,7 @@ mod selected_thread_tests {
         });
         let cache = std::sync::Mutex::new(RecentCache::default());
         let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
-        wk.roots_gen = 0;
+        wk.roots_gen = 0; wk.hw_gen = 0;
         let env = ViewEnv {
             hub_info: Some(&hub_info), models_val: Some(models_val.as_ref()), models_probed_here: Some(true),
             cache: Some(&cache), world_key: Some(&wk), reg_keep: Some(&reg), mirrors: Some(&m),
@@ -7297,7 +7308,7 @@ mod selected_thread_tests {
         let un = Unified { far: &j_arc.far, marks: &marks, here: "laptop", rows: &j_arc.rows };
         let cache = std::sync::Mutex::new(RecentCache::default());
         let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
-        wk.roots_gen = 0;
+        wk.roots_gen = 0; wk.hw_gen = 0;
         let env = ViewEnv {
             hub_info: Some(&hub_info), models_val: Some(models_val.as_ref()), models_probed_here: Some(true),
             cache: Some(&cache), world_key: Some(&wk), reg_keep: Some(&reg), mirrors: Some(&m),
@@ -7601,7 +7612,7 @@ mod selected_thread_tests {
 
         let cache = std::sync::Mutex::new(RecentCache::default());
         let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
-        wk.roots_gen = 0;
+        wk.roots_gen = 0; wk.hw_gen = 0;
         let env = ViewEnv {
             hub_info: Some(&hub_info), models_val: Some(models_val.as_ref()), models_probed_here: Some(true),
             cache: Some(&cache), world_key: Some(&wk), reg_keep: Some(&reg), mirrors: Some(&m),
@@ -8194,7 +8205,7 @@ mod selected_thread_tests {
         let models_val: Arc<Value> = Arc::new(serde_json::from_str(hub_info["models"].as_str().unwrap()).unwrap());
         let cache = std::sync::Mutex::new(RecentCache::default());
         let mut wk = WorldKey::of(&st, &far_vec, &m, &reg);
-        wk.roots_gen = 0;
+        wk.roots_gen = 0; wk.hw_gen = 0;
         let env = ViewEnv {
             hub_info: Some(&hub_info), models_val: Some(models_val.as_ref()), models_probed_here: Some(true),
             cache: Some(&cache), world_key: Some(&wk), reg_keep: Some(&reg), mirrors: Some(&m),
@@ -8763,7 +8774,7 @@ mod selected_thread_tests {
                 "window": {"remaining": 0}, "page": {"thread": "t9999", "rows": []}
             });
             let mut wk = WorldKey::of(st, &far_vec, &m, &reg);
-            wk.roots_gen = 0;
+            wk.roots_gen = 0; wk.hw_gen = 0;
             let env = ViewEnv {
                 hub_info: Some(&hub_info), models_val: Some(models_val.as_ref()), models_probed_here: Some(true),
                 cache: Some(&cache), world_key: Some(&wk), reg_keep: Some(&reg), mirrors: Some(&m),
@@ -9239,6 +9250,149 @@ mod selected_thread_tests {
         eprintln!(
             "PERF_3_HOTSPOTS:\n  1. spawn (256MB RSS): tokio_cmd(fork)={fork_ms:.3}ms vs tokio_cmd_probe(posix_spawn)={probe_ms:.3}ms ({:.1}x)\n  2. present.timeline (32r): cold={tl_cold_ms:.3}ms | lazy_hit={tl_hit_ms:.4}ms (0 page_json loads) | post_trim_append={tl_post_trim_ms:.3}ms\n  3. present.recent.join (101p/12133t/163468s + CachedMerged): {join_ms:.3}ms",
             fork_ms / probe_ms.max(1e-6),
+        );
+    }
+
+    #[test]
+    fn present_recent_cold_cache_warming_is_nonblocking_and_bumps_views() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::{Duration, Instant};
+
+        let dir = crate::plat::tmp::dir("recent-cold-nonblocking");
+        let make_tree = |prefix: &str, count: usize| -> Vec<String> {
+            let mut roots = Vec::with_capacity(count);
+            for i in 0..count {
+                let p = dir.join(format!("{prefix}_{i:02}"));
+                let git = p.join(".git");
+                std::fs::create_dir_all(&git).unwrap();
+                std::fs::write(
+                    git.join("config"),
+                    format!("[remote \"origin\"]\n\turl = https://github.com/acme/{prefix}-{i:02}.git\n"),
+                )
+                .unwrap();
+                for sub_i in 0..4usize {
+                    let sub = p.join(format!("src/mod_{sub_i}"));
+                    std::fs::create_dir_all(&sub).unwrap();
+                    std::fs::write(sub.join("lib.rs"), "// code\n").unwrap();
+                }
+                if i % 4 == 0 {
+                    let bd = p.join("boards/main");
+                    std::fs::create_dir_all(&bd).unwrap();
+                    std::fs::write(bd.join("main.kicad_pro"), "{}").unwrap();
+                }
+                roots.push(p.to_string_lossy().to_string());
+            }
+            roots
+        };
+
+        let sync_roots = make_tree("sync_proj", 40);
+        let async_roots = make_tree("async_proj", 40);
+        let plain_root = dir.join("plain_non_git");
+        std::fs::create_dir_all(&plain_root).unwrap();
+        let plain_s = plain_root.to_string_lossy().to_string();
+
+        // Prepare rows mentioning files so linkable cache is exercised too.
+        let sync_rows: Vec<Value> = (0..16)
+            .map(|i| {
+                let f = format!("{}/src/mod_0/lib.rs", sync_roots[i]);
+                json!({"kind": "msg", "role": "assistant", "text": format!("Edited {f} and checked {f}")})
+            })
+            .collect();
+        let async_rows: Vec<Value> = (0..16)
+            .map(|i| {
+                let f = format!("{}/src/mod_0/lib.rs", async_roots[i]);
+                json!({"kind": "msg", "role": "assistant", "text": format!("Edited {f} and checked {f}")})
+            })
+            .collect();
+
+        // 1. Measure OLD synchronous cold warm-up cost (what present.recent used to do on request thread).
+        let t_sync = Instant::now();
+        crate::files::share::warm_linkable_page_rows(&sync_rows);
+        crate::mirror::warm_missing_roots(&sync_roots);
+        super::super::sections::warm_hardware_cache(&sync_roots);
+        let sync_ms = t_sync.elapsed().as_secs_f64() * 1e3;
+
+        // 2. Measure NEW non-blocking cold warm-up path (what present.recent now does on request thread).
+        let root_bumps = Arc::new(AtomicUsize::new(0));
+        let hw_bumps = Arc::new(AtomicUsize::new(0));
+        let roots_gen0 = crate::mirror::roots_cache_gen();
+        let hw_gen0 = super::super::sections::hw_cache_gen();
+
+        let rb = root_bumps.clone();
+        let hb = hw_bumps.clone();
+        let t_async = Instant::now();
+        crate::files::share::warm_linkable_page_rows_async(&async_rows, || {});
+        crate::mirror::warm_missing_roots_async_then(async_roots.clone(), move || {
+            rb.fetch_add(1, Ordering::Relaxed);
+        });
+        super::super::sections::warm_missing_hardware_async_then(async_roots.clone(), move || {
+            hb.fetch_add(1, Ordering::Relaxed);
+        });
+        {
+            let _nb_r = crate::mirror::NonblockingRootsGuard::enter();
+            let _nb_h = super::super::sections::NonblockingHwGuard::enter();
+            let _nb_s = crate::agents::skills::NonblockingSkillsGuard::enter();
+            let _nb_l = crate::files::share::NonblockingLinkableGuard::enter();
+            let refs: Vec<&str> = async_roots.iter().map(String::as_str).collect();
+            let _meta = crate::mirror::origins_and_rels_of_roots(&refs);
+            for r in &async_rows {
+                let _ = crate::files::share::linkable(r["text"].as_str().unwrap());
+            }
+        }
+        let async_ms = t_async.elapsed().as_secs_f64() * 1e3;
+
+        // Wait for background warmers to finish and verify callbacks + cache population.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if crate::mirror::missing_project_roots(async_roots.iter().map(String::as_str)).is_empty()
+                && super::super::sections::missing_hardware_roots(async_roots.iter().map(String::as_str)).is_empty()
+                && root_bumps.load(Ordering::Relaxed) > 0
+                && hw_bumps.load(Ordering::Relaxed) > 0
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        assert!(
+            crate::mirror::missing_project_roots(async_roots.iter().map(String::as_str)).is_empty(),
+            "background root warmer must populate all missing roots"
+        );
+        assert!(
+            super::super::sections::missing_hardware_roots(async_roots.iter().map(String::as_str)).is_empty(),
+            "background hardware warmer must populate all missing roots"
+        );
+        assert!(crate::mirror::roots_cache_gen() > roots_gen0, "roots_cache_gen must advance");
+        assert!(super::super::sections::hw_cache_gen() > hw_gen0, "hw_cache_gen must advance");
+        assert!(root_bumps.load(Ordering::Relaxed) >= 1, "root warmer must bump views when origins discovered");
+        assert!(hw_bumps.load(Ordering::Relaxed) >= 1, "hardware warmer must bump views when hardware projects discovered");
+        assert_eq!(crate::mirror::origin_of_root(&async_roots[0]), "github.com/acme/async_proj-00");
+
+        // 3. Plain non-git / non-hardware folder must NOT trigger spurious view bumps.
+        let spurious = Arc::new(AtomicUsize::new(0));
+        let s1 = spurious.clone();
+        let s2 = spurious.clone();
+        crate::mirror::warm_missing_roots_async_then(vec![plain_s.clone()], move || {
+            s1.fetch_add(1, Ordering::Relaxed);
+        });
+        super::super::sections::warm_missing_hardware_async_then(vec![plain_s.clone()], move || {
+            s2.fetch_add(1, Ordering::Relaxed);
+        });
+        let deadline2 = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline2 {
+            if crate::mirror::missing_project_roots([plain_s.as_str()]).is_empty()
+                && super::super::sections::missing_hardware_roots([plain_s.as_str()]).is_empty()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(spurious.load(Ordering::Relaxed), 0, "empty non-git/non-hardware root must not spuriously bump views");
+
+        eprintln!(
+            "BENCH present.recent_cold_warm (40 projects + 16 rows): sync_before={sync_ms:.2}ms vs nonblocking_after={async_ms:.2}ms ({:.1}x faster)",
+            sync_ms / async_ms.max(1e-3),
         );
     }
 }

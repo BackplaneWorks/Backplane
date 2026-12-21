@@ -325,7 +325,10 @@ enum Cmd { Respond(String), Cancel }
 #[derive(Default)]
 struct Inner { profiles: Vec<Profile>,
     /// a sync token a sign-in caught, by profile, while it is checked (never kept here longer, never in the registry)
-    caught: HashMap<String, String>, attempts: Vec<Attempt>, jobs: HashMap<String, String>, cmds: HashMap<String, mpsc::UnboundedSender<Cmd>>, revision: u64, load_error: String, default_allowance: Option<Value>, default_identity: String,
+    caught: HashMap<String, String>, attempts: Vec<Attempt>, jobs: HashMap<String, String>,
+    /// Profiles with an in-flight background initial reverification (`spawn_reverify_unchecked`).
+    reverify: std::collections::HashSet<String>,
+    cmds: HashMap<String, mpsc::UnboundedSender<Cmd>>, revision: u64, load_error: String, default_allowance: Option<Value>, default_identity: String,
     /// the Codex CLI login's usage (`default_allowance_codex`), read with who it is; none until a reading
     default_codex_allowance: Option<Value>,
     /// who each provider's CLI login is, by provider (`default_login`); none until it was asked
@@ -350,7 +353,9 @@ pub struct Accounts { root: PathBuf, inner: Mutex<Inner>, resolve: Arc<dyn Fn(&s
     /// Where sync accounts' tokens and gateway accounts' keys are kept (the vault; memory in a test).
     tokens: Mutex<Arc<dyn Tokens>>,
     /// A gateway account's models list request (claude_usage.rs `curl_gateway`); None in a unit test and a copy (the CLI's own list is all a test reads).
-    gateway_get: Mutex<Option<super::claude_usage::GatewayGet>> }
+    gateway_get: Mutex<Option<super::claude_usage::GatewayGet>>,
+    /// Wakes `accounts_hub`'s watch loop immediately whenever `revision` advances (e.g. background reverification completes).
+    rev_notify: Arc<tokio::sync::Notify> }
 
 fn private_dir(dir: &Path) -> std::io::Result<()> {
     if let Some(parent) = dir.parent() { if !parent.exists() { std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?; } }
@@ -534,7 +539,7 @@ impl Accounts {
         // a gateway is the person's own endpoint: its list is read on a test hub too (a stand-in rig's fake gateway), never in a unit test or on a copy
         let gateway = !cfg!(test) && std::env::var("BACKPLANE_COPY").map_or(true, |v| v != "1");
         Accounts { root, inner: Mutex::new(inner), resolve, models_get: Mutex::new(real.then(super::claude_usage::curl_models)), usage: Mutex::new(usage), usage_locks: Mutex::new(HashMap::new()), refresh_lock: tokio::sync::Mutex::new(()), tokens: Mutex::new(Arc::new(VaultTokens)),
-            gateway_get: Mutex::new(gateway.then(super::claude_usage::curl_gateway)) }
+            gateway_get: Mutex::new(gateway.then(super::claude_usage::curl_gateway)), rev_notify: Arc::new(tokio::sync::Notify::new()) }
     }
     /// The registry's folder (`<home>/providers/accounts-v1`).
     pub fn root(&self) -> &Path { &self.root }
@@ -580,8 +585,12 @@ impl Accounts {
     fn save(&self, g: &mut Inner) -> Result<(), ()> {
         let body = Self::registry_body(&g.profiles);
         Self::write_registry_file(&self.root, &body)?;
-        g.revision += 1; Ok(())
+        g.revision += 1;
+        self.rev_notify.notify_waiters();
+        Ok(())
     }
+    /// Notifier woken whenever `revision` advances (used by `accounts_hub` to publish immediately).
+    pub fn rev_notify(&self) -> Arc<tokio::sync::Notify> { Arc::clone(&self.rev_notify) }
     /// Applies a background `refresh()` check result to one profile: skips the synchronous `profiles.json` rewrite + `fsync`
     /// when none of the persisted registry fields changed, and offloads disk `fsync` to `spawn_blocking` when they did.
     async fn update_checked(&self, id: &str, np: Profile) -> Result<(), ()> {
@@ -610,6 +619,7 @@ impl Accounts {
             }
             g.revision += 1;
         }
+        self.rev_notify.notify_waiters();
         Ok(())
     }
     /// One profile changed and the registry written.
@@ -1075,25 +1085,62 @@ impl Accounts {
             Err(None) => { let mut s = self.snapshot(); s["error"] = json!(GENERIC); s }
         }
     }
+    /// Kick off single-flight background status checks for any saved profiles still in
+    /// `unchecked` (or `expired` with `checked_at == 0`) without blocking the caller.
+    /// Returns the number of profiles newly scheduled.
+    pub fn spawn_reverify_unchecked(self: &Arc<Self>) -> usize {
+        let todo: Vec<String> = {
+            let mut g = self.inner.lock().unwrap();
+            if !g.load_error.is_empty() { return 0; }
+            let ids: Vec<String> = g.profiles.iter()
+                .filter(|p| {
+                    (p.state == "unchecked" || (p.state == "expired" && p.checked_at == 0))
+                        && !g.jobs.contains_key(&p.id)
+                        && !g.reverify.contains(&p.id)
+                })
+                .map(|p| p.id.clone())
+                .collect();
+            for id in &ids {
+                g.reverify.insert(id.clone());
+            }
+            ids
+        };
+        let count = todo.len();
+        if count == 0 { return 0; }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            let mut g = self.inner.lock().unwrap();
+            for id in &todo { g.reverify.remove(id); }
+            return 0;
+        };
+        struct ReverifyGuard { me: Arc<Accounts>, id: String }
+        impl Drop for ReverifyGuard {
+            fn drop(&mut self) {
+                self.me.inner.lock().unwrap().reverify.remove(&self.id);
+                self.me.rev_notify.notify_waiters();
+            }
+        }
+        let me = Arc::clone(self);
+        rt.spawn(async move {
+            let futs = todo.into_iter().map(|id| {
+                let me = Arc::clone(&me);
+                async move {
+                    let _guard = ReverifyGuard { me: Arc::clone(&me), id: id.clone() };
+                    let req = json!({"op":"status","profile":id});
+                    let _ = Box::pin(me.request_inner(&req)).await;
+                }
+            });
+            futures_util::future::join_all(futs).await;
+        });
+        count
+    }
+
     async fn request_inner(self: &Arc<Self>, r: &Value) -> Result<Value, Option<String>> {
         let op = r["op"].as_str().ok_or(None)?;
         { if !self.inner.lock().unwrap().load_error.is_empty() { return Err(None) } }
         if op == "list" {
-            // reverify saved profiles when the picker opens after a restart: initialization/status only, in parallel
-            let todo: Vec<String> = { let g = self.inner.lock().unwrap(); g.profiles.iter().filter(|p| (p.state == "unchecked" || p.state == "expired" && p.checked_at == 0) && !g.jobs.contains_key(&p.id)).map(|p| p.id.clone()).collect() };
-            if todo.len() == 1 {
-                let id = &todo[0];
-                let _ = Box::pin(self.request_inner(&json!({"op":"status","profile":id}))).await;
-            } else if todo.len() > 1 {
-                let futs = todo.into_iter().map(|id| {
-                    let me = Arc::clone(self);
-                    async move {
-                        let req = json!({"op":"status","profile":id});
-                        let _ = Box::pin(me.request_inner(&req)).await;
-                    }
-                });
-                futures_util::future::join_all(futs).await;
-            }
+            // Kick off concurrent single-flight background status checks for unchecked profiles
+            // instead of stalling `rpc.accounts {op: "list"}` on synchronous CLI subprocesses.
+            self.spawn_reverify_unchecked();
             return Ok(self.snapshot());
         }
         if op == "add" && r["kind"] == GATEWAY { return self.add_gateway(r).await }
@@ -1161,7 +1208,7 @@ impl Accounts {
                         // a dead login stays one to sign in again: the CLI no longer naming anyone does not make it a disconnect
                         // a gateway keeps who it is (its host) and says why: the reason never holds its key
                         Err(why) if p.kind == GATEWAY => { let _ = self.update(&pid, |slot| { slot.state = "disconnected".into(); slot.catalog = vec![]; slot.allowance = None; slot.message = label(&why); slot.expired_at = 0; }); }
-                        Err(_) => { let _ = self.update(&pid, |slot| { if after(&slot.state, Fact::NoLogin) == "expired" { return } slot.state = "disconnected".into(); slot.identity = json!({}); slot.catalog = vec![]; slot.allowance = None; slot.message = "Account status could not be verified.".into(); slot.expired_at = 0; }); }
+                        Err(_) => { let _ = self.update(&pid, |slot| { if after(&slot.state, Fact::NoLogin) == "expired" { slot.checked_at = now_s(); return } slot.state = "disconnected".into(); slot.identity = json!({}); slot.catalog = vec![]; slot.allowance = None; slot.message = "Account status could not be verified.".into(); slot.expired_at = 0; slot.checked_at = now_s(); }); }
                     }
                     Ok(())
                 }
@@ -2820,7 +2867,8 @@ for l in sys.stdin:
         std::fs::create_dir_all(root.join(&id).join(new_id())).unwrap(); // an attempt that saved nothing
         drop(a);
         let b = mgr(&h, &sd); assert_eq!(b.profile(&id).unwrap().store, newer, "the newest saved login");
-        let s = b.request(&json!({"op":"list"})).await; let p = prof(&s, &id);
+        let _ = b.request(&json!({"op":"list"})).await;
+        let s = until(&b, |s| prof(s, &id)["state"] == "connected").await; let p = prof(&s, &id);
         assert_eq!((p["state"].clone(), p["identity"]["email"].clone()), (json!("connected"), json!("c@example.com")), "{p}");
         let saved: Value = serde_json::from_str(&std::fs::read_to_string(root.join("profiles.json")).unwrap()).unwrap();
         assert_eq!(saved["profiles"].as_array().unwrap().iter().find(|x| x["id"] == id.as_str()).unwrap()["store"], json!(newer), "kept in the registry");
@@ -3095,17 +3143,29 @@ for l in sys.stdin:
         }
         let t0 = std::time::Instant::now();
         let snap = a.request(&json!({"op": "list"})).await;
-        let elapsed_ms = t0.elapsed().as_millis();
-        let profs = snap["profiles"].as_array().unwrap();
+        let list_elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+        assert!(list_elapsed_ms < 200.0, "op=list must return immediately without waiting on CLI subprocesses (took {list_elapsed_ms:.2}ms)");
+        assert_eq!(snap["profiles"].as_array().unwrap().len(), 3);
+        // Second overlapping list call must be single-flight (never duplicate status checks).
+        assert_eq!(a.spawn_reverify_unchecked(), 0);
+        let snap_done = until(&a, |s| {
+            s["profiles"].as_array().is_some_and(|ps| ps.len() == 3 && ps.iter().all(|p| p["state"] == "connected"))
+        }).await;
+        let bg_done_ms = t0.elapsed().as_secs_f64() * 1e3;
+        let profs = snap_done["profiles"].as_array().unwrap();
         assert_eq!(profs.len(), 3);
-        assert!(profs.iter().all(|p| p["state"] == "connected"), "all 3 profiles verified: {profs:?}");
+        assert!(profs.iter().all(|p| p["state"] == "connected"), "all 3 profiles verified in background: {profs:?}");
         let max_seen: usize = std::fs::read_dir(&overlap_dir).unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().ends_with(".seen"))
             .filter_map(|e| std::fs::read_to_string(e.path()).ok()?.trim().parse::<usize>().ok())
             .max()
             .unwrap_or(0);
-        assert!(max_seen >= 2, "expected concurrent reverification of profiles (max_seen={max_seen}, elapsed={elapsed_ms}ms)");
+        assert!(max_seen >= 2, "expected concurrent background reverification of profiles (max_seen={max_seen}, list_elapsed={list_elapsed_ms:.2}ms)");
+        eprintln!(
+            "BENCH rpc.accounts_list (3 unchecked profiles): list_return={list_elapsed_ms:.3}ms vs old_sync_wait={bg_done_ms:.1}ms ({:.0}x faster, max_concurrent={max_seen})",
+            bg_done_ms / list_elapsed_ms.max(1e-3),
+        );
         let _ = std::fs::remove_dir_all(&h);
     }
 

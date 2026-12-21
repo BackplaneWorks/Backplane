@@ -175,8 +175,25 @@ static REPO_REL_CACHE: OnceLock<RwLock<HashMap<String, (std::time::Instant, Stri
 static ORIGIN_CACHE: OnceLock<RwLock<HashMap<String, (std::time::Instant, String)>>> = OnceLock::new();
 static ROOTS_CACHE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ROOTS_WARM_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MISSING_ROOTS_PENDING: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+static MISSING_ROOTS_CALLBACKS: OnceLock<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>> = OnceLock::new();
+static MISSING_ROOTS_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Monotonic generation bumped whenever `ORIGIN_CACHE` or `REPO_REL_CACHE` inserts a new root or changes an existing value.
+std::thread_local! {
+    static NONBLOCKING_ROOTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// While held on the presenter thread, `origin_of_root`, `repo_rel_of_root`, and `origins_and_rels_of_roots`
+/// never perform synchronous disk/git-config reads on a cold cache miss; they return `""` while the
+/// single-flight background warmer populates the cache and calls back to redraw views if anything changed.
+pub struct NonblockingRootsGuard(bool);
+impl NonblockingRootsGuard {
+    pub fn enter() -> Self { Self(NONBLOCKING_ROOTS.with(|c| c.replace(true))) }
+}
+impl Drop for NonblockingRootsGuard {
+    fn drop(&mut self) { NONBLOCKING_ROOTS.with(|c| c.set(self.0)); }
+}
+
+/// Monotonic generation bumped whenever `ORIGIN_CACHE` or `REPO_REL_CACHE` inserts a non-empty root or changes an existing value.
 pub fn roots_cache_gen() -> u64 { ROOTS_CACHE_GEN.load(std::sync::atomic::Ordering::Relaxed) }
 
 fn compute_repo_rel(root: &str) -> String {
@@ -192,11 +209,12 @@ pub fn repo_rel_of_root(root: &str) -> String {
     if root.is_empty() { return String::new() }
     let c = REPO_REL_CACHE.get_or_init(Default::default);
     if let Some((_, r)) = c.read().unwrap().get(root) { return r.clone() }
+    if NONBLOCKING_ROOTS.with(|nb| nb.get()) { return String::new() }
     let r = compute_repo_rel(root);
     let changed = {
         let mut w = c.write().unwrap();
         let prev = w.insert(root.to_string(), (std::time::Instant::now(), r.clone()));
-        prev.map_or(true, |(_, old)| old != r)
+        prev.map_or(!r.is_empty(), |(_, old)| old != r)
     };
     if changed { ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
     r
@@ -231,7 +249,7 @@ fn warm_project_roots_inner(roots: &[String]) -> bool {
         let mut w = oc.write().unwrap();
         for (r, v) in updates {
             let prev = w.insert(r, (now, v.clone()));
-            if prev.map_or(true, |(_, old)| old != v) { changed = true; }
+            if prev.map_or(!v.is_empty(), |(_, old)| old != v) { changed = true; }
         }
     }
     if !due_rels.is_empty() {
@@ -240,7 +258,7 @@ fn warm_project_roots_inner(roots: &[String]) -> bool {
         let mut w = rc.write().unwrap();
         for (r, v) in updates {
             let prev = w.insert(r, (now, v.clone()));
-            if prev.map_or(true, |(_, old)| old != v) { changed = true; }
+            if prev.map_or(!v.is_empty(), |(_, old)| old != v) { changed = true; }
         }
     }
     if changed {
@@ -265,9 +283,9 @@ pub fn missing_project_roots<'a>(roots: impl IntoIterator<Item = &'a str>) -> Ve
 }
 /// Synchronously populate `ORIGIN_CACHE` and `REPO_REL_CACHE` only for roots currently absent from
 /// those caches (leaving expired entries to stale-while-revalidate `warm_project_roots_async`).
-/// Intended to be called off `state.read` before `present.recent.join` / `present.timeline`.
-pub fn warm_missing_roots(roots: &[String]) {
-    if roots.is_empty() { return }
+/// Returns `true` iff any cached origin or repo_rel differed from the cold-miss default (`""`).
+fn warm_missing_roots_inner(roots: &[String]) -> bool {
+    if roots.is_empty() { return false }
     let oc = ORIGIN_CACHE.get_or_init(Default::default);
     let rc = REPO_REL_CACHE.get_or_init(Default::default);
     let missing_origins: Vec<String> = {
@@ -285,7 +303,7 @@ pub fn warm_missing_roots(roots: &[String]) {
         let mut w = oc.write().unwrap();
         for (r, v) in updates {
             let prev = w.insert(r, (now, v.clone()));
-            if prev.map_or(true, |(_, old)| old != v) { changed = true; }
+            if prev.map_or(!v.is_empty(), |(_, old)| old != v) { changed = true; }
         }
     }
     if !missing_rels.is_empty() {
@@ -294,15 +312,77 @@ pub fn warm_missing_roots(roots: &[String]) {
         let mut w = rc.write().unwrap();
         for (r, v) in updates {
             let prev = w.insert(r, (now, v.clone()));
-            if prev.map_or(true, |(_, old)| old != v) { changed = true; }
+            if prev.map_or(!v.is_empty(), |(_, old)| old != v) { changed = true; }
         }
     }
     if changed {
         ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+    changed
+}
+pub fn warm_missing_roots(roots: &[String]) {
+    let _ = warm_missing_roots_inner(roots);
+}
+/// Non-blocking single-flight warmer for cold-miss project roots: coalesces pending roots onto one
+/// background worker and invokes `on_changed` when any newly discovered origin or repo_rel is non-empty.
+pub fn warm_missing_roots_async_then(roots: Vec<String>, on_changed: impl FnOnce() + Send + 'static) {
+    if roots.is_empty() { return }
+    {
+        let mut pending = MISSING_ROOTS_PENDING.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        for r in roots {
+            if !r.is_empty() { pending.insert(r); }
+        }
+    }
+    {
+        let mut cbs = MISSING_ROOTS_CALLBACKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+        if cbs.len() < 8 { cbs.push(Box::new(on_changed)); }
+    }
+    if MISSING_ROOTS_INFLIGHT.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_err() {
+        return;
+    }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) { MISSING_ROOTS_INFLIGHT.store(false, std::sync::atomic::Ordering::Release); }
+    }
+    let work = move || {
+        let mut _guard = Some(Reset);
+        let mut any_changed = false;
+        loop {
+            let batch: Vec<String> = {
+                let mut p = MISSING_ROOTS_PENDING.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+                p.drain().collect()
+            };
+            if batch.is_empty() {
+                drop(_guard.take());
+                let more = !MISSING_ROOTS_PENDING.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                if more && MISSING_ROOTS_INFLIGHT.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_ok() {
+                    _guard = Some(Reset);
+                    continue;
+                }
+                break;
+            }
+            if warm_missing_roots_inner(&batch) { any_changed = true; }
+        }
+        let cbs: Vec<Box<dyn FnOnce() + Send>> = {
+            let mut g = MISSING_ROOTS_CALLBACKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *g)
+        };
+        if any_changed {
+            for cb in cbs { cb(); }
+        }
+    };
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        h.spawn_blocking(work);
+    } else {
+        std::thread::spawn(work);
+    }
 }
 /// Stale-while-revalidate background refresh of `origin_of_root` / `repo_rel_of_root` for `roots`, guarded by `ROOTS_WARM_INFLIGHT`.
 pub fn warm_project_roots_async(roots: Vec<String>) {
+    warm_project_roots_async_then(roots, || {});
+}
+/// Like `warm_project_roots_async`, invoking `on_changed` if any refreshed origin or repo_rel changed.
+pub fn warm_project_roots_async_then(roots: Vec<String>, on_changed: impl FnOnce() + Send + 'static) {
     if roots.is_empty() { return }
     if ROOTS_WARM_INFLIGHT.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_err() {
         return;
@@ -313,7 +393,9 @@ pub fn warm_project_roots_async(roots: Vec<String>) {
     }
     let work = move || {
         let _guard = Reset;
-        warm_project_roots(&roots);
+        if warm_project_roots_inner(&roots) {
+            on_changed();
+        }
     };
     if let Ok(h) = tokio::runtime::Handle::try_current() {
         h.spawn_blocking(work);
@@ -340,10 +422,11 @@ pub fn origins_and_rels_of_roots(roots: &[&str]) -> HashMap<String, (String, Str
             if let Some((_, rel)) = rc.get(*r) { rels[i] = Some(rel.clone()); }
         }
     }
+    let nb = NONBLOCKING_ROOTS.with(|c| c.get());
     let mut out = HashMap::with_capacity(roots.len());
     for (i, r) in roots.iter().enumerate() {
-        let o = origins[i].take().unwrap_or_else(|| origin_of_root(r));
-        let rel = rels[i].take().unwrap_or_else(|| repo_rel_of_root(r));
+        let o = origins[i].take().unwrap_or_else(|| if nb { String::new() } else { origin_of_root(r) });
+        let rel = rels[i].take().unwrap_or_else(|| if nb { String::new() } else { repo_rel_of_root(r) });
         out.insert((*r).to_string(), (o, rel));
     }
     out
@@ -419,11 +502,12 @@ pub fn origin_of_root(root: &str) -> String {
     if root.is_empty() { return String::new() }
     let c = ORIGIN_CACHE.get_or_init(Default::default);
     if let Some((_, o)) = c.read().unwrap().get(root) { return o.clone() }
+    if NONBLOCKING_ROOTS.with(|nb| nb.get()) { return String::new() }
     let o = compute_origin(root);
     let changed = {
         let mut w = c.write().unwrap();
         let prev = w.insert(root.to_string(), (std::time::Instant::now(), o.clone()));
-        prev.map_or(true, |(_, old)| old != o)
+        prev.map_or(!o.is_empty(), |(_, old)| old != o)
     };
     if changed { ROOTS_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
     o
