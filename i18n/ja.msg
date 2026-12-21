@@ -6833,3 +6833,7 @@ mobile.kicad.code.detail = エージェントがサンドボックス内の Java
 mobile.kicad.code.linux = 対応する Linux ハブが必要です。
 mobile.kicad.code.load = 設定を読み込めませんでした。
 mobile.kicad.code.save = 設定を保存できませんでした。
+
+project.create = 新規プロジェクト
+project.create.menu = 新規プロジェクト…
+project.create.detail = フォルダーを開くかリポジトリをクローン

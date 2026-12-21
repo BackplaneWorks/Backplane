@@ -1439,6 +1439,13 @@ impl Render for Backplane {
         self.term_script(window, cx);
         self.find_seek(window);
         crate::screens::settings::land(self, window, cx);
+        // The picker keeps its input for next time. A detached focus handle
+        // would swallow app shortcuts after Escape or a click on Cancel.
+        if !self.data["folders"].is_object()
+            && self.screens.projects.folder.as_ref().is_some_and(|e| e.focus_handle(cx).is_focused(window))
+        {
+            self.screens.root_focus.focus(window);
+        }
         let mut focused_backplane = false;
         if self.want_focus && self.screens.pad.is_none() { self.want_focus = false; self.input.focus_handle(cx).focus(window); focused_backplane = true; }
         if std::mem::take(&mut self.screens.acct.script_menu) { self.combo_account(window, cx); }
@@ -2067,7 +2074,17 @@ impl Render for Backplane {
                 .child(div().relative().min_w_0().flex().items_center().gap_2().child(crate::screens::head::measure(cx, self.screens.head.left.clone()))
                     .child(div().relative().size(px(18.)).child(art::logo(light, 18., "logo"))
                         .child(div().absolute().right(px(-2.)).bottom(px(-1.)).size(px(6.)).bg(if waiting { c("accent") } else if connected { c("ok") } else { c("bad") })))
-                    .child(div().font_weight(FontWeight::BOLD).child("Backplane"))
+                    .child(div().id("app-menu").flex().flex_none().items_center().gap_1().cursor_pointer().hover(|s| s.bg(c("raise")))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            use crate::screens::ctxmenu::item;
+                            /* i18n-ok: menu labels translated by ctxmenu */ let items = vec![
+                                item("New Project…", "local:new-project", &crate::keys::hint(&this.local, "new-project"), false),
+                                item("New chat", "local:new-chat", &crate::keys::hint(&this.local, "new-chat"), false),
+                            ];
+                            this.ctx_open(point(px(10.), crate::scale::tpx(35.)), items, cx);
+                        }))
+                        .child(div().font_weight(FontWeight::BOLD).child("Backplane")).child(ic(light, "chevron-down", 12., "dim")))
                     /* i18n-ok: UI automation identifier */ .when(self.screens.streamer.why.is_none(), |d| d.child(with_rect(div().id("streamer-off"), || "ui:Streamer mode".to_string())
                         .flex().items_center().justify_center().size(px(22.)).cursor_pointer().hover(|h| h.bg(c("raise")))
                         .tooltip(crate::keys::tip("Streamer mode: hide emails, paths and machine names", &crate::keys::hint(&self.local, "streamer"), light))
@@ -2133,13 +2150,20 @@ impl Render for Backplane {
                 // folded: the 44 px strip, its unfold chevron where the fold chevron is (screens/siderow.rs)
                 .when(!side_shown && !kscreen && !sc_full, |d| d.child(div().id("side-strip").w(px(44.)).h_full().flex_shrink_0().overflow_hidden().bg(c("bg")).border_r_1().border_color(c("rule")).flex().flex_col().children(self.side_strip(cx, light))))
                 .child(div().w(px(if side_shown { self.local.sidebar_px as f32 } else { 0. })).overflow_hidden().h_full().flex_shrink_0().relative().child(art::probe("sidebar")).children(crate::perf::mark("sidebar")).bg(c("bg")).when(side_shown, |d| d.border_r_1()).border_color(c("rule")).flex().flex_col()
-                    // the first row: fold, the machine (the hub picker), New chat (a thread in no project; its key is in the tip) and Add project;
+                    // the first row: fold, the machine (the hub picker), New chat (a thread in no project; its key is in the tip) and the New Project action below;
                     // under it the search box, the sidebar's whole width
                     .child({
                         /* i18n-ok: ctl labels and ui: ids the drivers press */ let lead = with_rect(div().id("fold-sidebar"), || "ui:Fold sidebar".to_string()).cursor_pointer().tooltip(crate::keys::tip("Fold the sidebar", &crate::keys::hint(&self.local, "sidebar"), light)).child(ic(light, "chevron-left", 16., "dim")).on_click(cx.listener(|this, _, _, cx| this.side_flip(cx))).into_any_element();
                         /* i18n-ok: a ui: id the drivers press; the tip is drawn through tr */ let chat = with_rect(div().id("new-chat"), || "ui:New chat".to_string()).cursor_pointer().tooltip(crate::keys::tip("New chat (no project)", &crate::keys::hint(&self.local, "new-chat"), light)).on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))).child(ic(light, "square-pen", 15., "dim")).into_any_element();
-                        /* i18n-ok: a ui: id the drivers press; the tip is drawn through tr */ let add = with_rect(div().id("add-project"), || "ui:Add project".to_string()).cursor_pointer().tooltip(crate::keys::tip("Add project", "", light)).on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(crate::screens::projects::open_cmd()); cx.notify(); })).child(ic(light, "plus", 16., "dim")).into_any_element();
-                        crate::screens::hubpick::picker(self, cx, light, &mut ctl, lead, vec![chat, add]) })
+                        crate::screens::hubpick::picker(self, cx, light, &mut ctl, lead, vec![chat]) })
+                    /* i18n-ok: keep the existing driver id */ .child(with_rect(div().id("add-project"), || "ui:Add project".to_string())
+                        .mx(px(10.)).px_2().h(crate::scale::tpx(28.)).flex_none().flex().items_center().gap_2()
+                        .cursor_pointer().border_1().border_color(c("line")).bg(c("panel")).hover(|s| s.bg(c("raise")))
+                        .tooltip(crate::keys::tip("New Project", &crate::keys::hint(&self.local, "new-project"), light))
+                        .on_click(cx.listener(|this, _, _, cx| this.new_project(cx)))
+                        .child(ic(light, "folder-plus", 15., "accent"))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(crate::scale::tpx(12.)).child(trs("New Project")))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_right().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(crate::keys::hint(&self.local, "new-project"))))
                     .child(div().flex().items_center().h(crate::scale::tpx(crate::screens::siderow::FOLD_ROW)).px(px(10.)).child(crate::screens::projects::search_box(cx, light, &self.screens.projects, &self.data, &mut ctl)))
                     // linked machines: All, this one, each other one (the hub filters the list below)
                     .children(crate::screens::machines::switch(cx, light, &self.data["machines"], &mut ctl))

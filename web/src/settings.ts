@@ -1266,7 +1266,10 @@ export class SettingsModal {
       case "voice":
         this.renderRingPage(frag);
         break;
-      case "keybinds": frag.append(keybindPage()); break;
+      case "keybinds": frag.append(keybindPage({
+        title: t("project.create", "New Project"),
+        detail: t("project.create.detail", "Open a folder or clone a repository"),
+      })); break;
       case "labs": {
         const available = this.hubLimits.kicadCodeSupported === true;
         const note = this.limitsError || (this.limitsLoading ? "Loading…" : available

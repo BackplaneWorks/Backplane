@@ -6810,3 +6810,7 @@ mobile.kicad.code.detail = Let agents use sandboxed JavaScript to inspect KiCad 
 mobile.kicad.code.linux = Requires a supported Linux hub.
 mobile.kicad.code.load = Could not load setting.
 mobile.kicad.code.save = Could not save setting.
+
+project.create = New Project
+project.create.menu = New Project…
+project.create.detail = Open a folder or clone a repository

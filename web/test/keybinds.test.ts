@@ -69,3 +69,8 @@ test("literal minus and Mac editor shortcuts stay in editor syntax", () => {
     ),
   ).toBe(true);
 });
+
+test("Option characters still match a Command shortcut", () => {
+  const key = { key: "π", code: "KeyP", metaKey: true, altKey: true } as KeyboardEvent;
+  expect(matchesKey(key, "new-project", "super-alt-p")).toBe(true);
+});

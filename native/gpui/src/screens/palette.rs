@@ -9,7 +9,7 @@ use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Do { AddBeside, /** the viewer's own window (detach.rs): out, back, or to the front */ Viewer(String), Rail(String, String), SolidCraft(String), Thread(String), /** a message found by what it says: its thread and the message */ Message(String, String), Action(String, String), Settings, Sidebar, Models, Prev, Next, /** back or forward through the places this window showed (navhist.rs) */ Back, Forward, Uber, Shortcuts, /** streamer mode on or off (streamer.rs) */ Streamer, Hub(String),
-    /** the sidebar's "Add project" (the hub's folder picker) */ AddProject, /** Find across threads (Ctrl+Shift+F) */ FindAll, /** the sidebar's filter, focused */ Filter, /** the Improvements panel */ Improvements, /** Plan mode's next setting (Shift+Tab) */ PlanMode,
+    /** the sidebar's "New Project" (the hub's folder picker) */ AddProject, /** Find across threads (Ctrl+Shift+F) */ FindAll, /** the sidebar's filter, focused */ Filter, /** the Improvements panel */ Improvements, /** Plan mode's next setting (Shift+Tab) */ PlanMode,
     /** dev-profile builds only: the profiler HUD up or down (devprof.rs) */ #[cfg(feature = "dev-profile")] DevHud,
     /** a Settings page (the hub's `settingsPages`, or this app's own: `@accounts`, `@hubs`, `@keys`) and the other words it is found by, lowercase */ SettingsPage(String, String) }
 #[derive(Clone, Debug, PartialEq)]
@@ -19,7 +19,7 @@ pub fn shortcut(it: &Item, current: &str, l: &crate::local::Local) -> String {
     let id = match &it.what {
         Do::Rail(id, key) => return crate::ui::rail_hint(l, id, key),
         Do::Action(a, v) => crate::keys::id_for(a, v, current),
-        Do::Sidebar => "sidebar", Do::Models => "models", Do::Prev => "prev", Do::Next => "next", Do::Back => "back", Do::Forward => "forward", Do::Uber => "uber", Do::FindAll => "search", Do::Viewer(a) if a == "dock" || a == "popout" => "viewer-window", _ => "",
+        Do::AddProject => "new-project", Do::Sidebar => "sidebar", Do::Models => "models", Do::Prev => "prev", Do::Next => "next", Do::Back => "back", Do::Forward => "forward", Do::Uber => "uber", Do::FindAll => "search", Do::Viewer(a) if a == "dock" || a == "popout" => "viewer-window", _ => "",
     };
     if id.is_empty() { String::new() } else { crate::keys::hint(l, id) }
 }
@@ -87,7 +87,7 @@ pub fn rank(label: &str, q: &str) -> u8 {
 fn also(what: &Do) -> &'static str {
     match what {
         Do::Shortcuts => "keys help hotkeys", Do::Settings => "preferences options", Do::Streamer => "privacy", Do::FindAll | Do::Filter => "search", // i18n-ok: search words the box matches, never drawn
-        Do::AddProject => "clone git open folder new", Do::Improvements => "feedback bug report idea", // i18n-ok: search words the box matches, never drawn
+        Do::AddProject => "add project clone git open folder new", Do::Improvements => "feedback bug report idea", // i18n-ok: search words the box matches, never drawn
         Do::Action(a, _) if a == "bot-new" || a == "room-new" => "create add", Do::Action(a, _) if a == "swarm-new" => "agents group team", // i18n-ok: search words the box matches, never drawn
         Do::PlanMode => "plan first", _ => "", // i18n-ok: search words the box matches, never drawn
     }
@@ -173,7 +173,7 @@ fn items(data: &Value, can_embed: bool) -> Vec<Item> {
     v.push(Item { label: trs("Fold or unfold the sidebar"), place: String::new(), kind: "action", what: Do::Sidebar, row: Value::Null });
     /* i18n-ok: a developer-only command, never in a nightly or release */ #[cfg(feature = "dev-profile")] v.push(Item { label: "Dev profiler HUD (dev-profile)".into(), place: crate::keys::show(crate::devprof::HUD_KEY, cfg!(target_os = "macos")), kind: "action", what: Do::DevHud, row: Value::Null });
     // the window's own buttons (the sidebar's +, the top bar's), so the box can do what they do
-    for (label, what) in [(trs("New bot"), Do::Action("bot-new".into(), String::new())), (trs("New room"), Do::Action("room-new".into(), String::new())), (trs("Add project"), Do::AddProject),
+    for (label, what) in [(trs("New bot"), Do::Action("bot-new".into(), String::new())), (trs("New room"), Do::Action("room-new".into(), String::new())), (trs("New Project"), Do::AddProject),
         (trs("Find in all threads"), Do::FindAll), (trs("Filter projects and threads"), Do::Filter), (trs("Improvements"), Do::Improvements)] { v.push(Item { label, place: String::new(), kind: "action", what, row: Value::Null }); }
     // always here, whatever the hub sends or fails to send: these do not go through it (hubbar.rs)
     for a in ["restart", "safe", "rollback"] { v.push(Item { label: trs(super::hubbar::label_of(a)), place: String::new(), kind: "action", what: Do::Hub(a.into()), row: Value::Null }); }
@@ -414,7 +414,7 @@ impl Backplane {
             Do::Shortcuts => self.keysheet_toggle(cx),
             Do::Streamer => self.streamer_toggle(cx),
             Do::Hub(a) => self.hub_click(&a, cx),
-            Do::AddProject => { let _ = self.tx.try_send(super::projects::open_cmd()); }
+            Do::AddProject => self.new_project(cx),
             // the box again, finding what was said: the first opening's loan ends first (the new one lends again when KiCad just had the keys)
             Do::FindAll => { self.kicad_release(cx); self.want_focus = false; self.palette_open_find(cx); return }
             Do::Filter => self.focus_search(cx),
@@ -569,7 +569,7 @@ mod tests {
     }
     #[test] fn commands_are_found_by_the_words_people_look_for() {
         let all = items(&data(), true);
-        assert_eq!(found(all.clone(), "clone", 10)[0].label, "Add project");
+        assert_eq!(found(all.clone(), "clone", 10)[0].label, "New Project");
         let r = found(all.clone(), "search", 10);
         assert!(r.iter().any(|i| i.label == "Find in all threads") && !r.iter().any(|i| i.what == Do::Streamer), "{r:?}");
         assert_eq!(found(all.clone(), "room", 10)[0].label, "New room");
@@ -668,7 +668,7 @@ mod tests {
         let l = listed(&d, &Palette::default());
         let first: Vec<Do> = found(items(&d, false), "", 10).into_iter().map(|i| i.what).collect();
         assert_eq!(l[..10].iter().map(|i| i.what.clone()).collect::<Vec<_>>(), first, "Ctrl+K Enter goes where it went");
-        for c in ["Settings", "Keyboard shortcuts", "New bot", "Add project"] { assert_eq!(l.iter().filter(|i| i.label == c).count(), 1, "{c}"); }
+        for c in ["Settings", "Keyboard shortcuts", "New bot", "New Project"] { assert_eq!(l.iter().filter(|i| i.label == c).count(), 1, "{c}"); }
         assert!(l[10..].iter().all(|i| i.kind != "thread"), "threads past ten are the sidebar's");
         assert!(listed(&d, &Palette { q: "set".into(), ..Default::default() }).len() <= 10);
     }
