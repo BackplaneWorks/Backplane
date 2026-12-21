@@ -261,6 +261,20 @@ function formatTime24(ms: number): string {
 
 export const FOLD_DETAIL_MAX = 4000;
 
+// Same bounded wrap estimate as the native clients, without forcing layout.
+function detailLines(text: string): number {
+  let lines = 1, column = 0;
+  for (const c of text) {
+    if (c === "\n") { lines++; column = 0; }
+    else {
+      if (column === 64) { lines++; column = 0; }
+      column++;
+    }
+    if (lines >= 8) break;
+  }
+  return lines;
+}
+
 /** Whether an entry is a mid-turn steer note (PR #1807 / present/thread.rs `is_steer`). */
 export function isSteerEntry(entry: EntryItem): boolean {
   if (entry.kind !== "note") return false;
@@ -2677,6 +2691,27 @@ export class ChatView {
     const headBtn = existing?.querySelector<HTMLButtonElement>(".bp-tool-fold-head") ?? document.createElement("button");
     const caret = existing?.querySelector<HTMLElement>(".bp-tool-fold-caret") ?? document.createElement("span");
     const lbl = existing?.querySelector<HTMLElement>(".bp-tool-fold-lbl") ?? document.createElement("span");
+    const toggle = (fromBottom: boolean) => {
+      const key = `fold:${firstId}`;
+      const index = this.rowIndices.get(key) ?? -1;
+      const top = this.scrollEl.scrollTop;
+      if (this.openFolds.has(firstId)) this.openFolds.delete(firstId);
+      else this.openFolds.add(firstId);
+      this.rowHeights.delete(key);
+      this.heightIndex = undefined;
+      if (fromBottom) {
+        // Recompute the virtual window around the summary, not a stale
+        // scrollTop that may now be thousands of rows past the drawer.
+        const offset = (art.getBoundingClientRect?.().top ?? 0) - (this.scrollEl.getBoundingClientRect?.().top ?? 0);
+        this.reconcileWindow(false, index, {
+          key, mode: "dom", fallbackKeys: [], viewportOffset: Math.max(0, offset), offsetInRow: 0,
+        }, Math.max(0, top + Math.min(0, offset)));
+        headBtn.focus?.({ preventScroll: true });
+      } else {
+        this.reconcileWindow(false);
+        this.scrollEl.scrollTop = top;
+      }
+    };
     if (!existing) {
       art.className = "bp-entry bp-entry-fold";
       art.setAttribute("data-entry-id", `fold:${firstId}`);
@@ -2687,15 +2722,7 @@ export class ChatView {
       caret.className = "bp-tool-fold-caret";
       lbl.className = "bp-tool-fold-lbl";
       headBtn.append(caret, lbl);
-      headBtn.addEventListener("click", () => {
-        if (this.openFolds.has(firstId)) this.openFolds.delete(firstId);
-        else this.openFolds.add(firstId);
-        this.rowHeights.delete(`fold:${firstId}`);
-        this.heightIndex = undefined;
-        const top = this.scrollEl.scrollTop;
-        this.reconcileWindow(false);
-        this.scrollEl.scrollTop = top;
-      });
+      headBtn.addEventListener("click", () => toggle(false));
       box.appendChild(headBtn);
       art.appendChild(box);
     }
@@ -2703,13 +2730,15 @@ export class ChatView {
     caret.textContent = isOpen ? "▾" : "▸";
     lbl.textContent = foldLabel(summary);
     const previous = box.querySelector<HTMLElement>(".bp-tool-fold-list");
-    if (!isOpen) previous?.remove();
+    const footer = box.querySelector<HTMLButtonElement>(".bp-tool-fold-collapse");
+    if (!isOpen) { previous?.remove(); footer?.remove(); }
 
     // Lazily mount the run's full rows only when expanded (PR #1807 parity)
     if (isOpen) {
       const list = previous ?? document.createElement("div");
       list.className = "bp-tool-fold-list";
       list.setAttribute("data-testid", `tool-fold-list-${firstId}`);
+      let lines = 0;
       for (const [index, item] of run.entries()) {
         const thought = isThought(item);
         const steer = !thought && isSteerEntry(item);
@@ -2732,6 +2761,7 @@ export class ChatView {
           : item.kind === "step"
             ? item.label || item.text || ""
             : item.text || item.tool?.summary || "";
+        if (run.length < 5 && lines < 8) lines += detailLines(rawDetail);
         const detail = old?.querySelector<HTMLElement>(".bp-tool-fold-detail") ?? document.createElement("div");
         detail.className = "bp-tool-fold-detail";
         if (thought) {
@@ -2757,6 +2787,20 @@ export class ChatView {
       }
       while (list.childNodes.length > run.length) list.removeChild(list.childNodes[run.length]);
       if (!previous) box.appendChild(list);
+      if (run.length < 5 && lines < 8) footer?.remove();
+      else if (!footer) {
+        const close = document.createElement("button");
+        close.type = "button";
+        close.className = "bp-tool-fold-collapse";
+        close.setAttribute("data-testid", `tool-collapse-${firstId}`);
+        const up = document.createElement("span");
+        up.className = "bp-tool-fold-caret";
+        up.setAttribute("aria-hidden", "true");
+        up.textContent = "▴";
+        close.append(up, t("gpui.c.term.collapse", "Collapse"));
+        close.addEventListener("click", () => toggle(true));
+        box.appendChild(close);
+      }
     }
     return art;
   }

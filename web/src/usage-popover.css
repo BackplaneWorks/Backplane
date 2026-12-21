@@ -745,7 +745,8 @@
   gap: 4px;
   margin: 2px 0;
 }
-.bp-tool-fold-head {
+.bp-tool-fold-head,
+.bp-tool-fold-collapse {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -760,7 +761,8 @@
   width: fit-content;
   max-width: 100%;
 }
-.bp-tool-fold-head:hover {
+.bp-tool-fold-head:hover,
+.bp-tool-fold-collapse:hover {
   background: var(--raise);
   color: var(--text);
 }

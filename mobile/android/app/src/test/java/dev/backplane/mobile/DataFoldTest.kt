@@ -10,6 +10,18 @@ class DataFoldTest {
 
     private fun thought(id: String, text: String = "Checking") = DEntry(id, "note", text, 1, tone = "thinking", folds = true)
 
+    @Test fun bottomCollapseOnlyForLongContentAndClosesOnlyItsOwnRun() {
+        val four = (1..4).map { tool(it.toString()) }
+        assertEquals(false, DataFold.needsCollapse(four))
+        assertEquals(true, DataFold.needsCollapse(four + thought("5")))
+        assertEquals(false, DataFold.needsCollapse(listOf(thought("6", "x".repeat(500)))))
+        assertEquals(7, DataFold.detailLines("x".repeat(448)))
+        assertEquals(8, DataFold.detailLines("x".repeat(449)))
+        assertEquals(8, DataFold.detailLines("a\nb\nc\nd\ne\nf\ng\nh"))
+        val open = setOf("1", "thought:1", "other")
+        assertEquals(setOf("thought:1", "other"), DataFold.toggle(open, "1"))
+    }
+
     @Test fun streamingActivityAcrossInternalTurnsKeepsOneStableDrawer() {
         val mixed = listOf(thought("a"), tool("b"), thought("c"), tool("d"),
             DEntry("blank", "assistant", " ", 4), DEntry("hidden", "user", "resume", 5, agentOnly = true),

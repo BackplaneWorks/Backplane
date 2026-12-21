@@ -11,6 +11,28 @@ sealed interface DRow {
 }
 
 object DataFold {
+    // Same estimate as desktop and Web. Tool previews show up to three
+    // lines and closed thoughts one. Expanded details get their own footer.
+    fun detailLines(text: String): Int {
+        var lines = 1
+        var column = 0
+        for (c in text) {
+            if (c.isLowSurrogate()) continue
+            if (c == '\n') { lines++; column = 0 }
+            else {
+                if (column == 64) { lines++; column = 0 }
+                column++
+            }
+            if (lines >= 8) break
+        }
+        return lines
+    }
+
+    fun needsCollapse(items: List<DEntry>) = items.size >= 5 ||
+        items.sumOf { if (isThought(it)) 1 else minOf(3, detailLines(it.text)) } >= 8
+
+    fun toggle(open: Set<String>, key: String) = if (key in open) open - key else open + key
+
     fun isThought(e: DEntry) = e.kind == "note" && (e.tone == "thinking" || (e.folds && e.tone.isEmpty()))
 
     private fun hasContent(e: DEntry) = e.ask != null || e.push != null || e.card.isNotEmpty() ||

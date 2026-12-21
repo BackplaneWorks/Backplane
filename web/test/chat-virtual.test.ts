@@ -211,6 +211,54 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     expect(listEl.querySelectorAll(".bp-tool-fold-row").length).toBe(7);
   });
 
+  test("a fifth activity adds one footer and closes only that drawer after a prepend", () => {
+    const { chat, listEl } = mountChat();
+    const heads = () => listEl.querySelectorAll(".bp-tool-fold-head");
+    const footer = () => listEl.querySelector(".bp-tool-fold-collapse");
+    chat.setThread({ id: "t1" } as any, [call("a"), thought("b"), call("c"), call("d"),
+      ...makeEntries(1), call("z")], false, null, null);
+    for (const head of heads()) head.dispatchEvent({ type: "click" });
+    expect(footer()).toBeNull();
+    chat.prependEntries([call("earlier")], false);
+    expect(footer().getAttribute("data-testid")).toBe("tool-collapse-earlier");
+    footer().dispatchEvent({ type: "click" });
+    expect(footer()).toBeNull();
+    expect(heads().map((h: any) => h.getAttribute("aria-expanded"))).toEqual(["false", "true"]);
+    expect(listEl.querySelectorAll(".bp-tool-fold-row").length).toBe(1);
+  });
+
+  test("a bottom close brings the offscreen summary back and returns keyboard focus", () => {
+    const { chat, listEl, scrollEl } = mountChat();
+    chat.setThread({ id: "t1" } as any, Array.from({ length: 70 }, (_, i) => call(String(i))), false, null, null);
+    const header = listEl.querySelector(".bp-tool-fold-head");
+    header.dispatchEvent({ type: "click" });
+    const row = listEl.querySelector(".bp-entry-fold");
+    let focused = false;
+    header.focus = () => { focused = true; };
+    scrollEl.scrollTop = 1500;
+    scrollEl.getBoundingClientRect = () => ({ top: 0, height: 800, bottom: 800 });
+    row.getBoundingClientRect = () => ({ top: 60 - scrollEl.scrollTop, height: 40 });
+    listEl.querySelector(".bp-tool-fold-collapse").dispatchEvent({ type: "click" });
+    expect(row.getBoundingClientRect().top).toBe(0);
+    expect(focused).toBe(true);
+    expect(header.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  test("one streaming detail gains and loses its footer at eight estimated lines", () => {
+    const { chat, listEl } = mountChat();
+    const tool = (text: string) => ({ ...call("a"), text });
+    chat.setThread({ id: "t1" } as any, [tool("x".repeat(448))], false, null, null);
+    const header = listEl.querySelector(".bp-tool-fold-head");
+    header.dispatchEvent({ type: "click" });
+    for (const text of ["x".repeat(449), "a\nb\nc\nd\ne\nf\ng\nh"]) {
+      expect(listEl.querySelector(".bp-tool-fold-collapse")).toBeNull();
+      chat.upsertEntry(tool(text));
+      expect(listEl.querySelectorAll(".bp-tool-fold-collapse").length).toBe(1);
+      chat.upsertEntry(tool("short"));
+    }
+    expect(listEl.querySelector(".bp-tool-fold-collapse")).toBeNull();
+  });
+
   test("messages, links, attachments, errors and question cards stay outside activity", () => {
     for (const boundary of [
       { kind: "user", text: "Proceed" },

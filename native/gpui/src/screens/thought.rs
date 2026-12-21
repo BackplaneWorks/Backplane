@@ -24,6 +24,19 @@ pub fn keyed(head: Stateful<Div>, key: &str, value: String, light: bool, cx: &mu
         .on_click(cx.listener(move |this, _, _, cx| { this.fold_click(value.clone()); cx.notify(); }))
 }
 
+pub(crate) fn collapse(controls: &mut Vec<CtlEntry>, cx: &mut Context<Backplane>, light: bool, e: &Value) -> Stateful<Div> {
+    let key = format!("collapse:{}", string(e, "id"));
+    let value = string(e, "value");
+    let label = crate::i18n::t("gpui.c.term.collapse");
+    controls.push(CtlEntry { id: key.clone(), label: label.to_string(), ctl: Ctl::Fold(value.clone()) });
+    let button = with_rect(div().id(SharedString::from(key.clone())), || key.clone())
+        .flex().items_center().gap_2().px_2().py_1().my_1().border_1().border_color(transparent_black())
+        .text_size(crate::scale::tpx(12.)).text_color(theme::color(light, "dim"))
+        .cursor_pointer().hover(|s| s.bg(theme::color(light, "raise")))
+        .child(ic(light, "chevron-up", 14., "dim")).child(label);
+    keyed(button, &key, value, light, cx)
+}
+
 /// The thought `e`; `body` its Markdown blocks once open (drawn by the timeline).
 pub fn row(controls: &mut Vec<CtlEntry>, cx: &mut Context<Backplane>, light: bool, e: &Value, body: Vec<AnyElement>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
@@ -41,6 +54,7 @@ pub fn row(controls: &mut Vec<CtlEntry>, cx: &mut Context<Backplane>, light: boo
         // the whole thought, a step in from the chevron, a line at its left so it reads as the agent's thinking and not its reply
         let mut b = with_rect(div().id(SharedString::from(format!("tb-{id}"))), || format!("think-body:{id}")).ml(px(10.)).pl_3().py_1().border_l_1().border_color(c("line")).flex().flex_col().gap_2().opacity(0.85);
         for el in body { b = b.child(el) }
+        if super::history::long_detail(text) { b = b.child(collapse(controls, cx, light, e)); }
         col = col.child(b);
     }
     col.into_any_element()
