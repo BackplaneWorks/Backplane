@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
@@ -1701,9 +1702,18 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             if (DataClient.older[id] != null) item("older") { Box(Modifier.fillMaxWidth().clickable { DataClient.loadOlder(id) }.padding(10.dp), contentAlignment = Alignment.Center) { DMono(Msg.android_load_earlier, dfaint) } }
             items(rows, key = { it.id }, contentType = { it is DRow.Fold }) { r ->
                 Box(Modifier.background(if (found == r.id) dcs.primary.copy(alpha = .16f) else Color.Transparent)) {
+                // Reset a deep offset in the shrinking lazy item on its next
+                // measure. Leave a header already on screen where it is.
+                val reveal: (Int) -> Unit = { offset ->
+                    val first = state.firstVisibleItemIndex
+                    if (state.layoutInfo.visibleItemsInfo.any { it.index == first && it.key == r.id } &&
+                        state.firstVisibleItemScrollOffset > offset) {
+                        state.requestScrollToItem(first, offset)
+                    }
+                }
                 when (r) {
-                    is DRow.Entry -> EntryRow(id, r.entry, goTo = { jump(it, true) }, reply = { DataClient.startReply(id, it) })
-                    is DRow.Fold -> FoldRow(id, r.fold, openRuns) { key -> openRuns = if (key in openRuns) openRuns - key else openRuns + key }
+                    is DRow.Entry -> EntryRow(id, r.entry, reveal = reveal, goTo = { jump(it, true) }, reply = { DataClient.startReply(id, it) })
+                    is DRow.Fold -> FoldRow(id, r.fold, openRuns, reveal) { key -> openRuns = DataFold.toggle(openRuns, key) }
                 }
                 }
             }
@@ -1875,20 +1885,38 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     }
 }
 
+@Composable
+private fun FoldCollapse(target: String, close: () -> Unit) {
+    Row(Modifier.heightIn(min = 40.dp).clickable(onClick = close).padding(horizontal = 8.dp)
+        .testTag("collapse.$target"), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Default.ExpandLess, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(15.dp))
+        Spacer(Modifier.width(8.dp))
+        DMono(Msg.gpui_c_term_collapse, dcs.onSurfaceVariant, 12)
+    }
+}
+
 /** A run of tool calls as one line (the desktop's fold row): a tap opens it, each call a line of its own. */
 @Composable
-private fun FoldRow(tid: String, f: DFold, openRuns: Set<String>, toggle: (String) -> Unit) {
+private fun FoldRow(tid: String, f: DFold, openRuns: Set<String>, reveal: (Int) -> Unit, toggle: (String) -> Unit) {
     val open = f.id in openRuns
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).clip(dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).clickable { toggle(f.id) }.padding(horizontal = 8.dp).testTag("fold.${f.id}"), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, if (open) Msg.common_hide else Msg.common_show, tint = dcs.onSurfaceVariant, modifier = Modifier.size(15.dp)); Spacer(Modifier.width(8.dp))
             DMono(Tr.t(f.label), dcs.onSurfaceVariant, 12)
         }
-        if (open) f.items.forEach { e ->
-            if (DataFold.isThought(e)) {
-                val key = "thought:${e.id}"
-                ThoughtRow(tid, e, key in openRuns) { toggle(key) }
-            } else ToolRow(e)
+        if (open) {
+            f.items.forEach { e ->
+                key(e.id) {
+                    var offset by remember { mutableIntStateOf(0) }
+                    Box(Modifier.onGloballyPositioned { offset = it.positionInParent().y.toInt() }) {
+                        if (DataFold.isThought(e)) {
+                            val key = "thought:${e.id}"
+                            ThoughtRow(tid, e, key in openRuns, { reveal(offset) }) { toggle(key) }
+                        } else ToolRow(e) { reveal(offset) }
+                    }
+                }
+            }
+            if (DataFold.needsCollapse(f.items)) FoldCollapse("fold:${f.id}") { toggle(f.id); reveal(0) }
         }
     }
 }
@@ -1901,7 +1929,7 @@ private fun threadAllowsRelativePaths(tid: String): Boolean {
 /** A thought the agent sent (data/1 `folds`, #1325): shut, its first line beside a chevron, as Settings' Show thinking says ("folded"); a tap opens the
  *  whole of it as Markdown and shuts it again. The desktop's screens/thought.rs. */
 @Composable
-private fun ThoughtRow(tid: String, e: DEntry, open: Boolean, toggle: () -> Unit) {
+private fun ThoughtRow(tid: String, e: DEntry, open: Boolean, reveal: () -> Unit, toggle: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp).testTag("thought.${e.id}")) {
         Row(Modifier.fillMaxWidth().heightIn(min = 32.dp).clickable(onClick = toggle).testTag("thought.head.${e.id}"), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, if (open) Msg.common_hide else Msg.common_show, tint = dfaint, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(6.dp))
@@ -1912,6 +1940,7 @@ private fun ThoughtRow(tid: String, e: DEntry, open: Boolean, toggle: () -> Unit
             Box(Modifier.width(1.dp).fillMaxHeight().background(dcs.outlineVariant)); Spacer(Modifier.width(10.dp))
             Box(Modifier.alpha(.85f).testTag("thought.body.${e.id}")) { MdText(e.text, thread = tid, copy = CopyLookup.of(e.copy, DataClient.has("copy"), false), allowRelativePaths = threadAllowsRelativePaths(tid)) }
         }
+        if (open && DataFold.detailLines(e.text) >= 8) FoldCollapse("thought:${e.id}") { toggle(); reveal() }
     }
 }
 
@@ -1919,20 +1948,25 @@ internal val LocalEditorNotices = staticCompositionLocalOf { SnackbarHostState()
 internal val LocalEditorThread = androidx.compose.runtime.staticCompositionLocalOf { "" }
 
 @Composable
-private fun ToolRow(e: DEntry) {
+private fun ToolRow(e: DEntry, reveal: () -> Unit) {
     var whole by remember(e.id) { mutableStateOf(false) }
     val step = e.kind == "step"
     val name = if (step) "" else e.tool?.name ?: "tool"
     val what = if (step) Tr.t(e.label.ifEmpty { "Design change" }) else if (e.tool?.summary.isNullOrEmpty()) "" else e.text
     // an Agent call opens its subagent's own view (feature subview); any other call shows all of itself
     val sub = e.tool?.sub.orEmpty().takeIf { it.isNotEmpty() && DataClient.has("subview") }; val openSub = LocalOpenSub.current
-    Row(Modifier.fillMaxWidth().clickable { if (sub != null) openSub(sub) else whole = !whole }.padding(start = 8.dp, top = 3.dp, bottom = 3.dp).testTag(if (sub != null) "tool.sub.$sub" else "tool.${e.id}"), verticalAlignment = Alignment.CenterVertically) {
-        if (name.isNotEmpty()) { Text(streamed(Tr.t(name)), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(8.dp)) }
-        Text(streamed(what), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = if (whole) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        if (LocalEditorThread.current.isNotEmpty() && name.lowercase() in setOf("edit","read","write","read_file","write_file") && what.isNotBlank() && !what.contains('\n')) {
-            EditorMenu(LocalEditorThread.current, what, link = true)
+    Column {
+        Row(Modifier.fillMaxWidth().clickable { if (sub != null) openSub(sub) else whole = !whole }.padding(start = 8.dp, top = 3.dp, bottom = 3.dp).testTag(if (sub != null) "tool.sub.$sub" else "tool.${e.id}"), verticalAlignment = Alignment.CenterVertically) {
+            if (name.isNotEmpty()) { Text(streamed(Tr.t(name)), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, fontWeight = FontWeight.Bold); Spacer(Modifier.width(8.dp)) }
+            Text(streamed(what), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp, maxLines = if (whole) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            if (LocalEditorThread.current.isNotEmpty() && name.lowercase() in setOf("edit","read","write","read_file","write_file") && what.isNotBlank() && !what.contains('\n')) {
+                EditorMenu(LocalEditorThread.current, what, link = true)
+            }
+            if (sub != null) { Spacer(Modifier.width(8.dp)); DMono(Msg.android_open, dcs.primary, 12); Icon(Icons.Default.ChevronRight, null, tint = dcs.primary, modifier = Modifier.size(14.dp)) }
         }
-        if (sub != null) { Spacer(Modifier.width(8.dp)); DMono(Msg.android_open, dcs.primary, 12); Icon(Icons.Default.ChevronRight, null, tint = dcs.primary, modifier = Modifier.size(14.dp)) }
+        if (whole && DataFold.detailLines(what) >= 8) {
+            Box(Modifier.padding(start = 14.dp)) { FoldCollapse("tool:${e.id}") { whole = false; reveal() } }
+        }
     }
 }
 
@@ -2027,7 +2061,7 @@ private fun DeleteMessageDialog(title: String, dismiss: () -> Unit, go: () -> Un
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply: (DReplyRef) -> Unit = {}) {
+private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (String) -> Unit = {}, reply: (DReplyRef) -> Unit = {}) {
     val rr = if (DataClient.has("reply")) ReplyDraft.of(e.id, e.kind, e.text, e.live) else null
     val replyLink: @Composable () -> Unit = { rr?.let { DMono(Msg.reply_action, dfaint, 11, Modifier.clickable { reply(it) }.testTag("thread.entry.reply")) } }
     // Delete message (feature `delete`): in the long-press menu of the person's and the agent's messages; the hub deletes it everywhere
@@ -2090,7 +2124,7 @@ private fun EntryRow(tid: String, e: DEntry, goTo: (String) -> Unit = {}, reply:
                     DropdownMenu(menu, { menu = false }) { ReplyMenuItems(e, rr, { menu = false }, reply, del) }
                 } }
         }
-        "tool", "step" -> Box(Modifier.padding(horizontal = 12.dp)) { ToolRow(e) }
+        "tool", "step" -> Box(Modifier.padding(horizontal = 12.dp)) { ToolRow(e) { reveal(0) } }
         "ask" -> AskCard(tid, e)
         "handoff" -> HandoffCard(tid, e)
         "term" -> if (e.term != null && termsOn()) TermCard(e)

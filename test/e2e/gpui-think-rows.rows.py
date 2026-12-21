@@ -34,3 +34,9 @@ if want('F27'):
     xin('key', 'space'); open_key = until(lambda: body() is not None, 10); pause(0.8); shot('f27-opened-by-space')
     click_ctl(tid); shut_click = until(lambda: body() is None, 10); pause(0.8); shot('f27-shut-by-click')
     log('F27c', shut_key and open_key and shut_click, 'with the keyboard on it Enter shut it %s and Space opened it %s; a click shut it again %s' % (shut_key, open_key, shut_click))
+    footer = 'collapse:fold:tk-th1'
+    shown = until(lambda: footer in ctrls(), 5)
+    shot('f27-footer')
+    clicked = shown and click_ctl(footer)
+    closed = clicked and until(lambda: drawer in ctrls() and footer not in ctrls() and think_id() is None, 10)
+    log('F27d', closed, 'the footer of the five-item run closes the same drawer and leaves its header visible')

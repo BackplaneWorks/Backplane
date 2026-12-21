@@ -1903,6 +1903,7 @@ struct DataThreadView: View {
     private var conversation: some View {
         ScrollViewReader { proxy in
             messageList
+                .environment(\.foldScroll, proxy)
                 .modifier(DStick(
                     atEnd: $atEnd,
                     userScrolling: $userScrolling,
@@ -2976,6 +2977,36 @@ private struct DInitialFillObserver: ViewModifier {
     }
 }
 
+private struct FoldScrollKey: EnvironmentKey {
+    static let defaultValue: ScrollViewProxy? = nil
+}
+private extension EnvironmentValues {
+    var foldScroll: ScrollViewProxy? {
+        get { self[FoldScrollKey.self] }
+        set { self[FoldScrollKey.self] = newValue }
+    }
+}
+
+private struct FoldCollapse: View {
+    let target: String
+    let close: () -> Void
+    @Environment(\.foldScroll) private var scroll
+
+    var body: some View {
+        Button {
+            close()
+            // Let the stack shrink first. With no anchor SwiftUI moves only
+            // far enough to reveal the summary if it was offscreen.
+            DispatchQueue.main.async { scroll?.scrollTo(target) }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.up").font(.system(size: 11)).frame(width: 12)
+                Text(Tr.k("gpui.c.term.collapse")).dui(13)
+            }.foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 10).frame(minHeight: 40).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("data.collapse." + target)
+    }
+}
+
 struct DataFoldRow: View {
     let client: DataClient
     let thread: String
@@ -2985,7 +3016,7 @@ struct DataFoldRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Button { openRuns.formSymmetricDifference([fold.id]) } label: {
+            Button { DataFold.toggle(fold.id, in: &openRuns) } label: {
                 HStack(spacing: 8) {
                     Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.dim).frame(width: 12)
                     Text(Tr.t(fold.label)).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
@@ -3003,6 +3034,9 @@ struct DataFoldRow: View {
                         ))
                     } else { DataToolRow(entry: e) }
                 }.padding(.leading, 8)
+                if DataFold.needsCollapse(fold.items) {
+                    FoldCollapse(target: "fold:" + fold.id) { DataFold.toggle(fold.id, in: &openRuns) }
+                }
             }
         }.accessibilityIdentifier("data.entry.tool")
     }
@@ -3035,8 +3069,11 @@ struct DataThoughtRow: View {
                 DataMarkdown(text: entry.text, thread: thread, entry: entry.id, images: [], copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), allowRelativePaths: dThreadAllowsRelativePaths(client, thread))
                     .opacity(0.85).padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.line).frame(width: 1) }.padding(.leading, 6)
                     .accessibilityIdentifier("data.thought.body")
+                if DataFold.detailLines(entry.text) >= 8 {
+                    FoldCollapse(target: "thought:" + entry.id) { open = false }.padding(.leading, 12)
+                }
             }
-        }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .contain).accessibilityIdentifier("data.entry.thought")
+        }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .contain).accessibilityIdentifier("data.entry.thought").id("thought:" + entry.id)
     }
 }
 
@@ -3058,14 +3095,19 @@ struct DataToolRow: View {
                 }.padding(.vertical, 3).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("data.tool.sub.\(sub)")
         } else {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            if !name.isEmpty { Text(name).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text) }
-            Text(what).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(whole ? nil : 3).textSelection(.enabled)
-            if !subThread.isEmpty, ["read","edit","write","read_file","write_file"].contains(name.lowercased()), !what.isEmpty, !what.contains("\n") {
-                EditorMenu(client: DataClient.shared, thread: subThread, path: what, link: true)
-            }
-            Spacer(minLength: 0)
-        }.padding(.vertical, 3).contentShape(Rectangle()).onTapGesture { whole.toggle() }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if !name.isEmpty { Text(name).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text) }
+                    Text(what).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(whole ? nil : 3).textSelection(.enabled)
+                    if !subThread.isEmpty, ["read","edit","write","read_file","write_file"].contains(name.lowercased()), !what.isEmpty, !what.contains("\n") {
+                        EditorMenu(client: DataClient.shared, thread: subThread, path: what, link: true)
+                    }
+                    Spacer(minLength: 0)
+                }.padding(.vertical, 3).contentShape(Rectangle()).onTapGesture { whole.toggle() }
+                if whole && DataFold.detailLines(what) >= 8 {
+                    FoldCollapse(target: "tool:" + entry.id) { whole = false }.padding(.leading, 12)
+                }
+            }.id("tool:" + entry.id)
         }
     }
 }

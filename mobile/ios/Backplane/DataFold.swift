@@ -16,6 +16,29 @@ enum DRow: Equatable, Identifiable {
 }
 
 enum DataFold {
+    // Same estimate as desktop and Web. A closed thought shows one line,
+    // a tool preview at most three. Expanded details have their own control.
+    static func detailLines(_ text: String) -> Int {
+        var lines = 1, column = 0
+        for c in text.unicodeScalars {
+            if c == "\n" { lines += 1; column = 0 }
+            else {
+                if column == 64 { lines += 1; column = 0 }
+                column += 1
+            }
+            if lines >= 8 { break }
+        }
+        return lines
+    }
+
+    static func needsCollapse(_ items: [DEntry]) -> Bool {
+        items.count >= 5 || items.reduce(0) { $0 + (isThought($1) ? 1 : min(3, detailLines($1.text))) } >= 8
+    }
+
+    static func toggle(_ key: String, in open: inout Set<String>) {
+        open.formSymmetricDifference([key])
+    }
+
     static func isThought(_ e: DEntry) -> Bool {
         e.kind == "note" && (e.tone == "thinking" || (e.folds && e.tone.isEmpty))
     }

@@ -16,6 +16,41 @@ pub(crate) fn activity_blocks(rows: &[Value]) -> impl Iterator<Item = &Value> {
         .filter(|r| r["kind"] == "fold")
 }
 
+// Match the phones and Web. Estimate wrapping without measuring offscreen
+// rows in the virtual list. Stop once the eight-line threshold is reached.
+fn detail_lines(text: &str) -> usize {
+    text.split('\n').take(8).map(|line| line.chars().take(512).count().max(1).div_ceil(64)).sum()
+}
+
+pub(crate) fn long_detail(text: &str) -> bool { detail_lines(text) >= 8 }
+
+fn activity_start(rows: &[Value], mut i: usize) -> usize {
+    while i > 0 && (rows[i-1]["run"].is_string() || rows[i-1]["activity"].is_object()) { i -= 1; }
+    i
+}
+
+/// Only the final child draws a footer. Use the visible header's value so
+/// clicking it refreshes every page of the same disclosure.
+pub(crate) fn activity_footer(rows: &[Value], i: usize) -> Option<&Value> {
+    if !rows[i]["run"].is_string() || rows.get(i+1).is_some_and(|r| r["run"].is_string() || r["activity"].is_object()) {
+        return None;
+    }
+    let mut start = activity_start(rows, i);
+    // Interior (single-page) folds have no activity summary.
+    if rows[start]["run"].is_string() { start = start.checked_sub(1)?; }
+    let head = &rows[start];
+    if head["kind"] != "fold" || head["open"] != true { return None; }
+    let mut lines = 0;
+    for (n, row) in rows[start+1..=i].iter().filter(|r| r["run"].is_string()).enumerate() {
+        // A thought has its own disclosure. Running and subagent calls are clipped.
+        lines += if row["folds"] == true || row["now"] == true || row["sub"].as_str().is_some_and(|s| !s.is_empty()) {
+            1
+        } else { detail_lines(row["text"].as_str().unwrap_or_default()) };
+        if n >= 4 || lines >= 8 { return Some(head); }
+    }
+    None
+}
+
 /// None for a continuation. Leave old hubs' ordinary headers alone.
 pub(crate) fn activity_header(rows: &[Value], i: usize) -> Option<String> {
     let head = &rows[i];
@@ -112,12 +147,14 @@ pub struct ScrollAnchor {
     pub item_ix: usize,
     pub offset_in_item: f32,
     pub anchors: Vec<(String, usize)>,
+    run: Option<String>,
+    expanded_thought: bool,
 }
 
 /// Capture the reader's visual anchor from `rows` at `(item_ix, offset_in_item)`.
 pub fn capture_anchor(rows: &[Value], item_ix: usize, offset_in_item: f32) -> ScrollAnchor {
     if item_ix >= rows.len() {
-        return ScrollAnchor { was_following: true, item_ix, offset_in_item: 0.0, anchors: Vec::new() };
+        return ScrollAnchor { was_following: true, item_ix, offset_in_item: 0.0, anchors: Vec::new(), run: None, expanded_thought: false };
     }
     let mut anchors = Vec::with_capacity(5);
     if let Some(first) = rows[item_ix]["id"].as_str().filter(|s| !s.is_empty()) {
@@ -129,7 +166,10 @@ pub fn capture_anchor(rows: &[Value], item_ix: usize, offset_in_item: f32) -> Sc
             anchors.push((id(row).to_string(), delta));
         }
     }
-    ScrollAnchor { was_following: false, item_ix, offset_in_item, anchors }
+    let top = &rows[item_ix];
+    ScrollAnchor { was_following: false, item_ix, offset_in_item, anchors,
+        run: top["run"].as_str().map(|id| format!("fold:{id}")),
+        expanded_thought: top["folds"] == true && top["open"] == true }
 }
 
 /// After `ListState::splice(old_range, new_count)` has run, compute whether an explicit `scroll_to`
@@ -153,7 +193,16 @@ pub fn resolve_anchor(anchor: &ScrollAnchor, old_range: &Range<usize>, new_count
     }
     // Primary anchor survived (e.g. inside overlapped splice range): restore exact item + pixel offset.
     if let Some(ix) = new_rows.iter().position(|r| r["id"].as_str() == Some(primary_id.as_str())) {
-        return Some((ix, anchor.offset_in_item));
+        // A tall thought can shrink to a single line under the viewport.
+        let closed = anchor.expanded_thought && new_rows[ix]["open"] == false;
+        return Some((ix, if closed { 0. } else { anchor.offset_in_item }));
+    }
+    // A collapse can remove every fallback row. Pin the surviving summary,
+    // walking back over any hidden continuation headers from older pages.
+    if let Some(run) = &anchor.run {
+        if let Some(ix) = new_rows.iter().position(|r| id(r) == run && r["open"] == false) {
+            return Some((activity_start(new_rows, ix), 0.));
+        }
     }
     // Primary row was replaced (e.g. a cut fold merged into a full fold): anchor via first surviving row below it.
     for (fb_id, delta) in anchor.anchors.iter().skip(1) {
@@ -585,6 +634,36 @@ mod tests {
         assert_eq!(ids(&expanded), ["m","fold:a","a","b","fold:d","d","reply"]);
         let (closed, _, _) = splice_changed(expanded, shut[..2].to_vec());
         assert_eq!(closed, shut);
+    }
+
+    #[test] fn footer_targets_one_logical_fold_and_close_restores_its_header() {
+        let mut rows = vec![json!({"id":"before"}), json!({"id":"fold:a","kind":"fold","open":true,"value":"0a"})];
+        for i in 0..5 {
+            rows.push(json!({"id":i.to_string(),"run":"a","text":"pwd"}));
+            assert_eq!(activity_footer(&rows, rows.len()-1).is_some(), i >= 4);
+        }
+        rows[1]["activity"] = json!({});
+        rows.push(json!({"id":"fold:b","kind":"fold","open":true,"value":"0b","activity":{}}));
+        rows.push(json!({"id":"b","run":"b","text":"log"}));
+        assert!(activity_footer(&rows, 6).is_none());
+        assert_eq!(activity_footer(&rows, 8).unwrap()["value"], "0a");
+        let anchor = capture_anchor(&rows, 8, 400.);
+        rows.retain(|r| !r["run"].is_string());
+        for head in &mut rows[1..] { head["open"] = json!(false); }
+        assert_eq!(resolve_anchor(&anchor, &(1..9), 2, &rows), Some((1, 0.)));
+    }
+
+    #[test] fn tall_single_detail_and_nested_thought_have_separate_footers() {
+        let mut rows = vec![json!({"kind":"fold","open":true}),json!({"id":"a","run":"a","text":"x".repeat(449)})];
+        assert!(activity_footer(&rows, 1).is_some());
+        assert!(!long_detail(&"x".repeat(448)));
+        assert!(long_detail("a\nb\nc\nd\ne\nf\ng\nh"));
+        rows[1]["folds"] = json!(true);
+        rows[1]["open"] = json!(true);
+        assert!(activity_footer(&rows, 1).is_none());
+        let anchor = capture_anchor(&rows, 1, 800.);
+        rows[1]["open"] = json!(false);
+        assert_eq!(resolve_anchor(&anchor, &(1..2), 1, &rows), Some((1, 0.)));
     }
 
     #[test] fn a_mixed_run_has_one_header_even_across_history_blocks() {

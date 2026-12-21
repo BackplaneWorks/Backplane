@@ -34,6 +34,16 @@ for c in cases {
     if got != c.label { print("want \(c.label)\n got \(got)"); bad += 1 }
 }
 let u = DEntry(id: "u", kind: "user", text: "x", at: 1), t = { (i: String) -> DEntry in var e = DEntry(id: i, kind: "tool", text: "ls", at: 1); e.tool = DTool(name: "Bash", summary: "ls", state: "done"); return e }
+let short = (1...4).map { t(String($0)) }
+precondition(!DataFold.needsCollapse(short))
+precondition(DataFold.needsCollapse(short + [thought("5", "checking")]))
+precondition(!DataFold.needsCollapse([thought("6", String(repeating: "x", count: 500))]))
+precondition(DataFold.detailLines(String(repeating: "x", count: 448)) == 7)
+precondition(DataFold.detailLines(String(repeating: "x", count: 449)) == 8)
+precondition(DataFold.detailLines("a\nb\nc\nd\ne\nf\ng\nh") == 8)
+var open: Set<String> = ["1", "thought:1", "other"]
+DataFold.toggle("1", in: &open)
+precondition(open == ["thought:1", "other"])
 let rows = DataFold.rows([t("1"), t("2"), u, t("3")], running: true)
 if rows.map(\.id) != ["fold:1", "u", "fold:3"] { print("rows", rows.map(\.id)); bad += 1 }
 if case .fold(let f) = rows[0], f.live { print("an earlier run is not live"); bad += 1 }

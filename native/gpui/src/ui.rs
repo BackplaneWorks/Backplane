@@ -945,7 +945,11 @@ impl Backplane {
         };
         // the message the find bar (or Find across threads) is on: a band in the accent beside it
         let marked = !id.is_empty() && id == self.screens.find.mark;
-        let inner = timeline_row_shell(marked, light).child(row);
+        let mut inner = timeline_row_shell(marked, light).child(row);
+        if let Some(head) = self.data["thread"]["entries"].as_array()
+            .and_then(|rows| crate::screens::history::activity_footer(rows, ei)) {
+            inner = inner.child(crate::screens::thought::collapse(&mut self.screens.parts.rows_ctl, cx, light, head));
+        }
         // A row that arrives while the thread is on screen (a sent message, the reply starting) fades and slides in over 220 ms instead of popping in.
         // Only the newest rows, only within a moment of their first draw, so scrolling back to a row or opening a thread never replays it.
         let len = self.data["thread"]["entries"].as_array().map_or(0, |r| r.len());
