@@ -271,40 +271,119 @@ def locate_home(rx, project_row, approach, home=None):
             drag_list(view, down=back, careful=cut_action(t, 'bottom'))
         time.sleep(0.3)
 
-def locate(st, approach=None, home=None):
+THREAD_STEPS = 20
+
+def locate_thread(rx, unfold_rx, project_rx=None, tap=True):
+    # Walk the project page's thread list with overlapping in-list drags instead of a
+    # 300 ms full-screen fling (which can skip middle rows on small portrait f1.3 where
+    # the list is 356 dp >= H/2 and each row is ~151 dp tall). Reverse only when the
+    # list reaches GOAL & NOTES or stalls at an end, rather than blindly rewinding at k == 4.
+    unfolded = False
+    retried_project = False
+    home_seen = 0
+    back = False
+    reversed_once = False
+    prev = None
+    stalls = 0
+    t = view = fold = None
+    for k in range(THREAD_STEPS):
+        t = tree()[1]
+        if t and dismiss_anr(t): t = tree()[1]
+        if not t:
+            time.sleep(0.5)
+            continue
+        # If the previous tap on the project row was swallowed (e.g. by a fling on
+        # Home), require two consecutive Home samples before re-tapping so a merely
+        # slow navigation never gets a double-tap inside the project list.
+        if home_toolbar(t):
+            home_seen += 1
+            if home_seen < 2:
+                time.sleep(0.8)
+                continue
+            if project_rx and not retried_project:
+                retried_project = True
+                home_seen = 0
+                print('   Project tap stayed on Home before %s; retrying %s' % (rx, project_rx), flush=True)
+                proj = locate_project(project_rx, t)
+                if proj:
+                    tap_node(proj)
+                    time.sleep(1.0)
+                    prev, stalls = None, 0
+                    continue
+            break
+        home_seen = 0
+        view = vertical_list(t)
+        key = page_key(t)
+        n = find(t, rx)
+        if n:
+            if not tap or not view: return n
+            _, top, _, bottom = view['b']
+            _, y1, _, y2 = n['b']
+            if (top < y1 and y2 < bottom) or y2 <= top or y1 >= bottom: return n
+            stalls = stalls + 1 if key == prev else 0
+            prev = key
+            if stalls >= 2: return n
+            back = y1 <= top
+            drag_list(view, down=back, careful=True)
+            time.sleep(0.5)
+            continue
+        fold = not unfolded and find(t, unfold_rx)
+        # Compose remembers an expanded Done fold across visits. If its heading is at
+        # the bottom, scroll to see what follows before toggling it. A closed fold
+        # in the fixture is immediately followed by the project's notes.
+        below = next((m['text'] for m in app_nodes(t) if m['i'] > fold['i'] and m['text']), None) if fold else None
+        if below in ('GOAL & NOTES', 'README'):
+            tap_node(fold)
+            unfolded = True
+            back = reversed_once = False
+            prev, stalls = None, 0
+            time.sleep(0.6)
+            continue
+        if not view and find(t, '^Loading'):
+            time.sleep(0.6)
+            continue
+        stalls = stalls + 1 if key == prev else 0
+        prev = key
+        # GOAL & NOTES is always the last item in ProjectPageScreen; reverse even if
+        # a row's relative age text ticked (e.g. 23m -> 24m) and broke exact page_key equality.
+        at_bottom = not back and bool(find(t, '^GOAL & NOTES$'))
+        if at_bottom or stalls >= 2:
+            if reversed_once: break
+            reversed_once = True
+            back = not back
+            stalls = 0
+        advance_threads(t, down=back, view=view)
+        time.sleep(0.5)
+    title = toolbar_title(t)
+    print('   Thread lookup %s after %d samples: toolbar=%s list=%s fold=%s unfolded=%s stalls=%d' %
+          (rx, k + 1, title and title['text'], view and view['b'],
+           bool(fold), unfolded, stalls), flush=True)
+    return None
+
+def locate(st, approach=None, home=None, project_rx=None):
     rx = st.get('tap') or st.get('reveal')
     if st.get('project_row') or approach is not None: return locate_home(rx, st.get('project_row'), approach, home)
-    unfolded = False
+    if st.get('unfold'): return locate_thread(rx, st['unfold'], project_rx, tap='tap' in st)
     for k in range(10):
         t = home if not k and home else tree()[1]
         if t and dismiss_anr(t): t = tree()[1]
         n = hub_picker(t) if st.get('hub_picker') else find(t, rx)
         if n: return n
-        fold = st.get('unfold') and not unfolded and find(t, st['unfold'])
-        # Compose remembers an expanded Done fold across visits. If its heading is at
-        # the bottom, scroll to see what follows before toggling it. A closed fold
-        # in the fixture is immediately followed by the project's notes.
-        below = next((n['text'] for n in app_nodes(t) if n['i'] > fold['i'] and n['text']), None) if fold else None
-        if below in ('GOAL & NOTES', 'README'):
-            tap_node(fold); unfolded = True
-        elif k == 4:
+        if k == 4:
             for _ in range(3): swipe_down(); time.sleep(0.3)
-        elif st.get('unfold'): advance_threads(t)
         else: swipe_up()
         time.sleep(0.6)
 
-def advance_threads(t):
-    # The fixed project header can leave less than half the screen for threads.
-    # A full swipe then skips a whole row. Drag within the list with overlap.
-    for n in app_nodes(t):
-        if not n['scroll'] or 'Horizontal' in n['cls']: continue
-        l, top, r, bottom = n['b']
-        h = bottom - top
-        if 0 < h < t['win'][1] / 2:
-            x = (l + r) // 2
-            sh('input swipe %d %d %d %d 450' % (x, bottom - h // 5, x, top + h // 4))
-            return
-    swipe_up()
+def advance_threads(t, down=False, view=None):
+    # Always drag strictly inside the project page's vertical thread list with
+    # overlapping steps (even when the list is taller than H/2, e.g. 356 dp on
+    # small portrait f1.3 where rows are 151 dp tall and swipe_up flings past them).
+    node = view or vertical_list(t)
+    if node:
+        drag_list(node, down=down)
+        return
+    if down: swipe_down()
+    else: swipe_up()
 
 def toolbar_title(t):
     # The toolbar title sits outside any scrolling container at the top of the window.
@@ -329,6 +408,7 @@ def on_thread(t, title):
     return header is not None and header['text'] == title
 
 def run_steps(sc, attempt, approach, home=None):
+    project_rx = None
     for i, st in enumerate(sc['steps']):
         if 'tap' in st or 'reveal' in st or 'hub_picker' in st:
             if sc.get('composer') and st.get('tap') in ('EditText', '^Send$'):
@@ -344,9 +424,11 @@ def run_steps(sc, attempt, approach, home=None):
                 reveal = 'reveal' in st and sc['name'] in ('home', 'bench')
                 # to_home just read this tree. Use it for the first tap only,
                 # never after another step or instead of settling a reveal.
-                n = locate(st, approach if reveal else None, home if i == 0 else None)
+                n = locate(st, approach if reveal else None, home if i == 0 else None, project_rx=project_rx)
             if not n: return 'control not found: ' + (st.get('tap') or st.get('reveal') or 'hub picker')
             if 'reveal' not in st: tap_node(n)
+            if st.get('project_row') and 'tap' in st: project_rx = st['tap']
+            elif st.get('unfold'): project_rx = None
             time.sleep(0.3)
         elif 'wait' in st: time.sleep(st['wait'] / 1000)
         elif 'type' in st:
