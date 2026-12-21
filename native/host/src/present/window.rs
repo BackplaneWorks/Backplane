@@ -111,6 +111,20 @@ fn latest(newest_first: &[E]) -> Vec<String> {
     }
     out
 }
+
+/// Whether `r` qualifies as the newest visible `user` (`Some(true)`) or newest visible non-blank `assistant`
+/// (`Some(false)`) entry for `Context.latest`, matching `entry_in(r, bot)` + `latest(...)` exactly.
+pub(crate) fn latest_context_role(r: &Row, bot: bool) -> Option<bool> {
+    if r.kind != "msg" { return None; }
+    let e = entry_in(r, bot);
+    if e.role == "user" && !e.private {
+        Some(true)
+    } else if e.role == "assistant" && !blank(&e) {
+        Some(false)
+    } else {
+        None
+    }
+}
 /// Step.base / Hist.seen: the design as it was before a thread's first step is not a row
 fn step_base(e: &E) -> bool {
     !e.msg && e.role == "step" && e.text.contains("\"p\":\"\"") && (e.text.contains("\"w\":\"start\"") || !e.text.contains("\"w\":"))

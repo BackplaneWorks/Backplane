@@ -127,6 +127,7 @@ struct Ev<'a> {
     #[serde(borrow)] tone: Option<Cow<'a, str>>,
     #[serde(borrow)] kind: Option<Cow<'a, str>>,
     #[serde(borrow)] key: Option<Cow<'a, str>>, #[serde(borrow)] value: Option<Cow<'a, str>>, #[serde(borrow)] role: Option<Cow<'a, str>>,
+    #[serde(borrow)] text: Option<Cow<'a, str>>,
 }
 
 /// core/model Link.from: "t:<thread>:<rest>" names the thread a message came from.
@@ -134,13 +135,13 @@ pub fn link_from(id: &str) -> &str {
     match id.strip_prefix("t:") { Some(r) if r.contains(':') => r.split(':').next().unwrap_or(""), _ => "" }
 }
 
-/// Maximum number of recent `MessagePosted(role="user")` log seqs kept on `ThreadMeta`.
-const RECENT_USER_SEQS_CAP: usize = 32;
+/// Maximum number of recent `MessagePosted` log seqs kept per role on `ThreadMeta`.
+const RECENT_MSG_SEQS_CAP: usize = 32;
 
-fn push_recent_user_seq(seqs: &mut Vec<u32>, seq: u32) {
+fn push_recent_seq(seqs: &mut Vec<u32>, seq: u32) {
     if seqs.last() == Some(&seq) { return; }
-    if seqs.len() >= RECENT_USER_SEQS_CAP {
-        let drop_n = seqs.len() - RECENT_USER_SEQS_CAP + 1;
+    if seqs.len() >= RECENT_MSG_SEQS_CAP {
+        let drop_n = seqs.len() - RECENT_MSG_SEQS_CAP + 1;
         seqs.drain(..drop_n);
     }
     seqs.push(seq);
@@ -153,8 +154,11 @@ pub struct ThreadMeta { pub project: String, pub title: String, pub env: String,
     /// the log line (1-based) of the thread's newest TurnChanged; 0 before its first turn. What `message.delete` reads to tell the messages of a running turn.
     #[serde(default)] pub turn_seq: u32,
     /// Bounded tail (oldest-first, up to 32) of 1-based log line seqs of `MessagePosted(role="user")` on this thread (own + sent).
-    /// Lets `bots/tools.rs::turn_of` hydrate recent user messages in a single `store.get_many` call without scanning thousands of `ActivityLogged` entries.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub recent_user_seqs: Vec<u32> }
+    /// Lets `bots/tools.rs::turn_of` and `session::window_for` hydrate recent user messages in a single `store.get_many` call without scanning thousands of `ActivityLogged` entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub recent_user_seqs: Vec<u32>,
+    /// Bounded tail (oldest-first, up to 32) of 1-based log line seqs of non-blank `MessagePosted(role="assistant")` on this thread (own + sent).
+    /// Lets `session::window_for` hydrate the newest visible assistant reply in O(1) without scanning thousands of `ActivityLogged` entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub recent_assistant_seqs: Vec<u32> }
 #[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ProjectMeta { pub title: String, pub root: String, pub removed: bool }
 
@@ -1062,11 +1066,16 @@ impl Model {
             _ => return,
         };
         let is_user_msg = &*e.t == "MessagePosted" && e.role.as_deref() == Some("user");
+        let is_assistant_msg = &*e.t == "MessagePosted"
+            && e.role.as_deref() == Some("assistant")
+            && e.text.as_deref().is_some_and(|s| !s.chars().all(|c| matches!(c, ' ' | '\n' | '\r' | '\t')));
         if let Some(th) = self.threads.get_mut(&thread) {
             th.activity = e.at.unwrap_or(th.activity); th.last_entry = id.clone();
             if is_user_msg {
                 th.last_user_msg = id.clone();
-                push_recent_user_seq(&mut th.recent_user_seqs, seq);
+                push_recent_seq(&mut th.recent_user_seqs, seq);
+            } else if is_assistant_msg {
+                push_recent_seq(&mut th.recent_assistant_seqs, seq);
             }
         }
         self.next_ord += 1;
@@ -1079,7 +1088,11 @@ impl Model {
         if !from.is_empty() && from != thread {
             if is_user_msg {
                 if let Some(fth) = self.threads.get_mut(&from) {
-                    push_recent_user_seq(&mut fth.recent_user_seqs, seq);
+                    push_recent_seq(&mut fth.recent_user_seqs, seq);
+                }
+            } else if is_assistant_msg {
+                if let Some(fth) = self.threads.get_mut(&from) {
+                    push_recent_seq(&mut fth.recent_assistant_seqs, seq);
                 }
             }
             if folded { self.folds.entry(from.clone()).or_default().push(ent.ord); }
@@ -1109,6 +1122,7 @@ impl Model {
             self.own.insert(thread.clone(), own_kept);
             if let Some(th) = self.threads.get_mut(&thread) {
                 th.recent_user_seqs.retain(|s| !gone.contains(s));
+                th.recent_assistant_seqs.retain(|s| !gone.contains(s));
             }
             let from = link_from(&msg);
             if !from.is_empty() && from != thread {
@@ -1118,6 +1132,7 @@ impl Model {
                 self.sent.insert(from.to_string(), sent_kept);
                 if let Some(fth) = self.threads.get_mut(from) {
                     fth.recent_user_seqs.retain(|s| !gone.contains(s));
+                    fth.recent_assistant_seqs.retain(|s| !gone.contains(s));
                 }
             }
             // the thread's newest entry and the person's newest message, when the deleted one was either
@@ -1223,6 +1238,14 @@ impl Model {
         self.threads
             .get(thread)
             .map(|t| t.recent_user_seqs.iter().rev().copied().collect())
+            .unwrap_or_default()
+    }
+    /// Newest-first 1-based log line seqs of recent non-blank `MessagePosted(role="assistant")` entries on `thread` (up to 32).
+    /// Empty if the thread has no non-blank assistant messages yet or was loaded from a pre-`recent_assistant_seqs` checkpoint.
+    pub fn recent_assistant_seqs(&self, thread: &str) -> Vec<u32> {
+        self.threads
+            .get(thread)
+            .map(|t| t.recent_assistant_seqs.iter().rev().copied().collect())
             .unwrap_or_default()
     }
     /// Pure in-memory snapshot of a thread's `own` and `sent` index slices + `Arc<DiskModel>`,
@@ -1391,18 +1414,23 @@ impl Model {
         }
         out
     }
-    /// Hydrate `latest_context` from newest-first `ents` in small batches without scanning the whole thread.
+    /// Hydrate `latest_context` from newest-first `ents` in progressive batches (`16, 32, 64, 128, 256, 512...`)
+    /// so short tails stay tiny while deep tool-heavy threads finish in O(log N) `store.get_many` calls.
     pub fn hydrate_latest_context(store: &Store, ents: &[Ent]) -> Result<Vec<Row>> {
         let (mut human, mut agent, mut out) = (false, false, Vec::new());
-        for chunk in ents.chunks(16) {
-            let rows = hydrate_rows(store, chunk, true)?;
+        let mut off = 0usize;
+        let mut chunk_sz = 16usize;
+        while off < ents.len() && !(human && agent) {
+            let end = (off + chunk_sz).min(ents.len());
+            let rows = hydrate_rows(store, &ents[off..end], true)?;
             for r in rows {
                 if human && agent { return Ok(out) }
                 if r.kind == "msg" && r.role == "user" { human = true }
                 else if r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty() { agent = true }
                 out.push(r);
             }
-            if human && agent { break }
+            off = end;
+            chunk_sz = (chunk_sz * 2).min(1024);
         }
         Ok(out)
     }
@@ -1412,10 +1440,11 @@ impl Model {
         let (own, sent) = (self.read_own(thread), self.read_sent(thread));
         let (mut i, mut j) = (own.len(), sent.len());
         let (mut human, mut agent, mut out) = (false, false, Vec::new());
-        let mut batch: Vec<Ent> = Vec::with_capacity(16);
+        let mut batch_sz = 16usize;
+        let mut batch: Vec<Ent> = Vec::with_capacity(batch_sz);
         while !(human && agent) && (i > 0 || j > 0) {
             batch.clear();
-            while batch.len() < 16 && (i > 0 || j > 0) {
+            while batch.len() < batch_sz && (i > 0 || j > 0) {
                 let take_own = match (i > 0, j > 0) {
                     (true, true) => own[i - 1].seq >= sent[j - 1].seq,
                     (true, false) => true,
@@ -1430,6 +1459,7 @@ impl Model {
                 else if r.kind == "msg" && r.role == "assistant" && !r.text.trim().is_empty() { agent = true }
                 out.push(r);
             }
+            batch_sz = (batch_sz * 2).min(1024);
         }
         Ok(out)
     }
@@ -2087,5 +2117,71 @@ mod tests {
         assert!(writer_acquires > 0);
         // Under-lock snapshot must be much shorter than full prepare_save (which serializes + preads).
         assert!(snap_lock_us < old_lock_us, "snapshot_for_save ({snap_lock_us}us) must be faster under lock than prepare_save ({old_lock_us}us)");
+    }
+
+    #[test]
+    fn hydrate_latest_context_progressive_chunking_and_recent_assistant_seqs_parity() {
+        let p = crate::plat::tmp::file("model", "progressive-ctx.jsonl");
+        let mut lines = vec![
+            r#"{"$":"ProjectCreated","id":"p1","title":"P","root":"/p1","at":1}"#.to_string(),
+            r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":2}"#.to_string(),
+            r#"{"$":"ThreadCreated","id":"t2","project":"p1","title":"T2","at":3}"#.to_string(),
+            r#"{"$":"MessagePosted","thread":"t1","msg":"u1","role":"user","text":"build the board","at":4}"#.to_string(),
+            r#"{"$":"MessagePosted","thread":"t1","msg":"a1","role":"assistant","text":"starting layout","at":5}"#.to_string(),
+        ];
+        // 3,000 tool activities between (u1, a1) and the tail
+        for i in 0..3000u32 {
+            lines.push(format!(
+                r#"{{"$":"ActivityLogged","thread":"t1","act":"act{i}","tone":"tool","kind":"Bash","summary":"step {i}","at":{}}}"#,
+                10 + i
+            ));
+        }
+        // A whitespace-only assistant message at the tail must NOT be indexed in recent_assistant_seqs
+        lines.push(r#"{"$":"MessagePosted","thread":"t1","msg":"a_blank","role":"assistant","text":"  \n\t ","at":4000}"#.to_string());
+        std::fs::write(&p, lines.join("\n") + "\n").unwrap();
+
+        let s = Store::open(&p).unwrap();
+        let mut m = Model::build(&s).unwrap();
+
+        assert_eq!(m.recent_user_seqs("t1"), vec![4]);
+        assert_eq!(m.recent_assistant_seqs("t1"), vec![5], "blank assistant message must not be indexed");
+
+        // Progressive chunking on 3,000+ entries must match latest_context exactly and take <= 10 get_many calls (vs ~188 with chunks(16))
+        let all_ents = m.latest_context_ents("t1", usize::MAX);
+        assert_eq!(all_ents.len(), 3003);
+        s.reset_get_many_calls();
+        let ctx_hydrated = Model::hydrate_latest_context(&s, &all_ents).unwrap();
+        let calls = s.get_many_calls();
+        assert!(calls <= 10, "progressive chunking must take <= 10 store.get_many calls on 3,003 entries (got {calls})");
+        let ctx_direct = m.latest_context(&s, "t1").unwrap();
+        assert_eq!(ctx_hydrated, ctx_direct);
+        assert_eq!(ctx_hydrated.last().unwrap().id, "u1");
+        assert!(ctx_hydrated.iter().any(|r| r.id == "a1"));
+
+        // Cross-thread sent assistant message updates recent_assistant_seqs on sender thread t1
+        let sent_line = r#"{"$":"MessagePosted","thread":"t2","msg":"t:t1:sent_a2","role":"assistant","text":"reply from t2","at":4001}"#;
+        s.append(sent_line).unwrap();
+        let sent_seq = s.len() as u32;
+        m.apply_line(sent_seq, sent_line);
+        assert_eq!(m.recent_assistant_seqs("t1"), vec![sent_seq, 5]);
+
+        // MessageDeleted prunes recent_assistant_seqs on both t2 and sender thread t1
+        let del_line = r#"{"$":"MessageDeleted","thread":"t2","msg":"t:t1:sent_a2","at":4002}"#;
+        s.append(del_line).unwrap();
+        let del_seq = s.len() as u32;
+        m.apply_line(del_seq, del_line);
+        m.settle(&s);
+        assert_eq!(m.recent_assistant_seqs("t1"), vec![5]);
+        assert!(m.recent_assistant_seqs("t2").is_empty());
+
+        // Checkpoint round-trip preserves recent_assistant_seqs and older checkpoints without the field deserialize cleanly
+        assert!(m.save(&s).unwrap());
+        let loaded = Model::load(&s).expect("loads saved checkpoint");
+        assert_eq!(loaded.recent_user_seqs("t1"), vec![4]);
+        assert_eq!(loaded.recent_assistant_seqs("t1"), vec![5]);
+        let old_meta: ThreadMeta = serde_json::from_str(
+            r#"{"project":"p1","title":"T","env":"","branch":"","worktree":"","provider":"","model":"","session":"","last_user_msg":"","last_entry":"","turn":"idle","pending":0,"created":0,"activity":0,"archived":false,"deleted":false}"#
+        ).expect("pre-recent_assistant_seqs ThreadMeta must deserialize");
+        assert!(old_meta.recent_assistant_seqs.is_empty());
     }
 }
