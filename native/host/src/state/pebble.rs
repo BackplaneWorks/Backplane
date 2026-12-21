@@ -1611,6 +1611,17 @@ impl PebbleIndex {
         parents.values().any(|p| st.threads.contains_key(p) && !self.is_bot_thread(p))
     }
 
+    /// True if `child` is the child of at least one delegated task whose parent is not a bot thread
+    /// (matching `sidebar::task_kids_hidden` without scanning `st.tasks`).
+    #[inline]
+    pub fn has_any_non_bot_task_parent(&self, child: &str, st: &State) -> bool {
+        if self.task_parents_by_child.is_empty() { return false }
+        let Some(parents) = self.task_parents_by_child.get(child) else {
+            return false;
+        };
+        parents.values().any(|p| !st.bot_threads_has(p))
+    }
+
     #[inline]
     pub fn is_bot_thread(&self, thread: &str) -> bool {
         !self.thread_to_bot.is_empty() && self.thread_to_bot.contains_key(thread)

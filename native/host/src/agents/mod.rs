@@ -154,6 +154,22 @@ impl Agents {
         let no_dir = cli.dir().is_none();
         let mut init_world = crate::ckpt::take("agents", &hub.store, || World::load(&hub.store)).unwrap_or_default();
         init_world.home = hub.cfg.home.to_string_lossy().into_owned();
+        if init_world.seen() < hub.store.len() {
+            let store = hub.store.clone();
+            let had_ckpt = init_world.seen() > 0;
+            init_world = tokio::task::spawn_blocking(move || {
+                if let Err(e) = init_world.sync(&store) { eprintln!("agents: reading the log: {e:#}") }
+                if init_world.st.len() > 2_000 {
+                    let _ = init_world.st.compact_to(&crate::ckpt::dir(store.path()).join("agents_st.bin"));
+                }
+                // Seed ckpt/agents.json off-lock when starting without a checkpoint on a large log
+                // so the periodic checkpoint task never has to clone `World` under `agents.world.blocking_read()`.
+                if !had_ckpt && init_world.seen() >= 5_000 {
+                    init_world.save(&store);
+                }
+                init_world
+            }).await.unwrap_or_default();
+        }
         let init_seen = init_world.seen();
         let ag = Arc::new(Agents { lock_ticks: AtomicU64::new(0), lock_tick_manual: Default::default(), kicad_env: Default::default(), hist_ends: Default::default(), guards: Default::default(), stopped: Default::default(), carry_gone: Default::default(), carrying: Default::default(), hub: hub.clone(), cli, host, world: RwLock::new(init_world), world_seen: AtomicUsize::new(init_seen), preloading: Default::default(), preload_done: tokio::sync::Notify::new(), #[cfg(test)] preload_calls: AtomicUsize::new(0), actors: StdMutex::new(HashMap::new()), stats: Stats::default(), n: AtomicU64::new(0),
             mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()),
@@ -287,8 +303,34 @@ impl Agents {
             }
             if self.preloading.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
                 let _claim = PreloadClaim { flag: &self.preloading, notify: &self.preload_done };
+                // For large catch-ups (>4096 lines), read chunks of 4096 lines off-lock via `spawn_blocking`
+                // and acquire `agents.world.write()` only to fold each in-memory chunk (zero disk I/O under lock).
+                loop {
+                    let cur = self.world_seen.load(Acquire);
+                    let total = self.hub.store.len();
+                    if total.saturating_sub(cur) <= 4096 {
+                        break;
+                    }
+                    let end = (cur + 4096).min(total);
+                    let store = self.hub.store.clone();
+                    let chunk = tokio::task::spawn_blocking(move || store.range(cur, end).ok())
+                        .await
+                        .ok()
+                        .flatten();
+                    let Some(lines) = chunk else { break };
+                    if lines.is_empty() { break; }
+                    let mut g = prof_lock!("agents.world", self.world.write().await);
+                    if g.seen() >= cur && g.seen() < cur + lines.len() {
+                        prof!("agents.world.sync");
+                        g.apply_preloaded(&self.hub.store, cur, &lines);
+                        self.world_seen.store(g.seen(), Release);
+                    } else {
+                        self.world_seen.store(g.seen(), Release);
+                        break;
+                    }
+                }
                 let pre = self.preload_tail();
-                {
+                if pre.is_some() || self.hub.store.len() > self.world_seen.load(Acquire) {
                     let mut g = prof_lock!("agents.world", self.world.write().await);
                     self.sync_world_locked(&mut g, pre).await;
                 }
@@ -731,7 +773,7 @@ impl Agents {
     /// Every thread whose newest turn failed at its start on an account error, with nothing newer from anyone since: it starts again (the outside watchdog's guard, and
     /// the same rule a person's resend follows). The threads started.
     pub async fn account_retry_failed(self: &Arc<Self>) -> Vec<String> {
-        let ths: Vec<String> = { let w = self.world().await; w.threads.iter().filter(|(_, t)| t.turn == "failed" && !t.archived && !t.deleted).map(|(id, _)| id.clone()).collect() };
+        let ths: Vec<String> = { let w = self.world().await; w.failed_thread_ids().map(str::to_string).collect() };
         if ths.is_empty() { return vec![] }
         // the failure is the thread's newest entry: a spawn row on the accounts, then its failed turn (the recent log is enough: the watchdog asks within a minute)
         let mut last: HashMap<String, Value> = HashMap::new();
@@ -1696,7 +1738,7 @@ impl Actor {
         // paths prepend the stable recall view to this complete message below.
         let agent_text = match self.ag.mailroom() { Some(m) => { let b = m.turn_block(&th, &agent_text).await; if b.is_empty() { agent_text } else { format!("{b}\n\n{agent_text}") } } None => agent_text }; // Bots.turn: a bot's memory
         let agent_text = if handed.is_empty() { agent_text } else { format!("{handed}\n\n{agent_text}") };
-        let (rm, bot_for_rules) = { let w = self.ag.world().await; (w.st.entries_with_prefix("rule.").into_iter().collect::<HashMap<String, String>>(), w.bot(&th).to_string()) };
+        let (rm, bot_for_rules) = { let w = self.ag.world().await; (w.rules.clone(), w.bot(&th).to_string()) };
         let agent_text = rules::rules_agent(&rules::rules_block(&rm, &bot_for_rules, &t.project), &agent_text); // Rules.agent: the standing rules come first
         if codex { let run = if ride.is_empty() { agent_text.clone() } else { format!("{}\n\n{}", codex::ride_input(&ride), agent_text) }; self.codex_run(&t, &cwd, &run).await; return Ok(()) }
         self.claude_send(&t, &cwd, &msg, &text, &agent_text, now).await;

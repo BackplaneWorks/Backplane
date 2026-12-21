@@ -234,7 +234,11 @@ impl Agents {
     /// gone, or another process now, it ends with the outcome unknown. Nothing happens on a copy of a log (the rows stay as they are, nothing is polled or delivered).
     pub async fn work_rearm(self: &Arc<Self>) {
         if crate::copy::on() { return }
-        let all: Vec<(String, Vec<String>)> = { let w = self.world().await; w.st.entries_with_prefix("watch.").into_iter().filter_map(|(k, v)| k.strip_prefix("watch.").map(|t| (t.to_string(), bg::lines(&v)))).collect() };
+        let raw: Vec<(String, String)> = {
+            let w = self.world().await;
+            w.watch_nonempty.iter().map(|(th, v)| (th.clone(), v.clone())).collect()
+        };
+        let all: Vec<(String, Vec<String>)> = raw.into_iter().map(|(th, v)| (th, bg::lines(&v))).collect();
         for (th, rows) in all { for l in rows.iter().filter(|l| !bg::ended(l)) {
             if locks::queued_row(&bg::doing(l)) { continue } // it never started: it waits for its grant
             let id = bg::field(l, 0); let (k, ident) = (kind(l), bg::field(l, 7));

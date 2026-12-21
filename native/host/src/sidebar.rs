@@ -594,20 +594,29 @@ fn tree_shelves<'a>(st: &'a State, s: &Shelves<'a>) -> Shelves<'a> {
     let mut seen_h: HashSet<&str> = HashSet::new(); let hidden = roots(&s.hidden, &mut seen_h);
     Shelves { pinned, active, settled, hidden, snoozed }
 }
-fn tree_shelves_owned<'a>(st: &'a State, s: Shelves<'a>, proj_has_kid: bool) -> Shelves<'a> {
-    if !proj_has_kid { return s }
+fn tree_shelves_owned<'a>(
+    st: &'a State,
+    s: Shelves<'a>,
+    proj_has_kid: bool,
+    child_display_parent: &crate::state::FastMap<&'a str, &'a str>,
+) -> Shelves<'a> {
+    if !proj_has_kid || child_display_parent.is_empty() { return s }
     let total_live = s.pinned.len() + s.active.len() + s.snoozed.len() + s.settled.len();
     let roots = |v: &[&'a str], seen: &mut crate::state::FastSet<&'a str>| -> Vec<&'a str> {
         let mut out = Vec::with_capacity(v.len());
         for &id in v {
-            let r = root(st, id);
-            // `id` already comes from `st.threads`; when `r == id` (99% of threads have no parent),
-            // skip the 11k-entry `st.threads.get_key_value(r)` BTreeMap lookup completely.
-            let k = if std::ptr::eq(r, id) || r == id {
+            // Fast path: threads with no display parent are always their own root; skip
+            // `display_parent` / `parent_raw` / `chain_ok` and `st.threads.get_key_value`.
+            let k = if !child_display_parent.contains_key(id) {
                 id
             } else {
-                let Some((k, _)) = st.threads.get_key_value(r) else { continue };
-                k.as_str()
+                let r = root(st, id);
+                if std::ptr::eq(r, id) || r == id {
+                    id
+                } else {
+                    let Some((k, _)) = st.threads.get_key_value(r) else { continue };
+                    k.as_str()
+                }
             };
             if seen.insert(k) { out.push(k); }
         }
@@ -659,19 +668,23 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
     prof!("present.sidebar.plan");
     let mut kids_by: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut projects_with_kids: crate::state::FastSet<&str> = crate::state::FastSet::default();
+    let mut child_display_parent: crate::state::FastMap<&str, &str> = crate::state::FastMap::default();
     if st.pebble.thread_parents().next().is_some() {
         let mut all: Vec<(&str, &Thread)> = st.pebble.thread_parents()
             .filter_map(|(i, _)| st.threads.get_key_value(i).map(|(k, t)| (k.as_str(), t)))
             .collect();
         all.sort_unstable_by(|a, b| tree_before(*a, *b));
+        child_display_parent.reserve(all.len());
         for (id, t) in all {
             projects_with_kids.insert(t.project.as_str());
             let p = display_parent(st, id);
-            if !p.is_empty() { kids_by.entry(p).or_default().push(id); }
+            if !p.is_empty() {
+                child_display_parent.insert(id, p);
+                kids_by.entry(p).or_default().push(id);
+            }
         }
     }
-    let task_kids = task_kids_hidden(st);
-    let has_task_kids = !task_kids.is_empty();
+    let has_child_parents = !child_display_parent.is_empty();
     let has_swarms = !st.swarm_of.is_empty();
     let has_snooze = !st.snooze_until.is_empty();
     // a removed project keeps its row while its thread is the one open (the row goes when another is chosen)
@@ -728,7 +741,11 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         let bits = t.pebble_bits;
         if (bits & crate::state::PB_RUN) != 0
             || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id.as_str()))
-            || ((bits & crate::state::PB_TASK_CHILD) != 0 && has_task_kids && task_kids.contains(id.as_str()))
+            || ((bits & crate::state::PB_TASK_CHILD) != 0
+                && has_child_parents
+                && child_display_parent.contains_key(id.as_str())
+                && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
+                    || st.pebble.has_any_non_bot_task_parent(id.as_str(), st)))
             || crate::state::is_mail_run_id(id)
         {
             continue;
@@ -783,7 +800,7 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
             hidden: b.hidden,
             snoozed: b.snoozed.into_iter().map(|(id, _)| id).collect(),
         };
-        let sh = tree_shelves_owned(st, raw, b.proj_has_kid);
+        let sh = tree_shelves_owned(st, raw, b.proj_has_kid, &child_display_parent);
         let settled_count = if b.proj_has_kid { sh.settled.len() } else { b.settled_count };
         let key = if has_order_keys { kbuf.clear(); kbuf.push_str("project:"); kbuf.push_str(b.id); order_key_hex(st, &kbuf, "active") } else { "" };
         ps.push(Planned { id: b.id, created: b.created, latest: b.latest, key, sh, settled_sorted: b.need_settled_sort, settled_count, proj_has_kid: b.proj_has_kid });

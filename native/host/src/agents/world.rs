@@ -114,7 +114,7 @@ impl Tk { pub fn terminal(&self) -> bool { matches!(self.state.as_str(), "done" 
 pub struct Ask { pub thread: String, pub kind: String, pub tool: String, pub detail: String, pub options: String }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, /** secondary index of threads with non-empty `bg_live(bg.<th >)` so `bg_waiting()` is O(live) instead of scanning every thread's DiskMap entry under `agents.world` */ #[serde(skip)] pub(crate) bg_live_threads: std::collections::HashSet<String>, /** secondary index of non-empty `bg.<th >` raw strings so `threads_json` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) bg_nonempty: HashMap<String, String>, /** secondary index of non-empty `watch.<th >` raw strings so `threads_json` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) watch_nonempty: HashMap<String, String>, /** secondary index of all `thread.parent.<th >` overrides (including empty `""` which detaches from `parents`) */ #[serde(skip)] pub(crate) parent_overrides: HashMap<String, String>, /** secondary index of non-idle named locks so `locks_tick`/`locks_extend`/`lock_of` are O(active) instead of scanning every historical lock in `locks.names` */ #[serde(skip)] pub(crate) active_locks: std::collections::HashSet<String>, /** secondary index of threads whose `turn == "running"` so `GET /dev/turns` is O(running) instead of scanning all threads twice */ #[serde(skip)] pub(crate) running_threads: std::collections::HashSet<String>, seen: usize }
+pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, /** secondary index of threads with non-empty `bg_live(bg.<th >)` so `bg_waiting()` is O(live) instead of scanning every thread's DiskMap entry under `agents.world` */ #[serde(skip)] pub(crate) bg_live_threads: std::collections::HashSet<String>, /** secondary index of non-empty `bg.<th >` raw strings so `threads_json` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) bg_nonempty: HashMap<String, String>, /** secondary index of non-empty `watch.<th >` raw strings so `threads_json` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) watch_nonempty: HashMap<String, String>, /** secondary index of all `thread.parent.<th >` overrides (including empty `""` which detaches from `parents`) */ #[serde(skip)] pub(crate) parent_overrides: HashMap<String, String>, /** secondary index of non-idle named locks so `locks_tick`/`locks_extend`/`lock_of` are O(active) instead of scanning every historical lock in `locks.names` */ #[serde(skip)] pub(crate) active_locks: std::collections::HashSet<String>, /** secondary index of threads whose `turn == "running"` so `GET /dev/turns` is O(running) instead of scanning all threads twice */ #[serde(skip)] pub(crate) running_threads: std::collections::HashSet<String>, /** secondary index of live (non-archived, non-deleted) threads whose `turn == "failed"` so `account_retry_failed` is O(failed) instead of scanning all threads */ #[serde(skip)] pub(crate) failed_threads: std::collections::HashSet<String>, /** secondary index of `limit.claude.*` settings so `World::cx` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) claude_limits: HashMap<String, String>, /** secondary index of `rule.*` settings so turn start and `rule_refusal` never scan `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) rules: HashMap<String, String>, seen: usize }
 
 const KEYS: &[&str] = &["sandbox.", "halt.", "limits.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "plan.once.", "plan.ask.once."];
 fn tracked(k: &str) -> bool { KEYS.iter().any(|p| k == *p || (p.ends_with('.') && k.starts_with(p))) || k.starts_with("usage.") || k.starts_with("tok.key.") || k.starts_with("harness.") }
@@ -202,6 +202,14 @@ impl World {
                 self.parent_overrides.insert(th.to_string(), v);
             }
         }
+        self.claude_limits.clear();
+        for (k, v) in self.st.entries_with_prefix("limit.claude.") {
+            self.claude_limits.insert(k, v);
+        }
+        self.rules.clear();
+        for (k, v) in self.st.entries_with_prefix("rule.") {
+            self.rules.insert(k, v);
+        }
     }
     fn update_active_lock(&mut self, name: &str, val: &str) {
         if !super::lockrec::Lock::read(val).idle() {
@@ -223,15 +231,21 @@ impl World {
     }
     pub(crate) fn rebuild_running_threads(&mut self) {
         self.running_threads.clear();
+        self.failed_threads.clear();
         for (id, t) in &self.threads {
             if t.turn == "running" {
                 self.running_threads.insert(id.clone());
+            } else if t.turn == "failed" && !t.archived && !t.deleted {
+                self.failed_threads.insert(id.clone());
             }
         }
     }
     pub fn running_count(&self) -> usize { self.running_threads.len() }
     pub fn running_thread_ids(&self) -> impl Iterator<Item = &str> {
         self.running_threads.iter().map(String::as_str)
+    }
+    pub fn failed_thread_ids(&self) -> impl Iterator<Item = &str> {
+        self.failed_threads.iter().map(String::as_str)
     }
     pub fn seen(&self) -> usize { self.seen }
     /// The bot a thread belongs to ("" for a thread that is no bot's).
@@ -299,106 +313,176 @@ impl World {
 
     pub fn apply(&mut self, line: &str) {
         let Some(t) = crate::session::event_type(line) else { return };
-        const READ: &[&str] = &["WorktreeSkipped", "ThreadSettled", "ThreadUnsettled", "ThreadWoke", "LockChanged", "BotSet", "BotDeleted", "RoomSet", "RoomDeleted", "TurnQueued", "QueueTaken", "QueueRemoved", "QueueTakenOne", "ThreadParentSet", "ProjectRemoved", "ThreadLaunched", "TaskDelegated", "TaskStateSet", "TaskDelivered", "WorkSet", "AskOpened", "AskClosed", "ThreadRenamed", "ThreadProjectSet", "ProjectCreated", "ThreadCreated", "WorktreeSet", "ProviderSet", "ModesSet", "SessionSet", "TurnChanged", "MessagePosted", "ActivityLogged", "UsageSet", "SettingSet", "TurnUsage", "ThreadArchived", "ThreadDeleted", "ThreadForked", "QueueTaken", "TurnQueued", "ThreadWoke"];
-        if !READ.contains(&t) { return }
+        if !matches!(
+            t,
+            "WorktreeSkipped"
+                | "ThreadSettled"
+                | "ThreadUnsettled"
+                | "ThreadWoke"
+                | "LockChanged"
+                | "BotSet"
+                | "BotDeleted"
+                | "RoomSet"
+                | "RoomDeleted"
+                | "TurnQueued"
+                | "QueueTaken"
+                | "QueueRemoved"
+                | "QueueTakenOne"
+                | "ThreadParentSet"
+                | "ProjectRemoved"
+                | "ThreadLaunched"
+                | "TaskDelegated"
+                | "TaskStateSet"
+                | "TaskDelivered"
+                | "WorkSet"
+                | "AskOpened"
+                | "AskClosed"
+                | "ThreadRenamed"
+                | "ThreadProjectSet"
+                | "ProjectCreated"
+                | "ThreadCreated"
+                | "WorktreeSet"
+                | "ProviderSet"
+                | "ModesSet"
+                | "SessionSet"
+                | "TurnChanged"
+                | "MessagePosted"
+                | "ActivityLogged"
+                | "UsageSet"
+                | "SettingSet"
+                | "TurnUsage"
+                | "ThreadArchived"
+                | "ThreadDeleted"
+                | "ThreadForked"
+        ) {
+            return;
+        }
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
-        let g = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        if let Some(x) = self.threads.get_mut(&g("thread")) { x.act = x.act.max(v.get("at").and_then(Value::as_u64).unwrap_or(0)) } // Refs.t.act: the thread's newest event
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
+        if let Some(th) = v.get("thread").and_then(Value::as_str).filter(|th| !th.is_empty()) {
+            if let Some(x) = self.threads.get_mut(th) {
+                x.act = x.act.max(v.get("at").and_then(Value::as_u64).unwrap_or(0)); // Refs.t.act: the thread's newest event
+            }
+        }
         match t {
-            "ProjectCreated" => { self.roots.insert(g("id"), g("root")); self.projects.insert(g("id"), (g("title"), false)); }
-            "TurnQueued" => { let (th, m) = (g("thread"), g("msg")); if m.starts_with("handoff:") { self.handoffs.entry(th.clone()).or_default().push((m.clone(), g("text"))) } self.queued.entry(th).or_default().push(m) }
-            "QueueTaken" => { let th = g("thread"); self.queued.remove(&th); self.handoffs.remove(&th); }
-            "QueueRemoved" | "QueueTakenOne" => { let m = g("msg"); if let Some(q) = self.queued.get_mut(&g("thread")) { q.retain(|x| *x != m) } if let Some(q) = self.handoffs.get_mut(&g("thread")) { q.retain(|x| x.0 != m) } }
-            "ThreadParentSet" => { let id = g("id"); let parent = g("parent"); self.parents.insert(id.clone(), parent.clone()); self.parent_overrides.insert(id.clone(), parent.clone()); self.st.insert(format!("thread.parent.{id}"), parent); } // the newest move wins over an older thread.parent setting (Tree.raw reads the setting first)
-            "ProjectRemoved" => if let Some(p) = self.projects.get_mut(&g("id")) { p.1 = true },
-            "BotSet" => { let th = g("thread"); if !th.is_empty() { self.bot_of.insert(th.clone(), g("id")); } let old = self.bots.get(&g("id")).cloned(); let (name, thread, _) = old.unwrap_or_default(); self.bots.insert(g("id"), (if g("name").is_empty() { name } else { g("name") }, if th.is_empty() { thread } else { th }, false)); }
-            "BotDeleted" => { let e = self.bots.entry(g("id")).or_default(); e.2 = true; }
-            "RoomSet" => { let id = g("id"); let gone = self.rooms.get(&id).map_or(true, |r| r.1); let e = self.rooms.entry(id.clone()).or_default(); if !g("name").is_empty() { e.0 = g("name") } e.1 = false;
+            "ProjectCreated" => { let id = s("id").to_string(); self.roots.insert(id.clone(), s("root").to_string()); self.projects.insert(id, (s("title").to_string(), false)); }
+            "TurnQueued" => { let th = s("thread").to_string(); let m = s("msg").to_string(); if m.starts_with("handoff:") { self.handoffs.entry(th.clone()).or_default().push((m.clone(), s("text").to_string())) } self.queued.entry(th).or_default().push(m) }
+            "QueueTaken" => { let th = s("thread"); self.queued.remove(th); self.handoffs.remove(th); }
+            "QueueRemoved" | "QueueTakenOne" => { let th = s("thread"); let m = s("msg"); if let Some(q) = self.queued.get_mut(th) { q.retain(|x| x != m) } if let Some(q) = self.handoffs.get_mut(th) { q.retain(|x| x.0 != m) } }
+            "ThreadParentSet" => { let id = s("id").to_string(); let parent = s("parent").to_string(); self.parents.insert(id.clone(), parent.clone()); self.parent_overrides.insert(id.clone(), parent.clone()); self.st.insert(format!("thread.parent.{id}"), parent); } // the newest move wins over an older thread.parent setting (Tree.raw reads the setting first)
+            "ProjectRemoved" => if let Some(p) = self.projects.get_mut(s("id")) { p.1 = true },
+            "BotSet" => { let id = s("id").to_string(); let th = s("thread"); let nm = s("name"); if !th.is_empty() { self.bot_of.insert(th.to_string(), id.clone()); } let old = self.bots.get(&id).cloned(); let (name, thread, _) = old.unwrap_or_default(); self.bots.insert(id, (if nm.is_empty() { name } else { nm.to_string() }, if th.is_empty() { thread } else { th.to_string() }, false)); }
+            "BotDeleted" => { let e = self.bots.entry(s("id").to_string()).or_default(); e.2 = true; }
+            "RoomSet" => { let id = s("id").to_string(); let nm = s("name"); let gone = self.rooms.get(&id).map_or(true, |r| r.1); let e = self.rooms.entry(id.clone()).or_default(); if !nm.is_empty() { e.0 = nm.to_string() } e.1 = false;
                 match v.get("ephemeral").and_then(Value::as_bool) { Some(true) => { self.eph_rooms.insert(id); } Some(false) => { self.eph_rooms.remove(&id); } None => if gone { self.eph_rooms.remove(&id); } } }
-            "RoomDeleted" => { let e = self.rooms.entry(g("id")).or_default(); e.1 = true; }
-            "ThreadLaunched" => { self.launched.insert(g("id"), (g("by"), v.get("report").and_then(Value::as_bool).unwrap_or(true))); }
-            "TaskDelegated" => { self.tasks.insert(g("task"), Tk { parent: g("parent"), child: g("child"), depth: v.get("depth").and_then(Value::as_u64).unwrap_or(0), state: "queued".into(), provider: g("provider"), model: g("model"), ..Default::default() }); }
-            "TaskStateSet" => if let Some(k) = self.tasks.get_mut(&g("task")) { if !k.terminal() { k.state = g("state") } k.summary = g("summary") }, // Task.step: a terminal state sticks; the summary is replaced
-            "TaskDelivered" => if let Some(k) = self.tasks.get_mut(&g("task")) { k.delivered = true },
-            "ThreadCreated" => { let id = g("id"); let title = g("title"); let hw = has_hardware_intent(&title); self.running_threads.remove(&id); self.threads.insert(id, T { act: v.get("at").and_then(Value::as_u64).unwrap_or(0), project: g("project"), title, provider: g("provider"), model: g("model"), worktree: g("worktree"), env: g("env"), branch: g("branch"), runtime: "full-access".into(), interaction: "default".into(), turn: "idle".into(), hardware_intent: hw, ..Default::default() }); }
-            "WorktreeSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.worktree = g("worktree"); x.wt_skipped = false },
-            "WorktreeSkipped" => if let Some(x) = self.threads.get_mut(&g("id")) { x.worktree.clear(); x.wt_skipped = true },
+            "RoomDeleted" => { let e = self.rooms.entry(s("id").to_string()).or_default(); e.1 = true; }
+            "ThreadLaunched" => { self.launched.insert(s("id").to_string(), (s("by").to_string(), v.get("report").and_then(Value::as_bool).unwrap_or(true))); }
+            "TaskDelegated" => { self.tasks.insert(s("task").to_string(), Tk { parent: s("parent").to_string(), child: s("child").to_string(), depth: v.get("depth").and_then(Value::as_u64).unwrap_or(0), state: "queued".into(), provider: s("provider").to_string(), model: s("model").to_string(), ..Default::default() }); }
+            "TaskStateSet" => if let Some(k) = self.tasks.get_mut(s("task")) { if !k.terminal() { k.state = s("state").to_string() } k.summary = s("summary").to_string() }, // Task.step: a terminal state sticks; the summary is replaced
+            "TaskDelivered" => if let Some(k) = self.tasks.get_mut(s("task")) { k.delivered = true },
+            "ThreadCreated" => { let id = s("id").to_string(); let title = s("title").to_string(); let hw = has_hardware_intent(&title); self.running_threads.remove(&id); self.failed_threads.remove(&id); self.threads.insert(id, T { act: v.get("at").and_then(Value::as_u64).unwrap_or(0), project: s("project").to_string(), title, provider: s("provider").to_string(), model: s("model").to_string(), worktree: s("worktree").to_string(), env: s("env").to_string(), branch: s("branch").to_string(), runtime: "full-access".into(), interaction: "default".into(), turn: "idle".into(), hardware_intent: hw, ..Default::default() }); }
+            "WorktreeSet" => if let Some(x) = self.threads.get_mut(s("id")) { x.worktree = s("worktree").to_string(); x.wt_skipped = false },
+            "WorktreeSkipped" => if let Some(x) = self.threads.get_mut(s("id")) { x.worktree.clear(); x.wt_skipped = true },
             "ProviderSet" => { // State.switch.n: the old provider's session is kept as `session.<th>.<old>` and the new provider's is taken
-                let th = g("id");
-                if let Some(x) = self.threads.get_mut(&th) {
+                let th = s("id");
+                if let Some(x) = self.threads.get_mut(th) {
+                    let prov = s("provider");
                     self.st.insert(format!("session.{th}.{}", x.provider), x.session.clone());
-                    x.session = self.st.get(&format!("session.{th}.{}", g("provider"))).map(|v| v.into_owned()).unwrap_or_default();
-                    x.provider = g("provider"); x.model = g("model");
+                    x.session = self.st.get(&format!("session.{th}.{prov}")).map(|v| v.into_owned()).unwrap_or_default();
+                    x.provider = prov.to_string(); x.model = s("model").to_string();
                 }
             }
-            "ModesSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.runtime = g("runtime"); x.interaction = g("interaction"); x.model = g("model") },
-            "SessionSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.session = g("session") },
-            "ThreadRenamed" => if let Some(x) = self.threads.get_mut(&g("id")) { let title = g("title"); if has_hardware_intent(&title) { x.hardware_intent = true; } x.title = title },
-            "ThreadProjectSet" => if let Some(x) = self.threads.get_mut(&g("id")) { x.project = g("project"); x.env = "local".into(); x.branch.clear(); x.worktree.clear(); x.wt_skipped = false; x.session.clear(); },
-            "AskOpened" => { self.asks.insert(g("id"), Ask { thread: g("thread"), kind: g("kind"), tool: g("tool"), detail: g("detail"), options: g("options") }); }
-            "AskClosed" => if let Some(a) = self.asks.remove(&g("id")) { if a.kind == "approval" && g("answer") == "session" && !never_auto_approve(&a.tool) { self.sessions.insert((a.thread, a.tool)); } },
+            "ModesSet" => if let Some(x) = self.threads.get_mut(s("id")) { x.runtime = s("runtime").to_string(); x.interaction = s("interaction").to_string(); x.model = s("model").to_string() },
+            "SessionSet" => if let Some(x) = self.threads.get_mut(s("id")) { x.session = s("session").to_string() },
+            "ThreadRenamed" => if let Some(x) = self.threads.get_mut(s("id")) { let title = s("title"); if has_hardware_intent(title) { x.hardware_intent = true; } x.title = title.to_string() },
+            "ThreadProjectSet" => if let Some(x) = self.threads.get_mut(s("id")) { x.project = s("project").to_string(); x.env = "local".into(); x.branch.clear(); x.worktree.clear(); x.wt_skipped = false; x.session.clear(); },
+            "AskOpened" => { self.asks.insert(s("id").to_string(), Ask { thread: s("thread").to_string(), kind: s("kind").to_string(), tool: s("tool").to_string(), detail: s("detail").to_string(), options: s("options").to_string() }); }
+            "AskClosed" => if let Some(a) = self.asks.remove(s("id")) { if a.kind == "approval" && s("answer") == "session" && !never_auto_approve(&a.tool) { self.sessions.insert((a.thread, a.tool)); } },
             // an archive is read as a manual settle (state/mod.rs says why); what the thread held goes as before, until it is brought back
-            "ThreadArchived" => if let Some(x) = self.threads.get_mut(&g("id")) { x.archived = v.get("archived").and_then(Value::as_bool).unwrap_or(false); if x.archived { x.settled = true; x.last_assistant = String::new(); } },
-            "ThreadDeleted" => if let Some(x) = self.threads.get_mut(&g("id")) { x.deleted = true; x.last_assistant = String::new(); },
-            "ThreadSettled" => if let Some(x) = self.threads.get_mut(&g("id")) { x.settled = true; x.last_assistant = String::new(); },
-            "ThreadUnsettled" | "ThreadWoke" => if let Some(x) = self.threads.get_mut(&g("id")) { x.settled = false; x.archived = false },
-            "TurnChanged" => { let th = g("thread"); if let Some(x) = self.threads.get_mut(&th) { let st = g("state"); if st == "running" && x.turn != "running" { x.running_at = v.get("at").and_then(Value::as_u64).unwrap_or(0); x.why.clear() } if st == "running" { self.running_threads.insert(th); } else { self.running_threads.remove(&th); } x.turn = st } },
-            "MessagePosted" => if let Some(x) = self.threads.get_mut(&g("thread")) {
-                x.newest = g("msg");
-                if v.get("role").and_then(Value::as_str) == Some("user") { // Lr.said: what a thread has written to others since its newest user message
-                    let (th, from) = (g("thread"), g("msg").strip_prefix("t:").and_then(|r| r.split(':').next()).unwrap_or("").to_string());
-                    self.said_to.remove(&th);
-                    if !from.is_empty() && from != th && !g("msg").contains(":lr-") { self.said_to.entry(from).or_default().insert(th); }
+            "ThreadArchived" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { x.archived = v.get("archived").and_then(Value::as_bool).unwrap_or(false); if x.archived { x.settled = true; x.last_assistant = String::new(); self.failed_threads.remove(id); } else if x.turn == "failed" && !x.deleted { self.failed_threads.insert(id.to_string()); } } },
+            "ThreadDeleted" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { x.deleted = true; x.last_assistant = String::new(); self.failed_threads.remove(id); } },
+            "ThreadSettled" => if let Some(x) = self.threads.get_mut(s("id")) { x.settled = true; x.last_assistant = String::new(); },
+            "ThreadUnsettled" | "ThreadWoke" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { x.settled = false; x.archived = false; if x.turn == "failed" && !x.deleted { self.failed_threads.insert(id.to_string()); } } },
+            "TurnChanged" => { let th = s("thread"); if let Some(x) = self.threads.get_mut(th) { let st = s("state"); if st == "running" && x.turn != "running" { x.running_at = v.get("at").and_then(Value::as_u64).unwrap_or(0); x.why.clear() } if st == "running" { self.running_threads.insert(th.to_string()); } else { self.running_threads.remove(th); } if st == "failed" && !x.archived && !x.deleted { self.failed_threads.insert(th.to_string()); } else { self.failed_threads.remove(th); } x.turn = st.to_string() } },
+            "MessagePosted" => { let th = s("thread"); if let Some(x) = self.threads.get_mut(th) {
+                let msg = s("msg");
+                let role = s("role");
+                let text = s("text");
+                x.newest = msg.to_string();
+                if role == "user" { // Lr.said: what a thread has written to others since its newest user message
+                    let from = msg.strip_prefix("t:").and_then(|r| r.split(':').next()).unwrap_or("");
+                    self.said_to.remove(th);
+                    if !from.is_empty() && from != th && !msg.contains(":lr-") { self.said_to.entry(from.to_string()).or_default().insert(th.to_string()); }
                 }
-                if g("msg").contains(":td-") { self.td_msgs.insert(g("msg")); } // Task.holds: the task results a thread already holds
-                if v.get("role").and_then(Value::as_str) == Some("assistant") { x.has_assistant = true; x.last_assistant = g("text").chars().take(2000).collect(); } // Task.last
-                x.carry_text_last = v.get("role").and_then(Value::as_str) == Some("user") && g("text").starts_with(CARRY_TEXT);
-                if v.get("role").and_then(Value::as_str) == Some("user") {
-                    x.last_user = g("msg");
-                    if !x.hardware_intent && has_hardware_intent(&g("text")) {
+                if msg.contains(":td-") { self.td_msgs.insert(msg.to_string()); } // Task.holds: the task results a thread already holds
+                if role == "assistant" { x.has_assistant = true; x.last_assistant = text.chars().take(2000).collect(); } // Task.last
+                x.carry_text_last = role == "user" && text.starts_with(CARRY_TEXT);
+                if role == "user" {
+                    x.last_user = msg.to_string();
+                    if !x.hardware_intent && has_hardware_intent(text) {
                         x.hardware_intent = true;
                     }
                 }
-            },
-            "ActivityLogged" => if let Some(x) = self.threads.get_mut(&g("thread")) {
-                if g("tone") == "review" { self.reviews.entry(g("thread")).or_default().push((g("kind"), g("summary"), v.get("at").and_then(Value::as_u64).unwrap_or(0))) } // Idx.review: a thread's review ops, in order
-                if g("tone") == "error" && !matches!(g("kind").as_str(), "restart") { x.why = g("summary").chars().take(600).collect() }
-                x.newest = g("act"); if !matches!(g("kind").as_str(), "restart" | "account-start") { x.carry_text_last = false } },
-            "UsageSet" => { let k = format!("usage.{}", g("thread")); let old = self.setting(&k).to_string(); let (u, w) = (v.get("used").and_then(Value::as_u64).unwrap_or(0), v.get("window").and_then(Value::as_u64).unwrap_or(0));
+            } },
+            "ActivityLogged" => { let th = s("thread"); if let Some(x) = self.threads.get_mut(th) {
+                let tone = s("tone");
+                let kind = s("kind");
+                if tone == "review" { self.reviews.entry(th.to_string()).or_default().push((kind.to_string(), s("summary").to_string(), v.get("at").and_then(Value::as_u64).unwrap_or(0))) } // Idx.review: a thread's review ops, in order
+                if tone == "error" && !matches!(kind, "restart") { x.why = s("summary").chars().take(600).collect() }
+                x.newest = s("act").to_string(); if !matches!(kind, "restart" | "account-start") { x.carry_text_last = false } } },
+            "UsageSet" => { let k = format!("usage.{}", s("thread")); let old = self.setting(&k).into_owned(); let (u, w) = (v.get("used").and_then(Value::as_u64).unwrap_or(0), v.get("window").and_then(Value::as_u64).unwrap_or(0));
                 let keep = |new: u64, old: u64| if new == 0 { old } else { new };
-                let ps: Vec<u64> = old.split('/').map(num).collect(); self.st.insert(k, format!("{}/{}", keep(u, *ps.first().unwrap_or(&0)), keep(w, *ps.get(1).unwrap_or(&0)))); }
+                let mut ps = old.split('/').map(num);
+                let u0 = ps.next().unwrap_or(0);
+                let w0 = ps.next().unwrap_or(0);
+                self.st.insert(k, format!("{}/{}", keep(u, u0), keep(w, w0))); }
             "TurnUsage" => {
-                let th = g("thread");
-                if let Some(x) = self.threads.get_mut(&th) {
+                let th = s("thread");
+                if let Some(x) = self.threads.get_mut(th) {
                     x.spent_nano = x.spent_nano.saturating_add(v.get("cost").and_then(Value::as_u64).unwrap_or(0));
                 }
-                self.st.insert(format!("tok.key.{th}"), g("key"));
-                self.st.insert(format!("tok.basis.{th}"), g("basis"));
+                let basis = s("basis");
+                self.st.insert(format!("tok.key.{th}"), s("key").to_string());
+                self.st.insert(format!("tok.basis.{th}"), basis.to_string());
                 // a turn's own usage (ACP's) says no basis and leaves the agent's as it was
-                if !g("basis").is_empty() { self.bases.insert(format!("{th}|{}", g("provider")), g("basis")); }
+                if !basis.is_empty() { self.bases.insert(format!("{th}|{}", s("provider")), basis.to_string()); }
             }
-            "LockChanged" => { let n = g("name"); let val = v.get("lock").map(Value::to_string).unwrap_or_default(); self.update_active_lock(&n, &val); self.st.insert(format!("lock.{n}"), val); let names = self.setting("locks.names").into_owned(); if !names.split('\n').any(|l| l == n) { let all = if names.is_empty() { n } else { format!("{names}\n{n}") }; self.st.insert("locks.names".into(), all); } }
-            "WorkSet" => if g("kind") == "bg" || g("kind") == "watch" {
-                let (kind, th, rows) = (g("kind"), g("thread"), g("rows"));
+            "LockChanged" => { let n = s("name"); let val = v.get("lock").map(Value::to_string).unwrap_or_default(); self.update_active_lock(n, &val); self.st.insert(format!("lock.{n}"), val); let names = self.setting("locks.names").into_owned(); if !names.split('\n').any(|l| l == n) { let all = if names.is_empty() { n.to_string() } else { format!("{names}\n{n}") }; self.st.insert("locks.names".into(), all); } }
+            "WorkSet" => { let kind = s("kind"); if kind == "bg" || kind == "watch" {
+                let th = s("thread");
+                let rows = s("rows");
                 if kind == "bg" {
-                    self.update_bg_live(&th, &rows);
-                    self.update_bg_nonempty(&th, &rows);
+                    self.update_bg_live(th, rows);
+                    self.update_bg_nonempty(th, rows);
                 } else {
-                    self.update_watch_nonempty(&th, &rows);
+                    self.update_watch_nonempty(th, rows);
                 }
-                self.st.insert(format!("{kind}.{th}"), rows);
-            },
-            "SettingSet" => { let k = g("key"); let val = g("value"); if tracked(&k) { self.st.insert(k.clone(), val.clone()); }
-                if let Some(th) = k.strip_prefix("bg.") {
-                    self.update_bg_live(th, &val);
-                    self.update_bg_nonempty(th, &val);
-                } else if let Some(th) = k.strip_prefix("watch.") {
-                    self.update_watch_nonempty(th, &val);
-                } else if let Some(th) = k.strip_prefix("thread.parent.") {
-                    self.parent_overrides.insert(th.to_string(), val.clone());
+                self.st.insert(format!("{kind}.{th}"), rows.to_string());
+            } },
+            "SettingSet" => {
+                let k = s("key");
+                if tracked(k) {
+                    let val = s("value");
+                    if let Some(th) = k.strip_prefix("bg.") {
+                        self.update_bg_live(th, val);
+                        self.update_bg_nonempty(th, val);
+                    } else if let Some(th) = k.strip_prefix("watch.") {
+                        self.update_watch_nonempty(th, val);
+                    } else if let Some(th) = k.strip_prefix("thread.parent.") {
+                        self.parent_overrides.insert(th.to_string(), val.to_string());
+                    } else if k.starts_with("limit.claude.") {
+                        self.claude_limits.insert(k.to_string(), val.to_string());
+                    } else if k.starts_with("rule.") {
+                        self.rules.insert(k.to_string(), val.to_string());
+                    } else if let Some(th) = k.strip_prefix("tok.basis.") {
+                        // a new session's basis (lines.rs `init`, codex.rs thread.started) is the agent's that runs the thread now
+                        if let Some(t) = self.threads.get(th) { self.bases.insert(format!("{th}|{}", t.provider), val.to_string()); }
+                    }
+                    self.st.insert(k.to_string(), val.to_string());
+                } else if k.starts_with("work.deadline.") {
+                    if s("value").is_empty() { self.deadlines.remove(k); } else { self.deadlines.insert(k.to_string()); }
                 }
-                // a new session's basis (lines.rs `init`, codex.rs thread.started) is the agent's that runs the thread now
-                if let Some(th) = k.strip_prefix("tok.basis.") { if let Some(t) = self.threads.get(th) { self.bases.insert(format!("{th}|{}", t.provider), val); } } if k.starts_with("work.deadline.") { if g("value").is_empty() { self.deadlines.remove(&k); } else { self.deadlines.insert(k); } } }
+            }
             _ => {}
         }
     }
@@ -450,7 +534,7 @@ impl World {
             models: self.setting(&format!("turn.models.{th}")).into(), tok_epoch_set: !self.setting("tok.epoch").is_empty(), tok_recount_set: !self.setting("tok.recount").is_empty(),
             bg: super::bg::lines(&self.setting(&format!("bg.{th}"))), bg_text: self.setting(&format!("bg.{th}")).to_string(),
             deadlines: self.deadlines.iter().filter(|k| k.starts_with(&format!("work.deadline.{th}."))).cloned().collect(), timeout_setting: self.setting("work.timeout.seconds").to_string(), allowance: self.setting("allowance.claude").to_string(), default_account: true,
-            limits: self.st.entries_with_prefix("limit.claude.").into_iter().collect(), seq: 0, fg_subs: Default::default(), live: vec![], live_v: String::new(), tier: self.setting(&format!("turn.tier.{th}")).into(), tier_want: String::new(), tier_why: String::new() }
+            limits: self.claude_limits.clone(), seq: 0, fg_subs: Default::default(), live: vec![], live_v: String::new(), tier: self.setting(&format!("turn.tier.{th}")).into(), tier_want: String::new(), tier_why: String::new() }
     }
 }
 
@@ -875,6 +959,134 @@ mod tests {
             "PERF_THREADS_JSON_12K (12212 threads, {} settings in compacted DiskMap, 200 rows): old_lock_hold={old_ms:.3}ms -> new_lock_hold={new_lock_ms:.4}ms (total={new_total_ms:.4}ms, {:.1}x faster lock hold)",
             w.st.len(),
             old_ms / new_lock_ms.max(0.0001),
+        );
+    }
+
+    #[test]
+    fn claude_limits_rules_failed_and_apply_12k_parity_and_bench() {
+        let dir = crate::plat::tmp::dir("world-limits-rules-failed-12k");
+        let mut w = World::default();
+        w.apply(&serde_json::json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/r/p1","at":1}).to_string());
+        for i in 0..12_255u64 {
+            let tid = format!("t-{i:05}");
+            w.apply(&serde_json::json!({"$":"ThreadCreated","id":tid,"project":"p1","title":format!("Thread {i}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":10 + i}).to_string());
+            for k in 0..13u64 {
+                w.st.insert(format!("usage.{tid}.k{k:02}"), format!("{i}/200000/padding-realistic-setting-value-{k}"));
+            }
+        }
+        // Populate limit.claude.*, rule.*, watch.*, and failed/archived/deleted threads
+        w.apply(&serde_json::json!({"$":"SettingSet","key":"limit.claude.acct1","value":"1750000000:5h","at":20_000}).to_string());
+        w.apply(&serde_json::json!({"$":"SettingSet","key":"limit.claude.acct2","value":"1750003600:7d","at":20_001}).to_string());
+        w.apply(&serde_json::json!({"$":"SettingSet","key":"rule.r1","value":r#"{"scope":"all","text":"Always test","enforce":true}"#,"at":20_002}).to_string());
+        w.apply(&serde_json::json!({"$":"SettingSet","key":"rule.r2","value":r#"{"scope":"project:p1","text":"Keep clean","enforce":false}"#,"at":20_003}).to_string());
+        w.apply(&serde_json::json!({"$":"WorkSet","kind":"watch","thread":"t-00010","rows":"w1\twatching\tc1\tPR checks\twatch","at":20_004}).to_string());
+        for id in ["t-00005", "t-00006", "t-00007", "t-00008"] {
+            w.apply(&serde_json::json!({"$":"TurnChanged","thread":id,"state":"failed","at":20_005}).to_string());
+        }
+        w.apply(&serde_json::json!({"$":"ThreadArchived","id":"t-00006","archived":true,"at":20_006}).to_string());
+        w.apply(&serde_json::json!({"$":"ThreadDeleted","id":"t-00007","at":20_007}).to_string());
+
+        // Simulate checkpoint reload: compact DiskMap to disk and rebuild indexes
+        w.st.compact_to(&dir.join("agents_st.bin")).unwrap();
+        w.rebuild_work_and_parent_indexes();
+        w.rebuild_running_threads();
+
+        // 1. Parity checks vs full DiskMap / HashMap scans
+        let expected_limits: HashMap<String, String> = w.st.entries_with_prefix("limit.claude.").into_iter().collect();
+        assert_eq!(w.claude_limits, expected_limits);
+        assert_eq!(w.cx("t-00001").limits, expected_limits);
+
+        let expected_rules: HashMap<String, String> = w.st.entries_with_prefix("rule.").into_iter().collect();
+        assert_eq!(w.rules, expected_rules);
+
+        let expected_watch: HashMap<String, String> = w.st.entries_with_prefix("watch.")
+            .into_iter()
+            .filter_map(|(k, v)| (!v.trim().is_empty()).then(|| k.strip_prefix("watch.").map(|t| (t.to_string(), v))).flatten())
+            .collect();
+        assert_eq!(w.watch_nonempty, expected_watch);
+
+        let mut old_failed: Vec<String> = w.threads.iter()
+            .filter(|(_, t)| t.turn == "failed" && !t.archived && !t.deleted)
+            .map(|(id, _)| id.clone())
+            .collect();
+        old_failed.sort();
+        let mut new_failed: Vec<String> = w.failed_thread_ids().map(str::to_string).collect();
+        new_failed.sort();
+        assert_eq!(new_failed, old_failed);
+        assert_eq!(new_failed, vec!["t-00005".to_string(), "t-00008".to_string()]);
+
+        // 2. Incremental mutations keep indexes in sync
+        w.apply(&serde_json::json!({"$":"ThreadWoke","id":"t-00006","at":20_010}).to_string());
+        assert!(w.failed_threads.contains("t-00006"), "unarchived failed thread re-enters failed_threads");
+        w.apply(&serde_json::json!({"$":"TurnChanged","thread":"t-00005","state":"running","at":20_011}).to_string());
+        assert!(!w.failed_threads.contains("t-00005"));
+        w.apply(&serde_json::json!({"$":"SettingSet","key":"rule.r1","value":"","at":20_012}).to_string());
+        assert_eq!(w.rules.get("rule.r1").map(String::as_str), Some(""));
+        w.apply(&serde_json::json!({"$":"SettingSet","key":"limit.claude.acct3","value":"1750007200:5h","at":20_013}).to_string());
+        assert_eq!(w.cx("t-00001").limits.get("limit.claude.acct3").map(String::as_str), Some("1750007200:5h"));
+
+        // 3. Benchmarks at 12,255 threads / ~159k compacted DiskMap settings
+        let iters = 20usize;
+        let t_old_lim = std::time::Instant::now();
+        for _ in 0..iters {
+            let m: HashMap<String, String> = w.st.entries_with_prefix("limit.claude.").into_iter().collect();
+            std::hint::black_box(m);
+        }
+        let old_lim_ms = t_old_lim.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        let t_new_lim = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(w.claude_limits.clone());
+        }
+        let new_lim_us = t_new_lim.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t_old_rule = std::time::Instant::now();
+        for _ in 0..iters {
+            let m: HashMap<String, String> = w.st.entries_with_prefix("rule.").into_iter().collect();
+            std::hint::black_box(m);
+        }
+        let old_rule_ms = t_old_rule.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        let t_new_rule = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(w.rules.clone());
+        }
+        let new_rule_us = t_new_rule.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t_old_fail = std::time::Instant::now();
+        for _ in 0..iters {
+            let v: Vec<String> = w.threads.iter().filter(|(_, t)| t.turn == "failed" && !t.archived && !t.deleted).map(|(id, _)| id.clone()).collect();
+            std::hint::black_box(v);
+        }
+        let old_fail_us = t_old_fail.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        let t_new_fail = std::time::Instant::now();
+        for _ in 0..iters {
+            let v: Vec<String> = w.failed_thread_ids().map(str::to_string).collect();
+            std::hint::black_box(v);
+        }
+        let new_fail_us = t_new_fail.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // World::apply throughput on 10,000 realistic mixed lines (70% skipped non-matching, 15% untracked SettingSet, 15% ActivityLogged)
+        let mut mixed: Vec<String> = Vec::with_capacity(10_000);
+        for i in 0..10_000usize {
+            if i % 10 < 7 {
+                mixed.push(format!(r#"{{"$":"StreamDelta","thread":"t-00001","text":"chunk {i}","at":{}}}"#, 30_000 + i));
+            } else if i % 2 == 0 {
+                mixed.push(format!(r#"{{"$":"SettingSet","key":"sidebar.visit.p1","value":"{}","at":{}}}"#, 30_000 + i, 30_000 + i));
+            } else {
+                mixed.push(format!(r#"{{"$":"ActivityLogged","thread":"t-00001","act":"a{i}","tone":"info","kind":"tool","summary":"ok","at":{}}}"#, 30_000 + i));
+            }
+        }
+        let t_apply = std::time::Instant::now();
+        for l in &mixed {
+            w.apply(l);
+        }
+        let apply_ms = t_apply.elapsed().as_secs_f64() * 1e3;
+
+        eprintln!(
+            "PERF_AGENTS_WORLD_12K (12255 threads, {} DiskMap settings):\n  limit.claude.*: old={old_lim_ms:.3}ms -> new={new_lim_us:.2}us\n  rule.*:         old={old_rule_ms:.3}ms -> new={new_rule_us:.2}us\n  failed_threads: old={old_fail_us:.1}us -> new={new_fail_us:.2}us\n  apply(10k mix): {apply_ms:.3}ms",
+            w.st.len(),
         );
     }
 }
