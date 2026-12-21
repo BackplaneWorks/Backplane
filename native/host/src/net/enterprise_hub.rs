@@ -274,14 +274,27 @@ pub fn normalize_enterprise_url(raw: &str) -> Result<String, String> {
     if host_port.is_empty() || host_port.contains('@') {
         return Err("Enterprise URL has an invalid host".into());
     }
-    let host = if let Some(after) = host_port.strip_prefix('[') {
-        let Some((h, _)) = after.split_once(']') else {
+    let (host, port) = if let Some(after) = host_port.strip_prefix('[') {
+        let Some((h, tail)) = after.split_once(']') else {
             return Err("Enterprise URL has malformed IPv6 host".into());
         };
-        h
+        let port = match tail.strip_prefix(':') {
+            Some(p) => Some(p),
+            None if tail.is_empty() => None,
+            None => return Err("Enterprise URL has malformed IPv6 host".into()),
+        };
+        (h, port)
     } else {
-        host_port.split(':').next().unwrap_or("")
+        match host_port.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (host_port, None),
+        }
     };
+    if let Some(p) = port {
+        if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) || !matches!(p.parse::<u32>(), Ok(1..=65535)) {
+            return Err("Enterprise URL has an invalid port".into());
+        }
+    }
     if host.is_empty() {
         return Err("Enterprise URL is missing a host".into());
     }
@@ -609,6 +622,18 @@ async fn api_call(
         .parse()
         .map_err(|_| format!("invalid HTTP status {code_str:?}"))?;
     Ok((status, resp_body.to_string()))
+}
+
+/// Why waking a Cloud Hub failed, when the server said no (4xx other than 409 "already awake") or could not be reached;
+/// None when the wake was accepted and connecting should go on. Token-redacted like every API error.
+fn wake_refusal(r: &Result<(u16, String), String>) -> Option<String> {
+    match r {
+        Err(e) => Some(format!("Could not wake the Cloud Hub: {}", redact_enterprise_tokens(e))),
+        Ok((st, _)) if (200..300).contains(st) || *st == 409 => None,
+        Ok((st, body)) if (400..500).contains(st) => Some(format!("Could not wake the Cloud Hub: {}", api_error_msg(*st, body))),
+        // 5xx: the server may still bring it up; the bridge's own wait says if it does not
+        Ok(_) => None,
+    }
 }
 
 fn api_error_msg(status: u16, body: &str) -> String {
@@ -1921,13 +1946,19 @@ pub async fn act(
                 sh.st.lock().unwrap().err = denial.message.clone();
                 return Err(denial.message);
             }
-            let _ = api_call(
+            // the wake's own answer is the reason the person needs (no plan, no access, hub gone, server unreachable),
+            // not a pairing timeout a minute later
+            let wake = api_call(
                 "POST",
                 &format!("{url}/v1/vms/{vm_id}/wake"),
                 Some(&token),
                 None,
             )
             .await;
+            if let Some(why) = wake_refusal(&wake) {
+                sh.st.lock().unwrap().err = why.clone();
+                return Err(why);
+            }
             let _ = refresh_account_with(&hub.cfg.home, &url, &token, sh).await;
             crate::enterprise::policy::publish_to_hub(hub).await;
             if let Err(denial) = crate::enterprise::policy::check_capability(
@@ -2674,6 +2705,25 @@ mod tests {
         assert!(normalize_enterprise_url("http://enterprise.example.com").is_err());
         assert!(normalize_enterprise_url("https://user@enterprise.example.com").is_err());
         assert!(normalize_enterprise_url("https://enterprise.example.com\nX-Bad: 1").is_err());
+        assert!(normalize_enterprise_url("https://enterprise.example.com:").is_err(), "empty port");
+        assert!(normalize_enterprise_url("https://enterprise.example.com:99999").is_err(), "port out of range");
+        assert!(normalize_enterprise_url("https://enterprise.example.com:443x").is_err(), "port not digits");
+        assert!(normalize_enterprise_url("http://[::1]evil.example").is_err(), "junk after IPv6 host");
+        assert!(normalize_enterprise_url("http://[::1]@evil.example").is_err());
+        assert_eq!(normalize_enterprise_url("http://[::1]:8080").unwrap(), "http://[::1]:8080");
+    }
+
+    #[test]
+    fn wake_refusal_names_the_servers_reason_and_redacts_tokens() {
+        assert_eq!(wake_refusal(&Ok((200, String::new()))), None);
+        assert_eq!(wake_refusal(&Ok((202, String::new()))), None);
+        assert_eq!(wake_refusal(&Ok((409, String::new()))), None, "already awake");
+        assert_eq!(wake_refusal(&Ok((503, String::new()))), None, "server-side hiccup: let the bridge wait decide");
+        let r = wake_refusal(&Ok((402, r#"{"error":{"message":"Plan has no compute hours left"}}"#.into()))).unwrap();
+        assert!(r.contains("402") && r.contains("no compute hours"), "{r}");
+        let r = wake_refusal(&Ok((403, r#"{"message":"denied for bpe_secret123"}"#.into()))).unwrap();
+        assert!(r.contains("bpe_[redacted]") && !r.contains("secret123"), "{r}");
+        assert!(wake_refusal(&Err("Enterprise request failed: DNS resolution error".into())).unwrap().contains("DNS"));
     }
 
     #[cfg(windows)]
