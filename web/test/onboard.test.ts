@@ -425,23 +425,22 @@ describe("Web onboarding 3-step parity", () => {
     const actions: Array<[string, string]> = [];
     const opened: string[] = [];
 
-    // Provisioning failed at pairing: shows 5-step stepper, elapsed timer, Retry + Use local instead
+    // Signed-in with failed pairing: shows 5-step stepper, elapsed timer, and Retry action
     renderOnboardTour(
       host as unknown as HTMLElement,
       {
-        id: "welcome", step: 0, count: 3, counter: "1 of 3", title: "Setting up Cloud Hub", body: "",
+        id: "welcome", step: 0, count: 3, counter: "1 of 3", title: "Backplane Enterprise", body: "",
         focal: true, next: "", back: "Back", skip: "", end: "", first: false, steps: [],
         enterprise_form: {
-          mode: "provisioning",
+          mode: "signed_in",
+          who: "alex@example.com · Acme",
           cloud_progress: {
             phase: "failed",
-            failed_phase: "pairing",
-            startedMs: 1000,
-            phaseMs: 36000,
+            failedStep: 3,
+            elapsedMs: 35000,
             error: "Cloud Hub did not respond in time.",
-            retry: true,
-            retry_action: "enterprise-vm-connect",
-            retry_value: "vm-99",
+            action: "enterprise-vm-connect",
+            actionValue: "vm-99",
           },
         },
       },
@@ -455,10 +454,9 @@ describe("Web onboarding 3-step parity", () => {
     expect(host.findAll((n) => n.attrs["data-testid"] === "ob-cloud-step-pairing")[0]?.attrs["data-state"]).toBe("failed");
 
     host.findAll((n) => n.attrs["data-testid"] === "ob-ef-retry")[0].fire("click");
-    host.findAll((n) => n.attrs["data-testid"] === "ob-ef-local-fallback")[0].fire("click");
-    expect(actions).toEqual([["enterprise-vm-connect", "vm-99"], ["ob-cloud-local", ""]]);
+    expect(actions).toEqual([["enterprise-vm-connect", "vm-99"]]);
 
-    // Signed-in with Create Cloud Hub + One Bub CTA and blocked unsafe open_url check
+    // Signed-in with Create Cloud Hub + One Bub CTA
     actions.length = 0;
     renderOnboardTour(
       host as unknown as HTMLElement,
@@ -471,7 +469,7 @@ describe("Web onboarding 3-step parity", () => {
           can_create_hub: true,
           one_bub_action: "alwayson-move",
           one_bub_value: "vm-99",
-          cloud_progress: { phase: "ready", startedMs: 1000, phaseMs: 49000 },
+          cloud_progress: { phase: "ready", step: 4, elapsedMs: 48000 },
         },
       },
       { onAction: (a, v) => actions.push([a, v]), onFieldChange: () => {}, onOpenUrl: (u) => opened.push(u) },
@@ -490,6 +488,7 @@ describe("Web onboarding 3-step parity", () => {
         enterprise_form: {
           mode: "waiting",
           open_url: "https://enterprise.backplaneworks.com@evil.example/oauth",
+          cloud_progress: { phase: "signing_in", step: 0 },
         },
       },
       { onAction: () => {}, onFieldChange: () => {}, onOpenUrl: (u) => opened.push(u) },
