@@ -4,6 +4,16 @@ Add project has two ways in: **Open folder** (a folder on the hub's machine) and
 composer opens Clone from git on that address. The clone always runs in the hub (`native/host/src/commands/clone/`), on the hub's machine,
 whichever client asked: a phone or the web asks; the hub clones.
 
+## Import on a Cloud Hub
+
+Open the Cloud Hub first. In **Add project → Clone from git**, choose **Clone** beside a GitHub suggestion to import it in one click. Select the repository name instead to review or change its destination. A draft first message requires the review path. If GitHub needs sign-in, use the device code shown in the dialog.
+
+The hub chooses the default directory and handles name collisions when the request arrives. The shortcut sends the selected account’s repository value to `clone.start` without a destination. The existing progress, cancellation and retry controls follow that job.
+
+For files already on a desktop, switch to that desktop’s hub and choose **Open folder**. The folder stays on that machine. Choosing **Open folder** on a Cloud Hub browses the VM’s disk.
+
+From the repository root, run `(cd native/host && ../../scripts/cargo-q build --offline --bin backplane-hub)` and then `test/e2e/cloud-busy.sh`. This starts an isolated hub, adds a folder, runs a stand-in turn and imports a local Git fixture through a GitHub-style repository name. Git is limited to file transport. The test checks that the previous folder is intact and that the imported project gets its own thread.
+
 ## What the person does
 
 1. **Repository.** An https or ssh URL (`https://github.com/o/r`, `git@github.com:o/r.git`, `ssh://...`), `host.tld/o/r`, or GitHub's

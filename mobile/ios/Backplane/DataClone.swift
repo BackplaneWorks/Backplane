@@ -43,9 +43,12 @@ struct DataProjectModes: View {
     private var startedRepo = ""   // what clone.start was given, for Try again
 
     /// The sheet's Clone button: into the folder clone.dest last agreed to (its parent and name), with Start a thread and the first message.
-    func start(_ client: DataClient) async {
+    func start(_ client: DataClient, quick: DCloneRepo? = nil) async {
+        guard !busy, job == nil else { return }
+        if quick != nil && (!text.isEmpty || !parent.isEmpty || nameEdited) { return }
+        let repo = quick.map { $0.value.isEmpty ? $0.name : $0.value } ?? self.repo
         var p: [String: Any] = ["repo": repo, "thread": thread]
-        if let d = dest, !d.parent.isEmpty, !d.folder.isEmpty { p["parent"] = d.parent; p["name"] = d.folder }
+        if quick == nil, let d = dest, !d.parent.isEmpty, !d.folder.isEmpty { p["parent"] = d.parent; p["name"] = d.folder }
         if !text.isEmpty { p["text"] = text }
         startedRepo = repo
         await send(client, p)
@@ -119,16 +122,23 @@ struct DataCloneView: View {
         let rows = form.repos.repos.filter { $0 != form.picked || typed != $0.name }
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(rows.prefix(8), id: \.self) { r in
-                Button { pick(r) } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(r.name).dmono(13).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                            if r.priv { Text(Tr.t("private")).dmono(10).foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 6).padding(.vertical, 1).overlay(Capsule().strokeBorder(BackplaneDesign.line, lineWidth: 1)) }
-                            Spacer(minLength: 0)
-                        }
-                        if !r.description.isEmpty { Text(r.description).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(2) }
-                    }.padding(.horizontal, 10).padding(.vertical, 7).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("data.clone.suggest." + r.name)
+                HStack {
+                    Button { pick(r) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(r.name).dmono(13).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                                if r.priv { Text(Tr.t("private")).dmono(10).foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 6).padding(.vertical, 1).overlay(Capsule().strokeBorder(BackplaneDesign.line, lineWidth: 1)) }
+                                Spacer(minLength: 0)
+                            }
+                            if !r.description.isEmpty { Text(r.description).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(2) }
+                        }.padding(.horizontal, 10).padding(.vertical, 7).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("data.clone.suggest." + r.name)
+                    if form.text.isEmpty && form.parent.isEmpty && !form.nameEdited {
+                        Button(Tr.t("Clone")) { Task { await form.start(client, quick: r) } }
+                            .buttonStyle(.bordered).disabled(form.busy)
+                            .accessibilityIdentifier("data.clone.quick." + r.name)
+                    }
+                }
                 DLine()
             }
             if form.repos.loading && form.repos.repos.isEmpty { Text(Tr.t("Reading your repositories…")).dmono(11).foregroundStyle(BackplaneDesign.faint).padding(.vertical, 6) }

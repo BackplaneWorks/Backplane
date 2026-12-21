@@ -23,17 +23,23 @@ pub fn signin(drafts: &Value) -> Value {
 fn bad_address(t: &str, rows: bool, loading: bool) -> bool { !t.is_empty() && !rows && !loading && super::parse(t).is_none() }
 /// The repository step: what the field holds as an address (its Clone row), then the person's repositories that match.
 pub fn repo_step(drafts: &Value, home: &str) -> Value {
-    let _ = home;
     let text = d(drafts, "@proj.text").to_string();
     let mut items: Vec<Value> = vec![];
     if let Some(r) = super::parse(&text) {
         items.push(json!({"label": format!("Clone {}", super::shown(&r)), "action": "proj-clone", "value": text.trim(), "kind": "add"}));
     }
     let (rows, more, state, loading) = super::gh::repos_now(&text, 12);
+    // A separate action preserves the normal repository picker. Let clone.start
+    // choose a free folder at click time. Never run a pending prompt implicitly.
+    let quick = d(drafts, "@proj.first").is_empty() && !rows.is_empty();
+    let parent = quick.then(|| super::tilde(&super::default_parent(home), home));
     for r in &rows {
         let mut it = json!({"label": r.name, "action": "proj-clone", "value": r.value(), "kind": "repo", "sub": r.description});
         if r.private { it["tag"] = json!("private"); }
         items.push(it);
+        if let Some(parent) = &parent {
+            if let Some(row) = quick_clone(&r.value(), parent) { items.push(row); }
+        }
     }
     if rows.is_empty() {
         if loading { items.push(json!({"label": "Loading your GitHub repositories…", "action": "", "value": "", "kind": "note"})); }
@@ -43,6 +49,13 @@ pub fn repo_step(drafts: &Value, home: &str) -> Value {
     let t = text.trim();
     let error = if bad_address(t, !rows.is_empty(), loading) { "That isn't a repository address: paste an https or ssh URL, or owner/repo." } else { "" };
     json!({"mode": "clone", "tabs": tabs(true), "icon": "git", "text": text, "hint": "Repository: https or ssh URL, or owner/repo", "error": error, "items": items, "more": more.saturating_sub(rows.len()), "cut": false, "signin": signin(drafts)})
+}
+
+fn quick_clone(value: &str, parent: &str) -> Option<Value> {
+    let repo = super::parse(value)?;
+    if repo.github.is_empty() { return None }
+    Some(json!({"label": format!("Clone {} into {}", repo.github, parent),
+        "action": "proj-clone-go", "value": format!("{value}\u{1f}"), "kind": "add"}))
 }
 
 /// The clone's step: its progress and what can be done with it now.
@@ -79,6 +92,14 @@ pub fn dest_header(drafts: &Value) -> (Value, Value) {
 
 #[cfg(test)]
 mod address_tests {
+    #[test] fn quick_clone_preserves_the_account_and_uses_the_hub_default() {
+        let row = super::quick_clone("https://alex@github.com/example/widget.git", "~/Documents").unwrap();
+        assert_eq!(row["action"], "proj-clone-go");
+        assert_eq!(row["value"], "https://alex@github.com/example/widget.git\u{1f}");
+        assert_eq!(row["label"], "Clone example/widget into ~/Documents");
+        assert!(super::quick_clone("example/widget\u{1f}/other", "~").is_none());
+        assert!(super::quick_clone("file:///local", "~").is_none());
+    }
     #[test] fn text_that_is_no_address_and_finds_no_repository_says_so() {
         assert!(super::bad_address("notaurl", false, false), "signed out or nothing matches: say what it needs");
         assert!(!super::bad_address("kicad", true, false), "a search that finds repositories is fine");
