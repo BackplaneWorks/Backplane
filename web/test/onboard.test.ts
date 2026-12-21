@@ -419,4 +419,83 @@ describe("Web onboarding 3-step parity", () => {
     expect(overlay.isOpen()).toBe(false);
     expect(landed).toEqual({ kind: "thread", id: "t-first-1" });
   });
+
+  test("Cloud Hub onboarding renders live 5-step progress stepper, retry recovery, and One Bub / Create Cloud Hub actions", () => {
+    const host = new StubEl("div");
+    const actions: Array<[string, string]> = [];
+    const opened: string[] = [];
+
+    // Provisioning failed at pairing: shows 5-step stepper, elapsed timer, Retry + Use local instead
+    renderOnboardTour(
+      host as unknown as HTMLElement,
+      {
+        id: "welcome", step: 0, count: 3, counter: "1 of 3", title: "Setting up Cloud Hub", body: "",
+        focal: true, next: "", back: "Back", skip: "", end: "", first: false, steps: [],
+        enterprise_form: {
+          mode: "provisioning",
+          cloud_progress: {
+            phase: "failed",
+            failed_phase: "pairing",
+            startedMs: 1000,
+            phaseMs: 36000,
+            error: "Cloud Hub did not respond in time.",
+            retry: true,
+            retry_action: "enterprise-vm-connect",
+            retry_value: "vm-99",
+          },
+        },
+      },
+      { onAction: (a, v) => actions.push([a, v]), onFieldChange: () => {}, onOpenUrl: (u) => opened.push(u) },
+    );
+
+    const stepper = host.findAll((n) => n.attrs["data-testid"] === "ob-cloud-stepper")[0];
+    expect(stepper).toBeTruthy();
+    expect(host.findAll((n) => n.attrs["data-testid"] === "ob-cloud-elapsed")[0]?.textContent).toBe("35s");
+    expect(host.findAll((n) => n.attrs["data-testid"] === "ob-cloud-step-booting")[0]?.attrs["data-state"]).toBe("done");
+    expect(host.findAll((n) => n.attrs["data-testid"] === "ob-cloud-step-pairing")[0]?.attrs["data-state"]).toBe("failed");
+
+    host.findAll((n) => n.attrs["data-testid"] === "ob-ef-retry")[0].fire("click");
+    host.findAll((n) => n.attrs["data-testid"] === "ob-ef-local-fallback")[0].fire("click");
+    expect(actions).toEqual([["enterprise-vm-connect", "vm-99"], ["ob-cloud-local", ""]]);
+
+    // Signed-in with Create Cloud Hub + One Bub CTA and blocked unsafe open_url check
+    actions.length = 0;
+    renderOnboardTour(
+      host as unknown as HTMLElement,
+      {
+        id: "welcome", step: 0, count: 3, counter: "1 of 3", title: "Backplane Enterprise", body: "",
+        focal: true, next: "Next", back: "Back", skip: "", end: "", first: false, steps: [],
+        enterprise_form: {
+          mode: "signed_in",
+          who: "alex@example.com · Acme",
+          can_create_hub: true,
+          one_bub_action: "alwayson-move",
+          one_bub_value: "vm-99",
+          cloud_progress: { phase: "ready", startedMs: 1000, phaseMs: 49000 },
+        },
+      },
+      { onAction: (a, v) => actions.push([a, v]), onFieldChange: () => {}, onOpenUrl: (u) => opened.push(u) },
+    );
+    expect(host.findAll((n) => n.attrs["data-testid"] === "ob-cloud-step-ready")[0]?.attrs["data-state"]).toBe("done");
+    host.findAll((n) => n.attrs["data-testid"] === "ob-ef-create-hub")[0].fire("click");
+    host.findAll((n) => n.attrs["data-testid"] === "ob-ef-one-bub")[0].fire("click");
+    expect(actions).toEqual([["enterprise-vm-create", ""], ["alwayson-move", "vm-99"]]);
+
+    // Waiting mode blocks unsafe non-HTTPS / userinfo URLs
+    renderOnboardTour(
+      host as unknown as HTMLElement,
+      {
+        id: "welcome", step: 0, count: 3, counter: "1 of 3", title: "Finish in your browser", body: "",
+        focal: true, next: "", back: "Back", skip: "", end: "", first: false, steps: [],
+        enterprise_form: {
+          mode: "waiting",
+          open_url: "https://enterprise.backplaneworks.com@evil.example/oauth",
+        },
+      },
+      { onAction: () => {}, onFieldChange: () => {}, onOpenUrl: (u) => opened.push(u) },
+    );
+    expect(host.findAll((n) => n.attrs["data-testid"] === "ob-cloud-step-signing_in")[0]?.attrs["data-state"]).toBe("active");
+    host.findAll((n) => n.tagName === "BUTTON" && n.textContent === "Open sign-in page")[0].fire("click");
+    expect(opened).toEqual([]);
+  });
 });

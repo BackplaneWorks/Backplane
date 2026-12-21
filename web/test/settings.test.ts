@@ -7,7 +7,10 @@ import {
   canonSettingsPage,
   filterSearchItems,
   filterSettingsNav,
+  formatCloudProgress,
   formatEnterpriseAutolink,
+  formatRemoteHubStatus,
+  isSafeAuthUrl,
   machinesView,
   type MachinesHome,
   parseBudgetUsd,
@@ -427,5 +430,108 @@ describe("Web Settings model", () => {
       expect(/boat/i.test(words)).toBe(false);
       expect(/\bhome\b/i.test(words)).toBe(false);
     }
+  });
+
+  test("formatCloudProgress tracks all 5 onboarding phases, elapsed time, and actionable retry recovery", () => {
+    expect(formatCloudProgress(null)).toBeNull();
+    expect(formatCloudProgress({})).toBeNull();
+
+    const booting = formatCloudProgress({
+      phase: "booting",
+      startedMs: 1_000_000,
+      phaseMs: 1_018_500,
+    })!;
+    expect(booting.steps.map((s) => [s.id, s.state])).toEqual([
+      ["signing_in", "done"],
+      ["creating", "done"],
+      ["booting", "active"],
+      ["pairing", "todo"],
+      ["ready", "todo"],
+    ]);
+    expect(booting.elapsedLabel).toBe("18s");
+    expect(booting.canRetry).toBe(false);
+
+    const failed = formatCloudProgress({
+      phase: "failed",
+      failed_phase: "pairing",
+      startedMs: 1_000_000,
+      phaseMs: 1_065_000,
+      error: "Pairing timed out",
+      retry: true,
+      retry_action: "enterprise-vm-connect",
+      retry_value: "vm-7",
+    })!;
+    expect(failed.isFailed).toBe(true);
+    expect(failed.canRetry).toBe(true);
+    expect(failed.steps[2].state).toBe("done");
+    expect(failed.steps[3].state).toBe("failed");
+    expect(failed.elapsedLabel).toBe("1m 05s");
+    expect(failed.retryAction).toBe("enterprise-vm-connect");
+    expect(failed.retryValue).toBe("vm-7");
+
+    const ready = formatCloudProgress({ phase: "ready", startedMs: 1000, phaseMs: 42000 })!;
+    expect(ready.isReady).toBe(true);
+    expect(ready.steps.every((s) => s.state === "done")).toBe(true);
+    expect(ready.elapsedLabel).toBe("41s");
+
+    // Exact host cloudProgress contract: failedStep + elapsedMs + explicit action (empty action disables retry)
+    const noPerm = formatCloudProgress({
+      phase: "failed",
+      failedStep: 1,
+      elapsedMs: 4200,
+      error: "Ask an admin to create a Cloud Hub.",
+      action: "",
+      actionValue: "",
+    })!;
+    expect(noPerm.isFailed).toBe(true);
+    expect(noPerm.canRetry).toBe(false);
+    expect(noPerm.steps[1].state).toBe("failed");
+    expect(noPerm.elapsedLabel).toBe("4s");
+
+    const wakeAct = formatCloudProgress({
+      phase: "failed",
+      failedStep: 2,
+      elapsedMs: 22000,
+      error: "Wake timed out.",
+      action: "enterprise-vm-connect",
+      actionValue: "vm-99",
+    })!;
+    expect(wakeAct.canRetry).toBe(true);
+    expect(wakeAct.retryAction).toBe("enterprise-vm-connect");
+    expect(wakeAct.retryValue).toBe("vm-99");
+  });
+
+  test("formatRemoteHubStatus surfaces sleeping wake-on-open, waking, and strips internal branding", () => {
+    expect(formatRemoteHubStatus(null)).toBeNull();
+    expect(formatRemoteHubStatus({ configured: false })).toBeNull();
+
+    const sleeping = formatRemoteHubStatus({ configured: true, id: "vm-1", label: "Cloud Hub", status: "sleeping" })!;
+    expect(sleeping.isSleeping).toBe(true);
+    expect(sleeping.canWake).toBe(true);
+    expect(sleeping.statusText).toContain("Sleeping");
+    expect(sleeping.vmId).toBe("vm-1");
+
+    const waking = formatRemoteHubStatus({ configured: true, label: "Cloud Hub", status: "waking" })!;
+    expect(waking.isBusy).toBe(true);
+    expect(waking.canWake).toBe(false);
+    expect(waking.tone).toBe("accent");
+
+    const boat = formatRemoteHubStatus({ configured: true, label: "boat-vm", status: "stopped" })!;
+    expect(/boat/i.test(boat.text)).toBe(false);
+  });
+
+  test("isSafeAuthUrl enforces HTTPS or loopback HTTP and blocks userinfo and control characters", () => {
+    expect(isSafeAuthUrl("https://enterprise.backplaneworks.com/oauth/authorize?client_id=bp")).toBe(true);
+    expect(isSafeAuthUrl("http://127.0.0.1:8787/oauth/authorize?state=1")).toBe(true);
+    expect(isSafeAuthUrl("http://localhost:8787/oauth/authorize")).toBe(true);
+    expect(isSafeAuthUrl("http://[::1]:8787/oauth/authorize")).toBe(true);
+
+    expect(isSafeAuthUrl("")).toBe(false);
+    expect(isSafeAuthUrl("http://enterprise.backplaneworks.com/oauth")).toBe(false);
+    expect(isSafeAuthUrl("https://enterprise.backplaneworks.com@evil.example/oauth")).toBe(false);
+    expect(isSafeAuthUrl("http://[::1]@evil.example/oauth")).toBe(false);
+    expect(isSafeAuthUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeAuthUrl("file:///etc/passwd")).toBe(false);
+    expect(isSafeAuthUrl("https://enterprise.backplaneworks.com/a\nb")).toBe(false);
   });
 });
