@@ -424,14 +424,13 @@ object EnterpriseAuth {
                     error = Msg.cloud_onboard_err_admin
                     return@launch
                 }
-                val taken = hubs.map { it.name }.toMutableList()
-                var name = EnterpriseLogic.freshName(taken)
-                var bodyObj = EnterpriseLogic.createBody(name, userId)
+                val name = EnterpriseLogic.BASE_HUB_NAME
+                val bodyObj = EnterpriseLogic.createBody(name, userId)
                 if (bodyObj == null) {
                     error = Msg.cloud_onboard_err_create
                     return@launch
                 }
-                var (code, body) = post(baseUrl, "/v1/vms", tok, bodyObj.toString())
+                val (code, body) = post(baseUrl, "/v1/vms", tok, bodyObj.toString())
                 if (code == 409) {
                     val (listCode, listBody) = get(baseUrl, "/v1/vms", tok)
                     if (listCode == 200) {
@@ -448,14 +447,9 @@ object EnterpriseAuth {
                             else ensurePolling()
                             return@launch
                         }
-                        is EnterpriseLogic.CreateConflictResolution.Retry -> {
-                            name = res.value
-                            bodyObj = EnterpriseLogic.createBody(name, userId)
-                            if (bodyObj != null) {
-                                val retry = post(baseUrl, "/v1/vms", tok, bodyObj.toString())
-                                code = retry.first
-                                body = retry.second
-                            }
+                        EnterpriseLogic.CreateConflictResolution.Fail -> {
+                            error = Msg.cloud_onboard_err_create
+                            return@launch
                         }
                     }
                 }

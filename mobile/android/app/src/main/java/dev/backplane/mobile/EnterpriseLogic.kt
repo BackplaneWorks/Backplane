@@ -411,12 +411,12 @@ object EnterpriseLogic {
 
     sealed class CreateConflictResolution(val kind: String, open val value: String) {
         data class Adopt(override val value: String) : CreateConflictResolution("adopt", value)
-        data class Retry(override val value: String) : CreateConflictResolution("retry", value)
+        object Fail : CreateConflictResolution("fail", "")
     }
 
     /**
      * Resolves HTTP 409 on `POST /v1/vms` after re-fetching `GET /v1/vms`:
-     * if a non-terminated Cloud Hub assigned to `meUserId` already has `triedName`, adopt it instead of creating a duplicate.
+     * if a non-terminated Cloud Hub assigned to `meUserId` already has `triedName`, adopt it; otherwise fail (never POST a duplicate).
      */
     fun resolveCreateConflict(triedName: String, meUserId: String, afterHubs: List<CloudHub>): CreateConflictResolution {
         val want = triedName.trim().lowercase()
@@ -429,7 +429,7 @@ object EnterpriseLogic {
                     it.assignedUserId.trim().lowercase() == me
             }?.let { return CreateConflictResolution.Adopt(it.id) }
         }
-        return CreateConflictResolution.Retry(freshName(afterHubs.map { it.name } + triedName))
+        return CreateConflictResolution.Fail
     }
 
     fun cloudProgress(
