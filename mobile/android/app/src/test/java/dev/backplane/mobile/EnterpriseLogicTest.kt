@@ -331,5 +331,12 @@ class EnterpriseLogicTest {
             val perms = c.getJSONArray("permissions").let { a -> (0 until a.length()).map { a.getString(it) } }
             assertEquals(c.getString("name"), c.getBoolean("want"), EnterpriseLogic.mayCreate(perms))
         }
+        for (i in 0 until arr("create_conflict").length()) {
+            val c = arr("create_conflict").getJSONObject(i)
+            val after = EnterpriseLogic.parseVms(c.getJSONArray("after").toString())
+            val g = EnterpriseLogic.resolveCreateConflict(c.getString("tried"), c.getString("me"), after)
+            assertEquals(c.getString("name"), c.getString("want_kind"), g.kind)
+            assertEquals(c.getString("name"), c.getString("want_value"), g.value)
+        }
     }
 }

@@ -113,5 +113,22 @@
     {"name": "vm:manage allowed", "permissions": ["vm:use", "vm:manage"], "want": true},
     {"name": "vm:use only denied", "permissions": ["vm:use"], "want": false},
     {"name": "empty permissions denied", "permissions": [], "want": false}
+  ],
+  "create_conflict": [
+    {"name": "409 adopts hub already assigned to me",
+     "tried": "Cloud Hub",
+     "me": "0b0e4c2a-1111-4222-8333-444455556666",
+     "after": [{"id": "1b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "provisioning", "tunnelState": "waking", "assignedUserId": "0b0e4c2a-1111-4222-8333-444455556666", "kind": "cloud"}],
+     "want_kind": "adopt", "want_value": "1b0e4c2a-1111-4222-8333-444455556666"},
+    {"name": "409 retries next name when existing hub belongs to someone else",
+     "tried": "Cloud Hub",
+     "me": "0b0e4c2a-1111-4222-8333-444455556666",
+     "after": [{"id": "1b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "running", "tunnelState": "connected", "assignedUserId": "9b0e4c2a-1111-4222-8333-444455556666", "kind": "cloud"}],
+     "want_kind": "retry", "want_value": "Cloud Hub 2"},
+    {"name": "409 retries next name when existing entry is a desktop not a Cloud Hub",
+     "tried": "Cloud Hub",
+     "me": "0b0e4c2a-1111-4222-8333-444455556666",
+     "after": [{"id": "1b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "running", "tunnelState": "connected", "assignedUserId": "0b0e4c2a-1111-4222-8333-444455556666", "kind": "desktop"}],
+     "want_kind": "retry", "want_value": "Cloud Hub 2"}
   ]
 }

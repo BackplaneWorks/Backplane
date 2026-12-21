@@ -267,6 +267,8 @@ object EnterpriseLogic {
         val state: String,
         val tunnelState: String,
         val region: String,
+        val assignedUserId: String = "",
+        val kind: String = "",
     ) {
         val label: String get() = name.ifEmpty { id.take(8) }
         val status: CloudHubStatus get() = hubStatus(state, tunnelState)
@@ -299,7 +301,9 @@ object EnterpriseLogic {
         val name = hubName(o.optString("name"))
         val tunnelState = o.optString("tunnelState").trim().lowercase()
         val region = o.optString("region").trim()
-        return CloudHub(id, name, state, tunnelState, region)
+        val assignedUserId = o.optString("assignedUserId").ifEmpty { o.optString("assigned_user_id") }.trim().lowercase()
+        val kind = o.optString("kind").trim().lowercase()
+        return CloudHub(id, name, state, tunnelState, region, assignedUserId, kind)
     }
 
     fun parseVms(json: String): List<CloudHub> {
@@ -404,6 +408,29 @@ object EnterpriseLogic {
     /** True when `/v1/me` permissions include `vm:manage`. */
     fun mayCreate(permissions: List<String>): Boolean =
         permissions.any { it.trim() == "vm:manage" }
+
+    sealed class CreateConflictResolution(val kind: String, open val value: String) {
+        data class Adopt(override val value: String) : CreateConflictResolution("adopt", value)
+        data class Retry(override val value: String) : CreateConflictResolution("retry", value)
+    }
+
+    /**
+     * Resolves HTTP 409 on `POST /v1/vms` after re-fetching `GET /v1/vms`:
+     * if a non-terminated Cloud Hub assigned to `meUserId` already has `triedName`, adopt it instead of creating a duplicate.
+     */
+    fun resolveCreateConflict(triedName: String, meUserId: String, afterHubs: List<CloudHub>): CreateConflictResolution {
+        val want = triedName.trim().lowercase()
+        val me = meUserId.trim().lowercase()
+        if (me.isNotEmpty()) {
+            afterHubs.firstOrNull {
+                it.kind != "desktop" &&
+                    it.state != "terminated" &&
+                    it.name.trim().lowercase() == want &&
+                    it.assignedUserId.trim().lowercase() == me
+            }?.let { return CreateConflictResolution.Adopt(it.id) }
+        }
+        return CreateConflictResolution.Retry(freshName(afterHubs.map { it.name } + triedName))
+    }
 
     fun cloudProgress(
         signedIn: Boolean,
