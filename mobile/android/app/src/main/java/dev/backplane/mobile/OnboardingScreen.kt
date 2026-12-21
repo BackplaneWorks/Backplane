@@ -249,9 +249,11 @@ internal fun OnboardingScreen(
                             isLandscape = isLandscape,
                             isPreview = previewCfg != null,
                             onConnectHub = { hub ->
+                                EnterpriseAuth.clearAutoConnect()
                                 if (EnterpriseAuth.connectHub(hub)) onDone()
                             },
-                            onWakeHub = { id -> EnterpriseAuth.wakeHub(id) },
+                            onWakeHub = { id -> EnterpriseAuth.wakeAndOpen(id) },
+                            onCreateHub = { EnterpriseAuth.createHub() },
                             onRefreshHubs = { EnterpriseAuth.refreshHubs() },
                             onSwitchLocal = { state = OnboardingLogic.reduce(state, OnboardingLogic.Action.SwitchToLocal) },
                             onSignOut = {
@@ -805,6 +807,7 @@ private fun ReadyStep(
     isPreview: Boolean,
     onConnectHub: (EnterpriseLogic.CloudHub) -> Unit,
     onWakeHub: (String) -> Unit,
+    onCreateHub: () -> Unit,
     onRefreshHubs: () -> Unit,
     onSwitchLocal: () -> Unit,
     onSignOut: () -> Unit,
@@ -825,6 +828,26 @@ private fun ReadyStep(
             else -> null
         }
         val primaryHub = hubs.firstOrNull { it.canConnect }
+        val errText = if (isPreview) "" else EnterpriseAuth.error
+        val progress = EnterpriseLogic.cloudProgress(
+            signedIn = true,
+            signingIn = false,
+            hubsLoaded = isPreview || EnterpriseAuth.hubsLoaded,
+            hubs = hubs,
+            creating = !isPreview && EnterpriseAuth.creatingHub,
+            waking = !isPreview && EnterpriseAuth.wakingIds.isNotEmpty(),
+            pairing = !isPreview && EnterpriseAuth.autoConnectHubId != null && primaryHub?.id == EnterpriseAuth.autoConnectHubId,
+            connected = false,
+            error = errText,
+        )
+
+        LaunchedEffect(hubs, EnterpriseAuth.autoConnectHubId, isPreview) {
+            if (isPreview) return@LaunchedEffect
+            val target = EnterpriseAuth.autoConnectHubId ?: return@LaunchedEffect
+            val ready = hubs.firstOrNull { it.id == target && it.canConnect } ?: return@LaunchedEffect
+            EnterpriseAuth.clearAutoConnect()
+            onConnectHub(ready)
+        }
 
         Text(
             Msg.onboard_ready_title,
@@ -834,6 +857,8 @@ private fun ReadyStep(
             fontWeight = FontWeight.Bold,
             modifier = Modifier.testTag("onboard.ready.title"),
         )
+
+        CloudProgressStepper(progress, errText, isLandscape)
 
         // Single org-configured summary card (no duplicate org name)
         Column(
@@ -873,14 +898,68 @@ private fun ReadyStep(
             }
         }
 
-        // Single focal primary CTA
-        DBtn(
-            Msg.onboard_ready_cta,
-            true,
-            primaryHub != null,
-            Modifier.fillMaxWidth().height(48.dp).testTag("onboard.ready.cta"),
-        ) {
-            primaryHub?.let(onConnectHub)
+        // Single focal primary CTA driven by live Cloud Hub onboarding progress
+        when (val act = progress.action) {
+            is EnterpriseLogic.CloudProgressAction.OpenWorkspace -> {
+                val target = hubs.firstOrNull { it.id == act.hubId } ?: primaryHub
+                DBtn(
+                    Msg.onboard_ready_cta,
+                    true,
+                    target != null,
+                    Modifier.fillMaxWidth().height(48.dp).testTag("onboard.ready.cta"),
+                ) {
+                    target?.let(onConnectHub)
+                }
+            }
+            is EnterpriseLogic.CloudProgressAction.WakeAndOpen -> {
+                DBtn(
+                    Msg.cloud_onboard_wake_open,
+                    true,
+                    true,
+                    Modifier.fillMaxWidth().height(48.dp).testTag("onboard.ready.wakeopen"),
+                ) {
+                    onWakeHub(act.hubId)
+                }
+            }
+            EnterpriseLogic.CloudProgressAction.CreateHub -> {
+                DBtn(
+                    Msg.cloud_onboard_create,
+                    true,
+                    true,
+                    Modifier.fillMaxWidth().height(48.dp).testTag("onboard.ready.create"),
+                    onClick = onCreateHub,
+                )
+            }
+            EnterpriseLogic.CloudProgressAction.Retry -> {
+                DBtn(
+                    Msg.cloud_onboard_retry,
+                    true,
+                    true,
+                    Modifier.fillMaxWidth().height(48.dp).testTag("onboard.ready.retry"),
+                ) {
+                    EnterpriseAuth.clearError()
+                    val stopped = hubs.firstOrNull { it.canWake }
+                    when {
+                        hubs.isEmpty() -> onCreateHub()
+                        stopped != null -> onWakeHub(stopped.id)
+                        else -> onRefreshHubs()
+                    }
+                }
+            }
+            EnterpriseLogic.CloudProgressAction.None -> {
+                val busyLabel = when (progress.phase) {
+                    EnterpriseLogic.CloudPhase.CREATING -> Msg.cloud_onboard_creating
+                    EnterpriseLogic.CloudPhase.BOOTING -> Msg.cloud_onboard_booting
+                    EnterpriseLogic.CloudPhase.PAIRING -> Msg.cloud_onboard_pairing
+                    else -> Msg.onboard_ready_cta
+                }
+                DBtn(
+                    busyLabel,
+                    true,
+                    false,
+                    Modifier.fillMaxWidth().height(48.dp).testTag("onboard.ready.cta"),
+                ) {}
+            }
         }
 
         // Cloud Hubs (primary hub marked with accent border + checkmark, no duplicate Connect button)
@@ -951,6 +1030,65 @@ private fun ReadyStep(
 }
 
 @Composable
+private fun CloudProgressStepper(
+    progress: EnterpriseLogic.CloudProgress,
+    error: String,
+    isLandscape: Boolean,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(dShapeCard)
+            .background(dcs.surfaceVariant)
+            .border(BorderStroke(1.dp, if (progress.failed) dcs.error.copy(alpha = 0.6f) else dcs.outlineVariant), dShapeCard)
+            .padding(if (isLandscape) 10.dp else 12.dp)
+            .testTag("onboard.cloud.stepper"),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        EnterpriseLogic.CloudPhase.values().forEach { phase ->
+            val done = phase in progress.completed
+            val active = progress.phase == phase && !done
+            val failed = active && progress.failed
+            val label = when (phase) {
+                EnterpriseLogic.CloudPhase.SIGNING_IN -> Msg.cloud_onboard_phase_signing_in
+                EnterpriseLogic.CloudPhase.CREATING -> Msg.cloud_onboard_phase_creating
+                EnterpriseLogic.CloudPhase.BOOTING -> Msg.cloud_onboard_phase_booting
+                EnterpriseLogic.CloudPhase.PAIRING -> Msg.cloud_onboard_phase_pairing
+                EnterpriseLogic.CloudPhase.READY -> Msg.cloud_onboard_phase_ready
+            }
+            val dotColor = when {
+                done -> dok
+                failed -> dcs.error
+                active -> dcs.primary
+                else -> dcs.outlineVariant
+            }
+            val textColor = when {
+                failed -> dcs.error
+                done || active -> dcs.onSurface
+                else -> dfaint
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.testTag("onboard.cloud.phase.${phase.id}"),
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                Text(
+                    streamed(label),
+                    color = textColor,
+                    fontFamily = BpUi,
+                    fontSize = 13.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                )
+            }
+        }
+        if (error.isNotEmpty()) {
+            DMono(Tr.t(error), dcs.error, 11, Modifier.testTag("onboard.cloud.error"))
+        }
+    }
+}
+
+@Composable
 private fun ReadyCloudHubRow(
     hub: EnterpriseLogic.CloudHub,
     isPrimaryTarget: Boolean,
@@ -963,7 +1101,7 @@ private fun ReadyCloudHubRow(
         EnterpriseLogic.CloudHubStatus.ONLINE -> Msg.mobile_enterprise_hub_online
         EnterpriseLogic.CloudHubStatus.STARTING -> Msg.mobile_enterprise_hub_starting
         EnterpriseLogic.CloudHubStatus.STOPPING -> Msg.mobile_enterprise_hub_stopping
-        EnterpriseLogic.CloudHubStatus.STOPPED -> Msg.mobile_enterprise_hub_stopped
+        EnterpriseLogic.CloudHubStatus.STOPPED -> Msg.cloud_onboard_sleeping
     }
     Row(
         Modifier

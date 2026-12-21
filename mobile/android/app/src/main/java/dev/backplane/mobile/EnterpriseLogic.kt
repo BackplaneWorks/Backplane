@@ -347,4 +347,95 @@ object EnterpriseLogic {
         }
         return null
     }
+
+    // ---- 60s Cloud Hub Onboarding Progress (shared contract with iOS/GPUI/Web) ----
+
+    enum class CloudPhase(val id: String) {
+        SIGNING_IN("signing_in"),
+        CREATING("creating"),
+        BOOTING("booting"),
+        PAIRING("pairing"),
+        READY("ready"),
+    }
+
+    sealed class CloudProgressAction(val kind: String, open val hubId: String = "") {
+        object None : CloudProgressAction("none")
+        object CreateHub : CloudProgressAction("create_hub")
+        data class WakeAndOpen(override val hubId: String) : CloudProgressAction("wake_and_open", hubId)
+        data class OpenWorkspace(override val hubId: String) : CloudProgressAction("open_workspace", hubId)
+        object Retry : CloudProgressAction("retry")
+    }
+
+    data class CloudProgress(
+        val phase: CloudPhase,
+        val completed: List<CloudPhase>,
+        val action: CloudProgressAction,
+        val failed: Boolean,
+    )
+
+    fun cloudProgress(
+        signedIn: Boolean,
+        signingIn: Boolean,
+        hubsLoaded: Boolean,
+        hubs: List<CloudHub>,
+        creating: Boolean = false,
+        waking: Boolean = false,
+        pairing: Boolean = false,
+        connected: Boolean = false,
+        error: String = "",
+    ): CloudProgress {
+        val hasErr = error.trim().isNotEmpty()
+        if (!signedIn) {
+            return CloudProgress(CloudPhase.SIGNING_IN, emptyList(), if (hasErr) CloudProgressAction.Retry else CloudProgressAction.None, hasErr)
+        }
+        if (connected) {
+            return CloudProgress(CloudPhase.READY, CloudPhase.values().toList(), CloudProgressAction.None, false)
+        }
+        if (pairing) {
+            return CloudProgress(
+                CloudPhase.PAIRING,
+                listOf(CloudPhase.SIGNING_IN, CloudPhase.CREATING, CloudPhase.BOOTING),
+                if (hasErr) CloudProgressAction.Retry else CloudProgressAction.None,
+                hasErr,
+            )
+        }
+        hubs.firstOrNull { it.canConnect }?.let { online ->
+            return CloudProgress(
+                CloudPhase.READY,
+                listOf(CloudPhase.SIGNING_IN, CloudPhase.CREATING, CloudPhase.BOOTING, CloudPhase.PAIRING),
+                if (hasErr) CloudProgressAction.Retry else CloudProgressAction.OpenWorkspace(online.id),
+                hasErr,
+            )
+        }
+        if (creating || (!hubsLoaded && !hasErr)) {
+            return CloudProgress(
+                CloudPhase.CREATING,
+                listOf(CloudPhase.SIGNING_IN),
+                if (hasErr) CloudProgressAction.Retry else CloudProgressAction.None,
+                hasErr,
+            )
+        }
+        if (waking || hubs.any { it.status == CloudHubStatus.STARTING || it.status == CloudHubStatus.STOPPING }) {
+            return CloudProgress(
+                CloudPhase.BOOTING,
+                listOf(CloudPhase.SIGNING_IN, CloudPhase.CREATING),
+                if (hasErr) CloudProgressAction.Retry else CloudProgressAction.None,
+                hasErr,
+            )
+        }
+        hubs.firstOrNull { it.canWake }?.let { stopped ->
+            return CloudProgress(
+                CloudPhase.BOOTING,
+                listOf(CloudPhase.SIGNING_IN, CloudPhase.CREATING),
+                if (hasErr) CloudProgressAction.Retry else CloudProgressAction.WakeAndOpen(stopped.id),
+                hasErr,
+            )
+        }
+        return CloudProgress(
+            CloudPhase.CREATING,
+            listOf(CloudPhase.SIGNING_IN),
+            if (hasErr) CloudProgressAction.Retry else CloudProgressAction.CreateHub,
+            hasErr,
+        )
+    }
 }

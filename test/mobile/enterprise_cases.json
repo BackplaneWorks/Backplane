@@ -9,6 +9,7 @@
     {"name": "a path is refused", "in": "https://ent.example.com/portal", "want": ""},
     {"name": "userinfo refused", "in": "https://a@ent.example.com", "want": ""},
     {"name": "bad port refused", "in": "https://ent.example.com:abc", "want": ""},
+    {"name": "control chars refused", "in": "https://ent.example.com\n", "want": ""},
     {"name": "empty refused", "in": "", "want": ""}
   ],
   "challenge": [
@@ -34,6 +35,7 @@
     {"name": "a code", "in": "backplane://enterprise/callback?code=0b0e4c2a.xyz_-1", "kind": "code", "value": "0b0e4c2a.xyz_-1"},
     {"name": "a code is percent-decoded", "in": "backplane://enterprise/callback?state=s&code=a%2Eb", "kind": "code", "value": "a.b"},
     {"name": "the provider's error", "in": "backplane://enterprise/callback?error=access_denied&error_description=No+thanks", "kind": "failed", "value": "access_denied"},
+    {"name": "error wins over code when both present", "in": "backplane://enterprise/callback?code=abc&error=access_denied", "kind": "failed", "value": "access_denied"},
     {"name": "nothing in it", "in": "backplane://enterprise/callback", "kind": "failed", "value": ""},
     {"name": "an empty code", "in": "backplane://enterprise/callback?code=", "kind": "failed", "value": ""},
     {"name": "a pairing link is not this flow", "in": "backplane://pair?url=http%3A%2F%2Fhost%3A3787%2F%23token%3Dabc", "kind": "other", "value": ""},
@@ -64,5 +66,33 @@
   ],
   "link": [
     {"name": "a Cloud Hub's base", "base": "https://ent.example.com", "id": "0b0e4c2a-1111-4222-8333-444455556666", "want": "https://ent.example.com/v1/relay/hub/0b0e4c2a-1111-4222-8333-444455556666"}
+  ],
+  "cloud_progress": [
+    {"name": "signing in", "signed_in": false, "signing_in": true, "hubs_loaded": false, "hubs": [], "creating": false, "waking": false, "pairing": false, "connected": false, "error": "",
+     "phase": "signing_in", "completed": [], "action": "none", "hub_id": "", "failed": false},
+    {"name": "no hubs offers create", "signed_in": true, "signing_in": false, "hubs_loaded": true, "hubs": [], "creating": false, "waking": false, "pairing": false, "connected": false, "error": "",
+     "phase": "creating", "completed": ["signing_in"], "action": "create_hub", "hub_id": "", "failed": false},
+    {"name": "creating hub in flight", "signed_in": true, "signing_in": false, "hubs_loaded": true, "hubs": [], "creating": true, "waking": false, "pairing": false, "connected": false, "error": "",
+     "phase": "creating", "completed": ["signing_in"], "action": "none", "hub_id": "", "failed": false},
+    {"name": "sleeping hub offers wake and open", "signed_in": true, "signing_in": false, "hubs_loaded": true,
+     "hubs": [{"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "stopped", "tunnelState": "stopped", "region": "us-east-2"}],
+     "creating": false, "waking": false, "pairing": false, "connected": false, "error": "",
+     "phase": "booting", "completed": ["signing_in", "creating"], "action": "wake_and_open", "hub_id": "0b0e4c2a-1111-4222-8333-444455556666", "failed": false},
+    {"name": "booting hub waits", "signed_in": true, "signing_in": false, "hubs_loaded": true,
+     "hubs": [{"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "running", "tunnelState": "waking", "region": "us-east-2"}],
+     "creating": false, "waking": true, "pairing": false, "connected": false, "error": "",
+     "phase": "booting", "completed": ["signing_in", "creating"], "action": "none", "hub_id": "", "failed": false},
+    {"name": "pairing device", "signed_in": true, "signing_in": false, "hubs_loaded": true,
+     "hubs": [{"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "running", "tunnelState": "connected", "region": "us-east-2"}],
+     "creating": false, "waking": false, "pairing": true, "connected": false, "error": "",
+     "phase": "pairing", "completed": ["signing_in", "creating", "booting"], "action": "none", "hub_id": "", "failed": false},
+    {"name": "ready to open workspace", "signed_in": true, "signing_in": false, "hubs_loaded": true,
+     "hubs": [{"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "running", "tunnelState": "connected_mtls", "region": "us-east-2"}],
+     "creating": false, "waking": false, "pairing": false, "connected": false, "error": "",
+     "phase": "ready", "completed": ["signing_in", "creating", "booting", "pairing"], "action": "open_workspace", "hub_id": "0b0e4c2a-1111-4222-8333-444455556666", "failed": false},
+    {"name": "failed booting offers retry", "signed_in": true, "signing_in": false, "hubs_loaded": true,
+     "hubs": [{"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "stopped", "tunnelState": "stopped", "region": "us-east-2"}],
+     "creating": false, "waking": false, "pairing": false, "connected": false, "error": "wake failed",
+     "phase": "booting", "completed": ["signing_in", "creating"], "action": "retry", "hub_id": "", "failed": true}
   ]
 }

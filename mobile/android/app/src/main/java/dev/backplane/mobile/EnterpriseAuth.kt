@@ -52,8 +52,11 @@ object EnterpriseAuth {
     var providers by mutableStateOf<List<EnterpriseLogic.EnterpriseProvider>>(emptyList()); private set
     var socialProviders by mutableStateOf<List<String>>(listOf("google", "github")); private set
     var hubs by mutableStateOf<List<EnterpriseLogic.CloudHub>>(emptyList()); private set
+    var hubsLoaded by mutableStateOf(false); private set
     var loadingHubs by mutableStateOf(false); private set
+    var creatingHub by mutableStateOf(false); private set
     var wakingIds by mutableStateOf<Set<String>>(emptySet()); private set
+    var autoConnectHubId by mutableStateOf<String?>(null); private set
     var signingIn by mutableStateOf(false); private set
     var busy by mutableStateOf(false); private set
     var error by mutableStateOf(""); private set
@@ -377,13 +380,17 @@ object EnterpriseAuth {
                     200 -> {
                         val list = EnterpriseLogic.parseVms(body)
                         hubs = list
+                        hubsLoaded = true
                         EnterpriseStore.putVmNames(list.associate { it.id to it.name })
                         if (error == Msg.mobile_enterprise_expired || error == Msg.mobile_enterprise_err_unreachable) {
                             error = ""
                         }
                         if (list.any { it.isTransitioning }) ensurePolling() else pollJob?.cancel()
                     }
-                    401, 403 -> error = Msg.mobile_enterprise_expired
+                    401, 403 -> {
+                        hubsLoaded = true
+                        error = Msg.mobile_enterprise_expired
+                    }
                     0 -> error = Msg.mobile_enterprise_err_unreachable
                     else -> error = "${Msg.ios_enterprise_server_answered} ($code)"
                 }
@@ -391,6 +398,46 @@ object EnterpriseAuth {
                 loadingHubs = false
             }
         }
+    }
+
+    fun clearAutoConnect() {
+        autoConnectHubId = null
+    }
+
+    fun createHub(name: String = "Cloud Hub", autoConnect: Boolean = true) {
+        val tok = EnterpriseStore.loadToken() ?: return
+        if (creatingHub) return
+        creatingHub = true
+        error = ""
+        scope.launch {
+            try {
+                val payload = JSONObject().put("name", name).toString()
+                val (code, body) = post(baseUrl, "/v1/vms", tok, payload)
+                when (code) {
+                    in 200..299 -> {
+                        val created = runCatching { JSONObject(body) }.getOrNull()?.let { EnterpriseLogic.parseVm(it) }
+                        if (created != null) {
+                            hubs = listOf(created) + hubs.filterNot { it.id == created.id }
+                            hubsLoaded = true
+                            if (autoConnect) autoConnectHubId = created.id
+                        }
+                        ensurePolling()
+                    }
+                    401 -> error = Msg.mobile_enterprise_expired
+                    402, 409 -> error = Msg.cloud_onboard_err_quota
+                    429 -> error = Msg.ios_enterprise_too_many
+                    0 -> error = Msg.mobile_enterprise_err_unreachable
+                    else -> error = Msg.cloud_onboard_err_create
+                }
+            } finally {
+                creatingHub = false
+            }
+        }
+    }
+
+    fun wakeAndOpen(vmId: String) {
+        autoConnectHubId = vmId
+        wakeHub(vmId)
     }
 
     fun wakeHub(vmId: String) {
@@ -448,7 +495,10 @@ object EnterpriseAuth {
         pricingEnabled = false
         providers = emptyList()
         hubs = emptyList()
+        hubsLoaded = false
+        creatingHub = false
         wakingIds = emptySet()
+        autoConnectHubId = null
         error = ""
         if (tok != null && url.isNotEmpty()) {
             scope.launch { post(url, "/v1/auth/logout", tok, "{}") }

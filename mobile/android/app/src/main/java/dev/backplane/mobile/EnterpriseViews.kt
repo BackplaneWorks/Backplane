@@ -202,6 +202,12 @@ private fun SignedInBody(onConnected: () -> Unit) {
     LaunchedEffect(EnterpriseAuth.signedIn) {
         if (EnterpriseAuth.signedIn) EnterpriseAuth.refreshHubs()
     }
+    LaunchedEffect(EnterpriseAuth.hubs, EnterpriseAuth.autoConnectHubId) {
+        val target = EnterpriseAuth.autoConnectHubId ?: return@LaunchedEffect
+        val ready = EnterpriseAuth.hubs.firstOrNull { it.id == target && it.canConnect } ?: return@LaunchedEffect
+        EnterpriseAuth.clearAutoConnect()
+        if (EnterpriseAuth.connectHub(ready)) onConnected()
+    }
 
     if (confirmSignOut) {
         AlertDialog(
@@ -248,7 +254,17 @@ private fun SignedInBody(onConnected: () -> Unit) {
     DMono(Msg.mobile_enterprise_hubs.uppercase(), dfaint, 11, bold = true)
 
     if (EnterpriseAuth.hubs.isEmpty()) {
-        DText(Msg.mobile_enterprise_hubs_none, dcs.onSurfaceVariant, 13, Modifier.testTag("enterprise.hubs.empty"))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DText(Msg.mobile_enterprise_hubs_none, dcs.onSurfaceVariant, 13, Modifier.testTag("enterprise.hubs.empty"))
+            DBtn(
+                if (EnterpriseAuth.creatingHub) Msg.cloud_onboard_creating else Msg.cloud_onboard_create,
+                true,
+                !EnterpriseAuth.creatingHub,
+                Modifier.fillMaxWidth().testTag("enterprise.hubs.create"),
+            ) {
+                EnterpriseAuth.createHub()
+            }
+        }
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             EnterpriseAuth.hubs.forEach { hub ->
@@ -266,7 +282,7 @@ private fun CloudHubRow(hub: EnterpriseLogic.CloudHub, onConnected: () -> Unit) 
         EnterpriseLogic.CloudHubStatus.ONLINE -> StatusPillModel(PillKind.DONE, Msg.mobile_enterprise_hub_online, PillTone.OK)
         EnterpriseLogic.CloudHubStatus.STARTING -> StatusPillModel(PillKind.WAITING, Msg.mobile_enterprise_hub_starting, PillTone.WAIT)
         EnterpriseLogic.CloudHubStatus.STOPPING -> StatusPillModel(PillKind.WAITING, Msg.mobile_enterprise_hub_stopping, PillTone.WAIT)
-        EnterpriseLogic.CloudHubStatus.STOPPED -> StatusPillModel(PillKind.FAILED, Msg.mobile_enterprise_hub_stopped, PillTone.BAD_OUTLINE)
+        EnterpriseLogic.CloudHubStatus.STOPPED -> StatusPillModel(PillKind.FAILED, Msg.cloud_onboard_sleeping, PillTone.BAD_OUTLINE)
     }
 
     Row(
@@ -294,8 +310,8 @@ private fun CloudHubRow(hub: EnterpriseLogic.CloudHub, onConnected: () -> Unit) 
                 if (EnterpriseAuth.connectHub(hub)) onConnected()
             }
         } else if (hub.canWake) {
-            DBtn(Msg.mobile_enterprise_hub_wake, false, hub.id !in EnterpriseAuth.wakingIds, Modifier.testTag("enterprise.hub.wake.${hub.id}"), small = true) {
-                EnterpriseAuth.wakeHub(hub.id)
+            DBtn(Msg.cloud_onboard_wake_open, false, hub.id !in EnterpriseAuth.wakingIds, Modifier.testTag("enterprise.hub.wake.${hub.id}"), small = true) {
+                EnterpriseAuth.wakeAndOpen(hub.id)
             }
         }
     }

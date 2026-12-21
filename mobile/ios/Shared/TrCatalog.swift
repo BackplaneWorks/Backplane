@@ -6651,6 +6651,22 @@ project.create	New project	新規プロジェクト	Nuevo proyecto
 project.create.menu	New project…	新規プロジェクト…	Nuevo proyecto…
 project.create.detail	Open a folder or clone a repository	フォルダーを開くかリポジトリをクローン	Abrir una carpeta o clonar un repositorio
 project.create.group	New	新規	Nuevo
+cloud.onboard.phase.signing.in	Signing in	サインイン中	Iniciando sesión
+cloud.onboard.phase.creating	Creating Cloud Hub	Cloud Hubを作成中	Creando Cloud Hub
+cloud.onboard.phase.booting	Booting	起動中	Iniciando
+cloud.onboard.phase.pairing	Pairing this device	このデバイスをペアリング中	Vinculando este dispositivo
+cloud.onboard.phase.ready	Ready	準備完了	Listo
+cloud.onboard.create	Create Cloud Hub	Cloud Hubを作成	Crear Cloud Hub
+cloud.onboard.wake.open	Wake & Open	起動して開く	Despertar y abrir
+cloud.onboard.waking	Waking your Cloud Hub…	Cloud Hubを起動しています…	Despertando tu Cloud Hub…
+cloud.onboard.creating	Creating your Cloud Hub…	Cloud Hubを作成しています…	Creando tu Cloud Hub…
+cloud.onboard.booting	Booting your Cloud Hub…	Cloud Hubを起動しています…	Iniciando tu Cloud Hub…
+cloud.onboard.pairing	Pairing this device…	このデバイスをペアリングしています…	Vinculando este dispositivo…
+cloud.onboard.sleeping	Sleeping — wakes on open	スリープ中 — 開くと起動します	En reposo — se despierta al abrir
+cloud.onboard.retry	Retry	再試行	Reintentar
+cloud.onboard.err.create	Could not create a Cloud Hub	Cloud Hubを作成できませんでした	No se pudo crear un Cloud Hub
+cloud.onboard.err.quota	Your account has reached its Cloud Hub limit	アカウントのCloud Hub上限に達しました	Tu cuenta alcanzó el límite de Cloud Hubs
+cloud.onboard.err.timeout	Cloud Hub took too long to come online	Cloud Hubの起動がタイムアウトしました	Cloud Hub tardó demasiado en ponerse en línea
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

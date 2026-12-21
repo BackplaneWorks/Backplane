@@ -6838,3 +6838,21 @@ project.create = 新規プロジェクト
 project.create.menu = 新規プロジェクト…
 project.create.detail = フォルダーを開くかリポジトリをクローン
 project.create.group = 新規
+
+# ---- cloud-onboard: 60s Cloud Hub onboarding progress and wake-on-open (GPUI, web, iOS, Android) ----
+cloud.onboard.phase.signing.in = サインイン中
+cloud.onboard.phase.creating = Cloud Hubを作成中
+cloud.onboard.phase.booting = 起動中
+cloud.onboard.phase.pairing = このデバイスをペアリング中
+cloud.onboard.phase.ready = 準備完了
+cloud.onboard.create = Cloud Hubを作成
+cloud.onboard.wake.open = 起動して開く
+cloud.onboard.waking = Cloud Hubを起動しています…
+cloud.onboard.creating = Cloud Hubを作成しています…
+cloud.onboard.booting = Cloud Hubを起動しています…
+cloud.onboard.pairing = このデバイスをペアリングしています…
+cloud.onboard.sleeping = スリープ中 — 開くと起動します
+cloud.onboard.retry = 再試行
+cloud.onboard.err.create = Cloud Hubを作成できませんでした
+cloud.onboard.err.quota = アカウントのCloud Hub上限に達しました
+cloud.onboard.err.timeout = Cloud Hubの起動がタイムアウトしました

@@ -20,6 +20,7 @@ enum EnterpriseLogic {
 
     /// https:// (or http:// for a loopback test server) with no trailing slash, else nil.
     static func normalize(_ s: String) -> String? {
+        if s.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }) { return nil }
         var u = s.trimmingCharacters(in: .whitespacesAndNewlines)
         while u.hasSuffix("/") { u.removeLast() }
         guard let at = u.range(of: "://") else { return nil }
@@ -104,8 +105,9 @@ enum EnterpriseLogic {
             default: break
             }
         }
+        if !err.isEmpty { return .failed(String(err.filter { !$0.isNewline }.prefix(200))) }
         if !code.isEmpty { return .code(code) }
-        return .failed(String(err.filter { !$0.isNewline }.prefix(200)))
+        return .failed("")
     }
 
     // MARK: Cloud Hubs
@@ -149,6 +151,113 @@ enum EnterpriseLogic {
 
     /// The address this phone reaches a Cloud Hub at: the server carries the hub's own surface under /v1/relay/hub/<id>.
     static func hubBase(base: String, id: String) -> String { base + "/v1/relay/hub/" + id }
+
+    // MARK: 60s Cloud Hub Onboarding Progress
+
+    /// Canonical 5-step Cloud Hub onboarding phase shared across GPUI, Web, iOS, and Android.
+    enum CloudPhase: String, Equatable, CaseIterable {
+        case signingIn = "signing_in"
+        case creating = "creating"
+        case booting = "booting"
+        case pairing = "pairing"
+        case ready = "ready"
+    }
+
+    /// Single primary action the onboarding progress card offers for the current phase.
+    enum CloudProgressAction: Equatable {
+        case none
+        case createHub
+        case wakeAndOpen(String)
+        case openWorkspace(String)
+        case retry
+
+        var kind: String {
+            switch self {
+            case .none: return "none"
+            case .createHub: return "create_hub"
+            case .wakeAndOpen: return "wake_and_open"
+            case .openWorkspace: return "open_workspace"
+            case .retry: return "retry"
+            }
+        }
+
+        var hubId: String {
+            switch self {
+            case .wakeAndOpen(let id), .openWorkspace(let id): return id
+            case .none, .createHub, .retry: return ""
+            }
+        }
+    }
+
+    struct CloudProgress: Equatable {
+        let phase: CloudPhase
+        let completed: [CloudPhase]
+        let action: CloudProgressAction
+        let failed: Bool
+    }
+
+    /// Pure derivation of the live 5-step Cloud Hub onboarding progress (`Signing in` → `Creating Cloud Hub` →
+    /// `Booting` → `Pairing this device` → `Ready`) with wake-on-open and actionable recovery/retry.
+    static func cloudProgress(
+        signedIn: Bool,
+        signingIn: Bool,
+        hubsLoaded: Bool,
+        hubs: [CloudHub],
+        creating: Bool = false,
+        waking: Bool = false,
+        pairing: Bool = false,
+        connected: Bool = false,
+        error: String = ""
+    ) -> CloudProgress {
+        let hasErr = !error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !signedIn {
+            return CloudProgress(phase: .signingIn, completed: [], action: hasErr ? .retry : .none, failed: hasErr)
+        }
+        if connected {
+            return CloudProgress(phase: .ready, completed: CloudPhase.allCases, action: .none, failed: false)
+        }
+        if pairing {
+            return CloudProgress(
+                phase: .pairing,
+                completed: [.signingIn, .creating, .booting],
+                action: hasErr ? .retry : .none,
+                failed: hasErr
+            )
+        }
+        if let online = hubs.first(where: { canConnect($0) }) {
+            return CloudProgress(
+                phase: .ready,
+                completed: [.signingIn, .creating, .booting, .pairing],
+                action: hasErr ? .retry : .openWorkspace(online.id),
+                failed: hasErr
+            )
+        }
+        if creating || (!hubsLoaded && !hasErr) {
+            return CloudProgress(phase: .creating, completed: [.signingIn], action: hasErr ? .retry : .none, failed: hasErr)
+        }
+        if waking || hubs.contains(where: { status($0) == .starting || status($0) == .stopping }) {
+            return CloudProgress(
+                phase: .booting,
+                completed: [.signingIn, .creating],
+                action: hasErr ? .retry : .none,
+                failed: hasErr
+            )
+        }
+        if let stopped = hubs.first(where: { canWake($0) }) {
+            return CloudProgress(
+                phase: .booting,
+                completed: [.signingIn, .creating],
+                action: hasErr ? .retry : .wakeAndOpen(stopped.id),
+                failed: hasErr
+            )
+        }
+        return CloudProgress(
+            phase: .creating,
+            completed: [.signingIn],
+            action: hasErr ? .retry : .createHub,
+            failed: hasErr
+        )
+    }
 
     // MARK: Account Profile & Org Policy
 

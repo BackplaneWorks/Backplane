@@ -6815,3 +6815,21 @@ project.create = New project
 project.create.menu = New project…
 project.create.detail = Open a folder or clone a repository
 project.create.group = New
+
+# ---- cloud-onboard: 60s Cloud Hub onboarding progress and wake-on-open (GPUI, web, iOS, Android) ----
+cloud.onboard.phase.signing.in = Signing in
+cloud.onboard.phase.creating = Creating Cloud Hub
+cloud.onboard.phase.booting = Booting
+cloud.onboard.phase.pairing = Pairing this device
+cloud.onboard.phase.ready = Ready
+cloud.onboard.create = Create Cloud Hub
+cloud.onboard.wake.open = Wake & Open
+cloud.onboard.waking = Waking your Cloud Hub…
+cloud.onboard.creating = Creating your Cloud Hub…
+cloud.onboard.booting = Booting your Cloud Hub…
+cloud.onboard.pairing = Pairing this device…
+cloud.onboard.sleeping = Sleeping — wakes on open
+cloud.onboard.retry = Retry
+cloud.onboard.err.create = Could not create a Cloud Hub
+cloud.onboard.err.quota = Your account has reached its Cloud Hub limit
+cloud.onboard.err.timeout = Cloud Hub took too long to come online

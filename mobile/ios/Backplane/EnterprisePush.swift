@@ -80,6 +80,10 @@ final class EnterprisePush {
     var hubsError = ""
     /// Hubs the person asked to wake that are not online yet.
     private(set) var waking: Set<String> = []
+    /// True while POST /v1/vms is creating a Cloud Hub for this account.
+    private(set) var creating = false
+    /// Hub ID to auto-connect as soon as it transitions to online (wake-on-open / post-create).
+    var autoConnectHubId: String? = nil
     private var watch: Task<Void, Never>?
 
     private init() {
@@ -193,7 +197,7 @@ final class EnterprisePush {
         UserDefaults.standard.removeObject(forKey: Self.urlKey)
         UserDefaults.standard.removeObject(forKey: Self.emailKey)
         baseURL = ""; accountEmail = ""; signedIn = false; expired = false; lastError = ""; lastStatus = ""
-        hubs = []; hubsLoaded = false; hubsError = ""; waking = []
+        hubs = []; hubsLoaded = false; hubsError = ""; waking = []; creating = false; autoConnectHubId = nil
     }
 
     /// Tells the server this phone's APNs token (and whether alerts are muted). Nothing when not signed in.
@@ -225,6 +229,34 @@ final class EnterprisePush {
         hubs = EnterpriseLogic.hubs(try? JSONSerialization.jsonObject(with: data))
         hubsLoaded = true; hubsError = ""; expired = false
         waking = waking.filter { id in hubs.contains { $0.id == id && EnterpriseLogic.status($0) != .online } }
+    }
+
+    /// Creates a new Cloud Hub via POST /v1/vms and polls until it is online.
+    func createHub(name: String = "Cloud Hub", autoConnect: Bool = true) async {
+        guard !baseURL.isEmpty, let t = EnterpriseStore.load(), !creating else { return }
+        creating = true; hubsError = ""
+        let (code, data) = await send(request(baseURL, "/v1/vms", token: t, method: "POST", body: ["name": name]))
+        creating = false
+        guard (200..<300).contains(code) else {
+            if code == 401 { expired = true; hubsError = Tr.k("mobile.enterprise.expired") }
+            else if code == 402 || code == 409 { hubsError = Tr.k("cloud.onboard.err.quota") }
+            else if code == 0 || code == 429 { hubsError = words(code) }
+            else { hubsError = Tr.k("cloud.onboard.err.create") + " (\(code))" }
+            return
+        }
+        if let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let id = (o["id"] as? String)?.lowercased(), EnterpriseLogic.isUUID(id) {
+            waking.insert(id)
+            if autoConnect { autoConnectHubId = id }
+        }
+        await refreshHubs()
+        watchWaking()
+    }
+
+    /// Wakes a sleeping Cloud Hub and marks it for automatic connection once online.
+    func wakeAndOpen(_ id: String) async {
+        autoConnectHubId = id
+        await wake(id)
     }
 
     /// Starts a stopped Cloud Hub and keeps the list fresh until it is online.
