@@ -2003,6 +2003,12 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
             cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"kicad.open","p":{"thread":thread,"key":value}}).to_string()}));
             session["rid"]=json!(rid+1);
         },
+        // Open in SexyRendr (native wgpu-native + Dear ImGui companion 3D studio window)
+        "sexcrandr-open" if !thread.is_empty() => {
+            let rid=session["rid"].as_u64().unwrap_or(0);
+            cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"sexcrandr.open","p":{"thread":thread,"key":value}}).to_string()}));
+            session["rid"]=json!(rid+1);
+        },
         "routine-edit"|"routine-save" if bot_page.is_object() => {
             let Some(o)=super::botforms::routine_act(bot_page,text(&p["target"],"id"),hub,&session,action,value) else { return refused("action.routine-unknown") };
             crate::session::patch::merge(&mut session,&o.patch); cmds=[read_cmds.clone(),o.cmds].concat();

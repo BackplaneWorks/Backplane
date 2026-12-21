@@ -1192,7 +1192,7 @@ pub fn board_under_root(root: &str, board: &str) -> bool {
 }
 
 impl RpcHandler for KicadRpc {
-    fn methods(&self) -> &'static [&'static str] { &["kicad.redline", "kicad.watch", "kicad.watch.set", "kicad.refine", "kicad.big", "kicad.info", "kicad.warm", "kicad.probe", "kicad.open", "kicad.install", "kicad.optimize", "viewer.state", "history.steps"] }
+    fn methods(&self) -> &'static [&'static str] { &["kicad.redline", "kicad.watch", "kicad.watch.set", "kicad.refine", "kicad.big", "kicad.info", "kicad.warm", "kicad.probe", "kicad.open", "sexcrandr.open", "kicad.install", "kicad.optimize", "viewer.state", "history.steps"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, who: &'a Caller, id: &'a Value, method: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             let s = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -1279,6 +1279,11 @@ impl RpcHandler for KicadRpc {
                 }
                 // Open in KiCad: the thread's design in the desktop KiCad (kicad/open.rs); the reply and a line in the thread say how it went
                 "kicad.open" => match super::open::open(hub, &s("thread"), &s("key")).await {
+                    Ok(what) => vec![json!({"t":"reply","id":id,"ok":true,"result":{"opened":what}})],
+                    Err(why) => vec![json!({"t":"reply","id":id,"ok":false,"error":why})],
+                },
+                // Open in SexyRendr: native wgpu-native + Dear ImGui companion PCB studio window
+                "sexcrandr.open" => match crate::agents::sexcrandr::open_viewer(hub, &s("thread"), &s("key")).await {
                     Ok(what) => vec![json!({"t":"reply","id":id,"ok":true,"result":{"opened":what}})],
                     Err(why) => vec![json!({"t":"reply","id":id,"ok":false,"error":why})],
                 },

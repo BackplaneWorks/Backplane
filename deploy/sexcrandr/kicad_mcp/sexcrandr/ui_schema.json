@@ -1,0 +1,100 @@
+{
+  "title": "SexyRendr",
+  "width": 292,
+  "theme": {
+    "window": "#111318", "border": "#2a2f3a", "accent": "#e53945",
+    "title": "#1b1f27", "frame": "#20242e", "button": "#2a303c",
+    "hover": "#414958", "pressed": "#af2b39", "text": "#e4e8f0", "muted": "#99a5b8"
+  },
+  "fonts": { "ui": "Roboto", "mono": "Roboto Mono" },
+  "spacing": { "padding": 10, "gap": 5, "frameX": 7, "frameY": 4, "font": 13 },
+  "menus": {
+    "File": ["export", "reload"],
+    "View": ["fit", "ortho", "flip", "cw", "turntable", "hud"],
+    "Layers": ["components", "solder", "mask", "silk", "copper", "grid", "axis", "mat", "floor"],
+    "Lighting": ["studio", "dof", "bloom"],
+    "Inspect": ["inspect", "measure", "clear", "focus"]
+  },
+  "shortcuts": {
+    "h": "hud", "i": "inspector", "o": "ortho", "f": "fit", "home": "fit",
+    "1": "top", "2": "bottom", "3": "front", "4": "back", "5": "left", "6": "right",
+    "0": "hero", "7": "closeup", "8": "corner", "9": "edge",
+    "b": "flip", "r": "cw", "t": "turntable", "g": "grid", "m": "measure"
+  },
+  "labels": {
+    "export": "Super-sampled Export", "reload": "Reload PCB", "hud": "Show HUD",
+    "fit": "Fit to Board", "cw": "Rotate +90°", "ccw": "Rotate -90°", "flip": "Flip Board",
+    "studio": "Studio & Quality", "inspect": "Inspect & Cutaway", "focus": "Focus Camera",
+    "clear": "Clear Ruler", "ortho": "Orthographic", "turntable": "Turntable",
+    "components": "Components (All)", "smd": "SMD", "tht": "THT", "virtual": "Virtual / DNP",
+    "solder": "Reflowed Solder Fillets", "mask": "Soldermask", "silk": "Silkscreen",
+    "copper": "Copper-Only Mode", "grid": "Grid", "axis": "XYZ Axis Gizmo", "mat": "Black Cutting Mat", "floor": "Floor / Shadow",
+    "dof": "Depth of Field", "clickFocus": "Click to Focus", "focusStack": "Focus Stack (Export)", "cameraPolish": "Macro Optical Polish", "bloom": "Bloom",
+    "measure": "3D Distance Ruler", "transparent": "Transparent Background", "hdriBg": "HDRI Environment Backdrop", "chromePreview": "Chrome Reflection Preview",
+    "clipX": "X  /  Width", "clipY": "Y  /  Depth", "clipZ": "Z  /  Height"
+  },
+  "shots": {
+    "top": [0,90], "bottom": [0,90], "front": [0,0], "back": [180,0], "left": [-90,0], "right": [90,0],
+    "hero": [-23,33,2.45,85,-0.015,0,3.5], "closeup": [-27,34,1.45,105,-0.015,0,5.2],
+    "luxray_angle": [-44,38,2.61,85,0,0,4], "luxray_top": [0,89.99,2.16,100,0,0,4],
+    "swatches": [0,60,2.36,85,0,0,2],
+    "corner": [62,24,1.38,105,0.34,-0.12,10], "edge": [-62,18,1.75,100,-0.2,0,3]
+  },
+  "environments": ["dark", "light", "kicad", "transparent"],
+  "hdris": [
+    ["Studio Rig (Procedural)", ""],
+    ["Studio Small 09 (Softbox)", "hdris/studio_small_09.hdr"],
+    ["Studio Kontrast 03 (Crisp)", "hdris/studio_kontrast_03.hdr"],
+    ["Ferndale 11 (Dark Ceiling)", "hdris/ferndale_studio_11.hdr"],
+    ["Wooden Studio 15 (Soft Dark)", "hdris/wooden_studio_15.hdr"],
+    ["Wooden Studio 09 (Red/Teal LED)", "hdris/wooden_studio_09.hdr"],
+    ["Neon Photostudio (Moody)", "hdris/neon_photostudio.hdr"],
+    ["Aerodynamics Workshop (Env)", "hdris/aerodynamics_workshop.hdr"],
+    ["Machine Shop (Env)", "hdris/machine_shop_02.hdr"],
+    ["Garage Workshop (Env)", "hdris/autoshop_01.hdr"],
+    ["Sunlit Loft (Env)", "hdris/artist_workshop.hdr"],
+    ["Glass Atrium (Env)", "hdris/paul_lobe_haus.hdr"],
+    ["Golden Hour Sunset (Env)", "hdris/venice_sunset.hdr"],
+    ["Shanghai Night (Env)", "hdris/shanghai_bund.hdr"]
+  ],
+  "finishes": [
+    ["Matte Black","#22242a",0.3,1.45,"#17191d"], ["Gloss Black","#15171e",1.35,0.65,"#0d0f14"],
+    ["Green","#105938",1,1,"#042b20"], ["Red","#740d1c",1,1,"#390510"], ["Blue","#164f8a",1,1,"#092240"],
+    ["White","#e9e9e4",0.9,1.1,"#d2d2c9"], ["Purple","#4f2175",1,1,"#200d37"], ["Yellow","#e07c00",1,1,"#66430c"],
+    ["Custom tint","#ffffff",1,1,""]
+  ],
+  "resolutions": [[1920,1080],[2400,1600],[3840,2160]],
+  "defaults": {
+    "hud": true, "inspector": false, "realtime": false, "ortho": false, "flip": false, "turntable": false, "focal": 85, "aperture": 18,
+    "clickFocus": false, "dof": true, "focusOffset": 0.0, "focusStack": false, "cameraPolish": true, "components": true, "smd": true, "tht": true, "virtual": true,
+    "solder": true, "mask": true, "opacity": 100, "silk": true, "body": 0, "copper": false,
+    "grid": false, "step": 0, "axis": true, "mat": true, "floor": true, "finish": 8, "tint": "#ffffff",
+    "relief": 1.08, "coat": 1, "rough": 1, "bg": 0, "hdri": 0, "hdriBg": true, "chromePreview": false, "env": 0.6, "rotation": 0, "key": 1.95,
+    "azimuth": -42, "elevation": 38, "exposure": 0, "tone": 0, "samples": 32, "ao": 0.95, "bloom": true,
+    "clipX": false, "clipY": false, "clipZ": false, "minX": 0, "minY": 0, "minZ": 0,
+    "maxX": 100, "maxY": 100, "maxZ": 100, "measure": false, "resolution": 1, "transparent": false
+  },
+  "tabs": [
+    {"name":"Light", "title":"Lighting & Exposure", "sections":[
+      ["Environment", ["slider","env","Env Intensity",0,2.5,0.05,""], ["slider","rotation","Env Rotation",-180,180,1,"°"]],
+      ["Key Light", ["slider","key","Intensity",0,5,0.05,""], ["slider","azimuth","Azimuth",-180,180,1,"°"],
+        ["slider","elevation","Elevation",0,90,1,"°"]],
+      ["Image", ["slider","exposure","Exposure",-3,3,0.05," EV"], ["slider","ao","AO Intensity",0,2,0.05,""],
+        ["slider","samples","PT Samples",1,128,1," spp"]]
+    ]},
+    {"name":"Surface", "title":"Board & Optics", "sections":[
+      ["Soldermask", ["combo","finish","Mask Preset"], ["color","tint","Mask Tint"],
+        ["slider","opacity","Mask Opacity",0,100,1,"%"]],
+      ["Micro-Surface", ["slider","relief","Copper Relief",0,2.5,0.05,""], ["slider","coat","Clearcoat",0,1.5,0.05,""],
+        ["slider","rough","Roughness",0.4,1.8,0.05,""]],
+      ["Optics", ["slider","focal","Focal Length",24,135,1," mm"], ["slider","aperture","Aperture",1.4,32,0.1,"","f/"],
+        ["slider","focusOffset","Focus Nudge",-15,15,0.2," mm"]]
+    ]},
+    {"name":"Inspect", "title":"Parts, Cutaway & Export", "sections":[
+      ["Components", ["parts"], ["row","focus"]],
+      ["Cross-Section", ["clip","X"], ["clip","Y"], ["clip","Z"]],
+      ["Measure", ["ruler"], ["row","clear"]],
+      ["Export PNG", ["combo","resolution","Resolution"], ["check","transparent"], ["row","export"]]
+    ]}
+  ]
+}

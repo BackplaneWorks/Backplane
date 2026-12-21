@@ -2,7 +2,7 @@
 //! once (private coordinator, front office, room member, buy thread, etc.).
 use super::{kicad_code, pilot, tscircuit_def, ToolSet, IMPLEMENTED};
 use crate::{
-    agents::{blender, discovery, solidcad, wake},
+    agents::{blender, discovery, sexcrandr, solidcad, wake},
     bots::{focus_tools, ledger, mail, recall, swarm, tools},
     fab, files, google, mcpx, plan, review, settings, skillx, term,
 };
@@ -74,6 +74,7 @@ pub(crate) fn builtin_names() -> BTreeSet<String> {
     defs.extend(settings::order::defs(true, true));
     defs.extend(term::teach::replay_tools());
     defs.extend(blender::tools());
+    defs.extend(sexcrandr::tools());
     defs.extend([
         tscircuit_def(),
         files::kicad::ksim_tool::def(),
