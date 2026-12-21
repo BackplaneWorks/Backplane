@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 859089,
+  "totalAssetGzipBytes": 861367,
   "styleTokensSha256": "42cabf2dec672dd07bf6bb9a646c129cee8f4e1630cd9c0dfdf28d53b35d7bae",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -129,6 +129,7 @@
     "enterprise.org.optional",
     "enterprise.remote.cloud.vm",
     "enterprise.remote.configured",
+    "enterprise.remote.offline",
     "enterprise.remote.online",
     "enterprise.status.connected",
     "enterprise.status.disconnected",
@@ -1043,11 +1044,11 @@
     "web.usage.empty",
     "web.usage.loading"
   ],
-  "i18nSubsetSha256": "32218163ffaaf96532f43999b5ad6f2c95af8603f40324577142dc4b60789be4",
+  "i18nSubsetSha256": "855739cf0b7209a7e7269d68f73f83c12a0c4694669d91b58cd12c8fc19ef9e9",
   "inputs": {
     "web/src/accounts-model.ts": "38bcc76cfba71f013f1e56c8183dff40195ed0023c8f7a70108d3954515c026b",
     "web/src/accounts.ts": "3211bddb56caa47924cb2fb924d99a568bebf7fd1b0e286de325c92de5034718",
-    "web/src/addproject.ts": "0e23cb8f7b6d077f5a08d74d62372c2306912a85119ccc6880193baffa5edfcf",
+    "web/src/addproject.ts": "3b7682468c4f0557dcd1785c58608da09b7aed31097a324df30c023ae9bea320",
     "web/src/app.ts": "1a3b2226f09b58d6eddbf54c3cb9f426d94deeedb54058878ddca95b82169693",
     "web/src/approval-cards.ts": "eff47091db61f49a5643d3a52e06dcd9c9e7748db20eba5553712bbd7dac1dff",
     "web/src/bot-tasks.css": "3432fb40976daa2cb129f454f2e12e7aaed1592254d5b8987fa34241fb350a83",
@@ -1093,7 +1094,7 @@
     "web/src/model-picker-model.ts": "394b8235a1ffa585d84acbf83b92058cfbc5aae54a8cfe145c3b4bef83c89137",
     "web/src/notify-model.ts": "1c60f73e8414a8c7a006bc95f6043c2d29ce2863496a5501b4b13f0e51428519",
     "web/src/notify-sound.ts": "6cab3bf9d5331edf60265b903a3377b66b31998880bcd9f4dcae16825f963779",
-    "web/src/onboard.ts": "9837e389e81046fe80958649deda98482405bb744ee6770cce20477ea5d7f2c3",
+    "web/src/onboard.ts": "8c9fc4f483b522e704754340e62d66932060f1f67a793ace5c4ffe3dd2ed0f7a",
     "web/src/outbox.ts": "ed08b24982d1ce890dda78059ddb4836e536f2eb579d28db0fa1c7c2cf56adfc",
     "web/src/overflow-edges.ts": "980d6f605012f13c2b4dcf056bd18d9e7a6cdd8d8dd564a8ab54f72601c85db9",
     "web/src/pair.html": "cf7b94703316f910718356e9ff8e99e088b68211db39b5200213b623c9275f6e",
@@ -1115,8 +1116,8 @@
     "web/src/sandbox.ts": "fe52a268490ff550ede12fb01cb1766db9cad18748b254228772f0d9e51eb35e",
     "web/src/second-machine.ts": "dae5492c3fc0a7f9849eb263d3185f28e26488d2a09bc332781b31cd8109fe00",
     "web/src/send-message.ts": "ce6d6d6575fb50bd32cf1e0905b26d6cde2e86df189a9b598e08dd3cfd569bb6",
-    "web/src/settings-model.ts": "781908555996330cb05f4cfc25bccc96e09f6af825ed21630a65c80f13255025",
-    "web/src/settings.ts": "e96ad22f9f76b71e8d1b834d151b48b358a8e22120371a3f9510ded245a9c6da",
+    "web/src/settings-model.ts": "47a10dd214c57f86fac0bfa417271ffb1f715d11d5515895c195861d58eb22ed",
+    "web/src/settings.ts": "6a3fe757c2f841d0685de971c02d47fa138f813ffed7518da0d99a1a8b78018d",
     "web/src/shell.css": "adeb7a6a086076a1275afe341e738e5d96e7e601f958a76464eb4a5c4da221c6",
     "web/src/sidebar-lifecycle.css": "8bf56e7f164bbbade8c626323cc4bc753f369c61cc3c1ed09f06be1e7c0825d6",
     "web/src/sidebar.ts": "04a54c5b79361af271d0905a95487ae051f7d2dbe8df87a98f10dfea782007e6",
@@ -1195,9 +1196,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1287310,
-      "gzipBytes": 375571,
-      "sha256": "09c96c8f2ce9e15f5128f60bed98bfe065f11a7481c24ae24cb04a834b952975"
+      "bytes": 1294906,
+      "gzipBytes": 377849,
+      "sha256": "ec3430b2b4bf9f3c954f3c03abf08c18cf95ac2831e10bcd87b2695babd4e643"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1246343,
