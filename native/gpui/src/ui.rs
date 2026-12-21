@@ -2079,12 +2079,12 @@ impl Render for Backplane {
                         .border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")))
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            use crate::screens::ctxmenu::item;
-                            let mut items = vec![item("New project…", "local:new-project", &crate::keys::hint(&this.local, "new-project"), false)];
-                            if !crate::keys::new_target(&this.data, &this.selected, this.project_page.as_deref()).is_empty() {
-                                items.push(item("New thread", "local:new-thread", &crate::keys::hint(&this.local, "new"), false));
+                            if this.screens.ctx.as_ref().is_some_and(|m| m.items.first().is_some_and(|i| i.action == "local:new-project")) {
+                                this.ctx_close(cx);
+                                return;
                             }
-                            items.push(item("New chat (no project)", "local:new-chat", &crate::keys::hint(&this.local, "new-chat"), false));
+                            let target = crate::keys::new_target(&this.data, &this.selected, this.project_page.as_deref());
+                            let items = crate::keys::creation_items(&this.local, !target.is_empty());
                             this.ctx_open(point((e.position.x - px(32.)).max(px(6.)), crate::scale::tpx(35.)), items, cx);
                         }))
                         .child(ic(light, "plus", 13., "accent")).child(crate::i18n::t("project.create.group")).child(ic(light, "chevron-down", 12., "dim")))

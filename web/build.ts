@@ -84,6 +84,7 @@ function collectI18nKeys(tsFiles: string[]): string[] {
     "common.save",
     "common.remove",
     "thread.new",
+    "project.create.detail", // The keybind registry sends its English detail at runtime.
     "composer.placeholder",
     "composer.send",
     "composer.stop",

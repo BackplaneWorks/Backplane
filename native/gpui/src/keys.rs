@@ -251,6 +251,24 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
 pub fn window_bindings(mac: bool) -> Vec<KeyBinding> {
     if mac { vec![KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-w", CloseWindow, None), KeyBinding::new("cmd-h", HideApp, None), KeyBinding::new("alt-cmd-h", HideOthers, None)] } else { vec![] }
 }
+fn file_menu() -> Menu {
+    Menu { name: tr("File").into_owned().into(), items: vec![
+        MenuItem::action(tr("New project…").into_owned(), NewProject),
+        MenuItem::action(tr("New thread").into_owned(), NewThread),
+        MenuItem::action(tr("New chat (no project)").into_owned(), NewChat),
+    ] }
+}
+
+pub(crate) fn creation_items(local: &Local, has_target: bool) -> Vec<crate::screens::ctxmenu::Item> {
+    use crate::screens::ctxmenu::item;
+    /* i18n-ok: ctxmenu::render translates the menu label */ let mut items = vec![item("New project…", "local:new-project", &hint(local, "new-project"), false)];
+    if has_target {
+        /* i18n-ok: ctxmenu::render translates the menu label */ items.push(item("New thread", "local:new-thread", &hint(local, "new"), false));
+    }
+    /* i18n-ok: ctxmenu::render translates the menu label */ items.push(item("New chat (no project)", "local:new-chat", &hint(local, "new-chat"), false));
+    items
+}
+
 /// The macOS menus: Backplane (Hide Backplane, Hide Others, Show All, Quit Backplane) File and Window.
 /// Reinstall after language or binding changes so labels and shortcuts stay in sync.
 pub fn install_menus(cx: &mut App) {
@@ -258,7 +276,7 @@ pub fn install_menus(cx: &mut App) {
     cx.set_menus(vec![
         Menu { name: "Backplane".into(), items: vec![MenuItem::action(tr("Hide Backplane").into_owned(), HideApp), MenuItem::action(tr("Hide Others").into_owned(), HideOthers), MenuItem::action(tr("Show All").into_owned(), ShowAll),
             MenuItem::separator(), MenuItem::action(tr("Quit Backplane").into_owned(), Quit)] },
-        Menu { name: tr("File").into_owned().into(), items: vec![MenuItem::action(tr("New project…").into_owned(), NewProject)] },
+        file_menu(),
         Menu { name: tr("Window").into_owned().into(), items: vec![MenuItem::action(tr("Close Window").into_owned(), CloseWindow)] },
     ]);
 }
@@ -850,6 +868,24 @@ mod tests {
             if mac() && k == "ctrl-c" { continue } // Cmd+C copies in the terminal on a Mac (the secondary chord is its own)
             assert_eq!(d(k, &["Terminal"]), "", "{k} must reach the shell");
         }
+    }
+    #[test] fn creation_menus_keep_project_thread_and_chat_distinct() {
+        let file = file_menu();
+        let mut local = Local::default();
+        local.shortcuts.insert("new-project".into(), "ctrl-alt-g".into());
+        let items = creation_items(&local, true);
+        assert_eq!(items.len(), 3);
+        assert_eq!(file.items.len(), items.len());
+        for ((native, shown), (action_name, id)) in file.items.iter().zip(&items).zip([
+            ("keys::NewProject", "new-project"), ("keys::NewThread", "new"), ("keys::NewChat", "new-chat"),
+        ]) {
+            let MenuItem::Action { name, action, .. } = native else { panic!("expected creation action") };
+            assert_eq!(action.name(), action_name);
+            assert_eq!(name.as_ref(), tr(&shown.label).as_ref());
+            assert_eq!(shown.value, hint(&local, id));
+        }
+        assert_eq!(creation_items(&local, false).iter().map(|i| i.action.as_str()).collect::<Vec<_>>(),
+            ["local:new-project", "local:new-chat"]);
     }
     #[test] fn new_project_obeys_registry_and_keyboard_ownership() {
         let mut local = Local::default();
