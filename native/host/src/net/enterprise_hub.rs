@@ -40,6 +40,9 @@ pub struct VmSummary {
     pub state: String,
     pub tunnel_state: String,
     pub region: String,
+    /// whose hub it is (`/v1/vms` `assignedUserId`); an admin's list also has other people's
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub assigned_user_id: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -101,6 +104,15 @@ struct State {
     refresh_in_flight: bool,
     note: String,
     err: String,
+    /// `/v1/me`'s `userId`: a Cloud Hub made here is assigned to it (net/enterprise_create.rs)
+    me_user_id: String,
+    /// `/v1/me`'s permissions include `vm:manage`
+    may_create: bool,
+    /// a `POST /v1/vms` in flight, and the last one's refusal in plain words
+    creating: bool,
+    create_error: String,
+    /// when this onboarding attempt began (the first sign-in or create press), for the 60-second target
+    onboard_started_ms: u64,
 }
 
 pub struct Shared {
@@ -155,6 +167,25 @@ impl Shared {
             .and_then(|id| g.bridges.get(id))
             .or_else(|| bridge_list.first().copied())
             .map(bridge_json);
+        let progress_bridge = g
+            .selected_vm
+            .as_ref()
+            .and_then(|id| g.bridges.get(id))
+            .or_else(|| bridge_list.first().copied())
+            .map(|b| (b.vm_id.as_str(), b.status.as_str(), b.last_error.as_str()));
+        let cloud_progress = super::enterprise_create::progress(&super::enterprise_create::Facts {
+            signed_in: g.signed_in,
+            login_open: g.login.is_some(),
+            login_error: if g.signed_in || g.login.is_some() { "" } else { g.err.as_str() },
+            vms: g.vms.iter().map(|v| super::enterprise_create::Vm { id: &v.id, name: &v.name, kind: &v.kind, state: &v.state, tunnel: &v.tunnel_state, assignee: &v.assigned_user_id }).collect(),
+            me: &g.me_user_id,
+            creating: g.creating,
+            create_error: &g.create_error,
+            may_create: g.may_create,
+            bridge: progress_bridge,
+            started_ms: g.onboard_started_ms,
+            now_ms: now_ms(),
+        });
         let bridges_json: Vec<Value> = bridge_list.into_iter().map(bridge_json).collect();
         let mut out = json!({
             "signedIn": g.signed_in,
@@ -174,6 +205,8 @@ impl Shared {
             "bridges": bridges_json,
             "note": g.note,
             "err": g.err,
+            "canCreateHub": g.may_create,
+            "cloudProgress": cloud_progress,
         });
         if let Some(al) = super::enterprise_autolink::view_value(&g.autolink) {
             out["autolink"] = al;
@@ -419,6 +452,10 @@ pub(crate) async fn sync_before_signout_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
         g.refresh_in_flight = false;
         g.note.clear();
         g.err.clear();
+        g.me_user_id.clear();
+        g.may_create = false;
+        g.create_error.clear();
+        g.onboard_started_ms = 0;
     }
     sh.publish(hub).await;
 }
@@ -861,6 +898,8 @@ async fn refresh_account_with(
     let email = me["email"].as_str().unwrap_or("").to_string();
     let tenant_name = me["tenantName"].as_str().unwrap_or("").to_string();
     let role = me["role"].as_str().unwrap_or("").to_string();
+    let me_user_id = me["userId"].as_str().filter(|u| Uuid::parse_str(u).is_ok()).unwrap_or("").to_string();
+    let may_create = super::enterprise_create::may_create(&me);
 
     // Sync `/v1/policy` right after `/v1/me` (backward-compatible on 404/501; fail-closed on 401/403 or corrupt JSON).
     match api_call("GET", &format!("{url}/v1/policy"), Some(token), None).await {
@@ -936,6 +975,7 @@ async fn refresh_account_with(
                     state: v["state"].as_str().unwrap_or("unknown").to_string(),
                     tunnel_state: v["tunnelState"].as_str().unwrap_or("offline").to_string(),
                     region: v["region"].as_str().unwrap_or("").to_string(),
+                    assigned_user_id: v["assignedUserId"].as_str().unwrap_or("").to_string(),
                 })
             })
             .collect()
@@ -956,6 +996,8 @@ async fn refresh_account_with(
             .unwrap_or_default();
         g.policy = pol_state.summary_json();
         g.vms = vms;
+        g.me_user_id = me_user_id;
+        g.may_create = may_create;
         g.last_refresh_at_ms = now_ms();
         g.err.clear();
         g.selected_vm.clone()
@@ -1750,6 +1792,73 @@ async fn allocate_peer_listen_for_vm(hub: &Arc<Hub>, vm_id: &str) -> Result<Stri
     Ok(chosen)
 }
 
+/// `POST /v1/vms` for the signed-in person, at most one at a time on this hub (checked and set under one lock), answering the
+/// new or adopted hub's id. A 409 means the person already has a hub of that name (the relay keys names by assignee): that hub is
+/// refreshed and adopted, never a second one made under another name, so two devices pressing Create at once leave one hub.
+async fn create_hub_single_flight(hub: &Arc<Hub>, sh: &Arc<Shared>, url: &str, token: &str) -> Result<String, String> {
+    use super::enterprise_create as ec;
+    // a cold cache (just signed in) could miss a hub of the person's under another name: look again when it is older than 10 s
+    let stale = { let g = sh.st.lock().unwrap(); !g.creating && now_ms().saturating_sub(g.last_refresh_at_ms) > 10_000 };
+    if stale { let _ = refresh_account_with(&hub.cfg.home, url, token, sh).await; }
+    let (user_id, may) = {
+        let mut g = sh.st.lock().unwrap();
+        if g.creating {
+            return Err("A Cloud Hub is already being created.".into());
+        }
+        // a stale view or an older client may still offer Create: a hub of the person's (any name) is connected to, never a second made
+        let me = g.me_user_id.clone();
+        if let Some(v) = g.vms.iter().find(|v| {
+            let vm = ec::Vm { id: &v.id, name: &v.name, kind: &v.kind, state: &v.state, tunnel: &v.tunnel_state, assignee: &v.assigned_user_id };
+            vm.live_cloud() && !me.is_empty() && vm.assignee == me
+        }) {
+            return Ok(v.id.clone());
+        }
+        g.creating = true;
+        g.create_error.clear();
+        if g.onboard_started_ms == 0 { g.onboard_started_ms = now_ms(); }
+        (me, g.may_create)
+    };
+    // cleared however this ends, also when the press's future is dropped mid-POST (a client gone, the hub stopping)
+    struct Latch(Arc<Shared>);
+    impl Drop for Latch {
+        fn drop(&mut self) { self.0.st.lock().unwrap_or_else(|e| e.into_inner()).creating = false; }
+    }
+    let latch = Latch(sh.clone());
+    sh.publish(hub).await;
+    let r = async {
+        if !may {
+            return Err(ec::create_error(403, "").0);
+        }
+        let name = ec::BASE_NAME;
+        let body = ec::create_body(name, &json!({"userId": user_id}))
+            .ok_or_else(|| "Backplane Enterprise did not say who is signed in. Sign in again, then create the Cloud Hub.".to_string())?;
+        let (status, resp) = match api_call("POST", &format!("{url}/v1/vms"), Some(token), Some(&body)).await {
+            Ok(x) => x,
+            Err(e) => return Err(format!("{} ({})", ec::create_error(0, "").0, redact_enterprise_tokens(&e))),
+        };
+        if (200..300).contains(&status) {
+            let v: Value = serde_json::from_str(&resp).map_err(|e| format!("parse /v1/vms: {e}"))?;
+            let id = v["id"].as_str().unwrap_or("").to_string();
+            let _ = refresh_account_with(&hub.cfg.home, url, token, sh).await;
+            return parse_uuid(&id, "VM id");
+        }
+        if status == 409 {
+            let _ = refresh_account_with(&hub.cfg.home, url, token, sh).await;
+            let g = sh.st.lock().unwrap();
+            let listed: Vec<ec::Vm> = g.vms.iter().map(|v| ec::Vm { id: &v.id, name: &v.name, kind: &v.kind, state: &v.state, tunnel: &v.tunnel_state, assignee: &v.assigned_user_id }).collect();
+            // adopt the person's own hub of that name, or stop: never a second POST under another name
+            return ec::adopt_on_conflict(name, &user_id, &listed).map(str::to_string).ok_or_else(|| ec::create_error(409, "").0);
+        }
+        let msg = serde_json::from_str::<Value>(&resp).ok().and_then(|v| v["error"]["message"].as_str().or_else(|| v["message"].as_str()).map(str::to_string)).unwrap_or_default();
+        Err(ec::create_error(status, &msg).0)
+    }
+    .await;
+    drop(latch);
+    if let Err(e) = &r { sh.st.lock().unwrap().create_error = redact_enterprise_tokens(e); }
+    sh.publish(hub).await;
+    r
+}
+
 pub async fn act(
     hub: &Arc<Hub>,
     sh: &Arc<Shared>,
@@ -1761,6 +1870,10 @@ pub async fn act(
         "enterprise-login" => {
             if copy::on() {
                 return Err(copy::refusal("enterprise"));
+            }
+            {
+                let mut g = sh.st.lock().unwrap();
+                if g.onboard_started_ms == 0 { g.onboard_started_ms = now_ms(); }
             }
             let url = normalize_enterprise_url(fields["ent_url"].as_str().unwrap_or(""))?;
             let org = fields["ent_org"].as_str().unwrap_or("").trim().to_string();
@@ -1892,12 +2005,27 @@ pub async fn act(
                 g.refresh_in_flight = false;
                 g.note.clear();
                 g.err.clear();
+                g.me_user_id.clear();
+                g.may_create = false;
+                g.create_error.clear();
+                g.onboard_started_ms = 0;
             }
             if let Some(ent) = crate::enterprise::get() {
                 ent.notify_external_change().await;
             }
             hub.push_all(&json!({"t": "enterprise"}));
             Ok(json!({}))
+        }
+        // Only the person's own press makes a Cloud Hub (it spends the organization's compute): never a retry loop, a wake or a reconnect.
+        "enterprise-vm-create" => {
+            if copy::on() {
+                return Err(copy::refusal("enterprise"));
+            }
+            let (url, token) = read_credentials(&hub.cfg.home)?
+                .ok_or_else(|| "Sign in to Backplane Enterprise first".to_string())?;
+            let vm_id = create_hub_single_flight(hub, sh, &url, &token).await?;
+            // a hub of the person's: connecting wakes it, bridges and pairs this computer
+            Box::pin(act(hub, sh, "enterprise-vm-connect", &vm_id, &json!({}))).await
         }
         "enterprise-vm-connect" => {
             if copy::on() {
@@ -2472,8 +2600,17 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
     if visible_vms.is_empty() {
         r.push(row(
             "Cloud VMs",
-            "Your organization has no Cloud VM yet. Create one in the Backplane Enterprise portal.",
-            vec![btn("Open Enterprise portal", "open-url", v["url"].as_str().unwrap_or(DEFAULT_URL), false)],
+            if v["canCreateHub"] == true {
+                "You have no Cloud VM yet. Create one: it starts, then pairs with this computer."
+            } else {
+                "You have no Cloud VM yet. Your organization lets only its admins create one: ask an admin, and it shows here."
+            },
+            if v["canCreateHub"] == true {
+                let busy = v["cloudProgress"]["phase"] == "creating" && v["cloudProgress"]["action"] == "";
+                vec![btn(if busy { "Creating Cloud VM…" } else { "Create Cloud VM" }, if busy { "" } else { "enterprise-vm-create" }, "", !busy)]
+            } else {
+                vec![btn("Open Enterprise portal", "open-url", v["url"].as_str().unwrap_or(DEFAULT_URL), false)]
+            },
         ));
         return r;
     }
@@ -2711,6 +2848,99 @@ mod tests {
         assert!(normalize_enterprise_url("http://[::1]evil.example").is_err(), "junk after IPv6 host");
         assert!(normalize_enterprise_url("http://[::1]@evil.example").is_err());
         assert_eq!(normalize_enterprise_url("http://[::1]:8080").unwrap(), "http://[::1]:8080");
+    }
+
+
+    #[tokio::test]
+    async fn create_is_single_flight_assigned_to_me_and_a_409_adopts_without_a_second_post() {
+        let th = test_hub("create").await;
+        let me = "3f1c2b8e-1d2a-4c55-9a7e-0e1f2a3b4c5d";
+        let other = "9a9a9a9a-1111-4222-8333-444455556666";
+        let (mine, theirs) = (rand_uuid(), rand_uuid());
+        let tok = "bpe_u_test_create_secret_1234";
+        let me_body = json!({"email": "u@t.test", "tenantName": "T", "role": "member", "userId": me, "permissions": ["vm:use", "vm:manage"]});
+        // 1) a create: the POST carries assignedUserId = me, and nothing else of the person's
+        let routes = Arc::new(Mutex::new(vec![
+            ("POST".into(), "/v1/vms".into(), 200, json!({"id": mine, "name": "Cloud Hub", "__echoBody": true})),
+            ("*GET".into(), "/v1/me".into(), 200, me_body.clone()),
+            ("*GET".into(), "/v1/policy".into(), 404, json!({})),
+            ("*GET".into(), "/v1/vms".into(), 200, json!([{"id": mine, "name": "Cloud Hub", "state": "stopped", "tunnelState": "offline", "assignedUserId": me}])),
+        ]));
+        let url = spawn_mock_enterprise(routes.clone()).await;
+        write_credentials(&th.cfg.home, &url, tok).unwrap();
+        let sh = Arc::new(Shared::default());
+        {
+            let mut g = sh.st.lock().unwrap();
+            g.me_user_id = me.into();
+            g.may_create = true;
+            g.signed_in = true;
+        }
+        // single flight: while one create is in flight a second press is refused and posts nothing
+        sh.st.lock().unwrap().creating = true;
+        let busy = create_hub_single_flight(&th.hub, &sh, &url, tok).await.unwrap_err();
+        assert!(busy.contains("already being created"), "{busy}");
+        assert!(routes.lock().unwrap().iter().any(|(m, p, _, _)| m == "POST" && p == "/v1/vms"), "the refused press posted nothing");
+        sh.st.lock().unwrap().creating = false;
+
+        let id = create_hub_single_flight(&th.hub, &sh, &url, tok).await.unwrap();
+        assert_eq!(id, mine);
+        assert!(!sh.st.lock().unwrap().creating, "the flag is cleared after the create");
+        let view = sh.view();
+        assert!(!view.to_string().contains(tok), "no token in the view");
+        assert_eq!(view["cloudProgress"]["phase"], "booting", "{view}");
+        assert_eq!(view["cloudProgress"]["action"], "enterprise-vm-connect");
+
+        // 2) another device made "Cloud Hub" a moment ago: 409, the list has someone else's same-named hub first, then mine
+        let routes = Arc::new(Mutex::new(vec![
+            ("POST".into(), "/v1/vms".into(), 409, json!({"error": {"message": "you already have a Cloud Hub called Cloud Hub"}})),
+            ("*GET".into(), "/v1/me".into(), 200, me_body.clone()),
+            ("*GET".into(), "/v1/policy".into(), 404, json!({})),
+            ("*GET".into(), "/v1/vms".into(), 200, json!([
+                {"id": theirs, "name": "Cloud Hub", "state": "running", "tunnelState": "connected_mtls", "assignedUserId": other},
+                {"id": mine, "name": "Cloud Hub", "state": "stopped", "tunnelState": "offline", "assignedUserId": me}])),
+        ]));
+        let url = spawn_mock_enterprise(routes.clone()).await;
+        sh.st.lock().unwrap().vms.clear(); // this device had not seen it yet
+        assert_eq!(create_hub_single_flight(&th.hub, &sh, &url, tok).await.unwrap(), mine, "adopts my hub, not theirs");
+
+        // 3) 409 and my hub not listed yet: stop; no second POST under another name
+        let routes = Arc::new(Mutex::new(vec![
+            ("POST".into(), "/v1/vms".into(), 409, json!({"error": {"message": "you already have a Cloud Hub called Cloud Hub"}})),
+            ("*GET".into(), "/v1/me".into(), 200, me_body.clone()),
+            ("*GET".into(), "/v1/policy".into(), 404, json!({})),
+            ("*GET".into(), "/v1/vms".into(), 200, json!([])),
+            ("POST".into(), "/v1/vms".into(), 200, json!({"id": rand_uuid(), "name": "Cloud Hub 2"})),
+        ]));
+        let url = spawn_mock_enterprise(routes.clone()).await;
+        sh.st.lock().unwrap().vms.clear();
+        let e = create_hub_single_flight(&th.hub, &sh, &url, tok).await.unwrap_err();
+        assert!(e.contains("already have a Cloud Hub"), "{e}");
+        assert!(routes.lock().unwrap().iter().any(|(m, p, c, _)| m == "POST" && p == "/v1/vms" && *c == 200), "never a second POST");
+        assert_eq!(sh.view()["cloudProgress"]["phase"], "failed");
+
+        // 4) a stale view presses Create while I already have a hub under another name: connect to it, post nothing
+        sh.st.lock().unwrap().vms = vec![VmSummary { id: mine.clone(), name: "My Hub".into(), kind: "cloud".into(), state: "stopped".into(), tunnel_state: "offline".into(), region: String::new(), assigned_user_id: me.into() }];
+        let routes = Arc::new(Mutex::new(vec![("POST".into(), "/v1/vms".into(), 200, json!({"id": rand_uuid()}))]));
+        let url = spawn_mock_enterprise(routes.clone()).await;
+        assert_eq!(create_hub_single_flight(&th.hub, &sh, &url, tok).await.unwrap(), mine);
+        assert_eq!(routes.lock().unwrap().len(), 1, "nothing posted");
+        sh.st.lock().unwrap().vms.clear();
+
+        // 5) a press dropped mid-POST does not leave the latch stuck
+        let stall = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stall_url = format!("http://{}", stall.local_addr().unwrap());
+        sh.st.lock().unwrap().last_refresh_at_ms = now_ms(); // fresh: straight to the POST, which stalls
+        let fut = create_hub_single_flight(&th.hub, &sh, &stall_url, tok);
+        let _ = tokio::time::timeout(Duration::from_millis(300), fut).await;
+        assert!(!sh.st.lock().unwrap().creating, "the latch is cleared when the press is dropped");
+        drop(stall);
+
+        // 6) without vm:manage nothing is posted and the person is told to ask an admin
+        sh.st.lock().unwrap().may_create = false;
+        let routes = Arc::new(Mutex::new(vec![("POST".into(), "/v1/vms".into(), 200, json!({"id": rand_uuid()}))]));
+        let url = spawn_mock_enterprise(routes.clone()).await;
+        assert!(create_hub_single_flight(&th.hub, &sh, &url, tok).await.unwrap_err().contains("admin"));
+        assert_eq!(routes.lock().unwrap().len(), 1, "nothing posted");
     }
 
     #[test]
@@ -3300,8 +3530,8 @@ mod tests {
             g.url = DEFAULT_URL.into();
             g.selected_vm = Some("vm-b".into());
             g.vms = vec![
-                VmSummary { id: "vm-a".into(), name: "alpha".into(), kind: String::new(), state: "running".into(), tunnel_state: "connected_mtls".into(), region: String::new() },
-                VmSummary { id: "vm-b".into(), name: "beta".into(), kind: String::new(), state: "running".into(), tunnel_state: "connected_mtls".into(), region: String::new() },
+                VmSummary { id: "vm-a".into(), name: "alpha".into(), kind: String::new(), state: "running".into(), tunnel_state: "connected_mtls".into(), region: String::new(), assigned_user_id: String::new() },
+                VmSummary { id: "vm-b".into(), name: "beta".into(), kind: String::new(), state: "running".into(), tunnel_state: "connected_mtls".into(), region: String::new(), assigned_user_id: String::new() },
             ];
             g.bridges.insert("vm-a".into(), BridgeProcess {
                 gen: 1, vm_id: "vm-a".into(), vm_name: "alpha".into(),

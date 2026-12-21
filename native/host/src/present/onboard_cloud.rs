@@ -208,6 +208,27 @@ fn classify_error(raw: &str) -> (&'static str, String, String) {
     }
 }
 
+/// The Cloud Hub's progress (net/enterprise_create.rs `cloudProgress`, the same object on every client), whether the person may
+/// create one, and, once this computer is paired with it, One Bub: "Move Uberbot to <hub>" (`alwayson-move` with the hub's link,
+/// the same press as Settings → Machines) unless the uberbot already lives there. Never automatic: moving the home is the person's
+/// choice (docs/remote-architecture.md 9.7).
+fn cloud_fields(f: &Facts, hub: &Value, form: &mut Value) {
+    let cp = &hub["cloudProgress"];
+    if !cp.is_object() { return }
+    form["cloud_progress"] = cp.clone();
+    form["can_create_hub"] = json!(hub["canCreateHub"] == true);
+    let vm = s(cp, "vmId");
+    if s(cp, "phase") != "ready" || vm.is_empty() { return }
+    let link = f.st.settings.get(&format!("enterprise.vm.peer.{vm}")).map(String::as_str).unwrap_or("");
+    if link.is_empty() { return }
+    let at: Value = f.st.settings.get("home.at").and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
+    if s(&at, "link") == link { return }
+    let name = { let n = s(cp, "vmName"); if n.is_empty() { "Cloud Hub" } else { n } };
+    form["one_bub_action"] = json!("alwayson-move");
+    form["one_bub_label"] = json!(format!("Move Uberbot to {name}"));
+    form["one_bub_value"] = json!(link);
+}
+
 pub fn step(f: &Facts, session: &Value) -> Step {
     let (signed, email, org, link, _seat, _pricing, _cloud_home) = account(f.info);
     let hub = parsed(f.info, "enterprise");
@@ -248,6 +269,7 @@ pub fn step(f: &Facts, session: &Value) -> Step {
                 "seat_tier": oc.seat_tier,
                 "link_note": link_note(&link),
             });
+            cloud_fields(f, &hub, &mut enterprise_form);
         }
     } else {
         let pending = open_url(f.info);
@@ -261,6 +283,7 @@ pub fn step(f: &Facts, session: &Value) -> Step {
                 "mode": "waiting",
                 "open_url": pending,
             });
+            cloud_fields(f, &hub, &mut enterprise_form);
         } else if in_enterprise_form {
             title = "Sign in to Enterprise".into();
             body = "Opens your browser.".into();
@@ -375,6 +398,11 @@ pub fn act(_f: &Facts, session: &Value, action: &str, value: &str, ask: &mut Ask
             ask.send("enterprise.act", json!({"action": "enterprise-login-cancel", "value": "", "fields": {}}));
             Some(json!({"drafts": {"@ob.cloud.mode": "enterprise"}}))
         }
+        // the Cloud Hub step's one button (cloudProgress.action): made or woken and paired by the hub's Enterprise bridge
+        "enterprise-vm-create" | "enterprise-vm-connect" => {
+            ask.send("enterprise.act", json!({"action": action, "value": value, "fields": {}}));
+            Some(json!({}))
+        }
         "ob-cloud-signout" => {
             ask.send("enterprise.act", json!({"action": "enterprise-logout", "value": "", "fields": {}}));
             ask.send("enterprise", json!({"op": "sign_out"}));
@@ -389,6 +417,37 @@ pub fn act(_f: &Facts, session: &Value, action: &str, value: &str, ask: &mut Ask
 mod tests {
     use super::*;
     fn info(status: Value, hub: Value) -> Value { json!({"enterprise.status": status.to_string(), "enterprise": hub.to_string()}) }
+
+    #[test] fn cloud_hub_progress_create_and_one_bub_reach_the_onboarding_form() {
+        let me_vm = "3f1c2b8e-1d2a-4c55-9a7e-0e1f2a3b4c5d";
+        let ready = json!({"signedIn": true, "email": "alex@example.com", "canCreateHub": true,
+            "cloudProgress": {"phase": "ready", "step": 4, "vmId": me_vm, "vmName": "Cloud Hub", "action": "", "actionValue": ""}});
+        let mut st = crate::state::State::default();
+        let i = info(json!({"connected": true, "email": "alex@example.com"}), ready.clone());
+        let x = step(&Facts::of(&st, &i), &json!({}));
+        assert_eq!(x.enterprise_form["cloud_progress"]["phase"], "ready");
+        assert_eq!(x.enterprise_form["can_create_hub"], true);
+        assert!(x.enterprise_form["one_bub_action"].is_null(), "no link known for the hub yet: no move offered");
+
+        st.settings.insert(format!("enterprise.vm.peer.{me_vm}"), "p-cloud".into());
+        let x = step(&Facts::of(&st, &i), &json!({}));
+        assert_eq!((s(&x.enterprise_form, "one_bub_action"), s(&x.enterprise_form, "one_bub_value"), s(&x.enterprise_form, "one_bub_label")),
+            ("alwayson-move", "p-cloud", "Move Uberbot to Cloud Hub"));
+
+        st.settings.insert("home.at".into(), json!({"link": "p-cloud", "name": "Cloud Hub"}).to_string());
+        let x = step(&Facts::of(&st, &i), &json!({}));
+        assert!(x.enterprise_form["one_bub_action"].is_null(), "the uberbot already lives there: one Bub, nothing to move");
+
+        let mut booting = ready.clone(); booting["cloudProgress"]["phase"] = json!("booting");
+        let i = info(json!({"connected": true}), booting);
+        st.settings.remove("home.at");
+        assert!(step(&Facts::of(&st, &i), &json!({})).enterprise_form["one_bub_action"].is_null(), "moved only once paired");
+
+        let mut ask = Ask { hub: "h", rid: 1, cmds: vec![] };
+        assert!(act(&Facts::of(&st, &i), &json!({}), "enterprise-vm-create", "", &mut ask).is_some());
+        let cmd = ask.cmds.last().unwrap().to_string();
+        assert!(cmd.contains("enterprise.act") && cmd.contains("enterprise-vm-create"), "{cmd}");
+    }
 
     #[test] fn choice_screen_offers_equal_weight_enterprise_and_local_cards() {
         let st = crate::state::State::default();
