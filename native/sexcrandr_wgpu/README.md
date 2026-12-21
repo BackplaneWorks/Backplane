@@ -2,6 +2,11 @@
 
 Photorealistic PCB renderer and interactive 3D viewer for Backplane. Built on `wgpu-native`, with Intel Open Image Denoise (OIDN) for denoising and Dear ImGui for the UI.
 
+| | |
+| --- | --- |
+| ![Jetson AGX Thor Baseboard — 64 spp path traced](media/jetson-thor-hero.jpg) | ![Isolated USB Hub macro close-up — 64 spp path traced](media/usb-hub-closeup.jpg) |
+| ![CM5 Minima — 64 spp path traced](media/cm5-minima-hero.jpg) | ![Isolated USB Hub — Studio Small 09 HDRI](media/usb-hub-hdri.jpg) |
+
 ```sh
 scripts/build-sexcrandr.sh                                    # -> dist/backplane-sexcrandr(.exe) + assets, libs, py
 cargo test --manifest-path native/host/Cargo.toml sexcrandr   # host MCP schema and path-safety tests
