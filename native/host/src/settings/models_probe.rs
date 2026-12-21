@@ -1,6 +1,6 @@
 //! Which agents are installed and what models each offers (0.14's Models.detect, src/server/server.bend): the `models` info the composer's picker,
 //! Settings > Agents and the `&` mentions read. Each CLI is asked the way 0.14 asked it, read-only and with no model turn:
-//!   claude: an `initialize` control request (`claude -p --input-format stream-json`), answered before any model is called;
+//!   claude: an `initialize` control request (`claude -p --strict-mcp-config --input-format stream-json`), answered before any model is called;
 //!   codex: its own cache (`~/.codex/models_cache.json`); grok: `grok models`; muse: `muse serve`'s model/list; opencode: `opencode models` and
 //!   `opencode auth list`; pi: `pi --list-models` (offline); omp: `omp models --json`; antigravity: what is installed under the home.
 //! The window opens before any of this: the hub serves the list it found last time (`<home>/models.cache`) and probes after it, then every
@@ -12,6 +12,9 @@ use crate::proc::{self, Kind};
 use serde_json::{json, Map, Value};
 use std::{path::{Path, PathBuf}, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+/// A control request must never start the user's MCP servers. Real turns use their own tool configuration.
+pub(super) const CLAUDE_PROBE: &[&str] = &["-p", "--strict-mcp-config", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
 
 /// 0.14's Models.every(): the full detection's period.
 const EVERY: Duration = Duration::from_secs(900);
@@ -211,8 +214,8 @@ pub fn cache_read(text: &str) -> Option<String> {
 // ---- running the CLIs ----
 
 /// A program's exit code and stdout, None when it could not start or ran out of time (it is killed then).
-async fn run(cmd: &Path, args: &[&str], env: &[(&str, &str)], limit: Duration) -> Option<(i32, String, String)> {
-    run_unset(cmd, args, env, &[], limit).await
+async fn run(cmd: &Path, args: &[&str], env: &[(&str, &str)], path: Option<&std::ffi::OsStr>, limit: Duration) -> Option<(i32, String, String)> {
+    run_unset(cmd, args, env, &[], path, limit).await
 }
 /// On Windows, unwrap npm `.cmd` / `#!/bin/sh` shims directly to their target `.exe` or `node.exe <script>` so probes never go through `cmd.exe` or `sh.exe`.
 fn unshim_cmd(cmd: &Path) -> (PathBuf, Vec<String>) {
@@ -224,20 +227,18 @@ fn unshim_cmd(cmd: &Path) -> (PathBuf, Vec<String>) {
     (cmd.to_path_buf(), vec![])
 }
 /// [`run`] with `unset` taken out of the child's environment (used for `agy models` so an SSH-started hub reads a keyring sign-in).
-async fn run_unset(cmd: &Path, args: &[&str], env: &[(&str, &str)], unset: &[&str], limit: Duration) -> Option<(i32, String, String)> {
+async fn run_unset(cmd: &Path, args: &[&str], env: &[(&str, &str)], unset: &[&str], path: Option<&std::ffi::OsStr>, limit: Duration) -> Option<(i32, String, String)> {
     let (prog, pre) = unshim_cmd(cmd);
     let mut c = proc::tokio_cmd_probe(Kind::Agent, &prog);
-    if let Some(p) = probe_path() { c.env("PATH", p); }
+    if let Some(p) = path { c.env("PATH", p); }
     for k in unset { c.env_remove(k); }
     c.args(&pre).args(args).envs(env.iter().copied()).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
     let child = tokio::time::timeout(limit, proc::spawn_off_worker(c)).await.ok()?.ok()?;
     let out = tokio::time::timeout(limit, child.wait_with_output()).await.ok()?.ok()?;
     Some((out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned()))
 }
-/// The PATH a probe runs with: the one a turn of that agent gets (agents/proc.rs `Cli::child_path`), so a CLI whose launcher needs node finds it here as there.
-fn probe_path() -> Option<std::ffi::OsString> { crate::agents::proc::Cli::from_env().child_path() }
 /// The CLI's version line. A CLI that was found but whose `--version` fails is still installed (Settings shows why): only a CLI not found is "not installed".
-async fn version(cmd: &Path) -> String { version_or_why(cmd, run(cmd, &["--version"], &[], Duration::from_secs(10)).await) }
+async fn version(cmd: &Path, path: Option<&std::ffi::OsStr>) -> String { version_or_why(cmd, run(cmd, &["--version"], &[], path, Duration::from_secs(10)).await) }
 /// version: the first line of a good answer, else the path and why it did not answer (the last line it wrote on stderr, its exit code).
 pub fn version_or_why(cmd: &Path, r: Option<(i32, String, String)>) -> String {
     let why = match r {
@@ -250,10 +251,10 @@ pub fn version_or_why(cmd: &Path, r: Option<(i32, String, String)>) -> String {
 }
 /// A program fed `lines` on stdin, read until a line `done` says is the answer (or its output ends): the lines read.
 /// Closes stdin and waits up to `grace` for the child to exit cleanly (draining stdout) before killing it.
-async fn ask(cmd: &Path, args: &[&str], lines: &[&str], done: fn(&str) -> bool, limit: Duration, grace: Duration) -> String {
+async fn ask(cmd: &Path, args: &[&str], lines: &[&str], done: fn(&str) -> bool, path: Option<&std::ffi::OsStr>, limit: Duration, grace: Duration) -> String {
     let (prog, pre) = unshim_cmd(cmd);
     let mut c = proc::tokio_cmd_probe(Kind::Agent, &prog);
-    if let Some(p) = probe_path() { c.env("PATH", p); }
+    if let Some(p) = path { c.env("PATH", p); }
     c.args(&pre).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
     let Ok(mut child) = proc::spawn_off_worker(c).await else { return String::new() };
     let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
@@ -289,29 +290,41 @@ fn codex_cache_path() -> PathBuf {
 /// Models.detect: every agent at once; one that is not installed (or blocked: a stand-in folder without it) is None.
 pub async fn detect(home: &Path) -> Found {
     let cli = crate::agents::proc::Cli::from_env();
+    detect_with(home, &cli).await
+}
+async fn detect_with(home: &Path, cli: &crate::agents::proc::Cli) -> Found {
+    let path = cli.child_path();
+    let p_env = path.as_deref();
     let at = |n: &str| cli.resolve(n).ok();
-    let claude = async { let p = at("claude")?; let v = version(&p).await;
-        let out = ask(&p, &["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"], &[r#"{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}"#],
-            |l| l.contains("\"control_response\""), Duration::from_secs(30), Duration::from_secs(15)).await;
-        let api = match super::claude_usage::default_dir() { Some(d) => super::claude_usage::api_models(&d, &super::claude_usage::curl_models()).await, None => Value::Null };
+    let claude = async { let p = at("claude")?; let v = version(&p, p_env).await;
+        let out = ask(&p, CLAUDE_PROBE, &[r#"{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}"#],
+            |l| l.contains("\"control_response\""), p_env, Duration::from_secs(30), Duration::from_secs(15)).await;
+        let api = if cli.test_mode() {
+            Value::Null
+        } else {
+            match super::claude_usage::default_dir() {
+                Some(d) => super::claude_usage::api_models(&d, &super::claude_usage::curl_models()).await,
+                None => Value::Null,
+            }
+        };
         Some((v, claude_extend(claude_listed(&out), &api))) };
-    let codex = async { let p = at("codex")?; let v = version(&p).await; Some((v, std::fs::read_to_string(codex_cache_path()).unwrap_or_default())) };
-    let grok = async { let p = at("grok")?; let v = version(&p).await; let o = run(&p, &["models"], &[], Duration::from_secs(15)).await.filter(|r| r.0 == 0).map_or(String::new(), |r| r.1); Some((v, o)) };
-    let muse = async { let p = at("muse")?; let v = version(&p).await;
+    let codex = async { let p = at("codex")?; let v = version(&p, p_env).await; Some((v, std::fs::read_to_string(codex_cache_path()).unwrap_or_default())) };
+    let grok = async { let p = at("grok")?; let v = version(&p, p_env).await; let o = run(&p, &["models"], &[], p_env, Duration::from_secs(15)).await.filter(|r| r.0 == 0).map_or(String::new(), |r| r.1); Some((v, o)) };
+    let muse = async { let p = at("muse")?; let v = version(&p, p_env).await;
         let out = ask(&p, &["serve", "--no-session-log"], &[r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"backplane","version":"1"}}}"#,
             r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#, r#"{"jsonrpc":"2.0","id":2,"method":"model/list","params":{}}"#],
-            |l| l.contains("\"id\":2"), Duration::from_secs(15), Duration::from_secs(2)).await;
+            |l| l.contains("\"id\":2"), p_env, Duration::from_secs(15), Duration::from_secs(2)).await;
         Some((v, muse::catalog(&out))) };
-    let oc = async { let p = at("opencode")?; let v = version(&p).await;
-        let mut out = match run(&p, &["models"], &[], Duration::from_secs(30)).await {
+    let oc = async { let p = at("opencode")?; let v = version(&p, p_env).await;
+        let mut out = match run(&p, &["models"], &[], p_env, Duration::from_secs(30)).await {
             Some((0, o, _)) => opencode_lines(&o),
             Some((c, o, e)) => format!("{}!exit {c}\t{}\n", opencode_lines(&o), e.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("").replace('\t', "").chars().take(200).collect::<String>()),
             None => "!exit 124\ttimed out\n".to_string(),
         };
-        if let Some((_, a, _)) = run(&p, &["auth", "list"], &[], Duration::from_secs(15)).await { out.push_str(&opencode_auth(&a)); }
+        if let Some((_, a, _)) = run(&p, &["auth", "list"], &[], p_env, Duration::from_secs(15)).await { out.push_str(&opencode_auth(&a)); }
         Some((v, out)) };
-    let pi = async { let p = at("pi")?; let v = version(&p).await; let o = run(&p, &["--list-models"], &[("PI_OFFLINE", "1")], Duration::from_secs(30)).await.map_or(String::new(), |r| r.1); Some((v, pi_rows(&o))) };
-    let omp = async { let p = at("omp")?; let v = version(&p).await; let o = run(&p, &["models", "--json"], &[], Duration::from_secs(30)).await.map_or(String::new(), |r| r.1); Some((v, omp_list(&o))) };
+    let pi = async { let p = at("pi")?; let v = version(&p, p_env).await; let o = run(&p, &["--list-models"], &[("PI_OFFLINE", "1")], p_env, Duration::from_secs(30)).await.map_or(String::new(), |r| r.1); Some((v, pi_rows(&o))) };
+    let omp = async { let p = at("omp")?; let v = version(&p, p_env).await; let o = run(&p, &["models", "--json"], &[], p_env, Duration::from_secs(30)).await.map_or(String::new(), |r| r.1); Some((v, omp_list(&o))) };
     let ag = async {
         let root = agy::root(&home.to_string_lossy());
         let mut i = agy::probe_dir(Path::new(&root));
@@ -321,8 +334,8 @@ pub async fn detect(home: &Path) -> Found {
             let unset = crate::agents::providers::agy_cli::storage_unset_here(&user_home);
             let mut env: Vec<(&str, &str)> = vec![("AGY_CLI_DISABLE_AUTO_UPDATE", "1")];
             if crate::agents::providers::agy_cli::storage_need_ssh_here(&user_home) { env.push(("SSH_CONNECTION", "backplane")); }
-            i.cli = version(&p).await;
-            i.cli_models = run_unset(&p, &["models"], &env, &unset, Duration::from_secs(30)).await.filter(|r| r.0 == 0).map_or(vec![], |r| agy::cli_models(&r.1));
+            i.cli = version(&p, p_env).await;
+            i.cli_models = run_unset(&p, &["models"], &env, &unset, p_env, Duration::from_secs(30)).await.filter(|r| r.0 == 0).map_or(vec![], |r| agy::cli_models(&r.1));
             // the driver maps a thread's model and effort to agy's variant id from this list (kept only when agy listed something)
             if !i.cli_models.is_empty() { let _ = std::fs::create_dir_all(&root); let _ = std::fs::write(agy::bases_path(&home.to_string_lossy()), agy::bases_json(&agy::fold(&i.cli_models))); } } }
         i };
@@ -464,14 +477,14 @@ mod tests {
         let clean = format!("#!/bin/sh\nread line\necho '{{\"type\":\"control_response\",\"response\":{{\"request_id\":\"models\",\"subtype\":\"success\",\"response\":{{\"models\":[{{\"value\":\"opus\"}}]}}}}}}'\nsleep 0.25\nprintf ok > '{}'\n", marker.display());
         std::fs::write(&prog, clean).unwrap();
         std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let out = ask(&prog, &[], &["{}"], |l| l.contains("\"control_response\""), Duration::from_secs(10), Duration::from_secs(5)).await;
+        let out = ask(&prog, &[], &["{}"], |l| l.contains("\"control_response\""), None, Duration::from_secs(10), Duration::from_secs(5)).await;
         assert_eq!(claude_listed(&out).len(), 1);
         assert!(marker.exists(), "ask should wait for clean exit after stdin closes");
 
         let hang = format!("#!/bin/sh\necho $$ > '{}'\nread line\necho '{{\"type\":\"control_response\",\"response\":{{\"request_id\":\"models\",\"subtype\":\"success\",\"response\":{{\"models\":[{{\"value\":\"opus\"}}]}}}}}}'\nexec sleep 30\n", pidf.display());
         std::fs::write(&prog, hang).unwrap();
         let t0 = std::time::Instant::now();
-        let out = ask(&prog, &[], &["{}"], |l| l.contains("\"control_response\""), Duration::from_secs(10), Duration::from_millis(300)).await;
+        let out = ask(&prog, &[], &["{}"], |l| l.contains("\"control_response\""), None, Duration::from_secs(10), Duration::from_millis(300)).await;
         assert_eq!(claude_listed(&out).len(), 1);
         assert!(t0.elapsed() < Duration::from_secs(5), "hung child killed after grace: {:?}", t0.elapsed());
         let pid: u32 = std::fs::read_to_string(&pidf).unwrap().trim().parse().unwrap();
@@ -482,9 +495,32 @@ mod tests {
         let timeout_marker = dir.join("timeout-grace.done");
         let slow = format!("#!/bin/sh\ncat >/dev/null\nsleep 0.15\nprintf ok > '{}'\n", timeout_marker.display());
         std::fs::write(&prog, slow).unwrap();
-        let out = ask(&prog, &[], &["{}"], |l| l.contains("\"control_response\""), Duration::from_millis(200), Duration::from_secs(5)).await;
+        let out = ask(&prog, &[], &["{}"], |l| l.contains("\"control_response\""), None, Duration::from_millis(200), Duration::from_secs(5)).await;
         assert!(out.is_empty());
         assert!(timeout_marker.exists(), "read timeout still grants grace after stdin closes");
+        assert!(CLAUDE_PROBE.contains(&"--strict-mcp-config"), "Claude probe must suppress user MCP servers");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[cfg(unix)] #[tokio::test] async fn detect_passes_strict_mcp_config_to_claude_probe() {
+        use crate::plat::fs::PermissionsExt as _;
+        let dir = crate::plat::tmp::dir("probe-strict-mcp");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let argv_file = dir.join("claude.argv");
+        let prog = bin.join("claude");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.345 (Claude Code)'; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\nread line\necho '{{\"type\":\"control_response\",\"response\":{{\"request_id\":\"models\",\"subtype\":\"success\",\"response\":{{\"models\":[{{\"value\":\"opus\",\"resolvedModel\":\"claude-opus-5-5\",\"displayName\":\"Opus 5.5\"}}]}}}}}}'\n",
+            argv_file.display(),
+        );
+        std::fs::write(&prog, script).unwrap();
+        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = crate::agents::proc::Cli::standin(&bin);
+        let found = detect_with(&dir, &cli).await;
+        let (ver, models) = found.claude.expect("claude detected");
+        assert_eq!(ver, "2.1.345 (Claude Code)");
+        assert_eq!(claude_models(&models), ["opus"]);
+        let argv: Vec<String> = std::fs::read_to_string(&argv_file).unwrap().lines().map(str::to_string).collect();
+        assert!(argv.iter().any(|a| a == "--strict-mcp-config"), "expected --strict-mcp-config in {argv:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test] fn a_gateways_catalog_is_its_own_list_with_tools_labelled_and_the_clis_efforts() {
