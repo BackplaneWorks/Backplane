@@ -97,6 +97,23 @@ struct Varints {
     }
 }
 
+// One plot frame may be executing on the GPU. A request during that frame
+// asks for one redraw of the latest state, including any final quality change.
+enum PlotFrameGate {
+    case ready, drawing, dirty
+
+    mutating func begin() -> Bool {
+        guard self == .ready else { self = .dirty; return false }
+        self = .drawing
+        return true
+    }
+
+    mutating func finish() -> Bool {
+        defer { self = .ready }
+        return self == .dirty
+    }
+}
+
 // One chunk, decoded once: capsules (ax ay bx by r, micrometres; a dot is
 // a capsule of no length) and fill triangles (x y, three per triangle);
 // and its pieces, for tap hit tests: each piece's info index (what the hub
@@ -149,7 +166,7 @@ final class PlotChunk: @unchecked Sendable {
                 let n = Int(v.next())
                 pts.reserveCapacity(n * 2)
                 for _ in 0..<n where v.more { let (x, y) = point(); pts += [x, y] }
-                if mode == 0 { fan(pts, into: &c.tris) } else { path(pts, r, into: &c.caps) }
+                if mode == 0 { fill(pts, into: &c.tris) } else { path(pts, r, into: &c.caps) }
             }
             var lo = SIMD2<Float>(.infinity, .infinity), hi = -lo
             for k in stride(from: 0, to: pts.count - 1, by: 2) {
@@ -172,11 +189,10 @@ final class PlotChunk: @unchecked Sendable {
         }
     }
 
-    // a polygon as a triangle fan, turned counter-clockwise, so the
-    // stencil's winding count fills every polygon of a layer as one union.
+    // Normalize each polygon's orientation so the stencil fills a layer as a union.
     // Accumulate shifted signed area in Double so small teardrops at large board
     // coordinates (e.g. 150,000 um) never lose sign precision in Float32.
-    static func fan(_ p: [Float], into tris: inout [Float]) {
+    static func fill(_ p: [Float], into tris: inout [Float]) {
         let n = p.count / 2
         guard n >= 3 else { return }
         let x0 = Double(p[0]), y0 = Double(p[1])
@@ -186,9 +202,19 @@ final class PlotChunk: @unchecked Sendable {
             area += (Double(p[2 * k]) - x0) * (Double(p[2 * j + 1]) - y0)
                 - (Double(p[2 * j]) - x0) * (Double(p[2 * k + 1]) - y0)
         }
-        for k in 1..<(n - 1) {
-            let (a, b) = area >= 0 ? (k, k + 1) : (k + 1, k)
-            tris += [p[0], p[1], p[2 * a], p[2 * a + 1], p[2 * b], p[2 * b + 1]]
+        // Join neighbouring edges in pairs, then pair the resulting chords.
+        // Each internal chord occurs twice in opposite directions, so the
+        // signed triangles retain the contour's winding even around cutouts.
+        // This keeps most triangles local instead of drawing every zone edge
+        // all the way back to vertex zero. There are still n - 2 triangles.
+        var step = 1
+        while step < n - 1 {
+            for i in stride(from: 0, to: n - 1 - step, by: 2 * step) {
+                let mid = i + step, end = min(i + 2 * step, n - 1)
+                let (a, b) = area >= 0 ? (mid, end) : (end, mid)
+                tris += [p[2 * i], p[2 * i + 1], p[2 * a], p[2 * a + 1], p[2 * b], p[2 * b + 1]]
+            }
+            step *= 2
         }
     }
 
@@ -203,17 +229,22 @@ final class PlotChunk: @unchecked Sendable {
             best = min(best, simd_length(q - a - ba * h) - caps[k + 4])
             k += 5
         }
-        // inside a polygon: its fan's signed triangles containing the point sum to non-zero
+        // inside a polygon: its signed triangles containing the point sum to non-zero
         var wind = 0
+        let qx = Double(x), qy = Double(y)
         k = p.tris.lowerBound * 6
         while k < p.tris.upperBound * 6 {
             let a = SIMD2(tris[k], tris[k + 1]), b = SIMD2(tris[k + 2], tris[k + 3]), c = SIMD2(tris[k + 4], tris[k + 5])
-            func side(_ u: SIMD2<Float>, _ v: SIMD2<Float>) -> Float { (v.x - u.x) * (y - u.y) - (v.y - u.y) * (x - u.x) }
-            let s0 = side(a, b), s1 = side(b, c), s2 = side(c, a)
-            if (s0 >= 0 && s1 >= 0 && s2 >= 0) || (s0 <= 0 && s1 <= 0 && s2 <= 0) {
-                let sign = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
-                wind += sign >= 0 ? 1 : -1
+            // A tap on a shared chord must count just one side of it.
+            // Reverse the edge and both the cross product and tie break flip.
+            func side(_ u: SIMD2<Float>, _ v: SIMD2<Float>) -> Double {
+                let d = (Double(u.x) - qx) * (Double(v.y) - qy) - (Double(u.y) - qy) * (Double(v.x) - qx)
+                if d != 0 { return d }
+                return u.y == v.y ? Double(v.x) - Double(u.x) : Double(u.y) - Double(v.y)
             }
+            let s0 = side(a, b), s1 = side(b, c), s2 = side(c, a)
+            if s0 > 0 && s1 > 0 && s2 > 0 { wind += 1 }
+            if s0 < 0 && s1 < 0 && s2 < 0 { wind -= 1 }
             k += 6
         }
         return wind != 0 ? 0 : best
@@ -1216,4 +1247,23 @@ struct OrbitGestureEngine {
             smoothedVelocity = smoothedVelocity * 0.65 + inst * 0.35
         }
     }
+}
+
+// Smallest visible piece under the finger, with paint order breaking ties.
+func plotPick(_ chunks: [PlotChunk], _ q: SIMD2<Float>, _ tol: Float, _ face: [Int]?, shown: (Int) -> Bool) -> (Int, Int)? {
+    var best: (Int, Int)?
+    var bestArea = Int.max
+    for (ci, c) in chunks.enumerated() {
+        guard shown(c.layer) else { continue }
+        if let face, !face.isEmpty, !face.contains(c.layer) { continue }
+        for piece in c.pieces {
+            let b = piece.box
+            guard q.x >= b.x - tol, q.x <= b.z + tol, q.y >= b.y - tol, q.y <= b.w + tol else { continue }
+            let area = Int(min(max(b.z - b.x, 1) * max(b.w - b.y, 1) / 100, 4e9))
+            guard area < bestArea, c.distance(piece, q.x, q.y) <= tol else { continue }
+            bestArea = area
+            best = (ci, piece.info)
+        }
+    }
+    return best
 }

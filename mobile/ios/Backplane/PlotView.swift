@@ -2,9 +2,8 @@ import MetalKit
 import simd
 import SwiftUI
 
-// The board viewer: a plot on the GPU. A plot is uploaded once; panning,
-// zooming and orbiting only move a transform, so every frame costs the
-// same however big the board. Frames are drawn on demand: while a finger
+// The board viewer uploads the plot once. Gestures change the transform.
+// Frames are drawn on demand while a finger
 // moves, a fade runs or a fling coasts, and never otherwise.
 
 private struct Uniforms {
@@ -92,6 +91,8 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     var scale: Float = 0.01
     var off = SIMD2<Float>(0, 0)
     var fade: Float = 1
+    var moving2D = false
+    private var frames2D = PlotFrameGate.ready
     // 3D
     var three = false
     var orbit = Orbit()
@@ -357,7 +358,8 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     // one layer's coverage (fills by stencil, then capsules), laid over the frame
     private func layer(_ cb: MTLCommandBuffer, _ drawable: MTLTexture, _ u: inout Uniforms, color: SIMD4<Float>,
                        caps: [(MTLBuffer?, Range<Int>, Float)], tris: [(MTLBuffer?, Range<Int>, Float)]) {
-        let useMsaa2D = !three && samples > 1 && msCov != nil && msStencil != nil
+        guard caps.contains(where: { !$0.1.isEmpty }) || tris.contains(where: { !$0.1.isEmpty }) else { return }
+        let useMsaa2D = !three && !moving2D && samples > 1 && msCov != nil && msStencil != nil
         let covSamples = useMsaa2D ? samples : 1
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = useMsaa2D ? msCov : cov
@@ -387,9 +389,12 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
             e.setRenderPipelineState(pipe(fillV, "fill_f", cov: true, write: false, three: three, samples: covSamples))
             e.setDepthStencilState(three ? depthStencilWrite : stencilWrite)
             e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: r.count)
-            e.setRenderPipelineState(pipe(fillV, "fill_f", cov: true, three: three, samples: covSamples))
+            // The stencil already identifies exactly which samples belong to
+            // this group. Cover and clear them once, retaining its fade. Only
+            // the depth-tested 3D pass needs the original triangle positions.
+            e.setRenderPipelineState(pipe(three ? fillV : "quad_v", "fill_f", cov: true, three: three, samples: covSamples))
             e.setDepthStencilState(three ? depthStencilCover : stencilCover)
-            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: r.count)
+            e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: three ? r.count : 3)
         }
         e.setRenderPipelineState(pipe(capV, "cap_f", cov: true, three: three, samples: covSamples))
         e.setDepthStencilState(three ? depthRead : plain)
@@ -422,9 +427,23 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
-        guard let drawable = view.currentDrawable, let cb = queue.makeCommandBuffer() else { return }
         let w = Int(view.drawableSize.width), h = Int(view.drawableSize.height)
         guard w > 0, h > 0 else { return }
+        // Never wait for a drawable behind our own stale pan or fling poses.
+        // The completion callback requests the latest state on the main actor.
+        guard three || frames2D.begin() else { return }
+        guard let drawable = view.currentDrawable, let cb = queue.makeCommandBuffer() else {
+            if !three { _ = frames2D.finish() }
+            return
+        }
+        if !three {
+            cb.addCompletedHandler { [weak self, weak view] _ in
+                DispatchQueue.main.async { [weak self, weak view] in
+                    guard let self, self.frames2D.finish(), let view, view.window != nil else { return }
+                    view.setNeedsDisplay()
+                }
+            }
+        }
         targets(w, h)
         let k = Float(view.contentScaleFactor)
         // Compute 2D camera centre in Double so (p - camCenter) * scale stays float32-exact at 200x zoom
@@ -633,7 +652,7 @@ final class PlotCanvas: MTKView {
     var tap: Float = 14
     var fadeMs: Double = 220
     var chunks: [PlotChunk] = []
-    var onPick: (String) -> Void = { _ in }
+    var onPick: ((Int, Int)?) -> Void = { _ in }
     // a schematic's sheet symbols (micrometres) and what a tap on one opens
     var sheetHits: [(value: String, box: [Float])] = []
     var onSheet: (String) -> Void = { _ in }
@@ -703,6 +722,7 @@ final class PlotCanvas: MTKView {
     }
     func bindSource(_ key: String) {
         guard key != stateKey else { return }
+        stopMoving2D()
         savePose(); stateKey = key; pendingPose = Self.poses[key]
         fitted = false; box = []; edge = []; solid = []; chunks = []
         renderer.load([], fresh: []); renderer.load(mesh: nil); renderer.load(parts: nil); renderer.slab([], color: 0)
@@ -1094,10 +1114,42 @@ final class PlotCanvas: MTKView {
         renderer.scale = Float(s)
     }
 
+    // A single-sample coverage pass skips the full-screen MSAA resolve for each
+    // layer while moving. One trailing redraw restores the fine edges even if
+    // the fingers pause without lifting. No continuous render loop.
+    private var settle2D: Timer?
+    private func moving2D() {
+        renderer.moving2D = true
+        // Request the fast display cadence while touch events drive redraws.
+        run()
+        if let settle2D {
+            settle2D.fireDate = Date(timeIntervalSinceNow: 0.10)
+        } else {
+            let timer = Timer(timeInterval: 0.10, target: self, selector: #selector(settled2D), userInfo: nil, repeats: false)
+            settle2D = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+
+    func stopMoving2D() {
+        settle2D?.invalidate()
+        settle2D = nil
+        fling = .zero
+        renderer?.moving2D = false
+    }
+
+    @objc private func settled2D() {
+        settle2D = nil
+        if link != nil && simd_length(fling) > 8 { moving2D(); return }
+        renderer.moving2D = false
+        setNeedsDisplay()
+    }
+
     @objc private func pinched(_ g: UIPinchGestureRecognizer) {
         if g.state == .began {
             orbitVel = .zero
             orbitTransition = nil
+            fling = .zero
             g.scale = 1
             return
         }
@@ -1114,6 +1166,7 @@ final class PlotCanvas: MTKView {
             setNeedsDisplay()
             return
         }
+        moving2D()
         zoom(by: rawScale, at: g.location(in: self))
         setNeedsDisplay()
     }
@@ -1184,6 +1237,7 @@ final class PlotCanvas: MTKView {
             }
             return
         }
+        if g.state == .began || g.state == .changed || g.state == .ended { moving2D() }
         renderer.off += SIMD2(Float(t.x), Float(t.y))
         if g.state == .began { fling = .zero }
         if g.state == .ended && !UIAccessibility.isReduceMotionEnabled {
@@ -1312,7 +1366,7 @@ final class PlotCanvas: MTKView {
 
     // what lies under a point, for to pick from (View.pick)
     func tap(at p: CGPoint) {
-        guard let (q, face) = board(p) else { onPick("[]"); return }
+        guard let (q, face) = board(p) else { onPick(nil); return }
         // a sheet symbol opens that sheet (the smallest when they nest)
         if !three, let hit = sheetHits.filter({ q.x >= $0.box[0] && q.x <= $0.box[2] && q.y >= $0.box[1] && q.y <= $0.box[3] })
             .min(by: { ($0.box[2] - $0.box[0]) * ($0.box[3] - $0.box[1]) < ($1.box[2] - $1.box[0]) * ($1.box[3] - $1.box[1]) }) {
@@ -1326,20 +1380,7 @@ final class PlotCanvas: MTKView {
         } else {
             tol = tap / renderer.scale
         }
-        var cands: [[String: Any]] = []
-        for (ci, c) in chunks.enumerated() {
-            guard renderer.shown(c.layer) else { continue }
-            if let face, !face.isEmpty, !face.contains(c.layer) { continue }
-            for piece in c.pieces {
-                let b = piece.box
-                guard q.x >= b.x - tol, q.x <= b.z + tol, q.y >= b.y - tol, q.y <= b.w + tol else { continue }
-                guard c.distance(piece, q.x, q.y) <= tol else { continue }
-                let area = max(b.z - b.x, 1) * max(b.w - b.y, 1) / 100
-                cands.append(["c": ci, "p": piece.info, "a": Int(min(area, 4e9)), "l": c.layer])
-            }
-        }
-        let json = (try? JSONSerialization.data(withJSONObject: cands)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
-        onPick(json)
+        onPick(plotPick(chunks, q, tol, face, shown: renderer.shown))
     }
 
     private func run() {
@@ -1355,6 +1396,7 @@ final class PlotCanvas: MTKView {
         let now = CACurrentMediaTime()
         let dt = Float(min(max(now - lastTick, 0), 0.1))
         lastTick = now
+        let hadAnimation = fadeFrom != nil || orbitTransition != nil
         var busy = false
         if let t0 = fadeFrom {
             let f = Float(min(1, Date().timeIntervalSince(t0) * 1000 / fadeMs))
@@ -1362,7 +1404,8 @@ final class PlotCanvas: MTKView {
             if f >= 1 { fadeFrom = nil } else { busy = true }
         }
         if renderer.fading(now) { busy = true }
-        if simd_length(fling) > 8 {
+        if !three && simd_length(fling) > 8 {
+            moving2D()
             renderer.off += fling * dt
             fling *= pow(0.004, dt)
             busy = true
@@ -1384,14 +1427,16 @@ final class PlotCanvas: MTKView {
         } else {
             orbitVel = .zero
         }
-        setNeedsDisplay()
-        if !busy {
+        let tracking = !three && renderer.moving2D
+        if busy || hadAnimation || !tracking { setNeedsDisplay() }
+        if !busy && !tracking {
             link?.invalidate()
             link = nil
         }
     }
 
     override func removeFromSuperview() {
+        stopMoving2D()
         savePose()
         link?.invalidate()
         link = nil
@@ -1429,7 +1474,7 @@ struct PlotCanvasView: UIViewRepresentable {
     var thermal = SIMD4<Float>(0, 25, 0, 0)
     let viewer: Viewer
     var cameraController: PlotCameraController? = nil
-    let pick: (String) -> Void
+    let pick: ((Int, Int)?) -> Void
     var sheet: (String) -> Void = { _ in }
     var onNote: (Double, Double) -> Void = { _, _ in }
     var onPin: (String) -> Void = { _ in }
@@ -1492,6 +1537,7 @@ struct PlotCanvasView: UIViewRepresentable {
         c.renderer.orbit.fov = viewer.fov
         let three = viewer.open == "3d" || viewer.open == "mech"
         if c.renderer.three != three {
+            if three { c.stopMoving2D() }
             c.renderer.three = three
         }
         if c.renderer.hiddenLayers != (viewer.off ?? 0) || c.renderer.dimLayers != (viewer.dim ?? 0) || c.renderer.liftLayer != (viewer.lift ?? 255) {

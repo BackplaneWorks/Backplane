@@ -694,15 +694,8 @@ struct DataPickerList: View {
     }
 }
 
-/// A tap on the plot: the canvas's candidates `[{"c": chunk, "p": piece, "a": area, "l": layer}]` (PlotCanvas.tap), the smallest meant
-/// (a pad over its copper), as Android's DataViewer.kt picks; and the hub's info text (`name=value;...`) as rows.
+/// The hub's info text as inspector rows.
 enum DPick {
-    static func best(_ json: String) -> (Int, Int)? {
-        guard let a = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]] else { return nil }
-        let n = { (o: [String: Any], k: String) in (o[k] as? NSNumber)?.intValue }
-        guard let b = a.filter({ n($0, "c") != nil && n($0, "p") != nil }).min(by: { (n($0, "a") ?? .max) < (n($1, "a") ?? .max) }) else { return nil }
-        return (n(b, "c")!, n(b, "p")!)
-    }
     static func rows(_ info: String) -> [(String, String)] {
         info.replacingOccurrences(of: "\u{0}", with: ";").split(separator: ";").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.map { f in
             if let e = f.firstIndex(of: "=") { return (String(f[..<e]), String(f[f.index(after: e)...])) }
@@ -778,9 +771,9 @@ struct DataPlotTab: View {
         ZStack(alignment: .topLeading) {
             if let v = plainViewer(open: three ? "3d" : kind, source: kind + "|" + path, picked: picked, off: layers?.off ?? 0, dim: layers?.dim ?? 0, lift: layers?.lift ?? 255, light: scheme == .light) {
                 PlotCanvasView(frame: (frame?.none.isEmpty ?? true) ? frame : nil, mesh: mesh, parts: parts, scope: thread.id, viewer: v, cameraController: cameraController, pick: { p in
-                    // the canvas says what lies under the finger as candidates; the smallest is what the tap means. Nothing there: deselect.
+                    // The canvas has already resolved overlapping pieces. A miss deselects.
                     clearPick()
-                    guard let (at, idx) = DPick.best(p), let f = frame else { info = ""; picked = ""; return }
+                    guard let (at, idx) = p, let f = frame else { info = ""; picked = ""; return }
                     picked = "\(at),\(idx)"
                     Task { let t = await client.info(f.key, at: at, idx: idx); if client.plots.frame?.at == f.at && picked == "\(at),\(idx)" { info = t.isEmpty ? "piece \(at),\(idx)" : t } }
                 }, sheet: openSheet, onNote: { x, y in
