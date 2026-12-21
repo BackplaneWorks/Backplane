@@ -246,9 +246,30 @@ enum RelRefreshJob {
 
 static REL_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u64, (std::time::Instant, bool)>>> = std::sync::OnceLock::new();
 static REL_INFLIGHT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u64>>> = std::sync::OnceLock::new();
+static REL_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static ROOT_DESIGNS_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, std::sync::Arc<std::collections::HashSet<String>>)>>> = std::sync::OnceLock::new();
 static ROOT_DESIGNS_INFLIGHT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
 static REL_REFRESH_TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<RelRefreshJob>> = std::sync::OnceLock::new();
+
+/// Monotonic version bumped ONLY when a background SWR refresh observes an actual change in
+/// relative-file existence on disk (or when test helpers clear the cache). Callers can cache
+/// filtered markdown/timelines indefinitely across TTL boundaries while `rel_cache_version()`
+/// is unchanged and call `poke_rel_cache` periodically to trigger non-blocking background checks.
+pub fn rel_cache_version() -> u64 {
+    REL_VERSION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+fn rel_cache_key(roots: &[&str], href: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    roots.len().hash(&mut h);
+    for r in roots {
+        r.hash(&mut h);
+        0u8.hash(&mut h);
+    }
+    href.hash(&mut h);
+    h.finish()
+}
 
 fn rel_refresh_tx() -> &'static std::sync::mpsc::SyncSender<RelRefreshJob> {
     REL_REFRESH_TX.get_or_init(|| {
@@ -263,12 +284,16 @@ fn rel_refresh_tx() -> &'static std::sync::mpsc::SyncSender<RelRefreshJob> {
                             let fresh = rel_exists_in_roots(&refs, &href);
                             let cache = REL_CACHE.get_or_init(Default::default);
                             let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
+                            let old_ok = g.get(&key).map(|&(_, ok)| ok);
                             if g.len() > 4096 {
                                 g.retain(|_, (at, _)| at.elapsed() < std::time::Duration::from_secs(90));
                                 if g.len() > 4096 { g.clear(); }
                             }
                             g.insert(key, (std::time::Instant::now(), fresh));
                             drop(g);
+                            if old_ok != Some(fresh) {
+                                REL_VERSION.fetch_add(1, std::sync::atomic::Ordering::Release);
+                            }
                             REL_INFLIGHT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
                         }
                         RelRefreshJob::RootDesigns { root } => {
@@ -354,17 +379,7 @@ pub fn rel_exists_in_roots_cached(roots: &[&str], href: &str) -> bool {
 
 #[doc(hidden)]
 pub fn rel_exists_in_roots_cached_with_ttl(roots: &[&str], href: &str, ttl: std::time::Duration) -> bool {
-    use std::hash::{Hash, Hasher};
-    let key = {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        roots.len().hash(&mut h);
-        for r in roots {
-            r.hash(&mut h);
-            0u8.hash(&mut h);
-        }
-        href.hash(&mut h);
-        h.finish()
-    };
+    let key = rel_cache_key(roots, href);
     let cache = REL_CACHE.get_or_init(Default::default);
     if let Some(&(at, ok)) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         if at.elapsed() >= ttl {
@@ -392,10 +407,54 @@ pub fn rel_exists_in_roots_cached_with_ttl(roots: &[&str], href: &str, ttl: std:
     ok
 }
 
-#[cfg(test)]
+/// Non-blocking SWR poke for a set of `(roots, hrefs)`: checks `REL_CACHE` for stale or missing
+/// entries (past the 30 s fresh TTL) and enqueues background `RelRefreshJob::Rel` refreshes
+/// without blocking or performing any filesystem I/O on the calling thread.
+pub fn poke_rel_cache(roots: &[String], hrefs: &[String]) {
+    poke_rel_cache_with_ttl(roots, hrefs, std::time::Duration::from_secs(30));
+}
+
+#[doc(hidden)]
+pub fn poke_rel_cache_with_ttl(roots: &[String], hrefs: &[String], ttl: std::time::Duration) {
+    if roots.is_empty() || hrefs.is_empty() { return; }
+    let root_refs: Vec<&str> = roots.iter().map(String::as_str).collect();
+    let cache = REL_CACHE.get_or_init(Default::default);
+    let mut to_refresh: Vec<(u64, String)> = Vec::new();
+    {
+        let g = cache.lock().unwrap_or_else(|e| e.into_inner());
+        for href in hrefs {
+            let key = rel_cache_key(&root_refs, href);
+            let stale = match g.get(&key) {
+                Some(&(at, _)) => at.elapsed() >= ttl,
+                None => true,
+            };
+            if stale {
+                to_refresh.push((key, href.clone()));
+            }
+        }
+    }
+    if to_refresh.is_empty() { return; }
+    let inflight = REL_INFLIGHT.get_or_init(Default::default);
+    let tx = rel_refresh_tx();
+    for (key, href) in to_refresh {
+        if inflight.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            let job = RelRefreshJob::Rel {
+                key,
+                roots: roots.to_vec(),
+                href,
+            };
+            if tx.try_send(job).is_err() {
+                inflight.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            }
+        }
+    }
+}
+
+#[doc(hidden)]
 pub fn clear_rel_cache_for_test() {
     if let Some(c) = REL_CACHE.get() { c.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
     if let Some(c) = ROOT_DESIGNS_CACHE.get() { c.lock().unwrap_or_else(|e| e.into_inner()).clear(); }
+    REL_VERSION.fetch_add(1, std::sync::atomic::Ordering::Release);
 }
 
 /// Remove relative `file: true` links from rendered Markdown nodes when `allow_rel(href)` returns `false`,
@@ -785,8 +844,11 @@ mod tests {
         assert!(s.contains(&format!(r#"{{"tag":"img","kids":[],"src":"/s/{tok}/chart.png","alt":"chart"}}"#)), "{s}");
     }
 
+    static REL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn rel_exists_in_roots_cached_swr_refreshes_in_background() {
+        let _lock = REL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_rel_cache_for_test();
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("bp-md-swr-test-{}-{nonce}", std::process::id()));
@@ -835,5 +897,66 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert!(refreshed, "SWR background worker must refresh stale entries");
+    }
+
+    #[test]
+    fn rel_cache_version_bumps_only_on_actual_disk_change() {
+        let _lock = REL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_rel_cache_for_test();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("bp-md-ver-test-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a_file = dir.join("keep.rs");
+        let b_file = dir.join("later.rs");
+        std::fs::write(&a_file, "fn main() {}").unwrap();
+
+        let root_str = dir.to_string_lossy().to_string();
+        let roots = [root_str.as_str()];
+        let roots_owned = vec![root_str.clone()];
+        let hrefs = vec!["keep.rs".to_string(), "later.rs".to_string()];
+        let short_ttl = std::time::Duration::from_millis(5);
+
+        assert!(rel_exists_in_roots_cached_with_ttl(&roots, "keep.rs", short_ttl));
+        assert!(!rel_exists_in_roots_cached_with_ttl(&roots, "later.rs", short_ttl));
+
+        // 1. Poke after TTL with no disk changes: background refresh completes without bumping version.
+        let v0 = rel_cache_version();
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        poke_rel_cache_with_ttl(&roots_owned, &hrefs, short_ttl);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(rel_cache_version(), v0, "unchanged files must NOT bump rel_cache_version");
+
+        // 2. Create later.rs and poke after TTL: background refresh detects change and bumps version.
+        std::fs::write(&b_file, "pub fn x() {}").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        poke_rel_cache_with_ttl(&roots_owned, &hrefs, short_ttl);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut bumped = false;
+        while std::time::Instant::now() < deadline {
+            if rel_cache_version() > v0 {
+                bumped = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(bumped, "creating a watched file must bump rel_cache_version");
+        assert!(rel_exists_in_roots_cached_with_ttl(&roots, "later.rs", std::time::Duration::from_secs(30)));
+
+        // 3. Remove keep.rs and poke after TTL: version bumps again.
+        let v1 = rel_cache_version();
+        std::fs::remove_file(&a_file).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        poke_rel_cache_with_ttl(&roots_owned, &hrefs, short_ttl);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut bumped2 = false;
+        while std::time::Instant::now() < deadline {
+            if rel_cache_version() > v1 {
+                bumped2 = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(bumped2, "deleting a watched file must bump rel_cache_version");
     }
 }

@@ -805,6 +805,10 @@ pub struct ModelSave {
 impl ModelSave {
     /// Fingerprint, checksum (zero-copy streaming FNV) and atomically write `ckpt/model.bin`.
     pub fn write(self, store: &Store) -> Result<bool> {
+        self.write_to(store, &Model::path(store))
+    }
+    /// Fingerprint, checksum (zero-copy streaming FNV) and atomically write to an explicit path.
+    pub fn write_to(self, store: &Store, path: &std::path::Path) -> Result<bool> {
         let sum = crate::ckpt::fnv_parts(&[&self.meta[..], &self.settings_bin[..], &self.bin[..]]);
         let header = serde_json::to_vec(&json!({
             "v": crate::ckpt::VERSION,
@@ -821,7 +825,7 @@ impl ModelSave {
             "sent": self.sent_counts.iter().map(|(k, n)| json!([k, n])).collect::<Vec<_>>(),
             "sum": sum,
         }))?;
-        crate::ckpt::write_atomic(&Model::path(store), &[&header, b"\n", &self.meta, &self.settings_bin, &self.bin])?;
+        crate::ckpt::write_atomic(path, &[&header, b"\n", &self.meta, &self.settings_bin, &self.bin])?;
         Ok(true)
     }
 }
@@ -943,8 +947,14 @@ impl Model {
     pub fn save(&self, store: &Store) -> Result<bool> {
         match self.prepare_save(store.len())? { Some(snap) => snap.write(store), None => Ok(false) }
     }
+    pub fn save_to(&self, store: &Store, path: &std::path::Path) -> Result<bool> {
+        match self.prepare_save(store.len())? { Some(snap) => snap.write_to(store, path), None => Ok(false) }
+    }
     fn load(store: &Store) -> Option<Model> {
-        let file = File::open(Self::path(store)).ok()?;
+        Self::load_from(store, &Self::path(store))
+    }
+    pub fn load_from(store: &Store, path: &std::path::Path) -> Option<Model> {
+        let file = File::open(path).ok()?;
         let flen = file.metadata().ok()?.len();
         // Header can list thousands of threads (`own`/`sent` counts), so read up to 2 MB to find the first '\n'.
         let hprobe = flen.min(2 * 1024 * 1024) as usize;
