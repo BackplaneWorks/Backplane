@@ -937,13 +937,13 @@ mod tests {
         let mut d = paired();
         d["outgoing"] = json!([{"address":"private-address","check":"private-code","status":"waiting"}]);
         let info = inf(json!({"signin.there":json!({"link":"p1","data":{"providers":[
-            {"id":"codex","session":{"running":true,"code":"private-code","url":"private-url","lines":["private-line"]},"who":"private-account"},
+            {"id":"codex","session":{"running":true,"code":"TEST-1234","url":"https://auth.openai.com/codex/device","lines":["private-line"]},"who":"private-account"},
             {"id":"agy","install":{"state":"running","note":"private-line"}}
         ]}}).to_string()}));
         let rows = page(&facts(&d, &info, ""), &|_| String::new());
         let (steps, _) = mirror(&rows,&d,&info);
         let text = steps.to_string();
-        assert!(!text.contains("private-"), "{steps}");
+        assert!(!text.contains("private-") && !text.contains("TEST-1234") && !text.contains("auth.openai.com"), "{steps}");
         assert!(text.contains("device-code") && text.contains("installing"));
     }
     #[test]

@@ -2,7 +2,7 @@
 """Sign in there end to end (docs/ALWAYS-ON.md, section 3) on two temp-home hubs: A plays the desktop, B the always-on boat-hub, linked by an approved
 pairing. Everything goes through A's Settings, Machines (`machines.page` and `machines.page.act`, what the desktop's presenter and the phones send):
 open B's panel; Codex's device sign-in on B shows its link and code here and ends signed in; Claude's sign-in on B shows its link, the code typed here
-reaches it there; agy's terminal-only sign-in is driven by keys from here; a CLI B lacks says Not installed; the Claude sync token is made on A and
+reaches it there; agy's Google OAuth menu opens a masked handoff here; a CLI B lacks says Not installed; the Claude sync token is made on A and
 said to reach B. No provider is contacted (standin.py). Exit 1 when a check failed. Python 3.9, standard library only.
 
   there.py HUB_BIN WORK
@@ -182,16 +182,16 @@ def main():
     ok = wait(lambda: (lambda r: r if r and r.get("tone") == "ok" else None)(row(A, "Claude")), 40)
     check("Claude is signed in on B, as who it says", bool(ok) and "as boat@example.com" in ok.get("note", ""), json.dumps(row(A, "Claude")))
 
-    # agy: a terminal-only flow, driven by keys from here
+    # Antigravity selects Google OAuth on B automatically, then accepts one masked response.
     act(A, "machine-signin", link + US + "agy")
-    ag = wait(lambda: (lambda r: r if r and "Press Enter" in r.get("note", "") else None)(row(A, "Antigravity: signing in on hub-b")), 30)
-    check("agy's screen shows on A", bool(ag), json.dumps(row(A, "Antigravity: signing in on hub-b"))[:400])
-    act(A, "machine-signin-key", link + US + "agy" + US + "enter")
-    ag2 = wait(lambda: (lambda r: r if r and "Signed in as agy@example.com" in r.get("note", "") else None)(row(A, "Antigravity: signing in on hub-b")), 20)
-    check("Enter from A reaches it on B", bool(ag2))
-    act(A, "machine-signin-stop", link + US + "agy")
-    st = wait(lambda: row(A, "Antigravity"), 20)
-    check("Stop ends it there", bool(st) and ("machine-signin", link + US + "agy") in buttons(st) and not any(a == "machine-signin-stop" for a, _ in buttons(st)), json.dumps(st))
+    ag = wait(lambda: next((r for r in rows(A) if r.get("provider") == "agy" and r.get("phase") == "oauth"), None), 30)
+    check("Google OAuth opens without a terminal", bool(ag) and not ag.get("signinTerm") and
+          ("open-url", "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=AGYSTATE") in buttons(ag))
+    check("Antigravity accepts a masked code", any(f.get("secret") and f.get("vault") for f in (ag or {}).get("fields", [])))
+    act(A, "secret-save", "@signin" + US + link + US + "agy", sikeys="AGY-FAKE-RESPONSE")
+    check("Only B receives the response", bool(wait(lambda: os.path.exists(os.path.join(B.user, ".standin-agy")), 20))
+          and not os.path.exists(os.path.join(A.user, ".standin-agy")))
+    check("Antigravity response stays out of the page", "AGY-FAKE-RESPONSE" not in json.dumps(rows(A)))
 
     la, lb = Listen(A), Listen(B)  # every frame A's and B's clients get from here on
     # a key typed with "This is a key": through B's vault; the CLI echoes it and shows an old token unasked
