@@ -106,16 +106,27 @@ class PlotChunk(val layer: Int, val color: Int, val alpha: Float, val own: Boole
             val ex = x - ax - dx * t; val ey = y - ay - dy * t
             best = min(best, sqrt(ex * ex + ey * ey) - caps[o + 4])
         }
-        // inside a polygon: its fan's signed triangles containing the point sum to non-zero
+        // inside a polygon: its signed triangles containing the point sum to non-zero
         var wind = 0
+        val qx = x.toDouble()
+        val qy = y.toDouble()
         for (k in p.tris) {
             val o = k * 6
-            val ax = tris[o]; val ay = tris[o + 1]; val bx = tris[o + 2]; val by = tris[o + 3]; val cx = tris[o + 4]; val cy = tris[o + 5]
-            fun side(ux: Float, uy: Float, vx: Float, vy: Float) = (vx - ux) * (y - uy) - (vy - uy) * (x - ux)
-            val s0 = side(ax, ay, bx, by); val s1 = side(bx, by, cx, cy); val s2 = side(cx, cy, ax, ay)
-            if ((s0 >= 0 && s1 >= 0 && s2 >= 0) || (s0 <= 0 && s1 <= 0 && s2 <= 0)) {
-                wind += if ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax) >= 0) 1 else -1
+            val ax = tris[o]; val ay = tris[o + 1]
+            val bx = tris[o + 2]; val by = tris[o + 3]
+            val cx = tris[o + 4]; val cy = tris[o + 5]
+            // A tap on a shared chord must count just one side of it.
+            // Reverse the edge and both the cross product and tie break flip.
+            fun side(ux: Float, uy: Float, vx: Float, vy: Float): Double {
+                val d = (ux.toDouble() - qx) * (vy.toDouble() - qy) - (uy.toDouble() - qy) * (vx.toDouble() - qx)
+                if (d != 0.0) return d
+                return if (uy == vy) vx.toDouble() - ux.toDouble() else uy.toDouble() - vy.toDouble()
             }
+            val s0 = side(ax, ay, bx, by)
+            val s1 = side(bx, by, cx, cy)
+            val s2 = side(cx, cy, ax, ay)
+            if (s0 > 0.0 && s1 > 0.0 && s2 > 0.0) wind += 1
+            if (s0 < 0.0 && s1 < 0.0 && s2 < 0.0) wind -= 1
         }
         return if (wind != 0) 0f else best
     }
@@ -144,7 +155,7 @@ class PlotChunk(val layer: Int, val color: Int, val alpha: Float, val own: Boole
                     var k = 0
                     while (k < n && v.more) { px += v.signed(); py += v.signed(); pts.add(px.toFloat(), py.toFloat()); k++ }
                     val p = pts.array()
-                    if (mode == 0) fan(p, p.size / 2, tris) else path(p, p.size / 2, r, caps)
+                    if (mode == 0) fill(p, p.size / 2, tris) else path(p, p.size / 2, r, caps)
                 }
                 val p = pts.array()
                 var lx = Float.MAX_VALUE; var ly = Float.MAX_VALUE; var hx = -Float.MAX_VALUE; var hy = -Float.MAX_VALUE
@@ -162,11 +173,10 @@ class PlotChunk(val layer: Int, val color: Int, val alpha: Float, val own: Boole
             for (k in 1 until n) caps.add(p[2 * k - 2], p[2 * k - 1], p[2 * k], p[2 * k + 1], r)
         }
 
-        // a polygon as a triangle fan, turned counter-clockwise, so the
-        // stencil's winding count fills every polygon of a layer as one union.
+        // Normalize each polygon's orientation so the stencil fills a layer as a union.
         // Accumulate shifted signed area in Double so small teardrops at large board
         // coordinates (e.g. 150,000 um) never lose sign precision in Float32.
-        private fun fan(p: FloatArray, n: Int, tris: Floats) {
+        fun fill(p: FloatArray, n: Int, tris: Floats) {
             if (n < 3) return
             val x0 = p[0].toDouble()
             val y0 = p[1].toDouble()
@@ -176,19 +186,65 @@ class PlotChunk(val layer: Int, val color: Int, val alpha: Float, val own: Boole
                 area += (p[2 * k].toDouble() - x0) * (p[2 * j + 1].toDouble() - y0) -
                     (p[2 * j].toDouble() - x0) * (p[2 * k + 1].toDouble() - y0)
             }
-            for (k in 1 until n - 1) {
-                val a = if (area >= 0.0) k else k + 1
-                val b = if (area >= 0.0) k + 1 else k
-                tris.add(p[0], p[1], p[2 * a], p[2 * a + 1], p[2 * b], p[2 * b + 1])
+            // Join neighbouring edges in pairs, then pair the resulting chords.
+            // Each internal chord occurs twice in opposite directions, so the
+            // signed triangles retain the contour's winding even around cutouts.
+            // This keeps most triangles local instead of drawing every zone edge
+            // all the way back to vertex zero. There are still n - 2 triangles.
+            var step = 1
+            while (step < n - 1) {
+                var i = 0
+                while (i < n - 1 - step) {
+                    val mid = i + step
+                    val end = min(i + 2 * step, n - 1)
+                    val a = if (area >= 0.0) mid else end
+                    val b = if (area >= 0.0) end else mid
+                    tris.add(p[2 * i], p[2 * i + 1], p[2 * a], p[2 * a + 1], p[2 * b], p[2 * b + 1])
+                    i += 2 * step
+                }
+                step *= 2
             }
         }
     }
+}
+
+// Smallest visible piece under the finger, with paint order breaking ties.
+fun plotPick(
+    chunks: List<PlotChunk>,
+    qx: Float,
+    qy: Float,
+    tol: Float,
+    face: IntArray?,
+    shown: (Int) -> Boolean,
+): Pair<Int, Int>? {
+    var best: Pair<Int, Int>? = null
+    var bestArea = Long.MAX_VALUE
+    for ((ci, c) in chunks.withIndex()) {
+        if (!shown(c.layer)) continue
+        if (face != null && face.isNotEmpty() && c.layer !in face) continue
+        for (p in c.pieces) {
+            val b = p.box
+            if (qx < b[0] - tol || qx > b[2] + tol || qy < b[1] - tol || qy > b[3] + tol) continue
+            val area = min(max(b[2] - b[0], 1f) * max(b[3] - b[1], 1f) / 100f, 4e9f).toLong()
+            if (area >= bestArea || c.distance(p, qx, qy) > tol) continue
+            bestArea = area
+            best = ci to p.info
+        }
+    }
+    return best
 }
 
 class Floats {
     private var a = FloatArray(64)
     var size = 0
         private set
+
+    fun add(x0: Float, y0: Float, x1: Float, y1: Float, x2: Float, y2: Float) {
+        if (size + 6 > a.size) a = a.copyOf(maxOf(a.size * 2, size + 6))
+        a[size++] = x0; a[size++] = y0
+        a[size++] = x1; a[size++] = y1
+        a[size++] = x2; a[size++] = y2
+    }
 
     fun add(vararg xs: Float) {
         if (size + xs.size > a.size) a = a.copyOf(maxOf(a.size * 2, size + xs.size))

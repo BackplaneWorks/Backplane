@@ -625,12 +625,10 @@ private fun PlotTab(thread: DThread, kind: String, path: String, has: Boolean, n
                 s.setShadingMode(shadingMode)
                 s.setHiddenBodies(hiddenBodies)
             }
-            // what lies under the finger comes as candidates `[{"c": chunk, "p": piece, "a": area, "l": layer}]`; the smallest is what a tap means (a pad over its copper)
+            // The canvas has already resolved overlapping pieces. A miss deselects.
             s.onPick = { p ->
-                val c = runCatching { org.json.JSONArray(p) }.getOrNull()
-                val best = c?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.minByOrNull { it.optLong("a") } }
-                if (best == null || frame == null) { info = ""; picked = ""; lit = emptyList(); s.mark("") }
-                else { val at = best.optInt("c"); val idx = best.optInt("p"); picked = "$at,$idx"; lit = emptyList(); s.mark(picked)
+                if (p == null || frame == null) { info = ""; picked = ""; lit = emptyList(); s.mark("") }
+                else { val (at, idx) = p; picked = "$at,$idx"; lit = emptyList(); s.mark(picked)
                     scope.launch {
                         info = runCatching { DataClient.info(frame.key, at, idx) }.getOrDefault("").ifEmpty { Msg.android_viewer_piece("$at,$idx") }
                         lit = Probe.light(info, listOf(frame.key))[frame.key].orEmpty()
@@ -1863,10 +1861,8 @@ private fun SplitPane(label: String, source: String, frame: PlotFrame?, mesh: Me
             if (frame != null && frame.none.isEmpty()) s.show(frame, AeTheme.background(aeLight, frame.key), 0x1f6f43, AeTheme.look(aeLight, frame.key))
             if (three) { s.mesh(mesh); s.parts(parts) }
             s.onPick = { p ->
-                val c = runCatching { org.json.JSONArray(p) }.getOrNull()
-                val best = c?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.minByOrNull { it.optLong("a") } }
                 val f = frameNow
-                if (best == null || f == null) untapNow() else tapNow(f.key, best.optInt("c"), best.optInt("p"))
+                if (p == null || f == null) untapNow() else tapNow(f.key, p.first, p.second)
             }
             s.markAll(lit)
         })

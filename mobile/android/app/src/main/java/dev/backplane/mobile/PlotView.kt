@@ -830,6 +830,7 @@ class PlotRenderer : GLSurfaceView.Renderer {
     @Volatile var offX = 0f
     @Volatile var offY = 0f
     @Volatile var fade = 1f
+    @Volatile var moving2D = false
     @Volatile var bg = floatArrayOf(0f, 0f, 0f)
     // in 3D, the background's top and bottom (sRGB 0..1, ViewerBg.floats); null: the flat bg
     @Volatile var grad: FloatArray? = null
@@ -837,7 +838,7 @@ class PlotRenderer : GLSurfaceView.Renderer {
     @Volatile var look = IntArray(0)
     // the layers the user turned off, a bit each
     @Volatile var off = 0
-    private fun shown(layer: Int) = layer !in 0..31 || (off shr layer) and 1 == 0
+    fun shown(layer: Int) = layer !in 0..31 || (off shr layer) and 1 == 0
     // the layer focus: layers drawn at a quarter, a bit
     // each, and the active one, drawn after the rest (255 none)
     @Volatile var dim = 0
@@ -854,6 +855,7 @@ class PlotRenderer : GLSurfaceView.Renderer {
     @Volatile var bottom = IntArray(0)
     private lateinit var cap: Program
     private lateinit var fill: Program
+    private lateinit var fillCover: Program
     private lateinit var quad: Program
     private lateinit var copy: Program
     private lateinit var meshP: Program
@@ -873,6 +875,7 @@ class PlotRenderer : GLSurfaceView.Renderer {
     private var msSize = 0L
     // the camera this frame is drawn with
     private var cam = Orbit()
+    private var frameMoving2D = false
     private var w = 0
     private var h = 0
     private var layers: List<Layer> = emptyList()
@@ -887,6 +890,7 @@ class PlotRenderer : GLSurfaceView.Renderer {
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         cap = Program(CAP_V, CAP_F)
         fill = Program(FILL_V, FILL_F)
+        fillCover = Program(QUAD_V, FILL_F)
         quad = Program(QUAD_V, QUAD_F)
         copy = Program(QUAD_V, COPY_F)
         meshP = Program(MESH_V, MESH_F)
@@ -1095,7 +1099,10 @@ class PlotRenderer : GLSurfaceView.Renderer {
 
     // one layer's coverage (fills by stencil, then capsules), laid over the scene
     private fun layer(color: FloatArray, capBuf: Int, caps: List<Pair<IntRange, Float>>, triBuf: Int, tris: List<Pair<IntRange, Float>>) {
-        val useMsaa2D = !three && msCov >= 2
+        val hasCaps = caps.any { !it.first.isEmpty() }
+        val hasTris = tris.any { !it.first.isEmpty() }
+        if (!hasCaps && !hasTris) return
+        val useMsaa2D = !three && !frameMoving2D && msCov >= 2
         glBindFramebuffer(GL_FRAMEBUFFER, if (useMsaa2D) fbo[3] else fbo[1])
         glClearColor(0f, 0f, 0f, 0f)
         glClearStencil(0)
@@ -1106,47 +1113,63 @@ class PlotRenderer : GLSurfaceView.Renderer {
         glBlendEquation(GL_MAX)
         glBlendFunc(GL_ONE, GL_ONE)
         if (three) { glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glDepthMask(false) } else glDisable(GL_DEPTH_TEST)
-        glUseProgram(fill.id)
-        view(fill)
-        glBindBuffer(GL_ARRAY_BUFFER, triBuf)
-        glVertexAttribDivisor(0, 0)
-        glDisableVertexAttribArray(1)
-        glDisableVertexAttribArray(2)
-        glEnableVertexAttribArray(0)
-        for ((r, f) in tris) {
-            if (r.isEmpty()) continue
-            glUniform1f(fill.at("fade"), f)
-            glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, r.first * 8)
-            glEnable(GL_STENCIL_TEST)
-            glColorMask(false, false, false, false)
-            glStencilFunc(GL_ALWAYS, 0, 0xFF)
-            glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP)
-            glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP)
-            glDrawArrays(GL_TRIANGLES, 0, r.last - r.first + 1)
-            glColorMask(true, true, true, true)
-            glStencilFunc(GL_NOTEQUAL, 0, 0xFF)
-            glStencilOp(GL_KEEP, GL_KEEP, GL_ZERO)
-            glDrawArrays(GL_TRIANGLES, 0, r.last - r.first + 1)
-            glDisable(GL_STENCIL_TEST)
+        if (hasTris) {
+            glUseProgram(fill.id)
+            view(fill)
+            glBindBuffer(GL_ARRAY_BUFFER, triBuf)
+            glVertexAttribDivisor(0, 0)
+            glDisableVertexAttribArray(1)
+            glDisableVertexAttribArray(2)
+            for ((r, f) in tris) {
+                if (r.isEmpty()) continue
+                glUseProgram(fill.id)
+                glEnableVertexAttribArray(0)
+                glVertexAttribPointer(0, 2, GL_FLOAT, false, 8, r.first * 8)
+                glEnable(GL_STENCIL_TEST)
+                glColorMask(false, false, false, false)
+                glStencilFunc(GL_ALWAYS, 0, 0xFF)
+                glStencilOpSeparate(GL_FRONT, GL_KEEP, GL_KEEP, GL_INCR_WRAP)
+                glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP)
+                glDrawArrays(GL_TRIANGLES, 0, r.last - r.first + 1)
+                glColorMask(true, true, true, true)
+                glStencilFunc(GL_NOTEQUAL, 0, 0xFF)
+                glStencilOp(GL_KEEP, GL_KEEP, GL_ZERO)
+                if (three) {
+                    glUniform1f(fill.at("fade"), f)
+                    glDrawArrays(GL_TRIANGLES, 0, r.last - r.first + 1)
+                } else {
+                    // The stencil already identifies exactly which samples belong to
+                    // this group. Cover and clear them once, retaining its fade. Only
+                    // the depth-tested 3D pass needs the original triangle positions.
+                    glDisableVertexAttribArray(0)
+                    glUseProgram(fillCover.id)
+                    glUniform1f(fillCover.at("fade"), f)
+                    glDrawArrays(GL_TRIANGLES, 0, 3)
+                }
+                glDisable(GL_STENCIL_TEST)
+            }
+            glDisableVertexAttribArray(0)
         }
-        glUseProgram(cap.id)
-        view(cap)
-        glBindBuffer(GL_ARRAY_BUFFER, capBuf)
-        glEnableVertexAttribArray(0)
-        glEnableVertexAttribArray(1)
-        glVertexAttribDivisor(0, 1)
-        glVertexAttribDivisor(1, 1)
-        for ((r, f) in caps) {
-            if (r.isEmpty()) continue
-            glUniform1f(cap.at("fade"), f)
-            glVertexAttribPointer(0, 4, GL_FLOAT, false, 20, r.first * 20)
-            glVertexAttribPointer(1, 1, GL_FLOAT, false, 20, r.first * 20 + 16)
-            glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, r.last - r.first + 1)
+        if (hasCaps) {
+            glUseProgram(cap.id)
+            view(cap)
+            glBindBuffer(GL_ARRAY_BUFFER, capBuf)
+            glEnableVertexAttribArray(0)
+            glEnableVertexAttribArray(1)
+            glVertexAttribDivisor(0, 1)
+            glVertexAttribDivisor(1, 1)
+            for ((r, f) in caps) {
+                if (r.isEmpty()) continue
+                glUniform1f(cap.at("fade"), f)
+                glVertexAttribPointer(0, 4, GL_FLOAT, false, 20, r.first * 20)
+                glVertexAttribPointer(1, 1, GL_FLOAT, false, 20, r.first * 20 + 16)
+                glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, r.last - r.first + 1)
+            }
+            glVertexAttribDivisor(0, 0)
+            glVertexAttribDivisor(1, 0)
+            glDisableVertexAttribArray(0)
+            glDisableVertexAttribArray(1)
         }
-        glVertexAttribDivisor(0, 0)
-        glVertexAttribDivisor(1, 0)
-        glDisableVertexAttribArray(0)
-        glDisableVertexAttribArray(1)
         glDisable(GL_DEPTH_TEST)
         if (useMsaa2D) {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo[3])
@@ -1270,6 +1293,7 @@ class PlotRenderer : GLSurfaceView.Renderer {
         timed(t0)
     }
     private fun draw() {
+        frameMoving2D = moving2D
         glBindVertexArray(vao[0])
         glViewport(0, 0, w, h)
         glDisable(GL_CULL_FACE)
@@ -1413,7 +1437,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     var tap = 14f
     var fadeMs = 220f
     var chunks: List<PlotChunk> = emptyList()
-    var onPick: (String) -> Unit = {}
+    var onPick: (Pair<Int, Int>?) -> Unit = {}
     // a schematic's sheet symbols (micrometres: x0 y0 x1 y1) and what a tap on one opens
     var sheetHits: List<Pair<String, FloatArray>> = emptyList()
     var onSheet: (String) -> Unit = {}
@@ -1466,6 +1490,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
     }
     fun bindSource(key: String) {
         if (key == stateKey) return
+        stopMoving2D()
         savePose(); stateKey = key; pendingPose = poses[key]
         fitted = false; box = FloatArray(0); edge = FloatArray(0); chunks = emptyList(); shown = null; shownMesh = null; picked = ""; lit = emptyList(); shownGen = -1; shownParts = 0; focusBox = null
         cancelPendingPick()
@@ -1479,6 +1504,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         renderer.orbit = pose.orbit.copy(); fitted = true; pendingPose = null
     }
     override fun onDetachedFromWindow() {
+        stopMoving2D()
         cancelPendingPick()
         savePose(); Choreographer.getInstance().removeFrameCallback(frame); ticking = false
         super.onDetachedFromWindow()
@@ -1654,6 +1680,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
 
     fun setThree(on: Boolean) {
         if (renderer.three == on) return
+        if (on) stopMoving2D()
         renderer.three = on
         if (!fitted) refit()
     }
@@ -1818,9 +1845,34 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         return floatArrayOf(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t) to (if (above) renderer.top else renderer.bottom)
     }
 
+    // A single-sample coverage pass skips the full-screen MSAA resolve for each
+    // layer while moving. One trailing redraw restores the fine edges even if
+    // the fingers pause without lifting. No continuous render loop.
+    private val settle2D: Runnable = Runnable {
+        if (ticking && hypot(flingX, flingY) > 8f) {
+            moving2D()
+            return@Runnable
+        }
+        renderer.moving2D = false
+        requestRender()
+    }
+
+    private fun moving2D() {
+        renderer.moving2D = true
+        removeCallbacks(settle2D)
+        postDelayed(settle2D, 100L)
+    }
+
+    private fun stopMoving2D() {
+        removeCallbacks(settle2D)
+        flingX = 0f
+        flingY = 0f
+        renderer.moving2D = false
+    }
+
     // what lies under a point, for to pick from (View.pick)
     fun pick(px: Float, py: Float) {
-        val (q, face) = board(px, py) ?: run { onPick("[]"); return }
+        val (q, face) = board(px, py) ?: run { onPick(null); return }
         // a sheet symbol opens that sheet (the smallest when they nest)
         if (!three) {
             val hit = sheetHits.filter { (_, b) -> q[0] >= b[0] && q[0] <= b[2] && q[1] >= b[1] && q[1] <= b[3] }
@@ -1830,23 +1882,20 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         // the finger's reach, in micrometres
         val tol = if (three) tap * density * renderer.orbit.unit(height)
         else tap * density / renderer.scale
-        val out = StringBuilder("[")
-        for ((ci, c) in chunks.withIndex()) {
-            if (face != null && face.isNotEmpty() && c.layer !in face) continue
-            for (p in c.pieces) {
-                val b = p.box
-                if (q[0] < b[0] - tol || q[0] > b[2] + tol || q[1] < b[1] - tol || q[1] > b[3] + tol) continue
-                if (c.distance(p, q[0], q[1]) > tol) continue
-                val area = min(max(b[2] - b[0], 1f) * max(b[3] - b[1], 1f) / 100f, 4e9f)
-                if (out.length > 1) out.append(',')
-                out.append("{\"c\":").append(ci).append(",\"p\":").append(p.info).append(",\"a\":").append(area.toLong()).append(",\"l\":").append(c.layer).append('}')
-            }
-        }
-        onPick(out.append(']').toString())
+        onPick(plotPick(chunks, q[0], q[1], tol, face, renderer::shown))
     }
 
     private val scaler = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
+            if (!three) {
+                flingX = 0f
+                flingY = 0f
+            }
+            return true
+        }
+
         override fun onScale(d: ScaleGestureDetector): Boolean {
+            if (!three) moving2D()
             zoom(d.scaleFactor, d.focusX, d.focusY)
             requestRender()
             return true
@@ -1866,6 +1915,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
                 val o = renderer.orbit.copy()
                 renderer.orbit = if (b.pointerCount >= 2) o.pan(-dx, -dy, o.unit(height)) else o.spin(-dx / density, -dy / density, 0.008f)
             } else {
+                moving2D()
                 renderer.offX -= dx
                 renderer.offY -= dy
             }
@@ -1875,6 +1925,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
 
         override fun onFling(a: MotionEvent?, b: MotionEvent, vx: Float, vy: Float): Boolean {
             if (three) return false
+            moving2D()
             flingX = vx
             flingY = vy
             run()
@@ -2012,7 +2063,8 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
                 orbitVelX = 0f
                 orbitVelY = 0f
             }
-            if (android.animation.ValueAnimator.areAnimatorsEnabled() && hypot(flingX, flingY) > 8f) {
+            if (!three && android.animation.ValueAnimator.areAnimatorsEnabled() && hypot(flingX, flingY) > 8f) {
+                moving2D()
                 renderer.offX += flingX * dt
                 renderer.offY += flingY * dt
                 val k = exp(-5.5f * dt)

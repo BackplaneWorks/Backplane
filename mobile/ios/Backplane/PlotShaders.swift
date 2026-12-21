@@ -4,8 +4,8 @@
 // Each layer is drawn as coverage (R8, max blending, so overlapping copper
 // never darkens), then laid over the frame in its colour and opacity.
 // Tracks, outlines and dots are capsules with an analytic edge; fills go
-// through the stencil (nonzero), so no polygon is triangulated beyond a
-// fan. In 3D the same capsules are drawn on the board's faces: each end is
+// through the stencil (nonzero) using signed triangles.
+// In 3D the same capsules are drawn on the board's faces: each end is
 // projected, the capsule is widened in pixels by its depth, and the edge
 // is measured in pixels, so layers stay sharp at any angle; the model's
 // depth hides what is behind parts.
