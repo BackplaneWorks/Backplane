@@ -30,6 +30,27 @@ for c in cases("hubs") {
     check(ok, str(c, "name"), (h, EnterpriseLogic.status(h)))
 }
 for c in cases("link") { let g = EnterpriseLogic.hubBase(base: str(c, "base"), id: str(c, "id")); check(g == str(c, "want"), str(c, "name"), g) }
+for c in cases("cloud_progress") {
+    let hubs = EnterpriseLogic.hubs(c["hubs"])
+    let g = EnterpriseLogic.cloudProgress(
+        signedIn: c["signed_in"] as? Bool ?? false,
+        signingIn: c["signing_in"] as? Bool ?? false,
+        hubsLoaded: c["hubs_loaded"] as? Bool ?? false,
+        hubs: hubs,
+        creating: c["creating"] as? Bool ?? false,
+        waking: c["waking"] as? Bool ?? false,
+        pairing: c["pairing"] as? Bool ?? false,
+        connected: c["connected"] as? Bool ?? false,
+        error: str(c, "error")
+    )
+    let wantCompleted = c["completed"] as? [String] ?? []
+    let ok = g.phase.rawValue == str(c, "phase")
+        && g.completed.map(\.rawValue) == wantCompleted
+        && g.action.kind == str(c, "action")
+        && g.action.hubId == str(c, "hub_id")
+        && g.failed == (c["failed"] as? Bool ?? false)
+    check(ok, str(c, "name"), g)
+}
 let v = EnterpriseLogic.newVerifier()
 check(v.count == 43 && v != EnterpriseLogic.newVerifier() && EnterpriseLogic.challenge(v).count == 43, "a fresh verifier is 43 characters and its own", v.count)
 print("\(passed) passed, \(failed) failed")

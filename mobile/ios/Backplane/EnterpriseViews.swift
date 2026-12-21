@@ -112,12 +112,30 @@ struct EnterpriseHubsView: View {
                 Button(Tr.k("mobile.enterprise.refresh")) { Task { await ep.refreshHubs() } }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("enterprise.hubs.refresh")
             }
             if !ep.hubsLoaded, ep.hubsError.isEmpty { ProgressView().accessibilityIdentifier("enterprise.hubs.loading") }
-            else if ep.hubs.isEmpty, ep.hubsError.isEmpty { Text(Tr.k("mobile.enterprise.hubs.none")).dui(13).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("enterprise.hubs.none") }
+            else if ep.hubs.isEmpty, ep.hubsError.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(Tr.k("mobile.enterprise.hubs.none")).dui(13).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier("enterprise.hubs.none")
+                    Button(ep.creating ? Tr.k("cloud.onboard.creating") : Tr.k("cloud.onboard.create")) {
+                        Task { await ep.createHub() }
+                    }
+                    .buttonStyle(DButton(primary: true))
+                    .disabled(ep.creating)
+                    .accessibilityIdentifier("enterprise.hubs.create")
+                }
+            }
             ForEach(ep.hubs) { h in row(h) }
             if !ep.hubsError.isEmpty { Text(ep.hubsError).dmono(11).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("enterprise.hubs.error") }
         }
         .padding(.top, 6)
         .task(id: ep.baseURL) { await ep.refreshHubs() }
+        .onChange(of: ep.hubs) { _, newHubs in
+            guard let target = ep.autoConnectHubId else { return }
+            if let ready = newHubs.first(where: { $0.id == target && EnterpriseLogic.canConnect($0) }) {
+                ep.autoConnectHubId = nil
+                client.connectCloud(ready.id)
+                connected?()
+            }
+        }
     }
 
     @ViewBuilder private func row(_ h: EnterpriseLogic.CloudHub) -> some View {
@@ -138,7 +156,7 @@ struct EnterpriseHubsView: View {
                 Button(Tr.k("mobile.enterprise.hub.connect")) { client.connectCloud(h.id); connected?() }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("enterprise.hub.connect.\(h.id)")
             } else if ep.waking.contains(h.id) || status == .starting { ProgressView().accessibilityIdentifier("enterprise.hub.waking.\(h.id)") }
             else if EnterpriseLogic.canWake(h) {
-                Button(Tr.k("mobile.enterprise.hub.wake")) { Task { await ep.wake(h.id) } }.buttonStyle(DButton()).accessibilityIdentifier("enterprise.hub.wake.\(h.id)")
+                Button(Tr.k("cloud.onboard.wake.open")) { Task { await ep.wakeAndOpen(h.id) } }.buttonStyle(DButton()).accessibilityIdentifier("enterprise.hub.wake.\(h.id)")
             }
         }
         .accessibilityElement(children: .contain)
@@ -150,7 +168,7 @@ private func words(_ s: EnterpriseLogic.Status) -> String {
     case .online: Tr.k("mobile.enterprise.hub.online")
     case .starting: Tr.k("mobile.enterprise.hub.starting")
     case .stopping: Tr.k("mobile.enterprise.hub.stopping")
-    case .stopped: Tr.k("mobile.enterprise.hub.stopped")
+    case .stopped: Tr.k("cloud.onboard.sleeping")
     }
 }
 

@@ -287,5 +287,27 @@ class EnterpriseLogicTest {
             val c = arr("link").getJSONObject(i)
             assertEquals(c.getString("name"), c.getString("want"), EnterpriseLogic.cloudHubBase(c.getString("base"), c.getString("id")))
         }
+        for (i in 0 until arr("cloud_progress").length()) {
+            val c = arr("cloud_progress").getJSONObject(i)
+            val hubs = EnterpriseLogic.parseVms(c.getJSONArray("hubs").toString())
+            val g = EnterpriseLogic.cloudProgress(
+                signedIn = c.getBoolean("signed_in"),
+                signingIn = c.getBoolean("signing_in"),
+                hubsLoaded = c.getBoolean("hubs_loaded"),
+                hubs = hubs,
+                creating = c.getBoolean("creating"),
+                waking = c.getBoolean("waking"),
+                pairing = c.getBoolean("pairing"),
+                connected = c.getBoolean("connected"),
+                error = c.getString("error"),
+            )
+            val wantCompleted = c.getJSONArray("completed").let { a -> (0 until a.length()).map { a.getString(it) } }
+            val name = c.getString("name")
+            assertEquals(name, c.getString("phase"), g.phase.id)
+            assertEquals(name, wantCompleted, g.completed.map { it.id })
+            assertEquals(name, c.getString("action"), g.action.kind)
+            assertEquals(name, c.getString("hub_id"), g.action.hubId)
+            assertEquals(name, c.getBoolean("failed"), g.failed)
+        }
     }
 }

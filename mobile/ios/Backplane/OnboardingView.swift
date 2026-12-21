@@ -830,12 +830,26 @@ struct OnboardingView: View {
         }()
         let pricingKey = OnboardingLogic.pricingKey(seatTier: state.seatTier, pricingEnabled: state.pricingEnabled)
         let primaryHub = displayedHubs.first { EnterpriseLogic.canConnect($0) }
+        let progress = EnterpriseLogic.cloudProgress(
+            signedIn: true,
+            signingIn: false,
+            hubsLoaded: previewHubs != nil || ep.hubsLoaded,
+            hubs: displayedHubs,
+            creating: ep.creating,
+            waking: !ep.waking.isEmpty,
+            pairing: ep.autoConnectHubId != nil && primaryHub?.id == ep.autoConnectHubId,
+            connected: false,
+            error: previewHubs == nil ? ep.hubsError : ""
+        )
 
         return VStack(alignment: .leading, spacing: isLandscape ? 12 : 16) {
             Text(Tr.k("onboard.ready.title"))
                 .dui(24, weight: .bold)
                 .foregroundStyle(BackplaneDesign.text)
                 .accessibilityIdentifier("onboard.ready.title")
+
+            // Live 5-phase Cloud Hub onboarding stepper (Signing in -> Creating Cloud Hub -> Booting -> Pairing this device -> Ready)
+            cloudProgressStepper(progress, error: previewHubs == nil ? ep.hubsError : "", isLandscape: isLandscape)
 
             // Single org-configured summary card (no duplicate org name in subhead)
             VStack(alignment: .leading, spacing: 5) {
@@ -869,15 +883,59 @@ struct OnboardingView: View {
             .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
             .accessibilityIdentifier("onboard.ready.orgcard")
 
-            // Single focal primary CTA
-            Button(Tr.k("onboard.ready.cta")) {
-                if let hub = primaryHub {
-                    client.connectCloud(hub.id)
+            // Single focal primary CTA driven by live Cloud Hub onboarding progress
+            Group {
+                switch progress.action {
+                case .openWorkspace(let hubId):
+                    Button(Tr.k("onboard.ready.cta")) {
+                        ep.autoConnectHubId = nil
+                        client.connectCloud(hubId)
+                    }
+                    .buttonStyle(PairActionStyle())
+                    .accessibilityIdentifier("onboard.ready.cta")
+                case .wakeAndOpen(let hubId):
+                    Button(Tr.k("cloud.onboard.wake.open")) {
+                        Task { await ep.wakeAndOpen(hubId) }
+                    }
+                    .buttonStyle(PairActionStyle())
+                    .accessibilityIdentifier("onboard.ready.wakeopen")
+                case .createHub:
+                    Button(Tr.k("cloud.onboard.create")) {
+                        Task { await ep.createHub() }
+                    }
+                    .buttonStyle(PairActionStyle())
+                    .accessibilityIdentifier("onboard.ready.create")
+                case .retry:
+                    Button(Tr.k("cloud.onboard.retry")) {
+                        Task {
+                            ep.hubsError = ""
+                            if displayedHubs.isEmpty { await ep.createHub() }
+                            else if let stopped = displayedHubs.first(where: { EnterpriseLogic.canWake($0) }) { await ep.wakeAndOpen(stopped.id) }
+                            else { await ep.refreshHubs() }
+                        }
+                    }
+                    .buttonStyle(PairActionStyle())
+                    .accessibilityIdentifier("onboard.ready.retry")
+                case .none:
+                    let busyLabel: String = switch progress.phase {
+                    case .creating: Tr.k("cloud.onboard.creating")
+                    case .booting: Tr.k("cloud.onboard.booting")
+                    case .pairing: Tr.k("cloud.onboard.pairing")
+                    default: Tr.k("onboard.ready.cta")
+                    }
+                    Button(busyLabel) {}
+                        .buttonStyle(PairActionStyle())
+                        .disabled(true)
+                        .accessibilityIdentifier("onboard.ready.cta")
                 }
             }
-            .buttonStyle(PairActionStyle())
-            .disabled(primaryHub == nil)
-            .accessibilityIdentifier("onboard.ready.cta")
+            .onChange(of: ep.hubs) { _, newHubs in
+                guard previewHubs == nil, let target = ep.autoConnectHubId else { return }
+                if let ready = newHubs.first(where: { $0.id == target && EnterpriseLogic.canConnect($0) }) {
+                    ep.autoConnectHubId = nil
+                    client.connectCloud(ready.id)
+                }
+            }
 
             // Cloud Hubs (primary hub marked with accent border, no duplicate Connect button)
             VStack(alignment: .leading, spacing: isLandscape ? 8 : 10) {
@@ -984,12 +1042,65 @@ struct OnboardingView: View {
         .dbox(isPrimaryTarget ? BackplaneDesign.accent.opacity(0.6) : BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
     }
 
+    private func cloudProgressStepper(_ progress: EnterpriseLogic.CloudProgress, error: String, isLandscape: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(EnterpriseLogic.CloudPhase.allCases, id: \.self) { phase in
+                let done = progress.completed.contains(phase)
+                let active = progress.phase == phase && !done
+                let failed = active && progress.failed
+                HStack(spacing: 8) {
+                    if done {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(BackplaneDesign.ok)
+                    } else if failed {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(BackplaneDesign.bad)
+                    } else if active {
+                        ProgressView().scaleEffect(0.7).frame(width: 13, height: 13)
+                    } else {
+                        Circle()
+                            .stroke(BackplaneDesign.line, lineWidth: 1.5)
+                            .frame(width: 11, height: 11)
+                            .padding(.horizontal, 1)
+                    }
+                    Text(cloudPhaseLabel(phase))
+                        .dui(13, weight: active ? .semibold : .regular)
+                        .foregroundStyle(failed ? BackplaneDesign.bad : (done || active ? BackplaneDesign.text : BackplaneDesign.faint))
+                }
+                .accessibilityIdentifier("onboard.cloud.phase.\(phase.rawValue)")
+            }
+            if !error.isEmpty {
+                Text(error)
+                    .dmono(11)
+                    .foregroundStyle(BackplaneDesign.bad)
+                    .padding(.top, 2)
+                    .accessibilityIdentifier("onboard.cloud.error")
+            }
+        }
+        .padding(isLandscape ? 10 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .dbox(progress.failed ? BackplaneDesign.bad.opacity(0.6) : BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
+        .accessibilityIdentifier("onboard.cloud.stepper")
+    }
+
+    private func cloudPhaseLabel(_ phase: EnterpriseLogic.CloudPhase) -> String {
+        switch phase {
+        case .signingIn: return Tr.k("cloud.onboard.phase.signing.in")
+        case .creating: return Tr.k("cloud.onboard.phase.creating")
+        case .booting: return Tr.k("cloud.onboard.phase.booting")
+        case .pairing: return Tr.k("cloud.onboard.phase.pairing")
+        case .ready: return Tr.k("cloud.onboard.phase.ready")
+        }
+    }
+
     private func hubStatusText(_ s: EnterpriseLogic.Status) -> String {
         switch s {
         case .online: return Tr.k("mobile.enterprise.hub.online")
         case .starting: return Tr.k("mobile.enterprise.hub.starting")
         case .stopping: return Tr.k("mobile.enterprise.hub.stopping")
-        case .stopped: return Tr.k("mobile.enterprise.hub.stopped")
+        case .stopped: return Tr.k("cloud.onboard.sleeping")
         }
     }
 
