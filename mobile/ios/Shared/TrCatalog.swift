@@ -6647,9 +6647,10 @@ mobile.kicad.code.detail	Let agents use sandboxed JavaScript to inspect KiCad de
 mobile.kicad.code.linux	Requires a supported Linux hub.	対応する Linux ハブが必要です。	Se necesita un servidor de Backplane compatible con Linux.
 mobile.kicad.code.load	Could not load setting.	設定を読み込めませんでした。	No se pudo cargar el ajuste.
 mobile.kicad.code.save	Could not save setting.	設定を保存できませんでした。	No se pudo guardar el ajuste.
-project.create	New Project	新規プロジェクト	Nuevo proyecto
-project.create.menu	New Project…	新規プロジェクト…	Nuevo proyecto…
+project.create	New project	新規プロジェクト	Nuevo proyecto
+project.create.menu	New project…	新規プロジェクト…	Nuevo proyecto…
 project.create.detail	Open a folder or clone a repository	フォルダーを開くかリポジトリをクローン	Abrir una carpeta o clonar un repositorio
+project.create.group	New	新規	Nuevo
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

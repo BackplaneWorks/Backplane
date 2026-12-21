@@ -262,19 +262,29 @@ function mountApp(): void {
   const menuButton = document.createElement("button");
   menuButton.type = "button";
   menuButton.className = "bp-app-trigger";
-  menuButton.setAttribute("aria-label", "Backplane");
-  menuButton.append(logo, brandName, "⌄");
+  const menuLabel = document.createElement("span");
+  menuButton.append("+", menuLabel, "⌄");
   const menu = document.createElement("div");
   menu.popover = "auto";
   menu.className = "bp-app-menu";
   menuButton.popoverTargetElement = menu;
   const projectItem = document.createElement("button");
   const chatItem = document.createElement("button");
-  projectItem.type = chatItem.type = "button";
+  const threadItem = document.createElement("button");
+  projectItem.type = threadItem.type = chatItem.type = "button";
+  menu.addEventListener("beforetoggle", () => {
+    threadItem.hidden = !sidebar.newThreadTarget();
+    menu.style.left = menuButton.getBoundingClientRect().left + "px";
+  });
+  threadItem.onclick = () => {
+    menu.hidePopover();
+    const projectId = sidebar.newThreadTarget();
+    if (projectId) executePaletteAction({ type: "new-thread", projectId });
+  };
   projectItem.onclick = () => executePaletteAction({ type: "new-project" });
   chatItem.onclick = () => { menu.hidePopover(); executePaletteAction({ type: "new-chat" }); };
-  menu.append(projectItem, chatItem);
-  brand.append(menuButton, menu, sep1, projCrumb, sep2, threadCrumb, planTopBadge);
+  menu.append(projectItem, threadItem, chatItem);
+  brand.append(logo, brandName, menuButton, menu, sep1, projCrumb, sep2, threadCrumb, planTopBadge);
 
   // STATE indicator (desktop)
   const stateBox = document.createElement("div");
@@ -1549,20 +1559,28 @@ function mountApp(): void {
   });
 
   function refreshCreate() {
-    const name = t("project.create", "New Project");
+    const name = t("project.create", "New project");
     const hint = shortcut("new-project");
     const button = document.querySelector<HTMLButtonElement>('[data-testid="sidebar-add-project"]');
     if (button) {
       button.textContent = name;
       button.title = hint ? name + " (" + hint + ")" : name;
     }
-    projectItem.textContent = t("project.create.menu", "New Project…");
-    if (hint) {
-      const key = document.createElement("span");
-      key.textContent = hint;
-      projectItem.append(key);
+    const group = t("project.create.group", "New");
+    menuLabel.textContent = group;
+    menuButton.setAttribute("aria-label", group);
+    function item(el: HTMLButtonElement, label: string, id: string) {
+      el.textContent = label;
+      const hint = shortcut(id);
+      if (hint) {
+        const key = document.createElement("span");
+        key.textContent = hint;
+        el.append(key);
+      }
     }
-    chatItem.textContent = t("chats.new.noproject", "New chat (no project)");
+    item(projectItem, t("project.create.menu", "New project…"), "new-project");
+    item(threadItem, t("thread.new", "New thread"), "new");
+    item(chatItem, t("chats.new.noproject", "New chat (no project)"), "new-chat");
   }
   refreshCreate();
   window.addEventListener("bp-keybinds-changed", refreshCreate);

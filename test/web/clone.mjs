@@ -147,7 +147,7 @@ async function main(binary, output) {
 
             // Menu, keyboard and sidebar must all reach the same folder picker.
             await page.locator('.bp-app-trigger').click();
-            await page.getByRole('button', { name: /^New Project…/ }).click();
+            await page.getByRole('button', { name: /^New project…/ }).click();
             await testId('folder-browser').waitFor();
             await page.keyboard.press('Escape');
             await testId('add-project').waitFor({ state: 'hidden' });
@@ -155,7 +155,7 @@ async function main(binary, output) {
             await testId('folder-browser').waitFor();
             await page.keyboard.press('Escape');
             await testId('add-project').waitFor({ state: 'hidden' });
-            assert.equal(await testId('sidebar-add-project').innerText(), 'New Project');
+            assert.equal(await testId('sidebar-add-project').innerText(), 'New project');
             await testId('sidebar-add-project').click();
             await testId('add-project').waitFor();
             await testId('folder-browser').waitFor();

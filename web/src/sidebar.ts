@@ -591,7 +591,7 @@ export interface SidebarCallbacks {
   onNeedAct?: (a: NeedAction) => Promise<void>;
   /** this client has a room view: a need's `board` opens it */
   hasRoomView?: boolean;
-  /** The New Project action above search. */
+  /** The New project action above search. */
   onAddProject?: () => void;
   /** Settle/dismiss a swarm row (`sidebar.act` `swarm-settle`). */
   onSettleSwarm?: (roomId: string) => void;
@@ -1204,7 +1204,7 @@ export class SidebarView {
     quickAdd.setAttribute("aria-label", t("thread.new", "New thread"));
     quickAdd.setAttribute("data-testid", "sidebar-new-thread");
     quickAdd.addEventListener("click", () => {
-      const firstProj = this.firstProjectId();
+      const firstProj = this.newThreadTarget();
       if (firstProj) this.cb.onNewThread(firstProj);
     });
 
@@ -1233,7 +1233,7 @@ export class SidebarView {
       const create = document.createElement("button");
       create.type = "button";
       create.dataset.testid = "sidebar-add-project";
-      create.textContent = t("project.create", "New Project");
+      create.textContent = t("project.create", "New project");
       create.addEventListener("click", () => this.cb.onAddProject?.());
       actions.append(create);
     }
@@ -1452,16 +1452,18 @@ export class SidebarView {
     this.filterInput.focus();
   }
 
-  private firstProjectId(): string {
+  public newThreadTarget(): string {
+    const active = this.selectedProjectId || this.threads.find(t => t.id === this.selectedThreadId)?.project;
+    if (active && active !== CHATS) return active;
     if (this.sections) {
       for (const sec of this.sections) {
         if (sec.kind === "projects" && sec.rows.length > 0) {
           const p = sec.rows[0] as SectionProjectRow;
-          if (p.id && !p.off) return p.id;
+          if (p.id && p.id !== CHATS && !p.off) return p.id;
         }
       }
     }
-    return this.projects[0]?.id ?? "";
+    return this.projects.find(p => p.id !== CHATS)?.id ?? "";
   }
 
   public refreshLocale(): void {
@@ -3765,6 +3767,8 @@ export class SidebarView {
   }
 
   public render(): void {
+    const thread = this.el.querySelector<HTMLButtonElement>('[data-testid="sidebar-new-thread"]');
+    if (thread) thread.hidden = !this.newThreadTarget();
     if (this.workspaceStatus) {
       const el = document.createElement("div");
       el.className = "bp-side-empty";

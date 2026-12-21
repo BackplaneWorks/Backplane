@@ -351,7 +351,7 @@ export class AddProjectDialog {
     backdrop.setAttribute("data-testid", "add-project");
     const modal = el("div", "bp-modal bp-ap");
     const head = el("div", "bp-modal-head");
-    const h2 = el("h2", "", t("project.create", "New Project"));
+    const h2 = el("h2", "", t("project.create", "New project"));
     const closeBtn = btn("×", "icon", () => this.close());
     closeBtn.title = t("common.close", "Close");
     closeBtn.setAttribute("aria-label", t("common.close", "Close"));
@@ -388,7 +388,7 @@ export class AddProjectDialog {
   private render(): void {
     if (!this.bodyEl || !this.tabsEl || !this.backdrop) return;
     const h2 = this.backdrop.querySelector(".bp-modal-head h2");
-    if (h2) h2.textContent = t("project.create", "New Project");
+    if (h2) h2.textContent = t("project.create", "New project");
     this.renderTabs();
     this.repoInput = null;
     this.suggestEl = null;

@@ -6811,6 +6811,7 @@ mobile.kicad.code.linux = Requires a supported Linux hub.
 mobile.kicad.code.load = Could not load setting.
 mobile.kicad.code.save = Could not save setting.
 
-project.create = New Project
-project.create.menu = New Project…
+project.create = New project
+project.create.menu = New project…
 project.create.detail = Open a folder or clone a repository
+project.create.group = New

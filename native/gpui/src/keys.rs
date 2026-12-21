@@ -140,6 +140,14 @@ pub fn hint(l: &Local, id: &str) -> String { match find(id) { Some(x) if x.kind 
 /// The place of the chats that belong to no project (the hub's `sidebar::CHATS`): `new-thread` with it starts one, in a folder of its own.
 pub const CHATS: &str = "chats";
 impl Backplane {
+    pub(crate) fn new_thread(&mut self, cx: &mut Context<Self>) {
+        let pid = new_target(&self.data, &self.selected, self.project_page.as_deref());
+        if !pid.is_empty() {
+            self.arm_new();
+            let _ = self.tx.try_send(Command::Action("new-thread".into(), pid));
+            cx.notify();
+        }
+    }
     pub(crate) fn new_project(&mut self, cx: &mut Context<Self>) {
         self.ctx_close(cx);
         if !self.data["folders"].is_object() {
@@ -250,7 +258,7 @@ pub fn install_menus(cx: &mut App) {
     cx.set_menus(vec![
         Menu { name: "Backplane".into(), items: vec![MenuItem::action(tr("Hide Backplane").into_owned(), HideApp), MenuItem::action(tr("Hide Others").into_owned(), HideOthers), MenuItem::action(tr("Show All").into_owned(), ShowAll),
             MenuItem::separator(), MenuItem::action(tr("Quit Backplane").into_owned(), Quit)] },
-        Menu { name: tr("File").into_owned().into(), items: vec![MenuItem::action(tr("New Project…").into_owned(), NewProject)] },
+        Menu { name: tr("File").into_owned().into(), items: vec![MenuItem::action(tr("New project…").into_owned(), NewProject)] },
         Menu { name: tr("Window").into_owned().into(), items: vec![MenuItem::action(tr("Close Window").into_owned(), CloseWindow)] },
     ]);
 }
@@ -564,10 +572,7 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
         this.hints_maybe(window,cx)
     }));
     macro_rules! on { ($el:expr, $a:ty, $f:expr) => { $el.on_action(cx.listener(|this, _: &$a, window, cx| { let _ = &window; ($f)(this, window, cx) })) } }
-    let el = on!(el, NewThread, |this: &mut Backplane, _, cx: &mut Context<Backplane>| {
-        let pid = new_target(&this.data, &this.selected, this.project_page.as_deref());
-        if !pid.is_empty() { this.arm_new(); let _ = this.tx.try_send(Command::Action("new-thread".into(), pid)); cx.notify(); }
-    });
+    let el = on!(el, NewThread, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.new_thread(cx));
     let el = on!(el, NewProject, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.new_project(cx));
     let el = on!(el, NewChat, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.new_chat(cx));
     let el = on!(el, OpenDiff, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.key_rail("diff", "", cx));

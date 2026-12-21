@@ -286,7 +286,7 @@ export function buildPaletteItems(state: PaletteState, labels: PaletteLabels = D
     action: { type: "streamer" },
   });
 
-  out.push({ label: t("project.create", "New Project"), place: "", kind: "action", action: { type: "new-project" } });
+  out.push({ label: t("project.create", "New project"), place: "", kind: "action", action: { type: "new-project" } });
 
   // a chat in no project: always offered, whatever is open
   out.push({
