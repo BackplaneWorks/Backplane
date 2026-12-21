@@ -12,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -463,12 +464,17 @@ private fun MemberPickRow(n: Int, pick: DSwarmPick, models: List<Pair<String, Li
             }
             Box(Modifier.weight(1f)) {
                 ModelChip(choices.firstOrNull { it.value == pick.model }?.value ?: Msg.common_default, "swarm.new.model.$n", Modifier.fillMaxWidth()) { mod = true }
-                DropdownMenu(mod, { mod = false }) {
-                    DropdownMenuItem({ Text(Msg.common_default, fontFamily = BpUi) }, { mod = false; change(pick.copy(model = "")) }, Modifier.testTag("swarm.pick.model.default"))
-                    choices.forEach { c -> DropdownMenuItem({ Column { Text(streamed(Tr.t(c.label)), fontFamily = BpMono, color = if (c.ok) dcs.onSurface else dfaint); if (!c.ok && c.why.isNotEmpty()) DMono(Tr.t(c.why), dfaint, 10) } },
-                        { mod = false; change(pick.copy(model = c.value)) }, Modifier.testTag("swarm.pick.model.${c.value}"), enabled = c.ok) }
+                if (choices.size <= 8) {
+                    DropdownMenu(mod, { mod = false }) {
+                        DropdownMenuItem({ Text(Msg.common_default, fontFamily = BpUi) }, { mod = false; change(pick.copy(model = "")) }, Modifier.testTag("swarm.pick.model.default"))
+                        choices.forEach { c -> DropdownMenuItem({ Column { Text(streamed(Tr.t(c.label)), fontFamily = BpMono, color = if (c.ok) dcs.onSurface else dfaint); if (!c.ok && c.why.isNotEmpty()) DMono(Tr.t(c.why), dfaint, 10) } },
+                            { mod = false; change(pick.copy(model = c.value)) }, Modifier.testTag("swarm.pick.model.${c.value}"), enabled = c.ok) }
+                    }
                 }
             }
+        }
+        if (mod && choices.size > 8) {
+            SwarmModelSheet(choices, pick.model, onPick = { mod = false; change(pick.copy(model = it)) }, close = { mod = false })
         }
         // where it runs (the hub's places; none linked: no choice is shown); one that does not answer says so and cannot be picked
         if (places.isNotEmpty()) Box(Modifier.fillMaxWidth()) {
@@ -479,6 +485,51 @@ private fun MemberPickRow(n: Int, pick: DSwarmPick, models: List<Pair<String, Li
             }
         }
         DField(pick.role, { change(pick.copy(role = it)) }, Msg.android_swarm_role, Modifier.testTag("swarm.new.role.$n"))
+    }
+}
+
+/** Searchable model picker sheet for swarm members when a provider exposes a large model catalog. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwarmModelSheet(choices: List<DModel>, selected: String, onPick: (String) -> Unit, close: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(choices, query) { ModelFilter.filterModels(choices, query) }
+    val showDefault = remember(query) { ModelFilter.matches(query, "default", Msg.common_default) }
+    ModalBottomSheet(onDismissRequest = close, shape = dShapeSheet, containerColor = dcs.surfaceVariant, dragHandle = null, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().fillMaxHeight(.85f)) {
+            Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                DMono(Msg.android_swarm_model, dcs.onSurface, 13, Modifier.weight(1f), bold = true)
+                DText(Msg.android_done, dcs.primary, 14, Modifier.clip(dShape).clickable(onClick = close).padding(8.dp), bold = true, lines = 1)
+            }
+            DLine()
+            DField(query, { query = it }, Msg.gpui_search_models, Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("swarm.pick.model.search"), single = true)
+            DLine()
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
+                if (showDefault) {
+                    item(key = "__default__") {
+                        Row(Modifier.fillMaxWidth().background(if (selected.isEmpty()) dcs.surfaceContainerHigh else Color.Transparent).clickable { onPick("") }.heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 6.dp).testTag("swarm.pick.model.default"), verticalAlignment = Alignment.CenterVertically) {
+                            DMono(if (selected.isEmpty()) "✓" else "", dcs.primary, 13, Modifier.width(24.dp))
+                            Text(Msg.common_default, color = dcs.onSurface, fontFamily = BpUi, fontSize = 13.sp)
+                        }
+                    }
+                }
+                itemsIndexed(filtered, key = { idx, c -> "$idx:${c.value}" }) { _, c ->
+                    Row(Modifier.fillMaxWidth().background(if (c.value == selected) dcs.surfaceContainerHigh else Color.Transparent).clickable(enabled = c.ok) { onPick(c.value) }.heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 6.dp).testTag("swarm.pick.model.${c.value}"), verticalAlignment = Alignment.CenterVertically) {
+                        DMono(if (c.value == selected) "✓" else "", dcs.primary, 13, Modifier.width(24.dp))
+                        Column {
+                            Text(streamed(Tr.t(c.label)), color = if (c.ok) dcs.onSurface else dfaint, fontFamily = BpMono, fontSize = 13.sp)
+                            if (c.label != c.value) DMono(streamed(c.value), dfaint, 11)
+                            if (!c.ok && c.why.isNotEmpty()) DMono(Tr.t(c.why), dfaint, 11)
+                        }
+                    }
+                }
+                if (!showDefault && filtered.isEmpty()) {
+                    item(key = "__empty__") {
+                        DMono(Msg.gpui_nothing_matches, dfaint, 12, Modifier.padding(horizontal = 14.dp, vertical = 12.dp))
+                    }
+                }
+            }
+        }
     }
 }
 

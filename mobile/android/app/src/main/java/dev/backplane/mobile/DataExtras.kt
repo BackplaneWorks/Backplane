@@ -254,6 +254,7 @@ fun PickerSheet(thread: String?, choice: DNewThreadChoice, choose: (DNewThreadCh
     val scope = rememberCoroutineScope()
     var picker by remember { mutableStateOf<DPicker?>(null) }
     var err by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
     suspend fun load(c: DNewThreadChoice) { try { picker = DataClient.picker(thread, c); err = "" } catch (e: Exception) { err = e.message ?: "" } }
     LaunchedEffect(Unit) { load(choice) }
     ModalBottomSheet(onDismissRequest = close, shape = dShapeSheet, containerColor = dcs.surfaceVariant, dragHandle = null, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -267,19 +268,28 @@ fun PickerSheet(thread: String?, choice: DNewThreadChoice, choose: (DNewThreadCh
             DText(Msg.android_done, dcs.primary, 14, Modifier.clip(dShape).clickable(onClick = close).padding(8.dp).testTag("picker.done"), bold = true, lines = 1)
         }
         DLine()
+        if (picker?.sections?.any { it.action == "model" } == true) {
+            DField(query, { query = it }, Msg.gpui_search_models, Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("picker.search"), single = true)
+            DLine()
+        }
         if (err.isNotEmpty()) Text(streamed(Tr.t(err)), Modifier.padding(horizontal = 14.dp, vertical = 8.dp).testTag("picker.error"), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp).testTag("models")) {
             fun press(s: DPickerSection, c: DChoice) {
+                if (s.action == "provider") query = ""
                 scope.launch {
                     if (thread != null) { try { DataClient.pick(thread, s.action, c.value); load(choice) } catch (e: Exception) { err = e.message ?: "" } }
                     else { val n = choice.set(s.action, c.value); choose(n); load(n) }
                 }
             }
             picker?.sections?.forEach { s ->
+                val visibleChoices = if (s.action == "model") ModelFilter.filterChoices(s.choices, query) else s.choices
                 DMono(Tr.t(s.title).uppercase(), dfaint, 11, Modifier.padding(start = 14.dp, top = 14.dp, bottom = 4.dp))
-                if (s.dial) SpeedDial(s.choices) { c -> press(s, c) }
-                val hasExplicitAuto = s.action == "effort" && s.choices.any { it.value == "auto" }
-                s.choices.forEach { c ->
+                if (s.dial) SpeedDial(visibleChoices) { c -> press(s, c) }
+                val hasExplicitAuto = s.action == "effort" && visibleChoices.any { it.value == "auto" }
+                if (s.action == "model" && visibleChoices.isEmpty() && query.isNotBlank()) {
+                    DMono(Msg.gpui_nothing_matches, dfaint, 12, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                }
+                visibleChoices.forEach { c ->
                     val displayLabel = if (s.action == "effort") effortChoiceLabel(c, hasExplicitAuto) else Tr.t(c.label)
                     Row(Modifier.fillMaxWidth().background(if (c.on) dcs.surfaceContainerHigh else Color.Transparent).clickable(enabled = c.ok) { press(s, c) }.heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 6.dp).testTag("pick.${s.action}.${c.value}"), verticalAlignment = Alignment.CenterVertically) {
                         DMono(if (c.on) "✓" else "", dcs.primary, 13, Modifier.width(24.dp))

@@ -182,4 +182,30 @@ describe("Web model picker & favorites", () => {
       { value: "ultra", label: "ultra", on: false, ok: false, why: "Capped at high", note: "" },
     ]);
   });
+
+  test("parsePickerResponse and buildPickerViewModel preserve and filter 100+ Pi models without truncation", () => {
+    const piModels = [
+      { label: "default", value: "", note: "Pi's configured default" },
+      ...Array.from({ length: 120 }, (_, i) => ({
+        label: `openrouter/model-${String(i).padStart(3, "0")}`,
+        value: `openrouter/model-${String(i).padStart(3, "0")}`,
+        note: i === 97 ? "Reasoning flagship" : "",
+      })),
+    ];
+    const snap = parsePickerResponse({
+      picker: {
+        chip: "pi / default / auto",
+        agents: { pi: { ok: true, why: "", models: piModels } },
+        sections: [
+          { title: "Provider", action: "provider", choices: [{ label: "pi", value: "pi", on: true, ok: true }] },
+          { title: "Model", action: "model", choices: piModels.map((m, idx) => ({ ...m, on: idx === 0, ok: true })) },
+        ],
+      },
+    });
+    const all = buildPickerViewModel(snap, "");
+    expect(all.groups).toHaveLength(1);
+    expect(all.groups[0].models).toHaveLength(121);
+    const hit = buildPickerViewModel(snap, "reasoning flagship");
+    expect(hit.groups[0].models.map((m) => m.value)).toEqual(["openrouter/model-097"]);
+  });
 });

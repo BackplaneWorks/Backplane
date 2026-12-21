@@ -232,6 +232,19 @@ data class DNewThreadChoice(val provider: String? = null, val model: String? = n
     fun into(p: JSONObject, skipEmpty: Boolean = false): JSONObject { listOf("provider" to provider, "model" to model, "effort" to effort, "runtime" to runtime, "speed" to speed).forEach { (k, v) -> if (v != null && (v.isNotEmpty() || !skipEmpty)) p.put(k, v) }; return p }
 }
 fun parsePicker(o: JSONObject) = DPicker(o.str("chip"), o.optJSONArray("sections").list { s -> DPickerSection(s.str("title"), s.str("action"), s.optJSONArray("choices").list { c -> DChoice(c.str("label").ifEmpty { c.str("value") }, c.str("value"), c.optBoolean("on"), c.optBoolean("ok", true), c.str("why"), c.str("cost"), c.str("note")) }, s.optBoolean("dial")) })
+/** Multi-word case-insensitive filter shared by composer and swarm model pickers (never truncates). */
+object ModelFilter {
+    fun matches(query: String, vararg fields: String): Boolean {
+        val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty()) return true
+        val hay = fields.joinToString(" ").lowercase()
+        return words.all { hay.contains(it) }
+    }
+    fun filterChoices(choices: List<DChoice>, query: String): List<DChoice> =
+        choices.filter { matches(query, it.value, it.label, it.note) }
+    fun filterModels(models: List<DModel>, query: String): List<DModel> =
+        models.filter { matches(query, it.value, it.label) }
+}
 /** The speed dial's geometry, the desktop's (native/gpui/src/screens/dial.rs): detents 90° apart within 240°, centred on twelve o'clock, clockwise positive. */
 object DialGeometry {
     fun angles(n: Int): List<Double> { if (n <= 1) return if (n == 1) listOf(0.0) else emptyList(); val step = minOf(240.0 / (n - 1), 90.0); val from = -step * (n - 1) / 2; return (0 until n).map { from + step * it } }

@@ -134,7 +134,7 @@ struct DSwarmCreated: Decodable { var room: String
 struct DModelRow: Decodable, Equatable, Hashable {
     var value = "", label = "", why = ""; var ok = true
     enum CodingKeys: String, CodingKey { case value, label, ok, why }
-    init(value: String, ok: Bool = true) { self.value = value; label = value; self.ok = ok }
+    init(value: String, label: String = "", ok: Bool = true, why: String = "") { self.value = value; self.label = label.isEmpty ? value : label; self.ok = ok; self.why = why }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); value = c.s(.value); label = c.s(.label).isEmpty ? value : c.s(.label); ok = (try? c.decode(Bool.self, forKey: .ok)) ?? true; why = c.s(.why) }
 }
 struct DModelsList: Decodable { var models: [String: [DModelRow]]
@@ -223,6 +223,17 @@ enum Swarm {
 
     /// The providers a member may run on: those with a model the hub can run now, in name order (`models.list` is a map).
     static func providers(_ models: [String: [DModelRow]]) -> [String] { models.filter { $0.value.contains { $0.ok } }.keys.sorted() }
+    /// Multi-word case-insensitive match across model id, label, and note fields.
+    static func matchesModelQuery(_ query: String, fields: [String]) -> Bool {
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(whereSeparator: { $0.isWhitespace })
+        if words.isEmpty { return true }
+        let hay = fields.joined(separator: " ").lowercased()
+        return words.allSatisfy { hay.contains($0) }
+    }
+    /// Filter swarm model rows without truncation.
+    static func filterModels(_ rows: [DModelRow], query: String) -> [DModelRow] {
+        rows.filter { matchesModelQuery(query, fields: [$0.value, $0.label]) }
+    }
     /// A new member row: the first provider, its default model.
     static func draft(_ models: [String: [DModelRow]]) -> DSwarmMemberDraft { DSwarmMemberDraft(provider: providers(models).first ?? "") }
     /// The sheet can send: a topic and from 2 to 128 members, each with a provider.

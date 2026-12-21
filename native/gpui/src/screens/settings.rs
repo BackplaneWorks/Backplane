@@ -758,7 +758,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         let (hint, secret, v) = (f.hint.clone(), f.secret, f.value.clone());
         // a row's rename box is one row tall: a long title wrapped to three, drawn over the rows above and below it; so is a box for a path or
         // a short value beside its row's button (`ONE_LINE`)
-        let one_row = f.name == "title" || ONE_LINE.contains(&f.name.as_str());
+        let one_row = f.name == "title" || ONE_LINE.contains(&f.name.as_str()) || f.name == "safind" || f.name.starts_with("smfind.");
         input.update(cx, |i, cx| { i.set_placeholder(&trs(&hint)); i.masked = secret; if one_row { i.max_lines = 1.; } i.set(v, cx); });
         let field = f.clone();
         if !f.vault {
@@ -777,6 +777,8 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
                 cx.notify(); // the cat beside a name box follows each letter (screens/catpick.rs)
                 send_field(this, &field, cx);
             }).detach();
+        } else if f.name == "safind" || f.name.starts_with("smfind.") {
+            cx.observe(&input, |_, _, cx| cx.notify()).detach();
         }
         let sname = f.name.clone();
         cx.subscribe(&input, move |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { submit(this, &sname, cx); }).detach();

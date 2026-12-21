@@ -135,5 +135,14 @@ check(!Swarm.isUserBubble(b.posts[2]), "user bubble: guard post stays hub notice
 check(!Swarm.isUserBubble(b.posts[4]), "user bubble: synthesis stays synthesis card")
 check(Swarm.isRoomPostMine("you") && Swarm.isRoomPostMine("") && !Swarm.isRoomPostMine("Mochi"), "room post mine")
 
+// large model lists: unfiltered preserves all options, query filters multi-word case-insensitively
+let manyModels = (0..<120).map { i in
+    DModelRow(value: "openrouter/model-\(i)", label: i == 88 ? "Reasoning Flagship · openrouter/model-88" : "openrouter/model-\(i)", ok: true, why: "")
+}
+check(Swarm.filterModels(manyModels, query: "").count == 120, "filterModels keeps all 120 models without truncation")
+check(Swarm.filterModels(manyModels, query: "reasoning flagship").map(\.value) == ["openrouter/model-88"], "filterModels matches multi-word label")
+check(Swarm.filterModels(manyModels, query: "model-119").map(\.value) == ["openrouter/model-119"], "filterModels finds tail models past 16")
+check(Swarm.filterModels(manyModels, query: "does-not-exist").isEmpty, "filterModels returns empty on miss")
+
 print("swarm-model: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

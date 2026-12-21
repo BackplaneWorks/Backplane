@@ -3,7 +3,7 @@
 //! can be used) and `thread.pickerAgents` (every agent's models, each with what its CLI calls it, and the efforts each model takes). A cursor moves over them on
 //! this client with no request per key (Tab and Shift+Tab go from column to column, Up and Down within one, Left and Right move the effort from any column);
 //! Enter applies it and shuts the picker, Escape only shuts it. A click applies at once and the picker stays open (`plan`). The model column has a search and
-//! shows at most `CAP` rows (the search narrows the rest); the effort column is a meter, a bar a step, the steps the model does not take drawn but disabled.
+//! scrolls through every matching model without artificial truncation; the effort column is a meter, a bar a step, the steps the model does not take drawn but disabled.
 use crate::{hub::Command, string, theme, Backplane};
 use super::composer::Composer;
 use gpui::{prelude::*, *};
@@ -477,21 +477,16 @@ pub fn fit(menu_w: f32, room_h: f32, pct: u32) -> Fit {
     Fit { mode, s, w, agent_w, effort_w: 250. * s, list_h, menu_h, side_row: w >= 760. * s }
 }
 
-/// The model column shows at most this many rows (0.14's Models.cap): the search narrows the rest.
-pub const CAP: usize = 50;
-/// The model rows for a search text and the starred models of `provider`: a model stays when every word of the text is in its id or its label (any case); the starred
-/// ones lead, the hub's order otherwise; at most `CAP`, with the cursor's model kept. The other columns are never filtered.
-pub fn arrange(sections: &[Section], provider: &str, q: &str, favs: &[String], keep: &str) -> (Vec<Section>, usize) {
+/// The model rows for a search text and the starred models of `provider`: a model stays when every word of the text is in its id, label, or note (any case); the starred
+/// ones lead, the hub's order otherwise; all matching models stay scrollable without artificial truncation. The other columns are never filtered.
+pub fn arrange(sections: &[Section], provider: &str, q: &str, favs: &[String]) -> Vec<Section> {
     let words: Vec<String> = q.trim().to_lowercase().split_whitespace().map(str::to_string).collect();
-    let mut hidden = 0;
-    let out = sections.iter().map(|s| {
+    sections.iter().map(|s| {
         if s.action != "model" { return s.clone() }
-        let mut ch: Vec<Choice> = s.choices.iter().filter(|c| { let hay = format!("{} {}", c.value, c.note).to_lowercase(); words.iter().all(|w| hay.contains(w.as_str())) }).cloned().collect();
+        let mut ch: Vec<Choice> = s.choices.iter().filter(|c| { let hay = format!("{} {} {}", c.value, c.label, c.note).to_lowercase(); words.iter().all(|w| hay.contains(w.as_str())) }).cloned().collect();
         ch.sort_by_key(|c| { let key = fav_key(provider, &c.value); !favs.iter().any(|f| norm_fav_str(f) == key) }); // stable: the rest keep the hub's order
-        if ch.len() > CAP { hidden = ch.len() - CAP; let kept = ch.iter().skip(CAP).find(|c| c.value == keep).cloned(); ch.truncate(CAP); ch.extend(kept); }
         Section { choices: ch, ..s.clone() }
-    }).collect();
-    (out, hidden)
+    }).collect()
 }
 /// Whether `thread` carries picker sections to draw (matching `shown` / `view`, which mount `PickInput`).
 pub fn has_picker(thread: &Value) -> bool {
@@ -500,8 +495,8 @@ pub fn has_picker(thread: &Value) -> bool {
         .iter()
         .any(|k| p[*k].as_array().is_some_and(|a| !a.is_empty()))
 }
-/// The menu as it stands: the thread's own cursor, the cursor, every row for its agent, the rows on show and how many models the cap left out.
-pub struct Shown { pub own: Cursor, pub cur: Cursor, pub all: Vec<Section>, pub rows: Vec<Section>, pub hidden: usize }
+/// The menu as it stands: the thread's own cursor, the cursor, every row for its agent, and the filtered rows on show.
+pub struct Shown { pub own: Cursor, pub cur: Cursor, pub all: Vec<Section>, pub rows: Vec<Section> }
 pub fn shown(thread: &Value, pick: &Pick, favs: &[String]) -> Option<Shown> {
     let mine = parse(&thread["picker"]);
     if mine.is_empty() { return None }
@@ -509,8 +504,8 @@ pub fn shown(thread: &Value, pick: &Pick, favs: &[String]) -> Option<Shown> {
     let mut cur = pick.cur.as_ref().filter(|(t, _)| *t == id).map_or_else(|| own.clone(), |(_, c)| c.clone());
     let all = for_provider(&thread["picker"], &thread["pickerAgents"], &cur.provider);
     cur.model = model_applied(&cur, &all);
-    let (rows, hidden) = arrange(&all, &cur.provider, &pick.q, favs, &cur.model);
-    Some(Shown { own, cur, all, rows, hidden })
+    let rows = arrange(&all, &cur.provider, &pick.q, favs);
+    Some(Shown { own, cur, all, rows })
 }
 
 /// A provider's colour and fallback initial: a square of its colour with its initial. (The hub sends no artwork; these stand in.)
@@ -542,7 +537,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, thread: &Value, open: bool
     let z = |v: f32| px(v * f.s);
     let eff_favs = favorites_of(thread, favs, &pick.fav_pending);
     let fav_items = favorite_items(thread, &eff_favs, &pick.q);
-    let Shown { cur, own, rows, hidden, .. } = shown(thread, pick, &eff_favs)?;
+    let Shown { cur, own, rows, .. } = shown(thread, pick, &eff_favs)?;
     let provider = cur.provider.clone();
     let drill = f.mode == Mode::Drill;
     // a column's head: its title (cut short, never over its keys), its keys; in a one-column menu a back control to the column before
@@ -637,7 +632,6 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, thread: &Value, open: bool
         }
         list = list.child(row);
     }
-    if hidden > 0 { list = list.child(div().px_3().py_1().text_size(z(11.)).text_color(c("faint")).child(crate::i18n::tf("gpui.picker.more", &[("n", hidden.into())]))); }
     let (view_h, max, y) = (f32::from(pick.scroll.bounds().size.height), f32::from(pick.scroll.max_offset().height), -f32::from(pick.scroll.offset().y));
     let bar = thumb(view_h, view_h, max, y).map(|(top, h)| div().absolute().top(px(top)).right(px(2.)).w(px(6.)).h(px(h)).bg(c("faint")).opacity(0.7));
     let search = pick.search.clone().map(|s| div().mx_3().mb_1().px_2().py_1().border_1().border_color(c("line")).flex().items_center().gap_2().child(div().flex_shrink_0().text_color(c("faint")).child("⌕")).child(div().flex_1().min_w_0().overflow_hidden().child(s)));
@@ -993,7 +987,7 @@ impl Backplane {
         if let Some(ix) = child_of(&s.rows, &s.cur) { self.screens.pick.scroll.scroll_to_item(ix); }
         if let Some(ix) = s.rows.iter().find(|x| x.action == "provider").and_then(|x| x.choices.iter().position(|c| c.value == s.cur.provider)) { self.screens.pick.ascroll.scroll_to_item(ix + 1); }
         self.m("pick", serde_json::json!({"col": COLS[s.cur.col], "provider": s.cur.provider, "model": s.cur.model, "effort": s.cur.effort, "speed": s.cur.speed, "child": child_of(&s.rows, &s.cur), "y": -f32::from(self.screens.pick.scroll.offset().y),
-            "models": s.rows.iter().find(|x| x.action == "model").map_or(0, |x| x.choices.len()), "hidden": s.hidden}));
+            "models": s.rows.iter().find(|x| x.action == "model").map_or(0, |x| x.choices.len()), "hidden": 0}));
     }
     fn picker_searched(&mut self) {
         let Some(s) = self.picker_shown() else { return };
@@ -1099,17 +1093,17 @@ mod tests {
     }
     #[test] fn search_finds_every_word_in_the_id_or_label_starred_lead_and_the_other_columns_stay() {
         let (p, _) = fixture(); let s = parse(&p);
-        let (a, n) = arrange(&s, "@claude", "", &["@claude/sonnet".to_string()], ""); assert_eq!(n, 0);
+        let a = arrange(&s, "@claude", "", &["@claude/sonnet".to_string()]);
         assert_eq!(a[1].choices.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(), ["sonnet", "", "opus", "haiku"]);
-        let (b, _) = arrange(&s, "@claude", "OPUS 5.5", &[], ""); assert_eq!(b[1].choices.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(), ["opus"], "words in the label count");
+        let b = arrange(&s, "@claude", "OPUS 5.5", &[]); assert_eq!(b[1].choices.iter().map(|c| c.value.as_str()).collect::<Vec<_>>(), ["opus"], "words in the label count");
         assert_eq!(b[0].choices.len(), 3, "the agents are never filtered"); assert_eq!(b[2].choices.len(), 3);
-        assert!(arrange(&s, "@claude", "zzz", &[], "").0[1].choices.is_empty());
+        assert!(arrange(&s, "@claude", "zzz", &[])[1].choices.is_empty());
     }
-    #[test] fn the_model_column_shows_at_most_the_cap_and_keeps_the_cursors_model() {
+    #[test] fn the_model_column_shows_all_models_without_truncation_and_filters_by_query() {
         let ms: Vec<Value> = (0..120).map(|i| serde_json::json!({"label": format!("m{i}"), "value": format!("m{i}")})).collect();
         let s = parse(&serde_json::json!({"models": ms, "providers": [{"label": "pi", "value": "@pi", "on": true}]}));
-        let (a, hidden) = arrange(&s, "@pi", "", &[], "m99"); assert_eq!(hidden, 70); assert_eq!(a[1].choices.len(), CAP + 1); assert_eq!(a[1].choices.last().unwrap().value, "m99");
-        let (a, hidden) = arrange(&s, "@pi", "m11", &[], ""); assert_eq!((hidden, a[1].choices.len()), (0, 11), "m11, m110..m119");
+        let a = arrange(&s, "@pi", "", &[]); assert_eq!(a[1].choices.len(), 120); assert_eq!(a[1].choices[99].value, "m99");
+        let a = arrange(&s, "@pi", "m11", &[]); assert_eq!(a[1].choices.len(), 11, "m11, m110..m119");
     }
     #[test] fn the_cursor_starts_on_the_threads_own_in_the_model_column() {
         let (p, _) = fixture(); let c = Cursor::own(&parse(&p));
@@ -1172,9 +1166,9 @@ mod tests {
     }
     #[test] fn a_search_puts_the_cursor_on_the_first_model_it_finds() {
         let (p, _) = fixture(); let s = parse(&p); let own = Cursor::own(&s);
-        let c = settle(&own, &arrange(&s, "@claude", "son", &[], "").0, &own); assert_eq!((c.col, c.model.as_str()), (1, "sonnet"));
-        assert_eq!(settle(&own, &arrange(&s, "@claude", "zzz", &[], "").0, &own), own, "nothing matches: it stays");
-        let c = settle(&own, &arrange(&s, "@claude", "o", &["@claude/sonnet".into()], "").0, &own); assert_eq!(c.model, "sonnet", "a star leads");
+        let c = settle(&own, &arrange(&s, "@claude", "son", &[]), &own); assert_eq!((c.col, c.model.as_str()), (1, "sonnet"));
+        assert_eq!(settle(&own, &arrange(&s, "@claude", "zzz", &[]), &own), own, "nothing matches: it stays");
+        let c = settle(&own, &arrange(&s, "@claude", "o", &["@claude/sonnet".into()]), &own); assert_eq!(c.model, "sonnet", "a star leads");
     }
     #[test] fn enter_asks_for_what_changed_and_another_agent_is_one_switch() {
         let (p, _) = fixture(); let own = Cursor::own(&parse(&p));
