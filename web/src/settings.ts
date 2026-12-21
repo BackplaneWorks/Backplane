@@ -74,6 +74,30 @@ import {
   type PushTestResponse,
 } from "./notify-model";
 
+function mkEl<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  cls?: string,
+  text?: string,
+  tid?: string,
+): HTMLElementTagNameMap[K] {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  if (tid) n.setAttribute("data-testid", tid);
+  return n;
+}
+function mkInfo(title: string, detail?: string): HTMLDivElement {
+  const i = mkEl("div", "bp-settings-row-info");
+  i.append(mkEl("div", "bp-settings-row-title", title));
+  if (detail !== undefined) i.append(mkEl("div", "bp-settings-row-detail", detail));
+  return i;
+}
+function mkBtn(cls: string, text?: string, tid?: string): HTMLButtonElement {
+  const b = mkEl("button", cls, text, tid);
+  b.type = "button";
+  return b;
+}
+
 export interface SettingsRowButton {
   label: string;
   action: string;
@@ -277,7 +301,7 @@ function makeNavIcon(kind: SettingsPageMeta["icon"]): SVGSVGElement {
   const add = (tag: string, attrs: Record<string, string>) => {
     const el = document.createElementNS(ns, tag);
     for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-    svg.appendChild(el);
+    svg.append(el);
   };
 
   switch (kind) {
@@ -318,9 +342,6 @@ function makeNavIcon(kind: SettingsPageMeta["icon"]): SVGSVGElement {
     case "user":
       add("circle", { cx: "12", cy: "8", r: "4" });
       add("path", { d: "M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1" });
-      break;
-    case "bell":
-      add("path", { d: "M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0" });
       break;
     case "info":
       add("circle", { cx: "12", cy: "12", r: "10" });
@@ -503,29 +524,24 @@ export class SettingsModal {
   constructor(root: HTMLElement, cb: SettingsCallbacks) {
     this.cb = cb;
 
-    this.backdrop = document.createElement("div");
-    this.backdrop.className = "bp-modal-backdrop bp-hidden";
+    this.backdrop = mkEl("div", "bp-modal-backdrop bp-hidden");
     this.backdrop.setAttribute("data-testid", "settings-modal");
 
-    const panel = document.createElement("div");
-    panel.className = "bp-modal bp-settings-modal";
+    const panel = mkEl("div", "bp-modal bp-settings-modal");
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
     panel.setAttribute("aria-labelledby", "bp-settings-title");
 
-    const head = document.createElement("div");
-    head.className = "bp-modal-head";
-    const headTitle = document.createElement("div");
-    headTitle.className = "bp-settings-head-title";
-    this.titleEl = document.createElement("h2");
+    const head = mkEl("div", "bp-modal-head");
+    const headTitle = mkEl("div", "bp-settings-head-title");
+    this.titleEl = mkEl("h2");
     this.titleEl.id = "bp-settings-title";
     this.titleEl.textContent = t("palette.settings", "Settings");
-    this.badgeEl = document.createElement("span");
-    this.badgeEl.className = "bp-settings-badge";
+    this.badgeEl = mkEl("span", "bp-settings-badge");
     this.badgeEl.textContent = "Browser";
     headTitle.append(this.titleEl, this.badgeEl);
 
-    this.closeBtn = document.createElement("button");
+    this.closeBtn = mkEl("button");
     this.closeBtn.type = "button";
     this.closeBtn.className = "icon";
     this.closeBtn.textContent = "×";
@@ -533,26 +549,22 @@ export class SettingsModal {
     this.closeBtn.addEventListener("click", () => this.close());
     head.append(headTitle, this.closeBtn);
 
-    const body = document.createElement("div");
-    body.className = "bp-settings-body";
+    const body = mkEl("div", "bp-settings-body");
 
-    const nav = document.createElement("aside");
-    nav.className = "bp-settings-nav";
+    const nav = mkEl("aside", "bp-settings-nav");
 
-    const searchWrap = document.createElement("div");
-    searchWrap.className = "bp-settings-search";
-    const searchIcon = document.createElement("span");
-    searchIcon.className = "bp-settings-search-icon";
-    searchIcon.appendChild(makeSearchIcon());
+    const searchWrap = mkEl("div", "bp-settings-search");
+    const searchIcon = mkEl("span", "bp-settings-search-icon");
+    searchIcon.append(makeSearchIcon());
 
-    this.searchInput = document.createElement("input");
+    this.searchInput = mkEl("input");
     this.searchInput.type = "text";
     this.searchInput.className = "bp-settings-search-input";
     this.searchInput.placeholder = "Search";
     this.searchInput.setAttribute("aria-label", "Search");
     this.searchInput.setAttribute("data-testid", "settings-search");
 
-    this.searchClearBtn = document.createElement("button");
+    this.searchClearBtn = mkEl("button");
     this.searchClearBtn.type = "button";
     this.searchClearBtn.className = "bp-settings-search-clear bp-hidden";
     this.searchClearBtn.textContent = "×";
@@ -561,18 +573,16 @@ export class SettingsModal {
 
     searchWrap.append(searchIcon, this.searchInput, this.searchClearBtn);
 
-    this.navListEl = document.createElement("nav");
-    this.navListEl.className = "bp-settings-nav-list";
+    this.navListEl = mkEl("nav", "bp-settings-nav-list");
     this.navListEl.setAttribute("aria-label", "Settings sections");
 
     nav.append(searchWrap, this.navListEl);
 
-    this.paneEl = document.createElement("div");
-    this.paneEl.className = "bp-settings-pane";
+    this.paneEl = mkEl("div", "bp-settings-pane");
 
     body.append(nav, this.paneEl);
     panel.append(head, body);
-    this.backdrop.appendChild(panel);
+    this.backdrop.append(panel);
 
     this.backdrop.addEventListener("click", (e) => {
       if (e.target === this.backdrop) this.close();
@@ -632,7 +642,7 @@ export class SettingsModal {
       this.searchInput.focus();
     });
 
-    root.appendChild(this.backdrop);
+    root.append(this.backdrop);
     window.addEventListener(STREAMER_EVENT, () => {
       if (this.openState && this.activePage === "general" && !(this.query.trim() && this.searchBrowseAll)) {
         this.renderPane();
@@ -889,169 +899,27 @@ export class SettingsModal {
     const voiceTitle = pageTitle("voice", "Voice");
     const machinesTitle = pageTitle("machines", "Machines");
     const aboutTitle = pageTitle("about", "About");
+    const si = (pageId: SettingsPageId, pageTitle: string, groupLabel: string, rowTitle: string, rowDetail: string, rowId: string, kw: string): SettingsSearchItem =>
+      ({ pageId, pageTitle, groupLabel, rowTitle, rowDetail, rowId, keywords: kw.split(",") });
     const items: SettingsSearchItem[] = [
-      {
-        pageId: "general",
-        pageTitle: generalTitle,
-        groupLabel: generalLbl,
-        rowTitle: t("settings.theme", "Theme"),
-        rowDetail: "Auto, Dark, or Light for this browser.",
-        rowId: "general-theme",
-        keywords: ["theme", "dark", "light", "dark mode", "light mode", "auto", "appearance", "colors", "colours"],
-      },
-      {
-        pageId: "general",
-        pageTitle: generalTitle,
-        groupLabel: generalLbl,
-        rowTitle: t("settings.lang", "Language"),
-        rowDetail: "Interface language for this browser.",
-        rowId: "general-language",
-        keywords: ["locale", "english", "espanol", "japanese", "language", "font size", "scale"],
-      },
-      {
-        pageId: "general",
-        pageTitle: generalTitle,
-        groupLabel: generalLbl,
-        rowTitle: t("settings.streamer", "Streamer mode"),
-        rowDetail: "Mask accounts, projects, paths, addresses and keys in drafts, messages and terminals. Hardware drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"),
-        rowId: "general-streamer",
-        keywords: ["streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs"],
-      },
-      {
-        pageId: "accounts",
-        pageTitle: accountsTitle,
-        groupLabel: generalLbl,
-        rowTitle: noProvider ? trs(noProvider.head) : "Provider connections",
-        rowDetail: "Connect Claude, Codex, Antigravity, or Google accounts.",
-        rowId: "accounts-providers",
-        keywords: ["accounts", "api key", "token", "secret", "credentials", "claude", "codex", "antigravity", "grok", "openai", "signin", "providers"],
-      },
-      {
-        pageId: "accounts",
-        pageTitle: accountsTitle,
-        groupLabel: generalLbl,
-        rowTitle: "Default per-task budget (USD)",
-        rowDetail: "Pause autonomous turns at this spend cap.",
-        rowId: "accounts-budget",
-        keywords: ["budget", "spend", "limit", "cost", "cap", "max cost", "task budget", "money", "dollars", "tokens", "unlimited"],
-      },
-      {
-        pageId: "accounts",
-        pageTitle: accountsTitle,
-        groupLabel: generalLbl,
-        rowTitle: "Unattended 5-hour usage stop (%)",
-        rowDetail: "Pause unattended runs at this 5-hour usage limit.",
-        rowId: "accounts-quota-5h",
-        keywords: ["quota", "usage", "limit", "5-hour", "five hour", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
-      },
-      {
-        pageId: "accounts",
-        pageTitle: accountsTitle,
-        groupLabel: generalLbl,
-        rowTitle: "Unattended weekly usage stop (%)",
-        rowDetail: "Pause unattended runs at this weekly usage limit.",
-        rowId: "accounts-quota-weekly",
-        keywords: ["quota", "usage", "limit", "weekly", "7-day", "seven day", "reserve", "unattended", "autonomous", "routine", "swarm", "pause", "stop", "percent", "threshold", "allowance"],
-      },
-      {
-        pageId: "enterprise",
-        pageTitle: enterpriseTitle,
-        groupLabel: generalLbl,
-        rowTitle: "Enterprise & Cloud",
-        rowDetail: "SSO sign-in, desktop hub autolink, and cloud sync.",
-        rowId: "enterprise-status",
-        keywords: ["enterprise", "cloud", "sso", "autolink", "sync", "remote", "hub", "hubs"],
-      },
-      {
-        pageId: "notifications",
-        pageTitle: notificationsTitle,
-        groupLabel: generalLbl,
-        rowTitle: t("settings.notify.sound", "Notification sounds"),
-        rowDetail: "Chime when an item needs attention.",
-        rowId: "notifications-sound",
-        keywords: ["sound", "chime", "audio", "alert", "ding", "mute", "notifications"],
-      },
-      {
-        pageId: "notifications",
-        pageTitle: notificationsTitle,
-        groupLabel: generalLbl,
-        rowTitle: t("settings.timezone", "Time zone"),
-        rowDetail: "Time zone for schedules and quiet hours.",
-        rowId: "notifications-timezone",
-        keywords: ["timezone", "time zone", "clock", "utc", "gmt", "dst", "iana", "offset", "night", "quiet hours"],
-      },
-      {
-        pageId: "agents",
-        pageTitle: agentsTitle,
-        groupLabel: workspaceLbl,
-        rowTitle: "Permissions",
-        rowDetail: "Tool approvals granted without prompting.",
-        rowId: "agents-permissions",
-        keywords: ["permissions", "grants", "approval", "approvals", "revoke", "allow", "tool"],
-      },
-      {
-        pageId: "agents",
-        pageTitle: agentsTitle,
-        groupLabel: workspaceLbl,
-        rowTitle: trs("Sandbox"),
-        rowDetail: trs("What agent CLIs may write, read and reach on this machine."),
-        rowId: "agents-sandbox",
-        keywords: ["sandbox", "shield", "bwrap", "bubblewrap", "landlock", "seatbelt", "strict", "workspace", "writable", "isolation", "network"],
-      },
-      {
-        pageId: "agents",
-        pageTitle: agentsTitle,
-        groupLabel: workspaceLbl,
-        rowTitle: t("settings.skills.custom", "Custom skills"),
-        rowDetail: "Custom SKILL.md workflows and built-in skills.",
-        rowId: "agents-skills",
-        keywords: ["skill", "skills", "custom", "skill.md", "bundled", "workflow", "autocomplete"],
-      },
-      {
-        pageId: "voice",
-        pageTitle: voiceTitle,
-        groupLabel: workspaceLbl,
-        rowTitle: "Ring & recordings",
-        rowDetail: "Voice notes and recordings from Pebble Index.",
-        rowId: "voice-recordings",
-        keywords: ["ring", "pebble", "voice", "mic", "microphone", "dictation", "note", "recording", "play", "hear", "transcribe"],
-      },
-      {
-        pageId: "machines",
-        pageTitle: machinesTitle,
-        groupLabel: workspaceLbl,
-        rowTitle: "Assistant home",
-        rowDetail: home?.name ? `${home.name}` : "Where your assistant runs and what stays local.",
-        rowId: "machines-linked",
-        keywords: ["cloud vm", "cloud", "vm", "assistant", "always-on", "home", "move", "online", "away", "queued", "machine", "pair", "server"],
-      },
-      {
-        pageId: "machines",
-        pageTitle: machinesTitle,
-        groupLabel: workspaceLbl,
-        rowTitle: "Paired devices",
-        rowDetail: this.devicesRows.map((r) => `${r.title || r.head || ""} ${r.detail || r.text || ""}`).join(" ") || "Paired phones and browsers on this hub.",
-        rowId: "machines-paired",
-        keywords: ["phone", "pair", "pair phone", "qr code", "revoke", "browser", "proxy", "network"],
-      },
-      {
-        pageId: "machines",
-        pageTitle: machinesTitle,
-        groupLabel: workspaceLbl,
-        rowTitle: "Sign out this browser",
-        rowDetail: "Revoke this browser's session cookie.",
-        rowId: "machines-this-browser",
-        keywords: ["logout", "sign out", "session", "cookie"],
-      },
-      {
-        pageId: "about",
-        pageTitle: aboutTitle,
-        groupLabel: systemLbl,
-        rowTitle: "Hub connection",
-        rowDetail: "Browser client and connection diagnostics.",
-        rowId: "about-connection",
-        keywords: ["about", "version", "updates", "diagnostics", "privacy", "status"],
-      },
+      si("general", generalTitle, generalLbl, t("settings.theme", "Theme"), "Auto, Dark, or Light for this browser.", "general-theme", "theme,dark,light,dark mode,light mode,auto,appearance,colors,colours"),
+      si("general", generalTitle, generalLbl, t("settings.lang", "Language"), "Interface language for this browser.", "general-language", "locale,english,espanol,japanese,language,font size,scale"),
+      si("general", generalTitle, generalLbl, t("settings.streamer", "Streamer mode"), "Mask accounts, projects, paths, addresses and keys in drafts, messages and terminals. Hardware drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"), "general-streamer", "streamer,privacy,mask,hide,redact,screen share,recording,obs"),
+      si("accounts", accountsTitle, generalLbl, noProvider ? trs(noProvider.head) : "Provider connections", "Connect Claude, Codex, Antigravity, or Google accounts.", "accounts-providers", "accounts,api key,token,secret,credentials,claude,codex,antigravity,grok,openai,signin,providers"),
+      si("accounts", accountsTitle, generalLbl, "Default per-task budget (USD)", "Pause autonomous turns at this spend cap.", "accounts-budget", "budget,spend,limit,cost,cap,max cost,task budget,money,dollars,tokens,unlimited"),
+      si("accounts", accountsTitle, generalLbl, "Unattended 5-hour usage stop (%)", "Pause unattended runs at this 5-hour usage limit.", "accounts-quota-5h", "quota,usage,limit,5-hour,five hour,reserve,unattended,autonomous,routine,swarm,pause,stop,percent,threshold,allowance"),
+      si("accounts", accountsTitle, generalLbl, "Unattended weekly usage stop (%)", "Pause unattended runs at this weekly usage limit.", "accounts-quota-weekly", "quota,usage,limit,weekly,7-day,seven day,reserve,unattended,autonomous,routine,swarm,pause,stop,percent,threshold,allowance"),
+      si("enterprise", enterpriseTitle, generalLbl, "Enterprise & Cloud", "SSO sign-in, desktop hub autolink, and cloud sync.", "enterprise-status", "enterprise,cloud,sso,autolink,sync,remote,hub,hubs"),
+      si("notifications", notificationsTitle, generalLbl, t("settings.notify.sound", "Notification sounds"), "Chime when an item needs attention.", "notifications-sound", "sound,chime,audio,alert,ding,mute,notifications"),
+      si("notifications", notificationsTitle, generalLbl, t("settings.timezone", "Time zone"), "Time zone for schedules and quiet hours.", "notifications-timezone", "timezone,time zone,clock,utc,gmt,dst,iana,offset,night,quiet hours"),
+      si("agents", agentsTitle, workspaceLbl, "Permissions", "Tool approvals granted without prompting.", "agents-permissions", "permissions,grants,approval,approvals,revoke,allow,tool"),
+      si("agents", agentsTitle, workspaceLbl, trs("Sandbox"), trs("What agent CLIs may write, read and reach on this machine."), "agents-sandbox", "sandbox,shield,bwrap,bubblewrap,landlock,seatbelt,strict,workspace,writable,isolation,network"),
+      si("agents", agentsTitle, workspaceLbl, t("settings.skills.custom", "Custom skills"), "Custom SKILL.md workflows and built-in skills.", "agents-skills", "skill,skills,custom,skill.md,bundled,workflow,autocomplete"),
+      si("voice", voiceTitle, workspaceLbl, "Ring & recordings", "Voice notes and recordings from Pebble Index.", "voice-recordings", "ring,pebble,voice,mic,microphone,dictation,note,recording,play,hear,transcribe"),
+      si("machines", machinesTitle, workspaceLbl, "Assistant home", home?.name ? `${home.name}` : "Where your assistant runs and what stays local.", "machines-linked", "cloud vm,cloud,vm,assistant,always-on,home,move,online,away,queued,machine,pair,server"),
+      si("machines", machinesTitle, workspaceLbl, "Paired devices", this.devicesRows.map((r) => `${r.title || r.head || ""} ${r.detail || r.text || ""}`).join(" ") || "Paired phones and browsers on this hub.", "machines-paired", "phone,pair,pair phone,qr code,revoke,browser,proxy,network"),
+      si("machines", machinesTitle, workspaceLbl, "Sign out this browser", "Revoke this browser's session cookie.", "machines-this-browser", "logout,sign out,session,cookie"),
+      si("about", aboutTitle, systemLbl, "Hub connection", "Browser client and connection diagnostics.", "about-connection", "about,version,updates,diagnostics,privacy,status"),
     ];
     for (const r of this.devicesRows) {
       const title = r.title || r.head || "";
@@ -1082,11 +950,9 @@ export class SettingsModal {
     const home = this.cb.onGetHome?.() ?? null;
 
     if (matches.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "bp-settings-nav-empty";
-      empty.setAttribute("data-testid", "settings-nav-empty");
+      const empty = mkEl("div", "bp-settings-nav-empty", undefined, "settings-nav-empty");
       empty.textContent = "No matching settings";
-      frag.appendChild(empty);
+      frag.append(empty);
       this.navListEl.replaceChildren(frag);
       return;
     }
@@ -1098,52 +964,41 @@ export class SettingsModal {
         lastGroup = p.group;
         const g = SETTINGS_GROUPS.find((x) => x.id === p.group);
         if (g) {
-          const head = document.createElement("div");
-          head.className = "bp-settings-group";
-          head.textContent = groupLabel(g.id, g.label);
-          frag.appendChild(head);
+          const head = mkEl("div", "bp-settings-group", groupLabel(g.id, g.label));
+          frag.append(head);
         }
       }
 
-      const btn = document.createElement("button");
-      btn.type = "button";
+      const btn = mkBtn("");
       const isSelected = !this.searchBrowseAll && p.id === this.activePage;
       btn.className = "bp-settings-nav-item" + (isSelected ? " active" : "");
       btn.setAttribute("data-testid", `settings-nav-${p.id}`);
 
-      const rowTop = document.createElement("div");
-      rowTop.className = "bp-settings-nav-row";
+      const rowTop = mkEl("div", "bp-settings-nav-row");
 
-      const iconWrap = document.createElement("span");
-      iconWrap.className = "bp-settings-nav-icon";
-      iconWrap.appendChild(makeNavIcon(p.icon));
+      const iconWrap = mkEl("span", "bp-settings-nav-icon");
+      iconWrap.append(makeNavIcon(p.icon));
 
-      const label = document.createElement("span");
-      label.className = "bp-settings-nav-label";
-      label.textContent = pageTitle(p.id, p.title);
+      const label = mkEl("span", "bp-settings-nav-label", pageTitle(p.id, p.title));
 
       rowTop.append(iconWrap, label);
 
       if (p.id === "accounts" && (noProvider || this.forceProviders)) {
-        const dot = document.createElement("span");
-        dot.className = "bp-settings-nav-dot warn";
+        const dot = mkEl("span", "bp-settings-nav-dot warn");
         dot.title = "Action needed";
-        rowTop.appendChild(dot);
+        rowTop.append(dot);
       } else if (p.id === "machines" && home && (home.moving?.state === "failed" || !home.online)) {
-        const dot = document.createElement("span");
-        dot.className = "bp-settings-nav-dot " + (home.moving?.state === "failed" ? "bad" : "warn");
+        const dot = mkEl("span", "bp-settings-nav-dot " + (home.moving?.state === "failed" ? "bad" : "warn"));
         dot.title = home.moving?.state === "failed" ? "Move failed" : "Offline";
-        rowTop.appendChild(dot);
+        rowTop.append(dot);
       }
 
-      btn.appendChild(rowTop);
+      btn.append(rowTop);
 
       if (match.hits.length > 0) {
         for (const hit of match.hits) {
-          const hitEl = document.createElement("div");
-          hitEl.className = "bp-settings-hit";
-          hitEl.textContent = hit;
-          btn.appendChild(hitEl);
+          const hitEl = mkEl("div", "bp-settings-hit", hit);
+          btn.append(hitEl);
         }
       }
 
@@ -1160,7 +1015,7 @@ export class SettingsModal {
         if (p.id === "notifications") { void this.loadLimits(); void this.loadPushStatus(); }
         if (p.id === "machines" || p.id === "about") void this.loadFleetUpdate();
       });
-      frag.appendChild(btn);
+      frag.append(btn);
     }
 
     this.navListEl.replaceChildren(frag);
@@ -1228,15 +1083,11 @@ export class SettingsModal {
     }
 
     const meta = SETTINGS_PAGES.find((p) => p.id === this.activePage) ?? SETTINGS_PAGES[0];
-    const header = document.createElement("div");
-    header.className = "bp-settings-pane-head";
-    const h3 = document.createElement("h3");
-    h3.textContent = pageHeaderTitle(meta);
-    const sub = document.createElement("div");
-    sub.className = "bp-settings-pane-sub";
-    sub.textContent = pageSubtitle(meta);
+    const header = mkEl("div", "bp-settings-pane-head");
+    const h3 = mkEl("h3", undefined, pageHeaderTitle(meta));
+    const sub = mkEl("div", "bp-settings-pane-sub", pageSubtitle(meta));
     header.append(h3, sub);
-    frag.appendChild(header);
+    frag.append(header);
 
     switch (meta.id) {
       case "general":
@@ -1260,7 +1111,7 @@ export class SettingsModal {
           this.appendGroupHeading(frag, trs("Sandbox"));
           const sec = this.sandboxUi()!.render();
           this.applyRowHighlight(sec, "agents-sandbox");
-          frag.appendChild(sec);
+          frag.append(sec);
         }
         this.appendGroupHeading(frag, "Permissions");
         this.renderPermissionsPage(frag);
@@ -1286,43 +1137,38 @@ export class SettingsModal {
           });
         const sw = row.querySelector("button")!;
         sw.disabled = !available || !this.cb.onSetLimit;
-        const badge = document.createElement("span");
-        badge.className = "bp-settings-beta";
-        badge.textContent = "Beta";
+        const badge = mkEl("span", "bp-settings-beta", "Beta");
         row.querySelector(".bp-settings-row-title")!.append(badge);
         frag.append(row);
         break;
       }
       case "editors": {
-        frag.appendChild(this.makeSegmentedRow(t("eda.backend", "EDA backend"),
+        frag.append(this.makeSegmentedRow(t("eda.backend", "EDA backend"),
           t("eda.backend.detail", "Use either automatically, or prefer one when a project has both."),
           [{value:"auto", label:t("eda.auto", "Either (auto)")}, {value:"kicad", label:"KiCad"}, {value:"tscircuit", label:"tscircuit"}],
           this.hubLimits.edaBackend || "auto", "eda", "eda-backend", async value => {
             await this.saveHubLimit("eda.backend", value);
             this.renderPane();
           }));
-        const row = document.createElement("div");
-        row.className = "bp-settings-row";
-        const label = document.createElement("strong");
-        label.textContent = "tscircuit CLI";
-        const status = document.createElement("span");
+        const row = mkEl("div", "bp-settings-row");
+        const label = mkEl("strong", undefined, "tscircuit CLI");
+        const status = mkEl("span");
         label.style.whiteSpace = "nowrap";
         const full = this.hubLimits.tscircuitCli || "…";
         const [path, version] = full.split(" · ");
         status.title = full;
         status.textContent = version && path.length > 48 ? path.slice(0, 20) + "…" + path.slice(-26) : path;
         if (version) {
-          const chip = document.createElement("code");
-          chip.textContent = version;
+          const chip = mkEl("code", undefined, version);
           chip.style.marginInlineStart = "0.75em";
           status.append(chip);
         }
         row.append(label, status);
-        frag.appendChild(row);
+        frag.append(row);
         break;
       }
       case "machines":
-        frag.appendChild(
+        frag.append(
           renderFleetUpdateCard(this.fleetUpdate, this.fleetOptimistic, {
             onStart: (machines, providers, retryFailed) => { void this.startFleetUpdate(machines, providers, retryFailed); },
             onCancel: () => { void this.cancelFleetUpdate(); },
@@ -1349,76 +1195,55 @@ export class SettingsModal {
 
   private renderSearchResults(frag: DocumentFragment, q: string): void {
     const hits = rankSearchItems(this.buildSearchItems(), q);
-    const header = document.createElement("div");
-    header.className = "bp-settings-pane-head";
-    const h3 = document.createElement("h3");
-    h3.textContent = hits.length === 0 ? `Nothing matches “${q}”` : "Search results";
-    const sub = document.createElement("div");
-    sub.className = "bp-settings-pane-sub";
+    const header = mkEl("div", "bp-settings-pane-head");
+    const h3 = mkEl("h3", undefined, hits.length === 0 ? `Nothing matches “${q}”` : "Search results");
+    const sub = mkEl("div", "bp-settings-pane-sub");
     sub.textContent = hits.length === 0
       ? "Try a plainer word: theme, time zone, streamer, budget, language, providers, voice, sign out, devices or home."
       : `${hits.length} matching ${hits.length === 1 ? "setting" : "settings"} for “${q}”`;
     header.append(h3, sub);
-    frag.appendChild(header);
+    frag.append(header);
 
     if (hits.length === 0) return;
 
     const activeIdx = Math.min(this.activeHitIdx, hits.length - 1);
-    const list = document.createElement("div");
-    list.className = "bp-settings-section";
+    const list = mkEl("div", "bp-settings-section");
     hits.forEach((match, idx) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "bp-settings-hit-row" + (idx === activeIdx ? " active" : "");
+      const btn = mkBtn("bp-settings-hit-row" + (idx === activeIdx ? " active" : ""));
       if (match.item.rowId) btn.setAttribute("data-testid", `settings-hit-${match.item.rowId}`);
 
-      const top = document.createElement("div");
-      top.className = "bp-settings-hit-top";
-      const titleWrap = document.createElement("span");
-      titleWrap.className = "bp-settings-hit-title-wrap";
-      const title = document.createElement("span");
-      title.className = "bp-settings-hit-title";
-      title.textContent = match.item.rowTitle;
-      titleWrap.appendChild(title);
+      const top = mkEl("div", "bp-settings-hit-top");
+      const titleWrap = mkEl("span", "bp-settings-hit-title-wrap");
+      const title = mkEl("span", "bp-settings-hit-title", match.item.rowTitle);
+      titleWrap.append(title);
       if (match.why) {
-        const why = document.createElement("span");
-        why.className = "bp-settings-hit-why";
-        why.textContent = `matches “${match.why}”`;
-        titleWrap.appendChild(why);
+        const why = mkEl("span", "bp-settings-hit-why", `matches “${match.why}”`);
+        titleWrap.append(why);
       }
-      const page = document.createElement("span");
-      page.className = "bp-settings-hit-page";
-      page.textContent = match.item.pageTitle;
+      const page = mkEl("span", "bp-settings-hit-page", match.item.pageTitle);
       top.append(titleWrap, page);
-      btn.appendChild(top);
+      btn.append(top);
 
       if (match.item.rowDetail) {
-        const detail = document.createElement("div");
-        detail.className = "bp-settings-hit-detail";
-        detail.textContent = match.item.rowDetail;
-        btn.appendChild(detail);
+        const detail = mkEl("div", "bp-settings-hit-detail", match.item.rowDetail);
+        btn.append(detail);
       }
 
       btn.addEventListener("click", () => this.openSearchHit(match.item));
-      list.appendChild(btn);
+      list.append(btn);
     });
-    frag.appendChild(list);
+    frag.append(list);
   }
 
   private appendGroupHeading(frag: DocumentFragment, label: string): void {
-    const h = document.createElement("div");
-    h.className = "bp-settings-group-heading";
-    h.textContent = label;
-    frag.appendChild(h);
+    const h = mkEl("div", "bp-settings-group-heading", label);
+    frag.append(h);
   }
 
   private appendAdvancedFold(frag: DocumentFragment, pageId: SettingsPageId, count: number, build: (body: HTMLElement) => void): void {
-    const wrap = document.createElement("div");
-    wrap.className = "bp-settings-adv";
+    const wrap = mkEl("div", "bp-settings-adv");
     const open = this.advOpenPages.has(pageId);
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "bp-settings-adv-toggle" + (open ? " open" : "");
+    const btn = mkBtn("bp-settings-adv-toggle" + (open ? " open" : ""));
     btn.setAttribute("data-testid", `settings-adv-${pageId}`);
     btn.setAttribute("aria-expanded", String(open));
     btn.innerHTML = `<span class="bp-settings-adv-chev">${open ? "▾" : "▸"}</span><span class="bp-settings-adv-label">Advanced</span><span class="bp-settings-adv-count">${count}</span>`;
@@ -1427,19 +1252,17 @@ export class SettingsModal {
       else this.advOpenPages.add(pageId);
       this.renderPane();
     });
-    wrap.appendChild(btn);
+    wrap.append(btn);
     if (open) {
-      const body = document.createElement("div");
-      body.className = "bp-settings-adv-body";
+      const body = mkEl("div", "bp-settings-adv-body");
       build(body);
-      wrap.appendChild(body);
+      wrap.append(body);
     }
-    frag.appendChild(wrap);
+    frag.append(wrap);
   }
 
   private renderAppearancePage(frag: DocumentFragment, onlyRows?: Set<string>): void {
-    const card = document.createElement("div");
-    card.className = "bp-settings-card";
+    const card = mkEl("div", "bp-settings-card");
     const themePref = this.cb.onGetThemePref?.() ?? "auto";
     const hubTheme = this.cb.onGetHubTheme?.() ?? "dark";
     const resolvedTheme = resolveTheme(themePref, hubTheme);
@@ -1454,7 +1277,7 @@ export class SettingsModal {
         ? `Following hub theme (${hubTheme === "light" ? lightLabel : darkLabel}).`
         : `${resolvedTheme === "light" ? lightLabel : darkLabel} in this browser.`;
 
-      card.appendChild(this.makeSegmentedRow(
+      card.append(this.makeSegmentedRow(
         themeTitle,
         themeDesc,
         [
@@ -1484,14 +1307,14 @@ export class SettingsModal {
         target === "host" ? "host" : "local", "settings-editor", "general-editor",
         next => pick(next === "host" ? "host" : "vscode"),
       );
-      card.appendChild(row);
+      card.append(row);
       if (target === "host") {
         const label = row.querySelector('[data-testid="settings-editor-host"]');
         if (label) this.cb.onGetHostEditor?.().then(name => {
           label.textContent = name ? "Host · " + name : "Host · unavailable";
         }).catch(() => {});
       } else {
-        card.appendChild(this.makeSegmentedRow(
+        card.append(this.makeSegmentedRow(
           "Local editor", "Uses the selected application’s registered URI handler.",
           [
             { value: "vscode", label: "VS Code" },
@@ -1506,7 +1329,7 @@ export class SettingsModal {
     }
 
     if (!onlyRows || onlyRows.has(langTitle)) {
-      card.appendChild(this.makeSegmentedRow(
+      card.append(this.makeSegmentedRow(
         langTitle,
         "Interface language for this browser.",
         [
@@ -1539,34 +1362,28 @@ export class SettingsModal {
           this.render();
         },
       );
-      const example = document.createElement("div");
-      example.className = "bp-settings-row-detail";
-      example.textContent = "Preview · sam@example.org · /home/sam/board";
+      const example = mkEl("div", "bp-settings-row-detail", "Preview · sam@example.org · /home/sam/board");
       if (streamerOn) {
-        const counts = document.createElement("span");
-        counts.className = "bp-streamer-counts";
-        counts.textContent = "…";
-        example.append(document.createElement("br"), "Projects / accounts / groups · ", counts);
+        const counts = mkEl("span", "bp-streamer-counts", "…");
+        example.append(mkEl("br"), "Projects / accounts / groups · ", counts);
       }
       streamerRow.querySelector(".bp-settings-row-info")!.append(example);
-      card.appendChild(streamerRow);
+      card.append(streamerRow);
     }
     if (card.childElementCount > 0) {
       if (!onlyRows) this.appendGroupHeading(frag, "This browser");
-      frag.appendChild(card);
+      frag.append(card);
     }
   }
 
   private renderEnterprisePage(frag: DocumentFragment): void {
-    const sec = document.createElement("section");
-    sec.className = "bp-settings-section";
-    sec.setAttribute("data-testid", "settings-enterprise");
+    const sec = mkEl("section", "bp-settings-section", undefined, "settings-enterprise");
     this.renderEnterpriseCard(sec);
-    frag.appendChild(sec);
+    frag.append(sec);
   }
 
   private renderAboutPage(frag: DocumentFragment): void {
-    frag.appendChild(
+    frag.append(
       renderFleetUpdateCard(
         this.fleetUpdate,
         this.fleetOptimistic,
@@ -1578,62 +1395,37 @@ export class SettingsModal {
         true,
       ),
     );
-    frag.appendChild(
+    frag.append(
       renderSilentAutoUpdateSection(this.fleetUpdate?.silent ?? null, (patch) => {
         void this.setFleetSilent(patch);
       }),
     );
 
     this.appendGroupHeading(frag, "Client & privacy");
-    const sec = document.createElement("section");
-    sec.className = "bp-settings-section";
-    sec.setAttribute("data-testid", "settings-about");
+    const sec = mkEl("section", "bp-settings-section", undefined, "settings-about");
 
-    const connRow = document.createElement("div");
-    connRow.className = "bp-settings-row";
+    const connRow = mkEl("div", "bp-settings-row");
     this.applyRowHighlight(connRow, "about-connection");
-    const connInfo = document.createElement("div");
-    connInfo.className = "bp-settings-row-info";
-    const connTitle = document.createElement("div");
-    connTitle.className = "bp-settings-row-title";
-    connTitle.textContent = "Web client";
-    const connDetail = document.createElement("div");
-    connDetail.className = "bp-settings-row-detail";
-    connDetail.textContent = `Connected to ${window.location.host || "local hub"}.`;
-    connInfo.append(connTitle, connDetail);
-    const pill = document.createElement("span");
-    pill.className = "bp-status-pill ok";
-    pill.textContent = "Connected";
+    const connInfo = mkInfo("Web client", `Connected to ${window.location.host || "local hub"}.`);
+    const pill = mkEl("span", "bp-status-pill ok", "Connected");
     connRow.append(connInfo, pill);
-    sec.appendChild(connRow);
+    sec.append(connRow);
 
-    const privRow = document.createElement("div");
-    privRow.className = "bp-settings-row";
-    const privInfo = document.createElement("div");
-    privInfo.className = "bp-settings-row-info";
-    const privTitle = document.createElement("div");
-    privTitle.className = "bp-settings-row-title";
-    privTitle.textContent = "Privacy policy";
-    const privDetail = document.createElement("div");
-    privDetail.className = "bp-settings-row-detail";
-    privDetail.textContent = "Anonymous counts only; never designs or secrets.";
-    privInfo.append(privTitle, privDetail);
-    const privLink = document.createElement("a");
-    privLink.className = "bp-link-btn";
+    const privRow = mkEl("div", "bp-settings-row");
+    const privInfo = mkInfo("Privacy policy", "Anonymous counts only; never designs or secrets.");
+    const privLink = mkEl("a", "bp-link-btn");
     privLink.href = "https://backplane.works/privacy";
     privLink.target = "_blank";
     privLink.rel = "noopener noreferrer";
     privLink.textContent = "Open privacy";
     privRow.append(privInfo, privLink);
-    sec.appendChild(privRow);
-    frag.appendChild(sec);
+    sec.append(privRow);
+    frag.append(sec);
 
     this.appendAdvancedFold(frag, "about", 2, (body) => {
-      const diagRow = document.createElement("div");
-      diagRow.className = "bp-settings-row";
+      const diagRow = mkEl("div", "bp-settings-row");
       diagRow.innerHTML = `<div class="bp-settings-row-info"><div class="bp-settings-row-title">Browser timezone</div><div class="bp-settings-row-detail">${this.getAutoTimezone()}</div></div>`;
-      const uaRow = document.createElement("div");
-      uaRow.className = "bp-settings-row";
+      const uaRow = mkEl("div", "bp-settings-row");
       uaRow.innerHTML = `<div class="bp-settings-row-info"><div class="bp-settings-row-title">Locale preference</div><div class="bp-settings-row-detail">${this.cb.onGetLocalePref?.() ?? "auto"} · theme ${this.cb.onGetThemePref?.() ?? "auto"}</div></div>`;
       body.append(diagRow, uaRow);
     });
@@ -1762,26 +1554,19 @@ export class SettingsModal {
     const nowSec = Math.floor(Date.now() / 1000);
 
     if (this.pushError) {
-      const errBanner = document.createElement("div");
-      errBanner.className = "bp-notify-banner bad";
-      errBanner.setAttribute("data-testid", "notify-load-error");
-      const msg = document.createElement("span");
-      msg.textContent = this.pushError;
-      const retry = document.createElement("button");
-      retry.type = "button";
-      retry.className = "bp-btn";
+      const errBanner = mkEl("div", "bp-notify-banner bad", undefined, "notify-load-error");
+      const msg = mkEl("span", undefined, this.pushError);
+      const retry = mkBtn("bp-btn");
       retry.textContent = t("push.ui.retry", "Retry");
       retry.addEventListener("click", () => { void this.loadPushStatus(); });
       errBanner.append(msg, retry);
-      frag.appendChild(errBanner);
+      frag.append(errBanner);
     }
 
     // Browsers require a user gesture for this device's notification permission.
     if (typeof Notification !== "undefined" && Notification.permission === "default" &&
         typeof Notification.requestPermission === "function") {
-      const allow = document.createElement("button");
-      allow.type = "button";
-      allow.className = "bp-btn";
+      const allow = mkBtn("bp-btn");
       allow.textContent = t("ios.alerts.allow", "Allow alerts");
       allow.addEventListener("click", async () => {
         allow.disabled = true;
@@ -1790,37 +1575,30 @@ export class SettingsModal {
         } catch { /* Permission may be blocked by browser policy. */ }
         finally { allow.disabled = false; }
       });
-      frag.appendChild(allow);
+      frag.append(allow);
     }
 
     // Section 1: What to notify me about
-    const sec1 = document.createElement("div");
-    sec1.className = "bp-notify-sec-head";
-    sec1.textContent = t("push.ui.sec.categories", "What to notify me about");
-    frag.appendChild(sec1);
+    const sec1 = mkEl("div", "bp-notify-sec-head", t("push.ui.sec.categories", "What to notify me about"));
+    frag.append(sec1);
 
     const allOff = snap ? snap.all_off : areAllCategoriesOff(settings);
     if (allOff) {
-      const banner = document.createElement("div");
-      banner.className = "bp-notify-banner warn";
-      banner.setAttribute("data-testid", "notify-all-off-banner");
-      const title = document.createElement("strong");
-      title.textContent = t("push.ui.all.off.title", "Phone notifications are off");
-      const note = document.createElement("div");
-      note.className = "bp-notify-banner-note";
+      const banner = mkEl("div", "bp-notify-banner warn", undefined, "notify-all-off-banner");
+      const title = mkEl("strong", undefined, t("push.ui.all.off.title", "Phone notifications are off"));
+      const note = mkEl("div", "bp-notify-banner-note");
       note.textContent = t(
         "push.ui.all.off.note",
         "Every alert category is turned off. Turn on at least one category below to receive mobile pushes.",
       );
       banner.append(title, note);
-      frag.appendChild(banner);
+      frag.append(banner);
     }
 
-    const catCard = document.createElement("div");
-    catCard.className = "bp-settings-card";
+    const catCard = mkEl("div", "bp-settings-card");
     for (const cat of PUSH_CATEGORIES) {
       const on = isCategoryOn(settings, cat);
-      catCard.appendChild(
+      catCard.append(
         this.makeSwitchRow(
           t(cat.titleKey, cat.titleFallback),
           t(cat.noteKey, cat.noteFallback),
@@ -1839,13 +1617,11 @@ export class SettingsModal {
         ),
       );
     }
-    frag.appendChild(catCard);
+    frag.append(catCard);
 
     // Section 2: While I'm active on desktop or web
-    const sec2 = document.createElement("div");
-    sec2.className = "bp-notify-sec-head";
-    sec2.textContent = t("push.ui.sec.active", "While I'm active on desktop or web");
-    frag.appendChild(sec2);
+    const sec2 = mkEl("div", "bp-notify-sec-head", t("push.ui.sec.active", "While I'm active on desktop or web"));
+    frag.append(sec2);
 
     const timeoutVal = normalizeTimeoutValue(snap?.timeout_s ?? settings["notify.desk.timeout.s"] ?? "60");
     const timeoutDetail = timeoutVal === "0"
@@ -1854,7 +1630,7 @@ export class SettingsModal {
           "push.ui.timeout.note",
           "After this timeout, unread alerts fire once to your phone. Reading or answering on desktop or web cancels the pending push.",
         );
-    frag.appendChild(
+    frag.append(
       this.makeSegmentedRow(
         t("push.ui.timeout.label", "Hold phone notifications while I'm active on desktop or web for"),
         timeoutDetail,
@@ -1874,9 +1650,7 @@ export class SettingsModal {
     );
 
     if (snap) {
-      const live = document.createElement("div");
-      live.className = "bp-notify-live";
-      live.setAttribute("data-testid", "notify-active-summary");
+      const live = mkEl("div", "bp-notify-live", undefined, "notify-active-summary");
       const activeKind = snap.active_sessions.find((s) => s.active)?.kind ?? snap.active_sessions[0]?.kind ?? "desktop";
       const kindWord = activeKind === "web" ? t("push.ui.kind.web", "web") : t("push.ui.kind.desktop", "desktop");
       const preset = TIMEOUT_PRESETS.find((p) => p.value === timeoutVal);
@@ -1908,89 +1682,67 @@ export class SettingsModal {
         }
       }
       live.textContent = parts.join(" ");
-      frag.appendChild(live);
+      frag.append(live);
     }
 
     // Section 3: Devices & delivery
-    const sec3 = document.createElement("div");
-    sec3.className = "bp-notify-sec-head bp-notify-sec-row";
-    const sec3Title = document.createElement("span");
-    sec3Title.textContent = t("push.ui.sec.devices", "Devices & delivery");
-    sec3.appendChild(sec3Title);
+    const sec3 = mkEl("div", "bp-notify-sec-head bp-notify-sec-row");
+    const sec3Title = mkEl("span", undefined, t("push.ui.sec.devices", "Devices & delivery"));
+    sec3.append(sec3Title);
     if (snap) {
       const [tKey, tFb] = transportKeyFor(snap.transport);
-      const pill = document.createElement("span");
-      pill.className = "bp-status-pill " + (snap.transport === "unconfigured" ? "warn" : "ok");
+      const pill = mkEl("span", "bp-status-pill " + (snap.transport === "unconfigured" ? "warn" : "ok"));
       pill.setAttribute("data-testid", "notify-transport-pill");
       pill.textContent = t(tKey, tFb);
-      sec3.appendChild(pill);
+      sec3.append(pill);
     }
-    frag.appendChild(sec3);
+    frag.append(sec3);
 
     if (snap && snap.transport === "unconfigured") {
-      const warn = document.createElement("div");
-      warn.className = "bp-notify-banner warn";
-      warn.setAttribute("data-testid", "notify-unconfigured-note");
+      const warn = mkEl("div", "bp-notify-banner warn", undefined, "notify-unconfigured-note");
       warn.textContent = t(
         "push.ui.err.apnsunconfigured",
         "Push delivery is not configured on this hub. Sign in to Backplane Enterprise or configure an APNs key on the hub.",
       );
-      frag.appendChild(warn);
+      frag.append(warn);
     }
 
     const devices = snap?.devices ?? [];
     if (devices.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "bp-notify-empty";
-      empty.setAttribute("data-testid", "notify-devices-empty");
-      const et = document.createElement("div");
-      et.className = "bp-notify-empty-title";
-      et.textContent = t("push.ui.devices.empty.title", "No mobile devices registered");
-      const en = document.createElement("div");
-      en.className = "bp-notify-empty-note";
+      const empty = mkEl("div", "bp-notify-empty", undefined, "notify-devices-empty");
+      const et = mkEl("div", "bp-notify-empty-title", t("push.ui.devices.empty.title", "No mobile devices registered"));
+      const en = mkEl("div", "bp-notify-empty-note");
       en.textContent = t(
         "push.ui.devices.empty.note",
         "Open the Backplane iOS or Android app and allow notifications to register a device with this hub.",
       );
       empty.append(et, en);
-      frag.appendChild(empty);
+      frag.append(empty);
     } else {
-      const list = document.createElement("div");
-      list.className = "bp-notify-device-list";
-      list.setAttribute("data-testid", "notify-device-list");
+      const list = mkEl("div", "bp-notify-device-list", undefined, "notify-device-list");
       for (const dev of devices) {
-        const card = document.createElement("div");
-        card.className = "bp-notify-device-card" + (dev.last_status === "error" || dev.last_status === "dead" ? " has-error" : "");
+        const card = mkEl("div", "bp-notify-device-card" + (dev.last_status === "error" || dev.last_status === "dead" ? " has-error" : ""));
         card.setAttribute("data-testid", `notify-device-${dev.handle}`);
 
-        const top = document.createElement("div");
-        top.className = "bp-notify-device-top";
+        const top = mkEl("div", "bp-notify-device-top");
 
-        const nameWrap = document.createElement("div");
-        nameWrap.className = "bp-notify-device-name-wrap";
-        const nameEl = document.createElement("span");
-        nameEl.className = "bp-notify-device-name";
+        const nameWrap = mkEl("div", "bp-notify-device-name-wrap");
+        const nameEl = mkEl("span", "bp-notify-device-name");
         const displayName = displayDeviceName(dev.name, t);
         nameEl.textContent = displayName;
         nameEl.title = displayName;
 
-        const badges = document.createElement("div");
-        badges.className = "bp-notify-badges";
-        const platBadge = document.createElement("span");
-        platBadge.className = "bp-notify-badge";
+        const badges = mkEl("div", "bp-notify-badges");
+        const platBadge = mkEl("span", "bp-notify-badge");
         platBadge.textContent = dev.platform === "android"
           ? t("push.ui.platform.android", "Android")
           : t("push.ui.platform.ios", "iOS");
         const [eKey, eFb] = envKeyFor(dev.env);
-        const envBadge = document.createElement("span");
-        envBadge.className = "bp-notify-badge" + (dev.env === "sandbox" ? " warn" : "");
-        envBadge.textContent = t(eKey, eFb);
+        const envBadge = mkEl("span", "bp-notify-badge" + (dev.env === "sandbox" ? " warn" : ""), t(eKey, eFb));
         badges.append(platBadge, envBadge);
         nameWrap.append(nameEl, badges);
 
-        const muteBtn = document.createElement("button");
-        muteBtn.type = "button";
-        muteBtn.className = "bp-btn bp-notify-mute-btn";
+        const muteBtn = mkBtn("bp-btn bp-notify-mute-btn");
         muteBtn.textContent = dev.mute
           ? t("push.ui.device.unmute.btn", "Unmute")
           : t("push.ui.device.mute.btn", "Mute");
@@ -1998,10 +1750,9 @@ export class SettingsModal {
           void this.actNotify("notify-mute", `${dev.handle}=${dev.mute ? "off" : "on"}`);
         });
         top.append(nameWrap, muteBtn);
-        card.appendChild(top);
+        card.append(top);
 
-        const meta = document.createElement("div");
-        meta.className = "bp-notify-device-meta";
+        const meta = mkEl("div", "bp-notify-device-meta");
         const regStr = formatRelativeTime(dev.registered_at, nowSec, t);
         const [sKey, sFb] = statusKeyFor(dev.last_status);
         const lastStr = dev.last_at > 0
@@ -2012,41 +1763,31 @@ export class SettingsModal {
           : t("push.ui.device.last.none", "No pushes sent yet");
         const muteTag = dev.mute ? ` · ${t("push.ui.device.muted", "Muted")}` : "";
         meta.textContent = `${t("push.ui.device.registered", "Registered {time}", { time: regStr })} · ${lastStr}${muteTag}`;
-        card.appendChild(meta);
+        card.append(meta);
 
         if (dev.last_status === "error" || dev.last_status === "dead" || dev.last_raw_code) {
-          const errBox = document.createElement("div");
-          errBox.className = "bp-notify-device-err";
+          const errBox = mkEl("div", "bp-notify-device-err");
           const [ek, efb] = errorKeyForRawCode(dev.last_raw_code, dev.last_error_hint || dev.last_error);
-          const human = document.createElement("div");
-          human.className = "bp-notify-device-err-human";
-          human.textContent = t(ek, efb);
-          errBox.appendChild(human);
+          const human = mkEl("div", "bp-notify-device-err-human", t(ek, efb));
+          errBox.append(human);
           if (dev.last_raw_code) {
-            const raw = document.createElement("div");
-            raw.className = "bp-notify-device-err-raw";
-            raw.textContent = t("push.ui.err.code", "Code: {code}", { code: dev.last_raw_code });
-            errBox.appendChild(raw);
+            const raw = mkEl("div", "bp-notify-device-err-raw", t("push.ui.err.code", "Code: {code}", { code: dev.last_raw_code }));
+            errBox.append(raw);
           }
-          card.appendChild(errBox);
+          card.append(errBox);
         }
 
-        list.appendChild(card);
+        list.append(card);
       }
-      frag.appendChild(list);
+      frag.append(list);
     }
 
     // Test push controls
-    const testWrap = document.createElement("div");
-    testWrap.className = "bp-notify-test-wrap";
+    const testWrap = mkEl("div", "bp-notify-test-wrap");
 
-    const testBar = document.createElement("div");
-    testBar.className = "bp-notify-test-bar";
+    const testBar = mkEl("div", "bp-notify-test-bar");
 
-    const testBtn = document.createElement("button");
-    testBtn.type = "button";
-    testBtn.className = "bp-btn bp-btn-primary";
-    testBtn.setAttribute("data-testid", "notify-test-push-btn");
+    const testBtn = mkBtn("bp-btn bp-btn-primary", undefined, "notify-test-push-btn");
     testBtn.disabled = this.pushTestBusy || devices.length === 0;
     testBtn.textContent = this.pushTestBusy
       ? t("push.ui.test.sending", "Sending test…")
@@ -2054,41 +1795,34 @@ export class SettingsModal {
     testBtn.addEventListener("click", () => {
       void this.runPushTest(true);
     });
-    testBar.appendChild(testBtn);
+    testBar.append(testBtn);
 
     if (devices.length === 0) {
-      const why = document.createElement("span");
-      why.className = "bp-notify-test-reason";
-      why.setAttribute("data-testid", "notify-test-disabled-reason");
+      const why = mkEl("span", "bp-notify-test-reason", undefined, "notify-test-disabled-reason");
       why.textContent = t("push.ui.test.disabled.nodevices", "Register a phone first to send a test notification.");
-      testBar.appendChild(why);
+      testBar.append(why);
     }
-    testWrap.appendChild(testBar);
+    testWrap.append(testBar);
 
     if (this.pushTestError) {
-      const box = document.createElement("div");
-      box.className = "bp-notify-test-result bad";
-      box.textContent = this.pushTestError;
-      testWrap.appendChild(box);
+      const box = mkEl("div", "bp-notify-test-result bad", this.pushTestError);
+      testWrap.append(box);
     } else if (this.pushTestResult) {
       const res = this.pushTestResult;
-      const box = document.createElement("div");
-      box.className = "bp-notify-test-result " + (res.suppressed ? "warn" : res.failed > 0 ? "bad" : "ok");
+      const box = mkEl("div", "bp-notify-test-result " + (res.suppressed ? "warn" : res.failed > 0 ? "bad" : "ok"));
       box.setAttribute("data-testid", "notify-test-result");
       if (res.suppressed) {
-        const line = document.createElement("div");
+        const line = mkEl("div");
         line.textContent = t(
           "push.ui.test.suppressed",
           "Suppressed because you are active on desktop or web. Use Send anyway to bypass the hold.",
         );
-        const anyway = document.createElement("button");
-        anyway.type = "button";
-        anyway.className = "bp-btn";
+        const anyway = mkBtn("bp-btn");
         anyway.textContent = t("push.ui.test.anyway", "Send anyway");
         anyway.addEventListener("click", () => { void this.runPushTest(true); });
         box.append(line, anyway);
       } else {
-        const summary = document.createElement("div");
+        const summary = mkEl("div");
         if (res.sent > 0 && res.failed > 0) {
           summary.textContent = t("push.ui.test.mixed", "Test notification: {sent} delivered, {failed} failed.", { sent: res.sent, failed: res.failed });
         } else if (res.failed > 0) {
@@ -2096,10 +1830,9 @@ export class SettingsModal {
         } else {
           summary.textContent = t("push.ui.test.sent", "{count, plural, one {Test notification sent to # device.} other {Test notification sent to # devices.}}", { count: res.sent });
         }
-        box.appendChild(summary);
+        box.append(summary);
         for (const r of res.results) {
-          const item = document.createElement("div");
-          item.className = "bp-notify-test-device";
+          const item = mkEl("div", "bp-notify-test-device");
           const [sk, sfb] = statusKeyFor(r.status);
           let line = `${displayDeviceName(r.name, t)}: ${t(sk, sfb)}`;
           if (r.raw_code) {
@@ -2107,23 +1840,22 @@ export class SettingsModal {
             line += ` — ${t(ek, efb)} (${t("push.ui.err.code", "Code: {code}", { code: r.raw_code })})`;
           }
           item.textContent = line;
-          box.appendChild(item);
+          box.append(item);
         }
       }
-      testWrap.appendChild(box);
+      testWrap.append(box);
     }
-    frag.appendChild(testWrap);
+    frag.append(testWrap);
 
     // Time zone (settings search's `notifications-timezone`): dropped from this page by the push-clients rewrite, back here
-    const tzRow = document.createElement("label");
-    tzRow.className = "bp-settings-row";
+    const tzRow = mkEl("label", "bp-settings-row");
     tzRow.append(t("settings.timezone", "Time zone"), createTzDropdown({
       current: this.hubLimits.timeZone || "auto",
       options: [{value:"auto", label:this.getAutoTimezone(), offset:"", abbr:""}, ...buildTzOptions()],
       onSelect: async zone => { await this.saveHubLimit("person.tz", zone); this.renderPane(); },
     }));
     this.applyRowHighlight(tzRow, "notifications-timezone");
-    frag.appendChild(tzRow);
+    frag.append(tzRow);
   }
 
   private async loadLimits(): Promise<void> {
@@ -2206,51 +1938,34 @@ export class SettingsModal {
   }
 
   private renderLimitsPage(frag: DocumentFragment): void {
-    const sec = document.createElement("section");
-    sec.className = "bp-settings-section";
-    sec.setAttribute("data-testid", "settings-limits");
+    const sec = mkEl("section", "bp-settings-section", undefined, "settings-limits");
 
     if (!this.hasLimitsControl()) {
-      const row = document.createElement("div");
-      row.className = "bp-settings-row";
-      row.setAttribute("data-testid", "settings-limits-managed");
+      const row = mkEl("div", "bp-settings-row", undefined, "settings-limits-managed");
       this.applyRowHighlight(row, "accounts-budget");
-      const info = document.createElement("div");
-      info.className = "bp-settings-row-info";
-      const head = document.createElement("div");
-      head.className = "bp-settings-row-title";
-      head.textContent = "Managed on the hub";
-      const sub = document.createElement("div");
-      sub.className = "bp-settings-row-detail";
-      sub.textContent = "Default per-task budgets and unattended 5-hour/weekly usage stop thresholds are enforced by the hub. Set them in the Backplane desktop app under Settings → Threads and git.";
-      info.append(head, sub);
-      row.appendChild(info);
-      sec.appendChild(row);
-      frag.appendChild(sec);
+      const info = mkInfo("Managed on the hub", "Default per-task budgets and unattended 5-hour/weekly usage stop thresholds are enforced by the hub. Set them in the Backplane desktop app under Settings → Threads and git.");
+      row.append(info);
+      sec.append(row);
+      frag.append(sec);
       return;
     }
 
     if (this.limitsLoading) {
-      const loading = document.createElement("div");
-      loading.className = "bp-settings-empty";
-      loading.textContent = "Loading limits…";
-      sec.appendChild(loading);
-      frag.appendChild(sec);
+      const loading = mkEl("div", "bp-settings-empty", "Loading limits…");
+      sec.append(loading);
+      frag.append(sec);
       return;
     }
 
     if (this.limitsError) {
-      const err = document.createElement("div");
-      err.className = "bp-settings-notice bad";
-      const txt = document.createElement("div");
-      txt.className = "bp-settings-row-detail";
-      txt.textContent = this.limitsError;
-      err.appendChild(txt);
-      sec.appendChild(err);
+      const err = mkEl("div", "bp-settings-notice bad");
+      const txt = mkEl("div", "bp-settings-row-detail", this.limitsError);
+      err.append(txt);
+      sec.append(err);
     }
 
     const curBudget = (this.cb.onGetDefaultBudget?.() ?? this.hubLimits.budgetDefault ?? "").trim();
-    sec.appendChild(this.makeLimitRow({
+    sec.append(this.makeLimitRow({
       rowId: "accounts-budget",
       testIdPrefix: "settings-budget",
       title: "Default per-task budget (USD)",
@@ -2279,7 +1994,7 @@ export class SettingsModal {
     }));
 
     const cur5h = (this.cb.onGetQuotaStop5h?.() ?? this.hubLimits.quotaFiveHour ?? "").trim();
-    sec.appendChild(this.makeLimitRow({
+    sec.append(this.makeLimitRow({
       rowId: "accounts-quota-5h",
       testIdPrefix: "settings-quota-5h",
       title: "Unattended 5-hour usage stop (%)",
@@ -2308,7 +2023,7 @@ export class SettingsModal {
     }));
 
     const curWk = (this.cb.onGetQuotaStopWeekly?.() ?? this.hubLimits.quotaWeekly ?? "").trim();
-    sec.appendChild(this.makeLimitRow({
+    sec.append(this.makeLimitRow({
       rowId: "accounts-quota-weekly",
       testIdPrefix: "settings-quota-weekly",
       title: "Unattended weekly usage stop (%)",
@@ -2336,7 +2051,7 @@ export class SettingsModal {
       },
     }));
 
-    frag.appendChild(sec);
+    frag.append(sec);
   }
 
   private makeLimitRow(opts: {
@@ -2352,26 +2067,18 @@ export class SettingsModal {
     onDraft: (v: string) => void;
     onApply: (raw: string) => void;
   }): HTMLElement {
-    const row = document.createElement("div");
-    row.className = "bp-settings-row";
+    const row = mkEl("div", "bp-settings-row");
     this.applyRowHighlight(row, opts.rowId);
 
-    const info = document.createElement("div");
-    info.className = "bp-settings-row-info";
-    const title = document.createElement("div");
-    title.className = "bp-settings-row-title";
-    title.textContent = opts.title;
-    const detail = document.createElement("div");
-    detail.className = "bp-settings-row-detail" + (opts.error ? " bp-bad" : "");
-    detail.textContent = opts.error || opts.note;
+    const info = mkEl("div", "bp-settings-row-info");
+    const title = mkEl("div", "bp-settings-row-title", opts.title);
+    const detail = mkEl("div", "bp-settings-row-detail" + (opts.error ? " bp-bad" : ""), opts.error || opts.note);
     info.append(title, detail);
 
-    const controls = document.createElement("div");
-    controls.className = "bp-settings-limit-controls";
+    const controls = mkEl("div", "bp-settings-limit-controls");
 
-    const inputRow = document.createElement("div");
-    inputRow.className = "bp-settings-limit-input-row";
-    const input = document.createElement("input");
+    const inputRow = mkEl("div", "bp-settings-limit-input-row");
+    const input = mkEl("input");
     input.type = "text";
     input.className = "bp-settings-limit-input";
     input.placeholder = opts.placeholder;
@@ -2386,39 +2093,34 @@ export class SettingsModal {
       }
     });
 
-    const saveBtn = document.createElement("button");
-    saveBtn.type = "button";
-    saveBtn.className = "bp-chip";
+    const saveBtn = mkBtn("bp-chip");
     saveBtn.textContent = t("common.save", "Save");
     saveBtn.setAttribute("data-testid", `${opts.testIdPrefix}-save`);
     saveBtn.addEventListener("click", () => opts.onApply(input.value));
     inputRow.append(input, saveBtn);
 
-    const chips = document.createElement("div");
-    chips.className = "bp-chip-group";
+    const chips = mkEl("div", "bp-chip-group");
     chips.setAttribute("role", "group");
     chips.setAttribute("aria-label", opts.title);
 
-    const offBtn = document.createElement("button");
-    offBtn.type = "button";
+    const offBtn = mkBtn("");
     const isOff = opts.current === "";
     offBtn.className = "bp-chip" + (isOff ? " active" : "");
     offBtn.textContent = "Off";
     offBtn.setAttribute("aria-pressed", isOff ? "true" : "false");
     offBtn.setAttribute("data-testid", `${opts.testIdPrefix}-off`);
     offBtn.addEventListener("click", () => opts.onApply(""));
-    chips.appendChild(offBtn);
+    chips.append(offBtn);
 
     for (const preset of opts.presets) {
-      const btn = document.createElement("button");
-      btn.type = "button";
+      const btn = mkBtn("");
       const active = opts.current === preset.value;
       btn.className = "bp-chip" + (active ? " active" : "");
       btn.textContent = preset.label;
       btn.setAttribute("aria-pressed", active ? "true" : "false");
       btn.setAttribute("data-testid", `${opts.testIdPrefix}-${preset.value}`);
       btn.addEventListener("click", () => opts.onApply(preset.value));
-      chips.appendChild(btn);
+      chips.append(btn);
     }
 
     controls.append(inputRow, chips);
@@ -2435,36 +2137,23 @@ export class SettingsModal {
     onToggle: (next: boolean) => void,
     extraEl?: HTMLElement,
   ): HTMLElement {
-    const row = document.createElement("div");
-    row.className = "bp-settings-row";
+    const row = mkEl("div", "bp-settings-row");
     this.applyRowHighlight(row, rowId);
 
-    const info = document.createElement("div");
-    info.className = "bp-settings-row-info";
-    const title = document.createElement("div");
-    title.className = "bp-settings-row-title";
-    title.textContent = titleText;
-    const detail = document.createElement("div");
-    detail.className = "bp-settings-row-detail";
-    detail.textContent = detailText;
-    info.append(title, detail);
+    const info = mkInfo(titleText, detailText);
 
-    const ctrl = document.createElement("div");
-    ctrl.className = "bp-settings-switch-wrap";
-    if (extraEl) ctrl.appendChild(extraEl);
+    const ctrl = mkEl("div", "bp-settings-switch-wrap");
+    if (extraEl) ctrl.append(extraEl);
 
-    const sw = document.createElement("button");
-    sw.type = "button";
-    sw.className = "bp-switch" + (checked ? " on" : "");
+    const sw = mkBtn("bp-switch" + (checked ? " on" : ""));
     sw.setAttribute("role", "switch");
     sw.setAttribute("aria-checked", checked ? "true" : "false");
     sw.setAttribute("aria-label", titleText);
     sw.setAttribute("data-testid", `${testIdPrefix}-switch`);
-    const thumb = document.createElement("span");
-    thumb.className = "bp-switch-thumb";
-    sw.appendChild(thumb);
+    const thumb = mkEl("span", "bp-switch-thumb");
+    sw.append(thumb);
     sw.addEventListener("click", () => onToggle(!checked));
-    ctrl.appendChild(sw);
+    ctrl.append(sw);
 
     row.append(info, ctrl);
     return row;
@@ -2479,35 +2168,24 @@ export class SettingsModal {
     rowId: string,
     onPick: (value: string) => void,
   ): HTMLElement {
-    const row = document.createElement("div");
-    row.className = "bp-settings-row";
+    const row = mkEl("div", "bp-settings-row");
     this.applyRowHighlight(row, rowId);
 
-    const info = document.createElement("div");
-    info.className = "bp-settings-row-info";
-    const title = document.createElement("div");
-    title.className = "bp-settings-row-title";
-    title.textContent = titleText;
-    const detail = document.createElement("div");
-    detail.className = "bp-settings-row-detail";
-    detail.textContent = detailText;
-    info.append(title, detail);
+    const info = mkInfo(titleText, detailText);
 
-    const group = document.createElement("div");
-    group.className = "bp-chip-group";
+    const group = mkEl("div", "bp-chip-group");
     group.setAttribute("role", "group");
     group.setAttribute("aria-label", titleText);
 
     for (const opt of options) {
-      const btn = document.createElement("button");
-      btn.type = "button";
+      const btn = mkBtn("");
       const active = opt.value === current;
       btn.className = "bp-chip" + (active ? " active" : "");
       btn.textContent = opt.label;
       btn.setAttribute("aria-pressed", active ? "true" : "false");
       btn.setAttribute("data-testid", `${testIdPrefix}-${opt.value}`);
       btn.addEventListener("click", () => onPick(opt.value));
-      group.appendChild(btn);
+      group.append(btn);
     }
 
     row.append(info, group);
@@ -2535,9 +2213,7 @@ export class SettingsModal {
   }
 
   private renderFocusSettingsPage(frag: DocumentFragment): void {
-    const sec = document.createElement("div");
-    sec.className = "bp-settings-section";
-    sec.setAttribute("data-testid", "settings-executive-focus");
+    const sec = mkEl("div", "bp-settings-section", undefined, "settings-executive-focus");
 
     const addToggleRow = (
       rowId: string,
@@ -2547,24 +2223,13 @@ export class SettingsModal {
       options: Array<[string, string]>,
       current: string,
     ) => {
-      const row = document.createElement("div");
-      row.className = "bp-settings-row";
+      const row = mkEl("div", "bp-settings-row");
       row.setAttribute("data-setting-row", rowId);
-      const info = document.createElement("div");
-      info.className = "bp-settings-row-info";
-      const ttl = document.createElement("div");
-      ttl.className = "bp-settings-row-title";
-      ttl.textContent = title;
-      const det = document.createElement("div");
-      det.className = "bp-settings-row-detail";
-      det.textContent = detail;
-      info.append(ttl, det);
+      const info = mkInfo(title, detail);
 
-      const group = document.createElement("div");
-      group.className = "bp-chip-group";
+      const group = mkEl("div", "bp-chip-group");
       for (const [val, lbl] of options) {
-        const btn = document.createElement("button");
-        btn.type = "button";
+        const btn = mkBtn("");
         const isActive = current === val;
         btn.className = "bp-chip" + (isActive ? " active" : "");
         btn.setAttribute("aria-pressed", isActive ? "true" : "false");
@@ -2575,10 +2240,10 @@ export class SettingsModal {
           this.focusSettings = await this.cb.onSetFocusSetting(settingKey, val);
           if (this.openState && this.activePage === "agents") this.renderPane();
         });
-        group.appendChild(btn);
+        group.append(btn);
       }
       row.append(info, group);
-      sec.appendChild(row);
+      sec.append(row);
     };
 
     addToggleRow(
@@ -2608,7 +2273,7 @@ export class SettingsModal {
         this.focusSettings.soloCalendar ? "on" : "off",
       );
     }
-    frag.appendChild(sec);
+    frag.append(sec);
   }
 
   /** The accounts panel, made once (its element is kept across redraws, so a code being pasted is never wiped) and read when first shown. */
@@ -2635,20 +2300,14 @@ export class SettingsModal {
   private renderEnterpriseCard(sec: HTMLElement): void {
     if (!this.cb.onLoadEnterprise) return;
     const st = this.enterpriseStatus;
-    const row = document.createElement("div");
-    row.className = "bp-settings-row";
-    row.setAttribute("data-testid", "settings-enterprise-card");
+    const row = mkEl("div", "bp-settings-row", undefined, "settings-enterprise-card");
 
-    const info = document.createElement("div");
-    info.className = "bp-settings-row-info";
+    const info = mkEl("div", "bp-settings-row-info");
 
-    const titleRow = document.createElement("div");
-    titleRow.className = "bp-settings-row-title-wrap";
-    const title = document.createElement("span");
-    title.className = "bp-settings-row-title";
-    title.textContent = t("enterprise.title", "Backplane Enterprise");
+    const titleRow = mkEl("div", "bp-settings-row-title-wrap");
+    const title = mkEl("span", "bp-settings-row-title", t("enterprise.title", "Backplane Enterprise"));
 
-    const pill = document.createElement("span");
+    const pill = mkEl("span");
     if (st?.connected) {
       const expired = st.connection_status === "expired";
       pill.className = "bp-status-pill " + (expired ? "bad" : "ok");
@@ -2660,15 +2319,13 @@ export class SettingsModal {
       pill.textContent = t("enterprise.status.disconnected", "Not signed in");
     }
     titleRow.append(title, pill);
-    info.appendChild(titleRow);
+    info.append(titleRow);
 
-    const detail = document.createElement("div");
-    detail.className = "bp-settings-row-detail";
+    const detail = mkEl("div", "bp-settings-row-detail");
     const rhView = st?.connected
       ? formatRemoteHubStatus(st.remote_hub, {
           cloudVm: t("enterprise.remote.cloud.vm", "Cloud VM"),
           online: t("enterprise.remote.online", "Online"),
-          offline: t("enterprise.remote.offline", "Offline"),
           configured: t("enterprise.remote.configured", "Configured"),
         })
       : null;
@@ -2685,27 +2342,16 @@ export class SettingsModal {
         "Sign in and manage Backplane Cloud credentials in the Backplane desktop app under Settings → Enterprise.",
       );
     }
-    info.appendChild(detail);
+    info.append(detail);
 
     const cpView = st?.connected ? formatCloudProgress(st.cloudProgress ?? st.cloud_progress) : null;
     if (cpView) {
-      const stepEl = document.createElement("div");
-      stepEl.className = "bp-settings-row-detail" + (cpView.isFailed ? " bp-bad" : "");
+      const stepEl = mkEl("div", "bp-settings-row-detail" + (cpView.isFailed ? " bp-bad" : ""));
       stepEl.setAttribute("data-testid", "enterprise-cloud-progress");
-      const summary = cpView.steps
-        .map((s) => {
-          const mark = s.state === "done" ? "✓" : s.state === "active" ? "●" : s.state === "failed" ? "!" : "○";
-          return `${mark} ${trs(s.label)}`;
-        })
-        .join("  →  ");
-      stepEl.textContent = cpView.elapsedLabel ? `${summary} (${cpView.elapsedLabel})` : summary;
-      info.appendChild(stepEl);
-      if (cpView.error) {
-        const errEl = document.createElement("div");
-        errEl.className = "bp-settings-row-detail bp-bad";
-        errEl.textContent = trs(cpView.error);
-        info.appendChild(errEl);
-      }
+      const marks = { done: "✓", active: "●", failed: "!", todo: "○" };
+      const sum = cpView.steps.map((s) => `${marks[s.state]} ${trs(s.label)}`).join(" → ");
+      stepEl.textContent = (cpView.elapsedLabel ? `${sum} (${cpView.elapsedLabel})` : sum) + (cpView.error ? ` — ${trs(cpView.error)}` : "");
+      info.append(stepEl);
     }
 
     let linkView: ReturnType<typeof formatEnterpriseAutolink> = null;
@@ -2722,27 +2368,21 @@ export class SettingsModal {
         error: t("enterprise.autolink.error"),
       });
       if (view) {
-        const alEl = document.createElement("div");
-        alEl.className = "bp-settings-row-detail" + (view.tone === "bad" ? " bp-bad" : "");
+        const alEl = mkEl("div", "bp-settings-row-detail" + (view.tone === "bad" ? " bp-bad" : ""));
         alEl.setAttribute("data-testid", "enterprise-autolink-status");
         alEl.textContent = view.text;
-        info.appendChild(alEl);
+        info.append(alEl);
       }
     }
 
     if (this.enterpriseMsg) {
-      const msg = document.createElement("div");
-      msg.className = "bp-settings-row-detail" + (this.enterpriseMsg.bad ? " bp-bad" : "");
-      msg.textContent = this.enterpriseMsg.text;
-      info.appendChild(msg);
+      const msg = mkEl("div", "bp-settings-row-detail" + (this.enterpriseMsg.bad ? " bp-bad" : ""), this.enterpriseMsg.text);
+      info.append(msg);
     }
 
-    const btns = document.createElement("div");
-    btns.className = "bp-set-btns";
+    const btns = mkEl("div", "bp-set-btns");
     if (st?.connected && this.cb.onSyncEnterprise) {
-      const syncBtn = document.createElement("button");
-      syncBtn.type = "button";
-      syncBtn.className = "bp-link-btn primary";
+      const syncBtn = mkBtn("bp-link-btn primary");
       syncBtn.disabled = this.enterpriseBusy;
       syncBtn.setAttribute("data-testid", "enterprise-sync-now");
       syncBtn.textContent = t("enterprise.sync.now", "Sync settings now");
@@ -2772,12 +2412,10 @@ export class SettingsModal {
             if (this.openState && this.activePage === "enterprise") this.renderPane();
           });
       });
-      btns.appendChild(syncBtn);
+      btns.append(syncBtn);
       // this desktop's link: Unlink, and Link (after an unlink) or Reconnect, as the desktop app offers them
       const linkBtn = (testid: string, label: string, link: boolean): void => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "bp-link-btn";
+        const b = mkBtn("bp-link-btn");
         b.disabled = this.enterpriseBusy;
         b.setAttribute("data-testid", testid);
         if (this.enterpriseBusy && link) {
@@ -2802,7 +2440,7 @@ export class SettingsModal {
               if (this.openState && this.activePage === "enterprise") this.renderPane();
             });
         });
-        btns.appendChild(b);
+        btns.append(b);
       };
       if (linkView && this.cb.onEnterpriseLink) {
         if (linkView.canReconnect) {
@@ -2811,9 +2449,7 @@ export class SettingsModal {
         if (linkView.canUnlink) linkBtn("enterprise-autolink-unlink", t("enterprise.autolink.unlink"), false);
       }
       if (rhView?.canWake) {
-        const wakeBtn = document.createElement("button");
-        wakeBtn.type = "button";
-        wakeBtn.className = "bp-link-btn";
+        const wakeBtn = mkBtn("bp-link-btn");
         wakeBtn.disabled = this.enterpriseBusy;
         wakeBtn.setAttribute("data-testid", "enterprise-remote-wake");
         wakeBtn.textContent = trs(rhView.isSleeping ? "Wake Cloud Hub" : "Reconnect Cloud Hub");
@@ -2827,114 +2463,82 @@ export class SettingsModal {
             if (this.openState && this.activePage === "enterprise") this.renderPane();
           });
         });
-        btns.appendChild(wakeBtn);
+        btns.append(wakeBtn);
       }
     } else {
-      const link = document.createElement("a");
-      link.className = "bp-link-btn";
+      const link = mkEl("a", "bp-link-btn");
       link.href = "backplane://settings/enterprise";
       link.setAttribute("data-testid", "enterprise-open-accounts");
       link.textContent = "Open in desktop app";
-      btns.appendChild(link);
+      btns.append(link);
     }
 
     row.append(info, btns);
-    sec.appendChild(row);
+    sec.append(row);
   }
 
   private renderProvidersPage(frag: DocumentFragment): void {
     const noProvider = this.cb.onGetNoProvider?.() ?? null;
-    const sec = document.createElement("section");
-    sec.className = "bp-settings-section";
-    sec.setAttribute("data-testid", "settings-providers");
+    const sec = mkEl("section", "bp-settings-section", undefined, "settings-providers");
     const accounts = this.accountsPanelFor();
 
     if (accounts) {
       if (noProvider || this.forceProviders) {
-        const notice = document.createElement("div");
-        notice.className = "bp-settings-notice warn";
+        const notice = mkEl("div", "bp-settings-notice warn");
         this.applyRowHighlight(notice, "accounts-providers");
-        const info = document.createElement("div");
-        info.className = "bp-settings-row-info";
-        const head = document.createElement("div");
-        head.className = "bp-settings-row-title";
-        head.textContent = noProvider ? trs(noProvider.head) : t("provider.notice.head", "No AI provider connected");
-        const sub = document.createElement("div");
-        sub.className = "bp-settings-row-detail";
-        sub.textContent = t("web.accounts.below", "Sign in to a provider below: the sign-in opens in this browser.");
-        info.append(head, sub);
-        notice.appendChild(info);
-        sec.appendChild(notice);
+        const info = mkInfo(noProvider ? trs(noProvider.head) : t("provider.notice.head", "No AI provider connected"), t("web.accounts.below", "Sign in to a provider below: the sign-in opens in this browser."));
+        notice.append(info);
+        sec.append(notice);
       }
-      sec.appendChild(accounts.root);
+      sec.append(accounts.root);
     } else if (noProvider || this.forceProviders) {
-      const notice = document.createElement("div");
-      notice.className = "bp-settings-notice warn";
+      const notice = mkEl("div", "bp-settings-notice warn");
       this.applyRowHighlight(notice, "accounts-providers");
-      const info = document.createElement("div");
-      info.className = "bp-settings-row-info";
-      const head = document.createElement("div");
-      head.className = "bp-settings-row-title";
-      head.textContent = noProvider ? trs(noProvider.head) : t("provider.notice.head", "No AI provider connected");
-      const sub = document.createElement("div");
-      sub.className = "bp-settings-row-detail";
+      const info = mkEl("div", "bp-settings-row-info");
+      const head = mkEl("div", "bp-settings-row-title", noProvider ? trs(noProvider.head) : t("provider.notice.head", "No AI provider connected"));
+      const sub = mkEl("div", "bp-settings-row-detail");
       sub.textContent = t(
         "web.settings.providers.browser",
         "Connect a provider in the Backplane desktop or mobile app under Settings → Accounts.",
       );
       info.append(head, sub);
 
-      const btns = document.createElement("div");
-      btns.className = "bp-set-btns";
-      const link = document.createElement("a");
-      link.className = "bp-link-btn primary";
+      const btns = mkEl("div", "bp-set-btns");
+      const link = mkEl("a", "bp-link-btn primary");
       link.href = noProvider?.url || "backplane://settings/accounts";
       link.setAttribute("data-testid", "settings-open-accounts");
       link.textContent = noProvider ? trs(noProvider.button) : t("provider.notice.button", "Open Settings → Accounts");
-      btns.appendChild(link);
+      btns.append(link);
       notice.append(info, btns);
-      sec.appendChild(notice);
+      sec.append(notice);
     } else {
-      const row = document.createElement("div");
-      row.className = "bp-settings-row";
+      const row = mkEl("div", "bp-settings-row");
       this.applyRowHighlight(row, "accounts-providers");
-      const info = document.createElement("div");
-      info.className = "bp-settings-row-info";
-      const titleRow = document.createElement("div");
-      titleRow.className = "bp-settings-row-title-wrap";
-      const title = document.createElement("span");
-      title.className = "bp-settings-row-title";
-      title.textContent = "Provider connections";
-      const pill = document.createElement("span");
-      pill.className = "bp-status-pill ok";
-      pill.textContent = t("gpui.acct.connected", "Connected");
+      const info = mkEl("div", "bp-settings-row-info");
+      const titleRow = mkEl("div", "bp-settings-row-title-wrap");
+      const title = mkEl("span", "bp-settings-row-title", "Provider connections");
+      const pill = mkEl("span", "bp-status-pill ok", t("gpui.acct.connected", "Connected"));
       titleRow.append(title, pill);
 
-      const detail = document.createElement("div");
-      detail.className = "bp-settings-row-detail";
-      detail.textContent = "Provider sign-ins, fallback order, API keys, and usage limits are managed in the Backplane desktop or mobile app.";
+      const detail = mkEl("div", "bp-settings-row-detail", "Provider sign-ins, fallback order, API keys, and usage limits are managed in the Backplane desktop or mobile app.");
       info.append(titleRow, detail);
 
-      const btns = document.createElement("div");
-      btns.className = "bp-set-btns";
-      const link = document.createElement("a");
-      link.className = "bp-link-btn";
+      const btns = mkEl("div", "bp-set-btns");
+      const link = mkEl("a", "bp-link-btn");
       link.href = "backplane://settings/accounts";
       link.setAttribute("data-testid", "settings-open-accounts");
       link.textContent = t("provider.notice.button", "Open Settings → Accounts");
-      btns.appendChild(link);
+      btns.append(link);
       row.append(info, btns);
-      sec.appendChild(row);
+      sec.append(row);
     }
 
-    frag.appendChild(sec);
+    frag.append(sec);
   }
 
   private renderPermissionsPage(frag: DocumentFragment): void {
-    const sec = document.createElement("div");
-    sec.className = "bp-settings-section";
-    sec.setAttribute("data-testid", "settings-permissions-grants");
-    sec.appendChild(
+    const sec = mkEl("div", "bp-settings-section", undefined, "settings-permissions-grants");
+    sec.append(
       renderPermissionsGrants(this.approvalGrants, {
         onRevoke: async (id) => {
           if (!this.cb.onRevokeApprovalGrant) return;
@@ -2943,7 +2547,7 @@ export class SettingsModal {
         },
       }),
     );
-    frag.appendChild(sec);
+    frag.append(sec);
   }
 
   private renderDevicesPage(frag: DocumentFragment, onlyRows?: Set<string>): void {
@@ -2952,27 +2556,15 @@ export class SettingsModal {
 
     if (showSelf) {
       // This browser (session logout)
-      const selfHead = document.createElement("div");
-      selfHead.className = "bp-settings-subhead";
-      selfHead.textContent = "This browser";
-      frag.appendChild(selfHead);
+      const selfHead = mkEl("div", "bp-settings-subhead", "This browser");
+      frag.append(selfHead);
 
-      const selfRow = document.createElement("div");
-      selfRow.className = "bp-settings-row";
+      const selfRow = mkEl("div", "bp-settings-row");
       this.applyRowHighlight(selfRow, "machines-this-browser");
-      const selfInfo = document.createElement("div");
-      selfInfo.className = "bp-settings-row-info";
-      const selfTitle = document.createElement("div");
-      selfTitle.className = "bp-settings-row-title";
-      selfTitle.textContent = "Browser session";
-      const selfDetail = document.createElement("div");
-      selfDetail.className = "bp-settings-row-detail";
-      selfDetail.textContent = "Sign out and revoke this browser's session cookie.";
-      selfInfo.append(selfTitle, selfDetail);
+      const selfInfo = mkInfo("Browser session", "Sign out and revoke this browser's session cookie.");
+      const selfDetail = selfInfo.lastElementChild as HTMLElement;
 
-      const logoutBtn = document.createElement("button");
-      logoutBtn.type = "button";
-      logoutBtn.className = "primary stop";
+      const logoutBtn = mkBtn("primary stop");
       logoutBtn.textContent = t("agy.signout", "Sign out");
       logoutBtn.setAttribute("data-testid", "logout-btn");
       logoutBtn.addEventListener("click", () => {
@@ -2985,34 +2577,27 @@ export class SettingsModal {
         });
       });
       selfRow.append(selfInfo, logoutBtn);
-      frag.appendChild(selfRow);
+      frag.append(selfRow);
     }
 
     if (!showPaired) return;
 
     // Paired devices from hub
-    const devHead = document.createElement("div");
-    devHead.className = "bp-settings-subhead";
-    devHead.textContent = "Paired devices";
+    const devHead = mkEl("div", "bp-settings-subhead", "Paired devices");
     this.applyRowHighlight(devHead, "machines-paired");
-    frag.appendChild(devHead);
+    frag.append(devHead);
 
     if (this.devicesLoading) {
-      const loading = document.createElement("div");
-      loading.className = "bp-settings-empty";
-      loading.textContent = "Loading paired devices…";
-      frag.appendChild(loading);
+      const loading = mkEl("div", "bp-settings-empty", "Loading paired devices…");
+      frag.append(loading);
       return;
     }
 
     if (this.devicesError) {
-      const err = document.createElement("div");
-      err.className = "bp-settings-notice bad";
-      const txt = document.createElement("div");
-      txt.className = "bp-settings-row-detail";
-      txt.textContent = this.devicesError;
-      err.appendChild(txt);
-      frag.appendChild(err);
+      const err = mkEl("div", "bp-settings-notice bad");
+      const txt = mkEl("div", "bp-settings-row-detail", this.devicesError);
+      err.append(txt);
+      frag.append(err);
       return;
     }
 
@@ -3021,47 +2606,38 @@ export class SettingsModal {
       : this.devicesRows.filter((r) => onlyRows.has(r.title || r.head || ""));
 
     if (visibleDevices.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "bp-settings-empty";
-      empty.textContent = "No paired devices listed.";
-      frag.appendChild(empty);
+      const empty = mkEl("div", "bp-settings-empty", "No paired devices listed.");
+      frag.append(empty);
     } else {
       for (const r of visibleDevices) {
-        const rowEl = document.createElement("div");
-        rowEl.className = "bp-settings-row";
+        const rowEl = mkEl("div", "bp-settings-row");
         const devTitle = r.title || r.head || "";
         if (devTitle) this.applyRowHighlight(rowEl, `devices-row-${settingRowSlug(devTitle)}`);
 
-        const info = document.createElement("div");
-        info.className = "bp-settings-row-info";
-        const titleWrap = document.createElement("div");
-        titleWrap.className = "bp-settings-row-title-wrap";
-        const lbl = document.createElement("span");
-        lbl.className = "bp-settings-row-title";
-        lbl.textContent = r.title || r.head || "";
-        titleWrap.appendChild(lbl);
+        const info = mkEl("div", "bp-settings-row-info");
+        const titleWrap = mkEl("div", "bp-settings-row-title-wrap");
+        const lbl = mkEl("span", "bp-settings-row-title", r.title || r.head || "");
+        titleWrap.append(lbl);
 
         const detailText = r.detail || r.text || "";
         if (detailText) {
-          const pill = document.createElement("span");
+          const pill = mkEl("span");
           const low = detailText.toLowerCase();
           pill.className = "bp-status-pill " + (low.includes("this browser") ? "accent" : "neutral");
           pill.textContent = detailText;
-          titleWrap.appendChild(pill);
+          titleWrap.append(pill);
         }
-        info.appendChild(titleWrap);
+        info.append(titleWrap);
         if (r.costCard) {
           const cc = renderCloudCostCard(r.costCard, { showButtons: false });
-          if (cc) info.appendChild(cc);
+          if (cc) info.append(cc);
         }
-        rowEl.appendChild(info);
+        rowEl.append(info);
 
         if (r.buttons?.length) {
-          const btns = document.createElement("div");
-          btns.className = "bp-set-btns";
+          const btns = mkEl("div", "bp-set-btns");
           for (const b of r.buttons) {
-            const btn = document.createElement("button");
-            btn.type = "button";
+            const btn = mkBtn("");
             if (b.primary) btn.className = "primary";
             if (b.danger) btn.className = "primary stop";
             btn.textContent = b.label || t("common.remove", "Remove");
@@ -3069,41 +2645,34 @@ export class SettingsModal {
               btn.disabled = true;
               void this.cb.onDevicesAct(b.action, b.value).finally(() => { void this.refresh(); });
             });
-            btns.appendChild(btn);
+            btns.append(btn);
           }
-          rowEl.appendChild(btns);
+          rowEl.append(btns);
         }
-        frag.appendChild(rowEl);
+        frag.append(rowEl);
       }
     }
 
     if (!onlyRows) {
-      const note = document.createElement("div");
-      note.className = "bp-settings-footnote";
-      note.textContent = "Pair new browsers or phones, configure Tailscale HTTPS forwarding, or revoke access in desktop or mobile Settings → Devices.";
-      frag.appendChild(note);
+      const note = mkEl("div", "bp-settings-footnote", "Pair new browsers or phones, configure Tailscale HTTPS forwarding, or revoke access in desktop or mobile Settings → Devices.");
+      frag.append(note);
     }
   }
 
   private renderRingPage(frag: DocumentFragment): void {
-    const sec = document.createElement("section");
-    sec.className = "bp-settings-section";
-    sec.setAttribute("data-testid", "settings-ring");
+    const sec = mkEl("section", "bp-settings-section", undefined, "settings-ring");
     this.applyRowHighlight(sec, "voice-recordings");
 
     if (!this.cb.onRingList || !(this.cb.hasRing?.() ?? false)) {
-      const empty = document.createElement("div");
-      empty.className = "bp-settings-empty";
-      empty.textContent = "No voice recordings yet. Microphone and speech-to-text settings are managed in the desktop app.";
-      sec.appendChild(empty);
-      frag.appendChild(sec);
+      const empty = mkEl("div", "bp-settings-empty", "No voice recordings yet. Microphone and speech-to-text settings are managed in the desktop app.");
+      sec.append(empty);
+      frag.append(sec);
       return;
     }
 
     // the search: what was said, sent on Enter or Search
-    const bar = document.createElement("form");
-    bar.className = "bp-ring-search";
-    const input = document.createElement("input");
+    const bar = mkEl("form", "bp-ring-search");
+    const input = mkEl("input");
     input.type = "search";
     input.className = "bp-ring-search-input";
     input.placeholder = t("ring.search.what.you.said", "Search what you said");
@@ -3111,111 +2680,94 @@ export class SettingsModal {
     input.setAttribute("data-testid", "ring-search");
     input.value = this.ringDraft;
     input.addEventListener("input", () => { this.ringDraft = input.value; });
-    const go = document.createElement("button");
+    const go = mkEl("button");
     go.type = "submit";
     go.className = "primary";
     go.textContent = t("common.search", "Search");
     bar.append(input, go);
     if (this.ringQuery) {
-      const all = document.createElement("button");
-      all.type = "button";
-      all.className = "bp-btn-ghost";
+      const all = mkBtn("bp-btn-ghost");
       all.textContent = t("ring.show.all", "Show all");
       all.addEventListener("click", () => {
         this.ringDraft = "";
         this.ringQuery = "";
         void this.loadRing();
       });
-      bar.appendChild(all);
+      bar.append(all);
     }
     bar.addEventListener("submit", (e) => {
       e.preventDefault();
       this.ringQuery = this.ringDraft.trim();
       void this.loadRing();
     });
-    sec.appendChild(bar);
+    sec.append(bar);
 
-    const err = document.createElement("div");
-    err.className = "bp-settings-notice bad" + (this.ringError ? "" : " bp-hidden");
+    const err = mkEl("div", "bp-settings-notice bad" + (this.ringError ? "" : " bp-hidden"));
     err.setAttribute("data-testid", "ring-error");
     err.textContent = this.ringError;
-    sec.appendChild(err);
+    sec.append(err);
     this.ringErrorEl = err;
 
-    const count = document.createElement("div");
-    count.className = "bp-ring-count";
-    count.setAttribute("data-testid", "ring-count");
+    const count = mkEl("div", "bp-ring-count", undefined, "ring-count");
     count.textContent = this.ringCountLine();
-    sec.appendChild(count);
+    sec.append(count);
     this.ringCountEl = count;
 
     this.ringRows.clear();
     this.ringShownQuery = this.ringQuery;
-    for (const n of this.ringList.notes) sec.appendChild(this.renderRingNote(n));
-    const foot = document.createElement("div");
-    foot.className = "bp-settings-footnote";
-    foot.textContent = "Microphone and speech-to-text settings are managed in the desktop app.";
-    sec.appendChild(foot);
-    frag.appendChild(sec);
+    for (const n of this.ringList.notes) sec.append(this.renderRingNote(n));
+    const foot = mkEl("div", "bp-settings-footnote", "Microphone and speech-to-text settings are managed in the desktop app.");
+    sec.append(foot);
+    frag.append(sec);
   }
 
   private renderRingNote(n: RingNote): HTMLElement {
-    const row = document.createElement("div");
-    row.className = "bp-ring-note" + (n.state === "failed" ? " bad" : "");
+    const row = mkEl("div", "bp-ring-note" + (n.state === "failed" ? " bad" : ""));
     row.setAttribute("data-testid", `ring-note-${n.id}`);
 
-    const head = document.createElement("div");
-    head.className = "bp-ring-note-head";
-    const when = document.createElement("span");
-    when.className = "bp-settings-row-title";
+    const head = mkEl("div", "bp-ring-note-head");
+    const when = mkEl("span", "bp-settings-row-title");
     const said = n.said > 0 ? new Date(n.said * 1000).toLocaleString(getLocale(), { dateStyle: "medium", timeStyle: "short" }) : "";
     when.textContent = [said, n.gesture].filter(Boolean).join(" · ");
-    const state = document.createElement("span");
+    const state = mkEl("span");
     head.append(when, state);
-    const words = document.createElement("div");
-    const meta = document.createElement("div");
-    meta.className = "bp-settings-row-detail";
+    const words = mkEl("div");
+    const meta = mkEl("div", "bp-settings-row-detail");
     const hear: HTMLButtonElement[] = [];
 
-    const acts = document.createElement("div");
-    acts.className = "bp-ring-acts";
+    const acts = mkEl("div", "bp-ring-acts");
     const src = ringAudioPath(n.play);
     if (src) {
-      const audio = document.createElement("audio");
-      audio.className = "bp-ring-audio";
+      const audio = mkEl("audio", "bp-ring-audio");
       audio.controls = true;
       audio.preload = "none";
       audio.src = src;
       audio.setAttribute("data-testid", `ring-audio-${n.id}`);
-      acts.appendChild(audio);
+      acts.append(audio);
       for (const [engine, label] of [
         ["local", t("ring.hear.again.local", "Hear again (local)")],
         ["openai", t("ring.hear.again.openai", "Hear again (OpenAI)")],
       ] as const) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "bp-btn-ghost";
+        const b = mkBtn("bp-btn-ghost");
         b.textContent = label;
         b.setAttribute("data-testid", `ring-hear-${engine}-${n.id}`);
         hear.push(b);
         b.addEventListener("click", () => { void this.hearRing(n.id, engine); });
-        acts.appendChild(b);
+        acts.append(b);
       }
     }
     if (n.thread && this.cb.onOpenThread) {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "bp-btn-ghost";
+      const b = mkBtn("bp-btn-ghost");
       b.textContent = t("ring.what.happened", "What happened");
       b.addEventListener("click", () => {
         this.close();
         this.cb.onOpenThread?.(n.thread);
       });
-      acts.appendChild(b);
+      acts.append(b);
     }
 
     row.append(head, words, meta);
-    if (acts.childElementCount > 0) row.appendChild(acts);
+    if (acts.childElementCount > 0) row.append(acts);
     this.ringRows.set(n.id, { state, words, meta, hear });
     this.fillRingNote(n);
     return row;
@@ -3224,34 +2776,25 @@ export class SettingsModal {
   private renderHomePage(frag: DocumentFragment): void {
     if (this.cb.machineSetup?.allowed()) {
       this.ownerSetup ??= new MachineSetup(this.cb.machineSetup);
-      frag.appendChild(this.ownerSetup.root);
+      frag.append(this.ownerSetup.root);
       return;
     }
     const home = this.cb.onGetHome?.() ?? null;
-    const sec = document.createElement("section");
-    sec.className = "bp-settings-section";
-    sec.setAttribute("data-testid", "settings-home");
+    const sec = mkEl("section", "bp-settings-section", undefined, "settings-home");
     const view = machinesView(home, this.cb.onGetHubName?.() ?? "", (key, fallback, args) => t(key, fallback, args));
 
     if (!view) {
-      const empty = document.createElement("div");
-      empty.className = "bp-settings-empty";
-      empty.textContent = t("web.machines.none", "This hub did not say where Uberbot runs. Update Backplane on the computer it runs on.");
-      sec.appendChild(empty);
-      frag.appendChild(sec);
+      const empty = mkEl("div", "bp-settings-empty", t("web.machines.none", "This hub did not say where Uberbot runs. Update Backplane on the computer it runs on."));
+      sec.append(empty);
+      frag.append(sec);
       return;
     }
-    const el = (tag: string, cls: string, text = ""): HTMLElement => {
-      const n = document.createElement(tag);
-      n.className = cls;
-      if (text) n.textContent = text;
-      return n;
-    };
+    const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text = "") => mkEl(tag, cls, text || undefined);
     const pill = (text: string, tone: string): HTMLElement => el("span", `bp-status-pill ${tone || "neutral"}`, text);
     const subhead = (text: string): HTMLElement => el("div", "bp-settings-subhead", text);
 
     // where the uberbot runs: the one thing this page is for
-    sec.appendChild(subhead("Assistant home"));
+    sec.append(subhead("Assistant home"));
     const row = el("div", "bp-settings-row");
     row.setAttribute("data-testid", "machines-where");
     this.applyRowHighlight(row, "machines-linked");
@@ -3261,8 +2804,8 @@ export class SettingsModal {
     const sub = el("div", "bp-settings-row-detail" + (view.detailTone === "bad" ? " bp-bad" : view.detailTone === "warn" ? " bp-warn" : ""), view.detail);
     sub.setAttribute("data-testid", "machines-where-detail");
     info.append(titleWrap, sub);
-    row.appendChild(info);
-    sec.appendChild(row);
+    row.append(info);
+    sec.append(row);
 
     const permission = el("div","bp-settings-row bp-machines-permission");
     permission.setAttribute("data-testid","machines-do");
@@ -3276,8 +2819,8 @@ export class SettingsModal {
       const i = el("div", "bp-settings-row-info");
       const title = el("span", "bp-settings-row-title", label);
       if (mark) title.setAttribute("aria-label", `${label} (${mark === "done" ? t("tour.done", "Done") : t("inbox.task.todo", "To do")})`);
-      i.appendChild(title);
-      if (note) i.appendChild(el("div", "bp-settings-row-detail" + (tone === "bad" ? " bp-bad" : tone === "warn" ? " bp-warn" : ""), note));
+      i.append(title);
+      if (note) i.append(el("div", "bp-settings-row-detail" + (tone === "bad" ? " bp-bad" : tone === "warn" ? " bp-warn" : ""), note));
       r.append(m, i);
       return r;
     };
@@ -3287,32 +2830,32 @@ export class SettingsModal {
       list.setAttribute("data-testid", "machines-steps");
       const lines = (note: string): string => note.split("\n").map((l) => trs(l)).join("\n");
       // the hub's own heading for a machine's list ("Set up cloud-vm") is the section's; without one, ours
-      if (!view.steps[0].intro) sec.appendChild(subhead(t("web.machines.steps", "Finish setting up")));
+      if (!view.steps[0].intro) sec.append(subhead(t("web.machines.steps", "Finish setting up")));
       for (const s of view.steps) {
         if (s.intro) {
-          list.appendChild(subhead(trs(s.label)));
-          if (s.note) list.appendChild(el("div", "bp-settings-row-detail bp-machines-lead", lines(s.note)));
+          list.append(subhead(trs(s.label)));
+          if (s.note) list.append(el("div", "bp-settings-row-detail bp-machines-lead", lines(s.note)));
         } else {
           const row = stepRow(trs(s.label), lines(s.note), s.mark, s.tone);
           if (s.sub) row.classList.add("bp-machines-sub");
           if (s.phase) row.dataset.phase = s.phase;
-          list.appendChild(row);
+          list.append(row);
         }
       }
-      sec.appendChild(list);
+      sec.append(list);
     }
 
     // nothing linked yet: the same three steps, all still to do
     if (view.hint) {
-      sec.appendChild(subhead(view.hint.title));
+      sec.append(subhead(view.hint.title));
       const lead = el("div", "bp-settings-row-detail bp-machines-lead bp-machines-do", view.hint.detail);
       lead.setAttribute("data-testid", "machines-hint");
-      sec.appendChild(lead);
-      for (const h of view.hint.steps) sec.appendChild(stepRow(h.label, h.note, "todo", ""));
+      sec.append(lead);
+      for (const h of view.hint.steps) sec.append(stepRow(h.label, h.note, "todo", ""));
     }
 
     if (view.machines.length > 0) {
-      sec.appendChild(subhead(t("web.machines.yours", "Your machines")));
+      sec.append(subhead(t("web.machines.yours", "Your machines")));
       // whether the bot may run builds and tools there: the hub's sentence, shown only (the answer is changed on the computer or the phone)
       const tools = machineToolsLines(home?.machines);
       for (const [at, m] of view.machines.entries()) {
@@ -3321,24 +2864,22 @@ export class SettingsModal {
         const i = el("div", "bp-settings-row-info");
         const tw = el("div", "bp-settings-row-title-wrap");
         // (what it is, a Cloud VM or a computer, leads the hub's note: no pill saying it twice)
-        tw.appendChild(el("span", "bp-settings-row-title", m.name));
-        i.appendChild(tw);
-        if (m.note) i.appendChild(el("div", "bp-settings-row-detail bp-machines-note" + (m.tone === "bad" ? " bp-bad" : m.tone === "warn" ? " bp-warn" : ""), m.note.split("\n").map((l) => l.split(" · ").map((x) => trs(x)).join(" · ")).join("\n")));
-        if (tools[at]) i.appendChild(machineToolsLine(tools[at]));
-        r.appendChild(i);
+        tw.append(el("span", "bp-settings-row-title", m.name));
+        i.append(tw);
+        if (m.note) i.append(el("div", "bp-settings-row-detail bp-machines-note" + (m.tone === "bad" ? " bp-bad" : m.tone === "warn" ? " bp-warn" : ""), m.note.split("\n").map((l) => l.split(" · ").map((x) => trs(x)).join(" · ")).join("\n")));
+        if (tools[at]) i.append(machineToolsLine(tools[at]));
+        r.append(i);
         if (m.terminalLink && this.cb.onMachineTerminal) {
           const link = m.terminalLink;
-          const button = document.createElement("button");
-          button.className = "bp-btn-ghost";
-          button.textContent = trs("Open terminal");
+          const button = mkEl("button", "bp-btn-ghost", trs("Open terminal"));
           button.onclick = () => this.cb.onMachineTerminal?.(link, m.name);
-          r.appendChild(button);
+          r.append(button);
         }
-        sec.appendChild(r);
+        sec.append(r);
       }
     }
 
-    frag.appendChild(sec);
+    frag.append(sec);
   }
 
   /** Refresh MCP Settings live when hub pushes `mcp.oauth` or `info.mcp` updates. */
@@ -3425,17 +2966,14 @@ export class SettingsModal {
   }
 
   private mcpButtons(buttons: SkillPageButton[], toggle?: { on: boolean; action: string; value: string }, press?: { action: string; value: string }): HTMLElement {
-    const bar = document.createElement("div");
-    bar.className = "bp-settings-row-actions";
+    const bar = mkEl("div", "bp-settings-row-actions");
     bar.style.display = "flex";
     bar.style.flexWrap = "wrap";
     bar.style.gap = "6px";
     for (const b of buttons) {
       if (toggle && b.action === toggle.action && b.action === "mcp-toggle") continue;
       if (press && b.action === press.action && b.action === "mcp-view") continue;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "bp-settings-btn" + (b.on ? " primary" : "");
+      const btn = mkBtn("bp-settings-btn" + (b.on ? " primary" : ""));
       btn.textContent = trs(b.label);
       btn.setAttribute("data-testid", `mcp-btn-${b.action}-${b.value}`);
       btn.setAttribute("aria-label", trs(b.label));
@@ -3443,152 +2981,121 @@ export class SettingsModal {
         ev.stopPropagation();
         void this.actMcp(b.action, b.value);
       });
-      bar.appendChild(btn);
+      bar.append(btn);
     }
     return bar;
   }
 
   private renderMcpPage(frag: DocumentFragment): void {
-    const sec = document.createElement("section");
-    sec.className = "bp-settings-section";
-    sec.setAttribute("data-testid", "settings-mcp");
+    const sec = mkEl("section", "bp-settings-section", undefined, "settings-mcp");
     this.applyRowHighlight(sec, "agents-mcp");
 
     if (!this.cb.onMcpPage) {
-      const empty = document.createElement("div");
-      empty.className = "bp-settings-empty";
-      empty.textContent = "This hub does not expose MCP settings yet.";
-      sec.appendChild(empty);
-      frag.appendChild(sec);
+      const empty = mkEl("div", "bp-settings-empty", "This hub does not expose MCP settings yet.");
+      sec.append(empty);
+      frag.append(sec);
       return;
     }
 
     if (this.mcpLoading) {
-      const loading = document.createElement("div");
-      loading.className = "bp-settings-empty";
-      loading.textContent = "Loading MCP servers…";
-      sec.appendChild(loading);
-      frag.appendChild(sec);
+      const loading = mkEl("div", "bp-settings-empty", "Loading MCP servers…");
+      sec.append(loading);
+      frag.append(sec);
       return;
     }
 
     if (this.mcpError) {
-      const err = document.createElement("div");
-      err.className = "bp-settings-notice bad";
-      const txt = document.createElement("div");
-      txt.className = "bp-settings-row-detail";
-      txt.textContent = this.mcpError;
-      const dismiss = document.createElement("button");
-      dismiss.type = "button";
+      const err = mkEl("div", "bp-settings-notice bad");
+      const txt = mkEl("div", "bp-settings-row-detail", this.mcpError);
+      const dismiss = mkBtn("");
       dismiss.textContent = t("common.dismiss", "Dismiss");
       dismiss.addEventListener("click", () => {
         this.mcpError = "";
         this.renderPane();
       });
       err.append(txt, dismiss);
-      sec.appendChild(err);
+      sec.append(err);
     }
 
     for (const r of this.mcpRows) {
-      const wrap = document.createElement("div");
+      const wrap = mkEl("div");
       if (r.in) wrap.className = "bp-skill-in";
 
       if (r.kind === "head") {
-        const bar = document.createElement("div");
-        bar.className = "bp-settings-row";
-        const info = document.createElement("div");
-        info.className = "bp-settings-row-info";
-        const note = document.createElement("div");
-        note.className = "bp-settings-row-detail";
-        note.textContent = r.note ? trs(r.note) : "";
-        info.appendChild(note);
-        bar.appendChild(info);
-        if (r.buttons?.length) bar.appendChild(this.mcpButtons(r.buttons));
-        wrap.appendChild(bar);
+        const bar = mkEl("div", "bp-settings-row");
+        const info = mkEl("div", "bp-settings-row-info");
+        const note = mkEl("div", "bp-settings-row-detail", r.note ? trs(r.note) : "");
+        info.append(note);
+        bar.append(info);
+        if (r.buttons?.length) bar.append(this.mcpButtons(r.buttons));
+        wrap.append(bar);
       } else if (r.kind === "group") {
-        const h = document.createElement("div");
-        h.className = "bp-settings-subhead";
-        h.textContent = trs(r.label);
-        wrap.appendChild(h);
+        const h = mkEl("div", "bp-settings-subhead", trs(r.label));
+        wrap.append(h);
       } else if (r.kind === "notice") {
-        const n = document.createElement("div");
-        n.className = `bp-settings-notice ${r.tone || ""}`.trim();
-        const info = document.createElement("div");
-        info.className = "bp-settings-row-info";
+        const n = mkEl("div", `bp-settings-notice ${r.tone || ""}`.trim());
+        const info = mkEl("div", "bp-settings-row-info");
         info.style.minWidth = "0";
-        const lbl = document.createElement("div");
-        lbl.className = "bp-settings-row-title";
-        lbl.textContent = trs(r.label);
-        info.appendChild(lbl);
+        const lbl = mkEl("div", "bp-settings-row-title", trs(r.label));
+        info.append(lbl);
         if (r.note) {
-          const det = document.createElement("div");
-          det.className = "bp-settings-row-detail";
-          det.textContent = trs(r.note);
-          info.appendChild(det);
+          const det = mkEl("div", "bp-settings-row-detail", trs(r.note));
+          info.append(det);
         }
-        n.appendChild(info);
-        if (r.buttons?.length) n.appendChild(this.mcpButtons(r.buttons));
-        wrap.appendChild(n);
+        n.append(info);
+        if (r.buttons?.length) n.append(this.mcpButtons(r.buttons));
+        wrap.append(n);
       } else if (r.kind === "empty") {
-        const empty = document.createElement("div");
-        empty.className = "bp-settings-empty";
-        empty.textContent = trs(r.label);
-        wrap.appendChild(empty);
+        const empty = mkEl("div", "bp-settings-empty", trs(r.label));
+        wrap.append(empty);
       } else if (r.kind === "card") {
-        const card = document.createElement("div");
-        card.className = "bp-settings-row bp-skill-card" + (r.open ? " open" : "");
+        const card = mkEl("div", "bp-settings-row bp-skill-card" + (r.open ? " open" : ""));
         card.style.flexWrap = "wrap";
         card.style.gap = "8px";
         if (r.id) card.setAttribute("data-testid", `mcp-card-${r.id}`);
-        const info = document.createElement("div");
-        info.className = "bp-settings-row-info";
+        const info = mkEl("div", "bp-settings-row-info");
         info.style.minWidth = "0";
         info.style.flex = "1 1 220px";
-        const titleWrap = document.createElement("div");
-        titleWrap.className = "bp-settings-row-title-wrap";
+        const titleWrap = mkEl("div", "bp-settings-row-title-wrap");
         titleWrap.style.display = "flex";
         titleWrap.style.flexWrap = "wrap";
         titleWrap.style.alignItems = "center";
         titleWrap.style.gap = "6px";
-        const title = document.createElement("span");
-        title.className = "bp-settings-row-title";
+        const title = mkEl("span", "bp-settings-row-title");
         title.style.overflowWrap = "anywhere";
         title.textContent = r.title || r.label;
-        titleWrap.appendChild(title);
+        titleWrap.append(title);
         if (r.pill?.text) {
-          const pill = document.createElement("span");
+          const pill = mkEl("span");
           const tone = r.pill.tone === "dim" ? "neutral" : r.pill.tone;
           pill.className = `bp-status-pill ${tone}`;
           pill.setAttribute("role", "status");
           pill.setAttribute("aria-live", "polite");
           pill.setAttribute("data-testid", `mcp-pill-${r.id || r.label}`);
           pill.textContent = trs(r.pill.text);
-          titleWrap.appendChild(pill);
+          titleWrap.append(pill);
         }
-        info.appendChild(titleWrap);
+        info.append(titleWrap);
         if (r.sub) {
-          const sub = document.createElement("div");
-          sub.className = "bp-settings-row-detail";
+          const sub = mkEl("div", "bp-settings-row-detail");
           sub.style.fontFamily = "var(--bp-mono, monospace)";
           sub.style.overflowWrap = "anywhere";
           sub.textContent = r.sub;
-          info.appendChild(sub);
+          info.append(sub);
         }
         if (r.meta) {
-          const meta = document.createElement("div");
-          meta.className = "bp-settings-row-detail";
-          meta.textContent = r.meta;
-          info.appendChild(meta);
+          const meta = mkEl("div", "bp-settings-row-detail", r.meta);
+          info.append(meta);
         }
-        card.appendChild(info);
-        const controls = document.createElement("div");
+        card.append(info);
+        const controls = mkEl("div");
         controls.style.display = "flex";
         controls.style.alignItems = "center";
         controls.style.gap = "8px";
         controls.style.flexWrap = "wrap";
-        if (r.buttons?.length) controls.appendChild(this.mcpButtons(r.buttons, r.toggle, r.press));
+        if (r.buttons?.length) controls.append(this.mcpButtons(r.buttons, r.toggle, r.press));
         if (r.toggle) {
-          const tgl = document.createElement("input");
+          const tgl = mkEl("input");
           tgl.type = "checkbox";
           tgl.checked = Boolean(r.toggle.on);
           tgl.setAttribute("role", "switch");
@@ -3604,30 +3111,27 @@ export class SettingsModal {
             e.stopPropagation();
             void this.actMcp(r.toggle!.action, r.toggle!.value);
           });
-          controls.appendChild(tgl);
+          controls.append(tgl);
         }
-        if (controls.childNodes.length > 0) card.appendChild(controls);
+        if (controls.childNodes.length > 0) card.append(controls);
         if (r.press) {
           card.style.cursor = "pointer";
           card.addEventListener("click", () => { void this.actMcp(r.press!.action, r.press!.value); });
         }
-        wrap.appendChild(card);
+        wrap.append(card);
       } else if (r.kind === "actions" && r.buttons?.length) {
-        const bar = document.createElement("div");
-        bar.className = "bp-settings-row";
+        const bar = mkEl("div", "bp-settings-row");
         if (r.note) {
-          const det = document.createElement("div");
-          det.className = "bp-settings-row-detail";
-          det.textContent = trs(r.note);
-          bar.appendChild(det);
+          const det = mkEl("div", "bp-settings-row-detail", trs(r.note));
+          bar.append(det);
         }
-        bar.appendChild(this.mcpButtons(r.buttons));
-        wrap.appendChild(bar);
+        bar.append(this.mcpButtons(r.buttons));
+        wrap.append(bar);
       }
-      if (wrap.childNodes.length > 0) sec.appendChild(wrap);
+      if (wrap.childNodes.length > 0) sec.append(wrap);
     }
 
-    frag.appendChild(sec);
+    frag.append(sec);
   }
 
   private async loadSkills(): Promise<void> {
@@ -3682,199 +3186,135 @@ export class SettingsModal {
   }
 
   private renderSkillsPage(frag: DocumentFragment): void {
-    const sec = document.createElement("section");
-    sec.className = "bp-settings-section";
-    sec.setAttribute("data-testid", "settings-skills");
+    const sec = mkEl("section", "bp-settings-section", undefined, "settings-skills");
     this.applyRowHighlight(sec, "agents-skills");
 
     if (!this.cb.onSkillsPage || !(this.cb.hasSkills?.() ?? false)) {
-      const empty = document.createElement("div");
-      empty.className = "bp-settings-empty";
-      empty.textContent = "This hub does not expose Skills management yet.";
-      sec.appendChild(empty);
-      frag.appendChild(sec);
+      const empty = mkEl("div", "bp-settings-empty", "This hub does not expose Skills management yet.");
+      sec.append(empty);
+      frag.append(sec);
       return;
     }
 
     if (this.skillsLoading) {
-      const loading = document.createElement("div");
-      loading.className = "bp-settings-empty";
-      loading.textContent = t("settings.skills.loading", "Loading skills…");
-      sec.appendChild(loading);
-      frag.appendChild(sec);
+      const loading = mkEl("div", "bp-settings-empty", t("settings.skills.loading", "Loading skills…"));
+      sec.append(loading);
+      frag.append(sec);
       return;
     }
 
     if (this.skillsDenied) {
-      const row = document.createElement("div");
-      row.className = "bp-settings-row";
-      row.setAttribute("data-testid", "settings-skills-managed");
-      const info = document.createElement("div");
-      info.className = "bp-settings-row-info";
-      const title = document.createElement("div");
-      title.className = "bp-settings-row-title";
-      title.textContent = t("settings.skills.managed.title", "Managed in the desktop app");
-      const detail = document.createElement("div");
-      detail.className = "bp-settings-row-detail";
-      detail.textContent = t("settings.skills.managed.detail", "Skills run with your agents, so adding, editing and removing them is done in the Backplane desktop app: Settings → Skills. Skills you add there work in threads you start from this browser.");
-      info.append(title, detail);
-      row.appendChild(info);
-      sec.appendChild(row);
-      frag.appendChild(sec);
+      const row = mkEl("div", "bp-settings-row", undefined, "settings-skills-managed");
+      const info = mkInfo(t("settings.skills.managed.title", "Managed in the desktop app"), t("settings.skills.managed.detail", "Skills run with your agents, so adding, editing and removing them is done in the Backplane desktop app: Settings → Skills. Skills you add there work in threads you start from this browser."));
+      row.append(info);
+      sec.append(row);
+      frag.append(sec);
       return;
     }
 
     if (this.skillsError) {
-      const err = document.createElement("div");
-      err.className = "bp-settings-notice bad";
-      const txt = document.createElement("div");
-      txt.className = "bp-settings-row-detail";
-      txt.textContent = this.skillsError;
-      const dismiss = document.createElement("button");
-      dismiss.type = "button";
+      const err = mkEl("div", "bp-settings-notice bad");
+      const txt = mkEl("div", "bp-settings-row-detail", this.skillsError);
+      const dismiss = mkBtn("");
       dismiss.textContent = t("common.dismiss", "Dismiss");
       dismiss.addEventListener("click", () => {
         this.skillsError = "";
         this.renderPane();
       });
       err.append(txt, dismiss);
-      sec.appendChild(err);
+      sec.append(err);
     }
 
     for (const r of this.skillsRows) {
-      const wrap = document.createElement("div");
+      const wrap = mkEl("div");
       if (r.in) wrap.className = "bp-skill-in";
 
       if (r.kind === "head") {
-        const bar = document.createElement("div");
-        bar.className = "bp-settings-row";
-        const info = document.createElement("div");
-        info.className = "bp-settings-row-info";
-        const note = document.createElement("div");
-        note.className = "bp-settings-row-detail";
-        note.textContent = r.note ? trs(r.note) : "";
-        info.appendChild(note);
-        bar.appendChild(info);
-        if (r.buttons?.length) bar.appendChild(this.skillButtons(r.buttons));
-        wrap.appendChild(bar);
+        const bar = mkEl("div", "bp-settings-row");
+        const info = mkEl("div", "bp-settings-row-info");
+        const note = mkEl("div", "bp-settings-row-detail", r.note ? trs(r.note) : "");
+        info.append(note);
+        bar.append(info);
+        if (r.buttons?.length) bar.append(this.skillButtons(r.buttons));
+        wrap.append(bar);
       } else if (r.kind === "group") {
-        const h = document.createElement("div");
-        h.className = "bp-settings-subhead";
-        h.textContent = trs(r.label);
-        wrap.appendChild(h);
+        const h = mkEl("div", "bp-settings-subhead", trs(r.label));
+        wrap.append(h);
       } else if (r.kind === "notice") {
-        const n = document.createElement("div");
-        n.className = `bp-settings-notice ${r.tone || ""}`.trim();
-        const info = document.createElement("div");
-        info.className = "bp-settings-row-info";
-        const lbl = document.createElement("div");
-        lbl.className = "bp-settings-row-title";
-        lbl.textContent = trs(r.label);
-        info.appendChild(lbl);
+        const n = mkEl("div", `bp-settings-notice ${r.tone || ""}`.trim());
+        const info = mkEl("div", "bp-settings-row-info");
+        const lbl = mkEl("div", "bp-settings-row-title", trs(r.label));
+        info.append(lbl);
         if (r.note) {
-          const det = document.createElement("div");
-          det.className = "bp-settings-row-detail";
-          det.textContent = trs(r.note);
-          info.appendChild(det);
+          const det = mkEl("div", "bp-settings-row-detail", trs(r.note));
+          info.append(det);
         }
-        n.appendChild(info);
-        if (r.buttons?.length) n.appendChild(this.skillButtons(r.buttons));
-        wrap.appendChild(n);
+        n.append(info);
+        if (r.buttons?.length) n.append(this.skillButtons(r.buttons));
+        wrap.append(n);
       } else if (r.kind === "empty") {
-        const empty = document.createElement("div");
-        empty.className = "bp-settings-empty";
-        const lbl = document.createElement("div");
-        lbl.className = "bp-settings-row-title";
-        lbl.textContent = trs(r.label);
-        empty.appendChild(lbl);
+        const empty = mkEl("div", "bp-settings-empty");
+        const lbl = mkEl("div", "bp-settings-row-title", trs(r.label));
+        empty.append(lbl);
         if (r.note) {
-          const det = document.createElement("div");
-          det.className = "bp-settings-row-detail";
-          det.textContent = trs(r.note);
-          empty.appendChild(det);
+          const det = mkEl("div", "bp-settings-row-detail", trs(r.note));
+          empty.append(det);
         }
-        wrap.appendChild(empty);
+        wrap.append(empty);
       } else if (r.kind === "panel") {
-        const p = document.createElement("div");
-        p.className = "bp-settings-row bp-skill-panel";
-        const info = document.createElement("div");
-        info.className = "bp-settings-row-info";
-        const lbl = document.createElement("div");
-        lbl.className = "bp-settings-row-title";
-        lbl.textContent = trs(r.label);
-        info.appendChild(lbl);
+        const p = mkEl("div", "bp-settings-row bp-skill-panel");
+        const info = mkEl("div", "bp-settings-row-info");
+        const lbl = mkEl("div", "bp-settings-row-title", trs(r.label));
+        info.append(lbl);
         if (r.note) {
-          const det = document.createElement("div");
-          det.className = "bp-settings-row-detail";
-          det.textContent = r.note;
-          info.appendChild(det);
+          const det = mkEl("div", "bp-settings-row-detail", r.note);
+          info.append(det);
         }
-        p.appendChild(info);
-        if (r.buttons?.length) p.appendChild(this.skillButtons(r.buttons));
-        wrap.appendChild(p);
+        p.append(info);
+        if (r.buttons?.length) p.append(this.skillButtons(r.buttons));
+        wrap.append(p);
       } else if (r.kind === "code") {
-        const pre = document.createElement("pre");
-        pre.className = "bp-skill-code";
-        pre.textContent = r.text || "";
-        wrap.appendChild(pre);
+        const pre = mkEl("pre", "bp-skill-code", r.text || "");
+        wrap.append(pre);
       } else if (r.kind === "card") {
-        const card = document.createElement("div");
-        card.className = "bp-settings-row bp-skill-card" + (r.open ? " open" : "");
+        const card = mkEl("div", "bp-settings-row bp-skill-card" + (r.open ? " open" : ""));
         if (r.id) card.setAttribute("data-testid", `skill-card-${r.id}`);
-        const info = document.createElement("div");
-        info.className = "bp-settings-row-info";
-        const titleWrap = document.createElement("div");
-        titleWrap.className = "bp-settings-row-title-wrap";
-        const title = document.createElement("span");
-        title.className = "bp-settings-row-title";
-        title.textContent = r.title || r.label;
-        titleWrap.appendChild(title);
+        const info = mkEl("div", "bp-settings-row-info");
+        const titleWrap = mkEl("div", "bp-settings-row-title-wrap");
+        const title = mkEl("span", "bp-settings-row-title", r.title || r.label);
+        titleWrap.append(title);
         if (r.badge) {
-          const badge = document.createElement("span");
-          badge.className = "bp-status-pill warn";
-          badge.textContent = trs(r.badge);
-          titleWrap.appendChild(badge);
+          const badge = mkEl("span", "bp-status-pill warn", trs(r.badge));
+          titleWrap.append(badge);
         }
         if (r.pill?.text) {
-          const pill = document.createElement("span");
-          pill.className = `bp-status-pill ${r.pill.tone === "dim" ? "neutral" : r.pill.tone}`;
-          pill.textContent = trs(r.pill.text);
-          titleWrap.appendChild(pill);
+          const pill = mkEl("span", `bp-status-pill ${r.pill.tone === "dim" ? "neutral" : r.pill.tone}`, trs(r.pill.text));
+          titleWrap.append(pill);
         }
-        info.appendChild(titleWrap);
+        info.append(titleWrap);
         if (r.sub) {
-          const sub = document.createElement("div");
-          sub.className = "bp-settings-row-detail";
-          sub.textContent = r.sub;
-          info.appendChild(sub);
+          const sub = mkEl("div", "bp-settings-row-detail", r.sub);
+          info.append(sub);
         }
         if (r.meta) {
-          const meta = document.createElement("div");
-          meta.className = "bp-settings-row-detail";
-          meta.textContent = r.meta;
-          info.appendChild(meta);
+          const meta = mkEl("div", "bp-settings-row-detail", r.meta);
+          info.append(meta);
         }
-        card.appendChild(info);
-        if (r.buttons?.length) card.appendChild(this.skillButtons(r.buttons));
-        wrap.appendChild(card);
+        card.append(info);
+        if (r.buttons?.length) card.append(this.skillButtons(r.buttons));
+        wrap.append(card);
       } else {
-        const rowEl = document.createElement("div");
-        rowEl.className = "bp-settings-row" + (r.fields?.length ? " bp-skill-form-row" : "");
-        const info = document.createElement("div");
-        info.className = "bp-settings-row-info";
+        const rowEl = mkEl("div", "bp-settings-row" + (r.fields?.length ? " bp-skill-form-row" : ""));
+        const info = mkEl("div", "bp-settings-row-info");
         if (r.label) {
-          const lbl = document.createElement("div");
-          lbl.className = "bp-settings-row-title";
-          lbl.textContent = trs(r.label);
-          info.appendChild(lbl);
+          const lbl = mkEl("div", "bp-settings-row-title", trs(r.label));
+          info.append(lbl);
         }
         if (r.note) {
-          const det = document.createElement("div");
-          det.className = "bp-settings-row-detail";
-          det.textContent = trs(r.note);
-          info.appendChild(det);
+          const det = mkEl("div", "bp-settings-row-detail", trs(r.note));
+          info.append(det);
         }
-        rowEl.appendChild(info);
+        rowEl.append(info);
         if (r.fields?.length) {
           for (const f of r.fields) {
             if (!(f.name in this.skillsFields) && f.value) {
@@ -3882,8 +3322,8 @@ export class SettingsModal {
             }
             const cur = this.skillsFields[f.name] ?? f.value ?? "";
             const input = (f.lines && f.lines > 1)
-              ? document.createElement("textarea")
-              : document.createElement("input");
+              ? mkEl("textarea")
+              : mkEl("input");
             if (input instanceof HTMLTextAreaElement) {
               input.rows = f.lines ?? 6;
               input.className = "bp-skill-textarea";
@@ -3897,52 +3337,47 @@ export class SettingsModal {
             input.addEventListener("input", () => {
               this.skillsFields[f.name] = input.value;
             });
-            rowEl.appendChild(input);
+            rowEl.append(input);
           }
         }
-        if (r.buttons?.length) rowEl.appendChild(this.skillButtons(r.buttons));
-        wrap.appendChild(rowEl);
+        if (r.buttons?.length) rowEl.append(this.skillButtons(r.buttons));
+        wrap.append(rowEl);
       }
 
-      sec.appendChild(wrap);
+      sec.append(wrap);
     }
 
-    frag.appendChild(sec);
+    frag.append(sec);
   }
 
   private skillButtons(buttons: SkillPageButton[]): HTMLElement {
-    const group = document.createElement("div");
-    group.className = "bp-settings-switch-wrap";
+    const group = mkEl("div", "bp-settings-switch-wrap");
     for (const b of buttons) {
       const lbl = b.label.trim().toLowerCase();
       if (lbl === "on" || lbl === "off") {
-        const sw = document.createElement("button");
-        sw.type = "button";
+        const sw = mkBtn("");
         const checked = b.on;
         sw.className = "bp-switch" + (checked ? " on" : "");
         sw.setAttribute("role", "switch");
         sw.setAttribute("aria-checked", checked ? "true" : "false");
         sw.setAttribute("aria-label", checked ? "Enabled" : "Disabled");
         sw.setAttribute("data-testid", `skill-btn-${b.action}`);
-        const thumb = document.createElement("span");
-        thumb.className = "bp-switch-thumb";
-        sw.appendChild(thumb);
+        const thumb = mkEl("span", "bp-switch-thumb");
+        sw.append(thumb);
         sw.addEventListener("click", () => {
           sw.disabled = true;
           void this.actSkills(b.action, b.value);
         });
-        group.appendChild(sw);
+        group.append(sw);
       } else {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "bp-chip" + (b.on ? " active" : "");
+        const btn = mkBtn("bp-chip" + (b.on ? " active" : ""));
         btn.textContent = trs(b.label);
         btn.setAttribute("data-testid", `skill-btn-${b.action}`);
         btn.addEventListener("click", () => {
           btn.disabled = true;
           void this.actSkills(b.action, b.value);
         });
-        group.appendChild(btn);
+        group.append(btn);
       }
     }
     return group;

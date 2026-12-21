@@ -29,7 +29,7 @@ export interface OnboardChoiceCard {
 }
 
 export interface OnboardEnterpriseForm {
-  mode: "idle" | "waiting" | "provisioning" | "creating" | "booting" | "pairing" | "signed_in" | "policy_blocked" | string;
+  mode: "idle" | "waiting" | "signed_in" | "policy_blocked" | string;
   org?: string;
   server_url?: string;
   show_server?: boolean;
@@ -43,7 +43,6 @@ export interface OnboardEnterpriseForm {
   seat_line?: string;
   seat_tier?: string;
   link_note?: string;
-  cloudProgress?: CloudProgressInput | null;
   cloud_progress?: CloudProgressInput | null;
   can_create_hub?: boolean;
   one_bub_action?: string;
@@ -263,22 +262,6 @@ function isOpenableUrl(url: string): boolean {
   return isSafeAuthUrl(url);
 }
 
-export function resolveOnboardCloudProgress(ef: OnboardEnterpriseForm | null | undefined): CloudProgressView | null {
-  if (!ef) return null;
-  const fromHub = formatCloudProgress(ef.cloudProgress ?? ef.cloud_progress);
-  if (fromHub) return fromHub;
-  const modePhase = ef.mode === "waiting"
-    ? "signing_in"
-    : ef.mode === "creating"
-      ? "creating"
-      : ef.mode === "booting" || ef.mode === "provisioning"
-        ? "booting"
-        : ef.mode === "pairing"
-          ? "pairing"
-          : "";
-  return modePhase ? formatCloudProgress({ phase: modePhase }) : null;
-}
-
 function makeCloudStepper(cp: CloudProgressView): HTMLElement {
   const wrap = el("div", `bp-ob-account-card bp-ob-cloud-stepper${cp.isFailed ? " is-failed" : ""}`);
   wrap.setAttribute("data-testid", "ob-cloud-stepper");
@@ -290,17 +273,15 @@ function makeCloudStepper(cp: CloudProgressView): HTMLElement {
     head.append(timer);
   }
   wrap.append(head);
-
   const list = el("div", "bp-ob-cloud-steps");
-  for (const step of cp.steps) {
-    const item = el("div", `bp-ob-row-labelline is-${step.state}`);
-    item.setAttribute("data-testid", `ob-cloud-step-${step.id}`);
-    item.setAttribute("data-state", step.state);
-    const mark = el("span", `bp-ob-mark is-${step.state}`);
-    if (step.state === "done") mark.textContent = "✓";
-    else if (step.state === "active") mark.textContent = "●";
-    else if (step.state === "failed") mark.textContent = "!";
-    item.append(mark, el("span", "bp-ob-row-label", trs(step.label)));
+  for (const s of cp.steps) {
+    const item = el("div", `bp-ob-row-labelline is-${s.state}`);
+    item.setAttribute("data-testid", `ob-cloud-step-${s.id}`);
+    item.setAttribute("data-state", s.state);
+    item.append(
+      el("span", `bp-ob-mark is-${s.state}`, s.state === "done" ? "✓" : s.state === "active" ? "●" : s.state === "failed" ? "!" : ""),
+      el("span", "bp-ob-row-label", trs(s.label)),
+    );
     list.append(item);
   }
   wrap.append(list);
@@ -706,65 +687,34 @@ export function renderOnboardTour(
     col.append(el("h1", "bp-ob-focal-title", trs(tour.title)));
     if (tour.body) col.append(el("p", "bp-ob-focal-subhead", translateOrgSummary(tour)));
 
+    const mkBtn = (cls: string, text: string, onClick: () => void, testid?: string): HTMLButtonElement => {
+      const b = el("button", cls, text);
+      b.type = "button";
+      if (testid) b.setAttribute("data-testid", testid);
+      b.addEventListener("click", onClick);
+      return b;
+    };
     const stack = el("div", "bp-ob-ef-stack");
-    const cp = resolveOnboardCloudProgress(ef);
+    const cp = formatCloudProgress(ef.cloud_progress);
     if (ef.mode === "waiting") {
       if (cp) stack.append(makeCloudStepper(cp));
-      const openBtn = el("button", "bp-ob-btn is-primary bp-ob-btn-full", trs("Open sign-in page"));
-      openBtn.type = "button";
-      openBtn.addEventListener("click", () => triggerBtn("open-url", ef.open_url || ""));
-      const cancelBtn = el("button", "bp-ob-btn bp-ob-btn-full", trs("Cancel"));
-      cancelBtn.type = "button";
-      cancelBtn.addEventListener("click", () => cb.onAction("ob-cloud-cancel", ""));
-      stack.append(openBtn, cancelBtn);
-    } else if (ef.mode === "provisioning" || ef.mode === "creating" || ef.mode === "booting" || ef.mode === "pairing") {
-      if (cp) {
-        stack.append(makeCloudStepper(cp));
-        if (cp.isFailed) {
-          stack.append(makeErrorBanner("Cloud Hub setup failed", cp.error || "Cloud Hub setup did not finish."));
-          if (cp.canRetry) {
-            const retryBtn = el("button", "bp-ob-btn is-primary bp-ob-btn-full", trs("Try again"));
-            retryBtn.type = "button";
-            retryBtn.setAttribute("data-testid", "ob-ef-retry");
-            retryBtn.addEventListener("click", () => cb.onAction(cp.retryAction, cp.retryValue));
-            stack.append(retryBtn);
-          }
-          const localBtn = el("button", "bp-ob-btn bp-ob-btn-full", trs("Use local instead"));
-          localBtn.type = "button";
-          localBtn.setAttribute("data-testid", "ob-ef-local-fallback");
-          localBtn.addEventListener("click", () => cb.onAction("ob-cloud-local", ""));
-          stack.append(localBtn);
-        } else {
-          const cancelBtn = el("button", "bp-ob-btn bp-ob-btn-full", trs("Cancel"));
-          cancelBtn.type = "button";
-          cancelBtn.addEventListener("click", () => cb.onAction("ob-cloud-cancel", ""));
-          stack.append(cancelBtn);
-        }
-      }
+      stack.append(
+        mkBtn("bp-ob-btn is-primary bp-ob-btn-full", trs("Open sign-in page"), () => triggerBtn("open-url", ef.open_url || "")),
+        mkBtn("bp-ob-btn bp-ob-btn-full", trs("Cancel"), () => cb.onAction("ob-cloud-cancel", "")),
+      );
     } else if (ef.mode === "policy_blocked") {
-      stack.append(makeErrorBanner(ef.error_title || "", ef.error_detail || ""));
-      const gBtn = el("button", "bp-ob-btn is-primary bp-ob-btn-full", trs("Continue with Google"));
-      gBtn.type = "button";
-      gBtn.addEventListener("click", () => cb.onAction("ob-cloud-signin", "google"));
-      const ghBtn = el("button", "bp-ob-btn bp-ob-btn-full", trs("Continue with GitHub"));
-      ghBtn.type = "button";
-      ghBtn.addEventListener("click", () => cb.onAction("ob-cloud-signin", "github"));
-      const soBtn = el("button", "bp-ob-btn bp-ob-btn-full", trs("Sign out"));
-      soBtn.type = "button";
-      soBtn.addEventListener("click", () => cb.onAction("ob-cloud-signout", ""));
-      stack.append(gBtn, ghBtn, soBtn);
+      stack.append(
+        makeErrorBanner(ef.error_title || "", ef.error_detail || ""),
+        mkBtn("bp-ob-btn is-primary bp-ob-btn-full", trs("Continue with Google"), () => cb.onAction("ob-cloud-signin", "google")),
+        mkBtn("bp-ob-btn bp-ob-btn-full", trs("Continue with GitHub"), () => cb.onAction("ob-cloud-signin", "github")),
+        mkBtn("bp-ob-btn bp-ob-btn-full", trs("Sign out"), () => cb.onAction("ob-cloud-signout", "")),
+      );
     } else if (ef.mode === "signed_in") {
       if (cp) {
         stack.append(makeCloudStepper(cp));
         if (cp.isFailed) {
           stack.append(makeErrorBanner("Cloud Hub setup failed", cp.error || "Cloud Hub setup did not finish."));
-          if (cp.canRetry) {
-            const retryBtn = el("button", "bp-ob-btn is-primary bp-ob-btn-full", trs("Try again"));
-            retryBtn.type = "button";
-            retryBtn.setAttribute("data-testid", "ob-ef-retry");
-            retryBtn.addEventListener("click", () => cb.onAction(cp.retryAction, cp.retryValue));
-            stack.append(retryBtn);
-          }
+          if (cp.canRetry) stack.append(mkBtn("bp-ob-btn is-primary bp-ob-btn-full", trs("Retry"), () => cb.onAction(cp.retryAction, cp.retryValue), "ob-ef-retry"));
         }
       }
       const card = el("div", "bp-ob-account-card");
@@ -772,42 +722,22 @@ export function renderOnboardTour(
       if (ef.seat_line) card.append(el("div", "bp-ob-seat-pill", trs(ef.seat_line)));
       if (ef.link_note) card.append(el("div", "bp-ob-row-note", trs(ef.link_note)));
       const btns = el("div", "bp-ob-row-btns");
-      if (ef.can_create_hub) {
-        const cBtn = el("button", "bp-ob-btn is-primary", trs("Create Cloud Hub"));
-        cBtn.type = "button";
-        cBtn.setAttribute("data-testid", "ob-ef-create-hub");
-        cBtn.addEventListener("click", () => cb.onAction("enterprise-vm-create", ""));
-        btns.append(cBtn);
-      }
-      if (ef.one_bub_action) {
-        const bBtn = el("button", "bp-ob-btn is-primary", trs(ef.one_bub_label || "Move Uberbot to Cloud Hub"));
-        bBtn.type = "button";
-        bBtn.setAttribute("data-testid", "ob-ef-one-bub");
-        bBtn.addEventListener("click", () => cb.onAction(ef.one_bub_action!, ef.one_bub_value || ""));
-        btns.append(bBtn);
-      }
-      const mBtn = el("button", "bp-ob-btn", trs("Manage"));
-      mBtn.type = "button";
-      mBtn.addEventListener("click", () => triggerBtn("ob-open-accounts", ""));
-      const sBtn = el("button", "bp-ob-btn", trs("Sign out"));
-      sBtn.type = "button";
-      sBtn.addEventListener("click", () => cb.onAction("ob-cloud-signout", ""));
-      btns.append(mBtn, sBtn);
+      if (ef.can_create_hub) btns.append(mkBtn("bp-ob-btn is-primary", trs("Create Cloud Hub"), () => cb.onAction("enterprise-vm-create", ""), "ob-ef-create-hub"));
+      if (ef.one_bub_action) btns.append(mkBtn("bp-ob-btn is-primary", trs(ef.one_bub_label || "Move Uberbot to Cloud Hub"), () => cb.onAction(ef.one_bub_action!, ef.one_bub_value || ""), "ob-ef-one-bub"));
+      btns.append(
+        mkBtn("bp-ob-btn", trs("Manage"), () => triggerBtn("ob-open-accounts", "")),
+        mkBtn("bp-ob-btn", trs("Sign out"), () => cb.onAction("ob-cloud-signout", "")),
+      );
       card.append(btns);
       stack.append(card);
     } else {
       if (ef.error_title || ef.error_detail) {
         stack.append(makeErrorBanner(ef.error_title || "", ef.error_detail || ""));
       }
-      const gBtn = el("button", `bp-ob-btn${ef.show_token ? "" : " is-primary"} bp-ob-btn-full`, trs("Continue with Google"));
-      gBtn.type = "button";
-      gBtn.setAttribute("data-testid", "ob-ef-google");
-      gBtn.addEventListener("click", () => cb.onAction("ob-cloud-signin", "google"));
-      const ghBtn = el("button", "bp-ob-btn bp-ob-btn-full", trs("Continue with GitHub"));
-      ghBtn.type = "button";
-      ghBtn.setAttribute("data-testid", "ob-ef-github");
-      ghBtn.addEventListener("click", () => cb.onAction("ob-cloud-signin", "github"));
-      stack.append(gBtn, ghBtn);
+      stack.append(
+        mkBtn(`bp-ob-btn${ef.show_token ? "" : " is-primary"} bp-ob-btn-full`, trs("Continue with Google"), () => cb.onAction("ob-cloud-signin", "google"), "ob-ef-google"),
+        mkBtn("bp-ob-btn bp-ob-btn-full", trs("Continue with GitHub"), () => cb.onAction("ob-cloud-signin", "github"), "ob-ef-github"),
+      );
 
       const orgWrap = el("div", "bp-ob-field-group");
       const orgInp = el("input", "bp-input bp-ob-input-full");

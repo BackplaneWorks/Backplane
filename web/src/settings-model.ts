@@ -103,26 +103,10 @@ export interface CloudProgressInput {
   phase?: string;
   step?: number;
   failedStep?: number;
-  failed_step?: number;
-  failed_phase?: string;
-  failedPhase?: string;
-  vmId?: string;
-  vmName?: string;
-  startedMs?: number;
-  started_ms?: number;
-  phaseMs?: number;
-  phase_ms?: number;
   elapsedMs?: number;
-  elapsed_ms?: number;
   error?: string;
   action?: string;
   actionValue?: string;
-  action_value?: string;
-  retry?: boolean;
-  retry_action?: string;
-  retryAction?: string;
-  retry_value?: string;
-  retryValue?: string;
 }
 
 export interface CloudProgressStepView {
@@ -143,7 +127,7 @@ export interface CloudProgressView {
   isFailed: boolean;
 }
 
-export const CLOUD_PHASES: ReadonlyArray<readonly [string, string]> = [
+const CLOUD_STEPS: ReadonlyArray<readonly [string, string]> = [
   ["signing_in", "Signing in"],
   ["creating", "Creating Cloud Hub"],
   ["booting", "Booting"],
@@ -153,115 +137,41 @@ export const CLOUD_PHASES: ReadonlyArray<readonly [string, string]> = [
 
 export function isSafeAuthUrl(url: string): boolean {
   if (!url || url.length > 8000 || /[\s\x00-\x1f\x7f]/.test(url)) return false;
-  let rest = "";
-  let isHttps = false;
-  if (url.startsWith("https://")) {
-    isHttps = true;
-    rest = url.slice("https://".length);
-  } else if (url.startsWith("http://")) {
-    rest = url.slice("http://".length);
-  } else {
-    return false;
-  }
-  const authority = rest.split(/[/?#]/, 1)[0] ?? "";
-  if (!authority || authority.includes("@")) return false;
-  if (isHttps) return true;
-  const host = authority.startsWith("[")
-    ? authority.slice(1).split("]", 1)[0] ?? ""
-    : authority.split(":", 1)[0] ?? "";
+  const https = url.startsWith("https://");
+  if (!https && !url.startsWith("http://")) return false;
+  const auth = url.slice(https ? 8 : 7).split(/[/?#]/, 1)[0] ?? "";
+  if (!auth || auth.includes("@")) return false;
+  if (https) return true;
+  const host = auth.startsWith("[") ? auth.slice(1).split("]", 1)[0] : auth.split(":", 1)[0];
   return host === "127.0.0.1" || host === "localhost" || host === "::1";
 }
 
-export function formatCloudElapsedMs(elapsedMs: number): string {
-  const secs = Math.max(0, Math.floor(elapsedMs / 1000));
-  if (secs < 60) return `${secs}s`;
-  return `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`;
-}
-
-function cloudPhaseIndex(phase: string): number {
-  switch (phase) {
-    case "signing_in":
-    case "signing-in":
-    case "waiting":
-      return 0;
-    case "creating":
-    case "provisioning":
-      return 1;
-    case "booting":
-    case "starting":
-    case "waking":
-      return 2;
-    case "pairing":
-    case "connecting":
-      return 3;
-    case "ready":
-    case "online":
-    case "paired":
-      return 4;
-    default:
-      return -1;
-  }
-}
-
-function cleanNoBoat(raw: string | undefined): string {
-  const s = (raw ?? "").trim();
-  return s.toLowerCase().includes("boat") ? "" : s;
-}
-
 export function formatCloudProgress(cp: CloudProgressInput | null | undefined): CloudProgressView | null {
-  if (!cp || typeof cp !== "object") return null;
-  const phase = (cp.phase ?? "").trim();
+  const phase = cp?.phase?.trim() ?? "";
   if (!phase) return null;
-  const isFailed = phase === "failed" || phase === "error";
-  const isReady = phase === "ready" || phase === "online" || phase === "paired";
-  const rawFailedStep = cp.failedStep ?? cp.failed_step;
-  const activeIdx = isFailed
-    ? typeof rawFailedStep === "number" && Number.isFinite(rawFailedStep)
-      ? Math.max(0, Math.min(CLOUD_PHASES.length - 1, Math.floor(rawFailedStep)))
-      : (() => {
-          const idx = cloudPhaseIndex((cp.failed_phase ?? cp.failedPhase ?? "").trim());
-          return idx >= 0 ? idx : 1;
-        })()
-    : typeof cp.step === "number" && Number.isFinite(cp.step)
-      ? Math.max(0, Math.min(CLOUD_PHASES.length - 1, Math.floor(cp.step)))
-      : cloudPhaseIndex(phase);
-  if (activeIdx < 0) return null;
-
-  const steps: CloudProgressStepView[] = CLOUD_PHASES.map(([id, label], idx) => {
-    let state: CloudProgressStepView["state"];
-    if (isReady) state = "done";
-    else if (isFailed) state = idx < activeIdx ? "done" : idx === activeIdx ? "failed" : "todo";
-    else state = idx < activeIdx ? "done" : idx === activeIdx ? "active" : "todo";
-    return { id, label, state };
-  });
-
-  const directElapsed = cp.elapsedMs ?? cp.elapsed_ms;
-  const started = cp.startedMs ?? cp.started_ms ?? 0;
-  const phaseMs = cp.phaseMs ?? cp.phase_ms ?? 0;
-  const elapsedLabel = typeof directElapsed === "number" && Number.isFinite(directElapsed) && directElapsed >= 0
-    ? formatCloudElapsedMs(directElapsed)
-    : started > 0 && phaseMs >= started
-      ? formatCloudElapsedMs(phaseMs - started)
-      : "";
-
-  const hasExplicitAction = typeof cp.action === "string";
-  const explicitAction = hasExplicitAction ? cp.action!.trim() : "";
-  const canRetry = hasExplicitAction ? (explicitAction.length > 0 && (isFailed || !isReady)) : (isFailed && cp.retry !== false);
-  const retryAction = hasExplicitAction
-    ? explicitAction
-    : (cp.retry_action ?? cp.retryAction ?? "").trim() || "enterprise-vm-create";
-  const retryValue = hasExplicitAction
-    ? (cp.actionValue ?? cp.action_value ?? "").trim()
-    : (cp.retry_value ?? cp.retryValue ?? "").trim();
-
+  const isFailed = phase === "failed";
+  const isReady = phase === "ready";
+  const idx = isFailed
+    ? Math.max(0, Math.min(4, cp?.failedStep ?? 1))
+    : Math.max(0, Math.min(4, cp?.step ?? CLOUD_STEPS.findIndex(([id]) => id === phase)));
+  const steps: CloudProgressStepView[] = CLOUD_STEPS.map(([id, label], i) => ({
+    id,
+    label,
+    state: isReady || i < idx ? "done" : i === idx ? (isFailed ? "failed" : "active") : "todo",
+  }));
+  const ms = cp?.elapsedMs;
+  const secs = typeof ms === "number" && ms >= 0 ? Math.floor(ms / 1000) : -1;
+  const elapsedLabel = secs < 0 ? "" : secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`;
+  const act = (cp?.action ?? "").trim();
+  const err = (cp?.error ?? "").trim();
   return {
     phase,
     steps,
     elapsedLabel,
-    error: cleanNoBoat(cp.error),
-    canRetry,
-    retryAction,
-    retryValue,
+    error: /boat/i.test(err) ? "" : err,
+    canRetry: act.length > 0 && (isFailed || !isReady),
+    retryAction: act,
+    retryValue: (cp?.actionValue ?? "").trim(),
     isReady,
     isFailed,
   };
@@ -269,93 +179,44 @@ export function formatCloudProgress(cp: CloudProgressInput | null | undefined): 
 
 export interface RemoteHubStatus {
   configured?: boolean;
-  id?: string;
-  vm_id?: string;
   status?: string;
   label?: string;
   url?: string;
 }
 
 export interface RemoteHubView {
-  label: string;
-  statusText: string;
   text: string;
-  tone: "ok" | "accent" | "warn" | "bad" | "dim";
-  vmId: string;
   canWake: boolean;
   isSleeping: boolean;
-  isBusy: boolean;
 }
 
 export function formatRemoteHubStatus(
   rh: RemoteHubStatus | null | undefined,
   labels: { cloudVm?: string; online?: string; offline?: string; configured?: string } = {},
 ): RemoteHubView | null {
-  if (!rh || rh.configured !== true) return null;
+  if (!rh?.configured) return null;
   const vm = labels.cloudVm ?? "Cloud VM";
-  const rawLabel = cleanNoBoat(rh.label);
-  const label = rawLabel || vm;
+  const raw = (rh.label ?? "").trim();
+  const label = !raw || /boat/i.test(raw) ? vm : raw;
   const st = (rh.status ?? "").trim();
-  const vmId = (rh.vm_id ?? rh.id ?? "").trim();
-  let statusText: string;
-  let tone: RemoteHubView["tone"] = "dim";
-  let canWake = false;
-  let isSleeping = false;
-  let isBusy = false;
-  switch (st) {
-    case "up":
-    case "online":
-    case "running":
-    case "ready":
-      statusText = labels.online ?? "Online";
-      tone = "ok";
-      break;
-    case "sleeping":
-    case "stopped":
-    case "suspended":
-    case "paused":
-      statusText = "Sleeping — wakes on open";
-      tone = "dim";
-      canWake = true;
-      isSleeping = true;
-      break;
-    case "waking":
-    case "starting":
-    case "booting":
-      statusText = "Waking…";
-      tone = "accent";
-      isBusy = true;
-      break;
-    case "creating":
-    case "provisioning":
-      statusText = "Creating Cloud Hub…";
-      tone = "accent";
-      isBusy = true;
-      break;
-    case "pairing":
-      statusText = "Pairing this device…";
-      tone = "accent";
-      isBusy = true;
-      break;
-    case "down":
-    case "offline":
-      statusText = labels.offline ?? "Offline";
-      tone = "warn";
-      canWake = true;
-      break;
-    case "error":
-    case "failed":
-      statusText = "Needs attention";
-      tone = "bad";
-      canWake = true;
-      break;
-    default:
-      statusText = labels.configured ?? "Configured";
-      tone = "dim";
-      break;
-  }
-  const text = label === vm ? `${vm}: ${statusText}` : `${vm} ${label}: ${statusText}`;
-  return { label, statusText, text, tone, vmId, canWake, isSleeping, isBusy };
+  const isSleeping = st === "sleeping" || st === "stopped";
+  const canWake = isSleeping || st === "down" || st === "offline" || st === "error";
+  const statusText = isSleeping
+    ? "Sleeping — wakes on open"
+    : st === "waking" || st === "starting" || st === "booting"
+      ? "Waking…"
+      : st === "creating"
+        ? "Creating Cloud Hub…"
+        : st === "pairing"
+          ? "Pairing this device…"
+          : st === "up" || st === "online" || st === "running"
+            ? (labels.online ?? "Online")
+            : st === "down" || st === "offline"
+              ? (labels.offline ?? "Offline")
+              : st === "error"
+                ? "Needs attention"
+                : (labels.configured ?? "Configured");
+  return { text: label === vm ? `${vm}: ${statusText}` : `${vm} ${label}: ${statusText}`, canWake, isSleeping };
 }
 
 export interface EnterpriseAutolinkView {

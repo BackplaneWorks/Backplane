@@ -436,11 +436,7 @@ describe("Web Settings model", () => {
     expect(formatCloudProgress(null)).toBeNull();
     expect(formatCloudProgress({})).toBeNull();
 
-    const booting = formatCloudProgress({
-      phase: "booting",
-      startedMs: 1_000_000,
-      phaseMs: 1_018_500,
-    })!;
+    const booting = formatCloudProgress({ phase: "booting", step: 2, elapsedMs: 18500 })!;
     expect(booting.steps.map((s) => [s.id, s.state])).toEqual([
       ["signing_in", "done"],
       ["creating", "done"],
@@ -451,30 +447,6 @@ describe("Web Settings model", () => {
     expect(booting.elapsedLabel).toBe("18s");
     expect(booting.canRetry).toBe(false);
 
-    const failed = formatCloudProgress({
-      phase: "failed",
-      failed_phase: "pairing",
-      startedMs: 1_000_000,
-      phaseMs: 1_065_000,
-      error: "Pairing timed out",
-      retry: true,
-      retry_action: "enterprise-vm-connect",
-      retry_value: "vm-7",
-    })!;
-    expect(failed.isFailed).toBe(true);
-    expect(failed.canRetry).toBe(true);
-    expect(failed.steps[2].state).toBe("done");
-    expect(failed.steps[3].state).toBe("failed");
-    expect(failed.elapsedLabel).toBe("1m 05s");
-    expect(failed.retryAction).toBe("enterprise-vm-connect");
-    expect(failed.retryValue).toBe("vm-7");
-
-    const ready = formatCloudProgress({ phase: "ready", startedMs: 1000, phaseMs: 42000 })!;
-    expect(ready.isReady).toBe(true);
-    expect(ready.steps.every((s) => s.state === "done")).toBe(true);
-    expect(ready.elapsedLabel).toBe("41s");
-
-    // Exact host cloudProgress contract: failedStep + elapsedMs + explicit action (empty action disables retry)
     const noPerm = formatCloudProgress({
       phase: "failed",
       failedStep: 1,
@@ -490,31 +462,37 @@ describe("Web Settings model", () => {
 
     const wakeAct = formatCloudProgress({
       phase: "failed",
-      failedStep: 2,
-      elapsedMs: 22000,
-      error: "Wake timed out.",
+      failedStep: 3,
+      elapsedMs: 65000,
+      error: "Pairing timed out.",
       action: "enterprise-vm-connect",
       actionValue: "vm-99",
     })!;
     expect(wakeAct.canRetry).toBe(true);
+    expect(wakeAct.steps[2].state).toBe("done");
+    expect(wakeAct.steps[3].state).toBe("failed");
+    expect(wakeAct.elapsedLabel).toBe("1m 05s");
     expect(wakeAct.retryAction).toBe("enterprise-vm-connect");
     expect(wakeAct.retryValue).toBe("vm-99");
+
+    const ready = formatCloudProgress({ phase: "ready", step: 4, elapsedMs: 41000 })!;
+    expect(ready.isReady).toBe(true);
+    expect(ready.steps.every((s) => s.state === "done")).toBe(true);
+    expect(ready.elapsedLabel).toBe("41s");
   });
 
   test("formatRemoteHubStatus surfaces sleeping wake-on-open, waking, and strips internal branding", () => {
     expect(formatRemoteHubStatus(null)).toBeNull();
     expect(formatRemoteHubStatus({ configured: false })).toBeNull();
 
-    const sleeping = formatRemoteHubStatus({ configured: true, id: "vm-1", label: "Cloud Hub", status: "sleeping" })!;
+    const sleeping = formatRemoteHubStatus({ configured: true, label: "Cloud Hub", status: "sleeping" })!;
     expect(sleeping.isSleeping).toBe(true);
     expect(sleeping.canWake).toBe(true);
-    expect(sleeping.statusText).toContain("Sleeping");
-    expect(sleeping.vmId).toBe("vm-1");
+    expect(sleeping.text).toContain("Sleeping");
 
     const waking = formatRemoteHubStatus({ configured: true, label: "Cloud Hub", status: "waking" })!;
-    expect(waking.isBusy).toBe(true);
     expect(waking.canWake).toBe(false);
-    expect(waking.tone).toBe("accent");
+    expect(waking.text).toContain("Waking");
 
     const boat = formatRemoteHubStatus({ configured: true, label: "boat-vm", status: "stopped" })!;
     expect(/boat/i.test(boat.text)).toBe(false);
