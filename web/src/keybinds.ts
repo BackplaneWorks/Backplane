@@ -167,7 +167,7 @@ function button(name: string, action: () => void, on = false) {
   b.onclick = action;
   return b;
 }
-export function keybindPage(project: Pick<Binding, "title" | "detail">) {
+export function keybindPage(translate: (label: string) => string) {
   const root = el("div", "", "kb"),
     tools = el("div", "", "kb-tools"),
     tabs = el("div", "", "kb-tools"),
@@ -275,7 +275,9 @@ export function keybindPage(project: Pick<Binding, "title" | "detail">) {
   }
   function draw() {
     reset.textContent = scope === "All" ? "Reset all" : "Reset scope";
-    const bindings = state.rows.map(r => r.id === "new-project" ? { ...r, ...project } : r);
+    const bindings = state.rows.map(r => ({
+      ...r, title: translate(r.title), detail: translate(r.detail),
+    }));
     const scoped = bindings.filter(
       (r) =>
         (scope === "All" || r.scope === scope) && matchQuery(r, search.value),
