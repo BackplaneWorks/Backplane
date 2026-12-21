@@ -1374,6 +1374,9 @@ struct CachedTimeline {
     has_refs: bool,
     ref_rev: u64,
     watched_linkable_ver: Option<u64>,
+    watched_rel_ver: Option<u64>,
+    watched_rel_hrefs: Vec<String>,
+    last_rel_poke: std::sync::Mutex<std::time::Instant>,
     has_timed_io: bool,
     built_at: std::time::Instant,
 }
@@ -1385,10 +1388,12 @@ const TIMELINE_IO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 presenter_cache!(timeline_cache: Vec<std::sync::Arc<CachedTimeline>> = Vec::with_capacity(TIMELINE_CACHE_CAP));
 
 fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State, projects: &super::mailpush::Projects) -> Option<std::sync::Arc<CachedTimeline>> {
+    let cur_rel_ver = md::links::rel_cache_version();
     let mut guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
     let idx = guard.iter().position(|e| {
         if !lookup.matches(&e.key) { return false; }
         if e.has_timed_io && e.built_at.elapsed() >= TIMELINE_IO_TTL { return false; }
+        if e.watched_rel_ver.is_some_and(|v| v != cur_rel_ver) { return false; }
         if e.watched_linkable_ver.is_some_and(|v| v != crate::files::share::linkable_version()) { return false; }
         if e.has_refs && e.ref_rev != st.ref_rev { return false; }
         if !e.watched_projects.iter().all(|w| projects.unchanged(w)) { return false; }
@@ -1409,6 +1414,21 @@ fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State, projects: &s
     if idx != last {
         let item = guard.remove(idx);
         guard.push(item);
+    }
+    drop(guard);
+    if hit.watched_rel_ver.is_some() && !hit.watched_rel_hrefs.is_empty() {
+        let should_poke = {
+            let mut lp = hit.last_rel_poke.lock().unwrap_or_else(|e| e.into_inner());
+            if lp.elapsed() >= TIMELINE_IO_TTL {
+                *lp = std::time::Instant::now();
+                true
+            } else {
+                false
+            }
+        };
+        if should_poke {
+            md::links::poke_rel_cache(&hit.key.rel_roots, &hit.watched_rel_hrefs);
+        }
     }
     Some(hit)
 }
@@ -1443,33 +1463,34 @@ const PROCESSED_HOT_ITEM_MAX: usize = 512 << 10;
 struct ProcessedBlocksCache {
     /// Bounded hot-decoded tier (cleared by `crate::retained::release_buffers()` / `trim_when_idle()`)
     /// so active/streaming pages avoid repeating `serde_json::from_slice` on unchanged entries during
-    /// `TimelineCache` misses.
-    hot: crate::retained::Cache<ProcessedBlocksKey, (std::sync::Arc<Vec<Value>>, bool, std::time::Instant), PROCESSED_HOT_CAP, PROCESSED_HOT_BYTES>,
+    /// `TimelineCache` misses. Validated by `md::links::rel_cache_version()` instead of 30 s hard TTL.
+    hot: crate::retained::Cache<ProcessedBlocksKey, (std::sync::Arc<Vec<Value>>, Option<u64>, std::sync::Arc<[String]>), PROCESSED_HOT_CAP, PROCESSED_HOT_BYTES>,
     /// Compact cold byte tier kept across idle trims.
-    cold: crate::retained::Cache<ProcessedBlocksKey, (std::sync::Arc<[u8]>, bool, std::time::Instant), 512, { 512 << 10 }>,
+    cold: crate::retained::Cache<ProcessedBlocksKey, (std::sync::Arc<[u8]>, Option<u64>, std::sync::Arc<[String]>), 512, { 512 << 10 }>,
 }
 
 impl ProcessedBlocksCache {
-    fn get_hot(&mut self, key: ProcessedBlocksKey) -> Option<(std::sync::Arc<Vec<Value>>, bool)> {
-        let (blocks, io, _) = self.hot.get_if(key, |(_, io, at)| !io || at.elapsed() < TIMELINE_IO_TTL)?;
-        Some((blocks, io))
+    fn get_hot(&mut self, key: ProcessedBlocksKey) -> Option<(std::sync::Arc<Vec<Value>>, Option<u64>, std::sync::Arc<[String]>)> {
+        let cur_ver = md::links::rel_cache_version();
+        self.hot.get_if(key, |(_, rel_ver, _)| rel_ver.is_none_or(|v| v == cur_ver))
     }
-    fn get_cold(&mut self, key: ProcessedBlocksKey) -> Option<(std::sync::Arc<[u8]>, bool, std::time::Instant)> {
-        self.cold.get_if(key, |(_, io, at)| !io || at.elapsed() < TIMELINE_IO_TTL)
+    fn get_cold(&mut self, key: ProcessedBlocksKey) -> Option<(std::sync::Arc<[u8]>, Option<u64>, std::sync::Arc<[String]>)> {
+        let cur_ver = md::links::rel_cache_version();
+        self.cold.get_if(key, |(_, rel_ver, _)| rel_ver.is_none_or(|v| v == cur_ver))
     }
-    fn put_hot(&mut self, key: ProcessedBlocksKey, blocks: std::sync::Arc<Vec<Value>>, weight: usize, has_timed_io: bool, at: std::time::Instant) {
+    fn put_hot(&mut self, key: ProcessedBlocksKey, blocks: std::sync::Arc<Vec<Value>>, weight: usize, rel_ver: Option<u64>, rel_hrefs: std::sync::Arc<[String]>) {
         self.hot.evict(&key);
         let cost = key.len.max(weight);
         if cost <= PROCESSED_HOT_ITEM_MAX {
-            self.hot.put(key, (blocks, has_timed_io, at), cost);
+            self.hot.put(key, (blocks, rel_ver, rel_hrefs), cost);
         }
     }
-    fn put_cold(&mut self, key: ProcessedBlocksKey, bytes: Option<Vec<u8>>, has_timed_io: bool, at: std::time::Instant) {
+    fn put_cold(&mut self, key: ProcessedBlocksKey, bytes: Option<Vec<u8>>, rel_ver: Option<u64>, rel_hrefs: std::sync::Arc<[String]>) {
         self.cold.evict(&key);
         if let Some(bytes) = bytes {
             let cost = key.len.max(bytes.len() + 32);
             if cost <= 512 << 10 {
-                self.cold.put(key, (bytes.into(), has_timed_io, at), cost);
+                self.cold.put(key, (bytes.into(), rel_ver, rel_hrefs), cost);
             }
         }
     }
@@ -1494,8 +1515,8 @@ fn processed_blocks(
     repo_h: u64,
     unbound: bool,
     rel_roots_h: u64,
-    filter_blocks: &impl Fn(&mut Vec<Value>) -> bool,
-) -> (Vec<Value>, bool) {
+    filter_blocks: &impl Fn(&mut Vec<Value>) -> (Option<u64>, Vec<String>),
+) -> (Vec<Value>, Option<u64>, std::sync::Arc<[String]>) {
     let (h1, h2) = hash_bytes_128(text.as_bytes());
     let key = ProcessedBlocksKey {
         len: text.len(),
@@ -1508,19 +1529,19 @@ fn processed_blocks(
     };
     let cold_hit = {
         let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((hit, io)) = g.get_hot(key) {
-            return ((*hit).clone(), io);
+        if let Some((hit, rel_ver, rel_hrefs)) = g.get_hot(key) {
+            return ((*hit).clone(), rel_ver, rel_hrefs);
         }
         g.get_cold(key)
     };
-    if let Some((bytes, io, at)) = cold_hit {
+    if let Some((bytes, rel_ver, rel_hrefs)) = cold_hit {
         if let Ok(blocks) = serde_json::from_slice::<Vec<Value>>(&bytes) {
             let weight = crate::json_budget::array_weight(&blocks);
             if text.len().max(weight) <= PROCESSED_HOT_ITEM_MAX {
                 let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
-                g.put_hot(key, std::sync::Arc::new(blocks.clone()), weight, io, at);
+                g.put_hot(key, std::sync::Arc::new(blocks.clone()), weight, rel_ver, std::sync::Arc::clone(&rel_hrefs));
             }
-            return (blocks, io);
+            return (blocks, rel_ver, rel_hrefs);
         }
     }
     // The processed cache owns these nodes. Going through md_blocks would
@@ -1529,17 +1550,17 @@ fn processed_blocks(
     if link_issues {
         md::issues::link_nodes(&mut b, repo);
     }
-    let io = filter_blocks(&mut b);
+    let (rel_ver, rel_hrefs_vec) = filter_blocks(&mut b);
+    let rel_hrefs: std::sync::Arc<[String]> = rel_hrefs_vec.into();
     {
         let weight = crate::json_budget::array_weight(&b);
-        let now = std::time::Instant::now();
         let pack_cold = text.len() <= 512 << 10 && weight <= 512 << 10;
         let put_in_hot = text.len().max(weight) <= PROCESSED_HOT_ITEM_MAX;
         if put_in_hot || pack_cold {
             let shared = std::sync::Arc::new(b.clone());
             if put_in_hot {
                 let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
-                g.put_hot(key, std::sync::Arc::clone(&shared), weight, io, now);
+                g.put_hot(key, std::sync::Arc::clone(&shared), weight, rel_ver, std::sync::Arc::clone(&rel_hrefs));
             }
             if pack_cold {
                 // Keep `serde_json::to_vec` off `state.read` when a Tokio runtime is active.
@@ -1551,6 +1572,7 @@ fn processed_blocks(
                 let can_offload = crate::memory_bench::SHARED.load(std::sync::atomic::Ordering::Relaxed);
                 #[cfg(all(test, not(all(feature = "memory-bench", target_os = "linux"))))]
                 let can_offload = false;
+                let cold_hrefs = std::sync::Arc::clone(&rel_hrefs);
                 if can_offload {
                     if let Ok(h) = tokio::runtime::Handle::try_current() {
                         #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
@@ -1558,7 +1580,7 @@ fn processed_blocks(
                         h.spawn_blocking(move || {
                             let bytes = serde_json::to_vec(&*shared).ok();
                             let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
-                            g.put_cold(key, bytes, io, now);
+                            g.put_cold(key, bytes, rel_ver, cold_hrefs);
                             drop(g);
                             drop(shared);
                             #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
@@ -1567,17 +1589,17 @@ fn processed_blocks(
                     } else {
                         let bytes = serde_json::to_vec(&*shared).ok();
                         let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
-                        g.put_cold(key, bytes, io, now);
+                        g.put_cold(key, bytes, rel_ver, cold_hrefs);
                     }
                 } else {
                     let bytes = serde_json::to_vec(&*shared).ok();
                     let mut g = processed_blocks_cache().lock().unwrap_or_else(|e| e.into_inner());
-                    g.put_cold(key, bytes, io, now);
+                    g.put_cold(key, bytes, rel_ver, cold_hrefs);
                 }
             }
         }
     }
-    (b, io)
+    (b, rel_ver, rel_hrefs)
 }
 
 /// Lazy or pre-loaded source for `page_json` bound on the presenter thread via `CachedPageGuard`.
@@ -1796,16 +1818,26 @@ pub(super) fn thread_with_projects(
                 || n.get("kids").and_then(Value::as_array).is_some_and(|k| has_file_link(k))
         })
     }
-    let filter_blocks = |b: &mut Vec<Value>| -> bool {
-        if !has_file_link(b) { return false }
+    let filter_blocks = |b: &mut Vec<Value>| -> (Option<u64>, Vec<String>) {
+        if !has_file_link(b) { return (None, Vec::new()) }
         if unbound || proj_root.is_empty() {
             md::links::filter_file_links(b, &|_| false);
-            false
+            (None, Vec::new())
         } else if !thread.contains('~') {
-            md::links::filter_file_links(b, &|href| md::links::rel_exists_in_roots_cached(&rel_roots, href));
-            true
+            let ver = md::links::rel_cache_version();
+            let hrefs: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+            md::links::filter_file_links(b, &|href| {
+                let mut hs = hrefs.borrow_mut();
+                if !hs.iter().any(|h| h == href) {
+                    hs.push(href.to_string());
+                }
+                drop(hs);
+                md::links::rel_exists_in_roots_cached(&rel_roots, href)
+            });
+            let hrefs = hrefs.into_inner();
+            if hrefs.is_empty() { (None, hrefs) } else { (Some(ver), hrefs) }
         } else {
-            false
+            (None, Vec::new())
         }
     };
 
@@ -1905,10 +1937,24 @@ pub(super) fn thread_with_projects(
             let (a, b) = hash_bytes_128(r.as_bytes());
             rel_roots_h = (rel_roots_h.rotate_left(7) ^ a ^ b.rotate_left(13)).wrapping_mul(0x517c_c1b7_2722_0a95);
         }
-        let blocks_had_timed_io = std::cell::Cell::new(false);
+        let watched_rel_ver = std::cell::Cell::new(None::<u64>);
+        let watched_rel_hrefs: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
         let render_blocks = |text: &str, link_issues: bool| -> Vec<Value> {
-            let (b, io) = processed_blocks(text, link_issues, &repo, repo_h, unbound, rel_roots_h, &filter_blocks);
-            if io { blocks_had_timed_io.set(true); }
+            let (b, rel_ver, rel_hrefs) = processed_blocks(text, link_issues, &repo, repo_h, unbound, rel_roots_h, &filter_blocks);
+            if let Some(v) = rel_ver {
+                watched_rel_ver.set(Some(match watched_rel_ver.get() {
+                    Some(prev) => prev.min(v),
+                    None => v,
+                }));
+            }
+            if !rel_hrefs.is_empty() {
+                let mut dst = watched_rel_hrefs.borrow_mut();
+                for h in rel_hrefs.iter() {
+                    if !dst.iter().any(|x| x == h) {
+                        dst.push(h.clone());
+                    }
+                }
+            }
             b
         };
         let mut entries = entries_w_with_blocks(&es, fold_boundary, running, waiting, unread, &|id| super::window::fold_choice_with_session(params, session, id), now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
@@ -1944,10 +1990,12 @@ pub(super) fn thread_with_projects(
             .iter()
             .any(|e| e.get("files").is_some())
             .then(crate::files::share::linkable_version);
-        // Only mark `has_timed_io` when `filter_blocks` actually ran filesystem checks,
-        // or a user message resolves disk-backed `$skill` / external `~machine` / `&model` references
-        // (plain `@bot`/`>thread`/`%project`/`#room` refs depend solely on `st.ref_rev` and must not evict every 30s).
-        let mut has_timed_io = blocks_had_timed_io.get();
+        // Relative file links are tracked via `watched_rel_ver` (`bp_md::links::rel_cache_version()`)
+        // + non-blocking `poke_rel_cache` instead of 30s hard-TTL eviction. Only mark `has_timed_io`
+        // when a user message resolves disk-backed `$skill` or external `~machine`/`&provider/model`
+        // references (plain `@bot`/`>thread`/`%project`/`#room` refs depend solely on `st.ref_rev`,
+        // and plain code/prose `&str`/`&&`/`~/path`/`~10ms` must not trigger 30s evictions).
+        let mut has_timed_io = false;
         // halt cards (agents/halt.rs): a turn ended out of memory or out of context, its row drawn as a card with its actions
         for e in entries.iter_mut() { if e["kind"] == "act" { let id = e["id"].as_str().unwrap_or("").to_string();
             let raw = record_setting(crate::agents::halt::key(thread, &id));
@@ -1969,8 +2017,13 @@ pub(super) fn thread_with_projects(
                 let text = e["text"].as_str().unwrap_or("").to_string();
                 let mut refs = if crate::session::composer::mention::has_ref_sigil(&text) {
                     has_refs = true;
-                    if text.contains('~') || text.contains('&') { has_timed_io = true; }
-                    ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, &text)
+                    let resolved = ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, &text);
+                    if crate::session::composer::mention::has_external_ref_candidate(&text)
+                        || resolved.iter().any(|r| matches!(r["kind"].as_str(), Some("machine" | "model")))
+                    {
+                        has_timed_io = true;
+                    }
+                    resolved
                 } else { vec![] };
                 if crate::session::composer::mention::has_skill_word(&text) {
                     has_refs = true;
@@ -1987,8 +2040,12 @@ pub(super) fn thread_with_projects(
             ws.dedup();
             watched_titles.sort_unstable();
             watched_titles.dedup();
+            let mut rel_hrefs = watched_rel_hrefs.into_inner();
+            rel_hrefs.sort_unstable();
+            rel_hrefs.dedup();
             let entries_id = next_timeline_id();
             let entries_arc = std::sync::Arc::new(crate::retained::Packed::timeline(entries));
+            let now = std::time::Instant::now();
             let cached = std::sync::Arc::new(CachedTimeline {
                 key,
                 entries_id,
@@ -2003,8 +2060,11 @@ pub(super) fn thread_with_projects(
                 has_refs,
                 ref_rev: st.ref_rev,
                 watched_linkable_ver,
+                watched_rel_ver: watched_rel_ver.get(),
+                watched_rel_hrefs: rel_hrefs,
+                last_rel_poke: std::sync::Mutex::new(now),
                 has_timed_io,
-                built_at: std::time::Instant::now(),
+                built_at: now,
             });
             timeline_cache_put(std::sync::Arc::clone(&cached));
             let (ev, de) = timeline(&cached);
@@ -2192,12 +2252,12 @@ mod tests {
         clear_timeline_cache_for_test();
         let text = "## Heading\n\nSome **bold** text and `code` for hot-tier verification.";
         let filter_calls = std::cell::Cell::new(0usize);
-        let filter = |_b: &mut Vec<Value>| -> bool {
+        let filter = |_b: &mut Vec<Value>| -> (Option<u64>, Vec<String>) {
             filter_calls.set(filter_calls.get() + 1);
-            false
+            (None, Vec::new())
         };
-        let (b1, io1) = processed_blocks(text, false, "", 0, true, 0, &filter);
-        assert!(!io1);
+        let (b1, ver1, _) = processed_blocks(text, false, "", 0, true, 0, &filter);
+        assert!(ver1.is_none());
         assert_eq!(filter_calls.get(), 1);
         {
             let g = processed_blocks_cache().lock().unwrap();
@@ -2205,9 +2265,9 @@ mod tests {
             assert_eq!(g.cold.len(), 1, "miss must populate cold byte tier");
         }
         // Second call hits hot tier directly without re-running markdown/filter
-        let (b2, io2) = processed_blocks(text, false, "", 0, true, 0, &filter);
+        let (b2, ver2, _) = processed_blocks(text, false, "", 0, true, 0, &filter);
         assert_eq!(b1, b2);
-        assert_eq!(io1, io2);
+        assert_eq!(ver1, ver2);
         assert_eq!(filter_calls.get(), 1);
 
         // release_buffers() clears hot tier while preserving compact cold tier
@@ -2219,9 +2279,9 @@ mod tests {
         }
 
         // Third call decodes from cold tier and promotes back to hot tier without re-running filter
-        let (b3, io3) = processed_blocks(text, false, "", 0, true, 0, &filter);
+        let (b3, ver3, _) = processed_blocks(text, false, "", 0, true, 0, &filter);
         assert_eq!(b1, b3);
-        assert_eq!(io1, io3);
+        assert_eq!(ver1, ver3);
         assert_eq!(filter_calls.get(), 1);
         {
             let g = processed_blocks_cache().lock().unwrap();
@@ -3437,6 +3497,196 @@ let rv = incoming_info("m9", "user", "please look\n\n**Code review** · 2 commen
         ).unwrap();
         assert_eq!(loads.load(Ordering::SeqCst), 1, "cache hit must NOT inflate/load lazy page_json");
         assert_eq!(v1["entries"], v2["entries"]);
+    }
+
+    #[test]
+    fn rel_links_cache_stays_warm_past_ttl_and_invalidates_on_disk_change() {
+        use crate::state::State;
+        use serde_json::json;
+
+        clear_timeline_cache_for_test();
+        md::links::clear_rel_cache_for_test();
+        let dir = crate::plat::tmp::dir("timeline-rel-swr");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let existing = dir.join("src/ok.rs");
+        let later = dir.join("src/later.rs");
+        std::fs::write(&existing, "fn ok() {}").unwrap();
+
+        let mut st = State::new();
+        st.lean = true;
+        let base_at: u64 = 1_780_000_000;
+        let root_str = dir.to_string_lossy().to_string();
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"App","root":root_str,"at":base_at})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-rel","project":"p1","title":"Main","provider":"claude","model":"opus","at":base_at})));
+        let rows = vec![
+            json!(["2", "2", "a-1", "t-rel", "", "msg", "assistant", "", "Edited `src/ok.rs` and `src/later.rs`.", (base_at + 2).to_string()]),
+            json!(["1", "1", "u-1", "t-rel", "", "msg", "user", "", "Check &str && ~/path (~10ms) please.", (base_at + 1).to_string()]),
+        ];
+        let params = json!({
+            "now": (base_at + 60) * 1000,
+            "page": {"thread": "t-rel", "rows": rows},
+            "window": {"remaining": 0},
+            "session": {"info": {}, "drafts": {}},
+            "hubInfo": {},
+        });
+        let session = json!({"info": {}, "drafts": {}});
+        let hub_info = json!({});
+
+        // 1. Cold render: src/ok.rs is linked, src/later.rs is unwrapped; `&str`/`&&`/`~/path`/`~10ms` do NOT set has_timed_io.
+        let (v1, _, de1, _) = thread_object_checked_with_session_and_info_defer(
+            &st, "h", "t-rel", &params, &session, &hub_info, "", false, true,
+        ).unwrap();
+        let id1 = de1.as_ref().unwrap().base_id;
+        let e1 = serde_json::to_string(&de1.unwrap().materialize()).unwrap();
+        assert!(e1.contains(r#""href":"src/ok.rs","file":true"#), "existing file should be linked: {e1}");
+        assert!(!e1.contains(r#""href":"src/later.rs""#), "missing file should not be linked: {e1}");
+        let _ = v1;
+        {
+            let guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard.iter().rev().find(|e| e.key.thread == "t-rel").expect("cached");
+            assert!(!entry.has_timed_io, "file links and &str/&&/~/path/~10ms must NOT set has_timed_io");
+            assert!(entry.watched_rel_ver.is_some(), "relative file links must track watched_rel_ver");
+            assert!(entry.watched_rel_hrefs.contains(&"src/ok.rs".to_string()));
+            assert!(entry.watched_rel_hrefs.contains(&"src/later.rs".to_string()));
+        }
+
+        // 2. Simulate passing the 30s TTL by backdating `last_rel_poke` and poking with short TTL while disk is unchanged.
+        let short_ttl = std::time::Duration::from_millis(5);
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        {
+            let guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard.iter().rev().find(|e| e.key.thread == "t-rel").expect("cached");
+            *entry.last_rel_poke.lock().unwrap() = std::time::Instant::now() - std::time::Duration::from_secs(60);
+            md::links::poke_rel_cache_with_ttl(&entry.key.rel_roots, &entry.watched_rel_hrefs, short_ttl);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let (_, _, de2, _) = thread_object_checked_with_session_and_info_defer(
+            &st, "h", "t-rel", &params, &session, &hub_info, "", false, true,
+        ).unwrap();
+        assert_eq!(de2.unwrap().base_id, id1, "timeline cache MUST stay a hit past 30s when files on disk are unchanged");
+
+        // Also verify ProcessedBlocksCache remains a hit on a TimelineCache miss (new message appended).
+        let mut rows_new = vec![
+            json!(["3", "3", "u-2", "t-rel", "", "msg", "user", "", "New follow-up", (base_at + 3).to_string()]),
+        ];
+        rows_new.extend(params["page"]["rows"].as_array().unwrap().iter().cloned());
+        let params_new = json!({
+            "now": (base_at + 60) * 1000,
+            "page": {"thread": "t-rel", "rows": rows_new},
+            "window": {"remaining": 0},
+            "session": {"info": {}, "drafts": {}},
+            "hubInfo": {},
+        });
+        let (_, _, de_new, _) = thread_object_checked_with_session_and_info_defer(
+            &st, "h", "t-rel", &params_new, &session, &hub_info, "", false, true,
+        ).unwrap();
+        assert!(de_new.unwrap().base_id != id1);
+        {
+            let guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard.iter().rev().find(|e| e.key.thread == "t-rel").expect("cached");
+            assert!(entry.watched_rel_hrefs.contains(&"src/ok.rs".to_string()), "ProcessedBlocksCache hit must propagate watched_rel_hrefs");
+            assert!(entry.watched_rel_hrefs.contains(&"src/later.rs".to_string()), "ProcessedBlocksCache hit must propagate watched_rel_hrefs");
+        }
+
+        // 3. Create src/later.rs and delete src/ok.rs on disk; background SWR refresh bumps rel_cache_version and next render updates links!
+        std::fs::write(&later, "fn later() {}").unwrap();
+        std::fs::remove_file(&existing).unwrap();
+        let ver_before = md::links::rel_cache_version();
+        std::thread::sleep(std::time::Duration::from_millis(12));
+        md::links::poke_rel_cache_with_ttl(
+            &[root_str.clone()],
+            &["src/ok.rs".to_string(), "src/later.rs".to_string()],
+            short_ttl,
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline && md::links::rel_cache_version() == ver_before {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(md::links::rel_cache_version() > ver_before, "SWR refresh must bump rel_cache_version on disk change");
+
+        let (_, _, de3, _) = thread_object_checked_with_session_and_info_defer(
+            &st, "h", "t-rel", &params, &session, &hub_info, "", false, true,
+        ).unwrap();
+        let id3 = de3.as_ref().unwrap().base_id;
+        let e3 = serde_json::to_string(&de3.unwrap().materialize()).unwrap();
+        assert_ne!(id3, id1, "timeline cache must invalidate after rel_cache_version bump");
+        assert!(!e3.contains(r#""href":"src/ok.rs""#), "deleted file must unwrap: {e3}");
+        assert!(e3.contains(r#""href":"src/later.rs","file":true"#), "newly created file must become linked: {e3}");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_timeline_file_links_past_ttl() {
+        use crate::state::State;
+        use serde_json::json;
+
+        clear_timeline_cache_for_test();
+        md::links::clear_rel_cache_for_test();
+        let dir = crate::plat::tmp::dir("bench-timeline-rel");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        for i in 0..16 {
+            std::fs::write(dir.join(format!("src/mod_{i}.rs")), "pub fn f() {}").unwrap();
+        }
+        let mut st = State::new();
+        st.lean = true;
+        let base_at: u64 = 1_780_000_000;
+        let root_str = dir.to_string_lossy().to_string();
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"App","root":root_str,"at":base_at})));
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-bench","project":"p1","title":"Main","provider":"claude","model":"opus","at":base_at})));
+        let mut rows = Vec::with_capacity(32);
+        for i in (1..=32u64).rev() {
+            let role = if i % 2 == 1 { "user" } else { "assistant" };
+            let text = if role == "user" {
+                format!("Check `&str` && `~/path` (~10ms) in `src/mod_{}.rs` and update the implementation.", i % 16)
+            } else {
+                format!(
+                    "Updated `src/mod_{}.rs` and `src/mod_{}.rs`:\n\n```rust\npub fn step_{i}(x: &str) -> bool {{\n    !x.is_empty() && x.len() > 1\n}}\n```\n\nVerified with unit tests and benchmarks across 32 messages.",
+                    i % 16, (i + 1) % 16
+                )
+            };
+            rows.push(json!([i.to_string(), i.to_string(), format!("m-{i}"), "t-bench", "", "msg", role, "", text, (base_at + i).to_string()]));
+        }
+        let fp = fingerprint_rows(&rows, false);
+        let full_page = std::sync::Arc::new(json!({"thread": "t-bench", "rows": rows, "pageSize": 32, "backendBefore": false}));
+        let params = json!({
+            "now": (base_at + 120) * 1000,
+            "page": {"thread": "t-bench", "before": 0, "backendBefore": false, "pageSize": 32, "_fp": fp.to_json(), "_fpBb": false},
+            "window": {"remaining": 0},
+            "session": {"info": {}, "drafts": {}},
+            "hubInfo": {},
+        });
+        let session = json!({"info": {}, "drafts": {}});
+        let hub_info = json!({});
+        let _guard = CachedPageGuard::set(Some(full_page));
+
+        // Warm once
+        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &params, &session, &hub_info, "", false, true).unwrap();
+
+        let iters = 200u32;
+        // Simulate OLD behavior: every 30s boundary evicted both TimelineCache and ProcessedBlocksCache.
+        let t_old = std::time::Instant::now();
+        for _ in 0..iters {
+            clear_timeline_cache_for_test();
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &params, &session, &hub_info, "", false, true).unwrap();
+        }
+        let old_us = t_old.elapsed().as_secs_f64() * 1e6 / f64::from(iters);
+
+        // NEW behavior: past 30s boundary with unchanged files, TimelineCache hits + non-blocking poke.
+        let t_new = std::time::Instant::now();
+        for _ in 0..iters {
+            {
+                let guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = guard.iter().rev().find(|e| e.key.thread == "t-bench") {
+                    *entry.last_rel_poke.lock().unwrap() = std::time::Instant::now() - std::time::Duration::from_secs(60);
+                }
+            }
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-bench", &params, &session, &hub_info, "", false, true).unwrap();
+        }
+        let new_us = t_new.elapsed().as_secs_f64() * 1e6 / f64::from(iters);
+        println!(
+            "BENCH_TIMELINE_REL_TTL (32 msgs w/ file links): before_evict={old_us:.1}us -> after_hit_poke={new_us:.1}us ({:.1}x)",
+            old_us / new_us.max(0.01)
+        );
     }
 }
 

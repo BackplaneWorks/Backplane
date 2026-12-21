@@ -353,6 +353,43 @@ pub fn has_ref_sigil(text: &str) -> bool {
     text.bytes().any(|b| matches!(b, b'@' | b'>' | b'%' | b'#' | b'&' | b'~'))
 }
 
+/// Whether `text` contains a candidate external reference (`~machine` or `&provider/model`) whose
+/// resolution depends on runtime state outside `State::ref_rev` (`MACHINES` / `MODELS`).
+/// Plain code/prose like `&str`, `&&`, `~/path`, or `~10ms` returns `false` so steady-state
+/// timelines are not evicted every 30 s.
+pub fn has_external_ref_candidate(text: &str) -> bool {
+    if !text.bytes().any(|b| b == b'~' || b == b'&') {
+        return false;
+    }
+    for w in sigil_words(text) {
+        let mut cs = w.chars();
+        match cs.next() {
+            Some('~') => {
+                let rest = &w[1..];
+                if rest.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+                    && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
+                    return true;
+                }
+            }
+            Some('&') => {
+                let rest = &w[1..];
+                if let Some((pr, m)) = rest.split_once('/') {
+                    if !pr.is_empty()
+                        && !m.is_empty()
+                        && pr.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                        && m.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'.' | b':' | b'+' | b'[' | b']'))
+                    {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// What a sent message's (or a draft's) reference words point at: `{word, kind, id, label, desc}` with `kind` bot, thread, project, room, model or machine, `id` the
 /// hub-qualified id (`<hub>|<id>`; a model and a machine have none) and `desc` what the popup says of it (the summary the writing model made, else a thread's project
 /// or a project's folder). The clients draw a pill in each word's place (docs/PHONE-DATA.md, Pills). A word that names nothing here is left out (it stays

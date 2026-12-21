@@ -1,16 +1,19 @@
 //! The mirrors of the owner's other machines, one per link, kept outside `events.jsonl` and `Model` (hub reads
-//! and writes that log: a mirror there would fold as local ids). Two files per link under `<home>/far/`:
+//! and writes that log: a mirror there would fold as local ids). Per link under `<home>/far/`:
 //!
 //! * `<link>.jsonl` — hub's own mirror format, so either hub reads it: a header `{"epoch":..,"tail":0}`, then
 //!   each batch taken as its items `{"n":..,"c":..}` (the change as its owner numbers it, ids its own) and a
 //!   `{"head":n}` line.
-//! * `<link>.events` — derived and rebuilt at start from the items: each change renamed into this hub's ids
-//!   (`far::change`, with `Origin.show`), one `Store` and one `Model` per link, so a page of a mirrored thread is
-//!   `Model::page` over the mirror's own store. Nothing here grows the hub's log or index.
+//! * `<link>.events` — derived from the items: each change renamed into this hub's ids (`far::change`, with
+//!   `Origin.show`), one `Store` and one `Model` per link, so a page of a mirrored thread is `Model::page` over
+//!   the mirror's own store. Reused across restarts when validated by `<link>.meta.json`.
+//! * `<link>.meta.json`, `<link>.model.bin`, `<link>.ckpt.json` — atomic sidecar metadata & checkpoints so warm
+//!   restarts skip rewriting `<link>.events` and skip scanning it for `Model`, `World`, and `replay_events`.
+//!   Anything missing, corrupt, truncated, or from another epoch cleanly falls back to rebuilding from `<link>.jsonl`.
 //!
 //! `FarStore` is the hub's `api::FarView`: sidebar rows come from `fold_mirror` (the presenter), pages from here.
 use super::{far::{self, Got, Item}, origin};
-use crate::{api::FarView, model::{Model, Page, Row}, store::Store};
+use crate::{api::FarView, ckpt, model::{Model, Page, Row}, store::Store};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -20,6 +23,110 @@ use std::{
         Arc, Mutex, RwLock,
     },
 };
+
+const FAR_META_VERSION: u64 = 1;
+const FAR_CKPT_VERSION: u64 = 1;
+const LINK_EXTS: [&str; 5] = ["jsonl", "events", "meta.json", "model.bin", "ckpt.json"];
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct FarMeta {
+    v: u64,
+    epoch: String,
+    head: u64,
+    items_len: usize,
+    items_bytes: u64,
+    items_fp: u64,
+    events_len: usize,
+    events_bytes: u64,
+    events_fp: u64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct FarCkpt {
+    v: u64,
+    bots_stamp: u64,
+    events_len: usize,
+    events_fp: u64,
+    bots: crate::bots::world::World,
+    replay: Vec<Value>,
+}
+
+/// Incremental accumulator for `FarStore::replay_events`: every event except message/activity history,
+/// plus the latest `MessagePosted` per thread, in log order.
+#[derive(Default)]
+struct ReplayAcc {
+    all: Vec<Option<Value>>,
+    last: HashMap<String, usize>,
+    tombstones: usize,
+}
+
+impl ReplayAcc {
+    fn from_events(events: Vec<Value>) -> Self {
+        let mut acc = Self { all: Vec::with_capacity(events.len()), last: HashMap::new(), tombstones: 0 };
+        for e in events {
+            acc.push_value(e);
+        }
+        acc
+    }
+    fn push_line(&mut self, l: &str) {
+        const SKIP: [&str; 5] = [
+            "\"$\":\"MessageFrom\"",
+            "\"$\":\"ActivityLogged\"",
+            "\"$\":\"TodosChanged\"",
+            "\"$\":\"TodosSet\"",
+            "\"$\":\"WorkSet\"",
+        ];
+        if !l.contains("\"$\":\"MessagePosted\"") && SKIP.iter().any(|k| l.contains(k)) {
+            return;
+        }
+        let Ok(e) = serde_json::from_str::<Value>(l) else { return };
+        self.push_value(e);
+    }
+    fn push_value(&mut self, e: Value) {
+        match e["$"].as_str().unwrap_or("") {
+            "MessageFrom" | "ActivityLogged" | "TodosChanged" | "TodosSet" | "WorkSet" => return,
+            "MessagePosted" => {
+                let th = e["thread"].as_str().unwrap_or("").to_string();
+                if let Some(&old) = self.last.get(&th) {
+                    self.all[old] = None;
+                    self.tombstones += 1;
+                }
+                self.last.insert(th, self.all.len());
+            }
+            _ => {}
+        }
+        self.all.push(Some(e));
+        if self.tombstones > 256 && self.tombstones * 2 >= self.all.len() {
+            self.compact();
+        }
+    }
+    fn compact(&mut self) {
+        let mut compacted = Vec::with_capacity(self.all.len().saturating_sub(self.tombstones));
+        self.last.clear();
+        for item in self.all.drain(..) {
+            if let Some(e) = item {
+                if e["$"].as_str() == Some("MessagePosted") {
+                    let th = e["thread"].as_str().unwrap_or("").to_string();
+                    self.last.insert(th, compacted.len());
+                }
+                compacted.push(Some(e));
+            }
+        }
+        self.all = compacted;
+        self.tombstones = 0;
+    }
+    fn snapshot(&self) -> Vec<Value> {
+        self.all.iter().filter_map(|v| v.clone()).collect()
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LoadStats {
+    rebuilt_events: bool,
+    items_scanned: usize,
+    events_scanned: usize,
+}
 
 /// Maximum cached `(thread, cap)` newest-page entries per linked machine.
 const HOT_CACHE_CAP: usize = 256;
@@ -134,6 +241,9 @@ struct Mirror {
     model: RwLock<Model>,
     bots: RwLock<crate::bots::world::World>,
     pages: Mutex<HotPageCache>,
+    replay: RwLock<ReplayAcc>,
+    #[cfg(test)]
+    load_stats: LoadStats,
 }
 struct Writer { epoch: String, head: u64, items: Store }
 pub struct FarStore {
@@ -151,44 +261,261 @@ fn path(dir: &Path, link: &str, ext: &str) -> PathBuf { dir.join(format!("{link}
 /// Fr.epoch.changed: a new, different epoch means another history.
 pub fn epoch_changed(old: &str, new: &str) -> bool { !new.is_empty() && old != new }
 fn rename(link: &str, c: &Value) -> Option<Value> { far::change(link, c, &origin::show) }
+fn file_len(p: &Path) -> u64 { std::fs::metadata(p).map(|m| m.len()).unwrap_or(0) }
+
+fn save_meta(dir: &Path, link: &str, epoch: &str, head: u64, items: &Store, events: &Store) {
+    let items_len = items.len();
+    let events_len = events.len();
+    let meta = FarMeta {
+        v: FAR_META_VERSION,
+        epoch: epoch.to_string(),
+        head,
+        items_len,
+        items_bytes: file_len(items.path()),
+        items_fp: ckpt::fingerprint(items, items_len),
+        events_len,
+        events_bytes: file_len(events.path()),
+        events_fp: ckpt::fingerprint(events, events_len),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&meta) {
+        let _ = ckpt::write_atomic(&path(dir, link, "meta.json"), &[&bytes]);
+    }
+}
+
+fn load_meta(dir: &Path, link: &str) -> Option<FarMeta> {
+    let bytes = std::fs::read(path(dir, link, "meta.json")).ok()?;
+    let meta: FarMeta = serde_json::from_slice(&bytes).ok()?;
+    if meta.v != FAR_META_VERSION { return None }
+    Some(meta)
+}
+
+fn save_ckpt(dir: &Path, link: &str, events: &Store, bots: &crate::bots::world::World, replay: &[Value]) {
+    let events_len = events.len();
+    let c = FarCkpt {
+        v: FAR_CKPT_VERSION,
+        bots_stamp: ckpt::stamps::BOTS,
+        events_len,
+        events_fp: ckpt::fingerprint(events, events_len),
+        bots: bots.clone(),
+        replay: replay.to_vec(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&c) {
+        let _ = ckpt::write_atomic(&path(dir, link, "ckpt.json"), &[&bytes]);
+    }
+}
+
+fn load_ckpt(dir: &Path, link: &str, events: &Store) -> Option<FarCkpt> {
+    let bytes = std::fs::read(path(dir, link, "ckpt.json")).ok()?;
+    let c: FarCkpt = serde_json::from_slice(&bytes).ok()?;
+    if c.v != FAR_CKPT_VERSION
+        || c.bots_stamp != ckpt::stamps::BOTS
+        || c.events_len > events.len()
+        || c.events_fp != ckpt::fingerprint(events, c.events_len)
+        || c.bots.seen() != c.events_len
+    {
+        return None;
+    }
+    Some(c)
+}
 
 impl Mirror {
     fn fresh(dir: &Path, link: &str, epoch: &str) -> anyhow::Result<Mirror> {
-        for e in ["jsonl", "events"] { let _ = std::fs::remove_file(path(dir, link, e)); }
+        for e in LINK_EXTS { let _ = std::fs::remove_file(path(dir, link, e)); }
         let items = Store::open(&path(dir, link, "jsonl"))?;
         items.append(&json!({"epoch": epoch, "tail": 0}).to_string())?;
+        let events = Store::open(&path(dir, link, "events"))?;
+        save_meta(dir, link, epoch, 0, &items, &events);
         Ok(Mirror {
             w: Mutex::new(Writer { epoch: epoch.into(), head: 0, items }),
-            events: Store::open(&path(dir, link, "events"))?,
+            events,
             model: RwLock::new(Model::default()),
             bots: Default::default(),
             pages: Default::default(),
+            replay: Default::default(),
+            #[cfg(test)]
+            load_stats: LoadStats::default(),
         })
     }
-    /// Read a mirror back: the items file, then the derived events rebuilt from it.
+    /// Read a mirror back: reuse `<link>.events` and sidecar checkpoints when valid, incrementally
+    /// process any appended tail, or cleanly fall back to a single-pass rebuild from `<link>.jsonl`.
     fn load(dir: &Path, link: &str) -> anyhow::Result<Mirror> {
         let items = Store::open(&path(dir, link, "jsonl"))?;
-        let _ = std::fs::remove_file(path(dir, link, "events"));
-        let events = Store::open(&path(dir, link, "events"))?;
-        let (mut epoch, mut head) = (String::new(), 0u64);
-        for a in (0..items.len()).step_by(4096) {
-            let mut out: Vec<String> = vec![];
-            for l in items.range(a, a + 4096)? {
-                let Ok(o) = serde_json::from_str::<Value>(&l) else { continue };
-                if o.get("c").is_some() { if let Some(e) = rename(link, &o["c"]) { out.push(e.to_string()) } }
-                else { if let Some(h) = o["head"].as_u64() { head = h } if let Some(e) = o["epoch"].as_str() { epoch = e.to_string() } }
+        let items_bytes = file_len(items.path());
+        let events_path = path(dir, link, "events");
+        let model_path = path(dir, link, "model.bin");
+
+        // Try reusing an existing, validated `<link>.events` file.
+        let reused = load_meta(dir, link).and_then(|meta| {
+            if !events_path.exists() { return None }
+            if items.len() < meta.items_len { return None }
+            if items.len() == meta.items_len && items_bytes != meta.items_bytes { return None }
+            if items.len() > meta.items_len && items_bytes < meta.items_bytes { return None }
+            if ckpt::fingerprint(&items, meta.items_len) != meta.items_fp { return None }
+            let events = Store::open(&events_path).ok()?;
+            let events_bytes = file_len(events.path());
+            if events.len() != meta.events_len
+                || events_bytes != meta.events_bytes
+                || ckpt::fingerprint(&events, meta.events_len) != meta.events_fp
+            {
+                return None;
             }
-            if !out.is_empty() { events.append_many(&out.iter().map(String::as_str).collect::<Vec<_>>())?; }
+            Some((meta, events))
+        });
+
+        #[cfg(test)]
+        let mut stats = LoadStats::default();
+
+        if let Some((meta, events)) = reused {
+            let mut epoch = meta.epoch;
+            let mut head = meta.head;
+            if items.len() > meta.items_len {
+                for a in (meta.items_len..items.len()).step_by(4096) {
+                    let lines = items.range(a, (a + 4096).min(items.len()))?;
+                    #[cfg(test)]
+                    { stats.items_scanned += lines.len(); }
+                    let mut out: Vec<String> = vec![];
+                    for l in lines {
+                        let Ok(o) = serde_json::from_str::<Value>(&l) else { continue };
+                        if o.get("c").is_some() {
+                            if let Some(e) = rename(link, &o["c"]) { out.push(e.to_string()) }
+                        } else {
+                            if let Some(h) = o["head"].as_u64() { head = h }
+                            if let Some(e) = o["epoch"].as_str() { epoch = e.to_string() }
+                        }
+                    }
+                    if !out.is_empty() {
+                        events.append_many(&out.iter().map(String::as_str).collect::<Vec<_>>())?;
+                    }
+                }
+                save_meta(dir, link, &epoch, head, &items, &events);
+            }
+
+            let loaded_model = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Model::load_from(&events, &model_path)
+            })).unwrap_or(None);
+            let loaded_ckpt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                load_ckpt(dir, link, &events)
+            })).unwrap_or(None);
+
+            let model_at = loaded_model.as_ref().map_or(0, |m| m.lines as usize);
+            let ckpt_at = loaded_ckpt.as_ref().map_or(0, |c| c.events_len);
+            let model_hit = loaded_model.is_some();
+            let ckpt_hit = loaded_ckpt.is_some();
+
+            let mut model = loaded_model.unwrap_or_default();
+            let (mut bots, mut replay) = match loaded_ckpt {
+                Some(c) => (c.bots, ReplayAcc::from_events(c.replay)),
+                None => (crate::bots::world::World::default(), ReplayAcc::default()),
+            };
+
+            let start = model_at.min(ckpt_at);
+            if start < events.len() {
+                for a in (start..events.len()).step_by(4096) {
+                    let lines = events.range(a, (a + 4096).min(events.len()))?;
+                    #[cfg(test)]
+                    { stats.events_scanned += lines.len(); }
+                    for (i, l) in lines.iter().enumerate() {
+                        let idx = a + i;
+                        let seq = idx + 1;
+                        if idx >= model_at {
+                            events.fold(idx, l, |l| model.apply_line(seq as u32, l));
+                        }
+                        if idx >= ckpt_at {
+                            bots.apply_numbered(seq, l);
+                            replay.push_line(l);
+                        }
+                    }
+                    if a + lines.len() > model_at {
+                        model.settle(&events);
+                    }
+                }
+            }
+
+            if events.len() > 0 {
+                if !model_hit || model_at < events.len() {
+                    if model.save_to(&events, &model_path).unwrap_or(false) && !model_hit && events.len() > 20_000 {
+                        if let Some(dm) = Model::load_from(&events, &model_path) {
+                            model = dm;
+                        }
+                    }
+                }
+                if !ckpt_hit || ckpt_at < events.len() {
+                    let snap = replay.snapshot();
+                    save_ckpt(dir, link, &events, &bots, &snap);
+                }
+            }
+
+            return Ok(Mirror {
+                w: Mutex::new(Writer { epoch, head, items }),
+                events,
+                model: RwLock::new(model),
+                bots: RwLock::new(bots),
+                pages: Default::default(),
+                replay: RwLock::new(replay),
+                #[cfg(test)]
+                load_stats: stats,
+            });
         }
-        let model = Model::build(&events)?;
+
+        // Cold rebuild: recreate `<link>.events` and fold model, bots, and replay in ONE pass (0 `events.range` scans).
+        for e in ["events", "meta.json", "model.bin", "ckpt.json"] {
+            let _ = std::fs::remove_file(path(dir, link, e));
+        }
+        #[cfg(test)]
+        { stats.rebuilt_events = true; }
+        let events = Store::open(&events_path)?;
+        let (mut epoch, mut head) = (String::new(), 0u64);
+        let mut model = Model::default();
         let mut bots = crate::bots::world::World::default();
-        for a in (0..events.len()).step_by(4096) { for (i, l) in events.range(a, a + 4096)?.iter().enumerate() { bots.apply_numbered(a + i + 1, l) } }
+        let mut replay = ReplayAcc::default();
+
+        for a in (0..items.len()).step_by(4096) {
+            let lines = items.range(a, (a + 4096).min(items.len()))?;
+            #[cfg(test)]
+            { stats.items_scanned += lines.len(); }
+            let mut out: Vec<String> = vec![];
+            for l in lines {
+                let Ok(o) = serde_json::from_str::<Value>(&l) else { continue };
+                if o.get("c").is_some() {
+                    if let Some(e) = rename(link, &o["c"]) { out.push(e.to_string()) }
+                } else {
+                    if let Some(h) = o["head"].as_u64() { head = h }
+                    if let Some(e) = o["epoch"].as_str() { epoch = e.to_string() }
+                }
+            }
+            if !out.is_empty() {
+                let first = events.append_many(&out.iter().map(String::as_str).collect::<Vec<_>>())?;
+                for (i, l) in out.iter().enumerate() {
+                    let idx = first + i;
+                    let seq = idx + 1;
+                    events.fold(idx, l, |l| model.apply_line(seq as u32, l));
+                    bots.apply_numbered(seq, l);
+                    replay.push_line(l);
+                }
+                model.settle(&events);
+            }
+        }
+
+        save_meta(dir, link, &epoch, head, &items, &events);
+        if events.len() > 0 {
+            if model.save_to(&events, &model_path).unwrap_or(false) && events.len() > 20_000 {
+                if let Some(dm) = Model::load_from(&events, &model_path) {
+                    model = dm;
+                }
+            }
+            let snap = replay.snapshot();
+            save_ckpt(dir, link, &events, &bots, &snap);
+        }
+
         Ok(Mirror {
             w: Mutex::new(Writer { epoch, head, items }),
             events,
             model: RwLock::new(model),
             bots: RwLock::new(bots),
             pages: Default::default(),
+            replay: RwLock::new(replay),
+            #[cfg(test)]
+            load_stats: stats,
         })
     }
 }
@@ -241,10 +568,14 @@ impl FarStore {
             let first = mirror.events.append_many(&texts.iter().map(String::as_str).collect::<Vec<_>>())?;
             let mut model = mirror.model.write().unwrap();
             for (i, t) in texts.iter().enumerate() { model.apply_line((first + i + 1) as u32, t) }
+            model.settle(&mirror.events);
             drop(model);
             let mut bots = mirror.bots.write().unwrap();
             for (i, t) in texts.iter().enumerate() { bots.apply_numbered(first + i + 1, t) }
             drop(bots);
+            let mut replay = mirror.replay.write().unwrap();
+            for e in &events { replay.push_value(e.clone()) }
+            drop(replay);
             for e in &events {
                 if let Some(th) = touched_thread(e) {
                     if touched_set.insert(th.to_string()) {
@@ -264,31 +595,16 @@ impl FarStore {
             }
         }
         w.head = got.head;
+        save_meta(&self.dir, link, &w.epoch, w.head, &w.items, &mirror.events);
         Ok(Taken { got, events, reset, touched })
     }
     /// What the presenter needs to show a mirror after a restart: every event except the history of messages and
-    /// activity, plus the last message of each thread (sidebar rows and previews), not the whole mirror. Reads the
-    /// derived store in chunks without any lock and keeps one message per thread while it scans (blocking).
+    /// activity, plus the last message of each thread (sidebar rows and previews), not the whole mirror.
+    /// Served directly from the mirror's checkpointed/incrementally-maintained `ReplayAcc` with 0 `store.range` scans.
     pub fn replay_events(&self, link: &str) -> Vec<Value> {
         let Some(m) = self.get(link) else { return vec![] };
-        let events = m.events.clone();
-        let mut last: HashMap<String, usize> = HashMap::new();
-        let mut all: Vec<Option<Value>> = vec![];
-        for a in (0..events.len()).step_by(4096) {
-            for l in events.range(a, a + 4096).unwrap_or_default() {
-                // (a message's text is parsed only to keep it if it is its thread's newest so far)
-                let kind = if l.contains("\"$\":\"MessagePosted\"") { 1 } else if ["MessageFrom", "ActivityLogged", "TodosChanged", "TodosSet", "WorkSet"].iter().any(|k| l.contains(&format!("\"$\":\"{k}\""))) { 2 } else { 0 };
-                if kind == 2 { continue }
-                let Ok(e) = serde_json::from_str::<Value>(&l) else { continue };
-                if kind == 1 {
-                    let th = e["thread"].as_str().unwrap_or("").to_string();
-                    if let Some(&old) = last.get(&th) { all[old] = None } // the previous one is dropped as soon as a newer one is seen
-                    last.insert(th, all.len());
-                }
-                all.push(Some(e));
-            }
-        }
-        all.into_iter().flatten().collect()
+        let out = m.replay.read().unwrap().snapshot();
+        out
     }
     /// Read-through cache statistics across all mirrored links.
     pub fn cache_stats(&self) -> CacheStats { self.stats.snapshot() }
@@ -406,7 +722,7 @@ impl FarView for FarStore {
             let n = m.pages.lock().unwrap().clear() as u64;
             if n > 0 { self.stats.invalidations.fetch_add(n, Ordering::Relaxed); }
         }
-        for e in ["jsonl", "events"] { let _ = std::fs::remove_file(path(&self.dir, link, e)); }
+        for e in LINK_EXTS { let _ = std::fs::remove_file(path(&self.dir, link, e)); }
         had.is_some()
     }
     fn prefetch(&self, thread: &str) { let _ = self.prefetch_thread(thread); }
@@ -592,6 +908,229 @@ mod tests {
         let t1 = std::time::Instant::now(); let p = { use crate::api::FarView; fs.page("L~t7", 0, 32).unwrap() }; let page = t1.elapsed();
         let t2 = std::time::Instant::now(); let r = fs.replay_events("L"); let replay = t2.elapsed();
         println!("SCALE lines={n} open={:.2}s rss_before={}MB rss_after={}MB (+{}MB) page(32)={:.2}ms rows={} replay={:.2}s replay_events={}", open.as_secs_f64(), before / 1024, after / 1024, (after - before) / 1024, page.as_secs_f64() * 1000.0, p.rows.len(), replay.as_secs_f64(), r.len());
+        let _ = std::fs::remove_dir_all(h);
+    }
+
+    fn canonical_json(v: Value) -> Value {
+        match v {
+            Value::Array(a) => {
+                let mut a: Vec<Value> = a.into_iter().map(canonical_json).collect();
+                a.sort_by_cached_key(|x| x.to_string());
+                Value::Array(a)
+            }
+            Value::Object(o) => Value::Object(o.into_iter().map(|(k, v)| (k, canonical_json(v))).collect()),
+            v => v,
+        }
+    }
+
+    #[test]
+    fn far_warm_reload_reuses_events_and_checkpoints_with_zero_scans() {
+        let h = home("warm-reload");
+        {
+            let fs = FarStore::open(&h).unwrap();
+            let mut xs = vec![
+                thread(1, "t1"),
+                thread(2, "t2"),
+                it(3, json!({"$":"BotSet","id":"b1","name":"Bub","thread":"t1","look":1,"persona":"","at":3})),
+                it(4, json!({"$":"RoomSet","id":"r1","name":"Ring","members":"b1","at":4})),
+                it(5, json!({"$":"RoomPosted","id":"p1","room":"r1","from":"Bub","text":"ping","hop":0,"at":5})),
+            ];
+            for i in 6..40u64 {
+                xs.push(msg(i, if i % 2 == 0 { "t1" } else { "t2" }, if i % 3 == 0 { "user" } else { "assistant" }, &format!("m{i}")));
+            }
+            xs.push(it(40, json!({"$":"ActivityLogged","thread":"t1","act":"a1","tone":"info","kind":"Read","summary":"read","at":40})));
+            xs.push(it(41, json!({"$":"TurnChanged","thread":"t1","state":"idle","at":41})));
+            fs.take("L", "e1", 0, 41, &xs).unwrap();
+        }
+
+        // 1. First reopen: persists model.bin + ckpt.json (events already reused from take's meta.json).
+        let fs1 = FarStore::open(&h).unwrap();
+        let m1 = fs1.get("L").unwrap();
+        assert!(!m1.load_stats.rebuilt_events, "take wrote meta.json so events must not be rebuilt");
+        let digest1 = m1.model.read().unwrap().digest();
+        let bots1 = canonical_json(serde_json::to_value(&*m1.bots.read().unwrap()).unwrap());
+        let replay1 = fs1.replay_events("L");
+        let (head1, epoch1) = (fs1.head("L"), fs1.epoch("L"));
+        let ev_meta_before = std::fs::metadata(h.join("far/L.events")).unwrap();
+        #[cfg(unix)]
+        let ino_before = std::os::unix::fs::MetadataExt::ino(&ev_meta_before);
+        let mtime_before = ev_meta_before.modified().unwrap();
+        drop(m1);
+        drop(fs1);
+
+        // 2. Second reopen (warm boot): 0 rebuilds, 0 items_scanned, 0 events_scanned, .events untouched!
+        let fs2 = FarStore::open(&h).unwrap();
+        let m2 = fs2.get("L").unwrap();
+        assert_eq!(m2.load_stats, LoadStats { rebuilt_events: false, items_scanned: 0, events_scanned: 0 }, "warm boot must perform 0 scans and 0 rebuilds");
+        let ev_meta_after = std::fs::metadata(h.join("far/L.events")).unwrap();
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::MetadataExt::ino(&ev_meta_after), ino_before, ".events must not be replaced");
+        assert_eq!(ev_meta_after.modified().unwrap(), mtime_before, ".events mtime must not change");
+        assert_eq!(m2.model.read().unwrap().digest(), digest1);
+        assert_eq!(canonical_json(serde_json::to_value(&*m2.bots.read().unwrap()).unwrap()), bots1);
+        assert_eq!(fs2.replay_events("L"), replay1);
+        assert_eq!((fs2.head("L"), fs2.epoch("L")), (head1, epoch1.clone()));
+        drop(m2);
+        drop(fs2);
+
+        // 3. Compare against a true cold rebuild (delete all derived files).
+        for e in ["events", "meta.json", "model.bin", "ckpt.json"] {
+            let _ = std::fs::remove_file(h.join(format!("far/L.{e}")));
+        }
+        let fs3 = FarStore::open(&h).unwrap();
+        let m3 = fs3.get("L").unwrap();
+        assert!(m3.load_stats.rebuilt_events);
+        assert_eq!(m3.load_stats.events_scanned, 0, "cold rebuild folds in single pass over jsonl with 0 events.range scans");
+        assert_eq!(m3.model.read().unwrap().digest(), digest1);
+        assert_eq!(canonical_json(serde_json::to_value(&*m3.bots.read().unwrap()).unwrap()), bots1);
+        assert_eq!(fs3.replay_events("L"), replay1);
+        assert_eq!((fs3.head("L"), fs3.epoch("L")), (head1, epoch1));
+        let _ = std::fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn far_incremental_tail_append_catches_up_with_identical_state() {
+        use std::io::Write;
+        let h = home("inc-tail");
+        {
+            let fs = FarStore::open(&h).unwrap();
+            fs.take("L", "e1", 0, 3, &[thread(1, "t1"), msg(2, "t1", "user", "hi"), msg(3, "t1", "assistant", "hey")]).unwrap();
+        }
+        // Checkpoint at 3 events
+        { let _ = FarStore::open(&h).unwrap(); }
+
+        // 1. Live `take` appends 2 more events (updates meta.json, leaves model.bin/ckpt.json at 3).
+        {
+            let fs = FarStore::open(&h).unwrap();
+            fs.take("L", "e1", 3, 5, &[msg(4, "t1", "user", "more"), msg(5, "t1", "assistant", "tail")]).unwrap();
+        }
+        let fs_tail = FarStore::open(&h).unwrap();
+        let m_tail = fs_tail.get("L").unwrap();
+        assert_eq!(m_tail.load_stats, LoadStats { rebuilt_events: false, items_scanned: 0, events_scanned: 2 }, "must fold only the 2 new events");
+        assert_eq!(fs_tail.head("L"), 5);
+        assert_eq!(fs_tail.replay_events("L").last().unwrap()["text"], "tail");
+        drop(m_tail);
+        drop(fs_tail);
+
+        // 2. Simulated crash where jsonl gained 2 lines before meta.json/events were updated.
+        {
+            let mut f = std::fs::OpenOptions::new().append(true).open(h.join("far/L.jsonl")).unwrap();
+            writeln!(f, "{}", msg(6, "t1", "user", "after-crash").json()).unwrap();
+            writeln!(f, r#"{{"head":6}}"#).unwrap();
+        }
+        let fs_crash = FarStore::open(&h).unwrap();
+        let m_crash = fs_crash.get("L").unwrap();
+        assert_eq!(m_crash.load_stats, LoadStats { rebuilt_events: false, items_scanned: 2, events_scanned: 1 }, "must incrementally process only the 2 new jsonl lines and 1 new event");
+        let digest_inc = m_crash.model.read().unwrap().digest();
+        let bots_inc = canonical_json(serde_json::to_value(&*m_crash.bots.read().unwrap()).unwrap());
+        let replay_inc = fs_crash.replay_events("L");
+        assert_eq!(fs_crash.head("L"), 6);
+        drop(m_crash);
+        drop(fs_crash);
+
+        // 3. Parity with cold rebuild
+        for e in ["events", "meta.json", "model.bin", "ckpt.json"] {
+            let _ = std::fs::remove_file(h.join(format!("far/L.{e}")));
+        }
+        let fs_cold = FarStore::open(&h).unwrap();
+        let m_cold = fs_cold.get("L").unwrap();
+        assert_eq!(m_cold.model.read().unwrap().digest(), digest_inc);
+        assert_eq!(canonical_json(serde_json::to_value(&*m_cold.bots.read().unwrap()).unwrap()), bots_inc);
+        assert_eq!(fs_cold.replay_events("L"), replay_inc);
+        assert_eq!(fs_cold.head("L"), 6);
+        let _ = std::fs::remove_dir_all(h);
+    }
+
+    #[test]
+    fn far_corrupt_or_truncated_sidecars_and_drop_link_recover_cleanly() {
+        let h = home("corrupt");
+        {
+            let fs = FarStore::open(&h).unwrap();
+            fs.take("L", "e1", 0, 3, &[thread(1, "t1"), msg(2, "t1", "user", "u1"), msg(3, "t1", "assistant", "a1")]).unwrap();
+        }
+        let baseline = {
+            let fs = FarStore::open(&h).unwrap();
+            (fs.get("L").unwrap().model.read().unwrap().digest(), fs.replay_events("L"))
+        };
+
+        // 1. Corrupt ckpt.json -> still reuses .events and model.bin, recovers cleanly.
+        std::fs::write(h.join("far/L.ckpt.json"), b"{corrupt").unwrap();
+        {
+            let fs = FarStore::open(&h).unwrap();
+            assert!(!fs.get("L").unwrap().load_stats.rebuilt_events);
+            assert_eq!(fs.replay_events("L"), baseline.1);
+            assert_eq!(fs.get("L").unwrap().model.read().unwrap().digest(), baseline.0);
+        }
+
+        // 2. Corrupt model.bin -> recovers cleanly.
+        std::fs::write(h.join("far/L.model.bin"), b"not-a-model").unwrap();
+        {
+            let fs = FarStore::open(&h).unwrap();
+            assert!(!fs.get("L").unwrap().load_stats.rebuilt_events);
+            assert_eq!(fs.get("L").unwrap().model.read().unwrap().digest(), baseline.0);
+        }
+
+        // 3. Truncated/corrupt .events -> falls back to full rebuild from .jsonl.
+        std::fs::write(h.join("far/L.events"), b"corrupt\n").unwrap();
+        {
+            let fs = FarStore::open(&h).unwrap();
+            assert!(fs.get("L").unwrap().load_stats.rebuilt_events);
+            assert_eq!(fs.get("L").unwrap().model.read().unwrap().digest(), baseline.0);
+            assert_eq!(fs.replay_events("L"), baseline.1);
+        }
+
+        // 4. Epoch change wipes old sidecars and drop_link removes all 5 files.
+        {
+            let fs = FarStore::open(&h).unwrap();
+            let t = fs.take("L", "e2", 0, 1, &[thread(1, "t2")]).unwrap();
+            assert!(t.reset);
+            assert!(fs.has("L~t2") && !fs.has("L~t1"));
+            assert!(fs.drop_link("L"));
+        }
+        for e in LINK_EXTS {
+            assert!(!h.join(format!("far/L.{e}")).exists(), "drop_link must remove L.{e}");
+        }
+        let _ = std::fs::remove_dir_all(h);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_farstore_warm_reload() {
+        use std::io::Write;
+        let h = home("bench-warm");
+        std::fs::create_dir_all(h.join("far")).unwrap();
+        let n: u64 = 100_000;
+        {
+            let mut f = std::io::BufWriter::new(std::fs::File::create(h.join("far/L.jsonl")).unwrap());
+            writeln!(f, r#"{{"epoch":"e","tail":0}}"#).unwrap();
+            for t in 0..200u64 {
+                writeln!(f, "{}", thread(t + 1, &format!("t{t}")).json()).unwrap();
+            }
+            for i in 201..=n {
+                writeln!(f, "{}", msg(i, &format!("t{}", i % 200), if i % 2 == 0 { "user" } else { "assistant" }, "a realistic mirrored message body with ~120 bytes of markdown text and code references").json()).unwrap();
+            }
+            writeln!(f, r#"{{"head":{n}}}"#).unwrap();
+        }
+
+        // Simulate BEFORE (cold rebuild + 4 scans: delete derived files, then open + replay_events)
+        let t_cold = std::time::Instant::now();
+        let fs_cold = FarStore::open(&h).unwrap();
+        let r_cold = fs_cold.replay_events("L");
+        let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+        drop(fs_cold);
+
+        // AFTER (warm reload: reuse .events + model.bin + ckpt.json, 0 rewrites, 0 scans)
+        let t_warm = std::time::Instant::now();
+        let fs_warm = FarStore::open(&h).unwrap();
+        let r_warm = fs_warm.replay_events("L");
+        let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(r_warm.len(), r_cold.len());
+        assert_eq!(fs_warm.get("L").unwrap().load_stats, LoadStats { rebuilt_events: false, items_scanned: 0, events_scanned: 0 });
+        println!(
+            "BENCH_FARSTORE_RELOAD ({n} events, 200 threads): cold_1pass={cold_ms:.1}ms -> warm_reload={warm_ms:.1}ms ({:.1}x, replay_events={})",
+            cold_ms / warm_ms.max(0.01),
+            r_warm.len()
+        );
         let _ = std::fs::remove_dir_all(h);
     }
 }
