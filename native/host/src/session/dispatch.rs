@@ -165,7 +165,9 @@ impl select::Facts for StateFacts<'_> {
     fn thread_exists(&self, id: &str) -> bool { self.0.threads.get(id).map_or(false, |t| !t.deleted) }
     fn turn_name(&self, id: &str) -> String { self.0.threads.get(id).map_or(String::new(), |t| if t.project.is_empty() { String::new() } else { t.turn.word().to_string() }) }
     fn order_enabled(&self) -> bool { self.0.settings.get("order.enabled").map_or(true, |v| v != "off") }
-    fn estimates_on(&self) -> bool { self.0.settings.get("order.estimates").map_or(true, |v| v != "off") }
+    fn estimates_on(&self) -> bool {
+        self.0.settings.get("order.estimates").map_or(true, |v| v != "off") && !crate::settings::telemetry::off_by(|k| self.0.settings.get(k).cloned().unwrap_or_default())
+    }
 }
 /// Whether an action removes the project of the thread on show (`shown_project`, its project id): Remove project on it.
 pub fn removes_shown(action: &str, value: &str, shown_project: &str) -> bool {

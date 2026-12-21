@@ -247,7 +247,10 @@ pub(crate) fn curl(home: &Path, url: &str, headers: &[String], body: Option<&str
 pub struct Opts { pub estimates: bool, pub server: String, pub buy_threads: Vec<String> }
 pub async fn opts(hub: &Arc<Hub>, thread: &str) -> Opts {
     let on = hub.setting("order.enabled").await.unwrap_or_default() != "off";
-    let est = on && hub.setting("order.estimates").await.filter(|s| !s.is_empty()).unwrap_or_else(|| "on".into()) != "off";
+    let g = |k: &'static str| async move { hub.setting(k).await.unwrap_or_default() };
+    let tel_off = crate::settings::telemetry::off(&g("telemetry.share").await, &g("telemetry.usage.asked").await, &g("onboard.usage").await);
+    // telemetry off: nothing goes to the order server unasked (no estimate, no health check)
+    let est = on && !tel_off && hub.setting("order.estimates").await.filter(|s| !s.is_empty()).unwrap_or_else(|| "on".into()) != "off";
     let server = server_of(&hub.setting("order.server").await.unwrap_or_default());
     // the project's buy threads (their ids), so the card can say what of it was ordered
     let ids: Vec<String> = {
@@ -733,6 +736,10 @@ mod tests {
         // estimates off: nothing is asked, the card has no error
         hub.commit(&json!({"$":"SettingSet","key":"order.estimates","value":"off","at":3})).await.unwrap();
         let c = call("fab.look", json!({"thread":"t1"})).await["result"].clone(); assert_eq!((c["error"].clone(), c["estimates"].clone()), (json!(""), json!(false)));
+        // telemetry off: estimates on, yet nothing goes to the order server
+        hub.commit(&json!({"$":"SettingSet","key":"order.estimates","value":"on","at":4})).await.unwrap();
+        hub.commit(&json!({"$":"SettingSet","key":"telemetry.share","value":"off","at":5})).await.unwrap();
+        let c = call("fab.look", json!({"thread":"t1"})).await["result"].clone(); assert_eq!((c["error"].clone(), c["estimates"].clone()), (json!(""), json!(false)), "telemetry off sends no estimate");
         // the project home asks by project: the same card for the project's folder, with no estimate asked
         let c = call("fab.look", json!({"project":"p1"})).await["result"].clone();
         assert_eq!((c["project"].clone(), c["goal"].clone(), c["parts"].clone(), c["error"].clone(), c["label"].clone()), (json!("p1"), json!("An amplifier for the desk."), json!([{"name":"Amp","kind":"pcb","path":"amp.fab.json"}]), json!(""), json!("")));

@@ -522,7 +522,7 @@ fn ordering(st: &State) -> Vec<Value> {
         row("Ordering", "Enable Buy it quotes and fabrication checkout.", chips(&["on", "off"], onoff(enabled), "order.enabled")),
     ];
     if enabled {
-        v.push(row("Price estimates", "Show local price estimates without uploading files.", chips(&["on", "off"], onoff(set(st, "order.estimates", "on") != "off"), "order.estimates")));
+        v.push(row("Price estimates", "Price estimates send part specs (size, layers, finish), never files. Never sent while telemetry is off.", chips(&["on", "off"], onoff(set(st, "order.estimates", "on") != "off"), "order.estimates")));
     } else { v.push(row("Price estimates", "Requires Ordering.", vec![])); }
     v
 }

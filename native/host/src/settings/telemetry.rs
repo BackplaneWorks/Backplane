@@ -19,6 +19,9 @@ pub fn allowed(share: &str, asked: &str, usage: &str) -> bool { on(share, usage)
 pub const NOTICE: &str = "telemetry.notice";
 /// Off: an explicit Off (`telemetry.share` off, or the expanded answer 0) or an earlier decline in setup (`onboard.usage` off).
 pub fn off(share: &str, usage: &str, onboard_usage: &str) -> bool { share == "off" || usage == "0" || onboard_usage == "off" }
+/// `off` read from settings by key (an absent key reads as ""). With telemetry off the hub also sends nothing on its own to the order server:
+/// no price estimates and no health check (settings/fab.rs); only an order the person confirms goes out.
+pub fn off_by(get: impl Fn(&str) -> String) -> bool { off(&get("telemetry.share"), &get("telemetry.usage.asked"), &get("onboard.usage")) }
 /// Whether telemetry may be sent (a build with an endpoint and key and no kill switch is the sender's own check): not Off, and the
 /// person could have seen what is sent.
 pub fn may_send(share: &str, usage: &str, onboard_usage: &str, notice: &str) -> bool { !off(share, usage, onboard_usage) && !notice.is_empty() }
