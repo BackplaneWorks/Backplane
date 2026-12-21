@@ -2,6 +2,12 @@
 
 Code: `native/host/src/api.rs`, `hub.rs`, `model.rs`. Stable names; bodies may grow. Everything is `Arc<Hub>` and safe to call from spawned tasks.
 
+## Cloud Hub idle probe
+
+`GET /hello` needs no pairing token. Its HTTP 200 body is an `application/cbor` map. The literal text key `busy` maps to an unsigned integer counting threads whose latest committed turn state is `running`. Two concurrent turns report 2. Completed, interrupted, failed and queued-only threads contribute zero. This snapshot exposes no thread identifiers or messages. It does not count detached background jobs or tell you how long the hub has been idle.
+
+The Enterprise relay reads the literal CBOR key and integer directly. Keep both compatible. Older hubs including commit `db348cb726` always returned zero, even during work. Verify the deployed build by commit and exercise a turn before relying on zero for shutdown. For a direct build, set `BACKPLANE_COMMIT` to the checked-out SHA when compiling. The `backplane` package version alone cannot distinguish builds from the same release line.
+
 ## Events: the one way in
 `Hub::commit_many(&[Value]) -> Result<u64>`: group commit (one write, one fsync), then the model indexes them, the presenter folds them, subscribers are told. Returns the log's new length. Ack the person only after it returns. `Hub::commit(&Value)` is the one-event form. Events are the JSON hub writes, field order as there. Single writer: take no lock yourself.
 

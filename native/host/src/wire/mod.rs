@@ -14,8 +14,8 @@ use tokio_tungstenite::tungstenite::{handshake::server::ErrorResponse, protocol:
 
 /// `/hello`: the version, the busy count and the commit; `"sideBySide": true` only on a copy that lets the person start a real agent
 /// (`copy::person_turn_allowed()`, docs/SIDE-BY-SIDE.md), absent otherwise.
-pub fn hello_body(version: &str, commit: &str, side_by_side: bool) -> Value {
-    let mut v = json!({"backplane":version,"busy":0,"commit":commit});
+pub fn hello_body(version: &str, commit: &str, side_by_side: bool, busy: usize) -> Value {
+    let mut v = json!({"backplane":version,"busy":busy,"commit":commit});
     if side_by_side { v["sideBySide"] = json!(true); }
     // a 0.14 home coming across: numbers only (this answer needs no credential), so a client can show progress the moment the hub answers
     if let Some(m) = crate::import014::migrating() { v["migrating"] = m; }
@@ -275,7 +275,10 @@ pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
     }
     let out = match req.route() {
         "/hello" => {
-            let body = cbor::encode(&hello_body(&hub.cfg.version, &hub.cfg.commit, crate::copy::person_turn_allowed()));
+            // Same definition as the fleet update gate. The Enterprise idle reaper
+            // reads this public aggregate without a pairing credential.
+            let busy = hub.model().await.threads.values().filter(|t| t.turn == "running").count();
+            let body = cbor::encode(&hello_body(&hub.cfg.version, &hub.cfg.commit, crate::copy::person_turn_allowed(), busy));
             response("200 OK", "application/cbor", "", &body)
         }
         "/client/capabilities" => if req.method == "GET" {

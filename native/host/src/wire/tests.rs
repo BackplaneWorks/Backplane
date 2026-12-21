@@ -64,6 +64,36 @@ async fn test_hub(name: &str, log: &str) -> (hub::TestHub, u16) {
 }
 const FIXTURE: &str = "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"p\",\"root\":\"/x\",\"at\":1700000000}\n";
 
+#[tokio::test]
+async fn hello_busy_tracks_concurrent_turns_for_the_idle_reaper() {
+    async fn check(port: u16, expected: u8) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        stream.write_all(b"GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        assert!(response.starts_with(b"HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\n"));
+        let start = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        let body = &response[start..];
+        assert_eq!(cbor::decode(body).unwrap()["busy"].as_u64(), Some(expected.into()));
+        // bp-ent-relay's busy_of looks for a literal key, even if our own decoder
+        // could also read a dictionary index. Keep the wire contract under test.
+        assert!(body.windows(6).any(|w| &w[..5] == b"\x64busy" && w[5] == expected));
+    }
+    let (hub, port) = test_hub("wire-hello-busy", FIXTURE).await;
+    check(port, 0).await;
+    for id in ["t1", "t2"] {
+        hub.commit(&json!({"$":"ThreadCreated","id":id,"project":"p1","title":"Test","env":"local",
+            "branch":"","worktree":"","provider":"claude","model":"","at":1700000001})).await.unwrap();
+    }
+    for (i, (thread, state, expected)) in [
+        ("t1", "running", 1), ("t1", "running", 1), ("t2", "running", 2),
+        ("t1", "completed", 1), ("t2", "interrupted", 0), ("t1", "running", 1), ("t1", "failed", 0),
+    ].into_iter().enumerate() {
+        hub.commit(&json!({"$":"TurnChanged","thread":thread,"state":state,"at":1700000002+i})).await.unwrap();
+        check(port, expected).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn junk_and_unknown_requests_get_the_replies_gives() {
     let (_hub, port) = test_hub("wire-junk", FIXTURE).await;
@@ -194,7 +224,7 @@ async fn origin_is_read_at_each_join_and_a_zero_resumes_from_nothing() {
     let (yes, one) = (json!(true), json!("1"));
     let want_bool = if mode == "on" { Some(&yes) } else { None };
     let want_text = if mode == "on" { Some(&one) } else { None };
-    let h = hello_body("0.14.0", "c", on);
+    let h = hello_body("0.14.0", "c", on, 0);
     assert_eq!(h.get("sideBySide"), want_bool, "{h}");
     assert_eq!(h["backplane"], "0.14.0"); assert_eq!(h["busy"], 0);
     let mut info = serde_json::Map::new(); side_by_side_info(&mut info);
