@@ -521,9 +521,11 @@ fn ordering(st: &State) -> Vec<Value> {
     let mut v = vec![
         row("Ordering", "Enable Buy it quotes and fabrication checkout.", chips(&["on", "off"], onoff(enabled), "order.enabled")),
     ];
-    if enabled {
-        v.push(row("Price estimates", "Price estimates send part specs (size, layers, finish), never files. Never sent while telemetry is off.", chips(&["on", "off"], onoff(set(st, "order.estimates", "on") != "off"), "order.estimates")));
-    } else { v.push(row("Price estimates", "Requires Ordering.", vec![])); }
+    // telemetry off: no estimate is sent whatever the switch says (settings/fab.rs), so the row shows it off, as it does without Ordering
+    let tel_off = crate::settings::telemetry::off_by(|k| set(st, k, "").to_string());
+    if !enabled { v.push(row("Price estimates", "Requires Ordering.", vec![])); }
+    else if tel_off { v.push(row("Price estimates", "Off while telemetry is off.", vec![])); }
+    else { v.push(row("Price estimates", "Price estimates send part specs (size, layers, finish), never files.", chips(&["on", "off"], onoff(set(st, "order.estimates", "on") != "off"), "order.estimates"))); }
     v
 }
 
@@ -3150,6 +3152,10 @@ mod tests {
         let off = page_rows(&st(&[("order.enabled", "off")]), "ordering", json!({}));
         let est = by(&off, "Price estimates");
         assert!(est["buttons"].as_array().unwrap().is_empty() && est["note"] == "Requires Ordering.");
+        // telemetry off: no estimate goes out, so the row is shown off with no switch, whatever order.estimates says
+        let tel = page_rows(&st(&[("telemetry.share", "off"), ("order.estimates", "on")]), "ordering", json!({}));
+        let est = by(&tel, "Price estimates");
+        assert!(est["buttons"].as_array().unwrap().is_empty() && est["note"] == "Off while telemetry is off.");
     }
     #[test] fn network_says_what_the_hub_reports_about_tailscale() {
         // Network is a section of About and updates now (the old id opens it): its rows after the heading, the Tailscale row first
