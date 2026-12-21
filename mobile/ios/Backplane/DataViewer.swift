@@ -22,10 +22,15 @@ struct DBoardRow: Decodable, Equatable, Identifiable { var label: String; var va
     enum CodingKeys: String, CodingKey { case label, value, isDefault = "default", pcb, sch, project }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); label = c.str(.label); value = c.str(.value); isDefault = c.bool(.isDefault); pcb = c.str(.pcb); sch = c.str(.sch); project = c.str(.project) } }
 struct DProjectFiles: Decodable { var root: String; var pcb: String; var sch: String; var cad: String; var edaBackends: [String]; var boards: [DBoardRow]
-    enum CodingKeys: String, CodingKey { case root, pcb, sch, cad, edaBackends, boards }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); root = c.str(.root); pcb = c.str(.pcb); sch = c.str(.sch); cad = c.str(.cad); edaBackends = (try? c.decode([String].self, forKey: .edaBackends)) ?? []; boards = (try? c.decode([DBoardRow].self, forKey: .boards)) ?? [] }
-    /// The board on show: the one picked, else the project's own, else the first listed; nil when the hub lists no picker (one board or none).
-    func board(_ picked: String) -> DBoardRow? { boards.first { $0.value == picked } ?? boards.first { $0.isDefault } ?? boards.first } }
+    var activeBoard: String
+    enum CodingKeys: String, CodingKey { case root, pcb, sch, cad, edaBackends, boards, activeBoard }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); root = c.str(.root); pcb = c.str(.pcb); sch = c.str(.sch); cad = c.str(.cad); edaBackends = (try? c.decode([String].self, forKey: .edaBackends)) ?? []; boards = (try? c.decode([DBoardRow].self, forKey: .boards)) ?? []; activeBoard = c.str(.activeBoard) }
+    func board(_ picked: String) -> DBoardRow? {
+        let key = BoardPreference.resolve(boards.map(\.value), explicit: picked, saved: "",
+                                          active: activeBoard, projectDefault: boards.first(where: \.isDefault)?.value ?? "")
+        return boards.first { $0.value == key }
+    }
+}
 struct DMech: Decodable { var parts: [String]
     enum CodingKeys: String, CodingKey { case parts }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); parts = (try? c.decode([String].self, forKey: .parts)) ?? [] } }
@@ -145,6 +150,7 @@ private func plainViewer(open: String, source: String, picked: String, off: UInt
 
 // Retained by the thread while the person returns to chat. A fresh thread gets its own session.
 @MainActor final class DesignSession {
+    var scope: BoardPreference?
     var tab = ""
     var board = ""
     var sheet = ""
@@ -168,6 +174,26 @@ struct DataViewerView: View {
     @State private var filesListingSig = ""
     // the project's boards (two or more: the hub's `boards`): a pick shows that board on Board, Schematic, 3D and Split, as the desktop's Boards menu does
     @State private var boardPick = ""
+    private var preference: BoardPreference {
+        BoardPreference(hub: client.usingKey, project: thread.project, thread: thread.id)
+    }
+    @State private var loadedScope: BoardPreference?
+    @State private var linkedBoard = ""
+    private func accept(_ reply: DProjectFiles, scope: BoardPreference) {
+        guard scope == preference else { return }
+        let available = reply.boards.map(\.value)
+        let saved = scope.saved(in: available)
+        let file = DesignFocus.relative(target?.path ?? "", root: reply.root)
+        let selected = file.isEmpty ? nil : reply.boards.first {
+            $0.value == file || DesignFocus.relative($0.isDefault ? reply.sch : $0.sch, root: reply.root) == file
+        }
+        if let selected { linkedBoard = selected.value }
+        let next = BoardPreference.resolve(available, explicit: linkedBoard, saved: saved,
+                                           active: reply.activeBoard, projectDefault: reply.boards.first(where: \.isDefault)?.value ?? "") ?? ""
+        files = reply
+        loadedScope = scope
+        boardPick = next
+    }
     @State private var sheetPick = ""
     @State private var instance = ""
     @State private var choosing: String?
@@ -189,6 +215,7 @@ struct DataViewerView: View {
             let sch = $0.isDefault ? files.sch : $0.sch
             return $0.value == file || DesignFocus.relative(sch, root: files.root) == file
         }) {
+            linkedBoard = selected.value
             boardPick = selected.value
         }
     }
@@ -221,7 +248,9 @@ struct DataViewerView: View {
         railState = railState.onLocalSelect()
     }
     init(client: DataClient, thread: DThread, openFile: String = "", line: Int = 0, tab openTab: String = "", session: DesignSession? = nil) {
+        let scope = BoardPreference(hub: client.usingKey, project: thread.project, thread: thread.id)
         self.session = session
+        let session = session?.scope == scope ? session : nil
         _boardPick = State(initialValue: session?.board ?? "")
         _instance = State(initialValue: session?.instance ?? "")
         _sheetPick = State(initialValue: session?.sheet ?? "")
@@ -233,7 +262,7 @@ struct DataViewerView: View {
         _target = State(initialValue: e == "kicad_pcb" || e == "pcbdoc" ? ("Board", openFile) : e == "kicad_sch" || e == "schdoc" ? ("Schematic", openFile) : cadExt.contains(e) ? ("Mech", openFile) : nil)
         _railState = State(initialValue: ViewerRailState(threadId: thread.id))
         // a page asked for by name (the project page's buttons) is the person's own pick: the rail's reply keeps it
-        let initial = openTab.isEmpty ? session?.tab ?? "" : openTab
+        let initial = !openFile.isEmpty ? "" : (openTab.isEmpty ? session?.tab ?? "" : openTab)
         if !initial.isEmpty && tabs.contains(initial) { _tab = State(initialValue: initial); _railState = State(initialValue: ViewerRailState(threadId: thread.id).onLocalSelect()) }
     }
     var body: some View {
@@ -242,6 +271,9 @@ struct DataViewerView: View {
         let hasGerbers = client.has("gerbers")
         let online = client.conn == .online
         let liveThread = client.threads.first { $0.id == thread.id }
+        let scope = preference
+        let designStep = client.entries[thread.id]?.last(where: { $0.kind == "step" })?.id ?? ""
+        let filesKey = [client.usingKey, thread.project, thread.id, String(online), liveThread?.state ?? "", designStep, filesListingSig]
         let strip = railState.strip(hasRail: hasRail, gerbersSupported: hasGerbers)
         let splitToggle = railState.splitToggle(hasRail: hasRail, currentTab: tab)
         let gerbersToggle = railState.gerbersToggle(hasRail: hasRail, gerbersSupported: hasGerbers, currentTab: tab)
@@ -397,10 +429,11 @@ struct DataViewerView: View {
                             guard !on else { return }
                             Task {
                                 if let updated = await client.setViewerEda(thread.id, backend: b) {
-                                    files = updated
-                                    boardPick = ""
+                                    guard scope == preference else { return }
+                                    linkedBoard = ""
                                     sheetPick = ""
                                     target = nil
+                                    accept(updated, scope: scope)
                                     railRefreshTick += 1
                                 }
                             }
@@ -493,13 +526,23 @@ struct DataViewerView: View {
         .onChange(of: hasRail) { _, now in
             railState = railState.onFeatureChanged(hasRail: now)
         }
-        .task(id: "\(thread.id)|\(online)|\(liveThread?.state ?? "")") {
+        .task(id: filesKey) {
+            if let loadedScope, loadedScope != scope {
+                files = nil; self.loadedScope = nil; linkedBoard = ""; boardPick = ""; target = nil
+                sheetPick = ""; instance = ""; focus = nil
+            }
             guard online else { return }
             if files == nil {
                 // a slow or dropped answer is asked again (three tries): without it the picker and the pages' files never came until the viewer was reopened
-                for i in 0..<3 { files = await client.viewerFiles(thread.id); if files != nil { break }; try? await Task.sleep(nanoseconds: UInt64(1_500_000_000 * (i + 1))) }
-            } else if liveThread?.state != "working" {
-                if let updated = await client.viewerFiles(thread.id) { files = updated }
+                for i in 0..<3 {
+                    let reply = await client.viewerFiles(thread.id)
+                    guard !Task.isCancelled else { return }
+                    if let reply { accept(reply, scope: scope); break }
+                    try? await Task.sleep(nanoseconds: UInt64(1_500_000_000 * (i + 1)))
+                    guard !Task.isCancelled else { return }
+                }
+            } else if let updated = await client.viewerFiles(thread.id), !Task.isCancelled {
+                accept(updated, scope: scope)
             }
             if !client.has("rail") && !(files?.pcb ?? "").isEmpty && tab == "Files" && openFile.isEmpty && railState.localSelectionSeq == 0 { tab = "Board" }
             #if DEBUG || BP_MEASURE
@@ -551,6 +594,7 @@ struct DataViewerView: View {
             }
         }
         .onDisappear {
+            session?.scope = scope
             session?.tab = tab
             session?.board = boardPick
             session?.sheet = sheetPick
@@ -577,7 +621,12 @@ struct DataViewerView: View {
         .onChange(of: tab) { _, _ in mgmtOpen = ""; if let f = focus, f.point != nil && tab != f.page { focus = nil } }
         .sheet(isPresented: Binding(get: { choosing != nil }, set: { if !$0 { choosing = nil } })) {
             if choosing == "boards", let on = files?.board(boardPick) {
-                DataPickerList(title: Tr.t("Boards"), search: (files?.boards.count ?? 0) > 6, rows: (files?.boards ?? []).map { b in let (n, f) = boardName(b.label); return DataPickerRow(id: b.value, name: n, sub: [f, b.isDefault ? Tr.t("Default board") : ""].filter { !$0.isEmpty }.joined(separator: " · "), on: b.value == on.value, depth: 0) }) { v in boardPick = v; target = nil; choosing = nil }
+                DataPickerList(title: Tr.t("Boards"), search: (files?.boards.count ?? 0) > 6, rows: (files?.boards ?? []).map { b in let (n, f) = boardName(b.label); return DataPickerRow(id: b.value, name: n, sub: [f, b.isDefault ? Tr.t("Default board") : ""].filter { !$0.isEmpty }.joined(separator: " · "), on: b.value == on.value, depth: 0) }) { v in
+                    defer { choosing = nil }
+                    guard scope == loadedScope, scope == preference, let files, files.boards.contains(where: { $0.value == v }) else { return }
+                    scope.pick(v, available: files.boards.map(\.value))
+                    linkedBoard = ""; boardPick = v; target = nil; sheetPick = ""; instance = ""
+                }
             } else {
                 let cur = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (files?.board(boardPick)?.sch ?? "") : sheetPick)
                 let current = sheets.first { $0.id == instance && $0.file == cur } ?? sheets.first { $0.file == cur } ?? sheets.first

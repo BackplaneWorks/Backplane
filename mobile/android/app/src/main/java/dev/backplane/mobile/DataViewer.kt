@@ -107,6 +107,49 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
     }
     val online = DataClient.conn == DataClient.Conn.ONLINE
     val liveThread = DataClient.threads.firstOrNull { it.id == thread.id }
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val boardStore = remember(ctx) { SharedPrefsBoardStore(ctx.getSharedPreferences("data.ui", android.content.Context.MODE_PRIVATE)) }
+    val scope = BoardPreference(DataClient.usingKey, thread.project, thread.id)
+    val currentScope by rememberUpdatedState(scope)
+    var loadedScope by remember(thread.id) { mutableStateOf<BoardPreference?>(null) }
+    var linkedBoard by remember(thread.id, file) { mutableStateOf("") }
+    // the project's boards (two or more: the hub's `boards`): a pick shows that board on Board, Schematic, 3D and Split, as the desktop's Boards menu does
+    var boardPick by remember(thread.id) { mutableStateOf("") }
+    var sheetPick by remember(thread.id, boardPick) { mutableStateOf("") }
+    val designStep = DataClient.entries[thread.id]?.lastOrNull { it.kind == "step" }?.id.orEmpty()
+    fun selectBoard(path: String, reply: DataClient.ProjectFiles) {
+        val rel = BoardPreference.relativePath(path, reply.root)
+        if (rel.isEmpty()) return
+        val selected = reply.boards.firstOrNull {
+            val sch = if (it.default) reply.sch else it.sch
+            it.value == rel || BoardPreference.relativePath(sch, reply.root) == rel
+        }
+        if (selected != null) {
+            linkedBoard = selected.value
+            boardPick = selected.value
+        }
+    }
+    fun accept(reply: DataClient.ProjectFiles, forScope: BoardPreference) {
+        if (forScope != currentScope) return
+        val available = reply.boards.map { it.value }
+        val saved = forScope.saved(available, boardStore)
+        val rel = BoardPreference.relativePath(target?.path.orEmpty(), reply.root)
+        val selected = if (rel.isEmpty()) null else reply.boards.firstOrNull {
+            val sch = if (it.default) reply.sch else it.sch
+            it.value == rel || BoardPreference.relativePath(sch, reply.root) == rel
+        }
+        if (selected != null) linkedBoard = selected.value
+        val next = BoardPreference.resolve(
+            choices = available,
+            explicit = linkedBoard,
+            saved = saved,
+            active = reply.activeBoard,
+            projectDefault = reply.boards.firstOrNull { it.default }?.value.orEmpty(),
+        ).orEmpty()
+        files = reply
+        loadedScope = forScope
+        boardPick = next
+    }
     val sourceSignal = listOf(
         liveThread?.state.orEmpty(),
         liveThread?.updatedAt?.toString().orEmpty(),
@@ -122,13 +165,20 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
     LaunchedEffect(hasRail) {
         railState = railState.onFeatureChanged(hasRail)
     }
-    LaunchedEffect(thread.id, online, liveThread?.state) {
+    LaunchedEffect(scope, online, liveThread?.state, designStep, filesListingSig) {
+        if (loadedScope != null && loadedScope != scope) {
+            files = null; loadedScope = null; linkedBoard = ""; boardPick = ""; target = null; sheetPick = ""
+        }
         if (!online) return@LaunchedEffect
         if (files == null) {
             // a slow or dropped answer is asked again (three tries): without it the picker and the pages' files never came until the viewer was reopened
-            for (i in 0 until 3) { files = runCatching { DataClient.viewerFiles(thread.id) }.getOrNull(); if (files != null) break; kotlinx.coroutines.delay(1500L * (i + 1)) }
-        } else if (liveThread?.state != "working") {
-            runCatching { DataClient.viewerFiles(thread.id) }.getOrNull()?.let { files = it }
+            for (i in 0 until 3) {
+                val reply = runCatching { DataClient.viewerFiles(thread.id) }.getOrNull()
+                if (reply != null) { accept(reply, scope); break }
+                kotlinx.coroutines.delay(1500L * (i + 1))
+            }
+        } else {
+            runCatching { DataClient.viewerFiles(thread.id) }.getOrNull()?.let { accept(it, scope) }
         }
         if (!hasRail && files?.pcb?.isNotEmpty() == true && tab == "Files" && file.isEmpty() && railState.localSelectionSeq == 0) tab = "Board"
         DataClient.openViewerTab?.takeIf { it in tabs }?.let { tab = it; railState = railState.onLocalSelect(); DataClient.openViewerTab = null }
@@ -175,9 +225,6 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
             railState = railState.onFailure(req, hasRail = DataClient.has("rail"))
         }
     }
-    // the project's boards (two or more: the hub's `boards`): a pick shows that board on Board, Schematic, 3D and Split, as the desktop's Boards menu does
-    var boardPick by remember(thread.id) { mutableStateOf("") }
-    var sheetPick by remember(thread.id, boardPick) { mutableStateOf("") }
     val board = files?.board(boardPick)
     // the panels under the drawing (BOM, Checks, Lifecycle, Fab, Plan) are of the board or file link on show
     val root = files?.root.orEmpty()
@@ -335,11 +382,12 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                         if (!on) {
                             viewerScope.launch {
                                 runCatching { DataClient.setViewerEda(thread.id, b) }.onSuccess { updated ->
-                                    files = updated
-                                    boardPick = ""
+                                    if (scope != currentScope) return@onSuccess
+                                    linkedBoard = ""
                                     sheetPick = ""
                                     target = null
                                     DataClient.lightRefs = emptyList()
+                                    accept(updated, scope)
                                     railRefreshTick++
                                 }
                             }
@@ -349,7 +397,17 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
             }
             DLine()
         }
-        if (board != null && tab in setOf("Board", "Schematic", "3D", "Split")) BoardPicker(files?.boards.orEmpty(), board) { boardPick = it.value; target = null; DataClient.lightRefs = emptyList() }
+        if (board != null && tab in setOf("Board", "Schematic", "3D", "Split")) BoardPicker(files?.boards.orEmpty(), board) { picked ->
+            val currentFiles = files
+            if (scope == loadedScope && scope == currentScope && currentFiles != null && currentFiles.boards.any { it.value == picked.value }) {
+                scope.pick(picked.value, currentFiles.boards.map { it.value }, boardStore)
+                linkedBoard = ""
+                boardPick = picked.value
+                sheetPick = ""
+                target = null
+                DataClient.lightRefs = emptyList()
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
                 // the management panels (BOM, Checks, Lifecycle, Fab) beside the drawing: tabs under it, a panel over its lower part (DataMgmt.kt)
@@ -404,7 +462,12 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                     line,
                     refreshKey = "${liveThread?.state.orEmpty()}|${liveThread?.updatedAt ?: 0L}",
                     onListingChanged = { filesListingSig = it },
-                ) { t -> target = t; tab = t.tab; railState = railState.onLocalSelect() }
+                ) { t ->
+                    target = t
+                    files?.let { selectBoard(t.path, it) }
+                    tab = t.tab
+                    railState = railState.onLocalSelect()
+                }
                 "Browser" -> BrowserTab(thread, back)
                 "" -> Box(Modifier.fillMaxSize())
                 else -> BrowserTab(thread, back)

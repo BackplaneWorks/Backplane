@@ -15,7 +15,7 @@ pub struct Src { pub id: String, pub msg: bool, pub role: String, pub kind: Stri
 
 /// A step's record read back (Step.read).
 #[derive(Clone, Debug, PartialEq)]
-pub struct Step { pub id: String, pub entry: String, pub c: String, pub p: String, pub g: String, pub top: String, pub files: Vec<(String, String)>, pub at: u64, pub base: bool, /** the step before is in `g` */ pub po: bool }
+pub struct Step { pub id: String, pub entry: String, pub c: String, pub p: String, pub g: String, pub top: String, pub files: Vec<(String, String)>, pub at: u64, pub base: bool, start: bool, /** the step before is in `g` */ pub po: bool }
 
 /// Normalize an MSYS/Git Bash drive path (`/c/foo` or `/c`) to Windows `C:/foo` when `windows` is true.
 pub fn msys_to_win(p: &str) -> String { msys_to_win_on(cfg!(windows), p) }
@@ -223,6 +223,7 @@ fn step_of_str(windows: bool, id: &str, at: u64, text: &str) -> Option<Step> {
         files: v.f,
         at,
         base,
+        start: v.w == Some(true),
     })
 }
 
@@ -745,6 +746,43 @@ fn load_thread_steps(store: &Store, thread: &str, snap: OwnEntsSnap, windows: bo
     }
 }
 
+/// The newest saved change that uniquely identifies one board offered by this project's picker.
+/// Matches either the board's `.kicad_pcb` or its companion `.kicad_sch` (same stem), ignoring
+/// deletions, baseline snapshots (`base`), and turn-start snapshots (`start`).
+fn active_board_of_on(windows: bool, steps: &[Step], root: &str, boards: &[String]) -> String {
+    steps.iter().rev().filter(|s| !s.base && !s.start && !s.top.is_empty()).find_map(|s| {
+        let mut matches = boards.iter().filter(|board| {
+            let pcb_path = join_top(root, board);
+            let sch_path = board.strip_suffix(".kicad_pcb").map(|stem| join_top(root, &format!("{stem}.kicad_sch")));
+            s.files.iter().any(|(status, rel)| {
+                if status == "D" { return false }
+                let full = join_top(&s.top, rel);
+                match ext(rel) {
+                    0 => paths_match_on(windows, &full, &pcb_path),
+                    1 => sch_path.as_deref().is_some_and(|sp| paths_match_on(windows, &full, sp)),
+                    _ => false,
+                }
+            })
+        });
+        let board = matches.next()?;
+        matches.next().is_none().then(|| board.clone())
+    }).unwrap_or_default()
+}
+
+fn active_board_of(steps: &[Step], root: &str, boards: &[String]) -> String {
+    active_board_of_on(cfg!(windows), steps, root, boards)
+}
+
+pub(crate) async fn active_board(hub: &Hub, thread: &str, root: &str, boards: &[String]) -> String {
+    if boards.len() < 2 || root.is_empty() { return String::new() }
+    let snap = hub.model().await.own_ents_snap(thread);
+    let (store, thread, root, boards) = (hub.store.clone(), thread.to_owned(), root.to_owned(), boards.to_vec());
+    tokio::task::spawn_blocking(move || {
+        let resolved = load_thread_steps(&store, &thread, snap, cfg!(windows));
+        active_board_of(&resolved.steps, &root, &boards)
+    }).await.unwrap_or_default()
+}
+
 /// `history.steps`: one run per thread and file at a time (a repeat replaces the one still going), its git bounded in time.
 pub async fn steps(hub: &Arc<Hub>, thread: &str, kind: &str, file: &str) -> Value {
     let (h, t, k, f) = (hub.clone(), thread.to_string(), kind.to_string(), file.to_string());
@@ -853,7 +891,7 @@ mod tests {
         assert_eq!(s[1]["row"].as_str(), Some("fold:s1"), "step after a steer points to the steer-headed fold");
     }
     #[test] fn a_step_is_shown_from_where_its_commit_is_now() {
-        let mk = |c: &str, p: &str| Step { id: format!("step:{c}"), entry: String::new(), c: c.into(), p: p.into(), g: "/p/.backplane/history.git".into(), top: "/p".into(), files: vec![("M".into(), "b.kicad_pcb".into())], at: 1, base: false, po: !p.is_empty() };
+        let mk = |c: &str, p: &str| Step { id: format!("step:{c}"), entry: String::new(), c: c.into(), p: p.into(), g: "/p/.backplane/history.git".into(), top: "/p".into(), files: vec![("M".into(), "b.kicad_pcb".into())], at: 1, base: false, start: false, po: !p.is_empty() };
         let steps = vec![mk("a1", ""), mk("a2", "a1"), mk("b1", ""), mk("b2", "b1"), mk("gone", "b2")];
         let held: HashMap<&str, Vec<&str>> = [("/p/.backplane/history.git", vec!["b2"]), ("/p/.backplane/history.git.untrusted-9", vec!["a1", "a2", "b1"])].into_iter().collect();
         let mut asked = vec![];
@@ -863,6 +901,35 @@ mod tests {
             "a moved-aside history still shows; a step whose step before was moved away shows without marks; a commit found nowhere is no step");
         let v = bar_of_on(false, out, &[], 0, "/p/b.kicad_pcb", &|t| format!("T{t}"));
         assert_eq!(v["steps"][1]["old"], "git\t/p/.backplane/history.git.untrusted-9\ta1\t2\t/p/b.kicad_pcb"); assert_eq!(v["steps"][3]["old"], ""); assert_eq!(v["steps"][3]["title"], "Step 4 of 4");
+    }
+    #[test] fn active_board_picks_latest_unambiguous_saved_change() {
+        let mk = |c: &str, p: &str, top: &str, w: &str, files: &[(&str, &str)]| Step {
+            id: format!("step:{c}"), entry: String::new(), c: c.into(), p: p.into(), g: "/r/.git".into(), top: top.into(),
+            files: files.iter().map(|(st, rel)| (st.to_string(), rel.to_string())).collect(),
+            at: 1, base: p.is_empty() && w != "", start: w == "start", po: !p.is_empty(),
+        };
+        let boards = vec!["main.kicad_pcb".to_string(), "boards/alt/alt.kicad_pcb".to_string()];
+        // baseline and turn-start steps are ignored
+        let s0 = vec![mk("c0", "", "/r", "start", &[("A", "p/main.kicad_pcb"), ("A", "p/boards/alt/alt.kicad_pcb")])];
+        assert_eq!(active_board_of_on(false, &s0, "/r/p", &boards), "");
+        // single-board edit wins over subsequent start step and multi-board ambiguous step
+        let s1 = vec![
+            mk("c0", "", "/r", "start", &[("A", "p/main.kicad_pcb")]),
+            mk("c1", "c0", "/r", "", &[("M", "p/boards/alt/alt.kicad_pcb")]),
+            mk("c2", "c1", "/r", "start", &[("M", "p/main.kicad_pcb")]),
+            mk("c3", "c2", "/r", "", &[("M", "p/main.kicad_pcb"), ("M", "p/boards/alt/alt.kicad_pcb")]),
+            mk("c4", "c3", "/r", "", &[("M", "p/other/unlisted.kicad_pcb")]),
+        ];
+        assert_eq!(active_board_of_on(false, &s1, "/r/p", &boards), "boards/alt/alt.kicad_pcb");
+        // deleted board file is ignored; companion schematic-only edit resolves its owning board
+        let s2 = vec![
+            mk("c1", "c0", "/r", "", &[("M", "p/main.kicad_pcb")]),
+            mk("c2", "c1", "/r", "", &[("D", "p/main.kicad_pcb"), ("M", "p/boards/alt/alt.kicad_sch")]),
+        ];
+        assert_eq!(active_board_of_on(false, &s2, "/r/p", &boards), "boards/alt/alt.kicad_pcb");
+        // Windows MSYS top and case-insensitive path matching
+        let sw = vec![mk("c1", "c0", "/c/Repo", "", &[("M", "Proj/Boards/Alt/ALT.KICAD_PCB")])];
+        assert_eq!(active_board_of_on(true, &sw, r"C:\Repo\Proj", &boards), "boards/alt/alt.kicad_pcb");
     }
     #[test] fn an_after_reply_step_and_an_unknown_source_say_so() {
         let es = vec![msg("a1", "assistant", "  Moved U3.\nmore", 5), step("c1", "c0", "a1", "", &["M\tb.kicad_pcb"], 6), step("c2", "c1", "gone", "", &["M\tb.kicad_pcb"], 0)];

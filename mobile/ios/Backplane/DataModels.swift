@@ -448,7 +448,7 @@ struct DThread: Codable, Equatable, Identifiable, NestedThread {
         self.preview = preview; self.waiting = waiting; self.parent = parent; self.history = history; self.status = status
         self.mark = mark; self.swarm = swarm; self.memory = memory; self.planMode = planMode
     }
-    static func stub(id: String, title: String) -> DThread { DThread(id: id, title: title) }
+    static func stub(id: String, project: String = "", title: String) -> DThread { DThread(id: id, project: project, title: title) }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = c.str(.id); project = c.str(.project); title = c.str(.title); state = c.str(.state); updatedAt = c.int(.updatedAt)

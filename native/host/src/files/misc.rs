@@ -341,7 +341,13 @@ impl RpcHandler for Misc {
                     let found = crate::files::kicad::boards::find(std::path::Path::new(&cwd));
                     let f = crate::files::kicad::project::read(&cwd); // Od.pcb: the folder's own board, from its root
                     let bd = f.pcb.strip_prefix(&format!("{cwd}/")).unwrap_or("").to_string();
-                    reply(true, json!({"thread":thread,"board_list":crate::files::kicad::boards::pick(&found, &bd),"board_default":bd}))
+                    let list = crate::files::kicad::boards::pick(&found, &bd);
+                    let mut out = json!({"thread":thread,"board_list":list,"board_default":bd});
+                    if p["activeBoard"] == true {
+                        let active = crate::files::kicad::histsteps::active_board(hub, &thread, &cwd, &list).await;
+                        out["activeBoard"] = json!(active);
+                    }
+                    reply(true, out)
                 }
                 _ => { // mech.list, mech.render
                     let thread = s("thread");
