@@ -636,7 +636,7 @@ pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool
             let _ = this.tx.try_send(super::projects::open_cmd());
             cx.notify();
         })))
-        .child(mk_btn("empty-new-chat", trs("New chat"), has_projects).on_click(cx.listener(|this, _, _, cx| {
+        .child(mk_btn("empty-new-chat", trs("New chat (no project)"), has_projects).on_click(cx.listener(|this, _, _, cx| {
             this.new_chat(cx);
         })))
         .child(mk_btn("empty-shortcuts", trs("Shortcuts (?)"), false).on_click(cx.listener(|this, _, _, cx| {

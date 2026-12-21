@@ -1040,9 +1040,9 @@ function makeCheckIcon(size = 11): SVGSVGElement {
   return makeSvgIcon(["M4 12l5 5 11-11"], size);
 }
 
-/** Lucide square-pen: the New chat glyph (as GPUI's). */
+/** Lucide message-square: the New chat glyph (as GPUI's). */
 function makeChatIcon(size = 13): SVGSVGElement {
-  return makeSvgIcon(["M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7", "M18.4 2.6a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z"], size);
+  return makeSvgIcon(["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"], size);
 }
 
 /** Lucide folder-input: Move to project. */
@@ -1233,7 +1233,9 @@ export class SidebarView {
       const create = document.createElement("button");
       create.type = "button";
       create.dataset.testid = "sidebar-add-project";
-      create.textContent = t("project.create", "New project");
+      const caption = document.createElement("span");
+      caption.textContent = t("project.create", "New project");
+      create.append(makeSvgIcon(["M3 5h6l2 2h10v12H3z", "M12 10v6", "M9 13h6"], 15), caption);
       create.addEventListener("click", () => this.cb.onAddProject?.());
       actions.append(create);
     }

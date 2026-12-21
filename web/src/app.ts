@@ -1563,7 +1563,8 @@ function mountApp(): void {
     const hint = shortcut("new-project");
     const button = document.querySelector<HTMLButtonElement>('[data-testid="sidebar-add-project"]');
     if (button) {
-      button.textContent = name;
+      const caption = button.querySelector("span");
+      if (caption) caption.textContent = name;
       button.title = hint ? name + " (" + hint + ")" : name;
     }
     const group = t("project.create.group", "New");
