@@ -1211,6 +1211,10 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             let (q, key, done) = (s(p, "query").to_string(), s(p, "page").to_string(), p["pageDone"] == true);
             let want_jump = p["jump"] == true;
             let now = crate::hub::now_ms() / 1000;
+            let bump_on_warm = {
+                let h = Arc::downgrade(hub);
+                move || { if let Some(h) = h.upgrade() { h.bump_views(); } }
+            };
             let roots_due = crate::mirror::roots_cache_due();
             let hw_due = crate::present::sections::hardware_cache_due();
             if let Some((missing_roots, missing_hw, all_roots)) = pol.with_state(|st| {
@@ -1228,22 +1232,24 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
                 (missing, missing_hw, all)
             }) {
                 if !missing_roots.is_empty() {
-                    crate::mirror::warm_missing_roots(&missing_roots);
+                    crate::mirror::warm_missing_roots_async_then(missing_roots, bump_on_warm.clone());
                 }
                 if !missing_hw.is_empty() {
-                    crate::present::sections::warm_hardware_cache(&missing_hw);
+                    crate::present::sections::warm_missing_hardware_async_then(missing_hw, bump_on_warm.clone());
                 }
                 if !all_roots.is_empty() {
                     if roots_due && hw_due {
-                        crate::mirror::warm_project_roots_async(all_roots.clone());
-                        crate::present::sections::warm_hardware_cache_async(all_roots);
+                        crate::mirror::warm_project_roots_async_then(all_roots.clone(), bump_on_warm.clone());
+                        crate::present::sections::warm_hardware_cache_async_then(all_roots, bump_on_warm.clone());
                     } else if roots_due {
-                        crate::mirror::warm_project_roots_async(all_roots);
+                        crate::mirror::warm_project_roots_async_then(all_roots, bump_on_warm.clone());
                     } else {
-                        crate::present::sections::warm_hardware_cache_async(all_roots);
+                        crate::present::sections::warm_hardware_cache_async_then(all_roots, bump_on_warm.clone());
                     }
                 }
             }
+            let _nb_roots = crate::mirror::NonblockingRootsGuard::enter();
+            let _nb_hw = crate::present::sections::NonblockingHwGuard::enter();
             pol.with_state(|st| crate::present::merged::merged_of(st, hub.mirrors(), |rows| {
                 let c = crate::present::sections::Ctx { hub: "", now, query: &q, open: &open, selected: "" };
                 let (sections, jump, groups_to) = crate::present::sections::build_and_jump_cached_with_groups(

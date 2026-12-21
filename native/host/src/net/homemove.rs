@@ -872,6 +872,24 @@ fn seen_hashes_from_store(store: &crate::store::Store) -> HashSet<[u8; 32]> {
     }
     seen
 }
+/// O(1) logical byte size + O(threads) projectless-thread provider discovery from `hub.store.archive_stats()`
+/// and `hub.model()`, eliminating the full-archive `store.range` scan that `on_peer_connected` -> `preflight`
+/// triggered for every connected peer on every boot.
+pub async fn providers_and_bytes_fast(hub: &Hub) -> (u64, Vec<String>) {
+    let st = hub.store.archive_stats();
+    let bytes = st.archived_raw_bytes.saturating_add(st.hot_bytes);
+    let m = hub.model().await;
+    let mut v: Vec<String> = m
+        .threads
+        .values()
+        .filter(|t| !t.deleted && t.project.is_empty())
+        .map(|t| if t.provider.is_empty() { "claude".to_string() } else { t.provider.clone() })
+        .collect();
+    v.sort();
+    v.dedup();
+    (bytes, v)
+}
+
 /// Streaming provider discovery + total logical byte size over `store`.
 pub fn providers_and_bytes_from_store(store: &crate::store::Store) -> (u64, Vec<String>) {
     const STEP: usize = 4096;
@@ -2041,10 +2059,7 @@ pub async fn preflight(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
     let Some((_, name, _)) = hub.far_machines().into_iter().find(|(id, _, _)| id == link) else {
         return Err("no such machine is linked".into());
     };
-    let store = hub.store.clone();
-    let (bytes, mut need) = tokio::task::spawn_blocking(move || providers_and_bytes_from_store(&store))
-        .await
-        .map_err(|_| "preflight scan".to_string())?;
+    let (bytes, mut need) = providers_and_bytes_fast(hub).await;
     let uber = uber_provider(hub).await;
     if !need.contains(&uber) {
         need.push(uber.clone());
@@ -3277,7 +3292,18 @@ impl RpcHandler for HomeRpc {
                 // the ring's front door (bots/front.rs): `link` (the always-on machine) takes every delivery for this hub's hooks and passes them here while they are here
                 "ring.front.use" => {
                     let Some(l) = hub.far_machines().into_iter().find(|(lid, n, _)| lid == gs(p, "to") || n.eq_ignore_ascii_case(gs(p, "to"))).map(|(lid, _, _)| lid) else { return fail("no machine of yours by that name is linked") };
-                    let hooks: Vec<String> = { let s = hub.store.clone(); tokio::task::spawn_blocking(move || hooks_from_store(&s)).await.unwrap_or_default() };
+                    let hooks: Vec<String> = match crate::bots::api::of(hub) {
+                        Some(bots) => {
+                            let w = bots.world_read().await;
+                            let mut ids: Vec<String> = w.hooks.values().filter(|h| !h.revoked).map(|h| h.id.clone()).collect();
+                            ids.sort();
+                            ids
+                        }
+                        None => {
+                            let s = hub.store.clone();
+                            tokio::task::spawn_blocking(move || hooks_from_store(&s)).await.unwrap_or_default()
+                        }
+                    };
                     let mut base = String::new();
                     for h in &hooks { match far(hub, &l, "ring.front", &json!({"hook": h, "on": true})).await { Ok(v) => base = gs(&v, "base").to_string(), Err(e) => return fail(&e) } }
                     if base.is_empty() { return fail("no webhook here to front") }
@@ -4956,5 +4982,57 @@ mod tests {
 
         conn.abort();
         srv_b.abort();
+    }
+
+    #[tokio::test]
+    async fn providers_and_bytes_fast_matches_store_scan_with_zero_range_calls() {
+        let dir = crate::plat::tmp::dir("homemove-fast-pb");
+        let log_path = dir.join("events.jsonl");
+        let mut raw = Vec::new();
+        raw.push(json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/r","at":1}).to_string());
+        raw.push(json!({"$":"ThreadCreated","id":"t-proj","project":"p1","title":"Proj","provider":"grok","at":2}).to_string());
+        raw.push(json!({"$":"ThreadCreated","id":"t-bot-a","project":"","title":"A","provider":"codex","at":3}).to_string());
+        raw.push(json!({"$":"ThreadCreated","id":"t-bot-b","project":"","title":"B","provider":"","at":4}).to_string());
+        raw.push(json!({"$":"ThreadCreated","id":"t-bot-del","project":"","title":"D","provider":"pi","at":5}).to_string());
+        raw.push(json!({"$":"ThreadDeleted","id":"t-bot-del","at":6}).to_string());
+        raw.push(json!({"$":"ProviderSet","id":"t-bot-a","provider":"antigravity","model":"","at":7}).to_string());
+        for i in 0..8_500usize {
+            raw.push(json!({"$":"MessagePosted","thread":"t-proj","msg":format!("m{i}"),"role":"assistant","text":"payload ".repeat(20),"at":10 + i as u64}).to_string());
+        }
+        std::fs::write(&log_path, format!("{}\n", raw.join("\n"))).unwrap();
+        let store = crate::store::Store::open(&log_path).unwrap();
+        let rep = store.compact(&crate::store::CompactConfig {
+            trigger_bytes: 1024,
+            hot_target_bytes: 4096,
+            segment_bytes: 64 * 1024,
+            frame_bytes: 8 * 1024,
+            min_archive_bytes: 1024,
+        }).unwrap();
+        assert!(rep.compacted && store.archived_lines() > 4000, "must have zstd archive segments");
+        drop(store);
+
+        let hub = Hub::start(
+            crate::hub::Cfg { home: dir.to_path_buf(), version: "0.17.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        ).await.unwrap();
+
+        hub.store.reset_range_calls();
+        let t_old = std::time::Instant::now();
+        let (old_bytes, old_provs) = providers_and_bytes_from_store(&hub.store);
+        let old_dur = t_old.elapsed();
+        let old_ranges = hub.store.range_calls();
+        assert!(old_ranges >= 2, "old scan must hit store.range across chunks (got {old_ranges})");
+
+        hub.store.reset_range_calls();
+        let t_new = std::time::Instant::now();
+        let (new_bytes, new_provs) = providers_and_bytes_fast(&hub).await;
+        let new_dur = t_new.elapsed();
+        let new_ranges = hub.store.range_calls();
+
+        assert_eq!(new_ranges, 0, "providers_and_bytes_fast must make zero store.range calls");
+        assert_eq!(new_bytes, old_bytes, "logical byte count must match exactly across archive + hot tail");
+        assert_eq!(new_provs, old_provs, "provider set must match exactly");
+        assert_eq!(new_provs, vec!["antigravity".to_string(), "claude".to_string()]);
+        eprintln!("BENCH homemove providers_and_bytes (8.5k archived lines): old={old_dur:?} ({old_ranges} range calls) vs fast={new_dur:?} ({new_ranges} range calls)");
     }
 }

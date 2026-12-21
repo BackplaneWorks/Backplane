@@ -501,9 +501,28 @@ pub fn index(env: &Env, cwd: &str) -> Arc<Vec<Found>> {
         .collect();
     Arc::new(filtered)
 }
+static POPUP_CACHE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static POPUP_CALLBACKS: OnceLock<std::sync::Mutex<HashMap<String, Vec<Box<dyn FnOnce() + Send>>>>> = OnceLock::new();
+
+std::thread_local! {
+    static NONBLOCKING_SKILLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// While held on the presenter thread, `popup_index(cwd)` never runs synchronous disk scans on a
+/// cold cache miss; it triggers background warming and returns an empty list until warm.
+pub struct NonblockingSkillsGuard(bool);
+impl NonblockingSkillsGuard {
+    pub fn enter() -> Self { Self(NONBLOCKING_SKILLS.with(|c| c.replace(true))) }
+}
+impl Drop for NonblockingSkillsGuard {
+    fn drop(&mut self) { NONBLOCKING_SKILLS.with(|c| c.set(self.0)); }
+}
+/// Monotonic generation bumped whenever `POPUP_CACHE` discovers non-empty or changed skills.
+pub fn popup_cache_gen() -> u64 { POPUP_CACHE_GEN.load(std::sync::atomic::Ordering::Relaxed) }
+
 /// Clear the short-lived popup/render skill cache so newly added/edited skills appear immediately.
 pub fn invalidate_popup_cache() {
     if let Some(m) = POPUP_CACHE.get() { m.lock().unwrap().clear(); }
+    POPUP_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 /// True when `popup_index(cwd)` can be served from `POPUP_CACHE` without synchronous disk I/O
 /// (or when no skills environment is configured).
@@ -523,36 +542,71 @@ pub fn popup_index(cwd: &str) -> Arc<Vec<Found>> {
             let cwd_owned = cwd.to_string();
             let _ = std::thread::Builder::new().name("skills-refresh".into()).spawn(move || {
                 let fresh = index(e, &cwd_owned);
-                let mut g = m.lock().unwrap();
-                if g.len() > 64 { g.clear() }
-                g.insert(cwd_owned.clone(), (std::time::Instant::now(), fresh));
-                drop(g);
+                let changed = {
+                    let mut g = m.lock().unwrap();
+                    if g.len() > 64 { g.clear() }
+                    let prev = g.insert(cwd_owned.clone(), (std::time::Instant::now(), fresh.clone()));
+                    prev.map_or(!fresh.is_empty(), |(_, old)| *old != *fresh)
+                };
+                if changed { POPUP_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
                 r.lock().unwrap().remove(&cwd_owned);
             });
         }
         return v;
     }
+    if NONBLOCKING_SKILLS.with(|nb| nb.get()) {
+        warm_popup_index(cwd.to_string());
+        return Arc::new(vec![]);
+    }
     let v = index(e, cwd);
-    let mut g = m.lock().unwrap();
-    if g.len() > 64 { g.clear() }
-    g.insert(cwd.to_string(), (now, v.clone()));
+    let changed = {
+        let mut g = m.lock().unwrap();
+        if g.len() > 64 { g.clear() }
+        let prev = g.insert(cwd.to_string(), (now, v.clone()));
+        prev.map_or(!v.is_empty(), |(_, old)| *old != *v)
+    };
+    if changed { POPUP_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
     v
 }
 /// Warm the popup skill index for `cwd` on a background thread so the first `$` sigil keystroke in a newly opened thread is instant.
 pub fn warm_popup_index(cwd: String) {
+    warm_popup_index_then(cwd, || {});
+}
+/// Like `warm_popup_index`, invoking `on_changed` if the newly warmed skill index is non-empty or changed.
+pub fn warm_popup_index_then(cwd: String, on_changed: impl FnOnce() + Send + 'static) {
     let Some(e) = ENV.get() else { return };
     let m = POPUP_CACHE.get_or_init(Default::default);
     if m.lock().unwrap().get(&cwd).is_some_and(|(at, _)| at.elapsed() < POPUP_TTL) { return }
+    {
+        let cbs = POPUP_CALLBACKS.get_or_init(Default::default);
+        let mut g = cbs.lock().unwrap_or_else(|e| e.into_inner());
+        let list = g.entry(cwd.clone()).or_default();
+        if list.len() < 8 { list.push(Box::new(on_changed)); }
+    }
     let r = POPUP_REFRESHING.get_or_init(Default::default);
     if !r.lock().unwrap().insert(cwd.clone()) { return }
-    let _ = std::thread::Builder::new().name("skills-warm".into()).spawn(move || {
+    let work = move || {
         let fresh = index(e, &cwd);
-        let mut g = m.lock().unwrap();
-        if g.len() > 64 { g.clear() }
-        g.insert(cwd.clone(), (std::time::Instant::now(), fresh));
-        drop(g);
+        let changed = {
+            let mut g = m.lock().unwrap();
+            if g.len() > 64 { g.clear() }
+            let prev = g.insert(cwd.clone(), (std::time::Instant::now(), fresh.clone()));
+            prev.map_or(!fresh.is_empty(), |(_, old)| *old != *fresh)
+        };
+        if changed {
+            POPUP_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         r.lock().unwrap().remove(&cwd);
-    });
+        let cbs = POPUP_CALLBACKS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&cwd).unwrap_or_default();
+        if changed {
+            for cb in cbs { cb(); }
+        }
+    };
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        h.spawn_blocking(work);
+    } else {
+        let _ = std::thread::Builder::new().name("skills-warm".into()).spawn(work);
+    }
 }
 
 /// Whether `provider` loads this skill itself. `isolated`: the turn runs under an account profile or the person mode, whose Claude reads neither the person's skills nor their plugins.

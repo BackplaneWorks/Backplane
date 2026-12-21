@@ -268,6 +268,39 @@ const LINKABLE_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
 static LINKABLE_SEEN: LazyLock<std::sync::Mutex<std::collections::HashMap<u64, (std::time::Instant, Vec<Value>)>>> = LazyLock::new(Default::default);
 static LINKABLE_INFLIGHT: LazyLock<std::sync::Mutex<std::collections::HashSet<u64>>> = LazyLock::new(Default::default);
 
+std::thread_local! {
+    static NONBLOCKING_LINKABLE: std::cell::RefCell<Option<Option<Arc<dyn Fn() + Send + Sync>>>> = const { std::cell::RefCell::new(None) };
+    static LINKABLE_COLD_MISS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While held on the presenter thread, `linkable(text)` never runs synchronous disk canonicalize/stat
+/// syscalls on a cold cache miss; it kicks off a single-flight background computation and returns `[]`.
+pub struct NonblockingLinkableGuard {
+    prev: Option<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+impl NonblockingLinkableGuard {
+    pub fn enter() -> Self {
+        let prev = NONBLOCKING_LINKABLE.with(|c| c.borrow_mut().replace(None));
+        Self { prev }
+    }
+    pub fn enter_with(on_changed: Arc<dyn Fn() + Send + Sync>) -> Self {
+        let prev = NONBLOCKING_LINKABLE.with(|c| c.borrow_mut().replace(Some(on_changed)));
+        Self { prev }
+    }
+}
+impl Drop for NonblockingLinkableGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        NONBLOCKING_LINKABLE.with(|c| { *c.borrow_mut() = prev; });
+    }
+}
+
+/// Returns whether any `linkable()` call on this thread hit a cold non-blocking miss since the last
+/// `take_cold_miss()` call, resetting the flag to `false`.
+pub fn take_cold_miss() -> bool {
+    LINKABLE_COLD_MISS.with(|c| c.replace(false))
+}
+
 #[inline]
 fn linkable_key(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -305,18 +338,70 @@ pub fn warm_linkable_texts<'a>(texts: impl IntoIterator<Item = &'a str>) {
 
 /// Pre-warm `linkable` for any uncached assistant/incoming message rows in a timeline page off `state.read`.
 pub fn warm_linkable_page_rows(rows: &[Value]) {
-    warm_linkable_texts(rows.iter().filter_map(|r| {
-        if r.get("kind").and_then(Value::as_str) != Some("msg") { return None }
-        let text = r.get("text").and_then(Value::as_str)?;
-        if !text.contains('/') { return None }
-        // Assistant messages and incoming cards (which may have role "user" or "assistant") run `linkable`.
-        let role = r.get("role").and_then(Value::as_str).unwrap_or("");
-        if role != "user" || text.starts_with('[') {
-            Some(text)
-        } else {
-            None
+    warm_linkable_texts(rows.iter().filter_map(linkable_row_text));
+}
+
+#[inline]
+fn linkable_row_text(r: &Value) -> Option<&str> {
+    if r.get("kind").and_then(Value::as_str) != Some("msg") { return None }
+    let text = r.get("text").and_then(Value::as_str)?;
+    if !text.contains('/') { return None }
+    // Assistant messages and incoming cards (which may have role "user" or "assistant") run `linkable`.
+    let role = r.get("role").and_then(Value::as_str).unwrap_or("");
+    if role != "user" || text.starts_with('[') {
+        Some(text)
+    } else {
+        None
+    }
+}
+
+/// Non-blocking batch pre-warmer for uncached message rows in a timeline page: does zero disk I/O
+/// on the caller thread, batches all cold-miss rows into a single background task (single-flight per
+/// text key via `LINKABLE_INFLIGHT`), bumps `LINKABLE_VER` and invokes `on_changed` when any newly
+/// resolved message contains linkable files.
+pub fn warm_linkable_page_rows_async(rows: &[Value], on_changed: impl FnOnce() + Send + 'static) {
+    let mut missing: Vec<(u64, String)> = Vec::new();
+    {
+        let seen = LINKABLE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inflight = LINKABLE_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+        for text in rows.iter().filter_map(linkable_row_text) {
+            let key = linkable_key(text);
+            if !seen.contains_key(&key) && inflight.insert(key) {
+                missing.push((key, text.to_string()));
+            }
         }
-    }));
+    }
+    if missing.is_empty() { return }
+    let work = move || {
+        let computed: Vec<(u64, Vec<Value>)> = missing.iter().map(|(k, t)| (*k, linkable_now(t))).collect();
+        let now = std::time::Instant::now();
+        let mut any_non_empty = false;
+        {
+            let mut g = LINKABLE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+            if g.len() + computed.len() > 2048 {
+                g.retain(|_, (at, _)| at.elapsed() < LINKABLE_LOOK * 3);
+            }
+            for (k, v) in computed {
+                if !v.is_empty() { any_non_empty = true; }
+                g.insert(k, (now, v));
+            }
+        }
+        {
+            let mut inflight = LINKABLE_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+            for (k, _) in &missing {
+                inflight.remove(k);
+            }
+        }
+        if any_non_empty {
+            LINKABLE_VER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            on_changed();
+        }
+    };
+    if let Ok(h) = tokio::runtime::Handle::try_current() {
+        h.spawn_blocking(work);
+    } else {
+        std::thread::spawn(work);
+    }
 }
 
 /// What a client draws for a file an assistant message names: `{path, name, size, open}`; `open` is "view" when Backplane's viewers draw it
@@ -351,6 +436,33 @@ pub fn linkable(text: &str) -> Vec<Value> {
             }
         }
         return v;
+    }
+    let nb_cb = NONBLOCKING_LINKABLE.with(|c| c.borrow().clone());
+    if let Some(cb) = nb_cb {
+        LINKABLE_COLD_MISS.with(|c| c.set(true));
+        if LINKABLE_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            let owned = text.to_string();
+            let warm = move || {
+                let fresh = linkable_now(&owned);
+                let non_empty = !fresh.is_empty();
+                {
+                    let mut g = LINKABLE_SEEN.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.len() > 2048 { g.retain(|_, (at, _)| at.elapsed() < LINKABLE_LOOK * 3); }
+                    g.insert(key, (Instant::now(), fresh));
+                }
+                LINKABLE_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                if non_empty {
+                    LINKABLE_VER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(on_changed) = cb { on_changed(); }
+                }
+            };
+            if let Ok(h) = tokio::runtime::Handle::try_current() {
+                h.spawn_blocking(warm);
+            } else {
+                std::thread::spawn(warm);
+            }
+        }
+        return vec![];
     }
     let v = linkable_now(text);
     let mut g = LINKABLE_SEEN.lock().unwrap_or_else(|e| e.into_inner());

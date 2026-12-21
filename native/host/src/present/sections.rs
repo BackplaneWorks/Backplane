@@ -1518,6 +1518,27 @@ fn hw_pending() -> &'static std::sync::Mutex<HashSet<String>> {
     static PENDING: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> = std::sync::OnceLock::new();
     PENDING.get_or_init(Default::default)
 }
+fn hw_callbacks() -> &'static std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>> {
+    static CBS: std::sync::OnceLock<std::sync::Mutex<Vec<Box<dyn FnOnce() + Send>>>> = std::sync::OnceLock::new();
+    CBS.get_or_init(Default::default)
+}
+/// Monotonic generation bumped whenever a project's cached `hardware(folder)` flag changes from
+/// its cold-miss default (`false`) or previous cached value.
+static HW_CACHE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub fn hw_cache_gen() -> u64 { HW_CACHE_GEN.load(std::sync::atomic::Ordering::Relaxed) }
+
+std::thread_local! {
+    static NONBLOCKING_HW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// While held on the presenter thread, `hardware(folder)` never runs synchronous disk walks on a
+/// cold cache miss; it queues the folder onto the coalesced background worker and returns `false`.
+pub struct NonblockingHwGuard(bool);
+impl NonblockingHwGuard {
+    pub fn enter() -> Self { Self(NONBLOCKING_HW.with(|c| c.replace(true))) }
+}
+impl Drop for NonblockingHwGuard {
+    fn drop(&mut self) { NONBLOCKING_HW.with(|c| c.set(self.0)); }
+}
 /// True while a full-project-list `warm_hardware_cache_async` sweep is queued or running.
 /// While set, `hardware()` serves stale cached entries immediately with zero mutex locks and zero `spawn_blocking` calls.
 static HW_WARM_ALL_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1557,7 +1578,8 @@ pub fn hardware_cache_due_for(min_entries: usize) -> bool {
     m.len() < min_entries || m.values().any(|(at, _)| at.elapsed() >= HW_TTL)
 }
 /// Refresh expired (or missing) `hardware(folder)` entries outside `state.read` so `present.sections` never stalls on disk I/O.
-pub fn warm_hardware_cache(roots: &[String]) {
+/// Returns `true` iff any entry changed from its cold-miss default (`false`) or previous cached value.
+fn warm_hardware_cache_inner(roots: &[String]) -> bool {
     let due: Vec<String> = {
         let m = hw_cache().read().unwrap_or_else(|e| e.into_inner());
         roots.iter()
@@ -1565,15 +1587,26 @@ pub fn warm_hardware_cache(roots: &[String]) {
             .cloned()
             .collect()
     };
-    if due.is_empty() { return; }
+    if due.is_empty() { return false; }
     let updates: Vec<(String, bool)> = due.into_iter()
         .map(|folder| { let v = crate::files::kicad::canonical::hardware(&folder); (folder, v) })
         .collect();
     let now = std::time::Instant::now();
-    let mut m = hw_cache().write().unwrap_or_else(|e| e.into_inner());
-    for (folder, v) in updates {
-        m.insert(folder, (now, v));
+    let mut changed = false;
+    {
+        let mut m = hw_cache().write().unwrap_or_else(|e| e.into_inner());
+        for (folder, v) in updates {
+            let prev = m.insert(folder, (now, v));
+            if prev.map_or(v, |(_, old)| old != v) { changed = true; }
+        }
     }
+    if changed {
+        HW_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    changed
+}
+pub fn warm_hardware_cache(roots: &[String]) {
+    let _ = warm_hardware_cache_inner(roots);
 }
 /// Spawn at most one coalesced background worker to drain `hw_pending()` sequentially, preventing a
 /// thundering herd of N concurrent `spawn_blocking` OS threads when `HW_TTL` expires.
@@ -1592,6 +1625,7 @@ fn kick_hw_worker() {
     }
     let work = move || {
         let mut _guard = Some(Reset);
+        let mut any_changed = false;
         loop {
             let batch: Vec<String> = {
                 let mut p = hw_pending().lock().unwrap_or_else(|e| e.into_inner());
@@ -1606,7 +1640,14 @@ fn kick_hw_worker() {
                 }
                 break;
             }
-            warm_hardware_cache(&batch);
+            if warm_hardware_cache_inner(&batch) { any_changed = true; }
+        }
+        let cbs: Vec<Box<dyn FnOnce() + Send>> = {
+            let mut g = hw_callbacks().lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *g)
+        };
+        if any_changed {
+            for cb in cbs { cb(); }
         }
     };
     if let Ok(h) = tokio::runtime::Handle::try_current() {
@@ -1615,9 +1656,29 @@ fn kick_hw_worker() {
         std::thread::spawn(work);
     }
 }
+/// Non-blocking single-flight warmer for cold-miss hardware roots: queues them on the coalesced
+/// background worker and invokes `on_changed` when any newly discovered project is a hardware project.
+pub fn warm_missing_hardware_async_then(roots: Vec<String>, on_changed: impl FnOnce() + Send + 'static) {
+    if roots.is_empty() { return }
+    {
+        let mut p = hw_pending().lock().unwrap_or_else(|e| e.into_inner());
+        for r in roots {
+            if !r.is_empty() { p.insert(r); }
+        }
+    }
+    {
+        let mut cbs = hw_callbacks().lock().unwrap_or_else(|e| e.into_inner());
+        if cbs.len() < 8 { cbs.push(Box::new(on_changed)); }
+    }
+    kick_hw_worker();
+}
 /// Stale-while-revalidate background refresh of `hardware(folder)` for `roots`, coalesced onto a single
 /// background worker and guarded by `HW_WARM_ALL_INFLIGHT`.
 pub fn warm_hardware_cache_async(roots: Vec<String>) {
+    warm_hardware_cache_async_then(roots, || {});
+}
+/// Like `warm_hardware_cache_async`, invoking `on_changed` when any refreshed hardware flag changed.
+pub fn warm_hardware_cache_async_then(roots: Vec<String>, on_changed: impl FnOnce() + Send + 'static) {
     if roots.is_empty() { return }
     if HW_WARM_ALL_INFLIGHT.compare_exchange(false, true, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire).is_err() {
         return;
@@ -1629,6 +1690,10 @@ pub fn warm_hardware_cache_async(roots: Vec<String>) {
                 p.insert(r);
             }
         }
+    }
+    {
+        let mut cbs = hw_callbacks().lock().unwrap_or_else(|e| e.into_inner());
+        if cbs.len() < 8 { cbs.push(Box::new(on_changed)); }
     }
     kick_hw_worker();
 }
@@ -1649,8 +1714,16 @@ fn hardware(folder: &str) -> bool {
         }
         return v;
     }
+    if NONBLOCKING_HW.with(|nb| nb.get()) {
+        hw_pending().lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_string());
+        kick_hw_worker();
+        return false;
+    }
     let v = crate::files::kicad::canonical::hardware(folder);
-    m.write().unwrap_or_else(|e| e.into_inner()).insert(folder.to_string(), (std::time::Instant::now(), v));
+    let prev = m.write().unwrap_or_else(|e| e.into_inner()).insert(folder.to_string(), (std::time::Instant::now(), v));
+    if prev.map_or(v, |(_, old)| old != v) {
+        HW_CACHE_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     v
 }
 // json! serializes embedded Values again. Move the finished rows, including their menus.

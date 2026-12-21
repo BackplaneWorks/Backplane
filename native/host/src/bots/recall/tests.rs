@@ -492,3 +492,67 @@ async fn audit_export(){
     assert_eq!(invalid+stale,0);
     assert_eq!(merges,dates);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn warm_restart_loads_recall_ckpt_with_zero_get_many_calls() {
+    let r = rig("ckpt-warm", 64, StandIn::default()).await;
+    assert!(r.build().await > 0, "compactor writes recall nodes");
+    let expected = r.rc.publish(TH, true).await;
+    r.rc.save_ckpt_if_dirty().await;
+
+    // Compact the log into zstd archive segments so cold reads hit real archive frames.
+    let rep = r.hub.store.compact(&crate::store::CompactConfig {
+        trigger_bytes: 1024,
+        hot_target_bytes: 2048,
+        segment_bytes: 8 * 1024,
+        frame_bytes: 2048,
+        min_archive_bytes: 512,
+    }).expect("compact succeeds");
+    assert!(rep.lines_archived > 0, "messages and RecallNoted lines are archived");
+
+    // 1. Cold restart (no recall.json): measure how many store.get_many calls publish() makes.
+    let ckpt_path = recall_ckpt_path(&r.hub.store);
+    let saved_ckpt = std::fs::read(&ckpt_path).expect("recall.json persisted");
+    std::fs::remove_file(&ckpt_path).unwrap();
+
+    r.hub.store.reset_get_many_calls();
+    let t_cold = std::time::Instant::now();
+    let cold_rc = Recall::new(&r.bots, r.w.clone());
+    let cold_pub = cold_rc.publish(TH, true).await;
+    let cold_ms = t_cold.elapsed().as_secs_f64() * 1e3;
+    let cold_calls = r.hub.store.get_many_calls();
+    let cold_items = r.hub.store.get_many_items();
+    assert_eq!(cold_pub, expected);
+    assert!(cold_calls > 0, "cold restart without recall.json must read archived lines via get_many");
+
+    // 2. Warm restart (with recall.json restored): zero store.get_many calls on boot publish().
+    std::fs::write(&ckpt_path, &saved_ckpt).unwrap();
+    r.hub.store.reset_get_many_calls();
+    let t_warm = std::time::Instant::now();
+    let warm_rc = Recall::new(&r.bots, r.w.clone());
+    let warm_pub = warm_rc.publish(TH, true).await;
+    let warm_ms = t_warm.elapsed().as_secs_f64() * 1e3;
+    let warm_calls = r.hub.store.get_many_calls();
+    let warm_items = r.hub.store.get_many_items();
+    assert_eq!(warm_pub, expected, "warm restart must match cold progress identically");
+    assert_eq!(warm_calls, 0, "warm restart with recall.json must do 0 store.get_many calls (got {warm_calls})");
+    assert_eq!(warm_items, 0);
+
+    // 3. Appending new messages after a warm restart only reads the new lines incrementally.
+    r.add(64, 68).await;
+    let _ = r.bots.world().await;
+    r.hub.store.reset_get_many_calls();
+    let _ = warm_rc.publish(TH, true).await;
+    let inc_items = r.hub.store.get_many_items();
+    assert!(inc_items <= 4, "incremental update after warm restart should only read the 4 new messages (read {inc_items})");
+
+    // 4. Corrupt checkpoint falls back safely without panicking.
+    std::fs::write(&ckpt_path, b"{not json").unwrap();
+    let fallback_rc = Recall::new(&r.bots, r.w.clone());
+    let fallback_pub = fallback_rc.publish(TH, true).await;
+    assert_eq!(fallback_pub["messages"], json!(68));
+
+    eprintln!(
+        "BENCH recall.warm_restart: cold={cold_ms:.2}ms ({cold_calls} get_many calls, {cold_items} items) vs warm={warm_ms:.2}ms ({warm_calls} get_many calls, {warm_items} items)"
+    );
+}
