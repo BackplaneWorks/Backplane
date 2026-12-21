@@ -6668,6 +6668,15 @@ cloud.onboard.err.create	Could not create a Cloud Hub	Cloud Hubを作成でき�
 cloud.onboard.err.admin	Only admins can create Cloud Hubs. Ask an admin to create one for you.	Cloud Hubを作成できるのは管理者のみです。管理者に作成を依頼してください。	Solo los administradores pueden crear Cloud Hubs. Pide a un administrador que cree uno para ti.
 cloud.onboard.err.quota	Your account has reached its Cloud Hub limit	アカウントのCloud Hub上限に達しました	Tu cuenta alcanzó el límite de Cloud Hubs
 cloud.onboard.err.timeout	Cloud Hub took too long to come online	Cloud Hubの起動がタイムアウトしました	Cloud Hub tardó demasiado en ponerse en línea
+cloud.onboard.err.unsafe.url	Blocked unsafe sign-in URL.	安全でないサインインURLをブロックしました。	Se bloqueó una URL de inicio de sesión no segura.
+cloud.onboard.attention	Needs attention	要確認	Requiere atención
+cloud.onboard.wake	Wake Cloud Hub	Cloud Hubを起動	Despertar Cloud Hub
+cloud.onboard.reconnect	Reconnect Cloud Hub	Cloud Hubに再接続	Reconectar Cloud Hub
+cloud.onboard.setup.title	Cloud Hub setup	Cloud Hubセットアップ	Configuración de Cloud Hub
+cloud.onboard.setup.failed	Cloud Hub setup failed	Cloud Hubセットアップに失敗しました	Error al configurar Cloud Hub
+cloud.onboard.setup.incomplete	Cloud Hub setup did not finish.	Cloud Hubセットアップが完了しませんでした。	La configuración de Cloud Hub no se completó.
+cloud.onboard.use.local	Use local instead	ローカルを使用	Usar local en su lugar
+cloud.onboard.move.uberbot	Move Uberbot to Cloud Hub	UberbotをCloud Hubへ移動	Mover Uberbot a Cloud Hub
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

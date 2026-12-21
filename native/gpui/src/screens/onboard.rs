@@ -254,7 +254,7 @@ fn cloud_stepper(light: bool, cp: &super::enterprise::CloudProgressView) -> AnyE
         .flex_col()
         .gap_2();
     let mut header = div().flex().items_center().justify_between().gap_2()
-        .child(div().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(trs("Cloud Hub setup")));
+        .child(div().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(t("cloud.onboard.setup.title")));
     if !cp.elapsed_label.is_empty() {
         header = header.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(cp.elapsed_label.clone()));
     }
@@ -289,7 +289,7 @@ fn cloud_stepper(light: bool, cp: &super::enterprise::CloudProgressView) -> AnyE
                 .items_center()
                 .gap_2()
                 .child(div().w(px(14.)).h(px(14.)).flex_shrink_0().flex().items_center().justify_center().child(mark_el))
-                .child(div().text_size(crate::scale::tpx(12.)).font_weight(weight).text_color(lbl_color).child(trs(step.label))),
+                .child(div().text_size(crate::scale::tpx(12.)).font_weight(weight).text_color(lbl_color).child(t(step.label_key))),
         );
     }
     box_el.into_any_element()
@@ -451,13 +451,13 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                 if let Some(cp) = onboard_cloud_progress(ef) {
                     body = body.child(cloud_stepper(light, &cp));
                     if cp.is_failed {
-                        let detail = if cp.error.is_empty() { trs("Cloud Hub setup did not finish.") } else { cp.error.clone() };
-                        body = body.child(error_banner(light, "Cloud Hub setup failed", &detail));
+                        let detail = if cp.error.is_empty() { t("cloud.onboard.setup.incomplete") } else { cp.error.clone() };
+                        body = body.child(error_banner(light, &t("cloud.onboard.setup.failed"), &detail));
                         let mut acts = div().w_full().flex().flex_col().gap_2().pt_1();
                         if cp.can_retry {
-                            acts = acts.child(action_btn(cx, light, "setup-ef-retry", trs("Try again"), cp.retry_action, cp.retry_value, true, true));
+                            acts = acts.child(action_btn(cx, light, "setup-ef-retry", t("cloud.onboard.retry"), cp.retry_action, cp.retry_value, true, true));
                         }
-                        acts = acts.child(action_btn(cx, light, "setup-ef-local-fallback", trs("Use local instead"), "ob-cloud-local".into(), String::new(), false, true));
+                        acts = acts.child(action_btn(cx, light, "setup-ef-local-fallback", t("cloud.onboard.use.local"), "ob-cloud-local".into(), String::new(), false, true));
                         body = body.child(acts);
                     } else {
                         body = body.child(div().w_full().flex().flex_col().gap_2().pt_1()
@@ -476,10 +476,10 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                 if let Some(cp) = onboard_cloud_progress(ef) {
                     body = body.child(cloud_stepper(light, &cp));
                     if cp.is_failed {
-                        let detail = if cp.error.is_empty() { trs("Cloud Hub setup did not finish.") } else { cp.error.clone() };
-                        body = body.child(error_banner(light, "Cloud Hub setup failed", &detail));
+                        let detail = if cp.error.is_empty() { t("cloud.onboard.setup.incomplete") } else { cp.error.clone() };
+                        body = body.child(error_banner(light, &t("cloud.onboard.setup.failed"), &detail));
                         if cp.can_retry {
-                            body = body.child(action_btn(cx, light, "setup-ef-retry", trs("Try again"), cp.retry_action, cp.retry_value, true, true));
+                            body = body.child(action_btn(cx, light, "setup-ef-retry", t("cloud.onboard.retry"), cp.retry_action, cp.retry_value, true, true));
                         }
                     }
                 }
@@ -495,11 +495,11 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                 }
                 let mut btns = div().pt_2().flex().flex_wrap().gap_2();
                 if ef["can_create_hub"] == true {
-                    btns = btns.child(action_btn(cx, light, "setup-ef-create-hub", trs("Create Cloud Hub"), "enterprise-vm-create".into(), String::new(), true, false));
+                    btns = btns.child(action_btn(cx, light, "setup-ef-create-hub", t("cloud.onboard.create"), "enterprise-vm-create".into(), String::new(), true, false));
                 }
                 let one_bub_act = string(ef, "one_bub_action");
                 if !one_bub_act.is_empty() {
-                    let lbl = { let l = string(ef, "one_bub_label"); if l.is_empty() { trs("Move Uberbot to Cloud Hub") } else { trs(&l) } };
+                    let lbl = { let l = string(ef, "one_bub_label"); if l.is_empty() { t("cloud.onboard.move.uberbot") } else { trs(&l) } };
                     btns = btns.child(action_btn(cx, light, "setup-ef-one-bub", lbl, one_bub_act, string(ef, "one_bub_value"), true, false));
                 }
                 btns = btns
