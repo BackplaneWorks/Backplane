@@ -270,19 +270,20 @@ pub fn policy_banner(v: &Value) -> Option<PolicyBanner> {
     })
 }
 
-/// Canonical 5-stage Cloud Hub 60s onboarding progress order (aligned with hub `cloud_progress` & mobile).
+/// Canonical 5-stage Cloud Hub 60s onboarding progress order (aligned with hub `cloudProgress` & mobile).
+/// Second tuple element is the i18n catalog key (`i18n/*.msg`).
 pub const CLOUD_PHASES: &[(&str, &str)] = &[
-    ("signing_in", "Signing in"),
-    ("creating", "Creating Cloud Hub"),
-    ("booting", "Booting"),
-    ("pairing", "Pairing this device"),
-    ("ready", "Ready"),
+    ("signing_in", "cloud.onboard.phase.signing.in"),
+    ("creating", "cloud.onboard.phase.creating"),
+    ("booting", "cloud.onboard.phase.booting"),
+    ("pairing", "cloud.onboard.phase.pairing"),
+    ("ready", "cloud.onboard.phase.ready"),
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CloudProgressStep {
     pub id: &'static str,
-    pub label: &'static str,
+    pub label_key: &'static str,
     /// `"done"`, `"active"`, `"todo"`, or `"failed"`.
     pub state: &'static str,
 }
@@ -346,7 +347,7 @@ pub fn cloud_progress_view(cp: &Value) -> Option<CloudProgressView> {
     let steps = CLOUD_PHASES
         .iter()
         .enumerate()
-        .map(|(idx, (id, label))| {
+        .map(|(idx, (id, label_key))| {
             let state = if is_ready {
                 "done"
             } else if is_failed {
@@ -358,7 +359,7 @@ pub fn cloud_progress_view(cp: &Value) -> Option<CloudProgressView> {
             } else {
                 "todo"
             };
-            CloudProgressStep { id, label, state }
+            CloudProgressStep { id, label_key, state }
         })
         .collect();
 
@@ -436,18 +437,18 @@ pub fn remote_hub_display(v: &Value) -> Option<RemoteHubDisplay> {
 
     let (status_text, tone, can_wake, is_sleeping, is_busy) = match status.as_str() {
         "up" | "online" | "running" | "ready" => (t("enterprise.remote.online"), "ok", false, false, false),
-        "sleeping" | "stopped" | "suspended" | "paused" => (trs("Sleeping — wakes on open"), "dim", true, true, false),
-        "waking" | "starting" | "booting" => (trs("Waking…"), "accent", false, false, true),
-        "creating" | "provisioning" => (trs("Creating Cloud Hub…"), "accent", false, false, true),
-        "pairing" => (trs("Pairing this device…"), "accent", false, false, true),
+        "sleeping" | "stopped" | "suspended" | "paused" => (t("cloud.onboard.sleeping"), "dim", true, true, false),
+        "waking" | "starting" | "booting" => (t("cloud.onboard.waking"), "accent", false, false, true),
+        "creating" | "provisioning" => (t("cloud.onboard.creating"), "accent", false, false, true),
+        "pairing" => (t("cloud.onboard.pairing"), "accent", false, false, true),
         "down" | "offline" => (t("enterprise.remote.offline"), "warn", true, false, false),
-        "error" | "failed" => (trs("Needs attention"), "bad", true, false, false),
+        "error" | "failed" => (t("cloud.onboard.attention"), "bad", true, false, false),
         _ => (t("enterprise.remote.configured"), "dim", false, false, false),
     };
     let line = if url.is_empty() {
-        format!("{name}: {status_text}")
+        format!("{name}: {status_text}") // i18n-ok: combines hub label with localized status
     } else {
-        format!("{name} ({status_text}) — {url}")
+        format!("{name} ({status_text}) — {url}") // i18n-ok: combines hub label, localized status, and URL
     };
     Some(RemoteHubDisplay { label: name, status_text, line, tone, vm_id, can_wake, is_sleeping, is_busy })
 }
@@ -741,7 +742,7 @@ pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
             cx.open_url(&auth_url);
         } else {
             e.want_open = false;
-            e.error = trs("Blocked unsafe sign-in URL.");
+            e.error = t("cloud.onboard.err.unsafe.url");
         }
     }
     if !is_signin_busy(&v) {
@@ -989,7 +990,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
                             div()
                                 .text_size(crate::scale::tpx(11.))
                                 .text_color(c(lbl_tok))
-                                .child(trs(step.label)),
+                                .child(t(step.label_key)),
                         ),
                 );
             }
@@ -1015,7 +1016,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
                 let act = cp.retry_action.clone();
                 let val = cp.retry_value.clone();
                 stepper = stepper.child(
-                    div().flex().gap_2().child(button(cx, light, "ent-cloud-retry".into(), &trs("Try again"), true, false, move |this, cx| {
+                    div().flex().gap_2().child(button(cx, light, "ent-cloud-retry".into(), &t("cloud.onboard.retry"), true, false, move |this, cx| {
                         let _ = this.tx.try_send(Command::Action(act.clone(), val.clone()));
                         cx.notify();
                     })),
@@ -1042,7 +1043,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
             }));
         if let Some(ref rh) = rh_disp {
             if rh.can_wake {
-                let wake_lbl = if rh.is_sleeping { trs("Wake Cloud Hub") } else { trs("Reconnect Cloud Hub") };
+                let wake_lbl = if rh.is_sleeping { t("cloud.onboard.wake") } else { t("cloud.onboard.reconnect") };
                 let vm_id = rh.vm_id.clone();
                 btns = btns.child(button(cx, light, "ent-remote-wake".into(), &wake_lbl, false, false, move |this, cx| {
                     if !vm_id.is_empty() {
