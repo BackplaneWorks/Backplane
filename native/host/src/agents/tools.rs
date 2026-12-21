@@ -59,11 +59,12 @@ impl Agents {
     }
 
     /// Batched `thread_json` for `tool_list` and `list_for_far`: takes ONE `agents.world` lock,
-    /// precomputes per-thread ask flags in a single pass, reads only `bg.`/`watch.`/`thread.parent.`
-    /// prefix entries (no full `DiskMap` or `ThreadMeta` clones), drops `agents.world`, and builds JSON off-lock.
+    /// performs O(1) lookups against in-memory `bg_nonempty` / `watch_nonempty` / `parent_overrides`
+    /// secondary indexes (zero `DiskMap` scans!), drops `agents.world` immediately, and parses
+    /// work lines + builds JSON completely off-lock.
     pub(super) async fn threads_json(&self, mut rows: Vec<ListRow>) -> Vec<Value> {
         if rows.is_empty() { return vec![] }
-        let mut extras: Vec<(String, &'static str, usize, Vec<String>)> = Vec::with_capacity(rows.len());
+        let mut snaps: Vec<(String, bool, bool, Option<String>, Option<String>)> = Vec::with_capacity(rows.len());
         {
             let w = self.world().await;
             let mut asks_flags: std::collections::HashMap<&str, (bool, bool)> = std::collections::HashMap::new();
@@ -72,12 +73,9 @@ impl Agents {
                 if a.kind == "approval" { e.0 = true; }
                 else if matches!(a.kind.as_str(), "input" | "plan" | "browser") { e.1 = true; }
             }
-            let bg_map: std::collections::HashMap<String, String> = w.st.entries_with_prefix("bg.")
-                .into_iter().filter_map(|(k, v)| k.strip_prefix("bg.").map(|t| (t.to_string(), v))).collect();
-            let watch_map: std::collections::HashMap<String, String> = w.st.entries_with_prefix("watch.")
-                .into_iter().filter_map(|(k, v)| k.strip_prefix("watch.").map(|t| (t.to_string(), v))).collect();
-            let parent_ov: std::collections::HashMap<String, String> = w.st.entries_with_prefix("thread.parent.")
-                .into_iter().filter_map(|(k, v)| k.strip_prefix("thread.parent.").map(|t| (t.to_string(), v))).collect();
+            let has_bg = !w.bg_nonempty.is_empty();
+            let has_watch = !w.watch_nonempty.is_empty();
+            let has_parent_ov = !w.parent_overrides.is_empty();
 
             for r in &mut rows {
                 let wt = w.threads.get(&r.id);
@@ -87,10 +85,10 @@ impl Agents {
                     }
                 }
                 let self_live = wt.is_some_and(|x| !x.deleted);
-                let p_ref = if parent_ov.is_empty() {
+                let p_ref = if !has_parent_ov {
                     w.parents.get(&r.id).map(String::as_str).unwrap_or("")
                 } else {
-                    parent_ov.get(&r.id).or_else(|| w.parents.get(&r.id)).map(String::as_str).unwrap_or("")
+                    w.parent_overrides.get(&r.id).or_else(|| w.parents.get(&r.id)).map(String::as_str).unwrap_or("")
                 };
                 let parent = if !p_ref.is_empty() && p_ref != r.id && self_live
                     && w.threads.get(p_ref).is_some_and(|x| !x.deleted && x.project == r.project)
@@ -99,44 +97,42 @@ impl Agents {
                 } else {
                     String::new()
                 };
-                let (busy, titles) = if bg_map.is_empty() && watch_map.is_empty() {
-                    (0, Vec::new())
-                } else {
-                    match (bg_map.get(&r.id), watch_map.get(&r.id)) {
-                        (None, None) => (0, Vec::new()),
-                        (bg, watch) => {
-                            let work_rows: Vec<String> = super::bg::lines(bg.map(String::as_str).unwrap_or(""))
-                                .into_iter()
-                                .chain(super::bg::lines(watch.map(String::as_str).unwrap_or("")))
-                                .collect();
-                            let b = work_rows.len();
-                            let ti = work_rows.iter().map(|l| super::bg::work_title(l)).collect();
-                            (b, ti)
-                        }
-                    }
-                };
+                let bg_raw = if has_bg { w.bg_nonempty.get(&r.id).cloned() } else { None };
+                let watch_raw = if has_watch { w.watch_nonempty.get(&r.id).cloned() } else { None };
                 let (has_approval, has_input) = if asks_flags.is_empty() {
                     (false, false)
                 } else {
                     asks_flags.get(r.id.as_str()).copied().unwrap_or((false, false))
                 };
-                let phase = if r.pending > 0 || has_approval { "approval" }
-                    else if has_input { "input" }
-                    else {
-                        match r.turn.as_str() {
-                            "running" => "working",
-                            "failed" => "failed",
-                            _ if busy > 0 => "monitoring",
-                            "completed" => "complete",
-                            "interrupted" => "stopped",
-                            _ => "idle",
-                        }
-                    };
-                extras.push((parent, phase, busy, titles));
+                snaps.push((parent, has_approval, has_input, bg_raw, watch_raw));
             }
         }
         let mut out = Vec::with_capacity(rows.len());
-        for (r, (parent, phase, busy, titles)) in rows.into_iter().zip(extras) {
+        for (r, (parent, has_approval, has_input, bg_raw, watch_raw)) in rows.into_iter().zip(snaps) {
+            let (busy, titles) = match (bg_raw.as_deref(), watch_raw.as_deref()) {
+                (None, None) => (0, Vec::new()),
+                (bg, watch) => {
+                    let work_rows: Vec<String> = super::bg::lines(bg.unwrap_or(""))
+                        .into_iter()
+                        .chain(super::bg::lines(watch.unwrap_or("")))
+                        .collect();
+                    let b = work_rows.len();
+                    let ti = work_rows.iter().map(|l| super::bg::work_title(l)).collect();
+                    (b, ti)
+                }
+            };
+            let phase = if r.pending > 0 || has_approval { "approval" }
+                else if has_input { "input" }
+                else {
+                    match r.turn.as_str() {
+                        "running" => "working",
+                        "failed" => "failed",
+                        _ if busy > 0 => "monitoring",
+                        "completed" => "complete",
+                        "interrupted" => "stopped",
+                        _ => "idle",
+                    }
+                };
             out.push(json!({"id":r.id,"project":r.project,"title":r.title,"provider":r.provider,"model":r.model,"turn":r.turn,"activity":r.activity,"parent":parent,"phase":phase,"waiting":busy,"work":titles}));
         }
         out

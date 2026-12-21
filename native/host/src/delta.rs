@@ -210,6 +210,7 @@ fn diff_deferred_entries(
 /// Context for resolving elided `shown.<key>`, `shown.thread.pickerAgents`,
 /// `shown.thread.entries`, and `shown.thread.viewer.mech` placeholders directly from
 /// shared `Arc` handles without deep-cloning them into every `body`.
+#[derive(Default)]
 pub struct SnapDiffCtx<'a> {
     pub old_snap: Option<&'a crate::present::screen::SnapFields>,
     pub new_snap: Option<&'a crate::present::screen::SnapFields>,
@@ -224,6 +225,8 @@ pub struct SnapDiffCtx<'a> {
     pub new_viewer_mech: Option<&'a crate::presenter::DeferredViewerMech>,
     pub old_project_page: Option<(u64, &'a Value)>,
     pub new_project_page: Option<(u64, &'a Value)>,
+    pub old_window: Option<&'a Value>,
+    pub new_window: Option<&'a Value>,
 }
 
 impl<'a> SnapDiffCtx<'a> {
@@ -380,6 +383,29 @@ fn hydrate_new_at(at: &[StepRef<'_>], n: &Value, snap_ctx: Option<&SnapDiffCtx<'
     let Some(sc) = snap_ctx else { return n.clone() };
     let Some(b) = n.as_object() else { return n.clone() };
     match at {
+        [] if sc.new_window.is_some() || sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() => {
+            let mut out = serde_json::Map::with_capacity(b.len());
+            for (k, v) in b {
+                if k == "window" {
+                    if let Some(w) = sc.new_window {
+                        out.insert(k.clone(), w.clone());
+                        continue;
+                    }
+                } else if k == "shown" {
+                    if let Some(sm) = v.as_object() {
+                        if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() {
+                            out.insert(k.clone(), hydrate_shown_clone(sm, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page));
+                            continue;
+                        }
+                    }
+                }
+                out.insert(k.clone(), v.clone());
+            }
+            Value::Object(out)
+        }
+        [StepRef::Key("window")] => {
+            if let Some(w) = sc.new_window { w.clone() } else { n.clone() }
+        }
         [StepRef::Key("shown")] if sc.new_snap.is_some() || sc.has_new_thread_defer() || sc.new_project_page.is_some() => {
             hydrate_shown_clone(b, sc.new_snap, sc.new_bots_in_body, sc.new_picker_agents, sc.new_thread_entries, sc.new_viewer_mech, sc.new_project_page)
         }
@@ -558,6 +584,21 @@ fn diff_node<'a>(
                     if ka != kb {
                         matched = false;
                         break;
+                    }
+                    if at.is_empty() && ka == "window" {
+                        if let Some(sc) = snap_ctx {
+                            if sc.old_window.is_some() || sc.new_window.is_some() {
+                                let rx = sc.old_window.unwrap_or(x);
+                                let ry = sc.new_window.unwrap_or(y);
+                                if std::ptr::eq(rx, ry) {
+                                    continue;
+                                }
+                                at.push(StepRef::Key(ka.as_str()));
+                                if !diff_plain(rx, ry, at, ops, fuel) { return false }
+                                at.pop();
+                                continue;
+                            }
+                        }
                     }
                     if in_shown {
                         let kstr = ka.as_str();
@@ -1047,6 +1088,7 @@ mod tests {
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_same = diff_with_snaps(&old_def, &new_def, &ctx_same).unwrap();
         assert_eq!(ops_same, diff(&old_full, &new_full_same).unwrap());
@@ -1059,6 +1101,7 @@ mod tests {
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_diff = diff_with_snaps(&old_def, &new_def, &ctx_diff).unwrap();
         assert_eq!(ops_diff, diff(&old_full, &new_full_diff).unwrap());
@@ -1072,6 +1115,7 @@ mod tests {
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_open = diff_with_snaps(&recent, &new_def, &ctx_open).unwrap();
         assert_eq!(ops_open, diff(&recent, &new_full_diff).unwrap());
@@ -1113,6 +1157,7 @@ mod tests {
             old_thread_entries: Some(&de1), new_thread_entries: Some(&de1),
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_same = diff_with_snaps(&old_def, &new_def, &ctx_same).unwrap();
         assert_eq!(ops_same, diff(&old_full, &new_full_same).unwrap());
@@ -1125,6 +1170,7 @@ mod tests {
             old_thread_entries: Some(&de1), new_thread_entries: Some(&de2),
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_diff = diff_with_snaps(&old_def, &new_def, &ctx_diff).unwrap();
         assert_eq!(ops_diff, diff(&old_full, &new_full_diff).unwrap());
@@ -1164,6 +1210,7 @@ mod tests {
             old_thread_entries: Some(&de_s1), new_thread_entries: Some(&de_s2),
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_s = diff_with_snaps(&old_def, &new_def, &ctx_s).unwrap();
         assert_eq!(ops_s, diff(&s1_full, &s2_full).unwrap());
@@ -1177,6 +1224,7 @@ mod tests {
             old_thread_entries: Some(&de1), new_thread_entries: None,
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_stream = diff_with_snaps(&old_def, &new_inline, &ctx_stream).unwrap();
         assert_eq!(ops_stream, diff(&old_full, &new_full_diff).unwrap());
@@ -1190,6 +1238,7 @@ mod tests {
             old_thread_entries: None, new_thread_entries: Some(&de2),
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_open = diff_with_snaps(&recent, &new_def, &ctx_open).unwrap();
         assert_eq!(ops_open, diff(&recent, &new_full_diff).unwrap());
@@ -1264,6 +1313,7 @@ mod tests {
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: Some(&vm1), new_viewer_mech: Some(&vm1),
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_same = diff_with_snaps(&old_def, &new_def, &ctx_same).unwrap();
         assert_eq!(ops_same, diff(&old_full, &new_full_same).unwrap());
@@ -1276,6 +1326,7 @@ mod tests {
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: Some(&vm1), new_viewer_mech: Some(&vm2),
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_diff = diff_with_snaps(&old_def, &new_def, &ctx_diff).unwrap();
         assert_eq!(ops_diff, diff(&old_full, &new_full_diff).unwrap());
@@ -1289,6 +1340,7 @@ mod tests {
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: Some(&vm1), new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_leave = diff_with_snaps(&old_def, &board_full, &ctx_leave).unwrap();
         assert_eq!(ops_leave, diff(&old_full, &board_full).unwrap());
@@ -1301,6 +1353,7 @@ mod tests {
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: None, new_viewer_mech: Some(&vm2),
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_enter = diff_with_snaps(&board_full, &new_def, &ctx_enter).unwrap();
         assert_eq!(ops_enter, diff(&board_full, &new_full_diff).unwrap());
@@ -1374,6 +1427,7 @@ mod tests {
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops_fast = diff_with_snaps(&old_def, &new_def, &ctx_core).unwrap();
         let ops_full = diff(&old_full, &new_full).unwrap();
@@ -1450,6 +1504,7 @@ mod tests {
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
 
         // 1. Same ppage_id -> O(1) skip, 0 ops
@@ -1513,6 +1568,7 @@ mod tests {
             old_thread_entries: None, new_thread_entries: None,
             old_viewer_mech: None, new_viewer_mech: None,
             old_project_page: None, new_project_page: None,
+            old_window: None, new_window: None,
         };
         let ops = diff_with_snaps(&def1, &def2, &ctx).unwrap();
         assert_eq!(ops, diff(&full1, &full2).unwrap());
@@ -1558,6 +1614,7 @@ mod tests {
                 old_thread_entries: old_de, new_thread_entries: new_de,
                 old_viewer_mech: None, new_viewer_mech: None,
                 old_project_page: None, new_project_page: None,
+                old_window: None, new_window: None,
             };
             let ops_def = diff_with_snaps(&old_def, &new_def, &ctx).unwrap();
             let ops_full = diff(&old_full, &new_full).unwrap();

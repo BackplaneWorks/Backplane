@@ -89,28 +89,32 @@ fn parse_row(ent: Ent, line: &str, cut: bool) -> Result<Row> {
     Ok(Row { seq: ent.seq as u64, ord: ent.ord as u64, id, thread: th, src, kind, role, akind, text, at })
 }
 
-/// Hydrate a slice of `Ent`s into `Row`s using `Store`'s bounded row cache and batched `get_many` for misses.
+/// Hydrate a slice of `Ent`s into `Row`s using a single batched `Store` row-cache lock and batched `get_many` for misses.
 pub fn hydrate_rows(store: &Store, ents: &[Ent], cut: bool) -> Result<Vec<Row>> {
     if ents.is_empty() { return Ok(Vec::new()) }
-    let mut out: Vec<Option<Row>> = vec![None; ents.len()];
+    let cached_batch = store.cached_rows_batch(ents, cut);
+    let mut out: Vec<Option<Row>> = Vec::with_capacity(ents.len());
     let mut misses: Vec<(usize, Ent)> = Vec::new();
-    for (i, &e) in ents.iter().enumerate() {
-        if let Some(cached) = store.cached_row(e.seq, cut) {
+    for (i, (&e, cached)) in ents.iter().zip(cached_batch.into_iter()).enumerate() {
+        if let Some(cached) = cached {
             let mut r = (*cached).clone();
             r.ord = e.ord as u64;
-            out[i] = Some(r);
+            out.push(Some(r));
         } else {
+            out.push(None);
             misses.push((i, e));
         }
     }
     if !misses.is_empty() {
         let lines_idx: Vec<usize> = misses.iter().map(|(_, e)| e.seq as usize - 1).collect();
         let raw = store.get_many(&lines_idx)?;
+        let mut to_cache: Vec<(u32, std::sync::Arc<Row>)> = Vec::with_capacity(misses.len());
         for ((pos, e), line) in misses.into_iter().zip(raw) {
             let row = parse_row(e, &line, cut)?;
-            store.cache_row(e.seq, cut, &row);
+            to_cache.push((e.seq, std::sync::Arc::new(row.clone())));
             out[pos] = Some(row);
         }
+        store.cache_rows_batch(&to_cache, cut);
     }
     Ok(out.into_iter().map(Option::unwrap).collect())
 }

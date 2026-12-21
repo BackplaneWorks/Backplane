@@ -80,10 +80,14 @@ pub fn rows_of(st: &State, machine: &str, now: u64, origin: &dyn Fn(&str) -> Str
     ps.sort_by(|a, b| a.0.cmp(b.0));
 
     let mut proj_inputs: Vec<(String, u64, String, String, String)> = Vec::with_capacity(ps.len());
+    let mut link_key = String::with_capacity(48);
     for (id, p) in &ps {
         let o = origin(&p.root);
         let r = rel(&p.root);
-        let link = st.settings.get(&format!("project.link.{id}")).cloned().unwrap_or_default();
+        link_key.clear();
+        link_key.push_str("project.link.");
+        link_key.push_str(id);
+        let link = st.settings.get(link_key.as_str()).cloned().unwrap_or_default();
         proj_inputs.push(((*id).clone(), p.created, o, r, link));
     }
     let all = crate::present::merged::keys_of(&proj_inputs, "", machine);
@@ -98,15 +102,54 @@ pub fn rows_of(st: &State, machine: &str, now: u64, origin: &dyn Fn(&str) -> Str
 
     let has_open_asks = st.pebble.has_any_open_ask();
     let has_runs = !st.runs.is_empty();
-    let mut ts: Vec<(bool, u64, &str, &crate::state::Thread)> = Vec::new();
-    for (id, t) in &st.threads {
-        if t.deleted { continue }
-        let id_str = id.as_str();
-        let needs = t.pending > 0 || (has_open_asks && st.pebble.has_open_ask(id_str));
-        if t.archived && !needs { continue }
-        if st.run_hidden_fast(id_str, has_runs) { continue }
-        if !keys.contains_key(t.project.as_str()) { continue }
-        ts.push((needs, t.activity.max(t.created), id_str, t));
+    let mut ts: Vec<(bool, u64, &str, &crate::state::Thread)> = Vec::with_capacity(MAX_THREADS.min(st.threads.len()));
+    if st.pebble.indexed_threads() == 0 && !st.threads.is_empty() {
+        for (id, t) in &st.threads {
+            if t.deleted { continue }
+            let id_str = id.as_str();
+            let needs = t.pending > 0 || (has_open_asks && st.pebble.has_open_ask(id_str));
+            if t.archived && !needs { continue }
+            if st.run_hidden_fast(id_str, has_runs) { continue }
+            if !keys.contains_key(t.project.as_str()) { continue }
+            ts.push((needs, t.activity.max(t.created), id_str, t));
+        }
+    } else {
+        let mut needs_seen: crate::state::FastSet<&str> = Default::default();
+        for id_str in st.pebble.open_ask_threads().chain(st.pebble.pending_threads()) {
+            if !needs_seen.insert(id_str) { continue }
+            let Some((k, t)) = st.threads.get_key_value(id_str) else { continue };
+            if t.deleted { continue }
+            if st.run_hidden_fast(id_str, has_runs) { continue }
+            if !keys.contains_key(t.project.as_str()) { continue }
+            if !(t.pending > 0 || (has_open_asks && st.pebble.has_open_ask(id_str))) { continue }
+            ts.push((true, t.activity.max(t.created), k.as_str(), t));
+        }
+        if ts.len() < MAX_THREADS {
+            let rem = MAX_THREADS - ts.len();
+            let mut non_needs = 0usize;
+            let mut cutoff_activity: Option<u64> = None;
+            for slot in st.pebble.by_activity_slots() {
+                if slot.archived { continue }
+                if let Some(cut) = cutoff_activity {
+                    if slot.order_at < cut { break }
+                }
+                if !keys.contains_key(slot.project.as_str()) { continue }
+                let id_str = slot.id.as_str();
+                if !needs_seen.is_empty() && needs_seen.contains(id_str) { continue }
+                let Some((k, t)) = st.threads.get_key_value(id_str) else { continue };
+                if t.deleted || t.archived { continue }
+                if st.run_hidden_fast(id_str, has_runs) { continue }
+                let act = t.activity.max(t.created);
+                if let Some(cut) = cutoff_activity {
+                    if act < cut { break }
+                }
+                ts.push((false, act, k.as_str(), t));
+                non_needs += 1;
+                if non_needs == rem {
+                    cutoff_activity = Some(act);
+                }
+            }
+        }
     }
     let cmp = |a: &(bool, u64, &str, &crate::state::Thread), b: &(bool, u64, &str, &crate::state::Thread)| {
         b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(b.2))
@@ -300,14 +343,14 @@ fn sent(dest: &str, digest: &str, now: u64) { last().lock().unwrap().insert(dest
 struct RowsCache {
     machine: String,
     state_id: u64,
-    state_rev: u64,
+    registry_rev: u64,
     roots_gen: u64,
     /// `rows_of` computed with `seen: 0`.
     base_rows: Arc<Value>,
     /// `super::quiet::digest(&base_rows)`.
     digest: Arc<String>,
-    /// Last `(state_id, state_rev)` for which local `home.is_none()` synced `cached` via `all(hub)`.
-    local_synced_rev: Option<(u64, u64)>,
+    /// Last `(state_id, registry_settings_rev)` for which local `home.is_none()` synced `cached` via `all(hub)`.
+    local_synced_settings_rev: Option<(u64, u64)>,
 }
 
 fn rows_cache() -> &'static Mutex<Option<RowsCache>> {
@@ -322,42 +365,43 @@ impl StateReader for crate::statehost::Policies {
     fn read_state<R>(&self, f: impl FnOnce(&State) -> R) -> Option<R> { self.with_state(f) }
 }
 
-/// Resolve `(base_rows_with_seen_0, digest, state_key, local_synced_rev)` using `cache`.
-/// On cache hit: a single ~50ns `state.read` checking `(state_id, rev)`.
+/// Resolve `(base_rows_with_seen_0, digest, registry_key, settings_key, local_synced_settings_rev)` using `cache`.
+/// On cache hit: a single ~50ns `state.read` checking `(state_id, registry_rev)`.
 /// On cache miss: collects active project roots under a tiny `state.read`, resolves `(origin, rel)` outside
 /// `state.read` (warm: 2 RwLock reads; cold: `spawn_blocking`), then runs `rows_of` with pure in-memory lookups.
 async fn cached_rows_with(
     cache: &Mutex<Option<RowsCache>>,
     reader: &impl StateReader,
     machine: &str,
-) -> Option<(Arc<Value>, Arc<String>, (u64, u64), Option<(u64, u64)>)> {
+) -> Option<(Arc<Value>, Arc<String>, (u64, u64), (u64, u64), Option<(u64, u64)>)> {
     let roots_gen = crate::mirror::roots_cache_gen();
     let cached = {
         let g = cache.lock().unwrap();
         g.as_ref()
             .filter(|c| c.machine == machine && c.roots_gen == roots_gen)
-            .map(|c| ((c.state_id, c.state_rev), Arc::clone(&c.base_rows), Arc::clone(&c.digest), c.local_synced_rev))
+            .map(|c| ((c.state_id, c.registry_rev), Arc::clone(&c.base_rows), Arc::clone(&c.digest), c.local_synced_settings_rev))
     };
     let cached_key = cached.as_ref().map(|x| x.0);
-    let miss_roots = reader.read_state(|st| {
-        let key = (st.state_id.0, st.rev);
+    let (settings_key, miss_roots) = reader.read_state(|st| {
+        let key = (st.state_id.0, st.registry_rev);
+        let skey = (st.state_id.0, st.registry_settings_rev);
         if cached_key == Some(key) {
-            return None;
+            return (skey, None);
         }
         let roots: Vec<String> = st.projects.iter()
             .filter(|(id, p)| !p.removed && id.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(id) && !p.root.is_empty())
             .map(|(_, p)| p.root.clone())
             .collect();
-        Some(roots)
+        (skey, Some(roots))
     })?;
     let Some(roots) = miss_roots else {
-        let (key, base_rows, digest, local_synced_rev) = cached.unwrap();
-        return Some((base_rows, digest, key, local_synced_rev));
+        let (key, base_rows, digest, local_synced_settings_rev) = cached.unwrap();
+        return Some((base_rows, digest, key, settings_key, local_synced_settings_rev));
     };
 
     let root_map = crate::mirror::origins_and_rels_of_roots_async(roots).await;
     let roots_gen_after = crate::mirror::roots_cache_gen();
-    let (base_rows, final_key, any_missing) = reader.read_state(|st| {
+    let (base_rows, final_key, final_settings_key, any_missing) = reader.read_state(|st| {
         let missing = std::cell::Cell::new(false);
         let origin = |r: &str| {
             if r.is_empty() { return String::new(); }
@@ -374,30 +418,30 @@ async fn cached_rows_with(
             }
         };
         let rows = rows_of(st, machine, 0, &origin, &rel);
-        (rows, (st.state_id.0, st.rev), missing.get())
+        (rows, (st.state_id.0, st.registry_rev), (st.state_id.0, st.registry_settings_rev), missing.get())
     })?;
     let digest = Arc::new(super::quiet::digest(&base_rows));
     let base_rows = Arc::new(base_rows);
     let prev_synced = {
         let mut g = cache.lock().unwrap();
-        let prev_synced = g.as_ref().and_then(|c| c.local_synced_rev);
+        let prev_synced = g.as_ref().and_then(|c| c.local_synced_settings_rev);
         if !any_missing {
             *g = Some(RowsCache {
                 machine: machine.to_string(),
                 state_id: final_key.0,
-                state_rev: final_key.1,
+                registry_rev: final_key.1,
                 roots_gen: roots_gen_after,
                 base_rows: Arc::clone(&base_rows),
                 digest: Arc::clone(&digest),
-                local_synced_rev: prev_synced,
+                local_synced_settings_rev: prev_synced,
             });
         }
         prev_synced
     };
-    Some((base_rows, digest, final_key, prev_synced))
+    Some((base_rows, digest, final_key, final_settings_key, prev_synced))
 }
 
-async fn cached_rows(machine: &str) -> Option<(Arc<Value>, Arc<String>, (u64, u64), Option<(u64, u64)>)> {
+async fn cached_rows(machine: &str) -> Option<(Arc<Value>, Arc<String>, (u64, u64), (u64, u64), Option<(u64, u64)>)> {
     let policies = crate::statehost::policies()?;
     cached_rows_with(rows_cache(), policies.as_ref(), machine).await
 }
@@ -451,7 +495,7 @@ async fn send_rows(
 pub async fn tick(hub: &Arc<Hub>, machine: &str) {
     if machine.is_empty() { return }
     let now = crate::hub::now_ms() / 1000;
-    let Some((base_rows, digest, state_key, local_synced_rev)) = ({
+    let Some((base_rows, digest, state_key, settings_key, local_synced_settings_rev)) = ({
         prof!("net.registry.tick");
         cached_rows(machine).await
     }) else { return };
@@ -472,13 +516,20 @@ pub async fn tick(hub: &Arc<Hub>, machine: &str) {
                     wrote_local = true;
                 }
             }
-            if wrote_local || local_synced_rev != Some(state_key) {
+            if wrote_local || local_synced_settings_rev != Some(settings_key) {
                 prof!("net.registry.tick");
                 let base = all(hub).await;
                 set_cached(merge(&with_received(base)));
+                let synced_key = if wrote_local {
+                    crate::statehost::policies()
+                        .and_then(|p| p.with_state(|st| (st.state_id.0, st.registry_settings_rev)))
+                        .unwrap_or(settings_key)
+                } else {
+                    settings_key
+                };
                 if let Some(c) = rows_cache().lock().unwrap().as_mut() {
-                    if (c.state_id, c.state_rev) == state_key {
-                        c.local_synced_rev = Some(state_key);
+                    if (c.state_id, c.registry_rev) == state_key {
+                        c.local_synced_settings_rev = Some(synced_key);
                     }
                 }
             }
@@ -744,20 +795,99 @@ mod tests {
     }
 
     #[test]
+    fn registry_rev_tracks_every_event_affecting_rows_of() {
+        let mut s = State::new();
+        s.lean = true;
+        let origin = |r: &str| if r == "/r/a" { "github.com/o/a".to_string() } else { String::new() };
+        let rel = |_: &str| String::new();
+        let snap = |st: &State| rows_of(st, "desktop", 0, &origin, &rel).to_string();
+
+        // Every event that can change rows_of MUST bump registry_rev
+        let mutating_events: Vec<Value> = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"Alpha","root":"/r/a","at":1}),
+            json!({"$":"ProjectCreated","id":"p2","title":"Beta","root":"/r/b","at":2}),
+            json!({"$":"SettingSet","key":"project.link.p2","value":"custom/beta","at":3}),
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"First","at":10}),
+            json!({"$":"ThreadRenamed","id":"t1","title":"First Renamed","at":11}),
+            json!({"$":"ThreadProjectSet","id":"t1","project":"p2","at":12}),
+            json!({"$":"ThreadPinned","id":"t1","pinned":true,"at":13}),
+            json!({"$":"TurnChanged","thread":"t1","state":"running","at":14}),
+            json!({"$":"TurnChanged","thread":"t1","state":"failed","at":15}),
+            json!({"$":"TurnChanged","thread":"t1","state":"interrupted","at":16}),
+            json!({"$":"TurnChanged","thread":"t1","state":"idle","at":17}),
+            json!({"$":"ThreadSettled","id":"t1","manual":true,"at":18}),
+            json!({"$":"ThreadUnsettled","id":"t1","at":19}),
+            json!({"$":"ThreadSettled","id":"t1","manual":false,"at":20}),
+            json!({"$":"ThreadWoke","id":"t1","at":21}),
+            json!({"$":"PendingChanged","thread":"t1","count":1,"at":22}),
+            json!({"$":"PendingChanged","thread":"t1","count":0,"at":23}),
+            json!({"$":"AskOpened","id":"a1","thread":"t1","kind":"input","at":24}),
+            json!({"$":"AskClosed","id":"a1","at":25}),
+            json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"hi","at":26}),
+            json!({"$":"ThreadArchived","id":"t1","archived":true,"at":27}),
+            json!({"$":"ThreadCreated","id":"t2","project":"p2","title":"Second","at":28}),
+            json!({"$":"ThreadMerged","id":"t2","url":"https://example.com/pr/1","at":29}),
+            json!({"$":"ThreadCreated","id":"t3","project":"p2","title":"RunThread","at":30}),
+            json!({"$":"RunSet","thread":"t3","bot":"b1","conv":"c1","mail":"m1","at":31}),
+            json!({"$":"ThreadDeleted","id":"t2","at":32}),
+            json!({"$":"ProjectRemoved","id":"p1","at":33}),
+        ];
+        for ev in &mutating_events {
+            let before_rows = snap(&s);
+            let before_rev = s.registry_rev;
+            assert!(s.apply(ev), "apply failed for {ev}");
+            let after_rows = snap(&s);
+            if after_rows != before_rows {
+                assert!(s.registry_rev > before_rev, "rows_of changed without bumping registry_rev on {ev}");
+            }
+            // Also verify rows_of == rows_of_legacy at every single step
+            assert_eq!(after_rows, rows_of_legacy(&s, "desktop", 0, &origin, &rel).to_string(), "parity mismatch after {ev}");
+        }
+
+        // High-frequency non-registry events MUST NOT bump registry_rev or registry_settings_rev
+        let noise_events: Vec<Value> = vec![
+            json!({"$":"ActivityLogged","thread":"t1","act":"act1","tone":"info","kind":"tool","summary":"read","at":100}),
+            json!({"$":"MessagePosted","thread":"t1","msg":"m2","role":"assistant","text":"reply","at":101}),
+            json!({"$":"SettingSet","key":"liveness.t1","value":"{\"stalled\":false}","at":102}),
+            json!({"$":"SettingSet","key":"autosettle.read.t1","value":"m2","at":103}),
+            json!({"$":"SettingSet","key":"summary.t1","value":"done","at":104}),
+            json!({"$":"TurnUsage","thread":"t1","provider":"claude","model":"opus","key":"u1","input":10,"output":5,"cost":50,"at":105}),
+            json!({"$":"UsageSet","thread":"t1","used":500,"window":200000,"at":106}),
+            json!({"$":"SettingSet","key":"allowance.claude","value":"90","at":107}),
+        ];
+        let rev0 = s.registry_rev;
+        let srev0 = s.registry_settings_rev;
+        let rows0 = snap(&s);
+        for ev in &noise_events {
+            assert!(s.apply(ev));
+            assert_eq!(s.registry_rev, rev0, "noise event bumped registry_rev: {ev}");
+            assert_eq!(s.registry_settings_rev, srev0, "noise event bumped registry_settings_rev: {ev}");
+            assert_eq!(snap(&s), rows0);
+        }
+
+        // registry.index / registry.m.* MUST bump registry_settings_rev (even in lean mode)
+        assert!(s.apply(&json!({"$":"SettingSet","key":"registry.m.desktop","value":"{}","at":108})));
+        assert_eq!(s.registry_settings_rev, srev0 + 1);
+        assert!(s.apply(&json!({"$":"SettingSet","key":"registry.index","value":"[\"desktop\"]","at":109})));
+        assert_eq!(s.registry_settings_rev, srev0 + 2);
+        assert_eq!(s.registry_rev, rev0);
+    }
+
+    #[test]
     fn bench_rows_of_production_scale() {
-        // Production-scale fixture matching the 2026-12-19 audit: 100 projects, 11,710 threads
+        // Production-scale fixture matching the 2026-12-21 audit: 101 projects, 12,212 threads
         // (~85% archived, ~15% active, ~30 needs threads).
         let mut s = State::new();
         s.lean = true;
-        for p in 0..100u64 {
+        for p in 0..101u64 {
             s.apply(&json!({"$":"ProjectCreated","id":format!("p{p:03}"),"title":format!("Project {p}"),"root":format!("/home/user/repo-{p:03}"),"at":100 + p}));
         }
-        for i in 0..11_710u64 {
+        for i in 0..12_212u64 {
             let tid = format!("t-{i:05}");
-            let proj = format!("p{:03}", i % 100);
+            let proj = format!("p{:03}", i % 101);
             let at = 1_700_000_000 + i * 10;
             s.apply(&json!({"$":"ThreadCreated","id":tid,"project":proj,"title":format!("Thread title number {i} for project {proj}"),"at":at}));
-            if i < 9_950 {
+            if i < 10_380 {
                 s.apply(&json!({"$":"ThreadArchived","thread":tid,"archived":true,"at":at + 1}));
             }
             if i % 600 == 0 {
@@ -768,7 +898,7 @@ mod tests {
                 s.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":at + 2}));
             }
         }
-        let origins: HashMap<String, String> = (0..100u64).map(|p| (format!("/home/user/repo-{p:03}"), format!("github.com/org/repo-{p:03}"))).collect();
+        let origins: HashMap<String, String> = (0..101u64).map(|p| (format!("/home/user/repo-{p:03}"), format!("github.com/org/repo-{p:03}"))).collect();
         let origin = |r: &str| origins.get(r).cloned().unwrap_or_default();
         let rel = |_: &str| String::new();
 
@@ -777,7 +907,7 @@ mod tests {
         let fast = rows_of(&s, "desktop", 1_700_999_999, &origin, &rel);
         assert_eq!(fast.to_string(), legacy.to_string(), "production-scale rows_of must match legacy byte-for-byte");
 
-        let iters = 10;
+        let iters = 50;
         let t0 = std::time::Instant::now();
         for _ in 0..iters {
             std::hint::black_box(rows_of_legacy(&s, "desktop", 1_700_999_999, &origin, &rel));
@@ -791,7 +921,7 @@ mod tests {
         let fast_us = t1.elapsed().as_micros() as f64 / iters as f64;
 
         eprintln!(
-            "bench_rows_of_production_scale (11710 threads, 100 projects): legacy={:.2}ms ({:.0}us) -> fast={:.2}ms ({:.0}us) ({:.1}x faster)",
+            "bench_rows_of_production_scale (12212 threads, 101 projects): legacy={:.3}ms ({:.0}us) -> fast={:.3}ms ({:.0}us) ({:.1}x faster)",
             legacy_us / 1000.0, legacy_us, fast_us / 1000.0, fast_us, legacy_us / fast_us.max(1.0)
         );
     }
@@ -821,7 +951,7 @@ mod tests {
         let cache = Mutex::new(None);
 
         // Cold miss
-        let (rows1, dig1, key1, _) = cached_rows_with(&cache, &reader, "desktop").await.unwrap();
+        let (rows1, dig1, key1, _, _) = cached_rows_with(&cache, &reader, "desktop").await.unwrap();
         // Warm hit: exact same Arc instances
         let t0 = std::time::Instant::now();
         let hit_iters = 1000;
@@ -830,20 +960,39 @@ mod tests {
             last_hit = cached_rows_with(&cache, &reader, "desktop").await;
         }
         let hit_ns = t0.elapsed().as_nanos() as f64 / hit_iters as f64;
-        let (rows2, dig2, key2, _) = last_hit.unwrap();
+        let (rows2, dig2, key2, _, _) = last_hit.unwrap();
         assert!(Arc::ptr_eq(&rows1, &rows2), "unchanged state must hit RowsCache");
         assert!(Arc::ptr_eq(&dig1, &dig2));
         assert_eq!(key1, key2);
 
-        // State mutation (MessagePosted updating thread activity) must invalidate RowsCache via st.rev
+        // Non-registry events (ActivityLogged, liveness.*, autosettle.*, TurnUsage, UsageSet, allowance.*)
+        // must NOT invalidate RowsCache even though global st.rev bumps!
+        {
+            let mut st = reader.0.write().unwrap();
+            let rev_before = st.rev;
+            assert!(st.apply(&json!({"$":"ActivityLogged","thread":"t-11709","act":"a1","tone":"info","kind":"tool","summary":"ok","at":1_800_000_000})));
+            assert!(st.apply(&json!({"$":"SettingSet","key":"liveness.t-11709","value":"{\"stalled\":false}","at":1_800_000_001})));
+            assert!(st.apply(&json!({"$":"SettingSet","key":"autosettle.read.t-11709","value":"m1","at":1_800_000_002})));
+            assert!(st.apply(&json!({"$":"SettingSet","key":"summary.t-11709","value":"hello","at":1_800_000_003})));
+            assert!(st.apply(&json!({"$":"TurnUsage","thread":"t-11709","provider":"claude","model":"opus","key":"u1","input":10,"output":5,"cost":100,"at":1_800_000_004})));
+            assert!(st.apply(&json!({"$":"UsageSet","thread":"t-11709","used":100,"window":200000,"at":1_800_000_005})));
+            assert!(st.apply(&json!({"$":"SettingSet","key":"allowance.claude","value":"50","at":1_800_000_006})));
+            assert!(st.rev > rev_before);
+        }
+        let (rows_still, dig_still, key_still, _, _) = cached_rows_with(&cache, &reader, "desktop").await.unwrap();
+        assert!(Arc::ptr_eq(&rows1, &rows_still), "unrelated events must NOT invalidate RowsCache");
+        assert!(Arc::ptr_eq(&dig1, &dig_still));
+        assert_eq!(key1, key_still);
+
+        // State mutation (MessagePosted updating thread activity) must invalidate RowsCache via st.registry_rev
         assert!(reader.0.write().unwrap().apply(&json!({"$":"MessagePosted","thread":"t-11709","msg":"m1","role":"user","text":"ping","at":1_900_000_000})));
-        let (rows3, dig3, key3, _) = cached_rows_with(&cache, &reader, "desktop").await.unwrap();
+        let (rows3, dig3, key3, _, _) = cached_rows_with(&cache, &reader, "desktop").await.unwrap();
         assert!(!Arc::ptr_eq(&rows1, &rows3), "state mutation must invalidate RowsCache");
         assert_ne!(dig1, dig3);
         assert_ne!(key1, key3);
 
         // Machine name change must invalidate RowsCache
-        let (rows4, _, _, _) = cached_rows_with(&cache, &reader, "laptop").await.unwrap();
+        let (rows4, _, _, _, _) = cached_rows_with(&cache, &reader, "laptop").await.unwrap();
         assert_eq!(rows4["machine"], "laptop");
 
         eprintln!("bench_cached_rows_hit (11710 threads, 100 projects): {:.0}ns ({:.3}us) per tick hit", hit_ns, hit_ns / 1000.0);
