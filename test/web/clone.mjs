@@ -149,6 +149,7 @@ async function main(binary, output) {
             await page.locator('.bp-app-trigger').click();
             await page.getByRole('button', { name: /^New project…/ }).click();
             await testId('folder-browser').waitFor();
+            assert.equal(await page.locator('.bp-app-menu:popover-open').count(), 0);
             await page.keyboard.press('Escape');
             await testId('add-project').waitFor({ state: 'hidden' });
             await page.keyboard.press('ControlOrMeta+Alt+p');
