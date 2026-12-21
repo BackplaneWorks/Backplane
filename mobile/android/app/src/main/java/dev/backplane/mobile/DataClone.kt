@@ -139,7 +139,23 @@ internal fun CloneBody(ask: CloneAsk?, opened: (String?) -> Unit) {
             if (r.showsHint) DMono(hubWords(r.hint), dfaint, 12, Modifier.testTag("clone.hint"), lines = 3)
             if (r.offersSignin) DBtn(Msg.android_clone_signin, false, modifier = Modifier.testTag("clone.signin")) { signing = true; scope.launch { runCatching { Clones.signIn() }.onFailure { err = it.message ?: "" } } }
             if (r.loading && r.repos.isEmpty()) DMono(Msg.android_clone_loading, dfaint, 12)
-            r.repos.forEach { x -> RepoRow(x) { picked = x; typed = x.name; name = null; err = "" } }
+            r.repos.forEach { x ->
+                RepoRow(x, first.isEmpty() && parent.isEmpty() && name == null, !busy,
+                    pick = { picked = x; typed = x.name; name = null; err = "" },
+                    quick = {
+                        if (!busy) {
+                            val value = x.value.ifEmpty { x.name }
+                            val spec = CloneSpec(value, thread, "")
+                            val params = JSONObject().put("repo", value).put("thread", thread)
+                            busy = true; err = ""
+                            scope.launch {
+                                try { Clones.start(params, spec) }
+                                catch (e: Exception) { err = e.message ?: Msg.android_failed_generic }
+                                finally { busy = false }
+                            }
+                        }
+                    })
+            }
         }
         if (signing) SigninPanel()
         val d = dest
@@ -167,7 +183,7 @@ internal fun CloneBody(ask: CloneAsk?, opened: (String?) -> Unit) {
 }
 
 @Composable
-private fun RepoRow(r: CloneRepo, pick: () -> Unit) {
+private fun RepoRow(r: CloneRepo, showQuick: Boolean, enabled: Boolean, pick: () -> Unit, quick: () -> Unit) {
     Column(Modifier.fillMaxWidth().clickable(onClick = pick).testTag("clone.repo.${r.value}")) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 8.dp)) {
             Column(Modifier.weight(1f)) {
@@ -175,6 +191,7 @@ private fun RepoRow(r: CloneRepo, pick: () -> Unit) {
                 if (r.description.isNotEmpty()) DMono(r.description, dcs.onSurfaceVariant, 12, lines = 2)
             }
             if (r.private) DMono(Msg.android_clone_private, dfaint, 11, Modifier.border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp))
+            if (showQuick) DBtn(Msg.android_clone_go, false, enabled, Modifier.testTag("clone.quick.${r.name}")) { quick() }
         }
         DLine()
     }

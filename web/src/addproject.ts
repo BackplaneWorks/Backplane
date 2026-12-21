@@ -595,7 +595,17 @@ export class AddProjectDialog {
         if (repo.private) top.append(el("span", "bp-ap-tag", t("web.clone.private", "private")));
         row.append(top);
         if (repo.description) row.append(el("div", "bp-ap-sug-desc", repo.description));
-        rows.push(row);
+        if (!this.firstText && !this.userParent && !this.nameTouched) {
+          const pair = el("div", "bp-ap-sug-top");
+          row.style.minWidth = "0";
+          const quick = btn(t("web.clone.go", "Clone"), "bp-btn-line", () => { void this.startClone(repo); });
+          quick.setAttribute("data-testid", "clone-suggestion-go");
+          quick.style.flexShrink = "0";
+          quick.setAttribute("aria-label", quick.textContent + " " + repo.name);
+          quick.addEventListener("mousedown", (e) => e.preventDefault());
+          pair.append(row, quick);
+          rows.push(pair);
+        } else rows.push(row);
       });
       if (list.length === 0 && r) {
         if (r.loading) rows.push(el("div", "bp-ap-sug-note", t("web.clone.loading", "Loading…")));
@@ -743,12 +753,13 @@ export class AddProjectDialog {
     void fb.go(start);
   }
 
-  private async startClone(): Promise<void> {
-    if (!this.canStart() || !this.dest) return;
+  private async startClone(quick?: CloneRepo): Promise<void> {
+    if (this.starting || this.jobId) return;
+    if (quick ? this.firstText || this.userParent || this.nameTouched : !this.canStart() || !this.dest) return;
     this.starting = true;
     this.startErr = "";
     this.updateCloneBtn();
-    const spec: CloneSpec = { repo: this.repoArg(), thread: this.wantThread, text: this.firstText };
+    const spec: CloneSpec = { repo: quick ? quick.value || quick.name : this.repoArg(), thread: this.wantThread, text: this.firstText };
     const id = newJobId();
     // followed from now: a push for it may come before the reply
     this.jobId = id;
@@ -758,8 +769,8 @@ export class AddProjectDialog {
       const job = await this.host.hub.rpc<CloneJob>("clone.start", {
         id,
         repo: spec.repo,
-        parent: this.dest.parent ?? "",
-        name: this.dest.folder ?? this.nameText.trim(),
+        parent: quick ? "" : this.dest?.parent ?? "",
+        name: quick ? "" : this.dest?.folder ?? this.nameText.trim(),
         thread: spec.thread,
         text: spec.text,
       });
