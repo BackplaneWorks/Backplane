@@ -268,18 +268,16 @@ final class EnterprisePush {
             hubsError = Tr.k("cloud.onboard.err.admin")
             return
         }
-        let taken = hubs.map(\.name)
-        var name = EnterpriseLogic.freshName(taken: taken)
-        guard var body = EnterpriseLogic.createBody(name: name, userId: userId) else {
+        let name = EnterpriseLogic.baseHubName
+        guard let body = EnterpriseLogic.createBody(name: name, userId: userId) else {
             creating = false
             hubsError = Tr.k("cloud.onboard.err.create")
             return
         }
-        var (code, data) = await send(request(baseURL, "/v1/vms", token: t, method: "POST", body: body))
+        let (code, data) = await send(request(baseURL, "/v1/vms", token: t, method: "POST", body: body))
         if code == 409 {
             await refreshHubs()
-            switch EnterpriseLogic.resolveCreateConflict(triedName: name, meUserId: userId, afterHubs: hubs) {
-            case .adopt(let existingId):
+            if case .adopt(let existingId) = EnterpriseLogic.resolveCreateConflict(triedName: name, meUserId: userId, afterHubs: hubs) {
                 creating = false
                 if autoConnect { autoConnectHubId = existingId }
                 if let existing = hubs.first(where: { $0.id == existingId }), EnterpriseLogic.canWake(existing) {
@@ -289,13 +287,10 @@ final class EnterprisePush {
                     watchWaking()
                 }
                 return
-            case .retry(let nextName):
-                name = nextName
-                if let retryBody = EnterpriseLogic.createBody(name: name, userId: userId) {
-                    body = retryBody
-                    (code, data) = await send(request(baseURL, "/v1/vms", token: t, method: "POST", body: body))
-                }
             }
+            creating = false
+            hubsError = Tr.k("cloud.onboard.err.create") + " (409)"
+            return
         }
         creating = false
         guard (200..<300).contains(code) else {

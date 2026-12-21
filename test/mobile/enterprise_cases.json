@@ -120,15 +120,23 @@
      "me": "0b0e4c2a-1111-4222-8333-444455556666",
      "after": [{"id": "1b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "provisioning", "tunnelState": "waking", "assignedUserId": "0b0e4c2a-1111-4222-8333-444455556666", "kind": "cloud"}],
      "want_kind": "adopt", "want_value": "1b0e4c2a-1111-4222-8333-444455556666"},
-    {"name": "409 retries next name when existing hub belongs to someone else",
+    {"name": "409 skips identically named other-assignee VM first and adopts mine",
+     "tried": "Cloud Hub",
+     "me": "0b0e4c2a-1111-4222-8333-444455556666",
+     "after": [
+       {"id": "2b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "running", "tunnelState": "connected", "assignedUserId": "9b0e4c2a-1111-4222-8333-444455556666", "kind": "cloud"},
+       {"id": "1b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "provisioning", "tunnelState": "waking", "assignedUserId": "0b0e4c2a-1111-4222-8333-444455556666", "kind": "cloud"}
+     ],
+     "want_kind": "adopt", "want_value": "1b0e4c2a-1111-4222-8333-444455556666"},
+    {"name": "409 fails without retry when existing hub belongs to someone else",
      "tried": "Cloud Hub",
      "me": "0b0e4c2a-1111-4222-8333-444455556666",
      "after": [{"id": "1b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "running", "tunnelState": "connected", "assignedUserId": "9b0e4c2a-1111-4222-8333-444455556666", "kind": "cloud"}],
-     "want_kind": "retry", "want_value": "Cloud Hub 2"},
-    {"name": "409 retries next name when existing entry is a desktop not a Cloud Hub",
+     "want_kind": "fail", "want_value": ""},
+    {"name": "409 fails without retry when existing entry is a desktop not a Cloud Hub",
      "tried": "Cloud Hub",
      "me": "0b0e4c2a-1111-4222-8333-444455556666",
      "after": [{"id": "1b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "running", "tunnelState": "connected", "assignedUserId": "0b0e4c2a-1111-4222-8333-444455556666", "kind": "desktop"}],
-     "want_kind": "retry", "want_value": "Cloud Hub 2"}
+     "want_kind": "fail", "want_value": ""}
   ]
 }

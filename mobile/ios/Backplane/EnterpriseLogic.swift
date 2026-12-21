@@ -231,24 +231,24 @@ enum EnterpriseLogic {
 
     enum CreateConflictResolution: Equatable {
         case adopt(String)
-        case retry(String)
+        case fail
 
         var kind: String {
             switch self {
             case .adopt: return "adopt"
-            case .retry: return "retry"
+            case .fail: return "fail"
             }
         }
         var value: String {
             switch self {
             case .adopt(let id): return id
-            case .retry(let name): return name
+            case .fail: return ""
             }
         }
     }
 
     /// Resolves HTTP 409 on `POST /v1/vms` after re-fetching `GET /v1/vms`:
-    /// if a non-terminated Cloud Hub assigned to `meUserId` already has `triedName`, adopt it instead of creating a duplicate.
+    /// if a non-terminated Cloud Hub assigned to `meUserId` already has `triedName`, adopt it; otherwise fail (never POST a duplicate).
     static func resolveCreateConflict(triedName: String, meUserId: String, afterHubs: [CloudHub]) -> CreateConflictResolution {
         let want = triedName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let me = meUserId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -260,9 +260,7 @@ enum EnterpriseLogic {
         }) {
             return .adopt(mine.id)
         }
-        var taken = afterHubs.map(\.name)
-        taken.append(triedName)
-        return .retry(freshName(taken: taken))
+        return .fail
     }
 
     /// Pure derivation of the live 5-step Cloud Hub onboarding progress (`Signing in` → `Creating Cloud Hub` →
