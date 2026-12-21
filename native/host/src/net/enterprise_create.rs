@@ -47,12 +47,14 @@ pub fn may_create(me: &Value) -> bool {
 
 /// Plain words for a refused create, and whether trying again could help.
 pub fn create_error(status: u16, server_msg: &str) -> (String, bool) {
-    let m = server_msg.trim();
+    // a server's words are shown, but never a flood of them
+    let m: String = server_msg.trim().chars().take(200).collect();
+    let m = m.as_str();
     match status {
         401 => ("Your Backplane Enterprise sign-in expired. Sign in again, then create the Cloud Hub.".into(), false),
         402 => ("Your plan has no Cloud Hub time left. Add minutes in the Backplane Enterprise portal, then try again.".into(), false),
         403 => ("Your organization lets only its admins create Cloud Hubs. Ask an admin to create one for you; it then shows here.".into(), false),
-        409 => (if m.is_empty() { "A Cloud Hub with that name already exists.".into() } else { format!("{m}.") }, true),
+        409 => ("You already have a Cloud Hub of that name; it shows here in a moment. Refresh, then connect to it.".into(), false),
         429 => ("Backplane Enterprise is busy. Try again in a minute.".into(), true),
         0 => ("Backplane Enterprise did not answer. Check the connection and try again.".into(), true),
         s if s >= 500 => (format!("Backplane Enterprise could not create the Cloud Hub (error {s}). Try again."), true),
@@ -62,7 +64,23 @@ pub fn create_error(status: u16, server_msg: &str) -> (String, bool) {
 
 /// What the derivation needs to know about one VM.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Vm<'a> { pub id: &'a str, pub name: &'a str, pub kind: &'a str, pub state: &'a str, pub tunnel: &'a str }
+pub struct Vm<'a> { pub id: &'a str, pub name: &'a str, pub kind: &'a str, pub state: &'a str, pub tunnel: &'a str, pub assignee: &'a str }
+
+impl Vm<'_> {
+    /// A Cloud Hub (not a linked desktop) that is not gone.
+    pub fn live_cloud(&self) -> bool { self.kind != "desktop" && self.state != "terminated" }
+    /// Whether it is `me`'s. An older server that lists no assignee lists only the caller's hubs to a member; with no `me` known
+    /// nothing can be told apart, so it counts.
+    pub fn of(&self, me: &str) -> bool { self.assignee.is_empty() || me.is_empty() || self.assignee == me }
+}
+
+/// After a 409 on `POST /v1/vms` with `assignedUserId = me`: the relay keys names by assignee, so the conflict is a hub of `me`'s
+/// called `tried` (made a moment ago by another of the person's devices, say). Its id when listed, assigned to `me` exactly; None
+/// otherwise (not listed yet): the caller stops and says so, and never posts again under another name (a second billed hub).
+pub fn adopt_on_conflict<'a>(tried: &str, me: &str, listed: &[Vm<'a>]) -> Option<&'a str> {
+    if me.is_empty() { return None }
+    listed.iter().find(|v| v.live_cloud() && v.assignee == me && v.name.trim().eq_ignore_ascii_case(tried.trim())).map(|v| v.id)
+}
 
 /// What the hub knows right now.
 #[derive(Clone, Debug, Default)]
@@ -72,8 +90,10 @@ pub struct Facts<'a> {
     pub login_open: bool,
     /// the sign-in failed, in plain words
     pub login_error: &'a str,
-    /// the person's VMs, as `/v1/vms` listed them for this credential
+    /// the VMs `/v1/vms` listed for this credential (an admin's list has other people's too)
     pub vms: Vec<Vm<'a>>,
+    /// `/v1/me`'s `userId`
+    pub me: &'a str,
     /// a `POST /v1/vms` in flight
     pub creating: bool,
     /// the last create's refusal, plain words
@@ -109,7 +129,7 @@ pub fn progress(f: &Facts) -> Value {
         return out("signing_in", None, None, f, "", if f.login_open { "" } else { "enterprise-login" }, "");
     }
     // the VM to show: the one a bridge runs for, else the first running cloud hub, else the first cloud hub
-    let clouds: Vec<&Vm> = f.vms.iter().filter(|v| v.kind != "desktop" && v.state != "terminated").collect();
+    let clouds: Vec<&Vm> = f.vms.iter().filter(|v| v.live_cloud() && v.of(f.me)).collect();
     let bridged = f.bridge.and_then(|(id, _, _)| clouds.iter().copied().find(|v| v.id == id));
     let vm = bridged.or_else(|| clouds.iter().copied().find(|v| v.state == "running")).or_else(|| clouds.first().copied());
     let Some(vm) = vm else {
@@ -139,8 +159,8 @@ mod tests {
     use super::*;
 
     const ME: &str = "3f1c2b8e-1d2a-4c55-9a7e-0e1f2a3b4c5d";
-    fn vm<'a>(id: &'a str, state: &'a str, tunnel: &'a str) -> Vm<'a> { Vm { id, name: "Cloud Hub", kind: "cloud", state, tunnel } }
-    fn signed() -> Facts<'static> { Facts { signed_in: true, may_create: true, started_ms: 1_000, now_ms: 31_000, ..Default::default() } }
+    fn vm<'a>(id: &'a str, state: &'a str, tunnel: &'a str) -> Vm<'a> { Vm { id, name: "Cloud Hub", kind: "cloud", state, tunnel, assignee: ME } }
+    fn signed() -> Facts<'static> { Facts { signed_in: true, may_create: true, me: ME, started_ms: 1_000, now_ms: 31_000, ..Default::default() } }
 
     #[test]
     fn names_avoid_the_persons_existing_hubs() {
@@ -165,7 +185,8 @@ mod tests {
         assert!(!create_error(402, "").1);
         assert!(create_error(402, "").0.contains("no Cloud Hub time"));
         assert!(!create_error(403, "").1);
-        assert!(create_error(409, "you already have a Cloud Hub called Cloud Hub").1);
+        assert!(!create_error(409, "you already have a Cloud Hub called Cloud Hub").1, "a 409 is never retried under another name");
+        assert!(create_error(418, &"x".repeat(5000)).0.len() < 300, "a server's message is capped");
         assert!(create_error(503, "").1 && create_error(0, "").1);
     }
 
@@ -219,10 +240,10 @@ mod tests {
     #[test]
     fn picks_the_bridged_hub_skips_desktops_and_terminated() {
         let vms = vec![
-            Vm { id: "d-1", name: "Laptop", kind: "desktop", state: "running", tunnel: "connected_mtls" },
-            Vm { id: "vm-0", name: "Old", kind: "cloud", state: "terminated", tunnel: "" },
+            Vm { id: "d-1", name: "Laptop", kind: "desktop", state: "running", tunnel: "connected_mtls", assignee: ME },
+            Vm { id: "vm-0", name: "Old", kind: "cloud", state: "terminated", tunnel: "", assignee: ME },
             vm("vm-1", "stopped", "offline"),
-            Vm { id: "vm-2", name: "Second", kind: "cloud", state: "running", tunnel: "connected_mtls" },
+            Vm { id: "vm-2", name: "Second", kind: "cloud", state: "running", tunnel: "connected_mtls", assignee: ME },
         ];
         assert_eq!(progress(&Facts { vms: vms.clone(), ..signed() })["vmId"], "vm-2", "a running hub before a stopped one");
         assert_eq!(progress(&Facts { vms: vms.clone(), bridge: Some(("vm-1", "connecting", "")), ..signed() })["vmId"], "vm-1");
@@ -234,5 +255,28 @@ mod tests {
     fn errors_are_redacted_before_any_client_sees_them() {
         let p = progress(&Facts { create_error: "refused for bpe_live_SECRETTOKEN123456", ..signed() });
         assert!(!p.to_string().contains("SECRETTOKEN123456"), "{p}");
+    }
+
+    const OTHER: &str = "9a9a9a9a-1111-4222-8333-444455556666";
+
+    #[test]
+    fn a_409_adopts_only_my_listed_hub_and_never_renames() {
+        let other = Vm { id: "vm-other", name: "Cloud Hub", kind: "cloud", state: "running", tunnel: "connected_mtls", assignee: OTHER };
+        let mine = Vm { id: "vm-mine", name: "cloud hub", kind: "cloud", state: "stopped", tunnel: "offline", assignee: ME };
+        assert_eq!(adopt_on_conflict("Cloud Hub", ME, &[other.clone(), mine.clone()]), Some("vm-mine"), "someone else's same-named hub listed first is skipped");
+        assert_eq!(adopt_on_conflict("Cloud Hub", ME, &[]), None, "not listed yet: stop, do not post again");
+        assert_eq!(adopt_on_conflict("Cloud Hub", ME, &[other.clone()]), None);
+        assert_eq!(adopt_on_conflict("Cloud Hub", ME, &[Vm { state: "terminated", ..mine.clone() }]), None);
+        assert_eq!(adopt_on_conflict("Cloud Hub", ME, &[Vm { kind: "desktop", ..mine.clone() }]), None);
+        assert_eq!(adopt_on_conflict("Cloud Hub", "", &[mine]), None, "no user id: adopt nothing");
+    }
+
+    #[test]
+    fn an_admin_sees_other_peoples_hubs_but_onboarding_is_about_their_own() {
+        let others = vec![Vm { id: "vm-x", name: "Cloud Hub", kind: "cloud", state: "running", tunnel: "connected_mtls", assignee: OTHER }];
+        let p = progress(&Facts { vms: others, ..signed() });
+        assert_eq!((p["phase"].as_str(), p["action"].as_str()), (Some("creating"), Some("enterprise-vm-create")));
+        let legacy = vec![Vm { assignee: "", ..vm("vm-l", "running", "connected_mtls") }];
+        assert_eq!(progress(&Facts { vms: legacy, ..signed() })["vmId"], "vm-l", "an older server without assignees: a member's list is their own");
     }
 }
