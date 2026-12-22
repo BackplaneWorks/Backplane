@@ -16,6 +16,18 @@ pub struct Arc {
 }
 
 impl Arc {
+    /// Quarter turn from the vertical side of a rounded rectangle to the
+    /// horizontal side. Both signs point outwards from the rectangle.
+    pub(super) fn corner(c: P, r: f64, sx: f64, sy: f64) -> Self {
+        Self {
+            a: P(c.0 + sx * r, c.1),
+            b: P(c.0, c.1 + sy * r),
+            c,
+            r,
+            sweep: sx * sy * FRAC_PI_2,
+        }
+    }
+
     pub(super) fn new(a: P, m: P, b: P) -> Option<Self> {
         // KiCad's SHAPE_ARC with coincident endpoints is a full turn. Its mid
         // point is opposite the start on the diameter, even for a one-node ring.

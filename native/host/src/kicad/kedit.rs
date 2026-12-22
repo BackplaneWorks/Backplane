@@ -2881,7 +2881,7 @@ impl Run<'_> {
                 let route_limit = route_budget(op["budget"].as_f64(), self.timeouts.route, left);
                 let deadline = std::time::Instant::now() + route_limit;
                 type Res = Vec<(String, Result<kr::Routed, (kr::Routed, String)>)>;
-                let (res, wof, budgeted, unrouted) = tokio::time::timeout(route_limit + std::time::Duration::from_secs(5), tokio::task::spawn_blocking(move || { let mut order = nets; let all = order.clone();
+                let (res, wof, budgeted, unrouted, board) = tokio::time::timeout(route_limit + std::time::Duration::from_secs(5), tokio::task::spawn_blocking(move || { let mut order = nets; let all = order.clone();
                     let mut best: Option<Res> = None; let mut budgeted = false;
                     let out_of = |d: Option<std::time::Instant>| d.map_or(false, |d| std::time::Instant::now() >= d);
                     // how many nets a pass has routed, then how few it failed: a budget cut mid-pass keeps the most-routed attempt
@@ -2905,7 +2905,7 @@ impl Run<'_> {
                         if n == 0 || next == order { break } order = next }
                     let best = best.unwrap_or_default();
                     let unrouted: Vec<String> = all.into_iter().filter(|n| !best.iter().any(|(net, _)| net == n)).collect();
-                    (best, wof, budgeted, unrouted) })).await
+                    (best, wof, budgeted, unrouted, board) })).await
                     .map_err(|_| format!("board routing timed out after {} (try routing fewer nets per kicad_edit call)", fmt_dur(route_limit)))?
                     .map_err(|e| format!("the router stopped: {e}"))?;
                 let (mut items, mut routed, mut failed) = (vec![], vec![], vec![]);
@@ -2949,15 +2949,17 @@ impl Run<'_> {
                         .map(|r| { let (a, z, w, l) = (pt(&r["start"]), pt(&r["end"]), mm(&r["width"]["value_nm"]), format!("{}|{}", r["net"]["name"].as_str().unwrap_or(""), r["layer"].as_str().unwrap_or(""))); (r, a, z, w, l, true) }).collect();
                     let new: Vec<(kr::P, kr::P, f64, String)> = items.iter().filter(|i| i["@type"].as_str().is_some_and(|t| t.ends_with(".Track"))).map(|i| (pt(&i["start"]), pt(&i["end"]), mm(&i["width"]["value_nm"]), format!("{}|{}", i["net"]["name"].as_str().unwrap_or(""), i["layer"].as_str().unwrap_or("")))).collect();
                     for _ in 0..40 { let mut changed = false;
-                        for k in 0..old.len() { if !old[k].5 { continue } let (a, z, w, key) = (old[k].1, old[k].2, old[k].3, old[k].4.clone()); let net = key.split('|').next().unwrap_or("").to_string();
+                        for k in 0..old.len() { if !old[k].5 { continue } let (a, z, w, key) = (old[k].1, old[k].2, old[k].3, old[k].4.clone());
+                            let Some((net, layer)) = key.rsplit_once('|') else { continue };
                             // only a track with an end where a pad stood (or where a track taken away for that ended)
-                            let ends: Vec<bool> = [a, z].iter().map(|e| open.iter().any(|o| o.0 == net && o.1.dist(*e) < 0.02)).collect(); if !ends[0] && !ends[1] { continue } let li = copper.iter().position(|c| layer_enum(c) == key.split('|').nth(1).unwrap_or(""));
+                            let ends: Vec<bool> = [a, z].iter().map(|e| open.iter().any(|o| o.0 == net && o.1.dist(*e) < 0.02)).collect(); if !ends[0] && !ends[1] { continue }
+                            let Some(li) = copper.iter().position(|c| layer_enum(c) == layer) else { continue };
                             // where along it (0 at its start, 1 at its end) something of its net joins it: another track's end, a pad, a via
                             let mut at: Vec<f64> = vec![]; let len = a.dist(z).max(1e-9); let along = |q: kr::P| (((q.0 - a.0) * (z.0 - a.0) + (q.1 - a.1) * (z.1 - a.1)) / (len * len)).clamp(0.0, 1.0);
                             for (j, o) in old.iter().enumerate() { if j != k && o.5 && o.4 == key { for q in [o.1, o.2] { if kr::seg_dist(q, a, z) <= w / 2.0 + 1e-3 { at.push(along(q)) } } for (q, t) in [(a, 0.0), (z, 1.0)] { if kr::seg_dist(q, o.1, o.2) <= o.3 / 2.0 + 1e-3 { at.push(t) } } } }
                             for o in new.iter().filter(|o| o.3 == key) { for q in [o.0, o.1] { if kr::seg_dist(q, a, z) <= w / 2.0 + 1e-3 { at.push(along(q)) } } for (q, t) in [(a, 0.0), (z, 1.0)] { if kr::seg_dist(q, o.0, o.1) <= o.2 / 2.0 + 1e-3 { at.push(t) } } }
                             for s in stands.iter().filter(|s| s.net == net) {
-                                let mask = li.map_or(s.layers, |l| s.layers & (1 << l));
+                                let mask = s.layers & (1 << li);
                                 for (_, shape, copper) in s.shape.pieces(mask) {
                                     if !copper { continue }
                                     let t = along(shape.anchor(a));
@@ -2971,10 +2973,21 @@ impl Run<'_> {
                             let (lo, hi) = at.iter().fold((f64::MAX, f64::MIN), |m, t| (m.0.min(*t), m.1.max(*t)));
                             // (the end that stood on the pad is the one cut back; the other end stays as it is)
                             let (lo, hi) = (if ends[0] { lo } else { 0.0 }, if ends[1] { hi } else { 1.0 });
-                            if at.is_empty() || (hi - lo) * len < 0.01 { old[k].5 = false; gone.push(old[k].0["id"].clone()); changed = true; for (e, was) in [(a, ends[0]), (z, ends[1])] { if !was { open.push((net.clone(), e)) } } continue }
-                            if (ends[0] && lo * len > 0.01) || (ends[1] && (1.0 - hi) * len > 0.01) {
-                                let (na, nz) = (kr::P(a.0 + (z.0 - a.0) * lo, a.1 + (z.1 - a.1) * lo), kr::P(a.0 + (z.0 - a.0) * hi, a.1 + (z.1 - a.1) * hi));
-                                old[k].1 = na; old[k].2 = nz; old[k].0["start"] = to_xy(na.0, na.1); old[k].0["end"] = to_xy(nz.0, nz.1); cut.retain(|c: &Value| c["id"] != old[k].0["id"]); cut.push(old[k].0.clone()); changed = true }
+                            let remove = at.is_empty() || (hi - lo) * len < 0.01;
+                            if !remove && lo * len <= 0.01 && (1.0 - hi) * len <= 0.01 { continue }
+                            // Test the actual rounded IPC endpoints against the same islands used by the router.
+                            let point = |t: f64| to_xy(a.0 + (z.0 - a.0) * t, a.1 + (z.1 - a.1) * t);
+                            let replacement = (!remove).then(|| (point(lo), point(hi)));
+                            let kept = replacement.as_ref().map(|(u, v)| kr::Shape::Capsule(pt(u), pt(v), w / 2.0));
+                            if board.loses_pour_contact(net, li, &kr::Shape::Capsule(a, z, w / 2.0), kept.as_ref()) { continue }
+                            changed = true;
+                            if let Some((na, nz)) = replacement {
+                                old[k].1 = pt(&na); old[k].2 = pt(&nz); old[k].0["start"] = na; old[k].0["end"] = nz;
+                                cut.retain(|c: &Value| c["id"] != old[k].0["id"]); cut.push(old[k].0.clone());
+                            } else {
+                                old[k].5 = false; gone.push(old[k].0["id"].clone());
+                                for (e, was) in [(a, ends[0]), (z, ends[1])] { if !was { open.push((net.to_string(), e)) } }
+                            }
                         }
                         if !changed { break } }
                     cut.retain(|c| !gone.contains(&c["id"]));

@@ -171,7 +171,8 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   bound even when an arc reaches the subdivision cap. Tracks and vias keep the larger of the zone and net clearances.
   The router groups touching copper. A pour connects same-net items that touch the same copper island, even
   when a pad only partly overlaps the copper at a cutout. For this check the router uses the actual circular
-  arcs of tracks and cutouts and the chamfered edges of pads. Each layer uses the padstack geometry on that
+  arcs of tracks and cutouts, the chamfered edges of pads and the rounded corners of copper graphics.
+  On an unfilled rounded rectangle only the stroke conducts. Each layer uses the padstack geometry on that
   layer, including the diameter of each via and the rotated and offset primitives of custom pads.
   Tracks on other nets keep the board's hole clearance from plated drills and slots, even when the
   pad copper is offset. A mechanical via drill also keeps the board's hole-to-hole minimum on its own net.
@@ -205,7 +206,8 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   net with no way goes first in the next try (four at most). `ripup: true` takes the nets' old tracks up first. A part
   named in place of a net stands for the nets on its pads, and another net's track lying on one of those pads is taken
   up with its net and routed again, and an old track's end where a pad stood before the exchange is cut back to where it
-  still joins something (what a footprint exchange leaves).
+  still joins something. The router keeps the original track if deleting or shortening it would lose
+  contact with any filled island on the same net and layer.
   An explicit `budget` in seconds overrides the default search time (60 s). The ceiling is 300 s or the
   configured route timeout if higher, bounded by the remaining total call time. A time cut reports
   `budget_s` and `budgeted`. Exhausting a search window does not prove a net unroutable.

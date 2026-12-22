@@ -170,7 +170,7 @@ fn for_layers(stack: &Value, layers: &[String], mask: u64, mut add: impl FnMut(&
 }
 
 fn combined(mut parts: Vec<Part>) -> Shape {
-    if parts.len() == 1 {
+    if parts.len() == 1 && parts[0].copper {
         parts.remove(0).shape
     } else {
         Shape::PadStack(parts)
@@ -275,6 +275,21 @@ fn add_layer(parts: &mut Vec<Part>, cl: &Value, layers: u64, at: P, deg: f64) {
     }
 }
 
+// The stroke of a rounded rectangle is a single connected conductor.
+// Keep its pieces together even when the track grid misses their joins.
+pub(super) fn graphic(g: &Value, layers: u64) -> Shape {
+    let mut parts = vec![];
+    primitive(g, |shape, copper| {
+        parts.push(Part {
+            layers,
+            pour_layers: layers,
+            shape,
+            copper,
+        })
+    });
+    combined(parts)
+}
+
 fn primitive(g: &Value, mut add: impl FnMut(Shape, bool)) {
     let attributes = &g["attributes"];
     let w = mm(&attributes["stroke"]["width"]["value_nm"]).max(0.) / 2.;
@@ -283,7 +298,7 @@ fn primitive(g: &Value, mut add: impl FnMut(Shape, bool)) {
         fill,
         "GFT_FILLED" | "GFT_FILLED_WITH_COLOR" | "GFT_FILLED_WITH_BACKGROUND_BODY_COLOR"
     );
-    let filled = fill != "GFT_UNFILLED";
+    let filled = !matches!(fill, "" | "GFT_UNFILLED" | "GFT_UNKNOWN");
     if let Some(s) = g.get("segment") {
         add(Shape::Capsule(pt(&s["start"]), pt(&s["end"]), w), true);
     } else if let Some(s) = g.get("rectangle") {
@@ -291,13 +306,25 @@ fn primitive(g: &Value, mut add: impl FnMut(Shape, bool)) {
         let c = P((a.0 + b.0) / 2., (a.1 + b.1) / 2.);
         let (x, y) = ((a.0 - b.0).abs() / 2., (a.1 - b.1).abs() / 2.);
         let r = mm(&s["corner_radius"]["value_nm"]).clamp(0., x.min(y));
-        if filled || r > 0. {
+        if filled {
             add(Shape::Rect(c, x + w, y + w, 0., r + w), solid);
         }
-        if !solid && r == 0. {
-            let corners = [a, P(b.0, a.1), b, P(a.0, b.1), a];
-            for edge in corners.windows(2) {
-                add(Shape::Capsule(edge[0], edge[1], w), true)
+        if !solid {
+            let (dx, dy) = (x - r, y - r);
+            for sign in [-1., 1.] {
+                let (u, v) = (c.0 + sign * x, c.1 + sign * y);
+                if dx > 0. {
+                    add(Shape::Capsule(P(c.0 - dx, v), P(c.0 + dx, v), w), true);
+                }
+                if dy > 0. {
+                    add(Shape::Capsule(P(u, c.1 - dy), P(u, c.1 + dy), w), true);
+                }
+                if r > 0. {
+                    for sy in [-1., 1.] {
+                        let center = P(c.0 + sign * dx, c.1 + sy * dy);
+                        add(Shape::Arc(curve::Arc::corner(center, r, sign, sy), w), true);
+                    }
+                }
             }
         }
     } else if let Some(s) = g.get("circle") {

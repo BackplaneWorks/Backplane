@@ -48,7 +48,7 @@ pub enum Shape {
     Poly(Vec<P>),
     /// An asymmetric pad keeps its anchor even when its bounding box moves.
     PadPoly(P, Vec<P>),
-    /// One plated connection with layer-specific shapes, or a custom pad.
+    /// One conductor with multiple pieces, possibly on different layers.
     PadStack(Vec<padstack::Part>),
     Zone(std::sync::Arc<ZonePolygon>),
 }
@@ -417,11 +417,22 @@ impl Board {
         }
         let net = |v: &Value| v["net"]["name"].as_str().unwrap_or("").to_string();
         // copper drawn as a shape (a filled polygon, a line): it stands in the way as a track would
-        let copper = |s: &Value, items: &mut Vec<Item>| { let Some(i) = idx(s["layer"].as_str().unwrap_or("")) else { return }; let w = mm(&s["shape"]["attributes"]["stroke"]["width"]["value_nm"]) / 2.0; let nt = s["net"]["name"].as_str().unwrap_or("").to_string();
-            let filled = s["shape"]["attributes"]["fill"]["fill_type"].as_str().is_some_and(|f| f != "GFT_UNFILLED");
-            for line in outline(&s["shape"]) { if filled && line.len() > 3 { items.push(Item { shape: Shape::Poly(line[..line.len() - 1].to_vec()), layers: 1 << i, net: nt.clone(), kind: Kind::Track, of: Default::default(), smd: false }) }
-                for k in line.windows(2) { items.push(Item { shape: Shape::Capsule(k[0], k[1], w), layers: 1 << i, net: nt.clone(), kind: Kind::Track, of: Default::default(), smd: false }) } } };
-        let mut edge = |shape: &Value, items: &mut Vec<Item>| for line in outline(shape) { for w in line.windows(2) { items.push(Item { shape: Shape::Capsule(w[0], w[1], 0.0), layers: all, net: String::new(), kind: Kind::Edge, of: Default::default(), smd: false }) } };
+        let copper = |s: &Value, items: &mut Vec<Item>| {
+            let Some(i) = idx(s["layer"].as_str().unwrap_or("")) else { return };
+            let g = &s["shape"];
+            let mut add = |shape| items.push(Item { shape, layers: 1 << i, net: net(s), kind: Kind::Track, of: Default::default(), smd: false });
+            if g["rectangle"].is_object() || g["circle"].is_object() || g["arc"].is_object() {
+                add(padstack::graphic(g, 1 << i));
+                return
+            }
+            let w = mm(&g["attributes"]["stroke"]["width"]["value_nm"]) / 2.0;
+            let filled = g["attributes"]["fill"]["fill_type"].as_str().is_some_and(|f| f != "GFT_UNFILLED");
+            for line in outline(g) {
+                if filled && line.len() > 3 { add(Shape::Poly(line[..line.len() - 1].to_vec())) }
+                for k in line.windows(2) { add(Shape::Capsule(k[0], k[1], w)) }
+            }
+        };
+        let edge = |shape: &Value, items: &mut Vec<Item>| for line in outline(shape) { for w in line.windows(2) { items.push(Item { shape: Shape::Capsule(w[0], w[1], 0.0), layers: all, net: String::new(), kind: Kind::Edge, of: Default::default(), smd: false }) } };
         for (fp, scale) in fps {
             let r = fp["reference_field"]["text"]["text"]["text"].as_str().unwrap_or("").to_string(); let mut yard: HashMap<u64, Vec<P>> = HashMap::new();
             for it in fp["definition"]["items"].as_array().into_iter().flatten() {
@@ -526,6 +537,12 @@ impl Board {
         b
     }
     pub fn layer(&self, name: &str) -> Option<usize> { self.layers.iter().position(|l| l == name) }
+    /// A track left behind by a moved pad can be the only bridge to one
+    /// or more islands. A shorter track must still touch every one of them.
+    pub(super) fn loses_pour_contact(&self, net: &str, layer: usize, old: &Shape, kept: Option<&Shape>) -> bool {
+        self.pours.iter().any(|p| p.filled && p.net == net && p.layer == layer
+            && p.poly.intersects(old) && kept.is_none_or(|s| !p.poly.intersects(s)))
+    }
     fn clr(&self, own: f64, it: &Item) -> f64 {
         match it.kind { Kind::Edge => self.edge_clearance.max(own), Kind::Hole | Kind::LaserHole => self.hole_clearance.max(own), Kind::KeepTracks | Kind::KeepVias => 0.0, _ => own.max(self.clearance.get(&it.net).copied().unwrap_or(0.0)).max(self.min_clearance) }
     }
@@ -956,7 +973,11 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
             (0..=k).all(|i| { let p = P(a.0 + (z.0 - a.0) * i as f64 / k as f64, a.1 + (z.1 - a.1) * i as f64 / k as f64);
                 gr.clear_of_zones(p, l) && b.items.iter().all(|it| it.net == net || it.layers & 1 << l == 0 || it.kind == Kind::KeepVias || matches!(it.shape, Shape::Zone(_)) || it.shape.dist_on(p, 1 << l) >= o.width / 2.0 + b.clr(clr, it) - 1e-6) }) };
         let join = |(p, l): (P, usize)| -> Option<P> { let id = gr.own[l * n + (((p.1 - gr.y0) / g).round() as usize) * gr.nx + ((p.0 - gr.x0) / g).round() as usize]; if id == 0 { return None }
-            let a = b.items[own[id as usize - 1]].shape.pieces(1 << l).next()?.1.anchor(p); (a != p && clear(p, a, l)).then_some(a) };
+            let item = &b.items[own[id as usize - 1]];
+            let (_, piece, _) = item.shape.pieces(1 << l).find(|(_, s, copper)| *copper && s.dist(p) == 0.)?;
+            // A filled graphic has no pad centre to target. The grid endpoint is already on copper.
+            if item.kind == Kind::Track && matches!(piece, Shape::Rect(..) | Shape::Circle(..)) { return None }
+            let a = piece.anchor(p); (a != p && clear(p, a, l)).then_some(a) };
         let (head, tail) = (join(path[0]), join(*path.last().unwrap()));
         let lead = head.is_some() as usize;
         let mut pts: Vec<(P, usize)> = vec![]; if let Some(a) = head { pts.push((a, path[0].1)) } pts.extend(path); if let Some(a) = tail { let l = pts.last().unwrap().1; pts.push((a, l)) }
@@ -1386,6 +1407,33 @@ mod tests {
         let b = pad_stack_board("PT_SMD", stack);
         route_pad_corner(b.clone(), 0, true);
         route_pad_corner(b, 3, false);
+    }
+
+    #[test] fn pour_contact_uses_rounded_graphic_corners_on_the_board_and_in_footprints() {
+        use serde_json::json;
+        let layers = ["BL_F_Cu"].map(str::to_owned);
+        for in_footprint in [false,true] {
+            // At 109.03 only the island reaches the curved stroke. The pad
+            // itself is well outside, so a direct grid contact cannot join it.
+            for (fill, x, joined) in [
+                ("GFT_FILLED",110.,false), ("GFT_FILLED",109.03,true),
+                ("GFT_UNFILLED",110.,false), ("GFT_UNFILLED",109.03,true),
+                ("GFT_UNFILLED",105.,false), ("GFT_FILLED",105.,true),
+            ] {
+                let graphic = json!({"@type":"kiapi.board.types.BoardGraphicShape",
+                    "layer":"BL_F_Cu","net":{"name":"GND"},
+                    "shape":{"attributes":{"fill":{"fill_type":fill},"stroke":{"width":{"value_nm":200000}}},
+                        "rectangle":{"top_left":{"x_nm":100000000,"y_nm":100000000},
+                        "bottom_right":{"x_nm":110000000,"y_nm":110000000},"corner_radius":{"value_nm":4000000}}}});
+                let fp = json!({"definition":{"items":[graphic]}});
+                let z = ground_island(json!([[x-0.2,x-0.2],[x+0.2,x-0.2],[x+0.2,x+0.2],[x-0.2,x+0.2]]));
+                let shapes = if in_footprint { vec![] } else { vec![graphic] };
+                let mut b = Board::from_raw(&layers,in_footprint.then_some((&fp,P(1.,1.))),&[],&[],&[],&[z],&shapes,&Value::Null,&Value::Null);
+                b.items.push(pad("R2","1","GND",P(x,x),0.05,0.05,0.));
+                let r = route_net(&mut b,"GND",&Opts { vias:false,..opts() }).unwrap();
+                assert_eq!(r.tracks.is_empty(),joined,"{in_footprint} {fill} {x} {r:?}");
+            }
+        }
     }
 
     fn ring_board(mode: &str, layer: usize, zone_override: &str) -> Board {
