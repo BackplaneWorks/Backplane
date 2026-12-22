@@ -6,6 +6,8 @@
 //! settings) is not listed here and answers "unknown tool": it belongs to the stream that owns that area.
 //! tools/list is the JS hub's own definitions (fixtures/mcp-tools.json) for the tools implemented, plus the order tools, which depend on the thread (settings/order.rs).
 mod gate;
+mod human;
+pub(crate) use human::{dismissed, publishing, waiting_for_person, PendingResult, Prompt};
 #[cfg(test)]
 pub(crate) mod registry;
 #[cfg(test)]
@@ -259,6 +261,11 @@ fn decode_chunked(data: &[u8], max_body: usize) -> Result<Option<(Vec<u8>, usize
 async fn busy(mut s: TcpStream) { let b = error(&Value::Null, -32000, "the hub is busy: too many MCP calls at once; nothing was done, ask again").to_string();
     let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(format!("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nRetry-After: 1\r\nConnection: close\r\n\r\n{b}", b.len()).as_bytes())).await; let _ = s.shutdown().await;
     let mut sink = [0u8; 4096]; let _ = tokio::time::timeout(Duration::from_secs(2), async { while matches!(s.read(&mut sink).await, Ok(n) if n > 0) {} }).await; } // the request read and dropped, so the close sends no reset over the answer
+pub(super) enum Permission {
+    Reply(Value),
+    Ask(Value),
+}
+
 pub struct Parked { pub thread: String, pub tool: String, pub input: Value, pub id: Value, pub tx: oneshot::Sender<String> }
 
 pub struct Mcp { pub port: u16, pub(crate) secret: String, ag: Weak<Agents>, tools: Vec<Value>, sem: Arc<Semaphore> }
@@ -590,7 +597,7 @@ impl Mcp {
                 if !gen.is_empty() && ag.gen_of(thread).map_or(true, |g| g != gen) && m != "backplane/mcp_used" && m != "backplane/mcp_failed" { return Some(error(&id, -32000, "stale process: this agent process is no longer the thread's")) }
                 let sid = sv(&p, "id");
                 let r = match m { "backplane/mcp_spec" => x.spec(thread, sid).await, "backplane/mcp_headers" => x.headers(thread, sid).await,
-                    "backplane/mcp_auth_refresh" => x.auth_for_agent(thread, &p).await,
+                    "backplane/mcp_auth_refresh" => x.auth_for_call(thread, &p, !gen.is_empty()).await,
                     "backplane/mcp_used" => { x.used(sid, sv(&p, "tool"), p["ok"] != false, sv(&p, "error")); Ok(json!({})) }
                     "backplane/mcp_failed" => { x.failed(sid, sv(&p, "error"), sv(&p, "stderr")); Ok(json!({})) }
                     _ => Err("unknown method".to_string()) };
@@ -625,11 +632,48 @@ impl Mcp {
             return Some(result(id, shaped(false, &body)));
         }
         if name == "permission_prompt" {
-            if let Some(m) = ag.mailroom() { if let Some(v) = m.permit(thread, sv(&a, "tool_name"), a.get("input").unwrap_or(&Value::Null)).await { return Some(result(id, perm_text(&v))) } } // Perm.run: a mail run's charter decides, no ask
-            return self.permit(ag, thread, id, &a, sock).await
+            let verdict = match Self::permission(ag, thread, &a).await {
+                Permission::Reply(v) => v,
+                Permission::Ask(ev) if !gen.is_empty() => {
+                    let (agent, request) = (ag.clone(), id.clone());
+                    let (ok, body) = human::interactive(ag, thread, gen, name, async move {
+                        let input = &a["input"];
+                        match agent.wait_for_answer(ev, input.clone(), request).await {
+                            Ok(answer) => (true, perm_verdict(sv(&a, "tool_name"), input, &answer)),
+                            Err(e) => fail(&e),
+                        }
+                    }).await;
+                    return Some(result(id, shaped(ok, &body)));
+                }
+                Permission::Ask(ev) => {
+                    let input = &a["input"];
+                    tokio::select! {
+                        r = ag.wait_for_answer(ev, input.clone(), id.clone()) => match r {
+                            Ok(answer) => perm_verdict(sv(&a, "tool_name"), input, &answer),
+                            Err(e) => perm_deny(&e),
+                        },
+                        _ = disconnected(sock) => return None,
+                    }
+                }
+            };
+            return Some(result(id, perm_text(&verdict)))
         }
         if name == super::ask::TOOL {
-            return self.ask_user(ag, thread, id, &a, sock).await
+            let (agent, th, request) = (ag.clone(), thread.to_owned(), id.clone());
+            let call = async move { Self::ask_user(&agent, &th, &request, &a).await };
+            let (ok, body) = if gen.is_empty() {
+                tokio::select! {
+                    r = call => r,
+                    _ = disconnected(sock) => return None,
+                }
+            } else { human::interactive(ag, thread, gen, name, call).await };
+            let mut res = result(id, shaped(ok, &body));
+            if let Some(block) = ag.ride_take(thread).await {
+                if let Some(arr) = res.pointer_mut("/result/content").and_then(Value::as_array_mut) {
+                    arr.push(json!({"type":"text","text":block}));
+                }
+            }
+            return Some(res)
         }
         // a thread or a machine elsewhere (agents/far.rs): asked there, as a signed request, only over a link that is one of the owner's own
         if let Some((ok, body)) = ag.far_route(thread, name, &a).await { return Some(result(id, shaped(ok, &body))) }
@@ -731,6 +775,12 @@ impl Mcp {
             "secret_list" => crate::settings::secret::tool_list(),
             "secret_run" => { let cwd = ag.world().await.cwd(thread); crate::settings::secret::tool_run(thread, &cwd, &a).await }
             "order_review" | "order_ask" | "order_quote" | "order_status" | "order_cancel" => crate::settings::order::call(ag, thread, name, &a).await,
+            "task_pause" => {
+                let (hub, th) = (ag.hub.clone(), thread.to_owned());
+                human::interactive(ag, thread, gen, name, async move {
+                    crate::term::tools::call(&hub, &th, "task_pause", &a).await.unwrap_or_else(|| fail("unknown tool"))
+                }).await
+            }
             n if crate::term::tools::NAMES.contains(&n) => crate::term::tools::call(&ag.hub, thread, n, &a).await.unwrap_or_else(|| fail("unknown tool")),
             "viewer_show" => if a.get("render").and_then(Value::as_bool) == Some(true) { ag.viewer_show_and_render(thread, &a).await } else { ag.viewer_show(thread, sv(&a, "path"), sv(&a, "kind"), true, true).await },
             "tscircuit_export" => {
@@ -768,7 +818,11 @@ impl Mcp {
                 } else { None };
                 // #1163: a write of the project's files is snapshotted first (the turn's first), and refused for a design file in a review (snapguard.rs)
                 let gate = match gate { Some(g) => Some(g), None if matches!(n, "files_write" | "files_mkdir" | "files_rename" | "files_delete") => ag.files_write_guard(thread, &[sv(&a, "path"), sv(&a, "to")]).await.err(), None => None };
-                match gate { Some(why) => fail(&why), None => { let s = ag.tool_sets().into_iter().find(|s| s.owns(n)).unwrap(); s.call(thread, n, &a).await } }
+                match gate { Some(why) => fail(&why), None => {
+                    let s = ag.tool_sets().into_iter().find(|s| s.owns(n)).unwrap();
+                    let (th, tool) = (thread.to_owned(), n.to_owned());
+                    human::interactive(ag, thread, gen, n, async move { s.call(&th, &tool, &a).await }).await
+                } }
             }
             _ => fail("unknown tool"),
         };
@@ -777,8 +831,22 @@ impl Mcp {
         Some(res)
     }
 
-    /// Mcp.permit: Claude asks before a tool runs outside full access. The request becomes an ask the person answers and the reply waits.
-    async fn permit(&self, ag: &Arc<Agents>, thread: &str, id: &Value, a: &Value, sock: &mut TcpStream) -> Option<Value> {
+    /// Claude's control stream uses the same policy, mailroom, grants and card
+    /// as a direct permission_prompt. No per-tool MCP clock runs on this path.
+    pub(super) async fn claude_permission(&self, ag: &Arc<Agents>, thread: &str, mut a: Value) -> Permission {
+        let gen = ag.gen_of(thread).unwrap_or_default();
+        let caller = gate::Caller { server: self, ag, thread, gen: &gen };
+        let (catalog, _, _) = self.catalog(ag, thread).await;
+        if let Err(d) = caller.authorize("permission_prompt", &mut a, &catalog, None).await {
+            return Permission::Reply(perm_deny(d.body.as_str().unwrap_or_else(|| sv(&d.body, "error"))));
+        }
+        Self::permission(ag, thread, &a).await
+    }
+
+    async fn permission(ag: &Arc<Agents>, thread: &str, a: &Value) -> Permission {
+        if let Some(m) = ag.mailroom() {
+            if let Some(v) = m.permit(thread, sv(a, "tool_name"), &a["input"]).await { return Permission::Reply(v) }
+        }
         let tool = sv(a, "tool_name").to_string(); let input = a.get("input").cloned().unwrap_or(Value::Null);
         let now = now_s(); let ask = hub_id("q", now, ag.seq_n());
         let (kind, detail, options) = if super::ask::is_question_tool(&tool) {
@@ -812,67 +880,37 @@ impl Mcp {
                     crate::hub::now_ms(),
                 ))
         { // Perm.session_ok: allowed for this session or active time-boxed/project grant
-            return Some(result(id, perm_text(&perm_allow(&input)))) }
+            return Permission::Reply(perm_allow(&input)) }
         let ev = json!({"$":"AskOpened","id":ask,"thread":thread,"kind":kind,"tool":tool,"detail":detail,"options":options,"at":now});
-        let pend = ag.pending_ev(thread, 1, "", now).await;
         if kind == "plan" {
+            let pend = ag.pending_ev(thread, 1, "", now).await;
             let mut evs = vec![ev, pend];
             let was_once = { let w = ag.world().await; !w.setting(&format!("plan.once.{thread}")).is_empty() };
             if was_once { evs.push(json!({"$":"SettingSet","key":format!("plan.ask.once.{ask}"),"value":"1","at":now})); }
             ag.commit_events(evs).await;
-            return Some(result(id, perm_text(&perm_deny(PLAN_NOTE))))
+            return Permission::Reply(perm_deny(PLAN_NOTE))
         }
-        let (tx, mut rx) = oneshot::channel();
-        { let mut m = ag.parked.lock().unwrap(); if m.values().filter(|x| x.thread == thread).count() >= MAX_PARKED_PER_THREAD { return Some(result(id, content(false, &json!({"error":"too many questions are waiting for the person"})))) }
-          m.insert(ask.clone(), Parked { thread: thread.into(), tool: tool.clone(), input: input.clone(), id: id.clone(), tx }); }
-        ag.commit_events(vec![ev, pend]).await;
-        // wait for the answer, or for the agent to hang up (its reply is then lost; the ask stays open for the person)
-        let mut probe = [0u8; 1];
-        let answer = loop { tokio::select! { a = &mut rx => break a.ok(), r = sock.read(&mut probe) => { if matches!(r, Ok(0) | Err(_)) { ag.parked.lock().unwrap().remove(&ask); return None } } } };
-        let answer = answer?; Some(result(id, perm_text(&perm_verdict(&tool, &input, &answer))))
+        Permission::Ask(ev)
     }
 
-    /// Provider-agnostic interactive question tool (`ask_user`): opens a structured choice/input card,
-    /// waits for the person's answer, and returns it in the same turn.
-    async fn ask_user(&self, ag: &Arc<Agents>, thread: &str, id: &Value, a: &Value, sock: &mut TcpStream) -> Option<Value> {
+    async fn ask_user(ag: &Arc<Agents>, thread: &str, id: &Value, a: &Value) -> (bool, Value) {
         let (detail, spec) = match super::ask::parse_input(a) {
             Ok(x) => x,
-            Err(why) => return Some(result(id, shaped(false, &json!({"error": why})))),
+            Err(why) => return fail(&why),
         };
         let now = now_s();
         let ask = hub_id("q", now, ag.seq_n());
         let ev = json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"input","tool":super::ask::TOOL,"detail":detail,"options":spec.encode(),"at":now});
-        let pend = ag.pending_ev(thread, 1, "", now).await;
-        let (tx, mut rx) = oneshot::channel();
-        {
-            let mut m = ag.parked.lock().unwrap();
-            if m.values().filter(|x| x.thread == thread).count() >= MAX_PARKED_PER_THREAD {
-                return Some(result(id, content(false, &json!({"error":"too many questions are waiting for the person"}))));
-            }
-            m.insert(ask.clone(), Parked { thread: thread.into(), tool: super::ask::TOOL.into(), input: a.clone(), id: id.clone(), tx });
+        match ag.wait_for_answer(ev, a.clone(), id.clone()).await {
+            Ok(answer) => (true, super::ask::tool_result(&spec, &answer)),
+            Err(e) => fail(&e),
         }
-        ag.commit_events(vec![ev, pend]).await;
-        let mut probe = [0u8; 1];
-        let answer = loop {
-            tokio::select! {
-                ans = &mut rx => break ans.ok(),
-                r = sock.read(&mut probe) => {
-                    if matches!(r, Ok(0) | Err(_)) {
-                        ag.parked.lock().unwrap().remove(&ask);
-                        return None;
-                    }
-                }
-            }
-        };
-        let answer = answer?;
-        let mut res = result(id, shaped(true, &super::ask::tool_result(&spec, &answer)));
-        if let Some(block) = ag.ride_take(thread).await {
-            if let Some(arr) = res.pointer_mut("/result/content").and_then(Value::as_array_mut) {
-                arr.push(json!({"type":"text","text":block}));
-            }
-        }
-        Some(res)
     }
+}
+
+async fn disconnected(sock: &mut TcpStream) {
+    let mut probe = [0u8; 1];
+    while matches!(sock.read(&mut probe).await, Ok(1)) {}
 }
 
 #[cfg(test)]

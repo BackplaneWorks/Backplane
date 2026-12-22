@@ -92,7 +92,13 @@ impl Agents {
 
     /// Task.finish.w: a child's turn ended (`ended`: completed | failed | interrupted). A completed turn that left work out keeps the task open; a failure or a stop ends it at once.
     pub async fn task_end(self: &Arc<Self>, child: &str, ended: &str) {
-        let plan = { let w = self.world().await; finish_plan(&w, child, ended) };
+        let plan = {
+            let w = self.world().await;
+            // A receipt ends a provider turn. The task remains active through
+            // AskClosed, execution of the approved action and delivery of its result.
+            if ended == "completed" && self.pending_result(child) { return }
+            finish_plan(&w, child, ended)
+        };
         let Some(f) = plan else { return };
         self.commit_events(vec![json!({"$":"TaskStateSet","task":f.id,"state":f.want,"summary":f.summary,"at":now_s()})]).await;
         if let Some(text) = f.deliver { self.deliver_result(&f.id, &f.parent, &f.child, &text, "").await }
@@ -250,6 +256,13 @@ mod laws {
         let evs = |v: &[&str]| v.iter().map(|s| serde_json::from_str::<Value>(s).unwrap()).collect::<Vec<_>>();
         assert_eq!(ended_last(&evs(&[&tc("t1", "completed"), "{\"$\":\"QueueTaken\",\"thread\":\"t1\",\"at\":9}", &tc("t1", "running")]), "t1"), None);
         assert_eq!(ended_last(&evs(&[&tc("t1", "running"), &tc("t1", "completed")]), "t1"), Some("completed")); assert_eq!(ended_last(&evs(&[&tc("t2", "completed")]), "t1"), None);
+    }
+    #[test] fn delegated_task_waits_for_the_person_even_on_repair() {
+        let mut w = world(&[&tc("t1", "completed"), r#"{"$":"AskOpened","thread":"t1","id":"q","kind":"input","tool":"ask_user","detail":"?","options":"","at":2}"#]);
+        assert!(finish_plan(&w, "t1", "completed").is_none());
+        assert!(repair_plan(&w).is_empty());
+        w.apply(r#"{"$":"AskClosed","id":"q","answer":"ok","at":4}"#);
+        assert!(finish_plan(&w, "t1", "completed").is_some());
     }
     #[test] fn task_waits_for_child_work() { assert!(finish_plan(&world(&[busy(), &tc("t1", "completed")]), "t1", "completed").is_none(), "the child delegated work of its own that still runs") }
     #[test] fn task_ends_when_ready() { let f = finish_plan(&world(&[&tc("t1", "completed")]), "t1", "completed").unwrap(); assert_eq!((f.want, f.summary.as_str()), ("done", "done it")); assert!(f.deliver.unwrap().starts_with("[Backplane] Delegated task k1 (codex) finished:\n\ndone it")) }

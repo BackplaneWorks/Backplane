@@ -86,7 +86,7 @@ pub fn claude_args(a: &ArgsIn) -> Vec<String> {
     v.push(s(permission(a.runtime, a.interaction)));
     v.push(s("--disallowedTools")); v.push(std::iter::once("Agent,Task".to_string()).chain(a.disallowed.iter().cloned()).collect::<Vec<_>>().join(","));
     v.push(s("--append-system-prompt")); v.push(s(a.prompt));
-    if !(a.runtime == "full-access" && a.interaction == "default") && !a.runtime.is_empty() { v.extend(["--permission-prompt-tool", "mcp__backplane__permission_prompt"].iter().map(|x| s(x))); }
+    if !(a.runtime == "full-access" && a.interaction == "default") && !a.runtime.is_empty() { v.extend(["--permission-prompt-tool", "stdio"].iter().map(|x| s(x))); }
     if !a.model.is_empty() { v.push(s("--model")); v.push(s(a.model)); }
     if !a.session.is_empty() { v.push(s("--resume")); v.push(s(a.session)); }
     for d in a.dirs { v.push(s("--add-dir")); v.push(s(d)); }
@@ -420,7 +420,7 @@ mod tests {
         assert!(a.windows(2).any(|w| w == ["--thinking-display", "summarized"]), "the CLI's own summary of the thought, whatever the dial says (an off dial's default display ships the block empty: the turn reads as silence)");
         assert_eq!(&a[a.len() - 5..a.len() - 3], ["--settings", r#"{"fastMode":false}"#], "Normal says fast mode off, whatever the person's own settings saved");
         let mut f = mk("opus", "", "full-access"); f.speed = "fast"; let fa = claude_args(&f); assert_eq!(fa[fa.len() - 4], r#"{"fastMode":true}"#);
-        assert!(claude_args(&mk("", "", "auto")).contains(&"--permission-prompt-tool".to_string()));
+        assert!(claude_args(&mk("", "", "auto")).windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]));
         let mut x = mk("", "", "full-access"); let dirs = vec!["/k".to_string(), "/h/attachments".to_string()]; x.dirs = &dirs; x.effort = "high"; x.think = true; x.plugins = &dirs[..1];
         let a = claude_args(&x); assert_eq!(&a[a.len() - 15..a.len() - 5], ["--add-dir", "/k", "--add-dir", "/h/attachments", "--effort", "high", "--thinking-display", "summarized", "--plugin-dir", "/k"]); assert_eq!(a[a.len() - 2], "--mcp-config");
         let mut y = mk("", "", "full-access"); y.effort = "high"; // the dial off: the flag is there all the same

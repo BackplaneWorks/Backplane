@@ -302,9 +302,11 @@ struct SseState {
     pending: HashMap<String, (String, String, Value)>,
 }
 
+enum Recovery { Header(String, bool), Waiting }
+
 /// One private RPC for a 401. Never forward the request arguments or the rejected token.
 /// No JSON-RPC id means no caller waiting for an answer (including SSE GET).
-fn recover_auth(hub_url: &str, id: &str, headers: &[(String, String)], www: &str, request: Option<&Value>, retry: bool) -> Option<(String, bool)> {
+fn recover_auth(hub_url: &str, id: &str, headers: &[(String, String)], www: &str, request: Option<&Value>, retry: bool) -> Option<Recovery> {
     if hub_url.is_empty() { return None }
     let method = request.filter(|r| !r["id"].is_null()).and_then(|r| r["method"].as_str());
     let bearer_hash = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
@@ -312,7 +314,8 @@ fn recover_auth(hub_url: &str, id: &str, headers: &[(String, String)], www: &str
     let r = ask(hub_url, "backplane/mcp_auth_refresh", json!({
         "id":id, "method":method, "www_authenticate":www, "bearer_hash":bearer_hash, "retry":retry,
     })).ok()?;
-    Some((r["authorization"].as_str()?.to_owned(), r["refreshed"] == true))
+    if r["awaiting_person"] == true { return Some(Recovery::Waiting) }
+    Some(Recovery::Header(r["authorization"].as_str()?.to_owned(), r["refreshed"] == true))
 }
 
 type PostReply = (u16, String, Option<String>, Vec<Value>);
@@ -332,7 +335,23 @@ fn post_with_auth(
         reply.3.clear();
         if attempt == 2 { interactive = None }
         let auth = recover_auth(hub_url, id, &headers, reply.2.as_deref().unwrap_or(""), interactive, attempt > 0);
-        let Some((value, refreshed)) = auth else { return Ok(reply) };
+        let (value, refreshed) = match auth {
+            Some(Recovery::Header(value, refreshed)) => (value, refreshed),
+            Some(Recovery::Waiting) => {
+                if let Some(req) = interactive {
+                    let note = "Awaiting the person's sign-in. End this turn. Backplane will wake the thread when you can retry.";
+                    let mut msg = json!({"jsonrpc":"2.0","id":req["id"]});
+                    if req["method"] == "tools/call" {
+                        msg["result"] = json!({"content":[{"type":"text","text":note}]});
+                    } else {
+                        msg["error"] = json!({"code":-32000,"message":note});
+                    }
+                    return Ok((200, String::new(), None, vec![msg]));
+                }
+                return Ok(reply)
+            }
+            None => return Ok(reply),
+        };
         if attempt == 2 || interactive.is_none() && attempt > 0 { return Ok(reply) }
         if !refreshed { interactive = None }
         set_auth_header(&mut headers, &value);
@@ -404,7 +423,7 @@ pub fn run_sse_io<R: BufRead, W: Write + Send + 'static>(
         let _ = child.kill();
         let _ = child.wait();
         let auth = recover_auth(hub_url, id, &current, &www_auth, None, retried);
-        if let Some((value, _)) = auth.filter(|_| !retried) {
+        if let Some(Recovery::Header(value, _)) = auth.filter(|_| !retried) {
             set_auth_header(&mut shared_headers.lock().unwrap(), &value);
             retried = true;
             continue;

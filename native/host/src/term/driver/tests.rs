@@ -171,20 +171,32 @@ fn dir_handle(p: &std::path::Path) -> std::fs::File {
     assert_eq!((cef_url("localhost:3000"), cef_url("host.test:8080/p"), cef_url("a b"), cef_url("javascript:x"), cef_url(" about:blank "), cef_url("")), ("http://localhost:3000".to_string(), "http://host.test:8080/p".to_string(), String::new(), String::new(), "about:blank".to_string(), String::new()));
     assert_eq!(toolbar_args("tabs", &json!({"new":true}))["new"], "https://www.google.com/"); assert_eq!(toolbar_args("tabs", &json!({"selectId":"e1"})), json!({"selectId":"e1"})); assert_eq!(toolbar_args("tabs", &json!({"closeId":"e2"})), json!({"closeId":"e2"})); assert_eq!(toolbar_args("back", &json!({})), json!({}));
 }
-#[tokio::test] async fn a_pause_marks_the_thread_pending_frees_its_waiter_when_dropped_and_closes_an_unheard_ask() {
+#[tokio::test] async fn a_pause_stays_pending_until_answer_or_cancellation_and_frees_its_waiter() {
     let (hub, d, _log, _tmp) = setup("pend").await; let run = "r-1".to_string(); std::fs::create_dir_all(d.run_dir("b1", &run)).unwrap();
     let find = |kind: &str| { let mut out = vec![]; for i in 0..hub.store.len() { if let Ok(v) = serde_json::from_str::<Value>(&hub.store.get(i).unwrap()) { if v["$"] == kind { out.push(v) } } } out };
     let (d2, r2) = (d.clone(), run.clone()); let h = tokio::spawn(async move { d2.tool("b1", "task_pause", &json!({"run":r2,"n":1})).await });
     assert!(wait(10, || !find("AskOpened").is_empty()).await); assert_eq!(find("PendingChanged").last().unwrap()["count"], 1);
     assert_eq!(d.waiters.lock().unwrap().len(), 1);
     h.abort(); let _ = h.await; assert!(wait(5, || d.waiters.lock().unwrap().is_empty()).await, "an aborted tool call leaves no waiter behind");
-    // the ask nobody hears is closed, with the count back down
-    d.pause_ms.store(200, std::sync::atomic::Ordering::Relaxed);
-    let (ok, e) = d.tool("b1", "task_pause", &json!({"run":run,"n":2})).await; assert!(!ok && e["error"] == "nobody answered the question");
-    let closed = find("AskClosed"); assert_eq!(closed.last().unwrap()["answer"], ""); assert!(d.waiters.lock().unwrap().is_empty());
+    let (d2, r2) = (d.clone(), run.clone());
+    let h = tokio::spawn(async move { d2.tool("b1", "task_pause", &json!({"run":r2,"n":2})).await });
+    assert!(wait(5, || find("AskOpened").len() == 2).await);
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(86401)).await;
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+    assert!(!h.is_finished() && find("AskClosed").is_empty());
+    d.cancel_pauses(Some("b1"));
+    assert!(!h.await.unwrap().0 && d.waiters.lock().unwrap().is_empty());
     for i in 0..MAX_WAITERS { d.waiters.lock().unwrap().insert(format!("w{i}"), ("b1".into(), oneshot::channel().0)); }
     let (ok, e) = d.tool("b1", "task_pause", &json!({"run":run,"n":3})).await; assert!(!ok && e["error"].as_str().unwrap().contains("too many"), "per thread: {e}");
-    let (d3, r3) = (d.clone(), run.clone()); let (ok, _) = tokio::spawn(async move { d3.tool("b2", "task_pause", &json!({"run":r3,"n":4})).await }).await.unwrap(); assert!(!ok, "b2 is a different thread: it asks, and times out here");
+    let (d3, r3) = (d.clone(), run.clone());
+    let other = tokio::spawn(async move { d3.tool("b2", "task_pause", &json!({"run":r3,"n":4})).await });
+    assert!(wait(5, || find("AskOpened").len() == 3).await);
+    d.cancel_pauses(Some("b1"));
+    assert!(!other.is_finished());
+    d.cancel_pauses(None);
+    assert!(!other.await.unwrap().0);
 }
 
 #[tokio::test] async fn the_pages_newest_frame_is_served_as_screen_jpg_and_never_cached() {

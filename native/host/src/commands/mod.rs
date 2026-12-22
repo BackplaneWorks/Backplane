@@ -263,12 +263,14 @@ impl RpcHandler for Commands {
             // process goes too; the agents module owns both (`agents.stop` when it registers one)
             if let Some(th) = pl.stop.clone() {
                 let running = f.threads.get(&th).map_or(false, |t| t.turn == "running");
-                if running {
-                    if let Some(s) = self.agents() { s.interrupt(&th).await }
+                if let Some(s) = self.agents() {
+                    if running { s.interrupt(&th).await }
+                    s.stop(&th).await;
+                    // Stop also retires pending cards on an otherwise idle thread.
+                    // Re-read them before planning deletion to avoid a second close.
                     if let Err(e) = f.sync(&hub.store) { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")})] }
                     if let Some(again) = plan(&f, now_s(), id, method, p, &cx) { pl = again }
                 }
-                if let Some(s) = self.agents() { s.stop(&th).await }
             }
             let tc = std::time::Instant::now();
             if !pl.events.is_empty() && hub.commit_many(&pl.events).await.is_err() { return vec![json!({"t":"reply","id":id,"ok":false,"error":"store write failed"})] }

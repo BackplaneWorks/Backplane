@@ -1079,7 +1079,6 @@ struct OpenApprovalAsk {
     id: String,
     thread: String,
     tool: String,
-    at_s: u64,
 }
 
 const APPROVAL_ASK_TAIL: usize = 4096;
@@ -1148,12 +1147,11 @@ fn sync_approval_ask_tail(
                         let thread =
                             ev.get("thread").and_then(Value::as_str).unwrap_or("").to_string();
                         let tool = ev.get("tool").and_then(Value::as_str).unwrap_or("").to_string();
-                        let at_s = ev.get("at").and_then(Value::as_u64).unwrap_or(0);
                         if !id.is_empty() {
                             entry.answered.remove(&id);
                             entry
                                 .open
-                                .insert(id.clone(), OpenApprovalAsk { id, thread, tool, at_s });
+                                .insert(id.clone(), OpenApprovalAsk { id, thread, tool });
                         }
                     }
                     "AskClosed" => {
@@ -1192,15 +1190,14 @@ fn open_approval_asks(hub: &Arc<Hub>) -> Vec<OpenApprovalAsk> {
         if state_asks.is_empty() {
             return Vec::new();
         }
-        let (tail_open, tail_answered) = sync_approval_ask_tail(hub);
+        let (_, tail_answered) = sync_approval_ask_tail(hub);
         let mut by_id: std::collections::BTreeMap<String, OpenApprovalAsk> =
             std::collections::BTreeMap::new();
         for (id, thread, tool) in state_asks {
             if tail_answered.contains(&id) {
                 continue;
             }
-            let at_s = tail_open.get(&id).map_or(0, |a| a.at_s);
-            by_id.insert(id.clone(), OpenApprovalAsk { id, thread, tool, at_s });
+            by_id.insert(id.clone(), OpenApprovalAsk { id, thread, tool });
         }
         return by_id.into_values().collect();
     }
@@ -1275,11 +1272,7 @@ pub async fn approval_cards_now(hub: &Arc<Hub>) -> Vec<ApprovalCardView> {
                 machine_name: machine_name.clone(),
                 from_machine_name: None,
                 project_name,
-                request_expires_at_ms: if ask.at_s > 0 {
-                    Some(ask.at_s.saturating_mul(1000).saturating_add(86_400_000))
-                } else {
-                    None
-                },
+                request_expires_at_ms: None,
                 can_decide: true,
                 offered_scopes: offered,
                 until_preset_hours: DEFAULT_UNTIL_PRESET_HOURS.to_vec(),
@@ -2020,6 +2013,7 @@ mod tests {
         .unwrap();
 
         let cards = approval_cards_now(&hub).await;
+        assert!(cards.iter().all(|c| c.request_expires_at_ms.is_none() && c.expiry_label_key.is_none()));
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].approval_id, ask_id_1);
         assert_eq!(cards[0].status, ApprovalCardStatus::Pending);

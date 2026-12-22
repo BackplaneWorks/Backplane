@@ -583,7 +583,7 @@ pub fn spawn_act(ag: Arc<Agents>, thread: String, act: Act) {
             Act::Restart { text, failure } => (text, failure),
             // the same session, after the pause: the thread stays where it is (a person's message meanwhile has started a turn of its own: that one carries on instead)
             Act::Retry { text, delay_ms } => {
-                let _ = ag.stop(&thread).await; // the process that lost its connection is ended now, as a limit's is
+                let _ = ag.retire_process(&thread).await; // the process that lost its connection is ended now, as a limit's is
                 tokio::time::sleep(std::time::Duration::from_millis(if cfg!(test) { delay_ms.min(50) } else { delay_ms })).await;
                 let busy = { let m = ag.hub.model().await; m.threads.get(&thread).map_or(true, |t| t.turn == "running") };
                 if busy { return }
@@ -592,7 +592,7 @@ pub fn spawn_act(ag: Arc<Agents>, thread: String, act: Act) {
             }
         };
         let hub = ag.hub.clone();
-        let _ = ag.stop(&thread).await;
+        let _ = ag.retire_process(&thread).await;
         // the thread is no longer running here: read it as it is, with the hold just written
         let (provider, model) = { let m = hub.model().await; match m.threads.get(&thread) { Some(t) => (t.provider.clone(), t.model.clone()), None => return } };
         let w = world_of(&hub, &thread, provider, model).await;

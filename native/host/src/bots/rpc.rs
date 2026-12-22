@@ -13,6 +13,7 @@ pub trait Inbox: Send + Sync {
     /// Person-initiated delivery to a non-bot thread (e.g. browser hand-back).
     fn deliver_person<'a>(&'a self, thread: &'a str, msg: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { self.deliver(thread, msg, text, None) }
     fn stop<'a>(&'a self, thread: &'a str) -> Fut<'a, ()>;
+    fn retire<'a>(&'a self, thread: &'a str) -> Fut<'a, ()> { self.stop(thread) }
     /// The messages waiting behind the thread's turn (M.Queue.items)
     fn queued<'a>(&'a self, _thread: &'a str) -> Fut<'a, Vec<String>> { Box::pin(async { vec![] }) }
     /// An approval the person answers: the answer, once given (at once "session" when they allowed the tool for this session). The future is held until then.
@@ -48,16 +49,14 @@ impl Inbox for Arc<Agents> {
     fn deliver_person<'a>(&'a self, thread: &'a str, msg: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move { Agents::deliver_person(self, thread, msg, text, vec![]).await }) }
     // B.AgentStop: ends the agent's process in any state, no events
     fn stop<'a>(&'a self, thread: &'a str) -> Fut<'a, ()> { Box::pin(async move { let _ = Agents::stop(self, thread).await; }) }
+    fn retire<'a>(&'a self, thread: &'a str) -> Fut<'a, ()> { Box::pin(async move { let _ = Agents::retire_process(self, thread).await; }) }
     fn queued<'a>(&'a self, thread: &'a str) -> Fut<'a, Vec<String>> { Box::pin(async move { self.world().await.queued.get(thread).cloned().unwrap_or_default() }) }
     fn approve<'a>(&'a self, thread: &'a str, tool: &'a str, detail: &'a str) -> Fut<'a, Result<String, String>> {
         Box::pin(async move {
             if !crate::google::tools::never_auto_approve(tool) && self.world().await.sessions.contains(&(thread.to_string(), tool.to_string())) { return Ok("session".to_string()) } // Perm.session_ok
-            let now = now_s(); let ask = hub_id("q", now, self.seq_n()); let (tx, rx) = tokio::sync::oneshot::channel();
-            { let mut m = self.parked.lock().unwrap(); if m.values().filter(|x| x.thread == thread).count() >= 16 { return Err("too many questions are waiting for the person".to_string()) }
-              m.insert(ask.clone(), crate::agents::mcp::Parked { thread: thread.into(), tool: tool.into(), input: Value::Null, id: Value::Null, tx }); }
-            let pend = self.pending_ev(thread, 1, "", now).await;
-            self.commit_events(vec![json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"approval","tool":tool,"detail":detail,"options":"","at":now}), pend]).await;
-            rx.await.map_err(|_| "the question went away unanswered".to_string())
+            let now = now_s(); let ask = hub_id("q", now, self.seq_n());
+            let ev = json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"approval","tool":tool,"detail":detail,"options":"","at":now});
+            self.wait_for_answer(ev, Value::Null, Value::Null).await
         })
     }
     fn deliver_system<'a>(&'a self, thread: &'a str, msg: &'a str, text: &'a str, origin: Option<(String, String, String)>) -> Fut<'a, Result<(), String>> { Box::pin(async move { Agents::deliver_as(self, "system", thread, msg, text, origin, vec![]).await }) }

@@ -133,11 +133,8 @@ impl Google {
         let ag = self.agents().ok_or("the agents are not running")?;
         if allow_bypass && ag.world().await.sessions.contains(&(thread.to_string(), tool.to_string())) { return Ok((Asked::Yes, String::new())) }
         let now = super::now_s(); let id = crate::agents::lines::hub_id("q", now, ag.seq_n());
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        ag.parked.lock().unwrap().insert(id.clone(), crate::agents::mcp::Parked { thread: thread.into(), tool: tool.into(), input: Value::Null, id: Value::Null, tx });
-        let pend = ag.pending_ev(thread, 1, "", now).await;
-        ag.commit_events(vec![json!({"$":"AskOpened","id":id,"thread":thread,"kind":"approval","tool":tool,"detail":detail,"options":"","at":now}), pend]).await;
-        match rx.await {
+        let ev = json!({"$":"AskOpened","id":id,"thread":thread,"kind":"approval","tool":tool,"detail":detail,"options":"","at":now});
+        match ag.wait_for_answer(ev, Value::Null, Value::Null).await {
             Ok(a) if a == "accept" || (allow_bypass && a == "session") => Ok((Asked::Yes, id)),
             Ok(_) => Ok((Asked::No, id)),
             Err(_) => Err("the question was closed before the person answered it (Backplane restarted?): nothing was done".into()),

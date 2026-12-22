@@ -45,9 +45,9 @@ pub struct Session {
     pub fixed_budget: Option<Duration>,
     /// Hub handle for publishing live co-edit state (`editing` / `waiting_save`) to the embedded SolidCraft pane.
     pub hub: Option<Arc<crate::hub::Hub>>,
-    /// How long a bridged dirty-buffer gate waits for the user's banner action (`Save & Continue` / `Keep Editing`).
-    /// `None` uses `BACKPLANE_SOLIDCRAFT_GATE_WAIT_MS` (default 15 s when `hub` is attached, 0 ms in headless unit tests).
-    pub gate_wait: Option<Duration>,
+    /// Tests can model a headless session or an interactive pane.
+    #[cfg(test)]
+    pub interactive_gate: Option<bool>,
 }
 
 /// The turn's snapshot of project files about to be written (`Agents::files_write_guard`): Err refuses the write.
@@ -96,22 +96,12 @@ fn fail(v: Value) -> (bool, Value) { (false, v) }
 fn noted(mut v: Value, notes: &[String]) -> Value { if !notes.is_empty() { v["earlier"] = json!(notes) } v }
 
 impl Session {
-    pub fn new(root: PathBuf, dir: PathBuf) -> Session { Session { root, dir, inner: Default::default(), interrupted: Default::default(), env: vec![], fixed_budget: None, hub: None, gate_wait: None } }
+    pub fn new(root: PathBuf, dir: PathBuf) -> Session { Session { root, dir, inner: Default::default(), interrupted: Default::default(), env: vec![], fixed_budget: None, hub: None, #[cfg(test)] interactive_gate: None } }
     fn budget(&self, tool: &str, class: Class) -> Duration { self.fixed_budget.unwrap_or_else(|| h::budget(tool, class)) }
-    fn gate_wait_duration(&self) -> Duration {
-        if let Some(d) = self.gate_wait {
-            return d;
-        }
-        if let Ok(raw) = std::env::var("BACKPLANE_SOLIDCRAFT_GATE_WAIT_MS") {
-            if let Ok(ms) = raw.trim().parse::<u64>() {
-                return Duration::from_millis(ms);
-            }
-        }
-        if self.hub.is_some() {
-            Duration::from_secs(15)
-        } else {
-            Duration::ZERO
-        }
+    fn can_prompt(&self) -> bool {
+        #[cfg(test)]
+        if let Some(on) = self.interactive_gate { return on }
+        self.hub.is_some()
     }
     async fn publish_coedit(&self, state: Value) {
         if let Some(ref hub) = self.hub {
@@ -149,8 +139,8 @@ impl Session {
     /// Coordinates a bridged agent mutation with unsaved user edits in the embedded SolidCraft pane.
     /// - Clean buffer or untouched import (`dirty == false`): returns `Ok(open_path)` immediately.
     /// - Probe failure/timeout/malformed JSON: fails closed with `coedit.blocked = "busy"`.
-    /// - Real unsaved user edits (`dirty == true`): publishes `waiting_save` banner and waits up to
-    ///   `gate_wait_duration()` for the user's one-click resolution (`Save & Continue`, `Keep Editing`, or `Reload`).
+    /// - Real unsaved user edits (`dirty == true`): publishes `waiting_save` banner and waits
+    ///   for the user's one-click resolution (`Save & Continue`, `Keep Editing`, or `Reload`).
     /// Compare active document identity before vs after acquiring `root_locks.docs`.
     /// For backed designs (`Some(path)`), compares canonical paths (and `doc_id` if both present).
     /// For unbacked imports (`None`), requires matching `doc_id` whenever an embedded window is live
@@ -226,7 +216,14 @@ impl Session {
             "file": file_label,
             "reason": "Unsaved edits in SolidCraft — save to let the agent continue",
         })).await;
-        let out = match gate.wait(self.gate_wait_duration()).await {
+        let decision = if self.can_prompt() {
+            crate::agents::mcp::waiting_for_person("solidcraft_save");
+            Some(gate.wait().await)
+        } else { None };
+        if matches!(decision, Some(crate::solidcraft::embed::CoeditDecision::Keep)) {
+            crate::agents::mcp::dismissed();
+        }
+        let out = match decision {
             Some(crate::solidcraft::embed::CoeditDecision::Save)
             | Some(crate::solidcraft::embed::CoeditDecision::Reload) => {
                 match inner.client.as_ref().filter(|c| matches!(c.mode, Mode::Bridged { .. })) {
@@ -972,7 +969,11 @@ impl Session {
         })
     }
     /// Ends the child (the hub is stopping, or the project went away).
-    pub async fn stop(&self) { if let Some(c) = self.inner.lock().await.client.take() { c.kill() } }
+    pub async fn stop(&self) {
+        crate::solidcraft::embed::coedit_gate(&self.root.to_string_lossy())
+            .resolve(crate::solidcraft::embed::CoeditDecision::Keep);
+        if let Some(c) = self.inner.lock().await.client.take() { c.kill() }
+    }
 
     /// Acquires `Session::inner` across an external write so an agent edit/save cannot race with it.
     pub async fn lock_external(&self) -> ExternalGuard {

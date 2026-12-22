@@ -150,22 +150,13 @@ impl CoeditGate {
         *self.decision.lock().unwrap_or_else(|e| e.into_inner()) = Some(decision);
         self.notify.notify_waiters();
     }
-    pub async fn wait(&self, timeout: Duration) -> Option<CoeditDecision> {
-        if let Some(d) = self.decision.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            return Some(d);
-        }
-        if timeout.is_zero() {
-            return None;
-        }
-        let deadline = tokio::time::Instant::now() + timeout;
+    pub async fn wait(&self) -> CoeditDecision {
         loop {
             let notified = self.notify.notified();
             if let Some(d) = self.decision.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                return Some(d);
+                return d;
             }
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                return self.decision.lock().unwrap_or_else(|e| e.into_inner()).take();
-            }
+            notified.await;
         }
     }
 }
@@ -1784,6 +1775,7 @@ pub async fn reload_file_discard(hub: &Arc<Hub>, root: &str, file: &str) -> Resu
 /// Close the program of `root`: a design is saved first (its edits are the person's and the agent's work), then it is asked to end,
 /// and stopped for good if it has not within five seconds.
 pub async fn close(hub: &Arc<Hub>, root: &str, save: bool) {
+    coedit_gate(root).resolve(CoeditDecision::Keep);
     let s = snapshot(root);
     if !s.is_live() { return }
     if save && s.state == "ready" && super::is_design(&s.file) {
@@ -1805,6 +1797,9 @@ pub async fn close(hub: &Arc<Hub>, root: &str, save: bool) {
 }
 /// Every program ended, at hub shutdown (no save: the hub is going; SolidCraft keeps its own recovery files).
 pub fn shutdown_all() {
+    for gate in coedit_gates().lock().unwrap_or_else(|e| e.into_inner()).values() {
+        gate.resolve(CoeditDecision::Keep);
+    }
     let pids: Vec<u32> = sessions().lock().unwrap().values_mut().filter(|s| s.is_live()).map(|s| { s.closing = true; s.pid }).collect();
     for p in pids { crate::plat::proc::kill_group(p, 15); }
 }

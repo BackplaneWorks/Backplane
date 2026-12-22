@@ -74,6 +74,27 @@ Muse, Pi and Oh My Pi still get Backplane's own server and none of the list.
 
 **Machines.** A server runs where the agent runs, which is the hub's machine. Each hub has its own list, and each machine's Settings shows that machine's list. A stdio card whose command is not found on that machine says "Not on <machine>".
 
+## Waiting for a person
+
+A provider can put its own deadline on any MCP request, even if the transport
+stays connected. When a live tool opens a question or approval, the hub returns
+an `awaiting person` receipt. The agent ends its turn. The hub keeps the
+original operation pending and wakes that thread with the masked result once
+the person responds. This also works through the stdio bridge. An approved
+operation runs once. The agent must not repeat it. For an external MCP server
+that rejected a request with HTTP 401, a successful sign-in wakes the agent to
+retry. Credentials stay in the wrapper.
+
+Claude permissions use the control stream (`--permission-prompt-tool stdio`)
+so Claude gets the decision for the original request. Direct MCP callers
+without a provider generation receive their answer on the original connection.
+HTTP keep-alive limits apply between requests. No socket heartbeat is needed
+to keep a pending provider card alive.
+
+Stop and Delete cancel waiting operations. A hub restart interrupts in-memory
+calls and records the unanswered requests. Order cards with a saved file list
+retain their normal recovery behavior.
+
 ## Status, check and tools
 
 A card shows:

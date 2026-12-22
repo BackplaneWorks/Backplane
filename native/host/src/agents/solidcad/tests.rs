@@ -273,7 +273,7 @@ async fn lock_external_serializes_behind_in_flight_edit() {
 async fn bridged_dirty_buffer_blocks_agent_edits_and_fails_closed_on_probe_error() {
     let mut r = rig();
     r.pane.store(true, Ordering::SeqCst);
-    r.s.gate_wait = Some(Duration::ZERO);
+    r.s.interactive_gate = Some(false);
     let f = r.opened().await;
     // Clean bridged edit succeeds and auto-saves.
     let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
@@ -317,7 +317,7 @@ async fn bridged_dirty_buffer_blocks_agent_edits_and_fails_closed_on_probe_error
 async fn bridged_dirty_buffer_unblocks_on_save_and_refuses_on_keep() {
     let mut r = rig();
     r.pane.store(true, Ordering::SeqCst);
-    r.s.gate_wait = Some(Duration::from_secs(5));
+    r.s.interactive_gate = Some(true);
     let f = r.opened().await;
     std::fs::write(r.state.join("dirty"), "1").unwrap();
 
@@ -350,7 +350,7 @@ async fn inactive_dirty_tab_blocks_replace_save_and_checkpoint_restore() {
 
     let mut r = rig();
     r.pane.store(true, Ordering::SeqCst);
-    r.s.gate_wait = Some(Duration::ZERO);
+    r.s.interactive_gate = Some(false);
     let fa = r.opened().await;
     let fb = r.root.join("b.sc").to_string_lossy().into_owned();
     std::fs::write(&fb, "b-v0").unwrap();
@@ -410,7 +410,7 @@ async fn inactive_dirty_tab_blocks_replace_save_and_checkpoint_restore() {
 }
 
 #[tokio::test]
-async fn waiting_save_clears_on_timeout_and_drop() {
+async fn waiting_save_stays_open_until_dropped() {
     let base = crate::plat::tmp::short_dir("sc-clr");
     let home = base.join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -420,19 +420,11 @@ async fn waiting_save_clears_on_timeout_and_drop() {
     let mut r = rig();
     r.pane.store(true, Ordering::SeqCst);
     r.s.hub = Some(hub);
-    r.s.gate_wait = Some(Duration::from_millis(60));
     let _f = r.opened().await;
     let root_str = r.root.to_string_lossy().into_owned();
     crate::solidcraft::embed::set_live_for_test(&root_str, true);
     std::fs::write(r.state.join("dirty"), "1").unwrap();
 
-    // Gate timeout clears coedit back to Null (no stale waiting_save banner)
-    let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await;
-    assert!(!ok && v["coedit"]["blocked"] == "unsaved_user_edits", "{v}");
-    assert!(crate::solidcraft::embed::coedit_state_for_test(&root_str).is_null(), "waiting_save must clear on timeout");
-
-    // Task cancellation (drop mid-wait) also clears coedit back to Null via CoeditClear drop guard
-    r.s.gate_wait = Some(Duration::from_secs(10));
     let r = Arc::new(r);
     let r2 = r.clone();
     let h = tokio::spawn(async move { r2.call("execute", json!({"command":"solid.box"})).await });
@@ -441,6 +433,8 @@ async fn waiting_save_clears_on_timeout_and_drop() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(crate::solidcraft::embed::coedit_state_for_test(&root_str)["state"], "waiting_save");
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert!(!h.is_finished());
     h.abort();
     let _ = h.await;
     for _ in 0..40 {
@@ -535,7 +529,7 @@ async fn untouched_step_import_allows_bridged_open_and_edited_import_blocks_it()
 
     let mut r = rig();
     r.pane.store(true, Ordering::SeqCst);
-    r.s.gate_wait = Some(Duration::ZERO);
+    r.s.interactive_gate = Some(false);
     let step = r.root.join("key_switch.step");
     let sc = r.root.join("key_switch.sc");
     std::fs::write(&step, "STEP-V1").unwrap();
