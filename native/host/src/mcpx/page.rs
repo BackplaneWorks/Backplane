@@ -92,8 +92,8 @@ pub fn rows(info: &Value, ui: &Ui, now: u64) -> Vec<Value> {
     let machine = s(info, "machine");
     let mut v = vec![];
     let n = servers.len();
-    let lead = if n == 0 { "Every agent Backplane runs gets the servers here: Claude, Codex, Antigravity, Grok, OpenCode. Changes apply from each thread's next turn.".to_string() }
-        else { format!("{} for every agent Backplane runs. Changes apply from each thread's next turn.", plural(n, "server")) };
+    let lead = if n == 0 { "Every agent gets these from its next turn.".to_string() }
+        else { format!("{}. Every agent gets these from its next turn.", plural(n, "server")) };
     v.push(json!({"kind": "head", "label": "MCP servers", "note": lead, "buttons": [btn("Add", "mcp-view", if view == "add" { "" } else { "add" }, view == "add"), btn("Import", "mcp-view", if view == "import" { "" } else { "import" }, view == "import"), btn("Gallery", "mcp-view", if view == "gallery" { "" } else { "gallery" }, view == "gallery")], "primary": 0}));
     let err = { let e = ui.s("err"); if e.is_empty() { s(info, "notice").to_string() } else { e } }; if !err.is_empty() { v.push(json!({"kind": "notice", "label": err, "note": "", "tone": "bad", "buttons": [btn("Dismiss", "mcp-err", "", false)]})) }
     match view.as_str() { "add" => add_rows(&mut v, info, ui), "import" => import_rows(&mut v, info, ui), "gallery" => gallery_rows(&mut v, info, ui), _ => {} }
@@ -120,7 +120,7 @@ pub fn rows(info: &Value, ui: &Ui, now: u64) -> Vec<Value> {
         let label = "Code Mode (read-only pilot)";
         let status = if !supported { "Unavailable" } else if on { "On" } else { "Off" };
         let note = if supported {
-            "Let agents summarize local files and thread activity in a sandbox. Start a new thread after enabling."
+            "Agents summarize files and threads in a sandbox. Start a new thread to use it."
         } else {
             "The Code Mode sandbox is unavailable on this hub."
         };
@@ -137,13 +137,13 @@ pub fn rows(info: &Value, ui: &Ui, now: u64) -> Vec<Value> {
     // what agents may do
     let projects = info["projects"].as_array().cloned().unwrap_or_default();
     if !projects.is_empty() {
-        v.push(json!({"kind": "group", "label": "Agents adding servers", "note": "", "buttons": []}));
+        v.push(json!({"kind": "group", "label": "Agents adding servers", "note": "", "buttons": [], "asks": true}));
         let allow: Vec<&str> = info["allow"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        v.push(row("Ask me first", "An agent can add, change or turn on a server with its mcp_ tools. A server runs code on this machine, so each one waits for your one-tap OK unless its project allows it.", vec![]));
-        for p in projects.iter().take(40) {
+        let mut ask = row("Ask me first", "A server runs code on this machine, so each one waits for your OK unless its project allows it.", vec![]); ask["asks"] = json!(true); v.push(ask);
+        for p in &projects {
             let (id, title) = (p[0].as_str().unwrap_or(""), p[1].as_str().unwrap_or(""));
             let on = allow.contains(&id);
-            v.push(row(title, if on { "Its agents add servers without asking." } else { "Its agents ask first." }, vec![btn("ask", "mcp-allow", &format!("{id}=ask"), !on), btn("allow", "mcp-allow", &format!("{id}=allow"), on)]));
+            v.push(row(&crate::present::settings::project_name(id, title, projects.iter().filter_map(|p| p[1].as_str())), if on { "Adds without asking" } else { "" }, vec![btn("ask", "mcp-allow", &format!("{id}=ask"), !on), btn("allow", "mcp-allow", &format!("{id}=allow"), on)]));
         }
     }
     v

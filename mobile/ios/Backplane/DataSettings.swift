@@ -662,7 +662,7 @@ struct DataSettingsPageView: View {
             }
             .id("theme")
             DLine()
-            DSettingsBlockRow(title: Tr.k("settings.lang"), subtitle: Tr.k("settings.lang.note"), highlighted: isLit("language")) {
+            DSettingsBlockRow(title: Tr.k("settings.lang"), highlighted: isLit("language")) {
                 FlowRow(spacing: 8) {
                     ForEach([
                         (label: Tr.k("settings.lang.auto"), value: "auto"),
@@ -704,7 +704,7 @@ struct DataSettingsPageView: View {
             ("L", "l"),
             ("XL", "xl")
         ]
-        return DSettingsBlockRow(title: Tr.t("Text size"), subtitle: Tr.k("settings.textsize.note"), highlighted: isLit("textsize")) {
+        return DSettingsBlockRow(title: Tr.t("Text size"), highlighted: isLit("textsize")) {
             FlowRow(spacing: 8) {
                 ForEach(presets, id: \.value) { opt in
                     Button(streamed(opt.label)) { settings.textSize = opt.value }
@@ -1099,7 +1099,7 @@ struct DataSettingsPageView: View {
 
     @ViewBuilder private var editorsPage: some View {
         DSettingsCard(Tr.k("eda.backend")) {
-            DSettingsBlockRow(title: Tr.k("eda.backend"), subtitle: Tr.k("eda.backend.detail"), highlighted: isLit("eda-backend")) {
+            DSettingsBlockRow(title: Tr.k("eda.backend"), highlighted: isLit("eda-backend")) {
                 HStack(spacing: 6) {
                     ForEach([("auto", Tr.k("eda.auto")), ("kicad", "KiCad"), ("tscircuit", "tscircuit")], id: \.0) { value, label in
                         let on = (edaBackend.isEmpty ? "auto" : edaBackend) == value
@@ -1323,9 +1323,6 @@ private struct DataPermissionsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(Tr.k("approval.grants.note"))
-                .dui(13)
-                .foregroundStyle(BackplaneDesign.dim)
             if let failureMessage {
                 Text(failureMessage).dui(13).foregroundStyle(BackplaneDesign.bad)
                 if grants == nil {

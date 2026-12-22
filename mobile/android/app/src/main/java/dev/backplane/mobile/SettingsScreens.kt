@@ -477,7 +477,7 @@ internal fun SettingsSubScreen(
                             }
                         }
                         DLine()
-                        SettingsBlockRow(Msg.settings_lang, Msg.settings_lang_note, highlighted = isLit("language"), modifier = anchorMod("language")) {
+                        SettingsBlockRow(Msg.settings_lang, highlighted = isLit("language"), modifier = anchorMod("language")) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("auto" to Msg.settings_lang_auto, "en" to Msg.settings_lang_en, "ja" to Msg.settings_lang_ja, "es" to Msg.settings_lang_es).forEach { (v, l) ->
                                     DBtn(l, AppSettings.lang == v, small = true, modifier = Modifier.testTag("settings.lang.$v")) { AppSettings.putLang(v); DataClient.channels() }
@@ -485,7 +485,7 @@ internal fun SettingsSubScreen(
                             }
                         }
                         DLine()
-                        SettingsBlockRow(Msg.settings_textsize, Msg.settings_textsize_note, highlighted = isLit("textsize"), modifier = anchorMod("textsize")) {
+                        SettingsBlockRow(Msg.settings_textsize, highlighted = isLit("textsize"), modifier = anchorMod("textsize")) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf("system" to Msg.native_settings_system, "s" to "S", "m" to "M", "l" to "L", "xl" to "XL").forEach { (v, l) ->
                                     DBtn(l, AppSettings.textSize == v, small = true, modifier = Modifier.testTag("settings.textsize.$v")) { AppSettings.putTextSize(v) }
@@ -904,7 +904,6 @@ internal fun SettingsSubScreen(
                     SettingsCard(Msg.eda_backend, modifier = anchorMod("eda-backend")) {
                         SettingsBlockRow(
                             title = Msg.eda_backend,
-                            subtitle = Msg.eda_backend_detail,
                             highlighted = isLit("eda-backend"),
                         ) {
                             FlowRow(
@@ -1012,7 +1011,6 @@ internal fun ViewerBgSettingsContent() {
             )
         }
     }
-    Text(Msg.gpui_viewerbg_note, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
 }
 
 @Composable
@@ -1238,7 +1236,6 @@ internal fun PermissionsSettingsContent() {
     LaunchedEffect(Unit) {
         if (online) load() else failure = Msg.approval_grants_load_failed
     }
-    Text(Msg.approval_grants_note, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp)
     failure?.let {
         DText(it, dcs.error, 13, lines = 3)
         if (grants == null) DBtn(Msg.gpui_c_kicad_try_again, false, online && !busy, small = true) { scope.launch { load() } }

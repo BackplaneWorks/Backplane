@@ -3162,6 +3162,8 @@ body.bp-resizing iframe {
   .bp-settings-nav-list .bp-settings-hit { display: none; }
   .bp-settings-pane { padding: 14px; }
   .bp-settings-row { flex-direction: column; align-items: flex-start; gap: 10px; }
+  /* a lone switch fits beside its words */
+  .bp-settings-row:has(> .bp-settings-switch-wrap > .bp-switch:only-child) { flex-direction: row; align-items: center; }
   .bp-settings-notice { flex-direction: column; align-items: flex-start; }
   .bp-settings-row.bp-machines-step { flex-direction: row; }
 }

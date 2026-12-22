@@ -28,9 +28,9 @@ fn progress(j: &Value) -> String {
 fn resident_note(info: &Value) -> String {
     let r = parsed(info, "voice.resident");
     match r["state"].as_str().unwrap_or("") {
-        "loaded" => format!(" Kept loaded so dictation starts at once ({} MB of memory).", r["rss_mb"].as_u64().unwrap_or(0)),
-        "loading" => " Loading it so dictation starts at once…".into(),
-        "held" => " Not kept loaded while memory is short: dictation loads it each time until there is room.".into(),
+        "loaded" => format!(" Kept loaded ({} MB of memory).", r["rss_mb"].as_u64().unwrap_or(0)),
+        "loading" => " Loading…".into(),
+        "held" => " Not kept loaded while memory is short.".into(),
         _ => String::new(),
     }
 }
@@ -75,7 +75,7 @@ fn mic_row(p: &Prefs, info: &Value) -> Value {
         b.push(btn(&lbl, "setting", &format!("voice.device={n}"), n == cur));
         opts.push(json!({"value": format!("voice.device={n}"), "label": lbl}));
     }
-    let mut r = row("Microphone", "Input device on this machine.", b);
+    let mut r = row("Microphone", "", b);
     r["select"] = json!({
         "id": "vdevice",
         "action": "setting",
@@ -103,14 +103,13 @@ pub fn rows(p: &Prefs, info: &Value, term: &str, key_err: &str) -> Vec<Value> {
     let fixes: Vec<Value> = learned.iter().map(|(k, v)| { let x = Learned::parse(v); btn(&format!("{} → {} · {}× ×", &k[vdict::L_PRE.len()..], x.out, x.yes), "setting", &format!("{k}="), x.trusted()) }).collect();
     let local_ready = { let l = parsed(info, "voice.local"); let id = vdict::model_id(set(p, "voice.model", "")); let m = l["models"].as_array().and_then(|a| a.iter().find(|m| m["id"] == id)).cloned().unwrap_or(Value::Null); ready(&l, &m) };
     let eng_note = if eng == "local" && !local_ready { "Works once the local model below is downloaded." }
-        else { "Auto uses the local model when ready, else OpenAI." };
+        else { "Auto uses the local model, else OpenAI." };
     vec![
         row("Speech to text", eng_note, vec![btn("Auto", "setting", "voice.engine=auto", eng == "auto"), btn("On this machine", "setting", "voice.engine=local", eng == "local"), btn("OpenAI", "setting", "voice.engine=cloud", eng == "cloud")]),
         model_rows(p, info), key_row(info, key_err), mic_row(p, info),
-        json!({"label": "Dictionary", "note": if entries.is_empty() { "No dictionary entries yet. One a line. KiCad = key cad (a term and how it sounds), jason -> JSON (a replacement), !um (a word to drop)." } else { "One a line. KiCad = key cad (a term and how it sounds), jason -> JSON (a replacement), !um (a word to drop)." },
+        json!({"label": "Dictionary", "note": "KiCad = key cad (sounds like) · jason -> JSON (replace) · !um (drop)",
             "fields": [{"name": "vterm", "hint": "Add a term", "secret": false, "value": term}], "buttons": dict}),
-        row("Learned fixes", if learned.is_empty() { "No fixes learned yet. After dictating, use Fix on a misheard word or accept a suggested correction." } else { "Fixes you made after dictating. Each applies by itself once you have made it twice." }, fixes),
-        row("Pebble ring", "Set its webhook to send the recording; it is transcribed here with this dictionary.", vec![]),
+        row("Learned fixes", if learned.is_empty() { "None yet. Use Fix on a misheard word." } else { "Each applies by itself once made twice." }, fixes),
     ].into_iter().chain(always_rows(p, info)).chain(eot_rows(p, info)).chain(command_rows(p)).collect()
 }
 /// Always on (always.rs): on/off, what starts a message, what pauses it, where messages go.
@@ -118,22 +117,22 @@ fn always_rows(p: &Prefs, info: &Value) -> Vec<Value> {
     use super::always::{Cfg, IGNORE, ON, PAUSE_AWAY, PAUSE_CALL, PAUSE_LOCK, SPEECH_MS, TARGET, WORDS};
     let c = Cfg::of(p);
     let t = |label: &str, k: &str, on: bool, dflt_on: bool| btn(label, "setting", &format!("{k}={}", match (on, dflt_on) { (true, true) => "off", (true, false) => "", (false, true) => "", (false, false) => "on" }), on);
-    let mut v = vec![row("Always on", "Keep microphone open for hands-free dictation on this machine.",
+    let mut v = vec![row("Always on", "Keeps this machine's microphone open.",
         vec![btn("On", "setting", &format!("{ON}=on"), c.on), btn("Off", "setting", &format!("{ON}="), !c.on)])];
     if !c.on { return v }
     let (w, ms) = (c.gate.min_words, c.gate.min_ms);
-    v.push(row("Start a message at", "What has to be heard before a message starts.", vec![btn("1 word", "setting", &format!("{WORDS}="), w == 1 && ms == 0), btn("2 words", "setting", &format!("{WORDS}=2"), w == 2),
+    v.push(row("Start a message at", "", vec![btn("1 word", "setting", &format!("{WORDS}="), w == 1 && ms == 0), btn("2 words", "setting", &format!("{WORDS}=2"), w == 2),
         btn("400 ms of speech", "setting", &format!("{SPEECH_MS}={}", if ms > 0 { "" } else { "400" }), ms > 0)]));
-    v.push(json!({"label": "Pause while", "note": if c.ignore.is_empty() { "Paused, the microphone is closed; it listens again by itself.".to_string() } else { format!("Paused, the microphone is closed; it listens again by itself. These may use the microphone without pausing it: {}.", c.ignore.join(", ")) },
+    v.push(json!({"label": "Pause while", "note": if c.ignore.is_empty() { "The microphone is closed meanwhile.".to_string() } else { format!("The microphone is closed meanwhile. Not paused by: {}.", c.ignore.join(", ")) },
         "fields": [{"name": "valwign", "hint": "Apps that may use the microphone (comma separated)", "secret": false, "value": ""}],
         "buttons": [t("The screen is locked", PAUSE_LOCK, c.pause_lock, true), t("Another app uses the microphone", PAUSE_CALL, c.pause_call, true), t("Backplane is in the background", PAUSE_AWAY, c.pause_away, false), btn("Save apps", "voice-always-ignore", "", false)]}));
     let n: u32 = info["voice.print"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let note = if n >= super::speaker::ENROLLED { format!("Only your voice starts a message, not the TV, someone else or the speakers. Learned from {n} stretches of your dictation, on this machine only.") }
-        else { format!("Only your voice will start a message. It learns your voice from your dictation with the mic button: {n} of {} stretches so far; until then any voice can.", super::speaker::ENROLLED) };
-    let note = if c.speaker { note } else { "Off: a message starts at real words from anyone. On, only your voice starts one (a 40 MB model is fetched then, and your voice is learned from your dictation on this machine).".to_string() };
+    let note = if n >= super::speaker::ENROLLED { format!("Only your voice starts a message. Learned on this machine from {n} stretches.") }
+        else { format!("Learning your voice from dictation: {n} of {} stretches. Until then any voice starts a message.", super::speaker::ENROLLED) };
+    let note = if c.speaker { note } else { "Only your voice starts a message. Downloads a 40 MB model and learns your voice on this machine.".to_string() };
     let mut sb = vec![t("On", super::always::SPEAKER, c.speaker, false)]; if c.speaker { sb.push(btn("Re-enrol", "voice-op", "speaker-reset", false)) }
     v.push(row("Speaker check", &note, sb));
-    v.push(row("Messages go to", "Saying a thread's name first (“KiCad thread, …”) sends that message there.", vec![btn("The open thread (else Bub)", "setting", &format!("{TARGET}="), c.target == "open"), btn("Bub", "setting", &format!("{TARGET}=bub"), c.target == "bub")]));
+    v.push(row("Messages go to", "Say a thread's name first to send there.", vec![btn("The open thread (else Bub)", "setting", &format!("{TARGET}="), c.target == "open"), btn("Bub", "setting", &format!("{TARGET}=bub"), c.target == "bub")]));
     let _ = IGNORE; v
 }
 /// End of turn (eot.rs): on/off and how eager, and Jev (TypeSafe) with its key in the vault, its model, a test and what it last decided.
@@ -144,8 +143,8 @@ fn eot_rows(p: &Prefs, info: &Value) -> Vec<Value> {
     let mut sens = vec![];
     for (t, name) in CHOICES { let label = if name.is_empty() { format!("{t:.2}") } else { format!("{name} {t:.2}") }; sens.push(btn(&label, "setting", &format!("{THRESHOLD}={}", if t == THRESHOLD_DEFAULT { String::new() } else { format!("{t}") }), (base - t).abs() < 1e-9)) }
     let now = (base + l.nudge).clamp(0.3, 0.95);
-    let eager = if l.undone > 0 || l.sends > 0 { format!("Eager sends sooner; Patient waits for a surer sign. Now {now:.2}, {:+.2} learned from your undos ({} sent, {} undone).", l.nudge, l.sends, l.undone) }
-        else { format!("Eager sends sooner; Patient waits for a surer sign. Now {now:.2}.") };
+    let eager = if l.undone > 0 || l.sends > 0 { format!("Now {now:.2}, {:+.2} learned from your undos ({} sent, {} undone).", l.nudge, l.sends, l.undone) }
+        else { format!("Now {now:.2}.") };
     let mut b = vec![btn("On", "setting", &format!("{ON}="), on), btn("Off", "setting", &format!("{ON}=off"), !on)]; if on && (l.undone > 0 || l.sends > 0) { b.push(btn("Reset learning", "setting", &format!("{LEARNED}="), false)) }
     let key_set = info["voice.eot.key"] == "set"; let test = parsed(info, "voice.eot.test"); let last = parsed(info, "voice.eot.last");
     let check = if let Some(e) = test["error"].as_str() { format!("Test failed: {e}") }
@@ -157,9 +156,9 @@ fn eot_rows(p: &Prefs, info: &Value) -> Vec<Value> {
     jb.push(btn("Save model", "voice-jev-model", "", false));
     let model = set(p, MODEL, MODEL_DEFAULT);
     let mut v = vec![
-        row("Send when I'm done", "Auto-send after a finished pause, with 3 s undo.", b),
+        row("Send when I'm done", "3 s to undo.", b),
         row("How eager", &eager, sens),
-        json!({"label": "End of turn: Jev (TypeSafe)", "note": if key_set { "Its key is saved in the vault. Asked at each pause with only the current draft; over 400 ms or failing, the on-device model decides." } else { "Paste a TypeSafe API key (console.typesafe.ai) to use Jev. Without it, the on-device model decides." },
+        json!({"label": "End of turn: Jev (TypeSafe)", "note": if key_set { "Key saved. Each pause sends the current draft to TypeSafe." } else { "Needs a TypeSafe API key. Each pause then sends the current draft to TypeSafe." },
             "fields": [{"name": "tskey", "hint": "TypeSafe API key", "secret": true, "vault": true, "value": ""}, {"name": "vjevmodel", "hint": MODEL_DEFAULT, "secret": false, "value": if model == MODEL_DEFAULT { "" } else { model }}],
             "buttons": jb}),
     ];
@@ -178,8 +177,8 @@ fn command_rows(p: &Prefs) -> Vec<Value> {
     for s in AUTO_CHOICES { ab.push(btn(&format!("{s} s"), "setting", &format!("{AUTO}={s}"), auto == s.to_string())) }
     vec![
         json!({"label": "Send by voice", "note": note, "fields": [{"name": "vphrase", "hint": "Phrases, separated by commas", "secret": false, "value": ""}], "buttons": b}),
-        row("Voice commands", "Spoken commands: Scratch that, New line, Cancel message.", vec![toggle("Scratch that", SCRATCH), toggle("New line", NEWLINE), toggle("Cancel message", CANCEL)]),
-        row("Send after silence", "Auto-send after a quiet pause.", ab),
+        row("Voice commands", "", vec![toggle("Scratch that", SCRATCH), toggle("New line", NEWLINE), toggle("Cancel message", CANCEL)]),
+        row("Send after silence", "", ab),
     ]
 }
 /// What Save on Send by voice does: the phrases typed, as the setting (blank: the defaults).
@@ -211,7 +210,7 @@ mod tests {
         let r = rows(&prefs(&[]), &local(false), "", ""); let m = find(&r, "Local model"); assert!(m["note"].as_str().unwrap().starts_with("Not downloaded (~482 MB")); assert_eq!(m["buttons"][2]["value"], "install:parakeet-v2"); assert_eq!(m["buttons"][2]["label"], "Download Parakeet v2 (482 MB)");
         let r = rows(&prefs(&[]), &local(true), "", ""); let m = find(&r, "Local model"); assert_eq!(m["note"], "Parakeet v2 is ready."); assert_eq!(m["buttons"][2]["value"], "remove:parakeet-v2");
         let mut i = local(true); i["voice.resident"] = json!(json!({"state":"loaded","rss_mb":712}).to_string());
-        assert_eq!(find(&rows(&prefs(&[]), &i, "", ""), "Local model")["note"], "Parakeet v2 is ready. Kept loaded so dictation starts at once (712 MB of memory).");
+        assert_eq!(find(&rows(&prefs(&[]), &i, "", ""), "Local model")["note"], "Parakeet v2 is ready. Kept loaded (712 MB of memory).");
         i["voice.resident"] = json!(json!({"state":"held"}).to_string());
         assert!(find(&rows(&prefs(&[]), &i, "", ""), "Local model")["note"].as_str().unwrap().contains("while memory is short"));
         let mut i = local(false); i["voice.job"] = json!(json!({"busy":"install:parakeet-v2","what":"Parakeet v2","done":241234192u64,"total":482468385u64,"phase":"download"}).to_string());
@@ -226,7 +225,7 @@ mod tests {
     }
     #[test] fn microphones_are_chips_by_their_labels() {
         let i = json!({"voice.devices": json!({"default":"a","devices":[{"name":"a","label":"Desk"},{"name":"b","label":""}]}).to_string()});
-        let r = rows(&prefs(&[]), &i, "", ""); let m = find(&r, "Microphone"); assert_eq!(labels(m), ["Default", "Desk", "b"]); assert_eq!(m["note"], "Input device on this machine."); assert_eq!(m["select"]["currentLabel"], "Default (Desk)"); assert_eq!(m["buttons"][0]["on"], true);
+        let r = rows(&prefs(&[]), &i, "", ""); let m = find(&r, "Microphone"); assert_eq!(labels(m), ["Default", "Desk", "b"]); assert_eq!(m["note"], ""); assert_eq!(m["select"]["currentLabel"], "Default (Desk)"); assert_eq!(m["buttons"][0]["on"], true);
         let r = rows(&prefs(&[("voice.device", "b")]), &i, "", ""); assert_eq!(find(&r, "Microphone")["buttons"][2]["on"], true);
     }
     #[test] fn entries_and_learned_fixes_can_each_be_taken_out() {

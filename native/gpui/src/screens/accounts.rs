@@ -562,11 +562,39 @@ fn default_card(cx: &mut Context<Backplane>, light: bool, st: &Accounts, provide
 pub const ADD_ROW_MIN: f32 = 380.0;
 /// `avail`: the width the page's rows are laid out in.
 /// `fold_open`: the "Not set up" fold is open (Settings' `adv` holds "accounts").
-pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32, fold_open: bool) -> Vec<AnyElement> {
+/// The key of the fold over the providers that are not set up (`settings::fold_opened`).
+pub const QUIET_FOLD: &str = "accounts/quiet";
+/// The key of the fold over the add box.
+pub const ADD_FOLD: &str = "accounts/add";
+pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32, fold_open: bool, add_open: bool) -> Vec<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let mut out: Vec<AnyElement> = vec![];
-    // Enterprise SSO & Cloud lives on its own canonical Settings → Enterprise page.
-    // Adding an account sits cleanly inside a framed card right under the page header.
+    if !st.notice.is_empty() { out.push(super::settings::words(cx, light, div().mb_3().p_3().bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("bad")), trs(&st.notice)).into_any_element()); }
+    if !st.info.is_empty() { out.push(super::settings::words(cx, light, div().mb_3().p_3().bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("text")), st.info.clone()).into_any_element()); }
+    // the hub's accounts by person (host settings/accounts_people.rs): one entry per email, each login of it with its bars; an older hub sends none and the cards below stand
+    if let Some(people) = st.snap["people"].as_array() {
+        // the logins in use first (the default one always), then one fold line over the providers that are not set up
+        let (up, quiet) = arrange(&st.snap, people);
+        for (i, e) in up.iter().enumerate() { out.push(person(cx, light, st, e, i, avail < 460.0, false)); }
+        if !quiet.is_empty() {
+            out.push(super::settings::fold_el(cx, light, QUIET_FOLD, &trs("Providers not set up"), &quiet.len().to_string(), fold_open));
+            // the folded cards start a gap under the fold's hairline, as the cards above it sit under the add row
+            if fold_open { out.push(div().h(px(12.)).flex_shrink_0().into_any_element()); for (k, e) in quiet.iter().enumerate() { out.push(person(cx, light, st, e, up.len() + k, avail < 460.0, true)); } }
+        }
+    } else {
+    // the CLI's own login is always there, for each provider whose CLI said anything (Claude always): who it is, and an added account of the same identity folded in
+    for provider in ["claude", "codex"] {
+        if provider == "codex" && st.snap["default_login"]["codex"].is_null() { continue }
+        out.push(default_card(cx, light, st, provider, avail < ADD_ROW_MIN));
+    }
+    let ps = profiles(&st.snap);
+    for (i, p) in ps.iter().enumerate().filter(|(_, p)| p["sameAsDefault"] != true) { out.push(card(cx, light, st, p, i, avail < ADD_ROW_MIN)); }
+    }
+    // the add box folds under the accounts; it stands open while nothing is signed in, during onboarding's pick and while the gateway form is up
+    let none = profiles(&st.snap).is_empty() && !["claude", "codex"].iter().any(|p| set_up(p, &st.snap));
+    let add_shown = add_open || none || st.gw_open || !st.add_provider.is_empty();
+    out.push(super::settings::fold_el(cx, light, ADD_FOLD, &trs("Add account"), "", add_shown));
+    if add_shown {
     if let Some(input) = &st.label {
         let btns = div().flex().flex_wrap().items_center().gap_2()
             .child(button(cx, light, "acct-add-claude".into(), &trs(add_word("claude")), st.add_provider != "codex", false, |this, cx| add(this, cx, "claude")))
@@ -574,7 +602,6 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
             .child(button(cx, light, "acct-add-sync".into(), &trs("Add Claude (sync)"), false, false, |this, cx| add_sync(this, cx)))
             .child(button(cx, light, "acct-add-gateway".into(), &trs("Add Claude gateway"), false, false, |this, cx| toggle_gateway(this, cx, "claude")))
             .child(button(cx, light, "acct-add-codex-gateway".into(), &trs("Add Codex gateway"), false, false, |this, cx| toggle_gateway(this, cx, "codex")));
-        out.push(div().pt(px(2.)).pb(px(6.)).text_size(crate::scale::tpx(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(c("dim")).child(trs("Accounts").to_uppercase()).into_any_element());
         out.push(div().flex().flex_col().gap_3().p_4().mb_3().bg(c("panel")).border_1().border_color(c("line"))
             .child(div().w_full().max_w(px(380.)).h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("bg")).border_1().border_color(c("line")).child(input.clone()))
             .child(btns).into_any_element());
@@ -593,26 +620,6 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
             .child(div().flex().gap_2().child(button(cx, light, "acct-gw-add".into(), &trs("Add gateway"), true, false, |this, cx| add_gateway(this, cx)))
                 .child(button(cx, light, "acct-gw-cancel".into(), &trs("Cancel"), false, false, |this, _| this.screens.acct.gw_open = false))).into_any_element());
     }
-    if !st.notice.is_empty() { out.push(super::settings::words(cx, light, div().mb_3().p_3().bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("bad")), trs(&st.notice)).into_any_element()); }
-    if !st.info.is_empty() { out.push(super::settings::words(cx, light, div().mb_3().p_3().bg(c("raise")).text_size(crate::scale::tpx(12.)).text_color(c("text")), st.info.clone()).into_any_element()); }
-    // the hub's accounts by person (host settings/accounts_people.rs): one entry per email, each login of it with its bars; an older hub sends none and the cards below stand
-    if let Some(people) = st.snap["people"].as_array() {
-        // the logins in use first (the default one always), then one fold line over the providers that are not set up
-        let (up, quiet) = arrange(&st.snap, people);
-        for (i, e) in up.iter().enumerate() { out.push(person(cx, light, st, e, i, avail < 460.0, false)); }
-        if !quiet.is_empty() {
-            out.push(super::settings::fold_el(cx, light, "accounts", &trs("Providers not set up"), quiet.len(), fold_open));
-            // the folded cards start a gap under the fold's hairline, as the cards above it sit under the add row
-            if fold_open { out.push(div().h(px(12.)).flex_shrink_0().into_any_element()); for (k, e) in quiet.iter().enumerate() { out.push(person(cx, light, st, e, up.len() + k, avail < 460.0, true)); } }
-        }
-    } else {
-    // the CLI's own login is always there, for each provider whose CLI said anything (Claude always): who it is, and an added account of the same identity folded in
-    for provider in ["claude", "codex"] {
-        if provider == "codex" && st.snap["default_login"]["codex"].is_null() { continue }
-        out.push(default_card(cx, light, st, provider, avail < ADD_ROW_MIN));
-    }
-    let ps = profiles(&st.snap);
-    for (i, p) in ps.iter().enumerate().filter(|(_, p)| p["sameAsDefault"] != true) { out.push(card(cx, light, st, p, i, avail < ADD_ROW_MIN)); }
     }
     out.extend(super::google::section(cx, light, &st.google));
     out
@@ -637,19 +644,22 @@ fn usage_bar(cx: &mut Context<Backplane>, light: bool, b: &Value) -> AnyElement 
 /// `quiet`: a card under the "Not set up" fold (its note says so instead of a raw failure).
 fn person(cx: &mut Context<Backplane>, light: bool, st: &Accounts, e: &Value, i: usize, narrow: bool, quiet: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
+    // one login: its name and its login share the line
+    let one = e["logins"].as_array().is_some_and(|l| l.len() == 1);
     let mut card = div().flex().flex_col().gap_3().p_4().mb_3().border_1().border_color(c("line")).bg(c("panel"))
-        .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), string(e, "title")));
+        .when(!one, |d| d.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), string(e, "title"))));
     for (j, l) in e["logins"].as_array().into_iter().flatten().enumerate() {
         let (pv, kind, pid) = (string(l, "provider"), string(l, "kind"), string(l, "profile"));
-        let mut what = vec![trs(&string(l, "title"))];
+        let mut what = if one && string(l, "title") == string(e, "title") { vec![] } else { vec![trs(&string(l, "title"))] };
         if let Some(p) = l["plan"].as_str().filter(|p| !p.is_empty()) { what.push(p.to_string()) }
-        if kind == "cli" { what.push(trs("CLI login")) }
+        if kind == "cli" && !string(e, "title").contains("CLI login") { what.push(trs("CLI login")) }
         let label = string(l, "label"); if !label.is_empty() && !label.eq_ignore_ascii_case(&string(e, "title")) { what.push(label) }
         let out = l["out"] == true;
         let (word, tok) = if out { (trs(&string(l, "hold")), "warn") } else { (trs(&string(l, "line")), bar_color(l["tone"].as_str().unwrap_or(""))) };
         let head = if narrow { div().flex().flex_col().items_start() } else { div().flex().flex_wrap().items_center() }.gap_x_3().gap_y_2()
             // what it is grows over the line's rest; its state goes under it where both do not fit
             .child(div().flex().flex_wrap().items_center().gap_x_2().gap_y_1().flex_grow().min_w_0().max_w_full().child(super::picker::logo(&pv))
+                .when(one, |d| d.child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::BOLD), string(e, "title"))))
                 .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
                 .when(l["default"] == true, |d| d.child(div().px_2().py(px(1.)).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Used for new threads")))))
             .child(div().flex().items_center().gap_2().flex_shrink_0().when(tok != "faint", |d| d.child(div().size(px(8.)).bg(c(tok)))).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));

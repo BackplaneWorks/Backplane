@@ -87,10 +87,8 @@ internal fun SandboxSettingsContent() {
     }
     LaunchedEffect(Unit) { run({ DataClient.call("sandbox.page") }) }
 
-    Column(Modifier.fillMaxWidth().testTag("settings.sandbox"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (page == null && failure.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (failure.isNotEmpty()) DText(failure, dcs.error, 13, Modifier.testTag("sandbox.error"), lines = 4)
-        page?.list("rows").orEmpty().forEachIndexed { index, row ->
+    val draw: @Composable (List<JSONObject>) -> Unit = { rows ->
+        rows.forEachIndexed { index, row ->
             val label = row.optString("label")
             val note = row.optString("note")
             val buttons = row.list("buttons")
@@ -134,6 +132,44 @@ internal fun SandboxSettingsContent() {
             }
         }
     }
+    Column(Modifier.fillMaxWidth().testTag("settings.sandbox"), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (page == null && failure.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (failure.isNotEmpty()) DText(failure, dcs.error, 13, Modifier.testTag("sandbox.error"), lines = 4)
+        val folds = sandboxFolds(page?.list("rows").orEmpty())
+        draw(folds.shown)
+        SandboxFold("Sandbox by project", folds.projects, "sandbox.fold.projects", draw)
+        SandboxFold("What the sandbox allows", folds.details, "sandbox.fold.details", draw)
+    }
+}
+
+/** One shut line over rows seldom needed; nothing when there are none. */
+@Composable
+private fun SandboxFold(title: String, rows: List<JSONObject>, tag: String, draw: @Composable (List<JSONObject>) -> Unit) {
+    if (rows.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    val count = rows.count { it.optString("project").isNotEmpty() || it.optString("note").isNotEmpty() }
+    SettingsAdvancedCard(Tr.t(title), count, tag, open, onToggle = { open = !open }) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { draw(rows) }
+    }
+}
+
+internal class SandboxFolds(val shown: List<JSONObject>, val projects: List<JSONObject>, val details: List<JSONObject>)
+
+/** The hub's rows as the page has them, the split the web page makes (web/src/sandbox-folds.ts): what is in force and chosen, with each project that has a
+ *  profile of its own; folded, the projects that follow the hub's, and what each profile allows with what this machine can enforce. */
+internal fun sandboxFolds(rows: List<JSONObject>): SandboxFolds {
+    val shown = mutableListOf<JSONObject>(); val projects = mutableListOf<JSONObject>(); val details = mutableListOf<JSONObject>()
+    var machine = false
+    for (r in rows) {
+        val label = r.optString("label"); val project = r.optString("project").isNotEmpty(); val path = r.optBoolean("path")
+        if (!project && label == "What this machine can enforce") machine = true
+        when {
+            project -> if (r.optBoolean("changed")) shown += r else projects += r
+            machine || (!path && label in setOf("Workspace allows", "Strict allows")) -> details += r
+            label != "Projects" || path -> shown += r
+        }
+    }
+    return SandboxFolds(shown, projects, details)
 }
 
 /** The thread bar's shield: its shape and tint are the sandbox's state; a press opens the sheet. Nothing shows until the hub has answered. */

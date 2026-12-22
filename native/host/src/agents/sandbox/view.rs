@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 /// The hub's info key the probe's answer is kept under (JSON text), for the presenter's pure pages.
 pub const INFO: &str = "sandbox.caps";
 /// Said wherever a choice is made: a running agent keeps the sandbox it was started in.
-pub const APPLIES: &str = "Changes apply the next time a thread's agent starts. A running agent keeps the sandbox it started in.";
+pub const APPLIES: &str = "Changes apply when an agent next starts.";
 
 pub fn caps_json(c: &Caps) -> Value {
     json!({"os": c.os, "bwrap": c.bwrap.as_ref().map(|p| p.to_string_lossy().into_owned()), "bwrap_version": c.bwrap_version, "bwrap_works": c.bwrap_works, "bwrap_error": c.bwrap_error, "bwrap_net": c.bwrap_net,
@@ -37,9 +37,9 @@ pub fn words(p: Profile, net: bool) -> [(&'static str, &'static str); 3] {
 /// One line under a profile's name.
 pub fn blurb(p: Profile) -> &'static str {
     match p {
-        Profile::Off => "No sandbox. Agents can change any file you can.",
-        Profile::Workspace => "Agents write only the project and their own state, and read everything.",
-        Profile::Strict => "Workspace, and everything outside the project and toolchains is hidden. Agents do not start if this machine cannot enforce it.",
+        Profile::Off => "Agents can change any file you can.",
+        Profile::Workspace => "Agents write only their project, and read everything.",
+        Profile::Strict => "Agents see only their project and toolchains. They do not start if this cannot be enforced.",
     }
 }
 fn mechanism_words(c: &Caps, m: Mechanism) -> String {
@@ -94,7 +94,7 @@ pub struct Page<'a> { pub caps: Option<&'a Caps>, /* (id, title), in the order t
 /// Settings → Agents → Sandbox. Buttons are `setting` presses (`key=value`, checked by `setting.set`) or `sandbox-*` actions (`act`).
 pub fn rows(get: &dyn Fn(&str) -> String, pg: &Page) -> Vec<Value> {
     let hub = policy::resolve(get, "", pg.home);
-    let mut r = vec![{ let mut i = row("Sandbox", &format!("Agent CLIs run inside an operating-system sandbox, so a mistaken or misled agent cannot change files outside its project. {APPLIES}"), vec![]); i["intro"] = json!(true); i }];
+    let mut r = vec![{ let mut i = row("Sandbox", APPLIES, vec![]); i["intro"] = json!(true); i }];
     // what is in force, first: a choice below is judged against it
     match pg.caps {
         None => r.push(row("This machine", "Checking what this machine can enforce…", vec![btn("Check again", "sandbox-recheck", "", false)])),
@@ -112,35 +112,35 @@ pub fn rows(get: &dyn Fn(&str) -> String, pg: &Page) -> Vec<Value> {
     }
     if hub.profile != Profile::Off {
         r.push(row("Network", words(hub.profile, hub.net)[2].1, ["on", "off"].iter().map(|v| btn(if *v == "on" { "On" } else { "Off" }, "setting", &format!("{}={v}", policy::NET), (*v == "on") == hub.net)).collect()));
-        for (key, field, title, add, empty) in [(policy::RW, "sbxrw", "Extra writable folders", "Add a writable folder", "None. Agents write only the project, their own state and temporary files."), (policy::RO, "sbxro", "Extra readable folders", "Add a readable folder", "None. Strict hides everything in your home folder but the project and toolchains.")] {
+        for (key, field, title, add, empty) in [(policy::RW, "sbxrw", "Extra writable folders", "Add a writable folder", "None"), (policy::RO, "sbxro", "Extra readable folders", "Add a readable folder", "None")] {
             if key == policy::RO && hub.profile != Profile::Strict { continue }
             let list = policy::lines(&get(key));
-            r.push(row(title, if list.is_empty() { empty } else if key == policy::RW { "Agents may also write these, in every project." } else { "Strict agents may also read these." }, vec![]));
+            r.push(row(title, if list.is_empty() { empty } else if key == policy::RW { "In every project" } else { "In every project" }, vec![]));
             for p in &list {
                 let bad = policy::check_path(p, pg.home).err();
                 let mut x = toned(row(p, bad.as_deref().unwrap_or(""), vec![btn("Remove", &format!("sandbox-rm-{}", if key == policy::RW { "rw" } else { "ro" }), p, false)]), if bad.is_some() { "bad" } else { "" });
                 x["path"] = json!(true); r.push(x);
             }
             let typed = (pg.draft)(field);
-            let mut a = json!({"label": add, "note": "A full path, or ~/ for your home folder. System folders and folders with logins or keys are refused.", "fields": [{"name": field, "hint": "~/datasets or /mnt/parts", "secret": false, "value": typed}], "buttons": [btn("Add", &format!("sandbox-add-{}", if key == policy::RW { "rw" } else { "ro" }), "", true)]});
+            let mut a = json!({"label": add, "note": "System folders and folders with logins or keys are refused.", "fields": [{"name": field, "hint": "~/datasets or /mnt/parts", "secret": false, "value": typed}], "buttons": [btn("Add", &format!("sandbox-add-{}", if key == policy::RW { "rw" } else { "ro" }), "", true)]});
             if let Some(e) = Some((pg.draft)(&format!("{field}.err"))).filter(|e| !e.is_empty()) { a["note"] = json!(e); a["tone"] = json!("bad") }
             r.push(a);
         }
     }
     if !pg.projects.is_empty() {
-        r.push(row("Projects", "A project can have a profile of its own. Default follows the choice above.", vec![]));
+        r.push(row("Projects", "Default follows the profile above.", vec![]));
         for (id, title) in pg.projects {
             let own = Profile::parse(&get(&policy::project_key(id, "profile")));
             let eff = policy::resolve(get, id, pg.home);
             let note = match (own, pg.caps) {
-                (None, _) => format!("Default: {}.", hub.profile.title()),
+                (None, _) => String::new(),
                 (Some(p), Some(c)) => { let st = super::status(&eff, c); format!("Own profile: {}. {}", p.title(), headline(&st)) }
                 (Some(p), None) => format!("Own profile: {}.", p.title()),
             };
             let key = policy::project_key(id, "profile");
             let mut b = vec![btn("Default", "setting", &format!("{key}="), own.is_none())];
             b.extend([Profile::Off, Profile::Workspace, Profile::Strict].iter().map(|p| btn(p.title(), "setting", &format!("{key}={}", p.id()), own == Some(*p))));
-            let mut x = row(title, &note, b); x["project"] = json!(id); if own.is_some() { x["changed"] = json!(true); x["reset"] = json!({"action": "setting", "value": format!("{key}=")}) }
+            let mut x = row(&crate::present::settings::project_name(id, title, pg.projects.iter().map(|p| p.1.as_str())), &note, b); x["project"] = json!(id); if own.is_some() { x["changed"] = json!(true); x["reset"] = json!({"action": "setting", "value": format!("{key}=")}) }
             r.push(x);
         }
     }
@@ -443,7 +443,7 @@ mod tests {
         let at = |name: &str| l.iter().position(|x| x == name).unwrap_or_else(|| panic!("{name} in {l:?}"));
         assert!(at("Network") < at("Extra writable folders") && at("Extra writable folders") < at("/data/sets") && at("~/.ssh") < at("Add a writable folder") && at("Extra readable folders") < at("Projects"));
         assert_eq!(r[at("~/.ssh")]["tone"], "bad", "a stored folder that is refused today is said so, with Remove"); assert_eq!(r[at("~/.ssh")]["buttons"][0]["action"], "sandbox-rm-rw");
-        assert_eq!(r[at("Amp")]["note"], "Default: Strict."); assert!(r[at("Rover")]["note"].as_str().unwrap().starts_with("Own profile: Off. Not sandboxed") && r[at("Rover")]["changed"] == true);
+        assert_eq!(r[at("Amp")]["note"], "", "a project on the hub's profile repeats nothing"); assert!(r[at("Rover")]["note"].as_str().unwrap().starts_with("Own profile: Off. Not sandboxed") && r[at("Rover")]["changed"] == true);
         assert_eq!(r[at("Rover")]["buttons"].as_array().unwrap().len(), 4); assert_eq!(r[at("Amp")]["buttons"][0]["on"], true);
         assert!(at("What this machine can enforce") < at("Bubblewrap") && r[at("Landlock")]["mark"] == "done");
         // off: no network or folder rows (they would change nothing), the machine's findings stay

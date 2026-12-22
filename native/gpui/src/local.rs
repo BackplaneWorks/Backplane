@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
-/* i18n-ok: labels the settings page draws through tr; font names */ pub const THEMES: [(&str, &str); 6] = [("hub", "Follow the hub"), ("dark", "Dark"), ("light", "Light"), ("night", "Night"), ("daylight", "Daylight"), ("warm", "Warm")];
+/* i18n-ok: labels the settings page draws through tr; font names */ pub const THEMES: [(&str, &str); 6] = [("hub", "Hub"), ("dark", "Dark"), ("light", "Light"), ("night", "Night"), ("daylight", "Daylight"), ("warm", "Warm")];
 /// The 3D viewers' background (Mech and 3D board share it): follow the theme, or light, dark, or a colour of the person's own (docs/VIEWER-BACKGROUND.md).
 /* i18n-ok: labels the settings page draws through tr */ pub const VIEWER_BGS: [(&str, &str); 4] = [("auto", "Auto"), ("light", "Light"), ("dark", "Dark"), ("custom", "Custom")];
 /// Which renderer draws the 3D view: Auto keeps light models on integrated graphics and migrates heavy ones to a dedicated GPU when available.

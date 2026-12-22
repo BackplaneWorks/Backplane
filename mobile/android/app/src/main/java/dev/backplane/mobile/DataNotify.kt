@@ -19,7 +19,6 @@ import org.json.JSONObject
 data class PushCategoryDef(
     val key: String,
     val title: () -> String,
-    val note: () -> String,
     val defaultOn: Boolean,
 )
 
@@ -87,12 +86,12 @@ data class PushTestOutcome(
 /** Pure model/helpers for Settings → Notifications (Android), unit-tested in DataNotifyTest. */
 object PushNotifyLogic {
     val categories: List<PushCategoryDef> = listOf(
-        PushCategoryDef("notify.needs", { Msg.push_ui_cat_needs_title }, { Msg.push_ui_cat_needs_note }, true),
-        PushCategoryDef("notify.mailroom", { Msg.push_ui_cat_mailroom_title }, { Msg.push_ui_cat_mailroom_note }, true),
-        PushCategoryDef("notify.turns", { Msg.push_ui_cat_turns_title }, { Msg.push_ui_cat_turns_note }, false),
-        PushCategoryDef("notify.swarm", { Msg.push_ui_cat_swarm_title }, { Msg.push_ui_cat_swarm_note }, true),
-        PushCategoryDef("notify.system", { Msg.push_ui_cat_system_title }, { Msg.push_ui_cat_system_note }, true),
-        PushCategoryDef("notify.reminders", { Msg.push_ui_cat_reminders_title }, { Msg.push_ui_cat_reminders_note }, true),
+        PushCategoryDef("notify.needs", { Msg.push_ui_cat_needs_title }, true),
+        PushCategoryDef("notify.mailroom", { Msg.push_ui_cat_mailroom_title }, true),
+        PushCategoryDef("notify.turns", { Msg.push_ui_cat_turns_title }, false),
+        PushCategoryDef("notify.swarm", { Msg.push_ui_cat_swarm_title }, true),
+        PushCategoryDef("notify.system", { Msg.push_ui_cat_system_title }, true),
+        PushCategoryDef("notify.reminders", { Msg.push_ui_cat_reminders_title }, true),
     )
 
     val timeoutPresets: List<Pair<String, () -> String>> = listOf(
@@ -365,7 +364,6 @@ internal fun NotifySettings(highlighted: Boolean = false) {
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(Msg.push_ui_all_off_title, color = dcs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                Text(Msg.push_ui_all_off_note, color = dcs.onSurfaceVariant, fontSize = 12.sp)
             }
         }
         PushNotifyLogic.categories.forEach { cat ->
@@ -375,10 +373,7 @@ internal fun NotifySettings(highlighted: Boolean = false) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(streamed(cat.title()), color = dcs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text(streamed(cat.note()), color = dcs.onSurfaceVariant, fontSize = 12.sp)
-                }
+                Text(streamed(cat.title()), Modifier.weight(1f), color = dcs.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 Switch(checked = checked, onCheckedChange = { on ->
                     scope.launch { DataNotify.act("setting", "${cat.key}=${if (on) "on" else "off"}") }
                 })
@@ -388,9 +383,8 @@ internal fun NotifySettings(highlighted: Boolean = false) {
         DLine()
 
         // 2. While I'm active on desktop or web
-        SettingsSection("notify.active", Msg.push_ui_sec_active, upper = true)
+        SettingsSection("notify.active", Msg.push_ui_timeout_label, upper = true)
         val curTimeout = PushNotifyLogic.normalizeTimeout(snap.timeoutS)
-        Text(Msg.push_ui_timeout_label, color = dcs.onSurface, fontSize = 13.sp, fontWeight = FontWeight.Medium)
         FlowRow(
             Modifier.testTag("notify.timeout"),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -410,29 +404,21 @@ internal fun NotifySettings(highlighted: Boolean = false) {
         val activeKind = snap.activeSessions.firstOrNull { it.active }?.kind ?: snap.activeSessions.firstOrNull()?.kind ?: "desktop"
         val kindWord = if (activeKind == "web") Msg.push_ui_kind_web else Msg.push_ui_kind_desktop
         val timeoutLbl = PushNotifyLogic.timeoutPresets.firstOrNull { it.first == curTimeout }?.second?.invoke() ?: "${curTimeout}s"
-        val baseLine = if (snap.anyActive && curTimeout != "0") {
-            Msg.push_ui_active_now(kindWord, timeoutLbl)
-        } else {
-            Msg.push_ui_active_none
-        }
-        val fullLine = if (snap.deferredCount > 0) {
-            val inS = snap.nextDeferredInS
-            val defText = if (inS != null && inS > 0) {
-                Msg.push_ui_active_deferred_in(snap.deferredCount, PushNotifyLogic.formatCountdown(inS))
-            } else {
-                Msg.push_ui_active_deferred(snap.deferredCount)
-            }
-            "$baseLine $defText"
-        } else {
-            baseLine
-        }
-        Box(
+        val holding = listOfNotNull(
+            if (snap.anyActive && curTimeout != "0") Msg.push_ui_active_now(kindWord, timeoutLbl) else null,
+            if (snap.deferredCount > 0) {
+                val inS = snap.nextDeferredInS
+                if (inS != null && inS > 0) Msg.push_ui_active_deferred_in(snap.deferredCount, PushNotifyLogic.formatCountdown(inS))
+                else Msg.push_ui_active_deferred(snap.deferredCount)
+            } else null,
+        ).joinToString(" · ")
+        if (holding.isNotEmpty()) Box(
             Modifier
                 .fillMaxWidth()
                 .background(dcs.surfaceVariant, shape)
                 .padding(8.dp),
         ) {
-            DMono(fullLine, dcs.onSurfaceVariant, size = 11, lines = 4)
+            DMono(holding, dcs.onSurfaceVariant, size = 11, lines = 4)
         }
 
         DLine()
