@@ -256,10 +256,24 @@ impl Agents {
         let now = now_s();
         let mut events = Vec::new();
         // Secrets use independent, durable settings instead of AskOpened.
-        for (key, value) in self.hub.settings_with_prefix("secret.ask.").await {
-            if serde_json::from_str::<Value>(&value).is_ok_and(|v| v["thread"] == thread) {
-                events.push(json!({"$":"SettingSet","key":key,"value":"","at":now}));
+        let secret_keys: Vec<String> = match crate::statehost::with_state_of(&self.hub, |st| {
+            if !st.pebble.has_secret_ask(thread) {
+                return Vec::new();
             }
+            st.settings_prefix("secret.ask.")
+                .filter(|(_, value)| !value.is_empty() && serde_json::from_str::<Value>(value).is_ok_and(|v| v["thread"] == thread))
+                .map(|(key, _)| key.clone())
+                .collect()
+        }) {
+            Some(keys) => keys,
+            None => self.hub.settings_with_prefix("secret.ask.").await
+                .into_iter()
+                .filter(|(_, value)| serde_json::from_str::<Value>(value).is_ok_and(|v| v["thread"] == thread))
+                .map(|(key, _)| key)
+                .collect(),
+        };
+        for key in secret_keys {
+            events.push(json!({"$":"SettingSet","key":key,"value":"","at":now}));
         }
         if open.is_empty() {
             if !events.is_empty() {

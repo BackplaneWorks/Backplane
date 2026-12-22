@@ -3,6 +3,7 @@
 //! Reads come from the model (`Model::page`, thread and project metadata) and the policy state; writes are the hub's own RPCs (`project.add`, `thread.create`,
 //! `turn.start`, `ask.answer`, `turn.interrupt`) run as this connection; subscriptions turn committed log lines into
 //! pushes (`thread`, `project`, `entry`, `turn`) for the lists and threads a connection asked for.
+pub(crate) mod asks;
 pub(crate) mod ext;
 pub(crate) mod positional;
 pub(crate) mod link;
@@ -11,6 +12,7 @@ pub mod term;
 pub mod webpolicy;
 pub mod layout;
 pub mod machines;
+pub(crate) use asks::AskIndex;
 /// What a phone hears of a push on its socket (ext.rs `notify_of`).
 pub fn ext_notify(e: &Value) -> Value { ext::notify_of(e) }
 use crate::hub::{Conn, Hub, Out};
@@ -122,35 +124,48 @@ fn pack(v: &Value, json_mode: bool) -> Message { if json_mode { Message::Text(v.
 // ---- reading ----
 /// Every ask still open, for the badge (push).
 pub fn open_ask_total(hub: &Hub) -> u64 { open_ask_counts(hub).values().sum() }
-/// One index per live log. Only a close removes a pending card. Replay streams
-/// bounded batches on first use and reads only the newly committed lines thereafter.
-#[derive(Default)]
-pub(crate) struct AskIndex {
-    upto: usize,
-    open: HashMap<String, (String, usize)>,
-}
 /// (ask, thread, zero-based opening line), oldest first.
 pub(crate) fn open_ask_index(hub: &Hub) -> Vec<(String, String, usize)> {
-    let mut ix = hub.ask_index.lock().unwrap();
-    let n = hub.store.len();
-    if ix.upto > n { *ix = AskIndex::default(); }
-    if ix.upto < n {
-        let _ = hub.store.replay(ix.upto, n, |from, lines| {
-            for (i, l) in lines.iter().enumerate() {
-                if !l.contains("\"Ask") { continue }
-                let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
-                match s(&e, "$") {
-                    "AskOpened" => { ix.open.insert(s(&e, "id").into(), (s(&e, "thread").into(), from + i)); }
-                    "AskClosed" => { ix.open.remove(s(&e, "id")); }
-                    _ => {}
+    let (v, to_save) = {
+        let mut ix = hub.ask_index.lock().unwrap();
+        let n = hub.store.len();
+        if ix.upto > n {
+            *ix = AskIndex::default();
+            ix.loaded = true;
+        } else if ix.upto == 0 && !ix.loaded {
+            ix.loaded = true;
+            if let Some(loaded) = AskIndex::load(&hub.store) {
+                if loaded.upto <= n {
+                    *ix = loaded;
                 }
             }
-            ix.upto = from + lines.len();
-        });
+        }
+        let start_upto = ix.upto;
+        if ix.upto < n {
+            let _ = hub.store.replay(ix.upto, n, |from, lines| ix.fold_batch(from, &lines));
+        }
+        let mut v: Vec<_> = ix.open.iter().map(|(a, (t, at))| (a.clone(), t.clone(), *at)).collect();
+        v.sort_by_key(|x| x.2);
+        let to_save = (ix.upto >= start_upto + asks::COLD_SAVE_LINES).then(|| ix.clone());
+        (v, to_save)
+    };
+    if let Some(snap) = to_save {
+        snap.save(&hub.store);
     }
-    let mut v: Vec<_> = ix.open.iter().map(|(a, (t, at))| (a.clone(), t.clone(), *at)).collect();
-    v.sort_by_key(|x| x.2);
     v
+}
+/// Save `<home>/ckpt/asks.json` off-lock when the index has advanced enough past its last checkpoint.
+pub(crate) fn save_ask_index_if_due(hub: &Hub) -> bool {
+    let snap = {
+        let ix = hub.ask_index.lock().unwrap();
+        (ix.upto > 0 && crate::ckpt::due("asks", ix.upto)).then(|| ix.clone())
+    };
+    if let Some(snap) = snap {
+        snap.save(&hub.store);
+        true
+    } else {
+        false
+    }
 }
 /// The thread of an ask still open.
 pub fn ask_thread(hub: &Hub, ask: &str) -> Option<String> { open_ask_index(hub).into_iter().find(|(a, ..)| a == ask).map(|(_, t, _)| t) }

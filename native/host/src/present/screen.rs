@@ -111,7 +111,7 @@ fn next_cache_id() -> u64 {
 /// `InvariantEntry` and `SnapFields` without deep-cloning 600+ JSON objects on every hit or miss.
 pub struct InvValues {
     pub rooms: Arc<Value>,
-    pub groups_to: Value,
+    pub groups_to: Arc<Value>,
     pub jump: crate::retained::Packed,
 }
 
@@ -281,6 +281,24 @@ impl From<serde_json::Map<String, Value>> for SidebarMap {
     }
 }
 impl SidebarMap {
+    fn from_reusing(fields: serde_json::Map<String, Value>, prev: Option<&SidebarMap>) -> Self {
+        let Some(prev) = prev else { return Self::from(fields) };
+        let mut reused: Vec<(String, crate::retained::Packed)> = Vec::with_capacity(fields.len());
+        let mut fresh = serde_json::Map::new();
+        for (k, v) in fields {
+            if let Some(p) = prev.field(&k) {
+                if p.is_hot() && crate::delta::value_eq_ordered(&p.get_hot(), &v) {
+                    reused.push((k, p.clone()));
+                    continue;
+                }
+            }
+            fresh.insert(k, v);
+        }
+        if !fresh.is_empty() {
+            reused.extend(crate::retained::Packed::from_hot_batch(fresh));
+        }
+        Self(reused)
+    }
     fn field(&self, key: &str) -> Option<&crate::retained::Packed> {
         self.0.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
@@ -304,7 +322,7 @@ pub struct CoreFields {
 }
 
 impl CoreFields {
-    fn from_map(fields: serde_json::Map<String, Value>) -> Self {
+    fn from_map(fields: serde_json::Map<String, Value>, prev: Option<&SidebarMap>) -> Self {
         let first_bot_name = fields.get("bots")
             .and_then(Value::as_array)
             .and_then(|bs| bs.first())
@@ -312,7 +330,7 @@ impl CoreFields {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         let id = NEXT_CORE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Self { id, fields: fields.into(), first_bot_name }
+        Self { id, fields: SidebarMap::from_reusing(fields, prev), first_bot_name }
     }
 }
 
@@ -334,6 +352,7 @@ impl SnapFields {
         fields: serde_json::Map<String, Value>,
         core: Option<Arc<CoreFields>>,
         inv: Option<Arc<InvValues>>,
+        prev: Option<&SidebarMap>,
     ) -> Self {
         let first_bot_name = fields.get("bots")
             .and_then(Value::as_array)
@@ -342,7 +361,7 @@ impl SnapFields {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| core.as_ref().and_then(|c| c.first_bot_name.clone()));
-        Self { id, inv_id, fields: fields.into(), core, inv, first_bot_name, charge: Default::default() }
+        Self { id, inv_id, fields: SidebarMap::from_reusing(fields, prev), core, inv, first_bot_name, charge: Default::default() }
     }
 
     pub(crate) fn same_stream(&self, key: &str, other: &Self) -> bool {
@@ -376,7 +395,7 @@ impl SnapFields {
         if let Some(inv) = &self.inv {
             return match key {
                 "rooms" => Some(crate::retained::PackedRef::Borrowed(inv.rooms.as_ref())),
-                "groupsTo" => Some(crate::retained::PackedRef::Borrowed(&inv.groups_to)),
+                "groupsTo" => Some(crate::retained::PackedRef::Borrowed(inv.groups_to.as_ref())),
                 "jump" => Some(inv.jump.get_hot()),
                 _ => None,
             };
@@ -2535,13 +2554,13 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         let row_key=|kind: &str,qid: &str| -> i128 { row_state(qid).map_or(0,|(s,id)| sidebar::row_key(s,kind,&id)) };
         let link_cands = if un.rows.is_empty() { vec![] } else { link_with_candidates(un.rows) };
         // Pre-scan sparse `project.{pick,icon,color}.*` prefixes once instead of 3*N 100k-entry BTreeMap lookups.
-        let proj_picks: HashMap<&str, &str> = st.settings_prefix("project.pick.")
+        let proj_picks: crate::state::FastMap<&str, &str> = st.settings_prefix("project.pick.")
             .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.pick.").map(|id| (id, v.as_str()))).flatten())
             .collect();
-        let proj_icons: HashMap<&str, &str> = st.settings_prefix("project.icon.")
+        let proj_icons: crate::state::FastMap<&str, &str> = st.settings_prefix("project.icon.")
             .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.icon.").map(|id| (id, v.as_str()))).flatten())
             .collect();
-        let proj_colors: HashMap<&str, &str> = st.settings_prefix("project.color.")
+        let proj_colors: crate::state::FastMap<&str, &str> = st.settings_prefix("project.color.")
             .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("project.color.").map(|id| (id, v.as_str()))).flatten())
             .collect();
         let mut kbuf = String::with_capacity(48);
@@ -2635,7 +2654,7 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                     (
                         if zero_clone_inv { Value::Null } else { (*e.values.rooms).clone() },
                         Some(Arc::clone(&e.values.rooms)),
-                        Some(e.values.groups_to.clone()),
+                        Some((*e.values.groups_to).clone()),
                         if jump_ok { Some(e.values.jump.get().into_owned()) } else { None },
                         if jump_ok { e.id } else { 0 },
                         if jump_ok && query.is_empty() { Some(Arc::clone(&e.values)) } else { None },
@@ -2878,14 +2897,20 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                           (p, vu)
                       }
                   };
+                  let prev_groups_to: Option<Arc<Value>> = cm.lock().ok()
+                      .and_then(|guard| guard.invariant.as_ref().map(|e| Arc::clone(&e.values.groups_to)));
                   let new_id = next_cache_id();
                   if zero_clone_inv {
-                      // Zero-clone path: share `rooms` `Arc<Value>` and move `jump` and `groupsTo` directly into shared `Arc<InvValues>`.
+                      // Zero-clone path: share `rooms` and unchanged `groupsTo` `Arc<Value>` and move `jump` directly into shared `Arc<InvValues>`.
                       let rooms_shared = rooms_arc.unwrap_or_else(|| {
                           let raw = shown.as_object_mut().and_then(|sm| sm.get_mut("rooms")).map(|slot| std::mem::replace(slot, Value::Null)).unwrap_or(Value::Null);
                           Arc::new(raw)
                       });
-                      let inv_vals = Arc::new(InvValues { rooms: rooms_shared, groups_to: groups_to_val, jump: jump_packed });
+                      let groups_shared = match prev_groups_to {
+                          Some(prev) if crate::delta::value_eq_ordered(prev.as_ref(), &groups_to_val) => prev,
+                          _ => Arc::new(groups_to_val),
+                      };
+                      let inv_vals = Arc::new(InvValues { rooms: rooms_shared, groups_to: groups_shared, jump: jump_packed });
                       let entry = Arc::new(InvariantEntry {
                           id: new_id,
                           key: ik,
@@ -2901,9 +2926,13 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                       shown["groupsTo"] = Value::Null;
                   } else {
                       let rooms_shared = rooms_arc.unwrap_or_else(|| Arc::new(rooms_for_cache.unwrap_or(Value::Null)));
+                      let groups_shared = match prev_groups_to {
+                          Some(prev) if crate::delta::value_eq_ordered(prev.as_ref(), &groups_to_val) => prev,
+                          _ => Arc::new(groups_to_val.clone()),
+                      };
                       let inv_vals = Arc::new(InvValues {
                           rooms: rooms_shared,
-                          groups_to: groups_to_val.clone(),
+                          groups_to: groups_shared,
                           jump: jump_packed,
                       });
                       let entry = Arc::new(InvariantEntry {
@@ -3031,7 +3060,9 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                             }
                         }
                     }
-                    let cf = Arc::new(CoreFields::from_map(core_map));
+                    let prev_core: Option<Arc<CoreFields>> = cm.lock().ok()
+                        .and_then(|guard| guard.core.last().map(|c| Arc::clone(&c.fields)));
+                    let cf = Arc::new(CoreFields::from_map(core_map, prev_core.as_deref().map(|c| &c.fields)));
                     let core_entry = Arc::new(SidebarCore {
                         valid_from: now_s,
                         valid_until,
@@ -3096,7 +3127,16 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                     }
                 }
             }
-            let snap_fields = Arc::new(SnapFields::from_map(new_snap_id, inv_id, fields, shared_core, shared_inv));
+            let prev_snap: Option<Arc<SnapFields>> = cm.lock().ok()
+                .and_then(|guard| guard.sidebar.last().map(|s| Arc::clone(&s.fields)));
+            let snap_fields = Arc::new(SnapFields::from_map(
+                new_snap_id,
+                inv_id,
+                fields,
+                shared_core,
+                shared_inv,
+                prev_snap.as_deref().map(|s| &s.fields),
+            ));
             let snap = Arc::new(SidebarSnap {
                 bytes: snap_fields.bytes() + crate::json_budget::weight(&ns_local)
                     + project_page_base.as_ref().map_or(0, |(_, page)| crate::json_budget::weight(page)),

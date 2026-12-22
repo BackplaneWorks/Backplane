@@ -736,6 +736,16 @@ impl Packed {
         self.same_stream(other)
     }
 
+    /// True while this value is already materialized in memory (`Small`, live `Pending`, or `HOT_PACKED`).
+    #[inline]
+    pub fn is_hot(&self) -> bool {
+        match self {
+            Self::Small(_) => true,
+            Self::Deflated(data, ..) => hot_packed_contains(data),
+            Self::Pending(d) => d.is_hot(),
+        }
+    }
+
     pub fn from_ref(value: &serde_json::Value) -> Self {
         Self::pack(value).unwrap_or_else(|| Self::Small(value.clone()))
     }

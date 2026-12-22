@@ -1653,6 +1653,8 @@ impl PebbleIndex {
     #[inline]
     pub fn has_any_provider_resume(&self) -> bool { !self.provider_resume.is_empty() }
     #[inline]
+    pub fn provider_resume_threads(&self) -> impl Iterator<Item = &String> { self.provider_resume.iter() }
+    #[inline]
     pub fn has_any_pagehost(&self) -> bool { !self.pagehost.is_empty() }
     #[inline]
     pub fn has_any_active_bg(&self) -> bool { !self.active_bg.is_empty() }

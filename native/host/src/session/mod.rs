@@ -2311,7 +2311,7 @@ mod read_tests {
             (core, snap)
         };
         let jump_arr = Value::Array((0..200).map(|i| json!({"id": format!("t-{i}"), "label": format!("Jump target {i}"), "project": format!("p-{}", i % 40)})).collect());
-        let inv = Arc::new(InvValues { rooms: Arc::new(json!([])), groups_to: json!({}), jump: Packed::from(jump_arr) });
+        let inv = Arc::new(InvValues { rooms: Arc::new(json!([])), groups_to: Arc::new(json!({})), jump: Packed::from(jump_arr) });
         let make_snap = |id: u64, rev: usize| -> Arc<SnapFields> {
             let (cm, sm) = make_sidebar_map(rev);
             let core = Arc::new(CoreFields { id, fields: SidebarMap::from(cm), first_bot_name: None });

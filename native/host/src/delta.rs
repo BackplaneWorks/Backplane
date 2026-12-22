@@ -43,6 +43,26 @@ pub(crate) fn row_keys(rows: &[Value]) -> Option<Vec<u64>> {
 }
 fn same_keys(a: &serde_json::Map<String, Value>, b: &serde_json::Map<String, Value>) -> bool { a.len() == b.len() && a.keys().zip(b.keys()).all(|(x, y)| x == y) }
 
+/// Exact structural equality including object key order (required because `serde_json`
+/// uses `preserve_order` whose `PartialEq` ignores key order while `delta` requires it).
+pub(crate) fn value_eq_ordered(a: &Value, b: &Value) -> bool {
+    if std::ptr::eq(a, b) { return true; }
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Number(x), Value::Number(y)) => x == y,
+        (Value::String(x), Value::String(y)) => x == y,
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| value_eq_ordered(u, v))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter().zip(y.iter()).all(|((ka, va), (kb, vb))| ka == kb && value_eq_ordered(va, vb))
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum StepRef<'a> { Key(&'a str), At(usize) }
 
@@ -62,7 +82,7 @@ fn extract_unique_idents_iter<'a>(len: usize, iter: impl Iterator<Item = &'a Val
             ids.push(id);
         }
     } else {
-        let mut seen: std::collections::HashSet<(u8, &'a str)> = std::collections::HashSet::with_capacity(len);
+        let mut seen: crate::state::FastSet<(u8, &'a str)> = crate::state::FastSet::with_capacity_and_hasher(len, Default::default());
         for v in iter {
             let id = ident_ref(v)?;
             if !seen.insert(id) { return None; }
@@ -143,7 +163,7 @@ fn diff_virtual_arrays<'a>(
         *fuel = fuel_mark;
     }
     if let Some(new_ids) = extract_unique_idents_iter(b.len(), b.iter()) {
-        let mut old_pos: std::collections::HashMap<(u8, &str), usize> = std::collections::HashMap::with_capacity(a.len());
+        let mut old_pos: crate::state::FastMap<(u8, &str), usize> = crate::state::FastMap::with_capacity_and_hasher(a.len(), Default::default());
         for (i, v) in a.iter().enumerate() {
             if let Some(id) = ident_ref(v) { old_pos.entry(id).or_insert(i); }
         }
@@ -462,6 +482,40 @@ fn diff_plain<'a>(
                         matched = false;
                         break;
                     }
+                    if *fuel == 0 { return false }
+                    *fuel -= 1;
+                    if std::ptr::eq(x, y) {
+                        continue;
+                    }
+                    match (x, y) {
+                        (Value::Null, Value::Null) => continue,
+                        (Value::Bool(u), Value::Bool(v)) => {
+                            if u != v {
+                                at.push(StepRef::Key(ka.as_str()));
+                                ops.push(Op::Set(materialize_path(at), y.clone()));
+                                at.pop();
+                            }
+                            continue;
+                        }
+                        (Value::Number(u), Value::Number(v)) => {
+                            if u != v {
+                                at.push(StepRef::Key(ka.as_str()));
+                                ops.push(Op::Set(materialize_path(at), y.clone()));
+                                at.pop();
+                            }
+                            continue;
+                        }
+                        (Value::String(u), Value::String(v)) => {
+                            if u != v {
+                                at.push(StepRef::Key(ka.as_str()));
+                                ops.push(Op::Set(materialize_path(at), y.clone()));
+                                at.pop();
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    *fuel += 1;
                     at.push(StepRef::Key(ka.as_str()));
                     if !diff_plain(x, y, at, ops, fuel) { return false }
                     at.pop();
@@ -477,6 +531,9 @@ fn diff_plain<'a>(
             true
         }
         (Value::Array(a), Value::Array(b)) => {
+            if a.is_empty() && b.is_empty() {
+                return true;
+            }
             if a.len() == b.len() {
                 let ops_mark = ops.len();
                 let fuel_mark = *fuel;
@@ -486,6 +543,40 @@ fn diff_plain<'a>(
                         same_idents = false;
                         break;
                     }
+                    if *fuel == 0 { return false }
+                    *fuel -= 1;
+                    if std::ptr::eq(x, y) {
+                        continue;
+                    }
+                    match (x, y) {
+                        (Value::Null, Value::Null) => continue,
+                        (Value::Bool(u), Value::Bool(v)) => {
+                            if u != v {
+                                at.push(StepRef::At(i));
+                                ops.push(Op::Set(materialize_path(at), y.clone()));
+                                at.pop();
+                            }
+                            continue;
+                        }
+                        (Value::Number(u), Value::Number(v)) => {
+                            if u != v {
+                                at.push(StepRef::At(i));
+                                ops.push(Op::Set(materialize_path(at), y.clone()));
+                                at.pop();
+                            }
+                            continue;
+                        }
+                        (Value::String(u), Value::String(v)) => {
+                            if u != v {
+                                at.push(StepRef::At(i));
+                                ops.push(Op::Set(materialize_path(at), y.clone()));
+                                at.pop();
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    *fuel += 1;
                     at.push(StepRef::At(i));
                     if !diff_plain(x, y, at, ops, fuel) { return false }
                     at.pop();
@@ -497,7 +588,7 @@ fn diff_plain<'a>(
                 *fuel = fuel_mark;
             }
             if let Some(new_ids) = extract_unique_idents(b) {
-                let mut old_pos: std::collections::HashMap<(u8, &str), usize> = std::collections::HashMap::with_capacity(a.len());
+                let mut old_pos: crate::state::FastMap<(u8, &str), usize> = crate::state::FastMap::with_capacity_and_hasher(a.len(), Default::default());
                 for (i, v) in a.iter().enumerate() {
                     if let Some(id) = ident_ref(v) { old_pos.entry(id).or_insert(i); }
                 }
@@ -1543,12 +1634,12 @@ mod tests {
         ]));
         let inv1 = Arc::new(InvValues {
             rooms: Arc::clone(&rooms_arc),
-            groups_to: json!([]),
+            groups_to: Arc::new(json!([])),
             jump: json!([{"id": "p1", "label": "Proj 1"}]).into(),
         });
         let inv2 = Arc::new(InvValues {
             rooms: Arc::clone(&rooms_arc), // same Arc<Value> across sidebar_rev miss!
-            groups_to: json!([]),
+            groups_to: Arc::new(json!([])),
             jump: json!([{"id": "p1", "label": "Proj 1"}, {"id": "p2", "label": "Proj 2"}]).into(),
         });
         let snap1 = SnapFields { charge: Default::default(), id: 1, inv_id: 10, fields: serde_json::Map::new().into(), core: None, inv: Some(inv1), first_bot_name: None };
@@ -1700,5 +1791,99 @@ mod tests {
                 assert_eq!(ops_v, ops_p, "fuel={start_fuel}: ops must match");
             }
         }
+    }
+
+    #[test]
+    fn value_eq_ordered_respects_key_order_and_sidebar_miss_diff_bench() {
+        // 1. Key-order sensitivity check (serde_json preserve_order ignores key order in PartialEq)
+        let a: Value = serde_json::from_str(r#"{"a":1,"b":2}"#).unwrap();
+        let b: Value = serde_json::from_str(r#"{"b":2,"a":1}"#).unwrap();
+        assert_eq!(a, b);
+        assert!(!value_eq_ordered(&a, &b), "value_eq_ordered must detect different object key order");
+        assert!(value_eq_ordered(&a, &a.clone()));
+
+        // 2. Realistic 106-project + 1000-jump sidebar miss diff parity & timing
+        use crate::present::screen::{InvValues, SnapFields};
+        use crate::retained::Packed;
+        use std::sync::Arc;
+
+        let make_projects = |bump_idx: usize, rev: u64| -> Value {
+            let mut projs = Vec::with_capacity(106);
+            for i in 0..106 {
+                let idx = if i == 0 { bump_idx } else if i <= bump_idx { i - 1 } else { i };
+                let rows: Vec<Value> = (0..6)
+                    .map(|r| json!({
+                        "id": format!("t-{idx}-{r}"),
+                        "title": format!("Thread {idx}-{r}"),
+                        "ago": if idx == bump_idx && r == 0 { format!("{rev}s") } else { "2h".to_string() },
+                        "busy": idx == bump_idx && r == 0,
+                        "unread": false,
+                    }))
+                    .collect();
+                projs.push(json!({
+                    "id": format!("p-{idx:03}"),
+                    "name": format!("Project {idx}"),
+                    "icon": "code",
+                    "color": "blue",
+                    "closed": idx >= 8,
+                    "active": rows,
+                }));
+            }
+            Value::Array(projs)
+        };
+        let make_jump = |rev: u64| -> Value {
+            Value::Array(
+                (0..1000)
+                    .map(|i| json!({
+                        "id": format!("j-{i:04}"),
+                        "title": format!("Jump item {i}"),
+                        "project": format!("Project {}", i % 106),
+                        "ago": if i == 0 { format!("{rev}s") } else { "3h".to_string() },
+                    }))
+                    .collect(),
+            )
+        };
+        let groups_arc = Arc::new(Value::Array((0..40).map(|i| json!({"id": format!("g-{i}"), "name": format!("Group {i}")})).collect()));
+        let rooms_arc = Arc::new(Value::Array((0..12).map(|i| json!({"id": format!("r-{i}"), "name": format!("Room {i}")})).collect()));
+        let bots_val = Value::Array((0..5).map(|i| json!({"id": format!("b-{i}"), "name": format!("Bot {i}"), "mood": "ok"})).collect());
+        let tabs_val = json!([{"id":"focus","n":3},{"id":"projects","n":106},{"id":"crew","n":5}]);
+
+        let old_p = make_projects(0, 1);
+        let new_p = make_projects(5, 2);
+        let old_j = make_jump(1);
+        let new_j = make_jump(2);
+
+        let mut old_m = serde_json::Map::new();
+        old_m.insert("projects".into(), old_p.clone());
+        old_m.insert("bots".into(), bots_val.clone());
+        old_m.insert("sideTabs".into(), tabs_val.clone());
+        let mut new_m = serde_json::Map::new();
+        new_m.insert("projects".into(), new_p.clone());
+        new_m.insert("bots".into(), bots_val.clone());
+        new_m.insert("sideTabs".into(), tabs_val.clone());
+
+        let old_inv = Arc::new(InvValues { rooms: Arc::clone(&rooms_arc), groups_to: Arc::clone(&groups_arc), jump: Packed::from_hot(old_j.clone()) });
+        let new_inv = Arc::new(InvValues { rooms: Arc::clone(&rooms_arc), groups_to: Arc::clone(&groups_arc), jump: Packed::from_hot(new_j.clone()) });
+        let old_snap = SnapFields { charge: Default::default(), id: 1, inv_id: 1, fields: old_m.into(), core: None, inv: Some(old_inv), first_bot_name: None };
+        let new_snap = SnapFields { charge: Default::default(), id: 2, inv_id: 2, fields: new_m.into(), core: None, inv: Some(new_inv), first_bot_name: None };
+
+        let old_body = json!({"shown": {"projects": null, "bots": null, "sideTabs": null, "rooms": null, "groupsTo": null, "jump": null}});
+        let new_body = old_body.clone();
+        let old_full = json!({"shown": {"projects": old_p, "bots": bots_val, "sideTabs": tabs_val, "rooms": *rooms_arc, "groupsTo": *groups_arc, "jump": old_j}});
+        let new_full = json!({"shown": {"projects": new_p, "bots": bots_val, "sideTabs": tabs_val, "rooms": *rooms_arc, "groupsTo": *groups_arc, "jump": new_j}});
+
+        let ctx = SnapDiffCtx { old_snap: Some(&old_snap), new_snap: Some(&new_snap), ..Default::default() };
+        let ops_snap = diff_with_snaps(&old_body, &new_body, &ctx).unwrap();
+        let ops_full = diff(&old_full, &new_full).unwrap();
+        assert_eq!(ops_snap, ops_full, "SnapFields diff must match full diff bit-for-bit");
+        assert_eq!(apply(&ops_snap, &old_full), new_full, "applied ops must reconstruct new body exactly");
+
+        let iters = 20;
+        let t0 = std::time::Instant::now();
+        for _ in 0..iters {
+            let _ = std::hint::black_box(diff_with_snaps(&old_body, &new_body, &ctx).unwrap());
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!("VIEW_DELTA_BENCH (106 projects + 1000 jump, sidebar miss): {ms:.3}ms/diff");
     }
 }

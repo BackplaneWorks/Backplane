@@ -151,7 +151,23 @@ pub fn start(hub: Arc<Hub>, agents: Option<Arc<crate::agents::Agents>>) {
     // Accounts.created for every writer: a new or forked thread freezes its account binding (settings/binding.rs)
     let bindings = binding::Bindings::new();
     hub.register_transform(bindings.clone()); hub.register_observer(bindings.clone());
-    { let (h, b) = (hub.clone(), bindings); tokio::spawn(async move { b.seed(&h).await }); }
+    {
+        let (h, b) = (hub.clone(), bindings);
+        tokio::spawn(async move {
+            // In main.rs, `statehost::start_with` runs right after `settings::start` + `commands::start`.
+            // Wait briefly for `policy_of(&h)` to register so `Bindings::seed` reads in-memory State
+            // instead of scanning all `account.thread.*` keys from archived zstd segments.
+            if !cfg!(test) {
+                for _ in 0..100 {
+                    if crate::statehost::policy_of(&h).is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            }
+            b.seed(&h).await;
+        });
+    }
     hub.register_ticker(Arc::new(driver::ResumeTicker));
     hub.register_rpc(Arc::new(misc::SettingsMisc));
     crate::update::svc::install(&hub);

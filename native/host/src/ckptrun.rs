@@ -50,6 +50,7 @@ fn round(hub: &crate::hub::Hub) -> bool {
         }
     }
     if crate::statehost::refresh_state(&hub.store, 5_000) { wrote = true; }
+    if crate::data::save_ask_index_if_due(hub) { wrote = true; }
     run_savers(&hub.store);
     let compact_allowed = !crate::store::CompactConfig::disabled_by_env()
         && (!crate::copy::on() || std::env::var("BACKPLANE_COMPACT_ON_COPY").as_deref() == Ok("1"));
