@@ -50,7 +50,8 @@ import {
   renderSilentAutoUpdateSection,
   type FleetUpdateSnapshot,
 } from "./fleet-update";
-import type { HomeInfo } from "./ws";
+import { fleetLineText } from "./sidebar";
+import type { FleetInfo, HomeInfo } from "./ws";
 import { AccountsPanel } from "./accounts";
 import type { ActParams } from "./accounts-model";
 import { renderPermissionsGrants, type PersonalApprovalGrantView } from "./permissions-grants";
@@ -204,6 +205,8 @@ export interface SettingsCallbacks {
   machineSetup?: MachineSetupApi;
   onGetHome?: () => HomeInfo | null;
   /** The name of the machine this browser talks to (the hub's own). */
+  /** The fleet's versions (`hello.fleet`, `fleet` pushes). */
+  onGetFleet?: () => FleetInfo | null;
   onGetHubName?: () => string;
   onGetNoProvider?: () => NoProviderNotice | null;
   onGetHostEditor?: () => Promise<string | null>;
@@ -654,10 +657,11 @@ export class SettingsModal {
     }
   }
 
-  public async open(page?: SettingsPageId | string): Promise<void> {
+  public async open(page?: SettingsPageId | string, row?: string): Promise<void> {
     this.openState = true;
     this.cb.onOpenChange?.(true);
     if (page) this.activePage = canonSettingsPage(page);
+    if (row) this.pendingScrollRow = row;
     this.backdrop.classList.remove("bp-hidden");
     this.render();
     void this.loadDevices();
@@ -1156,7 +1160,10 @@ export class SettingsModal {
         frag.append(row);
         break;
       }
-      case "machines":
+      case "machines": {
+        // which machines are on which version, in one line
+        const versions = fleetLineText(this.cb.onGetFleet?.());
+        if (versions) frag.append(mkEl("div", "bp-fleet-line" + (this.cb.onGetFleet?.()?.tone === "attention" ? " bp-warn" : ""), versions, "fleet-line"));
         frag.append(
           renderFleetUpdateCard(this.fleetUpdate, this.fleetOptimistic, {
             onStart: (machines, providers, retryFailed) => { void this.startFleetUpdate(machines, providers, retryFailed); },
@@ -1167,6 +1174,7 @@ export class SettingsModal {
         this.appendGroupHeading(frag, "Devices & browser");
         this.renderDevicesPage(frag);
         break;
+      }
       case "about":
         this.renderAboutPage(frag);
         break;

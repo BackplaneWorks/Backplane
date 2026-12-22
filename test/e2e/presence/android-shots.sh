@@ -16,8 +16,7 @@
 # android-<state>.presence.json, what hub A says its clients draw. A raw `presence.` key or the word "Boat" in a screen's texts fails the run.
 # The fleet bar (the line under the presence line: which version the machines are on; none for one machine) is written under each screen's
 # texts: `# fleet bar:` what the screen holds, `# hub fleet:` what hub A's hello makes it in that language (android-fleet.py), with
-# `(calm)` after a line the hub marks calm. The list draws the hub's line unless it is calm (then no bar); Settings > Home machine draws it
-# always. A raw `fleet.` key, a `{` in the bar, or one of those two screens not holding what the hub's line asks for fails the run.
+# `(calm)` after a line the hub marks calm. The list never draws it; Settings > Home machine always does. A raw `fleet.` key, a `{` in the bar, or one of those two screens not holding what the hub's line asks for fails the run.
 # The second-machine prompt (state `prompt`, not in the default list): see ask() below. The Cloud VM's price on Settings > Machines (state
 # `cost`): see cost(). One button for one move in Settings (state `onemove`): see onemove(). Whether the bot may run builds and tools on a
 # paired machine, on Settings > Machines, and the press that changes it (state `tools`): see tools().
@@ -72,8 +71,7 @@ hub_fleet() { grep '^{' "$W/rig.out" | fleet hub 2>/dev/null; }
 # pic F: the picture F.png and the screen's texts F.txt, taken together
 pic() { $E adb exec-out screencap -p > "$1.png"; texts > "$1.txt"; }
 # under a screen's texts F.txt (language LANG): the fleet bar it holds and what the hub says it is; 1 on a raw key or a brace in it, and
-# when the screen does not hold what the hub's line asks of it: WHERE = list (the bar under the presence line): the hub's line, none while
-# it is calm; WHERE = settings (Settings > Home machine): the hub's line, calm or not
+# when the screen does not hold what the hub's line asks of it: WHERE = list: no fleet line at all; WHERE = settings (Settings > Home machine): the hub's line, calm or not
 fleet_note() {   # fleet_note F LANG [list|settings]
   local f=$1 bar want calm= r=0 j
   j=$(hub_fleet)
@@ -82,8 +80,7 @@ fleet_note() {   # fleet_note F LANG [list|settings]
   if grep -n -E 'fleet\.[a-z]' "$f.txt"; then echo "FAIL $f.txt: a raw fleet key"; r=1; fi
   case "$bar" in *"{"*) echo "FAIL $f.txt: a brace in the fleet bar: $bar"; r=1 ;; esac
   if [ "${3:-}" = list ]; then
-    if [ -n "$calm" ]; then [ -z "$bar" ] || { echo "FAIL $f.txt: the list draws the calm line \"$bar\" (it belongs in Settings alone)"; r=1; }
-    elif [ "$bar" != "$want" ]; then echo "FAIL $f.txt: the fleet bar is \"$bar\", the hub says \"$want\""; r=1; fi
+    [ -z "$bar" ] || { echo "FAIL $f.txt: the list draws the fleet line \"$bar\" (it belongs in Settings alone)"; r=1; }
   elif [ "${3:-}" = settings ] && [ "$bar" != "$want" ]; then echo "FAIL $f.txt: Settings > Home machine holds \"$bar\", the hub says \"$want\""; r=1; fi
   printf '# fleet bar: %s\n# hub fleet: %s%s\n' "${bar:-(none)}" "${want:-(none)}" "${calm:+ (calm)}" >> "$f.txt"
   echo "fleet $(basename "$f"): ${bar:-(none)} | hub: ${want:-(none)}${calm:+ (calm)}"

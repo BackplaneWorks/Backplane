@@ -615,7 +615,7 @@ const SKIP_SELECTOR = "input, textarea, [contenteditable=''], [contenteditable='
 const MASKED_ATTRS = ["title", "aria-label", "aria-description", "alt", "placeholder", "data-tooltip", "href"] as const;
 /** Explicit project/group slots (sidebar names, breadcrumb, palette place): a whole label that is a project's name, even a
  * generic or short one, becomes "Project N" here, as the desktop's `project_shown` does; elsewhere only prose matching applies. */
-const MACHINE_SLOT = '.bp-crew-row-machine, [data-testid="machines-machine"] .bp-settings-row-title, .bp-machine-terminal header strong';
+const MACHINE_SLOT = '.bp-crew-row-machine, .bp-row-machine, .bp-machine-menu [title], .bp-machine-menu [role="menuitemradio"] .bp-machine-name, [data-testid="machines-machine"] .bp-settings-row-title, .bp-machine-terminal header strong';
 const SLOT_SELECTOR = ".bp-proj-name, .bp-folder-name, .bp-sec-title, .bp-wait-proj-name, .bp-crumb-proj, .bp-palette-place, [data-mask-slot]";
 
 /**

@@ -7,7 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The fleet bar's lines (docs/PHONE-DATA.md, Fleet): every key the hub can send has words here in each language, with every value in
+/** The fleet line of Settings, Machines (docs/PHONE-DATA.md, Fleet): every key the hub can send has words here in each language, with every value in
  *  place; a line whose value did not come, or a key this build does not know, draws nothing. */
 class FleetLineTest {
     @After fun reset() { Tr.fixed = null }
@@ -38,13 +38,11 @@ class FleetLineTest {
         val f = parseFleet(o)!!
         Tr.fixed = "en"
         assertTrue(f.calm); assertEquals("2 of 2 machines on 0.18.2", f.line()!!.first)
-        assertNull(f.bannerLine())
 
         val legacy = parseFleet(org.json.JSONObject("""{"label_key":"fleet.current","tone":"neutral","args":[{"k":"current","v":2},{"k":"total","v":2},{"k":"version","v":"0.18.2"}]}"""))!!
         assertTrue(legacy.calm)
-        assertNull(legacy.bannerLine())
 
         val rolling = parseFleet(org.json.JSONObject("""{"label_key":"fleet.rolling","tone":"neutral","calm":false,"args":[{"k":"current","v":1},{"k":"total","v":2},{"k":"version","v":"0.18.2"},{"k":"next","v":"Laptop"}]}"""))!!
-        assertEquals("1 of 2 machines on 0.18.2 \u00b7 Laptop is on an older version", rolling.bannerLine()!!.first)
+        assertEquals("1 of 2 machines on 0.18.2 \u00b7 Laptop is on an older version", rolling.line()!!.first)
     }
 }

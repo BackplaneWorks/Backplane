@@ -891,7 +891,7 @@ object DataClient {
     suspend fun loadSections() {
         if (!has("sections")) return
         if (sectionsOpen.isEmpty()) sectionsOpen = prefs().getStringSet("sections.open", emptySet())?.toSet() ?: emptySet()
-        val r = runCatching { call("sidebar.sections", JSONObject().put("open", openArr())) }.getOrNull() ?: return
+        val r = runCatching { call("sidebar.sections", machineQ(JSONObject().put("open", openArr()))) }.getOrNull() ?: return
         sectionsJson = r.optJSONArray("sections"); groupsToJson = r.optJSONArray("groupsTo")
         sideTabsJson = r.optJSONArray("tabs") ?: r.optJSONArray("sideTabs")
         sections = DSection.list(sectionsJson); groupsTo = DSection.groups(groupsToJson)
@@ -1040,7 +1040,7 @@ object DataClient {
     /** The machine switcher (docs/PHONE-DATA.md, Your machines): the chips the hub sends with the lists (none with no linked machine), and the one in force. */
     var chips by mutableStateOf<List<DChip>>(emptyList()); private set
     var machine by mutableStateOf(""); private set
-    fun pickMachine(v: String) { if (v == machine) return; machine = v; scope.launch { refresh() } }
+    fun pickMachine(v: String) { if (v == machine) return; machine = v; needsSoundTracker.reset(); scope.launch { refresh() } }
     private fun machineQ(q: JSONObject) = q.also { if (machine.isNotEmpty()) it.put("machine", machine) }
     private fun chipsOf(r: JSONObject) { if (r.has("machines")) { chips = parseChips(r.optJSONArray("machines")); chips.firstOrNull { it.on }?.let { if (it.value != machine) machine = it.value } } }
     private suspend fun loadProjects(g: Int) {

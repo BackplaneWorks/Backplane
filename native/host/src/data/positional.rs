@@ -64,14 +64,10 @@ impl Project {
             let Some((host, name)) = input.split_once('~') else {
                 return false;
             };
-            if ![
-                self.machine.clone(),
-                slug(&self.machine),
-                crate::mirror::short_name(&self.machine),
-                far::link(&self.id),
-            ]
-            .iter()
-            .any(|n| n.eq_ignore_ascii_case(host))
+            if !crate::machine_label::answers_to(&self.machine, host)
+                && ![slug(&self.machine), far::link(&self.id)]
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(host))
             {
                 return false;
             }
@@ -505,6 +501,12 @@ mod tests {
         for q in ["L~p2", "lab-box~open-3d-scanner", "Lab Box~p2"] {
             assert_eq!(resolve(&ps, q).unwrap().id, "L~p2")
         }
+        // a machine answers to its host name and to the label the sidebar gives it
+        let fleet = [p("M~p4", "alex-cloud-hub.tail.ts.net", "")];
+        for q in ["alex-cloud-hub~p4", "cloud-hub~open-3d-scanner", "M~p4"] {
+            assert_eq!(resolve(&fleet, q).unwrap().id, "M~p4")
+        }
+        assert!(resolve(&fleet, "A~p4").is_err(), "an initial names no machine");
         let mut rows = project_rows(&ps, "o3s");
         edits(&mut rows, true);
         assert_eq!(rows[0]["insert"], "\"Open 3D Scanner\" ");

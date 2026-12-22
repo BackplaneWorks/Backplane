@@ -137,6 +137,7 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
     let settled_n = p["settled"].as_u64().map_or(25, |n| (n as usize).clamp(1, 200));
     let mut sec_q = json!({});
     if p.get("open").is_some_and(Value::is_array) { sec_q["open"] = p["open"].clone(); }
+    if p["machine"].as_str().is_some_and(|m| !m.is_empty()) { sec_q["machine"] = p["machine"].clone(); }
     let open_hash = part_hash(&json!([sec_q, settled_n]));
     let cur_seq = hub.store.len() as u64;
     if hub.far().is_none()

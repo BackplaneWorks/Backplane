@@ -1228,8 +1228,8 @@ impl Recent {
                 FAR_ORIGINS.with(|o|*o.borrow_mut()=far.iter().flat_map(|(_,f)|f.projects.keys()).map(|id|(id.clone(),m.origin(id))).collect());
             }
             SECTION_HUB.with(|h|*h.borrow_mut()=Arc::downgrade(&_hub));
-            let marks: HashMap<String,Value>=far.iter().map(|(n,_)|(n.clone(),m.mark(n))).collect();
             let here=m.here();
+            let marks: HashMap<String,Value>=far.iter().map(|(n,_)|n).chain([&here]).map(|n|(n.clone(),m.mark(n))).collect();
             let env = ViewEnv {
                 cache: Some(&self.cache),
                 world_key: Some(&world_key),
@@ -1445,6 +1445,7 @@ fn merged_list_with_reg<'a>(st: &'a State, far: &[(String, &'a State)], m: &crat
     let away = |n: &str| away_map.get(n).copied().unwrap_or_else(|| m.mark(n)["away"] == true);
     let mut list = super::merged::merged_projects_in(st, far, &away, &|id| m.origin(id), &|id| m.rel(id), &here, reg, &local_origin, &local_rel);
     crate::mirror::live_chips_all(m, &mut list); // (a linked machine whose history has not come yet is on, not off)
+    m.label_chips(&mut list);
     list
 }
 fn join_full_with_merged_reg<'a>(st: &'a State, far: &[(String, &'a State)], m: &crate::mirror::Mirrors, reg: &[super::merged::RegProject]) -> (super::merged::Join, Vec<super::merged::MergedProject<'a>>) {
@@ -1457,7 +1458,7 @@ fn join_full_with_merged_reg<'a>(st: &'a State, far: &[(String, &'a State)], m: 
 /// The machine switcher over the sidebar, when machines are linked: every machine, this one, then each linked one (an away one says so).
 /// `value` is what `side-machine` takes; `on` the one in force.
 pub fn machine_switch(far: &[(String,&State)],un: &Unified,pick: &str) -> Value {
-    let here=if un.here.is_empty() { "This machine".to_string() } else { crate::mirror::short_name(un.here) };
+    let here=if un.here.is_empty() { "This machine".to_string() } else { text(&un.mark(un.here),"short").to_string() };
     let mut v=vec![json!({"value":"","label":"All","on":pick.is_empty(),"away":false,"hint":"Every machine"}),
                    json!({"value":"@here","label":here,"on":pick=="@here","away":false,"hint":"This machine"})];
     for (n,_) in far { let m=un.mark(n); let away=m["away"].as_bool().unwrap_or(false);
@@ -1467,7 +1468,7 @@ pub fn machine_switch(far: &[(String,&State)],un: &Unified,pick: &str) -> Value 
 /// A project of this machine that is also on linked machines: where its New thread can start, this machine first (`value` is the
 /// project id `new-thread` takes there). An away machine's is offered too, and says so: the request waits for that machine's answer.
 pub fn new_on<'a>(local: &str,linked: impl Iterator<Item=(&'a str,&'a str)>,un: &Unified) -> Value {
-    let here=if un.here.is_empty() { "this machine".to_string() } else { crate::mirror::short_name(un.here) };
+    let here=if un.here.is_empty() { "this machine".to_string() } else { text(&un.mark(un.here),"short").to_string() };
     let mut v=vec![json!({"value":local,"label":format!("New thread on {here}"),"away":false})];
     let mut seen=HashSet::new();
     for (m,fid) in linked { if !seen.insert(m) { continue } let mk=un.mark(m); let away=mk["away"].as_bool().unwrap_or(false);
@@ -1518,11 +1519,12 @@ pub fn picker_on(project: &mut Value,row: &Value,here: &str,chosen: &str) {
     if let Some(f)=on.first_mut() { if matches!(f["kind"].as_str(),Some("machine")|Some("wait")) { f["on"]=json!(true); } }
     // the machine the first entry is on: a linked copy's id is `<link>~<id>`; its chip says which machine that is
     let first_id=text(&first,"value");
+    let chip_short=|is: &dyn Fn(&Value)->bool| row["machineChips"].as_array().and_then(|c|c.iter().find(|c|is(c))).map(|c|text(c,"short").to_string());
     let waiting=text(&first,"label").strip_prefix("Wait for ").map(str::to_string);
-    let m=if let Some(w)=waiting.filter(|_|first_id.contains('~')) { w } else if !first_id.contains('~') { if here.is_empty() { "this machine".to_string() } else { crate::mirror::short_name(here) } } else {
+    let m=if let Some(w)=waiting.filter(|_|first_id.contains('~')) { w } else if !first_id.contains('~') { if here.is_empty() { "this machine".to_string() } else { chip_short(&|c|c["here"]==true).unwrap_or_else(||crate::machine_label::label(here)) } } else {
         let ids=row["ids"].as_array().cloned().unwrap_or_default();
         let mach=ids.iter().find(|i|text(i,"id")==first_id).map(|i|text(i,"machine").to_string()).unwrap_or_else(||text(&row["default"],"machine").to_string());
-        row["machineChips"].as_array().and_then(|c|c.iter().find(|c|text(c,"name")==mach)).map(|c|text(c,"short").to_string()).unwrap_or_else(||crate::mirror::short_name(&mach)) };
+        chip_short(&|c|text(c,"name")==mach).unwrap_or_else(||crate::machine_label::label(&mach)) };
     let _=here_has;
     // the machine picked is away: the line says so (Wait for it, or pick another); it never falls back to another machine by itself
     let away=first["away"]==true;
@@ -1607,7 +1609,7 @@ pub fn merged_with<'a>(st: &'a State,far: &[(String,&'a State)],un: &Unified,m: 
     let rel=|id: &str| m.map(|m|m.rel(id)).filter(|r|!r.is_empty())
         .or_else(||un.far.get(id).and_then(|l|st.projects.get(l)).map(|p|crate::mirror::repo_rel_of_root(&p.root))).unwrap_or_default();
     let mut list=super::merged::merged_projects_in(st,far,&|n|un.mark(n)["away"]==json!(true),&origin,&rel,un.here,reg,&|r|crate::mirror::origin_of_root(r),&|r|crate::mirror::repo_rel_of_root(r));
-    if let Some(m)=m { crate::mirror::live_chips_all(m, &mut list); }
+    if let Some(m)=m { crate::mirror::live_chips_all(m, &mut list); m.label_chips(&mut list); }
     list
 }
 thread_local! {
@@ -2840,7 +2842,8 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
                   guard.chats = Some(ChatsCacheEntry { key: ck, valid_until, value: bc });
               }
           }
-          shown["sections"]=sections_val;
+          // (built whole above for Ctrl+K's list, which finds every machine's threads whatever is picked)
+          shown["sections"]=if mpick.is_empty() { sections_val } else { super::sections::build_picked(st, rows, &bub, &c, &mpick) };
           // the sidebar's tabs (Focus, Projects, Crew) and their counts; Crew counts the bots that ask or failed
           let crew_asks=shown["bots"].as_array().map_or(0,|b|b.iter().filter(|r|matches!(r["mood"].as_str(),Some("wait"|"error"))).count() as u64);
           shown["sideTabs"]=super::sections::tabs_for(st,&shown["sections"],crew_asks);

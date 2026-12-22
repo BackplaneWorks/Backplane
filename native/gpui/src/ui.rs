@@ -1250,14 +1250,6 @@ impl Backplane {
             }
             rows.push(row.into_any_element());
         }
-        // the fleet's versions, one quiet line under it while there is something to know (an update rolling, a machine restarting or behind, a refusal);
-        // hidden when all machines are already on the same version (`calm: true` / `fleet.current`).
-        if let Some((line, attention)) = fleet_sidebar_line(&self.data["fleet"]) {
-            rows.push(/* i18n-ok: a ui: id the drivers read */ with_rect(div().id("fleet-bar-row"), || "ui:Fleet versions".to_string())
-                .px_3().py_1().border_b_1().border_color(c("line")).bg(c("panel"))
-                .text_size(crate::scale::tpx(11.)).text_color(if attention { c("warn") } else { c("dim") })
-                .child(div().min_w_0().child(line)).into_any_element());
-        }
         let mut ctl: Vec<CtlEntry> = Vec::new();
         let panes = self.side_panes();
         // a window too short for every open pane at this text size: the stack scrolls, no pane is drawn over what is under the sidebar's list
@@ -2104,19 +2096,6 @@ impl Render for Backplane {
                     .child(div().relative().size(px(18.)).child(art::logo(light, 18., "logo"))
                         .child(div().absolute().right(px(-2.)).bottom(px(-1.)).size(px(6.)).bg(if waiting { c("accent") } else if connected { c("ok") } else { c("bad") })))
                     .when(win_w >= 930., |d| d.child(div().font_weight(FontWeight::BOLD).child("Backplane")))
-                    .child(div().id("app-menu").flex().flex_none().items_center().gap_1().h(crate::scale::tpx(24.)).px_2()
-                        .border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")))
-                        .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            if this.screens.ctx.as_ref().is_some_and(|m| m.items.first().is_some_and(|i| i.action == "local:new-project")) {
-                                this.ctx_close(cx);
-                                return;
-                            }
-                            let target = crate::keys::new_target(&this.data, &this.selected, this.project_page.as_deref());
-                            let items = crate::keys::creation_items(&this.local, !target.is_empty());
-                            this.ctx_open(point((e.position.x - px(32.)).max(px(6.)), crate::scale::tpx(35.)), items, cx);
-                        }))
-                        .child(ic(light, "plus", 13., "accent")).child(crate::i18n::t("project.create.group")).child(ic(light, "chevron-down", 12., "dim")))
                     /* i18n-ok: UI automation identifier */ .when(self.screens.streamer.why.is_none(), |d| d.child(with_rect(div().id("streamer-off"), || "ui:Streamer mode".to_string())
                         .flex().items_center().justify_center().size(px(22.)).cursor_pointer().hover(|h| h.bg(c("raise")))
                         .tooltip(crate::keys::tip("Streamer mode: hide emails, paths and machine names", &crate::keys::hint(&self.local, "streamer"), light))
@@ -2184,16 +2163,13 @@ impl Render for Backplane {
                 // folded: the 44 px strip, its unfold chevron where the fold chevron is (screens/siderow.rs)
                 .when(!side_shown && !kscreen && !sc_full, |d| d.child(div().id("side-strip").w(px(44.)).h_full().flex_shrink_0().overflow_hidden().bg(c("bg")).border_r_1().border_color(c("rule")).flex().flex_col().children(self.side_strip(cx, light))))
                 .child(div().w(px(if side_shown { self.local.sidebar_px as f32 } else { 0. })).overflow_hidden().h_full().flex_shrink_0().relative().child(art::probe("sidebar")).children(crate::perf::mark("sidebar")).bg(c("bg")).when(side_shown, |d| d.border_r_1()).border_color(c("rule")).flex().flex_col()
-                    // the first row: fold, the machine (the hub picker), New chat (a thread in no project; its key is in the tip) and the New project action below;
-                    // under it the search box, the sidebar's whole width
+                    // two rows over the list: fold, which machines it shows (and the hub, screens/machines.rs) and New; then the search box
                     .child({
-                        /* i18n-ok: ctl labels and ui: ids the drivers press */ let lead = with_rect(div().id("fold-sidebar"), || "ui:Fold sidebar".to_string()).cursor_pointer().tooltip(crate::keys::tip("Fold the sidebar", &crate::keys::hint(&self.local, "sidebar"), light)).child(ic(light, "chevron-left", 16., "dim")).on_click(cx.listener(|this, _, _, cx| this.side_flip(cx))).into_any_element();
-                        /* i18n-ok: a ui: id the drivers press; the tip is drawn through tr */ let chat = with_rect(div().id("new-chat"), || "ui:New chat".to_string()).cursor_pointer().tooltip(crate::keys::tip("New chat (no project)", &crate::keys::hint(&self.local, "new-chat"), light)).on_click(cx.listener(|this, _, _, cx| this.new_chat(cx))).child(ic(light, "message-square", 15., "dim")).into_any_element();
-                        crate::screens::hubpick::picker(self, cx, light, &mut ctl, lead, vec![chat]) })
-                    .child(self.create_actions(cx, light))
-                    .child(div().flex().items_center().h(crate::scale::tpx(crate::screens::siderow::FOLD_ROW)).px(px(10.)).child(crate::screens::projects::search_box(cx, light, &self.screens.projects, &self.data, &mut ctl)))
-                    // linked machines: All, this one, each other one (the hub filters the list below)
-                    .children(crate::screens::machines::switch(cx, light, &self.data["machines"], &mut ctl))
+                        /* i18n-ok: a ui: id the drivers press */ let fold = with_rect(div().id("fold-sidebar"), || "ui:Fold sidebar".to_string()).flex_none().cursor_pointer().tooltip(crate::keys::tip("Fold the sidebar", &crate::keys::hint(&self.local, "sidebar"), light)).child(ic(light, "chevron-left", 16., "dim")).on_click(cx.listener(|this, _, _, cx| this.side_flip(cx)));
+                        let machines = crate::screens::machines::switcher(self, cx, light, &mut ctl);
+                        div().flex().items_center().gap(px(4.)).pl(px(8.)).pr(px(10.)).h(crate::scale::tpx(crate::screens::siderow::HOST_ROW)).child(fold).child(machines).child(self.create_button(cx, light, false))
+                    })
+                    .child(div().flex().items_center().px(px(10.)).pb(px(8.)).child(crate::screens::projects::search_box(cx, light, &self.screens.projects, &self.data, &mut ctl)))
                     .child(div().flex_1().min_h_0().child(sidebar_el))
                     // this app beside its hub: a newer build waiting (Restart to update), or the two versions apart (selfupdate.rs)
                     .children(crate::selfupdate::notice(cx, light))
@@ -2334,7 +2310,7 @@ impl Render for Backplane {
             .children(crate::perf::mark("over"))
             // Settings over the whole window: its dialog is sized from the window (settings::fit), so it must not sit in the thread column
             // (its words selectable: `with_sel`)
-            .children({ let reg = self.screens.reg.clone(); crate::screens::settings::with_sel(&reg, "settings", || crate::screens::settings::view(cx, light, &self.screens.fields, &self.data["settings"], &self.screens.settings_focus, &self.screens.settings_ui, &self.local, &self.screens.acct, &self.screens.term, crate::screens::settings::fit(f32::from(window.viewport_size().width), f32::from(window.viewport_size().height)),&self.hubs,self.screens.offers.on_home.as_deref())) })
+            .children({ let reg = self.screens.reg.clone(); crate::screens::settings::with_sel(&reg, "settings", || crate::screens::settings::view(cx, light, &self.screens.fields, &self.data["settings"], &self.screens.settings_focus, &self.screens.settings_ui, &self.local, &self.screens.acct, &self.screens.term, crate::screens::settings::fit(f32::from(window.viewport_size().width), f32::from(window.viewport_size().height)),&self.hubs,self.screens.offers.on_home.as_deref(),&self.data["fleet"])) })
             .children(crate::screens::thread_context::view(&self.screens.thread_context, cx, light, window.viewport_size()))
             .children(crate::screens::improvements::view(cx, light, &self.screens.imp))
             .children(crate::screens::focus::view(cx, light, &self.screens.focus))
@@ -2906,17 +2882,11 @@ fn line_values(key: &str) -> Option<Vec<String>> {
     }
     Some(names)
 }
-/// The fleet bar (the hub's `fleet`, present/fleet.rs): one line on which version the person's machines are, and whether it asks for a look
-/// (a refused downgrade). None for one machine (the hub sends none) or a key this build cannot say.
+/// The hub's `fleet` (present/fleet.rs) in one line, for Settings → Machines: which version the person's machines are on, and whether it asks for
+/// a look (a refused downgrade). None for one machine (the hub sends none) or a key this build cannot say.
 pub(crate) fn fleet_line(f: &Value) -> Option<(String, bool)> {
     if !f.is_object() { return None; }
     Some((keyed_text(f)?, f["tone"] == "attention"))
-}
-/// The sidebar fleet bar: hidden when all machines are already on the same version (`calm: true` or `fleet.current`), and shown for any
-/// active rollout, version mismatch, restart, soak, probation, or downgrade refusal.
-pub(crate) fn fleet_sidebar_line(f: &Value) -> Option<(String, bool)> {
-    if !f.is_object() || f["calm"] == true || f["label_key"] == "fleet.current" { return None; }
-    fleet_line(f)
 }
 /// Whether the hub offers this action on the presence now (`allowed_actions`): the client draws what is offered and decides nothing.
 pub(crate) fn presence_offers(p: &Value, id: &str) -> bool { p["allowed_actions"].as_array().into_iter().flatten().any(|a| a["id"] == id) }
@@ -3022,20 +2992,14 @@ mod home_tests {
     }
     #[test]
     fn fleet_line_says_the_hubs_key_and_nothing_for_one_machine_or_a_line_with_a_hole() {
-        use super::{fleet_line, fleet_sidebar_line};
+        use super::fleet_line;
         assert_eq!(fleet_line(&Value::Null), None, "one machine: the hub sends none, and no bar is drawn");
-        assert_eq!(fleet_sidebar_line(&Value::Null), None);
         let calm = json!({"label_key":"fleet.current","tone":"neutral","calm":true,"args":[{"k":"current","v":2},{"k":"total","v":2},{"k":"version","v":"0.16.4"}]});
-        assert_eq!(fleet_sidebar_line(&calm), None, "all machines on the same version: sidebar bar is hidden");
-        let calm_legacy = json!({"label_key":"fleet.current","tone":"neutral","args":[{"k":"current","v":2},{"k":"total","v":2},{"k":"version","v":"0.16.4"}]});
-        assert_eq!(fleet_sidebar_line(&calm_legacy), None, "fleet.current without calm flag from an older hub: sidebar bar is still hidden");
-        let f = json!({"label_key":"fleet.rolling","tone":"neutral","calm":false,"args":[{"k":"current","v":1},{"k":"total","v":2},{"k":"version","v":"0.18.2"},{"k":"next","v":"Laptop"}]});
-        /* i18n-ok: test */ assert_eq!(fleet_sidebar_line(&f), Some(("1 of 2 machines on 0.18.2 \u{b7} Laptop is on an older version".into(), false)));
+        /* i18n-ok: test */ assert_eq!(fleet_line(&calm), Some(("2 of 2 machines on 0.16.4".into(), false)), "Settings says the calm count too");
         let f = json!({"label_key":"fleet.rolling","tone":"neutral","args":[{"k":"current","v":2},{"k":"total","v":3},{"k":"version","v":"0.18.2"},{"k":"next","v":"Laptop"}]});
         /* i18n-ok: test */ assert_eq!(fleet_line(&f), Some(("2 of 3 machines on 0.18.2 \u{b7} Laptop is on an older version".into(), false)));
         let f = json!({"label_key":"fleet.refused.log.too.new.generic","tone":"attention","args":[{"k":"this","v":"0.18.1"}]});
         /* i18n-ok: test */ assert_eq!(fleet_line(&f), Some(("This computer cannot go back to 0.18.1: its data was already upgraded.".into(), true)));
-        /* i18n-ok: test */ assert_eq!(fleet_sidebar_line(&f), Some(("This computer cannot go back to 0.18.1: its data was already upgraded.".into(), true)));
         assert_eq!(fleet_line(&json!({"label_key":"fleet.away.behind","args":[{"k":"machine","v":"Laptop"}]})), None, "a value the line needs is missing: nothing, never a brace on screen");
     }
     #[test]

@@ -385,13 +385,6 @@ private fun ConnBanner(hub: () -> Unit, settings: () -> Unit, showOffers: Boolea
             }
         }
     }
-    // the fleet's versions, one line under it while there is something to know (an update rolling, a machine restarting or behind, a refusal);
-    // the calm count (every machine on one version) is in Settings, Home machine, and takes no row here
-    DataClient.fleet?.bannerLine()?.let { (line, attention) ->
-        Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("fleet.bar"), verticalAlignment = Alignment.CenterVertically) {
-            DMono(line, if (attention) dcs.tertiary else dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 4)
-        }
-    }
     TelemetryBanner(settings)
     if (showOffers) {
         StarBanner()
@@ -783,10 +776,12 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
         }
     }
     Column(Modifier.fillMaxSize().background(dcs.surfaceVariant)) {
-        DBar(DataClient.hubName.ifEmpty { "Backplane" }, null, { dismiss ->
-            DropdownMenuItem({ Text(Msg.project_create, fontFamily = BpUi) }, { dismiss(); addProject() }, Modifier.testTag("home.hub.newProject"))
+        // the title is the one machine and hub switcher: it says what the lists show, and its menu changes that, moves to another hub or adds one
+        DBar(DataClient.chips.firstOrNull { it.on }?.displayLabel ?: DataClient.hubName.ifEmpty { "Backplane" }, null, { dismiss ->
+            MachineItems(dismiss)
+            if (DataClient.links.size > 1) MenuHead(Msg.machines_switch_hub)
             DataClient.links.drop(1).mapNotNull { Pairing.key(it) }.forEach { k -> DropdownMenuItem({ Text(streamed(DataClient.hubLabel(k)), fontFamily = BpMono) }, { dismiss(); DataClient.useHub(k) }, Modifier.testTag("home.hub.use.$k")) }
-            DropdownMenuItem({ Text(Msg.android_hub_add, fontFamily = BpUi) }, { dismiss(); DataClient.pairingError = ""; DataClient.adding = true }, Modifier.testTag("home.hub.add"))
+            DropdownMenuItem({ Text(Msg.machines_switch_add, fontFamily = BpUi) }, { dismiss(); DataClient.pairingError = ""; DataClient.adding = true }, Modifier.testTag("home.hub.add"))
             if (termsOn()) DropdownMenuItem({ Text(Msg.android_terminals, fontFamily = BpUi) }, { dismiss(); termsOpen(null) }, Modifier.testTag("home.hub.terms"))
         }) {
             // the crew in the top bar, from every tab (matches the desktop's and the web's pill): Bub one press away, and the switcher beside it
@@ -837,8 +832,16 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                     Icon(if (searchOpen) Icons.Default.Close else Icons.Default.Search, if (searchOpen) Msg.common_close else Msg.common_search, tint = if (searchOpen) dcs.primary else dcs.onSurfaceVariant)
                 }
             }
-            // New chat: a thread in no project, from every tab (the hub keeps it under Chats until it is settled or moved to a project)
-            IconButton(onClick = { newThread(DataClient.CHATS) }, modifier = Modifier.testTag("home.chat.new")) { Icon(Icons.Default.Edit, Msg.chats_new, tint = dcs.onSurfaceVariant) }
+            // the one create control, from every tab
+            Box {
+                var creating by remember { mutableStateOf(false) }
+                IconButton(onClick = { creating = true }, modifier = Modifier.testTag("home.new")) { Icon(Icons.Default.Add, Msg.project_create_group, tint = dcs.primary) }
+                DropdownMenu(creating, { creating = false }, Modifier.testTag("home.new.menu")) {
+                    DataClient.projects.firstOrNull { it.id != DataClient.CHATS }?.let { p -> DropdownMenuItem({ Text(Msg.thread_new, fontFamily = BpUi) }, { creating = false; newThread(p.id) }, Modifier.testTag("home.new.thread")) }
+                    DropdownMenuItem({ Text(Msg.project_create_menu, fontFamily = BpUi) }, { creating = false; addProject() }, Modifier.testTag("home.new.project"))
+                    DropdownMenuItem({ Text(Msg.chats_new_noproject, fontFamily = BpUi) }, { creating = false; newThread(DataClient.CHATS) }, Modifier.testTag("home.new.chat"))
+                }
+            }
             FocusToolbarButton(onOpen = onFocus)
             IconButton(onClick = settings, modifier = Modifier.testTag("home.settings")) { Icon(Icons.Default.Settings, Msg.palette_settings, tint = dcs.onSurfaceVariant) }
         }
@@ -893,7 +896,6 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
 
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     LazyColumn(Modifier.fillMaxSize().testTag("home.list"), state = listState) {
-                        item("panes.machines") { MachineChips() }
                         for ((idx, tabId) in orderedTabs.withIndex()) {
                             val openNow = isPaneOpen(tabId)
                             val title = when (tabId) {
@@ -964,11 +966,6 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                             DMono("$count", badgeColor, 11, bold = tone == "bad")
                                         }
                                         Spacer(Modifier.weight(1f))
-                                        if (tabId == "projects" && !(openNow && DataClient.listsLoaded && DataClient.projects.isEmpty() && !benchShows(partition.bench))) {
-                                            TextButton(onClick = addProject, modifier = Modifier.testTag("home.add")) {
-                                                Text(Msg.project_create, fontFamily = BpUi, fontSize = 14.sp)
-                                            }
-                                        }
                                     }
                                     DLine()
                                 }
@@ -1098,11 +1095,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                 }
             }
         } else {
-        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (DataClient.has("search")) Box(Modifier.weight(1f)) { DField(q, { q = it }, Msg.android_search_hint, Modifier.testTag("home.searchfield")) } else Spacer(Modifier.weight(1f))
-            TextButton(onClick = addProject, modifier = Modifier.testTag("home.add")) { Text(Msg.project_create, fontFamily = BpUi) }
-        }
-        MachineChips()
+        if (DataClient.has("search")) Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) { DField(q, { q = it }, Msg.android_search_hint, Modifier.testTag("home.searchfield")) }
         DLine()
         if (DataClient.locks.isNotEmpty()) LocksStrip(open)
         if (q.isNotBlank() && DataClient.has("search")) { SearchResults(q, open); return@Column }
@@ -1219,17 +1212,23 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
     }
 }
 
-/** The machine switcher over the lists: one chip each for every machine, this one and each linked one, in the hub's words (none with no linked machine). */
 @Composable
-private fun MachineChips() {
+private fun MenuHead(text: String) = DMono(text, dfaint, 11, Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp))
+/** The title menu's machines: which one's work the lists show, in the hub's own labels (none with no linked machine). */
+@Composable
+private fun MachineItems(dismiss: () -> Unit) {
     val chips = DataClient.chips; if (chips.isEmpty()) return
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 10.dp, end = 10.dp, bottom = 8.dp).testTag("home.machines"), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        chips.forEach { c ->
-            Box(Modifier.clip(dShape).border(BorderStroke(1.dp, if (c.on) dcs.primary else dcs.outlineVariant), dShape).clickable { DataClient.pickMachine(c.value) }.padding(horizontal = 10.dp, vertical = 5.dp).alpha(if (c.away && !c.on) .55f else 1f).testTag("home.machine.${c.value.ifEmpty { "all" }}")) {
-                DMono(c.displayLabel + if (c.away) " · " + Msg.android_away else "", if (c.on) dcs.primary else dcs.onSurfaceVariant, 11)
-            }
-        }
+    MenuHead(Msg.machines_switch_show)
+    chips.forEach { c ->
+        DropdownMenuItem(
+            { Text(streamed(c.displayLabel), fontFamily = BpUi, color = if (c.away) dcs.onSurfaceVariant else dcs.onSurface, fontWeight = if (c.on) FontWeight.Medium else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            { dismiss(); DataClient.pickMachine(c.value) },
+            Modifier.testTag("home.machine.${c.value.ifEmpty { "all" }}"),
+            leadingIcon = { if (c.on) Icon(Icons.Default.Check, null, tint = dcs.primary, modifier = Modifier.size(16.dp)) else Spacer(Modifier.size(16.dp)) },
+            trailingIcon = { if (c.away) DMono(Msg.fleet_offline, dfaint, 11) else if (c.value == "@here") DMono(Msg.machines_switch_this, dfaint, 11) },
+        )
     }
+    DLine()
 }
 /** The machine mark of a row: its short name, quiet; dimmer with "away" when that machine did not answer. */
 @Composable

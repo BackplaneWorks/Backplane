@@ -306,7 +306,7 @@ newest first across machines. A linked project of the same repository (`present:
   A project every machine of which is off is a row from the registry on the home (`id` `@off:<key>`, `off: true`, `newOn` empty). `registry.list` gives the merged registry.
 - `machine` (on `projects.list`, `threads.list`): "" every machine, "@here" this one, or a linked machine's name (one no longer linked is every machine again): a filter over the merged
   rows (the rows that machine has a copy of, its threads), never a split.
-- `machines` in the reply (only with a linked machine): the switcher's chips `[{value, label, on, away, hint}]`, the desktop's `machine_switch`: All, this machine, each linked one.
+- `machines` in the reply (only with a linked machine): the switcher's chips `[{value, label, on, away, hint}]`, the desktop's `machine_switch`: All, this machine, each linked one. `label` is a short name no two machines share (`mirror::Mirrors::labels`); send `value`, never `label`. A client draws them in its one machine switcher (the phones: the title's menu).
 - `newOn: [{value, label, away}]`: where a New thread can start (`label` "New thread on desktop", an away machine says so); `thread.create {project: value}` makes it there.
 - On a `<link>~<id>` thread these answer from there: `thread.entries` (the mirror), `subscribe {topic:"thread"}` (new `entry` and `turn` pushes, from a 2 s look at the mirror), `message.send` (text only; images say so), `turn.interrupt`,
   `thread.act` (pin, unpin, settle, unsettle, archive, unarchive, rename; delete is not shared), `thread.create` in a linked project, `viewer.files` (the pcb and schematic from that machine's `boards.list`), `viewer.watch`/`viewer.info`/`viewer.probe`
@@ -314,7 +314,7 @@ newest first across machines. A linked project of the same repository (`present:
   `viewer.refs`, `viewer.compare` and `mech.list` say they are shown on that machine only for now. A request to a machine that is away is answered "that machine is away"; each goes off the socket's loop, so nothing else waits.
 - Requests inside the hub (`rpc`) go through the far router and wait for the owner's reply (`FarRouter::ask`, `Hub::far_ask`, net/rpc.rs): a thing named `<link>~<id>` (or `on`) goes there, never run here.
 - `link.resolve` (feature `links`) opens `backplane://thread/<machine>~<id>` (the link id, the machine's name or its short name) once this hub mirrors the thread; the apps send a thread link that comes from outside the app through it too.
-Draw: the short `mark` quiet before the age on a row (dimmer with "away"), `label`/`also` after a project's name, "on <machine>" under the thread header, `runs` above the composer, the chips over the list, `newOn` as the choice behind a project's + (shown only when it has more than one).
+Draw: the short `mark` quiet before the age on a row (dimmer with "away"), `label`/`also` after a project's name, "on <machine>" under the thread header, `runs` above the composer, the switcher in the title's menu, `newOn` as the choice behind a project's + (shown only when it has more than one).
 iOS `DMark`/`DNewOn`/`DChip`, `DataMachineChips`; Android `DMark`/`DNewOn`/`DChip`, `MachineChips`. Protocol test: `test/e2e/pairing/phone_machines.py` (two linked temp hubs, `--hold DIR` keeps them for a phone).
 
 ## The composer's commands (feature `commands`; `native/host/src/data/ext.rs`, `session/composer.rs`)
@@ -373,7 +373,7 @@ The hub's own terminals: the chat terminals a thread opens (an agent's `terminal
 
 ## The sidebar's sections (feature `sections`, docs/ALWAYS-ON.md section 8)
 
-- `sidebar.sections {open?:[toggle], query?, page?:key, pageDone?, jump?}` → `{sections, groupsTo, page?, jump?}`: the same sections the window draws (present/sections.rs). Each section says its `tab` (`focus`: needs, running, waiting, recent, agenda, stale; `projects`: the rest) and the answer has `tabs: [{id: focus|projects|crew, title, count, tone: bad|run|""}]`, the worded tabs every client draws over the list (the window's `sideTabs`; the crew's count is 0 here: a phone counts its own bots that ask). `stale` (`kind: "note"`, title `Idle`, no rows) names in `summary` the projects a week without a move, and its `headAction` settles them in one press.
+- `sidebar.sections {open?:[toggle], query?, machine?, page?:key, pageDone?, jump?}` → `{sections, groupsTo, machines, page?, jump?}` (`machine`: one machine's work, as `projects.list` takes it; `machines`: the switcher's chips; `shell.sync` takes `machine` too): the same sections the window draws (present/sections.rs). Each section says its `tab` (`focus`: needs, running, waiting, recent, agenda, stale; `projects`: the rest) and the answer has `tabs: [{id: focus|projects|crew, title, count, tone: bad|run|""}]`, the worded tabs every client draws over the list (the window's `sideTabs`; the crew's count is 0 here: a phone counts its own bots that ask). `stale` (`kind: "note"`, title `Idle`, no rows) names in `summary` the projects a week without a move, and its `headAction` settles them in one press.
   Every head with rows folds (`fold`, `open`, `toggle`): needs, running, chats, pinned and active start open and shut with `sec:<id>.shut`; the others start shut (`sec:<id>`); a search opens them all. Each section and each thread row carries a `glyph` (present/sections.rs `glyph`, `section_glyph`: `circle-alert`, `message-square`, `user`, `circle-x`, `circle-pause`, `circle-play`, `radio`, `clock`, `circle-check`, `circle`, `layers`; heads also `bell`, `archive`, `pin`, `history`, `moon`, `folder`), drawn at the row's start in its `tone`'s colour. Recently finished rows are two lines: no `detail`, `next` or `refs`; what the thread did is its `tip`. A project row's few rows fold under its chevron (`fold` "project-fold") whatever `sidebar.attention` says.
   A section is `{id, kind: "threads"|"projects", title, count, fold, open, toggle, group?, rename?, rows}`, in order: `needs` (Needs you, absent when empty), `pinned`,
   `active`, `group:<gid>` (folded until its `toggle` is in `open`), `quiet`. A thread row: `{id, title, word, say, want, ago, machine, mark, project, projectKey, off, nav}`
@@ -509,9 +509,8 @@ A key the client has no words for, or a line left with an unfilled `{name}`, dra
 `args`, never inside them. A press sends the object's `revision`; a stale one is answered with the fresh object and a `*.stale` key.
 - **Fleet** (present/fleet.rs): `hello.fleet`, `k:"fleet"` `{fleet}` on a `lists` subscription, `shown.fleet`. Null for one machine, and while
   a machine's version is not known yet. `{label_key, reason_code?, args, tone: "neutral"|"attention", machines:[{mid, name, version, state, label_key}], revision}`.
-  `calm: true` on the line that only says every machine is on one version: every client (desktop, web, iOS, Android) hides a calm line from
-  the sidebar / home screen (phones still draw it in Settings, Home machine) and draws every non-calm line (a version mismatch, a machine
-  restarting or behind, soak, probation, or a refusal) under the presence line. `attention` (a refused
+  Every client says it in Settings, Machines and nowhere else: no sidebar or home screen carries it. `calm: true` on the line that only says
+  every machine is on one version. `attention` (a refused
   downgrade) in the warning colour. The calm count is not sent while a machine's version is unknown or a machine does not answer (the
   presence line says who).
 - **The second-machine prompt** (present/prompts.rs): `hello.secondMachinePrompt`, `k:"secondMachinePrompt"` `{secondMachinePrompt}` on a

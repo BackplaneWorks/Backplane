@@ -1,8 +1,8 @@
-//! Switching hubs: the picker at the top of the sidebar, and the Hubs page of Settings. Every decision (the order, what can be forgotten, what a
+//! Switching hubs: what the sidebar's switcher (screens/machines.rs) and the Hubs page of Settings do. Every decision (the order, what can be forgotten, what a
 //! choice does) is `crate::hubs`'s; this draws it and carries it out. Switching keeps the choice, closes this window's socket by starting the client
 //! again on the chosen hub (the way a new pairing already does), so nothing shown from the old hub is left.
-use crate::{hubs::{self, Entry}, screens::settings::{Btn, Row}, theme, Backplane};
-use gpui::{prelude::*, *};
+use crate::{hubs::{self, Entry}, screens::settings::{Btn, Row}, Backplane};
+use gpui::*;
 
 /// `hub:menu`, `hub:add`, `hub:use:<key>`, `hub:forget:<key>`: the actions the picker, the page and a script name.
 #[derive(Debug, PartialEq, Clone)]
@@ -263,55 +263,6 @@ fn note_of(e: &Entry) -> &'static str {
         /* i18n-ok: a note, drawn through trs */ (true, ..) => "The hub on this computer.",
         _ => "",
     }
-}
-/// The top of the sidebar: the hub in use, and, open, the others and "Add a hub". Registers its controls for scripts.
-/// `lead` and `tail`: the sidebar's own buttons on the same row (fold before the name; New chat at its end), so the machine
-/// and the sidebar's actions are one row over New project and the search box.
-pub fn picker(this: &Backplane, cx: &mut Context<Backplane>, light: bool, ctl: &mut Vec<crate::script::CtlEntry>, lead: AnyElement, tail: Vec<AnyElement>) -> Div {
-    use crate::script::{Ctl, CtlEntry};
-    let c = |n: &str| theme::color(light, n);
-    let es = hubs::entries_on(&this.hubs, this.screens.offers.on_home.as_deref());
-    // the hub the window is on, by its address when that is another computer's (a `--url` start too, whatever the list says)
-    let away = this.screens.elsewhere.clone();
-    let home = es.iter().find(|e| e.on && !e.in_use).map(|e| e.label.clone());
-    let cur = home.clone().or_else(|| away.as_ref().map(|e| e.1.clone())).or_else(|| es.first().map(|e| e.label.clone())).unwrap_or_default();
-    /* i18n-ok: ctl labels are what drivers press */ ctl.push(CtlEntry { id: "hub:menu".into(), label: "Hub".into(), ctl: Ctl::Hub(Act::Menu) });
-    let mut col = div().flex().flex_col().child(
-        div().flex().items_center().gap(px(6.)).pl(px(8.)).pr(px(10.)).h(crate::scale::tpx(super::siderow::HOST_ROW))
-            .child(lead)
-            .child(div().id("hub-picker").flex_1().min_w_0().h_full().flex().items_center().gap(px(4.)).cursor_pointer().text_size(crate::scale::tpx(12.)).text_color(c("dim")).hover(|s| s.text_color(c("text")))
-                .children(away.as_ref().map(|_| crate::art::icon("link", 12., c("accent"))))
-                .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().when(away.is_some(), |d| d.text_color(c("accent"))).child(crate::i18n::trs(&cur))).child(crate::art::icon(if this.hub_menu { "chevron-down" } else { "chevron-right" }, 12., c("faint")))
-                .on_click(cx.listener(|this, _, _, cx| act(this, Act::Menu, cx))))
-            .children(tail));
-    if this.hub_menu {
-        // every hub but the one shown above to switch to, and a Forget on each paired one (the one in use too): pressed once it asks
-        // ("Forget it"), again it forgets (Settings → Hubs has the same, but a device's person looks here first)
-        let armed = this.screens.offers.forget_arm.clone();
-        for e in es.iter() {
-            if e.in_use && !e.can_forget { continue }
-            let mut row = div().id(SharedString::from(format!("hub-row-{}", e.key))).flex().items_center().gap_2().px_3().py_1().text_size(crate::scale::tpx(12.));
-            let name = div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(crate::i18n::trs(&e.label));
-            if e.in_use {
-                /* i18n-ok: drawn through trs */ row = row.child(name.text_color(c("dim"))).child(div().text_color(c("faint")).child(crate::i18n::trs("In use")));
-            } else {
-                ctl.push(CtlEntry { id: format!("hub:use:{}", e.key), label: e.label.clone(), ctl: Ctl::Hub(Act::Use(e.key.clone())) });
-                let k = e.key.clone();
-                row = row.child(name.id(SharedString::from(format!("hub-use-{}", e.key))).cursor_pointer().hover(|s| s.text_color(c("accent"))).on_click(cx.listener(move |this, _, _, cx| act(this, Act::Use(k.clone()), cx))));
-            }
-            if e.can_forget {
-                let ask = armed.as_deref() == Some(e.key.as_str());
-                let k = e.key.clone();
-                /* i18n-ok: drawn through trs */ let label = if ask { "Forget it" } else { "Forget" };
-                row = row.child(div().id(SharedString::from(format!("hub-forget-{}", e.key))).flex_shrink_0().cursor_pointer().text_color(c(if ask { "accent" } else { "faint" })).hover(|s| s.text_color(c("accent"))).child(crate::i18n::trs(label))
-                    .on_click(cx.listener(move |this, _, _, cx| { if this.screens.offers.forget_arm.as_deref() == Some(k.as_str()) { this.screens.offers.forget_arm = None; this.hub_menu = false; act(this, Act::Forget(k.clone()), cx) } else { this.screens.offers.forget_arm = Some(k.clone()); cx.notify() } })));
-            }
-            col = col.child(row);
-        }
-        /* i18n-ok: ctl labels are what drivers press */ ctl.push(CtlEntry { id: "hub:add".into(), label: "Add a hub".into(), ctl: Ctl::Hub(Act::Add) });
-        col = col.child(div().id("hub-add").px_3().py_1().cursor_pointer().text_size(crate::scale::tpx(12.)).text_color(c("dim")).hover(|s| s.bg(c("panel"))).child(crate::i18n::trs("Add a hub")).on_click(cx.listener(|this, _, _, cx| act(this, Act::Add, cx))));
-    }
-    col
 }
 
 #[cfg(test)]

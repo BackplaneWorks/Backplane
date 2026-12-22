@@ -780,6 +780,28 @@ fn menu_ids(m: &Value) -> Vec<String> { m.as_array().unwrap().iter().map(|i| i["
     assert!(jmp_str.contains("User thread") && jmp_str.contains("Test runner"));
 }
 
+// ---- the machine switcher ----------------------------------------------------------------------------------------------------------
+/// A machine picked in the switcher shows its projects and its threads alone, in every section; "@here" this machine's.
+#[test] fn a_machine_picked_shows_its_own_work_in_every_section() {
+    let here = st(&[pc("p1", "Shared", "/w/shared", NOW - DAY), tc("t1", "p1", NOW - 60), turn("t1", "running", NOW - 60), ask("q1", "t1", "approval"),
+        pc("p2", "Only here", "/w/only", NOW - DAY), tc("t2", "p2", NOW - 50), turn("t2", "completed", NOW - 50)]);
+    let far_st = st(&[pc("L~p1", "Shared", "/w/shared", NOW - DAY), tc("L~t9", "L~p1", NOW - 40), turn("L~t9", "running", NOW - 40),
+        pc("L~p5", "Only there", "/w/there", NOW - DAY), tc("L~t5", "L~p5", NOW - 30), turn("L~t5", "completed", NOW - 30)]);
+    let far = vec![("alex-cloud-hub".to_string(), &far_st)];
+    let origin = |id: &str| if id == "L~p1" { "desk/p1".to_string() } else { String::new() };
+    let rows = merged_projects(&here, &far, &|_| false, &origin, "desk", &[]);
+    let open: HashSet<String> = ["sec:recent", "sec:all", "sec:quiet"].iter().map(|s| s.to_string()).collect();
+    let show = |pick: &str| build_picked(&here, &rows, &Value::Null, &ctx(&open), pick);
+    let has = |v: &Value, ids: &[&str]| -> Vec<bool> { let s = v.to_string(); ids.iter().map(|i| s.contains(&format!("|{i}\"")) || s.contains(&format!("\"id\":\"{i}\""))).collect() };
+    let ids = ["t1", "t2", "L~t9", "L~t5"];
+    let (h, f) = (show("@here"), show("alex-cloud-hub"));
+    assert_eq!(has(&h, &ids), [true, true, false, false], "{h}"); assert_eq!(has(&f, &ids), [false, false, true, true], "{f}");
+    let titles = |v: &Value| v.as_array().unwrap().iter().filter(|s| s["kind"] == "projects").flat_map(|s| s["rows"].as_array().unwrap()).map(|r| r["title"].as_str().unwrap().to_string()).collect::<HashSet<_>>();
+    assert_eq!(titles(&h), HashSet::from(["Shared".to_string(), "Only here".into()])); assert_eq!(titles(&f), HashSet::from(["Shared".to_string(), "Only there".into()]));
+    for v in [&h, &f] { for s in v.as_array().unwrap().iter().filter(|s| s["kind"] == "threads") { assert!(s["count"].as_u64() >= Some(s["rows"].as_array().map_or(0, Vec::len) as u64), "a count no smaller than its rows: {s}") } }
+    assert!(!f.to_string().contains("\"q1\""), "this machine's asks are not that one's");
+}
+
 // ---- the bench: Recent holds the projects the person was in last, the rest fold into All projects ----------------------------------
 #[test] fn recent_holds_the_last_visited_projects_and_the_rest_fold_into_all_projects() {
     // twelve projects, each with one finished thread, the higher the number the newer its activity

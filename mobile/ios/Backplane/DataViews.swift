@@ -413,7 +413,7 @@ struct DataThreadsView: View {
             DataNoProviderBanner(client: client)
             if showBanner && !client.hasCachedSidebar { DataConnectionBanner(client: client) }
             // the tabs keep the list's whole height: Search is a button of the bar, its field here only while it is used; Add project is on the Bench
-            if searching || (!sectioned && (client.conn == .online || !client.projects.isEmpty)) {
+            if searching || (!sectioned && client.has("search") && (client.conn == .online || !client.projects.isEmpty)) {
                 HStack(spacing: 8) {
                     if client.has("search") {
                         TextField(Tr.t("Search projects and threads"), text: $query).dui(15).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -422,13 +422,9 @@ struct DataThreadsView: View {
                     if sectioned || searching {
                         Button { query = ""; searching = false; searchFocus = false } label: { Image(systemName: "xmark").frame(width: 44, height: 40).foregroundStyle(BackplaneDesign.dim) }
                             .accessibilityLabel(Tr.t("Cancel")).accessibilityIdentifier("data.search.cancel")
-                    } else {
-                        Button { addingProject = true } label: { Text(Tr.t("New project")).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.accent).frame(minHeight: 44).fixedSize(horizontal: true, vertical: false) }
-                            .accessibilityLabel(Tr.t("New project")).accessibilityIdentifier("data.project.add")
                     }
                 }.padding(.horizontal, 10).padding(.vertical, 8)
             }
-            DataMachineChips(client: client)
             DLine()
             if !client.locks.isEmpty && !sectioned { DataLocksStrip(client: client, path: $path) } // (the sections leave the hub's locks out: backend work)
             if client.has("search"), !query.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -449,11 +445,13 @@ struct DataThreadsView: View {
             ToolbarItem(placement: .topBarLeading) {
                 HStack(spacing: 4) {
                     Menu {
-                        Button { addingProject = true } label: {
-                            Label(Tr.t("New project"), systemImage: "folder.badge.plus")
-                        }.accessibilityIdentifier("data.hub.newProject")
-                        ForEach(client.links.dropFirst().compactMap { Pairing.key($0) }, id: \.self) { k in
-                            Button(streamed(k)) { client.useHub(k) }.accessibilityIdentifier("data.hub.use.\(k)")
+                        DataMachineItems(client: client)
+                        if client.links.count > 1 {
+                            Section(Tr.t("Connect to")) {
+                                ForEach(client.links.dropFirst().compactMap { Pairing.key($0) }, id: \.self) { k in
+                                    Button(streamed(k)) { client.useHub(k) }.accessibilityIdentifier("data.hub.use.\(k)")
+                                }
+                            }
                         }
                         if client.has("terms") { Button(Tr.t("Terminals")) { path.append(DTermsRoute(project: "")) }.accessibilityIdentifier("data.hub.terms") }
                         if sectioned {
@@ -463,16 +461,16 @@ struct DataThreadsView: View {
                                 Button(streamed(projectsTabTitle)) { Task { await client.sidebarAct("tabs-order", "projects,focus,crew") } }
                             }
                         }
-                        Button(Tr.t("Add a hub")) { client.pairingError = ""; client.adding = true }.accessibilityIdentifier("data.hub.add")
+                        Button(Tr.t("Add a hub…")) { client.pairingError = ""; client.adding = true }.accessibilityIdentifier("data.hub.add")
                     } label: {
                         HStack(spacing: 6) {
                             BrandMark(size: 20, conn: client.conn == .online)
                             if !client.streamer {
-                                Text(client.hubDisplayName).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
+                                Text(client.shownMachine).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
                             }
                             Image(systemName: "chevron.down").font(.system(size: 9)).foregroundStyle(BackplaneDesign.dim)
-                        }.frame(width: client.streamer ? 44 : 120, height: 44, alignment: .leading)
-                    }.accessibilityLabel(streamed(client.hubDisplayName)).accessibilityIdentifier("data.hub")
+                        }.frame(width: client.streamer ? 44 : 136, height: 44, alignment: .leading)
+                    }.accessibilityLabel(streamed(client.shownMachine)).accessibilityIdentifier("data.hub")
                     if client.streamer { StreamerBadge(compact: true) }
                 }
             }.dflat()
@@ -484,9 +482,15 @@ struct DataThreadsView: View {
                     Button { searching = true; searchFocus = true } label: { Image(systemName: "magnifyingglass").foregroundStyle(client.has("search") ? BackplaneDesign.dim : BackplaneDesign.faint).frame(width: 44, height: 44) }
                         .disabled(!client.has("search"))
                         .accessibilityLabel(Tr.t("Search")).accessibilityIdentifier("data.home.search")
-                    // New chat: a thread in no project, from every tab (the hub keeps it under Chats until it is settled or moved to a project)
-                    Button { newThread = Home.chats } label: { Image(systemName: "square.and.pencil").foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44) }
-                        .accessibilityLabel(Tr.t("New chat")).accessibilityIdentifier("data.home.chat.new")
+                    // the one create control, from every tab
+                    Menu {
+                        if let p = client.projects.first(where: { $0.id != Home.chats }) {
+                            Button { newThread = p.id } label: { Label(Tr.t("New thread"), systemImage: "text.badge.plus") }.accessibilityIdentifier("data.new.thread")
+                        }
+                        Button { addingProject = true } label: { Label(Tr.t("New project…"), systemImage: "folder.badge.plus") }.accessibilityIdentifier("data.project.add")
+                        Button { newThread = Home.chats } label: { Label(Tr.t("New chat (no project)"), systemImage: "square.and.pencil") }.accessibilityIdentifier("data.home.chat.new")
+                    } label: { Image(systemName: "plus").foregroundStyle(BackplaneDesign.accent).frame(width: 44, height: 44) }
+                        .accessibilityLabel(Tr.t("New")).accessibilityIdentifier("data.new")
                     Button { path.append(DPage(name: "settings")) } label: { Image(systemName: "gearshape").foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44) }
                         .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
                 }.buttonStyle(.plain)
@@ -602,7 +606,6 @@ struct DataThreadsView: View {
             noProjects
             bubRows
             awayRow
-            fleetRow
             // an older hub, with no sections: every project with its threads
             ForEach(client.projects) { p in
                 projectHeader(p)
@@ -737,7 +740,6 @@ struct DataThreadsView: View {
                     DataStarBanner(client: client).dataRow(BackplaneDesign.background)
                 }
                 awayRow
-                fleetRow
                 ForEach(orderedTabIds, id: \.self) { id in
                     paneHeader(id)
                     if isPaneOpen(id) {
@@ -888,12 +890,6 @@ struct DataThreadsView: View {
     /// Projects pane rows: Pinned, Recent, groups, All projects and Quiet as the hub sections them.
     @ViewBuilder private var projectsPaneRows: some View {
         noProjects
-        if !client.projects.isEmpty || !client.listsLoaded {
-            Button { addingProject = true } label: {
-                HStack(spacing: 8) { Image(systemName: "folder.badge.plus").font(.system(size: 14, weight: .medium)).frame(width: 20); Text(Tr.t("New project")).dui(15, weight: .medium); Spacer(minLength: 0) }
-                    .foregroundStyle(BackplaneDesign.accent).padding(.leading, 14).padding(.trailing, 12).frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.project.add")
-        }
         ForEach(benchSections) { s in
             DataSectionHead(s: s, onHeadAct: { act in Task { await client.sidebarAct(act.action, act.value) } }) { client.toggleSection(s.toggle) }.dataRow(BackplaneDesign.background)
                 .contextMenu { if s.rename { Button(Tr.t("Rename group"), systemImage: "pencil") { groupTitle = s.title; renamingGroup = s.group } } }
@@ -975,18 +971,6 @@ struct DataThreadsView: View {
             .overlay(Rectangle().frame(height: 1).foregroundStyle(BackplaneDesign.line), alignment: .bottom)
             // a container for accessibility: the row keeps its id and the × keeps its own (an id on a plain stack replaces its children's)
             .dataRow().accessibilityElement(children: .contain).accessibilityIdentifier("data.home.away")
-        }
-    }
-    /// The fleet's versions, one quiet line under the presence row (nothing for one machine).
-    @ViewBuilder private var fleetRow: some View {
-        // (the calm count, every machine on one version, is in Settings, Home machine, and takes no row here)
-        if let f = client.fleet?.bannerLine() {
-            Text(f.text).dmono(11).foregroundStyle(f.attention ? BackplaneDesign.warn : BackplaneDesign.dim)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 12).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
-                .background(BackplaneDesign.panel)
-                .overlay(Rectangle().frame(height: 1).foregroundStyle(BackplaneDesign.line), alignment: .bottom)
-                .dataRow().accessibilityIdentifier("data.fleet.bar")
         }
     }
     /// Conversation history: the old Scratch chats. Its row opens or shuts the list; a chat that wants attention always has its row; nothing starts here
@@ -1271,21 +1255,20 @@ struct DataConnectionBanner: View {
     }
 }
 
-/// The machine switcher over the lists: a chip each for every machine, this one and each linked one, in the hub's words (nothing with no linked machine).
-struct DataMachineChips: View {
+/// The title menu's machines: which one's work the lists show, in the hub's own labels (none with no linked machine).
+struct DataMachineItems: View {
     let client: DataClient
     var body: some View {
         if !client.chips.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(client.chips) { c in
-                        Button { client.pickMachine(c.value) } label: {
-                            Text(dAway(c.displayLabel, c.away)).dmono(11).foregroundStyle(c.on ? BackplaneDesign.accent : BackplaneDesign.dim).padding(.horizontal, 10).frame(height: 28)
-                                .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(c.on ? BackplaneDesign.accent : BackplaneDesign.faint.opacity(0.5), lineWidth: 1)).contentShape(RoundedRectangle(cornerRadius: DRadius.control)).opacity(c.away && !c.on ? 0.55 : 1)
-                        }.buttonStyle(.plain).accessibilityLabel(streamed(c.displayHint)).accessibilityIdentifier("data.machine." + (c.value.isEmpty ? "all" : c.value))
-                    }
-                }.padding(.horizontal, 10).padding(.bottom, 8)
-            }.accessibilityIdentifier("data.machines")
+            Section(Tr.t("Show work on")) {
+                ForEach(client.chips) { c in
+                    Button { client.pickMachine(c.value) } label: {
+                        // a menu row says its second line in words: a machine that does not answer, or the hub's own
+                        if c.on { Label(streamed(c.displayLabel), systemImage: "checkmark") } else { Text(streamed(c.displayLabel)) }
+                        if c.away { Text(Tr.t("Offline")) } else if c.value == "@here" { Text(Tr.t("This hub")) }
+                    }.accessibilityLabel(streamed(c.displayHint)).accessibilityIdentifier("data.machine." + (c.value.isEmpty ? "all" : c.value))
+                }
+            }
         }
     }
 }

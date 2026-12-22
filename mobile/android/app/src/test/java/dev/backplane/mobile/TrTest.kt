@@ -52,7 +52,7 @@ class TrTest {
             assertEquals(Msg.sidebar_sections_new_group, SidebarText.groupTarget("New group…", "new-group", "p"))
             assertEquals("Tabs", here.displayLabel)
             assertEquals("All", linked.displayLabel)
-            assertEquals(Tr.t("All"), linked.copy(value = "").displayLabel)
+            assertEquals(Msg.machines_switch_all, linked.copy(value = "").displayLabel)
             assertEquals(Msg.machines_self, here.copy(label = "This machine").displayLabel)
             assertEquals(Msg.android_mark_runs("Tabs"), SidebarText.machineLine("runs on Tabs"))
             assertEquals(Msg.android_mark_newon("Tabs"), DNewOn("L~p", "New thread on Tabs", false).displayLabel)

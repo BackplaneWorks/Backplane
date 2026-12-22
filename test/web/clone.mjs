@@ -146,8 +146,8 @@ async function main(binary, output) {
             await shot('clone-0-paired');
 
             // Menu, keyboard and sidebar must all reach the same folder picker.
-            await page.locator('.bp-app-trigger').click();
-            await page.getByRole('button', { name: /^New project…/ }).click();
+            await testId('create-menu').click();
+            await testId('create-project').click();
             await testId('folder-browser').waitFor();
             assert.equal(await page.locator('.bp-app-menu:popover-open').count(), 0);
             await page.keyboard.press('Escape');
@@ -156,8 +156,9 @@ async function main(binary, output) {
             await testId('folder-browser').waitFor();
             await page.keyboard.press('Escape');
             await testId('add-project').waitFor({ state: 'hidden' });
-            assert.equal(await testId('sidebar-add-project').innerText(), 'New project');
-            await testId('sidebar-add-project').click();
+            await testId('create-menu').click();
+            assert.match(await testId('create-project').innerText(), /^New project…/);
+            await testId('create-project').click();
             await testId('add-project').waitFor();
             await testId('folder-browser').waitFor();
             await page.waitForFunction(() => document.querySelector('[data-testid="folder-path"]')?.value.length > 0);
@@ -220,7 +221,8 @@ async function main(binary, output) {
             await shot('clone-5-thread');
 
             // 6. a clone that fails: its words and Try again (a new job, followed)
-            await testId('sidebar-add-project').click();
+            await testId('create-menu').click();
+            await testId('create-project').click();
             await testId('ap-tab-clone').click();
             await testId('clone-repo').fill('file://' + path.join(temp, 'missing.git'));
             await page.waitForFunction(() => /missing$/.test(document.querySelector('[data-testid="clone-dest-shown"]')?.textContent || ''));

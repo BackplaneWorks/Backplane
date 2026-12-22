@@ -7,7 +7,7 @@
 //! are not.
 //! Pure: the sidebar sections (present/sections.rs), data/1 `projects.list` and the composer's machine picker all read this and decide nothing
 //! of their own about which projects are one.
-use crate::mirror::{mark_of, short_name};
+use crate::mirror::{key_name, mark_of};
 use crate::state::State;
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -25,7 +25,7 @@ pub struct RegMachine { pub machine: String, pub id: String, pub folder: String,
 pub struct RegThread { pub machine: String, pub id: String, pub title: String, pub status: String, pub activity: u64, #[serde(default)] pub pinned: bool }
 
 /// One row of the merged list.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MergedProject<'a> {
     /// the normalized origin and folder, or `<machine>/<id>`, or the key a hand link names
     pub key: String,
@@ -52,7 +52,7 @@ pub struct MergedProject<'a> {
     /// the state and id the settings (pins, icons, order) of the row are read from: this machine's copy, else the newest live one
     pub settings_of: Option<(&'a State, String)>,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct MergedThread<'a> {
     /// "" for this machine
     pub machine: Cow<'a, str>,
@@ -88,7 +88,7 @@ pub fn key_of(origin: &str, link: &str, machine: &str, here: &str, id: &str) -> 
     if !origin.is_empty() { return origin.to_string() }
     if !link.is_empty() { return link.to_string() }
     let local = id.rsplit('~').next().unwrap_or(id);
-    format!("{}/{local}", short_name(if machine.is_empty() { if here.is_empty() { "here" } else { here } } else { machine }))
+    format!("{}/{local}", key_name(if machine.is_empty() { if here.is_empty() { "here" } else { here } } else { machine }))
 }
 /// What names a project across machines: its repository's origin and its folder in it (`rel`, `/`-separated, "" at the top), "" for no origin.
 pub fn ident(origin: &str, rel: &str) -> String {
@@ -358,7 +358,7 @@ fn merged_projects_core<'a>(st: &'a State, far: &[(String, &'a State)], away: &d
 pub fn merged_of<R>(st: &State, m: &crate::mirror::Mirrors, f: impl FnOnce(Vec<MergedProject>) -> R) -> R {
     let reg = crate::net::registry::cached();
     let here = m.here();
-    m.shown(|far| { let mut list = merged_projects_in(st, far, &|n| m.mark(n)["away"] == true, &|id| m.origin(id), &|id| m.rel(id), &here, &reg, &|r| crate::mirror::origin_of_root(r), &|r| crate::mirror::repo_rel_of_root(r)); crate::mirror::live_chips_all(m, &mut list); f(list) })
+    m.shown(|far| { let mut list = merged_projects_in(st, far, &|n| m.mark(n)["away"] == true, &|id| m.origin(id), &|id| m.rel(id), &here, &reg, &|r| crate::mirror::origin_of_root(r), &|r| crate::mirror::repo_rel_of_root(r)); crate::mirror::live_chips_all(m, &mut list); m.label_chips(&mut list); f(list) })
 }
 
 /// Project-metadata-only `merged_of`: skips building/sorting `Vec<MergedThread>`, machine chips, and badges,
