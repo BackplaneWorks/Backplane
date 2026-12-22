@@ -38,8 +38,8 @@ def click(x, y):
     d.sync()
 
 
-def pixels():
-    data = root.get_image(1030, 400, 264, 200, X.ZPixmap, 0xffffffff)
+def pixels(rect=(1030, 400, 264, 200)):
+    data = root.get_image(*rect, X.ZPixmap, 0xffffffff)
     return np.frombuffer(data.data, np.uint8).reshape(-1, 4)[:, :3]
 
 
@@ -98,17 +98,20 @@ for phase in ["cold", "warm", "reopen"]:
     if phase == "reopen" and args.replace_with:
         assert before == after, "unchanged board lost the parked process"
         assert args.board.parent.name == "proj" and args.board.name == "board.kicad_pcb"
-        baseline = pixels().astype(float)
+        # The center alone may contain only solder mask after zoom is
+        # preserved on a larger outline. Sample the entire model viewport.
+        viewport = (840, 150, 635, 723)
+        baseline = pixels(viewport).astype(float)
         staged = args.board.with_suffix(".new")
         shutil.copyfile(args.replace_with, staged)
         start = time.monotonic()
         staged.replace(args.board)
         while time.monotonic() - start < 60:
             time.sleep(.15)
-            if np.abs(pixels() - baseline).mean() > 10:
+            if np.abs(pixels(viewport) - baseline).mean() > 10:
                 time.sleep(1)
-                changed = np.abs(pixels() - baseline).mean()
-                if changed > 10 and pixels().std() > 10:
+                changed = np.abs(pixels(viewport) - baseline).mean()
+                if changed > 10 and pixels(viewport).std() > 10:
                     break
         else:
             capture("reload-timeout.png")
