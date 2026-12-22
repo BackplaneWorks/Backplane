@@ -706,7 +706,7 @@ mod tests {
         srv.abort();
     }
 
-    /// Real two-hub benchmark over a 30ms simulated WAN RTT TCP proxy:
+    /// Real two-hub benchmark over a 120ms simulated WAN RTT TCP proxy:
     /// compares baseline (serial `/far/log` JSON-in-JSON + cold uncached `FarStore::page`)
     /// against v2 (pipelined binary `TAG_FAR_DELTA` + hot-thread read-through cache).
     #[tokio::test(flavor = "multi_thread")]
@@ -825,7 +825,7 @@ mod tests {
             let _ = peerws::connect_outbound(hb, sb2, l2, url_proxy).await;
         });
 
-        // Wait for WS + binary TAG_FAR_DELTA auto-catchup over 30ms WAN RTT
+        // Wait for WS + binary TAG_FAR_DELTA auto-catchup over 120ms WAN RTT
         let t_sync_start = Instant::now();
         for _ in 0..300 {
             if sb.store.has(&format!("{link}~t11")) && sb.store.cache_stats().prefetches >= 12 {
@@ -881,36 +881,39 @@ mod tests {
         }
         let side_cold_ms = t_side_cold.elapsed().as_secs_f64() * 1000.0;
 
-        // Measure BEFORE (legacy serial `/far/log` JSON-in-JSON pull over the same WAN proxy)
-        // by dropping the local mirror and stripping `farDelta` capability on the same WS link.
-        let _ = sb.store.drop_link(&link);
-        crate::net::peerver::record(&b.home, &link, "0.16.0", "legacy", vec!["peerws".into()]);
-        assert!(!supports_delta(&b.home, &link));
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let t_legacy_sync = Instant::now();
-        assert!(sb.pull(&b.hub, &link).await, "legacy /far/log pull completes");
-        let before_sync_ms = t_legacy_sync.elapsed().as_secs_f64() * 1000.0;
-        assert!(sb.store.has(&format!("{link}~t11")));
-
-        // Measure AFTER (explicit 1-RTT pipelined binary `TAG_FAR_DELTA` pull from scratch over same WAN proxy).
-        // Pause briefly so background `on_peer_push` prefetch tasks from the legacy pull finish first.
-        let _ = sb.store.drop_link(&link);
-        crate::net::peerver::record(
-            &b.home,
-            &link,
-            "0.16.4",
-            "v2",
-            crate::net::peerver::PEER_FEATURES.iter().map(|s| (*s).to_string()).collect(),
-        );
-        assert!(supports_delta(&b.home, &link));
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        let t_v2_sync = Instant::now();
-        assert!(sb.pull(&b.hub, &link).await, "v2 TAG_FAR_DELTA pull completes");
-        let v2_sync_ms = t_v2_sync.elapsed().as_secs_f64() * 1000.0;
-        assert!(sb.store.has(&format!("{link}~t11")));
+        // Compare medians so a single scheduling or disk stall on a shared runner cannot
+        // decide the result. Alternate which protocol runs first on the same WAN link.
+        let expected_head = a.hub.store.len() as u64;
+        let mut legacy = [Duration::ZERO; 3];
+        let mut delta = [Duration::ZERO; 3];
+        for round in 0..legacy.len() {
+            for binary in [round % 2 == 1, round % 2 == 0] {
+                // Let the preceding pull's background prefetch finish before clearing the mirror.
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                assert!(sb.store.drop_link(&link));
+                assert_eq!(sb.store.head(&link), 0);
+                let (version, name, features) = if binary {
+                    ("0.16.4", "v2", crate::net::peerver::PEER_FEATURES.iter().map(|s| (*s).to_string()).collect())
+                } else {
+                    ("0.16.0", "legacy", vec!["peerws".into()])
+                };
+                crate::net::peerver::record(&b.home, &link, version, name, features);
+                assert_eq!(supports_delta(&b.home, &link), binary);
+                let start = Instant::now();
+                assert!(sb.pull(&b.hub, &link).await, "{name} pull completes in round {round}");
+                let elapsed = start.elapsed();
+                assert_eq!(sb.store.head(&link), expected_head, "{name} must catch up fully");
+                assert!(sb.store.has(&format!("{link}~t11")));
+                if binary { delta[round] = elapsed; } else { legacy[round] = elapsed; }
+            }
+        }
+        legacy.sort_unstable();
+        delta.sort_unstable();
+        let before_sync_ms = legacy[1].as_secs_f64() * 1000.0;
+        let v2_sync_ms = delta[1].as_secs_f64() * 1000.0;
 
         eprintln!(
-            "BENCH farprefetch (120ms WAN RTT, ~1.8MB / 12 threads):\n  sync catchup: legacy /far/log={before_sync_ms:.2}ms vs v2 TAG_FAR_DELTA={v2_sync_ms:.2}ms ({:.1}x faster) [auto_connect={after_sync_ms:.2}ms]\n  thread switch: cold_disk p50={cold_p50:.3}ms p95={cold_p95:.3}ms vs warm_cache p50={warm_p50:.3}ms p95={warm_p95:.3}ms ({:.1}x faster)\n  12-thread sidebar hydrate: cold={side_cold_ms:.3}ms vs warm={side_warm_ms:.3}ms ({:.1}x faster)\n  stats={:?}",
+            "BENCH farprefetch (120ms WAN RTT, ~1.8MB / 12 threads):\n  sync catchup p50 (3 pulls): legacy /far/log={before_sync_ms:.2}ms vs v2 TAG_FAR_DELTA={v2_sync_ms:.2}ms ({:.1}x faster) [auto_connect={after_sync_ms:.2}ms]\n  thread switch: cold_disk p50={cold_p50:.3}ms p95={cold_p95:.3}ms vs warm_cache p50={warm_p50:.3}ms p95={warm_p95:.3}ms ({:.1}x faster)\n  12-thread sidebar hydrate: cold={side_cold_ms:.3}ms vs warm={side_warm_ms:.3}ms ({:.1}x faster)\n  stats={:?}",
             before_sync_ms / v2_sync_ms.max(0.001),
             cold_p50 / warm_p50.max(0.001),
             side_cold_ms / side_warm_ms.max(0.001),
