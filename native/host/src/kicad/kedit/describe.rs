@@ -147,7 +147,7 @@ pub const OPS: &[OpDoc] = &[
             k("constraints", "[{type, min?, opt?, max?}] lengths in mm; type is KiCad's constraint name: clearance, track_width, via_diameter, hole_size, edge_clearance, hole_clearance, courtyard_clearance, silk_clearance, annular_width, diff_pair_gap, diff_pair_uncoupled, length, skew, via_count, ..."),
             k("layer", "one layer: \"F.Cu\""), en("severity", "", &["error", "warning", "ignore"]), k("remove", "a rule's name: remove it")], true)
         .ex(&[r#"{"rule": {"name": "usb_gap", "condition": "A.NetClass == 'USB'", "constraints": [{"type": "clearance", "min": 0.2}]}}"#]),
-    OpDoc::new("refill", "routing", On::Board, Mode::Immediate, "Refill every zone (a call that changes copper refills by itself).", "true")
+    OpDoc::new("refill", "routing", On::Board, Mode::Immediate, "Run KiCad's full refill with true or [], or name the zones to refill by ID. Copper edits also refill before save.", "true or an array of zone IDs")
         .ex(&[r#"{"refill": true}"#]),
     OpDoc::new("route", "routing", On::Board, Mode::Commit, "Route what is unconnected on nets: tracks and vias at the net class's width and clearance.", "nets or parts: \"/LED*\", [\"/SDA\", \"R3\", \"U1.4\"]")
         .top(&[k("width", "mm (the net class's when left out)"), k("layers", "[\"F.Cu\", \"In1.Cu\"] the layers allowed"), k("vias", "false: no vias"), k("via", "{size, drill} in mm"),

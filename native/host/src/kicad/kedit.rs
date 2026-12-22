@@ -956,7 +956,12 @@ fn fillable(z: &Value) -> bool { matches!(z["type"].as_str().unwrap_or(""), "ZT_
 /// The item an update sends: zones without their fills (KiCad refills), a footprint or symbol without its body unless that changed.
 fn slim(kind: &str, mut raw: Value, body: bool) -> Value {
     if let Some(o) = raw.as_object_mut() {
-        if kind == "zone" { o.remove("filled_polygons"); }
+        if kind == "zone" {
+            // With no polygons, filled=true would describe a completed empty
+            // fill. Leave the protobuf bool at its default until KiCad refills.
+            o.remove("filled");
+            o.remove("filled_polygons");
+        }
         if (kind == "footprint" && !body) || kind == "symbol" { o.remove("definition"); }
     }
     raw
@@ -1916,21 +1921,28 @@ impl Run<'_> {
         self.cache.insert(kind.into(), out.clone());
         Ok(out)
     }
-    /// Every zone refilled (#1224). In the embedded editor KiCad fills `RefillZones` with no zones after the request ends (CallAfter
-    /// zoneFillAll, bp.13.1 api_handler_pcb.cpp), outside the request's actor: the fill came back as the person's "Fill Zone(s)" edit, and it
-    /// could land after the save that followed. Named, the same handler fills them within the request, as this agent, before its answer and
-    /// so before the save. Only copper pours and teardrops are named (KiCad refuses a rule area by id); none: nothing to fill, nothing sent.
-    /// Never the empty list there. A headless KiCad fills the empty list within the request (no frame: FillAllZones at once): left as it was.
-    async fn refill_zones(&mut self, mut ids: Vec<Value>) -> Result<(), String> {
-        if ids.is_empty() && self.c.served() == Some(super::ipc::EMBEDDED) {
-            self.cache.remove("zone");
-            ids = self.items("zone").await?.iter().map(|(z, _)| z).filter(|z| fillable(z))
-                .map(|z| json!({"value": z["id"]["value"].clone()})).collect();
-            if ids.is_empty() { return Ok(()) }
-        }
-        self.c.call(&format!("{B}RefillZones"), json!({"board": self.doc, "zones": ids})).await?;
-        // A later route in this batch needs the new per-layer copper islands.
+    /// Automatic post-commit refill. Keep the named-zone workaround for older
+    /// embedded editors that deferred FillAllZones past the save (#1224).
+    async fn refill_every_zone(&mut self) -> Result<(), String> {
+        if self.c.served() != Some(super::ipc::EMBEDDED) { return self.refill_zones(vec![]).await }
         self.cache.remove("zone");
+        let ids: Vec<Value> = self.items("zone").await?.iter().map(|(z, _)| z).filter(|z| fillable(z))
+            .map(|z| json!({"value": z["id"]["value"].clone()})).collect();
+        if ids.is_empty() { return Ok(()) }
+        self.refill_zones(ids).await
+    }
+    /// An explicit refill-all must reach KiCad as an empty list. The pinned
+    /// handler also regenerates teardrops and generators within that request.
+    async fn refill_zones(&mut self, ids: Vec<Value>) -> Result<(), String> {
+        self.c.call(&format!("{B}RefillZones"), json!({"board": self.doc, "zones": ids})).await?;
+        self.cache.clear();
+        // Don't repeat a completed fill at save with potentially obsolete IDs.
+        if ids.is_empty() {
+            self.refill_all = false;
+            self.refill.clear();
+        } else if !self.refill.is_empty() {
+            self.refill.retain(|id| !ids.contains(id));
+        }
         Ok(())
     }
     /// The raw items a selector picks, each with its sheet.
@@ -3220,7 +3232,9 @@ impl Run<'_> {
             }
             "ipc" => { let ty = full_type(op["ipc"]["type"].as_str().ok_or("ipc is {type, message}")?); let mut msg = op["ipc"]["message"].clone(); if msg.is_null() { msg = json!({}) } fill(&mut msg, &self.doc);
                 if !super::ipc::is_read(&ty) { self.wrote = true; if matches!(ty.rsplit('.').next(), Some("CreateItems" | "UpdateItems" | "DeleteItems")) { self.begin().await? } }
-                Ok(brief(self.c.call(&ty, msg).await?)) }
+                let reply = self.c.call(&ty, msg).await?;
+                if ty == format!("{B}RefillZones") { self.cache.clear() }
+                Ok(brief(reply)) }
             "describe" => describe::describe(&op["describe"], Some(self.board), Some(&self.c.caps()), EXTRA),
             _ => Err(unknown_op(op)),
         }
@@ -3461,7 +3475,7 @@ pub async fn run_with_timeouts_err(
     let refill: Result<(), String> = async {
         if r.refill_all {
             r.refill.clear();
-            r.refill_zones(vec![]).await?;
+            r.refill_every_zone().await?;
         }
         if !r.refill.is_empty() {
             let zs = std::mem::take(&mut r.refill);
@@ -3688,7 +3702,7 @@ mod tests {
         assert_eq!(apply("footprint", &mut f, &json!({"fields": {"MPN": "RC0603", "LCSC": "C1"}})), Ok(true));
         let its = f["definition"]["items"].as_array().unwrap(); assert_eq!((its.len(), text3(&its[0]), its[2]["text"]["layer"].clone(), text3(&its[2])), (3, "RC0603", json!("BL_B_Fab"), "C1"));
         assert!(slim("footprint", f.clone(), false).get("definition").is_none() && slim("footprint", f.clone(), true).get("definition").is_some());
-        let mut z = json!({"copper_settings": {"clearance": {"value_nm": "150000"}, "island_mode": "IRM_ALWAYS"}, "filled_polygons": [1]});
+        let mut z = json!({"copper_settings": {"clearance": {"value_nm": "150000"}, "island_mode": "IRM_ALWAYS"}, "filled": true, "filled_polygons": [1]});
         apply("zone", &mut z, &json!({"clearance": 0.2, "min_width": 0.25, "name": "PWR", "raw": {"copper_settings": {"island_mode": "IRM_NEVER"}}})).unwrap();
         assert_eq!(slim("zone", z, false), json!({"name": "PWR", "copper_settings": {"clearance": {"value_nm": "200000"}, "min_thickness": {"value_nm": "250000"}, "island_mode": "IRM_NEVER"}}));
         let mut s = json!({"position": {"x_nm": "1", "y_nm": "2"}, "value_field": {"text": {"text": "10K", "attributes": {"visible": true}}}, "user_fields": [{"name": "MPN", "text": {"text": "old"}}], "definition": {"big": 1}});
@@ -4282,23 +4296,41 @@ mod tests {
         assert!(fillable(&json!({"type": "ZT_COPPER"})) && fillable(&json!({"type": "ZT_TEARDROP"})));
         assert!(!fillable(&json!({"type": "ZT_RULE_AREA"})) && !fillable(&json!({"type": "ZT_GRAPHICAL"})) && !fillable(&json!({})));
     }
-    #[test] fn explicit_embedded_refill_waits_for_the_named_zones_and_refreshes_them() {
-        for (refill, expected) in [(json!([]), json!([{"value":"a"},{"value":"b"}])), (json!(["b"]), json!([{"value":"b"}]))] {
+    #[test] fn explicit_embedded_refill_preserves_full_and_named_requests_and_refreshes_items() {
+        for (refill, expected) in [(json!(true), json!([])), (json!([]), json!([])), (json!(["b"]), json!([{"value":"b"}]))] {
             let mut f = fake(None);
             f.served = Some(crate::files::kicad::ipc::EMBEDDED);
             f.zones = Some(json!({"items":[{"id":{"value":"a"},"type":"ZT_COPPER"},
                 {"id":{"value":"keep"},"type":"ZT_RULE_AREA"}, {"id":{"value":"b"},"type":"ZT_COPPER"}]}));
-            go(&f, json!({"ops":[{"find":"zone"}, {"refill":refill}, {"find":"zone"}]})).unwrap();
+            go(&f, json!({"ops":[{"find":"zone"}, {"find":"via"}, {"refill":refill}, {"find":"zone"}, {"find":"via"}]})).unwrap();
             assert_eq!(sent(&f, "RefillZones")["zones"], expected);
             let calls = names(&f);
             let refill = calls.iter().position(|s| s == "RefillZones").unwrap();
             assert_eq!(calls[refill + 1], "GetItems");
+            if expected == json!([]) {
+                assert_eq!(calls[refill + 2], "GetItems", "full fill can regenerate vias");
+            }
         }
     }
 
-    /// #1224: in the embedded editor a refill of every zone names the board's copper zones (filled within the request, as the agent,
-    /// before the save), never the empty list (filled after the request, as nobody: the person's "Fill Zone(s)"); with no copper zone
-    /// (none, or keepouts only) nothing is sent, and the save still goes.
+    #[test] fn explicit_refill_consumes_only_the_pending_updates_it_covers() {
+        for (request, remaining) in [(json!([]), None), (json!(["a"]), Some("b"))] {
+            let mut f = fake(None);
+            f.served = Some(crate::files::kicad::ipc::EMBEDDED);
+            f.zones = Some(json!({"items":[{"id":{"value":"a"}, "type":"ZT_COPPER", "name":"A"},
+                {"id":{"value":"b"}, "type":"ZT_COPPER", "name":"B"}]}));
+            go(&f, json!({"ops":[{"set":{"kind":"zone","name":"*"},"clearance":0.25}, {"refill":request}]})).unwrap();
+            let refills: Vec<_> = f.log.lock().unwrap().iter().filter(|(t, _)| t == "RefillZones").map(|(_, m)| m["zones"].clone()).collect();
+            if let Some(id) = remaining {
+                assert_eq!(refills, vec![json!([{"value":"a"}]), json!([{"value":id}])]);
+            } else {
+                assert_eq!(refills, vec![json!([])]);
+            }
+        }
+    }
+
+    /// #1224: the automatic refill before save names only copper zones and teardrops
+    /// for compatibility with older embedded editors. No copper means no refill.
     #[test] fn an_embedded_refill_names_the_copper_zones_and_skips_none() {
         let track = json!({"ops": [{"add": {"track": {"from": [1, 2], "to": [3, 2], "width": 0.2, "layer": "F.Cu", "net": "GND"}}}]});
         let tail = |f: &Fake| { let n = names(f); n[n.iter().rposition(|x| x == "EndCommit").unwrap()..].to_vec() };
