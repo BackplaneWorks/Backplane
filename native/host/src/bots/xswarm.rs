@@ -39,7 +39,8 @@ pub const POST: &str = "bots.swarm_post";
 pub const STATE: &str = "bots.swarm_state";
 pub const ACT: &str = "bots.swarm_act";
 pub const TELL: &str = "bots.swarm_tell";
-pub const METHODS: [&str; 6] = [JOIN, SYNC, POST, STATE, ACT, TELL];
+const IMAGE: &str = "bots.swarm_image";
+pub const METHODS: [&str; 7] = [IMAGE, JOIN, SYNC, POST, STATE, ACT, TELL];
 
 /// In a forwarded `add`: the member is to run on the machine that asks.
 pub const CALLER: &str = "=caller";
@@ -271,6 +272,35 @@ impl Bots {
     }
     /// One request to a linked machine: its answer when it took it (200), Err(true) when it could not be reached (try again), Err(false) when it refused.
     async fn x_send(&self, link: &str, m: &str, p: Value) -> Result<Value, (bool, String)> {
+        // Bytes precede the post, including on an outbox retry. Keep both the
+        // event and the durable queue small and never forward a local path.
+        if m == POST || m == SYNC {
+            let posts = p["posts"].as_array().into_iter().flatten().chain(p.get("args"));
+            for post in posts {
+                self.send_room_images(link, gs(&p,"room"), &post["attachments"]).await?;
+            }
+        }
+        self.x_request(link,m,p).await
+    }
+    pub(crate) async fn send_room_images(&self, link: &str, room: &str, list: &Value) -> Result<(), (bool,String)> {
+        use crate::files::room_images;
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let mut sent = HashSet::new();
+        for a in list.as_array().into_iter().flatten() {
+            let id = gs(a,"id");
+            if !sent.insert(id) { continue }
+            let (home, r, i) = (self.hub.cfg.home.clone(),room.to_owned(),id.to_owned());
+            let bytes = tokio::task::spawn_blocking(move || room_images::read(&home,&r,&i)).await
+                .map_err(|e| (true,e.to_string()))?.map_err(|e| (false,e.to_string()))?;
+            for (n, part) in bytes.chunks(room_images::CHUNK).enumerate() {
+                let offset = n * room_images::CHUNK;
+                self.x_request(link, IMAGE, json!({"room":far::local(room),"mirror":far::is(room),"id":id,"offset":offset,
+                    "last":offset + part.len() == bytes.len(),"data":STANDARD.encode(part)})).await?;
+            }
+        }
+        Ok(())
+    }
+    async fn x_request(&self, link: &str, m: &str, p: Value) -> Result<Value, (bool, String)> {
         let r = self.far_send(link, m, p).await; let now = now_s();
         match r {
             Some((200, t)) => { self.x_heard(link, now); Ok(serde_json::from_str(&t).unwrap_or(Value::Null)) }
@@ -635,6 +665,16 @@ impl Bots {
         { let w = self.world_read().await; let known = w.rooms.get(&room).map_or(false, |r| !r.deleted);
             if !known || home_of(&w, &room).as_deref() != Some(link) { return if known { (409, "that room is not a copy of yours".into()) } else { (200, json!({"ok":true,"gone":true}).to_string()) } } }
         if p["gone"] == true { self.x_replica_drop(&room, "you were removed, or it was deleted").await; return (200, json!({"ok":true,"gone":true}).to_string()) }
+        for post in p["posts"].as_array().into_iter().flatten().filter(|e| e["attachments"].is_array()) {
+            let (home, r, post) = (self.hub.cfg.home.clone(), room.clone(), post.clone());
+            let result = tokio::task::spawn_blocking(move || {
+                use crate::files::room_images;
+                let meta = room_images::prepare(&home,&r,&post["attachments"])?;
+                if post["attachments"] != Value::Array(meta) { return Err("Invalid image metadata") }
+                room_images::snapshot(&home,&r,gs(&post,"id"),&post["attachments"])
+            }).await;
+            if !matches!(result, Ok(Ok(()))) { return (400,"Invalid swarm image".into()) }
+        }
         let tin = |t: &str| thread_in(t, link, |m| self.link_of_mid(m));
         let _tx = self.tx_lock().await;
         let plan = {
@@ -739,7 +779,8 @@ impl Bots {
     pub(super) async fn x_post_send(self: &Arc<Self>, thread: &str, room: &str, link: &str, a: &Value) -> (bool, Value) {
         let now = now_s(); let msg = self.id("x", now);
         let mut args = json!({"text":gs(a, "text")}); for k in ["tags", "reply", "files"] { if let Some(v) = a.get(k) { args[k] = v.clone() } }
-        if gs(a, "text").trim().is_empty() { return (false, json!({"error":"a post needs text"})) }
+        if thread.is_empty() && a["attachments"].as_array().is_some_and(|a| !a.is_empty()) { args["attachments"] = a["attachments"].clone() }
+        else if gs(a, "text").trim().is_empty() { return (false, json!({"error":"a post needs text"})) }
         let (empty, n, name, ended) = { let w = self.world_read().await; let o = outbox(&w, room); (o.is_empty(), o.len() as u64, w.room(room).map(|r| r.name.clone()).unwrap_or_default(), w.room(room).map_or(true, |r| r.ended())) };
         if ended { return (false, json!({"error":format!("the swarm #{name} is over: its members are not woken any more")})) }
         let p = json!({"room":room,"thread":thread,"person":thread.is_empty(),"msg":msg,"args":args});
@@ -750,6 +791,11 @@ impl Bots {
         } }
         // the home is away (or older posts wait): this one waits behind them, durably
         if n >= 200 { return (false, json!({"error":format!("{} has been away too long: 200 posts already wait for it. Stop posting until it is back.", self.x_machine(link))})) }
+        if args["attachments"].is_array() {
+            let (home, room, msg, list) = (self.hub.cfg.home.clone(), room.to_owned(), msg.clone(), args["attachments"].clone());
+            let saved = tokio::task::spawn_blocking(move || crate::files::room_images::snapshot(&home, &room, &msg, &list)).await;
+            if !matches!(saved, Ok(Ok(()))) { return (false, json!({"error":"Room image unavailable"})) }
+        }
         let rec = json!({"thread":thread,"person":thread.is_empty(),"args":args,"at":now,"n":n});
         if let Err(e) = self.hub.commit(&set(&format!("{}{msg}", out_prefix(room)), &rec.to_string(), now)).await { return (false, json!({"error":format!("{e:#}")})) }
         self.x_drain_kick(room);
@@ -826,6 +872,28 @@ impl Bots {
     pub(super) async fn x_received(self: &Arc<Self>, link: &str, m: &str, p: &Value) -> (u16, String) {
         self.x_heard(link, now_s());
         match m {
+            IMAGE => {
+                let room = gs(p,"room").to_owned();
+                let allowed = {
+                    let w = self.world_read().await;
+                    w.room(&room).is_some_and(|r| {
+                        // An owner posting from the synced room list is not a member.
+                        // The signed route already requires one of the owner's machines.
+                        if p["mirror"] == true { return !room.starts_with("dm:") && !far::is(&room) }
+                        if !r.swarm() { return self.remote_link(&r.members).iter().any(|l| l == link) }
+                        match home_of(&w,&room) {
+                            Some(home) => home == link,
+                            None => links_of(r).iter().any(|l| l==link),
+                        }
+                    })
+                };
+                if !allowed { return (403,"Not a linked swarm".into()) }
+                let (home, p) = (self.hub.cfg.home.clone(), p.clone());
+                match tokio::task::spawn_blocking(move || crate::files::room_images::receive(&home,&room,&p)).await {
+                    Ok(Ok(())) => (200,json!({"ok":true}).to_string()),
+                    _ => (400,"Invalid swarm image".into())
+                }
+            }
             JOIN => self.x_join_recv(link, p).await,
             SYNC => self.x_sync_recv(link, p).await,
             POST => self.x_post_recv(link, p).await,

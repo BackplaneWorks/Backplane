@@ -1762,6 +1762,31 @@ fn room_members(hub: &Arc<Hub>, room: &str) -> Option<String> { log(hub).iter().
     assert_eq!(log(&t.ha).iter().filter(|e| e["$"] == "RoomSet" && e["id"] == rid.as_str()).count(), 1, "the room change was not sent back and forth");
     assert_eq!(log(&t.hb).iter().filter(|e| e["$"] == "RoomSet" && e["id"] == rid.as_str()).count(), 1);
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn room_images_reach_remote_bots_in_plain_rooms() {
+    let t = two("room-pic").await;
+    let th = thread_of(&t.ha, &t.ada);
+    assert!(t.ba.tool_call(&th, "room_create", &json!({"name":"lab","members":"bob@deskB"})).await.0);
+    until(&t.hb, |l| l.iter().any(|e| e["$"]=="RoomSet")).await;
+    let room = log(&t.ha).into_iter().find(|e| e["$"]=="RoomSet").unwrap()["id"].clone();
+    let img=json!({"mime":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="});
+    let r = rpc(&t.ha, "bots.post", json!({"room":room,"text":"","attachments":[img]})).await;
+    assert_eq!(r["ok"],true,"{r}");
+    until(&t.hb, |l| l.iter().any(|e| e["$"]=="RoomPosted" && e["attachments"].is_array())).await;
+    let posted = log(&t.ha).into_iter().find(|e| e["$"]=="RoomPosted" && e["attachments"].is_array()).unwrap();
+    let id = posted["attachments"][0]["id"].as_str().unwrap();
+    let mirrored = format!("L1~{}", room.as_str().unwrap());
+    let entry = format!("L1~{}", posted["id"].as_str().unwrap());
+    assert!(t.bb.fetch_room_image(&mirrored, "L1~unrelated", id).await.is_none());
+    let snap = t.bb.fetch_room_image(&mirrored, &entry, id).await.unwrap();
+    assert_eq!(snap.thread.unwrap(), format!("room:{mirrored}"));
+    assert_eq!(crate::agents::inputs::b64(&std::fs::read(snap.path).unwrap()), img["data"]);
+    for _ in 0..100 {
+        if t.rb.got.lock().unwrap().iter().any(|g| crate::agents::inputs::read_images(&g.2).iter().any(|(_,b)| img["data"]==*b)) { return }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("remote bot did not receive image");
+}
 /// Two changes from one machine, the second applied before the first one's forward has run: neither goes back. The forward of the first knows it
 /// came from there by its own state, not by the last change applied (which once made it send the older state back as a change: the other machine
 /// stored it and its newer members were gone, and a post of the member it lost was refused there).
@@ -3417,4 +3442,8 @@ fn dirty_mask_granular_and_recall_thread_on_incremental() {
         disk_scan_us / inc_us.max(0.01)
     );
     drop(dir);
+}
+
+pub(crate) async fn start_recording(hub: Arc<Hub>) -> Arc<Bots> {
+    Bots::start_with(hub, Arc::new(Arc::new(Rec::default()))).await
 }

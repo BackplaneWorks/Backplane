@@ -637,7 +637,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             for x in v["posts"].as_array_mut().into_iter().flatten() { if let Some(t) = x["at"].as_u64() { x["at"] = json!(t * 1000) } }
             for x in v["swarms"].as_array_mut().into_iter().flatten() { if let Some(t) = x["last"].as_u64() { x["last"] = json!(t * 1000) } }
             v }),
-        "swarm.post" => { if s(p, "text").trim().is_empty() { return Some(Err(err("empty message"))) }
+        "swarm.post" => {
             let mut q = p.clone(); if safe_id(s(p, "clientId")) && !s(p, "clientId").is_empty() { q["msg"] = p["clientId"].clone() } rpc(hub, c, "swarm.post", q).await.map(|_| json!({})) }
         "bot.say" => {
             let (bot, text) = (s(p, "bot"), s(p, "text")); if text.trim().is_empty() { return Some(Err(err("empty message"))) }
@@ -657,8 +657,8 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             None => Err(err("unknown room")) },
         "room.keep" => rpc(hub, c, "bots.room_keep", json!({"room":s(p, "room")})).await.map(|_| json!({})),
         "room.post" => {
-            let (room, text) = (s(p, "room"), s(p, "text")); if text.trim().is_empty() { return Some(Err(err("empty message"))) }
-            let mut q = json!({"room":room,"text":text}); if safe_id(s(p, "clientId")) && !s(p, "clientId").is_empty() { q["msg"] = p["clientId"].clone() }
+            let mut q = json!({"room":s(p,"room"),"text":s(p,"text")});
+            if let Some(a) = p.get("attachments") { q["attachments"] = a.clone() } if safe_id(s(p, "clientId")) && !s(p, "clientId").is_empty() { q["msg"] = p["clientId"].clone() }
             rpc(hub, c, "bots.post", q).await.map(|_| json!({}))
         }
         // feature "delete": one message of a thread or a bot chat (the person's or the agent's), or one post of a room. The app asks first; the hub says why not

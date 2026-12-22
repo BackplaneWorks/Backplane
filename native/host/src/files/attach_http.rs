@@ -28,6 +28,25 @@ impl HttpHandler for Attach {
     fn call_body<'a>(&'a self, hub: &'a Arc<Hub>, req: &'a Req, mut body: Body<'a>) -> Fut<'a, HttpReply> {
         Box::pin(async move {
             let (thread, key, name) = (pct(&req.param("thread")), pct(&req.param("key")), pct(&req.param("name")));
+            let room = pct(&req.param("room"));
+            if !room.is_empty() {
+                use tokio::io::AsyncReadExt;
+                let owner = format!("room:{room}");
+                let known = crate::bots::api::room_link(hub, &room).await.is_some();
+                if !known { drain(&mut body).await; return json("404 Not Found", attach::failed_plain(&owner, "Unknown room")) }
+                let lim = hub.setting(attach::KEY).await.unwrap_or_default();
+                let cap = attach::max_bytes(&lim).min(super::room_images::MAX as u64);
+                if body.len > cap { drain(&mut body).await; return json("413 Payload Too Large", attach::failure(&owner, "upload.cap", &(cap >> 20).to_string())) }
+                let _ = body.proceed().await;
+                let mut bytes = vec![0; body.len as usize];
+                if body.read_exact(&mut bytes).await.is_err() { return json("400 Bad Request", attach::failure(&owner, "upload.incomplete", "")) }
+                let home = hub.cfg.home.clone();
+                return match tokio::task::spawn_blocking(move || super::room_images::store(&home,&room,&bytes)).await {
+                    Ok(Ok(m)) => json("200 OK", serde_json::json!({"thread":owner,"attached":m["id"]})),
+                    Ok(Err(e)) => json("400 Bad Request", attach::failed_plain(&owner,e)),
+                    Err(_) => json("500 Internal Server Error", attach::failure(&owner,"upload.failed","")),
+                }
+            }
             // PR #960: an unknown, empty or deleted thread gets no attachment folder
             let known = !thread.is_empty() && hub.model().await.threads.get(&thread).map_or(false, |t| !t.deleted);
             if !known { drain(&mut body).await; return json("404 Not Found", attach::failed_plain(&thread, "No folder for this thread or project: unknown, deleted, removed or unavailable")) }
@@ -77,6 +96,13 @@ mod tests {
             s.write_all(&body).await.unwrap(); s.shutdown().await.unwrap(); // the client is done sending: a short body ends instead of waiting
             let mut out = Vec::new(); let _ = s.read_to_end(&mut out).await; /* a reset after the reply is read is no failure of the reply */ let t = String::from_utf8_lossy(&out).into_owned();
             let (head, body) = t.split_once("\r\n\r\n").unwrap(); (head.to_string(), serde_json::from_str::<Value>(body).unwrap()) };
+        hub.commit(&json!({"$":"RoomSet","id":"r1","name":"test","members":"","at":6})).await.unwrap();
+        let _bots=crate::bots::start_recording(hub.clone()).await;
+        let png=b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01";
+        let (head,j)=post("room=r1".into(),png.len(),png.to_vec(),true).await;
+        assert!(head.starts_with("HTTP/1.1 200"),"{j}");
+        assert_eq!(super::super::room_images::read(&home,"r1",j["attached"].as_str().unwrap()).unwrap(),png);
+        assert!(post("room=unknown".into(),1,vec![1],false).await.0.starts_with("HTTP/1.1 404"));
         let data: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
         let (head, j) = post("thread=t1&key=k9&name=pic.png".into(), data.len(), data.clone(), true).await;
         assert!(head.starts_with("HTTP/1.1 200") && head.contains("Content-Length:") && !head.to_ascii_lowercase().contains("transfer-encoding"), "{head}");

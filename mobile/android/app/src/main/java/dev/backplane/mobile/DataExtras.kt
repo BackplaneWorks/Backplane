@@ -424,7 +424,6 @@ fun RoomScreen(room: DataClient.Room, back: () -> Unit) {
 private fun RoomBody(room: DataClient.Room, back: () -> Unit, chatTerm: ChatTerm?) {
     val scope = rememberCoroutineScope()
     var posts by remember(room.id) { mutableStateOf<List<DataClient.Post>>(emptyList()) }
-    var draft by remember(room.id) { mutableStateOf("") }
     suspend fun load() { posts = runCatching { DataClient.roomPosts(room.id) }.getOrDefault(posts) }
     LaunchedEffect(room.id) { while (true) { load(); kotlinx.coroutines.delay(2500) } }
     // Delete post (feature `delete`): a long-press on the person's or a bot's post, asked first; the hub's `room.post.removed` reads the posts again
@@ -442,8 +441,9 @@ private fun RoomBody(room: DataClient.Room, back: () -> Unit, chatTerm: ChatTerm
                 val press = if (canDel && MessageDelete.post(room.id, p.id, p.from)) Modifier.combinedClickable(onClick = {}, onLongClick = { deleting = p }) else Modifier
                 if (SwarmUi.isRoomPostMine(p.from)) {
                     Column(Modifier.fillMaxWidth().padding(start = 32.dp, end = 12.dp, top = 6.dp, bottom = 6.dp).testTag("room.post.row"), horizontalAlignment = Alignment.End) {
-                        Box(Modifier.clip(dShapeCard).then(press).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 10.dp, vertical = 8.dp)) {
-                            MdText(p.text, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = false, fillWidth = false)
+                        Column(Modifier.clip(dShapeCard).then(press).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            if (p.text.isNotBlank()) MdText(p.text, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = false, fillWidth = false)
+                            p.images.forEach { PicByReply(p.id, it, 240) }
                         }
                         Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (p.text.isNotBlank()) CopyButton(p.text, word = true, tag = "room.post.copy", size = 12)
@@ -456,17 +456,14 @@ private fun RoomBody(room: DataClient.Room, back: () -> Unit, chatTerm: ChatTerm
                             DMono(p.from, dcs.primary, 11, bold = true)
                             if (p.at > 0L) { Spacer(Modifier.weight(1f)); DMono(dAgo(swarmMs(p.at)), dfaint, 10) }
                         }
-                        MdText(p.text, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = false)
+                        if (p.text.isNotBlank()) MdText(p.text, copy = CopyLookup.of(p.copy, DataClient.has("copy")), allowRelativePaths = false)
+                        p.images.forEach { PicByReply(p.id, it, 240) }
                     }
                 }
             }
         }
         DLine()
-        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
-            Box(Modifier.weight(1f)) { DField(draft, { draft = it }, Msg.android_room_post_to(room.name), Modifier.testTag("room.composer"), 4, dcs.primary) }
-            Spacer(Modifier.width(8.dp))
-            DBtn(Msg.android_post, true, draft.isNotBlank(), Modifier.testTag("room.post")) { val t = draft; draft = ""; scope.launch { runCatching { DataClient.roomPost(room.id, t) }; load() } }
-        }
+        RoomComposer(room.id, "room", Msg.android_room_post_to(room.name), { text, images -> DataClient.roomPost(room.id, text, images) }) { load() }
     }
 }
 

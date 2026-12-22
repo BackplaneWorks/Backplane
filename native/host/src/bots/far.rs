@@ -111,7 +111,15 @@ impl Bots {
                 "RoomPosted" => {
                     if gs(&e, "from").contains('@') || room.starts_with("dm:") { continue }
                     for l in now_links {
-                        let r = self.far_send(&l, "bots.room_post", json!({"room":room,"msg":gs(&e, "id"),"from":gs(&e, "from"),"text":gs(&e, "text"),"hop":e["hop"],"at":e["at"]})).await;
+                        let mut post = json!({"room":room,"msg":gs(&e, "id"),"from":gs(&e, "from"),"text":gs(&e, "text"),"hop":e["hop"],"at":e["at"]});
+                        if let Some(images) = e.get("attachments") {
+                            if let Err((_, why)) = self.send_room_images(&l, &room, images).await {
+                                eprintln!("bots: images for room {room} were not taken by {l}: {why}");
+                                continue
+                            }
+                            post["attachments"] = images.clone();
+                        }
+                        let r = self.far_send(&l, "bots.room_post", post).await;
                         if !matches!(r, Some((200, _))) { eprintln!("bots: a post in room {room} was not taken by {l}: {r:?}") }
                     }
                 }
@@ -151,10 +159,41 @@ impl Bots {
         let mut ap = self.far.applied.lock().unwrap(); let v = ap.entry((room.to_string(), link.to_string())).or_default();
         v.push(state.to_string()); if v.len() > APPLIED_MAX { v.remove(0); }
     }
+    pub(super) async fn fetch_room_image(&self, room: &str, entry: &str, id: &str) -> Option<crate::files::mimg::Snap> {
+        use crate::{files::{mimg, room_images}, net::far};
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let link = far::link(room);
+        if link.is_empty() || far::link(entry) != link { return None }
+        let mut bytes = Vec::new();
+        loop {
+            let p = json!({"room":far::local(room),"entry":far::local(entry),"id":id,"offset":bytes.len()});
+            let (200, body) = self.far_send(&link, "bots.room_image_get", p).await? else { return None };
+            let part: Value = serde_json::from_str(&body).ok()?;
+            let data = STANDARD.decode(part["data"].as_str()?).ok()?;
+            if data.is_empty() || bytes.len() + data.len() > room_images::MAX { return None }
+            bytes.extend_from_slice(&data);
+            if part["last"] == true { break }
+        }
+        let (home, room, entry, id) = (self.hub.cfg.home.clone(), room.to_owned(), entry.to_owned(), id.to_owned());
+        tokio::task::spawn_blocking(move || {
+            if room_images::store(&home, &room, &bytes).ok()?["id"] != id { return None }
+            let path = room_images::file(&home, &room, &id).ok()?;
+            mimg::snapshot(&home, &entry, path.to_str()?, &format!("room:{room}")).ok()
+        }).await.ok()?
+    }
     /// The other machine's side: a request from `link` (the route has vouched for it)
     pub async fn far_received(self: &Arc<Self>, link: &str, m: &str, p: &Value) -> (u16, String) {
         match m {
             m if super::xswarm::METHODS.contains(&m) => self.x_received(link, m, p).await,
+            "bots.room_image_get" => {
+                let room = gs(p, "room").to_owned();
+                if room.starts_with("dm:") || self.world_read().await.room(&room).is_none() { return (404, "No room".into()) }
+                let (home, p) = (self.hub.cfg.home.clone(), p.clone());
+                match tokio::task::spawn_blocking(move || crate::files::room_images::posted_chunk(&home, &room, &p)).await {
+                    Ok(Some(v)) => (200, v.to_string()),
+                    _ => (404, "No image".into()),
+                }
+            }
             "bots.room_sync" => self.far_room_sync(link, p).await,
             "bots.room_post" => self.far_room_post(link, p).await,
             "bots.hello" => {
@@ -204,7 +243,7 @@ impl Bots {
     }
     async fn far_room_post(self: &Arc<Self>, link: &str, p: &Value) -> (u16, String) {
         let (room, from, text, now) = (gs(p, "room"), gs(p, "from"), gs(p, "text"), now_s());
-        if from.is_empty() || text.is_empty() { return (400, "empty post".into()) }
+        if from.is_empty() || (text.is_empty() && !p["attachments"].as_array().is_some_and(|a| !a.is_empty())) { return (400, "empty post".into()) }
         let hop = p["hop"].as_u64().unwrap_or(0);
         let _tx = self.tx_lock().await;
         let (ev, pending) = {
@@ -216,7 +255,20 @@ impl Bots {
             let rr = RoomRef { id: r.id.clone(), name: r.name.clone(), members: r.members.clone() };
             let shown = format!("{from}@{}", self.machine_name(link));
             // a linked machine's post: its guards ran there; here a paused room or a hop past the backstop holds it
-            let heard = if w.room(&rr.id).map_or(false, |r| r.paused()) { super::post::Heard::held("paused") } else if hop > super::gate::LIMITS.backstop { super::post::Heard::held("backstop") } else { super::post::Heard::live() };
+            let mut heard = if w.room(&rr.id).map_or(false, |r| r.paused()) { super::post::Heard::held("paused") } else if hop > super::gate::LIMITS.backstop { super::post::Heard::held("backstop") } else { super::post::Heard::live() };
+            let w = if let Some(list) = p.get("attachments") {
+                let (home, rid, entry, list) = (self.hub.cfg.home.clone(), room.to_owned(), mid.clone(), list.clone());
+                drop(w);
+                let checked = tokio::task::spawn_blocking(move || {
+                    use crate::files::room_images;
+                    let images = Value::Array(room_images::prepare(&home, &rid, &list)?);
+                    room_images::snapshot(&home, &rid, &entry, &images)?;
+                    Ok::<_, &'static str>(images)
+                }).await;
+                let Ok(Ok(images)) = checked else { return (400, "Invalid room images".into()) };
+                heard.fields.insert("attachments".into(), images);
+                self.world_read().await
+            } else { w };
             self.post_plan(&w, now, "", &shown, "", &rr, text, hop, &mid, vec![], heard)
         };
         if let Err(e) = self.hub.commit_many(&ev).await { return (503, format!("{e:#}")) }

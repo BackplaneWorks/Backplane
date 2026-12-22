@@ -9,6 +9,14 @@ import org.junit.Test
 
 // Swarms on the phone (docs/SWARM.md, Client data): the board as `swarm.get` gives it, and what the screen decides from it.
 class SwarmUiTest {
+    @Test fun imageOnlyHumanPosts() {
+        assertFalse(SwarmUi.canPost(" ", 0))
+        assertTrue(SwarmUi.canPost("", 1))
+        assertTrue(SwarmUi.canPost("caption", 1))
+        val board = SwarmParse.board(JSONObject("""{"room":{"id":"r"},"posts":[{"id":"p","from":"you","text":"","images":["photo.png"]}]}"""))
+        assertTrue(SwarmUi.isUserBubble(board.posts.single()))
+        assertEquals(listOf("photo.png"), board.posts.single().images)
+    }
     // the shape native/host/src/bots/swarm.rs `board` writes
     private val got = JSONObject("""{"room":{"id":"r1","name":"debounce","kind":"swarm","project":"p1","goal":"a debounced encoder","state":"paused","reason":"circular","by":"t-boss","budget":{},"used":{}},
       "members":[{"member":"thread:t1","thread":"t1","name":"opus","color":"#e06c75","role":null,"provider":"claude","model":"opus","state":"working","title":"debounce · opus"},

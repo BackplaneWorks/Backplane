@@ -586,7 +586,9 @@ impl Bots {
             let mark = (posts.len() > held.len()).then(|| json!({"$":"SettingSet","key":hk,"value":last["id"],"at":now}));
             let person = posts.iter().any(|p| gs(p, "from") == "you" && p["guard"] != true);
             let id = format!("room:{room}:{}", gs(last, "id"));
-            let note = batch_note(&r, &posts);
+            let mut note = batch_note(&r, &posts);
+            // Keep trailers after the closing instructions, outside the text clipping budget.
+            for post in posts { crate::files::room_images::append(&mut note, &self.hub.cfg.home, &r.id, &post["attachments"]); }
             pending.push(async move {
                 let info = self.inbox.info(&key.1).await.filter(|i| !i.gone)?;
                 let defer = !person && info.turn == "running" && info.provider != "claude";
@@ -1269,6 +1271,17 @@ impl Bots {
         let store_id = self.hub.store.instance_id();
         let is_far_room = room.contains('~');
         let proj_hash = hash_str(&proj_root);
+        let add_images = |p: &mut Value, attachments: &Value| {
+            if !attachments.is_array() { return }
+            let paths = crate::files::room_images::paths(&self.hub.cfg.home, room, attachments);
+            let images = match mode {
+                BoardMode::RoomPage { .. } => crate::present::thread::images_for_paths(gs(p, "id"), &paths),
+                _ => paths.into_iter().map(Value::String).collect(),
+            };
+            if !p["images"].is_array() { p["images"] = json!([]) }
+            p["images"].as_array_mut().unwrap().extend(images);
+            if !for_agent { p["attachments"] = attachments.clone() }
+        };
         let posts: Vec<Value> = raw_posts.into_iter().enumerate().map(|(i, (line_idx, e_arc))| {
             let e = e_arc.as_ref();
             let guard = e["guard"] == true;
@@ -1314,7 +1327,7 @@ impl Bots {
                     }
                 }
             }
-            let _ = for_agent;
+            if !guard { add_images(&mut p, &e["attachments"]); }
             p
         }).collect();
         let mut posts = posts;
@@ -1328,6 +1341,7 @@ impl Bots {
             match mode { BoardMode::Agent => { let o = p.as_object_mut().unwrap(); o.retain(|k, v| !matches!(k.as_str(), "color") && !(v == &json!("") || v == &json!([]) || v == &json!(false))); }
                 BoardMode::RoomPage { now } => { p["ago"] = json!(super::api::ago(now, rec["at"].as_u64().unwrap_or(now))); p["mine"] = json!(th.is_empty()); }
                 BoardMode::Board => {} }
+            add_images(&mut p, &rec["args"]["attachments"]);
             posts.push(p);
         }
         // a claim says whose it is and where that member runs; one that waits names who holds its file; one whose holder's machine is out of reach says so
@@ -1438,7 +1452,7 @@ impl RpcHandler for SwarmRpc {
                 "swarm.get" => match b.board(gs(p, "room"), gs(p, "since"), p.get("limit").and_then(Value::as_u64).unwrap_or(200).clamp(1, 500) as usize, false).await { Some(v) => ok(id, v), None => err(id, "no such room") },
                 // (`machines`: where a new swarm's member may run, for the New swarm sheet; empty with no machine linked)
                 "swarm.list" => ok(id, json!({"swarms":b.swarm_list(gs(p, "project")).await,"machines":xswarm::places(&b.x_machines(now_s()))})),
-                "swarm.post" => { let mut q = json!({"room":gs(p, "room"),"text":gs(p, "text")}); if p.get("tags").is_some() { q["tags"] = p["tags"].clone() } if !gs(p, "msg").is_empty() { q["msg"] = p["msg"].clone() }
+                "swarm.post" => { let mut q = json!({"room":gs(p, "room"),"text":gs(p, "text")}); for k in ["tags","attachments"] { if let Some(v) = p.get(k) { q[k] = v.clone() } } if !gs(p, "msg").is_empty() { q["msg"] = p["msg"].clone() }
                     let r = b.post_person(&q).await; match r { Ok(()) => ok(id, json!({})), Err(e) => err(id, &e) } }
                 "swarm.act" => { let (o, r) = b.swarm_control("", p).await; if o { ok(id, r) } else { err(id, r["error"].as_str().unwrap_or("")) } }
                 _ => err(id, "unknown method"),

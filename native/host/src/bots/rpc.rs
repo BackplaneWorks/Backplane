@@ -727,9 +727,18 @@ impl Bots {
     /// guards count afresh from it). In a swarm that is over it is kept and wakes nobody.
     async fn post_k(&self, p: &Value, star: Option<u64>) -> Result<(), String> {
         let (msg, text) = (gs(p, "msg"), gs(p, "text"));
+        let room_id = gs(p, "room");
+        let attachments = if p["attachments"].is_null() { vec![] } else {
+            if self.world_read().await.room(room_id).is_none() { return Err("no such room".into()) }
+            let (home, room, list) = (self.hub.cfg.home.clone(), room_id.to_string(), p["attachments"].clone());
+            tokio::task::spawn_blocking(move || crate::files::room_images::prepare(&home, &room, &list)).await.map_err(|e| e.to_string())??
+        };
+        if text.trim().is_empty() && attachments.is_empty() { return Err("empty message".into()) }
         // a swarm whose home is another machine (bots/xswarm.rs): the person's post is asked of its home, and waits here while that machine is away
         let far_home = { let w = self.world_read().await; w.room(gs(p, "room")).filter(|r| r.swarm()).and_then(|r| super::xswarm::home_of(&w, &r.id).map(|l| (r.id.clone(), l))) };
-        if let Some((room, link)) = far_home { let Some(me) = self.swarm_arc() else { return Err("not ready".into()) }; let (ok, r) = me.x_post_send("", &room, &link, p).await; return if ok { Ok(()) } else { Err(gs(&r, "error").to_string()) } }
+        if let Some((room, link)) = far_home { let Some(me) = self.swarm_arc() else { return Err("not ready".into()) }; let mut args = json!({"text":text,"tags":p["tags"]});
+            if !attachments.is_empty() { args["attachments"] = Value::Array(attachments) }
+            let (ok, r) = me.x_post_send("", &room, &link, &args).await; return if ok { Ok(()) } else { Err(gs(&r, "error").to_string()) } }
         let _tx = self.tx_lock().await;
         let (room, ev, pending, offer, syn, now) = {
             let w = self.world_read().await;
@@ -739,6 +748,7 @@ impl Bots {
             let rr = super::post::RoomRef { id: room.id.clone(), name: room.name.clone(), members: room.members.clone() };
             let (mut extra, offer) = self.star_for(star, &mid, text, now);
             let mut heard = if room.ended() { super::post::Heard::held("over") } else { super::post::Heard::live() };
+            if !attachments.is_empty() { heard.fields.insert("attachments".into(), Value::Array(attachments)); }
             let tags: Vec<String> = p.get("tags").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
             let tags = super::gate::tags_of(&tags); if !tags.is_empty() { heard.fields.insert("tags".into(), json!(tags)); }
             let words = crate::agents::refs::mention_text(text, true);
@@ -749,6 +759,10 @@ impl Bots {
             let syn = room.swarm() && !room.ended() && tags.iter().any(|t| t == "synthesis");
             (room, ev, pending, offer, syn, now)
         };
+        if let Some(post) = ev.last().filter(|e| e["attachments"].is_array()) {
+            let (home, post) = (self.hub.cfg.home.clone(), post.clone());
+            tokio::task::spawn_blocking(move || crate::files::room_images::snapshot(&home, gs(&post,"room"), gs(&post,"id"), &post["attachments"])).await.map_err(|e| e.to_string())??;
+        }
         self.hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
         if let Some((c, f)) = offer { self.hub.push(c, f); }
         if syn {

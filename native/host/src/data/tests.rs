@@ -3067,3 +3067,27 @@ fn schematic_watch_forwards_sheet_hierarchy() {
     assert!(ext::wants_value(&json!({"t":"plot"}), false));
     assert!(!ext::wants_value(&json!({"t":"unrelated"}), true));
 }
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn room_images_data_post_replay_and_snapshot() {
+    let (hub,port)=up_with("room-images", "{\"$\":\"RoomSet\",\"id\":\"r1\",\"name\":\"test\",\"members\":\"\",\"at\":1}\n").await;
+    let _bots=crate::bots::start_recording(hub.hub.clone()).await;
+    let mut ws=open(port,"").await; next(&mut ws).await;
+    let img=json!({"mime":"image/png","name":"../a.png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="});
+    for (method,caption) in [("room.post",""),("swarm.post","look")] {
+        let r=ask(&mut ws,1,method,json!({"room":"r1","clientId":method,"text":caption,"attachments":[img]})).await;
+        assert_eq!(r["ok"],true,"{r}");
+        let r=ask(&mut ws,2,"room.posts",json!({"room":"r1"})).await;
+        let post=r["result"]["posts"].as_array().unwrap().last().unwrap();
+        assert_eq!(post["text"],caption);
+        assert!(post["attachments"][0]["data"].is_null());
+        let pic=ask(&mut ws,3,"message.image",json!({"entry":post["id"],"path":post["images"][0]})).await;
+        assert_eq!(pic["result"]["data"],img["data"],"{pic}");
+    }
+    let mut world=crate::bots::world::World::default();
+    world.sync(&hub.store).unwrap();
+    assert_eq!(world.room_lines["r1"].len(),2);
+    for list in [json!([]),json!([{"id":"../x.png"}]),json!([{"data":"YmFk","mime":"image/png"}]),json!(vec![img;9])] {
+        assert_eq!(ask(&mut ws,4,"room.post",json!({"room":"r1","text":"","attachments":list})).await["ok"],false);
+    }
+}

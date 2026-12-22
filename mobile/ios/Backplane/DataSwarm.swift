@@ -1,4 +1,6 @@
 import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
 
 // Swarms on the phone (docs/SWARM.md, Client data and UI; feature `swarm`): a project's row for each live swarm, the swarm's screen (members, state,
 // the board as one feed, a composer) and the New swarm sheet. What to show is the hub's; the few choices made here are SwarmModel.swift's pure functions.
@@ -50,7 +52,6 @@ struct DataSwarmView: View {
     var onOpenProject: ((DProjectRoute) -> Void)? = nil
     @State private var board = DSwarmBoard()
     @State private var loaded = false
-    @State private var draft = ""
     @State private var error = ""
     @State private var busy = false
     @State private var stopping = false
@@ -183,11 +184,10 @@ struct DataSwarmView: View {
     }
 
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField(Tr.k("ios.swarm.post"), text: $draft, axis: .vertical).dmono(13).lineLimit(1...6).padding(10).dbox(BackplaneDesign.accent).accessibilityIdentifier("data.swarm.composer")
-            Button(Tr.t("Post")) { send() }.buttonStyle(DButton(primary: true))
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty).accessibilityIdentifier("data.swarm.send")
-        }.padding(12).background(BackplaneDesign.panel)
+        RoomComposer(hint: Tr.k("ios.swarm.post"), tag: "swarm") { text, images in
+            try await client.swarmPost(route.id, text, images: images)
+            await read()
+        }.id(route.id)
     }
 
     /// The board: whole at first and after a reconnect, else only what came after the newest post shown (`since`).
@@ -197,13 +197,6 @@ struct DataSwarmView: View {
             let posts = all ? r.posts : Swarm.merge(board.posts, r.posts)
             board = r; board.posts = posts; loaded = true
         } catch { if !loaded { self.error = error.localizedDescription } }
-    }
-    private func send() {
-        let t = draft.trimmingCharacters(in: .whitespacesAndNewlines); guard !t.isEmpty else { return }
-        draft = ""; error = ""
-        Task {
-            do { try await client.swarmPost(route.id, t); await read() } catch { draft = t; self.error = error.localizedDescription }
-        }
     }
     private func act(_ a: String, _ extra: [String: Any] = [:]) {
         busy = true; error = ""
@@ -513,5 +506,101 @@ struct DataSwarmAddSheet: View {
         busy = true; defer { busy = false }; error = ""
         var p: [String: Any] = [:]; for (k, v) in Swarm.member(member) { p[k] = v }
         do { try await client.swarmAct(room, "add", p); dismiss(); added() } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// Both kinds of room use the thread photo preparation and preview controls.
+struct RoomComposer: View {
+    let hint: String
+    let tag: String
+    let send: (String, [Data]) async throws -> Void
+    @State private var draft = ""
+    @State private var pending: [Data] = []
+    @State private var picked: [PhotosPickerItem] = []
+    @State private var library = false
+    @State private var camera = false
+    @State private var drawing = false
+    @State private var choosing = false
+    @State private var busy = false
+    @State private var notice = ""
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if !notice.isEmpty { Text(notice).dmono(12).foregroundStyle(BackplaneDesign.bad) }
+            DataPendingPics(pending: $pending)
+            HStack(alignment: .bottom, spacing: 8) {
+                Menu {
+                    Button(Tr.k("native.attach.paste"), systemImage: "doc.on.clipboard") {
+                        if let data = UIPasteboard.general.image?.pngData() { add([data]) }
+                        else { notice = Tr.k("android.picture.bad") }
+                    }
+                    Button(Tr.t("Choose a photo"), systemImage: "photo") { library = true }
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                        Button(Tr.t("Take a photo"), systemImage: "camera") { camera = true }
+                    }
+                    Button(Tr.t("Choose a file"), systemImage: "doc") { choosing = true }
+                    Button(Tr.t("Draw"), systemImage: "pencil.tip") { drawing = true }
+                } label: {
+                    Image(systemName: "paperclip").frame(width: 40, height: 40).dbox(fill: BackplaneDesign.panel)
+                }
+                .disabled(pending.count >= 4).accessibilityLabel(Tr.t("Attach pictures")).accessibilityIdentifier("data.\(tag).attach")
+                TextField(hint, text: $draft, axis: .vertical).dmono(13).lineLimit(1...6).padding(10).dbox(BackplaneDesign.accent)
+                    .accessibilityIdentifier("data.\(tag).composer")
+                Button(Tr.t("Post")) { post() }.buttonStyle(DButton(primary: true))
+                    .disabled(!Swarm.canPost(draft, images: pending.count))
+                    .accessibilityIdentifier(tag == "room" ? "data.room.post" : "data.swarm.send")
+            }
+        }
+        .padding(12).background(BackplaneDesign.panel).disabled(busy)
+        .fullScreenCover(isPresented: $drawing) { DataPadView { add([$0]) } }
+        .fullScreenCover(isPresented: $camera) { DCamera { data in camera = false; if let data { add([data]) } }.ignoresSafeArea() }
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.image]) { result in
+            guard let url = try? result.get() else { return }
+            busy = true
+            Task {
+                let data = await Task.detached {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    return try? Data(contentsOf: url, options: .mappedIfSafe)
+                }.value
+                add(data.map { [$0] } ?? [])
+            }
+        }
+        .photosPicker(isPresented: $library, selection: $picked, maxSelectionCount: max(1, 4 - pending.count), matching: .images)
+        .onChange(of: picked) { _, items in
+            guard !items.isEmpty else { return }
+            busy = true
+            Task {
+                var raw: [Data] = []
+                for item in items {
+                    if let data = try? await item.loadTransferable(type: Data.self) { raw.append(data) }
+                }
+                picked = []
+                add(raw)
+            }
+        }
+    }
+
+    private func add(_ raw: [Data]) {
+        busy = true
+        Task {
+            let images = await Task.detached { raw.compactMap { DataClient.prepared($0) } }.value
+            pending = Array((pending + images).prefix(4))
+            notice = images.isEmpty || images.count != raw.count ? Tr.k("android.picture.bad") : ""
+            busy = false
+        }
+    }
+
+    private func post() {
+        busy = true
+        notice = ""
+        Task {
+            do {
+                try await send(draft.trimmingCharacters(in: .whitespacesAndNewlines), pending)
+                draft = ""
+                pending = []
+            } catch { notice = error.localizedDescription }
+            busy = false
+        }
     }
 }

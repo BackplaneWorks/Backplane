@@ -84,6 +84,7 @@ internal fun swarmMs(t: Long) = if (t in 1 until 100_000_000_000L) t * 1000 else
 private fun <T> JSONArray?.objs(f: (JSONObject) -> T): List<T> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }.map(f)
 
 object SwarmParse {
+    fun images(o: JSONObject) = o.optJSONArray("images").strings()
     /** Whether a room link opens a swarm's board: the hub's `link.resolve` says so (`swarm`), or the swarm list here knows the room. */
     fun linkOpensBoard(swarm: Boolean, room: String, known: List<String>) = swarm || room in known
     fun swarm(o: JSONObject) = DSwarm(o.s("id"), o.s("name"), o.s("project"), o.s("goal"), o.s("state"), o.s("reason"), o.optInt("members", 0), swarmMs(o.optLong("last", 0)), o.s("spans"))
@@ -98,7 +99,7 @@ object SwarmParse {
             o.optJSONArray("members").objs { DSwarmMember(it.s("member"), it.s("thread"), it.s("name"), it.s("color"), it.s("provider"), it.s("model"), it.s("role"), it.s("state"), it.s("title"),
                 it.s("machine"), it.s("reachSay"), it.s("about")) },
             o.optJSONArray("posts").objs { DSwarmPost(it.s("id"), it.s("from"), it.s("thread"), it.s("color"), it.s("text"), it.optJSONArray("tags").strings(), it.s("reply"), it.optJSONArray("mentions").strings(),
-                it.optJSONArray("files").strings(), it.optBoolean("guard"), if (it.opt("held") is String) it.s("held") else if (it.optBoolean("held")) "held" else "", swarmMs(it.optLong("at", 0)), parseCopy(it.optJSONArray("copy")), it.optJSONArray("images").strings(),
+                it.optJSONArray("files").strings(), it.optBoolean("guard"), if (it.opt("held") is String) it.s("held") else if (it.optBoolean("held")) "held" else "", swarmMs(it.optLong("at", 0)), parseCopy(it.optJSONArray("copy")), images(it),
                 it.s("machine"), it.optBoolean("pending"), it.s("pendingSay")) },
             o.optJSONArray("claims").objs { DSwarmClaim(it.s("post"), it.s("thread"), it.optJSONArray("files").strings(), it.s("state"), it.s("line"), it.s("say")) })
     }
@@ -111,6 +112,7 @@ object SwarmParse {
 
 /** What the swarm UI decides, pure (tested in SwarmUiTest). */
 object SwarmUi {
+    fun canPost(text: String, count: Int) = text.isNotBlank() || count > 0
     const val MIN = 2; const val MAX = 128
     /** the swarms a project's list shows: active or paused, as the hub ordered them (newest first) */
     fun live(all: List<DSwarm>, project: String) = all.filter { it.project == project && (it.state == "active" || it.state == "paused") }
@@ -182,7 +184,7 @@ object Swarms {
     }
     fun isSwarm(room: String) = all.any { it.id == room }
     suspend fun get(room: String, since: String): DSwarmBoard = SwarmParse.board(DataClient.call("swarm.get", JSONObject().put("room", room).also { if (since.isNotEmpty()) it.put("since", since) }))
-    suspend fun post(room: String, text: String) { DataClient.call("swarm.post", JSONObject().put("room", room).put("text", text).put("clientId", UUID.randomUUID().toString())) }
+    suspend fun post(room: String, text: String, images: List<ByteArray> = emptyList()) = DataClient.roomPost(room, text, images, swarm = true)
     suspend fun act(room: String, action: String, thread: String = "", pick: DSwarmPick? = null) {
         val p = JSONObject().put("room", room).put("action", action)
         if (thread.isNotEmpty()) p.put("thread", thread)
@@ -242,7 +244,6 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
     var board by remember(room) { mutableStateOf<DSwarmBoard?>(null) }
     var err by remember { mutableStateOf("") }
     var gone by remember { mutableStateOf(false) }
-    var draft by remember { mutableStateOf("") }
     var stopping by remember { mutableStateOf(false) }
     var adding by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf<DSwarmMember?>(null) }
@@ -342,20 +343,48 @@ private fun SwarmBody(room: String, back: () -> Unit, openProject: (DSecRow) -> 
         }
         if (!SwarmUi.ended(b.room.state)) {
             DLine()
-            Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
-                Box(Modifier.weight(1f)) { DField(draft, { draft = it }, Msg.android_swarm_post_hint, Modifier.testTag("swarm.composer"), 4, dcs.primary) }
-                Spacer(Modifier.width(8.dp))
-                DBtn(Msg.android_post, true, draft.isNotBlank(), Modifier.testTag("swarm.post")) {
-                    val t = draft.trim(); draft = ""
-                    scope.launch { try { Swarms.post(room, t); read(false) } catch (e: Exception) { draft = t; err = e.message ?: "" } }
-                }
-            }
+            RoomComposer(room, "swarm", Msg.android_swarm_post_hint, { text, images -> Swarms.post(room, text, images) }) { read(false) }
         }
     }
     if (stopping) ActionSheet(Msg.android_swarm_stop_ask(name), listOf(Msg.android_swarm_stop_yes to { scope.launch { try { Swarms.act(room, "stop"); read(false) } catch (e: Exception) { err = e.message ?: "" } }; Unit }, Msg.android_swarm_keep to {})) { stopping = false }
     // (one elsewhere: the sheet is headed by the hub's sentence of it: its machine, the link's state, when it was last heard)
     removing?.let { m -> ActionSheet(m.about.ifEmpty { m.name }, listOf(Msg.android_swarm_remove_member(m.name) to { scope.launch { try { Swarms.act(room, "remove", m.thread); read(false) } catch (e: Exception) { err = e.message ?: "" } }; Unit })) { removing = null } }
     if (adding) AddMemberDialog(b?.room?.places ?: emptyList(), { adding = false }) { pick -> adding = false; scope.launch { try { Swarms.act(room, "add", pick = pick); read(false) } catch (e: Exception) { err = e.message ?: "" } } }
+}
+
+@Composable
+internal fun RoomComposer(room: String, tag: String, hint: String, send: suspend (String, List<ByteArray>) -> Unit, refresh: suspend () -> Unit) = key(room) {
+    val scope = rememberCoroutineScope()
+    var draft by remember { mutableStateOf("") }
+    var notice by remember { mutableStateOf("") }
+    var sending by remember { mutableStateOf(false) }
+    var preparing by remember { mutableIntStateOf(0) }
+    val pending = remember { mutableStateListOf<ByteArray>() }
+    if (notice.isNotEmpty()) DMono(notice, dcs.error, 12, Modifier.padding(8.dp))
+    PendingPics(pending, tag)
+    Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Bottom) {
+        if (pending.size < 4) PhotoTools(pending, { notice = it }, tag, trackJob = { job ->
+            preparing++
+            job.invokeOnCompletion { scope.launch { preparing-- } }
+        })
+        Box(Modifier.weight(1f)) { DField(draft, { draft = it }, hint, Modifier.testTag("$tag.composer"), 4, dcs.primary) }
+        Spacer(Modifier.width(8.dp))
+        DBtn(Msg.android_post, true, !sending && preparing == 0 && SwarmUi.canPost(draft, pending.size), Modifier.testTag("$tag.post")) {
+            val text = draft
+            val images = pending.toList()
+            sending = true
+            notice = ""
+            scope.launch {
+                try {
+                    send(text.trim(), images)
+                    if (draft == text) draft = ""
+                    pending.removeAll(images.toSet())
+                    refresh()
+                } catch (e: Exception) { notice = e.message ?: Msg.android_picture_bad }
+                finally { sending = false }
+            }
+        }
+    }
 }
 
 /** One post: its member's colour, its tags, a claim's files (a waiting one marked), a guard's post grey, a held one dimmed, a synthesis in a box of its own. */

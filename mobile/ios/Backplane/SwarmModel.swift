@@ -150,6 +150,10 @@ struct DSwarmMemberDraft: Equatable, Identifiable {
 }
 
 enum Swarm {
+    static func canPost(_ text: String, images: Int) -> Bool {
+        images > 0 || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     static let minMembers = 2, maxMembers = 128
 
     /// Whether a room link opens a swarm's board: the hub's `link.resolve` says so (`swarm`), or the swarm list here knows the room. The room

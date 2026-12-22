@@ -783,7 +783,11 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
         }
         let sname = f.name.clone();
-        cx.subscribe(&input, move |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { submit(this, &sname, cx); }).detach();
+        cx.subscribe(&input, move |this, _, ev: &ComposerEvent, cx| match ev {
+            ComposerEvent::Submit => submit(this, &sname, cx),
+            ComposerEvent::Image { .. } if sname == "rpost" => this.attach_event(ev, cx),
+            _ => {}
+        }).detach();
         this.screens.fields.insert(f.name.clone(), FieldSlot { input, vault: f.vault, hub: f.value.clone(), echo: Echo::new(&f.value), pending: None, timer: false });
     }
 }

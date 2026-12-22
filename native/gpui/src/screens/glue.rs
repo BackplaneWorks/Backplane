@@ -60,6 +60,23 @@ impl Backplane {
         if matches!(event, ComposerEvent::SelectAllTimeline) { self.select_all_key(None, cx); return; }
         if let ComposerEvent::Recall(d) = event { self.recall_sent(*d, cx); return; }
         if let ComposerEvent::RemoveImages(numbers) = event { return self.remove_images(numbers, cx); }
+        if let Some(room) = attach::room_target(&self.data["bot"]) {
+            self.screens.attacher.show(&room);
+            let slots = attach::MAX_FILES.saturating_sub(attach::pictures(&self.data["bot"]).len());
+            let (limited, skipped) = match event {
+                ComposerEvent::Files(paths) if paths.len() > slots =>
+                    (Some(ComposerEvent::Files(paths[..slots].to_vec())), paths.len() - slots),
+                _ => (None, usize::from(slots == 0)),
+            };
+            if skipped > 0 {
+                self.error = crate::i18n::tf("gpui.attach.first", &[("max", attach::MAX_FILES.into()), ("skipped", skipped.into())]);
+            }
+            if slots > 0 {
+                if let Err(e) = self.screens.attacher.event(&self.tx, &room, 8 << 20, limited.as_ref().unwrap_or(event), "", 0) { self.error = e; }
+            }
+            cx.notify();
+            return
+        }
         let cap = self.data["thread"]["cap"].as_u64().unwrap_or(DEFAULT_CAP);
         let to = box_thread(&self.selected, self.project_page.is_some()).to_string();
         // on a page, its own line by the box says why (it goes with the page), not the window's error line, which stayed after it
@@ -68,6 +85,15 @@ impl Backplane {
         cx.notify();
     }
     pub(super) fn remove_images(&mut self, numbers: &[usize], cx: &mut Context<Self>) {
+        if attach::room_target(&self.data["bot"]).is_some() {
+            let paths = attach::pictures(&self.data["bot"]);
+            for n in numbers {
+                if let Some(path) = paths.get(n.saturating_sub(1)) {
+                    let _ = self.tx.try_send(Command::Action("detach".into(), path.clone()));
+                }
+            }
+            return
+        }
         let paths = attach::pictures(&self.data["thread"]);
         let mut removed = vec![];
         for &n in numbers {
@@ -190,7 +216,14 @@ impl Backplane {
     /// A picture arrived: startup restores its saved draft, and a hub-driven thread/bot switch swaps the composer's draft; open asks get their boxes.
     pub(crate) fn picture_arrived(&mut self, selected: &str, cx: &mut Context<Self>) {
         // every picture names the thread on screen, so an upload that ends later is reported only if it is still the one shown (a bot's chat is opened by its row, which never goes through thread_switch)
-        if !selected.is_empty() { self.screens.attacher.show(selected); }
+        if let Some(room) = attach::room_target(&self.data["bot"]) {
+            let paths = attach::pictures(&self.data["bot"]);
+            self.screens.attacher.show(&room);
+            self.screens.attacher.previews.reconcile(&room, &paths);
+            for b in self.screens.attacher.batches.iter().filter(|b| b.thread == room) {
+                b.paths.lock().unwrap().retain(|p| !paths.contains(p));
+            }
+        } else if !selected.is_empty() { self.screens.attacher.show(selected); }
         let box_now = self.input.read(cx).content.to_string();
         if let Some(next) = super::drafts::on_picture(&mut self.drafts, &self.selected, selected, &box_now, self.project_page.is_some()) {
             if !self.selected.is_empty() {

@@ -221,8 +221,9 @@ of that the hub adds:
   - `swarm.create {project, topic, goal?, members:[{provider, model?, role?, account?}], seed?, budget?}` → `{room, members, failed}`.
   - `swarm.get {room, since?, limit?}` → the same shape as `roomPage.swarm`, without `ago`, `mine` and `actions`.
   - `swarm.list {project?}` → `{swarms:[{id, name, project, goal, state, reason, members, last}]}`.
-  - `swarm.post {room, text, tags?, msg?}` → `{}`, posted as the person.
+  - `swarm.post {room, text, attachments?, tags?, msg?}` → `{}`, posted as the person.
   - `swarm.act {room, action: pause|resume|stop|add|remove|budget, thread?, member?, provider?, model?, role?, budget?}` → `{}`.
+  - People can post pictures with or without text. A desktop upload to POST /attach?room=… returns a room-scoped image ID. Send each ID in an attachment object with an id field. The event records the IDs and metadata. Each machine resolves paths locally for the board, message snapshots and member wakes.
 - **data/1** (feature `swarm`): the same five methods (`swarm.post` takes `clientId`), with times in unix
   ms (`posts[].at`, `swarms[].last`), as everywhere in data/1. The hub's own requests answer seconds.
   - A thread carries `swarm` (its room's id, or `""`). A phone leaves those threads out of a
@@ -253,6 +254,7 @@ the home. So two machines cannot both hold one file, and no guard counts a post 
 |---|---|---|
 | `bots.swarm_join` | home → replica | make the replica and start one member thread; once per key |
 | `bots.swarm_sync` | home → replica | the room (kind, goal, state, reason, budget, members' meta, claims, need) and the posts after the replica's cursor; the answer is the replica's cursor, count, digest, and its members' states and usage |
+| `bots.swarm_image` | both ways | bounded chunks of an attached picture before its post or sync, verified against its SHA-256 ID on receipt |
 | `bots.swarm_post` | replica → home | a post with the id it keeps on every try; logged once as `p<link>.<msg>` |
 | `bots.swarm_state` | replica → home | its members' live states and usage, when a turn starts or ends |
 | `bots.swarm_act` | replica → home | the person's control |

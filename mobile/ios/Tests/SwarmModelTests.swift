@@ -5,6 +5,10 @@ import Foundation
 var failed = 0, passed = 0
 func check(_ ok: Bool, _ name: String, _ got: Any = "") { if ok { passed += 1 } else { failed += 1; print("FAIL \(name): got \(got)") } }
 
+check(Swarm.canPost("", images: 1) && Swarm.canPost("caption", images: 1) && !Swarm.canPost(" ", images: 0), "image-only and captioned posts")
+let picture = try JSONDecoder().decode(DSwarmPost.self, from: Data(#"{"id":"p","from":"you","text":"","images":["photo.png"]}"#.utf8))
+check(Swarm.isUserBubble(picture) && picture.images == ["photo.png"], "human image-only bubble")
+
 // the project list: only this project's live swarms, in the hub's order
 let rows = [DSwarmRow(id: "r3", name: "c", project: "p", state: "paused"), DSwarmRow(id: "r2", name: "b", project: "p", state: "done"),
             DSwarmRow(id: "r1", name: "a", project: "p", state: "active"), DSwarmRow(id: "r0", name: "z", project: "q", state: "active"), DSwarmRow(id: "r9", name: "s", project: "p", state: "stopped")]

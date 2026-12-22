@@ -2390,7 +2390,11 @@ final class DataClient {
     /// Delete room (`room.delete`; the row asked first), and the list is read again.
     func roomDelete(_ room: String) async { _ = try? await call("room.delete", ["room": room]) as DEmpty; await loadBots() }
     func roomPosts(_ room: String) async -> [DPost] { ((try? await call("room.posts", ["room": room, "limit": 60]) as DPosts)?.posts) ?? [] }
-    func roomPost(_ room: String, _ text: String) async throws { _ = try await call("room.post", ["room": room, "text": text, "clientId": UUID().uuidString], as: DEmpty.self) }
+    func roomPost(_ room: String, _ text: String, images: [Data] = [], swarm: Bool = false) async throws {
+        var params: [String: Any] = ["room": room, "text": text, "clientId": UUID().uuidString]
+        if !images.isEmpty { params["attachments"] = Self.attachmentsParam(images) }
+        _ = try await call(swarm ? "swarm.post" : "room.post", params, as: DEmpty.self)
+    }
 
     // MARK: swarms (feature swarm, docs/SWARM.md Client data)
     func loadSwarms() async { guard has("swarm"), let r: DSwarmList = try? await call("swarm.list", ["project": ""]) else { return }; if swarmPlaces != r.machines { swarmPlaces = r.machines }; if swarms != r.swarms { swarms = r.swarms; scheduleSave() } }
@@ -2401,7 +2405,9 @@ final class DataClient {
         var p: [String: Any] = ["room": room]; if !since.isEmpty { p["since"] = since }
         return try await call("swarm.get", p)
     }
-    func swarmPost(_ room: String, _ text: String) async throws { _ = try await call("swarm.post", ["room": room, "text": text, "clientId": UUID().uuidString], as: DEmpty.self) }
+    func swarmPost(_ room: String, _ text: String, images: [Data] = []) async throws {
+        try await roomPost(room, text, images: images, swarm: true)
+    }
     func swarmAct(_ room: String, _ action: String, _ extra: [String: Any] = [:]) async throws {
         _ = try await call("swarm.act", extra.merging(["room": room, "action": action]) { _, b in b }, as: DEmpty.self)
         await loadSwarms()
