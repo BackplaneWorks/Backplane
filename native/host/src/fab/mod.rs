@@ -193,14 +193,52 @@ impl RpcHandler for Rpc {
 
 pub struct Tools(pub Arc<Hub>);
 pub const TOOL: &str = "fab_profile";
+const SECTIONS: &[&str] = &["limits", "assembly", "stackup", "stackups", "drc", "changed", "fabs", "kinds"];
+
+/// Only the MCP read is compact. The panel, phone RPC, write receipts and full
+/// reads keep Fab.view, including page history and the last gather report.
+fn tool_view(mut view: Value, args: &Value) -> Value {
+    if !matches!(sv(args, "action"), "" | "get") { return view }
+    let Some(profile) = view.as_object_mut() else { return view };
+    if let Some(sections) = args["sections"].as_array() {
+        profile.retain(|k, _| matches!(k.as_str(), "fab" | "choice" | "rev" | "updated") || sections.iter().any(|s| s.as_str() == Some(k.as_str())));
+    }
+    if args["full"] == true { return view }
+    profile.remove("pages");
+    profile.remove("gathered");
+    let mut sources = Vec::new();
+    let mut compact = |rows: &mut Value| {
+        for row in rows.as_array_mut().into_iter().flatten() {
+            if let Some(obj) = row.as_object_mut() { obj.remove("label"); }
+            for tier in ["free", "extra"] {
+                let Some(limit) = row.get_mut(tier).and_then(Value::as_object_mut) else { continue };
+                let source = json!({"source": limit.remove("source"), "fetched": limit.remove("fetched"), "confidence": limit.remove("confidence")});
+                let index = sources.iter().position(|s| s == &source).unwrap_or_else(|| {
+                    sources.push(source);
+                    sources.len() - 1
+                });
+                limit.insert("src".into(), json!(index));
+            }
+        }
+    };
+    if let Some(rows) = profile.get_mut("limits") { compact(rows) }
+    if let Some(assembly) = profile.get_mut("assembly").and_then(Value::as_object_mut) {
+        for rows in assembly.values_mut() { compact(rows) }
+    }
+    if !sources.is_empty() { profile.insert("sources".into(), Value::Array(sources)); }
+    view
+}
+
 pub fn tool_def() -> Value {
-    json!({"name": TOOL, "description": "The project's fab profile: what the fab it is made at can make, read from the fab's published pages. Per capability (track width, spacing, drills, via hole and diameter, rings, hole and edge clearances, silkscreen, solder mask, board size, finishes, via types, ...) the free limit and the one that costs more, each with its unit, source page, the day it was read and its confidence (published, derived or inherited), and where Backplane recommends more than the fab's base-price limit its `recommended` value and why (a design between the two is a note, not a must-change); the stackups that fit the board; stackup: the one picked, else proposed (best first in proposals, each with why; propose it to the person, pick it only when they agree), and per copper layer (F.Cu, In1.Cu, ... B.Cu) its reference planes above and below with the dielectric's height and Er, and the trace widths for the project's impedances (key 50, pairs as 90d at diff_gap_mm; closed-form estimates): feed these to floorplanning, stackup and routing; the assembly services' limits. Use these numbers, with their source, instead of remembered ones. get (default): the profile for the project's fab, board kind and options (picked, else its board fab file's, else its KiCad board's layers and thickness). pick: keep the fab, kind (pcb, flex, hdi, aluminum, copper_core, rogers, ptfe), options (layers, copper_oz, thickness_mm, finish, color; and for impedance work impedance [ohms], diff_impedance [ohms], diff_gap_mm, stackup: a published stackup's id) and tier (free: DRC holds the board to the fab's base-price limits, the default; extra: to what it makes for more) with the project; only when the person chose them. seen: mark the changes since the project last looked as read. drc: write the fab's limits into the project's DRC rules, through KiCad when it has the project open (the project's own rules and stricter settings are kept and win; via says how, left_out names any fab rule left out so the person's own rule keeps deciding); drc in the answer says whether that section is current, the board setup minimums under the fab's (suggestions: tell the person, never change the board setup yourself) and the project's own rules that allow less than the fab (conflicts). refresh: read the fab's published pages again now (Backplane also does daily); values it cannot read keep their old value and date.",
+    json!({"name": TOOL, "description": "Read the project’s fab capabilities for its board and options. get (default) includes fabrication and assembly limits (free, extra-cost, recommended), DRC conflicts and suggestions, changes, matching stackups and the chosen or proposed build. Use sources[src] for the page, date and confidence. Stackup widths are estimates for single and differential impedances at the given gap. Propose a build before picking it. pick saves the person’s chosen fab, kind, options and tier. seen acknowledges changes. drc writes fab limits while keeping stricter project rules. Report conflicts and setup suggestions to the person. Only they may apply setup changes. refresh rechecks published pages and keeps unreadable values with their old dates.",
         "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "description": "get (default), pick, seen, drc or refresh"},
+            "sections": {"type": "array", "items": {"type": "string", "enum": SECTIONS}, "minItems": 1, "description": "get: return only the named sections with project choice, revision and relevant sources."},
+            "full": {"type": "boolean", "description": "get: true returns the original complete profile with inline sources, labels, pages and gather report. Default: each limit uses src as a zero-based index into sources."},
             "tier": {"type": "string", "description": "pick: free (default) or extra"},
             "fab": {"type": "string", "description": "pick: the fab's id (get lists them in fabs)"},
-            "kind": {"type": "string", "description": "pick: the board kind"},
-            "options": {"type": "object", "description": "pick: the board's options in fab.json words, e.g. {\"layers\": 4, \"copper_oz\": 1, \"thickness_mm\": 1.6, \"finish\": \"enig\"}"}}, "required": []}})
+            "kind": {"type": "string", "enum": model::KINDS, "description": "pick: the board kind"},
+            "options": {"type": "object", "description": "pick: fab.json options including layers, copper_oz, thickness_mm, finish, color, impedance, diff_impedance, diff_gap_mm and stackup ID, e.g. {\"layers\": 4, \"copper_oz\": 1, \"thickness_mm\": 1.6, \"finish\": \"enig\"}"}}, "required": []}})
 }
 impl ToolSet for Tools {
     fn list(&self, _thread: &str) -> Vec<Value> { vec![tool_def()] }
@@ -209,7 +247,12 @@ impl ToolSet for Tools {
         Box::pin(async move {
             if !matches!(sv(a, "action"), "" | "get") && crate::copy::on() { return (false, json!({"error": crate::copy::HOME_ONLY})) }
             if sv(a, "action") == "apply" { return (false, json!({"error": "applying a board setup suggestion is the person's (the Fab panel's Apply): tell them the suggestion instead"})) }
-            match act(&self.0, thread, "", a).await { Ok(v) => (true, v), Err(e) => (false, json!({"error": e})) }
+            if let Some(sections) = a.get("sections") {
+                if !matches!(sv(a, "action"), "" | "get") || !sections.as_array().is_some_and(|s| !s.is_empty() && s.iter().all(|v| v.as_str().is_some_and(|k| SECTIONS.contains(&k)))) {
+                    return (false, json!({"error": format!("sections is a nonempty list for get only. Choose from {}", SECTIONS.join(", "))}))
+                }
+            }
+            match act(&self.0, thread, "", a).await { Ok(v) => (true, tool_view(v, a)), Err(e) => (false, json!({"error": e})) }
         })
     }
 }
@@ -242,5 +285,58 @@ mod tests {
         assert_eq!(v["limits"].as_array().unwrap().iter().filter(|l| l["changed"] == true).map(|l| l["key"].clone()).collect::<Vec<_>>(), [json!("copper_to_edge_min")]);
         let _ = std::fs::remove_dir_all(home.join("fab"));
     }
-    #[test] fn fab_view_the_tool_is_described_for_agents() { let d = tool_def(); assert_eq!(d["name"], TOOL); assert!(d["description"].as_str().unwrap().contains("source")) }
+    #[test] fn fab_profile_default_cuts_repetition_without_losing_rules() {
+        let r = crate::plat::tmp::dir("fab-tool-project");
+        let home = crate::plat::tmp::dir("fab-tool-home");
+        put(r.join("boards/a/a.kicad_pro"), "{}");
+        project::write(&r, "jlcpcb", "pcb", &json!({"layers": 4, "thickness_mm": 1.6}), "free", 1).unwrap();
+        let full = view_in(&home, Some(&r)).unwrap();
+        let compact = tool_view(full.clone(), &json!({}));
+        assert_eq!(tool_view(full.clone(), &json!({"action": "get"})), compact);
+        assert_eq!(tool_view(full.clone(), &json!({"full": true})), full);
+        assert_eq!(tool_view(full.clone(), &json!({"action": "drc"})), full);
+        for key in ["fab", "rev", "updated", "choice", "stackup", "stackups", "drc", "changed", "fabs", "kinds"] {
+            assert_eq!(compact[key], full[key], "{key}");
+        }
+        assert_eq!(compact["stackup"]["layers"].as_array().unwrap().len(), 4);
+        let check = |rows: &Value, original: &Value| {
+            assert_eq!(rows.as_array().unwrap().len(), original.as_array().unwrap().len());
+            for (i, row) in rows.as_array().unwrap().iter().enumerate() {
+                let mut restored = row.clone();
+                restored["label"] = original[i]["label"].clone();
+                for tier in ["free", "extra"] {
+                    if let Some(limit) = restored.get_mut(tier) {
+                        let index = limit.as_object_mut().unwrap().remove("src").unwrap().as_u64().unwrap();
+                        for key in ["source", "fetched", "confidence"] { limit[key] = compact["sources"][index as usize][key].clone() }
+                    }
+                }
+                assert_eq!(restored, original[i]);
+            }
+        };
+        check(&compact["limits"], &full["limits"]);
+        for (service, limits) in full["assembly"].as_object().unwrap() {
+            check(&compact["assembly"][service], limits);
+        }
+        let stack = tool_view(full.clone(), &json!({"sections": ["stackup"]}));
+        assert_eq!(stack["stackup"], full["stackup"]);
+        assert_eq!(stack["choice"], full["choice"]);
+        assert!(stack.get("limits").is_none() && stack.get("sources").is_none());
+        let limits = tool_view(full.clone(), &json!({"sections": ["limits", "drc"]}));
+        assert_eq!(limits["limits"], compact["limits"]);
+        assert_eq!(limits["drc"], full["drc"]);
+        assert!(limits["sources"].is_array() && limits.get("assembly").is_none());
+        eprintln!("fab_profile stackup only: {} bytes", stack.to_string().len());
+        let (before, after) = (full.to_string().len(), compact.to_string().len());
+        eprintln!("fab_profile 4-layer JSON: {before} -> {after} bytes");
+        assert!(after * 5 < before * 3, "{before} -> {after}");
+        assert!(stack.to_string().len() * 10 < before);
+    }
+    #[test] fn fab_view_the_tool_is_described_for_agents() {
+        let d = tool_def();
+        assert_eq!(d["name"], TOOL);
+        assert!(d["description"].as_str().unwrap().contains("source"));
+        let keys = &d["inputSchema"]["properties"];
+        assert_eq!(keys["full"]["type"], "boolean");
+        assert_eq!(keys["sections"]["items"]["enum"], json!(SECTIONS));
+    }
 }
