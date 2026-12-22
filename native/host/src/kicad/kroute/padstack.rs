@@ -104,6 +104,23 @@ fn combined(mut parts: Vec<Part>) -> Shape {
     }
 }
 
+// PAD::BuildEffectiveShapes rotates a slot around GetPosition(). The
+// per-layer copper offsets never move the drill.
+pub(super) fn drill(stack: &Value, at: P) -> Option<Shape> {
+    let drill = &stack["drill"];
+    let P(x, y) = pt(&drill["diameter"]);
+    if x <= 0. {
+        return None;
+    }
+    if drill["shape"] != "DS_OBLONG" || y <= 0. || x == y {
+        return Some(Shape::Circle(at, x / 2.));
+    }
+    let r = x.min(y) / 2.;
+    let (dx, dy) = (x / 2. - r, y / 2. - r);
+    let deg = stack["angle"]["value_degrees"].as_f64().unwrap_or(0.);
+    Some(Shape::Capsule(P(-dx, -dy), P(dx, dy), r).moved(P(0., 0.), deg, at))
+}
+
 pub(super) fn resolve(stack: &Value, layers: &[String], mask: u64, at: P) -> Shape {
     let deg = stack["angle"]["value_degrees"].as_f64().unwrap_or(0.);
     let first = &stack["copper_layers"][0];
@@ -259,19 +276,64 @@ fn primitive(g: &Value, mut add: impl FnMut(Shape, bool)) {
     }
 }
 
+impl Item {
+    pub(super) fn belongs_to_pad(&self, reference: &str) -> bool {
+        matches!(self.kind, Kind::Pad | Kind::Hole)
+            && !reference.is_empty()
+            && self.of.0 == reference
+    }
+}
+
 impl Board {
-    /// Only confirmed copper on a common layer can justify an automatic
+    /// Other placements in the same batch must see both parts of a plated pad move.
+    pub fn move_pads(&mut self, reference: &str, at: P, turn: f64, by: P) {
+        for item in self
+            .items
+            .iter_mut()
+            .filter(|i| i.belongs_to_pad(reference))
+        {
+            item.shape = item.shape.moved(at, turn, by);
+        }
+    }
+
+    // Keep the electrical item and its drill on the same layers with the
+    // same net and KIID. Only the electrical item can join a copper island.
+    pub(super) fn push_copper(&mut self, item: Item, drill: Option<Shape>, kind: Kind) {
+        let hole = drill.map(|shape| Item {
+            shape,
+            layers: item.layers,
+            net: item.net.clone(),
+            kind,
+            of: item.of.clone(),
+            smd: false,
+        });
+        self.items.push(item);
+        self.items.extend(hole);
+    }
+
+    pub(super) fn push_via(&mut self, item: Item, at: P, diameter: f64, laser: bool) {
+        // Without a stricter drill rule the concentric annulus on each
+        // layer already protects the hole from foreign copper.
+        let separate = self.hole_clearance > self.min_clearance || self.hole_to_hole_min > 0.;
+        self.push_copper(
+            item,
+            (diameter > 0. && separate).then_some(Shape::Circle(at, diameter / 2.)),
+            if laser { Kind::LaserHole } else { Kind::Hole },
+        );
+    }
+
+    /// Only confirmed pad geometry on a common layer can justify an automatic
     /// ripup. A primitive's conservative bounds can block a new route but
     /// cannot justify deleting an existing track.
     pub fn crossing_nets(&self, refs: &[String]) -> Vec<String> {
         let mut crossing = vec![];
         for r in refs {
-            for pad in self
-                .items
-                .iter()
-                .filter(|it| it.kind == Kind::Pad && it.of.0 == *r)
-            {
-                let need = self.net_clearance(&pad.net);
+            for pad in self.items.iter().filter(|it| it.belongs_to_pad(r)) {
+                let need = if pad.kind == Kind::Hole {
+                    self.hole_clearance
+                } else {
+                    self.net_clearance(&pad.net)
+                };
                 for (mask, piece, copper) in pad.shape.pieces(pad.layers) {
                     if !copper {
                         continue;

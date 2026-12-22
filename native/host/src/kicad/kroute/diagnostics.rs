@@ -8,7 +8,7 @@ pub(super) fn obstacle(b: &Board, i: usize, layer: usize) -> Value {
         Kind::Pad => "pad",
         Kind::Via => "via",
         Kind::Track => "track",
-        Kind::Hole => "hole",
+        Kind::Hole | Kind::LaserHole => "hole",
         Kind::Edge => "edge",
         Kind::KeepVias | Kind::KeepTracks => "keepout",
     };
