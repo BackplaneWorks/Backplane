@@ -82,6 +82,25 @@ impl Cut {
         }
     }
 }
+
+/// Does this finite segment touch the copper? Reuse the corridor's shape
+/// cross-sections so that even a thin overlap between sample points counts.
+pub(super) fn intersects_segment(shape: &Shape, a: P, b: P) -> bool {
+    let d = b.sub(a);
+    let len = d.len();
+    if len == 0. {
+        return shape.dist(a) == 0.;
+    }
+    let cut = Cut {
+        a,
+        u: P(d.0 / len, d.1 / len),
+        len,
+    };
+    let mut hit = false;
+    cut.ranges(shape, |lo, hi| hit |= hi >= 0. && lo <= len);
+    hit
+}
+
 fn point(v: &Value) -> Result<P, String> {
     match (v[0].as_f64(), v[1].as_f64()) {
         (Some(x), Some(y)) if v.as_array().is_some_and(|a| a.len() == 2) => Ok(P(x, y)),

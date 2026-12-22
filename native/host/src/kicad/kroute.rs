@@ -226,6 +226,24 @@ impl ZonePolygon {
             && self.rings.iter().fold(false, |inside_zone, ring| inside_zone ^ inside(ring, p))
     }
 
+    // An item wholly inside the island conducts. If a point on the item is
+    // outside, it can still touch copper across the outer edge or a cutout.
+    fn intersects(&self, shape: &Shape) -> bool {
+        let (x0, y0, x1, y1) = shape.bbox();
+        let (l, t, r, b) = self.bounds;
+        if x1 < l || x0 > r || y1 < t || y0 > b { return false }
+        let point = match shape {
+            Shape::Circle(c, _) | Shape::Rect(c, ..) | Shape::Capsule(c, ..) => Some(*c),
+            Shape::Poly(vertices) => vertices.first().copied(),
+            Shape::Zone(zone) => zone.rings[0].first().copied(),
+        };
+        if point.is_some_and(|p| self.contains(p)) { return true }
+        self.rings.iter().any(|ring| ring.iter().zip(ring.iter().cycle().skip(1)).any(|(&a, &b)| {
+            a.0.max(b.0) >= x0 && a.0.min(b.0) <= x1 && a.1.max(b.1) >= y0 && a.1.min(b.1) <= y1
+                && corridor::intersects_segment(shape, a, b)
+        }))
+    }
+
     fn dist(&self, p: P) -> f64 {
         if self.contains(p) { return 0.0 }
         let d = self.rings.iter().flat_map(|ring| ring.iter().zip(ring.iter().cycle().skip(1)))
@@ -701,12 +719,12 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         }
         for pour in &b.pours {
             if pour.net == net {
-                // Union only anchors in this one island. A cutout or a separate
-                // island inside the same zone does not conduct between pads.
+                // A pad or track can bridge islands, but the space between
+                // them does not conduct. Group only items touching this island.
                 let mut first = None;
                 for (me, k) in own.iter().enumerate() {
                     let it = &b.items[*k];
-                    if it.layers & (1 << pour.layer) == 0 || !pour.poly.contains(it.shape.anchor(P(0.0, 0.0))) { continue }
+                    if it.layers & (1 << pour.layer) == 0 || !pour.poly.intersects(&it.shape) { continue }
                     if let Some(f) = first {
                         let (a, z) = (find(&mut uf, f), find(&mut uf, me));
                         uf[a] = z;
@@ -1062,6 +1080,43 @@ mod tests {
             let r = across(&[], &[zone], "GND", 0);
             assert_eq!(r.length, 4.0, "the center pad needs a real track: {r:?}");
         }
+    }
+
+    #[test] fn same_net_fill_contacts_the_edge_of_a_pad_even_with_its_center_in_a_hole() {
+        use serde_json::json;
+        // Both pad centers are fixed. Only the right wall of the cutout moves.
+        for (wall, connected) in [(0.1, true), (0.499, true), (0.501, false)] {
+            let mut z = zone_fixture(json!({"net":"GND", "outline":[[-2,-2], [6,-2], [6,2], [-2,2]]}));
+            let mut fill = z["outline"].clone();
+            let hole = zone_fixture(json!({"outline":[[-1,-1], [wall,-1], [wall,1], [-1,1]]}));
+            fill["polygons"][0]["holes"] = json!([hole["outline"]["polygons"][0]["outline"]]);
+            z["filled"] = json!(true);
+            z["filled_polygons"] = json!([{"layer":"BL_F_Cu", "shapes":fill}]);
+            let mut b = Board::from_raw(&["BL_F_Cu".into()], &[], &[], &[], &[], &[z], &[], &Value::Null, &Value::Null);
+            for (reference, x) in [("R1", 0.0), ("R2", 4.0)] {
+                let c = P(x, 0.0);
+                let mut item = pad(reference, "1", "GND", c, 0.5, 0.5, 0.0);
+                item.shape = Shape::Circle(c, 0.5);
+                b.items.push(item);
+            }
+            let r = route_net(&mut b, "GND", &Opts { vias:false, ..opts() }).unwrap();
+            assert_eq!(r.tracks.is_empty(), connected, "wall={wall} {r:?}");
+        }
+    }
+
+    #[test] fn pour_contact_uses_copper_geometry_at_the_outer_edge() {
+        let island = ZonePolygon::new(vec![vec![P(0.1,-1.), P(1.,-1.), P(1.,1.), P(0.1,1.)]], 0.);
+        let origin = P(0., 0.);
+        for shape in [
+            Shape::Rect(origin, 0.2, 0.1, 45., 0.05),
+            Shape::Capsule(P(-0.2, 0.), P(1.2, 0.), 0.05),
+            Shape::Poly(vec![P(-0.2, 0.), P(0.2, 0.), P(-0.2, 0.1)]),
+        ] {
+            assert!(island.intersects(&shape), "{shape:?}");
+            assert!(!island.intersects(&shape.moved(origin, 0., P(-2., 0.))), "{shape:?}");
+        }
+        // A rounded pad's bounding box alone does not imply contact.
+        assert!(!island.intersects(&Shape::Rect(origin, 0.2, 0.05, 90., 0.02)));
     }
 
     #[test] fn same_net_connectivity_stays_within_one_filled_island() {
