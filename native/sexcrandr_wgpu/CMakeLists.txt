@@ -170,6 +170,13 @@ else()
     endif()
 endif()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # OIDN loads companion libraries with no runpath of their own. Use a
+    # transitive RPATH and keep build-machine SDK paths out of the bundle.
+    target_link_options(sexcrandr_wgpu PRIVATE "LINKER:--disable-new-dtags")
+    set_target_properties(sexcrandr_wgpu PROPERTIES INSTALL_RPATH "$ORIGIN/sexcrandr-lib")
+endif()
+
 if(TARGET nlohmann_json::nlohmann_json)
     target_link_libraries(sexcrandr_wgpu PRIVATE nlohmann_json::nlohmann_json)
 endif()

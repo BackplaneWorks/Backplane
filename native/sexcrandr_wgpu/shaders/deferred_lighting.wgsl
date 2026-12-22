@@ -24,7 +24,7 @@ struct LightingUniforms {
     lightParams   : vec4<f32>, // x = keyIntensity, y = envIntensity, z = isLightMode, w = hdriMode (0=studio, 1=hdri)
     screenParams  : vec4<f32>, // x = width, y = height, z = sampleIdx, w = rtBlend (0 in Stage 1, 1 in Stage 2)
     keyDir        : vec4<f32>, // xyz = world direction toward key light, w = shadowBias
-    bgParams      : vec4<f32>, // rgb = bgColor, w = transparentBg (0/1)
+    bgParams      : vec4<f32>, // rgb = bgColor, w = gradient (-1), desk (0), transparent (1)
     panels : array<StudioPanel, 4>,
 };
 

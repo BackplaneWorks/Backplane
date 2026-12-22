@@ -3,7 +3,7 @@ use crate::proc::{tokio_cmd, Kind};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
-    env, fs,
+    env,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -109,9 +109,6 @@ pub fn find_prep_cli(home: &Path) -> Option<PathBuf> {
         }
     }
     cands.push(home.join("sexcrandr").join("py").join("cli.py"));
-    if let Ok(cwd) = env::current_dir() {
-        cands.push(cwd.join("deploy").join("sexcrandr").join("cli.py"));
-    }
     cands.into_iter().find(|p| p.is_file())
 }
 
@@ -206,7 +203,7 @@ async fn resolve_python(home: &Path) -> Result<(PathBuf, Vec<String>)> {
     for (exe, prefix) in python_candidates(home) {
         let mut cmd = tokio_cmd(Kind::Shell, &exe);
         cmd.args(&prefix)
-            .args(["-c", "import numpy, PIL, fitz"])
+            .args(["-I", "-c", "import numpy, PIL, fitz"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -250,6 +247,7 @@ where
     let (py, prefix) = resolve_python(home).await?;
     let mut cmd = tokio_cmd(Kind::Shell, &py);
     cmd.args(&prefix)
+        .arg("-I")
         .arg(prep_cli)
         .arg("prepare")
         .arg("--pcb")
@@ -333,6 +331,7 @@ pub async fn apply_watermark(
     let (py, prefix) = resolve_python(home).await?;
     let mut cmd = tokio_cmd(Kind::Shell, &py);
     cmd.args(&prefix)
+        .arg("-I")
         .arg(prep_cli)
         .arg("watermark")
         .arg("--png")
@@ -359,22 +358,4 @@ pub async fn apply_watermark(
         String::from_utf8_lossy(&out.stderr).trim()
     );
     Ok(())
-}
-
-/// Detect a cached `scene.json` already prepared next to `pcb` (for instant zero-prep opening when valid).
-pub fn latest_cached_scene(pcb: &Path) -> Option<PathBuf> {
-    let parent = pcb.parent()?;
-    let cache = parent.join(".kicad-mcp").join("sexcrandr");
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in fs::read_dir(cache).ok()?.flatten() {
-        let sj = entry.path().join("scene.json");
-        if let Ok(meta) = fs::metadata(&sj) {
-            if let Ok(mtime) = meta.modified() {
-                if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
-                    best = Some((mtime, sj));
-                }
-            }
-        }
-    }
-    best.map(|(_, p)| p)
 }

@@ -151,8 +151,10 @@ fi
 
 # 4. Configure and build native/sexcrandr_wgpu
 BUILD="$CACHE/sexcrandr-wgpu-build"
+RPATH=OFF
+[ "$UNAME_S" != Linux ] || RPATH=ON
 # shellcheck disable=SC2086
-cmake -S native/sexcrandr_wgpu -B "$BUILD" $GEN -DCMAKE_BUILD_TYPE=Release \
+cmake -S native/sexcrandr_wgpu -B "$BUILD" $GEN -DCMAKE_BUILD_WITH_INSTALL_RPATH="$RPATH" -DCMAKE_BUILD_TYPE=Release \
   -DWGPU_ROOT="$WGPU" \
   ${OIDN:+-DOIDN_ROOT="$OIDN"} \
   -DHDRIS_SRC_DIR="$HDRIS" \
@@ -187,7 +189,10 @@ elif [ -n "$EXE" ]; then
   fi
 else
   cp -a "$WGPU/lib"/libwgpu_native*.so* "$LIB_OUT/" 2>/dev/null || true
-  [ -n "$OIDN" ] && [ -d "$OIDN/lib" ] && cp -a "$OIDN/lib"/libOpenImageDenoise*.so* "$OIDN/lib"/libtbb*.so* "$LIB_OUT/" 2>/dev/null || true
+  if [ -n "$OIDN" ] && [ -d "$OIDN/lib" ]; then
+    # Include the device backends and their transitive SYCL and TBB runtimes.
+    cp -a "$OIDN/lib"/lib*.so* "$LIB_OUT/"
+  fi
 fi
 
 echo "$OUT"

@@ -190,6 +190,8 @@ def prepare_scene(
     )
     scene_dir = pdir / ".kicad-mcp" / "sexcrandr" / digest
     manifest_path = scene_dir / "scene.json"
+    if not manifest_path.resolve().is_relative_to(pdir.resolve()):
+        raise ValueError("Scene cache is outside the board folder")
 
     def _emit_stage(step: int, total: int, message: str) -> None:
         print(f"SEXCRANDR_STAGE:{step}/{total}:{message}", file=sys.stderr, flush=True)

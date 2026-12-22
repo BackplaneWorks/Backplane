@@ -6677,6 +6677,19 @@ cloud.onboard.setup.failed	Cloud Hub setup failed	Cloud Hubセットアップに
 cloud.onboard.setup.incomplete	Cloud Hub setup did not finish.	Cloud Hubセットアップが完了しませんでした。	La configuración de Cloud Hub no se completó.
 cloud.onboard.use.local	Use local instead	ローカルを使用	Usar local en su lugar
 cloud.onboard.move.uberbot	Move Uberbot to Cloud Hub	UberbotをCloud Hubへ移動	Mover Uberbot a Cloud Hub
+sexcrandr.starting	Starting SexyRendr scene preparation...	SexyRendr のシーンの準備を開始しています…	Iniciando la preparación de la escena de SexyRendr…
+sexcrandr.failed	Could not start SexyRendr	SexyRendr を起動できませんでした	No se pudo iniciar SexyRendr
+sexcrandr.ready	Studio window ready	スタジオウィンドウの準備ができました	Ventana del estudio lista
+sexcrandr.step	Step {step} of {total} · {seconds}s	ステップ {step}/{total} · {seconds} 秒	Paso {step} de {total} · {seconds} s
+sexcrandr.open	Open board in SexyRendr photoreal 3D studio	SexyRendr のフォトリアル 3D スタジオで基板を開く	Abrir la placa en el estudio 3D fotorrealista de SexyRendr
+sexcrandr.check	Checking PCB cache & board metadata...	基板のキャッシュとメタデータを確認しています…	Comprobando la caché y los metadatos de la placa…
+sexcrandr.cached	Loaded cached PCB scene...	キャッシュから基板のシーンを読み込みました…	Escena de la placa cargada desde la caché…
+sexcrandr.geometry	Exporting PCB outline & 3D board geometry...	基板の外形と 3D 形状をエクスポートしています…	Exportando el contorno y la geometría 3D de la placa…
+sexcrandr.parts	Exporting 3D components & procedural fallbacks...	3D 部品と代替モデルをエクスポートしています…	Exportando componentes 3D y modelos alternativos…
+sexcrandr.maps	Synthesizing PBR soldermask, copper & silkscreen maps...	ソルダーレジスト、銅箔、シルクの PBR マップを生成しています…	Generando mapas PBR de máscara de soldadura, cobre y serigrafía…
+sexcrandr.solder	Generating reflowed solder fillets...	リフローはんだのフィレットを生成しています…	Generando filetes de soldadura por refusión…
+sexcrandr.launch	Launching SexyRendr studio window...	SexyRendr のスタジオウィンドウを開いています…	Abriendo la ventana del estudio de SexyRendr…
+sexcrandr.opened	Opened in SexyRendr	SexyRendr で開きました	Se abrió en SexyRendr
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -10596,4 +10609,7 @@ cloud.onboard.move.uberbot	Move Uberbot to Cloud Hub	UberbotをCloud Hubへ移�
 
     /// gpui.editor.unavailable = Unavailable: {missing}.
     static func gpui_editor_unavailable(missing: String) -> String { f("gpui.editor.unavailable", ["missing": missing]) }
+
+    /// sexcrandr.step = Step {step} of {total} · {seconds}s
+    static func sexcrandr_step(step: String, total: String, seconds: String) -> String { f("sexcrandr.step", ["step": step, "total": total, "seconds": seconds]) }
 }

@@ -1000,12 +1000,14 @@ void DeferredRenderer::renderSample(const WgpuContext& ctx, const CameraState& c
     lu.screenParams[3] = rs.rtIndirect ? 1.0f : 0.0f;
     lu.keyDir[0] = keyDir.x; lu.keyDir[1] = keyDir.y; lu.keyDir[2] = keyDir.z;
     lu.keyDir[3] = 1.5f * (2.0f * shHalf / kShadowSize);
-    if (isLight) {
+    if (rs.bgMode == 2) {
+        lu.bgParams[0] = 0.22f; lu.bgParams[1] = 0.31f; lu.bgParams[2] = 0.48f;
+    } else if (isLight) {
         lu.bgParams[0] = 0.62f; lu.bgParams[1] = 0.64f; lu.bgParams[2] = 0.67f;
     } else {
         lu.bgParams[0] = 0.006f; lu.bgParams[1] = 0.007f; lu.bgParams[2] = 0.010f;
     }
-    lu.bgParams[3] = rs.bgMode == 3 ? 1.0f : 0.0f;
+    lu.bgParams[3] = rs.bgMode == 3 ? 1.0f : (rs.bgMode == 2 ? -1.0f : 0.0f);
     wgpuQueueWriteBuffer(ctx.queue, mLightUbo, 0, &lu, sizeof(lu));
 
     // Upload Stage 2 Path Tracer UBO when ray tracing or path tracing is active
@@ -1115,7 +1117,7 @@ void DeferredRenderer::renderSample(const WgpuContext& ctx, const CameraState& c
         wgpuRenderPassEncoderSetBindGroup(pass, 0, mFrameBG, 0, nullptr);
 
         // Draw studio desk / cutting mat
-        if (rs.bgMode != 3) {
+        if (rs.bgMode < 2) {
             wgpuRenderPassEncoderSetBindGroup(pass, 1, mSlateMatBG, 0, nullptr);
             wgpuRenderPassEncoderSetVertexBuffer(pass, 0, mSlateVertexBuf, 0, WGPU_WHOLE_SIZE);
             wgpuRenderPassEncoderSetIndexBuffer(pass, mSlateIndexBuf, WGPUIndexFormat_Uint32, 0, WGPU_WHOLE_SIZE);
