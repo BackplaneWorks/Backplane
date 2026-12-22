@@ -6690,6 +6690,7 @@ sexcrandr.maps	Synthesizing PBR soldermask, copper & silkscreen maps...	ソル�
 sexcrandr.solder	Generating reflowed solder fillets...	リフローはんだのフィレットを生成しています…	Generando filetes de soldadura por refusión…
 sexcrandr.launch	Launching SexyRendr studio window...	SexyRendr のスタジオウィンドウを開いています…	Abriendo la ventana del estudio de SexyRendr…
 sexcrandr.opened	Opened in SexyRendr	SexyRendr で開きました	Se abrió en SexyRendr
+composer.command.attachments	Remove attachments before running a command.	コマンドを実行する前に添付ファイルを削除してください。	Quita los archivos adjuntos antes de ejecutar un comando.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

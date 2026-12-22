@@ -3118,6 +3118,10 @@ async fn positional_completion_and_spawn_over_data_socket() {
     for t in ["/spawn","/spawn no-such-project opus go","/spawn p4 nope go","/spawn p4 opus","/spawn \"open"] {
         for m in ["composer.run","message.send"] {assert_eq!(ask(&mut ws,2,m,json!({"thread":"t1","text":t})).await["ok"],false,"{t}")}
     }
+    let t="/spawn \"Open opus Fix the mount";
+    let edit=ask(&mut ws,2,"composer.complete",json!({"thread":"t1","text":t,"caret":12})).await;
+    let edit=&edit["result"];
+    assert_eq!(format!("{}{}{}", &t[..edit["start"].as_u64().unwrap() as usize],edit["items"][0]["insert"].as_str().unwrap(),&t[edit["end"].as_u64().unwrap() as usize..]),"/spawn \"Open 3D Scanner\" opus Fix the mount");
     assert_eq!(h.store.len(),before);
     let r=ask(&mut ws,3,"composer.run",json!({"thread":"t1","text":"/spawn \"Open 3D Scanner\" opus first  words\n/intent literal"})).await;
     assert_eq!(r["result"]["kind"],"made","{r}");
@@ -3139,11 +3143,13 @@ async fn positional_remote_catalog_and_desktop_launch() {
             Box::pin(async move{
                 assert!(self.wants(m,p));
                 self.0.lock().unwrap().push((m.into(),p.clone()));
+                if p["text"]=="try again" {return Some(json!({"ok":false,"error":"peer refused"}))}
                 Some(json!({"ok":true,"thread":"peer~made"}))
             })
         }
     }
-    let (h,_)=up("remote-spawn").await;
+    let (h,port)=up("remote-spawn").await;
+    h.register_rpc(Arc::new(crate::session::ComposerPopup));
     let remote=Arc::new(Remote(Default::default()));
     h.set_far_router(remote.clone());
     h.mirrors().set_names(Arc::new(||vec![("peer".into(),"Lab".into())]));
@@ -3153,10 +3159,22 @@ async fn positional_remote_catalog_and_desktop_launch() {
     let t="/spawn Lab~Sensor ";
     let r=positional::popup(&h.hub,"t1",t,t.len()).await.unwrap();
     assert_eq!(r["items"][0]["insert"],"codex/gpt-6.3-astra ");
+    let mut out=h.attach(c.client);
     let r=h.request(&mut c,&json!({"m":"composer.spawn","id":7,"p":{"text":"/spawn Lab~Sensor astra check this"}})).await;
-    assert_eq!(r[0]["result"]["thread"],"peer~made","{r:?}");
+    assert!(r.is_empty(), "the desktop socket must not wait for a peer");
+    let Some(crate::hub::Out::Value(r))=tokio::time::timeout(std::time::Duration::from_secs(5),out.recv()).await.unwrap() else {panic!()};
+    assert_eq!(r["result"]["thread"],"peer~made","{r:?}");
+    let mut ws=open(port,"&enc=json").await;
+    next(&mut ws).await;
+    let params=json!({"thread":"t1","text":"/spawn Lab~Sensor astra try again"});
+    assert!(waits_far(&json!({"m":"composer.run","p":params})));
+    let r=ask(&mut ws,8,"composer.run",params).await;
+    assert_eq!(r["result"]["thread"],"peer~made","{r:?}");
+    assert_eq!(r["result"]["unsent"],"try again","{r:?}");
     let calls=remote.0.lock().unwrap();
-    assert_eq!(calls.len(),2);
+    assert_eq!(calls.len(),5);
+    assert_eq!(calls[3],("thread.modes".into(),json!({"thread":"peer~made","runtime":"approval-required"})));
+    assert_eq!(calls[4].0,"turn.start");
     assert_eq!(calls[0],("thread.create".into(),json!({"project":"peer~p3","provider":"codex","model":"gpt-6.3-astra","preflightSend":true})));
     assert_eq!((calls[1].0.as_str(),s(&calls[1].1,"thread"),s(&calls[1].1,"text")),("turn.start","peer~made","check this"));
 }

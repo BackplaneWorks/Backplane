@@ -1209,6 +1209,11 @@ export class ComposerView {
     if (focus) this.textarea.focus();
   }
 
+  public beginCommand(word: string): void {
+    this.setDraft(word + " ");
+    this.updatePopups();
+  }
+
   /** Restore a failed send's draft and attachments only while the composer is still empty. */
   public restoreDraftIfEmpty(text: string, attachments?: PendingAttachment[]): boolean {
     if (this.textarea.value.trim().length > 0 || this.attachments.length > 0) return false;
@@ -1781,7 +1786,7 @@ export class ComposerView {
     if (text.startsWith("/")) {
       const firstWord = text.slice(1).split(/\s+/)[0]?.toLowerCase() ?? "";
       if (this.commands.some((c) => c.word.toLowerCase() === firstWord)) {
-        if (this.attachments.length) { this.showError("Remove attachments before running a command."); return; }
+        if (this.attachments.length) { this.showError(t("composer.command.attachments", "Remove attachments before running a command.")); return; }
         this.textarea.value = "";
         this.autoGrow();
         this.cb.onRunCommand(text);

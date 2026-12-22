@@ -30,6 +30,7 @@ use bp_md as md;
 #[path="../signal.rs"] mod signal;
 #[path="../sidebar.rs"] mod sidebar;
 #[path="../present/swarm_need.rs"] #[allow(dead_code)] pub mod swarm_need;
+#[path="../session/slash_args.rs"] mod slash_args;
 #[path="../session/slash.rs"] mod slash;
 #[path="../session/composer.rs"] pub mod composer;
 /// The composer's `/project <address>` asks the hub's clone module, which this program does not have: no address is one here.

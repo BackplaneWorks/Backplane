@@ -303,8 +303,13 @@ impl Backplane {
                                 let _=self.tx.try_send(Command::Draft(String::new()));
                             }
                         }
+                        if let Some(prompt)=v["result"]["unsent"].as_str() {
+                            self.screens.drafts.set(id,prompt);
+                            self.drafts.insert(id.to_owned(),prompt.to_owned());
+                            self.error=string(&v["result"],"note");
+                        }
                         self.screens.projects.made=Some((id.to_string(),Instant::now()));
-                        if id.contains('~') {self.note=crate::i18n::trs("Sent. The thread opens here as soon as that machine has it.");}
+                        if id.contains('~') && v["result"]["unsent"].is_null() {self.note=crate::i18n::trs("Sent. The thread opens here as soon as that machine has it.");}
                         self.adopt_new(cx);
                     }
                     cx.notify();
@@ -740,14 +745,23 @@ impl Backplane {
     fn do_send(&mut self,cx:&mut Context<Self>) {if screens::proposal_modal::visible(self){return;}if self.popup_enter(cx){return;}self.ui_epoch+=1;
         let text=self.input.read(cx).content.to_string();
         if let Some(method) = screens::sidebox::registry::lookup(&text).and_then(|s|s.launch) {
-            if self.status=="Connected" && self.screens.projects.launching.is_none() {
+            if self.status!="Connected" {
+                self.error=crate::i18n::trs("Not connected");
+            } else if self.screens.projects.launching.is_some() {
+                self.note=crate::i18n::trs("Sending…");
+            } else if self.project_page.is_none() && (self.data["thread"]["attaching"].as_array().is_some_and(|a| !a.is_empty())
+                || self.screens.attacher.batches.iter().any(|b| b.thread == screens::attach::raw_id(&self.selected) && b.active())) {
+                self.error=crate::i18n::trs("Remove attachments before running a command.");
+            } else {
                 let request=Command::Rpc(method.into(),screens::settings::Secret(serde_json::json!({"text":text})),"composer-launch");
                 if self.tx.try_send(request).is_ok() {
                     self.screens.projects.launching=Some((self.selected.clone(),self.project_page.clone(),text));
                     self.error.clear();
-                    cx.notify();
+                } else {
+                    self.error=crate::i18n::trs("Not connected");
                 }
             }
+            cx.notify();
             return;
         }
         // a project's page on show: Send starts a thread in that project with this first message (0.14's home composer), never the thread

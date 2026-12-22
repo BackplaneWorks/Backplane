@@ -13,8 +13,8 @@ pub mod registry;
 
 /// Draft.preview: a command of the composer is never drawn as a message. `words` is `thread.commands`, the hub's own table; the rule is the hub's `command_is`.
 pub fn is_command(words: &Value, draft: &str) -> bool {
-    let lead = draft.trim_start();
-    words.as_array().into_iter().flatten().filter_map(|w| w["word"].as_str()).any(|w| lead.strip_prefix(w).map_or(false, |r| r.trim().is_empty() || r.starts_with([' ', '\n'])))
+    let Some(first) = draft.split_whitespace().next() else { return false };
+    words.as_array().into_iter().flatten().any(|w| w["word"] == first)
 }
 
 /// `/project <folder> …` (or `/new-project`): the draft makes a project whose first thread opens here once the hub has made it; the word alone opens Add project.
@@ -81,7 +81,7 @@ mod tests {
     use serde_json::json;
     fn words() -> Value { json!([{"word":"/btw"},{"word":"/give"},{"word":"/secret"},{"word":"/intent"}]) }
     #[test] fn a_command_is_the_drafts_first_word() {
-        for d in ["/btw why", "/btw", "  /give >x", "/secret\nname", "/intent  "] { assert!(is_command(&words(), d), "{d}"); }
+        for d in ["/btw why", " /btw\twhy", "/btw", "  /give >x", "/secret\nname", "/intent  "] { assert!(is_command(&words(), d), "{d}"); }
         for (d, made) in [("/project ~/x Build a sensor puck", true), ("/new-project puck", true), ("/project", false), ("/project   ", false), ("/projects x", false), ("say /project x", false)] { assert_eq!(makes_project(d), made, "{d}"); }
         for d in ["hi /btw", "/btwx", "/compact", ""] { assert!(!is_command(&words(), d), "{d}"); }
         assert!(!is_command(&Value::Null, "/btw why"), "an older hub lists none: nothing changes");

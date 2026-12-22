@@ -35,9 +35,13 @@ pub fn start(hub: &Arc<Hub>) {
 /// bypasses full `view.action("draft")` presentation (`NativeSidebar`, `window_for`, `thread_object_checked`, `delta_reply`) so GPUI sigil popups open in < 1 ms.
 pub struct ComposerPopup;
 impl crate::api::RpcHandler for ComposerPopup {
-    fn methods(&self) -> &'static [&'static str] { &["composer.popup"] }
+    fn methods(&self) -> &'static [&'static str] { &["composer.popup", "composer.spawn"] }
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, _who: &'a crate::api::Caller, id: &'a Value, _method: &'a str, p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
         Box::pin(async move {
+            if _method == "composer.spawn" {
+                crate::data::positional::desktop(hub.clone(), _who, id.clone(), p.clone());
+                return vec![];
+            }
             let thread = p["thread"].as_str().unwrap_or("").to_string();
             let draft = p["draft"].as_str().unwrap_or("").to_string();
             let raw_caret = p["caret"].as_u64().map(|n| n as usize).unwrap_or(draft.len());

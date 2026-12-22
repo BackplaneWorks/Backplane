@@ -1660,6 +1660,10 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     var runningCommand by remember(id) { mutableStateOf(false) }
     fun runCommand() {
         if (runningCommand || uploading.isNotEmpty()) return
+        if (pending.isNotEmpty() || pendingFiles.isNotEmpty()) {
+            notice = Msg.composer_command_attachments
+            return
+        }
         runningCommand = true
         notice = ""; existing = null
         scope.launch { try {
@@ -1672,7 +1676,15 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 "project" -> { put(""); DataClient.openAddProject = true }
                 // /project <repository address> [message]: Add project's Clone from git on it, the message kept for its first thread
                 "clone" -> { put(""); Clones.ask = CloneAsk(r.optString("repo"), r.optString("text")) }
-                "made" -> { if (DataClient.field(id).text == draft) put(""); notice = r.optString("note"); r.optString("thread").takeIf { it.isNotEmpty() }?.let { DataClient.linkTarget = LinkTarget(LinkTarget.Kind.THREAD, it) } }
+                "made" -> {
+                    if (DataClient.field(id).text == draft) put("")
+                    notice = r.optString("note")
+                    r.optString("thread").takeIf { it.isNotEmpty() }?.let { thread ->
+                        val prompt = r.optString("unsent")
+                        if (prompt.isNotEmpty()) DataClient.setField(thread, TextFieldValue(prompt, TextRange(prompt.length)), typed = false)
+                        DataClient.linkTarget = LinkTarget(LinkTarget.Kind.THREAD, thread)
+                    }
+                }
                 "exists" -> { notice = r.optString("error"); existing = r.optString("path") }
                 else -> put("")
             }
@@ -1680,7 +1692,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     }
     var commandMenu by remember(id, field) { mutableStateOf<CommandMenu?>(null) }
     var selectedCommand by remember(id, field) { mutableIntStateOf(0) }
-    val slash = field.text.trimStart().startsWith("/") && field.selection.collapsed && field.composition == null
+    val slash = field.text.trimStart().startsWith("/") && field.selection.collapsed
     LaunchedEffect(id, field, slash) {
         if (slash) commandMenu = runCatching { CommandMenu.load(id, field) }.getOrNull()
     }
@@ -1695,12 +1707,12 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     }
     val commandKeys = Modifier.onPreviewKeyEvent { event ->
         val count = commandMenu?.items?.size ?: 0
-        if (event.type != KeyEventType.KeyDown || hintsDismissed) false
+        if (event.type != KeyEventType.KeyDown || hintsDismissed || field.composition != null) false
         else if (event.key == Key.Escape && (commandMenu != null || mentionToken(field) != null)) {
             hintsDismissed = true
             true
         } else if (event.isShiftPressed) false
-        else if (count == 0 && word != null && event.key == Key.Enter && field.composition == null) {
+        else if (count == 0 && word != null && event.key == Key.Enter) {
             runCommand()
             true
         } else if (count == 0) false
