@@ -363,6 +363,22 @@ fn zone_keepout(settings: &mut Map<String, Value>) -> Result<Option<Value>, Stri
     Ok(Some(result))
 }
 
+// Both preflight and live edits merge raw fields and then index these objects
+// for typed zone settings. Reject malformed parents before changing the item.
+fn validate_zone_objects(value: &Value, path: &str) -> Result<(), String> {
+    if !value.is_object() { return Err(format!("{path} must be an object")) }
+    let mut parent = value;
+    let mut path = path.to_owned();
+    for key in ["copper_settings", "connection", "thermal_spokes"] {
+        let Some(child) = parent.get(key) else { break };
+        path.push('.');
+        path.push_str(key);
+        if !child.is_object() { return Err(format!("{path} must be an object")) }
+        parent = child;
+    }
+    Ok(())
+}
+
 fn zone_dimension(key: &str, value: &Value) -> Result<f64, String> {
     let n = value.as_f64().ok_or_else(|| format!("zone.{key} must be a number in mm"))?;
     let min = if key == "clearance" { 0.0 } else { 0.000001 };
@@ -860,6 +876,8 @@ pub fn apply(kind: &str, raw: &mut Value, with: &Value) -> Result<bool, String> 
     if matches!(kind, "shape" | "text") { graphics::apply(kind, raw, with)?; return Ok(false) }
     let Some(o) = with.as_object() else { return Err("with is an object of row keys".into()) };
     if kind == "zone" {
+        validate_zone_objects(raw, "zone")?;
+        if let Some(patch) = o.get("raw") { validate_zone_objects(patch, "zone.raw")? }
         for group in [&["thermal_bridge_width", "thermal_spoke_width", "thermal_width"][..],
             &["pad_connection", "connection", "zone_connection"], &["min_width", "min_thickness"]] {
             if group.iter().filter(|k| o.contains_key(**k)).count() > 1 {
@@ -5276,6 +5294,32 @@ mod tests {
             let mut spec = bad.clone(); spec["outline"] = points.clone();
             assert!(validate(&json!({"add": {"zone": spec}})).is_err(), "{bad}");
         }
+    }
+
+    #[test] fn zone_raw_settings_cannot_replace_typed_parent_objects() {
+        for (patch, path) in [
+            (json!({"copper_settings":false}), "raw.copper_settings"),
+            (json!({"copper_settings":{"connection":[]}}), "raw.copper_settings.connection"),
+            (json!({"copper_settings":{"connection":{"thermal_spokes":"oops"}}}), "raw.copper_settings.connection.thermal_spokes"),
+            (json!(true), "raw"),
+            (json!(null), "raw"),
+        ] {
+            let op = json!({"set":{"kind":"zone","name":"PWR"}, "raw":patch, "thermal_width":0.3});
+            let err = batch::validate_ops(&[op], true, "a.kicad_pcb").unwrap_err();
+            assert!(err.contains(path) && err.contains("object"), "{err}");
+            let mut item = json!({"name":"PWR"});
+            let err = apply("zone", &mut item, &json!({"raw":patch, "thermal_width":0.3})).unwrap_err();
+            assert!(err.contains(path), "{err}");
+            assert_eq!(item, json!({"name":"PWR"}), "reject before merging");
+        }
+        let mut broken = json!({"copper_settings":{"connection":false}});
+        let err = apply("zone", &mut broken, &json!({"thermal_gap":0.2})).unwrap_err();
+        assert!(err.contains("zone.copper_settings.connection"), "{err}");
+        let valid = json!({"copper_settings":{"connection":{"thermal_spokes":{"gap":{"value_nm":"400000"}}}}});
+        let mut item = json!({});
+        apply("zone", &mut item, &json!({"raw":valid, "thermal_width":0.3})).unwrap();
+        assert_eq!(item["copper_settings"]["connection"]["thermal_spokes"],
+            json!({"width":{"value_nm":nm(0.3)}, "gap":{"value_nm":nm(0.4)}}));
     }
 
     #[test] fn zone_add_and_thermal_relief_settings_build_apply_and_refill() {
