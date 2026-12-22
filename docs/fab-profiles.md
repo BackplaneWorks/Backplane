@@ -41,7 +41,11 @@ nothing goes into a KiCad file. Until picked: the fab Backplane orders from, wit
 
 ## Reading it
 
-- Agents: the MCP tool `fab_profile {action: get|pick|seen, fab?, kind?, options?}` (every thread).
+- Agents use `fab_profile`. The default `get` keeps the limits and assembly rows, with `src` pointing to the
+  zero-based `sources` array of source URLs, fetch dates and confidence. `full: true` restores the original response
+  with inline sources, labels, pages and the gather report. For focused reads use `sections: ["limits", "drc"]` or
+  any subset of `limits, assembly, stackup, stackups, drc, changed, fabs, kinds`. The choice and revision stay visible.
+  Write actions and client RPCs still return the complete view.
 - Clients: `fab.profile {thread | project, action?, ...}` on the hub's socket; phones: `fab.profile` on data/1 (feature `fabprofile`),
   answering `{profile}`.
 - The answer (`Fab.view`): `{fab, rev, updated, choice:{fab, kind, options, by, rev_seen, from}, limits:[{key, label, free?, extra?,
