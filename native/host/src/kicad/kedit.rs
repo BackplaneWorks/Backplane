@@ -1749,6 +1749,8 @@ struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed:
     /// The call is one stackup op and nothing else, and it saves: nothing of the call is in KiCad's memory, so a KiCad that cannot write
     /// a stackup may be answered through the saved file (`stackup_by_file`). Else why not.
     stackup_file: Result<(), &'static str>,
+    /// A live layer or stackup change cannot be rolled back by CMA_DROP.
+    stackup_unconfirmed: bool,
     /// The new symbols of this call by reference (their templates: where their pins are), the parts it added or exchanged (the answer names
     /// their nets), whether LoadAllLibraries was sent (once; headless it starts a load, the live editor refuses it), and how long apart a
     /// library's status is asked while it loads.
@@ -2468,12 +2470,12 @@ impl Run<'_> {
             // file, which KiCad then reads again (nothing of this call is in its memory)
             "stackup" => {
                 let arg = &op["stackup"];
-                if !stackup::writes(arg) { return stackup::run(self.c, &self.doc, arg).await }
-                self.settle(i).await?;
-                match stackup::run(self.c, &self.doc, arg).await {
-                    Ok(v) => { self.wrote = true; self.refill_all = true; self.cache.clear(); Ok(v) }
-                    Err(e) if e == stackup::NEEDS_FILE => self.stackup_by_file(arg).await,
-                    Err(e) => Err(e),
+                let write = stackup::writes(arg);
+                if write { self.settle(i).await?; }
+                match stackup::run(self.c, &self.doc, arg, &mut self.stackup_unconfirmed).await {
+                    Ok(v) if write => { self.wrote = true; self.refill_all = true; self.cache.clear(); Ok(v) }
+                    Err(e) if !self.stackup_unconfirmed && e == stackup::NEEDS_FILE => self.stackup_by_file(arg).await,
+                    result => result,
                 }
             }
             // the library tables and the libraries' own entries: never the document's commit, never its save
@@ -3404,6 +3406,7 @@ pub async fn run_with_timeouts_err(
             .map_err(|e| batch::RunError::plain(if ipc_timed_out(&e) { format!("document open: {e}") } else { e }))?
     };
     let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, refill_failed: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board, closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
+        stackup_unconfirmed: false,
         message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, ambiguous_retained: vec![], templates: Default::default(), timeouts: timeouts.clone(), deadline, live: None, staged: false, replaced: Default::default(),
         dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![], stackup_file: if ops.len() != 1 { Err("send the one stackup op in a kicad_edit call of its own (no other ops)") } else if a["save"].as_bool() == Some(false) { Err("that way always saves: send the call without save: false") } else { Ok(()) } };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
@@ -3455,7 +3458,10 @@ pub async fn run_with_timeouts_err(
                 let kept = kept_outside(&ops[..i], path);
                 let ran = if kept.is_empty() { String::new() } else { format!(" (already applied, not undone: {})", kept.join(", ")) };
                 let retained_ids = std::mem::take(&mut r.ambiguous_retained);
-                let replay_unsafe = !retained_ids.is_empty();
+                let replay_unsafe = !retained_ids.is_empty() || r.stackup_unconfirmed;
+                let e = if r.stackup_unconfirmed {
+                    format!("{e}. KiCad may have changed the enabled layers or physical stackup. The board was not saved. Inspect the open board before saving or retrying")
+                } else { e };
                 // an op that needed the changes so far in the document (a find, a delete or set of what this call added, a symbol's placement)
                 // ended that commit: what came before it stays, and is saved so the file and the document agree
                 if r.split_state != batch::SplitState::None && !r.closed {
@@ -3470,7 +3476,7 @@ pub async fn run_with_timeouts_err(
                     // need the same refill and save budget as a successful batch.
                     patient.post_commit.store(true, std::sync::atomic::Ordering::Relaxed);
                     let want_save = a["save"].as_bool().unwrap_or(true);
-                    let (saved_text, saved_ok) = if !want_save || drop_error.is_some() {
+                    let (saved_text, saved_ok) = if !want_save || drop_error.is_some() || r.stackup_unconfirmed {
                         (String::new(), Some(false))
                     } else if r.refill_failed {
                         ("committed in KiCad but not saved because the zone refill failed. Refill before saving".to_string(), Some(false))
@@ -3494,6 +3500,8 @@ pub async fn run_with_timeouts_err(
                     let ct = report.as_ref().map(|rep| rep.committed_through).unwrap_or(0);
                     let message = if let Some(why) = drop_error {
                         format!("op {} ({}): {e}. Earlier changes through op {ct} were committed but not saved. Rollback of later edits is unconfirmed ({why}). Inspect the document before retrying{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                    } else if r.stackup_unconfirmed {
+                        format!("op {} (stackup): {e}. Earlier changes through op {ct} remain committed in KiCad{ran}. [committed_through: {ct}]", i + 1)
                     } else if replay_unsafe {
                         let prior = if !want_save {
                             "committed in KiCad (not saved: save is false)".to_string()
@@ -4524,6 +4532,60 @@ mod tests {
             assert_eq!(&calls[calls.len()-3..], ["CreateItems", "EndCommit", "RefillZones"]);
             assert!(!calls.iter().any(|s| s == "DeleteItems" || s == "SaveDocument"));
         }
+    }
+
+    #[tokio::test] async fn split_recovery_does_not_save_unconfirmed_stackup_changes() {
+        struct Resize { f: Fake, fail_at: &'static str }
+        impl Call for Resize {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> { Box::pin(async move {
+                let command = ty.rsplit('.').next().unwrap();
+                let enabled = sent(&self.f, "SetBoardEnabledLayers");
+                let stage = match command {
+                    "GetBoardEnabledLayers" if !enabled.is_null() => "verify layers",
+                    "GetBoardStackup" if !enabled.is_null() => "verify stackup",
+                    "GetBoardStackup" | "GetBoardEnabledLayers" | "SetBoardEnabledLayers" | "UpdateBoardStackup" => command,
+                    _ => return self.f.call(ty, msg).await,
+                };
+                self.f.log.lock().unwrap().push((command.to_owned(), msg.clone()));
+                if stage == self.fail_at { return Err(format!("failed at {stage}")) }
+                Ok(match stage {
+                    "GetBoardStackup" => stackup::Stackup::default_for(2, 1.6).to_ipc(),
+                    "GetBoardEnabledLayers" => json!({"copper_layer_count":2,"layers":["BL_F_Cu","BL_B_Cu"]}),
+                    "SetBoardEnabledLayers" => { assert_eq!(msg["copper_layer_count"], 4); json!({}) }
+                    "verify layers" => {
+                        let mut layers = enabled["layers"].as_array().unwrap().clone();
+                        layers.extend(["BL_F_Cu", "BL_In1_Cu", "BL_In2_Cu", "BL_B_Cu"].map(Value::from));
+                        json!({"copper_layer_count":4,"layers":layers})
+                    }
+                    "UpdateBoardStackup" => msg,
+                    "verify stackup" => sent(&self.f, "UpdateBoardStackup"),
+                    _ => unreachable!(),
+                })
+            }) }
+        }
+        for fail_at in ["UpdateBoardStackup", "SetBoardEnabledLayers", "verify layers", "verify stackup", "GetBoardEnabledLayers", "none"] {
+            let board = Resize { f: fake(None), fail_at };
+            let args = json!({"ops":[
+                {"add":{"track":{"from":[1,2],"to":[3,2],"width":0.2,"layer":"F.Cu","net":"GND"}}},
+                {"refill":true}, {"stackup":{"copper_layers":4}}, {"set":"R9","value":"1k"}
+            ]});
+            let e = run_with_timeouts_err(&board, "/p/b.kicad_pcb", &args, Timeouts::default(), None).await.unwrap_err();
+            let mut report = json!({});
+            e.attach_to_json(&mut report);
+            let uncertain = !matches!(fail_at, "GetBoardEnabledLayers" | "none");
+            assert_eq!(report["failed_op"], if fail_at == "none" { 4 } else { 3 }, "{e:?}");
+            if fail_at != "none" { assert!(e.message.contains(&format!("failed at {fail_at}")), "{e:?}"); }
+            assert_eq!(sent(&board.f, "SaveDocument").is_null(), uncertain, "{fail_at}: {e:?}");
+            assert_eq!(report["committed_saved"], !uncertain, "{fail_at}: {e:?}");
+            assert_eq!(e.replay_unsafe, uncertain);
+            if uncertain { assert!(e.message.contains("Inspect the open board before saving or retrying"), "{e:?}"); }
+            assert_eq!(report.get("dropped_ops").is_none(), uncertain);
+            assert_eq!(names(&board.f).iter().filter(|s| *s == "RefillZones").count(), if fail_at == "none" { 2 } else { 1 });
+        }
+        let board = Resize { f: fake(None), fail_at: "verify stackup" };
+        let args = json!({"ops":[{"stackup":{"copper_layers":4}}]});
+        let e = run_with_timeouts_err(&board, "/p/b.kicad_pcb", &args, Timeouts::default(), None).await.unwrap_err();
+        assert!(e.split.is_none() && e.replay_unsafe && sent(&board.f, "SaveDocument").is_null(), "{e:?}");
     }
 
     #[tokio::test] async fn split_recovery_refills_changed_title_before_saving() {

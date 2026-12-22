@@ -574,7 +574,7 @@ fn enabled_layers(response: &Value) -> Result<(usize, Vec<String>), String> {
 /// KiCad validates the stackup against its design settings. SetBoardEnabledLayers updates
 /// the copper count there, and UpdateBoardStackup derives board thickness from the rows.
 /// Replacing unrelated minimum constraints with SetBoardDesignRules would lose project rules.
-async fn enable_copper(c: &dyn Call, doc: &Value, n: usize, stack: &Value) -> Result<bool, String> {
+async fn enable_copper(c: &dyn Call, doc: &Value, n: usize, stack: &Value, unconfirmed: &mut bool) -> Result<bool, String> {
     let get = format!("{B}GetBoardEnabledLayers");
     let (old, mut other) = enabled_layers(&c.call(&get, json!({"board": doc})).await?)?;
     if old == n { return Ok(false) }
@@ -596,20 +596,24 @@ async fn enable_copper(c: &dyn Call, doc: &Value, n: usize, stack: &Value) -> Re
         }
     }
     let msg = json!({"board": doc, "copper_layer_count": n, "layers": other});
+    *unconfirmed = true;
     if let Err(e) = c.call(&format!("{B}SetBoardEnabledLayers"), msg).await {
-        return Err(if unhandled(&e) { NEEDS_FILE.into() } else { format!("could not confirm enabled layers in KiCad: {e}") })
+        if unhandled(&e) { *unconfirmed = false; return Err(NEEDS_FILE.into()) }
+        return Err(format!("could not confirm enabled layers in KiCad: {e}"))
     }
     let response = c.call(&get, json!({"board": doc})).await
         .map_err(|e| format!("requested {n} copper layers in the open board but could not verify them: {e}"))?;
     let (actual, kept) = enabled_layers(&response)?;
     if actual != n || !other.iter().all(|l| kept.contains(l)) {
-        return Err(format!("requested {n} copper layers with the board's technical layers preserved, KiCad reports {actual} copper layers and {kept:?}. Check the open board before retrying"));
+        return Err(format!("requested {n} copper layers with the board's technical layers preserved, KiCad reports {actual} copper layers and {kept:?}"));
     }
     Ok(true)
 }
 
-/// Applied outside item commits, after Run::settle.
-pub async fn run(c: &dyn Call, doc: &Value, arg: &Value) -> Result<Value, String> {
+/// Live writes bypass item commits. From the first setter until verification, even a
+/// lost IPC reply can mean the open board changed. Only an unsupported first setter
+/// can safely fall back to the file without verification.
+pub(super) async fn run(c: &dyn Call, doc: &Value, arg: &Value, unconfirmed: &mut bool) -> Result<Value, String> {
     match ask(arg)? {
         Ask::Presets => Ok(presets_json()),
         Ask::Get => Ok(json!({"stackup": Stackup::from_ipc(&c.call(&format!("{B}GetBoardStackup"), json!({"board": doc})).await?)?.to_json()})),
@@ -625,13 +629,14 @@ pub async fn run(c: &dyn Call, doc: &Value, arg: &Value) -> Result<Value, String
                 if current["stackup"].get("copper_layer_count").is_none() && current.get("copper_layer_count").is_none() && !live_capable(&c.caps()) {
                     return Err(NEEDS_FILE.into())
                 }
-                enable_copper(c, doc, n, &stack).await?
+                enable_copper(c, doc, n, &stack, unconfirmed).await?
             } else { false };
             if !resize && want == before { return Ok(json!({"stackup": before.to_json(), "changed": [], "note": "the stackup already has these values"})) }
+            *unconfirmed = true;
             let resp = match c.call(&format!("{B}UpdateBoardStackup"), json!({"board": doc, "stackup": stack})).await {
                 Ok(v) => v,
-                Err(e) if resize => return Err(format!("KiCad enabled {n} copper layers in the open board but the physical stackup update was not confirmed: {e}. Inspect the board before retrying")),
-                Err(e) if unhandled(&e) => return Err(NEEDS_FILE.into()),
+                Err(e) if resize => return Err(format!("KiCad enabled {n} copper layers in the open board but the physical stackup update was not confirmed: {e}")),
+                Err(e) if unhandled(&e) => { *unconfirmed = false; return Err(NEEDS_FILE.into()) }
                 Err(e) => return Err(e),
             };
             // Read the actual board after a layer change, even when the update echoed the requested build.
@@ -639,7 +644,8 @@ pub async fn run(c: &dyn Call, doc: &Value, arg: &Value) -> Result<Value, String
                 Ok(s) if !resize => s,
                 _ => Stackup::from_ipc(&c.call(&format!("{B}GetBoardStackup"), json!({"board": doc})).await?)?,
             };
-            if after.copper.len() != n { return Err(format!("requested {n} copper layers, but the open board's stackup has {}. Inspect the board before retrying", after.copper.len())) }
+            if after.copper.len() != n { return Err(format!("requested {n} copper layers, but the open board's stackup has {}", after.copper.len())) }
+            *unconfirmed = false;
             let mut out = changed(&before, &after, arg);
             if after.to_json() != want.to_json() { out["differs"] = json!("KiCad kept some values differently from what was asked: `stackup` is what the board has now") }
             Ok(out)
@@ -873,7 +879,7 @@ mod tests {
         }
     }
     fn fake(handles_update: bool) -> Fake { Fake { handles_update, board: std::sync::Mutex::new(Stackup::from_file(&board(4)).unwrap().to_ipc()), sent: Default::default() } }
-    fn go(f: &Fake, arg: Value) -> Result<Value, String> { tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(run(f, &json!({"type": "DOCTYPE_PCB"}), &arg)) }
+    fn go(f: &Fake, arg: Value) -> Result<Value, String> { tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(run(f, &json!({"type": "DOCTYPE_PCB"}), &arg, &mut false)) }
 
     // KiCad validates the stackup against the enabled layer set, independently of the saved descriptor.
     struct LayerBoard { count: std::sync::Mutex<usize>, stack: std::sync::Mutex<Value>, ignore: bool }
@@ -882,7 +888,7 @@ mod tests {
             Self { count: 2.into(), stack: Stackup::default_for(2, 1.6).to_ipc().into(), ignore: false }
         }
         fn set(&self, arg: Value) -> Result<Value, String> {
-            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(run(self, &json!({"type": "DOCTYPE_PCB"}), &arg))
+            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(run(self, &json!({"type": "DOCTYPE_PCB"}), &arg, &mut false))
         }
     }
     impl Call for LayerBoard {
