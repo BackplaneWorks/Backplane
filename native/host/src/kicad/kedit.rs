@@ -953,6 +953,14 @@ pub fn merge(into: &mut Value, from: &Value) {
 }
 /// Whether KiCad fills this zone: a copper pour or a teardrop (never a rule area, a keepout, nor a graphical zone).
 fn fillable(z: &Value) -> bool { matches!(z["type"].as_str().unwrap_or(""), "ZT_COPPER" | "ZT_TEARDROP") }
+/// Board geometry that can change a pour, including cutouts in the board edge.
+fn affects_pours(kind: &str, raw: &Value) -> bool {
+    match kind {
+        "track" | "arc" | "via" | "footprint" | "zone" => true,
+        "shape" | "text" => raw["layer"].as_str().is_some_and(|l| l.ends_with("_Cu") || l == "BL_Edge_Cuts"),
+        _ => false,
+    }
+}
 /// The item an update sends: zones without their fills (KiCad refills), a footprint or symbol without its body unless that changed.
 fn slim(kind: &str, mut raw: Value, body: bool) -> Value {
     if let Some(o) = raw.as_object_mut() {
@@ -1751,7 +1759,7 @@ struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed:
     vacated: Vec<(String, f64, f64)>,
     /// What the saved sheet files must show (reference, property, text), and how many updates KiCad deferred (the person is editing those items).
     expect: Vec<(String, String, String)>, deferred: usize,
-    /// Copper moved or was added (a route, a placement, a track): every zone is refilled before the save, so no pour is left over the new copper.
+    /// Board geometry changed since the last full refill. Refill every pour before saving.
     refill_all: bool,
     /// Schematic `add` quality tracking for wall-of-labels lint.
     sch_added: bool, symbols_added: usize, pin_stubs_added: usize, explicit_wires_added: usize,
@@ -2620,7 +2628,14 @@ impl Run<'_> {
                     let mut w = with.clone();
                     if let Some((dx, dy)) = op.get("by").map(|b| pair(b).ok_or("by is [dx, dy] in mm")).transpose()? { let at = row(&kind, &raw, false); let k = if at.get("at").is_some() { "at" } else { return Err(format!("a {kind} moves with set: from/to")) };
                         let (x, y) = pair(&at[k]).unwrap_or((0.0, 0.0)); w.insert("at".into(), json!([x + dx, y + dy])); }
+                    // A successful explicit fill covers only earlier edits. Check both
+                    // layers when moving graphics to or from copper. Zone updates
+                    // schedule their own fills in update().
+                    let geometry = self.board && kind != "zone" && (kind != "footprint"
+                        || w.keys().any(|k| matches!(k.as_str(), "at" | "rot" | "raw")));
+                    let affected_before = geometry && affects_pours(&kind, &raw);
                     let body = apply(&kind, &mut raw, &Value::Object(w))?;
+                    if affected_before || (geometry && affects_pours(&kind, &raw)) { self.refill_all = true }
                     if kind == "symbol" { let r = text2(&raw["reference_field"]).to_string(); self.planned.remove(&r); if (v == "move" || with.contains_key("at") || with.contains_key("rot")) && !self.added.contains(&r) { self.added.push(r.clone()) }
                         if let Some(x) = with.get("value").and_then(Value::as_str) { self.expect.push((r.clone(), "Value".into(), x.into())) }
                         if let Some(x) = with.get("footprint").and_then(Value::as_str) { self.expect.push((r.clone(), "Footprint".into(), x.into())) }
@@ -2686,6 +2701,7 @@ impl Run<'_> {
                 for it in &list { let sheet = self.sheet(if it["sheet"].is_null() { &op["sheet"] } else { &it["sheet"] }).await?;
                     let raws = match self.templates.get(&it.to_string()) { Some(t) if !self.field_fixes => vec![placed(t, &it["symbol"])], _ => build_for(it, self.board)? }; match by.iter_mut().find(|(s, _)| *s == sheet) { Some((_, v)) => v.extend(raws), None => by.push((sheet, raws)) } }
                 for (sheet, raws) in by {
+                    if self.board && raws.iter().any(|r| affects_pours(kind_of(r), r)) { self.refill_all = true }
                     let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&sheet), "items": raws})).await?;
                     if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) }
                     for i in r["created_items"].as_array().into_iter().flatten() { let k = kind_of(&i["item"]); if k.is_empty() { ids.push(json!({"id": i["item"]["id"]["value"]})); continue }
@@ -2697,7 +2713,6 @@ impl Run<'_> {
                         else if list.len() > 6 && matches!(k, "wire" | "junction" | "label") { quiet += 1; continue }
                         ids.push(rw) }
                 }
-                if self.board && list.iter().any(|it| it["track"].is_object() || it["via"].is_object() || it["zone"].is_object()) { self.refill_all = true }
                 let total_ids = ids.len();
                 let mut out = if total_ids > CAP_ITEMS {
                     ids.truncate(CAP_ITEMS);
@@ -2711,11 +2726,17 @@ impl Run<'_> {
             }
             "delete" => {
                 let spec = batch::parse_delete(op, self.board)?;
+                // A bare ID doesn't tell us what was removed. In that case
+                // conservatively refresh pours after a successful board delete.
+                let mut refill = self.board;
                 let ids: Vec<(Value, Value)> = match spec.target {
                     batch::DeleteTarget::Selector(sel) => {
                         // what this call added a moment ago is in the document only once its commit has ended (#1192: add then delete by ref)
                         self.settle(i).await?;
-                        self.pick(&sel).await?.into_iter().map(|(raw, sheet)| (raw["id"].clone(), sheet)).collect()
+                        let picked = self.pick(&sel).await?;
+                        let kind = sel["kind"].as_str().unwrap_or("");
+                        refill = self.board && picked.iter().any(|(raw, _)| affects_pours(kind, raw));
+                        picked.into_iter().map(|(raw, sheet)| (raw["id"].clone(), sheet)).collect()
                     }
                     batch::DeleteTarget::Ids(list) => {
                         let sheet = self.sheet(&op["sheet"]).await?;
@@ -2734,6 +2755,7 @@ impl Run<'_> {
                     let r = self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(&sheet), "item_ids": ids})).await?;
                     n += batch::check_delete_response(&r, sent_n, spec.optional)?;
                 }
+                if n > 0 && refill { self.refill_all = true }
                 Ok(json!({"deleted": n}))
             }
             "corridor" => {
@@ -3239,7 +3261,17 @@ impl Run<'_> {
                 Ok(json!({"closed": self.path}))
             }
             "ipc" => { let ty = full_type(op["ipc"]["type"].as_str().ok_or("ipc is {type, message}")?); let mut msg = op["ipc"]["message"].clone(); if msg.is_null() { msg = json!({}) } fill(&mut msg, &self.doc);
-                if !super::ipc::is_read(&ty) { self.wrote = true; if matches!(ty.rsplit('.').next(), Some("CreateItems" | "UpdateItems" | "DeleteItems")) { self.begin().await? } }
+                if !super::ipc::is_read(&ty) {
+                    self.wrote = true;
+                    let command = ty.rsplit('.').next().unwrap_or("");
+                    if matches!(command, "CreateItems" | "UpdateItems" | "DeleteItems") {
+                        self.begin().await?;
+                        // Raw updates and deletes can omit the previous layer or even the item type.
+                        if self.board && (command != "CreateItems" || msg["items"].as_array().into_iter().flatten().any(|r| affects_pours(kind_of(r), r))) {
+                            self.refill_all = true;
+                        }
+                    }
+                }
                 let reply = self.c.call(&ty, msg).await?;
                 if ty == format!("{B}RefillZones") { self.cache.clear() }
                 Ok(brief(reply)) }
@@ -4049,7 +4081,7 @@ mod tests {
         // a stale commit: dropped, begun again, and the edit goes on
         let b = begins(vec![STALE], false);
         assert_eq!(rt().block_on(run(&b, "/p03c/b.kicad_pcb", &mv)).unwrap()["saved"], "/p03c/b.kicad_pcb");
-        assert_eq!(names(&b.base), ["GetOpenDocuments", "OpenDocument", "GetItems", "BeginCommit", "EndCommit", "BeginCommit", "UpdateItems", "EndCommit", "SaveDocument"]);
+        assert_eq!(names(&b.base), ["GetOpenDocuments", "OpenDocument", "GetItems", "BeginCommit", "EndCommit", "BeginCommit", "UpdateItems", "EndCommit", "RefillZones", "SaveDocument"]);
         assert_eq!(ends(&b).iter().map(|m| m["action"].clone()).collect::<Vec<_>>(), [json!("CMA_DROP"), json!("CMA_COMMIT")]);
         // an agent's own kicad_ipc commit, or another kicad_edit of the hub on the same editor, may be that commit: never dropped
         let b = begins(vec![STALE], true);
@@ -4077,7 +4109,7 @@ mod tests {
         // a check is running: the write waits and goes again; the edit is one commit and is saved
         let f = fake(None); *f.busy.lock().unwrap() = 2;
         assert_eq!(go(&f, json!({"ops": [{"move": "R1", "by": [1, 0]}]})).unwrap()["saved"], "/p/b.kicad_pcb");
-        assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "GetItems", "BeginCommit", "UpdateItems", "UpdateItems", "UpdateItems", "EndCommit", "SaveDocument"]);
+        assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "GetItems", "BeginCommit", "UpdateItems", "UpdateItems", "UpdateItems", "EndCommit", "RefillZones", "SaveDocument"]);
         // an open dialog's refusal names the dialog and is the answer at once; a refused command (the plan's approval, in the gate above this) is too
         assert!(task_busy("KiCad answered AS_BUSY: a task is running: DRC") && !task_busy("KiCad answered AS_BUSY: the dialog \"Zone Properties\" is open"));
         assert_eq!(busy_task("KiCad answered AS_BUSY: a task is running: DRC of video (token 7, for 1 s); x waits"), "DRC of video");
@@ -4321,7 +4353,36 @@ mod tests {
         }
     }
 
+    #[test] fn copper_edits_after_an_explicit_refill_refresh_the_saved_pours() {
+        let add = json!({"add":{"track":{"from":[146.2,112.4],"to":[153.8,112.4],"width":0.2,"layer":"F.Cu","net":"GND"}}});
+        for (edit, command) in [
+            (json!({"set":{"kind":"track","net":"GND"},"width":0.6}), "UpdateItems"),
+            (json!({"delete":{"kind":"track","net":"GND"}}), "DeleteItems"),
+            (json!({"delete":["t1"]}), "DeleteItems"),
+            (json!({"move":"R1","by":[1,0]}), "UpdateItems"),
+            (json!({"set":{"kind":"shape","layer":"Edge.Cuts"},"layer":"Dwgs.User"}), "UpdateItems"),
+            (json!({"ipc":{"type":"DeleteItems","message":{"header":{"document":"$doc"},"item_ids":[{"value":"t1"}]}}}), "DeleteItems"),
+        ] {
+            for served in [None, Some(crate::files::kicad::ipc::EMBEDDED)] {
+                let mut f = fake(None);
+                f.served = served;
+                f.zones = Some(json!({"items":[{"id":{"value":"z1"},"type":"ZT_COPPER"}]}));
+                let out = go(&f, json!({"ops":[add, {"refill":true}, edit]})).unwrap();
+                assert_eq!(out["saved"], "/p/b.kicad_pcb");
+                let calls = names(&f);
+                let order: Vec<_> = calls.iter().map(String::as_str).filter(|s| matches!(*s,
+                    "CreateItems" | "RefillZones" | "UpdateItems" | "DeleteItems" | "EndCommit" | "SaveDocument")).collect();
+                assert_eq!(order, ["CreateItems", "EndCommit", "RefillZones", command, "EndCommit", "RefillZones", "SaveDocument"], "{edit} {served:?}");
+            }
+        }
+    }
+
     #[test] fn explicit_refill_consumes_only_the_pending_updates_it_covers() {
+        let f = fake(None);
+        go(&f, json!({"ops":[{"refill":true}, {"set":"R1","value":"1k"},
+            {"add":{"text":{"at":[1,2],"text":"A","layer":"F.SilkS"}}}]})).unwrap();
+        assert_eq!(names(&f).iter().filter(|s| *s == "RefillZones").count(), 1);
+
         for (request, remaining) in [(json!([]), None), (json!(["a"]), Some("b"))] {
             let mut f = fake(None);
             f.served = Some(crate::files::kicad::ipc::EMBEDDED);
@@ -4376,7 +4437,11 @@ mod tests {
         assert_eq!(out["results"], json!([{"updated": [{"name": "PWR_1V8", "net": "+1V8", "layers": [], "priority": 0, "clearance": 0.2, "min_width": 0.0, "corners": 0, "type": ""}]}, {"deleted": 1}]));
         assert_eq!(sent(&f, "UpdateItems")["items"][0], json!({"id": {"value": "z1"}, "name": "PWR_1V8", "copper_settings": {"net": {"name": "+1V8"}, "clearance": {"value_nm": "200000"}}}));
         assert_eq!(sent(&f, "DeleteItems")["item_ids"], json!([{"value": "t1"}]));
-        assert_eq!(names(&f)[names(&f).len() - 3..], ["EndCommit", "RefillZones", "SaveDocument"]); assert_eq!(sent(&f, "RefillZones")["zones"], json!([{"value": "z1"}]));
+        assert_eq!(names(&f)[names(&f).len() - 3..], ["EndCommit", "RefillZones", "SaveDocument"]);
+        assert_eq!(sent(&f, "RefillZones")["zones"], json!([]), "deleting a track can affect every pour");
+        let f = fake(None);
+        go(&f, json!({"ops": [{"set": {"kind": "zone", "net": "+1V8"}, "clearance": 0.2}]})).unwrap();
+        assert_eq!(sent(&f, "RefillZones")["zones"], json!([{"value": "z1"}]), "an isolated zone edit still targets that zone");
     }
     #[test] fn a_find_after_a_change_sees_it_and_a_new_symbol_is_placed_by_kicad() {
         let f = fake(None);
