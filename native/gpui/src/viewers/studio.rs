@@ -1183,7 +1183,7 @@ impl Backplane {
                             .border_1()
                             .border_color(c("line"))
                             .hover(|s| s.bg(c("raise")))
-                            .tooltip(crate::keys::tip_raw(&format!("{label} {PNG}"), "", light))
+                            .tooltip(crate::keys::tip_raw(&format!("{label} {PNG}"), "", light)) // i18n-ok: localized action and PNG format
                             .child(crate::art::icon(icon, 16. * crate::scale::s(), c("text")))
                             .on_click(cx.listener(move |app, _, _, cx| app.studio_action(id, cx))),
                     );
