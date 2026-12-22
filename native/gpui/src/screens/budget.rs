@@ -43,14 +43,14 @@ pub fn view_for(cx: &mut Context<Backplane>, light: bool, v: &Value, kind: &'sta
         .items_center()
         .gap_2()
         .child(ic(light, "pause", 14., "warn"))
-        .child(crate::ui::flex_label().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(trs(&n.head)));
+        .child(crate::ui::flex_label().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(trs(&n.head)));
     let mut acts = crate::ui::action_row().gap_2().mt_1();
     for (i, (label, action, value, primary)) in n.buttons.into_iter().enumerate() {
         let key = format!("{kind}:{action}");
         let btn = with_rect(crate::ui::compact_action().id(SharedString::from(format!("{kind}-{i}"))), move || key)
             .px_3()
             .py_1()
-            .text_size(px(12.))
+            .text_size(crate::scale::tpx(12.))
             .cursor_pointer();
         let btn = if primary {
             btn.bg(c("accent")).text_color(c("on-accent")).hover(|s| s.opacity(0.9))
@@ -63,7 +63,7 @@ pub fn view_for(cx: &mut Context<Backplane>, light: bool, v: &Value, kind: &'sta
     }
     let mut body = div().flex_1().min_w_0().flex().flex_col().gap_1().px_3().py_2().child(top);
     if !n.text.is_empty() {
-        body = body.child(div().text_size(px(12.)).text_color(c("dim")).child(trs(&n.text)));
+        body = body.child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs(&n.text)));
     }
     let notice_id = SharedString::from(format!("{kind}-notice"));
     let rect_key = kind.to_string();

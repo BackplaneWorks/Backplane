@@ -71,7 +71,7 @@ impl Backplane {
                     let (shown_res, cut) = result_lines(&res, open);
                     let tone = match st.as_str() { "running" => c("accent"), "failed" => c("bad"), _ => c("faint") };
                     let mut row = div().id(SharedString::from(format!("sub-e-{id}"))).w_full().py_1().flex().flex_col().font(art::mono_font()).text_size(crate::scale::tpx(12.))
-                        .child(div().flex().gap_2().child(div().w(px(12.)).flex_shrink_0().text_color(tone).child(mark(&st))).child(div().flex_shrink_0().text_color(if st == "running" { c("accent") } else { c("faint") }).child(string(t, "name")))
+                        .child(div().flex().gap_2().child(div().w(crate::scale::tpx(12.)).flex_shrink_0().text_color(tone).child(mark(&st))).child(div().flex_shrink_0().text_color(if st == "running" { c("accent") } else { c("faint") }).child(string(t, "name")))
                             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("dim")).child(string(t, "summary"))));
                     if !shown_res.is_empty() {
                         row = row.child(div().pl(px(20.)).text_color(if st == "failed" { c("bad") } else { c("faint") }).child(if cut { format!("{shown_res}\n…") } else { shown_res }));

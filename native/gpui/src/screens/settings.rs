@@ -263,7 +263,9 @@ pub struct Fit { pub pad: f32, pub nav: f32, pub gutter: f32, pub rows: f32 }
 pub fn fit(w: f32, h: f32) -> Fit {
     let pad = if w < 900. || h < 640. { 8. } else { 24. };
     let dialog = (w - 2. * pad).min(1040.);
-    let nav = if dialog < 640. { 168. } else if dialog < 860. { 180. } else { 220. };
+    // the page list holds one word a line, so it grows with the text; the rows keep at least three fifths of the dialog
+    let nav: f32 = if dialog < 640. { 168. } else if dialog < 860. { 180. } else { 220. };
+    let nav = (nav * crate::scale::s().max(1.)).min((dialog * 0.4).max(nav));
     let gutter = if dialog < 640. { 12. } else { 24. };
     Fit { pad, nav, gutter, rows: (dialog - 2. - nav - 2. * gutter).max(120.) }
 }
@@ -442,7 +444,7 @@ pub fn group_name(h: &str) -> String {
 /// A page list entry's icon keeps its size and sits on its title's first line; a title too long for the list wraps onto a second line
 /// (never cut, never under the icon).
 fn nav_icon_el(icon: AnyElement) -> Div { div().flex_shrink_0().mt(px(((13. * NAV_LINE * crate::scale::s() - 16.) / 2.).max(0.))).child(icon) }
-fn nav_title(t: &str) -> Div { div().flex_1().min_w_0().whitespace_nowrap().child(trs(t)) }
+fn nav_title(t: &str) -> Div { crate::ui::icon_label().flex_1().child(trs(t)) }
 /// A text line's height over its size (gpui's default line height, the golden ratio): the nav's 16 px icon is centred on its title's first
 /// line by a margin above it, so the entry is no taller than its title.
 const NAV_LINE: f32 = 1.618;
@@ -792,7 +794,7 @@ fn sync_nav(this: &mut Backplane, rows: &[Row], cx: &mut Context<Backplane>) {
     if !this.data["settings"].is_object() { let ui = &mut this.screens.settings_ui; if !ui.open_local { ui.page.clear(); } ui.auto = false; ui.shown.clear(); return; }
     if this.screens.settings_ui.search.is_none() {
         keybinds::setup(this,cx);
-        let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        let input = cx.new(|cx| Composer::one_row(cx, "AskInput"));
         // (popup_open: Up and Down move the results' highlight instead of the caret)
         input.update(cx, |i, _| { i.set_placeholder(&trs("Search")); i.popup_open = true; });
         cx.observe(&input, |this, input, cx| { let q = input.read(cx).content.to_string(); if q != this.screens.settings_ui.q { searched(this, q); cx.notify(); } }).detach();

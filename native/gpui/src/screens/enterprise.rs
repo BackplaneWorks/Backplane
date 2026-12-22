@@ -572,7 +572,7 @@ fn ensure_inputs(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let e = &mut this.screens.acct.enterprise;
     if e.url_input.is_none() {
         let input = cx.new(|cx| {
-            let mut c = Composer::with_context(cx, "AskInput");
+            let mut c = Composer::one_row(cx, "AskInput");
             c.set_placeholder(DEFAULT_URL);
             c
         });
@@ -581,7 +581,7 @@ fn ensure_inputs(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
     if e.org_input.is_none() {
         let input = cx.new(|cx| {
-            let mut c = Composer::with_context(cx, "AskInput");
+            let mut c = Composer::one_row(cx, "AskInput");
             c.set_placeholder(&t("enterprise.org.placeholder"));
             c
         });
@@ -589,7 +589,7 @@ fn ensure_inputs(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
     if e.token_input.is_none() {
         let input = cx.new(|cx| {
-            let mut c = Composer::with_context(cx, "AskInput");
+            let mut c = Composer::one_row(cx, "AskInput");
             c.set_placeholder(&t("enterprise.token.placeholder"));
             c.masked = true;
             c
@@ -601,7 +601,7 @@ fn ensure_inputs(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
     if e.paste_input.is_none() {
         let input = cx.new(|cx| {
-            let mut c = Composer::with_context(cx, "AskInput");
+            let mut c = Composer::one_row(cx, "AskInput");
             c.set_placeholder(&t("enterprise.paste.placeholder"));
             c.masked = true;
             c
@@ -825,6 +825,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
     );
     let head = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap_2()

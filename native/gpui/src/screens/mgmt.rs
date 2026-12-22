@@ -327,25 +327,27 @@ pub fn host(app: &mut Backplane, page: AnyElement, window: &mut Window, cx: &mut
     if tiled {
         strip = crate::ui::with_rect(strip.w_full().min_w_0().overflow_hidden().mt(px(3.)), || "design-strip".into());
     }
+    // the tabs scroll sideways in a pane too narrow for them, so none is drawn past the pane's edge
+    let mut tabs = div().id("mgmt-tabs").h_full().flex_1().min_w_0().flex().items_center().gap(px(2.)).overflow_x_scroll();
     for (id, label) in &panels {
         let on = *id == open; let data = app.screens.mgmt.data(id); let idc = id.clone();
         let tab = crate::ui::with_rect(div().id(SharedString::from(format!("mgmt-tab-{id}"))), { let id = id.clone(); move || format!("mgmt:{id}") })
-            .h_full().px_2().flex().items_center().gap_1().cursor_pointer().text_color(c(if on { "text" } else { "dim" })).hover(|s| s.bg(c("raise")))
+            .h_full().px_2().flex().flex_shrink_0().items_center().gap_1().cursor_pointer().text_color(c(if on { "text" } else { "dim" })).hover(|s| s.bg(c("raise")))
             .when(on, |d| d.border_t_2().border_color(c("accent")))
             .child(trs(label))
-            .children(badge(&data).map(|(n, tone)| div().px(px(4.)).h(px(14.)).flex().items_center().text_size(crate::scale::tpx(10.)).text_color(c(tone)).border_1().border_color(c(tone)).child(n)))
+            .children(badge(&data).map(|(n, tone)| div().px(px(4.)).h(crate::scale::tpx(14.)).flex().items_center().text_size(crate::scale::tpx(10.)).text_color(c(tone)).border_1().border_color(c(tone)).child(n)))
             // on the press, as the editor's own tabs beside it (kicad_pane.rs strip): the panel is there as the button goes down, not a
             // click's length later (~50-100 ms of a person's click, all of the 100-145 ms real_use read for a panel opened by its tab)
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { cx.stop_propagation(); toggle(this, &idc, cx) }));
-        strip = strip.child(tab);
+        tabs = tabs.child(tab);
     }
-    strip = strip.child(div().flex_1());
+    strip = strip.child(tabs);
     if !app.screens.mgmt.error.is_empty() { strip = strip.child(div().max_w(px(260.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("bad")).child(app.screens.mgmt.error.clone())); }
     if !open.is_empty() {
         let (icon, side, tip) = if bottom { ("panel-right", "right", trs("Dock at the right")) } else { ("chevron-down", "bottom", trs("Dock at the bottom")) };
-        strip = strip.child(crate::ui::with_rect(div().id("mgmt-dock"), move || format!("mgmt:{side}")).size(px(20.)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip(&tip, "", light))
+        strip = strip.child(crate::ui::with_rect(div().id("mgmt-dock"), move || format!("mgmt:{side}")).size(px(20.)).flex_none().flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip(&tip, "", light))
             .child(crate::art::icon(icon, 13., c("dim"))).on_click(cx.listener(move |this, _, _, cx| dock(this, side, cx))))
-            .child(div().id("mgmt-close").size(px(20.)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip(&trs("Close the panel"), "", light))
+            .child(div().id("mgmt-close").size(px(20.)).flex_none().flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(c("raise"))).tooltip(crate::keys::tip(&trs("Close the panel"), "", light))
                 .child(crate::art::icon("x", 13., c("dim"))).on_click({ let o = open.clone(); cx.listener(move |this, _, _, cx| toggle(this, &o, cx)) }));
     }
     let page = div().flex_1().min_w_0().min_h_0().relative().overflow_hidden().child(page);

@@ -9,7 +9,9 @@
 #      for the hub) so a PR cannot pass land.sh and then break main-build.sh.
 #   2. host, gpui and guard: the Windows cross-compile check (scripts/windows-check.sh: cargo check --target x86_64-pc-windows-gnu --all-targets, with
 #      llvm-mingw; on a Boat box, which fetches it once): runs in parallel with the Linux tests on Boat (and across touched crates + i18n).
-# Not here (the release-candidate pass, docs/release-playbook.md): Windows and macOS runs, the e2e suites, the screenshot and size matrix,
+# The gpui tests lay every screen out headlessly at the usual monitor and tiled sizes and at text sizes from 80% to 160%, and judge what was
+# painted (native/gpui/src/screens/size_matrix.rs, docs/e2e/SIZES.md "In the merge gate").
+# Not here (the release-candidate pass, docs/release-playbook.md): Windows and macOS runs, the e2e suites, the screenshot suites and the size matrix over the real client and hub,
 # the KiCad embed suites. A PR touching no crate (docs, scripts, mobile, web sources) compiles nothing and passes. A PR touching i18n/*.msg, a
 # catalog generator or a generated catalog: the catalogs made again and compared (below).
 # Says what ran and how long each step took. Exit 0 passed, 1 a step failed.

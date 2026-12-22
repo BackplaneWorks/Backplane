@@ -337,7 +337,7 @@ pub fn toggle_menu(app: &mut Backplane, side: u8, cx: &mut Context<Backplane>) {
     if m != 1 { return }
     ask_refs(app); app.screens.plots[0].hist.ref_err.clear();
     if app.screens.plots[0].hist.ref_input.is_none() {
-        let input = cx.new(|cx| super::composer::Composer::with_context(cx, "AskInput"));
+        let input = cx.new(|cx| super::composer::Composer::one_row(cx, "AskInput"));
         input.update(cx, |i, _| i.set_placeholder(&trs("Commit, branch or tag")));
         cx.subscribe(&input, |this, input, ev: &super::composer::ComposerEvent, cx| if matches!(ev, super::composer::ComposerEvent::Submit) {
             let text = input.read(cx).content.trim().to_string(); if text.is_empty() { return }
@@ -402,8 +402,8 @@ pub fn menu_rows(h: Option<&Steps>, r: Option<&super::plot::Refs>) -> Vec<(Strin
 
 fn btn(cx: &mut Context<Backplane>, light: bool, id: &str, label: &str, on: bool, enabled: bool, tip: &str, f: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let d = div().id(SharedString::from(id.to_string())).px_2().py(px(3.)).text_size(crate::scale::tpx(12.)).border_1().flex_none()
-        .border_color(if on { c("accent") } else { c("line") }).bg(c("raise")).text_color(if !enabled { c("faint") } else if on { c("accent") } else { c("text") }).child(label.to_string());
+    let d = div().id(SharedString::from(id.to_string())).px_2().py(px(3.)).text_size(crate::scale::tpx(12.)).border_1().flex_none().max_w_full()
+        .border_color(if on { c("accent") } else { c("line") }).bg(c("raise")).text_color(if !enabled { c("faint") } else if on { c("accent") } else { c("text") }).child(div().truncate().child(label.to_string()));
     let d = if tip.is_empty() { d } else { d.tooltip(crate::keys::tip_raw(tip, "", light)) };
     if !enabled { return d.into_any_element() }
     d.cursor_pointer().hover(|s| s.bg(c("panel"))).on_click(cx.listener(move |this, _, _, cx| { f(this, cx); cx.notify(); })).into_any_element()
@@ -419,7 +419,7 @@ fn icon_btn(cx: &mut Context<Backplane>, light: bool, id: &str, icon: &'static s
 fn legend(light: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     /* i18n-ok: drawn through trs */ let keys: [(u32, &str); 3] = if light { [(0xCD2F31, "Removed"), (0xB86D00, "Changed"), (0x18794E, "Added")] } else { [(0xE5484D, "Removed"), (0xF5A524, "Changed"), (0x30A46C, "Added")] };
-    div().flex().flex_none().items_center().gap(px(14.)).text_size(crate::scale::tpx(12.)).text_color(c("dim"))
+    div().flex().flex_wrap().max_w_full().items_center().gap(px(14.)).text_size(crate::scale::tpx(12.)).text_color(c("dim"))
         .children(keys.into_iter().map(|(col, l)| div().flex().items_center().gap(px(6.)).child(div().size(px(10.)).bg(rgb(col))).child(trs(l)))).into_any_element()
 }
 
@@ -453,13 +453,13 @@ pub fn bar_el(cx: &mut Context<Backplane>, light: bool, pv: &PlotView, key: &str
     let mut bar = div().id("hist-bar").relative().flex().flex_col().flex_none().gap(px(6.)).px(px(10.)).pt(px(6.)).pb(px(8.)).border_t_1().border_color(c("line")).bg(c("bg")).text_size(crate::scale::tpx(12.));
     if let (true, Some(cmp)) = (comparing, cmp) {
         // the comparison: its sides (the old one opens the versions menu), Close; then the legend and Old / Diff / New
-        let row = div().flex().items_center().gap(px(4.)).min_w_0()
+        let row = div().flex().flex_wrap().items_center().gap(px(4.)).min_w_0()
             .child(btn(cx, light, "cmp-side-a", &tf("history.old.label", &[("label", hub_words(&cmp.label).into())]), pv.menu == 1 && hist.side == 0, true, &trs("Pick the old version"), |app, cx| toggle_menu(app, 0, cx)))
             .child(btn(cx, light, "cmp-side-b", &tf("history.new.label", &[("label", if cmp.to.is_empty() { trs("Working copy") } else { trs(&cmp.to) }.into())]), pv.menu == 1 && hist.side == 1, true, &trs("Pick the new version"), |app, cx| toggle_menu(app, 1, cx)))
             .child(div().flex_1())
             .child({ let ab = format!("{}\n{}", cmp.old, cmp.new); btn(cx, light, "cmp-bom", &trs("BOM"), false, true, &trs("The parts that changed between the two versions"), move |app, _| { let _ = app.tx.try_send(Command::Action("rv-bom".into(), ab.clone())); }) })
             .child(btn(cx, light, "cmp-off", &trs("Close"), false, true, &trs("Back to the file as it is now"), |app, _| set(app, None)));
-        let mut modes = div().flex().items_center().gap(px(4.)).min_w_0();
+        let mut modes = div().flex().flex_wrap().items_center().gap(px(4.)).min_w_0();
         modes = modes.child(if cmp.mode == 1 { legend(light) } else { div().into_any_element() }).child(div().flex_1());
         for (i, (l, tip)) in [(trs("Old"), trs("Show the old version")), (trs("Diff"), trs("Show the diff version")), (trs("New"), trs("Show the new version"))].iter().enumerate() { let m = i as u8; modes = modes.child(btn(cx, light, &format!("cmp-mode-{i}"), l, cmp.mode == m, true, tip, move |app, _| mode(app, m))); }
         bar = bar.child(row).child(modes);
@@ -478,7 +478,7 @@ pub fn bar_el(cx: &mut Context<Backplane>, light: bool, pv: &PlotView, key: &str
             .child({ let tip = if step.is_none() { hist.steps.as_ref().map_or(String::new(), |h| h.live_tip.clone()) } else { String::new() };
                 let t = div().id("hist-title").mx(px(8.)).min_w_0().flex_shrink().child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(c("text")).child(title));
                 if tip.is_empty() { t } else { t.tooltip(crate::keys::tip_raw(&hub_words(&tip), "", light)) } })
-            .child(div().ml_auto().flex_shrink_0().flex().items_center().gap(px(4.))
+            .child(div().ml_auto().min_w_0().flex().flex_wrap().justify_end().items_center().gap(px(4.))
             .child(btn(cx, light, "hist-diff", &trs("Highlight edits"), hist.diff && at.is_some(), n > 0, &trs("Compare a snapshot with the one before: red removed, yellow changed, green added. From Live, show the latest snapshot."), |app, _| { stop(app); highlight(app) }))
             .child(btn(cx, light, "compare-btn", &trs("Compare"), pv.menu == 1, true, &trs("Compare two versions of the file"), |app, cx| toggle_menu(app, 0, cx)))
             .child(btn(cx, light, "step-live", &trs("Live"), at.is_none(), at.is_some(), &trs("Back to the file as it is now"), |app, _| { stop(app); select(app, None) })));

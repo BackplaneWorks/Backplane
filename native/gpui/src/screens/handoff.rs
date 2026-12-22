@@ -61,8 +61,8 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, e: &Value) -> AnyElement {
     }
     div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(
         div().w_full().max_w(px(640.)).px_3().py_2().border_1().border_color(c("line")).bg(c("raise")).flex().flex_col().gap_2().child(head)
-            .child(div().max_w(px(614.)).text_size(crate::scale::tpx(13.)).line_height(px(20.)).child(summary))
-            .children((!note.is_empty()).then(|| div().max_w(px(614.)).text_size(crate::scale::tpx(12.)).line_height(px(18.)).text_color(c("dim")).child(crate::i18n::tf("gpui.handoff.note", &[("note", note.clone().into())]))))
+            .child(div().max_w(px(614.)).text_size(crate::scale::tpx(13.)).line_height(crate::scale::tpx(20.)).child(summary))
+            .children((!note.is_empty()).then(|| div().max_w(px(614.)).text_size(crate::scale::tpx(12.)).line_height(crate::scale::tpx(18.)).text_color(c("dim")).child(crate::i18n::tf("gpui.handoff.note", &[("note", note.clone().into())]))))
             .child(refs)).into_any_element()
 }
 

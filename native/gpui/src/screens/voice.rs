@@ -353,7 +353,7 @@ impl Win {
     pub fn voice_sent(&mut self, cx: &mut Context<Self>) { let t = self.selected.clone(); self.voice_release(&t, false, cx); let v = self.screens.voice.views.get(&self.selected); if v.map_or(false, |v| !v["ask"].is_null() || v["fixes"].as_array().map_or(false, |a| !a.is_empty())) { self.voice_act("voice-clear", "", cx); } }
     fn voice_fix_open(&mut self, seed: String, cx: &mut Context<Self>) {
         if self.screens.voice.fix.is_some() { return }
-        /* i18n-ok: the hint, drawn through trs by the composer */ let input = cx.new(|cx| { let mut c = Composer::with_context(cx, "AskInput"); c.set_placeholder("The right spelling"); c.set(seed, cx); c });
+        /* i18n-ok: the hint, drawn through trs by the composer */ let input = cx.new(|cx| { let mut c = Composer::one_row(cx, "AskInput"); c.set_placeholder("The right spelling"); c.set(seed, cx); c });
         cx.subscribe(&input, |this, i, e: &ComposerEvent, cx| if matches!(e, ComposerEvent::Submit) { let t = i.read(cx).content.to_string(); this.voice_act("voice-fixed", &t, cx); }).detach();
         self.screens.voice.fix = Some(input);
     }

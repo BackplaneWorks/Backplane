@@ -451,7 +451,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         }
     }
     if this.screens.projects.search.is_none() {
-        let input = cx.new(|cx| { let mut c = Composer::with_context(cx, "AskInput"); c.max_lines = 1.0; c });
+        let input = cx.new(|cx| { let mut c = Composer::one_row(cx, "AskInput"); c.max_lines = 1.0; c });
         cx.observe(&input, |this, input, cx| {
             let text = input.read(cx).content.to_string(); let p = &mut this.screens.projects;
             if p.echo_q.as_deref() == Some(text.as_str()) { p.echo_q = None; return; }
@@ -491,7 +491,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     } else {
         if let Some(v) = auto_open_job(&this.data["folders"]["job"], &mut this.screens.projects.clone_opened) { open_clone(this, &v, cx); return; }
         if this.screens.projects.folder.is_none() {
-            let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+            let input = cx.new(|cx| Composer::one_row(cx, "AskInput"));
             // the arrows and Tab come here as the popup's keys do (one line: they have nothing to move in the field)
             input.update(cx, |i, _| i.popup_open = true);
             cx.observe(&input, |this, input, cx| {
@@ -1204,7 +1204,7 @@ fn usage_chip(cx: &mut Context<Backplane>, light: bool, u: &Value, open: bool) -
             card = card.child(div().id(SharedString::from(format!("page-usage-model-{i}"))).flex().items_center().gap_2().text_size(crate::scale::tpx(11.))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(crate::i18n::trs(&string(m, "model"))))
                 .child(div().flex_shrink_0().text_color(c("dim")).child(string(m, "tokens")))
-                .child(div().flex_shrink_0().w(px(76.)).flex().justify_end().text_color(c(if m["priced"] == true { "text" } else { "faint" })).child(string(m, "cost")))
+                .child(div().flex_shrink_0().w(crate::scale::tpx(76.)).flex().justify_end().text_color(c(if m["priced"] == true { "text" } else { "faint" })).child(string(m, "cost")))
                 .tooltip(crate::keys::tip_raw(&string(m, "tip"), "", light)));
         }
         let more = string(u, "more");

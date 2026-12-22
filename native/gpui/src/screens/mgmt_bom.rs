@@ -460,7 +460,7 @@ fn open_catalog_search(app: &mut Backplane, l: &Value, cx: &mut Context<Backplan
     let has_pkg = package(s(l, "footprint")).is_some();
     let q = default_catalog_query(l);
     if app.screens.mgmt.bom.catalog.input.is_none() {
-        let f = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        let f = cx.new(|cx| Composer::one_row(cx, "AskInput"));
         f.update(cx, |i, _| i.set_placeholder(&trs("Search fab catalog (MPN, value, Fab PN)…")));
         cx.subscribe(&f, |this, _, ev: &ComposerEvent, cx| {
             if matches!(ev, ComposerEvent::Submit) { run_catalog_search(this, cx); }
@@ -541,7 +541,7 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
 pub fn panel(app: &mut Backplane, d: &Value, bottom: bool, light: bool, cx: &mut Context<Backplane>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     if app.screens.mgmt.bom.filter.is_none() {
-        let f = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        let f = cx.new(|cx| Composer::one_row(cx, "AskInput"));
         f.update(cx, |i, _| i.set_placeholder(&trs("Filter")));
         cx.observe(&f, |_, _, cx| cx.notify()).detach();
         app.screens.mgmt.bom.filter = Some(f);
@@ -812,7 +812,7 @@ fn line_editor(app: &mut Backplane, l: &Value, light: bool, cx: &mut Context<Bac
             if list.is_empty() { rows = rows.child(div().text_color(c("faint")).child(trs("No alternatives in the fab's stock."))) }
             else {
                 if app.screens.mgmt.bom.alt_filter.is_none() {
-                    let f = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+                    let f = cx.new(|cx| Composer::one_row(cx, "AskInput"));
                     f.update(cx, |i, _| i.set_placeholder(&trs("Filter alternatives (manufacturer, MPN)…")));
                     cx.observe(&f, |_, _, cx| cx.notify()).detach();
                     app.screens.mgmt.bom.alt_filter = Some(f);

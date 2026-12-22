@@ -121,7 +121,7 @@ pub fn dock(cx: &mut Context<Backplane>, light: bool, fields: &std::collections:
             let mark_c = if working { c("accent") } else { c("faint") };
             let mark: AnyElement = if detail { crate::art::icon("chevron-right", 12., mark_c) } else { div().child(if working { "▸" } else { "✓" }).into_any_element() };
             let mut head = crate::ui::with_rect(div().id(SharedString::from(format!("sub-{}", if key.is_empty() { string(r, "title") } else { key.clone() }))), || format!("subs:{key}")).flex().gap_2().py(px(1.)).items_center()
-                .child(div().w(px(14.)).flex_shrink_0().flex().items_center().text_color(mark_c).child(mark))
+                .child(div().w(crate::scale::tpx(14.)).flex_shrink_0().flex().items_center().text_color(mark_c).child(mark))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("text")).child(string(r, "title")))
                 .child(div().flex_shrink_0().text_color(c("faint")).child(if detail { state.clone() } else if doing.is_empty() { format!("{} · {}", trs(&string(r, "kind")), state) } else { format!("{} · {}{}", trs(&string(r, "kind")), doing, { let t = string(r, "took"); if t.is_empty() { String::new() } else { format!(" · {t}") } }) }));
             if detail && !key.is_empty() {
@@ -167,7 +167,7 @@ pub fn dock(cx: &mut Context<Backplane>, light: bool, fields: &std::collections:
 fn sandbox_sheet(cx: &mut Context<Backplane>, light: bool, sb: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let col = sandbox_color(light, &string(sb, "tone"));
-    let line = |label: String, text: String, tc: Rgba| div().flex().gap_2().py(px(1.)).child(div().w(px(96.)).flex_shrink_0().text_color(c("faint")).child(label)).child(div().flex_1().min_w_0().text_color(tc).child(text));
+    let line = |label: String, text: String, tc: Rgba| div().flex().gap_2().py(px(1.)).child(div().w(crate::scale::tpx(96.)).flex_shrink_0().text_color(c("faint")).child(label)).child(div().flex_1().min_w_0().text_color(tc).child(text));
     let press = |cx: &mut Context<Backplane>, key: String, label: String, action: String, value: String, strong: bool| div().id(SharedString::from(key)).px_2().h(px(22.)).flex().items_center().flex_shrink_0().border_1().border_color(if strong { c("accent") } else { c("line") }).text_color(if strong { c("accent") } else { c("text") }).cursor_pointer().hover(|s| s.bg(c("raise"))).child(label)
         .on_click(cx.listener(move |this, _, _, cx| {
             // Sandbox settings opens Settings on Agents (the hub opens it on that page in the one action); the others change what the sheet shows
@@ -185,10 +185,10 @@ fn sandbox_sheet(cx: &mut Context<Backplane>, light: bool, sb: &Value) -> AnyEle
         let mut colw = div().flex_1().min_w_0().flex().flex_col();
         for w in shown { colw = colw.child(div().font_family(crate::art::MONO).text_size(crate::scale::tpx(11.)).truncate().child(w)); }
         if more > 0 { colw = colw.child(div().text_color(c("faint")).child(trs(&format!("and {more} more")))); }
-        s = s.child(div().flex().gap_2().py(px(1.)).child(div().w(px(96.)).flex_shrink_0().text_color(c("faint")).child(trs("Writable now"))).child(colw));
+        s = s.child(div().flex().gap_2().py(px(1.)).child(div().w(crate::scale::tpx(96.)).flex_shrink_0().text_color(c("faint")).child(trs("Writable now"))).child(colw));
     }
     for (i, d) in sb["denials"].as_array().into_iter().flatten().enumerate() {
-        let mut r = div().flex().items_center().gap_2().py(px(1.)).child(div().w(px(96.)).flex_shrink_0().text_color(theme::color(light, "warn")).child(trs("Blocked"))).child(div().flex_1().min_w_0().truncate().child(trs(&string(d, "text"))));
+        let mut r = div().flex().items_center().gap_2().py(px(1.)).child(div().w(crate::scale::tpx(96.)).flex_shrink_0().text_color(theme::color(light, "warn")).child(trs("Blocked"))).child(div().flex_1().min_w_0().truncate().child(trs(&string(d, "text"))));
         if d["allow"].is_object() { r = r.child(press(cx, format!("sandbox-allow-{i}"), trs(&string(&d["allow"], "label")), string(&d["allow"], "action"), format!("{}\u{1f}{}", string(sb, "project"), string(&d["allow"], "value")), true)); }
         else if !string(d, "why_not").is_empty() { r = r.child(div().flex_shrink_0().max_w(px(360.)).truncate().text_color(c("faint")).child(trs(&string(d, "why_not")))); }
         s = s.child(r);

@@ -24,4 +24,22 @@ mod tests {
     #[test] fn a_size_scales_with_the_setting() {
         assert_eq!(super::at(13., 100), 13.); assert_eq!(super::at(20., 160), 32.); assert_eq!(super::at(10., 80), 8.);
     }
+    /// Text written in plain pixels keeps its 100% size beside text that grows. What may: the terminal's grid, a size already multiplied by
+    /// the scale, and a mark (✕, +) in a box of a fixed size.
+    #[test] fn no_text_is_written_outside_the_scale() {
+        fn walk(d: &std::path::Path, bad: &mut Vec<String>) {
+            for e in std::fs::read_dir(d).unwrap().flatten().map(|e| e.path()) {
+                if e.is_dir() { walk(&e, bad); continue }
+                if e.extension().is_none_or(|x| x != "rs") || e.ends_with("screens/term.rs") || e.ends_with("scale.rs") { continue }
+                for (n, l) in std::fs::read_to_string(&e).unwrap().lines().enumerate() {
+                    let plain = [".text_size(px(", ".line_height(px("].iter().any(|k| l.split(k).skip(1).any(|r| r.split(')').next().is_some_and(|v| v.trim_end_matches('.').parse::<f32>().is_ok())))
+                        || [".text_xs()", ".text_sm()", ".text_base()", ".text_lg()", ".text_xl()"].iter().any(|k| l.contains(k));
+                    if plain && !l.contains("a mark in a fixed box") { bad.push(format!("{}:{}: {}", e.display(), n + 1, l.trim())); }
+                }
+            }
+        }
+        let mut bad = vec![];
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut bad);
+        assert!(bad.is_empty(), "write these through scale::tpx:\n{}", bad.join("\n"));
+    }
 }

@@ -583,3 +583,5 @@ impl Screens {
 
 #[cfg(all(test, target_os = "linux"))]
 mod text_bounds;
+#[cfg(all(test, target_os = "linux"))]
+mod size_matrix;

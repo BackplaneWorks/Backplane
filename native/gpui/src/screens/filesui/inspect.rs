@@ -596,19 +596,22 @@ pub fn binary_page(
             list.into_any_element()
         }
         BinaryKind::Hex { rows, .. } => {
-            let mut list = div().id("hex-list").size_full().overflow_y_scroll().track_scroll(scroll).p_3().flex().flex_col().font(crate::art::mono_font()).text_size(crate::scale::tpx(11.));
+            let mut list = div().id("hex-list").size_full().overflow_scroll().track_scroll(scroll).p_3().flex().flex_col().font(crate::art::mono_font()).text_size(crate::scale::tpx(11.));
             for (idx, r) in rows.iter().enumerate() {
                 list = list.child(
                     div()
                         .id(("hex-row", idx))
+                        // as wide as its three columns: a narrower pane scrolls sideways to the letters
+                        .min_w(crate::scale::tpx(540.) + px(48.))
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .gap_4()
                         .px_2()
                         .py(px(1.))
                         .bg(if idx % 2 == 1 { c("raise") } else { c("panel") })
-                        .child(div().w(px(68.)).flex_none().text_color(c("dim")).child(format!("{:08x}", r.offset)))
-                        .child(div().w(px(360.)).flex_none().text_color(c("text")).whitespace_nowrap().child(r.hex.clone()))
+                        .child(div().w(crate::scale::tpx(68.)).flex_none().text_color(c("dim")).child(format!("{:08x}", r.offset)))
+                        .child(div().w(crate::scale::tpx(360.)).flex_none().text_color(c("text")).whitespace_nowrap().child(r.hex.clone()))
                         .child(div().flex_1().text_color(c("accent")).whitespace_nowrap().child(r.ascii.clone())),
                 );
             }
@@ -685,7 +688,7 @@ pub fn json_view(
             });
         let caret = if expandable { if row.collapsed { "▸" } else { "▾" } } else { " " };
         line = line
-            .child(div().w(px(12.)).text_color(c("dim")).child(caret))
+            .child(div().w(crate::scale::tpx(12.)).text_color(c("dim")).child(caret))
             .child(div().text_color(c("text")).child(format!("{}:", row.key)))
             .child(div().text_color(val_color).child(row.value));
         wrap = wrap.child(line);

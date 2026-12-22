@@ -219,7 +219,7 @@ pub fn toggle(this: &mut Backplane, sel: Select, window: &mut Window, cx: &mut C
         return;
     }
     if this.screens.settings_ui.select.find.is_none() {
-        let f = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        let f = cx.new(|cx| Composer::one_row(cx, "AskInput"));
         f.update(cx, |i, _| { i.popup_open = true; });
         cx.observe(&f, |this, f, cx| {
             let q = f.read(cx).content.to_string();

@@ -71,7 +71,6 @@ pub fn keep_when_tight(tools: &[(u8, f32)], room: f32) -> u64 {
     let width = |keep: &[bool]| { let (mut w, mut prev) = (0., None); for (i, (g, tw)) in tools.iter().enumerate() { if keep[i] { w += space(prev, *g) + tw; prev = Some(*g); } } w };
     while width(&keep) > room {
         let Some(i) = (0..tools.len()).filter(|&i| keep[i]).max_by_key(|&i| ([3u8, 2, 1, 0].iter().position(|g| *g == tools[i].0).map_or(0, |p| 4 - p), i)) else { break };
-        if keep.iter().filter(|k| **k).count() <= 1 { break }
         keep[i] = false;
     }
     keep.iter().enumerate().filter(|(i, k)| **k && *i < 64).fold(0u64, |m, (i, _)| m | 1 << i)
@@ -281,7 +280,8 @@ mod tests {
         assert_eq!(keep_when_tight(&ts, 120.), 0b00111, "then Settle (the keeping group from its end)");
         assert_eq!(keep_when_tight(&ts, 66.), 0b00011, "Buy it and Stop");
         assert_eq!(keep_when_tight(&ts, 40.), 0b00010, "Stop is the last to go");
-        assert_eq!(keep_when_tight(&ts, 0.), 0b00010, "never none");
+        assert_eq!(keep_when_tight(&ts, 25.), 0b00010, "one icon, whole");
+        assert_eq!(keep_when_tight(&ts, 24.), 0, "not half an icon: it is in the menu too");
         assert_eq!(keep_when_tight(&[], 10.), 0);
     }
     #[test] fn the_tools_a_tight_header_drops_are_in_its_menu() {

@@ -320,7 +320,7 @@ pub fn chips(cx: &mut Context<Backplane>, light: bool, attacher: &Attacher, imag
                     }))
                     .child(gpui::img(ImageSource::Image(thumb)).id(("att-img", i)).size_full().object_fit(ObjectFit::Cover)).children(badge)
                     .child(div().absolute().bottom_0().left_0().right_0().invisible().group_hover(group, |s| s.visible())
-                        .bg(gpui::rgba(0x080a0dec)).text_color(gpui::white()).text_size(px(10.)).py_1().flex().justify_center().child(if width < 100. {tip.replace(" · ", "\n")} else {tip})).into_any_element()
+                        .bg(gpui::rgba(0x080a0dec)).text_color(gpui::white()).text_size(crate::scale::tpx(10.)).py_1().flex().justify_center().child(if width < 100. {tip.replace(" · ", "\n")} else {tip})).into_any_element()
             },
             /* i18n-ok: drawn through trs */ None => div().relative().children(badge).size(px(40.)).flex_shrink_0().flex().items_center().justify_center().bg(c("raise")).text_size(crate::scale::tpx(10.)).text_color(c("dim")).child(crate::i18n::trs(if it["image"].as_bool().unwrap_or(false) { "IMG" } else if is_video_ext(&ext_of_name(&label)) { "VIDEO" } else { "FILE" })).into_any_element(),
         };
@@ -337,7 +337,7 @@ pub fn chips(cx: &mut Context<Backplane>, light: bool, attacher: &Attacher, imag
     let arrow = |id: &'static str, label: &'static str, direction: f32| {
         let scroll = scroll.clone();
         div().id(id).flex_none().w(px(24.)).h(px(76.)).flex().justify_center().items_center()
-            .cursor_pointer().bg(c("panel")).text_size(px(20.)).text_color(c("dim"))
+            .cursor_pointer().bg(c("panel")).text_size(px(20.)).text_color(c("dim")) // a mark in a fixed box
             .hover(|s| s.bg(c("raise")).text_color(c("text"))).child(label)
             .on_click(cx.listener(move |_, _, _, cx| {
                 let mut pos = scroll.offset();
@@ -355,7 +355,7 @@ pub fn chips(cx: &mut Context<Backplane>, light: bool, attacher: &Attacher, imag
         tray = tray.child(arrow("att-back", "‹", 1.)).child(center).child(arrow("att-forward", "›", -1.));
     } else { tray = tray.child(center); }
     if pic_n > 1 {
-        tray = tray.child(div().flex_none().px_1().text_size(px(11.)).text_color(c("dim"))
+        tray = tray.child(div().flex_none().px_1().text_size(crate::scale::tpx(11.)).text_color(c("dim"))
             .child(crate::i18n::tf("gpui.editor.images", &[("count", pic_n.into())])));
     }
     Some(tray.into_any_element())

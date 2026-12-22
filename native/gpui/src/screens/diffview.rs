@@ -381,7 +381,7 @@ fn gutter(cx: &mut Context<Backplane>, d: &Draw, file: &str, at: usize, num: &st
     let probe = crate::art::rects_on().then(|| crate::art::probe_rect(format!("dv:{}:{file}:{at}", if old { "o" } else { "n" })));
     let (f, f2) = (file.to_string(), file.to_string());
     let (raise, accent) = (d.c("raise"), d.c("accent"));
-    div().w(px(40.)).flex_none().flex().justify_end().pr_1().cursor_pointer().font(crate::art::mono_font())
+    div().w(crate::scale::tpx(40.)).flex_none().flex().justify_end().pr_1().cursor_pointer().font(crate::art::mono_font())
         .text_color(if picked { accent } else { d.c("faint") }).hover(move |s| s.bg(raise).text_color(accent))
         .on_mouse_down(MouseButton::Left, cx.listener(move |_, e: &MouseDownEvent, _, cx| {
             ui(|u| {
@@ -413,7 +413,7 @@ fn unified_row(cx: &mut Context<Backplane>, reg: &Reg, d: &Draw, file: &str, at:
     if let Some(b) = row_tint(d, r.k, d.picked(file, at)) { el = el.bg(b) }
     if r.k == 3 { return el.px_3().text_color(d.c("faint")).font(crate::art::mono_font()).child(timeline::line_text(reg, d.light, r.t.clone(), "")).into_any_element() }
     el.child(staged_bar(d, r.s)).child(gutter(cx, d, file, at, &r.o, true)).child(gutter(cx, d, file, at, &r.n, false))
-        .child(div().w(px(14.)).flex_none().font(crate::art::mono_font()).text_color(d.c("dim")).child(viewer::diff_sign(r.k)))
+        .child(div().w(crate::scale::tpx(14.)).flex_none().font(crate::art::mono_font()).text_color(d.c("dim")).child(viewer::diff_sign(r.k)))
         .child(div().flex_1().min_w_0().pr_3().font(crate::art::mono_font()).child(code(reg, d.light, r))).into_any_element()
 }
 /// One side of the two-column row: the side's number, the sign, the text wrapped to the column.
@@ -424,7 +424,7 @@ fn half(cx: &mut Context<Backplane>, reg: &Reg, d: &Draw, file: &str, at: Option
     // context is one row on both sides: picked on either, it is picked
     if let Some(b) = row_tint(d, r.k, d.picked(file, at)) { el = el.bg(b) }
     el.child(staged_bar(d, r.s)).child(gutter(cx, d, file, at, if old { &r.o } else { &r.n }, old))
-        .child(div().w(px(14.)).flex_none().font(crate::art::mono_font()).text_color(d.c("dim")).child(viewer::diff_sign(r.k)))
+        .child(div().w(crate::scale::tpx(14.)).flex_none().font(crate::art::mono_font()).text_color(d.c("dim")).child(viewer::diff_sign(r.k)))
         .child(div().flex_1().min_w_0().pr_2().font(crate::art::mono_font()).child(code(reg, d.light, r))).into_any_element()
 }
 
@@ -592,9 +592,9 @@ fn file_head(cx: &mut Context<Backplane>, reg: &Reg, d: &Draw, f: &File) -> AnyE
     let (letter, tone) = status_letter(&f.status);
     let name = f.name.clone();
     let mut el = div().flex().items_center().gap_2().px_3().py_1().mt_1().bg(d.c("raise")).border_y_1().border_color(d.c("line"))
-        .child(div().id(SharedString::from(format!("diff-file-{}", f.name))).w(px(14.)).flex_none().cursor_pointer().text_color(d.c("dim")).child(if closed { "▸" } else { "▾" })
+        .child(div().id(SharedString::from(format!("diff-file-{}", f.name))).w(crate::scale::tpx(14.)).flex_none().cursor_pointer().text_color(d.c("dim")).child(if closed { "▸" } else { "▾" })
             .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| { ui(|u| if !u.closed.remove(&name) { u.closed.insert(name.clone()); }); cx.notify(); })))
-        .child(div().w(px(14.)).flex_none().font(crate::art::mono_font()).font_weight(FontWeight::MEDIUM).text_color(d.c(tone)).child(letter))
+        .child(div().w(crate::scale::tpx(14.)).flex_none().font(crate::art::mono_font()).font_weight(FontWeight::MEDIUM).text_color(d.c(tone)).child(letter))
         .child(div().flex_none().whitespace_nowrap().child(timeline::line_text(reg, d.light, f.name.clone(), "")));
     if !f.from.is_empty() { el = el.child(div().flex_none().whitespace_nowrap().text_color(d.c("dim")).child(format!("← {}", f.from))) }
     el = el.child(div().flex_none().font(crate::art::mono_font()).text_color(d.c("ok")).child(format!("+{}", f.add)))

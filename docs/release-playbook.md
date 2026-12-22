@@ -38,7 +38,8 @@ A merge runs only the fast gate (`scripts/land-gate.sh`: `cargo check --all-targ
 | The hub's Windows tests | `scripts/land-windows.sh` from the candidate's checkout (`ci.yml`'s windows-latest set: `ci-hub-windows-filter.sh`, `--retries 1`; a failure not in `scripts/land-windows-known.txt` blocks) | bp-winbuild (bp-win only while `bp-win-ui` is free) |
 | macOS builds and tests | `scripts/mac-build.sh`, `scripts/mac-hub-build.sh` | hs-mac-mini, under `mac-heavy` |
 | Linux full gate, e2e suites included | `scripts/dev-build.sh --gate --no-cut` (all crates, e2e and smoke) | a Boat box |
-| The screenshot and size matrix | the client's screenshot and size suites (`test/viewers`, the rail scorer) | a Boat box |
+| The size matrix ([docs/e2e/SIZES.md](e2e/SIZES.md)): every screen at every monitor and tiled size in `sizes.json`, at 80, 100, 125 and 160 % text (every text size at 1280×720 and 1920×1080) | `scripts/e2e-sizes.sh OUT`, no `--quick`; then look at `OUT/contact-*.png` | a Boat box |
+| The screenshot suites | `test/viewers`, the rail scorer; `bun web/test/reply-bubble-e2e.mjs` and `bun web/test/ask-wrap-e2e.mjs` (the web client's chat at narrow, zoomed and wide pages) | a Boat box |
 | The KiCad embed suites | the `kicad-embed-e2e` rows (Linux; Windows on bp-win under `bp-win-ui`; macOS on the mini) | as each row says |
 
 A nightly run of the same list on our machines, reporting failures to the owning lead, is the next step (not yet scripted).

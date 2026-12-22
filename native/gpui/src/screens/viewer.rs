@@ -400,7 +400,7 @@ pub(super) fn toggle_parts(app: &mut Backplane, w: &mut Window, cx: &mut Context
     use super::composer::{Composer, ComposerEvent};
     if app.screens.plots[0].part_search.take().is_some() || super::popover::just_shut("mech-picker") { cx.notify(); return }
     app.screens.plots[0].mech_all = false;
-    let field = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+    let field = cx.new(|cx| Composer::one_row(cx, "AskInput"));
     field.update(cx, |f, _| f.set_placeholder(&trs("Name or path")));
     cx.observe(&field, |_, _, cx| cx.notify()).detach();
     cx.subscribe(&field, |app, field, event: &ComposerEvent, cx| {
@@ -1017,7 +1017,7 @@ pub(super) fn diff_body(cx: &mut Context<Backplane>, reg: &Reg, light: bool, dif
             let mut row = div().flex().gap_2().px_3().font(crate::art::mono_font());
             if let Some(mut b) = bg { b.a = 0.14; row = row.bg(b); }
             if l.k == 4 { row = row.text_color(c("accent")); }
-            files = files.child(row.child(div().w(px(34.)).flex_none().text_color(c("faint")).child(if l.k == 2 { l.old.clone() } else { l.new.clone() })).child(div().w(px(10.)).flex_none().child(diff_sign(l.k))).child(div().flex_none().whitespace_nowrap().child(timeline::line_text(reg, light, l.t.clone(), ""))));
+            files = files.child(row.child(div().w(crate::scale::tpx(34.)).flex_none().text_color(c("faint")).child(if l.k == 2 { l.old.clone() } else { l.new.clone() })).child(div().w(crate::scale::tpx(10.)).flex_none().child(diff_sign(l.k))).child(div().flex_none().whitespace_nowrap().child(timeline::line_text(reg, light, l.t.clone(), ""))));
         }
     }
     // Only the code scrolls sideways. The summary and revert actions keep
@@ -1589,7 +1589,7 @@ pub(super) fn review_body(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut t
         for t in arr(&review["checks"], "tasks") {
             let (done, idx) = (t["done"] == true, t["index"].as_u64().unwrap_or(0));
             col = col.child(div().id(SharedString::from(format!("rv-task-{idx}"))).flex().gap_2().items_center().cursor_pointer().hover(|s| s.bg(c("raise")))
-                .child(div().w(px(24.)).font(crate::art::mono_font()).text_color(c(if done { "ok" } else { "dim" })).child(if done { "[x]" } else { "[ ]" })).child(div().flex_1().child(string(t, "text")))
+                .child(div().w(crate::scale::tpx(24.)).font(crate::art::mono_font()).text_color(c(if done { "ok" } else { "dim" })).child(if done { "[x]" } else { "[ ]" })).child(div().flex_1().child(string(t, "text")))
                 .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("rv-tick".into(), idx.to_string())); cx.notify(); })));
         }
     }
@@ -1763,7 +1763,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
             let overlay=plot_pane_inner(cx,light,0,open,viewer,Some(f),pv,true,&plot.sheets,&plot.sheet_refs,None,false,None,None,None,None);
             div().flex_1().min_h_0().relative().child(div().absolute().inset_0().child(e))
                 .child(div().id("markup-editor").absolute().inset_0().occlude().flex().flex_col().bg(theme::color(light,"bg"))
-                    .child(div().px_2().text_size(px(11.)).text_color(theme::color(light,"faint")).child(trs("Marking the saved design · Save in KiCad to include edits")))
+                    .child(div().px_2().text_size(crate::scale::tpx(11.)).text_color(theme::color(light,"faint")).child(trs("Marking the saved design · Save in KiCad to include edits")))
                     .child(div().flex_1().min_h_0().child(overlay))).into_any_element()
         } else if e.read(cx).handoff() && matches!(open, "board" | "schematic") {
             // a warm first Edit: the viewer's picture under the pane until KiCad's frame is up and painted (KicadPane::handoff), never a frame of

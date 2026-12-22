@@ -320,7 +320,7 @@ impl Backplane {
         self.kicad_lend(cx);
         self.solidcraft_lend(cx);
         if self.screens.palette.input.is_none() {
-            let input = cx.new(|cx| Composer::with_context(cx, "PickInput"));
+            let input = cx.new(|cx| Composer::one_row(cx, "PickInput"));
             /* i18n-ok: hints, drawn through trs by the composer */ input.update(cx, |i, _| { i.set_placeholder("Jump to a thread or run a command"); });
             cx.observe(&input, |this, input, cx| { let q = input.read(cx).content.to_string(); if q != this.screens.palette.q { this.screens.palette.q = q; this.screens.palette.ix = 0; this.palette_search(cx); } cx.notify(); }).detach();
             cx.subscribe(&input, |this, _, ev: &ComposerEvent, cx| match ev {

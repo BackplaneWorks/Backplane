@@ -39,7 +39,7 @@ pub fn toggle(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backpl
     ui.open = !ui.open;
     if !ui.open { cx.notify(); return }
     if ui.find.is_none() {
-        let f = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        let f = cx.new(|cx| Composer::one_row(cx, "AskInput"));
         f.update(cx, |i, _| i.set_placeholder(&trs("Name or path")));
         cx.observe(&f, |_, _, cx| cx.notify()).detach();
         // Enter shows the first board the search keeps

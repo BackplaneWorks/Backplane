@@ -104,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        size: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full)) && fromJSON('["quick"]') || fromJSON('["800x600","1024x640","1280x720","1920x1080","hidpi-2880x1920"]') }}
+        size: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full)) && fromJSON('["quick"]') || fromJSON('["800x600","1024x640","1280x720","1366x768","1440x900","1920x1080","2560x1440","3840x2160","hidpi-2880x1920","tile-640x1080","tile-960x1080"]') }}
     name: sizes ubuntu-22.04 ${{ matrix.size }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
@@ -127,7 +127,7 @@ jobs:
         run: |
           set -o pipefail
           chmod +x sizes-desktop/backplane-hub sizes-desktop/backplane-gpui
-          sel=(--sizes "${{ matrix.size }}"); [ "${{ matrix.size }}" = quick ] && sel=(--sizes 800x600,1280x720 --text 100)
+          sel=(--sizes "${{ matrix.size }}"); [ "${{ matrix.size }}" = quick ] && sel=(--sizes 800x600,1366x768,tile-960x1080 --text 100,125)
           export BACKPLANE_NO_UPDATE=1
           python3 -W ignore test/e2e/layout/matrix.py --platform linux --client sizes-desktop/backplane-gpui --hub sizes-desktop/backplane-hub --assets assets --out "$RUNNER_TEMP/sizes" "${sel[@]}" 2>&1 | tee sizes.txt
       - name: summary
@@ -209,7 +209,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        size: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full)) && fromJSON('["quick"]') || fromJSON('["800x600","1024x640","1280x720","1920x1080","hidpi-2880x1920"]') }}
+        size: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full)) && fromJSON('["quick"]') || fromJSON('["800x600","1024x640","1280x720","1366x768","1440x900","1920x1080","hidpi-2880x1920","tile-640x1080","tile-960x1080"]') }}
     name: sizes windows-latest ${{ matrix.size }}
     runs-on: windows-latest
     timeout-minutes: 60
@@ -232,7 +232,7 @@ jobs:
       - name: sizes
         run: |
           set -o pipefail
-          sel=(--sizes "${{ matrix.size }}"); [ "${{ matrix.size }}" = quick ] && sel=(--sizes 800x600,1280x720 --text 100)
+          sel=(--sizes "${{ matrix.size }}"); [ "${{ matrix.size }}" = quick ] && sel=(--sizes 800x600,1366x768,tile-960x1080 --text 100,125)
           python -W ignore test/e2e/layout/matrix.py --platform windows --client sizes-desktop/backplane-gpui.exe --hub sizes-desktop/backplane-hub.exe --assets assets --out "$RUNNER_TEMP/sizes" "${sel[@]}" 2>&1 | tee sizes.txt
       - name: summary
         if: always()
@@ -292,7 +292,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        size: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full)) && fromJSON('["quick"]') || fromJSON('["800x600","1024x640","1280x720","1920x1080","hidpi-2880x1920"]') }}
+        size: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full)) && fromJSON('["quick"]') || fromJSON('["800x600","1024x640","1280x720","1366x768","1440x900","1920x1080","hidpi-2880x1920","tile-640x1080","tile-960x1080"]') }}
     name: sizes macos-latest ${{ matrix.size }}
     runs-on: macos-latest
     timeout-minutes: 60
@@ -315,7 +315,7 @@ jobs:
         run: |
           set -o pipefail
           chmod +x sizes-desktop/backplane-hub sizes-desktop/backplane-gpui
-          sel=(--sizes "${{ matrix.size }}"); [ "${{ matrix.size }}" = quick ] && sel=(--sizes 800x600,1280x720 --text 100)
+          sel=(--sizes "${{ matrix.size }}"); [ "${{ matrix.size }}" = quick ] && sel=(--sizes 800x600,1366x768,tile-960x1080 --text 100,125)
           python3 -W ignore test/e2e/layout/matrix.py --platform mac --client sizes-desktop/backplane-gpui --hub sizes-desktop/backplane-hub --assets assets --out "$RUNNER_TEMP/sizes" "${sel[@]}" 2>&1 | tee sizes.txt
       - name: summary
         if: always()
