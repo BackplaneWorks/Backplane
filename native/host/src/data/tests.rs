@@ -3072,7 +3072,7 @@ fn schematic_watch_forwards_sheet_hierarchy() {
 async fn room_images_data_post_replay_and_snapshot() {
     let (hub,port)=up_with("room-images", "{\"$\":\"RoomSet\",\"id\":\"r1\",\"name\":\"test\",\"members\":\"\",\"at\":1}\n").await;
     let _bots=crate::bots::start_recording(hub.hub.clone()).await;
-    let mut ws=open(port,"").await; next(&mut ws).await;
+    let mut ws=open(port,"&enc=json").await; next(&mut ws).await;
     let img=json!({"mime":"image/png","name":"../a.png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="});
     for (method,caption) in [("room.post",""),("swarm.post","look")] {
         let r=ask(&mut ws,1,method,json!({"room":"r1","clientId":method,"text":caption,"attachments":[img]})).await;
@@ -3087,7 +3087,16 @@ async fn room_images_data_post_replay_and_snapshot() {
     let mut world=crate::bots::world::World::default();
     world.sync(&hub.store).unwrap();
     assert_eq!(world.room_lines["r1"].len(),2);
-    for list in [json!([]),json!([{"id":"../x.png"}]),json!([{"data":"YmFk","mime":"image/png"}]),json!(vec![img;9])] {
+    for &line in &world.room_lines["r1"] {
+        let event: Value = serde_json::from_str(&hub.store.get(line - 1).unwrap()).unwrap();
+        let id = event["attachments"][0]["id"].as_str().unwrap();
+        let bytes = crate::files::room_images::read(&hub.cfg.home, "r1", id).unwrap();
+        assert_eq!(crate::agents::inputs::b64(&bytes), img["data"]);
+        assert!(crate::files::room_images::read(&hub.cfg.home, "another-room", id).is_err());
+        assert!(event["attachments"][0]["data"].is_null());
+    }
+    for list in [json!([]),json!([{"id":"../x.png"}]),json!([{"data":"YmFk","mime":"image/png"}]),
+        json!([{"data":img["data"],"mime":"image/jpeg"}]),json!(vec![img;9])] {
         assert_eq!(ask(&mut ws,4,"room.post",json!({"room":"r1","text":"","attachments":list})).await["ok"],false);
     }
 }
