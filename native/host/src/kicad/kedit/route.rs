@@ -1,4 +1,5 @@
-//! A route searches a private board model. All IPC writes follow the atomic
+//! A route searches a private board model after earlier edits have been
+//! committed and refilled. All writes for the route itself follow the atomic
 //! decision, including automatic ripups of crossing nets and old stub trims.
 use super::super::kroute as kr;
 use super::*;
@@ -255,8 +256,17 @@ mod tests {
     struct BoardCalls {
         writes: Mutex<Vec<String>>,
         zone: Mutex<Option<Value>>,
+        keepout: Mutex<Option<Value>>,
+        remove_islands: bool,
         footprint_snapshot: Option<&'static str>,
         open: bool,
+    }
+    fn island(left: f64, right: f64) -> Value {
+        let zone = build(&json!({"zone":{"net":"DONE",
+            "outline":[[left,-1],[right,-1],[right,1],[left,1]]}}))
+        .unwrap()
+        .remove(0);
+        zone["outline"]["polygons"][0].clone()
     }
     fn strip(filled: bool) -> Value {
         let mut z = build(&json!({"zone":{"net":"OTHER",
@@ -314,7 +324,8 @@ mod tests {
                         }
                         "KOT_PCB_ZONE" => {
                             let zone = self.zone.lock().unwrap();
-                            json!({"items":zone.as_slice()})
+                            let keepout = self.keepout.lock().unwrap();
+                            json!({"items":zone.iter().chain(keepout.iter()).collect::<Vec<_>>()})
                         }
                         "KOT_PCB_TRACE" if self.open => json!({"items":[track("old","DONE",0.)]}),
                         "KOT_PCB_TRACE" => {
@@ -331,15 +342,23 @@ mod tests {
                                 // update omits polygons, even if the filled bit was set.
                                 let mut z = msg["items"][0].clone();
                                 assert!(z.get("filled_polygons").is_none());
+                                assert_ne!(z["filled"], true);
                                 z["filled_polygons"] = json!([{"layer":"BL_F_Cu","shapes":{}}]);
                                 *self.zone.lock().unwrap() = Some(z);
                                 json!({"updated_items":[{"status":{"code":"ISC_OK"}}]})
                             }
                             "RefillZones" => {
-                                // Island removal leaves no copper on this isolated strip.
                                 if let Some(z) = self.zone.lock().unwrap().as_mut() {
                                     z["filled"] = json!(true);
-                                    z["filled_polygons"] = json!([{"layer":"BL_F_Cu","shapes":{}}]);
+                                    let shapes = if self.remove_islands {
+                                        json!({})
+                                    } else if self.keepout.lock().unwrap().is_some() {
+                                        json!({"polygons":[island(0.1,1.8),island(2.2,5.)]})
+                                    } else {
+                                        z["outline"].clone()
+                                    };
+                                    z["filled_polygons"] =
+                                        json!([{"layer":"BL_F_Cu","shapes":shapes}]);
                                 }
                                 json!({})
                             }
@@ -348,6 +367,11 @@ mod tests {
                                 json!({"deleted_items":[{"status":"IDS_OK"}]})
                             }
                             "CreateItems" => {
+                                if msg["items"][0]["type"] == "ZT_RULE_AREA" {
+                                    let mut k = msg["items"][0].clone();
+                                    k["id"] = json!({"value":"keepout"});
+                                    *self.keepout.lock().unwrap() = Some(k);
+                                }
                                 json!({"created_items":msg["items"].as_array().unwrap().iter().enumerate().map(|(i,_)|json!({"item":{"id":{"value":format!("new-{i}")}}})).collect::<Vec<_>>()})
                             }
                             _ => json!({}),
@@ -427,6 +451,7 @@ mod tests {
             let board = BoardCalls {
                 open: true,
                 zone: Mutex::new(Some(strip(false))),
+                remove_islands: true,
                 ..Default::default()
             };
             let ops = json!([{"find":"zone"}, refill,
@@ -443,7 +468,54 @@ mod tests {
     }
 
     #[test]
-    fn route_protects_edited_pour_until_refill() {
+    fn dirty_pour_split_by_keepout_is_refilled_before_routing() {
+        // The pad at x=0 overlaps the left edge. The original fill joins
+        // all three pads. The copper-only keepout lets a track bridge the gap.
+        let mut z = strip(false);
+        z["copper_settings"]["net"]["name"] = json!("DONE");
+        z["outline"] = json!({"polygons":[island(0.1,5.)]});
+        let board = BoardCalls {
+            open: true,
+            zone: Mutex::new(Some(z)),
+            ..Default::default()
+        };
+        let ops = json!([
+            {"refill":true},
+            {"add":{"zone":{"keepout":{"copper":true},"outline":[[1.8,-2],[2.2,-2],[2.2,2],[1.8,2]]}}},
+            {"find":"zone"},
+            {"route":"DONE","atomic":true,"ripup":true,"vias":false}
+        ]);
+        let out = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run(
+                &board,
+                "/p/b.kicad_pcb",
+                &json!({"ops":ops,"check":false}),
+            ))
+            .unwrap();
+        let result = &out["results"][3];
+        assert!(
+            result["routed"][0]["length"]
+                .as_f64()
+                .is_some_and(|n| n > 0.),
+            "{out}"
+        );
+        let writes = board.writes.lock().unwrap();
+        let ripup = writes.iter().position(|s| s == "DeleteItems").unwrap();
+        assert_eq!(
+            writes[..ripup]
+                .iter()
+                .filter(|s| *s == "RefillZones")
+                .count(),
+            2
+        );
+        assert_eq!(writes[writes.len() - 2..], ["RefillZones", "SaveDocument"]);
+    }
+
+    #[test]
+    fn route_protects_edited_pour_after_automatic_refill() {
         let board = BoardCalls {
             open: true,
             zone: Mutex::new(Some(strip(true))),
@@ -469,7 +541,7 @@ mod tests {
         assert!(!writes
             .iter()
             .any(|s| s == "CreateItems" || s == "DeleteItems"));
-        assert!(writes.iter().any(|s| s == "RefillZones"));
+        assert_eq!(writes.iter().filter(|s| *s == "RefillZones").count(), 1);
     }
 
     #[test]
