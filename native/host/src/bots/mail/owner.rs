@@ -110,19 +110,24 @@ impl Bots {
     /// Owner.records: at most sixteen pending tickets (up to 8 newest + up to 8 oldest so neither starves)
     pub async fn owner_records(&self) -> Vec<Value> {
         let snap = { self.hub.model().await.settings_snapshot(&["owner.mail.pending."], &[]) };
-        let mut seqs: Vec<u32> = snap.resolve_seqs().into_values().collect();
-        if seqs.is_empty() { return vec![] }
-        seqs.sort_unstable();
-        let mut picked: Vec<u32> = Vec::with_capacity(16);
-        for &s in seqs.iter().rev().take(8) { picked.push(s); }
-        for &s in seqs.iter().take(8) { if !picked.contains(&s) { picked.push(s); } }
+        let mut items: Vec<(String, u32)> = snap.resolve_seqs().into_iter().filter(|(_, s)| *s > 0).collect();
+        if items.is_empty() { return vec![] }
+        items.sort_unstable_by_key(|(_, s)| *s);
+        let mut picked: Vec<(String, u32)> = Vec::with_capacity(16);
+        for item in items.iter().rev().take(8) {
+            picked.push(item.clone());
+        }
+        for item in items.iter().take(8) {
+            if !picked.iter().any(|(_, s)| *s == item.1) {
+                picked.push(item.clone());
+            }
+        }
+        picked.truncate(16);
+        if picked.is_empty() { return vec![] }
         let mut out = vec![];
-        let idxs: Vec<usize> = picked.into_iter().take(16).filter(|&s| s > 0).map(|s| s as usize - 1).collect();
-        if idxs.is_empty() { return out }
-        for l in self.hub.store.get_many(&idxs).unwrap_or_default() {
-            let Some(v) = serde_json::from_str::<Value>(&l).ok() else { continue };
-            let Some(t) = v["value"].as_str().filter(|t| !t.is_empty()) else { continue };
-            if let Ok(r) = serde_json::from_str::<Value>(t) { out.push(r) }
+        for t in self.hub.settings_by_key_seqs(&picked) {
+            if t.is_empty() { continue }
+            if let Ok(r) = serde_json::from_str::<Value>(&t) { out.push(r) }
         }
         out
     }
@@ -327,6 +332,102 @@ impl Bots {
             drop(tx); if let Some(rt) = self.router.get() { rt.routed(&b) }
         } else if let Err(e) = self.file_body_with_tx(&tx, b, Some(changes), vec![]).await { eprintln!("owner.mail: {e}"); return (503, "mail not committed".into()) } else { drop(tx) }
         if !self.setting_or_empty(&rk).await.is_empty() { (200, response(&r, "committed")) } else { (503, "mail not committed".into()) }
+    }
+}
+
+#[cfg(test)]
+mod owner_cache_tests {
+    use super::*;
+    use crate::{hub::{Cfg, Hub}, presenter::Canned};
+
+    struct NoInbox;
+    impl crate::bots::rpc::Inbox for NoInbox {
+        fn deliver<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: Option<(String, String, String)>) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn stop<'a>(&'a self, _: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
+        fn ride<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn note<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn owner_records_uses_setting_cache_zero_get_many_on_warm_poll_and_parity() {
+        let dir = crate::plat::tmp::dir("owner-records-cache");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+
+        let mut evs = Vec::new();
+        for i in 0..24u64 {
+            let k = format!("owner:[\"u\",\"m\",\"id-{i:02}\"]");
+            let rec = json!({"uid":"u","origin":"m","mail":{"id":format!("id-{i:02}")},"id":format!("id-{i:02}"),"conv":"c1","stamp":format!("{i}")});
+            evs.push(set(&pending_key(&k), &show(&rec), 1000 + i));
+        }
+        hub.commit_many(&evs).await.unwrap();
+        let rep = hub.store.compact(&crate::store::CompactConfig {
+            trigger_bytes: 512,
+            hot_target_bytes: 512,
+            segment_bytes: 4096,
+            frame_bytes: 1024,
+            min_archive_bytes: 256,
+        }).unwrap();
+        assert!(rep.lines_archived > 0);
+
+        // Cold poll: returns 16 tickets (8 newest + 8 oldest), populates setting_cache.
+        let cold = bots.owner_records().await;
+        assert_eq!(cold.len(), 16);
+        assert_eq!(cold[0]["id"], "id-23");
+        assert_eq!(cold[7]["id"], "id-16");
+        assert_eq!(cold[8]["id"], "id-00");
+        assert_eq!(cold[15]["id"], "id-07");
+
+        // Warm poll: 0 store.get_many calls, exact parity!
+        hub.store.reset_get_many_calls();
+        let warm = bots.owner_records().await;
+        assert_eq!(warm, cold);
+        assert_eq!(hub.store.get_many_calls(), 0, "warm owner_records must do 0 store.get_many calls");
+
+        // Mutating one pending ticket invalidates only that key's seq and returns the updated ticket.
+        let k23 = "owner:[\"u\",\"m\",\"id-23\"]";
+        let updated = json!({"uid":"u","origin":"m","mail":{"id":"id-23"},"id":"id-23","conv":"c1","stamp":"updated"});
+        hub.commit_many(&[set(&pending_key(k23), &show(&updated), 2000)]).await.unwrap();
+        let after_mut = bots.owner_records().await;
+        assert_eq!(after_mut[0]["stamp"], "updated");
+
+        // Benchmark: apples-to-apples uncached store.get_many + parse vs warm setting_cache (`settings_by_key_seqs`).
+        let iters = 200usize;
+        let snap = { hub.model().await.settings_snapshot(&["owner.mail.pending."], &[]) };
+        let mut items: Vec<(String, u32)> = snap.resolve_seqs().into_iter().filter(|(_, s)| *s > 0).collect();
+        items.sort_unstable_by_key(|(_, s)| *s);
+        let mut picked: Vec<(String, u32)> = Vec::with_capacity(16);
+        for item in items.iter().rev().take(8) { picked.push(item.clone()); }
+        for item in items.iter().take(8) { if !picked.iter().any(|(_, s)| *s == item.1) { picked.push(item.clone()); } }
+        let picked_idxs: Vec<usize> = picked.iter().map(|(_, s)| *s as usize - 1).collect();
+
+        let t_old = std::time::Instant::now();
+        for _ in 0..iters {
+            let mut n = 0usize;
+            for l in hub.store.get_many(&picked_idxs).unwrap_or_default() {
+                if let Some(t) = serde_json::from_str::<Value>(&l).ok().and_then(|v| v["value"].as_str().map(str::to_string)) {
+                    if !t.is_empty() { n += 1; }
+                }
+            }
+            std::hint::black_box(n);
+        }
+        let old_us = t_old.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        hub.store.reset_get_many_calls();
+        let t_new = std::time::Instant::now();
+        for _ in 0..iters {
+            let vals = hub.settings_by_key_seqs(&picked);
+            std::hint::black_box(vals.len());
+        }
+        let new_us = t_new.elapsed().as_secs_f64() * 1e6 / iters as f64;
+        assert_eq!(hub.store.get_many_calls(), 0);
+        eprintln!(
+            "BENCH_OWNER_RECORDS (24 archived pending tickets, 16 picked): before_get_many={old_us:.1}us -> after_setting_cache={new_us:.1}us ({:.1}x)",
+            old_us / new_us.max(0.01)
+        );
     }
 }
 

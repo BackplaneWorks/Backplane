@@ -303,20 +303,20 @@ impl ThreadRowBatch {
         }
         let now_s = crate::hub::now_ms() / 1000;
         let build_st = |st: &crate::state::State| {
-            let signals = crate::signal::index(st);
             let mut combo = crate::present::keys::ComboCache::new(st, now_s);
             let mut rows = HashMap::with_capacity(ids.len());
             for id in ids {
                 if rows.contains_key(id) { continue }
-                let (pinned, settled, settled_at) = st.threads.get(id).map(shelf_flags).unwrap_or((false, false, 0));
-                let model = st.threads.get(id).map_or(String::new(), |t| t.model.clone());
+                let t_opt = st.threads.get(id);
+                let (pinned, settled, settled_at) = t_opt.map(shelf_flags).unwrap_or((false, false, 0));
+                let model = t_opt.map_or(String::new(), |t| t.model.clone());
                 let effort = st.settings.get(&format!("effort.{id}")).cloned().unwrap_or_default();
                 let runtime = st.runtime.get(id).cloned().unwrap_or_default();
                 let plan_mode = crate::present::keys::plan_mode(st, id);
                 let combo_v = combo.combo_for(st, id);
                 let chip_reset_at = combo_v["resets_at"].as_u64();
                 let combo_short = combo_v["short"].as_str().unwrap_or("").to_string();
-                let status = signals.get(id).map_or("", |n| crate::signal::display_name(st, *n, id)).to_string();
+                let status = t_opt.map_or("", |t| crate::signal::display_name_of_thread(st, crate::signal::of_thread_ref(st, id, t), id, t)).to_string();
                 let pin_order = if pinned { crate::sidebar::pin_place(st, id) } else { 0 };
                 let swarm = st.swarm_of.get(id).cloned().unwrap_or_default();
                 let speed = st.settings.get(&format!("speed.{id}")).cloned().unwrap_or_default();
@@ -370,7 +370,7 @@ pub(super) fn thread_json_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap, asks
         st.runtime.get(id).cloned().unwrap_or_default(),
         crate::present::keys::plan_mode(st, id),
         crate::present::keys::combo_of(st, id, crate::hub::now_ms() / 1000),
-        crate::signal::index(st).get(id).map_or("", |n| crate::signal::display_name(st, *n, id)).to_string(),
+        crate::signal::of_thread(st, id).map_or("", |n| crate::signal::display_name(st, n, id)).to_string(),
         crate::sidebar::pin_place(st, id),
         st.swarm_of.get(id).cloned().unwrap_or_default(),
     );
@@ -511,13 +511,11 @@ pub(super) fn thread_rows_batch_from_snaps(hub: &Hub, snaps: &HashMap<String, Th
             (id.clone(), p)
         }).collect();
         hub.mirrors().shown(|fars| {
-            let mut signals: HashMap<String, HashMap<String, u8>> = HashMap::new();
             for id in &far_ids {
                 let Some((mname, st)) = machines::holder(fars, id) else { continue };
                 let Some(t) = st.threads.get(id) else { continue };
-                let sig = signals.entry(mname.clone()).or_insert_with(|| crate::signal::index(st));
                 let preview = previews.get(id).map(String::as_str).unwrap_or("");
-                if let Some(v) = machines::thread_json_with_signals(id, st, &machines::project_shown(&t.project, join), &hub.mirrors().mark(mname), preview, sig) {
+                if let Some(v) = machines::thread_json(id, st, &machines::project_shown(&t.project, join), &hub.mirrors().mark(mname), preview) {
                     out.insert(id.clone(), v);
                 }
             }

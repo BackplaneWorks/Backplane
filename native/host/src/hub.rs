@@ -932,6 +932,61 @@ impl Hub {
     pub async fn settings_with_prefix(&self, prefix: &str) -> std::collections::BTreeMap<String, String> {
         self.settings_batch(&[prefix], &[]).await
     }
+    /// Read setting values for a pre-selected slice of `(key, 1-based seq)` pairs, serving hits
+    /// from `setting_cache` with 0 disk/archive reads and batching only misses via `store.get_many`.
+    /// Returns values in the same order as `items` (omitting entries that fail to parse or have `seq == 0`).
+    pub fn settings_by_key_seqs(&self, items: &[(String, u32)]) -> Vec<String> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let mut results: Vec<Option<String>> = vec![None; items.len()];
+        let mut miss_slots: Vec<(usize, String, u32, usize)> = Vec::new();
+        {
+            let mut cache = lock_or_recover(&self.setting_cache);
+            for (slot, (k, seq)) in items.iter().enumerate() {
+                if *seq == 0 {
+                    continue;
+                }
+                if let Some(cval) = cache.get(k, *seq) {
+                    results[slot] = Some(cval);
+                } else {
+                    miss_slots.push((slot, k.clone(), *seq, *seq as usize - 1));
+                }
+            }
+        }
+        if !miss_slots.is_empty() {
+            let idxs: Vec<usize> = miss_slots.iter().map(|(_, _, _, idx)| *idx).collect();
+            let mut fetched: Vec<(String, u32, String)> = Vec::with_capacity(miss_slots.len());
+            if let Ok(lines) = self.store.get_many(&idxs) {
+                for ((slot, k, seq, _), line) in miss_slots.into_iter().zip(lines) {
+                    if let Some(val) = serde_json::from_str::<Value>(&line)
+                        .ok()
+                        .and_then(|v| v["value"].as_str().map(str::to_string))
+                    {
+                        results[slot] = Some(val.clone());
+                        fetched.push((k, seq, val));
+                    }
+                }
+            } else {
+                for (slot, k, seq, idx) in miss_slots {
+                    if let Some(val) = self.store.get(idx).ok()
+                        .and_then(|l| serde_json::from_str::<Value>(&l).ok())
+                        .and_then(|v| v["value"].as_str().map(str::to_string))
+                    {
+                        results[slot] = Some(val.clone());
+                        fetched.push((k, seq, val));
+                    }
+                }
+            }
+            if !fetched.is_empty() {
+                let mut cache = lock_or_recover(&self.setting_cache);
+                for (k, seq, val) in fetched {
+                    cache.put(k, seq, val);
+                }
+            }
+        }
+        results.into_iter().flatten().collect()
+    }
     /// A receiver that hears the log's new length after every commit.
     pub fn subscribe(&self) -> broadcast::Receiver<u64> { self.changed.subscribe() }
     /// Keep the raw log and peer protocols compatible. UI subscribers see only committed messages.

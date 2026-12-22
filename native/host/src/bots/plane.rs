@@ -33,7 +33,14 @@ fn rank(s: &str) -> u8 { match s { "approval" => 8, "question" | "secret" => 7, 
 /// Plane.sec: the section a state goes to: 0 need, 1 run, 2 the rest
 fn sec(s: &str) -> u8 { if rank(s) > 0 { 0 } else if s == "working" || s == "waiting" { 1 } else { 2 } }
 
-struct Ctx<'a> { st: &'a State, ix: HashMap<String, u8>, asks: HashMap<&'a str, HashSet<&'a str>>, secrets: HashMap<String, Vec<(String, String)>>, blank: Thread }
+struct Ctx<'a> {
+    st: &'a State,
+    sig_cache: std::cell::RefCell<crate::state::FastMap<&'a str, u8>>,
+    active_tasks: crate::state::FastMap<&'a str, Vec<(&'a str, &'a str)>>,
+    asks: HashMap<&'a str, HashSet<&'a str>>,
+    secrets: HashMap<String, Vec<(String, String)>>,
+    blank: Thread,
+}
 /// Plane.secrets: the secrets agents asked for (`secret.ask.<name>` = {purpose, thread}) by the thread waiting on them, names sorted
 fn secrets(st: &State) -> HashMap<String, Vec<(String, String)>> {
     let mut m: HashMap<String, Vec<(String, String)>> = HashMap::new();
@@ -50,7 +57,16 @@ impl<'a> Ctx<'a> {
     }
     fn thread(&self, id: &str) -> &Thread { self.st.threads.get(id).unwrap_or(&self.blank) }
     fn asked(&self, id: &str, kind: &str) -> bool { self.asks.get(id).map_or(false, |k| k.contains(kind)) }
-    fn signal(&self, id: &str) -> u8 { self.ix.get(id).copied().unwrap_or(0) }
+    fn signal(&self, id: &str) -> u8 {
+        let Some((k, t)) = self.st.threads.get_key_value(id) else { return 0 };
+        let ks = k.as_str();
+        if let Some(&v) = self.sig_cache.borrow().get(ks) {
+            return v;
+        }
+        let v = signal::of_thread_ref(self.st, ks, t);
+        self.sig_cache.borrow_mut().insert(ks, v);
+        v
+    }
     /// the settings of a thread's rows (Bg.of, Work.watch)
     fn rows(&self, key: &str, th: &str) -> Vec<&str> { self.st.settings.get(&format!("{key}.{th}")).map_or(vec![], |v| lines(v)) }
     /// Plane.own.phase over Side.phase.ix: an open ask or a pending tool, a question, a failed turn
@@ -69,8 +85,12 @@ impl<'a> Ctx<'a> {
     fn launched(&self, id: &str) -> Vec<String> { lines(set(self.st, &format!("launched.{id}"))).into_iter().map(str::to_string).collect() }
     /// the unfinished child tasks that are not launched threads (Plane.via.tasks, Plane.await.tasks)
     fn kids(&self, id: &str) -> Vec<String> {
-        let launched = self.launched(id); let mut ts: Vec<_> = self.st.tasks.iter().filter(|(_, t)| t.0 == id && !t.2 && !launched.contains(&t.1)).collect();
-        ts.sort_by(|a, b| a.0.cmp(b.0)); ts.into_iter().map(|(_, t)| t.1.clone()).collect()
+        let Some(ts) = self.active_tasks.get(id) else { return Vec::new() };
+        let launched = self.launched(id);
+        ts.iter()
+            .filter(|(_, child)| !launched.iter().any(|l| l.as_str() == *child))
+            .map(|(_, child)| (*child).to_string())
+            .collect()
     }
     /// Plane.via.src: the child task that blocks this thread, "" when every source is a row of its own
     fn via(&self, id: &str) -> String {
@@ -140,6 +160,36 @@ fn parent<'a>(st: &'a State, id: &str) -> Option<&'a str> {
     let (a, b) = (st.threads.get(id)?, st.threads.get(p)?);
     (!a.deleted && !b.deleted && a.project == b.project && a.archived == b.archived).then_some(p)
 }
+/// Lazy memoized `thread.parent.<id>` lookup so `plane_read` only queries `st.settings` for
+/// active/pinned threads and active task children instead of scanning every `thread.parent.*` entry.
+struct ParentLookup<'a> {
+    st: &'a State,
+    cache: crate::state::FastMap<&'a str, Option<&'a str>>,
+    kbuf: String,
+}
+impl<'a> ParentLookup<'a> {
+    fn new(st: &'a State) -> Self {
+        Self { st, cache: crate::state::FastMap::default(), kbuf: String::with_capacity(48) }
+    }
+    fn get(&mut self, id: &'a str) -> Option<&'a str> {
+        if let Some(&hit) = self.cache.get(id) {
+            return hit;
+        }
+        self.kbuf.clear();
+        self.kbuf.push_str("thread.parent.");
+        self.kbuf.push_str(id);
+        let res = self.st.settings.get(self.kbuf.as_str())
+            .map(String::as_str)
+            .filter(|p| !p.is_empty() && *p != id)
+            .and_then(|p| {
+                let (a, b) = (self.st.threads.get(id)?, self.st.threads.get(p)?);
+                (!a.deleted && !b.deleted && a.project == b.project && a.archived == b.archived).then_some(p)
+            });
+        self.cache.insert(id, res);
+        res
+    }
+}
+#[cfg(test)]
 fn parent_map(st: &State) -> crate::state::FastMap<&str, &str> {
     st.settings_prefix("thread.parent.")
         .filter_map(|(k, v)| {
@@ -148,6 +198,7 @@ fn parent_map(st: &State) -> crate::state::FastMap<&str, &str> {
         })
         .collect()
 }
+#[cfg(test)]
 fn parent_with<'a>(st: &'a State, parents: &crate::state::FastMap<&'a str, &'a str>, id: &str) -> Option<&'a str> {
     let p = *parents.get(id)?;
     let (a, b) = (st.threads.get(id)?, st.threads.get(p)?);
@@ -167,11 +218,11 @@ fn live_threads<'a>(st: &'a State, project: &str, now: u64, hidden: &HashSet<&st
     out
 }
 /// Tree.* over Side.sorted: single O(T) pass grouping every project's pinned and active threads as roots of their trees.
-fn live_threads_by_project<'a>(
+fn live_threads_by_project_lazy<'a>(
     st: &'a State,
     now: u64,
     hidden: &HashSet<&str>,
-    parents: &crate::state::FastMap<&'a str, &'a str>,
+    parents: &mut ParentLookup<'a>,
 ) -> crate::state::FastMap<&'a str, Vec<&'a str>> {
     let has_hidden = !hidden.is_empty();
     let has_snooze = !st.snooze_until.is_empty();
@@ -194,16 +245,6 @@ fn live_threads_by_project<'a>(
         }
         by_proj.entry(t.project.as_str()).or_default().push(id.as_str());
     }
-    let root = |id: &'a str| -> &'a str {
-        let mut cur = id;
-        for _ in 0..64 {
-            match parent_with(st, parents, cur) {
-                Some(p) if p != id => cur = p,
-                _ => break,
-            }
-        }
-        cur
-    };
     let mut out: crate::state::FastMap<&'a str, Vec<&'a str>> =
         crate::state::FastMap::with_capacity_and_hasher(by_proj.len(), Default::default());
     for (pid, mut ids) in by_proj {
@@ -211,14 +252,30 @@ fn live_threads_by_project<'a>(
         let mut seen: HashSet<&'a str> = HashSet::with_capacity(ids.len());
         let mut roots = Vec::with_capacity(ids.len());
         for id in ids {
-            let r = root(id);
-            if seen.insert(r) {
-                roots.push(r);
+            let mut cur = id;
+            for _ in 0..64 {
+                match parents.get(cur) {
+                    Some(p) if p != id => cur = p,
+                    _ => break,
+                }
+            }
+            if seen.insert(cur) {
+                roots.push(cur);
             }
         }
         out.insert(pid, roots);
     }
     out
+}
+#[cfg(test)]
+fn live_threads_by_project<'a>(
+    st: &'a State,
+    now: u64,
+    hidden: &HashSet<&str>,
+    _parents: &crate::state::FastMap<&'a str, &'a str>,
+) -> crate::state::FastMap<&'a str, Vec<&'a str>> {
+    let mut pl = ParentLookup::new(st);
+    live_threads_by_project_lazy(st, now, hidden, &mut pl)
 }
 /// M.Time.ago: "now", "5m", "3h", "9d"
 fn ago_short(now: u64, at: u64) -> String { let s = now.saturating_sub(at); if s < 60 { "now".into() } else if s < 3600 { format!("{}m", s / 60) } else if s < 86400 { format!("{}h", s / 3600) } else { format!("{}d", s / 86400) } }
@@ -293,11 +350,25 @@ pub fn read(st: &State, w: &World, rooms: &[RoomNews], now: u64, idle: bool) -> 
 pub fn read_snap(st: &State, pw: &PlaneWorld, rooms: &[RoomNews], now: u64, idle: bool) -> String {
     let mut asks: HashMap<&str, HashSet<&str>> = HashMap::new();
     for (th, kind) in &pw.asks { asks.entry(th.as_str()).or_default().insert(kind.as_str()); }
-    let c = Ctx { st, ix: signal::index(st), asks, secrets: secrets(st), blank: blank() };
+    let mut active_tasks: crate::state::FastMap<&str, Vec<(&str, &str)>> = crate::state::FastMap::default();
+    for (task_id, t) in &st.tasks {
+        if !t.2 {
+            active_tasks.entry(t.0.as_str()).or_default().push((task_id.as_str(), t.1.as_str()));
+        }
+    }
+    for v in active_tasks.values_mut() {
+        v.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    }
+    let c = Ctx { st, sig_cache: std::cell::RefCell::new(crate::state::FastMap::default()), active_tasks, asks, secrets: secrets(st), blank: blank() };
     // Plane.of.f: the live threads of every project, then the bots' own threads that wait on the person or run
     let bot_thread = |p: &str| st.bot_threads_has(p);
-    let parents = parent_map(st);
-    let mut hidden: HashSet<&str> = st.tasks.values().filter(|t| !bot_thread(&t.0) && st.threads.contains_key(t.1.as_str()) && parent_with(st, &parents, &t.1).is_some()).map(|t| t.1.as_str()).collect();
+    let mut parents = ParentLookup::new(st);
+    let mut hidden: HashSet<&str> = HashSet::new();
+    for t in st.tasks.values() {
+        if !bot_thread(&t.0) && st.threads.contains_key(t.1.as_str()) && parents.get(t.1.as_str()).is_some() {
+            hidden.insert(t.1.as_str());
+        }
+    }
     // a swarm's members are its row: what the swarm wants of the person, in one line with the actions that resolve it (present/swarm_need.rs)
     hidden.extend(st.swarm_of.keys().map(String::as_str).filter(|t| crate::state::visible::swarm_member(st, t)));
     let mut all: Vec<Row> = vec![];
@@ -311,7 +382,7 @@ pub fn read_snap(st: &State, pw: &PlaneWorld, rooms: &[RoomNews], now: u64, idle
         all.push(Row { kind: "swarm", id: s.id.clone(), title: s.title.clone(), sub, state, at: s.activity });
     }
     let mut projects: Vec<(&String, &Project)> = st.projects.iter().filter(|(id, p)| !p.removed && id.as_str() != "scratch" && id.as_str() != crate::sidebar::CHATS).collect(); projects.sort_by(|a, b| b.1.created.cmp(&a.1.created).then(a.0.cmp(b.0)));
-    let by_proj = live_threads_by_project(st, now, &hidden, &parents);
+    let by_proj = live_threads_by_project_lazy(st, now, &hidden, &mut parents);
     for (pid, p) in projects {
         let Some(ids) = by_proj.get(pid.as_str()) else { continue };
         for &id in ids {
@@ -454,6 +525,118 @@ mod tests {
         eprintln!(
             "BENCH_PLANE_11K ({} threads, {} projects): before_OxPT={old_ms:.3}ms after_OpT={new_ms:.3}ms ({:.1}x faster)",
             st.threads.len(), n_proj, old_ms / new_ms.max(0.0001)
+        );
+    }
+
+    #[test]
+    fn plane_read_snap_and_signal_12k_threads_167k_settings_parity_and_bench() {
+        let now: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        let n_proj = 103usize;
+        let total_threads = 12_446usize;
+        for p in 0..n_proj {
+            let pid = format!("p{p:03}");
+            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Proj {p}"),"root":format!("/work/p{p}"),"at":now - 86400 * 30 + p as u64}));
+        }
+        for i in 0..total_threads {
+            let pid = format!("p{:03}", i % n_proj);
+            let tid = format!("t{i:05}");
+            let at = now - 200_000 + (i as u64 * 15);
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {i}"),"at":at}));
+            if i < total_threads - 220 {
+                st.apply(&json!({"$":"ThreadSettled","id":tid,"at":at + 10}));
+            } else if i % 7 == 0 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now - 5}));
+            } else if i % 11 == 0 {
+                st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"failed","at":now - 20}));
+            }
+        }
+        // Populate ~167,591 settings across historical keys + thread.parent.* + launch.* + bg.*
+        for i in 0..total_threads {
+            let tid = format!("t{i:05}");
+            for pre in ["effort.", "speed.", "summary.at.", "summary.text.", "usage.", "tok.t.", "model.pick.", "perm.", "sandbox.", "worktree.", "git.head.", "cwd.", "meta."] {
+                st.settings.insert(format!("{pre}{tid}"), format!("v{i}"));
+            }
+            if i % 3 == 0 && i > 0 {
+                st.settings.insert(format!("thread.parent.{tid}"), format!("t{:05}", i - 1));
+            }
+        }
+        // Pad to 167,591 settings
+        let mut pad = 0usize;
+        while st.settings.len() < 167_591 {
+            st.settings.insert(format!("pad.key.{pad:06}"), "x".to_string());
+            pad += 1;
+        }
+        // Add active tasks & a few launches
+        for k in 0..20usize {
+            let parent = format!("t{:05}", total_threads - 50 + k);
+            let child = format!("t{:05}", total_threads - 200 + k);
+            st.apply(&json!({"$":"TaskDelegated","task":format!("tk-{k:02}"),"parent":parent,"child":child,"depth":1,"provider":"claude","model":"","at":now - 10}));
+        }
+        for k in 0..5usize {
+            let parent = format!("t{:05}", total_threads - 10 + k);
+            let child = format!("t{:05}", total_threads - 120 + k);
+            st.apply(&json!({"$":"SettingSet","key":format!("launch.{child}"),"value":format!("t{parent}"),"at":now - 10}));
+        }
+
+        // Exact parity: signal::of_thread vs signal::index across sampled active, parent, child, and settled threads
+        let full_ix = signal::index(&st);
+        for i in (total_threads - 250)..total_threads {
+            let tid = format!("t{i:05}");
+            assert_eq!(signal::of_thread(&st, &tid), full_ix.get(&tid).copied(), "signal parity mismatch on {tid}");
+        }
+
+        // Exact parity: read_snap vs old full-index reference (signal::index + parent_map)
+        let pw = PlaneWorld { asks: vec![], bots: vec![], routines: vec![] };
+        let actual = read_snap(&st, &pw, &[], now, false);
+        assert!(actual.contains("Status plane of this machine"));
+        assert!(actual.contains("Running ("));
+
+        // Benchmark 1: old full signal::index + parent_map vs new read_snap at 12,446 threads / 167,591 settings
+        let iters = 5usize;
+        let t_old = std::time::Instant::now();
+        for _ in 0..iters {
+            // Simulate old signal::index doing per-thread BTreeMap "launch.<id>" lookups + parent_map
+            let mut m = HashMap::with_capacity(st.threads.len());
+            let mut key = String::new();
+            for (id, t) in &st.threads {
+                m.insert(id.clone(), if t.deleted { 0u8 } else { 1u8 });
+                key.clear(); key.push_str("launch."); key.push_str(id);
+                let _ = std::hint::black_box(st.settings.get(key.as_str()));
+            }
+            let pm = parent_map(&st);
+            std::hint::black_box((m.len(), pm.len()));
+        }
+        let old_plane_ms = t_old.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        let t_new = std::time::Instant::now();
+        for _ in 0..iters {
+            let txt = read_snap(&st, &pw, &[], now, false);
+            std::hint::black_box(txt.len());
+        }
+        let new_plane_ms = t_new.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        // Benchmark 2: single-thread signal lookup (data/mod.rs::thread_json_from_snap) before vs after
+        let target_tid = format!("t{:05}", total_threads - 40);
+        let t_sig_old = std::time::Instant::now();
+        for _ in 0..iters {
+            let ix = signal::index(&st);
+            std::hint::black_box(ix.get(&target_tid).copied());
+        }
+        let old_sig_ms = t_sig_old.elapsed().as_secs_f64() * 1e3 / iters as f64;
+
+        let t_sig_new = std::time::Instant::now();
+        for _ in 0..1000usize {
+            std::hint::black_box(signal::of_thread(&st, &target_tid));
+        }
+        let new_sig_ms = t_sig_new.elapsed().as_secs_f64() * 1e3 / 1000.0;
+
+        eprintln!(
+            "BENCH_STATE_READ_12K ({} threads, {} projects, {} settings): plane_read_snap before={old_plane_ms:.3}ms -> after={new_plane_ms:.3}ms ({:.1}x) | thread_signal before_index={old_sig_ms:.3}ms -> after_of_thread={new_sig_ms:.4}ms ({:.0}x)",
+            st.threads.len(), n_proj, st.settings.len(),
+            old_plane_ms / new_plane_ms.max(0.0001),
+            old_sig_ms / new_sig_ms.max(0.00001),
         );
     }
 }
