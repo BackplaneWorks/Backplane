@@ -6859,8 +6859,15 @@ cloud.onboard.move.uberbot = UberbotをCloud Hubへ移動
 # ---- SexyRendr ----
 sexcrandr.realtime = リアルタイム
 sexcrandr.trace = パストレース
+sexcrandr.exposure = 露出
+sexcrandr.aperture = 絞り
 sexcrandr.mat = カッティングマット
 sexcrandr.dof = 被写界深度
+sexcrandr.shot.closeup = 接写
+sexcrandr.shot.corner = コーナー
+sexcrandr.shot.edge = 端面
+sexcrandr.copied = コピーしました
+sexcrandr.saved = 保存しました
 sexcrandr.studio = スタジオ
 sexcrandr.starting = SexyRendr のシーンの準備を開始しています…
 sexcrandr.failed = SexyRendr を起動できませんでした

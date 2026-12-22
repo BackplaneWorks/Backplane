@@ -14,6 +14,7 @@
 namespace sexcrandr::wgpu_app {
 
 struct CameraState {
+    float rollDeg = 0;
     float yawDeg = -22.0f;
     float pitchDeg = 32.0f;
     float distanceM = 0.24f;
@@ -209,6 +210,8 @@ class DeferredRenderer {
     WGPURenderPipeline mShadowPipe = nullptr;
     WGPURenderPipeline mGBufPipe = nullptr;
     WGPURenderPipeline mLightPipe = nullptr;
+    std::filesystem::path mShaderDir;
+    void createTracePipeline(const WgpuContext& ctx);
     WGPUComputePipeline mPtPipe = nullptr;
     WGPURenderPipeline mAccumPipe = nullptr;
     WGPURenderPipeline mTonemapDisplayPipe = nullptr;

@@ -45,7 +45,7 @@ fn shot_label(shot: &str) -> String {
         "top" | "bottom" | "front" | "back" | "left" | "right" => {
             t(&format!("viewer.c.view.{shot}"))
         }
-        _ => shot.to_owned(),
+        _ => t(&format!("sexcrandr.shot.{shot}")),
     };
     capture_label(shot, &fallback)
 }
@@ -93,7 +93,31 @@ fn unchanged(files: &[FileStamp]) -> bool {
         })
 }
 
+// The renderer writes a single PNG here. Never accept paths from stdout.
+struct ClipboardDir(PathBuf);
+impl ClipboardDir {
+    fn create() -> Option<Self> {
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).ok()?;
+        let dir = std::env::temp_dir().join(format!("studio-{:032x}", u128::from_le_bytes(bytes)));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(&dir).ok()?;
+        Some(Self(dir))
+    }
+}
+impl Drop for ClipboardDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0.join("copy.png"));
+        let _ = std::fs::remove_dir(&self.0);
+    }
+}
+
 struct ChildPane {
+    notice: Option<(Instant, String)>,
+    status: String,
+    bindings: String,
     dependencies: Arc<Vec<FileStamp>>,
     child: Child,
     commands: std::sync::mpsc::Sender<String>,
@@ -139,6 +163,7 @@ impl ChildPane {
                 json!({
                     "realtime": t("sexcrandr.realtime"), "trace":t("sexcrandr.trace"),
                     "mat":t("sexcrandr.mat"), "dof":t("sexcrandr.dof"),
+                    "studio":t("sexcrandr.studio"), "exposure":t("sexcrandr.exposure"), "aperture":t("sexcrandr.aperture"),
                     "light":t("settings.theme.light"),"dark":t("settings.theme.dark")
                 })
                 .to_string(),
@@ -169,6 +194,12 @@ impl ChildPane {
                 });
             }
         }
+        let clipboard = ClipboardDir::create();
+        if let Some(dir) = &clipboard {
+            cmd.env("BACKPLANE_STUDIO_COPY", dir.0.join("copy.png")); // i18n-ok: child environment
+        } else {
+            cmd.env_remove("BACKPLANE_STUDIO_COPY");
+        }
         let mut child = cmd.spawn().ok()?;
         let started = Instant::now();
         let mut pipe = child.stdin.take().expect("piped stdin");
@@ -185,13 +216,23 @@ impl ChildPane {
         let (sender, events) = async_channel::bounded(32);
         std::thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(Result::ok) {
-                if sender.send_blocking(line).is_err() {
+                let bytes = if line == "copied" {
+                    clipboard.as_ref().and_then(|dir| {
+                        let path = dir.0.join("copy.png");
+                        let data = std::fs::read(&path).ok();
+                        let _ = std::fs::remove_file(path);
+                        data
+                    })
+                } else {
+                    None
+                };
+                if sender.send_blocking((line, bytes)).is_err() {
                     break;
                 }
             }
         });
         cx.spawn(async move |weak, cx| {
-            while let Ok(event) = events.recv().await {
+            while let Ok((event, bytes)) = events.recv().await {
                 if !weak
                     .update(cx, |app, cx| {
                         let Some(p) = app
@@ -203,6 +244,49 @@ impl ChildPane {
                         else {
                             return false;
                         };
+                        if event == "refresh" {
+                            app.studio_action("refresh", cx);
+                            return true;
+                        }
+                        if event == "dismiss" {
+                            app.screens.studio.more = false;
+                            cx.notify();
+                            return true;
+                        }
+                        if let Some(status) = event.strip_prefix("status ") {
+                            p.status = if status == "rt" {
+                                t("sexcrandr.realtime")
+                            } else {
+                                status.to_string()
+                            };
+                        }
+                        if matches!(event.as_str(), "saved" | "copied" | "failed" | "busy") {
+                            let message = match (event.as_str(), bytes) {
+                                ("copied", Some(bytes)) => {
+                                    cx.write_to_clipboard(ClipboardItem::new_image(
+                                        &Image::from_bytes(ImageFormat::Png, bytes),
+                                    ));
+                                    t("sexcrandr.copied")
+                                }
+                                ("saved", _) => t("sexcrandr.saved"),
+                                ("busy", _) => format!("{PNG} …"),
+                                _ => t("notify.failed"),
+                            };
+                            let now = Instant::now();
+                            p.notice = Some((now, message));
+                            cx.spawn(async move |weak, cx| {
+                                Timer::after(Duration::from_secs(4)).await;
+                                let _ = weak.update(cx, |app, cx| {
+                                    if let Some(p) = app.screens.studio.child.as_mut() {
+                                        if p.notice.as_ref().is_some_and(|(at, _)| *at == now) {
+                                            p.notice = None;
+                                            cx.notify();
+                                        }
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
                         if let Some(state) = event.strip_prefix("state ") {
                             if let [ortho, inspector, view] =
                                 state.split_whitespace().collect::<Vec<_>>().as_slice()
@@ -226,6 +310,9 @@ impl ChildPane {
         })
         .detach();
         Some(Self {
+            notice: None,
+            status: String::new(),
+            bindings: String::new(),
             child,
             commands,
             started,
@@ -509,7 +596,9 @@ impl Backplane {
             return;
         }
         st.more = false;
-        if SHOTS.contains(&action) || matches!(action, "fit" | "ortho" | "inspector" | "export") {
+        if SHOTS.contains(&action)
+            || matches!(action, "fit" | "ortho" | "inspector" | "export" | "copy")
+        {
             if let Some(p) = &st.child {
                 let _ = p.commands.send(format!("{action}\n"));
                 if let Some(frame) = p.frame {
@@ -886,7 +975,22 @@ impl Backplane {
             }
             if p.frame.is_some() && (p.generation != 0 || st.request == 0) {
                 let marker = p.marker.clone();
-                let mut tools = vec![("fit", t("viewer.fit"), false)];
+                let scheme = crate::mousecfg::solid();
+                let config = json!({"drag":scheme.drags.map(|a| a.name()),"wheel":scheme.wheels.map(|a| a.name()),"invert":crate::mousecfg::invert()}).to_string();
+                if config != p.bindings {
+                    let _ = p.commands.send(format!("bindings {config}\n")); // i18n-ok: child IPC
+                    p.bindings = config;
+                }
+                let badge = p
+                    .notice
+                    .as_ref()
+                    .map(|(_, msg)| msg)
+                    .unwrap_or(&p.status)
+                    .clone();
+                let mut tools = vec![
+                    ("fit", t("viewer.fit"), false),
+                    ("inspector", t("sexcrandr.studio"), p.inspector),
+                ];
                 for &shot in &SHOTS[..7] {
                     tools.push((shot, shot_label(shot), p.view == shot));
                 }
@@ -894,7 +998,7 @@ impl Backplane {
                     ("ortho", t("viewer.c.proj.ortho"), p.ortho),
                     ("refresh", trs("Refresh"), st.request != 0),
                     ("export", t("viewer.c.view.snap"), false),
-                    ("inspector", t("sexcrandr.studio"), p.inspector),
+                    ("copy", format!("{} {PNG}", t("common.copy")), false),
                 ]);
                 let lengths = tools
                     .iter()
@@ -946,29 +1050,67 @@ impl Backplane {
                     .h(px(0.)),
                 );
                 if n < lengths.len() {
-                    row = row.child(button(cx, "more", "…".into()).flex_none());
+                    row = row.child(
+                        button(cx, "more", "…".into())
+                            .flex_none()
+                            .border_1()
+                            .border_color(c(if st.more { "accent" } else { "line" })),
+                    );
                 }
-                panel = panel.child(row);
+                let mut viewport = div()
+                    .relative()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        canvas(
+                            move |b, w, _| {
+                                *marker.lock().unwrap() =
+                                    Some(w.insert_hitbox(b, HitboxBehavior::Normal).id);
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size_full(),
+                    );
+                if !badge.is_empty() {
+                    viewport = viewport.child(
+                        div()
+                            .id("studio-status")
+                            .occlude()
+                            .absolute()
+                            .bottom_1()
+                            .left_1()
+                            .bg(c("raise"))
+                            .text_color(c("text"))
+                            .px_2()
+                            .py_1()
+                            .child(badge),
+                    );
+                }
                 if st.more && n < lengths.len() {
-                    panel = panel.child(extra);
+                    viewport = viewport.child(
+                        extra
+                            .id("studio-overflow")
+                            .occlude()
+                            .absolute()
+                            .right_0()
+                            .top_0()
+                            .max_w_full()
+                            .max_h_full()
+                            .overflow_y_scroll()
+                            .pt_1()
+                            .bg(c("raise"))
+                            .border_1()
+                            .border_color(c("line"))
+                            .on_mouse_down_out(cx.listener(|app, _, _, cx| {
+                                app.screens.studio.more = false;
+                                cx.notify();
+                            })),
+                    );
                 }
                 self.studio_tick(cx);
-                return Some(
-                    panel
-                        .child(
-                            canvas(
-                                move |b, w, _| {
-                                    *marker.lock().unwrap() =
-                                        Some(w.insert_hitbox(b, HitboxBehavior::Normal).id);
-                                },
-                                |_, _, _, _| {},
-                            )
-                            .w_full()
-                            .flex_1()
-                            .min_h_0(),
-                        )
-                        .into_any_element(),
-                );
+                return Some(panel.child(row).child(viewport).into_any_element());
             }
         }
         if st.still || !st.local {

@@ -6666,8 +6666,15 @@ cloud.onboard.use.local	Use local instead	ローカルを使用	Usar local en su
 cloud.onboard.move.uberbot	Move Uberbot to Cloud Hub	UberbotをCloud Hubへ移動	Mover Uberbot a Cloud Hub
 sexcrandr.realtime	Realtime	リアルタイム	Tiempo real
 sexcrandr.trace	Path trace	パストレース	Trazado de caminos
+sexcrandr.exposure	Exposure	露出	Exposición
+sexcrandr.aperture	Aperture	絞り	Apertura
 sexcrandr.mat	Cutting mat	カッティングマット	Base de corte
 sexcrandr.dof	Depth of field	被写界深度	Profundidad de campo
+sexcrandr.shot.closeup	Close-up	接写	Primer plano
+sexcrandr.shot.corner	Corner	コーナー	Esquina
+sexcrandr.shot.edge	Edge	端面	Borde
+sexcrandr.copied	Copied	コピーしました	Copiado
+sexcrandr.saved	Saved	保存しました	Guardado
 sexcrandr.studio	Studio	スタジオ	Estudio
 sexcrandr.starting	Starting SexyRendr scene preparation...	SexyRendr のシーンの準備を開始しています…	Iniciando la preparación de la escena de SexyRendr…
 sexcrandr.failed	Could not start SexyRendr	SexyRendr を起動できませんでした	No se pudo iniciar SexyRendr

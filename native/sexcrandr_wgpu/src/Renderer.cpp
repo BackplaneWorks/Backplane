@@ -395,6 +395,12 @@ void DeferredRenderer::createPipelines(const WgpuContext& ctx, const std::filesy
         wgpuPipelineLayoutRelease(pl);
     }
 
+    mShaderDir = shadersDir;
+}
+
+// Only needed once the BVH is ready. Keep compilation off the initial raster path.
+void DeferredRenderer::createTracePipeline(const WgpuContext& ctx) {
+    const auto& shadersDir = mShaderDir;
     // 5. Stage 2 GPU Compute Multi-Bounce MIS Path Tracer / Real-Time RT GI pipeline
     if (std::filesystem::is_regular_file(shadersDir / "pathtrace.wgsl")) {
         WGPUBindGroupLayoutEntry e0[16]{};
@@ -628,6 +634,7 @@ bool DeferredRenderer::pollBvh(const WgpuContext& ctx, bool flipBack) {
 void DeferredRenderer::ensureBvhForFlip(const WgpuContext& ctx, bool flipBack) {
     int want = flipBack ? 1 : 0;
     if (mBvhFlipState == want) return;
+    if (!mPtPipe) createTracePipeline(ctx);
     mBvhFlipState = want;
     if (mPending.valid() && mPendingFlip == want)
         mBvh = mPending.get();
@@ -850,6 +857,8 @@ void DeferredRenderer::renderSample(const WgpuContext& ctx, const CameraState& c
     Vec3 baseUp{-std::sin(yaw) * std::sin(pitch), std::cos(pitch), -std::cos(yaw) * std::sin(pitch)};
     Vec3 fwd = normalize(cam.targetOffset - baseEye);
     Vec3 right = normalize(cross(fwd, baseUp));
+    const float roll = cam.rollDeg * kDeg2Rad;
+    right = right * std::cos(roll) + baseUp * std::sin(roll);
     Vec3 up = cross(right, fwd);
 
     // Subpixel Halton AA + planar-focus 8-blade thin-lens macro DoF

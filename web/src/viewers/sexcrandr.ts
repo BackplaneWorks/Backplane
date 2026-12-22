@@ -50,6 +50,15 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
   }
   const home = button(t("viewer.fit", "Fit"));
   home.onclick = fit;
+  const projection = button(t("viewer.c.proj.ortho", "Ortho"));
+  let ortho = false;
+  projection.setAttribute("aria-pressed", "false");
+  projection.onclick = () => {
+    ortho = !ortho;
+    projection.setAttribute("aria-pressed", String(ortho));
+    projection.classList.toggle("is-on", ortho);
+    run();
+  };
   const more = button("…");
   more.setAttribute("aria-label", t("common.more", "More"));
   const menu = document.createElement("div");
@@ -85,7 +94,7 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
   image.draggable = false;
   const status = document.createElement("span");
   status.role = "status";
-  bar.append(home, more, refresh, save);
+  bar.append(home, more, projection, refresh, save);
   viewport.append(image, status);
   box.append(bar, menu, viewport);
   viewport.tabIndex = 0;
@@ -120,10 +129,11 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
   }
   async function render(): Promise<boolean> {
     if (dead || refresh.disabled) return true;
-    refresh.disabled = true;
+    projection.disabled = refresh.disabled = true;
     for (const el of cameras.values()) el.disabled = true;
     save.hidden = true;
-    image.hidden = true;
+    image.hidden = !url;
+    image.style.opacity = "0.52";
     status.textContent = captureProgress({ phase: "prepare" });
     try {
       const caps = await request("status");
@@ -132,11 +142,12 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
       if (!cameras.size) {
         for (const shot of cameraOrder(caps.shots ?? ["hero"])) {
           const label = shot === "hero" ? t("viewer.c.view.iso", "Iso")
-            : t("sexcrandr.phone." + shot, t("viewer.c.view." + shot, shot));
+            : t("sexcrandr.shot." + shot, t("viewer.c.view." + shot, shot));
           const el = button(label);
           el.disabled = true;
           el.onclick = () => {
-            menu.hidePopover();
+            if (menu.matches(":popover-open")) menu.hidePopover();
+            viewport.focus();
             camera = shot;
             run();
           };
@@ -149,7 +160,7 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
         el.classList.toggle("is-on", camera === name);
         el.setAttribute("aria-pressed", String(camera === name));
       }
-      let r = await request("start", { shot: camera, mode: "pathtrace", high: true });
+      let r = await request("start", { shot: camera, ortho, mode: "pathtrace", high: true });
       job = r.job ?? "";
       if (dead || r.phase === "unavailable") return false;
       if (r.phase === "busy") { status.textContent = captureProgress(r); return true; }
@@ -181,7 +192,8 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
       status.textContent = t("sexcrandr.phone.error", "Render failed");
     } finally {
       cancel();
-      refresh.disabled = false;
+      image.style.opacity = "";
+      projection.disabled = refresh.disabled = false;
       for (const el of cameras.values()) el.disabled = false;
       if (!dead) layout();
     }
@@ -193,6 +205,7 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
     if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
     const key = e.key.toLowerCase();
     if (key === "home" || key === "f") fit();
+    else if (key === "o") projection.click();
     else if (key === "r") refresh.click();
     else if (/^[0-6]$/.test(key)) cameras.get(views[Number(key)])?.click();
     else return;
