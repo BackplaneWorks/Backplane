@@ -51,15 +51,6 @@ fn positional_edit(text: &str, pos: &Value, item: &Value) -> Option<(String, usi
     Some((format!("{}{insert}{}", &text[..start], &text[end..]), start + insert.len()))
 }
 
-#[core::prelude::v1::test]
-fn positional_edit_keeps_the_suffix_and_places_the_caret() {
-    let p = serde_json::json!({"start":5,"end":10});
-    let row = serde_json::json!({"insert":"\"A B\" "});
-    assert_eq!(positional_edit("/cmd part tail",&p,&row),Some(("/cmd \"A B\" tail".into(),11)));
-    assert!(positional_edit("/cmd a",&p,&row).is_none());
-    assert!(!popup_matches_pair("/cmd @a",7,"/cmd @ab",8));
-}
-
 /// The popup's highlighted row after Up (-1) or Down (1): it goes round.
 pub fn popup_step(ix: usize, d: i32, n: usize) -> usize { (ix as i32 + d).rem_euclid(n.max(1) as i32) as usize }
 
@@ -366,7 +357,8 @@ impl Backplane {
         let caret = input.editor().head();
         if text.trim_start().starts_with('/') {
             let edit = if word.starts_with('/') && !text[..caret].contains(char::is_whitespace) {
-                let next = format!("{word} ");
+                let mut next = word.clone();
+                next.push(' ');
                 Some((format!("{next}{}",text[caret..].trim_start()),next.len()))
             } else if let Some(f) = &self.screens.popup_fast {
                 if f.draft != text || f.caret != caret { return }
@@ -920,6 +912,14 @@ pub fn far_from(max: f32, y: f32) -> bool { max - y > FAR }
 
 #[cfg(test)]
 mod tests {
+    #[core::prelude::v1::test]
+    fn positional_edit_keeps_the_suffix_and_places_the_caret() {
+        let p = serde_json::json!({"start":5,"end":10});
+        let row = serde_json::json!({"insert":"\"A B\" "});
+        assert_eq!(positional_edit("/cmd part tail",&p,&row),Some(("/cmd \"A B\" tail".into(),11)));
+        assert!(positional_edit("/cmd a",&p,&row).is_none());
+        assert!(!popup_matches_pair("/cmd @a",7,"/cmd @ab",8));
+    }
     #[test] fn a_project_pages_box_belongs_to_no_thread() {
         assert_eq!(super::box_thread("h|t1", false), "h|t1");
         assert_eq!(super::box_thread("h|t1", true), "", "over a project's page: no draft of, no picture for, the thread under it");
