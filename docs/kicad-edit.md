@@ -169,6 +169,8 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   before refill. A completed layer fill with all its islands removed leaves that layer open to routing.
   Curved boundaries, including full circles, use a 0.001 mm target chord tolerance. Clearance includes the calculated error
   bound even when an arc reaches the subdivision cap. Tracks and vias keep the larger of the zone and net clearances.
+  At a foreign signal-layer pour, both mechanical vias and microvias also keep the board's
+  hole clearance from the drill edge to the pour.
   The router groups touching copper. A pour connects same-net items that touch the same copper island, even
   when a pad only partly overlaps the copper at a cutout. For this check the router uses the actual circular
   arcs of tracks and cutouts, the chamfered edges of pads and the rounded corners of copper graphics.

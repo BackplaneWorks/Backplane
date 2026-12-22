@@ -805,7 +805,8 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
     // A through pad or existing via must not implicitly enable plane tracks.
     let route: u64 = if o.layers.is_empty() { (1u64 << nl) - 1 } else { o.layers.iter().fold(0, |m, l| m | 1 << l) | padl };
     let track_blocked = if o.planes { 0 } else { o.layers.iter().fold(b.planes, |m, l| m & !(1u64 << l)) };
-    // drilled vias keep the board's hole clearance too; a laser micro via its copper's clearance (a board that asks more of them says so in its own rules, and KiCad's check in the same call)
+    // The grid has separate masks for mechanical and laser vias. In each
+    // group the widest copper and largest drill may belong to different spans.
     let micro = |s: &&Span| s.ty == "VT_MICRO";
     let viar = spans.iter().filter(|s| !micro(s)).map(|s| s.size / 2.0).fold(0.0, f64::max); let drillr = spans.iter().filter(|s| !micro(s)).map(|s| s.drill / 2.0).fold(0.0, f64::max);
     let uviar = spans.iter().filter(micro).map(|s| s.size / 2.0).fold(0.0, f64::max);
@@ -908,7 +909,11 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
                 continue
             }
             let gap = clr.max(b.net_clearance(&pour.net)).max(pour.clearance);
-            gr.protect(&pour.poly, pour.layer, TRACK | VIA | UVIA, o.width / 2.0 + gap, (viar + gap).max(drillr + b.hole_clearance), uviar + gap);
+            // KiCad's filler clears both the annulus and the drill on a
+            // foreign net, including when the drill belongs to a microvia.
+            let via_gap = |copper: f64, drill: f64| (copper + gap).max(drill + b.hole_clearance);
+            gr.protect(&pour.poly, pour.layer, TRACK | VIA | UVIA, o.width / 2.0 + gap,
+                via_gap(viar, drillr), via_gap(uviar, udrillr));
         }
         // under a part with eight pads or more (an IC): a drilled via there costs more (kept on the first layer's cells: a drilled via is in every layer)
         for (r, _, poly) in &b.courtyards { if b.items.iter().filter(|i| i.kind == Kind::Pad && i.of.0 == *r).count() < 8 { continue }
@@ -1879,6 +1884,34 @@ mod tests {
             let zones = std::slice::from_ref(&z);
             avoids_center(&across(&[], zones, "UART_TX", 0), 0.3);
             assert_eq!(across(&[], zones, "UART_TX", 1).length, 4.0);
+        }
+    }
+
+    #[test] fn foreign_pours_clear_both_the_microvia_drill_and_the_copper() {
+        use serde_json::json;
+        // Two aligned pads 0.25 mm from a pour. A direct laser via fits the
+        // copper clearance but its drill must move out when hole clearance wins.
+        let outline = zone_fixture(json!({"net":"VIN_PWR", "clearance":0.1,
+            "outline":[[-2,-2],[0,-2],[0,2],[-2,2]]}));
+        let mut filled = outline.clone();
+        filled["filled"] = json!(true);
+        filled["filled_polygons"] = json!([{"layer":"BL_F_Cu","shapes":outline["outline"]}]);
+        for zone in [filled, outline] {
+            for (size, hole_clearance, required) in [(0.2,0.3,0.35), (0.5,0.1,0.35), (0.2,0.1,0.2)] {
+                let mut b = Board::from_raw(&["BL_F_Cu".into(),"BL_B_Cu".into()], [], &[], &[], &[],
+                    std::slice::from_ref(&zone), &[], &Value::Null, &Value::Null);
+                b.hole_clearance = hole_clearance;
+                b.spans.push(Span { from:0, to:1, ty:"VT_MICRO".into(), size, drill:0.1, n:1, like:Value::Null });
+                let front = pad("U1","1","SIG",P(0.25,0.),0.04,0.04,0.);
+                let mut back = pad("U2","1","SIG",P(0.25,0.),0.04,0.04,0.);
+                back.layers = 2;
+                b.items.extend([front, back]);
+                let r = route_net(&mut b,"SIG",&Opts { width:0.1, ..opts() }).unwrap();
+                assert_eq!(r.vias.len(),1,"{r:?}");
+                let distance = b.pours[0].poly.dist(r.vias[0].0);
+                assert!(distance >= required && distance < required + 0.1,
+                    "filled={}, size={size}, hole clearance={hole_clearance}, distance={distance}: {r:?}",zone["filled"]);
+            }
         }
     }
 
