@@ -1,6 +1,6 @@
 //! Preparation progress modal shown while SexyRendr exports PCB geometry, synthesizes PBR maps,
 //! and launches the native studio window (`info` key `sexcrandr.launch`).
-use crate::{i18n::trs, theme, Backplane};
+use crate::{i18n::{tf, trs}, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::time::{Duration, Instant};
@@ -33,7 +33,7 @@ pub fn start(app: &mut Backplane, key: &str, cx: &mut Context<Backplane>) {
     st.open = true;
     st.state = "running".into();
     st.board = board_from_key(key);
-    st.stage = "Starting SexyRendr scene preparation...".into();
+    st.stage = trs("Starting SexyRendr scene preparation...");
     st.step = 1;
     st.total = 5;
     st.error.clear();
@@ -71,11 +71,10 @@ fn arm_elapsed_tick(app: &mut Backplane, cx: &mut Context<Backplane>) {
 
 /// Receive live `sexcrandr.launch` info updates published by the hub.
 pub fn seen(app: &mut Backplane, payload: &str, cx: &mut Context<Backplane>) {
-    if payload.trim().is_empty() {
-        if app.screens.sexcrandr_launch.state != "failed" {
-            app.screens.sexcrandr_launch.open = false;
-        }
-        cx.notify();
+    // Info frames are hub-wide and can be replayed after reconnect. Only a local
+    // click opens this sheet. Hide must survive later stages and completion.
+    let launch = &app.screens.sexcrandr_launch;
+    if !launch.open || launch.state != "running" || payload.is_empty() {
         return;
     }
     let Ok(v) = serde_json::from_str::<Value>(payload) else {
@@ -84,10 +83,13 @@ pub fn seen(app: &mut Backplane, payload: &str, cx: &mut Context<Backplane>) {
     let state = v["state"].as_str().unwrap_or("");
     let st = &mut app.screens.sexcrandr_launch;
     if let Some(b) = v["board"].as_str().filter(|s| !s.is_empty()) {
+        if !st.board.is_empty() && st.board != b {
+            return;
+        }
         st.board = b.to_string();
     }
     if let Some(s) = v["stage"].as_str().filter(|s| !s.is_empty()) {
-        st.stage = s.to_string();
+        st.stage = trs(s);
     }
     if let Some(step) = v["step"].as_u64() {
         st.step = step as u32;
@@ -190,7 +192,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, st: &LaunchState) -> Optio
                                 .text_size(crate::scale::tpx(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c("text"))
-                                .child("SexyRendr"),
+                                .child("SexyRendr"), // i18n-ok: product name
                         )
                         .when(!st.board.is_empty(), |d| {
                             d.child(
@@ -225,7 +227,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, st: &LaunchState) -> Optio
                 .text_size(crate::scale::tpx(12.5))
                 .text_color(if failed { c("bad") } else { c("text") })
                 .child(if failed && !st.error.is_empty() {
-                    st.error.clone()
+                    trs(&st.error)
                 } else {
                     st.stage.clone()
                 }),
@@ -254,7 +256,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, st: &LaunchState) -> Optio
                         } else if done {
                             trs("Studio window ready")
                         } else {
-                            format!("Step {} of {} · {}s", st.step.max(1), st.total.max(1), elapsed_s)
+                            tf("sexcrandr.step", &[("step", st.step.max(1).into()), ("total", st.total.max(1).into()), ("seconds", elapsed_s.into())])
                         }),
                 )
                 .child(

@@ -194,6 +194,7 @@ int main(int argc, char** argv) {
         Json schema = readJson(assetsDir / "ui_schema.json");
         Json s = schema["defaults"];
         if (cli.studio == "light") s["bg"] = 1;
+        else if (cli.studio == "kicad") s["bg"] = 2;
         else if (cli.studio == "transparent") s["bg"] = 3;
         if (!cli.hdri.empty() && schema.contains("hdris")) {
             auto lowerStr = [](std::string v) {

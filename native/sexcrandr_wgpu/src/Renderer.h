@@ -27,7 +27,7 @@ struct CameraState {
 };
 
 struct RenderSettings {
-    int bgMode = 0;            // 0=dark studio, 1=light studio, 2=custom, 3=transparent
+    int bgMode = 0;            // 0=dark studio, 1=light studio, 2=KiCad gradient, 3=transparent
     int hdriIndex = 0;         // 0=procedural studio, >0 = bundled HDRI
     int toneMode = 0;          // 0=AgX Medium High, 1=ACES, 2=Linear
     bool flipBack = false;

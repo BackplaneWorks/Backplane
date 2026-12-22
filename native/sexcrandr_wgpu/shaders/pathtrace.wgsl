@@ -16,7 +16,7 @@ struct PathTraceUniforms {
     studio      : vec4<f32>, // x = boardDiagM, y = envRotRad, z = exposureScale (1.0), w = maxBounces
     lightParams : vec4<f32>, // x = keyIntensity, y = envIntensity, z = isLightMode, w = isHdri
     screenInfo  : vec4<f32>, // x = width, y = height, z = sampleIdx, w = numNodes
-    bgParams    : vec4<f32>, // rgb = bgColor, w = transparentBg (0/1)
+    bgParams    : vec4<f32>, // rgb = bgColor, w = gradient (-1), desk (0), transparent (1)
     matTint     : vec4<f32>, // rgb = maskTint, w = hasCustomTint
     floorInfo   : vec4<f32>, // rgb = deskColor, w = showMat
     panels : array<StudioPanel, 4>,
@@ -173,7 +173,7 @@ fn traceScene(orig : vec3<f32>, dir : vec3<f32>, tMin : f32, tMax : f32, include
     best.isFloor = false;
 
     // Optional analytical cutting mat / studio desk plane at y = 0
-    if (includeFloor && uPt.bgParams.w < 0.5 && dir.y < -1e-6) {
+    if (includeFloor && abs(uPt.bgParams.w) < 0.5 && dir.y < -1e-6) {
         let tf = -orig.y / dir.y;
         if (tf > tMin && tf < best.t) {
             let pFloor = orig + dir * tf;

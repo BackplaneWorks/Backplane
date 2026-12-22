@@ -135,52 +135,58 @@ fn backend_label(is_wgpu: bool, mode: &str) -> String {
 }
 
 fn safe_rel_path(root: &Path, raw: &str) -> Result<PathBuf> {
-    let p = Path::new(raw);
-    ensure!(!raw.is_empty(), "Empty path");
-    if p.is_absolute() {
-        let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        let parent = p
-            .parent()
-            .and_then(|d| d.canonicalize().ok())
-            .unwrap_or_else(|| p.to_path_buf());
-        ensure!(
-            parent.starts_with(&canon_root) || p.starts_with(&canon_root),
-            "Path escapes project root"
-        );
-        return Ok(p.to_path_buf());
+    ensure!(root.is_absolute(), "Missing project root");
+    let path = Path::new(raw);
+    let rel = if path.is_absolute() {
+        path.strip_prefix(root).context("Path escapes project root")?
+    } else {
+        path
+    };
+    ensure!(rel.file_name().is_some(), "Missing file name");
+    let mut candidate = root.to_owned();
+    for part in rel.components() {
+        if part == Component::CurDir {
+            continue;
+        }
+        ensure!(matches!(part, Component::Normal(_)), "Invalid project path");
+        candidate.push(part);
+        // Include the leaf and dangling links. New output directories may not exist yet.
+        match fs::symlink_metadata(&candidate) {
+            Ok(meta) => {
+                ensure!(!meta.is_symlink(), "Linked render paths are not supported");
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    ensure!(meta.file_attributes() & 0x400 == 0, "Unexpected reparse point");
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
     }
-    for c in p.components() {
-        ensure!(
-            !matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)),
-            "Path cannot traverse outside project root"
-        );
-    }
-    Ok(root.join(p))
+    Ok(candidate)
 }
 
 fn resolve_pcb(project_root: &Path, explicit: Option<&str>) -> Result<PathBuf> {
-    if let Some(raw) = explicit.filter(|s| !s.trim().is_empty()) {
-        let p = safe_rel_path(project_root, raw)?;
-        ensure!(
-            p.extension().and_then(|e| e.to_str()) == Some("kicad_pcb") && p.is_file(),
-            "PCB file not found: {}",
-            p.display()
-        );
-        return Ok(p);
-    }
-    let root_str = project_root.to_string_lossy();
-    let files = project::read(&canonical::design_root(&root_str));
-    if !files.pcb.is_empty() && Path::new(&files.pcb).is_file() {
-        return Ok(PathBuf::from(files.pcb));
-    }
-    let direct = project::read(&root_str);
-    if !direct.pcb.is_empty() && Path::new(&direct.pcb).is_file() {
-        return Ok(PathBuf::from(direct.pcb));
-    }
-    bail!(
-        "No .kicad_pcb found in {}. Pass the `pcb` path explicitly.",
-        project_root.display()
-    )
+    ensure!(project_root.is_absolute(), "Missing project root");
+    let design = canonical::design_root(&project_root.to_string_lossy());
+    let design = Path::new(&design);
+    let pcb = if let Some(raw) = explicit.filter(|s| !s.trim().is_empty()) {
+        if Path::new(raw).starts_with(project_root) {
+            safe_rel_path(project_root, raw)?
+        } else {
+            safe_rel_path(design, raw)?
+        }
+    } else {
+        let files = project::read(&design.to_string_lossy());
+        ensure!(!files.pcb.is_empty(), "No KiCad board in the project");
+        safe_rel_path(design, &files.pcb)?
+    };
+    ensure!(
+        pcb.extension().and_then(|e| e.to_str()) == Some("kicad_pcb") && pcb.is_file(),
+        "PCB file not found: {}", pcb.display()
+    );
+    Ok(pcb)
 }
 
 fn validate(op: &str, args: &Value) -> Result<()> {
@@ -272,28 +278,12 @@ async fn ensure_scene(
     pcb: &Path,
     force: bool,
 ) -> Result<(PathBuf, Option<Value>)> {
-    if !force {
-        if let Some(prep_cli) = &inst.prep_cli {
-            let rt = ipc::runtime(hub).await;
-            let meta = runtime::prepare_scene(&hub.cfg.home, prep_cli, pcb, &rt.cli, false).await?;
-            let sj = PathBuf::from(
-                meta["scene_json"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("Missing scene_json from preparation"))?,
-            );
-            return Ok((sj, Some(meta)));
-        }
-        if let Some(cached) = runtime::latest_cached_scene(pcb) {
-            return Ok((cached, None));
-        }
-        bail!("SexyRendr scene preparation helper (`sexcrandr-py/cli.py`) not found beside hub");
-    }
     let prep_cli = inst
         .prep_cli
         .as_deref()
         .ok_or_else(|| anyhow!("SexyRendr scene preparation helper not found beside hub"))?;
     let rt = ipc::runtime(hub).await;
-    let meta = runtime::prepare_scene(&hub.cfg.home, prep_cli, pcb, &rt.cli, true).await?;
+    let meta = runtime::prepare_scene(&hub.cfg.home, prep_cli, pcb, &rt.cli, force).await?;
     let sj = PathBuf::from(
         meta["scene_json"]
             .as_str()
@@ -524,28 +514,17 @@ pub async fn open_viewer(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<Stri
     } else {
         key.to_string()
     };
-    let mut parts = key.splitn(3, '|');
-    let _kind = parts.next().unwrap_or("");
-    let kroot = parts.next().unwrap_or("");
-    let kfile = parts.next().unwrap_or("");
-
-    let pcb = if kfile.ends_with(".kicad_pcb") && Path::new(kfile).is_file() {
-        PathBuf::from(kfile)
-    } else {
-        let root = if !kroot.is_empty() {
-            PathBuf::from(kroot)
-        } else {
-            crate::files::root_of(hub, thread)
-                .await
-                .unwrap_or_default()
-        };
-        match resolve_pcb(&root, None) {
-            Ok(p) => p,
-            Err(e) => {
-                let msg = e.to_string();
-                publish_launch(hub, json!({"state":"failed","board":"","stage":"Board not found","error":msg})).await;
-                return Err(msg);
-            }
+    // A viewer key is supplied by the client. Only the thread decides the project root.
+    let file = key.splitn(3, '|').nth(2).filter(|file| !file.is_empty());
+    let root = crate::files::root_of(hub, thread).await;
+    let pcb = match root.context("No project folder for this thread")
+        .and_then(|root| resolve_pcb(&root, file))
+    {
+        Ok(pcb) => pcb,
+        Err(e) => {
+            let msg = e.to_string();
+            publish_launch(hub, json!({"state":"failed","board":"","stage":"Board not found","error":msg})).await;
+            return Err(msg);
         }
     };
 
@@ -605,8 +584,6 @@ pub async fn open_viewer(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<Stri
                     .as_str()
                     .ok_or_else(|| "Missing scene_json from preparation".to_string())?,
             )
-        } else if let Some(cached) = runtime::latest_cached_scene(&pcb) {
-            cached
         } else {
             return Err("SexyRendr scene preparation helper (`sexcrandr-py/cli.py`) not found beside hub".into());
         };
@@ -704,5 +681,14 @@ mod tests {
         assert!(safe_rel_path(root, "renders/hero.png").is_ok());
         assert!(safe_rel_path(root, "../escape.png").is_err());
         assert!(safe_rel_path(root, "/etc/passwd").is_err());
+        assert!(safe_rel_path(root, &root.join("../escape.png").to_string_lossy()).is_err());
+        assert!(safe_rel_path(root, &root.join("ok.png").to_string_lossy()).is_ok());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("..", root.join("renders")).unwrap();
+            std::os::unix::fs::symlink("../missing.png", root.join("out.png")).unwrap();
+            assert!(safe_rel_path(root, "renders/out.png").is_err());
+            assert!(safe_rel_path(root, "out.png").is_err());
+        }
     }
 }
