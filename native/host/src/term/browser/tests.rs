@@ -94,8 +94,11 @@ fn text(body: &Value) -> String { body["$content"][0]["text"].as_str().unwrap().
 #[tokio::test] async fn tabs_events_become_info_and_others_go_to_the_teach_driver() {
     let (hub, _d) = hub_with_helper("events").await; let b = get(&hub).unwrap(); let rx = Tap::new(&hub, 1); let mut ev = b.events();
     b.line(r#"{"event":"tabs","page":"t1","tabs":[{"index":0}]}"#).await; b.line(r#"{"event":"navigated","page":"t1","url":"u"}"#).await; b.line(r#"{"event":"mystery"}"#).await;
-    tokio::time::sleep(Duration::from_millis(100)).await; let info = rx.take().into_iter().find(|v| v["t"] == "info");
-    assert!(info.unwrap()["info"]["browser.tabs.t1"].as_str().unwrap().contains("\"tabs\"")); assert!(b.tabs_of("t1").await.is_some()); assert!(hub.info_frame()["info"]["browser.tabs.t1"].as_str().unwrap().contains("tabs"), "a client that joins later gets it");
+    // the tap collects on a thread of its own: waited for, not given a fixed time to be scheduled in
+    let info = tokio::time::timeout(Duration::from_secs(10), async {
+        loop { if let Some(v) = rx.take().into_iter().find(|v| v["t"] == "info") { return v } tokio::time::sleep(Duration::from_millis(10)).await }
+    }).await.expect("the tabs event reached no client");
+    assert!(info["info"]["browser.tabs.t1"].as_str().unwrap().contains("\"tabs\"")); assert!(b.tabs_of("t1").await.is_some()); assert!(hub.info_frame()["info"]["browser.tabs.t1"].as_str().unwrap().contains("tabs"), "a client that joins later gets it");
     assert_eq!(ev.try_recv().unwrap()["event"], "navigated"); assert!(ev.try_recv().is_err());
 }
 #[tokio::test] async fn set_drive_fails_closed_past_the_owner_limit() {
