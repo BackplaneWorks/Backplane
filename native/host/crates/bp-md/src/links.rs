@@ -240,7 +240,13 @@ fn scan_design_names(root: &str) -> std::collections::HashSet<String> {
 }
 
 enum RelRefreshJob {
-    Rel { key: u64, roots: Vec<String>, href: String },
+    Rel {
+        key: u64,
+        roots: Vec<String>,
+        href: String,
+        assumed: Option<bool>,
+        on_changed: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+    },
     RootDesigns { root: String },
 }
 
@@ -250,6 +256,33 @@ static REL_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 static ROOT_DESIGNS_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, std::sync::Arc<std::collections::HashSet<String>>)>>> = std::sync::OnceLock::new();
 static ROOT_DESIGNS_INFLIGHT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
 static REL_REFRESH_TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<RelRefreshJob>> = std::sync::OnceLock::new();
+
+thread_local! {
+    static NONBLOCKING_REL: std::cell::RefCell<Option<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// RAII guard making cold misses in `rel_exists_in_roots_cached` non-blocking: returns `false`
+/// immediately and enqueues background verification on `bp-md-rel-swr`, bumping `REL_VERSION`
+/// and invoking `on_changed` only if the file actually exists on disk.
+pub struct NonblockingRelGuard {
+    prev: Option<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+}
+impl NonblockingRelGuard {
+    pub fn enter() -> Self {
+        let prev = NONBLOCKING_REL.with(|c| c.borrow_mut().replace(None));
+        Self { prev }
+    }
+    pub fn enter_with(on_changed: std::sync::Arc<dyn Fn() + Send + Sync>) -> Self {
+        let prev = NONBLOCKING_REL.with(|c| c.borrow_mut().replace(Some(on_changed)));
+        Self { prev }
+    }
+}
+impl Drop for NonblockingRelGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        NONBLOCKING_REL.with(|c| { *c.borrow_mut() = prev; });
+    }
+}
 
 /// Monotonic version bumped ONLY when a background SWR refresh observes an actual change in
 /// relative-file existence on disk (or when test helpers clear the cache). Callers can cache
@@ -279,9 +312,9 @@ fn rel_refresh_tx() -> &'static std::sync::mpsc::SyncSender<RelRefreshJob> {
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
                     match job {
-                        RelRefreshJob::Rel { key, roots, href } => {
+                        RelRefreshJob::Rel { key, roots, href, assumed, on_changed } => {
                             let refs: Vec<&str> = roots.iter().map(String::as_str).collect();
-                            let fresh = rel_exists_in_roots(&refs, &href);
+                            let fresh = rel_exists_in_roots_with_design_cache(&refs, &href, std::time::Duration::from_secs(30));
                             let cache = REL_CACHE.get_or_init(Default::default);
                             let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
                             let old_ok = g.get(&key).map(|&(_, ok)| ok);
@@ -291,8 +324,16 @@ fn rel_refresh_tx() -> &'static std::sync::mpsc::SyncSender<RelRefreshJob> {
                             }
                             g.insert(key, (std::time::Instant::now(), fresh));
                             drop(g);
-                            if old_ok != Some(fresh) {
+                            let changed = match (old_ok, assumed) {
+                                (Some(prev), _) => prev != fresh,
+                                (None, Some(ass)) => ass != fresh,
+                                (None, None) => true,
+                            };
+                            if changed {
                                 REL_VERSION.fetch_add(1, std::sync::atomic::Ordering::Release);
+                                if let Some(cb) = on_changed {
+                                    cb();
+                                }
                             }
                             REL_INFLIGHT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
                         }
@@ -371,8 +412,10 @@ fn rel_exists_in_roots_with_design_cache(roots: &[&str], href: &str, ttl: std::t
 
 /// Stale-while-revalidate (30 s fresh TTL) cached wrapper around `rel_exists_in_roots` for hot
 /// presentation paths (`present.timeline`). Cold lookups resolve accurately (sharing a per-root
-/// bare-design-file index); stale hits return immediately and refresh asynchronously in the background
-/// so `lock.hold.state.read` never stalls on synchronous `read_dir` walks.
+/// bare-design-file index) unless `NonblockingRelGuard` is active, in which case cold misses
+/// return `false` immediately and warm asynchronously on `bp-md-rel-swr`; stale hits always return
+/// immediately and refresh asynchronously in the background so `lock.hold.state.read` never stalls
+/// on synchronous `read_dir` walks.
 pub fn rel_exists_in_roots_cached(roots: &[&str], href: &str) -> bool {
     rel_exists_in_roots_cached_with_ttl(roots, href, std::time::Duration::from_secs(30))
 }
@@ -385,10 +428,13 @@ pub fn rel_exists_in_roots_cached_with_ttl(roots: &[&str], href: &str, ttl: std:
         if at.elapsed() >= ttl {
             let inflight = REL_INFLIGHT.get_or_init(Default::default);
             if inflight.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+                let on_changed = NONBLOCKING_REL.with(|c| c.borrow().clone()).flatten();
                 let job = RelRefreshJob::Rel {
                     key,
                     roots: roots.iter().map(|r| (*r).to_string()).collect(),
                     href: href.to_string(),
+                    assumed: None,
+                    on_changed,
                 };
                 if rel_refresh_tx().try_send(job).is_err() {
                     inflight.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
@@ -396,6 +442,23 @@ pub fn rel_exists_in_roots_cached_with_ttl(roots: &[&str], href: &str, ttl: std:
             }
         }
         return ok;
+    }
+    let nb = NONBLOCKING_REL.with(|c| c.borrow().clone());
+    if let Some(on_changed) = nb {
+        let inflight = REL_INFLIGHT.get_or_init(Default::default);
+        if inflight.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            let job = RelRefreshJob::Rel {
+                key,
+                roots: roots.iter().map(|r| (*r).to_string()).collect(),
+                href: href.to_string(),
+                assumed: Some(false),
+                on_changed,
+            };
+            if rel_refresh_tx().try_send(job).is_err() {
+                inflight.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            }
+        }
+        return false;
     }
     let ok = rel_exists_in_roots_with_design_cache(roots, href, ttl);
     let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -442,6 +505,8 @@ pub fn poke_rel_cache_with_ttl(roots: &[String], hrefs: &[String], ttl: std::tim
                 key,
                 roots: roots.to_vec(),
                 href,
+                assumed: None,
+                on_changed: None,
             };
             if tx.try_send(job).is_err() {
                 inflight.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
@@ -958,5 +1023,57 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert!(bumped2, "deleting a watched file must bump rel_cache_version");
+    }
+
+    #[test]
+    fn nonblocking_rel_guard_cold_miss_and_bench() {
+        let _lock = REL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_rel_cache_for_test();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("bp-md-nb-test-{}-{nonce}", std::process::id()));
+        for i in 0..25 {
+            let sub = dir.join(format!("sub_{i:02}/nested/leaf"));
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join("f.txt"), "x").unwrap();
+        }
+        let board_dir = dir.join("boards/amp");
+        std::fs::create_dir_all(&board_dir).unwrap();
+        std::fs::write(board_dir.join("amp.kicad_pcb"), "(kicad_pcb)").unwrap();
+        let root_str = dir.to_string_lossy().to_string();
+        let roots = [root_str.as_str()];
+
+        // Measure synchronous cold walk baseline
+        let t_sync = std::time::Instant::now();
+        assert!(rel_exists_in_roots_cached(&roots, "amp.kicad_pcb"));
+        let sync_us = t_sync.elapsed().as_micros() as f64;
+
+        // Clear cache and measure NonblockingRelGuard cold miss
+        clear_rel_cache_for_test();
+        let v0 = rel_cache_version();
+        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fired2 = std::sync::Arc::clone(&fired);
+        let t_nb = std::time::Instant::now();
+        let cold = {
+            let _g = NonblockingRelGuard::enter_with(std::sync::Arc::new(move || {
+                fired2.store(true, std::sync::atomic::Ordering::SeqCst);
+            }));
+            rel_exists_in_roots_cached(&roots, "amp.kicad_pcb")
+        };
+        let nb_us = t_nb.elapsed().as_micros() as f64;
+        assert!(!cold, "cold miss under NonblockingRelGuard must return false immediately");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !fired.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "background rel warm never fired callback");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(rel_cache_version() > v0, "finding file in background must bump rel_cache_version");
+        assert!(rel_exists_in_roots_cached(&roots, "amp.kicad_pcb"));
+
+        eprintln!(
+            "PERF_REL_COLD_MISS (25 subdirs + nested kicad_pcb): sync_walk={sync_us:.1}us -> nonblocking_miss={nb_us:.1}us ({:.1}x)",
+            sync_us / nb_us.max(0.1)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

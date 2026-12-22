@@ -266,7 +266,9 @@ pub async fn forget(hub: &Arc<Hub>, machine: &str) {
     let machine = machine.trim();
     let live = crate::net::start::peering().map_or(false, |p| p.table.with(|t| t.live().iter().any(|r| r.name == machine)));
     if machine.is_empty() || live { return }
-    received().lock().unwrap().remove(machine);
+    if received().lock().unwrap().remove(machine).is_some() {
+        RECEIVED_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     put_cache().lock().unwrap().remove(&(hub.cfg.home.clone(), machine.to_string()));
     let mut ix = index(hub).await;
     if ix.iter().any(|m| m == machine) {
@@ -285,6 +287,91 @@ pub async fn all(hub: &Hub) -> Vec<Value> {
 /// Rows a linked machine sent this hub (every hub sends its rows to each linked machine too, not only to the home): its origins and keys
 /// reach this hub even when this hub cannot call it (one-direction pairing, a machine behind a tunnel). Kept in memory, by machine.
 fn received() -> &'static Mutex<HashMap<String, Value>> { static R: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new(); R.get_or_init(Default::default) }
+static RECEIVED_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct HomeGetMemo {
+    link: String,
+    machine: String,
+    code: u16,
+    body_len: usize,
+    body_hash: u64,
+    received_gen: u64,
+    base_digest: String,
+    had_self: bool,
+}
+
+fn home_get_memo() -> &'static Mutex<Option<HomeGetMemo>> {
+    static M: OnceLock<Mutex<Option<HomeGetMemo>>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+#[inline]
+fn hash_body(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.as_bytes().hash(&mut h);
+    h.finish()
+}
+
+/// Apply a `registry.get` response from `link` to `cached`, skipping `serde_json::from_str`,
+/// `with_received`, `merge`, and `set_cached` when `(link, machine, code, body, received_gen, base_digest)`
+/// are unchanged from the previous tick. Returns `true` when skipped via memoization.
+fn apply_home_get(
+    link: &str,
+    machine: &str,
+    code: u16,
+    text: &str,
+    base_rows: &Value,
+    base_digest: &str,
+    now: u64,
+) -> bool {
+    let body_len = text.len();
+    let body_hash = hash_body(text);
+    let rgen = RECEIVED_GEN.load(std::sync::atomic::Ordering::Relaxed);
+    {
+        let g = home_get_memo().lock().unwrap();
+        if let Some(m) = g.as_ref() {
+            if m.link == link
+                && m.machine == machine
+                && m.code == code
+                && m.body_len == body_len
+                && m.body_hash == body_hash
+                && m.received_gen == rgen
+                && m.base_digest == base_digest
+                && (m.had_self || !received().lock().unwrap().contains_key(machine))
+            {
+                return true;
+            }
+        }
+    }
+    let mut v: Vec<Value> = if code == 200 {
+        serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(|v| v["ok"] == true)
+            .and_then(|v| v["machines"].as_array().cloned())
+            .unwrap_or_default()
+    } else {
+        vec![]
+    };
+    let had_self = v.iter().any(|r| r["machine"].as_str() == Some(machine));
+    if !had_self {
+        let mut rows = base_rows.clone();
+        rows["seen"] = json!(now);
+        v.push(rows);
+    }
+    set_cached(merge(&with_received(v)));
+    *home_get_memo().lock().unwrap() = Some(HomeGetMemo {
+        link: link.to_string(),
+        machine: machine.to_string(),
+        code,
+        body_len,
+        body_hash,
+        received_gen: rgen,
+        base_digest: base_digest.to_string(),
+        had_self,
+    });
+    false
+}
 /// Every machine's rows this hub knows: `base` (the home's list, or its own store), then what linked machines sent (newer `seen` wins).
 fn with_received(mut base: Vec<Value>) -> Vec<Value> {
     for (m, r) in received().lock().unwrap().iter() {
@@ -316,6 +403,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             if machine.is_empty() { return json!({"ok":false,"error":"machine"}) }
             let orig_changed = hub.mirrors().origins_from_rows(link, rows);
             received().lock().unwrap().insert(machine, rows.clone());
+            RECEIVED_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             // (kept in the log only where the uberbot lives: it moves with home.move; elsewhere it is a copy, refreshed as it comes)
             let r = if !crate::net::homemove::uber(hub).await.is_empty() { put_with_digest(hub, rows, verified_digest).await } else { Ok(()) };
             let reg_changed = set_cached(merge(&with_received(all(hub).await)));
@@ -542,13 +630,7 @@ pub async fn tick(hub: &Arc<Hub>, machine: &str) {
             };
             {
                 prof!("net.registry.tick");
-                let mut v: Vec<Value> = if code == 200 { serde_json::from_str::<Value>(&text).ok().filter(|v| v["ok"] == true).and_then(|v| v["machines"].as_array().cloned()).unwrap_or_default() } else { vec![] };
-                if !v.iter().any(|r| r["machine"].as_str() == Some(machine)) {
-                    let mut rows = (*base_rows).clone();
-                    rows["seen"] = json!(now);
-                    v.push(rows);
-                }
-                set_cached(merge(&with_received(v)));
+                apply_home_get(link, machine, code, &text, &base_rows, &digest, now);
             }
         }
     }
@@ -1049,5 +1131,64 @@ mod tests {
         let cached_ns = t0.elapsed().as_nanos() as f64 / iters as f64;
         eprintln!("bench_registry_put_cached_hit: {:.0}ns ({:.3}us) per call", cached_ns, cached_ns / 1000.0);
         drop(dir);
+    }
+
+    #[test]
+    fn perf_apply_home_get_memoization() {
+        *home_get_memo().lock().unwrap() = None;
+        let machines: Vec<Value> = ["box-a", "box-b", "box-c"].iter().map(|m| {
+            let projects: Vec<Value> = (0..100).map(|p| json!({
+                "key": format!("github.com/org/repo-{p:03}"),
+                "name": format!("Repo {p}"),
+                "origin": format!("github.com/org/repo-{p:03}"),
+                "id": format!("p-{p:03}"),
+                "folder": format!("/home/user/repo-{p:03}"),
+            })).collect();
+            let threads: Vec<Value> = (0..300).map(|t| json!({
+                "key": format!("github.com/org/repo-{:03}", t % 100),
+                "id": format!("t-{m}-{t:03}"),
+                "title": format!("Thread {t} on {m}"),
+                "status": if t % 5 == 0 { "running" } else { "idle" },
+                "activity": 1_700_000_000u64 + t as u64,
+                "pinned": t < 3,
+            })).collect();
+            json!({"machine": m, "seen": 1_700_000_500u64, "projects": projects, "threads": threads})
+        }).collect();
+        let body = json!({"ok": true, "machines": machines}).to_string();
+        let base_rows = machines[0].clone();
+        let digest = "digest-v1";
+
+        // 1. Cold call parses & updates cached; second identical call skips via memo.
+        assert!(!apply_home_get("link-home", "box-a", 200, &body, &base_rows, digest, 1_700_000_600));
+        assert!(apply_home_get("link-home", "box-a", 200, &body, &base_rows, digest, 1_700_000_660));
+        let snap1 = cached();
+        assert_eq!(snap1.len(), 100);
+
+        // 2. Bumping RECEIVED_GEN or changing digest invalidates memo and re-parses.
+        RECEIVED_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(!apply_home_get("link-home", "box-a", 200, &body, &base_rows, digest, 1_700_000_720));
+        assert!(apply_home_get("link-home", "box-a", 200, &body, &base_rows, digest, 1_700_000_780));
+        assert!(!apply_home_get("link-home", "box-a", 200, &body, &base_rows, "digest-v2", 1_700_000_840));
+
+        // 3. Benchmark: uncached parse+merge vs memoized unchanged tick
+        let iters = 50u32;
+        let t_uncached = std::time::Instant::now();
+        for _ in 0..iters {
+            *home_get_memo().lock().unwrap() = None;
+            assert!(!apply_home_get("link-home", "box-a", 200, &body, &base_rows, "digest-v2", 1_700_000_900));
+        }
+        let uncached_us = t_uncached.elapsed().as_micros() as f64 / f64::from(iters);
+
+        let memo_iters = 500u32;
+        let t_memo = std::time::Instant::now();
+        for _ in 0..memo_iters {
+            assert!(apply_home_get("link-home", "box-a", 200, &body, &base_rows, "digest-v2", 1_700_000_960));
+        }
+        let memo_us = t_memo.elapsed().as_micros() as f64 / f64::from(memo_iters);
+        eprintln!(
+            "PERF_REGISTRY_HOME_GET (3 machines, 300 projects, 900 threads, {} KB JSON): uncached_parse_merge={uncached_us:.1}us -> memo_skip={memo_us:.1}us ({:.1}x)",
+            body.len() / 1024,
+            uncached_us / memo_us.max(0.1)
+        );
     }
 }

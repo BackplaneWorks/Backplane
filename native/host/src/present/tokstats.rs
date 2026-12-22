@@ -127,6 +127,7 @@ pub fn model_nice(model: &str) -> (String, String) {
     let (base, tag) = match m.find('[') { Some(i) => (&m[..i], m[i + 1..].trim_end_matches(']')), None => (m, "") };
     (if base.is_empty() || base == "default" { "Default model".into() } else { super::keys::model_short(base) }, tag.to_uppercase())
 }
+pub(crate) fn ago_str(now: u64, at: u64) -> String { ago(now, at) }
 fn ago(now: u64, at: u64) -> String { let s = now.saturating_sub(at); match s { 0..=89 => "just now".into(), 90..=5399 => format!("{} min ago", (s + 30) / 60), 5400..=129_599 => format!("{} h ago", (s + 1800) / 3600), _ => { let d = (s + 43_200) / 86_400; format!("{d} day{} ago", if d == 1 { "" } else { "s" }) } } }
 /// Use.money: the panel's cost, to the cent from 10 cents (the exact figure is in its tip), else as `usd`
 pub fn money(c: u64) -> String { if c >= 100_000_000 { let cents = c.saturating_add(5_000_000) / 10_000_000; format!("${}.{:02}", num(cents / 100), cents % 100) } else { usd(c) } }
@@ -297,13 +298,34 @@ fn parts_of(i: u64, r: u64, w: u64, o: u64, kn: &str) -> Value {
     let p = |key: &str, label: &str, n: u64, k: char| json!({"key": key, "label": label, "short": if kn.is_empty() || kn.contains(k) { human(n) } else { "—".into() }, "exact": format!("{} tokens", num(n)), "frac": n as f64 / all});
     json!([p("input", "Input", i, 'i'), p("cread", "Cache read", r, 'r'), p("cwrite", "Cache write", w, 'w'), p("output", "Output", o, 'o')])
 }
+/// Build the `"This turn so far"` entry for a running turn's `turn.live.*` reading (`None` when zero tokens).
+pub(crate) fn live_turn_json(live: &str) -> Option<Value> {
+    let lv = [part(live, 0), part(live, 1), part(live, 2), part(live, 3)];
+    let sum = lv[0] + lv[1] + lv[2] + lv[3];
+    if sum == 0 { return None; }
+    let cost = match live.split('/').nth(4).filter(|c| !c.is_empty()) {
+        Some(_) => format!("~{}", money(part(live, 4))),
+        None => String::new(),
+    };
+    Some(json!({
+        "title": "This turn so far",
+        "live": true,
+        "parts": parts_of(lv[0], lv[1], lv[2], lv[3], ""),
+        "total": human(sum),
+        "totalTip": format!("{} tokens", num(sum)),
+        "cost": cost,
+        "costTip": if cost.is_empty() { "Priced when the turn ends".to_string() } else { "An estimate at this session's rate for the model, until the turn's result prices it".into() },
+        "meta": "",
+    }))
+}
+
 /// The Context panel (the composer's token chip opens it): a picture of the thread's numbers for the client to draw as it is. `kind` "thread" or "bot";
 /// `ctx` the context meter (null when the provider has not said); `turns` this turn so far and the last one, each split four ways; `totals` the thread's
 /// (and its day's) tokens and cost with a sparkline of its last turns; for a bot, `session` and `feeds` (what each turn starts with) and `lanes` (what ran beside
 /// the chat today, each with its account); `actions` what the panel offers. Words with an exact figure carry it in `tip`.
 pub fn usage(x: &In) -> Value {
     let (used, window) = (part(x.usage, 0), part(x.usage, 1));
-    let last_model = x.last.split('/').skip(8).collect::<Vec<_>>().join("/");
+    let last_model = if x.last.is_empty() { String::new() } else { x.last.split('/').skip(8).collect::<Vec<_>>().join("/") };
     let (name, tag) = model_nice(if x.model.is_empty() && !last_model.is_empty() { &last_model } else { x.model });
     let win_words = if window > 0 { format!("{} context", human(window)) } else if !tag.is_empty() { format!("{tag} context") } else { String::new() };
     let ctx = if used == 0 { Value::Null } else if window == 0 {
@@ -317,11 +339,10 @@ pub fn usage(x: &In) -> Value {
     let ctx_note = if used > 0 { String::new() } else if x.provider == "claude" { "No reading yet: the first turn's result reports it.".into() } else { format!("{} does not report its context.", x.provider) };
     // this turn so far, then the last one
     let mut turns = vec![];
-    let lv = [part(x.live, 0), part(x.live, 1), part(x.live, 2), part(x.live, 3)];
-    if x.running && lv.iter().sum::<u64>() > 0 {
-        let cost = match x.live.split('/').nth(4).filter(|c| !c.is_empty()) { Some(_) => format!("~{}", money(part(x.live, 4))), None => String::new() };
-        turns.push(json!({"title": "This turn so far", "live": true, "parts": parts_of(lv[0], lv[1], lv[2], lv[3], ""), "total": human(lv.iter().sum()), "totalTip": format!("{} tokens", num(lv.iter().sum())),
-            "cost": cost, "costTip": if cost.is_empty() { "Priced when the turn ends".to_string() } else { "An estimate at this session's rate for the model, until the turn's result prices it".into() }, "meta": ""}));
+    if x.running {
+        if let Some(lt) = live_turn_json(x.live) {
+            turns.push(lt);
+        }
     }
     if !x.last.is_empty() {
         let kn = x.last.split('/').nth(7).unwrap_or("");

@@ -528,7 +528,8 @@ fn binding_quota_window(
     now_s: u64,
     kbuf: &mut String,
 ) -> (Option<u64>, String, String) {
-    binding_quota_window_with_inv(st, id, provider, raw_model, now_s, kbuf, None)
+    let (l, w, r, _) = binding_quota_window_with_inv(st, id, provider, raw_model, now_s, kbuf, None);
+    (l, w, r)
 }
 fn binding_quota_window_with_inv(
     st: &State,
@@ -538,7 +539,7 @@ fn binding_quota_window_with_inv(
     now_s: u64,
     kbuf: &mut String,
     pre_inv: Option<&Value>,
-) -> (Option<u64>, String, String) {
+) -> (Option<u64>, String, String, u64) {
     kbuf.clear();
     kbuf.push_str("account.thread.");
     kbuf.push_str(id);
@@ -573,19 +574,20 @@ fn binding_quota_window_with_inv(
         }
     };
     if !assume_provider_ok && snap["provider"].as_str().is_some_and(|p| p != provider) {
-        return (None, String::new(), String::new());
+        return (None, String::new(), String::new(), u64::MAX);
     }
     let Some(windows) = snap["windows"].as_array() else {
-        return (None, String::new(), String::new());
+        return (None, String::new(), String::new(), u64::MAX);
     };
     if windows.is_empty() {
-        return (None, String::new(), String::new());
+        return (None, String::new(), String::new(), u64::MAX);
     }
     let info = crate::agents::speed::info_now_arc();
     let info_ref = info.is_object().then_some(info.as_ref());
     let model = crate::settings::models::sanitize_model(provider, raw_model, info_ref);
     let ml = model.to_lowercase();
     let mut best: Option<(u64, &Value, Option<u64>)> = None;
+    let mut next_reset: u64 = u64::MAX;
     for w in windows {
         let reset = reset_at(w);
         if reset.is_some_and(|r| r <= now_s) {
@@ -597,13 +599,16 @@ fn binding_quota_window_with_inv(
         if !applies_to(w, provider, &ml) {
             continue;
         }
+        if let Some(r) = reset {
+            next_reset = next_reset.min(r);
+        }
         let left = ((1000.0 - used) / 10.0).floor() as u64;
         if best.is_none_or(|(best_left, _, _)| left < best_left) {
             best = Some((left, w, reset));
         }
     }
     let Some((left, w, reset)) = best else {
-        return (None, String::new(), String::new());
+        return (None, String::new(), String::new(), next_reset);
     };
     let scope = w["scope"].as_str().unwrap_or("");
     let mins = w["duration_minutes"]
@@ -634,7 +639,7 @@ fn binding_quota_window_with_inv(
         }
         None => String::new(),
     };
-    (Some(left), label, resets)
+    (Some(left), label, resets, next_reset)
 }
 /// `combo_of` reusing an already-parsed models info, allowance snapshot, inventory, and timezone when available.
 fn combo_of_with_info(st: &State, id: &str, now_s: u64, info: Option<&Value>, pre_snap: Option<&Value>, inv: Option<&Value>, pre_zone: Option<&super::tz::Rule>) -> Value {
@@ -953,17 +958,163 @@ fn tokstats_ago_next_change(now: u64, at: u64) -> u64 {
     }
 }
 
+struct UsageAgoPatchMeta {
+    /// Non-live `"Last turn"` meta prefix (before `" · <ago>"`) and its `at` timestamp.
+    last_turn: Option<(String, u64)>,
+    /// Per-bar `(tip_prefix, at)` for `totals[0]["sparkBars"]`.
+    spark_bars: Vec<(String, u64)>,
+    /// Bot session `began` timestamp (0 if none).
+    bot_began: u64,
+    /// Bot session `(handed_at, why)` if `handed > 0`.
+    bot_handed: Option<(u64, String)>,
+}
+
+impl UsageAgoPatchMeta {
+    fn compute_valid_until(&self, now: u64) -> u64 {
+        if now == 0 {
+            return 1;
+        }
+        let mut vu = (now / 86_400 + 1).saturating_mul(86_400);
+        let cap = |vu: &mut u64, at: u64| {
+            if at > 0 {
+                let nc = tokstats_ago_next_change(now, at);
+                if nc > now && nc < *vu { *vu = nc; }
+            }
+        };
+        if let Some((_, at)) = &self.last_turn {
+            cap(&mut vu, *at);
+        }
+        for &(_, at) in &self.spark_bars {
+            cap(&mut vu, at);
+        }
+        cap(&mut vu, self.bot_began);
+        if let Some((at, _)) = &self.bot_handed {
+            cap(&mut vu, *at);
+        }
+        vu.max(now.saturating_add(1))
+    }
+
+    fn patch_in_place(&self, usage: &mut Value, now: u64) {
+        use super::tokstats as ts;
+        if let Some((prefix, at)) = &self.last_turn {
+            if let Some(turns) = usage.get_mut("turns").and_then(Value::as_array_mut) {
+                if let Some(t) = turns.iter_mut().find(|t| t.get("live").and_then(Value::as_bool) == Some(false)) {
+                    let age = ts::ago_str(now, *at);
+                    let mut m = String::with_capacity(prefix.len() + 5 + age.len());
+                    m.push_str(prefix);
+                    m.push_str(" · ");
+                    m.push_str(&age);
+                    t["meta"] = Value::String(m);
+                }
+            }
+        }
+        if !self.spark_bars.is_empty() {
+            if let Some(bars) = usage
+                .get_mut("totals")
+                .and_then(Value::as_array_mut)
+                .and_then(|a| a.first_mut())
+                .and_then(|t0| t0.get_mut("sparkBars"))
+                .and_then(Value::as_array_mut)
+            {
+                for (bar, (tip_prefix, at)) in bars.iter_mut().zip(self.spark_bars.iter()) {
+                    if *at > 0 && now > 0 {
+                        let age = ts::ago_str(now, *at);
+                        let mut tip = String::with_capacity(tip_prefix.len() + 5 + age.len());
+                        tip.push_str(tip_prefix);
+                        tip.push_str(" · ");
+                        tip.push_str(&age);
+                        bar["age"] = Value::String(age);
+                        bar["tip"] = Value::String(tip);
+                    }
+                }
+            }
+        }
+        if self.bot_began > 0 || self.bot_handed.is_some() {
+            if let Some(sess) = usage.get_mut("session").and_then(Value::as_array_mut) {
+                for row in sess.iter_mut() {
+                    match row.get("label").and_then(Value::as_str) {
+                        Some("Session") if self.bot_began > 0 => {
+                            row["value"] = Value::String(format!("since {}", ts::ago_str(now, self.bot_began)));
+                        }
+                        Some("Last handover") => {
+                            if let Some((at, why)) = &self.bot_handed {
+                                row["value"] = Value::String(format!("{why} · {}", ts::ago_str(now, *at)));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct UsageCacheEntry {
     st_ptr: usize,
     state_id: u64,
     usage_global_rev: u64,
     usage_acct_rev: u64,
     usage_thread_rev: u64,
+    usage_kids_global_rev: u64,
+    usage_kids_rev: u64,
     id: String,
+    day_num: u64,
+    next_quota_reset: u64,
+    built_now_gt_zero: bool,
+    was_running: bool,
+    is_bot: bool,
+    nonlive_fp: u64,
+    chip_tv_sum: String,
+    self_mix: String,
+    kid_mix: String,
+    ago_meta: UsageAgoPatchMeta,
     valid_from: u64,
     valid_until: u64,
     usage: Value,
     chip: String,
+}
+
+fn hash_nonlive_inputs(
+    provider: &str,
+    model: &str,
+    running: bool,
+    usage_s: &str,
+    last_s: &str,
+    self_tv: &str,
+    self_mix: &str,
+    speed_s: &str,
+    tier_s: &str,
+    models_s: &str,
+    ring_s: &str,
+    today_s: &str,
+    effort_s: &str,
+    began: u64,
+    handed: u64,
+    why: &str,
+    last_dur_ms: u64,
+    budget_thread_s: &str,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    provider.hash(&mut h);
+    model.hash(&mut h);
+    running.hash(&mut h);
+    usage_s.hash(&mut h);
+    last_s.hash(&mut h);
+    self_tv.hash(&mut h);
+    self_mix.hash(&mut h);
+    speed_s.hash(&mut h);
+    tier_s.hash(&mut h);
+    models_s.hash(&mut h);
+    ring_s.hash(&mut h);
+    today_s.hash(&mut h);
+    effort_s.hash(&mut h);
+    began.hash(&mut h);
+    handed.hash(&mut h);
+    why.hash(&mut h);
+    last_dur_ms.hash(&mut h);
+    budget_thread_s.hash(&mut h);
+    h.finish()
 }
 
 static USAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<UsageCacheEntry>>> =
@@ -1132,6 +1283,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     let bot_id = st.pebble.bot_of_thread(id);
     let usage_acct_rev = if bot_id.is_some() { st.usage_acct_rev } else { 0 };
     let usage_thread_rev = st.usage_thread_rev(id);
+    let day_num = now / 86_400;
     if let Ok(mut cache) = USAGE_CACHE.lock() {
         if let Some(pos) = cache.iter().position(|e| {
             e.st_ptr == st_ptr
@@ -1140,16 +1292,24 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
                 && e.usage_acct_rev == usage_acct_rev
                 && e.usage_thread_rev == usage_thread_rev
                 && e.id == id
-                && now >= e.valid_from
-                && now < e.valid_until
         }) {
             let last = cache.len() - 1;
             if pos != last {
                 let e = cache.remove(pos);
                 cache.push(e);
             }
-            let hit = cache.last().unwrap();
-            return (hit.usage.clone(), hit.chip.clone());
+            let hit = cache.last_mut().unwrap();
+            if now >= hit.valid_from && now < hit.valid_until {
+                return (hit.usage.clone(), hit.chip.clone());
+            }
+            // Fast in-place `ago`-only patch when only relative timestamps crossed a minute/hour/day
+            // boundary while UTC day and quota window resets are unchanged.
+            if now > 0 && hit.built_now_gt_zero && day_num == hit.day_num && now < hit.next_quota_reset {
+                hit.ago_meta.patch_in_place(&mut hit.usage, now);
+                hit.valid_from = now;
+                hit.valid_until = hit.ago_meta.compute_valid_until(now);
+                return (hit.usage.clone(), hit.chip.clone());
+            }
         }
     }
     let mut kbuf = String::with_capacity(64);
@@ -1169,6 +1329,99 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         tok_owned = format!("tok.{tok_ep}{tok_rc}.");
         tok_owned.as_str()
     };
+    let running = t.turn == crate::state::Turn::Running;
+    let lv = live(st, id);
+    let sess_ref = st.ext.sess.get(id);
+    let sess_began = sess_ref.map_or(0, |s| s.began);
+    let sess_handed = sess_ref.map_or(0, |s| s.handed);
+    let sess_why = sess_ref.map_or("", |s| s.why.as_str());
+    let last_dur_ms = st.ext.last_dur_ms.get(id).copied().unwrap_or(0);
+    let usage_s = get_p(&mut kbuf, "usage.", id);
+    let mut tok_t_buf = String::with_capacity(tok.len() + 2 + id.len());
+    tok_t_buf.push_str(tok); tok_t_buf.push_str("t."); tok_t_buf.push_str(id);
+    let self_tv = get_s(&tok_t_buf);
+    let mut tok_tm_buf = String::with_capacity(tok.len() + 3 + id.len());
+    tok_tm_buf.push_str(tok); tok_tm_buf.push_str("tm."); tok_tm_buf.push_str(id);
+    let self_mix = get_s(&tok_tm_buf);
+    let last_s = get_p(&mut kbuf, "turn.last.", id);
+    let speed_s = get_p(&mut kbuf, "turn.speed.", id);
+    let tier_s = get_p(&mut kbuf, "turn.tier.", id);
+    let models_s = get_p(&mut kbuf, "turn.models.", id);
+    let mut tok_tr_buf = String::with_capacity(tok.len() + 3 + id.len());
+    tok_tr_buf.push_str(tok); tok_tr_buf.push_str("tr."); tok_tr_buf.push_str(id);
+    let ring_s = get_s(&tok_tr_buf);
+    let mut tok_td_buf = String::with_capacity(tok.len() + 3 + id.len());
+    tok_td_buf.push_str(tok); tok_td_buf.push_str("td."); tok_td_buf.push_str(id);
+    let today_s = get_s(&tok_td_buf);
+    let effort_s = get_p(&mut kbuf, "effort.", id);
+    let budget_on = crate::agents::budget::enabled(get_s(crate::agents::budget::ENABLED_KEY));
+    let budget_thread_s = if budget_on {
+        get_p(&mut kbuf, "budget.thread.", id)
+    } else {
+        ""
+    };
+    let nonlive_fp = hash_nonlive_inputs(
+        &t.provider, &t.model, running, usage_s, last_s, self_tv, self_mix,
+        speed_s, tier_s, models_s, ring_s, today_s, effort_s,
+        sess_began, sess_handed, sess_why, last_dur_ms, budget_thread_s,
+    );
+    let usage_kids_global_rev = st.usage_kids_global_rev;
+    let usage_kids_rev = st.usage_kids_rev(id);
+
+    // Fast in-place `turn.live.<id>` streaming patch: when only `turn.live.<id>` (and optionally `ago`)
+    // changed on a running non-bot thread, patch `turns[0]` and recompute `chip` without rebuilding
+    // `modelRoles`, `totals`, `sparkBars`, `binding_quota_window`, `efficiency`, or `insights`.
+    if running && bot_id.is_none() && now > 0 {
+        if let Ok(mut cache) = USAGE_CACHE.lock() {
+            if let Some(pos) = cache.iter().position(|e| {
+                e.st_ptr == st_ptr
+                    && e.state_id == state_id
+                    && e.usage_global_rev == usage_global_rev
+                    && e.usage_acct_rev == usage_acct_rev
+                    && e.usage_kids_global_rev == usage_kids_global_rev
+                    && e.usage_kids_rev == usage_kids_rev
+                    && e.id == id
+                    && !e.is_bot
+                    && e.was_running
+                    && e.built_now_gt_zero
+                    && e.day_num == day_num
+                    && now < e.next_quota_reset
+                    && e.nonlive_fp == nonlive_fp
+            }) {
+                let last = cache.len() - 1;
+                if pos != last {
+                    let e = cache.remove(pos);
+                    cache.push(e);
+                }
+                let hit = cache.last_mut().unwrap();
+                if let Some(turns) = hit.usage.get_mut("turns").and_then(Value::as_array_mut) {
+                    let has_live = turns.first().and_then(|v| v.get("live")).and_then(Value::as_bool) == Some(true);
+                    match (has_live, ts::live_turn_json(&lv)) {
+                        (true, Some(lt)) => turns[0] = lt,
+                        (false, Some(lt)) => turns.insert(0, lt),
+                        (true, None) => { turns.remove(0); }
+                        (false, None) => {}
+                    }
+                }
+                if now < hit.valid_from || now >= hit.valid_until {
+                    hit.ago_meta.patch_in_place(&mut hit.usage, now);
+                    hit.valid_from = now;
+                    hit.valid_until = hit.ago_meta.compute_valid_until(now);
+                }
+                let chip = if hit.kid_mix.is_empty() {
+                    ts::chip_with_prices_mixes(usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str()], Some(&crate::agents::prices::estimate))
+                } else if hit.self_mix.is_empty() {
+                    ts::chip_with_prices_mixes(usage_s, &hit.chip_tv_sum, &lv, &[hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
+                } else {
+                    ts::chip_with_prices_mixes(usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str(), hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
+                };
+                hit.usage_thread_rev = usage_thread_rev;
+                hit.chip = chip;
+                return (hit.usage.clone(), hit.chip.clone());
+            }
+        }
+    }
+
     let mut bot_inv_parsed: Option<Arc<Value>> = None;
     let bot = bot_id.map(|b| {
         let uber = get_s("uber.bot") == b;
@@ -1192,15 +1445,6 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             .collect();
         ts::Bot { name: st.bots_nav.get(b).map(|n| n.name.clone()).unwrap_or_default(), uber, routines_filed: uber || get_s("mail.on") == "on", mems, waiting, lanes, role_mix }
     });
-    let lv = live(st, id); let sess = st.ext.sess.get(id).cloned().unwrap_or_default();
-    let last_dur_ms = st.ext.last_dur_ms.get(id).copied().unwrap_or(0);
-    let usage_s = get_p(&mut kbuf, "usage.", id);
-    let mut tok_t_buf = String::with_capacity(tok.len() + 2 + id.len());
-    tok_t_buf.push_str(tok); tok_t_buf.push_str("t."); tok_t_buf.push_str(id);
-    let self_tv = get_s(&tok_t_buf);
-    let mut tok_tm_buf = String::with_capacity(tok.len() + 3 + id.len());
-    tok_tm_buf.push_str(tok); tok_tm_buf.push_str("tm."); tok_tm_buf.push_str(id);
-    let self_mix = get_s(&tok_tm_buf);
     let kid_rollup = cached_kid_rollup(st, id, tok);
     let (kid_tv_sum, kid_mix, kids_count, chip_tv_sum) = match kid_rollup {
         Some(r) if r.kids_count > 0 => {
@@ -1216,63 +1460,73 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     } else {
         ts::chip_with_prices_mixes(usage_s, &chip_tv_sum, &lv, &[self_mix, &kid_mix], Some(&crate::agents::prices::estimate))
     };
-    let last_s = get_p(&mut kbuf, "turn.last.", id);
-    let speed_s = get_p(&mut kbuf, "turn.speed.", id);
-    let tier_s = get_p(&mut kbuf, "turn.tier.", id);
-    let models_s = get_p(&mut kbuf, "turn.models.", id);
-    let mut tok_tr_buf = String::with_capacity(tok.len() + 3 + id.len());
-    tok_tr_buf.push_str(tok); tok_tr_buf.push_str("tr."); tok_tr_buf.push_str(id);
-    let ring_s = get_s(&tok_tr_buf);
-    let mut tok_td_buf = String::with_capacity(tok.len() + 3 + id.len());
-    tok_td_buf.push_str(tok); tok_td_buf.push_str("td."); tok_td_buf.push_str(id);
-    let today_s = get_s(&tok_td_buf);
     let day = crate::state::fam::day_of(now);
-    let (quota_left, quota_window, quota_reset) = binding_quota_window_with_inv(st, id, &t.provider, &t.model, now, &mut kbuf, bot_inv_parsed.as_deref());
+    let (quota_left, quota_window, quota_reset, next_quota_reset) = binding_quota_window_with_inv(st, id, &t.provider, &t.model, now, &mut kbuf, bot_inv_parsed.as_deref());
     let quota_stop_on = crate::agents::quota::parse_pct(get_s(crate::agents::quota::FIVE_HOUR_KEY)).ok().flatten().is_some()
         || crate::agents::quota::parse_pct(get_s(crate::agents::quota::WEEKLY_KEY)).ok().flatten().is_some();
-    let effort_s = get_p(&mut kbuf, "effort.", id);
     let x = ts::In { provider: &t.provider, model: &t.model, usage: usage_s, last: last_s, tv: self_tv, speed: speed_s, tier: tier_s,
         models: models_s, live: &lv, ring: ring_s, today: today_s, day: &day,
-        began: sess.began, handed: (sess.handed, &sess.why), now, running: t.turn == crate::state::Turn::Running, bot,
-        tasks: (kid_tv_sum, kids_count, kid_mix),
+        began: sess_began, handed: (sess_handed, sess_why), now, running, bot,
+        tasks: (kid_tv_sum, kids_count, kid_mix.clone()),
         mix: self_mix,
         last_dur_ms,
         price_fn: Some(&crate::agents::prices::estimate),
         effort: effort_s, quota_left, quota_window: &quota_window, quota_reset: &quota_reset, quota_stop_on };
     let mut out = ts::usage(&x);
     let spent_nano = ts::totals(self_tv).1;
-    let b = if crate::agents::budget::enabled(get_s(crate::agents::budget::ENABLED_KEY)) {
+    let b = if budget_on {
         crate::agents::budget::usage_summary(
             get_s(crate::agents::budget::DEFAULT_KEY),
-            st.settings.get(&crate::agents::budget::thread_key(id)).map(String::as_str).unwrap_or(""),
+            budget_thread_s,
             spent_nano,
         )
     } else { Value::Null };
     if !b.is_null() { out["budget"] = b; }
-    let valid_until = if now == 0 {
-        1
+    let last_at = last_s.split('/').nth(6).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let last_turn_meta = if last_at > 0 {
+        out.get("turns")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.iter().find(|t| t.get("live").and_then(Value::as_bool) == Some(false)))
+            .filter(|t| t.get("parts").and_then(Value::as_array).is_some_and(|p| !p.is_empty()))
+            .and_then(|t| t.get("meta").and_then(Value::as_str))
+            .and_then(|m| m.rsplit_once(" · "))
+            .map(|(prefix, _)| (prefix.to_string(), last_at))
     } else {
-        let mut vu = (now / 86_400 + 1).saturating_mul(86_400);
-        let cap = |vu: &mut u64, at: u64| {
-            if at > 0 {
-                let nc = tokstats_ago_next_change(now, at);
-                if nc > now && nc < *vu { *vu = nc; }
-            }
-        };
-        if let Some(at) = last_s.split('/').nth(6).and_then(|s| s.parse::<u64>().ok()) {
-            cap(&mut vu, at);
-        }
-        if !ring_s.is_empty() {
-            for tok_item in ring_s.split_whitespace() {
-                if let Some(at) = tok_item.split('/').nth(3).and_then(|s| s.parse::<u64>().ok()) {
-                    cap(&mut vu, at);
-                }
-            }
-        }
-        cap(&mut vu, sess.began);
-        cap(&mut vu, sess.handed);
-        vu.max(now.saturating_add(1))
+        None
     };
+    let spark_bars_meta: Vec<(String, u64)> = if !ring_s.is_empty() {
+        let ring_ats: Vec<u64> = ring_s.split(' ')
+            .filter(|s| !s.is_empty())
+            .map(|item| item.split('/').nth(3).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0))
+            .collect();
+        if let Some(bars) = out.get("totals")
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(|t0| t0.get("sparkBars"))
+            .and_then(Value::as_array)
+        {
+            bars.iter().zip(ring_ats.iter()).map(|(bar, &at)| {
+                let tip = bar.get("tip").and_then(Value::as_str).unwrap_or("");
+                let prefix = if at > 0 && now > 0 {
+                    tip.rsplit_once(" · ").map_or(tip, |(p, _)| p).to_string()
+                } else {
+                    tip.to_string()
+                };
+                (prefix, at)
+            }).collect()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+    let ago_meta = UsageAgoPatchMeta {
+        last_turn: last_turn_meta,
+        spark_bars: spark_bars_meta,
+        bot_began: if bot_id.is_some() { sess_began } else { 0 },
+        bot_handed: if bot_id.is_some() && sess_handed > 0 { Some((sess_handed, sess_why.to_string())) } else { None },
+    };
+    let valid_until = ago_meta.compute_valid_until(now).min(next_quota_reset.max(now.saturating_add(1)));
     if let Ok(mut cache) = USAGE_CACHE.lock() {
         cache.retain(|e| !(e.st_ptr == st_ptr && e.state_id == state_id && e.id == id));
         if cache.len() >= USAGE_CACHE_CAP {
@@ -1284,7 +1538,19 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             usage_global_rev,
             usage_acct_rev,
             usage_thread_rev,
+            usage_kids_global_rev,
+            usage_kids_rev,
             id: id.to_string(),
+            day_num,
+            next_quota_reset,
+            built_now_gt_zero: now > 0,
+            was_running: running,
+            is_bot: bot_id.is_some(),
+            nonlive_fp,
+            chip_tv_sum,
+            self_mix: self_mix.to_string(),
+            kid_mix,
+            ago_meta,
             valid_from: now,
             valid_until,
             usage: out.clone(),
@@ -2632,6 +2898,125 @@ mod tests {
         assert_eq!(binding_quota_window(&st, "t_bound", "claude", "claude-fable-5-1", now, &mut kbuf).1, "Fable weekly");
         assert_eq!(binding_quota_window(&st, "t_agy", "antigravity", "gemini-4-neon", now, &mut kbuf).0, Some(78));
         assert_eq!(binding_quota_window(&st, "t_none", "grok", "grok-4", now, &mut kbuf), (None, String::new(), String::new()));
+    }
+
+    #[test]
+    fn perf_usage_and_chip_12k_realistic_ago_live_hit() {
+        let now: u64 = 1_794_175_600;
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/home/user/p1","at":1}));
+        // Populate 12,000 threads & ~247,000 settings (matching live dev-profile scale)
+        for i in 0..12_000u64 {
+            let tid = format!("t{i:05}");
+            st.apply(&json!({"$":"ThreadCreated","id":tid,"project":"p1","title":format!("T {i}"),"at":100 + i}));
+            for j in 0..20u64 {
+                st.settings.insert(format!("k.{j:02}.{tid}"), "v".into());
+            }
+        }
+        // Lead thread with 67 delegated children, 30-turn staggered ring_s, allowance + inventory
+        st.apply(&json!({"$":"ThreadCreated","id":"lead","project":"p1","title":"Lead","at":100}));
+        st.apply(&json!({"$":"TurnChanged","thread":"lead","state":"running","at":now - 10}));
+        for c in 0..67u64 {
+            let cid = format!("kid-{c:02}");
+            st.apply(&json!({"$":"ThreadCreated","id":cid,"project":"p1","title":"Kid","at":200 + c}));
+            st.apply(&json!({"$":"TaskDelegated","task":format!("tk-{c}"),"parent":"lead","child":cid,"depth":1,"provider":"claude","model":"claude-opus-5-5","at":200 + c}));
+            st.settings.insert(format!("tok.t.{cid}"), "3/2000/15000/1000/800/0/120000000/3/3".into());
+            st.settings.insert(format!("tok.tm.{cid}"), "claude|claude-opus-5-5\t3/2000/15000/1000/800/0/120000000/3/3/0/0".into());
+        }
+        let ring: Vec<String> = (0..30u64).map(|k| {
+            let at = now - 3000 + k * 97; // staggered across different at % 60 boundaries
+            format!("{}/15000000/{}/{}/claude-opus-5-5", 12_000 + k * 500, 40_000 + k * 2000, at)
+        }).collect();
+        st.settings.insert("usage.lead".into(), "110000/200000".into());
+        st.settings.insert("tok.t.lead".into(), "30/50000/800000/40000/25000/0/2500000000/30/30".into());
+        st.settings.insert("tok.tm.lead".into(), "claude|claude-opus-5-5\t20/30000/500000/25000/15000/0/1800000000/20/20/0/0\nclaude|claude-sonnet-5-5\t10/20000/300000/15000/10000/0/700000000/10/10/0/0".into());
+        st.settings.insert("tok.tr.lead".into(), ring.join(" "));
+        st.settings.insert("turn.last.lead".into(), format!("1500/40000/2000/800/0/90000000/{}/irwotc/claude|claude-opus-5-5", now - 125));
+        st.settings.insert("turn.live.lead".into(), "400/12000/500/200/15000000".into());
+        st.settings.insert("allowance.claude".into(), json!({"provider":"claude","windows":[{"scope":"five_hour","used_percent":40.0,"resets_at":now + 3600}]}).to_string());
+        st.settings.insert("accounts.inventory".into(), json!({"profiles":[{"id":"p-1","provider":"claude","label":"alex@example.com"}]}).to_string());
+
+        let uncached = |st: &State, id: &str, ts: u64| -> (Value, String) {
+            USAGE_CACHE.lock().unwrap().clear();
+            usage_and_chip(st, id, ts)
+        };
+
+        // 1. Parity across 30 staggered `ago` ticks (crossing tokstats_ago_next_change boundaries)
+        USAGE_CACHE.lock().unwrap().clear();
+        let _ = usage_and_chip(&st, "lead", now);
+        for step in [30u64, 65, 120, 300, 1800, 3599] {
+            let ts = now + step;
+            let got = usage_and_chip(&st, "lead", ts);
+            let want = uncached(&st, "lead", ts);
+            assert_eq!(got, want, "ago-only patch parity mismatch at +{step}s");
+            // Re-prime cache for next step
+            let _ = usage_and_chip(&st, "lead", now);
+        }
+
+        // 2. Parity across `turn.live.lead` streaming ticks (bumping usage_thread_rev)
+        USAGE_CACHE.lock().unwrap().clear();
+        let _ = usage_and_chip(&st, "lead", now);
+        for k in 1..=5u64 {
+            st.apply(&json!({"$":"SettingSet","key":"turn.live.lead","value":format!("{}/{}/500/{}/{}", 400 + k * 100, 12000 + k * 1000, 200 + k * 50, 15000000 + k * 1000000),"at":now + k}));
+            let got = usage_and_chip(&st, "lead", now + k);
+            let want = uncached(&st, "lead", now + k);
+            assert_eq!(got, want, "turn.live streaming patch parity mismatch at tick {k}");
+            let _ = usage_and_chip(&st, "lead", now + k);
+        }
+
+        // 3. Parity across quota reset boundary & UTC day rollover (must full-rebuild, not stale-patch)
+        USAGE_CACHE.lock().unwrap().clear();
+        let _ = usage_and_chip(&st, "lead", now);
+        for ts in [now + 3600, now + 86_400] {
+            let got = usage_and_chip(&st, "lead", ts);
+            let want = uncached(&st, "lead", ts);
+            assert_eq!(got, want, "boundary parity mismatch at ts={ts}");
+            let _ = usage_and_chip(&st, "lead", now);
+        }
+
+        // 4. Microbenchmarks (12k threads, 247k settings, 67 children, 30-turn ring)
+        let iters = 200u32;
+        let t_miss = std::time::Instant::now();
+        for i in 0..iters {
+            USAGE_CACHE.lock().unwrap().clear();
+            std::hint::black_box(usage_and_chip(&st, "lead", now + u64::from(i % 120)));
+        }
+        let miss_us = t_miss.elapsed().as_micros() as f64 / f64::from(iters);
+
+        // Ago-only ticks (every call crosses an ago boundary -> patches in place)
+        USAGE_CACHE.lock().unwrap().clear();
+        let _ = usage_and_chip(&st, "lead", now);
+        let t_ago = std::time::Instant::now();
+        for i in 0..iters {
+            std::hint::black_box(usage_and_chip(&st, "lead", now + u64::from((i % 2) * 65 + 1)));
+        }
+        let ago_us = t_ago.elapsed().as_micros() as f64 / f64::from(iters);
+
+        // turn.live streaming ticks
+        USAGE_CACHE.lock().unwrap().clear();
+        let _ = usage_and_chip(&st, "lead", now);
+        let t_live = std::time::Instant::now();
+        for i in 0..iters {
+            st.apply(&json!({"$":"SettingSet","key":"turn.live.lead","value":format!("{}/12000/500/200/15000000", 500 + i),"at":now + 1}));
+            std::hint::black_box(usage_and_chip(&st, "lead", now + 1));
+        }
+        let live_us = t_live.elapsed().as_micros() as f64 / f64::from(iters);
+
+        // Pure cache hit
+        let _ = usage_and_chip(&st, "lead", now + 1);
+        let t_hit = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(usage_and_chip(&st, "lead", now + 1));
+        }
+        let hit_us = t_hit.elapsed().as_micros() as f64 / f64::from(iters);
+
+        eprintln!(
+            "PERF_USAGE_12K (12k threads, {} settings, 67 kids, 30-turn ring): full_miss={miss_us:.1}us | ago_patch={ago_us:.1}us ({:.1}x) | live_patch={live_us:.1}us ({:.1}x) | hit={hit_us:.1}us ({:.1}x)",
+            st.settings.len(),
+            miss_us / ago_us.max(0.1),
+            miss_us / live_us.max(0.1),
+            miss_us / hit_us.max(0.1),
+        );
     }
 }
 
