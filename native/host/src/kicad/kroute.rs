@@ -39,6 +39,7 @@ pub enum Shape {
     /// centre, half sizes, KiCad's angle in degrees (counter-clockwise on screen, y down), the corners' radius
     Rect(P, f64, f64, f64, f64),
     Poly(Vec<P>),
+    Zone(std::sync::Arc<ZonePolygon>),
 }
 impl Shape {
     /// How far a point is from the copper (0 inside).
@@ -49,6 +50,7 @@ impl Shape {
             Shape::Rect(c, hx, hy, deg, r) => { let (s, co) = deg.to_radians().sin_cos(); let d = p.sub(*c);
                 let (lx, ly) = (d.0 * co - d.1 * s, d.0 * s + d.1 * co);
                 ((lx.abs() - (hx - r)).max(0.0).hypot((ly.abs() - (hy - r)).max(0.0)) - r).max(0.0) }
+            Shape::Zone(zone) => zone.dist(p),
             Shape::Poly(v) => if inside(v, p) { 0.0 } else { (0..v.len()).map(|i| seg_dist(p, v[i], v[(i + 1) % v.len()])).fold(f64::MAX, f64::min) },
         }
     }
@@ -57,6 +59,7 @@ impl Shape {
             Shape::Circle(c, r) => (c.0 - r, c.1 - r, c.0 + r, c.1 + r),
             Shape::Capsule(a, b, r) => (a.0.min(b.0) - r, a.1.min(b.1) - r, a.0.max(b.0) + r, a.1.max(b.1) + r),
             Shape::Rect(c, hx, hy, ..) => { let r = hx.hypot(*hy); (c.0 - r, c.1 - r, c.0 + r, c.1 + r) }
+            Shape::Zone(zone) => zone.bounds,
             Shape::Poly(v) => v.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))),
         }
     }
@@ -67,7 +70,7 @@ impl Shape {
     }
     /// The point a track joins it at, nearest to `p`: a pad's or via's centre, the nearest point of a track's centre line.
     pub fn anchor(&self, p: P) -> P {
-        match self { Shape::Circle(c, _) | Shape::Rect(c, ..) => *c, Shape::Capsule(a, b, _) => seg_near(p, *a, *b), Shape::Poly(_) => p }
+        match self { Shape::Circle(c, _) | Shape::Rect(c, ..) => *c, Shape::Capsule(a, b, _) => seg_near(p, *a, *b), Shape::Poly(_) | Shape::Zone(_) => p }
     }
     /// Points on its outline (and its centre), `step` apart at most: what a clearance check of shape against shape samples.
     pub fn samples(&self, step: f64) -> Vec<P> {
@@ -77,6 +80,9 @@ impl Shape {
             Shape::Circle(c, r) => { out.push(*c); for i in 0..16 { let a = i as f64 * std::f64::consts::PI / 8.0; out.push(P(c.0 + r * a.cos(), c.1 + r * a.sin())) } }
             Shape::Capsule(a, b, r) => { line(*a, *b, &mut out); for q in out.clone() { for i in 0..8 { let t = i as f64 * std::f64::consts::PI / 4.0; out.push(P(q.0 + r * t.cos(), q.1 + r * t.sin())) } } }
             Shape::Rect(c, ..) => { out.push(*c); let k = self.corners(); for i in 0..k.len() { line(k[i], k[(i + 1) % k.len()], &mut out) } }
+            Shape::Zone(zone) => for ring in &zone.rings {
+                for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) { line(*a, *b, &mut out) }
+            },
             Shape::Poly(v) => for i in 0..v.len() { line(v[i], v[(i + 1) % v.len()], &mut out) },
         }
         out
@@ -95,7 +101,9 @@ impl Shape {
         let (s, co) = deg.to_radians().sin_cos();
         let m = |p: P| { let d = p.sub(about); P(about.0 + d.0 * co + d.1 * s + by.0, about.1 - d.0 * s + d.1 * co + by.1) };
         match self { Shape::Circle(c, r) => Shape::Circle(m(*c), *r), Shape::Capsule(a, b, r) => Shape::Capsule(m(*a), m(*b), *r),
-            Shape::Rect(c, hx, hy, a, r) => Shape::Rect(m(*c), *hx, *hy, a + deg, *r), Shape::Poly(v) => Shape::Poly(v.iter().map(|p| m(*p)).collect()) }
+            Shape::Rect(c, hx, hy, a, r) => Shape::Rect(m(*c), *hx, *hy, a + deg, *r), Shape::Poly(v) => Shape::Poly(v.iter().map(|p| m(*p)).collect()),
+            Shape::Zone(zone) => Shape::Zone(ZonePolygon::new(
+                zone.rings.iter().map(|ring| ring.iter().copied().map(m).collect()).collect(), zone.margin)) }
     }
 }
 
@@ -126,7 +134,7 @@ pub struct Board {
     pub courtyards: Vec<(String, u64, Vec<P>)>,
 }
 fn copper_order(l: &str) -> i64 { match l { "F.Cu" => 0, "B.Cu" => 1000, _ => l.strip_prefix("In").and_then(|s| s.strip_suffix(".Cu")).and_then(|n| n.parse().ok()).unwrap_or(999) } }
-fn arc_pts(a: P, m: P, b: P, n: usize) -> Vec<P> {
+fn arc_pts(a: P, m: P, b: P, steps: impl FnOnce(f64, f64) -> usize) -> Vec<P> {
     // the circle through three points; a straight line when they are collinear
     let d = 2.0 * (a.0 * (m.1 - b.1) + m.0 * (b.1 - a.1) + b.0 * (a.1 - m.1));
     if d.abs() < 1e-9 { return vec![a, m, b] }
@@ -138,24 +146,78 @@ fn arc_pts(a: P, m: P, b: P, n: usize) -> Vec<P> {
     // go from a0 to a1 the way that passes am
     let ccw = norm(am - a0) < norm(a1 - a0);
     a1 = if ccw { a0 + norm(a1 - a0) } else { a0 - norm(a0 - a1) };
-    (0..=n).map(|i| { let t = a0 + (a1 - a0) * i as f64 / n as f64; P(c.0 + r * t.cos(), c.1 + r * t.sin()) }).collect()
+    let n = steps(r, (a1 - a0).abs());
+    let mut points = Vec::with_capacity(n + 1);
+    points.push(a);
+    for i in 1..n {
+        let t = a0 + (a1 - a0) * i as f64 / n as f64;
+        points.push(P(c.0 + r * t.cos(), c.1 + r * t.sin()));
+    }
+    points.push(b);
+    points
 }
 fn outline(shape: &Value) -> Vec<Vec<P>> {
     if shape["segment"].is_object() { vec![vec![pt(&shape["segment"]["start"]), pt(&shape["segment"]["end"])]] }
-    else if shape["arc"].is_object() { vec![arc_pts(pt(&shape["arc"]["start"]), pt(&shape["arc"]["mid"]), pt(&shape["arc"]["end"]), 12)] }
+    else if shape["arc"].is_object() { vec![arc_pts(pt(&shape["arc"]["start"]), pt(&shape["arc"]["mid"]), pt(&shape["arc"]["end"]), |_, _| 12)] }
     else if shape["rectangle"].is_object() { let (a, b) = (pt(&shape["rectangle"]["top_left"]), pt(&shape["rectangle"]["bottom_right"])); vec![vec![a, P(b.0, a.1), b, P(a.0, b.1), a]] }
     else if shape["circle"].is_object() { let (c, e) = (pt(&shape["circle"]["center"]), pt(&shape["circle"]["radius_point"])); let r = c.dist(e); vec![(0..=32).map(|i| { let t = i as f64 * std::f64::consts::TAU / 32.0; P(c.0 + r * t.cos(), c.1 + r * t.sin()) }).collect()] }
-    else { shape["polygon"]["polygons"].as_array().into_iter().flatten().map(|p| { let mut v = nodes(&p["outline"]); if let Some(f) = v.first().copied() { v.push(f) } v }).collect() }
+    else { shape["polygon"]["polygons"].as_array().into_iter().flatten().map(|p| { let mut v = nodes(&p["outline"]).0; if let Some(f) = v.first().copied() { v.push(f) } v }).collect() }
 }
-fn nodes(line: &Value) -> Vec<P> {
+/// Return the ring and a bound on its chord error in mm. For a segment
+/// subtending t radians, sagitta = r * (1 - cos(t/2)) <= r * t² / 8.
+/// Retain the actual bound even if a very large arc reaches the segment cap.
+fn nodes(line: &Value) -> (Vec<P>, f64) {
+    const TOLERANCE: f64 = 0.001;
+    let mut margin = 0.0_f64;
     let mut points = Vec::new();
     for node in line["nodes"].as_array().into_iter().flatten() {
         if node["point"].is_object() { points.push(pt(&node["point"])) }
         else if let Some(arc) = node.get("arc") {
-            points.extend(arc_pts(pt(&arc["start"]), pt(&arc["mid"]), pt(&arc["end"]), 32));
+            points.extend(arc_pts(pt(&arc["start"]), pt(&arc["mid"]), pt(&arc["end"]), |r, sweep| {
+                let n = (sweep * (r / (8.0 * TOLERANCE)).sqrt()).ceil().clamp(4.0, 4096.0);
+                margin = margin.max(r * (sweep / n).powi(2) / 8.0);
+                n as usize
+            }));
         }
     }
-    points
+    (points, margin)
+}
+
+/// Shared by filled pours and rule areas. The first ring is the outer boundary.
+#[derive(Clone, Debug)]
+pub struct ZonePolygon {
+    rings: Vec<Vec<P>>,
+    margin: f64,
+    bounds: (f64, f64, f64, f64),
+}
+
+impl ZonePolygon {
+    fn new(rings: Vec<Vec<P>>, margin: f64) -> std::sync::Arc<Self> {
+        let (x0, y0, x1, y1) = rings[0].iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+            |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
+        let bounds = (x0 - margin, y0 - margin, x1 + margin, y1 + margin);
+        std::sync::Arc::new(Self { rings, margin, bounds })
+    }
+
+    fn parse(poly: &Value) -> Option<std::sync::Arc<Self>> {
+        let (outer, mut margin) = nodes(&poly["outline"]);
+        if outer.len() < 3 { return None }
+        let mut rings = vec![outer];
+        for hole in poly["holes"].as_array().into_iter().flatten() {
+            let (ring, error) = nodes(hole);
+            if ring.len() < 3 { continue }
+            rings.push(ring);
+            margin = margin.max(error);
+        }
+        Some(Self::new(rings, margin))
+    }
+
+    fn dist(&self, p: P) -> f64 {
+        if self.rings.iter().fold(false, |inside_zone, ring| inside_zone ^ inside(ring, p)) { return 0.0 }
+        let d = self.rings.iter().flat_map(|ring| ring.iter().zip(ring.iter().cycle().skip(1)))
+            .map(|(&a, &b)| seg_dist(p, a, b)).fold(f64::MAX, f64::min);
+        (d - self.margin).max(0.0)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -163,39 +225,33 @@ struct Pour {
     layer: usize,
     net: String,
     clearance: f64,
-    bounds: (f64, f64, f64, f64),
-    // Outer ring, then cutouts. Share large fills between route attempts.
-    rings: std::sync::Arc<[Vec<P>]>,
+    poly: std::sync::Arc<ZonePolygon>,
 }
 
 impl Pour {
     fn from_polygon(layer: usize, settings: &Value, poly: &Value) -> Option<Self> {
-        let outer = nodes(&poly["outline"]);
-        if outer.len() < 3 { return None }
-        let bounds = outer.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
-        let mut rings = vec![outer];
-        rings.extend(poly["holes"].as_array().into_iter().flatten().map(nodes).filter(|h| h.len() >= 3));
-        Some(Self { layer, bounds, net: settings["net"]["name"].as_str().unwrap_or("").into(),
-            clearance: mm(&settings["clearance"]["value_nm"]), rings: rings.into() })
+        Some(Self { layer, net: settings["net"]["name"].as_str().unwrap_or("").into(),
+            clearance: mm(&settings["clearance"]["value_nm"]), poly: ZonePolygon::parse(poly)? })
     }
 }
 
 fn keepouts(z: &Value, layers: u64, fp: Option<&Value>, items: &mut Vec<Item>) {
     let rules = &z["rule_area_settings"];
-    for (flag, kind) in [("keepout_tracks", Kind::KeepTracks), ("keepout_vias", Kind::KeepVias)] {
-        if layers == 0 || rules[flag] != true { continue }
-        for p in z["outline"]["polygons"].as_array().into_iter().flatten() {
-            let points = nodes(&p["outline"]);
-            if points.len() < 3 { continue }
-            let mut shape = Shape::Poly(points);
-            if let Some(fp) = fp {
-                // ZONE::Serialize writes the local outline. FOOTPRINT::Flip has already
-                // mirrored that outline and swapped its layer set (including inner layers).
-                // Match ZONE::GetBoardOutline: rotate then translate, never mirror twice.
-                let angle = fp["orientation"]["value_degrees"].as_f64().unwrap_or(0.0);
-                shape = shape.moved(P(0.0, 0.0), angle, pt(&fp["position"]));
+    if layers == 0 || (rules["keepout_tracks"] != true && rules["keepout_vias"] != true) { return }
+    for p in z["outline"]["polygons"].as_array().into_iter().flatten() {
+        let Some(poly) = ZonePolygon::parse(p) else { continue };
+        let mut shape = Shape::Zone(poly);
+        if let Some(fp) = fp {
+            // ZONE::Serialize writes the local outline. FOOTPRINT::Flip has already
+            // mirrored all rings and swapped the layer set (including inner layers).
+            // Match ZONE::GetBoardOutline: rotate then translate, never mirror twice.
+            let angle = fp["orientation"]["value_degrees"].as_f64().unwrap_or(0.0);
+            shape = shape.moved(P(0.0, 0.0), angle, pt(&fp["position"]));
+        }
+        for (flag, kind) in [("keepout_tracks", Kind::KeepTracks), ("keepout_vias", Kind::KeepVias)] {
+            if rules[flag] == true {
+                items.push(Item { shape: shape.clone(), layers, net: String::new(), kind, of: Default::default(), smd: false });
             }
-            items.push(Item { shape, layers, net: String::new(), kind, of: Default::default(), smd: false });
         }
     }
 }
@@ -266,7 +322,7 @@ impl Board {
             for (side, pts) in yard { b.courtyards.push((r.clone(), side, hull(&pts))) }
         }
         for t in tracks { if let Some(i) = idx(t["layer"].as_str().unwrap_or("")) { b.items.push(Item { shape: Shape::Capsule(pt(&t["start"]), pt(&t["end"]), mm(&t["width"]["value_nm"]) / 2.0), layers: 1 << i, net: net(t), kind: Kind::Track, of: Default::default(), smd: false }) } b.identify(t); }
-        for t in arcs { if let Some(i) = idx(t["layer"].as_str().unwrap_or("")) { for w in arc_pts(pt(&t["start"]), pt(&t["mid"]), pt(&t["end"]), 8).windows(2) {
+        for t in arcs { if let Some(i) = idx(t["layer"].as_str().unwrap_or("")) { for w in arc_pts(pt(&t["start"]), pt(&t["mid"]), pt(&t["end"]), |_, _| 8).windows(2) {
             b.items.push(Item { shape: Shape::Capsule(w[0], w[1], mm(&t["width"]["value_nm"]) / 2.0), layers: 1 << i, net: net(t), kind: Kind::Track, of: Default::default(), smd: false }) } } b.identify(t); }
         let mut seen: HashMap<(usize, usize, String, i64, i64), (usize, Value)> = HashMap::new();
         for v in vias {
@@ -290,7 +346,7 @@ impl Board {
             if z["type"] == "ZT_COPPER" { zoned |= ls;
                 // the zone's own outline: what stands in it on its net is joined by the pour once it is refilled (an island the pour cannot
                 // reach is KiCad's check to find, in the same call)
-                for i in 0..layers.len() { if ls & 1 << i != 0 { for p in z["outline"]["polygons"].as_array().into_iter().flatten() { b.fills.push((i, z["copper_settings"]["net"]["name"].as_str().unwrap_or("").into(), nodes(&p["outline"]))) } } }
+                for i in 0..layers.len() { if ls & 1 << i != 0 { for p in z["outline"]["polygons"].as_array().into_iter().flatten() { b.fills.push((i, z["copper_settings"]["net"]["name"].as_str().unwrap_or("").into(), nodes(&p["outline"]).0)) } } }
             } else {
                 keepouts(z, ls, None, &mut b.items);
             }
@@ -434,7 +490,9 @@ pub struct Opts { pub width: f64, /** copper layers to route on (indices); empty
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Routed { pub diagnostics: Value, pub tracks: Vec<(P, P, usize)>, pub vias: Vec<(P, Span)>, pub length: f64 }
 
-const SIGNAL_POUR: u8 = 128;
+// Separate from TRACK so continuous shortcut checks can reuse the rasterized
+// zone boundaries while measuring distances to other obstacles directly.
+const ZONE_TRACK: u8 = 128;
 const TRACK: u8 = 1; const VIA: u8 = 2; const POUR: u8 = 4; const OWNPAD: u8 = 8; const UVIA: u8 = 16; const NEAR: u8 = 32; const COURT: u8 = 64;
 /// How much room a track is given over its clearance where there is room (a cell nearer than this to other copper costs more).
 const ROOM: f64 = 0.1;
@@ -482,33 +540,36 @@ impl Grid {
     /// Block the filled interior and inflate just the boundaries by each kind of
     /// copper's radius and clearance. The grid margin covers diagonal steps and
     /// the nearest-cell lookup during shortcut sampling (at most half a cell apart).
-    fn protect(&mut self, pour: &Pour, track: f64, via: f64, micro: f64) {
-        let pad = track.max(via).max(micro) + self.g;
-        let (x0, y0, x1, y1) = pour.bounds;
+    /// Add the curve approximation error to the grid margin on outer and inner rings.
+    fn protect(&mut self, poly: &ZonePolygon, layer: usize, mask: u8, track: f64, via: f64, micro: f64) {
+        let margin = self.g + poly.margin;
+        let pad = track.max(via).max(micro) + margin;
+        let (x0, y0, x1, y1) = poly.bounds;
         let end = self.at(self.nx * self.ny - 1);
         if x1 < self.x0 - pad || y1 < self.y0 - pad || x0 > end.0 + pad || y0 > end.1 + pad { return }
-        self.paint(&pour.rings, pour.layer, TRACK | SIGNAL_POUR | VIA | UVIA);
-        let offset = pour.layer * self.nx * self.ny;
-        for ring in pour.rings.iter() {
+        let mask = if mask & TRACK != 0 { mask | ZONE_TRACK } else { mask };
+        self.paint(&poly.rings, layer, mask);
+        let offset = layer * self.nx * self.ny;
+        for ring in &poly.rings {
             for (&a, &z) in ring.iter().zip(ring.iter().cycle().skip(1)) {
                 let bb = Shape::Capsule(a, z, 0.0).bbox();
                 if bb.2 < self.x0 - pad || bb.3 < self.y0 - pad || bb.0 > end.0 + pad || bb.1 > end.1 + pad { continue }
                 let (x0, y0, x1, y1) = self.cells(bb, pad);
                 for y in y0..=y1 { for x in x0..=x1 {
                     let c = y * self.nx + x;
-                    let d = seg_dist(self.at(c), a, z) - self.g;
-                    if d < track { self.block[offset + c] |= TRACK | SIGNAL_POUR }
-                    if d < via { self.block[offset + c] |= VIA }
-                    if d < micro { self.block[offset + c] |= UVIA }
+                    let d = seg_dist(self.at(c), a, z) - margin;
+                    if d < track { self.block[offset + c] |= mask & (TRACK | ZONE_TRACK) }
+                    if d < via { self.block[offset + c] |= mask & VIA }
+                    if d < micro { self.block[offset + c] |= mask & UVIA }
                 } }
             }
         }
     }
 
-    fn clear_of_pours(&self, p: P, layer: usize) -> bool {
+    fn clear_of_zones(&self, p: P, layer: usize) -> bool {
         let x = ((p.0 - self.x0) / self.g).round().clamp(0.0, (self.nx - 1) as f64) as usize;
         let y = ((p.1 - self.y0) / self.g).round().clamp(0.0, (self.ny - 1) as f64) as usize;
-        self.block[(layer * self.ny + y) * self.nx + x] & SIGNAL_POUR == 0
+        self.block[(layer * self.ny + y) * self.nx + x] & ZONE_TRACK == 0
     }
 }
 #[derive(PartialEq)] struct Node(f32, u32);
@@ -606,6 +667,15 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
                         if it.kind == Kind::Pad && it.smd { gr.block[l * n + c] |= OWNPAD } } } }
                 continue
             }
+            if let Shape::Zone(poly) = &it.shape {
+                let mask = if it.kind == Kind::KeepVias { VIA | UVIA } else { TRACK };
+                for l in 0..nl {
+                    if it.layers & (1 << l) != 0 {
+                        gr.protect(poly, l, mask, o.width / 2.0, viar.max(drillr + b.hole_clearance), uviar);
+                    }
+                }
+                continue
+            }
             let c0 = b.clr(clr, it); let (kt, kv) = (it.kind != Kind::KeepVias, it.kind != Kind::KeepTracks);
             let (it_t, it_v, it_u) = (o.width / 2.0 + c0 + eps, (viar + c0).max(if it.kind == Kind::Edge { 0.0 } else { drillr + b.hole_clearance }) + eps, uviar + c0 + eps);
             let (cx0, cy0, cx1, cy1) = gr.cells(ib, (it_t + ROOM).max(it_v).max(it_u));
@@ -616,7 +686,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         for pour in &b.pours {
             if pour.net == net { continue }
             let gap = clr.max(b.net_clearance(&pour.net)).max(pour.clearance);
-            gr.protect(pour, o.width / 2.0 + gap, (viar + gap).max(drillr + b.hole_clearance), uviar + gap);
+            gr.protect(&pour.poly, pour.layer, TRACK | VIA | UVIA, o.width / 2.0 + gap, (viar + gap).max(drillr + b.hole_clearance), uviar + gap);
         }
         // Inferred plane layers still allow through vias and penalize tracks on a plane retry.
         for (l, zn, poly) in &b.fills { if zn == net || b.planes & (1 << l) == 0 { continue }
@@ -689,7 +759,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         // each end joins the copper it stands on at that copper's own point (a pad's centre, a track's centre line) when the short way there is clear
         let clear = |a: P, z: P, l: usize| { let k = (a.dist(z) / (g / 2.0)).ceil().max(1.0) as usize;
             (0..=k).all(|i| { let p = P(a.0 + (z.0 - a.0) * i as f64 / k as f64, a.1 + (z.1 - a.1) * i as f64 / k as f64);
-                gr.clear_of_pours(p, l) && b.items.iter().all(|it| it.net == net || it.layers & 1 << l == 0 || it.kind == Kind::KeepVias || it.shape.dist(p) >= o.width / 2.0 + b.clr(clr, it) - 1e-6) }) };
+                gr.clear_of_zones(p, l) && b.items.iter().all(|it| it.net == net || it.layers & 1 << l == 0 || it.kind == Kind::KeepVias || matches!(it.shape, Shape::Zone(_)) || it.shape.dist(p) >= o.width / 2.0 + b.clr(clr, it) - 1e-6) }) };
         let join = |(p, l): (P, usize)| -> Option<P> { let id = gr.own[l * n + (((p.1 - gr.y0) / g).round() as usize) * gr.nx + ((p.0 - gr.x0) / g).round() as usize]; if id == 0 { return None }
             let a = b.items[own[id as usize - 1]].shape.anchor(p); (a != p && clear(p, a, l)).then_some(a) };
         let (head, tail) = (join(path[0]), join(*path.last().unwrap()));
@@ -701,10 +771,10 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         // pulled tight: the grid's small steps become one or two straight tracks (0, 45 or 90 degrees) wherever those keep the clearance
         // and a little over it, and no corner is made sharper than a right angle
         let pb = pts.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |m, (p, _)| (m.0.min(p.0), m.1.min(p.1), m.2.max(p.0), m.3.max(p.1)));
-        let by: Vec<&Item> = b.items.iter().filter(|it| it.net != net && it.kind != Kind::KeepVias && { let ib = it.shape.bbox(); ib.0 < pb.2 + cull && ib.2 > pb.0 - cull && ib.1 < pb.3 + cull && ib.3 > pb.1 - cull }).collect();
+        let by: Vec<&Item> = b.items.iter().filter(|it| it.net != net && it.kind != Kind::KeepVias && !matches!(it.shape, Shape::Zone(_)) && { let ib = it.shape.bbox(); ib.0 < pb.2 + cull && ib.2 > pb.0 - cull && ib.1 < pb.3 + cull && ib.3 > pb.1 - cull }).collect();
         let free = |a: P, z: P, l: usize, extra: f64| { let k = (a.dist(z) / (g / 2.0)).ceil().max(1.0) as usize;
             (0..=k).all(|i| { let p = P(a.0 + (z.0 - a.0) * i as f64 / k as f64, a.1 + (z.1 - a.1) * i as f64 / k as f64);
-                gr.clear_of_pours(p, l) && by.iter().all(|it| it.layers & 1 << l == 0 || it.shape.dist(p) >= o.width / 2.0 + if matches!(it.kind, Kind::KeepTracks) { 0.0 } else { b.clr(clr, it) + extra } - 1e-6) }) };
+                gr.clear_of_zones(p, l) && by.iter().all(|it| it.layers & 1 << l == 0 || it.shape.dist(p) >= o.width / 2.0 + if matches!(it.kind, Kind::KeepTracks) { 0.0 } else { b.clr(clr, it) + extra } - 1e-6) }) };
         let dirv = |p: P, q: P| { let d = q.sub(p); let n = d.len().max(1e-12); P(d.0 / n, d.1 / n) };
         let turn_ok = |u: Option<P>, v: P| u.map_or(true, |u| u.0 * v.0 + u.1 * v.1 >= -1e-6);
         let ways = |a: P, z: P| -> Vec<Vec<P>> { let (dx, dy) = (z.0 - a.0, z.1 - a.1);
@@ -822,7 +892,7 @@ mod tests {
         // a rounded corner is farther from a point off the corner than a square one, and its outline's samples are on it
         let rr = Shape::Rect(P(0.0, 0.0), 1.0, 0.5, 0.0, 0.2); assert!((rr.dist(P(2.0, 0.0)) - 1.0).abs() < 1e-9 && rr.dist(P(1.1, 0.6)) > 0.2 && rr.dist(P(0.9, 0.4)) == 0.0);
         assert!(rr.samples(0.1).iter().all(|q| rr.dist(*q) < 1e-9) && rr.samples(0.1).iter().any(|q| (q.0 - 1.0).abs() < 1e-9));
-        let a = arc_pts(P(1.0, 0.0), P(0.0, 1.0), P(-1.0, 0.0), 4); assert!(a.iter().all(|p| (p.len() - 1.0).abs() < 1e-9) && a[2].dist(P(0.0, 1.0)) < 1e-9);
+        let a = arc_pts(P(1.0, 0.0), P(0.0, 1.0), P(-1.0, 0.0), |_, _| 4); assert!(a.iter().all(|p| (p.len() - 1.0).abs() < 1e-9) && a[2].dist(P(0.0, 1.0)) < 1e-9);
         assert_eq!(hull(&[P(0.0, 0.0), P(1.0, 0.0), P(1.0, 1.0), P(0.0, 1.0), P(0.5, 0.5)]).len(), 4);
         let sq = |x: f64| vec![P(x, 0.0), P(x + 1.0, 0.0), P(x + 1.0, 1.0), P(x, 1.0)];
         assert!(overlap(&sq(0.0), &sq(0.5)) && !overlap(&sq(0.0), &sq(1.2)));
@@ -901,6 +971,56 @@ mod tests {
             assert_eq!(across(&[fp], &[], "UART_TX", 1-layer).length, 4.0);
         }
     }
+    #[test] fn rotated_footprint_preserves_the_routable_cutout() {
+        use serde_json::json;
+        let mut zone = zone_fixture(json!({"keepout": true, "layer": "F.Cu",
+            "outline": [[0,-2], [4,-2], [4,6], [0,6]]}));
+        let hole = zone_fixture(json!({"outline": [[1,-1], [3,-1], [3,5], [1,5]]}));
+        zone["outline"]["polygons"][0]["holes"] = json!([hole["outline"]["polygons"][0]["outline"]]);
+        let fp = json!({"position": {"y_nm": "2000000"}, "orientation": {"value_degrees": 90},
+            "definition": {"items": [zone]}});
+        let b = Board::from_raw(&["BL_F_Cu".into()], std::slice::from_ref(&fp), &[], &[], &[], &[], &[], &Value::Null, &Value::Null);
+        assert_eq!(b.items.len(), 2);
+        for item in &b.items {
+            assert!((item.shape.dist(P(2.0, 0.0)) - 1.0).abs() < 1e-9);
+            assert_eq!(item.shape.dist(P(2.0, 1.5)), 0.0);
+        }
+        let cut = corridor::measure(&b, &json!({"EN": {}}),
+            &json!({"net":"EN", "layer":"F.Cu", "from":[2,-3], "to":[2,3], "width":0.1, "gap":0.1})).unwrap();
+        assert_eq!(cut["available_mm"], 2.0);
+        assert_eq!(across(&[fp], &[], "EN", 0).length, 4.0);
+    }
+
+    #[test] fn straightened_tracks_clear_large_curved_keepouts_and_pours() {
+        use serde_json::json;
+        // Tilt a 50 mm semicircle so its apex is midway along a chord of a
+        // 32-segment approximation. The chord would allow 0.02 mm of intrusion.
+        for keepout in [true, false] {
+            let gap = if keepout { 0.0 } else { 0.2 };
+            let center = P(2.0, 50.08 + gap);
+            let point = |angle: f64| {
+                let a = angle + std::f64::consts::PI / 64.0;
+                json!({"x_nm": ((center.0 + 50.0 * a.cos()) * 1e6).round() as i64,
+                    "y_nm": ((center.1 + 50.0 * a.sin()) * 1e6).round() as i64})
+            };
+            let mut settings = if keepout { json!({"keepout":true}) } else { json!({"net":"VIN_PWR", "clearance":gap}) };
+            settings["outline"] = json!([[0,0], [1,0], [1,1]]);
+            let mut z = zone_fixture(settings);
+            z["outline"]["polygons"][0]["outline"]["nodes"] = json!([{"arc":{
+                "start":point(-std::f64::consts::PI), "mid":point(-std::f64::consts::FRAC_PI_2), "end":point(0.0)}}]);
+            let poly = ZonePolygon::parse(&z["outline"]["polygons"][0]).unwrap();
+            assert!(poly.margin > 0.0 && poly.margin <= 0.001);
+            for chord in poly.rings[0].windows(2) {
+                assert!(50.0 - seg_dist(center, chord[0], chord[1]) <= poly.margin + 1e-6);
+            }
+            let r = across(&[], &[z], "UART_TX", 0);
+            assert!(!r.tracks.is_empty());
+            for (a, end, _) in &r.tracks {
+                assert!(seg_dist(center, *a, *end) >= 50.1 + gap - 1e-6, "keepout={keepout}: {r:?}");
+            }
+        }
+    }
+
     #[test] fn route_protects_foreign_signal_pours_before_and_after_refill() {
         use serde_json::json;
         let zone = zone_fixture(json!({"net": "VIN_PWR", "layer": "F.Cu", "clearance": 0.2,
@@ -927,12 +1047,12 @@ mod tests {
         zone["filled_polygons"] = json!([{"layer": "BL_F_Cu", "shapes": fill}]);
         let b = Board::from_raw(&["BL_F_Cu".into(), "BL_B_Cu".into()], &[], &[], &[], &[], std::slice::from_ref(&zone), &[], &Value::Null, &Value::Null);
         assert_eq!(b.pours.len(), 2);
-        assert_eq!(b.pours[1].rings.len(), 1, "B.Cu has only the outline");
+        assert_eq!(b.pours[1].poly.rings.len(), 1, "B.Cu has only the outline");
         assert_eq!(across(&[], &[zone], "EN", 0).length, 4.0);
 
         // The edge of a hole reserves room for the track, via and microvia independently.
         let mut gr = Grid { x0: 0.0, y0: 0.0, g: 0.05, nx: 80, ny: 50, nl: 1, block: vec![0; 4000], own: vec![] };
-        gr.protect(&b.pours[0], 0.3, 0.5, 0.2);
+        gr.protect(&b.pours[0].poly, 0, TRACK | VIA | UVIA, 0.3, 0.5, 0.2);
         let at = |y: usize| gr.block[y * gr.nx + 40] & (TRACK | VIA | UVIA);
         assert_eq!(at(0), 0);
         assert_eq!(at(12), VIA);
