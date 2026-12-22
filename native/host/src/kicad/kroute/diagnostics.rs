@@ -109,7 +109,7 @@ pub(super) fn failure(
                         continue;
                     }
                     let p = gr.at(c);
-                    let deficit = need - it.shape.dist(p);
+                    let deficit = need - it.shape.dist_on(p, 1 << l);
                     let d = estimate(p);
                     if deficit > -0.75 * gr.g && d < best {
                         best = d;

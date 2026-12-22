@@ -7,6 +7,7 @@
 //! a silent violation. On signal layers the search and its final shortcuts protect other nets' pours.
 mod curve;
 mod diagnostics;
+mod padstack;
 pub mod corridor;
 use super::kedit::mm;
 use serde_json::Value;
@@ -47,6 +48,8 @@ pub enum Shape {
     Poly(Vec<P>),
     /// An asymmetric pad keeps its anchor even when its bounding box moves.
     PadPoly(P, Vec<P>),
+    /// One plated connection with layer-specific shapes, or a custom pad.
+    PadStack(Vec<padstack::Part>),
     Zone(std::sync::Arc<ZonePolygon>),
 }
 impl Shape {
@@ -59,6 +62,7 @@ impl Shape {
             Shape::Rect(c, hx, hy, deg, r) => { let (s, co) = deg.to_radians().sin_cos(); let d = p.sub(*c);
                 let (lx, ly) = (d.0 * co - d.1 * s, d.0 * s + d.1 * co);
                 ((lx.abs() - (hx - r)).max(0.0).hypot((ly.abs() - (hy - r)).max(0.0)) - r).max(0.0) }
+            Shape::PadStack(_) => self.dist_on(p, u64::MAX),
             Shape::Zone(zone) => zone.dist(p),
             Shape::Poly(v) | Shape::PadPoly(_, v) => if inside(v, p) { 0.0 } else { (0..v.len()).map(|i| seg_dist(p, v[i], v[(i + 1) % v.len()])).fold(f64::MAX, f64::min) },
         }
@@ -69,6 +73,8 @@ impl Shape {
             Shape::Arc(arc, r) => arc.bounds(*r),
             Shape::Capsule(a, b, r) => (a.0.min(b.0) - r, a.1.min(b.1) - r, a.0.max(b.0) + r, a.1.max(b.1) + r),
             Shape::Rect(c, hx, hy, ..) => { let r = hx.hypot(*hy); (c.0 - r, c.1 - r, c.0 + r, c.1 + r) }
+            Shape::PadStack(_) => self.pieces(u64::MAX).map(|(_, s, _)| s.bbox()).reduce(|a, b|
+                (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))).unwrap_or_default(),
             Shape::Zone(zone) => zone.bounds,
             Shape::Poly(v) | Shape::PadPoly(_, v) => v.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))),
         }
@@ -76,12 +82,13 @@ impl Shape {
     /// Placement uses pad centres. The routing anchor can slide along an oval.
     pub fn pad_center(&self) -> P {
         if let Shape::PadPoly(c, _) = self { return *c }
+        if let Shape::PadStack(_) = self { if let Some((_, s, _)) = self.pieces(u64::MAX).next() { return s.pad_center() } }
         let (x0, y0, x1, y1) = self.bbox();
         P((x0 + x1) / 2.0, (y0 + y1) / 2.0)
     }
     /// The point a track joins it at, nearest to `p`: a pad's or via's centre, the nearest point of a track's centre line.
     pub fn anchor(&self, p: P) -> P {
-        match self { Shape::Circle(c, _) | Shape::Rect(c, ..) | Shape::PadPoly(c, _) => *c, Shape::Capsule(a, b, _) => seg_near(p, *a, *b), Shape::Arc(arc, _) => arc.nearest(p), Shape::Poly(_) | Shape::Zone(_) => p }
+        match self { Shape::PadStack(_) => self.pad_center(), Shape::Circle(c, _) | Shape::Rect(c, ..) | Shape::PadPoly(c, _) => *c, Shape::Capsule(a, b, _) => seg_near(p, *a, *b), Shape::Arc(arc, _) => arc.nearest(p), Shape::Poly(_) | Shape::Zone(_) => p }
     }
     /// Points on its outline (and its centre), `step` apart at most: what a clearance check of shape against shape samples.
     pub fn samples(&self, step: f64) -> Vec<P> {
@@ -96,6 +103,7 @@ impl Shape {
             }
             Shape::Capsule(a, b, r) => { line(*a, *b, &mut out); for q in out.clone() { for i in 0..8 { let t = i as f64 * std::f64::consts::PI / 4.0; out.push(P(q.0 + r * t.cos(), q.1 + r * t.sin())) } } }
             Shape::Rect(c, ..) => { out.push(*c); let k = self.corners(); for i in 0..k.len() { line(k[i], k[(i + 1) % k.len()], &mut out) } }
+            Shape::PadStack(_) => for (_, s, _) in self.pieces(u64::MAX) { out.extend(s.samples(step)) },
             Shape::Zone(zone) => for ring in &zone.rings {
                 for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) { line(*a, *b, &mut out) }
             },
@@ -117,6 +125,7 @@ impl Shape {
         let (s, co) = deg.to_radians().sin_cos();
         let m = |p: P| { let d = p.sub(about); P(about.0 + d.0 * co + d.1 * s + by.0, about.1 - d.0 * s + d.1 * co + by.1) };
         match self { Shape::Circle(c, r) => Shape::Circle(m(*c), *r), Shape::Capsule(a, b, r) => Shape::Capsule(m(*a), m(*b), *r),
+            Shape::PadStack(parts) => Shape::PadStack(parts.iter().map(|part| part.moved(about, deg, by)).collect()),
             Shape::PadPoly(c, v) => Shape::PadPoly(m(*c), v.iter().copied().map(m).collect()),
             Shape::Arc(arc, r) => Shape::Arc(arc.moved(m), *r),
             Shape::Rect(c, hx, hy, a, r) => Shape::Rect(m(*c), *hx, *hy, a + deg, *r), Shape::Poly(v) => Shape::Poly(v.iter().map(|p| m(*p)).collect()),
@@ -240,6 +249,7 @@ impl ZonePolygon {
             Shape::Circle(c, _) | Shape::Rect(c, ..) | Shape::Capsule(c, ..) => Some(*c),
             Shape::Arc(arc, _) => Some(arc.a),
             Shape::Poly(vertices) | Shape::PadPoly(_, vertices) => vertices.first().copied(),
+            Shape::PadStack(_) => return shape.pieces(u64::MAX).any(|(_, s, copper)| copper && self.intersects(s)),
             Shape::Zone(zone) => zone.rings[0].first().copied(),
         };
         let Some(p) = point else { return false };
@@ -401,10 +411,10 @@ impl Board {
                 let ty = it["@type"].as_str().unwrap_or("");
                 if ty.ends_with(".Pad") {
                     let st = &it["pad_stack"]; let c = pt(&it["position"]); let cl = &st["copper_layers"][0]; let (sx, sy) = (mm(&cl["size"]["x_nm"]) / 2.0, mm(&cl["size"]["y_nm"]) / 2.0);
-                    let deg = st["angle"]["value_degrees"].as_f64().unwrap_or(0.0); let pty = it["type"].as_str().unwrap_or(""); let hole = mm(&st["drill"]["diameter"]["x_nm"]) / 2.0;
+                    let pty = it["type"].as_str().unwrap_or(""); let hole = mm(&st["drill"]["diameter"]["x_nm"]) / 2.0;
                     if pty == "PT_NPTH" { b.items.push(Item { shape: Shape::Circle(c, hole.max(sx.min(sy))), layers: all, net: String::new(), kind: Kind::Hole, of: Default::default(), smd: false }); b.identify(it); continue }
-                    let shape = pad_shape(cl, c, deg);
                     let ls = if pty == "PT_PTH" { all } else { bits(&st["layers"]) };
+                    let shape = padstack::resolve(st, &layers, ls, c);
                     b.items.push(Item { shape, layers: ls, net: net(it), kind: Kind::Pad, of: (r.clone(), it["number"].as_str().unwrap_or("").into()), smd: pty != "PT_PTH" });
                 } else if ty.ends_with(".Zone") {
                     keepouts(it, bits(&it["layers"]), Some(fp), &mut b.items);
@@ -568,8 +578,10 @@ pub fn check_item(b: &Board, shape: &Shape, layers: u64, net: &str, kind: Kind, 
         let against = describe(o);
         let mut worst: Option<Viol> = None;
         let mut see = |d: f64, at: P| if d < need - 1e-9 && worst.as_ref().map_or(true, |w| d < w.actual) { worst = Some(Viol { against: against.clone(), need, actual: d, at }) };
-        for q in &pts { see(o.shape.dist(*q), *q) }
-        for q in o.shape.samples(0.05) { see(shape.dist(q), q) }
+        for (_, piece, _) in o.shape.pieces(layers & o.layers) {
+            for q in &pts { see(piece.dist(*q), *q) }
+            for q in piece.samples(0.05) { see(shape.dist(q), q) }
+        }
         if let Some(v) = worst { out.push(v) }
     }
     if drill > 0.0 {
@@ -772,7 +784,13 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
             if it.net == net && matches!(it.kind, Kind::Pad | Kind::Track | Kind::Via) {
                 let me = own.iter().position(|x| *x == k).unwrap(); let (cx0, cy0, cx1, cy1) = gr.cells(ib, 0.0);
                 for l in 0..nl { if it.layers & 1 << l == 0 { continue }
-                    for cy in cy0..=cy1 { for cx in cx0..=cx1 { let c = cy * gr.nx + cx; if it.shape.dist(gr.at(c)) > 0.0 { continue }
+                    for cy in cy0..=cy1 { for cx in cx0..=cx1 { let c = cy * gr.nx + cx;
+                        if !it.shape.conducts(gr.at(c), 1 << l) {
+                            if it.smd && matches!(it.shape, Shape::PadStack(_)) && it.shape.dist_on(gr.at(c), 1 << l) == 0. {
+                                gr.block[l * n + c] |= OWNPAD;
+                            }
+                            continue
+                        }
                         let cell = &mut gr.own[l * n + c]; if *cell != 0 { let (a, z) = (find(&mut uf, *cell as usize - 1), find(&mut uf, me)); uf[a] = z } *cell = me as u32 + 1;
                         // no drilled via in an SMD pad of the net (a filled micro via may stand in one)
                         if it.kind == Kind::Pad && it.smd { gr.block[l * n + c] |= OWNPAD } } } }
@@ -791,7 +809,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
             let (it_t, it_v, it_u) = (o.width / 2.0 + c0 + eps, (viar + c0).max(if it.kind == Kind::Edge { 0.0 } else { drillr + b.hole_clearance }) + eps, uviar + c0 + eps);
             let (cx0, cy0, cx1, cy1) = gr.cells(ib, (it_t + ROOM).max(it_v).max(it_u));
             for l in 0..nl { if it.layers & 1 << l == 0 { continue }
-                for cy in cy0..=cy1 { for cx in cx0..=cx1 { let c = cy * gr.nx + cx; let d = it.shape.dist(gr.at(c));
+                for cy in cy0..=cy1 { for cx in cx0..=cx1 { let c = cy * gr.nx + cx; let d = it.shape.dist_on(gr.at(c), 1 << l);
                     if kt && d < it_t { gr.block[l * n + c] |= TRACK } else if kt && d < it_t + ROOM && matches!(it.kind, Kind::Pad | Kind::Track | Kind::Via) { gr.block[l * n + c] |= NEAR } if kv && d < it_v { gr.block[l * n + c] |= VIA } if kv && d < it_u { gr.block[l * n + c] |= UVIA } } } }
         }
         for pour in &b.pours {
@@ -804,7 +822,8 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
                 let mut first = None;
                 for (me, k) in own.iter().enumerate() {
                     let it = &b.items[*k];
-                    if it.layers & (1 << pour.layer) == 0 || !pour.poly.intersects(&it.shape) { continue }
+                    if !it.shape.pieces(it.layers & (1 << pour.layer))
+                        .any(|(_, s, copper)| copper && pour.poly.intersects(s)) { continue }
                     if let Some(f) = first {
                         let (a, z) = (find(&mut uf, f), find(&mut uf, me));
                         uf[a] = z;
@@ -886,9 +905,9 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         // each end joins the copper it stands on at that copper's own point (a pad's centre, a track's centre line) when the short way there is clear
         let clear = |a: P, z: P, l: usize| { let k = (a.dist(z) / (g / 2.0)).ceil().max(1.0) as usize;
             (0..=k).all(|i| { let p = P(a.0 + (z.0 - a.0) * i as f64 / k as f64, a.1 + (z.1 - a.1) * i as f64 / k as f64);
-                gr.clear_of_zones(p, l) && b.items.iter().all(|it| it.net == net || it.layers & 1 << l == 0 || it.kind == Kind::KeepVias || matches!(it.shape, Shape::Zone(_)) || it.shape.dist(p) >= o.width / 2.0 + b.clr(clr, it) - 1e-6) }) };
+                gr.clear_of_zones(p, l) && b.items.iter().all(|it| it.net == net || it.layers & 1 << l == 0 || it.kind == Kind::KeepVias || matches!(it.shape, Shape::Zone(_)) || it.shape.dist_on(p, 1 << l) >= o.width / 2.0 + b.clr(clr, it) - 1e-6) }) };
         let join = |(p, l): (P, usize)| -> Option<P> { let id = gr.own[l * n + (((p.1 - gr.y0) / g).round() as usize) * gr.nx + ((p.0 - gr.x0) / g).round() as usize]; if id == 0 { return None }
-            let a = b.items[own[id as usize - 1]].shape.anchor(p); (a != p && clear(p, a, l)).then_some(a) };
+            let a = b.items[own[id as usize - 1]].shape.pieces(1 << l).next()?.1.anchor(p); (a != p && clear(p, a, l)).then_some(a) };
         let (head, tail) = (join(path[0]), join(*path.last().unwrap()));
         let lead = head.is_some() as usize;
         let mut pts: Vec<(P, usize)> = vec![]; if let Some(a) = head { pts.push((a, path[0].1)) } pts.extend(path); if let Some(a) = tail { let l = pts.last().unwrap().1; pts.push((a, l)) }
@@ -901,7 +920,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         let by: Vec<&Item> = b.items.iter().filter(|it| it.net != net && it.kind != Kind::KeepVias && !matches!(it.shape, Shape::Zone(_)) && { let ib = it.shape.bbox(); ib.0 < pb.2 + cull && ib.2 > pb.0 - cull && ib.1 < pb.3 + cull && ib.3 > pb.1 - cull }).collect();
         let free = |a: P, z: P, l: usize, extra: f64| { let k = (a.dist(z) / (g / 2.0)).ceil().max(1.0) as usize;
             (0..=k).all(|i| { let p = P(a.0 + (z.0 - a.0) * i as f64 / k as f64, a.1 + (z.1 - a.1) * i as f64 / k as f64);
-                gr.clear_of_zones(p, l) && by.iter().all(|it| it.layers & 1 << l == 0 || it.shape.dist(p) >= o.width / 2.0 + if matches!(it.kind, Kind::KeepTracks) { 0.0 } else { b.clr(clr, it) + extra } - 1e-6) }) };
+                gr.clear_of_zones(p, l) && by.iter().all(|it| it.layers & 1 << l == 0 || it.shape.dist_on(p, 1 << l) >= o.width / 2.0 + if matches!(it.kind, Kind::KeepTracks) { 0.0 } else { b.clr(clr, it) + extra } - 1e-6) }) };
         let dirv = |p: P, q: P| { let d = q.sub(p); let n = d.len().max(1e-12); P(d.0 / n, d.1 / n) };
         let turn_ok = |u: Option<P>, v: P| u.map_or(true, |u| u.0 * v.0 + u.1 * v.1 >= -1e-6);
         let ways = |a: P, z: P| -> Vec<Vec<P>> { let (dx, dy) = (z.0 - a.0, z.1 - a.1);
@@ -969,13 +988,36 @@ pub fn place(b: &Board, reference: &str, pad: &str, at: P, to: P, within: f64, t
         // a pad too near other copper moves off it by what is missing (a track between a part's own pads leaves a few hundredths), five times at most
         let yard_free = |by: P| yards.iter().all(|y| { let mv: Vec<P> = Shape::Poly(y.2.clone()).moved(at, t, by).corners(); !b.courtyards.iter().any(|o| o.0 != reference && o.1 & y.1 != 0 && overlap(&mv, &o.2)) });
         let worst = |by: P| -> Option<(f64, P, String)> { let mut w: Option<(f64, P, String)> = None;
-            for p in &mine { let sh = p.shape.moved(at, t, by); let bb = sh.bbox(); let own = b.net_clearance(&p.net); let mut pts: Option<Vec<P>> = None;
-                for o in &near { if o.layers & p.layers == 0 || (o.net == p.net && !o.net.is_empty() && o.kind != Kind::Hole && o.kind != Kind::Edge) { continue }
-                    let need = b.clr(own, o) + 0.0005; let ob = o.shape.bbox(); if ob.0 > bb.2 + need || ob.2 < bb.0 - need || ob.1 > bb.3 + need || ob.3 < bb.1 - need { continue }
-                    let pts = pts.get_or_insert_with(|| sh.samples(0.04));
-                    for q in pts.iter().copied().chain([o.shape.anchor(pts[0])].into_iter().filter(|a| sh.dist(*a) == 0.0)) { let d0 = o.shape.dist(q); if d0 < need && w.as_ref().map_or(true, |x| need - d0 > x.0) {
-                        let e = 1e-4; let gr = P(o.shape.dist(P(q.0 + e, q.1)) - o.shape.dist(P(q.0 - e, q.1)), o.shape.dist(P(q.0, q.1 + e)) - o.shape.dist(P(q.0, q.1 - e))); let l = gr.len();
-                        w = Some((need - d0, if l > 1e-12 { P(gr.0 / l, gr.1 / l) } else { P(0.0, 0.0) }, format!("its pad {} would be too near {}", p.of.1, name(o, &b.layers)))) } } } }
+            for p in &mine {
+                let own = b.net_clearance(&p.net);
+                for (mask, piece, _) in p.shape.pieces(p.layers) {
+                    let sh = piece.moved(at, t, by);
+                    let bb = sh.bbox();
+                    let mut pts = None;
+                    for o in &near {
+                        if o.layers & mask == 0 || (o.net == p.net && !o.net.is_empty() && o.kind != Kind::Hole && o.kind != Kind::Edge) { continue }
+                        let need = b.clr(own, o) + 0.0005;
+                        let ob = o.shape.bbox();
+                        if ob.0 > bb.2 + need || ob.2 < bb.0 - need || ob.1 > bb.3 + need || ob.3 < bb.1 - need { continue }
+                        let pts = pts.get_or_insert_with(|| sh.samples(0.04));
+                        let Some(&first) = pts.first() else { continue };
+                        for (_, obstacle, _) in o.shape.pieces(o.layers & mask) {
+                            let anchor = obstacle.anchor(first);
+                            for q in pts.iter().copied().chain((sh.dist(anchor) == 0.).then_some(anchor)) {
+                                let d0 = obstacle.dist(q);
+                                if d0 < need && w.as_ref().is_none_or(|x| need - d0 > x.0) {
+                                    let e = 1e-4;
+                                    let gr = P(obstacle.dist(P(q.0 + e, q.1)) - obstacle.dist(P(q.0 - e, q.1)),
+                                        obstacle.dist(P(q.0, q.1 + e)) - obstacle.dist(P(q.0, q.1 - e)));
+                                    let l = gr.len();
+                                    w = Some((need - d0, if l > 1e-12 { P(gr.0 / l, gr.1 / l) } else { P(0.0, 0.0) },
+                                        format!("its pad {} would be too near {}", p.of.1, name(o, &b.layers))));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             w };
         for round in 0..6 { match worst(by) { None => break,
             Some((miss, dir, what)) => { if round == 5 || miss > 0.08 || dir == P(0.0, 0.0) { *why.entry(what).or_default() += 1; continue 'c }
@@ -1160,6 +1202,118 @@ mod tests {
         z["filled"] = json!(true);
         z["filled_polygons"] = json!([{"layer":"BL_F_Cu","shapes":z["outline"]}]);
         z
+    }
+
+    fn pad_stack_board(kind: &str, stack: Value) -> Board {
+        use serde_json::json;
+        let fp = json!({"reference_field":{"text":{"text":{"text":"U1"}}},"definition":{"items":[{"@type":"kiapi.board.types.Pad", "number":"1",
+            "id":{"value":"pad-one"}, "type":kind, "position":{}, "net":{"name":"GND"}, "pad_stack":stack}]}});
+        let layers = ["BL_F_Cu","BL_In1_Cu","BL_In2_Cu","BL_B_Cu"].map(str::to_owned);
+        Board::from_raw(&layers, &[fp], &[], &[], &[], &[], &[], &json!({"min_clearance":{"value_nm":100000}}), &Value::Null)
+    }
+
+    fn route_pad_corner(mut board: Board, layer: usize, square: bool) {
+        // The direct diagonal x + y = -1.8 clears a circle or a cut corner.
+        // It goes through a square. Check the actual route after straightening.
+        for (r, p) in [("J1", P(-2.4,0.6)), ("J2", P(0.6,-2.4))] {
+            let mut item = pad(r, "1", "SIG", p, 0.1, 0.1, 0.);
+            item.layers = 1 << layer;
+            board.items.push(item);
+        }
+        let r = route_net(&mut board, "SIG", &Opts { vias:false, width:0.1, layers:vec![layer], ..opts() }).unwrap();
+        let rect = Shape::Rect(P(0.,0.), 1.,1.,0.,0.);
+        assert!(!r.tracks.is_empty());
+        let mut gap = f64::MAX;
+        for (a, b, l) in &r.tracks {
+            assert_eq!(*l, layer);
+            for p in Shape::Capsule(*a, *b, 0.).samples(0.01) { gap = gap.min(rect.dist(p)) }
+        }
+        assert_eq!(gap >= 0.15 - 1e-6, square, "layer {layer}, gap {gap}, {r:?}");
+    }
+
+    #[test] fn pad_stack_routes_with_the_copper_of_each_layer() {
+        use serde_json::json;
+        let size = json!({"x_nm":2000000,"y_nm":2000000});
+        let mut stack = json!({"type":"PST_FRONT_INNER_BACK", "copper_layers":[
+            {"layer":"BL_F_Cu", "shape":"PSS_CHAMFEREDRECT", "size":size, "chamfer_ratio":0.4, "chamfered_corners":{"top_left":true}},
+            {"layer":"BL_In1_Cu", "shape":"PSS_CIRCLE", "size":size},
+            {"layer":"BL_B_Cu", "shape":"PSS_RECTANGLE", "size":size}]});
+        let mut b = pad_stack_board("PT_PTH", stack.clone());
+        route_pad_corner(b.clone(), 3, true);
+        for l in 0..3 { route_pad_corner(b.clone(), l, false) }
+        // One plated barrel joins all the layers, even with vias forbidden.
+        assert!(route_net(&mut b, "GND", &Opts { vias:false, ..opts() }).unwrap().tracks.is_empty());
+        stack["type"] = json!("PST_CUSTOM");
+        stack["copper_layers"].as_array_mut().unwrap().insert(0, json!({"layer":"BL_In2_Cu","shape":"PSS_RECTANGLE","size":size}));
+        let b = pad_stack_board("PT_PTH", stack);
+        for l in 0..4 { route_pad_corner(b.clone(), l, l >= 2) }
+    }
+
+    #[test] fn pad_stack_custom_copper_extends_beyond_a_circular_anchor() {
+        use serde_json::json;
+        let stack = json!({"type":"PST_NORMAL", "layers":["BL_F_Cu"], "copper_layers":[
+            {"shape":"PSS_CUSTOM", "custom_anchor_shape":"PSS_CIRCLE", "size":{"x_nm":2000000,"y_nm":2000000},
+             "custom_shapes":[{"shape":{"attributes":{"fill":{"fill_type":"GFT_FILLED"}},
+                 "rectangle":{"top_left":{"x_nm":-1000000,"y_nm":-1000000},"bottom_right":{"x_nm":1000000,"y_nm":1000000}}}}]}]});
+        let b = pad_stack_board("PT_SMD", stack);
+        route_pad_corner(b.clone(), 0, true);
+        route_pad_corner(b, 3, false);
+    }
+
+    #[test] fn pad_stack_joins_only_real_islands_on_the_matching_layer() {
+        use serde_json::json;
+        let size = json!({"x_nm":2000000,"y_nm":2000000});
+        let stack = json!({"type":"PST_CUSTOM","copper_layers":[
+            {"layer":"BL_B_Cu","shape":"PSS_RECTANGLE","size":size},
+            {"layer":"BL_F_Cu","shape":"PSS_CIRCLE","size":size}]});
+        for layer in [0,1,2,3] {
+            let mut b = pad_stack_board("PT_PTH", stack.clone());
+            // Missing inner definitions inherit F.Cu. Only the back square touches.
+            let z = ground_island(json!([[0.8,0.8],[4.,0.8],[4.,4.],[0.8,4.]]));
+            b.pours.push(Pour::from_polygon(layer, &z["copper_settings"], &z["outline"]["polygons"][0], true).unwrap());
+            let mut other = pad("R2", "1", "GND", P(3.,3.), 0.2,0.2,0.);
+            other.layers = 1 << layer;
+            b.items.push(other);
+            let r = route_net(&mut b,"GND",&Opts { vias:false,..opts() }).unwrap();
+            assert_eq!(r.tracks.is_empty(),layer==3,"{layer} {r:?}");
+        }
+    }
+
+    #[test] fn pad_stack_custom_shape_transform_proxies_and_bounds() {
+        use serde_json::json;
+        let stack = json!({"type":"PST_NORMAL", "angle":{"value_degrees":90}, "layers":["BL_B_Cu"], "copper_layers":[
+            {"shape":"PSS_CUSTOM", "custom_anchor_shape":"PSS_CIRCLE", "size":{"x_nm":500000,"y_nm":500000},
+             "offset":{"x_nm":1000000},"custom_shapes":[
+                {"shape":{"segment":{"start":{},"end":{"x_nm":1500000}},"attributes":{"stroke":{"width":{"value_nm":200000}}}}},
+                {"pad_custom_shape_options":{"is_number_box":true},"shape":{"rectangle":{"top_left":{},"bottom_right":{"x_nm":5000000,"y_nm":5000000}}}},
+                {"pad_custom_shape_options":{"is_thermal_spoke_template":true},"shape":{"segment":{"start":{},"end":{"y_nm":4000000}}}},
+                {"shape":{"bezier":{"start":{},"control1":{"y_nm":2000000},"control2":{"x_nm":1000000},"end":{"x_nm":1000000}}}}
+            ]}]});
+        let b = pad_stack_board("PT_SMD", stack);
+        let s = &b.items[0].shape;
+        assert!(s.pad_center().dist(P(0.,-1.)) < 1e-10);
+        assert!(s.conducts(P(0.09,-2.5),8));
+        assert!(s.dist_on(P(0.11,-2.5),8) > 0.);
+        assert!(s.dist_on(P(4.,-1.),8) > 1.);
+        // Bezier control bounds block other nets but never join an island.
+        assert_eq!(s.dist_on(P(1.9,-1.5),8), 0.);
+        assert!(!s.conducts(P(1.9,-1.5),8));
+        let rotated = s.moved(P(0.,0.), -90., P(1.,2.));
+        assert!(rotated.conducts(P(3.5,2.09),8));
+    }
+
+    #[test] fn pad_stack_ripup_requires_copper_on_the_track_layer() {
+        use serde_json::json;
+        let size = json!({"x_nm":2000000,"y_nm":2000000});
+        let stack = json!({"type":"PST_CUSTOM","copper_layers":[
+            {"layer":"BL_F_Cu","shape":"PSS_CUSTOM","custom_anchor_shape":"PSS_CIRCLE","size":size,
+             "custom_shapes":[{"shape":{"bezier":{"start":{},"control1":{"y_nm":3000000},"control2":{"x_nm":1000000},"end":{"x_nm":1000000}}}}]},
+            {"layer":"BL_B_Cu","shape":"PSS_RECTANGLE","size":size}]});
+        let mut b = pad_stack_board("PT_PTH", stack);
+        for (net, pos, layers) in [("FRONT",P(0.9,0.9),1),("BACK",P(0.9,0.9),8),("BOUND",P(0.8,2.9),1)] {
+            b.items.push(Item {shape:Shape::Circle(pos,0.05),kind:Kind::Via,net:net.into(),layers,of:Default::default(),smd:false});
+        }
+        assert_eq!(b.crossing_nets(&["U1".into()]), ["BACK"]);
     }
 
     #[test] fn chamfered_pad_needs_real_copper_contact() {

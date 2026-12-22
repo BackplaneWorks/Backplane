@@ -160,7 +160,10 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   bound even when an arc reaches the subdivision cap. Tracks and vias keep the larger of the zone and net clearances.
   The router groups touching copper. A pour connects same-net items that touch the same copper island, even
   when a pad only partly overlaps the copper at a cutout. For this check the router uses the actual circular
-  arcs of tracks and cutouts and the chamfered edges of pads. An unfilled outline protects other nets but
+  arcs of tracks and cutouts and the chamfered edges of pads. Each layer uses the padstack geometry on that
+  layer, including the rotated and offset primitives of custom pads. For complex primitives such as ellipses and
+  Bézier curves the router reserves a bounding area for clearance. Such bounds cannot establish connectivity.
+  An unfilled outline protects other nets but
   cannot establish connectivity. To use a new or modified pour for connections, refill before routing.
   A route after an explicit refill reads the new copper islands from KiCad, even within the same batch.
   An A* search joins each net's unconnected groups on a grid a quarter of the track width or
