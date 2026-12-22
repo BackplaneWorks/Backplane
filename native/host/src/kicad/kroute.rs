@@ -300,19 +300,25 @@ impl Pour {
     }
 }
 
-fn keepouts(z: &Value, layers: u64, fp: Option<&Value>, items: &mut Vec<Item>) {
+fn keepouts(z: &Value, layers: u64, fp: Option<(&Value, P)>, items: &mut Vec<Item>) {
     let rules = &z["rule_area_settings"];
     if layers == 0 || (rules["keepout_tracks"] != true && rules["keepout_vias"] != true) { return }
     for p in z["outline"]["polygons"].as_array().into_iter().flatten() {
         let Some(poly) = ZonePolygon::parse(p) else { continue };
-        let mut shape = Shape::Zone(poly);
-        if let Some(fp) = fp {
-            // ZONE::Serialize writes the local outline. FOOTPRINT::Flip has already
-            // mirrored all rings and swapped the layer set (including inner layers).
-            // Match ZONE::GetBoardOutline: rotate then translate, never mirror twice.
-            let angle = fp["orientation"]["value_degrees"].as_f64().unwrap_or(0.0);
-            shape = shape.moved(P(0.0, 0.0), angle, pt(&fp["position"]));
-        }
+        let shape = if let Some((fp, scale)) = fp {
+            // FOOTPRINT::Flip has already mirrored the local rings and swapped
+            // layers. Match ZONE::GetBoardOutline by applying scale before rotation.
+            let (s, c) = fp["orientation"]["value_degrees"].as_f64().unwrap_or(0.).to_radians().sin_cos();
+            let origin = pt(&fp["position"]);
+            let transform = |&P(x,y): &P| {
+                let (x,y) = (x * scale.0, y * scale.1);
+                P(origin.0 + x*c + y*s, origin.1 - x*s + y*c)
+            };
+            // Nonuniform scale turns circles into ellipses. Rule areas only
+            // need the sampled rings and a conservative transformed error bound.
+            let rings = poly.rings.iter().map(|ring| ring.iter().map(transform).collect()).collect();
+            Shape::Zone(ZonePolygon::new(rings, poly.margin * scale.0.max(scale.1), vec![]))
+        } else { Shape::Zone(poly) };
         for (flag, kind) in [("keepout_tracks", Kind::KeepTracks), ("keepout_vias", Kind::KeepVias)] {
             if rules[flag] == true {
                 items.push(Item { shape: shape.clone(), layers, net: String::new(), kind, of: Default::default(), smd: false });
@@ -388,9 +394,9 @@ impl Board {
         self.ids.retain(|id| !ids.contains(id.as_ref()));
     }
 
-    /// The board from KiCad's own items: enabled layers (BL_ names), footprints, tracks, arcs, vias, zones and board-level shapes;
+    /// The board from KiCad's own items: enabled layers (BL_ names), footprint instances paired with their X/Y scale, tracks, arcs, vias, zones and board-level shapes;
     /// `rules` is GetBoardDesignRules' `constraints`, `classes` GetNetClassForNets' `classes`.
-    pub fn from_raw(enabled: &[String], fps: &[Value], tracks: &[Value], arcs: &[Value], vias: &[Value], zones: &[Value], shapes: &[Value], rules: &Value, classes: &Value) -> Board {
+    pub fn from_raw<'a>(enabled: &[String], fps: impl IntoIterator<Item=(&'a Value, P)>, tracks: &[Value], arcs: &[Value], vias: &[Value], zones: &[Value], shapes: &[Value], rules: &Value, classes: &Value) -> Board {
         let mut layers: Vec<String> = enabled.iter().map(|l| super::kedit::layer_name(l)).filter(|l| l.ends_with(".Cu")).collect();
         layers.sort_by_key(|l| copper_order(l)); layers.dedup();
         let idx = |l: &str| layers.iter().position(|x| *x == super::kedit::layer_name(l));
@@ -405,7 +411,7 @@ impl Board {
             for line in outline(&s["shape"]) { if filled && line.len() > 3 { items.push(Item { shape: Shape::Poly(line[..line.len() - 1].to_vec()), layers: 1 << i, net: nt.clone(), kind: Kind::Track, of: Default::default(), smd: false }) }
                 for k in line.windows(2) { items.push(Item { shape: Shape::Capsule(k[0], k[1], w), layers: 1 << i, net: nt.clone(), kind: Kind::Track, of: Default::default(), smd: false }) } } };
         let mut edge = |shape: &Value, items: &mut Vec<Item>| for line in outline(shape) { for w in line.windows(2) { items.push(Item { shape: Shape::Capsule(w[0], w[1], 0.0), layers: all, net: String::new(), kind: Kind::Edge, of: Default::default(), smd: false }) } };
-        for fp in fps {
+        for (fp, scale) in fps {
             let r = fp["reference_field"]["text"]["text"]["text"].as_str().unwrap_or("").to_string(); let mut yard: HashMap<u64, Vec<P>> = HashMap::new();
             for it in fp["definition"]["items"].as_array().into_iter().flatten() {
                 let ty = it["@type"].as_str().unwrap_or("");
@@ -417,7 +423,7 @@ impl Board {
                     let shape = padstack::resolve(st, &layers, ls, c);
                     b.items.push(Item { shape, layers: ls, net: net(it), kind: Kind::Pad, of: (r.clone(), it["number"].as_str().unwrap_or("").into()), smd: pty != "PT_PTH" });
                 } else if ty.ends_with(".Zone") {
-                    keepouts(it, bits(&it["layers"]), Some(fp), &mut b.items);
+                    keepouts(it, bits(&it["layers"]), Some((fp, scale)), &mut b.items);
                 } else if ty.ends_with(".BoardGraphicShape") {
                     match it["layer"].as_str().unwrap_or("") {
                         "BL_Edge_Cuts" => edge(&it["shape"], &mut b.items),
@@ -452,7 +458,9 @@ impl Board {
                 .map(|cl| mm(&cl["size"]["x_nm"]).max(mm(&cl["size"]["y_nm"])))
                 .fold(0.0_f64, f64::max);
             let size = if raw_size > 0.0 { raw_size } else { (drill + 0.1).max(0.2) };
-            b.items.push(Item { shape: Shape::Circle(pt(&v["position"]), size / 2.0), layers: (a..=z).fold(0, |m, i| m | 1 << i), net: net(v), kind: Kind::Via, of: Default::default(), smd: false });
+            let mask = (a..=z).fold(0, |m, i| m | 1 << i);
+            let shape = padstack::via(st, &layers, mask, pt(&v["position"]), size);
+            b.items.push(Item { shape, layers: mask, net: net(v), kind: Kind::Via, of: Default::default(), smd: false });
             b.identify(v);
             let e = seen.entry((a, z, v["type"].as_str().unwrap_or("VT_THROUGH").into(), (size * 1e6).round() as i64, (drill * 1e6).round() as i64)).or_insert((0, Value::Null)); e.0 += 1; if e.1.is_null() { e.1 = v.clone() }
         }
@@ -723,7 +731,7 @@ pub fn route_net(b: &mut Board, net: &str, o: &Opts) -> Result<Routed, (Routed, 
         if o.deadline.map_or(false, |d| std::time::Instant::now() >= d) { return Err((out, "the time budget ran out".into())) }
         match step(b, net, o, &mut out.diagnostics) { Ok(None) => return Ok(out), Err(e) => return Err((out, e)),
             Ok(Some(r)) => { for (a, z, l) in &r.tracks { b.items.push(Item { shape: Shape::Capsule(*a, *z, o.width / 2.0), layers: 1 << l, net: net.into(), kind: Kind::Track, of: Default::default(), smd: false }) }
-                for (p, s) in &r.vias { b.items.push(Item { shape: Shape::Circle(*p, s.size / 2.0), layers: (s.from..=s.to).fold(0, |m, i| m | 1 << i), net: net.into(), kind: Kind::Via, of: Default::default(), smd: false }) }
+                for (p, s) in &r.vias { b.items.push(s.item_at(*p, net, &b.layers)) }
                 out.length += r.length; out.tracks.extend(r.tracks); out.vias.extend(r.vias) } }
     }
     Err((out, "more than 64 connections on one net".into()))
@@ -740,7 +748,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
     let padl = own.iter().fold(0u64, |m, i| m | b.items[*i].layers);
     let spans: Vec<Span> = if !o.vias { vec![] } else { let mut s: Vec<Span> = b.spans.clone();
         if s.is_empty() && nl > 1 { s.push(Span { from: 0, to: nl - 1, ty: "VT_THROUGH".into(), size: 0.6, drill: 0.3, n: 0, like: Value::Null }) }
-        if let Some((size, drill)) = o.via { for x in &mut s { x.size = size; x.drill = drill } } s };
+        if let Some((size, drill)) = o.via { for x in &mut s { x.size = size; x.drill = drill; x.like = Value::Null } } s };
     let (all_vias, has_micro) = (spans.iter().map(|s| s.n).sum::<usize>(), spans.iter().any(|s| s.ty == "VT_MICRO"));
     // A through pad or existing via belongs to every layer it spans. It must not
     // implicitly enable plane tracks. Keep the layers available for stacked vias.
@@ -1110,7 +1118,7 @@ mod tests {
         super::super::kedit::build(&serde_json::json!({"zone": spec})).unwrap().remove(0)
     }
     fn across(fps: &[Value], zones: &[Value], net: &str, layer: usize) -> Routed {
-        let mut b = Board::from_raw(&["BL_F_Cu".into(), "BL_B_Cu".into()], fps, &[], &[], &[], zones, &[], &Value::Null, &Value::Null);
+        let mut b = Board::from_raw(&["BL_F_Cu".into(), "BL_B_Cu".into()], fps.iter().map(|fp| (fp, P(1.,1.))), &[], &[], &[], zones, &[], &Value::Null, &Value::Null);
         for (r, x) in [("R1", 0.0), ("R2", 4.0)] {
             let mut p = pad(r, "1", net, P(x, 0.0), 0.2, 0.2, 0.0);
             p.layers = 1 << layer;
@@ -1148,7 +1156,7 @@ mod tests {
         zone["outline"]["polygons"][0]["holes"] = json!([hole["outline"]["polygons"][0]["outline"]]);
         let fp = json!({"position": {"y_nm": "2000000"}, "orientation": {"value_degrees": 90},
             "definition": {"items": [zone]}});
-        let b = Board::from_raw(&["BL_F_Cu".into()], std::slice::from_ref(&fp), &[], &[], &[], &[], &[], &Value::Null, &Value::Null);
+        let b = Board::from_raw(&["BL_F_Cu".into()], [(&fp,P(1.,1.))], &[], &[], &[], &[], &[], &Value::Null, &Value::Null);
         assert_eq!(b.items.len(), 2);
         for item in &b.items {
             assert!((item.shape.dist(P(2.0, 0.0)) - 1.0).abs() < 1e-9);
@@ -1185,7 +1193,7 @@ mod tests {
     #[test] fn provisional_zone_does_not_connect_excluded_pads() {
         use serde_json::json;
         let zone = zone_fixture(json!({"net":"GND", "pad_connection":"none", "outline":[[0,0],[10,0],[10,10],[0,10]]}));
-        let mut b = Board::from_raw(&["BL_F_Cu".into()], &[], &[], &[], &[], &[zone], &[], &Value::Null, &Value::Null);
+        let mut b = Board::from_raw(&["BL_F_Cu".into()], [], &[], &[], &[], &[zone], &[], &Value::Null, &Value::Null);
         for (reference, y) in [("R1",2.), ("R2",8.)] {
             let c = P(-0.2, y);
             let mut p = pad(reference, "1", "GND", c, 0.5, 0.5, 0.);
@@ -1209,7 +1217,7 @@ mod tests {
         let fp = json!({"reference_field":{"text":{"text":{"text":"U1"}}},"definition":{"items":[{"@type":"kiapi.board.types.Pad", "number":"1",
             "id":{"value":"pad-one"}, "type":kind, "position":{}, "net":{"name":"GND"}, "pad_stack":stack}]}});
         let layers = ["BL_F_Cu","BL_In1_Cu","BL_In2_Cu","BL_B_Cu"].map(str::to_owned);
-        Board::from_raw(&layers, &[fp], &[], &[], &[], &[], &[], &json!({"min_clearance":{"value_nm":100000}}), &Value::Null)
+        Board::from_raw(&layers, [(&fp,P(1.,1.))], &[], &[], &[], &[], &[], &json!({"min_clearance":{"value_nm":100000}}), &Value::Null)
     }
 
     fn route_pad_corner(mut board: Board, layer: usize, square: bool) {
@@ -1258,6 +1266,45 @@ mod tests {
         let b = pad_stack_board("PT_SMD", stack);
         route_pad_corner(b.clone(), 0, true);
         route_pad_corner(b, 3, false);
+    }
+
+    #[test] fn variable_via_needs_contact_on_the_filled_layer() {
+        use serde_json::json;
+        let via = json!({"type":"VT_THROUGH","net":{"name":"GND"},"position":{},
+            "pad_stack":{"type":"PST_FRONT_INNER_BACK","drill":{"start_layer":"BL_F_Cu","end_layer":"BL_B_Cu","diameter":{"x_nm":200000}},
+                "copper_layers":[{"layer":"BL_F_Cu","size":{"x_nm":1000000,"y_nm":1000000}},
+                    {"layer":"BL_In1_Cu","size":{"x_nm":600000,"y_nm":600000}},
+                    {"layer":"BL_B_Cu","size":{"x_nm":500000,"y_nm":500000}}]}});
+        let layers = ["BL_F_Cu","BL_In1_Cu","BL_In2_Cu","BL_B_Cu"].map(str::to_owned);
+        for (l, gap, connected) in [(3,0.4,false),(3,0.24,true),(0,0.4,true),(2,0.31,false),(2,0.29,true)] {
+            let mut z = ground_island(json!([[gap,-1.],[4.,-1.],[4.,1.],[gap,1.]]));
+            z["layers"] = json!([layers[l]]);
+            z["filled_polygons"][0]["layer"] = json!(layers[l]);
+            let mut b = Board::from_raw(&layers, [], &[], &[], std::slice::from_ref(&via), &[z], &[], &Value::Null, &Value::Null);
+            let mut other = pad("R2","1","GND",P(3.,0.),0.2,0.2,0.);
+            other.layers = 1 << l;
+            b.items.push(other);
+            let r = route_net(&mut b,"GND",&Opts { vias:false, layers:vec![l], ..opts() }).unwrap();
+            assert_eq!(r.tracks.is_empty(),connected,"{l} {gap} {r:?}");
+        }
+    }
+
+    #[test] fn variable_via_template_preserves_span_and_layer_diameters() {
+        use serde_json::json;
+        let via = json!({"type":"VT_BLIND_BURIED","net":{"name":"GND"},"position":{},
+            "pad_stack":{"type":"PST_CUSTOM","drill":{"start_layer":"BL_In1_Cu","end_layer":"BL_B_Cu","diameter":{"x_nm":200000}},
+                "copper_layers":[{"layer":"BL_B_Cu","size":{"x_nm":500000}},
+                    {"layer":"BL_In2_Cu","size":{"x_nm":800000}},
+                    {"layer":"BL_F_Cu","size":{"x_nm":600000}}]}});
+        let layers = ["BL_F_Cu","BL_In1_Cu","BL_In2_Cu","BL_B_Cu"].map(str::to_owned);
+        let b = Board::from_raw(&layers, [], &[], &[], &[via], &[], &[], &Value::Null, &Value::Null);
+        let planned = b.spans[0].item_at(P(2.,3.),"SIG",&b.layers);
+        assert_eq!(planned.layers,0b1110);
+        for (layer,radius) in [(1,0.3),(2,0.4),(3,0.25)] {
+            assert!(planned.shape.conducts(P(2.+radius-0.001,3.),1 << layer));
+            assert!(!planned.shape.conducts(P(2.+radius+0.001,3.),1 << layer));
+            assert!((planned.shape.dist_on(P(3.,3.),1 << layer) - (1.-radius)).abs() < 1e-9);
+        }
     }
 
     #[test] fn pad_stack_joins_only_real_islands_on_the_matching_layer() {
@@ -1326,7 +1373,7 @@ mod tests {
             let mut placed = fp.clone();
             placed["definition"]["items"][0]["pad_stack"]["angle"] = json!({"value_degrees":angle});
             let z = ground_island(json!([[edge,edge],[4,edge],[4,4],[edge,4]]));
-            let mut b = Board::from_raw(&["BL_F_Cu".into()], &[placed], &[], &[], &[], &[z], &[], &Value::Null, &Value::Null);
+            let mut b = Board::from_raw(&["BL_F_Cu".into()], [(&placed,P(1.,1.))], &[], &[], &[], &[z], &[], &Value::Null, &Value::Null);
             b.items.push(pad("R2", "1", "GND", P(3.,3.), 0.2, 0.2, 0.));
             let r = route_net(&mut b, "GND", &Opts { vias:false, ..opts() }).unwrap();
             assert_eq!(r.tracks.is_empty(), connected, "{angle} {edge} {r:?}");
@@ -1362,7 +1409,7 @@ mod tests {
         // The copper of the actual 20 mm arc is beyond x=119.5 at this height.
         for (edge, connected) in [(119.3,false), (119.7,true)] {
             let z = ground_island(json!([[117,103.7],[edge,103.7],[edge,103.95],[117,103.95]]));
-            let mut b = Board::from_raw(&["BL_F_Cu".into()], &[], &[], std::slice::from_ref(&arc), &[], &[z], &[], &Value::Null, &Value::Null);
+            let mut b = Board::from_raw(&["BL_F_Cu".into()], [], &[], std::slice::from_ref(&arc), &[], &[z], &[], &Value::Null, &Value::Null);
             b.items.push(pad("R2", "1", "GND", P(118.,103.8), 0.1, 0.1, 0.));
             let r = route_net(&mut b, "GND", &Opts { vias:false, ..opts() }).unwrap();
             assert_eq!(r.tracks.is_empty(), connected, "{edge} {r:?}");
@@ -1404,7 +1451,7 @@ mod tests {
         fill["polygons"][0]["holes"] = json!([{"closed":true, "nodes":[{"arc":{"start":start,"mid":mid,"end":start}}]}]);
         zone["filled"] = json!(true);
         zone["filled_polygons"] = json!([{"layer":"BL_F_Cu", "shapes":fill}]);
-        let board = Board::from_raw(&["BL_F_Cu".into()], &[], &[], &[], &[], &[zone], &[], &Value::Null, &Value::Null);
+        let board = Board::from_raw(&["BL_F_Cu".into()], [], &[], &[], &[], &[zone], &[], &Value::Null, &Value::Null);
         for (radius, connected) in [(0.9995, false), (0.999999, false), (1., true), (1.000001, true)] {
             let mut b = board.clone();
             let mut p = pad("R1", "1", "GND", P(0., 0.), radius, radius, 0.);
@@ -1447,7 +1494,7 @@ mod tests {
             fill["polygons"][0]["holes"] = json!([hole["outline"]["polygons"][0]["outline"]]);
             z["filled"] = json!(true);
             z["filled_polygons"] = json!([{"layer":"BL_F_Cu", "shapes":fill}]);
-            let mut b = Board::from_raw(&["BL_F_Cu".into()], &[], &[], &[], &[], &[z], &[], &Value::Null, &Value::Null);
+            let mut b = Board::from_raw(&["BL_F_Cu".into()], [], &[], &[], &[], &[z], &[], &Value::Null, &Value::Null);
             for (reference, x) in [("R1", 0.0), ("R2", 4.0)] {
                 let c = P(x, 0.0);
                 let mut item = pad(reference, "1", "GND", c, 0.5, 0.5, 0.0);
@@ -1491,7 +1538,7 @@ mod tests {
             zone["filled_polygons"] = json!([{"layer":"BL_F_Cu", "shapes":empty}]);
             zone["filled"] = json!(true);
             let zs = std::slice::from_ref(&zone);
-            let b = Board::from_raw(&["BL_F_Cu".into(), "BL_B_Cu".into()], &[], &[], &[], &[], zs, &[], &Value::Null, &Value::Null);
+            let b = Board::from_raw(&["BL_F_Cu".into(), "BL_B_Cu".into()], [], &[], &[], &[], zs, &[], &Value::Null, &Value::Null);
             assert_eq!(b.pours.len(), 1);
             assert_eq!(b.pours[0].layer, 1);
             assert_eq!(across(&[], zs, "EN", 0).length, 4.0);
@@ -1558,7 +1605,7 @@ mod tests {
         let hole = zone_fixture(json!({"outline": [[-1,-1], [5,-1], [5,1], [-1,1]]}));
         fill["polygons"][0]["holes"] = json!([hole["outline"]["polygons"][0]["outline"]]);
         zone["filled_polygons"] = json!([{"layer": "BL_F_Cu", "shapes": fill}]);
-        let b = Board::from_raw(&["BL_F_Cu".into(), "BL_B_Cu".into()], &[], &[], &[], &[], std::slice::from_ref(&zone), &[], &Value::Null, &Value::Null);
+        let b = Board::from_raw(&["BL_F_Cu".into(), "BL_B_Cu".into()], [], &[], &[], &[], std::slice::from_ref(&zone), &[], &Value::Null, &Value::Null);
         assert_eq!(b.pours.len(), 2);
         assert_eq!(b.pours[1].poly.rings.len(), 1, "B.Cu has only the outline");
         assert_eq!(across(&[], &[zone], "EN", 0).length, 4.0);
@@ -1579,7 +1626,7 @@ mod tests {
             "outline": [[1,-1], [3,-1], [3,1], [1,1]]}));
         let fp = json!({"definition": {"items": [zone]}});
         let layers = ["BL_F_Cu","BL_In1_Cu","BL_In2_Cu","BL_B_Cu"].map(str::to_owned);
-        let b = Board::from_raw(&layers, std::slice::from_ref(&fp), &[], &[], &[], &[], &[], &Value::Null, &Value::Null);
+        let b = Board::from_raw(&layers, [(&fp,P(1.,1.))], &[], &[], &[], &[], &[], &Value::Null, &Value::Null);
         assert_eq!(b.items.len(), 1);
         assert_eq!((b.items[0].layers, b.items[0].kind), (0b0101, Kind::KeepVias));
         assert_eq!(across(&[fp], &[], "UART_TX", 0).length, 4.0);
@@ -1798,7 +1845,7 @@ mod tests {
                 }
             }),
         ];
-        let parsed = Board::from_raw(&["BL_F_Cu".into(), "BL_B_Cu".into()], &[], &[], &[], &raw_vias, &[], &[], &serde_json::json!({}), &serde_json::json!({}));
+        let parsed = Board::from_raw(&["BL_F_Cu".into(), "BL_B_Cu".into()], [], &[], &[], &raw_vias, &[], &[], &serde_json::json!({}), &serde_json::json!({}));
         assert_eq!(parsed.items.len(), 2);
         match parsed.items[0].shape {
             Shape::Circle(_, rad) => assert!((rad - 0.3).abs() < 1e-6, "expected max copper_layer radius 0.3, got {rad}"),

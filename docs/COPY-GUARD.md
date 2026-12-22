@@ -63,8 +63,9 @@ starts a child test process with `BACKPLANE_COPY=1` and tries every outside-reac
 `files::git::spawn` is the one runner for the files, commands and review lanes' `sh`/`git`/`kicad-cli` children. On a copy a command runs only
 if its caller said it is a read: `read`, `proc_ro`, `run_ro`, `sh_ro` (the last three are not killed on drop; `read` is). `proc`, `run`, `run_idx`
 and `sh` are "write or unknown" and answer code 126 ("writes nothing outside its home"). A new call site is therefore refused until someone
-lists it as a read. "Read" here also covers a write only into the hub's home or a scratch folder the command made itself. `kicad_ipc` runs only
-`Get*` and `Ping` on a copy (`copy_ipc_refused`); `mech.render` (which writes `renders/` into the project) is told on a copy.
+lists it as a read. "Read" here also covers a write only into the hub's home or a scratch folder the command made itself. On a copy,
+`copy_ipc_refused` allows `Get*`, `Ping` and `kiapi.common.commands.SaveDocumentToString`. The last returns the live document in the IPC
+response without saving to disk. File saves and `mech.render` (which writes `renders/` into the project) remain blocked.
 Tests: `files::git::tests::a_copy_refuses_every_command_not_listed_as_a_read`, `a_copy_run_writes_nothing_outside_its_home` (a child with `BACKPLANE_COPY=1`
 tries `touch`, `sh -c touch`, `git init`, a checkpoint and a step init; nothing is created, and the listed reads still run), `kicad::ipc::tests::a_copy_runs_only_the_listed_kicad_reads`.
 
@@ -89,7 +90,7 @@ tries `touch`, `sh -c touch`, `git init`, a checkpoint and a step init; nothing 
 | commands/worktree.rs exclude edit, fetch/upstream, `worktree add`, carry | writes the project's repo, network | W | refused (also `copy::on()` at `spawn_with`) |
 | commands/mod.rs scratch `git init` | `<home>/scratch/<thread>` | H | runs |
 | bots/rpc.rs bot home `git init`, uberbot backup script | `<home>/bots`, `<home>/backups` | H | runs (not through `git::proc`) |
-| kicad/ipc.rs `kicad_ipc` (agents/mcp.rs) | edits and saves the project's files in headless KiCad | W | only `Get*`/`Ping` |
+| kicad/ipc.rs `kicad_ipc` (agents/mcp.rs) | edits and saves the project's files in headless KiCad | W | only the reads listed above |
 | kicad/watch.rs, plotread.rs, stepglb.rs, presenter.rs, window.rs, agents/host.rs `--version`, settings/zone.rs, net/botnet.rs `hostname` | plots, GLB cache in the home, own helpers, probes | R/H | run |
 | agents/hist.rs | writes history in the project folder | W | the agents lane is fixing it |
 

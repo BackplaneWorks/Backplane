@@ -2287,7 +2287,8 @@ impl Run<'_> {
         let nets = self.c.call(&format!("{B}GetNets"), json!({"board": self.doc})).await?;
         let names: Vec<Value> = nets["nets"].as_array().into_iter().flatten().filter(|n| n["name"].as_str().is_some_and(|s| !s.is_empty())).map(|n| json!({"name": n["name"]})).collect();
         let classes = self.c.call(&format!("{B}GetNetClassForNets"), json!({"net": names})).await?["classes"].clone();
-        Ok((super::kroute::Board::from_raw(&enabled, &raw[0], &raw[1], &raw[2], &raw[3], &raw[4], &raw[5], &rules["rules"]["constraints"], &classes), classes))
+        let fps = self.routing_footprints(&raw[0]).await?;
+        Ok((super::kroute::Board::from_raw(&enabled, fps, &raw[1], &raw[2], &raw[3], &raw[4], &raw[5], &rules["rules"]["constraints"], &classes), classes))
     }
     /// Update raw items, each on its own sheet.
     async fn update(&mut self, kind: &str, items: Vec<(Value, Value, bool)>) -> Result<Value, String> {
@@ -2768,7 +2769,7 @@ impl Run<'_> {
                 nets.sort_by(|a, z| span(a).partial_cmp(&span(z)).unwrap_or(std::cmp::Ordering::Equal));
                 let ws: Vec<f64> = nets.iter().map(|n| width(n)).collect(); if let Some(k) = ws.iter().position(|w| *w <= 0.0) { return Err(format!("{} has no track width: give width", nets[k])) }
                 let wof: std::collections::HashMap<String, f64> = nets.iter().cloned().zip(ws).collect(); let copper = board.layers.clone();
-                let stands: Vec<kr::Item> = board.items.iter().filter(|i| matches!(i.kind, kr::Kind::Pad | kr::Kind::Via) && self.vacated.iter().any(|v| v.0 == i.net)).cloned().collect();
+                let mut stands: Vec<kr::Item> = board.items.iter().filter(|i| matches!(i.kind, kr::Kind::Pad | kr::Kind::Via) && self.vacated.iter().any(|v| v.0 == i.net)).cloned().collect();
                 let left = self.deadline.saturating_duration_since(std::time::Instant::now());
                 if left.is_zero() { return Err(format!("kicad_edit timed out after {} before board routing", fmt_dur(self.timeouts.total))) }
                 let route_limit = route_budget(op["budget"].as_f64(), self.timeouts.route, left);
@@ -2805,6 +2806,7 @@ impl Run<'_> {
                 for (net, r) in res { let (r, why) = match r { Ok(r) => (r, None), Err((r, e)) => (r, Some(e)) };
                     for (a, z, l) in &r.tracks { items.push(json!({"@type": format!("{BT}Track"), "start": to_xy(a.0, a.1), "end": to_xy(z.0, z.1), "width": {"value_nm": nm(wof[&net])}, "layer": layer_enum(&copper[*l]), "net": {"name": net}})) }
                     for (p, s) in &r.vias { let (a, z) = (layer_enum(&copper[s.from]), layer_enum(&copper[s.to]));
+                        if !self.vacated.is_empty() { stands.push(s.item_at(*p, &net, &copper)); }
                         // like one of the board's own vias of that kind where it has one (its filling, capping and tenting), else a plain one
                         let mut v = if s.like.is_object() && via.is_none() { let mut v = s.like.clone(); if let Some(o) = v.as_object_mut() { o.remove("id"); o.remove("parent"); } v }
                             else { json!({"@type": format!("{BT}Via"), "type": s.ty, "pad_stack": {"type": "PST_NORMAL", "layers": [a, z], "drill": {"start_layer": a, "end_layer": z, "diameter": to_xy(s.drill, s.drill), "shape": "DS_CIRCLE"}, "copper_layers": [{"layer": "BL_F_Cu", "shape": "PSS_CIRCLE", "size": to_xy(s.size, s.size)}]}}) };
@@ -2840,7 +2842,6 @@ impl Run<'_> {
                     let mut old: Vec<(Value, kr::P, kr::P, f64, String, bool)> = self.items("track").await?.into_iter().map(|(r, _)| r).filter(|r| r["net"]["name"].as_str().is_some_and(|n| self.vacated.iter().any(|x| x.0 == n) && !rip.iter().any(|x| x == n)))
                         .map(|r| { let (a, z, w, l) = (pt(&r["start"]), pt(&r["end"]), mm(&r["width"]["value_nm"]), format!("{}|{}", r["net"]["name"].as_str().unwrap_or(""), r["layer"].as_str().unwrap_or(""))); (r, a, z, w, l, true) }).collect();
                     let new: Vec<(kr::P, kr::P, f64, String)> = items.iter().filter(|i| i["@type"].as_str().is_some_and(|t| t.ends_with(".Track"))).map(|i| (pt(&i["start"]), pt(&i["end"]), mm(&i["width"]["value_nm"]), format!("{}|{}", i["net"]["name"].as_str().unwrap_or(""), i["layer"].as_str().unwrap_or("")))).collect();
-                    let vias: Vec<(kr::P, f64, String)> = items.iter().filter(|i| i["@type"].as_str().is_some_and(|t| t.ends_with(".Via"))).map(|i| (pt(&i["position"]), mm(&i["pad_stack"]["copper_layers"][0]["size"]["x_nm"]) / 2.0, i["net"]["name"].as_str().unwrap_or("").to_string())).collect();
                     for _ in 0..40 { let mut changed = false;
                         for k in 0..old.len() { if !old[k].5 { continue } let (a, z, w, key) = (old[k].1, old[k].2, old[k].3, old[k].4.clone()); let net = key.split('|').next().unwrap_or("").to_string();
                             // only a track with an end where a pad stood (or where a track taken away for that ended)
@@ -2849,8 +2850,18 @@ impl Run<'_> {
                             let mut at: Vec<f64> = vec![]; let len = a.dist(z).max(1e-9); let along = |q: kr::P| (((q.0 - a.0) * (z.0 - a.0) + (q.1 - a.1) * (z.1 - a.1)) / (len * len)).clamp(0.0, 1.0);
                             for (j, o) in old.iter().enumerate() { if j != k && o.5 && o.4 == key { for q in [o.1, o.2] { if kr::seg_dist(q, a, z) <= w / 2.0 + 1e-3 { at.push(along(q)) } } for (q, t) in [(a, 0.0), (z, 1.0)] { if kr::seg_dist(q, o.1, o.2) <= o.3 / 2.0 + 1e-3 { at.push(t) } } } }
                             for o in new.iter().filter(|o| o.3 == key) { for q in [o.0, o.1] { if kr::seg_dist(q, a, z) <= w / 2.0 + 1e-3 { at.push(along(q)) } } for (q, t) in [(a, 0.0), (z, 1.0)] { if kr::seg_dist(q, o.0, o.1) <= o.2 / 2.0 + 1e-3 { at.push(t) } } }
-                            for s in stands.iter().filter(|s| s.net == net && li.map_or(true, |l| s.layers & 1 << l != 0)) { let c = s.shape.anchor(a); let n = kr::P(a.0 + (z.0 - a.0) * along(c), a.1 + (z.1 - a.1) * along(c)); if s.shape.dist(n) <= 1e-3 { at.push(along(c)) } for (q, t) in [(a, 0.0), (z, 1.0)] { if s.shape.dist(q) <= 1e-3 { at.push(t) } } }
-                            for (c, r, vn) in vias.iter().filter(|v| v.2 == net) { if kr::seg_dist(*c, a, z) <= *r { at.push(along(*c)) } }
+                            for s in stands.iter().filter(|s| s.net == net) {
+                                let mask = li.map_or(s.layers, |l| s.layers & (1 << l));
+                                for (_, shape, copper) in s.shape.pieces(mask) {
+                                    if !copper { continue }
+                                    let t = along(shape.anchor(a));
+                                    let n = kr::P(a.0 + (z.0 - a.0) * t, a.1 + (z.1 - a.1) * t);
+                                    if shape.dist(n) <= 1e-3 { at.push(t) }
+                                    for (q, end) in [(a, 0.0), (z, 1.0)] {
+                                        if shape.dist(q) <= 1e-3 { at.push(end) }
+                                    }
+                                }
+                            }
                             let (lo, hi) = at.iter().fold((f64::MAX, f64::MIN), |m, t| (m.0.min(*t), m.1.max(*t)));
                             // (the end that stood on the pad is the one cut back; the other end stays as it is)
                             let (lo, hi) = (if ends[0] { lo } else { 0.0 }, if ends[1] { hi } else { 1.0 });

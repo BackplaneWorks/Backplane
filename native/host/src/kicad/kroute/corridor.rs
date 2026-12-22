@@ -247,7 +247,7 @@ mod tests {
         let classes = json!({"D":{"board":{"diff_pair_track_width":{"value_nm":"100000"},"diff_pair_gap":{"value_nm":"130000"}}},"V":{"board":{"clearance":{"value_nm":"100000"}}}});
         let mut b = Board::from_raw(
             &["BL_F_Cu".into()],
-            &[],
+            [],
             &[],
             &[],
             &[via("first", "-375000"), via("second", "375000")],

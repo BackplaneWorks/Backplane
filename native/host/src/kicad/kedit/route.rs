@@ -10,6 +10,91 @@ pub(super) struct Ripup {
 }
 
 impl Run<'_> {
+    /// FootprintInstance omits scale. SaveDocumentToString serializes the live
+    /// board into the response (no disk write) including each instance transform.
+    /// Pay for one snapshot only if a footprint has an applicable routing rule.
+    pub(super) async fn routing_footprints<'a>(
+        &self,
+        fps: &'a [Value],
+    ) -> Result<Vec<(&'a Value, kr::P)>, String> {
+        let mut placed: Vec<_> = fps.iter().map(|fp| (fp, kr::P(1., 1.))).collect();
+        let mut wanted = std::collections::HashMap::new();
+        for (index, fp) in fps.iter().enumerate() {
+            if !fp["definition"]["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|z| {
+                    z["@type"].as_str().is_some_and(|t| t.ends_with(".Zone"))
+                        && (z["rule_area_settings"]["keepout_tracks"] == true
+                            || z["rule_area_settings"]["keepout_vias"] == true)
+                        && z["layers"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .any(|l| l.as_str().is_some_and(|l| layer_name(l).ends_with(".Cu")))
+                })
+            {
+                continue;
+            }
+            let id = fp["id"]["value"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or("footprint keepout has no instance UUID")?;
+            if wanted.insert(id, index).is_some() {
+                return Err(format!("duplicate footprint keepout UUID {id}"));
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(placed);
+        }
+        let snapshot = self
+            .c
+            .call(
+                &format!("{C}SaveDocumentToString"),
+                json!({"document":self.doc}),
+            )
+            .await
+            .map_err(|e| {
+                format!(
+                    "could not read live footprint keepout scales via SaveDocumentToString: {e}"
+                )
+            })?;
+        let text = snapshot["contents"]
+            .as_str()
+            .ok_or("missing live board text for footprint keepout scales")?;
+        let forms = super::super::sexpr::forms(text.as_bytes())
+            .ok_or("incomplete live board text for footprint keepout scales")?;
+        for raw in forms.into_iter().filter(|f| f.starts_with(b"(footprint")) {
+            let fp = super::super::sexpr::parse(raw);
+            let id = fp.attr("uuid");
+            let Some(index) = wanted.remove(id) else {
+                continue;
+            };
+            let transform = fp.get("transform");
+            if transform.name().is_empty() && fp.get("at").name() == "at" {
+                // Older board formats support only translation and rotation.
+                continue;
+            }
+            let scale = transform.get("scale");
+            let axis = |i| {
+                scale
+                    .arg(i)
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && *n > 0.)
+                    .ok_or_else(|| format!("invalid live footprint keepout scale for {id}"))
+            };
+            placed[index].1 = kr::P(axis(0)?, axis(1)?);
+        }
+        if let Some(id) = wanted.keys().next() {
+            return Err(format!(
+                "cannot match footprint keepout {id} to its live transform"
+            ));
+        }
+        Ok(placed)
+    }
+
     pub(super) async fn stage_ripup(
         &mut self,
         b: &mut kr::Board,
@@ -170,6 +255,7 @@ mod tests {
     struct BoardCalls {
         writes: Mutex<Vec<String>>,
         zone: Mutex<Option<Value>>,
+        footprint_snapshot: Option<&'static str>,
         open: bool,
     }
     fn strip(filled: bool) -> Value {
@@ -201,6 +287,10 @@ mod tests {
                     "GetOpenDocuments" => {
                         json!({"documents":[{"type":"DOCTYPE_PCB","board_filename":"b.kicad_pcb","project":{"name":"b","path":"/p"}}]})
                     }
+                    "SaveDocumentToString" => {
+                        assert_eq!(msg["document"]["board_filename"], "b.kicad_pcb");
+                        json!({"contents": self.footprint_snapshot.expect("unnecessary snapshot")})
+                    }
                     "GetBoardEnabledLayers" => json!({"layers":["BL_F_Cu","BL_B_Cu"]}),
                     "GetBoardDesignRules" => {
                         json!({"rules":{"constraints":{"min_clearance":{"value_nm":"150000"}}}})
@@ -211,7 +301,16 @@ mod tests {
                     }
                     "GetItems" => match msg["types"][0].as_str().unwrap_or("") {
                         "KOT_PCB_FOOTPRINT" => {
-                            json!({"items":[{"reference_field":{"text":{"text":{"text":"U1"}}},"definition":{"items":[pad(0.),pad(1.),pad(4.)]}}]})
+                            let mut items = vec![pad(0.), pad(1.), pad(4.)];
+                            if self.footprint_snapshot.is_some() {
+                                let zone = build(&json!({"zone":{"keepout":true,"layer":"F.Cu",
+                                    "outline":[[1,-0.25],[2,-0.25],[2,0.25],[1,0.25]]}}))
+                                .unwrap()
+                                .remove(0);
+                                items.push(zone);
+                            }
+                            json!({"items":[{"id":{"value":"part"},"reference_field":{"text":{"text":{"text":"U1"}}},
+                                "position":to_xy(2.,3.),"orientation":{"value_degrees":90},"definition":{"items":items}}]})
                         }
                         "KOT_PCB_ZONE" => {
                             let zone = self.zone.lock().unwrap();
@@ -272,6 +371,47 @@ mod tests {
             .unwrap();
         out["results"][0].clone()
     }
+    #[test]
+    fn route_scales_local_keepouts_before_rotation_using_the_live_instance() {
+        // Local X = 1..2. At 2x, the rotated wall crosses y=0. At 1x it is above it.
+        for (contents, detour) in [
+            ("(kicad_pcb (footprint A (uuid part) (at 2 3 90)))", false),
+            ("(kicad_pcb (footprint A (uuid other) (transform (scale 1 1))) (footprint A (uuid \"part\") (transform (scale 2 0.8)) (model m (scale (xyz 1 1 1)))))", true),
+        ] {
+            let b = BoardCalls { open:true, footprint_snapshot:Some(contents), ..Default::default() };
+            let r = call(&b, json!({"route":"DONE","atomic":true,"ripup":true,"vias":false}));
+            assert_eq!(r["applied"],true,"{r}");
+            assert_eq!(r["routed"][0]["length"].as_f64().unwrap()>4.1,detour,"{r}");
+        }
+    }
+
+    #[test]
+    fn route_refuses_unverifiable_keepout_transforms_before_ripup() {
+        for contents in [
+            "(kicad_pcb (footprint A (uuid other) (transform (scale 1 1))))",
+            "(kicad_pcb (footprint A (uuid part) (transform (scale 0 1))))",
+            "(kicad_pcb (footprint A (uuid part) (transform (scale 2 1)))",
+        ] {
+            let b = BoardCalls {
+                open: true,
+                footprint_snapshot: Some(contents),
+                ..Default::default()
+            };
+            let err = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(run(
+                    &b,
+                    "/p/b.kicad_pcb",
+                    &json!({"ops":[{"route":"DONE","ripup":true}],"check":false}),
+                ))
+                .unwrap_err();
+            assert!(err.contains("footprint keepout"), "{err}");
+            assert!(b.writes.lock().unwrap().is_empty());
+        }
+    }
+
     #[test]
     fn route_reloads_zones_after_explicit_refill() {
         let rt = tokio::runtime::Builder::new_current_thread()

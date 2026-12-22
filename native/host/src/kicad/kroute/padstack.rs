@@ -1,6 +1,6 @@
 //! Resolve the copper in a KiCad padstack while keeping one electrical item
 //! (and one placement anchor) per pad.
-use super::{curve, mm, nodes, pad_shape, pt, Board, Kind, Shape, P};
+use super::{curve, mm, nodes, pad_shape, pt, Board, Item, Kind, Shape, Span, P};
 use serde_json::Value;
 
 #[derive(Clone, Debug)]
@@ -13,7 +13,7 @@ pub struct Part {
 
 impl Shape {
     /// Each piece is on the intersection of its own layers and the requested mask.
-    pub(super) fn pieces(&self, mask: u64) -> impl Iterator<Item = (u64, &Shape, bool)> {
+    pub(in super::super) fn pieces(&self, mask: u64) -> impl Iterator<Item = (u64, &Shape, bool)> {
         let parts = match self {
             Shape::PadStack(v) => v.as_slice(),
             _ => &[],
@@ -54,53 +54,103 @@ impl Part {
     }
 }
 
-pub(super) fn resolve(stack: &Value, layers: &[String], mask: u64, at: P) -> Shape {
-    let deg = stack["angle"]["value_degrees"].as_f64().unwrap_or(0.);
+// Pads and vias both use PADSTACK::CopperLayer. Resolve each named entry
+// once, including when all inner layers share one definition.
+fn for_layers(stack: &Value, layers: &[String], mask: u64, mut add: impl FnMut(&Value, u64)) {
     let definitions = stack["copper_layers"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
     let first = &stack["copper_layers"][0];
-    let mut parts = vec![];
     if definitions.len() <= 1 || stack["type"] == "PST_NORMAL" || mask == 0 {
-        if mask == 0 || first["shape"] != "PSS_CUSTOM" {
-            return pad_shape(first, at, deg);
+        add(first, mask);
+        return;
+    }
+    // PADSTACK::CopperLayer uses F.Cu as ALL_LAYERS and In1.Cu as
+    // INNER_LAYERS. CUSTOM entries can arrive in any order.
+    let keys: Vec<_> = definitions
+        .iter()
+        .map(|cl| super::super::kedit::layer_name(cl["layer"].as_str().unwrap_or("")))
+        .collect();
+    let lookup = |key: &str| keys.iter().position(|k| k == key);
+    let default = lookup("F.Cu").unwrap_or(0);
+    let mut groups: Vec<(usize, u64)> = vec![];
+    for (i, name) in layers.iter().enumerate() {
+        let bit = 1u64 << i;
+        if mask & bit == 0 {
+            continue;
         }
-        add_layer(&mut parts, first, mask, at, deg);
-    } else {
-        // PADSTACK::CopperLayer uses F.Cu as ALL_LAYERS and In1.Cu as
-        // INNER_LAYERS. CUSTOM entries can arrive in any order.
-        let keys: Vec<_> = definitions
-            .iter()
-            .map(|cl| super::super::kedit::layer_name(cl["layer"].as_str().unwrap_or("")))
-            .collect();
-        let lookup = |key: &str| keys.iter().position(|k| k == key);
-        let default = lookup("F.Cu").unwrap_or(0);
-        let mut groups: Vec<(usize, u64)> = vec![];
-        for (i, name) in layers.iter().enumerate() {
-            let bit = 1u64 << i;
-            if mask & bit == 0 {
-                continue;
-            }
-            let key = if stack["type"] == "PST_FRONT_INNER_BACK" && name.starts_with("In") {
-                "In1.Cu"
-            } else {
-                name.as_str()
-            };
-            let index = lookup(key).unwrap_or(default);
-            if let Some((_, bits)) = groups.iter_mut().find(|(k, _)| *k == index) {
-                *bits |= bit;
-            } else {
-                groups.push((index, bit));
-            }
-        }
-        for (index, bits) in groups {
-            add_layer(&mut parts, &definitions[index], bits, at, deg);
+        let key = if stack["type"] == "PST_FRONT_INNER_BACK" && name.starts_with("In") {
+            "In1.Cu"
+        } else {
+            name.as_str()
+        };
+        let index = lookup(key).unwrap_or(default);
+        if let Some((_, bits)) = groups.iter_mut().find(|(k, _)| *k == index) {
+            *bits |= bit;
+        } else {
+            groups.push((index, bit));
         }
     }
+    for (index, bits) in groups {
+        add(&definitions[index], bits);
+    }
+}
+
+fn combined(mut parts: Vec<Part>) -> Shape {
     if parts.len() == 1 {
         parts.remove(0).shape
     } else {
         Shape::PadStack(parts)
+    }
+}
+
+pub(super) fn resolve(stack: &Value, layers: &[String], mask: u64, at: P) -> Shape {
+    let deg = stack["angle"]["value_degrees"].as_f64().unwrap_or(0.);
+    let first = &stack["copper_layers"][0];
+    if mask == 0
+        || (first["shape"] != "PSS_CUSTOM"
+            && stack["copper_layers"]
+                .as_array()
+                .is_none_or(|v| v.len() <= 1))
+    {
+        return pad_shape(first, at, deg);
+    }
+    let mut parts = vec![];
+    for_layers(stack, layers, mask, |cl, bits| {
+        add_layer(&mut parts, cl, bits, at, deg)
+    });
+    combined(parts)
+}
+
+// PCB_VIA::GetWidth uses the layer's X diameter. The largest diameter
+// remains the clearance envelope for placing a new via of this type.
+pub(super) fn via(stack: &Value, layers: &[String], mask: u64, at: P, fallback: f64) -> Shape {
+    let mut parts = vec![];
+    for_layers(stack, layers, mask, |cl, bits| {
+        let d = mm(&cl["size"]["x_nm"]);
+        let diameter = if d > 0. { d } else { fallback };
+        parts.push(Part {
+            layers: bits,
+            shape: Shape::Circle(at, diameter / 2.),
+            copper: true,
+        });
+    });
+    combined(parts)
+}
+
+impl Span {
+    /// Model each new via exactly like the template kedit will emit.
+    pub fn item_at(&self, at: P, net: &str, layers: &[String]) -> Item {
+        let mask = (self.from..=self.to).fold(0, |m, i| m | 1 << i);
+        let shape = via(&self.like["pad_stack"], layers, mask, at, self.size);
+        Item {
+            shape,
+            layers: mask,
+            net: net.into(),
+            kind: Kind::Via,
+            of: Default::default(),
+            smd: false,
+        }
     }
 }
 
@@ -235,8 +285,10 @@ impl Board {
                             && it.layers & mask != 0
                     }) {
                         if !crossing.contains(&other.net)
-                            && (pts.iter().any(|q| other.shape.dist(*q) < need - 1e-6)
-                                || piece.dist(other.shape.anchor(first)) < need - 1e-6)
+                            && other.shape.pieces(other.layers & mask).any(|(_, s, _)| {
+                                pts.iter().any(|q| s.dist(*q) < need - 1e-6)
+                                    || piece.dist(s.anchor(first)) < need - 1e-6
+                            })
                         {
                             crossing.push(other.net.clone());
                         }
