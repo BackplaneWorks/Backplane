@@ -1042,6 +1042,11 @@ impl App {
         self.platform.write_to_clipboard(item)
     }
 
+    /// Offer an image and report whether the platform accepted the write.
+    pub fn try_write_image(&self, image: &crate::Image) -> bool {
+        self.platform.try_write_image(image)
+    }
+
     /// Reads data from the primary selection buffer.
     /// Only available on Linux.
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]

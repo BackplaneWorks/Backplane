@@ -9,7 +9,7 @@
   "fonts": { "ui": "Roboto", "mono": "Roboto Mono" },
   "spacing": { "padding": 10, "gap": 5, "frameX": 7, "frameY": 4, "font": 13 },
   "menus": {
-    "File": ["export", "reload"],
+    "File": ["export", "copy", "reload"],
     "View": ["fit", "ortho", "flip", "cw", "turntable", "hud"],
     "Layers": ["components", "solder", "mask", "silk", "copper", "grid", "axis", "mat", "floor"],
     "Lighting": ["studio", "dof", "bloom"],
@@ -22,7 +22,7 @@
     "b": "flip", "r": "cw", "t": "turntable", "g": "grid", "m": "measure"
   },
   "labels": {
-    "export": "Super-sampled Export", "reload": "Reload PCB", "hud": "Show HUD",
+    "export": "Save PNG", "copy": "Copy PNG", "reload": "Reload PCB", "hud": "Show HUD",
     "fit": "Fit to Board", "cw": "Rotate +90°", "ccw": "Rotate -90°", "flip": "Flip Board",
     "studio": "Studio & Quality", "inspect": "Inspect & Cutaway", "focus": "Focus Camera",
     "clear": "Clear Ruler", "ortho": "Orthographic", "turntable": "Turntable",
@@ -94,7 +94,7 @@
       ["Components", ["parts"], ["row","focus"]],
       ["Cross-Section", ["clip","X"], ["clip","Y"], ["clip","Z"]],
       ["Measure", ["ruler"], ["row","clear"]],
-      ["Export PNG", ["combo","resolution","Resolution"], ["check","transparent"], ["row","export"]]
+      ["Export PNG", ["combo","resolution","Resolution"], ["check","transparent"], ["row","export","copy"]]
     ]}
   ]
 }

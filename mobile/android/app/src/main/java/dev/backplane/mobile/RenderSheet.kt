@@ -201,7 +201,10 @@ private fun JSONObject.choices(key: String): List<String> {
                             @OptIn(ExperimentalLayoutApi::class)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 DBtn(Msg.common_save, true) { save.launch(name) }
-                                FileCopyButton(bytes) { clipboardSnapshot(it, name, bytes) }
+                                // Android shares image bytes through a readable content URI.
+                                FileCopyButton(bytes, imageType = "image/png") {
+                                    clipboardSnapshot(it, "render.png", bytes)
+                                }
                                 DBtn(Msg.android_files_share, false) {
                                     shares.send(name, { result === bytes }) { bytes.inputStream() }
                                 }

@@ -112,7 +112,8 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
   const save = document.createElement("a");
   save.className = "bp-v-btn";
   save.textContent = t("common.save", "Save") + " PNG";
-  const copy = mediaCopyButton("bp-v-btn", () => save.href, "render.png", true);
+  let rendered: Blob | undefined;
+  const copy = mediaCopyButton("bp-v-btn", () => rendered ?? "", "render.png", true);
   save.hidden = copy.hidden = true;
   const viewport = document.createElement("div");
   const image = document.createElement("img");
@@ -211,6 +212,7 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
       const png = await response.blob();
       if (dead) return true;
       if (url) URL.revokeObjectURL(url);
+      rendered = png;
       url = URL.createObjectURL(png);
       image.src = save.href = url;
       save.download = `${pcb.split(/[\\/]/).pop()}-${camera}.png`;
@@ -237,6 +239,7 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
             image.hidden = save.hidden = copy.hidden = true;
             if (url) URL.revokeObjectURL(url);
             url = "";
+            rendered = undefined;
             status.textContent = t("android.viewer.noboard", "No board in this project yet");
           },
           next => run(true, next),
@@ -265,6 +268,6 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
       run();
     },
     fit,
-    destroy() { dead = true; resize.disconnect(); download.abort(); cancel(); if (url) URL.revokeObjectURL(url); box.remove(); },
+    destroy() { dead = true; rendered = undefined; resize.disconnect(); download.abort(); cancel(); if (url) URL.revokeObjectURL(url); box.remove(); },
   };
 }

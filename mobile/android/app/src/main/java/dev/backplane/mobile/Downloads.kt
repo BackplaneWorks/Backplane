@@ -140,8 +140,10 @@ object Downloads {
         return run(c, row, "/file", FileFetch.fileQuery(file.path, thread, Uri::encode), clipboard = true).file
     }
 
-    fun copy(c: Context, f: File) {
-        val clip = ClipData.newUri(c.contentResolver, f.name, uri(c, f))
+    fun copy(c: Context, f: File, imageType: String? = null) {
+        val content = uri(c, f)
+        val clip = if (imageType == null) ClipData.newUri(c.contentResolver, f.name, content)
+            else ClipData(f.name, arrayOf(imageType), ClipData.Item(content))
         c.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
     }
 
@@ -314,7 +316,7 @@ internal suspend fun clipboardSnapshot(ctx: Context, name: String, bytes: ByteAr
     withContext(Dispatchers.IO) { bytes.inputStream().use { shareSnapshot(ctx.cacheDir, name, it) } }
 
 @Composable
-internal fun FileCopyButton(key: Any, load: suspend (Context) -> File?) {
+internal fun FileCopyButton(key: Any, imageType: String? = null, load: suspend (Context) -> File?) {
     val ctx = LocalContext.current
     androidx.compose.runtime.key(key) {
         val scope = rememberCoroutineScope()
@@ -325,7 +327,7 @@ internal fun FileCopyButton(key: Any, load: suspend (Context) -> File?) {
                 val ok = runCatching {
                     val file = checkNotNull(load(ctx))
                     ensureActive()
-                    Downloads.copy(ctx, file)
+                    Downloads.copy(ctx, file, imageType)
                 }.isSuccess
                 status = if (ok) Msg.android_copied else Msg.gpui_f_note_notcopied
                 kotlinx.coroutines.delay(1500)

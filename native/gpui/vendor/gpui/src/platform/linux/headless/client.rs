@@ -115,7 +115,7 @@ impl LinuxClient for HeadlessClient {
 
     fn write_to_primary(&self, _item: crate::ClipboardItem) {}
 
-    fn write_to_clipboard(&self, _item: crate::ClipboardItem) {}
+    fn write_to_clipboard(&self, _item: crate::ClipboardItem) -> bool { false }
 
     fn read_from_primary(&self) -> Option<crate::ClipboardItem> {
         None

@@ -95,7 +95,8 @@ class DeferredRenderer {
 
     // Headless multi-sample capture -> PNG (with optional OIDN on Stage 2 path-traced HDR).
     bool renderStillToPng(const WgpuContext& ctx, const CameraState& cam, const RenderSettings& rs,
-                          uint32_t w, uint32_t h, int samples, const std::filesystem::path& outPng);
+                          uint32_t w, uint32_t h, int samples, const std::filesystem::path& outPng,
+                          std::vector<uint8_t>* memory = nullptr);
 
     // Build/rebuild Stage 2 BVH when board flip changes.
     bool pollBvh(const WgpuContext& ctx, bool flipBack);

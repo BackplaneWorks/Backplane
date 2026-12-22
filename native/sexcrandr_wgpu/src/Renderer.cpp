@@ -1361,7 +1361,8 @@ bool DeferredRenderer::denoiseAccumulated(const WgpuContext& ctx, int* outElapse
 }
 
 bool DeferredRenderer::renderStillToPng(const WgpuContext& ctx, const CameraState& cam, const RenderSettings& rs,
-                                        uint32_t w, uint32_t h, int samples, const std::filesystem::path& outPng) {
+                                        uint32_t w, uint32_t h, int samples, const std::filesystem::path& outPng,
+                                        std::vector<uint8_t>* memory) {
     resize(ctx, w, h);
     resetAccumulation();
     const int n = std::max(1, samples);
@@ -1434,9 +1435,25 @@ bool DeferredRenderer::renderStillToPng(const WgpuContext& ctx, const CameraStat
     image.height = h;
     image.format = PNG_FORMAT_RGBA;
     image.flags = PNG_IMAGE_FLAG_FAST;
-    const int ok = png_image_write_to_file(&image, outPng.string().c_str(), 0, rgba.data(), 0, nullptr);
+    int ok;
+    if (memory) {
+        png_alloc_size_t size = PNG_IMAGE_PNG_SIZE_MAX(image);
+        memory->resize(size);
+        ok = png_image_write_to_memory(&image, memory->data(), &size, 0, rgba.data(), 0, nullptr);
+        memory->resize(size);
+    } else {
+        ok = png_image_write_to_file(&image, outPng.string().c_str(), 0, rgba.data(), 0, nullptr);
+    }
     png_image_free(&image);
 #else
+    if (memory) {
+        memory->clear();
+        return stbi_write_png_to_func([](void* ctx, void* bytes, int len) {
+            auto& out = *static_cast<std::vector<uint8_t>*>(ctx);
+            auto* first = static_cast<uint8_t*>(bytes);
+            out.insert(out.end(), first, first + len);
+        }, memory, w, h, 4, rgba.data(), w * 4) != 0;
+    }
     int ok = stbi_write_png(outPng.string().c_str(), static_cast<int>(w), static_cast<int>(h), 4,
                             rgba.data(), static_cast<int>(w * 4));
 #endif

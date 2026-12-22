@@ -25,6 +25,11 @@ final class RenderUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["sexcrandr.progress"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Save"].firstMatch.waitForExistence(timeout: 12))
         XCTAssertTrue(app.buttons["Share"].firstMatch.exists)
+        let copy = app.buttons["sexcrandr.copy"].firstMatch
+        XCTAssertTrue(copy.isHittable)
+        copy.tap()
+        XCTAssertTrue(copy.wait(for: \.label, toEqual: "Copied", timeout: 2))
+        XCTAssertTrue(copy.wait(for: \.isEnabled, toEqual: true, timeout: 3))
     }
 }
 #endif

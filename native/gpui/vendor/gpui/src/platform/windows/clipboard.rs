@@ -4,7 +4,7 @@ use anyhow::Result;
 use collections::{FxHashMap, FxHashSet};
 use itertools::Itertools;
 use windows::Win32::{
-    Foundation::{HANDLE, HGLOBAL},
+    Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND},
     System::{
         DataExchange::{
             CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats,
@@ -75,11 +75,36 @@ enum ClipboardFormatType {
 }
 
 pub(crate) fn write_to_clipboard(item: ClipboardItem) {
-    with_clipboard(|| write_to_clipboard_inner(item));
+    with_clipboard(None, || write_to_clipboard_inner(item));
+}
+
+pub(crate) fn try_write_image_with_owner(owner: HWND, image: &Image) -> bool {
+    // EmptyClipboard needs a non-null owner. Publish the original PNG first,
+    // then a packed bitmap for programs that cannot read registered formats.
+    if image.format != ImageFormat::Png {
+        return matches!(with_clipboard(Some(owner), || write_to_clipboard_inner(ClipboardItem::new_image(image))), Some(Ok(())));
+    }
+    let dib = image::load_from_memory_with_format(image.bytes(), image::ImageFormat::Png).ok()
+        .and_then(|decoded| {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            decoded.write_to(&mut buf, image::ImageFormat::Bmp).ok()?;
+            Some(buf.into_inner())
+        });
+    with_clipboard(Some(owner), || {
+        if unsafe { EmptyClipboard() }.is_err()
+            || set_data_to_clipboard(image.bytes(), *CLIPBOARD_PNG_FORMAT).is_err() {
+            return false;
+        }
+        if let Some(data) = dib.as_ref().and_then(|bmp| bmp.get(14..)) {
+            const CF_DIB: u32 = 8;
+            let _ = set_data_to_clipboard(data, CF_DIB);
+        }
+        true
+    }).unwrap_or(false)
 }
 
 pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
-    with_clipboard(|| {
+    with_clipboard(None, || {
         with_best_match_format(|item_format| match format_to_type(item_format) {
             ClipboardFormatType::Text => read_string_from_clipboard(),
             ClipboardFormatType::Image => read_image_from_clipboard(item_format),
@@ -142,11 +167,11 @@ where
     }
 }
 
-fn with_clipboard<F, T>(f: F) -> Option<T>
+fn with_clipboard<F, T>(owner: Option<HWND>, f: F) -> Option<T>
 where
     F: FnOnce() -> T,
 {
-    match unsafe { OpenClipboard(None) } {
+    match unsafe { OpenClipboard(owner) } {
         Ok(()) => {
             let result = f();
             if let Err(e) = unsafe { CloseClipboard() } {
@@ -230,9 +255,16 @@ fn set_data_to_clipboard<T>(data: &[T], format: u32) -> Result<()> {
     unsafe {
         let global = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(data))?;
         let handle = GlobalLock(global);
+        if handle.is_null() {
+            let _ = GlobalFree(Some(global));
+            anyhow::bail!("Clipboard allocation could not be locked");
+        }
         std::ptr::copy_nonoverlapping(data.as_ptr(), handle as _, data.len());
         let _ = GlobalUnlock(global);
-        SetClipboardData(format, Some(HANDLE(global.0)))?;
+        if let Err(error) = SetClipboardData(format, Some(HANDLE(global.0))) {
+            let _ = GlobalFree(Some(global));
+            return Err(error.into());
+        }
     }
     Ok(())
 }
@@ -249,8 +281,6 @@ fn write_image_to_clipboard(item: &Image) -> Result<()> {
         }
         ImageFormat::Png => {
             set_data_to_clipboard(item.bytes(), *CLIPBOARD_PNG_FORMAT)?;
-            let png_bytes = convert_image_to_png_format(item.bytes(), ImageFormat::Png)?;
-            set_data_to_clipboard(&png_bytes, *CLIPBOARD_PNG_FORMAT)?;
         }
         ImageFormat::Jpeg => {
             set_data_to_clipboard(item.bytes(), *CLIPBOARD_JPG_FORMAT)?;

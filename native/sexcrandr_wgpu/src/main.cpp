@@ -550,7 +550,7 @@ int main(int argc, char** argv) {
                 s["hud"] = true;
                 s["inspector"] = true;
                 ui.openTab = (k == "studio") ? 0 : 2;
-            } else if (k == "export" || (embedded && k == "copy")) {
+            } else if (k == "export" || k == "copy") {
                 std::string boardStem = "pcb";
                 if (!cli.sceneJsonPath.empty()) {
                     auto parent = std::filesystem::path(cli.sceneJsonPath).parent_path();
@@ -567,9 +567,11 @@ int main(int argc, char** argv) {
                     std::cout << "failed" << std::endl;
                     return;
                 }
-                auto chosenPath = embedded ? std::optional<std::filesystem::path>(tmp)
-                    : savePngDialog(window, suggestedName, "Export Studio PNG");
-                if (!chosenPath.has_value()) {
+                const bool directCopy = !embedded && k == "copy";
+                std::optional<std::filesystem::path> chosenPath;
+                if (embedded) chosenPath = tmp;
+                else if (!directCopy) chosenPath = savePngDialog(window, suggestedName, "Export Studio PNG");
+                if (!directCopy && !chosenPath) {
                     ui.pushDebugMessage("Export cancelled", IM_COL32(180, 192, 210, 220), 2.5f, "export");
                 } else {
                     if (embedded) std::cout << "busy" << std::endl;
@@ -586,14 +588,17 @@ int main(int argc, char** argv) {
                         expH = schema["resolutions"][resIdx][1].get<uint32_t>();
                     }
                     const int expSpp = std::max(64, s.value("samples", 32));
-                    if (chosenPath->has_parent_path()) {
-                        std::error_code ec;
-                        std::filesystem::create_directories(chosenPath->parent_path(), ec);
-                    }
-                    const bool saved = renderer.renderStillToPng(ctx, cam, expRs, expW, expH, expSpp, *chosenPath);
+                    std::vector<uint8_t> png;
+                    const bool saved = renderer.renderStillToPng(ctx, cam, expRs, expW, expH, expSpp,
+                                                                 chosenPath.value_or(""), directCopy ? &png : nullptr);
                     renderer.resize(ctx, static_cast<uint32_t>(fbW), static_cast<uint32_t>(fbH));
                     if (embedded) std::cout << (saved ? (k == "copy" ? "copied" : "snapshot") : "failed") << std::endl;
-                    if (saved) {
+                    if (directCopy) {
+                        const bool copied = saved && copyPng(window, png);
+                        const char* message = copied ? "Copied" : saved ? "Clipboard unavailable" : "Render failed";
+                        ui.pushDebugMessage(message, copied ? IM_COL32(94, 224, 212, 245) : IM_COL32(255, 118, 118, 245),
+                                            copied ? 1.5f : 4.0f, "copy");
+                    } else if (saved) {
                         const std::string fname = chosenPath->filename().string();
                         ui.notice = "Saved " + chosenPath->string();
                         ui.pushDebugMessage("Exported " + fname + " (" + std::to_string(expW) + "x" +

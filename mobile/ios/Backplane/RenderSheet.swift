@@ -33,6 +33,29 @@ private struct RenderPNG: FileDocument {
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }
 
+private struct CopyRender: View {
+    let png: Data
+    @State private var status = ""
+
+    var body: some View {
+        Button {
+            let board = UIPasteboard.general
+            let previous = board.changeCount
+            board.setData(png, forPasteboardType: UTType.png.identifier)
+            status = board.changeCount != previous ? Tr.k("ios.copied") : Tr.k("gpui.f.note.notcopied")
+        } label: {
+            Label(status.isEmpty ? Tr.k("common.copy") : status, systemImage: "doc.on.doc")
+        }
+        .accessibilityIdentifier("sexcrandr.copy")
+        .disabled(!status.isEmpty)
+        .task(id: status) {
+            guard !status.isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(1500))
+            if !Task.isCancelled { status = "" }
+        }
+    }
+}
+
 private struct RenderSheet: View {
     let client: DataClient
     let thread, pcb: String
@@ -59,7 +82,7 @@ private struct RenderSheet: View {
                     if !client.streamer {
                         FlowRow(spacing: 12) {
                             Button(Tr.k("common.save")) { saving = true }
-                            DFileCopy { await DDownloads.clipboardFile(result.0, name: name) }
+                            CopyRender(png: result.0)
                             ShareLink(item: DSharedFile(name: name, data: result.0), preview: SharePreview(name)) {
                                 Label(Tr.k("ios.share"), systemImage: "square.and.arrow.up")
                             }

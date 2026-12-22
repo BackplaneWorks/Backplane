@@ -70,7 +70,7 @@ fn cache(src: &Source, url: &str, name: &str) -> Option<(tempfile::TempDir, Path
 }
 
 impl Backplane {
-    pub(super) fn media_feedback(&mut self, id: String, ok: bool, cx: &mut Context<Self>) {
+    pub(crate) fn media_feedback(&mut self, id: String, ok: bool, cx: &mut Context<Self>) {
         let s = &mut self.screens.media_copy;
         s.generation += 1;
         let generation = s.generation;
