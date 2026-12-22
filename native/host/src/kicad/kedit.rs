@@ -1921,12 +1921,17 @@ impl Run<'_> {
     /// could land after the save that followed. Named, the same handler fills them within the request, as this agent, before its answer and
     /// so before the save. Only copper pours and teardrops are named (KiCad refuses a rule area by id); none: nothing to fill, nothing sent.
     /// Never the empty list there. A headless KiCad fills the empty list within the request (no frame: FillAllZones at once): left as it was.
-    async fn refill_every_zone(&mut self) -> Result<(), String> {
-        if self.c.served() != Some(super::ipc::EMBEDDED) { return self.c.call(&format!("{B}RefillZones"), json!({"board": self.doc, "zones": []})).await.map(|_| ()) }
+    async fn refill_zones(&mut self, mut ids: Vec<Value>) -> Result<(), String> {
+        if ids.is_empty() && self.c.served() == Some(super::ipc::EMBEDDED) {
+            self.cache.remove("zone");
+            ids = self.items("zone").await?.iter().map(|(z, _)| z).filter(|z| fillable(z))
+                .map(|z| json!({"value": z["id"]["value"].clone()})).collect();
+            if ids.is_empty() { return Ok(()) }
+        }
+        self.c.call(&format!("{B}RefillZones"), json!({"board": self.doc, "zones": ids})).await?;
+        // A later route in this batch needs the new per-layer copper islands.
         self.cache.remove("zone");
-        let ids: Vec<Value> = self.items("zone").await?.iter().map(|(z, _)| z).filter(|z| fillable(z)).map(|z| json!({"value": z["id"]["value"].clone()})).collect();
-        if ids.is_empty() { return Ok(()) }
-        self.c.call(&format!("{B}RefillZones"), json!({"board": self.doc, "zones": ids})).await.map(|_| ())
+        Ok(())
     }
     /// The raw items a selector picks, each with its sheet.
     async fn pick(&mut self, sel: &Value) -> Result<Vec<(Value, Value)>, String> {
@@ -3038,7 +3043,7 @@ impl Run<'_> {
                     "skipped_locked": n("skipped_locked"), "tracks_removed": r["removed"].as_array().map_or(0, Vec::len), "tracks_added": r["changed"].as_array().map_or(0, Vec::len)}))
             }
             "refill" => { self.wrote = true; self.end("CMA_COMMIT", "").await?; let zs = match &op["refill"] { Value::Array(a) => a.iter().map(|i| json!({"value": i})).collect(), _ => vec![] };
-                self.c.call(&format!("{B}RefillZones"), json!({"board": self.doc, "zones": zs})).await?; Ok(json!({"refilled": true})) }
+                self.refill_zones(zs).await?; Ok(json!({"refilled": true})) }
             "reload_library" => {
                 self.lib_kicked = false;
                 self.templates.clear();
@@ -3456,11 +3461,11 @@ pub async fn run_with_timeouts_err(
     let refill: Result<(), String> = async {
         if r.refill_all {
             r.refill.clear();
-            r.refill_every_zone().await?;
+            r.refill_zones(vec![]).await?;
         }
         if !r.refill.is_empty() {
             let zs = std::mem::take(&mut r.refill);
-            r.c.call(&format!("{B}RefillZones"), json!({"board": r.doc, "zones": zs})).await?;
+            r.refill_zones(zs).await?;
         }
         Ok(())
     }.await;
@@ -4277,6 +4282,20 @@ mod tests {
         assert!(fillable(&json!({"type": "ZT_COPPER"})) && fillable(&json!({"type": "ZT_TEARDROP"})));
         assert!(!fillable(&json!({"type": "ZT_RULE_AREA"})) && !fillable(&json!({"type": "ZT_GRAPHICAL"})) && !fillable(&json!({})));
     }
+    #[test] fn explicit_embedded_refill_waits_for_the_named_zones_and_refreshes_them() {
+        for (refill, expected) in [(json!([]), json!([{"value":"a"},{"value":"b"}])), (json!(["b"]), json!([{"value":"b"}]))] {
+            let mut f = fake(None);
+            f.served = Some(crate::files::kicad::ipc::EMBEDDED);
+            f.zones = Some(json!({"items":[{"id":{"value":"a"},"type":"ZT_COPPER"},
+                {"id":{"value":"keep"},"type":"ZT_RULE_AREA"}, {"id":{"value":"b"},"type":"ZT_COPPER"}]}));
+            go(&f, json!({"ops":[{"find":"zone"}, {"refill":refill}, {"find":"zone"}]})).unwrap();
+            assert_eq!(sent(&f, "RefillZones")["zones"], expected);
+            let calls = names(&f);
+            let refill = calls.iter().position(|s| s == "RefillZones").unwrap();
+            assert_eq!(calls[refill + 1], "GetItems");
+        }
+    }
+
     /// #1224: in the embedded editor a refill of every zone names the board's copper zones (filled within the request, as the agent,
     /// before the save), never the empty list (filled after the request, as nobody: the person's "Fill Zone(s)"); with no copper zone
     /// (none, or keepouts only) nothing is sent, and the save still goes.
