@@ -169,9 +169,22 @@ mod tests {
     #[derive(Default)]
     struct BoardCalls {
         writes: Mutex<Vec<String>>,
-        isolated_pour: bool,
+        zone: Mutex<Option<Value>>,
         open: bool,
     }
+    fn strip(filled: bool) -> Value {
+        let mut z = build(&json!({"zone":{"net":"OTHER",
+            "outline":[[1.8,-10],[2.2,-10],[2.2,10],[1.8,10]]}}))
+        .unwrap()
+        .remove(0);
+        z["id"] = json!({"value":"strip"});
+        if filled {
+            z["filled"] = json!(true);
+            z["filled_polygons"] = json!([{"layer":"BL_F_Cu", "shapes":z["outline"]}]);
+        }
+        z
+    }
+
     impl Call for BoardCalls {
         fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
             Box::pin(async move {
@@ -200,24 +213,9 @@ mod tests {
                         "KOT_PCB_FOOTPRINT" => {
                             json!({"items":[{"reference_field":{"text":{"text":{"text":"U1"}}},"definition":{"items":[pad(0.),pad(1.),pad(4.)]}}]})
                         }
-                        "KOT_PCB_ZONE" if self.isolated_pour => {
-                            // The isolated strip disappears during island removal.
-                            let mut z = build(&json!({"zone":{"net":"OTHER",
-                                "outline":[[1.8,-10],[2.2,-10],[2.2,10],[1.8,10]]}}))
-                            .unwrap()
-                            .remove(0);
-                            z["id"] = json!({"value":"strip"});
-                            if self
-                                .writes
-                                .lock()
-                                .unwrap()
-                                .iter()
-                                .any(|s| s == "RefillZones")
-                            {
-                                z["filled"] = json!(true);
-                                z["filled_polygons"] = json!([{"layer":"BL_F_Cu","shapes":{}}]);
-                            }
-                            json!({"items":[z]})
+                        "KOT_PCB_ZONE" => {
+                            let zone = self.zone.lock().unwrap();
+                            json!({"items":zone.as_slice()})
                         }
                         "KOT_PCB_TRACE" if self.open => json!({"items":[track("old","DONE",0.)]}),
                         "KOT_PCB_TRACE" => {
@@ -229,6 +227,23 @@ mod tests {
                         self.writes.lock().unwrap().push(command.to_owned());
                         match command {
                             "BeginCommit" => json!({"id":{"value":"commit"}}),
+                            "UpdateItems" => {
+                                // KiCad initializes an empty per-layer PolySet when the
+                                // update omits polygons, even if the filled bit was set.
+                                let mut z = msg["items"][0].clone();
+                                assert!(z.get("filled_polygons").is_none());
+                                z["filled_polygons"] = json!([{"layer":"BL_F_Cu","shapes":{}}]);
+                                *self.zone.lock().unwrap() = Some(z);
+                                json!({"updated_items":[{"status":{"code":"ISC_OK"}}]})
+                            }
+                            "RefillZones" => {
+                                // Island removal leaves no copper on this isolated strip.
+                                if let Some(z) = self.zone.lock().unwrap().as_mut() {
+                                    z["filled"] = json!(true);
+                                    z["filled_polygons"] = json!([{"layer":"BL_F_Cu","shapes":{}}]);
+                                }
+                                json!({})
+                            }
                             "DeleteItems" => {
                                 assert_eq!(msg["item_ids"], json!([{"value":"old"}]));
                                 json!({"deleted_items":[{"status":"IDS_OK"}]})
@@ -263,13 +278,18 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        for refill in [json!(true), json!([]), json!(["strip"])] {
+        for refill in [
+            json!({"refill":true}),
+            json!({"refill":[]}),
+            json!({"refill":["strip"]}),
+            json!({"ipc":{"type":"RefillZones","message":{"board":"$doc","zones":[]}}}),
+        ] {
             let board = BoardCalls {
                 open: true,
-                isolated_pour: true,
+                zone: Mutex::new(Some(strip(false))),
                 ..Default::default()
             };
-            let ops = json!([{"find":"zone"}, {"refill":refill},
+            let ops = json!([{"find":"zone"}, refill,
                 {"route":"DONE","atomic":true,"ripup":true,"vias":false}]);
             let out = rt
                 .block_on(run(
@@ -280,6 +300,36 @@ mod tests {
                 .unwrap();
             assert_eq!(out["results"][2]["applied"], true, "{out}");
         }
+    }
+
+    #[test]
+    fn route_protects_edited_pour_until_refill() {
+        let board = BoardCalls {
+            open: true,
+            zone: Mutex::new(Some(strip(true))),
+            ..Default::default()
+        };
+        let ops = json!([{"set":{"kind":"zone","net":"OTHER"},"clearance":0.25},
+            {"route":"DONE","atomic":true,"ripup":true,"vias":false}]);
+        let out = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(run(
+                &board,
+                "/p/b.kicad_pcb",
+                &json!({"ops":ops,"check":false}),
+            ))
+            .unwrap();
+        let route = &out["results"][1];
+        assert_eq!(route["applied"], false, "{out}");
+        assert_eq!(route["failed"][0]["net"], "DONE", "{out}");
+        let writes = board.writes.lock().unwrap();
+        assert!(writes.iter().any(|s| s == "UpdateItems"));
+        assert!(!writes
+            .iter()
+            .any(|s| s == "CreateItems" || s == "DeleteItems"));
+        assert!(writes.iter().any(|s| s == "RefillZones"));
     }
 
     #[test]
