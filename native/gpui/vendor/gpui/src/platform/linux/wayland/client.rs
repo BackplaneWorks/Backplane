@@ -819,13 +819,13 @@ impl LinuxClient for WaylandClient {
         }
     }
 
-    fn write_to_clipboard(&self, item: crate::ClipboardItem) {
+    fn write_to_clipboard(&self, item: crate::ClipboardItem) -> bool {
         let mut state = self.0.borrow_mut();
         let (Some(data_device_manager), Some(data_device)) = (
             state.globals.data_device_manager.clone(),
             state.data_device.clone(),
         ) else {
-            return;
+            return false;
         };
         if state.mouse_focused_window.is_some() || state.keyboard_focused_window.is_some() {
             // every form the item has (a picture as image/png), not only text (Backplane patch, PATCH.md)
@@ -837,6 +837,9 @@ impl LinuxClient for WaylandClient {
             }
             data_source.offer(state.clipboard.self_mime());
             data_device.set_selection(Some(&data_source), serial);
+            true
+        } else {
+            false
         }
     }
 

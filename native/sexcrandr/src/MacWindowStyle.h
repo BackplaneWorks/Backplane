@@ -15,6 +15,8 @@ struct MacWindowChrome {
 // Configure a full-bleed dark macOS NSWindow keeping native traffic lights and returning their live layout.
 MacWindowChrome configureStyledWindow(SDL_Window* window);
 
+bool macCopyPng(const void* bytes, std::size_t size);
+
 // Show a native macOS NSSavePanel for exporting a PNG. Returns empty string if cancelled.
 std::string macSavePngDialog(SDL_Window* window, const std::string& defaultFilename,
                              const std::string& title = "Export Studio PNG");

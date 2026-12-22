@@ -10,6 +10,15 @@
 
 namespace sexcrandr {
 
+bool macCopyPng(const void* bytes, std::size_t size) {
+    @autoreleasepool {
+        NSData* data = [NSData dataWithBytes:bytes length:size];
+        NSPasteboard* board = [NSPasteboard generalPasteboard];
+        [board clearContents];
+        return [board setData:data forType:NSPasteboardTypePNG];
+    }
+}
+
 MacWindowChrome configureStyledWindow(SDL_Window* window) {
     MacWindowChrome chrome{};
     if (!window) return chrome;

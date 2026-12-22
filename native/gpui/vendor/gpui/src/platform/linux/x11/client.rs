@@ -1886,15 +1886,18 @@ impl LinuxClient for X11Client {
             .log_with_level(log::Level::Debug);
     }
 
-    fn write_to_clipboard(&self, item: crate::ClipboardItem) {
+    fn write_to_clipboard(&self, item: crate::ClipboardItem) -> bool {
         let mut state = self.0.borrow_mut();
         // every form the item has (a picture as image/png), not only its text (Backplane patch, PATCH.md)
-        state
+        let written = state
             .clipboard
             .set_item(&item, clipboard::ClipboardKind::Clipboard, clipboard::WaitConfig::None)
             .context("X11: Failed to write to clipboard (clipboard)")
             .log_with_level(log::Level::Debug);
-        state.clipboard_item.replace(item);
+        if written.is_some() {
+            state.clipboard_item.replace(item);
+        }
+        written.is_some()
     }
 
     fn read_from_primary(&self) -> Option<crate::ClipboardItem> {

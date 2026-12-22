@@ -5,7 +5,7 @@ use crate::{
     Backplane,
     hub::Command,
     i18n::{t, trs},
-    screens::{attach, images},
+    screens::{attach, images, media_copy},
     theme,
 };
 use gpui::{prelude::*, *};
@@ -71,6 +71,25 @@ fn unchanged(files: &[FileStamp]) -> bool {
         && files
             .iter()
             .all(|(path, expected)| bp_plat::plat::file_stamp(path).ok() == Some(*expected))
+}
+
+// Keep the two image actions visible together. Reserve space for More even
+// when a split pane can only show those three buttons.
+fn camera_count(labels: &[usize], width: f32, scale: f32) -> usize {
+    let mut room = width - 16. - 3. * (16. * scale + 14.);
+    labels
+        .iter()
+        .take_while(|&&chars| {
+            room -= 24. + chars as f32 * 12. * scale;
+            room >= 0.
+        })
+        .count()
+}
+
+fn copy_render(image: &Image, write: impl FnOnce(&Image) -> bool) -> bool {
+    image.format == ImageFormat::Png
+        && image.bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        && write(image)
 }
 
 // The renderer writes a single PNG here. Never accept paths from stdout.
@@ -283,10 +302,12 @@ impl ChildPane {
                         {
                             let message = match (event.as_str(), bytes) {
                                 ("copied", Some(bytes)) => {
-                                    cx.write_to_clipboard(ClipboardItem::new_image(
-                                        &Image::from_bytes(ImageFormat::Png, bytes),
-                                    ));
-                                    t("sexcrandr.copied")
+                                    let image = Image::from_bytes(ImageFormat::Png, bytes);
+                                    if copy_render(&image, |img| cx.try_write_image(img)) {
+                                        t("sexcrandr.copied")
+                                    } else {
+                                        t("gpui.f.note.notcopied")
+                                    }
                                 }
                                 (name, _) if name.starts_with("saved:") => {
                                     format!("{} {}", t("sexcrandr.saved"), &name[6..])
@@ -296,8 +317,13 @@ impl ChildPane {
                             };
                             let now = Instant::now();
                             p.notice = Some((now, message));
+                            let duration = if event == "copied" {
+                                Duration::from_millis(1800)
+                            } else {
+                                Duration::from_secs(4)
+                            };
                             cx.spawn(async move |weak, cx| {
-                                Timer::after(Duration::from_secs(4)).await;
+                                Timer::after(duration).await;
                                 let _ = weak.update(cx, |app, cx| {
                                     if let Some(p) = app.screens.studio.child.as_mut() {
                                         if p.notice.as_ref().is_some_and(|(at, _)| *at == now) {
@@ -1083,18 +1109,12 @@ impl Backplane {
                 tools.extend([
                     ("ortho", t("viewer.c.proj.ortho"), p.ortho),
                     ("refresh", trs("Refresh"), st.request != 0),
-                    ("export", t("viewer.c.view.snap"), false),
-                    ("copy", format!("{} {PNG}", t("common.copy")), false), // i18n-ok: localized action with file format
                 ]);
                 let lengths = tools
                     .iter()
                     .map(|(_, s, _)| s.chars().count())
                     .collect::<Vec<_>>();
-                let n = super::solid::tools_that_fit(
-                    &lengths,
-                    (st.width - 50. * crate::scale::s()).max(1.),
-                    crate::scale::s(),
-                );
+                let n = camera_count(&lengths, st.width, crate::scale::s());
                 // Reserve Studio early when measuring, then group visible camera tools.
                 if n > 2 {
                     let studio = tools.remove(1);
@@ -1143,9 +1163,29 @@ impl Backplane {
                 if n < lengths.len() {
                     row = row.child(
                         button(cx, "more", "…".into())
+                            .px_1()
                             .flex_none()
                             .border_1()
                             .border_color(c(if st.more { "accent" } else { "line" })),
+                    );
+                }
+                row = row.child(div().flex_1().min_w_0());
+                for (id, icon, label) in [
+                    ("export", "download", t("common.save")),
+                    ("copy", "copy", t("common.copy")),
+                ] {
+                    row = row.child(
+                        div()
+                            .id(id)
+                            .flex_none()
+                            .p_1()
+                            .cursor_pointer()
+                            .border_1()
+                            .border_color(c("line"))
+                            .hover(|s| s.bg(c("raise")))
+                            .tooltip(crate::keys::tip_raw(&format!("{label} {PNG}"), "", light))
+                            .child(crate::art::icon(icon, 16. * crate::scale::s(), c("text")))
+                            .on_click(cx.listener(move |app, _, _, cx| app.studio_action(id, cx))),
                     );
                 }
                 let mut viewport = div()
@@ -1236,10 +1276,14 @@ impl Backplane {
                             shrunk: self.screens.images.shrunk(&st.blob).is_some(),
                         };
                         let copy = save.clone();
+                        let key = format!("studio-{}", st.blob);
+                        let label = media_copy::label(&self.screens.media_copy, &key);
                         bar = bar
                             .child(
                                 div()
                                     .id("studio-save")
+                                    .max_w_full()
+                                    .truncate()
                                     .px_2()
                                     .cursor_pointer()
                                     .child(format!("{} {}", t("common.save"), PNG))
@@ -1250,11 +1294,29 @@ impl Backplane {
                             .child(
                                 div()
                                     .id("studio-copy")
+                                    .max_w_full()
+                                    .truncate()
+                                    .tooltip(crate::keys::tip_raw(&t("image.copy"), "", light))
                                     .px_2()
                                     .cursor_pointer()
-                                    .child(format!("{} {}", t("common.copy"), PNG))
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.copy_saved_image(copy.clone(), cx)
+                                    .child(label)
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        let (save, key) = (copy.clone(), key.clone());
+                                        cx.spawn(async move |weak, cx| {
+                                            let original = cx
+                                                .background_executor()
+                                                .spawn(async move { images::original(&save) })
+                                                .await;
+                                            let _ = weak.update(cx, |app, cx| {
+                                                let ok = original.is_ok_and(|img| {
+                                                    copy_render(&img, |image| {
+                                                        cx.try_write_image(image)
+                                                    })
+                                                });
+                                                app.media_feedback(key, ok, cx);
+                                            });
+                                        })
+                                        .detach();
                                     })),
                             );
                         return Some(
@@ -1310,6 +1372,41 @@ impl Backplane {
 mod tests {
     use super::{Command, Studio, board_key, unchanged};
     use serde_json::json;
+    #[test]
+    fn studio_copy_offers_only_the_exported_png_and_reports_rejection() {
+        use gpui::{Image, ImageFormat};
+        let bytes = include_bytes!("../../../../assets/icon/backplane-64.png").to_vec();
+        let image = Image::from_bytes(ImageFormat::Png, bytes.clone());
+        assert!(super::copy_render(&image, |img| {
+            assert_eq!(img.bytes, bytes);
+            #[cfg(target_os = "linux")]
+            assert_eq!(
+                gpui::linux_clipboard_offers(&gpui::ClipboardItem::new_image(img)),
+                vec![("image/png", bytes)]
+            );
+            true
+        }));
+        assert!(!super::copy_render(&image, |_| false));
+        let bad = Image::from_bytes(ImageFormat::Png, Vec::new());
+        assert!(!super::copy_render(&bad, |_| panic!("empty render")));
+    }
+
+    #[test]
+    fn studio_reserves_both_file_actions_before_camera_tools() {
+        for scale in [0.8, 1., 1.25, 1.6] {
+            for width in [150., 240., 320., 480., 960., 1600.] {
+                let lengths = [3, 6, 3, 3, 6, 5, 5, 4, 4, 5, 7];
+                let n = super::camera_count(&lengths, width, scale);
+                let remaining = width
+                    - lengths[..n]
+                        .iter()
+                        .map(|&len| 24. + len as f32 * 12. * scale)
+                        .sum::<f32>();
+                assert!(remaining >= 16. + 3. * (16. * scale + 14.) - 0.01);
+            }
+        }
+    }
+
     #[test]
     fn only_validated_files_can_resume_a_parked_view() {
         assert!(!unchanged(&[]));

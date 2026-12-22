@@ -3,6 +3,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -10,6 +11,11 @@
 namespace sexcrandr {
 
 namespace {
+
+// A blocking GPU export can take seconds within a single ImGui frame.
+double noticeTime() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 enum class Icon {
     None,
@@ -24,6 +30,7 @@ enum class Icon {
     Ruler,
     Grid,
     Camera,
+    Copy,
     Sliders,
 };
 
@@ -129,6 +136,11 @@ void drawIcon(ImDrawList* dl, Icon icon, ImVec2 c, float r, ImU32 col) {
             }
             return;
         }
+        case Icon::Copy:
+            dl->AddRect({c.x - 2, c.y - 2}, {c.x + 6, c.y + 6}, col, 1, 0, 1.4f);
+            dl->AddLine({c.x - 6, c.y + 2}, {c.x - 6, c.y - 6}, col, 1.4f);
+            dl->AddLine({c.x - 6, c.y - 6}, {c.x + 2, c.y - 6}, col, 1.4f);
+            break;
         case Icon::Camera: {
             const float w = r * 0.88f, h = r * 0.62f;
             dl->AddRect({c.x - w, c.y - h * 0.75f}, {c.x + w, c.y + h * 1.05f}, col, 2.0f, 0, 1.3f);
@@ -219,7 +231,6 @@ PillResult pillButton(const char* id, Icon icon, const char* label, bool chevron
         }
         if (txtSz.x > 0) {
             dl->AddText({snap(x), snap(cy - txtSz.y * 0.5f)}, fg, label);
-            x += txtSz.x;
         }
         if (chevron) {
             const ImU32 ccol = (fg & 0x00FFFFFFu) | 0xB0000000u;
@@ -440,7 +451,7 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
     };
 
     const bool embedded = flag("embedded");
-    const float stripH = embedded ? 0.0f : std::max(36.0f, topStripHeight);
+    float stripH = embedded ? 0.0f : std::max(36.0f, topStripHeight);
     if (!embedded) {
     const float centerY = topStripCenterY > 0.0f ? topStripCenterY : (stripH * 0.5f);
     {
@@ -456,6 +467,11 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
     // Align pill vertical center (WindowPadding.y = 2 + kPillH * 0.5) to exact centerY of traffic lights!
     const float topBarY = std::round(centerY - kPillH * 0.5f - 2.0f);
 
+    // Keep each segmented group (including Save + Copy) intact on narrow windows.
+    const auto nextPill = [&](float needed) {
+        if (ImGui::GetItemRectMax().x + 6 + needed <= display.x - 12) ImGui::SameLine();
+        else ImGui::Dummy({0, 4});
+    };
     // ---- 1. Unreal-Style Floating Top-Left Pill Bar ----
     ImGui::SetNextWindowPos({leftBarX, topBarY}, ImGuiCond_Always);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {2, 2});
@@ -476,7 +492,7 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
         mark("menu:File");
         openBelow("##pop_menu", rMenu);
 
-        ImGui::SameLine();
+        nextPill(54 + ImGui::CalcTextSize("Orthographic").x);
         // 1b. Perspective / Orthographic + Preset Angles Pill
         const bool isOrtho = flag("ortho");
         const auto rProj = pillButton("##pill_proj", isOrtho ? Icon::Ortho : Icon::Cube,
@@ -485,7 +501,7 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
         mark("menu:View");
         openBelow("##pop_proj", rProj);
 
-        ImGui::SameLine();
+        nextPill(54 + ImGui::CalcTextSize("Copper").x);
         // 1c. Lit / View Mode + Studio HDRIs Pill
         const char* litLabel = flag("copper") ? "Copper" : int(number("body")) == 1 ? "X-Ray" : "Lit";
         const auto rLit = pillButton("##pill_lit", Icon::Lit, litLabel, true, false,
@@ -493,14 +509,14 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
         mark("menu:Lighting");
         openBelow("##pop_lit", rLit);
 
-        ImGui::SameLine();
+        nextPill(54 + ImGui::CalcTextSize("Show").x);
         // 1d. Show / Layer Visibility Pill
         const auto rShow = pillButton("##pill_show", Icon::Eye, "Show", true, false,
                                       ImGui::IsPopupOpen("##pop_show"), false, "Layer & Overlay Visibility");
         mark("menu:Layers");
         openBelow("##pop_show", rShow);
 
-        ImGui::SameLine();
+        nextPill(34 + ImGui::CalcTextSize("Quality: Realtime").x);
         // 1e. Quality / Scalability Pill (Unreal gold accent)
         const bool isRt = flag("realtime");
         const int spp = int(number("samples", 32));
@@ -510,6 +526,7 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
         mark("menu:Quality");
         openBelow("##pop_qual", rQual);
 
+        stripH = std::max(stripH, rQual.max.y + 5);
         // ---- Popups for Left Pills (anchored cleanly 6px below each pill) ----
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {10, 8});
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {8, 5});
@@ -517,8 +534,10 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
         ImGui::SetNextWindowPos({rMenu.min.x, rMenu.max.y + 6.0f}, ImGuiCond_Always);
         if (ImGui::BeginPopup("##pop_menu")) {
             popSection("SCENE");
-            if (ImGui::MenuItem("Export Studio PNG (192 spp)")) action("export");
+            if (ImGui::MenuItem("Save Studio PNG...")) action("export");
             mark("menuitem:export");
+            if (ImGui::MenuItem("Copy Studio PNG")) action("copy");
+            mark("menuitem:copy");
             if (ImGui::MenuItem("Reload PCB from Disk")) action("reload");
             mark("menuitem:reload");
             ImGui::Separator();
@@ -676,7 +695,8 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
                 }
             }
             ImGui::Separator();
-            if (ImGui::MenuItem("Export 192 spp Studio PNG...")) action("export");
+            if (ImGui::MenuItem("Save Studio PNG...")) action("export");
+            if (ImGui::MenuItem("Copy Studio PNG")) action("copy");
             ImGui::EndPopup();
         }
 
@@ -687,7 +707,9 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
     ImGui::PopStyleVar(2);
 
     // ---- 2. Unreal-Style Floating Top-Right Toggle Pill Bar ----
-    ImGui::SetNextWindowPos({display.x - 10.0f, topBarY}, ImGuiCond_Always, {1.0f, 0.0f});
+    const bool stacked = display.x - dragGapMinX < 500 + ImGui::CalcTextSize("RealtimeInspector").x;
+    if (stacked) ImGui::SetNextWindowPos({10, stripH}, ImGuiCond_Always);
+    else ImGui::SetNextWindowPos({display.x - 10.0f, topBarY}, ImGuiCond_Always, {1.0f, 0.0f});
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {2, 2});
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {6, 0});
     if (ImGui::Begin("##ue_top_right", nullptr, kBarFlags)) {
@@ -698,7 +720,7 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
             action("realtime");
         mark("toggle:realtime");
 
-        ImGui::SameLine();
+        nextPill(130);
         // 2b. [DoF | f/18] Segmented Pill
         char fstopBuf[16];
         if (flag("clickFocus"))
@@ -717,19 +739,21 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
             action("clickFocus");
         }
 
-        ImGui::SameLine();
-        // 2c. [Bloom | Measure | Export] Segmented Icon Pill
-        const SegSpec fxSegs[3] = {
+        nextPill(112);
+        // 2c. [Bloom | Measure | Save | Copy] Segmented Icon Pill
+        const SegSpec fxSegs[4] = {
             {"##seg_bloom", Icon::Bloom, nullptr, flag("bloom"), false, "Toggle Physical Fog Glow Bloom"},
             {"##seg_measure", Icon::Ruler, nullptr, flag("measure"), false, "3D Point-to-Point Distance Ruler (M)"},
-            {"##seg_export", Icon::Camera, nullptr, false, false, "Export 192-Sample Studio PNG"},
+            {"##seg_export", Icon::Camera, nullptr, false, false, "Save Studio PNG"},
+            {"##seg_copy", Icon::Copy, nullptr, false, false, "Copy Studio PNG to Clipboard"},
         };
-        const int fxHit = segmentedPill(fxSegs, 3, mMonoFont);
+        const int fxHit = segmentedPill(fxSegs, 4, mMonoFont);
         if (fxHit == 0) action("bloom");
         if (fxHit == 1) action("measure");
         if (fxHit == 2) action("export");
+        if (fxHit == 3) action("copy");
 
-        ImGui::SameLine();
+        nextPill(90);
         // 2d. [Grid | 1mm] Unreal Snap-Grid Segmented Pill
         const int curStep = int(number("step", 0));
         const SegSpec gridSegs[2] = {
@@ -743,21 +767,22 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
             changed("step");
         }
 
-        ImGui::SameLine();
+        nextPill(40 + ImGui::CalcTextSize("Inspector").x);
         // 2e. Inspector Drawer Toggle Pill
         if (pillButton("##pill_insp", Icon::Sliders, "Inspector", false, flag("inspector"), false, false,
                        "Toggle Full Inspector Panel (I)")
                 .pressed)
             action("inspector");
         mark("toggle:inspector");
-        dragGapMaxX = ImGui::GetWindowPos().x - 8.0f;
+        if (stacked) stripH = ImGui::GetItemRectMax().y + 5;
+        else dragGapMaxX = ImGui::GetWindowPos().x - 8.0f;
     }
     ImGui::End();
     ImGui::PopStyleVar(2);
 
     // ---- 3. Unreal-Style Top-Left On-Screen Viewport Debug Text Stack ----
     {
-        const double nowSec = ImGui::GetTime();
+        const double nowSec = noticeTime();
         mDebugMessages.erase(
             std::remove_if(mDebugMessages.begin(), mDebugMessages.end(),
                            [nowSec](const DebugMessage& m) { return m.expiresAt > 0.0 && nowSec >= m.expiresAt; }),
@@ -1090,7 +1115,7 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
 void Ui::pushDebugMessage(const std::string& text, uint32_t color, float durationSec,
                           const std::string& key) {
     if (text.empty()) return;
-    const double nowSec = ImGui::GetCurrentContext() ? ImGui::GetTime() : 0.0;
+    const double nowSec = noticeTime();
     const double exp = durationSec > 0.0f ? (nowSec + static_cast<double>(durationSec)) : 0.0;
     if (!key.empty()) {
         for (auto& m : mDebugMessages) {

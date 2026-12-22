@@ -567,6 +567,10 @@ impl Platform for WindowsPlatform {
         should_auto_hide_scrollbars().log_err().unwrap_or(false)
     }
 
+    fn try_write_image(&self, image: &crate::Image) -> bool {
+        try_write_image_with_owner(self.handle, image)
+    }
+
     fn write_to_clipboard(&self, item: ClipboardItem) {
         write_to_clipboard(item);
     }

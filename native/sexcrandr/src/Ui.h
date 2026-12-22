@@ -36,7 +36,7 @@ class Ui {
     struct DebugMessage {
         std::string text;
         uint32_t color = 0;     // ABGR ImU32 (0 = default Unreal teal)
-        double expiresAt = 0.0; // ImGui::GetTime() expiry
+        double expiresAt = 0.0; // steady clock expiry
         std::string key;        // optional key to replace an existing message in place
     };
     void pushDebugMessage(const std::string& text, uint32_t color = 0, float durationSec = 4.5f,

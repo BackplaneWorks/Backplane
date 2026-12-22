@@ -67,9 +67,14 @@ try {
   await page.evaluate(async js => {
     const { studio } = await import(URL.createObjectURL(new Blob([js], { type: "text/javascript" })));
     const canvas = document.createElement("canvas");
-    canvas.width = 24; canvas.height = 10;
+    canvas.width = 240; canvas.height = 100;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#087952";
+    ctx.fillRect(10, 10, 200, 80);
     const png = await new Promise(resolve => canvas.toBlob(resolve));
-    window.fetch = async () => new Response(png);
+    window.fetch = async () => new Response(png.slice(0, undefined, "application/octet-stream"));
+    // Copy should use Save's blob even without a canvas encoder.
+    HTMLCanvasElement.prototype.toBlob = () => { throw Error("unexpected re-encode"); };
     window.boardPresent = true;
     const hub = { rpc: async (_, { action }) => {
       if (action === "status") return { phase: "ready" };
@@ -86,9 +91,24 @@ try {
   await page.evaluate(() => {
     for (const el of document.querySelectorAll(".bp-studio .bp-v-btn")) el.style.fontSize = "19px";
   });
+  if (process.env.SHOTS) await page.locator("main").screenshot({ path: process.env.SHOTS + "/studio.png" });
   await studioCopy.click();
   await page.getByText("Copied", { exact: true }).waitFor();
   assert.ok(await page.locator(".bp-solid-bar").evaluate(bar => bar.scrollWidth <= bar.clientWidth + 1));
+  assert.deepEqual(await page.evaluate(async () => {
+    const [clip] = await navigator.clipboard.read();
+    const bitmap = await createImageBitmap(await clip.getType("image/png"));
+    const ctx = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d");
+    ctx.drawImage(bitmap, 0, 0);
+    return [clip.types, bitmap.width, bitmap.height, ...ctx.getImageData(11, 11, 1, 1).data, ctx.getImageData(0, 0, 1, 1).data[3]];
+  }), [["image/png"], 240, 100, 8, 121, 82, 255, 0]);
+  for (const width of [160, 240, 320, 480]) {
+    await page.evaluate(w => { document.querySelector("main").style.width = w + "px"; }, width);
+    assert.ok(await page.locator(".bp-solid-bar").evaluate(bar => bar.scrollWidth <= bar.clientWidth + 1));
+  }
+  await page.evaluate(() => { navigator.clipboard.write = async () => { throw Error("denied"); }; });
+  await studioCopy.click();
+  await page.getByText("Not copied", { exact: true }).waitFor();
   await page.evaluate(() => { window.boardPresent = false; });
   await studioCopy.waitFor({ state: "hidden", timeout: 4000 });
   assert.deepEqual(errors, []);

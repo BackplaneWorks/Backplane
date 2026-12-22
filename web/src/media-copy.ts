@@ -11,8 +11,10 @@ export function clipboardType(name: string, image: boolean): string {
   return Object.hasOwn(formats, ext) ? formats[ext]! : "";
 }
 
-async function payload(src: string, mime: string): Promise<Blob> {
+async function payload(src: string | Blob, mime: string): Promise<Blob> {
   if (!src) throw new Error("Missing media");
+  // Studio already has the full PNG. Keep its color profile and alpha intact.
+  if (src instanceof Blob) return src.type === mime ? src : src.slice(0, undefined, mime);
   if (mime !== "image/png") {
     const response = await fetch(src);
     if (!response.ok) throw new Error("Download failed");
@@ -31,7 +33,7 @@ async function payload(src: string, mime: string): Promise<Blob> {
 }
 
 // Start write in the click itself. Safari checks user activation before the image has decoded.
-export async function copyMedia(src: string, mime: string): Promise<"copied" | "unsupported" | "failed"> {
+export async function copyMedia(src: string | Blob, mime: string): Promise<"copied" | "unsupported" | "failed"> {
   try {
     if (!mime || !navigator.clipboard?.write || typeof ClipboardItem === "undefined" ||
         !(ClipboardItem.supports?.(mime) ?? (mime === "image/png"))) return "unsupported";
@@ -42,7 +44,7 @@ export async function copyMedia(src: string, mime: string): Promise<"copied" | "
   } catch { return "failed"; }
 }
 
-export function mediaCopyButton(cls: string, src: () => string, name: string, image = false, icon?: SVGSVGElement): HTMLButtonElement {
+export function mediaCopyButton(cls: string, src: () => string | Blob, name: string, image = false, icon?: SVGSVGElement): HTMLButtonElement {
   const button = document.createElement("button");
   button.type = "button";
   button.className = cls;
