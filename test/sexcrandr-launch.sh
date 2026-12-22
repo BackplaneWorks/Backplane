@@ -55,7 +55,8 @@ i3 -c "$rig/i3.conf" >"$out/i3.log" 2>&1 &
 pids+=("$!")
 sleep 1
 LP_NUM_THREADS=8 "$bundle/backplane-gpui" --url "http://127.0.0.1:$port" --token-file "$rig/home/token" --open-thread t1 --theme dark >"$out/gpui.log" 2>&1 &
-pids+=("$!")
+gpui=$!
+pids+=("$gpui")
 sleep 5
-"${BENCH_PYTHON:-python3}" test/sexcrandr-launch.py "$out" "$DISPLAY" | tee "$out/times.log"
+"${BENCH_PYTHON:-python3}" test/sexcrandr-launch.py "$out" "$DISPLAY" "$gpui" | tee "$out/times.log"
 i3-msg -s "$rig/i3.sock" '[class="backplane"] kill'
