@@ -501,7 +501,7 @@ impl Backplane {
             Goal::Changed(epoch) => self.ui_epoch != *epoch,
             Goal::Reconnected => self.reconnected,
             Goal::Home => self.data["projectHome"].is_object() || self.project_page.is_some(),
-            Goal::Popup => !self.popup_rows().is_empty(), // the hub's rows (fast composer.popup or thread.skills), nothing local
+            Goal::Popup => !self.popup_rows(cx).is_empty(), // the hub's rows (fast composer.popup or thread.skills), nothing local
             Goal::Typed(text) => self.input.read(cx).content.as_ref() == text,
             Goal::Sent(before) => self.user_entries() > *before,
             Goal::Sleep => false,

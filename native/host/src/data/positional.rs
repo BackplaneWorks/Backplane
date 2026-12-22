@@ -241,7 +241,12 @@ fn model_rows(all: &Value, q: &str) -> Vec<Value> {
     hits.into_iter().take(MAX).map(|h| h.1).collect()
 }
 
-pub(super) async fn run(hub: &Arc<Hub>, c: &mut Conn, text: &str) -> Result<Value, Value> {
+pub(super) async fn run(
+    hub: &Arc<Hub>,
+    c: &mut Conn,
+    text: &str,
+    runtime: Option<&str>,
+) -> Result<Value, Value> {
     let spec = slash_args::lookup(text)
         .filter(|s| s.launch == Some("composer.spawn"))
         .ok_or_else(|| err("Expected /spawn"))?;
@@ -262,23 +267,47 @@ pub(super) async fn run(hub: &Arc<Hub>, c: &mut Conn, text: &str) -> Result<Valu
     if th.is_empty() || far::link(th) != far::link(&p.id) {
         return Err(err("No thread was created."));
     }
+    // Match thread.create on data/1. Never start a turn if setting its policy failed.
+    if let Some(runtime) = runtime {
+        rpc(
+            hub,
+            c,
+            "thread.modes",
+            json!({"thread":th,"runtime":runtime}),
+        )
+        .await?;
+    }
     let prompt = a.tokens[2].value.trim_end();
     let msg = format!("m{}-{}", super::now_ms(), hub.fresh_client());
     let turn = json!({"thread":th,"text":prompt,"msg":msg});
-    rpc(hub, c, "turn.start", turn).await.map_err(|e| {
+    if let Err(e) = rpc(hub, c, "turn.start", turn).await {
         let why = e.as_str().unwrap_or_else(|| s(&e, "message"));
-        err(format!(
-            "Created {th}, but could not send the request. {why}"
-        ))
-    })?;
+        // Retrying the whole command would create a second thread.
+        return Ok(json!({"kind":"made","thread":th,"unsent":prompt,
+            "note":format!("Created {th}, but could not send the request. {why}")}));
+    }
     Ok(json!({"kind":"made","thread":th,"note":""}))
 }
 
-pub(crate) async fn desktop(hub: &Arc<Hub>, c: &mut Conn, msg: &Value) -> Value {
-    match run(hub, c, s(&msg["p"], "text")).await {
-        Ok(r) => json!({"t":"reply","id":msg["id"],"ok":true,"result":r}),
-        Err(e) => super::err_reply(msg["id"].clone(), e),
-    }
+// A remote create or first turn can take seconds. Keep the view socket responsive.
+pub(crate) fn desktop(hub: Arc<Hub>, who: &crate::api::Caller, id: Value, p: Value) {
+    let mut c = Conn {
+        local_view_socket: false,
+        sent: vec![],
+        client: who.client,
+        gen: who.gen.clone(),
+        view_id: String::new(),
+        target: Value::Null,
+        cbor: false,
+        lastrev: 0,
+    };
+    tokio::spawn(async move {
+        let reply = match run(&hub, &mut c, s(&p, "text"), None).await {
+            Ok(r) => json!({"t":"reply","id":id,"ok":true,"result":r}),
+            Err(e) => super::err_reply(id, e),
+        };
+        hub.push(c.client, reply);
+    });
 }
 
 fn choices(xs: &[&str], query: &str) -> Vec<Value> {

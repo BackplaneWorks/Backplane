@@ -2640,7 +2640,11 @@ struct DataThreadView: View {
     }
     // a command of the composer: the hub runs it; a refusal leaves the draft and says why
     private func run(_ t: String) {
-        guard !runningCommand else { return }
+        guard !runningCommand, uploading.isEmpty else { return }
+        guard pending.isEmpty, pendingFiles.isEmpty else {
+            notice = Tr.t("Remove attachments before running a command.")
+            return
+        }
         runningCommand = true
         notice = ""; existing = nil
         Task {
@@ -2658,7 +2662,10 @@ struct DataThreadView: View {
                 case "made":
                     if text == t { text = ""; client.setDraft(id, "") }
                     notice = r.note ?? ""
-                    if let th = r.thread, !th.isEmpty { client.pendingThread = th }
+                    if let th = r.thread, !th.isEmpty {
+                        if let prompt = r.unsent { client.setDraft(th, prompt) }
+                        client.pendingThread = th
+                    }
                 case "exists": notice = r.error ?? ""; existing = r.path
                 default: text = ""; client.setDraft(id, "")
                 }

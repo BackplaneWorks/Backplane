@@ -1130,7 +1130,7 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     let has = attachments.as_array().map_or(false, |a| !a.is_empty());
     if text.trim().is_empty() && !has { return Err(err("empty message")) }
     // a command of the composer is never a message: an app that does not know `composer.run` would post a side question to the thread, or a secret to the log
-    if crate::session::composer::word_of(text).is_some() { return Err(err("This app is too old for /btw, /give, /secret, /intent and /settle. Update it. Nothing was sent.")) }
+    if crate::session::composer::word_of(text).is_some() { return Err(err("Run this command from the composer. Nothing was sent.")) }
     if !client_id.is_empty() { if !safe_id(client_id) { return Err(err("clientId: letters, digits and - _ . : only, 64 at most")) } if let Some(e) = recalled(hub, thread, client_id) { return Ok(e) } }
     let far = machines::is_far(thread);
     if far { if !hub.far().map_or(false, |f| f.has(thread)) { return Err(err("unknown thread")) } if has { return Err(err("Images go to threads on this machine only.")) } }
@@ -1879,6 +1879,8 @@ fn waits_far(v: &Value) -> bool {
     let (m, p) = (s(v, "m"), v.get("p").unwrap_or(&Value::Null));
     if matches!(m, "machine.term.new" | "machine.term.signin") || m.starts_with("term.") { return term::far_wait(m, p) }
     if matches!(m, "subscribe" | "unsubscribe" | "thread.entries" | "thread.open" | "link.resolve") { return false }
+    // A command can name a remote project in the draft itself.
+    if m == "composer.run" && matches!(crate::session::composer::word_of(s(p, "text")), Some(crate::session::composer::Word::Spawn)) { return true }
     if m == "clone.repos" || m == "clone.signin" { return true } // gh may take seconds: answered later, the socket keeps answering meanwhile
     machines::is_far(s(p, "thread")) || machines::is_far(s(p, "project")) || matches!(m, "viewer.info" | "viewer.probe" | "viewer.watch")
 }

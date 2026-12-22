@@ -1343,7 +1343,7 @@ async fn composer_run(hub: &Arc<Hub>, c: &mut Conn, p: &Value) -> Result<Value, 
             });
             Ok(json!({"kind":"btw","q":q}))
         }
-        Some(Word::Spawn) => super::positional::run(hub, c, text).await,
+        Some(Word::Spawn) => super::positional::run(hub, c, text, Some("approval-required")).await,
         Some(Word::Give) => rpc(hub, c, "bots.give", json!({"thread":th,"text":text.trim()})).await.map(|_| json!({"kind":"give"})),
         Some(Word::Secret(name)) => Ok(json!({"kind":"secret","name":name})),
         Some(Word::Settle) => rpc(hub, c, "thread.settle", json!({"thread":th})).await.map(|_| json!({"kind":"settle"})),

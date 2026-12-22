@@ -214,8 +214,10 @@ pub fn parse<'a>(spec: &'a Spec, text: &'a str, caret: usize) -> Parsed<'a> {
                 &tail[1..1 + n]
             } else {
                 error = Some(format!("Close the quote around {}.", a.name));
-                end = text.len();
-                &tail[1..]
+                // Without a closing delimiter only replace through the caret.
+                // The suffix may already contain the next arguments.
+                end = if caret > start { caret } else { text.len() };
+                &text[start + 1..end]
             }
         } else {
             end = tail

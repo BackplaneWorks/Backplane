@@ -79,16 +79,18 @@ pub fn words() -> Value {
 /// A draft read as one of the composer's commands, and what follows the word.
 #[derive(Debug, PartialEq)] pub enum Word { Btw(String), Give, Secret(String), Intent(String), Settle, Spawn, Project(String) }
 pub fn word_of(draft: &str) -> Option<Word> {
-    if slash_args::lookup(draft).is_some_and(|s|s.word == "/spawn") { return Some(Word::Spawn) }
-    let rest = |w: &str| draft.trim().get(w.len()..).unwrap_or("").trim().to_string();
-    // Sbox.is, Intent.is, Give.is, Btw.is, in the order Ui.send asks them
-    if command_is(draft, "/secret") { return Some(Word::Secret(super::slash::token(&rest("/secret")).to_string())) }
-    if command_is(draft, "/intent") { return Some(Word::Intent(rest("/intent"))) }
-    if command_is(draft, "/give") { return Some(Word::Give) }
-    if command_is(draft, "/btw") { return Some(Word::Btw(rest("/btw"))) }
-    if command_is(draft, "/settle") { return Some(Word::Settle) }
-    for w in ["/project", "/new-project"] { if command_is(draft, w) { return Some(Word::Project(rest(w))) } }
-    None
+    let word = slash_args::lookup(draft)?.word;
+    let rest = draft.trim_start()[word.len()..].trim();
+    match word {
+        "/spawn" => Some(Word::Spawn),
+        "/secret" => Some(Word::Secret(super::slash::token(rest).to_string())),
+        "/intent" => Some(Word::Intent(rest.into())),
+        "/give" => Some(Word::Give),
+        "/btw" => Some(Word::Btw(rest.into())),
+        "/settle" => Some(Word::Settle),
+        "/project" | "/new-project" => Some(Word::Project(rest.into())),
+        _ => None,
+    }
 }
 
 /// `/project <folder> [first message]`: what follows the word, as (the folder, the first message). The folder is the first word, or a "quoted"
@@ -252,10 +254,8 @@ pub fn send(cx: &SendCtx, session: &Value) -> Option<ActOut> {
 /// Refs.blank: only spaces and 9..13 (the composer asks this of a pasted draft on every render, stopping at the first other character).
 fn blank(t: &str) -> bool { t.chars().all(|c| c == ' ' || ('\u{9}'..='\u{d}').contains(&c)) }
 
-/// Btw.is / Give.is / Intent.is: the draft is the command `w` (`/btw`, `/give`, `/intent`): the word alone (leading and trailing blanks aside), or `w ` / `w\n` first.
 pub fn command_is(draft: &str, w: &str) -> bool {
-    let lead = draft.trim_start_matches(|c| c == ' ' || ('\u{9}'..='\u{d}').contains(&c));
-    (lead.starts_with(w) && blank(&lead[w.len()..])) || draft.starts_with(&format!("{w} ")) || draft.starts_with(&format!("{w}\n"))
+    slash_args::lookup(draft).is_some_and(|s| s.word == w)
 }
 
 /// The composer's rows for a slash command being typed at `caret` (Composer.slash: `Slash.local`: the commands whose name starts with what follows the `/`, the first marked): `{name, desc, on}`.
@@ -666,7 +666,7 @@ mod tests {
     }
     #[test] fn command_words_are_the_drafts_first_word_alone() {
         assert!(command_is("/btw", "/btw") && command_is("  /btw  \n", "/btw") && command_is("/btw why", "/btw") && command_is("/btw\nwhy", "/btw"));
-        assert!(!command_is("/btwx", "/btw") && !command_is("hi /btw", "/btw") && !command_is("/btw\twhy", "/btw") && !command_is("", "/btw"));
+        assert!(!command_is("/btwx", "/btw") && !command_is("hi /btw", "/btw") && command_is("/btw\twhy", "/btw") && !command_is("", "/btw"));
     }
     #[test] fn the_send_button_follows_the_draft() {
         let f = |d: &str, run: bool, att: bool| fields(d, run, att, true, &json!([]), "en").unwrap();

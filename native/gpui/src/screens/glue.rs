@@ -75,7 +75,7 @@ impl Backplane {
     /// A composer event (paste, drop, picked files): start the uploads off the UI thread; say why when nothing starts.
     pub(crate) fn attach_event(&mut self, event: &ComposerEvent, cx: &mut Context<Self>) {
         if matches!(event, ComposerEvent::CopyTimeline) { return self.timeline_copy(cx); }
-        if let ComposerEvent::PopupMove(d) = event { let n = self.popup_rows().len(); if n > 0 { self.screens.popup_ix = popup_step(self.screens.popup_ix, *d, n); self.screens.popup_scroll.scroll_to_item(self.screens.popup_ix); self.m("popup", serde_json::json!({"ix": self.screens.popup_ix, "rows": n})); cx.notify(); } return; }
+        if let ComposerEvent::PopupMove(d) = event { let n = self.popup_rows(cx).len(); if n > 0 { self.screens.popup_ix = popup_step(self.screens.popup_ix, *d, n); self.screens.popup_scroll.scroll_to_item(self.screens.popup_ix); self.m("popup", serde_json::json!({"ix": self.screens.popup_ix, "rows": n})); cx.notify(); } return; }
         if matches!(event, ComposerEvent::PopupPick) { self.popup_pick(cx); return; }
         if matches!(event, ComposerEvent::SelectAllTimeline) { self.select_all_key(None, cx); return; }
         if let ComposerEvent::Recall(d) = event { self.recall_sent(*d, cx); return; }
@@ -207,7 +207,6 @@ impl Backplane {
                 })),
                 "composer-popup",
             ));
-            if self.project_page.is_some() { return; }
             self.screens.pending_draft = Some((text, caret));
             if !self.screens.draft_timer {
                 self.screens.draft_timer = true;
@@ -328,14 +327,12 @@ impl Backplane {
         }
     }
     /// The words of the popup rows the hub offers now (none while it offers none).
-    pub(crate) fn popup_rows(&self) -> Vec<String> {
+    pub(crate) fn popup_rows(&self, cx: &App) -> Vec<String> {
         if self.screens.popup_shut { return vec![]; }
         let box_th = box_thread(&self.selected, self.project_page.is_some());
-        let rows: &[Value] = if let Some(f) = self.screens.popup_fast.as_ref().filter(|f| f.thread == box_th) {
-            f.rows.as_slice()
-        } else {
-            self.data["thread"]["skills"].as_array().map_or(&[], Vec::as_slice)
-        };
+        let input = self.input.read(cx);
+        let rows = effective_popup_skills(&self.data["thread"], self.screens.popup_fast.as_ref(),
+            box_th, input.content.as_ref(), input.editor().head()).unwrap_or_default();
         rows.iter().map(|s| s.get("word").or_else(|| s.get("name")).and_then(Value::as_str).unwrap_or("").to_string()).filter(|w| !w.is_empty()).collect()
     }
     /// Choose the highlighted row: the hub puts its word where the one being typed is.
@@ -356,7 +353,7 @@ impl Backplane {
     /// Enter on an open popup: completes the row, except a command typed in full, which is sent.
     pub(crate) fn popup_enter(&mut self, cx: &mut Context<Self>) -> bool { self.popup_pick_by(cx, true) }
     fn popup_pick_by(&mut self, cx: &mut Context<Self>, enter: bool) -> bool {
-        let rows = self.popup_rows();
+        let rows = self.popup_rows(cx);
         if enter { if let Some(w) = rows.get(self.screens.popup_ix.min(rows.len().saturating_sub(1))) { if !enter_completes(w, &self.input.read(cx).content) { return false; } } }
         let Some(word) = rows.get(self.screens.popup_ix.min(rows.len().saturating_sub(1))).cloned() else { return false };
         self.pick_word(word,cx);

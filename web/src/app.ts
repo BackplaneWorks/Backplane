@@ -1516,7 +1516,7 @@ function mountApp(): void {
         if (act.runDirectly) {
           void runSlashCommand(act.word);
         } else {
-          composer.setDraft(`${act.word} `);
+          composer.beginCommand(act.word);
           composer.focus();
         }
         break;
@@ -3359,31 +3359,45 @@ function mountApp(): void {
     if (!selectedThreadId) return;
     const gen = threadGen;
     const threadId = selectedThreadId;
+    const refused = (error: unknown) => {
+      if (selectedThreadId === threadId) {
+        composer.restoreDraftIfEmpty(text);
+        showSendError(error, "Command refused");
+      } else if (!draftStore.get(threadId) && !draftStore.getAttachments(threadId).length) {
+        draftStore.set(threadId, text);
+      }
+    };
+    type CommandResult = { kind?: string; thread?: string; q?: string; a?: string; text?: string; repo?: string;
+      error?: string; errorCode?: string; machine?: string; note?: string; unsent?: string };
+    let res: CommandResult;
     try {
-      const res = await hub.rpc<{ kind?: string; thread?: string; q?: string; a?: string; text?: string; repo?: string; error?: string; errorCode?: string; machine?: string }>("composer.run", {
-        thread: threadId,
-        text,
-      });
-      if (gen !== threadGen || selectedThreadId !== threadId) return;
-      if (res.error) {
-        composer.restoreDraftIfEmpty(text);
-        showSendError(new HubRpcError(res.error, { code: res.errorCode, machine: res.machine }), res.error);
-      } else if (res.kind === "btw" && typeof res.a === "string") {
-        chat.showBtw(res.q ?? "", res.a);
-      } else if (res.kind === "edit" && typeof res.text === "string") {
-        composer.setDraft(res.text);
-      } else if (res.kind === "made" && res.thread) {
-        await openThread(res.thread);
-      } else if (res.kind === "project") {
-        addProject.open({ mode: "folder" });
-      } else if (res.kind === "clone") {
-        addProject.open({ mode: "clone", repo: res.repo ?? "", text: res.text ?? "" });
-      }
+      res = await hub.rpc<CommandResult>("composer.run", { thread: threadId, text });
     } catch (e) {
-      if (gen === threadGen && selectedThreadId === threadId) {
-        composer.restoreDraftIfEmpty(text);
-        showSendError(e, "Command refused");
+      refused(e);
+      return;
+    }
+    if (res.error) {
+      refused(new HubRpcError(res.error, { code: res.errorCode, machine: res.machine }));
+      return;
+    }
+    if (res.thread && res.unsent && !draftStore.get(res.thread)) draftStore.set(res.thread, res.unsent);
+    if (gen !== threadGen || selectedThreadId !== threadId) return;
+    if (res.kind === "btw" && typeof res.a === "string") {
+      chat.showBtw(res.q ?? "", res.a);
+    } else if (res.kind === "edit" && typeof res.text === "string") {
+      composer.setDraft(res.text);
+    } else if (res.kind === "made" && res.thread) {
+      // Navigation failure must never put a successful launch back into the source draft.
+      try {
+        await openThread(res.thread);
+        if (res.note && selectedThreadId === res.thread) composer.showError(res.note);
+      } catch (e) {
+        showSendError(e, "Could not open the new thread");
       }
+    } else if (res.kind === "project") {
+      addProject.open({ mode: "folder" });
+    } else if (res.kind === "clone") {
+      addProject.open({ mode: "clone", repo: res.repo ?? "", text: res.text ?? "" });
     }
   }
 
