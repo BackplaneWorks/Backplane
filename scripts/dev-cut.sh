@@ -42,6 +42,19 @@ for f in libcef.so resources.pak chrome_100_percent.pak chrome_200_percent.pak i
 [ ! -f "$src/COMMIT" ] || cp "$src/COMMIT" "$tmp/"
 [ ! -f "$src/HAIKU" ] || cp "$src/HAIKU" "$tmp/"
 [ ! -d "$src/assets" ] || cp -r "$src/assets" "$tmp/"
+# Keep the optional GPU renderer and its runtime together in the atomic cut.
+# SEXCRANDR_BUNDLE points to the output directory of build-sexcrandr.sh.
+# An opt-in persistent dev install survives new main builds without downloading
+# GPU SDKs on every cut. A bundle shipped with the input build takes precedence.
+renderer=${SEXCRANDR_BUNDLE:-$src}
+if [ -z "${SEXCRANDR_BUNDLE:-}" ] && [ ! -x "$src/backplane-sexcrandr" ] && [ -x "$DEV/sexcrandr/backplane-sexcrandr" ]; then
+  renderer=$DEV/sexcrandr
+fi
+if [ -n "${SEXCRANDR_BUNDLE:-}" ] || [ -x "$renderer/backplane-sexcrandr" ]; then
+  [ -x "$renderer/backplane-sexcrandr" ] && [ -f "$renderer/sexcrandr-py/cli.py" ] || die "incomplete SexyRendr bundle in $renderer"
+  cp -a "$renderer"/{backplane-sexcrandr,sexcrandr-assets,sexcrandr-lib,sexcrandr-py} "$tmp/"
+  [ ! -d "$renderer/sexcrandr-venv" ] || cp -a "$renderer/sexcrandr-venv" "$tmp/"
+fi
 mv "$tmp" "$DEV/builds/$id"; trap - EXIT
 publish "$id"
 builds | head -n "-$KEEP" | grep -vxF -f <(kept; echo "$id") | while read -r old; do rm -rf "${DEV:?}/builds/${old:?}"; done

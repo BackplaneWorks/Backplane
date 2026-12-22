@@ -118,6 +118,7 @@ pub enum Press {
     More(Entity<MenuState>),
     MoreRow(Entity<MenuState>, Box<Press>),
     Hub(String, String),
+    StudioPng,
     File(super::filesui::Do),
     Boards { folder: String },
     Browser(crate::viewers::chrome::Act),
@@ -155,10 +156,8 @@ impl Press {
                 menu.update(cx, |state, cx| { state.0 = None; cx.notify(); });
                 press.run(this, window, cx);
             }
+            Self::StudioPng => this.studio_action("png", cx),
             Self::Hub(action, value) => {
-                if action == "sexcrandr-open" {
-                    super::sexcrandr_modal::start(this, value, cx);
-                }
                 let _ = this.tx.try_send(crate::hub::Command::Action(action.clone(), value.clone()));
                 cx.notify();
             }
@@ -458,7 +457,7 @@ fn browser_address_room(available: f32, button: f32, gap: f32) -> f32 {
 
 fn tool_group(id: &str) -> u8 {
     if id.ends_with(":add-beside") { 3 }
-    else if matches!(id, "kicad-edit" | "kicad-open" | "sexcrandr-open" | "altium-open" | "solidcraft-full" | "solidcraft-pop")
+    else if matches!(id, "kicad-edit" | "kicad-open" | "studio-png" | "altium-open" | "solidcraft-full" | "solidcraft-pop")
         || id.starts_with("eda-") || id.starts_with("mech-view-") { 2 }
     else if id.starts_with("follow-") { 1 }
     else { 0 }

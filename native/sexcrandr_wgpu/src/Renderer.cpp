@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <cstdlib>
 #include <iostream>
 #include <future>
 
@@ -1301,8 +1302,16 @@ bool DeferredRenderer::renderStillToPng(const WgpuContext& ctx, const CameraStat
     }
     wgpuDevicePoll(ctx.device, true, nullptr);
     const auto begin = std::chrono::steady_clock::now();
+    // Only a progress-aware headless caller opts into intermediate GPU fences.
+    // Report completed samples, never the number merely submitted to the queue.
+    const bool progress = std::getenv("SEXCRANDR_PROGRESS") != nullptr;
+    const int batch = std::max(1, (n + 7) / 8);
     for (int i = 0; i < n; ++i) {
         renderSample(ctx, cam, capture, mHeadlessOut.view, !doOidn && (i == n - 1));
+        if (progress && ((i + 1) % batch == 0 || i + 1 == n)) {
+            wgpuDevicePoll(ctx.device, true, nullptr);
+            std::cerr << "SEXCRANDR_STAGE:" << i + 1 << "/" << n << ":samples\n";
+        }
     }
     wgpuDevicePoll(ctx.device, true, nullptr);
 
@@ -1311,6 +1320,7 @@ bool DeferredRenderer::renderStillToPng(const WgpuContext& ctx, const CameraStat
               << std::chrono::duration<double, std::milli>(elapsed).count() << " ms\n";
 
     if (doOidn) {
+        if (progress) std::cerr << "SEXCRANDR_STAGE:0/1:denoise\n";
         if (!denoiseAccumulated(ctx)) return false;
         const int lastAccum = 1 - mAccumIndex;
 
@@ -1336,6 +1346,7 @@ bool DeferredRenderer::renderStillToPng(const WgpuContext& ctx, const CameraStat
         wgpuDevicePoll(ctx.device, true, nullptr);
     }
 
+    if (progress) std::cerr << "SEXCRANDR_STAGE:0/1:encode\n";
     auto rgba = ctx.readTextureRGBA8(mHeadlessOut.texture, w, h);
     if (rgba.empty()) return false;
     if (outPng.has_parent_path()) std::filesystem::create_directories(outPng.parent_path());

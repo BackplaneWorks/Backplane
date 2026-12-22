@@ -17,6 +17,7 @@ pub mod demo;
 pub mod downloads;
 pub mod layers;
 pub mod native_child;
+pub mod studio;
 pub mod kicad_lifecycle;
 pub mod kicad_pane;
 pub mod solidcraft_pane;

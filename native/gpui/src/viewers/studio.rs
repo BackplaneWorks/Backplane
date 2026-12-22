@@ -1,0 +1,908 @@
+//! PCB studio for the 3D and Split pages. The interactive process belongs to
+//! this window, never the hub. A remote connection only asks for a capture.
+use super::{kicad_pane, native_child as nc};
+use crate::{
+    Backplane,
+    hub::Command,
+    i18n::{t, trs},
+    screens::{attach, images},
+    theme,
+};
+use gpui::{prelude::*, *};
+use serde_json::{Value, json};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Child, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+pub(crate) const BRAND: &str = "SexyRendr"; // i18n-ok: product name
+const PNG: &str = "PNG"; // i18n-ok: file format
+const SHOTS: &[&str] = &[
+    "hero", "top", "bottom", "closeup", "edge", "corner", "front", "back", "left", "right",
+];
+static NEXT: AtomicU64 = AtomicU64::new(0x5352_0000_0000_0000);
+
+// Use shared capture labels when present, including camera presets unique to the studio.
+fn capture_label(name: &str, fallback: &str) -> String {
+    crate::i18n::catalog()
+        .message_in(
+            &format!("sexcrandr.phone.{name}"),
+            crate::i18n::active_lang(),
+            &[],
+        )
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+fn shot_label(shot: &str) -> String {
+    let fallback = match shot {
+        "hero" => t("viewer.c.view.iso"),
+        "top" | "bottom" | "front" | "back" | "left" | "right" => {
+            t(&format!("viewer.c.view.{shot}"))
+        }
+        _ => shot.to_owned(),
+    };
+    capture_label(shot, &fallback)
+}
+
+// Atomic saves may briefly remove the name. Two consecutive misses, one
+// poll apart, retire the scene and ask the hub to resolve the board again.
+fn scene_changed(
+    original: std::time::SystemTime,
+    current: std::io::Result<std::time::SystemTime>,
+    missing: &mut bool,
+) -> bool {
+    let was_missing = *missing;
+    *missing = matches!(&current, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    match current {
+        Ok(time) => time != original,
+        Err(_) => was_missing && *missing,
+    }
+}
+
+fn executable() -> Option<PathBuf> {
+    let mut bin = std::env::current_exe().ok()?;
+    bin.set_file_name(if cfg!(windows) {
+        "backplane-sexcrandr.exe"
+    } else {
+        "backplane-sexcrandr"
+    });
+    let bin = std::env::var_os("BACKPLANE_SEXCRANDR")
+        .map(PathBuf::from)
+        .unwrap_or(bin);
+    (bin.is_absolute() && bin.is_file()).then_some(bin)
+}
+
+struct ChildPane {
+    child: Child,
+    started: Instant,
+    top: u64,
+    container: u64,
+    frame: Option<u64>,
+    marker: Arc<Mutex<Option<HitboxId>>>,
+    placed: Option<(nc::R, Vec<nc::R>)>,
+    root: (i32, i32),
+}
+impl Drop for ChildPane {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        if self.container != 0 {
+            nc::note_pane_on_screen(self.top, self.container, false);
+            nc::discard_events_for(self.container);
+            nc::destroy(self.container);
+        }
+        let _ = self.child.wait();
+    }
+}
+impl ChildPane {
+    fn start(scene: &Path) -> Option<Self> {
+        let bin = executable()?;
+        if !scene.is_absolute() || !scene.is_file() {
+            return None;
+        }
+        let mut cmd = bp_plat::proc::std_cmd(bp_plat::proc::Kind::Local, &bin);
+        cmd.env("BACKPLANE_SEXCRANDR_EMBED", "1") // i18n-ok: child process environment
+            .env(
+                "SEXCRANDR_ASSETS_DIR", // i18n-ok: child process environment
+                bin.parent()?.join("sexcrandr-assets"),
+            )
+            .arg("--scene")
+            .arg(scene)
+            .args(["--width", "960", "--height", "640"])
+            .current_dir(scene.parent()?)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.env("SDL_VIDEODRIVER", "x11"); // i18n-ok: SDL environment
+            // X11 can reparent a surviving child back to the root after a crash.
+            // Only async-signal-safe system calls are made between fork and exec.
+            let parent = std::process::id();
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() as u32 != parent {
+                        libc::_exit(1);
+                    }
+                    Ok(())
+                });
+            }
+        }
+        Some(Self {
+            child: cmd.spawn().ok()?,
+            started: Instant::now(),
+            top: 0,
+            container: 0,
+            frame: None,
+            marker: Default::default(),
+            placed: None,
+            root: (i32::MIN, 0),
+        })
+    }
+
+    fn bind(&mut self, window: &mut Window, cx: &mut Context<Backplane>) -> Option<()> {
+        let top = kicad_pane::top_of(window)?;
+        if top == self.top {
+            return Some(());
+        }
+        let container = nc::container_for(top, "sexcrandr")?;
+        if self.container != 0 && container != self.container {
+            nc::note_pane_on_screen(self.top, self.container, false);
+            nc::move_frames(self.container, container);
+            nc::destroy(self.container);
+        }
+        self.top = top;
+        self.container = container;
+        self.placed = None;
+        let weak = cx.entity().downgrade();
+        window.on_frame_drawn(move |w, cx| {
+            weak.update(cx, |app, _| {
+                let Some(p) = app
+                    .screens
+                    .studio
+                    .child
+                    .as_mut()
+                    .filter(|p| p.container == container && p.top == top)
+                else {
+                    return false;
+                };
+                p.place(w);
+                true
+            })
+            .unwrap_or(false)
+        });
+        Some(())
+    }
+
+    fn place(&mut self, w: &Window) {
+        let Some(frame) = self.frame else { return };
+        let rect = |b: &Bounds<Pixels>| {
+            nc::pane_rect_from_f32(
+                b.origin.x.into(),
+                b.origin.y.into(),
+                b.size.width.into(),
+                b.size.height.into(),
+                w.scale_factor(),
+            )
+        };
+        let at = self
+            .marker
+            .lock()
+            .unwrap()
+            .and_then(|id| w.hitbox_drawn_after(id))
+            .and_then(|(b, over)| {
+                let r = rect(&b)?;
+                let over = over
+                    .iter()
+                    .filter_map(rect)
+                    .filter(|o| *o == r || (o.w >= 12 && o.h >= 12))
+                    .collect::<Vec<_>>();
+                let keep = nc::cut(r, &over);
+                (!keep.is_empty()).then_some((r, keep))
+            });
+        if at == self.placed {
+            return;
+        }
+        nc::note_pane_on_screen(self.top, self.container, at.is_some());
+        if let Some((r, keep)) = &at {
+            nc::place_shaped(
+                self.container,
+                Some(*r),
+                Some(frame),
+                None,
+                Some(keep),
+                &mut self.root,
+            );
+        } else {
+            nc::place(self.container, None, None, None, &mut self.root);
+        }
+        if at.is_some() != self.placed.is_some() {
+            if let Some(pipe) = &mut self.child.stdin {
+                let _ = pipe.write_all(if at.is_some() { b"1" } else { b"0" });
+            }
+        }
+        self.placed = at;
+    }
+
+    fn tick(&mut self) -> bool {
+        if !matches!(self.child.try_wait(), Ok(None)) {
+            return false;
+        }
+        if self.frame.is_none() && self.container != 0 {
+            self.frame = nc::adopt_window(self.child.id(), self.container, self.top)
+                .first()
+                .copied();
+        }
+        if self.container != 0 {
+            nc::discard_events_for(self.container);
+        }
+        self.frame.is_some() || self.started.elapsed() < Duration::from_secs(15)
+    }
+}
+
+#[derive(Default)]
+pub struct Studio {
+    thread: String,
+    key: String,
+    pcb: String,
+    local: bool,
+    child: Option<ChildPane>,
+    job: String,
+    request: u64,
+    starts: std::collections::HashMap<u64, String>,
+    force: bool,
+    since: Option<Instant>,
+    shot: usize,
+    still: bool,
+    high: bool,
+    pub fallback: bool,
+    status: String,
+    blob: String,
+    timer: u64,
+}
+
+fn pcb_key(key: &str) -> Option<&str> {
+    let file = key.splitn(3, '|').nth(2)?;
+    (file.is_empty() || file.to_ascii_lowercase().ends_with(".kicad_pcb")).then_some(key)
+}
+
+fn board_key(v: &Value) -> Option<&str> {
+    let key = match v["open"].as_str()? {
+        "3d" => v["key"].as_str()?,
+        "split" => v["panes"][2]["key"].as_str()?,
+        _ => return None,
+    };
+    pcb_key(key)
+}
+
+pub fn retry(cx: &mut Context<Backplane>) -> AnyElement {
+    div()
+        .id("studio-retry")
+        .max_w_full()
+        .whitespace_normal()
+        .px_2()
+        .text_size(crate::scale::tpx(11.))
+        .cursor_pointer()
+        .child(format!("{} · {}", t("sexcrandr.failed"), t("tools.retry")))
+        .on_click(cx.listener(|app, _, _, cx| app.studio_action("open", cx)))
+        .into_any_element()
+}
+impl Studio {
+    pub fn reclaim(&self, window: &Window) {
+        if let Some(p) = &self.child {
+            if p.container != 0 && nc::has_live_focus(p.container) {
+                if let Some(top) = kicad_pane::top_of(window) {
+                    nc::hand_back(top);
+                }
+            }
+        }
+    }
+
+    pub fn rehome(&mut self, w: &mut Window, cx: &mut Context<Backplane>) {
+        if let Some(p) = self.child.as_mut() {
+            let _ = p.bind(w, cx);
+        }
+    }
+    fn ask(&mut self, tx: &tokio::sync::mpsc::Sender<Command>, action: &str) {
+        let tag = NEXT.fetch_add(1, Ordering::Relaxed);
+        let p = json!({"action":action,"thread":self.thread,"pcb":self.pcb,"job":self.job,
+            "force":self.force,"shot":SHOTS[self.shot],"mode":"pathtrace","high":self.high});
+        if tx
+            .try_send(Command::Ask("sexcrandr.pane".into(), p, tag))
+            .is_err()
+        {
+            self.fail();
+            return;
+        }
+        if action == "start" {
+            self.starts.insert(tag, self.thread.clone());
+        }
+        if action == "scene" {
+            self.force = false;
+        }
+        self.request = tag;
+        self.since = Some(Instant::now());
+    }
+    fn retire_stale(
+        &mut self,
+        tx: &tokio::sync::mpsc::Sender<Command>,
+        id: u64,
+        reply: &Value,
+    ) -> bool {
+        let owner = self.starts.remove(&id);
+        if self.request != id {
+            if let (Some(thread), Some(job)) = (owner, reply["result"]["job"].as_str()) {
+                let mut stale = Studio {
+                    thread,
+                    job: job.into(),
+                    ..Default::default()
+                };
+                stale.ask(tx, "cancel");
+            }
+            return true;
+        }
+        false
+    }
+    fn fail(&mut self) {
+        self.child = None;
+        self.request = 0;
+        self.status.clear();
+        self.fallback = true;
+    }
+    fn clear(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) {
+        if !self.job.is_empty() {
+            self.ask(tx, "cancel");
+        }
+        // A start can finish after switching boards. Its reply still needs
+        // the original owner to release the hub's single capture slot.
+        let starts = std::mem::take(&mut self.starts);
+        *self = Self {
+            starts,
+            ..Default::default()
+        };
+    }
+    fn start(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) {
+        if !self.job.is_empty() {
+            self.ask(tx, "cancel");
+            self.job.clear();
+        }
+        self.child = None;
+        self.blob.clear();
+        self.fallback = false;
+        self.status = t("sexcrandr.starting");
+        self.ask(
+            tx,
+            if self.local && !self.still {
+                "scene"
+            } else {
+                "status"
+            },
+        );
+    }
+}
+
+impl Backplane {
+    pub(crate) fn studio_close(&mut self) {
+        self.screens.studio.clear(&self.tx);
+    }
+    pub(crate) fn studio_leave_editor(&mut self, cx: &mut Context<Self>) {
+        if self.kicad_for(&self.data["thread"], cx).is_some() {
+            self.kicad_view(cx);
+        }
+    }
+
+    pub(crate) fn studio_action(&mut self, action: &str, cx: &mut Context<Self>) {
+        self.studio_leave_editor(cx);
+        let st = &mut self.screens.studio;
+        match action {
+            "next" => st.shot = (st.shot + 1) % SHOTS.len(),
+            "refresh" => {
+                st.force = true;
+                self.screens.images.retry();
+            }
+            "png" => {
+                st.high = true;
+                st.still = true;
+            }
+            _ => {
+                st.high = false;
+                st.still = false;
+                st.shot = 0;
+            }
+        }
+        if !matches!(
+            self.data["thread"]["viewer"]["open"].as_str(),
+            Some("3d" | "split")
+        ) || (self.data["thread"]["viewer"]["open"] == "split"
+            && (action == "open" || !crate::screens::viewer::split_visible().contains(&"3d")))
+        {
+            self.rail_press("view-kind", "3d", cx);
+        } else if !st.thread.is_empty() {
+            if action != "open" || st.child.is_none() {
+                st.start(&self.tx);
+            }
+        }
+        if self.screens.detach.window.is_some() {
+            self.viewer_show_window(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn studio_answer(&mut self, id: u64, reply: &Value, cx: &mut Context<Self>) -> bool {
+        if id >> 48 != 0x5352 {
+            return false;
+        }
+        let st = &mut self.screens.studio;
+        if st.retire_stale(&self.tx, id, reply) {
+            return true;
+        }
+        st.request = 0;
+        let r = &reply["result"];
+        let phase = r["phase"].as_str().unwrap_or_default();
+        if let Some(job) = r["job"].as_str() {
+            st.job = job.into();
+        }
+        match phase {
+            "scene" if st.local && !st.still => {
+                st.child = r["scene"]
+                    .as_str()
+                    .and_then(|s| ChildPane::start(Path::new(s)));
+                if let Some(child) = &st.child {
+                    if let (Some(file), Ok(modified)) = (
+                        r["pcb"].as_str(),
+                        serde_json::from_value::<std::time::SystemTime>(r["modified"].clone()),
+                    ) {
+                        let path = PathBuf::from(file);
+                        let started = child.started;
+                        cx.spawn(async move |weak, cx| {
+                            let mut missing = false;
+                            loop {
+                                cx.background_executor().timer(Duration::from_secs(1)).await;
+                                let file = path.clone();
+                                let current = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        std::fs::metadata(file).and_then(|m| m.modified())
+                                    })
+                                    .await;
+                                let changed = scene_changed(modified, current, &mut missing);
+                                if !weak
+                                    .update(cx, |app, cx| {
+                                        let st = &mut app.screens.studio;
+                                        if st.child.as_ref().map(|p| p.started) != Some(started) {
+                                            return false;
+                                        }
+                                        if changed {
+                                            st.start(&app.tx);
+                                            cx.notify();
+                                        }
+                                        !changed
+                                    })
+                                    .unwrap_or(false)
+                                {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                    }
+                } else {
+                    st.still = true;
+                    st.start(&self.tx);
+                }
+            }
+            _ if st.local && !st.still => {
+                // Even loopback hubs may have a different filesystem or no
+                // local scene. Give the headless API a chance before the mesh.
+                st.still = true;
+                st.start(&self.tx);
+            }
+            "ready" => st.ask(&self.tx, "start"),
+            "done" => {
+                st.status.clear();
+                st.blob = r["blob"]
+                    .as_str()
+                    .filter(|s| {
+                        s.strip_prefix("/blob/").is_some_and(|v| {
+                            !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric())
+                        })
+                    })
+                    .unwrap_or_default()
+                    .into();
+                if st.blob.is_empty() {
+                    st.fail();
+                }
+            }
+            "busy" => st.status = capture_label("busy", &t("gpui.keybinds.busy")),
+            "failed" | "unavailable" | "board" | "cancelled" | "" => st.fail(),
+            _ if !st.job.is_empty() => {
+                let mut label = match phase {
+                    "parts" | "geometry" | "maps" | "solder" => t(&format!("sexcrandr.{phase}")),
+                    "denoise" | "encode" => capture_label(phase, &t("mech.rendering")),
+                    _ => capture_label("render", &t("mech.rendering")),
+                };
+                if let (Some(i), Some(n)) = (r["step"].as_u64(), r["total"].as_u64()) {
+                    label.push_str(&format!(" {i}/{n}"));
+                }
+                st.status = label;
+            }
+            _ => st.fail(),
+        }
+        cx.notify();
+        true
+    }
+
+    fn studio_tick(&mut self, cx: &mut Context<Self>) {
+        let st = &mut self.screens.studio;
+        if st.timer != 0 {
+            return;
+        }
+        let timer = NEXT.fetch_add(1, Ordering::Relaxed);
+        st.timer = timer;
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                if !weak
+                    .update(cx, |app, cx| {
+                        let st = &mut app.screens.studio;
+                        if st.timer != timer {
+                            return false;
+                        }
+                        if let Some(p) = st.child.as_mut() {
+                            let pending = p.frame.is_none();
+                            if !p.tick() {
+                                st.fail();
+                                cx.notify();
+                            } else if pending && p.frame.is_some() {
+                                cx.notify();
+                            }
+                        } else if st.request != 0 {
+                            if st
+                                .since
+                                .is_some_and(|s| s.elapsed() > Duration::from_secs(120))
+                            {
+                                st.fail();
+                                cx.notify();
+                            }
+                        } else if !st.job.is_empty() && !st.fallback && st.blob.is_empty() {
+                            st.ask(&app.tx, "poll");
+                        } else {
+                            st.timer = 0;
+                            return false;
+                        }
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn studio_sync(&mut self) {
+        let st = &self.screens.studio;
+        if st.thread.is_empty() {
+            return;
+        }
+        let th = &self.data["thread"];
+        let v = &th["viewer"];
+        let active = if crate::screens::viewer::is_tiled(v) {
+            v["tiles"].as_object().is_some_and(|tiles| {
+                tiles.iter().any(|(id, row)| {
+                    row["kind"] == "3d" && self.screens.plots.tile_keys(id).first() == Some(&st.key)
+                })
+            })
+        } else {
+            board_key(v) == Some(&st.key)
+        };
+        if attach::raw_id(th["id"].as_str().unwrap_or("")) != st.thread
+            || th["diff"].is_object()
+            || !active
+        {
+            self.studio_close();
+        }
+    }
+
+    pub(crate) fn studio_view(
+        &mut self,
+        tile: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let th = &self.data["thread"];
+        let v = &th["viewer"];
+        if tile.is_none()
+            && v["open"] == "split"
+            && !crate::screens::viewer::split_visible().contains(&"3d")
+        {
+            self.studio_close();
+            return None;
+        }
+        let key = if let Some(id) = tile {
+            pcb_key(self.screens.plots.tile_keys(id).first()?)?
+        } else {
+            board_key(v)?
+        };
+        let thread = attach::raw_id(th["id"].as_str()?);
+        let target = self.screens.attacher.target.as_ref();
+        let local = cfg!(any(target_os = "linux", windows))
+            && self.screens.offers.on_home.is_none()
+            && target.is_some_and(|t| kicad_pane::local(Some(&t.addr), th))
+            && kicad_pane::top_of(window).is_some()
+            && executable().is_some();
+        let light = self.light();
+        let c = |n: &str| theme::color(light, n);
+        let st = &mut self.screens.studio;
+        if st.key != key || st.thread != thread || st.local != local {
+            let png = st.thread.is_empty() && st.high;
+            st.clear(&self.tx);
+            st.thread = thread.into();
+            st.key = key.into();
+            st.local = local;
+            st.pcb = key.splitn(3, '|').nth(2)?.into();
+            st.still = png;
+            st.high = png;
+            st.start(&self.tx);
+        }
+        let button = |cx: &mut Context<Self>, id: &'static str, label: String| {
+            div()
+                .id(id)
+                .max_w_full()
+                .truncate()
+                .px_2()
+                .py_1()
+                .cursor_pointer()
+                .hover(|s| s.bg(c("raise")))
+                .child(label)
+                .on_click(cx.listener(move |app, _, _, cx| app.studio_action(id, cx)))
+        };
+        let mut panel = div()
+            .size_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .text_size(crate::scale::tpx(12.))
+            .text_color(c("dim"));
+        if st.fallback {
+            return None;
+        }
+        if let Some(p) = st.child.as_mut() {
+            if p.bind(window, cx).is_none() {
+                st.fail();
+                return None;
+            }
+            if p.frame.is_some() {
+                let marker = p.marker.clone();
+                return Some(
+                    panel
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .px_2()
+                                .child(div().max_w_full().truncate().child(BRAND))
+                                .child(button(cx, "refresh", trs("Refresh"))),
+                        )
+                        .child(
+                            canvas(
+                                move |b, w, _| {
+                                    *marker.lock().unwrap() =
+                                        Some(w.insert_hitbox(b, HitboxBehavior::Normal).id);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .w_full()
+                            .flex_1()
+                            .min_h_0(),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
+        if st.still || !st.local {
+            let mut bar = div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_1()
+                .child(div().max_w_full().truncate().child(BRAND));
+            if st.local {
+                bar = bar.child(button(cx, "open", trs("3D")));
+            }
+            if st.request == 0 && (st.job.is_empty() || !st.blob.is_empty()) {
+                bar = bar
+                    .child(button(
+                        cx,
+                        "next",
+                        format!("{} ›", shot_label(SHOTS[st.shot])),
+                    ))
+                    .child(button(cx, "refresh", trs("Refresh")));
+            }
+            if !st.blob.is_empty() {
+                match self.screens.images.get(target, &st.blob) {
+                    images::Slot::Ready(image) => {
+                        let save = images::Save {
+                            img: image.clone(),
+                            name: format!("{}.png", SHOTS[st.shot]),
+                            src: target.cloned().map(|t| (t, st.blob.clone())),
+                            shrunk: self.screens.images.shrunk(&st.blob).is_some(),
+                        };
+                        let copy = save.clone();
+                        bar = bar
+                            .child(
+                                div()
+                                    .id("studio-save")
+                                    .px_2()
+                                    .cursor_pointer()
+                                    .child(format!("{} {}", t("common.save"), PNG))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.save_image(save.clone(), cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("studio-copy")
+                                    .px_2()
+                                    .cursor_pointer()
+                                    .child(format!("{} {}", t("common.copy"), PNG))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        app.copy_saved_image(copy.clone(), cx)
+                                    })),
+                            );
+                        return Some(
+                            panel
+                                .child(bar)
+                                .child(
+                                    img(image)
+                                        .flex_1()
+                                        .min_h_0()
+                                        .w_full()
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    images::Slot::Failed => {
+                        st.fail();
+                        return None;
+                    }
+                    _ => st.status = capture_label("download", &t("gpui.c.solidcraft.downloading")),
+                }
+            }
+            panel = panel.child(bar);
+        }
+        let status = st.status.clone();
+        self.studio_tick(cx);
+        Some(
+            panel
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .min_w_0()
+                        .w_full()
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .px_2()
+                                .text_center()
+                                .whitespace_normal()
+                                .child(status),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Command, Studio, board_key};
+    use serde_json::json;
+    #[test]
+    fn deleted_board_reloads_but_a_transient_rename_can_recover() {
+        use std::{
+            io::ErrorKind,
+            time::{Duration, SystemTime},
+        };
+        let old = SystemTime::UNIX_EPOCH;
+        let mut missing = false;
+        let mut check = |value| super::scene_changed(old, value, &mut missing);
+        assert!(!check(Err(ErrorKind::NotFound.into())));
+        assert!(!check(Ok(old)));
+        assert!(!check(Err(ErrorKind::NotFound.into())));
+        assert!(!check(Err(ErrorKind::PermissionDenied.into())));
+        assert!(!check(Err(ErrorKind::NotFound.into())));
+        assert!(check(Err(ErrorKind::NotFound.into())));
+        assert!(check(Ok(old + Duration::from_secs(1))));
+    }
+
+    #[test]
+    fn split_uses_board_model_and_never_a_schematic_or_step() {
+        let mut v = json!({"open":"split","panes":[{"key":"1|root|project.kicad_sch"},{"key":"0|root|a.kicad_pcb"},{"key":"2|root|a.kicad_pcb"}]});
+        assert_eq!(board_key(&v), Some("2|root|a.kicad_pcb"));
+        v["panes"][2]["key"] = json!("2|root|bracket.step");
+        assert_eq!(board_key(&v), None);
+        assert!(board_key(&json!({"open":"mech","key":"2|root|"})).is_none());
+        assert!(board_key(&json!({"open":"3d","key":"2|root|"})).is_some());
+    }
+
+    #[test]
+    fn late_start_is_cancelled_for_the_original_thread() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let mut studio = Studio {
+            thread: "old".into(),
+            ..Default::default()
+        };
+        studio.ask(&tx, "start");
+        let Command::Ask(_, _, first) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        studio.clear(&tx);
+        studio.thread = "new".into();
+        studio.ask(&tx, "start");
+        let Command::Ask(_, _, second) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        let reply = json!({"result":{"job":"abandoned"}});
+        assert!(studio.retire_stale(&tx, first, &reply));
+        let Command::Ask(_, args, _) = rx.try_recv().unwrap() else {
+            panic!()
+        };
+        assert_eq!(args["action"], "cancel");
+        assert_eq!(args["thread"], "old");
+        assert_eq!(args["job"], "abandoned");
+        assert_eq!(studio.request, second);
+        assert!(!studio.retire_stale(&tx, second, &reply));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn remote_and_explicit_png_only_request_captures() {
+        for (local, still, action) in [
+            (true, false, "scene"),
+            (true, true, "status"),
+            (false, false, "status"),
+            (false, true, "status"),
+        ] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(5);
+            let mut studio = Studio {
+                local,
+                still,
+                thread: "test".into(),
+                ..Default::default()
+            };
+            studio.start(&tx);
+            let Command::Ask(m, p, tag) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            assert_eq!(m, "sexcrandr.pane");
+            assert_eq!(p["action"], action);
+            assert_eq!(tag, studio.request);
+            studio.job = "job".into();
+            studio.clear(&tx);
+            let Command::Ask(_, p, _) = rx.try_recv().unwrap() else {
+                panic!()
+            };
+            assert_eq!(p["action"], "cancel");
+            assert_ne!(tag, studio.request);
+        }
+    }
+}

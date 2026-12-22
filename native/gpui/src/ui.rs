@@ -1340,14 +1340,20 @@ impl Backplane {
         self.screens.plots[0].loading.begin_frame(self.data["thread"]["id"].as_str().unwrap_or(""));
         let review_panel = crate::screens::mgmt::review_panel(self, cx);
         let el = if docked {
-            crate::screens::tiles::page(self, cx, light, review_panel)
+            crate::screens::tiles::page(self, window, cx, light, review_panel)
         } else {
             let thread = &self.data["thread"];
             let editor = self.kicad_for(thread, cx);
+            let studio = if editor.is_none() && !thread["diff"].is_object() { self.studio_view(None,window,cx) } else { None };
+            let fallback = self.screens.studio.fallback;
+            let thread = &self.data["thread"];
             let solidcraft = self.solidcraft_for(thread, cx);
             let solid = self.screens.active_solid().cloned();
+            if studio.is_some() && let Some(page) = &solid {
+                page.update(cx, |page, _| page.put_away());
+            }
             let (pv, split) = self.screens.plots.views();
-            crate::screens::viewer::page(cx, &reg, &mut self.screens.parsed, light, &self.screens.files, &self.screens.images, self.screens.attacher.target.as_ref(), thread, &self.screens.plot, pv, split, solid.as_ref(), self.screens.browser.as_ref().map(|(_, b)| b), editor.as_ref(), solidcraft.as_ref(), update, review_panel, &self.screens.mgmt.checks, &self.screens.tile_menu)
+            crate::screens::viewer::page(cx, &reg, &mut self.screens.parsed, light, &self.screens.files, &self.screens.images, self.screens.attacher.target.as_ref(), thread, &self.screens.plot, pv, split, studio, fallback, solid.as_ref(), self.screens.browser.as_ref().map(|(_, b)| b), editor.as_ref(), solidcraft.as_ref(), update, review_panel, &self.screens.mgmt.checks, &self.screens.tile_menu)
         };
         let el = if protected {
             div().size_full().flex().flex_col().child(div().id("streamer-hide-viewer").cursor_pointer()
@@ -1694,7 +1700,7 @@ impl Render for Backplane {
                 .child(icon_label().max_w(relative(0.6)).overflow_hidden().whitespace_nowrap().font_weight(FontWeight::BOLD).child(label)).children(badge).child(div().flex_1().w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(desc))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.pick_word(word.clone(),cx);
-                    this.solidcraft_reclaim_to(window, cx);
+                    this.screens.studio.reclaim(window); this.solidcraft_reclaim_to(window, cx);
                     this.input.focus_handle(cx).focus(window); cx.notify();
                 }))));
         }
@@ -2061,7 +2067,7 @@ impl Render for Backplane {
         let floating_editor_notice = if pane_full || crate::screens::settings::is_open(self) {
             editor_notice.take().map(|notice| notice.absolute().bottom(px(96.)).right(px(80.)))
         } else { None };
-        let el = crate::keys::attach(div().size_full().flex().flex_col().bg(c("bg")).capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| { crate::keys::tip_pressed(e.position); crate::screens::kicad_update::person_acted(this); crate::screens::desk::note_interaction(&this.tx); this.solidcraft_reclaim_to(window, cx); })).capture_key_down(cx.listener(|this, _, _, _| { crate::screens::desk::note_interaction(&this.tx); })).on_scroll_wheel(cx.listener(|this, _, _, _| { crate::screens::desk::note_interaction(&this.tx); }))
+        let el = crate::keys::attach(div().size_full().flex().flex_col().bg(c("bg")).capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| { crate::keys::tip_pressed(e.position); crate::screens::kicad_update::person_acted(this); crate::screens::desk::note_interaction(&this.tx); this.screens.studio.reclaim(window); this.solidcraft_reclaim_to(window, cx); })).capture_key_down(cx.listener(|this, _, _, _| { crate::screens::desk::note_interaction(&this.tx); })).on_scroll_wheel(cx.listener(|this, _, _, _| { crate::screens::desk::note_interaction(&this.tx); }))
             // a mouse's Back and Forward buttons, wherever no web page took them (viewers/browser.rs): screens/navhist.rs
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, e: &MouseDownEvent, _, cx| if let MouseButton::Navigate(d) = e.button { this.nav_button(d, cx) }))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|this, e: &MouseDownEvent, _, cx| if let MouseButton::Navigate(d) = e.button { this.nav_button(d, cx) })),self.picker_keys(),self.screens.ctx.is_some(),cx)
@@ -2227,7 +2233,7 @@ impl Render for Backplane {
                         // the messages waiting for the agent (screens/queue.rs)
                         .when(chrome, |d| d.children(crate::screens::queue::strip(cx, light, thread, &self.screens.unsent.rows(thread["id"].as_str().unwrap_or("")))))
                         .children(signature)
-                        .child(div().id("composer-box").relative().child(canvas({ let at = self.screens.box_at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full()).border_1().border_color(c(crate::screens::planmode::composer_border(box_thread, composer_focused))).bg(c("view")).px_3().py_2().min_h(px(60.)).cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.solidcraft_reclaim_to(window, cx); this.input.focus_handle(cx).focus(window); })).child(self.input.clone()))
+                        .child(div().id("composer-box").relative().child(canvas({ let at = self.screens.box_at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full()).border_1().border_color(c(crate::screens::planmode::composer_border(box_thread, composer_focused))).bg(c("view")).px_3().py_2().min_h(px(60.)).cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.screens.studio.reclaim(window); this.solidcraft_reclaim_to(window, cx); this.input.focus_handle(cx).focus(window); })).child(self.input.clone()))
                         // another machine's thread: where an agent sent from here runs
                         .children(if self.project_page.is_some() { None } else { crate::screens::badge::runs_text(&thread["mark"]).map(|r| div().id("runs-on").flex().items_center().gap(px(3.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(ic(light, "link", 11., "dim")).child(r)) })
                         // a project's page: what the hub said when it would not do what the page asked (a New thread refused), one line by the box
@@ -2331,7 +2337,6 @@ impl Render for Backplane {
             // the right-click menu of a sidebar row, over everything
             .children(self.screens.ctx.clone().filter(|m|m.probe != "preview" || !self.screens.detach.out()).map(|m| { for it in &m.items { ctl.push(CtlEntry { id: format!("ctx:{}", it.label), label: it.label.clone(), ctl: Ctl::Node(it.action.clone(), it.value.clone()) }); } crate::screens::ctxmenu::render(cx, light, &m) }))
             .children(crate::perf::on().then(|| crate::perf::overlay(light, &crate::keys::hint(&self.local, "perf")))).children(crate::perf::dev_elements(light))
-            .children(crate::screens::sexcrandr_modal::view(cx, light, &self.screens.sexcrandr_launch))
             .children({
                 proposal_open.then(|| crate::screens::proposal_modal::view(cx, light, &thread["asks"], &self.screens.proposal_modal, &self.screens.proposal_focus)).flatten().map(|el| {
                     div().absolute().inset_0()

@@ -434,6 +434,11 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             };
             match r { Ok(_) => thread_now(hub, th).await.map(|t| json!({"thread":t})), Err(e) => Err(e) }
         }
+        // A browser can request an image, never a local scene path or an interactive process.
+        "sexcrandr.pane" => {
+            if machines::is_far(s(p, "thread")) { Ok(json!({"phase":"unavailable"})) }
+            else { Box::pin(crate::agents::sexcrandr::mobile::call(hub, c.client, p)).await.map_err(err) }
+        }
         "mentions.list" => Box::pin(mentions(hub, p)).await,
         // a draft's reference words (`@bot >thread %project #room &model ~machine $skill`), as a sent message's `refs`: the composer draws each as a pill
         "mentions.resolve" => { use crate::session::composer::mention as mn; let (th, text) = (s(p, "thread").to_string(), s(p, "text").to_string());
@@ -1068,7 +1073,7 @@ async fn viewer_files(hub: &Hub, thread: &str, root: &str) -> Value {
     let eb = project::backends(root);
     let active = histsteps::active_board(hub, thread, root, &list).await;
     json!({"root":root,"pro":f.pro,"pcb":f.pcb,"sch":f.sch,"cad":eb.active,"edaBackends":eb.available,
-        "boards":machines::board_rows(root, &list, default),"activeBoard":active,"hasGerbers":gerber::has_gerbers(std::path::Path::new(root))})
+        "sexcrandr":true,"boards":machines::board_rows(root, &list, default),"activeBoard":active,"hasGerbers":gerber::has_gerbers(std::path::Path::new(root))})
 }
 
 async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Option<Result<Value, Value>> {
@@ -1143,7 +1148,12 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 if p["force"] == true { q["force"] = json!(true) }
                 if leaving { q["leave"] = json!(true) }
                 // Split of a board picked in the viewer (`viewer.files` → `boards`, a row's `pcb`): its file and the schematic beside it are the panes' sources
-                let board = s(p, "board"); if kind == "split" && !board.is_empty() { if !crate::files::kicad::watch::board_under_root(&root, &board) { return Err(err("that board is not in this project")) } q["board"] = json!(board); }
+                let board = s(p, "board");
+                if kind == "split" && !board.is_empty() {
+                    let board = if crate::plat::fs::is_abs(board) { board.to_owned() } else { format!("{root}/{board}") };
+                    if !crate::files::kicad::watch::board_under_root(&root, &board) { return Err(err("that board is not in this project")) }
+                    q["board"] = json!(board);
+                }
                 q["fresh"] = json!(true); // a phone holds only what `kept` names after a switch: models and parts come again (kicad/watch.rs `forget`) // the model the phone has cached (plot::mesh_id, hex): not sent again
                 let r = result(rpc(hub, c, "kicad.watch", q).await?);
                 if leaving { super::layout::global(&hub.cfg.home).hold(c.client, None) }

@@ -1,0 +1,223 @@
+//! data/1 viewer captures. Only the owning connection and thread can inspect or
+//! cancel a job. A phone never chooses a destination or launches a window.
+use super::*;
+use crate::{enterprise::policy, files::blob, net::pairing};
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+};
+use tokio::sync::Semaphore;
+
+static GPU: Semaphore = Semaphore::const_new(1);
+static JOBS: LazyLock<Mutex<HashMap<String, Arc<Job>>>> = LazyLock::new(Default::default);
+
+struct Job {
+    home: PathBuf,
+    client: u64,
+    thread: String,
+    state: Mutex<Value>,
+    cancel: tokio::sync::Notify,
+}
+
+impl Job {
+    fn owns(&self, home: &Path, client: u64, thread: &str) -> bool {
+        self.home == home && self.client == client && self.thread == thread
+    }
+    fn progress(&self, phase: &str, step: u32, total: u32) {
+        *self.state.lock().unwrap() = json!({"phase": phase, "step": step, "total": total});
+    }
+}
+
+fn environments(inst: &runtime::Installation) -> Vec<&'static str> {
+    HDRIS
+        .iter()
+        .copied()
+        .filter(|h| h.is_empty() || inst.assets.join("hdris").join(format!("{h}.hdr")).is_file())
+        .collect()
+}
+
+fn options(p: &Value, hdris: &[&str]) -> Result<Value> {
+    let mode = p["mode"].as_str().context("Missing mode")?;
+    let shot = p["shot"].as_str().context("Missing shot")?;
+    let hdri = p["hdri"].as_str().unwrap_or("");
+    ensure!(hdris.contains(&hdri), "Lighting unavailable");
+    // The high resolution preset fits the authenticated 16 MiB blob route even
+    // for an incompressible RGBA PNG. Keep arbitrary flags and paths out.
+    let (width, height) = if p["high"] == true {
+        (2560, 1440)
+    } else {
+        (1280, 720)
+    };
+    let args = json!({"pcb": p["pcb"].as_str().context("Missing board")?,
+        "mode": mode, "shot": shot, "hdri": hdri, "width": width, "height": height,
+        "samples": if mode == "deferred" { 1 } else { 32 }});
+    validate("render", &args)?;
+    Ok(args)
+}
+
+pub(crate) async fn call(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Value> {
+    let home = &hub.cfg.home;
+    let thread = p["thread"].as_str().context("Missing thread")?;
+    let action = p["action"].as_str().context("Missing action")?;
+    if crate::copy::on()
+        || policy::check_tool(home, "sexcrandr_status", p).is_err()
+        || policy::check_tool(home, "sexcrandr_render", p).is_err()
+    {
+        return Ok(json!({"phase":"unavailable"}));
+    }
+    if matches!(action, "poll" | "cancel") {
+        let id = p["job"].as_str().context("Missing job")?;
+        let job = JOBS
+            .lock()
+            .unwrap()
+            .get(id)
+            .filter(|j| j.owns(home, client, thread))
+            .cloned()
+            .context("Unknown capture")?;
+        if action == "cancel" {
+            job.cancel.notify_one();
+            return Ok(json!({"phase":"cancelled"}));
+        }
+        let status = job.state.lock().unwrap().clone();
+        return Ok(status);
+    }
+    ensure!(matches!(action, "status" | "start"), "Unknown action");
+    let Some(inst) = runtime::probe(home).filter(|i| i.is_wgpu && i.prep_cli.is_some()) else {
+        return Ok(json!({"phase":"unavailable"}));
+    };
+    let root = crate::files::root_of(hub, thread)
+        .await
+        .context("Missing project")?;
+    let pcb = p["pcb"].as_str().unwrap_or("");
+    if pcb.is_empty() || resolve_pcb(&root, Some(pcb)).is_err() {
+        return Ok(json!({"phase":"board"}));
+    }
+    let hdris = environments(&inst);
+    if action == "status" {
+        if ipc::runtime(hub).await.cli.is_empty()
+            || !matches!(
+                timeout(Duration::from_secs(12), runtime::resolve_python(home)).await,
+                Ok(Ok(_))
+            )
+        {
+            return Ok(json!({"phase":"unavailable"}));
+        }
+        return Ok(json!({"phase":"ready","shots":SHOTS,"hdris":hdris,"modes":MODES}));
+    }
+    let args = options(p, &hdris)?;
+    let Ok(permit) = GPU.try_acquire() else {
+        return Ok(json!({"phase":"busy"}));
+    };
+    let id = hex::encode(pairing::urandom(16));
+    let job = Arc::new(Job {
+        home: home.clone(),
+        client,
+        thread: thread.to_owned(),
+        state: Mutex::new(json!({"phase":"prepare"})),
+        cancel: Default::default(),
+    });
+    {
+        let mut jobs = JOBS.lock().unwrap();
+        if jobs.len() >= 16 {
+            return Ok(json!({"phase":"busy"}));
+        }
+        jobs.insert(id.clone(), job.clone());
+    }
+    let reply = json!({"phase":"prepare", "job":id});
+    let hub = hub.clone();
+    tokio::spawn(async move {
+        let path = job
+            .home
+            .join("cache")
+            .join("sexcrandr")
+            .join(format!("{id}.png"));
+        let update = |phase: &str, step, total| job.progress(phase, step, total);
+        let capture = Capture {
+            path: &path,
+            progress: &update,
+        };
+        let result = tokio::select! {
+            _ = job.cancel.notified() => None,
+            res = run(&hub, &root, "render", &args, Some(&capture)) => Some(res),
+        };
+        drop(permit);
+        drop(hub);
+        if let Some(result) = result {
+            let state = match result {
+                Ok(_) => {
+                    let file = path.clone();
+                    let home = job.home.clone();
+                    let registered = tokio::task::spawn_blocking(move || {
+                        blob::register_file(&home, file, "image/png")
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    match registered {
+                        Some((sha, _)) => json!({"phase":"done","blob":format!("/blob/{sha}")}),
+                        None => json!({"phase":"failed"}),
+                    }
+                }
+                Err(e) => {
+                    eprintln!("SexyRendr capture failed: {e:#}");
+                    json!({"phase":"failed"})
+                }
+            };
+            *job.state.lock().unwrap() = state;
+            tokio::select! {
+                _ = job.cancel.notified() => (),
+                _ = tokio::time::sleep(Duration::from_secs(180)) => (),
+            }
+        }
+        JOBS.lock().unwrap().remove(&id);
+        let _ = tokio::fs::remove_file(path).await;
+    });
+    Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn options_only_accept_known_presets_and_bound_the_output() {
+        let mut p = json!({"mode":"deferred","shot":"hero","pcb":"a.kicad_pcb","high":true,
+            "width":99999,"out":"../outside.png","force_prepare":true});
+        let a = options(&p, &[""]).unwrap();
+        assert_eq!(a["width"], 2560);
+        assert_eq!(a["samples"], 1);
+        assert!(a.get("out").is_none() && a.get("force_prepare").is_none());
+        for (key, bad) in [
+            ("mode", "shell"),
+            ("shot", "bad"),
+            ("hdri", "studio_small_09"),
+        ] {
+            let mut edited = p.clone();
+            edited[key] = json!(bad);
+            assert!(options(&edited, &[""]).is_err());
+        }
+        p["mode"] = json!("pathtrace");
+        p["high"] = json!(false);
+        let a = options(&p, &[""]).unwrap();
+        assert_eq!(a["samples"], 32);
+        assert_eq!(a["width"], 1280);
+    }
+    #[test]
+    fn status_is_private_to_the_hub_socket_and_thread() {
+        let j = Job {
+            home: "a".into(),
+            client: 1,
+            thread: "t".into(),
+            state: Default::default(),
+            cancel: Default::default(),
+        };
+        assert!(j.owns(Path::new("a"), 1, "t"));
+        assert!(!j.owns(Path::new("b"), 1, "t"));
+        assert!(!j.owns(Path::new("a"), 2, "t"));
+        assert!(!j.owns(Path::new("a"), 1, "x"));
+        j.progress("samples", 8, 32);
+        assert_eq!(
+            *j.state.lock().unwrap(),
+            json!({"phase":"samples","step":8,"total":32})
+        );
+    }
+}

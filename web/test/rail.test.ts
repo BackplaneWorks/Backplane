@@ -14,7 +14,7 @@ const {
   visibleRailEntries,
 } = await import("../src/rail");
 import type { RailEntry } from "../src/rail";
-const { gerbersControlState, splitControlState } = await import("../src/viewers/viewer-pane");
+const { gerbersControlState, splitControlState, pageHasBacking } = await import("../src/viewers/viewer-pane");
 
 describe("web viewer rail filtering", () => {
   const sample: RailEntry[] = [
@@ -231,4 +231,9 @@ describe("web viewer rail filtering", () => {
     expect(cleared.every((it) => it.state === "off")).toBe(true);
     expect(railOwnerActive(cleared, "browser", "")).toBe(false);
   });
+});
+
+test("Web Split remains available for a standalone PCB", () => {
+  expect(pageHasBacking("split", {board:true, schematic:false})).toBe(true);
+  expect(pageHasBacking("split", {board:false, schematic:true})).toBe(false);
 });

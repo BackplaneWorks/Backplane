@@ -214,6 +214,11 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         // (`bot:<id>`), making a Claude sync token (it travels to every linked machine) and gateway keys stay native.
         "account.view"
         | "accounts.page" => Passive,
+        "sexcrandr.pane" => match params["action"].as_str() {
+            Some("status" | "poll") => Passive,
+            Some("start" | "cancel") => Activity,
+            _ => Denied,
+        },
         "account.act" => match params["action"].as_str() {
             Some("add") if params["provider"].as_str() == Some("claude-sync") => Denied,
             Some("signin" | "add" | "code" | "cancel" | "check") => Activity,
@@ -339,6 +344,17 @@ pub fn authorize_with_enterprise(
 mod tests {
     use super::*;
     fn allowed(m: &str, p: &Value) -> bool { matches!(policy(m, p), Policy::Passive | Policy::Activity) }
+
+    #[test]
+    fn browser_captures_without_launching_a_window() {
+        use serde_json::json;
+        for action in ["status", "poll", "start", "cancel"] {
+            assert!(allowed("sexcrandr.pane", &json!({"action":action})));
+        }
+        for action in ["scene", "open", ""] {
+            assert!(!allowed("sexcrandr.pane", &json!({"action":action})));
+        }
+    }
 
     #[test]
     fn browser_signs_this_hub_in_and_administers_nothing_else_of_its_accounts() {

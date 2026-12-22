@@ -71,5 +71,7 @@ pub const TABLE: &[Entry] = &[
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("zoom-out", "Smaller text", "Window", "secondary--", Fixed),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("zoom-reset", "Text size back to normal (100%)", "Window", "secondary-0", Fixed),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("viewer-window", "Pop the viewer out into its own window, or dock it back", "Window", "secondary-shift-o", Rebind),
+    /* i18n-ok: catalog labels */ e("studio-open", "Open board in SexyRendr photoreal 3D studio", "Viewer", "secondary-alt-3", Rebind),
+    /* i18n-ok: catalog labels */ e("studio-png", "Render", "Viewer", "secondary-alt-r", Rebind),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("perf", "Performance overlay: the last few seconds of the window's work", "Window", "ctrl-shift-h", Rebind),
 ];

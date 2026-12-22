@@ -1011,6 +1011,9 @@ impl RpcHandler for FakeStar {
     // the viewer's files carry the picker's boards: none for a folder with no second board
     let r = ask(&mut ws, 3, "viewer.files", json!({"thread":"t1"})).await;
     if r["ok"] == true { assert_eq!(r["result"]["boards"], json!([]), "{r}"); }
+    if r["ok"] == true { assert_eq!(r["result"]["sexcrandr"], true); }
+    let missing = ask(&mut ws, 7, "sexcrandr.pane", json!({"thread":"t1","action":"poll","job":"missing"})).await;
+    assert_eq!(missing["error"], "Unknown capture", "{missing}");
     // Split takes a picked board only from the thread's own folder
     let r = ask(&mut ws, 4, "viewer.watch", json!({"thread":"t1","kind":"split","board":"/etc/x.kicad_pcb"})).await; assert_eq!(r["ok"], false, "{r}");
 }

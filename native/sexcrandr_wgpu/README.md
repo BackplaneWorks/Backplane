@@ -9,14 +9,21 @@ Photorealistic PCB renderer and interactive 3D viewer for Backplane. Built on `w
 
 ```sh
 scripts/build-sexcrandr.sh                                    # -> dist/backplane-sexcrandr(.exe) + assets, libs, py
-cargo test --manifest-path native/host/Cargo.toml sexcrandr   # host MCP schema and path-safety tests
+scripts/build-sexcrandr.sh --dev-cache                        # source-matched Linux bundle for opt-in dev installs
+(cd native/host && ../../scripts/cargo-q test --offline sexcrandr)
 ```
+
+## PCB panes
+
+Choose **3D** or **Split** for a PCB. On X11 and Windows the desktop launches the local companion with `BACKPLANE_SEXCRANDR_EMBED=1`. It starts hidden and borderless. Once the pane adopts the window, the desktop writes `1` on stdin to show the scene and `0` to suspend it. Pop out and Dock back move the same child between viewer windows.
+
+Web, remote hub connections and desktops without native embedding use the hub’s headless capture API. Use the camera control to change views, then save the PNG. On Web, scroll to zoom, drag to pan and double-click to fit. **Render PNG** on desktop requests a high-resolution capture. STEP files keep their mechanical viewer.
 
 ## How it works
 
 Rendering a board takes two steps.
 
-**Scene prep** (`deploy/sexcrandr/cli.py`) is run by the hub and cached by content digest under `<project>/.kicad-mcp/sexcrandr/<digest>/`. It exports board and component GLBs through `kicad-cli`, generates PBR maps for soldermask, copper, FR4 weave and silkscreen, builds fallback models for footprints that have none, adds solder fillets and SMD markings, and writes `scene.json`. Progress goes to stderr as `SEXCRANDR_STAGE:<step>/<total>:<message>` lines, which the GPUI loader modal displays.
+**Scene prep** (`deploy/sexcrandr/cli.py`) is run by the hub and cached by content digest under `<project>/.kicad-mcp/sexcrandr/<digest>/`. It exports board and component GLBs through `kicad-cli`, generates PBR maps for soldermask, copper, FR4 weave and silkscreen, builds fallback models for footprints that have none, adds solder fillets and SMD markings, and writes `scene.json`. Progress goes to stderr as `SEXCRANDR_STAGE:<step>/<total>:<message>` lines for the hub to report during a capture.
 
 **The renderer** (`native/sexcrandr_wgpu/`) has two modes:
 
@@ -132,5 +139,6 @@ The **SexyRendr** button in the Board / 3D / Split viewer header calls `sexcrand
 | `deploy/sexcrandr/` | Python scene prep and watermark CLI |
 | `deploy/skills/sexcrandr/SKILL.md` | Agent skill |
 | `native/host/src/agents/sexcrandr/` | MCP tool handlers and prep runner |
-| `native/gpui/src/screens/sexcrandr_modal.rs` | Prep progress modal |
+| `native/gpui/src/viewers/studio.rs` | Embedded child and desktop capture controls |
+| `web/src/viewers/sexcrandr.ts` | Web capture controls |
 | `scripts/build-sexcrandr.sh` | Build script |
