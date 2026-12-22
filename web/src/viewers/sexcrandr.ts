@@ -92,11 +92,13 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
   let camera = "";
   function layout() {
     // Measure translated controls in their actual font, including browser text scaling.
+    bar.style.flexWrap = "nowrap";
     for (const el of cameras.values()) bar.insertBefore(el, more);
     for (const [name, el] of [...cameras].reverse()) {
       if (views.includes(name) && bar.scrollWidth <= bar.clientWidth) break;
       menu.prepend(el);
     }
+    bar.style.flexWrap = "";
     const rect = more.getBoundingClientRect();
     menu.style.right = Math.max(0, innerWidth - rect.right) + "px";
     menu.style.top = rect.bottom + "px";
@@ -117,7 +119,10 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
   image.draggable = false;
   const status = document.createElement("span");
   status.role = "status";
-  bar.append(home, more, projection, refresh, save, copy);
+  const files = document.createElement("div");
+  files.className = "bp-mp-files";
+  files.append(save, copy);
+  bar.append(home, more, projection, refresh, files);
   viewport.append(image, status);
   box.append(bar, menu, viewport);
   viewport.tabIndex = 0;
@@ -229,7 +234,7 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
           () => request("revision", { revision }),
           () => {
             revision = "";
-            image.hidden = save.hidden = true;
+            image.hidden = save.hidden = copy.hidden = true;
             if (url) URL.revokeObjectURL(url);
             url = "";
             status.textContent = t("android.viewer.noboard", "No board in this project yet");

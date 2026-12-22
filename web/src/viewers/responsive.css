@@ -1417,9 +1417,10 @@ html.light .bp-v-overlay {
 .bp-studio a { text-decoration: none; }
 .bp-studio a[hidden], .bp-studio button[hidden] { display: none; }
 @media (min-aspect-ratio: 2/1) { .bp-pcb-split { flex-direction: row; } }
-.bp-studio .bp-solid-bar { flex-wrap: nowrap; overflow-x: auto; }
+.bp-studio .bp-mp-files { margin-left: auto; gap: 4px; }
+.bp-studio .bp-mp-files:has(a[hidden]) { display: none; }
 .bp-studio .bp-v-btn { flex: none; }
-.bp-studio a.bp-v-btn:not([hidden]) { display: inline-flex; align-items: center; margin-left: auto; }
+.bp-studio a.bp-v-btn:not([hidden]) { display: inline-flex; align-items: center; }
 .bp-studio-menu { position: fixed; inset: auto; margin: 4px 0; padding: 4px; background: var(--panel); border: 1px solid var(--line); }
 .bp-studio-menu:popover-open { display: grid; gap: 4px; max-height: 60vh; overflow: auto; }
 .bp-studio-menu .bp-v-btn { text-align: left; }
