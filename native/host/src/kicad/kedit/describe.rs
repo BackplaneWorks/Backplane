@@ -153,7 +153,7 @@ pub const OPS: &[OpDoc] = &[
         .top(&[k("width", "mm (the net class's when left out)"), k("layers", "[\"F.Cu\", \"In1.Cu\"] the layers allowed"), k("vias", "false: no vias"), k("via", "{size, drill} in mm"),
             k("ripup", "true: take the nets' old tracks up first"), k("budget", "search seconds (60; 300 at most)"), k("atomic", "true: a failed net skips every change of this route")], true)
         .ex(&[r#"{"route": ["/SDA", "/SCL"], "layers": ["F.Cu"], "vias": false}"#, r#"{"route": ["/USB_D+", "/USB_D-"], "ripup": true, "atomic": true}"#])
-        .notes(&["Answers per net: length, vias, layers, or `failed` with why. Do not work out track coordinates yourself."]),
+        .notes(&["Avoids track/via keepouts on the board and in footprints, and other nets’ signal-layer pours. Answers per net: length, vias, layers, or `failed` with why. Do not work out track coordinates yourself."]),
     OpDoc::new("optimize", "routing", On::Board, Mode::Commit, "KiCad's Optimize Selected Tracks on the lines of the tracks named: segments merged, corners straightened, pad entries cleaned; the pours refilled after.", "nets or parts: \"/LED*\", [\"R3\", \"U1.4\"]; track ids; {kind: \"track\", net, layer, near: [x, y, r]}; or \"selection\" (what is selected in KiCad)")
         .top(&[k("obtuse", "true: keep the optimized lines to obtuse corners")], true)
         .ex(&[r#"{"optimize": "/LED*"}"#, r#"{"optimize": {"kind": "track", "net": "/SDA", "layer": "F.Cu", "near": [120.5, 80.2, 0.1]}}"#])
@@ -570,7 +570,8 @@ mod tests {
         let v = describe(&json!("reload_library"), None, None, NONE).unwrap();
         assert_eq!(v["fields"]["type"]["values"], json!(["symbol", "footprint", "design_block"]));
         let v = describe(&json!("add.zone"), None, None, NONE).unwrap();
-        assert_eq!(v["fields"]["pad_connection"]["values"][0], "thermal"); assert_eq!(v["fields"]["corners"]["required"], true);
+        assert_eq!(v["fields"]["pad_connection"]["values"][0], "thermal"); assert_eq!(v["fields"]["outline"]["required"], true);
+        assert_eq!(v["fields"]["corners"]["type"], "alias for outline");
         assert_eq!(describe(&json!(["kinds", "selector", "create", "answer", "workflow", "capabilities", "add"]), None, None, NONE).unwrap().as_array().unwrap().len(), 7);
     }
     #[test] fn a_word_that_is_not_an_op_finds_one() {
