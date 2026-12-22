@@ -130,7 +130,7 @@ impl Run<'_> {
             return Ok(());
         }
         self.begin().await?;
-        self.refill_all = true;
+        self.staged_refill.all = true;
         let response = self
             .c
             .call(

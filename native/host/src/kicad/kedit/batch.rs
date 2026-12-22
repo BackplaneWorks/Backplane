@@ -1159,8 +1159,24 @@ pub fn prepare_place_footprint_batch(
     Ok((out, any_post))
 }
 
-/// Non-transactional op verbs that apply outside `BeginCommit`/`EndCommit` and are NOT undone by `CMA_DROP`.
-pub fn is_nontransactional_verb(v: &str) -> bool {
+/// Raw item edits open a commit in the driver. Some other KiCad handlers
+/// join an existing commit but apply immediately when called alone.
+pub(super) fn staged_ipc(command: &str, commit_open: bool) -> bool {
+    matches!(command, "CreateItems" | "UpdateItems" | "DeleteItems")
+        || (commit_open && matches!(command,
+            "FlipItems" | "PlaceFootprintFromLibrary" | "PlaceSymbolFromLibrary" | "OptimizeTracks"
+            | "SketchRoute" | "ReplicateLayout" | "UpdateFootprintsFromLibrary" | "ImportSpecctraSession"
+            | "SetFootprint3DModels" | "EmbedBoard3DModels"))
+}
+
+/// Record which successful operations survive a later CMA_DROP while the
+/// commit state of the operation is still known.
+pub(super) fn applied_outside_commit(op: &Value, commit_open: bool) -> bool {
+    let v = verb(op);
+    if v == "ipc" {
+        let ty = op["ipc"]["type"].as_str().unwrap_or("");
+        return !super::super::ipc::is_read(ty) && !staged_ipc(ty.rsplit('.').next().unwrap_or(""), commit_open);
+    }
     matches!(
         v,
         "netclass"
@@ -1176,7 +1192,6 @@ pub fn is_nontransactional_verb(v: &str) -> bool {
             | "title_block"
             | "revert"
             | "close"
-            | "ipc"
             | "library"
             | "replicate"
     )
@@ -1384,13 +1399,13 @@ fn strip_sheet_items(op: &Value) -> Option<Value> {
     }
 }
 
-/// Collect dropped ops starting from 0-indexed `from_idx`, filtering out non-transactional ops
-/// at indices `< failed_idx` that already applied and were NOT undone by `CMA_DROP`.
-fn collect_dropped_ops(ops: &[Value], from_idx: usize, failed_idx: usize) -> (Vec<Value>, Vec<usize>) {
+/// Skip the exact operations that applied outside the commit. Two raw IPC
+/// calls can have the same verb but different rollback behavior.
+fn collect_dropped_ops(ops: &[Value], from_idx: usize, applied: &[usize]) -> (Vec<Value>, Vec<usize>) {
     let mut dropped_ops = vec![];
     let mut dropped_op_indices = vec![];
     for (k, op) in ops.iter().enumerate().skip(from_idx) {
-        if k < failed_idx && is_nontransactional_verb(verb(op)) {
+        if applied.binary_search(&k).is_ok() {
             continue;
         }
         dropped_ops.push(op.clone());
@@ -1400,13 +1415,15 @@ fn collect_dropped_ops(ops: &[Value], from_idx: usize, failed_idx: usize) -> (Ve
 }
 
 /// Build the structured [`SplitReport`] for a failure at 0-indexed `failed_idx` when `state != SplitState::None`.
+/// `applied` contains zero-based indices of successful immediate ops in execution order.
 pub fn build_split_report(
     ops: &[Value],
     failed_idx: usize,
     state: SplitState,
     saved: Option<bool>,
-    already_applied: Vec<String>,
+    applied: &[usize],
 ) -> Option<SplitReport> {
+    let already_applied = applied.iter().map(|&i| verb(&ops[i]).to_string()).collect();
     let failed_op = failed_idx + 1;
     let failed_verb = ops.get(failed_idx).map(verb).unwrap_or("").to_string();
 
@@ -1415,7 +1432,7 @@ pub fn build_split_report(
         SplitState::BeforeOp(split_op) => {
             let committed_through = split_op.saturating_sub(1);
             let (dropped_ops, dropped_op_indices) =
-                collect_dropped_ops(ops, committed_through, failed_idx);
+                collect_dropped_ops(ops, committed_through, applied);
             Some(SplitReport {
                 committed_through,
                 failed_op,
@@ -1432,7 +1449,7 @@ pub fn build_split_report(
         SplitState::ThroughOp(split_op) => {
             let committed_through = split_op.min(failed_idx);
             let (dropped_ops, dropped_op_indices) =
-                collect_dropped_ops(ops, committed_through, failed_idx);
+                collect_dropped_ops(ops, committed_through, applied);
             Some(SplitReport {
                 committed_through,
                 failed_op,
@@ -1458,7 +1475,7 @@ pub fn build_split_report(
                     dropped_ops.push(cleaned);
                     dropped_op_indices.push(split_op);
                 }
-                let (tail_ops, tail_idx) = collect_dropped_ops(ops, split_op, failed_idx);
+                let (tail_ops, tail_idx) = collect_dropped_ops(ops, split_op, applied);
                 dropped_ops.extend(tail_ops);
                 dropped_op_indices.extend(tail_idx);
                 Some(SplitReport {
@@ -1477,7 +1494,7 @@ pub fn build_split_report(
                 // `split_op` contained ONLY sheets and completed cleanly before a later op failed.
                 let committed_through = split_op;
                 let (dropped_ops, dropped_op_indices) =
-                    collect_dropped_ops(ops, committed_through, failed_idx);
+                    collect_dropped_ops(ops, committed_through, applied);
                 Some(SplitReport {
                     committed_through,
                     failed_op,
@@ -1705,7 +1722,7 @@ mod tests {
             json!({"set": ["R2"], "value": "2k"}),
         ];
         // Split at op 2 (BeforeOp(2)), failed at op 3 (idx 2)
-        let rep = build_split_report(&ops, 2, SplitState::BeforeOp(2), Some(true), vec![]).unwrap();
+        let rep = build_split_report(&ops, 2, SplitState::BeforeOp(2), Some(true), &[]).unwrap();
         assert_eq!(rep.committed_through, 1);
         assert_eq!(rep.failed_op, 3);
         assert_eq!(rep.saved, Some(true));
@@ -1722,7 +1739,7 @@ mod tests {
             0,
             SplitState::SheetsInOp { op: 1, only_sheets: false },
             Some(true),
-            vec![],
+            &[],
         )
         .unwrap();
         assert_eq!(rep2.committed_through, 0);
@@ -1738,7 +1755,7 @@ mod tests {
             1,
             SplitState::SheetsInOp { op: 1, only_sheets: false },
             Some(true),
-            vec![],
+            &[],
         )
         .unwrap();
         assert_eq!(rep2b.committed_through, 0);
@@ -1757,7 +1774,7 @@ mod tests {
             1,
             SplitState::SheetsInOp { op: 1, only_sheets: true },
             Some(true),
-            vec![],
+            &[],
         )
         .unwrap();
         assert_eq!(rep2c.committed_through, 1);
@@ -1778,7 +1795,7 @@ mod tests {
             3,
             SplitState::BeforeOp(2),
             Some(true),
-            vec!["netclass".into()],
+            &[2],
         )
         .unwrap();
         assert_eq!(rep_ntx.committed_through, 1);
@@ -1789,12 +1806,14 @@ mod tests {
         assert_eq!(rep_ntx.dropped_ops[2]["netclass"]["name"], json!("RF"));
 
         // Inclusive commit through op 2 (e.g. place_footprint with ref/value), failed at op 3
+        let mut imported = ops.clone();
+        imported[0] = json!({"import_netlist":{"netlist":"/p/input.net"}});
         let rep3 = build_split_report(
-            &ops,
+            &imported,
             2,
             SplitState::ThroughOp(2),
             Some(true),
-            vec!["import_netlist".into()],
+            &[0],
         )
         .unwrap();
         assert_eq!(rep3.committed_through, 2);
