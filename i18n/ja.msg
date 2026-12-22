@@ -6819,6 +6819,15 @@ project.create.menu = 新規プロジェクト…
 project.create.detail = フォルダーを開くかリポジトリをクローン
 project.create.group = 新規
 
+# ---- machine switcher: which machines the sidebar shows, and which hub this app is on (GPUI, web, iOS, Android) ----
+machines.switch.all = すべてのマシン
+machines.switch.show = 表示するマシン
+machines.switch.hub = 接続先
+machines.switch.add = ハブを追加…
+machines.switch.manage = マシンの設定…
+machines.switch.via = {hub} 経由
+machines.switch.this = このハブ
+
 # ---- cloud-onboard: 60s Cloud Hub onboarding progress and wake-on-open (GPUI, web, iOS, Android) ----
 cloud.onboard.phase.signing.in = サインイン中
 cloud.onboard.phase.creating = Cloud Hubを作成中

@@ -25,7 +25,9 @@ pub struct Mirrors { st: RwLock<HashMap<String, State>>, names: OnceLock<Names>,
     gen: std::sync::atomic::AtomicU64,
     /// moves only when mirror state read by `view.enrich` / `view_bots_meta` changes (`here`, `away`, `forget`/`clear`, or mirrored `BotSet`/`BotDeleted`)
     enrich_gen: std::sync::atomic::AtomicU64,
-    published: std::sync::atomic::AtomicU64 }
+    published: std::sync::atomic::AtomicU64,
+    /// the machines' labels as last made (`labels`)
+    labels: RwLock<Option<Labels>> }
 
 impl Mirrors {
     pub fn set_names(&self, n: Names) { let _ = self.names.set(n); }
@@ -571,16 +573,42 @@ impl Mirrors {
         let g = self.gen.load(Relaxed);
         if self.published.swap(g, Relaxed) != g { hub.set_info("mirrors.gen", &g.to_string()).await; }
     }
-    /// The marker of a shown machine, by its name (`mark_of`).
+    /// The marker of a shown machine, by its name (`mark_of`), labelled among all of them (`labels`).
     pub fn mark(&self, machine: &str) -> Value {
-        let names = self.names.get().map(|n| n()).unwrap_or_default();
+        let names = self.names();
         let away = names.iter().any(|(l, n)| n == machine && self.away.read().unwrap().contains(l));
-        mark_of(machine, away)
+        let labels = self.labels_with(&names);
+        match labels.get(machine) { Some(short) => mark_as(machine, short, away), None => mark_of(machine, away) }
+    }
+    /// What each machine is called where room is short (`machine_label`): this one, the shown linked ones and those only the registry knows, so
+    /// a machine reads the same in the switcher, on a row and in a menu.
+    pub fn labels(&self) -> Arc<HashMap<String, String>> { self.labels_with(&self.names()) }
+    fn labels_with(&self, names: &[(String, String)]) -> Arc<HashMap<String, String>> {
+        let reg = crate::net::registry::cached_arc();
+        let here = self.here.read().unwrap();
+        if let Some(l) = &*self.labels.read().unwrap() { if l.here == *here && l.names.iter().eq(names.iter().map(|(_, n)| n)) && Arc::ptr_eq(&l.reg, &reg) { return l.of.clone() } }
+        let of = Arc::new(crate::machine_label::labels(std::iter::once(here.as_str()).chain(names.iter().map(|(_, n)| n.as_str())).chain(reg.iter().flat_map(|p| p.machines.iter().map(|m| m.machine.as_str())))));
+        *self.labels.write().unwrap() = Some(Labels { here: here.clone(), names: names.iter().map(|(_, n)| n.clone()).collect(), reg, of: of.clone() });
+        of
+    }
+    /// The machine chips of merged projects with their machines' labels (`merged_projects` sees one project's machines at a time).
+    pub fn label_chips(&self, list: &mut [crate::present::merged::MergedProject]) {
+        let labels = self.labels();
+        for p in list {
+            if p.machines.iter().all(|c| labels.get(c["name"].as_str().unwrap_or("")).map_or(true, |l| c["short"] == l.as_str())) { continue }
+            for c in Arc::make_mut(&mut p.machines).iter_mut() {
+                let Some(l) = c["name"].as_str().and_then(|n| labels.get(n)) else { continue };
+                if c["note"].as_str().is_some_and(|n| !n.is_empty()) { c["note"] = serde_json::json!(format!("{l} is off")) }
+                for (k, v) in words(l) { c[k] = Value::String(v) }
+            }
+        }
     }
 }
-/// A machine's name as short as a sidebar row shows it: its first DNS label (`framework-1.tail.ts.net` -> `framework-1`); a long
-/// one is its initial.
-pub fn short_name(name: &str) -> String {
+/// `Mirrors::labels` and what they were made from.
+struct Labels { here: String, names: Vec<String>, reg: Arc<Vec<crate::present::merged::RegProject>>, of: Arc<HashMap<String, String>> }
+/// How a stored project key names its machine (`present::merged::key_of`), and so never changed: pins and groups are kept under it. Two long names
+/// can be one letter here; what a person reads is `machine_label`'s.
+pub fn key_name(name: &str) -> String {
     let first = name.split('.').next().unwrap_or("").trim();
     if first.chars().count() <= 12 { first.to_string() } else { first.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default() }
 }
@@ -590,9 +618,16 @@ pub fn short_name(name: &str) -> String {
 /// ("runs on desktop") under the composer: where an agent sent from there runs. One wording everywhere, the phones' too (docs/PHONE-DATA.md).
 pub fn mark_of(machine: &str, away: bool) -> Value {
     if machine.is_empty() { return Value::Null }
-    let short = short_name(machine);
-    serde_json::json!({"name": machine, "short": short, "away": away, "label": format!("on {short}"), "runs": format!("runs on {short}")})
+    mark_as(machine, &crate::machine_label::label(machine), away)
 }
+fn mark_as(machine: &str, short: &str, away: bool) -> Value {
+    if machine.is_empty() { return Value::Null }
+    let mut m = serde_json::json!({"name": machine, "away": away});
+    for (k, v) in words(short) { m[k] = Value::String(v) }
+    m
+}
+/// A marker's words for a machine's label.
+fn words(short: &str) -> [(&'static str, String); 3] { [("short", short.to_string()), ("label", format!("on {short}")), ("runs", format!("runs on {short}"))] }
 
 /// The thread a link names (`backplane://thread/<id>`), as this hub opens it: one of this machine by its id; one of a linked machine as
 /// `<link>~<id>`, whether the link names that machine by its link id or by its name (`framework-1~t9`, the full or the short name), once
@@ -602,10 +637,10 @@ pub fn thread_ref(id: &str, here: &str, local: &dyn Fn(&str) -> bool, far: &[(St
     let Some((m, t)) = id.split_once('~') else { return local(id).then(|| id.to_string()) };
     if m.is_empty() || t.is_empty() { return None }
     if far.iter().any(|(_, st)| live(st, id)) { return Some(id.to_string()) }
-    let named = |n: &str| !n.is_empty() && (n.eq_ignore_ascii_case(m) || short_name(n).eq_ignore_ascii_case(m));
-    if let Some((_, st)) = far.iter().find(|(n, _)| named(n)) {
-        return st.threads.keys().find(|k| k.split_once('~').map_or(false, |(_, x)| x == t) && live(st, k)).cloned()
-    }
+    let named = |n: &str| crate::machine_label::answers_to(n, m) || key_name(n).eq_ignore_ascii_case(m); // (links written before the labels name a machine as its key does)
+    // more than one machine may answer to a short name: the one that has the thread
+    let on = |st: &crate::state::State| st.threads.keys().find(|k| k.split_once('~').map_or(false, |(_, x)| x == t) && live(st, k)).cloned();
+    if let Some(id) = far.iter().filter(|(n, _)| named(n)).find_map(|(_, st)| on(st)) { return Some(id) }
     (named(here) && local(t)).then(|| t.to_string())
 }
 
@@ -777,7 +812,29 @@ mod origin_tests {
     #[test] fn a_marker_is_short_on_the_row_and_full_in_the_header_and_none_for_this_machine() {
         assert_eq!(mark_of("", false), Value::Null);
         assert_eq!(mark_of("framework-1.tail9e0cf2.ts.net", true), serde_json::json!({"name":"framework-1.tail9e0cf2.ts.net","short":"framework-1","away":true,"label":"on framework-1","runs":"runs on framework-1"}));
-        assert_eq!(short_name("a-very-long-machine-name"), "A"); assert_eq!(short_name("desk"), "desk");
+        assert_eq!(key_name("a-very-long-machine-name"), "A", "stored keys stay as they were"); assert_eq!(key_name("desk"), "desk");
+    }
+    #[test] fn every_machine_shown_has_its_own_label_wherever_it_is_marked() {
+        let m = Mirrors::default(); m.set_here("desktop");
+        m.set_names(Arc::new(|| vec![("L".into(), "alex-cloud-hub".into()), ("M".into(), "alex-cloud-hub-2".into()), ("N".into(), "bot-home".into())]));
+        m.set_away("M", true);
+        assert_eq!(m.mark("alex-cloud-hub"), serde_json::json!({"name":"alex-cloud-hub","short":"cloud-hub","away":false,"label":"on cloud-hub","runs":"runs on cloud-hub"}));
+        assert_eq!((m.mark("alex-cloud-hub-2")["short"].clone(), m.mark("alex-cloud-hub-2")["away"].clone()), ("cloud-hub-2".into(), true.into()));
+        // a project on both, one of them away: its chips read as the marks do
+        let mut st = [crate::state::State::new(), crate::state::State::new()];
+        for (s, l) in st.iter_mut().zip(["L", "M"]) { s.lean = true; s.apply(&serde_json::json!({"$":"ProjectCreated","id":format!("{l}~p1"),"title":"P","root":"/r","at":1})); }
+        let far = vec![("alex-cloud-hub".to_string(), &st[0]), ("alex-cloud-hub-2".to_string(), &st[1])];
+        let here = crate::state::State::new();
+        let mut list = crate::present::merged::merged_projects(&here, &far, &|n| n.ends_with('2'), &|_| "github.com/o/r".into(), "desktop", &[]);
+        m.label_chips(&mut list);
+        let c = &list[0].machines; assert_eq!(c.iter().map(|c| c["short"].as_str().unwrap()).collect::<Vec<_>>(), ["cloud-hub", "cloud-hub-2"]);
+        assert_eq!((c[0]["note"].as_str(), c[1]["note"].as_str(), c[1]["label"].as_str()), (Some(""), Some("cloud-hub-2 is off"), Some("on cloud-hub-2")));
+    }
+    #[test] fn a_link_naming_two_machines_alike_opens_the_one_with_the_thread() {
+        let mk = |id: &str| { let mut f = crate::state::State::new(); f.lean = true; f.apply(&serde_json::json!({"$":"ThreadCreated","id":id,"project":"p","title":"T","at":2})); f };
+        let (a, b) = (mk("L~t1"), mk("M~t2"));
+        let far = vec![("alex-cloud-hub".to_string(), &a), ("alex-cloud-hub-2".to_string(), &b)];
+        for id in ["A~t2", "cloud-hub-2~t2", "alex-cloud-hub-2~t2"] { assert_eq!(thread_ref(id, "desk", &|_| false, &far).as_deref(), Some("M~t2"), "{id}") }
     }
     #[test] fn warm_project_roots_keeps_gen_stable_when_unchanged() {
         let d = crate::plat::tmp::dir("mirror-warm-gen");

@@ -6796,6 +6796,15 @@ project.create.menu = New project…
 project.create.detail = Open a folder or clone a repository
 project.create.group = New
 
+# ---- machine switcher: which machines the sidebar shows, and which hub this app is on (GPUI, web, iOS, Android) ----
+machines.switch.all = All machines
+machines.switch.show = Show work on
+machines.switch.hub = Connect to
+machines.switch.add = Add a hub…
+machines.switch.manage = Machine settings…
+machines.switch.via = via {hub}
+machines.switch.this = This hub
+
 # ---- cloud-onboard: 60s Cloud Hub onboarding progress and wake-on-open (GPUI, web, iOS, Android) ----
 cloud.onboard.phase.signing.in = Signing in
 cloud.onboard.phase.creating = Creating Cloud Hub

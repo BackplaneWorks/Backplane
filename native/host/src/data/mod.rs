@@ -467,8 +467,18 @@ pub(super) fn with_far<R>(hub: &Hub, want: &str, f: impl FnOnce(&machines::Far, 
         let pick = machines::pick_of(want, far);
         // the join stays whatever is picked: a machine picked filters the merged rows (machines::pick_rows), it never splits them
         let join = crate::statehost::policies().and_then(|p| p.with_state(|st| crate::present::screen::join_full(st, far, m))).unwrap_or(crate::present::merged::Join { far: HashMap::new(), rows: HashMap::new() });
-        let marks: HashMap<String, Value> = far.iter().map(|(n, _)| (n.clone(), m.mark(n))).collect();
+        let marks: HashMap<String, Value> = far.iter().map(|(n, _)| n).chain([&here]).map(|n| (n.clone(), m.mark(n))).collect();
         f(far, &crate::present::screen::Unified { far: &join.far, marks: &marks, here: &here, rows: &join.rows }, &pick)
+    })
+}
+/// The machine picked and the switcher's chips alone: `with_far` without the join, for an answer that merges the projects itself.
+fn picked(hub: &Hub, want: &str) -> (String, Value) {
+    let m = hub.mirrors(); let here = m.here(); let none = HashMap::new(); let rows = HashMap::new();
+    m.shown(|far| {
+        let pick = machines::pick_of(want, far);
+        let marks: HashMap<String, Value> = far.iter().map(|(n, _)| n).chain([&here]).map(|n| (n.clone(), m.mark(n))).collect();
+        let chips = machines::chips(far, &crate::present::screen::Unified { far: &none, marks: &marks, here: &here, rows: &rows }, &pick);
+        (pick, chips)
     })
 }
 /// The merged project rows (projects.list, and what is pushed when one moves): one row per project key over every machine (present/merged.rs):
@@ -1265,6 +1275,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             }
             let _nb_roots = crate::mirror::NonblockingRootsGuard::enter();
             let _nb_hw = crate::present::sections::NonblockingHwGuard::enter();
+            let (pick, chips) = picked(hub, s(p, "machine"));
             pol.with_state(|st| crate::present::merged::merged_of(st, hub.mirrors(), |rows| {
                 let c = crate::present::sections::Ctx { hub: "", now, query: &q, open: &open, selected: "" };
                 let (sections, jump, groups_to) = crate::present::sections::build_and_jump_cached_with_groups(
@@ -1275,9 +1286,11 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
                     if want_jump { None } else { Some(Value::Null) },
                     None,
                 );
+                // one machine picked (`machine`, as projects.list takes it): its sections; the chips the switcher draws come with them
+                let sections = if pick.is_empty() { sections } else { crate::present::sections::build_picked(st, &rows, &Value::Null, &c, &pick) };
                 // the sidebar's tabs (in the person's saved order, defaulting to Focus, Projects, Crew) with their counts, as the window's `sideTabs`
                 let tabs = crate::present::sections::tabs_for(st, &sections, 0);
-                let mut v = json!({"sections": sections, "groupsTo": groups_to, "tabs": tabs});
+                let mut v = json!({"sections": sections, "groupsTo": groups_to, "tabs": tabs, "machines": chips});
                 if want_jump { v["jump"] = jump; }
                 if !key.is_empty() { v["page"] = crate::present::sections::page(st, &rows, &key, &c, done); }
                 v

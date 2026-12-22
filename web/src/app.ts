@@ -76,7 +76,9 @@ import {
   type SidebarSection,
   type SideTab,
   type ThreadItem,
+  newChatKeyHint,
 } from "./sidebar";
+import { loadMachinePick, machineChips, menuKeys, placeUnder, saveMachinePick } from "./machine-switch";
 import { VoiceController } from "./voice";
 import { CHANGE_EVENT as STREAMER_EVENT, Masker, StreamerDom, emptyIds, idsFromHub, isStreamerOn, mergeIds, setStreamer, type Ids } from "./streamer";
 import { HubClient, HubRpcError, type DataPush, type HelloFrame, type FleetInfo, type HomeInfo, type PresenceInfo } from "./ws";
@@ -259,23 +261,36 @@ function mountApp(): void {
   const planTopBadge = document.createElement("span");
   planTopBadge.className = "bp-plan-top-badge bp-hidden";
   planTopBadge.setAttribute("data-testid", "plan-top-badge");
+  // The one create control: `+ New` in the sidebar's head, and in the top bar while the sidebar is not on show (placeCreate moves it).
   const menuButton = document.createElement("button");
   menuButton.type = "button";
   menuButton.className = "bp-app-trigger";
+  menuButton.setAttribute("data-testid", "create-menu");
+  menuButton.setAttribute("aria-haspopup", "menu");
   const menuLabel = document.createElement("span");
   menuButton.append("+", menuLabel, "⌄");
   const menu = document.createElement("div");
   menu.popover = "auto";
   menu.className = "bp-app-menu";
+  menu.setAttribute("role", "menu");
   menuButton.popoverTargetElement = menu;
+  const threadItem = document.createElement("button");
   const projectItem = document.createElement("button");
   const chatItem = document.createElement("button");
-  const threadItem = document.createElement("button");
-  projectItem.type = threadItem.type = chatItem.type = "button";
-  menu.addEventListener("beforetoggle", () => {
+  for (const [el, id] of [[threadItem, "create-thread"], [projectItem, "create-project"], [chatItem, "create-chat"]] as const) {
+    el.type = "button";
+    el.setAttribute("role", "menuitem");
+    el.setAttribute("data-testid", id);
+  }
+  menu.addEventListener("beforetoggle", (e) => {
+    const open = (e as ToggleEvent).newState === "open";
+    menuButton.setAttribute("aria-expanded", String(open));
+    if (!open) return;
     threadItem.hidden = !sidebar.newThreadTarget();
-    menu.style.left = menuButton.getBoundingClientRect().left + "px";
+    placeUnder(menu, menuButton);
   });
+  menu.addEventListener("toggle", (e) => { if ((e as ToggleEvent).newState === "open") menu.querySelector<HTMLElement>("button:not([hidden])")?.focus(); });
+  menu.addEventListener("keydown", (e) => menuKeys(menu, e));
   threadItem.onclick = () => {
     menu.hidePopover();
     const projectId = sidebar.newThreadTarget();
@@ -283,8 +298,10 @@ function mountApp(): void {
   };
   projectItem.onclick = () => executePaletteAction({ type: "new-project" });
   chatItem.onclick = () => { menu.hidePopover(); executePaletteAction({ type: "new-chat" }); };
-  menu.append(projectItem, threadItem, chatItem);
-  brand.append(logo, brandName, menuButton, menu, sep1, projCrumb, sep2, threadCrumb, planTopBadge);
+  menu.append(threadItem, projectItem, chatItem);
+  const createTop = document.createElement("div");
+  createTop.className = "bp-create-top";
+  brand.append(logo, brandName, createTop, sep1, projCrumb, sep2, threadCrumb, planTopBadge);
 
   // STATE indicator (desktop)
   const stateBox = document.createElement("div");
@@ -905,7 +922,13 @@ function mountApp(): void {
     },
     hasRoomView: true,
     onSelectSwarm: (id) => { openSwarm(id); },
-    onAddProject: () => executePaletteAction({ type: "new-project" }),
+    onPickMachine: (value) => {
+      machinePick = value;
+      saveMachinePick(value);
+      notifySound.reset(); // another list is no news
+      void refreshSections();
+    },
+    onManageMachines: (add) => { void settings.open("machines", add ? "machines-linked" : undefined); },
     onSettleSwarm: (roomId) => {
       void hub.rpc("sidebar.act", { action: "swarm-settle", value: roomId })
         .then(() => refreshSections())
@@ -1560,30 +1583,30 @@ function mountApp(): void {
   });
 
   function refreshCreate() {
-    const name = t("project.create", "New project");
-    const hint = shortcut("new-project");
-    const button = document.querySelector<HTMLButtonElement>('[data-testid="sidebar-add-project"]');
-    if (button) {
-      const caption = button.querySelector("span");
-      if (caption) caption.textContent = name;
-      button.title = hint ? name + " (" + hint + ")" : name;
-    }
     const group = t("project.create.group", "New");
     menuLabel.textContent = group;
     menuButton.setAttribute("aria-label", group);
-    function item(el: HTMLButtonElement, label: string, id: string) {
+    function item(el: HTMLButtonElement, label: string, id: string, hint = shortcut(id)) {
       el.textContent = label;
-      const hint = shortcut(id);
       if (hint) {
         const key = document.createElement("span");
         key.textContent = hint;
         el.append(key);
       }
     }
-    item(projectItem, t("project.create.menu", "New project…"), "new-project");
     item(threadItem, t("thread.new", "New thread"), "new");
-    item(chatItem, t("chats.new.noproject", "New chat (no project)"), "new-chat");
+    item(projectItem, t("project.create.menu", "New project…"), "new-project");
+    item(chatItem, t("chats.new.noproject", "New chat (no project)"), "new-chat", newChatKeyHint());
   }
+  /** One create control, always where it can be seen: in the sidebar's head while that shows, else in the top bar. */
+  function placeCreate() {
+    const slot = getComputedStyle(sidebarEl).display === "none" ? createTop : sidebar.createSlot;
+    if (menuButton.parentElement === slot) return;
+    if (menu.matches(":popover-open")) menu.hidePopover();
+    slot.append(menuButton, menu);
+  }
+  placeCreate();
+  new ResizeObserver(placeCreate).observe(sidebarEl);
   refreshCreate();
   window.addEventListener("bp-keybinds-changed", refreshCreate);
   const addProject = new AddProjectDialog(root, {
@@ -1711,6 +1734,7 @@ function mountApp(): void {
     onMachineTerminal: openMachineTerminal,
     onGetHome: () => homeInfo,
     onGetHubName: () => hostDisplayName,
+    onGetFleet: () => fleetInfo,
     onGetNoProvider: () => noProvider,
     onGetHostEditor: async () => {
       const thread = selectedThreadId || (homeProjectId && `project-home-${homeProjectId}`);
@@ -2617,6 +2641,7 @@ function mountApp(): void {
     try {
       saveSidebarCache(window.localStorage, {
         hostName: hostDisplayName || undefined,
+        machines: machineList,
         sections,
         projects,
         threads,
@@ -2637,7 +2662,20 @@ function mountApp(): void {
         out.push({ id: p.id, title: p.title, css: p.css, color: p.color });
       }
     }
-    if (out.length > 0) projects = out;
+    if (out.length === 0) return;
+    // one machine picked: the sections name only its projects, and the rest are still there (a thread open in one keeps its title)
+    const named = new Set(out.map((p) => p.id));
+    projects = machinePick ? [...out, ...projects.filter((p) => !named.has(p.id))] : out;
+  }
+
+  /** The machine whose work the sidebar shows ("" every one), as this browser last picked it. */
+  let machinePick = loadMachinePick();
+  let machineList: unknown = null;
+  /** The switcher's chips as the hub sent them with the sections. A picked machine that is not linked any more is every machine again. */
+  function setMachineList(raw: unknown): void {
+    machineList = raw;
+    sidebar.setMachines(raw);
+    if (machinePick && !machineChips(raw).some((m) => m.on && m.value === machinePick)) { machinePick = ""; saveMachinePick(""); }
   }
 
   let sidebarFilterQuery = "";
@@ -2648,11 +2686,14 @@ function mountApp(): void {
     const gen = ++sectionsGen;
     try {
       const reqQuery = sidebarFilterQuery;
-      const res = await hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[] }>("sidebar.sections", {
+      const pick = machinePick;
+      const res = await hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[]; machines?: unknown }>("sidebar.sections", {
         open: Array.from(openSectionFolds),
         ...(reqQuery ? { query: reqQuery } : {}),
+        ...(pick ? { machine: pick } : {}),
       });
       if (gen !== sectionsGen) return true;
+      setMachineList(res.machines);
       const list = Array.isArray(res.sections) ? res.sections : [];
       const tabs = Array.isArray(res.tabs) ? res.tabs : null;
       sections = list;
@@ -2715,12 +2756,12 @@ function mountApp(): void {
         hub.rpc<{
           projects?: ProjectItem[];
           threads?: ThreadItem[];
-          sections?: SidebarSection[] | { sections?: SidebarSection[]; tabs?: SideTab[] };
+          sections?: SidebarSection[] | { sections?: SidebarSection[]; tabs?: SideTab[]; machines?: unknown };
           tabs?: SideTab[];
           removed?: string[];
           h?: Record<string, string>;
           sub?: SubId;
-        }>("shell.sync", { have, settled: 25, open: Array.from(openSectionFolds) }),
+        }>("shell.sync", { have, settled: 25, open: Array.from(openSectionFolds), ...(machinePick ? { machine: machinePick } : {}) }),
       ]);
       if (bRes) {
         bots = bRes.bots ?? [];
@@ -2752,6 +2793,7 @@ function mountApp(): void {
         if (!Array.isArray(sRes.sections) && Array.isArray(sRes.sections?.tabs)) {
           tabs = sRes.sections.tabs;
         }
+        if (!Array.isArray(sRes.sections)) setMachineList(sRes.sections?.machines);
         if (list) {
           sections = list;
           notifySound.onSections(list);
@@ -2765,8 +2807,9 @@ function mountApp(): void {
     } else if (hub.hasFeature("sections")) {
       const [bRes, secRes, tRes] = await Promise.all([
         botsPromise,
-        hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[] }>("sidebar.sections", {
+        hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[]; machines?: unknown }>("sidebar.sections", {
           open: Array.from(openSectionFolds),
+          ...(machinePick ? { machine: machinePick } : {}),
         }).catch(() => null),
         hub.rpc<{ threads?: ThreadItem[] }>("threads.list", { limit: 200, archived: false }).catch(() => ({ threads: [] })),
       ]);
@@ -2777,6 +2820,7 @@ function mountApp(): void {
       threads = tRes.threads ?? [];
       if (secRes && Array.isArray(secRes.sections)) {
         let list = secRes.sections;
+        setMachineList(secRes.machines);
         let tabs: SideTab[] | null = Array.isArray(secRes.tabs) ? secRes.tabs : null;
         // If all open project sections are empty but a folded section (e.g. Quiet) has projects,
         // expand it once so the user isn't left with a blank sidebar.
@@ -2787,6 +2831,7 @@ function mountApp(): void {
             openSectionFolds.add(folded.toggle);
             const reopened = await hub.rpc<{ sections?: SidebarSection[]; tabs?: SideTab[] }>("sidebar.sections", {
               open: Array.from(openSectionFolds),
+              ...(machinePick ? { machine: machinePick } : {}),
             }).catch(() => null);
             if (reopened && Array.isArray(reopened.sections)) {
               list = reopened.sections;
@@ -3489,7 +3534,7 @@ function mountApp(): void {
       presenceInfo = hello.presence ?? null;
       sidebar.setHome(homeInfo, presenceInfo);
       fleetInfo = hello.fleet ?? null;
-      sidebar.setFleet(fleetInfo);
+      if (settings.isOpen()) void settings.refresh();
       void refreshM7Live();
       applyNoProvider(parseNoProvider(hello.noProvider));
       if (settings.isOpen()) void settings.refresh();
@@ -3710,7 +3755,7 @@ function mountApp(): void {
       }
       case "fleet": {
         fleetInfo = (p.fleet as FleetInfo | null | undefined) ?? null;
-        sidebar.setFleet(fleetInfo);
+        if (settings.isOpen()) void settings.refresh();
         void refreshM7Live();
         break;
       }
@@ -3808,6 +3853,7 @@ function mountApp(): void {
         hostDisplayName = cached.hostName;
         sidebar.setHostName(cached.hostName);
       }
+      if (cached.machines) { machineList = cached.machines; sidebar.setMachines(cached.machines); }
       projects = cached.projects;
       threads = cached.threads;
       bots = cached.bots;
@@ -3836,7 +3882,7 @@ function mountApp(): void {
 
   // Streamer mode (streamer.ts, the desktop's streamer.rs): the page's own projects and groups at once, the hub's identifiers
   // (privacy.ids: account emails and labels, machines, home, login) as soon as they come
-  const streamerDom = new StreamerDom(document.body, () => setStreamer(!isStreamerOn()), menuButton);
+  const streamerDom = new StreamerDom(document.body, () => setStreamer(!isStreamerOn()), brandName);
   let hubIds: Ids = emptyIds();
   const pageIds = (): Ids => {
     const ids = emptyIds();

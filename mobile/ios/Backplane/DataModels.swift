@@ -355,11 +355,11 @@ struct DNewOn: Codable, Equatable, Hashable {
     enum CodingKeys: String, CodingKey { case value, label, away }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); value = c.str(.value); label = c.str(.label); away = c.bool(.away) }
 }
-/// A chip of the machine switcher over the lists: "" every machine, "@here" this one, else a linked machine's name.
+/// A row of the machine switcher (the title's menu): "" every machine, "@here" this one, else a linked machine's name.
 struct DChip: Codable, Equatable, Identifiable {
     var value: String; var label: String; var on: Bool; var away: Bool; var hint: String
     var id: String { value }
-    var displayLabel: String { value.isEmpty || (value == "@here" && label == "This machine") ? Tr.t(label) : label }
+    var displayLabel: String { value.isEmpty ? Tr.t("All machines") : value == "@here" && label == "This machine" ? Tr.t(label) : label }
     var displayHint: String {
         if hint.isEmpty { return displayLabel }
         if value.isEmpty || (value == "@here" && hint == "This machine") { return Tr.t(hint) }
@@ -938,10 +938,6 @@ struct DFleet: Decodable, Equatable {
     }
     func line() -> (text: String, attention: Bool)? {
         return Tr.said(labelKey, DPresenceArg.vars(args)).map { ($0, tone == "attention") }
-    }
-    /// The home-screen / sidebar fleet bar: hidden when all machines are already on the same version (`calm`).
-    func bannerLine() -> (text: String, attention: Bool)? {
-        calm ? nil : line()
     }
 }
 /// The second-machine prompt (feature `secondmachine`, docs/PHONE-DATA.md): a machine paired after the bot got its home, and the question

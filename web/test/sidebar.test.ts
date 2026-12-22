@@ -48,9 +48,9 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
     expect(statusPillOf({ word: "idle" })).toBeNull();
   });
 
-  test("Quick chats: New chat in the header and the Chats head, Move to project on a chat row, own projects only", () => {
+  test("Quick chats: New chat in the New menu and the Chats head, Move to project on a chat row, own projects only", () => {
     expect(CHATS).toBe("chats");
-    expect(sidebarSrc).toContain('"sidebar-new-chat"');
+    expect(appSrc).toContain('[chatItem, "create-chat"]');
     expect(sidebarSrc).toContain('"section-new-chat"');
     expect(sidebarSrc).toContain("`move-row-${row.id}`");
     const got = moveTargets([
@@ -61,7 +61,7 @@ describe("SidebarView Crew / Inbox / Bench + Status Pills + Snooze", () => {
 
   test("The crew lives in the top bar (not the sidebar's foot) and stacked panes sit directly under search", () => {
     expect(sidebarSrc).toContain('this.crewEl.className = "bp-crew-top bp-hidden"');
-    expect(sidebarSrc).toContain("this.el.append(hostRow, head, this.homeBanner, this.fleetBanner, this.listEl, footer)");
+    expect(sidebarSrc).toContain("this.el.append(hostRow, head, this.homeBanner, this.listEl, footer)");
     expect(sidebarSrc).not.toContain("bp-crew-dock");
     expect(sidebarSrc).not.toContain("bp-bots-group");
     // app.ts hands SidebarView the top bar's slot, first in the right group, and can unfold the sidebar for "Crew ›"

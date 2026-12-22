@@ -253,19 +253,19 @@ pub fn window_bindings(mac: bool) -> Vec<KeyBinding> {
 }
 fn file_menu() -> Menu {
     Menu { name: tr("File").into_owned().into(), items: vec![
-        MenuItem::action(tr("New project…").into_owned(), NewProject),
         MenuItem::action(tr("New thread").into_owned(), NewThread),
+        MenuItem::action(tr("New project…").into_owned(), NewProject),
         MenuItem::action(tr("New chat (no project)").into_owned(), NewChat),
     ] }
 }
 
+/// What the one New menu makes, most used first; New thread only while there is a project to make it in.
 pub(crate) fn creation_items(local: &Local, has_target: bool) -> Vec<crate::screens::ctxmenu::Item> {
     use crate::screens::ctxmenu::item;
-    /* i18n-ok: ctxmenu::render translates the menu label */ let mut items = vec![item("New project…", "local:new-project", &hint(local, "new-project"), false)];
+    /* i18n-ok: ctxmenu::render translates the menu label */ let mut items = vec![item("New project…", "local:new-project", &hint(local, "new-project"), false), item("New chat (no project)", "local:new-chat", &hint(local, "new-chat"), false)];
     if has_target {
-        /* i18n-ok: ctxmenu::render translates the menu label */ items.push(item("New thread", "local:new-thread", &hint(local, "new"), false));
+        /* i18n-ok: ctxmenu::render translates the menu label */ items.insert(0, item("New thread", "local:new-thread", &hint(local, "new"), false));
     }
-    /* i18n-ok: ctxmenu::render translates the menu label */ items.push(item("New chat (no project)", "local:new-chat", &hint(local, "new-chat"), false));
     items
 }
 
@@ -877,7 +877,7 @@ mod tests {
         assert_eq!(items.len(), 3);
         assert_eq!(file.items.len(), items.len());
         for ((native, shown), (action_name, id)) in file.items.iter().zip(&items).zip([
-            ("keys::NewProject", "new-project"), ("keys::NewThread", "new"), ("keys::NewChat", "new-chat"),
+            ("keys::NewThread", "new"), ("keys::NewProject", "new-project"), ("keys::NewChat", "new-chat"),
         ]) {
             let MenuItem::Action { name, action, .. } = native else { panic!("expected creation action") };
             assert_eq!(action.name(), action_name);

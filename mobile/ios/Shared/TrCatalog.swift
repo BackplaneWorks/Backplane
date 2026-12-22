@@ -6631,6 +6631,13 @@ project.create	New project	新規プロジェクト	Nuevo proyecto
 project.create.menu	New project…	新規プロジェクト…	Nuevo proyecto…
 project.create.detail	Open a folder or clone a repository	フォルダーを開くかリポジトリをクローン	Abrir una carpeta o clonar un repositorio
 project.create.group	New	新規	Nuevo
+machines.switch.all	All machines	すべてのマシン	Todas las máquinas
+machines.switch.show	Show work on	表示するマシン	Mostrar trabajo en
+machines.switch.hub	Connect to	接続先	Conectar a
+machines.switch.add	Add a hub…	ハブを追加…	Añadir un hub…
+machines.switch.manage	Machine settings…	マシンの設定…	Ajustes de máquinas…
+machines.switch.via	via {hub}	{hub} 経由	mediante {hub}
+machines.switch.this	This hub	このハブ	Este hub
 cloud.onboard.phase.signing.in	Signing in	サインイン中	Iniciando sesión
 cloud.onboard.phase.creating	Creating Cloud Hub	Cloud Hubを作成中	Creando Cloud Hub
 cloud.onboard.phase.booting	Booting	起動中	Iniciando
@@ -10741,6 +10748,9 @@ settings.row.fleet.scope	Backplane and agent CLIs, on this computer and paired m
 
     /// gpui.editor.gone = {name} not found on this device.
     static func gpui_editor_gone(name: String) -> String { f("gpui.editor.gone", ["name": name]) }
+
+    /// machines.switch.via = via {hub}
+    static func machines_switch_via(hub: String) -> String { f("machines.switch.via", ["hub": hub]) }
 
     /// sexcrandr.step = Step {step} of {total} · {seconds}s
     static func sexcrandr_step(step: String, total: String, seconds: String) -> String { f("sexcrandr.step", ["step": step, "total": total, "seconds": seconds]) }

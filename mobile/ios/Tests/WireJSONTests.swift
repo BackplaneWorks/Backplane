@@ -130,7 +130,7 @@ for (lang, tabs, none) in [("en", "Tabs", "No group"), ("es", "Pestañas", "Sin 
     check(unnamed?.displayLabel == Tr.k("machines.self"), "unnamed local chip in \(lang)", unnamed?.displayLabel ?? "")
     let labels = machineChips?.map(\.displayLabel)
     let hints = machineChips?.map(\.displayHint)
-    check(labels == [Tr.t("All"), "Tabs", "All", "Tabs", "Home"], "machine labels in \(lang)", labels as Any)
+    check(labels == [Tr.t("All machines"), "Tabs", "All", "Tabs", "Home"], "machine labels in \(lang)", labels as Any)
     check(hints == [Tr.t("Every machine"), Tr.t("This machine"), "All", Tr.ios_machine_away(label: "Tabs"), "Home"], "machine hints in \(lang)", hints as Any)
     let remote = WireJSON.decode(frame(#"{"value":"L~p","label":"New thread on this machine"}"#), as: DNewOn.self)
     let away = WireJSON.decode(frame(#"{"value":"L~p","label":"New thread on Tabs (away)","away":true}"#), as: DNewOn.self)

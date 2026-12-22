@@ -70,7 +70,8 @@ pub async fn all_projects(hub: &Arc<Hub>) -> Vec<Row> {
 pub async fn projects(hub: &Arc<Hub>, q: &str) -> Value {
     let last = hub.setting(LAST_KEY).await.unwrap_or_default();
     let (xs, last) = pick_projects(&all_projects(hub).await, q, &last);
-    json!({"project":last,"projects":xs.iter().map(|r| json!({"id":r.id,"title":r.title,"root":r.root,"machine":r.machine,"short":if r.machine.is_empty() { String::new() } else { crate::mirror::short_name(&r.machine) }})).collect::<Vec<_>>()})
+    let m = hub.mirrors();
+    json!({"project":last,"projects":xs.iter().map(|r| json!({"id":r.id,"title":r.title,"root":r.root,"machine":r.machine,"short":if r.machine.is_empty() { String::new() } else { m.mark(&r.machine)["short"].as_str().unwrap_or("").to_string() }})).collect::<Vec<_>>()})
 }
 
 /// Improvements.context: the app's version, the source thread's project and account binding, and every project that is not removed and whose folder (if it has one) is there.

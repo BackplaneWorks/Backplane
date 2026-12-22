@@ -1829,6 +1829,29 @@ pub fn build(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx) -> Value 
     build_and_jump_cached_with_groups(st, rows, bub, c, Some(Value::Null), Some(Value::Null)).0
 }
 
+/// The sections of one machine, when the sidebar's switcher has one picked (`pick`: "@here", or a linked machine's name): the projects it has a
+/// copy of with its own threads, and none of another machine's asks or chats.
+pub fn build_picked(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, pick: &str) -> Value {
+    let on = |machine: &str| if pick == "@here" { machine.is_empty() } else { machine == pick };
+    let picked: Vec<MergedProject> = rows.iter().filter(|p| p.ids.iter().any(|(m, _)| on(m))).map(|p| {
+        let mut p = p.clone();
+        p.threads.retain(|t| on(&t.machine));
+        p
+    }).collect();
+    let mut sections = build(st, &picked, bub, c);
+    // (asks and chats outside those projects come from the machines' whole states, not from `rows`)
+    for s in sections.as_array_mut().into_iter().flatten() {
+        if s["kind"] != "threads" { continue }
+        let Some(rows) = s["rows"].as_array_mut() else { continue };
+        let before = rows.len();
+        rows.retain(|r| on(text_of(r, "machine")));
+        let gone = (before - rows.len()) as u64;
+        if gone > 0 { s["count"] = json!(s["count"].as_u64().unwrap_or(0).saturating_sub(gone)); }
+    }
+    if let Some(a) = sections.as_array_mut() { a.retain(|s| s["kind"] != "threads" || s["count"].as_u64() != Some(0)); }
+    sections
+}
+
 /// Earliest `now` timestamp at which `jump` could change without any state/mirror/registry mutation
 /// (only an away linked machine's thread crossing the 900s stale threshold in `far_word`).
 /// Returns `u64::MAX` when no away thread is within 900s of `now`.
@@ -2208,7 +2231,7 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
           if is_chat && machine.is_empty() { let (mp, tmpls) = move_projs_cache.get_or_insert_with(|| { let p = sorted_move_projects(st); let t = move_project_templates(&p); (p, t) }); needs.push((if want(&MergedThread { machine: Cow::Borrowed(""), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(s), thread: Some(t), status: Cow::Borrowed("") }, "needs") == "approval" { 0 } else { 1 }, t.activity, chat_row_with_projects(s, c, id, t, mp, Some(tmpls)))); continue }
           let mt = MergedThread { machine: Cow::Borrowed(machine), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(s), thread: Some(t), status: Cow::Borrowed("") };
           let w = want(&mt, "needs");
-          let mark = if machine.is_empty() { Value::Null } else { crate::mirror::mark_of(machine, false) };
+          let mark = rows.iter().find(|p| p.machines.iter().any(|m| m["name"] == machine)).map_or_else(|| if machine.is_empty() { Value::Null } else { crate::mirror::mark_of(machine, false) }, |p| mark_of(p, machine));
           let mut r = json!({"id":qid(c.hub,id),"title":t.title,"provider":t.provider,"word":"needs","say":say("needs"),"want":w,"status":"blocked","state":"idle","depth":0,"children":0,"expanded":false,"agents":"",
               "ago":crate::sidebar::ago(c.now,t.activity),"activity":t.activity,"pinned":t.pinned,"machine":machine,"mark":mark,"project":place,"projectKey":"","chat":is_chat,"off":false,"nav":qid(c.hub,id),"glyph":glyph("needs",w)});
           super::home::enrich_sections(&mut r, Some(s), id, "needs", "");
@@ -3143,7 +3166,7 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
             Value::Object(m)
         }
         JumpKind::Thread { p, t, word } => {
-            let place = match &t.src { Some(_) if t.machine.is_empty() => p.name.clone(), _ => format!("{} · {}", p.name, crate::mirror::short_name(&t.machine)) };
+            let place = match &t.src { Some(_) if t.machine.is_empty() => p.name.clone(), _ => format!("{} · {}", p.name, mark_of(p, &t.machine)["short"].as_str().unwrap_or("")) };
             let mut m = serde_json::Map::with_capacity(10);
             m.insert("kind".into(), Value::String("thread".into()));
             m.insert("label".into(), Value::String(item.label.into()));

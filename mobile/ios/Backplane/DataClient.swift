@@ -254,6 +254,9 @@ final class DataClient {
         return hubName.isEmpty ? "Backplane" : hubName
     }
 
+    /// What the lists show, as the bar's title: the machine picked or all of them; the hub's name while no machine is linked.
+    var shownMachine: String { chips.first(where: \.on)?.displayLabel ?? hubDisplayName }
+
     @ObservationIgnored private let snapshotStore = SnapshotStore()
     @ObservationIgnored private var hubEpoch: String = ""
     /// Per-scope cursor for the sidebar/shell: advanced ONLY by `shell.sync` replies and `lists` pushes (never by `hello.seq` or `thread.open`).
@@ -1179,7 +1182,7 @@ final class DataClient {
     }
     private(set) var sectionsOpen = Set(UserDefaults.standard.stringArray(forKey: "data.sections.open") ?? [])
     func loadSections() async {
-        guard has("sections"), let r: DSections = try? await call("sidebar.sections", ["open": Array(sectionsOpen)]) else { return }
+        guard has("sections"), let r: DSections = try? await call("sidebar.sections", machineQ(["open": Array(sectionsOpen)])) else { return }
         var changed = false
         if r.sections != sections { sections = r.sections; observeNeedsSound(r.sections); changed = true }
         if r.groupsTo != groupsTo { groupsTo = r.groupsTo; changed = true }
@@ -1304,7 +1307,7 @@ final class DataClient {
     /// The machine switcher (docs/PHONE-DATA.md, Your machines): the chips the hub sends with the lists (none with no linked machine), and the one in force.
     private(set) var chips: [DChip] = []
     private(set) var machine = ""
-    func pickMachine(_ v: String) { guard v != machine else { return }; machine = v; Task { await refresh() } }
+    func pickMachine(_ v: String) { guard v != machine else { return }; machine = v; needsSoundTracker.reset(); Task { await refresh() } }
     private func machineQ(_ q: [String: Any]) -> [String: Any] { var q = q; if !machine.isEmpty { q["machine"] = machine }; return q }
     private func takeChips(_ c: [DChip]?) { guard let c else { return }; chips = c; if let on = c.first(where: \.on), on.value != machine { machine = on.value } }
     private func loadProjects(_ g: Int) async throws {

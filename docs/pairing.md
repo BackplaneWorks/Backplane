@@ -193,7 +193,9 @@ follow the same rules, `docs/PHONE-DATA.md`):
   the header, dimmer with "away" when that machine did not answer the last minute's ask).
 - Order: each machine keeps its own order, and the machines' projects and Active rows stand together by recency (live first, then the
   last move: `sidebar::merge_ordered`, `Plan::place`, `Plan::active_keyed`).
-- The switcher over the list (`shown.machines`): All, this machine by its name, each linked machine. A press is `side-machine` with
+- The machine switcher (`shown.machines`; the sidebar's one machine and hub control, which also moves the window to another hub and adds one):
+  All, this machine by its name, each linked machine. A label is the shortest readable form no other machine of the fleet has
+  (`machine_label.rs`: `cloud-hub`, `cloud-hub-2`, `win01`); stored keys keep the older short form (`mirror::key_name`). A press is `side-machine` with
   `""`, `"@here"` or the machine's name (`@machine` in the session); a machine no longer linked falls back to All. One machine's
   projects are shown as that machine has them (not joined to this one's).
 - New thread on a chosen machine: a project that is also on linked machines has `newOn` (this machine first, then each linked one, an

@@ -78,7 +78,7 @@ mkdir -p -m 700 $R/run; XDG_RUNTIME_DIR=$R/run DISPLAY=$DISP i3 -c $R/i3.conf > 
 echo $! > $R/i3.pid; sleep 1
 export DISPLAY=$DISP VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json LP_NUM_THREADS=2 BACKPLANE_GPUI_ASSETS=$ASSETS BACKPLANE_GPUI_RECTS=1
 if [ -n "${GPUI_PROJECTS:-}" ]; then cat > $R/script.json <<JSON
-[{"wait":1500},{"click":"ui:Search"},{"wait":800},{"field":["pq","gam"]},{"wait":2000},{"click":"ui:Add project"},{"wait":2500},{"field":["picker","~/"]},{"wait":3000},{"click":"folders-cancel"},{"wait":2500},{"field":["pq",""]},{"wait":2500}]
+[{"wait":1500},{"click":"ui:Search"},{"wait":800},{"field":["pq","gam"]},{"wait":2000},{"click":"ui:New"},{"wait":600},{"click":"ctx:New project…"},{"wait":2500},{"field":["picker","~/"]},{"wait":3000},{"click":"folders-cancel"},{"wait":2500},{"field":["pq",""]},{"wait":2500}]
 JSON
 elif [ -n "${GPUI_LONG:-}" ]; then cat > $R/script.json <<JSON
 [{"click":"thread:t1"},{"wait":14000}]

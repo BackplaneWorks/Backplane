@@ -182,9 +182,9 @@ data class DNewOn(val value: String, val label: String, val away: Boolean) {
         else SidebarText.machineLine(label, local = '~' !in value)
     val displayLabel: String get() = line + if (away && !markedAway) " · " + Msg.android_away else ""
 }
-/** A chip of the machine switcher over the lists: "" every machine, "@here" this one, else a linked machine's name. */
+/** A row of the machine switcher (the title's menu): "" every machine, "@here" this one, else a linked machine's name. */
 data class DChip(val value: String, val label: String, val on: Boolean, val away: Boolean, val hint: String) {
-    val displayLabel: String get() = if (value.isEmpty() || (value == "@here" && label == "This machine")) Tr.t(label) else label
+    val displayLabel: String get() = if (value.isEmpty()) Msg.machines_switch_all else if (value == "@here" && label == "This machine") Tr.t(label) else label
 }
 fun parseMark(o: JSONObject?) = o?.takeIf { it.optString("name").isNotEmpty() }?.let { DMark(it.str("name"), it.str("short"), it.optBoolean("away"), it.str("label"), it.str("runs")) }
 fun parseChips(a: JSONArray?) = a.list { DChip(it.str("value"), it.str("label"), it.optBoolean("on"), it.optBoolean("away"), it.str("hint")) }
@@ -451,8 +451,6 @@ data class DFleet(val labelKey: String, val args: Map<String, Any>, val tone: St
         val text = Tr.keyed(labelKey, args)
         return if (text == labelKey || text.contains("{")) null else text to (tone == "attention")
     }
-    /** The home-screen / sidebar fleet bar: hidden when all machines are already on the same version (`calm`). */
-    fun bannerLine(): Pair<String, Boolean>? = if (calm || labelKey == "fleet.current") null else line()
 }
 fun parseFleet(o: JSONObject?): DFleet? = o?.takeIf { it.optString("label_key").isNotEmpty() }?.let {
     val args = LinkedHashMap<String, Any>()

@@ -6,6 +6,7 @@
 // - Crew tab: Uberbot (Bub), full Bots list with status words, Rooms list with `+` in each small head
 // - Foot Crew dock: 1-row Bub cat + name + status word + named/worded crew summary above Connected footer
 import { t } from "./i18n";
+import { MachineSwitch } from "./machine-switch";
 import { needPress, parseNeed, type NeedAction } from "./swarm-need";
 import type { FleetInfo, HomeInfo, PresenceArg, PresenceInfo } from "./ws";
 
@@ -17,6 +18,8 @@ export const SIDEBAR_CACHE_KEY = "bp.sidebar.cache.v1";
 export interface SidebarCache {
   v: 1;
   hostName?: string;
+  /** The machine chips the switcher drew. */
+  machines?: unknown;
   sections: SidebarSection[] | null;
   projects: ProjectItem[];
   threads: ThreadItem[];
@@ -47,6 +50,7 @@ export function loadSidebarCache(storage: Pick<Storage, "getItem"> | null | unde
     return {
       v: 1,
       hostName: typeof parsed.hostName === "string" ? parsed.hostName : undefined,
+      machines: parsed.machines,
       sections,
       projects,
       threads,
@@ -138,7 +142,7 @@ export interface BotItem {
   delete?: boolean;
   ask?: string;
   /** The machine a bot lives on when it is not this one (the hub's mark: its short name for a chip, its full name, whether it answers). */
-  mark?: { short?: string; name?: string; away?: boolean } | null;
+  mark?: MachineMark | null;
 }
 
 export interface RoomItem {
@@ -193,7 +197,12 @@ export interface SectionMenuItem {
   sub?: SectionMenuItem[];
 }
 
+/** The hub's mark of another machine: the label no two machines share, its full name, whether it answers. */
+export interface MachineMark { short?: string; name?: string; away?: boolean }
+
 export interface SectionThreadRow {
+  /** The machine it is on when that is another one: the hub's mark. */
+  mark?: MachineMark | null;
   id: string;
   title: string;
   /** The hub's status glyph (present/sections.rs `glyph`): asks, works, finished, failed, waits. */
@@ -290,6 +299,8 @@ export interface SectionFolderRow {
 }
 
 export interface SectionProjectRow {
+  /** The machine it is on when that is another one: the hub's mark. */
+  mark?: MachineMark | null;
   icon?: string;
   id: string;
   title: string;
@@ -591,8 +602,10 @@ export interface SidebarCallbacks {
   onNeedAct?: (a: NeedAction) => Promise<void>;
   /** this client has a room view: a need's `board` opens it */
   hasRoomView?: boolean;
-  /** The New project action above search. */
-  onAddProject?: () => void;
+  /** A machine picked in the switcher ("" every one, "@here" the hub's own). */
+  onPickMachine?: (value: string) => void;
+  /** Settings, Machines; `add`: at the part that links one. */
+  onManageMachines?: (add: boolean) => void;
   /** Settle/dismiss a swarm row (`sidebar.act` `swarm-settle`). */
   onSettleSwarm?: (roomId: string) => void;
   /** New chat: a thread in no project, started at once. */
@@ -633,21 +646,12 @@ export function presenceBannerState(p: PresenceInfo | null | undefined): HomeBan
   return { text, isError: p.tone === "bad", dismissible: (p.allowed_actions || []).some((a) => a.id === "dismiss") };
 }
 
-/** Format any fleet catalog key with its args; returns null if the key is unknown or has an unfilled placeholder. */
+/** The fleet's versions as Settings, Machines says them: its catalog key with its args; null if the key is unknown or has an unfilled placeholder. */
 export function fleetLineText(f: FleetInfo | null | undefined): string | null {
   if (!f || !f.label_key) return null;
   const text = t(f.label_key, "", presenceVars(f));
   if (!text || text === f.label_key || /\{[a-zA-Z0-9_.-]+\}/.test(text)) return null;
   return text;
-}
-
-/** The fleet bar from the hub's `fleet`: its key said from this client's catalog. Null for one machine (the hub sends none), when all
- *  machines are already on the same version (`calm: true` or `fleet.current`), a key this build has no words for, or a line left with a hole. */
-export function fleetBannerState(f: FleetInfo | null | undefined): { text: string; attention: boolean } | null {
-  if (!f || !f.label_key || f.calm || f.label_key === "fleet.current") return null;
-  const text = fleetLineText(f);
-  if (!text) return null;
-  return { text, attention: f.tone === "attention" };
 }
 
 /** Pure presentation state for the sidebar home status banner. */
@@ -1041,13 +1045,19 @@ function makeCheckIcon(size = 11): SVGSVGElement {
 }
 
 /** Lucide message-square: the New chat glyph (as GPUI's). */
-function makeChatIcon(size = 13): SVGSVGElement {
-  return makeSvgIcon(["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"], size);
-}
-
 /** Lucide folder-input: Move to project. */
 function makeMoveIcon(size = 11): SVGSVGElement {
   return makeSvgIcon(["M2 9V5a2 2 0 0 1 2-2h4l2 3h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H2", "M2 13h10", "M9 16l3-3-3-3"], size);
+}
+
+/** Another machine's mark on a row: its short label, quiet; the full name (and that it is offline) under the pointer. Nothing for this machine's. */
+export function machineMark(mark: MachineMark | null | undefined): HTMLElement | null {
+  if (!mark?.short) return null;
+  const el = document.createElement("span");
+  el.className = "bp-row-machine" + (mark.away ? " bp-away" : "");
+  el.textContent = mark.short;
+  el.title = (mark.name || mark.short) + (mark.away ? ` · ${t("fleet.offline", "Offline")}` : "");
+  return el;
 }
 
 /** New chat's key as the person reads it. A browser keeps Ctrl+Shift+N for itself, so the web's is Alt+Shift+N. */
@@ -1110,10 +1120,12 @@ export function rawThreadId(qid: string): string {
 
 export class SidebarView {
   private el: HTMLElement;
-  private hostLabel: HTMLElement;
+  /** Which machines' work the list shows (machine-switch.ts); the one control that does. */
+  private machines: MachineSwitch;
+  /** Where the one create control sits while the sidebar shows (app.ts moves it to the top bar when it does not). */
+  public readonly createSlot: HTMLElement;
   private tabsEl: HTMLElement;
   private homeBanner: HTMLElement;
-  private fleetBanner: HTMLElement;
   private crewEl: HTMLElement;
   private filterInput: HTMLInputElement;
   private listEl: HTMLElement;
@@ -1174,42 +1186,15 @@ export class SidebarView {
 
     const hostLeft = document.createElement("div");
     hostLeft.className = "bp-side-host-left";
-    this.hostLabel = document.createElement("span");
-    this.hostLabel.className = "bp-here-name";
-    this.hostLabel.textContent = "This computer";
-    const chev = document.createElement("span");
-    chev.className = "bp-dim";
-    chev.textContent = "›";
-    hostLeft.append(collapseBtn, this.hostLabel, chev);
-
-    const hostActs = document.createElement("div");
-    hostActs.className = "bp-side-host-acts";
-
-    // New chat: a thread in no project, in one press
-    const newChat = document.createElement("button");
-    newChat.type = "button";
-    newChat.className = "icon bp-side-add bp-side-new-chat";
-    newChat.appendChild(makeChatIcon(13));
-    const chatTip = `${t("chats.new.noproject", "New chat (no project)")} (${newChatKeyHint()})`;
-    newChat.title = chatTip;
-    newChat.setAttribute("aria-label", t("chats.new.noproject", "New chat (no project)"));
-    newChat.setAttribute("data-testid", "sidebar-new-chat");
-    newChat.addEventListener("click", () => this.cb.onNewChat?.());
-
-    const quickAdd = document.createElement("button");
-    quickAdd.type = "button";
-    quickAdd.className = "icon bp-side-add";
-    quickAdd.textContent = t("thread.new", "New thread");
-    quickAdd.title = t("thread.new", "New thread");
-    quickAdd.setAttribute("aria-label", t("thread.new", "New thread"));
-    quickAdd.setAttribute("data-testid", "sidebar-new-thread");
-    quickAdd.addEventListener("click", () => {
-      const firstProj = this.newThreadTarget();
-      if (firstProj) this.cb.onNewThread(firstProj);
+    this.machines = new MachineSwitch({
+      onPick: (value) => this.cb.onPickMachine?.(value),
+      onManage: (add) => this.cb.onManageMachines?.(add),
     });
+    hostLeft.append(collapseBtn, this.machines.button, this.machines.menu);
 
-    hostActs.append(newChat);
-    hostRow.append(hostLeft, hostActs);
+    this.createSlot = document.createElement("div");
+    this.createSlot.className = "bp-side-host-acts";
+    hostRow.append(hostLeft, this.createSlot);
 
     const head = document.createElement("div");
     head.className = "bp-side-head";
@@ -1227,20 +1212,7 @@ export class SidebarView {
       this.cb.onFilterChange?.(this.filterText);
     });
 
-    const actions = document.createElement("div");
-    actions.className = "bp-create-actions";
-    if (this.cb.onAddProject) {
-      const create = document.createElement("button");
-      create.type = "button";
-      create.dataset.testid = "sidebar-add-project";
-      const caption = document.createElement("span");
-      caption.textContent = t("project.create", "New project");
-      create.append(makeSvgIcon(["M3 5h6l2 2h10v12H3z", "M12 10v6", "M9 13h6"], 15), caption);
-      create.addEventListener("click", () => this.cb.onAddProject?.());
-      actions.append(create);
-    }
-    actions.append(quickAdd);
-    head.append(actions, this.filterInput);
+    head.append(this.filterInput);
 
     // 30px worded mode tabs row: Focus | Projects | Crew
     this.tabsEl = document.createElement("div");
@@ -1251,9 +1223,6 @@ export class SidebarView {
     this.homeBanner = document.createElement("div");
     this.homeBanner.className = "bp-side-home bp-hidden";
     this.homeBanner.setAttribute("data-testid", "home-away-banner");
-    this.fleetBanner = document.createElement("div");
-    this.fleetBanner.className = "bp-side-fleet bp-hidden";
-    this.fleetBanner.setAttribute("data-testid", "fleet-bar");
 
     this.listEl = document.createElement("div");
     this.listEl.className = "bp-side-list bp-side-panes";
@@ -1280,16 +1249,7 @@ export class SidebarView {
     footer.appendChild(this.connEl);
 
     // No horizontal tab bar: Crew, Focus, and Projects stack vertically as independently scrollable panes inside listEl.
-    this.el.append(hostRow, head, this.homeBanner, this.fleetBanner, this.listEl, footer);
-  }
-
-  /** The fleet bar under the presence banner: one quiet line on the machines' versions; hidden for one machine. */
-  public setFleet(fleet: FleetInfo | null): void {
-    const st = fleetBannerState(fleet);
-    if (!st) { this.fleetBanner.className = "bp-side-fleet bp-hidden"; this.fleetBanner.replaceChildren(); return; }
-    this.fleetBanner.className = st.attention ? "bp-side-fleet bp-warn" : "bp-side-fleet bp-dim";
-    this.fleetBanner.textContent = st.text;
-    this.fleetBanner.setAttribute("role", "status");
+    this.el.append(hostRow, head, this.homeBanner, this.listEl, footer);
   }
 
   /** The banner under the sidebar's head: the bot's presence line when the hub sends one, else (a hub from before it) the home's. */
@@ -1366,8 +1326,11 @@ export class SidebarView {
     this.homeBanner.replaceChildren(textEl, dismissBtn);
   }
 
+  /** The hub's machine chips (`sidebar.sections` `machines`). */
+  public setMachines(chips: unknown): void { this.machines.setMachines(chips); }
+
   public setHostName(name: string): void {
-    this.hostLabel.textContent = name || "This computer";
+    this.machines.setHostName(name);
   }
 
   public setConnStatus(text: string, toneClass: string): void {
@@ -1469,11 +1432,7 @@ export class SidebarView {
   }
 
   public refreshLocale(): void {
-    const thread = this.el.querySelector<HTMLElement>('[data-testid="sidebar-new-thread"]');
-    if (thread) {
-      thread.textContent = thread.title = t("thread.new", "New thread");
-      thread.setAttribute("aria-label", thread.title);
-    }
+    this.machines.refreshLocale();
     const ph = t("sidebar.search.hint", "Search…");
     this.filterInput.placeholder = ph;
     this.filterInput.setAttribute("aria-label", ph);
@@ -2521,6 +2480,8 @@ export class SidebarView {
           line.appendChild(proj);
         }
       }
+      const on = machineMark(row.mark);
+      if (on) line.appendChild(on);
       if (acts) line.appendChild(acts);
       if (row.ago) {
         const age = document.createElement("span");
@@ -2556,6 +2517,8 @@ export class SidebarView {
       title.className = "bp-thread-title";
       title.textContent = row.title || "Untitled thread";
       line1.appendChild(title);
+      const on = machineMark(row.mark);
+      if (on) line1.appendChild(on);
       if (acts) line1.appendChild(acts);
       if (row.ago) {
         const age = document.createElement("span");
@@ -2669,6 +2632,8 @@ export class SidebarView {
         el.appendChild(st);
       }
 
+      const on = machineMark(row.mark);
+      if (on) el.appendChild(on);
       if (acts) el.appendChild(acts);
 
       if (row.ago) {
@@ -3196,6 +3161,8 @@ export class SidebarView {
               rw.title = `${proj.running} running`;
               meta.appendChild(rw);
             }
+            const on = machineMark(proj.mark);
+            if (on) meta.appendChild(on);
             if (proj.age && (proj.needsCount ?? 0) === 0 && (proj.running ?? 0) === 0) {
               const ageEl = document.createElement("span");
               ageEl.className = "bp-proj-age";
@@ -3769,8 +3736,6 @@ export class SidebarView {
   }
 
   public render(): void {
-    const thread = this.el.querySelector<HTMLButtonElement>('[data-testid="sidebar-new-thread"]');
-    if (thread) thread.hidden = !this.newThreadTarget();
     if (this.workspaceStatus) {
       const el = document.createElement("div");
       el.className = "bp-side-empty";

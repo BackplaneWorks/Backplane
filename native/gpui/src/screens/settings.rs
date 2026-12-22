@@ -1861,7 +1861,7 @@ fn render_sectioned(
     out
 }
 
-pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, settings: &Value, focus: &FocusHandle, ui: &SettingsUi, local: &crate::local::Local, acct: &super::accounts::Accounts, term: &super::term::Term, fit: Fit, hub_list: &[crate::hubs::Hub], on_home: Option<&str>) -> Option<AnyElement> {
+pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, settings: &Value, focus: &FocusHandle, ui: &SettingsUi, local: &crate::local::Local, acct: &super::accounts::Accounts, term: &super::term::Term, fit: Fit, hub_list: &[crate::hubs::Hub], on_home: Option<&str>, fleet: &Value) -> Option<AnyElement> {
     prof!("ui.settings");
     let hub_on = settings.is_object();
     if !hub_on && !ui.open_local { return None; }
@@ -1932,6 +1932,10 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         v
     } else {
         let mut out = render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, lit, &row_element, fit.rows);
+        // the machines' versions in a line, over each one's own row (the sidebar does not say them)
+        if page == "machines" { if let Some((line, attention)) = crate::ui::fleet_line(fleet) {
+            out.insert(0, words(cx, light, div().pb(px(8.)).text_size(crate::scale::tpx(12.)).text_color(c(if attention { "warn" } else { "dim" })), line).into_any_element());
+        } }
         if page == "agents" {
             out.push(section_micro_head(light, &trs("Permissions"), None));
             let perm_els = crate::approval_cards_view::render_permissions_page(cx, light);

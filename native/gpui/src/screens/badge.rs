@@ -73,7 +73,7 @@ pub fn machine_text(mark: &Value, full: bool) -> Option<(String, f32, String)> {
 /// The marker drawn: dim text, small, quieter than the state dots; the full name on hover. `id` makes the hover's element unique.
 pub fn machine_mark(light: bool, mark: &Value, full: bool, id: &str) -> Option<AnyElement> {
     let (t, o, hover) = machine_text(mark, full)?;
-    Some(div().id(SharedString::from(format!("mark-{id}"))).flex_shrink_0().max_w(px(if full { 200. } else { 80. })).overflow_hidden().text_ellipsis().whitespace_nowrap()
+    Some(div().id(SharedString::from(format!("mark-{id}"))).flex_shrink_0().max_w(px(if full { 200. } else { 140. })).overflow_hidden().text_ellipsis().whitespace_nowrap()
         .text_size(crate::scale::tpx(11.)).text_color(theme::color(light, "faint")).opacity(o).tooltip(crate::keys::tip(&hover, "", light)).child(t).into_any_element())
 }
 /// Where a project or thread is when it is another machine's, as the hub words it (`mark.label` "on desktop"; a project of this machine that
