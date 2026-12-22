@@ -47,9 +47,11 @@ fn forms(name: &str, shared: &dyn Fn(&str) -> bool) -> Vec<String> {
     let mut out = vec![];
     if host.chars().count() > SHORT {
         let own = split_first(host).filter(|(w, rest)| shared(w) && tells(rest)).map(|(_, rest)| rest);
-        let short: Vec<&str> = [apple_model(host), own, Some(host)].into_iter().flatten().collect();
+        // a host name's model reads as the other host names do ("mac-mini"); the name a person sees in macOS stays as written ("MacBook Pro")
+        let model = apple_model(host).map(|m| if m.contains(' ') { m.to_string() } else { m.to_lowercase() });
+        let short: Vec<String> = [model, own.map(str::to_string), Some(host.to_string())].into_iter().flatten().collect();
         out.extend(short.iter().map(|s| fit(s)));
-        out.extend(short.iter().map(|s| s.to_string()));
+        out.extend(short);
     } else { out.push(host.to_string()) }
     out.push(name.to_string());
     let mut seen = BTreeSet::new();
@@ -97,7 +99,7 @@ mod tests {
     fn of(names: &[&str]) -> Vec<String> { let m = labels(names.iter().copied()); names.iter().map(|n| m[*n].clone()).collect() }
     #[test] fn a_real_fleet_reads_apart_and_plain() {
         assert_eq!(of(&["desktop", "alex-cloud-hub", "alex-cloud-hub-2", "bot-home", "acmeworks-win01", "acmeworks-mac01s-Mac-mini.local"]),
-            ["desktop", "cloud-hub", "cloud-hub-2", "bot-home", "win01", "Mac-mini"]);
+            ["desktop", "cloud-hub", "cloud-hub-2", "bot-home", "win01", "mac-mini"]);
     }
     #[test] fn a_name_alone_is_never_an_initial() {
         assert_eq!(label("alex-cloud-hub"), "alex-cloud-hub", "no other machine starts with alex: the word may be what names it");
@@ -108,7 +110,7 @@ mod tests {
         assert_eq!(of(&["desk.a.net", "desk.b.net"]), ["desk.a.net", "desk.b.net"]);
         assert_eq!(of(&["cloud-hub", "alex-cloud-hub", "alex-cloud-hub-2"]), ["cloud-hub", "alex-cloud-hub", "cloud-hub-2"]);
         assert_eq!(of(&["sams-MacBook-Pro", "alexs-MacBook-Pro"]), ["sams-MacBook-Pro", "alexs-MacBook-Pro"]);
-        assert_eq!(of(&["acmeworks-mac01s-Mac-mini", "acme-mac02s-Mac-mini"]), ["mac01s-Mac-mini", "mac02s-Mac-mini"]);
+        assert_eq!(of(&["acmeworks-mac01s-Mac-mini", "acmeworks-mac02s-Mac-mini"]), ["mac01s-Mac-mini", "mac02s-Mac-mini"]);
         assert_eq!(of(&["10.0.0.5", "10.0.0.6"]), ["10.0.0.5", "10.0.0.6"]);
         assert_eq!(of(&["Desk", "desk"]), ["Desk", "desk (2)"]);
         assert_eq!(of(&["production-1", "production-222"]), ["production-1", "production-222"], "a number alone names nothing");

@@ -428,6 +428,8 @@ impl Backplane {
     pub(crate) fn create_button(&self, cx: &mut Context<Self>, light: bool, folded: bool) -> Stateful<Div> {
         let c = |n: &str| theme::color(light, n);
         let at = std::rc::Rc::new(std::cell::Cell::new(Bounds::default()));
+        let named = !folded && !super::machines::narrow(self.local.sidebar_px, crate::scale::s());
+        let tip = crate::keys::tip_raw(&crate::i18n::t("project.create.group"), "", light);
         /* i18n-ok: a ui: id the drivers press */ crate::ui::with_rect(div().id("create"), || "ui:New".to_string()).relative().flex_none().h(crate::scale::tpx(24.)).flex().items_center().gap(px(4.))
             .text_size(crate::scale::tpx(12.)).cursor_pointer().hover(|s| s.bg(c("raise")))
             .child(canvas({ let at = at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full())
@@ -436,8 +438,8 @@ impl Backplane {
                 this.ctx_open_from(at.get(), window.viewport_size().height, crate::keys::creation_items(&this.local, !target.is_empty()), "ctx", cx);
             }))
             .child(crate::ui::ic(light, "plus", if folded { 17. } else { 13. }, "accent"))
-            .map(|d| if folded { d.w_full().h(crate::scale::tpx(32.)).justify_center().tooltip(crate::keys::tip_raw(&crate::i18n::t("project.create.group"), "", light)) }
-                else { d.px(px(8.)).border_1().border_color(c("line")).font_weight(FontWeight::MEDIUM).child(crate::i18n::t("project.create.group")).child(crate::ui::ic(light, "chevron-down", 12., "dim")) })
+            .map(|d| if folded { d.w_full().h(crate::scale::tpx(32.)).justify_center().tooltip(tip) }
+                else { d.px(px(8.)).border_1().border_color(c("line")).map(|d| if named { d.font_weight(FontWeight::MEDIUM).child(crate::i18n::t("project.create.group")).child(crate::ui::ic(light, "chevron-down", 12., "dim")) } else { d.tooltip(tip) }) })
     }
 
     /// The folded sidebar: a 44 px strip (0.14's View.strip) with the unfold chevron where the fold chevron was, over the projects' badges,

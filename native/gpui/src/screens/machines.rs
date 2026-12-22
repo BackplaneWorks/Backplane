@@ -28,6 +28,13 @@ pub fn shown(chips: &[Chip], hub: &str) -> (String, bool) {
     }
 }
 
+/// Whether the sidebar's first row has no room for its words (at `text` times the normal size): the switcher then drops its picture and New its
+/// name, so the machine shown can still be read whole ("cloud-hub-2", never "cloud-h…" for two of them).
+pub fn narrow(sidebar_px: u32, text: f32) -> bool { (sidebar_px as f32) < 252. * text }
+
+/// Whether the closed control has room for "Offline" after a machine's whole name, beside New (the sizes `switcher` and `create_button` draw at).
+fn word_fits(label: &str, word: &str, sidebar_px: u32, text: f32) -> bool { label.chars().count() as f32 * 7.2 + word.chars().count() as f32 * 6.6 + 36. <= sidebar_px as f32 / text - 116. }
+
 /// Escape shuts the open switcher.
 pub fn escape(this: &mut Backplane, cx: &mut Context<Backplane>) -> bool {
     let was = std::mem::take(&mut this.hub_menu);
@@ -46,15 +53,20 @@ pub fn switcher(this: &Backplane, cx: &mut Context<Backplane>, light: bool, ctl:
     let (label, off) = shown(&machines, &hub);
     let via = away.as_ref().filter(|_| !machines.is_empty() && label != hub).map(|h| tf("machines.switch.via", &[("hub", h.as_str().into())]));
     let open = this.hub_menu;
+    let narrow = narrow(this.local.sidebar_px, crate::scale::s());
+    let offline = t("fleet.offline");
+    let said = off && word_fits(&label, &offline, this.local.sidebar_px, crate::scale::s());
     /* i18n-ok: ctl labels are what drivers press */ ctl.push(CtlEntry { id: "hub:menu".into(), label: "Hub".into(), ctl: Ctl::Hub(Act::Menu) });
     let one = || div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap();
     let control = with_rect(div().id("hub-picker"), || /* i18n-ok: a ui: id the drivers read */ "ui:Machines".to_string()).max_w_full().h(crate::scale::tpx(24.)).px(px(6.)).flex().items_center().gap(px(6.)).cursor_pointer()
         .text_size(crate::scale::tpx(12.)).text_color(c("text")).when(open, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
-        .child(crate::art::icon("laptop", 13., c(if away.is_some() { "accent" } else { "dim" })))
+        .when(!narrow && !off, |d| d.child(div().flex_none().child(crate::art::icon("laptop", 13., c(if away.is_some() { "accent" } else { "dim" })))))
         .child(one().font_weight(FontWeight::MEDIUM).child(label))
-        .when(off, |d| d.child(div().flex_none().text_color(c("faint")).child(t("fleet.offline"))))
+        // offline in a word where there is room for it beside the name, else by the name's colour and the tip (the menu's row says the word)
+        .when(said, |d| d.child(div().flex_none().text_size(crate::scale::tpx(11.)).text_color(c("warn")).child(offline.clone())))
+        .when(off && !said, |d| d.text_color(c("warn")).tooltip(crate::keys::tip_raw(&offline, "", light)))
         .children(via.map(|v| one().text_color(c("accent")).child(v)))
-        .child(crate::art::icon("chevron-down", 12., c("faint")))
+        .child(div().flex_none().child(crate::art::icon("chevron-down", 12., c("faint"))))
         .on_click(cx.listener(|this, _, _, cx| { if popover::just_shut(POPOVER_ID) { return } hubpick::act(this, Act::Menu, cx) }));
     let mut wrap = div().relative().flex_1().min_w_0().flex().child(control);
     if open {
@@ -83,7 +95,7 @@ fn menu(this: &Backplane, cx: &mut Context<Backplane>, light: bool, machines: &[
             let label = if all { t("machines.switch.all") } else { m.label.clone() };
             // the hub's machine is this computer unless the window is on another's hub
             let note = if m.away { t("fleet.offline") } else if m.value == HERE && !elsewhere { t("gpui.this.computer") } else { String::new() };
-            list = list.child(row(format!("machine-{}", m.value), m.on)
+            /* i18n-ok: a ui: id the drivers press */ list = list.child(with_rect(row(format!("machine-{}", m.value), m.on), || format!("ui:machine:{}", m.label))
                 .when(m.away, |d| d.text_color(c("dim"))).when(m.on, |d| d.font_weight(FontWeight::MEDIUM))
                 .when(!all && m.hint != m.label && m.value != HERE, |d| d.tooltip(crate::keys::tip_raw(&m.value, "", light)))
                 .on_click(cx.listener(move |this, _, _, cx| { this.hub_menu = false; let _ = this.tx.try_send(Command::Action("side-machine".into(), v.clone())); cx.notify(); }))
@@ -139,6 +151,11 @@ mod tests {
     #[test] fn the_machines_are_the_hubs_and_none_without_linked_ones() {
         let c = fleet(""); assert_eq!(c.len(), 4); assert!(c[0].on && !c[1].on); assert!(c[3].away); assert_eq!(c[3].value, "alex-cloud-hub-2", "a press sends the name, not the label");
         assert!(chips(&Value::Null).is_empty()); assert!(chips(&serde_json::json!([{"value":"","label":"All","on":true}])).is_empty());
+    }
+    #[test] fn a_narrow_sidebar_keeps_the_name_and_drops_the_pictures() {
+        assert!(!narrow(crate::local::Local::default().sidebar_px, 1.), "never at the width it starts with");
+        assert!(narrow(crate::local::SIDEBAR_PX.0, 1.)); assert!(narrow(264, 1.25), "larger words need the room sooner");
+        assert!(word_fits("win01", "Offline", 264, 1.)); assert!(!word_fits("cloud-hub-2", "Offline", 264, 1.), "its end is what tells it from cloud-hub"); assert!(word_fits("cloud-hub-2", "Offline", 300, 1.));
     }
     #[test] fn the_closed_control_says_what_the_list_shows() {
         assert_eq!(shown(&fleet(""), "This computer"), ("All machines".into(), false));

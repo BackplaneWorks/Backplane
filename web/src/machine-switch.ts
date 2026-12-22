@@ -108,7 +108,7 @@ export class MachineSwitch {
     name.className = "bp-here-name";
     name.textContent = label;
     this.button.replaceChildren(icon(LAPTOP, "bp-machine-icon"), name);
-    if (away) this.button.append(this.word(t("fleet.offline", "Offline")));
+    if (away) { const off = this.word(t("fleet.offline", "Offline")); off.classList.add("bp-warn"); this.button.append(off); }
     this.button.append(icon(CHEVRON, "bp-machine-chev"));
     this.button.setAttribute("aria-label", `${t("machines.switch.show", "Show work on")}: ${label}`);
     if (this.open) this.drawMenu();
