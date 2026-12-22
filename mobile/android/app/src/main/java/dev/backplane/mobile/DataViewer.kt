@@ -362,6 +362,9 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
             DMono(Tr.t(railState.disabledWhy), dfaint, 11, Modifier.fillMaxWidth().background(dcs.surface).padding(horizontal = 12.dp, vertical = 6.dp).testTag("vtab.why"), lines = 1)
         }
         DLine()
+        renderBoard(tab, targetPath, board?.pcb, files?.pcb)?.let { pcb ->
+            androidx.compose.runtime.key(DataClient.usingKey, thread.id, pcb) { RenderHeader(thread.id, pcb, supported = files?.sexcrandr == true) }
+        }
         val edaBackends = files?.edaBackends.orEmpty()
         if (edaBackends.size > 1 && tab in setOf("Board", "Schematic", "3D", "Split")) {
             Row(

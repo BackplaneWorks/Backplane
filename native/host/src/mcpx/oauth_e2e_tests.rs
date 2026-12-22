@@ -723,8 +723,11 @@ async fn provider_wrapper_returns_before_login_and_the_card_waits_for_cancellati
     assert!(ag.pending_result(owner));
     m.dismiss_auth_ask("docs", open[0]["id"].as_str().unwrap()).await;
     tokio::time::timeout(Duration::from_secs(3), async {
-        while asks(&hub, "AskClosed").is_empty() { tokio::time::sleep(Duration::from_millis(5)).await }
-    }).await.unwrap();
+        // run_auth_ask publishes AskClosed before its caller drops the pending result.
+        while ag.pending_result(owner) || asks(&hub, "AskClosed").is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.expect("dismissal should close the card and release its pending result");
     assert_eq!(asks(&hub, "AskClosed")[0]["id"], open[0]["id"]);
     assert!(!ag.pending_result(owner));
     assert!(asks(&hub, "TurnChanged").is_empty());

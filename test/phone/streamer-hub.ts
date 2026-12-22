@@ -44,6 +44,20 @@ const rows = [
 ];
 let streamer = false;
 let sub = 0;
+let samples = 0;
+const renderFixture = port === 4897;
+const image = '/blob/' + 'a'.repeat(64);
+function capture(p: any) {
+  switch (p.action) {
+    case 'status': return {phase:'ready',modes:['pathtrace','deferred'],shots:['hero','top'],hdris:['']};
+    case 'start':
+      if (p.pcb !== 'demo.kicad_pcb' || p.mode !== 'pathtrace' || !p.high) return {phase:'failed'};
+      samples = 0;
+      return {phase:'prepare',job:'fixture'};
+    case 'poll': return ++samples <= 5 ? {phase:'samples',step:samples,total:5} : {phase:'done',blob:image};
+    default: return {phase:'cancelled'};
+  }
+}
 const clients = new Set<any>();
 function change(on:boolean) {
   streamer=on;
@@ -54,13 +68,14 @@ Bun.serve({
   fetch(req, server) {
     if (server.upgrade(req)) return;
     const path = new URL(req.url).pathname;
+    if (renderFixture && path===image) return new Response(Bun.file('test/files/fixtures/mesh/glass.iso.png'));
     if (req.method==='POST' && ['/on','/off'].includes(path)) change(path==='/on');
     return Response.json({streamer});
   },
   websocket:{
     open(ws) {
       clients.add(ws);
-      ws.send(JSON.stringify({t:'hello',proto:'data/1',features:['streamer','accounts','machines','search'],home:{kind:'local',id:'lab',name:'lab',online:true},hub:'lab',name:'lab',version:'fixture',epoch:'fixture',now,streamer}));
+      ws.send(JSON.stringify({t:'hello',proto:'data/1',features:[...(renderFixture ? ['viewers','blobs'] : []),'streamer','accounts','machines','search'],home:{kind:'local',id:'lab',name:'lab',online:true},hub:'lab',name:'lab',version:'fixture',epoch:'fixture',now,streamer}));
     },
     close(ws) { clients.delete(ws) },
     message(ws, data) {
@@ -73,7 +88,8 @@ Bun.serve({
         quick:'Allow /home/alex/Aurora on lab.tail7.ts.net?',kind:'needs_you',ask:'fixture',sound:false
       }] : [];
 
-      const result = ({
+      const result = renderFixture && m === 'sexcrandr.pane' ? capture(p) : ({
+        'viewer.files':renderFixture ? {root:project.root,pcb:'demo.kicad_pcb',sexcrandr:true} : {},
         'push.state':{pending,keys:pending.map(row=>row.key)}, 'streamer.set':{on:streamer}, 'privacy.ids':inventory, 'projects.list':{projects:[project]},
         'threads.list':{threads}, 'thread.entries':{thread:threads.find(t=>t.id===p?.thread),entries},
         'accounts.page':{providers:[{provider:'claude',title:'Claude',add:'Add account',accounts}],error:'',note:''},

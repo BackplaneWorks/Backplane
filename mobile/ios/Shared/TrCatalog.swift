@@ -6677,6 +6677,32 @@ sexcrandr.maps	Synthesizing PBR soldermask, copper & silkscreen maps...	ソル�
 sexcrandr.solder	Generating reflowed solder fillets...	リフローはんだのフィレットを生成しています…	Generando filetes de soldadura por refusión…
 sexcrandr.launch	Launching SexyRendr studio window...	SexyRendr のスタジオウィンドウを開いています…	Abriendo la ventana del estudio de SexyRendr…
 sexcrandr.opened	Opened in SexyRendr	SexyRendr で開きました	Se abrió en SexyRendr
+sexcrandr.phone.title	SexyRendr	SexyRendr	SexyRendr
+sexcrandr.phone.unavailable	This hub needs SexyRendr, KiCad and the scene preparation tools.	このハブには SexyRendr、KiCad、シーン準備ツールが必要です。	Este hub necesita SexyRendr, KiCad y las herramientas de preparación de escenas.
+sexcrandr.phone.busy	The hub is rendering another board. Try again shortly.	ハブは別の基板をレンダリング中です。しばらくしてからお試しください。	El hub está renderizando otra placa. Inténtalo de nuevo en breve.
+sexcrandr.phone.error	Could not render this board. Check the hub connection and GPU.	基板をレンダリングできませんでした。ハブ接続と GPU を確認してください。	No se pudo renderizar la placa. Comprueba la conexión al hub y la GPU.
+sexcrandr.phone.mode	Render mode	レンダリングモード	Modo de renderizado
+sexcrandr.phone.deferred	Real-time	リアルタイム	Tiempo real
+sexcrandr.phone.pathtrace	Path traced	パストレーシング	Trazado de trayectorias
+sexcrandr.phone.shot	Camera preset	カメラプリセット	Preajuste de cámara
+sexcrandr.phone.hdri	Lighting	照明	Iluminación
+sexcrandr.phone.default	Studio lighting	スタジオ照明	Iluminación de estudio
+sexcrandr.phone.high	High resolution (2560 × 1440)	高解像度（2560 × 1440）	Alta resolución (2560 × 1440)
+sexcrandr.phone.render	Rendering on the hub…	ハブでレンダリング中…	Renderizando en el hub…
+sexcrandr.phone.denoise	Removing noise…	ノイズを除去中…	Eliminando ruido…
+sexcrandr.phone.encode	Saving PNG…	PNG を保存中…	Guardando PNG…
+sexcrandr.phone.download	Downloading render…	画像をダウンロード中…	Descargando imagen…
+sexcrandr.phone.savefailed	Could not save the image.	画像を保存できませんでした。	No se pudo guardar la imagen.
+sexcrandr.phone.hero	Three-quarter view	斜め上	Vista en tres cuartos
+sexcrandr.phone.closeup	Close-up	クローズアップ	Primer plano
+sexcrandr.phone.corner	Corner	コーナー	Esquina
+sexcrandr.phone.edge	Edge	エッジ	Borde
+sexcrandr.phone.top	Top	上面	Superior
+sexcrandr.phone.bottom	Bottom	下面	Inferior
+sexcrandr.phone.front	Front	正面	Frontal
+sexcrandr.phone.back	Back	背面	Trasera
+sexcrandr.phone.left	Left	左側	Izquierda
+sexcrandr.phone.right	Right	右側	Derecha
 composer.command.attachments	Remove attachments before running a command.	コマンドを実行する前に添付ファイルを削除してください。	Quita los archivos adjuntos antes de ejecutar un comando.
 settings.row.sandbox.by.project	Sandbox by project	プロジェクト別のサンドボックス	Sandbox por proyecto
 settings.row.what.the.sandbox.allows	What the sandbox allows	サンドボックスの許可内容	Qué permite el sandbox
