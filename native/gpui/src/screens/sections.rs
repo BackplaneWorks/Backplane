@@ -139,6 +139,8 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
         .children((!line).then_some(twisty))
         .child(if line { div().w(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(crate::screens::badge::mark_sized(light, p, super::siderow::FOCUS_BADGE)).into_any_element() } else { crate::screens::badge::mark(light, p) })
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(crate::streamer::project_shown(&string(p, "title"))))
+        // on one other machine alone (the hub's `mark`): which
+        .children(crate::screens::badge::machine_mark(light, &p["mark"], false, &format!("proj-{pid}")).map(|m| div().flex_shrink_0().group_hover(proj_group.clone(), |s| s.invisible()).child(m)))
         // what it waits on in the world, and when that asks ("Fab", "in 3d"; "due" in the waiting colour once it has)
         .children(life.wait.as_ref().map(|w| div().min_w_0().max_w(relative(0.5)).flex().items_center().gap(px(5.)).group_hover(proj_group.clone(), |s| s.invisible())
             .text_size(crate::scale::tpx(11.))

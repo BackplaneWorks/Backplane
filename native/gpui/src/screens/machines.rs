@@ -33,7 +33,10 @@ pub fn shown(chips: &[Chip], hub: &str) -> (String, bool) {
 pub fn narrow(sidebar_px: u32, text: f32) -> bool { (sidebar_px as f32) < 252. * text }
 
 /// Whether the closed control has room for "Offline" after a machine's whole name, beside New (the sizes `switcher` and `create_button` draw at).
-fn word_fits(label: &str, word: &str, sidebar_px: u32, text: f32) -> bool { label.chars().count() as f32 * 7.2 + word.chars().count() as f32 * 6.6 + 36. <= sidebar_px as f32 / text - 116. }
+fn word_fits(label: &str, word: &str, sidebar_px: u32, text: f32) -> bool { label.chars().count() as f32 * 7.2 + word.chars().count() as f32 * 6.6 + 49. <= sidebar_px as f32 / text - 116. }
+
+/// A machine that does not answer: a hollow square, so it is not told by colour alone.
+fn off_mark(light: bool) -> Div { div().flex_none().size(px(7.)).border_1().border_color(theme::color(light, "warn")) }
 
 /// Escape shuts the open switcher.
 pub fn escape(this: &mut Backplane, cx: &mut Context<Backplane>) -> bool {
@@ -61,6 +64,7 @@ pub fn switcher(this: &Backplane, cx: &mut Context<Backplane>, light: bool, ctl:
     let control = with_rect(div().id("hub-picker"), || /* i18n-ok: a ui: id the drivers read */ "ui:Machines".to_string()).max_w_full().h(crate::scale::tpx(24.)).px(px(6.)).flex().items_center().gap(px(6.)).cursor_pointer()
         .text_size(crate::scale::tpx(12.)).text_color(c("text")).when(open, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
         .when(!narrow && !off, |d| d.child(div().flex_none().child(crate::art::icon("laptop", 13., c(if away.is_some() { "accent" } else { "dim" })))))
+        .when(off, |d| d.child(off_mark(light)))
         .child(one().font_weight(FontWeight::MEDIUM).child(label))
         // offline in a word where there is room for it beside the name, else by the name's colour and the tip (the menu's row says the word)
         .when(said, |d| d.child(div().flex_none().text_size(crate::scale::tpx(11.)).text_color(c("warn")).child(offline.clone())))
@@ -70,13 +74,13 @@ pub fn switcher(this: &Backplane, cx: &mut Context<Backplane>, light: bool, ctl:
         .on_click(cx.listener(|this, _, _, cx| { if popover::just_shut(POPOVER_ID) { return } hubpick::act(this, Act::Menu, cx) }));
     let mut wrap = div().relative().flex_1().min_w_0().flex().child(control);
     if open {
-        let menu = menu(this, cx, light, &machines, &hubs, away.is_some(), ctl);
+        let menu = menu(this, cx, light, &machines, &hubs, ctl);
         wrap = wrap.child(div().absolute().left_0().top(crate::scale::tpx(27.)).child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(menu)).with_priority(3)));
     }
     wrap
 }
 
-fn menu(this: &Backplane, cx: &mut Context<Backplane>, light: bool, machines: &[Chip], hubs: &[hubs::Entry], elsewhere: bool, ctl: &mut Vec<CtlEntry>) -> impl IntoElement {
+fn menu(this: &Backplane, cx: &mut Context<Backplane>, light: bool, machines: &[Chip], hubs: &[hubs::Entry], ctl: &mut Vec<CtlEntry>) -> impl IntoElement {
     let c = |n: &str| theme::color(light, n);
     let head = |s: String| div().px(px(12.)).pt(px(8.)).pb(px(3.)).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(s);
     let rule = || div().my(px(4.)).h(px(1.)).bg(c("line"));
@@ -93,13 +97,13 @@ fn menu(this: &Backplane, cx: &mut Context<Backplane>, light: bool, machines: &[
             let all = m.value.is_empty();
             let v = m.value.clone();
             let label = if all { t("machines.switch.all") } else { m.label.clone() };
-            // the hub's machine is this computer unless the window is on another's hub
-            let note = if m.away { t("fleet.offline") } else if m.value == HERE && !elsewhere { t("gpui.this.computer") } else { String::new() };
+            let away = m.away;
+            let note = if away { t("fleet.offline") } else if m.value == HERE { t("machines.switch.this") } else { String::new() };
             /* i18n-ok: a ui: id the drivers press */ list = list.child(with_rect(row(format!("machine-{}", m.value), m.on), || format!("ui:machine:{}", m.label))
                 .when(m.away, |d| d.text_color(c("dim"))).when(m.on, |d| d.font_weight(FontWeight::MEDIUM))
                 .when(!all && m.hint != m.label && m.value != HERE, |d| d.tooltip(crate::keys::tip_raw(&m.value, "", light)))
                 .on_click(cx.listener(move |this, _, _, cx| { this.hub_menu = false; let _ = this.tx.try_send(Command::Action("side-machine".into(), v.clone())); cx.notify(); }))
-                .child(name(label)).when(!note.is_empty(), |d| d.child(word(note))));
+                .child(name(label)).when(away, |d| d.child(off_mark(light))).when(!note.is_empty(), |d| d.child(word(note).when(away, |d| d.text_color(c("warn"))))));
         }
         list = list.child(rule());
     }
@@ -109,17 +113,18 @@ fn menu(this: &Backplane, cx: &mut Context<Backplane>, light: bool, machines: &[
         for e in hubs {
             let on = e.on;
             let key = e.key.clone();
-            let mut r = row(format!("hub-row-{}", e.key), on).child(name(trs(&e.label)));
+            let group = SharedString::from(format!("hub-row-{}", e.key));
+            let mut r = row(format!("hub-row-{}", e.key), on).group(group.clone()).child(name(trs(&e.label)));
             if !e.in_use {
                 ctl.push(CtlEntry { id: format!("hub:use:{}", e.key), label: e.label.clone(), ctl: Ctl::Hub(Act::Use(e.key.clone())) });
                 r = r.on_click(cx.listener(move |this, _, _, cx| hubpick::act(this, Act::Use(key.clone()), cx)));
             }
-            // pressed once it asks ("Forget it"), again it forgets (Settings, Hubs has the same, but a device's person looks here first)
+            // under the pointer only, so it is not beside the row a person means to press; pressed once it asks ("Forget it"), again it forgets
             if e.can_forget {
                 let ask = this.screens.offers.forget_arm.as_deref() == Some(e.key.as_str());
                 let k = e.key.clone();
                 /* i18n-ok: drawn through trs */ let label = if ask { "Forget it" } else { "Forget" };
-                r = r.child(word(trs(label)).id(SharedString::from(format!("hub-forget-{}", e.key))).when(ask, |d| d.text_color(c("bad"))).hover(|s| s.text_color(c("text")))
+                r = r.child(word(trs(label)).id(SharedString::from(format!("hub-forget-{}", e.key))).when(ask, |d| d.text_color(c("bad"))).hover(|s| s.text_color(c("text"))).when(!ask, |d| d.invisible().group_hover(group, |s| s.visible()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if this.screens.offers.forget_arm.as_deref() == Some(k.as_str()) { this.screens.offers.forget_arm = None; this.hub_menu = false; hubpick::act(this, Act::Forget(k.clone()), cx) } else { this.screens.offers.forget_arm = Some(k.clone()); cx.notify() }

@@ -50,6 +50,9 @@ class SnapshotCacheTest {
                 sideTabsJson = JSONArray()
                     .put(JSONObject().put("id", "focus").put("title", "Focus").put("count", 2).put("open", true))
                     .put(JSONObject().put("id", "crew").put("title", "Crew").put("count", 1).put("open", true)),
+                machinesJson = JSONArray()
+                    .put(JSONObject().put("value", "").put("label", "All").put("on", true))
+                    .put(JSONObject().put("value", "alex-cloud-hub-2").put("label", "cloud-hub-2").put("away", true)),
                 homeJson = JSONObject().put("kind", "here").put("id", "m1").put("name", "desktop").put("online", true),
                 bots = listOf(DataClient.Bot(id = "b1", name = "Bub", thread = "t-bub", uber = true)),
                 rooms = listOf(DataClient.Room(id = "r1", name = "Design")),
@@ -74,6 +77,8 @@ class SnapshotCacheTest {
             assertEquals(1_800_000_000L, t.chipResetAt)
             assertEquals(2, t.pinOrder)
             assertEquals(2, DSideTab.list(loaded.sideTabsJson).size)
+            // the machine switcher keeps its rows: a hub that says "unchanged" sends none
+            assertEquals(listOf("All" to false, "cloud-hub-2" to true), parseChips(loaded.machinesJson).map { it.label to it.away })
             assertEquals("desktop", parseHome(loaded.homeJson)?.name)
             assertEquals("t-bub", loaded.bots.first().thread)
             assertEquals("thread", loaded.activeRoute.kind)

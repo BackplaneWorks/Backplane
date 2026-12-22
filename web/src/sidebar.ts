@@ -656,6 +656,14 @@ export function fleetLineText(f: FleetInfo | null | undefined): string | null {
   return text;
 }
 
+/** Each machine with its version, as the hub words it ("bot-home · 0.17.3 · update waiting"), and whether it is behind the newest. */
+export function fleetMachineLines(f: FleetInfo | null | undefined): { text: string; behind: boolean }[] {
+  return (f?.machines ?? []).flatMap((m) => {
+    const text = fleetLineText({ label_key: m.label_key ?? "", tone: "", args: [{ k: "machine", v: m.name }, { k: "version", v: m.version }] });
+    return text ? [{ text, behind: m.state === "older" }] : [];
+  });
+}
+
 /** Pure presentation state for the sidebar home status banner. */
 export function homeBannerState(home: HomeInfo | null): HomeBannerState | null {
   if (!home) return null;
@@ -905,7 +913,7 @@ export function statusPillOf(row: Pick<SectionThreadRow, "label" | "tone" | "wor
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-function makeSvgIcon(paths: string[], size = 14, className = ""): SVGSVGElement {
+export function makeSvgIcon(paths: string[], size = 14, className = ""): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("width", String(size));
@@ -1735,7 +1743,8 @@ export class SidebarView {
         st.className = `bp-crew-row-status bp-mood-tone-${mood.tone}`;
         st.textContent = mood.word;
 
-        row.append(cat, name, st);
+        const on = machineMark(bot.mark);
+        row.append(cat, name, st, ...(on ? [on] : []));
         row.addEventListener("click", () => this.cb.onSelectBot(bot));
         if (bot.delete && this.cb.onDeleteBot) {
           row.addEventListener("contextmenu", (ev) => {
@@ -3163,7 +3172,8 @@ export class SidebarView {
               rw.title = `${proj.running} running`;
               meta.appendChild(rw);
             }
-            const on = machineMark(proj.mark);
+            // (the open thread, listed under it, says it itself)
+            const on = selectedMeta?.mark && selectedMeta.project === rawThreadId(proj.id) && !proj.folded ? null : machineMark(proj.mark);
             if (on) meta.appendChild(on);
             if (proj.age && (proj.needsCount ?? 0) === 0 && (proj.running ?? 0) === 0) {
               const ageEl = document.createElement("span");

@@ -677,7 +677,8 @@ impl Backplane {
                     .children(crate::screens::badge::machine_mark(light, &t["mark"], false, &id)) // (another machine's thread: its name, dim; none for this machine's)
                     // under its project: the label before its age (both give their place to the hover actions under the pointer)
                     .children((labelled && !inbox).then(|| pill.clone_el()).flatten().map(|p| { let g = pin_group.clone(); div().flex_shrink_0().group_hover(g, |s| s.invisible()).child(p) }))
-                    .children((!inbox).then(|| { let g = pin_group.clone(); let want = if labelled { String::new() } else { string(t, "want") }; // a red row says what it wants where its age goes (0.14 Side.want, r01); the label says it now
+                    // (no room for all three in a narrow sidebar: the title keeps the age's place beside a machine's name)
+                    .children((!inbox && (t["mark"].is_null() || !string(t, "want").is_empty() || !crate::screens::machines::narrow(self.local.sidebar_px, crate::scale::s()))).then(|| { let g = pin_group.clone(); let want = if labelled { String::new() } else { string(t, "want") }; // a red row says what it wants where its age goes (0.14 Side.want, r01); the label says it now
                         if want.is_empty() { div().group_hover(g, |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(if kids > 0 && !under && string(t, "agents").is_empty() { format!("{kids}") } else { trs(&string(t, "ago")) }) }
                         else { div().group_hover(g, |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c(if want == "failed" { "dim" } else { "bad" })).child(trs(&want)) } }))
                     // (last, so it is drawn over the label and age it lies on)
@@ -2888,6 +2889,13 @@ pub(crate) fn fleet_line(f: &Value) -> Option<(String, bool)> {
     if !f.is_object() { return None; }
     Some((keyed_text(f)?, f["tone"] == "attention"))
 }
+/// Each machine with its version, as the hub words it ("bot-home · 0.17.3 · update waiting"), and whether it is behind the newest.
+pub(crate) fn fleet_machines(f: &Value) -> Vec<(String, bool)> {
+    f["machines"].as_array().into_iter().flatten().filter_map(|m| {
+        let line = keyed_text(&serde_json::json!({"label_key": m["label_key"], "args": [{"k": "machine", "v": m["name"]}, {"k": "version", "v": m["version"]}]}))?;
+        Some((line, m["state"] == "older"))
+    }).collect()
+}
 /// Whether the hub offers this action on the presence now (`allowed_actions`): the client draws what is offered and decides nothing.
 pub(crate) fn presence_offers(p: &Value, id: &str) -> bool { p["allowed_actions"].as_array().into_iter().flatten().any(|a| a["id"] == id) }
 
@@ -2994,6 +3002,9 @@ mod home_tests {
     fn fleet_line_says_the_hubs_key_and_nothing_for_one_machine_or_a_line_with_a_hole() {
         use super::fleet_line;
         assert_eq!(fleet_line(&Value::Null), None, "one machine: the hub sends none, and no bar is drawn");
+        let m = |n: &str, v: &str, s: &str| json!({"name": n, "version": v, "state": s, "label_key": format!("fleet.machine.{s}")});
+        /* i18n-ok: test */ assert_eq!(super::fleet_machines(&json!({"machines": [m("alex-mac", "0.16.3", "older"), m("desk", "0.16.4", "current"), m("win01", "0.16.4", "away")]})),
+            [("alex-mac \u{b7} 0.16.3 \u{b7} update waiting".to_string(), true), ("desk \u{b7} 0.16.4".into(), false), ("win01 \u{b7} 0.16.4 \u{b7} off".into(), false)], "every machine's version is said");
         let calm = json!({"label_key":"fleet.current","tone":"neutral","calm":true,"args":[{"k":"current","v":2},{"k":"total","v":2},{"k":"version","v":"0.16.4"}]});
         /* i18n-ok: test */ assert_eq!(fleet_line(&calm), Some(("2 of 2 machines on 0.16.4".into(), false)), "Settings says the calm count too");
         let f = json!({"label_key":"fleet.rolling","tone":"neutral","args":[{"k":"current","v":2},{"k":"total","v":3},{"k":"version","v":"0.18.2"},{"k":"next","v":"Laptop"}]});

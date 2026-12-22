@@ -300,6 +300,7 @@ object DataClient {
     private var sectionsJson: JSONArray? = null
     private var groupsToJson: JSONArray? = null
     private var sideTabsJson: JSONArray? = null
+    private var machinesJson: JSONArray? = null
     private var homeJson: JSONObject? = null
     private var presenceJson: JSONObject? = null
     private var fleetJson: JSONObject? = null
@@ -313,6 +314,7 @@ object DataClient {
         Swarms.reset(); restarting = null; hubBack = null; notice = HubNotice(); star = null; telemetryNotice = null; noProvider = null; migrating = null; migrateOpen = false
         projects = emptyList(); threads = emptyList(); entries = emptyMap(); older = emptyMap(); listsLoaded = false; open = null
         sections = emptyList(); groupsTo = emptyList(); sideTabs = emptyList(); sectionsJson = null; groupsToJson = null; sideTabsJson = null
+        chips = emptyList(); machine = ""; machinesJson = null // another hub's machines
         homeJson = null; presenceJson = null; fleetJson = null; features = emptySet(); bots = emptyList(); rooms = emptyList()
         needsSoundTracker.reset()
         home = null; presence = null; fleet = null
@@ -773,7 +775,7 @@ object DataClient {
                 threads = byId.values.sortedByDescending { it.updatedAt }
             }
             if (removedThreads.isNotEmpty()) deletedThreads.addAll(removedThreads)
-            r.optJSONObject("sections")?.let { s ->
+            if (machine.isEmpty()) r.optJSONObject("sections")?.let { s -> // (not when a machine was picked meanwhile)
                 sectionsJson = s.optJSONArray("sections")
                 groupsToJson = s.optJSONArray("groupsTo")
                 sideTabsJson = s.optJSONArray("tabs") ?: s.optJSONArray("sideTabs")
@@ -781,12 +783,13 @@ object DataClient {
                 observeNeedsSound(sections)
                 groupsTo = DSection.groups(groupsToJson)
                 sideTabs = DSideTab.list(sideTabsJson)
+                chipsOf(s)
             } ?: r.optJSONArray("sections")?.let { a ->
                 sectionsJson = a
                 sections = DSection.list(a)
                 observeNeedsSound(sections)
             }
-            r.optJSONObject("h")?.let { h ->
+            if (machine.isEmpty()) r.optJSONObject("h")?.let { h ->
                 val next = HashMap<String, String>()
                 h.keys().forEach { k -> next[k] = h.optString(k) }
                 shellHashes = next
@@ -891,7 +894,10 @@ object DataClient {
     suspend fun loadSections() {
         if (!has("sections")) return
         if (sectionsOpen.isEmpty()) sectionsOpen = prefs().getStringSet("sections.open", emptySet())?.toSet() ?: emptySet()
+        val asked = machine
         val r = runCatching { call("sidebar.sections", machineQ(JSONObject().put("open", openArr()))) }.getOrNull() ?: return
+        if (asked != machine) return // another machine was picked meanwhile: its own read is on the way
+        chipsOf(r)
         sectionsJson = r.optJSONArray("sections"); groupsToJson = r.optJSONArray("groupsTo")
         sideTabsJson = r.optJSONArray("tabs") ?: r.optJSONArray("sideTabs")
         sections = DSection.list(sectionsJson); groupsTo = DSection.groups(groupsToJson)
@@ -1040,9 +1046,15 @@ object DataClient {
     /** The machine switcher (docs/PHONE-DATA.md, Your machines): the chips the hub sends with the lists (none with no linked machine), and the one in force. */
     var chips by mutableStateOf<List<DChip>>(emptyList()); private set
     var machine by mutableStateOf(""); private set
-    fun pickMachine(v: String) { if (v == machine) return; machine = v; needsSoundTracker.reset(); scope.launch { refresh() } }
+    fun pickMachine(v: String) { if (v == machine) return; machine = v; forgetShell(); needsSoundTracker.reset(); scope.launch { refresh() } }
     private fun machineQ(q: JSONObject) = q.also { if (machine.isNotEmpty()) it.put("machine", machine) }
-    private fun chipsOf(r: JSONObject) { if (r.has("machines")) { chips = parseChips(r.optJSONArray("machines")); chips.firstOrNull { it.on }?.let { if (it.value != machine) machine = it.value } } }
+    /** The lists kept are one machine's now, or no longer: the next `shell.sync` must not say this phone holds every machine's. */
+    private fun forgetShell() { shellHashes.clear(); shellSeq = 0L }
+    private fun chipsOf(r: JSONObject) {
+        val a = r.optJSONArray("machines") ?: return
+        machinesJson = a; chips = parseChips(a)
+        chips.firstOrNull { it.on }?.let { if (it.value != machine) { machine = it.value; forgetShell() } }
+    }
     private suspend fun loadProjects(g: Int) {
         val r = call("projects.list", machineQ(JSONObject().put("limit", 100))); if (g != gen) return; chipsOf(r)
         projects = parseProjects(r.optJSONArray("projects")).sortedByDescending { it.updatedAt }; listsLoaded = true; save()
@@ -2392,6 +2404,9 @@ object DataClient {
             bots = snap.bots
             rooms = snap.rooms
             shellHashes = HashMap(snap.shellHashes)
+            // the pick is not kept: every machine again. A snapshot from before the machines were kept asks for the sections once more
+            machinesJson = snap.machinesJson
+            if (snap.machinesJson != null) chips = parseChips(snap.machinesJson).map { it.copy(on = it.value.isEmpty()) } else shellHashes.remove("@sections")
             activeRoute = snap.activeRoute
             scrollAnchors.clear(); scrollAnchors.putAll(snap.scrollAnchors)
             listsLoaded = threads.isNotEmpty() || projects.isNotEmpty() || sectionsJson != null || bots.isNotEmpty()
@@ -2470,6 +2485,7 @@ object DataClient {
                 h.keys().forEach { k -> next[k] = h.optString(k) }
                 val cp = c.optJSONArray("projects")
                 if (cp != null && (0 until cp.length()).any { cp.optJSONObject(it)?.has("key") == false }) next.keys.removeAll { it.startsWith("p:") }
+                next.remove("@sections") // it kept no machines
                 shellHashes = next
             }
             listsLoaded = threads.isNotEmpty() || projects.isNotEmpty() || sections.isNotEmpty()
@@ -2489,6 +2505,7 @@ object DataClient {
         sectionsJson = sectionsJson,
         groupsToJson = groupsToJson,
         sideTabsJson = sideTabsJson,
+        machinesJson = machinesJson,
         homeJson = homeJson,
         presenceJson = presenceJson,
         fleetJson = fleetJson,

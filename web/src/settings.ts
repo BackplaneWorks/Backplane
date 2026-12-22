@@ -50,7 +50,7 @@ import {
   renderSilentAutoUpdateSection,
   type FleetUpdateSnapshot,
 } from "./fleet-update";
-import { fleetLineText } from "./sidebar";
+import { fleetLineText, fleetMachineLines } from "./sidebar";
 import type { FleetInfo, HomeInfo } from "./ws";
 import { AccountsPanel } from "./accounts";
 import type { ActParams } from "./accounts-model";
@@ -1164,6 +1164,12 @@ export class SettingsModal {
         // which machines are on which version, in one line
         const versions = fleetLineText(this.cb.onGetFleet?.());
         if (versions) frag.append(mkEl("div", "bp-fleet-line" + (this.cb.onGetFleet?.()?.tone === "attention" ? " bp-warn" : ""), versions, "fleet-line"));
+        const each = fleetMachineLines(this.cb.onGetFleet?.());
+        if (each.length > 0) {
+          const list = mkEl("div", "bp-fleet-machines", undefined, "fleet-machines");
+          for (const m of each) list.append(mkEl("div", m.behind ? "bp-warn" : undefined, m.text));
+          frag.append(list);
+        }
         frag.append(
           renderFleetUpdateCard(this.fleetUpdate, this.fleetOptimistic, {
             onStart: (machines, providers, retryFailed) => { void this.startFleetUpdate(machines, providers, retryFailed); },

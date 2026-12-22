@@ -125,14 +125,15 @@ struct DGroupTo: Codable, Equatable { var value: String; var label: String
 struct DProjectPage: Decodable, Equatable { var key: String; var sections: [DSection]
     enum CodingKeys: String, CodingKey { case key, sections }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); key = c.str(.key); sections = (try? c.decode([DSection].self, forKey: .sections)) ?? [] } }
-struct DSections: Decodable { var sections: [DSection]; var groupsTo: [DGroupTo]; var tabs: [DSideTab]; var page: DProjectPage?
-    enum CodingKeys: String, CodingKey { case sections, groupsTo, tabs, sideTabs, page }
+struct DSections: Decodable { var sections: [DSection]; var groupsTo: [DGroupTo]; var tabs: [DSideTab]; var page: DProjectPage?; var machines: [DChip]?
+    enum CodingKeys: String, CodingKey { case sections, groupsTo, tabs, sideTabs, page, machines }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         sections = (try? c.decode([DSection].self, forKey: .sections)) ?? []
         groupsTo = (try? c.decode([DGroupTo].self, forKey: .groupsTo)) ?? []
         tabs = (try? c.decode([DSideTab].self, forKey: .tabs)) ?? (try? c.decode([DSideTab].self, forKey: .sideTabs)) ?? []
         page = try? c.decode(DProjectPage.self, forKey: .page)
+        machines = try? c.decode([DChip].self, forKey: .machines)
     }
 }
 // (here, beside DSections: DataModels.swift is compiled without this file by the wire test, scripts/mobile/ios-unit-tests.sh)
@@ -616,6 +617,8 @@ struct DataSectionProject: View {
             Text(r.title).dui(15, weight: tall ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
             if r.dots.count > 1 { HStack(spacing: 3) { ForEach(Array(r.dots.enumerated()), id: \.offset) { _, d in Circle().fill(d.dim ? BackplaneDesign.faint : (d.here ? BackplaneDesign.accent : BackplaneDesign.dim)).frame(width: 5, height: 5) } }.accessibilityHidden(true) }
             Spacer(minLength: 0)
+            // the other machine it lives on, by the hub's mark (none when its threads below say it)
+            if let m = r.mark { Text(dAway(m.short, m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize().accessibilityIdentifier("data.section.machine." + r.key) }
             if r.needsCount > 0 {
                 HStack(spacing: 4) {
                     Circle().fill(BackplaneDesign.bad).frame(width: 6, height: 6)

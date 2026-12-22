@@ -576,9 +576,17 @@ impl Mirrors {
     /// The marker of a shown machine, by its name (`mark_of`), labelled among all of them (`labels`).
     pub fn mark(&self, machine: &str) -> Value {
         let names = self.names();
+        self.mark_in(machine, &names, &self.labels_with(&names))
+    }
+    fn mark_in(&self, machine: &str, names: &[(String, String)], labels: &HashMap<String, String>) -> Value {
         let away = names.iter().any(|(l, n)| n == machine && self.away.read().unwrap().contains(l));
-        let labels = self.labels_with(&names);
         match labels.get(machine) { Some(short) => mark_as(machine, short, away), None => mark_of(machine, away) }
+    }
+    /// `mark` of each of these machines, by name, from one reading of the fleet.
+    pub fn marks<'a>(&self, machines: impl IntoIterator<Item = &'a str>) -> HashMap<String, Value> {
+        let names = self.names();
+        let labels = self.labels_with(&names);
+        machines.into_iter().map(|n| (n.to_string(), self.mark_in(n, &names, &labels))).collect()
     }
     /// What each machine is called where room is short (`machine_label`): this one, the shown linked ones and those only the registry knows, so
     /// a machine reads the same in the switcher, on a row and in a menu.
@@ -819,6 +827,7 @@ mod origin_tests {
         m.set_names(Arc::new(|| vec![("L".into(), "alex-cloud-hub".into()), ("M".into(), "alex-cloud-hub-2".into()), ("N".into(), "bot-home".into())]));
         m.set_away("M", true);
         assert_eq!(m.mark("alex-cloud-hub"), serde_json::json!({"name":"alex-cloud-hub","short":"cloud-hub","away":false,"label":"on cloud-hub","runs":"runs on cloud-hub"}));
+        assert_eq!(m.marks(["alex-cloud-hub", "alex-cloud-hub-2"]), ["alex-cloud-hub", "alex-cloud-hub-2"].map(|n| (n.to_string(), m.mark(n))).into());
         assert_eq!((m.mark("alex-cloud-hub-2")["short"].clone(), m.mark("alex-cloud-hub-2")["away"].clone()), ("cloud-hub-2".into(), true.into()));
         // a project on both, one of them away: its chips read as the marks do
         let mut st = [crate::state::State::new(), crate::state::State::new()];

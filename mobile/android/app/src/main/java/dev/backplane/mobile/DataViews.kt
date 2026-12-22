@@ -1225,7 +1225,11 @@ private fun MachineItems(dismiss: () -> Unit) {
             { dismiss(); DataClient.pickMachine(c.value) },
             Modifier.testTag("home.machine.${c.value.ifEmpty { "all" }}"),
             leadingIcon = { if (c.on) Icon(Icons.Default.Check, null, tint = dcs.primary, modifier = Modifier.size(16.dp)) else Spacer(Modifier.size(16.dp)) },
-            trailingIcon = { if (c.away) DMono(Msg.fleet_offline, dfaint, 11) else if (c.value == "@here") DMono(Msg.machines_switch_this, dfaint, 11) },
+            trailingIcon = {
+                // a hollow square with the word: not told by colour alone
+                if (c.away) Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(7.dp).border(1.dp, dwarn)); Spacer(Modifier.width(6.dp)); DMono(Msg.fleet_offline, dwarn, 11) }
+                else if (c.value == "@here") DMono(Msg.machines_switch_this, dfaint, 11)
+            },
         )
     }
     DLine()

@@ -272,7 +272,10 @@ function mountApp(): void {
   menuButton.setAttribute("data-testid", "create-menu");
   menuButton.setAttribute("aria-haspopup", "menu");
   const menuLabel = document.createElement("span");
-  menuButton.append("+", menuLabel, "⌄");
+  const menuPlus = document.createElement("i");
+  menuPlus.className = "bp-app-plus";
+  menuPlus.textContent = "+";
+  menuButton.append(menuPlus, menuLabel, "⌄");
   const menu = document.createElement("div");
   menu.popover = "auto";
   menu.className = "bp-app-menu";
