@@ -2949,7 +2949,15 @@ fn jump_with_inner<'a>(st: &'a State, rows: &'a [MergedProject<'a>], c: &Ctx, pr
         // Pass 2: only if rank-3 slots remain (`top_cands.len() < JUMP`), scan non-special threads
         // in descending `max_activity` project order so `cutoff_activity` rises immediately and
         // remaining older projects break in O(1); then scan ended swarms (only projects that have them).
-        if top_cands.len() < JUMP {
+        let need3 = JUMP.saturating_sub(top_cands.len());
+        if need3 > 0 {
+            if r3_cands.len() > need3 {
+                r3_cands.select_nth_unstable_by(need3 - 1, cmp);
+                cutoff_activity = r3_cands[need3 - 1].activity;
+                r3_cands.truncate(need3);
+            } else if r3_cands.len() == need3 && cutoff_activity == 0 {
+                cutoff_activity = r3_cands.iter().map(|c| c.activity).min().unwrap_or(0);
+            }
             let mut proj_order: Vec<usize> = (0..rows.len()).filter(|&pi| !ov.contains_key(&pi) && ff[pi].max_activity >= cutoff_activity).collect();
             proj_order.sort_unstable_by(|&a, &b| ff[b].max_activity.cmp(&ff[a].max_activity));
             for pi in proj_order {

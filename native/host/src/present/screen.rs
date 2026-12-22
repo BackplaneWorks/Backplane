@@ -1144,7 +1144,7 @@ impl Recent {
         }
         let roots_due = crate::mirror::roots_cache_due();
         let hw_due = super::sections::hardware_cache_due();
-        if let Some((missing_roots, missing_hw, all_roots, missing_skill_cwd)) = policies.with_state(|st| {
+        if let Some((missing_roots, missing_hw, all_roots, missing_skill_cwd, missing_viewer_root)) = policies.with_state(|st| {
             let missing = crate::mirror::missing_project_roots(
                 st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
             );
@@ -1160,8 +1160,17 @@ impl Recent {
                 let cwd = crate::session::composer::mention::thread_skill_facts(st, th).0;
                 (!cwd.is_empty() && !crate::agents::skills::popup_index_cached(&cwd)).then_some(cwd)
             });
-            (missing, missing_hw, all, missing_skill_cwd)
+            let missing_viewer_root = viewed_thread
+                .filter(|th| !th.contains('~'))
+                .and_then(|th| {
+                    let root = super::viewer::root_of(st, th);
+                    (!root.is_empty() && !super::viewer::root_scan_cached(&root)).then_some(root)
+                });
+            (missing, missing_hw, all, missing_skill_cwd, missing_viewer_root)
         }) {
+            if let Some(root) = missing_viewer_root {
+                super::viewer::warm_root_scan_async_then(root, bump_on_warm.clone());
+            }
             if let Some(cwd) = missing_skill_cwd {
                 crate::agents::skills::warm_popup_index_then(cwd, bump_on_warm.clone());
             }
@@ -1187,7 +1196,9 @@ impl Recent {
         let _nb_roots = crate::mirror::NonblockingRootsGuard::enter();
         let _nb_hw = super::sections::NonblockingHwGuard::enter();
         let _nb_skills = crate::agents::skills::NonblockingSkillsGuard::enter();
-        let _nb_link = crate::files::share::NonblockingLinkableGuard::enter_with(Arc::new(bump_on_warm));
+        let bump_arc: Arc<dyn Fn() + Send + Sync> = Arc::new(bump_on_warm);
+        let _nb_root_scan = super::viewer::NonblockingRootScanGuard::enter_with(Arc::clone(&bump_arc));
+        let _nb_link = crate::files::share::NonblockingLinkableGuard::enter_with(bump_arc);
         match policies.with_state(|st|m.shown(|far| {
             let reg = crate::net::registry::cached_arc();
             let join_key = JoinKey::of(st, far, m, &reg);

@@ -89,9 +89,12 @@ impl Reader<'_> {
                 .filter_map(|p| self.leaves.get(p.1 as usize).map(|l| l.seq as usize - 1))
                 .collect();
             if let Ok(lines) = self.store.get_many(&idxs) {
-                self.raw_msgs
-                    .borrow_mut()
-                    .extend(idxs.into_iter().map(|i| i + 1).zip(lines));
+                let mut pm = self.parsed_msgs.borrow_mut();
+                for (idx, line) in idxs.into_iter().zip(lines) {
+                    if let Some(parsed) = super::message_of(&line) {
+                        pm.insert(idx + 1, std::sync::Arc::new(parsed));
+                    }
+                }
             }
         }
     }

@@ -123,26 +123,43 @@ pub fn of_thread_ref(st: &State, id: &str, t: &Thread) -> u8 {
 /// Signal.index: every thread's signal. Own values first, then bits flow from children (delegated tasks, launches) to their parents.
 pub fn index(st: &State) -> HashMap<String, u8> {
     let mut ids: Vec<&String> = st.threads.keys().collect(); ids.sort();
-    let mut m: HashMap<String, u8> = HashMap::with_capacity(ids.len()); let mut key = String::new();
+    let mut m: HashMap<String, u8> = HashMap::with_capacity(ids.len());
     for id in &ids { m.insert((*id).clone(), own_pebble(st, id, &st.threads[*id])); }
     // edges child -> parents (newest edge first, as Signal.edge prepends)
-    let mut parents: HashMap<String, Vec<String>> = HashMap::new();
-    let mut tasks: Vec<_> = st.tasks.values().collect(); tasks.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    for (p, c, term, _) in tasks { if !*term && m.contains_key(c) && m.contains_key(p) { parents.entry(c.clone()).or_default().insert(0, p.clone()); } }
+    let mut parents: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut tasks: Vec<_> = st.tasks.values().filter(|t| !t.2).collect();
+    tasks.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    for (p, c, _, _) in tasks {
+        if st.threads.contains_key(c.as_str()) && st.threads.contains_key(p.as_str()) {
+            parents.entry(c.as_str()).or_default().insert(0, p.as_str());
+        }
+    }
     let is_bot = |id: &str| st.bot_threads_has(id) || st.bots_nav.values().any(|b| b.thread == id);
-    for id in &ids { let by = setting_in(st, &mut key, "launch.", id); let by = by.get(1..).unwrap_or(""); if !by.is_empty() && m.contains_key(by) && !is_bot(by) { parents.entry((*id).clone()).or_default().insert(0, by.to_string()); } }
+    for (k, v) in st.settings_prefix("launch.") {
+        let Some(id) = k.strip_prefix("launch.") else { continue };
+        let by = v.get(1..).unwrap_or("");
+        if !by.is_empty() && st.threads.contains_key(id) && st.threads.contains_key(by) && !is_bot(by) {
+            parents.entry(id).or_default().insert(0, by);
+        }
+    }
     // drain: each node can acquire each of two bits once, so three visits per node suffice (the fuel also stops malformed cycles)
-    // (only a thread with parents can pass anything on, and the queue holds names, not copies: most homes have a thousand threads and a handful of edges)
-    let mut queue: VecDeque<&str> = ids.iter().map(|s| s.as_str()).collect();
-    let mut fuel = 3 * ids.len();
-    while fuel > 0 {
-        let Some(id) = queue.pop_front() else { break };
-        fuel -= 1;
-        let Some(ps) = parents.get(id) else { continue };
-        let b = bits(m[id]);
-        for p in ps {
-            let old = m.get(p).copied().unwrap_or(0); let value = merge(old, b);
-            if bits(old) != value { if let Some(v) = m.get_mut(p) { *v = value; } else { m.insert(p.clone(), value); } queue.push_front(p.as_str()); }
+    // Only seed nodes that actually have parents to propagate to.
+    if !parents.is_empty() {
+        let mut queue: VecDeque<&str> = ids.iter().map(|s| s.as_str()).filter(|id| parents.contains_key(id)).collect();
+        let mut fuel = 3 * ids.len();
+        while fuel > 0 {
+            let Some(id) = queue.pop_front() else { break };
+            fuel -= 1;
+            let Some(ps) = parents.get(id) else { continue };
+            let b = bits(m[id]);
+            if b == 0 { continue }
+            for &p in ps {
+                let old = m.get(p).copied().unwrap_or(0); let value = merge(old, b);
+                if bits(old) != value {
+                    if let Some(v) = m.get_mut(p) { *v = value; } else { m.insert(p.to_string(), value); }
+                    if parents.contains_key(p) { queue.push_front(p); }
+                }
+            }
         }
     }
     // Signal.waits: active (1) with its own turn not running waits (6) on the work it started or its children's

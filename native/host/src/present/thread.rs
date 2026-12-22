@@ -244,10 +244,10 @@ pub(crate) fn shown_name(k: &str) -> String { if todo(k) { "To-do".into() } else
 mod activity;
 
 /// A thought ends the previous running call. Steps and steers remain separate counts.
-fn summary(run: &[Ent], live: bool) -> activity::Summary {
+fn summary_refs(run: &[&Ent], live: bool) -> activity::Summary {
     let mut result = activity::Summary::default();
-    let mut current = None;
-    for e in run {
+    let mut current: Option<&Ent> = None;
+    for &e in run {
         match e.role.as_str() {
             THINK => { result.thinking = true; current = None; }
             "tool" => {
@@ -268,7 +268,7 @@ fn summary(run: &[Ent], live: bool) -> activity::Summary {
 }
 
 #[cfg(test)]
-fn label(run: &[Ent], live: bool) -> String { summary(run, live).label() }
+fn label(run: &[Ent], live: bool) -> String { let refs: Vec<&Ent> = run.iter().collect(); summary_refs(&refs, live).label() }
 
 fn is_step(e: &Ent) -> bool { !e.msg && e.role == "step" }
 /// Step.base: the design as it was before the edits (a thread's first step taken at a turn's start, or an older record that says only that it is first) is no change
@@ -538,8 +538,12 @@ pub fn hidden(bot: bool, id: &str, role: &str, text: &str) -> bool { agent_only(
 fn hub_note(e: &Ent) -> bool { e.msg && e.role == "assistant" && e.id.starts_with("o:") }
 fn blank(e: &Ent) -> bool { e.msg && ((e.role == "assistant" && white(&e.text)) || agent_only(&e.role, &e.text)) }
 /// Fold.shown: blank messages left out, an error row an API error reply already says, and the restart row its continue message stands for
+#[cfg(test)]
 fn fold_shown(es: &[Ent]) -> Vec<Ent> {
-    let (mut out, mut p, mut noise) = (Vec::new(), String::new(), Noise::default());
+    fold_shown_refs(es).into_iter().cloned().collect()
+}
+fn fold_shown_refs<'a>(es: &'a [Ent]) -> Vec<&'a Ent> {
+    let (mut out, mut p, mut noise) = (Vec::with_capacity(es.len()), String::new(), Noise::default());
     for e in es {
         // A review card already contains its comments. Their hidden rows
         // cannot separate two otherwise adjacent activities.
@@ -548,7 +552,7 @@ fn fold_shown(es: &[Ent]) -> Vec<Ent> {
         if !noise.shown(e.msg, &e.role, &e.akind, &e.text) { continue } // routine bookkeeping, a repeated warning (`Noise`)
         let dup = !e.msg && ((e.akind == "restart" && e.text == "Continuing after the restart" && p.starts_with(CARRY))
             || (api_err(&p) && e.role == "error" && e.akind == "result" && (e.text.trim().is_empty() || e.text.trim() == p.trim())));
-        if !(b || dup) { out.push(e.clone()) }
+        if !(b || dup) { out.push(e) }
         p = if b { p } else if e.msg && e.role == "assistant" { if api_err(&e.text) { e.text.clone() } else { String::new() } } else if e.msg && e.role == "user" { if e.text.starts_with(CARRY) { e.text.clone() } else { String::new() } } else { String::new() };
     }
     out
@@ -607,13 +611,13 @@ fn entries_w_with_blocks(es: &[Ent], boundary: Option<&str>, running: bool, wait
     dedup_ids(&mut seen);
     let es = seen.as_slice();
     let restore = restore_points(es.iter().map(|e| (e.id.as_str(), e.msg, e.role.as_str(), e.akind.as_str(), e.text.as_str())));
-    let vis: Vec<Ent> = fold_shown(es);
+    let vis: Vec<&Ent> = fold_shown_refs(es);
     let now = now_ms / 1000;
     // Stamp.ends over the page, oldest first in, walked newest first
     // a note Backplane posts in a buy thread (its order's progress: Paid, Ordered, Shipped) is no reply of the agent's: it ends no turn and says only its time
     let sx: Vec<stamp::E> = vis.iter().map(|e| if e.msg && (e.role == "user" || e.role == "system") { stamp::E::User { id: e.id.clone(), at: e.at } } else if e.msg && !hub_note(e) { stamp::E::Assistant { id: e.id.clone(), at: e.at } } else { stamp::E::Other }).collect();
     let ends: HashMap<String, u64> = stamp::ends(&sx, running);
-    let stops = stops(&vis, running, end, marks);
+    let stops = stops_refs(&vis, running, end, marks);
     // Stamp.waits.last: the newest reply, when it ends the last turn and the thread waits on its work
     let waits: Option<String> = if waiting && !running { vis.iter().rev().find(|e| e.msg && !hub_note(e)).filter(|e| e.role == "assistant" && stops.get(&e.id).copied().unwrap_or(0) == 0 && ends.contains_key(&e.id)).map(|e| e.id.clone()) } else { None };
     // Mob.imgs.seen: the images of the newest 30 replies are found
@@ -621,21 +625,21 @@ fn entries_w_with_blocks(es: &[Ent], boundary: Option<&str>, running: bool, wait
     let mut out = Vec::new(); let mut i = 0;
     let mut prior_open = false;
     while i < vis.len() {
-        let e = &vis[i];
+        let e = vis[i];
         if tool(e) {
-            let mut j = i + 1; while j < vis.len() && tool(&vis[j]) && boundary != Some(vis[j].id.as_str()) { j += 1 }
+            let mut j = i + 1; while j < vis.len() && tool(vis[j]) && boundary != Some(vis[j].id.as_str()) { j += 1 }
             // the turn's newest run is live while the turn runs, follow-ups the person sent after it notwithstanding
             let run = &vis[i..j]; let live = running && vis[j..].iter().all(|e| e.msg && e.role == "user"); let id = &run[0].id;
             // The window keeps block anchors for paging. A new block at the
             // streaming tail inherits the open state of the preceding block.
-            let continuation = i > 0 && tool(&vis[i - 1]);
+            let continuation = i > 0 && tool(vis[i - 1]);
             let o = open(id) || (continuation && prior_open);
             prior_open = o;
-            let counts = summary(run, live);
+            let counts = summary_refs(run, live);
             let mut head = json!({"id": format!("fold:{id}"), "kind": "fold", "text": counts.label(), "open": o, "live": live, "value": format!("{}{}", if o { "0" } else { "1" }, id)});
             // Only edge runs or a run split by the block boundary can meet
             // more activity when GPUI lays a new page over the rows it holds.
-            if i == 0 || j == vis.len() || continuation || tool(&vis[j]) { head["activity"] = json!(counts) }
+            if i == 0 || j == vis.len() || continuation || tool(vis[j]) { head["activity"] = json!(counts) }
             out.push(head);
             if o {
                 for (k, r) in run.iter().enumerate() {
@@ -726,15 +730,15 @@ fn entries_w_with_blocks(es: &[Ent], boundary: Option<&str>, running: bool, wait
 
 /// Stamp.stops + Stamp.ended.last: the turns' last replies that were stopped (1) or failed (3): by the marks the hub set on the person's message, and
 /// the thread's current turn when it ended that way (`end`: 1 stopped, 3 failed; 0 while it runs)
-fn stops(es: &[Ent], running: bool, end: u8, marks: &dyn Fn(&str) -> u8) -> HashMap<String, u8> {
+fn stops_refs(es: &[&Ent], running: bool, end: u8, marks: &dyn Fn(&str) -> u8) -> HashMap<String, u8> {
     let (mut open, mut held, mut m) = (!running, String::new(), HashMap::new());
-    for e in es.iter().rev() {
+    for &e in es.iter().rev() {
         if !e.msg { continue }
         if e.role == "user" { let k = marks(&e.id); if k > 0 && !held.is_empty() { m.insert(held.clone(), k); } open = true; held.clear(); }
         else if e.role == "assistant" { let a = e.id.ends_with(":before"); if !a && open { held = e.id.clone(); } open = open && a; }
     }
     // Stamp.last.go: the newest message, when it is a reply
-    let last = es.iter().rev().find(|e| e.msg && !hub_note(e)).filter(|e| e.role == "assistant").map(|e| e.id.clone());
+    let last = es.iter().rev().copied().find(|e| e.msg && !hub_note(e)).filter(|e| e.role == "assistant").map(|e| e.id.clone());
     let kind = if running { 0 } else { end };
     if let (true, Some(id)) = (kind > 0, last) { m.insert(id, kind); }
     m
@@ -1457,8 +1461,8 @@ struct ProcessedBlocksKey {
     rel_roots_h: u64,
 }
 
-const PROCESSED_HOT_CAP: usize = 128;
-const PROCESSED_HOT_BYTES: usize = 2 << 20;
+const PROCESSED_HOT_CAP: usize = 512;
+const PROCESSED_HOT_BYTES: usize = 8 << 20;
 const PROCESSED_HOT_ITEM_MAX: usize = 512 << 10;
 
 #[derive(Default)]
@@ -1468,7 +1472,7 @@ struct ProcessedBlocksCache {
     /// `TimelineCache` misses. Validated by `md::links::rel_cache_version()` instead of 30 s hard TTL.
     hot: crate::retained::Cache<ProcessedBlocksKey, (std::sync::Arc<Vec<Value>>, Option<u64>, std::sync::Arc<[String]>), PROCESSED_HOT_CAP, PROCESSED_HOT_BYTES>,
     /// Compact cold byte tier kept across idle trims.
-    cold: crate::retained::Cache<ProcessedBlocksKey, (std::sync::Arc<[u8]>, Option<u64>, std::sync::Arc<[String]>), 512, { 512 << 10 }>,
+    cold: crate::retained::Cache<ProcessedBlocksKey, (std::sync::Arc<[u8]>, Option<u64>, std::sync::Arc<[String]>), 1024, { 4 << 20 }>,
 }
 
 impl ProcessedBlocksCache {
@@ -3711,6 +3715,71 @@ let rv = incoming_info("m9", "user", "please look\n\n**Code review** · 2 commen
         println!(
             "BENCH_TIMELINE_REL_TTL (32 msgs w/ file links): before_evict={old_us:.1}us -> after_hit_poke={new_us:.1}us ({:.1}x)",
             old_us / new_us.max(0.01)
+        );
+    }
+
+    #[test]
+    fn processed_blocks_expanded_hot_cache_avoids_thrashing_on_streaming_misses_bench() {
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/no-repo","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-stream","project":"p1","title":"Stream","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}));
+
+        // Build 32 rich assistant messages (~200+ KB of JSON blocks per page, mimicking active multi-tab load
+        // that previously overflowed the 128-entry / 2 MiB hot cache and 512 KiB cold cache).
+        let mut rows = Vec::with_capacity(34);
+        for i in (1..=32u64).rev() {
+            let mut body = format!("## Analysis step {i}\n\n");
+            for j in 0..12 {
+                body.push_str(&format!("- Item `{i}.{j}`: verified **invariant** with value `0x{:08x}` and summary text for step {i}.\n", i * 100 + j));
+            }
+            body.push_str("\n```rust\nfn check(x: u64) -> u64 { x.wrapping_mul(31) ^ 0xdead_beef }\n```\n");
+            rows.push(json!([i.to_string(), i.to_string(), format!("m{i}"), "t-stream", "", "msg", "assistant", "", body, (1000 + i * 10).to_string()]));
+        }
+        let session = json!({"sel":"t-stream","drafts":{},"info":{},"folds":{}});
+        let hub_info = json!({"models":"{}"});
+        let params_base = json!({"page":{"thread":"t-stream","rows":rows,"pageSize":32},"now":2000_000u64});
+
+        // Cold render (no cache) vs warm streaming miss (1 new activity appended, TimelineCache misses, ProcessedBlocksCache hits hot tier).
+        let (cold_v, _, cold_def, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-stream", &params_base, &session, &hub_info, "", false, true).unwrap();
+        let cold_entries = cold_def.unwrap().materialize();
+
+        let mut rows_next = Vec::with_capacity(33);
+        rows_next.push(json!(["33", "33", "a32", "t-stream", "", "act", "tool", "Bash", "cargo test", "1400"]));
+        rows_next.extend(rows.iter().cloned());
+        let params_next = json!({"page":{"thread":"t-stream","rows":rows_next,"pageSize":33},"now":2001_000u64});
+
+        // Parity: warm ProcessedBlocksCache hit during TimelineCache miss must match cold render identically.
+        let (_, _, warm_def, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-stream", &params_next, &session, &hub_info, "", false, true).unwrap();
+        let warm_entries = warm_def.unwrap().materialize();
+        clear_timeline_cache_for_test();
+        let (_, _, fresh_def, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-stream", &params_next, &session, &hub_info, "", false, true).unwrap();
+        let fresh_entries = fresh_def.unwrap().materialize();
+        assert_eq!(warm_entries, fresh_entries, "warm ProcessedBlocksCache streaming miss must match cold render bit-for-bit");
+        assert_eq!(cold_v["title"], "Stream");
+        assert_eq!(cold_entries.as_array().unwrap().len(), 32);
+
+        // Benchmark: cold markdown re-parse (what happened on hot+cold cache thrashing) vs warm hot-tier hit.
+        let iters = 10u32;
+        let t_cold = std::time::Instant::now();
+        for _ in 0..iters {
+            clear_timeline_cache_for_test();
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-stream", &params_next, &session, &hub_info, "", false, true).unwrap();
+        }
+        let cold_ms = t_cold.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
+
+        let t_warm = std::time::Instant::now();
+        for k in 0..iters {
+            let mut r2 = Vec::with_capacity(33);
+            r2.push(json!([(33 + k).to_string(), (33 + k).to_string(), format!("a-stream-{k}"), "t-stream", "", "act", "tool", "Bash", format!("step {k}"), (1400 + k as u64).to_string()]));
+            r2.extend(rows.iter().cloned());
+            let p2 = json!({"page":{"thread":"t-stream","rows":r2,"pageSize":33},"now":2002_000u64 + k as u64 * 1000});
+            let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-stream", &p2, &session, &hub_info, "", false, true).unwrap();
+        }
+        let warm_ms = t_warm.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
+        eprintln!(
+            "BENCH_TIMELINE_STREAMING_MISS (32 rich msgs): before_cold_reparse={cold_ms:.3}ms -> after_hot_blocks={warm_ms:.3}ms ({:.1}x)",
+            cold_ms / warm_ms.max(0.001)
         );
     }
 }

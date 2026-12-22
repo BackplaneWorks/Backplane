@@ -29,18 +29,23 @@ fn ms(at: u64) -> u64 { super::ms(at) }
 
 /// A linked machine's thread as the list rows have it. `project` is the id the phone files it under (this hub's project when the repository is one).
 pub fn thread_json(id: &str, st: &State, project: &str, mark: &Value, preview: &str) -> Option<Value> {
-    let signals = crate::signal::index(st);
-    thread_json_with_signals(id, st, project, mark, preview, &signals)
+    let t = st.threads.get(id).filter(|t| !t.deleted)?;
+    let sig = crate::signal::of_thread_ref(st, id, t);
+    thread_json_with_signal(id, st, t, project, mark, preview, Some(sig))
 }
 
 /// Same as `thread_json`, reusing a precomputed `crate::signal::index(st)` across a batch of threads.
 pub fn thread_json_with_signals(id: &str, st: &State, project: &str, mark: &Value, preview: &str, signals: &HashMap<String, u8>) -> Option<Value> {
     let t = st.threads.get(id).filter(|t| !t.deleted)?;
+    thread_json_with_signal(id, st, t, project, mark, preview, signals.get(id).copied())
+}
+
+fn thread_json_with_signal(id: &str, st: &State, t: &crate::state::Thread, project: &str, mark: &Value, preview: &str, sig: Option<u8>) -> Option<Value> {
     let waiting = st.asks.values().filter(|(th, open)| *open && th == id).count() as u64;
     let state = if waiting > 0 { "asking" } else { match t.turn { Turn::Running => "working", Turn::Failed => "failed", _ => "idle" } };
     let (pinned, settled, settled_at) = super::shelf_flags(t);
     // the sidebar dot's word as that machine's own state gives it (signal.rs, as data/mod.rs `thread_json` does for this hub's): a turn done reads finished there too
-    let signal = signals.get(id).map_or(String::new(), |n| crate::signal::display_name(st, *n, id).to_string());
+    let signal = sig.map_or(String::new(), |n| crate::signal::display_name_of_thread(st, n, id, t).to_string());
     let status = if !signal.is_empty() { signal.as_str() } else if waiting > 0 { "waiting" } else if t.turn == Turn::Running { "active" } else if settled { "settled" } else { "" };
     let runtime = st.runtime.get(id).cloned().unwrap_or_default();
     Some(json!({"id":id,"project":project,"title":t.title,"state":state,"updatedAt":ms(t.activity.max(t.created)),"pinned":pinned,"settled":settled,"settledAt":settled_at,"archived":t.archived,
