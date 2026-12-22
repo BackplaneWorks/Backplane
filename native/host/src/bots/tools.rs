@@ -135,6 +135,9 @@ impl Bots {
             for raw in self.hub.store.get_many(&idxs).unwrap_or_default() {
                 if let Ok(e) = serde_json::from_str::<Value>(&raw) {
                     let mut x = json!({"from":e["from"],"text":e["text"],"at":e["at"]});
+                    if e["attachments"].is_array() {
+                        x["images"] = json!(crate::files::room_images::paths(&self.hub.cfg.home, gs(&e, "room"), &e["attachments"]));
+                    }
                     for k in ["tags", "reply", "held"] { if e.get(k).map_or(false, |v| !v.is_null()) { x[k] = e[k].clone() } }
                     out.push(x);
                 }

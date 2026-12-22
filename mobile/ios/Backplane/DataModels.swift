@@ -560,8 +560,9 @@ struct DDirectory: Decodable { var bots: [DBot]; var rooms: [DRoom]
 struct DPost: Decodable, Identifiable {
     var id: String; var from: String; var text: String; var at: Int
     var copy: [DCopyPiece]?   // its code to copy, as the hub lists it; nil: the phone's own rules (Copyable.spans)
-    enum CodingKeys: String, CodingKey { case id, from, text, at, copy }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); from = c.str(.from); text = c.str(.text); at = c.int(.at); copy = try? c.decode([DCopyPiece].self, forKey: .copy) }
+    var images: [String]
+    enum CodingKeys: String, CodingKey { case id, from, text, at, copy, images }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); from = c.str(.from); text = c.str(.text); at = c.int(.at); images = (try? c.decode([String].self, forKey: .images)) ?? []; copy = try? c.decode([DCopyPiece].self, forKey: .copy) }
 }
 struct DPosts: Decodable { var posts: [DPost]
     enum CodingKeys: String, CodingKey { case posts }

@@ -382,3 +382,31 @@ fn futures_now(f: impl std::future::Future<Output = Value>) -> Value { tokio::ta
     assert_eq!(set(&p.ha), set(&p.hb), "the copy holds every post the home does");
     assert_eq!(board(&p.hb, &room).await["posts"].as_array().unwrap().iter().filter(|x| x["text"] == mid).count(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread",worker_threads = 4)]
+async fn room_images_cross_the_link_before_the_peers_are_steered() {
+    use crate::agents::inputs;
+    let p=pair("images").await;
+    let (room,des,crit)=swarm(&p).await;
+    let mut png=b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01".to_vec();
+    png.resize(310_000,0);
+    let img=json!({"name":"shot.png","mime":"image/png","data":inputs::b64(&png)});
+    for (hub,caption) in [(&p.ha,""),(&p.hb,"caption")] {
+        let paused=rpc(&p.ha,"swarm.act",json!({"room":room,"action":"pause"})).await;
+        assert_eq!(paused["ok"],true,"{paused}");
+        let res=rpc(hub,"swarm.post",json!({"room":room,"text":caption,"attachments":[img]})).await;
+        assert_eq!(res["ok"],true,"{res}");
+        level(&p,&room).await;
+        for (hub,peers,th) in [(&p.ha,&p.pa,&des),(&p.hb,&p.pb,&crit)] {
+            let b=board(hub,&room).await;
+            assert_eq!(b["room"]["state"],"active");
+            let post=b["posts"].as_array().unwrap().iter().rev().find(|e|e["attachments"].is_array()).unwrap();
+            assert_eq!(post["text"],caption);
+            let path=post["images"][0].as_str().unwrap();
+            assert!(std::path::Path::new(path).starts_with(&hub.cfg.home));
+            assert_eq!(std::fs::read(path).unwrap(),png);
+            wait_for("member receives local image",||rides_to(peers,th).iter().any(|n| n.contains(caption) && inputs::att_paths(n).contains(&path.to_owned()))).await;
+            assert!(crate::files::imgroutes::find_snapshot(hub,None,post["id"].as_str().unwrap(),path).await.is_some());
+        }
+    }
+}

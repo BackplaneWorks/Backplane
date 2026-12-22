@@ -70,6 +70,52 @@ describe("Swarm web model and view parity", () => {
     expect(code.querySelectorAll("strong").length).toBe(0);
   });
 
+  test("paste, drop and picker post human pictures with or without a caption", async () => {
+    const host = document.createElement("div");
+    const sent: unknown[] = [];
+    const view = new SwarmView(host, {
+      onLoad: async () => parseSwarmBoard({ ...SAMPLE_BOARD, posts: [
+        { id: "pic", from: "you", text: "", images: ["photo.png"] },
+      ] }),
+      onPost: async (_, text, images) => { sent.push([text, images]); },
+      onAct: async () => {}, onOpenThread: () => {},
+      onLoadImage: async () => ({ url: "/blob/test" }),
+    });
+    const reader = globalThis.FileReader;
+    Object.assign(globalThis, { FileReader: class {
+      result = "data:image/png;base64,YQ==";
+      onloadend = () => {};
+      readAsDataURL() { this.onloadend(); }
+    } });
+    try {
+      view.open("r1");
+      const tick = () => new Promise(r => setTimeout(r, 5));
+      await tick();
+      expect((host.querySelector(".bp-reply-img") as HTMLImageElement).src).toBe("/blob/test");
+      const input = host.querySelector("textarea") as HTMLTextAreaElement;
+      const post = host.querySelector('[data-testid="swarm-post-btn"]') as HTMLButtonElement;
+      const pick = host.querySelector('[data-testid="swarm-picker"]') as HTMLInputElement;
+      const files = [new File(["a"], "a.png", { type: "image/png" })];
+      const image = { name: "a.png", mime: "image/png", data: "YQ==" };
+      input.dispatchEvent(Object.assign(new Event("paste"), { clipboardData: { files } }));
+      await tick();
+      expect(post.disabled).toBe(false);
+      post.dispatchEvent(new Event("click"));
+      await tick();
+      expect(sent).toEqual([["", [image]]]);
+      input.value = "caption";
+      host.querySelector(".bp-swarm-composer")!.dispatchEvent(Object.assign(new Event("drop"), { dataTransfer: { files } }));
+      Object.assign(pick, { files });
+      pick.dispatchEvent(new Event("change"));
+      await tick();
+      expect(host.querySelectorAll(".bp-swarm-picture").length).toBe(2);
+      post.dispatchEvent(new Event("click"));
+      await tick();
+      expect(sent[1]).toEqual(["caption", [image, image]]);
+      expect(host.querySelectorAll(".bp-swarm-picture").length).toBe(0);
+    } finally { view.hide(); Object.assign(globalThis, { FileReader: reader }); }
+  });
+
   test("all chips remain accessible and Add stays available up to 128 members", async () => {
     const host = document.createElement("div");
     const board = (n: number) => parseSwarmBoard({

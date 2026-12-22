@@ -548,7 +548,7 @@ internal fun PhotoTools(
                         vids.add(uri)
                     } else {
                         val b = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { DataClient.prepared(ctx, uri) }
-                        if (b != null) pending.add(b) else say(Msg.android_picture_bad)
+                        if (b != null) { if (pending.size < 4) pending.add(b) } else say(Msg.android_picture_bad)
                     }
                 }
                 if (vids.isNotEmpty()) onVideos?.invoke(vids)
@@ -594,7 +594,7 @@ internal fun PhotoTools(
                 }
                 trackJob?.invoke(job)
             }, Modifier.testTag("$tag.attach.paste"))
-            DropdownMenuItem({ Text(Msg.android_photo_choose, fontFamily = BpUi) }, { attachMenu = false; pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }, Modifier.testTag("$tag.attach.pick"), leadingIcon = { Icon(Icons.Default.Image, null) })
+            DropdownMenuItem({ Text(Msg.android_photo_choose, fontFamily = BpUi) }, { attachMenu = false; pick.launch(androidx.activity.result.PickVisualMediaRequest(if (onVideos == null) androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly else androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }, Modifier.testTag("$tag.attach.pick"), leadingIcon = { Icon(Icons.Default.Image, null) })
             DropdownMenuItem({ Text(Msg.android_photo_take, fontFamily = BpUi) }, { attachMenu = false
                 if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) takePhoto() else camAsk.launch(android.Manifest.permission.CAMERA)
             }, Modifier.testTag("$tag.attach.camera"), leadingIcon = { Icon(Icons.Default.PhotoCamera, null) })

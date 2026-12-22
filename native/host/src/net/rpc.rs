@@ -113,7 +113,7 @@ impl Router {
     /// A person's message to a thread on one of the owner's machines, answering now or away: held here and answered at once (net/farsend.rs); the worker takes it
     /// there, where it cuts into the running turn, and the thread's queue strip shows it while it has not arrived. None for anything else.
     /// A person's post in a room there (`bots.post`) is held the same way, under the room: the owner logs it once by its id (`msg`), however often it is posted.
-    fn hold(&self, hub: &Arc<Hub>, id: &Value, m: &str, p: &Value) -> Option<Value> {
+    async fn hold(&self, hub: &Arc<Hub>, id: &Value, m: &str, p: &Value) -> Option<Value> {
         if !held_method(m) || self.copy { return None }
         let l = far::params_link(p); if l.is_empty() || !self.sync.mine(&l) { return None }
         let mut local = far::params_local(p, &l); if let Some(o) = local.as_object_mut() { o.remove("on"); }
@@ -121,6 +121,17 @@ impl Router {
         let key = if m == "bots.post" { "room" } else { "thread" };
         let th = p[key].as_str().unwrap_or("").to_string();
         let msg = local["msg"].as_str().unwrap_or("").to_string();
+        // A mirror's durable outbox only holds IDs, even for base64 data/1 posts.
+        if m == "bots.post" && !p["attachments"].is_null() {
+            if crate::bots::api::room_link(hub, &th).await.is_none() { return err(id, "unknown room").pop() }
+            let (home, room, list) = (hub.cfg.home.clone(), th.clone(), p["attachments"].clone());
+            match tokio::task::spawn_blocking(move || crate::files::room_images::prepare(&home, &room, &list)).await {
+                Ok(Ok(a)) if !a.is_empty() => local["attachments"] = Value::Array(a),
+                Ok(Ok(_)) if !p["text"].as_str().unwrap_or("").trim().is_empty() => {},
+                Ok(Err(why)) => return err(id, why).pop(),
+                _ => return err(id, "empty or invalid post").pop(),
+            }
+        }
         self.out.hold_m(&th, &l, m, &msg, local, farsend::now_ms()); self.work(hub);
         Some(json!({"t":"reply","id":id,"ok":true,"result":{"held":true,"state":"queued"}}))
     }
@@ -282,7 +293,7 @@ impl FarRouter for Router {
     fn call<'a>(&'a self, hub: &'a Arc<Hub>, client: u64, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         self.remember_hub(hub);
         Box::pin(async move {
-            if let Some(r) = self.hold(hub, id, m, p) { return vec![r] }
+            if let Some(r) = self.hold(hub, id, m, p).await { return vec![r] }
             let l = match self.plan(client, id, m, p) { Ok(l) => l, Err(e) => return e };
             // (Far.rpc.job): the request is out on a task of its own and the answer is pushed when it comes; this connection goes on meanwhile
             let (me, hub, id, m, p) = (self.parts(), hub.clone(), id.clone(), m.to_string(), p.clone());
@@ -297,7 +308,7 @@ impl FarRouter for Router {
         self.remember_hub(hub);
         Box::pin(async move {
             if !self.wants_for(client, m, p) { return None }
-            if let Some(r) = self.hold(hub, id, m, p) { return Some(r) }
+            if let Some(r) = self.hold(hub, id, m, p).await { return Some(r) }
             let l = match self.plan(client, id, m, p) { Ok(l) => l, Err(mut e) => return Some(e.remove(0)) };
             Some(self.parts().run(hub, client, id, m, p, &l).await)
         })
@@ -449,7 +460,16 @@ async fn send_held(sync: Arc<FarSync>, hub: std::sync::Weak<Hub>, out: Arc<Outbo
             let (sync, hub2, out2, busy2) = (sync.clone(), h.clone(), out.clone(), busy.clone());
             tokio::spawn(async move {
                 let body = item.body().to_string();
-                let (code, text) = post(&sync, &hub2, &item.link, &body).await;
+                let images = if item.m == "bots.post" && item.p["attachments"].is_array() {
+                    match crate::bots::api::of(&hub2) {
+                        Some(b) => b.send_room_images(&item.link, &item.thread, &item.p["attachments"]).await,
+                        None => Err((true, "bots unavailable".into())),
+                    }
+                } else { Ok(()) };
+                let (code, text) = match images {
+                    Ok(()) => post(&sync, &hub2, &item.link, &body).await,
+                    Err((retry, why)) => (if retry { 503 } else { 400 }, why),
+                };
                 let text = if code == 200 {
                     serde_json::from_str::<Value>(&text)
                         .ok()
@@ -653,7 +673,7 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
 /// The bots lane's requests between machines: a room's members, a post in it
 const FAR_BOTS: &[&str] = &["bots.room_sync", "bots.room_post", "bots.list", "bots.room_join", "bots.room_leave", "bots.hello",
     // a swarm across machines (bots/xswarm.rs)
-    "bots.swarm_join", "bots.swarm_sync", "bots.swarm_post", "bots.swarm_state", "bots.swarm_act", "bots.swarm_tell"];
+    "bots.swarm_join", "bots.swarm_image", "bots.room_image_get", "bots.swarm_sync", "bots.swarm_post", "bots.swarm_state", "bots.swarm_act", "bots.swarm_tell"];
 /// `Fm.names` the owner's machines may call here (Fm.remote)
 const MCP_REMOTE: &[&str] = &["thread_send", "thread_wait_now", "thread_interrupt", "thread_update", "thread_list", "thread_launch", "machine_list", "thread_read", "thread_handoff", "plane_read", "launch_report", "thread_settle", "lock_acquire", "lock_release"];
 fn status(code: u16) -> &'static str { match code { 200 => "200 OK", 400 => "400 Bad Request", 403 => "403 Forbidden", 409 => "409 Conflict", 503 => "503 Service Unavailable", _ => "500 Internal Server Error" } }

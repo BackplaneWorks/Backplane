@@ -45,6 +45,9 @@ pub async fn find_snapshot(hub: &Arc<Hub>, retained: Option<&Arc<AtomicUsize>>, 
     let s = match looked {
         Ok(Ok(s)) => match tokio::task::spawn_blocking(move || adopt_ref(&hub2, s, &e, &p)).await { Ok(Some(s)) => s, _ => return None },
         _ => {
+            if crate::net::far::is(entry) && std::path::Path::new(path).starts_with(hub.cfg.home.join("room-images")) {
+                return crate::bots::api::mirrored_snapshot(hub, entry, path).await
+            }
             if missed(entry, path) { return None }
             let found = tokio::task::spawn_blocking(move || find_message(&hub2, &e)).await.ok().flatten();
             let Some((owner, text)) = found else { remember_miss(entry, path); return None };
@@ -127,8 +130,9 @@ fn find_message(hub: &Hub, entry: &str) -> Option<(String, String)> {
     }
     None
 }
-async fn owner_deleted(hub: &Hub, owner: &str) -> bool {
+async fn owner_deleted(hub: &Arc<Hub>, owner: &str) -> bool {
     if let Some(room) = owner.strip_prefix("room:") {
+        if crate::net::far::is(room) { return crate::bots::api::room_link(hub, room).await.is_none() }
         let Some(b) = crate::bots::api::of_ptr(hub) else { return true };
         return b.world_read().await.room(room).map_or(true, |r| r.deleted);
     }

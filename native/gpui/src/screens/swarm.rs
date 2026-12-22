@@ -613,11 +613,7 @@ impl Backplane {
             div().border_t_1().border_color(c("line")).flex().justify_center()
                 .child(div().w_full().max_w(px(930.)).px_4().py_2().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs("This swarm is over."))).into_any_element()
         } else {
-            div().border_t_1().border_color(c("line")).flex().justify_center()
-                .child(div().w_full().max_w(px(930.)).px_4().py_3().flex().gap_2().items_end()
-                    .child(div().flex_1().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).children(self.screens.fields.get("rpost").map(|s| s.input.clone())))
-                    .child(div().id("talk-send").px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).child(trs("Send"))
-                        .on_click(cx.listener(|this, _, _, cx| super::bots::send_post(this, "rpost", "room-post", cx))))).into_any_element()
+            super::bots::room_composer(cx, light, &self.screens.fields, bot, &self.screens.attacher, &self.screens.images)
         };
 
         div().id("room-page").size_full().occlude().bg(c("bg")).flex().flex_col().child(head).child(line).children(strip).child(chips).children(picker).child(board).child(foot).into_any_element()

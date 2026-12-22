@@ -4687,7 +4687,11 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-swarm-files { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 3px; }
 .bp-swarm-file { padding: 1px 6px; font-size: 11px; font-family: var(--mono); background: var(--raise); border: 1px solid var(--line); color: var(--dim); }
 .bp-swarm-wait { padding: 1px 6px; font-size: 11px; border: 1px solid var(--waiting, var(--accent)); color: var(--waiting, var(--accent)); }
-.bp-swarm-composer { display: flex; align-items: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--bg); }
+.bp-swarm-pictures { display: flex; flex-basis: 100%; gap: 6px; overflow-x: auto; }
+.bp-swarm-pictures:empty { display: none; }
+.bp-swarm-picture { display: flex; align-items: flex-start; padding: 3px; gap: 3px; }
+.bp-swarm-picture img { max-width: 112px; height: 72px; object-fit: contain; }
+.bp-swarm-composer { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--bg); }
 .bp-swarm-input { flex: 1; min-height: 36px; max-height: 120px; resize: vertical; background: var(--panel); color: var(--text); border: 1px solid var(--line); padding: 6px 8px; font-family: inherit; font-size: 13px; }
 .bp-swarm-empty { padding: 14px 4px; font-size: 12px; }
 

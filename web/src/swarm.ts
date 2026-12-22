@@ -8,6 +8,7 @@
 // badge (`@Desk`) on its chip, its posts and its claims, a member here none;
 // `room.sync` is the strip under the bar (where the swarm runs; what is wrong
 // or was just put right); Add member offers the linked machines (`room.machines`).
+import { preparePostImage, type PostImage } from "./image-upload";
 import { ImageUrlCache } from "./snapshot-cache";
 import { t, trs } from "./i18n";
 import { DeleteAsk, postDeletable, withoutEntry } from "./message-delete";
@@ -114,7 +115,7 @@ export interface SwarmBoardData {
 
 export interface SwarmViewCallbacks {
   onLoad: (roomId: string, since?: string) => Promise<SwarmBoardData>;
-  onPost: (roomId: string, text: string) => Promise<void>;
+  onPost: (roomId: string, text: string, attachments: PostImage[]) => Promise<void>;
   /** feature `delete`: the confirmed Delete of a post (the hub's `room.post.delete`); it rejects when the hub refuses */
   onDeletePost?: (roomId: string, postId: string) => Promise<void>;
   canDeletePosts?: () => boolean;
@@ -351,6 +352,9 @@ export class SwarmView {
   private composerEl: HTMLElement;
   private inputEl: HTMLTextAreaElement;
   private postBtn: HTMLButtonElement;
+  private strip = el("div", "bp-swarm-pictures");
+  private pictures: Array<PostImage & { preview: string }> = [];
+  private posting = false;
   private errEl: HTMLElement;
   private cb: SwarmViewCallbacks;
 
@@ -437,9 +441,35 @@ export class SwarmView {
     this.postBtn.setAttribute("data-testid", "swarm-post-btn");
     this.postBtn.disabled = true;
 
-    this.inputEl.addEventListener("input", () => {
-      this.postBtn.disabled = !this.inputEl.value.trim();
+    this.inputEl.addEventListener("input", () => this.updatePostButton());
+    const pick = document.createElement("input");
+    pick.type = "file";
+    pick.multiple = true;
+    pick.accept = "image/png,image/jpeg,image/gif,image/webp,image/bmp,image/tiff";
+    pick.hidden = true;
+    pick.setAttribute("data-testid", "swarm-picker");
+    pick.addEventListener("change", () => {
+      if (pick.files) this.addPictures(Array.from(pick.files));
+      pick.value = "";
     });
+    const attach = el("button", "icon", "+");
+    attach.type = "button";
+    attach.title = t("composer.attach.tip", "Attach files or images (or paste an image)");
+    attach.setAttribute("aria-label", attach.title);
+    attach.addEventListener("click", () => pick.click());
+    this.inputEl.addEventListener("paste", e => {
+      const files = Array.from(e.clipboardData?.files ?? []);
+      if (files.some(f => f.type.startsWith("image/"))) {
+        e.preventDefault();
+        this.addPictures(files);
+      }
+    });
+    this.composerEl.addEventListener("dragover", e => e.preventDefault());
+    this.composerEl.addEventListener("drop", e => {
+      e.preventDefault();
+      this.addPictures(Array.from(e.dataTransfer?.files ?? []));
+    });
+    this.composerEl.append(this.strip, pick, attach);
     this.inputEl.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
@@ -464,6 +494,7 @@ export class SwarmView {
     this.roomId = roomId;
     const g = ++this.gen;
     if (changed) {
+      this.resetComposer();
       this.board = null;
       this.postEls.clear();
       this.feedEl.replaceChildren(el("div", "bp-dim bp-swarm-empty", t("common.loading", "Loading…")));
@@ -486,6 +517,7 @@ export class SwarmView {
   public hide(): void {
     this.gen++;
     this.roomId = "";
+    this.resetComposer();
     this.stopPoll();
     this.root.classList.add("bp-hidden");
   }
@@ -535,19 +567,76 @@ export class SwarmView {
     this.errEl.classList.toggle("bp-hidden", !msg);
   }
 
+  private updatePostButton(): void {
+    this.postBtn.disabled = this.posting || (!this.inputEl.value.trim() && !this.pictures.length)
+      || this.pictures.some(image => !image.data);
+  }
+
+  private resetComposer(): void {
+    for (const image of this.pictures) URL.revokeObjectURL(image.preview);
+    this.pictures = [];
+    this.strip.replaceChildren();
+    this.inputEl.value = "";
+    this.posting = this.inputEl.disabled = false;
+    this.updatePostButton();
+  }
+
+  private addPictures(files: File[]): void {
+    if (this.posting || !this.roomId) return;
+    for (const file of files) {
+      if (this.pictures.length >= 8) {
+        this.setError(t("web.composer.maximages", "At most {max} attachments per message.", { max: 8 }));
+        break;
+      }
+      if (!/^image\/(png|jpeg|gif|webp|bmp|tiff)$/.test(file.type)) {
+        this.setError(t("android.picture.bad", "That picture could not be read."));
+        continue;
+      }
+      const image = { name: file.name || "image", mime: file.type, data: "", preview: URL.createObjectURL(file) };
+      this.pictures.push(image);
+      const chip = el("button", "bp-swarm-picture");
+      chip.type = "button";
+      chip.title = t("common.remove", "Remove");
+      const thumbnail = document.createElement("img");
+      thumbnail.alt = image.name;
+      thumbnail.src = image.preview;
+      chip.append(thumbnail, "×");
+      const remove = () => {
+        if (this.posting || !this.pictures.includes(image)) return;
+        this.pictures.splice(this.pictures.indexOf(image), 1);
+        URL.revokeObjectURL(image.preview);
+        this.strip.removeChild(chip);
+        this.updatePostButton();
+      };
+      chip.addEventListener("click", remove);
+      this.strip.appendChild(chip);
+      this.updatePostButton();
+      void preparePostImage(image, file).then(() => this.updatePostButton(), () => {
+        if (!this.pictures.includes(image)) return;
+        remove();
+        this.setError(t("android.picture.bad", "That picture could not be read."));
+      });
+    }
+  }
+
   private async submit(): Promise<void> {
     const text = this.inputEl.value.trim();
-    if (!text || !this.roomId) return;
+    this.updatePostButton();
+    if (this.postBtn.disabled || !this.roomId) return;
     const id = this.roomId;
-    this.inputEl.value = "";
-    this.postBtn.disabled = true;
+    const pictures = this.pictures;
+    this.posting = this.inputEl.disabled = true;
+    this.updatePostButton();
     try {
-      await this.cb.onPost(id, text);
+      await this.cb.onPost(id, text, pictures.map(({ name, mime, data }) => ({ name, mime, data })));
+      if (pictures !== this.pictures) return;
+      this.resetComposer();
       this.pinnedToBottom = true;
       await this.refresh(true, this.gen);
     } catch (e) {
-      this.inputEl.value = text;
-      this.postBtn.disabled = false;
+      if (pictures !== this.pictures) return;
+      this.posting = this.inputEl.disabled = false;
+      this.updatePostButton();
       this.setError(e instanceof Error ? e.message : "Failed to post.");
     }
   }

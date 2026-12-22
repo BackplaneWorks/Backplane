@@ -391,6 +391,10 @@ fn post_json(p: &Value, from: &str, now: u64) -> Value {
     let mut blocks = crate::present::thread::md_blocks(txt);
     crate::md::links::filter_file_links(&mut blocks, &|_| false);
     let mut o = json!({"id":p["id"],"from":from,"text":p["text"],"ago":ago(now, p["at"].as_u64().unwrap_or(0)),"mine":from == "you","blocks":blocks});
+    if let Some(images) = p["images"].as_array() {
+        let paths: Vec<_> = images.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        o["images"] = json!(crate::present::thread::images_for_paths(p["id"].as_str().unwrap_or(""), &paths));
+    }
     let c = crate::md::copy::spans(txt); if !c.is_empty() { o["copy"] = json!(c) }
     o
 }
@@ -446,12 +450,34 @@ pub async fn room_life(hub: &Arc<Hub>, room: &str) -> Option<(bool, bool)> {
     if room.contains('~') { let mut life = None; on_far(hub, &crate::net::far::link(room), |_, w| life = w.room(room).map(|r| (r.ephemeral, r.closed))); return life }
     let b = of(hub)?; let w = b.world_read().await; w.room(room).map(|r| (r.ephemeral, r.closed))
 }
+/// Locate a mirrored room by its local, room-scoped image path. The owner
+/// checks the matching post before returning any bytes.
+pub async fn mirrored_snapshot(hub: &Arc<Hub>, entry: &str, path: &str) -> Option<crate::files::mimg::Snap> {
+    use crate::{files::room_images, net::far};
+    let id = std::path::Path::new(path).file_name()?.to_str()?;
+    let link = far::link(entry);
+    let mut room = None;
+    on_far(hub, &link, |_, w| {
+        room = w.rooms.values().find(|r| !r.deleted && !far::local(&r.id).starts_with("dm:")
+            && room_images::file(&hub.cfg.home, &r.id, id).is_ok_and(|p| p == std::path::Path::new(path)))
+            .map(|r| r.id.clone());
+    });
+    of(hub)?.fetch_room_image(&room?, entry, id).await
+}
+fn room_post(hub: &Hub, e: &Value) -> Value {
+    let mut post = json!({"id":e["id"],"from":e["from"],"text":e["text"],"at":e["at"]});
+    if e["attachments"].is_array() {
+        post["attachments"] = e["attachments"].clone();
+        post["images"] = json!(crate::files::room_images::paths(&hub.cfg.home, e["room"].as_str().unwrap_or(""), &e["attachments"]));
+    }
+    post
+}
 fn room_posts_from_lines(hub: &Arc<Hub>, lines: &[usize], limit: usize) -> Vec<serde_json::Value> {
     let idxs: Vec<usize> = lines.iter().rev().take(limit).rev().copied().filter(|l| *l > 0).map(|l| l - 1).collect();
     let mut out = vec![];
     for raw in hub.store.get_many(&idxs).unwrap_or_default() {
         if let Ok(e) = serde_json::from_str::<serde_json::Value>(&raw) {
-            out.push(serde_json::json!({"id":e["id"],"from":e["from"],"text":e["text"],"at":e["at"]}));
+            out.push(room_post(hub, &e));
         }
     }
     out
@@ -463,7 +489,7 @@ pub async fn room_posts(hub: &Arc<Hub>, room: &str, limit: usize) -> Option<Vec<
         let mut lines = None; on_far(hub, &link, |_, w| lines = w.room(room).map(|_| w.room_lines.get(room).cloned().unwrap_or_default()));
         let lines = lines?; let fv = hub.far()?;
         return Some(lines.iter().rev().take(limit).rev().filter_map(|n| fv.event(&link, *n)).filter_map(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .map(|e| json!({"id":e["id"],"from":e["from"],"text":e["text"],"at":e["at"]})).collect())
+            .map(|e| room_post(hub, &e)).collect())
     }
     let b = of(hub)?; let w = b.world_read().await;
     w.room(room)?;

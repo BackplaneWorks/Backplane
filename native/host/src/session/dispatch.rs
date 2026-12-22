@@ -62,7 +62,12 @@ pub fn dispatch_with_session<F: Facts>(f: &F, params: &Value, in_session: &Value
     let (hub, action, value) = (s(params, "hub"), s(params, "action"), s(params, "value"));
     if action.is_empty() { return None }
     let mut session = in_session.clone();
-    let sel = match params["target"]["kind"].as_str() { Some("thread") => s(&params["target"], "id"), Some("bot") => s(in_session, "sel"), _ => "" }; // a bot's Chat is its thread
+    let room;
+    let sel = match params["target"]["kind"].as_str() {
+        Some("room") if matches!(action, "attach-up" | "attach-end" | "detach") => {
+            room = format!("room:{}",s(&params["target"],"id")); &room
+        }
+        Some("thread") => s(&params["target"], "id"), Some("bot") => s(in_session, "sel"), _ => "" }; // a bot's Chat is its thread
     // "back" (Back to the original, on a fork): the thread it was forked from is selected, as a click on its row would
     let back;
     let (action, value) = if action == "back" {

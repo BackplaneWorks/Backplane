@@ -372,7 +372,6 @@ struct DataRoomView: View {
     let client: DataClient
     let room: DRoom
     @State private var posts: [DPost] = []
-    @State private var draft = ""
     @State private var deleting: DPost?   // Delete post (feature `delete`), pressed: its confirm is up
     var body: some View {
         VStack(spacing: 0) {
@@ -384,7 +383,7 @@ struct DataRoomView: View {
                                 HStack {
                                     Spacer(minLength: 32)
                                     VStack(alignment: .trailing, spacing: 3) {
-                                        DataMarkdown(text: p.text, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false, fillWidth: false)
+                                        DataMarkdown(text: p.text, entry: p.id, images: p.images, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false, fillWidth: false)
                                             .padding(.horizontal, 10).padding(.vertical, 8)
                                             .dbox(fill: BackplaneDesign.raised, radius: DRadius.card)
                                         if p.at > 0 { Text(dAgo(Swarm.ms(p.at))).dmono(10).foregroundStyle(BackplaneDesign.faint).dChromeCap() }
@@ -397,7 +396,7 @@ struct DataRoomView: View {
                                         Spacer(minLength: 0)
                                         if p.at > 0 { Text(dAgo(Swarm.ms(p.at))).dmono(10).foregroundStyle(BackplaneDesign.faint) }
                                     }
-                                    DataMarkdown(text: p.text, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false)
+                                    DataMarkdown(text: p.text, entry: p.id, images: p.images, copy: Copyable.list(p.copy, hubHasCopy: client.has("copy")), allowRelativePaths: false)
                                 }.frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }.contentShape(Rectangle())
@@ -411,11 +410,10 @@ struct DataRoomView: View {
                 }.padding()
             }
             DLine()
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField(Tr.ios_room_post_to(room: room.name), text: $draft, axis: .vertical).dmono(13).padding(10).dbox(BackplaneDesign.accent).accessibilityIdentifier("data.room.composer")
-                Button(Tr.t("Post")) { let t = draft; draft = ""; Task { try? await client.roomPost(room.id, t); posts = await client.roomPosts(room.id) } }
-                    .buttonStyle(DButton(primary: true)).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityIdentifier("data.room.post")
-            }.padding(12)
+            RoomComposer(hint: Tr.ios_room_post_to(room: room.name), tag: "room") { text, images in
+                try await client.roomPost(room.id, text, images: images)
+                posts = await client.roomPosts(room.id)
+            }.id(room.id)
         }
         .background(BackplaneDesign.background)
         .dataBar("#" + room.name)
@@ -423,7 +421,7 @@ struct DataRoomView: View {
         .environment(\.runInTerminal, dRunIn(client, chat: ChatTerm.key(room: room.id), title: "#" + room.name))
         .toolbar { ToolbarItem(placement: .topBarTrailing) { DChatTermButton(client: client, chat: ChatTerm.key(room: room.id), title: "#" + room.name) } }
         .task(id: room.id) { while !Task.isCancelled { posts = await client.roomPosts(room.id); try? await Task.sleep(for: .seconds(2.5)) } }
-        .onChange(of: room.id) { _, _ in draft = ""; posts = []; deleting = nil }
+        .onChange(of: room.id) { _, _ in posts = []; deleting = nil }
         // a post deleted, here or on another device (`room.post.removed`): the posts are read again at once
         .onChange(of: client.roomPostsMoved) { Task { posts = await client.roomPosts(room.id) } }
         .confirmationDialog(Tr.t("Delete this post?"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { p in

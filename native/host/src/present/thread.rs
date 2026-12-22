@@ -581,7 +581,7 @@ pub(crate) fn att_split(text: &str) -> (String, Vec<String>) {
 }
 fn enc(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_') { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 /// Mob.chip: an attachment as a chip (its name without the upload key, whether it is an image, where the hub serves it)
-fn chip(path: &str) -> Value {
+pub(super) fn chip(path: &str) -> Value {
     let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let parts: Vec<&str> = base.split('-').collect();
     let label = if parts.len() >= 2 { parts[1..].join("-") } else { base.to_string() };

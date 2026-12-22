@@ -177,15 +177,28 @@ pub fn close_form(data: &Value) -> Option<Command> {
     if data["newBot"].is_object() { Some(act("form-close", "@bnew")) } else if data["newRoom"].is_object() { Some(act("form-close", "@rnew")) } else { None }
 }
 
-/// Send a post: the box's pending typing first, then the send action, then the box is emptied (nothing is sent for blank text).
+fn can_post(bot: &Value, text: &str) -> bool {
+    !text.trim().is_empty() || (bot["kind"] == "room" && !super::attach::pictures(bot).is_empty())
+}
+
+/// Flush typing before the send action. A room can send pictures without a caption.
 pub fn send_post(this: &mut Backplane, field: &str, action: &str, cx: &mut Context<Backplane>) {
     let Some(input) = this.screens.fields.get(field).map(|s| s.input.clone()) else { return };
     let text = input.read(cx).content.to_string();
     let trimmed = text.trim().to_string();
-    if trimmed.is_empty() { return; }
+    let bot = &this.data["bot"];
+    if !can_post(bot, &trimmed) { return; }
+    if let Some(room) = super::attach::room_target(bot) {
+        if super::attach::pictures(bot).len() > super::attach::MAX_FILES {
+            this.error = crate::i18n::t("upload.failed");
+            return
+        }
+        if !string(bot,"uploading").is_empty() || this.screens.attacher.batches.iter().any(|b| b.thread==room && b.active()) { return }
+    }
     super::settings::flush_fields(this);
+    if this.tx.try_send(act(action, "")).is_err() { return }
     // Show the person's room/swarm post immediately while the hub commits and broadcasts it.
-    if action == "room-post" && this.data["bot"]["kind"] == "room" {
+    if action == "room-post" && this.data["bot"]["kind"] == "room" && !trimmed.is_empty() {
         this.echo_seq += 1;
         let eid = format!("local-echo-{}", this.echo_seq);
         let sending = trs("Sending…");
@@ -196,7 +209,6 @@ pub fn send_post(this: &mut Backplane, field: &str, action: &str, cx: &mut Conte
         }
         this.ui_epoch += 1;
     }
-    let _ = this.tx.try_send(act(action, ""));
     input.update(cx, |i, cx| i.set(String::new(), cx));
     cx.notify();
 }
@@ -642,7 +654,21 @@ fn hooks_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String,
     }).collect::<Vec<_>>()).into_any_element()
 }
 
-fn talk_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, bot: &Value, field: &'static str, action: &'static str, reg: &super::timeline::Reg, parsed: &mut super::timeline::ParseCache, imgs: &super::images::Images, target: Option<&super::attach::Target>, ask: &str) -> AnyElement {
+pub(super) fn room_composer(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, bot: &Value, attacher: &super::attach::Attacher, imgs: &super::images::Images) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    div().flex_none().border_t_1().border_color(c("line")).flex().justify_center()
+        .child(div().w_full().max_w(px(930.)).px_4().py_3().flex().flex_col().gap_2()
+            .children(super::attach::chips(cx,light,attacher,imgs,bot))
+            .child(div().flex().gap_2().items_end()
+                .child(div().id("room-attach").p_1().cursor_pointer().child(crate::art::icon("paperclip",16.,c("dim")))
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))))
+                .child(div().flex_1().min_w_0().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).children(fields.get("rpost").map(|s| s.input.clone())))
+                .child(div().id("talk-send").px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).child(trs("Send"))
+                    .on_click(cx.listener(|this, _, _, cx| send_post(this,"rpost","room-post",cx)))))).into_any_element()
+}
+
+fn talk_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, bot: &Value, field: &'static str, action: &'static str, reg: &super::timeline::Reg, parsed: &mut super::timeline::ParseCache, imgs: &super::images::Images, attacher: &super::attach::Attacher, ask: &str) -> AnyElement {
+    let target = attacher.target.as_ref();
     let c = |n: &str| theme::color(light, n);
     let ps = posts(bot);
     // Delete on a room's posts (msgdel.rs): the person's and the bots', in a room of this machine
@@ -663,7 +689,10 @@ fn talk_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, 
             Some(b) if !b.is_empty() => parsed.get(&pid, &p.text, b),
             _ => std::rc::Rc::new(super::md::plain_fallback_scoped(&p.text, false)),
         };
-        let body_els = super::timeline::chat_blocks(cx, reg, light, &blocks_rc, &pid, imgs, target);
+        let mut body_els = super::timeline::chat_blocks(cx, reg, light, &blocks_rc, &pid, imgs, target);
+        let images = raw_posts.get(i).and_then(|row| super::timeline::images(cx, light, &row["images"], &pid, target, imgs));
+        let has_media = images.is_some();
+        body_els.extend(images);
         let post_id = raw_posts.get(i).map(|x| string(x, "id")).unwrap_or_default();
         let group = SharedString::from(format!("post-{i}"));
         let cid = SharedString::from(format!("talk-msg-{i}-{post_id}"));
@@ -682,7 +711,7 @@ fn talk_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, 
             let mut foot = crate::ui::bubble_footer().gap_2()
                 .text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(copy_btn).children(del);
             if !p.ago.is_empty() { foot = foot.child(crate::ui::flex_label().child(p.ago.clone())); }
-            let wide = super::swarm::post_bubble_wide(&p.text, body_els.len(), false);
+            let wide = super::swarm::post_bubble_wide(&p.text, body_els.len(), has_media);
             let row = if wide {
                 let mut bubble = crate::ui::bubble_frame(true).bg(c("raise")).border_color(c("line"));
                 for (bi, el) in body_els.into_iter().enumerate() {
@@ -707,6 +736,9 @@ fn talk_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, 
     let hover = reg.borrow().hover.clone();
     let feed = div().flex_1().min_h_0().relative().flex().flex_col().child(list)
         .when(!hover.is_empty(), |d| d.child(crate::ui::link_address(light, &hover, px(0.))));
+    if field=="rpost" {
+        return div().size_full().flex().flex_col().child(feed).child(room_composer(cx,light,fields,bot,attacher,imgs)).into_any_element()
+    }
     div().size_full().flex().flex_col().child(feed)
         .child(div().flex().gap_2().items_end().p_3().border_t_1().border_color(c("line"))
             .child(div().flex_1().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).children(fields.get(field).map(|s| s.input.clone())))
@@ -714,7 +746,7 @@ fn talk_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, 
 }
 
 /// The page under a bot's tab strip, or a room's or remote bot's whole page; None for a bot's chat (the thread view) and for no bot.
-pub fn page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, bot: &Value, browser: Option<&Entity<crate::viewers::browser::BrowserPage>>, reg: &super::timeline::Reg, parsed: &mut super::timeline::ParseCache, imgs: &super::images::Images, target: Option<&super::attach::Target>, ask: &str) -> Option<AnyElement> {
+pub fn page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, bot: &Value, browser: Option<&Entity<crate::viewers::browser::BrowserPage>>, reg: &super::timeline::Reg, parsed: &mut super::timeline::ParseCache, imgs: &super::images::Images, attacher: &super::attach::Attacher, ask: &str) -> Option<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let kind = bot["kind"].as_str().unwrap_or("");
     let header = |t: String| div().h(crate::scale::tpx(36.)).flex_shrink_0().px_3().flex().items_center().border_b_1().border_color(c("line")).font_weight(FontWeight::BOLD).child(t);
@@ -727,9 +759,9 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             let keep = (bot["keep"] == true).then(|| div().ml_auto().font_weight(FontWeight::NORMAL).child(btn(cx, light, "room-keep".into(), trs("Keep this room"), false, keep_room, string(bot, "id"))));
             let closed = (bot["closed"] == true).then(|| div().px_3().py_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).border_b_1().border_color(c("line")).child(trs("This exchange between bots is over. It is kept for reference.")));
             // (the header's right end is the rail's Terminal button on this page, ui.rs `rail_tools_only`: the header's controls stop before it)
-            Some(div().id("room-page").absolute().inset_0().occlude().bg(c("bg")).flex().flex_col().child(header(bot["title"].as_str().map(str::to_string).unwrap_or_else(|| string(bot, "name"))).pr(crate::scale::tpx(crate::ui::RAIL_TOOL_ROOM)).gap_2().children(super::badge::place(light, &bot["mark"], "", "room-head")).children(keep)).children(closed).child(div().flex_1().min_h_0().child(talk_page(cx, light, fields, bot, "rpost", "room-post", reg, parsed, imgs, target, ask))).into_any_element())
+            Some(div().id("room-page").absolute().inset_0().occlude().bg(c("bg")).flex().flex_col().child(header(bot["title"].as_str().map(str::to_string).unwrap_or_else(|| string(bot, "name"))).pr(crate::scale::tpx(crate::ui::RAIL_TOOL_ROOM)).gap_2().children(super::badge::place(light, &bot["mark"], "", "room-head")).children(keep)).children(closed).child(div().flex_1().min_h_0().child(talk_page(cx, light, fields, bot, "rpost", "room-post", reg, parsed, imgs, attacher, ask))).into_any_element())
         }
-        "remote" => Some(div().id("remote-page").absolute().inset_0().occlude().bg(c("bg")).flex().flex_col().child(header(bot["title"].as_str().map(str::to_string).unwrap_or_else(|| string(bot, "name"))).pr(crate::scale::tpx(crate::ui::RAIL_TOOL_ROOM))).child(div().flex_1().min_h_0().child(talk_page(cx, light, fields, bot, "rtext", "remote-send", reg, parsed, imgs, target, ask))).into_any_element()),
+        "remote" => Some(div().id("remote-page").absolute().inset_0().occlude().bg(c("bg")).flex().flex_col().child(header(bot["title"].as_str().map(str::to_string).unwrap_or_else(|| string(bot, "name"))).pr(crate::scale::tpx(crate::ui::RAIL_TOOL_ROOM))).child(div().flex_1().min_h_0().child(talk_page(cx, light, fields, bot, "rtext", "remote-send", reg, parsed, imgs, attacher, ask))).into_any_element()),
         "bot" => {
             let tab = bot["tab"].as_str().unwrap_or("chat");
             let inner = match tab {
@@ -821,6 +853,16 @@ mod tests {
         let rows = [json!({"unread": true, "want": "", "status": "open"}), json!({"unread": false, "want": "act", "status": "open"}), json!({"unread": false, "want": "act", "status": "done"})];
         let n = |f: &str| rows.iter().filter(|m| mail_shown(m, f)).count();
         assert_eq!((n("all"), n("unread"), n("act")), (3, 1, 1));
+    }
+    #[test] fn room_images_are_sendable_and_render_as_media() {
+        let room = json!({"kind":"room","id":"r1","attaching":[{"path":"abc.png","image":true}]});
+        assert_eq!(super::super::attach::room_target(&room).as_deref(),Some("room:r1"));
+        assert!(can_post(&room,"") && can_post(&room,"caption"));
+        assert!(!can_post(&json!({"kind":"room"})," "));
+        let posts = [json!({"id":"p","text":"","images":[{"url":"/message-image?entry=p&path=abc.png"}]})];
+        let sigs = super::super::swarm::post_sigs(&posts,&HashMap::new());
+        assert_eq!(sigs[0].imgs_len,1);
+        assert!(super::super::swarm::post_bubble_wide("",0,true));
     }
     #[test] fn tabs_posts_picks_and_providers_parse_from_the_hubs_rows() {
         let b = j(r#"{"kind":"bot","tabs":[{"id":"chat","label":"Chat"},{"id":"memory","label":"Memory"}],"subtabs":[{"id":"routines","label":"Routines"}],"posts":[{"id":"p1","from":"Kit","text":"hi","ago":"1m","mine":false},{"id":"p2","from":"","text":"yo","ago":"now","mine":true}]}"#);

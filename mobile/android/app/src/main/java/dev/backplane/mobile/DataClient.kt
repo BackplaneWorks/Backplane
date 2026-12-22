@@ -1913,9 +1913,13 @@ object DataClient {
         if (uberAfterPair) bots.firstOrNull { it.uber && it.thread.isNotEmpty() }?.let { uberAfterPair = false; linkTarget = LinkTarget(LinkTarget.Kind.THREAD, it.thread) }
         save()
     }
-    data class Post(val from: String, val text: String, val at: Long, val copy: List<CopyPiece>? = null, val id: String = "")
-    suspend fun roomPosts(room: String): List<Post> = call("room.posts", JSONObject().put("room", room).put("limit", 60)).optJSONArray("posts")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Post(it.optString("from"), it.optString("text"), it.optLong("at"), parseCopy(it.optJSONArray("copy")), it.optString("id")) } } ?: emptyList()
-    suspend fun roomPost(room: String, text: String) { call("room.post", JSONObject().put("room", room).put("text", text).put("clientId", UUID.randomUUID().toString())) }
+    data class Post(val from: String, val text: String, val at: Long, val copy: List<CopyPiece>? = null, val id: String = "", val images: List<String> = emptyList())
+    suspend fun roomPosts(room: String): List<Post> = call("room.posts", JSONObject().put("room", room).put("limit", 60)).optJSONArray("posts")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Post(it.optString("from"), it.optString("text"), it.optLong("at"), parseCopy(it.optJSONArray("copy")), it.optString("id"), SwarmParse.images(it)) } } ?: emptyList()
+    suspend fun roomPost(room: String, text: String, images: List<ByteArray> = emptyList(), swarm: Boolean = false) {
+        val p = JSONObject().put("room", room).put("text", text).put("clientId", UUID.randomUUID().toString())
+        if (images.isNotEmpty()) p.put("attachments", withContext(Dispatchers.Default) { attachmentsJson(images) })
+        call(if (swarm) "swarm.post" else "room.post", p)
+    }
     /** Delete bot (`bot.delete`; the row asked first): the hub stops its chat, and the list is read again. */
     suspend fun botDelete(bot: String) { call("bot.delete", JSONObject().put("bot", bot)); loadBots() }
     /** Delete room (`room.delete`; the row asked first), and the list is read again. */

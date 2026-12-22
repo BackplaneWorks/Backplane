@@ -1984,9 +1984,17 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         },
         "room-post" if room_page.is_object() => {
             let body=text(&session["drafts"],"@f.rpost").trim().to_string();
-            if !body.is_empty() {
+            let room=text(&p["target"],"id");
+            let key=format!("@att:room:{room}");
+            let ids=crate::session::composer::att_paths(text(&session["drafts"],&key));
+            if !body.is_empty() || !ids.is_empty() {
                 let rid=session["rid"].as_u64().unwrap_or(0);
-                cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"bots.post","p":{"room":text(&p["target"],"id"),"text":body}}).to_string()}));
+                let mut post=json!({"room":room,"text":body});
+                if !ids.is_empty() {
+                    post["attachments"]=Value::Array(ids.iter().map(|id|json!({"id":id})).collect());
+                    session["drafts"][&key]=json!("");
+                }
+                cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"bots.post","p":post}).to_string()}));
                 session["rid"]=json!(rid+1); session["drafts"]["@f.rpost"]=json!("");
             }
         },
@@ -3148,6 +3156,12 @@ fn recent_unified_with_merged_env_presented<'a>(st: &'a State,far: &[(String,&'a
         shown["bot"]=b;
     }
     if room_page.is_object() { shown["bot"]=room_page.clone();
+        if room_page["kind"]=="room" {
+            let room=text(&p["target"],"id");
+            let ids=crate::session::composer::att_paths(text(&session["drafts"],&format!("@att:room:{room}")));
+            shown["bot"]["attaching"]=Value::Array(ids.iter().map(|id|super::thread::chip(id)).collect());
+            shown["bot"]["uploading"]=json!(text(&session["drafts"],&format!("@att.up:room:{room}")));
+        }
         // a room's or a linked machine's bot page has no thread: the rail's entries that need one fold (present/rail.rs), for every client alike
         if matches!(room_page["kind"].as_str(), Some("room" | "remote")) { let term=super::rail::terminal(hub_info,&format!("room:{}",text(&room_page,"id")));
             if let Some(rail)=shown.pointer_mut("/thread/viewer/rail") { super::rail::room(rail,room_page["swarm"].is_object(),&term); } }
@@ -3654,6 +3668,14 @@ mod state_tests {
         let page=json!({"kind":"room","id":"s1","name":"debounce","posts":[],"swarm":{"room":{"id":"s1","state":"active"},"ended":false,"members":[{"member":"thread:t1","thread":"t1","state":"idle"},{"member":"thread:t2","thread":"t2","state":"working"}],"posts":[],"claims":[],"actions":[]}});
         let on_page=|action:&str,value:&str,drafts:Value| { let mut p=params(); p["target"]=json!({"kind":"room","id":"s1"}); p["roomPage"]=page.clone(); p["session"]["drafts"]=drafts; p["action"]=json!(action); p["value"]=json!(value); recent(&st,&p) };
         let v=on_page("","",json!({})).unwrap(); assert_eq!(v["shown"]["bot"]["swarm"]["add"]["open"],false,"the add picker, shut");
+        let attached=on_page("attach-end", r#"{"thread":"room:s1","attached":"abc.png"}"#,json!({})).unwrap();
+        assert_eq!(attached["shown"]["bot"]["attaching"][0]["image"],true);
+        let draft=attached["session"]["drafts"].clone();
+        assert_eq!(on_page("detach","abc.png",draft.clone()).unwrap()["shown"]["bot"]["attaching"],json!([]));
+        let sent=on_page("room-post","",draft).unwrap();
+        let request:Value=serde_json::from_str(sent["cmds"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(request["p"],json!({"room":"s1","text":"","attachments":[{"id":"abc.png"}]}));
+        assert_eq!(sent["shown"]["bot"]["attaching"],json!([]));
         let v=on_page("swarm-add-open","",json!({})).unwrap(); assert_eq!(v["shown"]["bot"]["swarm"]["add"]["open"],true);
         let v=on_page("swarm-act","add|codex|gpt-6|critic",json!({"@sadd":"1"})).unwrap(); let sent: Value=serde_json::from_str(v["cmds"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(sent["m"],"swarm.act"); assert_eq!(sent["p"],json!({"room":"s1","action":"add","provider":"codex","model":"gpt-6","role":"critic"})); assert_eq!(v["session"]["drafts"]["@sadd"],"","Add shuts the picker");

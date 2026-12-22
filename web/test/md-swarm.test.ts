@@ -129,7 +129,9 @@ class FakeEl extends FakeNode {
   }
   setAttribute(k: string, v: string): void { this.attrs[k] = v; }
   getAttribute(k: string): string | null { return this.attrs[k] ?? null; }
-  addEventListener(): void {}
+  listeners = new Map<string, (event: unknown) => void>();
+  addEventListener(name: string, fn: (event: unknown) => void): void { this.listeners.set(name, fn); }
+  dispatchEvent(e: Event): boolean { this.listeners.get(e.type)?.(e); return !e.defaultPrevented; }
   closest(sel: string): FakeEl | null {
     const tags = new Set(sel.split(",").map((s) => s.trim().toUpperCase()));
     let cur: FakeEl | null = this;
