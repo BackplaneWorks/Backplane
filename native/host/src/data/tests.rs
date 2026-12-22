@@ -15,7 +15,7 @@ impl RpcHandler for Fake {
             let n = h.store.len();
             match m {
                 "project.add" => { let root = s(p, "path"); h.commit(&json!({"$":"ProjectCreated","id":format!("p{n}"),"title":root.rsplit('/').next().unwrap_or(""),"root":root,"at":at})).await.unwrap(); vec![json!({"t":"reply","id":id,"ok":true})] }
-                "thread.create" => { let t = format!("t{n}"); h.commit(&json!({"$":"ThreadCreated","id":t,"project":s(p,"project"),"title":if s(p,"title").is_empty(){"New thread"}else{s(p,"title")},"env":if s(p,"env").is_empty(){"(setting)"}else{s(p,"env")},"branch":"","worktree":"","provider":"claude","model":"","at":at})).await.unwrap(); vec![json!({"t":"reply","id":id,"ok":true,"thread":t})] }
+                "thread.create" => { let t = format!("t{n}"); h.commit(&json!({"$":"ThreadCreated","id":t,"project":s(p,"project"),"title":if s(p,"title").is_empty(){"New thread"}else{s(p,"title")},"env":if s(p,"env").is_empty(){"(setting)"}else{s(p,"env")},"branch":"","worktree":"","provider":p["provider"].as_str().unwrap_or("claude"),"model":s(p,"model"),"at":at})).await.unwrap(); vec![json!({"t":"reply","id":id,"ok":true,"thread":t})] }
                 "thread.move_project" => { h.commit(&json!({"$":"ThreadProjectSet","id":s(p,"thread"),"project":s(p,"project"),"at":at})).await.unwrap(); vec![json!({"t":"reply","id":id,"ok":true})] }
                 // /project's request: a folder named "full" holds something, any other is made with its first thread
                 "project.new" => if s(p, "path") == "full" { vec![json!({"t":"reply","id":id,"ok":false,"error":"/h/full is there and is not empty.","result":{"error":"/h/full is there and is not empty.","exists":"/h/full"}})] }
@@ -3099,4 +3099,64 @@ async fn room_images_data_post_replay_and_snapshot() {
         json!([{"data":img["data"],"mime":"image/jpeg"}]),json!(vec![img;9])] {
         assert_eq!(ask(&mut ws,4,"room.post",json!({"room":"r1","text":"","attachments":list})).await["ok"],false);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads=2)]
+async fn positional_completion_and_spawn_over_data_socket() {
+    let (h,port)=up_with("spawn","{\"$\":\"ProjectCreated\",\"id\":\"p4\",\"title\":\"Open 3D Scanner\",\"root\":\"/work/test\",\"at\":1}\n").await;
+    let mut ws=open(port,"&enc=json").await;
+    let hello=next(&mut ws).await;
+    let cmd=hello["commands"].as_array().unwrap().iter().find(|v|v["word"]=="/spawn").unwrap();
+    assert_eq!(cmd["args"][2]["kind"],"greedyText");
+    let before=h.store.len();
+    for (t,hint) in [("/sp",""),("/spawn o3s","<project> <model> <request>"),("/spawn \"Open 3D Scanner\" op","<model> <request>"),("/spawn p4 opus ","<request>"),("/btw ","<question>"),("/give %al","<target> [note]")] {
+        let r=ask(&mut ws,1,"composer.complete",json!({"thread":"t1","text":t})).await;
+        assert_eq!(r["result"]["hint"],hint,"{r}");
+        let insert=match t {"/sp"=>"/spawn ","/spawn o3s"=>"\"Open 3D Scanner\" ","/give %al"=>"%alpha ",_ if t.ends_with("op")=>"claude/opus ",_=>continue};
+        assert_eq!(r["result"]["items"][0]["insert"],insert,"{r}");
+    }
+    for t in ["/spawn","/spawn no-such-project opus go","/spawn p4 nope go","/spawn p4 opus","/spawn \"open"] {
+        for m in ["composer.run","message.send"] {assert_eq!(ask(&mut ws,2,m,json!({"thread":"t1","text":t})).await["ok"],false,"{t}")}
+    }
+    assert_eq!(h.store.len(),before);
+    let r=ask(&mut ws,3,"composer.run",json!({"thread":"t1","text":"/spawn \"Open 3D Scanner\" opus first  words\n/intent literal"})).await;
+    assert_eq!(r["result"]["kind"],"made","{r}");
+    let th=s(&r["result"],"thread");
+    let e=ask(&mut ws,4,"thread.entries",json!({"thread":th})).await;
+    assert_eq!(e["result"]["entries"][0]["text"],"first  words\n/intent literal");
+    let g=h.model().await;
+    let made=&g.threads[th];
+    assert_eq!((&*made.project,&*made.provider,&*made.model),("p4","claude","opus"));
+}
+
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn positional_remote_catalog_and_desktop_launch() {
+    struct Remote(std::sync::Mutex<Vec<(String,Value)>>);
+    impl crate::api::FarRouter for Remote {
+        fn wants(&self,_:&str,p:&Value)->bool{[s(p,"thread"),s(p,"project")].iter().any(|v|v.starts_with("peer~"))}
+        fn call<'a>(&'a self,_:&'a Arc<Hub>,_:u64,_:&'a Value,_:&'a str,_:&'a Value)->Fut<'a,Vec<Value>>{panic!("use ask for synchronous replies")}
+        fn ask<'a>(&'a self,_:&'a Arc<Hub>,_:u64,_:&'a Value,m:&'a str,p:&'a Value)->Fut<'a,Option<Value>>{
+            Box::pin(async move{
+                assert!(self.wants(m,p));
+                self.0.lock().unwrap().push((m.into(),p.clone()));
+                Some(json!({"ok":true,"thread":"peer~made"}))
+            })
+        }
+    }
+    let (h,_)=up("remote-spawn").await;
+    let remote=Arc::new(Remote(Default::default()));
+    h.set_far_router(remote.clone());
+    h.mirrors().set_names(Arc::new(||vec![("peer".into(),"Lab".into())]));
+    h.mirrors().fold("peer",&[json!({"$":"ProjectCreated","id":"peer~p3","title":"Sensor","root":"/work/sensor","at":1})]);
+    h.mirrors().set_models("peer",&json!({"codex":["gpt-6.3-astra"],"about":{"codex":{"cli":"codex"}}}).to_string());
+    let (mut c,_)=h.connect(false);
+    let t="/spawn Lab~Sensor ";
+    let r=positional::popup(&h.hub,"t1",t,t.len()).await.unwrap();
+    assert_eq!(r["items"][0]["insert"],"codex/gpt-6.3-astra ");
+    let r=h.request(&mut c,&json!({"m":"composer.spawn","id":7,"p":{"text":"/spawn Lab~Sensor astra check this"}})).await;
+    assert_eq!(r[0]["result"]["thread"],"peer~made","{r:?}");
+    let calls=remote.0.lock().unwrap();
+    assert_eq!(calls.len(),2);
+    assert_eq!(calls[0],("thread.create".into(),json!({"project":"peer~p3","provider":"codex","model":"gpt-6.3-astra","preflightSend":true})));
+    assert_eq!((calls[1].0.as_str(),s(&calls[1].1,"thread"),s(&calls[1].1,"text")),("turn.start","peer~made","check this"));
 }

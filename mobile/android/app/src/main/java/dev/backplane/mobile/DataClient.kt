@@ -1608,7 +1608,7 @@ object DataClient {
     /** The command this draft is, by the hub's own rule (session/composer.rs command_is): the word alone, or followed by a space or a new line. */
     fun commandOf(draft: String): Word? {
         val lead = draft.trimStart()
-        return commands.firstOrNull { w -> lead.startsWith(w.word) && lead.substring(w.word.length).let { r -> r.isBlank() || r[0] == ' ' || r[0] == '\n' } }
+        return commands.firstOrNull { w -> lead.startsWith(w.word) && lead.substring(w.word.length).let { r -> r.isEmpty() || r[0].isWhitespace() } }
     }
     /** Runs it; throws the hub's plain words when it cannot. The answer's `kind` is what became of it. */
     suspend fun runCommand(tid: String, text: String): JSONObject {

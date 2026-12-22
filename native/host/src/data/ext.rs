@@ -74,7 +74,7 @@ fn far_link_of(p: &Value) -> String {
 
 /// Models info JSON for a local or far target: the owner's synced models for a far link (or `Value::Null`
 /// when unknown / older peer so agents stay selectable instead of falsely "not installed"), else this hub's.
-fn models_info_for(hub: &Hub, far_link: &str) -> Value {
+pub(super) fn models_info_for(hub: &Hub, far_link: &str) -> Value {
     if !far_link.is_empty() {
         return hub
             .mirrors()
@@ -361,6 +361,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "history.list" => Box::pin(history(hub, p)).await,
         // setup on a phone (present/onboard.rs): the hub's own step list, `step` held by the app
         "onboard.view" | "onboard.act" => rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone()),
+        "composer.complete" => Ok(super::positional::complete(hub, p).await),
         "composer.run" => Box::pin(composer_run(hub, c, p)).await,
         // the value goes from this frame to the vault and nowhere else: no log, no message, no argv
         "secret.set" => rpc(hub, c, "secret.set", json!({"name":s(p, "name"),"value":s(p, "value"),"purpose":s(p, "purpose"),"thread":s(p, "thread")})).await.map(|_| json!({})),
@@ -641,6 +642,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             let mut q = p.clone(); if safe_id(s(p, "clientId")) && !s(p, "clientId").is_empty() { q["msg"] = p["clientId"].clone() } rpc(hub, c, "swarm.post", q).await.map(|_| json!({})) }
         "bot.say" => {
             let (bot, text) = (s(p, "bot"), s(p, "text")); if text.trim().is_empty() { return Some(Err(err("empty message"))) }
+            if crate::session::composer::word_of(text).is_some() {return Some(Err(err("Run this command from the composer. Nothing was sent.")))}
             let mut q = json!({"bot":bot,"text":text}); if safe_id(s(p, "clientId")) && !s(p, "clientId").is_empty() { q["msg"] = p["clientId"].clone() }
             rpc(hub, c, "bots.say", q).await.map(|_| json!({}))
         }
@@ -844,7 +846,7 @@ async fn chats(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     Ok(json!({"threads":threads,"next":next,"count":count}))
 }
 
-async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
+pub(super) async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let q = s(p, "q").trim().to_lowercase(); let kind = s(p, "kind"); let lim = limit_of(p, 12, 50);
     let want = |k: &str| kind.is_empty() || kind == k;
     let mut items: Vec<Value> = vec![];
@@ -1341,6 +1343,7 @@ async fn composer_run(hub: &Arc<Hub>, c: &mut Conn, p: &Value) -> Result<Value, 
             });
             Ok(json!({"kind":"btw","q":q}))
         }
+        Some(Word::Spawn) => super::positional::run(hub, c, text).await,
         Some(Word::Give) => rpc(hub, c, "bots.give", json!({"thread":th,"text":text.trim()})).await.map(|_| json!({"kind":"give"})),
         Some(Word::Secret(name)) => Ok(json!({"kind":"secret","name":name})),
         Some(Word::Settle) => rpc(hub, c, "thread.settle", json!({"thread":th})).await.map(|_| json!({"kind":"settle"})),

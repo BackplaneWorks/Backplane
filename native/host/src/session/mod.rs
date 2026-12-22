@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 mod actor;
 pub mod search;
+pub mod slash_args;
 pub mod msgdel;
 pub mod index;
 #[allow(dead_code)] pub mod composer;
@@ -42,7 +43,8 @@ impl crate::api::RpcHandler for ComposerPopup {
             let raw_caret = p["caret"].as_u64().map(|n| n as usize).unwrap_or(draft.len());
             let caret = slash::clamp_caret(&draft, raw_caret);
             let seq = p["seq"].as_u64().unwrap_or(0);
-            let skills = crate::statehost::policies().and_then(|pol| {
+            let mut position = crate::data::positional::popup(hub, &thread, &draft, caret).await.unwrap_or(Value::Null);
+            let skills = if position.is_object() && position["mentions"] != true { position["items"].take() } else { crate::statehost::policies().and_then(|pol| {
                 pol.with_state(|st| {
                     let claude = st.threads.get(&thread).is_none_or(|t| t.provider == "claude");
                     if slash::typing_at(&draft, caret) {
@@ -51,8 +53,8 @@ impl crate::api::RpcHandler for ComposerPopup {
                         Value::Array(composer::mention::rows_at(st, &thread, &draft, caret))
                     }
                 })
-            }).unwrap_or_else(|| Value::Array(vec![]));
-            vec![json!({"t":"reply","id":id,"ok":true,"result":{"thread":thread,"draft":draft,"caret":caret,"seq":seq,"skills":skills}})]
+            }).unwrap_or_else(|| Value::Array(vec![])) };
+            vec![json!({"t":"reply","id":id,"ok":true,"result":{"thread":thread,"draft":draft,"caret":caret,"seq":seq,"skills":skills,"position":position}})]
         })
     }
 }

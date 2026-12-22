@@ -9,6 +9,7 @@ use serde_json::Value;
 
 #[derive(Default)]
 pub struct Projects {
+    pub launching: Option<(String, Option<String>, String)>,
     pub search: Option<Entity<Composer>>, pub folder: Option<Entity<Composer>>,
     sent_q: Vec<String>, sent_f: Vec<String>, echo_q: Option<String>, echo_f: Option<String>,
     search_hint: String, folder_hint: String,

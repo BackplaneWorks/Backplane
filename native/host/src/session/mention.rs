@@ -64,7 +64,7 @@ fn typing(w: &str) -> Option<(char, String)> {
 }
 
 /// 0: no match; a prefix beats a word start beats a substring beats letters in order. An empty query matches everything a little.
-fn score(slug: &str, name: &str, q: &str) -> u32 {
+pub(crate) fn score(slug: &str, name: &str, q: &str) -> u32 {
     if q.is_empty() { return 1 }
     let (n, name) = (slug, name.to_ascii_lowercase());
     if n.starts_with(q) { return 100 }

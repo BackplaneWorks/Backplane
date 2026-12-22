@@ -256,3 +256,19 @@ struct MentionToken {
             || (sigil == "&" && "/.:+[]".contains(c)) || (sigil == "$" && c == ":")
     }
 }
+
+/// A hub-selected edit in the same UTF-16 coordinates as the composer's selection.
+struct CommandMenu: Decodable {
+    struct Item: Decodable { let label, desc, insert: String }
+    let start, end: Int
+    let hint: String
+    let showError, mentions: Bool?
+    let error: String?
+    let items: [Item]
+    func pick(_ text: String, _ index: Int) -> (String, Int)? {
+        guard items.indices.contains(index), start >= 0, end >= start, end <= text.utf16.count,
+              let range = Range(NSRange(location: start, length: end - start), in: text) else { return nil }
+        let insert = items[index].insert
+        return (text.replacingCharacters(in: range, with: insert), start + insert.utf16.count)
+    }
+}

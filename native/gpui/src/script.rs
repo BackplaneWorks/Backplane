@@ -1204,7 +1204,7 @@ impl Backplane {
             /* i18n-ok: scripted e2e input and its metrics */ Ctl::Fold(v) => { self.fold_click(v.clone()); "view.action fold".into() }
             /* i18n-ok: scripted e2e input and its metrics */ Ctl::Sub(k) => { if k.is_empty() { self.sub_back(cx); "sub back".into() } else { self.sub_open(k.clone(), cx); "sub open".into() } }
             Ctl::Send => { self.do_send(cx); self.ui_epoch += 1; "send".into() }
-            /* i18n-ok: scripted e2e input and its metrics, not drawn */ Ctl::Skill(w) => { let _ = self.tx.try_send(Command::Action("skill".into(), w.clone())); self.await_completion(cx); self.ui_epoch += 1; "view.action skill".into() }
+            /* i18n-ok: scripted e2e input and its metrics, not drawn */ Ctl::Skill(w) => { self.pick_word(w.clone(),cx); self.ui_epoch += 1; "view.action skill".into() }
             /* i18n-ok: scripted e2e input and its metrics, not drawn */ Ctl::Page(v) => { let _ = self.tx.try_send(Command::Page(v.clone())); "view.action native-sidebar-page".into() }
             /* i18n-ok: scripted e2e input and its metrics, not drawn */ Ctl::SettingsPage(p) => { crate::screens::settings::open_nav(self, p, cx); self.ui_epoch += 1; cx.notify(); format!("settings page {p}") }
             /* i18n-ok: scripted e2e input and its metrics, not drawn */ Ctl::SettingsHit(p, n) => { let f = crate::screens::settings::results(self).into_iter().filter(|(q, _, _)| q == p).nth(*n); if let Some((_, _, f)) = f { crate::screens::settings::open_hit(self, p, &f, cx); } self.ui_epoch += 1; cx.notify(); format!("settings hit {p} {n}") }

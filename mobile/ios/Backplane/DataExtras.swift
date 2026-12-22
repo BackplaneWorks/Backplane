@@ -538,3 +538,41 @@ struct DCamera: UIViewControllerRepresentable {
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { done(nil) }
     }
 }
+
+struct CommandBar: View {
+    let menu: CommandMenu
+    let selected: Int
+    let pick: (Int) -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !menu.items.isEmpty {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(menu.items.indices, id: \.self) { i in
+                                let row = menu.items[i]
+                                Button { pick(i) } label: {
+                                    HStack {
+                                        Text(row.label).dmono(13).foregroundStyle(i == selected ? BackplaneDesign.accent : BackplaneDesign.text)
+                                        Spacer()
+                                        Text(row.desc).dui(12).foregroundStyle(BackplaneDesign.faint)
+                                    }.lineLimit(1).frame(height: 44).contentShape(Rectangle())
+                                }.buttonStyle(.plain).id(i)
+                            }
+                        }
+                    }.frame(height: CGFloat(min(4, menu.items.count)) * 44)
+                    .onChange(of: selected) { _, i in reader.scrollTo(i) }
+                }
+            }
+            if menu.showError == true, let error = menu.error {
+                Text(error).dui(12).foregroundStyle(.red)
+            } else if !menu.hint.isEmpty {
+                let first = menu.hint.prefix { $0 != ">" && $0 != "]" }.count + 1
+                HStack(spacing: 0) {
+                    Text(String(menu.hint.prefix(first))).dmono(12).foregroundStyle(BackplaneDesign.accent)
+                    Text(String(menu.hint.dropFirst(first))).dmono(12).foregroundStyle(BackplaneDesign.faint)
+                }
+            }
+        }.padding(.horizontal, 14).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

@@ -68,18 +68,18 @@ fn say(text: &str) -> ActOut { ActOut { session_patch: json!({}), cmds: vec![jso
 /// What the composer holds now: `keep` for the kept copy, `compose` for the box itself.
 fn compose(hub: &str, sel: &str, text: &str) -> Vec<Value> { vec![json!({"type": "keep", "thread": format!("{hub}|{sel}"), "text": text}), json!({"type": "compose", "thread": sel, "text": text})] }
 /// The composer's own commands, none of them ever a message: `(word, the Send button's label, what it does)`. The clients match a draft against these (`command_is`).
-pub const WORDS: [(&str, &str, &str); 7] = [("/btw", "Ask", super::slash::OWN[0].1), ("/give", "Give", super::slash::OWN[1].1), ("/secret", "Send", super::slash::OWN[2].1), ("/intent", "Save", "Save this project's intent"), ("/settle", "Settle", super::slash::OWN[3].1),
-    ("/project", "Create", super::slash::OWN[5].1), ("/new-project", "Create", super::slash::OWN[6].1)];
+use super::slash_args;
 /// The same table as data, for the phones (`hello.commands`) and the desktop (`thread.commands`).
 pub fn words() -> Value {
     static WORDS_JSON: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
-        Value::Array(WORDS.iter().map(|(w, l, d)| json!({"word": w, "label": l, "desc": d})).collect())
+        Value::Array(slash_args::OWN.iter().map(|s|s.metadata()).collect())
     });
     WORDS_JSON.clone()
 }
 /// A draft read as one of the composer's commands, and what follows the word.
-#[derive(Debug, PartialEq)] pub enum Word { Btw(String), Give, Secret(String), Intent(String), Settle, Project(String) }
+#[derive(Debug, PartialEq)] pub enum Word { Btw(String), Give, Secret(String), Intent(String), Settle, Spawn, Project(String) }
 pub fn word_of(draft: &str) -> Option<Word> {
+    if slash_args::lookup(draft).is_some_and(|s|s.word == "/spawn") { return Some(Word::Spawn) }
     let rest = |w: &str| draft.trim().get(w.len()..).unwrap_or("").trim().to_string();
     // Sbox.is, Intent.is, Give.is, Btw.is, in the order Ui.send asks them
     if command_is(draft, "/secret") { return Some(Word::Secret(super::slash::token(&rest("/secret")).to_string())) }
@@ -161,6 +161,7 @@ fn run(cx: &SendCtx, session: &Value, sel: &str, w: Word) -> ActOut {
         }
         // settles the thread (its turn, work, tasks and locks stop with it); the composer is emptied at once
         Word::Settle => { let mut drafts = Map::new(); drafts.insert(sel.to_string(), json!("")); let mut cmds = compose(cx.hub, sel, ""); cmds.push(req("thread.settle", json!({"thread": sel}))); ActOut { session_patch: json!({"rid": rid + 1, "drafts": drafts}), cmds } }
+        Word::Spawn => ActOut { session_patch: json!({"rid": rid + 1}), cmds: vec![req("composer.spawn", json!({"text": draft_of(session, sel)}))] },
         Word::Give => ActOut { session_patch: json!({"rid": rid + 1}), cmds: vec![req("bots.give", json!({"thread": sel, "text": draft_of(session, sel).trim()}))] },
         Word::Secret(name) => ActOut { session_patch: json!({"drafts": {sel: "", "@sbox": if name.is_empty() { "+" } else { name.as_str() }, "@sbox.th": sel, "@sbox.err": "", "@f.sname": name}}), cmds: compose(cx.hub, sel, "") },
         // `/intent` alone has nothing to save, and saving nothing would empty the file: it opens the intent to edit
@@ -228,7 +229,7 @@ pub fn send(cx: &SendCtx, session: &Value) -> Option<ActOut> {
     let text = text.as_str();
     if text.is_empty() { return Some(ActOut { session_patch: json!({}), cmds: vec![] }) } // Ui.send.k: nothing typed sends nothing
     // no thread open: `/project` and `/new-project` need none (the desktop starts a chat with any other text, screens/projects.rs `no_thread_send`)
-    if sel.is_empty() { if let Some(w @ Word::Project(_)) = word_of(body) { return Some(run(cx, session, sel, w)) } }
+    if sel.is_empty() { if let Some(w @ (Word::Project(_) | Word::Spawn)) = word_of(body) { return Some(run(cx, session, sel, w)) } }
     if sel.is_empty() || !safe(sel) { return Some(say("Open a thread first: this has nowhere to go yet.")) }
     if let Some(w) = word_of(body) { return Some(run(cx, session, sel, w)) }
     if cx.bot_thread && cx.bot.is_none() { return Some(say("This bot's thread is not ready, so nothing was sent. Your text is still here.")) }
@@ -262,7 +263,11 @@ pub fn slash_rows_at(claude: bool, draft: &str, caret: usize) -> Value {
     prof!("slash.rows");
     if !super::slash::typing_at(draft, caret) { return json!([]) }
     let q = super::slash::token_at(draft, caret).strip_prefix('/').unwrap_or("");
-    Value::Array(super::slash::cmds(claude, q).iter().enumerate().map(|(i, (n, a))| json!({"name": n, "desc": a, "on": i == 0})).collect())
+    Value::Array(super::slash::cmds(claude, q).iter().enumerate().map(|(i, (n, a))| {
+        let mut row=json!({"name":n,"desc":a,"on":i==0});
+        if let Some(spec)=slash_args::lookup(n) { row["args"]=spec.metadata()["args"].take(); row["usage"]=json!(spec.usage(0)); }
+        row
+    }).collect())
 }
 
 /// The composer's rows for a slash command being typed (caret at end).
@@ -282,7 +287,7 @@ pub fn fields_at(draft: &str, caret: usize, running: bool, attaching: bool, clau
     // Follow.stop: Stop while a turn runs and nothing is typed or attached
     let stop = running && blank(draft) && !attaching;
     // the command's own word (WORDS: Ask, Give, Save, Settle, Create...), the one the phones read from `hello.commands`
-    let label = if stop { "Stop" } else if let Some((_, l, _)) = WORDS.iter().find(|(w, ..)| command_is(draft, w)) { l } else if running { "Steer" } else { "Send" };
+    let label = if stop { "Stop" } else if let Some(spec) = slash_args::lookup(draft) { spec.label } else if running { "Steer" } else { "Send" };
     let skills = if super::slash::typing_at(draft, caret) { slash_rows_at(claude, draft, caret) } else { own_skills.clone() };
     Some(json!({"draft": draft, "skills": skills, "send": label, "sendAct": if stop { "interrupt" } else { "send" }}))
 }

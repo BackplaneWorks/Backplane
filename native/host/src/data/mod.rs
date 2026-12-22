@@ -4,6 +4,7 @@
 //! `turn.start`, `ask.answer`, `turn.interrupt`) run as this connection; subscriptions turn committed log lines into
 //! pushes (`thread`, `project`, `entry`, `turn`) for the lists and threads a connection asked for.
 pub(crate) mod ext;
+pub(crate) mod positional;
 pub(crate) mod link;
 mod open;
 pub mod term;

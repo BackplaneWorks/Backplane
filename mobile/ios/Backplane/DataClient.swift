@@ -2143,7 +2143,7 @@ final class DataClient {
         return commands.first { w in
             guard lead.hasPrefix(w.word) else { return false }
             let r = lead.dropFirst(w.word.count)
-            return r.allSatisfy(\.isWhitespace) || r.first == " " || r.first == "\n"
+            return r.isEmpty || r.first?.isWhitespace == true
         }
     }
     /// Runs it; throws the hub's plain words when it cannot. `kind` says what became of it.

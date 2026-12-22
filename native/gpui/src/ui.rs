@@ -1694,13 +1694,21 @@ impl Render for Backplane {
             popup = popup.child(div().flex().flex_col().children(head).child(with_rect(div().id(("skill", index)), || format!("skill:{word}")).flex().gap_3().px_3().py_1().cursor_pointer().when(index == popup_ix, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
                 .child(icon_label().max_w(relative(0.6)).font_weight(FontWeight::BOLD).child(label)).child(div().flex_1().w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(desc))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.flush_pending_draft();
-                    this.screens.popup_off = None;
-                    let _ = this.tx.try_send(Command::Action("skill".into(), word.clone())); this.await_completion(cx);
+                    this.pick_word(word.clone(),cx);
                     this.solidcraft_reclaim_to(window, cx);
                     this.input.focus_handle(cx).focus(window); cx.notify();
                 }))));
         }
+        let signature = self.screens.popup_fast.as_ref().filter(|f| f.thread == box_th && f.draft == text && f.caret == caret && !self.screens.popup_shut)
+            .and_then(|f| {
+                let p = &f.position;
+                let hint = p["hint"].as_str().unwrap_or("");
+                if p["showError"] == true { return Some(div().text_xs().text_color(c("bad")).child(string(p,"error"))) }
+                if hint.is_empty() { return None }
+                let (active,rest) = hint.split_at(hint.find(['>',']']).map_or(hint.len(),|i|i+1));
+                Some(div().flex().gap_1().text_xs().text_color(c("dim"))
+                    .child(div().text_color(c("accent")).child(active.to_owned())).child(rest.to_owned()))
+            });
         // the draft's reference words as the hub knows them (`draftRefs`: every sigil): the box draws each as a pill in the word's place; a word the
         // popup offers is a reference too (a row just picked is a pill before the hub's next answer)
         { if self.screens.draft_skills.0 != self.selected { self.screens.draft_skills = (self.selected.clone(), vec![]); }
@@ -2235,6 +2243,7 @@ impl Render for Backplane {
                         .when(chrome, |d| d.children(crate::screens::attach::chips(cx, light, &self.screens.attacher, &self.screens.images, thread)))
                         // the messages waiting for the agent (screens/queue.rs)
                         .when(chrome, |d| d.children(crate::screens::queue::strip(cx, light, thread, &self.screens.unsent.rows(thread["id"].as_str().unwrap_or("")))))
+                        .children(signature)
                         .child(div().id("composer-box").relative().child(canvas({ let at = self.screens.box_at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full()).border_1().border_color(c(crate::screens::planmode::composer_border(box_thread, composer_focused))).bg(c("view")).px_3().py_2().min_h(px(60.)).cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.solidcraft_reclaim_to(window, cx); this.input.focus_handle(cx).focus(window); })).child(self.input.clone()))
                         // another machine's thread: where an agent sent from here runs
                         .children(if self.project_page.is_some() { None } else { crate::screens::badge::runs_text(&thread["mark"]).map(|r| div().id("runs-on").flex().items_center().gap(px(3.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(ic(light, "link", 11., "dim")).child(r)) })

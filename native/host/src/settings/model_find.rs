@@ -74,6 +74,13 @@ fn extra(r: &Row, q: &Words) -> Option<usize> {
         (q.nums.is_empty() || q.nums == f.nums).then_some(left.len())
     }).min()
 }
+/// Apply the same loose matching to a row of the live composer catalog.
+pub(crate) fn alias_cost(id: &str, label: &str, name: &str) -> Option<usize> {
+    let q = words(name).0;
+    if q.letters.is_empty() { return None }
+    let forms = std::iter::once(id).chain(label.split(" · ")).map(|s| words(s).0).collect();
+    extra(&Row { id: id.into(), label: label.into(), forms }, &q)
+}
 /// The rows the name matches, best first, and whether the best is alone.
 fn matches<'a>(rs: &'a [Row], q: &Words) -> Vec<(usize, &'a Row)> {
     if q.letters.is_empty() && q.nums.is_empty() { return vec![] }

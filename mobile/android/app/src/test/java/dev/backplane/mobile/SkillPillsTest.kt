@@ -9,6 +9,14 @@ import java.io.File
 
 /** Reference pills (`@bot >thread %project #room &model ~machine $skill`): test/fixtures/skill_pills.json holds the cases every client passes (web/test/skill-pills.test.ts checks the same file), then the composer's own rule. */
 class SkillPillsTest {
+    @Test fun positionalEditPreservesThePrompt() {
+        val menu = CommandMenu(5, 10, "", "", false, listOf(CommandMenu.Item("A B", "", "\"A B\" ")))
+        val result = menu.pick("/cmd part tail", 0)!!
+        assertEquals("/cmd \"A B\" tail", result.text)
+        assertEquals(11, result.selection.end)
+        assertNull(menu.pick("/cmd", 0))
+    }
+
     @Test fun bareHintAtEachUtf16Boundary() {
         for (prefix in listOf("", "hello ", "\$first ", "%proj ", "@bot ", "🧭\n", "(", "word,")) {
             for (sigil in "@>%#&~$") {

@@ -14,7 +14,7 @@ import { SnapshotCache } from "./snapshot-cache";
 import { FocusView } from "./focus";
 import { ChatView, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import type { MessageRef } from "./user-refs";
-import { ComposerView, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
+import { ComposerView, type Completion, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
 import { DraftStore } from "./drafts";
 import { DESK_LOOK_BEAT_MS, DeskPresenceTracker } from "./desk-presence";
 import type { DeliveryView } from "./delivery-ladder";
@@ -1215,6 +1215,7 @@ function mountApp(): void {
     onInterrupt: () => {
       if (selectedThreadId) void hub.rpc("turn.interrupt", { thread: selectedThreadId }).catch(() => {});
     },
+    onComplete: (text, caret) => hub.rpc<Completion>("composer.complete", {text, caret, thread: selectedThreadId}),
     onQueryMentions: async (q, kind) => {
       try {
         const res = await hub.rpc<{ items?: MentionItem[] }>("mentions.list", { q, kind, limit: 10, thread: selectedThreadId });
@@ -3359,7 +3360,7 @@ function mountApp(): void {
     const gen = threadGen;
     const threadId = selectedThreadId;
     try {
-      const res = await hub.rpc<{ kind?: string; q?: string; a?: string; text?: string; repo?: string; error?: string; errorCode?: string; machine?: string }>("composer.run", {
+      const res = await hub.rpc<{ kind?: string; thread?: string; q?: string; a?: string; text?: string; repo?: string; error?: string; errorCode?: string; machine?: string }>("composer.run", {
         thread: threadId,
         text,
       });
@@ -3371,6 +3372,8 @@ function mountApp(): void {
         chat.showBtw(res.q ?? "", res.a);
       } else if (res.kind === "edit" && typeof res.text === "string") {
         composer.setDraft(res.text);
+      } else if (res.kind === "made" && res.thread) {
+        await openThread(res.thread);
       } else if (res.kind === "project") {
         addProject.open({ mode: "folder" });
       } else if (res.kind === "clone") {

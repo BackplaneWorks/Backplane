@@ -6,6 +6,11 @@ use gpui::{prelude::*, *};
 use serde_json::Value;
 use std::collections::HashMap;
 
+// Also available before a thread is selected, when thread.commands is absent.
+#[allow(dead_code)]
+#[path = "../../../host/src/session/slash_args.rs"]
+pub mod registry;
+
 /// Draft.preview: a command of the composer is never drawn as a message. `words` is `thread.commands`, the hub's own table; the rule is the hub's `command_is`.
 pub fn is_command(words: &Value, draft: &str) -> bool {
     let lead = draft.trim_start();

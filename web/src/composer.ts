@@ -45,6 +45,11 @@ export interface SlashCommand {
   desc: string;
 }
 
+export interface Completion {
+  start: number; end: number; hint: string; error?: string; showError?: boolean; mentions?: boolean;
+  items: Array<{ word: string; label: string; desc: string; insert: string }>;
+}
+
 export interface MentionItem {
   sigil: string;
   id: string;
@@ -74,6 +79,7 @@ export interface ComposerCallbacks {
   ) => void;
   onRunCommand: (text: string) => void;
   onInterrupt: () => void;
+  onComplete?: (text: string, caret: number) => Promise<Completion>;
   onQueryMentions: (q: string, kind?: string) => Promise<MentionItem[]>;
   /** The hub's word about the draft's reference words (`mentions.resolve`): the box draws each as a pill. */
   onResolveSkills?: (text: string) => Promise<MessageRef[]>;
@@ -176,6 +182,8 @@ function makeProviderMarkSvg(mark: string): SVGSVGElement | null {
 }
 
 export class ComposerView {
+  private position?: Completion;
+  private signature = document.createElement("div");
   private popupEl: HTMLElement;
   private attachStripEl: HTMLElement;
   private trayObserver?: ResizeObserver;
@@ -242,6 +250,8 @@ export class ComposerView {
     const inner = document.createElement("div");
     inner.className = "bp-composer-inner";
 
+    this.signature.className = "bp-popup-desc";
+    this.signature.setAttribute("aria-live", "polite");
     this.popupEl = document.createElement("div");
     this.popupEl.className = "bp-composer-popup bp-hidden";
     this.popupEl.setAttribute("data-testid", "slash-menu");
@@ -453,7 +463,7 @@ export class ComposerView {
 
     btns.append(this.usageBtn, this.attachBtn, this.voiceBtn, this.stopBtn, this.sendBtn);
     bar.append(modelWrap, this.planChipBtn, this.memoryEl, btns);
-    inner.append(this.noticesEl, this.deliveryEl, this.usagePopoverEl, this.modelPickerEl, this.popupEl, this.errorEl, this.replyEl, this.attachStripEl, this.planBarEl, this.fileInput, this.pills.field, bar);
+    inner.append(this.noticesEl, this.deliveryEl, this.usagePopoverEl, this.modelPickerEl, this.popupEl, this.signature, this.errorEl, this.replyEl, this.attachStripEl, this.planBarEl, this.fileInput, this.pills.field, bar);
     wrap.appendChild(inner);
     container.appendChild(wrap);
 
@@ -1192,6 +1202,7 @@ export class ComposerView {
   }
 
   public setDraft(text: string, focus = true, notify = true): void {
+    this.closePopup();
     this.textarea.value = text;
     this.autoGrow();
     if (notify) this.cb.onDraftChange?.(this.textarea.value);
@@ -1327,6 +1338,33 @@ export class ComposerView {
       }
     }
 
+    if (this.cb.onComplete && /^\s*\/\S+\s/.test(val) && pos === this.textarea.selectionEnd) {
+      this.closePopup();
+      const seq = this.mentionReqSeq;
+      void this.cb.onComplete(val, pos).then(result => {
+        if (seq !== this.mentionReqSeq || val !== this.textarea.value || pos !== this.textarea.selectionStart) return;
+        if (result.mentions && findTriggerAtCaret(val, pos)) { this.updateMention(val, pos); return; }
+        if (result.showError) this.signature.textContent = result.error || "";
+        else if (result.hint) {
+          const first = result.hint.match(/^[^>\]]+[>\]]/)?.[0] ?? result.hint;
+          const active = document.createElement("strong");
+          active.className = "bp-popup-name";
+          active.textContent = first;
+          this.signature.replaceChildren(active, result.hint.slice(first.length));
+        }
+        if (!result.items.length) return;
+        this.position = result;
+        this.popupIdx = 0;
+        this.mentionItems = result.items.map(i => ({...i, id: i.word, sigil: "", detail: i.desc}));
+        this.popupMode = "mention";
+        this.renderPopup();
+      }).catch(() => { if (seq === this.mentionReqSeq) this.updateMention(val, pos); });
+      return;
+    }
+    this.updateMention(val, pos);
+  }
+
+  private updateMention(val: string, pos: number): void {
     const match = findTriggerAtCaret(val, pos);
     if (match && this.textarea.selectionStart === this.textarea.selectionEnd) {
       const sameToken = this.popupMode === "mention" && this.mentionStart === match.start
@@ -1353,6 +1391,8 @@ export class ComposerView {
   }
 
   private closePopup(): void {
+    this.position = undefined;
+    this.signature?.replaceChildren();
     this.mentionReqSeq += 1;
     this.popupMode = "none";
     this.popupEl.classList.add("bp-hidden");
@@ -1404,7 +1444,15 @@ export class ComposerView {
   }
 
   private applyPopupChoice(idx: number): void {
-    if (this.popupMode === "slash") {
+    if (this.position) {
+      const {start, end, items} = this.position;
+      const item = items[idx];
+      if (!item) return;
+      const val = this.textarea.value;
+      this.setDraft(val.slice(0, start) + item.insert + val.slice(end));
+      this.textarea.selectionStart = this.textarea.selectionEnd = start + item.insert.length;
+      this.updatePopups();
+    } else if (this.popupMode === "slash") {
       const cmd = this.filteredSlash[idx];
       if (cmd) {
         this.textarea.value = `/${cmd.word} `;
@@ -1413,6 +1461,7 @@ export class ComposerView {
         this.textarea.focus();
       }
       this.closePopup();
+      this.updatePopups();
     } else if (this.popupMode === "mention") {
       const item = this.mentionItems[idx];
       if (item) {
@@ -1729,9 +1778,10 @@ export class ComposerView {
     this.closePopup();
     this.clearError();
 
-    if (text.startsWith("/") && this.attachments.length === 0) {
+    if (text.startsWith("/")) {
       const firstWord = text.slice(1).split(/\s+/)[0]?.toLowerCase() ?? "";
       if (this.commands.some((c) => c.word.toLowerCase() === firstWord)) {
+        if (this.attachments.length) { this.showError("Remove attachments before running a command."); return; }
         this.textarea.value = "";
         this.autoGrow();
         this.cb.onRunCommand(text);

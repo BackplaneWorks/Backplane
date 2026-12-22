@@ -1657,18 +1657,61 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             hasSections = DataClient.has("sections"),
         )
     }
+    var runningCommand by remember(id) { mutableStateOf(false) }
+    fun runCommand() {
+        if (runningCommand || uploading.isNotEmpty()) return
+        runningCommand = true
+        notice = ""; existing = null
+        scope.launch { try {
+            val r = DataClient.runCommand(id, draft.trim())
+            when (r.optString("kind")) {
+                "edit" -> put(r.optString("text"))
+                "secret" -> { box = r.optString("name"); put("") }
+                "intent" -> { notice = Msg.intent_saved; put("") }
+                // /project: alone, the Add project screen; made, its first thread opens; a folder that holds something, Add existing under the reason
+                "project" -> { put(""); DataClient.openAddProject = true }
+                // /project <repository address> [message]: Add project's Clone from git on it, the message kept for its first thread
+                "clone" -> { put(""); Clones.ask = CloneAsk(r.optString("repo"), r.optString("text")) }
+                "made" -> { if (DataClient.field(id).text == draft) put(""); notice = r.optString("note"); r.optString("thread").takeIf { it.isNotEmpty() }?.let { DataClient.linkTarget = LinkTarget(LinkTarget.Kind.THREAD, it) } }
+                "exists" -> { notice = r.optString("error"); existing = r.optString("path") }
+                else -> put("")
+            }
+        } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } finally { runningCommand = false } }
+    }
+    var commandMenu by remember(id, field) { mutableStateOf<CommandMenu?>(null) }
+    var selectedCommand by remember(id, field) { mutableIntStateOf(0) }
+    val slash = field.text.trimStart().startsWith("/") && field.selection.collapsed && field.composition == null
+    LaunchedEffect(id, field, slash) {
+        if (slash) commandMenu = runCatching { CommandMenu.load(id, field) }.getOrNull()
+    }
+    fun pickCommand(index: Int) {
+        commandMenu?.pick(field.text, index)?.let { DataClient.setField(id, it, typed = false) }
+    }
     var hintsDismissed by remember(id, field.text, field.selection) { mutableStateOf(false) }
     var imeWasUp by remember(id) { mutableStateOf(imeUp) }
     LaunchedEffect(imeUp) {
         if (imeWasUp && !imeUp) hintsDismissed = true
         imeWasUp = imeUp
     }
-    Column(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
-        if (event.key == Key.Escape && event.type == KeyEventType.KeyDown && !hintsDismissed && mentionToken(field) != null) {
+    val commandKeys = Modifier.onPreviewKeyEvent { event ->
+        val count = commandMenu?.items?.size ?: 0
+        if (event.type != KeyEventType.KeyDown || hintsDismissed) false
+        else if (event.key == Key.Escape && (commandMenu != null || mentionToken(field) != null)) {
             hintsDismissed = true
             true
-        } else false
-    }) {
+        } else if (event.isShiftPressed) false
+        else if (count == 0 && word != null && event.key == Key.Enter && field.composition == null) {
+            runCommand()
+            true
+        } else if (count == 0) false
+        else when (event.key) {
+            Key.Tab, Key.Enter -> { pickCommand(selectedCommand); true }
+            Key.DirectionDown -> { selectedCommand = (selectedCommand + 1) % count; true }
+            Key.DirectionUp -> { selectedCommand = (selectedCommand + count - 1) % count; true }
+            else -> false
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
         DBar(
             thread?.title ?: "",
             back,
@@ -1730,7 +1773,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 scope.launch { try { DataClient.cancelOrder(id); order = null } catch (e: Exception) { notice = e.message ?: "" } finally { cancellingOrder = false } }
             }
         }) }
-        if (!hintsDismissed) MentionPopup(field, id) { DataClient.setField(id, it, typed = false) }
+        if (!hintsDismissed) commandMenu?.let { CommandBar(it, selectedCommand, ::pickCommand) }
+        if (!hintsDismissed && commandMenu?.mentions != false) MentionPopup(field, id) { DataClient.setField(id, it, typed = false) }
         DataClient.btw[id]?.let { b -> BtwCard(b) { DataClient.closeBtw(id) } }
         if (queue.isNotEmpty()) {
             // A remote send may label the recipient with the machine's name. The bot directory identifies the bot by this exact thread.
@@ -1797,7 +1841,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     }
                 }
             }
-            ComposerField(id, field, { DataClient.setField(id, it) }, if (id.contains('~')) Msg.native_bot_message else Msg.android_composer_hint, Modifier.focusRequester(replyBox).testTag("thread.composer"), 6, if (planActive) planTint else dcs.primary)
+            ComposerField(id, field, { DataClient.setField(id, it) }, if (id.contains('~')) Msg.native_bot_message else Msg.android_composer_hint, commandKeys.focusRequester(replyBox).testTag("thread.composer"), 6, if (planActive) planTint else dcs.primary)
             thread?.memory?.let { MemoryBar(it) }
             // the context & usage meter over the composer: tapping opens the Usage & Models sheet
             if (!compactIme) thread?.ctxPct?.takeIf { it >= 0 }?.let { pct ->
@@ -1864,22 +1908,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                         DataClient.send(id, text, imgs, voice = spoken, reply = DataClient.replying[id], files = files)
                         stick = true
                     }
-                    // a command of the composer: the hub runs it; a refusal leaves the draft and says why
-                    else { val text = draft.trim(); scope.launch { try {
-                        val r = DataClient.runCommand(id, text)
-                        when (r.optString("kind")) {
-                            "edit" -> put(r.optString("text"))
-                            "secret" -> { box = r.optString("name"); put("") }
-                            "intent" -> { notice = Msg.intent_saved; put("") }
-                            // /project: alone, the Add project screen; made, its first thread opens; a folder that holds something, Add existing under the reason
-                            "project" -> { put(""); DataClient.openAddProject = true }
-                            // /project <repository address> [message]: Add project's Clone from git on it, the message kept for its first thread
-                            "clone" -> { put(""); Clones.ask = CloneAsk(r.optString("repo"), r.optString("text")) }
-                            "made" -> { put(""); notice = r.optString("note"); r.optString("thread").takeIf { it.isNotEmpty() }?.let { DataClient.linkTarget = LinkTarget(LinkTarget.Kind.THREAD, it) } }
-                            "exists" -> { notice = r.optString("error"); existing = r.optString("path") }
-                            else -> put("")
-                        }
-                    } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } } }
+                    else runCommand()
                 }
             }
         }
