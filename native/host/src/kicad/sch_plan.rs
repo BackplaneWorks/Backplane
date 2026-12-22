@@ -1,7 +1,7 @@
 //! A schematic plan for `kicad_edit`'s `plan_check` and `plan_apply` ops (docs/kicad-edit.md, "Schematic capture"): functional
 //! blocks, each drawn in its own whole 50-mil units (parts, wires, power symbols, labels, no-connects, PWR_FLAGs), sized, arranged on
-//! the sheet in their order clear of the frame and title block, with notes and a net-colour legend; nets that leave a block become
-//! global labels. The plan is resolved to the same geometry an audit reads from a saved file, so everything wrong with it is found
+//! the sheet in their order clear of the frame and title block, with notes and a net-colour legend; matching local labels connect
+//! blocks on the sheet. The plan is resolved to the same geometry an audit reads from a saved file, so everything wrong with it is found
 //! before KiCad is touched: geometry, unconnected pins, shorts, free wire ends, PWR_FLAGs missing or needless, KiCad's pin conflict
 //! table, the netlist against what is expected. Then it is turned into ordinary `kicad_edit` ops.
 use super::sch_audit::{self as au, label_box, on_segment, power_down, pt, text_box, Finding, Label, Model, Pin, Sym, Text, Wire, B, CHAR_W};
@@ -31,7 +31,16 @@ pub fn unknown_keys(d: &Value) -> Vec<String> {
     unknown(d, PLAN_KEYS, "plan", &mut out);
     let content = |b: &Value, at: &str, out: &mut Vec<String>| {
         for (i, q) in b["parts"].as_array().into_iter().flatten().enumerate() { unknown(q, PART_KEYS, &format!("{at}parts[{i}]{}", q["ref"].as_str().map(|r| format!(" ({r})")).unwrap_or_default()), out) }
-        for (k, keys) in [("power", POWER_KEYS), ("labels", LABEL_KEYS)] { for e in entries(&b[k]) { unknown(&e, keys, &format!("{at}{k} {}", e["net"].as_str().or(e["pin"].as_str()).unwrap_or("entry")), out) } }
+        for (k, keys) in [("power", POWER_KEYS), ("labels", LABEL_KEYS)] {
+            for e in entries(&b[k]) {
+                let what = format!("{at}{k} {}", e["net"].as_str().or(e["pin"].as_str()).unwrap_or("entry"));
+                unknown(&e, keys, &what, out);
+                // Older plans can explicitly select local labels. Never silently narrow a global connection.
+                if k == "labels" && e.get("global").is_some_and(|v| v != false) {
+                    out.push(format!("{what}: global labels are forbidden. {}", au::GLOBAL_LABEL_FIX))
+                }
+            }
+        }
     };
     content(d, "", &mut out);
     for (i, b) in d["blocks"].as_array().into_iter().flatten().enumerate() {
@@ -75,17 +84,18 @@ fn entries(v: &Value) -> Vec<Value> {
 }
 fn int(v: &Value) -> Option<i64> { v.as_i64().or_else(|| v.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)) }
 
-/// A block's own items as flat plan lists, moved by (dx, dy) units; labels of nets that leave the block become global labels.
-fn block_content(b: &Value, dx: i64, dy: i64, glob: &HashSet<String>) -> Map<String, Value> {
+/// A block's own items as flat plan lists, moved by (dx, dy) units.
+fn block_content(b: &Value, dx: i64, dy: i64) -> Map<String, Value> {
     let mut out = Map::new();
     out.insert("parts".into(), json!(b["parts"].as_array().into_iter().flatten().map(|q| { let mut q = q.clone(); if q.is_object() { q["at"] = shift(&q["at"], dx, dy) } q }).collect::<Vec<_>>()));
     out.insert("wires".into(), json!(b["wires"].as_array().into_iter().flatten().map(|w| match w.as_array() { Some(a) => json!(a.iter().map(|q| shift(q, dx, dy)).collect::<Vec<_>>()), None => w.clone() }).collect::<Vec<_>>()));
     out.insert("nc".into(), b["nc"].as_array().map_or(json!([]), |a| json!(a)));
     out.insert("flags".into(), json!(b["flags"].as_array().into_iter().flatten().map(|q| shift(q, dx, dy)).collect::<Vec<_>>()));
     for k in ["power", "labels"] {
-        out.insert(k.into(), json!(entries(&b[k]).into_iter().map(|mut e| { if e.is_object() {
+        out.insert(k.into(), json!(entries(&b[k]).into_iter().map(|mut e| {
             if !e["at"].is_null() { e["at"] = shift(&e["at"], dx, dy) }
-            if k == "labels" && e["net"].as_str().is_some_and(|n| glob.contains(n)) && e.get("global").is_none() { e["global"] = json!(true) } } e }).collect::<Vec<_>>()));
+            e
+        }).collect::<Vec<_>>()));
     }
     out
 }
@@ -262,21 +272,16 @@ impl<'l> Plan<'l> {
             self.err("parts, wires, power, labels, nc and flags go inside their block (blocks[i].parts ...), not at the top level".into())
         }
         let blocks: Vec<Value> = blocks.into_iter().filter(|b| b.is_object()).collect();
-        let mut where_: HashMap<String, HashSet<usize>> = HashMap::new();
-        for (i, b) in blocks.iter().enumerate() { for e in entries(&b["labels"]) { if let Some(n) = e["net"].as_str() { where_.entry(n.into()).or_default().insert(i); } } }
-        let mut glob: HashSet<String> = where_.iter().filter(|(_, w)| w.len() > 1).map(|(n, _)| n.clone()).collect();
-        // a power symbol's name is sheet-wide: a label of the same name must be a global label to be the same net
-        for b in &blocks { for e in entries(&b["power"]) { if let Some(n) = e["net"].as_str() { if where_.contains_key(n) { glob.insert(n.into()); } } } }
         let (mut items, mut seen, mut bbs): (Vec<It>, HashSet<String>, Vec<(i64, i64, i64, i64)>) = (vec![], HashSet::new(), vec![]);
         for (i, b) in blocks.iter().enumerate() {
             let mut title = b["title"].as_str().unwrap_or("").trim().to_string();
             if title.is_empty() { self.err(format!("blocks[{i}] needs a title")); title = format!("block {}", i + 1) }
             if !seen.insert(title.to_lowercase()) { self.err(format!("two blocks are titled \"{title}\"")) }
-            let mut sd = Value::Object(block_content(b, 0, 0, &glob)); sd["path"] = self.d["path"].clone();
+            let mut sd = Value::Object(block_content(b, 0, 0)); sd["path"] = self.d["path"].clone();
             let sub = Plan::new(&sd, self.libs, true);
             let others: HashSet<&str> = blocks.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, o)| o["parts"].as_array().into_iter().flatten().filter_map(|q| q["ref"].as_str())).collect();
             for e in &sub.errors {
-                let hint = e.split("no part ").nth(1).and_then(|s| s.split_whitespace().next()).filter(|r| others.contains(r)).map(|r| format!(" of this block ({r} is in another block: blocks connect through labels with the same net name, not wires)")).unwrap_or_default();
+                let hint = e.split("no part ").nth(1).and_then(|s| s.split_whitespace().next()).filter(|r| others.contains(r)).map(|r| format!(" of this block ({r} is in another block: connect blocks with matching local labels or power symbols)")).unwrap_or_default();
                 self.err(format!("block \"{title}\": {e}{hint}"));
             }
             let bb = sub.extent().unwrap_or_else(|| { self.err(format!("block \"{title}\" is empty")); (0, 0, 10, 10) });
@@ -364,7 +369,7 @@ impl<'l> Plan<'l> {
             let mut dx = x + PAD_L + (w - PAD_L - PAD_R - (bb.2 - bb.0)).div_euclid(2) - bb.0;
             let mut dy = y + PAD_T + (h - PAD_T - PAD_B - (bb.3 - bb.1)).div_euclid(2) - bb.1;
             dx -= dx.rem_euclid(2); dy -= dy.rem_euclid(2); // even shifts: what the block put on the 100 mil grid stays on it
-            for (k, v) in block_content(b, dx, dy, &glob) { flat[&k].as_array_mut().unwrap().extend(v.as_array().cloned().unwrap_or_default()) }
+            for (k, v) in block_content(b, dx, dy) { flat[&k].as_array_mut().unwrap().extend(v.as_array().cloned().unwrap_or_default()) }
             out_blocks.push(json!({"title": it.name, "box": [x, y, x + w, y + h], "color": b["color"].as_str().unwrap_or("grey")}));
             self.local.push((B::new(x as f64 * U, y as f64 * U, (x + w) as f64 * U, (y + h) as f64 * U), dx, dy, it.name.clone()));
         }
@@ -557,7 +562,7 @@ impl<'l> Plan<'l> {
             let Some(o) = out_dir(&side) else { self.err(format!("label {net}: dir {side:?} must be left, right, top or bottom")); continue };
             let end = (r4(start.0 + o.0 * stub), r4(start.1 + o.1 * stub));
             if stub != 0.0 { self.add_wire(vec![start, end]); if let Some(p) = e["pin"].as_str() { self.stub_ends.push((vec![start, end], format!("label {net} of {p}"))) } }
-            let kind = if e["global"].as_bool() == Some(true) { "global_label" } else { "label" };
+            let kind = "label";
             let (bx, sd) = label_box(kind, &net, end, spin_angle(&side), 1.27);
             self.m.labels.push(Label { kind, text: net, at: end, angle: spin_angle(&side), size: 1.27, bx, side: sd });
         }
@@ -698,6 +703,17 @@ pub fn findings(plan: &mut Plan, expect: Option<&[(String, Vec<String>)]>, parti
             if gy < -0.3 && (-0.3..1.2).contains(&gx) { f.push(Finding::advice("text_tight", format!("{na} at {} and {nb} at {} are side by side with less than a character between them", pt(*pa), pt(*pb)), None, "advice: move one of them 2 units apart (a part, a power symbol or flag position, or \"text\" on a part) so they do not read as one word")) }
         }
     }
+    // nets() joins by name. Do not report a false connection between a sheet-local signal and a rail.
+    let rails: HashSet<&str> = plan.powers.iter().map(|i| m.symbols[*i].value.as_str()).collect();
+    let mut mixed = HashSet::new();
+    for l in &m.labels {
+        let n = l.text.as_str();
+        if rails.contains(n) && mixed.insert(n) {
+            f.push(Finding::new("name_mix", format!("{n} names both a local label and a power symbol"), Some(l.at),
+                "use power entries at every end of the rail or rename the signal if it is a separate net"))
+        }
+    }
+    if !mixed.is_empty() { return (f, BTreeMap::new()) }
     let (nets, info) = plan.nets();
     let nc: HashSet<(i64, i64)> = m.noconn.iter().map(|p| key(*p)).collect();
     for (name, i) in &info {
@@ -715,7 +731,7 @@ pub fn findings(plan: &mut Plan, expect: Option<&[(String, Vec<String>)]>, parti
         }
         let needs: Vec<&Pin> = ps.iter().filter(|p| p.ty == "power_in").collect(); let drives: Vec<&Pin> = ps.iter().filter(|p| p.ty == "power_out").collect();
         if !needs.is_empty() && drives.is_empty() && !i.flag { f.push(Finding::new("needs_pwr_flag", format!("net {name}: power input {}.{} has no power output on the net (ERC: power_pin_not_driven)", needs[0].refd, needs[0].number), Some(needs[0].at), &format!("add one flag on this net, e.g. \"flags\": [\"{}.{}\"] or a point on its wire", needs[0].refd, needs[0].number))) }
-        else if i.power && needs.is_empty() && drives.is_empty() && !i.flag { f.push(Finding::new("needs_pwr_flag", format!("net {name}: it carries a power symbol (itself a power input) and nothing on the net is a power output (ERC: power_pin_not_driven)"), Some(ps[0].at), "add one flag on a wire of this net; or, if no IC supply pin is on this net, name it with labels instead of power symbols")) }
+        else if i.power && needs.is_empty() && drives.is_empty() && !i.flag { f.push(Finding::new("needs_pwr_flag", format!("net {name}: it carries a power symbol (itself a power input) and nothing on the net is a power output (ERC: power_pin_not_driven)"), Some(ps[0].at), "add one flag at the source of this rail")) }
         if !drives.is_empty() && i.flag { f.push(Finding::new("flag_not_needed", format!("net {name} already has a power output ({}.{}): a PWR_FLAG here makes ERC report two outputs joined", drives[0].refd, drives[0].number), Some(drives[0].at), "remove the flag from this net")) }
         // KiCad's pin conflict table, pin against pin on one net (a PWR_FLAG counts as a power output)
         let mut typed: Vec<(String, String, Option<P>)> = ps.iter().filter(|p| p.ty != "no_connect" || ps.len() > 1).map(|p| (p.ty.clone(), format!("{}.{}", p.refd, p.number), Some(p.at))).collect();
@@ -735,9 +751,6 @@ pub fn findings(plan: &mut Plan, expect: Option<&[(String, Vec<String>)]>, parti
     for l in &m.labels { if !m.wires.iter().any(|w| same(l.at, w.a) || same(l.at, w.b) || on_segment(l.at, w.a, w.b)) && !pin_pts.contains(&key(l.at)) { f.push(Finding::new("label_dangling", format!("label {} at {} touches no wire or pin", l.text, pt(l.at)), Some(l.at), "anchor it on a pin or wire")) } }
     for &fi in &plan.flags { let a = &m.symbols[fi];
         if !plan.touches(a.at) && !m.symbols.iter().enumerate().any(|(j, s)| j != fi && s.pins.iter().any(|p| same(p.at, a.at))) { f.push(Finding::new("flag_dangling", format!("PWR_FLAG at {} touches no wire or pin", pt(a.at)), Some(a.at), "put it on a pin or on a wire of the rail")) } }
-    let plain: BTreeSet<&str> = m.labels.iter().filter(|l| l.kind == "label").map(|l| l.text.as_str()).collect();
-    let other: BTreeSet<&str> = plan.powers.iter().map(|i| m.symbols[*i].value.as_str()).chain(m.labels.iter().filter(|l| l.kind == "global_label").map(|l| l.text.as_str())).collect();
-    for n in plain.intersection(&other) { f.push(Finding::new("name_mix", format!("{n} is the name of a plain label and of a power symbol or global label: KiCad keeps those as two nets (/{n} and {n})"), m.labels.iter().find(|l| l.text == *n && l.kind == "label").map(|l| l.at), "use power entries for every end of a rail, or make every label of this net global")) }
     // a wire end that touches nothing (ERC: unconnected_wire_endpoint)
     let lab_pts: HashSet<(i64, i64)> = m.labels.iter().map(|l| key(l.at)).collect();
     for (wi, w) in m.wires.iter().enumerate() { for q in [w.a, w.b] {
@@ -822,7 +835,7 @@ pub fn ops(plan: &Plan) -> Vec<Value> {
     for (n, i) in plan.flags.iter().enumerate() { let s = &m.symbols[*i]; syms.push(json!({"symbol": {"lib": "power:PWR_FLAG", "ref": format!("#FLG{:03}", n + 1), "value": "PWR_FLAG", "at": [s.at.0, s.at.1]}})) }
     let mut wires: Vec<Value> = plan.polys.iter().map(|p| json!({"wire": p.iter().map(|q| json!([q.0, q.1])).collect::<Vec<_>>()})).collect();
     wires.extend(m.junctions.iter().map(|j| json!({"junction": [j.0, j.1]})));
-    for l in &m.labels { wires.push(json!({"label": {"text": l.text, "at": [l.at.0, l.at.1], "type": if l.kind == "global_label" { "global" } else { "local" }, "dir": match l.side { "top" => "up", "bottom" => "down", s => s }}})) }
+    for l in &m.labels { wires.push(json!({"label": {"text": l.text, "at": [l.at.0, l.at.1], "type": "local", "dir": match l.side { "top" => "up", "bottom" => "down", s => s }}})) }
     wires.extend(m.noconn.iter().map(|n| json!({"no_connect": [n.0, n.1]})));
     let mut gfx = vec![];
     for (r, title, c) in &plan.blocks {
@@ -847,7 +860,7 @@ pub fn ops(plan: &Plan) -> Vec<Value> {
             let c = rgb(nc["color"].as_str().unwrap_or("grey")).unwrap_or((0.3, 0.3, 0.3));
             classes.push(json!({"name": nc["name"], "type": "NCT_EXPLICIT", "schematic": {"color": col(c)}}));
             for n in nc["nets"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                // a net named by a label on the root sheet is "/NAME", by a power symbol or global label "NAME": "*NAME" matches both
+                // a net named by a label on the root sheet is "/NAME", by a power symbol "NAME": "*NAME" matches both
                 let power = plan.powers.iter().any(|i| m.symbols[*i].value == n);
                 pats.push(json!({"pattern": if power || n.starts_with('*') || n.starts_with('/') { n.to_string() } else { format!("*{n}") }, "netclass": nc["name"]}));
             }
