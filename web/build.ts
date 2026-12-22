@@ -319,7 +319,7 @@ function collectI18nKeys(tsFiles: string[]): string[] {
   return [...keys].sort();
 }
 
-function buildI18nBundle(keys: string[]): string {
+function buildI18nBundle(keys: string[]) {
   const catalogs: Record<string, Record<string, string>> = {};
   for (const lang of ["en", "es", "ja"]) {
     const all = parseMsg(join(I18N_DIR, `${lang}.msg`));
@@ -329,7 +329,24 @@ function buildI18nBundle(keys: string[]): string {
     }
     catalogs[lang] = filtered;
   }
-  return `export const CATALOGS: Record<string, Record<string, string>> = ${JSON.stringify(catalogs)};\n`;
+  // The host checks the canonical, expanded catalogs in web_dist_fresh.rs.
+  const fingerprint = sha256(`export const CATALOGS: Record<string, Record<string, string>> = ${JSON.stringify(catalogs)};\n`);
+  // Ship the key list only once. JSON null preserves missing translations
+  // separately from empty strings, so the normal locale fallback still works.
+  const translations = Object.fromEntries(Object.entries(catalogs).map(([lang, messages]) =>
+    [lang, keys.map(key => messages[key])]));
+  const source = `
+    const keys = ${JSON.stringify(keys)};
+    export const CATALOGS: Record<string, Record<string, string>> = {};
+    for (const [lang, values] of Object.entries(${JSON.stringify(translations)})) {
+      const messages: Record<string, string> = {};
+      values.forEach((value, i) => {
+        if (value !== null) messages[keys[i]] = value;
+      });
+      CATALOGS[lang] = messages;
+    }
+  `;
+  return { source, fingerprint };
 }
 
 function extractBaseTokens(cssText: string): string {
@@ -392,7 +409,7 @@ async function buildInto(outDir: string): Promise<void> {
 
   const tsFiles = walkFiles(SRC_DIR).filter((f) => f.endsWith(".ts"));
   const i18nKeys = collectI18nKeys(tsFiles);
-  const i18nSource = buildI18nBundle(i18nKeys);
+  const { source: i18nSource, fingerprint: i18nSubsetSha256 } = buildI18nBundle(i18nKeys);
 
   const i18nPlugin = (source: string): Bun.BunPlugin => ({
     name: "backplane-i18n",
@@ -489,7 +506,7 @@ async function buildInto(outDir: string): Promise<void> {
   const pair = join(SRC_DIR, "pair.ts");
   for (const [entries, catalog] of [
     [entrypoints, i18nSource],
-    [[pair], buildI18nBundle(literalI18nKeys([pair]))],
+    [[pair], buildI18nBundle(literalI18nKeys([pair])).source],
   ] as const) {
     const res = await Bun.build({
       entrypoints: [...entries],
@@ -548,7 +565,6 @@ async function buildInto(outDir: string): Promise<void> {
     if (existsSync(f)) inputs[relative(ROOT, f).replace(/\\/g, "/")] = sha256(readFileSync(f));
   }
   const styleTokensSha256 = sha256(extractBaseTokens(readFileSync(STYLE_SRC, "utf8")));
-  const i18nSubsetSha256 = sha256(i18nSource);
 
   const outputs: Record<string, { bytes: number; gzipBytes: number; sha256: string }> = {};
   let totalAssetGz = 0;
