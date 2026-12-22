@@ -25,19 +25,21 @@ impl Cut {
                 add(x - h, x + h);
             }
         };
-        let polygon = |pts: &[P], add: &mut dyn FnMut(f64, f64)| {
+        let polygon = |outer: &[P], holes: &[Vec<P>], add: &mut dyn FnMut(f64, f64)| {
             let mut crosses = vec![];
-            for i in 0..pts.len() {
-                let P(x, y) = self.local(pts[i]);
-                let P(a, b) = self.local(pts[(i + 1) % pts.len()]);
-                if y == 0. {
-                    add(x, x);
-                    if b == 0. {
-                        add(x.min(a), x.max(a))
+            for pts in std::iter::once(outer).chain(holes.iter().map(Vec::as_slice)) {
+                for i in 0..pts.len() {
+                    let P(x, y) = self.local(pts[i]);
+                    let P(a, b) = self.local(pts[(i + 1) % pts.len()]);
+                    if y == 0. {
+                        add(x, x);
+                        if b == 0. {
+                            add(x.min(a), x.max(a))
+                        }
                     }
-                }
-                if (y > 0.) != (b > 0.) {
-                    crosses.push(x - y * (a - x) / (b - y))
+                    if (y > 0.) != (b > 0.) {
+                        crosses.push(x - y * (a - x) / (b - y))
+                    }
                 }
             }
             crosses.sort_by(f64::total_cmp);
@@ -47,7 +49,8 @@ impl Cut {
         };
         match shape {
             Shape::Circle(c, r) => disk(*c, *r, &mut add),
-            Shape::Poly(pts) => polygon(pts, &mut add),
+            Shape::Poly(pts) => polygon(pts, &[], &mut add),
+            Shape::Zone(zone) => polygon(&zone.rings[0], &zone.rings[1..], &mut add),
             Shape::Capsule(a, b, r) => {
                 disk(*a, *r, &mut add);
                 disk(*b, *r, &mut add);
@@ -55,7 +58,11 @@ impl Cut {
                 if d.len() > 0. {
                     let n = P(-d.1 * r / d.len(), d.0 * r / d.len());
                     let other = P(-n.0, -n.1);
-                    polygon(&[a.sub(n), b.sub(n), b.sub(other), a.sub(other)], &mut add)
+                    polygon(
+                        &[a.sub(n), b.sub(n), b.sub(other), a.sub(other)],
+                        &[],
+                        &mut add,
+                    )
                 }
             }
             Shape::Rect(c, w, h, deg, r) => {
@@ -64,9 +71,9 @@ impl Cut {
                     [(-x, -y), (x, -y), (x, y), (-x, y)]
                         .map(|(x, y)| P(c.0 + x * co + y * s, c.1 - x * s + y * co))
                 };
-                polygon(&corners(*w, h - r), &mut add);
+                polygon(&corners(*w, h - r), &[], &mut add);
                 if *r > 0. {
-                    polygon(&corners(w - r, *h), &mut add);
+                    polygon(&corners(w - r, *h), &[], &mut add);
                     for p in corners(w - r, h - r) {
                         disk(p, *r, &mut add)
                     }

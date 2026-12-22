@@ -153,10 +153,12 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
 - **`route`.** The board as shapes: pads (round-rect corners exact), tracks, arcs, vias, holes, copper drawn as
   graphics, the board's edge and board or footprint keepouts, each with its layers and net. KiCad supplies
   footprint zone outlines in the local coordinates of the placed instance, with flips already applied to the geometry
-  and layer set. The router rotates and translates those outlines. On signal layers it protects other nets' pours
-  during search and straightening, using each layer's fill and cutouts or its outline before refill. Tracks and vias
-  keep the larger of the zone and net clearances. Each net's unconnected groups (copper that
-  touches; a pour's outline joins what stands in it) are joined by an A* search on a grid a quarter of the track or
+  and layer set. The router rotates and translates both the outer boundary and the cutouts. On signal layers
+  it protects other nets' pours during search and straightening, using each layer's fill and cutouts or its outline
+  before refill. Curved boundaries use a 0.001 mm target chord tolerance. Clearance includes the calculated error
+  bound even when an arc reaches the subdivision cap. Tracks and vias keep the larger of the zone and net clearances.
+  The router groups touching copper and treats items inside their own pour's outline as connected.
+  An A* search joins each net's unconnected groups on a grid a quarter of the track width or
   finer (0.0125 to 0.025 mm), in 45 degree steps, with the clearance of the net's class and of each neighbour's, the
   edge clearance and the hole clearance. Vias are the kinds the board already has (a through via, or the micro via of
   each layer pair, made like one of the board's own: filled, capped, tented as they are), each at a price by how rare
