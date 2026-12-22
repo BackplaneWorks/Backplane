@@ -162,7 +162,7 @@ impl Out {
     fn push(&mut self, key: String, sig: u32, layer: u32, prim: Prim, info: &Info) {
         let key = if self.keys.contains(&key) { let mut n = 2; while self.keys.contains(&format!("{key}#{n}")) { n += 1 } format!("{key}#{n}") } else { key };
         self.keys.insert(key.clone());
-        self.items.push(Item { key, sig, layer, prim, info: info.clone() });
+        self.items.push(Item { ink: 0, key, sig, layer, prim, info: info.clone() });
     }
     fn put(&mut self, ps: Vec<Prim>, key: &str, sig: u32, layer: u32, info: &Info) {
         for (i, prim) in ps.into_iter().enumerate() { self.push(format!("{key}/{i}"), sig, layer, prim, info) }

@@ -38,14 +38,14 @@ fn vertical(d: f32) -> bool { let n = deg(d); (n - 90.0).abs() < 1.0 || (n - 270
 fn readable(v: bool) -> f32 { if v { fl::PI / 2.0 } else { 0.0 } }
 
 #[derive(Clone, Copy)]
-struct Tx { h: f32, w: f32, pen: f32, hj: u32, vj: u32, hide: bool, it: bool }
+struct Tx { ink: u32, h: f32, w: f32, pen: f32, hj: u32, vj: u32, hide: bool, it: bool }
 impl Tx {
     fn of(x: &Sx) -> Tx {
         let e = x.get("effects"); let f = e.get("font"); let sz = f.get("size");
         let h = or_f(sz.f(0), 1.27);
         let js = e.get("justify").args();
         let thick = f.get("thickness").f(0);
-        Tx { h, w: or_f(sz.f(1), 1.27), pen: or_f(thick, h / if flag(f, "bold") { 5.0 } else { 8.0 }),
+        Tx { ink: ink(f), h, w: or_f(sz.f(1), 1.27), pen: or_f(thick, h / if flag(f, "bold") { 5.0 } else { 8.0 }),
             hj: if atom(js, "left") { 0 } else if atom(js, "right") { 2 } else { 1 }, vj: if atom(js, "top") { 0 } else if atom(js, "bottom") { 2 } else { 1 },
             hide: flag(e, "hide") || flag(x, "hide"), it: flag(f, "italic") }
     }
@@ -53,14 +53,14 @@ impl Tx {
 }
 fn text(s: &str, x: f32, y: f32, a: f32, t: &Tx) -> Vec<Prim> { strokefont::text_full(s, x, y, t.h, t.w, t.pen, a, t.hj, t.vj, false, t.it) }
 /// Sch.put: items for a list of prims; each key gets "/<i>"
-fn put(out: &mut Vec<Item>, ps: Vec<Prim>, key: &str, sig: u32, layer: u32, info: &Info) {
-    for (i, prim) in ps.into_iter().enumerate() { out.push(Item { key: format!("{key}/{i}"), sig, layer, prim, info: info.clone() }) }
+fn put(out: &mut Vec<Item>, ps: Vec<Prim>, key: &str, sig: u32, layer: u32, ink: u32, info: &Info) {
+    for (i, prim) in ps.into_iter().enumerate() { out.push(Item { ink, key: format!("{key}/{i}"), sig, layer, prim, info: info.clone() }) }
 }
 /// Sch.text.items: a text's items unless it is hidden or empty
 #[allow(clippy::too_many_arguments)]
 fn text_items(out: &mut Vec<Item>, s: &str, x: f32, y: f32, a: f32, t: &Tx, key: &str, sig: u32, layer: u32, info: &Info) {
     if t.hide || s.is_empty() { return }
-    put(out, text(s, x, y, a, t), key, sig, layer, info)
+    put(out, text(s, x, y, a, t), key, sig, layer, t.ink, info)
 }
 
 /// Xf: where a symbol puts library points: flip Y (fy -1 for library points), mirror (mx, my), rotate by a radians, move to (x, y)
@@ -96,26 +96,30 @@ fn rect_lib(t: &Xf, a: Pt, b: Pt) -> Vec<Pt> { vec![t.pt(a.x, a.y), t.pt(b.x, a.
 
 /// Sch.fill.put: an outline and, when filled, its fill (on `lf`, or the outline's layer)
 #[allow(clippy::too_many_arguments)]
-fn fill_put(out: &mut Vec<Item>, k: u32, fill: Prim, line: Prim, key: &str, sig: u32, ll: u32, lf: u32, info: &Info) {
-    if k == 1 || k == 2 { out.push(Item { key: format!("{key}/f"), sig, layer: if k == 1 { ll } else { lf }, prim: fill, info: info.clone() }) }
-    out.push(Item { key: key.to_string(), sig, layer: ll, prim: line, info: info.clone() });
+fn fill_put(out: &mut Vec<Item>, x: &Sx, k: u32, fill: Prim, line: Prim, key: &str, sig: u32, ll: u32, lf: u32, info: &Info) {
+    let stroke = ink(x.get("stroke"));
+    if k == 1 || k == 2 {
+        let (layer, ink) = if k == 1 { (ll, stroke) } else { (lf, ink(x.get("fill"))) };
+        out.push(Item { ink, key: format!("{key}/f"), sig, layer, prim: fill, info: info.clone() });
+    }
+    out.push(Item { ink: stroke, key: key.to_string(), sig, layer: ll, prim: line, info: info.clone() });
 }
 #[allow(clippy::too_many_arguments)]
-fn poly(out: &mut Vec<Item>, ps: Vec<Pt>, closed: bool, w: f32, k: u32, key: &str, sig: u32, ll: u32, lf: u32, info: &Info) {
+fn poly(out: &mut Vec<Item>, x: &Sx, ps: Vec<Pt>, closed: bool, w: f32, k: u32, key: &str, sig: u32, ll: u32, lf: u32, info: &Info) {
     let line = if closed { Prim::Poly { ps: ps.clone(), w, fill: false } } else { Prim::Line { ps: ps.clone(), w } };
-    fill_put(out, k, Prim::Poly { ps, w: 0.0, fill: true }, line, key, sig, ll, lf, info)
+    fill_put(out, x, k, Prim::Poly { ps, w: 0.0, fill: true }, line, key, sig, ll, lf, info)
 }
 /// Sch.shapes: polyline 0, rectangle 1, circle 2, arc 3, bezier 4, text 5
 fn shape_index(n: &str) -> u32 { match n { "polyline" => 0, "rectangle" => 1, "circle" => 2, "arc" => 3, "bezier" => 4, "text" => 5, _ => 99 } }
 #[allow(clippy::too_many_arguments)]
 fn shape_k(out: &mut Vec<Item>, i: u32, x: &Sx, t: &Xf, key: &str, sig: u32, ll: u32, lf: u32, info: &Info, w: f32, fk: u32) {
     match i {
-        0 => poly(out, pts(x.get("pts").args(), t), false, w, fk, key, sig, ll, lf, info),
-        1 => poly(out, rect_lib(t, board::at(x, "start"), board::at(x, "end")), true, w, fk, key, sig, ll, lf, info),
+        0 => poly(out, x, pts(x.get("pts").args(), t), false, w, fk, key, sig, ll, lf, info),
+        1 => poly(out, x, rect_lib(t, board::at(x, "start"), board::at(x, "end")), true, w, fk, key, sig, ll, lf, info),
         2 => { let (c, r) = (t.get(x, "center"), x.get("radius").f(0));
-               fill_put(out, fk, Prim::Circ { c, r, w: 0.0, fill: true }, Prim::Circ { c, r, w, fill: false }, key, sig, ll, lf, info) }
-        3 => out.push(Item { key: key.to_string(), sig, layer: ll, prim: Prim::Line { ps: arc_points(t.get(x, "start"), t.get(x, "mid"), t.get(x, "end")), w }, info: info.clone() }),
-        4 => out.push(Item { key: key.to_string(), sig, layer: ll, prim: Prim::Line { ps: bez(pts(x.get("pts").args(), t)), w }, info: info.clone() }),
+               fill_put(out, x, fk, Prim::Circ { c, r, w: 0.0, fill: true }, Prim::Circ { c, r, w, fill: false }, key, sig, ll, lf, info) }
+        3 => out.push(Item { ink: ink(x.get("stroke")), key: key.to_string(), sig, layer: ll, prim: Prim::Line { ps: arc_points(t.get(x, "start"), t.get(x, "mid"), t.get(x, "end")), w }, info: info.clone() }),
+        4 => out.push(Item { ink: ink(x.get("stroke")), key: key.to_string(), sig, layer: ll, prim: Prim::Line { ps: bez(pts(x.get("pts").args(), t)), w }, info: info.clone() }),
         5 => { let at = x.get("at"); let p = t.sx(at);
                text_items(out, x.arg(0), p.x, p.y, readable(vertical(at.f(2)) ^ t.quarter()), &Tx::of(x), key, sig, NOTE, info) }
         _ => {}
@@ -123,6 +127,13 @@ fn shape_k(out: &mut Vec<Item>, i: u32, x: &Sx, t: &Xf, key: &str, sig: u32, ll:
 }
 fn shape(out: &mut Vec<Item>, x: &Sx, t: &Xf, key: &str, sig: u32, ll: u32, lf: u32, info: &Info) {
     shape_k(out, shape_index(x.name()), x, t, key, sig, ll, lf, info, width(x, 0.1524), fill(x))
+}
+
+// KiCad writes (color 0 0 0 0) for automatic ink. Opaque black is explicit.
+fn ink(parent: &Sx) -> u32 {
+    let c = parent.get("color");
+    if c.f(3) <= 0.0 { return 0 }
+    (tint_a8(c).max(1) << 24) | (tint_rgb(c) & 0xffffff)
 }
 
 // Coloured boxes
@@ -137,7 +148,7 @@ fn tint_pts(i: u32, x: &Sx) -> Vec<Pt> {
 }
 fn tint_items(out: &mut Vec<Item>, ps: Vec<Pt>, x: &Sx, key: &str, sig: u32, info: &Info) {
     let c = x.get("fill").get("color");
-    out.push(Item { key: format!("{key}/tint"), sig, layer: SHEET_FILL, prim: tint_of(ps, tint_rgb(c), tint_a8(c)), info: info.clone() })
+    out.push(Item { ink: 0, key: format!("{key}/tint"), sig, layer: SHEET_FILL, prim: tint_of(ps, tint_rgb(c), tint_a8(c)), info: info.clone() })
 }
 /// Sch.top: a sheet's own shape: its tint, then its outline (filled only by "outline")
 fn top(out: &mut Vec<Item>, x: &Sx, key: &str, sig: u32) {
@@ -175,7 +186,7 @@ fn tag(nets: &HashMap<String, String>, id: &str) -> String { kv("g", nets.get(id
 
 // Pins
 const DECO: f32 = 0.635; const GAP: f32 = 0.254;
-fn item(key: String, sig: u32, layer: u32, prim: Prim, info: &Info) -> Item { Item { key, sig, layer, prim, info: info.clone() } }
+fn item(key: String, sig: u32, layer: u32, prim: Prim, info: &Info) -> Item { Item { ink: 0, key, sig, layer, prim, info: info.clone() } }
 struct Ctx<'c, 's> { settings: hops::Settings, lib: &'c HashMap<&'s str, Lib<'s>>, nets: &'c HashMap<String, String> }
 #[allow(clippy::too_many_arguments)]
 fn pin(out: &mut Vec<Item>, x: &Sx, t: &Xf, lib: &Lib, key: &str, sig: u32, rf: &str, nets: &HashMap<String, String>) {
@@ -289,7 +300,7 @@ fn symbol(out: &mut Vec<Item>, x: &Sx, key: &str, sig: u32, c: &Ctx) {
 
 // Wires, junctions, labels
 fn wire(out: &mut Vec<Item>, x: &Sx, key: &str, sig: u32, layer: u32, w: f32, info: &str) {
-    out.push(Item { key: key.to_string(), sig, layer, prim: Prim::Line { ps: pts(x.get("pts").args(), &Xf::home()), w: width(x, w) }, info: Arc::from(info) })
+    out.push(Item { ink: ink(x.get("stroke")), key: key.to_string(), sig, layer, prim: Prim::Line { ps: pts(x.get("pts").args(), &Xf::home()), w: width(x, w) }, info: Arc::from(info) })
 }
 /// Lbl.pt: a point in a label's frame: u along the label, away from its anchor, and v across it
 fn lbl_pt(x: f32, y: f32, a: f32, p: Pt) -> Pt { let (c, s) = (fl::cos(a), fl::sin(a)); Pt { x: x + (p.x * c + p.y * s), y: (y + p.y * c) - p.x * s } }
@@ -349,7 +360,10 @@ fn textbox(out: &mut Vec<Item>, x: &Sx, key: &str, sig: u32) {
     let w = width(x, 0.1524);
     let info: Info = Arc::from("text box");
     if tint_on(x) { tint_items(out, rect(a, b), x, key, sig, &info) }
-    if !(x.get("stroke").get("width").f(0) < 0.0) { out.push(item(key.to_string(), sig, NOTE, Prim::Poly { ps: rect(a, b), w, fill: false }, &info)) }
+    if x.get("stroke").get("width").f(0) >= 0.0 {
+        out.push(Item { ink: ink(x.get("stroke")), key: key.to_string(), sig, layer: NOTE,
+            prim: Prim::Poly { ps: rect(a, b), w, fill: false }, info: info.clone() });
+    }
     text_items(out, &strokefont::wrap(x.arg(0), tx.w, x1 - x0), pick3(tx.hj, x0, (x0 + x1) / 2.0, x1), pick3(tx.vj, y0, (y0 + y1) / 2.0, y1), 0.0, &tx, &format!("{key}/t"), sig, NOTE, &info);
 }
 pub fn sheet_prop<'s>(x: &'s Sx, a: &str, b: &str) -> &'s str { let v = prop(x, a); if v.is_empty() { prop(x, b) } else { v } }
@@ -358,8 +372,10 @@ fn sheet(out: &mut Vec<Item>, x: &Sx, key: &str, sig: u32, nets: &HashMap<String
     let ps = rect(a, add(a, board::at(x, "size")));
     let sname = sheet_prop(x, "Sheetname", "Sheet name");
     let info: Info = Arc::from(format!("sheet{}{}", kv("name", sname), kv("file", sheet_prop(x, "Sheetfile", "Sheet file"))));
-    out.push(item(format!("{key}/f"), sig, SHEET_FILL, Prim::Poly { ps: ps.clone(), w: 0.0, fill: true }, &info));
-    out.push(item(key.to_string(), sig, SHEET, Prim::Poly { ps, w: width(x, 0.1524), fill: false }, &info));
+    out.push(Item { ink: ink(x.get("fill")), key: format!("{key}/f"), sig, layer: SHEET_FILL,
+        prim: Prim::Poly { ps: ps.clone(), w: 0.0, fill: true }, info: info.clone() });
+    out.push(Item { ink: ink(x.get("stroke")), key: key.to_string(), sig, layer: SHEET,
+        prim: Prim::Poly { ps, w: width(x, 0.1524), fill: false }, info: info.clone() });
     for c in x.args() {
         let (n, at, pn) = (c.name(), c.get("at"), c.arg(0));
         if n == "property" {
@@ -414,7 +430,7 @@ fn page_size(x: &Sx) -> Pt {
 }
 fn page_box(x0: f32, y0: f32, x1: f32, y1: f32) -> Prim { Prim::Poly { ps: vec![p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)], w: 0.1524, fill: false } }
 fn page_seg(x0: f32, y0: f32, x1: f32, y1: f32) -> Prim { Prim::Seg { a: p(x0, y0), b: p(x1, y1), w: 0.1524 } }
-fn page_tx(h: f32, pen: f32, hj: u32, vj: u32) -> Tx { Tx { h, w: h, pen, hj, vj, hide: false, it: false } }
+fn page_tx(h: f32, pen: f32, hj: u32, vj: u32) -> Tx { Tx { ink: 0, h, w: h, pen, hj, vj, hide: false, it: false } }
 fn page_kv(k: &str, v: &str) -> String { if v.is_empty() { String::new() } else { format!("{k}{v}") } }
 fn page_comment<'s>(tb: &'s Sx, n: &str) -> &'s str { tb.args().iter().find(|x| x.name() == "comment" && x.arg(0) == n).map(|x| x.arg(1)).unwrap_or("") }
 fn page_prims(q: Pt, tb: &Sx, name: &str) -> Vec<Prim> {
@@ -438,7 +454,7 @@ fn page_prims(q: Pt, tb: &Sx, name: &str) -> Vec<Prim> {
         if y < h - 12.0 { o.push(page_seg(10.0, y, 12.0, y)); o.push(page_seg(w - 12.0, y, w - 10.0, y)) }
         if y - 50.0 < h - 12.0 { let s = char::from_u32(65 + i).unwrap().to_string(); o.extend(text(&s, 11.0, my, 0.0, &grid)); o.extend(text(&s, w - 11.0, my, 0.0, &grid)) }
     }
-    o.extend(text(&page_kv("Title: ", tb.attr("title")), bx, ry - 7.7, 0.0, &Tx { h: 2.0, w: 2.0, pen: 0.4, hj: 0, vj: 2, hide: false, it: true }));
+    o.extend(text(&page_kv("Title: ", tb.attr("title")), bx, ry - 7.7, 0.0, &Tx { ink: 0, h: 2.0, w: 2.0, pen: 0.4, hj: 0, vj: 2, hide: false, it: true }));
     o.extend(text(&format!("Size: {name}"), bx, ry - 4.15, 0.0, &small));
     o.extend(text(&page_kv("Date: ", tb.attr("date")), rx - 85.0, ry - 4.15, 0.0, &small));
     o.extend(text(&page_kv("Rev: ", tb.attr("rev")), rx - 22.0, ry - 4.15, 0.0, &small));
@@ -464,8 +480,8 @@ fn form(out: &mut Vec<Item>, i: u32, x: &Sx, key: &str, sig: u32, c: &Ctx) {
     match i {
         0 => wire(out, x, key, sig, WIRE, c.settings.wire, &format!("wire{}", tag(c.nets, key))),
         1 => wire(out, x, key, sig, BUS, c.settings.bus, "bus"),
-        2 => { let a = board::at(x, "at"); out.push(Item { key: key.to_string(), sig, layer: BUS_ENTRY, prim: Prim::Seg { a, b: add(a, board::at(x, "size")), w: width(x, 0.1524) }, info: Arc::from("bus entry") }) }
-        3 => out.push(Item { key: key.to_string(), sig, layer: JUNCTION, prim: Prim::Circ { c: board::at(x, "at"), r: or_f(x.get("diameter").f(0), 1.016) / 2.0, w: 0.0, fill: true }, info: Arc::from(format!("junction{}", tag(c.nets, key))) }),
+        2 => { let a = board::at(x, "at"); out.push(Item { ink: ink(x.get("stroke")), key: key.to_string(), sig, layer: BUS_ENTRY, prim: Prim::Seg { a, b: add(a, board::at(x, "size")), w: width(x, 0.1524) }, info: Arc::from("bus entry") }) }
+        3 => out.push(Item { ink: ink(x), key: key.to_string(), sig, layer: JUNCTION, prim: Prim::Circ { c: board::at(x, "at"), r: or_f(x.get("diameter").f(0), 1.016) / 2.0, w: 0.0, fill: true }, info: Arc::from(format!("junction{}", tag(c.nets, key))) }),
         4 => { let q = board::at(x, "at"); let d = 0.635f32; let info: Info = Arc::from("no connect");
                out.push(item(key.to_string(), sig, NC, Prim::Seg { a: p(q.x - d, q.y - d), b: p(q.x + d, q.y + d), w: 0.1524 }, &info));
                out.push(item(format!("{key}/2"), sig, NC, Prim::Seg { a: p(q.x - d, q.y + d), b: p(q.x + d, q.y - d), w: 0.1524 }, &info)) }
@@ -590,7 +606,7 @@ fn page(paper: &[u8], tb: &[u8]) -> Vec<Item> {
     let (px, t) = (parse(paper), parse(tb));
     let name = if px.arg(0).is_empty() { "A4" } else { px.arg(0) };
     let mut o = vec![];
-    put(&mut o, page_prims(page_size(&px), &t, name), "page", board::hash(tb, board::hash(paper, board::FNV)), PAGE, &Arc::from("page"));
+    put(&mut o, page_prims(page_size(&px), &t, name), "page", board::hash(tb, board::hash(paper, board::FNV)), PAGE, 0, &Arc::from("page"));
     o
 }
 fn first<'b>(fs: &[&'b [u8]], n: &[u8]) -> &'b [u8] { fs.iter().find(|f| head(f) == n).copied().unwrap_or(&[]) }

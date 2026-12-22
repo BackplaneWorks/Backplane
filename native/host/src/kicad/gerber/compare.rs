@@ -210,7 +210,7 @@ fn shapes(g: &Grid, raw: &[bool], b: [f32; 4], layer: u32, color: u32, striped: 
     let mut emit = |a: usize, z: usize, r0: usize, r1: usize, out: &mut Vec<Item>| {
         let (x0, x1, y0, y1) = (g.x0 + a as f32 * CELL, g.x0 + z as f32 * CELL, g.y0 + r0 as f32 * CELL, g.y0 + r1 as f32 * CELL);
         let k = format!("{key}/{}", out.len());
-        out.push(Item { sig: board::hash(k.as_bytes(), board::FNV), key: k, layer, prim: board::tint_of(vec![Pt { x: x0, y: y0 }, Pt { x: x1, y: y0 }, Pt { x: x1, y: y1 }, Pt { x: x0, y: y1 }], color, 235), info: info.clone() });
+        out.push(Item { ink: 0, sig: board::hash(k.as_bytes(), board::FNV), key: k, layer, prim: board::tint_of(vec![Pt { x: x0, y: y0 }, Pt { x: x1, y: y0 }, Pt { x: x1, y: y1 }, Pt { x: x0, y: y1 }], color, 235), info: info.clone() });
     };
     for j in j0..=j1 {
         let mut runs: Vec<(usize, usize)> = vec![];
@@ -318,7 +318,7 @@ pub fn compare(gerber: &[Item], board_items: &[Item]) -> (Vec<Item>, Vec<Layer>)
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn it(layer: u32, prim: Prim) -> Item { Item { key: String::new(), sig: 0, layer, prim, info: Arc::from("") } }
+    fn it(layer: u32, prim: Prim) -> Item { Item { ink: 0, key: String::new(), sig: 0, layer, prim, info: Arc::from("") } }
     fn p(x: f32, y: f32) -> Pt { Pt { x, y } }
     #[test] fn the_same_copper_drawn_two_ways_is_no_difference() {
         // the board's pad as a rectangle, the Gerber's as a region; the track as one stroke and as two halves
@@ -360,7 +360,7 @@ mod tests {
     }
     /// A difference says what it is from the board: the item under it, its net, the part it is near; specks close together are one.
     #[test] fn differences_are_named_and_joined() {
-        let named = |i: &str, p: Prim| Item { key: String::new(), sig: 0, layer: 12, prim: p, info: Arc::from(i) };
+        let named = |i: &str, p: Prim| Item { ink: 0, key: String::new(), sig: 0, layer: 12, prim: p, info: Arc::from(i) };
         let board = vec![
             named("track;net=GND;layer=F.Cu;width=0.25", Prim::Seg { a: p(0.0, 0.0), b: p(4.0, 0.0), w: 0.25 }),
             Item { layer: 13, ..named("pad 1;net=VBUS;type=smd;shape=rect;ref=C12;value=10u", Prim::Poly { ps: vec![p(9.5, -0.5), p(10.5, -0.5), p(10.5, 0.5), p(9.5, 0.5)], w: 0.0, fill: true }) },

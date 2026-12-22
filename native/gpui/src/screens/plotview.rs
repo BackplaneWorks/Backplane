@@ -1106,16 +1106,16 @@ pub const PROBE_DIM: f32 = 0.72;
 const EDGED: f32 = 25e6;
 /// What a probe lights, as the pieces themselves (0.14's plot2d.js): for each drawn chunk with lit pieces, a chunk of only those pieces in the
 /// chunk's own colour at full strength, its strokes and dots never thinner than `least` micrometres across, and the outlines the light edge goes
-/// round (fills under 25 mm² and dots, as x y pairs; a dot as its centre and radius). A comparison's marks (`own` chunks) are not here: they are boxed.
+/// round (fills under 25 mm² and dots, as x y pairs; a dot as its centre and radius). Comparison tints get boxes. File-colored strokes highlight like other strokes.
 pub fn lit_chunks(chunks: &[std::sync::Arc<Chunk>], order: &[(usize, f32)], lit: &[(usize, usize)], least: f32) -> (Vec<Chunk>, Vec<Vec<f32>>, Vec<[f32; 3]>) {
     let mut by: std::collections::HashMap<usize, std::collections::HashSet<u32>> = Default::default();
     for (c, i) in lit { by.entry(*c).or_default().insert(*i as u32); }
     let (mut out, mut edges, mut dots) = (vec![], vec![], vec![]);
     for &(ci, _) in order {
         let (Some(c), Some(want)) = (chunks.get(ci), by.get(&ci)) else { continue };
-        if c.own { continue }
+        if c.own && !c.authored { continue }
         let r = c.r.max(least / 2.);
-        let mut l = Chunk { layer: c.layer, color: c.color, alpha: c.alpha, r, ..Default::default() };
+        let mut l = Chunk { layer: c.layer, color: c.color, alpha: c.alpha, own: c.own, authored: c.authored, r, ..Default::default() };
         for p in c.pieces.iter().filter(|p| want.contains(&p.info)) {
             let pts = &c.pts[p.at as usize..p.at as usize + p.n as usize * 2];
             match p.kind {
@@ -1160,7 +1160,7 @@ fn paint_marks(window: &mut Window, chunks: &[std::sync::Arc<super::plot::Chunk>
     let mut pb = PathBuilder::stroke(px(2.0)); let mut any = false;
     let mut marks: std::collections::BTreeMap<u32, [f32; 4]> = Default::default();
     for (ci, want) in by {
-        let Some(c) = chunks.get(ci).filter(|c| c.own) else { continue };
+        let Some(c) = chunks.get(ci).filter(|c| c.own && !c.authored) else { continue };
         for p in c.pieces.iter().filter(|p| want.contains(&p.info)) {
             let m = marks.entry(p.info).or_insert([f32::MAX, f32::MAX, f32::MIN, f32::MIN]); *m = [m[0].min(p.bbox[0]), m[1].min(p.bbox[1]), m[2].max(p.bbox[2]), m[3].max(p.bbox[3])];
         }
@@ -2064,7 +2064,7 @@ mod tests {
     #[test] fn a_probe_lights_the_pieces_themselves_not_their_boxes() {
         use super::super::plot::Piece;
         // a copper chunk: a two-segment track (info 3), another net's track (info 4), a via dot (info 3); a zone fill and a pad of info 3 on another chunk
-        let track = Chunk { layer: 0, color: 0xc83434, alpha: 1.0, r: 100., pts: vec![0., 0., 1000., 0., 1000., 1000.,  5000., 0., 6000., 0.,  2000., 2000.],
+        let track = Chunk { own: true, authored: true, layer: 0, color: 0xc83434, alpha: 1.0, r: 100., pts: vec![0., 0., 1000., 0., 1000., 1000.,  5000., 0., 6000., 0.,  2000., 2000.],
             pieces: vec![Piece { info: 3, bbox: [-100., -100., 1100., 1100.], at: 0, n: 3, kind: 1 }, Piece { info: 4, bbox: [4900., -100., 6100., 100.], at: 6, n: 2, kind: 1 }, Piece { info: 3, bbox: [1900., 1900., 2100., 2100.], at: 10, n: 1, kind: 2 }], ..Default::default() };
         let fills = Chunk { layer: 1, color: 0x4d7fc4, alpha: 0.6, pts: vec![0., 0., 9000., 0., 9000., 9000.,  0., 0., 300., 0., 300., 300.],
             pieces: vec![Piece { info: 3, bbox: [0., 0., 9000., 9000.], at: 0, n: 3, kind: 0 }, Piece { info: 3, bbox: [0., 0., 300., 300.], at: 6, n: 3, kind: 0 }], ..Default::default() };
@@ -2074,7 +2074,7 @@ mod tests {
         let (ls, edges, dots) = lit_chunks(&chunks, &[(0, 0.25), (1, 1.0), (2, 1.0)], &lit, 50.);
         assert_eq!(ls.len(), 2, "the comparison's mark is boxed, not lit here");
         assert_eq!(ls[0].caps, vec![0., 0., 1000., 0., 100.,  1000., 0., 1000., 1000., 100.,  2000., 2000., 2000., 2000., 100.], "the net's track segments and its via; the other net's track is left out");
-        assert_eq!((ls[0].color, ls[0].alpha), (0xc83434, 1.0), "in its own colour");
+        assert_eq!((ls[0].own, ls[0].color, ls[0].alpha), (true, 0xc83434, 1.0), "in its own colour");
         assert_eq!(ls[1].polys.len(), 2, "its zone and its pad, as fills");
         assert_eq!(edges, vec![vec![0., 0., 300., 0., 300., 300.]], "the edge goes round the small fill (a pad), not a zone");
         assert_eq!(dots, vec![[2000., 2000., 100.]]);

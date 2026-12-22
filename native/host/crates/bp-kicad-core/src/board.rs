@@ -17,7 +17,11 @@ pub enum Prim {
 }
 pub type Info = Arc<str>;
 #[derive(Clone, Debug, PartialEq)]
-pub struct Item { pub key: String, pub sig: u32, pub layer: u32, pub prim: Prim, pub info: Info }
+pub struct Item {
+    /// File color in ARGB order. Zero uses the layer or the primitive's own tint.
+    pub ink: u32,
+    pub key: String, pub sig: u32, pub layer: u32, pub prim: Prim, pub info: Info,
+}
 
 // Tints: a coloured box's colour and opacity packed in 21 bits, never 0
 fn q5(c: u32) -> u32 { (((c & 255).wrapping_mul(31)).wrapping_add(127)) / 255 }
@@ -146,7 +150,7 @@ fn kind(name: &str) -> u8 {
 }
 fn graphic(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str) {
     let Some(prim) = prim_of(x, pl) else { return };
-    out.push(Item { key, sig, layer: layer_id(x.attr("layer")), prim, info: info_graphic(x.name(), x, ctx) });
+    out.push(Item { ink: 0, key, sig, layer: layer_id(x.attr("layer")), prim, info: info_graphic(x.name(), x, ctx) });
 }
 /// A drawing's shape (a line, arc, circle, rectangle or polygon: gr_, fp_, or a custom pad's primitive) placed by `pl`; None for others.
 fn prim_of(x: &Sx, pl: &Place) -> Option<Prim> {
@@ -163,8 +167,8 @@ fn via(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32) {
     let c = at(x, "at");
     let info: Info = Arc::from(format!("via{}{}{}", kv("net", net(x)), kv("size", x.get("size").arg(0)), kv("drill", x.get("drill").arg(0))));
     let hole = format!("{key}/h");
-    out.push(Item { key, sig, layer: 23, prim: Prim::Circ { c, r: x.get("size").f(0) / 2.0, w: 0.0, fill: true }, info: info.clone() });
-    out.push(Item { key: hole, sig, layer: 24, prim: Prim::Circ { c, r: x.get("drill").f(0) / 2.0, w: 0.0, fill: true }, info });
+    out.push(Item { ink: 0, key, sig, layer: 23, prim: Prim::Circ { c, r: x.get("size").f(0) / 2.0, w: 0.0, fill: true }, info: info.clone() });
+    out.push(Item { ink: 0, key: hole, sig, layer: 24, prim: Prim::Circ { c, r: x.get("drill").f(0) / 2.0, w: 0.0, fill: true }, info });
 }
 fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str) {
     let info: Info = Arc::from(format!("pad {}{}{}{}{ctx}", x.arg(0), kv("net", net(x)), kv("type", x.arg(1)), kv("shape", x.arg(2))));
@@ -205,8 +209,8 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
             } else {
                 Prim::Circ { c, r, w: stroke, fill: false }
             };
-            out.push(Item { key, sig, layer: layer_id("Dwgs.User"), prim: ring, info: info.clone() });
-            out.push(Item { key: k, sig, layer: 24, prim: drill, info });
+            out.push(Item { ink: 0, key, sig, layer: layer_id("Dwgs.User"), prim: ring, info: info.clone() });
+            out.push(Item { ink: 0, key: k, sig, layer: 24, prim: drill, info });
         }
         return;
     }
@@ -222,7 +226,7 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
             // a primitive's polygon is filled unless it says otherwise (KiCad's default for pad primitives)
             let Some(mut prim) = prim_of(p, &fr) else { continue };
             if let Prim::Poly { ps, fill, .. } = &mut prim { if p.get("fill").name().is_empty() { *fill = true; normalize_winding(ps); } }
-            out.push(Item { key: format!("{key}/p{i}"), sig, layer, prim, info: info.clone() });
+            out.push(Item { ink: 0, key: format!("{key}/p{i}"), sig, layer, prim, info: info.clone() });
         }
         if x.get("options").get("anchor").arg(0) == "circle" { "circle" } else { "rect" }
     } else { shape };
@@ -263,8 +267,8 @@ fn pad(out: &mut Vec<Item>, x: &Sx, key: String, sig: u32, pl: &Place, ctx: &str
         let (hw, hh) = (w / 2.0, h / 2.0);
         Prim::Poly { ps: vec![fr.at(Pt { x: -hw, y: -hh }), fr.at(Pt { x: hw, y: -hh }), fr.at(Pt { x: hw, y: hh }), fr.at(Pt { x: -hw, y: hh })], w: 0.0, fill: true }
     };
-    out.push(Item { key, sig, layer, prim, info: info.clone() });
-    if let Some((k, hprim)) = hole { out.push(Item { key: k, sig, layer: 24, prim: hprim, info }) }
+    out.push(Item { ink: 0, key, sig, layer, prim, info: info.clone() });
+    if let Some((k, hprim)) = hole { out.push(Item { ink: 0, key: k, sig, layer: 24, prim: hprim, info }) }
 }
 /// Fp.place: 10.99 writes the footprint origin and angle as a TRS transform; its presence is authoritative.
 pub fn fp_place(x: &Sx) -> Place {
@@ -287,7 +291,7 @@ fn zone(out: &mut Vec<Item>, x: &Sx, key: &str, sig: u32) {
         if c.name() == "filled_polygon" {
             let mut ps = pts(c.get("pts").args(), &home);
             normalize_winding(&mut ps);
-            out.push(Item { key: format!("{key}/f{i}"), sig, layer: layer_id(c.attr("layer")), prim: Prim::Poly { ps, w: 0.0, fill: true }, info: Arc::from(format!("{base}{}", kv("layer", c.attr("layer")))) });
+            out.push(Item { ink: 0, key: format!("{key}/f{i}"), sig, layer: layer_id(c.attr("layer")), prim: Prim::Poly { ps, w: 0.0, fill: true }, info: Arc::from(format!("{base}{}", kv("layer", c.attr("layer")))) });
         }
     }
 }
@@ -311,7 +315,7 @@ fn draw(out: &mut Vec<Item>, s: &str, p: Pt, a: f32, x: &Sx, up: bool, key: &str
     let ang = rad(if turn { na + 180.0 } else { na });
     let info: Info = Arc::from(format!("text{}{ctx}", kv("text", s)));
     let ps = strokefont::text_full(s, p.x, p.y, h, w, pen, ang, if turn { 2u32.wrapping_sub(hj) } else { hj }, if turn { 2u32.wrapping_sub(vj) } else { vj }, flag(j, "mirror"), flag(font, "italic"));
-    for (i, prim) in ps.into_iter().enumerate() { out.push(Item { key: format!("{key}/{i}"), sig, layer, prim, info: info.clone() }) }
+    for (i, prim) in ps.into_iter().enumerate() { out.push(Item { ink: 0, key: format!("{key}/{i}"), sig, layer, prim, info: info.clone() }) }
 }
 fn text_form(out: &mut Vec<Item>, x: &Sx, key: &str, sig: u32) {
     match x.name() {

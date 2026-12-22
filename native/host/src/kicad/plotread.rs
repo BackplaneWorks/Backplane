@@ -46,9 +46,13 @@ pub fn version_env(path: &str, env: &[(&str, &str)]) -> Vec<u8> {
 const REMOVED: u32 = 26; const CHANGED: u32 = 27; const ADDED: u32 = 28;
 fn on(layer: u32, suffix: &str, i: Item) -> Item {
     let prim = match i.prim { Prim::Tint { ps, .. } => Prim::Poly { ps, w: 0.0, fill: true }, p => p };
-    Item { key: format!("{}{suffix}", i.key), sig: i.sig, layer, prim, info: i.info }
+    Item { ink: 0, key: format!("{}{suffix}", i.key), sig: i.sig, layer, prim, info: i.info }
 }
-fn dim(mut i: Item) -> Item { if let Prim::Tint { alpha, .. } = &mut i.prim { *alpha /= 3 } i }
+fn dim(mut i: Item) -> Item {
+    if let Prim::Tint { alpha, .. } = &mut i.prim { *alpha /= 3 }
+    if i.ink != 0 { i.ink = (i.ink & 0xffffff) | (((i.ink >> 24) / 3).max(1) << 24) }
+    i
+}
 fn box_of(i: &Item) -> [f32; 4] {
     let mut b = [1000000.0f32, 1000000.0, -1000000.0, -1000000.0];
     if let Prim::Poly { ps, .. } = &i.prim { for q in ps { b = [fl::min(b[0], q.x), fl::min(b[1], q.y), fl::max(b[2], q.x), fl::max(b[3], q.y)] } }
@@ -298,7 +302,7 @@ mod tests {
     use super::*;
     use super::super::board::Pt;
     use std::sync::Arc;
-    fn it(key: &str, sig: u32, layer: u32, info: &str, x: f32) -> Item { Item { key: key.into(), sig, layer, prim: Prim::Poly { ps: vec![Pt { x, y: 0.0 }, Pt { x: 10.0, y: 5.0 }], w: 0.0, fill: true }, info: Arc::from(info) } }
+    fn it(key: &str, sig: u32, layer: u32, info: &str, x: f32) -> Item { Item { ink: 0, key: key.into(), sig, layer, prim: Prim::Poly { ps: vec![Pt { x, y: 0.0 }, Pt { x: 10.0, y: 5.0 }], w: 0.0, fill: true }, info: Arc::from(info) } }
     #[test] fn hop_over_changes_the_wire_chunk_and_preserves_the_bus() {
         let src = b"(kicad_sch (wire (pts (xy 0 5)(xy 10 5))) (bus (pts (xy 5 0)(xy 5 10))))";
         let render = |settings| {
@@ -323,6 +327,14 @@ mod tests {
         let m = mark(vec![it("a", 1, 5, "", 0.0), it("b", 2, 5, "", 0.0), it("c", 3, 5, "", 0.0)], vec![it("b", 2, 5, "", 0.0), it("c", 9, 5, "", 0.0), it("d", 4, 5, "", 0.0)]);
         let got: Vec<(String, u32)> = m.iter().map(|i| (i.key.clone(), i.layer)).collect();
         assert_eq!(got, [("a".to_string(), REMOVED), ("b".to_string(), 5), ("c~was".to_string(), REMOVED), ("c".to_string(), CHANGED), ("d".to_string(), ADDED)]);
+    }
+    #[test] fn comparison_dims_unchanged_ink_and_overrides_changed_ink() {
+        let mut a = it("a", 1, 5, "text", 0.0);
+        a.ink = 0xff123456;
+        assert_eq!(mark(vec![a.clone()], vec![a.clone()])[0].ink, 0x55123456);
+        let b = Item { sig: 2, ink: 0xff654321, ..a.clone() };
+        let diff = mark(vec![a], vec![b]);
+        assert_eq!(diff.iter().map(|i| (i.layer, i.ink)).collect::<Vec<_>>(), [(REMOVED, 0), (CHANGED, 0)]);
     }
     #[test] fn a_refilled_pour_dims() {
         let m = mark(vec![it("z", 1, 12, "zone;net=G", 0.0)], vec![it("z", 2, 12, "zone;net=G", 0.0001)]); assert_eq!(m.len(), 1); assert_eq!(m[0].layer, 12);

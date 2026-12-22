@@ -5,6 +5,14 @@ import Foundation
 var failed = 0, passed = 0
 func check(_ ok: Bool, _ name: String, _ got: Any = "") { if ok { passed += 1 } else { failed += 1; print("FAIL \(name): got \(got)") } }
 
+for layer in [4, 5] {
+    var wire = ["l": layer, "m": 1, "w": 200, "c": 0xff8000, "a": 128]
+    check(!PlotChunk.decode(wire).own, "automatic strokes follow the layer")
+    wire["own"] = 1
+    let stroke = PlotChunk.decode(wire)
+    check(stroke.own && stroke.color == 0xff8000 && stroke.alpha == Float(128) / 255, "file stroke color")
+}
+
 do {
     var gate = PlotFrameGate.ready
     check(gate.begin(), "first frame submits immediately")

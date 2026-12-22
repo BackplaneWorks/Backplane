@@ -184,7 +184,7 @@ pub fn canvas_bg(light: bool, frame_key: &str) -> Rgba {
 
 /// Resolve the rendered color for a chunk in `frame_key` under `light` polarity.
 ///
-/// - Custom tint chunks (`own == true`) and diff markers (layers 26..=28 on diff frames) keep
+/// - File colors and custom tints (`own == true`) and diff markers (layers 26..=28 on diff frames) keep
 ///   their chunk-specific color.
 /// - Standard board, schematic, and gerber layers resolve directly from the American Embedded
 ///   Light or Dark palette so Dark <-> Light switching is instant with zero re-plot round-trip.

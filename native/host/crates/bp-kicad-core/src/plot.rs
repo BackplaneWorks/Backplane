@@ -3,8 +3,16 @@
 //! Decision (M6): the parser stays the existing child, `backplane --plot KIND FILE`; Rust only reads its lines.
 //! Laws plot_delta_exact, plot_unchanged_sends_nothing are stated as Rust tests below.
 
+/// The child plot format has one u32 for RGB. Reserve bit 24 for file-authored
+/// colors so width remains a physical width. Only the optional marker goes on the wire.
+pub const AUTHORED: u32 = 1 << 24;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chunk { pub sig: u32, pub layer: u32, pub color: u32, pub alpha: u32, pub mode: u32, pub width: u32, pub d: Vec<u8>, pub info: String }
+impl Chunk {
+    pub fn authored(&self) -> bool { self.color & AUTHORED != 0 }
+    pub fn rgb(&self) -> u32 { self.color & 0xffffff }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Rect { pub x0: u32, pub y0: u32, pub x1: u32, pub y1: u32 }
 #[derive(Clone, Debug, PartialEq)]
@@ -172,8 +180,11 @@ pub fn frame_kept(key: &str, fam: &str, base: &str, p: &Plot, rs: &[Ref], with_h
     for r in rs { match r {
         Ref::Keep(k) => uint(&mut o, *k as u32),
         Ref::KeepHash(h) => hex16(&mut o, *h),
-        Ref::Fresh(i) => { let c = &p.cs[*i]; head(&mut o, 5, if with_hash { 8 } else { 7 });
-            text(&mut o, "s"); uint(&mut o, c.sig); text(&mut o, "l"); uint(&mut o, c.layer); text(&mut o, "c"); uint(&mut o, c.color); text(&mut o, "a"); uint(&mut o, c.alpha);
+        Ref::Fresh(i) => { let c = &p.cs[*i];
+            let authored = c.authored();
+            head(&mut o, 5, 7 + u32::from(with_hash) + u32::from(authored));
+            if authored { text(&mut o, "own"); uint(&mut o, 1); }
+            text(&mut o, "s"); uint(&mut o, c.sig); text(&mut o, "l"); uint(&mut o, c.layer); text(&mut o, "c"); uint(&mut o, c.rgb()); text(&mut o, "a"); uint(&mut o, c.alpha);
             text(&mut o, "m"); uint(&mut o, c.mode); text(&mut o, "w"); uint(&mut o, c.width); text(&mut o, "d"); bytes(&mut o, &c.d);
             if with_hash { text(&mut o, "h"); hex16(&mut o, chunk_id(c)); } }
     } }
@@ -261,6 +272,23 @@ mod tests {
         assert!(cold.len() > 18_000, "cold={}", cold.len());
         assert!(warm.len() < 350, "re-opening unchanged board should be header+hashes only, got {}B", warm.len());
     }
+    #[test]
+    fn authored_strokes_have_an_optional_marker_and_plain_rgb() {
+        let mut stroke = ch(3, &[], "");
+        stroke.color = AUTHORED | 0x143956;
+        let mut automatic = stroke.clone();
+        automatic.color = stroke.rgb();
+        assert_ne!(chunk_id(&stroke), chunk_id(&automatic));
+        assert_eq!(delta(&[stroke.clone()], &[automatic]), [Ref::Fresh(0)]);
+        let plot = Plot { cs: vec![stroke], b: Rect::default(), thick: 0, solid: None, edge: Rect::default(), note: String::new(), warn: false };
+        assert_eq!(parse_child(&child(&plot)), plot);
+        for kept in [false, true] {
+            let msg = frame_kept("1|", "1|", "", &plot, &[Ref::Fresh(0)], kept);
+            assert!(msg.windows(5).any(|w| w == b"\x63own\x01"));
+            assert!(msg.windows(7).any(|w| w == b"\x61c\x1a\x00\x14\x39\x56"));
+        }
+    }
+
     #[test] fn frame_bytes() {
         let p = Plot { cs: vec![ch(7, &[1, 2], "")], b: Rect { x0: 0, y0: 0, x1: 10, y1: u32::MAX - 1 }, thick: 1600, solid: None, edge: Rect::default(), note: String::new(), warn: false };
         let f = frame("0|/p|", "0|/p|", "", &p, &[Ref::Keep(3), Ref::Fresh(0)]);

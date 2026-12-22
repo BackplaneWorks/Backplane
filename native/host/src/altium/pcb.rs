@@ -392,7 +392,7 @@ fn wide_strings(b: &[u8]) -> HashMap<u32, String> {
     m
 }
 
-fn push(out: &mut Vec<Item>, key: String, sig: u32, layer: u32, prim: Prim, info: &Info) { out.push(Item { key, sig, layer, prim, info: info.clone() }) }
+fn push(out: &mut Vec<Item>, key: String, sig: u32, layer: u32, prim: Prim, info: &Info) { out.push(Item { ink: 0, key, sig, layer, prim, info: info.clone() }) }
 fn sig(b: &[u8]) -> u32 { board::hash(b, board::FNV) }
 
 /// The common head of track, arc, fill, region, via and pad records: layer, flags, net, polygon, component.
@@ -755,7 +755,7 @@ fn draw_text(out: &mut Vec<Item>, t: &Text, l: u32, ctx: String, s: &str, size: 
     let p = fr.k(at.0, at.1 + dv);
     let info: Info = Arc::from(format!("text{}{ctx}", kv("text", s)));
     let prims = strokefont::text_full(s, p.x, p.y, size as f32, size as f32, pen as f32, t.rot.to_radians() as f32, hj, vj, t.mirror, t.italic);
-    for (n, prim) in prims.into_iter().enumerate() { out.push(Item { key: format!("x/{}/{n}", t.rec_i), sig: t.sig, layer: l, prim, info: info.clone() }) }
+    for (n, prim) in prims.into_iter().enumerate() { out.push(Item { ink: 0, key: format!("x/{}/{n}", t.rec_i), sig: t.sig, layer: l, prim, info: info.clone() }) }
 }
 /// Altium's special strings: `.Designator`, `.Comment`, `.Layer_Name` and the like (others are left as written).
 fn special(s: &str, k: Option<&CompRec>, layer: &str) -> String {
@@ -774,7 +774,7 @@ fn outline(c: &mut Ctx, out: &mut Vec<Item>) {
     let mut ps = kring(&c.outline);
     ps.push(ps[0]);
     let s = c.outline.iter().fold(board::FNV, |h, p| board::hash(&[p.0.to_le_bytes(), p.1.to_le_bytes()].concat(), h));
-    out.push(Item { key: "o".into(), sig: s, layer: EDGE, prim: Prim::Line { ps, w: 0.1 }, info: Arc::from("gr_poly;layer=Edge.Cuts") });
+    out.push(Item { ink: 0, key: "o".into(), sig: s, layer: EDGE, prim: Prim::Line { ps, w: 0.1 }, info: Arc::from("gr_poly;layer=Edge.Cuts") });
 }
 /// A plane is negative copper: a faint tint of the board in its colour (its splits and regions draw over it)
 fn planes(c: &mut Ctx, out: &mut Vec<Item>) {
@@ -783,7 +783,7 @@ fn planes(c: &mut Ctx, out: &mut Vec<Item>) {
     for a in c.layers.planes.clone() {
         let Some(l) = c.layers.paint(a) else { continue };
         let (col, _) = crate::files::kicad::plotgen::look(0, l);
-        out.push(Item { key: format!("pl/{a}"), sig: a ^ c.outline.len() as u32, layer: l, prim: board::tint_of(ps.clone(), col, 40), info: Arc::from(format!("zone{}", kv("layer", &c.layers.name(a)))) });
+        out.push(Item { ink: 0, key: format!("pl/{a}"), sig: a ^ c.outline.len() as u32, layer: l, prim: board::tint_of(ps.clone(), col, 40), info: Arc::from(format!("zone{}", kv("layer", &c.layers.name(a)))) });
     }
 }
 

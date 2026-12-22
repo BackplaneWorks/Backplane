@@ -188,7 +188,7 @@ export interface PlotChunk {
   mode: number;
   /** Radius in micrometres (width / 2). */
   r: number;
-  /** True when mode==0 and w!=0 (comparison tint / own-color fill). */
+  /** File-authored color or a tint (a fill with a width). */
   own: boolean;
   /** Flat x, y pairs in micrometres. */
   pts: Float32Array;
@@ -216,7 +216,7 @@ export function decodePlotChunk(o: Record<string, CborValue>): PlotChunk {
   const mode = num("m", 1);
   const w = num("w", 0);
   const r = w / 2;
-  const own = mode === 0 && w !== 0;
+  const own = num("own", 0) === 1 || (mode === 0 && w !== 0);
   const data = o.d instanceof Uint8Array ? o.d : new Uint8Array(0);
 
   const vr = new VarintReader(data);

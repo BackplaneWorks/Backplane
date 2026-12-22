@@ -305,7 +305,7 @@ pub fn gerber_items(file: &str, l: &rs274x::Layer, layer: u32, out: &mut Vec<Ite
         let line = o.line.to_string(); let ap = if o.aperture > 0 { format!("D{}", o.aperture) } else { String::new() };
         let inf = info(&title, &[("ref", &w.part), ("pin", &w.pin), ("net", &w.net), ("function", &w.function), ("aperture", &ap), ("file", file), ("line", &line)]);
         let key = format!("{file}#{i}");
-        out.push(Item { sig: board::hash(key.as_bytes(), board::FNV), key, layer, prim, info: inf });
+        out.push(Item { ink: 0, sig: board::hash(key.as_bytes(), board::FNV), key, layer, prim, info: inf });
     }
 }
 /// A drill file's holes as board items on the hole layer.
@@ -319,7 +319,7 @@ pub fn drill_items(file: &str, d: &excellon::Drills, plated: bool, out: &mut Vec
         let key = format!("{file}#{i}");
         let (sz, ln) = (format!("{size:.3} mm"), line.to_string());
         let inf = info(if matches!(h, excellon::Hole::Slot { .. }) { "slot" } else { "hole" }, &[("size", &sz), ("plated", if plated { "yes" } else { "no" }), ("file", file), ("line", &ln)]);
-        out.push(Item { sig: board::hash(key.as_bytes(), board::FNV), key, layer: hole, prim, info: inf });
+        out.push(Item { ink: 0, sig: board::hash(key.as_bytes(), board::FNV), key, layer: hole, prim, info: inf });
     }
 }
 

@@ -459,7 +459,7 @@ export class Plot2DViewer {
       for (let oi = 0; oi < drawOrder.length; oi++) {
         const ci = drawOrder[oi];
         const ch = frame.chunks[ci];
-        if (ch.own) continue;
+        if (ch.mode === 0 && ch.r !== 0) continue; // Only tints skip probe highlighting.
         this.drawLitPieces(ctx, ch, ci, edgeColor, vx0, vy0, vx1, vy1, cx, cy, scale, halfW, halfH);
       }
     }

@@ -1,6 +1,6 @@
 //! Board and schematic plots from the hub: a binary CBOR frame
 //! `{t:"plot", key, fam, cs, box, edge, thick}` or `{key, none}`. `cs` lists each chunk as the index of one the client holds (the last
-//! plot applied) or the chunk itself `{l layer, c colour, a alpha, m mode, w width, d varints}`; applying it is `Plot.apply`, so
+//! plot applied) or the chunk itself `{l layer, c colour, a alpha, m mode, w width, d varints, own? file colour}`; applying it is `Plot.apply`, so
 //! `held` mirrors what the hub thinks this connection holds. Nothing is decided here: which chunks, their order, colour and
 //! opacity come from the hub. Pure; decoded chunks are capsules (strokes) and fan triangles (fills), in micrometres.
 use std::{collections::{BTreeMap, HashMap, VecDeque}, sync::{Arc, Mutex, OnceLock}};
@@ -12,11 +12,11 @@ pub(crate) const MAX_CHUNK_CACHE: usize = 512;
 const CHUNK_BYTES: usize = 1 << 20;
 
 #[derive(Clone, Copy)]
-struct Header { layer: u32, color: u32, alpha: f32, mode: i64, width: i64 }
+struct Header { authored: bool, layer: u32, color: u32, alpha: f32, mode: i64, width: i64 }
 impl Header {
     fn read(o: &C) -> Self {
         let g = |k: &str, d: i64| o.get(k).and_then(C::int).unwrap_or(d);
-        Self { layer: g("l", 0) as u32, color: g("c", 0) as u32,
+        Self { authored: g("own", 0) == 1, layer: g("l", 0) as u32, color: g("c", 0) as u32,
             alpha: g("a", 255) as f32 / 255., mode: g("m", 1), width: g("w", 0) }
     }
 }
@@ -205,7 +205,7 @@ impl Varints<'_> {
 
 /// One chunk, decoded once: strokes as capsules (ax ay bx by r) and fills as fan triangles (6 floats each), micrometres.
 #[derive(Debug, Default, PartialEq)]
-pub struct Chunk { pub layer: u32, pub color: u32, pub alpha: f32, pub own: bool, pub caps: Vec<f32>, pub tris: Vec<f32>, pub polys: Vec<Vec<f32>>,
+pub struct Chunk { pub authored: bool, pub layer: u32, pub color: u32, pub alpha: f32, pub own: bool, pub caps: Vec<f32>, pub tris: Vec<f32>, pub polys: Vec<Vec<f32>>,
     /// Precomputed per-polygon bounding boxes (micrometres, aligned with `polys`) and chunk-wide AABB (`has_bbox` = true when populated),
     /// enabling O(1) viewport culling at deep zoom without scanning every polygon vertex.
     pub poly_bboxes: Vec<[f32; 4]>, pub bbox: [f32; 4], pub has_bbox: bool,
@@ -223,7 +223,7 @@ impl Chunk {
     fn expand(h: Header, data: &[u8]) -> Chunk {
         let mode = h.mode;
         let mut c = Chunk { layer: h.layer, color: h.color, alpha: h.alpha,
-            own: mode == 0 && h.width != 0, ..Default::default() };
+            authored: h.authored, own: h.authored || (mode == 0 && h.width != 0), ..Default::default() };
         let r = h.width as f32 / 2.; c.r = r;
         let mut v = Varints { b: data, i: 0, ok: true };
         let (mut px, mut py) = (0i32, 0i32);
@@ -801,6 +801,29 @@ mod tests {
         assert_eq!(fr.chunks[0].caps, vec![0., 0., 1000., 0., 100., 1000., 0., 1000., 500., 100.]);   // two capsules, r = w/2
         assert_eq!((fr.chunks[0].layer, fr.chunks[0].color), (3, 0xFF0000));
         assert_eq!(fr.chunks[1].tris.len(), 12); assert_eq!(fr.chunks[1].polys.len(), 1);          // a square: two triangles
+    }
+    #[test] fn schematic_strokes_keep_file_colors_or_follow_the_theme() {
+        use crate::viewers::ae_theme::{chunk_color, palette};
+        for (layer, rgb) in [(4, 0xff8000), (5, 0x0000ff)] {
+            let mut map = BTreeMap::from([
+                ("l".into(), C::U(layer)), ("c".into(), C::U(rgb)), ("a".into(), C::U(128)),
+                ("m".into(), C::U(1)), ("w".into(), C::U(200)),
+            ]);
+            let auto = Chunk::decode(&C::Map(map.clone()));
+            map.insert("own".into(), C::U(1));
+            let custom = SavedChunk::from_wire(&mut C::Map(map)).geometry();
+            assert_eq!(custom.r, 100.);
+            for light in [false, true] {
+                let color = |c: &Chunk| chunk_color(light, "1|sheet", c.layer, c.color, c.alpha, c.own, 1.);
+                let mut file = gpui::rgb(rgb as u32);
+                file.a = 128. / 255.;
+                assert_eq!(color(&custom), gpui::Hsla::from(file));
+                let (hex, alpha) = palette(light).sch[layer as usize];
+                let mut theme = gpui::rgb(hex);
+                theme.a = alpha;
+                assert_eq!(color(&auto), gpui::Hsla::from(theme));
+            }
+        }
     }
     /// A tint (a fill whose `w` is its colour code) is boxed by its outline: padded by the code, a Gerbers vs board mark's box was the
     /// world and "zoom on the difference" showed the whole board as a speck.
