@@ -111,6 +111,17 @@ pub fn digest(ids: impl Iterator<Item = impl AsRef<str>>) -> (u64, u64) {
 pub fn backoff(fails: u32) -> u64 { (1u64 << fails.clamp(1, 5)).min(30) }
 /// The id a forwarded post is logged under on the home: the same for every try of one `msg` from one machine.
 pub fn post_id(link: &str, msg: &str) -> String { format!("p{link}.{msg}") }
+
+fn synthesis(post: &Value) -> Option<(&str, &str)> {
+    post["tags"].as_array()?.iter().any(|tag| tag == "synthesis")
+        .then(|| (gs(post, "from"), gs(post, "text")))
+}
+
+fn end_synthesis<'a>(payload: &'a Value, fresh: &'a [Value]) -> Option<(&'a str, &'a str)> {
+    let summary = &payload["synthesis"];
+    fresh.iter().rev().find_map(synthesis)
+        .or_else(|| Some((summary["from"].as_str()?, summary["text"].as_str()?)))
+}
 /// `name@machine`, the way a member elsewhere is written everywhere (a member here is its bare name).
 /// A line the home wrote about the members (a join, a guard's pause, a lapse), as a copy reads it: the home names its own members bare and
 /// this machine's `name@<this machine>`; here it is the other way round. `mine`: the members that run here; `theirs`: the home's own; `me`: this
@@ -398,6 +409,15 @@ impl Bots {
         }
         let mut p = json!({"room":room,"mid":self.my_mid(),"name":r.name,"goal":r.goal,"state":r.state,"reason":r.reason,"budget":r.budget,"used":used,"members":members,"claims":claims,"need":need,
             "probe":have.is_none(),"after":after,"posts":posts,"n":ids.n,"digest":format!("{:016x}", ids.digest),"t":now,"you":self.x_machine(link)});
+        // A reconnect probe carries room state ahead of the posts. The replica
+        // sends its one completion notice on that transition, even if the
+        // synthesis was already delivered or is still in a later batch.
+        if r.state == "done" && !posts.iter().any(|post| synthesis(post).is_some()) {
+            let recent = self.read_room_events(&lines, 2, "");
+            if let Some((by, text)) = recent.iter().rev().find_map(|(_, post)| synthesis(post)) {
+                p["synthesis"] = json!({"from":by,"text":text});
+            }
+        }
         if with_ids && !more { let skip = ids.all.len().saturating_sub(IDS_MAX); p["ids"] = json!(ids.all[skip..]); p["ids_all"] = json!(skip == 0) }
         Some((p, false, more, (ids.n, ids.digest)))
     }
@@ -694,7 +714,7 @@ impl Bots {
         if live && !next.ended() { self.give_later(&room, &threads, &urgent, now).await }
         for (th, post, files) in granted { let _ = self.inbox_ride(&th, &format!("room:{room}:granted:{post}"), &format!("[#{}] Your claim {post} is yours now: {files}. Edit away, and post done (reply: {post}) when it is finished.", next.name)).await; }
         for th in removed { let _ = self.inbox_note(&th, &format!("room:{room}:removed"), &format!("[#{}] You were removed from the swarm: nothing more is needed from you there.", next.name)).await; }
-        if ended_now { let syn = fresh.iter().rev().find(|e| e["tags"].as_array().map_or(false, |t| t.iter().any(|x| x == "synthesis"))).map(|e| (gs(e, "from").to_string(), gs(e, "text").to_string()));
+        if ended_now { let syn = end_synthesis(p, &fresh);
             let note = match (&next.state[..], syn) { ("done", Some((by, text))) => format!("[#{}] The swarm is done: {by} posted the synthesis. Nothing more is needed from you here.\n\n{text}", next.name),
                 ("done", None) => format!("[#{}] The swarm is done. Nothing more is needed from you here.", next.name),
                 _ => format!("[#{}] The swarm was stopped. Nothing more is needed from you here; let go of anything you claimed.", next.name) };
@@ -902,6 +922,13 @@ impl crate::api::Observer for XOut {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn done_probe_and_post_batch_give_the_same_completion_notice() {
+        let post = json!({"from":"critic","text":"final result","tags":["synthesis"]});
+        let probe = json!({"probe":true,"synthesis":{"from":"critic","text":"final result"}});
+        assert_eq!(end_synthesis(&probe, &[]), Some(("critic", "final result")));
+        assert_eq!(end_synthesis(&json!({}), &[post]), Some(("critic", "final result")));
+        assert_eq!(end_synthesis(&json!({}), &[]), None);
+    }
     #[test] fn a_line_the_home_wrote_about_members_is_read_from_the_copys_side() {
         let (mine, theirs) = (vec!["critic".to_string(), "scribe".to_string(), "minutes".to_string()], vec!["builder".to_string(), "layout".to_string()]);
         let r = |t: &str| relabel(t, "Desk", "Bench", &mine, &theirs);
