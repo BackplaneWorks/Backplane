@@ -120,9 +120,8 @@ pub struct Board {
     pub ids: Vec<std::sync::Arc<str>>,
     /// copper layers, top to bottom, as KiCad shows them ("F.Cu")
     pub layers: Vec<String>, pub items: Vec<Item>,
-    /// a net's zone outlines per layer (its pour connects what stands in it)
-    pub fills: Vec<(usize, String, Vec<P>)>,
-    /// Actual signal-layer copper, falling back to the outline until a fill is available.
+    /// One entry per copper island and layer, using the outline until a fill is available.
+    /// Connectivity, plane costs and signal-layer obstacles share the same cutouts.
     pours: Vec<Pour>,
     /// clearance by net (its class's), and the board's own minimums
     pub clearance: HashMap<String, f64>, pub min_clearance: f64, pub edge_clearance: f64, pub hole_clearance: f64,
@@ -221,8 +220,14 @@ impl ZonePolygon {
         Some(Self::new(rings, margin))
     }
 
+    fn contains(&self, p: P) -> bool {
+        let (x0, y0, x1, y1) = self.bounds;
+        p.0 >= x0 && p.0 <= x1 && p.1 >= y0 && p.1 <= y1
+            && self.rings.iter().fold(false, |inside_zone, ring| inside_zone ^ inside(ring, p))
+    }
+
     fn dist(&self, p: P) -> f64 {
-        if self.rings.iter().fold(false, |inside_zone, ring| inside_zone ^ inside(ring, p)) { return 0.0 }
+        if self.contains(p) { return 0.0 }
         let d = self.rings.iter().flat_map(|ring| ring.iter().zip(ring.iter().cycle().skip(1)))
             .map(|(&a, &b)| seg_dist(p, a, b)).fold(f64::MAX, f64::min);
         (d - self.margin).max(0.0)
@@ -374,12 +379,7 @@ impl Board {
                 let filled = shapes.and_then(|s| s["polygons"].as_array());
                 if z["filled"] == true && shapes.is_some() && filled.is_none_or(Vec::is_empty) { continue }
 
-                // Keep the existing outline-based connectivity and plane cost model.
                 let settings = &z["copper_settings"];
-                for p in outlines {
-                    b.fills.push((i, settings["net"]["name"].as_str().unwrap_or("").into(), nodes(&p["outline"]).0));
-                }
-                if b.planes & (1 << i) != 0 { continue }
                 let start = b.pours.len();
                 let polygon = |p: &Value| Pour::from_polygon(i, settings, p);
                 b.pours.extend(filled.into_iter().flatten().filter_map(polygon));
@@ -700,21 +700,34 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
                     if kt && d < it_t { gr.block[l * n + c] |= TRACK } else if kt && d < it_t + ROOM && matches!(it.kind, Kind::Pad | Kind::Track | Kind::Via) { gr.block[l * n + c] |= NEAR } if kv && d < it_v { gr.block[l * n + c] |= VIA } if kv && d < it_u { gr.block[l * n + c] |= UVIA } } } }
         }
         for pour in &b.pours {
-            if pour.net == net { continue }
+            if pour.net == net {
+                // Union only anchors in this one island. A cutout or a separate
+                // island inside the same zone does not conduct between pads.
+                let mut first = None;
+                for (me, k) in own.iter().enumerate() {
+                    let it = &b.items[*k];
+                    if it.layers & (1 << pour.layer) == 0 || !pour.poly.contains(it.shape.anchor(P(0.0, 0.0))) { continue }
+                    if let Some(f) = first {
+                        let (a, z) = (find(&mut uf, f), find(&mut uf, me));
+                        uf[a] = z;
+                    } else { first = Some(me) }
+                }
+                continue
+            }
+            // Inferred planes still allow through vias and penalize tracks on a plane retry.
+            if b.planes & (1 << pour.layer) != 0 {
+                let pb = pour.poly.bounds;
+                if pb.2 < region.0 || pb.0 > region.2 || pb.3 < region.1 || pb.1 > region.3 { continue }
+                gr.paint(&pour.poly.rings, pour.layer, POUR);
+                continue
+            }
             let gap = clr.max(b.net_clearance(&pour.net)).max(pour.clearance);
             gr.protect(&pour.poly, pour.layer, TRACK | VIA | UVIA, o.width / 2.0 + gap, (viar + gap).max(drillr + b.hole_clearance), uviar + gap);
         }
-        // Inferred plane layers still allow through vias and penalize tracks on a plane retry.
-        for (l, zn, poly) in &b.fills { if zn == net || b.planes & (1 << l) == 0 { continue }
-            let pb = Shape::Poly(poly.clone()).bbox(); if poly.len() < 3 || pb.2 < region.0 || pb.0 > region.2 || pb.3 < region.1 || pb.1 > region.3 { continue }
-            gr.paint(std::slice::from_ref(poly), *l, POUR); }
         // under a part with eight pads or more (an IC): a drilled via there costs more (kept on the first layer's cells: a drilled via is in every layer)
         for (r, _, poly) in &b.courtyards { if b.items.iter().filter(|i| i.kind == Kind::Pad && i.of.0 == *r).count() < 8 { continue }
             let pb = Shape::Poly(poly.clone()).bbox(); if poly.len() < 3 || pb.2 < region.0 || pb.0 > region.2 || pb.3 < region.1 || pb.1 > region.3 { continue }
             gr.paint(std::slice::from_ref(poly), 0, COURT); }
-        // copper of the net's own zones joins what stands on it
-        for (l, zn, poly) in &b.fills { if zn != net { continue } let mut first = None;
-            for (me, k) in own.iter().enumerate() { let it = &b.items[*k]; if it.layers & 1 << l != 0 && inside(poly, it.shape.anchor(P(0.0, 0.0))) { match first { None => first = Some(me), Some(f) => { let (a, z) = (find(&mut uf, f), find(&mut uf, me)); uf[a] = z } } } } }
         // pads of one part and number are one (a part's two pads "1")
         let roots: Vec<usize> = (0..own.len()).map(|i| find(&mut uf, i)).collect();
         let src = roots[0]; if roots.iter().all(|r| *r == src) { return Ok(None) }
@@ -1029,6 +1042,37 @@ mod tests {
         }
     }
 
+    #[test] fn same_net_circular_pour_does_not_connect_a_pad_in_a_cutout() {
+        use serde_json::json;
+        let circle = |radius: i64| {
+            let start = json!({"x_nm": radius, "y_nm": 0});
+            json!({"closed":true, "nodes":[{"arc":{"start":start, "mid":{"x_nm":-radius, "y_nm":0}, "end":start}}]})
+        };
+        // The pads are at (0,0) and (4,0). Only the second touches the annulus.
+        let mut z = zone_fixture(json!({"net":"GND", "outline":[[-5,-5], [5,-5], [5,5], [-5,5]]}));
+        z["outline"] = json!({"polygons":[{"outline":circle(5_000_000)}]});
+        assert!(across(&[], std::slice::from_ref(&z), "GND", 0).tracks.is_empty());
+        let mut ring = z["outline"].clone();
+        ring["polygons"][0]["holes"] = json!([circle(1_000_000)]);
+        let mut unfilled = z.clone();
+        unfilled["outline"] = ring.clone();
+        z["filled"] = json!(true);
+        z["filled_polygons"] = json!([{"layer":"BL_F_Cu", "shapes":ring}]);
+        for zone in [unfilled, z] {
+            let r = across(&[], &[zone], "GND", 0);
+            assert_eq!(r.length, 4.0, "the center pad needs a real track: {r:?}");
+        }
+    }
+
+    #[test] fn same_net_connectivity_stays_within_one_filled_island() {
+        use serde_json::json;
+        let mut z = zone_fixture(json!({"net":"GND", "outline":[[-1,-1], [5,-1], [5,1], [-1,1]]}));
+        let island = |x: i32| zone_fixture(json!({"outline":[[x-1,-1], [x+1,-1], [x+1,1], [x-1,1]]}))["outline"]["polygons"][0].clone();
+        z["filled"] = json!(true);
+        z["filled_polygons"] = json!([{"layer":"BL_F_Cu","shapes":{"polygons":[island(0), island(4)]}}]);
+        assert_eq!(across(&[], &[z], "GND", 0).length, 4.0);
+    }
+
     #[test] fn completed_empty_fill_is_distinct_from_an_unavailable_layer() {
         use serde_json::json;
         let mut zone = zone_fixture(json!({"net":"VIN_PWR", "layers":["F.Cu","B.Cu"], "clearance":0.2,
@@ -1040,9 +1084,11 @@ mod tests {
             let b = Board::from_raw(&["BL_F_Cu".into(), "BL_B_Cu".into()], &[], &[], &[], &[], zs, &[], &Value::Null, &Value::Null);
             assert_eq!(b.pours.len(), 1);
             assert_eq!(b.pours[0].layer, 1);
-            assert!(b.fills.iter().all(|(layer, _, _)| *layer != 0), "empty copper cannot connect pads either");
             assert_eq!(across(&[], zs, "EN", 0).length, 4.0);
             avoids_center(&across(&[], zs, "EN", 1), 0.3);
+            let mut cleared = zone.clone();
+            cleared["outline"] = zone_fixture(json!({"outline":[[-1,-1],[5,-1],[5,1],[-1,1]]}))["outline"].clone();
+            assert_eq!(across(&[], &[cleared], "VIN_PWR", 0).length, 4.0, "empty copper cannot connect pads");
             zone["filled"] = json!(false);
             avoids_center(&across(&[], std::slice::from_ref(&zone), "EN", 0), 0.3);
         }
