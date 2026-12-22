@@ -10,6 +10,7 @@ copper, mask openings, ink coverage and ambient visibility (white = unoccluded).
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import math
 import subprocess
 from pathlib import Path
@@ -336,19 +337,8 @@ def _meniscus(vias, start, shape, mm_per_px, support=None):
     return depth
 
 
-def synthesize_board_textures(
-    pcb_path: Path,
-    out_dir: Path,
-    bbox_mm: list[float],
-    kicad_cli: str,
-    style: dict[str, str],
-    max_dim_px: int = 4096,
-    components: np.ndarray | None = None,
-    board_y_mm: tuple[float, float] = (0.0, 1.6),
-    pcb_ast: list[Any] | None = None,
-) -> dict[str, Any]:
-    """Export 6 KiCad layers in one PDF and synthesize front/back PBR texture sets."""
-    out_dir.mkdir(parents=True, exist_ok=True)
+def raster_layers(pcb_path, out_dir, bbox_mm, kicad_cli, max_dim_px):
+    """Rasterize all pages on a single worker, independent of assembly geometry."""
     x0, y0, x1, y1 = bbox_mm
     w_mm = max(1.0, x1 - x0)
     h_mm = max(1.0, y1 - y0)
@@ -421,6 +411,27 @@ def synthesize_board_textures(
     except OSError:
         pass
 
+    return px_w, px_h, mm_per_px, layer_cov
+
+
+def synthesize_board_textures(
+    pcb_path: Path,
+    out_dir: Path,
+    bbox_mm: list[float],
+    kicad_cli: str,
+    style: dict[str, str],
+    max_dim_px: int = 4096,
+    components: np.ndarray | None = None,
+    board_y_mm: tuple[float, float] = (0.0, 1.6),
+    pcb_ast: list[Any] | None = None,
+    raster: tuple | None = None,
+) -> dict[str, Any]:
+    """Export 6 KiCad layers in one PDF and synthesize front/back PBR texture sets."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if raster is None:
+        raster = raster_layers(pcb_path, out_dir, bbox_mm, kicad_cli, max_dim_px)
+    px_w, px_h, mm_per_px, layer_cov = raster
+
     sm = SOLDERMASK_PRESETS.get(style.get("soldermask", "red"), SOLDERMASK_PRESETS["red"])
     fin_col, fin_rough = FINISH_PRESETS.get(style.get("finish", "enig"), FINISH_PRESETS["enig"])
     silk_col = SILK_PRESETS.get(style.get("silkscreen", "white"), SILK_PRESETS["white"])
@@ -467,7 +478,7 @@ def synthesize_board_textures(
                 ("layers", 4),
             )
         }
-        for row in range(0, px_h, 256):
+        def strip(row):
             start = max(0, row - overlap)
             stop = min(px_h, row + 256)
             rows = slice(start, stop + overlap)
@@ -564,10 +575,19 @@ def synthesize_board_textures(
                 ("layers", layers),
             ):
                 maps[name][row:stop] = np.rint(np.clip(data[row - start : stop - start], 0, 1) * 255)
-        for name, pixels in maps.items():
-            key = f"{side}_{name}"
-            files[key] = f"{key}.png"
-            Image.fromarray(pixels).save(out_dir / files[key], compress_level=1)
+        def save(item):
+            name, pixels = item
+            Image.fromarray(pixels).save(out_dir / files[f"{side}_{name}"], compress_level=1)
+
+        for name in maps:
+            files[f"{side}_{name}"] = f"{side}_{name}.png"
+
+        # NumPy releases the GIL for these kernels. Each strip reads a halo
+        # from the immutable raster and writes disjoint output rows.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(strip, range(0, px_h, 256)))
+            list(pool.map(save, maps.items()))
+
 
     return {
         "width_px": px_w,

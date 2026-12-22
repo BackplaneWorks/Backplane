@@ -27,6 +27,7 @@ pub(crate) async fn request(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Va
         .filter(|i| i.is_wgpu)
         .context("Missing renderer")?;
     let modified = std::fs::metadata(&pcb)?.modified()?;
-    let (scene, _) = ensure_scene(hub, &inst, &pcb, p["force"] == true, None).await?;
-    Ok(json!({"phase":"scene","scene":scene,"pcb":pcb,"modified":modified}))
+    let (scene, meta) = ensure_scene(hub, &inst, &pcb, p["force"] == true, None).await?;
+    let dependencies = meta.and_then(|mut m| m.get_mut("dependencies").map(Value::take));
+    Ok(json!({"phase":"scene","scene":scene,"pcb":pcb,"modified":modified,"dependencies":dependencies}))
 }

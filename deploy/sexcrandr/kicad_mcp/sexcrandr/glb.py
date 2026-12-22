@@ -14,6 +14,7 @@ Provides:
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import io
 import json
@@ -846,9 +847,15 @@ def _resolve_coplanar_zfighting(parts, keys):
     # shifts[prim_idx] -> list of (normal, d, mn, mx)
     shifts: dict[int, list[tuple[np.ndarray, float, np.ndarray, np.ndarray]]] = {}
     n_patches = len(patches)
+    # Only planes within 3 um can collide. Keep original pair order so
+    # deduplication selects the same representative for nearly equal normals.
+    ordered = sorted(range(n_patches), key=lambda i: patches[i][4])
+    offsets = [patches[i][4] for i in ordered]
     for a in range(n_patches):
         ia, ka, ta, na, da, mna, mxa, area_a = patches[a]
-        for b in range(a + 1, n_patches):
+        lo = bisect.bisect_left(offsets, da - 3.01e-6)
+        hi = bisect.bisect_right(offsets, da + 3.01e-6)
+        for b in sorted(i for i in ordered[lo:hi] if i > a):
             ib, kb, tb, nb, db, mnb, mxb, area_b = patches[b]
             if ia == ib or ka == kb:
                 continue

@@ -6834,6 +6834,11 @@ cloud.onboard.use.local = Usar local en su lugar
 cloud.onboard.move.uberbot = Mover Uberbot a Cloud Hub
 
 # ---- SexyRendr ----
+sexcrandr.realtime = Tiempo real
+sexcrandr.trace = Trazado de caminos
+sexcrandr.mat = Base de corte
+sexcrandr.dof = Profundidad de campo
+sexcrandr.studio = Estudio
 sexcrandr.starting = Iniciando la preparación de la escena de SexyRendr…
 sexcrandr.failed = No se pudo iniciar SexyRendr
 sexcrandr.ready = Ventana del estudio lista

@@ -490,19 +490,10 @@ void DeferredRenderer::buildFloorShadowMap(const WgpuContext& ctx, bool flipBack
 bool DeferredRenderer::loadScene(const WgpuContext& ctx, const sexcrandr::SceneManifest& manifest,
                                  const std::filesystem::path& assetsDir) {
     (void)assetsDir;
+    // The BVH worker reads mScene until its future is joined.
+    mPending = {};
     mManifest = manifest;
-    mScene = loadSceneGeometry(manifest);
-    if (mScene.vertices.empty() || mScene.indices.empty()) {
-        std::cerr << "[sexcrandr_wgpu] Empty geometry for scene: " << manifest.boardName << "\n";
-        return false;
-    }
-
-    if (mVertexBuf) wgpuBufferRelease(mVertexBuf);
-    if (mIndexBuf) wgpuBufferRelease(mIndexBuf);
-    mVertexBuf = ctx.createBuffer(mScene.vertices.data(), mScene.vertices.size() * sizeof(GpuVertex),
-                                  WGPUBufferUsage_Vertex, "scene_vb");
-    mIndexBuf = ctx.createBuffer(mScene.indices.data(), mScene.indices.size() * sizeof(uint32_t),
-                                 WGPUBufferUsage_Index, "scene_ib");
+    auto geometry = std::async(std::launch::async, [&] { return loadSceneGeometry(manifest); });
 
     // Load board face PBR textures
     mTopBC.release(); mTopSurf.release(); mTopNorm.release(); mTopLay.release();
@@ -527,6 +518,19 @@ bool DeferredRenderer::loadScene(const WgpuContext& ctx, const sexcrandr::SceneM
     loadPair(mTopBC, mBotBC, manifest.topBaseColor, manifest.botBaseColor, true);
     loadPair(mTopNorm, mBotNorm, manifest.topNormal, manifest.botNormal, false);
     surfaces.get();
+
+    mScene = geometry.get();
+    if (mScene.vertices.empty() || mScene.indices.empty()) {
+        std::cerr << "[sexcrandr_wgpu] Empty geometry for scene: " << manifest.boardName << "\n";
+        return false;
+    }
+
+    if (mVertexBuf) wgpuBufferRelease(mVertexBuf);
+    if (mIndexBuf) wgpuBufferRelease(mIndexBuf);
+    mVertexBuf = ctx.createBuffer(mScene.vertices.data(), mScene.vertices.size() * sizeof(GpuVertex),
+                                  WGPUBufferUsage_Vertex, "scene_vb");
+    mIndexBuf = ctx.createBuffer(mScene.indices.data(), mScene.indices.size() * sizeof(uint32_t),
+                                 WGPUBufferUsage_Index, "scene_ib");
 
     // Upload embedded GLB textures (markings atlas, brushed metal maps, STEP textures)
     for (auto& t : mEmbeddedTextures) t.release();
@@ -601,11 +605,34 @@ bool DeferredRenderer::loadScene(const WgpuContext& ctx, const sexcrandr::SceneM
     return true;
 }
 
+bool DeferredRenderer::pollBvh(const WgpuContext& ctx, bool flipBack) {
+    if (mBvhFlipState == int(flipBack)) return true;
+    if (mPending.valid()) {
+        if (mPending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return false;
+        if (mPendingFlip == int(flipBack)) {
+            ensureBvhForFlip(ctx, flipBack);
+            return true;
+        }
+        mPending.get();
+    }
+    mPendingFlip = int(flipBack);
+    mPending = std::async(std::launch::async, [this, matrix = assemblyMatrix(flipBack)] {
+        SceneBvh result;
+        result.build(mScene, matrix);
+        return result;
+    });
+    return false;
+}
+
 void DeferredRenderer::ensureBvhForFlip(const WgpuContext& ctx, bool flipBack) {
     int want = flipBack ? 1 : 0;
     if (mBvhFlipState == want) return;
     mBvhFlipState = want;
-    mBvh.build(mScene, assemblyMatrix(flipBack));
+    if (mPending.valid() && mPendingFlip == want)
+        mBvh = mPending.get();
+    else
+        mBvh.build(mScene, assemblyMatrix(flipBack));
     createBvhGpuBuffers(ctx);
 }
 
@@ -858,6 +885,10 @@ void DeferredRenderer::renderSample(const WgpuContext& ctx, const CameraState& c
     if (cam.ortho) {
         float hh = cam.distanceM * 12.0f / std::max(1.0f, focalMm);
         proj = Mat4::orthoWGPU(-hh * aspect, hh * aspect, -hh, hh, zNear, zFar);
+        // Orthographic clip w is one. Apply Halton offsets as translations
+        // so each accumulated sample covers a different subpixel.
+        proj.m[12] -= jx;
+        proj.m[13] -= jy;
     } else {
         proj = Mat4::perspectiveWGPU(fovyRad, aspect, zNear, zFar, jx, jy);
     }

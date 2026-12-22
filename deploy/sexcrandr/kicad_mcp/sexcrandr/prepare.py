@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -156,20 +157,6 @@ def prepare_scene(
 
     Set assembly_realism=False to keep nominal placement and uniform MLCC pigment.
     """
-    # Serving an existing scene and starting the MCP server need no NumPy.
-    try:
-        from . import fallback_models as fallback_mod
-        from . import glb as glb_mod
-        from . import solder as solder_mod
-        from . import textures as tex_mod
-        from . import wrl as wrl_mod
-    except ModuleNotFoundError as exc:
-        if exc.name != "numpy":
-            raise
-        raise RuntimeError(
-            "Scene preparation requires the 'render' extra. Install troneda[render]."
-        ) from exc
-
     pcb_path = cache.resolve_file(".kicad_pcb", explicit_path=pcb, project=project)
     pdir = cache.project_dir(project) if project else pcb_path.parent
 
@@ -197,12 +184,43 @@ def prepare_scene(
         print(f"SEXCRANDR_STAGE:{step}/{total}:{message}", file=sys.stderr, flush=True)
 
     if manifest_path.exists() and not force:
-        _emit_stage(4, 5, "Loaded cached PCB scene...")
-        manifest = json.loads(manifest_path.read_text())
-        manifest["cached"] = True
-        manifest["scene_dir"] = str(scene_dir)
-        manifest["scene_json"] = str(manifest_path)
-        return manifest
+        try:
+            manifest = json.loads(manifest_path.read_text())
+            assets = manifest["assets"]
+            required = {"board_glb", "components_glb", "solder_glb"} | {
+                f"{side}_{layer}" for side in ("top", "bot")
+                for layer in ("basecolor", "normal", "surface", "layers")
+            }
+            valid = (
+                manifest["schema_version"] == SCHEMA_VERSION
+                and manifest["digest"] == digest
+                and manifest["pcb_file"] == str(pcb_path)
+                and required.issubset(assets)
+                and all(Path(name).name == name and (scene_dir / name).is_file()
+                        and (scene_dir / name).stat().st_size for name in assets.values())
+            )
+        except (KeyError, TypeError, ValueError, OSError, AttributeError):
+            valid = False
+        if valid:
+            _emit_stage(4, 5, "Loaded cached PCB scene...")
+            manifest["cached"] = True
+            manifest["scene_dir"] = str(scene_dir)
+            manifest["scene_json"] = str(manifest_path)
+            return manifest
+
+    # Serving an existing scene and starting the MCP server need no NumPy.
+    try:
+        from . import fallback_models as fallback_mod
+        from . import glb as glb_mod
+        from . import solder as solder_mod
+        from . import textures as tex_mod
+        from . import wrl as wrl_mod
+    except ModuleNotFoundError as exc:
+        if exc.name != "numpy":
+            raise
+        raise RuntimeError(
+            "Scene preparation requires the 'render' extra. Install troneda[render]."
+        ) from exc
 
     _emit_stage(1, 5, "Exporting PCB outline & 3D board geometry...")
 
@@ -223,7 +241,7 @@ def prepare_scene(
 
     with tempfile.TemporaryDirectory(
         prefix=f".tmp_{digest}_", dir=scene_dir.parent
-    ) as staging:
+    ) as staging, ThreadPoolExecutor(max_workers=3) as workers:
         tmp_dir = Path(staging)
         # 1. Export board-only GLB and components-only GLB separately
         raw_board_glb = tmp_dir / "_board_raw.glb"
@@ -263,28 +281,6 @@ def prepare_scene(
                 b"",
             )
 
-        _run_glb_export(
-            [
-                kicad_cli,
-                "pcb",
-                "export",
-                "glb",
-                "--board-only",
-                "--force",
-                "-o",
-                str(raw_board_glb),
-                str(pcb_path),
-            ],
-            raw_board_glb,
-        )
-
-        # 2. Split board first so exact board surface Y (y_bot_mm / y_top_mm) is known
-        #    for both direct WRL loading and procedural fallbacks.
-        stackup = sexpr.first(sexpr.first(ast, "setup") or [], "stackup")
-        board_meta = glb_mod.split_board_glb(raw_board_glb, board_glb, bbox_mm, stackup)
-
-        _emit_stage(2, 5, "Exporting 3D components & procedural fallbacks...")
-
         def _comp_cmd_for(src_pcb: Path) -> list[str]:
             cmd = [
                 kicad_cli,
@@ -317,6 +313,44 @@ def prepare_scene(
                         stderr=getattr(proc, "stderr", None),
                     )
                 _write_empty_glb(raw_comp_glb)
+        def export_components() -> bool:
+            has_wrl = wrl_mod.has_unresolved_wrl_models(ast, pcb_path)
+            if not (has_wrl and _kicad_cli_has_wrl_crash(kicad_cli)):
+                try:
+                    _run_glb_export(_comp_cmd_for(pcb_path), raw_comp_glb)
+                    return False
+                except subprocess.CalledProcessError:
+                    if not has_wrl:
+                        raise
+            _export_components_wrl_safe()
+            return True
+
+        # Separate output files. Join workers before staging can be removed.
+        raster = workers.submit(tex_mod.raster_layers, pcb_path, tmp_dir, bbox_mm, kicad_cli, max_dim_px)
+        assembly = workers.submit(export_components)
+        _run_glb_export(
+            [
+                kicad_cli,
+                "pcb",
+                "export",
+                "glb",
+                "--board-only",
+                "--force",
+                "-o",
+                str(raw_board_glb),
+                str(pcb_path),
+            ],
+            raw_board_glb,
+        )
+
+        # 2. Split board first so exact board surface Y (y_bot_mm / y_top_mm) is known
+        #    for both direct WRL loading and procedural fallbacks.
+        stackup = sexpr.first(sexpr.first(ast, "setup") or [], "stackup")
+        board_meta = glb_mod.split_board_glb(raw_board_glb, board_glb, bbox_mm, stackup)
+
+        _emit_stage(2, 5, "Exporting 3D components & procedural fallbacks...")
+
+        if assembly.result():
             wrl_mod.append_wrl_models_to_glb(
                 raw_comp_glb,
                 ast,
@@ -326,16 +360,6 @@ def prepare_scene(
                 include_dnp=include_dnp,
             )
 
-        has_wrl = wrl_mod.has_unresolved_wrl_models(ast, pcb_path)
-        if has_wrl and _kicad_cli_has_wrl_crash(kicad_cli):
-            _export_components_wrl_safe()
-        else:
-            try:
-                _run_glb_export(_comp_cmd_for(pcb_path), raw_comp_glb)
-            except subprocess.CalledProcessError:
-                if not has_wrl:
-                    raise
-                _export_components_wrl_safe()
         # The metadata extractor expects a legacy (at ...). Adapt nested KiCad
         # transforms without mutating the cached AST or the board on disk.
         footprints = ["kicad_pcb"]
@@ -352,6 +376,16 @@ def prepare_scene(
             include_dnp=include_dnp,
             enabled=fallback_models,
         )
+        solder = workers.submit(
+            solder_mod.generate_solder_glb,
+            pcb_ast=ast,
+            out_glb=solder_glb,
+            y_bot_mm=board_meta["y_bot_mm"],
+            y_top_mm=board_meta["y_top_mm"],
+            include_dnp=include_dnp,
+            populated_refs=set(fallback_meta["populated_refs"]),
+        )
+
         upgraded_mats = glb_mod.upgrade_components_glb(
             raw_comp_glb,
             comp_glb,
@@ -375,19 +409,13 @@ def prepare_scene(
             style=style,
             max_dim_px=max_dim_px,
             components=glb_mod.component_triangles(comp_glb),
+            raster=raster.result(),
             board_y_mm=(board_meta["y_bot_mm"], board_meta["y_top_mm"]),
         )
 
         # 4. Generate Blender-free procedural reflowed solder fillets
         _emit_stage(4, 5, "Generating reflowed solder fillets...")
-        solder_meta = solder_mod.generate_solder_glb(
-            pcb_ast=ast,
-            out_glb=solder_glb,
-            y_bot_mm=board_meta["y_bot_mm"],
-            y_top_mm=board_meta["y_top_mm"],
-            include_dnp=include_dnp,
-            populated_refs=set(fallback_meta["populated_refs"]),
-        )
+        solder_meta = solder.result()
 
         x0, y0, x1, y1 = bbox_mm
         layers = extract_layers_metadata(ast)

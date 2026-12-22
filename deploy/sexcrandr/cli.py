@@ -29,18 +29,32 @@ def main() -> int:
     args = parser.parse_args()
     if args.cmd == "prepare":
         from kicad_mcp import safety
-        from kicad_mcp.sexcrandr.prepare import prepare_scene
+        from kicad_mcp.sexcrandr.prepare import model_paths, prepare_scene
 
         pcb = Path(args.pcb).resolve()
         if args.kicad_cli:
             os.environ["KICAD_CLI"] = args.kicad_cli
         cache = safety.ProjectCache()
+        # Record inputs before digest computation. The hub checks them again
+        # after publication, including model candidates which do not exist yet.
+        def stamp(path):
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                return None
+            return [st.st_size, st.st_mtime_ns]
+
+        inputs = {str(pcb): stamp(pcb)}
+        inputs.update({str(p): stamp(p) for p in model_paths(pcb, pcb.read_bytes())})
         res = prepare_scene(cache, pcb=str(pcb), force=args.force)
         scene_json = Path(res["scene_json"]).resolve()
-        meta = json.loads(scene_json.read_text(encoding="utf-8"))
+        meta = res
         print(
             json.dumps(
                 {
+                    "inputs": inputs,
+                    "schema": meta["schema_version"],
+                    "assets": list(meta["assets"].values()),
                     "scene_dir": str(scene_json.parent),
                     "scene_json": str(scene_json),
                     "board_size_mm": meta.get("board_size_mm"),

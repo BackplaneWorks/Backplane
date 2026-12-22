@@ -231,6 +231,9 @@ pub fn parse_stage_line(line: &str) -> Option<(u32, u32, String)> {
     Some((step, total, msg.trim().to_string()))
 }
 
+#[path = "scene_cache.rs"]
+mod scene_cache;
+
 /// Run the cached scene synthesizer (`cli.py prepare`) and return its JSON manifest summary,
 /// streaming optional stage progress updates from stderr.
 pub async fn prepare_scene_with_progress<F>(
@@ -244,6 +247,11 @@ pub async fn prepare_scene_with_progress<F>(
 where
     F: FnMut(u32, u32, String) + Send,
 {
+    let key = scene_cache::Key::new(home, prep_cli, pcb, kicad_cli);
+    if let Some(summary) = key.lookup(force) {
+        on_stage(4, 5, "Loaded cached PCB scene...".into());
+        return Ok(summary);
+    }
     let (py, prefix) = resolve_python(home).await?;
     let mut cmd = tokio_cmd(Kind::Shell, &py);
     cmd.args(&prefix)
@@ -304,7 +312,8 @@ where
         .rev()
         .find(|l| l.trim_start().starts_with('{'))
         .with_context(|| format!("SexyRendr scene prep emitted no JSON summary: {stdout}"))?;
-    serde_json::from_str(line).context("Invalid JSON from SexyRendr scene preparation")
+    let summary = serde_json::from_str(line).context("Invalid JSON from SexyRendr scene preparation")?;
+    Ok(key.remember(summary))
 }
 
 /// Apply the optional bottom-left Backplane watermark to a rendered PNG.

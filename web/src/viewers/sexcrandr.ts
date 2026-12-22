@@ -30,6 +30,11 @@ export function captureProgress(r: Reply): string {
   return t(key, fallback) + detail;
 }
 
+const views = ["hero", "top", "bottom", "front", "right", "back", "left"];
+export function cameraOrder(shots: string[]): string[] {
+  return [...views.filter(v => shots.includes(v)), ...shots.filter(v => !views.includes(v))];
+}
+
 // Only an explicit capability miss selects the old mesh. A busy GPU or a broken
 // connection keeps the studio visible and retryable.
 export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb: string) {
@@ -37,8 +42,37 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
   box.className = "bp-studio";
   const bar = document.createElement("div");
   bar.className = "bp-solid-bar";
-  const camera = document.createElement("select");
-  camera.setAttribute("aria-label", t("sexcrandr.phone.shot", "Camera"));
+  function button(label: string) {
+    const el = document.createElement("button");
+    el.className = "bp-v-btn";
+    el.textContent = label;
+    return el;
+  }
+  const home = button(t("viewer.fit", "Fit"));
+  home.onclick = fit;
+  const more = button("…");
+  more.setAttribute("aria-label", t("common.more", "More"));
+  const menu = document.createElement("div");
+  menu.className = "bp-studio-menu";
+  menu.popover = "auto";
+  more.popoverTargetElement = menu;
+  menu.ontoggle = () => more.setAttribute("aria-expanded", String(menu.matches(":popover-open")));
+  const cameras = new Map<string, HTMLButtonElement>();
+  let camera = "";
+  function layout() {
+    // Measure translated controls in their actual font, including browser text scaling.
+    for (const el of cameras.values()) bar.insertBefore(el, more);
+    for (const [name, el] of [...cameras].reverse()) {
+      if (views.includes(name) && bar.scrollWidth <= bar.clientWidth) break;
+      menu.prepend(el);
+    }
+    const rect = more.getBoundingClientRect();
+    menu.style.right = Math.max(0, innerWidth - rect.right) + "px";
+    menu.style.top = rect.bottom + "px";
+  }
+  const resize = new ResizeObserver(layout);
+  resize.observe(bar);
+  more.addEventListener("click", layout);
   const refresh = document.createElement("button");
   refresh.className = "bp-v-btn";
   refresh.textContent = trs("Refresh");
@@ -51,9 +85,10 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
   image.draggable = false;
   const status = document.createElement("span");
   status.role = "status";
-  bar.append("SexyRendr", camera, refresh, save);
+  bar.append(home, more, refresh, save);
   viewport.append(image, status);
-  box.append(bar, viewport);
+  box.append(bar, menu, viewport);
+  viewport.tabIndex = 0;
   parent.append(box);
 
   let x = 0, y = 0, zoom = 1, drag: number | undefined;
@@ -85,7 +120,8 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
   }
   async function render(): Promise<boolean> {
     if (dead || refresh.disabled) return true;
-    refresh.disabled = camera.disabled = true;
+    refresh.disabled = true;
+    for (const el of cameras.values()) el.disabled = true;
     save.hidden = true;
     image.hidden = true;
     status.textContent = captureProgress({ phase: "prepare" });
@@ -93,10 +129,27 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
       const caps = await request("status");
       if (dead || caps.phase === "unavailable") return false;
       if (caps.phase !== "ready") throw Error();
-      if (!camera.length) for (const shot of caps.shots ?? ["hero"]) {
-        camera.add(new Option(t("sexcrandr.phone." + shot, t("viewer.c.view." + shot, shot)), shot));
+      if (!cameras.size) {
+        for (const shot of cameraOrder(caps.shots ?? ["hero"])) {
+          const label = shot === "hero" ? t("viewer.c.view.iso", "Iso")
+            : t("sexcrandr.phone." + shot, t("viewer.c.view." + shot, shot));
+          const el = button(label);
+          el.disabled = true;
+          el.onclick = () => {
+            menu.hidePopover();
+            camera = shot;
+            run();
+          };
+          cameras.set(shot, el);
+          if (!camera) camera = shot;
+        }
+        layout();
       }
-      let r = await request("start", { shot: camera.value, mode: "pathtrace", high: true });
+      for (const [name, el] of cameras) {
+        el.classList.toggle("is-on", camera === name);
+        el.setAttribute("aria-pressed", String(camera === name));
+      }
+      let r = await request("start", { shot: camera, mode: "pathtrace", high: true });
       job = r.job ?? "";
       if (dead || r.phase === "unavailable") return false;
       if (r.phase === "busy") { status.textContent = captureProgress(r); return true; }
@@ -119,8 +172,8 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
       if (url) URL.revokeObjectURL(url);
       url = URL.createObjectURL(png);
       image.src = save.href = url;
-      save.download = `${pcb.split(/[\\/]/).pop()}-${camera.value}.png`;
-      image.alt = "SexyRendr · " + camera.selectedOptions[0].text;
+      save.download = `${pcb.split(/[\\/]/).pop()}-${camera}.png`;
+      image.alt = "SexyRendr · " + cameras.get(camera)?.textContent;
       image.hidden = save.hidden = false;
       fit();
       status.textContent = "";
@@ -128,17 +181,31 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
       status.textContent = t("sexcrandr.phone.error", "Render failed");
     } finally {
       cancel();
-      refresh.disabled = camera.disabled = false;
+      refresh.disabled = false;
+      for (const el of cameras.values()) el.disabled = false;
+      if (!dead) layout();
     }
     return true;
   }
+  let fallback: () => void;
+  function run() { void render().then(ok => { if (!dead && !ok) fallback(); }); }
+  box.onkeydown = e => {
+    if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+    const key = e.key.toLowerCase();
+    if (key === "home" || key === "f") fit();
+    else if (key === "r") refresh.click();
+    else if (/^[0-6]$/.test(key)) cameras.get(views[Number(key)])?.click();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
   return {
-    start(fallback: () => void) {
-      const run = () => void render().then(ok => { if (!dead && !ok) fallback(); });
-      refresh.onclick = camera.onchange = run;
+    start(onFallback: () => void) {
+      fallback = onFallback;
+      refresh.onclick = run;
       run();
     },
     fit,
-    destroy() { dead = true; download.abort(); cancel(); if (url) URL.revokeObjectURL(url); box.remove(); },
+    destroy() { dead = true; resize.disconnect(); download.abort(); cancel(); if (url) URL.revokeObjectURL(url); box.remove(); },
   };
 }
