@@ -640,13 +640,34 @@ pub fn signin_ready(f: &ResumeFacts, rec: &Value, profile: &str) -> bool {
 /// conversation handed over (a new sign-in is a new store: the old native session is not there). A person's pin on the account moves to the new epoch with it.
 pub(crate) async fn signed_in(ag: &Arc<Agents>, profile: &str, now_s: u64) -> usize {
     let hub = ag.hub.clone();
-    let batch = hub.settings_batch(&["provider.resume."], &["accounts.inventory"]).await;
-    let inv = batch.get("accounts.inventory").cloned().unwrap_or_default();
+    let (inv, resumes): (String, Vec<(String, String)>) = match crate::statehost::with_state_of(&hub, |st| {
+        let inv = st.settings.get("accounts.inventory").cloned().unwrap_or_default();
+        if !st.pebble.has_any_provider_resume() {
+            return (inv, Vec::new());
+        }
+        let mut v = Vec::new();
+        for tid in st.pebble.provider_resume_threads() {
+            let k = format!("provider.resume.{tid}");
+            if let Some(raw) = st.settings.get(&k) {
+                if !raw.is_empty() {
+                    v.push((k, raw.clone()));
+                }
+            }
+        }
+        (inv, v)
+    }) {
+        Some(pair) => pair,
+        None => {
+            let mut batch = hub.settings_batch(&["provider.resume."], &["accounts.inventory"]).await;
+            let inv = batch.remove("accounts.inventory").unwrap_or_default();
+            (inv, batch.into_iter().collect())
+        }
+    };
     let p = accounts::profile(&inv, profile);
     let (epoch, provider) = (p["epoch"].as_u64().unwrap_or(0), p["provider"].as_str().unwrap_or("").to_string());
     if p["state"] != "connected" { return 0 }
     let mut n = 0;
-    for (k, raw) in batch {
+    for (k, raw) in resumes {
         let Some(th) = k.strip_prefix("provider.resume.") else { continue };
         let th = th.to_string();
         if raw.is_empty() { continue }
@@ -1268,7 +1289,24 @@ async fn resume_facts(hub: &Arc<Hub>, th: &str) -> ResumeFacts {
 pub struct ResumeTicker;
 /// The ready resumes: `(record key, thread)`. Reads only.
 pub async fn ready_resumes(hub: &Arc<Hub>, now_s: u64) -> Vec<(String, String)> {
-    let recs = hub.settings_with_prefix("provider.resume.").await;
+    let recs: Vec<(String, String)> = match crate::statehost::with_state_of(hub, |st| {
+        if !st.pebble.has_any_provider_resume() {
+            return Vec::new();
+        }
+        let mut v = Vec::new();
+        for tid in st.pebble.provider_resume_threads() {
+            let k = format!("provider.resume.{tid}");
+            if let Some(raw) = st.settings.get(&k) {
+                if !raw.is_empty() {
+                    v.push((k, raw.clone()));
+                }
+            }
+        }
+        v
+    }) {
+        Some(v) => v,
+        None => hub.settings_with_prefix("provider.resume.").await.into_iter().collect(),
+    };
     let mut out = vec![];
     for (k, raw) in recs {
         if raw.is_empty() { continue }
@@ -2172,5 +2210,63 @@ mod tests {
             cold_dur.as_secs_f64() / churn_dur.as_secs_f64().max(1e-9),
             toggle_dur.as_secs_f64() * 1e3,
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ready_resumes_statehost_fast_path_zero_get_many_and_bench() {
+        use crate::{hub::Cfg, presenter::Canned};
+        let home = crate::plat::tmp::dir("resumes-fast");
+        let hub = Hub::start(
+            Cfg { home: home.to_path_buf(), version: "0.17.3-dev".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let _pol = crate::statehost::start_unshared(hub.clone());
+        for _ in 0..200 {
+            if crate::statehost::with_state_of(&hub, |_| ()).is_some() { break }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(crate::statehost::with_state_of(&hub, |_| ()).is_some(), "statehost must boot");
+
+        let now = 2_000_000_000u64;
+        // 1,000 cleared provider.resume.* tombstones + 1 ready + 1 future
+        hub.commit_many(&[
+            json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/r","at":now - 100}),
+            json!({"$":"ThreadCreated","id":"t-ready","project":"p1","title":"R","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now - 90}),
+            json!({"$":"TurnChanged","thread":"t-ready","state":"interrupted","at":now - 80}),
+            json!({"$":"ThreadCreated","id":"t-later","project":"p1","title":"L","env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":now - 90}),
+            json!({"$":"TurnChanged","thread":"t-later","state":"interrupted","at":now - 80}),
+        ]).await.unwrap();
+        for chunk in 0..2 {
+            let mut evs = Vec::with_capacity(500);
+            for i in 0..500 {
+                let n = chunk * 500 + i;
+                evs.push(set(&format!("provider.resume.old-{n:04}"), "", now - 50));
+            }
+            hub.commit_many(&evs).await.unwrap();
+        }
+        hub.commit_many(&[
+            set("provider.resume.t-ready", &json!({"reset":now - 10,"target":"claude/opus"}).to_string(), now - 20),
+            set("provider.resume.t-later", &json!({"reset":now + 600,"target":"claude/opus"}).to_string(), now - 20),
+        ]).await.unwrap();
+
+        hub.store.reset_get_many_calls();
+        let ready = ready_resumes(&hub, now).await;
+        assert_eq!(ready, vec![("provider.resume.t-ready".to_string(), "t-ready".to_string())]);
+        assert_eq!(hub.store.get_many_calls(), 0, "ready_resumes with statehost must make 0 store.get_many calls");
+
+        // Clear all active resumes (production steady-state: 0 active, thousands of cleared keys)
+        hub.commit_many(&[
+            set("provider.resume.t-ready", "", now),
+            set("provider.resume.t-later", "", now),
+        ]).await.unwrap();
+        hub.store.reset_get_many_calls();
+        let t0 = std::time::Instant::now();
+        for _ in 0..100 {
+            assert!(ready_resumes(&hub, now).await.is_empty());
+        }
+        let fast_us = t0.elapsed().as_secs_f64() * 1e6 / 100.0;
+        assert_eq!(hub.store.get_many_calls(), 0, "0-active ready_resumes must make 0 store.get_many calls");
+        eprintln!("READY_RESUMES_BENCH (1000 cleared tombstones, 0 active): {fast_us:.2}us/call (0 store.get_many)");
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

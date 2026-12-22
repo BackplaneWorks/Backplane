@@ -19,6 +19,7 @@ pub const FOLDS: &[(&str, &[&str], bool)] = &[
     ("FEED", &["net/feed.rs", "net/far.rs"], false),
     ("PEERS", &["net/peers.rs", "net/machines.rs"], false),
     ("TERM_TASKS", &["term/tasks_fold.rs"], false),
+    ("ASKS", &["data/asks.rs"], false),
 ];
 pub fn inputs(name: &str) -> Vec<&'static str> {
     let (_, files, state) = FOLDS.iter().find(|f| f.0 == name).expect("a fold");

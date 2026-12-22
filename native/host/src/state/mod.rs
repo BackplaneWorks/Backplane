@@ -826,6 +826,7 @@ fn event_affects_sidebar(kind: &str) -> bool {
             | "FocusOvernightLaunched"
             | "FocusPillarSaved"
             | "FocusPillarSet"
+            | "ProjectStateSet"
     )
 }
 
@@ -1336,7 +1337,7 @@ impl State {
                     let touches_jump = match kind {
                         "BotSet" | "BotDeleted"
                         | "ProviderSet"
-                        | "ThreadOrderSet" | "ProjectOrderSet"
+                        | "ThreadOrdered" | "ProjectOrdered"
                         | "ThreadSnoozed" | "ThreadUnsnoozed"
                         | "ThreadParentSet" => false,
                         "TurnQueued" => e.get("msg").and_then(Value::as_str).is_some_and(|m| m.starts_with("fallback:held:")),
@@ -1955,6 +1956,7 @@ mod tests {
     #[test] fn event_affects_sidebar_and_queue_skip_soundness() {
         assert!(!event_affects_sidebar("RecallNoted"));
         assert!(!event_affects_sidebar("ThreadForked"));
+        assert!(!event_affects_sidebar("ProjectStateSet"));
         let mut s = fold(&[
             PC,
             TC,
@@ -1962,8 +1964,15 @@ mod tests {
             r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":13}"#,
         ]);
         let sr0 = s.sidebar_rev;
+        let jr0 = s.jump_rev;
         s.apply(&serde_json::json!({"$":"ThreadForked","id":"t1","source":"t0","at":14}));
         assert_eq!(s.sidebar_rev, sr0, "ThreadForked only writes non-sidebar fork.*");
+        assert!(!s.apply(&serde_json::json!({"$":"ProjectStateSet","id":"p1","disposition":"priority","at":14})));
+        assert_eq!((s.sidebar_rev, s.jump_rev), (sr0, jr0), "ProjectStateSet must not bump sidebar_rev or jump_rev");
+        s.apply(&serde_json::json!({"$":"ThreadOrdered","id":"t0","section":"active","key":"a0","at":14}));
+        s.apply(&serde_json::json!({"$":"ProjectOrdered","id":"p1","key":"b0","at":14}));
+        assert_eq!(s.jump_rev, jr0, "ThreadOrdered and ProjectOrdered must not bump jump_rev");
+        let sr0 = s.sidebar_rev;
 
         // Normal queue events on a non-bot thread must not bump sidebar_rev
         s.apply(&serde_json::json!({"$":"TurnQueued","thread":"t1","msg":"m1","text":"hi","at":15}));

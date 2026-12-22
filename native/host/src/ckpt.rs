@@ -463,7 +463,7 @@ mod tests {
         assert_eq!(load(&p, &s, stamps::COMMANDS), None, "this is what repairs a home a stale checkpoint already lost state on");
     }
     #[test] fn every_fold_has_its_own_stamp() {
-        let all = [stamps::MODEL, stamps::STATE, stamps::COMMANDS, stamps::AGENTS, stamps::BOTS, stamps::WAKES, stamps::FEED, stamps::PEERS, stamps::TERM_TASKS];
+        let all = [stamps::MODEL, stamps::STATE, stamps::COMMANDS, stamps::AGENTS, stamps::BOTS, stamps::WAKES, stamps::FEED, stamps::PEERS, stamps::TERM_TASKS, stamps::ASKS];
         let mut u = all.to_vec(); u.sort(); u.dedup(); assert_eq!(u.len(), all.len(), "one fold changing must not refold the others"); assert!(!all.contains(&0));
     }
     #[test] fn fnv_parts_matches_concat_fnv() {

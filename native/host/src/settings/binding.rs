@@ -15,8 +15,45 @@ fn mine(k: &str) -> bool { k.starts_with("account.default.") || k.starts_with("a
 
 impl Bindings {
     pub fn new() -> Arc<Self> { Arc::new(Self::default()) }
-    /// Fill from the log without overwriting what a committed batch already told the mirror.
+    /// Try seeding from in-memory `State::settings` with 0 `store.get_many` calls and 0 `SettingCache` eviction.
+    fn seed_from_state(&self, hub: &Hub) -> bool {
+        let Some(vals) = crate::statehost::with_state_of(hub, |st| {
+            let mut out = Vec::new();
+            for pre in ["account.default.", "account.thread."] {
+                for (k, v) in st.settings_prefix(pre) {
+                    if !v.is_empty() {
+                        out.push((k.clone(), v.clone()));
+                    }
+                }
+            }
+            out
+        }) else {
+            return false;
+        };
+        let mut g = self.vals.lock().unwrap();
+        for (k, v) in vals {
+            g.entry(k).or_insert(v);
+        }
+        true
+    }
+    /// Fill from the in-memory policy state when attached (waiting briefly if it is still booting),
+    /// falling back to the log only on standalone hubs without `statehost`, without overwriting
+    /// what a committed batch already told the mirror.
     pub async fn seed(&self, hub: &Arc<Hub>) {
+        if self.seed_from_state(hub) {
+            return;
+        }
+        if crate::statehost::policy_of(hub).is_some() {
+            for _ in 0..3000 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                if self.seed_from_state(hub) {
+                    return;
+                }
+                if crate::statehost::policy_of(hub).is_none() {
+                    break;
+                }
+            }
+        }
         let vals = hub.settings_batch(&["account.default.", "account.thread."], &[]).await;
         let mut g = self.vals.lock().unwrap();
         for (k, v) in vals { g.entry(k).or_insert(v); }
@@ -103,6 +140,48 @@ mod tests {
         hub.commit_many(&[json!({"$":"ThreadForked","id":"fork","source":"launched","at":4})]).await.unwrap();
         assert_eq!(hub.setting("account.thread.fork.claude").await.as_deref(), Some(r#"{"id":"w","epoch":2}"#));
         assert_eq!(hub.setting("account.thread.launched.claude").await.as_deref(), Some(r#"{"id":"w","epoch":2}"#));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bindings_seed_statehost_fast_path_parity_and_bench() {
+        use crate::{hub::Cfg, presenter::Canned};
+        let home = crate::plat::tmp::dir("bind-statehost");
+        let hub = Hub::start(
+            Cfg { home: home.to_path_buf(), version: "0.17.3-dev".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let _pol = crate::statehost::start_unshared(hub.clone());
+        for _ in 0..200 {
+            if crate::statehost::with_state_of(&hub, |_| ()).is_some() { break }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(crate::statehost::with_state_of(&hub, |_| ()).is_some(), "statehost must boot");
+        hub.commit_many(&[
+            json!({"$":"SettingSet","key":"account.default.claude","value":r#"{"id":"w","epoch":2}"#,"at":1}),
+            json!({"$":"SettingSet","key":"account.default.codex","value":r#"{"id":"c","epoch":1}"#,"at":1}),
+        ]).await.unwrap();
+        for chunk in 0..4 {
+            let evs: Vec<Value> = (0..500)
+                .map(|i| {
+                    let n = chunk * 500 + i;
+                    json!({"$":"SettingSet","key":format!("account.thread.t{n:04}.claude"),"value":r#"{"id":"w","epoch":2}"#,"at":2})
+                })
+                .collect();
+            hub.commit_many(&evs).await.unwrap();
+        }
+        let b = Bindings::new();
+        hub.store.reset_get_many_calls();
+        let t0 = std::time::Instant::now();
+        b.seed(&hub).await;
+        let fast_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(hub.store.get_many_calls(), 0, "Bindings::seed with statehost must make 0 store.get_many calls");
+        let g = b.vals.lock().unwrap();
+        assert_eq!(g.get("account.default.claude").map(String::as_str), Some(r#"{"id":"w","epoch":2}"#));
+        assert_eq!(g.get("account.default.codex").map(String::as_str), Some(r#"{"id":"c","epoch":1}"#));
+        assert_eq!(g.len(), 2002, "all defaults + 2000 thread bindings seeded from State::settings");
+        drop(g);
+        eprintln!("BINDINGS_SEED_BENCH (2002 keys): statehost={fast_ms:.3}ms");
         let _ = std::fs::remove_dir_all(&home);
     }
 }
