@@ -6664,6 +6664,11 @@ cloud.onboard.setup.failed	Cloud Hub setup failed	Cloud Hubセットアップに
 cloud.onboard.setup.incomplete	Cloud Hub setup did not finish.	Cloud Hubセットアップが完了しませんでした。	La configuración de Cloud Hub no se completó.
 cloud.onboard.use.local	Use local instead	ローカルを使用	Usar local en su lugar
 cloud.onboard.move.uberbot	Move Uberbot to Cloud Hub	UberbotをCloud Hubへ移動	Mover Uberbot a Cloud Hub
+sexcrandr.realtime	Realtime	リアルタイム	Tiempo real
+sexcrandr.trace	Path trace	パストレース	Trazado de caminos
+sexcrandr.mat	Cutting mat	カッティングマット	Base de corte
+sexcrandr.dof	Depth of field	被写界深度	Profundidad de campo
+sexcrandr.studio	Studio	スタジオ	Estudio
 sexcrandr.starting	Starting SexyRendr scene preparation...	SexyRendr のシーンの準備を開始しています…	Iniciando la preparación de la escena de SexyRendr…
 sexcrandr.failed	Could not start SexyRendr	SexyRendr を起動できませんでした	No se pudo iniciar SexyRendr
 sexcrandr.ready	Studio window ready	スタジオウィンドウの準備ができました	Ventana del estudio lista
