@@ -5,6 +5,7 @@
 //! Pure: KiCad's items in, tracks and vias (or a place) out, tested without a KiCad. What it routes is checked by KiCad's own DRC in
 //! the same call (kedit's `check`), so a rule this model does not know (a custom rule, a courtyard) is a finding in the answer, never
 //! a silent violation. On signal layers the search and its final shortcuts protect other nets' pours.
+mod curve;
 mod diagnostics;
 pub mod corridor;
 use super::kedit::mm;
@@ -25,9 +26,12 @@ fn seg_near(p: P, a: P, b: P) -> P {
     let t = if l2 == 0.0 { 0.0 } else { (((p.0 - a.0) * d.0 + (p.1 - a.1) * d.1) / l2).clamp(0.0, 1.0) };
     P(a.0 + t * d.0, a.1 + t * d.1)
 }
+fn crosses(a: P, b: P, p: P) -> bool {
+    (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0
+}
 fn inside(poly: &[P], p: P) -> bool {
     let mut c = false; let n = poly.len();
-    for i in 0..n { let (a, b) = (poly[i], poly[(i + n - 1) % n]); if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 { c = !c } }
+    for i in 0..n { let (a, b) = (poly[i], poly[(i + n - 1) % n]); if crosses(a, b, p) { c = !c } }
     c
 }
 
@@ -103,7 +107,8 @@ impl Shape {
         match self { Shape::Circle(c, r) => Shape::Circle(m(*c), *r), Shape::Capsule(a, b, r) => Shape::Capsule(m(*a), m(*b), *r),
             Shape::Rect(c, hx, hy, a, r) => Shape::Rect(m(*c), *hx, *hy, a + deg, *r), Shape::Poly(v) => Shape::Poly(v.iter().map(|p| m(*p)).collect()),
             Shape::Zone(zone) => Shape::Zone(ZonePolygon::new(
-                zone.rings.iter().map(|ring| ring.iter().copied().map(m).collect()).collect(), zone.margin)) }
+                zone.rings.iter().map(|ring| ring.iter().copied().map(m).collect()).collect(), zone.margin,
+                zone.arcs.iter().map(|s| ArcSpan { arc: s.arc.moved(m), ..*s }).collect())) }
     }
 }
 
@@ -134,58 +139,41 @@ pub struct Board {
 }
 fn copper_order(l: &str) -> i64 { match l { "F.Cu" => 0, "B.Cu" => 1000, _ => l.strip_prefix("In").and_then(|s| s.strip_suffix(".Cu")).and_then(|n| n.parse().ok()).unwrap_or(999) } }
 fn arc_pts(a: P, m: P, b: P, steps: impl FnOnce(f64, f64) -> usize) -> Vec<P> {
-    // KiCad's SHAPE_ARC with coincident endpoints is a full turn. Its mid
-    // point is opposite the start on the diameter, even for a one-node ring.
-    let tau = std::f64::consts::TAU;
-    let c = if a == b {
-        P((a.0 + m.0) / 2.0, (a.1 + m.1) / 2.0)
-    } else {
-        // Work relative to the start to avoid subtracting large board coordinates.
-        let (u, v) = (m.sub(a), b.sub(a));
-        let d = 2.0 * (u.0 * v.1 - u.1 * v.0);
-        if d.abs() < 1e-9 { return vec![a, m, b] }
-        let s = |p: P| p.0 * p.0 + p.1 * p.1;
-        P(a.0 + (s(u) * v.1 - s(v) * u.1) / d, a.1 + (s(v) * u.0 - s(u) * v.0) / d)
-    };
-    let r = c.dist(a);
-    let angle = |p: P| (p.1 - c.1).atan2(p.0 - c.0);
-    let a0 = angle(a);
-    let sweep = if a == b { tau } else {
-        let turn = (angle(b) - a0).rem_euclid(tau);
-        if (angle(m) - a0).rem_euclid(tau) < turn { turn } else { turn - tau }
-    };
-    let n = steps(r, sweep.abs());
-    let mut points = Vec::with_capacity(n + 1);
-    points.push(a);
-    for i in 1..n {
-        let t = a0 + sweep * i as f64 / n as f64;
-        points.push(P(c.0 + r * t.cos(), c.1 + r * t.sin()));
+    match curve::Arc::new(a, m, b) {
+        Some(arc) => arc.points(steps),
+        None => vec![a, m, b],
     }
-    points.push(b);
-    points
 }
 fn outline(shape: &Value) -> Vec<Vec<P>> {
     if shape["segment"].is_object() { vec![vec![pt(&shape["segment"]["start"]), pt(&shape["segment"]["end"])]] }
     else if shape["arc"].is_object() { vec![arc_pts(pt(&shape["arc"]["start"]), pt(&shape["arc"]["mid"]), pt(&shape["arc"]["end"]), |_, _| 12)] }
     else if shape["rectangle"].is_object() { let (a, b) = (pt(&shape["rectangle"]["top_left"]), pt(&shape["rectangle"]["bottom_right"])); vec![vec![a, P(b.0, a.1), b, P(a.0, b.1), a]] }
     else if shape["circle"].is_object() { let (c, e) = (pt(&shape["circle"]["center"]), pt(&shape["circle"]["radius_point"])); let r = c.dist(e); vec![(0..=32).map(|i| { let t = i as f64 * std::f64::consts::TAU / 32.0; P(c.0 + r * t.cos(), c.1 + r * t.sin()) }).collect()] }
-    else { shape["polygon"]["polygons"].as_array().into_iter().flatten().map(|p| { let mut v = nodes(&p["outline"]).0; if let Some(f) = v.first().copied() { v.push(f) } v }).collect() }
+    else { shape["polygon"]["polygons"].as_array().into_iter().flatten().map(|p| { let mut v = nodes(&p["outline"], 0, &mut vec![]).0; if let Some(f) = v.first().copied() { v.push(f) } v }).collect() }
 }
+// Edges first..end in this ring approximate one original circular arc.
+#[derive(Clone, Copy, Debug)]
+struct ArcSpan { ring: usize, first: usize, end: usize, arc: curve::Arc }
+
 /// Return the ring and a bound on its chord error in mm. For a segment
 /// subtending t radians, sagitta = r * (1 - cos(t/2)) <= r * t² / 8.
 /// Retain the actual bound even if a very large arc reaches the segment cap.
-fn nodes(line: &Value) -> (Vec<P>, f64) {
+fn nodes(line: &Value, ring: usize, arcs: &mut Vec<ArcSpan>) -> (Vec<P>, f64) {
     const TOLERANCE: f64 = 0.001;
     let mut margin = 0.0_f64;
     let mut points = Vec::new();
     for node in line["nodes"].as_array().into_iter().flatten() {
         if node["point"].is_object() { points.push(pt(&node["point"])) }
         else if let Some(arc) = node.get("arc") {
-            points.extend(arc_pts(pt(&arc["start"]), pt(&arc["mid"]), pt(&arc["end"]), |r, sweep| {
+            let (a, m, b) = (pt(&arc["start"]), pt(&arc["mid"]), pt(&arc["end"]));
+            let Some(arc) = curve::Arc::new(a, m, b) else { points.extend([a, m, b]); continue };
+            let first = points.len();
+            points.extend(arc.points(|r, sweep| {
                 let n = (sweep * (r / (8.0 * TOLERANCE)).sqrt()).ceil().clamp(4.0, 4096.0);
                 margin = margin.max(r * (sweep / n).powi(2) / 8.0);
                 n as usize
             }));
+            arcs.push(ArcSpan { ring, first, end: points.len() - 1, arc });
         }
     }
     (points, margin)
@@ -195,29 +183,31 @@ fn nodes(line: &Value) -> (Vec<P>, f64) {
 #[derive(Clone, Debug)]
 pub struct ZonePolygon {
     rings: Vec<Vec<P>>,
+    arcs: Vec<ArcSpan>,
     margin: f64,
     bounds: (f64, f64, f64, f64),
 }
 
 impl ZonePolygon {
-    fn new(rings: Vec<Vec<P>>, margin: f64) -> std::sync::Arc<Self> {
+    fn new(rings: Vec<Vec<P>>, margin: f64, arcs: Vec<ArcSpan>) -> std::sync::Arc<Self> {
         let (x0, y0, x1, y1) = rings[0].iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN),
             |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
         let bounds = (x0 - margin, y0 - margin, x1 + margin, y1 + margin);
-        std::sync::Arc::new(Self { rings, margin, bounds })
+        std::sync::Arc::new(Self { rings, arcs, margin, bounds })
     }
 
     fn parse(poly: &Value) -> Option<std::sync::Arc<Self>> {
-        let (outer, mut margin) = nodes(&poly["outline"]);
+        let mut arcs = vec![];
+        let (outer, mut margin) = nodes(&poly["outline"], 0, &mut arcs);
         if outer.len() < 3 { return None }
         let mut rings = vec![outer];
         for hole in poly["holes"].as_array().into_iter().flatten() {
-            let (ring, error) = nodes(hole);
+            let (ring, error) = nodes(hole, rings.len(), &mut arcs);
             if ring.len() < 3 { continue }
             rings.push(ring);
             margin = margin.max(error);
         }
-        Some(Self::new(rings, margin))
+        Some(Self::new(rings, margin, arcs))
     }
 
     fn contains(&self, p: P) -> bool {
@@ -237,11 +227,28 @@ impl ZonePolygon {
             Shape::Poly(vertices) => vertices.first().copied(),
             Shape::Zone(zone) => zone.rings[0].first().copied(),
         };
-        if point.is_some_and(|p| self.contains(p)) { return true }
-        self.rings.iter().any(|ring| ring.iter().zip(ring.iter().cycle().skip(1)).any(|(&a, &b)| {
-            a.0.max(b.0) >= x0 && a.0.min(b.0) <= x1 && a.1.max(b.1) >= y0 && a.1.min(b.1) <= y1
-                && corridor::intersects_segment(shape, a, b)
-        }))
+        let Some(p) = point else { return false };
+        // Trace the original edges for both boundary contact and ray parity.
+        // A chord can cross a pad wholly inside a circular hole.
+        let mut odd = false;
+        let mut arcs = self.arcs.iter().peekable();
+        for (index, ring) in self.rings.iter().enumerate() {
+            let mut i = 0;
+            while i < ring.len() {
+                if let Some(span) = arcs.next_if(|s| s.ring == index && s.first == i) {
+                    if span.arc.touches(shape) { return true }
+                    odd ^= span.arc.crosses(p);
+                    i = span.end;
+                    continue
+                }
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                if a.0.max(b.0) >= x0 && a.0.min(b.0) <= x1 && a.1.max(b.1) >= y0 && a.1.min(b.1) <= y1
+                    && corridor::intersects_segment(shape, a, b) { return true }
+                odd ^= crosses(a, b, p);
+                i += 1;
+            }
+        }
+        odd
     }
 
     fn dist(&self, p: P) -> f64 {
@@ -1082,6 +1089,48 @@ mod tests {
         }
     }
 
+    #[test] fn same_net_arc_contact_distinguishes_a_submicron_gap_from_an_overlap() {
+        use serde_json::json;
+        let start = json!({"x_nm":1_000_000,"y_nm":0});
+        let mid = json!({"x_nm":-1_000_000,"y_nm":0});
+        let mut zone = zone_fixture(json!({"net":"GND", "outline":[[-2,-2], [6,-2], [6,2], [-2,2]]}));
+        let mut fill = zone["outline"].clone();
+        fill["polygons"][0]["holes"] = json!([{"closed":true, "nodes":[{"arc":{"start":start,"mid":mid,"end":start}}]}]);
+        zone["filled"] = json!(true);
+        zone["filled_polygons"] = json!([{"layer":"BL_F_Cu", "shapes":fill}]);
+        let board = Board::from_raw(&["BL_F_Cu".into()], &[], &[], &[], &[], &[zone], &[], &Value::Null, &Value::Null);
+        for (radius, connected) in [(0.9995, false), (0.999999, false), (1., true), (1.000001, true)] {
+            let mut b = board.clone();
+            let mut p = pad("R1", "1", "GND", P(0., 0.), radius, radius, 0.);
+            p.shape = Shape::Circle(P(0., 0.), radius);
+            b.items.push(p);
+            b.items.push(pad("R2", "1", "GND", P(4., 0.), 0.2, 0.2, 0.));
+            let r = route_net(&mut b, "GND", &Opts { vias:false, ..opts() }).unwrap();
+            assert_eq!(r.tracks.is_empty(), connected, "radius={radius} {r:?}");
+        }
+    }
+
+    #[test] fn semicircle_contact_and_containment_use_the_arc_in_either_direction() {
+        use serde_json::json;
+        let top = json!({"x_nm":0, "y_nm":-1_000_000});
+        let bottom = json!({"x_nm":0, "y_nm":1_000_000});
+        let mid = json!({"x_nm":1_000_000, "y_nm":0});
+        for (a, b) in [(&top, &bottom), (&bottom, &top)] {
+            // The straight closing edge is the vertical diameter.
+            let ring = ZonePolygon::parse(&json!({"outline":{"nodes":[{"arc":{"start":a, "mid":mid, "end":b}}]}})).unwrap();
+            let (s, c) = (std::f64::consts::PI / 72.).sin_cos();
+            // A small disk just inside the arc but outside the chord.
+            assert!(ring.intersects(&Shape::Circle(P(0.9995*c, 0.9995*s), 0.0001)));
+            assert!(!ring.intersects(&Shape::Circle(P(1.0005*c, 1.0005*s), 0.0001)));
+            for (x, hit) in [(1.099999, true), (1.1, true), (1.100001, false)] {
+                assert_eq!(ring.intersects(&Shape::Capsule(P(x,-0.5), P(x,0.5), 0.1)), hit);
+                assert_eq!(ring.intersects(&Shape::Rect(P(x,0.), 0.5, 0.1, 90., 0.04)), hit);
+            }
+            assert!(ring.intersects(&Shape::Circle(P(-0.05,0.), 0.1)));
+            assert!(!ring.intersects(&Shape::Circle(P(-0.15,0.), 0.1)));
+        }
+    }
+
     #[test] fn same_net_fill_contacts_the_edge_of_a_pad_even_with_its_center_in_a_hole() {
         use serde_json::json;
         // Both pad centers are fixed. Only the right wall of the cutout moves.
@@ -1105,7 +1154,7 @@ mod tests {
     }
 
     #[test] fn pour_contact_uses_copper_geometry_at_the_outer_edge() {
-        let island = ZonePolygon::new(vec![vec![P(0.1,-1.), P(1.,-1.), P(1.,1.), P(0.1,1.)]], 0.);
+        let island = ZonePolygon::new(vec![vec![P(0.1,-1.), P(1.,-1.), P(1.,1.), P(0.1,1.)]], 0., vec![]);
         let origin = P(0., 0.);
         for shape in [
             Shape::Rect(origin, 0.2, 0.1, 45., 0.05),
