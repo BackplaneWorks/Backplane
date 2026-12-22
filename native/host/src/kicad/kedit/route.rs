@@ -169,6 +169,7 @@ mod tests {
     #[derive(Default)]
     struct BoardCalls {
         writes: Mutex<Vec<String>>,
+        isolated_pour: bool,
         open: bool,
     }
     impl Call for BoardCalls {
@@ -198,6 +199,25 @@ mod tests {
                     "GetItems" => match msg["types"][0].as_str().unwrap_or("") {
                         "KOT_PCB_FOOTPRINT" => {
                             json!({"items":[{"reference_field":{"text":{"text":{"text":"U1"}}},"definition":{"items":[pad(0.),pad(1.),pad(4.)]}}]})
+                        }
+                        "KOT_PCB_ZONE" if self.isolated_pour => {
+                            // The isolated strip disappears during island removal.
+                            let mut z = build(&json!({"zone":{"net":"OTHER",
+                                "outline":[[1.8,-10],[2.2,-10],[2.2,10],[1.8,10]]}}))
+                            .unwrap()
+                            .remove(0);
+                            z["id"] = json!({"value":"strip"});
+                            if self
+                                .writes
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .any(|s| s == "RefillZones")
+                            {
+                                z["filled"] = json!(true);
+                                z["filled_polygons"] = json!([{"layer":"BL_F_Cu","shapes":{}}]);
+                            }
+                            json!({"items":[z]})
                         }
                         "KOT_PCB_TRACE" if self.open => json!({"items":[track("old","DONE",0.)]}),
                         "KOT_PCB_TRACE" => {
@@ -237,6 +257,31 @@ mod tests {
             .unwrap();
         out["results"][0].clone()
     }
+    #[test]
+    fn route_reloads_zones_after_explicit_refill() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for refill in [json!(true), json!([]), json!(["strip"])] {
+            let board = BoardCalls {
+                open: true,
+                isolated_pour: true,
+                ..Default::default()
+            };
+            let ops = json!([{"find":"zone"}, {"refill":refill},
+                {"route":"DONE","atomic":true,"ripup":true,"vias":false}]);
+            let out = rt
+                .block_on(run(
+                    &board,
+                    "/p/b.kicad_pcb",
+                    &json!({"ops":ops,"check":false}),
+                ))
+                .unwrap();
+            assert_eq!(out["results"][2]["applied"], true, "{out}");
+        }
+    }
+
     #[test]
     fn atomic_failure_and_budget_expiry_preserve_original_ids() {
         for budget in [0, 60] {
