@@ -153,7 +153,9 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
 - **`route`.** The board as shapes: pads (round-rect corners exact), tracks, arcs, vias, holes, copper drawn as
   graphics, the board's edge and board or footprint keepouts, each with its layers and net. KiCad supplies
   footprint zone outlines in the local coordinates of the placed instance, with flips already applied to the geometry
-  and layer set. The router rotates and translates both the outer boundary and the cutouts. On signal layers
+  and layer set. For footprints with routing keepouts the router reads the live instance scales once via
+  `SaveDocumentToString` in memory. It matches UUIDs, then scales, rotates and translates both the outer
+  boundary and the cutouts. If it cannot verify a scale, it stops before routing or ripping up traces. On signal layers
   it protects other nets' pours during search and straightening, using each layer's fill and cutouts or its outline
   before refill. A completed layer fill with all its islands removed leaves that layer open to routing.
   Curved boundaries, including full circles, use a 0.001 mm target chord tolerance. Clearance includes the calculated error
@@ -161,7 +163,7 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   The router groups touching copper. A pour connects same-net items that touch the same copper island, even
   when a pad only partly overlaps the copper at a cutout. For this check the router uses the actual circular
   arcs of tracks and cutouts and the chamfered edges of pads. Each layer uses the padstack geometry on that
-  layer, including the rotated and offset primitives of custom pads. For complex primitives such as ellipses and
+  layer, including the diameter of each via and the rotated and offset primitives of custom pads. For complex primitives such as ellipses and
   Bézier curves the router reserves a bounding area for clearance. Such bounds cannot establish connectivity.
   An unfilled outline protects other nets but
   cannot establish connectivity. To use a new or modified pour for connections, refill before routing.

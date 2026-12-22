@@ -1454,12 +1454,13 @@ pub fn pro_of(path: &str) -> String {
     }
     String::new()
 }
-/// A listed KiCad read (`Get*`, `Ping`): the commands a copy may run and a writer lock never gates.
 /// The requests that wait out KiCad's task gate in the open editor rather than fail: reads, and the routing plan's commands.
 pub fn patient_of(type_: &str) -> bool { is_read(type_) || (type_.starts_with("kiapi.backplane.plan.") && !type_.ends_with(".ApprovePlan")) }
+/// Reads need no writer lock. SaveDocumentToString returns live document
+/// text in the IPC response without saving a file or touching the clipboard.
 pub fn is_read(type_: &str) -> bool {
     let name = type_.rsplit('.').next().unwrap_or(type_);
-    name.starts_with("Get") || name == "Ping"
+    name.starts_with("Get") || name == "Ping" || type_ == "kiapi.common.commands.SaveDocumentToString"
 }
 /// A simulation's own commands (kicad/ksim.rs): starting a run and stopping one. A class of their own, not reads: a run changes no
 /// document, so it takes no document lock and needs no snapshot (agents/design.rs `kicad_gate`, snapguard), but it does occupy the
@@ -1541,7 +1542,7 @@ pub async fn kicad_ipc_in(hub: &Arc<Hub>, thread: Option<&str>, path: &str, type
     if let Some(why) = copy_ipc_refused(crate::copy::on(), type_) { return Err(why) }
     run(hub, thread, path, type_, message, false).await
 }
-/// Default-deny on a copy (BACKPLANE_COPY=1): KiCad edits the real project's files (CreateItems, SaveDocument ...), so only the commands listed as reads run: `Get*` and `Ping`.
+/// A copied hub may run only the commands listed in [`is_read`]. File saves and edits stay blocked.
 pub fn copy_ipc_refused(copy: bool, type_: &str) -> Option<String> {
     let name = type_.rsplit('.').next().unwrap_or(type_);
     if copy && !is_read(type_) { Some(format!("a hub on a copied log (BACKPLANE_COPY=1) writes nothing outside its home: {name} is not a listed read")) } else { None }
@@ -2018,6 +2019,15 @@ mod tests {
         assert!(patient_of("kiapi.backplane.plan.GetPlan") && patient_of("kiapi.backplane.plan.VerifyPlan") && patient_of("kiapi.backplane.plan.RoutePlan"));
         assert!(patient_of("kiapi.board.commands.GetItems") && patient_of("kiapi.common.commands.Ping"));
         assert!(!patient_of("kiapi.common.commands.CreateItems") && !patient_of("kiapi.backplane.plan.ApprovePlan"));
+    }
+    #[test] fn live_document_text_is_a_read_but_file_saves_still_require_a_writer() {
+        let snapshot = "kiapi.common.commands.SaveDocumentToString";
+        assert!(is_read(snapshot) && patient_of(snapshot));
+        assert!(copy_ipc_refused(true, snapshot).is_none());
+        for command in ["SaveDocument", "SaveDocumentAs", "SaveCopyOfDocument"] {
+            let ty = format!("kiapi.common.commands.{command}");
+            assert!(!is_read(&ty) && copy_ipc_refused(true, &ty).is_some());
+        }
     }
     #[test] fn cad_status_trusts_a_backplane_manifest() {
         let s = |a: &str, b: &str| (a.to_string(), b.to_string());
