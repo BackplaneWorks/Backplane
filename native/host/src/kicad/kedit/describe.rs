@@ -108,7 +108,7 @@ pub const OPS: &[OpDoc] = &[
             k("footprint", "\"Lib:Name\": board: the footprint exchanged in place, nets kept; schematic: the symbols' Footprint field"),
             k("value", "text"), k("fields", "{name: text}"), k("at", PT), k("rot", "degrees"),
             k("dnp | in_bom | on_board | in_pos | in_sim", "bool (on_board: symbols only)"),
-            k("width | layer | net", "a track's"), k("clearance | min_width | name | priority | layers | pad_connection", "a zone's"),
+            k("width | layer | net", "a track's"), k("net | clearance | min_width | min_thickness | name | priority | layers | pad_connection | connection | zone_connection | thermal_gap | thermal_bridge_width | thermal_spoke_width | thermal_width", "zone settings (see add.zone). Rule areas take name, priority and layers only"),
             k("size | shape | roundrect_ratio | chamfer_ratio | teardrop | mask_margin | paste_margin | paste_margin_ratio | drill | locked", "a pad's (the target is \"U1.4\" or {kind: \"pad\", ...})"),
             k("visible | justify | text | size | bold | italic | show_name", "a field text's (the target names {ref, field})"),
             k("raw", "{...} merged into KiCad's own item"), SHEET,
@@ -119,7 +119,7 @@ pub const OPS: &[OpDoc] = &[
         .ex(&[r#"{"flip": ["C5", "C6"]}"#]),
     OpDoc::new("add", "layout", On::Both, Mode::Commit, "Add items: tracks, vias, zones, shapes, text, wires, labels, symbols, sheets.", "[{<item>: {...}}, ...]: see {describe: \"add\"} for each item's keys")
         .top(&[SHEET, k("fit", "schematic: [x0, y0, x1, y1] the room new symbols may be moved into, or false to leave them where asked")], true)
-        .ex(&[r#"{"add": [{"symbol": {"lib": "Device:C", "ref": "C5", "value": "100n", "at": [120, 80], "footprint": "Capacitor_SMD:C_0402_1005Metric", "pins": {"1": "+3V3", "2": "GND"}}}]}"#, r#"{"add": [{"zone": {"net": "GND", "layers": ["F.Cu", "B.Cu"], "corners": [[100, 100], [150, 100], [150, 140], [100, 140]]}}]}"#]),
+        .ex(&[r#"{"add": [{"symbol": {"lib": "Device:C", "ref": "C5", "value": "100n", "at": [120, 80], "footprint": "Capacitor_SMD:C_0402_1005Metric", "pins": {"1": "+3V3", "2": "GND"}}}]}"#, r#"{"add": [{"zone": {"net": "GND", "layers": ["F.Cu", "B.Cu"], "outline": [[100, 100], [150, 100], [150, 140], [100, 140]]}}]}"#]),
     OpDoc::new("delete", "layout", On::Both, Mode::Commit, "Delete items by id or by a selector that says more than a kind.", "ids: \"uuid\" or [...], or {kind, ...match}")
         .top(&[k("optional", "true: no match is {deleted: 0}, not an error"), SHEET], true)
         .ex(&[r#"{"delete": {"kind": "track", "net": "/LED1"}}"#, r#"{"delete": {"kind": "footprint", "ref": "R9"}, "optional": true}"#]),
@@ -293,9 +293,18 @@ pub fn all(extra: &'static [&'static [OpDoc]]) -> impl Iterator<Item = &'static 
 pub const ADD: &[(&str, On, &[Key], &str)] = &[
     ("track", On::Board, &[req("from", PT), req("to", PT), k("width", "mm (the net class's)"), req("layer", "\"F.Cu\""), k("net", "net name")], r#"{"track": {"from": [100, 100], "to": [110, 100], "width": 0.2, "layer": "F.Cu", "net": "/SDA"}}"#),
     ("via", On::Board, &[req("at", PT), k("size", "mm"), k("drill", "mm"), k("net", "net name"), k("layers", "[\"F.Cu\", \"B.Cu\"] the span (through when left out)")], r#"{"via": {"at": [110, 100], "size": 0.6, "drill": 0.3, "net": "GND"}}"#),
-    ("zone", On::Board, &[req("corners", "[[x, y], ...] the outline in mm"), req("layers", "[\"F.Cu\", ...]"), k("net", "net name (none: an unconnected pour)"), k("name", "text"), k("priority", "number: higher fills first"), k("clearance", "mm"), k("min_width", "mm"),
-        en("pad_connection", "", &["thermal", "full", "pth_thermal", "none", "inherited"]), k("thermal_gap", "mm"), k("thermal_width", "mm"), k("keepout", "{tracks?, vias?, copper?, pads?, footprints?}: a rule area that keeps those out, not copper"), k("teardrop", "bool")],
-        r#"{"zone": {"net": "GND", "layers": ["In1.Cu"], "corners": [[100, 100], [150, 100], [150, 140], [100, 140]]}}"#),
+    ("zone", On::Board, &[
+        req("outline", "[[x, y], ...] at least three corners in mm, or use corners"), k("corners", "alias for outline"),
+        k("layers", "nonempty array of copper layers, default [F.Cu]"), k("layer", "one copper layer instead of layers"),
+        k("name", "text"), k("priority", "unsigned 32-bit integer, higher fills first"),
+        k("net", "net name, omit for unconnected copper"), k("clearance", "mm >= 0"), k("min_width", "positive mm"), k("min_thickness", "alias for min_width"),
+        en("pad_connection", "solid also means full, tht or pth means pth_thermal", &["thermal", "full", "pth_thermal", "none", "inherited"]),
+        k("connection", "alias for pad_connection"), k("zone_connection", "alias for pad_connection"),
+        k("thermal_gap", "positive mm"), k("thermal_bridge_width", "positive mm"), k("thermal_spoke_width", "alias for thermal_bridge_width"), k("thermal_width", "alias for thermal_bridge_width"),
+        k("keepout", "true blocks tracks, vias and pours. Or use {tracks?, vias?, copper?, pads?, footprints?} with only true entries blocked. No copper settings on rule areas"),
+        k("keepout_tracks", "bool, flat flags imply keepout, default true"), k("keepout_vias", "bool, default true"),
+        k("keepout_copper", "bool, default true"), k("keepout_pads", "bool, default false"), k("keepout_footprints", "bool, default false")],
+        r#"{"zone": {"net": "GND", "layers": ["In1.Cu"], "outline": [[100, 100], [150, 100], [150, 140], [100, 140]]}}"#),
     ("shape", On::Board, &[en("shape_type", "", &["segment", "rect", "rounded_rect", "arc", "circle", "poly"]), k("from", PT), k("to", PT), k("mid", "an arc's middle point"), k("center", PT), k("radius", "mm"), k("points", "[[x, y], ...] a poly"), k("layer", "\"Edge.Cuts\", \"F.SilkS\", ..."), k("width", "stroke in mm (0.05)"), k("fill", "bool")],
         r#"{"shape": {"shape_type": "rounded_rect", "from": [20, 20], "to": [50, 40], "radius": 2, "layer": "Edge.Cuts"}}"#),
     ("text", On::Both, &[req("text", "the text"), req("at", PT), k("size", "mm, or [w, h]"), k("rot", "degrees"), en("justify", "", &["left", "center", "right"]), k("layer", "board only (F.SilkS)")], r#"{"text": {"text": "REV A", "at": [25, 25], "size": 1, "layer": "F.SilkS"}}"#),
@@ -317,7 +326,7 @@ pub const KINDS: &[(&str, On, &str)] = &[
     ("track", On::Board, "id, from, to, width, layer, net"),
     ("arc", On::Board, "id, from, to, width, layer, net"),
     ("via", On::Board, "id, at, size, drill, net"),
-    ("zone", On::Board, "id, name, net, layers, priority, clearance, min_width, corners, type"),
+    ("zone", On::Board, "id, name, net, layers, priority, clearance, min_width, pad_connection, thermal_gap, thermal_bridge_width, corners (count), type"),
     ("shape", On::Board, "id, layer, shape_type, width, fill and its geometry (from, to, mid, center, radius, points)"),
     ("net", On::Board, "name (read only)"),
     ("text", On::Both, "id, text, at, size, rot, justify (+ layer on a board)"),
