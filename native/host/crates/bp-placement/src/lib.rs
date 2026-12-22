@@ -452,6 +452,8 @@ pub(crate) struct Obstacle {
 }
 #[derive(Serialize)]
 pub(crate) struct Part {
+    #[serde(skip)]
+    pub uuid: String,
     pub name: String,
     pub xy: P,
     pub angle: f64,
@@ -534,7 +536,34 @@ fn parse_side_mask(s: &str) -> Result<u8, String> {
     }
 }
 
+/// Saved footprint identity and pose for clients applying a solution to a live document.
+pub struct InputFootprint<'a> {
+    pub name: &'a str,
+    pub uuid: &'a str,
+    pub xy: P,
+    pub angle: f64,
+    pub bottom: bool,
+    pub fixed: bool,
+}
+
 impl Board {
+    /// Ordered like the poses returned by the solver.
+    pub fn footprints(&self) -> impl Iterator<Item = InputFootprint<'_>> {
+        self.parts.iter().map(|p| InputFootprint {
+            name: &p.name,
+            uuid: &p.uuid,
+            xy: p.xy,
+            angle: p.angle,
+            bottom: p.side == 2,
+            fixed: p.fixed,
+        })
+    }
+
+    /// Existing routes, pours and copper graphics outside the solver's obstacle model.
+    pub fn ignored_copper(&self) -> &Map<String, usize> {
+        &self.ignored_copper
+    }
+
     fn compile(
         mut parts: Vec<Part>,
         outline: Outline,
