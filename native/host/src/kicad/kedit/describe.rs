@@ -127,6 +127,18 @@ pub const OPS: &[OpDoc] = &[
         .arg(&[req("type", "the command: \"GetItems\", \"kiapi.board.commands.GetBoardStackup\" (a short name is completed)"), k("message", "its fields; \"$doc\" and \"$project\" stand for the document and its project")], true)
         .ex(&[r#"{"ipc": {"type": "GetBoardStackup", "message": {"board": "$doc"}}}"#])
         .notes(&["What commands and fields exist: kicad_ipc {describe: \"\"} (the index), {describe: \"GetItems\"} (a command's fields and enum values). Never read the binaries for this."]),
+    OpDoc::new("place_board", "layout", On::Board, Mode::Commit, "Default whole-board placement with model-guided Rust bp-placement. Keeps sides, locked parts and fixed anchors.", "guidance object")
+        .top(&[k("dry_run", "true returns proposed moves without editing or saving")], true)
+        .arg(&[req("fixed", "refs already positioned and oriented, including mechanical anchors and key ICs"),
+            k("decaps", "map capacitor pad to supply pin on its net, e.g. C1.1 to U1.4 (2 mm target)"),
+            k("near", "list of [pad, pad, target mm, weight] on the same net"),
+            k("pairs", "list of [positive source, positive sink, negative source, negative sink] pad names"),
+            k("power", "list of power component refs"), k("nets", "map net name to [width mm, weight]"),
+            k("clearance", "extra courtyard gap in mm"), k("keepouts", "list of [[x0,y0],[x1,y1]] rectangles in board mm on both sides"),
+            k("clusters", "map group name to {parts: [refs], zone?: [[x0,y0],[x1,y1]], hard_zone?: bool}")], true)
+        .ex(&[r#"{"place_board":{"fixed":["J1","U1"],"decaps":{"C1.1":"U1.4"},"near":[["L1.1","U1.2",2,3]]},"dry_run":true}"#])
+        .notes(&["Use layout-placement to plan functional groups and pin access. Move and save anchors first. Send this op alone on an unrouted board before pours.",
+            "Provide fixed refs and at least one electrical link or functional cluster. Use REF.PAD for every pin. Remove dry_run to apply. Inspect both sides, DRC and routing access before routing."]),
     OpDoc::new("netclass", "board_setup", On::Both, Mode::Immediate, "Add or change a net class (merged) and the net patterns assigned to it.", "{name, ...}")
         .arg(&[req("name", "the class"), k("clearance", "mm"), k("track_width", "mm"), k("diff_pair_width", "mm"), k("diff_pair_gap", "mm"), k("diff_pair_via_gap", "mm"), k("via_diameter", "mm (with via_drill)"), k("via_drill", "mm (with via_diameter)"), k("patterns", "[\"/USB_D*\", ...] net name patterns put in the class")], true)
         .ex(&[r#"{"netclass": {"name": "USB", "track_width": 0.2, "clearance": 0.15, "diff_pair_width": 0.2, "diff_pair_gap": 0.15, "patterns": ["/USB_D*"]}}"#]),
@@ -331,7 +343,7 @@ pub const WORKFLOW: &[(&str, &str)] = &[
     ("3 schematic", "pins -> plan_check -> plan_apply (the kicad-schematic-capture skill), or add symbols with pins: {pin: net}; then audit and nets. ERC is in every saving call's `check`."),
     ("4 board setup", "stackup (layers, thicknesses, materials, finish, fab presets); netclass; rule (custom DRC rules)."),
     ("5 schematic to board", "import_netlist: true on the board (dry_run first to see what it would do)."),
-    ("6 placement", "find footprints; move / flip / place (a part next to a pin); set footprint: \"Lib:Name\" to exchange one."),
+    ("6 placement", "Default to place_board after positioning anchors. Use move / flip / place (one part by a pin) for local edits. Exchange with set footprint: \"Lib:Name\"."),
     ("7 routing", "route (never compute track coordinates); corridor to measure room; check for a what-if; add zone / via; refill. DRC with schematic parity is in every saving call's `check`."),
     ("8 outputs", "the kistack kicad-export and kicad-gerbers skills (kicad-cli: Gerbers, drill, BOM, position, STEP), viewer_render for pictures."),
 ];

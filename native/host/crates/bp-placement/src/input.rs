@@ -186,6 +186,7 @@ fn footprint(f: &Sx) -> Result<Part, String> {
         });
     let fixed = f.attr("locked") == "yes" || f.args().iter().any(|v| v.text() == "locked");
     Ok(Part {
+        uuid: f.attr("uuid").to_owned(),
         name,
         side,
         mask,
@@ -235,7 +236,12 @@ pub fn read(bytes: &[u8], spec: Spec) -> Result<Board, String> {
         }
         match x.name() {
             "footprint" => parts.push(footprint(&x)?),
-            "zone" => obstacles.extend(keepouts(&x, 0.)?),
+            "zone" => {
+                if x.get("keepout").name() != "keepout" {
+                    *copper.entry("zone".to_owned()).or_default() += 1;
+                }
+                obstacles.extend(keepouts(&x, 0.)?)
+            }
             "gr_text" | "gr_text_box" => (),
             _ if x.attr("layer") == "Edge.Cuts" => {
                 let (mut pts, closed) = shape(&x)?;

@@ -174,9 +174,12 @@ fn fmt_dur(d: std::time::Duration) -> String {
 }
 
 pub type Fut<'a> = Pin<Box<dyn Future<Output = Result<Value, String>> + Send + 'a>>;
+pub type BoardRead<'a> = Pin<Box<dyn Future<Output = std::io::Result<Vec<u8>>> + Send + 'a>>;
 /// One raw IPC command: (fully qualified type, message) -> the response's message.
 pub trait Call: Sync {
     fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a>;
+    /// The saved board underlying the live document. Stand-ins provide the snapshot in memory.
+    fn saved_board<'a>(&'a self, path: &'a str) -> BoardRead<'a> { Box::pin(tokio::fs::read(self.routed(path))) }
     /// The saved schematic's sheet files as text, for the read-back of what was set (None: not read back, as with a stand-in).
     fn sheet_texts(&self) -> Option<Vec<String>> { None }
     /// The KiCad runtime's capabilities (its manifest's list): what a workaround here is dropped for (`FIELD_FIXES`).
@@ -312,6 +315,7 @@ impl Call for Patient<'_> {
             }
         }
     }) }
+    fn saved_board<'b>(&'b self, path: &'b str) -> BoardRead<'b> { self.c.saved_board(path) }
     fn sheet_texts(&self) -> Option<Vec<String>> { self.c.sheet_texts() }
     fn check<'a>(&'a self) -> Fut<'a> { self.c.check() }
     fn check_before<'a>(&'a self) -> Fut<'a> { self.c.check_before() }
@@ -372,6 +376,7 @@ pub fn writes(ops: &Value) -> bool {
         "lib_table" => libtable::is_mutating(&o["lib_table"]),
         "lib_import" => o["lib_import"]["dry_run"].as_bool() != Some(true),
         "import_netlist" => o["import_netlist"]["dry_run"].as_bool() != Some(true),
+        "place_board" => o["dry_run"].as_bool() != Some(true),
         "ipc" => !super::ipc::is_read(&full_type(o["ipc"]["type"].as_str().unwrap_or(""))),
         _ => true,
     })
@@ -1804,6 +1809,7 @@ fn op_doc(v: &str) -> Option<&'static describe::OpDoc> { describe::all(EXTRA).fi
 /// What an op object that names no verb is told: the nearest verb, the valid ones, and the describe call.
 fn unknown_op(op: &Value) -> String { let keys: Vec<&str> = op.as_object().into_iter().flat_map(|o| o.keys().map(String::as_str)).collect(); describe::unknown_op(&keys, &verbs().collect::<Vec<_>>()) }
 mod route;
+mod placement;
 fn verb(op: &Value) -> &'static str { op.as_object().and_then(|o| verbs().find(|v| o.contains_key(*v))).unwrap_or("") }
 /// A selector from an op's target: an object as it is; text or a list of texts are references of the document's parts.
 fn selector(target: &Value, board: bool) -> Value {
@@ -2905,6 +2911,7 @@ impl Run<'_> {
                 }
                 Ok(json!({"checks": rows}))
             }
+            "place_board" => self.place_board(op).await,
             "place" => {
                 use super::kroute as kr;
                 let pairs: Vec<(String, String)> = match &op["place"] { Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or("").to_string())).collect(), Value::String(s) => vec![(s.clone(), op["near"].as_str().unwrap_or("").to_string())], _ => vec![] };

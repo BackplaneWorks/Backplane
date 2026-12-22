@@ -187,6 +187,29 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   `available_mm`, `required_mm` (two widths, the gap and both outer clearances) and `deficit_mm`.
   Extend the cut into each obstacle to identify both flanks. A free end uses the net clearance.
   This estimate uses the router's geometry and net classes. It cannot certify a route or check custom rules.
+- **`place_board`** is the default for new, unrouted boards. Use the pinned `layout-placement` skill to
+  group the circuit and decide which pads need short paths. Position the mechanical parts, RF module and
+  major ICs with `move` and save. Include their references in `fixed`. The Rust `bp-placement` solver
+  preserves these poses, KiCad locks and the side of every footprint. It places the rest in one edit.
+  The agent supplies the guidance. The solver runs locally without a model service.
+
+  Send the op alone on a clean, saved board before adding tracks, vias or pours. The following example
+  previews a supply capacitor and a switch-node connection. Omit `dry_run` to solve and apply.
+
+  ```json
+  {"ops":[{"place_board":{
+    "fixed":["J1","U1"],
+    "decaps":{"C1.1":"U1.4"},
+    "near":[["L1.1","U1.2",2,3]]
+  },"dry_run":true}]}
+  ```
+
+  Use actual same-net pad names from `find` with `kind: "pad"`. Each `near` entry gives two pad names,
+  a target distance in mm and a weight. Include critical power and sense paths, paired signals, antenna
+  keepouts and any other design-specific constraints. See `{describe: "place_board"}` for all keys.
+  Review the geometry report, including fixed overhangs and missed proximity targets. Read back the
+  saved footprints, check KiCad DRC, inspect both sides and verify escape paths before routing.
+  Use local edits or the KiStack workflow for boards outside the solver's scope.
 - **`place`.** A part goes next to a pin: its pad on the pin's net lands within `within` mm, at one of the four
   rotations square to the pin's part, at the nearest place where its courtyard overlaps no other and its pads keep
   their clearance. A courtyard that overlaps is pushed out the shortest way and centred in a slot between two parts; a
@@ -280,6 +303,7 @@ Parts are named by reference; lengths are millimetres, angles degrees, layers as
 | `{rule: {name, condition, constraints: [{type, min, opt, max}], layer, severity}}` | Custom rules by name (`EditCustomRules`); `{rule: {remove: name}}`. |
 | `{refill: true}` | Refill every zone. |
 | `{route: nets or parts, width, layers, vias, via: {size, drill}, ripup}` | Route what is unconnected on those nets (above). Answers per net: width, length, vias, layers; `failed` with why; `already_connected`. |
+| `{place_board: {fixed, decaps?, near?, pairs?, clusters?, keepouts?, power?, nets?, clearance?}, dry_run?}` | Model-guided whole-board placement. Provide at least one pin link or functional cluster. |
 | `{place: {ref: "U1.26", ...}, within, pad}` | Each part next to that pin (above). Answers its place, rotation, side and the pad's distance. |
 | `{place_footprint: {lib: "Lib:FP", at: [x, y], rot?, layer?, ref?, value?, fields?}}` | Board only: place one footprint (or a list) from a library at `(x, y)` in mm with optional rotation, layer (`F.Cu`/`B.Cu`), ref, value, and fields. Waits out any library load in flight. |
 | `{reload_library: "MyLib" or ["A", "B"] or {type?, scope?, nickname?, all?} or true}` | Reload specific symbol/footprint library tables (`ReloadLibrary`) after editing local `.kicad_sym`/`.kicad_mod` files, or load all libraries (`true`/`"all"`/`{all: true}` -> `LoadAllLibraries`). Nicknames resolve in the project first, with global fallback for missing entries. Give `scope: "global"` or `scope: "project"` to restrict lookup to one table. Does not save or run DRC/ERC. |
