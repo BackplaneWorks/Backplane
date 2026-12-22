@@ -46,7 +46,7 @@ impl Backplane {
     pub(crate) fn pad_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.screens.pad.is_some() { return; }
         if let Err(e) = self.screens.attacher.ready(&self.selected) { self.error = e; cx.notify(); return; }
-        let length = cx.new(|cx| { let mut c = Composer::with_context(cx, "PadLength"); c.set_placeholder(&trs("length, e.g. 40 mm")); c });
+        let length = cx.new(|cx| { let mut c = Composer::one_row(cx, "PadLength"); c.set_placeholder(&trs("length, e.g. 40 mm")); c });
         let submit = cx.subscribe_in(&length, window, |this, _, ev: &ComposerEvent, window, cx| if matches!(ev, ComposerEvent::Submit) { this.pad_commit_length(window, cx); });
         let focus = cx.focus_handle();
         focus.focus(window);

@@ -5,7 +5,8 @@ usage: matrix.py --platform linux|windows|mac --client EXE --hub EXE --assets DI
   linux: a private Xvfb per size (physical size; Xft.dpi for the HiDPI case) with i3 filling it. windows/mac: the window is BACKPLANE_GPUI_SIZE logical px in the desktop session
   (run IN the session); the HiDPI case runs at its logical size (the machine's own scale applies).
 Writes OUT/<size>-t<pct>/{audit.jsonl,client.log,shots/*.png,findings.json}, OUT/report.json, OUT/report.md, OUT/contact-<size>.png. Exit 1 when a finding is new (not in known.json)."""
-import os, sys, json, time, shutil, subprocess, tempfile, glob, argparse, threading
+import os, re, socket, sys, json, time, shutil, subprocess, tempfile, glob, argparse, queue
+from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 sys.path.insert(0, HERE)
 import check
@@ -14,6 +15,8 @@ ap.add_argument('--platform', default='linux'); ap.add_argument('--client', requ
 ap.add_argument('--sizes', default=''); ap.add_argument('--text', default=''); ap.add_argument('--only', default=''); ap.add_argument('--port', type=int, default=3861); ap.add_argument('--display', type=int, default=61)
 ap.add_argument('--backend', default='sway' if __import__('shutil').which('sway') and not __import__('shutil').which('i3') else 'xvfb', help='linux: sway (headless Wayland, any GPU) or xvfb (+i3, lavapipe, what CI has)')
 ap.add_argument('--shard', default='', help='i/n: this runner takes every n-th (size, text) pair')
+ap.add_argument('--jobs', type=int, default=0, help='linux xvfb: this many runs side by side, each with its own display, hub and port (default: one for every 3 CPUs, at most 8)')
+ap.add_argument('--pictures', default='', help='write the hub picture each screen drew here (the merge gate\'s fixture: test/e2e/layout/pictures.json)')
 ap.add_argument('--allow-known', action='store_true', help='record the findings as known.json (the first run on a new platform)')
 A = ap.parse_args()
 OUT = os.path.abspath(A.out); CLIENT = os.path.abspath(A.client); HUB = os.path.abspath(A.hub); ASSETS = os.path.abspath(A.assets)
@@ -21,8 +24,10 @@ SZ = json.load(open(os.path.join(HERE, 'sizes.json'))); SC = json.load(open(os.p
 KNOWN = json.load(open(os.path.join(HERE, 'known.json'))) if os.path.exists(os.path.join(HERE, 'known.json')) else {}
 IS_WIN = A.platform == 'windows'
 sizes = [s for s in SZ['desktop'] if not A.sizes or s['name'] in A.sizes.split(',')]
-pcts = [int(p) for p in (A.text.split(',') if A.text else SZ['text_pct'])]
-combos = [(s, p) for s in sizes for p in pcts]
+def pcts_for(s):
+    """the text sizes a window size runs at: the asked ones, or the usual ones, or every one at the sizes in text_all_at"""
+    return [int(p) for p in (A.text.split(',') if A.text else SZ['text_pct_all'] if s['name'] in SZ['text_all_at'] else SZ['text_pct'])]
+combos = [(s, p) for s in sizes for p in pcts_for(s)]
 if A.shard:
     i, n = map(int, A.shard.split('/')); combos = [c for k, c in enumerate(combos) if k % n == i]
 scen_all = [s for s in SC['scenarios'] if not A.only or s['name'] in A.only.split(',')]
@@ -45,6 +50,16 @@ def fixture(root):
           {'$': 'ProjectCreated', 'id': 'p2', 'title': 'A project with a rather long name that has to fit the sidebar somehow', 'root': os.path.join(root, 'proj'), 'at': now}]
     ev += [{'$': 'ThreadCreated', 'id': 't%d' % (i + 1), 'project': 'p1' if i < 6 else 'p2', 'title': t, 'env': 'local', 'branch': '', 'worktree': '', 'provider': 'claude', 'model': '', 'at': now + i} for i, t in enumerate(titles)]
     ev += [{'$': 'ModesSet', 'id': 't2', 'runtime': 'approval-required', 'interaction': 'default', 'model': '', 'at': now + 9}]
+    # the oldest thread, the last of the list: a conversation with every kind of message, one of them a reply whose quoted line is wider than its bubble
+    asked = "Here is every change made to the board in this session and how far along each one of them is today, with the links:"
+    told = asked + "\n\n- **Input protection**: done, on `main.kicad_sch`\n- The 3V3 rail still droops at full load\n\n| Rail | Part | State |\n|---|---|---|\n| 5V | TPS25751 | routed |\n| 3V3 | TPS62840 | the inductor is out of stock everywhere, so a second source is needed before the order |\n\n```bash\nkicad-cli pcb drc main.kicad_pcb --severity-error --format json --output drc.json\n```"
+    say = lambda i, role, text: {'$': 'MessagePosted', 'thread': 't9', 'msg': 'rp%d' % i, 'role': role, 'text': text, 'at': now - 900 + i}
+    ev += [{'$': 'ThreadCreated', 'id': 't9', 'project': 'p2', 'title': 'Replies', 'env': 'local', 'branch': '', 'worktree': '', 'provider': 'claude', 'model': '', 'at': now - 900},
+           say(1, 'user', 'where are we?'), say(2, 'assistant', told),
+           say(3, 'user', '<in_reply_to msg=rp2 chars=%d>\n%s\n</in_reply_to>\n\nwhich of these still waits for a decision?' % (len(told), told)),
+           say(4, 'assistant', 'Only the second source for the inductor.'),
+           say(5, 'user', 'Pick one with at least the same saturation current, in the same footprint, and tell me what it costs at a hundred boards before you change the schematic.'),
+           say(6, 'assistant', 'On it.'), say(7, 'user', '<in_reply_to msg=rp6 chars=6>\nOn it.\n</in_reply_to>\n\nthanks')]
     open(os.path.join(root, 'home/events.jsonl'), 'w', newline='\n').write(''.join(json.dumps(e) + '\n' for e in ev))
 
 def steps_for(scens):
@@ -53,6 +68,11 @@ def steps_for(scens):
         out += s['steps'] + [{'wait': 700}, {'audit': s['name']}, {'mark': s['name']}, {'wait': 1500}]
         out += s.get('after', [])
     return out
+
+def plain_zone(row, zone='Europe/London', label='Europe/London (UTC+00:00)'):
+    """the Settings row that picks a time zone, as a machine in London has it, with a few of its choices"""
+    sel = row['select']; row['note'] = (row.get('note') or '').replace(sel['current'], zone)
+    sel.update(current=zone, currentLabel=label, options=[o for o in sel['options'] if o['value'] != sel['current']][:12])
 
 def run_one(size, pct, port, disp):
     tag = '%s-t%d' % (size['name'], pct); d = P(tag); shutil.rmtree(d, ignore_errors=True)
@@ -65,6 +85,7 @@ def run_one(size, pct, port, disp):
     env.update(BACKPLANE_AGENTS=os.path.join(root, 'bin'), BACKPLANE_NO_UPDATE='1', HOME=os.path.join(root, 'fh'), XDG_CONFIG_HOME=os.path.join(root, 'fh/.config'), XDG_CACHE_HOME=os.path.join(root, 'fh/.cache'),
                XDG_DATA_HOME=os.path.join(root, 'fh/.local/share'), PATH=os.path.join(root, 'bin') + os.pathsep + os.path.dirname(sys.executable) + os.pathsep + os.environ['PATH'], FAKE_SECS='600', FAKE_LOG=os.path.join(d, 'fake.log'),
                BACKPLANE_GPUI_ASSETS=ASSETS, BACKPLANE_GPUI_LOCAL=local, BACKPLANE_GPUI_AUDIT='1', BACKPLANE_GPUI_SIZE='%dx%d' % (lw, lh), LC_ALL='C')
+    if A.pictures: env['BACKPLANE_GPUI_PICTURES'] = '1'
     if IS_WIN: env.update(USERPROFILE=os.path.join(root, 'fh'), APPDATA=os.path.join(root, 'fh/AppData/Roaming'), LOCALAPPDATA=os.path.join(root, 'fh/AppData/Local'))
     env.pop('SHELL', None) if IS_WIN else env.update(SHELL='/bin/sh')
     mine = []
@@ -141,6 +162,18 @@ def run_one(size, pct, port, disp):
             try: p.wait(10)
             except Exception: p.kill()
         if A.platform == 'linux': shutil.rmtree(run, ignore_errors=True)
+    if A.pictures and (size, pct) == combos[0]:
+        # `replies`' picture, then for each screen of the gate (`gate` in scenarios.json) its own thread or Settings page.
+        pics = {n: m['data'] for n, m in audits.items() if m.get('data')}; base = pics['replies']
+        for r in ((pics.get('settings-notifications') or {}).get('settings') or {}).get('rows', []):   # this machine's time zone, and all the others
+            if (r.get('select') or {}).get('action') == 'tz-set': plain_zone(r)
+        own = {s['name']: {k: pics[s['name']].get(k) for k in s['gate']} for s in scen_all if s.get('gate')}
+        t = ',\n'.join('%s:%s' % (json.dumps(n), json.dumps(v, sort_keys=True, ensure_ascii=False, separators=(',', ':'))) for n, v in [('', base), *sorted(own.items())])
+        # the file is committed: the made-up home's path and port, and this machine's name and id, are written as placeholders
+        t = re.sub(r'\b%s\b' % re.escape(socket.gethostname()), 'desktop', t.replace(root, '/home/user/rows').replace(json.dumps(root)[1:-1], '/home/user/rows').replace(':%d' % port, ':3799'))
+        t = re.sub(r'\bLinux \d+\.\d[\w.+-]*', 'Linux 6.8.0', t)
+        if (base.get('home') or {}).get('id'): t = t.replace(base['home']['id'], 'a' * 16)
+        with open(A.pictures, 'w') as f: f.write('{%s}\n' % t)
     findings = []
     for s in scen_all:
         m = audits.get(s['name'])
@@ -154,9 +187,16 @@ def run_one(size, pct, port, disp):
     for f in new[:12]: print('   FAIL %-9s %-14s %s: %s' % (f['rule'], f['scenario'], f['text'][:60], f['detail']), flush=True)
     return {'size': size['name'], 'logical': [lw, lh], 'text_pct': pct, 'new': new, 'known': old, 'screens': len(audits)}
 
-report = []
-for k, (s, p) in enumerate(combos):
-    report.append(run_one(s, p, A.port + k % 5, A.display + k % 5))
+jobs = (A.jobs or min(8, max(1, (os.cpu_count() or 1) // 3))) if A.platform == 'linux' and A.backend == 'xvfb' else 1   # one desktop session, one window at a time
+with ThreadPoolExecutor(max(1, jobs)) as pool:
+    slots = max(5, jobs)
+    free = queue.SimpleQueue()
+    for k in range(slots): free.put(k)
+    def one(c):
+        k = free.get()
+        try: return run_one(*c, A.port + k, A.display + k)
+        finally: free.put(k)
+    report = list(pool.map(one, combos))
 json.dump(report, open(P('report.json'), 'w'), indent=1)
 # contact sheet per size: the screens of the 100% run (or the first run) as thumbnails, titled
 try:

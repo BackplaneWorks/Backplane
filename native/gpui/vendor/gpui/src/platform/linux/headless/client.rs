@@ -94,8 +94,12 @@ impl LinuxClient for HeadlessClient {
     fn open_window(
         &self,
         _handle: AnyWindowHandle,
-        _params: WindowParams,
+        params: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
+        // Backplane: layout tests (headless/window.rs)
+        if super::window::enabled() {
+            return Ok(Box::new(super::window::HeadlessWindow::new(params)));
+        }
         anyhow::bail!("neither DISPLAY nor WAYLAND_DISPLAY is set. You can run in headless mode");
     }
 

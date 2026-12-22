@@ -243,6 +243,8 @@ impl Composer {
             rows: vec![], bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None,
             code: ctx == "CodeInput", syntax: vec![], marks: vec![], gutter: 0. }
     }
+    /// A field of one line (a search, a name, an address): it never wraps in its box, whatever the text size; it scrolls sideways to the caret.
+    pub fn one_row(cx: &mut Context<Self>, ctx: &'static str) -> Self { Self { max_lines: 1., ..Self::with_context(cx, ctx) } }
     fn display_text(&self) -> SharedString {
         if self.content.is_empty() { return self.shown_placeholder(); }
         if self.masked { return mask(&self.content).into(); }
@@ -390,6 +392,7 @@ impl Composer {
                 #[allow(unreachable_patterns)] _ => {}
             }
         }
+        if self.max_lines <= 1.0 { text = one_row(&text) }
         if !text.is_empty() { self.edit(cx, |e| e.insert(&text)); }
     }
 
@@ -596,6 +599,8 @@ impl gpui::Element for Element_ {
         // a pill: its sigil in the accent and the rest of the word as the text around it; a `$word` that names no skill is dim
         let chips = if empty || input.masked { Chips::default() } else if input.code { Chips { pills: input.syntax.iter().map(|(r, c)| (r.clone(), *c, *c)).collect() } } else { let a = theme::color(light, "accent");
             Chips { pills: marks.iter().map(|(r, missing)| if *missing { (r.clone(), theme::color(light, "faint").into(), theme::color(light, "dim").into()) } else { (r.clone(), a.into(), style.color) }).collect() } };
+        // a one-row box's hint longer than the box ends in an ellipsis (its text scrolls)
+        let text = if empty && input.max_lines <= 1.0 { window.text_system().line_wrapper(style.font(), font_size).truncate_line(text, bounds.size.width, "…", &mut vec![base.clone()]) } else { text };
         let rows = shape_rows(window, &text, &base, marked.as_ref(), font_size, wrap_width_for(input.max_lines, Some(bounds.size.width)), lh, &chips);
         let total = rows.last().map_or(lh, |r| r.top + r.height(lh));
         // keep the caret in view, but only when the text, the caret or the box changed since the last frame: otherwise a wheel scroll would be pulled back
@@ -699,6 +704,11 @@ impl gpui::Element for Element_ {
         window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
             for q in pre.sel.drain(..) { window.paint_quad(q); }
             for q in pre.pills.drain(..) { window.paint_quad(q); }
+            if gpui::audit::on() {
+                let text = self.input.read(cx).display_text();
+                let shown = pre.rows.iter().map(Row::width).fold(px(0.), |a, b| a.max(b));
+                gpui::audit::sideways(!pre.empty, || gpui::audit::text(&text, Bounds::new(origin, bounds.size), shown.into(), pre.total.into(), &window.content_mask()));
+            }
             for r in &pre.rows {
                 let y = origin.y + r.top;
                 if y + r.height(lh) < bounds.top() { continue }

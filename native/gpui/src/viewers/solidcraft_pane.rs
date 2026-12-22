@@ -1783,8 +1783,9 @@ impl Render for SolidCraftPane {
             PaneStatus::Ready => None,
             PaneStatus::PoppedOut => Some(
                 div()
-                    .absolute()
-                    .inset_0()
+                    .w_full()
+                    .flex_grow()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -1813,14 +1814,16 @@ impl Render for SolidCraftPane {
             ),
             PaneStatus::NotInstalled => Some(
                 div()
-                    .absolute()
-                    .inset_0()
+                    .w_full()
+                    .flex_grow()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap_2()
                     .items_center()
                     .justify_center()
-                    .px_6()
+                    .px_4()
+                    .py_2()
                     .bg(c("view"))
                     .text_color(c("dim"))
                     .child(
@@ -1831,7 +1834,7 @@ impl Render for SolidCraftPane {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(380.))
+                            .max_w(crate::scale::tpx(380.))
                             .text_center()
                             .text_size(crate::scale::tpx(12.))
                             .child(install_words(&self.info["runtime"])),
@@ -1880,7 +1883,7 @@ impl Render for SolidCraftPane {
                         .gap_2()
                         // one column with the words above it: in a narrow pane the line wraps instead of running past the pane's edge
                         .w_full()
-                        .max_w(px(380.))
+                        .max_w(crate::scale::tpx(380.))
                         .text_size(crate::scale::tpx(12.))
                         .cursor_pointer()
                         .child(
@@ -1919,14 +1922,16 @@ impl Render for SolidCraftPane {
                 };
                 Some(
                     div()
-                        .absolute()
-                        .inset_0()
+                        .w_full()
+                    .flex_grow()
+                    .flex_shrink_0()
                         .flex()
                         .flex_col()
                         .gap_2()
                         .items_center()
                         .justify_center()
-                        .px_6()
+                        .px_4()
+                    .py_2()
                         .bg(c("view"))
                         .text_color(c("dim"))
                         .child(trs("Installing SolidCraft…"))
@@ -1943,14 +1948,16 @@ impl Render for SolidCraftPane {
             }
             PaneStatus::Starting(msg) => Some(
                 div()
-                    .absolute()
-                    .inset_0()
+                    .w_full()
+                    .flex_grow()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap_2()
                     .items_center()
                     .justify_center()
-                    .px_6()
+                    .px_4()
+                    .py_2()
                     .bg(c("view"))
                     .text_color(c("dim"))
                     .child(msg)
@@ -1958,14 +1965,16 @@ impl Render for SolidCraftPane {
             ),
             PaneStatus::Stopped => Some(
                 div()
-                    .absolute()
-                    .inset_0()
+                    .w_full()
+                    .flex_grow()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap_2()
                     .items_center()
                     .justify_center()
-                    .px_6()
+                    .px_4()
+                    .py_2()
                     .bg(c("view"))
                     .text_color(c("dim"))
                     .child(trs("SolidCraft is closed."))
@@ -1992,17 +2001,19 @@ impl Render for SolidCraftPane {
             ),
             PaneStatus::Failed(msg) | PaneStatus::Unresponsive(msg) => Some(
                 div()
-                    .absolute()
-                    .inset_0()
+                    .w_full()
+                    .flex_grow()
+                    .flex_shrink_0()
                     .flex()
                     .flex_col()
                     .gap_2()
                     .items_center()
                     .justify_center()
-                    .px_6()
+                    .px_4()
+                    .py_2()
                     .bg(c("view"))
                     .text_color(c("bad"))
-                    .child(div().max_w(px(420.)).text_center().child(msg))
+                    .child(div().max_w(crate::scale::tpx(420.)).text_center().child(msg))
                     .child(
                         crate::ui::with_rect(
                             div().id("solidcraft-retry"),
@@ -2044,11 +2055,14 @@ impl Render for SolidCraftPane {
         };
 
         let ce_state = coedit_banner(&self.info);
-        // Permanent fixed-height (30px) status strip so transitions between idle, active agent editing,
+        // Permanent fixed-height (30 px at 100% text) status strip so transitions between idle, active agent editing,
         // waiting_save, and conflict NEVER shift or resize the embedded X11 SolidCraft viewport (0px delta).
         let bar_base = |el: Stateful<Div>| {
-            el.h(px(30.))
+            // (buttons wider than a narrow pane are a sideways scroll away, never cut off)
+            el.h(crate::scale::tpx(30.))
                 .flex_shrink_0()
+                .overflow_hidden()
+                .overflow_x_scroll()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -2156,7 +2170,7 @@ impl Render for SolidCraftPane {
                         || "solidcraft:coedit_conflict".to_string(),
                     ))
                     .border_color(c("bad"))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("bad")).child(msg))
+                    .child(div().flex_1().min_w(crate::scale::tpx(120.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("bad")).child(msg))
                     .child(
                         div()
                             .flex()
@@ -2231,7 +2245,7 @@ impl Render for SolidCraftPane {
                             || "solidcraft:sync_conflict".to_string(),
                         ))
                         .border_color(c("bad"))
-                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_color(c("bad")).child(names))
+                        .child(div().flex_1().min_w(crate::scale::tpx(120.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("bad")).child(names))
                         .child(
                             div()
                                 .flex()
@@ -2318,8 +2332,8 @@ impl Render for SolidCraftPane {
             ))
             .border_color(if opening.is_some() { c("accent") } else { c("rule") })
             .child(match &opening {
-                Some(name) => div().text_color(c("accent")).child(tf("gpui.mech.opening", &[("name", name.clone().into())])),
-                None => div().text_color(c("dim")).child(idle_label),
+                Some(name) => crate::ui::icon_label().text_color(c("accent")).child(tf("gpui.mech.opening", &[("name", name.clone().into())])),
+                None => crate::ui::icon_label().text_color(c("dim")).child(idle_label),
             })
             .when(can_code, |bar| bar.child(self.code_button(cx)))
             .into_any_element()
@@ -2370,7 +2384,8 @@ impl Render for SolidCraftPane {
                 )
                 .size_full(),
             )
-            .children(overlay)
+            // a notice longer than the pane (large text, a short or narrow one) scrolls in it, instead of being drawn over the bars around it
+            .children(overlay.map(|notice| div().id("solidcraft-notice").absolute().inset_0().flex().flex_col().overflow_y_scroll().child(notice)))
             .child({
                 let end = self.end_marker.clone();
                 canvas(

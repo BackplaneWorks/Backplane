@@ -92,7 +92,7 @@ struct TabGhost { label: String, light: bool }
 impl Render for TabGhost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let c = |n: &str| theme::color(self.light, n);
-        div().px_2().py_1().bg(c("panel")).border_1().border_color(c("accent")).text_size(px(12.)).text_color(c("text")).child(self.label.clone())
+        div().px_2().py_1().bg(c("panel")).border_1().border_color(c("accent")).text_size(crate::scale::tpx(12.)).text_color(c("text")).child(self.label.clone())
     }
 }
 /// A divider's drag: the open pane over it and the one under it.
@@ -369,7 +369,7 @@ impl Backplane {
                     .border_l_2().border_color(if sel { c("accent") } else { transparent_black().into() }).cursor_pointer().when(sel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
                     .on_click(cx.listener(move |this, _, _, cx| this.go("room", rid2.clone(), cx)))
                     .when(menu.as_array().map_or(false, |m| !m.is_empty()), |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::section_items(&menu); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })))
-                    .child(div().flex_none().w(px(22.)).flex().justify_center().text_color(c("faint")).child("#"))
+                    .child(div().flex_none().w(crate::scale::tpx(22.)).flex().justify_center().text_color(c("faint")).child("#"))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(13.)).child(rname))
                     .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::tf("room.members.count", &[("n", r["members"].as_u64().unwrap_or(0).into())])))
                     .children(crate::screens::badge::machine_mark(light, &r["mark"], false, &rid)).into_any_element());

@@ -31,16 +31,16 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, v: &Value, hidden: bool) -
     let c = |k: &str| theme::color(light, k);
     let top = div().flex().items_center().gap_2()
         .child(ic(light, "plug", 14., "warn"))
-        .child(crate::ui::flex_label().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(trs(&n.head)));
+        .child(crate::ui::flex_label().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(trs(&n.head)));
     let btn = with_rect(crate::ui::flex_label().id("no-provider-open-accounts"), || "no-provider:accounts".to_string())
-        .px_3().py_1().text_size(px(12.)).cursor_pointer()
+        .px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer()
         .bg(c("accent")).text_color(c("on-accent")).hover(|s| s.opacity(0.9))
         .child(trs(&n.button))
         .on_click(cx.listener(|this, _, _, cx| { this.open_accounts(cx); }));
     let acts = div().flex().flex_wrap().items_center().gap_2().mt_1().child(btn);
     let mut body = div().flex_1().min_w_0().flex().flex_col().gap_1().px_3().py_2().child(top);
     if !n.text.is_empty() {
-        body = body.child(div().text_size(px(12.)).text_color(c("dim")).child(trs(&n.text)));
+        body = body.child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs(&n.text)));
     }
     Some(with_rect(div().id("no-provider"), || "no-provider".to_string())
         .w_full().flex().border_1().border_color(c("line")).bg(c("panel"))
@@ -53,7 +53,7 @@ pub fn error_action(cx: &mut Context<Backplane>, light: bool, err: &str) -> Opti
     if !is_send_error(err) { return None }
     let c = |k: &str| theme::color(light, k);
     Some(with_rect(crate::ui::flex_label().id("no-provider-error-accounts"), || "no-provider:error-accounts".to_string())
-        .px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("panel")).text_size(px(11.)).text_color(c("accent")).cursor_pointer()
+        .px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(c("accent")).cursor_pointer()
         .hover(|s| s.bg(c("raise")))
         .child(t("provider.notice.button"))
         .on_click(cx.listener(|this, _, _, cx| { this.open_accounts(cx); }))

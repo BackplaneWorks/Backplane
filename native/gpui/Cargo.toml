@@ -80,6 +80,9 @@ xattr = { path = "vendor/xattr" }
 blade-graphics = { path = "vendor/blade-graphics" }
 # gpui 0.2.2 with one change in build.rs: a Windows client cross-built on Linux embeds the shader bytes fxc made on Windows (vendor/gpui/PATCH.md)
 gpui = { path = "vendor/gpui" }
+# taffy 0.9.0 with one change in src/tree/cache.rs: a size measured at an intrinsic width is not served as the size at a definite width
+# (a reply's bubble kept the height of its footer stacked one action a row; vendor/taffy/PATCH.md)
+taffy = { path = "vendor/taffy" }
 # zed-xim 0.4.0-zed and xim-ctext 0.3.0, gpui's XIM client: COMPOUND_TEXT decoded by its sets (Latin-1 by default, not UTF-8), and an undecodable
 # preedit or commit dropped instead of a panic (an ibus dead acute crashed the client; vendor/zed-xim/README.md, vendor/xim-ctext/README.md)
 zed-xim = { path = "vendor/zed-xim" }

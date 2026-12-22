@@ -461,6 +461,7 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
                 .flex()
                 .items_center()
                 .justify_between()
+                .flex_wrap()
                 .gap(px(8.))
                 .child(div().text_size(tpx(12.)).text_color(c("text")).child(t("push.ui.load.failed")))
                 .child(
@@ -565,7 +566,7 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
     } else {
         t("push.ui.timeout.note")
     };
-    let mut presets_row = div().flex().items_center().bg(c("bg")).border_1().border_color(c("line"));
+    let mut presets_row = div().flex().flex_wrap().max_w_full().items_center().bg(c("bg")).border_1().border_color(c("line"));
     for (pidx, (val, lbl_key)) in TIMEOUT_PRESETS.iter().enumerate() {
         let active = *val == cur_timeout;
         let act_val = format!("notify.desk.timeout.s={val}");
@@ -613,10 +614,13 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
                 .flex()
                 .items_center()
                 .justify_between()
+                .flex_wrap()
                 .gap(px(16.))
                 .child(
                     div()
-                        .flex_1()
+                        .flex_grow()
+                        .flex_shrink()
+                        .flex_basis(tpx(200.))
                         .min_w_0()
                         .flex()
                         .flex_col()
@@ -624,7 +628,7 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
                         .child(div().text_size(tpx(13.)).font_weight(gpui::FontWeight::MEDIUM).text_color(c("text")).child(t("push.ui.timeout.label")))
                         .child(div().text_size(tpx(12.)).text_color(c("dim")).child(timeout_note)),
                 )
-                .child(div().flex_shrink_0().child(presets_row)),
+                .child(div().max_w_full().child(presets_row)),
         );
 
     if let Some(s) = st {

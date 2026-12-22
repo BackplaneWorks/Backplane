@@ -689,7 +689,7 @@ pub fn lightbox(cx: &mut Context<crate::Backplane>, lb: Option<&Lightbox>, scale
         .children((!lb.note.is_empty()).then(|| div().text_color(gpui::rgb(0x9aa0aa)).child(lb.note.clone())))
         .child(div().text_color(gpui::rgb(0x9aa0aa)).child(crate::i18n::trs("Esc to close")));
     let close = btn("lightbox-close", "×".into()).absolute().top(px(12.)).right(px(12.))
-        .bg(gpui::rgb(0x16191e)).text_size(px(20.))
+        .bg(gpui::rgb(0x16191e)).text_size(px(20.)) // a mark in a fixed box
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(|this, _, window, cx| { this.lightbox_close(window, cx); }));
     Some(div().id("lightbox").absolute().inset_0().occlude().track_focus(&lb.focus).key_context("Lightbox").flex().flex_col().bg(gpui::hsla(0., 0., 0., 0.88))

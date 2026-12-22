@@ -278,7 +278,7 @@ pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
     for a in v["attempts"].as_array().into_iter().flatten().filter(|a| is_live(a)) {
         let id = a["id"].as_str().unwrap_or("").to_string();
         if id.is_empty() || this.screens.acct.codes.contains_key(&id) { continue }
-        let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        let input = cx.new(|cx| Composer::one_row(cx, "AskInput"));
         input.update(cx, |i, _| { i.set_placeholder(&trs("Paste the code from Claude's page")); i.masked = true; });
         let aid = id.clone();
         cx.subscribe(&input, move |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { respond(this, &aid, cx) }).detach();
@@ -331,15 +331,15 @@ fn poll(this: &mut Backplane, cx: &mut Context<Backplane>) {
 /// Settings → Accounts opened (or the chip's "Manage accounts"): the add box exists and the list is fresh.
 pub fn open_page(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if this.screens.acct.label.is_none() {
-        let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        let input = cx.new(|cx| Composer::one_row(cx, "AskInput"));
         input.update(cx, |i, _| i.set_placeholder(&trs("Account label (optional)")));
         cx.subscribe(&input, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { let p = if this.screens.acct.add_provider == "codex" { "codex" } else { "claude" }; add(this, cx, p) }).detach();
         this.screens.acct.label = Some(input);
     }
     if this.screens.acct.gw_url.is_none() {
-        let url = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        let url = cx.new(|cx| Composer::one_row(cx, "AskInput"));
         url.update(cx, |i, _| i.set_placeholder(&trs("Gateway address (empty: https://openrouter.ai/api)")));
-        let key = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        let key = cx.new(|cx| Composer::one_row(cx, "AskInput"));
         key.update(cx, |i, _| { i.set_placeholder(&trs("Gateway API key")); i.masked = true; });
         cx.subscribe(&key, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { add_gateway(this, cx) }).detach();
         this.screens.acct.gw_url = Some(url); this.screens.acct.gw_key = Some(key);
@@ -647,8 +647,9 @@ fn person(cx: &mut Context<Backplane>, light: bool, st: &Accounts, e: &Value, i:
         let label = string(l, "label"); if !label.is_empty() && !label.eq_ignore_ascii_case(&string(e, "title")) { what.push(label) }
         let out = l["out"] == true;
         let (word, tok) = if out { (trs(&string(l, "hold")), "warn") } else { (trs(&string(l, "line")), bar_color(l["tone"].as_str().unwrap_or(""))) };
-        let head = if narrow { div().flex().flex_col().items_start() } else { div().flex().items_center() }.gap_3()
-            .child(div().flex().items_center().gap_2().flex_1().min_w(px(140.)).child(super::picker::logo(&pv))
+        let head = if narrow { div().flex().flex_col().items_start() } else { div().flex().flex_wrap().items_center() }.gap_x_3().gap_y_2()
+            // what it is grows over the line's rest; its state goes under it where both do not fit
+            .child(div().flex().flex_wrap().items_center().gap_x_2().gap_y_1().flex_grow().min_w_0().max_w_full().child(super::picker::logo(&pv))
                 .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), what.join(" · ")))
                 .when(l["default"] == true, |d| d.child(div().px_2().py(px(1.)).bg(c("raise")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Used for new threads")))))
             .child(div().flex().items_center().gap_2().flex_shrink_0().when(tok != "faint", |d| d.child(div().size(px(8.)).bg(c(tok)))).child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c(tok)), word.clone())));

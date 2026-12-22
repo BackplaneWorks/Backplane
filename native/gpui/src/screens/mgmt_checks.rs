@@ -313,7 +313,7 @@ fn sync(state: &State, d: &Value) {
 pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backplane>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     if app.screens.mgmt.checks.with(|u| u.filter.is_none()) {
-        let f = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        let f = cx.new(|cx| Composer::one_row(cx, "AskInput"));
         f.update(cx, |i, _| i.set_placeholder(&trs("Filter")));
         cx.observe(&f, |_, _, cx| cx.notify()).detach();
         let h = cx.focus_handle();
@@ -331,12 +331,12 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
     let (more, open) = app.screens.mgmt.checks.with(|u| (u.more.clone(), u.open.clone()));
 
     // the top row: each check's state, Run, the severity filter and the words
-    let mut top = div().flex_shrink_0().min_h(crate::scale::tpx(super::head::ROW_H)).flex().items_center().gap_2().px_2().border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(11.));
+    let mut top = div().flex_shrink_0().min_h(crate::scale::tpx(super::head::ROW_H)).flex().flex_wrap().items_center().gap_x_2().gap_y_1().px_2().border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(11.));
     for (name, k) in [("DRC", "drc"), ("ERC", "erc")] { // i18n-ok: the checks' names
         let (t, col) = state_text(name, &d[k]);
         if !t.is_empty() { top = top.child(div().id(SharedString::from(format!("checks-state-{k}"))).flex_shrink_0().max_w(px(260.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c(col)).child(t)); }
     }
-    let mut sevs = div().flex_shrink_0().flex().border_1().border_color(c("line"));
+    let mut sevs = div().max_w_full().flex().flex_wrap().border_1().border_color(c("line"));
     let sev_only = app.screens.mgmt.checks.with(|u| u.sev.clone());
     for (k, label) in [("", "gpui.mgmt.checks.all"), ("error", "gpui.mgmt.checks.errors"), ("warning", "gpui.mgmt.checks.warnings"), ("excluded", "gpui.mgmt.checks.excluded")] {
         let on = sev_only == k;
@@ -388,9 +388,9 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
     // what these results leave out, said plainly: the background runs skip the library checks, so the counts can differ from KiCad's own DRC
     let left_out = ["drc", "erc"].iter().any(|k| !d[*k].is_null() && !s(&d[*k], "note").is_empty());
     let full_ran = ["drc", "erc"].iter().any(|k| d[*k]["full"] == true);
-    let foot = (left_out || full_ran).then(|| div().flex_shrink_0().flex().items_center().gap_2().px_2().py(px(4.)).border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("faint"))
-        .child(div().flex_1().min_w_0().child(if left_out { tf("gpui.mgmt.checks.library", &[]) } else { tf("gpui.mgmt.checks.withlib", &[]) }))
-        .when(left_out, |x| x.child(crate::ui::with_rect(div().id("checks-full"), || "mgmt:checks:full".into()).flex_shrink_0().px_2().border_1().border_color(c("line")).text_color(c("dim")).cursor_pointer()
+    let foot = (left_out || full_ran).then(|| div().flex_shrink_0().flex().flex_wrap().items_center().gap_x_2().px_2().py(px(4.)).border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("faint"))
+        .child(div().flex_grow().flex_shrink().flex_basis(crate::scale::tpx(160.)).min_w_0().child(if left_out { tf("gpui.mgmt.checks.library", &[]) } else { tf("gpui.mgmt.checks.withlib", &[]) }))
+        .when(left_out, |x| x.child(crate::ui::with_rect(div().id("checks-full"), || "mgmt:checks:full".into()).max_w_full().px_2().border_1().border_color(c("line")).text_color(c("dim")).cursor_pointer()
             .hover(|x| x.text_color(c("text")).bg(c("panel"))).child(tf("gpui.mgmt.checks.fullrun", &[])).on_click(cx.listener(|this, _, _, cx| run_full(this, cx))))));
 
     let list = if let [Item::Msg(key)] = its.as_slice() {

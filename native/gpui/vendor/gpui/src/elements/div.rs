@@ -1897,7 +1897,7 @@ impl Interactivity {
                                         }
 
                                         self.paint_keyboard_listeners(window, cx);
-                                        f(&style, window, cx);
+                                        crate::audit::sideways(style.overflow.x == crate::Overflow::Scroll, || f(&style, window, cx));
 
                                         if let Some(_hitbox) = hitbox {
                                             #[cfg(any(feature = "inspector", debug_assertions))]

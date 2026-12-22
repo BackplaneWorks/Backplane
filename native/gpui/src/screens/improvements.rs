@@ -727,7 +727,7 @@ fn all_controls(imp: &Imp) -> Vec<(String, String)> {
 fn button(cx: &mut Context<Backplane>, light: bool, id: &str, label: &str, enabled: bool, primary: bool, on: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let key = id.to_string();
-    let d = probe(div().id(SharedString::from(format!("imp-{id}"))), id).px_3().py_1().text_size(crate::scale::tpx(12.)).border_1();
+    let d = probe(div().id(SharedString::from(format!("imp-{id}"))), id).max_w_full().px_3().py_1().text_size(crate::scale::tpx(12.)).border_1();
     let d = if primary { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")) } else if on { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).font_weight(FontWeight::SEMIBOLD) } else { d.bg(c("raise")).border_color(c("line")).text_color(c("text")) };
     if enabled { d.cursor_pointer().hover(|s| s.opacity(0.85)).child(label.to_string()).on_click(cx.listener(move |this, _, _, cx| act(this, &key, cx))).into_any_element() } else { d.opacity(0.45).child(label.to_string()).into_any_element() }
 }
@@ -757,7 +757,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, imp: &Imp) -> Option<AnyEl
     let d = &imp.draft; let ins = imp.inputs.as_ref()?;
     let locked = imp.locked(); let public = !d.internal;
     let mut col = div().flex().flex_col().flex_shrink_0().gap_3().w_full().max_w(px(680.)).px_4().py_3();
-    col = col.child(div().flex().gap_2().child(button(cx, light, "dest-issue", &trs("Public GitHub issue"), !locked && d.thread.is_empty(), false, public)).child(button(cx, light, "dest-internal", &trs("Internal implementation thread"), !locked && d.thread.is_empty(), false, !public)));
+    col = col.child(div().flex().flex_wrap().gap_2().child(button(cx, light, "dest-issue", &trs("Public GitHub issue"), !locked && d.thread.is_empty(), false, public)).child(button(cx, light, "dest-internal", &trs("Internal implementation thread"), !locked && d.thread.is_empty(), false, !public)));
     col = col.child(field(light, &trs("What would you like to improve?"), &ins.text));
     if !public {
         // the request goes to Backplane's own project: no picker

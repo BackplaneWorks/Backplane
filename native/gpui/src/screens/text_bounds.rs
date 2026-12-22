@@ -1,5 +1,5 @@
-//! Production element trees, real fonts, Taffy, prepaint and paint. Run with
-//! scripts/gpui-text-bounds.sh in a private X server and an empty home.
+//! Production element trees, real fonts, Taffy, prepaint and paint, with names, paths and links too long for their panes, in windows that
+//! draw nowhere (no display; the size matrix's `child` gives each run an empty home). Part of the merge gate.
 #[cfg(test)]
 mod tests {
     use crate::{
@@ -186,21 +186,30 @@ mod tests {
     }
 
     #[core::prelude::v1::test]
-    #[ignore = "needs a private X display and home (scripts/gpui-text-bounds.sh)"]
+    fn panes_hold_their_text_at_every_text_size() {
+        let tmp = crate::tmp::dir("text-bounds-home");
+        let kids: Vec<_> = TEXT.iter().map(|pct| (pct, crate::screens::size_matrix::child("screens::text_bounds::tests::split_pane_paint_bounds", &tmp.join(pct.to_string()))
+            .env("BACKPLANE_BOUNDS_TEST", pct.to_string()).spawn().unwrap())).collect();
+        let bad: Vec<String> = kids.into_iter().filter_map(|(pct, k)| {
+            let o = k.wait_with_output().unwrap();
+            (!o.status.success()).then(|| format!("at {pct}%:\n{}", String::from_utf8_lossy(&o.stderr)))
+        }).collect();
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
+    const TEXT: [u32; 4] = [80, 100, 125, 160];
+
+    #[core::prelude::v1::test]
+    #[ignore = "one text size of panes_hold_their_text_at_every_text_size, which runs it in a home of its own"]
     fn split_pane_paint_bounds() {
-        assert_eq!(std::env::var("BACKPLANE_BOUNDS_TEST").as_deref(), Ok("1"));
+        let pct: u32 = std::env::var("BACKPLANE_BOUNDS_TEST").expect("run by panes_hold_their_text_at_every_text_size").parse().unwrap();
+        gpui::enable_headless_windows();
         let tmp = crate::tmp::dir("text-bounds");
         let token_file = tmp.join("unused");
-        Application::new().with_assets(art::Assets).run(move |cx| {
+        Application::headless().with_assets(art::Assets).run(move |cx| {
             art::load_fonts(cx);
             let mut failures = Vec::new();
-            for (width, pct) in [
-                (210., 100),
-                (283., 125),
-                (360., 100),
-                (480., 125),
-                (740., 100),
-            ] {
+            for width in [210., 283., 360., 480., 740.] {
                 scale::set(pct);
                 gpui::audit::start_extents();
                 let bounds = Bounds::new(point(px(0.), px(0.)), size(px(1800.), px(2800.)));
@@ -300,6 +309,8 @@ mod tests {
                         .iter()
                         .filter(|r| r.text.as_deref() == Some(label))
                         .collect::<Vec<_>>();
+                    // a pane of fewer than some fifteen characters breaks the labels over lines, each drawn as its own run
+                    if width < 1.6 * pct as f32 { continue }
                     if labels.is_empty()
                         || labels.iter().any(|r| {
                             r.parent.size.height > r.child.size.height + px(1.)
@@ -312,10 +323,12 @@ mod tests {
             }
             assert!(failures.is_empty(), "{}", failures.join("\n"));
             gpui::audit::enable();
-            ask_dock(cx, token_file.clone(), 1550., 1140., false);
-            ask_dock(cx, token_file.clone(), 850., 800., false);
-            ask_dock(cx, token_file, 520., 510., true);
-            // The X11 event loop starts after this callback returns.
+            if pct == 100 { // the window sizes whose room for the card is known at this text size
+                ask_dock(cx, token_file.clone(), 1550., 1140., false);
+                ask_dock(cx, token_file.clone(), 850., 800., false);
+                ask_dock(cx, token_file, 520., 510., true);
+            }
+            // The event loop starts after this callback returns.
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
         });
     }

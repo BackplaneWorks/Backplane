@@ -9,8 +9,13 @@ Rules (a finding is {rule, scenario, text, detail}):
   missing    a named box or text the scenario expects is not there (the model list is gone)
   min-width  a named box is narrower than the scenario's minimum
   hscroll    a named box wider than the window (horizontal overflow)
+  void       a message's bubble (`bubble-<id>`) goes on under its last line: its row was given more height than it draws
+  crushed    a text has room for a letter or two a line: something beside it took its width
+  bubble-w   a message's bubble is wider than its cap (640 px)
+`python3 check.py --judge FRAMES.jsonl` judges frames the merge gate drew without a window (native/gpui/src/screens/size_matrix.rs): a line is
+{"at": "1280x720 at 125%", "name": scenario, "frame": {..}}; the widths a scenario asks for come from scenarios.json. Exit 1 on a finding.
 """
-import json, sys
+import json, os, sys
 
 TOL = 1.5
 def inter(a, b):
@@ -51,10 +56,14 @@ def check(frame, scen):
         if b[2] < 1 or m[2] < 1 or m[3] < 1: continue   # a run in a box of no size (a folded sidebar) shows nothing
         v = vis(t)
         if v[2] < 1 or v[3] < 1: continue   # wholly outside its clip: scrolled out, not cut
+        if t.get('sx'): continue   # in a box that scrolls sideways (code, a table): the rest is a scroll away
         if b[0] < m[0] - TOL or b[0] + b[2] > m[0] + m[2] + TOL:
             add('clip-x', t['s'], 'text x%.0f..%.0f, clip x%.0f..%.0f' % (b[0], b[0] + b[2], m[0], m[0] + m[2]))
         elif (b[1] + b[3] > H + TOL or b[1] < -TOL) and m[1] + m[3] >= H - TOL and m[1] <= TOL:
             add('clip-y', t['s'], 'text y%.0f..%.0f, window h%.0f' % (b[1], b[1] + b[3], H))
+    # a run of letters one over another: four or more of them in a box a quarter as wide as it is tall (one cut to nothing, in a folded pane, is not drawn)
+    for t in texts:
+        if len(t['s']) >= 4 and t['b'][2] >= 1 and t['mask'][2] >= 1 and t['b'][2] * 4 < t['b'][3] and t['b'][2] < 60: add('crushed', t['s'], '%.0f px wide, %.0f px tall' % (t['b'][2], t['b'][3]))
     # named boxes
     for name in scen.get('onscreen', []) + scen.get('present', []):
         d = divs.get(name)
@@ -65,11 +74,22 @@ def check(frame, scen):
                 if b[0] < -TOL or b[1] < -TOL or b[0] + b[2] > W + TOL or b[1] + b[3] > H + TOL:
                     add('offscreen', name, 'box x%.0f..%.0f y%.0f..%.0f, window %.0fx%.0f' % (b[0], b[0] + b[2], b[1], b[1] + b[3], W, H))
     for name, mn in scen.get('min_w', {}).items():
+        if name not in divs: add('missing', name, 'no box with this id was painted')
         for x in divs.get(name, [])[:1]:
             if x['b'][2] < mn - TOL: add('min-width', name, 'width %.0f, needs %.0f' % (x['b'][2], mn))
     for name in scen.get('no_hscroll', []):
         for x in divs.get(name, [])[:1]:
             if x['b'][0] + x['b'][2] > W + TOL: add('hscroll', name, 'right edge %.0f, window %.0f' % (x['b'][0] + x['b'][2], W))
+    # bubbles (a footer with none of its words painted is under a dialog or a menu: nothing to say about that one): the text box of the last line, the bubble's padding and border (9), and what rounding adds
+    for name, ds in divs.items():
+        if not name.startswith('bubble-') or name.startswith('bubble-foot-'): continue
+        b, m = ds[-1]['b'], ds[-1]['mask']
+        if b[2] > 640 + TOL: add('bubble-w', name, 'width %.0f, cap 640' % b[2])
+        if b[1] + b[3] > m[1] + m[3] + TOL: continue   # its end is scrolled out: its last line was not painted
+        foot = divs.get('bubble-foot-' + name[7:])
+        if foot and not any(contains(foot[-1]['b'], t['b']) for t in texts): continue
+        low = [t['b'][1] + t['b'][3] for t in texts if contains(b, t['b'])]
+        if low and b[1] + b[3] - max(low) > 9 + 6: add('void', name, '%.0f px empty under its last line (bubble y%.0f..%.0f)' % (b[1] + b[3] - max(low) - 9, b[1], b[1] + b[3]))
     for s in scen.get('text', []):
         if not any(s in t['s'] for t in texts): add('missing', s, 'text not painted')
     return out
@@ -83,7 +103,30 @@ def split_known(findings, known):
     for f in findings: (old if key(f) in known else new).append(f)
     return new, old
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+def judge(path):
+    """the merge gate's frames: every finding not in known.json, one line for each distinct one with where it was seen"""
+    scens = {s['name']: s for s in json.load(open(os.path.join(HERE, 'scenarios.json')))['scenarios']}
+    known = json.load(open(os.path.join(HERE, 'known.json')))
+    seen, n = {}, 0
+    for line in open(path, encoding='utf-8'):
+        r = json.loads(line); n += 1
+        # what must be there is asked of these frames too (a fixture that no longer fills its screen has nothing to find wrong); `onscreen` is
+        # the e2e's to say, `gate_present` this gate's own
+        scen = {k: v for k, v in scens.get(r['name'], {}).items() if k in ('min_w', 'no_hscroll', 'present', 'text')}
+        scen['present'] = scen.get('present', []) + scens.get(r['name'], {}).get('gate_present', [])
+        if r['name'] not in scens: seen.setdefault(('missing', r['name']), []).append((r['name'], r['at'], 'no scenario of this name'))
+        for f in split_known(check(r['frame'], dict(scen, name=r['name'])), known)[0]:
+            seen.setdefault((f['rule'], norm(f['text'])), []).append((r['name'], r['at'], f['detail']))
+    for (rule, text), hits in sorted(seen.items()):
+        ats, names = sorted({a for _, a, _ in hits}), sorted({n for n, _, _ in hits})
+        more = lambda l, k: ', '.join(l[:k]) + (', +%d' % (len(l) - k) if len(l) > k else '')
+        print('%-9s %s\n          %s on %s, %s\n          also: %s; %s' % (rule, text, hits[0][2], hits[0][0], hits[0][1], more(names, 6), more(ats, 12)))
+    print('%d frames judged, %d findings' % (n, len(seen)))
+    return 1 if seen or not n else 0
+
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--judge']: sys.exit(judge(sys.argv[2]))
     T = lambda s, b, mask=None: {'k': 't', 's': s, 'b': b, 'el': b, 'mask': mask or [0, 0, 1000, 700]}
     ok = {'win': [1000, 700], 'recs': [T('AGENT', [10, 10, 50, 14]), T('MODEL', [300, 10, 50, 14]), {'k': 'd', 'id': 'picker', 'b': [5, 5, 900, 300], 'mask': [0, 0, 1000, 700]}]}
     assert not check(ok, {'onscreen': ['picker']})
@@ -97,4 +140,8 @@ if __name__ == '__main__':
     assert not check(scroll, {}), 'a scroll box may cut a row at its bottom'
     hid = {'win': [1000, 700], 'recs': [dict(T('under', [100, 100, 300, 14]), occ=[[200, 90, 400, 100]]), T('over', [250, 100, 60, 14])]}
     assert not check(hid, {}), 'overlap hidden by a box painted over the first run'
+    B = lambda h, w=640: {'win': [1000, 700], 'recs': [{'k': 'd', 'id': 'bubble-m1', 'b': [100, 50, w, h], 'mask': [0, 0, 1000, 700]}, T('a reply', [113, 60, 100, 18]), T('00:38', [600, 82, 40, 18])]}
+    assert not check(B(59), {}) and {f['rule'] for f in check(B(150), {})} == {'void'} and {f['rule'] for f in check(B(59, 648), {})} == {'bubble-w'}
+    thin = lambda w, h: {'win': [1000, 700], 'recs': [T('New thread', [300, 60, w, h])]}
+    assert {f['rule'] for f in check(thin(12, 320), {})} == {'crushed'} and not check(thin(60, 36), {}) and not check(thin(0, 25), {}), 'a letter a line; two lines of a narrow button'
     print('check.py: self-test ok')

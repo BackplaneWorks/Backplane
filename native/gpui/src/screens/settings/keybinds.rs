@@ -112,7 +112,7 @@ fn shown(p: &Panel) -> impl Iterator<Item = &Value> {
         .filter(|r| matches_row(r, &p.scope, p.modified, &p.query))
 }
 pub(super) fn setup(this: &mut Backplane, cx: &mut Context<Backplane>) {
-    let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+    let input = cx.new(|cx| Composer::one_row(cx, "AskInput"));
     input.update(cx, |i, _| {
         i.popup_open = true;
         i.set_placeholder(&trs(
@@ -299,7 +299,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             .items_center()
             .gap_1()
             .cursor_pointer()
-            .text_size(px(12.))
+            .text_size(crate::scale::tpx(12.))
             .bg(c(if on { "raise" } else { "panel" }))
             .border_1()
             .border_color(c(if on { "accent" } else { "line" }))
@@ -329,7 +329,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             )
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(crate::scale::tpx(10.))
                     .text_color(c("dim"))
                     .child(count.to_string()),
             )
@@ -353,15 +353,19 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             })
             .count()
     };
+    // the search gives up its line to the filters, and a row's title to its keys, where they do not fit side by side
     let mut tools = div()
         .flex()
+        .flex_wrap()
         .items_center()
         .gap_2()
         .child(
             div()
-                .flex_1()
+                .flex_grow()
+                .flex_shrink()
+                .flex_basis(crate::scale::tpx(200.))
                 .min_w_0()
-                .h(px(34.))
+                .h(crate::scale::tpx(34.))
                 .flex()
                 .items_center()
                 .px_2()
@@ -417,7 +421,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
         .items_center()
         .flex_wrap()
         .gap_2()
-        .text_size(px(12.))
+        .text_size(crate::scale::tpx(12.))
         .text_color(c("dim"));
     if p.confirm {
         let scope = if p.scope.is_empty() {
@@ -496,12 +500,12 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             ));
         }
     } else {
-        info = info.child(format!(
+        info = info.child(div().min_w_0().child(format!(
             "{} {}   ·   {}",
             rows.len(),
             trs("actions"),
             trs("Click a shortcut or use ↑ ↓ and Enter")
-        ));
+        )));
     }
     let head = div()
         .flex()
@@ -520,7 +524,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                 div()
                     .pt_3()
                     .pb_2()
-                    .text_size(px(11.))
+                    .text_size(crate::scale::tpx(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(c("dim"))
                     .child(group.to_uppercase())
@@ -534,13 +538,13 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
         let key = string(r, "key");
         let mut caps = div()
             .id(SharedString::from(format!("bind-{id}")))
-            .w(px(168.))
+            .w(crate::scale::tpx(168.))
             .flex()
             .justify_end()
             .flex_wrap()
             .gap_1()
             .py_2()
-            .text_size(px(12.));
+            .text_size(crate::scale::tpx(12.));
         if !fixed {
             let id = id.clone();
             caps = caps
@@ -577,7 +581,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                 let changed = r["modified"] == true;
                 caps = caps.child(
                     div()
-                        .min_w(px(25.))
+                        .min_w(crate::scale::tpx(25.))
                         .text_center()
                         .px_1()
                         .py(px(2.))
@@ -602,8 +606,8 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
         }
         let mut reset = div()
             .id(SharedString::from(format!("reset-{id}")))
-            .w(px(45.))
-            .text_size(px(11.))
+            .w(crate::scale::tpx(45.))
+            .text_size(crate::scale::tpx(11.))
             .text_color(c("accent"));
         if fixed {
             reset = reset.text_color(c("dim")).child(trs("Fixed"))
@@ -646,30 +650,32 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             && !detail.to_ascii_lowercase().contains(&query)
             && string(r, "keywords").to_ascii_lowercase().contains(&query);
         let label = div()
-            .flex_1()
+            .flex_grow()
+            .flex_shrink()
+            .flex_basis(crate::scale::tpx(170.))
             .min_w_0()
             .flex()
             .flex_col()
             .gap_1()
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(crate::scale::tpx(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .child(highlight(title)),
             )
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::scale::tpx(12.))
                     .text_color(c("dim"))
                     .child(highlight(detail)),
             );
         let dot = div()
-            .w(px(9.))
+            .w(crate::scale::tpx(9.))
             .text_color(c("accent"))
             .child(if r["modified"] == true { "●" } else { "" });
         let badge = indirect.then(|| {
             div()
-                .text_size(px(11.))
+                .text_size(crate::scale::tpx(11.))
                 .text_color(c("accent"))
                 .child(format!(
                     "{} “{}”",
@@ -695,10 +701,18 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                     .items_center()
                     .gap_2()
                     .child(dot)
-                    .child(label)
-                    .children(badge)
-                    .child(caps)
-                    .child(reset),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x_2()
+                            .child(label)
+                            .children(badge)
+                            .child(div().ml_auto().max_w_full().flex().flex_wrap().justify_end().items_center().gap_2().child(caps).child(reset)),
+                    ),
             );
         let mut note = div()
             .mt_1()
@@ -709,7 +723,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             .px_2()
             .py_1()
             .bg(gpui::Hsla::from(c("warn")).opacity(0.09))
-            .text_size(px(12.))
+            .text_size(crate::scale::tpx(12.))
             .text_color(c("warn"));
         if active {
             if p.note.is_empty() {
@@ -755,7 +769,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                 item = item.child(
                     div()
                         .mt_1()
-                        .text_size(px(12.))
+                        .text_size(crate::scale::tpx(12.))
                         .text_color(c("dim"))
                         .child(trs("Esc to cancel   ·   Backspace to clear")),
                 )

@@ -781,7 +781,9 @@ fn permissions_row(cx: &mut Context<Backplane>, light: bool, thread: &Value) -> 
     let items = permission_choices(thread);
     if items.is_empty() { return None }
     let c = |n: &str| theme::color(light, n);
-    let mut chips = div().flex_1().min_w_0().flex().flex_wrap().items_center().gap_1();
+    // beside their heading when the menu has the room, else on lines of their own under it
+    let least = crate::scale::tpx(190.);
+    let mut chips = div().flex_grow().flex_shrink().flex_basis(least).min_w_0().flex().flex_wrap().items_center().gap_1();
     for (i, ch) in items.into_iter().enumerate() {
         let val = ch.value.clone();
         let on = ch.on;
@@ -804,7 +806,7 @@ fn permissions_row(cx: &mut Context<Backplane>, light: bool, thread: &Value) -> 
                 }))),
         );
     }
-    Some(div().id("pick-permissions").mx_3().mb_2().flex().items_center().gap_2()
+    Some(div().id("pick-permissions").mx_3().mb_2().flex().flex_wrap().items_center().gap_2()
         .child(div().flex_shrink_0().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::t("native.thread.permissions").to_uppercase()))
         .child(chips)
         .into_any_element())
@@ -824,7 +826,7 @@ fn plan_once_row(cx: &mut Context<Backplane>, light: bool, thread: &Value) -> Op
         .child(lbl);
     Some(crate::ui::with_rect(div().id("pick-plan-once"), || "pick:plan-once".to_string()).mx_3().mb_2().px_2().py_1().flex().items_center().gap_2().cursor_pointer().border_1()
         .border_color(c(if on || always { "input" } else { "line" })).hover(|s| s.bg(c("raise")))
-        .child(div().w(px(12.)).text_color(c("input")).child(if on || always { "\u{2713}" } else { "" }))
+        .child(div().w(crate::scale::tpx(12.)).text_color(c("input")).child(if on || always { "\u{2713}" } else { "" }))
         .child(div().flex_1().min_w_0().flex().flex_col()
             .child(div().text_size(crate::scale::tpx(12.)).text_color(c(if on || always { "input" } else { "text" })).child(crate::i18n::trs("Plan first, this turn only")))
             .child(div().text_size(crate::scale::tpx(10.)).text_color(c("faint")).child(crate::i18n::trs("Claude proposes a plan and waits for Implement; the thread goes back to its own mode after."))))
@@ -859,7 +861,7 @@ impl Backplane {
     /// Ensure the model-picker search box exists and is cleared (without changing focus).
     pub(crate) fn picker_ensure_search(&mut self, cx: &mut Context<Self>) -> Entity<Composer> {
         if self.screens.pick.search.is_none() {
-            let input = cx.new(|cx| Composer::with_context(cx, "PickInput"));
+            let input = cx.new(|cx| Composer::one_row(cx, "PickInput"));
             /* i18n-ok: the hint, drawn through trs by the composer */ input.update(cx, |i, _| i.set_placeholder("Search models"));
             cx.observe(&input, |this, input, cx| {
                 let q = input.read(cx).content.to_string();

@@ -60,12 +60,12 @@ fn rows<'a>(data: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
 }
 
 fn code(text: String, light: bool) -> Div {
-    div().p_3().bg(theme::color(light, "raise")).text_size(px(12.)).child(text)
+    div().p_3().bg(theme::color(light, "raise")).text_size(crate::scale::tpx(12.)).child(text)
 }
 
 fn badge(text: &str, light: bool) -> Div {
     let tone = match text { "Native" | "Enabled" => "accent", "Invalid" | "Untrusted" => "warn", _ => "dim" };
-    div().flex_shrink_0().px_2().py_1().bg(theme::color(light, "raise")).text_color(theme::color(light, tone)).text_size(px(11.)).child(trs(text))
+    div().flex_shrink_0().px_2().py_1().bg(theme::color(light, "raise")).text_color(theme::color(light, tone)).text_size(crate::scale::tpx(11.)).child(trs(text))
 }
 
 pub fn view(state: &Inspector, cx: &mut Context<Backplane>, light: bool, viewport: Size<Pixels>) -> Option<AnyElement> {
@@ -96,7 +96,7 @@ pub fn view(state: &Inspector, cx: &mut Context<Backplane>, light: bool, viewpor
                     let row = div().id(("instruction", i)).p_3().flex().flex_col().gap_2().border_1().border_color(c("line"))
                         .cursor_pointer().hover(|d| d.bg(c("raise")))
                         .child(div().flex().justify_between().gap_2().child(div().min_w_0().child(path)).child(badge(f["status"].as_str().unwrap_or(""), light)))
-                        .child(div().text_size(px(11.)).text_color(c("dim")).child(crate::i18n::tf("thread.context.size", &[("bytes", f["bytes"].as_u64().unwrap_or_default().into()), ("tokens", f["estimated_tokens"].as_u64().unwrap_or_default().into())])))
+                        .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(crate::i18n::tf("thread.context.size", &[("bytes", f["bytes"].as_u64().unwrap_or_default().into()), ("tokens", f["estimated_tokens"].as_u64().unwrap_or_default().into())])))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             app.screens.thread_context.expanded = if expanded { String::new() } else { key.clone() };
                             cx.notify();
@@ -124,8 +124,8 @@ pub fn view(state: &Inspector, cx: &mut Context<Backplane>, light: bool, viewpor
                         body = body.child(div().p_3().border_1().border_color(c("line")).flex().flex_col().gap_1()
                             .child(div().flex().justify_between().gap_2().child(div().font_weight(FontWeight::SEMIBOLD).child(string(s, "name"))).child(badge(s["status"].as_str().unwrap_or(""), light)))
                             .child(string(s, "description"))
-                            .child(div().text_size(px(11.)).text_color(c("dim")).child([string(s, "source"), string(s, "provider"), string(s, "model")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")))
-                            .child(div().text_size(px(11.)).text_color(c("dim")).child(string(s, "path"))));
+                            .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child([string(s, "source"), string(s, "provider"), string(s, "model")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")))
+                            .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(string(s, "path"))));
                     }
                 }
             }
@@ -164,8 +164,8 @@ pub fn view(state: &Inspector, cx: &mut Context<Backplane>, light: bool, viewpor
             .bg(c("panel")).border_1().border_color(c("line")).shadow_lg().flex().flex_col()
             .child(div().px_4().py_3().flex().justify_between().items_start()
                 .child(div().min_w_0().flex().flex_col().gap_1()
-                    .child(div().text_size(px(19.)).font_weight(FontWeight::SEMIBOLD).child(trs("Context & Prompt")))
-                    .child(div().text_size(px(12.)).text_color(c("dim")).child(string(data, "cwd"))))
+                    .child(div().text_size(crate::scale::tpx(19.)).font_weight(FontWeight::SEMIBOLD).child(trs("Context & Prompt")))
+                    .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(string(data, "cwd"))))
                 .child(div().flex().gap_2()
                     .child(button(cx, light, "context-refresh".into(), "Refresh", false, false, |app, cx| request(app, None, cx))) // i18n-ok: button translates its label
                     .child(button(cx, light, "context-close".into(), "Close", false, false, |app, cx| { close(app, cx); })))) // i18n-ok: button translates its label

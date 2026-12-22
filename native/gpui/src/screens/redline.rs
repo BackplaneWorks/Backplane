@@ -473,7 +473,7 @@ pub fn toolbar(
         .p_1()
         .bg(c("panel"))
         .text_color(c("text"))
-        .text_size(px(12.));
+        .text_size(crate::scale::tpx(12.));
     let btn =
         |cx: &mut Context<Backplane>, name: String, id: usize, active: bool, enabled: bool| {
             let enabled = enabled && !s.sending && !s.down;
@@ -509,7 +509,7 @@ pub fn toolbar(
                     c(if active { "accent" } else { "text" })
                 })
                 .when(id <= 4 || matches!(id, 12 | 13), |d| {
-                    d.text_size(px(16.)).w(px(32.)).flex().justify_center()
+                    d.text_size(px(16.)).w(px(32.)).flex().justify_center() // a mark in a fixed box
                 })
                 .child(icon.to_owned())
                 .when(!enabled, |d| d.opacity(0.45))
@@ -730,7 +730,7 @@ pub fn toolbar(
         .flex_none()
         .bg(c("panel"))
         .text_color(c("text"))
-        .text_size(px(12.))
+        .text_size(crate::scale::tpx(12.))
         .child(row)
         .children(preview)
         .child(

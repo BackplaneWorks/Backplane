@@ -214,17 +214,24 @@ pub(crate) const RAIL_TOOL_ROOM: f32 = 116.;
 fn rail_tools_only(groups: &[&str]) -> bool { !groups.is_empty() && groups.iter().all(|g| *g == "tools") }
 /// A badge's colour token: the hub's tone when it is one of the theme's, else dim.
 fn rail_badge_tone(tone: &str) -> &'static str { match tone { "accent" => "accent", "bad" => "bad", "warn" => "warn", "ok" => "ok", _ => "dim" } }
+/// Where a rail badge of `chars` characters starts and its scale at the text size `s`. It sits at the icon's top right corner (the icon is
+/// the row's middle 18 px at every text size, 3 px down): beside it, not over its strokes. The rail's width does not grow with the text, so
+/// the badge stops growing where two digits still end inside the rail, and a longer count moves left over the icon rather than out of the window.
+fn rail_badge_fit(chars: usize, s: f32) -> (f32, f32) {
+    let k = s.min(1.2);
+    let w = chars as f32 * 9. * k * 0.62 + 6. * k + 2.;
+    (45f32.min(crate::screens::viewer::RAIL_W - 4. - w), k)
+}
 /// A rail row's live signal at the icon's top right: a count in a small box, or a dot when the hub sends no text. Tone is never the only
 /// cue: an error's box is filled, a warning's is an outline, a plain count's is tinted, so they differ in greyscale too.
 fn rail_badge(light: bool, text: &str, tone: &str) -> Div {
     let tone = rail_badge_tone(tone);
     let ink = theme::color(light, tone);
-    // at the icon's top right corner (the icon is the row's middle 18 px, 3 px down): beside it, never over its strokes, and a count of
-    // two digits still ends 8 px inside the rail's edge
-    let at = div().absolute().top(px(0.)).left(crate::scale::tpx(45.));
-    if text.is_empty() { return at.size(crate::scale::tpx(6.)).bg(ink); }
-    let at = at.h(crate::scale::tpx(13.)).min_w(crate::scale::tpx(13.)).px(crate::scale::tpx(3.)).flex().items_center().justify_center()
-        .border_1().border_color(ink).text_size(crate::scale::tpx(9.)).line_height(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD);
+    let (left, k) = rail_badge_fit(text.chars().count(), crate::scale::s());
+    let at = div().absolute().top(px(0.)).left(px(left));
+    if text.is_empty() { return at.size(px(6. * k)).bg(ink); }
+    let at = at.h(px(13. * k)).min_w(px(13. * k)).px(px(3. * k)).flex().items_center().justify_center()
+        .border_1().border_color(ink).text_size(px(9. * k)).line_height(px(11. * k)).font_weight(FontWeight::BOLD);
     match tone {
         "bad" => at.bg(ink).text_color(theme::color(light, "bg")),
         "warn" => at.bg(theme::color(light, "panel")).text_color(ink),
@@ -388,7 +395,9 @@ fn run_row(e: &Value) -> bool { e["run"].as_str().is_some_and(|r| !r.is_empty())
         for t in ["info", "", "tool"] { assert!(!super::act_whole(t), "{t}") }
     }
 }
-// Fit all labels to the 72 px rail, less the separator and reserved selection stripe.
+/// The widest a rail label is drawn: the 72 px rail less its separator, the selection stripe and 2 px of air on each side.
+const RAIL_LABEL_W: f32 = 65.;
+// Fit all labels to that width.
 fn rail_label_fit(target: f32, fits: impl Fn(f32) -> bool) -> (f32, bool) {
     const FLOOR: f32 = 9.5;
     let target = target.max(FLOOR);
@@ -418,7 +427,7 @@ impl RailLabels {
             self.fit = rail_label_fit(target, |size| labels.iter().all(|label| {
                 let run = TextRun { len: label.len(), font: font.clone(), color: Hsla::default(),
                     background_color: None, underline: None, strikethrough: None };
-                window.text_system().shape_line(SharedString::from(label.clone()), px(size), &[run], None).width <= px(69.)
+                window.text_system().shape_line(SharedString::from(label.clone()), px(size), &[run], None).width <= px(RAIL_LABEL_W)
             }));
             self.labels = labels.to_vec();
             self.font = family.to_owned();
@@ -462,6 +471,9 @@ pub(crate) fn bubble_frame(wide: bool) -> Div {
     let frame = if wide { bubble_column() } else { div().min_w_0().max_w_full() };
     frame.px_3().py_2().border_1()
 }
+
+/// "In reply to: <first line>" over a person's reply: one line, cut at the bubble's edge.
+pub(crate) fn bubble_quote() -> Div { div().mb_1().max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis() }
 
 pub(crate) fn bubble_footer() -> Div { div().min_w_0().flex().flex_wrap().justify_end().items_center() }
 fn message_actions() -> Div { action_row().max_w_full().whitespace_nowrap().gap_2() }
@@ -781,18 +793,18 @@ impl Backplane {
                 } else {
                     flex_label().when(unread, |d| d.text_color(c("queued"))).child(crate::i18n::trs(&stamp)).into_any_element()
                 };
-                let stamp_row = bubble_footer().gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint")).children(restore).children(spoken).child(tools).child(status_el);
+                let stamp_row = bubble_footer().id(SharedString::from(format!("bubble-foot-{}", string(e, "id")))).gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint")).children(restore).children(spoken).child(tools).child(status_el);
                 let body = div().w_full().min_w_0().when(unread || is_queued, |d| d.opacity(0.75)).child(body);
                 let reply_to = e["replyTo"].is_object().then(|| {
                     let (target, quote) = (string(&e["replyTo"], "id"), string(&e["replyTo"], "quote"));
-                    div().id(SharedString::from(format!("rt-{id}"))).mb_1().max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
+                    bubble_quote().id(SharedString::from(format!("rt-{id}"))).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
                         .child(tf("gpui.b.in.reply.to", &[("quote", quote.into())])).on_click(cx.listener(move |this, _, _, cx| { this.timeline_goto(&target); cx.notify(); }))
                 });
                 let border_col = if is_failed { c("bad") } else { c("line") };
                 let row = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().group(group);
                 // A text that may wrap sits in block layout like a reply's (a shrink-to-fit flex bubble measured it at one width and painted it at another);
                 // a message of short lines keeps the snug flex bubble.
-                let bubble = bubble_frame(wide).bg(c("raise")).border_color(border_col).children(reply_to).child(body)
+                let bubble = bubble_frame(wide).id(SharedString::from(format!("bubble-{id}"))).bg(c("raise")).border_color(border_col).children(reply_to).child(body)
                     .children(atts.into_iter().map(|a| div().mt_1().child(a))).child(div().mt_1().child(stamp_row));
                 if wide {
                     row.child(bubble).children(confirm.map(|k| bubble_column().mt_1().child(k))).into_any_element()
@@ -1248,7 +1260,8 @@ impl Backplane {
         }
         let mut ctl: Vec<CtlEntry> = Vec::new();
         let panes = self.side_panes();
-        let mut stack = div().flex_1().min_h_0().flex().flex_col();
+        // a window too short for every open pane at this text size: the stack scrolls, no pane is drawn over what is under the sidebar's list
+        let mut stack = div().id("side-stack").flex_1().min_h_0().flex().flex_col().overflow_y_scroll();
         // the open pane over the one being drawn: the divider on a header's top edge is between those two
         let mut above: Option<String> = None;
         for (i, p) in panes.iter().enumerate() {
@@ -1263,7 +1276,7 @@ impl Backplane {
             }
             above = Some(p.id.clone());
             // the open panes share the height left by the headers in proportion to their sizes
-            let mut st = StyleRefinement::default().min_h(px(crate::screens::sidetabs::PANE_LEAST.min(40.)));
+            let mut st = StyleRefinement::default().min_h(crate::scale::tpx(crate::screens::sidetabs::PANE_LEAST.min(40.)));
             st.flex_grow = Some(p.size.max(1.));
             st.flex_shrink = Some(1.);
             st.flex_basis = Some(relative(0.).into());
@@ -1575,6 +1588,8 @@ impl Render for Backplane {
         // the viewer in its own window (screens/detach.rs): none here, the thread takes the room
         let pane_up = crate::screens::viewer::is_open(thread) && !crate::screens::projects::page_foreign(&self.data, self.project_page.as_deref(), &self.selected) && !self.screens.detach.out();
         let (win_w, viewer_open) = (f32::from(window.viewport_size().width), pane_up);
+        // a window too narrow for the top bar's words at this text size: Improvements is its icon, Jump gives up its width
+        let compact = win_w < 760. * crate::scale::s();
         if crate::screens::viewer::fit(win_w, self.local.sidebar_px as f32, self.sidebar_open, false, viewer_open).0 { self.screens.side_force = false; } // room again: "anyway" is over
         let (side_shown, thread_least, pane_least, share) = crate::screens::viewer::fit(win_w, self.local.sidebar_px as f32, self.sidebar_open, self.screens.side_force, viewer_open);
         // the embedded editor at full size: the sidebar folds and the thread gives all its room (screens/viewer.rs pane)
@@ -1669,7 +1684,7 @@ impl Render for Backplane {
             // a source's rows sit under its name (the hub groups them; rows without one draw as before); the name is drawn in its first row's box,
             // so the list keeps one child per row and scroll_to_item(popup_ix) lands on the highlighted row
             let g = skill.get("group").and_then(Value::as_str).unwrap_or("").to_string();
-            let head = (!g.is_empty() && g != group).then(|| div().px_3().pt_1().text_xs().text_color(c("dim")).child(trs(&g)));
+            let head = (!g.is_empty() && g != group).then(|| div().px_3().pt_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs(&g)));
             group = g;
             let word = skill.get("word").or_else(|| skill.get("name")).and_then(Value::as_str).unwrap_or("").to_string();
             let label = skill.get("label").and_then(Value::as_str).unwrap_or(&word).to_string();
@@ -1835,7 +1850,7 @@ impl Render for Backplane {
             }
             if let Some((text, tone)) = row.badge.filter(|_| !disabled) {
                 let text = text.to_owned();
-                button = button.child(rail_badge(light, &text, tone).when(tools_only, |d| d.top(crate::scale::tpx(2.)).left(crate::scale::tpx(20.))).when(art::rects_on(), |d| d.child(art::probe_rect(format!("rail-badge:{id}:{text}")))));
+                button = button.child(rail_badge(light, &text, tone).when(tools_only, |d| d.top(px(2.)).left(px(20.))).when(art::rects_on(), |d| d.child(art::probe_rect(format!("rail-badge:{id}:{text}")))));
             }
             if disabled {
                 button = button.tooltip(crate::keys::tip_left_of(&crate::i18n::tr(row.why), light, at.clone()));
@@ -2141,11 +2156,13 @@ impl Render for Backplane {
                 .child(div().relative().min_w_0().flex().items_center().gap_3().child(crate::screens::head::measure(cx, self.screens.head.right.clone()))
                     // the crew: Bub and the switcher (screens/crewbar.rs), first in the group so the command bar gives up room before it does
                     .children(top_crew)
-                    /* i18n-ok: ui: ids (tips go through keys::tip, words through trs) */ .child(with_rect(div().id("palette-bar").cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.palette_open(cx))).tooltip(crate::keys::tip("Jump or run a command", &crate::keys::hint(&self.local, "palette"), light)), || "ui:Jump or run a command".to_string()).w(crate::scale::tpx(320.)).min_w(px(120.)).flex_shrink().overflow_hidden().px_2().flex().items_center().gap_2().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(ic(light, "chevron-right", 13., "faint")).child(trs("Jump or run a command"))
+                    /* i18n-ok: ui: ids (tips go through keys::tip, words through trs) */ .child(with_rect(div().id("palette-bar").cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.palette_open(cx))).tooltip(crate::keys::tip("Jump or run a command", &crate::keys::hint(&self.local, "palette"), light)), || "ui:Jump or run a command".to_string()).w(crate::scale::tpx(if compact { 160. } else { 320. })).min_w(px(if compact { 32. } else { 120. })).flex_shrink().overflow_hidden().px_2().flex().items_center().gap_2().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("faint")).child(div().flex_none().child(ic(light, "chevron-right", 13., "faint"))).child(icon_label().child(trs("Jump or run a command")))
                         // held Ctrl: its key at the end of the bar (0.14's "Ctrl K"), in room the bar always has
                         .when(self.screens.held == crate::keys::Held::Threads, |d| d.child(div().flex_1()).child(div().flex().gap(px(2.)).children(crate::keys::caps(&crate::keys::hint(&self.local, "palette")).iter().map(|k| crate::screens::hints::cap(light, k, false))))))
                     .children(crate::screens::focus::top_button(self, cx, light))
-                    .child(with_rect(div().id("improvements-btn"), || "ui:Improvements".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| crate::screens::improvements::toggle(this, cx))).px_2().flex().items_center().gap_2().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(ic(light, "message-square", 15., "dim")).child(trs("Improvements")))
+                    .child(with_rect(div().id("improvements-btn"), || "ui:Improvements".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| crate::screens::improvements::toggle(this, cx))).px_2().flex().items_center().gap_2().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).flex_none().child(ic(light, "message-square", 15., "dim"))
+                        // a window with no room for the word: the icon, its word in the tip
+                        .map(|d| if compact { d.py(px(3.)).tooltip(crate::keys::tip("Improvements", "", light)) } else { d.child(trs("Improvements")) }))
                     .child(with_rect(div().id("gear"), || "ui:Settings".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.open_settings(cx); })).child(ic(light, "settings", 15., "dim")))))
             .children(if kscreen || sc_full { None } else { crate::screens::strip::view(light, &self.data) })
             .child(div().flex_1().min_h_0().flex()
@@ -2510,12 +2527,23 @@ fn emit_rail_inventory_if_changed(started: std::time::Instant, data: &Value, can
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_rail_badge_ends_inside_the_rail_at_every_text_size() {
+        for pct in crate::local::text_sizes() {
+            for n in 0..=3 {
+                let (left, k) = super::rail_badge_fit(n, pct as f32 / 100.);
+                let w = if n == 0 { 6. * k } else { (n as f32 * 9. * k * 0.6 + 6. * k + 2.).max(13. * k) }; // the mono font's advance
+                assert!(left + w <= crate::screens::viewer::RAIL_W - 2. && left >= 28., "{n} characters at {pct}%: {left} + {w}");
+                if n < 3 { assert_eq!(left, 45., "beside the icon"); }
+            }
+        }
+    }
+    #[test]
     fn translated_rail_labels_fit_as_a_group_at_both_text_scales() {
         // Fixed test font advances in em, independent of the machine's font installation.
         for (label, advance) in [("Simulation", 0.5_f32), ("Esquemático", 0.55), ("シミュレーション", 1.)] {
             let em = label.chars().count() as f32 * advance;
             for target in [11., 13.75] {
-                let fits = |size| em * size <= 69.;
+                let fits = |size| em * size <= super::RAIL_LABEL_W;
                 let (size, ellipsis) = super::rail_label_fit(target, fits);
                 assert!((9.5..=target).contains(&size));
                 assert_eq!(ellipsis, !fits(9.5));
@@ -3587,8 +3615,11 @@ mod text_bounds {
 
     // Like TextLayout, report the entire line for intrinsic sizes and wrap only at a
     // definite width. Fixed advances keep these tests independent of platform fonts.
-    fn text(name: &str, value: &str) -> TestLayoutNode {
+    fn text(name: &str, value: &str) -> TestLayoutNode { sized_text(name, value, 13.) }
+    /// `text` at a font size: a 7 px advance and an 18 px line at 13 px, in proportion at another.
+    fn sized_text(name: &str, value: &str, font: f32) -> TestLayoutNode {
         let chars = value.chars().count() as f32;
+        let (adv, line) = (7. * font / 13., 18. * font / 13.);
         TestLayoutNode::Leaf {
             tag: Some(name.into()), style: Style::default(),
             measure: Box::new(move |known, available| {
@@ -3596,10 +3627,21 @@ mod text_bounds {
                     AvailableSpace::Definite(w) => Some(w),
                     _ => None,
                 });
-                let columns = width.map_or(chars, |w| (f32::from(w) / 7.).floor().max(1.));
-                size(width.unwrap_or(px(chars * 7.)).min(px(chars * 7.)), px((chars / columns).ceil() * 18.))
+                let columns = width.map_or(chars, |w| (f32::from(w) / adv).floor().max(1.));
+                size(width.unwrap_or(px(chars * adv)).min(px(chars * adv)), px((chars / columns).ceil() * line))
             }),
         }
+    }
+
+    /// One line that ends in an ellipsis, as TextLayout measures it: whole for an intrinsic size, cut at a definite width, one line tall in both.
+    fn cut_text(name: &str, value: &str, font: f32) -> TestLayoutNode {
+        let (whole, line) = (value.chars().count() as f32 * 7. * font / 13., 18. * font / 13.);
+        let mut style = Style::default();
+        style.min_size.width = px(0.).into();
+        TestLayoutNode::Leaf { tag: Some(name.into()), style, measure: Box::new(move |known, available| {
+            let width = known.width.or(match available.width { AvailableSpace::Definite(w) => Some(w), _ => None });
+            size(width.map_or(px(whole), |w| w.min(px(whole))), px(line))
+        }) }
     }
 
     fn check(root: TestLayoutNode, width: f32, parent: &str, children: &[&str], wrapped: &str) {
@@ -3637,6 +3679,58 @@ mod text_bounds {
                 }
             }
         }
+    }
+
+    /// A reply to a message ("In reply to: <first line>") with one short line: the bubble ends right under its footer, whatever the text size and the
+    /// column's width. Its one-line quote is wider than the bubble's 640 px, so the bubble's min-content width and its final width are the same 640 px:
+    /// Taffy's size cache answered the final height with the min-content one, where the footer's Copy, Reply, trash and time each had a row of their own.
+    #[test]
+    fn a_short_reply_hugs_its_content_at_every_text_size_and_width() {
+        let mut bad = Vec::new();
+        for pct in crate::local::text_sizes() {
+            let k = pct as f32 / 100.;
+            for width in [210., 283., 360., 480., 640., 641., 740., 898., 1280., 3840.] {
+                for quote in ["ok", "Here is every change made to the board in this session and how far along each one of them is today:", &"q".repeat(900)] {
+                    for body in ["which of these still waits for a decision?", "ok", "a\nb"] {
+                        let line = |tag: &str, s: &str, n: f32| sized_text(tag, s, n * k);
+                        let actions = node("tools", message_actions(), ["Copy", "Reply", "x"].into_iter()
+                            .map(|l| node(l, div().px_1(), vec![line(&format!("{l}-t"), l, 11.)])).collect());
+                        let footer = node("footer", bubble_footer().gap_3(), vec![
+                            node("restore", flex_label().px_1(), vec![line("restore-t", "Restore to before this", 11.)]), actions,
+                            node("status", flex_label(), vec![line("time", "00:38", 11.)])]);
+                        let label = cut_text("quote-t", quote, 11. * k);
+                        let bubble = node("bubble", bubble_frame(false), vec![
+                            node("quote", bubble_quote(), vec![label]),
+                            node("body", div().w_full().min_w_0(), vec![line("body-t", body, 13.)]),
+                            node("foot", div().mt_1(), vec![footer])]);
+                        let row = node("row", div().w_full().py_2(), vec![node("column", snug_bubble_column(), vec![bubble])]);
+                        let list = node("center", timeline_center_shell(), vec![node("shell", timeline_row_shell(false, true), vec![row])]);
+                        let (_, l) = compute_test_layout(list, size(px(width).into(), AvailableSpace::MinContent), px(16.));
+                        let (b, foot) = (l["bubble"].bounds, l["footer"].bounds);
+                        let last = ["restore", "tools", "status"].iter().map(|n| l[*n].bounds.bottom()).max().unwrap();
+                        let void = b.bottom() - last - px(9.);   // py_2 and the border
+                        if void > px(1.) || foot.bottom() > b.bottom() || b.left() < px(0.) || b.right() > px(width) {
+                            bad.push(format!("{pct}% at {width} px, quote of {}: {void:?} empty under the footer, bubble {b:?}", quote.len()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{} of the cases, first:\n{}", bad.len(), bad[..bad.len().min(12)].join("\n"));
+    }
+
+    /// The other half of the size cache's patch: a paragraph wider than its column's cap was given its one-line height, measured at its natural
+    /// width, and ran out under the row.
+    #[test]
+    fn a_paragraph_in_a_capped_column_is_as_tall_as_its_lines() {
+        for wrap in [false, true] { for n in [20, 60, 200] {
+            let row = if wrap { div().w_full().flex().flex_wrap() } else { div().w_full().flex() };
+            let column = node("column", div().flex().flex_col().items_end().max_w(px(200.)), vec![text("words", &"w".repeat(n))]);
+            let (_, l) = compute_test_layout(node("row", row.items_center(), vec![column]), size(px(640.).into(), AvailableSpace::MinContent), px(16.));
+            let lines = (n as f32 / (200f32 / 7.).floor()).ceil();
+            assert_eq!(l["words"].bounds.size.height, px(lines * 18.), "{n} letters, wrap {wrap}");
+            assert!(l["row"].bounds.size.height >= px(lines * 18.), "{n} letters, wrap {wrap}: the row is {:?}", l["row"].bounds.size.height);
+        } }
     }
 
     #[test]

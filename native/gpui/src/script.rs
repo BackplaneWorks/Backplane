@@ -869,7 +869,10 @@ impl Backplane {
                 self.m("viewer_window", json!({"step": a})); cx.notify(); self.begin(format!("viewer_window:{a}"), Goal::Frame, cx);
             }
             /* i18n-ok: scripted e2e input and its metrics, not drawn */ Step::Escape => { self.win_op = Some("escape"); cx.notify(); self.begin("escape".into(), Goal::Frame, cx); }
-            /* i18n-ok: scripted e2e input and its metrics, not drawn */ Step::Audit(name) => { let frame: Value = serde_json::from_str(&gpui::audit::take()).unwrap_or(Value::Null); self.m("audit", json!({"name": name, "text_pct": self.local.text_pct, "frame": frame})); self.pump(cx); }
+            /* i18n-ok: scripted e2e input and its metrics, not drawn */ Step::Audit(name) => { let frame: Value = serde_json::from_str(&gpui::audit::take()).unwrap_or(Value::Null); let mut m = json!({"name": name, "text_pct": self.local.text_pct, "frame": frame});
+                // BACKPLANE_GPUI_PICTURES=1: with the hub's picture the screen drew (matrix.py --pictures: the merge gate's fixture, screens/size_matrix.rs)
+                if std::env::var_os("BACKPLANE_GPUI_PICTURES").is_some() { m["data"] = self.data.clone(); }
+                self.m("audit", m); self.pump(cx); }
             Step::Mark(name) => { self.m("mark", json!({"name": name})); self.pump(cx); }
             Step::Shot { name, settle, timeout_ms } => {
                 let dir = std::env::var_os("BACKPLANE_GPUI_SHOT_DIR").map(std::path::PathBuf::from).filter(|p| !p.as_os_str().is_empty());

@@ -527,7 +527,7 @@ fn table(cx: &mut Context<Backplane>, light: bool, d: &Doc) -> AnyElement {
     let data = cache.data.clone();
     let ord = cache.ord.clone();
     let sort = d.csv_sort;
-    let mut head = div().flex().h(px(28.)).bg(c("panel")).border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(12.)).child(div().w(px(52.)).flex_none().text_color(c("faint")).px_2().child("#"));
+    let mut head = div().flex().h(px(28.)).bg(c("panel")).border_b_1().border_color(c("rule")).text_size(crate::scale::tpx(12.)).child(div().w(crate::scale::tpx(52.)).flex_none().text_color(c("faint")).px_2().child("#"));
     for k in 0..cols {
         let on = sort.map_or(false, |s| s.0 == k);
         let arrow = match sort { Some((s, true)) if s == k => "▼", Some((s, false)) if s == k => "▲", _ => "↕" };
@@ -544,7 +544,7 @@ fn table(cx: &mut Context<Backplane>, light: bool, d: &Doc) -> AnyElement {
         range.map(|i| {
             let r = &data2[ord2[i]];
             let mut row = div().flex().h(px(26.)).border_b_1().border_color(gpui::Hsla::from(c("line")).opacity(0.6)).text_size(crate::scale::tpx(12.)).when(i % 2 == 1, |d| d.bg(gpui::Hsla::from(c("text")).opacity(0.025)))
-                .child(div().w(px(52.)).flex_none().px_2().text_color(c("faint")).font_family(crate::art::MONO).child((ord2[i] + 2).to_string()));
+                .child(div().w(crate::scale::tpx(52.)).flex_none().px_2().text_color(c("faint")).font_family(crate::art::MONO).child((ord2[i] + 2).to_string()));
             for k in 0..cols {
                 let cell = r.get(k).cloned().unwrap_or_default();
                 let num = value_of(&cell).is_some();
@@ -553,7 +553,7 @@ fn table(cx: &mut Context<Backplane>, light: bool, d: &Doc) -> AnyElement {
             row
         }).collect::<Vec<_>>()
     }).track_scroll(d.csv.clone()).flex_1().min_h_0();
-    let total: f32 = 52. + widths.iter().sum::<f32>();
+    let total: f32 = f32::from(crate::scale::tpx(52.)) + widths.iter().sum::<f32>();
     div().size_full().flex().flex_col()
         .child(div().flex().items_center().gap_3().px_3().h(px(28.)).border_b_1().border_color(c("line")).text_size(crate::scale::tpx(12.))
             .child(tf("gpui.b.files.csv.rows", &[("n", n.into()), ("cols", cols.into())]))
@@ -615,9 +615,9 @@ fn diff_view(light: bool, d: &Doc, cx: &mut Context<Backplane>) -> AnyElement {
         if k == 3 { col = col.child(div().h(px(18.)).px_3().bg(c("panel")).text_color(c("faint")).child("⋯")); continue }
         let bg = match k { 1 => c("add-bg"), 2 => c("del-bg"), _ => c("view") };
         col = col.child(div().flex().bg(bg).min_h(px(19.))
-            .child(div().w(px(44.)).flex_none().text_color(c("faint")).px_1().child(if o > 0 { o.to_string() } else { String::new() }))
-            .child(div().w(px(44.)).flex_none().text_color(c("faint")).px_1().child(if n > 0 { n.to_string() } else { String::new() }))
-            .child(div().w(px(16.)).flex_none().text_color(c(match k { 1 => "ok", 2 => "bad", _ => "faint" })).child(match k { 1 => "+", 2 => "−", _ => " " }))
+            .child(div().w(crate::scale::tpx(44.)).flex_none().text_color(c("faint")).px_1().child(if o > 0 { o.to_string() } else { String::new() }))
+            .child(div().w(crate::scale::tpx(44.)).flex_none().text_color(c("faint")).px_1().child(if n > 0 { n.to_string() } else { String::new() }))
+            .child(div().w(crate::scale::tpx(16.)).flex_none().text_color(c(match k { 1 => "ok", 2 => "bad", _ => "faint" })).child(match k { 1 => "+", 2 => "−", _ => " " }))
             .child(div().flex_none().whitespace_nowrap().child(t.clone())));
     }
     drop(cache_guard);

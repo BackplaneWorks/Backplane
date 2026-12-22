@@ -93,7 +93,7 @@ pub fn set_open(this: &mut Backplane, slot: usize, on: bool, window: Option<&mut
     this.screens.pv(slot).sheets_open = on;
     if !on { cx.notify(); return }
     if ui(this, slot).find.is_none() {
-        let f = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        let f = cx.new(|cx| Composer::one_row(cx, "AskInput"));
         // (popup_open: Up and Down move the highlighted row instead of the caret)
         f.update(cx, |i, _| { i.set_placeholder(&trs("Find a sheet")); i.popup_open = true; });
         // (only a change of the search draws the menu again: the field's caret is its own)

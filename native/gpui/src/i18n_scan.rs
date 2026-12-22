@@ -23,7 +23,7 @@ fn texty(s: &str) -> bool {
 fn fine(line: &str, start: usize, end: usize) -> bool {
     let before = line[..start].trim_end(); let after = line.get(end + 1..).unwrap_or("").trim_start();
     if ["tr(", "trs(", "t(", "tf(", "tr(&format!(", "trs(&format!(", "trs(&", "tr(&"].iter().any(|t| before.ends_with(t)) { return true }
-    if ["keys::tip(", "==", "!=", "contains(", "starts_with(", "ends_with(", ".id(", "eprintln!(", "println!(", "write!(f,", "assert!(", "assert_eq!(", "panic!(", "expect(", "var_os(", "var(", "debug_assert!(", "log::info!(", "log::warn!(", "log::error!(", "log::debug!(", "unreachable!(", "unimplemented!(", "strip_prefix(", "strip_suffix(", "split(", "find(", "rsplit(", "split_once(", "trim_start_matches(", "trim_end_matches(", "replace(", "SharedString::from(", "Some(", "Composer::with_context(cx,"].iter().any(|t| before.ends_with(t)) { return true }
+    if ["keys::tip(", "==", "!=", "contains(", "starts_with(", "ends_with(", ".id(", "eprintln!(", "println!(", "write!(f,", "assert!(", "assert_eq!(", "panic!(", "expect(", "var_os(", "var(", "debug_assert!(", "log::info!(", "log::warn!(", "log::error!(", "log::debug!(", "unreachable!(", "unimplemented!(", "strip_prefix(", "strip_suffix(", "split(", "find(", "rsplit(", "split_once(", "trim_start_matches(", "trim_end_matches(", "replace(", "SharedString::from(", "Some(", "Composer::with_context(cx,", "Composer::one_row(cx,"].iter().any(|t| before.ends_with(t)) { return true }
     if after.starts_with("=>") || after.starts_with("| \"") { return true }
     if line.contains("GPUI_LOG") || line.contains("i18n-ok") { return true }
     false

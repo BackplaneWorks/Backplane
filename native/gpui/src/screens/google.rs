@@ -156,7 +156,7 @@ pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
     if !attempt.is_empty() && !url.is_empty() && g.opened != attempt && g.want_open && busy(&v) { g.opened = attempt.clone(); g.want_open = false; cx.open_url(&url); }
     if !busy(&v) { stop_listener(g); }
     if wants_paste(&v) && g.paste.is_none() {
-        let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+        let input = cx.new(|cx| Composer::one_row(cx, "AskInput"));
         input.update(cx, |i, _| { i.set_placeholder(&crate::i18n::trs("Paste the address the browser landed on")); i.masked = true; });
         cx.subscribe(&input, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { paste(this, cx) }).detach();
         this.screens.acct.google.paste = Some(input);
