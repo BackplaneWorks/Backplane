@@ -957,19 +957,12 @@ fn fillable(z: &Value) -> bool { matches!(z["type"].as_str().unwrap_or(""), "ZT_
 fn pour_layer(layer: &Value) -> bool {
     layer.as_str().is_some_and(|l| l.ends_with("_Cu") || matches!(l, "BL_Edge_Cuts" | "BL_Margin"))
 }
-/// A Field wraps BoardText, while a graphic such as ${REFERENCE} stores
-/// its layer directly. Check both before and after layer or visibility edits.
-fn has_pour_text(fp: &Value) -> bool {
-    [&fp["reference_field"], &fp["value_field"]].into_iter()
-        .chain(fp["definition"]["items"].as_array().into_iter().flatten())
-        .any(|item| pour_layer(&item["text"]["layer"]) || pour_layer(&item["layer"]))
-}
 /// Board geometry that can change a pour, including cutouts in the board edge.
 fn affects_pours(kind: &str, raw: &Value) -> bool {
     match kind {
         "track" | "arc" | "via" | "footprint" | "zone" => true,
-        "shape" | "text" => pour_layer(&raw["layer"]),
-        _ => false,
+        // Includes raw graphics such as BoardTextBox that have no row kind.
+        _ => pour_layer(&raw["layer"]),
     }
 }
 /// The item an update sends: zones without their fills (KiCad refills), a footprint or symbol without its body unless that changed.
@@ -2335,6 +2328,9 @@ impl Run<'_> {
         }
         self.begin_update().await?;
         if kind == "footprint" {
+            // A footprint's fields can appear anywhere on the board through
+            // substitutions such as ${R1:VALUE}, including on other footprints.
+            self.refill_all = true;
             for (raw, _, _) in &items { self.replaced.insert(text3(&raw["reference_field"]).to_string()); }
         }
         let n = items.len(); let mut by: Vec<(Value, Vec<Value>)> = vec![];
@@ -2540,9 +2536,7 @@ impl Run<'_> {
                     let mut ups = vec![];
                     let mut field_rows = vec![];
                     for (mut raw, sheet) in picked {
-                        let on_copper = self.board && has_pour_text(&raw);
                         let res = attrs::apply_field_op(&kind, &mut raw, &fop)?;
-                        if on_copper || (self.board && has_pour_text(&raw)) { self.refill_all = true }
                         if kind == "symbol" {
                             let r = text2(&raw["reference_field"]).to_string();
                             self.planned.remove(&r);
@@ -2650,7 +2644,7 @@ impl Run<'_> {
                     return Err("a symbol's library symbol (raw definition, its library id) is not changed by set: KiCad's update of a placed symbol keeps it. Delete the symbol and add the other one (add {symbol: {lib, ref, at}}), then join its pins again".into()) }
                 let mut ups = vec![];
                 let swap = if kind == "footprint" { with.remove("footprint") } else { None };
-                if let Some(lib) = &swap { let lib = lib.as_str().ok_or("footprint is Library:Footprint")?.to_string(); self.settle(i).await?; self.refill_all = true;
+                if let Some(lib) = &swap { let lib = lib.as_str().ok_or("footprint is Library:Footprint")?.to_string(); self.settle(i).await?;
                     let mut done = vec![]; for (raw, sheet) in &picked { self.added.push(text3(&raw["reference_field"]).to_string()); done.push((self.swap(raw, &lib).await?, sheet.clone())) }
                     if with.is_empty() { let mut pads: Vec<Value> = done.iter().flat_map(|(f, _)| pad_rows(f)).map(|mut p| { if let Some(o) = p.as_object_mut() { o.remove("id"); o.remove("pin"); } p }).collect();
                         let n = done.len(); self.update_body("footprint", done).await?;
@@ -2666,18 +2660,12 @@ impl Run<'_> {
                     let mut w = with.clone();
                     if let Some((dx, dy)) = op.get("by").map(|b| pair(b).ok_or("by is [dx, dy] in mm")).transpose()? { let at = row(&kind, &raw, false); let k = if at.get("at").is_some() { "at" } else { return Err(format!("a {kind} moves with set: from/to")) };
                         let (x, y) = pair(&at[k]).unwrap_or((0.0, 0.0)); w.insert("at".into(), json!([x + dx, y + dy])); }
-                    // A successful explicit fill covers only earlier edits. Check both
-                    // layers when moving graphics to or from copper. Zone updates
-                    // schedule their own fills in update().
-                    let field_only = kind == "footprint" && !w.keys().any(|k| matches!(k.as_str(), "at" | "rot" | "raw"));
-                    let affects_fill = |raw: &Value| match kind.as_str() {
-                        "footprint" if field_only => has_pour_text(raw),
-                        "zone" => false,
-                        _ => affects_pours(&kind, raw),
-                    };
-                    let affected_before = self.board && affects_fill(&raw);
+                    // Check both layers for graphics moved to or from copper.
+                    // update() handles footprints and zones for all selectors.
+                    let geometry = self.board && !matches!(kind.as_str(), "zone" | "footprint");
+                    let affected_before = geometry && affects_pours(&kind, &raw);
                     let body = apply(&kind, &mut raw, &Value::Object(w))?;
-                    if affected_before || (self.board && affects_fill(&raw)) { self.refill_all = true }
+                    if affected_before || (geometry && affects_pours(&kind, &raw)) { self.refill_all = true }
                     if kind == "symbol" { let r = text2(&raw["reference_field"]).to_string(); self.planned.remove(&r); if (v == "move" || with.contains_key("at") || with.contains_key("rot")) && !self.added.contains(&r) { self.added.push(r.clone()) }
                         if let Some(x) = with.get("value").and_then(Value::as_str) { self.expect.push((r.clone(), "Value".into(), x.into())) }
                         if let Some(x) = with.get("footprint").and_then(Value::as_str) { self.expect.push((r.clone(), "Footprint".into(), x.into())) }
@@ -3077,7 +3065,7 @@ impl Run<'_> {
                     apply("footprint", &mut raw, &json!({"at": [x, y], "rot": nr}))?;
                     rows.push(json!({"ref": r, "at": [x, y], "rot": nr, "layer": layer_name(raw["layer"].as_str().unwrap_or("")), "pad": pad, "near": target, "distance": (d * 1000.0).round() / 1000.0})); ups.push((raw, Value::Null, false));
                 }
-                self.update("footprint", ups).await?; self.refill_all = true;
+                self.update("footprint", ups).await?;
                 let placed_total = rows.len();
                 if placed_total > CAP_ITEMS { rows.truncate(CAP_ITEMS); Ok(json!({"placed": rows, "placed_total": placed_total, "placed_truncated": placed_total - CAP_ITEMS})) } else { Ok(json!({"placed": rows})) }
             }
@@ -3187,6 +3175,8 @@ impl Run<'_> {
                 let tb = title_block_msg(&op["title_block"], &cur)?;
                 self.c.call(&format!("{C}SetTitleBlockInfo"), json!({"document": doc, "title_block": tb})).await?;
                 self.wrote = true;
+                // Board text on copper can expand ${TITLE}, ${REVISION}, etc.
+                self.refill_all |= self.board;
                 Ok(json!({"title_block": tb}))
             }
             "place_footprint" => {
@@ -3324,8 +3314,9 @@ impl Run<'_> {
                         }
                     } else if self.board && msg["dry_run"] != true && matches!(command,
                         "SetBoardDesignRules" | "SetBoardEnabledLayers" | "UpdateBoardStackup" | "SetCustomDesignRules"
-                        | "EditCustomRules" | "SetNetClasses" | "SetNetClassAssignments" | "SetTextVariables"
-                        | "FlipItems" | "PlaceFootprintFromLibrary" | "ImportNetlist" | "OptimizeTracks") {
+                        | "EditCustomRules" | "SetNetClasses" | "SetNetClassAssignments" | "SetTextVariables" | "SetTitleBlockInfo"
+                        | "SetCurrentVariant" | "SetVariantDescription" | "RenameVariant" | "DeleteVariant"
+                        | "FlipItems" | "PlaceFootprintFromLibrary" | "ImportNetlist" | "UpdateBoardFromSchematic" | "OptimizeTracks") {
                         self.refill_all = true;
                     }
                 }
@@ -3980,7 +3971,8 @@ mod tests {
                         }
                         let mut resistor = fp("R2", "10k", 3000000, 2000000);
                         resistor["definition"]["items"].as_array_mut().unwrap().push(json!({
-                            "@type":format!("{BT}BoardText"), "layer":"BL_F_Cu", "text":{"text":"${REFERENCE}"}
+                            "@type":format!("{BT}BoardText"), "layer":"BL_F_Cu",
+                            "text":{"text":"${REFERENCE} ${R1:VALUE} ${R1:MPN} ${TITLE}"}
                         }));
                         json!({"items": [fp("R1", "10k", 1000000, 2000000), resistor, cap]})
                     }
@@ -4482,6 +4474,28 @@ mod tests {
     #[test] fn dirty_pour_under_substituted_board_text_is_refilled() {
         check_neighboring_pours_after_refill(json!({"set":"R2","ref":"R123"}));
     }
+    #[test] fn indirect_copper_text_follows_other_footprints() {
+        // R1 has no copper text of its own. R2 uses R1's value and MPN on F.Cu.
+        for edit in [
+            json!({"set":"R1","value":"100k"}),
+            json!({"set":{"ref":"R1","field":"Value"},"text":"100k"}),
+            json!({"set":"R1","fields":{"MPN":"XYZ"}}),
+            json!({"set":"R1","ref":"R10"}),
+        ] { check_neighboring_pours_after_refill(edit); }
+    }
+    #[test] fn indirect_copper_text_follows_the_title_block() {
+        check_neighboring_pours_after_refill(json!({"title_block":{"title":"Power"}}));
+    }
+    #[test] fn indirect_copper_text_follows_raw_title_edits() {
+        check_neighboring_pours_after_refill(json!({"ipc":{"type":"SetTitleBlockInfo",
+            "message":{"document":"$doc","title_block":{"title":"Power"}}}}));
+    }
+    #[test] fn raw_copper_graphics_without_a_row_kind_also_affect_pours() {
+        let mut text = json!({"@type":format!("{BT}BoardTextBox"), "layer":"BL_F_Cu"});
+        assert!(affects_pours(kind_of(&text), &text));
+        text["layer"] = json!("BL_F_SilkS");
+        assert!(!affects_pours(kind_of(&text), &text));
+    }
     #[test] fn failed_mid_batch_refill_stops_before_ripup_and_save() {
         for op in [json!({"route":"GND","ripup":true}), json!({"refill":true})] {
             let f = fake(Some("RefillZones"));
@@ -4497,7 +4511,7 @@ mod tests {
 
     #[test] fn explicit_refill_consumes_only_the_pending_updates_it_covers() {
         let f = fake(None);
-        go(&f, json!({"ops":[{"refill":true}, {"set":"R1","value":"1k"},
+        go(&f, json!({"ops":[{"refill":true}, {"find":"footprint"},
             {"add":{"text":{"at":[1,2],"text":"A","layer":"F.SilkS"}}}]})).unwrap();
         assert_eq!(names(&f).iter().filter(|s| *s == "RefillZones").count(), 1);
 
@@ -5091,6 +5105,7 @@ mod tests {
         assert_eq!(out["saved"], "/p/b.kicad_sch");
         assert_eq!(sent(&f, "SetPageSettings")["page_settings"], json!({"page_size": "PS_A3", "orientation": "PO_PORTRAIT"}));
         assert_eq!(sent(&f, "SetTitleBlockInfo")["title_block"], json!({"title": "Sensor Board", "revision": "1.2", "company": "Old Co", "comment1": "Rev note"}));
+        assert!(sent(&f, "RefillZones").is_null(), "schematic title edits never refill board copper");
 
         // place_footprint places from library, commits the staged footprint before updating ref/value (P3-1), refills zones, and saves
         let f = fake(None);

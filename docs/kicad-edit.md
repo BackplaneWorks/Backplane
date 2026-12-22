@@ -167,8 +167,10 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   Bézier curves the router reserves a bounding area for clearance. Such bounds cannot establish connectivity.
   An unfilled outline protects other nets but
   cannot establish connectivity. Use `{refill: true}` for unfilled pours already present on the board.
-  Edits to copper, zones, board edges, Margin graphics, copper text (including footprint text substitutions)
-  or clearance rules schedule a refill. A zone change can affect overlapping pours, so the refill covers
+  Edits to copper, zones, board edges, Margin graphics or clearance rules schedule a refill.
+  Footprint and board title block edits also schedule a refill because copper text anywhere on
+  the board can reference their values through `${R1:VALUE}` or `${TITLE}`.
+  A zone change can affect overlapping pours, so the refill covers
   those too. Before routing, the harness commits earlier edits in the batch, runs any pending refill and
   reads the current islands. New traces or ripups schedule another refill before the next route or save.
   An A* search joins each net's unconnected groups on a grid a quarter of the track width or
