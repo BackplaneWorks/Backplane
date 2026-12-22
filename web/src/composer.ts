@@ -2,7 +2,7 @@ import { preparePostImage } from "./image-upload";
 import {matchesKey} from "./keybinds";
 import { discardImages, insertImage } from "./image-tokens";
 // Composer matching GPUI native-chat.png:
-// Tall bordered input box ("Ask anything: @bot, >thread, %project, #room, $skill, /btw"),
+// Tall bordered input box ("Ask anything: @bot, >thread, ~machine, %project, #room, $skill, /btw"),
 // slash-command popup (composer.complete), mentions popup, and bottom toolbar row
 // with model chip on the left and accent-blue Send / red Stop on the right.
 import { parsePauseNotice, renderPauseNotice } from "./budget-notice";
@@ -51,6 +51,8 @@ export interface Completion {
 }
 
 export interface MentionItem {
+  online?: boolean;
+  local?: boolean;
   sigil: string;
   id: string;
   label: string;
@@ -80,7 +82,7 @@ export interface ComposerCallbacks {
   onRunCommand: (text: string) => void;
   onInterrupt: () => void;
   onComplete?: (text: string, caret: number) => Promise<Completion>;
-  onQueryMentions: (q: string, kind?: string) => Promise<MentionItem[]>;
+  onQueryMentions: (q: string, kind?: string, before?: string) => Promise<MentionItem[]>;
   /** The hub's word about the draft's reference words (`mentions.resolve`): the box draws each as a pill. */
   onResolveSkills?: (text: string) => Promise<MessageRef[]>;
   onToggleVoice?: () => void;
@@ -284,7 +286,7 @@ export class ComposerView {
     this.textarea = document.createElement("textarea");
     this.textarea.className = "bp-composer-input";
     this.textarea.rows = 2;
-    this.textarea.placeholder = t("composer.placeholder", "Ask anything: @bot, >thread, %project, #room, $skill, /btw");
+    this.textarea.placeholder = t("composer.placeholder", "Ask anything: @bot, >thread, ~machine, %project, #room, $skill, /btw");
     this.textarea.setAttribute("data-testid", "composer-input");
     this.pills = new ComposerPills(this.textarea, { resolve: cb.onResolveSkills, removeImages: (ns) => this.removeImages(ns) });
 
@@ -532,7 +534,7 @@ export class ComposerView {
     });
 
     this.textarea.addEventListener("keydown", (e) => {
-      if (e.isComposing) return;
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape" && (this.mentionItems.length || findTriggerAtCaret(this.textarea.value, this.textarea.selectionStart))) {
         e.preventDefault();
         this.dismissPopup();
@@ -1293,7 +1295,7 @@ export class ComposerView {
 
   public refreshLocale(): void {
     this.renderModelChip();
-    this.textarea.placeholder = t("composer.placeholder", "Ask anything: @bot, >thread, %project, #room, $skill, /btw");
+    this.textarea.placeholder = t("composer.placeholder", "Ask anything: @bot, >thread, ~machine, %project, #room, $skill, /btw");
     this.attachBtn.title = t("web.composer.attach", "Attach file");
     this.attachBtn.setAttribute("aria-label", t("web.composer.attach", "Attach file"));
     this.voiceBtn.title = t("web.composer.voice", "Voice dictation");
@@ -1347,7 +1349,9 @@ export class ComposerView {
         && this.mentionItems[0]?.sigil === match.sigil;
       if (!sameToken) this.closePopup();
       const reqSeq = ++this.mentionReqSeq;
-      void this.cb.onQueryMentions(match.query, match.sigil).then((items) => {
+      const head = val.slice(0, match.start);
+      const before = (match.sigil === "%" || match.sigil === ">") && head.includes("~") ? head : undefined;
+      void this.cb.onQueryMentions(match.query, match.sigil, before).then((items) => {
         if (reqSeq !== this.mentionReqSeq) return;
         if (items.length > 0) {
           const selected = sameToken ? this.mentionItems[this.popupIdx]?.word : undefined;
@@ -1388,6 +1392,14 @@ export class ComposerView {
       desc.className = "bp-popup-desc";
       desc.textContent = item.detail || item.label;
       row.append(name, desc);
+      if (item.sigil === "~" && item.online !== undefined) {
+        row.classList.add("bp-machine-row");
+        const badge = document.createElement("span");
+        badge.className = "bp-machine-state" + (item.online ? " bp-ok" : "");
+        badge.textContent = item.local ? t("settings.threadenv.local", "Local") :
+          item.online ? t("enterprise.remote.online", "Online") : t("enterprise.remote.offline", "Offline");
+        row.append(badge);
+      }
       row.addEventListener("mousedown", (e) => {
         e.preventDefault();
         this.applyPopupChoice(idx);

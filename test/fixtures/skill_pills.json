@@ -99,6 +99,7 @@
   "words": [
     {"text": "", "want": []},
     {"text": "@ > % # & ~", "want": []},
+    {"text": "go,~lab.mac;%demo {~local}", "want": [[3, 11, "~lab.mac"], [12, 17, "%demo"], [19, 25, "~local"]]},
     {"text": "@bible-bot >backplane-chuddy %backplane-crosspost #100x-faster &antigravity/gemini-4-neon ~desk", "want": [[0, 10, "@bible-bot"], [11, 28, ">backplane-chuddy"], [29, 49, "%backplane-crosspost"], [50, 62, "#100x-faster"], [63, 89, "&antigravity/gemini-4-neon"], [90, 95, "~desk"]]},
     {"text": "ask @bub, then (>fix-perf-lag) and \"%rocket-lab\".", "want": [[4, 8, "@bub"], [16, 29, ">fix-perf-lag"], [36, 47, "%rocket-lab"]]},
     {"text": "use [&claude/opus] or &claude/claude-fable-5-2[1m]: both; &claude/opus-4.5.", "want": [[5, 17, "&claude/opus"], [22, 50, "&claude/claude-fable-5-2[1m]"], [58, 74, "&claude/opus-4.5"]]},

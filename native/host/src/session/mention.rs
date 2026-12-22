@@ -1,5 +1,5 @@
 //! The composer's reference popup, natively: a word typed with a sigil names something, `@bot` a bot, `>thread` a thread,
-//! `%project` a project, `#room` a group chat, `~machine` one of the owner's paired machines (after one, `%project` and `>thread` pick from that machine). The rows are computed from the hub's own state (no helper), ranked by how well the query matches, then the
+//! `%project` a project, `#room` a group chat, `~machine` this hub or one of the owner's paired machines (after one, `%project` and `>thread` pick from that machine). The rows are computed from the hub's own state (no helper), ranked by how well the query matches, then the
 //! same project, then recent work; at most 6. Choosing a row (action `skill`) replaces the word being typed with the row's word and a space.
 use crate::state::State;
 use serde_json::{json, Value};
@@ -23,28 +23,10 @@ static MODELS_VAL: std::sync::OnceLock<fn() -> std::sync::Arc<Value>> = std::syn
 pub fn set_models(f: fn() -> String) { let _ = MODELS.set(f); }
 pub fn set_models_value(f: fn() -> std::sync::Arc<Value>) { let _ = MODELS_VAL.set(f); }
 
-/// A paired machine as the composer offers it: its name, whether it answered last, and what its mirror holds (ids are `<link>~<id>`).
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct MachineRow { pub name: String, pub link: String, pub away: bool, pub projects: Vec<(String, String)>, pub threads: Vec<(String, String)> }
-static MACHINES: std::sync::LazyLock<std::sync::RwLock<std::sync::Arc<Vec<MachineRow>>>> =
-    std::sync::LazyLock::new(|| std::sync::RwLock::new(std::sync::Arc::new(Vec::new())));
-/// The paired machines, kept by the net lane (`bots::mesh::Bots::mesh_watch`): the popup and the chips read it, nothing else does.
-pub fn set_machines(v: Vec<MachineRow>) { *MACHINES.write().unwrap() = std::sync::Arc::new(v); }
-pub fn machines() -> Vec<MachineRow> { (**MACHINES.read().unwrap()).clone() }
-pub(crate) fn machines_arc() -> std::sync::Arc<Vec<MachineRow>> { std::sync::Arc::clone(&MACHINES.read().unwrap()) }
-/// The machine a sigil word `~name` names (a machine's name as a word)
-fn machine_of<'a>(ms: &'a [MachineRow], w: &str) -> Option<&'a MachineRow> {
-    let rest = w.strip_prefix('~')?; let r = slug(rest);
-    if r.is_empty() { return None }
-    ms.iter().find(|m| slug(&m.name) == r)
-}
-/// The machine named by a `~machine` word earlier in `head` (before the word being typed), the nearest one: what `%` and `>` then pick from.
-fn machine_before<'a>(ms: &'a [MachineRow], head: &str) -> Option<&'a MachineRow> {
-    head.split(|c: char| c.is_whitespace()).rev().find_map(|w| {
-        let w = w.trim_start_matches(|c| matches!(c, '(' | '[' | '{' | '"' | '\'' | '`' | ',' | ';'));
-        machine_of(ms, w.trim_end_matches(|c| matches!(c, ',' | '.' | ':' | ';' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '`')))
-    })
-}
+#[path = "machine_mention.rs"]
+mod machine;
+pub use machine::{MachineRow, set_machines, machine_choices, scoped_choices, MachineMatch, machine_match, initial_scope, assigned, bind_forward, received_targets};
+pub(crate) use machine::machines_arc;
 
 /// The active token byte range `(start, end)` ending at `caret`.
 pub fn token_range_at(draft: &str, caret: usize) -> (usize, usize) { super::super::slash::token_range_at(draft, caret) }
@@ -59,7 +41,7 @@ fn typing(w: &str) -> Option<(char, String)> {
     if !matches!(sig, '@' | '>' | '%' | '#' | '&' | '~') { return None }
     let q: String = cs.collect();
     // a model id (`provider/model`) holds more than a slug does (settings/mentions.rs), including `[1m]`
-    let ok = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || (sig == '&' && matches!(c, '/' | '.' | ':' | '+' | '[' | ']'));
+    let ok = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || (sig == '~' && c == '.') || (sig == '&' && matches!(c, '/' | '.' | ':' | '+' | '[' | ']'));
     q.chars().all(ok).then(|| (sig, q.to_ascii_lowercase()))
 }
 
@@ -123,8 +105,10 @@ pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> 
         return crate::agents::skills::rows(&skills, tok, &provider, isolated);
     }
     let Some((sig, q)) = typing(tok) else { return vec![] };
-    let ms = machines();
-    let on = if matches!(sig, '%' | '>') { machine_before(&ms, &draft[..tok_start]) } else { None };
+    if sig == '~' { return machine_choices(&machines_arc(), &q, MAX) }
+    if matches!(sig, '%' | '>') && draft[..tok_start].contains('~') {
+        if let Some(rows) = scoped_choices(&machines_arc(), &draft[..tok_start], sig, &q, MAX) { return rows }
+    }
     let here_project = st.threads.get(here).map(|t| t.project.clone()).unwrap_or_default();
     let mut c: Vec<Cand> = vec![];
     match sig {
@@ -138,19 +122,6 @@ pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> 
                 }
             }
         }
-        '~' => for m in &ms {
-            let s = slug(&m.name); let sc = score(&s, &m.name, &q);
-            if sc > 0 && !s.is_empty() { c.push(Cand { word: format!("~{s}"), about: format!("machine · {}", if m.away { "away" } else { "here" }), score: sc + if m.away { 0 } else { 5 }, same: false, at: 0 }) }
-        },
-        '>' if on.is_some() => for (id, t) in &on.unwrap().threads {
-            if crate::state::is_mail_run_id(id) { continue }
-            let s = slug(t); let sc = score(&s, t, &q);
-            if sc > 0 && !s.is_empty() { c.push(Cand { word: format!(">{s}"), about: format!("thread · {}", on.unwrap().name), score: sc, same: false, at: id.len() as u64 }) }
-        },
-        '%' if on.is_some() => for (_, t) in &on.unwrap().projects {
-            let s = slug(t); let sc = score(&s, t, &q);
-            if sc > 0 && !s.is_empty() { c.push(Cand { word: format!("%{s}"), about: format!("project · {}", on.unwrap().name), score: sc, same: false, at: 0 }) }
-        },
         '>' => {
             // Sub-millisecond lookup via incremental PebbleIndex (trigram + prefix + activity order; summary lookup only for the <= MAX winners).
             let hits = st.pebble.query_thread_sigil(&q, here, &here_project, true, MAX);
@@ -196,20 +167,25 @@ pub fn rows_at(st: &State, here: &str, draft: &str, caret: usize) -> Vec<Value> 
 /// The popup rows for the draft in thread `here` (caret at end).
 pub fn rows(st: &State, here: &str, draft: &str) -> Vec<Value> { rows_at(st, here, draft, draft.len()) }
 
+pub(crate) fn trim_word(raw: &str) -> &str {
+    let mut w = raw.trim_start_matches(|c| matches!(c, '(' | '{' | '[' | '"' | '\'' | '`'));
+    let mut extra = w.matches(']').count().saturating_sub(w.matches('[').count());
+    w = w.trim_end_matches(|c| match c {
+        '.' | ',' | ':' | ';' | '!' | '?' | '}' | ')' | '"' | '\'' | '`' => true,
+        ']' if extra > 0 => { extra -= 1; true }
+        _ => false,
+    });
+    w
+}
+
+/// Match the composer's list separators as well as whitespace.
+pub(crate) fn ref_sep(c: char) -> bool { c.is_whitespace() || matches!(c, ',' | ';') }
+
 /// The words of a text that start with a sigil, its punctuation off, each once, in order.
 fn sigil_words(text: &str) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    for raw in text.split(|c: char| c.is_whitespace()) {
-        let mut w = raw.trim_start_matches(|c| matches!(c, '(' | '[' | '"' | '\'' | '`'));
-        loop {
-            let trimmed = w.trim_end_matches(|c| matches!(c, '.' | ',' | ':' | ';' | '!' | '?' | ')' | '"' | '\'' | '`'));
-            if trimmed.len() < w.len() { w = trimmed; continue }
-            if w.ends_with(']') && w.bytes().filter(|&b| b == b']').count() > w.bytes().filter(|&b| b == b'[').count() {
-                w = &w[..w.len() - 1];
-                continue;
-            }
-            break;
-        }
+    for raw in text.split(ref_sep) {
+        let w = trim_word(raw);
         if w.len() > 1 && matches!(w.chars().next(), Some('@' | '>' | '%' | '#' | '&' | '~')) && !out.iter().any(|x| x == w) { out.push(w.to_string()) }
     }
     out
@@ -316,23 +292,42 @@ impl<'a> RefIndex<'a> {
     /// The same with the ids as the phones and the web client know them (a thread's, a project's, a bot's own id).
     pub fn refs_plain(&self, text: &str) -> Vec<Value> { self.refs_with(text, &|id| id.to_string()) }
     fn refs_with(&self, text: &str, q: &dyn Fn(&str) -> String) -> Vec<Value> {
-        let words = sigil_words(text);
-        if words.is_empty() { return vec![] }
+        let words = text.split(ref_sep).map(trim_word)
+            .filter(|w| w.len() > 1 && w.starts_with(['@', '>', '%', '#', '&', '~']));
+        let mut seen = std::collections::HashSet::new();
         let st = self.st;
         // what the popup says of it: the summary the writing model made, else a thread's project, a project's folder, a bot's line
         let said = |id: &str, plain: &str| crate::agents::skills::pill_desc(&about(st, id, plain.to_string()));
         let mut out = vec![];
-        let mut on: Option<&MachineRow> = None; // the machine a `~name` before this word names: %project and >thread then mean that machine's
+        let mut on = initial_scope(text, |w| machine_match(&self.machines, w));
         for w in words {
             let (sig, rest) = (w.chars().next().unwrap(), &w[1..]);
-            if sig == '~' { on = machine_of(&self.machines, &w).or(on) }
-            let there = if matches!(sig, '%' | '>') { on } else { None };
+            if sig == '~' {
+                let tag = machine_match(&self.machines, w);
+                if !matches!(tag, MachineMatch::NotTag) { on = tag }
+                if !seen.insert(w) { continue }
+                if let MachineMatch::One(m) = tag {
+                    let mut r = m.metadata();
+                    r["word"] = json!(w);
+                    r["kind"] = json!("machine");
+                    r["id"] = json!("");
+                    r["label"] = json!(m.name);
+                    r["desc"] = json!(m.detail());
+                    out.push(r);
+                }
+                continue
+            }
+            if !seen.insert(w) { continue }
+            let there = match (sig, on) {
+                ('%' | '>', MachineMatch::One(m)) if !m.local() => Some(m),
+                ('%' | '>', MachineMatch::Ambiguous | MachineMatch::Unknown) => continue,
+                _ => None,
+            };
             let hit: Option<(&str, String, String, String)> = if let Some(m) = there {
                 let l = if sig == '%' { &m.projects } else { &m.threads };
                 let lower = rest.to_ascii_lowercase();
                 l.iter().find(|(_, t)| slug(t) == lower).map(|(id, t)| (if sig == '%' { "project" } else { "thread" }, q(id), t.clone(), m.name.clone()))
             } else { match sig {
-                '~' => machine_of(&self.machines, &w).map(|m| ("machine", String::new(), m.name.clone(), String::new())),
                 '@' => st.pebble.resolve_bot_ref(&rest.to_ascii_lowercase()).map(|b| ("bot", q(&b.id), b.name.clone(), said(&b.thread, &b.about))),
                 '>' => st.pebble.resolve_thread_ref(rest).map(|t| {
                     let proj = st.projects.get(&t.project).map_or("", |p| p.title.as_str());
@@ -367,7 +362,7 @@ pub fn has_external_ref_candidate(text: &str) -> bool {
             Some('~') => {
                 let rest = &w[1..];
                 if rest.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
-                    && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
                 {
                     return true;
                 }
@@ -377,7 +372,7 @@ pub fn has_external_ref_candidate(text: &str) -> bool {
                 if let Some((pr, m)) = rest.split_once('/') {
                     if !pr.is_empty()
                         && !m.is_empty()
-                        && pr.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                        && pr.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
                         && m.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/' | b'.' | b':' | b'+' | b'[' | b']'))
                     {
                         return true;
@@ -527,11 +522,11 @@ mod tests {
         assert_eq!(rows(&st, "t2-2", ">").len(), 2, "a bare sigil lists what there is");
     }
     #[test] fn a_machine_word_is_offered_and_picks_what_follows_from_that_machine() {
-        set_machines(vec![MachineRow { name: "Desk Top".into(), link: "L1".into(), away: false, projects: vec![("L1~p1".into(), "Boards".into())], threads: vec![("L1~t1-4".into(), "Fix lamp".into())] },
-                          MachineRow { name: "laptop".into(), link: "L2".into(), away: true, projects: vec![], threads: vec![] }]);
+        set_machines(vec![MachineRow { name: "Desk Top".into(), link: "L1".into(), away: false, projects: vec![("L1~p1".into(), "Boards".into())], threads: vec![("L1~t1-4".into(), "Fix lamp".into())], ..Default::default() },
+                          MachineRow { name: "laptop".into(), link: "L2".into(), away: true, ..Default::default() }]);
         let st = State::new();
         let w = |d: &str| rows(&st, "t", d).iter().map(|x| (x["word"].as_str().unwrap().to_string(), x["desc"].as_str().unwrap().to_string())).collect::<Vec<_>>();
-        assert_eq!(w("on ~"), [("~desk-top".into(), "machine · here".into()), ("~laptop".into(), "machine · away".into())]);
+        assert_eq!(w("on ~"), [("~desk-top".into(), "Desk Top".into()), ("~laptop".into(), "laptop".into())]);
         assert_eq!(w("~la").len(), 1);
         assert_eq!(w("~desk-top %b"), [("%boards".into(), "project · Desk Top".into())], "after a machine, % is that machine's");
         assert_eq!(w("~desk-top >f")[0].0, ">fix-lamp");

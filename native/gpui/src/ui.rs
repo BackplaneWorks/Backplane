@@ -1687,12 +1687,18 @@ impl Render for Backplane {
             let head = (!g.is_empty() && g != group).then(|| div().px_3().pt_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs(&g)));
             group = g;
             let word = skill.get("word").or_else(|| skill.get("name")).and_then(Value::as_str).unwrap_or("").to_string();
-            let label = skill.get("label").and_then(Value::as_str).unwrap_or(&word).to_string();
+            let machine = skill.get("online").and_then(Value::as_bool).filter(|_| word.starts_with('~'));
+            let label = if machine.is_some() { word.clone() } else { skill.get("label").and_then(Value::as_str).unwrap_or(&word).to_string() };
+            let badge = machine.map(|online| {
+                let status = if skill["local"] == true { trs("Local") } else if online { trs("Online") } else { trs("Offline") };
+                div().flex_shrink_0().px_1().text_size(crate::scale::tpx(12.)).border_1().border_color(c("line"))
+                    .text_color(c(if online { "ok" } else { "dim" })).child(status)
+            });
             let desc = ["text", "hint", "desc", "detail", "about"].iter().find_map(|k| skill.get(*k).and_then(Value::as_str)).unwrap_or("").to_string();
             /* i18n-ok: brackets round the hub's note, drawn through trs */ let desc = match skill.get("note").and_then(Value::as_str) { Some(n) if !n.is_empty() => format!("[{}] {desc}", trs(n)), _ => desc };
             ctl.push(CtlEntry { id: format!("skill:{word}"), label: label.clone(), ctl: Ctl::Skill(word.clone()) });
             popup = popup.child(div().flex().flex_col().children(head).child(with_rect(div().id(("skill", index)), || format!("skill:{word}")).flex().gap_3().px_3().py_1().cursor_pointer().when(index == popup_ix, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
-                .child(icon_label().max_w(relative(0.6)).font_weight(FontWeight::BOLD).child(label)).child(div().flex_1().w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(desc))
+                .child(icon_label().max_w(relative(0.6)).overflow_hidden().whitespace_nowrap().font_weight(FontWeight::BOLD).child(label)).children(badge).child(div().flex_1().w_0().overflow_hidden().whitespace_nowrap().text_color(c("dim")).child(desc))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.pick_word(word.clone(),cx);
                     this.solidcraft_reclaim_to(window, cx);

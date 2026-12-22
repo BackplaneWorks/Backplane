@@ -11,6 +11,11 @@ export interface PillToken {
   word: string;
 }
 
+/** Changing the order of machines and their projects/threads can change what an existing pill names. */
+export function machineScope(tokens: PillToken[]): string {
+  return tokens.some(t => t.word.startsWith("~")) ? tokens.map(t => t.word).filter(w => /^[~%>]/.test(w)).join(" ") : "";
+}
+
 export type PillRange = [number, number];
 
 /** How a mentioned skill stands in its thread: loaded by the agent itself, read from its file, or no skill at all. */
@@ -91,17 +96,17 @@ export function refTokens(text: string): PillToken[] {
   const out: PillToken[] = [];
   let i = 0;
   while (i < text.length) {
-    if (isSpace(text[i])) {
+    if (isSpace(text[i]) || text[i] === "," || text[i] === ";") {
       i += 1;
       continue;
     }
     let stop = i;
-    while (stop < text.length && !isSpace(text[stop])) stop += 1;
+    while (stop < text.length && !isSpace(text[stop]) && text[stop] !== "," && text[stop] !== ";") stop += 1;
     let start = i;
-    while (start < stop && isOpen(text[start])) start += 1;
+    while (start < stop && (isOpen(text[start]) || text[start] === "{")) start += 1;
     let end = stop;
     for (;;) {
-      if (end > start && isRefTail(text[end - 1])) {
+      if (end > start && (isRefTail(text[end - 1]) || text[end - 1] === "}")) {
         end -= 1;
         continue;
       }

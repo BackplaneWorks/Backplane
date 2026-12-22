@@ -40,6 +40,6 @@ pub fn anchor(text: &str, caret: usize) -> Option<(usize, char)> {
     let sigil = chars.next()?;
     if !matches!(sigil, '@' | '>' | '%' | '#' | '&' | '~' | '$') { return None; }
     chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
-        || (sigil == '&' && "/.:+[]".contains(c)) || (sigil == '$' && c == ':'))
+        || (sigil == '~' && c == '.') || (sigil == '&' && "/.:+[]".contains(c)) || (sigil == '$' && c == ':'))
         .then_some((start, sigil))
 }

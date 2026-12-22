@@ -9,11 +9,14 @@ fn identity_from(settings: &crate::ckpt::DiskMap, is_uber: bool, b: &Bot, home: 
     let z = Zones { settings }; let h = T::HEAD;
     let persona = if b.persona.is_empty() { String::new() } else { format!("{}{}{}", T::PERSONA[0], b.persona, T::PERSONA[1]) };
     let focus_on = is_uber && settings.get(crate::bots::focus::SETTING_ENABLED).as_deref() == Some("on");
+    let routing = if is_uber {
+        "\nA person's ~machine assigns execution. Follow machine_route in <references> for thread_launch and each relevant swarm_create member. Use the link in machine_route, omit machine only if local=true, resolve %project on that target and honor &provider/model there. If the target is unclear or offline, clarify or report the blocker. Never silently switch machines.\n"
+    } else { "" };
     if tier.is_frontier() {
         let k = T::WORK_FRONTIER;
         let uber = if is_uber { T::UBER_FRONTIER } else { "" };
         let focus_charter = if focus_on { T::FOCUS_FRONTIER } else { "" };
-        return format!("{}{}{}{}{home}/{}{}{persona}{}{}{}{}{}{}{}{uber}{focus_charter}",
+        return format!("{}{}{}{}{home}/{}{}{persona}{}{}{}{}{}{}{}{uber}{routing}{focus_charter}",
             h[0], b.name, h[1], h[2], b.id, h[3], k[0], crate::bots::gate::LIMITS.chatter, k[1], z.person(), k[2], zone_source(&z), k[3]);
     }
     let k = T::WORK;
@@ -23,7 +26,7 @@ fn identity_from(settings: &crate::ckpt::DiskMap, is_uber: bool, b: &Bot, home: 
     } else {
         ""
     };
-    format!("{}{}{}{}{home}/{}{}{persona}{}{}{}{}{}{}{}{uber}{focus_charter}", h[0], b.name, h[1], h[2], b.id, h[3], k[0], crate::bots::gate::LIMITS.chatter, k[1], z.person(), k[2], zone_source(&z), k[3])
+    format!("{}{}{}{}{home}/{}{}{persona}{}{}{}{}{}{}{}{uber}{routing}{focus_charter}", h[0], b.name, h[1], h[2], b.id, h[3], k[0], crate::bots::gate::LIMITS.chatter, k[1], z.person(), k[2], zone_source(&z), k[3])
 }
 
 fn identity(w: &World, b: &Bot, home: &str, tier: crate::agents::tier::ModelTier) -> String {

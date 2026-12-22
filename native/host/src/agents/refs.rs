@@ -264,42 +264,102 @@ pub fn line_for(w: &World, sel: &str, hit: &Hit, word: &str) -> String {
         base
     }
 }
+use crate::session::composer::mention::{self, MachineMatch, MachineRow};
+
+/// Separate machine-scoped work from local references before looking up any project.
+/// In particular, never give the bot two contradictory launch instructions for the same slug.
+pub fn routed_block(w: &World, sel: &str, text: &str, model_lines: &[String], outgoing: bool, ms: &[MachineRow], targets: &serde_json::Value) -> String {
+    if !text.contains('~') || ms.is_empty() { return block(w, sel, text, model_lines, outgoing) }
+    let (local, mut lines) = route_words(ms, text, true, targets);
+    lines.extend_from_slice(model_lines);
+    block(w, sel, &local, &lines, outgoing)
+}
+
 /// The `<references>` block: the sigil references' lines, then the `&model` lines, in one block ("" when there are none).
 pub fn block(w: &World, sel: &str, text: &str, model_lines: &[String], outgoing: bool) -> String {
     let mut ls: Vec<String> = found(w, sel, text, outgoing).iter().map(|(h, word)| line_for(w, sel, h, word)).collect(); ls.extend(model_lines.iter().cloned());
     if ls.is_empty() { String::new() } else { format!("\n\n<references>\n{}\n</references>", ls.join("\n")) }
 }
 
-/// The lines for `~machine` references in a message, and for the `%project` and `>thread` words after one (they mean that machine's): what the agent is
-/// told about each. A word that names nothing is left out.
-pub fn machine_lines(ms: &[crate::session::composer::mention::MachineRow], text: &str) -> Vec<String> {
-    use crate::session::composer::mention::slug;
-    let local = |id: &str| id.split_once('~').map_or(id.to_string(), |x| x.1.to_string());
-    let (mut out, mut on): (Vec<String>, Option<&crate::session::composer::mention::MachineRow>) = (vec![], None);
-    for w in text.split(char::is_whitespace).filter(|x| !x.is_empty()) {
-        let w = w.trim_end_matches(|c| matches!(c, ',' | '.' | ':' | ';' | '!' | '?' | ')'));
-        let (Some(sig), true) = (w.chars().next(), w.len() > 1) else { continue };
-        let rest = slug(&w[sig.len_utf8()..]);
-        match sig {
-            '~' => if let Some(m) = ms.iter().find(|m| slug(&m.name) == rest) {
-                on = Some(m);
-                let ps: Vec<String> = m.projects.iter().take(12).map(|(i, t)| format!("\"{t}\" (id {})", local(i))).collect();
-                let line = format!("{w} is the machine \"{}\" (link {}), one of the person's paired machines, {}. {}Work asked \"on {w}\" is a thread launched there: thread_launch with machine \"{}\"{}; its threads are <link>~<id>.",
-                    m.name, m.link, if m.away { "away now (it may not answer)" } else { "here" },
-                    if ps.is_empty() { String::new() } else { format!("Its projects: {}. ", ps.join(", ")) }, m.name, if m.projects.is_empty() { "" } else { " and the project id" });
-                if !out.contains(&line) { out.push(line) }
-            },
-            '%' | '>' => if let Some(m) = on {
-                let l = if sig == '%' { &m.projects } else { &m.threads };
-                if let Some((id, t)) = l.iter().find(|(_, t)| slug(t) == rest) {
-                    out.push(if sig == '%' { format!("{w} is the project \"{t}\" on ~{} (id {}): to work in it, thread_launch with machine \"{}\" and project \"{}\".", slug(&m.name), local(id), m.name, local(id)) }
-                        else { format!("{w} is the thread \"{t}\" on ~{} (id {id}). Read it with thread_read, message it with thread_send.", slug(&m.name)) })
-                }
-            },
-            _ => {}
-        }
+/// A person can address Bub through @bot or a room. Those reach its mailroom
+/// as copies with an origin, so resolve here, never by scanning arbitrary incoming mail.
+pub(crate) fn delivery_hint(text: &str, targets: &serde_json::Value) -> String {
+    if !text.contains('~') { return String::new() }
+    let words = mention_text(forwarded_text(text), false);
+    let (_, mut lines) = route_words(&mention::machines_arc(), &words, true, targets);
+    if lines.is_empty() { return String::new() }
+    if words.contains('&') {
+        lines.extend(crate::settings::mentions::resolve_value(&words, &crate::settings::models::all_value()).iter().map(|r| r.line()));
     }
-    out
+    format!("\n\n<references>\n{}\n</references>", lines.join("\n"))
+}
+
+/// The mesh diagnostic lists known machines only.
+pub fn machine_lines(ms: &[MachineRow], text: &str) -> Vec<String> {
+    route_words(ms, text, false, &serde_json::Value::Null).1
+}
+
+fn route_words(ms: &[MachineRow], text: &str, explain: bool, targets: &serde_json::Value) -> (String, Vec<String>) {
+    let resolve = |word: &str| mention::assigned(ms, word, targets);
+    let mut on = mention::initial_scope(text, resolve);
+    let mut local = Vec::new();
+    let mut lines = Vec::new();
+    for raw in text.split(mention::ref_sep) {
+        let w = mention::trim_word(raw);
+        let tag = resolve(w);
+        if !matches!(tag, MachineMatch::NotTag) {
+            on = tag;
+            let line = match tag {
+                MachineMatch::One(m) => {
+                    let mut hint = m.metadata();
+                    hint["word"] = serde_json::json!(w);
+                    hint["machine"] = serde_json::json!(m.link);
+                    let action = if m.local() {
+                        "Run here. Omit machine and use a local project id.".to_string()
+                    } else {
+                        format!("Use machine \"{}\" for thread_launch or swarm_create members. {}",
+                            m.link, if m.away { "Offline now. Report the blocker if unreachable, never substitute another machine." } else { "Reachable from here." })
+                    };
+                    hint["instruction"] = serde_json::json!(action);
+                    format!("machine_route {hint}")
+                }
+                MachineMatch::Ambiguous | MachineMatch::Unknown if explain => {
+                    let why = if matches!(tag, MachineMatch::Ambiguous) { "ambiguous" } else { "unknown" };
+                    format!("{w} is {why}. Check machine_list and clarify the target before launching. Do not default to local.")
+                }
+                _ => continue,
+            };
+            if !lines.contains(&line) { lines.push(line) }
+            continue
+        }
+        if w.starts_with(['%', '>']) && w.len() > 1 {
+            let project = w.starts_with('%');
+            match on {
+                MachineMatch::One(m) if !m.local() => {
+                    let list = if project { &m.projects } else { &m.threads };
+                    let key = mention::slug(&w[1..]);
+                    let mut hits = list.iter().filter(|(_, t)| !key.is_empty() && mention::slug(t) == key);
+                    match (hits.next(), hits.next()) {
+                        (Some((id, t)), None) if project => {
+                            let id = id.split_once('~').map_or(id.as_str(), |(_, id)| id);
+                            lines.push(format!("{w} is project {t:?} on {:?}. Use thread_launch with machine \"{}\" and project \"{id}\".", m.name, m.link));
+                        }
+                        (Some((id, t)), None) => lines.push(format!("{w} is thread {t:?} on {:?} (id {id}). Use thread_read or thread_send.", m.name)),
+                        _ if explain => lines.push(format!("Verify {w} on machine \"{}\" with machine_list or thread_list before launching.", m.link)),
+                        _ => {}
+                    }
+                    continue
+                }
+                MachineMatch::Unknown | MachineMatch::Ambiguous => {
+                    if explain { lines.push(format!("{w} is unconfirmed until the machine is clear. Do not launch yet.")); }
+                    continue
+                }
+                _ => { local.push(w); continue }
+            }
+        }
+        local.push(raw);
+    }
+    (local.join(" "), lines)
 }
 
 #[test] fn copied_thread_labels_do_not_address_bots_or_rooms() {
@@ -433,12 +493,42 @@ pub fn machine_lines(ms: &[crate::session::composer::mention::MachineRow], text:
 mod machine_tests {
     use crate::session::composer::mention::MachineRow;
     #[test] fn a_machine_word_tells_the_agent_how_to_work_there() {
-        let ms = vec![MachineRow { name: "Desk Top".into(), link: "L1".into(), away: true, projects: vec![("L1~p1".into(), "Boards".into())], threads: vec![("L1~t1-4".into(), "Fix lamp".into())] }];
+        let ms = vec![MachineRow { name: "Desk Top".into(), link: "L1".into(), away: true, projects: vec![("L1~p1".into(), "Boards".into())], threads: vec![("L1~t1-4".into(), "Fix lamp".into())], ..Default::default() }];
         let l = super::machine_lines(&ms, "do it on ~desk-top %boards, then >fix-lamp (not ~nowhere)");
         assert_eq!(l.len(), 3, "{l:?}");
-        assert!(l[0].contains("thread_launch") && l[0].contains("away now") && l[0].contains("(id p1)"), "{l:?}");
+        assert!(l[0].contains("thread_launch") && l[0].contains(r#""online":false"#) && l[0].contains(r#""machine":"L1""#), "{l:?}");
         assert!(l[1].contains("project \"p1\"") && l[2].contains("thread_read"), "{l:?}");
         assert!(super::machine_lines(&ms, "%boards alone").is_empty());
+    }
+    #[test] fn machine_assignment_overrides_a_same_named_local_project_in_either_order() {
+        let mut world = super::World::default();
+        world.projects.insert("local-id".into(), ("Boards".into(), false));
+        world.bot_of.insert("t-bot".into(), "b1".into());
+        let ms = [
+            MachineRow { name: "Desk".into(), ..Default::default() },
+            MachineRow { name: "Lab Mini".into(), link: "L1".into(), projects: vec![("L1~p7".into(), "Boards".into())], ..Default::default() },
+        ];
+        let block = |text: &str| super::routed_block(&world, "t-bot", text, &["model claude/opus: usable".into()], false, &ms, &serde_json::Value::Null);
+        for text in ["~mini %boards &claude/opus", "%boards with &claude/opus on (~lab-mini)."] {
+            let b = block(text);
+            assert!(b.contains("machine \"L1\" and project \"p7\"") && !b.contains("local-id"), "{b}");
+            assert!(b.contains("model claude/opus: usable") && b.contains("swarm_create"), "{b}");
+            let route = b.lines().find_map(|l| l.strip_prefix("machine_route ")).unwrap();
+            let json: serde_json::Value = serde_json::from_str(route).unwrap();
+            assert_eq!(json["machine"], "L1");
+            assert_eq!(json["local"], false);
+        }
+        let b = block("~mini %boards ~local %boards");
+        assert!(b.contains("local-id") && b.contains("project \"p7\"") && b.contains("Omit machine"), "{b}");
+        let b = block("~missing %boards");
+        assert!(!b.contains("local-id") && b.contains("clarify"), "{b}");
+        assert!(b.contains("%boards is unconfirmed"), "{b}");
+        let reply = crate::bots::reply::wrap("m", "try ~mini", "do %boards");
+        assert!(super::delivery_hint(&reply, &serde_json::Value::Null).is_empty());
+        let copy = super::delivery_hint("[from the thread \"~local\" (thread id t1)]\n@bub ~missing %boards", &serde_json::json!({}));
+        assert!(copy.contains("~missing is unknown") && !copy.contains("~local"), "{copy}");
+        let b = block(&super::mention_text(&reply, false));
+        assert!(b.contains("local-id") && !b.contains("machine_route"), "{b}");
     }
     #[test] fn bot_thread_project_ref_warns_against_writing_into_bot_worktree() {
         let mut w = super::World::default();

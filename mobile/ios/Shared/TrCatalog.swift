@@ -43,7 +43,7 @@ ios.state.stalled	stalled	停滞	estancado
 ios.state.monitoring	monitoring	監視中	supervisando
 ios.state.finished	finished	終了	terminado
 ios.state.active	active	アクティブ	activo
-ios.composer.hint	Ask anything: @bot, >thread, %project, #room, &model, $skill, /btw	何でも聞く：@ボット、>スレッド、%プロジェクト、#ルーム、&モデル、$スキル、/btw	Pregunta lo que sea: @bot, >hilo, %proyecto, #sala, &modelo, $skill, /btw
+ios.composer.hint	Ask anything: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw	何でも聞く：@ボット、>スレッド、~マシン、%プロジェクト、#ルーム、&モデル、$スキル、/btw	Pregunta lo que sea: @bot, >hilo, ~máquina, %proyecto, #sala, &modelo, $skill, /btw
 ios.dictate.stop	Stop dictation	音声入力を停止	Detener dictado
 ios.dictate	Dictate	音声入力	Dictar
 ios.attach.pictures	Attach pictures	画像を添付	Adjuntar imágenes
@@ -980,7 +980,7 @@ sidebar.nothing	Nothing active	実行中の作業なし	Nada activo
 sidebar.search.projects	Search projects	プロジェクトを検索	Buscar proyectos
 sidebar.search.hint	Search…	検索…	Buscar…
 thread.title.placeholder	Thread title	スレッド名	Título del hilo
-composer.placeholder	Ask anything: @bot, >thread, %project, #room, $skill, /btw	何でも質問：@bot、>thread、%project、#room、$skill、/btw	Pregunta lo que sea: @bot, >hilo, %proyecto, #sala, $skill, /btw
+composer.placeholder	Ask anything: @bot, >thread, ~machine, %project, #room, $skill, /btw	何でも質問：@bot、>thread、~machine、%project、#room、$skill、/btw	Pregunta lo que sea: @bot, >hilo, ~máquina, %proyecto, #sala, $skill, /btw
 thread.subagents	Subthreads	サブスレッド	Subhilos
 thread.todos	To-do	ToDo	Tareas
 approval.implement	Implement	実装	Implementar
@@ -3056,7 +3056,7 @@ gpui.that.code.was.revoked.make	That code was revoked. Make a new one on the oth
 gpui.too.many.tries.wait.a	Too many tries. Wait a minute and try again.	試行回数が多すぎます。1分待ってからもう一度お試しください。	Demasiados intentos. Espera un minuto e inténtalo de nuevo.
 gpui.that.hub.has.too.many	That hub has too many devices. Revoke one in Settings, Devices.	そのハブのデバイスが多すぎます。設定 → デバイスで1台取り消してください。	Ese hub tiene demasiados dispositivos. Revoca uno en Ajustes, Dispositivos.
 gpui.that.code.is.wrong.check	That code is wrong. Check it and try again.	コードが違います。確認してもう一度お試しください。	Ese código es incorrecto. Compruébalo e inténtalo de nuevo.
-gpui.ask.anything.bot.thread.project	Ask anything: @bot, >thread, %project, #room, &model, $skill, /btw	何でも質問：@bot、>thread、%project、#room、&model、$skill、/btw	Pregunta lo que sea: @bot, >hilo, %proyecto, #sala, &modelo, $skill, /btw
+gpui.ask.anything.bot.thread.project	Ask anything: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw	何でも質問：@bot、>thread、~machine、%project、#room、&model、$skill、/btw	Pregunta lo que sea: @bot, >hilo, ~máquina, %proyecto, #sala, &modelo, $skill, /btw
 gpui.first.starting	Starting the hub in {home}.	{home} でハブを起動しています。	Iniciando el hub en {home}.
 gpui.first.pairing	Pairing with {addr}.	{addr} とペアリングしています。	Vinculando con {addr}.
 gpui.give.the.other.computer.s	Give the other computer's address, for example desktop.example.ts.net:3800.	もう一方のコンピューターのアドレスを入力してください（例: desktop.example.ts.net:3800）。	Indica la dirección del otro ordenador, por ejemplo desktop.example.ts.net:3800.
@@ -3950,7 +3950,7 @@ android.camera.off	Camera access is off for Backplane. Turn it on in Settings, o
 android.message.gone	That message is no longer in this thread.	そのメッセージはもうこのスレッドにありません。	Ese mensaje ya no está en este hilo.
 android.load.earlier	load earlier	以前のメッセージを読み込む	cargar anteriores
 android.thread.empty	Start a conversation.	会話を始めましょう。	Inicia una conversación.
-android.composer.hint	Ask anything: @bot, >thread, %project, #room, &model, $skill, /btw	何でも聞いてください: @bot, >thread, %project, #room, &model, $skill, /btw	Pregunta lo que sea: @bot, >hilo, %proyecto, #sala, &modelo, $skill, /btw
+android.composer.hint	Ask anything: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw	何でも聞いてください: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw	Pregunta lo que sea: @bot, >hilo, ~máquina, %proyecto, #sala, &modelo, $skill, /btw
 android.pictures.old	This hub does not take pictures yet (update it).	このハブはまだ画像を受け付けません（アップデートしてください）。	Este hub aún no acepta imágenes (actualízalo).
 android.photo.choose	Choose a photo	写真を選ぶ	Elegir una foto
 android.photo.take	Take a photo	写真を撮る	Hacer una foto

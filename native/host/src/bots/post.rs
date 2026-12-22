@@ -9,6 +9,14 @@ pub struct RoomRef { pub id: String, pub name: String, pub members: Vec<String> 
 pub struct Pending { wakes: Vec<(String, String, String, String)>, filing: Option<(Vec<String>, String)>, now: u64, sender: String, room: String, mid: String, text: String, from: String,
     /// the member threads that hear it (batched: `swarm::give`), and those among them it is urgent for (the person's post, a mention)
     pub(super) threads: Vec<String>, pub(super) urgent: Vec<String> }
+impl Pending {
+    /// Only derived deliveries receive instructions, never the person's RoomPosted text.
+    pub(super) fn add_person_hint(&mut self, hint: &str) {
+        if hint.is_empty() { return }
+        for (_, _, _, note) in &mut self.wakes { note.push_str(hint) }
+        self.text.push_str(hint);
+    }
+}
 /// How a post is heard and what it carries beyond its text (docs/SWARM.md): `live` false holds it (a guard, a paused room: nobody is woken);
 /// `fields` are added to the RoomPosted (tags, reply, mentions, files, thread, held, guard)
 pub struct Heard { pub live: bool, pub fields: serde_json::Map<String, Value> }

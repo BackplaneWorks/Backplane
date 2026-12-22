@@ -17,6 +17,12 @@ class SkillPillsTest {
         assertNull(menu.pick("/cmd", 0))
     }
 
+    @Test fun machineScopeTracksPositionsAndRemoval() {
+        fun scope(text: String) = SkillPills.machineScope(SkillPills.pillTokens(text))
+        assertEquals("%boards ~west", scope("use %boards on ~west &model"))
+        assertEquals("~west >fix ~local %boards", scope("~west >fix ~local %boards"))
+        assertEquals("", scope("%boards"))
+    }
     @Test fun bareHintAtEachUtf16Boundary() {
         for (prefix in listOf("", "hello ", "\$first ", "%proj ", "@bot ", "🧭\n", "(", "word,")) {
             for (sigil in "@>%#&~$") {
@@ -29,8 +35,9 @@ class SkillPillsTest {
 
     @Test fun activeQueryAndPickUseTheCaretAndStopAtPunctuation() {
         fun field(text: String, at: Int = text.length) = androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(at))
-        for (invalid in listOf("user@example.com", "100%off", "\$a.b")) assertNull(mentionToken(field(invalid)))
+        for (invalid in listOf("user@example.com", "100%off", "\$a.b", "~/src", "~user/src", "link~id", "~~strike~~")) assertNull(mentionToken(field(invalid)))
         for ((text, at, chosen, expected) in listOf(
+            listOf("~mac.lo %project &claude/opus", "7", "~studio", "~studio %project &claude/opus"),
             listOf("@bob.x later", "3", "@bot", "@bot later"),
             listOf("\$kag,", "2", "\$skill", "\$skill ,")
         )) {

@@ -257,10 +257,18 @@ internal fun ComposerField(tid: String, v: TextFieldValue, on: (TextFieldValue) 
         tokens.filter { it.start != live }.mapNotNull { t -> known[t.word]?.let { DrawnPill(PillRange(t.start, t.end), if (it.missing) gone else ok) } }
     }
     // the hub is asked about the words it has not been asked about, a moment after the last change
-    val unknown = remember(tokens, known) { tokens.map { it.word }.distinct().filter { it !in known } }
-    val draft by rememberUpdatedState(v.text)
+    val scope = remember(tokens) { SkillPills.machineScope(tokens) }
+    var resolvedScope by remember(tid) { mutableStateOf("") }
+    val unknown = remember(tokens, known, resolvedScope) {
+        tokens.map { it.word }.distinct().filter { it !in known || (scope != resolvedScope && it.first() in "%>") }
+    }
     val online = DataClient.conn == DataClient.Conn.ONLINE
-    LaunchedEffect(tid, unknown, online) { if (unknown.isNotEmpty() && online) { delay(150); runCatching { DataClient.pillResolve(tid, draft) } } }
+    LaunchedEffect(tid, unknown, online, scope) {
+        if (unknown.isNotEmpty() && online) {
+            delay(150)
+            runCatching { DataClient.pillResolve(tid, tokens, unknown) }.onSuccess { resolvedScope = scope }
+        }
+    }
 
     val measurer = rememberTextMeasurer(); val density = LocalDensity.current
     val tallest = remember(style, density, lines) { with(density) { (measurer.measure("", style).size.height * lines).toDp() } }

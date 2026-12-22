@@ -1790,6 +1790,7 @@ struct DataThreadView: View {
     // and the words asked about since this thread opened or the hub came back (a word asked and not known has no ref: it stays text)
     @State private var refKnown: [String: DWordRef] = [:]
     @State private var refAsked: Set<String> = []
+    @State private var resolvedScope = ""
     @State private var pickRev = 0
     @Environment(\.dismiss) private var dismiss
 
@@ -1851,7 +1852,11 @@ struct DataThreadView: View {
     /// The draft's reference words the hub has not been asked about, in one line: what mentions.resolve is asked next ("" for nothing to ask).
     private var refAsk: String {
         guard client.has("skillrefs"), client.conn == .online, !id.isEmpty else { return "" }
-        return SkillPills.unknown(text, known: refAsked.contains).joined(separator: " ")
+        let changed = resolvedScope != SkillPills.machineScope(text)
+        return SkillPills.unknown(text) { word in
+            if changed && (word.hasPrefix("%") || word.hasPrefix(">")) { return false }
+            return refAsked.contains(word)
+        }.joined(separator: " ")
     }
     private var chip: String { guard let t = thread else { return "" }; return t.chip.isEmpty ? "\(t.provider) / \(t.model.isEmpty ? Tr.t("default") : t.model)" : t.chip }
     @ViewBuilder private var threadConnStatus: some View {
@@ -2147,13 +2152,15 @@ struct DataThreadView: View {
             caret = (VoiceEdit.utf16(new, caret: c.at), rev)
         }
         // the draft's reference words the hub has said nothing about yet: asked once the typing has paused (a new word restarts the wait)
-        .task(id: refAsk) {
+        .task(id: [refAsk, SkillPills.machineScope(text)]) {
             let ask = refAsk
+            let scope = SkillPills.machineScope(text)
             guard !ask.isEmpty else { return }
             try? await Task.sleep(for: .milliseconds(150))
             // (a `%project` or `>thread` after a `~machine` is that machine's: such a draft is asked whole, as it will be read when sent)
-            let whole = text.contains("~") && text.utf8.count <= 4096
-            guard !Task.isCancelled, let refs = await client.resolveRefs(id, whole ? text : ask), !Task.isCancelled else { return }
+            let query = scope.isEmpty ? ask : SkillPills.pillTokens(text).map(\.word).joined(separator: " ")
+            guard !Task.isCancelled, let refs = await client.resolveRefs(id, query), !Task.isCancelled else { return }
+            resolvedScope = scope
             for r in refs { refKnown[r.word] = r }
             for w in ask.split(separator: " ").map(String.init) { if !refs.contains(where: { $0.word == w }) { refKnown[w] = nil }; refAsked.insert(w) }
         }
@@ -2174,6 +2181,7 @@ struct DataThreadView: View {
                 initialFillPages = 0
                 refKnown = [:]
                 refAsked = []
+                resolvedScope = ""
                 client.openThread(newId)
                 client.voice.open(newId)
             }

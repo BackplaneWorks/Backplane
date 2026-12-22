@@ -378,7 +378,7 @@ fn triage_view(ev: &[Value]) -> Vec<String> {
 #[tokio::test] async fn a_room_a_thread_message_names_gets_the_message_with_where_it_was_said() {
     let (hub, bots, _rec, _bub, _chat) = uber("roommention").await; let ada = bot(&hub, "ada").await;
     assert_eq!(rpc(&hub, "bots.room", json!({"room":"r9","name":"ops lab","members":ada.clone()})).await["ok"], true);
-    bots.room_mentions("t-plain", vec!["r9".into(), "gone".into()], "see #ops-lab please").await; settle(&bots).await;
+    bots.room_mentions("t-plain", vec!["r9".into(), "gone".into()], "see #ops-lab please", Value::Null).await; settle(&bots).await;
     let l = log(&hub); let posts: Vec<&Value> = l.iter().filter(|e| e["$"] == "RoomPosted" && e["room"] == "r9").collect();
     assert_eq!(posts.len(), 1, "one post, the missing room skipped: {posts:?}"); assert_eq!(posts[0]["from"], "you");
     assert!(posts[0]["text"].as_str().unwrap().starts_with("[from the thread \"") && posts[0]["text"].as_str().unwrap().ends_with("see #ops-lab please"), "{:?}", posts[0]["text"]);

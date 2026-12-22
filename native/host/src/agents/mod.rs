@@ -68,7 +68,7 @@ pub enum RideMode {
 }
 
 pub enum Cmd {
-    User { person: bool, msg: String, text: String, role: String, origin: Option<(String, String, String)>, extra: Vec<Value>, reply: oneshot::Sender<Result<(), String>> },
+    User { targets: Value, person: bool, msg: String, text: String, role: String, origin: Option<(String, String, String)>, extra: Vec<Value>, reply: oneshot::Sender<Result<(), String>> },
     Interrupt { reply: oneshot::Sender<()> },
     /// The thread panel's Stop on one subagent or background shell: Claude's stop_task for that task, the rest of the turn untouched.
     StopTask { id: String, reply: oneshot::Sender<Result<(), String>> },
@@ -484,23 +484,23 @@ impl Agents {
 
     /// Hub.turn then Hub.post.go: take the person's message, start or feed the thread's agent. Acknowledged after the events are durable.
     pub async fn deliver(self: &Arc<Self>, thread: &str, msg: &str, text: &str, origin: Option<(String, String, String)>, extra: Vec<Value>) -> Result<(), String> { self.deliver_as("user", thread, msg, text, origin, extra).await }
-    pub async fn deliver_k(self: &Arc<Self>, person: bool, role: &str, thread: &str, msg: &str, text: &str, origin: Option<(String, String, String)>, extra: Vec<Value>) -> Result<(), String> {
+    pub async fn deliver_k(self: &Arc<Self>, person: bool, role: &str, thread: &str, msg: &str, text: &str, origin: Option<(String, String, String)>, extra: Vec<Value>, targets: Value) -> Result<(), String> {
         // a home move (net/homemove.rs): what reaches a thread it carries (another bot, a routine, a room, a webhook, mail, a launched thread's report) is held
         // while it moves and delivered once at the new home; after it, what reaches the old copy goes on there
-        if let Some(r) = crate::net::homemove::hold_delivery(&self.hub, thread, &json!({"thread":thread,"msg":msg,"text":text,"role":role,"person":person,"origin":origin,"extra":extra})).await { return r }
+        if let Some(r) = crate::net::homemove::hold_delivery(&self.hub, thread, &json!({"thread":thread,"msg":msg,"text":text,"role":role,"person":person,"origin":origin,"extra":extra,"machineTargets":targets})).await { return r }
         // the person's own message (typed in a thread or to a bot) shows in the thread from now, not only once the agent takes it: an account check
         // or a turn ahead of it held Bub's for 104 s, and the person saw their reply nowhere (Nov 11)
         let shown = role == "user" && origin.is_none() && !msg.is_empty();
         if shown { self.hub.incoming_add(thread, msg, &crate::voice::mark::split(text).0, now_s()); }
-        let r = self.deliver_go(person, role, thread, msg, text, origin, extra).await;
+        let r = self.deliver_go(person, role, thread, msg, text, origin, extra, targets).await;
         if shown { self.hub.incoming_done(thread, msg); }
         r
     }
-    async fn deliver_go(self: &Arc<Self>, person: bool, role: &str, thread: &str, msg: &str, text: &str, origin: Option<(String, String, String)>, extra: Vec<Value>) -> Result<(), String> {
+    async fn deliver_go(self: &Arc<Self>, person: bool, role: &str, thread: &str, msg: &str, text: &str, origin: Option<(String, String, String)>, extra: Vec<Value>, targets: Value) -> Result<(), String> {
         self.healthy(thread).await;
         for _ in 0..3 {
             let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
-            match tx.try_send(Cmd::User { person, msg: msg.into(), text: text.into(), role: role.into(), origin: origin.clone(), extra: extra.clone(), reply }) {
+            match tx.try_send(Cmd::User { targets: targets.clone(), person, msg: msg.into(), text: text.into(), role: role.into(), origin: origin.clone(), extra: extra.clone(), reply }) {
                 Ok(()) => return rx.await.unwrap_or_else(|_| Err("the thread's agent stopped".into())),
                 Err(mpsc::error::TrySendError::Full(_)) => { self.stats.refused_full.fetch_add(1, Relaxed); return Err("too many messages are waiting for this thread".into()) }
                 Err(mpsc::error::TrySendError::Closed(_)) => { self.actors.lock().unwrap().remove(thread); }
@@ -518,7 +518,7 @@ impl Agents {
         Some(codex::ride_block(&ride))
     }
     /// AgentStop: end the thread's agent process in ANY state (an idle Claude process too); no events. For hub-side callers (archive, delete, a provider switch); not a client method.
-    pub async fn deliver_as(self: &Arc<Self>, role: &str, thread: &str, msg: &str, text: &str, origin: Option<(String, String, String)>, extra: Vec<Value>) -> Result<(), String> { self.deliver_k(false, role, thread, msg, text, origin, extra).await }
+    pub async fn deliver_as(self: &Arc<Self>, role: &str, thread: &str, msg: &str, text: &str, origin: Option<(String, String, String)>, extra: Vec<Value>) -> Result<(), String> { self.deliver_k(false, role, thread, msg, text, origin, extra, Value::Null).await }
     /// A system message for `thread` that must not cut into a turn: delivered (Ok(true)) only when the thread is idle, else Ok(false) and nothing is posted. The
     /// uberbot's restart wake goes this way (#1246): steered into the person's own turn, its "this turn is private, say nothing" left their question unanswered.
     pub async fn deliver_system_when_idle(self: &Arc<Self>, thread: &str, msg: &str, text: &str) -> Result<bool, String> {
@@ -529,7 +529,7 @@ impl Agents {
         rx.await.unwrap_or_else(|_| Err("the thread's agent stopped".into()))
     }
     /// A message a PERSON typed (the client's turn.start): the only delivery that may start or write to a real agent in side-by-side mode.
-    pub async fn deliver_person(self: &Arc<Self>, thread: &str, msg: &str, text: &str, extra: Vec<Value>) -> Result<(), String> { self.deliver_k(true, "user", thread, msg, text, None, extra).await }
+    pub async fn deliver_person(self: &Arc<Self>, thread: &str, msg: &str, text: &str, extra: Vec<Value>) -> Result<(), String> { self.deliver_k(true, "user", thread, msg, text, None, extra, Value::Null).await }
     /// Before a turn is handed to the thread's actor (a person's message, a launch, a routine, a bot's mail, a queued start): an idle thread bound to an account known to
     /// be out moves to the provider's best healthy account (settings/driver.rs `preflight`). Here, outside the actor: the account switch stops the thread's agent, which
     /// the actor could not do while it waited on the switch.
@@ -828,7 +828,7 @@ impl RpcHandler for Rpc {
                 if !self.0.world().await.threads.contains_key(&s_("thread")) { return vec![err(id, "unknown thread")] }
                 let origin: Option<(String, String, String)> = serde_json::from_value(p["origin"].clone()).ok().flatten();
                 let extra: Vec<Value> = p.get("extra").and_then(Value::as_array).cloned().unwrap_or_default();
-                return vec![match self.0.deliver_k(p["person"] == true, &s_("role"), &s_("thread"), &s_("msg"), &s_("text"), origin, extra).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
+                return vec![match self.0.deliver_k(p["person"] == true, &s_("role"), &s_("thread"), &s_("msg"), &s_("text"), origin, extra, crate::session::composer::mention::received_targets(p)).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
             }
             // text.write {system, input}: the writing model's answer ("" when it cannot be run), under the Writing setting, off to the side
             if method == "text.write" {
@@ -929,7 +929,7 @@ impl RpcHandler for Rpc {
             }
             let r = match method {
                 // a home move (net/homemove.rs) holds a message to a thread it carries, and sends one to the old copy of a moved thread on to the new home
-                "turn.start" => match crate::net::homemove::intercept(&self.0.hub, th, p).await { Some(r) => r, None => self.0.turn_start(who, th, p).await },
+                "turn.start" => match crate::net::homemove::intercept(&self.0.hub, th, p, matches!(who.gen.as_str(), "far" | "home")).await { Some(r) => r, None => self.0.turn_start(who, th, p).await },
                 _ => { let was = self.0.world().await.running(th); let r = self.0.interrupt(th).await; if let Some(m) = self.0.mailroom() { m.stopping(th).await }
                     // the person's own Stop: they are looking at the stop they chose, so it is no "Needs you" (state/visible.rs `looked`); a Stop of
                     // a thread that is not running writes nothing (law interrupt_idle_nothing)
@@ -979,11 +979,12 @@ impl Agents {
                             return Err(denial.message);
                         }
                     }
+                    let targets = if matches!(who.gen.as_str(), "far" | "home") { crate::session::composer::mention::received_targets(p) } else { Value::Null };
                     if who.client > 0 && !retry && !text.trim().is_empty() {
                         // the star nudge counts this prompt in the same commit; the offer (the fifth) goes to this connection after it
                         let (mut extra, offer) = crate::statehost::policies().map(|p| p.star_prompt(&msg, now_s())).unwrap_or((vec![], None));
                         extra.extend(attached);
-                        let r = self.deliver_person(th, &msg, text, extra).await; if r.is_ok() { if let Some(f) = offer { self.hub.push(who.client, f); } }
+                        let r = self.deliver_k(true, "user", th, &msg, text, None, extra, targets.clone()).await; if r.is_ok() { if let Some(f) = offer { self.hub.push(who.client, f); } }
                         // Bots.mentions: fan out `@bot` and `#room` mentions asynchronously once the person's message is durable so `turn.start` (and the client's WebSocket) never blocks on waking bots, swarm members or filing mail.
                         let words = refs::mention_text(text, false);
                         if r.is_ok() && (words.contains('@') || words.contains('#')) {
@@ -1000,14 +1001,17 @@ impl Agents {
                                 if !bots.is_empty() || !rooms.is_empty() {
                                     let (th, text) = (th.to_string(), text.to_string());
                                     tokio::spawn(async move {
-                                        if !bots.is_empty() { m.mentions(&th, bots, &text).await }
-                                        if !rooms.is_empty() { m.room_mentions(&th, rooms, &text).await }
+                                        if !bots.is_empty() {
+                                            let hint = refs::delivery_hint(&text, &targets);
+                                            m.mentions(&th, bots, &format!("{text}{hint}")).await
+                                        }
+                                        if !rooms.is_empty() { m.room_mentions(&th, rooms, &text, targets).await }
                                     });
                                 }
                             }
                         }
                         r
-                    } else { self.deliver(th, &msg, text, None, attached).await }
+                    } else { self.deliver_k(false, "user", th, &msg, text, None, attached, targets).await }
         }
     }
 }
@@ -1594,7 +1598,7 @@ impl Actor {
 
     async fn cmd(&mut self, c: Cmd) {
         match c {
-            Cmd::User { person, msg, text, role, origin, extra, reply } => { self.early = Some(reply); let r = self.user(person, msg, text, role, origin, extra).await; if let Some(re) = self.early.take() { let _ = re.send(r); } }
+            Cmd::User { person, msg, text, role, origin, extra, targets, reply } => { self.early = Some(reply); let r = self.user(person, msg, text, role, origin, extra, targets).await; if let Some(re) = self.early.take() { let _ = re.send(r); } }
             Cmd::Interrupt { reply } => { self.interrupt().await; let _ = reply.send(()); }
             Cmd::StopTask { id, reply } => {
                 // only a task this thread lists as at work, and only through the process that runs it
@@ -1626,7 +1630,7 @@ impl Actor {
                 // decided here, in the thread's own order: a message the person sent just before is already its turn, and this waits
                 let running = self.cx.running || self.ag.world().await.running(&self.th);
                 if running { let _ = reply.send(Ok(false)); return }
-                let r = self.user(false, msg, text, "system".into(), None, vec![]).await; // no early answer: the waker is a task of its own
+                let r = self.user(false, msg, text, "system".into(), None, vec![], Value::Null).await; // no early answer: the waker is a task of its own
                 let _ = reply.send(r.map(|_| true));
             }
             Cmd::Retry { msg, text, agent_text } => {
@@ -1669,7 +1673,7 @@ impl Actor {
     }
 
     /// Hub.turn.go + Hub.post.go (the Claude path: the message goes straight to the process, running or not).
-    async fn user(&mut self, person: bool, msg: String, text: String, role: String, origin: Option<(String, String, String)>, extra: Vec<Value>) -> Result<(), String> {
+    async fn user(&mut self, person: bool, msg: String, text: String, role: String, origin: Option<(String, String, String)>, extra: Vec<Value>, targets: Value) -> Result<(), String> {
         if self.recent.contains(&msg) { return Ok(()) } // Hub.dup: a message resent is stored once
         if !msg.is_empty() && self.ag.hub.has_recent_message(&self.th, &msg).await {
             self.recent.push_back(msg); if self.recent.len() > RECENT { self.recent.pop_front(); }
@@ -1718,12 +1722,30 @@ impl Actor {
         if person && role == "user" && origin.is_none() { devturns::person_sent(&self.th, now_s()); } // a new build waits for this turn (fresh-watch.sh, /dev/turns waited)
         let midturn = person && role == "user" && origin.is_none() && (self.cx.running || t.turn == "running");
         let codex = t.provider != "claude";
+        let words = refs::mention_text(&text, origin.is_some());
+        let refs = if role == "user" && origin.is_none() && words.contains('&') { crate::settings::mentions::resolve_value(&words, &crate::settings::models::all_value()) } else { vec![] }; // `&model` mentions: shown to the agent, never change the thread's model
+        let model_lines: Vec<String> = refs.iter().map(|r| r.line()).collect();
+        let machines = (role == "user" && origin.is_none() && words.contains('~'))
+            .then(crate::session::composer::mention::machines_arc);
+        let routes = machines.as_deref().map(Vec::as_slice).unwrap_or_default();
+        let outgoing = person && role == "user" && origin.is_none();
         if codex && (self.cx.running || t.turn == "running") { // any other provider: posted, and the running turn starts again with it (Steer.go), what it had streamed kept
             let now = now_s(); let mut ev = self.cut_in(&msg, now).await;
             ev.push(json!({"$":"MessagePosted","thread":self.th,"msg":msg,"role":role,"text":text,"at":now}));
             if let Some((from, kind, r)) = &origin { ev.push(json!({"$":"MessageFrom","thread":self.th,"msg":msg,"from":from,"kind":kind,"ref":r,"at":now})) }
             ev.extend(extra);
             self.commit(ev).await; self.recent.push_back(msg.clone()); if self.recent.len() > RECENT { self.recent.pop_front(); }
+            if !routes.is_empty() {
+                let (body, paths) = inputs::split_attachments(&text);
+                let block = {
+                    let w = self.ag.world().await;
+                    refs::routed_block(&w, &self.th, &words, &model_lines, outgoing, routes, &targets)
+                };
+                let mut agent = format!("{body}{block}");
+                if midturn { agent = unanswered::wrap(&agent) }
+                for path in paths { agent.push_str(&format!("\n[attachment: {path}]")); }
+                return self.steer_as(text, agent).await
+            }
             if midturn { let agent = unanswered::wrap(&text); return self.steer_as(text, agent).await } // the note asking for a thread_reply (unanswered.rs)
             return self.steer(text).await }
         self.codex = codex; self.prov = t.provider.clone(); self.model = crate::settings::models::sanitize_model_now(&t.provider, &t.model); self.writer_lock_tries = 0;
@@ -1742,8 +1764,6 @@ impl Actor {
             let tail = rules::steer_tail(&self.live); self.ahead.push_str(&head); self.live_end().await;
             if !tail.is_empty() { self.live = tail.clone(); let _ = self.ag.hub.live_delta(&th, &tail).await; }
         }
-        let words = refs::mention_text(&text, origin.is_some());
-        let refs = if role == "user" && origin.is_none() && words.contains('&') { crate::settings::mentions::resolve_value(&words, &crate::settings::models::all_value()) } else { vec![] }; // `&model` mentions: shown to the agent, never change the thread's model
         let mut posted = json!({"$":"MessagePosted","thread":th,"msg":msg,"role":role,"text":text,"at":now});
         if !refs.is_empty() { posted["refs"] = Value::Array(refs.iter().map(|r| r.json()).collect()); }
         ev.push(posted);
@@ -1769,13 +1789,13 @@ impl Actor {
         let rv_block = { let w = self.ag.world().await; let ops: Vec<_> = w.reviews.get(&th).map(|v| v.iter().filter_map(|(k, sm, at)| crate::files::kicad::review::of(crate::files::kicad::review::TONE, k, sm, *at)).collect()).unwrap_or_default(); crate::files::kicad::review::prompt(&crate::files::kicad::review::fold(&ops)) }; // Review.agent: the open comments follow every message
         // Keep the attachment trailer last even when mentions, review or terminals add notes.
         let (body, paths) = inputs::split_attachments(&text);
-        let mut model_lines: Vec<String> = refs.iter().map(|r| r.line()).collect();
-        if role == "user" && origin.is_none() { model_lines.extend(refs::machine_lines(&crate::session::composer::mention::machines(), &words)) }
-        // Room notes and bots.say also arrive as user messages. Resolution is never a delivery receipt.
-        let outgoing = person && role == "user" && origin.is_none();
-        let ref_block = {
+        // A person’s @bot or room copy already has the routing block. Adding
+        // ordinary local project matches here would contradict its destination.
+        let ref_block = if origin.is_some() && text.ends_with("\n</references>") && text.contains("\n\n<references>\n") {
+            String::new()
+        } else {
             let w = self.ag.world().await;
-            refs::block(&w, &th, &words, &model_lines, outgoing)
+            refs::routed_block(&w, &th, &words, &model_lines, outgoing, routes, &targets)
         };
         let text_ref = format!("{body}{ref_block}");
         let text_ref = if midturn { unanswered::wrap(&text_ref) } else { text_ref };

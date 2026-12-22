@@ -3277,7 +3277,7 @@ impl mailroom::Mailroom for ChatRoom {
     fn prompt<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, String> { Box::pin(async { String::new() }) }
     fn turn_block<'a>(&'a self, _: &'a str, _: &'a str) -> crate::api::Fut<'a, String> { Box::pin(async { String::new() }) }
     fn mentions<'a>(&'a self, _: &'a str, _: Vec<String>, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
-    fn room_mentions<'a>(&'a self, _: &'a str, _: Vec<String>, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
+    fn room_mentions<'a>(&'a self, _: &'a str, _: Vec<String>, _: &'a str, _: Value) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
     fn permit<'a>(&'a self, _: &'a str, _: &'a str, _: &'a Value) -> crate::api::Fut<'a, Option<Value>> { Box::pin(async { None }) }
     fn gate<'a>(&'a self, _: &'a str, _: &'a str, _: &'a Value) -> crate::api::Fut<'a, Option<(bool, Value)>> { Box::pin(async { None }) }
 }
@@ -3960,7 +3960,7 @@ async fn tool_read_respects_max_bytes_and_keeps_newest_entries() {
         fn mentions<'a>(&'a self, _th: &'a str, bots: Vec<String>, _text: &'a str) -> crate::api::Fut<'a, ()> {
             Box::pin(async move { tokio::time::sleep(Duration::from_millis(400)).await; self.bots.lock().unwrap().extend(bots); })
         }
-        fn room_mentions<'a>(&'a self, _th: &'a str, rooms: Vec<String>, _text: &'a str) -> crate::api::Fut<'a, ()> {
+        fn room_mentions<'a>(&'a self, _th: &'a str, rooms: Vec<String>, _text: &'a str, _: Value) -> crate::api::Fut<'a, ()> {
             Box::pin(async move { tokio::time::sleep(Duration::from_millis(400)).await; self.rooms.lock().unwrap().extend(rooms); })
         }
         fn permit<'a>(&'a self, _: &'a str, _: &'a str, _: &'a Value) -> crate::api::Fut<'a, Option<Value>> { Box::pin(async { None }) }

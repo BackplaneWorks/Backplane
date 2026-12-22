@@ -337,9 +337,19 @@ struct DataMentionBar: View {
                         } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: sigilIcon(m.sigil)).font(.system(size: 14)).foregroundStyle(BackplaneDesign.accent).frame(width: 20)
-                                Text(m.label.hasPrefix(m.sigil) ? m.label : m.sigil + m.label).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                                Spacer(minLength: 8)
-                                Text(Tr.t(m.detail)).dui(12).foregroundStyle(BackplaneDesign.faint).lineLimit(1)
+                                if m.sigil == "~", let online = m.online {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(m.written).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                                        Text(m.detail).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Text(m.local ? Tr.t("Local") : (online ? Tr.t("Online") : Tr.t("Offline")))
+                                        .dui(12).foregroundStyle(online ? BackplaneDesign.ok : BackplaneDesign.dim).fixedSize()
+                                } else {
+                                    Text(m.label.hasPrefix(m.sigil) ? m.label : m.sigil + m.label).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                                    Spacer(minLength: 8)
+                                    Text(Tr.t(m.detail)).dui(12).foregroundStyle(BackplaneDesign.faint).lineLimit(1)
+                                }
                             }.padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -361,7 +371,7 @@ struct DataMentionBar: View {
         .accessibilityIdentifier("data.mentions")
         .task(id: "\(thread)|\(selection?.location ?? -1)|\(client.has("mentions"))|\(text)|\(tail?.sigil ?? "")|\(tail?.query ?? "")") {
             guard client.has("mentions"), let t = tail, let anchor else { items = []; resultAnchor = nil; return }
-            let matches = await client.mentions(t.query, kind: t.sigil, thread: thread)
+            let matches = await client.mentions(t.query, kind: t.sigil, thread: thread, before: String(text[..<t.range.lowerBound]))
             if !Task.isCancelled { items = matches; resultAnchor = anchor }
         }
     }

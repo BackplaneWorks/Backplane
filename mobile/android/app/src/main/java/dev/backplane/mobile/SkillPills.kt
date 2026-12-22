@@ -12,6 +12,10 @@ data class PillToken(val start: Int, val end: Int, val word: String)
 data class PillRange(val start: Int, val end: Int)
 
 object SkillPills {
+    /** Keep repeated words in order so moving a machine tag changes the cache scope. */
+    fun machineScope(tokens: List<PillToken>): String =
+        if (tokens.none { it.word.startsWith('~') }) "" else tokens.map { it.word }.filter { it.first() in "~%>" }.joinToString(" ")
+
     // white space as the shared rules have it (JavaScript's `\s`)
     private fun isSpace(c: Char) = c == ' ' || c in '\t'..'\r' || c == '\u00A0' || c == '\u1680' || c in '\u2000'..'\u200A' ||
         c == '\u2028' || c == '\u2029' || c == '\u202F' || c == '\u205F' || c == '\u3000' || c == '\uFEFF'
@@ -56,14 +60,14 @@ object SkillPills {
         val out = ArrayList<PillToken>()
         var i = 0
         while (i < text.length) {
-            if (isSpace(text[i])) { i += 1; continue }
+            if (isSpace(text[i]) || text[i] in ",;") { i += 1; continue }
             var stop = i
-            while (stop < text.length && !isSpace(text[stop])) stop += 1
+            while (stop < text.length && !isSpace(text[stop]) && text[stop] !in ",;") stop += 1
             var start = i
-            while (start < stop && isOpen(text[start])) start += 1
+            while (start < stop && (isOpen(text[start]) || text[start] == '{')) start += 1
             var end = stop
             while (end > start) {
-                if (isRefTail(text[end - 1])) { end -= 1; continue }
+                if (isRefTail(text[end - 1]) || text[end - 1] == '}') { end -= 1; continue }
                 if (text[end - 1] == ']') {
                     var open = 0; var shut = 0
                     for (k in start until end) { if (text[k] == '[') open += 1 else if (text[k] == ']') shut += 1 }

@@ -848,6 +848,13 @@ async fn chats(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
 
 pub(super) async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let q = s(p, "q").trim().to_lowercase(); let kind = s(p, "kind"); let lim = limit_of(p, 12, 50);
+    use crate::session::composer::mention as mn;
+    let before = s(p, "before");
+    if matches!(kind, "%" | ">") && before.contains('~') {
+        if let Some(items) = mn::scoped_choices(&mn::machines_arc(), before, kind.chars().next().unwrap(), &q, lim) {
+            return Ok(json!({"items":items}))
+        }
+    }
     let want = |k: &str| kind.is_empty() || kind == k;
     let mut items: Vec<Value> = vec![];
     // `word` is what the desktop's popup puts in the draft (session/mention.rs): a name's slug, which `/give` and the reference cards read; a thread whose slug is not unique gets its id after it
@@ -943,13 +950,8 @@ pub(super) async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> 
         };
         for (prov, rows) in all.as_object().into_iter().flatten() { for r in rows.as_array().into_iter().flatten() { if r["ok"] == true { push("&", &format!("{prov}/{}", s(r, "value")), &format!("{prov}/{}", s(r, "value")), s(r, "label"), format!("&{prov}/{}", s(r, "value"))) } } }
     }
-    if want("~") {
-        for m in crate::session::composer::mention::machines() {
-            let s_name = slug(&m.name);
-            if !s_name.is_empty() { push("~", &m.link, &m.name, if m.away { "machine · away" } else { "machine · here" }, format!("~{s_name}")); }
-        }
-    }
     drop(push);
+    if want("~") { items.extend(mn::machine_choices(&mn::machines_arc(), &q, lim)); }
     items.extend(pebble_out);
     if want("$") {
         let th = s(p, "thread");

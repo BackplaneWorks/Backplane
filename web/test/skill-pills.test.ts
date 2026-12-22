@@ -7,6 +7,7 @@ import {
   nextLive,
   pillRanges,
   pillTokens,
+  machineScope,
   refTokens,
   skillTokens,
   snapCaret,
@@ -19,6 +20,12 @@ import {
 const cases = JSON.parse(readFileSync(join(import.meta.dir, "../../test/fixtures/skill_pills.json"), "utf8"));
 
 describe("skill pills (test/fixtures/skill_pills.json)", () => {
+  test("project and thread cache scope follows machine tags, even after the project", () => {
+    const scope = (text: string) => machineScope(pillTokens(text));
+    expect(scope("%boards")).toBe("");
+    expect(scope("use %boards on ~west &model")).toBe("%boards ~west");
+    expect(scope("~west >fix ~local %boards")).toBe("~west >fix ~local %boards");
+  });
   test("the $name words of a text", () => {
     for (const c of cases.tokens) {
       expect({ text: c.text, got: skillTokens(c.text).map((t) => [t.start, t.end, t.word]) }).toEqual({ text: c.text, got: c.want });

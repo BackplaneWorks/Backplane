@@ -1839,11 +1839,14 @@ object DataClient {
         }
     }
     /** `word`: what goes in the draft, the desktop's word (`>bom-review`, `%demo`), which /give and the reference cards read; "" from an older hub. */
-    data class Mention(val sigil: String, val id: String, val label: String, val detail: String, val word: String = "")
+    data class Mention(val sigil: String, val id: String, val label: String, val detail: String, val word: String = "", val online: Boolean? = null, val local: Boolean = false)
     /** `thread`: whose skills a `$` word is looked up in (the hub's list is the thread's agent's). */
-    suspend fun mentions(q: String, kind: String, thread: String = ""): List<Mention> {
-        val a = call("mentions.list", JSONObject().put("q", q).put("kind", kind).put("limit", 8).also { if (thread.isNotEmpty()) it.put("thread", thread) }).optJSONArray("items") ?: return emptyList()
-        return (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Mention(it.optString("sigil"), it.optString("id"), it.optString("label"), it.optString("detail"), it.optString("word")) }
+    suspend fun mentions(q: String, kind: String, thread: String = "", before: String = ""): List<Mention> {
+        val a = call("mentions.list", JSONObject().put("q", q).put("kind", kind).put("limit", 8).also {
+            if (thread.isNotEmpty()) it.put("thread", thread)
+            if ((kind == "%" || kind == ">") && '~' in before) it.put("before", before)
+        }).optJSONArray("items") ?: return emptyList()
+        return (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Mention(it.optString("sigil"), it.optString("id"), it.optString("label"), it.optString("detail"), it.optString("word"), it.opt("online") as? Boolean, it.optBoolean("local")) }
     }
     // ---- pills (feature skillrefs; docs/PHONE-DATA.md, Pills)
     /** The reference words of `text` (every sigil) as the hub resolves them in this thread (`mentions.resolve`): each once, in a sent message's `refs` shape. */
@@ -1859,12 +1862,10 @@ object DataClient {
      * Asks the hub about the draft's reference words it has no answer for yet: only those words go (a long draft costs nothing), and a word
      * the hub gives no ref for (`$HOME`, `#5`, `@nobody`) is kept as null so it is not asked again.
      */
-    suspend fun pillResolve(tid: String, draft: String) {
-        if (!has("skillrefs") || tid.isEmpty()) return
-        val known = pillRefs(tid)
-        val ask = SkillPills.pillTokens(draft).map { it.word }.distinct().filter { it !in known }
-        if (ask.isEmpty()) return
-        val got = mentionsResolve(tid, ask.joinToString(" ")).associateBy { it.word }
+    suspend fun pillResolve(tid: String, tokens: List<PillToken>, ask: List<String>) {
+        if (!has("skillrefs") || tid.isEmpty() || ask.isEmpty()) return
+        val query = if (tokens.any { it.word.startsWith('~') }) tokens.joinToString(" ") { it.word } else ask.joinToString(" ")
+        val got = mentionsResolve(tid, query).associateBy { it.word }
         pillLearn(tid, ask.associateWith { got[it] })
     }
     /**
@@ -1874,7 +1875,9 @@ object DataClient {
     fun pillPicked(tid: String, m: Mention) {
         val kind = m.sigil.firstOrNull()?.let(DPillRef::kindOf).orEmpty()
         if (!has("skillrefs") || tid.isEmpty() || kind.isEmpty() || m.word.length < 2 || !m.word.startsWith(m.sigil) || SkillPills.pillTokens(m.word).singleOrNull()?.word != m.word) return
-        pillLearn(tid, mapOf(m.word to if (kind == "skill") DPillRef(m.word, kind, "", m.word.drop(1), m.detail, "ok") else DPillRef(m.word, kind, "", m.label)))
+        pillLearn(tid, mapOf(m.word to if (kind == "skill") DPillRef(m.word, kind, "", m.word.drop(1), m.detail, "ok") else DPillRef(m.word, kind, if (kind == "project" || kind == "thread") m.id else "", m.label)))
+        // Scoped picks are resolved together by the field. An individual reply could overwrite a later machine choice.
+        if (m.sigil == "%" || m.sigil == ">") return
         val g = gen
         scope.launch { runCatching { mentionsResolve(tid, m.word) }.onSuccess { got -> if (g == gen) got.firstOrNull { it.word == m.word }?.let { pillLearn(tid, mapOf(m.word to it)) } } }
     }

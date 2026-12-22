@@ -268,6 +268,7 @@ async fn run(a: Args) -> Result<()> {
     session::composer::mention::set_models(settings::models::all);
     session::composer::mention::set_models_value(settings::models::all_value);
     let hub = Hub::start(hub::Cfg { home: a.home.clone(), version: a.version, commit: a.commit, listen: listen.clone(), os: match std::env::consts::OS { "macos" => "darwin", o => o }.into(), arch: match std::env::consts::ARCH { "x86_64" => "x64", "aarch64" => "arm64", a => a }.into() }, presenter).await?;
+    session::composer::mention::set_machines(vec![bots::mesh::local_row(&hub)]);
     startup::mark("hub started");
     prof_only! { devprof::start(&hub); }
     restarting::start(&hub).await;

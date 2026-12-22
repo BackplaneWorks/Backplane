@@ -77,16 +77,17 @@ enum SkillPills {
     /// The other sigils' words of a text given as its UTF-16 units.
     static func refRanges(_ u: [unichar]) -> [PillRange] {
         var out: [PillRange] = []
+        func separator(_ c: unichar) -> Bool { isSpace(c) || c == 0x2C || c == 0x3B }
         var i = 0
         while i < u.count {
-            if isSpace(u[i]) { i += 1; continue }
+            if separator(u[i]) { i += 1; continue }
             var stop = i
-            while stop < u.count && !isSpace(u[stop]) { stop += 1 }
+            while stop < u.count && !separator(u[stop]) { stop += 1 }
             var start = i
-            while start < stop && isOpen(u[start]) { start += 1 }
+            while start < stop && (isOpen(u[start]) || u[start] == 0x7B) { start += 1 }
             var end = stop
             while end > start {
-                if isRefTail(u[end - 1]) { end -= 1; continue }
+                if isRefTail(u[end - 1]) || u[end - 1] == 0x7D { end -= 1; continue }
                 if u[end - 1] == 0x5D {   // a `]` no `[` opens
                     var open = 0, shut = 0
                     for k in start..<end { if u[k] == 0x5B { open += 1 } else if u[k] == 0x5D { shut += 1 } }
@@ -193,6 +194,14 @@ enum SkillPills {
 
     // MARK: what the phone adds for its own drawing (not in the shared rules)
 
+    /// Machine tags change which project and thread words belong to this hub.
+    static func machineScope(_ text: String) -> String {
+        guard text.contains("~") else { return "" }
+        let words = pillTokens(text).map(\.word)
+        guard words.contains(where: { $0.hasPrefix("~") }) else { return "" }
+        return words.filter { $0.hasPrefix("~") || $0.hasPrefix("%") || $0.hasPrefix(">") }.joined(separator: " ")
+    }
+
     /// The reference words of a draft the composer has no answer for yet, each once, in the order written: what `mentions.resolve` is asked.
     static func unknown(_ text: String, known: (String) -> Bool) -> [String] {
         var out: [String] = []
@@ -253,7 +262,7 @@ struct MentionToken {
 
     private static func valid(_ c: Character, for sigil: Character) -> Bool {
         (c.isASCII && (c.isLetter || c.isNumber)) || "_-".contains(c)
-            || (sigil == "&" && "/.:+[]".contains(c)) || (sigil == "$" && c == ":")
+            || (sigil == "~" && c == ".") || (sigil == "&" && "/.:+[]".contains(c)) || (sigil == "$" && c == ":")
     }
 }
 

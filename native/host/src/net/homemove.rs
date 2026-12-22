@@ -1341,13 +1341,18 @@ async fn set_moving(hub: &Arc<Hub>, v: Value) { let _ = hub.commit(&json!({"$":"
 /// A person's message (`turn.start` params `p`) to a local thread: Some(reply) when the home move takes it instead of this hub. During a move a
 /// message to a thread that moves is held (answered ok: not dropped, not an error) and goes to the new home when the move is done, or here if it
 /// failed. After a move, a message to the old copy of a moved thread goes to the new home (a client that still had it open).
-pub async fn intercept(hub: &Arc<Hub>, thread: &str, p: &Value) -> Option<Result<(), String>> {
+pub async fn intercept(hub: &Arc<Hub>, thread: &str, p: &Value, forwarded: bool) -> Option<Result<(), String>> {
+    let bound = || {
+        let mut q = p.clone();
+        crate::session::composer::mention::bind_forward(&mut q, forwarded);
+        q
+    };
     if crate::net::far::is(thread) { return None }
     let held_msg: Option<(String, String)> = {
         let mut g = hub.home_move.moving.lock().unwrap();
         if let Some(m) = g.as_mut() {
             if m.threads.contains(thread) {
-                let mut q = p.clone();
+                let mut q = bound();
                 q["thread"] = json!(thread);
                 let msg_id = if gs(&q, "msg").is_empty() {
                     let id = format!("hm{}", now_ms());
@@ -1373,14 +1378,14 @@ pub async fn intercept(hub: &Arc<Hub>, thread: &str, p: &Value) -> Option<Result
     let project = hub.model().await.threads.get(thread).map(|t| t.project.clone());
     let far = hub.far(); let there = |id: &str| far.as_ref().map_or(false, |f| f.has(id));
     let to = moved_thread(&hub.setting("home.at").await.unwrap_or_default(), thread, project.as_deref(), &there)?;
-    Some(forward(&to, link, p))
+    Some(forward(&to, link, &bound()))
 }
 /// A delivery to a local thread (agents `deliver_k`, every way but the person's own message: another bot, a routine, a room, a webhook, mail, a
 /// launched thread's report; `d` its params as `thread.deliver` takes them): Some(Ok) when a home move takes it. Held during a move of that thread,
 /// sent on to the new home after one (once: the far outbox keys it by its message id, the owner takes an id once).
 pub async fn hold_delivery(hub: &Arc<Hub>, thread: &str, d: &Value) -> Option<Result<(), String>> {
     if crate::net::far::is(thread) { return None }
-    { let mut g = hub.home_move.moving.lock().unwrap(); if let Some(m) = g.as_mut() { if m.threads.contains(thread) { let mut q = d.clone(); q["via"] = json!("deliver"); m.hold(q); return Some(Ok(())) } } }
+    { let mut g = hub.home_move.moving.lock().unwrap(); if let Some(m) = g.as_mut() { if m.threads.contains(thread) { let mut q = d.clone(); crate::session::composer::mention::bind_forward(&mut q, d["machineTargets"].is_object()); q["via"] = json!("deliver"); m.hold(q); return Some(Ok(())) } } }
     let at_s = hub.setting("home.at").await.unwrap_or_default(); if at_s.is_empty() { return None }
     let at: Value = serde_json::from_str(&at_s).ok()?; let link = gs(&at, "link").to_string(); if link.is_empty() { return None }
     let project = hub.model().await.threads.get(thread).map(|t| t.project.clone());
@@ -1390,7 +1395,9 @@ pub async fn hold_delivery(hub: &Arc<Hub>, thread: &str, d: &Value) -> Option<Re
 }
 fn deliver_there(to: &str, link: &str, d: &Value) -> Result<(), String> {
     let Some(out) = crate::net::farsend::global() else { return Err("this hub cannot reach another machine".into()) };
-    let mut q = d.clone(); q["thread"] = json!(crate::net::far::local(to)); if let Some(o) = q.as_object_mut() { o.remove("via"); }
+    let mut q = d.clone();
+    crate::session::composer::mention::bind_forward(&mut q, d["machineTargets"].is_object());
+    q["thread"] = json!(crate::net::far::local(to)); if let Some(o) = q.as_object_mut() { o.remove("via"); }
     let msg = if gs(&q, "msg").is_empty() { format!("hd{}", now_ms()) } else { gs(&q, "msg").to_string() }; q["msg"] = json!(msg);
     out.hold_m(to, link, "home.deliver", &format!("hd:{msg}"), q, crate::net::farsend::now_ms()); Ok(())
 }
