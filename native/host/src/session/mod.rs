@@ -1888,7 +1888,12 @@ mod nohelper_tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    // These tests clear the same process-wide caches. A concurrent reset between
+    // warming a page and checking its next hit invalidates the measurement.
+    static WINDOW_CACHE_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test] async fn window_page_cache_hits_and_invalidates_on_new_message_and_anchor() {
+        let _cache_guard = WINDOW_CACHE_TEST.lock().await;
         clear_window_page_cache_for_test();
         let home = crate::plat::tmp::dir("wincache");
         std::fs::write(
@@ -1948,6 +1953,7 @@ mod nohelper_tests {
 
     #[tokio::test]
     async fn window_for_latest_context_cache_indexed_fallback_bot_sent_and_delete_parity() {
+        let _cache_guard = WINDOW_CACHE_TEST.lock().await;
         clear_window_page_cache_for_test();
         let home = crate::plat::tmp::dir("win-latest-ctx");
         let mut lines = String::new();
@@ -2062,6 +2068,7 @@ mod nohelper_tests {
 
     #[tokio::test]
     async fn bench_view_page_latest_context_3000_entries_20_pages() {
+        let _cache_guard = WINDOW_CACHE_TEST.lock().await;
         clear_window_page_cache_for_test();
         let home = crate::plat::tmp::dir("bench-latest-ctx");
         let mut lines = String::new();
