@@ -40,9 +40,13 @@ pub enum Shape {
     Circle(P, f64),
     /// a track: two ends and half its width
     Capsule(P, P, f64),
+    /// Circular track centerline and half its width.
+    Arc(curve::Arc, f64),
     /// centre, half sizes, KiCad's angle in degrees (counter-clockwise on screen, y down), the corners' radius
     Rect(P, f64, f64, f64, f64),
     Poly(Vec<P>),
+    /// An asymmetric pad keeps its anchor even when its bounding box moves.
+    PadPoly(P, Vec<P>),
     Zone(std::sync::Arc<ZonePolygon>),
 }
 impl Shape {
@@ -50,31 +54,34 @@ impl Shape {
     pub fn dist(&self, p: P) -> f64 {
         match self {
             Shape::Circle(c, r) => (p.dist(*c) - r).max(0.0),
+            Shape::Arc(arc, r) => (p.dist(arc.nearest(p)) - r).max(0.0),
             Shape::Capsule(a, b, r) => (seg_dist(p, *a, *b) - r).max(0.0),
             Shape::Rect(c, hx, hy, deg, r) => { let (s, co) = deg.to_radians().sin_cos(); let d = p.sub(*c);
                 let (lx, ly) = (d.0 * co - d.1 * s, d.0 * s + d.1 * co);
                 ((lx.abs() - (hx - r)).max(0.0).hypot((ly.abs() - (hy - r)).max(0.0)) - r).max(0.0) }
             Shape::Zone(zone) => zone.dist(p),
-            Shape::Poly(v) => if inside(v, p) { 0.0 } else { (0..v.len()).map(|i| seg_dist(p, v[i], v[(i + 1) % v.len()])).fold(f64::MAX, f64::min) },
+            Shape::Poly(v) | Shape::PadPoly(_, v) => if inside(v, p) { 0.0 } else { (0..v.len()).map(|i| seg_dist(p, v[i], v[(i + 1) % v.len()])).fold(f64::MAX, f64::min) },
         }
     }
     pub fn bbox(&self) -> (f64, f64, f64, f64) {
         match self {
             Shape::Circle(c, r) => (c.0 - r, c.1 - r, c.0 + r, c.1 + r),
+            Shape::Arc(arc, r) => arc.bounds(*r),
             Shape::Capsule(a, b, r) => (a.0.min(b.0) - r, a.1.min(b.1) - r, a.0.max(b.0) + r, a.1.max(b.1) + r),
             Shape::Rect(c, hx, hy, ..) => { let r = hx.hypot(*hy); (c.0 - r, c.1 - r, c.0 + r, c.1 + r) }
             Shape::Zone(zone) => zone.bounds,
-            Shape::Poly(v) => v.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))),
+            Shape::Poly(v) | Shape::PadPoly(_, v) => v.iter().fold((f64::MAX, f64::MAX, f64::MIN, f64::MIN), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))),
         }
     }
     /// Placement uses pad centres. The routing anchor can slide along an oval.
     pub fn pad_center(&self) -> P {
+        if let Shape::PadPoly(c, _) = self { return *c }
         let (x0, y0, x1, y1) = self.bbox();
         P((x0 + x1) / 2.0, (y0 + y1) / 2.0)
     }
     /// The point a track joins it at, nearest to `p`: a pad's or via's centre, the nearest point of a track's centre line.
     pub fn anchor(&self, p: P) -> P {
-        match self { Shape::Circle(c, _) | Shape::Rect(c, ..) => *c, Shape::Capsule(a, b, _) => seg_near(p, *a, *b), Shape::Poly(_) | Shape::Zone(_) => p }
+        match self { Shape::Circle(c, _) | Shape::Rect(c, ..) | Shape::PadPoly(c, _) => *c, Shape::Capsule(a, b, _) => seg_near(p, *a, *b), Shape::Arc(arc, _) => arc.nearest(p), Shape::Poly(_) | Shape::Zone(_) => p }
     }
     /// Points on its outline (and its centre), `step` apart at most: what a clearance check of shape against shape samples.
     pub fn samples(&self, step: f64) -> Vec<P> {
@@ -82,12 +89,17 @@ impl Shape {
         let mut out = vec![];
         match self {
             Shape::Circle(c, r) => { out.push(*c); for i in 0..16 { let a = i as f64 * std::f64::consts::PI / 8.0; out.push(P(c.0 + r * a.cos(), c.1 + r * a.sin())) } }
+            Shape::Arc(arc, r) => {
+                for q in arc.points(|radius, angle| (radius * angle / step).ceil().max(1.) as usize) {
+                    out.extend(Shape::Circle(q, *r).samples(step));
+                }
+            }
             Shape::Capsule(a, b, r) => { line(*a, *b, &mut out); for q in out.clone() { for i in 0..8 { let t = i as f64 * std::f64::consts::PI / 4.0; out.push(P(q.0 + r * t.cos(), q.1 + r * t.sin())) } } }
             Shape::Rect(c, ..) => { out.push(*c); let k = self.corners(); for i in 0..k.len() { line(k[i], k[(i + 1) % k.len()], &mut out) } }
             Shape::Zone(zone) => for ring in &zone.rings {
                 for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) { line(*a, *b, &mut out) }
             },
-            Shape::Poly(v) => for i in 0..v.len() { line(v[i], v[(i + 1) % v.len()], &mut out) },
+            Shape::Poly(v) | Shape::PadPoly(_, v) => for i in 0..v.len() { line(v[i], v[(i + 1) % v.len()], &mut out) },
         }
         out
     }
@@ -98,13 +110,15 @@ impl Shape {
                     let arc: &[f64] = if *r > 0.0 { &[0.0, 45.0, 90.0] } else { &[45.0] }; let rr = if *r > 0.0 { *r } else { 0.0 };
                     for t in arc { let ang = (180.0 + 90.0 * k as f64 + t).to_radians(); let (lx, ly) = (ix + rr * ang.cos(), iy + rr * ang.sin()); out.push(P(c.0 + lx * co + ly * s, c.1 - lx * s + ly * co)) } }
                 out }
-            Shape::Poly(v) => v.clone(), _ => vec![] }
+            Shape::Poly(v) | Shape::PadPoly(_, v) => v.clone(), _ => vec![] }
     }
     /// The shape after its part turned by `deg` about `about` and moved by `by`.
     pub fn moved(&self, about: P, deg: f64, by: P) -> Shape {
         let (s, co) = deg.to_radians().sin_cos();
         let m = |p: P| { let d = p.sub(about); P(about.0 + d.0 * co + d.1 * s + by.0, about.1 - d.0 * s + d.1 * co + by.1) };
         match self { Shape::Circle(c, r) => Shape::Circle(m(*c), *r), Shape::Capsule(a, b, r) => Shape::Capsule(m(*a), m(*b), *r),
+            Shape::PadPoly(c, v) => Shape::PadPoly(m(*c), v.iter().copied().map(m).collect()),
+            Shape::Arc(arc, r) => Shape::Arc(arc.moved(m), *r),
             Shape::Rect(c, hx, hy, a, r) => Shape::Rect(m(*c), *hx, *hy, a + deg, *r), Shape::Poly(v) => Shape::Poly(v.iter().map(|p| m(*p)).collect()),
             Shape::Zone(zone) => Shape::Zone(ZonePolygon::new(
                 zone.rings.iter().map(|ring| ring.iter().copied().map(m).collect()).collect(), zone.margin,
@@ -125,8 +139,8 @@ pub struct Board {
     pub ids: Vec<std::sync::Arc<str>>,
     /// copper layers, top to bottom, as KiCad shows them ("F.Cu")
     pub layers: Vec<String>, pub items: Vec<Item>,
-    /// One entry per copper island and layer, using the outline until a fill is available.
-    /// Connectivity, plane costs and signal-layer obstacles share the same cutouts.
+    /// One entry per copper island and layer. Outline fallback protects
+    /// other nets but only a fill can prove electrical connectivity.
     pours: Vec<Pour>,
     /// clearance by net (its class's), and the board's own minimums
     pub clearance: HashMap<String, f64>, pub min_clearance: f64, pub edge_clearance: f64, pub hole_clearance: f64,
@@ -224,7 +238,8 @@ impl ZonePolygon {
         if x1 < l || x0 > r || y1 < t || y0 > b { return false }
         let point = match shape {
             Shape::Circle(c, _) | Shape::Rect(c, ..) | Shape::Capsule(c, ..) => Some(*c),
-            Shape::Poly(vertices) => vertices.first().copied(),
+            Shape::Arc(arc, _) => Some(arc.a),
+            Shape::Poly(vertices) | Shape::PadPoly(_, vertices) => vertices.first().copied(),
             Shape::Zone(zone) => zone.rings[0].first().copied(),
         };
         let Some(p) = point else { return false };
@@ -262,14 +277,15 @@ impl ZonePolygon {
 #[derive(Clone, Debug)]
 struct Pour {
     layer: usize,
+    filled: bool,
     net: String,
     clearance: f64,
     poly: std::sync::Arc<ZonePolygon>,
 }
 
 impl Pour {
-    fn from_polygon(layer: usize, settings: &Value, poly: &Value) -> Option<Self> {
-        Some(Self { layer, net: settings["net"]["name"].as_str().unwrap_or("").into(),
+    fn from_polygon(layer: usize, settings: &Value, poly: &Value, filled: bool) -> Option<Self> {
+        Some(Self { layer, filled, net: settings["net"]["name"].as_str().unwrap_or("").into(),
             clearance: mm(&settings["clearance"]["value_nm"]), poly: ZonePolygon::parse(poly)? })
     }
 }
@@ -293,6 +309,55 @@ fn keepouts(z: &Value, layers: u64, fp: Option<&Value>, items: &mut Vec<Item>) {
             }
         }
     }
+}
+
+// KiCad stores the pad's offset, corner choices and trapezoid delta in the
+// unrotated pad frame. Rotate all of them together about the drill position.
+fn pad_shape(cl: &Value, at: P, deg: f64) -> Shape {
+    let c = pt(&cl["offset"]);
+    let (x, y) = (mm(&cl["size"]["x_nm"]) / 2., mm(&cl["size"]["y_nm"]) / 2.);
+    let ratio = |key: &str| cl[key].as_f64().unwrap_or(0.).clamp(0., 0.5) * 2. * x.min(y);
+    let polygon = |v: Vec<P>| Shape::PadPoly(c, v.into_iter().map(|p| P(p.0 + c.0, p.1 + c.1)).collect());
+    let local = match cl["shape"].as_str().unwrap_or("") {
+        "PSS_CIRCLE" => Shape::Circle(c, x),
+        "PSS_OVAL" => {
+            let r = x.min(y);
+            Shape::Capsule(P(c.0-(x-r), c.1-(y-r)), P(c.0+(x-r), c.1+(y-r)), r)
+        }
+        "PSS_ROUNDRECT" => Shape::Rect(c, x, y, 0., ratio("corner_rounding_ratio")),
+        "PSS_CHAMFEREDRECT" => {
+            let cut = ratio("chamfer_ratio");
+            let radius = ratio("corner_rounding_ratio");
+            let mut v = vec![];
+            let corners = [("top_left", -1., -1.), ("top_right", 1., -1.),
+                ("bottom_right", 1., 1.), ("bottom_left", -1., 1.)];
+            for (i, (key, sx, sy)) in corners.into_iter().enumerate() {
+                let corner = P(sx*x, sy*y);
+                if cut > 0. && cl["chamfered_corners"][key] == true {
+                    let a = P(sx*(x-cut), corner.1);
+                    let b = P(corner.0, sy*(y-cut));
+                    v.extend(if i % 2 == 0 { [b,a] } else { [a,b] });
+                } else if radius > 0. {
+                    // Inscribe the remaining round corners, as KiCad does.
+                    let quarter = std::f64::consts::FRAC_PI_2;
+                    let n = (quarter * (radius / 0.008).sqrt()).ceil().clamp(2., 4096.) as usize;
+                    for j in 0..=n {
+                        let (s, co) = (quarter * (2. + i as f64 + j as f64 / n as f64)).sin_cos();
+                        v.push(P(sx*(x-radius) + radius*co, sy*(y-radius) + radius*s));
+                    }
+                } else { v.push(corner) }
+            }
+            polygon(v)
+        }
+        "PSS_TRAPEZOID" => {
+            let d = pt(&cl["trapezoid_delta"]);
+            let (dx, dy) = (d.0 / 2., d.1 / 2.);
+            polygon(vec![P(-x-dy, y+dx), P(x+dy, y-dx), P(x-dy, -y+dx), P(-x+dy, -y-dx)])
+        }
+        "PSS_CUSTOM" if cl["custom_anchor_shape"] == "PSS_CIRCLE" => Shape::Circle(c, x),
+        _ => Shape::Rect(c, x, y, 0., 0.),
+    };
+    local.moved(P(0., 0.), deg, at)
 }
 
 impl Board {
@@ -338,12 +403,7 @@ impl Board {
                     let st = &it["pad_stack"]; let c = pt(&it["position"]); let cl = &st["copper_layers"][0]; let (sx, sy) = (mm(&cl["size"]["x_nm"]) / 2.0, mm(&cl["size"]["y_nm"]) / 2.0);
                     let deg = st["angle"]["value_degrees"].as_f64().unwrap_or(0.0); let pty = it["type"].as_str().unwrap_or(""); let hole = mm(&st["drill"]["diameter"]["x_nm"]) / 2.0;
                     if pty == "PT_NPTH" { b.items.push(Item { shape: Shape::Circle(c, hole.max(sx.min(sy))), layers: all, net: String::new(), kind: Kind::Hole, of: Default::default(), smd: false }); b.identify(it); continue }
-                    let shape = match cl["shape"].as_str().unwrap_or("") {
-                        "PSS_CIRCLE" => Shape::Circle(c, sx),
-                        "PSS_OVAL" => { let (s, co) = deg.to_radians().sin_cos(); let (l, r) = if sx >= sy { (sx - sy, sy) } else { (sy - sx, sx) }; let d = if sx >= sy { P(l * co, -l * s) } else { P(l * s, l * co) }; Shape::Capsule(P(c.0 - d.0, c.1 - d.1), P(c.0 + d.0, c.1 + d.1), r) }
-                        "PSS_ROUNDRECT" => Shape::Rect(c, sx, sy, deg, cl["corner_rounding_ratio"].as_f64().unwrap_or(0.0).clamp(0.0, 0.5) * 2.0 * sx.min(sy)),
-                        _ => Shape::Rect(c, sx, sy, deg, 0.0),
-                    };
+                    let shape = pad_shape(cl, c, deg);
                     let ls = if pty == "PT_PTH" { all } else { bits(&st["layers"]) };
                     b.items.push(Item { shape, layers: ls, net: net(it), kind: Kind::Pad, of: (r.clone(), it["number"].as_str().unwrap_or("").into()), smd: pty != "PT_PTH" });
                 } else if ty.ends_with(".Zone") {
@@ -361,8 +421,19 @@ impl Board {
             for (side, pts) in yard { b.courtyards.push((r.clone(), side, hull(&pts))) }
         }
         for t in tracks { if let Some(i) = idx(t["layer"].as_str().unwrap_or("")) { b.items.push(Item { shape: Shape::Capsule(pt(&t["start"]), pt(&t["end"]), mm(&t["width"]["value_nm"]) / 2.0), layers: 1 << i, net: net(t), kind: Kind::Track, of: Default::default(), smd: false }) } b.identify(t); }
-        for t in arcs { if let Some(i) = idx(t["layer"].as_str().unwrap_or("")) { for w in arc_pts(pt(&t["start"]), pt(&t["mid"]), pt(&t["end"]), |_, _| 8).windows(2) {
-            b.items.push(Item { shape: Shape::Capsule(w[0], w[1], mm(&t["width"]["value_nm"]) / 2.0), layers: 1 << i, net: net(t), kind: Kind::Track, of: Default::default(), smd: false }) } } b.identify(t); }
+        for t in arcs {
+            let Some(i) = idx(t["layer"].as_str().unwrap_or("")) else { continue };
+            let (a, m, z) = (pt(&t["start"]), pt(&t["mid"]), pt(&t["end"]));
+            let r = mm(&t["width"]["value_nm"]) / 2.0;
+            let mut add = |shape| b.items.push(Item { shape, layers: 1 << i, net: net(t), kind: Kind::Track, of: Default::default(), smd: false });
+            if let Some(arc) = curve::Arc::new(a, m, z) {
+                add(Shape::Arc(arc, r));
+            } else {
+                add(Shape::Capsule(a, m, r));
+                add(Shape::Capsule(m, z, r));
+            }
+            b.identify(t);
+        }
         let mut seen: HashMap<(usize, usize, String, i64, i64), (usize, Value)> = HashMap::new();
         for v in vias {
             let st = &v["pad_stack"]; let (a, z) = (idx(st["drill"]["start_layer"].as_str().unwrap_or("")).unwrap_or(0), idx(st["drill"]["end_layer"].as_str().unwrap_or("")).unwrap_or(layers.len().max(1) - 1)); let (a, z) = (a.min(z), a.max(z));
@@ -406,10 +477,9 @@ impl Board {
 
                 let settings = &z["copper_settings"];
                 let start = b.pours.len();
-                let polygon = |p: &Value| Pour::from_polygon(i, settings, p);
-                b.pours.extend(filled.into_iter().flatten().filter_map(polygon));
+                b.pours.extend(filled.into_iter().flatten().filter_map(|p| Pour::from_polygon(i, settings, p, z["filled"] == true)));
                 if b.pours.len() == start {
-                    b.pours.extend(outlines.iter().filter_map(polygon));
+                    b.pours.extend(outlines.iter().filter_map(|p| Pour::from_polygon(i, settings, p, false)));
                 }
             }
         }
@@ -726,6 +796,9 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         }
         for pour in &b.pours {
             if pour.net == net {
+                // An outline cannot establish that KiCad connected these pads.
+                // Pad overrides, clearance and island removal all affect the fill.
+                if !pour.filled { continue }
                 // A pad or track can bridge islands, but the space between
                 // them does not conduct. Group only items touching this island.
                 let mut first = None;
@@ -1067,6 +1140,81 @@ mod tests {
         }
     }
 
+    #[test] fn provisional_zone_does_not_connect_excluded_pads() {
+        use serde_json::json;
+        let zone = zone_fixture(json!({"net":"GND", "pad_connection":"none", "outline":[[0,0],[10,0],[10,10],[0,10]]}));
+        let mut b = Board::from_raw(&["BL_F_Cu".into()], &[], &[], &[], &[], &[zone], &[], &Value::Null, &Value::Null);
+        for (reference, y) in [("R1",2.), ("R2",8.)] {
+            let c = P(-0.2, y);
+            let mut p = pad(reference, "1", "GND", c, 0.5, 0.5, 0.);
+            p.shape = Shape::Circle(c, 0.5);
+            b.items.push(p);
+        }
+        let r = route_net(&mut b, "GND", &Opts { vias:false, ..opts() }).unwrap();
+        assert!(!r.tracks.is_empty(), "{r:?}");
+    }
+
+    fn ground_island(points: Value) -> Value {
+        use serde_json::json;
+        let mut z = zone_fixture(json!({"net":"GND", "outline":points}));
+        z["filled"] = json!(true);
+        z["filled_polygons"] = json!([{"layer":"BL_F_Cu","shapes":z["outline"]}]);
+        z
+    }
+
+    #[test] fn chamfered_pad_needs_real_copper_contact() {
+        use serde_json::json;
+        let fp = json!({"definition":{"items":[{"@type":"kiapi.board.types.Pad", "number":"1",
+            "type":"PT_SMD","position":{}, "net":{"name":"GND"},
+            "pad_stack":{"layers":["BL_F_Cu"],"copper_layers":[{"shape":"PSS_CHAMFEREDRECT",
+                "size":{"x_nm":2000000,"y_nm":2000000},"chamfer_ratio":0.5,"chamfered_corners":{"bottom_right":true}}]}}]}});
+        for (angle, edge, connected) in [(0.,0.8,false), (0.,0.49,true), (90.,0.8,true)] {
+            let mut placed = fp.clone();
+            placed["definition"]["items"][0]["pad_stack"]["angle"] = json!({"value_degrees":angle});
+            let z = ground_island(json!([[edge,edge],[4,edge],[4,4],[edge,4]]));
+            let mut b = Board::from_raw(&["BL_F_Cu".into()], &[placed], &[], &[], &[], &[z], &[], &Value::Null, &Value::Null);
+            b.items.push(pad("R2", "1", "GND", P(3.,3.), 0.2, 0.2, 0.));
+            let r = route_net(&mut b, "GND", &Opts { vias:false, ..opts() }).unwrap();
+            assert_eq!(r.tracks.is_empty(), connected, "{angle} {edge} {r:?}");
+        }
+    }
+
+    #[test] fn pad_corner_flags_offsets_and_rotation_follow_the_pad_frame() {
+        use serde_json::json;
+        let mut layer = json!({"shape":"PSS_CHAMFEREDRECT", "size":{"x_nm":2000000,"y_nm":2000000},
+            "offset":{"x_nm":1000000}, "chamfer_ratio":0.5, "corner_rounding_ratio":0.1});
+        for (key, sx, sy) in [("top_left",-1.,-1.), ("top_right",1.,-1.),
+            ("bottom_right",1.,1.), ("bottom_left",-1.,1.)] {
+            layer["chamfered_corners"] = json!({(key): true});
+            let shape = pad_shape(&layer, P(2.,3.), 90.);
+            assert_eq!(shape.pad_center(), P(2.,2.));
+            assert!(shape.dist(P(2.+sy*0.8, 2.-sx*0.8)) > 0.4);
+            assert_eq!(shape.dist(P(2.-sy*0.8, 2.+sx*0.8)), 0.);
+            assert!(shape.dist(P(2.-sy*0.99, 2.+sx*0.99)) > 0.);
+        }
+        layer["shape"] = json!("PSS_TRAPEZOID");
+        layer["trapezoid_delta"] = json!({"y_nm":1000000});
+        let trap = pad_shape(&layer, P(-1.,0.), 0.);
+        assert_eq!(trap.dist(P(1.3,0.9)), 0.);
+        assert!(trap.dist(P(0.9,-0.9)) > 0.);
+    }
+
+    #[test] fn track_arc_contacts_the_pour_on_its_curve_only() {
+        use serde_json::json;
+        let arc = json!({"id":{"value":"arc1"}, "net":{"name":"GND"}, "layer":"BL_F_Cu","width":{"value_nm":100000},
+            "start":{"x_nm":120000000,"y_nm":100000000}, "mid":{"x_nm":100000000,"y_nm":120000000},
+            "end":{"x_nm":80000000,"y_nm":100000000}});
+        // The first chord of an eight-segment approximation crosses x=119.239.
+        // The copper of the actual 20 mm arc is beyond x=119.5 at this height.
+        for (edge, connected) in [(119.3,false), (119.7,true)] {
+            let z = ground_island(json!([[117,103.7],[edge,103.7],[edge,103.95],[117,103.95]]));
+            let mut b = Board::from_raw(&["BL_F_Cu".into()], &[], &[], std::slice::from_ref(&arc), &[], &[z], &[], &Value::Null, &Value::Null);
+            b.items.push(pad("R2", "1", "GND", P(118.,103.8), 0.1, 0.1, 0.));
+            let r = route_net(&mut b, "GND", &Opts { vias:false, ..opts() }).unwrap();
+            assert_eq!(r.tracks.is_empty(), connected, "{edge} {r:?}");
+        }
+    }
+
     #[test] fn same_net_circular_pour_does_not_connect_a_pad_in_a_cutout() {
         use serde_json::json;
         let circle = |radius: i64| {
@@ -1076,7 +1224,11 @@ mod tests {
         // The pads are at (0,0) and (4,0). Only the second touches the annulus.
         let mut z = zone_fixture(json!({"net":"GND", "outline":[[-5,-5], [5,-5], [5,5], [-5,5]]}));
         z["outline"] = json!({"polygons":[{"outline":circle(5_000_000)}]});
-        assert!(across(&[], std::slice::from_ref(&z), "GND", 0).tracks.is_empty());
+        let mut disk = z.clone();
+        disk["filled"] = json!(true);
+        disk["filled_polygons"] = json!([{"layer":"BL_F_Cu", "shapes":z["outline"]}]);
+        assert!(across(&[], &[disk], "GND", 0).tracks.is_empty());
+        assert_eq!(across(&[], std::slice::from_ref(&z), "GND", 0).length, 4.0, "only the fill proves connectivity");
         let mut ring = z["outline"].clone();
         ring["polygons"][0]["holes"] = json!([circle(1_000_000)]);
         let mut unfilled = z.clone();

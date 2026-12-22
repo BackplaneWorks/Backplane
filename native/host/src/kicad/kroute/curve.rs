@@ -7,11 +7,11 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 const EPS: f64 = 1e-9;
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Arc {
-    a: P,
-    b: P,
-    c: P,
-    r: f64,
+pub struct Arc {
+    pub(super) a: P,
+    pub(super) b: P,
+    pub(super) c: P,
+    pub(super) r: f64,
     sweep: f64,
 }
 
@@ -72,6 +72,80 @@ impl Arc {
         }
         points.push(b);
         points
+    }
+
+    pub(super) fn nearest(self, p: P) -> P {
+        let d = p.sub(self.c);
+        let len = d.len();
+        if len > 0. {
+            let q = P(self.c.0 + d.0 * self.r / len, self.c.1 + d.1 * self.r / len);
+            if self.on_sweep(q) {
+                return q;
+            }
+        }
+        if p.dist(self.a) <= p.dist(self.b) {
+            self.a
+        } else {
+            self.b
+        }
+    }
+
+    pub(super) fn bounds(self, half_width: f64) -> (f64, f64, f64, f64) {
+        let Self { a, b, c, r, .. } = self;
+        let (mut x0, mut y0, mut x1, mut y1) =
+            (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
+        for p in [
+            P(c.0 + r, c.1),
+            P(c.0 - r, c.1),
+            P(c.0, c.1 + r),
+            P(c.0, c.1 - r),
+        ] {
+            if self.on_sweep(p) {
+                x0 = x0.min(p.0);
+                x1 = x1.max(p.0);
+                y0 = y0.min(p.1);
+                y1 = y1.max(p.1);
+            }
+        }
+        (
+            x0 - half_width,
+            y0 - half_width,
+            x1 + half_width,
+            y1 + half_width,
+        )
+    }
+
+    // Once endpoints are ruled out, a minimum between two arcs is either
+    // an intersection or lies along the line joining their centers.
+    fn touches_arc(self, other: Self, width: f64) -> bool {
+        let limit = width + EPS;
+        if [other.a, other.b]
+            .iter()
+            .any(|&p| self.nearest(p).dist(p) <= limit)
+        {
+            return true;
+        }
+        let v = other.c.sub(self.c);
+        let d = v.len();
+        if d == 0. {
+            return false;
+        }
+        let u = P(v.0 / d, v.1 / d);
+        let point = |x: f64, y: f64| P(self.c.0 + x * u.0 - y * u.1, self.c.1 + x * u.1 + y * u.0);
+        for x in [-self.r, self.r] {
+            let p = point(x, 0.);
+            if self.on_sweep(p) && p.dist(other.nearest(p)) <= limit {
+                return true;
+            }
+        }
+        if d > self.r + other.r || d < (self.r - other.r).abs() {
+            return false;
+        }
+        let x = ((self.r - other.r) * (self.r + other.r) + d * d) / (2. * d);
+        let y = ((self.r - x) * (self.r + x)).max(0.).sqrt();
+        [point(x, y), point(x, -y)]
+            .iter()
+            .any(|&p| self.on_sweep(p) && other.on_sweep(p))
     }
 
     // Ray parity as for straight edges. Split at the two possible extrema
@@ -176,12 +250,13 @@ impl Arc {
         match shape {
             Shape::Circle(c, r) => self.disk(*c, *r),
             Shape::Capsule(a, b, r) => self.stroke(*a, *b, *r),
+            Shape::Arc(arc, r) => self.touches_arc(*arc, *r),
             Shape::Rect(c, w, h, angle, r) => {
                 // The rounded rectangle is its inset core expanded by r.
                 let core = Shape::Rect(*c, w - r, h - r, *angle, 0.);
                 edges(&core.corners(), *r)
             }
-            Shape::Poly(v) => edges(v, 0.),
+            Shape::Poly(v) | Shape::PadPoly(_, v) => edges(v, 0.),
             Shape::Zone(zone) => zone.rings.iter().any(|ring| edges(ring, 0.)),
         }
     }
@@ -190,6 +265,20 @@ impl Arc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curved_tracks_touch_curved_pours_only_on_their_sweep() {
+        let upper = Arc::new(P(-2., 0.), P(0., 2.), P(2., 0.)).unwrap();
+        let lower = Arc::new(P(-2., 0.), P(0., -2.), P(2., 0.)).unwrap();
+        for (y, hit) in [(3., true), (4.1, true), (4.100001, false)] {
+            let edge = Arc::new(P(-2., y), P(0., y - 2.), P(2., y)).unwrap();
+            assert_eq!(edge.touches(&Shape::Arc(upper, 0.1)), hit);
+            assert!(!edge.touches(&Shape::Arc(lower, 0.1)));
+        }
+        let circle = Arc::new(P(1., 0.), P(-1., 0.), P(1., 0.)).unwrap();
+        assert!(!circle.touches(&Shape::Arc(upper, 0.99)));
+        assert!(circle.touches(&Shape::Arc(upper, 1.)));
+    }
 
     #[test]
     fn complementary_arcs_have_the_ray_parity_of_a_circle() {

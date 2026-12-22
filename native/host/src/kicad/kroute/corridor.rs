@@ -49,8 +49,40 @@ impl Cut {
         };
         match shape {
             Shape::Circle(c, r) => disk(*c, *r, &mut add),
-            Shape::Poly(pts) => polygon(pts, &[], &mut add),
+            Shape::Poly(pts) | Shape::PadPoly(_, pts) => polygon(pts, &[], &mut add),
             Shape::Zone(zone) => polygon(&zone.rings[0], &zone.rings[1..], &mut add),
+            Shape::Arc(arc, r) => {
+                // The cut can enter or leave the stroke only on an end cap
+                // or on one of the two concentric offset circles.
+                let arc = arc.moved(|p| self.local(p));
+                let mut xs = vec![];
+                for (P(x, y), radius) in [
+                    (arc.a, *r),
+                    (arc.b, *r),
+                    (arc.c, arc.r + r),
+                    (arc.c, arc.r - r),
+                ] {
+                    if y.abs() <= radius {
+                        let dx = ((radius - y) * (radius + y)).sqrt();
+                        xs.extend([x - dx, x + dx]);
+                    }
+                }
+                xs.sort_by(f64::total_cmp);
+                let hit = |x| {
+                    let p = P(x, 0.);
+                    p.dist(arc.nearest(p)) <= r + 1e-9
+                };
+                for &x in &xs {
+                    if hit(x) {
+                        add(x, x)
+                    }
+                }
+                for w in xs.windows(2) {
+                    if hit((w[0] + w[1]) / 2.) {
+                        add(w[0], w[1])
+                    }
+                }
+            }
             Shape::Capsule(a, b, r) => {
                 disk(*a, *r, &mut add);
                 disk(*b, *r, &mut add);
@@ -86,6 +118,9 @@ impl Cut {
 /// Does this finite segment touch the copper? Reuse the corridor's shape
 /// cross-sections so that even a thin overlap between sample points counts.
 pub(super) fn intersects_segment(shape: &Shape, a: P, b: P) -> bool {
+    if let Shape::Arc(arc, r) = shape {
+        return arc.touches(&Shape::Capsule(a, b, *r));
+    }
     let d = b.sub(a);
     let len = d.len();
     if len == 0. {
@@ -223,6 +258,27 @@ mod tests {
         assert_eq!(r["flanks"][1]["id"], "second");
         assert_eq!(r["deficit_mm"], 0.);
     }
+    #[test]
+    fn cut_through_a_track_arc_excludes_its_chord() {
+        let arc = curve::Arc::new(P(-2., 0.), P(0., 2.), P(2., 0.)).unwrap();
+        let shape = Shape::Arc(arc, 0.1);
+        let cut = Cut {
+            a: P(0., -3.),
+            u: P(0., 1.),
+            len: 6.,
+        };
+        let mut spans = vec![];
+        cut.ranges(&shape, |a, b| {
+            if b > a {
+                spans.push((a, b))
+            }
+        });
+        assert_eq!(spans.len(), 1);
+        assert!((spans[0].0 - 4.9).abs() < 1e-9 && (spans[0].1 - 5.1).abs() < 1e-9);
+        assert!(!intersects_segment(&shape, P(0., -1.), P(0., 1.)));
+        assert!(intersects_segment(&shape, P(0., 1.), P(0., 3.)));
+    }
+
     #[test]
     fn oblique_cut_through_rotated_pad_and_track() {
         let q = 0.5f64.sqrt();
