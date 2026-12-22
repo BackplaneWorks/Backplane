@@ -16,6 +16,10 @@ namespace sexcrandr {
 
 class Ui {
   public:
+    static bool bottomDrawer(float width) { return width < 540; }
+    static float drawerSize(float width, float height) {
+        return bottomDrawer(width) ? height * 0.46f : 260.0f;
+    }
     // Needs a current ImGui context. Applies the schema's theme.
     void setup(Json uiSchema);
     // Rebuilds the font atlas from TTF data (either may be empty). density is

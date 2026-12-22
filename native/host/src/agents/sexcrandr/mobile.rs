@@ -49,7 +49,7 @@ fn options(p: &Value, hdris: &[&str]) -> Result<Value> {
         (1280, 720)
     };
     let args = json!({"pcb": p["pcb"].as_str().context("Missing board")?,
-        "mode": mode, "shot": shot, "hdri": hdri, "width": width, "height": height,
+        "mode": mode, "shot": shot, "ortho": p["ortho"] == true, "hdri": hdri, "width": width, "height": height,
         "samples": if mode == "deferred" { 1 } else { 32 }});
     validate("render", &args)?;
     Ok(args)
@@ -185,6 +185,9 @@ mod tests {
         let a = options(&p, &[""]).unwrap();
         assert_eq!(a["width"], 2560);
         assert_eq!(a["samples"], 1);
+        assert_eq!(a["ortho"], false);
+        p["ortho"] = json!(true);
+        assert_eq!(options(&p, &[""]).unwrap()["ortho"], true);
         assert!(a.get("out").is_none() && a.get("force_prepare").is_none());
         for (key, bad) in [
             ("mode", "shell"),

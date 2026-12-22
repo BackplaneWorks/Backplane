@@ -6836,8 +6836,15 @@ cloud.onboard.move.uberbot = Move Uberbot to Cloud Hub
 # ---- SexyRendr ----
 sexcrandr.realtime = Realtime
 sexcrandr.trace = Path trace
+sexcrandr.exposure = Exposure
+sexcrandr.aperture = Aperture
 sexcrandr.mat = Cutting mat
 sexcrandr.dof = Depth of field
+sexcrandr.shot.closeup = Close-up
+sexcrandr.shot.corner = Corner
+sexcrandr.shot.edge = Edge
+sexcrandr.copied = Copied
+sexcrandr.saved = Saved
 sexcrandr.studio = Studio
 sexcrandr.starting = Starting SexyRendr scene preparation...
 sexcrandr.failed = Could not start SexyRendr

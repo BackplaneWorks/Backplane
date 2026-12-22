@@ -1,4 +1,4 @@
-//! Session index for Python's content-addressed cache. Only index a successful
+//! Hub-private index for Python's content-addressed cache. Only index a successful
 //! prepare, never discover manifests by scanning a project-controlled folder.
 use serde_json::Value;
 use std::{
@@ -9,10 +9,11 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-#[derive(PartialEq)]
+#[derive(PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Key(PathBuf, PathBuf, PathBuf, String);
 
 type Stamp = Option<(u64, u64)>;
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Entry {
     key: Key,
     files: Vec<(PathBuf, Stamp)>,
@@ -37,15 +38,39 @@ impl Key {
         Self(home.into(), cli.into(), pcb.into(), kicad.into())
     }
 
+    fn index_path(&self) -> Option<PathBuf> {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(serde_json::to_vec(self).ok()?);
+        Some(
+            self.0
+                .join("cache/sexcrandr/v4")
+                .join(format!("{digest:x}.json")),
+        )
+    }
+
     pub(super) fn lookup(&self, force: bool) -> Option<Value> {
         let entry = {
             let mut index = RECENT.lock().ok()?;
-            let i = index.iter().position(|e| e.key == *self)?;
             if force {
-                index.remove(i);
+                index.retain(|e| e.key != *self);
+                if let Some(path) = self.index_path() {
+                    let _ = std::fs::remove_file(path);
+                }
                 return None;
             }
-            index[i].clone()
+            if let Some(entry) = index.iter().find(|e| e.key == *self) {
+                entry.clone()
+            } else {
+                let bytes = std::fs::read(self.index_path()?).ok()?;
+                let saved: Entry = serde_json::from_slice(&bytes).ok()?;
+                if saved.key != *self || saved.summary["schema"] != 4 || saved.files.is_empty() {
+                    return None;
+                }
+                let entry = Arc::new(saved);
+                index.push_front(entry.clone());
+                index.truncate(32);
+                entry
+            }
         };
         if entry
             .files
@@ -66,11 +91,17 @@ impl Key {
             summary["dependencies"] = serde_json::json!(files);
             if let Ok(mut index) = RECENT.lock() {
                 index.retain(|e| e.key != self);
-                index.push_front(Arc::new(Entry {
+                let entry = Arc::new(Entry {
                     key: self,
                     files,
                     summary: summary.clone(),
-                }));
+                });
+                if let (Some(path), Ok(bytes)) =
+                    (entry.key.index_path(), serde_json::to_vec(&*entry))
+                {
+                    let _ = crate::ckpt::write_atomic(&path, &[&bytes]);
+                }
+                index.push_front(entry);
                 index.truncate(32);
             }
         }
@@ -137,6 +168,9 @@ fn index_rejects_changed_models_missing_assets_and_force() {
         "scene_json":scene, "assets":["board.glb"], "schema":4
     });
     key().remember(summary.clone());
+    assert!(key().lookup(false).is_some());
+    // Simulate a restarted hub, then invalidate both tiers.
+    RECENT.lock().unwrap().retain(|e| e.key != key());
     assert!(key().lookup(false).is_some());
     assert!(key().lookup(true).is_none());
     assert!(key().lookup(false).is_none());

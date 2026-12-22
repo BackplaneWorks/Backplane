@@ -199,8 +199,18 @@ fn python_candidates(home: &Path) -> Vec<(PathBuf, Vec<String>)> {
 }
 
 pub(super) async fn resolve_python(home: &Path) -> Result<(PathBuf, Vec<String>)> {
+    type Candidate = (PathBuf, Vec<String>);
+    static LAST: std::sync::Mutex<Option<(Vec<Candidate>, Candidate)>> = std::sync::Mutex::new(None);
+    let candidates = python_candidates(home);
+    if let Ok(last) = LAST.lock() {
+        if let Some((previous, found)) = last.as_ref() {
+            if previous == &candidates && found.0.is_file() {
+                return Ok(found.clone());
+            }
+        }
+    }
     let mut last_err = String::new();
-    for (exe, prefix) in python_candidates(home) {
+    for (exe, prefix) in candidates.iter().cloned() {
         let mut cmd = tokio_cmd(Kind::Shell, &exe);
         cmd.args(&prefix)
             .args(["-I", "-c", "import numpy, PIL, fitz"])
@@ -210,6 +220,9 @@ pub(super) async fn resolve_python(home: &Path) -> Result<(PathBuf, Vec<String>)
             .kill_on_drop(true);
         if let Ok(Ok(out)) = timeout(Duration::from_secs(30), cmd.output()).await {
             if out.status.success() {
+                if let Ok(mut last) = LAST.lock() {
+                    *last = Some((candidates.clone(), (exe.clone(), prefix.clone())));
+                }
                 return Ok((exe, prefix));
             }
             last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();

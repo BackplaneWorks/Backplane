@@ -840,9 +840,11 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
     // ---- 4. Docked Right-Hand Inspector Sidebar (shown when Inspector pill / I is active) ----
     if (!flag("inspector") && openTab < 0) return;
 
-    const float panelW = std::clamp(schema.value("width", 292.0f), 250.0f, std::max(250.0f, display.x - 40.0f));
-    const float panelH = std::max(120.0f, display.y - stripH);
-    ImGui::SetNextWindowPos({display.x - panelW, stripH}, ImGuiCond_Always);
+    const bool bottom = embedded && bottomDrawer(display.x);
+    const float extent = drawerSize(display.x, display.y);
+    const float panelW = embedded ? (bottom ? display.x : extent) : std::clamp(schema.value("width", 292.0f), 250.0f, std::max(250.0f, display.x - 40.0f));
+    const float panelH = bottom ? extent : std::max(120.0f, display.y - stripH);
+    ImGui::SetNextWindowPos({display.x - panelW, display.y - panelH}, ImGuiCond_Always);
     ImGui::SetNextWindowSize({panelW, panelH}, ImGuiCond_Always);
     ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(16, 19, 25, 238));
     ImGui::PushStyleColor(ImGuiCol_Border, IM_COL32(0, 0, 0, 0));
@@ -869,7 +871,7 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
     {
         ImGui::AlignTextToFramePadding();
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(160, 172, 194, 255));
-        ImGui::TextUnformatted("INSPECTOR");
+        ImGui::TextUnformatted(embedded ? label("studio").c_str() : "INSPECTOR");
         ImGui::PopStyleColor();
         const float closeSize = ImGui::GetFrameHeight();
         ImGui::SameLine(ImGui::GetContentRegionAvail().x + ImGui::GetCursorPosX() - closeSize);
@@ -912,7 +914,14 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
         }
     };
     ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * .57f);
-    if (ImGui::BeginTabBar("tabs")) {
+    if (embedded) {
+        ImGui::PushItemWidth(-1);
+        ImGui::TextUnformatted(label("exposure").c_str());
+        slider("exposure", "##exposure", -4, 4, .1f, "%.1f EV");
+        ImGui::TextUnformatted(label("aperture").c_str());
+        slider("aperture", "##aperture", 1.4f, 32, .1f, "f/%.1f");
+        ImGui::PopItemWidth();
+    } else if (ImGui::BeginTabBar("tabs")) {
         int index = 0;
         for (const auto& tab : schema["tabs"]) {
             const bool requested = index++ == openTab;

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 852587,
+  "totalAssetGzipBytes": 852801,
   "styleTokensSha256": "42cabf2dec672dd07bf6bb9a646c129cee8f4e1630cd9c0dfdf28d53b35d7bae",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -803,9 +803,12 @@
     "settings.threadenv.local",
     "settings.timezone",
     "settings.voice",
+    "sexcrandr.aperture",
     "sexcrandr.cached",
     "sexcrandr.check",
+    "sexcrandr.copied",
     "sexcrandr.dof",
+    "sexcrandr.exposure",
     "sexcrandr.failed",
     "sexcrandr.geometry",
     "sexcrandr.launch",
@@ -814,7 +817,6 @@
     "sexcrandr.open",
     "sexcrandr.opened",
     "sexcrandr.parts",
-    "sexcrandr.phone.",
     "sexcrandr.phone.back",
     "sexcrandr.phone.bottom",
     "sexcrandr.phone.busy",
@@ -843,6 +845,11 @@
     "sexcrandr.phone.unavailable",
     "sexcrandr.ready",
     "sexcrandr.realtime",
+    "sexcrandr.saved",
+    "sexcrandr.shot.",
+    "sexcrandr.shot.closeup",
+    "sexcrandr.shot.corner",
+    "sexcrandr.shot.edge",
     "sexcrandr.solder",
     "sexcrandr.starting",
     "sexcrandr.step",
@@ -936,6 +943,7 @@
     "tour.done",
     "tour.title.bots",
     "viewer.board",
+    "viewer.c.proj.ortho",
     "viewer.c.view.",
     "viewer.c.view.iso",
     "viewer.diff",
@@ -1080,7 +1088,7 @@
     "web.usage.empty",
     "web.usage.loading"
   ],
-  "i18nSubsetSha256": "a202dabc186c95cc54b51e8d6445c44175d8abb417fc3d953bd8984466658368",
+  "i18nSubsetSha256": "b8e537ce2b096b1572d53e67deb0c88e9307f50e40a83581c8ac98f694e455dd",
   "inputs": {
     "web/src/accounts-model.ts": "38bcc76cfba71f013f1e56c8183dff40195ed0023c8f7a70108d3954515c026b",
     "web/src/accounts.ts": "3211bddb56caa47924cb2fb924d99a568bebf7fd1b0e286de325c92de5034718",
@@ -1197,7 +1205,7 @@
     "web/src/viewers/redline.ts": "d506df7bb53d529c51dc8a99c025dc9f25dc4f2f072c46aa056db64e7103435f",
     "web/src/viewers/responsive.css": "32367a2ac81d199e245fac45e4e8d90e8f8b192e3cd510fdb44d50a5dcdb04c1",
     "web/src/viewers/rich-views.ts": "b182ccf5b71479cb21e0c1a7185fec16342edabd53ba735b946b42a2f6638488",
-    "web/src/viewers/sexcrandr.ts": "12d5d7e6bcc8a61b355b2566582bb2ccfd4deb06f62aed672429fd06f2c6238d",
+    "web/src/viewers/sexcrandr.ts": "fd3c05edcfbcaae657491aacf7aafb315b0122b3aeb65919d5fd820afedc7c09",
     "web/src/viewers/solid3d.ts": "9a7c357339bcc068cc7834a1362987d785e6275070f5a2fde050fa4e2bf004d9",
     "web/src/viewers/solidcraft-web.ts": "9bfe267c03313481016b46803ea1be7dd32867e849c26e8d18b26ee474843f48",
     "web/src/viewers/terminal-state.ts": "dc9e52a50c65b4dffd02f771eb252f2deb030a6cc3c9400832563fc5354c9929",
@@ -1236,9 +1244,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1244216,
-      "gzipBytes": 370059,
-      "sha256": "a89231b1af85056fdb9e43d2b012540a110de9daa50bdc0a90be3040ad5eea10"
+      "bytes": 1244999,
+      "gzipBytes": 370273,
+      "sha256": "502cc9fc6ddf73bfa2defac583561ce277eb3fb066cbc49a96ee037a4d2bece0"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1246343,

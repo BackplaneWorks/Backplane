@@ -426,7 +426,10 @@ int main(int argc, char** argv) {
 #endif
 
         bool running = true;
-        bool draggingOrbit = false, draggingPan = false;
+        std::string drag = "none";
+        std::vector<std::string> drags{"rotate", "pan", "pan", "pan", "rotate", "rotate"};
+        std::vector<std::string> wheels{"zoom", "zoom", "zoom", "zoom"};
+        float direction = 1;
         int lastMx = 0, lastMy = 0;
         bool prevRtMode = s.value("realtime", false);
         bool prevWasDeferred = true;
@@ -436,32 +439,34 @@ int main(int argc, char** argv) {
         float shownMs = 16.67f;
         float fpsUpdateAccum = 1.0f;
 
-        auto pan = [&](float dx, float dy) {
+        auto offset = [&](CameraState& camera, float dx, float dy) {
             // True 1:1 cursor-locked screen-space pan (exact match to Filament camera basis)
             int curW = 0, curH = 0;
             SDL_GetWindowSize(window, &curW, &curH);
             const float aspect = static_cast<float>(std::max(1, curW)) /
                                  static_cast<float>(std::max(1, curH));
-            const float focalEff = cam.focalLengthMm * std::min(1.0f, aspect / 1.5f);
-            const float worldPerPx = (cam.distanceM * 24.0f / std::max(1.0f, focalEff)) /
+            const float focalEff = camera.focalLengthMm * std::min(1.0f, aspect / 1.5f);
+            const float worldPerPx = (camera.distanceM * 24.0f / std::max(1.0f, focalEff)) /
                                      static_cast<float>(std::max(1, curH));
-            const float yaw = cam.yawDeg * kDeg2Rad;
-            const float pitch = std::clamp(cam.pitchDeg, -89.5f, 89.5f) * kDeg2Rad;
-            const Vec3 baseEye = cam.targetOffset + Vec3{
-                cam.distanceM * std::cos(pitch) * std::sin(yaw),
-                cam.distanceM * std::sin(pitch),
-                cam.distanceM * std::cos(pitch) * std::cos(yaw),
+            const float yaw = camera.yawDeg * kDeg2Rad;
+            const float pitch = std::clamp(camera.pitchDeg, -89.5f, 89.5f) * kDeg2Rad;
+            const Vec3 baseEye = camera.targetOffset + Vec3{
+                camera.distanceM * std::cos(pitch) * std::sin(yaw),
+                camera.distanceM * std::sin(pitch),
+                camera.distanceM * std::cos(pitch) * std::cos(yaw),
             };
             const Vec3 baseUp{-std::sin(yaw) * std::sin(pitch), std::cos(pitch),
                               -std::cos(yaw) * std::sin(pitch)};
-            const Vec3 camFwd = normalize(cam.targetOffset - baseEye);
-            const Vec3 camRight = normalize(cross(camFwd, baseUp));
+            const Vec3 camFwd = normalize(camera.targetOffset - baseEye);
+            const float roll = camera.rollDeg * kDeg2Rad;
+            const Vec3 camRight = normalize(cross(camFwd, baseUp)) * std::cos(roll) + baseUp * std::sin(roll);
             const Vec3 camUp = cross(camRight, camFwd);
             // Drag right (dx>0) -> board moves right -> target moves left (-camRight)
             // Drag down  (dy>0) -> board moves down  -> target moves up   (+camUp)
-            cam.targetOffset += (camUp * static_cast<float>(dy) -
+            camera.targetOffset += (camUp * static_cast<float>(dy) -
                                  camRight * static_cast<float>(dx)) * worldPerPx;
         };
+        auto pan = [&](float x, float y) { offset(cam, x, y); };
         bool firstFrame = true, tracing = false;
         auto handleAction = [&](const std::string& act) {
             edited = true;
@@ -469,6 +474,16 @@ int main(int argc, char** argv) {
             std::string k = act;
             if (k.rfind("shot:", 0) == 0) k = k.substr(5);
 
+            if (embedded && k.rfind("bindings ", 0) == 0) {
+                auto cfg = Json::parse(k.substr(9), nullptr, false);
+                if (cfg.is_object() && cfg["drag"].size() == 6 && cfg["wheel"].size() == 4) {
+                    drags = cfg["drag"].get<std::vector<std::string>>();
+                    wheels = cfg["wheel"].get<std::vector<std::string>>();
+                    if (drags[3] == "none") drags[3] = "pan";
+                    direction = cfg.value("invert", false) ? -1 : 1;
+                }
+                return;
+            }
             if (embedded && k.rfind("load ", 0) == 0) {
                 auto path = k.substr(5);
                 auto next = loadManifest(path);
@@ -483,8 +498,10 @@ int main(int argc, char** argv) {
             if (embedded && (k == "inspector" || k == "hud")) {
                 bool open = !s.value("inspector", false);
                 s["hud"] = s["inspector"] = open;
-                ui.openTab = open ? 0 : -1;
+                ui.openTab = -1;
+                renderer.resetAccumulation();
             } else if (schema.contains("shots") && schema["shots"].contains(k)) {
+                cam.rollDeg = 0;
                 applyShotPreset(cam, s, schema, k, manifest, curAspect);
                 renderer.resetAccumulation();
             } else if (k == "cw" || k == "ccw") {
@@ -502,7 +519,7 @@ int main(int argc, char** argv) {
                 s["hud"] = true;
                 s["inspector"] = true;
                 ui.openTab = (k == "studio") ? 0 : 2;
-            } else if (k == "export") {
+            } else if (k == "export" || (embedded && k == "copy")) {
                 std::string boardStem = "pcb";
                 if (!cli.sceneJsonPath.empty()) {
                     auto parent = std::filesystem::path(cli.sceneJsonPath).parent_path();
@@ -514,10 +531,17 @@ int main(int argc, char** argv) {
                 }
                 const std::string shotTag = s.value("shot", std::string("hero"));
                 const std::string suggestedName = boardStem + "_" + shotTag + ".png";
-                auto chosenPath = savePngDialog(window, suggestedName, "Export Studio PNG");
+                const char* tmp = std::getenv("BACKPLANE_STUDIO_COPY");
+                if (k == "copy" && !tmp) {
+                    std::cout << "failed" << std::endl;
+                    return;
+                }
+                auto chosenPath = k == "copy" ? std::optional<std::filesystem::path>(tmp)
+                    : savePngDialog(window, suggestedName, "Export Studio PNG");
                 if (!chosenPath.has_value()) {
                     ui.pushDebugMessage("Export cancelled", IM_COL32(180, 192, 210, 220), 2.5f, "export");
                 } else {
+                    if (embedded) std::cout << "busy" << std::endl;
                     RenderSettings expRs = settingsFromJson(s, schema, manifest, assetsDir, ctx, renderer);
                     expRs.pathtrace = true;
                     expRs.useOidn = true;
@@ -537,6 +561,7 @@ int main(int argc, char** argv) {
                     }
                     const bool saved = renderer.renderStillToPng(ctx, cam, expRs, expW, expH, expSpp, *chosenPath);
                     renderer.resize(ctx, static_cast<uint32_t>(fbW), static_cast<uint32_t>(fbH));
+                    if (embedded) std::cout << (saved ? (k == "copy" ? "copied" : "saved") : "failed") << std::endl;
                     if (saved) {
                         const std::string fname = chosenPath->filename().string();
                         ui.notice = "Saved " + chosenPath->string();
@@ -564,7 +589,7 @@ int main(int argc, char** argv) {
             }
         };
 
-        std::string control, lastState;
+        std::string control, lastState, lastStatus;
         bool visible = !embedded;
         bool converged = false;
         while (running) {
@@ -576,7 +601,7 @@ int main(int argc, char** argv) {
                 })) break;
                 if (!shown) {
                     visible = false;
-                    draggingOrbit = draggingPan = false;
+                    drag = "none";
                     SDL_Delay(8);
                     continue;
                 }
@@ -602,15 +627,11 @@ int main(int argc, char** argv) {
                         ctx.resizeSurface(fbW, fbH);
                         renderer.resize(ctx, static_cast<uint32_t>(fbW), static_cast<uint32_t>(fbH));
                     }
-                } else if (ev.type == SDL_MOUSEBUTTONUP) {
-                    if (ev.button.button == SDL_BUTTON_LEFT) {
-                        draggingOrbit = false;
-                        draggingPan = false;
-                    }
-                    if (ev.button.button == SDL_BUTTON_RIGHT || ev.button.button == SDL_BUTTON_MIDDLE) {
-                        draggingPan = false;
-                    }
+                } else if (ev.type == SDL_MOUSEBUTTONUP ||
+                           (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST)) {
+                    drag = "none";
                 } else if (ev.type == SDL_KEYDOWN && !ImGui::GetIO().WantCaptureKeyboard) {
+                    if (embedded && (ev.key.keysym.mod & (KMOD_CTRL | KMOD_GUI | KMOD_ALT))) continue;
                     auto key = ev.key.keysym.sym;
                     if (embedded && key >= SDLK_0 && key <= SDLK_6) {
                         static const char* views[] = {"hero", "top", "bottom", "front", "right", "back", "left"};
@@ -637,7 +658,14 @@ int main(int argc, char** argv) {
                         case SDLK_o: handleAction("ortho"); break;
                         case SDLK_HOME:
                         case SDLK_f: handleAction("fit"); break;
-                        case SDLK_r: handleAction(embedded ? "hero" : "cw"); break;
+                        case SDLK_r:
+                            if (embedded) std::cout << "refresh" << std::endl;
+                            else handleAction("cw");
+                            break;
+                        case SDLK_ESCAPE:
+                            if (embedded) std::cout << "dismiss" << std::endl;
+                            if (embedded && s.value("inspector", false)) handleAction("inspector");
+                            break;
                         case SDLK_b: handleAction("flip"); break;
                         case SDLK_h: handleAction("hud"); break;
                         case SDLK_i: handleAction("inspector"); break;
@@ -651,35 +679,47 @@ int main(int argc, char** argv) {
                     }
                 } else if (!ImGui::GetIO().WantCaptureMouse) {
                     if (ev.type == SDL_MOUSEBUTTONDOWN) {
-                        const bool shiftHeld = (SDL_GetModState() & KMOD_SHIFT) != 0;
-                        if (ev.button.button == SDL_BUTTON_LEFT) {
-                            if (ev.button.clicks == 2) {
-                                handleAction("fit");
-                                continue;
-                            }
-                            if (shiftHeld) draggingPan = true;
-                            else draggingOrbit = true;
+                        if (embedded) std::cout << "dismiss" << std::endl;
+                        const auto mods = SDL_GetModState();
+                        if (ev.button.button == SDL_BUTTON_LEFT && ev.button.clicks == 2) {
+                            handleAction("fit");
+                            continue;
                         }
-                        if (ev.button.button == SDL_BUTTON_RIGHT || ev.button.button == SDL_BUTTON_MIDDLE) {
-                            draggingPan = true;
-                        }
+                        if (ev.button.button == SDL_BUTTON_LEFT)
+                            drag = drags[mods & KMOD_ALT ? 5 : mods & KMOD_SHIFT ? 3 : mods & (KMOD_CTRL|KMOD_GUI) ? 4 : 0];
+                        else if (ev.button.button == SDL_BUTTON_MIDDLE) drag = drags[1];
+                        else if (ev.button.button == SDL_BUTTON_RIGHT) drag = drags[2];
                         lastMx = ev.button.x; lastMy = ev.button.y;
-                    } else if (ev.type == SDL_MOUSEMOTION && (draggingOrbit || draggingPan)) {
+                    } else if (ev.type == SDL_MOUSEMOTION && (drag != "none")) {
                         int dx = ev.motion.x - lastMx;
                         int dy = ev.motion.y - lastMy;
                         lastMx = ev.motion.x; lastMy = ev.motion.y;
-                        if (draggingOrbit) {
+                        if (drag == "rotate") {
                             s["turntable"] = false;
                             s["shot"] = "custom";
                             cam.yawDeg -= dx * 0.35f;
                             cam.pitchDeg = std::clamp(cam.pitchDeg + dy * 0.30f, -89.5f, 89.5f);
-                        } else if (draggingPan) {
+                        } else if (drag == "roll") {
+                            cam.rollDeg += dx * .35f;
+                            s["shot"] = "custom";
+                        } else if (drag == "zoom") {
+                            cam.distanceM = std::clamp(cam.distanceM * std::exp(.01f * direction * dy), .005f, 8.f);
+                        } else if (drag == "pan") {
                             pan(dx, dy);
                         }
                         renderer.resetAccumulation();
                     } else if (ev.type == SDL_MOUSEWHEEL) {
+                        const auto mods = SDL_GetModState();
+                        const auto& wheel = wheels[mods & KMOD_SHIFT ? 1 : mods & (KMOD_CTRL|KMOD_GUI) ? 2 : mods & KMOD_ALT ? 3 : 0];
+                        if (wheel != "zoom") {
+                            if (wheel == "none") continue;
+                            float x = ev.wheel.preciseX, y = ev.wheel.preciseY;
+                            pan(35 * (wheel == "pan-h" ? y : wheel == "pan-v" ? 0 : x), wheel == "pan-h" ? 0 : 35*y);
+                            renderer.resetAccumulation();
+                            continue;
+                        }
                         float before = cam.distanceM;
-                        cam.distanceM = std::clamp(cam.distanceM * std::pow(0.88f, ev.wheel.preciseY),
+                        cam.distanceM = std::clamp(cam.distanceM * std::pow(0.88f, direction * ev.wheel.preciseY),
                                                    0.005f, 8.0f);
                         int x, y, w, h;
                         SDL_GetMouseState(&x, &y);
@@ -720,8 +760,21 @@ int main(int argc, char** argv) {
                 prevRtMode = rtMode;
             }
             const uint32_t targetSamples = static_cast<uint32_t>(std::clamp(s.value("samples", 32), 1, 256));
-            const bool activeMove = draggingOrbit || draggingPan || s.value("turntable", false);
+            const bool activeMove = drag != "none" || s.value("turntable", false);
 
+            // Center the interactive preview in the uncovered area. Exports
+            // keep the original camera and never include the drawer offset.
+            CameraState preview = cam;
+            if (embedded && s.value("inspector", false)) {
+                int w, h;
+                SDL_GetWindowSize(window, &w, &h);
+                const float size = Ui::drawerSize(w, h);
+                const bool bottom = Ui::bottomDrawer(w);
+                const float dx = bottom ? 0 : size, dy = bottom ? size : 0;
+                preview.distanceM *= std::min(float(w), 1.5f*h) /
+                    std::max(1.f, std::min(w-dx, 1.5f*(h-dy)));
+                offset(preview, -dx/2, -dy/2);
+            }
             const bool ready = (rtMode && !flagRtIndirect) || renderer.pollBvh(ctx, rs.flipBack);
             if (firstFrame || !ready || rtMode || activeMove) {
                 // Realtime mode or active drag: stay in fast 60+ FPS Stage 1 Deferred (never run idle PT!)
@@ -731,7 +784,7 @@ int main(int argc, char** argv) {
                 rs.rtIndirect = flagRtIndirect && ready && !firstFrame;
                 prevWasDeferred = true;
                 renderer.resetAccumulation();
-                renderer.renderSample(ctx, cam, rs, backView, true);
+                renderer.renderSample(ctx, preview, rs, backView, true);
             } else {
                 if (prevWasDeferred) {
                     renderer.resetAccumulation();
@@ -742,7 +795,7 @@ int main(int argc, char** argv) {
                     rs.realtime = false;
                     rs.pathtrace = true;
                     rs.useOidn = true;
-                    renderer.renderSample(ctx, cam, rs, backView, true);
+                    renderer.renderSample(ctx, preview, rs, backView, true);
                     // Trigger live OIDN immediately once targetSamples (e.g. 32 or 96) finishes!
                     if (renderer.sampleCount() >= targetSamples && !renderer.isDenoised()) {
                         int oidnMs = 0;
@@ -812,6 +865,11 @@ int main(int argc, char** argv) {
                 && !ImGui::IsAnyItemActive();
             wgpuSurfacePresent(ctx.surface);
             if (embedded) {
+                if (!rs.pathtrace || renderer.sampleCount() % 4 == 0 || renderer.sampleCount() >= targetSamples) {
+                    std::string info = !rs.pathtrace ? "rt" : std::to_string(renderer.sampleCount()) +
+                        (renderer.isDenoised() ? " spp · OIDN" : " spp");
+                    if (lastStatus != info) std::cout << "status " << (lastStatus = info) << std::endl;
+                }
                 if (firstFrame) std::cout << "present" << std::endl;
                 if (!tracing && rs.pathtrace) std::cout << "trace" << std::endl;
                 std::string state = std::string("state ") + (cam.ortho ? "1 " : "0 ") +
