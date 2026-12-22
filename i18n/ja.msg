@@ -7059,3 +7059,4 @@ settings.row.last.seen = 最終接続 {day}
 settings.row.local.handler = ローカルハンドラーには、このコンピューターでも同じパスが必要です。
 settings.row.managed.app = デスクトップまたはスマートフォンのアプリで管理します。
 settings.row.fleet.scope = このコンピューターとペアリング済みマシンのBackplaneとエージェントCLI。
+web.media.copy.unsupported = このブラウザではこの種類のファイルをコピーできません。

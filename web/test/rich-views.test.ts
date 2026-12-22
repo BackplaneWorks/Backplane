@@ -1,10 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
+mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 import { deflateRawSync } from "node:zlib";
 import {
   archiveFormat, archiveRows, archiveTotals, dosTime, findZipDirectory, hexRow, jsonChildren, jsonKind, jsonPath, jsonSummary, looksText,
   parseJsonDoc, parseTar, parseZipDirectory, sniffMagic, zipDataOffset,
 } from "../src/viewers/archive-model";
-import { inertCss, preparseHtml } from "../src/viewers/rich-views";
+const { inertCss, preparseHtml } = await import("../src/viewers/rich-views");
 
 const enc = new TextEncoder();
 function le(n: number, bytes: number): number[] { const o: number[] = []; for (let i = 0; i < bytes; i++) o.push((n >>> (8 * i)) & 255); return o; }

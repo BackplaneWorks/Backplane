@@ -1,5 +1,7 @@
 package dev.backplane.mobile
 
+import androidx.compose.ui.graphics.asAndroidBitmap
+
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import android.graphics.BitmapFactory
@@ -445,7 +447,15 @@ private fun ImageBlock(b: MdBlock.Img, tid: String?) {
     LaunchedEffect(b.url) { if (bmp == null) { bmp = MdPics.load(b.url, tid); failed = bmp == null } }
     val m = bmp
     var full by remember(b.url) { mutableStateOf(false) }
-    if (full && m != null) ZoomPicDialog({ full = false }) { mod, close -> ZoomPic(m, b.alt, mod, close) }
+    if (full && m != null) ZoomPicDialog({ full = false }, {
+        FileCopyButton(m) { ctx ->
+            withContext(Dispatchers.IO) {
+                val out = java.io.ByteArrayOutputStream()
+                check(m.asAndroidBitmap().compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out))
+                clipboardSnapshot(ctx, "image.png", out.toByteArray())
+            }
+        }
+    }) { mod, close -> ZoomPic(m, b.alt, mod, close) }
     when {
         m != null -> androidx.compose.foundation.Image(m, b.alt, Modifier.widthIn(max = (m.width / 2).dp).heightIn(max = 360.dp).clip(RoundedCornerShape(8.dp)).border(BorderStroke(1.dp, dcs.outlineVariant), RoundedCornerShape(8.dp)).clickable { full = true }.testTag("md.image"), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
         failed -> Text(streamed(b.alt.ifEmpty { b.url }), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 12.sp)

@@ -188,6 +188,7 @@ pub(super) fn body_with_panel(
                 v["open"].as_str()?,
                 v,
                 &screens.files,
+                &screens.media_copy,
                 &screens.images,
                 screens.attacher.target.as_ref(),
                 Empty.into_any_element(),

@@ -2,7 +2,13 @@ package dev.backplane.mobile
 
 import androidx.compose.ui.draw.clip
 import android.content.ContentValues
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import kotlinx.coroutines.ensureActive
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -129,7 +135,17 @@ object Downloads {
     private fun put(r: DownloadRow) { val i = rows.indexOfFirst { it.key == r.key }; if (i >= 0) rows[i] = r else rows.add(r) }
     private suspend fun show(r: DownloadRow) = withContext(Dispatchers.Main) { put(r) }
 
-    private suspend fun run(c: Context, row: DownloadRow, route: String, query: String) {
+    suspend fun clipboardFile(c: Context, file: DAttachedFile, thread: String): File? {
+        val row = DownloadRow(java.util.UUID.randomUUID().toString(), FileFetch.safeName(file.name), 0, -1, DownloadRow.State.RUN)
+        return run(c, row, "/file", FileFetch.fileQuery(file.path, thread, Uri::encode), clipboard = true).file
+    }
+
+    fun copy(c: Context, f: File) {
+        val clip = ClipData.newUri(c.contentResolver, f.name, uri(c, f))
+        c.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    }
+
+    private suspend fun run(c: Context, row: DownloadRow, route: String, query: String, clipboard: Boolean = false): DownloadRow {
         val key = row.key; val name = row.name; val size = row.total
         // the file and its part in a folder of their own, the tag beside it: no name the hub sends can be the tag's
         val dir = dirOf(c, key); val files = File(dir, "f"); val part = File(files, "$name.part"); val tagFile = File(dir, "etag")
@@ -141,19 +157,21 @@ object Downloads {
                     ?.takeIf { FileFetch.sameRoute(it.encodedPath, route, Pairing.basePath(l)) }
                     ?.let { FileFetchRun.Where(it.toString(), if (FileFetch.isShare(route) && !Pairing.isRelayHub(l)) null else Pairing.token(l)) } }
             }
-            when (val r = FileFetchRun.fetch(http, where, part, tagFile, size, Msg.android_link_offline, Msg.android_link_failed, { have, total -> show(row.copy(have = have, total = total)) })) {
+            when (val r = FileFetchRun.fetch(http, where, part, tagFile, size, Msg.android_link_offline, Msg.android_link_failed, { have, total -> if (!clipboard) show(row.copy(have = have, total = total)) })) {
                 is FileFetchRun.Out.Fail -> row.copy(have = if (part.exists()) part.length() else 0, state = DownloadRow.State.FAIL, note = r.why)
                 is FileFetchRun.Out.Whole -> {
                     val done = File(files, name); done.delete()
                     if (!part.renameTo(done)) row.copy(have = part.length(), state = DownloadRow.State.FAIL, note = Msg.android_link_failed)
                     else {
                         tagFile.delete()
-                        row.completeDownload(done) { saveToDownloads(c, it) }
+                        if (clipboard) row.copy(file = done, state = DownloadRow.State.DONE)
+                        else row.completeDownload(done) { saveToDownloads(c, it) }
                     }
                 }
             }
         }
-        withContext(Dispatchers.Main) { if (jobs.containsKey(key)) { put(out); jobs.remove(key) } }
+        if (!clipboard) withContext(Dispatchers.Main) { if (jobs.containsKey(key)) { put(out); jobs.remove(key) } }
+        return out
     }
 
     /** Older downloads in the cache go after a day (never one running: each touches its folder as it starts). */
@@ -251,12 +269,15 @@ fun BoxScope.DownloadStrip() {
     Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 118.dp, start = 12.dp, end = 12.dp).fillMaxWidth().clip(dShapeCard).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("downloads")) {
         rows.forEach { r ->
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).testTag("download.${r.name}")) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(streamed(r.name), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, maxLines = 1)
+                Text(streamed(r.name), Modifier.fillMaxWidth(), color = dcs.onSurface, fontFamily = BpMono, fontSize = 12.sp, maxLines = 1)
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     when (r.state) {
                         DownloadRow.State.RUN -> { DMono(if (r.total > 0) Msg.android_download_of(mb(r.have), mb(r.total)) else mb(r.have)); Spacer(Modifier.width(10.dp)); DBtn(Msg.common_cancel, false, modifier = Modifier.testTag("download.cancel")) { Downloads.cancel(r.key) } }
                         DownloadRow.State.DONE -> {
                             DBtn(Msg.android_open, true, modifier = Modifier.testTag("download.open")) { shares.cancel(); Downloads.open(ctx, r) }; Spacer(Modifier.width(6.dp))
+                            FileCopyButton(r) { r.file }
+                            Spacer(Modifier.width(6.dp))
                             DBtn(Msg.android_download_share, false, modifier = Modifier.testTag("download.share")) {
                                 r.file?.let { f -> shares.send(f.name, { rows.any { it === r } }) { f.inputStream() } }
                             }; Spacer(Modifier.width(6.dp))
@@ -286,5 +307,52 @@ fun BoxScope.DownloadStrip() {
                 }
             }
         }
+    }
+}
+
+internal suspend fun clipboardSnapshot(ctx: Context, name: String, bytes: ByteArray): File =
+    withContext(Dispatchers.IO) { bytes.inputStream().use { shareSnapshot(ctx.cacheDir, name, it) } }
+
+@Composable
+internal fun FileCopyButton(key: Any, load: suspend (Context) -> File?) {
+    val ctx = LocalContext.current
+    androidx.compose.runtime.key(key) {
+        val scope = rememberCoroutineScope()
+        var status by remember { mutableStateOf("") }
+        DBtn(status.ifEmpty { Msg.common_copy }, false, enabled = status.isEmpty(), modifier = Modifier.testTag("file.copy")) {
+            status = "…"
+            scope.launch {
+                val ok = runCatching {
+                    val file = checkNotNull(load(ctx))
+                    ensureActive()
+                    Downloads.copy(ctx, file)
+                }.isSuccess
+                status = if (ok) Msg.android_copied else Msg.gpui_f_note_notcopied
+                kotlinx.coroutines.delay(1500)
+                status = ""
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PictureCopy(bytes: ByteArray) {
+    FileCopyButton(bytes) { c ->
+        val format = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, format)
+        val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(format.outMimeType) ?: "png"
+        clipboardSnapshot(c, "image.$extension", bytes)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FileActions(file: DAttachedFile, thread: String) {
+    val ctx = LocalContext.current
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        DBtn(Msg.android_download_button, false) {
+            Downloads.file(ctx, DFileLink(file.path, file.name, -1, "download"), thread)
+        }
+        FileCopyButton(file) { Downloads.clipboardFile(it, file, thread) }
     }
 }

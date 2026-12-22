@@ -24,6 +24,7 @@ export function isAllowedPdfFile(file: { type?: string; name?: string }): boolea
   return (file.type || "").toLowerCase() === "application/pdf" || PDF_EXT_RE.test(file.name || "");
 }
 
-export function attachedFileUrl(path: string, inline: boolean): string {
-  return `/file?path=${encodeURIComponent(path)}${inline ? "&inline=1" : ""}`;
+export function attachedFileUrl(path: string, inline: boolean, thread = ""): string {
+  const peer = thread.includes("~") ? "&thread=" + encodeURIComponent(thread) : "";
+  return `/file?path=${encodeURIComponent(path)}${peer}${inline ? "&inline=1" : ""}`;
 }

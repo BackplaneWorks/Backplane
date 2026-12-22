@@ -26,6 +26,10 @@ struct DImageActions: View {
     var body: some View {
         Button(Tr.t("Save to Photos"), systemImage: "square.and.arrow.down") { Task { note(await DImageSave.save(image, data: data)) } }
             .accessibilityIdentifier("image.save")
+        Button(Tr.k("image.copy"), systemImage: "doc.on.doc") {
+            UIPasteboard.general.image = image
+            note(Tr.k("ios.copied"))
+        }.accessibilityIdentifier("image.copy")
         ShareLink(item: Image(uiImage: image), preview: SharePreview(Tr.t("Share image"), image: Image(uiImage: image))) {
             Label(Tr.t("Share image"), systemImage: "square.and.arrow.up")
         }.accessibilityIdentifier("image.share")

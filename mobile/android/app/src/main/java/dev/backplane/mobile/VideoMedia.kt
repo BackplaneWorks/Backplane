@@ -71,8 +71,9 @@ object VideoMedia {
     }
 
     /** Builds the hub's ranged `/file` inline playback URL for an attached video. */
-    fun streamUrl(link: String, path: String): String? {
-        val q = streamQuery(path) ?: return null
+    fun streamUrl(link: String, path: String, thread: String = ""): String? {
+        if (path.isEmpty()) return null
+        val q = FileFetch.fileQuery(path, thread, Uri::encode) + "&inline=1"
         return Pairing.http(link, "/file", q, token = true)
     }
 
@@ -115,7 +116,7 @@ object VideoMedia {
 }
 
 @Composable
-internal fun VideoPlayerDialog(url: String, token: String?, onDismiss: () -> Unit) {
+internal fun VideoPlayerDialog(url: String, token: String?, file: DAttachedFile? = null, thread: String = "", onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             AndroidView(
@@ -134,6 +135,9 @@ internal fun VideoPlayerDialog(url: String, token: String?, onDismiss: () -> Uni
                     }
                 },
             )
+            if (file != null) Box(Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 12.dp, end = 72.dp)) {
+                FileActions(file, thread)
+            }
             IconButton(
                 onClick = onDismiss,
                 modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).background(Color.Black.copy(alpha = 0.6f), CircleShape),
@@ -199,10 +203,10 @@ internal fun PendingVideoThumb(uri: Uri, onRemove: () -> Unit) {
 
 /** Interactive video chip for message bubbles and composer strips: tap to play in `VideoPlayerDialog`. */
 @Composable
-internal fun VideoChip(file: DAttachedFile, modifier: Modifier = Modifier, remove: (() -> Unit)? = null) {
+internal fun VideoChip(file: DAttachedFile, modifier: Modifier = Modifier, thread: String = "", remove: (() -> Unit)? = null) {
     var playing by remember { mutableStateOf(false) }
     val link = DataClient.link
-    val playUrl = remember(link, file.path) { link?.let { VideoMedia.streamUrl(it, file.path) } }
+    val playUrl = remember(link, file.path, thread) { link?.let { VideoMedia.streamUrl(it, file.path, thread) } }
     val token = remember(link) { link?.let { Pairing.token(it) } }
 
     Row(
@@ -226,6 +230,6 @@ internal fun VideoChip(file: DAttachedFile, modifier: Modifier = Modifier, remov
     }
 
     if (playing && playUrl != null) {
-        VideoPlayerDialog(playUrl, token) { playing = false }
+        VideoPlayerDialog(playUrl, token, file, thread) { playing = false }
     }
 }

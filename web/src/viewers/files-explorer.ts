@@ -1,3 +1,4 @@
+import { mediaCopyButton } from "../media-copy";
 import { editorButton, openEditor } from "../editor";
 // The Files page: a side explorer (tree, git badges, fuzzy filter, keys, context menu, drag-out) beside the file it opened, in the
 // viewer that suits it: code and text in CodeMirror (lazy /assets/editor.js) with Save, Find/Replace and a git Diff; Markdown rendered;
@@ -852,7 +853,7 @@ export function mountFilesExplorer(
     const row = el("div", "bp-fx-cacts");
     if (h) row.append(btn("bp-v-btn is-primary", h.label, undefined, () => onOpenViewer(h.kind, d.path)));
     if (d.kind === "board" || d.kind === "schematic" || (d.kind === "mech" && d.path.endsWith(".sc"))) row.append(btn("bp-v-btn", "Edit as Text", undefined, () => void open(d.path, 0, true)));
-    const a = el("a", "bp-v-btn", "Download"); a.href = dl; a.download = baseName(d.path); row.append(a);
+    const a = el("a", "bp-v-btn", "Download"); a.href = dl; a.download = baseName(d.path); row.append(a, mediaCopyButton("bp-v-btn", () => dl, a.download));
     if (!far) row.append(btn("bp-v-btn", "Open with Default App", undefined, () => void act({ id: "open-default", label: "" }, d.path, false)));
     c.append(row);
     return c;
@@ -960,7 +961,7 @@ export function mountFilesExplorer(
       btn("bp-fx-ab", "◐", "Checkerboard / plain background", () => stageEl.classList.toggle("is-plain")),
     );
     const dims = el("span", "bp-fx-imgdims");
-    bar.append(dims);
+    bar.append(mediaCopyButton("bp-fx-ab", () => img.src, d.path, true), dims);
     const applyBase = applyT;
     // past 3× the pixels are the point: no smoothing
     const applyAll = () => { applyBase(); img.classList.toggle("is-pixel", z >= 3 && !sizeless); };

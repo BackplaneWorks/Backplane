@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test";
-import { bufferedShare, clampSeek, formatMediaTime, mediaKeyAction, MEDIA_SPEEDS, speedLabel, stepMediaSpeed } from "../src/viewers/media-player";
-import { mediaKindOf, ownLineMedia } from "../src/inline-media";
+import { describe, expect, mock, test } from "bun:test";
+mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
+const { bufferedShare, clampSeek, formatMediaTime, mediaKeyAction, MEDIA_SPEEDS, speedLabel, stepMediaSpeed } = await import("../src/viewers/media-player");
+const { mediaKindOf, ownLineMedia } = await import("../src/inline-media");
 
 describe("media player: the pure parts", () => {
   test("time reads as m:ss, h:mm:ss, and a dash for an unknown length", () => {
@@ -77,4 +78,14 @@ describe("inline media: what plays in the timeline", () => {
       { path: "/home/user/My Clip.webm", kind: "video" },
     ]);
   });
+});
+
+test("media copy offers a PNG bitmap or the original media type, never a text path", async () => {
+  const { clipboardType, copyMedia } = await import("../src/media-copy");
+  const { attachedFileUrl } = await import("../src/video-attach");
+  expect(clipboardType("frame.JPEG", false)).toBe("image/png");
+  expect(clipboardType("movie.MP4", false)).toBe("video/mp4");
+  expect(clipboardType("sound.wav", false)).toBe("audio/wav");
+  expect(await copyMedia("/file", clipboardType("unknown.zip", false))).toBe("unsupported");
+  expect(attachedFileUrl("/clip #1.mp4", false, "peer~t")).toBe("/file?path=%2Fclip%20%231.mp4&thread=peer~t");
 });

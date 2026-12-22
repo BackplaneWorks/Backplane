@@ -5961,7 +5961,7 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .bp-image-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; padding:10px; gap:6px; background:#1a1e24; font:13px system-ui }
 .bp-image-toolbar strong { white-space:nowrap; color:#c8d2e1; padding:0 8px; border-right:1px solid #535861 }
 .bp-image-toolbar span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; margin:0 8px }
-.bp-image-toolbar button { background:#15181e; color:white; border:1px solid #535861; min-width:32px; height:30px; cursor:pointer }
+.bp-image-toolbar button { background:#15181e; color:white; border:1px solid #535861; min-width:32px; min-height:30px; cursor:pointer }
 .bp-image-toolbar button:hover { background:#393e48 }
 .bp-open-editor { background:transparent; border:1px solid transparent; color:var(--dim); padding:3px 6px; font:12px system-ui; white-space:nowrap; flex:none; cursor:pointer }
 .bp-open-editor:is(:focus-visible,:hover) { color:var(--accent); border-color:var(--line); background:var(--panel) }

@@ -1,3 +1,4 @@
+import { mediaCopyButton } from "./media-copy";
 // Media in the timeline: a video or sound a message attaches, or names by its absolute path on a line of its own, plays in place
 // with the shared player (viewers/media-player.ts); "open in the viewer" hands the same file to the right pane.
 
@@ -58,6 +59,7 @@ export interface MediaCardOptions {
   name: string;
   /** The file's path on the hub's machine, when it has one: Download and "open in the viewer" use it. */
   path?: string;
+  thread?: string;
   onOpen?: (path: string) => void;
 }
 
@@ -69,7 +71,7 @@ export function mediaCard(o: MediaCardOptions): MediaPlayerHandle {
     src: o.src,
     title: o.name,
     compact: true,
-    downloadUrl: path ? attachedFileUrl(path, false) : undefined,
+    downloadUrl: path ? attachedFileUrl(path, false, o.thread) : undefined,
     onExpand: path && o.onOpen ? () => o.onOpen?.(path) : undefined,
   });
   const card = document.createElement("div");
@@ -90,10 +92,10 @@ export function mediaCard(o: MediaCardOptions): MediaPlayerHandle {
     note.textContent = o.kind === "video" ? "This video does not play in the browser." : "This sound does not play in the browser.";
     if (path) {
       const a = document.createElement("a");
-      a.href = attachedFileUrl(path, false);
+      a.href = attachedFileUrl(path, false, o.thread);
       a.download = o.name;
       a.textContent = "Download";
-      note.append(" ", a);
+      note.append(" ", a, mediaCopyButton("bp-v-btn", () => a.href, o.name));
     }
     card.replaceChildren(note);
   }, { once: true });
@@ -106,11 +108,11 @@ function baseName(p: string): string {
 }
 
 /** The cards for a message's own-line media paths. */
-export function ownLineMediaCards(text: string, onOpen?: (path: string) => void, skip?: ReadonlySet<string>): HTMLElement | null {
+export function ownLineMediaCards(text: string, onOpen?: (path: string) => void, skip?: ReadonlySet<string>, thread?: string): HTMLElement | null {
   const found = ownLineMedia(text).filter((m) => !skip?.has(m.path));
   if (!found.length) return null;
   const wrap = document.createElement("div");
   wrap.className = "bp-entry-images bp-entry-media";
-  for (const m of found) wrap.append(mediaCard({ kind: m.kind, src: attachedFileUrl(m.path, true), name: baseName(m.path), path: m.path, onOpen }).el);
+  for (const m of found) wrap.append(mediaCard({ kind: m.kind, src: attachedFileUrl(m.path, true, thread), thread, name: baseName(m.path), path: m.path, onOpen }).el);
   return wrap;
 }

@@ -301,11 +301,14 @@ impl Backplane {
         self.copy_saved_image(save, cx)
     }
     pub(crate) fn copy_saved_image(&self, save: super::images::Save, cx: &mut Context<Self>) {
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |weak, cx| {
             let fallback = save.img.clone();
             let img = cx.background_executor().spawn(async move { super::images::original(&save) }).await
                 .unwrap_or_else(|e| { eprintln!("copy image: {e}; copying the picture as drawn"); fallback });
-            let _ = cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_image(&img)));
+            let _ = weak.update(cx, |this, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_image(&img));
+                this.media_feedback("lightbox".into(), true, cx);
+            });
         }).detach();
     }
     pub(crate) fn file_open(&mut self, path: &str, reveal: bool) {

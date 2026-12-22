@@ -1,3 +1,4 @@
+import { mediaCopyButton } from "../media-copy";
 // The Files viewers that read a file's bytes or shape (files-explorer.ts mounts them): the hex inspector, the archive inspector
 // (zip, tar, tar.gz, gz), the JSON tree, the font specimen. Bytes come by range from the hub (`/files/get?raw=1`), so a large
 // file costs only what is on show. Parsing is archive-model.ts; here is only DOM. All dynamic text is textContent.
@@ -337,7 +338,7 @@ export function mountArchiveView(host: HTMLElement, src: ByteSource, name: strin
       const saveUrl = URL.createObjectURL(new Blob([bytes as BlobPart]));
       blobUrl = saveUrl;
       save.href = saveUrl; save.download = base; save.title = truncated ? "Save the part that was unpacked" : "Save this file";
-      acts.append(save);
+      acts.append(save, mediaCopyButton("bp-fx-ab", () => save.href, base));
       bodyEl.replaceChildren();
       const ext = base.includes(".") ? base.slice(base.lastIndexOf(".") + 1).toLowerCase() : "";
       const note = truncated ? `Showing the first ${formatSize(bytes.length)}` : "";

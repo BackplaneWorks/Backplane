@@ -2275,6 +2275,7 @@ struct EditorMenu: View {
         .sheet(isPresented: Binding(get: { share != nil }, set: { if !$0 { share = nil } })) {
             if let share {
                 let name = String(sharePath.split(separator: "/").last ?? "file")
+                DFileCopy { await DDownloads.clipboardFile(share, name: name) }
                 ShareLink(item: DSharedFile(name: name, data: share), preview: SharePreview(name)) {
                     Label(Tr.k("ios.share") + " " + name, systemImage: "square.and.arrow.up")
                 }.presentationDetents([.medium])
@@ -2454,8 +2455,13 @@ struct DataFilePreview: View {
                         .buttonStyle(DButton(primary: !previewHTML, compact: true))
                         .accessibilityIdentifier("data.preview.html.toggle")
                 }
+            }
+            FlowRow {
                 // the file itself, to keep or open in another app (docs/file-links.md: the Files tab's Download, `/files/get`)
                 Button(Tr.t("Download")) { DDownloads.shared.project(thread: thread.id, path: path) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("data.preview.download")
+                if let d = data {
+                    DFileCopy { await DDownloads.clipboardFile(d, name: (path as NSString).lastPathComponent) }
+                }
                 // the OS share sheet with the file itself (Open in / Share)
                 if let d = data { ShareLink(item: DSharedFile(name: path.split(separator: "/").last.map(String.init) ?? path, data: d), preview: SharePreview(path.split(separator: "/").last.map(String.init) ?? path)) { Text(Tr.t("Share")) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("data.preview.share") }
             }

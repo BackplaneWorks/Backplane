@@ -1,3 +1,4 @@
+import { mediaCopyButton } from "../media-copy";
 import { t, trs } from "../i18n";
 import type { HubClient } from "../ws";
 
@@ -109,13 +110,14 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
   const save = document.createElement("a");
   save.className = "bp-v-btn";
   save.textContent = t("common.save", "Save") + " PNG";
-  save.hidden = true;
+  const copy = mediaCopyButton("bp-v-btn", () => save.href, "render.png", true);
+  save.hidden = copy.hidden = true;
   const viewport = document.createElement("div");
   const image = document.createElement("img");
   image.draggable = false;
   const status = document.createElement("span");
   status.role = "status";
-  bar.append(home, more, projection, refresh, save);
+  bar.append(home, more, projection, refresh, save, copy);
   viewport.append(image, status);
   box.append(bar, menu, viewport);
   viewport.tabIndex = 0;
@@ -154,7 +156,7 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
     const active = ++generation;
     projection.disabled = refresh.disabled = true;
     for (const el of cameras.values()) el.disabled = true;
-    save.hidden = true;
+    save.hidden = copy.hidden = true;
     image.hidden = !url;
     image.style.opacity = "0.52";
     status.textContent = captureProgress({ phase: "prepare" });
@@ -208,7 +210,7 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
       image.src = save.href = url;
       save.download = `${pcb.split(/[\\/]/).pop()}-${camera}.png`;
       image.alt = "SexyRendr · " + cameras.get(camera)?.textContent;
-      image.hidden = save.hidden = false;
+      image.hidden = save.hidden = copy.hidden = false;
       revision = r.revision;
       if (!live) fit();
       status.textContent = "";

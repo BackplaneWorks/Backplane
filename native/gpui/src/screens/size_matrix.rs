@@ -97,9 +97,21 @@ mod tests {
     }
 
     fn screens(rig: &mut Rig, cx: &mut App, all: &Value) {
-        for name in ["replies", "streaming", "home"] {
+        for name in ["replies", "streaming"] {
             rig.frame(cx, name, |a, _, cx| show(a, picture(all, name), cx));
         }
+        rig.frame(cx, "media-actions", |a, _, cx| {
+            let mut p = picture(all, "replies");
+            p["thread"]["entries"] = json!([
+                {"kind":"user","text":"Preview","id":"media-user","attachments":[
+                    {"path":"/uploads/key-demo.mp4","label":"demo.mp4","image":false}]},
+                {"kind":"assistant","text":"Files","id":"media-reply","files":[
+                    {"path":"/project/voice.wav","name":"voice.wav","open":"download"},
+                    {"path":"/project/report.zip","name":"report.zip","open":"download"}]}
+            ]);
+            show(a, p, cx);
+        });
+        rig.frame(cx, "home", |a, _, cx| show(a, picture(all, "home"), cx));
         rig.frame(cx, "sidebar-fold", |a, _, cx| { a.sidebar_open = false; cx.notify(); });
         rig.frame(cx, "picker", |a, w, cx| { a.sidebar_open = true; assert!(a.picker_show(w, cx)); });
         rig.frame(cx, "palette", |a, _, cx| { a.picker_close(cx); a.palette_open(cx); });

@@ -2121,8 +2121,7 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
             e.localImages.forEach { PicZoomable(it, 160, zoom = true); Spacer(Modifier.height(4.dp)) }
             e.attachments.filter { e.localImages.isEmpty() }.forEach { PicById(it.id, 160, zoom = true); Spacer(Modifier.height(4.dp)) }
             e.attached.forEach {
-                if (VideoMedia.isVideoName(it.name)) VideoChip(it, Modifier.padding(bottom = 4.dp).testTag("thread.entry.video"))
-                else FileChip(it.name, Modifier.padding(bottom = 4.dp).testTag("thread.entry.file"))
+                MessageFile(it, tid)
             }
             // long-press: Reply, Copy, and Restore to before this when the hub has the snapshot before the turn this message started (asked first, with the snapshot's info)
             var menu by remember { mutableStateOf(false) }; var asking by remember { mutableStateOf(false) }
@@ -2161,6 +2160,9 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
             // the pictures the reply names (the hub lists them as attachments or `images`), tap for the full size
             e.attachments.forEach { Spacer(Modifier.height(6.dp)); PicById(it.id, 240, zoom = true) }
             e.images.forEach { Spacer(Modifier.height(6.dp)); PicByReply(e.id, it, 240, tid) }
+            e.files.filter { it.open == "download" || VideoMedia.isVideoName(it.name) }.forEach {
+                MessageFile(DAttachedFile(it.name, it.path), tid)
+            }
             // the footer: the time, Reply; a long-press on it (the text keeps its own selection) is Reply and Copy
             if (!e.live) { var menu by remember { mutableStateOf(false) }
                 Row(Modifier.padding(top = 4.dp).combinedClickable(onClick = {}, onLongClick = { if (rr != null || canDel) menu = true }), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2889,13 +2891,20 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     }
 }
 
+@Composable private fun MessageFile(file: DAttachedFile, thread: String) {
+    if (VideoMedia.isVideoName(file.name)) VideoChip(file, Modifier.padding(bottom = 4.dp).testTag("thread.entry.video"), thread)
+    else FileChip(file.name, Modifier.padding(bottom = 4.dp).testTag("thread.entry.file"))
+    FileActions(file, thread)
+}
+
 @Composable private fun Pic(b: ByteArray, size: Int) {
     AnimatedPic(b, Modifier.heightIn(max = size.dp).widthIn(max = (size * 1.5).toInt().dp).clip(RoundedCornerShape(8.dp)).border(BorderStroke(1.dp, dcs.outlineVariant), RoundedCornerShape(8.dp)), maxSidePx = PictureDecode.PREVIEW)
 }
 @Composable private fun PicZoomable(bytes: ByteArray, size: Int, zoom: Boolean) {
     var full by remember(bytes) { mutableStateOf(false) }
     Box(if (zoom) Modifier.clickable { full = true }.testTag("thread.image") else Modifier) { Pic(bytes, size) }
-    if (full) ZoomPicDialog({ full = false }) { m, close -> ZoomPic(bytes, m, close) }
+    if (zoom) PictureCopy(bytes)
+    if (full) ZoomPicDialog({ full = false }, { PictureCopy(bytes) }) { m, close -> ZoomPic(bytes, m, close) }
 }
 @Composable private fun PicById(id: String, size: Int, zoom: Boolean = false) {
     var b by remember(id) { mutableStateOf<ByteArray?>(null) }

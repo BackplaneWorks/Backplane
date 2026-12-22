@@ -7036,3 +7036,4 @@ settings.row.last.seen = Visto por última vez: {day}
 settings.row.local.handler = Un controlador local necesita la misma ruta en este equipo.
 settings.row.managed.app = Se gestiona en la app de escritorio o del teléfono.
 settings.row.fleet.scope = Backplane y las CLI de agentes, en este equipo y en los emparejados.
+web.media.copy.unsupported = Este navegador no puede copiar este tipo de archivo.

@@ -1013,7 +1013,7 @@ pub(super) fn markdown_column() -> Div {
 }
 
 /// An image, PDF or text file the hub opened from the Files tab: a bar (Back, name, Download) over the preview.
-pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, parsed: &mut super::timeline::ParseCache, light: bool, open: &str, viewer: &Value, ui: &FilesUi, images: &super::images::Images, target: Option<&Target>, actions: AnyElement) -> AnyElement {
+pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, parsed: &mut super::timeline::ParseCache, light: bool, open: &str, viewer: &Value, ui: &FilesUi, media: &super::media_copy::State, images: &super::images::Images, target: Option<&Target>, actions: AnyElement) -> AnyElement {
     prof!("ui.viewer.preview");
     let c = |n: &str| theme::color(light, n);
     let url = viewer["file"]["url"].as_str().unwrap_or("").to_string();
@@ -1052,6 +1052,8 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, par
         .child(small_btn(cx, light, "fm-back", "chevron-left", &trs("Files"), Do::Back))
         .child(name);
     if let Some(rel) = viewer["file"]["rel"].as_str().filter(|s|!s.is_empty()) {
+        let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
+        bar = bar.child(super::media_copy::actions(cx, light, media, format!("preview-{rel}"), rel.to_owned(), name.to_owned(), true));
         bar = bar.child(super::copyable::button(light,format!("preview-path-{rel}"),rel.to_owned(),
             super::copyable::Opts{word:false,always:true},cx).tooltip(crate::keys::tip(&t("gpui.preview.copypath"),"",light)));
     }

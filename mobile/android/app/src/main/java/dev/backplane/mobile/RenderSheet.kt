@@ -198,8 +198,10 @@ private fun JSONObject.choices(key: String): List<String> {
                     bytes != null -> {
                         ZoomPic(bytes, Modifier.weight(1f).fillMaxWidth().testTag("sexcrandr.image"), zoomKey = pcb)
                         if (!DataClient.streamer) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 DBtn(Msg.common_save, true) { save.launch(name) }
+                                FileCopyButton(bytes) { clipboardSnapshot(it, name, bytes) }
                                 DBtn(Msg.android_files_share, false) {
                                     shares.send(name, { result === bytes }) { bytes.inputStream() }
                                 }
