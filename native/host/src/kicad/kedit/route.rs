@@ -468,6 +468,108 @@ mod tests {
     }
 
     #[test]
+    fn pour_contact_survives_stub_trimming_after_a_footprint_swap() {
+        struct Swap {
+            board: BoardCalls,
+            intermediate: bool,
+            edits: Mutex<Vec<Value>>,
+        }
+        impl Call for Swap {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                Box::pin(async move {
+                    let part = |x: f64| {
+                        let pad = |n: &str, x: f64| {
+                            json!({
+                                "@type":format!("{BT}Pad"),"number":n,"type":"PT_SMD",
+                                "net":{"name":"DONE"},"position":to_xy(x,100.),
+                                "pad_stack":{"layers":["BL_F_Cu"],"copper_layers":[
+                                    {"shape":"PSS_CIRCLE","size":to_xy(0.6,0.6)}]}
+                            })
+                        };
+                        let mut pads = vec![pad("1", 100.), pad("2", x)];
+                        if self.intermediate {
+                            pads.push(pad("3", 106.));
+                        }
+                        json!({"@type":format!("{BT}FootprintInstance"),"id":{"value":"p"},
+                            "reference_field":{"text":{"text":{"text":"U1"}}},"layer":"BL_F_Cu",
+                            "position":to_xy(100.,100.),"definition":{"items":pads}})
+                    };
+                    match ty.rsplit('.').next().unwrap() {
+                        "PlaceFootprintFromLibrary" => Ok(json!({"item":part(112.)})),
+                        "GetItems" if msg["types"][0] == "KOT_PCB_FOOTPRINT" => {
+                            let edits = self.edits.lock().unwrap();
+                            Ok(
+                                json!({"items":[edits.first().cloned().unwrap_or_else(|| part(110.))]}),
+                            )
+                        }
+                        "GetItems" if msg["types"][0] == "KOT_PCB_TRACE" => Ok(json!({"items":[{
+                            "@type":format!("{BT}Track"),"id":{"value":"old"},"net":{"name":"DONE"},
+                            "layer":"BL_F_Cu","width":{"value_nm":200000},
+                            "start":to_xy(110.,100.),"end":to_xy(100.,100.)}]})),
+                        "UpdateItems" => {
+                            let item = msg["items"][0].clone();
+                            self.edits.lock().unwrap().push(item.clone());
+                            Ok(json!({"updated_items":[{"status":{"code":"ISC_OK"},"item":item}]}))
+                        }
+                        _ => self.board.call(ty, msg).await,
+                    }
+                })
+            }
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        // Moving pad 2 to x=112 leaves the old track as the only bridge to
+        // the island. A cut at pad 3 is safe only if it preserves that bridge.
+        for (intermediate, left, trim) in [
+            (false, 108., false),
+            (true, 108., false),
+            (true, 102., true),
+        ] {
+            let z = build(&json!({"zone":{"net":"DONE","outline":[
+                [left,99.],[114.,99.],[114.,101.],[left,101.]]}}))
+            .unwrap()
+            .remove(0);
+            let board = Swap {
+                board: BoardCalls {
+                    zone: Mutex::new(Some(z)),
+                    ..Default::default()
+                },
+                intermediate,
+                edits: Mutex::new(vec![]),
+            };
+            let out = rt
+                .block_on(run(
+                    &board,
+                    "/p/b.kicad_pcb",
+                    &json!({"check":false,"ops":[
+                {"set":"U1","footprint":"Local:New"},{"route":"DONE","vias":false}]}),
+                ))
+                .unwrap();
+            let route = &out["results"][1];
+            assert_eq!(route["already_connected"], 1, "{out}");
+            assert_eq!(
+                route["old_stubs_trimmed"].as_u64().unwrap_or(0),
+                u64::from(trim),
+                "{out}"
+            );
+            assert!(!board
+                .board
+                .writes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|w| w == "DeleteItems"));
+            let edits = board.edits.lock().unwrap();
+            assert_eq!(edits.len(), 1 + usize::from(trim));
+            if trim {
+                assert_eq!(edits[1]["start"], to_xy(106., 100.));
+            }
+        }
+    }
+
+    #[test]
     fn dirty_pour_split_by_keepout_is_refilled_before_routing() {
         // The pad at x=0 overlaps the left edge. The original fill joins
         // all three pads. The copper-only keepout lets a track bridge the gap.
