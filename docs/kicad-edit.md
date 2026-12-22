@@ -11,7 +11,7 @@ commit, update, end it, save, then re-read the file to check. `kicad_edit` is th
 1. takes the document's lock for the thread when nobody holds it (as `lock_acquire` would; released at the turn's end);
 2. opens the board or schematic `path` names if it is not open;
 3. runs `ops` in order, the item changes inside one commit (`message` is its name in KiCad's undo history);
-4. ends the commit, refills the zones (every zone when copper was added or moved, else the ones it changed), saves (the
+4. ends the commit, refills the zones (every pour when copper was added, changed or removed, else the zones it edited), saves (the
    save is committed to main like any `SaveDocument`) and turns the person's viewer to the document (`show: false`
    leaves it);
 5. answers with what KiCad's own check now says that it did not say before the edit (`check`, below).
@@ -318,7 +318,7 @@ Parts are named by reference; lengths are millimetres, angles degrees, layers as
 | `{delete: ids or {kind, ...match}}` | A selector must say more than a kind. A selector first ends the call's open commit, so it finds what this call added. |
 | `{netclass: {name, clearance, track_width, diff_pair_width, diff_pair_gap, via_diameter, via_drill, patterns}}` | Added or changed (merged), the patterns assigned to it. |
 | `{rule: {name, condition, constraints: [{type, min, opt, max}], layer, severity}}` | Custom rules by name (`EditCustomRules`); `{rule: {remove: name}}`. |
-| `{refill: true}` or `{refill: []}` | Run KiCad’s full refill, including teardrops and generators. Use `{refill: ["zone-uuid", ...]}` for selected zones only. Subsequent operations read the refreshed geometry. |
+| `{refill: true}` or `{refill: []}` | Run KiCad’s full refill, including teardrops and generators. Use `{refill: ["zone-uuid", ...]}` for selected zones only. Subsequent operations read the refreshed geometry. Later copper edits schedule another refill before save. |
 | `{route: nets or parts, width, layers, vias, via: {size, drill}, ripup}` | Route what is unconnected on those nets (above). Answers per net: width, length, vias, layers; `failed` with why; `already_connected`. |
 | `{place_board: {fixed, decaps?, near?, pairs?, clusters?, keepouts?, power?, nets?, clearance?}, dry_run?}` | Model-guided whole-board placement. Provide at least one pin link or functional cluster. |
 | `{place: {ref: "U1.26", ...}, within, pad}` | Each part next to that pin (above). Answers its place, rotation, side and the pad's distance. |
