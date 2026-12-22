@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 850976,
+  "totalAssetGzipBytes": 851801,
   "styleTokensSha256": "42cabf2dec672dd07bf6bb9a646c129cee8f4e1630cd9c0dfdf28d53b35d7bae",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -812,9 +812,32 @@
     "sexcrandr.opened",
     "sexcrandr.parts",
     "sexcrandr.phone.",
+    "sexcrandr.phone.back",
+    "sexcrandr.phone.bottom",
+    "sexcrandr.phone.busy",
+    "sexcrandr.phone.closeup",
+    "sexcrandr.phone.corner",
+    "sexcrandr.phone.default",
+    "sexcrandr.phone.deferred",
+    "sexcrandr.phone.denoise",
     "sexcrandr.phone.download",
+    "sexcrandr.phone.edge",
+    "sexcrandr.phone.encode",
     "sexcrandr.phone.error",
+    "sexcrandr.phone.front",
+    "sexcrandr.phone.hdri",
+    "sexcrandr.phone.hero",
+    "sexcrandr.phone.high",
+    "sexcrandr.phone.left",
+    "sexcrandr.phone.mode",
+    "sexcrandr.phone.pathtrace",
+    "sexcrandr.phone.render",
+    "sexcrandr.phone.right",
+    "sexcrandr.phone.savefailed",
     "sexcrandr.phone.shot",
+    "sexcrandr.phone.title",
+    "sexcrandr.phone.top",
+    "sexcrandr.phone.unavailable",
     "sexcrandr.ready",
     "sexcrandr.solder",
     "sexcrandr.starting",
@@ -1049,7 +1072,7 @@
     "web.usage.empty",
     "web.usage.loading"
   ],
-  "i18nSubsetSha256": "523bd9e23826a0b60abd4335be4cf4e8f2a2e48d488af62af70bc63a2365eacb",
+  "i18nSubsetSha256": "f2189ba893d0c0303bcdea7f60376815f1fd7c267b5658f9a62e44aa615daadc",
   "inputs": {
     "web/src/accounts-model.ts": "38bcc76cfba71f013f1e56c8183dff40195ed0023c8f7a70108d3954515c026b",
     "web/src/accounts.ts": "3211bddb56caa47924cb2fb924d99a568bebf7fd1b0e286de325c92de5034718",
@@ -1205,9 +1228,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1239875,
-      "gzipBytes": 368499,
-      "sha256": "c15969389bbc41b6a47df399286aea6eb32f10bbc0d9924cadc074e589c3f9d5"
+      "bytes": 1242331,
+      "gzipBytes": 369324,
+      "sha256": "b6c3aebcf3399de0eedfbd28127aaad7191eab20857a3c903c0b4593452c2126"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1246343,
