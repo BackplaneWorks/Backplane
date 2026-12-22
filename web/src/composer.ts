@@ -3,7 +3,7 @@ import {matchesKey} from "./keybinds";
 import { discardImages, insertImage } from "./image-tokens";
 // Composer matching GPUI native-chat.png:
 // Tall bordered input box ("Ask anything: @bot, >thread, %project, #room, $skill, /btw"),
-// slash-command popup (hello.commands), mentions popup, and bottom toolbar row
+// slash-command popup (composer.complete), mentions popup, and bottom toolbar row
 // with model chip on the left and accent-blue Send / red Stop on the right.
 import { parsePauseNotice, renderPauseNotice } from "./budget-notice";
 import type { DeliveryView } from "./delivery-ladder";
@@ -229,9 +229,7 @@ export class ComposerView {
   private replyEl: HTMLElement;
   private cb: ComposerCallbacks;
 
-  private commands: SlashCommand[] = [];
-  private popupMode: "none" | "slash" | "mention" = "none";
-  private filteredSlash: SlashCommand[] = [];
+  private commands: string[] = [];
   private mentionItems: MentionItem[] = [];
   private mentionReqSeq = 0;
   private mentionStart = -1;
@@ -534,26 +532,21 @@ export class ComposerView {
     });
 
     this.textarea.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && (this.popupMode !== "none" || findTriggerAtCaret(this.textarea.value, this.textarea.selectionStart))) {
+      if (e.isComposing) return;
+      if (e.key === "Escape" && (this.mentionItems.length || findTriggerAtCaret(this.textarea.value, this.textarea.selectionStart))) {
         e.preventDefault();
         this.dismissPopup();
         return;
       }
-      if (this.popupMode !== "none") {
-        const count = this.popupMode === "slash" ? this.filteredSlash.length : this.mentionItems.length;
-        if (e.key === "ArrowDown") {
+      if (this.mentionItems.length) {
+        const count = this.mentionItems.length;
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
-          this.popupIdx = (this.popupIdx + 1) % Math.max(1, count);
+          this.popupIdx = (this.popupIdx + (e.key === "ArrowDown" ? 1 : -1) + count) % count;
           this.renderPopup();
           return;
         }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          this.popupIdx = (this.popupIdx - 1 + Math.max(1, count)) % Math.max(1, count);
-          this.renderPopup();
-          return;
-        }
-        if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && this.shouldCompleteOnEnter())) {
+        if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
           e.preventDefault();
           this.applyPopupChoice(this.popupIdx);
           return;
@@ -572,8 +565,7 @@ export class ComposerView {
   }
 
   public setCommands(cmds: SlashCommand[]): void {
-    // the hub's words carry their slash ("/project", session/composer.rs WORDS); the composer keeps the bare word
-    this.commands = cmds.map((c) => ({ ...c, word: c.word.replace(/^\//, "") }));
+    this.commands = cmds.map(c => c.word.replace(/^\/?/, "/").toLowerCase());
   }
 
   private renderModelChip(): void {
@@ -1319,31 +1311,11 @@ export class ComposerView {
     this.textarea.style.height = `${Math.min(180, Math.max(54, this.textarea.scrollHeight))}px`;
   }
 
-  private shouldCompleteOnEnter(): boolean {
-    if (this.popupMode === "mention") return true;
-    if (this.popupMode === "slash") {
-      const v = this.textarea.value;
-      return v.startsWith("/") && !v.includes(" ");
-    }
-    return false;
-  }
-
   private updatePopups(): void {
     const val = this.textarea.value;
     const pos = this.textarea.selectionStart ?? val.length;
-    if (val.startsWith("/") && !val.includes(" ") && !val.includes("\n")) {
-      const needle = val.slice(1).toLowerCase();
-      this.filteredSlash = this.commands.filter((c) => c.word.toLowerCase().startsWith(needle));
-      if (this.filteredSlash.length > 0) {
-        this.mentionReqSeq += 1;
-        this.popupMode = "slash";
-        this.popupIdx = Math.min(this.popupIdx, this.filteredSlash.length - 1);
-        this.renderPopup();
-        return;
-      }
-    }
-
-    if (this.cb.onComplete && /^\s*\/\S+\s/.test(val) && pos === this.textarea.selectionEnd) {
+    // The hub returns the same edit for the command word and its parameters.
+    if (this.cb.onComplete && val.trimStart().startsWith("/") && pos === this.textarea.selectionEnd) {
       this.closePopup();
       const seq = this.mentionReqSeq;
       void this.cb.onComplete(val, pos).then(result => {
@@ -1361,7 +1333,6 @@ export class ComposerView {
         this.position = result;
         this.popupIdx = 0;
         this.mentionItems = result.items.map(i => ({...i, id: i.word, sigil: "", detail: i.desc}));
-        this.popupMode = "mention";
         this.renderPopup();
       }).catch(() => { if (seq === this.mentionReqSeq) this.updateMention(val, pos); });
       return;
@@ -1372,7 +1343,7 @@ export class ComposerView {
   private updateMention(val: string, pos: number): void {
     const match = findTriggerAtCaret(val, pos);
     if (match && this.textarea.selectionStart === this.textarea.selectionEnd) {
-      const sameToken = this.popupMode === "mention" && this.mentionStart === match.start
+      const sameToken = this.mentionStart === match.start
         && this.mentionItems[0]?.sigil === match.sigil;
       if (!sameToken) this.closePopup();
       const reqSeq = ++this.mentionReqSeq;
@@ -1382,10 +1353,9 @@ export class ComposerView {
           const selected = sameToken ? this.mentionItems[this.popupIdx]?.word : undefined;
           this.mentionStart = match.start;
           this.mentionItems = items;
-          this.popupMode = "mention";
           this.popupIdx = Math.max(0, items.findIndex(item => item.word === selected));
           this.renderPopup();
-        } else if (this.popupMode === "mention") {
+        } else {
           this.closePopup();
         }
       });
@@ -1399,96 +1369,58 @@ export class ComposerView {
     this.position = undefined;
     this.signature?.replaceChildren();
     this.mentionReqSeq += 1;
-    this.popupMode = "none";
+    this.mentionItems = [];
     this.popupEl.classList.add("bp-hidden");
     this.popupEl.replaceChildren();
   }
 
   private renderPopup(): void {
     const frag = document.createDocumentFragment();
-    if (this.popupMode === "slash") {
-      this.filteredSlash.forEach((cmd, idx) => {
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = "bp-popup-row" + (idx === this.popupIdx ? " active" : "");
-        row.setAttribute("data-testid", `slash-item-${cmd.word}`);
-        const name = document.createElement("span");
-        name.className = "bp-popup-name";
-        name.textContent = `/${cmd.word}`;
-        const desc = document.createElement("span");
-        desc.className = "bp-popup-desc";
-        desc.textContent = cmd.desc || cmd.label;
-        row.append(name, desc);
-        row.addEventListener("mousedown", (e) => {
-          e.preventDefault();
-          this.applyPopupChoice(idx);
-        });
-        frag.appendChild(row);
+    this.mentionItems.forEach((item, idx) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "bp-popup-row" + (idx === this.popupIdx ? " active" : "");
+      if (this.position?.start === 0) row.dataset.testid = "slash-item-" + item.word.slice(1);
+      const name = document.createElement("span");
+      name.className = "bp-popup-name";
+      name.textContent = item.word || `${item.sigil}${item.label}`;
+      const desc = document.createElement("span");
+      desc.className = "bp-popup-desc";
+      desc.textContent = item.detail || item.label;
+      row.append(name, desc);
+      row.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        this.applyPopupChoice(idx);
       });
-    } else if (this.popupMode === "mention") {
-      this.mentionItems.forEach((item, idx) => {
-        const row = document.createElement("button");
-        row.type = "button";
-        row.className = "bp-popup-row" + (idx === this.popupIdx ? " active" : "");
-        const name = document.createElement("span");
-        name.className = "bp-popup-name";
-        name.textContent = item.word || `${item.sigil}${item.label}`;
-        const desc = document.createElement("span");
-        desc.className = "bp-popup-desc";
-        desc.textContent = item.detail || item.label;
-        row.append(name, desc);
-        row.addEventListener("mousedown", (e) => {
-          e.preventDefault();
-          this.applyPopupChoice(idx);
-        });
-        frag.appendChild(row);
-      });
-    }
+      frag.appendChild(row);
+    });
     this.popupEl.replaceChildren(frag);
     this.popupEl.classList.remove("bp-hidden");
   }
 
   private applyPopupChoice(idx: number): void {
-    if (this.position) {
-      const {start, end, items} = this.position;
-      const item = items[idx];
-      if (!item) return;
-      const val = this.textarea.value;
-      this.setDraft(val.slice(0, start) + item.insert + val.slice(end));
-      this.textarea.selectionStart = this.textarea.selectionEnd = start + item.insert.length;
+    const item = this.mentionItems[idx];
+    if (!item) return;
+    const text = this.textarea.value;
+    const position = this.position;
+    this.closePopup();
+    if (position) {
+      const {start, end, items} = position;
+      const {insert} = items[idx];
+      this.writeEdit({ text: text.slice(0, start) + insert + text.slice(end), caret: start + insert.length });
       this.updatePopups();
-    } else if (this.popupMode === "slash") {
-      const cmd = this.filteredSlash[idx];
-      if (cmd) {
-        this.textarea.value = `/${cmd.word} `;
-        this.autoGrow();
-        this.cb.onDraftChange?.(this.textarea.value);
-        this.textarea.focus();
-      }
-      this.closePopup();
-      this.updatePopups();
-    } else if (this.popupMode === "mention") {
-      const item = this.mentionItems[idx];
-      if (item) {
-        const pos = this.textarea.selectionStart ?? this.textarea.value.length;
-        const word = item.word || `${item.sigil}${item.label}`;
-        const kind = PICK_KINDS[item.sigil];
-        if (kind === "skill") this.pills.know(word, { word, kind, label: word.slice(1), name: word.slice(1), state: "ok", desc: item.detail || "" });
-        else if (kind) this.pills.know(word, { word, kind, id: item.id, label: item.label, desc: item.detail || "" });
-        const next = applyTriggerChoice(this.textarea.value, pos, word);
-        this.textarea.value = next.text;
-        this.textarea.selectionStart = this.textarea.selectionEnd = next.caret;
-        this.autoGrow();
-        this.cb.onDraftChange?.(this.textarea.value);
-        this.textarea.focus();
-      }
-      this.closePopup();
+      return;
     }
+    const word = item.word || item.sigil + item.label;
+    const kind = PICK_KINDS[item.sigil];
+    if (kind === "skill") this.pills.know(word, { word, kind, label: word.slice(1), name: word.slice(1), state: "ok", desc: item.detail || "" });
+    else if (kind) this.pills.know(word, { word, kind, id: item.id, label: item.label, desc: item.detail || "" });
+    this.writeEdit(applyTriggerChoice(text, this.textarea.selectionStart, word));
   }
 
-  private writeImageEdit(edit: { text: string; caret: number }): void {
+  private writeEdit(edit: { text: string; caret: number }): void {
     this.textarea.value = edit.text;
-    this.textarea.setSelectionRange(edit.caret, edit.caret);
+    this.textarea.selectionStart = this.textarea.selectionEnd = edit.caret;
     this.autoGrow();
     this.cb.onDraftChange?.(edit.text);
     this.textarea.focus();
@@ -1501,7 +1433,7 @@ export class ComposerView {
       if (a.previewUrl.startsWith("blob:")) URL.revokeObjectURL(a.previewUrl);
       return false;
     });
-    this.writeImageEdit(discardImages(this.getDraft(), this.getCaret(), count, removed));
+    this.writeEdit(discardImages(this.getDraft(), this.getCaret(), count, removed));
     this.renderAttachments();
   }
 
@@ -1558,7 +1490,7 @@ export class ComposerView {
         name: file.name || `image-${n}.png`, mime: file.type, bytes: file.size, data: "", previewUrl: URL.createObjectURL(file),
       };
       this.attachments.push(image);
-      this.writeImageEdit(insertImage(this.getDraft(), this.getCaret(), n));
+      this.writeEdit(insertImage(this.getDraft(), this.getCaret(), n));
       void this.prepareImage(image, file);
     }
     this.renderAttachments();
@@ -1784,8 +1716,7 @@ export class ComposerView {
     this.clearError();
 
     if (text.startsWith("/")) {
-      const firstWord = text.slice(1).split(/\s+/)[0]?.toLowerCase() ?? "";
-      if (this.commands.some((c) => c.word.toLowerCase() === firstWord)) {
+      if (this.commands.includes(text.split(/\s+/, 1)[0].toLowerCase())) {
         if (this.attachments.length) { this.showError(t("composer.command.attachments", "Remove attachments before running a command.")); return; }
         this.textarea.value = "";
         this.autoGrow();
