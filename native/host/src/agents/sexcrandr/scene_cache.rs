@@ -150,7 +150,7 @@ impl Key {
 #[test]
 fn index_rejects_changed_models_missing_assets_and_force() {
     use std::fs;
-    let root = std::env::temp_dir().join(format!("studio-index-{}", std::process::id()));
+    let root = crate::plat::tmp::dir("studio-index");
     let dir = root.join(".kicad-mcp/sexcrandr/test");
     fs::create_dir_all(&dir).unwrap();
     let root = root.canonicalize().unwrap();
@@ -181,5 +181,4 @@ fn index_rejects_changed_models_missing_assets_and_force() {
     fs::remove_file(glb).unwrap();
     assert!(key().lookup(false).is_none());
     key().lookup(true);
-    fs::remove_dir_all(root).unwrap();
 }

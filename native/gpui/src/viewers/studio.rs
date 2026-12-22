@@ -123,7 +123,9 @@ impl ClipboardDir {
     fn create() -> Option<Self> {
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).ok()?;
-        let dir = std::env::temp_dir().join(format!("studio-{:032x}", u128::from_le_bytes(bytes)));
+        let base = crate::plat::cache_base()?.join("backplane");
+        std::fs::create_dir_all(&base).ok()?;
+        let dir = base.join(format!("studio-{:032x}", u128::from_le_bytes(bytes)));
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
