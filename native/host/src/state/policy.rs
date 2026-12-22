@@ -17,7 +17,7 @@ use std::sync::{RwLock, RwLockWriteGuard};
 /// seen counts...). A policy that starts reading another family adds its prefix here.
 const KEEP: &[&str] = &["settle.", "autosettle.", "launch.", "launched.", "thread.parent.", "bg.", "watch.", "order.wait.", "order.state.", "wake.", "wakes.", "lock.", "locks.",
     "secret.ask.", "liveness.", "star.nudge.", "restart.retry", "provider.resume.", "thread.config.hold.", "watchdog.", "alert.", "summary.", "notify.", "push.webhook", "told.", "project.dormant.",
-    "order.enabled", "order.estimates", "focus.", "account.default.", "account.thread.", "allowance.", "sidebar.pin.", "sidebar.visit.", "sidebar.fold.", "sidebar.folder.", "sidebar.keys.moved.", "sidebar.archived.", "sidebar.wait.", "sidebar.swept", "sidebar.group.", "sidebar.hide.", "sidebar.pagehost.", "sidebar.looked.", "sidebar.cut.", "sidebar.swarm.", "auth.wait.", "carry.wait.", "room.need.", "room.member.", "accounts.inventory", "fork.", "usage.", "effort.", "speed.", "buy."]; // fork.<id>: the source thread id, a thread screen's "back" button; the action dispatcher's facts (Fab.at / Fab.want, Accounts.named): tiny values, one account key per thread
+    "order.enabled", "order.estimates", "focus.", "account.default.", "account.thread.", "account.limit.", "fallback.outage.", "peer.own.", "allowance.", "sidebar.pin.", "sidebar.visit.", "sidebar.fold.", "sidebar.folder.", "sidebar.keys.moved.", "sidebar.archived.", "sidebar.wait.", "sidebar.swept", "sidebar.group.", "sidebar.hide.", "sidebar.pagehost.", "sidebar.looked.", "sidebar.cut.", "sidebar.swarm.", "auth.wait.", "carry.wait.", "room.need.", "room.member.", "accounts.inventory", "fork.", "usage.", "effort.", "speed.", "buy."]; // fork.<id>: the source thread id, a thread screen's "back" button; the action dispatcher's facts (Fab.at / Fab.want, Accounts.named): tiny values, one account key per thread
 // A thread screen must see its refusal gate's configuration even in the lean copy. Exact global keys keep their values;
 // per-thread keys keep only presence, never the possibly large body. stopped./failed. remain outside this allowlist.
 const GATE_EXACT: &[&str] = &["files.max.mb", "person.tz", "person.tz.device", "tz.machine", "think", "agent.thinking", "permissions.default"];
@@ -88,6 +88,14 @@ pub fn lean_keeps_prefix_full(prefix: &str) -> bool {
         "provider.resume.",
         "account.default.",
         "account.thread.",
+        "account.limit.",
+        "fallback.outage.",
+        "peer.own.",
+        "project.icon.",
+        "project.color.",
+        "project.pick.",
+        "sidebar.group.",
+        "sidebar.folder.",
         "notify.",
         "push.webhook.",
         "tz.rule.",
@@ -463,6 +471,20 @@ mod tests {
         for k in ["onboard.step", "onboard.skipped", "onboard.seen", "onboard.done", "onboard.checks", "onboard.usage", "freecad.path"] { assert!(lean_keeps(k), "{k}: setup reads it, and without it every press forgets the last"); }
         for k in ["alwayson.choice", "alwayson.other", "alwayson.boat", "machine.stays_on", "uber.uid"] { assert!(lean_keeps(k), "{k}: setup/presence/home enrichment reads it from lean state"); }
         for k in ["enterprise.policy", "enterprise.seat_tier"] { assert!(lean_keeps(k), "{k}: presenters read enterprise policy and seat tier from lean state"); }
+        for (pre, sample) in [
+            ("account.limit.", "account.limit.claude"),
+            ("fallback.outage.", "fallback.outage.claude"),
+            ("peer.own.", "peer.own.p1"),
+            ("project.icon.", "project.icon.p1"),
+            ("project.color.", "project.color.p1"),
+            ("project.pick.", "project.pick.p1"),
+            ("sidebar.group.", "sidebar.group.name.g1"),
+            ("sidebar.folder.", "sidebar.folder.name.f1"),
+        ] {
+            assert!(lean_keeps(sample), "{sample}: must be kept by lean policy state");
+            assert!(lean_keeps_full(sample), "{sample}: must be kept in full (not placeholder)");
+            assert!(lean_keeps_prefix_full(pre), "{pre}: prefix must be served in full from PolicyState without store.get_many");
+        }
         for k in ["ride.t1", "tok.basis.t1", "uber.op.u.m.1", "todos.base.t1", "session.t1.claude"] { assert!(!lean_keeps(k), "{k}"); }
     }
     #[test] fn lean_thread_screen_gate_preserves_exact_values_and_only_thread_key_presence() {

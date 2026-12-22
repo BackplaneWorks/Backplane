@@ -63,6 +63,28 @@ pub(crate) fn value_eq_ordered(a: &Value, b: &Value) -> bool {
     }
 }
 
+/// Bounded variant of `value_eq_ordered`: visits at most `*budget` JSON nodes and returns `false`
+/// once exhausted so on-lock callers (e.g. `SidebarMap::from_reusing`) stay strictly O(1).
+pub(crate) fn value_eq_ordered_bounded(a: &Value, b: &Value, budget: &mut usize) -> bool {
+    if std::ptr::eq(a, b) { return true; }
+    if *budget == 0 { return false; }
+    *budget -= 1;
+    match (a, b) {
+        (Value::Null, Value::Null) => true,
+        (Value::Bool(x), Value::Bool(y)) => x == y,
+        (Value::Number(x), Value::Number(y)) => x == y,
+        (Value::String(x), Value::String(y)) => x == y,
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(u, v)| value_eq_ordered_bounded(u, v, budget))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter().zip(y.iter()).all(|((ka, va), (kb, vb))| ka == kb && value_eq_ordered_bounded(va, vb, budget))
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy)]
 enum StepRef<'a> { Key(&'a str), At(usize) }
 
@@ -513,6 +535,8 @@ fn diff_plain<'a>(
                             }
                             continue;
                         }
+                        (Value::Array(u), Value::Array(v)) if u.is_empty() && v.is_empty() => continue,
+                        (Value::Object(u), Value::Object(v)) if u.is_empty() && v.is_empty() => continue,
                         _ => {}
                     }
                     *fuel += 1;
@@ -574,6 +598,8 @@ fn diff_plain<'a>(
                             }
                             continue;
                         }
+                        (Value::Array(u), Value::Array(v)) if u.is_empty() && v.is_empty() => continue,
+                        (Value::Object(u), Value::Object(v)) if u.is_empty() && v.is_empty() => continue,
                         _ => {}
                     }
                     *fuel += 1;
@@ -1801,6 +1827,19 @@ mod tests {
         assert_eq!(a, b);
         assert!(!value_eq_ordered(&a, &b), "value_eq_ordered must detect different object key order");
         assert!(value_eq_ordered(&a, &a.clone()));
+        let mut b_ok = 16;
+        assert!(value_eq_ordered_bounded(&a, &a.clone(), &mut b_ok));
+        let mut b_ord = 16;
+        assert!(!value_eq_ordered_bounded(&a, &b, &mut b_ord));
+        let mut b_tight = 1;
+        assert!(!value_eq_ordered_bounded(&a, &a.clone(), &mut b_tight), "exhausted budget must return false");
+        // Empty array/object inline fast path must match apply() round-trip exactly
+        let o_empty = json!({"a": [], "b": {}, "c": [1, [], {}], "d": "x"});
+        let n_empty = json!({"a": [], "b": {}, "c": [1, [], {}], "d": "y"});
+        let ops_e = diff(&o_empty, &n_empty).unwrap();
+        let applied = apply(&ops_e, &o_empty);
+        assert_eq!(applied, n_empty);
+        assert_eq!(ops_e.len(), 1);
 
         // 2. Realistic 106-project + 1000-jump sidebar miss diff parity & timing
         use crate::present::screen::{InvValues, SnapFields};

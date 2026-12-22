@@ -1656,6 +1656,10 @@ mod write_tests {
             json!({"$":"SettingSet","key":"allowance.claude","value":"{\"pct\":50}","at":3}),
             json!({"$":"SettingSet","key":"accounts.inventory","value":"{\"profiles\":[]}","at":4}),
             json!({"$":"SettingSet","key":"fallback.outage.claude","value":"{\"until\":99}","at":5}),
+            json!({"$":"SettingSet","key":"account.limit.claude","value":"{\"reset\":123}","at":5}),
+            json!({"$":"SettingSet","key":"project.icon.p1","value":"cpu","at":5}),
+            json!({"$":"SettingSet","key":"project.pick.p1","value":"cpu blue","at":5}),
+            json!({"$":"SettingSet","key":"peer.own.p1","value":"me","at":5}),
             json!({"$":"SettingSet","key":"told.k1","value":"{\"text\":\"hi\"}","at":6}),
         ];
         // Add 4,200 non-lean keys (> old 4096 clear threshold) to verify two-gen cache retains hot entries.
@@ -1665,7 +1669,7 @@ mod write_tests {
         hub.commit_many(&evs).await.unwrap();
 
         let b1 = hub.settings_batch(
-            &["board.", "allowance.", "fallback.outage.", "told."],
+            &["board.", "allowance.", "fallback.outage.", "account.limit.", "project.icon.", "project.pick.", "peer.own.", "told."],
             &["accounts.inventory"],
         ).await;
         assert_eq!(b1.get("board.b1").map(String::as_str), Some("{\"title\":\"A\"}"));
@@ -1673,15 +1677,28 @@ mod write_tests {
         assert_eq!(b1.get("allowance.claude").map(String::as_str), Some("{\"pct\":50}"));
         assert_eq!(b1.get("accounts.inventory").map(String::as_str), Some("{\"profiles\":[]}"));
         assert_eq!(b1.get("fallback.outage.claude").map(String::as_str), Some("{\"until\":99}"));
+        assert_eq!(b1.get("account.limit.claude").map(String::as_str), Some("{\"reset\":123}"));
+        assert_eq!(b1.get("project.icon.p1").map(String::as_str), Some("cpu"));
+        assert_eq!(b1.get("project.pick.p1").map(String::as_str), Some("cpu blue"));
+        assert_eq!(b1.get("peer.own.p1").map(String::as_str), Some("me"));
         assert_eq!(b1.get("told.k1").map(String::as_str), Some("{\"text\":\"hi\"}"));
+
+        // Lean-full prefixes must be served directly from PolicyState without touching setting_cache / store.get_many.
+        {
+            let mut c = hub.setting_cache.lock().unwrap();
+            for k in ["fallback.outage.claude", "account.limit.claude", "project.icon.p1", "project.pick.p1", "peer.own.p1"] {
+                let seq = hub.model.read().await.setting_seq(k).unwrap();
+                assert_eq!(c.get(k, seq), None, "{k} must be served from PolicyState without store.get_many");
+            }
+        }
 
         let rooms = hub.settings_with_prefix("room.seen.").await;
         assert_eq!(rooms.len(), 4200);
-        // Two-generation cache must retain previously cached entries (old 4096 HashMap cleared everything!).
+        // Two-generation cache must retain previously cached non-lean entries (old 4096 HashMap cleared everything!).
         {
             let mut c = hub.setting_cache.lock().unwrap();
-            let seq = hub.model.read().await.setting_seq("fallback.outage.claude").unwrap();
-            assert_eq!(c.get("fallback.outage.claude", seq).as_deref(), Some("{\"until\":99}"));
+            let seq = hub.model.read().await.setting_seq("told.k1").unwrap();
+            assert_eq!(c.get("told.k1", seq).as_deref(), Some("{\"text\":\"hi\"}"));
         }
 
         // Update and clear a lean-full key: PolicyState fast-path must reflect both immediately.

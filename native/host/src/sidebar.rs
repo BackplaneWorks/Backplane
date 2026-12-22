@@ -167,7 +167,7 @@ struct Row<'a> { id: &'a str, t: &'a Thread, depth: usize, expanded: bool, child
 /// Tree.rows: the roots in the order given, each followed (when open) by its children, depth first.
 /// Pre-collects `selected`'s ancestors and the sparse `thread.tree.*` overrides once instead of doing
 /// per-row `format!` + 150k-entry `BTreeMap` lookups and repeated ancestor walks.
-fn tree_rows<'a>(st: &'a State, roots: &[&'a str], selected: &str, kids_by: &HashMap<&'a str, Vec<&'a str>>) -> Vec<Row<'a>> {
+fn tree_rows<'a, S: std::hash::BuildHasher>(st: &'a State, roots: &[&'a str], selected: &str, kids_by: &HashMap<&'a str, Vec<&'a str>, S>) -> Vec<Row<'a>> {
     let mut selected_ancestors: Vec<&str> = Vec::new();
     if !selected.is_empty() {
         let mut cur = selected;
@@ -179,9 +179,19 @@ fn tree_rows<'a>(st: &'a State, roots: &[&'a str], selected: &str, kids_by: &Has
             cur = p;
         }
     }
-    let tree_overrides: HashMap<&str, bool> = st.settings_prefix("thread.tree.")
+    let tree_overrides: crate::state::FastMap<&str, bool> = st.settings_prefix("thread.tree.")
         .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("thread.tree.").map(|id| (id, v == "1"))).flatten())
         .collect();
+    tree_rows_pre(st, roots, kids_by, &selected_ancestors, &tree_overrides)
+}
+
+fn tree_rows_pre<'a, S: std::hash::BuildHasher>(
+    st: &'a State,
+    roots: &[&'a str],
+    kids_by: &HashMap<&'a str, Vec<&'a str>, S>,
+    selected_ancestors: &[&'a str],
+    tree_overrides: &crate::state::FastMap<&'a str, bool>,
+) -> Vec<Row<'a>> {
     let has_overrides = !tree_overrides.is_empty();
     let has_anc = !selected_ancestors.is_empty();
     let mut out = Vec::with_capacity(roots.len());
@@ -254,6 +264,10 @@ fn snooze_opt_tmpl(tmpl: &std::sync::OnceLock<serde_json::Map<String, Value>>, l
 }
 
 fn thread_json(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64) -> Value {
+    thread_json_pre(st, o, r, shelf, until, None)
+}
+
+fn thread_json_pre(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64, approvals: Option<&crate::state::FastSet<&str>>) -> Value {
     use std::sync::OnceLock;
     static SWIPE_SETTLE: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
     static SWIPE_UNSETTLE: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
@@ -297,7 +311,11 @@ fn thread_json(st: &State, o: &Opts, r: &Row, shelf: u8, until: u64) -> Value {
         "failed" => "failed",
         "blocked" => {
             if st.pebble.has_open_ask(id) {
-                if st.ask_data.iter().any(|a| a.1 == id && a.2 == "approval") { "approval" } else { "question" }
+                let is_app = match approvals {
+                    Some(set) => set.contains(id),
+                    None => st.ask_data.iter().any(|a| a.1 == id && a.2 == "approval"),
+                };
+                if is_app { "approval" } else { "question" }
             } else if t.pending > 0 {
                 "approval"
             } else {
@@ -628,7 +646,7 @@ fn tree_shelves_owned<'a>(
     Shelves { pinned, active, settled, hidden, snoozed }
 }
 
-fn project_json(st: &State, o: &Opts, pid: &str, sh: &Shelves, kids_by: &HashMap<&str, Vec<&str>>, quiet: bool) -> Value {
+fn project_json<S: std::hash::BuildHasher>(st: &State, o: &Opts, pid: &str, sh: &Shelves, kids_by: &HashMap<&str, Vec<&str>, S>, quiet: bool) -> Value {
     let p = &st.projects[pid];
     let rows = |ids: &[&str], shelf_of: &dyn Fn(&str) -> u8| -> Vec<Value> {
         let roots: Vec<&str> = ids.to_vec();
@@ -652,9 +670,13 @@ struct Planned<'a> { id: &'a str, created: u64, latest: u64, key: &'a str, sh: S
 /// A borrowed sidebar plan: existing ordering, shelves and tree metadata, with no row JSON yet.
 /// The caller pages its project identities first, then pages each visible list before rendering rows.
 pub struct Plan<'a> {
-    st: &'a State, o: &'a Opts<'a>, kids_by: HashMap<&'a str,Vec<&'a str>>,
-    projects: Vec<Planned<'a>>, order: Vec<(usize,bool)>, by_id: HashMap<&'a str,(usize,bool)>,
-    swarms_by_proj: HashMap<&'a str, Vec<(&'a String, &'a crate::state::RoomNav)>>,
+    st: &'a State, o: &'a Opts<'a>, kids_by: crate::state::FastMap<&'a str, Vec<&'a str>>,
+    projects: Vec<Planned<'a>>, order: Vec<(usize,bool)>, by_id: crate::state::FastMap<&'a str, (usize, bool)>,
+    swarms_by_proj: crate::state::FastMap<&'a str, Vec<(&'a String, &'a crate::state::RoomNav)>>,
+    has_arch_open: bool,
+    selected_ancestors: Vec<&'a str>,
+    tree_overrides: crate::state::FastMap<&'a str, bool>,
+    approvals: crate::state::FastSet<&'a str>,
     older_n: usize,
 }
 
@@ -666,7 +688,7 @@ pub fn plan<'a>(st: &'a State, o: &'a Opts<'a>) -> Plan<'a> {
 /// closed projects without subthreads only count settled threads instead of allocating/filling a `Vec<&str>`.
 pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bool) -> Plan<'a> {
     prof!("present.sidebar.plan");
-    let mut kids_by: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut kids_by: crate::state::FastMap<&str, Vec<&str>> = crate::state::FastMap::default();
     let mut projects_with_kids: crate::state::FastSet<&str> = crate::state::FastSet::default();
     let mut child_display_parent: crate::state::FastMap<&str, &str> = crate::state::FastMap::default();
     if st.pebble.thread_parents().next().is_some() {
@@ -829,15 +851,39 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         if o.older_open || is_held { order.push((i, true)); }
         if o.older_open || !is_held { older_n += 1; }
     }
-    let mut by_id = HashMap::with_capacity(order.len());
+    let mut by_id = crate::state::FastMap::with_capacity_and_hasher(order.len(), Default::default());
     for &(i, quiet) in &order { by_id.insert(ps[i].id, (i, quiet)); }
-    let mut swarms_by_proj: HashMap<&str, Vec<(&String, &crate::state::RoomNav)>> = HashMap::new();
+    let mut swarms_by_proj: crate::state::FastMap<&str, Vec<(&String, &crate::state::RoomNav)>> = crate::state::FastMap::default();
     for (id, r) in &st.rooms_nav {
         if r.swarm_live() && !swarm_settled(st, id, r) {
             swarms_by_proj.entry(r.project.as_str()).or_default().push((id, r));
         }
     }
-    Plan { st, o, kids_by, projects:ps, order, by_id, swarms_by_proj, older_n }
+    let has_arch_open = !o.open.is_empty() && o.open.iter().any(|k| k.starts_with("arch:"));
+    let mut selected_ancestors: Vec<&str> = Vec::new();
+    let tree_overrides: crate::state::FastMap<&str, bool> = if !kids_by.is_empty() {
+        if !o.selected.is_empty() {
+            let mut cur = o.selected;
+            for _ in 0..64 {
+                if cur.is_empty() { break }
+                let p = display_parent(st, cur);
+                if p.is_empty() { break }
+                selected_ancestors.push(p);
+                cur = p;
+            }
+        }
+        st.settings_prefix("thread.tree.")
+            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("thread.tree.").map(|id| (id, v == "1"))).flatten())
+            .collect()
+    } else {
+        crate::state::FastMap::default()
+    };
+    let approvals: crate::state::FastSet<&str> = if st.ask_data.is_empty() {
+        crate::state::FastSet::default()
+    } else {
+        st.ask_data.iter().filter(|a| a.2 == "approval").map(|a| a.1.as_str()).collect()
+    };
+    Plan { st, o, kids_by, projects: ps, order, by_id, swarms_by_proj, has_arch_open, selected_ancestors, tree_overrides, approvals, older_n }
 }
 
 /// The Scratch chats (Conversation history), newest first, each with whether it wants attention (Legacy.live): the open one, one with an ask or a running turn,
@@ -898,12 +944,14 @@ impl Plan<'_> {
         ids.iter().filter_map(|id|self.find(id)).map(|(p,_)| {
             usize::from(!p.sh.pinned.is_empty() || !p.sh.active.is_empty()) + usize::from(!p.sh.snoozed.is_empty())
                 + usize::from(has_open && self.o.open.contains(p.id) && !p.sh.settled.is_empty())
-                + usize::from(has_open && !p.sh.hidden.is_empty() && self.o.open.contains(&format!("arch:{}",p.id)))
+                + usize::from(self.has_arch_open && !p.sh.hidden.is_empty() && self.o.open.contains(&format!("arch:{}",p.id)))
         }).sum()
     }
     /// Build only the rows selected by `choose` (indices into each list of visible tree identities).
     /// The chooser owns paging, not order/group/tree semantics. A hidden shelf offers an empty list.
     pub fn project(&self,id: &str,choose: &mut dyn FnMut(&str,&[&str])->(Vec<usize>,Value)) -> Option<Value> {
+        use std::sync::OnceLock;
+        static PROJECT_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
         let (p,quiet)=self.find(id)?; let st=self.st; let o=self.o; let sh=&p.sh;
         let meta=&st.projects[id];
         // a search that only the project's threads answer shows those threads, wherever they stand; one its name answers shows the project as it is
@@ -911,13 +959,18 @@ impl Plan<'_> {
         let mut live=Vec::with_capacity(sh.pinned.len()+sh.active.len());
         live.extend_from_slice(&sh.pinned); live.extend_from_slice(&sh.active);
         let settled_open = !o.open.is_empty() && o.open.contains(id);
-        let arch_open = !o.open.is_empty() && o.open.contains(&format!("arch:{id}"));
+        let arch_open = self.has_arch_open && o.open.contains(&format!("arch:{id}"));
         let (arch, arch_count): (Vec<&str>, usize) = if sh.hidden.is_empty() {
             (Vec::new(), 0)
         } else if arch_open || narrow {
-            let mut a: Vec<&str> = sh.hidden.iter().copied().filter(|id| st.threads[*id].archived && !st.threads[*id].deleted).collect();
-            a.sort_by(|a, b| rank(&st.threads[*b]).cmp(&rank(&st.threads[*a])));
-            let n = a.len(); (a, n)
+            let mut a: Vec<(&str, u64)> = sh.hidden.iter().copied()
+                .filter_map(|id| {
+                    let t = &st.threads[id];
+                    (t.archived && !t.deleted).then(|| (id, rank(t)))
+                })
+                .collect();
+            a.sort_by(|x, y| y.1.cmp(&x.1));
+            let n = a.len(); (a.into_iter().map(|(id, _)| id).collect(), n)
         } else if !p.proj_has_kid {
             (vec![], sh.hidden.len())
         } else {
@@ -925,9 +978,9 @@ impl Plan<'_> {
         };
         let settled_sorted_buf: Vec<&str>;
         let settled_roots: &[&str] = if (settled_open || narrow) && !p.settled_sorted {
-            let mut s = sh.settled.clone();
-            s.sort_unstable_by(|a, b| st.threads[*b].settled_at.cmp(&st.threads[*a].settled_at).then_with(|| a.cmp(b)));
-            settled_sorted_buf = s;
+            let mut pairs: Vec<(&str, u64)> = sh.settled.iter().copied().map(|tid| (tid, st.threads[tid].settled_at)).collect();
+            pairs.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            settled_sorted_buf = pairs.into_iter().map(|(tid, _)| tid).collect();
             &settled_sorted_buf
         } else {
             &sh.settled
@@ -936,15 +989,58 @@ impl Plan<'_> {
             Some(v) => { let mut list = v.clone(); swarm_rows_from(st, o, &mut list) }
             None => vec![],
         };
-        let mut project=json!({"machine":"","quiet":quiet,"id":q(o,id),"title":meta.title,"root":meta.root,"icon":"folder","open":settled_open,
-            "snoozedShelf":"Snoozed","shelf":format!("Settled {}",p.settled_count),"settledCount":p.settled_count,"value":format!("{}|arch:{id}",o.hub),
-            "archOpen":arch_open,"archivedCount":arch_count,"swarms":swarms});
+        let mut proj_map = PROJECT_TMPL.get_or_init(|| {
+            let mut m = serde_json::Map::with_capacity(20);
+            m.insert("machine".into(), Value::String(String::new()));
+            m.insert("quiet".into(), Value::Bool(false));
+            m.insert("id".into(), Value::String(String::new()));
+            m.insert("title".into(), Value::String(String::new()));
+            m.insert("root".into(), Value::String(String::new()));
+            m.insert("icon".into(), Value::String("folder".into()));
+            m.insert("open".into(), Value::Bool(false));
+            m.insert("snoozedShelf".into(), Value::String("Snoozed".into()));
+            m.insert("shelf".into(), Value::String(String::new()));
+            m.insert("settledCount".into(), json!(0));
+            m.insert("value".into(), Value::String(String::new()));
+            m.insert("archOpen".into(), Value::Bool(false));
+            m.insert("archivedCount".into(), json!(0));
+            m.insert("swarms".into(), Value::Array(Vec::new()));
+            m.insert("threads".into(), Value::Array(Vec::new()));
+            m.insert("threadsPage".into(), Value::Null);
+            m.insert("snoozed".into(), Value::Array(Vec::new()));
+            m.insert("snoozedPage".into(), Value::Null);
+            m.insert("settled".into(), Value::Array(Vec::new()));
+            m.insert("settledPage".into(), Value::Null);
+            m.insert("archived".into(), Value::Array(Vec::new()));
+            m.insert("archivedPage".into(), Value::Null);
+            m
+        }).clone();
+        {
+            let mut it = proj_map.values_mut();
+            let _ = it.next(); // machine ""
+            *it.next().unwrap() = Value::Bool(quiet);
+            *it.next().unwrap() = Value::String(q(o, id));
+            *it.next().unwrap() = Value::String(meta.title.clone());
+            *it.next().unwrap() = Value::String(meta.root.clone());
+            let _ = it.next(); // icon "folder"
+            *it.next().unwrap() = Value::Bool(settled_open);
+            let _ = it.next(); // snoozedShelf "Snoozed"
+            *it.next().unwrap() = Value::String(format!("Settled {}", p.settled_count));
+            *it.next().unwrap() = json!(p.settled_count);
+            *it.next().unwrap() = Value::String(format!("{}|arch:{id}", o.hub));
+            *it.next().unwrap() = Value::Bool(arch_open);
+            *it.next().unwrap() = json!(arch_count);
+            if !swarms.is_empty() {
+                *it.next().unwrap() = Value::Array(swarms);
+            }
+        }
+        let mut project = Value::Object(proj_map);
         let flat_fast = !p.proj_has_kid && !narrow;
+        let has_snooze = !st.snooze_until.is_empty();
         for (kind,page,roots,enabled) in [("threads","threadsPage",live.as_slice(),true),("snoozed","snoozedPage",sh.snoozed.as_slice(),true),
             ("settled","settledPage",settled_roots,settled_open),("archived","archivedPage",arch.as_slice(),arch_open)] {
             if !(enabled || narrow) || roots.is_empty() {
                 let (_, pager) = choose(kind, &[]);
-                project[kind] = Value::Array(Vec::new());
                 project[page] = pager;
                 continue;
             }
@@ -953,15 +1049,15 @@ impl Plan<'_> {
                 let values: Vec<Value> = indices.into_iter().filter_map(|i| roots.get(i).copied()).filter_map(|tid| {
                     let t = st.threads.get(tid)?;
                     let r = Row { id: tid, t, depth: 0, expanded: false, children: 0 };
-                    let until = if st.snooze_until.is_empty() { 0 } else { st.snooze_until.get(tid).copied().unwrap_or(0) };
+                    let until = if has_snooze && (t.pebble_bits & crate::state::PB_SNOOZE) != 0 { st.snooze_until.get(tid).copied().unwrap_or(0) } else { 0 };
                     let shelf = match shelf_at(t, until, o.now) { Shelf::Settled => 1, Shelf::Snoozed => 2, Shelf::Hidden => 3, _ => 0 };
-                    Some(thread_json(st, o, &r, shelf, until))
+                    Some(thread_json_pre(st, o, &r, shelf, until, Some(&self.approvals)))
                 }).collect();
                 project[kind] = Value::Array(values);
                 project[page] = pager;
                 continue;
             }
-            let mut rows = tree_rows(st,roots,o.selected,&self.kids_by);
+            let mut rows = tree_rows_pre(st, roots, &self.kids_by, &self.selected_ancestors, &self.tree_overrides);
             if narrow { rows.retain(|r|r.id==o.selected || self.tree_hit(r.id)); }
             if narrow && !rows.is_empty() { match kind { "settled"=>project["open"]=json!(true), "archived"=>project["archOpen"]=json!(true), _=>{} } }
             // a search counts what it found on a folded shelf, not the whole shelf
@@ -969,9 +1065,9 @@ impl Plan<'_> {
             let ids: Vec<&str>=rows.iter().map(|r|r.id).collect();
             let (indices,pager)=choose(kind,&ids);
             let values: Vec<Value>=indices.into_iter().filter_map(|i|rows.get(i)).map(|r| {
-                let until=if st.snooze_until.is_empty() { 0 } else { st.snooze_until.get(r.id).copied().unwrap_or(0) };
+                let until=if has_snooze && (r.t.pebble_bits & crate::state::PB_SNOOZE) != 0 { st.snooze_until.get(r.id).copied().unwrap_or(0) } else { 0 };
                 let shelf=match shelf_at(r.t,until,o.now) { Shelf::Settled=>1,Shelf::Snoozed=>2,Shelf::Hidden=>3,_=>0 };
-                thread_json(st,o,r,shelf,until)
+                thread_json_pre(st,o,r,shelf,until,Some(&self.approvals))
             }).collect();
             project[kind]=Value::Array(values); project[page]=pager;
         }
