@@ -136,7 +136,10 @@ impl Shape {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kind { Pad, Track, Via, Hole, Edge, KeepTracks, KeepVias }
+pub enum Kind { Pad, Track, Via, Hole, LaserHole, Edge, KeepTracks, KeepVias }
+impl Kind {
+    fn is_hole(self) -> bool { matches!(self, Self::Hole | Self::LaserHole) }
+}
 #[derive(Clone, Debug)]
 pub struct Item { pub shape: Shape, /** bit i: the board's i-th copper layer */ pub layers: u64, pub net: String, pub kind: Kind, /** the part and pad ("U1", "3"), a pad's */ pub of: (String, String), pub smd: bool }
 /// One kind of via the board may use between two copper layers.
@@ -153,6 +156,7 @@ pub struct Board {
     pours: Vec<Pour>,
     /// clearance by net (its class's), and the board's own minimums
     pub clearance: HashMap<String, f64>, pub min_clearance: f64, pub edge_clearance: f64, pub hole_clearance: f64,
+    hole_to_hole_min: f64,
     /// the via kinds the board already uses (the commonest size of each span)
     pub spans: Vec<Span>,
     /// copper layers that carry planes, not tracks (an inner layer with a zone and next to no tracks): never routed on unless asked
@@ -402,7 +406,8 @@ impl Board {
         let idx = |l: &str| layers.iter().position(|x| *x == super::kedit::layer_name(l));
         let all: u64 = (1u64 << layers.len()) - 1;
         let bits = |ls: &Value| ls.as_array().into_iter().flatten().filter_map(|l| idx(l.as_str().unwrap_or(""))).fold(0u64, |m, i| m | 1 << i);
-        let mut b = Board { layers: layers.clone(), min_clearance: mm(&rules["min_clearance"]["value_nm"]), edge_clearance: mm(&rules["copper_edge_clearance"]["value_nm"]), hole_clearance: mm(&rules["hole_clearance"]["value_nm"]), ..Default::default() };
+        let mut b = Board { layers: layers.clone(), min_clearance: mm(&rules["min_clearance"]["value_nm"]), edge_clearance: mm(&rules["copper_edge_clearance"]["value_nm"]),
+            hole_clearance: mm(&rules["hole_clearance"]["value_nm"]), hole_to_hole_min: mm(&rules["hole_to_hole_min"]["value_nm"]), ..Default::default() };
         for (net, c) in classes.as_object().into_iter().flatten() { b.clearance.insert(net.clone(), mm(&c["board"]["clearance"]["value_nm"])); }
         let net = |v: &Value| v["net"]["name"].as_str().unwrap_or("").to_string();
         // copper drawn as a shape (a filled polygon, a line): it stands in the way as a track would
@@ -421,7 +426,8 @@ impl Board {
                     if pty == "PT_NPTH" { b.items.push(Item { shape: Shape::Circle(c, hole.max(sx.min(sy))), layers: all, net: String::new(), kind: Kind::Hole, of: Default::default(), smd: false }); b.identify(it); continue }
                     let ls = if pty == "PT_PTH" { all } else { bits(&st["layers"]) };
                     let shape = padstack::resolve(st, &layers, ls, c);
-                    b.items.push(Item { shape, layers: ls, net: net(it), kind: Kind::Pad, of: (r.clone(), it["number"].as_str().unwrap_or("").into()), smd: pty != "PT_PTH" });
+                    let drill = if pty == "PT_PTH" { padstack::drill(st, c) } else { None };
+                    b.push_copper(Item { shape, layers: ls, net: net(it), kind: Kind::Pad, of: (r.clone(), it["number"].as_str().unwrap_or("").into()), smd: pty != "PT_PTH" }, drill, Kind::Hole);
                 } else if ty.ends_with(".Zone") {
                     keepouts(it, bits(&it["layers"]), Some((fp, scale)), &mut b.items);
                 } else if ty.ends_with(".BoardGraphicShape") {
@@ -460,7 +466,7 @@ impl Board {
             let size = if raw_size > 0.0 { raw_size } else { (drill + 0.1).max(0.2) };
             let mask = (a..=z).fold(0, |m, i| m | 1 << i);
             let shape = padstack::via(st, &layers, mask, pt(&v["position"]), size);
-            b.items.push(Item { shape, layers: mask, net: net(v), kind: Kind::Via, of: Default::default(), smd: false });
+            b.push_via(Item { shape, layers: mask, net: net(v), kind: Kind::Via, of: Default::default(), smd: false }, pt(&v["position"]), drill, v["type"] == "VT_MICRO");
             b.identify(v);
             let e = seen.entry((a, z, v["type"].as_str().unwrap_or("VT_THROUGH").into(), (size * 1e6).round() as i64, (drill * 1e6).round() as i64)).or_insert((0, Value::Null)); e.0 += 1; if e.1.is_null() { e.1 = v.clone() }
         }
@@ -505,7 +511,7 @@ impl Board {
     }
     pub fn layer(&self, name: &str) -> Option<usize> { self.layers.iter().position(|l| l == name) }
     fn clr(&self, own: f64, it: &Item) -> f64 {
-        match it.kind { Kind::Edge => self.edge_clearance.max(own), Kind::Hole => self.hole_clearance.max(own), Kind::KeepTracks | Kind::KeepVias => 0.0, _ => own.max(self.clearance.get(&it.net).copied().unwrap_or(0.0)).max(self.min_clearance) }
+        match it.kind { Kind::Edge => self.edge_clearance.max(own), Kind::Hole | Kind::LaserHole => self.hole_clearance.max(own), Kind::KeepTracks | Kind::KeepVias => 0.0, _ => own.max(self.clearance.get(&it.net).copied().unwrap_or(0.0)).max(self.min_clearance) }
     }
     pub fn net_clearance(&self, net: &str) -> f64 { self.clearance.get(net).copied().unwrap_or(0.0).max(self.min_clearance) }
 }
@@ -553,7 +559,7 @@ fn describe(it: &Item) -> String {
         Kind::Track if it.net.is_empty() => "a copper shape".into(),
         Kind::Track => format!("track [{}]", it.net),
         Kind::Via => format!("via [{}]", it.net),
-        Kind::Hole => "a hole".into(),
+        Kind::Hole | Kind::LaserHole => "a hole".into(),
         Kind::Edge => "the board edge".into(),
         Kind::KeepTracks => "a keep-out for tracks".into(),
         Kind::KeepVias => "a keep-out for vias".into(),
@@ -563,16 +569,14 @@ fn describe(it: &Item) -> String {
 /// Whether a proposed copper item (a track's capsule or a via's circle, `kicad_edit`'s `check` op)
 /// keeps the board's clearances: the violations, nearest first, 8 at most. Same-net copper is allowed
 /// (it connects); the edge and the holes keep the board's own numbers; a keep-out must not be
-/// overlapped at all; a via's drill keeps the hole clearance to the holes (KiCad's hole_to_hole; the
-/// model's pads carry no drill, so a pad's own hole is KiCad's DRC's to say, as every rule the model
-/// does not know — the check is the model's, the judge KiCad's).
+/// overlapped at all. A via's drill keeps the separate hole-to-hole minimum even on its own net.
 pub fn check_item(b: &Board, shape: &Shape, layers: u64, net: &str, kind: Kind, drill: f64) -> Vec<Viol> {
     let own = b.net_clearance(net);
     let pts = shape.samples(0.05);
     let mut out: Vec<Viol> = vec![];
     for o in &b.items {
         if o.layers & layers == 0 { continue }
-        if !net.is_empty() && o.net == net && matches!(o.kind, Kind::Pad | Kind::Track | Kind::Via) && matches!(kind, Kind::Pad | Kind::Track | Kind::Via) { continue }
+        if !net.is_empty() && o.net == net && matches!(kind, Kind::Pad | Kind::Track | Kind::Via) { continue }
         if matches!(o.kind, Kind::KeepTracks | Kind::KeepVias) {
             if (o.kind == Kind::KeepVias) != (kind == Kind::Via) { continue }
             // copper in the keep-out: a sample of the copper's surface inside or on it
@@ -594,13 +598,10 @@ pub fn check_item(b: &Board, shape: &Shape, layers: u64, net: &str, kind: Kind, 
     }
     if drill > 0.0 {
         if let Shape::Circle(c, _) = shape {
-            let dsh = Shape::Circle(*c, drill / 2.0);
-            for o in b.items.iter().filter(|o| o.kind == Kind::Hole) {
-                let need = b.hole_clearance;
-                if need <= 0.0 { break }
-                let mut worst: Option<Viol> = None;
-                for q in dsh.samples(0.05) { let d = o.shape.dist(q); if d < need - 1e-9 && worst.as_ref().map_or(true, |w| d < w.actual) { worst = Some(Viol { against: describe(o), need, actual: d, at: q }) } }
-                if let Some(v) = worst { out.push(v) }
+            for o in b.items.iter().filter(|o| o.kind.is_hole() && o.layers & layers != 0) {
+                let need = b.hole_to_hole_min;
+                let actual = (o.shape.dist(*c) - drill / 2.).max(0.);
+                if actual < need - 1e-9 { out.push(Viol { against: describe(o), need, actual, at: *c }) }
             }
         }
     }
@@ -731,7 +732,7 @@ pub fn route_net(b: &mut Board, net: &str, o: &Opts) -> Result<Routed, (Routed, 
         if o.deadline.map_or(false, |d| std::time::Instant::now() >= d) { return Err((out, "the time budget ran out".into())) }
         match step(b, net, o, &mut out.diagnostics) { Ok(None) => return Ok(out), Err(e) => return Err((out, e)),
             Ok(Some(r)) => { for (a, z, l) in &r.tracks { b.items.push(Item { shape: Shape::Capsule(*a, *z, o.width / 2.0), layers: 1 << l, net: net.into(), kind: Kind::Track, of: Default::default(), smd: false }) }
-                for (p, s) in &r.vias { b.items.push(s.item_at(*p, net, &b.layers)) }
+                for (p, s) in &r.vias { b.push_via(s.item_at(*p, net, &b.layers), *p, s.drill, s.ty == "VT_MICRO") }
                 out.length += r.length; out.tracks.extend(r.tracks); out.vias.extend(r.vias) } }
     }
     Err((out, "more than 64 connections on one net".into()))
@@ -758,6 +759,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
     let micro = |s: &&Span| s.ty == "VT_MICRO";
     let viar = spans.iter().filter(|s| !micro(s)).map(|s| s.size / 2.0).fold(0.0, f64::max); let drillr = spans.iter().filter(|s| !micro(s)).map(|s| s.drill / 2.0).fold(0.0, f64::max);
     let uviar = spans.iter().filter(micro).map(|s| s.size / 2.0).fold(0.0, f64::max);
+    let udrillr = spans.iter().filter(micro).map(|s| s.drill / 2.0).fold(0.0, f64::max);
     // the board's own conventions: a layer it hardly routes on costs a quarter more, a drilled via on a board of laser micro vias costs by how
     // rare its kind is there
     let per: Vec<usize> = (0..nl).map(|l| b.items.iter().filter(|i| i.kind == Kind::Track && i.layers == 1 << l).count()).collect(); let most = per.iter().copied().max().unwrap_or(0);
@@ -786,7 +788,8 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
         let n = gr.nx * gr.ny; gr.block = vec![0; n * nl]; gr.own = vec![0; n * nl];
         let eps = 0.75 * g; let mut uf: Vec<usize> = (0..own.len()).collect();
         let region = (gr.x0, gr.y0, gr.x0 + w, gr.y0 + h);
-        let cull = (o.width * 0.5 + clr + viar + 1.0).max(2.0);
+        let cull = (o.width * 0.5 + clr + viar + 1.0).max(2.0)
+            .max((o.width / 2.).max(viar).max(uviar) + b.hole_clearance.max(b.hole_to_hole_min) + eps);
         for (k, it) in b.items.iter().enumerate() {
             let ib = it.shape.bbox(); if ib.2 < region.0 - cull || ib.0 > region.2 + cull || ib.3 < region.1 - cull || ib.1 > region.3 + cull { continue }
             if it.net == net && matches!(it.kind, Kind::Pad | Kind::Track | Kind::Via) {
@@ -813,8 +816,17 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
                 }
                 continue
             }
-            let c0 = b.clr(clr, it); let (kt, kv) = (it.kind != Kind::KeepVias, it.kind != Kind::KeepTracks);
-            let (it_t, it_v, it_u) = (o.width / 2.0 + c0 + eps, (viar + c0).max(if it.kind == Kind::Edge { 0.0 } else { drillr + b.hole_clearance }) + eps, uviar + c0 + eps);
+            // A plated hole admits its own tracks, but a new drilled via still
+            // has to clear the hole. Stacked laser vias may share a center.
+            let own_hole = it.kind.is_hole() && it.net == net && !net.is_empty();
+            let c0 = b.clr(clr, it);
+            let (kt, kv) = (!own_hole && it.kind != Kind::KeepVias, it.kind != Kind::KeepTracks);
+            let drill_gap = match it.kind { Kind::Edge => 0., Kind::Hole | Kind::LaserHole => b.hole_to_hole_min, _ => b.hole_clearance };
+            let it_t = o.width / 2.0 + c0 + eps;
+            let it_v = (if own_hole { 0. } else { viar + c0 }).max(drillr + drill_gap) + eps;
+            let it_u = if own_hole && it.kind == Kind::LaserHole { 0. }
+                else if it.kind == Kind::Hole { (if own_hole { 0. } else { uviar + c0 }).max(udrillr + drill_gap) + eps }
+                else { uviar + c0 + eps };
             let (cx0, cy0, cx1, cy1) = gr.cells(ib, (it_t + ROOM).max(it_v).max(it_u));
             for l in 0..nl { if it.layers & 1 << l == 0 { continue }
                 for cy in cy0..=cy1 { for cx in cx0..=cx1 { let c = cy * gr.nx + cx; let d = it.shape.dist_on(gr.at(c), 1 << l);
@@ -973,7 +985,8 @@ pub fn place(b: &Board, reference: &str, pad: &str, at: P, to: P, within: f64, t
     let anchor = mine.iter().find(|i| i.of.1 == pad).ok_or(format!("{reference} has no pad `{pad}`"))?.shape.pad_center();
     let yards: Vec<&(String, u64, Vec<P>)> = b.courtyards.iter().filter(|c| c.0 == reference).collect();
     let reach = within + mine.iter().map(|i| { let bb = i.shape.bbox(); (bb.2 - bb.0).max(bb.3 - bb.1) }).fold(0.0, f64::max) + 0.5;
-    let near: Vec<&Item> = b.items.iter().filter(|i| !(i.kind == Kind::Pad && i.of.0 == reference) && matches!(i.kind, Kind::Pad | Kind::Track | Kind::Via | Kind::Hole | Kind::Edge) && { let bb = i.shape.bbox(); bb.0 < to.0 + reach + 3.0 && bb.2 > to.0 - reach - 3.0 && bb.1 < to.1 + reach + 3.0 && bb.3 > to.1 - reach - 3.0 }).collect();
+    let moving: Vec<_> = b.items.iter().filter(|i| i.belongs_to_pad(reference)).collect();
+    let near: Vec<&Item> = b.items.iter().filter(|i| !i.belongs_to_pad(reference) && !matches!(i.kind, Kind::KeepTracks | Kind::KeepVias) && { let bb = i.shape.bbox(); bb.0 < to.0 + reach + 3.0 && bb.2 > to.0 - reach - 3.0 && bb.1 < to.1 + reach + 3.0 && bb.3 > to.1 - reach - 3.0 }).collect();
     let step = 0.05; let k = (within / step).ceil() as i32; let mut cands: Vec<(f64, f64, P)> = vec![];
     for t in turns { for iy in -k..=k { for ix in -k..=k { let goal = P(to.0 + ix as f64 * step, to.1 + iy as f64 * step); let d = goal.dist(to); if d > within { continue }
         // the pad lands on `goal`: the part turns about `at`, then moves
@@ -996,15 +1009,18 @@ pub fn place(b: &Board, reference: &str, pad: &str, at: P, to: P, within: f64, t
         // a pad too near other copper moves off it by what is missing (a track between a part's own pads leaves a few hundredths), five times at most
         let yard_free = |by: P| yards.iter().all(|y| { let mv: Vec<P> = Shape::Poly(y.2.clone()).moved(at, t, by).corners(); !b.courtyards.iter().any(|o| o.0 != reference && o.1 & y.1 != 0 && overlap(&mv, &o.2)) });
         let worst = |by: P| -> Option<(f64, P, String)> { let mut w: Option<(f64, P, String)> = None;
-            for p in &mine {
+            for p in &moving {
                 let own = b.net_clearance(&p.net);
                 for (mask, piece, _) in p.shape.pieces(p.layers) {
                     let sh = piece.moved(at, t, by);
                     let bb = sh.bbox();
                     let mut pts = None;
                     for o in &near {
-                        if o.layers & mask == 0 || (o.net == p.net && !o.net.is_empty() && o.kind != Kind::Hole && o.kind != Kind::Edge) { continue }
-                        let need = b.clr(own, o) + 0.0005;
+                        if o.layers & mask == 0 { continue }
+                        let need = if p.kind.is_hole() && o.kind.is_hole() { b.hole_to_hole_min }
+                            else if o.net == p.net && !o.net.is_empty() { continue }
+                            else if p.kind.is_hole() && o.kind != Kind::Edge { b.hole_clearance }
+                            else { b.clr(own, o) } + 0.0005;
                         let ob = o.shape.bbox();
                         if ob.0 > bb.2 + need || ob.2 < bb.0 - need || ob.1 > bb.3 + need || ob.3 < bb.1 - need { continue }
                         let pts = pts.get_or_insert_with(|| sh.samples(0.04));
@@ -1220,6 +1236,81 @@ mod tests {
         Board::from_raw(&layers, [(&fp,P(1.,1.))], &[], &[], &[], &[], &[], &json!({"min_clearance":{"value_nm":100000}}), &Value::Null)
     }
 
+    fn offset_pth() -> Board {
+        use serde_json::json;
+        let mut b = pad_stack_board("PT_PTH", json!({"type":"PST_NORMAL",
+            "drill":{"shape":"DS_CIRCLE","diameter":{"x_nm":1000000,"y_nm":1000000}},
+            "copper_layers":[{"shape":"PSS_CIRCLE","offset":{"x_nm":350000},
+                "size":{"x_nm":2000000,"y_nm":2000000}}]}));
+        b.hole_clearance = 0.5;
+        b
+    }
+
+    #[test] fn drill_clearance_routes_around_the_hole_of_an_offset_pad() {
+        for layer in [0,1,3] {
+            let mut b = offset_pth();
+            for (r, y) in [("J1",-2.),("J2",2.)] {
+                let mut pin = pad(r, "1", "SIG", P(-0.95,y), 0.1, 0.1, 0.);
+                pin.layers = 1 << layer;
+                b.items.push(pin);
+            }
+            let route = route_net(&mut b, "SIG", &Opts { vias:false, layers:vec![layer], ..opts() }).unwrap();
+            assert!(!route.tracks.is_empty());
+            for (a,z,l) in &route.tracks {
+                assert_eq!(*l,layer);
+                let gap = seg_dist(P(0.,0.), *a, *z) - 0.5 - 0.1;
+                assert!(gap >= 0.5 - 1e-6, "drill gap {gap} on {layer}: {route:?}");
+            }
+        }
+    }
+
+    #[test] fn drill_clearance_is_independent_of_offset_copper_and_preserves_own_net_access() {
+        let mut b = offset_pth();
+        // A 0.2 mm trace clears the copper by 0.2 mm but the hole by only 0.35 mm.
+        let line = |x| Shape::Capsule(P(x,-2.), P(x,2.), 0.1);
+        let violations = check_item(&b, &line(-0.95), 1, "SIG", Kind::Track, 0.);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!((violations[0].actual - 0.35).abs() < 1e-6 && violations[0].need == 0.5);
+        assert!(check_item(&b, &line(-1.11), 1, "SIG", Kind::Track, 0.).is_empty());
+        assert!(check_item(&b, &line(0.), 1, "GND", Kind::Track, 0.).is_empty());
+        b.hole_to_hole_min = 0.25;
+        let via = |x| check_item(&b, &Shape::Circle(P(x,0.), 0.2), 1, "GND", Kind::Via, 0.2);
+        assert_eq!(via(-0.8)[0].need, 0.25);
+        assert!(via(-0.9).is_empty());
+        assert!(place(&b,"U1","1",P(0.,0.),P(0.35,0.),0.1,&[0.]).is_ok());
+        b.items.push(pad("J1","1","GND",P(-3.,0.),0.1,0.1,0.));
+        let route = route_net(&mut b, "GND", &Opts { vias:false, ..opts() }).unwrap();
+        assert!(!route.tracks.is_empty());
+    }
+
+    #[test] fn drill_clearance_follows_a_moved_pad_in_the_same_batch() {
+        let mut b = offset_pth();
+        b.items.push(Item { shape:Shape::Capsule(P(-0.95,-2.),P(-0.95,2.),0.1), layers:1,
+            net:"SIG".into(), kind:Kind::Track, of:Default::default(), smd:false });
+        // Only the drill clearance prevents this placement.
+        assert!(place(&b,"U1","1",P(0.,0.),P(0.35,0.),0.01,&[0.]).is_err());
+        assert_eq!(b.crossing_nets(&["U1".into()]), ["SIG"]);
+        b.move_pads("U1", P(0.,0.), 90., P(3.,2.));
+        assert!(b.crossing_nets(&["U1".into()]).is_empty());
+        assert!(b.items[0].shape.pad_center().dist(P(3.,1.65)) < 1e-9);
+        assert_eq!(b.items[1].shape.pad_center(), P(3.,2.));
+    }
+
+    #[test] fn drill_clearance_rotates_a_plated_slot_about_the_drill_position() {
+        use serde_json::json;
+        let mut b = pad_stack_board("PT_PTH", json!({"angle":{"value_degrees":90},
+            "drill":{"shape":"DS_OBLONG","diameter":{"x_nm":1600000,"y_nm":600000}},
+            "copper_layers":[{"shape":"PSS_OVAL","offset":{"x_nm":100000},
+                "size":{"x_nm":2000000,"y_nm":1000000}}]}));
+        b.hole_clearance = 0.5;
+        let slot = b.items.iter().find(|it| it.kind == Kind::Hole).unwrap();
+        assert!((slot.shape.dist(P(0.,1.2)) - 0.4).abs() < 1e-6);
+        assert!((slot.shape.dist(P(1.2,0.)) - 0.9).abs() < 1e-6);
+        assert_eq!(slot.layers, 0b1111);
+        b.stage_ripup(&["pad-one"].into_iter().collect());
+        assert!(b.items.is_empty());
+    }
+
     fn route_pad_corner(mut board: Board, layer: usize, square: bool) {
         // The direct diagonal x + y = -1.8 clears a circle or a cut corner.
         // It goes through a square. Check the actual route after straightening.
@@ -1287,6 +1378,29 @@ mod tests {
             let r = route_net(&mut b,"GND",&Opts { vias:false, layers:vec![l], ..opts() }).unwrap();
             assert_eq!(r.tracks.is_empty(),connected,"{l} {gap} {r:?}");
         }
+    }
+
+    #[test] fn drill_clearance_on_the_small_end_of_a_variable_via_respects_its_span() {
+        use serde_json::json;
+        let via = json!({"id":{"value":"via-one"},"type":"VT_BLIND_BURIED","net":{"name":"GND"},"position":{},
+            "pad_stack":{"type":"PST_CUSTOM","drill":{"start_layer":"BL_In1_Cu","end_layer":"BL_B_Cu","diameter":{"x_nm":200000}},
+                "copper_layers":[{"layer":"BL_In1_Cu","size":{"x_nm":1000000}},
+                    {"layer":"BL_B_Cu","size":{"x_nm":500000}}]}});
+        let layers = ["BL_F_Cu","BL_In1_Cu","BL_B_Cu"].map(str::to_owned);
+        let rules = json!({"hole_clearance":{"value_nm":400000},"min_clearance":{"value_nm":100000}});
+        let mut b = Board::from_raw(&layers, [], &[], &[], &[via], &[], &[], &rules, &Value::Null);
+        let line = Shape::Capsule(P(0.5,-1.),P(0.5,1.),0.1);
+        assert!(check_item(&b,&line,1,"SIG",Kind::Track,0.).is_empty());
+        let violations = check_item(&b,&line,4,"SIG",Kind::Track,0.);
+        assert_eq!(violations.len(),1);
+        assert!((violations[0].actual - 0.3).abs() < 1e-6 && violations[0].need == 0.4);
+        b.stage_ripup(&["via-one"].into_iter().collect());
+        assert!(b.items.is_empty());
+        let span = &b.spans[0];
+        let at = P(0.,0.);
+        b.push_via(span.item_at(at,"GND",&b.layers), at, span.drill, false);
+        assert_eq!(check_item(&b,&line,4,"SIG",Kind::Track,0.).len(),1);
+        assert!(check_item(&b,&line,1,"SIG",Kind::Track,0.).is_empty());
     }
 
     #[test] fn variable_via_template_preserves_span_and_layer_diameters() {
