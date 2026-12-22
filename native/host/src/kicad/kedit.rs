@@ -2315,7 +2315,7 @@ impl Run<'_> {
     /// (`stackup_file`), and KiCad itself says the document is unmodified (an earlier call's `save: false`, a raw commit). What cannot be
     /// ruled out is refused with nothing changed, never saved on the agent's behalf.
     async fn stackup_by_file(&mut self, arg: &Value) -> Result<Value, String> {
-        const NO: &str = "this KiCad has no stackup write (UpdateBoardStackup), and the stackup was not written to the saved board instead";
+        const NO: &str = "this change requires a guarded file edit (removing layers or missing live support), and the stackup was not written to the saved board instead";
         if let Err(why) = self.stackup_file { return Err(format!("{NO}: {why}. The stackup was not changed")) }
         match self.c.call(&format!("{C}GetDocumentModifiedState"), json!({"document": self.doc})).await {
             Ok(r) if r["state"] == "DMS_UNMODIFIED" => {}
@@ -2327,7 +2327,7 @@ impl Run<'_> {
         let mut v = done["results"][0].clone();
         if done["changed"] == json!(true) {
             if let Err(e) = self.reload_from_file().await { return Err(format!("{} ({}), but KiCad did not read the board again: {e}. The file has the new stackup; do not send the op again: {{revert: true}} makes KiCad read it", STACKUP_FILE_WRITTEN, self.path)) }
-            v["written"] = json!("to the saved board file (this KiCad has no stackup write), which KiCad read again");
+            v["written"] = json!("to the saved board file, which KiCad read again");
         }
         Ok(v)
     }
@@ -2395,7 +2395,7 @@ impl Run<'_> {
                 if !stackup::writes(arg) { return stackup::run(self.c, &self.doc, arg).await }
                 self.settle(i).await?;
                 match stackup::run(self.c, &self.doc, arg).await {
-                    Ok(v) => { self.wrote = true; Ok(v) }
+                    Ok(v) => { self.wrote = true; self.cache.clear(); Ok(v) }
                     Err(e) if e == stackup::NEEDS_FILE => self.stackup_by_file(arg).await,
                     Err(e) => Err(e),
                 }

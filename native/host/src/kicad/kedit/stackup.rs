@@ -28,7 +28,7 @@ const DIELECTRIC_KEYS: &[&str] = &["type", "thickness", "material", "epsilon_r",
 const MASK_KEYS: &[&str] = &["thickness", "material", "epsilon_r", "loss_tangent", "color"];
 const SILK_KEYS: &[&str] = &["material", "color"];
 /// What a live write answers on a KiCad without the handler: the caller (and the agent reading it) sends the op alone instead.
-pub const NEEDS_FILE: &str = "this KiCad has no UpdateBoardStackup handler, so the stackup cannot be changed in the same commit as other ops: send the stackup op in a kicad_edit call of its own (no other ops) and Backplane writes it to the saved board, which KiCad reloads. Nothing was changed";
+pub const NEEDS_FILE: &str = "this change requires the saved board (layer removal or missing live stackup support): send the stackup op in a kicad_edit call of its own (no other ops) and Backplane writes it to the saved board, which KiCad reloads. Nothing was changed";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sub { pub thickness: f64, pub locked: bool, pub material: String, pub epsilon_r: f64, pub loss_tangent: f64, pub color: Option<String>, pub spec_frequency: Option<f64>, pub model: Option<String> }
@@ -253,7 +253,7 @@ impl Stackup {
             }
         }
         mask(&mut ls, 1); paste(&mut ls, 1); silk(&mut ls, 1);
-        json!({"finish": {"type_name": self.finish}, "impedance": {"is_controlled": self.impedance_controlled},
+        json!({"copper_layer_count": n, "finish": {"type_name": self.finish}, "impedance": {"is_controlled": self.impedance_controlled},
             "edge": {"connector": {"type": match self.edge_connector.as_str() { "yes" => "BECT_PLAIN", "bevelled" => "BECT_BEVELED", _ => "BECT_NONE" }}, "plating": {"has_edge_plating": self.edge_plating}}, "layers": ls})
     }
 }
@@ -512,19 +512,82 @@ pub fn unhandled(e: &str) -> bool { e.contains("AS_UNHANDLED") || e.contains("no
 /// Whether the runtime says it writes stackups (its capability list), for a caller choosing between `run` and `run_file` ahead of time.
 pub fn live_capable(caps: &[String]) -> bool { caps.iter().any(|c| { let c = c.to_ascii_lowercase(); c.contains("updateboardstackup") || c == "stackup-write" || c == "board.stackup.write" }) }
 
-/// The op in an open board (inside the edit's commit): reads by `GetBoardStackup`, writes by `UpdateBoardStackup` and reads back what
-/// KiCad made of it. `NEEDS_FILE` when this KiCad cannot write a stackup.
+/// A write replaces the entire layer set. Preserve every technical/user layer and
+/// never let SetBoardEnabledLayers delete items (removals use splice's occupancy guard).
+fn enabled_layers(response: &Value) -> Result<(usize, Vec<String>), String> {
+    let n = response["copper_layer_count"].as_u64().filter(|n| (2..=32).contains(n) && n % 2 == 0)
+        .ok_or("KiCad returned no valid copper_layer_count")? as usize;
+    let layers = response["layers"].as_array().ok_or("KiCad returned no enabled layer list")?;
+    let mut other = Vec::new();
+    for layer in layers {
+        let name = layer.as_str().filter(|l| l.starts_with("BL_")).ok_or("unknown enabled layer in KiCad response")?;
+        if !name.ends_with("_Cu") { other.push(name.to_owned()) }
+    }
+    if layers.len() - other.len() != n || (0..n).any(|i| !layers.contains(&json!(super::layer_enum(&cu_name(i, n))))) {
+        return Err(format!("KiCad's enabled copper layers disagree with its count of {n}"));
+    }
+    Ok((n, other))
+}
+
+/// KiCad validates the stackup against its design settings. SetBoardEnabledLayers updates
+/// the copper count there, and UpdateBoardStackup derives board thickness from the rows.
+/// Replacing unrelated minimum constraints with SetBoardDesignRules would lose project rules.
+async fn enable_copper(c: &dyn Call, doc: &Value, n: usize, stack: &Value) -> Result<bool, String> {
+    let get = format!("{B}GetBoardEnabledLayers");
+    let (old, mut other) = enabled_layers(&c.call(&get, json!({"board": doc})).await?)?;
+    if old == n { return Ok(false) }
+    if old > n { return Err(NEEDS_FILE.into()) }
+    for row in stack["layers"].as_array().into_iter().flatten() {
+        if matches!(row["type"].as_str(), Some("BSLT_SILKSCREEN" | "BSLT_SOLDERMASK" | "BSLT_SOLDERPASTE")) {
+            let layer = row["layer"].as_str().unwrap().to_owned();
+            if !other.contains(&layer) { other.push(layer) }
+        }
+    }
+    let msg = json!({"board": doc, "copper_layer_count": n, "layers": other});
+    if let Err(e) = c.call(&format!("{B}SetBoardEnabledLayers"), msg).await {
+        return Err(if unhandled(&e) { NEEDS_FILE.into() } else { format!("could not confirm enabled layers in KiCad: {e}") })
+    }
+    let response = c.call(&get, json!({"board": doc})).await
+        .map_err(|e| format!("requested {n} copper layers in the open board but could not verify them: {e}"))?;
+    let (actual, kept) = enabled_layers(&response)?;
+    if actual != n || !other.iter().all(|l| kept.contains(l)) {
+        return Err(format!("requested {n} copper layers with the board's technical layers preserved, KiCad reports {actual} copper layers and {kept:?}. Check the open board before retrying"));
+    }
+    Ok(true)
+}
+
+/// Applied outside item commits, after Run::settle.
 pub async fn run(c: &dyn Call, doc: &Value, arg: &Value) -> Result<Value, String> {
     match ask(arg)? {
         Ask::Presets => Ok(presets_json()),
         Ask::Get => Ok(json!({"stackup": Stackup::from_ipc(&c.call(&format!("{B}GetBoardStackup"), json!({"board": doc})).await?)?.to_json()})),
         Ask::Set => {
-            let before = Stackup::from_ipc(&c.call(&format!("{B}GetBoardStackup"), json!({"board": doc})).await?)?;
+            let current = c.call(&format!("{B}GetBoardStackup"), json!({"board": doc})).await?;
+            let before = Stackup::from_ipc(&current)?;
             let want = apply(&before, arg)?;
-            if want == before { return Ok(json!({"stackup": before.to_json(), "changed": [], "note": "the stackup already has these values"})) }
-            let resp = match c.call(&format!("{B}UpdateBoardStackup"), json!({"board": doc, "stackup": want.to_ipc()})).await { Ok(v) => v, Err(e) if unhandled(&e) => return Err(NEEDS_FILE.into()), Err(e) => return Err(e) };
-            // KiCad answers the stackup in its normalized form; an older answer without one is read again
-            let after = match Stackup::from_ipc(&resp) { Ok(s) => s, Err(_) => Stackup::from_ipc(&c.call(&format!("{B}GetBoardStackup"), json!({"board": doc})).await?)? };
+            let n = want.copper.len();
+            let stack = want.to_ipc();
+            // The count on BoardStackup was introduced with the write handler. Don't
+            // modify layers on a read-only runtime before taking the file fallback.
+            let resize = if arg.get("preset").is_some() || arg.get("copper_layers").is_some() {
+                if current["stackup"].get("copper_layer_count").is_none() && current.get("copper_layer_count").is_none() && !live_capable(&c.caps()) {
+                    return Err(NEEDS_FILE.into())
+                }
+                enable_copper(c, doc, n, &stack).await?
+            } else { false };
+            if !resize && want == before { return Ok(json!({"stackup": before.to_json(), "changed": [], "note": "the stackup already has these values"})) }
+            let resp = match c.call(&format!("{B}UpdateBoardStackup"), json!({"board": doc, "stackup": stack})).await {
+                Ok(v) => v,
+                Err(e) if resize => return Err(format!("KiCad enabled {n} copper layers in the open board but the physical stackup update was not confirmed: {e}. Inspect the board before retrying")),
+                Err(e) if unhandled(&e) => return Err(NEEDS_FILE.into()),
+                Err(e) => return Err(e),
+            };
+            // Read the actual board after a layer change, even when the update echoed the requested build.
+            let after = match Stackup::from_ipc(&resp) {
+                Ok(s) if !resize => s,
+                _ => Stackup::from_ipc(&c.call(&format!("{B}GetBoardStackup"), json!({"board": doc})).await?)?,
+            };
+            if after.copper.len() != n { return Err(format!("requested {n} copper layers, but the open board's stackup has {}. Inspect the board before retrying", after.copper.len())) }
             let mut out = changed(&before, &after, arg);
             if after.to_json() != want.to_json() { out["differs"] = json!("KiCad kept some values differently from what was asked: `stackup` is what the board has now") }
             Ok(out)
@@ -745,6 +808,7 @@ mod tests {
                 self.sent.lock().unwrap().push(ty.rsplit('.').next().unwrap().to_string());
                 match ty.rsplit('.').next().unwrap() {
                     "GetBoardStackup" => Ok(json!({"stackup": self.board.lock().unwrap().clone()})),
+                    "GetBoardEnabledLayers" => Ok(json!({"copper_layer_count": 4, "layers": ["BL_F_Cu", "BL_In1_Cu", "BL_In2_Cu", "BL_B_Cu"]})),
                     "UpdateBoardStackup" if self.handles_update => { assert_eq!(msg["board"], json!({"type": "DOCTYPE_PCB"})); *self.board.lock().unwrap() = msg["stackup"].clone(); Ok(json!({"stackup": msg["stackup"]})) }
                     "UpdateBoardStackup" => Err("KiCad answered AS_UNHANDLED: no handler available for request of type kiapi.board.commands.UpdateBoardStackup".into()),
                     other => Err(format!("unexpected {other}")),
@@ -755,18 +819,78 @@ mod tests {
     fn fake(handles_update: bool) -> Fake { Fake { handles_update, board: std::sync::Mutex::new(Stackup::from_file(&board(4)).unwrap().to_ipc()), sent: Default::default() } }
     fn go(f: &Fake, arg: Value) -> Result<Value, String> { tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(run(f, &json!({"type": "DOCTYPE_PCB"}), &arg)) }
 
+    // KiCad validates the stackup against the enabled layer set, independently of the saved descriptor.
+    struct LayerBoard { count: std::sync::Mutex<usize>, stack: std::sync::Mutex<Value>, ignore: bool }
+    impl LayerBoard {
+        fn new() -> Self {
+            Self { count: 2.into(), stack: Stackup::default_for(2, 1.6).to_ipc().into(), ignore: false }
+        }
+        fn set(&self, arg: Value) -> Result<Value, String> {
+            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(run(self, &json!({"type": "DOCTYPE_PCB"}), &arg))
+        }
+    }
+    impl Call for LayerBoard {
+        fn call<'a>(&'a self, ty: &'a str, msg: Value) -> super::super::Fut<'a> {
+            Box::pin(async move {
+                assert_eq!(msg["board"]["type"], "DOCTYPE_PCB");
+                let mut n = self.count.lock().unwrap();
+                let mut stack = self.stack.lock().unwrap();
+                let tech = ["BL_F_SilkS", "BL_B_SilkS", "BL_User_3", "BL_F_Mask", "BL_B_Mask", "BL_F_Paste", "BL_B_Paste"];
+                match ty.rsplit('.').next().unwrap() {
+                    "GetBoardStackup" => { stack["copper_layer_count"] = json!(*n); Ok(json!({"stackup": *stack})) }
+                    "GetBoardEnabledLayers" | "SetBoardEnabledLayers" => {
+                        if ty.ends_with("SetBoardEnabledLayers") {
+                            let requested = msg["copper_layer_count"].as_u64().unwrap() as usize;
+                            assert!(requested > *n, "never remove populated layers through this IPC");
+                            for name in tech { assert!(msg["layers"].as_array().unwrap().contains(&json!(name)), "{msg}") }
+                            if !self.ignore { *n = requested }
+                        }
+                        let mut layers: Vec<_> = (0..*n).map(|i| super::super::layer_enum(&cu_name(i, *n))).collect();
+                        layers.extend(tech.map(String::from));
+                        Ok(json!({"copper_layer_count": *n, "layers": layers}))
+                    }
+                    "UpdateBoardStackup" => {
+                        if Stackup::from_ipc(&msg)?.copper.len() != *n { return Err("Layer count mismatch. Use SetBoardEnabledLayers first".into()) }
+                        *stack = msg["stackup"].clone();
+                        Ok(json!({"stackup": *stack}))
+                    }
+                    other => panic!("unexpected {other}"),
+                }
+            })
+        }
+    }
+
+    #[test] fn live_stackup_enables_copper_before_writing_the_physical_build() {
+        let f = LayerBoard::new();
+        let v = f.set(json!({"preset": "JLC04161H-7628", "finish": "ENIG"})).unwrap();
+        assert_eq!(v["stackup"]["copper_layers"], 4);
+        assert_eq!(v["stackup"]["layers"][3]["material"], "7628");
+        assert_eq!(*f.count.lock().unwrap(), 4);
+        let v = f.set(json!({"copper_layers": 8, "thickness": 2.0})).unwrap();
+        assert_eq!(v["stackup"]["finish"], "ENIG");
+        assert_eq!(v["stackup"]["copper_layers"], 8);
+        assert_eq!(*f.count.lock().unwrap(), 8);
+        assert_eq!(f.set(json!({"copper_layers": 2})).unwrap_err(), NEEDS_FILE);
+        assert_eq!(*f.count.lock().unwrap(), 8);
+    }
+    #[test] fn live_stackup_detects_ignored_layer_change() {
+        let f = LayerBoard { ignore: true, ..LayerBoard::new() };
+        let err = f.set(json!({"copper_layers": 6})).unwrap_err();
+        assert!(err.contains("6") && err.contains("2"), "{err}");
+    }
+
     #[test] fn live_it_reads_writes_and_reads_back_through_kicad() {
         let f = fake(true);
         assert_eq!(go(&f, json!("get")).unwrap()["stackup"]["copper_layers"], 4);
         let out = go(&f, json!({"preset": "JLC04161H-3313", "finish": "ENIG"})).unwrap();
         assert_eq!(out["stackup"]["layers"][3], json!({"name": "dielectric 1", "type": "prepreg", "thickness": 0.0994, "material": "3313", "epsilon_r": 4.1, "loss_tangent": 0.02}));
         assert!(out.get("differs").is_none(), "{out}");
-        assert_eq!(*f.sent.lock().unwrap(), ["GetBoardStackup", "GetBoardStackup", "UpdateBoardStackup"]);
+        assert_eq!(*f.sent.lock().unwrap(), ["GetBoardStackup", "GetBoardStackup", "GetBoardEnabledLayers", "UpdateBoardStackup"]);
         // nothing to change: nothing sent
         let out = go(&f, json!({"finish": "ENIG"})).unwrap();
-        assert_eq!(out["changed"], json!([])); assert_eq!(f.sent.lock().unwrap().len(), 4);
+        assert_eq!(out["changed"], json!([])); assert_eq!(f.sent.lock().unwrap().len(), 5);
         // presets need no KiCad at all
-        assert_eq!(go(&f, json!("presets")).unwrap()["presets"].as_array().unwrap().len(), PRESETS.len()); assert_eq!(f.sent.lock().unwrap().len(), 4);
+        assert_eq!(go(&f, json!("presets")).unwrap()["presets"].as_array().unwrap().len(), PRESETS.len()); assert_eq!(f.sent.lock().unwrap().len(), 5);
     }
     #[test] fn a_kicad_without_the_write_handler_says_how_to_do_it_instead() {
         let f = fake(false);

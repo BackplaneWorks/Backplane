@@ -238,7 +238,7 @@ pub const STACKUP: &[OpDoc] = &[
         .ex(&[r#"{"stackup": "get"}"#, r#"{"stackup": "presets"}"#, r#"{"stackup": {"preset": "JLC04161H-7628", "finish": "ENIG", "impedance_controlled": true}}"#, r#"{"stackup": {"layers": {"dielectric 1": {"type": "prepreg", "thickness": 0.0994, "material": "3313", "epsilon_r": 4.1}}}}"#])
         .notes(&[
             "Answers {stackup: {copper_layers, thickness, finish, ..., layers: [rows top to bottom]}, changed: [\"dielectric 1.thickness: 0.48 -> 0.2104\", ...]}.",
-            "Written through KiCad (UpdateBoardStackup) where the runtime handles it. On one that does not, send the stackup ops in a call of their own: Backplane then writes the saved board and KiCad reads it again; mixed with other ops the call is refused, nothing changed.",
+            "Adding copper layers preserves enabled technical layers and updates the physical stackup. Removing layers or using an older runtime requires one stackup op alone with saving enabled and no unsaved edits. Occupied layers cannot be removed.",
             "A preset is the fab's published nominal build: before ordering controlled impedance compare it with the fab's current table. Track widths for an impedance follow from it: set the net classes after.",
         ]),
 ];
