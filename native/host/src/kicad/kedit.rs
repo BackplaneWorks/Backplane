@@ -3320,9 +3320,12 @@ impl Run<'_> {
                         self.refill_all = true;
                     }
                 }
-                let reply = self.c.call(&ty, msg).await?;
-                if ty == format!("{B}RefillZones") { self.cache.clear() }
-                Ok(brief(reply)) }
+                let reply = self.c.call(&ty, msg).await;
+                if ty == format!("{B}RefillZones") {
+                    self.refill_failed = reply.is_err();
+                    self.cache.clear();
+                }
+                Ok(brief(reply?)) }
             "describe" => describe::describe(&op["describe"], Some(self.board), Some(&self.c.caps()), EXTRA),
             _ => Err(unknown_op(op)),
         }
@@ -3441,7 +3444,7 @@ pub async fn run_with_timeouts_err(
         match step_res {
             Ok(v) => results.push(v),
             Err(e) => {
-                let _ = tokio::time::timeout(timeouts.cleanup, r.end("CMA_DROP", "")).await;
+                let rollback = tokio::time::timeout(timeouts.cleanup, r.end("CMA_DROP", "")).await;
                 let ran_vec: Vec<String> = ops[..i]
                     .iter()
                     .map(verb)
@@ -3456,11 +3459,23 @@ pub async fn run_with_timeouts_err(
                 // an op that needed the changes so far in the document (a find, a delete or set of what this call added, a symbol's placement)
                 // ended that commit: what came before it stays, and is saved so the file and the document agree
                 if r.split_state != batch::SplitState::None && !r.closed {
+                    // Do not refill or save while later item edits might still be staged.
+                    let drop_error = match rollback {
+                        Ok(Ok(())) => None,
+                        Ok(Err(why)) => Some(why),
+                        Err(_) => Some(format!("CMA_DROP timed out after {}", fmt_dur(timeouts.cleanup))),
+                    };
+                    let replay_unsafe = replay_unsafe || drop_error.is_some();
+                    // The committed prefix and immediate edits (e.g. a title block)
+                    // need the same refill and save budget as a successful batch.
+                    patient.post_commit.store(true, std::sync::atomic::Ordering::Relaxed);
                     let want_save = a["save"].as_bool().unwrap_or(true);
-                    let (saved_text, saved_ok) = if !want_save {
+                    let (saved_text, saved_ok) = if !want_save || drop_error.is_some() {
                         (String::new(), Some(false))
                     } else if r.refill_failed {
                         ("committed in KiCad but not saved because the zone refill failed. Refill before saving".to_string(), Some(false))
+                    } else if let Err(fill_error) = r.refill_pending().await {
+                        (format!("committed in KiCad but not saved because the zone refill failed ({fill_error}). Refill before saving"), Some(false))
                     } else {
                         match tokio::time::timeout(timeouts.save, r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc}))).await {
                             Ok(Ok(s)) if s["not_saved"].is_string() => (format!("committed, and KiCad had nothing to save ({})", s["not_saved"].as_str().unwrap_or("")), Some(true)),
@@ -3477,7 +3492,9 @@ pub async fn run_with_timeouts_err(
                         }
                     }
                     let ct = report.as_ref().map(|rep| rep.committed_through).unwrap_or(0);
-                    let message = if replay_unsafe {
+                    let message = if let Some(why) = drop_error {
+                        format!("op {} ({}): {e}. Earlier changes through op {ct} were committed but not saved. Rollback of later edits is unconfirmed ({why}). Inspect the document before retrying{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                    } else if replay_unsafe {
                         let prior = if !want_save {
                             "committed in KiCad (not saved: save is false)".to_string()
                         } else {
@@ -4509,6 +4526,69 @@ mod tests {
         }
     }
 
+    #[tokio::test] async fn split_recovery_refills_changed_title_before_saving() {
+        for served in [None, Some(super::super::ipc::EMBEDDED)] {
+            for save in [true, false] {
+                let mut f = fake(None);
+                f.served = served;
+                f.zones = Some(json!({"items":[{"id":{"value":"z1"},"type":"ZT_COPPER"}]}));
+                let args = json!({"save":save,"ops":[
+                    {"add":{"track":{"from":[1,2],"to":[3,2],"width":0.2,"layer":"F.Cu","net":"GND"}}},
+                    {"refill":true}, {"title_block":{"title":"Power"}}, {"set":"R9","value":"1k"}
+                ]});
+                let e = run_with_timeouts_err(&f, "/p/b.kicad_pcb", &args, Timeouts::default(), None).await.unwrap_err();
+                let report = e.split.as_ref().unwrap();
+                assert_eq!((report.committed_through, report.failed_op, report.saved), (1, 4, Some(save)));
+                assert!(report.already_applied.iter().any(|s| s == "title_block"));
+                let calls = names(&f);
+                let order: Vec<_> = calls.iter().map(String::as_str).filter(|s| matches!(*s,
+                    "EndCommit" | "RefillZones" | "SetTitleBlockInfo" | "SaveDocument")).collect();
+                let mut expected = vec!["EndCommit", "RefillZones", "SetTitleBlockInfo"];
+                if save { expected.extend(["RefillZones", "SaveDocument"]); }
+                assert_eq!(order, expected, "{served:?} {e:?}");
+            }
+        }
+    }
+
+    #[tokio::test] async fn split_recovery_refill_failure_keeps_the_primary_error_and_skips_save() {
+        let f = fake(Some("RefillZones"));
+        let args = json!({"ops":[{"move":"R1","by":[1,0]}, {"find":"footprint"}, {"set":"R9","value":"1k"}]});
+        let e = run_with_timeouts_err(&f, "/p/b.kicad_pcb", &args, Timeouts::default(), None).await.unwrap_err();
+        assert_eq!(e.split.as_ref().unwrap().saved, Some(false), "{e:?}");
+        assert!(e.message.contains("op 3 (set)") && e.message.contains("R9") && e.message.contains("AS_BAD_REQUEST"), "{e:?}");
+        assert_eq!(names(&f).last().unwrap(), "RefillZones");
+        assert!(sent(&f, "SaveDocument").is_null());
+    }
+
+    #[test] fn split_recovery_never_retries_a_failed_raw_refill() {
+        let f = fake(Some("RefillZones"));
+        let e = go(&f, json!({"ops":[{"move":"R1","by":[1,0]}, {"find":"footprint"},
+            {"ipc":{"type":"RefillZones","message":{"board":"$doc","zones":[]}}}
+        ]})).unwrap_err();
+        assert!(e.contains("not saved because the zone refill failed"), "{e}");
+        assert_eq!(names(&f).iter().filter(|s| *s == "RefillZones").count(), 1);
+        assert!(sent(&f, "SaveDocument").is_null());
+    }
+
+    #[tokio::test] async fn split_recovery_waits_for_confirmed_rollback_before_refill() {
+        struct RefuseDrop(Fake);
+        impl Call for RefuseDrop {
+            fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> {
+                if ty.ends_with("EndCommit") && msg["action"] == "CMA_DROP" {
+                    return Box::pin(async { Err("drop refused".into()) });
+                }
+                self.0.call(ty, msg)
+            }
+        }
+        let f = RefuseDrop(fake(None));
+        let args = json!({"ops":[{"move":"R1","by":[1,0]}, {"find":"footprint"},
+            {"move":"R2","by":[1,0]}, {"set":"R9","value":"1k"}]});
+        let e = run_with_timeouts_err(&f, "/p/b.kicad_pcb", &args, Timeouts::default(), None).await.unwrap_err();
+        assert!(e.replay_unsafe && e.message.contains("drop refused"), "{e:?}");
+        assert_eq!(e.split.as_ref().unwrap().saved, Some(false));
+        assert!(sent(&f.0, "RefillZones").is_null() && sent(&f.0, "SaveDocument").is_null());
+    }
+
     #[test] fn explicit_refill_consumes_only_the_pending_updates_it_covers() {
         let f = fake(None);
         go(&f, json!({"ops":[{"refill":true}, {"find":"footprint"},
@@ -4578,7 +4658,7 @@ mod tests {
     #[test] fn a_find_after_a_change_sees_it_and_a_new_symbol_is_placed_by_kicad() {
         let f = fake(None);
         let out = go(&f, json!({"ops": [{"move": "R1", "by": [1, 0]}, {"find": {"kind": "footprint", "ref": "R1"}}, {"set": "R9", "value": "x"}]})).unwrap_err();
-        assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "GetItems", "BeginCommit", "UpdateItems", "EndCommit", "GetItems", "SaveDocument"], "the find ended the commit and read the footprints again; the failed op had no commit to drop");
+        assert_eq!(names(&f), ["GetOpenDocuments", "OpenDocument", "GetItems", "BeginCommit", "UpdateItems", "EndCommit", "GetItems", "RefillZones", "SaveDocument"], "the find committed the move and recovery refilled before saving");
         assert!(out.contains("op 3 (set)") && out.contains("before op 2 (find) were already committed and are saved"), "{out}");
         // report 10: a split answer names where an op outside the commit is kept, too
         let out = go(&fake(None), json!({"ops": [{"netclass": {"name": "USB", "clearance": 0.2}}, {"move": "R1", "by": [1, 0]}, {"find": {"kind": "footprint", "ref": "R1"}}, {"set": "R9", "value": "x"}]})).unwrap_err();

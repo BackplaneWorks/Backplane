@@ -35,8 +35,10 @@ kept (`already applied, not undone: rule (written to board.kicad_dru)`), leading
 kept. KiCad shows a commit's changes only once it
 ends, so a `find` after a change ends the commit so far (its rows are the document as changed), and so does a `set` or
 `move` after a change KiCad does not show until then (an add, a placement, a raw write, or an update of a footprint it
-picks again: a move after a swap); a later failure then
-keeps and saves what came before that split, and attaches structured resumable fields on the error JSON
+picks again: a move after a swap). A later failure keeps the committed changes. Unless `save: false`,
+recovery runs pending zone refills before saving. If a refill fails, recovery leaves the edits open
+in KiCad and reports `committed_saved: false`. Refill and save without replaying the committed edits.
+The error JSON includes structured resumable fields
 (`committed_through`, `failed_op`, `committed_saved`, `dropped_ops` excluding already-applied non-transactional ops and
 already-committed new sheets, `dropped_op_indices`, `partial_results`). When `place_footprint` carries post-placement
 fields (`ref`, `value`, `fields`), it commits the staged placement before sending `UpdateItems` (avoiding KiCad's
