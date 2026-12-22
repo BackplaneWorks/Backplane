@@ -24,14 +24,16 @@ EXE=; case "$UNAME_S" in MINGW*|MSYS*|CYGWIN*) EXE=.exe;; esac
 # on the main builder. Build with --dev-cache once after changing the renderer.
 case "${1:-}" in
   --dev-cache|--dev-path)
-    key=$(git ls-files -z native/sexcrandr_wgpu deploy/sexcrandr native/sexcrandr/assets_src/hdris/manifest.txt scripts/build-sexcrandr.sh |
+    key=$(git ls-files -z native/sexcrandr_wgpu deploy/sexcrandr native/sexcrandr scripts/build-sexcrandr.sh |
       xargs -0 sha256sum | sha256sum | cut -c1-20)
     bundle="${XDG_CACHE_HOME:-$HOME/.cache}/backplane/sexcrandr-$key"
     if [ "$1" = --dev-path ]; then echo "$bundle"; exit 0; fi
     mkdir -p "$(dirname "$bundle")"
     tmp=$(mktemp -d "$bundle.XXXXXX")
     trap 'rm -rf "$tmp"' EXIT
-    sh scripts/build-sexcrandr.sh "$tmp/backplane-sexcrandr"
+    # A CMake cache is bound to its source worktree.
+    SEXCRANDR_BUILD_DIR="$tmp/build" sh scripts/build-sexcrandr.sh "$tmp/backplane-sexcrandr"
+    rm -rf "$tmp/build"
     if [ ! -d "$bundle" ]; then mv -T "$tmp" "$bundle"; fi
     echo "$bundle"
     exit 0;;
@@ -166,7 +168,7 @@ if [ -z "$HDRIS" ]; then
 fi
 
 # 4. Configure and build native/sexcrandr_wgpu
-BUILD="$CACHE/sexcrandr-wgpu-build"
+BUILD=${SEXCRANDR_BUILD_DIR:-"$CACHE/sexcrandr-wgpu-build"}
 RPATH=OFF
 [ "$UNAME_S" != Linux ] || RPATH=ON
 # shellcheck disable=SC2086

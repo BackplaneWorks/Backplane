@@ -100,6 +100,7 @@ private fun JSONObject.choices(key: String): List<String> {
     var hdri by remember { mutableStateOf("") }
     var high by remember { mutableStateOf(true) }
     var result by remember { mutableStateOf<ByteArray?>(null) }
+    var revision by remember { mutableStateOf<String?>(null) }
     var request by remember { mutableIntStateOf(0) }
     val name = pcb.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.') + "-" + shot + ".png"
     val context = LocalContext.current
@@ -115,7 +116,28 @@ private fun JSONObject.choices(key: String): List<String> {
         }
     }
 
+    // Only a displayed render watches the board. Leaving the sheet or
+    // returning to the preset picker cancels this effect.
+    LaunchedEffect(revision, request) {
+        val expected = revision ?: return@LaunchedEffect
+        while (isActive) {
+            delay(900)
+            val reply = runCatching {
+                DataClient.call("sexcrandr.pane", JSONObject().put("thread", thread)
+                    .put("pcb", pcb).put("action", "revision").put("revision", expected))
+            }.getOrNull() ?: continue
+            ensureActive()
+            when (reply.optString("phase")) {
+                "board" -> { result = null; phase = "board"; revision = "" }
+                "changed" -> { request++; break }
+                "unavailable" -> break
+            }
+        }
+    }
+
     LaunchedEffect(request) {
+        val previous = revision
+        revision = null
         var job = ""
         suspend fun call(action: String): JSONObject {
             val p = JSONObject().put("thread", thread).put("pcb", pcb).put("action", action)
@@ -148,11 +170,17 @@ private fun JSONObject.choices(key: String): List<String> {
                 val path = state.getString("blob")
                 result = requireNotNull(withContext(Dispatchers.IO) { DataClient.httpGetBlob(path) })
                 phase = "done"
+                revision = state.optString("revision").takeIf { it.isNotBlank() }
+            } else if (previous != null && phase in listOf("busy", "failed", "board")) {
+                result = null
+                revision = previous
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             phase = "failed"
+            result = null
+            revision = previous
         } finally {
             if (job.isNotBlank()) withContext(NonCancellable) { runCatching { call("cancel") } }
         }
@@ -168,7 +196,7 @@ private fun JSONObject.choices(key: String): List<String> {
                 val presets = options
                 when {
                     bytes != null -> {
-                        ZoomPic(bytes, Modifier.weight(1f).fillMaxWidth().testTag("sexcrandr.image"))
+                        ZoomPic(bytes, Modifier.weight(1f).fillMaxWidth().testTag("sexcrandr.image"), zoomKey = pcb)
                         if (!DataClient.streamer) {
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 DBtn(Msg.common_save, true) { save.launch(name) }
@@ -178,7 +206,7 @@ private fun JSONObject.choices(key: String): List<String> {
                             }
                             if (saveFailed) DText(Msg.sexcrandr_phone_savefailed, dcs.error)
                         }
-                        DBtn(Msg.sexcrandr_phone_mode, false) { result = null; phase = "ready" }
+                        if (phase == "done") DBtn(Msg.sexcrandr_phone_mode, false) { revision = null; result = null; phase = "ready" }
                     }
                     rendering(phase) || phase == "download" -> {
                         Spacer(Modifier.weight(1f))

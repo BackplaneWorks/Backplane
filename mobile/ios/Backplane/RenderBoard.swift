@@ -17,6 +17,7 @@ struct RenderState: Decodable {
     var step: Int?
     var total: Int?
     var blob: String?
+    var revision: String?
 
     var running: Bool {
         ["prepare", "geometry", "parts", "maps", "solder", "cached", "render", "samples", "denoise", "encode"].contains(phase)

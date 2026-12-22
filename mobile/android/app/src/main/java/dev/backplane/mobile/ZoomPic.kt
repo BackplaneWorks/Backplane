@@ -72,13 +72,13 @@ object PicZoom {
  * and double-taps in and out. A single tap calls [onTap] (the full-screen viewer closes on it).
  */
 @Composable
-internal fun ZoomPic(bytes: ByteArray, modifier: Modifier = Modifier, onTap: (() -> Unit)? = null) {
+internal fun ZoomPic(bytes: ByteArray, modifier: Modifier = Modifier, onTap: (() -> Unit)? = null, zoomKey: Any = bytes) {
     val dims = remember(bytes) {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
         o.outWidth to o.outHeight
     }
-    ZoomBox(bytes, dims.first, dims.second, modifier, onTap) { m -> AnimatedPic(bytes, m, contentScale = ContentScale.Fit) }
+    ZoomBox(zoomKey, dims.first, dims.second, modifier, onTap) { m -> AnimatedPic(bytes, m, contentScale = ContentScale.Fit) }
 }
 
 /** [ZoomPic] for a decoded picture (a reply's markdown image). */

@@ -51,19 +51,6 @@ fn shot_label(shot: &str) -> String {
 
 // Atomic saves may briefly remove the name. Two consecutive misses, one
 // poll apart, retire the scene and ask the hub to resolve the board again.
-fn scene_changed(
-    original: std::time::SystemTime,
-    current: std::io::Result<std::time::SystemTime>,
-    missing: &mut bool,
-) -> bool {
-    let was_missing = *missing;
-    *missing = matches!(&current, Err(e) if e.kind() == std::io::ErrorKind::NotFound);
-    match current {
-        Ok(time) => time != original,
-        Err(_) => was_missing && *missing,
-    }
-}
-
 fn executable() -> Option<PathBuf> {
     let mut bin = std::env::current_exe().ok()?;
     bin.set_file_name(if cfg!(windows) {
@@ -77,19 +64,13 @@ fn executable() -> Option<PathBuf> {
     (bin.is_absolute() && bin.is_file()).then_some(bin)
 }
 
-type FileStamp = (PathBuf, Option<(u64, u64)>);
+type FileStamp = (PathBuf, bp_plat::plat::FileStamp);
 
 fn unchanged(files: &[FileStamp]) -> bool {
     !files.is_empty()
-        && files.iter().all(|(path, expected)| match path.metadata() {
-            Ok(m) if m.is_file() => m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .is_some_and(|t| Some((m.len(), t.as_nanos() as u64)) == *expected),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => expected.is_none(),
-            _ => false,
-        })
+        && files
+            .iter()
+            .all(|(path, expected)| bp_plat::plat::file_stamp(path).ok() == Some(*expected))
 }
 
 // The renderer writes a single PNG here. Never accept paths from stdout.
@@ -152,7 +133,8 @@ struct ChildPane {
     view: String,
     generation: u64,
     scene: PathBuf,
-    modified: Option<std::time::SystemTime>,
+    modified: bp_plat::plat::FileStamp,
+    embedded: bool,
     started: Instant,
     top: u64,
     container: u64,
@@ -336,6 +318,7 @@ impl ChildPane {
                                 p.view = (*view).into();
                             }
                         }
+                        p.embedded |= event == "window";
                         if event == "window" || p.frame.is_none() {
                             p.tick();
                         }
@@ -362,7 +345,8 @@ impl ChildPane {
             generation: 0,
             dependencies: Default::default(),
             scene: scene.to_owned(),
-            modified: scene.metadata().and_then(|m| m.modified()).ok(),
+            modified: bp_plat::plat::file_stamp(scene).ok().flatten(),
+            embedded: false,
             top: 0,
             container: 0,
             frame: None,
@@ -481,6 +465,11 @@ pub struct Studio {
     child: Option<ChildPane>,
     job: String,
     request: u64,
+    revision: Option<String>,
+    checking: u64,
+    pending_revision: Option<String>,
+    missing: bool,
+    checked: Option<Instant>,
     starts: std::collections::HashMap<u64, String>,
     force: bool,
     since: Option<Instant>,
@@ -558,6 +547,57 @@ impl Studio {
         self.request = tag;
         self.since = Some(Instant::now());
     }
+    // A revision check never blocks camera commands or supersedes a render.
+    // Its tag is retired on a new request, park, or board switch.
+    fn watch(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) {
+        let Some(revision) = &self.revision else {
+            return;
+        };
+        if self.request != 0
+            || (!self.job.is_empty() && self.blob.is_empty())
+            || self.parked.is_some()
+            || self.fallback
+            || self.checked.is_some_and(|at| {
+                at.elapsed() < Duration::from_millis(if self.checking == 0 { 550 } else { 5000 })
+            })
+        {
+            return;
+        }
+        let tag = NEXT.fetch_add(1, Ordering::Relaxed);
+        let args =
+            json!({"action":"revision","revision":revision,"thread":self.thread,"pcb":self.pcb});
+        if tx
+            .try_send(Command::Ask("sexcrandr.pane".into(), args, tag))
+            .is_ok()
+        {
+            self.checking = tag;
+            self.checked = Some(Instant::now());
+        }
+    }
+
+    fn watch_answer(&mut self, tx: &tokio::sync::mpsc::Sender<Command>, phase: &str) -> bool {
+        self.checking = 0;
+        match phase {
+            "changed" => self.start(tx),
+            "board" if !self.missing => {
+                if !self.job.is_empty() {
+                    self.ask(tx, "cancel");
+                    self.request = 0;
+                    self.job.clear();
+                }
+                self.missing = true;
+                self.revision = Some(String::new());
+                self.status = t("android.viewer.noboard");
+                self.blob.clear();
+                if let Some(p) = &self.child {
+                    *p.marker.lock().unwrap() = None;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn retire_stale(
         &mut self,
         tx: &tokio::sync::mpsc::Sender<Command>,
@@ -597,6 +637,7 @@ impl Studio {
         };
     }
     fn start(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) {
+        self.checking = 0;
         if !self.job.is_empty() {
             self.ask(tx, "cancel");
             self.job.clear();
@@ -695,6 +736,13 @@ impl Backplane {
             return false;
         }
         let st = &mut self.screens.studio;
+        if st.checking == id {
+            st.pending_revision = reply["result"]["revision"].as_str().map(String::from);
+            if st.watch_answer(&self.tx, reply["result"]["phase"].as_str().unwrap_or("")) {
+                cx.notify();
+            }
+            return true;
+        }
         if st.retire_stale(&self.tx, id, reply) {
             return true;
         }
@@ -704,8 +752,20 @@ impl Backplane {
         if let Some(job) = r["job"].as_str() {
             st.job = job.into();
         }
+        if matches!(phase, "scene" | "done") {
+            st.revision = r["revision"].as_str().map(String::from);
+            st.missing = false;
+            st.pending_revision = None;
+        }
         match phase {
             "scene" if st.local && !st.still => {
+                if st.pcb.is_empty()
+                    && let Some(pcb) = r["pcb"].as_str()
+                {
+                    st.pcb = pcb.into();
+                }
+                let dependencies: Vec<FileStamp> =
+                    serde_json::from_value(r["dependencies"].clone()).unwrap_or_default();
                 let scene = r["scene"]
                     .as_str()
                     .map(Path::new)
@@ -716,9 +776,17 @@ impl Backplane {
                     .zip(st.child.as_mut())
                     .is_some_and(|(s, p)| {
                         let path = Path::new(s);
-                        let modified = path.metadata().and_then(|m| m.modified()).ok();
-                        if p.scene == path && modified.is_some() && p.modified == modified {
+                        let modified = bp_plat::plat::file_stamp(path).ok().flatten();
+                        if p.scene == path
+                            && modified.is_some()
+                            && p.modified == modified
+                            && *p.dependencies == dependencies
+                        {
                             return true;
+                        }
+                        // Older companion builds have no control pipe.
+                        if !p.embedded {
+                            return false;
                         }
                         p.scene = path.into();
                         p.modified = modified;
@@ -729,54 +797,22 @@ impl Backplane {
                 }
                 if let Some(child) = &mut st.child {
                     child.generation = id;
-                    child.dependencies = Arc::new(
-                        serde_json::from_value(r["dependencies"].clone()).unwrap_or_default(),
-                    );
-                    if let (Some(file), Ok(modified)) = (
-                        r["pcb"].as_str(),
-                        serde_json::from_value::<std::time::SystemTime>(r["modified"].clone()),
-                    ) {
-                        let path = PathBuf::from(file);
-                        let started = child.started;
-                        cx.spawn(async move |weak, cx| {
-                            let mut missing = false;
-                            loop {
-                                cx.background_executor().timer(Duration::from_secs(1)).await;
-                                let file = path.clone();
-                                let current = cx
-                                    .background_executor()
-                                    .spawn(async move {
-                                        std::fs::metadata(file).and_then(|m| m.modified())
-                                    })
-                                    .await;
-                                let changed = scene_changed(modified, current, &mut missing);
-                                if !weak
-                                    .update(cx, |app, cx| {
-                                        let st = &mut app.screens.studio;
-                                        if st.child.as_ref().map(|p| (p.started, p.generation))
-                                            != Some((started, id))
-                                            || st.request != 0
-                                        {
-                                            return false;
-                                        }
-                                        if changed {
-                                            st.start(&app.tx);
-                                            cx.notify();
-                                        }
-                                        !changed
-                                    })
-                                    .unwrap_or(false)
-                                {
-                                    break;
-                                }
-                            }
-                        })
-                        .detach();
-                    }
+                    child.dependencies = Arc::new(dependencies);
                 } else {
                     st.still = true;
+                    st.revision = None;
                     st.start(&self.tx);
                 }
+            }
+            "" | "failed" | "board" if st.revision.is_some() => {
+                // A save may race the exporter. Keep the session and its
+                // controls alive. Retry on the next edit, not in a tight loop.
+                if let Some(attempted) = st.pending_revision.take() {
+                    st.revision = Some(attempted);
+                }
+                st.job.clear();
+                st.checked = Some(Instant::now());
+                st.status = capture_label("error", &t("notify.failed"));
             }
             _ if st.local && !st.still => {
                 // Even loopback hubs may have a different filesystem or no
@@ -844,6 +880,7 @@ impl Backplane {
                             st.clear(&app.tx);
                             return false;
                         }
+                        st.watch(&app.tx);
                         if let Some(p) = st.child.as_mut() {
                             let pending = p.frame.is_none();
                             if !p.tick() {
@@ -860,6 +897,11 @@ impl Backplane {
                                 st.fail();
                                 cx.notify();
                             }
+                        } else if st.revision.is_some()
+                            && !st.fallback
+                            && (st.job.is_empty() || !st.blob.is_empty())
+                        {
+                            // Keep watching a completed capture, including on macOS.
                         } else if !st.job.is_empty() && !st.fallback && st.blob.is_empty() {
                             st.ask(&app.tx, "poll");
                         } else {
@@ -905,6 +947,7 @@ impl Backplane {
                 .as_mut()
                 .filter(|p| p.frame.is_some() && st.request == 0)
             {
+                st.checking = 0;
                 p.generation = 0;
                 *p.marker.lock().unwrap() = None;
                 st.parked = Some(Instant::now());
@@ -1016,7 +1059,7 @@ impl Backplane {
             if p.frame.is_none() {
                 p.tick();
             }
-            if p.frame.is_some() && (p.generation != 0 || st.request == 0) {
+            if !st.missing && p.frame.is_some() && (p.generation != 0 || st.request == 0) {
                 let marker = p.marker.clone();
                 let scheme = crate::mousecfg::solid();
                 let config = json!({"drag":scheme.drags.map(|a| a.name()),"wheel":scheme.wheels.map(|a| a.name()),"invert":crate::mousecfg::invert(),"scale":crate::scale::s()}).to_string();
@@ -1272,25 +1315,30 @@ mod tests {
         assert!(!unchanged(&[]));
         let exe = std::env::current_exe().unwrap();
         assert!(!unchanged(&[(exe.clone(), None)]));
-        assert!(!unchanged(&[(exe, Some((0, 0)))]));
+        assert!(!unchanged(&[(exe, Some((0, 0, 0, 0, 0)))]));
     }
 
     #[test]
-    fn deleted_board_reloads_but_a_transient_rename_can_recover() {
-        use std::{
-            io::ErrorKind,
-            time::{Duration, SystemTime},
+    fn revision_watch_reloads_once_and_recovers_after_delete() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(5);
+        let mut st = Studio {
+            local: true,
+            revision: Some("before".into()),
+            ..Default::default()
         };
-        let old = SystemTime::UNIX_EPOCH;
-        let mut missing = false;
-        let mut check = |value| super::scene_changed(old, value, &mut missing);
-        assert!(!check(Err(ErrorKind::NotFound.into())));
-        assert!(!check(Ok(old)));
-        assert!(!check(Err(ErrorKind::NotFound.into())));
-        assert!(!check(Err(ErrorKind::PermissionDenied.into())));
-        assert!(!check(Err(ErrorKind::NotFound.into())));
-        assert!(check(Err(ErrorKind::NotFound.into())));
-        assert!(check(Ok(old + Duration::from_secs(1))));
+        st.watch(&tx);
+        assert!(matches!(rx.try_recv(),Ok(Command::Ask(_,p,_)) if p["revision"]=="before"));
+        assert!(!st.watch_answer(&tx, "current"));
+        assert!(rx.try_recv().is_err());
+        assert!(st.watch_answer(&tx, "board"));
+        assert!(st.missing);
+        assert!(st.watch_answer(&tx, "changed"));
+        assert!(
+            matches!(rx.try_recv(),Ok(Command::Ask(_,p,_)) if p["action"]=="scene" && p["force"]==false)
+        );
+        st.checked = None;
+        st.watch(&tx);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

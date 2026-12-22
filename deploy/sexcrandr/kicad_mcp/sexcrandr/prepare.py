@@ -52,7 +52,8 @@ def _kicad_cli_has_wrl_crash(kicad_cli: str) -> bool:
 
 def model_paths(pcb_path: Path, data: bytes) -> set[Path]:
     """Track explicit model references and KiCad's STEP substitutes for WRL."""
-    paths = set()
+    # KiCad also reads the board's project settings during export.
+    paths = {pcb_path.with_suffix(".kicad_pro")}
     for raw in re.findall(rb'\(model\s+"([^"]+)"', data):
         name = raw.decode().replace("${KIPRJMOD}", str(pcb_path.parent))
         name = os.path.expandvars(name)

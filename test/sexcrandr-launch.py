@@ -8,6 +8,7 @@ Pillow and numpy. The sample rectangle covers the center of the 3D tile.
 Run with DISPLAY set to the private Xvfb display, never the live desktop.
 """
 import argparse
+import shutil
 import time
 from pathlib import Path
 
@@ -20,6 +21,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("output", type=Path)
 parser.add_argument("display", help="private X display, e.g. :181")
 parser.add_argument("gpui_pid", type=int)
+parser.add_argument("--board", type=Path, help="temporary fixture in the launch rig")
+parser.add_argument("--replace-with", type=Path, help="another fixture with visibly different geometry")
 args = parser.parse_args()
 assert args.display not in (":0", ":0.0")
 d = display.Display(args.display)
@@ -92,6 +95,27 @@ for phase in ["cold", "warm", "reopen"]:
     after = renderers()
     print(f"{phase} after={after}", flush=True)
     assert len(after) == 1, "missing or duplicate embedded renderer"
+    if phase == "reopen" and args.replace_with:
+        assert before == after, "unchanged board lost the parked process"
+        assert args.board.parent.name == "proj" and args.board.name == "board.kicad_pcb"
+        baseline = pixels().astype(float)
+        staged = args.board.with_suffix(".new")
+        shutil.copyfile(args.replace_with, staged)
+        start = time.monotonic()
+        staged.replace(args.board)
+        while time.monotonic() - start < 60:
+            time.sleep(.15)
+            if np.abs(pixels() - baseline).mean() > 10:
+                time.sleep(1)
+                changed = np.abs(pixels() - baseline).mean()
+                if changed > 10 and pixels().std() > 10:
+                    break
+        else:
+            capture("reload-timeout.png")
+            raise AssertionError("no changed assembly after atomic replace")
+        capture("reloaded.png")
+        assert renderers() == after, "hot reload restarted the renderer"
+        print(f"same-process reload, mean pixel difference {changed:.2f}", flush=True)
     click(1485, 51)
     time.sleep(.8)
 d.close()

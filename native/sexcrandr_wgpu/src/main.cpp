@@ -492,6 +492,7 @@ int main(int argc, char** argv) {
             const float scale = viewport().scale;
             offset(cam, x*scale, y*scale);
         };
+        bool live = !embedded && std::getenv("BACKPLANE_STUDIO_LIVE") != nullptr;
         bool firstFrame = true, tracing = false;
         auto handleAction = [&](const std::string& act) {
             edited = true;
@@ -510,15 +511,19 @@ int main(int argc, char** argv) {
                 }
                 return;
             }
-            if (embedded && k.rfind("load ", 0) == 0) {
+            if ((embedded || live) && k.rfind("load ", 0) == 0) {
                 auto path = k.substr(5);
                 auto next = loadManifest(path);
                 if (!renderer.loadScene(ctx, next, assetsDir))
                     throw std::runtime_error("Invalid replacement scene");
+                const bool reload = !next.boardFile.empty() && next.boardFile == manifest.boardFile;
                 manifest = std::move(next);
                 cli.sceneJsonPath = path;
                 firstFrame = true;
                 tracing = false;
+                // loadScene resets GPU accumulation. Keep the live camera,
+                // projection, focus and inspector edits for a save of this PCB.
+                if (reload) return;
                 k = "hero";
             }
             if (embedded && (k == "inspector" || k == "hud")) {
@@ -619,6 +624,11 @@ int main(int argc, char** argv) {
         bool visible = !embedded;
         bool converged = false;
         while (running) {
+            // Detached windows keep their own event loop and survive hub EOF.
+            if (live && !readControls(visible, control, handleAction)) {
+                live = false;
+                visible = true;
+            }
             if (embedded) {
                 bool shown = visible;
                 if (!readControls(shown, control, [&](const auto& cmd) {
@@ -859,7 +869,8 @@ int main(int argc, char** argv) {
                          std::to_string(targetSamples) + "\n" + ctx.adapterName;
             }
             edited = false;
-            ui.inspector(s, manifest, status, handleAction);
+            if (visible) ui.inspector(s, manifest, status, handleAction);
+            else ImGui::GetForegroundDrawList()->AddText(ImVec2(16, 16), IM_COL32_WHITE, manifest.boardName.c_str());
 #ifdef __APPLE__
             hitCtx.minX = ui.dragGapMinX;
             hitCtx.maxX = ui.dragGapMaxX;
@@ -870,7 +881,8 @@ int main(int argc, char** argv) {
             WGPURenderPassColorAttachment ca{};
             ca.view = backView;
             ca.depthSlice = WGPU_DEPTH_SLICE_UNDEFINED;
-            ca.loadOp = WGPULoadOp_Load;
+            ca.loadOp = visible ? WGPULoadOp_Load : WGPULoadOp_Clear;
+            ca.clearValue = {0.02, 0.02, 0.02, 1.0};
             ca.storeOp = WGPUStoreOp_Store;
             WGPURenderPassDescriptor rpd{};
             rpd.colorAttachmentCount = 1; rpd.colorAttachments = &ca;
@@ -896,7 +908,7 @@ int main(int argc, char** argv) {
                 if (!tracing && rs.pathtrace) std::cout << "trace" << std::endl;
                 std::string state = std::string("state ") + (cam.ortho ? "1 " : "0 ") +
                     (s.value("inspector", false) ? "1 " : "0 ") + s.value("shot", std::string("custom"));
-                if (lastState != state) std::cout << (lastState = state) << std::endl;
+                if (firstFrame || lastState != state) std::cout << (lastState = state) << std::endl;
             }
             firstFrame = false;
             tracing = rs.pathtrace;

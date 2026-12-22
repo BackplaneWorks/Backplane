@@ -558,3 +558,24 @@ pub fn privacy_words(dir: &str, home: &str) -> String {
         assert_eq!(n.get(), 2);
     }
 }
+
+/// Size and mtime for comparison with the scene helper, plus file identity
+/// and change time so replacing a file with preserved timestamps is visible.
+pub type FileStamp = Option<(u64, u64, u64, i64, i64)>;
+
+pub fn file_stamp(path: &std::path::Path) -> std::io::Result<FileStamp> {
+    use fs::MetadataExt;
+    let m = match path.metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let ns = m.modified()?.duration_since(std::time::UNIX_EPOCH)
+        .ok().and_then(|t| u64::try_from(t.as_nanos()).ok())
+        .ok_or(std::io::ErrorKind::InvalidData)?;
+    #[cfg(unix)]
+    let identity = m.ino();
+    #[cfg(windows)]
+    let identity = std::os::windows::fs::MetadataExt::creation_time(&m);
+    Ok(Some((m.len(), ns, identity, m.ctime(), m.ctime_nsec())))
+}
