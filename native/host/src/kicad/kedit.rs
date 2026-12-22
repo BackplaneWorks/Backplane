@@ -333,6 +333,36 @@ impl Call for Patient<'_> {
 /// A route's net name against a board net: as written, or a root-sheet net without its sheet's "/" ("N1" for "/N1", the name the
 /// person and the schematic's label give it).
 pub fn net_match(p: &str, n: &str) -> bool { glob(p, n) || (!p.starts_with('/') && n.starts_with('/') && !n[1..].contains('/') && glob(p, &n[1..])) }
+/// The object form selects individual restrictions. Preserve the older boolean and
+/// flat flags' defaults (tracks, vias and pours blocked unless explicitly allowed).
+fn zone_keepout(settings: &mut Map<String, Value>) -> Result<Option<Value>, String> {
+    const FLAGS: &[&str] = &["tracks", "vias", "copper", "pads", "footprints"];
+    let keepout = settings.remove("keepout");
+    let flat = FLAGS.iter().any(|k| settings.contains_key(&format!("keepout_{k}")));
+    let mut result = json!({});
+    match keepout {
+        Some(Value::Object(flags)) => {
+            if flat { return Err("use either zone.keepout as an object or flat keepout_* flags".into()) }
+            for (key, val) in flags {
+                if !FLAGS.contains(&key.as_str()) { return Err(format!("unknown zone.keepout.{key}. Choose from {}", FLAGS.join(", "))) }
+                if !val.is_boolean() { return Err(format!("zone.keepout.{key} must be boolean")) }
+                result[format!("keepout_{key}")] = val;
+            }
+        }
+        Some(Value::Bool(false)) if flat => return Err("keepout flags conflict with keepout: false".into()),
+        None if !flat => return Ok(None),
+        Some(Value::Bool(false)) => return Ok(None),
+        None | Some(Value::Bool(true)) => for flag in FLAGS {
+            let key = format!("keepout_{flag}");
+            let value = settings.remove(&key).unwrap_or_else(|| json!(matches!(*flag, "tracks" | "vias" | "copper")));
+            if !value.is_boolean() { return Err(format!("zone.{key} must be boolean")) }
+            result[key] = value;
+        },
+        _ => return Err("zone.keepout must be boolean or an object of boolean restrictions".into()),
+    }
+    Ok(Some(result))
+}
+
 fn zone_dimension(key: &str, value: &Value) -> Result<f64, String> {
     let n = value.as_f64().ok_or_else(|| format!("zone.{key} must be a number in mm"))?;
     let min = if key == "clearance" { 0.0 } else { 0.000001 };
@@ -829,6 +859,14 @@ pub fn carry_fields(raw: &mut Value, to: (f64, f64), rot: f64) {
 pub fn apply(kind: &str, raw: &mut Value, with: &Value) -> Result<bool, String> {
     if matches!(kind, "shape" | "text") { graphics::apply(kind, raw, with)?; return Ok(false) }
     let Some(o) = with.as_object() else { return Err("with is an object of row keys".into()) };
+    if kind == "zone" {
+        for group in [&["thermal_bridge_width", "thermal_spoke_width", "thermal_width"][..],
+            &["pad_connection", "connection", "zone_connection"], &["min_width", "min_thickness"]] {
+            if group.iter().filter(|k| o.contains_key(**k)).count() > 1 {
+                return Err(format!("give only one zone setting from {}", group.join(", ")));
+            }
+        }
+    }
     let mut body = false;
     // a footprint moved or turned: its fields first, about the old place, then the place itself (so a field added below is at the new one)
     if kind == "footprint" && (o.contains_key("at") || o.contains_key("rot")) {
@@ -873,7 +911,7 @@ pub fn apply(kind: &str, raw: &mut Value, with: &Value) -> Result<bool, String> 
             ("zone", "min_width" | "min_thickness") => raw["copper_settings"]["min_thickness"] = json!({"value_nm": nm(zone_dimension(k, v)?)}),
             ("zone", "pad_connection" | "connection" | "zone_connection") => raw["copper_settings"]["connection"]["zone_connection"] = json!(zone_conn_enum(&s()?)?),
             ("zone", "thermal_gap") => raw["copper_settings"]["connection"]["thermal_spokes"]["gap"] = json!({"value_nm": nm(zone_dimension(k, v)?)}),
-            ("zone", "thermal_bridge_width" | "thermal_spoke_width") => raw["copper_settings"]["connection"]["thermal_spokes"]["width"] = json!({"value_nm": nm(zone_dimension(k, v)?)}),
+            ("zone", "thermal_bridge_width" | "thermal_spoke_width" | "thermal_width") => raw["copper_settings"]["connection"]["thermal_spokes"]["width"] = json!({"value_nm": nm(zone_dimension(k, v)?)}),
             ("zone", "thermal_angle") => return Err("KiCad does not apply thermal_angle to zones".into()),
             ("zone", "layers") => raw["layers"] = json!(zone_layers(v)?),
             ("symbol", "ref") => raw["reference_field"]["text"]["text"] = json!(s()?),
@@ -942,7 +980,10 @@ fn build_for(item: &Value, board: bool) -> Result<Vec<Value>, String> {
             attrs::apply_symbol_attrs_from_spec(&mut s, v)?;
             vec![s] }
         "zone" => {
-            let pts = v["outline"].as_array().ok_or("zone.outline is [[x, y], ...] in mm (at least 3 points)")?;
+            if v.get("outline").is_some() && v.get("corners").is_some() { return Err("give either zone.outline or zone.corners".into()) }
+            let pts = v.get("outline").or_else(|| v.get("corners")).and_then(Value::as_array)
+                .ok_or("zone.outline (alias corners) is [[x, y], ...] in mm (at least 3 points)")?;
+            if v.get("teardrop").is_some() { return Err("zone.teardrop is unsupported. Use set on a pad for teardrops".into()) }
             if pts.len() < 3 { return Err("zone.outline needs at least 3 points".into()) }
             let mut nodes = Vec::new();
             for pt in pts {
@@ -958,33 +999,19 @@ fn build_for(item: &Value, board: bool) -> Result<Vec<Value>, String> {
                 (Some(l), _) => zone_layers(&json!([l]))?,
                 _ => vec!["BL_F_Cu".to_string()],
             };
-            let mut is_keepout = false;
-            let flags = ["keepout", "keepout_tracks", "keepout_vias", "keepout_copper", "keepout_pads", "keepout_footprints"];
-            for key in flags {
-                if let Some(flag) = v.get(key) {
-                    let on = flag.as_bool().ok_or_else(|| format!("zone.{key} must be boolean"))?;
-                    is_keepout |= on || key != "keepout";
-                }
-            }
-            if is_keepout && v["keepout"] == false { return Err("keepout flags conflict with keepout: false".into()) }
             let mut settings = v.as_object().unwrap().clone();
-            settings.retain(|k, _| !matches!(k.as_str(), "layer" | "layers" | "outline") && !flags.contains(&k.as_str()));
+            settings.retain(|k, _| !matches!(k.as_str(), "layer" | "layers" | "outline" | "corners"));
+            let keepout = zone_keepout(&mut settings)?;
             if settings.contains_key("raw") { return Err("use @type for raw zone creation".into()) }
             let mut z = json!({
                 "@type": format!("{BT}Zone"),
                 "layers": ls,
                 "outline": {"polygons": [{"outline": {"nodes": nodes, "closed": true}}]},
             });
-            if is_keepout {
+            if let Some(flags) = keepout {
                 if settings.keys().any(|k| !matches!(k.as_str(), "name" | "priority")) { return Err("a keepout cannot have copper settings".into()) }
                 z["type"] = json!("ZT_RULE_AREA");
-                z["rule_area_settings"] = json!({
-                    "keepout_copper": v["keepout_copper"].as_bool().unwrap_or(true),
-                    "keepout_tracks": v["keepout_tracks"].as_bool().unwrap_or(true),
-                    "keepout_vias": v["keepout_vias"].as_bool().unwrap_or(true),
-                    "keepout_pads": v["keepout_pads"].as_bool().unwrap_or(false),
-                    "keepout_footprints": v["keepout_footprints"].as_bool().unwrap_or(false),
-                });
+                z["rule_area_settings"] = flags;
             } else {
                 let clearance = v["clearance"].as_f64().unwrap_or(0.2);
                 let min = v["min_thickness"].as_f64().or_else(|| v["min_width"].as_f64()).unwrap_or(0.2);
@@ -5202,6 +5229,55 @@ mod tests {
         assert_eq!(sent(&f, "EndCommit")["action"], "CMA_DROP");
         assert!(sent(&f, "RefillZones").is_null());
     }
+    #[test] fn zone_description_round_trips_every_field_through_preflight_and_build() {
+        let doc = describe::describe(&json!("add.zone"), Some(true), None, &[]).unwrap();
+        let validate = |op: &Value| batch::validate_ops(std::slice::from_ref(op), true, "a.kicad_pcb");
+        validate(&doc["example"]).unwrap();
+        let points = json!([[0, 0], [2, 0], [2, 1]]);
+        let samples = json!({
+            "outline": points, "corners": points, "layers": ["B.Cu"], "layer": "B.Cu",
+            "name": "PWR", "priority": 2, "net": "GND", "clearance": 0.18, "min_width": 0.22,
+            "min_thickness": 0.22, "thermal_gap": 0.31, "thermal_width": 0.35,
+            "thermal_bridge_width": 0.35, "thermal_spoke_width": 0.35, "pad_connection": "full",
+            "connection": "full", "zone_connection": "full",
+            "keepout": {"tracks": true, "vias": false, "copper": false, "pads": true, "footprints": true},
+            "keepout_tracks": false, "keepout_vias": false, "keepout_copper": false, "keepout_pads": true, "keepout_footprints": true
+        });
+        assert_eq!(doc["fields"].as_object().unwrap().len(), samples.as_object().unwrap().len());
+        for (key, field) in doc["fields"].as_object().unwrap() {
+            let sample = samples.get(key).unwrap_or_else(|| panic!("missing zone test for {key}"));
+            for value in field["values"].as_array().map_or(std::slice::from_ref(sample), Vec::as_slice) {
+                let mut spec = json!({key: value});
+                if key != "corners" { spec["outline"] = points.clone() }
+                let item = json!({"zone": spec});
+                validate(&json!({"add": [item]})).unwrap();
+                let raw = build(&item).unwrap().remove(0);
+                let row = row("zone", &raw, false);
+                let canonical = match key.as_str() {
+                    "outline" | "corners" => { assert_eq!(row["corners"], 3); continue }
+                    "layer" => { assert_eq!(row["layers"], json!(["B.Cu"])); continue }
+                    "keepout" => {
+                        for (flag, v) in value.as_object().unwrap() { assert_eq!(raw["rule_area_settings"][format!("keepout_{flag}")], *v) }
+                        continue
+                    }
+                    k if k.starts_with("keepout_") => { assert_eq!(raw["rule_area_settings"][k], *value); continue }
+                    "thermal_width" | "thermal_spoke_width" => "thermal_bridge_width",
+                    "connection" | "zone_connection" => "pad_connection",
+                    "min_thickness" => "min_width",
+                    k => k,
+                };
+                assert_eq!(row[canonical], *value, "{key}");
+                validate(&json!({"set": {"kind": "zone", "name": "PWR"}, key: value})).unwrap();
+            }
+        }
+        for bad in [json!({"corners": points}), json!({"thermal_width": 0.3, "thermal_bridge_width": 0.2}),
+            json!({"teardrop": true}), json!({"keepout": {"track": true}}), json!({"keepout": {"tracks": "yes"}}),
+            json!({"keepout": {"tracks": true}, "keepout_tracks": false})] {
+            let mut spec = bad.clone(); spec["outline"] = points.clone();
+            assert!(validate(&json!({"add": {"zone": spec}})).is_err(), "{bad}");
+        }
+    }
+
     #[test] fn zone_add_and_thermal_relief_settings_build_apply_and_refill() {
         let copper = build(&json!({
             "zone": {

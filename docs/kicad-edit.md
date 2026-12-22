@@ -297,6 +297,7 @@ Parts are named by reference; lengths are millimetres, angles degrees, layers as
 | `{set: refs or {kind, ...match}, ...row keys}` | Change what the row shows: `value`, `fields: {MPN: ...}`, `at`, `rot`, BOM/board attributes (`dnp`, `in_bom`, `on_board` on symbols, `in_pos`, `in_sim`), a zone's `clearance`, `min_width`, `name`, `priority`, a track's `width`, `layer`, `net`. `raw: {...}` merges into KiCad's own item; a symbol's `definition` is refused (its library symbol is not changed by an update: delete and add). |
 | `{set: "U1.4" or ["U1.4", "U2.1"] or {kind: "pad", ref?, pad?, id?, ...}, ...pad keys}` | Board only: mutate pads via their owning footprint `definition` (`size`, `shape`, `roundrect_ratio`, `chamfer_ratio`, `teardrop`, `mask_margin`, `paste_margin`, `paste_margin_ratio`, `net`, `rot`, `at`, `clearance`, `drill`, `locked`, `raw`) and refill zones. Reads back KiCad's `UpdateItems` response indexed by pad KIID, surfacing `warnings` (and `unconfirmed: true` / `deferred: true`) if KiCad ignores or defers a change. |
 | `{set: {ref, field, at?, rot?, visible?, justify?, text?, size?, bold?, italic?, show_name?, layer?}}` | Addressable field placement for `Reference`, `Value`, `Footprint`, `Datasheet`, `Description`, and custom symbol/footprint fields (also `{set: {ref, field}, at, rot, visible, justify}` or `{set: "C5", field: "Value", ...}`). Moving a schematic field clears `fields_autoplaced` so KiCad keeps the placement. |
+| `{add: [{zone: {outline, layers?, net?, ...}}]}` | See Zones below and `{describe: "add.zone"}`. |
 | `{add: [...], sheet?, fit?}` | `{track: {from, to, width, layer, net}}`, `{via: {at, size, drill, net, layers}}`, `{wire: [[x, y] or "REF.PIN", ...]}`, `{label: {text, at, type, dir}}` (`dir`: the way the text runs from its anchor, `left` (KiCad's own when none is given), `right`, `up`, `down`: say it for a label on a pin, away from the part), `{junction: [x, y]}`, `{no_connect: [x, y]}`, `{sheet: {name, file, at, size, pins}}` (a new hierarchical sheet: "New files"), `{symbol: {lib, ref, value, at, rot, mirror, footprint, fields, pins}}`, or KiCad's own item with `@type` (a `SchematicSymbolInstance` naming only `definition.id` is placed from its library first, KiCad's definition kept whole, its own keys over it). A new symbol answers with its pins' places. A symbol KiCad gives with no pins and nothing drawn, fields only, is refused unless `allow_empty: true` (#1192: an HTTP library part whose source symbol had not loaded in the headless KiCad up to bp.13.2; place the source symbol itself with the part's fields instead). |
 | `{delete: ids or {kind, ...match}}` | A selector must say more than a kind. A selector first ends the call's open commit, so it finds what this call added. |
 | `{netclass: {name, clearance, track_width, diff_pair_width, diff_pair_gap, via_diameter, via_drill, patterns}}` | Added or changed (merged), the patterns assigned to it. |
@@ -326,7 +327,7 @@ A row is what an agent reads and, with the same keys, what `set` writes:
 | pad | `id, ref, pad, net, at, pin` (+ `size, rot, layer, shape, teardrop, mask_margin, paste_margin` when present) |
 | track, arc | `id, from, to, width, layer, net` |
 | via | `id, at, size, drill, net` |
-| zone | `id, name, net, layers, priority, clearance, min_width, corners, type` |
+| zone | `id, name, net, layers, priority, clearance, min_width, pad_connection, thermal_gap, thermal_bridge_width, corners, type` (corners is a count) |
 | symbol | `id, ref, value, at, rot, lib, unit, sheet` (+ non-default `dnp, in_bom, on_board, in_pos, in_sim` + `fields`) |
 | wire | `id, from, to, type` |
 | label | `id, text, at, type` |
@@ -337,6 +338,21 @@ How an item is written back: the hub reads KiCad's own item, changes what the op
 text style, a zone's outline and every setting the row does not show stay as they were. A zone goes without its fills
 (KiCad refills it), a footprint without its body unless a field in it changed, a symbol without its library body; a
 symbol is updated on its own sheet, so one `set` reaches every sheet of a hierarchy.
+
+## Zones
+
+Use `outline` (alias `corners`) with three or more points in mm. Choose `layer` or a nonempty `layers` array.
+The default is F.Cu. The `corners` field returned by `find` is a count. Use `raw: true` for geometry.
+
+Both `add` and `set` accept `name`, unsigned `priority`, and `layers`. Copper also takes `net`, `clearance`,
+`min_width` (alias `min_thickness`), `pad_connection` (aliases `connection` and `zone_connection`), `thermal_gap`
+and `thermal_bridge_width` (aliases `thermal_spoke_width` and `thermal_width`). Choose one spelling per setting.
+The connection modes are `thermal`, `full`, `pth_thermal`, `none` and `inherited`.
+
+For a rule area omit copper settings. On creation `keepout: true` blocks tracks, vias and copper pours.
+Flat boolean flags `keepout_tracks`, `keepout_vias`, `keepout_copper`, `keepout_pads` and `keepout_footprints`
+imply a rule area and override those defaults. Alternatively, use `keepout: {tracks: true, vias: true}`
+to block exactly the restrictions marked true in the object (`tracks`, `vias`, `copper`, `pads`, `footprints`).
 
 ## Board graphics and text
 

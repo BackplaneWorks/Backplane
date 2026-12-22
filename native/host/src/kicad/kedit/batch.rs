@@ -475,23 +475,6 @@ fn validate_set_key(kind: &str, field_mode: bool, board: bool, k: &str, val: &Va
             if val.is_string() { Ok(()) } else { Err("net is text".into()) }
         }
 
-        // Zone
-        ("zone", "name" | "net") => {
-            if val.is_string() { Ok(()) } else { Err(format!("{k} is text")) }
-        }
-        ("zone", "priority") => {
-            if val.as_u64().is_some_and(|p| p <= u32::MAX as u64) { Ok(()) } else { Err("zone.priority must be an unsigned integer".into()) }
-        }
-        ("zone", "clearance" | "min_width" | "min_thickness" | "thermal_gap" | "thermal_bridge_width" | "thermal_spoke_width") => {
-            zone_dimension(k, val).map(|_| ())
-        }
-        ("zone", "pad_connection" | "connection" | "zone_connection") => {
-            let s = val.as_str().ok_or_else(|| format!("{k} is text"))?;
-            zone_conn_enum(s).map(|_| ())
-        }
-        ("zone", "layers") => zone_layers(val).map(|_| ()),
-        ("zone", "thermal_angle") => Err("KiCad does not apply thermal_angle to zones".into()),
-
         // Label / Junction / NoConnect
         ("label" | "junction" | "no_connect", "at") => point(val, "at").map(|_| ()),
         ("label", "text") => {
@@ -629,6 +612,11 @@ fn validate_set_move_flip(op: &Value, v: &str, board: bool) -> Result<(), String
                 .collect()
         })
         .unwrap_or_default();
+
+    // Use the same parser for zone updates and creation, including conflicting aliases.
+    if kind == "zone" && !field_mode && v == "set" && !with.is_empty() {
+        return apply("zone", &mut json!({}), &Value::Object(with)).map(|_| ());
+    }
 
     if v == "move" {
         if let Some(by) = op.get("by") {
