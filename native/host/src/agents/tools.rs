@@ -444,6 +444,14 @@ impl Agents {
             }
         }
         let answer = resolved_answer.as_str();
+        // Reserve space before closing a provider request. If the actor has gone
+        // away, leave the card intact instead of losing the verdict to try_send.
+        let target = self.driver_asks.lock().unwrap().get(ask).cloned();
+        let permit = if let Some(thread) = target {
+            let p = self.actor(&thread).reserve_owned().await.map_err(|_| "The agent stopped".to_string())?;
+            if !self.driver_asks.lock().unwrap().contains_key(ask) { return Ok(()) }
+            Some(p)
+        } else { None };
         let implement = a.kind == "plan" && answer == "implement";
         let revise = if a.kind == "plan" { answer.strip_prefix("revise:").map(str::trim).map(str::to_string) } else { None };
         if let Some(ref fb) = revise { if fb.is_empty() { return Err("Enter feedback to revise the plan.".to_string()) } }
@@ -491,7 +499,11 @@ impl Agents {
             self.commit_events(ev).await;
         }
         if let Some(p) = self.parked.lock().unwrap().remove(ask) { let _ = p.tx.send(answer.to_string()); }
-        let th_of = self.driver_asks.lock().unwrap().remove(ask); if let Some(t) = th_of { let _ = self.actor(&t).try_send(super::Cmd::Answer { ask: ask.to_string(), answer: answer.to_string() }); }
+        if let Some(permit) = permit {
+            if self.driver_asks.lock().unwrap().remove(ask).is_some() {
+                permit.send(super::Cmd::Answer { ask: ask.to_string(), answer: answer.to_string() });
+            }
+        }
         if a.tool == "order_quote" { crate::settings::order::answered(self, ask, &th, answer) } // the only thing that sends the files: the person's own Send
         Ok(())
     }

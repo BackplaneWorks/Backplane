@@ -505,8 +505,16 @@ impl World {
         for _ in 0..63 { if cur.is_empty() { return true } if cur == launcher { return false } cur = self.tree_raw(&cur) }
         cur.is_empty()
     }
-    /// Work.ready: the thread has no running work of its own (background or watched rows, tasks it delegated that still run).
-    pub fn ready(&self, th: &str) -> bool { self.work(th).0 == 0 && !self.queue_waiting(th) && !self.tasks.values().any(|k| k.parent == th && !k.terminal()) }
+    pub(super) fn delegate_waiting(&self, th: &str) -> bool {
+        self.threads.get(th).is_some_and(|t| t.turn == "completed")
+            && self.tasks.values().any(|k| k.child == th && !k.terminal())
+    }
+    /// Work.ready also accounts for cards that outlive the provider turn.
+    pub fn ready(&self, th: &str) -> bool {
+        self.work(th).0 == 0 && !self.queue_waiting(th)
+            && !self.asks.values().any(|ask| ask.thread == th)
+            && !self.tasks.values().any(|k| k.parent == th && !k.terminal())
+    }
     pub fn cwd(&self, th: &str) -> String {
         let Some(t) = self.threads.get(th) else { return String::new() };
         // a bot's own thread works in `<home>/bots/<bot>`, whatever a WorktreeSet once said (never a folder made elsewhere)

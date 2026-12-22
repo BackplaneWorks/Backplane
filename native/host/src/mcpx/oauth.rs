@@ -1105,7 +1105,12 @@ impl OAuthManager {
             }
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                self.cancel(server_id);
+                // Expire only this link. The card can start a fresh sign-in,
+                // and a newer attempt must not be cancelled by an old listener.
+                let mut attempts = self.attempts.lock().unwrap();
+                if attempts.get(server_id).is_some_and(|a| a.id == attempt_id) {
+                    attempts.remove(server_id);
+                }
                 break;
             }
             let accept_res = tokio::time::timeout(remaining.min(Duration::from_secs(2)), listener.accept()).await;
@@ -1433,18 +1438,17 @@ impl OAuthManager {
         self.notify_change(server_id);
     }
 
-    /// Wait until `server_id` becomes connected (returns its fresh access token), or is cancelled/fails/times out.
-    pub async fn wait_for_auth(&self, server_id: &str, timeout: Duration) -> Result<String, String> {
-        self.wait_since(server_id, timeout, self.cancel_generation(server_id)).await
+    /// Wait until `server_id` becomes connected (returns its fresh access token), or is cancelled or fails.
+    pub async fn wait_for_auth(&self, server_id: &str) -> Result<String, String> {
+        self.wait_since(server_id, self.cancel_generation(server_id)).await
     }
 
     fn cancel_generation(&self, server_id: &str) -> u64 {
         self.cancel_epoch.lock().unwrap().get(server_id).copied().unwrap_or(0)
     }
 
-    pub(super) async fn wait_since(&self, server_id: &str, timeout: Duration, start_cancel: u64) -> Result<String, String> {
+    pub(super) async fn wait_since(&self, server_id: &str, start_cancel: u64) -> Result<String, String> {
         let notify = self.waiter(server_id);
-        let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let notified = notify.notified();
             tokio::pin!(notified);
@@ -1456,16 +1460,13 @@ impl OAuthManager {
             if let Ok(Some(tok)) = self.ensure_fresh_token(server_id, false).await {
                 return Ok(tok);
             }
-            if let Some((_, msg)) = self.errors.lock().unwrap().get(server_id).cloned() {
-                if self.attempts.lock().unwrap().get(server_id).is_none() {
+            if let Some((code, msg)) = self.errors.lock().unwrap().get(server_id).cloned() {
+                if code != "expired_attempt" && self.attempts.lock().unwrap().get(server_id).is_none() {
                     return Err(msg);
                 }
             }
-            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-            if rem.is_zero() {
-                return Err("Timed out waiting for sign-in.".into());
-            }
-            let _ = tokio::time::timeout(rem.min(Duration::from_secs(2)), notified).await;
+            // Recheck credentials changed by another process too. Only the OAuth link expires.
+            let _ = tokio::time::timeout(Duration::from_secs(2), notified).await;
         }
     }
 }

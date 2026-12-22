@@ -40,11 +40,11 @@ applies anything, and there is no agent-facing apply or approval tool.
 
 ## The ask
 
-Its options are `{v: 2, reason, expires, items: [{key, old, new, reason}]}`:
+Its options are `{v: 2, reason, items: [{key, old, new, reason}]}`:
 the value each setting had when proposed (`old`) and the one proposed. A 0.16
 record `{old_on, old_chain, new_on, new_chain, expires}` reads as its fallback
 items. The thread picture's ask card carries `proposal: {reason, from,
-expires, stale, items: [{key, label, page, current, proposed, reason}]}`,
+stale, items: [{key, label, page, current, proposed, reason}]}`,
 every text as the person reads it, which the dialog draws; `stale` is true once
 any of its settings moved. Its plain `detail` lists the same for clients with
 no dialog.
@@ -52,7 +52,7 @@ no dialog.
 Answers: `accept` (every item), `accept:<key>,<key>` (those only), `decline`
 (also `deny` and `session`: a generic session permission never applies a
 proposal). Accepting a key the proposal does not name changes nothing and
-leaves the ask open. Accepting after the ten-minute expiry, or when one of the
+leaves the ask open. Proposals have no time limit. Accepting when one of the
 chosen settings no longer has the value it was proposed against, closes the
 ask `stale` and applies nothing; settings not chosen may have moved. What is
 chosen must stand alone: a default model without the provider it was proposed

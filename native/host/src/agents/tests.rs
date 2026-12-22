@@ -4505,3 +4505,5 @@ async fn eager_discovery_invokes_the_original_thread_scoped_tool() {
     }
     ag.shutdown();
 }
+
+mod human_waits;

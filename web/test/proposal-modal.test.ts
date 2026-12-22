@@ -5,7 +5,6 @@ const {
   declineAnswer,
   firstProposal,
   MAX_PROPOSAL_ITEMS,
-  minutesLeft,
   parseProposal,
   primaryLabel,
   ProposalState,
@@ -88,10 +87,6 @@ describe("proposal modal model", () => {
     st.prune(new Set(["s2"]));
     expect(st.isOn("s1", "ui.theme")).toBe(true);
     expect(st.isOn("s2", "ui.theme")).toBe(false);
-
-    expect(minutesLeft(700, 100)).toBe(10);
-    expect(minutesLeft(700, 699)).toBe(1);
-    expect(minutesLeft(700, 700)).toBeNull();
 
     st.setRefused("s2", "Model gpt-6 needs provider Codex; tick both or neither.");
     expect(st.refusedFor("s2")).toBe("Model gpt-6 needs provider Codex; tick both or neither.");

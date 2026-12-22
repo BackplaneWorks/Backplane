@@ -75,12 +75,12 @@ pub enum Cmd {
     /// The person answered an ask a driver's process made (providers::AskInfo).
     Answer { ask: String, answer: String },
     /// AgentStop: end the thread's agent process in any state, no events.
-    Stop { reply: oneshot::Sender<()> },
+    Stop { cancel_questions: bool, reply: oneshot::Sender<()> },
     /// Wt.start: queued text runs as one turn (the caller logged the queue events it owns).
     StartQueued { text: String, taken: bool, reply: oneshot::Sender<Result<(), String>> },
     /// Steer.go: a running non-Claude turn stops and starts again with the text; Claude takes it in place.
     /// Wake.ride: add a message to the thread's ride (see `Agents::wake_ride`, `Agents::ride_defer`, `Agents::ride_note`).
-    WakeRide { id: String, text: String, mode: RideMode, reply: oneshot::Sender<Result<(), String>> },
+    WakeRide { id: String, text: String, mode: RideMode, epoch: Option<u64>, reply: oneshot::Sender<Result<(), String>> },
     /// A system message that starts a turn of its own only on an idle thread (`Agents::deliver_system_when_idle`): Ok(false), nothing posted, while a turn runs.
     SystemIdle { msg: String, text: String, reply: oneshot::Sender<Result<bool, String>> },
     Steer { text: String, reply: oneshot::Sender<Result<(), String>> },
@@ -465,7 +465,16 @@ impl Agents {
     /// How many turns of the restart's line are being carried on right now (their message may not be in the log yet). After `carry_hold` it only falls: a carry that had not begun
     /// when the hold was set ends at once, so zero means every carry there will be is already in the log.
     pub fn carrying(&self) -> usize { self.carrying.load(std::sync::atomic::Ordering::SeqCst) }
-    pub fn shutdown(&self) { self.stopped.store(true, std::sync::atomic::Ordering::SeqCst); self.carry_gone.store(true, Relaxed); self.actors.lock().unwrap().clear(); }
+    pub fn shutdown(&self) { self.stopped.store(true, std::sync::atomic::Ordering::SeqCst); self.carry_gone.store(true, Relaxed);
+        for end in self.hist_ends.lock().unwrap().values() { end.stop_waiting(); }
+        self.parked.lock().unwrap().clear();
+        self.driver_asks.lock().unwrap().clear();
+        if let Some(d) = crate::term::driver::get(&self.hub) { d.cancel_pauses(None); }
+        if let Some(m) = crate::mcpx::svc::get().filter(|m| Arc::ptr_eq(&self.hub, &m.hub)) {
+            m.cancel_auth_waits(None);
+        }
+        self.actors.lock().unwrap().clear();
+    }
     pub fn actors(&self) -> usize { self.actors.lock().unwrap().len() }
     #[cfg(test)]
     pub(crate) fn set_idle_timeouts_for_test(&self, normal: Duration, ephemeral: Duration) {
@@ -527,8 +536,16 @@ impl Agents {
     async fn healthy(&self, thread: &str) { if !crate::copy::person_turn_allowed() { crate::settings::driver::preflight(&self.hub, thread).await } }
     pub async fn stop(self: &Arc<Self>, thread: &str) -> Result<(), String> {
         self.ends_of(thread).stop_waiting(); // a start waiting for the pre-turn snapshot or earlier turn's checkpoint gives up now
+        self.stop_process(thread, true).await
+    }
+    /// Retiring an idle process or replacing a failed connection is independent
+    /// of any human decision still pending on the thread.
+    pub(crate) async fn retire_process(self: &Arc<Self>, thread: &str) -> Result<(), String> {
+        self.stop_process(thread, false).await
+    }
+    async fn stop_process(self: &Arc<Self>, thread: &str, cancel_questions: bool) -> Result<(), String> {
         let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
-        tx.try_send(Cmd::Stop { reply }).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.map_err(|_| "the thread's agent stopped".to_string())
+        tx.try_send(Cmd::Stop { cancel_questions, reply }).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.map_err(|_| "the thread's agent stopped".to_string())
     }
     /// Wt.start / Hub.resume: an idle thread's queued `text` runs as one turn (QueueTaken, TurnChanged running). The CALLER decides that it may (Config.held, Queue.waiting)
     /// and logs the queue events it owns; this does not check them. Not a client method: it logs no message.
@@ -566,7 +583,7 @@ impl Agents {
     pub async fn ride_note(self: &Arc<Self>, thread: &str, id: &str, text: &str) -> Result<(), String> { self.ride_k(thread, id, text, RideMode::Note).await }
     async fn ride_k(self: &Arc<Self>, thread: &str, id: &str, text: &str, mode: RideMode) -> Result<(), String> {
         let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
-        tx.try_send(Cmd::WakeRide { id: id.into(), text: text.into(), mode, reply }).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.unwrap_or_else(|_| Err("the thread's agent stopped".into()))
+        tx.try_send(Cmd::WakeRide { id: id.into(), text: text.into(), mode, epoch: None, reply }).map_err(|_| "too many requests are waiting for this thread".to_string())?; rx.await.unwrap_or_else(|_| Err("the thread's agent stopped".into()))
     }
     /// Stop one task the agent left running (a subagent, a background shell): its process is told stop_task; how it ended comes back on its own lines.
     pub async fn stop_task(self: &Arc<Self>, thread: &str, id: &str) -> Result<(), String> {
@@ -671,6 +688,14 @@ impl Agents {
                 ev.push(json!({"$":"PendingChanged","thread":a.thread,"count":w.asks.values().filter(|x| x.thread == a.thread && crate::settings::order::survives_restart(&x.tool)).count(),"at":now})); // Pend.*: what stays open (an order's question)
                 if w.threads.contains_key(&a.thread) { told.insert(a.thread.clone());
                     ev.push(json!({"$":"ActivityLogged","thread":a.thread,"act":hub_id("r", now, self.seq()),"tone":"error","kind":"restart","summary":format!("{}{}", rules::restart_cut(&zone, now), rules::unanswered(&a.kind, &a.tool, &a.detail)),"at":now})) }
+            }
+            // A delegated child may already have ended the provider turn with a
+            // receipt. Its lost in-memory approval must not strand the parent.
+            for child in &told {
+                if w.delegate_waiting(child) {
+                    ev.push(json!({"$":"TurnChanged","thread":child,"state":"interrupted","at":now}));
+                    cut_threads.push(child.clone());
+                }
             }
             let mut ths: Vec<(&String, &world::T)> = w.threads.iter().filter(|(_, t)| t.turn == "running").collect(); ths.sort_by(|a, b| a.0.cmp(b.0));
             for (th, t) in ths {
@@ -1098,7 +1123,12 @@ pub(crate) async fn hist_worker<F, Fut>(mut rx: mpsc::Receiver<(Option<JobGuard>
 }
 /// The turn-end captures (step and checkpoint) not yet finished: the next turn's agent is not started while one is, so the files it writes are never inside the earlier turn's checkpoint.
 #[derive(Default)]
-pub(crate) struct HistEnds { n: std::sync::atomic::AtomicUsize, done: tokio::sync::Notify, /** counts the Stops sent to the thread: a start that waits gives up when it changes */ stops: std::sync::atomic::AtomicU64, stopped: tokio::sync::Notify }
+pub(crate) struct HistEnds { n: std::sync::atomic::AtomicUsize, done: tokio::sync::Notify, /** counts the Stops sent to the thread: a start that waits gives up when it changes */ stops: std::sync::atomic::AtomicU64, stopped: tokio::sync::Notify,
+    /// Serializes opening a prompt and cancelling this thread's prompts. Never held while waiting on the person.
+    prompts: Arc<tokio::sync::Mutex<()>>,
+    /// A tool may still be applying an approved action after its card closed.
+    pending_results: AtomicUsize,
+}
 impl HistEnds {
     /// The person pressed Stop: a start waiting for the capture is cancelled (nothing is spawned; the Stop itself ends the turn).
     pub(crate) fn stop_waiting(&self) { self.stops.fetch_add(1, Relaxed); self.stopped.notify_waiters() }
@@ -1580,9 +1610,17 @@ impl Actor {
                 if r.is_ok() { let id = bg::clean(&id); if !self.task_stops.iter().any(|(x, _)| *x == id) { self.task_stops.push((id, Instant::now() + interrupt_grace())) } }
                 let _ = reply.send(r);
             }
-            Cmd::Stop { reply } => { self.cx.running = false; self.writer_lock_tries = 0; if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); } if self.codex { self.queue_stop() } else { self.stop().await } self.lines = None; self.exit = None; self.next_ride = false; self.asked.clear(); self.live_proc = None; let _ = reply.send(()); }
+            Cmd::Stop { cancel_questions, reply } => { if cancel_questions { self.ag.cancel_questions(&self.th).await; } self.cx.running = false; self.writer_lock_tries = 0; if self.live_proc.is_some() { self.ag.stats.procs_exited.fetch_add(1, Relaxed); } if self.codex { self.queue_stop() } else { self.stop().await } self.lines = None; self.exit = None; self.next_ride = false; self.asked.clear(); self.live_proc = None; let _ = reply.send(()); }
             Cmd::StartQueued { text, taken, reply } => { self.early = Some(reply); let r = self.start_queued(text, taken).await; if let Some(re) = self.early.take() { let _ = re.send(r); } }
-            Cmd::WakeRide { id, text, mode, reply } => { self.early = Some(reply); let r = self.wake_ride(id, text, mode).await; if let Some(re) = self.early.take() { let _ = re.send(r); } }
+            Cmd::WakeRide { id, text, mode, epoch, reply } => {
+                if epoch.is_some_and(|e| e != self.hist_ends.stop_gen()) {
+                    let _ = reply.send(Ok(()));
+                    return
+                }
+                self.early = Some(reply);
+                let r = self.wake_ride(id, text, mode).await;
+                if let Some(re) = self.early.take() { let _ = re.send(r); }
+            }
             Cmd::Steer { text, reply } => { let r = self.steer(text).await; let _ = reply.send(r); }
             Cmd::SystemIdle { msg, text, reply } => {
                 // decided here, in the thread's own order: a message the person sent just before is already its turn, and this waits
@@ -1613,7 +1651,20 @@ impl Actor {
                 let (now, th) = (now_s(), self.th.clone()); let msg = hub_id("say", now, self.ag.seq());
                 self.commit(vec![json!({"$":"MessagePosted","thread":th,"msg":msg,"role":"assistant","text":text,"at":now})]).await; let _ = reply.send(Ok(msg));
             }
-            Cmd::Answer { ask, answer } => { if let Some(req) = self.asked.remove(&ask) { let lines = self.driver.as_mut().map(|d| d.answer(&req, &answer)).unwrap_or_default(); if let Some(p) = &self.live_proc { for l in lines { let _ = p.input.try_send(l); } } } }
+            Cmd::Answer { ask, answer } => {
+                if let Some(req) = self.asked.remove(&ask) {
+                    if !self.codex && req["type"] == "control_request" {
+                        let tool = req["request"]["tool_name"].as_str().unwrap_or("");
+                        self.permission_reply(&req, mcp::perm_verdict(tool, &req["request"]["input"], &answer));
+                    } else if let (Some(driver), Some(p)) = (self.driver.as_mut(), &self.live_proc) {
+                        let lines = driver.answer(&req, &answer);
+                        let input = p.input.clone();
+                        tokio::spawn(async move {
+                            for line in lines { if input.send(line).await.is_err() { break } }
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -1999,6 +2050,39 @@ impl Actor {
                 let msg = format!("could not start {}: {e}", made.cli);
                 let msg = if t.provider == "codex" { codex::enrich_error(msg, &t.runtime, cfg!(windows)) } else { msg };
                 self.fail(msg, "spawn", &format!("spawn-{now}")).await;
+            }
+        }
+    }
+
+    fn permission_reply(&self, req: &Value, verdict: Value) {
+        if let Some(p) = &self.live_proc {
+            let line = json!({"type":"control_response","response":{"subtype":"success",
+                "request_id":req["request_id"],"response":verdict}}).to_string();
+            let input = p.input.clone();
+            tokio::spawn(async move { let _ = input.send(line).await; });
+        }
+    }
+
+    async fn permission_request(&mut self, req: Value) {
+        let Some(server) = self.ag.mcp.get() else {
+            return self.permission_reply(&req, mcp::perm_deny("Permission service unavailable"));
+        };
+        if !self.cx.running || self.asked.len() >= 16 {
+            return self.permission_reply(&req, mcp::perm_deny("Cannot open a permission request"));
+        }
+        match server.claude_permission(&self.ag, &self.th, req["request"].clone()).await {
+            mcp::Permission::Reply(v) => self.permission_reply(&req, v),
+            mcp::Permission::Ask(ev) => {
+                let ask = ev["id"].as_str().unwrap().to_owned();
+                let pend = self.ag.pending_ev(&self.th, 1, "", now_s()).await;
+                self.ag.driver_asks.lock().unwrap().insert(ask.clone(), self.th.clone());
+                self.asked.insert(ask.clone(), req);
+                if self.ag.hub.commit_many(&[ev, pend]).await.is_err() {
+                    self.ag.driver_asks.lock().unwrap().remove(&ask);
+                    if let Some(req) = self.asked.remove(&ask) {
+                        self.permission_reply(&req, mcp::perm_deny("Could not publish the request"));
+                    }
+                }
             }
         }
     }
@@ -2474,6 +2558,8 @@ impl Actor {
     /// otherwise Backplane terminates the whole process tree (Job Object / process group) so blocked tool calls never hang or leak children.
     async fn interrupt(&mut self) {
         self.ag.stats.interrupts.fetch_add(1, Relaxed);
+        self.ag.cancel_questions(&self.th).await;
+        self.asked.clear();
         let running = { let w = self.ag.world().await; w.running(&self.th) };
         if !running {
             if self.interrupt_deadline.is_some() || (self.live_proc.is_some() && bg::running(&self.cx.bg) > 0) {
@@ -2559,6 +2645,20 @@ impl Actor {
         for l in ls {
             if l.trim().is_empty() { continue }
             let Ok(v) = serde_json::from_str::<Value>(&crate::store::clean(&l)) else { self.ag.stats.bad_lines.fetch_add(1, Relaxed); continue };
+            if v["type"] == "control_request" && v["request"]["subtype"] == "can_use_tool" {
+                self.permission_request(v).await;
+                continue;
+            }
+            if v["type"] == "control_cancel_request" {
+                let ask = self.asked.iter().find(|(_, r)| r["request_id"] == v["request_id"]).map(|(id, _)| id.clone());
+                if let Some(id) = ask {
+                    self.asked.remove(&id);
+                    self.ag.driver_asks.lock().unwrap().remove(&id);
+                    let pend = self.ag.pending_ev(&self.th, 0, &id, at).await;
+                    self.commit(vec![json!({"$":"AskClosed","id":id,"answer":"","at":at}), pend]).await;
+                }
+                continue;
+            }
             if self.interrupt_deadline.is_some() && interrupt_acked(&v) { self.interrupt_deadline = None }
             if v["type"] == "system" && v["subtype"] == "init" { self.resumed.clear() } // the session it resumed (or made) exists
             if self.cx.running && self.thinking.observe(&v, Instant::now(), think_limit) {
@@ -2659,7 +2759,7 @@ impl Actor {
         if !self.prog.pend.is_empty() { let s = self.prog.beat(at); self.prog = bg::Prog { at: s.at, pend: s.pend }; if !s.flush.is_empty() { ev.extend(self.cx.progress(&s.flush, at)) } }
         let after = std::env::var("BACKPLANE_STUCK_S").ok().and_then(|s| s.parse().ok()).unwrap_or(120u64);
         let code = self.cmds.stuck(self.cx.running, 0, self.heard.elapsed().as_secs(), self.cx.bg.len(), after);
-        if code != 0 {
+        if code != 0 && self.asked.is_empty() && !self.ag.world().await.asks.values().any(|a| a.thread == self.th) {
             let code = if self.mcp_disconnected && code == 3 { 4 } else { code };
             self.cmds = self.cmds.cleared();
             ev.push(json!({"$":"ActivityLogged","thread":self.th,"act":hub_id("x", at, self.ag.seq()),"tone":"info","kind":"stuck","summary":"Its agent finished its last command but its turn never ended: ended now","at":at}));

@@ -14,6 +14,9 @@ pub struct St {
 
 struct AuthAsk {
     id: String,
+    owner: String,
+    // One wake per agent thread, even if several calls reached the same sign-in.
+    wake: HashMap<String, crate::agents::mcp::PendingResult>,
     result: tokio::sync::watch::Receiver<Option<Result<String, String>>>,
 }
 
@@ -216,6 +219,14 @@ impl Mcpx {
         Ok(r)
     }
 
+    pub(crate) fn cancel_auth_waits(&self, thread: Option<&str>) {
+        let mut asks = self.auth_asks.lock().unwrap();
+        for (id, ask) in asks.iter_mut() {
+            if let Some(th) = thread { ask.wake.remove(th); }
+            if thread.is_none_or(|th| th == ask.owner) { self.oauth.cancel(id); }
+        }
+    }
+
     pub async fn dismiss_auth_ask(&self, server_id: &str, ask_id: &str) {
         if self.auth_asks.lock().unwrap().get(server_id).is_some_and(|a| a.id == ask_id) {
             self.oauth.cancel(server_id);
@@ -233,7 +244,8 @@ impl Mcpx {
 
     /// Only an explicit invocation can wait for the person. A missing method (including
     /// older wrappers), SSE connection setup, notifications and discovery are silent.
-    pub async fn auth_for_agent(self: &Arc<Self>, thread: &str, p: &Value) -> Result<Value, String> {
+    pub(crate) async fn auth_for_call(self: &Arc<Self>, thread: &str, p: &Value, provider: bool) -> Result<Value, String> {
+        let prompt = self.ag.upgrade().map(|ag| crate::agents::mcp::Prompt::new(&ag, thread));
         let id = p["id"].as_str().unwrap_or("");
         let s = self.active_server(thread, id).await.filter(Server::remote)
             .ok_or_else(|| format!("{id} is not one of this thread's remote MCP servers"))?;
@@ -258,28 +270,48 @@ impl Mcpx {
         if !matches!(p["method"].as_str(), Some("tools/call" | "resources/read" | "prompts/get")) {
             return Ok(json!({"auth_required":true}));
         }
+        let mut publishing = match &prompt {
+            Some(p) => Some(p.publishing().await?),
+            None => None,
+        };
         let mut result = {
             let mut asks = self.auth_asks.lock().unwrap();
-            asks.entry(s.id.clone()).or_insert_with(|| {
+            if prompt.as_ref().is_some_and(|p| p.cancelled()) { return Err("The thread stopped".into()) }
+            let ask = asks.entry(s.id.clone()).or_insert_with(|| {
                 let ask_id = format!("mcp-auth-{}-{}", s.id, crate::hub::now_ms());
                 let generation = self.oauth.begin_wait(id);
                 let (tx, result) = tokio::sync::watch::channel(None);
-                let (m, thread, aid) = (self.clone(), thread.to_owned(), ask_id.clone());
-                // Own the lifecycle independently of any one wrapper's connection.
+                let (m, owner, aid) = (self.clone(), thread.to_owned(), ask_id.clone());
+                // Keep registration and AskOpened together with respect to Stop.
+                let guard = publishing.take();
                 tokio::spawn(async move {
-                    let outcome = m.run_auth_ask(&thread, &s, &aid, generation).await;
-                    m.auth_asks.lock().unwrap().remove(&s.id);
+                    let outcome = m.run_auth_ask(&owner, &s, &aid, generation, guard).await;
+                    let ask = m.auth_asks.lock().unwrap().remove(&s.id);
+                    let signed_in = outcome.is_ok();
                     let _ = tx.send(Some(outcome));
+                    // Only the status can go to a thread. Never put a token in a wake.
+                    if let Some(ask) = ask.filter(|_| signed_in) {
+                        for (th, pending) in ask.wake {
+                            let text = format!("MCP {}: Signed in. Retry the request.", s.id);
+                            pending.deliver(&th, aid.clone(), text).await;
+                        }
+                    }
                 });
-                AuthAsk { id: ask_id, result }
-            }).result.clone()
+                AuthAsk { id: ask_id, owner: thread.to_owned(), wake: HashMap::new(), result }
+            });
+            if let Some(p) = prompt.filter(|_| provider) {
+                ask.wake.entry(thread.to_owned()).or_insert_with(|| p.hold());
+                return Ok(json!({"awaiting_person":true}));
+            }
+            ask.result.clone()
         };
+        drop(publishing);
         let tok = result.wait_for(Option::is_some).await.map_err(|_| "Sign-in interrupted")?
             .clone().unwrap()?;
         Ok(json!({"authorization":format!("Bearer {tok}")}))
     }
 
-    async fn run_auth_ask(&self, thread: &str, s: &Server, ask_id: &str, generation: u64) -> Result<String, String> {
+    async fn run_auth_ask(&self, thread: &str, s: &Server, ask_id: &str, generation: u64, publishing: Option<tokio::sync::OwnedMutexGuard<()>>) -> Result<String, String> {
         let title = s.title();
         self.hub.commit(&json!({
             "$":"AskOpened", "id":ask_id, "thread":thread, "kind":"input",
@@ -287,7 +319,8 @@ impl Mcpx {
             "detail":format!("Sign in to {title} to continue this tool call."),
             "options":format!("Sign in to {title}\nCancel"), "at":now_s(),
         })).await.map_err(|e| e.to_string())?;
-        let outcome = self.oauth.wait_since(&s.id, std::time::Duration::from_secs(300), generation).await;
+        drop(publishing);
+        let outcome = self.oauth.wait_since(&s.id, generation).await;
         let answer = if outcome.is_ok() { format!("Signed in to {title}") } else { "Cancelled".into() };
         let now = now_s();
         let _ = self.hub.commit(&json!({"$":"AskClosed","id":ask_id,"answer":answer,"at":now})).await;

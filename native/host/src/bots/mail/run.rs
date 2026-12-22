@@ -350,7 +350,7 @@ impl Bots {
             let m = self.hub.model().await;
             ended.into_iter().filter(|th| m.threads.get(th).map_or(true, |t| t.turn != "running")).collect()
         };
-        for th in idle_ended { self.inbox.stop(&th).await }
+        for th in idle_ended { self.inbox.retire(&th).await }
     }
     /// Follows the log for `after_steps`. The start's fold owes nothing: what it folded is dropped first.
     pub fn start_after(self: &Arc<Self>) {

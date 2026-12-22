@@ -16,7 +16,6 @@ pub const MAX_WAITERS: usize = 16;
 pub const KEEP_RUNS: usize = 20;
 pub const INPUT_QUEUE: usize = 64;
 pub const MAX_PAGES: usize = 1024;
-const PAUSE_WAIT_MS: u64 = 24 * 3600 * 1000;
 
 pub(crate) struct RunRec { bot: String, slug: String, pub(crate) state: Run }
 #[derive(Default)]
@@ -40,7 +39,6 @@ pub struct Driver {
     #[cfg(test)]
     pub(crate) sync_chunks: std::sync::atomic::AtomicUsize,
     pub(crate) waiters: Waiters,
-    pub(crate) pause_ms: std::sync::atomic::AtomicU64,
     queues: std::sync::Mutex<HashMap<String, mpsc::Sender<Input>>>,
     wake: std::sync::Mutex<Option<Wake>>,
 }
@@ -61,7 +59,6 @@ pub fn start(hub: &Arc<Hub>, br: Arc<Browser>) {
         #[cfg(test)]
         sync_chunks: std::sync::atomic::AtomicUsize::new(0),
         waiters: Default::default(),
-        pause_ms: std::sync::atomic::AtomicU64::new(PAUSE_WAIT_MS),
         queues: Default::default(),
         wake: Default::default(),
     });
@@ -499,6 +496,9 @@ impl Driver {
     }
 
     // ---- the pause answer (the agents lane calls this when the ask is answered) ----
+    pub(crate) fn cancel_pauses(&self, thread: Option<&str>) {
+        self.waiters.lock().unwrap().retain(|_, (th, _)| thread.is_some_and(|t| t != th));
+    }
     pub async fn answered(&self, ask: &str, answer: &str) -> bool {
         let w = self.waiters.lock().unwrap().remove(ask); match w { Some((_, tx)) => { let _ = tx.send(answer.to_string()); true } None => false }
     }
@@ -578,6 +578,10 @@ impl Driver {
         let (n, kind, risky) = (a.get("n").and_then(Value::as_u64).unwrap_or(now), if s(a, "kind").is_empty() { "stuck" } else { s(a, "kind") }, a.get("risky").and_then(Value::as_bool).unwrap_or(false));
         let question: String = s(a, "question").chars().take(300).collect(); let dir = self.run_dir(bot, run); let _ = std::fs::create_dir_all(&dir);
         self.br.ask(bot, "screenshot", &json!({"path": dir.join(teach::pause_file(n)).to_string_lossy(), "fullPage": false})).await;
+        let publishing = match crate::agents::mcp::publishing().await {
+            Ok(guard) => guard,
+            Err(e) => return (false, json!({"error":e})),
+        };
         let ask = format!("q{now}-{}", self.hub.store.len()); let (tx, rx) = oneshot::channel();
         // parked: at most MAX_WAITERS per thread; the guard takes it out again however this future ends (an agent stopped, its connection gone)
         { let mut w = self.waiters.lock().unwrap(); if w.values().filter(|(t, _)| t == thread).count() >= MAX_WAITERS { return (false, json!({"error":"too many questions are waiting for the person"})) } w.insert(ask.clone(), (thread.to_string(), tx)); }
@@ -588,14 +592,10 @@ impl Driver {
         let slug = teach::run_slug(run);
         if self.hub.commit_many(&[json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"browser","tool":"task_pause","detail":teach::pause_detail(bot, run, &slug, n, kind, &question, risky),"options":teach::pause_options(risky),"at":now}),
             json!({"$":"PendingChanged","thread":thread,"count":pend,"at":now})]).await.is_err() { return (false, json!({"error":"could not ask the person"})) }
-        let answer = match tokio::time::timeout(std::time::Duration::from_millis(self.pause_ms.load(std::sync::atomic::Ordering::Relaxed)), rx).await {
-            Ok(Ok(x)) => x,
-            _ => { // nobody answered: the ask is closed so it does not stay open for an answer nobody hears
-                let pend = self.hub.model().await.threads.get(thread).map_or(0, |t| t.pending).saturating_sub(1);
-                let _ = self.hub.commit_many(&[json!({"$":"AskClosed","id":ask,"answer":"","at":now_s()}), json!({"$":"PendingChanged","thread":thread,"count":pend,"at":now_s()})]).await;
-                return (false, json!({"error":"nobody answered the question"}))
-            }
-        };
+        drop(publishing);
+        crate::agents::mcp::waiting_for_person(&ask);
+        let Ok(answer) = rx.await else { return (false, json!({"error":"Task cancelled"})) };
+        if answer.is_empty() || answer == "stop" { crate::agents::mcp::dismissed() }
         { let mut g = self.st.lock().await; if let Some(r) = g.runs.get_mut(run) { r.state = task::step(&r.state, &In::Answer(answer.clone())); } }
         self.back(bot).await;
         (true, Value::String(teach::pause_reply(&answer)))

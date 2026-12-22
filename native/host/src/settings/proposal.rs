@@ -1,10 +1,9 @@
 //! Settings propose / approve: an agent proposes one setting or several from a closed allowlist (`SPECS`: appearance, notifications
 //! and quiet hours, default model, CAD viewer, KiCad Code Mode, attachments, update channel, provider fallback; never a credential, account, path or port); the
 //! person reviews each as current → proposed with its reason and accepts all, some or none. Labels and pages are Settings' own words (a test keeps them so). The tool never applies anything. The proposal is
-//! stored in an ask (tool `settings_proposal`) with the value of each setting it was made against and an expiry; a write to any of its settings,
-//! or the clock, makes it stale (docs/settings-proposals.md).
+//! stored in an ask (tool `settings_proposal`) with the value of each setting it was made against. A write to a proposed setting makes the proposal stale.
 //!
-//! The ask's options are `{v:2, reason, expires, items:[{key, old, new, reason}]}`; a 0.16 `{old_on, old_chain, new_on, new_chain, expires}`
+//! The ask's options are `{v:2, reason, items:[{key, old, new, reason}]}`; a 0.16 `{old_on, old_chain, new_on, new_chain, expires}`
 //! record reads as the two fallback items. Answers: `accept` (every item), `accept:<key>,<key>` (those), `decline`.
 use super::fallback;
 use crate::agents::mcp::kicad_code;
@@ -13,7 +12,6 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 
 pub const TOOL: &str = "settings_proposal";
-pub const TTL: u64 = 600;
 /// The most settings one proposal names.
 pub const MAX_ITEMS: usize = 24;
 /// A reason is a sentence or two, never a document.
@@ -100,7 +98,7 @@ fn clean_reason(r: &str) -> String { r.chars().filter(|c| !c.is_control() || *c 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item { pub key: String, pub old: String, pub new: String, pub reason: String }
 #[derive(Clone, Debug, PartialEq)]
-pub struct Proposal { pub reason: String, pub expires: u64, pub items: Vec<Item> }
+pub struct Proposal { pub reason: String, pub items: Vec<Item> }
 
 impl Proposal {
     /// Every item names an allowlisted key once, changes it, and proposes a value it may take (a default model is checked against the
@@ -118,27 +116,26 @@ impl Proposal {
         if let Some(on) = self.items.iter().find(|i| i.key == "fallback.on") { if on.new == "on" && after("fallback.chain", "x").is_empty() { return false } }
         true
     }
-    /// Still current for `keys`: not expired, and each of those settings is as it was (`now_of`: a key's effective value now).
-    pub fn current_for(&self, keys: &[&str], now: u64, now_of: &dyn Fn(&str) -> String) -> bool {
-        now < self.expires && self.items.iter().filter(|i| keys.contains(&i.key.as_str())).all(|i| now_of(&i.key) == i.old)
+    /// Still current for `keys`: each of those settings is as it was (`now_of`: a key's effective value now).
+    pub fn current_for(&self, keys: &[&str], now_of: &dyn Fn(&str) -> String) -> bool {
+        self.items.iter().filter(|i| keys.contains(&i.key.as_str())).all(|i| now_of(&i.key) == i.old)
     }
     pub fn keys(&self) -> Vec<&str> { self.items.iter().map(|i| i.key.as_str()).collect() }
     /// The stored record (no free-form field except the reasons, bounded and stripped of control characters).
     pub fn json(&self) -> Value {
-        json!({"v": 2, "reason": self.reason, "expires": self.expires, "items": self.items.iter().map(|i| json!({"key": i.key, "old": i.old, "new": i.new, "reason": i.reason})).collect::<Vec<_>>()})
+        json!({"v": 2, "reason": self.reason, "items": self.items.iter().map(|i| json!({"key": i.key, "old": i.old, "new": i.new, "reason": i.reason})).collect::<Vec<_>>()})
     }
     pub fn from(o: &Value) -> Proposal {
         let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        let expires = o.get("expires").and_then(Value::as_u64).unwrap_or(0);
         if o["v"] == 2 {
             let items = o["items"].as_array().into_iter().flatten().take(MAX_ITEMS).map(|i| Item { key: s(i, "key"), old: s(i, "old"), new: s(i, "new"), reason: s(i, "reason") }).collect();
-            return Proposal { reason: s(o, "reason"), expires, items };
+            return Proposal { reason: s(o, "reason"), items };
         }
         // a 0.16 fallback record: its changed settings, as items
         let mut items = vec![];
         if s(o, "old_on") != s(o, "new_on") { items.push(Item { key: "fallback.on".into(), old: s(o, "old_on"), new: s(o, "new_on"), reason: String::new() }) }
         if s(o, "old_chain") != s(o, "new_chain") { items.push(Item { key: "fallback.chain".into(), old: s(o, "old_chain"), new: s(o, "new_chain"), reason: String::new() }) }
-        Proposal { reason: String::new(), expires, items }
+        Proposal { reason: String::new(), items }
     }
     /// What the person reads where there is no dialog (the phones, the plain card).
     pub fn detail(&self) -> String {
@@ -149,14 +146,14 @@ impl Proposal {
             let old = shown(&i.key, &i.old); let old = if old.is_empty() { "not set".to_string() } else { old };
             out.push(format!("{label}: {old} → {}{}", shown(&i.key, &i.new), if i.reason.is_empty() { String::new() } else { format!(" ({})", i.reason) }));
         }
-        out.push(format!("Expires at Unix time {}. Nothing is applied until you accept; you can accept some and leave the rest.", self.expires));
+        out.push("Nothing is applied until you accept. You can accept some and leave the rest.".into());
         out.join("\n")
     }
     /// The card's `proposal` (the dialog's contract, gpui screens/proposal_modal.rs): every text as the person reads it. `now_of`: each key's
     /// effective value now; `stale` once any of them moved.
     pub fn card(&self, from: &str, now_of: &dyn Fn(&str) -> String) -> Value {
         let stale = self.items.iter().any(|i| now_of(&i.key) != i.old);
-        json!({"reason": self.reason, "from": from, "expires": self.expires, "stale": stale, "items": self.items.iter().map(|i| {
+        json!({"reason": self.reason, "from": from, "stale": stale, "items": self.items.iter().map(|i| {
             let s = spec(&i.key);
             json!({"key": i.key, "label": s.map_or(i.key.as_str(), |s| s.label), "page": s.map_or("", |s| s.page), "current": shown(&i.key, &i.old), "proposed": shown(&i.key, &i.new), "reason": i.reason})
         }).collect::<Vec<_>>()})
@@ -221,7 +218,7 @@ pub async fn tool_propose(ag: &Arc<crate::agents::Agents>, thread: &str, models:
     let hub = &ag.hub;
     let vals = now_values(hub).await; let get = lookup(&vals);
     let items = match requested(a, &get) { Ok(i) => i, Err(e) => return (false, json!({"error": format!("{e} No proposal was stored.")})) };
-    let p = Proposal { reason: clean_reason(a.get("reason").and_then(Value::as_str).unwrap_or("")), expires: now + TTL, items };
+    let p = Proposal { reason: clean_reason(a.get("reason").and_then(Value::as_str).unwrap_or("")), items };
     if !p.valid(models, &get("agent.provider")) { return (false, json!({"error":"A proposed value is not one that setting can take (settings_inspect says which), or the model catalog is unavailable; no proposal was stored."})) }
     let ev = json!({"$":"AskOpened","id":ask_id,"thread":thread,"kind":"approval","tool":TOOL,"detail":p.detail(),"options":p.json().to_string(),"at":now});
     let pend = ag.pending_ev(thread, 1, "", now).await;
@@ -255,7 +252,7 @@ pub fn chosen<'a>(answer: &'a str, p: &'a Proposal) -> Option<Vec<&'a str>> {
 pub fn answer_ok(answer: &str) -> bool { matches!(answer, "accept" | "session" | "decline" | "deny") || answer.strip_prefix("accept:").is_some_and(|l| !l.is_empty() && l.len() <= 2000) }
 
 /// The person answers a settings proposal (Settings.answer): the events to write and the error to reply with, if any. `now_of`: each key's
-/// effective value now. Accepting a key the proposal does not name, or one that moved, or after it expired, applies nothing.
+/// effective value now. Accepting a key the proposal does not name, or one that moved, applies nothing.
 pub fn answer_events(answer: &str, ask: &str, thread: &str, options: &str, now: u64, now_of: &dyn Fn(&str) -> String, caps: &Value) -> (Vec<Value>, Option<String>) {
     let act = |text: &str| json!({"$":"ActivityLogged","thread":thread,"act":format!("settings:{ask}"),"tone":"info","kind":"settings","summary":text,"at":now});
     let closed = |why: &str| json!({"$":"AskClosed","id":ask,"answer":why,"at":now});
@@ -265,12 +262,12 @@ pub fn answer_events(answer: &str, ask: &str, thread: &str, options: &str, now: 
     if keys.is_empty() || keys.iter().any(|k| !named.contains(k) || spec(k).is_none()) {
         return (vec![], Some("Accept names only settings of this proposal.".into())) // the ask stays open: the person can still answer it
     }
-    if !p.current_for(&keys, now, now_of) {
-        let why = "Settings proposal expired or the settings changed; request a new proposal.";
-        return (vec![closed("stale"), act("Settings proposal expired or the settings changed; no change was applied.")], Some(why.into()))
+    if !p.current_for(&keys, now_of) {
+        let why = "The settings changed. Request a new proposal.";
+        return (vec![closed("stale"), act("The settings changed. No change was applied.")], Some(why.into()))
     }
     // what is chosen must stand on its own: a model without the provider it was proposed with, or failover on without its order, is refused
-    let part = Proposal { reason: String::new(), expires: p.expires, items: p.items.iter().filter(|i| keys.contains(&i.key.as_str())).cloned().collect() };
+    let part = Proposal { reason: String::new(), items: p.items.iter().filter(|i| keys.contains(&i.key.as_str())).cloned().collect() };
     if let (Some(m), None) = (part.items.iter().find(|i| i.key == "agent.model"), part.items.iter().find(|i| i.key == "agent.provider")) {
         if let Some(pv) = p.items.iter().find(|i| i.key == "agent.provider") {
             if !(spec("agent.model").unwrap().check)(&m.new, &Ctx { caps, provider: &now_of("agent.provider") }) {
@@ -317,7 +314,7 @@ mod tests {
     use super::*;
     fn caps() -> Value { json!({"claude":["opus","sonnet"],"codex":["gpt-6"]}) }
     fn it(k: &str, old: &str, new: &str) -> Item { Item { key: k.into(), old: old.into(), new: new.into(), reason: String::new() } }
-    fn prop(items: Vec<Item>) -> Proposal { Proposal { reason: "Late nights".into(), expires: 700, items } }
+    fn prop(items: Vec<Item>) -> Proposal { Proposal { reason: "Late nights".into(), items } }
     fn vals<'a>(kv: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> String + 'a { move |k: &str| kv.iter().find(|(x, _)| *x == k).map(|(_, v)| v.to_string()).unwrap_or_else(|| effective_of(k, None)) }
     fn sets(ev: &[Value]) -> Vec<(&str, &str)> { ev.iter().filter(|e| e["$"] == "SettingSet").map(|e| (e["key"].as_str().unwrap(), e["value"].as_str().unwrap())).collect() }
 
@@ -395,13 +392,13 @@ mod tests {
     #[test] fn the_record_round_trips_and_a_016_record_reads_as_items() {
         let p = prop(vec![it("ui.theme", "dark", "light"), it("notify.all", "off", "on")]); assert_eq!(Proposal::from(&p.json()), p);
         let old = Proposal::from(&json!({"old_on":"off","old_chain":"","new_on":"on","new_chain":"claude/opus","expires":9}));
-        assert_eq!(old.items, vec![it("fallback.on", "off", "on"), it("fallback.chain", "", "claude/opus")]); assert_eq!(old.expires, 9);
+        assert_eq!(old.items, vec![it("fallback.on", "off", "on"), it("fallback.chain", "", "claude/opus")]); assert!(old.json().get("expires").is_none());
         assert!(p.detail().starts_with("Suggested settings (2)\nLate nights\nHub default theme: Dark → Light\nEverything: Off → On"), "{}", p.detail());
     }
     #[test] fn the_card_is_the_dialogs_contract_and_says_stale_once_a_setting_moved() {
         let p = prop(vec![it("ui.theme", "dark", "light"), it("notify.quiet", "off", "22:00-07:00")]);
         let c = p.card("Bub", &vals(&[("ui.theme", "dark")]));
-        assert_eq!(c["stale"], false); assert_eq!(c["from"], "Bub"); assert_eq!(c["expires"], 700);
+        assert_eq!(c["stale"], false); assert_eq!(c["from"], "Bub"); assert!(c.get("expires").is_none());
         assert_eq!(c["items"][1], json!({"key":"notify.quiet","label":"Quiet hours","page":"Notifications","current":"Off","proposed":"22:00–07:00","reason":""}));
         assert_eq!(p.card("", &vals(&[("ui.theme", "light")]))["stale"], true);
         assert!(card_of("not json", "", &|_| None).is_none());
@@ -424,12 +421,11 @@ mod tests {
         for a in ["accept:agent.model", "accept:ui.theme,secret.x", "accept:"] { let (ev, err) = answer_events(a, "s1", "t1", &o, 100, &vals(&[]), &caps()); assert!(ev.is_empty() && err.is_some(), "{a}") }
         assert!(answer_ok("accept:ui.theme,notify.all") && answer_ok("decline") && !answer_ok("accept:") && !answer_ok("maybe"));
     }
-    #[test] fn a_stale_or_expired_acceptance_applies_nothing_and_says_so() {
+    #[test] fn a_stale_acceptance_applies_nothing_and_says_so() {
         let o = prop(vec![it("ui.theme", "dark", "light"), it("notify.all", "off", "on")]).json().to_string();
-        for (now, cur) in [(700u64, vec![]), (100, vec![("ui.theme", "light")])] {
-            let (ev, err) = answer_events("accept", "s1", "t1", &o, now, &vals(&cur), &caps()); assert_eq!(err.as_deref(), Some("Settings proposal expired or the settings changed; request a new proposal."));
-            assert!(sets(&ev).is_empty() && ev[0]["answer"] == "stale");
-        }
+        let (ev, err) = answer_events("accept", "s1", "t1", &o, 100, &vals(&[("ui.theme", "light")]), &caps());
+        assert_eq!(err.as_deref(), Some("The settings changed. Request a new proposal."));
+        assert!(sets(&ev).is_empty() && ev[0]["answer"] == "stale");
         // only the chosen settings must be as they were
         let (ev, err) = answer_events("accept:notify.all", "s1", "t1", &o, 100, &vals(&[("ui.theme", "light")]), &caps()); assert!(err.is_none()); assert_eq!(sets(&ev), [("notify.all", "on")]);
     }
@@ -453,7 +449,13 @@ mod tests {
         let both = vec![json!({"$":"SettingSet","key":"ui.theme","value":"light","at":1}), json!({"$":"AskClosed","id":"a","answer":"accept","at":1})];
         assert!(invalidate(&both, &open, 5).is_empty(), "an ask closed in the same batch keeps its decision");
     }
-    #[test] fn settings_proposal_deadline_exclusive() { assert!(!prop(vec![it("ui.theme", "dark", "light")]).current_for(&["ui.theme"], 700, &vals(&[]))); }
+    #[test] fn unchanged_proposals_remain_answerable_even_with_a_legacy_expiry() {
+        let mut o = prop(vec![it("ui.theme", "dark", "light")]).json();
+        o["expires"] = json!(700);
+        let (ev, err) = answer_events("accept", "s1", "t1", &o.to_string(), 9_000_000, &vals(&[]), &caps());
+        assert!(err.is_none());
+        assert_eq!(sets(&ev), [("ui.theme", "light")]);
+    }
     #[test] fn closing_asks_counts_what_stays_open_per_thread() {
         let open = vec![("a".to_string(), "t1".to_string()), ("b".to_string(), "t1".to_string()), ("c".to_string(), "t2".to_string()), ("d".to_string(), "t3".to_string())];
         let batch = vec![json!({"$":"AskClosed","id":"a","answer":"accept","at":1}), json!({"$":"AskClosed","id":"c","answer":"stale","at":1})];

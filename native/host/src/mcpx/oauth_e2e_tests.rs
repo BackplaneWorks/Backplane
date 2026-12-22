@@ -430,7 +430,7 @@ async fn e2e_negative_paths_static_client_fallback_discovery_and_wait_retry() {
     // 5. Blocked request waits on wait_for_auth, then wakes up with fresh token as soon as OAuth finishes!
     let (_aid3, auth_url3) = mgr.start_auth("nordic", "Nordic", &srv.mcp_url(), Some(&static_cfg), CallbackMode::Hub { origin: "http://127.0.0.1:3790".into() }).await.unwrap();
     let mgr_wait = mgr.clone();
-    let waiter = tokio::spawn(async move { mgr_wait.wait_for_auth("nordic", Duration::from_secs(10)).await });
+    let waiter = tokio::spawn(async move { mgr_wait.wait_for_auth("nordic").await });
     tokio::time::sleep(Duration::from_millis(80)).await;
     let (_r3, q3) = srv.approve_auth_url(&auth_url3);
     let ok_reply = mgr.handle_callback_query(&q3).await;
@@ -494,7 +494,7 @@ async fn e2e_security_hardening_cancel_dcr_reuse_and_wrapper_401_retry() {
     mgr.disconnect("esp3").await;
     let mgr_cancel = mgr.clone();
     let t0 = std::time::Instant::now();
-    let waiter = tokio::spawn(async move { mgr_cancel.wait_for_auth("esp3", Duration::from_secs(60)).await });
+    let waiter = tokio::spawn(async move { mgr_cancel.wait_for_auth("esp3").await });
     tokio::time::sleep(Duration::from_millis(40)).await;
     mgr.cancel("esp3");
     let res = waiter.await.unwrap();
@@ -544,7 +544,7 @@ impl std::io::Write for BufWriter {
 }
 
 /// Bridge the wrapper's loopback RPC to an isolated service (no global agents or real CLIs).
-async fn wrapper_hub(m: Arc<super::svc::Mcpx>) -> String {
+async fn wrapper_hub(m: Arc<super::svc::Mcpx>, live: bool) -> String {
     use tokio::io::{AsyncBufReadExt, BufReader};
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/mcp", listener.local_addr().unwrap());
@@ -568,7 +568,7 @@ async fn wrapper_hub(m: Arc<super::svc::Mcpx>) -> String {
                 let rpc: Value = serde_json::from_slice(&body).unwrap();
                 let result = match rpc["method"].as_str() {
                     Some("backplane/mcp_auth_refresh") => tokio::time::timeout(
-                        Duration::from_secs(10), m.auth_for_agent(&thread, &rpc["params"]),
+                        Duration::from_secs(10), m.auth_for_call(&thread, &rpc["params"], live),
                     ).await.unwrap().unwrap(),
                     Some("backplane/mcp_used") => json!({}),
                     _ => panic!("unexpected RPC: {}", rpc["method"]),
@@ -614,10 +614,10 @@ async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() 
         }
         Ok(())
     }).await.unwrap();
-    let endpoint = wrapper_hub(m.clone()).await;
+    let endpoint = wrapper_hub(m.clone(), false).await;
     // Basic auth failures aren't invitations to start OAuth.
     let basic = json!({"id":"docs","method":"tools/call","www_authenticate":"Basic realm=docs"});
-    assert!(tokio::time::timeout(Duration::from_secs(1), m.auth_for_agent("worker", &basic)).await.unwrap().is_err());
+    assert!(tokio::time::timeout(Duration::from_secs(1), m.auth_for_call("worker", &basic, false)).await.unwrap().is_err());
     assert!(m.info().await["servers"][0]["oauth"].is_null());
     for method in ["initialize", "tools/list", "resources/list", "prompts/list", "ping"] {
         let probe = wrapper(srv.mcp_url(), endpoint.clone(), method);
@@ -642,7 +642,7 @@ async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() 
     }).await.unwrap();
     // Poll each follower into the shared wait before completing the browser flow.
     let params = json!({"id":"docs","method":"tools/call"});
-    let second = m.auth_for_agent("other-worker", &params);
+    let second = m.auth_for_call("other-worker", &params, false);
     tokio::pin!(second);
     assert!(second.as_mut().now_or_never().is_none());
     assert_eq!(asks(&hub, "AskOpened").len(), 1);
@@ -669,17 +669,17 @@ async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() 
     assert!(m.test("docs").await.unwrap().error.contains("503"));
     srv.state.lock().unwrap().refresh_unavailable = false;
     let p = json!({"id":"docs","method":"tools/list","bearer_hash":goauth::challenge(&old)});
-    let refreshed = m.auth_for_agent("worker", &p).await.unwrap();
+    let refreshed = m.auth_for_call("worker", &p, false).await.unwrap();
     assert_eq!(refreshed["refreshed"], true);
     assert!(refreshed["authorization"].as_str().unwrap().starts_with("Bearer at_rotated_tok_"));
-    assert_eq!(m.auth_for_agent("stale-wrapper", &p).await.unwrap(), refreshed);
+    assert_eq!(m.auth_for_call("stale-wrapper", &p, false).await.unwrap(), refreshed);
     assert_eq!(asks(&hub, "AskOpened").len(), 1);
 
     // A cancelled attempt wakes every caller and leaves the next invocation free to ask.
     for method in ["resources/read", "prompts/get"] {
         let p = json!({"id":"stream","method":method});
-        let mut a = Box::pin(m.auth_for_agent("a", &p));
-        let mut b = Box::pin(m.auth_for_agent("b", &p));
+        let mut a = Box::pin(m.auth_for_call("a", &p, false));
+        let mut b = Box::pin(m.auth_for_call("b", &p, false));
         assert!(a.as_mut().now_or_never().is_none());
         assert!(b.as_mut().now_or_never().is_none());
         m.oauth.cancel("stream");
@@ -688,4 +688,45 @@ async fn mcp_oauth_discovery_is_silent_and_concurrent_calls_share_one_sign_in() 
     }
     assert_eq!(asks(&hub, "AskOpened").len(), 3);
     assert_eq!(asks(&hub, "AskClosed").len(), 3);
+}
+
+#[tokio::test]
+async fn provider_wrapper_returns_before_login_and_the_card_waits_for_cancellation() {
+    let _lock = vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let srv = MockOAuthMcpServer::start(true).await;
+    let (home, hub, _) = test_hub_and_oauth("mcp-oauth-pending").await;
+    let cli = crate::agents::proc::Cli::standin(&home);
+    let ag = crate::agents::Agents::start_with(hub.clone(), cli).await.unwrap();
+    let m = super::svc::service(&hub, Arc::downgrade(&ag), home.to_path_buf());
+    m.change(|list| {
+        list.servers.push(super::model::Server {
+            id: "docs".into(), url: srv.mcp_url(), enabled: true, transport: "http".into(), ..Default::default()
+        });
+        Ok(())
+    }).await.unwrap();
+    let endpoint = wrapper_hub(m.clone(), true).await;
+    let call = wrapper(srv.mcp_url(), endpoint, "tools/call");
+    let reply = tokio::time::timeout(Duration::from_secs(5), call).await.unwrap().unwrap();
+    assert_eq!(reply["id"], 7);
+    assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("sign-in"), "{reply}");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while asks(&hub, "AskOpened").is_empty() { tokio::time::sleep(Duration::from_millis(5)).await }
+    }).await.unwrap();
+    let open = asks(&hub, "AskOpened");
+    assert_eq!(open.len(), 1);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(86401)).await;
+    tokio::task::yield_now().await;
+    tokio::time::resume();
+    assert!(asks(&hub, "AskClosed").is_empty());
+    let owner = open[0]["thread"].as_str().unwrap();
+    assert!(ag.pending_result(owner));
+    m.dismiss_auth_ask("docs", open[0]["id"].as_str().unwrap()).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while asks(&hub, "AskClosed").is_empty() { tokio::time::sleep(Duration::from_millis(5)).await }
+    }).await.unwrap();
+    assert_eq!(asks(&hub, "AskClosed")[0]["id"], open[0]["id"]);
+    assert!(!ag.pending_result(owner));
+    assert!(asks(&hub, "TurnChanged").is_empty());
+    ag.shutdown();
 }

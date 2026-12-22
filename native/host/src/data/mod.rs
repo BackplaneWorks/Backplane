@@ -119,29 +119,37 @@ pub fn cbor_plain(v: &Value, out: &mut Vec<u8>) {
 fn pack(v: &Value, json_mode: bool) -> Message { if json_mode { Message::Text(v.to_string().into()) } else { let mut o = Vec::new(); cbor_plain(v, &mut o); Message::Binary(o.into()) } }
 
 // ---- reading ----
-/// Open asks per thread: one pass over the log's tail (an ask is open from its AskOpened until its AskClosed).
 /// Every ask still open, for the badge (push).
 pub fn open_ask_total(hub: &Hub) -> u64 { open_ask_counts(hub).values().sum() }
-/// The asks still open of a log's last ASK_SCAN lines, kept between calls: each call reads only the lines logged since the last one (the lists and the badge asked
-/// for it on every `projects.list`/`threads.list`, each time a pass over 4,000 lines of the log). An ask counts exactly as a pass over that tail would count it:
-/// opened inside the tail and not closed since. One index per log (tests run several hubs in one process); a log that got shorter is read afresh.
-struct AskIndex { upto: usize, open: HashMap<String, (String, usize)> }
-static ASKS: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, AskIndex>>> = std::sync::LazyLock::new(Default::default);
-/// The open asks of the tail: (ask, thread, the log line it opened at, 0-based), oldest first.
+/// One index per live log. Only a close removes a pending card. Replay streams
+/// bounded batches on first use and reads only the newly committed lines thereafter.
+#[derive(Default)]
+pub(crate) struct AskIndex {
+    upto: usize,
+    open: HashMap<String, (String, usize)>,
+}
+/// (ask, thread, zero-based opening line), oldest first.
 pub(crate) fn open_ask_index(hub: &Hub) -> Vec<(String, String, usize)> {
-    let n = hub.store.len(); let floor = n.saturating_sub(ASK_SCAN);
-    let mut all = ASKS.lock().unwrap();
-    let ix = all.entry(hub.store.path().to_path_buf()).or_insert(AskIndex { upto: floor, open: HashMap::new() });
-    if ix.upto > n { *ix = AskIndex { upto: floor, open: HashMap::new() } }
-    let from = ix.upto.max(floor);
-    if from < n {
-        let Ok(lines) = hub.store.range(from, n) else { return vec![] };
-        for (i, l) in lines.iter().enumerate() { if !l.contains("\"Ask") { continue } let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
-            match s(&e, "$") { "AskOpened" => { ix.open.insert(s(&e, "id").into(), (s(&e, "thread").into(), from + i)); } "AskClosed" => { ix.open.remove(s(&e, "id")); } _ => {} } }
-        ix.upto = n;
+    let mut ix = hub.ask_index.lock().unwrap();
+    let n = hub.store.len();
+    if ix.upto > n { *ix = AskIndex::default(); }
+    if ix.upto < n {
+        let _ = hub.store.replay(ix.upto, n, |from, lines| {
+            for (i, l) in lines.iter().enumerate() {
+                if !l.contains("\"Ask") { continue }
+                let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
+                match s(&e, "$") {
+                    "AskOpened" => { ix.open.insert(s(&e, "id").into(), (s(&e, "thread").into(), from + i)); }
+                    "AskClosed" => { ix.open.remove(s(&e, "id")); }
+                    _ => {}
+                }
+            }
+            ix.upto = from + lines.len();
+        });
     }
-    ix.open.retain(|_, (_, at)| *at >= floor); // fell out of the tail: a pass over it would not see it opened
-    let mut v: Vec<(String, String, usize)> = ix.open.iter().map(|(a, (t, at))| (a.clone(), t.clone(), *at)).collect(); v.sort_by_key(|x| x.2); v
+    let mut v: Vec<_> = ix.open.iter().map(|(a, (t, at))| (a.clone(), t.clone(), *at)).collect();
+    v.sort_by_key(|x| x.2);
+    v
 }
 /// The thread of an ask still open.
 pub fn ask_thread(hub: &Hub, ask: &str) -> Option<String> { open_ask_index(hub).into_iter().find(|(a, ..)| a == ask).map(|(_, t, _)| t) }
@@ -157,7 +165,7 @@ pub(crate) fn quick_approval(hub: &Hub, thread:&str, id:&str) -> Option<String> 
     let text=format!("{tool}: {detail}");
     (text.chars().count()<=64 && !text.chars().any(char::is_control)).then_some(text)
 }
-/// Whether `thread` currently has any open ask in the tail.
+/// Whether `thread` currently has any open ask.
 pub fn thread_has_open_ask(hub: &Hub, thread: &str) -> bool { open_ask_index(hub).into_iter().any(|(_, t, _)| t == thread) }
 pub(crate) fn open_ask_counts(hub: &Hub) -> HashMap<String, u64> {
     let mut m = HashMap::new();
@@ -632,7 +640,7 @@ async fn ask_entry_for(hub: &Hub, e: &Value, answered: Option<&str>) -> Value {
     }
     entry
 }
-/// The thread's asks still open, from the log's tail (the kept index: only their own lines are read).
+/// The thread's asks still open (the kept index: only their own lines are read).
 #[cfg(test)]
 fn open_asks(hub: &Hub, thread: &str) -> Vec<Value> {
     open_ask_index(hub).into_iter().filter(|(_, t, _)| t == thread).filter_map(|(_, _, at)| hub.store.get(at).ok()).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).map(|e| ask_entry(&e, None)).collect()
@@ -643,11 +651,19 @@ async fn open_asks_for(hub: &Hub, thread: &str) -> Vec<Value> {
     for e in raw { out.push(ask_entry_for(hub, &e, None).await); }
     out
 }
-/// The AskOpened line for `id`, from the log's tail (an AskClosed names only the ask).
+/// A close names only the ask. Its opening line may be arbitrarily far back.
 fn ask_opened(hub: &Hub, id: &str) -> Option<Value> {
-    let n = hub.store.len();
-    let lines = hub.store.range(n.saturating_sub(ASK_SCAN), n).ok()?;
-    lines.iter().rev().filter(|l| l.contains("\"AskOpened\"") && l.contains(id)).filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|e| s(e, "id") == id)
+    let mut end = hub.store.len();
+    while end > 0 {
+        let from = end.saturating_sub(ASK_SCAN);
+        let lines = hub.store.range(from, end).ok()?;
+        if let Some(e) = lines.iter().rev().filter(|l| l.contains("\"AskOpened\"") && l.contains(id))
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|e| s(e, "id") == id) {
+            return Some(e)
+        }
+        end = from;
+    }
+    None
 }
 fn far_entries(f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value, bot: bool) -> Result<Value, Value> {
     let before: u64 = s(p, "before").parse().unwrap_or(0);

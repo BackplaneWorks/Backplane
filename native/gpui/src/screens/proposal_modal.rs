@@ -2,7 +2,7 @@
 //! may be named; never a credential); the person reads each as current → proposed with its reason, unticks what they do not want, and accepts
 //! the rest or declines the lot. Nothing is applied here: a press sends the ask's answer and the hub applies what is still current.
 //!
-//! The hub's ask carries `proposal: {reason, from, expires, stale, items: [{key, label, page, current, proposed, reason}]}`, every text already
+//! The hub's ask carries `proposal: {reason, from, stale, items: [{key, label, page, current, proposed, reason}]}`, every text already
 //! as a person reads it. Answers: `<id>|accept` (every item), `<id>|accept:<key>,<key>` (the ticked ones), `<id>|decline`.
 use crate::{i18n::{tf, trs}, string, theme, ui::with_rect, Backplane};
 use gpui::{prelude::*, *};
@@ -20,9 +20,9 @@ pub const MAX_H: f32 = 640.;
 /// One proposed setting: `key` answers for it, the rest is what the person reads.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item { pub key: String, pub label: String, pub page: String, pub current: String, pub proposed: String, pub reason: String }
-/// A proposal as the hub's ask carries it. `stale`: its settings changed or it expired, so it can only be closed.
+/// A proposal as the hub's ask carries it. `stale`: its settings changed, so it can only be closed.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Proposal { pub ask: String, pub reason: String, pub from: String, pub expires: u64, pub stale: bool, pub items: Vec<Item> }
+pub struct Proposal { pub ask: String, pub reason: String, pub from: String, pub stale: bool, pub items: Vec<Item> }
 
 /// A key that can travel in an answer: no separator of the answer's own.
 fn key_ok(k: &str) -> bool { !k.is_empty() && k.len() <= 120 && !k.chars().any(|c| c == ',' || c == '|' || c == ':' || c.is_whitespace() || c.is_control()) }
@@ -40,7 +40,7 @@ pub fn parse(ask: &Value) -> Option<Proposal> {
         Some(Item { key: key.to_string(), label: if label.is_empty() { key.to_string() } else { label }, page: string(i, "page"), current: string(i, "current"), proposed: string(i, "proposed"), reason: string(i, "reason") })
     }).take(MAX_ITEMS).collect();
     if items.is_empty() { return None }
-    Some(Proposal { ask: id.to_string(), reason: string(p, "reason"), from: string(p, "from"), expires: p["expires"].as_u64().unwrap_or(0), stale: p["stale"] == true, items })
+    Some(Proposal { ask: id.to_string(), reason: string(p, "reason"), from: string(p, "from"), stale: p["stale"] == true, items })
 }
 /// The proposal the dialog shows: the first among a thread's asks (the others wait their turn behind it).
 pub fn first(asks: &Value) -> Option<Proposal> { asks.as_array().into_iter().flatten().find_map(parse) }
@@ -79,8 +79,7 @@ pub fn primary_label(p: &Proposal, st: &ModalState) -> String {
     let n = st.selected(p).len();
     if p.items.len() == 1 { trs("Accept") } else if n == p.items.len() { trs("Accept all") } else { tf("gpui.proposal.accept.n", &[("n", n.into())]) }
 }
-/// How long the proposal still stands, in whole minutes rounded up (None once it is over, or when the hub named no expiry).
-pub fn minutes_left(expires: u64, now: u64) -> Option<u64> { if expires == 0 || now >= expires { None } else { Some((expires - now + 59) / 60) } }
+
 
 /// A dismissed proposal remains pending and can be reopened in the thread.
 pub fn visible(app:&Backplane) -> bool {
@@ -133,9 +132,9 @@ fn button(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: Str
     }
 }
 
-/// The dialog over the app, for the first settings proposal among `asks`; None when there is none. `now`: Unix seconds. A press outside does
+/// The dialog over the app, for the first settings proposal among `asks`; None when there is none. A press outside does
 /// nothing: the proposal waits for a decision.
-pub fn view(cx: &mut Context<Backplane>, light: bool, asks: &Value, st: &ModalState, now: u64, focus: &FocusHandle) -> Option<AnyElement> {
+pub fn view(cx: &mut Context<Backplane>, light: bool, asks: &Value, st: &ModalState, focus: &FocusHandle) -> Option<AnyElement> {
     let p = first(asks)?;
     let c = |n: &str| theme::color(light, n);
     let many = p.items.len() > 1;
@@ -161,9 +160,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, asks: &Value, st: &ModalSt
     for (i, it) in p.items.iter().enumerate() { body = body.child(item_el(cx, light, &p, it, i, st.is_on(&p.ask, &it.key), many)); }
     let refused = if p.stale { None } else { st.refused_for(&p.ask) };
     let note = if let Some(err) = refused { err.to_string() } else if p.stale { trs("These settings changed since this was suggested. Ask again for a fresh one.") } else {
-        let left = match minutes_left(p.expires, now) { Some(m) => tf("gpui.proposal.expires", &[("n", m.into())]), None => String::new() };
-        let picked = if many { tf("gpui.proposal.selected", &[("n", n.into()), ("m", p.items.len().into())]) } else { String::new() };
-        [picked, left].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+        if many { tf("gpui.proposal.selected", &[("n", n.into()), ("m", p.items.len().into())]) } else { String::new() }
     };
     let mut foot = div().min_h(crate::scale::tpx(52.)).flex_shrink_0().px_4().flex().flex_wrap().items_center().gap_2().border_t_1().border_color(c("line"))
         .child(div().flex_1().flex_basis(px(128.)).min_w_0().text_size(crate::scale::tpx(11.)).text_color(if refused.is_some() { c("bad") } else { c("dim") }).child(note));
@@ -183,7 +180,7 @@ mod tests {
     fn two() -> Proposal { parse(&ask(json!([{"key": "theme", "label": "Theme", "page": "Appearance", "current": "Light", "proposed": "Dark", "reason": "Easier at night"}, {"key": "quiet.on", "label": "Quiet hours", "current": "", "proposed": "22:00 to 07:00"}]))).unwrap() }
     #[test] fn parses_a_proposal_and_only_a_proposal() {
         let p = two();
-        assert_eq!((p.ask.as_str(), p.reason.as_str(), p.from.as_str(), p.expires, p.stale, p.items.len()), ("s1", "Quieter nights", "Fix the build", 700, false, 2));
+        assert_eq!((p.ask.as_str(), p.reason.as_str(), p.from.as_str(), p.stale, p.items.len()), ("s1", "Quieter nights", "Fix the build", false, 2));
         assert_eq!(p.items[0], Item { key: "theme".into(), label: "Theme".into(), page: "Appearance".into(), current: "Light".into(), proposed: "Dark".into(), reason: "Easier at night".into() });
         assert!(parse(&json!({"id": "a1", "kind": "permission", "detail": "ls"})).is_none(), "another ask is not one");
         assert!(parse(&ask(json!([]))).is_none() && parse(&json!({"proposal": {"items": [{"key": "theme"}]}})).is_none(), "no item, or no id: nothing to answer");
@@ -221,10 +218,6 @@ mod tests {
         assert_eq!(primary_label(&p, &st), "Accept all");
         st.toggle("s1", "theme"); assert_ne!(primary_label(&p, &st), "Accept all", "a part of them: it says how many (gpui.proposal.accept.n)");
         assert_eq!(primary_label(&parse(&ask(json!([{"key": "theme"}]))).unwrap(), &st), "Accept");
-    }
-    #[test] fn minutes_left_round_up_and_end() {
-        assert_eq!(minutes_left(700, 100), Some(10)); assert_eq!(minutes_left(700, 699), Some(1)); assert_eq!(minutes_left(700, 641), Some(1)); assert_eq!(minutes_left(700, 639), Some(2));
-        assert_eq!(minutes_left(700, 700), None); assert_eq!(minutes_left(0, 5), None);
     }
     #[test] fn refusal_tracks_open_ask_and_clears_on_toggle_or_prune() {
         let mut st = ModalState::default();

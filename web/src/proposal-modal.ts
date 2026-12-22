@@ -15,7 +15,6 @@ export interface Proposal {
   askId: string;
   reason: string;
   from: string;
-  expires: number;
   stale: boolean;
   items: ProposalItem[];
 }
@@ -65,7 +64,6 @@ export function parseProposal(ask: RawAskLike | null | undefined): Proposal | nu
     askId: ask.id,
     reason: str(p.reason),
     from: str(p.from),
-    expires: typeof p.expires === "number" && Number.isFinite(p.expires) ? Math.max(0, Math.floor(p.expires)) : 0,
     stale: p.stale === true,
     items,
   };
@@ -142,11 +140,6 @@ export function primaryLabel(p: Proposal, state: ProposalState): string {
   if (p.items.length === 1) return t("gpui.proposal.accept", "Accept");
   if (n === p.items.length) return t("gpui.proposal.accept.all", "Accept all");
   return t("gpui.proposal.accept.n", "Accept {n}", { n });
-}
-
-export function minutesLeft(expires: number, nowSec: number): number | null {
-  if (expires <= 0 || nowSec >= expires) return null;
-  return Math.ceil((expires - nowSec) / 60);
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -336,17 +329,12 @@ export class ProposalModalController {
     const meta = document.createElement("div");
     const refused = p.stale ? null : this.state.refusedFor(p.askId);
     meta.className = "bp-proposal-meta" + (refused ? " is-error" : "");
-    const nowSec = Math.floor(Date.now() / 1000);
     if (refused) {
       meta.textContent = refused;
     } else if (p.stale) {
       meta.textContent = t("gpui.proposal.stale", "These settings changed since this was suggested. Ask again for a fresh one.");
     } else {
-      const m = minutesLeft(p.expires, nowSec);
-      const parts: string[] = [];
-      if (many) parts.push(t("gpui.proposal.selected", "{n} of {m} selected", { n: this.state.selected(p).length, m: p.items.length }));
-      if (m !== null) parts.push(t("gpui.proposal.expires", "Expires in {n} min", { n: m }));
-      meta.textContent = parts.join(" · ");
+      if (many) meta.textContent = t("gpui.proposal.selected", "{n} of {m} selected", { n: this.state.selected(p).length, m: p.items.length });
     }
     foot.appendChild(meta);
 
