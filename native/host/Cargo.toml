@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = [".", "crates/bp-md", "crates/bp-bundled", "crates/bp-plat", "crates/bp-kicad-core", "crates/bp-prof"]
-default-members = [".", "crates/bp-md", "crates/bp-bundled", "crates/bp-plat", "crates/bp-kicad-core", "crates/bp-prof"]
+members = [".", "crates/bp-md", "crates/bp-bundled", "crates/bp-plat", "crates/bp-kicad-core", "crates/bp-prof", "crates/bp-placement"]
+default-members = [".", "crates/bp-md", "crates/bp-bundled", "crates/bp-plat", "crates/bp-kicad-core", "crates/bp-prof", "crates/bp-placement"]
 
 [package]
 name = "backplane-hub"
@@ -65,6 +65,7 @@ bp-md = { path = "crates/bp-md" }
 bp-bundled = { path = "crates/bp-bundled" }
 bp-plat = { path = "crates/bp-plat" }
 bp-kicad-core = { path = "crates/bp-kicad-core" }
+bp-placement = { path = "crates/bp-placement" }
 bp-prof = { path = "crates/bp-prof", optional = true }
 anyhow = "1"
 libc = "0.2"

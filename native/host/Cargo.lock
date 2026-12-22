@@ -80,6 +80,7 @@ dependencies = [
  "bp-bundled",
  "bp-kicad-core",
  "bp-md",
+ "bp-placement",
  "bp-plat",
  "bp-prof",
  "cc",
@@ -170,6 +171,16 @@ name = "bp-md"
 version = "0.17.3"
 dependencies = [
  "pulldown-cmark",
+ "serde_json",
+]
+
+[[package]]
+name = "bp-placement"
+version = "0.1.0"
+dependencies = [
+ "bp-kicad-core",
+ "rayon",
+ "serde",
  "serde_json",
 ]
 
