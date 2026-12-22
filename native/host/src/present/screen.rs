@@ -1228,6 +1228,8 @@ impl Recent {
         let _nb_skills = crate::agents::skills::NonblockingSkillsGuard::enter();
         let bump_arc: Arc<dyn Fn() + Send + Sync> = Arc::new(bump_on_warm);
         let _nb_root_scan = super::viewer::NonblockingRootScanGuard::enter_with(Arc::clone(&bump_arc));
+        let _nb_rel = crate::md::links::NonblockingRelGuard::enter_with(Arc::clone(&bump_arc));
+        let _nb_mimg = crate::files::mimg::NonblockingMimgGuard::enter_with(Arc::clone(&bump_arc));
         let _nb_link = crate::files::share::NonblockingLinkableGuard::enter_with(bump_arc);
         match policies.with_state(|st|m.shown(|far| {
             let reg = crate::net::registry::cached_arc();

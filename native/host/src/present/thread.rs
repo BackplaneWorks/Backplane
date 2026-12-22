@@ -592,7 +592,7 @@ pub(crate) fn images_for_paths(entry: &str, paths: &[String]) -> Vec<Value> {
     paths.iter().map(|p| json!({"path": p, "url": format!("/message-image?entry={}&path={}", enc(entry), enc(p))})).collect()
 }
 pub(crate) fn images(entry: &str, text: &str) -> Vec<Value> {
-    images_for_paths(entry, &crate::files::mimg::paths(text))
+    images_for_paths(entry, &crate::files::mimg::paths_for_present(text))
 }
 
 /// `entries` of shown.thread for a plain page; `running`: the thread's turn runs; `open`: runs the person opened (the "fold:<id>" choices = "1");
@@ -609,7 +609,10 @@ fn entries_w_with_blocks(es: &[Ent], boundary: Option<&str>, running: bool, wait
     // Hist.seen: the design as it was before is no row
     let mut seen: Vec<Ent> = es.iter().filter(|e| !step_base(e)).cloned().collect();
     dedup_ids(&mut seen);
-    let es = seen.as_slice();
+    entries_w_with_blocks_deduped(seen.as_slice(), boundary, running, waiting, unread, open, now_ms, zone, marks, end, render_blocks)
+}
+fn entries_w_with_blocks_deduped(es: &[Ent], boundary: Option<&str>, running: bool, waiting: bool, unread: &str, open: &dyn Fn(&str) -> bool, now_ms: u64, zone: Option<&Rule>, marks: &dyn Fn(&str) -> u8, end: u8, render_blocks: &dyn Fn(&str, bool) -> Vec<Value>) -> Option<Vec<Value>> {
+    if !es.iter().all(plain) { return None }
     let restore = restore_points(es.iter().map(|e| (e.id.as_str(), e.msg, e.role.as_str(), e.akind.as_str(), e.text.as_str())));
     let vis: Vec<&Ent> = fold_shown_refs(es);
     let now = now_ms / 1000;
@@ -1215,12 +1218,10 @@ struct TimelineCacheLookup<'a> {
 }
 
 impl TimelineCacheLookup<'_> {
-    fn matches(&self, key: &TimelineCacheKey) -> bool {
-        key.rows_fp == self.rows_fp
-            && key.page_size == self.page_size
-            && key.fold_boundary.as_deref() == self.fold_boundary
-            && key.thread == self.thread
+    fn matches_prefix_context(&self, key: &TimelineCacheKey) -> bool {
+        key.thread == self.thread
             && key.hub == self.hub
+            && key.fold_boundary.as_deref() == self.fold_boundary
             && key.think_on == self.think_on
             && key.bot == self.bot
             && key.running == self.running
@@ -1237,6 +1238,12 @@ impl TimelineCacheLookup<'_> {
             && key.fold_opens.iter().zip(self.fold_opens.iter()).all(|(a, b)| a == b)
             && key.rel_roots.len() == self.rel_roots.len()
             && key.rel_roots.iter().zip(self.rel_roots.iter()).all(|(a, b)| a == b)
+    }
+
+    fn matches(&self, key: &TimelineCacheKey) -> bool {
+        key.rows_fp == self.rows_fp
+            && key.page_size == self.page_size
+            && self.matches_prefix_context(key)
     }
 
     fn into_owned(self) -> TimelineCacheKey {
@@ -1368,6 +1375,8 @@ struct CachedTimeline {
     key: TimelineCacheKey,
     entries_id: u64,
     entries: std::sync::Arc<crate::retained::Packed>,
+    prefix_fp: Option<(usize, u64, u64)>,
+    tail_entries: Vec<std::sync::Arc<Value>>,
     bytes: usize,
     push_summary: Option<Value>,
     why: String,
@@ -1380,6 +1389,7 @@ struct CachedTimeline {
     watched_linkable_ver: Option<u64>,
     watched_skills_ver: Option<u64>,
     watched_rel_ver: Option<u64>,
+    watched_mimg_ver: Option<u64>,
     watched_rel_hrefs: Vec<String>,
     last_rel_poke: std::sync::Mutex<std::time::Instant>,
     has_timed_io: bool,
@@ -1392,28 +1402,32 @@ const TIMELINE_IO_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 presenter_cache!(timeline_cache: Vec<std::sync::Arc<CachedTimeline>> = Vec::with_capacity(TIMELINE_CACHE_CAP));
 
+fn cached_timeline_valid(e: &CachedTimeline, cur_rel_ver: u64, st: &State, projects: &super::mailpush::Projects) -> bool {
+    if e.has_timed_io && e.built_at.elapsed() >= TIMELINE_IO_TTL { return false; }
+    if e.watched_rel_ver.is_some_and(|v| v != cur_rel_ver) { return false; }
+    if e.watched_mimg_ver.is_some_and(|v| v != crate::files::mimg::paths_version()) { return false; }
+    if e.watched_linkable_ver.is_some_and(|v| v != crate::files::share::linkable_version()) { return false; }
+    if e.watched_skills_ver.is_some_and(|v| v != crate::agents::skills::popup_cache_gen()) { return false; }
+    if e.has_refs && e.ref_rev != st.ref_rev { return false; }
+    if !e.watched_projects.iter().all(|w| projects.unchanged(w)) { return false; }
+    for (sk, sv) in &e.watched_settings {
+        if st.settings.get(sk).map(String::as_str).unwrap_or("") != sv.as_str() {
+            return false;
+        }
+    }
+    for (tid, title) in &e.watched_titles {
+        if st.threads.get(tid).map(|t| t.title.as_str()).unwrap_or("") != title.as_str() {
+            return false;
+        }
+    }
+    true
+}
+
 fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State, projects: &super::mailpush::Projects) -> Option<std::sync::Arc<CachedTimeline>> {
     let cur_rel_ver = md::links::rel_cache_version();
     let mut guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
     let idx = guard.iter().position(|e| {
-        if !lookup.matches(&e.key) { return false; }
-        if e.has_timed_io && e.built_at.elapsed() >= TIMELINE_IO_TTL { return false; }
-        if e.watched_rel_ver.is_some_and(|v| v != cur_rel_ver) { return false; }
-        if e.watched_linkable_ver.is_some_and(|v| v != crate::files::share::linkable_version()) { return false; }
-        if e.watched_skills_ver.is_some_and(|v| v != crate::agents::skills::popup_cache_gen()) { return false; }
-        if e.has_refs && e.ref_rev != st.ref_rev { return false; }
-        if !e.watched_projects.iter().all(|w| projects.unchanged(w)) { return false; }
-        for (sk, sv) in &e.watched_settings {
-            if st.settings.get(sk).map(String::as_str).unwrap_or("") != sv.as_str() {
-                return false;
-            }
-        }
-        for (tid, title) in &e.watched_titles {
-            if st.threads.get(tid).map(|t| t.title.as_str()).unwrap_or("") != title.as_str() {
-                return false;
-            }
-        }
-        true
+        lookup.matches(&e.key) && cached_timeline_valid(e, cur_rel_ver, st, projects)
     })?;
     let hit = std::sync::Arc::clone(&guard[idx]);
     let last = guard.len() - 1;
@@ -1437,6 +1451,80 @@ fn timeline_cache_get(lookup: &TimelineCacheLookup<'_>, st: &State, projects: &s
         }
     }
     Some(hit)
+}
+
+fn timeline_cache_get_prefix(
+    lookup: &TimelineCacheLookup<'_>,
+    prefix_fp: (usize, u64, u64),
+    st: &State,
+    projects: &super::mailpush::Projects,
+) -> Option<std::sync::Arc<CachedTimeline>> {
+    let cur_rel_ver = md::links::rel_cache_version();
+    let guard = timeline_cache().lock().unwrap_or_else(|e| e.into_inner());
+    guard.iter().rev().find(|e| {
+        e.prefix_fp == Some(prefix_fp)
+            && lookup.matches_prefix_context(&e.key)
+            && cached_timeline_valid(e, cur_rel_ver, st, projects)
+    }).cloned()
+}
+
+fn fingerprint_ents(es: &[Ent]) -> (usize, u64, u64) {
+    let mut h1: u64 = 0x243f_6a88_85a3_08d3;
+    let mut h2: u64 = 0xcbf2_9ce4_8422_2325;
+    #[inline(always)]
+    fn mix(h1: &mut u64, h2: &mut u64, v: u64) {
+        const K1: u64 = 0x517c_c1b7_2722_0a95;
+        const K2: u64 = 0x9e37_79b9_7f4a_7c15;
+        const K3: u64 = 0xbf58_476d_1ce4_e5b9;
+        *h1 = (h1.rotate_left(5) ^ v).wrapping_mul(K1);
+        *h2 = (h2.rotate_left(7) ^ v.wrapping_add(K2)).wrapping_mul(K3);
+    }
+    for e in es {
+        let (a, b) = hash_bytes_128(e.id.as_bytes());
+        mix(&mut h1, &mut h2, a); mix(&mut h1, &mut h2, b);
+        mix(&mut h1, &mut h2, u64::from(e.msg));
+        let (a, b) = hash_bytes_128(e.role.as_bytes());
+        mix(&mut h1, &mut h2, a); mix(&mut h1, &mut h2, b);
+        let (a, b) = hash_bytes_128(e.akind.as_bytes());
+        mix(&mut h1, &mut h2, a); mix(&mut h1, &mut h2, b);
+        let (a, b) = hash_bytes_128(e.text.as_bytes());
+        mix(&mut h1, &mut h2, a); mix(&mut h1, &mut h2, b);
+        mix(&mut h1, &mut h2, e.at);
+    }
+    (es.len(), h1, h2)
+}
+
+/// Find the last plain user-message boundary `u` (`2 <= u < es.len()`) where `es[..u]` is
+/// 100% independent of any changes in `es[u..]` (streaming updates, new tool calls, new replies),
+/// so `TimelineCache` misses can reuse `es[..u]`'s packed base array in O(1).
+fn find_prefix_split(es: &[Ent], running: bool, waiting: bool) -> Option<usize> {
+    if es.len() < 4 { return None; }
+    // Ensure every assistant reply in `es` is within the newest 30 (`newest_replies`).
+    if es.iter().filter(|e| e.msg && e.role == "assistant").count() > 30 { return None; }
+    // Skip split when push cards are present so `mailpush::fold_bursts` / `push_summary` run over the whole page.
+    if es.iter().any(|e| e.msg && !e.id.starts_with("@live:") && super::mailpush::card(&e.id, &e.akind, &e.text, e.at).is_some()) {
+        return None;
+    }
+    let u = (2..es.len()).rev().find(|&i| {
+        let e = &es[i];
+        e.msg
+            && e.role == "user"
+            && !e.text.starts_with(CARRY)
+            && !agent_only(&e.role, &e.text)
+            && incoming_info(&e.id, &e.role, &e.text).is_none()
+            && !tool(&es[i - 1])
+    })?;
+    // A warning in `es[u..]` could dedup against an identical warning in `es[..u]` via `Noise`.
+    if es[u..].iter().any(|e| !e.msg && e.role == "warn") { return None; }
+    // If waiting && !running, `waits` attaches to the newest assistant reply; require one in `es[u..]`.
+    if waiting && !running && !es[u..].iter().any(|e| e.msg && e.role == "assistant" && !hub_note(e)) {
+        return None;
+    }
+    // If running and `es[u..]` has only user messages, a tool fold in `es[..u]` could have `live = true`.
+    if running && es[u..].iter().all(|e| e.msg && e.role == "user") && es[..u].iter().any(tool) {
+        return None;
+    }
+    Some(u)
 }
 
 fn timeline_cache_put(entry: std::sync::Arc<CachedTimeline>) {
@@ -1801,17 +1889,17 @@ pub(super) fn thread_with_projects(
     let precomputed_fp = (page.get("_fpBb").and_then(Value::as_bool) == Some(backend_before))
         .then(|| page.get("_fp").and_then(RowsFingerprint::from_json))
         .flatten();
-    let (fold_boundary_owned, page_size): (Option<String>, usize) = if let Some(rows) = inline_rows {
-        let fb = page["foldBoundary"].as_str().map(str::to_string);
+    let (fold_boundary_owned, page_size): (Option<std::borrow::Cow<'_, str>>, usize) = if let Some(rows) = inline_rows {
+        let fb = page["foldBoundary"].as_str().map(std::borrow::Cow::Borrowed);
         let ps = page["pageSize"].as_u64().unwrap_or(32).min(rows.len() as u64) as usize;
         (fb, ps)
     } else if let (Some(ps), Some(_)) = (page.get("pageSize").and_then(Value::as_u64), precomputed_fp) {
-        let fb = page["foldBoundary"].as_str().map(str::to_string);
+        let fb = page["foldBoundary"].as_str().map(std::borrow::Cow::Borrowed);
         (fb, ps as usize)
     } else {
         let pj = cached_page_source.as_ref().unwrap().load();
         let rows_len = pj.get("rows").and_then(Value::as_array).ok_or("page.rows-missing")?.len();
-        let fb = pj["foldBoundary"].as_str().map(str::to_string);
+        let fb = pj["foldBoundary"].as_str().map(|s| std::borrow::Cow::Owned(s.to_string()));
         let ps = pj["pageSize"].as_u64().unwrap_or(32).min(rows_len as u64) as usize;
         cached_page_arc = Some(pj);
         (fb, ps)
@@ -1824,8 +1912,14 @@ pub(super) fn thread_with_projects(
     let subs = super::panels::subs_at(st, thread, &params["subLog"], now_ms / 1000);
     // Signal.out: the turn ended but the thread waits on work it started (a subagent, a background shell, a watched job, a delegated task)
     let waiting = subs["live"].as_u64().unwrap_or(0) > 0 || st.pebble.has_active_task(thread);
-    let unread_raw = st.settings.get(&format!("wait.{thread}")).map(String::as_str).unwrap_or("");
-    let ack_all_at: u64 = st.settings.get(&super::mailpush::ack_all_key(thread)).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut kbuf = String::with_capacity(24 + thread.len());
+    kbuf.push_str("wait.");
+    kbuf.push_str(thread);
+    let unread_raw = st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("");
+    kbuf.clear();
+    kbuf.push_str("mail.push.ack_all.");
+    kbuf.push_str(thread);
+    let ack_all_at: u64 = st.settings.get(kbuf.as_str()).and_then(|v| v.parse().ok()).unwrap_or(0);
     // `#123` and `OWNER/REPO#123` in the messages' text link to GitHub's issues, in the project's repository on GitHub, or the default one for a project with none and a bot's conversation (md/issues.rs)
     let repo = if bot || is_chat { String::new() } else { st.projects.get(&t.project).and_then(|p| md::issues::repo_of(&crate::mirror::origin_of_root(&p.root))).unwrap_or_default() };
     let unbound = bot || is_chat || t.project == crate::sidebar::SCRATCH || t.project.is_empty() || st.runs.contains_key(thread);
@@ -1912,7 +2006,9 @@ pub(super) fn thread_with_projects(
     // Only posted messages belong in the history. While a turn runs, append
     // the same Working indicator on cache hits, misses and deferred views.
     let timeline = |cached: &CachedTimeline| {
-        let tail = if running { vec![std::sync::Arc::new(working_entry_for(thread))] } else { Vec::new() };
+        let mut tail = Vec::with_capacity(cached.tail_entries.len() + usize::from(running));
+        tail.extend(cached.tail_entries.iter().cloned());
+        if running { tail.push(std::sync::Arc::new(working_entry_for(thread))); }
         let entries = DeferredEntries { base_id: cached.entries_id, base: cached.entries.clone(), tail };
         if defer_entries { (Value::Null, Some(entries)) } else { (entries.materialize(), None) }
     };
@@ -1937,7 +2033,9 @@ pub(super) fn thread_with_projects(
         let es: Vec<Ent> = es.into_iter().filter(|e| !(bot && e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id)))).collect();
         let linkable_ver_start = crate::files::share::linkable_version();
         let skills_ver_start = crate::agents::skills::popup_cache_gen();
+        let mimg_ver_start = crate::files::mimg::paths_version();
         let _ = crate::files::share::take_cold_miss();
+        let _ = crate::files::mimg::take_folder_used();
         let watched_settings: std::cell::RefCell<Vec<(String, String)>> = std::cell::RefCell::new(Vec::new());
         let record_setting = |k: String| -> String {
             let v = st.settings.get(&k).cloned().unwrap_or_default();
@@ -1952,8 +2050,12 @@ pub(super) fn thread_with_projects(
         };
         // the person's messages on their way in (the hub took them; the agent logs each when it takes it, after an account check or behind a turn):
         // at the end, in the order sent, as the person's own rows (a reply with its "In reply to" chip), "not read yet" while a turn runs
-        let (es, unread) = with_incoming(es, unread_raw, &params["incoming"]);
+        let (mut es, unread) = with_incoming(es, unread_raw, &params["incoming"]);
         let unread = unread.as_str();
+        // Filter step_base and dedup_ids once in place so `entries_w_with_blocks_deduped` never clones `es`.
+        if !es.iter().all(plain) { return Err("rows.unsupported") }
+        es.retain(|e| !step_base(e));
+        dedup_ids(&mut es);
         let repo_h = {
             let (a, b) = hash_bytes_128(repo.as_bytes());
             a ^ b.rotate_left(17)
@@ -1983,103 +2085,126 @@ pub(super) fn thread_with_projects(
             }
             b
         };
-        let mut entries = entries_w_with_blocks(&es, fold_boundary, running, waiting, unread, &|id| super::window::fold_choice_with_session(params, session, id), now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
-        // Resolve sender thread titles on incoming inter-thread / delegated-task cards so the header names the thread cleanly
+        let fold_open_fn = |id: &str| super::window::fold_choice_with_session(params, session, id);
         let mut watched_titles: Vec<(String, String)> = Vec::new();
-        for e in entries.iter_mut() {
-            if e["kind"] == "incoming" {
-                if let Some(from) = e["from"].as_str().filter(|f| !f.is_empty()) {
-                    let title = st.threads.get(from).map(|t| t.title.as_str()).unwrap_or("");
-                    watched_titles.push((from.to_string(), title.to_string()));
-                    if !title.is_empty() {
-                        if e["category"] == "thread" && e["label"] == "From subthread" {
-                            e["label"] = json!(format!("From {title}"));
-                        } else if e["category"] == "task" && e["meta"].as_str().is_some_and(|m| !m.is_empty()) {
-                            e["fromTitle"] = json!(title);
+        let mut watched_projects: Vec<super::mailpush::ProjectWatch> = Vec::new();
+        let mut has_timed_io = false;
+        let mut has_refs = false;
+        let mut has_skill_word = false;
+        let mut post_process = |entries: &mut Vec<Value>| {
+            // Resolve sender thread titles on incoming inter-thread / delegated-task cards so the header names the thread cleanly
+            for e in entries.iter_mut() {
+                if e["kind"] == "incoming" {
+                    if let Some(from) = e["from"].as_str().filter(|f| !f.is_empty()) {
+                        let title = st.threads.get(from).map(|t| t.title.as_str()).unwrap_or("");
+                        watched_titles.push((from.to_string(), title.to_string()));
+                        if !title.is_empty() {
+                            if e["category"] == "thread" && e["label"] == "From subthread" {
+                                e["label"] = json!(format!("From {title}"));
+                            } else if e["category"] == "task" && e["meta"].as_str().is_some_and(|m| !m.is_empty()) {
+                                e["fromTitle"] = json!(title);
+                            }
                         }
                     }
                 }
             }
-        }
-        let is_id_acked = |id: &str| {
-            let v = record_setting(super::mailpush::ack_key(id));
-            !v.is_empty() && v != "0"
+            // halt cards (agents/halt.rs): a turn ended out of memory or out of context, its row drawn as a card with its actions
+            for e in entries.iter_mut() {
+                if e["kind"] == "act" {
+                    let id = e["id"].as_str().unwrap_or("").to_string();
+                    let raw = record_setting(crate::agents::halt::key(thread, &id));
+                    if let Some(c) = (!raw.is_empty()).then(|| serde_json::from_str::<Value>(&raw).ok()).flatten() {
+                        *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c);
+                    }
+                }
+            }
+            crate::agents::halt::drop_echoes(entries);
+            // the thread's skills and ref index, looked up once and only when a message names one
+            for e in entries.iter_mut() {
+                if let Some(push) = e.get_mut("push") {
+                    projects.enrich(push, |w| {
+                        if !watched_projects.iter().any(|prev: &super::mailpush::ProjectWatch| prev.same_target(&w)) {
+                            watched_projects.push(w);
+                        }
+                    });
+                }
+                if e["kind"] == "term" { let id = e["id"].as_str().unwrap_or("").to_string(); e["key"] = json!(term_key(thread, &id)); }
+                if e["kind"] == "user" {
+                    let text = e["text"].as_str().unwrap_or("").to_string();
+                    let mut refs = if crate::session::composer::mention::has_ref_sigil(&text) {
+                        has_refs = true;
+                        let resolved = ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, &text);
+                        if crate::session::composer::mention::has_external_ref_candidate(&text)
+                            || resolved.iter().any(|r| matches!(r["kind"].as_str(), Some("machine" | "model")))
+                        {
+                            has_timed_io = true;
+                        }
+                        resolved
+                    } else { vec![] };
+                    if crate::session::composer::mention::has_skill_word(&text) {
+                        has_refs = true;
+                        has_timed_io = true;
+                        has_skill_word = true;
+                        refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), &text));
+                    }
+                    if !refs.is_empty() { e["refs"] = Value::Array(refs); }
+                }
+            }
         };
-        super::mailpush::fold_bursts(&mut entries, ack_all_at, &is_id_acked, super::mailpush::BURST_FOLD_SECS);
-        let push_summary = super::mailpush::apply_acks_and_summary(&mut entries, ack_all_at, &is_id_acked);
         // Signal.why: the first error of the thread's last turn (newest first, stopping at the person's message), at most 400 characters
         let why: String = es.iter().rev().take_while(|e| !(e.msg && e.role == "user")).find(|e| !e.msg && e.role == "error").map(|e| e.text.trim().chars().take(400).collect()).unwrap_or_default();
-        // Track `files::share::linkable_version()` instead of blanket 30s `TIMELINE_IO_TTL` eviction
-        // when `files` links were attached OR a cold non-blocking miss queued background warming:
-        // invalidates immediately when newly discovered files arrive without rebuilding steady-state threads.
-        let had_linkable_miss = crate::files::share::take_cold_miss();
-        let watched_linkable_ver = (had_linkable_miss || entries.iter().any(|e| e.get("files").is_some()))
-            .then_some(linkable_ver_start);
-        // Relative file links are tracked via `watched_rel_ver` (`bp_md::links::rel_cache_version()`)
-        // + non-blocking `poke_rel_cache` instead of 30s hard-TTL eviction. Only mark `has_timed_io`
-        // when a user message resolves disk-backed `$skill` or external `~machine`/`&provider/model`
-        // references (plain `@bot`/`>thread`/`%project`/`#room` refs depend solely on `st.ref_rev`,
-        // and plain code/prose `&str`/`&&`/`~/path`/`~10ms` must not trigger 30s evictions).
-        let mut has_timed_io = false;
-        // halt cards (agents/halt.rs): a turn ended out of memory or out of context, its row drawn as a card with its actions
-        for e in entries.iter_mut() { if e["kind"] == "act" { let id = e["id"].as_str().unwrap_or("").to_string();
-            let raw = record_setting(crate::agents::halt::key(thread, &id));
-            if let Some(c) = (!raw.is_empty()).then(|| serde_json::from_str::<Value>(&raw).ok()).flatten() { *e = crate::agents::halt::entry(&id, e["text"].as_str().unwrap_or(""), &c) } } }
-        crate::agents::halt::drop_echoes(&mut entries);
-        // the thread's skills and ref index, looked up once and only when a message names one
-        let mut watched_projects = Vec::new();
-        let mut has_refs = false;
-        let mut has_skill_word = false;
-        for e in entries.iter_mut() {
-            if let Some(push) = e.get_mut("push") {
-                projects.enrich(push, |w| {
-                    if !watched_projects.iter().any(|prev: &super::mailpush::ProjectWatch| prev.same_target(&w)) {
-                        watched_projects.push(w);
-                    }
-                });
-            }
-            if e["kind"] == "term" { let id = e["id"].as_str().unwrap_or("").to_string(); e["key"] = json!(term_key(thread, &id)); }
-            if e["kind"] == "user" {
-                let text = e["text"].as_str().unwrap_or("").to_string();
-                let mut refs = if crate::session::composer::mention::has_ref_sigil(&text) {
-                    has_refs = true;
-                    let resolved = ref_idx.get_or_insert_with(|| crate::session::composer::mention::RefIndex::new(st)).refs_in(hub, &text);
-                    if crate::session::composer::mention::has_external_ref_candidate(&text)
-                        || resolved.iter().any(|r| matches!(r["kind"].as_str(), Some("machine" | "model")))
-                    {
-                        has_timed_io = true;
-                    }
-                    resolved
-                } else { vec![] };
-                if crate::session::composer::mention::has_skill_word(&text) {
-                    has_refs = true;
-                    has_timed_io = true;
-                    has_skill_word = true;
-                    refs.extend(crate::session::composer::mention::skill_refs(skill_scope.get_or_insert_with(|| crate::session::composer::mention::skill_scope(st, thread)), &text));
-                }
-                if !refs.is_empty() { e["refs"] = Value::Array(refs); }
-            }
-        }
-        let watched_skills_ver = has_skill_word.then_some(skills_ver_start);
-        if let Some(lookup) = cache_lookup {
-            let key = lookup.into_owned();
+        let split_u = cache_lookup.as_ref().and_then(|_| find_prefix_split(&es, running, waiting));
+        if let (Some(lookup), Some(u)) = (cache_lookup.as_ref(), split_u) {
+            let pfp = fingerprint_ents(&es[..u]);
+            let mut tail_ents = entries_w_with_blocks_deduped(&es[u..], fold_boundary, running, waiting, unread, &fold_open_fn, now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
+            post_process(&mut tail_ents);
+            let (entries_id, entries_arc, prev_opt) = if let Some(prev) = timeline_cache_get_prefix(lookup, pfp, st, projects) {
+                (prev.entries_id, std::sync::Arc::clone(&prev.entries), Some(prev))
+            } else {
+                let mut prefix_ents = entries_w_with_blocks_deduped(&es[..u], fold_boundary, running, waiting, unread, &fold_open_fn, now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
+                post_process(&mut prefix_ents);
+                (next_timeline_id(), std::sync::Arc::new(crate::retained::Packed::timeline(prefix_ents)), None)
+            };
+            let had_linkable_miss = crate::files::share::take_cold_miss();
+            let had_mimg_folder = crate::files::mimg::take_folder_used();
+            let mut watched_linkable_ver = (had_linkable_miss || tail_ents.iter().any(|e| e.get("files").is_some()) || prev_opt.is_none() && entries_arc.get_hot().as_array().is_some_and(|a| a.iter().any(|e| e.get("files").is_some())))
+                .then_some(linkable_ver_start);
+            let mut watched_mimg_ver = had_mimg_folder.then_some(mimg_ver_start);
+            let mut watched_skills_ver = has_skill_word.then_some(skills_ver_start);
             let mut ws = watched_settings.into_inner();
+            let mut rel_hrefs = watched_rel_hrefs.into_inner();
+            let mut rel_ver_out = watched_rel_ver.get();
+            if let Some(prev) = prev_opt {
+                ws.extend(prev.watched_settings.iter().cloned());
+                watched_titles.extend(prev.watched_titles.iter().cloned());
+                has_refs |= prev.has_refs;
+                has_timed_io |= prev.has_timed_io;
+                if watched_linkable_ver.is_none() { watched_linkable_ver = prev.watched_linkable_ver; }
+                if watched_mimg_ver.is_none() { watched_mimg_ver = prev.watched_mimg_ver; }
+                if watched_skills_ver.is_none() { watched_skills_ver = prev.watched_skills_ver; }
+                if let Some(pv) = prev.watched_rel_ver {
+                    rel_ver_out = Some(match rel_ver_out { Some(v) => v.min(pv), None => pv });
+                }
+                rel_hrefs.extend(prev.watched_rel_hrefs.iter().cloned());
+            }
             ws.sort_unstable();
             ws.dedup();
             watched_titles.sort_unstable();
             watched_titles.dedup();
-            let mut rel_hrefs = watched_rel_hrefs.into_inner();
             rel_hrefs.sort_unstable();
             rel_hrefs.dedup();
-            let entries_id = next_timeline_id();
-            let entries_arc = std::sync::Arc::new(crate::retained::Packed::timeline(entries));
+            let tail_bytes: usize = tail_ents.iter().map(|v| crate::json_budget::weight(v)).sum();
+            let tail_arcs: Vec<std::sync::Arc<Value>> = tail_ents.into_iter().map(std::sync::Arc::new).collect();
+            let key = cache_lookup.unwrap().into_owned();
             let now = std::time::Instant::now();
             let cached = std::sync::Arc::new(CachedTimeline {
                 key,
                 entries_id,
-                bytes: entries_arc.bytes(),
+                bytes: entries_arc.bytes().saturating_add(tail_bytes),
                 entries: entries_arc,
-                push_summary: push_summary.clone(),
+                prefix_fp: Some(pfp),
+                tail_entries: tail_arcs,
+                push_summary: None,
                 why: why.clone(),
                 newest_id: newest_id.clone(),
                 watched_settings: ws,
@@ -2089,7 +2214,8 @@ pub(super) fn thread_with_projects(
                 ref_rev: st.ref_rev,
                 watched_linkable_ver,
                 watched_skills_ver,
-                watched_rel_ver: watched_rel_ver.get(),
+                watched_rel_ver: rel_ver_out,
+                watched_mimg_ver,
                 watched_rel_hrefs: rel_hrefs,
                 last_rel_poke: std::sync::Mutex::new(now),
                 has_timed_io,
@@ -2097,13 +2223,69 @@ pub(super) fn thread_with_projects(
             });
             timeline_cache_put(std::sync::Arc::clone(&cached));
             let (ev, de) = timeline(&cached);
-            (ev, de, push_summary, why, newest_id)
+            (ev, de, None, why, newest_id)
         } else {
-            // Mob.pending: a thread that works shows the agent's "Working" row after its last entry
-            if running {
-                entries.push(working_entry_for(thread));
+            let mut entries = entries_w_with_blocks_deduped(&es, fold_boundary, running, waiting, unread, &fold_open_fn, now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
+            let is_id_acked = |id: &str| {
+                let v = record_setting(super::mailpush::ack_key(id));
+                !v.is_empty() && v != "0"
+            };
+            super::mailpush::fold_bursts(&mut entries, ack_all_at, &is_id_acked, super::mailpush::BURST_FOLD_SECS);
+            let push_summary = super::mailpush::apply_acks_and_summary(&mut entries, ack_all_at, &is_id_acked);
+            post_process(&mut entries);
+            let had_linkable_miss = crate::files::share::take_cold_miss();
+            let had_mimg_folder = crate::files::mimg::take_folder_used();
+            let watched_linkable_ver = (had_linkable_miss || entries.iter().any(|e| e.get("files").is_some()))
+                .then_some(linkable_ver_start);
+            let watched_mimg_ver = had_mimg_folder.then_some(mimg_ver_start);
+            let watched_skills_ver = has_skill_word.then_some(skills_ver_start);
+            if let Some(lookup) = cache_lookup {
+                let key = lookup.into_owned();
+                let mut ws = watched_settings.into_inner();
+                ws.sort_unstable();
+                ws.dedup();
+                watched_titles.sort_unstable();
+                watched_titles.dedup();
+                let mut rel_hrefs = watched_rel_hrefs.into_inner();
+                rel_hrefs.sort_unstable();
+                rel_hrefs.dedup();
+                let entries_id = next_timeline_id();
+                let entries_arc = std::sync::Arc::new(crate::retained::Packed::timeline(entries));
+                let now = std::time::Instant::now();
+                let cached = std::sync::Arc::new(CachedTimeline {
+                    key,
+                    entries_id,
+                    bytes: entries_arc.bytes(),
+                    entries: entries_arc,
+                    prefix_fp: None,
+                    tail_entries: Vec::new(),
+                    push_summary: push_summary.clone(),
+                    why: why.clone(),
+                    newest_id: newest_id.clone(),
+                    watched_settings: ws,
+                    watched_titles,
+                    watched_projects,
+                    has_refs,
+                    ref_rev: st.ref_rev,
+                    watched_linkable_ver,
+                    watched_skills_ver,
+                    watched_rel_ver: watched_rel_ver.get(),
+                    watched_mimg_ver,
+                    watched_rel_hrefs: rel_hrefs,
+                    last_rel_poke: std::sync::Mutex::new(now),
+                    has_timed_io,
+                    built_at: now,
+                });
+                timeline_cache_put(std::sync::Arc::clone(&cached));
+                let (ev, de) = timeline(&cached);
+                (ev, de, push_summary, why, newest_id)
+            } else {
+                // Mob.pending: a thread that works shows the agent's "Working" row after its last entry
+                if running {
+                    entries.push(working_entry_for(thread));
+                }
+                (Value::Array(entries), None, push_summary, why, newest_id)
             }
-            (Value::Array(entries), None, push_summary, why, newest_id)
         }
     };
     let (state_keys, deferred_picker_agents) = super::keys::keys_with_defer(st, thread, now_ms / 1000, &why, models_text, zone.as_ref(), defer_picker_agents).ok_or_else(||state_keys_refusal(st,thread))?;
@@ -3780,6 +3962,93 @@ let rv = incoming_info("m9", "user", "please look\n\n**Code review** · 2 commen
         eprintln!(
             "BENCH_TIMELINE_STREAMING_MISS (32 rich msgs): before_cold_reparse={cold_ms:.3}ms -> after_hot_blocks={warm_ms:.3}ms ({:.1}x)",
             cold_ms / warm_ms.max(0.001)
+        );
+    }
+
+    #[test]
+    fn perf_timeline_prefix_reuse_parity_and_hit_bench() {
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-pfx","project":"p1","title":"Prefix","at":1}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-pfx","state":"running","at":2000}));
+
+        // Build 32 rows (15 completed user/assistant turns + current streaming turn at tail), newest first.
+        let mut base_rows: Vec<Value> = Vec::with_capacity(32);
+        let rich_md = "Implemented the cache optimization in `native/host/src/present/thread.rs`.\n\n\
+            - Avoided synchronous `fs::metadata` syscalls on `/usr/bin` and `/var/log`\n\
+            - Reused immutable prefix `Packed` arrays across streaming tail updates\n\n\
+            ```rust\nfn fast(x: usize) -> usize { x.saturating_mul(2) }\n```\n\
+            Verified parity against uncached full builds.\n".repeat(4);
+        // Newest turn (tail): user u15 + streaming assistant a15
+        base_rows.push(json!(["32", "32", "a15", "t-pfx", "", "msg", "assistant", "", "Streaming chunk 0...", "1990"]));
+        base_rows.push(json!(["31", "31", "u15", "t-pfx", "", "msg", "user", "", "Please stream the analysis", "1980"]));
+        for k in (0..15).rev() {
+            let seq_a = (k * 2 + 2).to_string();
+            let seq_u = (k * 2 + 1).to_string();
+            base_rows.push(json!([seq_a, seq_a, format!("a{k}"), "t-pfx", "", "msg", "assistant", "", format!("Turn {k}:\n{rich_md}"), (1000 + k * 20 + 10).to_string()]));
+            base_rows.push(json!([seq_u, seq_u, format!("u{k}"), "t-pfx", "", "msg", "user", "", format!("Question {k} about performance"), (1000 + k * 20).to_string()]));
+        }
+        let session = json!({"info":{}});
+        let hub_info = json!({});
+
+        // Cold build populates TimelineCache with prefix split at u15.
+        let p0 = json!({"page":{"thread":"t-pfx","rows":base_rows,"pageSize":32},"now":2000_000u64});
+        let (_, _, de0, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p0, &session, &hub_info, "", false, true).unwrap();
+        let de0 = de0.unwrap();
+
+        // Streaming tail update: mutate a15 text -> prefix_fp matches -> base_id stays IDENTICAL!
+        let mut rows_stream = base_rows.clone();
+        rows_stream[0] = json!(["32", "32", "a15", "t-pfx", "", "msg", "assistant", "", "Streaming chunk 0... chunk 1... done!", "1991"]);
+        let p1 = json!({"page":{"thread":"t-pfx","rows":rows_stream,"pageSize":32},"now":2001_000u64});
+        let (_, _, de1, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p1, &session, &hub_info, "", false, true).unwrap();
+        let de1 = de1.unwrap();
+        assert_eq!(de0.base_id, de1.base_id, "streaming tail update must reuse identical prefix base_id");
+
+        // Strict parity: prefix-reused materialized entries must match uncached full build bit-for-bit.
+        let reused_mat = de1.materialize();
+        clear_timeline_cache_for_test();
+        let (_, _, full_de, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p1, &session, &hub_info, "", false, true).unwrap();
+        assert_eq!(reused_mat, full_de.unwrap().materialize(), "prefix-reused timeline must match uncached build byte-for-byte");
+
+        // Benchmark: streaming tail update (prefix-reused vs uncached full rebuild) + TimelineCache hit
+        let iters = 30u32;
+        let t_uncached = std::time::Instant::now();
+        for k in 0..iters {
+            clear_timeline_cache_for_test();
+            let mut r = base_rows.clone();
+            r[0] = json!(["32", "32", "a15", "t-pfx", "", "msg", "assistant", "", format!("Streaming update {k}"), (1990 + k as u64).to_string()]);
+            let p = json!({"page":{"thread":"t-pfx","rows":r,"pageSize":32},"now":2000_000u64});
+            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p, &session, &hub_info, "", false, true).unwrap());
+        }
+        let uncached_ms = t_uncached.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
+
+        // Prime cache once, then stream `iters` updates hitting prefix reuse
+        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p0, &session, &hub_info, "", false, true).unwrap();
+        let t_pfx = std::time::Instant::now();
+        for k in 0..iters {
+            let mut r = base_rows.clone();
+            r[0] = json!(["32", "32", "a15", "t-pfx", "", "msg", "assistant", "", format!("Streaming update {k}"), (1990 + k as u64).to_string()]);
+            let p = json!({"page":{"thread":"t-pfx","rows":r,"pageSize":32},"now":2000_000u64});
+            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p, &session, &hub_info, "", false, true).unwrap());
+        }
+        let pfx_ms = t_pfx.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
+
+        // Benchmark TimelineCache hit (with precomputed _fp + CachedPageGuard, like rapid typing)
+        let fp = fingerprint_rows(&base_rows, false);
+        let p_hit = json!({"page":{"thread":"t-pfx","pageSize":32,"_fp":fp.to_json(),"_fpBb":false},"now":2000_000u64});
+        let _guard = CachedPageGuard::set(Some(std::sync::Arc::new(json!({"thread":"t-pfx","rows":base_rows,"pageSize":32}))));
+        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p_hit, &session, &hub_info, "", false, true).unwrap();
+        let hit_iters = 500u32;
+        let t_hit = std::time::Instant::now();
+        for _ in 0..hit_iters {
+            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-pfx", &p_hit, &session, &hub_info, "", false, true).unwrap());
+        }
+        let hit_us = t_hit.elapsed().as_micros() as f64 / f64::from(hit_iters);
+
+        eprintln!(
+            "PERF_TIMELINE_PREFIX_AND_HIT (32 rich rows): uncached_miss={uncached_ms:.3}ms -> prefix_reused_miss={pfx_ms:.3}ms ({:.1}x) | cache_hit={hit_us:.1}us",
+            uncached_ms / pfx_ms.max(0.001)
         );
     }
 }

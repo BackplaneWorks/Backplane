@@ -23,58 +23,243 @@ pub fn is_image(p: &str) -> bool {
         && crate::md::links::share_route(p).is_none()
         && crate::md::links::blob_route(p).is_none()
 }
-fn has_ext(p: &str) -> bool { let l = p.to_lowercase(); EXTS.iter().any(|e| l.ends_with(e)) }
+fn has_ext(p: &str) -> bool {
+    let b = p.as_bytes();
+    EXTS.iter().any(|e| b.len() >= e.len() && b[b.len() - e.len()..].eq_ignore_ascii_case(e.as_bytes()))
+}
 /// Img.bare: "file://" dropped, bold/strike marks (* ~) around it dropped, trailing . : ! ? dropped (each, repeatedly).
-fn bare(w: &str) -> String {
+fn bare(w: &str) -> &str {
     let w = w.trim_start_matches('*'); let w = w.trim_start_matches("~~"); let w = w.strip_prefix("file://").unwrap_or(w);
-    w.trim_end_matches(['.', ':', '!', '?', '*', '~']).to_string()
+    w.trim_end_matches(['.', ':', '!', '?', '*', '~'])
 }
 /// Img.may: an image extension (any case) follows some dot.
 pub fn may(s: &str) -> bool {
     let b = s.as_bytes();
-    (0..b.len()).filter(|i| b[*i] == b'.').any(|i| { let t: String = s[i + 1..].chars().take(4).collect::<String>().to_lowercase(); EXTS.iter().any(|e| format!(".{t}").starts_with(e)) })
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'.' {
+            let rest = &b[i..];
+            if EXTS.iter().any(|e| rest.len() >= e.len() && rest[..e.len()].eq_ignore_ascii_case(e.as_bytes())) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
 }
 /// Img.code: a fenced block that names a language (```rust, ```python) is a code sample: its paths are not pictures. A bare fence (or text/plain) is
 /// just a way of quoting, so its lines stay. The fence lines themselves are dropped.
-fn without_code(text: &str) -> String {
-    let (mut out, mut skip, mut open) = (String::new(), false, false);
+fn without_code(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("```") && !text.contains("~~~") {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let (mut out, mut skip, mut open) = (String::with_capacity(text.len()), false, false);
     for l in text.split('\n') {
         let t = l.trim_start();
         if t.starts_with("```") || t.starts_with("~~~") {
-            if open { open = false; skip = false } else { open = true; let tag = t.trim_start_matches(['`', '~']).trim().to_lowercase(); skip = !(tag.is_empty() || matches!(tag.as_str(), "text" | "txt" | "plain" | "plaintext" | "markdown" | "md")) }
+            if open { open = false; skip = false } else {
+                open = true;
+                let tag = t.trim_start_matches(['`', '~']).trim();
+                skip = !(tag.is_empty()
+                    || tag.eq_ignore_ascii_case("text")
+                    || tag.eq_ignore_ascii_case("txt")
+                    || tag.eq_ignore_ascii_case("plain")
+                    || tag.eq_ignore_ascii_case("plaintext")
+                    || tag.eq_ignore_ascii_case("markdown")
+                    || tag.eq_ignore_ascii_case("md"));
+            }
             continue
         }
         if !skip { out.push_str(l); out.push('\n') }
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 fn exists(p: &str) -> bool { match source(p) { Ok(f) => std::fs::symlink_metadata(&f).map_or(false, |m| m.is_file()), Err(_) => false } }
 fn is_dir(p: &str) -> bool { let f = match p.strip_prefix("~/") { Some(r) => PathBuf::from(crate::plat::dirs::home_or_empty()).join(r), None => PathBuf::from(p) }; f.is_absolute() && std::fs::metadata(&f).map_or(false, |m| m.is_dir()) }
+#[inline]
+fn line_bare_image_name(line: &str) -> Option<&str> {
+    let t = line.trim_start().trim_start_matches(|c: char| matches!(c, '-' | '*' | '+' | '>' | '`' | ' ' | '\t'));
+    let first = match t.split_once(". ") { Some((n, rest)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => rest.trim_start(), _ => t };
+    let first = first.split(sep).next().unwrap_or("");
+    let name = bare(first);
+    (!name.is_empty() && !name.contains(['/', '\\']) && has_ext(name) && !abs_or_home(name)).then_some(name)
+}
+fn has_bare_image_line(cleaned: &str) -> bool {
+    cleaned.lines().any(|line| line_bare_image_name(line).is_some())
+}
+fn paths_with_cleaned(cleaned: &str, check_folders: bool) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let (mut folder, mut idle): (Option<String>, u8) = (None, 0);
+    for line in cleaned.lines() {
+        let mut hit = false;
+        for w in line.split(sep).filter(|w| !w.is_empty() && (w.len() <= 1024 || w.chars().count() <= 1024)) {
+            let p = bare(w);
+            if is_image(p) {
+                if !out.iter().any(|x| x == p) { out.push(p.to_string()) }
+                hit = true;
+            } else if check_folders && abs_or_home(p) && !has_ext(p) && p.len() > 1 && is_dir(p) {
+                folder = Some(p.trim_end_matches('/').to_string());
+                hit = true;
+            }
+        }
+        // a list item that starts with a bare file name, under a folder line
+        if check_folders {
+            if let Some(dir) = &folder {
+                if let Some(name) = line_bare_image_name(line) {
+                    let p = format!("{dir}/{name}");
+                    if is_image(&p) && exists(&p) {
+                        if !out.iter().any(|x| x == &p) { out.push(p) }
+                        hit = true;
+                    }
+                }
+            }
+            if hit { idle = 0 } else if !line.trim().is_empty() { idle += 1; if idle >= 2 { folder = None } }
+        }
+    }
+    out
+}
 /// Img.paths: the images a message shows, in order, each once. A word longer than 1024 characters is no path.
 /// Forms: bare, in `backticks`, in lists, **bold**, (parentheses), with trailing punctuation, `![alt](path)`, `~/path`, file://path, and a folder
 /// followed by file names (a line naming a folder that exists, then lines that begin with an image's bare name): each joined name that exists is shown.
 pub fn paths(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    let (mut folder, mut idle): (Option<String>, u8) = (None, 0);
-    for line in without_code(text).lines() {
-        let mut hit = false;
-        let t = line.trim_start().trim_start_matches(|c: char| matches!(c, '-' | '*' | '+' | '>' | '`' | ' ' | '\t'));
-        let first = match t.split_once(". ") { Some((n, rest)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => rest.trim_start(), _ => t };
-        let first = first.split(sep).next().unwrap_or("");
-        for w in line.split(sep).filter(|w| { let n = w.chars().count(); n > 0 && n <= 1024 }) {
-            let p = bare(w);
-            if is_image(&p) { if !out.contains(&p) { out.push(p) } hit = true }
-            else if abs_or_home(&p) && !has_ext(&p) && p.len() > 1 && is_dir(&p) { folder = Some(p.trim_end_matches('/').to_string()); hit = true }
-        }
-        // a list item that starts with a bare file name, under a folder line
-        let name = bare(first);
-        if let Some(dir) = &folder { if !name.is_empty() && !name.contains(['/', '\\']) && has_ext(&name) && !abs_or_home(&name) {
-            let p = format!("{dir}/{name}");
-            if is_image(&p) && exists(&p) { if !out.contains(&p) { out.push(p) } hit = true }
-        } }
-        if hit { idle = 0 } else if !line.trim().is_empty() { idle += 1; if idle >= 2 { folder = None } }
+    if !may(text) { return Vec::new(); }
+    let cleaned = without_code(text);
+    let check_folders = has_bare_image_line(&cleaned);
+    paths_with_cleaned(&cleaned, check_folders)
+}
+
+const MIMG_PATHS_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+const MIMG_PATHS_CAP: usize = 512;
+static MIMG_PATHS_CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(usize, u64), (std::time::Instant, Vec<String>)>>> = std::sync::LazyLock::new(Default::default);
+static MIMG_PATHS_INFLIGHT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<(usize, u64)>>> = std::sync::LazyLock::new(Default::default);
+static MIMG_PATHS_VER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+thread_local! {
+    static NONBLOCKING_MIMG: std::cell::RefCell<Option<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>> = const { std::cell::RefCell::new(None) };
+    static MIMG_FOLDER_USED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// RAII guard enabling non-blocking cold-miss warming for folder-list `paths_for_present()` calls
+/// while holding `state.read` (mirrors `files::share::NonblockingLinkableGuard`).
+pub struct NonblockingMimgGuard {
+    prev: Option<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+}
+impl NonblockingMimgGuard {
+    pub fn enter_with(on_changed: std::sync::Arc<dyn Fn() + Send + Sync>) -> Self {
+        let prev = NONBLOCKING_MIMG.with(|c| c.borrow_mut().replace(Some(on_changed)));
+        Self { prev }
     }
-    out
+}
+impl Drop for NonblockingMimgGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        NONBLOCKING_MIMG.with(|c| { *c.borrow_mut() = prev; });
+    }
+}
+
+/// Monotonic version bumped whenever a background `paths_for_present` folder-list refresh observes
+/// a different result. `TimelineCache` tracks this only when a message uses the folder-list path.
+pub fn paths_version() -> u64 {
+    MIMG_PATHS_VER.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Returns whether any `paths_for_present()` call on this thread used the disk-backed folder-list
+/// path since the last `take_folder_used()` call, resetting the flag to `false`.
+pub fn take_folder_used() -> bool {
+    MIMG_FOLDER_USED.with(|c| c.replace(false))
+}
+
+#[inline]
+fn paths_cache_key(text: &str) -> (usize, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    (text.len(), h.finish())
+}
+
+/// Presenter-only wrapper around `paths(text)`: pure in-memory messages (no bare image filenames
+/// under a folder line) execute zero syscalls directly; rare folder-list messages use an SWR cache
+/// and non-blocking background warming when `NonblockingMimgGuard` is active so `present.timeline`
+/// never stalls `state.read` on `fs::metadata` / `fs::symlink_metadata`.
+/// Security path `message_allowed()` continues to call synchronous, uncached `paths()`.
+pub fn paths_for_present(text: &str) -> Vec<String> {
+    if !may(text) { return Vec::new(); }
+    let cleaned = without_code(text);
+    if !has_bare_image_line(&cleaned) {
+        return paths_with_cleaned(&cleaned, false);
+    }
+    MIMG_FOLDER_USED.with(|c| c.set(true));
+    let key = paths_cache_key(text);
+    if let Some((at, v)) = MIMG_PATHS_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned() {
+        if at.elapsed() < MIMG_PATHS_TTL {
+            return v;
+        }
+        if MIMG_PATHS_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            let owned = text.to_string();
+            let prev = v.clone();
+            let nb_cb = NONBLOCKING_MIMG.with(|c| c.borrow().clone()).flatten();
+            let refresh = move || {
+                let fresh = paths(&owned);
+                let changed = fresh != prev;
+                {
+                    let mut g = MIMG_PATHS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.len() >= MIMG_PATHS_CAP {
+                        g.retain(|_, (t, _)| t.elapsed() < MIMG_PATHS_TTL * 3);
+                        if g.len() >= MIMG_PATHS_CAP { g.clear(); }
+                    }
+                    g.insert(key, (std::time::Instant::now(), fresh));
+                }
+                MIMG_PATHS_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                if changed {
+                    MIMG_PATHS_VER.fetch_add(1, std::sync::atomic::Ordering::Release);
+                    if let Some(cb) = nb_cb { cb(); }
+                }
+            };
+            if let Ok(h) = tokio::runtime::Handle::try_current() {
+                h.spawn_blocking(refresh);
+            } else {
+                std::thread::spawn(refresh);
+            }
+        }
+        return v;
+    }
+    let nb_cb = NONBLOCKING_MIMG.with(|c| c.borrow().clone());
+    if let Some(cb) = nb_cb {
+        if MIMG_PATHS_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            let owned = text.to_string();
+            let warm = move || {
+                let fresh = paths(&owned);
+                let non_empty = !fresh.is_empty();
+                {
+                    let mut g = MIMG_PATHS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.len() >= MIMG_PATHS_CAP {
+                        g.retain(|_, (t, _)| t.elapsed() < MIMG_PATHS_TTL * 3);
+                        if g.len() >= MIMG_PATHS_CAP { g.clear(); }
+                    }
+                    g.insert(key, (std::time::Instant::now(), fresh));
+                }
+                MIMG_PATHS_INFLIGHT.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+                if non_empty {
+                    MIMG_PATHS_VER.fetch_add(1, std::sync::atomic::Ordering::Release);
+                    if let Some(on_changed) = cb { on_changed(); }
+                }
+            };
+            if let Ok(h) = tokio::runtime::Handle::try_current() {
+                h.spawn_blocking(warm);
+            } else {
+                std::thread::spawn(warm);
+            }
+        }
+        return Vec::new();
+    }
+    let fresh = paths_with_cleaned(&cleaned, true);
+    let mut g = MIMG_PATHS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if g.len() >= MIMG_PATHS_CAP {
+        g.retain(|_, (t, _)| t.elapsed() < MIMG_PATHS_TTL * 3);
+        if g.len() >= MIMG_PATHS_CAP { g.clear(); }
+    }
+    g.insert(key, (std::time::Instant::now(), fresh.clone()));
+    fresh
 }
 /// Img.message_allowed: both the saved message and the exact spelling authorize the path.
 /// A path that does not climb: no `.` or `..` part under this system's separators (Windows: `\\` and `/`), and on Unix no `\\` at all.
@@ -494,5 +679,68 @@ Wide chip — {dir}/h.png;\n\nFolder: `{dir}`\n- i.png — the last\n- missing.p
         assert_eq!(lookup(&home, "m-macos", &alias_src).unwrap().path, snap.path);
         assert_eq!(source(&link_src), Err("Image symlink"));
         assert!(snapshot(&home, "m-macos-link", &link_src, "t1").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn perf_mimg_paths_parity_nonblocking_and_bench() {
+        let d = tmp("perf-mimg");
+        std::fs::write(d.join("shot.png"), png(4, 4)).unwrap();
+        let dir = d.to_string_lossy().into_owned();
+        // 1. Folder + bare filename list: NonblockingMimgGuard returns [] immediately, warms in background,
+        //    bumps paths_version(), and fires callback; message_allowed() stays synchronous and exact!
+        let folder_text = format!("Renders in `{dir}`\n- shot.png\n");
+        let v0 = paths_version();
+        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fired2 = std::sync::Arc::clone(&fired);
+        {
+            let _g = NonblockingMimgGuard::enter_with(std::sync::Arc::new(move || {
+                fired2.store(true, std::sync::atomic::Ordering::SeqCst);
+            }));
+            // Security path must remain synchronous & exact even under NonblockingMimgGuard
+            assert!(message_allowed(&folder_text, &format!("{dir}/shot.png")));
+            let cold = paths_for_present(&folder_text);
+            assert!(cold.is_empty(), "cold folder-list under NonblockingMimgGuard must not block");
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !fired.load(std::sync::atomic::Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "background mimg warm never fired callback");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(paths_version() > v0, "paths_version must bump when folder-list finds images");
+        assert_eq!(paths_for_present(&folder_text), vec![format!("{dir}/shot.png")]);
+
+        // 2. Prose with many absolute paths & dirs (no image ext) vs absolute image path + many dirs
+        let prose_no_ext = format!(
+            "Checked `{dir}`, `/usr/bin`, `/usr/lib`, `/etc/hosts`, `/var/log`, `~/Documents/project/src/main.rs`.\n\
+             Updated `native/host/src/present/thread.rs` and `native/host/src/files/mimg.rs`.\n"
+        ).repeat(10);
+        assert!(paths(&prose_no_ext).is_empty());
+        assert!(paths_for_present(&prose_no_ext).is_empty());
+
+        let prose_abs_img = format!(
+            "Checked `{dir}`, `/usr/bin`, `/usr/lib`, `/etc/hosts`, `/var/log`, `~/Documents/project/src`.\n\
+             Rendered {dir}/shot.png successfully.\n"
+        );
+        assert_eq!(paths(&prose_abs_img), vec![format!("{dir}/shot.png")]);
+        assert_eq!(paths_for_present(&prose_abs_img), vec![format!("{dir}/shot.png")]);
+
+        // 3. Microbenchmark: old path (always calling is_dir on abs paths) vs optimized paths_for_present
+        let iters = 500u32;
+        let t_old = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(paths_with_cleaned(&prose_no_ext, true));
+        }
+        let old_us = t_old.elapsed().as_micros() as f64 / f64::from(iters);
+
+        let t_new = std::time::Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(paths_for_present(&prose_no_ext));
+        }
+        let new_us = t_new.elapsed().as_micros() as f64 / f64::from(iters);
+        eprintln!(
+            "PERF_MIMG_PATHS (prose with dirs, no img ext): before_sync_stat={old_us:.2}us -> after_fast={new_us:.2}us ({:.1}x)",
+            old_us / new_us.max(0.01)
+        );
     }
 }
