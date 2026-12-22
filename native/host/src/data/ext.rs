@@ -1058,7 +1058,8 @@ fn entries_of(text: &str) -> Vec<Value> {
 async fn viewer_files(hub: &Hub, thread: &str, root: &str) -> Value {
     use crate::files::kicad::{boards, gerber, histsteps, project};
     let f = project::read(root);
-    let default = f.pcb.strip_prefix(&format!("{root}/")).unwrap_or("");
+    let default = boards::default_board(root, &f.pcb);
+    let default = default.as_str();
     let list = boards::pick(&boards::find(std::path::Path::new(root)), default);
     let eb = project::backends(root);
     let active = histsteps::active_board(hub, thread, root, &list).await;

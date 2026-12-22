@@ -312,8 +312,7 @@ pub fn look_in(home: &Path, cwd: Option<&Path>, thread: &str, est_on: bool, serv
     let droot = kicad::canonical::design_root(&cwd.to_string_lossy());
     let all = kicad::boards::find(Path::new(&droot));
     let kf = kicad::project::read(&droot);
-    let prefix = format!("{droot}/");
-    let bd = kf.pcb.strip_prefix(&prefix).map(str::to_string).unwrap_or_default();
+    let bd = kicad::boards::default_board(&droot, &kf.pcb);
     let boards = kicad::boards::pick(&all, &bd);
     let order = order_status(&home.join("orders"), buy);
     let net = est_on && !crate::copy::on();
