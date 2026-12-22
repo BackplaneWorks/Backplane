@@ -581,3 +581,48 @@ fun QueueStrip(tid: String, rows: List<QRow>, recipient: String?, edit: (String)
         if (err.isNotEmpty()) DMono(Tr.t(err), dcs.error, 11)
     }
 }
+
+/** A hub-selected replacement, with UTF-16 offsets and the exact text to insert. */
+internal data class CommandMenu(val start: Int, val end: Int, val hint: String, val error: String,
+                                val mentions: Boolean, val items: List<Item>) {
+    data class Item(val label: String, val desc: String, val insert: String)
+    fun pick(text: String, index: Int): TextFieldValue? {
+        val row = items.getOrNull(index) ?: return null
+        if (start !in 0..text.length || end !in start..text.length) return null
+        return TextFieldValue(text.replaceRange(start, end, row.insert), TextRange(start + row.insert.length))
+    }
+    companion object {
+        suspend fun load(thread: String, field: TextFieldValue): CommandMenu {
+            val r = DataClient.call("composer.complete", JSONObject().put("thread", thread)
+                .put("text", field.text).put("caret", field.selection.end))
+            return CommandMenu(r.getInt("start"), r.getInt("end"), r.optString("hint"),
+                if (r.optBoolean("showError")) r.optString("error") else "", r.optBoolean("mentions"),
+                r.getJSONArray("items").let { a -> List(a.length()) { a.getJSONObject(it) } }.map { Item(it.optString("label"), it.optString("desc"), it.getString("insert")) })
+        }
+    }
+}
+
+@Composable
+internal fun CommandBar(menu: CommandMenu, selected: Int, pick: (Int) -> Unit) {
+    if (menu.items.isNotEmpty()) {
+        val scroll = rememberScrollState()
+        val rowHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
+        LaunchedEffect(selected) { scroll.scrollTo((selected - 3).coerceAtLeast(0) * rowHeight) }
+        Column(Modifier.fillMaxWidth().heightIn(max = 176.dp).background(dcs.surfaceVariant)
+            .testTag("command.menu").verticalScroll(scroll)) {
+            menu.items.forEachIndexed { index, row ->
+                Row(Modifier.fillMaxWidth().height(44.dp).clickable { pick(index) }.padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    DMono(row.label, if (index == selected) dcs.primary else dcs.onSurface, 12, Modifier.weight(1f), bold = index == selected)
+                    DMono(row.desc, dfaint, 11, Modifier.weight(1f))
+                }
+            }
+        }
+    }
+    if (menu.error.isNotEmpty()) DMono(menu.error, dcs.error, 12, Modifier.padding(horizontal = 12.dp))
+    else if (menu.hint.isNotEmpty()) Row(Modifier.padding(horizontal = 12.dp)) {
+        val split = menu.hint.indexOfAny(charArrayOf('>', ']')) + 1
+        DMono(menu.hint.take(split), dcs.primary, 12, bold = true)
+        DMono(menu.hint.drop(split), dfaint, 12)
+    }
+}

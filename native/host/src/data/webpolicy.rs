@@ -21,7 +21,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         "composer.run" => {
             use crate::session::composer::{word_of, Word};
             match word_of(params["text"].as_str().unwrap_or("")) {
-                Some(Word::Btw(_) | Word::Settle | Word::Intent(_) | Word::Project(_) | Word::Give) => Activity,
+                Some(Word::Btw(_) | Word::Settle | Word::Intent(_) | Word::Project(_) | Word::Spawn | Word::Give) => Activity,
                 _ => Denied,
             }
         }
@@ -150,6 +150,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "link.resolve"
         | "locks.list"
         | "mech.list"
+        | "composer.complete"
         | "mentions.list"
         | "mentions.resolve"
         | "message.image"
@@ -369,6 +370,8 @@ mod tests {
         assert_eq!(policy("models.favorite", &json!({"provider":"claude","model":"opus"})), Policy::Activity);
         assert!(!allowed("composer.run", &json!({"text":"/secret example"})));
         assert!(allowed("composer.run", &json!({"text":"/settle"})));
+        assert!(allowed("composer.run", &json!({"text":"/spawn demo opus work"})));
+        assert_eq!(policy("composer.complete", &json!({})),Policy::Passive);
         assert_eq!(policy("privacy.ids", &Value::Null), Policy::Passive);
         assert_eq!(policy("thread.usage", &json!({"thread":"t1"})), Policy::Passive);
         // the ring's recordings are read and heard again; its webhook, token and delivery stay native

@@ -124,6 +124,7 @@ pub(crate) use glue::{box_thread, effective_popup_skills, popup_matches_editor};
 /// Fast composer popup rows returned directly by `composer.popup` (bypasses full `view.action("draft")` round-trip).
 #[derive(Clone, Debug, Default)]
 pub struct PopupFast {
+    pub position: serde_json::Value,
     pub thread: String,
     pub draft: String,
     pub caret: usize,

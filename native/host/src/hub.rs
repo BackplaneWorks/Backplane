@@ -1096,7 +1096,12 @@ impl Hub {
         if !method.starts_with("view.") { if let Some(id) = msg.get("id").and_then(Value::as_u64) { if crate::session::is_job(method) { crate::session::replied_late(c.client, id) } else { crate::session::replied(c.client, id) } } }
         out
     }
-    async fn request_one(&self, c: &mut Conn, msg: &Value) -> Vec<Value> { self.request_one_r(c, msg, true).await }
+    async fn request_one(&self, c: &mut Conn, msg: &Value) -> Vec<Value> {
+        if msg["m"] == "composer.spawn" {
+            return vec![Box::pin(crate::data::positional::desktop(&self.arc(), c, msg)).await];
+        }
+        self.request_one_r(c, msg, true).await
+    }
     /// A linked machine answered a read this client's view sent (`request` kept it): recorded as the view's read, as a reply here would be.
     pub fn far_replied(&self, client: u64, frame: &Value) {
         let Some((m, view, target)) = lock_or_recover(&FAR_READS).remove(&(client, frame.get("id").map(Value::to_string).unwrap_or_default())) else { return };

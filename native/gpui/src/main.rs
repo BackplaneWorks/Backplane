@@ -187,6 +187,7 @@ impl Backplane {
     }
     fn before_exit(&mut self) {prof_only!{let _=bp_prof::flush_now();}screens::desk::stop_instance_server();if self.screens.detach.window.is_some(){self.local.save();}crate::viewers::kicad_pane::release_all();crate::viewers::solidcraft_pane::release_all();self.screens.drafts.flush();drop(self.screens.imp.take_recording());}
     fn connection_status(&mut self, s: String) {
+        if s!="Connected" {self.screens.projects.launching=None;}
         if s == "Hub is opening its log…" { self.screens.hubbar.snapshot = false; } // i18n-ok: protocol status
         if s != "Connected" {
             self.remote_disconnected();
@@ -286,6 +287,29 @@ impl Backplane {
             Event::Data(tag,v) if tag=="xsel" => { screens::xprobe::got_select(self,&v); cx.notify(); }
             Event::Data(tag,v) if tag=="xsel-tap" => { eprintln!("GPUI_LOG {}",serde_json::json!({"event":"xprobe_tap","ok":v["ok"],"kicad":v["kicad"],"found":v["found"],"error":v["error"]})); }
             #[cfg(feature = "dev-profile")] Event::Data("dev-profile", v) => devprof::hub_report(v),
+            Event::Data("composer-launch", v) => {
+                let pending = self.screens.projects.launching.take();
+                if let Some((source,page,sent))=pending {
+                    if v["ok"]!=true {
+                        self.error=screens::settings::reply_error(&v);
+                    } else if let Some(id)=v["result"]["thread"].as_str() {
+                        if source==self.selected && page==self.project_page && self.input.read(cx).content.as_ref()==sent {
+                            self.screens.pending_draft=None;
+                            self.screens.popup_fast=None;
+                            self.input.update(cx,|i,cx|i.set(String::new(),cx));
+                            if page.is_none() {
+                                self.drafts.remove(&source);
+                                self.screens.drafts.set(&source,"");
+                                let _=self.tx.try_send(Command::Draft(String::new()));
+                            }
+                        }
+                        self.screens.projects.made=Some((id.to_string(),Instant::now()));
+                        if id.contains('~') {self.note=crate::i18n::trs("Sent. The thread opens here as soon as that machine has it.");}
+                        self.adopt_new(cx);
+                    }
+                    cx.notify();
+                }
+            }
             Event::Data("composer-popup", v) => {
                 prof_only! { devprof::arrived(devprof::Await::Data("composer-popup"), None); }
                 let seq = v["seq"].as_u64().unwrap_or(0);
@@ -301,6 +325,7 @@ impl Backplane {
                         draft,
                         caret,
                         seq,
+                        position: v["position"].clone(),
                         rows,
                     });
                     cx.notify();
@@ -714,6 +739,17 @@ impl Backplane {
     fn send(&mut self,_:&Send,_:&mut Window,cx:&mut Context<Self>) {self.do_send(cx);}
     fn do_send(&mut self,cx:&mut Context<Self>) {if screens::proposal_modal::visible(self){return;}if self.popup_enter(cx){return;}self.ui_epoch+=1;
         let text=self.input.read(cx).content.to_string();
+        if let Some(method) = screens::sidebox::registry::lookup(&text).and_then(|s|s.launch) {
+            if self.status=="Connected" && self.screens.projects.launching.is_none() {
+                let request=Command::Rpc(method.into(),screens::settings::Secret(serde_json::json!({"text":text})),"composer-launch");
+                if self.tx.try_send(request).is_ok() {
+                    self.screens.projects.launching=Some((self.selected.clone(),self.project_page.clone(),text));
+                    self.error.clear();
+                    cx.notify();
+                }
+            }
+            return;
+        }
         // a project's page on show: Send starts a thread in that project with this first message (0.14's home composer), never the thread
         // that was open before the page (it is not on screen)
         if let Some(pid)=self.project_page.clone().filter(|p|screens::projects::find(&self.data,p).is_some()) {

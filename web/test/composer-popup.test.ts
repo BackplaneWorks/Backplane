@@ -48,3 +48,27 @@ test("picking, dismissing an in-flight lookup, and opening a later sigil", async
   expect(view.popupMode).toBe("mention");
   expect(view.mentionItems[0].word).toBe("~workstation");
 });
+
+test("positional picks quote a project, advance slots and leave the prompt literal", async () => {
+  const field = { value: "/sp", selectionStart: 3, selectionEnd: 3, focus() {} };
+  const requests: string[] = [];
+  const view = Object.assign(Object.create(ComposerView.prototype), {
+    textarea: field, popupMode: "none", mentionReqSeq: 0, popupIdx: 0,
+    popupEl: { classList: { add() {} }, replaceChildren() {} },
+    commands: [{word:"spawn",label:"Spawn",desc:"<project> <model> <request>"}],
+    cb: { onComplete: async (text: string) => {
+      requests.push(text);
+      const insert = ['"Open 3D Scanner" ', "claude/opus "][requests.length-1];
+      return {start:text.length,end:text.length,items:insert?[{word:insert,insert}]:[]};
+    } }, autoGrow() {}, renderPopup() {},
+  });
+  view.updatePopups();
+  for (let i = 0; i < 3; i++) {
+    expect(view.shouldCompleteOnEnter()).toBe(true);
+    view.applyPopupChoice(0);
+    await Promise.resolve();
+  }
+  expect(requests).toEqual(['/spawn ', '/spawn "Open 3D Scanner" ', '/spawn "Open 3D Scanner" claude/opus ']);
+  expect(field.value).toBe(requests[2]);
+  expect(view.shouldCompleteOnEnter()).toBe(false);
+});

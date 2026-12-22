@@ -5,6 +5,7 @@ import UIKit
 // A UITextView: lays out only what is visible, handles marked text (IME) and grows to six lines, then scrolls.
 final class ComposerUITextView: UITextView {
     var dismissHints: (() -> Bool)?
+    var commandKeyPress: ((Int) -> Bool)?
     var onSend: (() -> Void)?
     var onPasteImages: (([UIImage]) -> Void)?
 
@@ -74,6 +75,16 @@ final class ComposerUITextView: UITextView {
             if !rest.isEmpty { super.pressesBegan(rest, with: event) }
             return
         }
+        if markedTextRange == nil, let p = presses.first, let key = p.key,
+           key.modifierFlags.intersection([.shift, .alternate, .control, .command]).isEmpty {
+            let moves: [UIKeyboardHIDUsage: Int] = [.keyboardTab: 0, .keyboardReturnOrEnter: 0, .keypadEnter: 0, .keyboardUpArrow: -1, .keyboardDownArrow: 1]
+            if let move = moves[key.keyCode], commandKeyPress?(move) == true {
+                consumed.insert(p)
+                let rest = presses.subtracting([p])
+                if !rest.isEmpty { super.pressesBegan(rest, with: event) }
+                return
+            }
+        }
         if markedTextRange == nil, onSend != nil,
            let p = presses.first(where: { press in
                guard let key = press.key, key.keyCode == .keyboardReturnOrEnter || key.keyCode == .keypadEnter else { return false }
@@ -124,9 +135,11 @@ struct UIKitField: UIViewRepresentable {
 
     var dismissHints: (() -> Bool)? = nil
     var onSelection: ((NSRange) -> Void)? = nil
+    var commandKeyPress: ((Int) -> Bool)? = nil
 
     func makeUIView(context: Context) -> UITextView {
         let v = ComposerUITextView()
+        v.commandKeyPress = commandKeyPress
         v.dismissHints = dismissHints
         v.onSend = onSend
         v.onPasteImages = onPasteImages
@@ -167,6 +180,7 @@ struct UIKitField: UIViewRepresentable {
 
     func updateUIView(_ v: UITextView, context: Context) {
         context.coordinator.parent = self
+        (v as? ComposerUITextView)?.commandKeyPress = commandKeyPress
         (v as? ComposerUITextView)?.dismissHints = dismissHints
         (v as? ComposerUITextView)?.onSend = onSend
         (v as? ComposerUITextView)?.onPasteImages = onPasteImages

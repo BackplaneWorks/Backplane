@@ -1757,6 +1757,31 @@ struct DataThreadView: View {
     private let onOpenProject: ((DProjectRoute) -> Void)?
     @State private var hintsDismissed = false
     @State private var mentionSelection: NSRange?
+    @State private var completion: (String, CommandMenu)?
+    @State private var commandIndex = 0
+    @State private var runningCommand = false
+    private var commandKey: String {
+        guard !hintsDismissed, text.drop(while: { $0.isWhitespace }).first == "/", (mentionSelection?.length ?? 0) == 0 else { return "" }
+        return "\(id)|\(mentionSelection?.location ?? text.utf16.count)|\(text)"
+    }
+    private var currentMenu: CommandMenu? {
+        guard let completion, completion.0 == commandKey else { return nil }
+        return completion.1
+    }
+    private func pickCommand(_ index: Int) {
+        guard let (next, at) = currentMenu?.pick(text, index) else { return }
+        text = next
+        client.setDraft(id, next)
+        mentionSelection = NSRange(location: at, length: 0)
+        pickRev += 1
+        caret = (at, 1_000_000_000 + pickRev)
+    }
+    private func commandKeyPress(_ delta: Int) -> Bool {
+        guard let menu = currentMenu, !menu.items.isEmpty else { return false }
+        if delta == 0 { pickCommand(commandIndex) }
+        else { commandIndex = (commandIndex + delta + menu.items.count) % menu.items.count }
+        return true
+    }
     @State private var caret: (at: Int, rev: Int)?
     @State private var prependAnchor: String?
     @State private var prependPosition = DPrependPosition()
@@ -2072,7 +2097,8 @@ struct DataThreadView: View {
                 }).id(id)
             }
             if let m = thread?.mark { Text(dAway(SidebarText.machineLine(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
-            if !hintsDismissed { DataMentionBar(client: client, text: text, selection: mentionSelection, thread: id, dismiss: { hintsDismissed = true }) { new, at, m in
+            if let menu = currentMenu { CommandBar(menu: menu, selected: commandIndex, pick: pickCommand) }
+            if !hintsDismissed && currentMenu?.mentions != false { DataMentionBar(client: client, text: text, selection: mentionSelection, thread: id, dismiss: { hintsDismissed = true }) { new, at, m in
                 text = new; client.setDraft(id, new)
                 // a picked word of any sigil is known at once (it is a pill as it lands); the caret goes after the word (its own revs, far from dictation's)
                 if let r = m.picked { refKnown[r.word] = r; if r.isSkill { refAsked.insert(r.word) } else { refAsked.remove(r.word) } }
@@ -2097,6 +2123,15 @@ struct DataThreadView: View {
         threadContent
         // Edit in the strip, or a refusal: the text is back in the draft
         // (the caret goes to its end; negative revs, so they never meet dictation's)
+        .task(id: commandKey) {
+            let key = commandKey
+            guard !key.isEmpty else { completion = nil; return }
+            let params: [String: Any] = ["thread": id, "text": text, "caret": mentionSelection?.location ?? text.utf16.count]
+            if let menu: CommandMenu = try? await client.call("composer.complete", params), !Task.isCancelled {
+                commandIndex = 0
+                completion = (key, menu)
+            }
+        }
         .onChange(of: text) { _, _ in hintsDismissed = false }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in hintsDismissed = true }
         .onChange(of: mentionSelection) { _, _ in hintsDismissed = false }
@@ -2470,10 +2505,10 @@ struct DataThreadView: View {
                            onChange: { text = $0; client.setDraft(id, $0) },
                            onSend: { send() }, onPasteImages: { imgs in add(imgs.compactMap { $0.pngData() ?? $0.jpegData(compressionQuality: 0.95) }) },
                            font: UIFont.preferredFont(forTextStyle: .body), caret: caret, refs: client.has("skillrefs") ? refKnown : [:], dismissHints: {
-                               guard !hintsDismissed, let selection = mentionSelection, MentionToken.at(text, selection) != nil else { return false }
+                               guard !hintsDismissed, currentMenu != nil || mentionSelection.flatMap({ MentionToken.at(text, $0) }) != nil else { return false }
                                hintsDismissed = true
                                return true
-                           }, onSelection: { mentionSelection = $0 })
+                           }, onSelection: { mentionSelection = $0 }, commandKeyPress: commandKeyPress)
                     .padding(.horizontal, 8).padding(.vertical, 9)
                     .frame(minHeight: 44, alignment: .topLeading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2605,8 +2640,11 @@ struct DataThreadView: View {
     }
     // a command of the composer: the hub runs it; a refusal leaves the draft and says why
     private func run(_ t: String) {
+        guard !runningCommand else { return }
+        runningCommand = true
         notice = ""; existing = nil
         Task {
+            defer { runningCommand = false }
             do {
                 let r = try await client.runCommand(id, t.trimmingCharacters(in: .whitespacesAndNewlines))
                 switch r.kind {
@@ -2617,7 +2655,10 @@ struct DataThreadView: View {
                 case "project": text = ""; client.setDraft(id, ""); client.openAddProject = true
                 // /project <address>: Add project opens on Clone from git with it, the rest of the line as the first thread's first message
                 case "clone": text = ""; client.setDraft(id, ""); client.pendingClone = (r.repo ?? "", r.text ?? ""); client.openAddProject = true
-                case "made": text = ""; client.setDraft(id, ""); notice = r.note ?? ""; if let th = r.thread, !th.isEmpty { client.pendingThread = th }
+                case "made":
+                    if text == t { text = ""; client.setDraft(id, "") }
+                    notice = r.note ?? ""
+                    if let th = r.thread, !th.isEmpty { client.pendingThread = th }
                 case "exists": notice = r.error ?? ""; existing = r.path
                 default: text = ""; client.setDraft(id, "")
                 }

@@ -10,6 +10,7 @@ mod composer_token;
 
 pub fn popup_matches_pair(shown: &str, shown_caret: usize, text: &str, caret: usize) -> bool {
     if shown == text && shown_caret == caret { return true; }
+    if text.trim_start().starts_with('/') { return false; }
     composer_token::anchor(shown, shown_caret).is_some_and(|anchor|
         composer_token::anchor(text, caret) == Some(anchor) && shown[..anchor.0] == text[..anchor.0])
 }
@@ -38,6 +39,25 @@ pub fn effective_popup_skills<'a>(
         return thread["skills"].as_array().map(Vec::as_slice);
     }
     None
+}
+
+/// Apply a hub edit only to the draft it was computed for. The replacement
+/// already includes quoting, separators and the full extent of a partial token.
+fn positional_edit(text: &str, pos: &Value, item: &Value) -> Option<(String, usize)> {
+    let start = pos["start"].as_u64()? as usize;
+    let end = pos["end"].as_u64()? as usize;
+    let insert = item["insert"].as_str()?;
+    text.get(start..end)?;
+    Some((format!("{}{insert}{}", &text[..start], &text[end..]), start + insert.len()))
+}
+
+#[core::prelude::v1::test]
+fn positional_edit_keeps_the_suffix_and_places_the_caret() {
+    let p = serde_json::json!({"start":5,"end":10});
+    let row = serde_json::json!({"insert":"\"A B\" "});
+    assert_eq!(positional_edit("/cmd part tail",&p,&row),Some(("/cmd \"A B\" tail".into(),11)));
+    assert!(positional_edit("/cmd a",&p,&row).is_none());
+    assert!(!popup_matches_pair("/cmd @a",7,"/cmd @ab",8));
 }
 
 /// The popup's highlighted row after Up (-1) or Down (1): it goes round.
@@ -171,7 +191,8 @@ impl Backplane {
     ///   `Command::DraftAt` (150 ms) so heavy `view.action("draft")` rebuilds never contend with popup open latency.
     /// - For plain text edits, send the leading edge immediately and coalesce the burst for 30 ms.
     pub(crate) fn send_draft_at(&mut self, text: String, caret: usize, cx: &mut Context<Self>) {
-        let on_token = composer_token::anchor(&text, caret).is_some();
+        let slash = text.trim_start().starts_with('/');
+        let on_token = slash || composer_token::anchor(&text, caret).is_some();
         if on_token {
             self.screens.popup_seq = self.screens.popup_seq.wrapping_add(1);
             let seq = self.screens.popup_seq;
@@ -186,6 +207,7 @@ impl Backplane {
                 })),
                 "composer-popup",
             ));
+            if self.project_page.is_some() { return; }
             self.screens.pending_draft = Some((text, caret));
             if !self.screens.draft_timer {
                 self.screens.draft_timer = true;
@@ -337,9 +359,32 @@ impl Backplane {
         let rows = self.popup_rows();
         if enter { if let Some(w) = rows.get(self.screens.popup_ix.min(rows.len().saturating_sub(1))) { if !enter_completes(w, &self.input.read(cx).content) { return false; } } }
         let Some(word) = rows.get(self.screens.popup_ix.min(rows.len().saturating_sub(1))).cloned() else { return false };
-        self.flush_pending_draft();
+        self.pick_word(word,cx);
+        true
+    }
+    pub(crate) fn pick_word(&mut self, word:String, cx:&mut Context<Self>) {
         self.screens.popup_off = None;
-        let _ = self.tx.try_send(Command::Action("skill".into(), word)); self.await_completion(cx); cx.notify(); true
+        let input = self.input.read(cx);
+        let text = input.content.as_ref();
+        let caret = input.editor().head();
+        if text.trim_start().starts_with('/') {
+            let edit = if word.starts_with('/') && !text[..caret].contains(char::is_whitespace) {
+                let next = format!("{word} ");
+                Some((format!("{next}{}",text[caret..].trim_start()),next.len()))
+            } else if let Some(f) = &self.screens.popup_fast {
+                if f.draft != text || f.caret != caret { return }
+                f.rows.iter().find(|r|r["word"]==word).and_then(|r| positional_edit(text,&f.position,r))
+            } else {None};
+            if let Some((next,at)) = edit {
+                self.screens.popup_fast = None;
+                self.screens.pending_draft = None;
+                self.input.update(cx, |i,cx|i.set_with_caret(next,at,cx));
+                cx.notify();
+                return
+            }
+        }
+        self.flush_pending_draft();
+        let _ = self.tx.try_send(Command::Action("skill".into(), word)); self.await_completion(cx); cx.notify();
     }
     /// Go to a message by its entry id (a reply's link); nothing when the rows held do not have it.
     pub(crate) fn timeline_goto(&mut self, id: &str) {
@@ -923,7 +968,7 @@ mod tests {
             thread: "t1".into(),
             draft: "@b".into(),
             caret: 2,
-            seq: 5,
+            seq: 5, position: Value::Null,
             rows: vec![serde_json::json!({"word": "@bub", "label": "@bub", "desc": "uberbot"})],
         };
         let got = effective_popup_skills(&stale_thread, Some(&fast), "t1", "@b", 2).unwrap();
