@@ -22,6 +22,16 @@ for a in "${people[@]}"; do
     ok "$rc" "range and --ident accept $a / $c"
   done
 done
+# Exercise both contributor address slots with synthetic fixture addresses.
+primary=author@example.com
+alternate=alternate@example.com
+fingerprint() { printf '%s\n' "$1" | git hash-object --stdin; }
+sed -e "s/4eebbb41ac18b0bfe46c83363d73fc7600723ecd/$(fingerprint "$primary")/" \
+    -e "s/630e591ca25d893f906f604e52ec3eb8cc8c761f/$(fingerprint "$alternate")/" \
+    "$ROOT/scripts/check-author.sh" > "$T/contributor.sh"
+if GIT_AUTHOR_EMAIL=$primary GIT_COMMITTER_EMAIL=$alternate sh "$T/contributor.sh" --ident &&
+   ! GIT_AUTHOR_EMAIL=x$primary sh "$T/contributor.sh" --ident >"$T/rejected" 2>&1; then rc=0; else rc=1; fi
+ok "$rc" "both exact contributor addresses pass and a near match fails"
 good=$(git rev-parse HEAD)
 if ! chk HEAD; then rc=0; else rc=1; fi; ok "$rc" "full history still rejects the unknown ancestor"
 rejected_emails=(unknown@invalid.example build@amemb.com i2cjak@users.noreply.github.com)
