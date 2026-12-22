@@ -953,11 +953,22 @@ pub fn merge(into: &mut Value, from: &Value) {
 }
 /// Whether KiCad fills this zone: a copper pour or a teardrop (never a rule area, a keepout, nor a graphical zone).
 fn fillable(z: &Value) -> bool { matches!(z["type"].as_str().unwrap_or(""), "ZT_COPPER" | "ZT_TEARDROP") }
+/// KiCad applies edge clearance to both Edge.Cuts and Margin on every copper layer.
+fn pour_layer(layer: &Value) -> bool {
+    layer.as_str().is_some_and(|l| l.ends_with("_Cu") || matches!(l, "BL_Edge_Cuts" | "BL_Margin"))
+}
+/// Footprint text can cut holes in copper. Include hidden fields too since an
+/// edit can toggle visibility or move a field between layers.
+fn has_pour_field(fp: &Value) -> bool {
+    [&fp["reference_field"], &fp["value_field"]].into_iter()
+        .chain(fp["definition"]["items"].as_array().into_iter().flatten())
+        .any(|field| pour_layer(&field["text"]["layer"]))
+}
 /// Board geometry that can change a pour, including cutouts in the board edge.
 fn affects_pours(kind: &str, raw: &Value) -> bool {
     match kind {
         "track" | "arc" | "via" | "footprint" | "zone" => true,
-        "shape" | "text" => raw["layer"].as_str().is_some_and(|l| l.ends_with("_Cu") || l == "BL_Edge_Cuts"),
+        "shape" | "text" => pour_layer(&raw["layer"]),
         _ => false,
     }
 }
@@ -2300,6 +2311,12 @@ impl Run<'_> {
     }
     /// Update raw items, each on its own sheet.
     async fn update(&mut self, kind: &str, items: Vec<(Value, Value, bool)>) -> Result<Value, String> {
+        // A zone's priority, net, outline or clearance can change its neighbors.
+        // Only target the selection by ID when it already covers every zone.
+        // The selector cached the complete list and begin_update clears it.
+        if kind == "zone" && self.cache.get("zone").is_none_or(|zones| zones.len() != items.len()) {
+            self.refill_all = true;
+        }
         self.begin_update().await?;
         if kind == "footprint" {
             for (raw, _, _) in &items { self.replaced.insert(text3(&raw["reference_field"]).to_string()); }
@@ -2309,7 +2326,10 @@ impl Run<'_> {
         let rows: Vec<Value> = items.iter().take(SHOWN).map(|(raw, _, _)| { let mut r = row(kind, raw, fields); if let Some(o) = r.as_object_mut() { o.remove("id"); } r }).collect();
         let only = std::mem::take(&mut self.only);
         for (raw, sheet, body) in items {
-            if kind == "zone" { if raw["type"] == "ZT_RULE_AREA" { self.refill_all = true } else { self.refill.push(raw["id"].clone()) } }
+            if kind == "zone" && !self.refill_all {
+                if matches!(raw["type"].as_str(), Some("ZT_RULE_AREA" | "ZT_GRAPHICAL")) { self.refill_all = true }
+                else { self.refill.push(raw["id"].clone()) }
+            }
             // one field of a footprint, as that field's text alone (the fixed API keeps the rest of the field and of the part)
             let it = if !only.is_empty() { let mut p = json!({"@type": raw["@type"], "id": raw["id"]}); for k in &only { p[*k] = json!({"text": {"text": {"text": raw[*k]["text"]["text"]["text"]}}}) } p } else { slim(kind, raw, body) };
             match by.iter_mut().find(|(s, _)| *s == sheet) { Some((_, v)) => v.push(it), None => by.push((sheet, vec![it])) }
@@ -2439,7 +2459,7 @@ impl Run<'_> {
                 if !stackup::writes(arg) { return stackup::run(self.c, &self.doc, arg).await }
                 self.settle(i).await?;
                 match stackup::run(self.c, &self.doc, arg).await {
-                    Ok(v) => { self.wrote = true; self.cache.clear(); Ok(v) }
+                    Ok(v) => { self.wrote = true; self.refill_all = true; self.cache.clear(); Ok(v) }
                     Err(e) if e == stackup::NEEDS_FILE => self.stackup_by_file(arg).await,
                     Err(e) => Err(e),
                 }
@@ -2504,7 +2524,9 @@ impl Run<'_> {
                     let mut ups = vec![];
                     let mut field_rows = vec![];
                     for (mut raw, sheet) in picked {
+                        let on_copper = self.board && has_pour_field(&raw);
                         let res = attrs::apply_field_op(&kind, &mut raw, &fop)?;
+                        if on_copper || (self.board && has_pour_field(&raw)) { self.refill_all = true }
                         if kind == "symbol" {
                             let r = text2(&raw["reference_field"]).to_string();
                             self.planned.remove(&r);
@@ -2631,11 +2653,15 @@ impl Run<'_> {
                     // A successful explicit fill covers only earlier edits. Check both
                     // layers when moving graphics to or from copper. Zone updates
                     // schedule their own fills in update().
-                    let geometry = self.board && kind != "zone" && (kind != "footprint"
-                        || w.keys().any(|k| matches!(k.as_str(), "at" | "rot" | "raw")));
-                    let affected_before = geometry && affects_pours(&kind, &raw);
+                    let field_only = kind == "footprint" && !w.keys().any(|k| matches!(k.as_str(), "at" | "rot" | "raw"));
+                    let affects_fill = |raw: &Value| match kind.as_str() {
+                        "footprint" if field_only => has_pour_field(raw),
+                        "zone" => false,
+                        _ => affects_pours(&kind, raw),
+                    };
+                    let affected_before = self.board && affects_fill(&raw);
                     let body = apply(&kind, &mut raw, &Value::Object(w))?;
-                    if affected_before || (geometry && affects_pours(&kind, &raw)) { self.refill_all = true }
+                    if affected_before || (self.board && affects_fill(&raw)) { self.refill_all = true }
                     if kind == "symbol" { let r = text2(&raw["reference_field"]).to_string(); self.planned.remove(&r); if (v == "move" || with.contains_key("at") || with.contains_key("rot")) && !self.added.contains(&r) { self.added.push(r.clone()) }
                         if let Some(x) = with.get("value").and_then(Value::as_str) { self.expect.push((r.clone(), "Value".into(), x.into())) }
                         if let Some(x) = with.get("footprint").and_then(Value::as_str) { self.expect.push((r.clone(), "Footprint".into(), x.into())) }
@@ -3032,12 +3058,14 @@ impl Run<'_> {
                 let placed_total = rows.len();
                 if placed_total > CAP_ITEMS { rows.truncate(CAP_ITEMS); Ok(json!({"placed": rows, "placed_total": placed_total, "placed_truncated": placed_total - CAP_ITEMS})) } else { Ok(json!({"placed": rows})) }
             }
-            "netclass" => { self.wrote = true; for (ty, msg) in netclass_msgs(&op["netclass"], &self.doc["project"])? { self.c.call(&ty, msg).await?; }
+            "netclass" => { self.wrote = true; self.refill_all |= self.board;
+                for (ty, msg) in netclass_msgs(&op["netclass"], &self.doc["project"])? { self.c.call(&ty, msg).await?; }
                 // answered with the class as the project now has it
                 let name = op["netclass"]["name"].clone(); let p = json!({"project": self.doc["project"]});
                 let (cs, asg) = (self.c.call(&format!("{C}GetNetClasses"), p.clone()).await.unwrap_or_default(), self.c.call(&format!("{C}GetNetClassAssignments"), p).await.unwrap_or_default());
                 Ok(json!({"netclass": netclass_row(&name, &cs, &asg)})) }
-            "rule" => { self.wrote = true; let list = match &op["rule"] { Value::Array(a) => a.clone(), o => vec![o.clone()] };
+            "rule" => { self.wrote = true; self.refill_all |= self.board;
+                let list = match &op["rule"] { Value::Array(a) => a.clone(), o => vec![o.clone()] };
                 let (rm, up): (Vec<&Value>, Vec<&Value>) = list.iter().partition(|r| r["remove"].is_string());
                 let r = self.c.call("kiapi.backplane.coedit.EditCustomRules", json!({"board": self.doc, "upsert": up.into_iter().map(rule_msg).collect::<Result<Vec<_>, _>>()?, "remove": rm.iter().map(|r| r["remove"].clone()).collect::<Vec<_>>()})).await?;
                 if r["status"] == "CRS_INVALID" { return Err(format!("the rules do not parse: {}", r["error_text"].as_str().unwrap_or(""))) }
@@ -3270,6 +3298,11 @@ impl Run<'_> {
                         if self.board && (command != "CreateItems" || msg["items"].as_array().into_iter().flatten().any(|r| affects_pours(kind_of(r), r))) {
                             self.refill_all = true;
                         }
+                    } else if self.board && msg["dry_run"] != true && matches!(command,
+                        "SetBoardDesignRules" | "SetBoardEnabledLayers" | "UpdateBoardStackup" | "SetCustomDesignRules"
+                        | "EditCustomRules" | "SetNetClasses" | "SetNetClassAssignments" | "SetTextVariables"
+                        | "FlipItems" | "PlaceFootprintFromLibrary" | "ImportNetlist" | "OptimizeTracks") {
+                        self.refill_all = true;
                     }
                 }
                 let reply = self.c.call(&ty, msg).await?;
@@ -3923,7 +3956,14 @@ mod tests {
                 "GetOpenDocuments" => if *self.open.lock().unwrap() { json!({"documents": [{"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}]}) } else { return Err("no handler".into()) },
                 "OpenDocument" => { *self.open.lock().unwrap() = true; json!({"document": {"type": "DOCTYPE_PCB", "board_filename": "b.kicad_pcb", "project": {"name": "b", "path": "/p"}}}) }
                 "GetItems" => match msg["types"][0].as_str().unwrap_or("") {
-                    "KOT_PCB_FOOTPRINT" => json!({"items": [fp("R1", "10k", 1000000, 2000000), fp("R2", "10k", 3000000, 2000000), fp("C1", "1u", 5000000, 5000000)]}),
+                    "KOT_PCB_FOOTPRINT" => {
+                        let mut cap = fp("C1", "1u", 5000000, 5000000);
+                        for field in ["reference_field", "value_field"] {
+                            cap[field]["visible"] = json!(true);
+                            cap[field]["text"]["layer"] = json!("BL_F_Cu");
+                        }
+                        json!({"items": [fp("R1", "10k", 1000000, 2000000), fp("R2", "10k", 3000000, 2000000), cap]})
+                    }
                     "KOT_PCB_SHAPE" => json!({"items":[{"@type":format!("{BT}BoardGraphicShape"),"id":{"value":"edge1"},"layer":"BL_Edge_Cuts","shape":{"segment":{"start":{},"end":to_xy(10.,0.)}}}]}),
                     "KOT_PCB_TRACE" => json!({"items": [{"id": {"value": "t1"}, "start": {"x_nm": "146200000", "y_nm": "112400000"}, "end": {"x_nm": "153800000", "y_nm": "112400000"}, "width": {"value_nm": "200000"}, "layer": "BL_F_Cu", "net": {"name": "GND"}}]}),
                     "KOT_SCH_SYMBOL" => json!({"items": [{"id": {"value": "s1"}, "path": {"path": [{"value": "root"}, {"value": "sub"}], "path_human_readable": "/sub/"}, "position": {}, "reference_field": {"text": {"text": "R1"}}, "value_field": {"text": {"text": "10K"}}}]}),
@@ -4375,6 +4415,49 @@ mod tests {
                 assert_eq!(order, ["CreateItems", "EndCommit", "RefillZones", command, "EndCommit", "RefillZones", "SaveDocument"], "{edit} {served:?}");
             }
         }
+    }
+
+    fn check_neighboring_pours_after_refill(edit: Value) {
+        let pour = |id: &str, priority: u32| {
+            let mut z = build(&json!({"zone":{"name":id,"layer":"F.Cu","net":id,"priority":priority,
+                "outline":[[0,0],[10,0],[10,10],[0,10]]}})).unwrap().remove(0);
+            z["id"] = json!({"value":id});
+            z
+        };
+        for served in [None, Some(crate::files::kicad::ipc::EMBEDDED)] {
+            let mut f = fake(None);
+            f.served = served;
+            f.zones = Some(json!({"items":[pour("A", 0), pour("B", 1), {"id":{"value":"K"},"type":"ZT_RULE_AREA"}]}));
+            let out = go(&f, json!({"ops":[
+                {"add":{"track":{"from":[1,2],"to":[3,2],"width":0.2,"layer":"F.Cu","net":"GND"}}},
+                {"refill":true}, edit
+            ]})).unwrap();
+            assert_eq!(out["saved"], "/p/b.kicad_pcb");
+            let calls = f.log.lock().unwrap();
+            let refills: Vec<_> = calls.iter().filter(|(t, _)| t == "RefillZones").map(|(_, m)| m["zones"].clone()).collect();
+            let all = if served.is_some() { json!([{"value":"A"},{"value":"B"}]) } else { json!([]) };
+            assert_eq!(refills, [json!([]), all], "{edit} {served:?}");
+            assert_eq!(calls[calls.len() - 2].0, "RefillZones");
+            assert_eq!(calls.last().unwrap().0, "SaveDocument");
+        }
+    }
+    #[test] fn neighboring_pours_after_refill_include_the_other_side_of_a_priority_change() {
+        check_neighboring_pours_after_refill(json!({"set":{"kind":"zone","name":"A"},"priority":2}));
+    }
+    #[test] fn neighboring_pours_after_refill_clear_margin_graphics() {
+        check_neighboring_pours_after_refill(json!({"add":{"shape":{"shape_type":"segment","layer":"Margin","from":[0,5],"to":[10,5]}}}));
+    }
+    #[test] fn neighboring_pours_after_refill_use_current_clearances() {
+        check_neighboring_pours_after_refill(json!({"netclass":{"name":"Default","clearance":0.5}}));
+        check_neighboring_pours_after_refill(json!({"rule":{"name":"gap","condition":"A.NetName == 'GND'","constraints":[{"type":"clearance","min":0.5}]}}));
+    }
+    #[test] fn neighboring_pours_after_refill_clear_footprint_text_on_copper() {
+        for edit in [
+            json!({"set":"C1","ref":"C123"}),
+            json!({"set":"C1","value":"100n"}),
+            json!({"set":{"ref":"C1","field":"Reference"},"layer":"F.SilkS"}),
+            json!({"set":{"ref":"R1","field":"Value"},"visible":true,"layer":"F.Cu"}),
+        ] { check_neighboring_pours_after_refill(edit); }
     }
 
     #[test] fn explicit_refill_consumes_only_the_pending_updates_it_covers() {

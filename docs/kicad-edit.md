@@ -11,7 +11,7 @@ commit, update, end it, save, then re-read the file to check. `kicad_edit` is th
 1. takes the document's lock for the thread when nobody holds it (as `lock_acquire` would; released at the turn's end);
 2. opens the board or schematic `path` names if it is not open;
 3. runs `ops` in order, the item changes inside one commit (`message` is its name in KiCad's undo history);
-4. ends the commit, refills the zones (every pour when copper was added, changed or removed, else the zones it edited), saves (the
+4. ends the commit, refills the pours affected by the edits, saves (the
    save is committed to main like any `SaveDocument`) and turns the person's viewer to the document (`show: false`
    leaves it);
 5. answers with what KiCad's own check now says that it did not say before the edit (`check`, below).
@@ -168,6 +168,8 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   An unfilled outline protects other nets but
   cannot establish connectivity. To use a new or modified pour for connections, refill before routing.
   A route after an explicit refill reads the new copper islands from KiCad, even within the same batch.
+  Later edits to copper, zones, board edges, Margin graphics, copper text or clearance rules schedule
+  another refill before save. A zone change can affect overlapping pours, so the refill covers those too.
   An A* search joins each net's unconnected groups on a grid a quarter of the track width or
   finer (0.0125 to 0.025 mm), in 45 degree steps, with the clearance of the net's class and of each neighbour's, the
   edge clearance and the hole clearance. Vias are the kinds the board already has (a through via, or the micro via of
