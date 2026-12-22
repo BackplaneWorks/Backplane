@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../..");
 const { chromium } = createRequire(resolve(root, "tools/browser/package.json"))("playwright-core");
 const built = await Bun.build({
-  entrypoints: ["media-copy", "viewers/media-player"].map(name => resolve(root, "web/src/" + name + ".ts")),
+  entrypoints: ["media-copy", "viewers/media-player", "viewers/sexcrandr"].map(name => resolve(root, "web/src/" + name + ".ts")),
   target: "browser",
   plugins: [{
     name: "test-locale",
@@ -63,6 +63,34 @@ try {
       if (process.env.SHOTS && width === 320) await page.locator("main").screenshot({ path: process.env.SHOTS + "/" + size + ".png" });
     }
   }
+  // A Studio refresh replaces the blob URL. Removing a board retires both actions.
+  await page.evaluate(async js => {
+    const { studio } = await import(URL.createObjectURL(new Blob([js], { type: "text/javascript" })));
+    const canvas = document.createElement("canvas");
+    canvas.width = 24; canvas.height = 10;
+    const png = await new Promise(resolve => canvas.toBlob(resolve));
+    window.fetch = async () => new Response(png);
+    window.boardPresent = true;
+    const hub = { rpc: async (_, { action }) => {
+      if (action === "status") return { phase: "ready" };
+      if (action === "revision") return { phase: window.boardPresent ? "same" : "board" };
+      return { phase: "done", job: "preview", revision: "one", blob: "/blob/render" };
+    } };
+    const main = document.querySelector("main");
+    main.replaceChildren();
+    main.style.cssText = "position:relative;width:240px;height:480px";
+    studio(main, hub, "thread", "demo.kicad_pcb").start(() => {});
+  }, await built.outputs[2].text());
+  const studioCopy = page.locator(".bp-studio a + button");
+  await studioCopy.waitFor();
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll(".bp-studio .bp-v-btn")) el.style.fontSize = "19px";
+  });
+  await studioCopy.click();
+  await page.getByText("Copied", { exact: true }).waitFor();
+  assert.ok(await page.locator(".bp-solid-bar").evaluate(bar => bar.scrollWidth <= bar.clientWidth + 1));
+  await page.evaluate(() => { window.boardPresent = false; });
+  await studioCopy.waitFor({ state: "hidden", timeout: 4000 });
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
