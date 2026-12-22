@@ -933,8 +933,8 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
         ImGui::Separator();
     }
     const float frame = ImGui::GetFrameHeight();
-    const auto slider = [&](std::string k, std::string title, float lo, float hi, float step,
-                            std::string fmt) {
+    const auto slider = [&](const std::string& k, const std::string& title, float lo, float hi, float step,
+                            const std::string& fmt) {
         float v = number(k, lo);
         const bool moved = ImGui::SliderFloat(title.c_str(), &v, lo, hi, fmt.c_str(), ImGuiSliderFlags_AlwaysClamp);
         markAt("slider:" + k, ImGui::GetItemRectMin().x, ImGui::GetItemRectMin().y, ImGui::CalcItemWidth(), frame);
