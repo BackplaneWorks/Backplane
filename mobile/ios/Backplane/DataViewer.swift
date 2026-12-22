@@ -23,8 +23,9 @@ struct DBoardRow: Decodable, Equatable, Identifiable { var label: String; var va
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); label = c.str(.label); value = c.str(.value); isDefault = c.bool(.isDefault); pcb = c.str(.pcb); sch = c.str(.sch); project = c.str(.project) } }
 struct DProjectFiles: Decodable { var root: String; var pcb: String; var sch: String; var cad: String; var edaBackends: [String]; var boards: [DBoardRow]
     var activeBoard: String
-    enum CodingKeys: String, CodingKey { case root, pcb, sch, cad, edaBackends, boards, activeBoard }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); root = c.str(.root); pcb = c.str(.pcb); sch = c.str(.sch); cad = c.str(.cad); edaBackends = (try? c.decode([String].self, forKey: .edaBackends)) ?? []; boards = (try? c.decode([DBoardRow].self, forKey: .boards)) ?? []; activeBoard = c.str(.activeBoard) }
+    var sexcrandr: Bool
+    enum CodingKeys: String, CodingKey { case root, pcb, sch, cad, edaBackends, boards, activeBoard, sexcrandr }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); root = c.str(.root); pcb = c.str(.pcb); sch = c.str(.sch); cad = c.str(.cad); edaBackends = (try? c.decode([String].self, forKey: .edaBackends)) ?? []; boards = (try? c.decode([DBoardRow].self, forKey: .boards)) ?? []; activeBoard = c.str(.activeBoard); sexcrandr = c.bool(.sexcrandr) }
     func board(_ picked: String) -> DBoardRow? {
         let key = BoardPreference.resolve(boards.map(\.value), explicit: picked, saved: "",
                                           active: activeBoard, projectDefault: boards.first(where: \.isDefault)?.value ?? "")
@@ -457,6 +458,11 @@ struct DataViewerView: View {
             }
             let board = files?.board(boardPick)
             let pcbPath = target?.tab == "Board" ? target!.path : (board?.pcb ?? "")
+            if let path = RenderBoard.path(tab: tab, explicit: target?.tab == "Board" ? target?.path : nil,
+                                           selected: board?.pcb, fallback: files?.pcb) {
+                RenderHeader(client: client, thread: thread.id, pcb: path, supported: files?.sexcrandr == true)
+                    .id(client.usingKey + "|" + thread.id + "|" + path)
+            }
             let schPath = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (board?.sch ?? "") : sheetPick)
             let pickerLayout = verticalSize == .compact ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             if verticalSize != .compact || mgmtOpen.isEmpty {

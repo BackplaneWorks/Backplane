@@ -166,6 +166,33 @@ One shared layout per (device, thread): the hub stores the TREE (never a fit), e
 - Keys: the plot keys are today's (`<kind>|<root>|<path>`, option A: the same scheme single-kind watches use, built per client in the frame sender): they are the one place a folder appears. A stable root-free key is a follow-up that must change the frame sender; every other field of every reply above is root-relative.
 - Policy per principal (`webpolicy.rs`): a native token and a paired browser (the web client) may read (`viewer.layout`, Passive) and change (`viewer.layout.act`, Activity) their OWN layout and nothing of anyone else's; a browser stays behind the same rules as `viewer.rail`; the hub's own token is the device `hub`. The `split` rail entry the hub hides from browser clients goes away once a client uses `viewer.layout`.
 
+### SexyRendr on phones
+
+When `viewer.files` returns `sexcrandr: true`, the phone can call the same
+`sexcrandr.pane` method as the web viewer. Older hubs omit the flag.
+Use the thread and PCB shown by Board, 3D or Split. Send `action: "status"`
+with `thread` and `pcb`. A ready hub returns `phase: "ready"`, `modes`,
+`shots` and the installed `hdris` (an empty identifier selects studio lighting).
+A missing board returns `board`. A missing runtime, a far thread, a log copy
+or a policy restriction returns `unavailable`.
+
+Send `action: "start"` with the same board, `mode` (`pathtrace` or `deferred`),
+`shot`, `hdri` and `high` (2560 × 1440 when true, 1280 × 720 otherwise).
+The reply contains a `job` or reports `busy`. Poll with `action: "poll"`,
+`thread` and `job` on the same connection while the sheet is open.
+`phase` names the current preparation or GPU stage. `step` and `total` count
+progress within that stage. On `done`, fetch `blob` through the authenticated
+HTTP route. The returned PNG supplies the zoom preview, save and share.
+Send `action: "cancel"` on dismissal or after downloading to release the job.
+Unclaimed results expire after three minutes. A failed job reports `failed`.
+The phone cannot set the output path or request an interactive desktop window.
+
+For a Linux dev cut, build with `scripts/build-sexcrandr.sh` and set
+`SEXCRANDR_BUNDLE` to its output directory when cutting. A local installation
+in `$GPUI_DEV_DIR/sexcrandr` also works across cuts. Include an optional
+`sexcrandr-venv` with NumPy, Pillow and PyMuPDF. Set `KICAD_CLI` and run
+`test/sexcrandr-linux.sh <bundle>` on a GPU machine to check both engines.
+
 ## Diff and Review (features `diff`, `review`; `native/host/src/data/ext.rs`)
 - `viewer.diff {thread, from?, to?}` → `{diff, nogit?}`: the hub's `git.diff` as unified text, by default the thread's checkpoint (made when its first turn started) against the work tree now; `nogit` names the folder when it is not a repository.
 - `viewer.review {thread, scope?: thread|unstaged|staged, context?}` → `{review}` (feature `codereview`): the Diff page as every client draws it (`files/codeview.rs`; the client lays rows out and never reads a diff). `scope`: since the thread began (default), the work tree against the index, or the index against HEAD; `context`: lines of context (3). `review` is `{summary, scope, scopes:[{id, label, n}], context, files, comments, held, open, undo, more?, rev: 2}`:

@@ -110,6 +110,7 @@ run hub-restart HubRestartTests.swift "" HubRestart.swift
 run link-grammar LinkGrammarTests.swift "" DataLinkGrammar.swift
 run file-fetch FileFetchTests.swift "" FileFetch.swift DataLinkGrammar.swift
 run plan-floorplanner PlanFloorplannerTests.swift "" PlanFloorplannerModel.swift
+run render-board RenderBoardTests.swift "" RenderBoard.swift
 run home-model HomeModelTests.swift "" HomeModel.swift
 run diff-model DiffModelTests.swift "" DiffModel.swift
 run review-model ReviewModelTests.swift "" ReviewModel.swift

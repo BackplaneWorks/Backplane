@@ -2008,7 +2008,7 @@ final class DataClient {
 
     // MARK: pictures
     nonisolated(unsafe) static let attachmentCache = NSCache<NSString, NSData>()
-    private func blobBytes(_ path: String) async -> Data? {
+    func blobBytes(_ path: String) async -> Data? {
         guard path.hasPrefix("/blob/"), let link, let u = Pairing.http(link, path: path, token: false) else { return nil }
         var req = URLRequest(url: u)
         if let w = Pairing.socket(link),

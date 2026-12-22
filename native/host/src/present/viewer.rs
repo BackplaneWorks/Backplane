@@ -1842,7 +1842,7 @@ fn scan_root_uncached(root: &str) -> CachedRootScan {
 fn cached_root_scan(root: &str) -> RootScan { cached_root_scan_every(root, ROOT_STAMP_MIN) }
 
 /// Install a background scan result only if the cache still holds the exact entry (`expected_gen`) that
-/// kicked off the refresh. If `forget_root_scan`, `clear_rail_sources_cache`, or a newer synchronous scan
+/// kicked off the refresh. If `forget_root_scan` or a newer synchronous scan
 /// replaced or removed the entry while the refresh was in flight, discard the stale result.
 fn install_root_refresh(cache: &mut std::collections::HashMap<String, CachedRootScan>, root: String, expected_gen: u64, fresh: CachedRootScan) -> bool {
     if cache.get(&root).is_some_and(|e| e.gen == expected_gen && e.refreshing) {
@@ -1957,14 +1957,6 @@ fn cached_root_scan_every(root: &str, stamp_min: std::time::Duration) -> RootSca
     }
     guard.insert(root.to_string(), fresh);
     scan
-}
-
-#[cfg(test)]
-pub(crate) fn clear_rail_sources_cache() {
-    root_scan_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
-    resolve_pro_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
-    files_dir_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
-    shown_gerber_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 #[cfg(test)]
@@ -5518,7 +5510,7 @@ mod tests {
 
     /// A burst of pictures of one root shares one stamp of the disk (ROOT_STAMP_MIN), a change on disk is still seen and scanned behind
     /// the caller, and an entry under refresh is served as it is. The decision is tested on an entry of the test's own: the cache is the
-    /// process's, and a parallel test may empty it (clear_rail_sources_cache) or push this root out (ROOT_SCAN_CAP).
+    /// process's, and a parallel test may push this root out (ROOT_SCAN_CAP).
     #[test] fn root_scan_stamps_the_disk_once_per_interval_and_still_sees_a_change_bench() {
         let d = crate::plat::tmp::dir("root-stamp"); let root = d.to_string_lossy().into_owned();
         std::fs::write(d.join("p.kicad_pro"), "{}").unwrap();
@@ -5853,7 +5845,8 @@ mod tests {
         std::fs::write(d.join("board.kicad_pro"), "{}").unwrap();
         std::fs::write(d.join("board.kicad_pcb"), "(kicad_pcb)").unwrap();
         std::fs::write(d.join("board.kicad_sch"), "(kicad_sch)").unwrap();
-        clear_rail_sources_cache();
+        // A process-wide clear also evicts other tests' in-flight warmups.
+        forget_root_scan(&root);
 
         let t_cold = std::time::Instant::now();
         let s_cold = rail_sources(&root);
@@ -6014,27 +6007,24 @@ mod tests {
 
         // Nonblocking guard: cold miss returns immediately in microseconds without blocking on disk,
         // and warms the cache on a background thread, invoking `on_warm`.
-        let warmed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let warmed_cb = std::sync::Arc::clone(&warmed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let warmed_root = root.clone();
         let t_nb = std::time::Instant::now();
         {
             let _g = NonblockingRootScanGuard::enter_with(std::sync::Arc::new(move || {
-                warmed_cb.store(true, std::sync::atomic::Ordering::Release);
+                // Inspect the entry installed before the callback. A later lookup can
+                // miss if another test changes the global backend generation, or
+                // hide a failed warmup by falling back to a synchronous scan.
+                let cache = root_scan_cache().lock().unwrap_or_else(|e| e.into_inner());
+                let _ = tx.send(cache.get(&warmed_root).map(|entry| entry.scan.clone()));
             }));
             let immediate = cached_root_scan(&root);
             assert!(!immediate.has_project_sch, "nonblocking cold miss must return empty default immediately");
         }
         let nb_us = t_nb.elapsed().as_secs_f64() * 1e6;
-
-        // Wait up to 2s for background warm to finish.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while !warmed.load(std::sync::atomic::Ordering::Acquire) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        assert!(warmed.load(std::sync::atomic::Ordering::Acquire), "background root scan must fire on_warm");
-        assert!(root_scan_cached(&root), "root must be cached after background warm");
-
-        let warm_scan = cached_root_scan(&root);
+        let warm_scan = rx.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("background root scan must fire on_warm")
+            .expect("root must be cached before on_warm");
         assert_eq!(warm_scan.files.pcb, sync_scan.files.pcb);
         assert_eq!(warm_scan.files.sch, sync_scan.files.sch);
         assert_eq!(warm_scan.has_project_sch, sync_scan.has_project_sch);
