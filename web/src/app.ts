@@ -655,7 +655,7 @@ function mountApp(): void {
       return data;
     },
     onPost: async (room, text, attachments) => {
-      await hub.rpc("swarm.post", { room, text, attachments, clientId: crypto.randomUUID() });
+      await hub.rpc("swarm.post", { room, text, attachments, clientId: makeClientId() });
     },
     canDeletePosts: () => hub.hasFeature("delete"),
     onDeletePost: async (room, id) => {
