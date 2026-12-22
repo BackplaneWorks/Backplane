@@ -229,16 +229,21 @@ impl Stackup {
         let mut s = Stackup { copper: vec![], dielectrics: vec![], mask: [None, None], silk: [None, None], paste: [false, false], finish: "None".into(), impedance_controlled: false, edge_connector: "none".into(), edge_plating: false, defined: true };
         for l in all.into_iter().filter(|l| !any || l["enabled"] == true) {
             let side = if l["layer"].as_str().unwrap_or("").starts_with("BL_B_") { 1 } else { 0 };
-            let color = color_text(&l["color"]);
+            // KiCad sends the native name alongside its numeric preview. An
+            // explicitly empty name clears the colour, even if a preview exists.
+            let color = match l.get("color_name") {
+                Some(name) => s_opt(name),
+                None => color_text(&l["color"]),
+            };
             match l["type"].as_str().unwrap_or("") {
                 "BSLT_COPPER" => s.copper.push(mm(&l["thickness"])),
                 "BSLT_SILKSCREEN" => s.silk[side] = Some(Silk { material: s_opt(&l["silkscreen"]["material_name"]).or(s_opt(&l["material_name"])), color }),
                 "BSLT_SOLDERPASTE" => s.paste[side] = true,
                 "BSLT_SOLDERMASK" => { let m = &l["soldermask"]; s.mask[side] = Some(Mask { thickness: if m["thickness"].is_object() { mm(&m["thickness"]) } else { mm(&l["thickness"]) }, material: s_opt(&m["material_name"]), epsilon_r: m["epsilon_r"].as_f64().unwrap_or(0.0), loss_tangent: m["loss_tangent"].as_f64().unwrap_or(0.0), color }) }
                 "BSLT_DIELECTRIC" => { let d = &l["dielectric"];
-                    let subs: Vec<Sub> = d["layer"].as_array().into_iter().flatten().map(|p| Sub { thickness: mm(&p["thickness"]), locked: p["thickness_locked"] == true, material: p["material_name"].as_str().unwrap_or("").to_string(), epsilon_r: p["epsilon_r"].as_f64().unwrap_or(0.0), loss_tangent: p["loss_tangent"].as_f64().unwrap_or(0.0),
-                        color: color.clone(), spec_frequency: p["spec_frequency"].as_f64(), model: match p["dielectric_model"].as_str() { Some("DM_DJORDJEVIC_SARKAR") => Some("djordjevic_sarkar".into()), Some("DM_CONSTANT") => Some("constant".into()), _ => None } }).collect();
-                    s.dielectrics.push(Dielectric { kind: if d["type"] == "BSDT_PREPREG" { "prepreg" } else { "core" }.into(), subs: if subs.is_empty() { vec![Sub::fr4(mm(&l["thickness"]))] } else { subs } }) }
+                    let subs: Vec<Sub> = d["layer"].as_array().into_iter().flatten().enumerate().map(|(i, p)| Sub { thickness: mm(&p["thickness"]), locked: p["thickness_locked"] == true, material: p["material_name"].as_str().unwrap_or("").to_string(), epsilon_r: p["epsilon_r"].as_f64().unwrap_or(0.0), loss_tangent: p["loss_tangent"].as_f64().unwrap_or(0.0),
+                        color: if i == 0 { color.clone() } else { s_opt(&p["color_name"]) }, spec_frequency: p["spec_frequency"].as_f64(), model: match p["dielectric_model"].as_str() { Some("DM_DJORDJEVIC_SARKAR") => Some("djordjevic_sarkar".into()), Some("DM_CONSTANT") => Some("constant".into()), _ => None } }).collect();
+                    s.dielectrics.push(Dielectric { kind: if d["type"] == "BSDT_PREPREG" { "prepreg" } else { "core" }.into(), subs: if subs.is_empty() { vec![Sub { color, ..Sub::fr4(mm(&l["thickness"])) }] } else { subs } }) }
                 _ => {}
             }
         }
@@ -252,7 +257,13 @@ impl Stackup {
     /// The `kiapi.board.BoardStackup` of an `UpdateBoardStackup`.
     pub fn to_ipc(&self) -> Value {
         let n = self.copper.len(); let nm = |v: f64| json!({"value_nm": super::nm(v)}); let mut ls = vec![];
-        let with_color = |mut v: Value, c: &Option<String>| { if let Some(c) = c.as_deref().and_then(color_value) { v["color"] = c } v };
+        let with_color = |mut v: Value, c: &Option<String>| {
+            if let Some(name) = c {
+                v["color_name"] = json!(name);
+                if let Some(rgba) = color_value(name) { v["color"] = rgba }
+            }
+            v
+        };
         let silk = |ls: &mut Vec<Value>, s: usize| if let Some(k) = &self.silk[s] { ls.push(with_color(json!({"layer": format!("BL_{}_SilkS", SIDE[s]), "enabled": true, "type": "BSLT_SILKSCREEN", "silkscreen": {"material_name": k.material.clone().unwrap_or_default()}}), &k.color)) };
         let paste = |ls: &mut Vec<Value>, s: usize| if self.paste[s] { ls.push(json!({"layer": format!("BL_{}_Paste", SIDE[s]), "enabled": true, "type": "BSLT_SOLDERPASTE"})) };
         let mask = |ls: &mut Vec<Value>, s: usize| if let Some(m) = &self.mask[s] { ls.push(with_color(json!({"layer": format!("BL_{}_Mask", SIDE[s]), "enabled": true, "type": "BSLT_SOLDERMASK", "thickness": nm(m.thickness),
@@ -261,7 +272,9 @@ impl Stackup {
         for i in 0..n {
             ls.push(json!({"layer": super::layer_enum(&cu_name(i, n)), "enabled": true, "type": "BSLT_COPPER", "thickness": nm(self.copper[i]), "material_name": "copper"}));
             if let Some(d) = self.dielectrics.get(i) {
-                let subs: Vec<Value> = d.subs.iter().map(|s| { let mut p = json!({"epsilon_r": s.epsilon_r, "loss_tangent": s.loss_tangent, "material_name": s.material, "thickness": nm(s.thickness), "thickness_locked": s.locked});
+                let subs: Vec<Value> = d.subs.iter().enumerate().map(|(i, s)| { let mut p = json!({"epsilon_r": s.epsilon_r, "loss_tangent": s.loss_tangent, "material_name": s.material, "thickness": nm(s.thickness), "thickness_locked": s.locked});
+                    // KiCad puts the first ply's colour on the layer, subsequent ones on the ply.
+                    if i > 0 { if let Some(name) = &s.color { p["color_name"] = json!(name) } }
                     if let Some(f) = s.spec_frequency { p["spec_frequency"] = json!(f); p["dielectric_model"] = json!(if s.model.as_deref() == Some("djordjevic_sarkar") { "DM_DJORDJEVIC_SARKAR" } else { "DM_CONSTANT" }) } p }).collect();
                 ls.push(with_color(json!({"layer": "BL_UNDEFINED", "enabled": true, "type": "BSLT_DIELECTRIC", "thickness": nm(d.subs.first().map_or(0.0, |s| s.thickness)),
                     "dielectric": {"type": if d.kind == "prepreg" { "BSDT_PREPREG" } else { "BSDT_CORE" }, "layer": subs}}), &d.subs.first().and_then(|s| s.color.clone())));
@@ -279,7 +292,7 @@ fn color_text(c: &Value) -> Option<String> {
     let p = |k: &str, d: f64| (c[k].as_f64().unwrap_or(d).clamp(0.0, 1.0) * 255.0).round() as u8;
     Some(format!("#{:02X}{:02X}{:02X}{:02X}", p("r", 0.0), p("g", 0.0), p("b", 0.0), p("a", 0.0)))
 }
-/// The other way; a named colour ("Green") has no IPC form and is left for KiCad to keep.
+/// Numeric preview for a custom hex colour. Named colours only need color_name.
 fn color_value(s: &str) -> Option<Value> {
     let h = s.strip_prefix('#')?; if h.len() != 6 && h.len() != 8 || !h.is_ascii() { return None }
     let p = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|v| (v as f64 / 255.0 * 1e4).round() / 1e4);
@@ -446,6 +459,15 @@ pub fn apply(cur: &Stackup, arg: &Value) -> Result<Stackup, String> {
             let like = s.dielectrics.first().and_then(|d| d.subs.first()).cloned().unwrap_or_else(|| Sub::fr4(each));
             s.copper = (0..n).map(|i| if i == 0 || i + 1 == n { outer } else { inner }).collect();
             s.dielectrics = (1..n).map(|i| Dielectric { kind: if n == 2 || i % 2 == 0 { "core" } else { "prepreg" }.into(), subs: vec![Sub { thickness: r(each), locked: false, color: None, ..like.clone() }] }).collect();
+        }
+    }
+    // A preset or resize rebuilds dielectric rows. Keep colours on matching
+    // layer and ply numbers, before applying any explicit colour changes.
+    if o.contains_key("preset") || s.copper.len() != cur.copper.len() {
+        for (new, old) in s.dielectrics.iter_mut().zip(&cur.dielectrics) {
+            for (ply, previous) in new.subs.iter_mut().zip(&old.subs) {
+                ply.color.clone_from(&previous.color);
+            }
         }
     }
     let n = s.copper.len();
@@ -813,6 +835,10 @@ mod tests {
         assert_eq!(m["layers"][4]["dielectric"], json!({"type": "BSDT_PREPREG", "layer": [{"epsilon_r": 4.4, "loss_tangent": 0.02, "material_name": "7628", "thickness": {"value_nm": "210400"}, "thickness_locked": false}]}));
         assert_eq!(m["layers"][2]["color"], json!({"r": 0.0667, "g": 0.1333, "b": 0.2, "a": 0.502}));
         assert_eq!((&m["finish"]["type_name"], &m["impedance"]["is_controlled"], &m["edge"]["connector"]["type"]), (&json!("ENIG"), &json!(true), &json!("BECT_PLAIN")));
+        assert_eq!(m["layers"][2]["color_name"], "#11223380");
+        let mut numeric_only = m.clone();
+        for row in numeric_only["layers"].as_array_mut().unwrap() { row.as_object_mut().unwrap().remove("color_name"); }
+        assert_eq!(Stackup::from_ipc(&numeric_only).unwrap(), s);
         let back = Stackup::from_ipc(&json!({"stackup": m})).unwrap();
         assert_eq!(back, s);
         // KiCad's answer as the bridge decodes it: false, 0 and "" are left out, numbers of nm may be numbers, unused inner layers are listed but not enabled
@@ -902,6 +928,41 @@ mod tests {
         assert_eq!(f.set(json!({"copper_layers": 2})).unwrap_err(), NEEDS_FILE);
         assert_eq!(*f.count.lock().unwrap(), 8);
     }
+    #[test] fn live_stackup_growth_preserves_named_colors_over_numeric_previews() {
+        for arg in [json!({"copper_layers":4}), json!({"preset":"JLC04161H-7628"})] {
+            let f = LayerBoard::new();
+            {
+                let mut board = f.stack.lock().unwrap();
+                board["layers"][0]["color_name"] = json!("White");
+                board["layers"][2]["color_name"] = json!("Green");
+                board["layers"][2]["color"] = json!({"g":1.0,"a":1.0});
+                board["layers"][4]["color_name"] = json!("FR4 natural");
+                board["layers"][6]["color_name"] = json!("Blue");
+            }
+            let answer = f.set(arg).unwrap();
+            assert_eq!(answer["stackup"]["layers"][1]["color"], "Green");
+            let board = f.stack.lock().unwrap();
+            let rows = &board["layers"];
+            for (index, name) in [(0, "White"), (2, "Green"), (4, "FR4 natural"), (10, "Blue")] {
+                assert_eq!(rows[index]["color_name"], name, "{rows}");
+            }
+            assert!(rows[6].get("color_name").is_none(), "a new layer should not inherit the first layer's color");
+        }
+    }
+
+    #[test] fn stackup_ipc_keeps_additional_ply_colors_independent() {
+        let mut wire = Stackup::default_for(2, 1.6).to_ipc();
+        let row = &mut wire["layers"][4];
+        row["color_name"] = json!("FR4 natural");
+        let ply = row["dielectric"]["layer"][0].clone();
+        row["dielectric"]["layer"] = json!([ply, ply, ply]);
+        row["dielectric"]["layer"][1]["color_name"] = json!("Amber");
+        let s = Stackup::from_ipc(&wire).unwrap();
+        let colors: Vec<_> = s.dielectrics[0].subs.iter().map(|s| s.color.as_deref()).collect();
+        assert_eq!(colors, [Some("FR4 natural"), Some("Amber"), None]);
+        assert_eq!(s.to_ipc(), wire);
+    }
+
     #[test] fn live_stackup_refuses_unrepresentable_thickness_before_layer_growth() {
         for arg in [
             json!({"copper_layers":4, "outer_copper":0.0000001}),
