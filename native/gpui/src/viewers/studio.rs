@@ -40,14 +40,13 @@ fn capture_label(name: &str, fallback: &str) -> String {
 }
 
 fn shot_label(shot: &str) -> String {
-    let fallback = match shot {
+    match shot {
         "hero" => t("viewer.c.view.iso"),
         "top" | "bottom" | "front" | "back" | "left" | "right" => {
             t(&format!("viewer.c.view.{shot}"))
         }
         _ => t(&format!("sexcrandr.shot.{shot}")),
-    };
-    capture_label(shot, &fallback)
+    }
 }
 
 // Atomic saves may briefly remove the name. Two consecutive misses, one
@@ -95,6 +94,31 @@ fn unchanged(files: &[FileStamp]) -> bool {
 
 // The renderer writes a single PNG here. Never accept paths from stdout.
 struct ClipboardDir(PathBuf);
+
+fn save_snapshot(png: &[u8]) -> std::io::Result<String> {
+    let dir = std::env::var_os("BACKPLANE_GPUI_SNAP_DIR") // i18n-ok: process environment
+        .map(PathBuf::from)
+        .or_else(|| crate::plat::user_home().map(|h| h.join("Pictures/Backplane"))) // i18n-ok: original viewer directory
+        .ok_or(std::io::ErrorKind::NotFound)?;
+    std::fs::create_dir_all(&dir)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let name = format!("studio-{stamp}.png");
+    let path = dir.join(&name);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    if let Err(error) = file.write_all(png) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(name)
+}
+
 impl ClipboardDir {
     fn create() -> Option<Self> {
         let mut bytes = [0; 16];
@@ -215,8 +239,8 @@ impl ChildPane {
         });
         let (sender, events) = async_channel::bounded(32);
         std::thread::spawn(move || {
-            for line in BufReader::new(output).lines().map_while(Result::ok) {
-                let bytes = if line == "copied" {
+            for mut line in BufReader::new(output).lines().map_while(Result::ok) {
+                let bytes = if line == "copied" || line == "snapshot" {
                     clipboard.as_ref().and_then(|dir| {
                         let path = dir.0.join("copy.png");
                         let data = std::fs::read(&path).ok();
@@ -226,6 +250,13 @@ impl ChildPane {
                 } else {
                     None
                 };
+                if line == "snapshot" {
+                    line = bytes
+                        .as_deref()
+                        .and_then(|png| save_snapshot(png).ok())
+                        .map(|name| format!("saved:{name}"))
+                        .unwrap_or_else(|| "failed".into());
+                }
                 if sender.send_blocking((line, bytes)).is_err() {
                     break;
                 }
@@ -248,7 +279,10 @@ impl ChildPane {
                             app.studio_action("refresh", cx);
                             return true;
                         }
-                        if event == "dismiss" {
+                        if event == "escape" && !app.screens.studio.more && p.inspector {
+                            let _ = p.commands.send("inspector\n".into());
+                        }
+                        if event == "dismiss" || event == "escape" {
                             app.screens.studio.more = false;
                             cx.notify();
                             return true;
@@ -260,7 +294,9 @@ impl ChildPane {
                                 status.to_string()
                             };
                         }
-                        if matches!(event.as_str(), "saved" | "copied" | "failed" | "busy") {
+                        if event.starts_with("saved:")
+                            || matches!(event.as_str(), "copied" | "failed" | "busy")
+                        {
                             let message = match (event.as_str(), bytes) {
                                 ("copied", Some(bytes)) => {
                                     cx.write_to_clipboard(ClipboardItem::new_image(
@@ -268,7 +304,9 @@ impl ChildPane {
                                     ));
                                     t("sexcrandr.copied")
                                 }
-                                ("saved", _) => t("sexcrandr.saved"),
+                                (name, _) if name.starts_with("saved:") => {
+                                    format!("{} {}", t("sexcrandr.saved"), &name[6..])
+                                }
                                 ("busy", _) => format!("{PNG} …"), // i18n-ok: file format and ellipsis
                                 _ => t("notify.failed"),
                             };
@@ -592,6 +630,9 @@ impl Backplane {
         let st = &mut self.screens.studio;
         if action == "more" {
             st.more = !st.more;
+            if let Some(frame) = st.child.as_ref().and_then(|p| p.frame) {
+                nc::focus(frame);
+            }
             cx.notify();
             return;
         }
@@ -976,7 +1017,7 @@ impl Backplane {
             if p.frame.is_some() && (p.generation != 0 || st.request == 0) {
                 let marker = p.marker.clone();
                 let scheme = crate::mousecfg::solid();
-                let config = json!({"drag":scheme.drags.map(|a| a.name()),"wheel":scheme.wheels.map(|a| a.name()),"invert":crate::mousecfg::invert()}).to_string();
+                let config = json!({"drag":scheme.drags.map(|a| a.name()),"wheel":scheme.wheels.map(|a| a.name()),"invert":crate::mousecfg::invert(),"scale":crate::scale::s()}).to_string();
                 if config != p.bindings {
                     let _ = p.commands.send(format!("bindings {config}\n")); // i18n-ok: child IPC
                     p.bindings = config;
@@ -1009,6 +1050,11 @@ impl Backplane {
                     (st.width - 50. * crate::scale::s()).max(1.),
                     crate::scale::s(),
                 );
+                // Reserve Studio early when measuring, then group visible camera tools.
+                if n > 2 {
+                    let studio = tools.remove(1);
+                    tools.insert((n - 1).min(9), studio);
+                }
                 let mut row = div()
                     .flex()
                     .items_center()
@@ -1079,7 +1125,10 @@ impl Backplane {
                             .id("studio-status")
                             .occlude()
                             .absolute()
-                            .bottom_1()
+                            .when(p.inspector && st.width < 540., |d| d.bottom(relative(0.47)))
+                            .when(!(p.inspector && st.width < 540.), |d| d.bottom_1())
+                            .max_w_full()
+                            .truncate()
                             .left_1()
                             .bg(c("raise"))
                             .text_color(c("text"))

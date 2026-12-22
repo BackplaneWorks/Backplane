@@ -352,26 +352,37 @@ int main(int argc, char** argv) {
 #ifdef __APPLE__
         MacWindowChrome macChrome = configureStyledWindow(window);
 #endif
+        const auto startup = std::chrono::steady_clock::now();
+        auto phase = [&](const char* name) {
+            if (embedded && std::getenv("BACKPLANE_STUDIO_TIMING"))
+                std::cout << "startup " << name << " " <<
+                    std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-startup).count()
+                    << " ms" << std::endl;
+        };
         if (embedded) std::cout << "window" << std::endl;
         int fbW = cli.width, fbH = cli.height;
         SDL_GetWindowSizeInPixels(window, &fbW, &fbH);
 
         WgpuContext ctx;
+        DeferredRenderer renderer;
+        renderer.prefetchScene(manifest);
         if (!ctx.init(window, fbW, fbH, false)) {
             std::cerr << "[sexcrandr_wgpu] WebGPU init failed\n";
             SDL_DestroyWindow(window);
             SDL_Quit();
             return 3;
         }
-        DeferredRenderer renderer;
-        if (!renderer.init(ctx, assetsDir, shadersDir, ctx.surfaceFormat) ||
-            !renderer.loadScene(ctx, manifest, assetsDir)) {
+        phase("device");
+        const bool initialized = renderer.init(ctx, assetsDir, shadersDir, ctx.surfaceFormat);
+        phase("raster");
+        if (!initialized || !renderer.loadScene(ctx, manifest, assetsDir)) {
             SDL_DestroyWindow(window);
             SDL_Quit();
             return 4;
         }
         renderer.resize(ctx, static_cast<uint32_t>(fbW), static_cast<uint32_t>(fbH));
 
+        phase("scene");
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         if (embedded) ImGui::GetIO().IniFilename = nullptr;
@@ -392,6 +403,7 @@ int main(int argc, char** argv) {
 
         ImGuiWgpu imguiWgpu;
         imguiWgpu.init(ctx, ctx.surfaceFormat);
+        phase("ui");
 
         CameraState cam;
         applyShotPreset(cam, s, schema, cli.shot, manifest, static_cast<float>(fbW) / std::max(1, fbH));
@@ -466,7 +478,20 @@ int main(int argc, char** argv) {
             camera.targetOffset += (camUp * static_cast<float>(dy) -
                                  camRight * static_cast<float>(dx)) * worldPerPx;
         };
-        auto pan = [&](float x, float y) { offset(cam, x, y); };
+        struct Viewport { float cx, cy, scale; };
+        auto viewport = [&] {
+            int w, h;
+            SDL_GetWindowSize(window, &w, &h);
+            const float size = embedded && s.value("inspector", false) ? Ui::drawerSize(w,h) : 0.f;
+            const float width = Ui::bottomDrawer(w) ? w : w-size;
+            const float height = Ui::bottomDrawer(w) ? h-size : h;
+            return Viewport{width/2, height/2, std::min(float(w), 1.5f*h) /
+                std::max(1.f, std::min(width, 1.5f*height))};
+        };
+        auto pan = [&](float x, float y) {
+            const float scale = viewport().scale;
+            offset(cam, x*scale, y*scale);
+        };
         bool firstFrame = true, tracing = false;
         auto handleAction = [&](const std::string& act) {
             edited = true;
@@ -480,6 +505,7 @@ int main(int argc, char** argv) {
                     drags = cfg["drag"].get<std::vector<std::string>>();
                     wheels = cfg["wheel"].get<std::vector<std::string>>();
                     if (drags[3] == "none") drags[3] = "pan";
+                    ImGui::GetIO().FontGlobalScale = std::clamp(cfg.value("scale", 1.f), .8f, 1.6f);
                     direction = cfg.value("invert", false) ? -1 : 1;
                 }
                 return;
@@ -532,11 +558,11 @@ int main(int argc, char** argv) {
                 const std::string shotTag = s.value("shot", std::string("hero"));
                 const std::string suggestedName = boardStem + "_" + shotTag + ".png";
                 const char* tmp = std::getenv("BACKPLANE_STUDIO_COPY");
-                if (k == "copy" && !tmp) {
+                if (embedded && !tmp) {
                     std::cout << "failed" << std::endl;
                     return;
                 }
-                auto chosenPath = k == "copy" ? std::optional<std::filesystem::path>(tmp)
+                auto chosenPath = embedded ? std::optional<std::filesystem::path>(tmp)
                     : savePngDialog(window, suggestedName, "Export Studio PNG");
                 if (!chosenPath.has_value()) {
                     ui.pushDebugMessage("Export cancelled", IM_COL32(180, 192, 210, 220), 2.5f, "export");
@@ -561,7 +587,7 @@ int main(int argc, char** argv) {
                     }
                     const bool saved = renderer.renderStillToPng(ctx, cam, expRs, expW, expH, expSpp, *chosenPath);
                     renderer.resize(ctx, static_cast<uint32_t>(fbW), static_cast<uint32_t>(fbH));
-                    if (embedded) std::cout << (saved ? (k == "copy" ? "copied" : "saved") : "failed") << std::endl;
+                    if (embedded) std::cout << (saved ? (k == "copy" ? "copied" : "snapshot") : "failed") << std::endl;
                     if (saved) {
                         const std::string fname = chosenPath->filename().string();
                         ui.notice = "Saved " + chosenPath->string();
@@ -663,8 +689,7 @@ int main(int argc, char** argv) {
                             else handleAction("cw");
                             break;
                         case SDLK_ESCAPE:
-                            if (embedded) std::cout << "dismiss" << std::endl;
-                            if (embedded && s.value("inspector", false)) handleAction("inspector");
+                            if (embedded && !ev.key.repeat) std::cout << "escape" << std::endl;
                             break;
                         case SDLK_b: handleAction("flip"); break;
                         case SDLK_h: handleAction("hud"); break;
@@ -721,11 +746,11 @@ int main(int argc, char** argv) {
                         float before = cam.distanceM;
                         cam.distanceM = std::clamp(cam.distanceM * std::pow(0.88f, direction * ev.wheel.preciseY),
                                                    0.005f, 8.0f);
-                        int x, y, w, h;
+                        int x, y;
                         SDL_GetMouseState(&x, &y);
-                        SDL_GetWindowSize(window, &w, &h);
+                        const auto view = viewport();
                         float shift = 1 - before / cam.distanceM;
-                        pan((x - w * .5f) * shift, (y - h * .5f) * shift);
+                        pan((x - view.cx) * shift, (y - view.cy) * shift);
                         renderer.resetAccumulation();
                     }
                 }
@@ -768,12 +793,9 @@ int main(int argc, char** argv) {
             if (embedded && s.value("inspector", false)) {
                 int w, h;
                 SDL_GetWindowSize(window, &w, &h);
-                const float size = Ui::drawerSize(w, h);
-                const bool bottom = Ui::bottomDrawer(w);
-                const float dx = bottom ? 0 : size, dy = bottom ? size : 0;
-                preview.distanceM *= std::min(float(w), 1.5f*h) /
-                    std::max(1.f, std::min(w-dx, 1.5f*(h-dy)));
-                offset(preview, -dx/2, -dy/2);
+                const auto view = viewport();
+                preview.distanceM *= view.scale;
+                offset(preview, view.cx-w*.5f, view.cy-h*.5f);
             }
             const bool ready = (rtMode && !flagRtIndirect) || renderer.pollBvh(ctx, rs.flipBack);
             if (firstFrame || !ready || rtMode || activeMove) {

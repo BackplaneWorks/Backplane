@@ -891,10 +891,15 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
             return ImGui::RadioButton(label(name).c_str(), selected) && !selected;
         };
         if (choice("realtime", flag("realtime"))) action("realtime");
-        ImGui::SameLine();
+        const auto nextChoice = [&](const char* key) {
+            const float needed = ImGui::GetFrameHeight() + ImGui::CalcTextSize(label(key).c_str()).x + 18;
+            if (ImGui::GetItemRectMax().x + needed < ImGui::GetWindowPos().x + ImGui::GetWindowWidth() - 12)
+                ImGui::SameLine();
+        };
+        nextChoice("trace");
         if (choice("trace", !flag("realtime"))) action("realtime");
         if (choice("dark", number("bg") == 0)) { s["bg"] = 0; changed("bg"); }
-        ImGui::SameLine();
+        nextChoice("light");
         if (choice("light", number("bg") == 1)) { s["bg"] = 1; changed("bg"); }
         for (const auto* name : {"mat", "dof"}) {
             bool enabled = flag(name);

@@ -19,6 +19,7 @@ from Xlib.ext import xtest
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("output", type=Path)
 parser.add_argument("display", help="private X display, e.g. :181")
+parser.add_argument("gpui_pid", type=int)
 args = parser.parse_args()
 assert args.display not in (":0", ":0.0")
 d = display.Display(args.display)
@@ -44,7 +45,33 @@ def capture(name):
     Image.frombytes("RGB", (1580, 980), data.data, "raw", "BGRX").save(args.output / name)
 
 
+def renderers():
+    # Include zombies and children spawned by non-main GPUI threads.
+    found = set()
+    for task in Path(f"/proc/{args.gpui_pid}/task").glob("*/children"):
+        try:
+            children = task.read_text().split()
+        except FileNotFoundError:
+            continue
+        for pid in children:
+            try:
+                if (Path("/proc") / pid / "comm").read_text().startswith("backplane-sexcr"):
+                    found.add(int(pid))
+            except FileNotFoundError:
+                pass
+    return sorted(found)
+
+
 for phase in ["cold", "warm", "reopen"]:
+    if phase == "warm":
+        deadline = time.monotonic() + 25
+        while renderers() and time.monotonic() < deadline:
+            time.sleep(.1)
+    before = renderers()
+    print(f"{phase} before={before}", flush=True)
+    if phase != "reopen":
+        assert not before, "renderer still running"
+
     # Ignore the title, progress message and window background. A real
     # assembly has both high contrast and many different coloured pixels.
     start = time.perf_counter()
@@ -62,6 +89,9 @@ for phase in ["cold", "warm", "reopen"]:
     capture(phase + "-first.png")
     time.sleep(2)
     capture(phase + "-settled.png")
+    after = renderers()
+    print(f"{phase} after={after}", flush=True)
+    assert len(after) == 1, "missing or duplicate embedded renderer"
     click(1485, 51)
     time.sleep(.8)
 d.close()

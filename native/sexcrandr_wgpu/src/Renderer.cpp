@@ -1,4 +1,5 @@
 #include "Renderer.h"
+#include <stb_image.h>
 
 #ifdef SEXCRANDR_HAS_PNG
 #include <png.h>
@@ -493,39 +494,73 @@ void DeferredRenderer::buildFloorShadowMap(const WgpuContext& ctx, bool flipBack
     mFrameBG = wgpuDeviceCreateBindGroup(ctx.device, &fbgd);
 }
 
+// CPU-only work can run while the window acquires its GPU and compiles
+// raster pipelines. Futures own the paths, including during early shutdown.
+void DeferredRenderer::prefetchScene(const SceneManifest& manifest) {
+    mGeometry = std::async(std::launch::async, [manifest] { return loadSceneGeometry(manifest); });
+    const std::filesystem::path paths[] = {
+        manifest.topBaseColor, manifest.botBaseColor, manifest.topSurface, manifest.botSurface,
+        manifest.topNormal, manifest.botNormal, manifest.topLayers, manifest.botLayers
+    };
+    // Bound speculative memory to 512 MiB. Larger maps decode on demand.
+    uint64_t budget = 512u << 20;
+    for (size_t i = 0; i < mImages.size(); ++i) {
+        int w, h, channels;
+        auto name = paths[i].string();
+        if (!stbi_info(name.c_str(), &w, &h, &channels) || w <= 0 || h <= 0) continue;
+        uint64_t bytes = uint64_t(w)*h*4;
+        if (bytes > budget) continue;
+        budget -= bytes;
+        mImages[i] = std::async(std::launch::async, [name] {
+            BoardImage image;
+            int channels;
+            image.data.reset(stbi_load(name.c_str(), &image.w, &image.h, &channels, 4), stbi_image_free);
+            return image;
+        });
+    }
+}
+
 bool DeferredRenderer::loadScene(const WgpuContext& ctx, const sexcrandr::SceneManifest& manifest,
                                  const std::filesystem::path& assetsDir) {
     (void)assetsDir;
     // The BVH worker reads mScene until its future is joined.
     mPending = {};
     mManifest = manifest;
-    auto geometry = std::async(std::launch::async, [&] { return loadSceneGeometry(manifest); });
+    if (!mGeometry.valid()) prefetchScene(manifest);
 
     // Load board face PBR textures
     mTopBC.release(); mTopSurf.release(); mTopNorm.release(); mTopLay.release();
     mBotBC.release(); mBotSurf.release(); mBotNorm.release(); mBotLay.release();
-    // Decode independent PNGs and construct their mip chains concurrently.
-    // Bound the number of full-resolution images in flight even on large boards.
-    auto loadPair = [&](GpuTexture& top, GpuTexture& bot, const auto& topPath,
-                        const auto& botPath, bool srgb, bool layers = false) {
-        auto load = [&](const auto& path) {
-            if (layers && !std::filesystem::is_regular_file(path))
-                return ctx.createSolidTexture(0, 0, 0, 255, false);
-            return ctx.loadPngTexture(path, srgb, true);
-        };
-        auto bottom = std::async(std::launch::async, [&] { return load(botPath); });
-        top = load(topPath);
-        bot = bottom.get();
+    auto upload = [&](size_t index, const auto& path) {
+        const bool srgb = index < 2;
+        if (mImages[index].valid()) {
+            auto image = mImages[index].get();
+            if (image.data) return ctx.createTextureRGBA8(image.data.get(), image.w, image.h,
+                                                          srgb, true, "board");
+        }
+        if (index >= 6 && !std::filesystem::is_regular_file(path))
+            return ctx.createSolidTexture(0, 0, 0, 255, false);
+        return ctx.loadPngTexture(path, srgb, true);
     };
-    auto surfaces = std::async(std::launch::async, [&] {
-        loadPair(mTopSurf, mBotSurf, manifest.topSurface, manifest.botSurface, false);
-        loadPair(mTopLay, mBotLay, manifest.topLayers, manifest.botLayers, false, true);
+    auto bottom = std::async(std::launch::async, [&] {
+        mBotBC = upload(1, manifest.botBaseColor);
+        mBotNorm = upload(5, manifest.botNormal);
     });
-    loadPair(mTopBC, mBotBC, manifest.topBaseColor, manifest.botBaseColor, true);
-    loadPair(mTopNorm, mBotNorm, manifest.topNormal, manifest.botNormal, false);
+    auto surfaces = std::async(std::launch::async, [&] {
+        mTopSurf = upload(2, manifest.topSurface);
+        mTopLay = upload(6, manifest.topLayers);
+    });
+    auto back = std::async(std::launch::async, [&] {
+        mBotSurf = upload(3, manifest.botSurface);
+        mBotLay = upload(7, manifest.botLayers);
+    });
+    mTopBC = upload(0, manifest.topBaseColor);
+    mTopNorm = upload(4, manifest.topNormal);
+    bottom.get();
     surfaces.get();
+    back.get();
 
-    mScene = geometry.get();
+    mScene = mGeometry.get();
     if (mScene.vertices.empty() || mScene.indices.empty()) {
         std::cerr << "[sexcrandr_wgpu] Empty geometry for scene: " << manifest.boardName << "\n";
         return false;

@@ -8,6 +8,8 @@
 
 #include <filesystem>
 #include <future>
+#include <array>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -69,6 +71,7 @@ class DeferredRenderer {
 
     bool init(const WgpuContext& ctx, const std::filesystem::path& assetsDir,
               const std::filesystem::path& shadersDir, WGPUTextureFormat displayFormat);
+    void prefetchScene(const sexcrandr::SceneManifest& manifest);
     bool loadScene(const WgpuContext& ctx, const sexcrandr::SceneManifest& manifest,
                    const std::filesystem::path& assetsDir);
     void resize(const WgpuContext& ctx, uint32_t w, uint32_t h);
@@ -124,6 +127,12 @@ class DeferredRenderer {
     void createBvhGpuBuffers(const WgpuContext& ctx);
 
     sexcrandr::SceneManifest mManifest;
+    struct BoardImage {
+        int w = 0, h = 0;
+        std::shared_ptr<unsigned char> data;
+    };
+    std::array<std::future<BoardImage>, 8> mImages;
+    std::future<LoadedScene> mGeometry;
     LoadedScene mScene;
     SceneBvh mBvh;
     std::future<SceneBvh> mPending;
