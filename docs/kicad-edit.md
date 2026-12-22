@@ -151,7 +151,11 @@ An agent asked to route seven nets through a file wrote a clearance search in Py
 and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items):
 
 - **`route`.** The board as shapes: pads (round-rect corners exact), tracks, arcs, vias, holes, copper drawn as
-  graphics, the board's edge and keep-out areas, each with its layers and net. Each net's unconnected groups (copper that
+  graphics, the board's edge and board or footprint keepouts, each with its layers and net. KiCad supplies
+  footprint zone outlines in the local coordinates of the placed instance, with flips already applied to the geometry
+  and layer set. The router rotates and translates those outlines. On signal layers it protects other nets' pours
+  during search and straightening, using each layer's fill and cutouts or its outline before refill. Tracks and vias
+  keep the larger of the zone and net clearances. Each net's unconnected groups (copper that
   touches; a pour's outline joins what stands in it) are joined by an A* search on a grid a quarter of the track or
   finer (0.0125 to 0.025 mm), in 45 degree steps, with the clearance of the net's class and of each neighbour's, the
   edge clearance and the hole clearance. Vias are the kinds the board already has (a through via, or the micro via of
@@ -159,7 +163,7 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   it is on the board, so a board of laser micro vias gets micro vias; a drilled via under a part of eight pads or
   more costs more, and a micro via may stand in a pad of its net. A layer the board hardly routes on costs a quarter
   more; a plane layer (an inner layer with a zone and next to no tracks) is open to a stack of micro vias passing
-  through and, at two and a half times the length, to a track; a track through another net's pour on an inner layer
+  through and, at two and a half times the length, to a track; a track through another net's pour on an inferred plane
   costs three times its length. A track keeps a little room over its clearance where there is room, and the way found
   on the grid is pulled into straight runs at 0, 45 and 90 degrees with no corner sharper than a right angle. A new
   track that ends part way along another of its net breaks that one there, as KiCad's own router does. Short nets go first; a
