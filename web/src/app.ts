@@ -105,7 +105,8 @@ export interface ViewerHostApi {
   setViewerFullscreen?: (on: boolean) => void;
   isViewerFullscreen?: () => boolean;
   getSplitEntry?: () => RailEntry | undefined;
-  toggleSplit?: () => void;
+  toggleSplit?: (path?: string) => void;
+  openStudio?: (path?: string) => void;
   getHostThread?: () => { id: string; title: string } | null;
   onOpenThread?: (threadId: string) => void;
   /** Main window: move this page into a window of its own (viewer-popout.ts). */
@@ -168,7 +169,7 @@ function hasForKind(has: RailHas | undefined, kind: string): boolean {
   if (!has) return true;
   if (kind === "board" || kind === "3d") return has.board !== false;
   if (kind === "schematic") return has.schematic !== false;
-  if (kind === "split") return has.board !== false && has.schematic !== false;
+  if (kind === "split") return has.board !== false;
   if (kind === "mech") return has.mech !== false;
   if (kind === "gerbers") return has.gerbers !== false;
   return true;
@@ -2455,10 +2456,11 @@ function mountApp(): void {
         },
         isViewerFullscreen: () => viewerFullscreen,
         getSplitEntry: () => railLayoutEntry(railItems),
-        toggleSplit: () => {
+        openStudio: path => openViewer("3d", undefined, { path }),
+        toggleSplit: path => {
           if (!activeViewerThread()) return;
-          if (activeRailKind === "split") openViewer(lastDesignKind);
-          else openViewer("split");
+          const kind = activeRailKind === "split" ? lastDesignKind : "split";
+          openViewer(kind, undefined, path && kind !== "schematic" ? {path} : undefined);
         },
         getHostThread: () => activeHostThreadInfo(),
         onOpenThread: (id) => { void openThread(id); },

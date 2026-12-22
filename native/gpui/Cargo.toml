@@ -31,6 +31,7 @@ cef = { version = "=154.5.0", default-features = false, optional = true }
 # the client window's native handle, the parent of the Browser tab's windowed Chromium (viewers/cef_native.rs); the version gpui implements
 raw-window-handle = "0.6"
 bp-prof = { path = "../host/crates/bp-prof", optional = true }
+bp-plat = { path = "../host/crates/bp-plat" }
 anyhow = "1"
 getrandom = "0.3"
 log = "0.4"

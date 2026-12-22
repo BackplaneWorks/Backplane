@@ -298,6 +298,9 @@ impl Backplane {
     fn copy_image(&mut self, cx: &mut Context<Self>) {
         let (save, shown) = (self.screens.ctx_save.take(), self.screens.ctx_img.take());
         let Some(save) = save else { if let Some(img) = shown { cx.write_to_clipboard(ClipboardItem::new_image(&img)); } return };
+        self.copy_saved_image(save, cx)
+    }
+    pub(crate) fn copy_saved_image(&self, save: super::images::Save, cx: &mut Context<Self>) {
         cx.spawn(async move |_, cx| {
             let fallback = save.img.clone();
             let img = cx.background_executor().spawn(async move { super::images::original(&save) }).await

@@ -664,6 +664,7 @@ impl Backplane {
         self.screens.plots.sync(owner, open, thread["viewer"]["open"] == "split");
         self.screens.plots.sync_tiles(&thread["viewer"]);
         self.sync_solid_slot();
+        self.studio_sync();
         self.sync_tile_solids(cx);
         self.show_kept_plot();
         self.draft_from_hub(cx);

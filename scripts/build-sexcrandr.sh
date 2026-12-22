@@ -20,6 +20,22 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 UNAME_S=$(uname -s)
 EXE=; case "$UNAME_S" in MINGW*|MSYS*|CYGWIN*) EXE=.exe;; esac
+# Linux dev cuts can reuse a source-matched bundle without requiring GPU SDKs
+# on the main builder. Build with --dev-cache once after changing the renderer.
+case "${1:-}" in
+  --dev-cache|--dev-path)
+    key=$(git ls-files -z native/sexcrandr_wgpu deploy/sexcrandr native/sexcrandr/assets_src/hdris/manifest.txt scripts/build-sexcrandr.sh |
+      xargs -0 sha256sum | sha256sum | cut -c1-20)
+    bundle="${XDG_CACHE_HOME:-$HOME/.cache}/backplane/sexcrandr-$key"
+    if [ "$1" = --dev-path ]; then echo "$bundle"; exit 0; fi
+    mkdir -p "$(dirname "$bundle")"
+    tmp=$(mktemp -d "$bundle.XXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    sh scripts/build-sexcrandr.sh "$tmp/backplane-sexcrandr"
+    if [ ! -d "$bundle" ]; then mv -T "$tmp" "$bundle"; fi
+    echo "$bundle"
+    exit 0;;
+esac
 OUT=${1:-dist/backplane-sexcrandr$EXE}
 OUT_DIR=$(dirname "$OUT")
 ASSETS_OUT="$OUT_DIR/sexcrandr-assets"

@@ -2,7 +2,9 @@
 //!
 //! Exposes `sexcrandr_status`, `sexcrandr_render`, and `sexcrandr_open` to agents, plus
 //! `open_viewer` for the GPUI viewer toolbar's **SexyRendr** companion window button.
+pub(crate) mod pane;
 pub(crate) mod runtime;
+pub(crate) mod mobile;
 
 use crate::{
     files::kicad::{canonical, ipc, project},
@@ -18,7 +20,10 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::time::timeout;
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    time::timeout,
+};
 
 pub const SHOTS: &[&str] = &[
     "hero", "closeup", "corner", "edge", "top", "bottom", "front", "back", "left", "right",
@@ -272,18 +277,36 @@ pub fn spawn_detached(
     Ok(pid)
 }
 
+/// A hub-owned PNG destination and a listener for a headless capture. Agent
+/// calls keep their existing project-relative output and command arguments.
+struct Capture<'a> {
+    path: &'a Path,
+    progress: &'a (dyn Fn(&str, u32, u32) + Sync),
+}
+
 async fn ensure_scene(
     hub: &Arc<Hub>,
     inst: &runtime::Installation,
     pcb: &Path,
     force: bool,
+    capture: Option<&Capture<'_>>,
 ) -> Result<(PathBuf, Option<Value>)> {
     let prep_cli = inst
         .prep_cli
         .as_deref()
         .ok_or_else(|| anyhow!("SexyRendr scene preparation helper not found beside hub"))?;
     let rt = ipc::runtime(hub).await;
-    let meta = runtime::prepare_scene(&hub.cfg.home, prep_cli, pcb, &rt.cli, force).await?;
+    let meta = runtime::prepare_scene_with_progress(
+        &hub.cfg.home, prep_cli, pcb, &rt.cli, force,
+        |step, total, stage| {
+            if let Some(c) = capture {
+                let phase = if stage.starts_with("Loaded cached") { "cached" } else {
+                    match step { 1 => "geometry", 2 => "parts", 3 => "maps", 4 => "solder", _ => "prepare" }
+                };
+                (c.progress)(phase, step, total);
+            }
+        },
+    ).await?;
     let sj = PathBuf::from(
         meta["scene_json"]
             .as_str()
@@ -292,7 +315,9 @@ async fn ensure_scene(
     Ok((sj, Some(meta)))
 }
 
-async fn run(hub: &Arc<Hub>, project_dir: &Path, op: &str, args: &Value) -> Result<Value> {
+async fn run(
+    hub: &Arc<Hub>, project_dir: &Path, op: &str, args: &Value, capture: Option<&Capture<'_>>,
+) -> Result<Value> {
     validate(op, args)?;
     let inst = runtime::probe(&hub.cfg.home);
     if op == "status" {
@@ -324,7 +349,7 @@ async fn run(hub: &Arc<Hub>, project_dir: &Path, op: &str, args: &Value) -> Resu
     let studio = args.get("studio").and_then(Value::as_str).unwrap_or("dark");
     let hdri = args.get("hdri").and_then(Value::as_str).unwrap_or("");
     let force = args.get("force_prepare").and_then(Value::as_bool).unwrap_or(false);
-    let (scene_json, prep_meta) = ensure_scene(hub, &inst, &pcb, force).await?;
+    let (scene_json, prep_meta) = ensure_scene(hub, &inst, &pcb, force, capture).await?;
 
     if op == "open" {
         let width = args.get("width").and_then(Value::as_i64).unwrap_or(1600);
@@ -361,7 +386,10 @@ async fn run(hub: &Arc<Hub>, project_dir: &Path, op: &str, args: &Value) -> Resu
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&default_out);
-        let out_path = safe_rel_path(project_dir, out_raw)?;
+        let out_path = match capture {
+            Some(c) => c.path.to_owned(),
+            None => safe_rel_path(project_dir, out_raw)?,
+        };
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -418,19 +446,33 @@ async fn run(hub: &Arc<Hub>, project_dir: &Path, op: &str, args: &Value) -> Resu
                 cmd.arg(flag).arg(format!("{v:.4}"));
             }
         }
+        if let Some(c) = capture {
+            (c.progress)("render", 0, samples as u32);
+            cmd.env("SEXCRANDR_PROGRESS", "1");
+        }
         cmd.stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let output = timeout(Duration::from_secs(180), cmd.output())
-            .await
-            .context("SexyRendr render timed out after 180s")??;
-        ensure!(
-            output.status.success() && out_path.is_file(),
-            "SexyRendr render failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        let mut child = cmd.spawn()?;
+        let mut lines = BufReader::new(child.stderr.take().context("Missing renderer stderr")?).lines();
+        let mut errors = String::new();
+        let status = timeout(Duration::from_secs(180), async {
+            while let Some(line) = lines.next_line().await? {
+                if let (Some(c), Some((step, total, stage))) = (capture, runtime::parse_stage_line(&line)) {
+                    if matches!(stage.as_str(), "samples" | "denoise" | "encode") {
+                        (c.progress)(&stage, step.min(total), total);
+                        continue;
+                    }
+                }
+                if errors.len() < 8192 {
+                    errors.push_str(&line);
+                    errors.push('\n');
+                }
+            }
+            child.wait().await
+        }).await.context("SexyRendr render timed out after 180s")??;
+        ensure!(status.success() && out_path.is_file(), "SexyRendr render failed ({status}): {}", errors.trim());
 
         let renderer_label = format!("{}, {samples} spp", backend_label(inst.is_wgpu, mode));
         if watermark {
@@ -480,7 +522,7 @@ pub async fn call(hub: &Arc<Hub>, project_dir: &str, name: &str, args: &Value) -
         args.clone()
     };
     let op = name.strip_prefix("sexcrandr_").unwrap_or("");
-    match run(hub, Path::new(project_dir), op, &args).await {
+    match run(hub, Path::new(project_dir), op, &args, None).await {
         Ok(v) => (true, v),
         Err(e) => (false, json!({"error": format!("{e:#}")})),
     }

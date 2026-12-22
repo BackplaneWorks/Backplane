@@ -180,11 +180,16 @@ mod tests {
     }
 }
 
-pub(crate) fn page(app: &mut Backplane, cx: &mut Context<Backplane>, light: bool, mut review_panel: Option<AnyElement>) -> AnyElement {
+pub(crate) fn page(app: &mut Backplane, window:&mut Window, cx: &mut Context<Backplane>, light: bool, mut review_panel: Option<AnyElement>) -> AnyElement {
     prof!("ui.viewer.tiles");
     use super::pane_header::{pane_header, Controls, Header, Identity};
     use super::panestate::{self, PaneState};
     use crate::i18n::trs;
+    let v=&app.data["thread"]["viewer"];
+    let mut studio=v["tiles"].as_object().into_iter().flatten()
+        .filter(|(id,row)|row["kind"]=="3d" && v["layout"]["maximized"].as_str().is_none_or(|m| m==id.as_str()))
+        .max_by_key(|(id,_)|v["layout"]["focus"]==id.as_str()).map(|(id,_)|id.clone())
+        .and_then(|id|app.studio_view(Some(&id),window,cx).map(|el|(id,el)));
     let thread = &app.data["thread"];
     let viewer = &thread["viewer"];
     let layout = &viewer["layout"];
@@ -225,6 +230,8 @@ pub(crate) fn page(app: &mut Backplane, cx: &mut Context<Backplane>, light: bool
         } else if let Some(page) = super::tile_pages::body_with_panel(&mut app.screens, thread, row, light, cx,
             if focused && kind == "review" { review_panel.take() } else { None }) {
             page
+        } else if studio.as_ref().is_some_and(|(tile,_)|tile==id) {
+            studio.take().unwrap().1
         } else if let Some(solid) = app.screens.tile_solid(id) {
             let probe_card = (kind == "3d").then(|| super::viewer::solid_probe_card(viewer, app.screens.plots.mounted_cards())).flatten();
             if let Some(card) = probe_card {

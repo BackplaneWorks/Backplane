@@ -719,8 +719,6 @@ impl Drawer {
 struct Worker { slot: Arc<(Mutex<Pending>, Condvar)>, ticket: Arc<AtomicU64> }
 impl Worker {
     fn spawn(tx: async_channel::Sender<Msg>) -> Worker {
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        super::solid_gpu::prewarm(RendererMode::current());
         let slot: Arc<(Mutex<Pending>, Condvar)> = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let ticket = Arc::new(AtomicU64::new(0));
         let (s2, g2) = (slot.clone(), ticket.clone());
@@ -1036,7 +1034,7 @@ impl SolidCore {
     }
     fn prepare_render(&mut self, panel_wh_sf: (f32, f32, f32), draft: bool, draft_scale: f32) -> Option<(String, Arc<Layers>, Camera, u64, usize, usize)> {
         let (mesh, cam) = (self.drawn()?, self.cam?);
-        let (w, h) = target_px(panel_wh_sf.0, panel_wh_sf.1, panel_wh_sf.2, draft, draft_scale).unwrap_or((64, 48));
+        let (w, h) = target_px(panel_wh_sf.0, panel_wh_sf.1, panel_wh_sf.2, draft, draft_scale)?;
         self.asked = (w, h);
         Some((self.key.clone(), mesh, cam, self.view_rev, w, h))
     }
@@ -1348,6 +1346,7 @@ impl SolidPage {
     /// The page is put away (the viewer closed, another page or thread shown): its pictures leave the atlas and its model the GPU; the model
     /// stays here, on the CPU, so showing the page again draws it again at once. The next paint asks for a new picture.
     pub fn put_away(&mut self) {
+        self.size.lock().unwrap_or_else(|e| e.into_inner())[..2].fill(0.0);
         self.core.image_key.clear(); self.core.image_size = (0, 0); self.core.image_view_rev = 0;
         let Some(i) = self.core.image.take() else { return };
         self.core.retired.push((i, self.core.frames)); self.core.asked = (0, 0); self.core.on_screen = self.core.latest; self.worker.forget();
@@ -1422,6 +1421,10 @@ pub fn solid_tools() -> Vec<crate::pane_tool::PaneTool<SolidTool>> {
 
 impl Render for SolidPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // PCB meshes can arrive while Studio owns the pane. Warm the GPU only
+        // when this page is displayed for mechanical CAD or as the fallback.
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        super::solid_gpu::prewarm(RendererMode::current());
         self.stats.painted = self.painted_count();
         // a panel whose size differs from the last request re-renders at the right size
         let [pw, ph, sf, _, _] = *self.size.lock().unwrap_or_else(|e| e.into_inner());
@@ -2127,6 +2130,13 @@ mod tests {
     }
     fn dummy_img(w: usize, h: usize) -> std::sync::Arc<gpui::RenderImage> {
         super::to_image(vec![0x7fu8; w * h * 4], w, h).unwrap()
+    }
+    #[test] fn a_cached_board_waits_for_a_visible_fallback_viewport() {
+        let mut core = super::SolidCore::new();
+        core.apply_scene("2|/proj|".into(), Some(dummy_layers()), true, true, 0, 0, 0, (0.0, 0.0));
+        assert!(core.prepare_render((0.0, 0.0, 1.0), false, 1.0).is_none());
+        let (_, _, _, _, w, h) = core.prepare_render((400.0, 300.0, 2.0), false, 1.0).unwrap();
+        assert_eq!((w, h), (800, 600));
     }
     #[test] fn source_switch_to_meshless_parts_header_clears_old_mesh_and_never_submits_it() {
         let board = "2|/proj|";

@@ -690,6 +690,8 @@ fn catalog(overrides: &Map) -> Vec<Value> {
             ),
             "zoom-in" => ("Zoom in", "Make interface text larger"),
             "zoom-out" => ("Zoom out", "Make interface text smaller"),
+            "studio-open" => ("SexyRendr", "Open board in SexyRendr photoreal 3D studio"),
+            "studio-png" => ("Render", "SexyRendr · PNG"),
             "viewer-window" => (
                 "Detach viewer",
                 "Move the design into a separate window or dock it",

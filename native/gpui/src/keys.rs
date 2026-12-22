@@ -11,7 +11,7 @@ actions!(keys, [NewProject, NewThread, NewChat, OpenDiff, OpenFiles, StopTurn, M
     PickUp, PickDown, PickLeft, PickRight, PickTab, PickBackTab, PickEnter, MenuUp, MenuDown, MenuHome, MenuEnd, MenuEnter,
     Project1, Project2, Project3, Project4, Project5, Project6, Project7, Project8, Project9,
     Thread1, Thread2, Thread3, Thread4, Thread5, Thread6, Thread7, Thread8, Thread9,
-    RailBoard, RailSchematic, Rail3d, RailGerbers, RailSimulation, RailSplit, RailMech, RailFiles, RailDiff, RailReview, RailBrowser, ToggleTerminal, DismissTerminal, ShowKeys, RenameThread, TextBigger, TextSmaller, TextReset, FoldProject, UnfoldProject, MgmtBom, MgmtChecks, MgmtLife, MgmtFab, MgmtPlan, TogglePlanMode, CommentKicad, Quit, CloseWindow, HideApp, HideOthers, ShowAll, ToggleViewerWindow, TimelinePageUp, TimelinePageDown, TimelineHome, TimelineEnd]);
+    StudioOpen, StudioPng, RailBoard, RailSchematic, Rail3d, RailGerbers, RailSimulation, RailSplit, RailMech, RailFiles, RailDiff, RailReview, RailBrowser, ToggleTerminal, DismissTerminal, ShowKeys, RenameThread, TextBigger, TextSmaller, TextReset, FoldProject, UnfoldProject, MgmtBom, MgmtChecks, MgmtLife, MgmtFab, MgmtPlan, TogglePlanMode, CommentKicad, Quit, CloseWindow, HideApp, HideOthers, ShowAll, ToggleViewerWindow, TimelinePageUp, TimelinePageDown, TimelineHome, TimelineEnd]);
 
 // Shared exclusions keep the rail, timeline and viewer shortcuts in sync when a field is added.
 macro_rules! outside_fields {
@@ -195,7 +195,7 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
         // back and forward through the places this window showed (screens/navhist.rs), as a mouse's thumb buttons; a field, the shell and a web page keep the chord
         // (Alt+Left is a word in a field on a Mac and in a shell, and a web page's own Back)
         KeyBinding::new(&k("back"), GoBack, Some(NOT_FIELD)), KeyBinding::new(&k("forward"), GoForward, Some(NOT_FIELD)),
-        KeyBinding::new(&k("uber"), UberChat, APP_SHORTCUT), KeyBinding::new(&k("always"), AlwaysOn, APP_SHORTCUT), KeyBinding::new(&k("settle"), SettleThread, APP_SHORTCUT), KeyBinding::new(&k("layers"), CycleLayers, Some(NOT_FIELD)), KeyBinding::new(&k("perf"), PerfOverlay, APP_SHORTCUT), KeyBinding::new(&k("viewer-window"), ToggleViewerWindow, APP_SHORTCUT),
+        KeyBinding::new(&k("uber"), UberChat, APP_SHORTCUT), KeyBinding::new(&k("always"), AlwaysOn, APP_SHORTCUT), KeyBinding::new(&k("settle"), SettleThread, APP_SHORTCUT), KeyBinding::new(&k("layers"), CycleLayers, Some(NOT_FIELD)), KeyBinding::new(&k("perf"), PerfOverlay, APP_SHORTCUT), KeyBinding::new(&k("studio-open"), StudioOpen, APP_SHORTCUT), KeyBinding::new(&k("studio-png"), StudioPng, APP_SHORTCUT), KeyBinding::new(&k("viewer-window"), ToggleViewerWindow, APP_SHORTCUT),
         KeyBinding::new("/", FocusComposer, Some(SLASH)), KeyBinding::new(&k("focus-key"), FocusComposer, Some(NOT_SHELL)), KeyBinding::new(&k("find"), crate::FindInThreadKey, Some(NOT_SHELL)),
         KeyBinding::new("?", ShowKeys, Some(FREE)), KeyBinding::new("shift-/", ShowKeys, Some(FREE)), KeyBinding::new("shift-?", ShowKeys, Some(FREE)), KeyBinding::new("f1", ShowKeys, APP_SHORTCUT), KeyBinding::new("f2", RenameThread, Some(NOT_FIELD)),
         // the text size (Settings, This device, Text size), as a browser, an editor or a terminal zooms: Ctrl+= or Ctrl++ up, Ctrl+- down, Ctrl+0 back to 100%.
@@ -463,13 +463,14 @@ impl Backplane {
     }
     /// The command a rail press on viewer kind `v` sends (screens::viewer::rail_command), with the rail lit at once for what it asks: the kind, or none.
     pub(crate) fn rail_view(&mut self, v: &str, cx: &mut Context<Self>) -> Command {
+        if matches!(v, "3d" | "split") { self.studio_leave_editor(cx); }
         let local = crate::viewers::kicad_pane::can_embed(self.screens.attacher.target.as_ref().map(|t| t.addr.as_str()), &self.data["thread"]);
         let pane_frame = local.then(|| self.kicad_for(&self.data["thread"], cx).map(|p| p.read(cx).tab())).flatten();
         let lit = crate::ui::rail_lit_id(&self.data["thread"], local, pane_frame.as_deref(), self.screens.rail_pending.as_deref());
         let cmd = if lit.as_deref() == Some(v) && !v.is_empty() { crate::screens::viewer::rail_command(&self.data["thread"]["viewer"], false, Some(v), v) } else { crate::screens::viewer::rail_command(&self.data["thread"]["viewer"], true, self.screens.rail_pending.as_deref(), v) };
         let opens = matches!(&cmd, Command::Action(_, k) if !k.is_empty());
         // only a page with a KiCad editor (Board, Schematic, 3D) moves the pane's KiCad: Files, Diff, Review, Browser... leave it be
-        if opens && crate::viewers::kicad_pane::rail_frame(v).is_some() { if let Some(p) = self.screens.kicad.clone() { p.update(cx, |p, cx| p.set_open(v, cx)); } }
+        if opens && v != "3d" && crate::viewers::kicad_pane::rail_frame(v).is_some() { if let Some(p) = self.screens.kicad.clone() { p.update(cx, |p, cx| p.set_open(v, cx)); } }
         self.screens.rail_pending = Some(if opens { v.to_string() } else { String::new() }); self.screens.rail_at = Some(std::time::Instant::now());
         let shown = self.screens.plot.frame.as_ref().map(|f| f.key.clone()).unwrap_or_default(); self.screens.plot_click = (opens && matches!(v, "board" | "schematic" | "gerbers")).then(|| (std::time::Instant::now(), shown));
         cmd
@@ -634,6 +635,8 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
     let el = on!(el, ToggleTerminal, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| if this.screens.pad.is_none() { this.term_toggle(w, cx) });
     let el = on!(el, DismissTerminal, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| this.term_dismiss(w, cx));
     let el = on!(el, CycleLayers, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| this.key_layers(w, cx));
+    let el = on!(el, StudioOpen, |this: &mut Backplane, _: &mut Window, cx: &mut Context<Backplane>| this.studio_action("open", cx));
+    let el = on!(el, StudioPng, |this: &mut Backplane, _: &mut Window, cx: &mut Context<Backplane>| this.studio_action("png", cx));
     let el = on!(el, ToggleViewerWindow, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| this.viewer_window_toggle(Some(w), cx));
     let el = on!(el, PerfOverlay, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.perf_toggle(cx));
     let el = on!(el, TimelinePageUp, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.covered() { this.timeline_page(-1, cx); });

@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 /// The client window's native handle (X11 XID or Win32 HWND; None elsewhere).
-fn top_of(window: &Window) -> Option<u64> {
+pub(super) fn top_of(window: &Window) -> Option<u64> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle as R};
     HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw()).and_then(|h| match h {
         R::Xcb(x) => Some(x.window.get() as u64),

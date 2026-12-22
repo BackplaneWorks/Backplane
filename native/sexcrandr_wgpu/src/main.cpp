@@ -26,11 +26,38 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <poll.h>
+#include <unistd.h>
+#endif
 
 using namespace sexcrandr;
 using namespace sexcrandr::wgpu_app;
 
 namespace {
+
+// An unmapped ancestor does not reliably send SDL a hide event. The host
+// writes a single byte on each visibility transition, including first show.
+bool embeddedVisible(bool visible) {
+    char state = 0;
+#ifdef _WIN32
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD available, count;
+    while (PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) && available &&
+           ReadFile(input, &state, 1, &count, nullptr) && count == 1) {
+#else
+    pollfd input{STDIN_FILENO, POLLIN, 0};
+    while (poll(&input, 1, 0) > 0 && (input.revents & POLLIN) && read(STDIN_FILENO, &state, 1) == 1) {
+#endif
+        visible = state == '1';
+    }
+    return visible;
+}
 
 std::vector<uint8_t> readBytes(const std::filesystem::path& p) {
     std::ifstream f(p, std::ios::binary | std::ios::ate);
@@ -294,6 +321,13 @@ int main(int argc, char** argv) {
             return 2;
         }
         uint32_t winFlags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+        // The host adopts the unmapped SDL window by PID, then owns placement and focus.
+        const bool embedded = std::getenv("BACKPLANE_SEXCRANDR_EMBED") != nullptr;
+        if (embedded) {
+            winFlags |= SDL_WINDOW_HIDDEN | SDL_WINDOW_BORDERLESS;
+            s["inspector"] = false;
+            s["hud"] = false;
+        }
         std::string title = "SexyRendr (wgpu) — " + manifest.boardName;
         SDL_Window* window = SDL_CreateWindow(title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                               cli.width, cli.height, winFlags);
@@ -326,6 +360,7 @@ int main(int argc, char** argv) {
 
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
+        if (embedded) ImGui::GetIO().IniFilename = nullptr;
         ImGui_ImplSDL2_InitForOther(window);
 
         Ui ui;
@@ -469,7 +504,23 @@ int main(int argc, char** argv) {
             }
         };
 
+        bool visible = !embedded;
+        bool converged = false;
         while (running) {
+            if (embedded) {
+                const bool shown = embeddedVisible(visible);
+                if (!shown) {
+                    visible = false;
+                    draggingOrbit = draggingPan = false;
+                    SDL_Delay(80);
+                    continue;
+                }
+                // Sleep without acquiring a surface after the last sample.
+                // The timeout only checks the control pipe, it never redraws.
+                if (visible && converged && !SDL_WaitEventTimeout(nullptr, 80)) continue;
+                visible = true;
+                converged = false;
+            }
             auto now = std::chrono::steady_clock::now();
             const float dt = std::chrono::duration<float>(now - prevFrameTime).count();
             prevFrameTime = now;
@@ -679,6 +730,8 @@ int main(int argc, char** argv) {
             wgpuCommandBufferRelease(cb);
             wgpuCommandEncoderRelease(enc);
 
+            converged = !activeMove && (rtMode || renderer.sampleCount() >= targetSamples)
+                && !ImGui::IsAnyItemActive();
             wgpuSurfacePresent(ctx.surface);
             wgpuTextureViewRelease(backView);
             wgpuTextureRelease(surfTex.texture);

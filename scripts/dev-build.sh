@@ -293,6 +293,15 @@ command -v bun >/dev/null 2>&1 || { [ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ] 
 command -v bun >/dev/null 2>&1 && { . "$ROOT/scripts/bun-pin.sh"; bun_pin_check bun; }   # a release builds it with deploy/bun-version's Bun
 if command -v bun >/dev/null 2>&1 && ( cd "$ROOT/tools/browser" && bun install --frozen-lockfile >/dev/null 2>&1 && bun build.ts "$D/backplane-browser" >/dev/null 2>&1 ); then :
 else prev=$DEV/builds/$(head -1 "$DEV/CURRENT" 2>/dev/null)/backplane-browser; [ -x "$prev" ] && cp "$prev" "$D/" || echo "warning: no browser helper built (bun missing or the build failed) and none to reuse" >&2; fi
+# Keep the opt-in dev Python environment, but stage the matching native
+# renderer when available. An explicit release bundle still takes priority.
+if [ -z "${SEXCRANDR_BUNDLE:-}" ] && [ -x "$DEV/sexcrandr/backplane-sexcrandr" ]; then
+  studio=$(sh "$ROOT/scripts/build-sexcrandr.sh" --dev-path)
+  if [ -x "$studio/backplane-sexcrandr" ]; then
+    cp -a "$studio/." "$D/" || exit 1
+    if [ -d "$DEV/sexcrandr/sexcrandr-venv" ]; then cp -a "$DEV/sexcrandr/sexcrandr-venv" "$D/" || exit 1; fi
+  fi
+fi
 mark "step mesher"
 # the STEP mesher (native/step2glb, OpenCascade natively): the hub looks for `backplane-step2glb` beside itself; without one every STEP goes to
 # FreeCAD, seconds each. Built against the system's OpenCascade here (libocct-*-dev), kept between builds of the same sources.

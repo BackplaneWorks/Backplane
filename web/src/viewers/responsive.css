@@ -1408,3 +1408,13 @@ html.light .bp-v-overlay {
   .bp-mark .bp-mark-tool {min-width:28px}
   .bp-mark .bp-ink {padding-inline:5px}
 }
+
+.bp-studio, .bp-pcb-split { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.bp-pcb-split > div, .bp-studio > div:last-child { position: relative; min-height: 0; flex: 1; overflow: hidden; }
+.bp-studio > div:last-child { touch-action: none; cursor: grab; display: grid; place-items: center; }
+.bp-studio img { position: absolute; width: 100%; height: 100%; object-fit: contain; }
+.bp-studio span:not(:empty) { position: relative; padding: 8px; background: var(--panel); }
+.bp-studio a { text-decoration: none; }
+.bp-studio a[hidden] { display: none; }
+.bp-studio select { background: var(--panel); color: inherit; border: 1px solid var(--rule); padding: 4px; }
+@media (min-aspect-ratio: 2/1) { .bp-pcb-split { flex-direction: row; } }

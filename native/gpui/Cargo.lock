@@ -526,6 +526,7 @@ dependencies = [
  "base64 0.22.1",
  "blade-graphics",
  "blade-macros",
+ "bp-plat",
  "bp-prof",
  "bytemuck",
  "cc",
@@ -740,6 +741,15 @@ dependencies = [
  "futures-io",
  "futures-lite 2.6.1",
  "piper",
+]
+
+[[package]]
+name = "bp-plat"
+version = "0.17.3"
+dependencies = [
+ "libc",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5849,6 +5859,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

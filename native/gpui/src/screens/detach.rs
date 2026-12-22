@@ -396,6 +396,7 @@ fn dock_steps(app: &Entity<Backplane>, viewer: &mut Window, cx: &mut App) {
     // KiCad and SolidCraft: their frames into a container in the main window (unless they are in a window of their own: they stay there)
     if let (Some(p), false, Some(h)) = (kicad, kicad_own, home) { p.update(cx, |p, _| p.rehome(h)); }
     if let (Some(p), false, Some(h)) = (solid, solid_own, home) { p.update(cx, |p, cx| { p.rehome(h); cx.notify(); }); }
+    let _ = main.update(cx, |_, w, cx| app.update(cx, |b,cx| b.screens.studio.rehome(w,cx)));
     // the Browser's Chromium window: into the main window, whose handle only that window can give
     if let Some(page) = browser { let _ = main.update(cx, |_, w, cx| page.update(cx, |p, cx| p.move_native(w, cx))); }
     app.update(cx, |b, cx| {

@@ -115,7 +115,7 @@ pub fn find_prep_cli(home: &Path) -> Option<PathBuf> {
 pub fn probe(home: &Path) -> Option<Installation> {
     let bin = find_binary(home)?;
     let assets = find_assets(&bin, home)?;
-    let prep_cli = find_prep_cli(home);
+    let prep_cli = find_prep_cli(home).or_else(|| bin.parent().map(|dir| dir.join("sexcrandr-py/cli.py")).filter(|cli| cli.is_file()));
     let is_wgpu = is_wgpu_assets(&assets);
     Some(Installation {
         bin,
@@ -198,7 +198,7 @@ fn python_candidates(home: &Path) -> Vec<(PathBuf, Vec<String>)> {
     out
 }
 
-async fn resolve_python(home: &Path) -> Result<(PathBuf, Vec<String>)> {
+pub(super) async fn resolve_python(home: &Path) -> Result<(PathBuf, Vec<String>)> {
     let mut last_err = String::new();
     for (exe, prefix) in python_candidates(home) {
         let mut cmd = tokio_cmd(Kind::Shell, &exe);
@@ -305,17 +305,6 @@ where
         .find(|l| l.trim_start().starts_with('{'))
         .with_context(|| format!("SexyRendr scene prep emitted no JSON summary: {stdout}"))?;
     serde_json::from_str(line).context("Invalid JSON from SexyRendr scene preparation")
-}
-
-/// Run the cached scene synthesizer (`cli.py prepare`) and return its JSON manifest summary.
-pub async fn prepare_scene(
-    home: &Path,
-    prep_cli: &Path,
-    pcb: &Path,
-    kicad_cli: &str,
-    force: bool,
-) -> Result<Value> {
-    prepare_scene_with_progress(home, prep_cli, pcb, kicad_cli, force, |_, _, _| {}).await
 }
 
 /// Apply the optional bottom-left Backplane watermark to a rendered PNG.
