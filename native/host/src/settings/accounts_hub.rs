@@ -927,6 +927,13 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert!(crate::statehost::with_state_of(&hub, |st| st.threads.len() >= 12_016).unwrap_or(false), "policy state booted");
+        // The state can be read before its boot has written the one event it derives from a new log (autosettle.version); on a loaded machine that
+        // write came between the two counts below. Wait for it, so that only found_seen's own commits are counted.
+        for _ in 0..500 {
+            if hub.setting("autosettle.version").await.as_deref() == Some("1") { break }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(hub.setting("autosettle.version").await.as_deref(), Some("1"), "the policy boot's own commit landed");
 
         // 1. Parity check: PebbleIndex fast path matches full model scan exactly
         let mut fast = running_threads(&hub).await;
