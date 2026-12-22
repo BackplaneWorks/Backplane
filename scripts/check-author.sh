@@ -20,11 +20,21 @@ log() { if [ "$1" = --ident ]; then
     a=$(git var GIT_AUTHOR_IDENT | sed -n 's/.*<\(.*\)>.*/\1/p'); c=$(git var GIT_COMMITTER_IDENT | sed -n 's/.*<\(.*\)>.*/\1/p'); echo "this-commit $a $c"
   else git log --format='%h %ae %ce' "$@"; fi; }
 entries=$(log "$@") || exit $?
-bad=$(printf '%s\n' "$entries" | awk '
-  function ok_author(e) { return e == "231940135+i2cjak@users.noreply.github.com" || e == "206324213+jlcjak@users.noreply.github.com" || e == "kpatsatzakis1@gmail.com" }
+# Keep the additional contributor's addresses out of the public source.
+# Match the exact Git blob IDs of the commit and GitHub noreply addresses
+# (one line including LF). Hash each distinct address once.
+extra=$(printf '%s\n' "$entries" | awk 'NF == 3 {print $2; print $3}' | sort -u |
+  while IFS= read -r address; do
+    case "$(printf '%s\n' "$address" | git hash-object --stdin)" in
+      4eebbb41ac18b0bfe46c83363d73fc7600723ecd|630e591ca25d893f906f604e52ec3eb8cc8c761f) printf '%s\n' "$address" ;;
+    esac
+  done)
+bad=$(printf '%s\n' "$entries" | awk -v extra="$extra" '
+  BEGIN { n = split(extra, addresses, "\n"); for (i = 1; i <= n; i++) allowed[addresses[i]] = 1 }
+  function ok_author(e) { return (e in allowed) || e == "231940135+i2cjak@users.noreply.github.com" || e == "206324213+jlcjak@users.noreply.github.com" || e == "kpatsatzakis1@gmail.com" }
   function ok_committer(e) { return ok_author(e) || e == "noreply@github.com" }
   NF == 0 { next }  # an empty range (a push of a tag on a commit already on the remote) is one empty line
-  !ok_author($2) || !ok_committer($3) { print "  " $1 " author=" $2 " committer=" $3 }')
+  NF != 3 || !ok_author($2) || !ok_committer($3) { print "  " $1 " author=" $2 " committer=" $3 }')
 [ -z "$bad" ] && exit 0
 echo "refused: unapproved author or committer address:" >&2
 echo "$bad" | head -20 >&2
@@ -32,6 +42,7 @@ cat >&2 <<'HINT'
 accepted authors and committers:
   i2cjak: 231940135+i2cjak@users.noreply.github.com
   jlcjak: 206324213+jlcjak@users.noreply.github.com, kpatsatzakis1@gmail.com
+  Contributor approved in PR #2701: commit and GitHub noreply addresses
   committer only: noreply@github.com
 Check this repo's user.name/user.email, GIT_AUTHOR_*/GIT_COMMITTER_* and tooling overrides.
 Correct only an unapproved identity on your own unpublished commits; preserve accepted identities and existing history.
