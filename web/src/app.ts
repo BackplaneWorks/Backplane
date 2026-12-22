@@ -1216,9 +1216,9 @@ function mountApp(): void {
       if (selectedThreadId) void hub.rpc("turn.interrupt", { thread: selectedThreadId }).catch(() => {});
     },
     onComplete: (text, caret) => hub.rpc<Completion>("composer.complete", {text, caret, thread: selectedThreadId}),
-    onQueryMentions: async (q, kind) => {
+    onQueryMentions: async (q, kind, before) => {
       try {
-        const res = await hub.rpc<{ items?: MentionItem[] }>("mentions.list", { q, kind, limit: 10, thread: selectedThreadId });
+        const res = await hub.rpc<{ items?: MentionItem[] }>("mentions.list", { q, kind, before, limit: 10, thread: selectedThreadId });
         return res.items ?? [];
       } catch {
         return [];

@@ -718,8 +718,6 @@ impl Bots {
 
     /// Bots.post.id: a person's post in a room (hop 0): logged, then every other member here hears it (never a held one, never when the
     /// mail funnel files the post or the member is the uberbot: Bots.wake.room). Members elsewhere ("name@peer") are the net lane's.
-    /// A post from the person that no client made (a mention in a thread): no star count, no reply.
-    pub(crate) async fn post_as_person(&self, room: &str, text: &str) -> Vec<Value> { self.post(&Value::Null, &json!({"room": room, "text": text}), None).await }
     async fn post(&self, id: &Value, p: &Value, star: Option<u64>) -> Vec<Value> { match self.post_k(p, star).await { Ok(()) => vec![ok(id)], Err(e) => vec![err(id, &e)] } }
     /// a person's post with no client behind it for the star (swarm.post)
     pub(crate) async fn post_person(&self, p: &Value) -> Result<(), String> { self.post_k(p, None).await }
@@ -736,7 +734,7 @@ impl Bots {
         if text.trim().is_empty() && attachments.is_empty() { return Err("empty message".into()) }
         // a swarm whose home is another machine (bots/xswarm.rs): the person's post is asked of its home, and waits here while that machine is away
         let far_home = { let w = self.world_read().await; w.room(gs(p, "room")).filter(|r| r.swarm()).and_then(|r| super::xswarm::home_of(&w, &r.id).map(|l| (r.id.clone(), l))) };
-        if let Some((room, link)) = far_home { let Some(me) = self.swarm_arc() else { return Err("not ready".into()) }; let mut args = json!({"text":text,"tags":p["tags"]});
+        if let Some((room, link)) = far_home { let Some(me) = self.swarm_arc() else { return Err("not ready".into()) }; let mut args = json!({"text":text,"tags":p["tags"],"machineTargets":p["machineTargets"]});
             if !attachments.is_empty() { args["attachments"] = Value::Array(attachments) }
             let (ok, r) = me.x_post_send("", &room, &link, &args).await; return if ok { Ok(()) } else { Err(gs(&r, "error").to_string()) } }
         let _tx = self.tx_lock().await;
@@ -769,6 +767,8 @@ impl Bots {
             self.swarm_end_person_unlocked(&room, text, now).await;
         }
         drop(_tx);
+        let mut pending = pending;
+        pending.add_person_hint(&crate::agents::refs::delivery_hint(text, &p["machineTargets"]));
         self.post_finish(pending, 0).await;
         Ok(())
     }
@@ -825,7 +825,13 @@ impl RpcHandler for Rpc {
                 "bots.room" => b.room(id, p).await,
                 "bots.room_keep" => b.room_keep(id, gs(p, "room")).await,
                 "bots.room_delete" => { let _tx = b.tx_lock().await; b.commit_reply(id, vec![json!({"$":"RoomDeleted","id":gs(p, "room"),"at":now_s()})]).await }
-                "bots.post" => b.post(id, p, human(who, p)).await,
+                "bots.post" => {
+                    let mut post = p.clone();
+                    if matches!(who.gen.as_str(), "far" | "home") {
+                        post["machineTargets"] = crate::session::composer::mention::received_targets(p);
+                    } else if let Some(o) = post.as_object_mut() { o.remove("machineTargets"); }
+                    b.post(id, &post, human(who, p)).await
+                }
                 "bots.forget" => { let _tx = b.tx_lock().await; let evs = { let w = b.world_read().await; let now = now_s(); w.also(now, vec![json!({"$":"MemoryForgot","bot":gs(p, "bot"),"key":gs(p, "key"),"at":now})]) }; b.commit_reply(id, evs).await }
                 "bots.remember" => { let _tx = b.tx_lock().await; let evs = { let w = b.world_read().await; let now = now_s(); w.also(now, vec![json!({"$":"MemorySaved","bot":gs(p, "bot"),"key":mem_key(gs(p, "key")),"kind":mem_kind(gs(p, "kind")),"text":gs(p, "text"),"tags":gs(p, "tags"),"at":now})]) }; b.commit_reply(id, evs).await }
                 "bots.space" => { let text = space_msg(gs(p, "action"), gs(p, "value")); b.say(id, gs(p, "bot"), &text, "", "", None).await }

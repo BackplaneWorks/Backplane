@@ -493,6 +493,7 @@ impl Bots {
         if p["person"] == true {
             { let w = self.world_read().await; let ok = w.room(room).map_or(false, |r| r.swarm() && home_of(&w, room).is_none() && links_of(r).iter().any(|l| l == link)); if !ok { return (200, json!({"ok":false,"gone":true,"error":"no swarm of this machine has a member there"}).to_string()) } }
             a["msg"] = json!(mid);
+            a["machineTargets"] = crate::session::composer::mention::received_targets(&p["args"]);
             return match self.post_person(&a).await { Ok(()) => (200, json!({"ok":true,"body":{"ok":true,"room":room,"post":mid}}).to_string()), Err(e) => (200, json!({"ok":false,"error":e}).to_string()) }
         }
         let th = far::id(link, gs(p, "thread")); let member = format!("{THREAD}{th}");
@@ -781,6 +782,10 @@ impl Bots {
         let mut args = json!({"text":gs(a, "text")}); for k in ["tags", "reply", "files"] { if let Some(v) = a.get(k) { args[k] = v.clone() } }
         if thread.is_empty() && a["attachments"].as_array().is_some_and(|a| !a.is_empty()) { args["attachments"] = a["attachments"].clone() }
         else if gs(a, "text").trim().is_empty() { return (false, json!({"error":"a post needs text"})) }
+        if thread.is_empty() {
+            args["machineTargets"] = a["machineTargets"].clone();
+            crate::session::composer::mention::bind_forward(&mut args, a["machineTargets"].is_object());
+        }
         let (empty, n, name, ended) = { let w = self.world_read().await; let o = outbox(&w, room); (o.is_empty(), o.len() as u64, w.room(room).map(|r| r.name.clone()).unwrap_or_default(), w.room(room).map_or(true, |r| r.ended())) };
         if ended { return (false, json!({"error":format!("the swarm #{name} is over: its members are not woken any more")})) }
         let p = json!({"room":room,"thread":thread,"person":thread.is_empty(),"msg":msg,"args":args});

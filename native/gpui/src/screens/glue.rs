@@ -952,7 +952,9 @@ mod tests {
             let refined = format!("{draft}{suffix}");
             assert!(popup_matches_editor(&thread, &refined, refined.len()));
         }
-        for invalid in ["user@example.com", "100%off", "$a.b"] {
+        assert!(popup_matches_pair("~mac", 4, "~mac.lo", 7));
+        assert!(enter_completes("~local", "~local"));
+        for invalid in ["user@example.com", "100%off", "$a.b", "~/src", "~user/src", "link~id", "~~strike~~"] {
             assert!(composer_token::anchor(invalid, invalid.len()).is_none());
         }
     }

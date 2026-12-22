@@ -239,7 +239,7 @@ impl Composer {
     /* i18n-ok: key contexts */ pub fn new(cx: &mut Context<Self>) -> Self { Self::with_context(cx, "Composer") }
     /// A composer with its own key context: "Composer" sends on Enter (main.rs), "AskInput" emits Submit.
     pub fn with_context(cx: &mut Context<Self>, ctx: &'static str) -> Self {
-        /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { native_keys: false, blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, pills: Default::default(), placeholder: "Ask anything: @bot, >thread, %project, #room, &model, $skill, /btw".into(),
+        /* i18n-ok: the hint, drawn through trs by shown_placeholder */ Self { native_keys: false, blink: Default::default(), light: false, masked: false, max_lines: MAX_LINES, ctx, focus: cx.focus_handle().tab_stop(tabs_between_fields(ctx)), ed: Editor::default(), content: "".into(), popup_open: false, pills: Default::default(), placeholder: "Ask anything: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw".into(),
             rows: vec![], bounds: None, line_height: px(20.), scroll_y: px(0.), scroll_x: px(0.), total_h: px(0.), painted_w: None, followed: None, selecting: false, elsewhere: false, recalled: None,
             code: ctx == "CodeInput", syntax: vec![], marks: vec![], gutter: 0. }
     }

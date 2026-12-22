@@ -40,8 +40,9 @@ impl RpcHandler for PeerRpc {
                 "mesh.machines" => match crate::bots::api::of(hub) {
                     None => err(id, "bots are not running"),
                     Some(b) => { if p["refresh"] == true { let c = b.mesh_candidates().await; *self.0.via.lock().unwrap() = c; super::bump_enrich_state(); }
-                        let rows = b.mesh_rows();
+                        let mut rows = b.mesh_rows();
                         let ms: Vec<Value> = rows.iter().map(|m| json!({"name": m.name, "word": crate::bots::mesh::word(&m.name), "link": m.link, "mid": b.mid_known(&m.link).unwrap_or_default(), "away": m.away, "projects": m.projects.iter().map(|p| json!({"id": p.0, "title": p.1})).collect::<Vec<_>>()})).collect();
+                        rows.push(crate::bots::mesh::local_row(hub));
                         ok(id, json!({"mid": b.my_mid(), "machines": ms, "lines": crate::agents::refs::machine_lines(&rows, &s("text")), "prompt": b.machines_prompt()})) }
                 },
                 "bots.join" => match super::sign::invite_parse(&s("invite")) {

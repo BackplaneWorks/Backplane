@@ -118,6 +118,7 @@ impl Router {
         let l = far::params_link(p); if l.is_empty() || !self.sync.mine(&l) { return None }
         let mut local = far::params_local(p, &l); if let Some(o) = local.as_object_mut() { o.remove("on"); }
         if local["msg"].as_str().map_or(true, str::is_empty) { local["msg"] = json!(format!("{}{}-{}", if m == "bots.post" { "p" } else { "m" }, farsend::now_ms(), hub.fresh_client())); }
+        crate::session::composer::mention::bind_forward(&mut local, false);
         let key = if m == "bots.post" { "room" } else { "thread" };
         let th = p[key].as_str().unwrap_or("").to_string();
         let msg = local["msg"].as_str().unwrap_or("").to_string();

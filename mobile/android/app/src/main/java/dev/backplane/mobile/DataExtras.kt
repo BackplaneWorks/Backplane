@@ -362,7 +362,7 @@ internal fun mentionToken(field: TextFieldValue): MentionToken? {
         if (sigil !in "@>%#&~$") continue
         if (start > 0 && !text[start - 1].isWhitespace() && text[start - 1] !in "([{\"'`,;") continue
         fun valid(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c in "_-" ||
-            (sigil == '&' && c in "/.:+[]") || (sigil == '$' && c == ':')
+            (sigil == '~' && c == '.') || (sigil == '&' && c in "/.:+[]") || (sigil == '$' && c == ':')
         val query = text.substring(start + 1, caret)
         if (query.length > 64 || !query.all(::valid)) return null
         var end = caret
@@ -381,18 +381,29 @@ fun MentionPopup(field: TextFieldValue, thread: String, pick: (TextFieldValue) -
     val q = token.query
     if (sigil == "$" && !DataClient.has("skillrefs")) return
     var items by remember(thread, token.start, token.sigil) { mutableStateOf<List<DataClient.Mention>>(emptyList()) }
-    LaunchedEffect(thread, token) { items = runCatching { DataClient.mentions(q, sigil, if (sigil == "$") thread else "") }.getOrDefault(emptyList()) }
+    val before = if (sigil == "%" || sigil == ">") draft.take(token.start) else ""
+    LaunchedEffect(thread, token, before) { items = runCatching { DataClient.mentions(q, sigil, thread, before) }.getOrDefault(emptyList()) }
     if (items.isEmpty()) return
     Column(Modifier.fillMaxWidth().heightIn(max = 176.dp).clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).testTag("mentions").verticalScroll(rememberScrollState())) {
         items.forEach { it ->
             Row(Modifier.fillMaxWidth().clickable {
                 // a picked word is a pill at once: the hub offered it, so it names something (a skill: one the agent has)
-                DataClient.pillPicked(thread, it)
                 val word = it.word.ifEmpty { it.sigil + (if (it.sigil in listOf("@", "#", "&")) it.label else it.id) }
-                pick(token.complete(draft, word))
+                val next = token.complete(draft, word)
+                DataClient.pillPicked(thread, it)
+                pick(next)
             }.heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 // a skill's row: its name whole, then as much of its description as fits
                 if (it.sigil == "$") { DMono(it.label, dcs.onSurface, 12); Spacer(Modifier.width(10.dp)); DMono(it.detail, modifier = Modifier.weight(1f)) }
+                else if (it.sigil == "~" && it.online != null) {
+                    Column(Modifier.weight(1f)) {
+                        DMono(it.word, dcs.onSurface, 12)
+                        DMono(it.detail)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    DMono(if (it.local) Msg.settings_threadenv_local else if (it.online) Msg.enterprise_remote_online else Msg.enterprise_remote_offline,
+                        if (it.online) dok else dcs.onSurfaceVariant)
+                }
                 else { DMono(it.sigil + it.label, dcs.onSurface, 12, Modifier.weight(1f)); DMono(Tr.t(it.detail)) }
             }
         }

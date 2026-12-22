@@ -2347,9 +2347,10 @@ final class DataClient {
     /// Shows a finding in the open KiCad, when there is one.
     func checksFocus(_ id: String) async { _ = try? await callRaw("kicad.checks.focus", ["project": mgmtProject, "id": id]) }
     /// `thread`: the thread the draft is for; the hub lists `$` skills as that thread's project and agent have them.
-    func mentions(_ q: String, kind: String, thread: String = "") async -> [DMention] {
+    func mentions(_ q: String, kind: String, thread: String = "", before: String = "") async -> [DMention] {
         var p: [String: Any] = ["q": q, "kind": kind, "limit": 8]
         if !thread.isEmpty { p["thread"] = thread }
+        if (kind == "%" || kind == ">") && before.contains("~") { p["before"] = before }
         return ((try? await call("mentions.list", p) as DMentions)?.items) ?? []
     }
     /// The reference words of a draft's `text` (every sigil) as refs (`mentions.resolve`, feature `skillrefs`): the composer draws each as a pill. nil when the hub did not answer.

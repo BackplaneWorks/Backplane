@@ -205,7 +205,8 @@ fn name_with(env: Option<&str>, host: impl FnOnce() -> String) -> String {
 }
 /// This machine's name for others: BACKPLANE_NAME, else its host name (read in-process, never spawning `hostname`:
 /// `GET /` and `GET /pair` call this on every request, #1607).
-pub async fn name() -> String {
+pub async fn name() -> String { name_now() }
+pub(crate) fn name_now() -> String {
     name_with(std::env::var("BACKPLANE_NAME").ok().as_deref(), crate::plat::hub::hostname)
 }
 

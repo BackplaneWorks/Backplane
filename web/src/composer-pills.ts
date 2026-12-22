@@ -9,6 +9,7 @@ import {
   nextLive,
   pillRanges,
   pillTokens,
+  machineScope,
   snapCaret,
   snapSelection,
   stepOver,
@@ -47,6 +48,7 @@ export class ComposerPills {
   }
   private resolveTimer: ReturnType<typeof setTimeout> | null = null;
   private resolveSeq = 0;
+  private scope = "";
 
   constructor(private textarea: HTMLTextAreaElement, private opts: ComposerPillsOptions = {}) {
     this.field = document.createElement("div");
@@ -220,7 +222,15 @@ export class ComposerPills {
   private askHub(): void {
     if (!this.opts.resolve) return;
     const text = this.textarea.value;
-    const unknown = pillTokens(text).some((tk) => !this.cache.has(tk.word));
+    const tokens = pillTokens(text);
+    const scope = machineScope(tokens);
+    if (scope !== this.scope) {
+      this.scope = scope;
+      this.resolveSeq++;
+      for (const word of this.cache.keys()) if (/^[%>]/.test(word)) this.cache.delete(word);
+      this.render();
+    }
+    const unknown = tokens.some((tk) => !this.cache.has(tk.word));
     if (this.resolveTimer) clearTimeout(this.resolveTimer);
     this.resolveTimer = null;
     if (!unknown) return;

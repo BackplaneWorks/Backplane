@@ -69,6 +69,10 @@ impl Mirrors {
         let g = self.st.read().unwrap();
         g.values().find(|s| s.threads.get(id).map_or(false, |t| !t.deleted)).map(f)
     }
+    /// Read one paired machine by link, independent of renames and duplicate display names.
+    pub fn with_link<R>(&self, link: &str, f: impl FnOnce(&State) -> R) -> Option<R> {
+        self.st.read().unwrap().get(link).map(f)
+    }
     /// A link's history was replaced.
     pub fn forget(&self, link: &str) {
         if self.st.write().unwrap().remove(link).is_some() {

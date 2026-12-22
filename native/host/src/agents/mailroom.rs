@@ -50,7 +50,7 @@ pub trait Mailroom: Send + Sync {
     /// Bots.mentions: a person's message in `thread` names these bots
     fn mentions<'a>(&'a self, thread: &'a str, bots: Vec<String>, text: &'a str) -> Fut<'a, ()>;
     /// Bots.mention.room: a person's message in `thread` names these rooms (ids): it is posted to each, as the person, with where it was said
-    fn room_mentions<'a>(&'a self, thread: &'a str, rooms: Vec<String>, text: &'a str) -> Fut<'a, ()>;
+    fn room_mentions<'a>(&'a self, thread: &'a str, rooms: Vec<String>, text: &'a str, targets: Value) -> Fut<'a, ()>;
     /// Perm.run: a mail run's verdict on a tool, with no ask (None: not a run)
     fn permit<'a>(&'a self, thread: &'a str, tool: &'a str, input: &'a Value) -> Fut<'a, Option<Value>>;
     /// Hub.mcp.charter: a run's risky direct tool: Some is the refusal, None lets the call go on

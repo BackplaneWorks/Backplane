@@ -1473,6 +1473,9 @@ html.light .bp-code-block { background: var(--panel); }
 }
 .bp-popup-row.active, .bp-popup-row:hover { background: var(--raise); }
 .bp-popup-name { font-family: var(--mono); color: var(--accent); font-weight: 600; flex-shrink: 0; }
+.bp-machine-row .bp-popup-name { max-width: 50%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bp-machine-state { flex: none; margin-left: auto; border: 1px solid var(--line); padding: 1px 5px; font-size: 11px; }
+.bp-machine-state:not(.bp-ok) { color: var(--dim); }
 .bp-popup-desc { color: var(--dim); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp-composer-err {
   color: var(--bad);

@@ -32,12 +32,12 @@ pub fn has_sigil(text: &str) -> bool { text.contains("[Image ") || text.contains
 /// starts with a sigil and has something after it.
 pub fn ref_tokens(text: &str) -> Vec<Range<usize>> {
     let mut out = vec![]; let mut at = 0;
-    for raw in text.split(|c: char| c.is_whitespace()) {
+    for raw in text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';')) {
         let base = at; at += raw.len() + text[at + raw.len()..].chars().next().map_or(0, char::len_utf8);
-        let w0 = raw.trim_start_matches(|c| matches!(c, '(' | '[' | '"' | '\'' | '`')); let start = base + raw.len() - w0.len();
+        let w0 = raw.trim_start_matches(|c| matches!(c, '(' | '{' | '[' | '"' | '\'' | '`')); let start = base + raw.len() - w0.len();
         let mut w = w0;
         loop {
-            let t = w.trim_end_matches(|c| matches!(c, '.' | ',' | ':' | ';' | '!' | '?' | ')' | '"' | '\'' | '`'));
+            let t = w.trim_end_matches(|c| matches!(c, '.' | ',' | ':' | ';' | '!' | '?' | '}' | ')' | '"' | '\'' | '`'));
             if t.len() < w.len() { w = t; continue }
             if w.ends_with(']') && w.bytes().filter(|&b| b == b']').count() > w.bytes().filter(|&b| b == b'[').count() { w = &w[..w.len() - 1]; continue }
             break;

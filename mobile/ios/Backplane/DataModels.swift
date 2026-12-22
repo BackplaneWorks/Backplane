@@ -698,8 +698,10 @@ struct DNewThreadChoice: Equatable {
 struct DMention: Decodable, Identifiable {
     var sigil: String; var mid: String; var label: String; var detail: String; var id: String { sigil + mid }
     var word: String   // what goes in the draft, the desktop's word (`>bom-review`, `%demo`): what /give and the reference cards read; "" from an older hub
-    enum CodingKeys: String, CodingKey { case sigil, id, label, detail, word }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); sigil = c.str(.sigil); mid = c.str(.id); label = c.str(.label); detail = c.str(.detail); word = c.str(.word) }
+    var online: Bool?
+    var local: Bool
+    enum CodingKeys: String, CodingKey { case sigil, id, label, detail, word, online, local }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); sigil = c.str(.sigil); mid = c.str(.id); label = c.str(.label); detail = c.str(.detail); word = c.str(.word); online = try? c.decode(Bool.self, forKey: .online); local = c.bool(.local) }
     /// The word a pick puts in the draft: the hub's `word`, else (an older hub) the sigil and the name.
     var written: String { !word.isEmpty ? word : sigil + ((sigil == "@" || sigil == "#" || sigil == "&" || sigil == "$") ? label : mid) }
 }

@@ -16,11 +16,15 @@ test("model chip rounds up to minutes and drops missing or passed resets", () =>
 // textarea, pill painter and popup painter are replaced by in-memory equivalents.
 test("picking, dismissing an in-flight lookup, and opening a later sigil", async () => {
   const replies: Array<(items: unknown[]) => void> = [];
+  let prefix: string | undefined;
   const field = { value: "", selectionStart: 0, selectionEnd: 0, focus() {} };
   const view = Object.assign(Object.create(ComposerView.prototype), {
     textarea: field, mentionItems: [], mentionReqSeq: 0, popupIdx: 0,
     popupEl: { classList: { add() {} }, replaceChildren() {} },
-    cb: { onQueryMentions: () => new Promise(resolve => replies.push(resolve)) },
+    cb: { onQueryMentions: (_q: string, _s: string, before?: string) => {
+      prefix = before;
+      return new Promise(resolve => replies.push(resolve));
+    } },
     pills: { know() {} }, autoGrow() {}, renderPopup() {},
   });
   function type(text: string) {
@@ -47,6 +51,14 @@ test("picking, dismissing an in-flight lookup, and opening a later sigil", async
   await reply("~", "workstation");
   expect(view.mentionItems.length).toBeGreaterThan(0);
   expect(view.mentionItems[0].word).toBe("~workstation");
+  view.applyPopupChoice(0);
+  const head = field.value;
+  expect(head.endsWith("~workstation ")).toBe(true);
+  type(head + "%");
+  expect(prefix).toBe(head);
+  await reply("%", "demo");
+  view.applyPopupChoice(0);
+  expect(field.value).toBe(head + "%demo ");
 });
 
 test("positional picks quote a project, advance slots and leave the prompt literal", async () => {

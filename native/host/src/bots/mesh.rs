@@ -10,9 +10,22 @@ use super::{far::gs, rpc::Bots};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Mutex};
 
-/// What this machine knows of the others' ids: link -> (mid, name the machine calls itself)
+use crate::session::composer::mention::MachineRow;
+
+#[derive(Clone, Default)]
+struct PeerInfo {
+    mid: String, name: String, hostname: String, os: String, arch: String,
+}
+
+pub(crate) fn local_row(hub: &crate::hub::Hub) -> MachineRow {
+    MachineRow {
+        name: crate::net::botnet::name_now(), hostname: crate::plat::hub::hostname(),
+        os: hub.cfg.os.clone(), arch: hub.cfg.arch.clone(), ..Default::default()
+    }
+}
+
 #[derive(Default)]
-pub struct MeshState { pub(super) peers: Mutex<HashMap<String, (String, String)>>, pub(super) mine: std::sync::OnceLock<String> }
+pub struct MeshState { peers: Mutex<HashMap<String, PeerInfo>>, pub(super) mine: std::sync::OnceLock<String> }
 
 /// A machine's name as a word: `~my-laptop` names "My Laptop". Same rule as every other sigil word.
 pub fn word(name: &str) -> String { crate::agents::refs::slug_of(name) }
@@ -30,10 +43,25 @@ pub fn unique_labels(rows: &[(String, String)], reserved: &[&str]) -> Vec<(Strin
     for (link, name) in order {
         let base = if word(name).is_empty() { link.clone() } else { name.trim().to_string() };
         let mut label = base.clone(); let mut n = 2;
-        while taken.contains(&word(&label)) { label = format!("{base}-{n}"); n += 1 }
+        while taken.contains(&word(&label)) {
+            // Leave room for the suffix inside the 40-character slug.
+            let tail = format!("-{n}");
+            label = if word(&base).len() + tail.len() > 40 {
+                format!("{}{tail}", &word(&base)[..40 - tail.len()])
+            } else { format!("{base}{tail}") };
+            n += 1
+        }
         taken.push(word(&label)); out.insert(link.clone(), label);
     }
     rows.iter().map(|(l, _)| (l.clone(), out[l].clone())).collect()
+}
+
+#[test]
+fn duplicate_long_machine_labels_leave_space_for_the_suffix() {
+    let name = "device".repeat(10);
+    let labels = unique_labels(&[("a".into(), name.clone()), ("b".into(), name)], RESERVED);
+    assert_ne!(word(&labels[0].1), word(&labels[1].1));
+    assert!(labels[1].1.ends_with("-2"));
 }
 
 /// Whether `name` may be this machine's name for the machine at `link`: not empty, not taken by another link or by this machine.
@@ -74,23 +102,27 @@ impl Bots {
         }).clone()
     }
     /// The machine id of a link when it is known (no network)
-    pub fn mid_known(&self, link: &str) -> Option<String> { self.far.mesh.peers.lock().unwrap().get(link).map(|x| x.0.clone()).filter(|m| !m.is_empty()) }
+    pub fn mid_known(&self, link: &str) -> Option<String> { self.far.mesh.peers.lock().unwrap().get(link).map(|x| x.mid.clone()).filter(|m| !m.is_empty()) }
     /// The link to the machine with this id, when known
-    pub fn link_of_mid(&self, mid: &str) -> Option<String> { self.far.mesh.peers.lock().unwrap().iter().find(|(_, x)| x.0 == mid).map(|(l, _)| l.clone()) }
+    pub fn link_of_mid(&self, mid: &str) -> Option<String> { self.far.mesh.peers.lock().unwrap().iter().find(|(_, x)| x.mid == mid).map(|(l, _)| l.clone()) }
     /// Ask every linked machine it has no id for who it is (`bots.hello`), so the maps hold every link. A machine that is away or older stays unknown.
     pub async fn mesh_learn(&self) {
         for (link, _, _) in self.machines() {
             if self.mid_known(&link).is_some() { continue }
             if let Some((200, t)) = self.far_send(&link, "bots.hello", json!({"flat": true})).await {
                 let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
-                if !gs(&v, "mid").is_empty() { self.far.mesh.peers.lock().unwrap().insert(link.clone(), (gs(&v, "mid").to_string(), gs(&v, "name").to_string())); }
+                if !gs(&v, "mid").is_empty() { self.far.mesh.peers.lock().unwrap().insert(link.clone(), PeerInfo {
+                    mid: gs(&v, "mid").into(), name: gs(&v, "name").into(), hostname: gs(&v, "hostname").into(),
+                    os: gs(&v, "os").into(), arch: gs(&v, "arch").into(),
+                }); }
             }
         }
     }
     /// What a linked machine says it is, and the owner's machines it is linked to (`bots.hello` answers it): the other end of the request
     pub async fn mesh_hello(&self, flat: bool) -> Value {
         if !flat { self.mesh_learn().await }
-        json!({"mid": self.my_mid(), "name": crate::net::botnet::name().await, "machines": self.mesh_members(), "server": crate::net::alwayson::other::server_now()})
+        json!({"mid": self.my_mid(), "name": crate::net::botnet::name().await,
+            "hostname": crate::plat::hub::hostname(), "os": self.hub.cfg.os, "arch": self.hub.cfg.arch, "machines": self.mesh_members(), "server": crate::net::alwayson::other::server_now()})
     }
     fn mesh_members(&self) -> Value {
         Value::Array(self.machines().into_iter().map(|(link, name, url)| json!({
@@ -180,22 +212,38 @@ impl Bots {
     }
     /// The paired machines as the composer offers them: name, whether they answered last, their projects and threads (their mirrors')
     pub fn mesh_rows(&self) -> Vec<crate::session::composer::mention::MachineRow> {
-        use crate::session::composer::mention::MachineRow;
-        self.machines().into_iter().map(|(link, name, _)| {
-            let away = self.hub.mirrors().mark(&name)["away"].as_bool().unwrap_or(false);
-            let (projects, threads) = self.hub.mirrors().shown(|v| v.iter().find(|(n, _)| *n == name).map(|(_, st)| (
-                st.projects.iter().filter(|(_, p)| !p.removed).map(|(i, p)| (i.clone(), p.title.clone())).collect::<Vec<_>>(),
-                st.threads.iter().filter(|(_, t)| !t.deleted && !t.title.trim().is_empty()).map(|(i, t)| (i.clone(), t.title.clone())).collect::<Vec<_>>())).unwrap_or_default());
-            MachineRow { name, link, away, projects, threads }
+        let mirrors = self.hub.mirrors();
+        // The finder may stop listing an offline peer. Keep verified, sync-enabled pairs
+        // visible, without changing the transport's checks for launching work there.
+        let live = self.machines();
+        let mut names = mirrors.names();
+        for (link, name, _) in &live {
+            if !names.iter().any(|(id, _)| id == link) { names.push((link.clone(), name.clone())) }
+        }
+        unique_labels(&names, RESERVED).into_iter().map(|(link, name)| {
+            let listed = live.iter().find(|(id, _, _)| id == &link);
+            let away = listed.is_none() || mirrors.away_since(&link).is_some();
+            let peer = self.far.mesh.peers.lock().unwrap().get(&link).cloned().unwrap_or_default();
+            let hostname = if peer.hostname.is_empty() {
+                listed.map(|(_, _, url)| crate::net::machines::host(url).to_string()).unwrap_or_default()
+            } else { peer.hostname };
+            let (projects, threads) = mirrors.with_link(&link, |st| (
+                st.projects.iter().filter(|(_, p)| !p.removed).map(|(i, p)| (i.clone(), p.title.clone())).collect(),
+                st.threads.iter().filter(|(_, t)| !t.deleted && !t.title.trim().is_empty()).map(|(i, t)| (i.clone(), t.title.clone())).collect()
+            )).unwrap_or_default();
+            MachineRow { name, link, away, projects, threads, hostname, mid: peer.mid, alias: peer.name, os: peer.os, arch: peer.arch }
         }).collect()
     }
-    /// What the composer's popup and chips read (`mention::machines`)
-    pub fn mesh_publish(&self) { crate::session::composer::mention::set_machines(self.mesh_rows()); }
+    pub fn mesh_publish(&self) {
+        let mut ms = self.mesh_rows();
+        ms.push(MachineRow { mid: self.my_mid(), ..local_row(&self.hub) });
+        crate::session::composer::mention::set_machines(ms);
+    }
     /// What an agent is told about the paired machines, by name (the prompt's `<machines>` block); "" when none is paired
     pub fn machines_prompt(&self) -> String {
         let ms = self.machines();
         if ms.is_empty() { return String::new() }
-        let mut s = String::from("<machines>\nThis machine is paired with the person's other machines, each reachable by name. A name written ~name (or the word `machine`) in a tool call picks it.\n");
+        let mut s = String::from("<machines>\nThis machine is paired with the person's other machines, each reachable by name. A person's ~name assigns work there. Use the resolved link as machine for thread_launch and each requested swarm_create member. ~local means the composing hub. Follow machine_route and omit machine only for a target local to you. Honor %project on that machine and &provider/model together. Never silently substitute another machine.\n");
         for (link, name, _) in ms {
             let away = self.hub.mirrors().mark(&name)["away"].as_bool().unwrap_or(false);
             s += &format!("- ~{} ({}, link {link}): {}\n", word(&name), name, if away { "away now" } else { "here" });

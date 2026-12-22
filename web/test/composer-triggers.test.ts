@@ -2,6 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { applyTriggerChoice, findTriggerAtCaret } from "../src/composer-triggers";
 
 describe("composer triggers", () => {
+  test("machine words accept a hostname, preserve project/model and leave paths and IDs alone", () => {
+    const draft = "~mac.lo %project &claude/opus";
+    expect(findTriggerAtCaret(draft, 7)?.query).toBe("mac.lo");
+    expect(applyTriggerChoice(draft, 7, "~studio")).toEqual({ text: "~studio %project &claude/opus", caret: 8 });
+    for (const text of ["~/src", "~user/src", "link~id", "~~strike~~"]) {
+      expect(findTriggerAtCaret(text, text.length)).toBeNull();
+    }
+  });
+
   test("recognizes all sigils including bare sigils and multiple triggers in one draft", () => {
     for (const sigil of ["@", ">", "%", "#", "&", "~", "$"]) {
       expect(findTriggerAtCaret(sigil, sigil.length)).toEqual({

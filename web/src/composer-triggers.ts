@@ -14,6 +14,7 @@ function isWhitespace(ch: string): boolean {
 
 function isQueryChar(sigil: string, ch: string): boolean {
   if (/^[a-zA-Z0-9_-]$/.test(ch)) return true;
+  if (sigil === "~") return ch === ".";
   if (sigil === "&") return ch === "/" || ch === "." || ch === ":" || ch === "+" || ch === "[" || ch === "]";
   if (sigil === "$") return ch === ":";
   return false;

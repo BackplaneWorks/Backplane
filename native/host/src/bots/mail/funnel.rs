@@ -78,7 +78,7 @@ impl Mailroom for Room {
         })
     }
     fn mentions<'a>(&'a self, thread: &'a str, bots: Vec<String>, text: &'a str) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.mentions(thread, bots, text).await } }) }
-    fn room_mentions<'a>(&'a self, thread: &'a str, rooms: Vec<String>, text: &'a str) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.room_mentions(thread, rooms, text).await } }) }
+    fn room_mentions<'a>(&'a self, thread: &'a str, rooms: Vec<String>, text: &'a str, targets: Value) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.room_mentions(thread, rooms, text, targets).await } }) }
     fn permit<'a>(&'a self, thread: &'a str, tool: &'a str, input: &'a Value) -> Fut<'a, Option<Value>> { Box::pin(async move { self.0.upgrade()?.perm_run(thread, tool, input).await }) }
     fn gate<'a>(&'a self, thread: &'a str, tool: &'a str, args: &'a Value) -> Fut<'a, Option<(bool, Value)>> { Box::pin(async move { self.0.upgrade()?.charter_gate(thread, tool, args).await }) }
 }
@@ -138,11 +138,11 @@ impl Bots {
         }
     }
     /// Bots.mention.room: the message is posted to each room it names, as the person, under "[from the thread <place>]" (a room that is gone is skipped)
-    pub(crate) async fn room_mentions(self: &Arc<Self>, thread: &str, rooms: Vec<String>, text: &str) {
+    pub(crate) async fn room_mentions(self: &Arc<Self>, thread: &str, rooms: Vec<String>, text: &str, targets: Value) {
         let (title, project) = { let m = self.hub.model().await; let t = m.threads.get(thread); (t.map(|t| t.title.clone()).unwrap_or_default(), t.map(|t| t.project.clone()).unwrap_or_default()) };
         let pname = { let w = self.world_read().await; w.projects.get(&project).map(|p| p.0.clone()).unwrap_or_default() };
         let place = format!("\"{title}\" (thread id {thread}{})", if project.is_empty() { String::new() } else { format!(", project \"{pname}\"") });
-        for room in rooms { let _ = self.post_as_person(&room, &format!("[from the thread {place}]\n{text}")).await; }
+        for room in rooms { let _ = self.post_person(&json!({"room":room, "text":format!("[from the thread {place}]\n{text}"), "machineTargets":targets})).await; }
     }
     /// Bots.hooked: a signed webhook for a live bot's live hook (the /hook/<id> route calls this once it has checked the signature): filed for the uberbot and with the mailroom on, else delivered
     pub async fn hook_hit(self: &Arc<Self>, hook: &str, body: &str) -> bool {
