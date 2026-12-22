@@ -88,9 +88,12 @@ internal fun ZoomPic(bmp: ImageBitmap, alt: String?, modifier: Modifier = Modifi
 
 /** A full-screen black viewer of one zoomable picture; a tap or Back closes it. */
 @Composable
-internal fun ZoomPicDialog(close: () -> Unit, pic: @Composable (Modifier, () -> Unit) -> Unit) =
+internal fun ZoomPicDialog(close: () -> Unit, actions: @Composable () -> Unit = {}, pic: @Composable (Modifier, () -> Unit) -> Unit) =
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) { pic(Modifier.fillMaxSize(), close) }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            pic(Modifier.fillMaxSize(), close)
+            Box(Modifier.align(androidx.compose.ui.Alignment.BottomCenter)) { actions() }
+        }
     }
 
 @Composable

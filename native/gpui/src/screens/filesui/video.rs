@@ -102,14 +102,15 @@ pub fn sync(this: &mut Backplane) {
 }
 
 /// The player page: the bar (back to the list, the name, the system player), the picture, the controls.
-pub fn page(cx: &mut Context<Backplane>, light: bool, v: &Video, images: &Images, target: Option<&Target>, frame_box: &ScrollHandle, actions: AnyElement) -> AnyElement {
+pub fn page(cx: &mut Context<Backplane>, light: bool, v: &Video, images: &Images, target: Option<&Target>, frame_box: &ScrollHandle, media: &super::super::media_copy::State, actions: AnyElement) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let name = v.rel.rsplit('/').next().unwrap_or(&v.rel).to_string();
     let row = v.row;
     let bar = viewer::bar_wrap(light)
         .child(viewer::tall(div().id("vid-back")).gap_1().px_2().text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text")))
             .child(crate::art::icon("chevron-left", 13., c("dim"))).child(trs("Files")).on_click(cx.listener(|this, _, _, cx| close(this, cx))))
-        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(12.)).child(name))
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_size(crate::scale::tpx(12.)).child(name.clone()))
+        .child(super::super::media_copy::actions(cx, light, media, format!("video-{}",v.rel), v.rel.clone(), name, true))
         .child(viewer::tall(div().id("vid-system")).flex_none().size(crate::scale::tpx(super::super::head::BTN_H)).justify_center().cursor_pointer().hover(|s| s.bg(c("raise")))
             .child(crate::art::icon("external-link", 14., c("dim"))).tooltip(crate::keys::tip(&trs("Open in the system player"), "", light))
             .on_click(cx.listener(move |this, _, w, cx| { if let Some(v) = this.screens.files.video.as_mut() { v.playing = false; } act(this, Do::Reveal(row, true), Some(w), cx) })))

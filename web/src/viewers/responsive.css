@@ -1415,7 +1415,7 @@ html.light .bp-v-overlay {
 .bp-studio img { position: absolute; width: 100%; height: 100%; object-fit: contain; }
 .bp-studio span:not(:empty) { position: relative; padding: 8px; background: var(--panel); }
 .bp-studio a { text-decoration: none; }
-.bp-studio a[hidden] { display: none; }
+.bp-studio a[hidden], .bp-studio button[hidden] { display: none; }
 @media (min-aspect-ratio: 2/1) { .bp-pcb-split { flex-direction: row; } }
 .bp-studio .bp-solid-bar { flex-wrap: nowrap; overflow-x: auto; }
 .bp-studio .bp-v-btn { flex: none; }

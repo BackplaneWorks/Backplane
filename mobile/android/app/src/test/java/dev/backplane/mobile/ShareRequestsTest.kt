@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -39,16 +40,16 @@ class ShareRequestsTest {
                 Tr.fixed = lang
                 var downloads = 0
                 var bytes: ByteArray? = null
-                fun actions() = previewActions("log.csv", shares, { bytes }) { downloads++ }
+                fun actions() = previewActions("log.csv", shares, { bytes }, { error("unexpected copy") }) { downloads++ }
                 val loading = actions()
                 val target = loading.indexOfFirst { it.tag == "preview.download" }
-                val labels = listOf(Msg.android_download_button, Msg.android_files_share)
+                val labels = listOf(Msg.android_download_button, Msg.common_copy, Msg.android_files_share)
                 val revisions = listOf(null, "first", null, null, "", "second")
                 for (revision in revisions) {
                     bytes = revision?.toByteArray()
                     val row = actions()
                     assertEquals(labels, row.map { it.label })
-                    assertEquals(listOf("preview.download", "preview.share"), row.map { it.tag })
+                    assertEquals(listOf("preview.download", "preview.copy", "preview.share"), row.map { it.tag })
                     assertEquals(revision != null, row.last().onClick != null)
                     row[target].onClick!!()
                     loading.last().onClick?.invoke() // A disabled callback must stay inert after arrival.
@@ -60,9 +61,23 @@ class ShareRequestsTest {
         } finally { Tr.fixed = null }
     }
 
+    @Test fun previewCopyUsesOnlyCurrentBytes() {
+        var bytes: ByteArray? = null
+        var copied: ByteArray? = null
+        fun copy() = previewActions("a.mp4", shares, { bytes }, { copied = it }) { error("download") }[1]
+        assertNull(copy().onClick)
+        bytes = byteArrayOf(1)
+        val old = copy()
+        bytes = byteArrayOf(2)
+        old.onClick!!()
+        assertNull(copied)
+        copy().onClick!!()
+        assertArrayEquals(bytes, copied)
+    }
+
     @Test fun changingRevisionInTheSamePreviewRetiresTheOldShare() {
         var bytes = "first".toByteArray()
-        fun share() = previewActions("log.csv", shares, { bytes }) { error("unexpected download") }.last().onClick!!()
+        fun share() = previewActions("log.csv", shares, { bytes }, { error("unexpected copy") }) { error("unexpected download") }.last().onClick!!()
         share()
         queue.removeFirst().run() // Copy complete, handoff queued.
         bytes = "second".toByteArray()

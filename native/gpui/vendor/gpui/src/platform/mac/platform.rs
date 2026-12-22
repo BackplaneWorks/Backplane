@@ -1071,6 +1071,15 @@ impl Platform for MacPlatform {
             if item.entries.len() <= 1 {
                 match item.entries.first() {
                     Some(entry) => match entry {
+                        ClipboardEntry::File(path) => {
+                            if let Some(path) = path.to_str() {
+                                let url = NSURL::fileURLWithPath_(nil, ns_string(path));
+                                let urls: id = msg_send![class!(NSArray), arrayWithObject: url];
+                                let state = self.0.lock();
+                                state.pasteboard.clearContents();
+                                let _: BOOL = msg_send![state.pasteboard, writeObjects: urls];
+                            }
+                        }
                         ClipboardEntry::String(string) => {
                             self.write_plaintext_to_clipboard(string);
                         }

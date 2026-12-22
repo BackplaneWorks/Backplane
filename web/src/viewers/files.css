@@ -245,7 +245,8 @@ html.light .fx-ic-img { color: #a3399a; } html.light .fx-ic-code-javascript { co
 .bp-mp-seek::-moz-range-thumb, .bp-mp-vol::-moz-range-thumb { width: 4px; height: 14px; background: var(--text); border: 0; border-radius: 0; }
 .bp-mp-seek:focus-visible::-webkit-slider-thumb, .bp-mp-vol:focus-visible::-webkit-slider-thumb { background: var(--accent); }
 .bp-mp-speedwrap { position: relative; flex: none; }
-.bp-mp-speed { min-width: 38px; }
+.bp-mp-files { display: flex; gap: 2px; flex: none; }
+.bp-mp-speed { min-width: 38px; height: auto; min-height: 26px; }
 .bp-mp-menu { position: absolute; right: 0; bottom: 30px; z-index: 30; display: flex; flex-direction: column; min-width: 68px; padding: 3px; background: var(--raise); border: 1px solid var(--rule); box-shadow: 0 6px 22px rgba(0,0,0,.35); }
 .bp-mp-menu[hidden] { display: none; }
 .bp-mp-mi { height: 22px; padding: 0 8px; border: 0; background: none; color: var(--text); font: 11px var(--mono); text-align: right; cursor: pointer; }
@@ -373,3 +374,8 @@ html.light .fx-ic-img { color: #a3399a; } html.light .fx-ic-code-javascript { co
   .bp-fx-arc.has-pane .bp-fx-arclist { flex: 0 0 38%; border-right: 0; border-bottom: 1px solid var(--line); }
   .bp-fx-arc.has-pane .bp-fx-arcmeta { display: inline; }
 }
+
+.bp-fx-imgbar, .bp-fx-arcpacts { flex-wrap: wrap; height: auto; min-height: 34px; }
+.bp-fx-arcphead { height: auto; min-height: 32px; }
+.bp-fx-imgdims { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bp-media-copy-status { flex: 0 1 auto; max-width: 100%; overflow-wrap: anywhere; white-space: normal; color: var(--dim); font: 12px/1.4 var(--mono); }

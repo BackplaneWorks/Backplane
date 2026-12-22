@@ -30,6 +30,20 @@ pub(crate) fn offers(item: &ClipboardItem) -> Vec<(&'static str, Vec<u8>)> {
                 }
             }
             ClipboardEntry::Image(_) => {}
+            ClipboardEntry::File(path) => {
+                use std::os::unix::ffi::OsStrExt;
+                let mut uri = String::from("file://");
+                for &byte in path.as_os_str().as_bytes() {
+                    if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+                        uri.push(byte as char);
+                    } else {
+                        use std::fmt::Write;
+                        let _ = write!(uri, "%{byte:02X}");
+                    }
+                }
+                out.push(("text/uri-list", format!("{uri}\r\n").into_bytes()));
+                out.push(("x-special/gnome-copied-files", format!("copy\n{uri}").into_bytes()));
+            }
             ClipboardEntry::String(s) => text.get_or_insert_with(String::new).push_str(s.text()),
         }
     }

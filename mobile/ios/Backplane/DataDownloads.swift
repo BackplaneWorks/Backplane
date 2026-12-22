@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import QuickLook
+import UniformTypeIdentifiers
 
 // Downloads of files on the hub's machine (docs/file-links.md): a file a reply names (`/file?path=`), a share (`/s/<token>/<name>`) or a Files row
 // (`/files/get`), over HTTP on the hub the app is connected to, with the device's token. Streamed into `<name>.part` in the app's caches, never held in
@@ -94,6 +95,25 @@ final class DDownloads {
         }
     }
 
+    // A new cache directory per pasteboard item keeps a later transfer from
+    // replacing bytes still being read by another app. The daily sweep owns it.
+    static func clipboardFile(_ file: DAttachedFile, thread: String) async -> URL? {
+        let row = await run(key: UUID().uuidString, route: "/file",
+                            query: FileFetch.fileQuery(path: file.path, thread: thread),
+                            name: FileFetch.clipboardName(file.name, path: file.path), size: -1) { _, _ in }
+        return row.file
+    }
+
+    static func clipboardFile(_ data: Data, name: String) async -> URL? {
+        let folder = dir(UUID().uuidString)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        sweep(keep: folder, live: [folder])
+        let url = folder.appendingPathComponent(FileFetch.safeName(name))
+        return await Task.detached {
+            do { try data.write(to: url, options: .atomic); return url } catch { return nil }
+        }.value
+    }
+
     private static var ql: DQuickLook?
     private static func topVC() -> UIViewController? {
         let top = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
@@ -135,14 +155,15 @@ struct DDownloadStrip: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(d.rows) { r in
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            Text(r.name).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(r.name).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                        FlowRow(spacing: 6) {
                             switch r.state {
                             case .run:
                                 Text(r.total > 0 ? Tr.android_download_of(have: mb(r.have), total: mb(r.total)) : mb(r.have)).dmono(11).foregroundStyle(BackplaneDesign.dim)
                                 Button(Tr.t("Cancel")) { d.cancel(r.id) }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.cancel")
                             case .done:
                                 Button(Tr.t("Open")) { if let f = r.file { DDownloads.open(f) } }.buttonStyle(DButton(primary: true, compact: true)).accessibilityIdentifier("download.open")
+                                DFileCopy { r.file }
                                 Button(Tr.t("Share")) { if let f = r.file { DDownloads.present(f) } }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.share")
                                 Button { d.dismiss(r.id) } label: { Image(systemName: "xmark") }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("download.close")
                             case .fail:
@@ -159,6 +180,51 @@ struct DDownloadStrip: View {
             }
             .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1))
             .padding(.bottom, 118).padding(.horizontal, 12).accessibilityIdentifier("downloads")
+        }
+    }
+}
+
+struct DFileCopy: View {
+    var load: () async -> URL?
+    @State private var status = ""
+    @State private var operation: Task<Void, Never>?
+
+    var body: some View {
+        Button(status.isEmpty ? Tr.k("common.copy") : status) {
+            status = "…"
+            operation = Task { @MainActor in
+                let url = await load()
+                guard !Task.isCancelled else { return }
+                if let url, FileManager.default.isReadableFile(atPath: url.path) {
+                    let provider = NSItemProvider()
+                    let type = UTType(filenameExtension: url.pathExtension) ?? .data
+                    provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { done in
+                        done(url, false, nil)
+                        return nil
+                    }
+                    provider.suggestedName = url.lastPathComponent
+                    UIPasteboard.general.setItemProviders([provider], localOnly: false, expirationDate: nil)
+                    status = Tr.k("ios.copied")
+                } else {
+                    status = Tr.k("gpui.f.note.notcopied")
+                }
+                try? await Task.sleep(for: .milliseconds(1500))
+                if !Task.isCancelled { status = "" }
+            }
+        }.disabled(!status.isEmpty).buttonStyle(DButton(compact: true)).accessibilityIdentifier("file.copy")
+            .onDisappear { operation?.cancel(); status = "" }
+    }
+}
+
+struct DFileActions: View {
+    let file: DAttachedFile
+    let thread: String
+    var body: some View {
+        FlowRow {
+            Button(Tr.t("Download")) {
+                DDownloads.shared.file(DFileLink(path: file.path, name: file.name, size: -1, open: "download"), thread: thread)
+            }.buttonStyle(DButton(compact: true))
+            DFileCopy { await DDownloads.clipboardFile(file, thread: thread) }
         }
     }
 }

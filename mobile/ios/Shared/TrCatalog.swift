@@ -6864,6 +6864,7 @@ settings.row.last.seen	Last seen {day}	最終接続 {day}	Visto por última vez:
 settings.row.local.handler	A local handler needs the same path on this computer.	ローカルハンドラーには、このコンピューターでも同じパスが必要です。	Un controlador local necesita la misma ruta en este equipo.
 settings.row.managed.app	Managed in the desktop or phone app.	デスクトップまたはスマートフォンのアプリで管理します。	Se gestiona en la app de escritorio o del teléfono.
 settings.row.fleet.scope	Backplane and agent CLIs, on this computer and paired machines.	このコンピューターとペアリング済みマシンのBackplaneとエージェントCLI。	Backplane y las CLI de agentes, en este equipo y en los emparejados.
+web.media.copy.unsupported	This browser cannot copy this file type.	このブラウザではこの種類のファイルをコピーできません。	Este navegador no puede copiar este tipo de archivo.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

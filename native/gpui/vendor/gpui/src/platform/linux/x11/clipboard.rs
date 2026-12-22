@@ -77,7 +77,8 @@ x11rb::atom_manager! {
         TEXT_MIME_UNKNOWN: b"text/plain",
 
         // HTML: b"text/html",
-        // URI_LIST: b"text/uri-list",
+        URI_LIST: b"text/uri-list",
+        GNOME_FILES: b"x-special/gnome-copied-files",
 
         PNG__MIME: ImageFormat::mime_type(ImageFormat::Png ).as_bytes(),
         JPEG_MIME: ImageFormat::mime_type(ImageFormat::Jpeg).as_bytes(),
@@ -1086,6 +1087,8 @@ impl Clipboard {
             .map(|(mime, bytes)| {
                 let format = match mime {
                     super::super::clipboard_offer::TEXT => atoms.UTF8_STRING,
+                    "text/uri-list" => atoms.URI_LIST,
+                    "x-special/gnome-copied-files" => atoms.GNOME_FILES,
                     m => match ImageFormat::from_mime_type(m) {
                         Some(ImageFormat::Png) => atoms.PNG__MIME,
                         Some(ImageFormat::Jpeg) => atoms.JPEG_MIME,

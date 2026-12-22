@@ -389,6 +389,7 @@ impl Composer {
             match entry {
                 ClipboardEntry::Image(image) => cx.emit(ComposerEvent::Image { bytes: image.bytes.clone(), ext: ext_of(image.format) }),
                 ClipboardEntry::String(s) => text.push_str(s.text()),
+                ClipboardEntry::File(_) => {}
                 #[allow(unreachable_patterns)] _ => {}
             }
         }

@@ -1,3 +1,4 @@
+import { mediaCopyButton } from "./media-copy";
 import { editorButton } from "./editor";
 // Thread timeline matching GPUI native-chat.png:
 // Bottom-anchored conversation, right-aligned user bubble with Copy · Reply · time,
@@ -2567,15 +2568,16 @@ export class ChatView {
     }
 
     const openPath = this.cb.onOpenLink ? (path: string) => this.cb.onOpenLink?.(path) : undefined;
+    const mediaThread = this.thread?.id;
     if (hasAtts && entry.attachments) {
       const atts = document.createElement("div");
       atts.className = "bp-entry-images";
       let number = 0;
       for (const a of entry.attachments) {
         const media = mediaKindOf(a.mime, a.name || a.path);
-        const src = a.previewUrl || (media && a.path ? attachedFileUrl(a.path, true) : "");
+        const src = a.previewUrl || (media && a.path ? attachedFileUrl(a.path, true, mediaThread) : "");
         if (media && src) {
-          atts.appendChild(mediaCard({ kind: media, src, name: a.name || a.path || media, path: a.path, onOpen: openPath }).el);
+          atts.appendChild(mediaCard({ thread: mediaThread, kind: media, src, name: a.name || a.path || media, path: a.path, onOpen: openPath }).el);
         } else if (media) {
           const pill = document.createElement("span");
           pill.className = "bp-tool-pill bp-video-pill";
@@ -2605,13 +2607,14 @@ export class ChatView {
           const badge = document.createElement("span");
           badge.className = "bp-image-number";
           badge.textContent = String(++number);
-          frame.append(img, badge);
+          frame.append(img, badge, mediaCopyButton("bp-tool-pill", () => img.src, img.alt, true));
           atts.appendChild(frame);
         } else if (a.path || a.name) {
           const pill = document.createElement("span");
           pill.className = "bp-tool-pill";
           pill.textContent = a.name || a.path || "image";
           atts.appendChild(pill);
+          if (a.path) atts.append(mediaCopyButton("bp-tool-pill", () => attachedFileUrl(a.path!, false, mediaThread), a.name || a.path));
         }
       }
       if (atts.childElementCount > 0) row.appendChild(atts);
@@ -2623,14 +2626,14 @@ export class ChatView {
       for (const f of entry.attached) {
         const media = mediaKindOf(undefined, f.path || f.name);
         if (media) {
-          filesWrap.appendChild(mediaCard({ kind: media, src: attachedFileUrl(f.path, true), name: f.name || f.path, path: f.path, onOpen: openPath }).el);
+          filesWrap.appendChild(mediaCard({ thread: mediaThread, kind: media, src: attachedFileUrl(f.path, true, mediaThread), name: f.name || f.path, path: f.path, onOpen: openPath }).el);
         } else {
           const link = document.createElement("a");
           link.className = "bp-tool-pill";
-          link.href = attachedFileUrl(f.path, false);
+          link.href = attachedFileUrl(f.path, false, mediaThread);
           link.download = f.name || "";
           link.textContent = f.name || f.path;
-          filesWrap.appendChild(link);
+          filesWrap.append(link, mediaCopyButton("bp-tool-pill", () => link.href, link.download));
         }
       }
       if (filesWrap.childElementCount > 0) row.appendChild(filesWrap);
@@ -2639,7 +2642,7 @@ export class ChatView {
     // a video or sound an agent names by its absolute path on a line of its own plays in place
     if (hasBody && !entry.live && entry.kind !== "user") {
       const attachedPaths = new Set((entry.attached ?? []).map((f) => f.path));
-      const cards = ownLineMediaCards(entry.text || "", openPath, attachedPaths);
+      const cards = ownLineMediaCards(entry.text || "", openPath, attachedPaths, mediaThread);
       if (cards) row.appendChild(cards);
     }
 
@@ -2665,7 +2668,10 @@ export class ChatView {
             img.src = url;
           });
         }
-        imgs.appendChild(img);
+        const frame = document.createElement("div");
+        frame.className = "bp-entry-picture";
+        frame.append(img, mediaCopyButton("bp-tool-pill", () => img.src, p, true));
+        imgs.appendChild(frame);
       }
       row.appendChild(imgs);
     }

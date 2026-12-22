@@ -1923,7 +1923,13 @@ pub fn attachment_file_items(list: &Value) -> Vec<(String, String, bool)> {
     }
     files
 }
-pub fn attachments(cx: &mut Context<Backplane>, light: bool, list: &Value, key: &str, target: Option<&super::attach::Target>, imgs: &super::images::Images) -> Vec<AnyElement> {
+/// The hub lists downloadable files separately from the message's pictures.
+pub fn reply_files(entry: &Value) -> Vec<Value> {
+    entry["files"].as_array().into_iter().flatten().filter(|f| f["open"] == "download"
+        || super::filesui::is_video(f["name"].as_str().unwrap_or("")))
+        .map(|f| serde_json::json!({"path":f["path"],"label":f["name"]})).collect()
+}
+pub fn attachments(cx: &mut Context<Backplane>, light: bool, list: &Value, key: &str, state: &super::media_copy::State, target: Option<&super::attach::Target>, imgs: &super::images::Images) -> Vec<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let (pics, _) = split_attachments(list);
     let files = attachment_file_items(list);
@@ -1932,12 +1938,14 @@ pub fn attachments(cx: &mut Context<Backplane>, light: bool, list: &Value, key: 
     if let Some(p) = images_n(cx, light, &Value::Array(pics), key, target, imgs, numbered) { out.push(p); }
     if !files.is_empty() {
         out.push(div().flex().flex_wrap().gap_1().children(files.into_iter().enumerate().map(|(idx, (f, path, is_vid))| {
-            let text = if is_vid { format!("▶ {f}") } else { f };
-            let chip = crate::ui::flex_label().id(("att-file", idx)).px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(if is_vid { c("text") } else { c("dim") }).child(text);
+            let text = if is_vid { format!("▶ {f}") } else { f.clone() };
+            let chip = crate::ui::flex_label().id(SharedString::from(format!("att-file-{key}-{idx}"))).px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(if is_vid { c("text") } else { c("dim") }).child(text);
             if !path.is_empty() {
-                chip.cursor_pointer().hover(|s| s.border_color(c("accent"))).on_click(cx.listener(move |this, _, _, _| {
+                let actions = super::media_copy::actions(cx, light, state, format!("att-{key}-{idx}"), path.clone(), f, false);
+                let chip = chip.cursor_pointer().hover(|s| s.border_color(c("accent"))).on_click(cx.listener(move |this, _, _, _| {
                     let _ = this.tx.try_send(crate::hub::Command::Rpc("file.open".into(), crate::screens::settings::Secret(serde_json::json!({"path": path, "thread": "", "how": "open"})), "fileopen"));
-                })).into_any_element()
+                }));
+                div().flex().max_w_full().flex_wrap().items_center().gap_1().child(chip).child(actions).into_any_element()
             } else {
                 chip.into_any_element()
             }
@@ -2538,6 +2546,17 @@ mod tests {
     #[test] fn history_is_asked_for_within_the_runway_of_the_top() {
         assert!(near_top(0., 5000.)); assert!(near_top(RUNWAY - 1., 5000.)); assert!(!near_top(RUNWAY, 5000.));
         assert!(near_top(9000., 300.), "at the end of a short list, past its range");
+    }
+    #[test] fn reply_file_actions_include_media_and_downloads_without_duplicating_image_previews() {
+        let entry = serde_json::json!({"files":[
+            {"path":"/video.mp4","name":"video.mp4","open":"view"},
+            {"path":"/track.wav","name":"track.wav","open":"download"},
+            {"path":"/file.zip","name":"file.zip","open":"download"},
+            {"path":"/img.jpg","name":"img.jpg","open":"view"}
+        ]});
+        let files = attachment_file_items(&Value::Array(reply_files(&entry)));
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0], ("video.mp4".into(),"/video.mp4".into(),true));
     }
     #[test] fn a_sent_messages_attachments_split_into_pictures_and_file_chips() {
         let l: Value = serde_json::from_str(r#"[{"label":"a.png","path":"/h/attachments/t1/k-a.png","image":true,"url":"/img?p=1"},{"label":"b.pdf","path":"/h/attachments/t1/k-b.pdf","image":false,"url":""},{"label":"clip.mp4","path":"/h/attachments/t1/k-clip.mp4","image":false,"url":""}]"#).unwrap();

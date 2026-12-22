@@ -1,3 +1,4 @@
+import { mediaCopyButton } from "./media-copy";
 import { preparePostImage } from "./image-upload";
 import {matchesKey} from "./keybinds";
 import { discardImages, insertImage } from "./image-tokens";
@@ -1675,6 +1676,7 @@ export class ComposerView {
             link.download = full.alt;
             link.click();
           });
+          toolbar.append(mediaCopyButton("", () => full.src, "", true));
           control("Esc ×", "Close preview", () => dialog.close());
           full.onclick = () => zoom(scale ? 0 : 1);
           dialog.onkeydown = e => {

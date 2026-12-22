@@ -1548,9 +1548,11 @@ pub struct ClipboardItem {
     entries: Vec<ClipboardEntry>,
 }
 
-/// Either a ClipboardString or a ClipboardImage
+/// Text, bitmap, or a file reference.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ClipboardEntry {
+    /// A readable absolute file path, offered as a file, never as plain text.
+    File(PathBuf),
     /// A string entry
     String(ClipboardString),
     /// An image entry

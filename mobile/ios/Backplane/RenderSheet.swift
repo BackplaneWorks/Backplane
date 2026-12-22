@@ -57,8 +57,9 @@ private struct RenderSheet: View {
                 if let result {
                     DZoom(decoded: result.1, active: true, preserveZoom: true).frame(maxWidth: .infinity, maxHeight: .infinity)
                     if !client.streamer {
-                        HStack(spacing: 24) {
+                        FlowRow(spacing: 12) {
                             Button(Tr.k("common.save")) { saving = true }
+                            DFileCopy { await DDownloads.clipboardFile(result.0, name: name) }
                             ShareLink(item: DSharedFile(name: name, data: result.0), preview: SharePreview(name)) {
                                 Label(Tr.k("ios.share"), systemImage: "square.and.arrow.up")
                             }

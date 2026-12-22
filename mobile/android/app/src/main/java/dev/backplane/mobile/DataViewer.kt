@@ -1580,7 +1580,7 @@ internal fun EditorMenu(tid: String, path: String, line: Int = 1, col: Int = 1, 
     val context = androidx.compose.ui.platform.LocalContext.current
     val window = androidx.compose.ui.platform.LocalWindowInfo.current
     val notices = LocalEditorNotices.current
-    fun shareFile() {
+    fun shareFile(copy: Boolean = false) {
         expanded = false
         scope.launch {
             val relative = if (!link) path else runCatching {
@@ -1594,7 +1594,11 @@ internal fun EditorMenu(tid: String, path: String, line: Int = 1, col: Int = 1, 
                 snapshotFlow { window.isWindowFocused }.first { it }
             }
             if (bytes != null && relative != null && focused == true) {
-                shares.send(relative.substringAfterLast('/'), { !expanded }) { bytes.inputStream() }
+                val name = relative.substringAfterLast('/')
+                if (copy) {
+                    val ok = runCatching { Downloads.copy(context, clipboardSnapshot(context, name, bytes)) }.isSuccess
+                    DataClient.say(if (ok) Msg.android_copied else Msg.gpui_f_note_notcopied)
+                } else shares.send(name, { !expanded }) { bytes.inputStream() }
             }
             else android.widget.Toast.makeText(context, Msg.android_file_bad, android.widget.Toast.LENGTH_LONG).show()
         }
@@ -1637,6 +1641,7 @@ internal fun EditorMenu(tid: String, path: String, line: Int = 1, col: Int = 1, 
             if (!DataClient.streamer && path.isNotEmpty()) androidx.compose.material3.DropdownMenuItem(text = { Text(Msg.android_download_share + " · " + path.substringAfterLast('/').substringBeforeLast("#L").replace(Regex(""":\d+(?::\d+)?$"""), ""), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, onClick = {
                 shareFile()
             })
+            if (!DataClient.streamer && path.isNotEmpty()) androidx.compose.material3.DropdownMenuItem(text = { Text(Msg.common_copy) }, onClick = { shareFile(copy = true) })
         }
     }
 }
@@ -1721,12 +1726,13 @@ private fun size(n: Long) = when { n < 1024 -> "$n B"; n < 1 shl 20 -> "${n / 10
 internal class PreviewAction(val tag: String, val label: String, val onClick: (() -> Unit)?)
 
 // Both slots exist from the first frame. A tap aimed at Download must never become Share.
-internal fun previewActions(name: String, shares: ShareRequests, bytes: () -> ByteArray?, download: () -> Unit): List<PreviewAction> {
+internal fun previewActions(name: String, shares: ShareRequests, bytes: () -> ByteArray?, copy: (ByteArray) -> Unit, download: () -> Unit): List<PreviewAction> {
     val share = bytes()?.let { b ->
         { shares.send(name, { bytes() === b }) { b.inputStream() } }
     }
     return listOf(
         PreviewAction("preview.download", Msg.android_download_button, download),
+        PreviewAction("preview.copy", Msg.common_copy, bytes()?.let { b -> { if (bytes() === b) copy(b) } }),
         PreviewAction("preview.share", Msg.android_files_share, share),
     )
 }
@@ -1768,8 +1774,17 @@ private fun FilePreview(thread: DThread, path: String, line: Int = 0, close: () 
     Column(Modifier.fillMaxSize()) {
         val name = path.substringAfterLast('/')
         val ctx = androidx.compose.ui.platform.LocalContext.current
-        val actions = previewActions(name, LocalShares.current, { bytes }) { Downloads.project(ctx, thread.id, path) }
         val scope = rememberCoroutineScope()
+        val actions = previewActions(name, LocalShares.current, { bytes }, { data ->
+            scope.launch {
+                val ok = runCatching {
+                    val f = clipboardSnapshot(ctx, name, data)
+                    if (bytes !== data) return@launch
+                    Downloads.copy(ctx, f)
+                }.isSuccess
+                DataClient.say(if (ok) Msg.android_copied else Msg.gpui_f_note_notcopied)
+            }
+        }) { Downloads.project(ctx, thread.id, path) }
         PreviewHeader(name, close, actions + PreviewAction("preview.editor", Msg.editor_desktop) {
             scope.launch {
                 runCatching { DataClient.openEditor(thread.id, path, line, 1) }.onSuccess { DataClient.say(it) }.onFailure {

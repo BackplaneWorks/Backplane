@@ -77,6 +77,10 @@ enum FileFetch {
     }
     /// The name a share saves as: its last part, percent-decoding undone.
     static func shareName(_ route: String) -> String { let l = route.split(separator: "/").last.map(String.init) ?? route; return l.removingPercentEncoding ?? l }
+    static func clipboardName(_ name: String, path: String) -> String {
+        let candidate = name.isEmpty ? path : name
+        return safeName((candidate.replacingOccurrences(of: "\\", with: "/") as NSString).lastPathComponent)
+    }
     /// A name safe to be a file's: no folder in it.
     static func safeName(_ n: String) -> String {
         let t = n.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "\\", with: "_").trimmingCharacters(in: .whitespaces)

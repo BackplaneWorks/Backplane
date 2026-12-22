@@ -97,6 +97,11 @@ impl Backplane {
         let path = match self.screens.downloads.get(id).map(|d| d.state.clone()) { Some(State::Done(p)) => Some(p), _ => None };
         match (what, path) {
             ("open", Some(p)) => cx.open_with_system(&p),
+            ("copy", Some(p)) => {
+                let ok = p.is_absolute() && p.is_file();
+                if ok { cx.write_to_clipboard(ClipboardEntry::File(p).into()); }
+                self.media_feedback(format!("dl-{id}"), ok, cx);
+            }
             ("reveal", Some(p)) => cx.reveal_path(&p),
             // only a failed one starts again (two presses on one frame start it once)
             ("retry", _) => { let failed = self.screens.downloads.list.iter_mut().find(|d| d.id == id && matches!(d.state, State::Failed(_)));
@@ -108,19 +113,19 @@ impl Backplane {
     }
 }
 
-pub fn strip(cx: &mut Context<Backplane>, list: &[Dl], light: bool) -> Option<AnyElement> {
+pub fn strip(cx: &mut Context<Backplane>, list: &[Dl], light: bool, media: &super::media_copy::State) -> Option<AnyElement> {
     if list.is_empty() { return None }
     use crate::i18n::trs;
     let c = |k: &str| theme::color(light, k);
     let mut col = div().id("downloads").flex_shrink_0().flex().flex_col().bg(c("raise")).border_t_1().border_color(c("accent"));
     for d in list {
         let id = d.id;
-        let btn = |key: &'static str, label: &str, strong: bool| div().id(SharedString::from(format!("dl-{key}-{id}"))).px_2().h(px(16.)).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD)
+        let btn = |key: &'static str, label: &str, strong: bool| div().id(SharedString::from(format!("dl-{key}-{id}"))).px_2().min_h(crate::scale::tpx(16.)).flex().items_center().cursor_pointer().text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD)
             .bg(if strong { c("accent") } else { c("raise") }).text_color(if strong { c("on-accent") } else { c("dim") }).child(trs(label))
             .on_click(cx.listener(move |this, _, _, cx| this.download_press(id, key, cx)));
-        let mut row = div().flex().items_center().gap_1().flex_shrink_0();
+        let mut row = div().flex().flex_wrap().items_center().gap_1().max_w_full();
         /* i18n-ok: drawn through trs in btn */ match &d.state {
-            State::Done(_) => { row = row.child(btn("open", "Open", true)).child(btn("reveal", "Show in folder", false)); } // i18n-ok: English kept, drawn through trs; or HTTP
+            State::Done(_) => { row = row.child(btn("open", "Open", true)).child(btn("copy", &super::media_copy::label(media, &format!("dl-{id}")), false)).child(btn("reveal", "Show in folder", false)); } // i18n-ok: English kept, drawn through trs; or HTTP
             State::Failed(_) => { row = row.child(btn("retry", "Retry", true)); } // i18n-ok: English kept, drawn through trs; or HTTP
             State::Going => {}
         }

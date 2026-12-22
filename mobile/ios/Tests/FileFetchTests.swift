@@ -30,6 +30,10 @@ check(FileFetch.url(base: cloud, route: "/s/\(tok)/my%20case.step")?.path == "/v
 check(FileFetch.shareName("/s/\(tok)/my%20case.step") == "my case.step", "share name")
 check(FileFetch.safeName("a/b") == "a_b" && FileFetch.safeName("..") == "download", "safe name")
 
+check(FileFetch.clipboardName("take 2.mp4", path: "/uploads/123-take 2.mp4") == "take 2.mp4", "clipboard display name")
+check(FileFetch.clipboardName("", path: "C:\\media\\sound.wav") == "sound.wav", "remote clipboard basename")
+check(FileFetch.clipboardName("../..", path: "/x") == "download", "no clipboard traversal")
+
 // a tapped path finds its file
 check(FileFetch.find("/home/user/p/mfg/gerbers.zip", in: files)?.name == "gerbers.zip", "find")
 check(FileFetch.find("file:///home/user/p/mfg/gerbers.zip", in: files)?.name == "gerbers.zip", "find file://")

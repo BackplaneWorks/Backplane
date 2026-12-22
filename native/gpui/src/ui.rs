@@ -729,7 +729,7 @@ impl Backplane {
                 let pills: Vec<crate::screens::md::RefChip> = e["refs"].as_array().into_iter().flatten().filter_map(crate::screens::md::RefChip::of).collect();
                 let (body, has_pills) = crate::screens::timeline::user_text_with_pills_cached(&mut self.screens.parsed, &id, &reg, light, text, &pills, allow_rel);
                 let wide = crate::screens::timeline::bubble_full_width_with_chips(text, &e["attachments"], has_pills);
-                let atts = crate::screens::timeline::attachments(cx, light, &e["attachments"], &id, self.screens.attacher.target.as_ref(), &self.screens.images);
+                let atts = crate::screens::timeline::attachments(cx, light, &e["attachments"], &id, &self.screens.media_copy, self.screens.attacher.target.as_ref(), &self.screens.images);
                 // Local delivery state for un-ACKed optimistic/outbox bubbles ("sending" | "queued" | "failed").
                 // Any `local-echo-*` without a hub stamp also falls back to "sending" so an un-ACKed bubble never looks silently delivered.
                 let local_state = {
@@ -848,6 +848,10 @@ impl Backplane {
                 match self.screens.parsed.row(&id, text, e) {
                     Some(parsed) => { for el in crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) { col = col.child(el); } }
                     _ => { col = col.child(crate::screens::timeline::user_text_scoped(&reg, light, text, &[], allow_rel)); }
+                }
+                let files = crate::screens::timeline::reply_files(e);
+                if !files.is_empty() {
+                    col = col.children(crate::screens::timeline::attachments(cx, light, &Value::Array(files), &id, &self.screens.media_copy, self.screens.attacher.target.as_ref(), &self.screens.images));
                 }
                 if let Some(im) = crate::screens::timeline::images(cx, light, &e["images"], &id, self.screens.attacher.target.as_ref(), &self.screens.images) { col = col.child(im); }
                 let del = crate::screens::msgdel::deletable(&self.selected, kind, &id, false, false).then(|| delete_tool(cx, light, &self.screens.delete_ask, crate::screens::msgdel::Target::Message { thread: self.selected.clone(), id: id.clone() }, SharedString::from(format!("msg-{id}"))));
@@ -1353,7 +1357,7 @@ impl Backplane {
                 page.update(cx, |page, _| page.put_away());
             }
             let (pv, split) = self.screens.plots.views();
-            crate::screens::viewer::page(cx, &reg, &mut self.screens.parsed, light, &self.screens.files, &self.screens.images, self.screens.attacher.target.as_ref(), thread, &self.screens.plot, pv, split, studio, fallback, solid.as_ref(), self.screens.browser.as_ref().map(|(_, b)| b), editor.as_ref(), solidcraft.as_ref(), update, review_panel, &self.screens.mgmt.checks, &self.screens.tile_menu)
+            crate::screens::viewer::page(cx, &reg, &mut self.screens.parsed, light, &self.screens.files, &self.screens.media_copy, &self.screens.images, self.screens.attacher.target.as_ref(), thread, &self.screens.plot, pv, split, studio, fallback, solid.as_ref(), self.screens.browser.as_ref().map(|(_, b)| b), editor.as_ref(), solidcraft.as_ref(), update, review_panel, &self.screens.mgmt.checks, &self.screens.tile_menu)
         };
         let el = if protected {
             div().size_full().flex().flex_col().child(div().id("streamer-hide-viewer").cursor_pointer()
@@ -2300,7 +2304,7 @@ impl Render for Backplane {
                     .children(crate::screens::bots::forms(cx, light, &self.screens.fields, &self.data))
                     .children(crate::screens::swarm::form(cx, light, &self.screens.fields, &self.data))
                     .children((!self.screens.detach.palette_here).then(|| crate::screens::palette::view(cx, light, &self.data, &self.screens.palette, &self.local, &self.selected)).flatten())
-                    .children(crate::screens::images::lightbox(cx, self.screens.lightbox.as_ref(), window.scale_factor()))
+                    .children(crate::screens::images::lightbox(cx, self.screens.lightbox.as_ref(), &self.screens.media_copy, window.scale_factor()))
                 )
                 .children(crate::perf::mark("viewer"))
                 .children(pane_up.then(|| self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx)).and_then(|page| crate::screens::viewer::pane(cx, light, thread, page)))
@@ -2313,7 +2317,7 @@ impl Render for Backplane {
             // the one-time notice that the hub no longer pushes on its own (#1171)
             .children({ let n = self.screens.gp_notice.clone(); crate::screens::tmnotice::gp_strip(cx, n.as_ref(), light) })
             // downloads from the hub (screens/dlbar.rs)
-            .children({ let l = self.screens.downloads.list.clone(); crate::screens::dlbar::strip(cx, &l, light) })
+            .children({ let l = self.screens.downloads.list.clone(); crate::screens::dlbar::strip(cx, &l, light, &self.screens.media_copy) })
             .children(crate::perf::mark("over"))
             // Settings over the whole window: its dialog is sized from the window (settings::fit), so it must not sit in the thread column
             // (its words selectable: `with_sel`)

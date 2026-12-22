@@ -184,6 +184,15 @@ fn write_to_clipboard_inner(item: ClipboardItem) -> Result<()> {
     }
     match item.entries().first() {
         Some(entry) => match entry {
+            ClipboardEntry::File(path) => {
+                use std::os::windows::ffi::OsStrExt;
+                // DROPFILES { pFiles: 20, pt: (0,0), fNC: FALSE, fWide: TRUE }
+                // followed by a double-NUL-terminated UTF-16 list.
+                let mut drop_files = vec![20u16, 0, 0, 0, 0, 0, 0, 0, 1, 0];
+                drop_files.extend(path.as_os_str().encode_wide());
+                drop_files.extend([0, 0]);
+                set_data_to_clipboard(&drop_files, CF_HDROP.0 as u32)?;
+            }
             ClipboardEntry::String(string) => {
                 write_string_to_clipboard(string)?;
             }

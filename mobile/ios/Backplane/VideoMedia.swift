@@ -30,10 +30,9 @@ enum VideoMedia {
     }
 
     /// Streams an attached video from the hub's ranged `/file` endpoint (`inline=1`).
-    static func streamURL(link: String, path: String) -> URL? {
+    static func streamURL(link: String, path: String, thread: String = "") -> URL? {
         guard !path.isEmpty else { return nil }
-        return Pairing.http(link, path: "/file", query: [
-            URLQueryItem(name: "path", value: path),
+        return Pairing.http(link, path: "/file", query: FileFetch.fileQuery(path: path, thread: thread) + [
             URLQueryItem(name: "inline", value: "1"),
         ], token: true)
     }
@@ -184,12 +183,13 @@ struct DataPendingVideoThumb: View {
 struct DataVideoChip: View {
     let client: DataClient
     let file: DAttachedFile
+    var thread = ""
     var remove: (() -> Void)? = nil
     @State private var playing = false
 
     private var playURL: URL? {
         guard let link = client.link else { return nil }
-        return VideoMedia.streamURL(link: link, path: file.path)
+        return VideoMedia.streamURL(link: link, path: file.path, thread: thread)
     }
 
     private var bearerToken: String? {
@@ -223,7 +223,9 @@ struct DataVideoChip: View {
         .fullScreenCover(isPresented: $playing) {
             if let url = playURL {
                 VideoPlayerSheet(url: url, bearerToken: bearerToken).ignoresSafeArea()
+                    .safeAreaInset(edge: .bottom) { DFileActions(file: file, thread: thread).padding(8).background(.regularMaterial) }
             }
         }
+        if remove == nil { DFileActions(file: file, thread: thread) }
     }
 }

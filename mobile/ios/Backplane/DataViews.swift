@@ -3218,9 +3218,10 @@ struct DataEntryRow: View {
                         if entry.localImages.isEmpty { ForEach(entry.attachments) { a in DataAttachmentImage(client: client, attachment: a) } }
                         ForEach(entry.attached, id: \.self) { f in
                             if VideoMedia.isVideo(name: f.name) {
-                                DataVideoChip(client: client, file: f).accessibilityIdentifier("data.entry.video")
+                                DataVideoChip(client: client, file: f, thread: thread).accessibilityIdentifier("data.entry.video")
                             } else {
                                 DataFileChip(name: f.name).accessibilityIdentifier("data.entry.file")
+                                DFileActions(file: f, thread: thread)
                             }
                         }
                         if !entry.text.isEmpty {
@@ -3262,6 +3263,15 @@ struct DataEntryRow: View {
                 DataMarkdown(text: entry.text, thread: thread, entry: entry.id, images: entry.live ? [] : entry.images, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), allowRelativePaths: dThreadAllowsRelativePaths(client, thread))
                 // the pictures the reply names (the hub lists them as attachments); tap for the full size
                 ForEach(entry.attachments) { a in DataAttachmentImage(client: client, attachment: a) }
+                ForEach(entry.files.filter { $0.open == "download" || VideoMedia.isVideo(name: $0.name) }, id: \.path) { f in
+                    let file = DAttachedFile(name: f.name, path: f.path)
+                    if VideoMedia.isVideo(name: f.name) {
+                        DataVideoChip(client: client, file: file, thread: thread)
+                    } else {
+                        DataFileChip(name: f.name)
+                        DFileActions(file: file, thread: thread)
+                    }
+                }
                 if !entry.live { HStack(spacing: 8) { Text(dStamp(entry.at)).dmono(12).foregroundStyle(BackplaneDesign.faint) }.dChromeCap() }
             }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).contextMenu { replyMenu }.modifier(DReplySwipe(ref: replyRef, reply: reply))
             .accessibilityElement(children: .contain).accessibilityIdentifier("data.entry.assistant")

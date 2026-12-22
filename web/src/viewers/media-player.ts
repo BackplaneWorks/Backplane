@@ -1,3 +1,4 @@
+import { mediaCopyButton } from "../media-copy";
 // One player for video and audio, inline in the chat and in the Files viewer: play/pause, a scrub bar with the buffered span,
 // elapsed / total, mute and volume, loop, speed, picture-in-picture, fullscreen and "open in the viewer". The element is the
 // browser's own <video>/<audio> (the hub answers ranges, so a seek fetches only what it needs); only the controls are ours.
@@ -98,6 +99,7 @@ const ICONS: Record<string, string> = {
   pip: "M2.5 3.5h11v9h-11zM8 8h4v3H8z",
   full: "M2.5 6V3.5H5M11 3.5h2.5V6M13.5 10v2.5H11M5 12.5H2.5V10",
   expand: "M9 2.5h4.5V7M13.5 2.5 8 8M6.5 4.5h-4v9h9v-4",
+  copy: "M6 5h7v9H6zM3 11V2h7",
   down: "M8 2.5v7.5M5 7.2 8 10.2l3-3M3 13h10",
 };
 function icon(name: string): SVGSVGElement {
@@ -236,6 +238,8 @@ export function mountMediaPlayer(o: MediaPlayerOptions): MediaPlayerHandle {
     bar.append(ctl("bp-mp-full", "full", "Fullscreen (F)", fullscreen));
   }
   if (o.onExpand) bar.append(ctl("bp-mp-expand", "expand", "Open in the viewer", o.onExpand));
+  const files = document.createElement("div");
+  files.className = "bp-mp-files";
   if (o.downloadUrl) {
     const a = document.createElement("a");
     a.className = "bp-mp-b bp-mp-dl";
@@ -243,8 +247,10 @@ export function mountMediaPlayer(o: MediaPlayerOptions): MediaPlayerHandle {
     a.title = "Download"; a.setAttribute("aria-label", "Download");
     a.append(icon("down"));
     a.addEventListener("click", (e) => e.stopPropagation());
-    bar.append(a);
+    files.append(a);
   }
+  bar.append(files);
+  files.append(mediaCopyButton("bp-mp-b bp-mp-copy", () => o.downloadUrl || o.src, o.title || "", false, icon("copy")));
 
   if (o.kind === "audio") {
     const name = document.createElement("div");

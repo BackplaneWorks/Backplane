@@ -7036,3 +7036,4 @@ settings.row.last.seen = Last seen {day}
 settings.row.local.handler = A local handler needs the same path on this computer.
 settings.row.managed.app = Managed in the desktop or phone app.
 settings.row.fleet.scope = Backplane and agent CLIs, on this computer and paired machines.
+web.media.copy.unsupported = This browser cannot copy this file type.
