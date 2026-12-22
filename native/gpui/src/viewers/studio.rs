@@ -198,7 +198,7 @@ impl ChildPane {
         if let Some(dir) = &clipboard {
             cmd.env("BACKPLANE_STUDIO_COPY", dir.0.join("copy.png")); // i18n-ok: child environment
         } else {
-            cmd.env_remove("BACKPLANE_STUDIO_COPY");
+            cmd.env_remove("BACKPLANE_STUDIO_COPY"); // i18n-ok: child environment
         }
         let mut child = cmd.spawn().ok()?;
         let started = Instant::now();
@@ -269,7 +269,7 @@ impl ChildPane {
                                     t("sexcrandr.copied")
                                 }
                                 ("saved", _) => t("sexcrandr.saved"),
-                                ("busy", _) => format!("{PNG} …"),
+                                ("busy", _) => format!("{PNG} …"), // i18n-ok: file format and ellipsis
                                 _ => t("notify.failed"),
                             };
                             let now = Instant::now();
@@ -998,7 +998,7 @@ impl Backplane {
                     ("ortho", t("viewer.c.proj.ortho"), p.ortho),
                     ("refresh", trs("Refresh"), st.request != 0),
                     ("export", t("viewer.c.view.snap"), false),
-                    ("copy", format!("{} {PNG}", t("common.copy")), false),
+                    ("copy", format!("{} {PNG}", t("common.copy")), false), // i18n-ok: localized action with file format
                 ]);
                 let lengths = tools
                     .iter()
