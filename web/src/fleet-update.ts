@@ -139,7 +139,7 @@ export function formatFleetSummary(snap: FleetUpdateSnapshot | null, optimistic:
     return "Checking machines & providers…";
   }
   if (!snap || (snap.finishedAt === 0 && snap.machines.length === 0)) {
-    return "Update Backplane and all installed AI provider CLIs across this computer and connected paired machines.";
+    return "Backplane and agent CLIs, on this computer and paired machines.";
   }
   const s = snap.summary;
   const parts: string[] = [];
@@ -391,7 +391,8 @@ export function renderSilentAutoUpdateSection(
   ): HTMLElement => {
     const row = el("div", "bp-settings-row");
     const info = el("div", "bp-settings-row-info");
-    info.append(el("div", "bp-settings-row-title", title), el("div", "bp-settings-row-detail", detail));
+    info.append(el("div", "bp-settings-row-title", title));
+    if (detail) info.append(el("div", "bp-settings-row-detail", detail));
     const ctrl = el("div", "bp-settings-switch-wrap");
     const sw = document.createElement("button");
     sw.type = "button";
@@ -410,7 +411,7 @@ export function renderSilentAutoUpdateSection(
   sec.appendChild(
     toggleRow(
       "Backplane silent auto-update",
-      "Download and stage Backplane updates quietly; restart only when idle with 0 active turns.",
+      "Restarts only when idle.",
       appOn,
       "silent-app",
       (next) => onSetSilent({ app: next }),
@@ -419,7 +420,7 @@ export function renderSilentAutoUpdateSection(
   sec.appendChild(
     toggleRow(
       "Providers silent auto-update",
-      "Periodically check and silently update installed AI provider CLIs in the background when idle.",
+      "Agent CLIs, when idle.",
       provOn,
       "silent-providers",
       (next) => onSetSilent({ providers: next }),
@@ -429,7 +430,7 @@ export function renderSilentAutoUpdateSection(
     sec.appendChild(
       toggleRow(
         "Include paired machines",
-        "Also propagate idle-safe silent provider updates to connected paired machines.",
+        "",
         peersOn,
         "silent-peers",
         (next) => onSetSilent({ peers: next }),

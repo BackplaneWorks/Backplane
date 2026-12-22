@@ -113,6 +113,8 @@ mod tests {
             ("settings-voice", "voice"), ("settings-machines", "machines"), ("settings-about", "about"), ("settings-keyboard", "@keys")] {
             rig.frame(cx, name, |a, _, cx| {
                 settings::open_nav(a, page, cx);
+                // its folds open, so what they hold is judged too
+                a.screens.settings_ui.adv.insert(page.into());
                 if page == "@keys" { keys(a, cx) } else { show(a, picture(all, name), cx) }
             });
         }

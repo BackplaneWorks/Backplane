@@ -452,7 +452,7 @@ internal fun FocusSettingsCard() {
                 Column(Modifier.weight(1f).padding(end = 12.dp)) {
                     Text(Tr.t("Executive Focus (Chief of Staff)"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
                     Text(
-                        Tr.t("Opt-in Focus & Brief view and Uberbot activity-driven briefs, commitment radar, and End-of-Day Sweep."),
+                        Tr.t("Briefs, commitments and an end-of-day sweep from your activity."),
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -469,7 +469,7 @@ internal fun FocusSettingsCard() {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(Tr.t("Brief & sweep rhythm"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
                         Text(
-                            Tr.t("Adaptive follows your real message activity and stays silent during creative bursts."),
+                            Tr.t("Adaptive follows your activity. Manual runs when asked."),
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -492,7 +492,7 @@ internal fun FocusSettingsCard() {
                     Column(Modifier.weight(1f).padding(end = 12.dp)) {
                         Text(Tr.t("Solo personal calendar blocks"), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = BpUi), fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
                         Text(
-                            Tr.t("Allow solo focus blocks with zero external attendees. Emails and external calendar invites always require 1-click approval."),
+                            Tr.t("Blocks with no guests. Email and invites still ask."),
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = BpUi),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

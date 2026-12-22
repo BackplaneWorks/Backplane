@@ -24,22 +24,6 @@ pub const PAGES: &[(&str, &str)] = &[
     ("labs", "Labs"),
     ("about", "About"),
 ];
-/// Full page header title and crisp 1-line subtitle for each canonical page.
-pub fn page_meta(id: &str) -> (&'static str, &'static str) {
-    match id {
-        "general" => ("General", "Appearance, language, threads, and input."),
-        "accounts" => ("Accounts & Providers", "AI providers, usage, budgets, API keys, and ordering."),
-        "enterprise" => ("Enterprise & Cloud", "SSO sign-in, connected hubs, and remote sync."),
-        "notifications" => ("Notifications", "Alerts, sounds, quiet hours, and webhooks."),
-        "agents" => ("Agents & Permissions", "Default model, permissions, skills, MCP servers, and rules."),
-        "voice" => ("Voice & Audio", "Dictation, microphone, and ring recordings."),
-        "machines" => ("Machines & Pairing", "Paired phones, browsers, and linked computers."),
-        "editors" => ("Hardware & Editors", "KiCad, tscircuit, SolidCraft, FreeCAD, and routing."),
-        "labs" => ("Labs", "Try experimental features on this hub."),
-        "about" => ("About & System", "Updates, privacy, licences, and setup."),
-        _ => ("Settings", ""),
-    }
-}
 /// The menu's 3 clean groups, preserving section order.
 pub const GROUPS: &[(&str, &[&str])] = &[
     ("App", &["general", "accounts", "enterprise", "notifications"]),
@@ -154,20 +138,11 @@ fn browser(st: &State, session: &Value) -> Vec<Value> {
 
 fn appearance(st: &State) -> Vec<Value> {
     vec![
-        row("Hub default theme", "Default theme for web and unset devices.", { let cur = set(st, "ui.theme", ""); vec![btn("Dark", "setting", "ui.theme=dark", cur == "dark"), btn("Light", "setting", "ui.theme=light", cur == "light")] }),
-        row("Thread list", "Group by project or sort by activity.", chips(&["projects", "active"], if set(st, "sidebar.view", "") == "active" { "active" } else { "projects" }, "sidebar.view")),
-        row("Only threads that need attention", "Show pinned, running, or waiting threads only.", chips(&["on", "off"], onoff(crate::present::sections::attention_only(st)), crate::present::sections::ATTENTION)),
-        row("Group projects", "Group quiet projects by git owner or folder.", chips(&["on", "off"], onoff(crate::present::sections::groups_on(st)), crate::present::sections::GROUPS)),
-        row("Show tray icon", "Keep a Backplane icon in the system tray or menu bar, so you can see what's running and what needs you while the window is closed.", chips(&["on", "off"], onoff(set(st, "tray.enabled", "on") != "off"), "tray.enabled")),
+        row("Hub default theme", "For the web and devices that follow the hub.", { let cur = set(st, "ui.theme", ""); vec![btn("Dark", "setting", "ui.theme=dark", cur == "dark"), btn("Light", "setting", "ui.theme=light", cur == "light")] }),
+        row("Thread list", "", chips(&["projects", "active"], if set(st, "sidebar.view", "") == "active" { "active" } else { "projects" }, "sidebar.view")),
     ]
 }
 
-/// Settle.note: concise worker-grace subtitle.
-fn settle_note(minutes: &str) -> String {
-    let n = minutes.trim().parse::<u64>().ok();
-    if n == Some(0) { "Auto-settle timer disabled.".to_string() }
-    else { format!("Auto-settle completed workers after {minutes} idle {}.", if n == Some(1) { "minute" } else { "minutes" }) }
-}
 /// Att.mb: files.max.mb clamped to 1..=4000, default 512
 fn files_mb(st: &State) -> u64 { set(st, "files.max.mb", "").trim().parse::<u64>().ok().map_or(512, |n| n.clamp(1, 4000)) }
 fn url_ok(u: &str) -> bool { (u.starts_with("http://") || u.starts_with("https://")) && u.len() <= 2000 && !u.chars().any(|c| c.is_whitespace() || c.is_control()) }
@@ -178,7 +153,7 @@ fn focus_rows(st: &State) -> Vec<Value> {
     let enabled = set(st, crate::bots::focus::SETTING_ENABLED, "off") == "on";
     let mut r = vec![row(
         "Executive Focus (Chief of Staff)",
-        "Opt-in Focus & Brief view and Uberbot activity-driven briefs, commitment radar, and End-of-Day Sweep.",
+        "Briefs, commitments and an end-of-day sweep from your activity.",
         chips(&["on", "off"], onoff(enabled), crate::bots::focus::SETTING_ENABLED),
     )];
     if enabled {
@@ -189,12 +164,12 @@ fn focus_rows(st: &State) -> Vec<Value> {
         let solo = set(st, crate::bots::focus::SETTING_SOLO_CALENDAR, "off") == "on";
         r.push(row(
             "Brief & sweep rhythm",
-            "Adaptive follows your real message activity and stays silent during creative bursts; Manual runs only on demand.",
+            "Adaptive follows your activity. Manual runs when asked.",
             chips(&["adaptive", "manual"], rhythm, crate::bots::focus::SETTING_RHYTHM),
         ));
         r.push(row(
             "Solo personal calendar blocks",
-            "Allow solo focus blocks with zero external attendees. Emails and external calendar invites always require 1-click approval.",
+            "Blocks with no guests. Email and invites still ask.",
             chips(&["on", "off"], onoff(solo), crate::bots::focus::SETTING_SOLO_CALENDAR),
         ));
     }
@@ -204,9 +179,12 @@ fn focus_rows(st: &State) -> Vec<Value> {
 /// Core thread settings shown on General.
 fn threads_core(st: &State) -> Vec<Value> {
     vec![
-        row("Continue after a restart", "Resume interrupted turns automatically.", chips(&["on", "off"], onoff(set(st, "restart.continue", "on") != "off"), "restart.continue")),
-        row("New threads work in", "Auto creates a git worktree per thread; Local edits in place.",
+        row("New threads work in", "Auto gives each thread its own git worktree.",
             chips(&["auto", "local"], if set(st, "thread.env", "auto") == "local" { "local" } else { "auto" }, "thread.env")),
+        row("Only threads that need attention", "", chips(&["on", "off"], onoff(crate::present::sections::attention_only(st)), crate::present::sections::ATTENTION)),
+        row("Group projects", "", chips(&["on", "off"], onoff(crate::present::sections::groups_on(st)), crate::present::sections::GROUPS)),
+        row("Show tray icon", "", chips(&["on", "off"], onoff(set(st, "tray.enabled", "on") != "off"), "tray.enabled")),
+        row("Continue after a restart", "", chips(&["on", "off"], onoff(set(st, "restart.continue", "on") != "off"), "restart.continue")),
     ]
 }
 
@@ -230,10 +208,10 @@ fn plan_guardrails_row(st: &State) -> Value {
 fn threads_adv(st: &State) -> Vec<Value> {
     let idle = set(st, "settle.idle.minutes", "15");
     vec![
-        row("Worker grace (minutes)", &settle_note(idle), chips(&["0", "5", "10", "15", "30", "60"], idle, "settle.idle.minutes")),
-        row("Personal grace (minutes)", "Auto-settle idle personal threads (0 disables).", chips(&["0", "60", "120", "240", "480"], set(st, "settle.personal.minutes", "0"), "settle.personal.minutes")),
-        row("Short grace for read conversations", "Use worker grace once personal replies are read.", chips(&["on", "off"], onoff(set(st, "settle.done", "off") == "on"), "settle.done")),
-        row("Largest attachment (MB)", &format!("Max file upload size ({} MB, streamed from disk).", files_mb(st)),
+        row("Worker grace (minutes)", "Idle workers settle. 0 is never.", chips(&["0", "5", "10", "15", "30", "60"], idle, "settle.idle.minutes")),
+        row("Personal grace (minutes)", "Idle personal threads settle. 0 is never.", chips(&["0", "60", "120", "240", "480"], set(st, "settle.personal.minutes", "0"), "settle.personal.minutes")),
+        row("Short grace for read conversations", "Read replies use the worker grace.", chips(&["on", "off"], onoff(set(st, "settle.done", "off") == "on"), "settle.done")),
+        row("Largest attachment (MB)", "",
             chips(&["128", "512", "1024", "2048", "4000"], &files_mb(st).to_string(), "files.max.mb")),
     ]
 }
@@ -243,7 +221,7 @@ fn limits_rows(st: &State, session: &Value) -> Vec<Value> {
     use crate::agents::{budget, quota};
     let limits_on_row = row(
         "Budgets and limits",
-        "Enforce swarm budgets (posts, turns, tokens), room post caps, per-task spend budgets, and unattended usage stops. Off disables all of them on this hub.",
+        "Caps swarms, rooms, tasks and unattended runs. Off removes every cap.",
         chips(&["on", "off"], onoff(budget::enabled(set(st, budget::ENABLED_KEY, ""))), budget::ENABLED_KEY),
     );
     let stored_budget = set(st, budget::DEFAULT_KEY, "");
@@ -252,7 +230,7 @@ fn limits_rows(st: &State, session: &Value) -> Vec<Value> {
     let budget_err = draft(session, "@tbudget.err");
     let mut budget_row = row_f(
         "Default per-task budget (USD)",
-        if budget_err.is_empty() { "Pause autonomous turns at this spend cap." } else { budget_err },
+        if budget_err.is_empty() { "Autonomous turns pause here." } else { budget_err },
         vec![field(budget::FIELD, "Off (unlimited)", typed_budget)],
         vec![
             btn("Save", budget::ACTION, "save", false),
@@ -267,7 +245,7 @@ fn limits_rows(st: &State, session: &Value) -> Vec<Value> {
     let cur_task_effort = quota::stored_task_effort(set(st, quota::TASK_EFFORT_KEY, ""));
     let task_effort_row = row(
         "Default subagent effort",
-        "Thinking effort applied to delegated tasks when no effort is passed explicitly. Use medium or low on smaller plans so subagents do not inherit xhigh and drain quota.",
+        "When a task names none.",
         vec![
             btn("Inherit", "setting", &format!("{}=", quota::TASK_EFFORT_KEY), cur_task_effort.is_empty()),
             btn("Low", "setting", &format!("{}=low", quota::TASK_EFFORT_KEY), cur_task_effort == "low"),
@@ -298,7 +276,7 @@ fn limits_rows(st: &State, session: &Value) -> Vec<Value> {
     };
     let q5h_row = quota_row(
         "Unattended 5-hour usage stop (%)",
-        "Pause unattended runs at this 5-hour usage limit.",
+        "",
         quota::FIVE_HOUR_KEY,
         quota::FIVE_HOUR_FIELD,
         "@q5h.err",
@@ -306,13 +284,17 @@ fn limits_rows(st: &State, session: &Value) -> Vec<Value> {
     );
     let qwk_row = quota_row(
         "Unattended weekly usage stop (%)",
-        "Pause unattended runs at this weekly usage limit.",
+        "",
         quota::WEEKLY_KEY,
         quota::WEEKLY_FIELD,
         "@qwk.err",
         quota::WEEKLY_ACTION,
     );
-    vec![limits_on_row, plan_guardrails_row(st), budget_row, task_effort_row, q5h_row, qwk_row]
+    // what is set by hand, said on the shut fold: the budget, then the two stops
+    let pct = |k: &str| quota::parse_pct_stored(set(st, k, "")).map(|n| format!("{n}%"));
+    let mut sum: Vec<String> = budget::parse_usd_nano(stored_budget).map(budget::format_cap).into_iter().collect();
+    sum.extend(pct(quota::FIVE_HOUR_KEY)); sum.extend(pct(quota::WEEKLY_KEY));
+    vec![limits_on_row, plan_guardrails_row(st), fold("Custom limits", &if sum.is_empty() { "Off".to_string() } else { sum.join(" · ") }), adv(budget_row), adv(task_effort_row), adv(q5h_row), adv(qwk_row)]
 }
 /// Settings > Notifications' webhook (under Advanced).
 fn webhook(st: &State, session: &Value) -> Vec<Value> {
@@ -320,17 +302,17 @@ fn webhook(st: &State, session: &Value) -> Vec<Value> {
     let sec = if session["drafts"]["@f.whsec"].is_string() { draft(session, "@f.whsec") } else { set(st, "push.webhook.secret", "") };
     let bad = draft(session, "@hook.err") == "bad";
     vec![
-        intro("Webhook", "POST notification events to an HTTP endpoint."),
-        { let mut r = row_f("Address", if bad { "Enter an http or https URL." } else { "Webhook URL (empty disables)." }, vec![field("whurl", "https://example.com/hook", url)], vec![btn("Save", "hook-url", "", false)]); if bad { r["tone"] = json!("bad") } r },
-        row_f("Secret file", "Path to signing secret file (empty uses default).", vec![field("whsec", "Path to the secret file", sec)], vec![btn("Save", "hook-secret", "", false)]),
+        fold("Webhook", if set(st, "push.webhook.url", "").is_empty() { "Off" } else { "On" }),
+        { let mut r = row_f("Address", if bad { "Enter an http or https URL." } else { "Empty is off." }, vec![field("whurl", "https://example.com/hook", url)], vec![btn("Save", "hook-url", "", false)]); if bad { r["tone"] = json!("bad") } r },
+        row_f("Secret file", "Signs each request. Empty uses the default.", vec![field("whsec", "Path to the secret file", sec)], vec![btn("Save", "hook-secret", "", false)]),
     ]
 }
 
 /// Git design-commit settings (under Advanced on General).
 fn git(st: &State) -> Vec<Value> {
-    vec![row("Push commits to the remote automatically", "Push design commits to remote after each turn.",
+    vec![row("Push commits to the remote automatically", "",
         chips(&["on", "off"], onoff(crate::settings::autopush::on(set(st, crate::settings::autopush::KEY, ""))), crate::settings::autopush::KEY)),
-        row("Keep Backplane's commits off my branch", "Record design snapshots on refs/backplane instead of your branch.",
+        row("Keep Backplane's commits off my branch", "They go to refs/backplane.",
         chips(&["on", "off"], onoff(crate::settings::offbranch::on(set(st, crate::settings::offbranch::KEY, ""))), crate::settings::offbranch::KEY))]
 }
 
@@ -363,31 +345,31 @@ pub fn quiet_spec(from: &str, to: &str) -> Option<String> {
 /// urgent ask passes them, and each phone's mute. `info["push.devices"]` is the hub's list of phones that hear a push (`push::devices_info`): `[{h, name, mute}]`, `h` a
 /// handle that is not the token. Every client draws these rows (the desktop through the presenter, the phones through `notify.page`).
 pub fn notifications(st: &State, session: &Value, info: &Value) -> Vec<Value> {
-    let mut v = vec![intro("Notify me for", "Phone and desktop alerts.")];
-    for (kind, name, note) in [("needs", "Needs me", "Approvals and questions blocking an agent."),
-        ("settled", "Settled", "Completed, failed, or merged work."),
-        ("reminders", "Reminders", "Scheduled reminders and digests."), ("all", "Everything", "Every completed or failed turn.")] {
+    let mut v = vec![head("Notify me for")];
+    for (kind, name, note) in [("needs", "Needs me", "Approvals and questions."),
+        ("settled", "Settled", "Done, failed or merged."),
+        ("reminders", "Reminders", ""), ("all", "Everything", "Every turn that ends.")] {
         let on = match set(st, &format!("notify.{kind}"), "") { "on" => true, "off" => false, _ => kind != "all" };
         v.push(row(name, note, chips(&["on", "off"], onoff(on), &format!("notify.{kind}"))));
     }
     let sound = crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str));
     let mut sound_btns = chips(&["on", "off"], onoff(sound), crate::push::SOUND);
     sound_btns.push(btn("Test sound", "notify-sound-test", "", false));
-    v.push(row("Notification sounds", "Chime when an item needs attention.", sound_btns));
+    v.push(row("Notification sounds", "", sound_btns));
     v.push(row("Phones", "Push alerts pause while the thread is open.", vec![]));
     let ends = quiet_ends(st);
-    v.push(row("Quiet hours", "Hold push alerts during quiet hours.",
+    v.push(row("Quiet hours", "",
         vec![btn("On", "notify-quiet", "on", ends.is_some()), btn("Off", "notify-quiet", "off", ends.is_none())]));
     if let Some((from, to)) = ends {
         let f = if session["drafts"]["@f.qfrom"].is_string() { draft(session, "@f.qfrom").to_string() } else { from };
         let t = if session["drafts"]["@f.qto"].is_string() { draft(session, "@f.qto").to_string() } else { to };
         let bad = draft(session, "@quiet.err").split_once('\u{1f}').map_or(false, |(a, b)| quiet_save(set(st, crate::push::QUIET, ""), a, b).is_err());
-        let mut r = row_f("Quiet from and until", if bad { "Use 24-hour HH:MM (start and end must differ)." } else { "24-hour HH:MM." }, vec![field_w("qfrom", "From, 22:00", &f, 6), field_w("qto", "Until, 07:00", &t, 6)], vec![btn("Save", "notify-quiet", "save", false)]);
+        let mut r = row_f("Quiet from and until", if bad { "Use 24-hour HH:MM (start and end must differ)." } else { "" }, vec![field_w("qfrom", "From, 22:00", &f, 6), field_w("qto", "Until, 07:00", &t, 6)], vec![btn("Save", "notify-quiet", "save", false)]);
         if bad { r["tone"] = json!("bad") }
         v.push(r);
     }
     let urgent = set(st, crate::push::QUIET_URGENT, "") == "on";
-    v.push(row("Urgent asks come through", "Allow blocking approvals during quiet hours or mute.", chips(&["on", "off"], onoff(urgent), crate::push::QUIET_URGENT)));
+    v.push(row("Urgent asks come through", "Approvals that block an agent.", chips(&["on", "off"], onoff(urgent), crate::push::QUIET_URGENT)));
     let devices = info["push.devices"].as_str().and_then(|d| serde_json::from_str::<Vec<Value>>(d).ok()).unwrap_or_default();
     if devices.is_empty() { v.push(row("iPhones that hear a push", "None registered yet.", vec![])) }
     for d in &devices {
@@ -400,7 +382,7 @@ pub fn notifications(st: &State, session: &Value, info: &Value) -> Vec<Value> {
 
 /// Settings > Setup, its Developer section (under Advanced): replay what a new person sees. Both act on the hub's settings, so every client sees the result.
 fn developer(st: &State) -> Vec<Value> {
-    vec![row("Replay first run", "Clears setup's progress and opens it at the first step, as on a new hub.", vec![btn("Replay setup", "ob-replay", "", true)]),
+    vec![row("Replay first run", "Clears setup's progress and starts it again.", vec![btn("Replay setup", "ob-replay", "", true)]),
          row("Star suggestion", &crate::state::fam::star::standing(set(st, crate::state::fam::star::KEY, "")), vec![btn("Show it now", "dev-star", "", false)])]
 }
 /// Settings > About and updates, after the updates: what this window's Browser tab is and where the open-source notices are (the update row
@@ -416,8 +398,8 @@ fn about(info: &Value) -> Vec<Value> {
     // where the third-party notices are (licenses/ beside the programs, in every release archive): a desktop client names its own and opens it;
     // any other client is told the hub's
     match info["client"]["licenses"].as_str().filter(|p| !p.is_empty()) {
-        Some(p) => r.push(row("Open-source notices", &format!("The licences of the third-party software in Backplane are in {p}."), vec![btn("Open folder", "open-licenses", "", false)])),
-        None => if let Some(p) = licenses_dir() { r.push(row("Open-source notices", &format!("The licences of the third-party software in Backplane are in {} on the hub's machine.", p.display()), vec![])) },
+        Some(p) => r.push(row("Open-source notices", "", vec![btn("Open folder", "open-licenses", "", false)])),
+        None => if let Some(p) = licenses_dir() { r.push(row("Open-source notices", &format!("In {} on the hub's machine.", p.display()), vec![])) },
     }
     r
 }
@@ -487,15 +469,15 @@ fn agents(st: &State, info: &Value) -> Vec<Value> {
     let ids = model_ids(&models, prov, "", model, true);
     let labels = &models["about"][prov]["labels"];
     let label = labels[if model.is_empty() { "default" } else { model }].as_str().unwrap_or("");
-    let mut model_row = row("Model", &format!("{}: {}", if model.is_empty() { "default" } else { model }, label), chips(&ids, model, "agent.model"));
+    let mut model_row = row("Model", if label == model { "" } else { label }, chips(&ids, model, "agent.model"));
     model_row["select"] = model_select("agent-model", "agent.model", model, &ids, labels);
     vec![
-        intro("Provider and model for new threads", "Each thread keeps its own; change it from the composer."),
-        row("Provider", &if !super::keys::is_installed(&models, prov) { format!("{prov} is not installed") } else if cli.contains("--version failed") || cli.starts_with('/') { "Default CLI provider.".to_string() } else { cli.to_string() }, chips(PROVIDERS, prov, "agent.provider")),
+        head("New threads"),
+        row("Provider", &if !super::keys::is_installed(&models, prov) { format!("{prov} is not installed") } else if cli.contains("--version failed") || cli.starts_with('/') { String::new() } else { cli.to_string() }, chips(PROVIDERS, prov, "agent.provider")),
         model_row,
     ].into_iter().chain(updates).chain([
-        row("Bots: infinite context (beta)", "Summarize older turns in background for long bot histories.", chips(&["on", "off"], onoff(set(st, "recall.bots", "off") == "on"), "recall.bots")),
-        row("Show thinking", "Display collapsed reasoning traces for supported models.", chips(&["on", "off"], set(st, "agent.thinking", "off"), "agent.thinking")),
+        row("Bots: infinite context (beta)", "", chips(&["on", "off"], onoff(set(st, "recall.bots", "off") == "on"), "recall.bots")),
+        row("Show thinking", "", chips(&["on", "off"], set(st, "agent.thinking", "off"), "agent.thinking")),
     ]).collect()
 }
 /// Settings > Agents: a row for each installed agent CLI older than Backplane supports (settings/agent_versions.rs), with its Update button (the CLI's own updater,
@@ -519,13 +501,13 @@ fn agent_updates(models: &Value, info: &Value) -> Vec<Value> {
 fn ordering(st: &State) -> Vec<Value> {
     let enabled = set(st, "order.enabled", "on") != "off";
     let mut v = vec![
-        row("Ordering", "Enable Buy it quotes and fabrication checkout.", chips(&["on", "off"], onoff(enabled), "order.enabled")),
+        row("Ordering", "", chips(&["on", "off"], onoff(enabled), "order.enabled")),
     ];
     // telemetry off: no estimate is sent whatever the switch says (settings/fab.rs), so the row shows it off, as it does without Ordering
     let tel_off = crate::settings::telemetry::off_by(|k| set(st, k, "").to_string());
     if !enabled { v.push(row("Price estimates", "Requires Ordering.", vec![])); }
     else if tel_off { v.push(row("Price estimates", "Off while telemetry is off.", vec![])); }
-    else { v.push(row("Price estimates", "Price estimates send part specs (size, layers, finish), never files.", chips(&["on", "off"], onoff(set(st, "order.estimates", "on") != "off"), "order.estimates"))); }
+    else { v.push(row("Price estimates", "Sends size, layers and finish, never files.", chips(&["on", "off"], onoff(set(st, "order.estimates", "on") != "off"), "order.estimates"))); }
     v
 }
 
@@ -535,7 +517,7 @@ fn updates(st: &State, info: &Value) -> Vec<Value> {
     let version = VERSION.get().map(String::as_str).unwrap_or("");
     let mut r = vec![
         update_row(version, info["update.status"].as_str().unwrap_or("")),
-        row("Update channel", "Stable takes releases; Beta also takes betas; Nightly tracks nightly builds of main.", chips(&["stable", "beta", "nightly"], update_channel(set(st, "update.channel", "stable")), "update.channel")),
+        row("Update channel", "", chips(&["stable", "beta", "nightly"], update_channel(set(st, "update.channel", "stable")), "update.channel")),
     ];
     let fleet_snap: Value = info["fleet.update"].as_str().and_then(|raw| serde_json::from_str(raw).ok()).unwrap_or(Value::Null);
     let running = fleet_snap["running"].as_bool().unwrap_or(false);
@@ -556,7 +538,7 @@ fn updates(st: &State, info: &Value) -> Vec<Value> {
         if fail > 0 { parts.push(format!("{fail} failed")); }
         if parts.is_empty() { "Last fleet update finished.".into() } else { format!("Last run: {}.", parts.join(" · ")) }
     } else {
-        "Update Backplane and installed AI provider CLIs across this computer and paired machines.".into()
+        "Backplane and agent CLIs, on every paired machine.".into()
     };
     r.push(row(
         "Fleet updates",
@@ -574,18 +556,18 @@ fn updates(st: &State, info: &Value) -> Vec<Value> {
     let peers_on = crate::update::fleet::silent_peers_on(set(st, crate::update::fleet::SETTING_SILENT_PEERS, "on"));
     r.push(row(
         "Backplane silent auto-update",
-        "Download and stage Backplane updates quietly; restart only when idle with 0 active turns.",
+        "Restarts only when idle.",
         chips(&["on", "off"], onoff(app_on), crate::update::fleet::SETTING_SILENT_APP),
     ));
     r.push(row(
         "Providers silent auto-update",
-        "Periodically check and silently update installed AI provider CLIs in the background when idle.",
+        "Agent CLIs, when idle.",
         chips(&["on", "off"], onoff(prov_on), crate::update::fleet::SETTING_SILENT_PROVIDERS),
     ));
     r.push(if prov_on {
         row(
             "Include paired machines",
-            "Also propagate idle-safe silent provider updates to connected paired machines.",
+            "",
             chips(&["on", "off"], onoff(peers_on), crate::update::fleet::SETTING_SILENT_PEERS),
         )
     } else {
@@ -631,7 +613,10 @@ fn updates(st: &State, info: &Value) -> Vec<Value> {
             status_lines.push(format!("{outcome} · {target}{delta}{where_m}{extra}"));
         }
     }
+    let first = if status_lines.len() > 1 { status_lines.remove(0) } else { String::new() };
+    if !first.is_empty() { r.push(fold("Update log", &first)); }
     let mut status_row = row("Silent update log", &status_lines.join("\n"), vec![]);
+    if !first.is_empty() { status_row = adv(status_row); }
     if fleet_snap["silent"]["history"].as_array().is_some_and(|a| !a.is_empty()) {
         status_row["silentHistory"] = fleet_snap["silent"]["history"].clone();
     }
@@ -828,8 +813,14 @@ fn devices_inner(st: &State, session: &Value, info: &Value, with_headings: bool)
             let (label, action) = if allowed { ("Remove Machines access", "device-machine-deny") } else { ("Allow Machines setup", "device-machine-allow") };
             buttons.push(btn(label, action, s(d, "id"), false));
             if allowed { "Paired browser · Can pair machines, sign in agents and move Uberbot" } else { "Paired browser" }
-        } else { "Paired" };
-        rest.push(row(name, detail, buttons));
+        } else { "" }; // (listed under Paired devices)
+        // of several with one name, the day each was last here tells which to revoke
+        // (and the start of its id when that is one day too)
+        let day = |x: &Value| crate::state::fam::day_of((x["lastSeen"].as_f64().unwrap_or(0.) / 1000.) as u64);
+        let twins: Vec<String> = list["devices"].as_array().into_iter().flatten().filter(|x| x["name"] == d["name"] && x["revoked"] != true && s(x, "revoked") != "true").map(day).collect();
+        let seen = (twins.len() > 1).then(|| { let at = day(d); let same = twins.iter().filter(|x| **x == at).count() > 1;
+            if same { format!("Last seen {at} · {}", s(d, "id").chars().take(6).collect::<String>()) } else { format!("Last seen {at}") } });
+        rest.push(row(name, &[Some(detail.to_string()).filter(|x| !x.is_empty()), seen].into_iter().flatten().collect::<Vec<_>>().join(" · "), buttons));
     }
     for x in list["lan"].as_array().into_iter().flatten() {
         let note = if x["listening"] == true { "The hub also answers here: plain HTTP on that network, not encrypted. Every device still has to pair." } else { "Kept, but this computer does not have this address now." };
@@ -842,6 +833,8 @@ fn devices_inner(st: &State, session: &Value, info: &Value, with_headings: bool)
         if kind == "machine" { continue } // a machine invite is Bots' (linking a machine)
         let live = state == "open" || (state == "used" && i["deviceRevoked"] != true);
         if !live { continue }
+        // its device's own row is above, by id: revoking either revokes both
+        if state == "used" && list["devices"].as_array().into_iter().flatten().any(|d| !s(i, "device").is_empty() && d["id"] == i["device"] && d["revoked"] != true && s(d, "revoked") != "true") { continue }
         let who = if s(i, "deviceName").is_empty() { String::new() } else { format!(" · {}", s(i, "deviceName")) };
         rest.push(row(&format!("Pairing link · {state}{who}"), "", vec![btn("Revoke", "device-uninvite", s(i, "id"), false)]));
     }
@@ -979,32 +972,33 @@ fn family(st: &State, pre: &str) -> Vec<Value> {
 }
 /// Rules and task board: what the person wants always or never done (`rules.set`, `rules.drop`), and the shared list of what is to be done (`board.set`, `board.drop`).
 fn rules(st: &State, session: &Value) -> Vec<Value> {
-    let mut v = vec![intro("Standing rules", "Injected into every agent turn.")];
+    let mut v = vec![intro("Standing rules", "Sent with every agent turn.")];
     for r in family(st, "rule.") {
         let on = r["on"].as_bool().unwrap_or(true); let (tool, word) = (s(&r, "tool"), s(&r, "word"));
         let mut note = vec![if on { "On" } else { "Off" }.to_string()];
         if !tool.is_empty() { note.push(if r["enforce"] == true { if word.is_empty() { format!("refuses {tool}") } else { format!("refuses {tool} unless you say \"{word}\"") } } else { format!("when using {tool}") }); }
         v.push(row(s(&r, "text"), &note.join(" · "), vec![btn(if on { "Turn off" } else { "Turn on" }, "rule-on", &format!("{}={}", s(&r, "id"), !on), false), btn("Remove", "rule-drop", s(&r, "id"), false)]));
     }
-    v.push(row_f("New rule", "Its words, as you would say them to an agent.", vec![field("rtext", "e.g. Never push to main", draft(session, "@f.rtext"))], vec![btn("Add rule", "rule-add", "", true)]));
-    v.push(intro("Task board", "One shared list: agents in every thread read and update it."));
+    v.push(row_f("New rule", "", vec![field("rtext", "e.g. Never push to main", draft(session, "@f.rtext"))], vec![btn("Add rule", "rule-add", "", true)]));
+    v.push(intro("Task board", "Agents in every thread read and update it."));
     let mut items = family(st, "board.");
     let rank = |x: &str| match x { "doing" => 0, "blocked" => 1, "todo" => 2, "done" => 3, _ => 4 };
     items.sort_by_key(|i| rank(s(i, "status")));
+    let mut done = vec![];
     for i in items.iter().filter(|i| rank(s(i, "status")) < 4) {
         let st_ = s(i, "status"); let due = s(i, "due");
         let note = if due.is_empty() { st_.to_string() } else { format!("{st_} · due {due}") };
         let mut b = vec![]; if st_ != "done" { b.push(btn("Done", "board-done", s(i, "id"), false)); }
         b.push(btn("Remove", "board-drop", s(i, "id"), false));
-        v.push(row(s(i, "title"), &note, b));
+        if st_ == "done" { done.push(adv(row(s(i, "title"), if due.is_empty() { "" } else { &note }, b))) } else { v.push(row(s(i, "title"), &note, b)) }
     }
-    v.push(row_f("New item", "What is to be done.", vec![field("btitle", "e.g. Order the boards", draft(session, "@f.btitle"))], vec![btn("Add item", "board-add", "", true)]));
+    v.push(row_f("New item", "", vec![field("btitle", "e.g. Order the boards", draft(session, "@f.btitle"))], vec![btn("Add item", "board-add", "", true)]));
+    if !done.is_empty() { v.push(fold("Done tasks", &done.len().to_string())); v.extend(done); }
     v
 }
 
 fn timezone(st: &State, session: &Value, info: &Value) -> Vec<Value> {
-    let (zone, src) = zone_of(st);
-    let source = match src { "set" => "set", "phone" => "from your phone", "machine" => "this machine", _ => "nothing reported yet" };
+    let zone = zone_of(st).0;
     let auto = !set(st, "person.tz", "").is_empty();
     let from = if !set(st, "person.tz.device", "").is_empty() { "phone" } else if !set(st, "tz.machine", "").is_empty() { "machine" } else { "utc" };
     let tip = match (auto, from) {
@@ -1017,8 +1011,8 @@ fn timezone(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     }).collect();
     let current_label = crate::settings::zone::option_label_at(&zone, now_secs);
     // automatic (nothing set by hand): what that means is the zone's own note, on a line of its own; set by hand, a row offers going back to it
-    let note = if auto { format!("{zone} · {source}") } else { format!("{zone} · {source}\n{tip}") };
-    let mut tz_row = row("Time zone", &note, vec![]);
+    let note = if auto { "" } else { tip };
+    let mut tz_row = row("Time zone", note, vec![]);
     tz_row["select"] = json!({
         "id": "tzname",
         "action": "tz-set",
@@ -1041,12 +1035,12 @@ fn tm_token(st: &State) -> String {
 fn privacy(st: &State, info: &Value) -> Vec<Value> {
     let on = !crate::settings::telemetry::off(set(st, "telemetry.share", ""), set(st, "telemetry.usage.asked", ""), set(st, "onboard.usage", ""));
     let id = if on { info["telemetry.id"].as_str().unwrap_or("") } else { "" };
-    let mut note = "Anonymous install and usage counts only; never code or secrets.".to_string();
+    let mut note = "Install and usage counts, never code or secrets.".to_string();
     if !id.is_empty() { note.push_str(&format!(" ID: {id}")); }
     let n = set(st, "telemetry.reset", "").parse::<u64>().unwrap_or(0) + 1;
     vec![
         row("Share anonymous usage", &note, vec![btn("On", "telemetry-on", &tm_token(st), on), btn("Off", "setting", "telemetry.share=off", !on)]),
-        row("Privacy & support", "Reset anonymous ID, view policy, or report a bug.", vec![
+        row("Privacy & support", "", vec![
             btn("Reset id", "setting", &format!("telemetry.reset={n}"), false),
             btn("Privacy", "open-url", "https://backplane.works/privacy", false),
             btn("Report an issue", "open-url", &bug_url(info), false),
@@ -1058,26 +1052,30 @@ fn privacy(st: &State, info: &Value) -> Vec<Value> {
 /// Every button is the generic `setting key=value`, carrying the whole text its press makes.
 fn mouse(st: &State) -> Vec<Value> {
     use crate::mouse::{self as m, Kind, Scheme};
-    let mut v = vec![row("Zoom direction", "Applies to the wheel and a trackpad's pinch in every viewer.", vec![btn("Normal", "setting", &format!("{}=off", m::INVERT_KEY), !m::inverted(set(st, m::INVERT_KEY, ""))), btn("Inverted", "setting", &format!("{}=on", m::INVERT_KEY), m::inverted(set(st, m::INVERT_KEY, "")))])];
+    let mut v = vec![row("Zoom direction", "Wheel and pinch, in every viewer.", vec![btn("Normal", "setting", &format!("{}=off", m::INVERT_KEY), !m::inverted(set(st, m::INVERT_KEY, ""))), btn("Inverted", "setting", &format!("{}=on", m::INVERT_KEY), m::inverted(set(st, m::INVERT_KEY, "")))])];
     let nav = m::Nav::parse(set(st, m::NAV_KEY, ""));
-    v.push(row("Back and forward buttons", "A mouse's two thumb buttons. Over a web page they are the page's own.", m::Nav::ALL.iter().map(|n| btn(n.label(), "setting", &format!("{}={}", m::NAV_KEY, n.name()), *n == nav)).collect()));
+    v.push(row("Back and forward buttons", "A web page keeps its own.", m::Nav::ALL.iter().map(|n| btn(n.label(), "setting", &format!("{}={}", m::NAV_KEY, n.name()), *n == nav)).collect()));
     let nat = m::natural_scroll(set(st, m::NATURAL_SCROLL_KEY, ""));
-    v.push(row("Trackpad natural scroll", "Direction of two-finger scroll pan in board, schematic, and 3D viewers.", vec![btn("On", "setting", &format!("{}=on", m::NATURAL_SCROLL_KEY), nat), btn("Off", "setting", &format!("{}=off", m::NATURAL_SCROLL_KEY), !nat)]));
+    v.push(row("Trackpad natural scroll", "", vec![btn("On", "setting", &format!("{}=on", m::NATURAL_SCROLL_KEY), nat), btn("Off", "setting", &format!("{}=off", m::NATURAL_SCROLL_KEY), !nat)]));
     for (kind, title) in [(Kind::Plot, "Board and schematic"), (Kind::Solid, "3D and STEP")] {
         let text = set(st, kind.key(), "");
         let s = Scheme::parse(kind, text);
         let key = kind.key();
         let custom = s.custom(kind);
-        v.push(row(title, if custom { "Changed from its preset. Each input does one thing: choosing an action for an input replaces what it did." } else { "A preset sets every input below. Each input does one thing: choosing an action for an input replaces what it did." },
+        v.push(row(title, if custom { "Changed from its preset." } else { "" },
             vec![btn("KiCad", "setting", &format!("{key}=kicad"), !custom && s.base == m::Preset::Kicad), btn("Legacy", "setting", &format!("{key}=legacy"), !custom && s.base == m::Preset::Legacy)]));
         for (input, cur, acts) in m::rows(kind, text) {
             let label = match input { "left" => "Left drag", "middle" => "Middle drag", "right" => "Right drag", "shift-left" => "Shift + left drag", "ctrl-left" => "Ctrl + left drag", "alt-left" => "Alt + left drag", "wheel" => "Wheel", "shift-wheel" => "Shift + wheel", "ctrl-wheel" => "Ctrl + wheel", _ => "Alt + wheel" };
-            v.push(row(label, "", acts.iter().map(|(a, t)| btn(a.label(), "setting", &format!("{key}={t}"), *a == cur)).collect()));
+            let mut r = row(label, "", acts.iter().map(|(a, t)| btn(a.label(), "setting", &format!("{key}={t}"), *a == cur)).collect());
+            // one line an input: a list of what it can do, not a line of chips
+            r["select"] = json!({"id": format!("{key}.{input}"), "action": "setting", "current": acts.iter().find(|(a, _)| *a == cur).map_or(String::new(), |(_, t)| format!("{key}={t}")), "currentLabel": cur.label(), "placeholder": "",
+                "options": acts.iter().map(|(a, t)| json!({"value": format!("{key}={t}"), "label": a.label()})).collect::<Vec<_>>()});
+            v.push(r);
         }
         let edit = |k: &str, val: &str| format!("{key}={}", Scheme::edited(kind, text, k, val));
-        v.push(row("Select", "A click, without moving, with no key held.", ["left", "middle", "right", "none"].iter().map(|b| btn(match *b { "left" => "left button", "middle" => "middle button", "right" => "right button", _ => "nothing" }, "setting", &edit("select", b), s.select.map_or("none", |x| match x { m::Button::Left => "left", m::Button::Middle => "middle", m::Button::Right => "right" }) == *b)).collect()));
-        v.push(row("Two-finger scroll", "A trackpad's two fingers. With Ctrl held it is the pinch, which zooms.", vec![btn("pans", "setting", &edit("scroll", "pan"), s.scroll_pans), btn("is the wheel", "setting", &edit("scroll", "wheel"), !s.scroll_pans)]));
-        v.push(row("Pinch", "A trackpad pinch.", vec![btn("zooms", "setting", &edit("pinch", "zoom"), s.pinch), btn("off", "setting", &edit("pinch", "off"), !s.pinch)]));
+        v.push(row("Select", "Click with no key held.", ["left", "middle", "right", "none"].iter().map(|b| btn(match *b { "left" => "left button", "middle" => "middle button", "right" => "right button", _ => "nothing" }, "setting", &edit("select", b), s.select.map_or("none", |x| match x { m::Button::Left => "left", m::Button::Middle => "middle", m::Button::Right => "right" }) == *b)).collect()));
+        v.push(row("Two-finger scroll", "With Ctrl it zooms.", vec![btn("pans", "setting", &edit("scroll", "pan"), s.scroll_pans), btn("is the wheel", "setting", &edit("scroll", "wheel"), !s.scroll_pans)]));
+        v.push(row("Pinch", "", vec![btn("zooms", "setting", &edit("pinch", "zoom"), s.pinch), btn("off", "setting", &edit("pinch", "off"), !s.pinch)]));
         for a in s.unreachable(kind) { v.push(row(&format!("Nothing is set to {}", a.label()), "Choose an input for it above.", vec![])); }
     }
     v
@@ -1093,10 +1091,10 @@ fn writing(st: &State, info: &Value) -> Vec<Value> {
     let model = model_clean.as_str();
     let ids = model_ids(&models, prov, "", model, true);
     let labels = &models["about"][prov]["labels"];
-    let mut model_row = row("Model for titles, branch names and commit messages", &format!("{}: the provider's light model unless one is chosen.", if model.is_empty() { "default" } else { model }), chips(&ids, model, "text.model"));
+    let mut model_row = row("Model for titles, branch names and commit messages", if model.is_empty() { "The provider's light model." } else { "" }, chips(&ids, model, "text.model"));
     model_row["select"] = model_select("text-model", "text.model", model, &ids, labels);
     vec![
-        row("Writing: provider", "A small model keeps this cheap. It names each thread from its first message.", chips(TEXT, prov, "text.provider")),
+        row("Writing: provider", "", chips(TEXT, prov, "text.provider")),
         model_row,
     ]
 }
@@ -1302,19 +1300,19 @@ fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files
         vec![field("tsci", "Path to tsci", path)], vec![btn("Set", "tscircuit-path", "", false)]));
     v.push(head("Editor preferences"));
     let backend = set(st, "eda.backend", "auto");
-    v.push(row("EDA backend", "Use either automatically, or prefer one when a project has both.",
+    v.push(row("EDA backend", "",
         [("auto", "Either (auto)"), ("kicad", "KiCad"), ("tscircuit", "tscircuit")].iter()
             .map(|(key, name)| btn(name, "setting", &format!("eda.backend={key}"), backend == *key)).collect()));
     v.extend([
-        row("KiCad over its API", "Edit boards live in a running KiCad instance.", chips(&["on", "off"], set(st, "kicad.ipc", "on"), "kicad.ipc")),
-        row("Plan before routing", "Require routing plan approval on complex boards.", chips(&["on", "off"], onoff(crate::plan::is_on(set(st, crate::plan::SETTING, ""))), crate::plan::SETTING)),
-        row("Mech tab", "Default 3D viewer for mechanical parts.", { let cur = super::thread::mech_view(st); vec![btn("SolidCraft", "setting", "viewer.mech=solidcraft", cur == "solidcraft"), btn("Backplane's viewer", "setting", "viewer.mech=backplane", cur == "backplane")] }),
-        row("Board 3D", "Native live renderer or kicad-cli export.", chips(&["native", "kicad-cli"], set(st, "viewer.board3d", "native"), "viewer.board3d")),
+        row("KiCad over its API", "Edits the board open in KiCad.", chips(&["on", "off"], set(st, "kicad.ipc", "on"), "kicad.ipc")),
+        row("Plan before routing", "Complex boards ask first.", chips(&["on", "off"], onoff(crate::plan::is_on(set(st, crate::plan::SETTING, ""))), crate::plan::SETTING)),
+        row("Mech tab", "", { let cur = super::thread::mech_view(st); vec![btn("SolidCraft", "setting", "viewer.mech=solidcraft", cur == "solidcraft"), btn("Backplane's viewer", "setting", "viewer.mech=backplane", cur == "backplane")] }),
+        row("Board 3D", "", chips(&["native", "kicad-cli"], set(st, "viewer.board3d", "native"), "viewer.board3d")),
     ]);
     let key = super::design_mode::SETTING;
     let preference = super::design_mode::Preference::read(set(st, key, "auto"));
     let options = [("auto", "Auto"), ("viewer", "Always viewer"), ("kicad", "Always KiCad")];
-    v.push(row("Open designs in", "Choose whether designs open in the built-in viewer or KiCad.",
+    v.push(row("Open designs in", "",
         options.iter().map(|(value, label)| btn(label, "setting", &format!("{key}={value}"),
             super::design_mode::Preference::read(value) == preference)).collect()));
     v
@@ -1327,16 +1325,15 @@ fn keys(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     let text = if home.is_empty() { String::new() } else { crate::settings::keys::names_kept(std::path::Path::new(home)) };
     let names: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
     let arming = draft(session, "@keys.rm");
-    let mut v = vec![intro("API keys", "Stored locally in the hub vault; values are never exposed.")];
-    if names.is_empty() { v.push(row("No keys yet", "", vec![])); }
+    let mut v = vec![head("API keys")];
     for n in &names {
         let ask = arming == *n;
         v.push(row(n, if ask { "Press again to forget it." } else { "" }, vec![btn(if ask { "Forget it" } else { "Forget" }, "key-del", n, ask)]));
     }
     let err = draft(session, "@key.err");
     let name = draft(session, "@f.kname");
-    let mut form = row_f("New key", if err.is_empty() { "Environment variable name (e.g. OPENAI_API_KEY) and secret value." } else { err },
-        vec![field("kname", "Name", name), json!({"name": "kval", "hint": "Key", "secret": true, "vault": true, "value": ""})],
+    let mut form = row_f("New key", if err.is_empty() { "Kept in this hub's vault." } else { err },
+        vec![field("kname", "OPENAI_API_KEY", name), json!({"name": "kval", "hint": "Key", "secret": true, "vault": true, "value": ""})],
         vec![btn("Save", "secret-save", &format!("@apikey\u{1f}{name}"), true)]);
     if !err.is_empty() { form["tone"] = json!("bad"); }
     v.push(form);
@@ -1352,27 +1349,30 @@ fn fallback(st: &State, info: &Value) -> Vec<Value> {
     let on = fb::chain_on(st.settings.get("fallback.on").map(String::as_str));
     let inv: Value = serde_json::from_str(set(st, "accounts.inventory", "")).unwrap_or(Value::Null);
     let accounts = |p: &str| inv["profiles"].as_array().map_or(0, |a| a.iter().filter(|x| x["provider"] == p && x["state"] == "connected").count());
-    let mut v = vec![row("Failover order", "Automatically switch to the next provider when a usage limit is hit.",
+    let mut v = vec![row("Failover order", "When a usage limit is hit.",
         vec![btn("On", "setting", "fallback.on=on", on), btn("Off", "setting", "fallback.on=off", !on)])];
     let down = |key: &str| { let mut r = chain.clone(); r.reverse(); let mut r = fb::up(&r, key); r.reverse(); r };
     for (i, t) in chain.iter().enumerate() {
         let key = t.key();
         let name = if t.model.is_empty() { fb::provider_name(&t.provider) } else { format!("{} {}", fb::provider_name(&t.provider), t.model) };
         let n = accounts(&t.provider);
-        let note = if !fb::caps_valid(&caps, t) && !(t.model.is_empty() && n > 0) { "Not installed on this machine. Skipped.".to_string() }
-            else if n == 0 { "Its own sign-in on this machine.".to_string() } else if n == 1 { "1 account.".to_string() } else { format!("{n} accounts, the one with the most usage left first.") };
-        v.push(row(&format!("{}. {name}", i + 1), &note,
-            vec![btn("Move up", "setting", &format!("fallback.chain={}", fb::show(&fb::up(&chain, &key))), false), btn("Move down", "setting", &format!("fallback.chain={}", fb::show(&down(&key))), false),
-                 btn("Remove", "setting", &format!("fallback.chain={}", fb::show(&fb::remove(&chain, &key))), false)]));
+        let note = if !fb::caps_valid(&caps, t) && !(t.model.is_empty() && n > 0) { "Not installed, skipped".to_string() }
+            else if n == 0 { "CLI login".to_string() } else if n == 1 { "1 account".to_string() } else { format!("{n} accounts") };
+        // (the first cannot go up, nor the last down)
+        let mut b = vec![];
+        if i > 0 { b.push(btn("Move up", "setting", &format!("fallback.chain={}", fb::show(&fb::up(&chain, &key))), false)); }
+        if i + 1 < chain.len() { b.push(btn("Move down", "setting", &format!("fallback.chain={}", fb::show(&down(&key))), false)); }
+        b.push(btn("Remove", "setting", &format!("fallback.chain={}", fb::show(&fb::remove(&chain, &key))), false));
+        v.push(row(&format!("{}. {name}", i + 1), &note, b));
     }
-    if fb::show(&chain) != fb::DEFAULT_CHAIN { v.push(row("Default order", "Claude, Codex, Antigravity, Grok.", vec![btn("Use the default order", "setting", &format!("fallback.chain={}", fb::DEFAULT_CHAIN), false)])) }
+    if fb::show(&chain) != fb::DEFAULT_CHAIN { v.push(row("Default order", "", vec![btn("Use the default order", "setting", &format!("fallback.chain={}", fb::DEFAULT_CHAIN), false)])) }
     let providers: Vec<&str> = PROVIDERS.iter().copied().filter(|p| caps[p].as_array().map_or(false, |a| !a.is_empty()) || accounts(p) > 0).collect();
     let ap = { let p = set(st, "fallback.add.provider", "codex"); if providers.contains(&p) { p } else { providers.first().copied().unwrap_or("codex") } };
     let models = model_ids(&caps, ap, "default", "default", false);
     let am = { let m = set(st, "fallback.add.model", "default"); if models.contains(&m) { m } else { "default" } };
     if !providers.is_empty() {
-        v.push(row("Add a provider", "Choose an installed provider, and a model or its default, then add it to the end.", chips(&providers, ap, "fallback.add.provider")));
-        let mut add_model_row = row("Add a model", "Only installed models can be saved. Duplicate entries are not allowed.", chips(&models, am, "fallback.add.model"));
+        v.push(row("Add a provider", "", chips(&providers, ap, "fallback.add.provider")));
+        let mut add_model_row = row("Add a model", "", chips(&models, am, "fallback.add.model"));
         add_model_row["select"] = model_select("fallback-add-model", "fallback.add.model", am, &models, &caps["about"][ap]["labels"]);
         v.push(add_model_row);
         let target = fb::Target { provider: ap.to_string(), model: if am == "default" { String::new() } else { am.to_string() } };
@@ -1611,25 +1611,25 @@ fn usage_uncached(st: &State, today_day: &str) -> Vec<Value> {
     if per.is_empty() { return vec![row("Tokens and cost", "No turns counted yet.", vec![])] }
     let mut all = [0u64; 7]; for a in per.values() { for i in 0..7 { all[i] += a[i]; } }
     let total_tok = all[1] + all[2] + all[3] + all[4];
-    let mut v: Vec<Value> = per.iter().map(|(p, a)| row(if p.is_empty() { "Unknown provider" } else { p }, &line(a), vec![])).collect();
-    v.push(row("All threads", &line(&all), vec![]));
-    if today_tot[0] > 0 {
-        let c = if today_tot[3] == 0 { "cost not reported".to_string() } else { money(today_tot[2]) };
-        v.push(row("Today", &format!("{} turn{} · {} tokens · {c}", num(today_tot[0]), if today_tot[0] == 1 { "" } else { "s" }, human(today_tot[1])), vec![]));
-    }
+    let turns = |n: u64| format!("{} turn{}", num(n), if n == 1 { "" } else { "s" });
+    let cost = |c: u64, ct: u64| if ct == 0 { "cost not reported".to_string() } else { money(c) };
+    // spend against the most of its own list (both are in order of spend), drawn as a bar by a client that knows `meter`; none where the cost is not reported
+    let share = |label: &str, note: String, c: u64, ct: u64, most: u64| { let mut r = row(label, &note, vec![]); if ct > 0 && most > 0 { r["meter"] = json!(c as f64 / most as f64); } r };
+    let mut v = vec![];
+    if today_tot[0] > 0 { v.push(row("Today", &format!("{} · {} tokens · {}", turns(today_tot[0]), human(today_tot[1]), cost(today_tot[2], today_tot[3])), vec![])); }
+    v.push(row("All threads", &format!("{} · {} tokens · {}", turns(all[0]), human(total_tok), cost(all[5], all[6])), vec![]));
     if !by_model.is_empty() {
         let mut ms: Vec<(String, u64, u64, u64, u64)> = by_model.into_iter().map(|(m, (tr, tk, c, ct))| (m, tr, tk, c, ct)).collect();
         ms.sort_by(|a, b| b.3.cmp(&a.3).then(b.2.cmp(&a.2)).then(a.0.cmp(&b.0)));
-        let summary: Vec<String> = ms.into_iter().take(5).map(|(m, tr, tk, c, ct)| {
-            let pct = if total_tok > 0 { format!(" ({}%)", tk * 100 / total_tok) } else { String::new() };
-            let cs = if ct == 0 { String::new() } else { format!(" · {}", money(c)) };
-            format!("{m}{pct}: {} turn{} · {} tok{cs}", num(tr), if tr == 1 { "" } else { "s" }, human(tk))
-        }).collect();
-        v.push(row("By model", &summary.join(" | "), vec![]));
+        v.push(head("By model"));
+        ms.truncate(5); let most = ms.iter().filter(|m| m.4 > 0).map(|m| m.3).max().unwrap_or(0);
+        v.extend(ms.into_iter().map(|(m, tr, tk, c, ct)| share(&m, format!("{} · {} · {}", turns(tr), human(tk), cost(c, ct)), c, ct, most)));
     }
     if !top5.is_empty() {
+        v.push(head("Top threads by spend"));
         let mut kbuf = String::with_capacity(48);
-        let top: Vec<String> = top5.into_iter().map(|e| {
+        let most = top5.iter().filter(|e| e.ct > 0).map(|e| e.cost).max().unwrap_or(0);
+        for e in top5 {
             let mut tags: Vec<String> = Vec::with_capacity(3);
             if !e.thread.model.is_empty() {
                 tags.push(model_nice(&e.thread.model).0);
@@ -1642,30 +1642,14 @@ fn usage_uncached(st: &State, today_day: &str) -> Vec<Value> {
             kbuf.clear(); kbuf.push_str("speed."); kbuf.push_str(e.id);
             let spd = set(st, &kbuf, "");
             if !spd.is_empty() { tags.push(crate::agents::speed::label(spd).to_string()); }
-            let meta = tags.join("/");
-            let pct = if total_tok > 0 { format!(" ({}%)", e.tok * 100 / total_tok) } else { String::new() };
-            let m = if meta.is_empty() { String::new() } else { format!(" [{meta}]") };
-            let cs = if e.ct == 0 { String::new() } else { format!(" · {}", money(e.cost)) };
-            format!("{}{m}{pct}: {} turn{} · {} tok{cs}", e.title, num(e.turns), if e.turns == 1 { "" } else { "s" }, human(e.tok))
-        }).collect();
-        v.push(row("Top threads by spend", &top.join(" | "), vec![]));
+            let meta = if tags.is_empty() { String::new() } else { format!("{} · ", tags.join("/")) };
+            v.push(share(&e.title, format!("{meta}{} · {} · {}", turns(e.turns), human(e.tok), cost(e.cost, e.ct)), e.cost, e.ct, most));
+        }
     }
-    let q5 = crate::agents::quota::parse_pct(set(st, crate::agents::quota::FIVE_HOUR_KEY, "")).ok().flatten();
-    let qw = crate::agents::quota::parse_pct(set(st, crate::agents::quota::WEEKLY_KEY, "")).ok().flatten();
-    let bdg = crate::agents::budget::parse_usd_nano(set(st, crate::agents::budget::DEFAULT_KEY, ""));
-    let q_s = match (q5, qw) {
-        (Some(a), Some(b)) => format!("5-hour {a}%, weekly {b}%"),
-        (Some(a), None) => format!("5-hour {a}%"),
-        (None, Some(b)) => format!("weekly {b}%"),
-        (None, None) => "off".into(),
-    };
-    let b_s = bdg.map(crate::agents::budget::format_cap).unwrap_or_else(|| "off".into());
-    let g_note = if q5.is_none() && qw.is_none() && bdg.is_none() {
-        "Quota stop: off · Task budget: off. Set thresholds in Settings > Threads and git to pause unattended runs before draining your plan.".to_string()
-    } else {
-        format!("Quota stop: {q_s} · Default task budget: {b_s}.")
-    };
-    v.push(row("Plan guardrails", &g_note, vec![]));
+    // the exact counts of each provider, split by kind
+    v.push(fold("Token breakdown", &format!("{} tokens", human(total_tok))));
+    v.extend(per.iter().map(|(p, a)| adv(row(if p.is_empty() { "Unknown provider" } else { p }, &line(a), vec![]))));
+    v.push(adv(row("Every provider", &line(&all), vec![])));
     v
 }
 
@@ -1716,6 +1700,132 @@ fn skills_patch(p: serde_json::Map<String, Value>) -> Value {
 
 /// A section's name inside a page: a row of only its label, which the clients draw as a heading.
 fn head(label: &str) -> Value { row(label, "", vec![]) }
+/// A heading that opens a fold of its own under the page (`fold`), its rows after it marked `adv`: `now` is how they are set, said on the shut fold ("" says how many
+/// they are). A client that does not know the mark draws it as a line of its one Advanced fold.
+fn fold(label: &str, now: &str) -> Value { let mut r = adv(row(label, now, vec![])); r["fold"] = json!(true); r }
+/// The preset the viewers' mouse follows, for its shut fold: one name when both kinds have it.
+fn mouse_preset(st: &State) -> &'static str {
+    use crate::mouse::Kind;
+    match (preset_of(st, Kind::Plot), preset_of(st, Kind::Solid)) { (a, b) if a == b => a, ("KiCad", "Legacy") => "KiCad · Legacy", ("Legacy", "KiCad") => "Legacy · KiCad", _ => "Custom" }
+}
+/// One kind of viewer's preset by name, "Custom" once an input of it was changed.
+fn preset_of(st: &State, k: crate::mouse::Kind) -> &'static str {
+    let x = crate::mouse::Scheme::parse(k, set(st, k.key(), ""));
+    if x.custom(k) { "Custom" } else if x.base == crate::mouse::Preset::Kicad { "KiCad" } else { "Legacy" }
+}
+/// A project as a list of rights names it: its title, with its id when another project of the whole list has the same one. Named where the rows are made,
+/// before any client parts them, so the one that may and the one that must ask are told apart wherever each ends up.
+pub fn project_name<'a>(id: &str, title: &str, titles: impl Iterator<Item = &'a str>) -> String {
+    if titles.filter(|t| *t == title).count() > 1 || title.is_empty() { format!("{title} · {id}").trim_start_matches(" · ").to_string() } else { title.to_string() }
+}
+/// A list to choose one project from (a client's searchable list): `opts` are (what choosing sends, its name, `project_name`).
+fn project_pick(id: &str, action: &str, opts: Vec<(String, String)>) -> Value {
+    json!({"id": id, "action": action, "current": "", "currentLabel": "Choose a project…", "placeholder": "Search projects…",
+        "options": opts.iter().map(|(v, t)| json!({"value": v, "label": t})).collect::<Vec<_>>()})
+}
+/// The sandbox's rows as the desktop's page has them: what is in force and the choice stay; what each profile allows and what the machine can enforce are one
+/// fold, and the projects another, where only those with a profile of their own have a row. Choosing another project gives it the hub's profile as its own
+/// (nothing about it changes until a different one is pressed), and Reset takes it back.
+fn sandbox_folded(rows: Vec<Value>) -> Vec<Value> {
+    let now = rows.iter().find_map(|r| r["badge"].as_str()).unwrap_or("").to_string();
+    let (mut main, mut about, mut own, mut rest, mut checks) = (vec![], vec![], vec![], vec![], false);
+    let hub = rows.iter().find(|r| r["label"] == "Profile").and_then(|r| r["buttons"].as_array()).and_then(|b| b.iter().find(|b| b["on"] == true)).and_then(|b| b["value"].as_str()?.split_once('=').map(|(_, v)| v.to_string())).unwrap_or_default();
+    for r in rows {
+        let l = s(&r, "label");
+        if r["project"].is_string() {
+            if r["changed"] == true { own.push(adv(r)) }
+            else if let Some(key) = r["buttons"][0]["value"].as_str() { rest.push((format!("{key}{hub}"), l.to_string())) }
+        } else if l == "Projects" { continue }
+        else if l == "What this machine can enforce" { checks = true; about.push(adv(r)) }
+        else if checks || l.ends_with(" allows") { about.push(adv(r)) }
+        else { main.push(r) }
+    }
+    main.push(fold("What the sandbox allows", &now)); main.extend(about);
+    if !own.is_empty() || !rest.is_empty() {
+        main.push(fold("Sandbox by project", &if own.is_empty() { "All follow the profile above".to_string() } else { format!("{} with their own", own.len()) }));
+        main.extend(own);
+        if !rest.is_empty() { let mut r = adv(row("Give a project its own profile", "", vec![])); r["select"] = project_pick("sandbox-project", "setting", rest); main.push(r); }
+    }
+    main
+}
+/// A page's rows without its per-project "ask or allow" rows (`action` presses), and those rows.
+fn asks_folded(rows: Vec<Value>, action: &str) -> (Vec<Value>, Vec<Value>) {
+    let (asks, rest): (Vec<Value>, Vec<Value>) = rows.into_iter().partition(|r| r["buttons"].as_array().map_or(false, |b| b.iter().any(|b| b["action"] == action)));
+    (rest.into_iter().filter(|r| r["asks"] != true).collect(), asks)
+}
+/// The tool servers' and skills' pages start with a bar of buttons whose title the window leaves out (it was the page's own name): among the other parts of
+/// one page, that title is a heading over it.
+fn titled(rows: Vec<Value>) -> Vec<Value> {
+    let title = rows.first().filter(|r| r["kind"] == "head").map(|r| head(s(r, "label")));
+    title.into_iter().chain(rows).collect()
+}
+/// Which projects' agents may add tool servers and skills with scripts without asking, two lists apart: a row for each project that may, and one to let another.
+/// Nothing is said when the hub serves neither.
+fn server_changes(servers: Vec<Value>, skills: Vec<Value>) -> Vec<Value> {
+    if servers.is_empty() && skills.is_empty() { return vec![] }
+    let allowed = |r: &Value| r["buttons"][1]["on"] == true;
+    let n = servers.iter().chain(&skills).filter(|r| allowed(r)).count();
+    let mut v = vec![fold("Server changes", &if n == 0 { "Ask first".to_string() } else { format!("{n} without asking") })];
+    for (rows, label, note, id, action) in [(servers, "Add tool servers without asking", "A server runs code on this machine.", "mcp-project", "mcp-allow"), (skills, "Add scripted skills without asking", "A script runs code on this machine.", "skill-project", "skill-allow")] {
+        if rows.is_empty() { continue }
+        let (on, off): (Vec<Value>, Vec<Value>) = rows.into_iter().partition(allowed);
+        let mut pick = adv(row(label, note, vec![]));
+        let opts: Vec<(String, String)> = off.iter().filter_map(|r| { let v = r["buttons"][1]["value"].as_str()?; Some((v.to_string(), s(r, "label").to_string())) }).collect();
+        if !opts.is_empty() { pick["select"] = project_pick(id, action, opts); }
+        v.push(pick);
+        v.extend(on.into_iter().map(adv));
+    }
+    v
+}
+/// The skills Backplane comes with, under a fold of their own.
+fn built_in_folded(rows: Vec<Value>) -> Vec<Value> {
+    let Some(at) = rows.iter().position(|r| r["kind"] == "group" && r["label"] == "Built in") else { return rows };
+    let mut rows = rows; let tail = rows.split_off(at + 1); rows.pop();
+    if tail.is_empty() { return rows }
+    rows.push(fold("Built-in skills", "")); rows.extend(tail.into_iter().map(adv)); rows
+}
+/// The CAD programs' rows with their path boxes under a fold: a program's own row says what was found and what a set path did. A program that is not here
+/// and can be installed is one row with that button.
+fn paths_folded(rows: Vec<Value>) -> Vec<Value> {
+    let (mut main, mut paths, mut set_n, mut hint) = (vec![], vec![], 0, String::new());
+    for mut r in rows {
+        if r["fields"][0]["name"].as_str().map_or(false, |n| matches!(n, "kpath" | "fpath" | "scpath" | "tsci")) {
+            if !s(&r["fields"][0], "value").trim().is_empty() { set_n += 1; }
+            let (note, empty) = s(&r, "note").rsplit_once('\n').map_or((s(&r, "note").to_string(), String::new()), |(a, b)| (a.to_string(), b.to_string()));
+            let label = s(&r, "label").to_string();
+            let mut path = adv(row(&format!("{label} path"), &empty, vec![])); path["fields"] = r["fields"].take(); path["buttons"] = r["buttons"].take(); paths.push(path);
+            let mut found = row(&label, &note, vec![]); if note.contains("Nothing runs ") || note.contains("not found at ") || note.contains("not found in that") { found["tone"] = json!("warn"); }
+            hint = label; main.push(found); continue
+        }
+        // Install FreeCAD, right after FreeCAD's row that found none: that row's button
+        let offer = r["buttons"].as_array().map_or(false, |b| b.len() == 1 && s(&b[0], "action").ends_with("-install-ask")) && r["tone"].is_null() && s(&r, "label") == format!("Install {hint}");
+        if let (true, Some(last)) = (offer, main.last_mut().filter(|m| m["tone"].is_null() && s(m, "label") == hint)) { last["note"] = r["note"].take(); last["buttons"] = r["buttons"].take(); continue }
+        main.push(r);
+    }
+    main.push(fold("Custom paths", &format!("{set_n} paths set"))); main.extend(paths); main
+}
+/// The set-up lists of paired machines (net/machinespage.rs `setup_rows`). One list, or one with something under way or wrong, stays where it is; the
+/// others, when there are several, are a fold each at the page's end that says how far it is. Two machines of one name are told apart by their address.
+fn guides_folded(rows: Vec<Value>, d: &Value) -> Vec<Value> {
+    let starts = |r: &Value| r["intro"] == true && s(r, "label").starts_with("Set up ");
+    if rows.iter().filter(|r| starts(r)).count() < 2 { return rows }
+    let (mut out, mut folded, mut it) = (vec![], vec![], rows.into_iter().peekable());
+    while let Some(first) = it.next() {
+        if !starts(&first) { out.push(first); continue }
+        let mut steps = vec![];
+        while let Some(r) = it.next_if(|r| r["step"].is_string() || r["sub"] == true) { steps.push(r); }
+        let idle = steps.iter().all(|r| r["sub"] != true && r["tone"] != "bad") && steps.iter().any(|r| matches!(s(r, "phase"), "checking" | "offline" | "ready"));
+        if !idle { out.push(first); out.extend(steps); continue }
+        let id = steps.iter().flat_map(|r| r["buttons"].as_array().into_iter().flatten()).map(|b| s(b, "value")).find(|v| !v.is_empty()).unwrap_or("").to_string();
+        let linked = || d["linked"].as_array().into_iter().flatten();
+        let me = linked().find(|l| s(l, "id") == id);
+        let twin = me.map_or(false, |m| linked().filter(|l| s(l, "name") == s(m, "name")).count() > 1);
+        let mut sum = format!("{} of {} done", steps.iter().filter(|r| r["step"] == "done").count(), steps.iter().filter(|r| r["step"].is_string()).count());
+        if let (true, Some(m)) = (twin, me) { sum = format!("{} · {sum}", s(m, "url").split("://").last().unwrap_or("")); }
+        folded.push(fold(s(&first, "label"), &sum)); folded.extend(steps.into_iter().map(adv));
+    }
+    out.extend(folded); out
+}
 /// Settings → Devices as the window shows it: the devices page with headings for Web UI, Paired devices and Shared files.
 fn devices_and_web(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     devices_inner(st, session, info, true)
@@ -1728,11 +1838,8 @@ fn adv(mut r: Value) -> Value { r["adv"] = json!(true); r }
 /// phones' replies (`voice.page`, `notify.page`, `machines.page`) alike. Whole parts a page adds under Advanced (the webhook, Developer, the
 /// failover order...) are marked where the page adds them.
 const ADV: &[(&str, &[&str])] = &[
-    ("general", &["Worker grace (minutes)", "Personal grace (minutes)", "Short grace for read conversations", "Largest attachment (MB)"]),
     ("notifications", &["iPhones that hear a push"]),
-    ("agents", &["Bots: infinite context (beta)"]),
-    ("editors", &["KiCad over its API", "Board 3D", "Open designs in"]),
-    ("voice", &["Dictionary", "Learned fixes", "Pebble ring", "How eager", "End of turn: Jev…", "Jev check", "Voice commands", "Send after silence"]),
+    ("voice", &["Dictionary", "Learned fixes", "How eager", "End of turn: Jev…", "Jev check", "Voice commands", "Send after silence"]),
     ("machines", &["Rename a machine", "This machine stays on"]),
 ];
 /// Page `page`'s rows with the ones `ADV` names marked rarely needed (`adv`), and every row so marked after the others, each part in its own
@@ -1746,20 +1853,17 @@ pub fn mark_adv(page: &str, rows: Vec<Value>) -> Vec<Value> {
     let (mut v, last): (Vec<Value>, Vec<Value>) = rows.partition(|r| r["adv"] != true);
     v.extend(last); v
 }
-/// Settings > Mouse and trackpad as a page: the zoom direction and the two presets, and under Advanced each kind's inputs under its own heading. `mouse` keeps its order.
+/// The mouse and trackpad rows: the zoom direction, the side buttons, the trackpad and the two presets, then a fold for each kind's inputs that says
+/// which preset they are. `mouse` keeps its order.
 fn mouse_page(st: &State) -> Vec<Value> {
-    let mut v = vec![]; let mut section: Option<String> = None;
-    for mut r in mouse(st) {
-        let label = s(&r, "label").to_string();
-        if label == "Zoom direction" || label == "Back and forward buttons" || label == "Trackpad natural scroll" { v.push(r); continue }
-        if label == "Board and schematic" || label == "3D and STEP" {
-            let note = s(&r, "note").replace("A preset sets every input below.", "A preset sets every input (each one is under Advanced).");
-            r["note"] = json!(note); section = Some(format!("{label}: each input")); v.push(r); continue
-        }
-        if let Some(h) = section.take() { v.push(adv(head(&h))); }
-        v.push(adv(r));
+    use crate::mouse::Kind;
+    let (mut v, mut each) = (vec![], vec![]);
+    for r in mouse(st) {
+        let kind = match s(&r, "label") { "Board and schematic" => Some(Kind::Plot), "3D and STEP" => Some(Kind::Solid), _ => None };
+        if let Some(k) = kind { each.push(fold(&format!("{}: each input", s(&r, "label")), preset_of(st, k))); v.push(r); }
+        else if each.is_empty() { v.push(r) } else { each.push(adv(r)) }
     }
-    v
+    v.extend(each); v
 }
 /// Settings > Setup after setup's own rows: Import from 0.14, and under Advanced the Developer section.
 fn setup_rest(st: &State, info: &Value) -> Vec<Value> {
@@ -1769,7 +1873,7 @@ fn setup_rest(st: &State, info: &Value) -> Vec<Value> {
 /// What an empty path box on CAD means, on a line of its row's note (the box's hint is kept short enough to fit it).
 fn empty_says(mut rows: Vec<Value>) -> Vec<Value> {
     for r in &mut rows {
-        let what = match r["fields"][0]["name"].as_str() { Some("kpath") => "Empty uses the one on PATH.", Some("fpath" | "scpath") => "Empty looks for it.", _ => continue };
+        let what = match r["fields"][0]["name"].as_str() { Some("kpath" | "tsci") => "Empty uses the one on PATH.", Some("fpath" | "scpath") => "Empty looks for it.", _ => continue };
         let note = s(r, "note"); r["note"] = json!(if note.is_empty() { what.to_string() } else { format!("{note}\n{what}") });
     }
     rows
@@ -1783,14 +1887,12 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
     let rows = match p {
         "general" => {
             let mut r = appearance(st);
-            r.push(head("Browser"));
             r.extend(browser(st, session));
-            r.push(head("Threads"));
             r.extend(threads_core(st));
-            r.push(adv(head("Threads & git")));
+            r.push(fold("Threads & git", ""));
             r.extend(threads_adv(st).into_iter().map(adv));
             r.extend(git(st).into_iter().map(adv));
-            r.push(adv(head("Mouse & trackpad")));
+            r.push(fold("Mouse & trackpad", mouse_preset(st)));
             r.extend(mouse_page(st).into_iter().map(adv));
             r
         }
@@ -1802,7 +1904,9 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
             r.extend(keys(st, session, info));
             r.push(head("Hardware ordering"));
             r.extend(ordering(st));
-            r.push(adv(head("Failover")));
+            let chain = crate::settings::fallback::chain_of(st.settings.get("fallback.chain").map(String::as_str));
+            let on = crate::settings::fallback::chain_on(st.settings.get("fallback.on").map(String::as_str));
+            r.push(fold("Failover", &if on { chain.iter().map(|t| crate::settings::fallback::provider_name(&t.provider).to_string()).collect::<Vec<_>>().join(" · ") } else { "Off".into() }));
             r.extend(fallback(st, info).into_iter().map(adv));
             r
         }
@@ -1817,15 +1921,15 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
         }
         "agents" => {
             let mut a = agents(st, info);
-            a.extend(sandbox(st, session, info));
-            a.push(head("Executive Focus"));
             a.extend(focus_rows(st));
-            a.push(head("Extensions & skills"));
-            a.extend(skills(session, info));
-            a.push(head("Tool servers (MCP)"));
-            a.extend(mcp(session, info));
-            a.push(head("Rules & task board"));
+            a.extend(sandbox_folded(sandbox(st, session, info)));
+            let (sk, sk_ask) = asks_folded(skills(session, info), "skill-allow");
+            let (mc, mc_ask) = asks_folded(mcp(session, info), "mcp-allow");
+            a.extend(titled(built_in_folded(sk)));
+            a.extend(titled(mc));
             a.extend(rules(st, session));
+            a.extend(server_changes(mc_ask, sk_ask));
+            a.push(fold("Titles & commit messages", &crate::settings::fallback::provider_name(match set(st, "text.provider", "claude").trim() { "" => "claude", p => p })));
             a.extend(writing(st, info).into_iter().map(adv));
             a
         }
@@ -1850,14 +1954,14 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
             }
             r
         }
-        "editors" => empty_says(cad(st, session, info)),
+        "editors" => paths_folded(empty_says(cad(st, session, info))),
         "labs" => {
             use crate::agents::mcp::{kicad_code::SETTING, pilot::SUPPORTED};
             let mut r = if SUPPORTED {
-                row("KiCad Code Mode", "Let agents use sandboxed JavaScript to inspect KiCad designs and apply a batch of edits. Start a new thread to use it.",
+                row("KiCad Code Mode", "Agents read and edit KiCad designs in sandboxed JavaScript. Start a new thread to use it.",
                     chips(&["off", "on"], onoff(set(st, SETTING, "off") == "on"), SETTING))
             } else {
-                row("KiCad Code Mode", "Requires a Linux x86-64 or ARM64 hub with sandbox support.", vec![])
+                row("KiCad Code Mode", "Needs a Linux hub with sandbox support.", vec![])
             };
             r["beta"] = json!(true);
             vec![r]
@@ -1867,16 +1971,18 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
             r.extend(about(info));
             r.push(head("Privacy"));
             r.extend(privacy(st, info));
-            r.push(adv(head("Network")));
-            r.extend(net(info).into_iter().map(adv));
-            r.push(adv(head("Setup & migration")));
+            let nets = net(info);
+            r.push(fold("Network", s(&nets[0], "label")));
+            r.extend(nets.into_iter().map(adv));
+            r.push(fold("Setup & migration", ""));
             r.extend(super::onboard::settings_rows(st, session, info, &super::onboard::Client::of(info), &super::onboard::home_dir()).into_iter().map(adv));
             r.extend(setup_rest(st, info).into_iter().map(adv));
             r
         }
         _ => vec![],
     };
-    mark_adv(p, rows)
+    let rows = mark_adv(p, rows);
+    if p == "machines" { guides_folded(rows, &info["machines"]) } else { rows }
 }
 /// Plain words the Settings search also finds a row by, keyed by its label: what it does, or what it was called (`also` on the menu row). A test holds
 /// that every label here is a row of some page, so none goes stale.
@@ -1891,7 +1997,7 @@ const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silenc
     ("Speech to text", "dictation transcribe whisper voice mic microphone audio"), ("Always on", "hands free listen"), ("Send when I'm done", "end of turn auto send"),
     ("KiCad", "path kicad-cli install cad pcb schematic board eda"), ("FreeCAD", "path install mechanical cad 3d step"), ("SolidCraft", "path install step cad 3d mechanical"), ("Mech tab", "mechanical viewer step 3d cad solidcraft freecad"),
     ("Board 3D", "render model cad pcb 3d"), ("Open designs in", "viewer kicad editor cad pcb schematic"), ("Plan before routing", "routing plan approve"),
-    ("Start page", "browser home new tab"), ("Zoom direction", "scroll wheel invert natural"), ("Back and forward buttons", "mouse thumb side button xbutton navigate history previous next"), ("Trackpad natural scroll", "scroll trackpad pan natural invert reverse direction macos"), ("Ordering", "buy it order boards parts purchase"),
+    ("Show tray icon", "system tray menu bar status icon"), ("Start page", "browser home new tab"), ("Zoom direction", "scroll wheel invert natural"), ("Back and forward buttons", "mouse thumb side button xbutton navigate history previous next"), ("Trackpad natural scroll", "scroll trackpad pan natural invert reverse direction macos"), ("Ordering", "buy it order boards parts purchase"),
     ("Price estimates", "buy it quote cost"), ("Add a device", "pair phone qr code link android iphone"), ("Browser access", "web ui https tailscale proxy network remote"),
     ("Pair another computer", "link machine code cloud vm uberbot move agents sign in"), ("Update channel", "updates version stable beta nightly upgrade proxy offline firewall"), ("Pairing link", "network tailscale proxy vpn remote pair"),
     ("Share anonymous usage", "telemetry analytics privacy data"), ("Replay first run", "setup onboarding again"), ("Standing rules", "instructions always")];
@@ -1919,7 +2025,7 @@ fn page_words(st: &State, session: &Value, info: &Value, id: &str) -> (String, S
     // a heading (a label and nothing else: Git, Web UI, Paired devices) is not a setting, and a search does not list it; a page is found by its
     // headings' names through its `aka` (what Devices shows only once browser access is on, or something is paired or shared, too)
     let empty = |r: &Value, k: &str| r[k].as_array().map_or(true, Vec::is_empty);
-    let heading = |r: &Value| r["note"].as_str().unwrap_or("").is_empty() && empty(r, "buttons") && empty(r, "fields") && empty(r, "qr") && r["slider"].is_null();
+    let heading = |r: &Value| r["fold"] == true || r["note"].as_str().unwrap_or("").is_empty() && empty(r, "buttons") && empty(r, "fields") && empty(r, "qr") && r["slider"].is_null();
     let found: Vec<(&str, String)> = rows.iter().filter(|r| !heading(r)).filter_map(|r| Some((r["label"].as_str().filter(|l| !l.is_empty())?, r["note"].as_str().unwrap_or("").replace('\n', " ")))).collect();
     (found.iter().map(|(l, _)| *l).collect::<Vec<_>>().join("\n"), found.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join("\n"), found.iter().map(|(l, _)| also(l)).collect::<Vec<_>>().join("\n"))
 }
@@ -1959,8 +2065,8 @@ pub fn view(st: &State, session: &Value, info: &Value) -> Value {
         PAGES.iter().map(|(id, title)| { let mut r = row(title, "", vec![btn(&format!("{title} ›"), "settings-page", id, false)]); let (words, notes, also) = page_words(st, session, info, id);
             r["words"] = json!(words); r["notes"] = json!(notes); r["also"] = json!(also); r["group"] = json!(group_of(id)); r["aka"] = json!(aka(id)); r }).collect()
     } else {
-        let (header, subtitle) = page_meta(p);
-        let mut back = row(header, subtitle, vec![btn("‹ Settings", "settings-page", "", false)]);
+        let title = PAGES.iter().find(|(id, _)| *id == p).map_or("Settings", |(_, t)| *t);
+        let mut back = row(title, "", vec![btn("‹ Settings", "settings-page", "", false)]);
         back["pageId"] = json!(p);
         let mut r = vec![back];
         let mut rows = rows_of(st, session, info, p);
@@ -2368,7 +2474,7 @@ mod tests {
         let info = json!({"ring.setup": json!({"bot": "b1", "hook": "h1", "url": "https://desk.ts.net:8451/hook/h1", "token": "t0k", "test": 1_790_000_000u64}).to_string(),
             "ring.notes": json!({"q": "", "total": 1, "found": 1, "notes": [{"id": "n1", "said": 1_790_000_000u64, "gesture": "Hold & talk", "words": "Call Jeff", "model": "parakeet-v2", "conf": 91, "state": "sent", "thread": "t9", "play": "https://x/ring/audio/n1?k=c", "heard": 1}]}).to_string()});
         let r = ring(&s, &json!({"drafts": {"@f.ringq": "jeff"}}), &info);
-        assert_eq!(r[1]["note"], "Arrived Mon 21 Sep 14:13. Backplane hears this webhook."); assert_eq!(r[2]["fields"][0]["value"], "jeff"); assert_eq!(r[3]["label"], "Mon 21 Sep 14:13 · Hold & talk");
+        assert_eq!(r[1]["note"], "Arrived Mon 21 Sep 14:13."); assert_eq!(r[2]["fields"][0]["value"], "jeff"); assert_eq!(r[3]["label"], "Mon 21 Sep 14:13 · Hold & talk");
         assert!(!r[0]["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "share-text"), "the window has no share sheet");
         let sent = |a: &str, v: &str, session: Value| { let o = act("h", &session, a, v).unwrap(); o.cmds.iter().map(|c| serde_json::from_str::<Value>(c["text"].as_str().unwrap()).unwrap()).map(|m| (m["m"].as_str().unwrap().to_string(), m["p"].clone())).collect::<Vec<_>>() };
         assert_eq!(sent("ring-op", "hear:n1:openai", json!({})), [("ring.hear".to_string(), json!({"note": "n1", "engine": "openai"}))]);
@@ -2474,16 +2580,15 @@ mod tests {
         assert_eq!(words.lines().count(), also.split('\n').count(), "line for line"); assert_eq!(words.lines().count(), n["notes"].as_str().unwrap().split('\n').count());
         let at = words.lines().position(|l| l == "Quiet hours").expect("Quiet hours on Notifications");
         assert!(also.split('\n').nth(at).unwrap().contains("night"), "{also}");
-        // what the page shows now: Install FreeCAD only while FreeCAD is not found
+        // Install FreeCAD is the button of FreeCAD's own row while it is not found
         let cad = |info: Value| of(&view(&st(&[]), &json!({}), &info), "editors")["words"].as_str().unwrap().to_string();
-        assert!(cad(json!({})).lines().any(|l| l == "Install FreeCAD") || freecad_plan(&st(&[])).is_none());
-        assert!(!cad(json!({"freecad": "FreeCAD 1.1.4 · /usr/bin/freecadcmd"})).lines().any(|l| l == "Install FreeCAD"), "FreeCAD found: not offered, not found");
+        assert!(cad(json!({})).lines().any(|l| l == "FreeCAD") && super::also("FreeCAD").contains("install"), "its install button is on its own row, found by that word");
     }
     #[test] fn cads_path_boxes_have_short_hints_and_their_notes_say_what_empty_means() {
         let r = rows_of(&st(&[]), &json!({}), &json!({}), "editors");
         for (name, hint, empty) in [("kpath", "Path to kicad-cli", "Empty uses the one on PATH."), ("fpath", "Path to freecadcmd", "Empty looks for it."), ("scpath", "SolidCraft's folder", "Empty looks for it.")] {
             let row = r.iter().find(|x| x["fields"][0]["name"] == name).unwrap_or_else(|| panic!("{name}"));
-            assert_eq!(row["fields"][0]["hint"], hint); let note = row["note"].as_str().unwrap(); assert!(note.ends_with(&format!("\n{empty}")), "{name}: {note}");
+            assert_eq!(row["fields"][0]["hint"], hint); let note = row["note"].as_str().unwrap(); assert_eq!(note, empty, "{name}"); assert!(row["adv"] == true, "{name} is under Custom paths");
         }
     }
     #[test] fn a_folded_pages_old_id_opens_the_page_that_holds_it() {
@@ -2510,10 +2615,10 @@ mod tests {
         let info = json!({"web.status": json!({"available": false, "canEnable": true, "command": "/usr/bin/tailscale serve"}).to_string(),
             "devices": {"browserPending": [{"id": "pending", "name": "Firefox", "login": "a@example.com", "code": "123456"}], "devices": [{"id": "d1", "name": "Phone"}]}, "shares": [{"id": "s1", "name": "a.pdf", "path": "/home/user/a.pdf", "expires": 1}]});
         let l: Vec<String> = pg_rows("devices", &[("web.enabled", "1")], json!({}), info).iter().map(|r| r["label"].as_str().unwrap().to_string()).collect();
-        assert_eq!(&l[..10], ["Machines & Pairing", "Add a device", "Web UI", "Browser access", "Set up private HTTPS forwarding", "Firefox", "Paired devices", "Phone", "Shared files", "Shared file · a.pdf"]);
+        assert_eq!(&l[..10], ["Machines", "Add a device", "Web UI", "Browser access", "Set up private HTTPS forwarding", "Firefox", "Paired devices", "Phone", "Shared files", "Shared file · a.pdf"]);
         assert_eq!(l.iter().filter(|x| *x == "Browser access").count(), 1, "one switch, not one on each of two pages");
         let only_shared: Vec<String> = pg_rows("devices", &[], json!({}), json!({"shares": [{"id": "s1", "name": "a.pdf", "path": "/home/user/a.pdf", "expires": 1}]})).iter().map(|r| r["label"].as_str().unwrap().to_string()).collect();
-        assert_eq!(&only_shared[..6], ["Machines & Pairing", "Add a device", "Web UI", "Browser access", "Shared files", "Shared file · a.pdf"], "no empty Paired devices heading");
+        assert_eq!(&only_shared[..6], ["Machines", "Add a device", "Web UI", "Browser access", "Shared files", "Shared file · a.pdf"], "no empty Paired devices heading");
         let menu = view(&st(&[]), &json!({}), &json!({})); let words = menu["rows"].as_array().unwrap().iter().find(|r| r["buttons"][0]["value"] == "machines").unwrap()["words"].as_str().unwrap().to_string();
         let aka = aka("machines");
         for w in ["Web address", "Paired devices", "Shared files"] { assert!(!words.lines().any(|l| l == w) && aka.lines().any(|l| l == w), "the search finds Machines by {w} before it shows it, as a page"); }
@@ -2548,7 +2653,7 @@ mod tests {
         let rows = |client: Value| { let v = view(&st(&[]), &json!({"open": {"settings": true}, "drafts": {"@settings.page": "about"}}), &json!({"client": client})); v["rows"].as_array().unwrap().clone() };
         let r = rows(json!({"kind": "desktop", "browser": "frames", "licenses": "/opt/bp/builds/v0.15.0/licenses"}));
         let n = r.iter().find(|r| r["label"] == "Open-source notices").expect("a notices row");
-        assert!(n["note"].as_str().unwrap().contains("/opt/bp/builds/v0.15.0/licenses"));
+        assert!(n["note"].as_str().unwrap().is_empty(), "the button opens the folder");
         assert_eq!(n["buttons"][0]["action"], "open-licenses"); assert_eq!(n["buttons"][0]["value"], "", "the client opens its own folder, never a path the hub sends");
         // a client without one (a phone, a dev build): only the hub's own folder, named and never opened, and none at all in a test binary
         assert!(rows(json!({"kind": "phone"})).iter().filter(|r| r["label"] == "Open-source notices").all(|r| r["buttons"].as_array().unwrap().is_empty()));
@@ -2557,7 +2662,7 @@ mod tests {
         let sess = json!({"open": {"settings": true}, "drafts": {"@settings.page": "developer"}, "rid": 5});
         let v = view(&st(&[("star.nudge.v1", r#"{"status":"dismissed","ids":["a","b","c","d","e"],"token":"e"}"#)]), &sess, &json!({}));
         // Developer is About's last section now, under Advanced
-        let l = labels(&v); assert_eq!(l[0], "About & System"); assert_eq!(&l[l.len() - 3..], ["Developer", "Replay first run", "Star suggestion"]);
+        let l = labels(&v); assert_eq!(l[0], "About"); assert_eq!(&l[l.len() - 3..], ["Developer", "Replay first run", "Star suggestion"]);
         let r = v["rows"].as_array().unwrap(); let (replay, star) = (&r[r.len() - 2], &r[r.len() - 1]);
         assert!(r[r.len() - 3..].iter().all(|x| x["adv"] == true), "{v}");
         assert_eq!(replay["buttons"][0]["action"], "ob-replay"); assert_eq!(star["note"], "Dismissed"); assert_eq!(star["buttons"][0]["action"], "dev-star");
@@ -2575,7 +2680,7 @@ mod tests {
         assert_eq!(by("Pairing link · open")["buttons"][0]["action"], "device-uninvite");
         assert!(r.iter().all(|x| x["label"] != "Pairing link · used · Phone"), "a used link whose device was revoked is history, not listed");
         assert_eq!(by("Browser access")["buttons"][0]["value"], "1", "browser access starts off");
-        assert_eq!(&r.iter().map(|x| x["label"].as_str().unwrap()).collect::<Vec<_>>()[..7], ["Machines & Pairing", "Add a device", "Web UI", "Browser access", "Paired devices", "Phone", "Pairing link · open"], "a machine invite is Bots' and is not listed");
+        assert_eq!(&r.iter().map(|x| x["label"].as_str().unwrap()).collect::<Vec<_>>()[..7], ["Machines", "Add a device", "Web UI", "Browser access", "Paired devices", "Phone", "Pairing link · open"], "a machine invite is Bots' and is not listed");
     }
     #[test] fn a_device_link_that_names_only_this_computer_says_so() {
         let inv = |local: bool| json!({"link": "http://127.0.0.1:3797/pair#invite=x", "code": "ABCD2345", "expiresAt": FAR, "routes": [if local { "http://127.0.0.1:3797" } else { "http://100.64.1.2:3797" }], "localOnly": local}).to_string();
@@ -2815,7 +2920,7 @@ mod tests {
         assert!(labels.contains(&"1. Claude opus") && labels.contains(&"2. Codex gpt-6"), "{labels:?}");
         let second = r.iter().find(|x| x["label"] == "2. Codex gpt-6").unwrap();
         assert_eq!(second["buttons"][0]["value"], "fallback.chain=codex/gpt-6,claude/opus", "Move up");
-        assert_eq!(second["buttons"][2]["value"], "fallback.chain=claude/opus", "Remove");
+        assert_eq!(second["buttons"][1]["value"], "fallback.chain=claude/opus", "Remove: the last one has no Move down");
         let enabled = r.iter().find(|x| x["label"] == "Failover order").unwrap(); assert_eq!(enabled["buttons"][0]["on"], true);
         assert_eq!(r.iter().find(|x| x["label"] == "Default order").unwrap()["buttons"][0]["value"], "fallback.chain=claude,codex,antigravity,grok");
         // nothing set: on, in the default order, each provider on its default model
@@ -2825,9 +2930,58 @@ mod tests {
         assert_eq!(r.iter().find(|x| x["label"] == "Failover order").unwrap()["buttons"][0]["on"], true, "on until turned off");
         assert_eq!(r.iter().find(|x| x["label"] == "2. Codex").unwrap()["buttons"][0]["value"], "fallback.chain=codex,claude,antigravity,grok");
     }
+    #[test] fn several_idle_set_up_lists_fold_and_one_under_way_stays() {
+        let guide = |id: &str, name: &str, phase: &str| { let mut a = row(&format!("Set up {name}"), "x", vec![]); a["intro"] = json!(true);
+            let mut b = row("1. Paired", "", vec![]); b["step"] = json!("done"); let mut c = row("3. Move", "", vec![btn("Not now", "machine-steps-hide", id, false)]); c["step"] = json!("todo"); c["phase"] = json!(phase); vec![a, b, c] };
+        let d = json!({"linked": [{"id": "p1", "name": "hub", "url": "http://127.0.0.1:1"}, {"id": "p2", "name": "hub", "url": "http://127.0.0.1:2"}, {"id": "p3", "name": "mac", "url": "http://m"}]});
+        let one = guide("p1", "hub", "checking"); assert_eq!(guides_folded(one.clone(), &d), one, "a machine just paired shows its list");
+        let all: Vec<Value> = [guide("p1", "hub", "checking"), guide("p2", "hub", "offline"), guide("p3", "mac", "moving"), vec![head("Your machines")]].concat();
+        let r = guides_folded(all.clone(), &d);
+        assert_eq!(r[..4], all[6..], "the one that moves stays, and what follows it");
+        let f: Vec<_> = r.iter().filter(|x| x["fold"] == true).map(|x| (s(x, "label"), s(x, "note"))).collect();
+        assert_eq!(f, [("Set up hub", "127.0.0.1:1 · 1 of 2 done"), ("Set up hub", "127.0.0.1:2 · 1 of 2 done")], "two machines of one name are two folds");
+        assert!(r[4..].iter().all(|x| x["adv"] == true) && r.iter().filter(|x| s(&x["buttons"][0], "action") == "machine-steps-hide").count() == 3, "every step keeps its buttons");
+    }
+    #[test] fn a_used_link_is_left_out_only_when_its_own_device_is_listed() {
+        let r = devices_inner(&st(&[]), &json!({"drafts": {}}), &json!({"devices": {"devices": [{"id": "d1", "name": "Phone"}], "invitations": [
+            {"id": "i1", "state": "used", "device": "d1", "deviceName": "Phone"}, {"id": "i2", "state": "used", "device": "d9", "deviceName": "Phone"}, {"id": "i3", "state": "used", "deviceName": "Phone"}, {"id": "i4", "state": "open"}]}}), true);
+        let ids: Vec<&str> = r.iter().filter(|x| s(&x["buttons"][0], "action") == "device-uninvite").map(|x| s(&x["buttons"][0], "value")).collect();
+        assert_eq!(ids, ["i2", "i3", "i4"], "matched by id, never by name");
+    }
+    #[test] fn devices_of_one_name_say_when_each_was_last_here() {
+        let r = devices_inner(&st(&[]), &json!({"drafts": {}}), &json!({"devices": {"devices": [{"id": "a", "name": "Phone", "lastSeen": 1797900000000u64}, {"id": "b", "name": "Phone", "lastSeen": 1797000000000u64},
+            {"id": "c", "name": "Tablet", "lastSeen": 1797900000000u64}, {"id": "d", "name": "Tablet", "lastSeen": 1, "revoked": true}]}}), true);
+        let n: Vec<&str> = r.iter().filter(|x| s(&x["buttons"][0], "action") == "device-revoke").map(|x| s(x, "note")).collect();
+        assert_eq!(n, ["Last seen 2026-12-22", "Last seen 2026-12-11", ""]);
+        let r = devices_inner(&st(&[]), &json!({"drafts": {}}), &json!({"devices": {"devices": [{"id": "5a6e95c437", "name": "Phone", "lastSeen": 1797900000000u64}, {"id": "d704149be4", "name": "Phone", "lastSeen": 1797900001000u64}]}}), true);
+        let n: Vec<&str> = r.iter().filter(|x| s(&x["buttons"][0], "action") == "device-revoke").map(|x| s(x, "note")).collect();
+        assert_eq!(n, ["Last seen 2026-12-22 · 5a6e95", "Last seen 2026-12-22 · d70414"], "one day: the ids too");
+    }
+    #[test] fn two_projects_of_one_title_are_told_apart_on_both_sides_of_each_list() {
+        let projects = json!([["p1", "Demo"], ["p2", "Demo"], ["p3", "Kiln"]]);
+        let page = |allow: Value| { let i = json!({"projects": projects, "allow": allow, "servers": [], "skills": []}).to_string(); page_rows(&st(&[]), "agents", json!({"mcp": i, "skills": i})) };
+        for action in ["mcp-allow", "skill-allow"] {
+            let named = |allow: Value| { let r = page(allow);
+                let rows: Vec<(String, String)> = r.iter().filter(|x| x["buttons"][1]["action"] == action).map(|x| (s(x, "label").to_string(), s(&x["buttons"][1], "value").to_string())).collect();
+                let opts: Vec<(String, String)> = r.iter().filter(|x| x["select"]["action"] == action).flat_map(|x| x["select"]["options"].as_array().unwrap().clone()).map(|o| (s(&o, "label").to_string(), s(&o, "value").to_string())).collect();
+                (rows, opts) };
+            let own = |a: &str, b: &str| (a.to_string(), format!("{b}=allow"));
+            assert_eq!(named(json!(["p1"])), (vec![own("Demo · p1", "p1")], vec![own("Demo · p2", "p2"), own("Kiln", "p3")]), "{action}: one may, the other asks");
+            assert_eq!(named(json!(["p1", "p2"])), (vec![own("Demo · p1", "p1"), own("Demo · p2", "p2")], vec![own("Kiln", "p3")]), "{action}: both may");
+            assert_eq!(named(json!([])).1.len(), 3, "{action}: both ask");
+        }
+        // the sandbox: one with a profile of its own, one that follows the hub's; then both with their own
+        let of = |kv: &[(&str, &str)]| { let s0 = st(kv); let get = |k: &str| set(&s0, k, "").to_string(); let ps = [("p1", "Demo"), ("p2", "Demo"), ("p3", "Kiln")].map(|(a, b)| (a.to_string(), b.to_string()));
+            let r = sandbox_folded(crate::agents::sandbox::view::rows(&get, &crate::agents::sandbox::view::Page { caps: None, projects: &ps, home: std::path::Path::new("/h"), draft: &|_| String::new() }));
+            let own: Vec<String> = r.iter().filter(|x| x["project"].is_string()).map(|x| format!("{}={}", s(x, "label"), s(x, "project"))).collect();
+            let opts: Vec<String> = r.iter().filter(|x| x["select"]["id"] == "sandbox-project").flat_map(|x| x["select"]["options"].as_array().unwrap().clone()).map(|o| s(&o, "label").to_string()).collect(); (own, opts) };
+        let both = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(of(&[("sandbox.project.p1.profile", "strict")]), (both(&["Demo · p1=p1"]), both(&["Demo · p2", "Kiln"])));
+        assert_eq!(of(&[("sandbox.project.p1.profile", "strict"), ("sandbox.project.p2.profile", "off")]), (both(&["Demo · p1=p1", "Demo · p2=p2"]), both(&["Kiln"])));
+    }
     #[test] fn cad_keeps_the_typed_path_and_sets_it_on_a_press() {
         let r = pg_rows("cad", &[], json!({}), json!({"kicad.cli": "/usr/bin/kicad-cli", "kicad.version": "10.0.7"}));
-        assert!(r[1]["note"].as_str().unwrap().contains("10.0.7")); assert_eq!(r[1]["fields"][0]["name"], "kpath");
+        assert!(s(by(&r, "KiCad"), "note").contains("10.0.7")); assert_eq!(by(&r, "KiCad path")["fields"][0]["name"], "kpath");
         let s = json!({"rid": 3, "drafts": {"@f.kpath": " /opt/kicad/bin "}}); let o = act("h", &s, "kicad-path", "").unwrap();
         assert!(o.cmds[0]["text"].as_str().unwrap().contains(r#""key":"kicad.path","value":"/opt/kicad/bin""#));
     }
@@ -2978,7 +3132,7 @@ mod tests {
     }
     #[test] fn cad_sets_the_freecad_path_on_a_press() {
         let r = pg_rows("cad", &[], json!({}), json!({"kicad.cli": "/usr/bin/kicad-cli"}));
-        assert_eq!(r[2]["fields"][0]["name"], "fpath"); assert_eq!(r[2]["buttons"][0]["action"], "freecad-path");
+        let f = by(&r, "FreeCAD path"); assert_eq!(f["fields"][0]["name"], "fpath"); assert_eq!(f["buttons"][0]["action"], "freecad-path");
         let s = json!({"rid": 3, "drafts": {"@f.fpath": " /opt/fc/bin/freecadcmd "}}); let o = act("h", &s, "freecad-path", "").unwrap();
         assert!(o.cmds[0]["text"].as_str().unwrap().contains(r#""key":"freecad.path","value":"/opt/fc/bin/freecadcmd""#));
     }
@@ -2988,14 +3142,27 @@ mod tests {
         let v = view(&s, &json!({"drafts": {"@settings.page": "usage"}}), &json!({}));
         let rows = v["rows"].as_array().unwrap();
         let note = |l: &str| rows.iter().find(|r| r["label"] == l).unwrap()["note"].as_str().unwrap().to_string();
-        assert_eq!(note("claude"), "3 turns · input 110 · cache read 50 · cache write 0 · output 35 · $2.00");
-        assert!(note("codex").starts_with("3 turns") && note("codex").ends_with("cost not reported"));
-        assert!(note("All threads").starts_with("6 turns · input 111"), "{}", note("All threads"));
-        assert!(note("Top threads by spend").starts_with("a [m] (90%): 2 turns · 180 tok · $2.00"), "{}", note("Top threads by spend"));
-        assert!(note("By model").contains("m (100%): 6 turns"), "{}", note("By model"));
-        assert!(note("Plan guardrails").contains("Quota stop: off"), "{}", note("Plan guardrails"));
+        let split = |l: &str| rows.iter().find(|r| r["label"] == l && r["adv"] == true).unwrap()["note"].as_str().unwrap().to_string();
+        assert_eq!(split("claude"), "3 turns · input 110 · cache read 50 · cache write 0 · output 35 · $2.00");
+        assert!(split("codex").starts_with("3 turns") && split("codex").ends_with("cost not reported"));
+        assert!(split("Every provider").starts_with("6 turns · input 111"), "{}", split("Every provider"));
+        assert_eq!(note("All threads"), "6 turns · 199 tokens · $2.00");
+        assert_eq!(note("a"), "m · 2 turns · 180 · $2.00"); assert!(rows.iter().find(|r| r["label"] == "a").unwrap()["meter"].as_f64().unwrap() == 1.0, "the bars are against the longest");
+        assert_eq!(note("m"), "6 turns · 199 · $2.00");
+        assert_eq!(rows.iter().filter(|r| r["label"] == "Plan guardrails").count(), 1, "the guardrails are said once, by their own row on Accounts");
         assert_eq!(note_of_empty(), "No turns counted yet.");
     }
+    #[test] fn the_spend_bars_follow_the_money_not_the_tokens() {
+        // "few" spends 4 dollars on 100 tokens, "many" 1 dollar on 9,000, "quiet" does not report its cost
+        let mut s = st(&[("tok.t.few", "1/100/0/0/0/0/4000000000/1/1"), ("tok.t.many", "1/9000/0/0/0/0/1000000000/1/1"), ("tok.t.quiet", "1/50000/0/0/0/0/0/0/1")]);
+        for (id, m) in [("few", "m1"), ("many", "m2"), ("quiet", "m3")] { s.apply(&json!({"$":"ThreadCreated","id":id,"project":"p","title":id,"at":1,"env":"local","branch":"","worktree":"","provider":"claude","model":m})); }
+        let v = page_rows(&s, "accounts", json!({}));
+        let of = |l: &str| v.iter().find(|r| r["label"] == l).unwrap_or_else(|| panic!("{l}"));
+        assert_eq!((of("few")["meter"].as_f64(), of("many")["meter"].as_f64()), (Some(1.0), Some(0.25)));
+        assert!(of("quiet")["meter"].is_null() && s_(of("quiet")).contains("cost not reported"), "no bar where the cost is not known: {}", of("quiet"));
+        let at = |l: &str| v.iter().position(|r| r["label"] == l).unwrap(); assert!(at("few") < at("many"));
+    }
+    fn s_(r: &Value) -> &str { s(r, "note") }
     #[test] fn usage_insights_reflect_active_quota_and_budget_guardrails_and_effort_tags() {
         let mut s = st(&[
             ("tok.t.a", "10/50000/100000/0/10000/0/5000000000/10/10"),
@@ -3008,9 +3175,9 @@ mod tests {
         let v = view(&s, &json!({"drafts": {"@settings.page": "usage"}}), &json!({}));
         let rows = v["rows"].as_array().unwrap();
         let note = |l: &str| rows.iter().find(|r| r["label"] == l).unwrap()["note"].as_str().unwrap().to_string();
-        assert!(note("Top threads by spend").contains("DDR3 routing [Opus 5.5/xhigh/Fast] (100%)"), "{}", note("Top threads by spend"));
-        assert!(note("By model").contains("Opus 5.5 (100%): 10 turns · 160k tok · $5.00"), "{}", note("By model"));
-        assert_eq!(note("Plan guardrails"), "Quota stop: 5-hour 80% · Default task budget: $5 · Subagent effort: inherit.");
+        assert!(note("DDR3 routing").starts_with("Opus 5.5/xhigh/Fast · 10 turns"), "{}", note("DDR3 routing"));
+        assert_eq!(note("Opus 5.5"), "10 turns · 160k · $5.00");
+        assert_eq!(by(&page_rows(&s, "accounts", json!({})), "Plan guardrails")["note"], "Quota stop: 5-hour 80% · Default task budget: $5 · Subagent effort: inherit.");
     }
     #[test] fn plan_guardrail_presets_set_all_four_keys_and_light_active_chip() {
         let sent = |o: &Out| -> Vec<(String, String)> {
@@ -3070,7 +3237,7 @@ mod tests {
         assert_eq!(v["rows"][0]["buttons"][0]["value"], ""); assert_eq!(v["rows"][0]["buttons"][0]["action"], "settings-page");
         let grace = v["rows"].as_array().unwrap().iter().find(|r| r["label"] == "Worker grace (minutes)").unwrap();
         let on: Vec<&str> = grace["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["label"].as_str().unwrap()).collect();
-        assert_eq!(on, ["30"]); assert!(grace["note"].as_str().unwrap().contains("30 idle minutes"));
+        assert_eq!(on, ["30"]); assert_eq!(grace["note"], "Idle workers settle. 0 is never.", "the lit chip says the number");
         let restart = v["rows"].as_array().unwrap().iter().find(|r| r["label"] == "Continue after a restart").unwrap();
         assert_eq!(restart["buttons"][1]["on"], true, "off is lit");
         let env = v["rows"].as_array().unwrap().iter().find(|r| r["label"] == "New threads work in").unwrap();
@@ -3140,12 +3307,17 @@ mod tests {
         let notes = |page: &str| v["rows"].as_array().unwrap().iter().find(|r| r["buttons"][0]["value"] == page).unwrap()["notes"].as_str().unwrap().to_string();
         for (id, _) in PAGES { assert_eq!(words(id).split('\n').count(), notes(id).split('\n').count(), "{id}: a note for each label, on its line"); }
         let at = words("general").lines().position(|l| l == "Group projects").unwrap();
-        assert!(notes("general").split('\n').nth(at).unwrap().contains("git owner"));
+        assert!(v["rows"].as_array().unwrap().iter().find(|r| r["buttons"][0]["value"] == "general").unwrap()["also"].as_str().unwrap().split('\n').nth(at).unwrap().contains("owner"), "found by what its cut note said");
         for (id, head) in [("machines", "Web UI"), ("voice", "Ring"), ("about", "Import from 0.14"), ("general", "Git")] {
             assert!(!words(id).lines().any(|l| l == head) && aka(id).lines().any(|l| l == head), "a folded page is found by its old name, as a page, not as a setting: {id}");
         }
         let heading = |r: &Value| s(r, "note").is_empty() && r["buttons"].as_array().map_or(true, Vec::is_empty) && r["fields"].as_array().map_or(true, Vec::is_empty);
         for (id, _) in PAGES { for r in rows_of(&st(&[]), &json!({}), &json!({}), id).iter().filter(|r| heading(r) && !s(r, "label").is_empty()) { assert!(!words(id).lines().any(|l| l == s(r, "label")), "{id}: {}", s(r, "label")); } }
+    }
+    #[test] fn the_tool_servers_have_a_heading_of_their_own_only_when_there_is_a_page_of_them() {
+        let n = |info: Value| page_rows(&st(&[]), "agents", info).iter().filter(|r| r["label"] == "MCP servers").map(|r| s(r, "kind").to_string()).collect::<Vec<_>>();
+        assert_eq!(n(json!({"mcp": "{\"servers\":[]}"})), ["", "head"], "a heading, then the bar of buttons");
+        assert_eq!(n(json!({})).len(), 1, "a hub that serves none says so in one row");
     }
     #[test] fn ordering_hides_its_estimates_when_off() {
         let on = page_rows(&st(&[]), "ordering", json!({})); assert_eq!(by(&on, "Price estimates")["buttons"][0]["on"], true);
@@ -3159,7 +3331,7 @@ mod tests {
     }
     #[test] fn network_says_what_the_hub_reports_about_tailscale() {
         // Network is a section of About and updates now (the old id opens it): its rows after the heading, the Tailscale row first
-        let net_at = |r: &[Value]| r.iter().position(|x| x["label"] == "Network" && x["note"] == "").expect("the Network heading") + 1;
+        let net_at = |r: &[Value]| r.iter().position(|x| x["label"] == "Network" && x["fold"] == true).expect("the Network fold") + 1;
         let r = page_rows(&st(&[]), "network", json!({"tailscale": "off", "listen": "127.0.0.1:3787", "update": "package"})); let n = net_at(&r[..]);
         assert_eq!(r[n]["label"], "Tailscale: off"); assert_eq!(r[n]["note"], "Listening on 127.0.0.1:3787 only: started with --no-tailscale.");
         assert_eq!(r[n + 1]["note"], PAIR_ELSEWHERE); assert_eq!((r[n + 1]["buttons"][0]["action"].as_str(), r[n + 1]["buttons"][0]["value"].as_str()), (Some("settings-page"), Some("devices")), "it opens Devices");
@@ -3169,7 +3341,8 @@ mod tests {
     }
     #[test] fn the_zone_says_where_it_comes_from_and_a_bad_name_is_not_sent() {
         let r = page_rows(&st(&[("tz.machine", "Europe/Helsinki")]), "timezone", json!({}));
-        assert_eq!(by(&r, "Time zone")["note"], "Europe/Helsinki · this machine\nAutomatic: following this machine's time zone", "on Notifications now: the old id opens it");
+        assert_eq!(by(&r, "Time zone")["note"], "Automatic: following this machine's time zone", "on Notifications now: the old id opens it");
+        assert!(s(&by(&r, "Time zone")["select"], "currentLabel").starts_with("Europe/Helsinki ("), "the control itself names the zone and its offset");
         assert!(r.iter().all(|x| x["label"] != "Automatic"), "automatic: said in the zone's note, no row of its own with nothing to press");
         let set_by_hand = page_rows(&st(&[("tz.machine", "Europe/Helsinki"), ("person.tz", "Asia/Tokyo")]), "notifications", json!({}));
         assert_eq!(by(&set_by_hand, "Automatic")["buttons"][0]["action"], "tz-auto", "set by hand: a row goes back to automatic");
@@ -3252,11 +3425,11 @@ mod tests {
         let r = page_rows(&st(&[("agent.model", "opus")]), "agents", info);
         let m = r[3]["buttons"].as_array().unwrap().iter().map(|b| (b["label"].as_str().unwrap().to_string(), b["on"].as_bool().unwrap())).collect::<Vec<_>>();
         assert_eq!(m, [("default".to_string(), false), ("fable".to_string(), false), ("opus".to_string(), true)]);
-        assert_eq!(r[3]["note"], "opus: Opus 5.5"); assert_eq!(r[2]["buttons"][0]["on"], true, "claude is the default provider");
+        assert_eq!(r[3]["note"], "Opus 5.5"); assert_eq!(r[2]["buttons"][0]["on"], true, "claude is the default provider");
         let r = page_rows(&st(&[("agent.provider", "codex")]), "agents", json!({}));
         assert_eq!(r[2]["note"], "codex is not installed");
         let r = page_rows(&st(&[("agent.provider", "codex"), ("agent.model", "opus")]), "agents", json!({}));
-        assert!(r[3]["note"].as_str().unwrap().starts_with("default:"), "mismatched agent.model sanitized on display: {}", r[3]);
+        assert_eq!(r[3]["select"]["currentLabel"], "default", "mismatched agent.model sanitized on display: {}", r[3]);
         assert!(!r[3]["buttons"].as_array().unwrap().iter().any(|b| b["label"] == "opus"), "no bogus opus chip under codex");
     }
     #[test] fn settings_model_pickers_do_not_truncate_large_catalogs_and_expose_searchable_select() {
@@ -3381,7 +3554,7 @@ mod tests {
         let at = reply.iter().position(|x| x["adv"] == true).expect("rows under Advanced");
         assert!(reply[at..].iter().all(|x| x["adv"] == true), "{:?}", labels(&reply));
         let adv = labels(&reply[at..]);
-        assert_eq!(adv, ["Dictionary", "Learned fixes", "Pebble ring", "How eager", "End of turn: Jev (TypeSafe)", "Voice commands", "Send after silence"]);
+        assert_eq!(adv, ["Dictionary", "Learned fixes", "How eager", "End of turn: Jev (TypeSafe)", "Voice commands", "Send after silence"]);
         assert_eq!(labels(&reply[..at]), labels(&plain).into_iter().filter(|l| !adv.contains(l)).collect::<Vec<_>>(), "every other row keeps its order");
         assert_eq!(labels(&reply[..2]), ["Speech to text", "Local model"]);
         // the desktop's Voice page folds the same rows (after its Ring part)
@@ -3423,8 +3596,8 @@ mod tests {
             let rows = notifications(&st(&[("notify.quiet", saved)]), &s2, &json!({}));
             s(rows.iter().find(|r| r["label"] == "Quiet from and until").unwrap(), "note").to_string()
         };
-        assert_eq!(note("", "23:00"), "24-hour HH:MM.", "only From edited: saved");
-        assert_eq!(note("23:00-07:00", "23:00"), "24-hour HH:MM.", "and once the hub has it");
+        assert_eq!(note("", "23:00"), "", "only From edited: saved");
+        assert_eq!(note("23:00-07:00", "23:00"), "", "and once the hub has it");
         assert_eq!(note("", "25:00"), "Use 24-hour HH:MM (start and end must differ).");
         assert_eq!(note("", "07:00"), "Use 24-hour HH:MM (start and end must differ).", "the same as the saved Until");
     }
@@ -3485,7 +3658,7 @@ mod tests {
         let th = by(&page_rows(&st(&[("ui.theme", "light")]), "appearance", json!({})), "Hub default theme").clone();
         assert_eq!(words(&th), ["Dark", "Light"]); assert_eq!((th["buttons"][1]["value"].as_str(), th["buttons"][1]["on"].as_bool()), (Some("ui.theme=light"), Some(true)));
         // the paragraphs that open a group are said to be so, and stay rows
-        assert_eq!(n[1]["intro"], true); assert_eq!(by(&a, "Provider and model for new threads")["intro"], true); assert!(by(&n, "Phones")["intro"].is_null());
+        assert_eq!(by(&a, "Standing rules")["intro"], true); assert!(by(&n, "Phones")["intro"].is_null());
     }
     #[test] fn the_last_failover_row_says_why_it_cannot_be_added() {
         let info = json!({"models": r#"{"claude":["opus"],"codex":["gpt-6"]}"#});
@@ -3592,7 +3765,7 @@ mod tests {
 
     #[test] fn appearance_includes_show_tray_icon_toggle_default_on() {
         let mut st = State::default();
-        let rows = appearance(&st);
+        let rows = threads_core(&st);
         let tray = rows.iter().find(|r| r["label"] == "Show tray icon").expect("Show tray icon row");
         assert_eq!(tray["buttons"][0]["value"], "tray.enabled=on");
         assert_eq!(tray["buttons"][0]["on"], true);
@@ -3600,7 +3773,7 @@ mod tests {
         assert_eq!(tray["buttons"][1]["on"], false);
 
         st.settings.insert("tray.enabled".into(), "off".into());
-        let rows2 = appearance(&st);
+        let rows2 = threads_core(&st);
         let tray2 = rows2.iter().find(|r| r["label"] == "Show tray icon").expect("Show tray icon row");
         assert_eq!(tray2["buttons"][0]["on"], false);
         assert_eq!(tray2["buttons"][1]["on"], true);
@@ -3717,43 +3890,31 @@ mod tests {
             if per.is_empty() { return vec![row("Tokens and cost", "No turns counted yet.", vec![])] }
             let mut all = [0u64; 7]; for a in per.values() { for i in 0..7 { all[i] += a[i]; } }
             let total_tok = all[1] + all[2] + all[3] + all[4];
-            let mut v: Vec<Value> = per.iter().map(|(p, a)| row(if p.is_empty() { "Unknown provider" } else { p }, &line(a), vec![])).collect();
-            v.push(row("All threads", &line(&all), vec![]));
-            if today_tot[0] > 0 {
-                let c = if today_tot[3] == 0 { "cost not reported".to_string() } else { money(today_tot[2]) };
-                v.push(row("Today", &format!("{} turn{} · {} tokens · {c}", num(today_tot[0]), if today_tot[0] == 1 { "" } else { "s" }, human(today_tot[1])), vec![]));
-            }
+            let turns = |n: u64| format!("{} turn{}", num(n), if n == 1 { "" } else { "s" });
+            let cost = |c: u64, ct: u64| if ct == 0 { "cost not reported".to_string() } else { money(c) };
+            let share = |l: &str, note: String, c: u64, ct: u64, most: u64| { let mut r = row(l, &note, vec![]); if ct > 0 && most > 0 { r["meter"] = json!(c as f64 / most as f64); } r };
+            let mut v: Vec<Value> = vec![];
+            if today_tot[0] > 0 { v.push(row("Today", &format!("{} · {} tokens · {}", turns(today_tot[0]), human(today_tot[1]), cost(today_tot[2], today_tot[3])), vec![])); }
+            v.push(row("All threads", &format!("{} · {} tokens · {}", turns(all[0]), human(total_tok), cost(all[5], all[6])), vec![]));
             if !by_model.is_empty() {
                 let mut ms: Vec<(String, u64, u64, u64, u64)> = by_model.into_iter().map(|(m, (tr, tk, c, ct))| (m, tr, tk, c, ct)).collect();
                 ms.sort_by(|a, b| b.3.cmp(&a.3).then(b.2.cmp(&a.2)).then(a.0.cmp(&b.0)));
-                let summary: Vec<String> = ms.into_iter().take(5).map(|(m, tr, tk, c, ct)| {
-                    let pct = if total_tok > 0 { format!(" ({}%)", tk * 100 / total_tok) } else { String::new() };
-                    let cs = if ct == 0 { String::new() } else { format!(" · {}", money(c)) };
-                    format!("{m}{pct}: {} turn{} · {} tok{cs}", num(tr), if tr == 1 { "" } else { "s" }, human(tk))
-                }).collect();
-                v.push(row("By model", &summary.join(" | "), vec![]));
+                v.push(head("By model"));
+                let most = ms.iter().take(5).filter(|m| m.4 > 0).map(|m| m.3).max().unwrap_or(0);
+                for (m, tr, tk, c, ct) in ms.into_iter().take(5) { v.push(share(&m, format!("{} · {} · {}", turns(tr), human(tk), cost(c, ct)), c, ct, most)); }
             }
             if !threads_rank.is_empty() {
                 threads_rank.sort_by(|a, b| b.4.cmp(&a.4).then(b.3.cmp(&a.3)).then(a.0.cmp(&b.0)));
-                let top: Vec<String> = threads_rank.into_iter().take(5).map(|(title, meta, tr, tk, c, ct)| {
-                    let pct = if total_tok > 0 { format!(" ({}%)", tk * 100 / total_tok) } else { String::new() };
-                    let m = if meta.is_empty() { String::new() } else { format!(" [{meta}]") };
-                    let cs = if ct == 0 { String::new() } else { format!(" · {}", money(c)) };
-                    format!("{title}{m}{pct}: {} turn{} · {} tok{cs}", num(tr), if tr == 1 { "" } else { "s" }, human(tk))
-                }).collect();
-                v.push(row("Top threads by spend", &top.join(" | "), vec![]));
+                v.push(head("Top threads by spend"));
+                let most = threads_rank.iter().take(5).filter(|t| t.5 > 0).map(|t| t.4).max().unwrap_or(0);
+                for (title, meta, tr, tk, c, ct) in threads_rank.into_iter().take(5) {
+                    let m = if meta.is_empty() { String::new() } else { format!("{meta} · ") };
+                    v.push(share(&title, format!("{m}{} · {} · {}", turns(tr), human(tk), cost(c, ct)), c, ct, most));
+                }
             }
-            let q5 = crate::agents::quota::parse_pct(set(st, crate::agents::quota::FIVE_HOUR_KEY, "")).ok().flatten();
-            let qw = crate::agents::quota::parse_pct(set(st, crate::agents::quota::WEEKLY_KEY, "")).ok().flatten();
-            let bdg = crate::agents::budget::parse_usd_nano(set(st, crate::agents::budget::DEFAULT_KEY, ""));
-            let q_s = match (q5, qw) { (Some(a), Some(b)) => format!("5-hour {a}%, weekly {b}%"), (Some(a), None) => format!("5-hour {a}%"), (None, Some(b)) => format!("weekly {b}%"), (None, None) => "off".into() };
-            let b_s = bdg.map(crate::agents::budget::format_cap).unwrap_or_else(|| "off".into());
-            let g_note = if q5.is_none() && qw.is_none() && bdg.is_none() {
-                "Quota stop: off · Task budget: off. Set thresholds in Settings > Threads and git to pause unattended runs before draining your plan.".to_string()
-            } else {
-                format!("Quota stop: {q_s} · Default task budget: {b_s}.")
-            };
-            v.push(row("Plan guardrails", &g_note, vec![]));
+            v.push(fold("Token breakdown", &format!("{} tokens", human(total_tok))));
+            for (p, a) in &per { v.push(adv(row(if p.is_empty() { "Unknown provider" } else { p }, &line(a), vec![]))); }
+            v.push(adv(row("Every provider", &line(&all), vec![])));
             v
         };
 

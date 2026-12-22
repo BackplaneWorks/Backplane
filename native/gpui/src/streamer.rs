@@ -702,9 +702,9 @@ pub mod detect {
     /// What auto-detect can see on this platform, as Settings says it.
     pub fn what_auto_sees() -> &'static str {
         /* i18n-ok: drawn through trs by row_el */
-        if cfg!(target_os = "linux") { "Linux: a screen shared through the desktop's portal (PipeWire screen cast: GNOME, KDE, wlroots) is seen. A capture that reads X11 directly (OBS's Screen Capture (XSHM), ffmpeg x11grab) is not: turn on the recording-app check below, or switch it on by hand." } // i18n-ok: drawn through trs by row_el
-        else if cfg!(target_os = "macos") { "macOS does not tell an app that the screen is being recorded or shared. Only the recording-app check below works here: it sees OBS, Loom, ScreenFlow, CleanShot, Kap and Ecamm while they run." } // i18n-ok: drawn through trs by row_el
-        else { "Windows does not tell an app that the screen is being captured. Only the recording-app check below works here: it sees OBS, Streamlabs, XSplit, Bandicam, Camtasia and Loom while they run." } // i18n-ok: drawn through trs by row_el
+        if cfg!(target_os = "linux") { "Sees screens shared through the desktop portal. OBS on X11 needs the recording-app switch." } // i18n-ok: drawn through trs by row_el
+        else if cfg!(target_os = "macos") { "macOS does not report sharing. Use the recording-app switch." } // i18n-ok: drawn through trs by row_el
+        else { "Windows does not report sharing. Use the recording-app switch." } // i18n-ok: drawn through trs by row_el
     }
 }
 

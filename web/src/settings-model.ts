@@ -17,8 +17,6 @@ export interface SettingsPageMeta {
   /** Single-noun sidebar nav label (1:1 across all 4 clients). */
   title: string;
   /** Full page header title (1:1 across all 4 clients). */
-  headerTitle: string;
-  subtitle: string;
   icon: "sun" | "user" | "globe" | "bell" | "cpu" | "mic" | "link" | "sliders" | "zap" | "flask-conical" | "info";
   keywords: string[];
 }
@@ -308,74 +306,61 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     id: "general",
     group: "general",
     title: "General",
-    headerTitle: "General",
-    subtitle: "Theme, language, and screen-sharing privacy.",
     icon: "sun",
     keywords: [
       "appearance", "theme", "dark", "light", "dark mode", "light mode", "auto", "color", "colour",
       "palette", "font size", "scale", "language", "locale", "english", "espanol", "japanese",
-      "streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs",
+      "streamer", "privacy", "mask", "hide", "redact", "screen share", "recording", "obs", "general", "screen-sharing"
     ],
   },
   {
-    id: "keybinds", group: "general", title: "Keybinds", headerTitle: "Keybinds",
-    subtitle: "Keyboard shortcuts for Backplane and your editors.", icon: "sliders", keywords: ["keyboard","shortcuts","hotkeys","rotate","route","wire","extrude","measure","command palette"],
+    id: "keybinds", group: "general", title: "Keybinds", icon: "sliders", keywords: ["keyboard","shortcuts","hotkeys","rotate","route","wire","extrude","measure","command palette", "keybinds", "backplane", "editors"],
   },
   {
     id: "accounts",
     group: "general",
     title: "Accounts",
-    headerTitle: "Accounts & Providers",
-    subtitle: "AI providers, spend caps, and unattended usage limits.",
     icon: "user",
     keywords: [
       "accounts", "providers", "ai providers", "api key", "token", "secret", "credential", "vault",
       "sign in", "login", "oauth", "google", "claude", "codex", "antigravity", "grok", "openai",
       "budget", "spend", "limit", "cost", "cap", "max cost", "task budget", "dollars", "usd",
-      "unlimited", "quota", "usage", "5-hour", "weekly", "reserve", "unattended", "threshold",
+      "unlimited", "quota", "usage", "5-hour", "weekly", "reserve", "unattended", "threshold", "ai", "caps", "limits"
     ],
   },
   {
     id: "enterprise",
     group: "general",
     title: "Enterprise",
-    headerTitle: "Enterprise & Cloud",
-    subtitle: "SSO sign-in, desktop hub autolink, and cloud sync.",
     icon: "globe",
     keywords: [
-      "enterprise", "cloud", "sso", "autolink", "sync", "remote", "hub", "hubs", "connect", "unlink",
+      "enterprise", "cloud", "sso", "autolink", "sync", "remote", "hub", "hubs", "connect", "unlink", "sign-in", "desktop"
     ],
   },
   {
     id: "notifications",
     group: "general",
     title: "Notifications",
-    headerTitle: "Notifications",
-    subtitle: "Alert sounds, time zone, and quiet hours.",
     icon: "bell",
     keywords: [
       "notifications", "alerts", "sound", "chime", "test sound", "time zone", "timezone", "tz",
-      "clock", "utc", "dst", "gmt", "quiet hours", "dnd", "do not disturb", "mute",
+      "clock", "utc", "dst", "gmt", "quiet hours", "dnd", "do not disturb", "mute", "alert", "sounds", "time", "zone", "quiet", "hours"
     ],
   },
   {
     id: "agents",
     group: "workspace",
     title: "Agents",
-    headerTitle: "Agents & Permissions",
-    subtitle: "Tool approvals, custom skills, and extensions.",
     icon: "cpu",
     keywords: [
       "agents", "permissions", "grants", "approval", "approvals", "revoke", "allow", "tool",
-      "skill", "skills", "custom", "skill.md", "bundled", "prompt", "workflow", "instructions",
+      "skill", "skills", "custom", "skill.md", "bundled", "prompt", "workflow", "instructions", "extensions"
     ],
   },
   {
     id: "voice",
     group: "workspace",
     title: "Voice",
-    headerTitle: "Voice & Audio",
-    subtitle: "Ring recordings and voice notes.",
     icon: "mic",
     keywords: [
       "ring", "pebble", "index", "voice", "mic", "microphone", "dictation", "whisper",
@@ -386,34 +371,28 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
     id: "machines",
     group: "workspace",
     title: "Machines",
-    headerTitle: "Machines & Pairing",
-    subtitle: "This browser session, paired devices, and linked computers.",
     icon: "link",
     keywords: [
       "devices", "sign out", "logout", "session", "cookie", "revoke", "paired", "phone",
       "android", "iphone", "qr code", "pair phone", "browser", "pair", "proxy", "network",
       "tailscale", "vpn", "remote", "host", "home", "cloud", "vm", "assistant", "always-on",
-      "server", "move", "online", "away", "queued", "linked",
+      "server", "move", "online", "away", "queued", "linked", "machines", "pairing", "computers"
     ],
   },
   {
-    id: "editors", group: "workspace", title: "Editors", headerTitle: "Hardware & Editors",
-    subtitle: "PCB and schematic editors.", icon: "sliders", keywords: ["eda", "backend", "tscircuit", "kicad", "board", "schematic"],
+    id: "editors", group: "workspace", title: "Editors", icon: "sliders", keywords: ["eda", "backend", "tscircuit", "kicad", "board", "schematic", "hardware", "editors", "pcb"],
   },
   {
-    id: "labs", group: "system", title: "Labs", headerTitle: "Labs",
-    subtitle: "Try experimental features on this hub.", icon: "flask-conical",
-    keywords: ["beta", "kicad code mode", "experimental", "scripts"],
+    id: "labs", group: "system", title: "Labs", icon: "flask-conical",
+    keywords: ["beta", "kicad code mode", "experimental", "scripts", "labs", "features", "hub"],
   },
   {
     id: "about",
     group: "system",
     title: "About",
-    headerTitle: "About & System",
-    subtitle: "Hub connection, browser diagnostics, and privacy.",
     icon: "info",
     keywords: [
-      "about", "version", "updates", "diagnostics", "privacy", "system", "connection", "status",
+      "about", "version", "updates", "diagnostics", "privacy", "system", "connection", "status", "hub", "browser"
     ],
   },
 ];
@@ -597,7 +576,7 @@ export function filterSettingsNav(
       ),
     );
     const pageMatches = matchesAllTerms(
-      [groupLabelById.get(page.group) ?? "", page.title, page.subtitle, ...page.keywords].join(" "),
+      [groupLabelById.get(page.group) ?? "", page.title, ...page.keywords].join(" "),
       terms,
     );
 

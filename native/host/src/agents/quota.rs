@@ -103,7 +103,7 @@ pub fn guardrails_summary(q5h_raw: &str, qwk_raw: &str, budget_raw: &str, task_e
     let bdg = super::budget::parse_usd_nano(budget_raw);
     let eff = stored_task_effort(task_effort_raw);
     if q5.is_none() && qw.is_none() && bdg.is_none() && eff.is_empty() {
-        return "Quota stop: off · Task budget: off · Subagent effort: inherit. Pick a preset below to protect smaller plans before unattended runs drain quota.".into();
+        return "Unattended runs have no stop.".into();
     }
     let q_s = match (q5, qw) {
         (Some(a), Some(b)) => format!("5-hour {a}%, weekly {b}%"),
@@ -677,7 +677,7 @@ mod tests {
         assert_eq!(resolve_delegated_effort("", "medium"), "medium");
         assert_eq!(resolve_delegated_effort("", ""), "");
 
-        assert!(guardrails_summary("", "", "", "").contains("Pick a preset"));
+        assert!(guardrails_summary("", "", "", "") == "Unattended runs have no stop.");
         assert_eq!(
             guardrails_summary("80", "85", "2", "medium"),
             "Quota stop: 5-hour 80%, weekly 85% · Default task budget: $2 · Subagent effort: medium."

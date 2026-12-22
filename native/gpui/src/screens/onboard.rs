@@ -803,7 +803,8 @@ mod tests {
     #[test] fn setup_fits_a_small_window() {
         assert_eq!(fit(1400.), (220., 720.)); assert_eq!(fit(1024.), (220., 720.)); assert_eq!(fit(860.), (170., 642.)); assert_eq!(fit(520.), (0., 472.));
         let chips = [settings::chip_w("Noto Sans Mono"); 5];
-        let f = settings::row_fit(fit(800.).1, &chips, 0., 0.); assert!(!f.stack && f.lines.len() > 1, "beside the words, the chips over several lines: {f:?}");
+        let f = settings::row_fit(fit(1400.).1, &chips, 0., 0.); assert!(!f.stack && f.lines.len() > 1, "beside the words, the chips over several lines: {f:?}");
+        let f = settings::row_fit(fit(800.).1, &chips, 0., 0.); assert!(f.stack && f.lines.len() == 2, "under them where that takes fewer lines: {f:?}");
         assert!(settings::row_fit(fit(340.).1, &chips, 0., 0.).stack, "a thin one stacks the controls under the words");
     }
     use core::prelude::v1::test;

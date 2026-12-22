@@ -87,9 +87,9 @@ pub fn rows(info: &Value, ui: &Ui) -> Vec<Value> {
 
     let n = custom.len();
     let lead = if n == 0 {
-        "Custom and built-in skills shared across all agents.".to_string()
+        "".to_string()
     } else {
-        format!("{} registered for every agent Backplane runs. Changes apply from each thread's next turn.", plural(n, "custom skill"))
+        format!("{}. Every agent gets these from its next turn.", plural(n, "custom skill"))
     };
     v.push(json!({
         "kind": "head",
@@ -142,19 +142,21 @@ pub fn rows(info: &Value, ui: &Ui) -> Vec<Value> {
 
     let projects = info["projects"].as_array().cloned().unwrap_or_default();
     if !projects.is_empty() {
-        v.push(json!({"kind": "group", "label": "Agents adding scripted skills", "note": "", "buttons": []}));
+        v.push(json!({"kind": "group", "label": "Agents adding scripted skills", "note": "", "buttons": [], "asks": true}));
         let allow: Vec<&str> = info["allow"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-        v.push(row(
+        let mut ask = row(
             "Ask me first",
-            "An agent can add markdown skills at once with skill_add. Skills with executable scripts wait for your one-tap OK unless their project allows it.",
+            "Skills with scripts wait for your OK unless their project allows them.",
             vec![],
-        ));
-        for p in projects.iter().take(40) {
+        );
+        ask["asks"] = json!(true);
+        v.push(ask);
+        for p in &projects {
             let (id, title) = (p[0].as_str().unwrap_or(""), p[1].as_str().unwrap_or(""));
             let on = allow.contains(&id);
             v.push(row(
-                title,
-                if on { "Its agents add scripted skills without asking." } else { "Its agents ask first." },
+                &crate::present::settings::project_name(id, title, projects.iter().filter_map(|p| p[1].as_str())),
+                if on { "Adds without asking" } else { "" },
                 vec![btn("ask", "skill-allow", &format!("{id}=ask"), !on), btn("allow", "skill-allow", &format!("{id}=allow"), on)],
             ));
         }

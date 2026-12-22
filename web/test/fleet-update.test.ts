@@ -12,7 +12,7 @@ describe("fleet-update", () => {
   });
 
   test("formats idle, optimistic, running, and mixed finished summaries", () => {
-    expect(formatFleetSummary(null, false)).toContain("Update Backplane and all installed AI provider CLIs");
+    expect(formatFleetSummary(null, false)).toContain("Backplane and agent CLIs");
     expect(formatFleetSummary(null, true)).toContain("Checking machines & providers");
 
     const snap: FleetUpdateSnapshot = {

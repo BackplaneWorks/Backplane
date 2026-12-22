@@ -612,7 +612,6 @@ settings.lang.es	Español	Español	Español
 settings.agent.lang	Agents reply in my language	エージェントも選択した言語で応答	Los agentes responden en mi idioma
 settings.lang.on	On	オン	Activado
 settings.lang.off	Off	オフ	Desactivado
-settings.lang.note	This device. Automatic follows the system language.	この端末の設定です。自動はシステムの言語に合わせます。	Este dispositivo. Automático sigue el idioma del sistema.
 settings.agent.lang.note	Asks agents and bots to reply in the language above.	エージェントとボットに、上の言語で応答するよう求めます。	Pide a los agentes y bots que respondan en el idioma de arriba.
 palette.newthread	New thread	新しいスレッド	Nuevo hilo
 palette.diff	Diff: what this thread changed	差分：このスレッドの変更	Diff: qué cambió este hilo
@@ -1817,7 +1816,6 @@ native.notify.channel.live	Agents working	稼働中のエージェント	Agentes
 native.permission.camera	Backplane reads the pairing code your computer shows, to connect to it.	コンピューターに表示されたペアリングコードを読み取り、接続します。	Backplane lee el código de vinculación que muestra tu ordenador para conectarse a él.
 auth.legacy	This device connected without its pairing key, which a later version will require. Open the pairing link from Backplane's Settings on this device (or scan its QR code) to add it.	この端末はペアリングキーなしで接続しています。今後のバージョンではキーが必要になります。この端末でBackplaneの設定にあるペアリングリンクを開くか、QRコードを読み取って追加してください。	Este dispositivo se conectó sin su clave de vinculación, que una versión posterior exigirá. Abre el enlace de vinculación desde los Ajustes de Backplane en este dispositivo (o escanea su código QR) para añadirla.
 settings.textsize	Text size	文字サイズ	Tamaño de texto
-settings.textsize.note	Text and controls reflow together. Device display scaling remains separate.	文字とコントロールの配置を調整します。端末のディスプレイスケーリングとは別の設定です。	El texto y los controles se reajustan juntos. El escalado de pantalla del dispositivo sigue aparte.
 settings.privacy	Privacy	プライバシー	Privacidad
 native.usage.machines	Usage by machine	マシン別の使用量	Uso por máquina
 native.thread.latest	Latest	最新	Último
@@ -1953,7 +1951,7 @@ settings.settle.personal	Personal grace (minutes)	個人の会話の待機時間
 settings.settle.personal.note	Read, completed personal conversations settle after this quiet period (240 minutes is four hours). 0 disables the timer.	既読で正常終了した個人の会話を、指定した非活動時間で完了済みに移します（240分は4時間）。0で無効です。	Las conversaciones personales leídas y completadas se cierran tras este periodo de inactividad (240 minutos son cuatro horas). 0 desactiva el temporizador.
 gpui.settings.more	… {n} more	…ほか{n}件	… {n} más
 gpui.settings.found	{n, plural, one {# found} other {# found}}	{n}件見つかりました	{n, plural, one {# encontrado} other {# encontrados}}
-gpui.settings.textpct	{pct}% of the standard size.	標準の{pct}%です。	{pct}% del tamaño estándar.
+gpui.settings.textpct	{pct}%	{pct}%	{pct}%
 gpui.settings.px	{px} px.	{px} pxです。	{px} px.
 gpui.appupdate.hub	Hub: Backplane {version}	ハブ: Backplane {version}	Hub: Backplane {version}
 gpui.appupdate.label	This computer's app: {tag}	このコンピューターのアプリ: {tag}	La app de este ordenador: {tag}
@@ -5964,7 +5962,6 @@ pill.label.room	Room {name}	ルーム {name}	Sala {name}
 pill.label.model	Model {name}	モデル {name}	Modelo {name}
 pill.label.machine	Machine {name}	マシン {name}	Máquina {name}
 approval.grants.head	Permissions	権限	Permisos
-approval.grants.note	Review saved tool permissions and revoke access you no longer need.	保存されたツールの権限を確認し、不要なアクセスを取り消せます。	Revisa los permisos de herramientas guardados y revoca los que ya no necesitas.
 approval.grants.empty	No saved permissions.	保存された権限はありません。	No hay permisos guardados.
 approval.grants.active	Active	有効	Activo
 approval.grants.expired	Expired	期限切れ	Caducado
@@ -6052,7 +6049,6 @@ settings.header.voice	Voice & Audio	音声とオーディオ	Voz y audio
 settings.header.machines	Machines & Pairing	マシンとペアリング	Equipos y vinculación
 settings.header.editors	Hardware & Editors	ハードウェアとエディタ	Hardware y editores
 settings.header.about	About & System	バージョンとシステム	Acerca de y sistema
-settings.sub.general	Appearance, language, threads, and input.	外観、言語、スレッド、入力設定。	Apariencia, idioma, hilos y entrada.
 settings.sub.accounts	AI providers, usage, budgets, API keys, and ordering.	AI プロバイダー、使用量、予算、API キー、発注。	Proveedores de IA, uso, presupuestos, claves API y pedidos.
 settings.sub.enterprise	SSO sign-in, connected hubs, and remote sync.	SSO サインイン、接続済みハブ、リモート同期。	Inicio SSO, hubs conectados y sincronización remota.
 settings.sub.notifications	Alerts, sounds, quiet hours, and webhooks.	通知、サウンド、おやすみ時間、Webhook。	Alertas, sonidos, horas de silencio y webhooks.
@@ -6085,42 +6081,33 @@ onboard.welcome.usage.on	Anonymous usage: On	匿名利用データ: オン	Uso a
 gpui.tray.show	Show tray icon	トレイアイコンを表示	Mostrar icono en la bandeja
 gpui.tray.show.note	Keep a Backplane icon in the system tray or menu bar, so you can see what's running and what needs you while the window is closed.	ウィンドウを閉じている間も実行中の作業や確認が必要な項目がわかるよう、システムトレイまたはメニューバーに Backplane アイコンを表示します。	Mantén un icono de Backplane en la bandeja del sistema o en la barra de menús para ver qué se está ejecutando y qué te necesita mientras la ventana está cerrada.
 push.ui.page.title	Notifications	通知	Notificaciones
-push.ui.page.subtitle	Choose which alerts reach your phones, set an active-session hold, and check push delivery.	スマートフォンに届く通知の種類、アクティブセッション待機時間、配信状態を設定します。	Elige qué alertas llegan a tus teléfonos, configura la espera por sesión activa y revisa la entrega push.
-push.ui.sec.categories	What to notify me about	通知する内容	Sobre qué notificarme
+push.ui.sec.categories	Notify me about	通知する内容	Notificarme sobre
 push.ui.all.off.title	Phone notifications are off	スマートフォン通知はオフです	Las notificaciones móviles están desactivadas
-push.ui.all.off.note	Every alert category is turned off. Turn on at least one category below to receive mobile pushes.	すべての通知カテゴリがオフになっています。モバイル通知を受け取るには、下から少なくとも1つオンにしてください。	Todas las categorías de alerta están desactivadas. Activa al menos una abajo para recibir notificaciones móviles.
 push.ui.cat.needs.title	Approvals & questions	承認と質問	Aprobaciones y preguntas
-push.ui.cat.needs.note	An agent asks a question or needs approval before continuing.	エージェントが質問しているか、続行前に承認を必要としています。	Un agente hace una pregunta o necesita aprobación para continuar.
-push.ui.cat.mailroom.title	Bot & mailroom alerts	ボットとメールルームの通知	Alertas de bots y correo
-push.ui.cat.mailroom.note	A bot or mailroom agent sends you a direct alert.	ボットまたはメールルームのエージェントから直接通知が届いたとき。	Un bot o agente de correo te envía una alerta directa.
-push.ui.cat.turns.title	Thread & agent turns finished	スレッド・エージェントのターン完了	Turnos de hilo y agente finalizados
-push.ui.cat.turns.note	A thread finishes a turn, fails, or completes a run.	スレッドのターンが完了、失敗、または実行が終了したとき。	Un hilo termina un turno, falla o completa una ejecución.
+push.ui.cat.mailroom.title	Bot messages	ボットからのメッセージ	Mensajes de bots
+push.ui.cat.turns.title	Turns finished or failed	ターンの完了・失敗	Turnos finalizados o fallidos
 push.ui.cat.swarm.title	Swarms finished or paused	スウォームの完了・一時停止	Enjambres finalizados o pausados
-push.ui.cat.swarm.note	A swarm completes its goal, stalls, or asks for your input.	スウォームが目標を完了したか、一時停止または入力待ちになったとき。	Un enjambre completa su objetivo, se detiene o pide tu respuesta.
-push.ui.cat.system.title	System & connection errors	システムと接続のエラー	Errores de sistema y conexión
-push.ui.cat.system.note	Sign-in expired, always-on disconnected, or hub errors.	サインイン期限切れ、常時接続の切断、またはハブのエラーが発生したとき。	Inicio de sesión vencido, desconexión o errores del hub.
+push.ui.cat.system.title	Sign-in & connection errors	サインインと接続のエラー	Errores de inicio de sesión y conexión
 push.ui.cat.reminders.title	Reminders & digests	リマインダーとダイジェスト	Recordatorios y resúmenes
-push.ui.cat.reminders.note	Scheduled reminders and periodic summaries.	スケジュールされたリマインダーや定期的なサマリー。	Recordatorios programados y resúmenes periódicos.
 push.ui.on	On	オン	Activado
 push.ui.off	Off	オフ	Desactivado
 push.ui.sec.active	While I'm active on desktop or web	デスクトップまたはWebで操作中のとき	Mientras estoy activo en escritorio o web
-push.ui.timeout.label	Hold phone notifications while I'm active on desktop or web for	デスクトップ・Webで操作中にスマホ通知を保留する時間	Retener notificaciones móviles mientras estoy activo en escritorio o web durante
-push.ui.timeout.note	After this timeout, unread alerts fire once to your phone. Reading or answering on desktop or web cancels the pending push.	この時間を過ぎると未読の通知がスマホに1回だけ送信されます。デスクトップやWebで閲覧・応答すると保留中の通知はキャンセルされます。	Tras este tiempo, las alertas sin leer se envían una vez al teléfono. Leer o responder en escritorio o web cancela el envío pendiente.
-push.ui.timeout.off.note	Off pushes immediately to your phone even while desktop or web is focused.	オフにすると、デスクトップやWebがアクティブでも即座にスマホへ通知します。	Desactivado envía al teléfono de inmediato incluso con escritorio o web en primer plano.
+push.ui.timeout.label	Phone delay while active	操作中のスマホ通知の遅延	Retraso del teléfono mientras estás activo
+push.ui.timeout.note	Unread alerts then go to the phone once.	未読の通知は、そのあと1回だけスマホに届きます。	Después, las alertas sin leer llegan una vez al teléfono.
+push.ui.timeout.off.note	Alerts go to the phone at once.	通知はすぐにスマホへ届きます。	Las alertas llegan al teléfono al instante.
 push.ui.timeout.s30	30s	30秒	30 s
 push.ui.timeout.s60	1m	1分	1 min
 push.ui.timeout.s120	2m	2分	2 min
 push.ui.timeout.s300	5m	5分	5 min
 push.ui.timeout.s0	Off	オフ	No
-push.ui.active.now	Active on {kind} now — holding phone alerts for {timeout}.	{kind}で操作中 — スマホ通知を{timeout}保留します。	Activo en {kind} ahora — reteniendo alertas móviles durante {timeout}.
-push.ui.active.deferred	{count, plural, one {# notification waiting on your desktop or web activity.} other {# notifications waiting on your desktop or web activity.}}	{count}件の通知がデスクトップ・Webの操作待ちです。	{count, plural, one {# notificación esperando tu actividad en escritorio o web.} other {# notificaciones esperando tu actividad en escritorio o web.}}
-push.ui.active.deferred.in	{count, plural, one {# notification will reach your phone in {in} unless you read it.} other {# notifications will reach your phone in {in} unless you read them.}}	読まれない場合、{count}件の通知が{in}後にスマートフォンに届きます。	{count, plural, one {# notificación llegará a tu teléfono en {in} si no la lees.} other {# notificaciones llegarán a tu teléfono en {in} si no las lees.}}
-push.ui.active.none	No active desktop or web session — phone alerts deliver immediately.	アクティブなデスクトップ・Webセッションなし — スマホ通知は即座に配信されます。	Sin sesión activa en escritorio o web — las alertas móviles se entregan al instante.
+push.ui.active.now	Active in the {kind}: holding {timeout}	{kind}で操作中: {timeout}保留	Activo en {kind}: retención de {timeout}
+push.ui.active.deferred	{count, plural, one {# alert waiting} other {# alerts waiting}}	{count}件が待機中	{count, plural, one {# alerta en espera} other {# alertas en espera}}
+push.ui.active.deferred.in	{count, plural, one {# alert in {in} unless read} other {# alerts in {in} unless read}}	読まなければ{in}後に{count}件	{count, plural, one {# alerta en {in} si no se lee} other {# alertas en {in} si no se leen}}
 push.ui.kind.desktop	desktop app	デスクトップ	escritorio
 push.ui.kind.web	web app	Web	web
-push.ui.sec.devices	Devices & delivery	デバイスと配信状態	Dispositivos y entrega
+push.ui.sec.devices	Phones	スマートフォン	Teléfonos
 push.ui.devices.empty.title	No mobile devices registered	登録済みのモバイルデバイスはありません	No hay dispositivos móviles registrados
-push.ui.devices.empty.note	Open the Backplane iOS or Android app and allow notifications to register a device with this hub.	iOSまたはAndroidのBackplaneアプリを開き、通知を許可してこのハブにデバイスを登録してください。	Abre la app de Backplane en iOS o Android y permite las notificaciones para registrar un dispositivo en este hub.
+push.ui.devices.empty.note	Open the phone app and allow notifications.	スマートフォンのアプリを開き、通知を許可してください。	Abre la app del teléfono y permite las notificaciones.
 push.ui.devices.empty.mobile.title	This phone isn't registered	この端末は未登録です	Este teléfono no está registrado
 push.ui.devices.empty.mobile.note	Allow notifications on this phone to register it with this hub.	この端末で通知を許可すると、このハブに登録されます。	Permite las notificaciones en este teléfono para registrarlo en este hub.
 push.ui.device.registered	Registered {time}	登録: {time}	Registrado {time}
@@ -6215,14 +6202,10 @@ focus.title	Executive Focus	エグゼクティブフォーカス	Enfoque ejecuti
 focus.role	Chief of Staff	チーフオブスタッフ	Jefe de gabinete
 focus.nav	Focus	フォーカス	Enfoque
 focus.settings.toggle	Executive Focus (Chief of Staff)	エグゼクティブフォーカス（チーフオブスタッフ）	Enfoque ejecutivo (Jefe de gabinete)
-focus.settings.toggle.desc	Opt-in Focus & Brief view and Uberbot activity-driven briefs, commitment radar, and End-of-Day Sweep.	オプトインのフォーカス＆ブリーフ画面と、活動連動のブリーフ・コミットメントレーダー・終業スイープを有効にします。	Vista opcional de Enfoque y Resumen con informes guiados por actividad, radar de compromisos y cierre diario del Uberbot.
 focus.settings.rhythm	Brief & sweep rhythm	ブリーフと終業スイープのリズム	Ritmo de resúmenes y cierres
-focus.settings.rhythm.desc	Adaptive follows your real message activity and stays silent during creative bursts; Manual runs only on demand.	アダプティブは実際の活動に連動し集中時は静かに保ちます。手動はオンデマンド実行のみです。	Adaptativo sigue tu actividad real y permanece en silencio durante ráfagas creativas; Manual solo se ejecuta bajo demanda.
-focus.settings.rhythm.short	Adaptive follows your real message activity and stays silent during creative bursts.	アダプティブは実際のメッセージ活動に連動し、集中時は通知しません。	Adaptativo sigue tu actividad real y permanece en silencio durante ráfagas creativas.
 focus.settings.rhythm.adaptive	Adaptive	アダプティブ	Adaptativo
 focus.settings.rhythm.manual	Manual	手動	Manual
 focus.settings.solo	Solo personal calendar blocks	個人用ソロカレンダーブロック	Bloques personales individuales en calendario
-focus.settings.solo.desc	Allow solo focus blocks with zero external attendees. Emails and external calendar invites always require 1-click approval.	外部参加者ゼロの個人ブロックのみ許可。メール送信と外部招待は常に1クリック承認が必要です。	Permite bloques de enfoque sin invitados externos. Correos e invitaciones externas siempre requieren aprobación en 1 clic.
 focus.guardrails.default	Guardrails: emails & external invites staged	ガードレール：メール・外部招待は承認待ち	Protecciones: correos e invitaciones externas en espera
 focus.guardrails.solo	Guardrails: emails & external invites staged · solo blocks on	ガードレール：メール・外部招待は承認待ち・ソロブロック有効	Protecciones: correos e invitaciones en espera · bloques individuales activos
 focus.guardrails.android.default	Chief of Staff · Guardrails: emails & external invites staged	チーフオブスタッフ・ガードレール：メール・外部招待は承認待ち	Jefe de gabinete · Protecciones: correos e invitaciones en espera
@@ -6385,7 +6368,6 @@ mobile.handoff.moved	‹ Moved from {machine} · {title}	‹ {machine}から移�
 gpui.theme.night	Night	ナイト	Noche
 gpui.theme.daylight	Daylight	デイライト	Luz del día
 gpui.theme.warm	Warm	ウォーム	Cálido
-gpui.theme.choices	Dark and Light keep the original colors. Follow the hub uses its theme.	従来の配色はダークまたはライトで選べます。ハブに従うとハブのテーマが適用されます。	Oscuro y Claro conservan los colores originales. Si sigues al hub, se usa su tema.
 settings.limits.budgets.label	Budgets and limits	予算と上限	Presupuestos y límites
 settings.limits.budgets.note	Enforce swarm budgets (posts, turns, tokens), room post caps, per-task spend budgets, and unattended usage stops. Off disables all of them on this hub.	スウォーム予算（投稿・ターン・トークン）、ルーム投稿上限、タスクごとの支出予算、無人使用上限を適用します。オフにするとこのハブですべて無効になります。	Aplica presupuestos de swarm (publicaciones, turnos, tokens), límites de publicaciones en salas, presupuestos por tarea y paradas de uso desatendido. Desactivado los deshabilita todos en este hub.
 web.browser.navigation	Browser navigation	ブラウザのナビゲーション	Navegación del navegador
@@ -6447,7 +6429,6 @@ gpui.order.bom.nofee	no-fee	手数料無料	sin tarifa
 gpui.order.bom.in.stock	BOM lines in fab stock	件のBOM行が在庫あり	líneas BOM en stock
 gpui.order.bom.review	Review BOM	BOMを確認	Revisar BOM
 gpui.streamer.cover	Preview hidden in streamer mode	配信モードではプレビューを非表示にしています	Vista previa oculta en modo streamer
-gpui.streamer.summary	Mask accounts, projects, paths, addresses and keys in drafts, messages and terminals. Hardware drawings stay visible.	下書き、メッセージ、ターミナルでアカウント、プロジェクト、パス、アドレス、キーを隠します。ハードウェアの図面は表示されます。	Oculta cuentas, proyectos, rutas, direcciones y claves en borradores, mensajes y terminales. Los diseños de hardware siguen visibles.
 gpui.streamer.counts	Projects / accounts / groups	プロジェクト / アカウント / グループ	Proyectos / cuentas / grupos
 gpui.streamer.reveal	Show this view anyway	このビューを表示する	Mostrar esta vista de todos modos
 gpui.streamer.conceal	View visible · Hide again	表示中 · 再び隠す	Vista visible · Volver a ocultar
@@ -6550,7 +6531,7 @@ gpui.keybinds.conflict	Already used by	すでに使用中	Ya se usa en
 gpui.keybinds.count	actions	件の操作	acciones
 gpui.keybinds.fixed	Fixed	固定	Fijo
 gpui.keybinds.none	No matching shortcuts	一致するショートカットはありません	No hay atajos coincidentes
-gpui.keybinds.input	Search actions or keys   ·   rotate, new thread, Ctrl+K	操作やキーを検索   ·   回転、新規スレッド、Ctrl+K	Buscar acciones o teclas   ·   girar, nuevo hilo, Ctrl+K
+gpui.keybinds.input	Search actions or keys	操作やキーを検索	Buscar acciones o teclas
 gpui.keybinds.record	Press keys…   ·   Esc to cancel   ·   Backspace to clear	キーを押す…   ·   Esc で中止   ·   Backspace で解除	Pulsa las teclas…   ·   Esc para cancelar   ·   Retroceso para borrar
 gpui.keybinds.reopen	Reopen the editor to apply changes	変更を適用するにはエディターを開き直してください	Vuelve a abrir el editor para aplicar los cambios
 gpui.keybinds.click	Click a shortcut to change it	クリックしてショートカットを変更	Haz clic en un atajo para cambiarlo
@@ -6590,9 +6571,8 @@ gpui.editor.images	{count} images	画像 {count} 枚	{count} imágenes
 gpui.editor.auto	Auto ({name})	自動（{name}）	Automático ({name})
 gpui.editor.default	System default	システムの既定	Predeterminado del sistema
 gpui.editor.test	Test on project	プロジェクトで試す	Probar en el proyecto
-gpui.editor.empty	No supported editor found on this device.	この端末に対応するエディターが見つかりません。	No se encontró ningún editor compatible en este dispositivo.
-gpui.editor.hint	Choose an editor or enter a command template.	エディターを選択するか、コマンドテンプレートを入力してください。	Elige un editor o escribe una plantilla de comando.
-gpui.editor.unavailable	Unavailable: {missing}.	利用不可：{missing}。	No disponibles: {missing}.
+gpui.editor.empty	No editor found. Auto-detects {names}.	エディターが見つかりません。自動検出の対象: {names}。	No se encontró ningún editor. Detecta automáticamente {names}.
+gpui.editor.gone	{name} not found on this device.	この端末に{name}が見つかりません。	No se encontró {name} en este dispositivo.
 gpui.editor.opened	Opened on host desktop	ホストのデスクトップで開きました	Se abrió en el escritorio del host
 gpui.editor.failed	Could not start editor	エディターを起動できませんでした	No se pudo iniciar el editor
 gpui.editor.close	Esc to close	Esc で閉じる	Esc para cerrar
@@ -6691,6 +6671,154 @@ sexcrandr.solder	Generating reflowed solder fillets...	リフローはんだの�
 sexcrandr.launch	Launching SexyRendr studio window...	SexyRendr のスタジオウィンドウを開いています…	Abriendo la ventana del estudio de SexyRendr…
 sexcrandr.opened	Opened in SexyRendr	SexyRendr で開きました	Se abrió en SexyRendr
 composer.command.attachments	Remove attachments before running a command.	コマンドを実行する前に添付ファイルを削除してください。	Quita los archivos adjuntos antes de ejecutar un comando.
+settings.row.sandbox.by.project	Sandbox by project	プロジェクト別のサンドボックス	Sandbox por proyecto
+settings.row.what.the.sandbox.allows	What the sandbox allows	サンドボックスの許可内容	Qué permite el sandbox
+settings.row.network.and.updates	Network and updates	ネットワークと更新	Red y actualizaciones
+settings.row.display	Display & 3D	表示と3D	Pantalla y 3D
+settings.row.auto.uses.the.dedicated.gpu.for	Auto uses the dedicated GPU for heavy models.	「自動」は重いモデルで専用GPUを使います。	Automático usa la GPU dedicada para modelos pesados.
+settings.row.at.launch	At launch	起動時	Al iniciar
+settings.row.hides.accounts.projects.paths.and.keys	Hides accounts, projects, paths and keys. Drawings stay visible.	アカウント、プロジェクト、パス、キーを隠します。図面は見えたままです。	Oculta cuentas, proyectos, rutas y claves. Los dibujos siguen visibles.
+settings.row.sees.screens.shared.through.the.desktop	Sees screens shared through the desktop portal. OBS on X11 needs the recording-app switch.	デスクトップポータル経由の画面共有を検出します。X11のOBSには録画アプリのスイッチが必要です。	Detecta pantallas compartidas por el portal de escritorio. OBS en X11 necesita el interruptor de apps de grabación.
+settings.row.macos.does.not.report.sharing.use	macOS does not report sharing. Use the recording-app switch.	macOSは画面共有を通知しません。録画アプリのスイッチを使ってください。	macOS no informa de la pantalla compartida. Usa el interruptor de apps de grabación.
+settings.row.windows.does.not.report.sharing.use	Windows does not report sharing. Use the recording-app switch.	Windowsは画面共有を通知しません。録画アプリのスイッチを使ってください。	Windows no informa de la pantalla compartida. Usa el interruptor de apps de grabación.
+settings.row.unattended.runs.have.no.stop	Unattended runs have no stop.	無人実行に停止条件はありません。	Las ejecuciones desatendidas no tienen límite.
+settings.row.changes.apply.when.an.agent.next	Changes apply when an agent next starts.	変更は次にエージェントが起動したときに反映されます。	Los cambios se aplican cuando un agente vuelva a iniciarse.
+settings.row.agents.can.change.any.file.you	Agents can change any file you can.	エージェントは、あなたが変更できるすべてのファイルを変更できます。	Los agentes pueden cambiar cualquier archivo que tú puedas cambiar.
+settings.row.agents.write.only.their.project.and	Agents write only their project, and read everything.	エージェントは自分のプロジェクトだけに書き込み、すべてを読めます。	Los agentes solo escriben en su proyecto y leen todo.
+settings.row.agents.see.only.their.project.and	Agents see only their project and toolchains. They do not start if this cannot be enforced.	エージェントは自分のプロジェクトとツールチェーンだけを見られます。これを適用できない場合は起動しません。	Los agentes solo ven su proyecto y sus herramientas. No se inician si esto no se puede aplicar.
+settings.row.in.every.project	In every project	すべてのプロジェクト	En todos los proyectos
+settings.row.system.folders.and.folders.with.logins	System folders and folders with logins or keys are refused.	システムフォルダーと、ログイン情報やキーを含むフォルダーは指定できません。	Se rechazan las carpetas del sistema y las que contienen inicios de sesión o claves.
+settings.row.datasets.or.mnt.parts	~/datasets or /mnt/parts	~/datasets または /mnt/parts	~/datasets o /mnt/parts
+settings.row.default.follows.the.profile.above	Default follows the profile above.	「既定」は上のプロファイルに従います。	Predeterminado sigue el perfil de arriba.
+settings.row.every.agent.gets.these.from.its	Every agent gets these from its next turn.	すべてのエージェントが次のターンから使えます。	Todos los agentes los reciben desde su próximo turno.
+settings.row.every.agent.gets.these.from.its2	{what}. Every agent gets these from its next turn.	{what}。すべてのエージェントが次のターンから使えます。	{what}. Todos los agentes los reciben desde su próximo turno.
+settings.row.agents.summarize.files.and.threads.in	Agents summarize files and threads in a sandbox. Start a new thread to use it.	エージェントがサンドボックス内でファイルやスレッドを要約します。使うには新しいスレッドを始めてください。	Los agentes resumen archivos e hilos en un sandbox. Inicia un hilo nuevo para usarlo.
+settings.row.agents.adding.servers	Agents adding servers	エージェントによるサーバーの追加	Agentes que añaden servidores
+settings.row.ask.me.first	Ask me first	先に確認する	Preguntarme antes
+settings.row.a.server.runs.code.on.this	A server runs code on this machine, so each one waits for your OK unless its project allows it.	サーバーはこのマシンでコードを実行するため、プロジェクトが許可していない限り、毎回あなたの承認を待ちます。	Un servidor ejecuta código en esta máquina, así que cada uno espera tu aprobación salvo que su proyecto lo permita.
+settings.row.adds.without.asking	Adds without asking	確認なしで追加	Añade sin preguntar
+settings.row.its.threads.bots.and.projects.leave	Its threads, bots and projects leave your sidebar. Nothing on {name} is deleted.	そのスレッド、ボット、プロジェクトはサイドバーから消えます。{name}上のものは削除されません。	Sus hilos, bots y proyectos salen de tu barra lateral. No se elimina nada en {name}.
+settings.row.a.one.time.code	A one-time code.	1回限りのコードです。	Un código de un solo uso.
+settings.row.the.name.agents.and.mentions.use	The name agents and ~mentions use.	エージェントと~メンションが使う名前です。	El nombre que usan los agentes y las ~menciones.
+settings.row.hub.default.theme	Hub default theme	ハブの既定テーマ	Tema predeterminado del hub
+settings.row.for.the.web.and.devices.that	For the web and devices that follow the hub.	Webと、ハブに従うデバイスに使われます。	Para la web y los dispositivos que siguen al hub.
+settings.row.briefs.commitments.and.an.end.of	Briefs, commitments and an end-of-day sweep from your activity.	あなたの活動から、ブリーフ、約束ごと、1日の終わりのまとめを作ります。	Resúmenes, compromisos y un repaso al final del día a partir de tu actividad.
+settings.row.adaptive.follows.your.activity.manual.runs	Adaptive follows your activity. Manual runs when asked.	「適応」はあなたの活動に合わせます。「手動」は頼んだときだけ実行します。	Adaptable sigue tu actividad. Manual se ejecuta cuando lo pides.
+settings.row.blocks.with.no.guests.email.and	Blocks with no guests. Email and invites still ask.	ゲストのいない予定だけです。メールと招待は引き続き確認します。	Bloques sin invitados. El correo y las invitaciones siguen preguntando.
+settings.row.auto.gives.each.thread.its.own	Auto gives each thread its own git worktree.	「自動」は各スレッドに専用のgit worktreeを割り当てます。	Automático da a cada hilo su propio worktree de git.
+settings.row.only.threads.that.need.attention	Only threads that need attention	対応が必要なスレッドのみ	Solo hilos que requieren atención
+settings.row.idle.workers.settle.is.never	Idle workers settle. 0 is never.	待機中のワーカーを片付けます。0は無効です。	Los trabajadores inactivos se archivan. 0 es nunca.
+settings.row.idle.personal.threads.settle.is.never	Idle personal threads settle. 0 is never.	待機中の個人スレッドを片付けます。0は無効です。	Los hilos personales inactivos se archivan. 0 es nunca.
+settings.row.read.replies.use.the.worker.grace	Read replies use the worker grace.	既読の返信にはワーカーの猶予時間を使います。	Las respuestas leídas usan el margen de los trabajadores.
+settings.row.caps.swarms.rooms.tasks.and.unattended	Caps swarms, rooms, tasks and unattended runs. Off removes every cap.	スウォーム、ルーム、タスク、無人実行に上限を設けます。オフにするとすべての上限がなくなります。	Limita enjambres, salas, tareas y ejecuciones desatendidas. Desactivado quita todos los límites.
+settings.row.autonomous.turns.pause.here	Autonomous turns pause here.	自律ターンはここで一時停止します。	Los turnos autónomos se pausan aquí.
+settings.row.when.a.task.names.none	When a task names none.	タスクで指定がないとき。	Cuando la tarea no indica ninguno.
+settings.row.custom.limits	Custom limits	カスタム上限	Límites personalizados
+settings.row.enter.an.http.or.https.url	Enter an http or https URL.	httpまたはhttpsのURLを入力してください。	Introduce una URL http o https.
+settings.row.empty.is.off	Empty is off.	空欄でオフです。	Vacío es desactivado.
+settings.row.signs.each.request.empty.uses.the	Signs each request. Empty uses the default.	各リクエストに署名します。空欄で既定値を使います。	Firma cada solicitud. Vacío usa el valor predeterminado.
+settings.row.they.go.to.refs.backplane	They go to refs/backplane.	refs/backplaneに保存されます。	Van a refs/backplane.
+settings.row.approvals.and.questions	Approvals and questions.	承認と質問。	Aprobaciones y preguntas.
+settings.row.done.failed.or.merged	Done, failed or merged.	完了、失敗、マージ済み。	Terminado, fallido o fusionado.
+settings.row.every.turn.that.ends	Every turn that ends.	終了したすべてのターン。	Cada turno que termina.
+settings.row.notification.sounds	Notification sounds	通知音	Sonidos de notificación
+settings.row.use.hour.hh.mm.start.and	Use 24-hour HH:MM (start and end must differ).	24時間制のHH:MMで入力してください(開始と終了は別の時刻)。	Usa HH:MM de 24 horas (el inicio y el fin deben ser distintos).
+settings.row.approvals.that.block.an.agent	Approvals that block an agent.	エージェントを止めている承認。	Aprobaciones que bloquean a un agente.
+settings.row.clears.setup.s.progress.and.starts	Clears setup''s progress and starts it again.	セットアップの進行状況を消して最初から始めます。	Borra el progreso de la configuración y la reinicia.
+settings.row.in.on.the.hub.s.machine	In {path} on the hub''s machine.	ハブのマシンの{path}にあります。	En {path}, en la máquina del hub.
+settings.row.is.not.installed	{name} is not installed	{name}はインストールされていません	{name} no está instalado
+settings.row.sends.size.layers.and.finish.never	Sends size, layers and finish, never files.	サイズ、層数、表面処理だけを送り、ファイルは送りません。	Envía tamaño, capas y acabado, nunca archivos.
+settings.row.backplane.and.agent.clis.on.every	Backplane and agent CLIs, on every paired machine.	ペアリング済みの全マシンのBackplaneとエージェントCLI。	Backplane y las CLI de agentes, en cada máquina emparejada.
+settings.row.restarts.only.when.idle	Restarts only when idle.	待機中のときだけ再起動します。	Solo se reinicia cuando está inactivo.
+settings.row.agent.clis.when.idle	Agent CLIs, when idle.	エージェントCLIを、待機中に。	Las CLI de agentes, cuando están inactivas.
+settings.row.update.log	Update log	更新ログ	Registro de actualizaciones
+settings.row.sent.with.every.agent.turn	Sent with every agent turn.	エージェントの各ターンと一緒に送られます。	Se envía con cada turno de agente.
+settings.row.agents.in.every.thread.read.and	Agents in every thread read and update it.	すべてのスレッドのエージェントが読み、更新します。	Los agentes de todos los hilos la leen y la actualizan.
+settings.row.install.and.usage.counts.never.code	Install and usage counts, never code or secrets.	インストール数と使用回数だけで、コードや機密情報は送りません。	Recuentos de instalación y uso, nunca código ni secretos.
+settings.row.privacy.support	Privacy & support	プライバシーとサポート	Privacidad y soporte
+settings.row.wheel.and.pinch.in.every.viewer	Wheel and pinch, in every viewer.	すべてのビューアーのホイールとピンチ。	Rueda y pellizco, en todos los visores.
+settings.row.a.web.page.keeps.its.own	A web page keeps its own.	Webページは独自の動作を保ちます。	Una página web conserva los suyos.
+settings.row.changed.from.its.preset	Changed from its preset.	プリセットから変更されています。	Cambiado respecto a su preajuste.
+settings.row.click.with.no.key.held	Click with no key held.	キーを押さずにクリック。	Clic sin ninguna tecla pulsada.
+settings.row.with.ctrl.it.zooms	With Ctrl it zooms.	Ctrlを押すとズームします。	Con Ctrl hace zoom.
+settings.row.the.provider.s.light.model	The provider''s light model.	プロバイダーの軽量モデル。	El modelo ligero del proveedor.
+settings.row.edits.the.board.open.in.kicad	Edits the board open in KiCad.	KiCadで開いている基板を編集します。	Edita la placa abierta en KiCad.
+settings.row.complex.boards.ask.first	Complex boards ask first.	複雑な基板では先に確認します。	Las placas complejas preguntan antes.
+settings.row.kept.in.this.hub.s.vault	Kept in this hub''s vault.	このハブの保管庫に保存されます。	Se guarda en la bóveda de este hub.
+settings.row.when.a.usage.limit.is.hit	When a usage limit is hit.	使用上限に達したとき。	Cuando se alcanza un límite de uso.
+settings.row.not.installed.skipped	Not installed, skipped	未インストールのため飛ばします	No instalado, se omite
+settings.row.account	1 account	1アカウント	1 cuenta
+settings.row.accounts	{n} accounts	{n}アカウント	{n} cuentas
+settings.row.turn.tokens	1 turn · {tokens} tokens · {cost}	1ターン · {tokens}トークン · {cost}	1 turno · {tokens} tokens · {cost}
+settings.row.turns.tokens	{turns} turns · {tokens} tokens · {cost}	{turns}ターン · {tokens}トークン · {cost}	{turns} turnos · {tokens} tokens · {cost}
+settings.row.turn	1 turn · {tokens} · {cost}	1ターン · {tokens} · {cost}	1 turno · {tokens} · {cost}
+settings.row.turns	{turns} turns · {tokens} · {cost}	{turns}ターン · {tokens} · {cost}	{turns} turnos · {tokens} · {cost}
+settings.row.by.model	By model	モデル別	Por modelo
+settings.row.top.threads.by.spend	Top threads by spend	支出の多いスレッド	Hilos con más gasto
+settings.row.token.breakdown	Token breakdown	トークンの内訳	Desglose de tokens
+settings.row.every.provider	Every provider	すべてのプロバイダー	Todos los proveedores
+settings.row.choose.a.project	Choose a project…	プロジェクトを選択…	Elige un proyecto…
+settings.row.all.follow.the.profile.above	All follow the profile above	すべて上のプロファイルに従います	Todos siguen el perfil de arriba
+settings.row.with.their.own	{n} with their own	{n}件が個別設定	{n} con el suyo
+settings.row.give.a.project.its.own.profile	Give a project its own profile	プロジェクトに個別のプロファイルを設定	Dar a un proyecto su propio perfil
+settings.row.server.changes	Server changes	サーバーの変更	Cambios de servidores
+settings.row.ask.first	Ask first	先に確認	Preguntar antes
+settings.row.without.asking	{n} without asking	{n}件が確認なし	{n} sin preguntar
+settings.row.add.tool.servers.without.asking	Add tool servers without asking	確認なしでツールサーバーを追加	Añadir servidores de herramientas sin preguntar
+settings.row.a.server.runs.code.on.this2	A server runs code on this machine.	サーバーはこのマシンでコードを実行します。	Un servidor ejecuta código en esta máquina.
+settings.row.add.scripted.skills.without.asking	Add scripted skills without asking	確認なしでスクリプト付きスキルを追加	Añadir habilidades con scripts sin preguntar
+settings.row.a.script.runs.code.on.this	A script runs code on this machine.	スクリプトはこのマシンでコードを実行します。	Un script ejecuta código en esta máquina.
+settings.row.built.in	Built in	内蔵	Integrado
+settings.row.built.in.skills	Built-in skills	内蔵スキル	Habilidades integradas
+settings.row.path	{name} path	{name}のパス	Ruta de {name}
+settings.row.custom.paths	Custom paths	カスタムパス	Rutas personalizadas
+settings.row.paths.set	{n} paths set	パス{n}件を設定済み	{n} rutas configuradas
+settings.row.each.input	{name}: each input	{name}: 入力ごと	{name}: cada entrada
+settings.row.threads.git	Threads & git	スレッドとgit	Hilos y git
+settings.row.mouse.trackpad	Mouse & trackpad	マウスとトラックパッド	Ratón y trackpad
+settings.row.failover	Failover	フェイルオーバー	Conmutación
+settings.row.titles.commit.messages	Titles & commit messages	タイトルとコミットメッセージ	Títulos y mensajes de commit
+settings.row.agents.read.and.edit.kicad.designs	Agents read and edit KiCad designs in sandboxed JavaScript. Start a new thread to use it.	エージェントがサンドボックス内のJavaScriptでKiCadの設計を読み書きします。使うには新しいスレッドを始めてください。	Los agentes leen y editan diseños de KiCad con JavaScript en un sandbox. Inicia un hilo nuevo para usarlo.
+settings.row.needs.a.linux.hub.with.sandbox	Needs a Linux hub with sandbox support.	サンドボックスに対応したLinuxのハブが必要です。	Necesita un hub Linux compatible con el sandbox.
+settings.row.setup.migration	Setup & migration	セットアップと移行	Configuración y migración
+settings.row.agents.adding.scripted.skills	Agents adding scripted skills	エージェントによるスクリプト付きスキルの追加	Agentes que añaden habilidades con scripts
+settings.row.skills.with.scripts.wait.for.your	Skills with scripts wait for your OK unless their project allows them.	スクリプト付きスキルは、プロジェクトが許可していない限り、あなたの承認を待ちます。	Las habilidades con scripts esperan tu aprobación salvo que su proyecto las permita.
+settings.row.auto.uses.the.local.model.else	Auto uses the local model, else OpenAI.	「自動」はローカルモデルを使い、なければOpenAIを使います。	Automático usa el modelo local y, si no, OpenAI.
+settings.row.none.yet.use.fix.on.a	None yet. Use Fix on a misheard word.	まだありません。聞き間違えた語で「修正」を使ってください。	Ninguna todavía. Usa Corregir en una palabra mal entendida.
+settings.row.each.applies.by.itself.once.made	Each applies by itself once made twice.	同じ修正を2回すると、自動で適用されます。	Cada una se aplica sola tras hacerla dos veces.
+settings.row.keeps.this.machine.s.microphone.open	Keeps this machine''s microphone open.	このマシンのマイクを開いたままにします。	Mantiene abierto el micrófono de esta máquina.
+settings.row.the.microphone.is.closed.meanwhile	The microphone is closed meanwhile.	その間マイクは閉じます。	Mientras tanto, el micrófono está cerrado.
+settings.row.the.microphone.is.closed.meanwhile.not	The microphone is closed meanwhile. Not paused by: {apps}.	その間マイクは閉じます。一時停止の対象外: {apps}。	Mientras tanto, el micrófono está cerrado. No lo pausan: {apps}.
+settings.row.only.your.voice.starts.a.message	Only your voice starts a message. Learned on this machine from {n} stretches.	あなたの声だけがメッセージを始めます。このマシンで{n}回の発話から学習しました。	Solo tu voz inicia un mensaje. Aprendida en esta máquina a partir de {n} fragmentos.
+settings.row.learning.your.voice.from.dictation.of	Learning your voice from dictation: {n} of {all} stretches. Until then any voice starts a message.	音声入力から声を学習中: {all}回中{n}回。それまでは誰の声でもメッセージが始まります。	Aprendiendo tu voz del dictado: {n} de {all} fragmentos. Hasta entonces, cualquier voz inicia un mensaje.
+settings.row.only.your.voice.starts.a.message2	Only your voice starts a message. Downloads a 40 MB model and learns your voice on this machine.	あなたの声だけがメッセージを始めます。40 MBのモデルをダウンロードし、このマシンで声を学習します。	Solo tu voz inicia un mensaje. Descarga un modelo de 40 MB y aprende tu voz en esta máquina.
+settings.row.say.a.thread.s.name.first	Say a thread''s name first to send there.	先にスレッド名を言うと、そこに送ります。	Di primero el nombre de un hilo para enviarlo allí.
+settings.row.now.learned.from.your.undos.sent	Now {now}, {nudge} learned from your undos ({sent} sent, {undone} undone).	現在{now}。取り消しから{nudge}を学習しました(送信{sent}件、取り消し{undone}件)。	Ahora {now}, {nudge} aprendido de tus anulaciones ({sent} enviados, {undone} anulados).
+settings.row.now	Now {now}.	現在{now}。	Ahora {now}.
+settings.row.s.to.undo	3 s to undo.	3秒以内なら取り消せます。	3 s para deshacer.
+settings.row.key.saved.each.pause.sends.the	Key saved. Each pause sends the current draft to TypeSafe.	キーは保存済みです。間があくたびに、現在の下書きをTypeSafeに送ります。	Clave guardada. Cada pausa envía el borrador actual a TypeSafe.
+settings.row.needs.a.typesafe.api.key.each	Needs a TypeSafe API key. Each pause then sends the current draft to TypeSafe.	TypeSafeのAPIキーが必要です。設定後は、間があくたびに現在の下書きをTypeSafeに送ります。	Necesita una clave API de TypeSafe. Después, cada pausa envía el borrador actual a TypeSafe.
+settings.row.makes.the.pebble.bot.and.its	Makes the Pebble bot and its #ring-requests room.	Pebbleボットと#ring-requestsルームを作ります。	Crea el bot Pebble y su sala #ring-requests.
+settings.row.set.up	Set up	セットアップ	Configurar
+settings.row.in.the.pebble.app.index.settings	In the Pebble app: Index 01 Settings › Webhook › Hold & talk. Paste both, send Both, then Send test event. The phone must be on your tailnet.	Pebbleアプリで: Index 01 Settings › Webhook › Hold & talk。両方を貼り付け、送信内容をBothにして、Send test eventを押します。スマートフォンはtailnetに接続している必要があります。	En la app Pebble: Index 01 Settings › Webhook › Hold & talk. Pega ambos, envía Both y pulsa Send test event. El teléfono debe estar en tu tailnet.
+settings.row.in.the.pebble.app.index.settings2	In the Pebble app: Index 01 Settings › Webhook › Hold & talk. Paste both, send Both, then Send test event. The phone must be on your tailnet. This address is plain HTTP; the Pebble app wants HTTPS (tailscale serve).	Pebbleアプリで: Index 01 Settings › Webhook › Hold & talk。両方を貼り付け、送信内容をBothにして、Send test eventを押します。スマートフォンはtailnetに接続している必要があります。このアドレスは暗号化なしのHTTPですが、PebbleアプリにはHTTPSが必要です(tailscale serve)。	En la app Pebble: Index 01 Settings › Webhook › Hold & talk. Pega ambos, envía Both y pulsa Send test event. El teléfono debe estar en tu tailnet. Esta dirección es HTTP sin cifrar; la app Pebble requiere HTTPS (tailscale serve).
+settings.row.arrived	Arrived {when}.	{when}に届きました。	Llegó {when}.
+settings.row.recordings.newest.shown	{n} recordings, newest 40 shown.	{n}件の録音。新しい40件を表示しています。	{n} grabaciones; se muestran las 40 más recientes.
+settings.row.recording.newest.shown	1 recording, newest 40 shown.	1件の録音。	1 grabación.
+settings.row.of.have	{found} of {all} have “{word}”.	{all}件中{found}件に「{word}」があります。	{found} de {all} contienen «{word}».
+settings.row.managed.on.the.hub	Managed on the hub	ハブで管理されています	Se gestiona en el hub
+settings.row.set.these.in.the.desktop.app	Set these in the desktop app: Settings → Accounts.	デスクトップアプリの「設定 → アカウント」で設定してください。	Configúralos en la app de escritorio: Ajustes → Cuentas.
+settings.row.browser.session	Browser session	ブラウザーのセッション	Sesión del navegador
+settings.row.signs.out.and.revokes.this.browser	Signs out and revokes this browser.	サインアウトし、このブラウザーの権限を取り消します。	Cierra la sesión y revoca este navegador.
+settings.row.labs	Labs	ラボ	Laboratorio
+settings.row.enterprise	Enterprise	Enterprise	Enterprise
+settings.row.done.tasks	Done tasks	完了したタスク	Tareas terminadas
+settings.row.set.up.name	Set up {name}	{name}をセットアップ	Configurar {name}
+settings.row.steps.done	{done} of {all} done	{all}件中{done}件完了	{done} de {all} listos
+settings.row.last.seen	Last seen {day}	最終接続 {day}	Visto por última vez: {day}
+settings.row.local.handler	A local handler needs the same path on this computer.	ローカルハンドラーには、このコンピューターでも同じパスが必要です。	Un controlador local necesita la misma ruta en este equipo.
+settings.row.managed.app	Managed in the desktop or phone app.	デスクトップまたはスマートフォンのアプリで管理します。	Se gestiona en la app de escritorio o del teléfono.
+settings.row.fleet.scope	Backplane and agent CLIs, on this computer and paired machines.	このコンピューターとペアリング済みマシンのBackplaneとエージェントCLI。	Backplane y las CLI de agentes, en este equipo y en los emparejados.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -7497,7 +7625,7 @@ composer.command.attachments	Remove attachments before running a command.	コマ
     /// gpui.settings.found = {n, plural, one {# found} other {# found}}
     static func gpui_settings_found(n: Int) -> String { f("gpui.settings.found", ["n": String(n)]) }
 
-    /// gpui.settings.textpct = {pct}% of the standard size.
+    /// gpui.settings.textpct = {pct}%
     static func gpui_settings_textpct(pct: String) -> String { f("gpui.settings.textpct", ["pct": pct]) }
 
     /// gpui.settings.px = {px} px.
@@ -10461,13 +10589,13 @@ composer.command.attachments	Remove attachments before running a command.	コマ
     /// mobile.onboard.step = Step {n} of {total}
     static func mobile_onboard_step(n: String, total: String) -> String { f("mobile.onboard.step", ["n": n, "total": total]) }
 
-    /// push.ui.active.now = Active on {kind} now — holding phone alerts for {timeout}.
+    /// push.ui.active.now = Active in the {kind}: holding {timeout}
     static func push_ui_active_now(kind: String, timeout: String) -> String { f("push.ui.active.now", ["kind": kind, "timeout": timeout]) }
 
-    /// push.ui.active.deferred = {count, plural, one {# notification waiting on your desktop or web activity.} other {# notifications waiting on your desktop or web activity.}}
+    /// push.ui.active.deferred = {count, plural, one {# alert waiting} other {# alerts waiting}}
     static func push_ui_active_deferred(count: Int) -> String { f("push.ui.active.deferred", ["count": String(count)]) }
 
-    /// push.ui.active.deferred.in = {count, plural, one {# notification will reach your phone in {in} unless you read it.} other {# notifications will reach your phone in {in} unless you read them.}}
+    /// push.ui.active.deferred.in = {count, plural, one {# alert in {in} unless read} other {# alerts in {in} unless read}}
     static func push_ui_active_deferred_in(count: Int, `in`: String) -> String { f("push.ui.active.deferred.in", ["count": String(count), "in": `in`]) }
 
     /// push.ui.device.registered = Registered {time}
@@ -10608,9 +10736,87 @@ composer.command.attachments	Remove attachments before running a command.	コマ
     /// gpui.editor.auto = Auto ({name})
     static func gpui_editor_auto(name: String) -> String { f("gpui.editor.auto", ["name": name]) }
 
-    /// gpui.editor.unavailable = Unavailable: {missing}.
-    static func gpui_editor_unavailable(missing: String) -> String { f("gpui.editor.unavailable", ["missing": missing]) }
+    /// gpui.editor.empty = No editor found. Auto-detects {names}.
+    static func gpui_editor_empty(names: String) -> String { f("gpui.editor.empty", ["names": names]) }
+
+    /// gpui.editor.gone = {name} not found on this device.
+    static func gpui_editor_gone(name: String) -> String { f("gpui.editor.gone", ["name": name]) }
 
     /// sexcrandr.step = Step {step} of {total} · {seconds}s
     static func sexcrandr_step(step: String, total: String, seconds: String) -> String { f("sexcrandr.step", ["step": step, "total": total, "seconds": seconds]) }
+
+    /// settings.row.every.agent.gets.these.from.its2 = {what}. Every agent gets these from its next turn.
+    static func settings_row_every_agent_gets_these_from_its2(what: String) -> String { f("settings.row.every.agent.gets.these.from.its2", ["what": what]) }
+
+    /// settings.row.its.threads.bots.and.projects.leave = Its threads, bots and projects leave your sidebar. Nothing on {name} is deleted.
+    static func settings_row_its_threads_bots_and_projects_leave(name: String) -> String { f("settings.row.its.threads.bots.and.projects.leave", ["name": name]) }
+
+    /// settings.row.in.on.the.hub.s.machine = In {path} on the hub''s machine.
+    static func settings_row_in_on_the_hub_s_machine(path: String) -> String { f("settings.row.in.on.the.hub.s.machine", ["path": path]) }
+
+    /// settings.row.is.not.installed = {name} is not installed
+    static func settings_row_is_not_installed(name: String) -> String { f("settings.row.is.not.installed", ["name": name]) }
+
+    /// settings.row.accounts = {n} accounts
+    static func settings_row_accounts(n: String) -> String { f("settings.row.accounts", ["n": n]) }
+
+    /// settings.row.turn.tokens = 1 turn · {tokens} tokens · {cost}
+    static func settings_row_turn_tokens(tokens: String, cost: String) -> String { f("settings.row.turn.tokens", ["tokens": tokens, "cost": cost]) }
+
+    /// settings.row.turns.tokens = {turns} turns · {tokens} tokens · {cost}
+    static func settings_row_turns_tokens(turns: String, tokens: String, cost: String) -> String { f("settings.row.turns.tokens", ["turns": turns, "tokens": tokens, "cost": cost]) }
+
+    /// settings.row.turn = 1 turn · {tokens} · {cost}
+    static func settings_row_turn(tokens: String, cost: String) -> String { f("settings.row.turn", ["tokens": tokens, "cost": cost]) }
+
+    /// settings.row.turns = {turns} turns · {tokens} · {cost}
+    static func settings_row_turns(turns: String, tokens: String, cost: String) -> String { f("settings.row.turns", ["turns": turns, "tokens": tokens, "cost": cost]) }
+
+    /// settings.row.with.their.own = {n} with their own
+    static func settings_row_with_their_own(n: String) -> String { f("settings.row.with.their.own", ["n": n]) }
+
+    /// settings.row.without.asking = {n} without asking
+    static func settings_row_without_asking(n: String) -> String { f("settings.row.without.asking", ["n": n]) }
+
+    /// settings.row.path = {name} path
+    static func settings_row_path(name: String) -> String { f("settings.row.path", ["name": name]) }
+
+    /// settings.row.paths.set = {n} paths set
+    static func settings_row_paths_set(n: String) -> String { f("settings.row.paths.set", ["n": n]) }
+
+    /// settings.row.each.input = {name}: each input
+    static func settings_row_each_input(name: String) -> String { f("settings.row.each.input", ["name": name]) }
+
+    /// settings.row.the.microphone.is.closed.meanwhile.not = The microphone is closed meanwhile. Not paused by: {apps}.
+    static func settings_row_the_microphone_is_closed_meanwhile_not(apps: String) -> String { f("settings.row.the.microphone.is.closed.meanwhile.not", ["apps": apps]) }
+
+    /// settings.row.only.your.voice.starts.a.message = Only your voice starts a message. Learned on this machine from {n} stretches.
+    static func settings_row_only_your_voice_starts_a_message(n: String) -> String { f("settings.row.only.your.voice.starts.a.message", ["n": n]) }
+
+    /// settings.row.learning.your.voice.from.dictation.of = Learning your voice from dictation: {n} of {all} stretches. Until then any voice starts a message.
+    static func settings_row_learning_your_voice_from_dictation_of(n: String, all: String) -> String { f("settings.row.learning.your.voice.from.dictation.of", ["n": n, "all": all]) }
+
+    /// settings.row.now.learned.from.your.undos.sent = Now {now}, {nudge} learned from your undos ({sent} sent, {undone} undone).
+    static func settings_row_now_learned_from_your_undos_sent(now: String, nudge: String, sent: String, undone: String) -> String { f("settings.row.now.learned.from.your.undos.sent", ["now": now, "nudge": nudge, "sent": sent, "undone": undone]) }
+
+    /// settings.row.now = Now {now}.
+    static func settings_row_now(now: String) -> String { f("settings.row.now", ["now": now]) }
+
+    /// settings.row.arrived = Arrived {when}.
+    static func settings_row_arrived(when: String) -> String { f("settings.row.arrived", ["when": when]) }
+
+    /// settings.row.recordings.newest.shown = {n} recordings, newest 40 shown.
+    static func settings_row_recordings_newest_shown(n: String) -> String { f("settings.row.recordings.newest.shown", ["n": n]) }
+
+    /// settings.row.of.have = {found} of {all} have “{word}”.
+    static func settings_row_of_have(found: String, all: String, word: String) -> String { f("settings.row.of.have", ["found": found, "all": all, "word": word]) }
+
+    /// settings.row.set.up.name = Set up {name}
+    static func settings_row_set_up_name(name: String) -> String { f("settings.row.set.up.name", ["name": name]) }
+
+    /// settings.row.steps.done = {done} of {all} done
+    static func settings_row_steps_done(done: String, all: String) -> String { f("settings.row.steps.done", ["done": done, "all": all]) }
+
+    /// settings.row.last.seen = Last seen {day}
+    static func settings_row_last_seen(day: String) -> String { f("settings.row.last.seen", ["day": day]) }
 }

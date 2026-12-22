@@ -11,7 +11,6 @@ import SwiftUI
 struct PushCategoryDef: Identifiable, Equatable {
     let key: String
     let titleKey: String
-    let noteKey: String
     let defaultOn: Bool
     var id: String { key }
 }
@@ -175,12 +174,12 @@ struct PushTestReply: Decodable, Equatable {
 
 enum PushNotifyHelpers {
     static let categories: [PushCategoryDef] = [
-        PushCategoryDef(key: "notify.needs", titleKey: "push.ui.cat.needs.title", noteKey: "push.ui.cat.needs.note", defaultOn: true),
-        PushCategoryDef(key: "notify.mailroom", titleKey: "push.ui.cat.mailroom.title", noteKey: "push.ui.cat.mailroom.note", defaultOn: true),
-        PushCategoryDef(key: "notify.turns", titleKey: "push.ui.cat.turns.title", noteKey: "push.ui.cat.turns.note", defaultOn: false),
-        PushCategoryDef(key: "notify.swarm", titleKey: "push.ui.cat.swarm.title", noteKey: "push.ui.cat.swarm.note", defaultOn: true),
-        PushCategoryDef(key: "notify.system", titleKey: "push.ui.cat.system.title", noteKey: "push.ui.cat.system.note", defaultOn: true),
-        PushCategoryDef(key: "notify.reminders", titleKey: "push.ui.cat.reminders.title", noteKey: "push.ui.cat.reminders.note", defaultOn: true),
+        PushCategoryDef(key: "notify.needs", titleKey: "push.ui.cat.needs.title", defaultOn: true),
+        PushCategoryDef(key: "notify.mailroom", titleKey: "push.ui.cat.mailroom.title", defaultOn: true),
+        PushCategoryDef(key: "notify.turns", titleKey: "push.ui.cat.turns.title", defaultOn: false),
+        PushCategoryDef(key: "notify.swarm", titleKey: "push.ui.cat.swarm.title", defaultOn: true),
+        PushCategoryDef(key: "notify.system", titleKey: "push.ui.cat.system.title", defaultOn: true),
+        PushCategoryDef(key: "notify.reminders", titleKey: "push.ui.cat.reminders.title", defaultOn: true),
     ]
 
     static let timeoutPresets: [(value: String, key: String)] = [
@@ -369,7 +368,6 @@ struct DataNotifySection: View {
                 if st.all_off || PushNotifyHelpers.areAllOff(st.settings) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(Tr.k("push.ui.all.off.title")).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text)
-                        Text(Tr.k("push.ui.all.off.note")).dui(12).foregroundStyle(BackplaneDesign.dim)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -386,10 +384,7 @@ struct DataNotifySection: View {
                         get: { isOn },
                         set: { v in Task { _ = await client.notify.act(action: setAction, value: "\(catKey)=\(v ? "on" : "off")") }; return }
                     )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(Tr.k(cat.titleKey)).dui(14).foregroundStyle(BackplaneDesign.text)
-                            Text(Tr.k(cat.noteKey)).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
-                        }
+                        Text(Tr.k(cat.titleKey)).dui(14).foregroundStyle(BackplaneDesign.text)
                     }
                     .toggleStyle(.switch)
                     .tint(BackplaneDesign.accent)
@@ -399,10 +394,9 @@ struct DataNotifySection: View {
                 DLine()
 
                 // 2. While I'm active on desktop or web
-                DHeading(text: Tr.k("push.ui.sec.active"))
+                DHeading(text: Tr.k("push.ui.timeout.label"))
                     .id("notify.timeout")
                 let curTimeout = PushNotifyHelpers.normalizeTimeout(st.timeout_s)
-                Text(Tr.k("push.ui.timeout.label")).dui(13).foregroundStyle(BackplaneDesign.text)
                 DChoices(
                     options: PushNotifyHelpers.timeoutPresets.map { (label: Tr.k($0.key), value: $0.value) },
                     value: Binding(
@@ -413,7 +407,7 @@ struct DataNotifySection: View {
                 .accessibilityIdentifier("notify.timeout")
                 Text(curTimeout == "0" ? Tr.k("push.ui.timeout.off.note") : Tr.k("push.ui.timeout.note"))
                     .dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
-                activeSummary(st, curTimeout: curTimeout)
+                if (st.any_active && curTimeout != "0") || st.deferred_count > 0 { activeSummary(st, curTimeout: curTimeout) }
 
                 DLine()
 
@@ -492,20 +486,16 @@ struct DataNotifySection: View {
         let kind = st.active_sessions.first(where: { $0.active })?.kind ?? st.active_sessions.first?.kind ?? "desktop"
         let kindWord = kind == "web" ? Tr.k("push.ui.kind.web") : Tr.k("push.ui.kind.desktop")
         let timeoutLbl = PushNotifyHelpers.timeoutPresets.first(where: { $0.value == curTimeout }).map { Tr.k($0.key) } ?? "\(curTimeout)s"
-        let base = (st.any_active && curTimeout != "0")
-            ? Tr.push_ui_active_now(kind: kindWord, timeout: timeoutLbl)
-            : Tr.k("push.ui.active.none")
-        let full: String
+        var parts: [String] = []
+        if st.any_active && curTimeout != "0" { parts.append(Tr.push_ui_active_now(kind: kindWord, timeout: timeoutLbl)) }
         if st.deferred_count > 0 {
             if let inS = st.next_deferred_in_s, inS > 0 {
-                full = base + " " + Tr.f("push.ui.active.deferred.in", ["count": String(st.deferred_count), "in": PushNotifyHelpers.countdown(inS)])
+                parts.append(Tr.f("push.ui.active.deferred.in", ["count": String(st.deferred_count), "in": PushNotifyHelpers.countdown(inS)]))
             } else {
-                full = base + " " + Tr.f("push.ui.active.deferred", ["count": String(st.deferred_count)])
+                parts.append(Tr.f("push.ui.active.deferred", ["count": String(st.deferred_count)]))
             }
-        } else {
-            full = base
         }
-        return Text(full)
+        return Text(parts.joined(separator: " · "))
             .dmono(11)
             .foregroundStyle(BackplaneDesign.dim)
             .fixedSize(horizontal: false, vertical: true)

@@ -35,7 +35,7 @@ pub fn parse(settings: &Value) -> Vec<Row> {
         fields: r["fields"].as_array().into_iter().flatten().map(|f| { let vault = f["vault"].as_bool().unwrap_or(false); Field { name: string(f, "name"), hint: string(f, "hint"), secret: f["secret"].as_bool().unwrap_or(false), value: if vault { String::new() } else { string(f, "value") }, vault } }).collect(),
         qr: r["qr"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect(),
         qrnote: string(r, "qrnote"), local: r["local"].as_bool().unwrap_or(false), tone: string(r, "tone"),
-        kind: string(r, "kind"), raw: if r["kind"].is_string() || r["in"] == true || r["progress"].is_number() || r["sublink"].is_object() || r["adv"] == true || r["changed"] == true || r["intro"] == true || r["step"].is_string() || r["mark"].is_string() || r["head"] == true || r["sub"] == true
+        kind: string(r, "kind"), raw: if r["kind"].is_string() || r["in"] == true || r["progress"].is_number() || r["sublink"].is_object() || r["adv"] == true || r["changed"] == true || r["intro"] == true || r["step"].is_string() || r["mark"].is_string() || r["head"] == true || r["sub"] == true || r["fold"] == true || r["meter"].is_number()
             || r["provider"].is_string() || r["vmId"].is_string() || r["readiness"].is_object() || r["select"].is_object()
             || r["fields"].as_array().map_or(false, |f| f.iter().any(|f| f["w"].is_u64())) { r.clone() } else { Value::Null },
     }).collect();
@@ -348,6 +348,16 @@ fn slider_el(cx: &mut Context<Backplane>, light: bool, sl: &Slider) -> AnyElemen
         .on_drag_move(cx.listener(move |this, e: &DragMoveEvent<SliderDrag>, _, cx| { let sl = e.drag(cx).0.clone(); slider_set(this, &sl, f32::from(e.event.position.x), cx) }))
         .into_any_element()
 }
+/// Chips as lines no wider than `room` (how many on each).
+fn row_fit_lines(room: f32, chips: &[f32]) -> Vec<usize> {
+    let mut lines = Vec::new(); let (mut n, mut w) = (0usize, 0.0f32);
+    for &c in chips {
+        let next = if n == 0 { c } else { w + 4. + c };
+        if n > 0 && (next > room || n == CHIPS_PER_LINE && c > SWATCH) { lines.push(n); n = 1; w = c; } else { n += 1; w = next; }
+    }
+    if n > 0 { lines.push(n); }
+    lines
+}
 /// How a row lays out in `avail` px: whether its controls go under its words (`stack`), and its chips as lines (how many on each), each line
 /// no wider than the room it has (a single chip wider than that has a line of its own). `field`/`qr`: the widths of a text field, a QR code.
 #[derive(Clone, Debug, PartialEq)]
@@ -358,20 +368,24 @@ pub fn row_fit(avail: f32, chips: &[f32], field: f32, qr: f32) -> RowFit {
     // beside the words when the widest single control fits there; the chips then wrap within that room
     let stack = widest > side;
     let room = if stack { avail } else { side };
-    let mut lines = Vec::new(); let (mut n, mut w) = (0usize, 0.0f32);
-    for &c in chips {
-        let next = if n == 0 { c } else { w + 4. + c };
-        if n > 0 && (next > room || n == CHIPS_PER_LINE) { lines.push(n); n = 1; w = c; } else { n += 1; w = next; }
+    let lines = row_fit_lines(room, chips);
+    // a narrow window: a choice of many lines beside its words goes under them, where it has the whole width
+    if !stack && lines.len() > 2 && side < CONTROLS_MAX {
+        let under = row_fit_lines(avail, chips);
+        if under.len() < lines.len() { return RowFit { stack: true, lines: under } }
     }
-    if n > 0 { lines.push(n); }
     RowFit { stack, lines }
 }
 /// A row's button as wide as it is drawn: a copy press (`copyable::chip`) carries its icon and keeps the room of the wider of its label and
 /// "Copied", so it neither grows under the pointer nor ends past the edge the other buttons share.
 pub fn btn_w(b: &Btn) -> f32 {
+    match b.action.as_str() { "local:theme" => return THEME_TILE * crate::scale::s(), "local:viewer-bg-color" => return SWATCH, _ => {} }
     if b.action != "copy" { return chip_w(&trs(&b.label)) }
     super::copyable::CHIP_ICON + chip_w(&trs(&b.label)).max(chip_w(&trs("Copied")))
 }
+/// A theme's tile, and a colour's square.
+const THEME_TILE: f32 = 68.;
+const SWATCH: f32 = 26.;
 /// The least a text box keeps beside its row's buttons; narrower, the buttons go under it.
 pub const FIELD_MIN: f32 = 140.;
 /// The width of a row's last text box when its buttons share its line: the room the box would have alone (`field_w`) less the buttons (their
@@ -466,22 +480,24 @@ pub fn nav_icon(page: &str) -> &'static str {
         "mouse" => "zoom-in", "setup" => "wrench", "developer" => "flask-conical", "@device" => "settings", "@keys" => "settings", "@permissions" => "circle-check", _ => "settings"
     }
 }
-/// Full page header title and crisp 1-line subtitle for the 9 canonical sections.
-pub fn page_header(page: &str) -> Option<(&'static str, &'static str)> {
+/// A page's title over its rows: the word the list on the left calls it, and nothing under it.
+pub fn page_header(page: &str) -> Option<&'static str> {
     Some(match page {
-        /* i18n-ok: drawn through trs by settings dialog header */ "general" => ("General", "Appearance, language, threads, and input."),
-        /* i18n-ok: drawn through trs by settings dialog header */ "accounts" | "@accounts" => ("Accounts & Providers", "AI providers, usage, budgets, API keys, and ordering."),
-        /* i18n-ok: drawn through trs by settings dialog header */ "enterprise" | "@hubs" => ("Enterprise & Cloud", "SSO sign-in, connected hubs, and remote sync."),
-        /* i18n-ok: drawn through trs by settings dialog header */ "notifications" => ("Notifications", "Alerts, sounds, quiet hours, and webhooks."),
-        /* i18n-ok: drawn through trs by settings dialog header */ "agents" | "@permissions" => ("Agents & Permissions", "Default model, permissions, skills, MCP servers, and rules."),
-        /* i18n-ok: drawn through trs by settings dialog header */ "voice" => ("Voice & Audio", "Dictation, microphone, and ring recordings."),
-        /* i18n-ok: drawn through trs by settings dialog header */ "machines" => ("Machines & Pairing", "Paired phones, browsers, and linked computers."),
-        /* i18n-ok: drawn through trs by settings dialog header */ "editors" => ("Hardware & Editors", "KiCad, tscircuit, SolidCraft, FreeCAD, and routing."),
-        /* i18n-ok: drawn through trs by settings dialog header */ "labs" => ("Labs", "Try experimental features on this hub."),
-        /* i18n-ok: drawn through trs by settings dialog header */ "about" => ("About & System", "Updates, privacy, licences, and setup."),
+        /* i18n-ok: drawn through trs by the page's title */ "general" => "General",
+        /* i18n-ok: drawn through trs by the page's title */ "accounts" | "@accounts" => "Accounts",
+        /* i18n-ok: drawn through trs by the page's title */ "enterprise" | "@hubs" => "Enterprise",
+        /* i18n-ok: drawn through trs by the page's title */ "notifications" => "Notifications",
+        /* i18n-ok: drawn through trs by the page's title */ "agents" | "@permissions" => "Agents",
+        /* i18n-ok: drawn through trs by the page's title */ "voice" => "Voice",
+        /* i18n-ok: drawn through trs by the page's title */ "machines" => "Machines",
+        /* i18n-ok: drawn through trs by the page's title */ "editors" => "Editors",
+        /* i18n-ok: drawn through trs by the page's title */ "labs" => "Labs",
+        /* i18n-ok: drawn through trs by the page's title */ "about" => "About",
         _ => return None,
     })
 }
+/// The titles a hub from before December 2026 gives its pages (a client can be newer than its hub).
+/* i18n-ok: page titles matched, not drawn */ const OLD_TITLES: &[(&str, &str)] = &[("Accounts & Providers", "accounts"), ("Enterprise & Cloud", "enterprise"), ("Agents & Permissions", "agents"), ("Voice & Audio", "voice"), ("Machines & Pairing", "machines"), ("Hardware & Editors", "editors"), ("About & System", "about"), ("About and updates", "about"), ("Network and updates", "network")];
 /// The hub shows its page menu (rows that are each one `settings-page` button naming a page) or one page (its first row is the way back).
 #[derive(Debug, PartialEq)]
 pub enum Shown { Menu(Vec<(String, String)>), Page, Other }
@@ -681,9 +697,10 @@ pub fn device_finds(rows: &[Row]) -> HashMap<String, Vec<Find>> {
     ["general", "notifications", "appearance", "privacy", "@keys"].into_iter().map(|p| (p.to_string(), device_section(p, rows).iter().filter(|r| !r.label.is_empty()).map(|r| Find { label: r.label.clone(), note: r.note.clone(), also: also(&r.label) }).collect())).collect()
 }
 /// The page that holds each section of `device_rows`, by its heading.
-/* i18n-ok: section headings matched, not drawn */ const DEVICE_PAGES: &[(&str, &str)] = &[("Appearance", "general"), ("Layout", "general"), ("Streaming", "general"), ("Notifications", "notifications"), ("Keyboard shortcuts", "general")];
-/// Local rows tucked under Advanced on General so the default screen breathes cleanly.
-/* i18n-ok: row labels matched, not drawn */ const DEVICE_ADV_LABELS: &[&str] = &["3D viewer background", "Custom background colour", "3D renderer", "Sidebar width", "Opens on", "Turn on while the screen is shared", "Turn on while a recording app runs"];
+/* i18n-ok: section headings matched, not drawn */ const DEVICE_PAGES: &[(&str, &str)] = &[("Appearance", "general"), ("Layout", "general"), ("Streaming", "general"), ("Notifications", "notifications"), ("Keyboard shortcuts", "@keys")];
+/// This device's rows on General that are under its first fold (`DEVICE_FOLD`).
+/* i18n-ok: drawn through trs by fold_el */ const DEVICE_FOLD: &str = "Display & 3D";
+/* i18n-ok: row labels matched, not drawn */ const DEVICE_ADV_LABELS: &[&str] = &["3D viewer background", "Custom background colour", "3D renderer", "Sidebar width", "Opens on"];
 /// This device's rows on `page` (a canonical page id, or legacy `@keys`/`appearance`/`privacy`), in their order.
 pub fn device_section(page: &str, rows: &[Row]) -> Vec<Row> {
     let mut at = ""; let mut sec = ""; let mut out: Vec<Row> = Vec::new();
@@ -705,7 +722,8 @@ pub fn device_section(page: &str, rows: &[Row]) -> Vec<Row> {
         };
         if matches {
             let mut row = r.clone();
-            if page == "general" && (sec == "Keyboard shortcuts" || DEVICE_ADV_LABELS.contains(&row.label.as_str())) {
+            if page == "general" && DEVICE_ADV_LABELS.contains(&row.label.as_str()) {
+                if !out.iter().any(is_fold) { out.push(Row { label: DEVICE_FOLD.into(), local: true, raw: serde_json::json!({"adv": true, "fold": true}), ..Default::default() }); }
                 row.raw["adv"] = Value::Bool(true);
             }
             out.push(row);
@@ -724,8 +742,40 @@ pub fn is_adv(r: &Row) -> bool { r.raw["adv"] == true }
 /// A section heading (a label and nothing else, or a paragraph that opens a group: the hub's `intro`), not a setting: the Advanced fold counts the settings only.
 /// Whether a row has the box before its label: a step of a set-up list (`step`) or one of a list of ready and not ready (`mark`).
 pub fn marked(raw: &Value) -> bool { raw["step"].is_string() || raw["mark"].is_string() }
-pub fn is_heading(r: &Row) -> bool { r.raw["intro"] == true || r.raw["head"] == true || r.raw["step"].is_null() && r.kind.is_empty() && r.note.is_empty() && r.buttons.is_empty() && r.fields.is_empty() && r.qr.is_empty() && r.raw["slider"].is_null() }
-/// Whether a page's Advanced fold is drawn open: it was opened, or a search is typed that one of its folded rows matches.
+pub fn is_heading(r: &Row) -> bool { r.raw["intro"] == true || r.raw["head"] == true || r.raw["step"].is_null() && r.kind.is_empty() && r.note.is_empty() && r.buttons.is_empty() && r.fields.is_empty() && r.qr.is_empty() && r.raw["slider"].is_null() && !r.raw["select"].is_object() }
+/// A heading that opens a fold of its own among a page's rarely needed rows (the hub's `fold`), its note the line at the fold's right.
+pub fn is_fold(r: &Row) -> bool { r.raw["fold"] == true && is_adv(r) }
+/// One fold line of a page: `key` is its place in `SettingsUi::adv`, `sum` what stands at its right (how it is set now; empty: how many settings it
+/// holds), `rows` the rows it holds, by their place in the page's list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fold { pub key: String, pub label: String, pub sum: String, pub rows: Vec<usize> }
+/// The folds over a page's rarely needed rows `folded`: one for each `fold` heading, and "Advanced" over those before the first (all of them from a
+/// hub that marks none). Folds of one name (a page's own and the hub's) are one.
+pub fn folds(page: &str, list: &[Row], folded: &[usize]) -> Vec<Fold> {
+    let mut out: Vec<Fold> = vec![];
+    let (mut at, mut own): (Option<usize>, bool) = (None, false); // `own`: the fold being filled is this device's
+    for &i in folded {
+        let r = &list[i];
+        let named = is_fold(r).then(|| r.label.as_str());
+        /* i18n-ok: drawn through trs by fold_el */ let label = match (named, at) { (Some(l), _) => l, (None, Some(_)) if r.local || !own => "", _ => "Advanced" };
+        if !label.is_empty() {
+            // a named fold is its own even beside one of its name (two machines called alike); what has no name shares the one Advanced
+            let same = out.iter().filter(|f| f.label == label).count();
+            at = Some(if same > 0 && named.is_none() { out.iter().position(|f| f.label == label).unwrap_or(0) } else {
+                out.push(Fold { key: if same == 0 { format!("{page}/{label}") } else { format!("{page}/{label}#{same}") }, label: label.into(), sum: String::new(), rows: vec![] }); out.len() - 1 });
+            own = r.local;
+        }
+        let f = &mut out[at.unwrap_or(0)];
+        if named.is_some() { if !r.note.is_empty() { f.sum = r.note.clone(); } } else { f.rows.push(i); }
+    }
+    out.retain(|f| !f.rows.is_empty());
+    out
+}
+/// Whether a fold is opened: the page's key opens every fold of it (the e2e drivers' `set-adv:<page>`), a fold's own key turns that one over.
+pub fn fold_opened(adv: &HashSet<String>, page: &str, key: &str) -> bool { adv.contains(page) != adv.contains(key) }
+/// Open one fold, whatever its page's key says.
+pub fn open_fold(adv: &mut HashSet<String>, page: &str, key: &str) { if !fold_opened(adv, page, key) && !adv.remove(key) { adv.insert(key.to_string()); } }
+/// Whether a fold over `rows` is drawn open: it was opened, or a search is typed that one of its rows matches.
 pub fn adv_open(rows: &[Row], q: &str, opened: bool) -> bool {
     opened || !hits(&rows.iter().filter(|r| is_adv(r) && !r.label.is_empty()).map(|r| Find { label: r.label.clone(), note: r.note.clone(), also: String::new() }).collect::<Vec<_>>(), q).is_empty()
 }
@@ -977,9 +1027,14 @@ pub fn land(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplan
     if !is_open(this) || results_shown(&this.screens.settings_ui) { this.screens.settings_ui.pending = None; return }
     let pr = page_rows(&this.data["settings"], &this.screens.settings_ui, &this.local, &device_rows(&this.local));
     if pr.page != page { return }
+    // Keybinds draws its own list: the action is searched for there
+    if page == "@keys" { this.screens.settings_ui.pending = None; keybinds::find(this, &label, cx); return }
     let Some(at) = nth_row(&pr.list, &label, nth) else { if pr.on_page || !this.data["settings"].is_object() || page.starts_with('@') { this.screens.settings_ui.pending = None; } return };
     let ui = &mut this.screens.settings_ui; ui.pending = None;
-    if is_adv(&pr.list[at]) { ui.adv.insert(page.clone()); }
+    if is_adv(&pr.list[at]) {
+        let folded: Vec<usize> = (0..pr.list.len()).filter(|&i| is_adv(&pr.list[i])).collect();
+        if let Some(f) = folds(&page, &pr.list, &folded).iter().find(|f| f.rows.contains(&at)) { open_fold(&mut ui.adv, &page, &f.key); }
+    }
     // Section cards nest several settings under one scroll child. Anchor the
     // actual row after opening Advanced, even when it is far down the page.
     // Custom pages can supply their own rows outside render_sectioned.
@@ -1004,8 +1059,13 @@ pub fn land(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplan
         let _ = weak.update(cx, |this, cx| { let ui = &mut this.screens.settings_ui; if ui.lit_gen == mine { ui.lit = None; cx.notify(); } });
     }).detach();
 }
-/// A page's Advanced fold pressed: open or shut, kept while the app runs.
-pub fn toggle_adv(this: &mut Backplane, page: &str, cx: &mut Context<Backplane>) { let a = &mut this.screens.settings_ui.adv; if !a.remove(page) { a.insert(page.to_string()); } cx.notify(); }
+/// A fold pressed (`<page>/<name>`), or every fold of a page (`<page>`: its own keys are let go, so all of them follow it): open or shut, kept while the app runs.
+pub fn toggle_adv(this: &mut Backplane, key: &str, cx: &mut Context<Backplane>) {
+    let a = &mut this.screens.settings_ui.adv;
+    if !a.remove(key) { a.insert(key.to_string()); }
+    if !key.contains('/') { let own = format!("{key}/"); a.retain(|k| !k.starts_with(&own)); }
+    cx.notify();
+}
 pub fn flush_fields(this: &mut Backplane) {
     let names: Vec<String> = this.screens.fields.iter().filter(|(_, s)| !s.vault && s.pending.is_some()).map(|(n, _)| n.clone()).collect();
     for n in names {
@@ -1224,6 +1284,14 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     }
     let r = &display;
     let c = |n: &str| theme::color(light, n);
+    // a share of something (the hub's `meter`, 0 to 1): its name, a bar and its words on one line; every bar as wide as the next, so a list of them compares
+    if let Some(m) = r.raw["meter"].as_f64().filter(|_| r.buttons.is_empty() && r.fields.is_empty()) {
+        let tone = match r.tone.as_str() { "warn" => "warn", "bad" => "bad", _ => "accent" };
+        return div().py(px(5.)).when(in_card, |d| d.px_4()).when(!is_last, |d| d.border_b_1().border_color(c("line"))).flex().items_center().gap_3().text_size(crate::scale::tpx(12.))
+            .child(words(cx, light, div().w(relative(0.34)).flex_none().text_color(c("text")), trs(&r.label)))
+            .child(div().w(relative(0.15)).flex_none().h(px(4.)).bg(c("bg")).child(div().h_full().bg(c(tone)).w(relative(m.clamp(0., 1.) as f32))))
+            .child(words(cx, light, div().flex_1().min_w_0().text_right().text_color(c(if tone == "accent" { "dim" } else { tone })), tr_lines(&r.note))).into_any_element()
+    }
     let has_field = r.fields.iter().any(|f| fields.contains_key(&f.name));
     let select = select_ui.and_then(|_| super::dropdown::parse(&r.raw));
     let has_ctrl_box = has_field || select.is_some();
@@ -1394,7 +1462,9 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     let line = if stack { div().flex().flex_col().gap_2() } else { div().flex().items_center().justify_between().gap(px(GAP)) };
     let head = line.child(left).child(right);
     let pad_border = |d: Div| -> Div {
-        let d = if in_card { d.px_4().py_3() } else { d.py_3() };
+        // (a row with nothing under its name is one line: less air than a row of words)
+        let d = if in_card { d.px_4() } else { d };
+        let d = if note_text.is_empty() && !stack && r.qr.is_empty() { d.py(px(7.)) } else { d.py(px(10.)) };
         if is_last { d } else { d.border_b_1().border_color(c("line")) }
     };
     if let Some(st) = r.raw["signinTerm"].as_object() {
@@ -1437,6 +1507,7 @@ pub fn is_segmented_choices(buttons: &[Btn]) -> bool {
         let Some(k0) = buttons[0].value.split('=').next() else { return false };
         if !buttons.iter().all(|b| b.value.split('=').next() == Some(k0)) { return false }
     }
+    if matches!(buttons[0].action.as_str(), "local:theme" | "local:viewer-bg-color") { return false } // drawn as what they give (`swatch_el`)
     let lit = buttons.iter().filter(|b| b.on).count();
     lit <= 1
 }
@@ -1503,6 +1574,31 @@ fn toggle_switch_el(cx: &mut Context<Backplane>, light: bool, i: usize, is_on: b
     } else { track };
     track.on_click(cx.listener(move |this, _, _, cx| on_press(this, &target, cx))).into_any_element()
 }
+/// A choice of colours drawn as what it gives: a theme is a tile of its page, card and accent over its one-word name; a background is its colour.
+/// The one chosen has the accent's border and a check.
+fn swatch_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn) -> Option<AnyElement> {
+    let c = |n: &str| theme::color(light, n);
+    let d = div().id(SharedString::from(format!("set-{i}-{j}"))).flex_none().cursor_pointer().border_1().border_color(c(if b.on { "accent" } else { "line" })).hover(|s| s.border_color(c(if b.on { "accent" } else { "dim" })));
+    let d = match b.action.as_str() {
+        "local:theme" => {
+            let [page, card, accent] = theme::preview(&b.value, light);
+            d.w(px(btn_w(b))).flex().flex_col().bg(c("bg"))
+                .child(div().h(px(18.)).p(px(3.)).bg(page).flex().items_center().justify_between()
+                    .child(div().w(px(26.)).h_full().bg(card)).child(div().size(px(8.)).bg(accent)))
+                .child(div().py(px(2.)).flex().items_center().justify_center().gap(px(3.)).text_size(crate::scale::tpx(11.)).text_color(c(if b.on { "text" } else { "dim" }))
+                    .when(b.on, |d| d.child(crate::art::icon("check", 10., c("accent")))).child(trs(&b.label)))
+        }
+        "local:viewer-bg-color" => {
+            let rgb = u32::from_str_radix(&b.value, 16).ok()?;
+            let on_it = if (rgb >> 16 & 255) * 3 + (rgb >> 8 & 255) * 6 + (rgb & 255) > 1500 { gpui::rgb(0x101010) } else { gpui::rgb(0xffffff) };
+            d.size(px(SWATCH)).p(px(2.)).child(div().size_full().bg(gpui::rgb(rgb)).flex().items_center().justify_center().when(b.on, |d| d.child(crate::art::icon("check", 12., on_it))))
+        }
+        _ => return None,
+    };
+    let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
+    let b2 = b.clone();
+    Some(d.tooltip(crate::keys::tip(&b.label, "", light)).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element())
+}
 /// A row's button `j` of row `i`: lit or not, its press the row's action (a copy press is the copy button).
 fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn, in_flight: Option<&ActionPending>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
@@ -1520,6 +1616,7 @@ fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn
         let dot = div().flex_none().size(px(6.)).bg(if b.on { c("on-accent") } else { c("accent") });
         return d.child(dot).child(crate::ui::icon_label().child(trs(pending))).into_any_element();
     }
+    if let Some(e) = swatch_el(cx, light, i, j, b) { return e }
     let b2 = b.clone();
     let d = crate::ui::flex_label().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(5.)).text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
     let d = if b.on {
@@ -1683,6 +1780,19 @@ fn is_notify_diag_dup(r: &Row) -> bool {
     )
 }
 
+/// The width from which two switches share a line.
+pub(super) const PAIR_MIN: f32 = 560.;
+/// Whether a row is a name and a switch and nothing else, so that two of them share a line.
+pub fn tile(r: &Row) -> bool {
+    r.note.is_empty() && r.tone.is_empty() && r.fields.is_empty() && r.qr.is_empty() && r.kind.is_empty() && on_off_switch(&r.buttons).is_some_and(|(_, _, extra)| extra.is_empty())
+        && ["select", "step", "mark", "progress", "sublink", "beta", "slider"].iter().all(|k| r.raw[*k].is_null() || r.raw[*k] == false)
+}
+/// A card's lines over its rows, given which are tiles: two tiles that follow each other share one, every other row has its own.
+pub fn pairs(tiles: &[bool]) -> Vec<std::ops::Range<usize>> {
+    let (mut out, mut i) = (vec![], 0);
+    while i < tiles.len() { let n = if tiles[i] && tiles.get(i + 1) == Some(&true) { 2 } else { 1 }; out.push(i..i + n); i += n; }
+    out
+}
 /// Groups consecutive settings rows into crisp `#13161b` square-corner cards (`1px solid --line`), with uppercase tracked micro-headers outside each card.
 fn render_sectioned(
     cx: &mut Context<Backplane>,
@@ -1705,15 +1815,21 @@ fn render_sectioned(
     let flush = |buf: &mut Vec<(usize, usize)>, out: &mut Vec<AnyElement>, cx: &mut Context<Backplane>| {
         if buf.is_empty() { return }
         let len = buf.len();
-        let children: Vec<AnyElement> = buf.drain(..).enumerate().map(|(pos, (k, idx))| {
-            let e = row_el_styled(cx, light, fields, select_ui, in_flight, term, &list[idx], id_base + k, card_avail, true, pos + 1 == len);
+        let rows: Vec<(usize, usize)> = buf.drain(..).collect();
+        let mut draw = |cx: &mut Context<Backplane>, (k, idx): (usize, usize), w: f32, last: bool| {
+            let e = row_el_styled(cx, light, fields, select_ui, in_flight, term, &list[idx], id_base + k, w, true, last);
             let d = row_element(idx);
-            if lit == Some(idx) {
-                d.border_l_2().border_color(c("accent")).bg(c("raise")).child(e).into_any_element()
-            } else {
-                d.child(e).into_any_element()
-            }
-        }).collect();
+            if lit == Some(idx) { d.border_l_2().border_color(c("accent")).bg(c("raise")).child(e) } else { d.child(e) }
+        };
+        let mut children: Vec<AnyElement> = vec![];
+        for line in pairs(&rows.iter().map(|&(_, i)| avail >= PAIR_MIN * crate::scale::s() && tile(&list[i])).collect::<Vec<_>>()) {
+            let last = line.end == len;
+            if line.len() == 1 { children.push(draw(cx, rows[line.start], card_avail, last).into_any_element()); continue }
+            let half = (avail - 2.) / 2. - 33.;
+            let (l, r) = (draw(cx, rows[line.start], half, true), draw(cx, rows[line.start + 1], half, true));
+            children.push(div().flex().when(!last, |d| d.border_b_1().border_color(c("line")))
+                .child(l.w(relative(0.5)).border_r_1().border_color(c("line"))).child(r.w(relative(0.5))).into_any_element());
+        }
         out.push(div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(children).into_any_element());
     };
     for (k, &idx) in indices.iter().enumerate() {
@@ -1777,7 +1893,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     let on_notify = !on_hubs && !on_acct && !on_perms && !on_keys && page == "notifications";
     let card_avail = (fit.rows - 34.).max(160.);
     let mut els: Vec<AnyElement> = if on_hubs || page == "enterprise" {
-        let mut out: Vec<AnyElement> = vec![section_micro_head(light, &trs("Backplane Enterprise"), None)];
+        let mut out: Vec<AnyElement> = vec![];
         out.extend(super::enterprise::section(cx, light, &acct.enterprise));
         if !hubs_rows.is_empty() {
             out.push(section_micro_head(light, &trs("Hubs"), None));
@@ -1790,14 +1906,14 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         out.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, hubs_rows.len(), lit, &row_element, fit.rows));
         out
     } else if on_acct || page == "accounts" {
-        let head_items = super::accounts::page(cx, light, acct, fit.rows, ui.adv.contains("accounts"));
+        let head_items = super::accounts::page(cx, light, acct, fit.rows, fold_opened(&ui.adv, "accounts", super::accounts::QUIET_FOLD), fold_opened(&ui.adv, "accounts", super::accounts::ADD_FOLD));
         let mut out: Vec<AnyElement> = vec![div().flex().flex_col().children(head_items).into_any_element()];
         out.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, lit, &row_element, fit.rows));
         out
     } else if on_perms {
         crate::approval_cards_view::render_permissions_page(cx, light)
     } else if on_notify {
-        let mut v = super::notify_diag::render_page(cx, light);
+        let mut v = super::notify_diag::render_page(cx, light, fit.rows);
         let local_notify = device_section("notifications", &dev_rows);
         if !local_notify.is_empty() {
             v.push(section_micro_head(light, &trs("This device"), None));
@@ -1828,11 +1944,14 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     } else {
         folded.clone()
     };
-    if !on_hubs && !on_acct && !on_perms && !folded_visible.is_empty() {
-        let open = adv_open(&list, &ui.q, ui.adv.contains(&page));
-        els.push(adv_el(cx, light, &page, folded_visible.iter().filter(|&&i| !is_heading(&list[i])).count(), open));
-        if open {
-            els.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &folded_visible, main.len() + 300, lit, &row_element, fit.rows));
+    if !on_hubs && !on_acct && !on_perms {
+        let mut base = main.len() + 300;
+        for f in folds(&page, &list, &folded_visible) {
+            let held: Vec<Row> = f.rows.iter().map(|&i| list[i].clone()).collect();
+            let open = adv_open(&held, &ui.q, fold_opened(&ui.adv, &page, &f.key));
+            els.push(fold_el(cx, light, &f.key, &trs(&f.label), &fold_says(&f, &list), open));
+            if open { els.extend(render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &f.rows, base, lit, &row_element, fit.rows)); }
+            base += f.rows.len();
         }
     }
     if !on_keys && !on_acct && !on_hubs && page == "usage" { els.insert(0, div().flex().flex_col().children(super::accounts::usage_summary(cx, light, acct)).into_any_element()); }
@@ -1874,10 +1993,9 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     }
     if !hub_on && ui.q.trim().is_empty() { nav = nav.child(div().px_2().pt_3().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("The hub's other settings open here when it serves them."))); }
     let active_key = if on_hubs { "@hubs" } else if on_acct { "@accounts" } else if on_perms { "@permissions" } else if on_keys { "@keys" } else { page.as_str() };
-    let (hdr_title, hdr_sub) = page_header(active_key).map(|(h, s)| (h.to_string(), Some(s))).unwrap_or_else(|| {
-        let t = /* i18n-ok: drawn through trs */ if on_keys { "Keybinds".to_string() } else if on_page { title_now.clone() }
-            else { ui.nav.iter().find(|(p, _)| *p == page).map(|(_, t)| t.clone()).or_else(|| LOCAL_PAGES.iter().find(|(_, p, _)| *p == page).map(|(_, _, t)| t.to_string())).unwrap_or_default() };
-        (t, None)
+    let hdr_title = page_header(active_key).map(str::to_string).unwrap_or_else(|| {
+        /* i18n-ok: drawn through trs */ if on_keys { "Keybinds".to_string() } else if on_page { title_now.clone() }
+            else { ui.nav.iter().find(|(p, _)| *p == page).map(|(_, t)| t.clone()).or_else(|| LOCAL_PAGES.iter().find(|(_, p, _)| *p == page).map(|(_, _, t)| t.to_string())).unwrap_or_default() }
     });
     let (shows, res) = (results_shown(ui), found(&lines));
     let title = if !shows { trs(&hdr_title) } else if res.is_empty() { tf("gpui.settings.empty.title", &[("q", ui.q.trim().into())]) } else { tf("gpui.settings.found", &[("n", res.len().into())]) };
@@ -1893,8 +2011,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             els = vec![div().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().children(hit_rows).into_any_element()];
         }
     }
-    if on_keys && !shows {els=keybinds::view(cx,light,ui);}
-    let sub = if shows { None } else { hdr_sub };
+    if on_keys && !shows {els=keybinds::view(cx,light,ui,fit.rows);}
     let dialog = div().id("settings-dialog").occlude().flex().flex_col().w(px(1040.)).max_w_full().h(px(840.)).max_h_full().border_1().border_color(c("rule")).bg(c("bg")).overflow_hidden().on_mouse_down_out(cx.listener(|this, _, _, cx| close(this, cx)))
         .capture_any_mouse_down(cx.listener(|this, _, _, cx| if end_recording(&mut this.screens.settings_ui) { cx.notify() }))
         .child(div().h(crate::scale::tpx(44.)).flex_shrink_0().px_4().flex().items_center().bg(c("panel")).border_b_1().border_color(c("line"))
@@ -1907,8 +2024,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             .child(div().id("settings-rows").flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&ui.scroll).px(px(fit.gutter)).py_5().flex().flex_col()
                 .child(div().pb_3().flex().flex_col().gap(px(4.))
                     .child(div().flex().items_baseline().gap_3().child(div().flex_shrink_0().text_size(crate::scale::tpx(18.)).font_weight(FontWeight::BOLD).text_color(c("text")).child(title))
-                        .children(ui.refused.clone().map(|t| div().min_w_0().truncate().text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(t))))
-                    .children(sub.map(|t| words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs(t)))))
+                        .children(ui.refused.clone().map(|t| div().min_w_0().truncate().text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(t)))))
                 .children(els)
                 .child(div().h(px(16.)).flex_shrink_0())));
     // (the dim backdrop lets a press through: a thread clicked while Settings is open shuts Settings and shows that thread, as 0.14 did;
@@ -1948,8 +2064,9 @@ pub fn page_shown(ui: &SettingsUi, hub_title: &str, keys: bool) -> String {
 /// The page id of a hub page's title (the menu's, else an older hub's titles of About and Network and updates); None while the menu is unknown.
 pub fn hub_page(nav: &[(String, String)], title: &str) -> Option<String> {
     /* i18n-ok: page titles from hub */
-    nav.iter().find(|(p, t)| t == title || page_header(p).map_or(false, |(h, _)| h == title)).map(|(p, _)| p.clone())
-        .or_else(|| match title { "About and updates" | "About" | "About & System" => Some("about".to_string()), "Network and updates" => Some("network".to_string()), _ => None })
+    nav.iter().find(|(p, t)| t == title || page_header(p) == Some(title)).map(|(p, _)| p.clone())
+        .or_else(|| OLD_TITLES.iter().find(|(t, _)| *t == title).map(|(_, p)| p.to_string()))
+        .or_else(|| (title == "About").then(|| "about".to_string()))
 }
 /// Whether the hub still shows another page than the one chosen here (a press on the nav, or the gear, not answered yet): the dialog then draws
 /// the chosen page's title and this device's rows on it at once, and the hub's rows when they come.
@@ -1964,17 +2081,17 @@ pub fn adv_shown(this: &Backplane) -> Option<String> {
     let adv = device_section(&page, &device_rows(&this.local)).iter().any(is_adv) || (on_page && rows.iter().any(is_adv));
     adv.then_some(page)
 }
-/// The Advanced fold of a page: a line as tall as a setting row, with its hairline, the chevron the sidebar's folds use, and how many settings are
-/// under it. A press opens or shuts it; it stays where it is (the rows appear under it).
-fn adv_el(cx: &mut Context<Backplane>, light: bool, page: &str, n: usize, open: bool) -> AnyElement { fold_el(cx, light, page, &trs("Advanced"), n, open) }
-/// The same fold line under another name (Settings › Accounts' "Not set up", keyed `accounts`): its open state is `SettingsUi::adv`'s, toggled by `toggle_adv`.
-pub(super) fn fold_el(cx: &mut Context<Backplane>, light: bool, page: &str, label: &str, n: usize, open: bool) -> AnyElement {
+/// What a shut fold says at its right: how it is set (the hub's words), else how many settings are under it.
+fn fold_says(f: &Fold, list: &[Row]) -> String { if f.sum.is_empty() { f.rows.iter().filter(|&&i| !is_heading(&list[i])).count().to_string() } else { tr_lines(&f.sum) } }
+/// A fold line: the chevron the sidebar's folds use, its name, and at its right `says`. A press opens or shuts it (`toggle_adv` on `key`); it stays
+/// where it is (the rows appear under it).
+pub(super) fn fold_el(cx: &mut Context<Backplane>, light: bool, key: &str, label: &str, says: &str, open: bool) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let to = page.to_string();
-    let d = div().id(SharedString::from(format!("set-adv-{page}"))).mt_4().px_4().py(px(9.)).flex().items_center().justify_between().bg(c("panel")).border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")).border_color(c("rule")))
-        .child(div().flex().items_center().gap_2().child(crate::art::icon(if open { "chevron-down" } else { "chevron-right" }, 14., c("dim")))
+    let (page, to) = (key, key.to_string());
+    let d = div().id(SharedString::from(format!("set-adv-{key}"))).mt_2().px_4().py(px(7.)).flex().items_center().justify_between().gap_3().bg(c("panel")).border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")).border_color(c("rule")))
+        .child(div().flex().flex_none().items_center().gap_2().child(crate::art::icon(if open { "chevron-down" } else { "chevron-right" }, 14., c("dim")))
             .child(div().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::MEDIUM).text_color(c("text")).child(label.to_string())))
-        .child(div().px(px(7.)).py(px(1.)).bg(c("bg")).border_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(n.to_string()));
+        .child(div().min_w_0().truncate().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(says.to_string()));
     // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only): `set-adv:<page>`
     let d = if crate::art::rects_on() { let rn = format!("set-adv:{page}"); d.relative().child(crate::art::probe_rect(rn.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&rn, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
     d.on_click(cx.listener(move |this, _, _, cx| toggle_adv(this, &to, cx))).into_any_element()
@@ -1998,6 +2115,13 @@ fn editor_field(l:&crate::local::Local) -> Field {
     Field {name:"local-editor".into(), hint:"zed {path}:{line}:{col}".into(), value:l.editor.clone(), secret:false, vault:false} // i18n-ok: literal argv template
 }
 
+/// Open in Editor's note: the chosen editor when it is not on this device any more, and with none found the names that are looked for. Else nothing.
+fn editor_note(installed: &[(&str, &str)], chosen: &str) -> String {
+    let gone = editor_choices::EDITORS.iter().find(|(id, _)| *id == chosen && !installed.iter().any(|(i, _)| i == id));
+    let mut v: Vec<String> = gone.map(|(_, name)| tf("gpui.editor.gone", &[("name", (*name).into())])).into_iter().collect();
+    if installed.is_empty() { v.push(tf("gpui.editor.empty", &[("names", editor_choices::EDITORS.iter().map(|(_, n)| *n).collect::<Vec<_>>().join(", ").into())])); }
+    v.join("\n")
+}
 pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
     use crate::local as lo;
     let b = |label: &str, name: &str, value: &str, on: bool| Btn { label: label.into(), action: format!("local:{name}"), value: value.into(), on };
@@ -2009,38 +2133,34 @@ pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
     editors.extend(installed.iter().map(|(id,lab)|b(lab,"editor",id,l.editor==*id)));
     editors.push(b(&crate::i18n::t("gpui.editor.default"),"editor","system",l.editor=="system"));
     editors.push(Btn {label: crate::i18n::t("gpui.editor.test"), action:"editor-test".into(), value:String::new(), on:false});
-    let editor_note = if installed.is_empty() {crate::i18n::t("gpui.editor.empty")} else {crate::i18n::t("gpui.editor.hint")};
-    let missing = editor_choices::EDITORS.iter().filter(|e| !installed.contains(e)).map(|(_,name)| *name).collect::<Vec<_>>().join(", ");
-    let note = if missing.is_empty() { editor_note } else {
-        [editor_note, tf("gpui.editor.unavailable", &[("missing", missing.into())])].join("\n")
-    };
+    let editor_note = editor_note(installed, &l.editor);
     let mut rows = vec![
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Appearance", "", vec![]),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Language", "This device. Automatic follows the system language.", crate::i18n::CHOICES.iter().map(|(k, key)| b(&crate::i18n::t(key), "lang", k, l.lang == *k)).collect()),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Theme", &crate::i18n::t("gpui.theme.choices"), lo::THEMES.iter().map(|(k, lab)| b(lab, "theme", k, l.theme == *k)).collect()),
-        Row {fields:vec![editor_field(l)], ..r("Open in Editor", &note, editors)}, // i18n-ok: stable row name translated by row_el
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Language", "", crate::i18n::CHOICES.iter().map(|(k, key)| b(&crate::i18n::t(key), "lang", k, l.lang == *k)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Theme", "", lo::THEMES.iter().map(|(k, lab)| b(lab, "theme", k, l.theme == *k)).collect()),
+        Row {fields:vec![editor_field(l)], ..r("Open in Editor", &editor_note, editors)}, // i18n-ok: stable row name translated by row_el
         // the text size: a slider (its stops are the setting's steps) and Reset beside it
         Row { raw: serde_json::json!({"slider": {"name": "text", "min": lo::TEXT_PCT.0, "max": lo::TEXT_PCT.1, "step": lo::TEXT_PCT.2, "value": l.text_pct}}),
             /* i18n-ok: drawn through trs by row_el, nav_title or the title */ ..r("Text size", &tf("gpui.settings.textpct", &[("pct", l.text_pct.into())]), vec![b("Reset", "text-reset", "", l.text_pct != 100)]) }, // lit when there is something to reset
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Font", "The typeface of the interface and the thread.", lo::FONTS.iter().map(|(k, lab)| b(lab, "font", k, l.font == *k)).collect()),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("3D viewer background", "Behind Mech parts and the 3D board: Auto follows the theme.", lo::VIEWER_BGS.iter().map(|(k, lab)| b(lab, "viewer-bg", k, l.viewer_bg == *k)).collect()),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Custom background colour", "Pick a colour, then a lighter or darker shade of it.", lo::VIEWER_BG_SWATCHES.iter().map(|(lab, c)| b(lab, "viewer-bg-color", &format!("{c:06x}"), l.viewer_bg == "custom" && l.viewer_bg_rgb == *c))
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Font", "", lo::FONTS.iter().map(|(k, lab)| b(lab, "font", k, l.font == *k)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("3D viewer background", "", lo::VIEWER_BGS.iter().map(|(k, lab)| b(lab, "viewer-bg", k, l.viewer_bg == *k)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Custom background colour", lo::VIEWER_BG_SWATCHES.iter().find(|(_, c)| l.viewer_bg == "custom" && l.viewer_bg_rgb == *c).map_or("", |(lab, _)| *lab), lo::VIEWER_BG_SWATCHES.iter().map(|(lab, c)| b(lab, "viewer-bg-color", &format!("{c:06x}"), l.viewer_bg == "custom" && l.viewer_bg_rgb == *c))
             /* i18n-ok: drawn through trs by row_el */ .chain([b("Lighter", "viewer-bg-shade", "+", false), b("Darker", "viewer-bg-shade", "-", false)]).collect()),
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("3D renderer", "Auto keeps light 3D models on integrated graphics and moves heavy models to a dedicated GPU when available.", lo::SOLID_RENDERERS.iter().map(|(k, lab)| b(lab, "solid-renderer", k, l.solid_renderer == *k)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("3D renderer", "Auto uses the dedicated GPU for heavy models.", lo::SOLID_RENDERERS.iter().map(|(k, lab)| b(lab, "solid-renderer", k, l.solid_renderer == *k)).collect()),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Layout", "", vec![]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Sidebar width", &tf("gpui.settings.px", &[("px", l.sidebar_px.into())]), vec![b("Narrower", "sidebar-width", "-", false), b("Wider", "sidebar-width", "+", false)]),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Sidebar", "Whether it is folded when the app opens.", vec![b("Open", "sidebar-open", "on", l.sidebar_open), b("Folded", "sidebar-open", "off", !l.sidebar_open)]),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Opens on", "What this device shows first.", lo::VIEWS.iter().map(|(k, lab)| b(lab, "default-view", k, l.default_view == *k)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Sidebar", "At launch", vec![b("Open", "sidebar-open", "on", l.sidebar_open), b("Folded", "sidebar-open", "off", !l.sidebar_open)]),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Opens on", "", lo::VIEWS.iter().map(|(k, lab)| b(lab, "default-view", k, l.default_view == *k)).collect()),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Notifications", "", vec![]),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Desktop notifications", "Show desktop alerts on this device when work needs you or finishes.", vec![b("On", "notifications", "on", l.notifications), b("Off", "notifications", "off", !l.notifications)]),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Desktop notifications", "", vec![b("On", "notifications", "on", l.notifications), b("Off", "notifications", "off", !l.notifications)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Streaming", "", vec![]),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Streamer mode", &format!("{} · {}\n{}{}", trs("Mask accounts, projects, paths, addresses and keys in drafts, messages and terminals. Hardware drawings stay visible."), crate::keys::hint(l, "streamer"), crate::streamer::shown("Preview · sam@example.org · /home/sam/board"), crate::streamer::active().map(|m| {
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Streamer mode", &format!("{} · {}{}", trs("Hides accounts, projects, paths and keys. Drawings stay visible."), crate::keys::hint(l, "streamer"), crate::streamer::active().map(|m| {
             let (p, a, g) = m.counts;
             /* i18n-ok: translated label and three numeric counts */ format!("\n{} · {p} / {a} / {g}", trs("Projects / accounts / groups"))
         /* i18n-ok: switch labels translated in row_el */ }).unwrap_or_default()), vec![b("On", "streamer", "on", l.streamer), b("Off", "streamer", "off", !l.streamer)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Turn on while the screen is shared", crate::streamer::detect::what_auto_sees(), vec![b("On", "streamer-share", "on", l.streamer_share), b("Off", "streamer-share", "off", !l.streamer_share)]),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Turn on while a recording app runs", "Auto-enable when screen capture apps (OBS, Loom, etc.) are detected.", vec![b("On", "streamer-apps", "on", l.streamer_apps), b("Off", "streamer-apps", "off", !l.streamer_apps)]),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Turn on while a recording app runs", "", vec![b("On", "streamer-apps", "on", l.streamer_apps), b("Off", "streamer-apps", "off", !l.streamer_apps)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Keyboard shortcuts", "", vec![]),
     ];
     for x in crate::keys::TABLE {
@@ -2126,6 +2246,8 @@ mod tests {
         assert!(!row_fit(fit(1400., 900.).rows, &[], 260., 0.).stack);
         assert_eq!(row_fit(100., &[300.], 0., 0.).lines, vec![1], "a chip wider than the room still has a line");
         assert_eq!(row_fit(2000., &[50.; 9], 0., 0.).lines, vec![6, 3], "at most CHIPS_PER_LINE a line");
+        assert_eq!(row_fit(400., &[90.; 4], 0., 0.), RowFit { stack: true, lines: vec![4] }, "a choice one chip a line beside its words goes under them");
+        assert_eq!(row_fit(400., &[70.; 2], 0., 0.), RowFit { stack: false, lines: vec![2] }, "a short one stays beside them");
         assert!(chip_w("日本語") > chip_w("abc"));
     }
     #[test] fn the_text_size_is_a_slider_with_a_reset_and_a_press_on_its_track_is_a_snapped_value() {
@@ -2448,6 +2570,65 @@ mod tests {
         assert_eq!(reopen("@keys"), ("general".to_string(), true, false, false));
         assert_eq!(reopen("@hubs"), ("enterprise".to_string(), false, false, false));
         assert_eq!(reopen("@accounts"), ("accounts".to_string(), false, false, false));
+    }
+    #[test] fn general_holds_no_shortcut_rows_even_with_every_fold_open() {
+        let rows = device_section("general", &device_rows(&crate::local::Local::default()));
+        assert!(rows.len() > 4, "General still has this device's rows");
+        for r in &rows {
+            assert!(!r.buttons.iter().any(|b| b.action.starts_with("local:shortcut")), "{} belongs on Keyboard shortcuts", r.label);
+            assert!(!r.buttons.is_empty() || !crate::keys::TABLE.iter().any(|k| k.label == r.label), "{} is a fixed key", r.label);
+        }
+        let folded: Vec<usize> = (0..rows.len()).filter(|&i| is_adv(&rows[i])).collect();
+        let f = folds("general", &rows, &folded);
+        assert_eq!(f.iter().map(|f| f.label.as_str()).collect::<Vec<_>>(), [DEVICE_FOLD]);
+        assert!(f[0].rows.len() < 10, "the fold is a handful of rows: {}", f[0].rows.len());
+    }
+    #[test] fn named_folds_keep_their_rows_their_state_and_the_rest_under_advanced() {
+        let list = parse(&serde_json::json!({"rows": [
+            {"label": "Plain", "note": "", "buttons": [{"label": "On", "action": "a", "value": "", "on": true}]},
+            {"label": "Loose", "adv": true, "buttons": [{"label": "On", "action": "b", "value": "", "on": true}]},
+            {"label": "Webhook", "note": "Off", "adv": true, "fold": true},
+            {"label": "Address", "adv": true, "buttons": [{"label": "Save", "action": "c", "value": "", "on": true}]},
+            {"label": "Empty one", "note": "0", "adv": true, "fold": true}]}));
+        let folded: Vec<usize> = (0..list.len()).filter(|&i| is_adv(&list[i])).collect();
+        let f = folds("p", &list, &folded);
+        assert_eq!(f.iter().map(|f| (f.label.as_str(), f.sum.as_str(), f.rows.clone())).collect::<Vec<_>>(), [("Advanced", "", vec![1]), ("Webhook", "Off", vec![3])], "a fold with nothing in it is not drawn, and no row is in two");
+    }
+    #[test] fn a_row_with_only_a_drop_down_is_a_setting_not_a_heading() {
+        let r = parse(&serde_json::json!({"rows": [{"label": "Time zone", "note": "", "buttons": [], "select": {"id": "tzname", "current": "UTC", "options": []}}, {"label": "Time zone", "note": "", "buttons": []}]}));
+        assert!(!is_heading(&r[0]) && is_heading(&r[1]));
+    }
+    #[test] fn the_editor_row_speaks_only_when_an_editor_is_missing() {
+        let all = editor_choices::EDITORS; let (one, other) = (all[0], all[1]);
+        assert_eq!(editor_note(&[one], ""), ""); assert_eq!(editor_note(&[one], one.0), ""); assert_eq!(editor_note(&[one], "system"), ""); assert_eq!(editor_note(&[one], "my-ed {path}"), "", "a template is the person's own");
+        assert_eq!(editor_note(&[one], other.0), format!("{} not found on this device.", other.1));
+        let none = editor_note(&[], ""); assert!(all.iter().all(|(_, n)| none.contains(n)), "{none}");
+        assert_eq!(editor_note(&[], one.0).lines().count(), 2);
+    }
+    #[test] fn two_folds_of_one_name_open_apart() {
+        let fold = |n: &str| serde_json::json!({"label": "Set up hub", "note": n, "adv": true, "fold": true}); let step = serde_json::json!({"label": "Move", "note": "x", "adv": true});
+        let list = parse(&serde_json::json!({"rows": [fold("a"), step.clone(), fold("b"), step]}));
+        let f = folds("m", &list, &[0, 1, 2, 3]);
+        assert_eq!(f.iter().map(|f| (f.sum.as_str(), f.rows.clone())).collect::<Vec<_>>(), [("a", vec![1]), ("b", vec![3])]); assert_ne!(f[0].key, f[1].key);
+    }
+    #[test] fn a_page_key_opens_every_fold_and_a_folds_own_key_turns_that_one_over() {
+        let mut adv = HashSet::new();
+        assert!(!fold_opened(&adv, "p", "p/A"));
+        open_fold(&mut adv, "p", "p/A"); assert!(fold_opened(&adv, "p", "p/A") && !fold_opened(&adv, "p", "p/B"));
+        let mut adv: HashSet<String> = ["p".to_string()].into(); assert!(fold_opened(&adv, "p", "p/A"));
+        adv.insert("p/A".into()); assert!(!fold_opened(&adv, "p", "p/A") && fold_opened(&adv, "p", "p/B"));
+        open_fold(&mut adv, "p", "p/A"); assert!(fold_opened(&adv, "p", "p/A"), "a search lands in it whatever was pressed before");
+    }
+    #[test] fn two_switches_share_a_line_and_anything_with_words_keeps_its_own() {
+        assert_eq!(pairs(&[true, true, true, false, true, true]), [0..2, 2..3, 3..4, 4..6]);
+        assert_eq!(pairs(&[]), Vec::<std::ops::Range<usize>>::new());
+        let sw = |note: &str| parse(&serde_json::json!({"rows": [{"label": "X", "note": note, "buttons": [{"label": "On", "action": "setting", "value": "x=on", "on": true}, {"label": "Off", "action": "setting", "value": "x=off", "on": false}]}]})).remove(0);
+        assert!(tile(&sw("")) && !tile(&sw("Says what it does.")));
+    }
+    #[test] fn an_older_hubs_page_titles_still_name_their_page() {
+        for (t, p) in OLD_TITLES { assert_eq!(hub_page(&[], t).as_deref(), Some(*p), "{t}"); }
+        let nav = vec![("agents".to_string(), "Agents".to_string())];
+        assert_eq!(hub_page(&nav, "Agents").as_deref(), Some("agents")); assert_eq!(hub_page(&nav, "Agents & Permissions").as_deref(), Some("agents"));
     }
     #[test] fn advanced_rows_fold_and_a_search_opens_the_fold() {
         let rows = parse(&serde_json::json!({"rows": [{"label": "Desktop", "note": "n", "buttons": [{"label": "On", "action": "x", "value": "", "on": true}]},

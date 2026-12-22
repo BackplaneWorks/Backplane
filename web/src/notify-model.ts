@@ -15,8 +15,6 @@ export interface PushCategoryDef {
   key: PushCategoryKey;
   titleKey: string;
   titleFallback: string;
-  noteKey: string;
-  noteFallback: string;
   defaultOn: boolean;
 }
 
@@ -25,48 +23,36 @@ export const PUSH_CATEGORIES: readonly PushCategoryDef[] = [
     key: "notify.needs",
     titleKey: "push.ui.cat.needs.title",
     titleFallback: "Approvals & questions",
-    noteKey: "push.ui.cat.needs.note",
-    noteFallback: "An agent asks a question or needs approval before continuing.",
     defaultOn: true,
   },
   {
     key: "notify.mailroom",
     titleKey: "push.ui.cat.mailroom.title",
-    titleFallback: "Bot & mailroom alerts",
-    noteKey: "push.ui.cat.mailroom.note",
-    noteFallback: "A bot or mailroom agent sends you a direct alert.",
+    titleFallback: "Bot messages",
     defaultOn: true,
   },
   {
     key: "notify.turns",
     titleKey: "push.ui.cat.turns.title",
-    titleFallback: "Thread & agent turns finished",
-    noteKey: "push.ui.cat.turns.note",
-    noteFallback: "A thread finishes a turn, fails, or completes a run.",
+    titleFallback: "Turns finished or failed",
     defaultOn: false,
   },
   {
     key: "notify.swarm",
     titleKey: "push.ui.cat.swarm.title",
     titleFallback: "Swarms finished or paused",
-    noteKey: "push.ui.cat.swarm.note",
-    noteFallback: "A swarm completes its goal, stalls, or asks for your input.",
     defaultOn: true,
   },
   {
     key: "notify.system",
     titleKey: "push.ui.cat.system.title",
-    titleFallback: "System & connection errors",
-    noteKey: "push.ui.cat.system.note",
-    noteFallback: "Sign-in expired, always-on disconnected, or hub errors.",
+    titleFallback: "Sign-in & connection errors",
     defaultOn: true,
   },
   {
     key: "notify.reminders",
     titleKey: "push.ui.cat.reminders.title",
     titleFallback: "Reminders & digests",
-    noteKey: "push.ui.cat.reminders.note",
-    noteFallback: "Scheduled reminders and periodic summaries.",
     defaultOn: true,
   },
 ];

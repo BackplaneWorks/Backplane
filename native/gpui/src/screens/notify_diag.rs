@@ -19,17 +19,16 @@ use std::{
 pub struct CategoryDef {
     pub key: &'static str,
     pub title_key: &'static str,
-    pub note_key: &'static str,
     pub default_on: bool,
 }
 
 pub const CATEGORIES: &[CategoryDef] = &[
-    CategoryDef { key: "notify.needs", title_key: "push.ui.cat.needs.title", note_key: "push.ui.cat.needs.note", default_on: true },
-    CategoryDef { key: "notify.mailroom", title_key: "push.ui.cat.mailroom.title", note_key: "push.ui.cat.mailroom.note", default_on: true },
-    CategoryDef { key: "notify.turns", title_key: "push.ui.cat.turns.title", note_key: "push.ui.cat.turns.note", default_on: false },
-    CategoryDef { key: "notify.swarm", title_key: "push.ui.cat.swarm.title", note_key: "push.ui.cat.swarm.note", default_on: true },
-    CategoryDef { key: "notify.system", title_key: "push.ui.cat.system.title", note_key: "push.ui.cat.system.note", default_on: true },
-    CategoryDef { key: "notify.reminders", title_key: "push.ui.cat.reminders.title", note_key: "push.ui.cat.reminders.note", default_on: true },
+    CategoryDef { key: "notify.needs", title_key: "push.ui.cat.needs.title", default_on: true },
+    CategoryDef { key: "notify.mailroom", title_key: "push.ui.cat.mailroom.title", default_on: true },
+    CategoryDef { key: "notify.turns", title_key: "push.ui.cat.turns.title", default_on: false },
+    CategoryDef { key: "notify.swarm", title_key: "push.ui.cat.swarm.title", default_on: true },
+    CategoryDef { key: "notify.system", title_key: "push.ui.cat.system.title", default_on: true },
+    CategoryDef { key: "notify.reminders", title_key: "push.ui.cat.reminders.title", default_on: true },
 ];
 
 pub const TIMEOUT_PRESETS: &[(&str, &str)] = &[
@@ -441,7 +440,8 @@ fn switch_el(light: bool, id: String, is_on: bool) -> gpui::Stateful<gpui::Div> 
 }
 
 /// Renders the 3-section Notifications & Push Diagnostics page in GPUI Settings.
-pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> {
+/// `avail`: the width the rows are laid out in; from `settings::PAIR_MIN` on, two switches share a line.
+pub fn render_page(cx: &mut Context<Backplane>, light: bool, avail: f32) -> Vec<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let snap = STATE.lock().unwrap().clone();
     let st = snap.status.as_ref();
@@ -504,14 +504,14 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
                 .flex_col()
                 .gap(px(3.))
                 .child(div().text_size(tpx(12.5)).text_color(c("text")).child(t("push.ui.all.off.title")))
-                .child(div().text_size(tpx(11.5)).text_color(c("dim")).child(t("push.ui.all.off.note")))
                 .into_any_element(),
         );
     }
 
     let empty_map = HashMap::new();
     let smap = settings.unwrap_or(&empty_map);
-    let mut cat_card = div().w_full().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col();
+    let two = avail >= super::settings::PAIR_MIN * crate::scale::s();
+    let mut cat_card = div().w_full().bg(c("panel")).border_1().border_color(c("line")).flex().flex_wrap();
     let cat_len = CATEGORIES.len();
     for (idx, cat) in CATEGORIES.iter().enumerate() {
         let on = is_category_on(smap, cat);
@@ -520,23 +520,14 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
         let k_str = cat.key.to_string();
         let next_owned = next_val.to_string();
         let mut row = div()
-            .w_full()
+            .w(gpui::relative(if two { 0.5 } else { 1. }))
             .px(px(16.))
-            .py(px(12.))
+            .py(px(8.))
             .flex()
             .items_center()
             .justify_between()
             .gap(px(16.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(div().text_size(tpx(13.)).font_weight(gpui::FontWeight::MEDIUM).text_color(c("text")).child(t(cat.title_key)))
-                    .child(div().text_size(tpx(12.)).text_color(c("dim")).child(t(cat.note_key))),
-            )
+            .child(div().flex_1().min_w_0().text_size(tpx(13.)).text_color(c("text")).child(t(cat.title_key)))
             .child(
                 switch_el(light, format!("cat-sw-{}", cat.key), on).on_mouse_down(
                     MouseButton::Left,
@@ -550,15 +541,15 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
                     }),
                 ),
             );
-        if idx + 1 < cat_len {
-            row = row.border_b_1().border_color(c("line"));
-        }
+        let cols = if two { 2 } else { 1 };
+        if idx / cols < (cat_len - 1) / cols { row = row.border_b_1().border_color(c("line")); }
+        if two && idx % 2 == 0 { row = row.border_r_1().border_color(c("line")); }
         cat_card = cat_card.child(row);
     }
     out.push(cat_card.into_any_element());
 
-    // 2. While I'm active on desktop or web
-    out.push(section_head(light, t("push.ui.sec.active"), None));
+    // 2. How long a phone waits while the person is at a computer
+    out.push(div().h(px(12.)).into_any_element());
 
     let cur_timeout = normalize_timeout(st.map_or(60, |s| s.timeout_s));
     let timeout_note = if cur_timeout == "0" {
@@ -648,10 +639,10 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
         let mut line = if s.any_active && cur_timeout != "0" {
             tf("push.ui.active.now", &[("kind", kind_word.into()), ("timeout", timeout_lbl.into())])
         } else {
-            t("push.ui.active.none")
+            String::new()
         };
         if s.deferred_count > 0 {
-            line.push(' ');
+            if !line.is_empty() { line.push_str(" · "); }
             if let Some(in_s) = s.next_deferred_in_s.filter(|&v| v > 0) {
                 line.push_str(&tf(
                     "push.ui.active.deferred.in",
@@ -661,6 +652,7 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
                 line.push_str(&tf("push.ui.active.deferred", &[("count", s.deferred_count.into())]));
             }
         }
+        if !line.is_empty() {
         active_card = active_card.child(
             div()
                 .w_full()
@@ -675,6 +667,7 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
                 .child(div().size(px(6.)).bg(if s.any_active { c("ok") } else { c("faint") }))
                 .child(div().text_size(tpx(11.5)).text_color(c("dim")).child(line)),
         );
+        }
     }
     out.push(active_card.into_any_element());
 
@@ -745,7 +738,7 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
                 t("push.ui.device.last.none")
             };
             let mut meta_line = format!(
-                "{} · {}",
+                "{plat_lbl} · {} · {}", // i18n-ok: the parts are translated
                 tf("push.ui.device.registered", &[("time", reg_time.into())]),
                 last_str
             );
@@ -780,32 +773,7 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
                                 .flex_col()
                                 .gap(px(4.))
                                 .child(div().text_size(tpx(12.5)).text_color(c("text")).child(display_name))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap(px(4.))
-                                        .child(
-                                            div()
-                                                .px(px(5.))
-                                                .py(px(1.))
-                                                .border_1()
-                                                .border_color(c("rule"))
-                                                .text_size(tpx(10.5))
-                                                .text_color(c("dim"))
-                                                .child(plat_lbl),
-                                        )
-                                        .child(
-                                            div()
-                                                .px(px(5.))
-                                                .py(px(1.))
-                                                .border_1()
-                                                .border_color(if dev.env == "sandbox" { c("warn") } else { c("rule") })
-                                                .text_size(tpx(10.5))
-                                                .text_color(if dev.env == "sandbox" { c("warn") } else { c("dim") })
-                                                .child(env_lbl),
-                                        ),
-                                ),
+                                .when(dev.env == "sandbox", |d| d.child(div().flex().child(div().px(px(5.)).py(px(1.)).border_1().border_color(c("warn")).text_size(tpx(10.5)).text_color(c("warn")).child(env_lbl)))),
                         )
                         .child(
                             chip(light, format!("notify-mute-{}", dev.handle), mute_lbl, false).on_mouse_down(
@@ -874,14 +842,6 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool) -> Vec<AnyElement> 
         test_btn.into_any_element()
     };
     test_bar = test_bar.child(test_btn);
-    if devices.is_empty() {
-        test_bar = test_bar.child(
-            div()
-                .text_size(tpx(11.5))
-                .text_color(c("dim"))
-                .child(t("push.ui.test.disabled.nodevices")),
-        );
-    }
     out.push(test_bar.into_any_element());
 
     if !snap.test_error.is_empty() {

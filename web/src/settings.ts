@@ -22,7 +22,6 @@ import {
   parseBudgetUsd,
   parseQuotaStopPct,
   rankSearchItems,
-  resolveTheme,
   settingRowSlug,
   type CloudProgressInput,
   type EnterpriseAutolinkStatus,
@@ -89,7 +88,7 @@ function mkEl<K extends keyof HTMLElementTagNameMap>(
 function mkInfo(title: string, detail?: string): HTMLDivElement {
   const i = mkEl("div", "bp-settings-row-info");
   i.append(mkEl("div", "bp-settings-row-title", title));
-  if (detail !== undefined) i.append(mkEl("div", "bp-settings-row-detail", detail));
+  if (detail) i.append(mkEl("div", "bp-settings-row-detail", detail));
   return i;
 }
 function mkBtn(cls: string, text?: string, tid?: string): HTMLButtonElement {
@@ -405,15 +404,6 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
     case "about":
       return t("settings.about", fallback);
   }
-}
-
-function pageHeaderTitle(meta: SettingsPageMeta): string {
-  return t(`web.settings.${meta.id}.header`, meta.headerTitle || pageTitle(meta.id, meta.title));
-}
-
-function pageSubtitle(meta: SettingsPageMeta): string {
-  if (meta.id === "notifications") return t("push.ui.page.subtitle", meta.subtitle);
-  return t(`web.settings.${meta.id}.sub`, meta.subtitle);
 }
 
 export class SettingsModal {
@@ -903,12 +893,12 @@ export class SettingsModal {
       ({ pageId, pageTitle, groupLabel, rowTitle, rowDetail, rowId, keywords: kw.split(",") });
     const items: SettingsSearchItem[] = [
       si("general", generalTitle, generalLbl, t("settings.theme", "Theme"), "Auto, Dark, or Light for this browser.", "general-theme", "theme,dark,light,dark mode,light mode,auto,appearance,colors,colours"),
-      si("general", generalTitle, generalLbl, t("settings.lang", "Language"), "Interface language for this browser.", "general-language", "locale,english,espanol,japanese,language,font size,scale"),
-      si("general", generalTitle, generalLbl, t("settings.streamer", "Streamer mode"), "Mask accounts, projects, paths, addresses and keys in drafts, messages and terminals. Hardware drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"), "general-streamer", "streamer,privacy,mask,hide,redact,screen share,recording,obs"),
+      si("general", generalTitle, generalLbl, t("settings.lang", "Language"), "", "general-language", "locale,english,espanol,japanese,language,font size,scale"),
+      si("general", generalTitle, generalLbl, t("settings.streamer", "Streamer mode"), "Hides accounts, projects, paths and keys. Drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"), "general-streamer", "streamer,privacy,mask,hide,redact,screen share,recording,obs"),
       si("accounts", accountsTitle, generalLbl, noProvider ? trs(noProvider.head) : "Provider connections", "Connect Claude, Codex, Antigravity, or Google accounts.", "accounts-providers", "accounts,api key,token,secret,credentials,claude,codex,antigravity,grok,openai,signin,providers"),
-      si("accounts", accountsTitle, generalLbl, "Default per-task budget (USD)", "Pause autonomous turns at this spend cap.", "accounts-budget", "budget,spend,limit,cost,cap,max cost,task budget,money,dollars,tokens,unlimited"),
-      si("accounts", accountsTitle, generalLbl, "Unattended 5-hour usage stop (%)", "Pause unattended runs at this 5-hour usage limit.", "accounts-quota-5h", "quota,usage,limit,5-hour,five hour,reserve,unattended,autonomous,routine,swarm,pause,stop,percent,threshold,allowance"),
-      si("accounts", accountsTitle, generalLbl, "Unattended weekly usage stop (%)", "Pause unattended runs at this weekly usage limit.", "accounts-quota-weekly", "quota,usage,limit,weekly,7-day,seven day,reserve,unattended,autonomous,routine,swarm,pause,stop,percent,threshold,allowance"),
+      si("accounts", accountsTitle, generalLbl, "Default per-task budget (USD)", "Autonomous turns pause here.", "accounts-budget", "budget,spend,limit,cost,cap,max cost,task budget,money,dollars,tokens,unlimited"),
+      si("accounts", accountsTitle, generalLbl, "Unattended 5-hour usage stop (%)", "", "accounts-quota-5h", "quota,usage,limit,5-hour,five hour,reserve,unattended,autonomous,routine,swarm,pause,stop,percent,threshold,allowance"),
+      si("accounts", accountsTitle, generalLbl, "Unattended weekly usage stop (%)", "", "accounts-quota-weekly", "quota,usage,limit,weekly,7-day,seven day,reserve,unattended,autonomous,routine,swarm,pause,stop,percent,threshold,allowance"),
       si("enterprise", enterpriseTitle, generalLbl, "Enterprise & Cloud", "SSO sign-in, desktop hub autolink, and cloud sync.", "enterprise-status", "enterprise,cloud,sso,autolink,sync,remote,hub,hubs"),
       si("notifications", notificationsTitle, generalLbl, t("settings.notify.sound", "Notification sounds"), "Chime when an item needs attention.", "notifications-sound", "sound,chime,audio,alert,ding,mute,notifications"),
       si("notifications", notificationsTitle, generalLbl, t("settings.timezone", "Time zone"), "Time zone for schedules and quiet hours.", "notifications-timezone", "timezone,time zone,clock,utc,gmt,dst,iana,offset,night,quiet hours"),
@@ -1084,9 +1074,8 @@ export class SettingsModal {
 
     const meta = SETTINGS_PAGES.find((p) => p.id === this.activePage) ?? SETTINGS_PAGES[0];
     const header = mkEl("div", "bp-settings-pane-head");
-    const h3 = mkEl("h3", undefined, pageHeaderTitle(meta));
-    const sub = mkEl("div", "bp-settings-pane-sub", pageSubtitle(meta));
-    header.append(h3, sub);
+    const h3 = mkEl("h3", undefined, pageTitle(meta.id, meta.title));
+    header.append(h3);
     frag.append(header);
 
     switch (meta.id) {
@@ -1127,8 +1116,8 @@ export class SettingsModal {
       case "labs": {
         const available = this.hubLimits.kicadCodeSupported === true;
         const note = this.limitsError || (this.limitsLoading ? "Loading…" : available
-          ? "Let agents use sandboxed JavaScript to inspect KiCad designs and apply a batch of edits. Start a new thread to use it."
-          : "Requires a Linux x86-64 or ARM64 hub with sandbox support.");
+          ? "Agents read and edit KiCad designs in sandboxed JavaScript. Start a new thread to use it."
+          : "Needs a Linux hub with sandbox support.");
         const row = this.makeSwitchRow("KiCad Code Mode", note, this.hubLimits.kicadCode === true,
           "kicad-code", "kicad-code", async next => {
             sw.disabled = true;
@@ -1265,7 +1254,6 @@ export class SettingsModal {
     const card = mkEl("div", "bp-settings-card");
     const themePref = this.cb.onGetThemePref?.() ?? "auto";
     const hubTheme = this.cb.onGetHubTheme?.() ?? "dark";
-    const resolvedTheme = resolveTheme(themePref, hubTheme);
     const localePref = this.cb.onGetLocalePref?.() ?? "auto";
     const themeTitle = t("settings.theme", "Theme");
     const langTitle = t("settings.lang", "Language");
@@ -1275,7 +1263,7 @@ export class SettingsModal {
       const lightLabel = t("settings.theme.light", "Light");
       const themeDesc = themePref === "auto"
         ? `Following hub theme (${hubTheme === "light" ? lightLabel : darkLabel}).`
-        : `${resolvedTheme === "light" ? lightLabel : darkLabel} in this browser.`;
+        : "";
 
       card.append(this.makeSegmentedRow(
         themeTitle,
@@ -1302,7 +1290,7 @@ export class SettingsModal {
         this.render();
       };
       const row = this.makeSegmentedRow(
-        "Open in Editor", "Set the host editor or custom command in desktop Settings → General. Local handlers need the same path on this computer.",
+        "Open in Editor", "A local handler needs the same path on this computer.",
         [{ value: "host", label: "Host desktop" }, { value: "local", label: "Local URI handler" }],
         target === "host" ? "host" : "local", "settings-editor", "general-editor",
         next => pick(next === "host" ? "host" : "vscode"),
@@ -1331,7 +1319,7 @@ export class SettingsModal {
     if (!onlyRows || onlyRows.has(langTitle)) {
       card.append(this.makeSegmentedRow(
         langTitle,
-        "Interface language for this browser.",
+        "",
         [
           { value: "auto", label: t("settings.lang.auto", "Automatic") },
           { value: "en", label: t("settings.lang.en", "English") },
@@ -1353,7 +1341,7 @@ export class SettingsModal {
       const streamerOn = this.getStreamer();
       const streamerRow = this.makeSwitchRow(
         streamerTitle,
-        "Mask accounts, projects, paths, addresses and keys in drafts, messages and terminals. Hardware drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"),
+        "Hides accounts, projects, paths and keys. Drawings stay visible." + (/Mac/.test(navigator.platform) ? " · ⌘⌥⇧S" : " · Ctrl+Alt+Shift+S"),
         streamerOn,
         "settings-streamer",
         "general-streamer",
@@ -1412,7 +1400,7 @@ export class SettingsModal {
     sec.append(connRow);
 
     const privRow = mkEl("div", "bp-settings-row");
-    const privInfo = mkInfo("Privacy policy", "Anonymous counts only; never designs or secrets.");
+    const privInfo = mkInfo("Privacy policy", "Install and usage counts, never code or secrets.");
     const privLink = mkEl("a", "bp-link-btn");
     privLink.href = "https://backplane.works/privacy";
     privLink.target = "_blank";
@@ -1579,19 +1567,14 @@ export class SettingsModal {
     }
 
     // Section 1: What to notify me about
-    const sec1 = mkEl("div", "bp-notify-sec-head", t("push.ui.sec.categories", "What to notify me about"));
+    const sec1 = mkEl("div", "bp-notify-sec-head", t("push.ui.sec.categories", "Notify me about"));
     frag.append(sec1);
 
     const allOff = snap ? snap.all_off : areAllCategoriesOff(settings);
     if (allOff) {
       const banner = mkEl("div", "bp-notify-banner warn", undefined, "notify-all-off-banner");
       const title = mkEl("strong", undefined, t("push.ui.all.off.title", "Phone notifications are off"));
-      const note = mkEl("div", "bp-notify-banner-note");
-      note.textContent = t(
-        "push.ui.all.off.note",
-        "Every alert category is turned off. Turn on at least one category below to receive mobile pushes.",
-      );
-      banner.append(title, note);
+      banner.append(title);
       frag.append(banner);
     }
 
@@ -1601,7 +1584,7 @@ export class SettingsModal {
       catCard.append(
         this.makeSwitchRow(
           t(cat.titleKey, cat.titleFallback),
-          t(cat.noteKey, cat.noteFallback),
+          "",
           on,
           `notify-cat-${cat.key.replace(/\./g, "-")}`,
           `notifications-${cat.key.replace(/\./g, "-")}`,
@@ -1619,20 +1602,16 @@ export class SettingsModal {
     }
     frag.append(catCard);
 
-    // Section 2: While I'm active on desktop or web
-    const sec2 = mkEl("div", "bp-notify-sec-head", t("push.ui.sec.active", "While I'm active on desktop or web"));
-    frag.append(sec2);
-
     const timeoutVal = normalizeTimeoutValue(snap?.timeout_s ?? settings["notify.desk.timeout.s"] ?? "60");
     const timeoutDetail = timeoutVal === "0"
-      ? t("push.ui.timeout.off.note", "Off pushes immediately to your phone even while desktop or web is focused.")
+      ? t("push.ui.timeout.off.note", "Alerts go to the phone at once.")
       : t(
           "push.ui.timeout.note",
-          "After this timeout, unread alerts fire once to your phone. Reading or answering on desktop or web cancels the pending push.",
+          "Unread alerts then go to the phone once.",
         );
     frag.append(
       this.makeSegmentedRow(
-        t("push.ui.timeout.label", "Hold phone notifications while I'm active on desktop or web for"),
+        t("push.ui.timeout.label", "Phone delay while active"),
         timeoutDetail,
         TIMEOUT_PRESETS.map((p) => ({ value: p.value, label: t(p.labelKey, p.labelFallback) })),
         timeoutVal,
@@ -1657,9 +1636,7 @@ export class SettingsModal {
       const timeoutLabel = preset ? t(preset.labelKey, preset.labelFallback) : `${timeoutVal}s`;
       const parts: string[] = [];
       if (snap.any_active && timeoutVal !== "0") {
-        parts.push(t("push.ui.active.now", "Active on {kind} now — holding phone alerts for {timeout}.", { kind: kindWord, timeout: timeoutLabel }));
-      } else {
-        parts.push(t("push.ui.active.none", "No active desktop or web session — phone alerts deliver immediately."));
+        parts.push(t("push.ui.active.now", "Active in the {kind}: holding {timeout}", { kind: kindWord, timeout: timeoutLabel }));
       }
       if (snap.deferred_count > 0) {
         if (snap.next_deferred_in_s != null && snap.next_deferred_in_s > 0) {
@@ -1667,7 +1644,7 @@ export class SettingsModal {
           parts.push(
             t(
               "push.ui.active.deferred.in",
-              "{count, plural, one {# notification will reach your phone in {in} unless you read it.} other {# notifications will reach your phone in {in} unless you read them.}}",
+              "{count, plural, one {# alert in {in} unless read} other {# alerts in {in} unless read}}",
               { count: snap.deferred_count, in: inStr },
             ),
           );
@@ -1675,14 +1652,16 @@ export class SettingsModal {
           parts.push(
             t(
               "push.ui.active.deferred",
-              "{count, plural, one {# notification waiting on your desktop or web activity.} other {# notifications waiting on your desktop or web activity.}}",
+              "{count, plural, one {# alert waiting} other {# alerts waiting}}",
               { count: snap.deferred_count },
             ),
           );
         }
       }
-      live.textContent = parts.join(" ");
-      frag.append(live);
+      if (parts.length > 0) {
+        live.textContent = parts.join(" · ");
+        frag.append(live);
+      }
     }
 
     // Section 3: Devices & delivery
@@ -1943,7 +1922,7 @@ export class SettingsModal {
     if (!this.hasLimitsControl()) {
       const row = mkEl("div", "bp-settings-row", undefined, "settings-limits-managed");
       this.applyRowHighlight(row, "accounts-budget");
-      const info = mkInfo("Managed on the hub", "Default per-task budgets and unattended 5-hour/weekly usage stop thresholds are enforced by the hub. Set them in the Backplane desktop app under Settings → Threads and git.");
+      const info = mkInfo("Managed on the hub", "Set these in the desktop app: Settings → Accounts.");
       row.append(info);
       sec.append(row);
       frag.append(sec);
@@ -1969,7 +1948,7 @@ export class SettingsModal {
       rowId: "accounts-budget",
       testIdPrefix: "settings-budget",
       title: "Default per-task budget (USD)",
-      note: "Pause autonomous turns at this spend cap.",
+      note: "Autonomous turns pause here.",
       placeholder: "Off (unlimited)",
       current: curBudget,
       draft: this.budgetDraft,
@@ -1998,7 +1977,7 @@ export class SettingsModal {
       rowId: "accounts-quota-5h",
       testIdPrefix: "settings-quota-5h",
       title: "Unattended 5-hour usage stop (%)",
-      note: "Pause unattended runs at this 5-hour usage limit.",
+      note: "",
       placeholder: "Off",
       current: cur5h,
       draft: this.q5hDraft,
@@ -2027,7 +2006,7 @@ export class SettingsModal {
       rowId: "accounts-quota-weekly",
       testIdPrefix: "settings-quota-weekly",
       title: "Unattended weekly usage stop (%)",
-      note: "Pause unattended runs at this weekly usage limit.",
+      note: "",
       placeholder: "Off",
       current: curWk,
       draft: this.qwkDraft,
@@ -2249,7 +2228,7 @@ export class SettingsModal {
     addToggleRow(
       "focus-enabled",
       trs("Executive Focus (Chief of Staff)"),
-      trs("Opt-in Focus & Brief view and Uberbot activity-driven briefs, commitment radar, and End-of-Day Sweep."),
+      trs("Briefs, commitments and an end-of-day sweep from your activity."),
       "focus.enabled",
       [["off", "Off"], ["on", "On"]],
       this.focusSettings.enabled ? "on" : "off",
@@ -2259,7 +2238,7 @@ export class SettingsModal {
       addToggleRow(
         "focus-rhythm",
         trs("Brief & sweep rhythm"),
-        trs("Adaptive follows your real message activity and stays silent during creative bursts; Manual runs only on demand."),
+        trs("Adaptive follows your activity. Manual runs when asked."),
         "focus.rhythm",
         [["adaptive", "Adaptive"], ["manual", "Manual"]],
         this.focusSettings.rhythm === "manual" ? "manual" : "adaptive",
@@ -2267,7 +2246,7 @@ export class SettingsModal {
       addToggleRow(
         "focus-solo-calendar",
         trs("Solo personal calendar blocks"),
-        trs("Allow solo focus blocks with zero external attendees. Emails and external calendar invites always require 1-click approval."),
+        trs("Blocks with no guests. Email and invites still ask."),
         "focus.solo_calendar",
         [["off", "Off"], ["on", "On"]],
         this.focusSettings.soloCalendar ? "on" : "off",
@@ -2520,7 +2499,7 @@ export class SettingsModal {
       const pill = mkEl("span", "bp-status-pill ok", t("gpui.acct.connected", "Connected"));
       titleRow.append(title, pill);
 
-      const detail = mkEl("div", "bp-settings-row-detail", "Provider sign-ins, fallback order, API keys, and usage limits are managed in the Backplane desktop or mobile app.");
+      const detail = mkEl("div", "bp-settings-row-detail", "Managed in the desktop or phone app.");
       info.append(titleRow, detail);
 
       const btns = mkEl("div", "bp-set-btns");
@@ -2561,7 +2540,7 @@ export class SettingsModal {
 
       const selfRow = mkEl("div", "bp-settings-row");
       this.applyRowHighlight(selfRow, "machines-this-browser");
-      const selfInfo = mkInfo("Browser session", "Sign out and revoke this browser's session cookie.");
+      const selfInfo = mkInfo("Browser session", "Signs out and revokes this browser.");
       const selfDetail = selfInfo.lastElementChild as HTMLElement;
 
       const logoutBtn = mkBtn("primary stop");

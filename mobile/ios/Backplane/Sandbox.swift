@@ -33,6 +33,21 @@ struct SandboxPage: Decodable {
         var isHeading: Bool { intro != true && (buttons ?? []).isEmpty && (fields ?? []).isEmpty && (note ?? "").isEmpty && mark == nil }
     }
     var rows: [Row]?
+
+    /// The rows as the page has them, the split the web page makes (web/src/sandbox-folds.ts): what is in force and chosen, with each project that
+    /// has a profile of its own; folded, the projects that follow the hub's, and what each profile allows with what this machine can enforce.
+    static func folds(_ rows: [Row]) -> (shown: [Row], projects: [Row], details: [Row]) {
+        var shown: [Row] = [], projects: [Row] = [], details: [Row] = []
+        var machine = false
+        for r in rows {
+            let project = !(r.project ?? "").isEmpty
+            if r.label == "What this machine can enforce", !project { machine = true }
+            if project { if r.changed == true { shown.append(r) } else { projects.append(r) } }
+            else if machine || (["Workspace allows", "Strict allows"].contains(r.label) && r.path != true) { details.append(r) }
+            else if r.label != "Projects" || r.path == true { shown.append(r) }
+        }
+        return (shown, projects, details)
+    }
 }
 
 struct SandboxThread: Decodable {
@@ -96,6 +111,8 @@ struct DataSandboxSection: View {
     @State private var busy = false
     @State private var failure = ""
     @State private var typed: [String: String] = [:]
+    @State private var projectsOpen = false
+    @State private var detailsOpen = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -103,10 +120,12 @@ struct DataSandboxSection: View {
             if !failure.isEmpty {
                 Text(failure).dui(13).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("sandbox.error")
             }
-            let rows = page?.rows ?? []
-            ForEach(rows.indices, id: \.self) { i in
-                row(rows[i], first: i == 0)
+            let f = SandboxPage.folds(page?.rows ?? [])
+            ForEach(f.shown.indices, id: \.self) { i in
+                row(f.shown[i], first: i == 0)
             }
+            if !f.projects.isEmpty { fold("Sandbox by project", f.projects, id: "sandbox.fold.projects", open: $projectsOpen) }
+            if !f.details.isEmpty { fold("What the sandbox allows", f.details, id: "sandbox.fold.details", open: $detailsOpen) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("settings.sandbox")
@@ -114,6 +133,16 @@ struct DataSandboxSection: View {
         .task(id: "\(client.usingKey):\(client.conn.rawValue)") {
             guard client.conn == .online else { return }
             await run { try await client.call("sandbox.page") }
+        }
+    }
+
+    private func fold(_ title: String, _ rows: [SandboxPage.Row], id: String, open: Binding<Bool>) -> some View {
+        DSettingsAdvancedCard(title: Tr.t(title), count: rows.filter { !$0.isHeading || !($0.project ?? "").isEmpty }.count, id: id, isOpen: open) {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(rows.indices, id: \.self) { i in row(rows[i], first: i == 0) }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
         }
     }
 

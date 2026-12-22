@@ -1,5 +1,6 @@
 // The OS sandbox on the web: Settings → Agents → Sandbox (the hub's rows, `sandbox.page`) and a thread's shield badge with
 // its inspection popover (`sandbox.thread`). The hub decides every word and every state; this file only draws them.
+import { sandboxFolds } from "./sandbox-folds";
 import { trs } from "./i18n";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -70,6 +71,8 @@ export class SandboxSettings {
   private busy = false;
   private typed: Record<string, string> = {};
   private host: HTMLElement | null = null;
+  private openFolds = new Set<string>();
+  private projectQuery = "";
 
   constructor(private load: () => Promise<SandboxPage>, private act: SandboxAct, private changed: () => void) {}
 
@@ -122,8 +125,38 @@ export class SandboxSettings {
       n.appendChild(info);
       sec.appendChild(n);
     }
-    for (const r of this.page.rows ?? []) sec.appendChild(this.row(r));
+    const { shown, details, projects } = sandboxFolds(this.page.rows ?? []);
+    for (const r of shown) sec.appendChild(this.row(r));
+    if (projects.length) sec.appendChild(this.fold("projects", trs("Sandbox by project"), projects, true));
+    if (details.length) sec.appendChild(this.fold("details", trs("What the sandbox allows"), details, false));
     if (focus) (sec.querySelector(`[data-sbx-field="${focus}"]`) as HTMLInputElement | null)?.focus();
+  }
+
+  /** A shut line over rows seldom needed: how many it holds, and a box to find one by name in a long list. Open or shut is kept while the page is. */
+  private fold(id: string, label: string, rows: SandboxRow[], find: boolean): HTMLElement {
+    const d = document.createElement("details");
+    d.className = "bp-settings-adv bp-sbx-fold";
+    d.setAttribute("data-testid", "sandbox-fold-" + id);
+    d.open = this.openFolds.has(id);
+    d.addEventListener("toggle", () => { if (d.open) this.openFolds.add(id); else this.openFolds.delete(id); });
+    const line = el("summary", "bp-settings-adv-toggle");
+    line.append(el("span", "bp-settings-adv-label", label), el("span", "bp-settings-adv-count", String(rows.filter((r) => r.project || r.note).length)));
+    d.appendChild(line);
+    const drawn = rows.map((r) => ({ r, e: this.row(r) }));
+    if (find && rows.length > 8) {
+      const input = document.createElement("input");
+      input.type = "search";
+      input.className = "bp-input bp-sbx-input";
+      input.placeholder = trs("Search projects…");
+      input.setAttribute("aria-label", trs("Search projects…"));
+      input.value = this.projectQuery;
+      const apply = (): void => { const q = input.value.trim().toLowerCase(); for (const x of drawn) x.e.hidden = !!q && !x.r.label.toLowerCase().includes(q); };
+      input.addEventListener("input", () => { this.projectQuery = input.value; apply(); });
+      apply();
+      d.appendChild(input);
+    }
+    for (const x of drawn) d.appendChild(x.e);
+    return d;
   }
 
   private row(r: SandboxRow): HTMLElement {

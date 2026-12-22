@@ -93,7 +93,6 @@ describe("Web Settings model", () => {
     const seenTitles = new Set<string>();
     for (const p of SETTINGS_PAGES) {
       expect(groupIds.has(p.group)).toBe(true);
-      expect(p.headerTitle.length).toBeGreaterThan(0);
       expect(seenIds.has(p.id)).toBe(false);
       seenIds.add(p.id);
       expect(seenTitles.has(p.title.toLowerCase())).toBe(false);

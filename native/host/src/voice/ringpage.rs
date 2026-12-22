@@ -29,20 +29,20 @@ pub fn rows(setup: &Value, notes: &Value, busy: &str, q: &str, when: &dyn Fn(u64
         return v
     }
     if s(setup, "hook").is_empty() {
-        v.push(row("Pebble Index ring", "Not set up. Configure the Pebble bot and #ring-requests room.", vec![btn("Set up", "ring-op", "setup", true)]));
+        v.push(row("Pebble Index ring", "Makes the Pebble bot and its #ring-requests room.", vec![btn("Set up", "ring-op", "setup", true)]));
     } else {
-        let https = if url.starts_with("https://") { "" } else { " This address is plain HTTP: the Pebble app wants HTTPS (share the hub with tailscale serve, docs/ring.md)." };
-        v.push(row("Pebble Index ring", &format!("In the Pebble app: Index 01 Settings › Webhook › Hold & talk (and Double click & hold if you like). URL: {url}. Header: Authorization, with the value Copy header gives. What to send: Both. Save, then Send test event. The phone must be on your tailnet.{https}"),
+        let https = if url.starts_with("https://") { "" } else { " This address is plain HTTP; the Pebble app wants HTTPS (tailscale serve)." };
+        v.push(row("Pebble Index ring", &format!("In the Pebble app: Index 01 Settings › Webhook › Hold & talk. Paste both, send Both, then Send test event. The phone must be on your tailnet.{https}"),
             { let mut b = vec![btn("Copy URL", "copy", &url, false), btn("Copy header", "copy", &format!("Bearer {tok}"), false), btn("Copy both", "copy", &both(&url, &tok), true)];
               if phone { b.push(btn("Share", "share-text", &both(&url, &tok), false)) } b.push(btn("Set up again", "ring-op", "setup", false)); b }));
         let test = setup["test"].as_u64().unwrap_or(0);
-        let mut t = row("Test event", &if test == 0 { "None yet. In the Pebble app, Send test event: it shows here when it arrives.".to_string() } else { format!("Arrived {}. Backplane hears this webhook.", when(test)) }, vec![btn("Check again", "ring-search", "keep", false)]);
+        let mut t = row("Test event", &if test == 0 { "None yet.".to_string() } else { format!("Arrived {}.", when(test)) }, vec![btn("Check again", "ring-search", "keep", false)]);
         if test > 0 { t["tone"] = json!("ok") }
         v.push(t);
     }
     let mut sb = vec![btn("Search", "ring-search", "", true)]; if !s(notes, "q").is_empty() { sb.push(btn("Show all", "ring-search", "clear", false)) }
     let total = notes["total"].as_u64().unwrap_or(0);
-    let count = if total == 0 { "No recordings yet.".to_string() } else if s(notes, "q").is_empty() { format!("{total} recording{}; the newest 40 are below.", if total == 1 { "" } else { "s" }) } else { format!("{} of {total} have “{}”.", notes["found"].as_u64().unwrap_or(0), s(notes, "q")) };
+    let count = if total == 0 { "No recordings yet.".to_string() } else if s(notes, "q").is_empty() { format!("{total} recording{}, newest 40 shown.", if total == 1 { "" } else { "s" }) } else { format!("{} of {total} have “{}”.", notes["found"].as_u64().unwrap_or(0), s(notes, "q")) };
     v.push(json!({"label": "Recordings", "note": count, "fields": [{"name": "ringq", "hint": "Search what you said", "secret": false, "value": q}], "buttons": sb}));
     for n in notes["notes"].as_array().into_iter().flatten() {
         let id = s(n, "id"); let g = s(n, "gesture"); let said = when(n["said"].as_u64().unwrap_or(0));
@@ -92,7 +92,7 @@ mod tests {
         assert_eq!(a[3].0, "share-text"); assert_eq!(a[4], ("ring-op".to_string(), "setup".to_string()));
         assert!(!acts(&rows(&setup, &json!({}), "", "", &when, false)[0]).iter().any(|x| x.0 == "share-text"), "the desktop has no share sheet");
         assert!(r[1]["note"].as_str().unwrap().starts_with("None yet")); let mut t = setup.clone(); t["test"] = json!(77);
-        assert_eq!(rows(&t, &json!({}), "", "", &when, true)[1]["note"], "Arrived @77. Backplane hears this webhook.");
+        assert_eq!(rows(&t, &json!({}), "", "", &when, true)[1]["note"], "Arrived @77.");
         let mut h = setup.clone(); h["url"] = json!("http://127.0.0.1:3797/hook/h1"); assert!(rows(&h, &json!({}), "", "", &when, true)[0]["note"].as_str().unwrap().contains("plain HTTP"));
     }
     #[test] fn a_ring_owned_by_another_hub_shows_that_hubs_url_and_nothing_to_set_up() {

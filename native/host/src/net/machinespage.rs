@@ -40,9 +40,9 @@ fn tools_row(l: &Value, f: &Facts) -> Option<Value> {
     let at: Value = serde_json::from_str(f.home_at).unwrap_or(Value::Null);
     if !f.uber || bot.is_empty() || !s(&at, "link").is_empty() || s(l, "state") != "paired" { return None }
     let mut x = if f.tools.iter().any(|t| t == id) {
-        row(&format!("{bot} can run builds and tools on {name}"), "Allowed. You can stop this at any time.", vec![btn("Stop allowing", "machine-tools-stop", id, false)])
+        row(&format!("{bot} can run builds and tools on {name}"), "", vec![btn("Stop allowing", "machine-tools-stop", id, false)])
     } else {
-        row(&format!("{bot} cannot run builds and tools on {name}"), &format!("Not allowed: what {bot} tries to run on {name} is refused."), vec![btn("Allow", "machine-tools-allow", id, false)])
+        row(&format!("{bot} cannot run builds and tools on {name}"), "", vec![btn("Allow", "machine-tools-allow", id, false)])
     };
     x["sub"] = json!(true);
     // (which machine it speaks of: the browser's mirror says the sentence under that machine, without the button)
@@ -269,7 +269,7 @@ fn linked_rows_parsed(f: &Facts, pi: &ParsedInfo, setup_flags: Option<&[bool]>) 
 pub fn remove_rows(d: &Value) -> Vec<Value> {
     d["linked"].as_array().into_iter().flatten().filter(|l| s(l, "state") == "paired").map(|l| {
         let name = s(l, "name");
-        let mut x = row(&format!("Remove {name}"), &format!("Unlinks {name} from this computer: its threads, bots and projects leave your sidebar. Nothing on {name} is deleted."), vec![btn("Remove", "machine-remove", s(l, "id"), false)]);
+        let mut x = row(&format!("Remove {name}"), &format!("Its threads, bots and projects leave your sidebar. Nothing on {name} is deleted."), vec![btn("Remove", "machine-remove", s(l, "id"), false)]);
         x["adv"] = json!(true); x
     }).collect()
 }
@@ -425,7 +425,7 @@ fn page_parsed(f: &Facts, pi: &ParsedInfo, draft: &dyn Fn(&str) -> String, for_m
             y["fields"] = json!([field("fcode", "Code from that machine", &draft("fcode"))]);
             r.push(y);
         }
-        let mut p = row("Pair another computer", "Enter the other machine's address and pairing code.", vec![btn("Pair", "machine-pair", "", false)]);
+        let mut p = row("Pair another computer", "", vec![btn("Pair", "machine-pair", "", false)]);
         p["fields"] = json!([field("maddr", "https://host:3787", &draft("maddr")), crate::present::settings::field_w("mcode", "Code", &draft("mcode"), 10)]);
         r.push(p);
     }
@@ -457,9 +457,9 @@ fn page_parsed(f: &Facts, pi: &ParsedInfo, draft: &dyn Fn(&str) -> String, for_m
             let addrs: Vec<&str> = c["addresses"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             let at = if addrs.is_empty() { s(c, "address").to_string() } else { addrs.join(" or ") };
             row("Code for this computer", &format!("{} · enter it with {} on the other machine · works once, {}. You approve its request here.", s(c, "code"), at, left_words(c["left"].as_u64().unwrap_or(0))), vec![btn("Make another", "machine-code", "", false)])
-        } else { row("Let another machine pair with this one", "Generate a one-time pairing code for another machine.", vec![btn("Make a code", "machine-code", "", false)]) });
+        } else { row("Let another machine pair with this one", "A one-time code.", vec![btn("Make a code", "machine-code", "", false)]) });
         if !linked.is_empty() {
-            let mut x = row("Rename a machine", "Short name used by agents and ~mentions.", vec![btn("Rename", "machine-rename", "", false)]);
+            let mut x = row("Rename a machine", "The name agents and ~mentions use.", vec![btn("Rename", "machine-rename", "", false)]);
             x["fields"] = json!([field("rfrom", "Machine now called", &draft("rfrom")), field("rname", "New name", &draft("rname"))]);
             r.push(x);
         }
@@ -862,10 +862,10 @@ mod tests {
         let d = paired(); let info = inf(json!({}));
         let find = |rs: &[Value]| rs.iter().find(|r| s(r, "label").contains("builds and tools")).cloned();
         let no = find(&page(&Facts { bot: "Bub", hidden: vec!["p1".into()], ..facts(&d, &info, "") }, &|_| String::new())).unwrap();
-        assert_eq!((s(&no, "label"), s(&no, "note"), &no["sub"]), ("Bub cannot run builds and tools on cloud-vm", "Not allowed: what Bub tries to run on cloud-vm is refused.", &json!(true)));
+        assert_eq!((s(&no, "label"), s(&no, "note"), &no["sub"]), ("Bub cannot run builds and tools on cloud-vm", "", &json!(true)));
         assert_eq!(no["buttons"], json!([{"label": "Allow", "action": "machine-tools-allow", "value": "p1", "on": false}]));
         let yes = find(&page(&Facts { bot: "Bub", tools: vec!["p1".into()], hidden: vec!["p1".into()], ..facts(&d, &info, "") }, &|_| String::new())).unwrap();
-        assert_eq!((s(&yes, "label"), s(&yes, "note")), ("Bub can run builds and tools on cloud-vm", "Allowed. You can stop this at any time."));
+        assert_eq!((s(&yes, "label"), s(&yes, "note")), ("Bub can run builds and tools on cloud-vm", ""));
         assert_eq!(yes["buttons"], json!([{"label": "Stop allowing", "action": "machine-tools-stop", "value": "p1", "on": false}]));
         // no row where it would be untrue: the bot lives elsewhere (that machine decides), no bot, or a machine that is not the person's
         let at = json!({"link": "p1", "name": "cloud-vm"}).to_string();

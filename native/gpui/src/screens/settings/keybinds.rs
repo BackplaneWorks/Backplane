@@ -116,7 +116,7 @@ pub(super) fn setup(this: &mut Backplane, cx: &mut Context<Backplane>) {
     input.update(cx, |i, _| {
         i.popup_open = true;
         i.set_placeholder(&trs(
-            "Search actions or keys   ·   rotate, new thread, Ctrl+K", // i18n-ok: registry scope or label drawn through trs
+            "Search actions or keys", // i18n-ok: registry scope or label drawn through trs
         ))
     });
     cx.observe(&input, |this, input, cx| {
@@ -254,6 +254,21 @@ fn ordered(p: &Panel) -> Vec<&Value> {
     });
     rows
 }
+/// Show the shortcut a Settings search result names (`<action> · <where>`, as `device_rows` labels it): its action typed into this page's own search.
+pub(super) fn find(this: &mut Backplane, label: &str, cx: &mut Context<Backplane>) {
+    let words = keys::TABLE
+        .iter()
+        .find(|x| format!("{} · {}", trs(x.label), trs(x.scope)) == label)
+        .map_or("", |x| x.label);
+    let p = &mut this.screens.settings_ui.binds;
+    p.scope.clear();
+    p.modified = false;
+    p.conflicts = false;
+    if let Some(i) = p.search.clone() {
+        i.update(cx, |i, cx| i.set(words.to_string(), cx));
+    }
+    cx.notify();
+}
 fn start(ui: &mut SettingsUi, id: String) {
     ui.rec = Some(id);
     ui.binds.held.clear();
@@ -286,7 +301,8 @@ fn jump(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     }
     cx.notify();
 }
-pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) -> Vec<AnyElement> {
+/// `avail`: the width the rows are laid out in.
+pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi, avail: f32) -> Vec<AnyElement> {
     let p = &ui.binds;
     let c = |name: &str| theme::color(light, name);
     let rows = ordered(p);
@@ -317,6 +333,9 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
                     && matches_row(r, scope, p.modified, &p.query)
             })
             .count();
+        if count == 0 && !scope.is_empty() && scope != p.scope {
+            continue; // a scope with nothing in it is not offered
+        }
         tabs = tabs.child(
             chip(
                 scope,
@@ -416,6 +435,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             cx.notify()
         })),
     );
+    let mut quiet = false; // nothing to say over the list
     let mut info = div()
         .flex()
         .items_center()
@@ -500,12 +520,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             ));
         }
     } else {
-        info = info.child(div().min_w_0().child(format!(
-            "{} {}   ·   {}",
-            rows.len(),
-            trs("actions"),
-            trs("Click a shortcut or use ↑ ↓ and Enter")
-        )));
+        quiet = true;
     }
     let head = div()
         .flex()
@@ -513,7 +528,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
         .gap_2()
         .child(tools)
         .child(tabs)
-        .child(info);
+        .children((!quiet).then_some(info));
     let mut out = vec![head.into_any_element()];
     let mut last = String::new();
     for (index, r) in rows.iter().enumerate() {
@@ -536,14 +551,16 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
         let fixed = r["fixed"] == true;
         let selected = p.selected == Some(index);
         let key = string(r, "key");
+        // a narrow window: the keys take their own width, and an empty Reset none, so the words get the rest
+        let narrow = avail < 460. * crate::scale::s();
         let mut caps = div()
             .id(SharedString::from(format!("bind-{id}")))
-            .w(crate::scale::tpx(168.))
+            .map(|d| if narrow { d.flex_none().max_w(crate::scale::tpx(168.)) } else { d.w(crate::scale::tpx(168.)) })
             .flex()
             .justify_end()
             .flex_wrap()
             .gap_1()
-            .py_2()
+            .py_1()
             .text_size(crate::scale::tpx(12.));
         if !fixed {
             let id = id.clone();
@@ -606,7 +623,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
         }
         let mut reset = div()
             .id(SharedString::from(format!("reset-{id}")))
-            .w(crate::scale::tpx(45.))
+            .when(!narrow || fixed || r["modified"] == true, |d| d.flex_none().w(crate::scale::tpx(45.)))
             .text_size(crate::scale::tpx(11.))
             .text_color(c("accent"));
         if fixed {
@@ -649,26 +666,38 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             && !title.to_ascii_lowercase().contains(&query)
             && !detail.to_ascii_lowercase().contains(&query)
             && string(r, "keywords").to_ascii_lowercase().contains(&query);
+        // the detail is said only where it is asked for: on the row the arrows or a press picked, while its key is set, and when it is what the search found; else on hover
+        let told = selected || active || !query.is_empty() && !title.to_ascii_lowercase().contains(&query) && detail.to_ascii_lowercase().contains(&query);
+        // beside its action while both have the room, else under it
+        let beside = title.chars().chain(detail.chars()).map(|c| if (c as u32) < 0x1100 { 7.4 } else { 13. }).sum::<f32>() * crate::scale::s() + 8. < avail - 270. * crate::scale::s();
         let label = div()
+            .id(SharedString::from(format!("bind-words-{id}")))
+            .when(!told && !detail.is_empty(), |d| d.tooltip(crate::keys::tip_raw(&detail, "", light)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let at = &mut this.screens.settings_ui.binds.selected;
+                *at = if *at == Some(index) { None } else { Some(index) };
+                cx.notify()
+            }))
             .flex_grow()
             .flex_shrink()
             .flex_basis(crate::scale::tpx(170.))
             .min_w_0()
             .flex()
-            .flex_col()
-            .gap_1()
+            .map(|d| if beside { d.items_baseline().gap_2() } else { d.flex_col() })
             .child(
                 div()
                     .text_size(crate::scale::tpx(13.))
                     .font_weight(FontWeight::MEDIUM)
                     .child(highlight(title)),
             )
-            .child(
-                div()
-                    .text_size(crate::scale::tpx(12.))
-                    .text_color(c("dim"))
-                    .child(highlight(detail)),
-            );
+            .when(told, |d| {
+                d.child(
+                    div()
+                        .text_size(crate::scale::tpx(12.))
+                        .text_color(c("dim"))
+                        .child(highlight(detail)),
+                )
+            });
         let dot = div()
             .w(crate::scale::tpx(9.))
             .text_color(c("accent"))
@@ -687,7 +716,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi) ->
             .flex()
             .flex_col()
             .px_3()
-            .py_2()
+            .py(px(2.))
             .bg(c(if selected || active { "raise" } else { "panel" }))
             .border_l_2()
             .border_color(c(if selected || active {

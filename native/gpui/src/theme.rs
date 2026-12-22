@@ -44,6 +44,13 @@ pub fn color(light: bool, name:&str)->gpui::Rgba {
     gpui::rgb(value.unwrap_or(0xff00ff))
 }
 
+/// A device theme's page, card and accent as its tile in Settings shows them; the hub's own theme for "hub".
+pub fn preview(name: &str, light: bool) -> [gpui::Rgba; 3] {
+    let (choice, lit) = match name { "dark" => (0, false), "light" => (0, true), "night" => (1, false), "daylight" => (2, true), "warm" => (3, false), _ => return ["bg", "raise", "accent"].map(|k| color(light, k)) };
+    let base = tokens(lit);
+    ["bg", "raise", "accent"].map(|k| gpui::rgb(surface(choice, lit, k).or_else(|| base.iter().find(|(n, _)| *n == k).map(|(_, v)| *v)).unwrap_or(0xff00ff)))
+}
+
 /// Every token of a theme as the page resolves it: the light block over :root.
 pub fn tokens(light: bool) -> Vec<(&'static str, u32)> {
     DARK.iter().map(|(k, d)| (*k, if light { LIGHT.iter().find(|(n, _)| n == k).map_or(*d, |(_, v)| *v) } else { *d })).collect()

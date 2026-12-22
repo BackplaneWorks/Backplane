@@ -571,7 +571,7 @@ struct DataFocusSettingsCard: View {
                         Text(Tr.t("Executive Focus (Chief of Staff)"))
                             .dui(15, weight: .medium)
                             .foregroundStyle(BackplaneDesign.text)
-                        Text(Tr.t("Opt-in Focus & Brief view and Uberbot activity-driven briefs, commitment radar, and End-of-Day Sweep."))
+                        Text(Tr.t("Briefs, commitments and an end-of-day sweep from your activity."))
                             .dui(12)
                             .foregroundStyle(BackplaneDesign.dim)
                     }
@@ -585,7 +585,7 @@ struct DataFocusSettingsCard: View {
                             Text(Tr.t("Brief & sweep rhythm"))
                                 .dui(14, weight: .medium)
                                 .foregroundStyle(BackplaneDesign.text)
-                            Text(Tr.t("Adaptive follows your real message activity and stays silent during creative bursts."))
+                            Text(Tr.t("Adaptive follows your activity. Manual runs when asked."))
                                 .dui(12)
                                 .foregroundStyle(BackplaneDesign.dim)
                         }
@@ -615,7 +615,7 @@ struct DataFocusSettingsCard: View {
                             Text(Tr.t("Solo personal calendar blocks"))
                                 .dui(14, weight: .medium)
                                 .foregroundStyle(BackplaneDesign.text)
-                            Text(Tr.t("Allow solo focus blocks with zero external attendees. Emails and external calendar invites always require 1-click approval."))
+                            Text(Tr.t("Blocks with no guests. Email and invites still ask."))
                                 .dui(12)
                                 .foregroundStyle(BackplaneDesign.dim)
                         }

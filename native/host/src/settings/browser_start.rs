@@ -47,17 +47,15 @@ pub fn url(stored: &str) -> String {
 /// The address to hand the browser helper as its `homeUrl`, None for a blank start page (the page stays empty).
 pub fn home(stored: &str) -> Option<String> { let u = url(stored); (u != "about:blank").then_some(u) }
 
-/// The page's rows: the address field with Save, Reset to default and Blank (one row: a kept press clears what was typed on every client), and what a new tab opens now. `typed` is the field as the person
+/// The page's rows: the address field with Save, Reset to default and Blank (one row: a kept press clears what was typed on every client). `typed` is the field as the person
 /// left it (None: the stored address), `err` a refusal to say.
 pub fn rows(stored: &str, typed: Option<&str>, err: &str) -> Vec<Value> {
     let stored = if storable(stored) { stored } else { "" };
     let value = typed.map(str::to_string).unwrap_or_else(|| if stored == BLANK { String::new() } else { url(stored) });
     let btn = |label: &str, value: &str, on: bool| json!({"label": label, "action": ACTION, "value": value, "on": on});
-    let now = match stored { "" => format!("New tabs open {DEFAULT}, the default."), BLANK => "New tabs open blank.".to_string(), u => format!("New tabs open {u}.") };
     vec![
-        json!({"label": "Start page", "note": if err.is_empty() { "Default URL for new Browser tabs." } else { err },
+        json!({"label": "Start page", "note": if err.is_empty() { if stored == BLANK { "New tabs open blank." } else { "" } } else { err },
             "fields": [{"name": FIELD, "hint": DEFAULT, "secret": false, "value": value}], "buttons": [btn("Save", "save", false), btn("Reset to default", "reset", stored.is_empty()), btn("Blank", BLANK, stored == BLANK)], "tone": if err.is_empty() { "" } else { "bad" }}),
-        json!({"label": "Opens", "note": now, "buttons": []}),
     ]
 }
 
@@ -107,7 +105,7 @@ mod tests {
         let r = rows("", None, "");
         assert_eq!(r[0]["fields"][0]["value"], DEFAULT); assert_eq!(r[0]["fields"][0]["name"], FIELD);
         let lit = |r: &[Value]| r[0]["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["value"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(lit(&r), ["reset"]); assert!(r[1]["note"].as_str().unwrap().contains("the default"));
+        assert_eq!(lit(&r), ["reset"]); assert!(r.len() == 1 && r[0]["note"] == "", "the lit button says it is the default");
         let b = rows("blank", None, ""); assert_eq!(lit(&b), ["blank"]); assert_eq!(b[0]["fields"][0]["value"], "");
         let u = rows("https://example.com", Some("exa"), ""); assert!(lit(&u).is_empty()); assert_eq!(u[0]["fields"][0]["value"], "exa", "what is typed stays");
         let e = rows("", Some("ftp://x"), BAD); assert_eq!((e[0]["note"].as_str(), e[0]["tone"].as_str()), (Some(BAD), Some("bad")));
