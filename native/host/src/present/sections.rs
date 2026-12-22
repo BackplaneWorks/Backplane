@@ -1474,6 +1474,11 @@ fn project_row(st: &State, c: &Ctx, p: &MergedProject, ths: &[Th], sw: &[SwarmEn
     // with every thread listed, a chevron folds them away (its counts stay, and its asks are in Needs you)
     if q.is_empty() && under > 0 { r["fold"] = json!("project-fold"); r["folded"] = json!(folded); r["under"] = json!(under); }
     else { r["fold"] = json!(""); r["folded"] = json!(false); r["under"] = json!(0); }
+    // on one other machine alone: the row says which, unless a thread listed under it does
+    if p.here.is_none() && (r["folded"] == true || r["threads"].as_array().map_or(true, Vec::is_empty)) {
+        let mut on: Vec<&str> = p.ids.iter().map(|(m, _)| m.as_ref()).collect(); on.sort_unstable(); on.dedup();
+        if let [m] = on[..] { r["mark"] = mark_of(p, m); }
+    }
     r["swarms"] = Value::Array(live);
     r["group"] = json!(gid);
     r["archived"] = json!(lookups.made_quiet(p)); r["quiet"] = json!(lookups.is_quiet(p, c.now));
@@ -1839,6 +1844,8 @@ pub fn build_picked(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, pi
         p
     }).collect();
     let mut sections = build(st, &picked, bub, c);
+    // one machine's work: no row says which
+    for r in sections.as_array_mut().into_iter().flatten().filter(|s| s["kind"] == "projects").filter_map(|s| s["rows"].as_array_mut()).flatten() { r["mark"] = Value::Null; }
     // (asks and chats outside those projects come from the machines' whole states, not from `rows`)
     for s in sections.as_array_mut().into_iter().flatten() {
         if s["kind"] != "threads" { continue }

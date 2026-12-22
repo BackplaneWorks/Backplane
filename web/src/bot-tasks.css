@@ -84,8 +84,7 @@
 .bp-task-status,
 .bp-task-reason,
 .bp-ask-meta,
-.bp-grant-meta,
-.bp-grant-project {
+.bp-grant-meta {
   font-size: 12px;
   color: var(--dim, #57534e);
   overflow-wrap: anywhere;
@@ -197,10 +196,6 @@
 .bp-grant-tool {
   font-weight: 600;
   color: var(--text, #e8ecf1);
-}
-
-.bp-grant-project {
-  color: var(--dim, #8d97a6);
 }
 
 .bp-tag {

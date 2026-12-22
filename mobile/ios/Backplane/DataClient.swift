@@ -559,6 +559,7 @@ final class DataClient {
         dueThreads = []; dueProjects = []
         projects = []; threads = []; entries = [:]; older = [:]; loadedThreads = []; listsLoaded = false; open = nil; queues = [:]; queueError = [:]
         features = []; sections = []; groupsTo = []; sideTabs = []; bots = []; rooms = []; swarms = []
+        chips = []; machine = "" // another hub's machines
         needsSoundTracker.reset()
         hierarchy = DesignHierarchy()
         mgmt = [:]; mgmtDigest = ""; mgmtProject = ""; mgmtAsked = ""; mgmtRev += 1
@@ -1042,12 +1043,13 @@ final class DataClient {
                         let nextThreads = Array(byId.values).sorted { $0.updatedAt > $1.updatedAt }
                         if nextThreads != threads { threads = nextThreads }
                     }
-                    if let s = r.sections {
+                    if machine.isEmpty, let s = r.sections { // (not when a machine was picked meanwhile)
                         if s.sections != sections { sections = s.sections; observeNeedsSound(s.sections) }
                         if s.groupsTo != groupsTo { groupsTo = s.groupsTo }
                         if s.tabs != sideTabs { sideTabs = s.tabs }
+                        takeChips(s.machines)
                     }
-                    if let h = r.h { shellHashes = h }
+                    if machine.isEmpty, let h = r.h { shellHashes = h }
                     listsLoaded = true; scheduleSave()
                 } else {
                     listsLoaded = true
@@ -1182,7 +1184,10 @@ final class DataClient {
     }
     private(set) var sectionsOpen = Set(UserDefaults.standard.stringArray(forKey: "data.sections.open") ?? [])
     func loadSections() async {
-        guard has("sections"), let r: DSections = try? await call("sidebar.sections", machineQ(["open": Array(sectionsOpen)])) else { return }
+        let asked = machine
+        guard has("sections"), let r: DSections = try? await call("sidebar.sections", machineQ(["open": Array(sectionsOpen)])),
+              asked == machine else { return } // (another machine was picked meanwhile: its own read is on the way)
+        takeChips(r.machines)
         var changed = false
         if r.sections != sections { sections = r.sections; observeNeedsSound(r.sections); changed = true }
         if r.groupsTo != groupsTo { groupsTo = r.groupsTo; changed = true }
@@ -1307,9 +1312,15 @@ final class DataClient {
     /// The machine switcher (docs/PHONE-DATA.md, Your machines): the chips the hub sends with the lists (none with no linked machine), and the one in force.
     private(set) var chips: [DChip] = []
     private(set) var machine = ""
-    func pickMachine(_ v: String) { guard v != machine else { return }; machine = v; needsSoundTracker.reset(); Task { await refresh() } }
+    func pickMachine(_ v: String) { guard v != machine else { return }; machine = v; forgetShell(); needsSoundTracker.reset(); Task { await refresh() } }
     private func machineQ(_ q: [String: Any]) -> [String: Any] { var q = q; if !machine.isEmpty { q["machine"] = machine }; return q }
-    private func takeChips(_ c: [DChip]?) { guard let c else { return }; chips = c; if let on = c.first(where: \.on), on.value != machine { machine = on.value } }
+    /// The lists kept are one machine's now, or no longer: the next `shell.sync` must not say this phone holds every machine's.
+    private func forgetShell() { shellHashes = [:]; shellSeq = 0 }
+    private func takeChips(_ c: [DChip]?) {
+        guard let c else { return }
+        if c != chips { chips = c; scheduleSave() }
+        if let on = c.first(where: \.on), on.value != machine { machine = on.value; forgetShell() }
+    }
     private func loadProjects(_ g: Int) async throws {
         let r: DProjectsPage = try await call("projects.list", machineQ(["limit": 100])); guard g == gen else { return }; takeChips(r.machines)
         flushLists()   // the deltas that came before the page are older than it
@@ -2588,6 +2599,8 @@ final class DataClient {
             projects = s.projects; threads = s.threads
             features = Set(s.features); sections = s.sections; groupsTo = s.groupsTo; sideTabs = s.sideTabs
             bots = s.bots; rooms = s.rooms; swarms = s.swarms; home = s.home; shellHashes = s.shellHashes
+            // the pick is not kept: every machine again. A snapshot from before the machines were kept asks for the sections once more
+            if let saved = s.chips { chips = saved.map { var c = $0; c.on = c.value.isEmpty; return c } } else { shellHashes.removeValue(forKey: "@sections") }
             activeThreadId = s.activeThreadId
             scrollAnchors = s.scrollAnchors
             if let active = s.activeThreadId, !active.isEmpty {
@@ -2608,6 +2621,7 @@ final class DataClient {
         projects = c.projects; threads = c.threads; entries = c.entries; older = c.older
         features = Set(c.features ?? []); sections = c.sections ?? []; groupsTo = c.groupsTo ?? []
         bots = c.bots ?? []; rooms = c.rooms ?? []; swarms = c.swarms ?? []; shellHashes = c.shellHashes ?? [:]
+        shellHashes.removeValue(forKey: "@sections") // it kept no machines
         dirtyThreads = Set(c.entries.keys)
         listsLoaded = !c.threads.isEmpty || !c.projects.isEmpty || !sections.isEmpty
         #if DEBUG || BP_MEASURE
@@ -2643,7 +2657,8 @@ final class DataClient {
             home: home,
             shellHashes: shellHashes,
             activeThreadId: activeThreadId,
-            scrollAnchors: scrollAnchors
+            scrollAnchors: scrollAnchors,
+            chips: chips
         )
         let keepIds = SnapshotReconcile.pinnedThreadIds(
             activeThreadId: activeThreadId,

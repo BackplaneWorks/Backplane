@@ -73,14 +73,7 @@
   color: var(--dim);
   font-family: var(--mono);
 }
-.bp-usage-trunc {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .bp-usage-spacer { flex: 1 1 auto; }
-.bp-usage-faint { color: var(--dim); }
 .bp-usage-dim { color: var(--dim); }
 .bp-usage-dim-note,
 .bp-usage-unpriced-note {
@@ -815,86 +808,4 @@
   overflow-wrap: anywhere;
   word-break: break-word;
   user-select: text;
-}
-
-/* ---- Crew band cat name-tag chips (PR #1837 parity) ---- */
-.bp-crew-bots-wrap {
-  padding: 0 7px 4px;
-}
-.bp-crew-bot-tags {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: 2px;
-  row-gap: 0;
-  max-height: 88px; /* 4 rows * 22px, clipped cleanly on row boundary */
-  overflow-y: auto;
-}
-.bp-crew-bot-tag {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 22px;
-  max-width: 156px;
-  padding: 0 6px 0 2px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--dim);
-  font-size: 11px;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.bp-crew-bot-tag:hover,
-.bp-crew-bot-tag.active {
-  background: var(--raise);
-}
-.bp-crew-bot-tag.active {
-  color: var(--text);
-  border-bottom-color: var(--accent);
-}
-.bp-crew-bot-tag.bp-mood-work {
-  border-bottom-color: var(--accent);
-}
-.bp-crew-bot-tag.bp-mood-wait {
-  border-bottom-color: var(--bad);
-}
-.bp-crew-bot-tag.bp-mood-sleep {
-  color: var(--faint);
-}
-.bp-crew-bot-cat {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-  color: var(--bot-c, var(--dim));
-}
-.bp-crew-bot-tag-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.bp-crew-bot-tag-add {
-  height: 22px;
-  min-width: 22px;
-  padding: 0 4px;
-  border: 0;
-  background: transparent;
-  color: var(--faint);
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.bp-crew-bot-tag-add:hover {
-  background: var(--raise);
-  color: var(--text);
 }

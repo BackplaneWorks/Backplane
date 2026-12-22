@@ -2,6 +2,7 @@
 // hub's chips (`sidebar.sections` `machines`, the desktop's own: labels no two machines share); a pick goes back as `machine`. A browser is always
 // on the hub that served it, so linking another machine or hub is Settings, Machines.
 import { t } from "./i18n";
+import { makeSvgIcon } from "./sidebar";
 
 export interface MachineChip {
   /** "" every machine, "@here" the hub's own, else the machine's name: what is sent, never what is drawn. */
@@ -49,39 +50,31 @@ export interface MachineSwitchCallbacks {
   onManage: (add: boolean) => void;
 }
 
-function icon(paths: string[], cls: string): SVGSVGElement {
-  const NS = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(NS, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("class", cls);
-  svg.setAttribute("aria-hidden", "true");
-  for (const d of paths) {
-    const p = document.createElementNS(NS, "path");
-    p.setAttribute("d", d);
-    svg.appendChild(p);
-  }
-  return svg;
+const icon = (paths: string[], cls: string): SVGSVGElement => makeSvgIcon(paths, 14, cls);
+/** An element with its class, text and attributes. */
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text = "", attrs: Record<string, string> = {}): HTMLElementTagNameMap[K] {
+  const e = document.createElement(tag);
+  e.className = cls;
+  e.textContent = text;
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  return e;
 }
 const LAPTOP = ["M4 5h16v11H4z", "M2 20h20"];
 const CHEVRON = ["M6 9l6 6 6-6"];
 const CHECK = ["M5 12l5 5L20 7"];
+const GEAR = ["M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z", "M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"];
+
+/** A machine that does not answer: a hollow square, so it is not told by colour alone. */
+const offMark = (): HTMLElement => el("i", "bp-machine-off", "", { "aria-hidden": "true" });
 
 export class MachineSwitch {
-  public readonly button = document.createElement("button");
-  public readonly menu = document.createElement("div");
+  public readonly button = el("button", "bp-machine-switch", "", { type: "button", "data-testid": "machine-switch", "aria-haspopup": "menu" });
+  public readonly menu = el("div", "bp-app-menu bp-machine-menu", "", { popover: "auto", role: "menu", "data-testid": "machine-menu" });
   private chips: MachineChip[] = [];
   private hostName = "";
   private open = false;
 
   constructor(private readonly cb: MachineSwitchCallbacks) {
-    this.button.type = "button";
-    this.button.className = "bp-machine-switch";
-    this.button.setAttribute("data-testid", "machine-switch");
-    this.button.setAttribute("aria-haspopup", "menu");
-    this.menu.popover = "auto";
-    this.menu.className = "bp-app-menu bp-machine-menu";
-    this.menu.setAttribute("role", "menu");
-    this.menu.setAttribute("data-testid", "machine-menu");
     this.button.popoverTargetElement = this.menu;
     this.menu.addEventListener("beforetoggle", (e) => {
       const open = (e as ToggleEvent).newState === "open";
@@ -104,36 +97,20 @@ export class MachineSwitch {
 
   private draw(): void {
     const { label, away } = switcherShown(this.chips, this.hostName);
-    const name = document.createElement("span");
-    name.className = "bp-here-name";
-    name.textContent = label;
-    this.button.replaceChildren(icon(LAPTOP, "bp-machine-icon"), name);
-    if (away) { const off = this.word(t("fleet.offline", "Offline")); off.classList.add("bp-warn"); this.button.append(off); }
-    this.button.append(icon(CHEVRON, "bp-machine-chev"));
+    this.button.replaceChildren(away ? offMark() : icon(LAPTOP, "bp-machine-icon"), el("span", "bp-here-name", label),
+      ...(away ? [this.word(t("fleet.offline", "Offline"), true)] : []), icon(CHEVRON, "bp-machine-chev"));
     this.button.setAttribute("aria-label", `${t("machines.switch.show", "Show work on")}: ${label}`);
     if (this.open) this.drawMenu();
   }
 
-  private word(text: string): HTMLElement {
-    const w = document.createElement("small");
-    w.className = "bp-machine-word";
-    w.textContent = text;
-    return w;
+  private word(text: string, warn = false): HTMLElement {
+    return el("small", "bp-machine-word" + (warn ? " bp-warn" : ""), text);
   }
 
   private drawMenu(): void {
     const rows: HTMLElement[] = [];
-    const rule = (): HTMLElement => {
-      const hr = document.createElement("div");
-      hr.className = "bp-machine-rule";
-      hr.setAttribute("role", "separator");
-      return hr;
-    };
     if (this.chips.length > 0) {
-      const head = document.createElement("div");
-      head.className = "bp-machine-head";
-      head.textContent = t("machines.switch.show", "Show work on");
-      rows.push(head);
+      rows.push(el("div", "bp-machine-head", t("machines.switch.show", "Show work on")));
       for (const m of this.chips) {
         const all = m.value === "";
         const b = this.row(all ? t("machines.switch.all", "All machines") : m.label, m.on ? icon(CHECK, "bp-machine-check") : null, () => this.cb.onPick(m.value));
@@ -144,30 +121,25 @@ export class MachineSwitch {
         // the full name where the label is a shorter one
         if (!all && m.value !== HERE && m.value !== m.label) b.title = m.value;
         const note = m.away ? t("fleet.offline", "Offline") : m.value === HERE ? t("machines.switch.this", "This hub") : "";
-        if (note) b.append(this.word(note));
+        if (m.away) b.append(offMark());
+        if (note) b.append(this.word(note, m.away));
         rows.push(b);
       }
-      rows.push(rule());
+      rows.push(el("div", "bp-machine-rule", "", { role: "separator" }));
     }
     const add = this.row(t("machines.switch.add", "Add a hub…"), icon(["M12 5v14", "M5 12h14"], "bp-machine-check"), () => this.cb.onManage(true));
     add.setAttribute("data-testid", "machine-add");
-    const manage = this.row(t("machines.switch.manage", "Machine settings…"), null, () => this.cb.onManage(false));
+    const manage = this.row(t("machines.switch.manage", "Machine settings…"), icon(GEAR, "bp-machine-check"), () => this.cb.onManage(false));
     manage.setAttribute("data-testid", "machine-manage");
     rows.push(add, manage);
     this.menu.replaceChildren(...rows);
   }
 
   private row(label: string, mark: SVGSVGElement | null, act: () => void): HTMLButtonElement {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.setAttribute("role", "menuitem");
-    const slot = document.createElement("i");
-    slot.className = "bp-machine-slot";
+    const b = el("button", "", "", { type: "button", role: "menuitem" });
+    const slot = el("i", "bp-machine-slot");
     if (mark) slot.append(mark);
-    const name = document.createElement("b");
-    name.className = "bp-machine-name";
-    name.textContent = label;
-    b.append(slot, name);
+    b.append(slot, el("b", "bp-machine-name", label));
     b.addEventListener("click", () => { this.menu.hidePopover(); act(); });
     return b;
   }

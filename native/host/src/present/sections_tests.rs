@@ -798,6 +798,13 @@ fn menu_ids(m: &Value) -> Vec<String> { m.as_array().unwrap().iter().map(|i| i["
     assert_eq!(has(&h, &ids), [true, true, false, false], "{h}"); assert_eq!(has(&f, &ids), [false, false, true, true], "{f}");
     let titles = |v: &Value| v.as_array().unwrap().iter().filter(|s| s["kind"] == "projects").flat_map(|s| s["rows"].as_array().unwrap()).map(|r| r["title"].as_str().unwrap().to_string()).collect::<HashSet<_>>();
     assert_eq!(titles(&h), HashSet::from(["Shared".to_string(), "Only here".into()])); assert_eq!(titles(&f), HashSet::from(["Shared".to_string(), "Only there".into()]));
+    let marks = |v: &Value| v.as_array().unwrap().iter().filter(|s| s["kind"] == "projects").flat_map(|s| s["rows"].as_array().unwrap()).filter(|r| r["mark"].is_object() && r["title"] == "Only there").count();
+    assert_eq!(marks(&f), 0, "one machine picked: its rows do not repeat it");
+    let all = build(&here, &rows, &Value::Null, &ctx(&open));
+    for r in all.as_array().unwrap().iter().filter(|s| s["kind"] == "projects").flat_map(|s| s["rows"].as_array().unwrap()) {
+        let quiet = r["threads"].as_array().map_or(true, Vec::is_empty);
+        assert_eq!(r["mark"]["name"].as_str(), (r["title"] == "Only there" && quiet).then_some("alex-cloud-hub"), "a project on one other machine alone says which, once: {r}");
+    }
     for v in [&h, &f] { for s in v.as_array().unwrap().iter().filter(|s| s["kind"] == "threads") { assert!(s["count"].as_u64() >= Some(s["rows"].as_array().map_or(0, Vec::len) as u64), "a count no smaller than its rows: {s}") } }
     assert!(!f.to_string().contains("\"q1\""), "this machine's asks are not that one's");
 }

@@ -49,7 +49,8 @@ let shellA = ShellSnapshot<StubSection, StubGroup, StubSwarm>(
     home: homeA,
     shellHashes: ["@sections": "abc123", "@open": "def456"],
     activeThreadId: "t-active",
-    scrollAnchors: ["t-active": ScrollAnchor(entryId: "m-25", atEnd: false)]
+    scrollAnchors: ["t-active": ScrollAnchor(entryId: "m-25", atEnd: false)],
+    chips: try JSONDecoder().decode([DChip].self, from: Data(#"[{"value":"","label":"All","on":true},{"value":"alex-cloud-hub-2","label":"cloud-hub-2","away":true}]"#.utf8))
 )
 store.saveShellAsync(shellA)
 let entriesA = (1...40).map { i in makeEntry("m-\(i)", text: "Message body \(i) with realistic content", at: 1000 + i, h: "h\(i)") }
@@ -68,6 +69,11 @@ store.flushForTesting()
 
 let loadedA = store.loadShell(hubKey: hubA, as: ShellSnapshot<StubSection, StubGroup, StubSwarm>.self)
 expect(loadedA == shellA, "shell snapshot round-trip matches exactly (including sideTabs, home, activeThreadId, scrollAnchors, epoch, seq)")
+expect(loadedA?.chips?.map(\.label) == ["All", "cloud-hub-2"] && loadedA?.chips?.last?.away == true, "the machine switcher keeps its rows: a hub that says unchanged sends none")
+var olderShell = try JSONSerialization.jsonObject(with: JSONEncoder().encode(shellA)) as! [String: Any]
+olderShell["chips"] = nil
+let olderA = try JSONDecoder().decode(ShellSnapshot<StubSection, StubGroup, StubSwarm>.self, from: JSONSerialization.data(withJSONObject: olderShell))
+expect(olderA.chips == nil && olderA.sections == shellA.sections, "a snapshot from before the machines were kept still loads, with none")
 expect(store.loadShell(hubKey: hubB, as: ShellSnapshot<StubSection, StubGroup, StubSwarm>.self) == nil, "cross-hub shell load returns nil")
 let loadedThreadA = store.loadThread(hubKey: hubA, threadId: "t-active")
 expect(loadedThreadA == snapA, "thread snapshot round-trip matches exactly (including hashes, ids, older, entry.h)")

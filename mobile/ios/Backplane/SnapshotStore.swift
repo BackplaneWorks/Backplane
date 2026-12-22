@@ -26,6 +26,8 @@ struct ShellSnapshot<Section: Codable & Equatable, GroupTo: Codable & Equatable,
     var shellHashes: [String: String]
     var activeThreadId: String?
     var scrollAnchors: [String: ScrollAnchor] = [:]
+    /// The machine switcher's rows; nil in a snapshot written before they were kept.
+    var chips: [DChip]?
 }
 
 /// Per-thread entry snapshot stored independently so cold launch only decodes the active thread (zero 20-thread JSON stall).

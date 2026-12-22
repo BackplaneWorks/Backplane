@@ -467,7 +467,7 @@ pub(super) fn with_far<R>(hub: &Hub, want: &str, f: impl FnOnce(&machines::Far, 
         let pick = machines::pick_of(want, far);
         // the join stays whatever is picked: a machine picked filters the merged rows (machines::pick_rows), it never splits them
         let join = crate::statehost::policies().and_then(|p| p.with_state(|st| crate::present::screen::join_full(st, far, m))).unwrap_or(crate::present::merged::Join { far: HashMap::new(), rows: HashMap::new() });
-        let marks: HashMap<String, Value> = far.iter().map(|(n, _)| n).chain([&here]).map(|n| (n.clone(), m.mark(n))).collect();
+        let marks = m.marks(far.iter().map(|(n, _)| n.as_str()).chain([here.as_str()]));
         f(far, &crate::present::screen::Unified { far: &join.far, marks: &marks, here: &here, rows: &join.rows }, &pick)
     })
 }
@@ -476,7 +476,7 @@ fn picked(hub: &Hub, want: &str) -> (String, Value) {
     let m = hub.mirrors(); let here = m.here(); let none = HashMap::new(); let rows = HashMap::new();
     m.shown(|far| {
         let pick = machines::pick_of(want, far);
-        let marks: HashMap<String, Value> = far.iter().map(|(n, _)| n).chain([&here]).map(|n| (n.clone(), m.mark(n))).collect();
+        let marks = m.marks(far.iter().map(|(n, _)| n.as_str()).chain([here.as_str()]));
         let chips = machines::chips(far, &crate::present::screen::Unified { far: &none, marks: &marks, here: &here, rows: &rows }, &pick);
         (pick, chips)
     })

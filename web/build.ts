@@ -78,6 +78,7 @@ function collectI18nKeys(tsFiles: string[]): string[] {
   const keys = new Set<string>([
     ...literalI18nKeys(tsFiles),
     "common.cancel",
+    "web.pair.cancelled", // a cancelled sign-in, in the hub's words (trs)
     "common.close",
     "common.copy",
     "common.delete",
@@ -400,7 +401,9 @@ function buildCss(): string {
     .replace(/\s*\n\s*/g, "")
     .replace(/\s*([{};,])\s*/g, "$1")
     .replace(/:\s+/g, ":")
-    .replace(/;}/g, "}") + "\n";
+    .replace(/;}/g, "}")
+    .replace(/ > /g, ">")
+    .replace(/(?<![\w.#-])0\.(\d)/g, ".$1") + "\n";
 }
 
 async function buildInto(outDir: string): Promise<void> {
@@ -408,7 +411,8 @@ async function buildInto(outDir: string): Promise<void> {
   mkdirSync(assetsDir, { recursive: true });
 
   const tsFiles = walkFiles(SRC_DIR).filter((f) => f.endsWith(".ts"));
-  const i18nKeys = collectI18nKeys(tsFiles);
+  // the pairing page is built apart with its own texts (below): the app does not carry them too
+  const i18nKeys = collectI18nKeys(tsFiles.filter((f) => f !== join(SRC_DIR, "pair.ts")));
   const { source: i18nSource, fingerprint: i18nSubsetSha256 } = buildI18nBundle(i18nKeys);
 
   const i18nPlugin = (source: string): Bun.BunPlugin => ({

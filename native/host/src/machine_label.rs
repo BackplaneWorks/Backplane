@@ -26,7 +26,8 @@ pub fn labels<'a>(names: impl IntoIterator<Item = &'a str>) -> HashMap<String, S
         if !moved { break }
     }
     // (only full names that differ in case are left the same here: they are numbered)
-    let mut taken: BTreeSet<String> = BTreeSet::new();
+    // a machine called "all" is numbered too: the switcher's own first row is "All machines"
+    let mut taken: BTreeSet<String> = ["all", "all machines"].map(String::from).into();
     forms.iter().zip(at).map(|((name, f), i)| {
         let mut label = f[i].clone();
         let mut n = 2;
@@ -127,6 +128,9 @@ mod tests {
             assert!(there.values().all(|l| l.trim().chars().count() > 0));
             assert_eq!(there, labels(fleet.iter().rev().map(String::as_str)), "the order they are listed in changes nothing");
         } }
+    }
+    #[test] fn a_machine_called_all_is_not_the_switchers_all() {
+        assert_eq!(of(&["all", "desktop"]), ["all (2)", "desktop"]); assert_eq!(of(&["All machines", "desktop"]), ["All machines (2)", "desktop"]);
     }
     #[test] fn a_machine_answers_to_its_names_and_labels() {
         for w in ["alex-cloud-hub.tail.ts.net", "alex-cloud-hub", "Cloud-Hub"] { assert!(answers_to("alex-cloud-hub.tail.ts.net", w), "{w}") }

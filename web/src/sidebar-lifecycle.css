@@ -1007,35 +1007,6 @@
   padding-left: 18px !important;
 }
 
-/* Reversible Settle N undo bar */
-.bp-settle-undo-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 5px 10px 5px 12px;
-  font-family: var(--mono);
-  font-size: 10.5px;
-  color: var(--dim);
-  background: var(--raise);
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-}
-.bp-settle-undo-btn {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-  font-family: var(--mono);
-  font-size: 10.5px;
-  padding: 1px 4px;
-  cursor: pointer;
-}
-.bp-settle-undo-btn:hover {
-  color: var(--text);
-  text-decoration: underline;
-}
-
 /* ---- Fold heads and status glyphs (2026-12-03): every head with rows folds (▸ shut, ▾ open, leading), and every row and head leads with
    the hub's glyph (asks red, works blue, waits amber, finished green) on one column, the rows' titles on one edge ---- */
 .bp-side-section-toggle {

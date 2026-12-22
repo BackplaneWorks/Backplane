@@ -1934,7 +1934,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         let mut out = render_sectioned(cx, light, fields, Some(&ui.select), Some(&ui.in_flight), term, &list, &main, 0, lit, &row_element, fit.rows);
         // the machines' versions in a line, over each one's own row (the sidebar does not say them)
         if page == "machines" { if let Some((line, attention)) = crate::ui::fleet_line(fleet) {
-            out.insert(0, words(cx, light, div().pb(px(8.)).text_size(crate::scale::tpx(12.)).text_color(c(if attention { "warn" } else { "dim" })), line).into_any_element());
+            out.insert(0, div().pb(px(10.)).flex().flex_col().gap(px(2.)).text_size(crate::scale::tpx(12.)).children(crate::ui::fleet_machines(fleet).into_iter().map(|(line, behind)| words(cx, light, div().text_color(c(if behind { "warn" } else { "text" })), line))).into_any_element());
+            out.insert(0, words(cx, light, div().pb(px(4.)).text_size(crate::scale::tpx(12.)).text_color(c(if attention { "warn" } else { "dim" })), line).into_any_element());
         } }
         if page == "agents" {
             out.push(section_micro_head(light, &trs("Permissions"), None));

@@ -36,6 +36,7 @@ data class ShellSnapshot(
     val sectionsJson: JSONArray? = null,
     val groupsToJson: JSONArray? = null,
     val sideTabsJson: JSONArray? = null,
+    val machinesJson: JSONArray? = null, // the machine switcher's rows; null in a snapshot written before they were kept
     val homeJson: JSONObject? = null,
     val presenceJson: JSONObject? = null,
     val fleetJson: JSONObject? = null,
@@ -392,6 +393,7 @@ class SnapshotCache(private val rootDir: File) {
             sectionsJson = j.optJSONArray("sections"),
             groupsToJson = j.optJSONArray("groupsTo"),
             sideTabsJson = j.optJSONArray("sideTabs"),
+            machinesJson = j.optJSONArray("machines"),
             homeJson = j.optJSONObject("home"),
             presenceJson = j.optJSONObject("presence"),
             fleetJson = j.optJSONObject("fleet"),
@@ -418,6 +420,7 @@ class SnapshotCache(private val rootDir: File) {
                 s.sectionsJson?.let { put("sections", it) }
                 s.groupsToJson?.let { put("groupsTo", it) }
                 s.sideTabsJson?.let { put("sideTabs", it) }
+                s.machinesJson?.let { put("machines", it) }
                 s.homeJson?.let { put("home", it) }
                 s.presenceJson?.let { put("presence", it) }
                 s.fleetJson?.let { put("fleet", it) }

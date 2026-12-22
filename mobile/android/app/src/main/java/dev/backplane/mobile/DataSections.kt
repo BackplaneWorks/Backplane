@@ -919,6 +919,8 @@ fun SectionProject(r: DSecRow, faded: Boolean, onClick: () -> Unit, onLong: () -
                     }
                 }
             }
+            // the other machine it lives on, by the hub's mark (none when its threads below say it)
+            r.mark?.let { m -> Spacer(Modifier.width(8.dp)); DMono(m.short + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.testTag("home.section.machine.${r.key}")) }
             if (r.needsCount > 0) {
                 Spacer(Modifier.width(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
