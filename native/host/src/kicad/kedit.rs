@@ -2754,10 +2754,7 @@ impl Run<'_> {
                     if of.is_empty() { return Err(format!("no net or part matches `{p}`")) } for n in of { if !of_parts.contains(&n) { of_parts.push(n.clone()) } if !nets.contains(&n) { nets.push(n) } } }
                 // a part named here has its pads made clean: another net's track that now lies on one of them (a footprint was exchanged, a part
                 // moved) is taken up with its whole net and routed again
-                let mut crossing: Vec<String> = vec![];
-                for p in &pats { for pad in board.items.iter().filter(|i| i.kind == kr::Kind::Pad && i.of.0 == *p) { let need = board.net_clearance(&pad.net); let pts = pad.shape.samples(0.1);
-                    for o in board.items.iter().filter(|o| matches!(o.kind, kr::Kind::Track | kr::Kind::Via) && !o.net.is_empty() && o.net != pad.net && o.layers & pad.layers != 0) {
-                        if !crossing.contains(&o.net) && (pts.iter().any(|q| o.shape.dist(*q) < need - 1e-6) || pad.shape.dist(o.shape.anchor(pts[0])) < need - 1e-6) { crossing.push(o.net.clone()) } } } }
+                let mut crossing = board.crossing_nets(&pats);
                 for n in &crossing { if !nets.contains(n) { nets.push(n.clone()) } }
                 let atomic = op.get("atomic").map(|v| v.as_bool().ok_or("route atomic must be boolean")).transpose()?.unwrap_or(false);
                 let rip = if op["ripup"].as_bool().unwrap_or(false) { nets.clone() } else { crossing.clone() };

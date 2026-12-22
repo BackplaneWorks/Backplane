@@ -1,0 +1,249 @@
+//! Resolve the copper in a KiCad padstack while keeping one electrical item
+//! (and one placement anchor) per pad.
+use super::{curve, mm, nodes, pad_shape, pt, Board, Kind, Shape, P};
+use serde_json::Value;
+
+#[derive(Clone, Debug)]
+pub struct Part {
+    layers: u64,
+    shape: Shape,
+    // A conservative bound on a primitive cannot establish connectivity.
+    copper: bool,
+}
+
+impl Shape {
+    /// Each piece is on the intersection of its own layers and the requested mask.
+    pub(super) fn pieces(&self, mask: u64) -> impl Iterator<Item = (u64, &Shape, bool)> {
+        let parts = match self {
+            Shape::PadStack(v) => v.as_slice(),
+            _ => &[],
+        };
+        let single =
+            (!matches!(self, Shape::PadStack(_)) && mask != 0).then_some((mask, self, true));
+        single.into_iter().chain(parts.iter().filter_map(move |p| {
+            let layers = p.layers & mask;
+            (layers != 0).then_some((layers, &p.shape, p.copper))
+        }))
+    }
+
+    pub(super) fn dist_on(&self, p: P, mask: u64) -> f64 {
+        if !matches!(self, Shape::PadStack(_)) {
+            return self.dist(p);
+        }
+        self.pieces(mask)
+            .map(|(_, s, _)| s.dist(p))
+            .fold(f64::MAX, f64::min)
+    }
+
+    pub(super) fn conducts(&self, p: P, mask: u64) -> bool {
+        if !matches!(self, Shape::PadStack(_)) {
+            return self.dist(p) == 0.;
+        }
+        self.pieces(mask)
+            .any(|(_, s, copper)| copper && s.dist(p) == 0.)
+    }
+}
+
+impl Part {
+    pub(super) fn moved(&self, about: P, deg: f64, by: P) -> Self {
+        Self {
+            shape: self.shape.moved(about, deg, by),
+            layers: self.layers,
+            copper: self.copper,
+        }
+    }
+}
+
+pub(super) fn resolve(stack: &Value, layers: &[String], mask: u64, at: P) -> Shape {
+    let deg = stack["angle"]["value_degrees"].as_f64().unwrap_or(0.);
+    let definitions = stack["copper_layers"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let first = &stack["copper_layers"][0];
+    let mut parts = vec![];
+    if definitions.len() <= 1 || stack["type"] == "PST_NORMAL" || mask == 0 {
+        if mask == 0 || first["shape"] != "PSS_CUSTOM" {
+            return pad_shape(first, at, deg);
+        }
+        add_layer(&mut parts, first, mask, at, deg);
+    } else {
+        // PADSTACK::CopperLayer uses F.Cu as ALL_LAYERS and In1.Cu as
+        // INNER_LAYERS. CUSTOM entries can arrive in any order.
+        let keys: Vec<_> = definitions
+            .iter()
+            .map(|cl| super::super::kedit::layer_name(cl["layer"].as_str().unwrap_or("")))
+            .collect();
+        let lookup = |key: &str| keys.iter().position(|k| k == key);
+        let default = lookup("F.Cu").unwrap_or(0);
+        let mut groups: Vec<(usize, u64)> = vec![];
+        for (i, name) in layers.iter().enumerate() {
+            let bit = 1u64 << i;
+            if mask & bit == 0 {
+                continue;
+            }
+            let key = if stack["type"] == "PST_FRONT_INNER_BACK" && name.starts_with("In") {
+                "In1.Cu"
+            } else {
+                name.as_str()
+            };
+            let index = lookup(key).unwrap_or(default);
+            if let Some((_, bits)) = groups.iter_mut().find(|(k, _)| *k == index) {
+                *bits |= bit;
+            } else {
+                groups.push((index, bit));
+            }
+        }
+        for (index, bits) in groups {
+            add_layer(&mut parts, &definitions[index], bits, at, deg);
+        }
+    }
+    if parts.len() == 1 {
+        parts.remove(0).shape
+    } else {
+        Shape::PadStack(parts)
+    }
+}
+
+fn add_layer(parts: &mut Vec<Part>, cl: &Value, layers: u64, at: P, deg: f64) {
+    let anchor = pad_shape(cl, at, deg);
+    let origin = anchor.pad_center();
+    parts.push(Part {
+        layers,
+        shape: anchor,
+        copper: true,
+    });
+    if cl["shape"] != "PSS_CUSTOM" {
+        return;
+    }
+    // PAD::buildEffectiveShapes rotates the primitive about the local origin
+    // then translates by ShapePos, including the layer's rotated offset.
+    for raw in cl["custom_shapes"].as_array().into_iter().flatten() {
+        let options = &raw["pad_custom_shape_options"];
+        if options["is_number_box"] == true || options["is_thermal_spoke_template"] == true {
+            continue;
+        }
+        primitive(&raw["shape"], |shape, copper| {
+            parts.push(Part {
+                layers,
+                shape: shape.moved(P(0., 0.), deg, origin),
+                copper,
+            })
+        });
+    }
+}
+
+fn primitive(g: &Value, mut add: impl FnMut(Shape, bool)) {
+    let attributes = &g["attributes"];
+    let w = mm(&attributes["stroke"]["width"]["value_nm"]).max(0.) / 2.;
+    let fill = attributes["fill"]["fill_type"].as_str().unwrap_or("");
+    let solid = matches!(
+        fill,
+        "GFT_FILLED" | "GFT_FILLED_WITH_COLOR" | "GFT_FILLED_WITH_BACKGROUND_BODY_COLOR"
+    );
+    let filled = fill != "GFT_UNFILLED";
+    if let Some(s) = g.get("segment") {
+        add(Shape::Capsule(pt(&s["start"]), pt(&s["end"]), w), true);
+    } else if let Some(s) = g.get("rectangle") {
+        let (a, b) = (pt(&s["top_left"]), pt(&s["bottom_right"]));
+        let c = P((a.0 + b.0) / 2., (a.1 + b.1) / 2.);
+        let (x, y) = ((a.0 - b.0).abs() / 2., (a.1 - b.1).abs() / 2.);
+        let r = mm(&s["corner_radius"]["value_nm"]).clamp(0., x.min(y));
+        if filled || r > 0. {
+            add(Shape::Rect(c, x + w, y + w, 0., r + w), solid);
+        }
+        if !solid && r == 0. {
+            let corners = [a, P(b.0, a.1), b, P(a.0, b.1), a];
+            for edge in corners.windows(2) {
+                add(Shape::Capsule(edge[0], edge[1], w), true)
+            }
+        }
+    } else if let Some(s) = g.get("circle") {
+        let (c, a) = (pt(&s["center"]), pt(&s["radius_point"]));
+        if filled {
+            add(Shape::Circle(c, c.dist(a) + w), solid)
+        }
+        if !solid {
+            let b = P(2. * c.0 - a.0, 2. * c.1 - a.1);
+            if let Some(arc) = curve::Arc::new(a, b, a) {
+                add(Shape::Arc(arc, w), true)
+            }
+        }
+    } else if let Some(s) = g.get("arc") {
+        let (a, m, b) = (pt(&s["start"]), pt(&s["mid"]), pt(&s["end"]));
+        if let Some(arc) = curve::Arc::new(a, m, b) {
+            add(Shape::Arc(arc, w), true)
+        } else {
+            add(Shape::Capsule(a, m, w), true);
+            add(Shape::Capsule(m, b, w), true);
+        }
+    } else if let Some(s) = g.get("polygon") {
+        for poly in s["polygons"].as_array().into_iter().flatten() {
+            let (v, margin) = nodes(&poly["outline"], 0, &mut vec![]);
+            let holes = poly["holes"].as_array().is_some_and(|h| !h.is_empty());
+            if filled && v.len() >= 3 {
+                add(Shape::Poly(v.clone()), solid && !holes && margin == 0.)
+            }
+            if !solid || holes || w + margin > 0. {
+                for (&a, &b) in v.iter().zip(v.iter().cycle().skip(1)) {
+                    add(Shape::Capsule(a, b, w + margin), margin == 0.);
+                }
+            }
+        }
+    } else if let Some(s) = g.get("bezier") {
+        // A cubic Bezier stays inside the convex hull of its control points.
+        let v = ["start", "control1", "control2", "end"].map(|key| pt(&s[key]));
+        let (x, y, right, bottom) = Shape::Poly(v.to_vec()).bbox();
+        add(
+            Shape::Rect(
+                P((x + right) / 2., (y + bottom) / 2.),
+                (right - x) / 2. + w,
+                (bottom - y) / 2. + w,
+                0.,
+                0.,
+            ),
+            false,
+        );
+    } else if let Some(s) = g.get("ellipse").or_else(|| g.get("ellipse_arc")) {
+        let r = mm(&s["major_radius"]["value_nm"]).max(mm(&s["minor_radius"]["value_nm"]));
+        add(Shape::Circle(pt(&s["center"]), r + w), false);
+    }
+}
+
+impl Board {
+    /// Only confirmed copper on a common layer can justify an automatic
+    /// ripup. A primitive's conservative bounds can block a new route but
+    /// cannot justify deleting an existing track.
+    pub fn crossing_nets(&self, refs: &[String]) -> Vec<String> {
+        let mut crossing = vec![];
+        for r in refs {
+            for pad in self
+                .items
+                .iter()
+                .filter(|it| it.kind == Kind::Pad && it.of.0 == *r)
+            {
+                let need = self.net_clearance(&pad.net);
+                for (mask, piece, copper) in pad.shape.pieces(pad.layers) {
+                    if !copper {
+                        continue;
+                    }
+                    let pts = piece.samples(0.1);
+                    let Some(&first) = pts.first() else { continue };
+                    for other in self.items.iter().filter(|it| {
+                        matches!(it.kind, Kind::Track | Kind::Via)
+                            && !it.net.is_empty()
+                            && it.net != pad.net
+                            && it.layers & mask != 0
+                    }) {
+                        if !crossing.contains(&other.net)
+                            && (pts.iter().any(|q| other.shape.dist(*q) < need - 1e-6)
+                                || piece.dist(other.shape.anchor(first)) < need - 1e-6)
+                        {
+                            crossing.push(other.net.clone());
+                        }
+                    }
+                }
+            }
+        }
+        crossing
+    }
+}

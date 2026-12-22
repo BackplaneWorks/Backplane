@@ -18,6 +18,9 @@ impl Cut {
         )
     }
     fn ranges(&self, shape: &Shape, mut add: impl FnMut(f64, f64)) {
+        self.shape_ranges(shape, &mut add)
+    }
+    fn shape_ranges(&self, shape: &Shape, mut add: &mut dyn FnMut(f64, f64)) {
         let disk = |p: P, r: f64, add: &mut dyn FnMut(f64, f64)| {
             let P(x, y) = self.local(p);
             if y.abs() <= r {
@@ -48,6 +51,11 @@ impl Cut {
             }
         };
         match shape {
+            Shape::PadStack(_) => {
+                for (_, s, _) in shape.pieces(u64::MAX) {
+                    self.shape_ranges(s, add);
+                }
+            }
             Shape::Circle(c, r) => disk(*c, *r, &mut add),
             Shape::Poly(pts) | Shape::PadPoly(_, pts) => polygon(pts, &[], &mut add),
             Shape::Zone(zone) => polygon(&zone.rings[0], &zone.rings[1..], &mut add),
@@ -199,17 +207,19 @@ pub fn measure(b: &Board, classes: &Value, c: &Value) -> Result<Value, String> {
         {
             continue;
         }
-        cut.ranges(&it.shape, |lo, hi| {
-            if hi < 0. || lo > cut.len {
-                return;
-            }
-            if lo <= mid && hi.min(mid) >= left.0 {
-                left = (hi.min(mid), Some(i))
-            }
-            if hi >= mid && lo.max(mid) <= right.0 {
-                right = (lo.max(mid), Some(i))
-            }
-        });
+        for (_, piece, _) in it.shape.pieces(1 << layer) {
+            cut.ranges(piece, |lo, hi| {
+                if hi < 0. || lo > cut.len {
+                    return;
+                }
+                if lo <= mid && hi.min(mid) >= left.0 {
+                    left = (hi.min(mid), Some(i))
+                }
+                if hi >= mid && lo.max(mid) <= right.0 {
+                    right = (lo.max(mid), Some(i))
+                }
+            });
+        }
     }
     let flank = |id: Option<usize>| id.map(|i| diagnostics::obstacle(b, i, layer));
     let clear = |id: Option<usize>| id.map_or(own, |i| b.clr(own, &b.items[i]));

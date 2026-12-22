@@ -257,6 +257,9 @@ impl Arc {
                 edges(&core.corners(), *r)
             }
             Shape::Poly(v) | Shape::PadPoly(_, v) => edges(v, 0.),
+            Shape::PadStack(_) => shape
+                .pieces(u64::MAX)
+                .any(|(_, s, copper)| copper && self.touches(s)),
             Shape::Zone(zone) => zone.rings.iter().any(|ring| edges(ring, 0.)),
         }
     }
