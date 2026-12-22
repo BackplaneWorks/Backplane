@@ -3,6 +3,12 @@
 use std::path::Path;
 
 pub const MOST: usize = 24;
+
+/// Project paths use the host separator, while picker entries always use slashes.
+pub fn default_board(root: &str, pcb: &str) -> String {
+    let root = root.replace('\\', "/");
+    pcb.replace('\\', "/").strip_prefix(&format!("{}/", root.trim_end_matches('/'))).unwrap_or_default().to_owned()
+}
 /// Boards.copies on a folder's name
 fn copies(d: &str) -> bool { super::project::copies(&d.to_lowercase()) }
 /// Boards.copy: the path is inside a folder of copies (its file name is not a folder)
@@ -54,6 +60,11 @@ mod tests {
     use super::*;
     fn s(xs: &[&str]) -> Vec<String> { xs.iter().map(|x| x.to_string()).collect() }
     // law boards_list_offered: the project's own boards lead with the default, copies stay out, at most MOST
+    #[test] fn project_default_matches_picker_paths_on_both_platforms() {
+        assert_eq!(default_board(r"C:\Design", r"C:\Design\boards\a.kicad_pcb"), "boards/a.kicad_pcb");
+        assert_eq!(default_board("/Design/", "/Design/a.kicad_pcb"), "a.kicad_pcb");
+        assert_eq!(default_board("/Design", "/Design2/a.kicad_pcb"), "");
+    }
     #[test] fn boards_list_offered() {
         let all = s(&["a/x.kicad_pcb", "a/x.kicad_pro", "archive/x.kicad_pcb", "archive/x.kicad_pro", "b/y.kicad_pcb", "b/y.kicad_pro", "stray.kicad_pcb", "old/z.kicad_pcb"]);
         assert_eq!(pick(&all, ""), s(&["a/x.kicad_pcb", "b/y.kicad_pcb"])); assert_eq!(pick(&all, "b/y.kicad_pcb"), s(&["b/y.kicad_pcb", "a/x.kicad_pcb"]));
