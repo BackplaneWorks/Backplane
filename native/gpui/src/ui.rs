@@ -1703,10 +1703,10 @@ impl Render for Backplane {
             .and_then(|f| {
                 let p = &f.position;
                 let hint = p["hint"].as_str().unwrap_or("");
-                if p["showError"] == true { return Some(div().text_xs().text_color(c("bad")).child(string(p,"error"))) }
+                if p["showError"] == true { return Some(div().text_size(crate::scale::tpx(12.)).text_color(c("bad")).child(string(p,"error"))) }
                 if hint.is_empty() { return None }
                 let (active,rest) = hint.split_at(hint.find(['>',']']).map_or(hint.len(),|i|i+1));
-                Some(div().flex().gap_1().text_xs().text_color(c("dim"))
+                Some(div().flex().gap_1().text_size(crate::scale::tpx(12.)).text_color(c("dim"))
                     .child(div().text_color(c("accent")).child(active.to_owned())).child(rest.to_owned()))
             });
         // the draft's reference words as the hub knows them (`draftRefs`: every sigil): the box draws each as a pill in the word's place; a word the
