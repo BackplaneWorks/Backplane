@@ -7,15 +7,17 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 
 binary, first, second = map(Path, sys.argv[1:])
 start = time.perf_counter()
-with subprocess.Popen(
+with tempfile.TemporaryDirectory() as scratch, subprocess.Popen(
     [binary, "--scene", first, "--width", "960", "--height", "640"],
-    env={**os.environ, "BACKPLANE_SEXCRANDR_EMBED": "1", "SDL_VIDEODRIVER": "x11"},
+    env={**os.environ, "BACKPLANE_SEXCRANDR_EMBED": "1", "SDL_VIDEODRIVER": "x11",
+         "BACKPLANE_STUDIO_COPY": str(Path(scratch) / "copy.png")},
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf8",
 ) as child:
     events = queue.Queue()
@@ -51,6 +53,10 @@ with subprocess.Popen(
         expect("present")
         expect("state 0 0 hero")
         expect("trace")
+        send("copy\n")
+        expect("copied")
+        with (Path(scratch) / "copy.png").open("rb") as image:
+            assert image.read(8) == b"\x89PNG\r\n\x1a\n"
         child.stdin.close()
         assert child.wait(timeout=5) == 0
     finally:
