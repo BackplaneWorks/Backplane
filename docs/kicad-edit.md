@@ -175,6 +175,8 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   layer, including the diameter of each via and the rotated and offset primitives of custom pads.
   Tracks on other nets keep the board's hole clearance from plated drills and slots, even when the
   pad copper is offset. A mechanical via drill also keeps the board's hole-to-hole minimum on its own net.
+  With start/end-only rings the router connects only on the drill's end layers. For rings that depend
+  on connectivity, it checks KiCad's fill result on that layer before treating a pour as a connection.
   For complex primitives such as ellipses and
   Bézier curves the router reserves a bounding area for clearance. Such bounds cannot establish connectivity.
   An unfilled outline protects other nets but
