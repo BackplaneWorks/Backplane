@@ -157,6 +157,8 @@ pub struct Board {
     /// clearance by net (its class's), and the board's own minimums
     pub clearance: HashMap<String, f64>, pub min_clearance: f64, pub edge_clearance: f64, pub hole_clearance: f64,
     hole_to_hole_min: f64,
+    /// Effective net-class drills in mm, mechanical then laser.
+    via_drills: HashMap<String, [f64; 2]>,
     /// the via kinds the board already uses (the commonest size of each span)
     pub spans: Vec<Span>,
     /// copper layers that carry planes, not tracks (an inner layer with a zone and next to no tracks): never routed on unless asked
@@ -408,7 +410,11 @@ impl Board {
         let bits = |ls: &Value| ls.as_array().into_iter().flatten().filter_map(|l| idx(l.as_str().unwrap_or(""))).fold(0u64, |m, i| m | 1 << i);
         let mut b = Board { layers: layers.clone(), min_clearance: mm(&rules["min_clearance"]["value_nm"]), edge_clearance: mm(&rules["copper_edge_clearance"]["value_nm"]),
             hole_clearance: mm(&rules["hole_clearance"]["value_nm"]), hole_to_hole_min: mm(&rules["hole_to_hole_min"]["value_nm"]), ..Default::default() };
-        for (net, c) in classes.as_object().into_iter().flatten() { b.clearance.insert(net.clone(), mm(&c["board"]["clearance"]["value_nm"])); }
+        for (net, c) in classes.as_object().into_iter().flatten() {
+            b.clearance.insert(net.clone(), mm(&c["board"]["clearance"]["value_nm"]));
+            let drills = ["via_stack","microvia_stack"].map(|key| mm(&c["board"][key]["drill"]["diameter"]["x_nm"]));
+            if drills.iter().any(|d| *d > 0.) { b.via_drills.insert(net.clone(), drills); }
+        }
         let net = |v: &Value| v["net"]["name"].as_str().unwrap_or("").to_string();
         // copper drawn as a shape (a filled polygon, a line): it stands in the way as a track would
         let copper = |s: &Value, items: &mut Vec<Item>| { let Some(i) = idx(s["layer"].as_str().unwrap_or("")) else { return }; let w = mm(&s["shape"]["attributes"]["stroke"]["width"]["value_nm"]) / 2.0; let nt = s["net"]["name"].as_str().unwrap_or("").to_string();
@@ -426,6 +432,7 @@ impl Board {
                     if pty == "PT_NPTH" { b.items.push(Item { shape: Shape::Circle(c, hole.max(sx.min(sy))), layers: all, net: String::new(), kind: Kind::Hole, of: Default::default(), smd: false }); b.identify(it); continue }
                     let ls = if pty == "PT_PTH" { all } else { bits(&st["layers"]) };
                     let shape = padstack::resolve(st, &layers, ls, c);
+                    let shape = if pty == "PT_PTH" { shape.plated(it, &layers, ls) } else { shape };
                     let drill = if pty == "PT_PTH" { padstack::drill(st, c) } else { None };
                     b.push_copper(Item { shape, layers: ls, net: net(it), kind: Kind::Pad, of: (r.clone(), it["number"].as_str().unwrap_or("").into()), smd: pty != "PT_PTH" }, drill, Kind::Hole);
                 } else if ty.ends_with(".Zone") {
@@ -459,16 +466,25 @@ impl Board {
         let mut seen: HashMap<(usize, usize, String, i64, i64), (usize, Value)> = HashMap::new();
         for v in vias {
             let st = &v["pad_stack"]; let (a, z) = (idx(st["drill"]["start_layer"].as_str().unwrap_or("")).unwrap_or(0), idx(st["drill"]["end_layer"].as_str().unwrap_or("")).unwrap_or(layers.len().max(1) - 1)); let (a, z) = (a.min(z), a.max(z));
-            let drill = mm(&st["drill"]["diameter"]["x_nm"]);
+            let explicit = mm(&st["drill"]["diameter"]["x_nm"]);
+            let laser = v["type"] == "VT_MICRO";
+            let name = net(v);
+            let drill = b.via_drill(&name, laser, explicit);
             let raw_size = st["copper_layers"].as_array().into_iter().flatten()
                 .map(|cl| mm(&cl["size"]["x_nm"]).max(mm(&cl["size"]["y_nm"])))
                 .fold(0.0_f64, f64::max);
             let size = if raw_size > 0.0 { raw_size } else { (drill + 0.1).max(0.2) };
             let mask = (a..=z).fold(0, |m, i| m | 1 << i);
-            let shape = padstack::via(st, &layers, mask, pt(&v["position"]), size);
-            b.push_via(Item { shape, layers: mask, net: net(v), kind: Kind::Via, of: Default::default(), smd: false }, pt(&v["position"]), drill, v["type"] == "VT_MICRO");
+            let shape = padstack::via(v, &layers, mask, pt(&v["position"]), size);
+            b.push_via(Item { shape, layers: mask, net: name, kind: Kind::Via, of: Default::default(), smd: false }, pt(&v["position"]), if drill > 0. { drill } else { size }, laser);
             b.identify(v);
-            let e = seen.entry((a, z, v["type"].as_str().unwrap_or("VT_THROUGH").into(), (size * 1e6).round() as i64, (drill * 1e6).round() as i64)).or_insert((0, Value::Null)); e.0 += 1; if e.1.is_null() { e.1 = v.clone() }
+            let e = seen.entry((a, z, v["type"].as_str().unwrap_or("VT_THROUGH").into(), (size * 1e6).round() as i64, (drill * 1e6).round() as i64)).or_insert((0, Value::Null));
+            e.0 += 1;
+            if e.1.is_null() {
+                e.1 = v.clone();
+                // A fill result belongs to this location, not the via template.
+                if let Some(obj) = e.1.as_object_mut() { obj.remove("zone_layer_overrides"); }
+            }
         }
         // of each kind the size the board uses most; of sizes used alike often (within a quarter of the commonest) the larger, which every rule of the board allows
         let mut spans: HashMap<(usize, usize, String), Vec<(usize, f64, f64, Value)>> = HashMap::new();
@@ -746,13 +762,30 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
     let own: Vec<usize> = (0..b.items.len()).filter(|i| b.items[*i].net == net && matches!(b.items[*i].kind, Kind::Pad | Kind::Track | Kind::Via)).collect();
     if own.len() < 2 { return if own.is_empty() { Err(format!("no pad, track or via is on net `{net}`")) } else { Ok(None) } }
     let clr = b.net_clearance(net); let nl = b.layers.len();
-    let padl = own.iter().fold(0u64, |m, i| m | b.items[*i].layers);
+    let padl = own.iter().map(|i| &b.items[*i]).flat_map(|it| it.shape.pieces(it.layers))
+        .fold(0u64, |m, (bits,_,_)| m | bits);
     let spans: Vec<Span> = if !o.vias { vec![] } else { let mut s: Vec<Span> = b.spans.clone();
         if s.is_empty() && nl > 1 { s.push(Span { from: 0, to: nl - 1, ty: "VT_THROUGH".into(), size: 0.6, drill: 0.3, n: 0, like: Value::Null }) }
-        if let Some((size, drill)) = o.via { for x in &mut s { x.size = size; x.drill = drill; x.like = Value::Null } } s };
+        for x in &mut s {
+            if let Some((size, drill)) = o.via { x.size = size; x.drill = drill; x.like = Value::Null }
+            else if x.like.is_object() {
+                // An inherited drill follows the destination net, even when
+                // the template came from a different class.
+                let explicit = mm(&x.like["pad_stack"]["drill"]["diameter"]["x_nm"]);
+                x.drill = b.via_drill(net, x.ty == "VT_MICRO", explicit);
+                if x.drill <= 0. { x.drill = x.size }
+            }
+        }
+        s };
     let (all_vias, has_micro) = (spans.iter().map(|s| s.n).sum::<usize>(), spans.iter().any(|s| s.ty == "VT_MICRO"));
-    // A through pad or existing via belongs to every layer it spans. It must not
-    // implicitly enable plane tracks. Keep the layers available for stacked vias.
+    // A via's drill crosses the span, but only layers with a ring can
+    // terminate a trace. A size override above emits a fresh normal stack.
+    let landings: Vec<u64> = spans.iter().map(|s| {
+        if s.ty == "VT_MICRO" || s.like["pad_stack"]["unconnected_layer_removal"] == "ULR_START_END_ONLY" {
+            (1 << s.from) | (1 << s.to)
+        } else { (s.from..=s.to).fold(0, |m, i| m | 1 << i) }
+    }).collect();
+    // A through pad or existing via must not implicitly enable plane tracks.
     let route: u64 = if o.layers.is_empty() { (1u64 << nl) - 1 } else { o.layers.iter().fold(0, |m, l| m | 1 << l) | padl };
     let track_blocked = if o.planes { 0 } else { o.layers.iter().fold(b.planes, |m, l| m & !(1u64 << l)) };
     // drilled vias keep the board's hole clearance too; a laser micro via its copper's clearance (a board that asks more of them says so in its own rules, and KiCad's check in the same call)
@@ -842,8 +875,7 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
                 let mut first = None;
                 for (me, k) in own.iter().enumerate() {
                     let it = &b.items[*k];
-                    if !it.shape.pieces(it.layers & (1 << pour.layer))
-                        .any(|(_, s, copper)| copper && pour.poly.intersects(s)) { continue }
+                    if !it.shape.touches_pour(it.layers & (1 << pour.layer), &pour.poly) { continue }
                     if let Some(f) = first {
                         let (a, z) = (find(&mut uf, f), find(&mut uf, me));
                         uf[a] = z;
@@ -897,12 +929,9 @@ fn step(b: &Board, net: &str, o: &Opts, diagnostics: &mut Value) -> Result<Optio
                     if nc < cost[s2] { cost[s2] = nc; from[s2] = s as u32; how[s2] = 0; heap.push(Node(nc + est(gr.at(c2)), s2 as u32)) }
                 }
             }
-            for (si, sp) in spans.iter().enumerate().take(250) { if l < sp.from || l > sp.to { continue }
+            for (si, sp) in spans.iter().enumerate().take(250) { if landings[si] & (1 << l) == 0 { continue }
                 if (sp.from..=sp.to).any(|k| gr.block[k * n + c] & (if sp.ty == "VT_MICRO" { UVIA } else { VIA | OWNPAD }) != 0) { continue }
-                for l2 in sp.from..=sp.to { if l2 == l || route & 1 << l2 == 0 || gr.block[l2 * n + c] & TRACK != 0 { continue }
-                    // a micro via joins its two ends only; a through via any two of its layers
-                    if sp.ty == "VT_MICRO" && !(l2 == sp.from || l2 == sp.to) { continue }
-                    if sp.ty == "VT_MICRO" && !(l == sp.from || l == sp.to) { continue }
+                for l2 in sp.from..=sp.to { if l2 == l || route & landings[si] & (1 << l2) == 0 || gr.block[l2 * n + c] & TRACK != 0 { continue }
                     // a via costs its detour's worth, more the more layers it drills through
                     let nc = gc + 1.0 + 0.4 * (sp.to - sp.from) as f32 + rare[si] + if sp.ty != "VT_MICRO" && gr.block[c] & COURT != 0 { 3.0 } else { 0.0 }; for nd in 0..8 { let s2 = (l2 * n + c) * 8 + nd; if nc < cost[s2] { cost[s2] = nc; from[s2] = s as u32; how[s2] = si as u8 + 1; heap.push(Node(nc + est(gr.at(c)), s2 as u32)) } } } }
         }
@@ -1357,6 +1386,100 @@ mod tests {
         let b = pad_stack_board("PT_SMD", stack);
         route_pad_corner(b.clone(), 0, true);
         route_pad_corner(b, 3, false);
+    }
+
+    fn ring_board(mode: &str, layer: usize, zone_override: &str) -> Board {
+        use serde_json::json;
+        let layers = ["BL_F_Cu","BL_In1_Cu","BL_In2_Cu","BL_B_Cu"].map(str::to_owned);
+        let mut via = json!({"type":"VT_THROUGH","net":{"name":"GND"},"position":{},
+            "pad_stack":{"type":"PST_NORMAL","unconnected_layer_removal":mode,
+                "drill":{"start_layer":"BL_F_Cu","end_layer":"BL_B_Cu","diameter":{"x_nm":300000}},
+                "copper_layers":[{"layer":"BL_F_Cu","size":{"x_nm":1200000,"y_nm":1200000}}]}});
+        if !zone_override.is_empty() {
+            via["zone_layer_overrides"] = json!([{"layer":layers[layer],"override":zone_override}]);
+        }
+        let mut island = ground_island(json!([[0.4,-1.],[4.,-1.],[4.,1.],[0.4,1.]]));
+        island["layers"] = json!([layers[layer]]);
+        island["filled_polygons"][0]["layer"] = json!(layers[layer]);
+        let mut b = Board::from_raw(&layers, [], &[], &[], &[via], &[island], &[], &Value::Null, &Value::Null);
+        let mut other = pad("R2","1","GND",P(3.,0.),0.2,0.2,0.);
+        other.layers = 1 << layer;
+        b.items.push(other);
+        b
+    }
+
+    #[test] fn ring_removal_cannot_bridge_to_an_inner_island_or_allow_a_new_inner_landing() {
+        // The nominal 0.6 mm radius overlaps the island. The 0.15 mm barrel does not.
+        let mut b = ring_board("ULR_START_END_ONLY",1,"");
+        let opts = Opts { layers:vec![1], steps:Some(3000), ..opts() };
+        let result = route_net(&mut b,"GND",&opts);
+        assert!(result.is_err(), "an endpoint-only template cannot reach In1.Cu: {result:?}");
+        for layer in [0,3] {
+            let mut b = ring_board("ULR_START_END_ONLY",layer,"");
+            assert!(route_net(&mut b,"GND",&opts).unwrap().tracks.is_empty());
+        }
+        // A plain via is an available way to reach the inner pad.
+        let mut b = ring_board("ULR_START_END_ONLY",1,"");
+        let r = route_net(&mut b,"GND",&Opts { via:Some((0.5,0.2)), steps:None, ..opts }).unwrap();
+        assert!(!r.tracks.is_empty() && !r.vias.is_empty(), "{r:?}");
+    }
+
+    #[test] fn ring_removal_applies_to_plated_pads_and_planned_blind_vias() {
+        use serde_json::json;
+        let mut stack = json!({"type":"PST_NORMAL","unconnected_layer_removal":"ULR_START_END_ONLY",
+            "drill":{"start_layer":"BL_F_Cu","end_layer":"BL_B_Cu","diameter":{"x_nm":300000}},
+            "copper_layers":[{"layer":"BL_F_Cu","shape":"PSS_CIRCLE","size":{"x_nm":1200000,"y_nm":1200000}}]});
+        let b = pad_stack_board("PT_PTH",stack.clone());
+        let p = P(0.45,0.);
+        assert!(b.items[0].shape.conducts(p,1));
+        assert!(b.items[0].shape.conducts(p,8));
+        assert!(!b.items[0].shape.conducts(p,6));
+        assert_eq!(b.items[1].layers,0b1111);
+        stack["drill"]["start_layer"] = json!("BL_In1_Cu");
+        let via = json!({"type":"VT_BLIND_BURIED","net":{"name":"GND"},"position":{},"pad_stack":stack});
+        let layers = ["BL_F_Cu","BL_In1_Cu","BL_In2_Cu","BL_B_Cu"].map(str::to_owned);
+        let b = Board::from_raw(&layers, [], &[], &[], &[via], &[], &[], &Value::Null, &Value::Null);
+        let planned = b.spans[0].item_at(P(0.,0.),"SIG",&b.layers);
+        for item in [&b.items[0],&planned] {
+            assert!(item.shape.conducts(p,2) && item.shape.conducts(p,8));
+            assert!(!item.shape.conducts(p,4));
+        }
+        assert!(b.items.iter().any(|it| it.kind == Kind::Hole && it.layers == 0b1110));
+    }
+
+    #[test] fn ring_removal_keeps_net_class_drills_on_layers_without_rings() {
+        use serde_json::json;
+        let layers = ["BL_F_Cu","BL_In1_Cu","BL_In2_Cu","BL_B_Cu"].map(str::to_owned);
+        let via = json!({"type":"VT_THROUGH","net":{"name":"GND"},"position":{},
+            "pad_stack":{"unconnected_layer_removal":"ULR_START_END_ONLY",
+                "drill":{"start_layer":"BL_F_Cu","end_layer":"BL_B_Cu","diameter":{"x_nm":0}},
+                "copper_layers":[{"layer":"BL_F_Cu","size":{"x_nm":1200000}}]}});
+        let rules = json!({"hole_clearance":{"value_nm":200000}});
+        let classes = json!({"GND":{"board":{"via_stack":{"drill":{"diameter":{"x_nm":300000}}},
+            "microvia_stack":{"drill":{"diameter":{"x_nm":100000}}}}},
+            "SIG":{"board":{"via_stack":{"drill":{"diameter":{"x_nm":400000}}}}}});
+        let b = Board::from_raw(&layers, [], &[], &[], &[via], &[], &[], &rules, &classes);
+        let line = |x| Shape::Capsule(P(x,-1.),P(x,1.),0.1);
+        assert!(!check_item(&b,&line(0.44),2,"SIG",Kind::Track,0.).is_empty());
+        assert!(check_item(&b,&line(0.46),2,"SIG",Kind::Track,0.).is_empty());
+        assert_eq!(b.via_drill("GND",true,0.),0.1);
+        assert_eq!(b.via_drill("SIG",false,0.),0.4);
+        assert_eq!(b.via_drill("SIG",false,0.25),0.25);
+    }
+
+    #[test] fn ring_removal_uses_the_fill_override_for_conditional_connections() {
+        for (mode, layer, state, connected) in [
+            ("ULR_REMOVE",1,"ZLO_FORCE_NO_ZONE_CONNECTION",false),
+            ("ULR_REMOVE",1,"ZLO_FORCE_FLASHED",true),
+            ("ULR_REMOVE_EXCEPT_START_AND_END",2,"",false),
+            ("ULR_REMOVE_EXCEPT_START_AND_END",0,"",true),
+            ("ULR_KEEP",1,"",true),
+        ] {
+            let mut b = ring_board(mode,layer,state);
+            assert!(b.spans[0].like.get("zone_layer_overrides").is_none());
+            let r = route_net(&mut b,"GND",&Opts { layers:vec![layer], vias:false, ..opts() }).unwrap();
+            assert_eq!(r.tracks.is_empty(),connected,"{mode} {layer} {state} {r:?}");
+        }
     }
 
     #[test] fn variable_via_needs_contact_on_the_filled_layer() {

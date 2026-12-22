@@ -6,12 +6,84 @@ use serde_json::Value;
 #[derive(Clone, Debug)]
 pub struct Part {
     layers: u64,
+    // A track can flash a conditional ring. A zone needs a confirmed flash
+    // before the nominal shape can prove contact with a filled island.
+    pour_layers: u64,
     shape: Shape,
     // A conservative bound on a primitive cannot establish connectivity.
     copper: bool,
 }
 
 impl Shape {
+    pub(super) fn touches_pour(&self, mask: u64, poly: &super::ZonePolygon) -> bool {
+        match self {
+            Self::PadStack(parts) => parts
+                .iter()
+                .any(|p| p.copper && p.pour_layers & mask != 0 && poly.intersects(&p.shape)),
+            _ => mask != 0 && poly.intersects(self),
+        }
+    }
+
+    // PAD::FlashLayer and PCB_VIA::FlashLayer distinguish rings that can
+    // never exist from rings enabled by a connection. The separate hole
+    // obstacle keeps its full physical span in either case.
+    pub(super) fn plated(self, raw: &Value, layers: &[String], span: u64) -> Self {
+        let stack = &raw["pad_stack"];
+        let mode = stack["unconnected_layer_removal"].as_str().unwrap_or("");
+        let bit = |v: &Value| {
+            let name = super::super::kedit::layer_name(v.as_str()?);
+            layers.iter().position(|l| l == &name).map(|i| 1u64 << i)
+        };
+        let mut allowed = span;
+        if raw["type"] == "PT_PTH" {
+            if let Some(ls) = stack["layers"].as_array().filter(|ls| !ls.is_empty()) {
+                allowed &= ls.iter().filter_map(bit).fold(0, |m, b| m | b);
+            }
+        }
+        if span == 0 {
+            return self;
+        }
+        let start = bit(&stack["drill"]["start_layer"]).unwrap_or(1 << span.trailing_zeros());
+        let end = bit(&stack["drill"]["end_layer"]).unwrap_or(1 << (63 - span.leading_zeros()));
+        let ends = start | end;
+        if mode == "ULR_START_END_ONLY" {
+            allowed &= ends;
+        }
+        let mut flashed = match mode {
+            "ULR_REMOVE" => 0,
+            "ULR_REMOVE_EXCEPT_START_AND_END" => ends,
+            _ => allowed,
+        };
+        for entry in raw["zone_layer_overrides"].as_array().into_iter().flatten() {
+            let Some(layer) = bit(&entry["layer"]) else {
+                continue;
+            };
+            match entry["override"].as_str() {
+                Some("ZLO_FORCE_FLASHED") => flashed |= layer,
+                Some("ZLO_FORCE_NO_ZONE_CONNECTION") => flashed &= !layer,
+                _ => {}
+            }
+        }
+        if allowed == span && flashed & span == span {
+            return self;
+        }
+        let mut parts = match self {
+            Self::PadStack(parts) => parts,
+            shape => vec![Part {
+                layers: span,
+                pour_layers: span,
+                shape,
+                copper: true,
+            }],
+        };
+        for part in &mut parts {
+            part.layers &= allowed;
+            part.pour_layers = part.layers & flashed;
+        }
+        parts.retain(|p| p.layers != 0);
+        Self::PadStack(parts)
+    }
+
     /// Each piece is on the intersection of its own layers and the requested mask.
     pub(in super::super) fn pieces(&self, mask: u64) -> impl Iterator<Item = (u64, &Shape, bool)> {
         let parts = match self {
@@ -49,6 +121,7 @@ impl Part {
         Self {
             shape: self.shape.moved(about, deg, by),
             layers: self.layers,
+            pour_layers: self.pour_layers,
             copper: self.copper,
         }
     }
@@ -141,25 +214,26 @@ pub(super) fn resolve(stack: &Value, layers: &[String], mask: u64, at: P) -> Sha
 
 // PCB_VIA::GetWidth uses the layer's X diameter. The largest diameter
 // remains the clearance envelope for placing a new via of this type.
-pub(super) fn via(stack: &Value, layers: &[String], mask: u64, at: P, fallback: f64) -> Shape {
+pub(super) fn via(raw: &Value, layers: &[String], mask: u64, at: P, fallback: f64) -> Shape {
     let mut parts = vec![];
-    for_layers(stack, layers, mask, |cl, bits| {
+    for_layers(&raw["pad_stack"], layers, mask, |cl, bits| {
         let d = mm(&cl["size"]["x_nm"]);
         let diameter = if d > 0. { d } else { fallback };
         parts.push(Part {
             layers: bits,
+            pour_layers: bits,
             shape: Shape::Circle(at, diameter / 2.),
             copper: true,
         });
     });
-    combined(parts)
+    combined(parts).plated(raw, layers, mask)
 }
 
 impl Span {
     /// Model each new via exactly like the template kedit will emit.
     pub fn item_at(&self, at: P, net: &str, layers: &[String]) -> Item {
         let mask = (self.from..=self.to).fold(0, |m, i| m | 1 << i);
-        let shape = via(&self.like["pad_stack"], layers, mask, at, self.size);
+        let shape = via(&self.like, layers, mask, at, self.size);
         Item {
             shape,
             layers: mask,
@@ -176,6 +250,7 @@ fn add_layer(parts: &mut Vec<Part>, cl: &Value, layers: u64, at: P, deg: f64) {
     let origin = anchor.pad_center();
     parts.push(Part {
         layers,
+        pour_layers: layers,
         shape: anchor,
         copper: true,
     });
@@ -192,6 +267,7 @@ fn add_layer(parts: &mut Vec<Part>, cl: &Value, layers: u64, at: P, deg: f64) {
         primitive(&raw["shape"], |shape, copper| {
             parts.push(Part {
                 layers,
+                pour_layers: layers,
                 shape: shape.moved(P(0., 0.), deg, origin),
                 copper,
             })
@@ -311,10 +387,20 @@ impl Board {
         self.items.extend(hole);
     }
 
+    // PCB_VIA::GetDrillValue uses the net class for a non-positive diameter.
+    pub(super) fn via_drill(&self, net: &str, laser: bool, explicit: f64) -> f64 {
+        if explicit > 0. {
+            return explicit;
+        }
+        self.via_drills.get(net).map_or(0., |d| d[laser as usize])
+    }
+
     pub(super) fn push_via(&mut self, item: Item, at: P, diameter: f64, laser: bool) {
-        // Without a stricter drill rule the concentric annulus on each
-        // layer already protects the hole from foreign copper.
-        let separate = self.hole_clearance > self.min_clearance || self.hole_to_hole_min > 0.;
+        // A uniform annulus on every layer already protects the hole
+        // unless a stricter drill rule applies.
+        let separate = self.hole_clearance > self.min_clearance
+            || self.hole_to_hole_min > 0.
+            || matches!(item.shape, Shape::PadStack(_));
         self.push_copper(
             item,
             (diameter > 0. && separate).then_some(Shape::Circle(at, diameter / 2.)),
