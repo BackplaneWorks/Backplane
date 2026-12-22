@@ -387,7 +387,8 @@ fn patch_dielectric(d: &mut Dielectric, v: &Value, what: &str) -> Result<(), Str
     if let Some(subs) = o.get("sublayers") {
         let a = subs.as_array().filter(|a| !a.is_empty()).ok_or(format!("{what}.sublayers is a list of {{thickness, material, epsilon_r, loss_tangent}}, top to bottom"))?;
         if o.contains_key("thickness") { return Err(format!("{what} has sublayers: give each its own thickness, not one for the whole")) }
-        let base = d.subs.first().cloned().unwrap_or_else(|| Sub::fr4(0.1));
+        // New plies may inherit material properties but have their own colour.
+        let base = Sub { color: None, ..d.subs.first().cloned().unwrap_or_else(|| Sub::fr4(0.1)) };
         d.subs = a.iter().enumerate().map(|(k, sv)| { let w = format!("{what}.sublayers[{k}]"); let so = sv.as_object().ok_or(format!("{w} is an object"))?; keys(so, &DIELECTRIC_KEYS[1..7], &w)?;
             let mut s = d.subs.get(k).cloned().unwrap_or_else(|| base.clone()); patch_sub(&mut s, so, &w)?; Ok(s) }).collect::<Result<_, String>>()?;
     } else if d.subs.len() == 1 { patch_sub(&mut d.subs[0], o, what)? }
@@ -461,15 +462,6 @@ pub fn apply(cur: &Stackup, arg: &Value) -> Result<Stackup, String> {
             s.dielectrics = (1..n).map(|i| Dielectric { kind: if n == 2 || i % 2 == 0 { "core" } else { "prepreg" }.into(), subs: vec![Sub { thickness: r(each), locked: false, color: None, ..like.clone() }] }).collect();
         }
     }
-    // A preset or resize rebuilds dielectric rows. Keep colours on matching
-    // layer and ply numbers, before applying any explicit colour changes.
-    if o.contains_key("preset") || s.copper.len() != cur.copper.len() {
-        for (new, old) in s.dielectrics.iter_mut().zip(&cur.dielectrics) {
-            for (ply, previous) in new.subs.iter_mut().zip(&old.subs) {
-                ply.color.clone_from(&previous.color);
-            }
-        }
-    }
     let n = s.copper.len();
     if let Some(v) = o.get("dielectrics") {
         let a = v.as_array().filter(|a| a.len() == n - 1).ok_or(format!("dielectrics lists the {} dielectric(s) between the {n} copper layers, top to bottom, each {{type: core|prepreg, thickness, material, epsilon_r, loss_tangent}}; it has {}. To change the layer count too, send copper_layers with it",
@@ -503,6 +495,15 @@ pub fn apply(cur: &Stackup, arg: &Value) -> Result<Stackup, String> {
                 "F.Mask" => patch_mask(s.mask[0].get_or_insert_with(Mask::default), pv, &what)?, "B.Mask" => patch_mask(s.mask[1].get_or_insert_with(Mask::default), pv, &what)?,
                 "F.SilkS" => patch_silk(s.silk[0].get_or_insert_with(Silk::default), pv, &what)?, "B.SilkS" => patch_silk(s.silk[1].get_or_insert_with(Silk::default), pv, &what)?,
                 _ => return Err(unknown()) } }
+        }
+    }
+    // Restore matching colours only after both forms of dielectric patch
+    // have rebuilt the plies. An explicit colour (even an empty one) wins.
+    if o.contains_key("preset") || s.copper.len() != cur.copper.len() {
+        for (new, old) in s.dielectrics.iter_mut().zip(&cur.dielectrics) {
+            for (ply, previous) in new.subs.iter_mut().zip(&old.subs) {
+                if ply.color.is_none() { ply.color.clone_from(&previous.color) }
+            }
         }
     }
     if let Some(v) = o.get("finish") { s.finish = one_of(v, "finish", FINISHES)? }
@@ -947,6 +948,29 @@ mod tests {
                 assert_eq!(rows[index]["color_name"], name, "{rows}");
             }
             assert!(rows[6].get("color_name").is_none(), "a new layer should not inherit the first layer's color");
+        }
+    }
+
+    #[test] fn growth_keeps_rebuilt_ply_colors_and_respects_overrides() {
+        let plies = json!([{"thickness":0.1}, {"thickness":0.11}]);
+        for (arg, expected) in [
+            (json!({"copper_layers":4, "layers":{"dielectric 1":{"sublayers":plies}}}), "Blue"),
+            (json!({"preset":"JLC04161H-7628", "dielectrics":[{"sublayers":plies},{},{}]}), "Blue"),
+            (json!({"copper_layers":4, "layers":{"dielectric 1":{"sublayers":[{"thickness":0.1},{"thickness":0.11,"color":"Green"}]}}}), "Green"),
+        ] {
+            let f = LayerBoard::new();
+            {
+                let mut board = f.stack.lock().unwrap();
+                let row = &mut board["layers"][4];
+                row["color_name"] = json!("Amber");
+                let mut ply = row["dielectric"]["layer"][0].clone();
+                ply["color_name"] = json!("Blue");
+                row["dielectric"]["layer"].as_array_mut().unwrap().push(ply);
+            }
+            f.set(arg).unwrap();
+            let board = f.stack.lock().unwrap();
+            assert_eq!(board["layers"][4]["color_name"], "Amber");
+            assert_eq!(board["layers"][4]["dielectric"]["layer"][1]["color_name"], expected);
         }
     }
 
