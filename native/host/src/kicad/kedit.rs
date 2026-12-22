@@ -1200,19 +1200,20 @@ pub fn lib_scope_enum(s: &str) -> Result<&'static str, String> {
         _ => Err(format!("unknown library scope `{s}` (use project or global)")),
     }
 }
-/// The ops of a failing call that act outside its commit (`batch::is_nontransactional_verb`), which dropping the commit does not undo
+/// The ops of a failing call that act outside its commit (`batch::applied_outside_commit`), which dropping the commit does not undo
 /// (report 10), each with where it is kept: a rule is written to the board's .kicad_dru at once, the others are in KiCad's open
 /// document or project.
-pub fn kept_outside(ops: &[Value], path: &str) -> Vec<String> {
+fn kept_outside(ops: &[Value], applied: &[usize], path: &str) -> Vec<String> {
     let dru = format!("{}.kicad_dru", std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("the board's"));
-    ops.iter().map(verb).filter(|v| batch::is_nontransactional_verb(v)).map(|v| match v {
+    applied.iter().map(|&i| match verb(&ops[i]) {
+        "ipc" => format!("ipc {} (op {})", ops[i]["ipc"]["type"].as_str().unwrap_or(""), i + 1),
         "rule" => format!("rule (written to {dru})"),
         "netclass" => "netclass (in the project's net classes)".to_string(),
         "lib_table" => "lib_table (in the library table)".to_string(),
         "stackup" => "stackup (in the open board)".to_string(),
-        "lib_save" | "lib_import" => format!("{v} (in the project library)"),
-        "refill" | "import_netlist" | "page_settings" | "title_block" => format!("{v} (in the open document)"),
-        _ => v.to_string(),
+        v @ ("lib_save" | "lib_import") => format!("{v} (in the project library)"),
+        v @ ("refill" | "import_netlist" | "page_settings" | "title_block") => format!("{v} (in the open document)"),
+        v => v.to_string(),
     }).collect()
 }
 /// Build `ReloadLibrary` or `LoadAllLibraries` for one `reload_library` op.
@@ -1741,7 +1742,24 @@ pub fn full_type(ty: &str) -> String {
 
 // ---- the driver ------------------------------------------------------------------------------------------------------------
 
-struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed: bool, commit: Option<Value>, sheets: Option<Vec<(String, Value)>>, refill: Vec<Value>, wrote: bool, cache: std::collections::HashMap<String, Vec<(Value, Value)>>,
+#[derive(Default)]
+struct Refills {
+    all: bool,
+    zones: Vec<Value>,
+}
+
+impl Refills {
+    fn merge(&mut self, staged: Self) {
+        self.all |= staged.all;
+        if self.all {
+            self.zones.clear();
+        } else {
+            self.zones.extend(staged.zones);
+        }
+    }
+}
+
+struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed: bool, commit: Option<Value>, sheets: Option<Vec<(String, Value)>>, wrote: bool, cache: std::collections::HashMap<String, Vec<(Value, Value)>>,
     /// The commit's name, any earlier commit split state, any KIIDs left ambiguous after an incomplete rollback, and each new symbol as KiCad itself places it (by its add entry's text).
     message: String, split_state: batch::SplitState, ambiguous_retained: Vec<String>, templates: std::collections::HashMap<String, Value>,
     /// The root schematic's folder and the files of the sheets this call made (absolute).
@@ -1767,8 +1785,10 @@ struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed:
     vacated: Vec<(String, f64, f64)>,
     /// What the saved sheet files must show (reference, property, text), and how many updates KiCad deferred (the person is editing those items).
     expect: Vec<(String, String, String)>, deferred: usize,
-    /// Board geometry changed since the last full refill. Refresh before routing or saving.
-    refill_all: bool,
+    /// Only committed or immediate changes can require a refill during recovery.
+    refill: Refills,
+    /// Follows the active item commit through CMA_COMMIT or CMA_DROP.
+    staged_refill: Refills,
     /// A failed mid-batch fill must not let split-commit recovery save stale copper.
     refill_failed: bool,
     /// Schematic `add` quality tracking for wall-of-labels lint.
@@ -1942,13 +1962,13 @@ impl Run<'_> {
     /// Called after committing edits, before reading copper islands or saving.
     /// A route that adds or removes copper will schedule another fill.
     async fn refill_pending(&mut self) -> Result<(), String> {
-        if self.refill_all {
-            self.refill.clear();
+        if self.refill.all {
+            self.refill.zones.clear();
             self.refill_every_zone().await?;
             // Even in embedded mode, where we named each fillable zone.
-            self.refill_all = false;
-        } else if !self.refill.is_empty() {
-            let ids = std::mem::take(&mut self.refill);
+            self.refill.all = false;
+        } else if !self.refill.zones.is_empty() {
+            let ids = std::mem::take(&mut self.refill.zones);
             self.refill_zones(ids).await?;
         }
         Ok(())
@@ -1970,10 +1990,10 @@ impl Run<'_> {
         self.cache.clear();
         // Don't repeat a completed fill at save with potentially obsolete IDs.
         if ids.is_empty() {
-            self.refill_all = false;
-            self.refill.clear();
-        } else if !self.refill.is_empty() {
-            self.refill.retain(|id| !ids.contains(id));
+            self.refill.all = false;
+            self.refill.zones.clear();
+        } else if !self.refill.zones.is_empty() {
+            self.refill.zones.retain(|id| !ids.contains(id));
         }
         Ok(())
     }
@@ -2042,10 +2062,13 @@ impl Run<'_> {
         }
     }
     async fn end(&mut self, action: &str, message: &str) -> Result<(), String> {
+        let staged = std::mem::take(&mut self.staged_refill);
         let Some(id) = self.commit.take() else { return Ok(()) };
         self.staged = false; self.replaced.clear();
         self.c.call(&format!("{C}EndCommit"), json!({"header": self.header(&Value::Null), "id": id, "action": action, "message": message})).await
-            .inspect_err(|_| self.commit_unconfirmed = true).map(|_| ())
+            .inspect_err(|_| self.commit_unconfirmed = true)?;
+        if action == "CMA_COMMIT" { self.refill.merge(staged); }
+        Ok(())
     }
     /// One thing placed by KiCad from its library in a commit that is dropped: the item as KiCad makes it (a symbol's reference and value where
     /// the library has them, a footprint's pads where they land). KiCad answers "not found" both for an item its library lacks and for one
@@ -2330,13 +2353,13 @@ impl Run<'_> {
         // Only target the selection by ID when it already covers every zone.
         // The selector cached the complete list and begin_update clears it.
         if kind == "zone" && self.cache.get("zone").is_none_or(|zones| zones.len() != items.len()) {
-            self.refill_all = true;
+            self.staged_refill.all = true;
         }
         self.begin_update().await?;
         if kind == "footprint" {
             // A footprint's fields can appear anywhere on the board through
             // substitutions such as ${R1:VALUE}, including on other footprints.
-            self.refill_all = true;
+            self.staged_refill.all = true;
             for (raw, _, _) in &items { self.replaced.insert(text3(&raw["reference_field"]).to_string()); }
         }
         let n = items.len(); let mut by: Vec<(Value, Vec<Value>)> = vec![];
@@ -2344,9 +2367,9 @@ impl Run<'_> {
         let rows: Vec<Value> = items.iter().take(SHOWN).map(|(raw, _, _)| { let mut r = row(kind, raw, fields); if let Some(o) = r.as_object_mut() { o.remove("id"); } r }).collect();
         let only = std::mem::take(&mut self.only);
         for (raw, sheet, body) in items {
-            if kind == "zone" && !self.refill_all {
-                if matches!(raw["type"].as_str(), Some("ZT_RULE_AREA" | "ZT_GRAPHICAL")) { self.refill_all = true }
-                else { self.refill.push(raw["id"].clone()) }
+            if kind == "zone" && !self.staged_refill.all {
+                if matches!(raw["type"].as_str(), Some("ZT_RULE_AREA" | "ZT_GRAPHICAL")) { self.staged_refill.all = true }
+                else { self.staged_refill.zones.push(raw["id"].clone()) }
             }
             // one field of a footprint, as that field's text alone (the fixed API keeps the rest of the field and of the part)
             let it = if !only.is_empty() { let mut p = json!({"@type": raw["@type"], "id": raw["id"]}); for k in &only { p[*k] = json!({"text": {"text": {"text": raw[*k]["text"]["text"]["text"]}}}) } p } else { slim(kind, raw, body) };
@@ -2387,7 +2410,7 @@ impl Run<'_> {
                 }
                 if rows.len() < SHOWN { rows.push(row("footprint", item, false)) }
             }
-            self.refill_all = true;
+            self.staged_refill.all = true;
         }
         let changed = if ids.len() <= SHOWN { json!(rows) } else { json!(ids.len()) };
         Ok(if target.is_some() { json!({"updated": changed}) } else { json!({"flipped": changed}) })
@@ -2432,8 +2455,7 @@ impl Run<'_> {
         }
         self.cache.clear();
         self.sheets = None;
-        self.refill.clear();
-        self.refill_all = false;
+        self.refill = Refills::default();
         self.stackup_unconfirmed = false;
         self.expect.clear();
         self.wrote = false;
@@ -2481,7 +2503,7 @@ impl Run<'_> {
                 if write_started {
                     self.stackup_unconfirmed = result.is_err();
                     self.wrote = true;
-                    self.refill_all = true;
+                    self.refill.all = true;
                     self.cache.clear();
                 } else if matches!(&result, Err(e) if e == stackup::NEEDS_FILE) {
                     return self.stackup_by_file(arg).await;
@@ -2577,7 +2599,7 @@ impl Run<'_> {
                             self.items("footprint").await?
                         };
                         let (mod_fps, expected_pads) = attrs::apply_pads_on_footprints(fps, &psel, &with_val)?;
-                        self.refill_all = true;
+                        self.staged_refill.all = true;
                         let before = self.deferred;
                         self.begin().await?;
                         let mut by: Vec<(Value, Vec<Value>)> = vec![];
@@ -2677,7 +2699,7 @@ impl Run<'_> {
                     let geometry = self.board && !matches!(kind.as_str(), "zone" | "footprint");
                     let affected_before = geometry && affects_pours(&kind, &raw);
                     let body = apply(&kind, &mut raw, &Value::Object(w))?;
-                    if affected_before || (geometry && affects_pours(&kind, &raw)) { self.refill_all = true }
+                    if affected_before || (geometry && affects_pours(&kind, &raw)) { self.staged_refill.all = true }
                     if kind == "symbol" { let r = text2(&raw["reference_field"]).to_string(); self.planned.remove(&r); if (v == "move" || with.contains_key("at") || with.contains_key("rot")) && !self.added.contains(&r) { self.added.push(r.clone()) }
                         if let Some(x) = with.get("value").and_then(Value::as_str) { self.expect.push((r.clone(), "Value".into(), x.into())) }
                         if let Some(x) = with.get("footprint").and_then(Value::as_str) { self.expect.push((r.clone(), "Footprint".into(), x.into())) }
@@ -2743,7 +2765,7 @@ impl Run<'_> {
                 for it in &list { let sheet = self.sheet(if it["sheet"].is_null() { &op["sheet"] } else { &it["sheet"] }).await?;
                     let raws = match self.templates.get(&it.to_string()) { Some(t) if !self.field_fixes => vec![placed(t, &it["symbol"])], _ => build_for(it, self.board)? }; match by.iter_mut().find(|(s, _)| *s == sheet) { Some((_, v)) => v.extend(raws), None => by.push((sheet, raws)) } }
                 for (sheet, raws) in by {
-                    if self.board && raws.iter().any(|r| affects_pours(kind_of(r), r)) { self.refill_all = true }
+                    if self.board && raws.iter().any(|r| affects_pours(kind_of(r), r)) { self.staged_refill.all = true }
                     let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&sheet), "items": raws})).await?;
                     if let Some(bad) = status_bad(&r, "created_items") { return Err(bad) }
                     for i in r["created_items"].as_array().into_iter().flatten() { let k = kind_of(&i["item"]); if k.is_empty() { ids.push(json!({"id": i["item"]["id"]["value"]})); continue }
@@ -2797,7 +2819,7 @@ impl Run<'_> {
                     let r = self.c.call(&format!("{C}DeleteItems"), json!({"header": self.header(&sheet), "item_ids": ids})).await?;
                     n += batch::check_delete_response(&r, sent_n, spec.optional)?;
                 }
-                if n > 0 && refill { self.refill_all = true }
+                if n > 0 && refill { self.staged_refill.all = true }
                 Ok(json!({"deleted": n}))
             }
             "corridor" => {
@@ -2973,13 +2995,13 @@ impl Run<'_> {
                 cut.retain(|v| !broken.iter().any(|t| t["id"] == v["id"]));
                 broken.extend(cut);
                 if !broken.is_empty() {
-                    self.begin().await?; self.refill_all = true;
+                    self.begin().await?; self.staged_refill.all = true;
                     let r = self.c.call(&format!("{C}UpdateItems"), json!({"header": self.header(&Value::Null), "items": broken})).await?;
                     route::check_items(&r, "updated_items", broken.len())?;
                     self.deferred += r["updated_items"].as_array().into_iter().flatten().filter(|i| i["status"]["code"] == "ISC_DEFERRED").count();
                 }
                 if !items.is_empty() {
-                    self.begin().await?; self.refill_all = true;
+                    self.begin().await?; self.staged_refill.all = true;
                     let r = self.c.call(&format!("{C}CreateItems"), json!({"header": self.header(&Value::Null), "items": items})).await?;
                     route::check_items(&r, "created_items", items.len())?;
                     if !failed.is_empty() { route::partial_ids(&mut failed, &items, &r) }
@@ -3081,17 +3103,21 @@ impl Run<'_> {
                 let placed_total = rows.len();
                 if placed_total > CAP_ITEMS { rows.truncate(CAP_ITEMS); Ok(json!({"placed": rows, "placed_total": placed_total, "placed_truncated": placed_total - CAP_ITEMS})) } else { Ok(json!({"placed": rows})) }
             }
-            "netclass" => { self.wrote = true; self.refill_all |= self.board;
-                for (ty, msg) in netclass_msgs(&op["netclass"], &self.doc["project"])? { self.c.call(&ty, msg).await?; }
+            "netclass" => { self.wrote = true;
+                for (ty, msg) in netclass_msgs(&op["netclass"], &self.doc["project"])? {
+                    self.c.call(&ty, msg).await?;
+                    self.refill.all |= self.board;
+                }
                 // answered with the class as the project now has it
                 let name = op["netclass"]["name"].clone(); let p = json!({"project": self.doc["project"]});
                 let (cs, asg) = (self.c.call(&format!("{C}GetNetClasses"), p.clone()).await.unwrap_or_default(), self.c.call(&format!("{C}GetNetClassAssignments"), p).await.unwrap_or_default());
                 Ok(json!({"netclass": netclass_row(&name, &cs, &asg)})) }
-            "rule" => { self.wrote = true; self.refill_all |= self.board;
+            "rule" => { self.wrote = true;
                 let list = match &op["rule"] { Value::Array(a) => a.clone(), o => vec![o.clone()] };
                 let (rm, up): (Vec<&Value>, Vec<&Value>) = list.iter().partition(|r| r["remove"].is_string());
                 let r = self.c.call("kiapi.backplane.coedit.EditCustomRules", json!({"board": self.doc, "upsert": up.into_iter().map(rule_msg).collect::<Result<Vec<_>, _>>()?, "remove": rm.iter().map(|r| r["remove"].clone()).collect::<Vec<_>>()})).await?;
                 if r["status"] == "CRS_INVALID" { return Err(format!("the rules do not parse: {}", r["error_text"].as_str().unwrap_or(""))) }
+                self.refill.all |= self.board;
                 Ok(json!({"rules": r["rules"].as_array().into_iter().flatten().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>()})) }
             // #2016: KiCad's own Optimize Selected Tracks (the fork's headless OptimizeTracks) on the lines of the tracks named, in this
             // call's commit; the pours are refilled after it with the rest of the call's copper
@@ -3131,7 +3157,7 @@ impl Run<'_> {
                 self.cache.clear();
                 let n = |k: &str| r[k].as_i64().unwrap_or(0);
                 // (nothing changed: nothing of the check's is this op's)
-                if n("optimized") > 0 { self.refill_all = true; if nets.is_empty() { self.touch_all = true } else { self.touched.extend(nets) } }
+                if n("optimized") > 0 { self.staged_refill.all = true; if nets.is_empty() { self.touch_all = true } else { self.touched.extend(nets) } }
                 Ok(json!({"considered": n("considered"), "optimized": n("optimized"), "skipped": n("skipped"), "skipped_diff_pair": n("skipped_diff_pair"), "skipped_arcs": n("skipped_arcs"),
                     "skipped_locked": n("skipped_locked"), "tracks_removed": r["removed"].as_array().map_or(0, Vec::len), "tracks_added": r["changed"].as_array().map_or(0, Vec::len)}))
             }
@@ -3161,7 +3187,7 @@ impl Run<'_> {
                 let r = brief(res?);
                 if !spec.dry_run {
                     self.wrote = true;
-                    self.refill_all = true;
+                    self.refill.all = true;
                     self.cache.clear();
                 }
                 let mut out = json!({"imported": source});
@@ -3188,7 +3214,7 @@ impl Run<'_> {
                 self.c.call(&format!("{C}SetTitleBlockInfo"), json!({"document": doc, "title_block": tb})).await?;
                 self.wrote = true;
                 // Board text on copper can expand ${TITLE}, ${REVISION}, etc.
-                self.refill_all |= self.board;
+                self.refill.all |= self.board;
                 Ok(json!({"title_block": tb}))
             }
             "place_footprint" => {
@@ -3292,7 +3318,7 @@ impl Run<'_> {
                     if !pads.is_empty() { r["pads"] = json!(pads); }
                     placed_rows.push(r);
                 }
-                self.refill_all = true;
+                if any_post { self.refill.all = true } else { self.staged_refill.all = true }
                 Ok(json!({"placed": placed_rows}))
             }
             "revert" => {
@@ -3310,29 +3336,35 @@ impl Run<'_> {
                 self.closed = true;
                 self.wrote = false;
                 self.cache.clear();
-                self.refill.clear();
-                self.refill_all = false;
+                self.refill = Refills::default();
                 Ok(json!({"closed": self.path}))
             }
             "ipc" => { let ty = full_type(op["ipc"]["type"].as_str().ok_or("ipc is {type, message}")?); let mut msg = op["ipc"]["message"].clone(); if msg.is_null() { msg = json!({}) } fill(&mut msg, &self.doc);
                 let command = ty.rsplit('.').next().unwrap_or("");
+                let mut refill_now = false;
                 if !super::ipc::is_read(&ty) {
                     self.wrote = true;
-                    if matches!(command, "CreateItems" | "UpdateItems" | "DeleteItems") {
+                    if batch::staged_ipc(command, self.commit.is_some()) {
                         self.begin().await?;
                         // Raw updates and deletes can omit the previous layer or even the item type.
-                        if self.board && (command != "CreateItems" || msg["items"].as_array().into_iter().flatten().any(|r| affects_pours(kind_of(r), r))) {
-                            self.refill_all = true;
+                        if self.board && msg["dry_run"] != true && !matches!(command, "SetFootprint3DModels" | "EmbedBoard3DModels")
+                            && (command != "CreateItems" || msg["items"].as_array().into_iter().flatten().any(|r| affects_pours(kind_of(r), r))) {
+                            self.staged_refill.all = true;
                         }
                     } else if self.board && msg["dry_run"] != true && matches!(command,
                         "SetBoardDesignRules" | "SetBoardEnabledLayers" | "UpdateBoardStackup" | "SetCustomDesignRules"
                         | "EditCustomRules" | "SetNetClasses" | "SetNetClassAssignments" | "SetTextVariables" | "SetTitleBlockInfo"
                         | "SetCurrentVariant" | "SetVariantDescription" | "RenameVariant" | "DeleteVariant"
-                        | "FlipItems" | "PlaceFootprintFromLibrary" | "ImportNetlist" | "UpdateBoardFromSchematic" | "OptimizeTracks") {
-                        self.refill_all = true;
+                        | "FlipItems" | "PlaceFootprintFromLibrary" | "ImportNetlist" | "UpdateBoardFromSchematic" | "OptimizeTracks"
+                        | "SketchRoute" | "ReplicateLayout" | "UpdateFootprintsFromLibrary" | "ImportSpecctraSession") {
+                        refill_now = true;
                     }
                 }
                 let reply = self.c.call(&ty, msg).await;
+                if refill_now && reply.is_ok() {
+                    self.refill.all = true;
+                    self.cache.clear();
+                }
                 match command {
                     // Raw callers may issue the two setters separately. A failed batch
                     // cannot safely save in between, even if enabling layers succeeded.
@@ -3354,8 +3386,8 @@ impl Run<'_> {
     }
 }
 
-/// The whole edit: `{path, ops: [...], message?, save?}` -> `{results: [...], saved}`. An op that fails drops the commit: nothing of this
-/// call's item changes stays (net classes, rules and raw `ipc` commands that already ran are named in the error).
+/// The whole edit: `{path, ops: [...], message?, save?}` -> `{results: [...], saved}`.
+/// A failed op drops the active commit. The error identifies earlier commits and immediate changes.
 pub async fn run(c: &dyn Call, path: &str, a: &Value) -> Result<Value, String> {
     run_with_timeouts(c, path, a, Timeouts::default(), None).await
 }
@@ -3425,7 +3457,7 @@ pub async fn run_with_timeouts_err(
             .await
             .map_err(|e| batch::RunError::plain(if ipc_timed_out(&e) { format!("document open: {e}") } else { e }))?
     };
-    let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, refill_failed: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board, closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
+    let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, staged_refill: Refills::default(), refill_failed: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board, closed: false, doc, commit: None, sheets: None, refill: Refills::default(), wrote: false, cache: Default::default(),
         stackup_unconfirmed: false, commit_unconfirmed: false,
         message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, ambiguous_retained: vec![], templates: Default::default(), timeouts: timeouts.clone(), deadline, live: None, staged: false, replaced: Default::default(),
         dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![], stackup_file: if ops.len() != 1 { Err("send the one stackup op in a kicad_edit call of its own (no other ops)") } else if a["save"].as_bool() == Some(false) { Err("that way always saves: send the call without save: false") } else { Ok(()) } };
@@ -3455,6 +3487,7 @@ pub async fn run_with_timeouts_err(
 
     let ops_started = std::time::Instant::now();
     let mut results = vec![];
+    let mut applied = vec![];
     for (i, op) in ops.iter().enumerate() {
         let is_route = verb(op) == "route";
         let op_t0 = std::time::Instant::now();
@@ -3465,17 +3498,13 @@ pub async fn run_with_timeouts_err(
         };
         if is_route { route_ms += op_t0.elapsed().as_millis() as u64; }
         match step_res {
-            Ok(v) => results.push(v),
+            Ok(v) => {
+                if batch::applied_outside_commit(op, r.commit.is_some()) { applied.push(i); }
+                results.push(v);
+            }
             Err(e) => {
                 let rollback = tokio::time::timeout(timeouts.cleanup, r.end("CMA_DROP", "")).await;
-                let ran_vec: Vec<String> = ops[..i]
-                    .iter()
-                    .map(verb)
-                    .filter(|v| batch::is_nontransactional_verb(v))
-                    .map(str::to_string)
-                    .collect();
-                // the message says where each is kept, so an agent does not send it again (report 10); `ran_vec` stays the bare verbs
-                let kept = kept_outside(&ops[..i], path);
+                let kept = kept_outside(&ops, &applied, path);
                 let ran = if kept.is_empty() { String::new() } else { format!(" (already applied, not undone: {})", kept.join(", ")) };
                 let retained_ids = std::mem::take(&mut r.ambiguous_retained);
                 // A drop can only undo the current item commit. It cannot undo
@@ -3519,7 +3548,7 @@ pub async fn run_with_timeouts_err(
                             Err(_) => (format!("committed in KiCad but the save timed out after {}: they may not be on disk", fmt_dur(timeouts.save)), Some(false)),
                         }
                     };
-                    let mut report = batch::build_split_report(&ops, i, r.split_state, saved_ok, ran_vec);
+                    let mut report = batch::build_split_report(&ops, i, r.split_state, saved_ok, &applied);
                     if let Some(ref mut rep) = report {
                         if replay_unsafe {
                             rep.replay_unsafe = true;
@@ -3550,7 +3579,10 @@ pub async fn run_with_timeouts_err(
                             }
                             batch::SplitState::BeforeOp(split) => {
                                 let at = format!("op {split} ({})", verb(&ops[split - 1]));
-                                if !want_save {
+                                if applied.last().is_some_and(|&index| index >= ct) {
+                                    let prior = if want_save { &saved_text[..] } else { "committed in KiCad (not saved: save is false)" };
+                                    format!("op {} ({}): {e}. The changes before {at} were already {prior}. Later staged item changes were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
+                                } else if !want_save {
                                     format!("op {} ({}): {e}. The changes before {at} were already committed in KiCad (not saved: save is false); the rest were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
                                 } else {
                                     format!("op {} ({}): {e}. The changes before {at} were already {saved_text}; {at}'s own and the later ones were dropped{ran}. [committed_through: {ct}]", i + 1, verb(op))
@@ -4339,7 +4371,7 @@ mod tests {
         let e = go(&fake(None), json!({"ops": [{"rule": {"name": "J1 slots", "condition": "A.memberOfFootprint('J1')", "constraints": [{"type": "hole_to_hole", "min": 0}]}}, {"reload_library": "Local"}, {"set": ["R1", "R9"], "value": "1k"}]})).unwrap_err();
         assert!(e.starts_with("op 3 (set): no footprint `R9`. Already applied, not undone: rule (written to b.kicad_dru), reload_library. This call's item changes were dropped and the document was not saved."), "{e}");
         assert!(!e.contains("Nothing was saved"), "{e}");
-        assert_eq!(kept_outside(&[json!({"move": "R1"}), json!({"title_block": {}}), json!({"find": {}})], "/p/main.kicad_pcb"), ["title_block (in the open document)"]);
+        assert_eq!(kept_outside(&[json!({"move": "R1"}), json!({"title_block": {}}), json!({"find": {}})], &[1], "/p/main.kicad_pcb"), ["title_block (in the open document)"]);
         assert!(go(&fake(None), json!({"ops": [{"paint": 1}]})).unwrap_err().starts_with("op 1: no key of this op names a verb (got `paint`): an op is one of describe, find, ") && go(&fake(None), json!({})).is_err());
         assert!(go(&fake(None), json!({"ops": [{"delete": {"kind": "track"}}]})).unwrap_err().contains("delete needs more than a kind"));
     }
@@ -4378,7 +4410,7 @@ mod tests {
         let f = fake(None); let e = go(&f, json!({"ops": [{"stackup": {"preset": "JLC04161H-76288"}}]})).unwrap_err(); assert!(e.starts_with("op 1 (stackup): ") && e.contains("JLC04161H-7628") && names(&f).is_empty(), "{e}");
         let f = fake(None); let e = go(&f, json!({"ops": [{"stackup": {"finsh": "ENIG"}}]})).unwrap_err(); assert!(e.starts_with("op 1 (stackup): stackup's object has no key `finsh`: did you mean `finish`?") && names(&f).is_empty(), "{e}");
         let f = fake(None); let e = go_on(&f, "/p/b.kicad_sch", json!({"ops": [{"stackup": "get"}]})).unwrap_err(); assert!(e.contains("stackup is a board op"), "{e}");
-        assert_eq!(kept_outside(&[json!({"lib_table": {"action": "add"}}), json!({"lib_save": {}}), json!({"describe": true})], "/p/main.kicad_pcb"), ["lib_table (in the library table)", "lib_save (in the project library)"]);
+        assert_eq!(kept_outside(&[json!({"lib_table": {"action": "add"}}), json!({"lib_save": {}}), json!({"describe": true})], &[0,1], "/p/main.kicad_pcb"), ["lib_table (in the library table)", "lib_save (in the project library)"]);
     }
     /// A stackup on a KiCad without UpdateBoardStackup goes to the saved file only when nothing unsaved can be lost by reading it again.
     #[test] fn a_stackup_goes_to_the_file_only_for_a_clean_board_one_op_and_a_saving_call() {
@@ -4545,6 +4577,81 @@ mod tests {
             assert_eq!(&calls[calls.len()-3..], ["CreateItems", "EndCommit", "RefillZones"]);
             assert!(!calls.iter().any(|s| s == "DeleteItems" || s == "SaveDocument"));
         }
+    }
+
+    #[tokio::test] async fn split_recovery_discards_only_the_dropped_items_refills() {
+        let silk = json!({"add":{"text":{"at":[1,2],"text":"A","layer":"F.SilkS"}}});
+        let track = json!({"add":{"track":{"from":[1,2],"to":[3,2],"width":0.2,"layer":"F.Cu","net":"GND"}}});
+        let zone = json!({"set":{"kind":"zone","name":"A"},"clearance":0.25});
+        let movement = json!({"move":"R1","by":[1,0]});
+        for (prefix, edit, title, expected) in [
+            (silk.clone(), movement.clone(), false, None),
+            (silk.clone(), zone.clone(), false, None),
+            (silk, movement.clone(), true, Some(json!([]))),
+            (track, movement.clone(), false, Some(json!([]))),
+            (zone, movement, false, Some(json!([{"value":"z1"}]))),
+        ] {
+            let mut f = fake(None);
+            f.zones = Some(json!({"items":[{"id":{"value":"z1"},"name":"A","type":"ZT_COPPER","filled":false}]}));
+            let mut ops = vec![prefix, json!({"find":"footprint"}), edit];
+            if title { ops.push(json!({"title_block":{"title":"Power"}})); }
+            ops.push(json!({"set":"R9","value":"1k"}));
+            let e = run_with_timeouts_err(&f, "/p/b.kicad_pcb", &json!({"ops":ops}), Timeouts::default(), None).await.unwrap_err();
+            assert_eq!(e.split.as_ref().unwrap().saved, Some(true), "{e:?}");
+            let calls = f.log.lock().unwrap();
+            let actions: Vec<_> = calls.iter().filter(|(ty, _)| ty == "EndCommit").map(|(_, m)| m["action"].as_str().unwrap()).collect();
+            assert_eq!(actions, ["CMA_COMMIT", "CMA_DROP"], "{ops:?}");
+            let fills: Vec<_> = calls.iter().filter(|(ty, _)| ty == "RefillZones").map(|(_, m)| m["zones"].clone()).collect();
+            assert_eq!(fills, expected.into_iter().collect::<Vec<_>>(), "{ops:?}");
+            assert_eq!(calls.last().unwrap().0, "SaveDocument");
+        }
+    }
+
+    #[tokio::test] async fn split_recovery_replays_raw_item_edits_but_not_immediate_commands() {
+        let part = json!({"track":{"from":[1,3],"to":[3,3],"width":0.2,"layer":"F.Cu","net":"GND"}});
+        let mut track = build(&part).unwrap().remove(0);
+        track["id"] = json!({"value":"t1"});
+        for (command, fields) in [
+            ("CreateItems", json!({"items":[track]})),
+            ("kiapi.common.commands.UpdateItems", json!({"items":[track]})),
+            ("DeleteItems", json!({"item_ids":[track["id"]]})),
+        ] {
+            let f = fake(Some("GetNets"));
+            let mut message = fields;
+            message["header"] = json!({"document":"$doc"});
+            let raw = json!({"ipc":{"type":command,"message":message}});
+            let read = json!({"ipc":{"type":"GetNets","message":{"board":"$doc"}}});
+            let args = json!({"ops":[
+                {"add":{"track":{"from":[1,2],"to":[3,2],"width":0.2,"layer":"F.Cu","net":"GND"}}},
+                {"refill":true}, raw, read
+            ]});
+            let e = run_with_timeouts_err(&f, "/p/b.kicad_pcb", &args, Timeouts::default(), None).await.unwrap_err();
+            let mut report = json!({});
+            e.attach_to_json(&mut report);
+            assert_eq!(report["already_applied"], json!(["refill"]), "{e:?}");
+            assert_eq!(report["dropped_ops"], json!([raw, read]));
+            assert_eq!(report["dropped_op_indices"], json!([3, 4]));
+            assert!(!e.message.contains("(refill)'s own"), "{e:?}");
+            assert!(!e.message.contains("not undone: refill (in the open document), ipc"), "{e:?}");
+            assert_eq!(names(&f).iter().filter(|s| *s == "RefillZones").count(), 1);
+            assert_eq!(names(&f).last().unwrap(), "SaveDocument");
+        }
+    }
+
+    #[tokio::test] async fn split_recovery_distinguishes_immediate_and_staged_raw_flips() {
+        let f = fake(Some("GetNets"));
+        let flip = |id| json!({"ipc":{"type":"FlipItems","message":{"header":{"document":"$doc"},
+            "items":[{"value":id}],"direction":"BFD_LEFT_RIGHT"}}});
+        let args = json!({"ops":[
+            {"add":{"text":{"at":[1,2],"text":"A","layer":"F.SilkS"}}}, {"find":"footprint"},
+            flip("id-R1"), {"move":"C1","by":[1,0]}, flip("id-R2"), {"ipc":{"type":"GetNets","message":{"board":"$doc"}}}
+        ]});
+        let e = run_with_timeouts_err(&f, "/p/b.kicad_pcb", &args, Timeouts::default(), None).await.unwrap_err();
+        let report = e.split.as_ref().unwrap();
+        assert_eq!(report.already_applied, ["ipc"]);
+        assert_eq!(report.dropped_op_indices, [2,4,5,6]);
+        assert!(e.message.contains("ipc FlipItems (op 3)") && !e.message.contains("ipc FlipItems (op 5)"), "{e:?}");
+        assert_eq!(names(&f).iter().filter(|s| *s == "RefillZones").count(), 1);
     }
 
     #[tokio::test] async fn split_recovery_respects_raw_layer_changes() {
