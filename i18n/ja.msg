@@ -6857,6 +6857,11 @@ cloud.onboard.use.local = ローカルを使用
 cloud.onboard.move.uberbot = UberbotをCloud Hubへ移動
 
 # ---- SexyRendr ----
+sexcrandr.realtime = リアルタイム
+sexcrandr.trace = パストレース
+sexcrandr.mat = カッティングマット
+sexcrandr.dof = 被写界深度
+sexcrandr.studio = スタジオ
 sexcrandr.starting = SexyRendr のシーンの準備を開始しています…
 sexcrandr.failed = SexyRendr を起動できませんでした
 sexcrandr.ready = スタジオウィンドウの準備ができました

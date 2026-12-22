@@ -6834,6 +6834,11 @@ cloud.onboard.use.local = Use local instead
 cloud.onboard.move.uberbot = Move Uberbot to Cloud Hub
 
 # ---- SexyRendr ----
+sexcrandr.realtime = Realtime
+sexcrandr.trace = Path trace
+sexcrandr.mat = Cutting mat
+sexcrandr.dof = Depth of field
+sexcrandr.studio = Studio
 sexcrandr.starting = Starting SexyRendr scene preparation...
 sexcrandr.failed = Could not start SexyRendr
 sexcrandr.ready = Studio window ready

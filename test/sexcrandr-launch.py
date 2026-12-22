@@ -1,0 +1,67 @@
+"""Measure real GPUI click-to-visible PCB latency on an isolated X server.
+
+Use the GPUI i18n rig with an empty temp home and the same KiCad board in
+each run. Start on a thread with the viewer closed, 1580x980, 100% scale,
+English, dark theme, i3 without decorations. Use a new project directory
+for cold, repeat with an existing scene for warm. Requires python-xlib,
+Pillow and numpy. The sample rectangle covers the center of the 3D tile.
+Run with DISPLAY set to the private Xvfb display, never the live desktop.
+"""
+import argparse
+import time
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from Xlib import X, display
+from Xlib.ext import xtest
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("output", type=Path)
+parser.add_argument("display", help="private X display, e.g. :181")
+args = parser.parse_args()
+assert args.display not in (":0", ":0.0")
+d = display.Display(args.display)
+root = d.screen().root
+assert (d.screen().width_in_pixels, d.screen().height_in_pixels) == (1580, 980)
+args.output.mkdir(parents=True, exist_ok=True)
+
+
+def click(x, y):
+    xtest.fake_input(d, X.MotionNotify, x=x, y=y)
+    xtest.fake_input(d, X.ButtonPress, 1)
+    xtest.fake_input(d, X.ButtonRelease, 1)
+    d.sync()
+
+
+def pixels():
+    data = root.get_image(1030, 400, 264, 200, X.ZPixmap, 0xffffffff)
+    return np.frombuffer(data.data, np.uint8).reshape(-1, 4)[:, :3]
+
+
+def capture(name):
+    data = root.get_image(0, 0, 1580, 980, X.ZPixmap, 0xffffffff)
+    Image.frombytes("RGB", (1580, 980), data.data, "raw", "BGRX").save(args.output / name)
+
+
+for phase in ["cold", "warm", "reopen"]:
+    # Ignore the title, progress message and window background. A real
+    # assembly has both high contrast and many different coloured pixels.
+    start = time.perf_counter()
+    click(1545, 105)
+    while True:
+        sample = pixels()[::16]
+        elapsed = time.perf_counter() - start
+        if np.std(sample) > 17 and len(np.unique(sample[:, 0])) > 75:
+            break
+        if elapsed > 90:
+            capture(phase + "-timeout.png")
+            raise RuntimeError("no board within 90 seconds")
+        time.sleep(.005)
+    print(f"{phase} click_to_visible_ms={elapsed * 1000:.2f}", flush=True)
+    capture(phase + "-first.png")
+    time.sleep(2)
+    capture(phase + "-settled.png")
+    click(1485, 51)
+    time.sleep(.8)
+d.close()

@@ -7,6 +7,7 @@
 #include "WgpuContext.h"
 
 #include <filesystem>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -93,6 +94,7 @@ class DeferredRenderer {
                           uint32_t w, uint32_t h, int samples, const std::filesystem::path& outPng);
 
     // Build/rebuild Stage 2 BVH when board flip changes.
+    bool pollBvh(const WgpuContext& ctx, bool flipBack);
     void ensureBvhForFlip(const WgpuContext& ctx, bool flipBack);
 
     // Accessors for UI / picking
@@ -123,6 +125,8 @@ class DeferredRenderer {
     sexcrandr::SceneManifest mManifest;
     LoadedScene mScene;
     SceneBvh mBvh;
+    std::future<SceneBvh> mPending;
+    int mPendingFlip = -1;
     int mBvhFlipState = -1;
 
     uint32_t mWidth = 0;

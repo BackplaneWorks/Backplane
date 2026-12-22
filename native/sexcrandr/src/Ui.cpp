@@ -433,7 +433,15 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
 
     if (!flag("hud")) return;
 
-    const float stripH = std::max(36.0f, topStripHeight);
+    const auto label = [&](std::string key) {
+        if (schema["labels"].contains(key)) return schema["labels"][key].get<std::string>();
+        key[0] = char(std::toupper(key[0]));
+        return key;
+    };
+
+    const bool embedded = flag("embedded");
+    const float stripH = embedded ? 0.0f : std::max(36.0f, topStripHeight);
+    if (!embedded) {
     const float centerY = topStripCenterY > 0.0f ? topStripCenterY : (stripH * 0.5f);
     {
         const float dpi = std::max(1.0f, ImGui::GetIO().DisplayFramebufferScale.x);
@@ -443,12 +451,6 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
         bgDl->AddRectFilled({0.0f, 0.0f}, {display.x, stripH}, IM_COL32(11, 13, 17, 232));
         bgDl->AddLine({0.0f, snap(stripH - 0.5f)}, {display.x, snap(stripH - 0.5f)}, IM_COL32(255, 255, 255, 28), 1.0f);
     }
-
-    const auto label = [&](std::string key) {
-        if (schema["labels"].contains(key)) return schema["labels"][key].get<std::string>();
-        key[0] = char(std::toupper(key[0]));
-        return key;
-    };
 
     const float leftBarX = trafficLightInset > 0.0f ? trafficLightInset : 10.0f;
     // Align pill vertical center (WindowPadding.y = 2 + kPillH * 0.5) to exact centerY of traffic lights!
@@ -833,6 +835,8 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
         }
     }
 
+    }
+
     // ---- 4. Docked Right-Hand Inspector Sidebar (shown when Inspector pill / I is active) ----
     if (!flag("inspector") && openTab < 0) return;
 
@@ -879,6 +883,22 @@ void Ui::inspector(Json& s, const SceneManifest& scene, const std::string& statu
         ImGui::PopStyleColor(3);
         ImGui::Separator();
         ImGui::Spacing();
+    }
+    if (embedded) {
+        const auto choice = [&](const char* name, bool selected) {
+            return ImGui::RadioButton(label(name).c_str(), selected) && !selected;
+        };
+        if (choice("realtime", flag("realtime"))) action("realtime");
+        ImGui::SameLine();
+        if (choice("trace", !flag("realtime"))) action("realtime");
+        if (choice("dark", number("bg") == 0)) { s["bg"] = 0; changed("bg"); }
+        ImGui::SameLine();
+        if (choice("light", number("bg") == 1)) { s["bg"] = 1; changed("bg"); }
+        for (const auto* name : {"mat", "dof"}) {
+            bool enabled = flag(name);
+            if (ImGui::Checkbox(label(name).c_str(), &enabled)) action(name);
+        }
+        ImGui::Separator();
     }
     const float frame = ImGui::GetFrameHeight();
     const auto slider = [&](std::string k, std::string title, float lo, float hi, float step,

@@ -11,7 +11,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
 use std::{
-    io::Write,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, Stdio},
     sync::{
@@ -24,7 +24,7 @@ use std::{
 pub(crate) const BRAND: &str = "SexyRendr"; // i18n-ok: product name
 const PNG: &str = "PNG"; // i18n-ok: file format
 const SHOTS: &[&str] = &[
-    "hero", "top", "bottom", "closeup", "edge", "corner", "front", "back", "left", "right",
+    "hero", "top", "bottom", "front", "right", "back", "left", "closeup", "edge", "corner",
 ];
 static NEXT: AtomicU64 = AtomicU64::new(0x5352_0000_0000_0000);
 
@@ -78,8 +78,31 @@ fn executable() -> Option<PathBuf> {
     (bin.is_absolute() && bin.is_file()).then_some(bin)
 }
 
+type FileStamp = (PathBuf, Option<(u64, u64)>);
+
+fn unchanged(files: &[FileStamp]) -> bool {
+    !files.is_empty()
+        && files.iter().all(|(path, expected)| match path.metadata() {
+            Ok(m) if m.is_file() => m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .is_some_and(|t| Some((m.len(), t.as_nanos() as u64)) == *expected),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => expected.is_none(),
+            _ => false,
+        })
+}
+
 struct ChildPane {
+    dependencies: Arc<Vec<FileStamp>>,
     child: Child,
+    commands: std::sync::mpsc::Sender<String>,
+    ortho: bool,
+    inspector: bool,
+    view: String,
+    generation: u64,
+    scene: PathBuf,
+    modified: Option<std::time::SystemTime>,
     started: Instant,
     top: u64,
     container: u64,
@@ -100,7 +123,7 @@ impl Drop for ChildPane {
     }
 }
 impl ChildPane {
-    fn start(scene: &Path) -> Option<Self> {
+    fn start(scene: &Path, cx: &mut Context<Backplane>) -> Option<Self> {
         let bin = executable()?;
         if !scene.is_absolute() || !scene.is_file() {
             return None;
@@ -111,12 +134,21 @@ impl ChildPane {
                 "SEXCRANDR_ASSETS_DIR", // i18n-ok: child process environment
                 bin.parent()?.join("sexcrandr-assets"),
             )
+            .env(
+                "BACKPLANE_STUDIO_LABELS", // i18n-ok: child environment variable
+                json!({
+                    "realtime": t("sexcrandr.realtime"), "trace":t("sexcrandr.trace"),
+                    "mat":t("sexcrandr.mat"), "dof":t("sexcrandr.dof"),
+                    "light":t("settings.theme.light"),"dark":t("settings.theme.dark")
+                })
+                .to_string(),
+            )
             .arg("--scene")
             .arg(scene)
             .args(["--width", "960", "--height", "640"])
             .current_dir(scene.parent()?)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null());
         #[cfg(target_os = "linux")]
         {
@@ -137,9 +169,73 @@ impl ChildPane {
                 });
             }
         }
+        let mut child = cmd.spawn().ok()?;
+        let started = Instant::now();
+        let mut pipe = child.stdin.take().expect("piped stdin");
+        let output = child.stdout.take().expect("piped stdout");
+        // A blocking save dialog or GPU upload must never stall the desktop.
+        let (commands, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for cmd in rx {
+                if pipe.write_all(cmd.as_bytes()).is_err() {
+                    break;
+                }
+            }
+        });
+        let (sender, events) = async_channel::bounded(32);
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if sender.send_blocking(line).is_err() {
+                    break;
+                }
+            }
+        });
+        cx.spawn(async move |weak, cx| {
+            while let Ok(event) = events.recv().await {
+                if !weak
+                    .update(cx, |app, cx| {
+                        let Some(p) = app
+                            .screens
+                            .studio
+                            .child
+                            .as_mut()
+                            .filter(|p| p.started == started)
+                        else {
+                            return false;
+                        };
+                        if let Some(state) = event.strip_prefix("state ") {
+                            if let [ortho, inspector, view] =
+                                state.split_whitespace().collect::<Vec<_>>().as_slice()
+                            {
+                                p.ortho = *ortho == "1";
+                                p.inspector = *inspector == "1";
+                                p.view = (*view).into();
+                            }
+                        }
+                        if event == "window" || p.frame.is_none() {
+                            p.tick();
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
         Some(Self {
-            child: cmd.spawn().ok()?,
-            started: Instant::now(),
+            child,
+            commands,
+            started,
+            ortho: false,
+            inspector: false,
+            view: String::new(),
+            generation: 0,
+            dependencies: Default::default(),
+            scene: scene.to_owned(),
+            modified: scene.metadata().and_then(|m| m.modified()).ok(),
             top: 0,
             container: 0,
             frame: None,
@@ -226,9 +322,9 @@ impl ChildPane {
             nc::place(self.container, None, None, None, &mut self.root);
         }
         if at.is_some() != self.placed.is_some() {
-            if let Some(pipe) = &mut self.child.stdin {
-                let _ = pipe.write_all(if at.is_some() { b"1" } else { b"0" });
-            }
+            let _ = self
+                .commands
+                .send(if at.is_some() { "1" } else { "0" }.into());
         }
         self.placed = at;
     }
@@ -268,6 +364,9 @@ pub struct Studio {
     status: String,
     blob: String,
     timer: u64,
+    parked: Option<Instant>,
+    width: f32,
+    more: bool,
 }
 
 fn pcb_key(key: &str) -> Option<&str> {
@@ -375,7 +474,9 @@ impl Studio {
             self.ask(tx, "cancel");
             self.job.clear();
         }
-        self.child = None;
+        if self.still || !self.local {
+            self.child = None;
+        }
         self.blob.clear();
         self.fallback = false;
         self.status = t("sexcrandr.starting");
@@ -401,6 +502,26 @@ impl Backplane {
     }
 
     pub(crate) fn studio_action(&mut self, action: &str, cx: &mut Context<Self>) {
+        let st = &mut self.screens.studio;
+        if action == "more" {
+            st.more = !st.more;
+            cx.notify();
+            return;
+        }
+        st.more = false;
+        if SHOTS.contains(&action) || matches!(action, "fit" | "ortho" | "inspector" | "export") {
+            if let Some(p) = &st.child {
+                let _ = p.commands.send(format!("{action}\n"));
+                if let Some(frame) = p.frame {
+                    nc::focus(frame);
+                }
+            } else if let Some(i) = SHOTS.iter().position(|&v| v == action) {
+                st.shot = i;
+                st.start(&self.tx);
+            }
+            cx.notify();
+            return;
+        }
         self.studio_leave_editor(cx);
         let st = &mut self.screens.studio;
         match action {
@@ -453,10 +574,32 @@ impl Backplane {
         }
         match phase {
             "scene" if st.local && !st.still => {
-                st.child = r["scene"]
+                let scene = r["scene"]
                     .as_str()
-                    .and_then(|s| ChildPane::start(Path::new(s)));
-                if let Some(child) = &st.child {
+                    .map(Path::new)
+                    .filter(|p| p.is_absolute() && p.is_file());
+                let reused = scene
+                    .and_then(Path::to_str)
+                    .filter(|s| !s.contains(['\n', '\r']) && s.len() < 16000)
+                    .zip(st.child.as_mut())
+                    .is_some_and(|(s, p)| {
+                        let path = Path::new(s);
+                        let modified = path.metadata().and_then(|m| m.modified()).ok();
+                        if p.scene == path && modified.is_some() && p.modified == modified {
+                            return true;
+                        }
+                        p.scene = path.into();
+                        p.modified = modified;
+                        p.commands.send(format!("load {s}\n")).is_ok() // i18n-ok: child IPC command
+                    });
+                if !reused {
+                    st.child = scene.and_then(|path| ChildPane::start(path, cx));
+                }
+                if let Some(child) = &mut st.child {
+                    child.generation = id;
+                    child.dependencies = Arc::new(
+                        serde_json::from_value(r["dependencies"].clone()).unwrap_or_default(),
+                    );
                     if let (Some(file), Ok(modified)) = (
                         r["pcb"].as_str(),
                         serde_json::from_value::<std::time::SystemTime>(r["modified"].clone()),
@@ -478,7 +621,10 @@ impl Backplane {
                                 if !weak
                                     .update(cx, |app, cx| {
                                         let st = &mut app.screens.studio;
-                                        if st.child.as_ref().map(|p| p.started) != Some(started) {
+                                        if st.child.as_ref().map(|p| (p.started, p.generation))
+                                            != Some((started, id))
+                                            || st.request != 0
+                                        {
                                             return false;
                                         }
                                         if changed {
@@ -559,6 +705,13 @@ impl Backplane {
                         if st.timer != timer {
                             return false;
                         }
+                        if st
+                            .parked
+                            .is_some_and(|at| at.elapsed() >= Duration::from_secs(12))
+                        {
+                            st.clear(&app.tx);
+                            return false;
+                        }
                         if let Some(p) = st.child.as_mut() {
                             let pending = p.frame.is_none();
                             if !p.tick() {
@@ -608,11 +761,24 @@ impl Backplane {
         } else {
             board_key(v) == Some(&st.key)
         };
-        if attach::raw_id(th["id"].as_str().unwrap_or("")) != st.thread
-            || th["diff"].is_object()
-            || !active
-        {
+        if attach::raw_id(th["id"].as_str().unwrap_or("")) != st.thread || th["diff"].is_object() {
             self.studio_close();
+        } else if !active && st.parked.is_none() {
+            // One bounded warm slot for quick tab switches. The normal
+            // frame callback hides the native surface, and studio_tick
+            // continues reaping the process until it expires.
+            let st = &mut self.screens.studio;
+            if let Some(p) = st
+                .child
+                .as_mut()
+                .filter(|p| p.frame.is_some() && st.request == 0)
+            {
+                p.generation = 0;
+                *p.marker.lock().unwrap() = None;
+                st.parked = Some(Instant::now());
+            } else {
+                self.studio_close();
+            }
         }
     }
 
@@ -646,9 +812,18 @@ impl Backplane {
         let light = self.light();
         let c = |n: &str| theme::color(light, n);
         let st = &mut self.screens.studio;
-        if st.key != key || st.thread != thread || st.local != local {
+        if st.parked.is_some() || st.key != key || st.thread != thread || st.local != local {
             let png = st.thread.is_empty() && st.high;
+            let resume = st.parked.is_some() && st.key == key;
+            let width = st.width;
+            let warm = if local && st.local && st.thread == thread {
+                st.child.take()
+            } else {
+                None
+            };
             st.clear(&self.tx);
+            st.width = width;
+            st.child = warm;
             st.thread = thread.into();
             st.key = key.into();
             st.local = local;
@@ -656,6 +831,28 @@ impl Backplane {
             st.still = png;
             st.high = png;
             st.start(&self.tx);
+            if resume && let Some(p) = st.child.as_ref() {
+                let files = p.dependencies.clone();
+                let request = st.request;
+                cx.spawn(async move |weak, cx| {
+                    if cx
+                        .background_executor()
+                        .spawn(async move { unchanged(&files) })
+                        .await
+                    {
+                        let _ = weak.update(cx, |app, cx| {
+                            let st = &mut app.screens.studio;
+                            if st.request == request
+                                && let Some(p) = &mut st.child
+                            {
+                                p.generation = request;
+                                cx.notify();
+                            }
+                        });
+                    }
+                })
+                .detach();
+            }
         }
         let button = |cx: &mut Context<Self>, id: &'static str, label: String| {
             div()
@@ -684,19 +881,80 @@ impl Backplane {
                 st.fail();
                 return None;
             }
-            if p.frame.is_some() {
+            if p.frame.is_none() {
+                p.tick();
+            }
+            if p.frame.is_some() && (p.generation != 0 || st.request == 0) {
                 let marker = p.marker.clone();
+                let mut tools = vec![("fit", t("viewer.fit"), false)];
+                for &shot in &SHOTS[..7] {
+                    tools.push((shot, shot_label(shot), p.view == shot));
+                }
+                tools.extend([
+                    ("ortho", t("viewer.c.proj.ortho"), p.ortho),
+                    ("refresh", trs("Refresh"), st.request != 0),
+                    ("export", t("viewer.c.view.snap"), false),
+                    ("inspector", t("sexcrandr.studio"), p.inspector),
+                ]);
+                let lengths = tools
+                    .iter()
+                    .map(|(_, s, _)| s.chars().count())
+                    .collect::<Vec<_>>();
+                let n = super::solid::tools_that_fit(
+                    &lengths,
+                    (st.width - 50. * crate::scale::s()).max(1.),
+                    crate::scale::s(),
+                );
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_1()
+                    .py_1()
+                    .overflow_hidden();
+                let mut extra = div().flex().flex_wrap().gap_1().px_1().pb_1();
+                for (idx, (id, label, active)) in tools.into_iter().enumerate() {
+                    let tool = button(cx, id, label)
+                        .flex_none()
+                        .border_1()
+                        .border_color(c(if active { "accent" } else { "line" }))
+                        .text_color(c(if active { "accent" } else { "text" }));
+                    if idx < n {
+                        row = row.child(tool)
+                    } else {
+                        extra = extra.child(tool)
+                    }
+                }
+                let weak = cx.entity().downgrade();
+                panel = panel.child(
+                    canvas(
+                        move |bounds, _, cx| {
+                            let w: f32 = bounds.size.width.into();
+                            cx.defer(move |cx| {
+                                let _ = weak.update(cx, |app, cx| {
+                                    let st = &mut app.screens.studio;
+                                    if (st.width - w).abs() > 0.5 {
+                                        st.width = w;
+                                        cx.notify();
+                                    }
+                                });
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .w_full()
+                    .h(px(0.)),
+                );
+                if n < lengths.len() {
+                    row = row.child(button(cx, "more", "…".into()).flex_none());
+                }
+                panel = panel.child(row);
+                if st.more && n < lengths.len() {
+                    panel = panel.child(extra);
+                }
+                self.studio_tick(cx);
                 return Some(
                     panel
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .flex_wrap()
-                                .px_2()
-                                .child(div().max_w_full().truncate().child(BRAND))
-                                .child(button(cx, "refresh", trs("Refresh"))),
-                        )
                         .child(
                             canvas(
                                 move |b, w, _| {
@@ -724,13 +982,13 @@ impl Backplane {
                 bar = bar.child(button(cx, "open", trs("3D")));
             }
             if st.request == 0 && (st.job.is_empty() || !st.blob.is_empty()) {
-                bar = bar
-                    .child(button(
-                        cx,
-                        "next",
-                        format!("{} ›", shot_label(SHOTS[st.shot])),
-                    ))
-                    .child(button(cx, "refresh", trs("Refresh")));
+                for &shot in SHOTS {
+                    bar = bar.child(
+                        button(cx, shot, shot_label(shot))
+                            .when(shot == SHOTS[st.shot], |b| b.text_color(c("accent"))),
+                    );
+                }
+                bar = bar.child(button(cx, "refresh", trs("Refresh")));
             }
             if !st.blob.is_empty() {
                 match self.screens.images.get(target, &st.blob) {
@@ -814,8 +1072,16 @@ impl Backplane {
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, Studio, board_key};
+    use super::{Command, Studio, board_key, unchanged};
     use serde_json::json;
+    #[test]
+    fn only_validated_files_can_resume_a_parked_view() {
+        assert!(!unchanged(&[]));
+        let exe = std::env::current_exe().unwrap();
+        assert!(!unchanged(&[(exe.clone(), None)]));
+        assert!(!unchanged(&[(exe, Some((0, 0)))]));
+    }
+
     #[test]
     fn deleted_board_reloads_but_a_transient_rename_can_recover() {
         use std::{

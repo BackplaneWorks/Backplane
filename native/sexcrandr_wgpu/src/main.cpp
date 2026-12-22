@@ -41,22 +41,30 @@ using namespace sexcrandr::wgpu_app;
 
 namespace {
 
-// An unmapped ancestor does not reliably send SDL a hide event. The host
-// writes a single byte on each visibility transition, including first show.
-bool embeddedVisible(bool visible) {
-    char state = 0;
+// Preserve single-byte visibility messages for older hosts. New actions
+// are newline-delimited and may arrive split across arbitrary pipe reads.
+template<class Dispatch>
+bool readControls(bool& visible, std::string& line, Dispatch dispatch) {
+    for (;;) {
+        char ch;
 #ifdef _WIN32
-    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-    DWORD available, count;
-    while (PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr) && available &&
-           ReadFile(input, &state, 1, &count, nullptr) && count == 1) {
+        HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+        DWORD available, count;
+        if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr)) return false;
+        if (!available) return true;
+        if (!ReadFile(input, &ch, 1, &count, nullptr) || !count) return false;
 #else
-    pollfd input{STDIN_FILENO, POLLIN, 0};
-    while (poll(&input, 1, 0) > 0 && (input.revents & POLLIN) && read(STDIN_FILENO, &state, 1) == 1) {
+        pollfd input{STDIN_FILENO, POLLIN, 0};
+        if (poll(&input, 1, 0) <= 0) return true;
+        if (read(STDIN_FILENO, &ch, 1) != 1) return false;
 #endif
-        visible = state == '1';
+        if (line.empty() && (ch == '1' || ch == '0')) visible = ch == '1';
+        else if (ch == '\n') {
+            if (!line.empty()) dispatch(line);
+            line.clear();
+        } else if (line.size() < 16384) line += ch;
+        else return false;
     }
-    return visible;
 }
 
 std::vector<uint8_t> readBytes(const std::filesystem::path& p) {
@@ -325,6 +333,11 @@ int main(int argc, char** argv) {
         const bool embedded = std::getenv("BACKPLANE_SEXCRANDR_EMBED") != nullptr;
         if (embedded) {
             winFlags |= SDL_WINDOW_HIDDEN | SDL_WINDOW_BORDERLESS;
+            s["embedded"] = true;
+            if (const char* labels = std::getenv("BACKPLANE_STUDIO_LABELS")) {
+                auto names = Json::parse(labels, nullptr, false);
+                if (names.is_object()) schema["labels"].update(names);
+            }
             s["inspector"] = false;
             s["hud"] = false;
         }
@@ -339,6 +352,7 @@ int main(int argc, char** argv) {
 #ifdef __APPLE__
         MacWindowChrome macChrome = configureStyledWindow(window);
 #endif
+        if (embedded) std::cout << "window" << std::endl;
         int fbW = cli.width, fbH = cli.height;
         SDL_GetWindowSizeInPixels(window, &fbW, &fbH);
 
@@ -386,7 +400,10 @@ int main(int argc, char** argv) {
         cam.fstop = s.value("aperture", 18.0f);
         cam.dofEnabled = cli.dof && !cli.ortho;
 
-        ui.edited = [&](const std::string&) { renderer.resetAccumulation(); };
+        // Inspector input is processed after rendering. Keep one more
+        // frame scheduled so a realtime change is visible even at rest.
+        bool edited = false;
+        ui.edited = [&](const std::string&) { edited = true; renderer.resetAccumulation(); };
 
 #ifdef __APPLE__
         struct DragHitCtx {
@@ -419,12 +436,55 @@ int main(int argc, char** argv) {
         float shownMs = 16.67f;
         float fpsUpdateAccum = 1.0f;
 
+        auto pan = [&](float dx, float dy) {
+            // True 1:1 cursor-locked screen-space pan (exact match to Filament camera basis)
+            int curW = 0, curH = 0;
+            SDL_GetWindowSize(window, &curW, &curH);
+            const float aspect = static_cast<float>(std::max(1, curW)) /
+                                 static_cast<float>(std::max(1, curH));
+            const float focalEff = cam.focalLengthMm * std::min(1.0f, aspect / 1.5f);
+            const float worldPerPx = (cam.distanceM * 24.0f / std::max(1.0f, focalEff)) /
+                                     static_cast<float>(std::max(1, curH));
+            const float yaw = cam.yawDeg * kDeg2Rad;
+            const float pitch = std::clamp(cam.pitchDeg, -89.5f, 89.5f) * kDeg2Rad;
+            const Vec3 baseEye = cam.targetOffset + Vec3{
+                cam.distanceM * std::cos(pitch) * std::sin(yaw),
+                cam.distanceM * std::sin(pitch),
+                cam.distanceM * std::cos(pitch) * std::cos(yaw),
+            };
+            const Vec3 baseUp{-std::sin(yaw) * std::sin(pitch), std::cos(pitch),
+                              -std::cos(yaw) * std::sin(pitch)};
+            const Vec3 camFwd = normalize(cam.targetOffset - baseEye);
+            const Vec3 camRight = normalize(cross(camFwd, baseUp));
+            const Vec3 camUp = cross(camRight, camFwd);
+            // Drag right (dx>0) -> board moves right -> target moves left (-camRight)
+            // Drag down  (dy>0) -> board moves down  -> target moves up   (+camUp)
+            cam.targetOffset += (camUp * static_cast<float>(dy) -
+                                 camRight * static_cast<float>(dx)) * worldPerPx;
+        };
+        bool firstFrame = true, tracing = false;
         auto handleAction = [&](const std::string& act) {
+            edited = true;
             const float curAspect = static_cast<float>(fbW) / static_cast<float>(std::max(1, fbH));
             std::string k = act;
             if (k.rfind("shot:", 0) == 0) k = k.substr(5);
 
-            if (schema.contains("shots") && schema["shots"].contains(k)) {
+            if (embedded && k.rfind("load ", 0) == 0) {
+                auto path = k.substr(5);
+                auto next = loadManifest(path);
+                if (!renderer.loadScene(ctx, next, assetsDir))
+                    throw std::runtime_error("Invalid replacement scene");
+                manifest = std::move(next);
+                cli.sceneJsonPath = path;
+                firstFrame = true;
+                tracing = false;
+                k = "hero";
+            }
+            if (embedded && (k == "inspector" || k == "hud")) {
+                bool open = !s.value("inspector", false);
+                s["hud"] = s["inspector"] = open;
+                ui.openTab = open ? 0 : -1;
+            } else if (schema.contains("shots") && schema["shots"].contains(k)) {
                 applyShotPreset(cam, s, schema, k, manifest, curAspect);
                 renderer.resetAccumulation();
             } else if (k == "cw" || k == "ccw") {
@@ -504,20 +564,25 @@ int main(int argc, char** argv) {
             }
         };
 
+        std::string control, lastState;
         bool visible = !embedded;
         bool converged = false;
         while (running) {
             if (embedded) {
-                const bool shown = embeddedVisible(visible);
+                bool shown = visible;
+                if (!readControls(shown, control, [&](const auto& cmd) {
+                    handleAction(cmd);
+                    converged = false;
+                })) break;
                 if (!shown) {
                     visible = false;
                     draggingOrbit = draggingPan = false;
-                    SDL_Delay(80);
+                    SDL_Delay(8);
                     continue;
                 }
                 // Sleep without acquiring a surface after the last sample.
                 // The timeout only checks the control pipe, it never redraws.
-                if (visible && converged && !SDL_WaitEventTimeout(nullptr, 80)) continue;
+                if (visible && converged && !SDL_WaitEventTimeout(nullptr, 24)) continue;
                 visible = true;
                 converged = false;
             }
@@ -546,9 +611,33 @@ int main(int argc, char** argv) {
                         draggingPan = false;
                     }
                 } else if (ev.type == SDL_KEYDOWN && !ImGui::GetIO().WantCaptureKeyboard) {
-                    switch (ev.key.keysym.sym) {
+                    auto key = ev.key.keysym.sym;
+                    if (embedded && key >= SDLK_0 && key <= SDLK_6) {
+                        static const char* views[] = {"hero", "top", "bottom", "front", "right", "back", "left"};
+                        handleAction(views[key - SDLK_0]);
+                        continue;
+                    }
+                    switch (key) {
+                        case SDLK_LEFT: case SDLK_RIGHT: case SDLK_UP: case SDLK_DOWN: {
+                            int x = (key == SDLK_RIGHT) - (key == SDLK_LEFT);
+                            int y = (key == SDLK_DOWN) - (key == SDLK_UP);
+                            if (ev.key.keysym.mod & KMOD_SHIFT) pan(30*x, 30*y);
+                            else {
+                                cam.yawDeg += x * 10;
+                                cam.pitchDeg = std::clamp(cam.pitchDeg - y * 10, -89.5f, 89.5f);
+                                s["shot"] = "custom";
+                            }
+                            renderer.resetAccumulation();
+                            break;
+                        }
+                        case SDLK_EQUALS: case SDLK_PLUS: case SDLK_MINUS:
+                            cam.distanceM = std::clamp(cam.distanceM * (key == SDLK_MINUS ? 1.2f : 1/1.2f), 0.005f, 8.0f);
+                            renderer.resetAccumulation();
+                            break;
+                        case SDLK_o: handleAction("ortho"); break;
+                        case SDLK_HOME:
                         case SDLK_f: handleAction("fit"); break;
-                        case SDLK_r: handleAction("cw"); break;
+                        case SDLK_r: handleAction(embedded ? "hero" : "cw"); break;
                         case SDLK_b: handleAction("flip"); break;
                         case SDLK_h: handleAction("hud"); break;
                         case SDLK_i: handleAction("inspector"); break;
@@ -564,6 +653,10 @@ int main(int argc, char** argv) {
                     if (ev.type == SDL_MOUSEBUTTONDOWN) {
                         const bool shiftHeld = (SDL_GetModState() & KMOD_SHIFT) != 0;
                         if (ev.button.button == SDL_BUTTON_LEFT) {
+                            if (ev.button.clicks == 2) {
+                                handleAction("fit");
+                                continue;
+                            }
                             if (shiftHeld) draggingPan = true;
                             else draggingOrbit = true;
                         }
@@ -581,35 +674,18 @@ int main(int argc, char** argv) {
                             cam.yawDeg -= dx * 0.35f;
                             cam.pitchDeg = std::clamp(cam.pitchDeg + dy * 0.30f, -89.5f, 89.5f);
                         } else if (draggingPan) {
-                            // True 1:1 cursor-locked screen-space pan (exact match to Filament camera basis)
-                            int curW = 0, curH = 0;
-                            SDL_GetWindowSize(window, &curW, &curH);
-                            const float aspect = static_cast<float>(std::max(1, curW)) /
-                                                 static_cast<float>(std::max(1, curH));
-                            const float focalEff = cam.focalLengthMm * std::min(1.0f, aspect / 1.5f);
-                            const float worldPerPx = (cam.distanceM * 24.0f / std::max(1.0f, focalEff)) /
-                                                     static_cast<float>(std::max(1, curH));
-                            const float yaw = cam.yawDeg * kDeg2Rad;
-                            const float pitch = std::clamp(cam.pitchDeg, -89.5f, 89.5f) * kDeg2Rad;
-                            const Vec3 baseEye = cam.targetOffset + Vec3{
-                                cam.distanceM * std::cos(pitch) * std::sin(yaw),
-                                cam.distanceM * std::sin(pitch),
-                                cam.distanceM * std::cos(pitch) * std::cos(yaw),
-                            };
-                            const Vec3 baseUp{-std::sin(yaw) * std::sin(pitch), std::cos(pitch),
-                                              -std::cos(yaw) * std::sin(pitch)};
-                            const Vec3 camFwd = normalize(cam.targetOffset - baseEye);
-                            const Vec3 camRight = normalize(cross(camFwd, baseUp));
-                            const Vec3 camUp = cross(camRight, camFwd);
-                            // Drag right (dx>0) -> board moves right -> target moves left (-camRight)
-                            // Drag down  (dy>0) -> board moves down  -> target moves up   (+camUp)
-                            cam.targetOffset += (camUp * static_cast<float>(dy) -
-                                                 camRight * static_cast<float>(dx)) * worldPerPx;
+                            pan(dx, dy);
                         }
                         renderer.resetAccumulation();
                     } else if (ev.type == SDL_MOUSEWHEEL) {
-                        cam.distanceM = std::clamp(cam.distanceM * std::pow(0.88f, static_cast<float>(ev.wheel.y)),
+                        float before = cam.distanceM;
+                        cam.distanceM = std::clamp(cam.distanceM * std::pow(0.88f, ev.wheel.preciseY),
                                                    0.005f, 8.0f);
+                        int x, y, w, h;
+                        SDL_GetMouseState(&x, &y);
+                        SDL_GetWindowSize(window, &w, &h);
+                        float shift = 1 - before / cam.distanceM;
+                        pan((x - w * .5f) * shift, (y - h * .5f) * shift);
                         renderer.resetAccumulation();
                     }
                 }
@@ -646,12 +722,13 @@ int main(int argc, char** argv) {
             const uint32_t targetSamples = static_cast<uint32_t>(std::clamp(s.value("samples", 32), 1, 256));
             const bool activeMove = draggingOrbit || draggingPan || s.value("turntable", false);
 
-            if (rtMode || activeMove) {
+            const bool ready = (rtMode && !flagRtIndirect) || renderer.pollBvh(ctx, rs.flipBack);
+            if (firstFrame || !ready || rtMode || activeMove) {
                 // Realtime mode or active drag: stay in fast 60+ FPS Stage 1 Deferred (never run idle PT!)
                 rs.realtime = true;
                 rs.pathtrace = false;
                 rs.useOidn = false;
-                rs.rtIndirect = flagRtIndirect;
+                rs.rtIndirect = flagRtIndirect && ready && !firstFrame;
                 prevWasDeferred = true;
                 renderer.resetAccumulation();
                 renderer.renderSample(ctx, cam, rs, backView, true);
@@ -706,6 +783,7 @@ int main(int argc, char** argv) {
                 status = "Pathtracing " + std::to_string(renderer.sampleCount()) + "/" +
                          std::to_string(targetSamples) + "\n" + ctx.adapterName;
             }
+            edited = false;
             ui.inspector(s, manifest, status, handleAction);
 #ifdef __APPLE__
             hitCtx.minX = ui.dragGapMinX;
@@ -730,9 +808,18 @@ int main(int argc, char** argv) {
             wgpuCommandBufferRelease(cb);
             wgpuCommandEncoderRelease(enc);
 
-            converged = !activeMove && (rtMode || renderer.sampleCount() >= targetSamples)
+            converged = !edited && ready && !(firstFrame && flagRtIndirect) && !activeMove && (rtMode || renderer.sampleCount() >= targetSamples)
                 && !ImGui::IsAnyItemActive();
             wgpuSurfacePresent(ctx.surface);
+            if (embedded) {
+                if (firstFrame) std::cout << "present" << std::endl;
+                if (!tracing && rs.pathtrace) std::cout << "trace" << std::endl;
+                std::string state = std::string("state ") + (cam.ortho ? "1 " : "0 ") +
+                    (s.value("inspector", false) ? "1 " : "0 ") + s.value("shot", std::string("custom"));
+                if (lastState != state) std::cout << (lastState = state) << std::endl;
+            }
+            firstFrame = false;
+            tracing = rs.pathtrace;
             wgpuTextureViewRelease(backView);
             wgpuTextureRelease(surfTex.texture);
         }
