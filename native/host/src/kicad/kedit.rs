@@ -1742,7 +1742,7 @@ pub fn full_type(ty: &str) -> String {
 
 // ---- the driver ------------------------------------------------------------------------------------------------------------
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Refills {
     all: bool,
     zones: Vec<Value>,
@@ -1753,8 +1753,12 @@ impl Refills {
         self.all |= staged.all;
         if self.all {
             self.zones.clear();
+        } else if self.zones.is_empty() {
+            self.zones = staged.zones;
         } else {
-            self.zones.extend(staged.zones);
+            for id in staged.zones {
+                if !self.zones.contains(&id) { self.zones.push(id); }
+            }
         }
     }
 }
@@ -1987,15 +1991,24 @@ impl Run<'_> {
     /// handler also regenerates teardrops and generators within that request.
     async fn refill_zones(&mut self, ids: Vec<Value>) -> Result<(), String> {
         self.c.call(&format!("{B}RefillZones"), json!({"board": self.doc, "zones": ids})).await?;
-        self.cache.clear();
-        // Don't repeat a completed fill at save with potentially obsolete IDs.
-        if ids.is_empty() {
-            self.refill.all = false;
-            self.refill.zones.clear();
-        } else if !self.refill.zones.is_empty() {
-            self.refill.zones.retain(|id| !ids.contains(id));
-        }
+        self.refilled(&ids);
         Ok(())
+    }
+    /// Consume only the work this fill covered. A raw fill can run during a
+    /// commit and see in-place edits (e.g. a moved footprint). Those zones
+    /// must be refreshed even if the item commit is subsequently dropped.
+    fn refilled(&mut self, ids: &[Value]) {
+        self.cache.clear();
+        if ids.is_empty() {
+            self.refill = self.staged_refill.clone();
+        } else if !self.refill.all {
+            self.refill.zones.retain(|id| !ids.contains(id));
+            for id in ids {
+                if self.staged_refill.all || self.staged_refill.zones.contains(id) {
+                    self.refill.zones.push(id.clone());
+                }
+            }
+        }
     }
     /// The raw items a selector picks, each with its sheet.
     async fn pick(&mut self, sel: &Value) -> Result<Vec<(Value, Value)>, String> {
@@ -3375,7 +3388,11 @@ impl Run<'_> {
                     "EndCommit" if reply.is_err() => self.commit_unconfirmed = true,
                     "RefillZones" => {
                         self.refill_failed = reply.is_err();
-                        self.cache.clear();
+                        if reply.is_ok() {
+                            // The protobuf repeated field defaults to an empty list (all zones).
+                            let ids = op["ipc"]["message"]["zones"].as_array().map(Vec::as_slice).unwrap_or_default();
+                            self.refilled(ids);
+                        }
                     }
                     _ => {}
                 }
@@ -4814,6 +4831,67 @@ mod tests {
         assert!(e.message.contains("op 3 (set)") && e.message.contains("R9") && e.message.contains("AS_BAD_REQUEST"), "{e:?}");
         assert_eq!(names(&f).last().unwrap(), "RefillZones");
         assert!(sent(&f, "SaveDocument").is_null());
+    }
+
+    #[test] fn raw_refill_satisfies_pending_netclass_fill_before_route_and_save() {
+        for route in [false, true] {
+            for message in [json!({"board":"$doc","zones":[]}), json!({"board":"$doc"})] {
+                let mut f = fake(None);
+                f.board_rules = true;
+                let mut ops = vec![
+                    json!({"netclass":{"name":"Power","clearance":0.25}}),
+                    json!({"ipc":{"type":"RefillZones","message":message}}),
+                ];
+                // Build the routing model without scheduling another fill for new copper.
+                if route { ops.push(json!({"route":"GND","budget":0})); }
+                let out = go(&f, json!({"ops":ops})).unwrap();
+                let calls = names(&f);
+                assert_eq!(calls.iter().filter(|s| *s == "RefillZones").count(), 1, "{calls:?}");
+                assert_eq!(calls.iter().any(|s| s == "GetBoardEnabledLayers"), route);
+                assert_eq!(out["saved"], "/p/b.kicad_pcb");
+            }
+        }
+    }
+
+    #[test] fn raw_refill_consumes_only_the_committed_zones_it_covers() {
+        let netclass = json!({"netclass":{"name":"Power","clearance":0.25}});
+        let edit = json!({"set":{"kind":"zone","name":"*"},"clearance":0.3});
+        let a = json!([{"value":"a"}]);
+        let b = json!([{"value":"b"}]);
+        for (change, settle, ids, expected) in [
+            (edit.clone(), true, a.clone(), json!([a,b])),
+            (edit.clone(), true, json!([]), json!([[]])),
+            (netclass, false, a.clone(), json!([a,[]])),
+            // A raw fill cannot cover item changes yet to be committed.
+            (edit, false, json!([]), json!([[],[{"value":"a"},{"value":"b"}]])),
+        ] {
+            let mut f = fake(None);
+            f.zones = Some(json!({"items":[{"id":{"value":"a"},"type":"ZT_COPPER","name":"A"},
+                {"id":{"value":"b"},"type":"ZT_COPPER","name":"B"}]}));
+            let mut ops = vec![change];
+            if settle { ops.push(json!({"find":"zone"})); }
+            ops.push(json!({"ipc":{"type":"kiapi.board.commands.RefillZones","message":{"board":"$doc","zones":ids}}}));
+            go(&f, json!({"ops":ops})).unwrap();
+            let fills: Vec<_> = f.log.lock().unwrap().iter().filter(|(t, _)| t == "RefillZones").map(|(_, m)| m["zones"].clone()).collect();
+            assert_eq!(json!(fills), expected, "{ops:?}");
+        }
+    }
+
+    #[test] fn raw_refill_during_a_move_is_refreshed_after_rollback() {
+        for zones in [json!([]), json!([{"value":"z1"}])] {
+            let f = fake(None);
+            let error = go(&f, json!({"ops":[
+                {"add":{"text":{"at":[1,2],"text":"A","layer":"F.SilkS"}}}, {"find":"footprint"},
+                {"move":"R1","by":[1,0]}, {"ipc":{"type":"RefillZones","message":{"board":"$doc","zones":zones}}},
+                {"set":"R9","value":"1k"}
+            ]})).unwrap_err();
+            assert!(error.contains("R9"), "{error}");
+            let calls = f.log.lock().unwrap();
+            let drop = calls.iter().position(|(t, m)| t == "EndCommit" && m["action"] == "CMA_DROP").unwrap();
+            assert_eq!(calls[drop + 1].0, "RefillZones");
+            assert_eq!(calls[drop + 1].1["zones"], zones);
+            assert_eq!(calls[drop + 2].0, "SaveDocument");
+        }
     }
 
     #[test] fn split_recovery_never_retries_a_failed_raw_refill() {
