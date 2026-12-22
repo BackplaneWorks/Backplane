@@ -38,9 +38,11 @@ ends, so a `find` after a change ends the commit so far (its rows are the docume
 picks again: a move after a swap). A later failure keeps the committed changes. Unless `save: false`,
 recovery runs pending zone refills before saving. If a refill fails, recovery leaves the edits open
 in KiCad and reports `committed_saved: false`. Refill and save without replaying the committed edits.
-Live stackup writes apply outside the item commit. If KiCad cannot confirm the layer change or
-physical stackup, recovery skips saving, sets `replay_unsafe: true` and omits `dropped_ops`.
-Check the enabled layers and physical stackup in the open board before saving or retrying.
+An unchanged stackup schedules no refill or save. Live stackup writes apply outside the item
+commit. If KiCad cannot confirm a commit, rollback, layer change or physical stackup, recovery
+skips saving, sets `replay_unsafe: true` and omits `dropped_ops`. This also covers a batch that
+fails between raw `SetBoardEnabledLayers` and `UpdateBoardStackup` commands. Inspect the open
+document, including the enabled layers and physical stackup after a resize, before saving or retrying.
 The error JSON includes structured resumable fields
 (`committed_through`, `failed_op`, `committed_saved`, `dropped_ops` excluding already-applied non-transactional ops and
 already-committed new sheets, `dropped_op_indices`, `partial_results`). When `place_footprint` carries post-placement

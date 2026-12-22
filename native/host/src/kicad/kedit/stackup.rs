@@ -574,7 +574,7 @@ fn enabled_layers(response: &Value) -> Result<(usize, Vec<String>), String> {
 /// KiCad validates the stackup against its design settings. SetBoardEnabledLayers updates
 /// the copper count there, and UpdateBoardStackup derives board thickness from the rows.
 /// Replacing unrelated minimum constraints with SetBoardDesignRules would lose project rules.
-async fn enable_copper(c: &dyn Call, doc: &Value, n: usize, stack: &Value, unconfirmed: &mut bool) -> Result<bool, String> {
+async fn enable_copper(c: &dyn Call, doc: &Value, n: usize, stack: &Value, write_started: &mut bool) -> Result<bool, String> {
     let get = format!("{B}GetBoardEnabledLayers");
     let (old, mut other) = enabled_layers(&c.call(&get, json!({"board": doc})).await?)?;
     if old == n { return Ok(false) }
@@ -596,9 +596,9 @@ async fn enable_copper(c: &dyn Call, doc: &Value, n: usize, stack: &Value, uncon
         }
     }
     let msg = json!({"board": doc, "copper_layer_count": n, "layers": other});
-    *unconfirmed = true;
+    *write_started = true;
     if let Err(e) = c.call(&format!("{B}SetBoardEnabledLayers"), msg).await {
-        if unhandled(&e) { *unconfirmed = false; return Err(NEEDS_FILE.into()) }
+        if unhandled(&e) { *write_started = false; return Err(NEEDS_FILE.into()) }
         return Err(format!("could not confirm enabled layers in KiCad: {e}"))
     }
     let response = c.call(&get, json!({"board": doc})).await
@@ -610,10 +610,10 @@ async fn enable_copper(c: &dyn Call, doc: &Value, n: usize, stack: &Value, uncon
     Ok(true)
 }
 
-/// Live writes bypass item commits. From the first setter until verification, even a
-/// lost IPC reply can mean the open board changed. Only an unsupported first setter
-/// can safely fall back to the file without verification.
-pub(super) async fn run(c: &dyn Call, doc: &Value, arg: &Value, unconfirmed: &mut bool) -> Result<Value, String> {
+/// `write_started` distinguishes reads and no-ops from a verified write (Ok)
+/// or a potentially partial one (Err). An unsupported first setter did no work.
+pub(super) async fn run(c: &dyn Call, doc: &Value, arg: &Value, write_started: &mut bool) -> Result<Value, String> {
+    *write_started = false;
     match ask(arg)? {
         Ask::Presets => Ok(presets_json()),
         Ask::Get => Ok(json!({"stackup": Stackup::from_ipc(&c.call(&format!("{B}GetBoardStackup"), json!({"board": doc})).await?)?.to_json()})),
@@ -629,14 +629,14 @@ pub(super) async fn run(c: &dyn Call, doc: &Value, arg: &Value, unconfirmed: &mu
                 if current["stackup"].get("copper_layer_count").is_none() && current.get("copper_layer_count").is_none() && !live_capable(&c.caps()) {
                     return Err(NEEDS_FILE.into())
                 }
-                enable_copper(c, doc, n, &stack, unconfirmed).await?
+                enable_copper(c, doc, n, &stack, write_started).await?
             } else { false };
             if !resize && want == before { return Ok(json!({"stackup": before.to_json(), "changed": [], "note": "the stackup already has these values"})) }
-            *unconfirmed = true;
+            *write_started = true;
             let resp = match c.call(&format!("{B}UpdateBoardStackup"), json!({"board": doc, "stackup": stack})).await {
                 Ok(v) => v,
                 Err(e) if resize => return Err(format!("KiCad enabled {n} copper layers in the open board but the physical stackup update was not confirmed: {e}")),
-                Err(e) if unhandled(&e) => { *unconfirmed = false; return Err(NEEDS_FILE.into()) }
+                Err(e) if unhandled(&e) => { *write_started = false; return Err(NEEDS_FILE.into()) }
                 Err(e) => return Err(e),
             };
             // Read the actual board after a layer change, even when the update echoed the requested build.
@@ -645,7 +645,6 @@ pub(super) async fn run(c: &dyn Call, doc: &Value, arg: &Value, unconfirmed: &mu
                 _ => Stackup::from_ipc(&c.call(&format!("{B}GetBoardStackup"), json!({"board": doc})).await?)?,
             };
             if after.copper.len() != n { return Err(format!("requested {n} copper layers, but the open board's stackup has {}", after.copper.len())) }
-            *unconfirmed = false;
             let mut out = changed(&before, &after, arg);
             if after.to_json() != want.to_json() { out["differs"] = json!("KiCad kept some values differently from what was asked: `stackup` is what the board has now") }
             Ok(out)
