@@ -9,6 +9,17 @@ Capture a schematic as a **plan**: JSON that describes each functional block in 
 
 Everything below is a `kicad_edit {path, ops}` call on the root `.kicad_sch` (`path`); to draw a sub-sheet, `path` is that sheet's file (`plan_apply` then draws and clears that sheet only). The read-only ops (`pins`, `plan_check`, `audit`, `nets`, `render`) and `localsym` go in a call of their own; they never open the document in KiCad. Never write `.kicad_sch` / `.kicad_pro` / `.kicad_sym` text yourself. The full op reference is in `docs/kicad-edit.md` ("Schematic capture") and `harness_guide("kicad")`.
 
+## Wiring rules
+
+**Never use global labels (`global_label`) on any sheet, including between blocks or for power.**
+
+- Wire nearby pins, passives, pull-ups, pull-downs and decoupling directly. Use conventional local labels (`label`) for individual signals that span a sheet. Matching names connect across blocks on that sheet.
+- Use buses (`bus` with `bus_entry` breakouts) for SPI, I2C, UART, GPIO banks, address and data lines, and multi-channel groups. Label each member wire locally.
+- Route signals between hierarchical sheets through parent `sheet` pins and matching child `hierarchical_label` items. Use hierarchical buses for groups.
+- Give every rail a KiCad power symbol through `power` (for example `power:GND`, `power:+3V3`, `power:+5V`, `power:VDD` or `power:VBUS`). Never name rails with text labels.
+
+A plan describes one sheet. Buses and sheet interfaces require separate KiCad edits. Keep those edits reproducible and reapply them after each redraw, then audit and compare the netlist from the root.
+
 ## The loop
 
 1. **Write the expected netlist first**: one net per line, `NAME: REF.PIN REF.PIN ...`, `-:` for a net that needs no name, `#` comments (as a string, a file path, or `{NAME: [pins]}`). If the brief lists the connections, copy them exactly. Every later check compares against it (`expect`).
@@ -17,11 +28,11 @@ Everything below is a `kicad_edit {path, ops}` call on the root `.kicad_sch` (`p
 4. **Write the plan one block at a time**, each block in its own coordinates (main part at `[0, 0]`). After each block: `{plan_check: {plan, expect, partial: true}}` and fix what it says. `partial` compares only the parts drawn so far.
 5. **Final check**: `{plan_check: {plan, expect}}` must answer `clean: true` (`PLAN CLEAN`). Then work through the advice (`text_tight`, `wire_cross`, `wire_detour`, `wire_long`): it does not block drawing, but each is something a reviewer would mark. Fix every `text_tight` and every other one a small move cures. `layout: true` adds each block's size, `nets: true` the plan's netlist.
 6. **Draw**: `{plan_apply: {plan, expect}}` in one call (with `create: true` for a new file: the plan's paper and title block become the file's). It is refused, with the findings and nothing changed, while the plan has any. On an existing sheet it first clears the old drawing (`clear: false` keeps it).
-7. **Verify the saved file**: `{audit: {}}` must answer `AUDIT CLEAN` (sheet geometry plus KiCad's ERC at 0 errors, 0 warnings) and `{nets: {expect}}` must answer `NETLIST MATCHES`.
+7. **Verify the saved file**. Replace every `global_label` on every sheet using the wiring rules above, even if ERC passes. Then `{audit: {}}` must answer `AUDIT CLEAN` (sheet geometry plus KiCad's ERC at 0 errors, 0 warnings) and `{nets: {expect}}` must answer `NETLIST MATCHES`.
 8. **Look at it**: `{render: {}}` gives the full sheet and one zoomed PNG per block. Look at every picture ("Reviewing a drawing"). To fix something, fix the **plan** and `plan_apply` again (it redraws the sheet from scratch).
 9. **Report**: path, ERC result, netlist result, what you looked at, liberties taken.
 
-The plan is the source. Do not patch the drawn schematic with ad-hoc `move`/`add` ops: the next `plan_apply` undoes them. Keep the plan as a `.json` file beside the schematic and pass its path (`plan: "/abs/.../plan.json"`), so the next session can change and redraw it.
+Keep all items the plan supports in the plan. Avoid ad-hoc `move`/`add` patches because the next `plan_apply` undoes them. Keep the plan as a `.json` file beside the schematic and pass its path (`plan: "/abs/.../plan.json"`), so the next session can change and redraw it.
 
 ## The plan
 
@@ -55,7 +66,7 @@ Coordinates are **whole units; 1 unit = 1.27 mm (50 mil)**; x grows right, y gro
 - **parts**: `ref`, `lib`, `value`, `at`, `fp` (footprint), `mpn`; optional `rot` (0/90/180/270, counter-clockwise), `mirror`, `unit` (multi-unit symbols: one entry per unit, same `ref`), `fields`, `text` (`right`, `left`, `above`, `below`, `split`: where the reference and value go; set it only where `plan_check` reports a text collision).
 - **wires**: each is a path of points; a point is `"REF.PIN"` or `[x, y]`. Two points not in line get a square corner. Junction dots are added for you. A wire ends **at** a pin, never runs over one. Draw each stretch once. Wires stay inside their block.
 - **power**: a power symbol on a pin (`pin`) or at a point on a wire (`at`). Ground and negative rails point down, everything else up; a side pin gets a short L-shaped stub (`stub`, `drop`). A top pin cannot take a ground symbol directly: wire it sideways and put the symbol `at` that point. Any net name works and becomes the net's name.
-- **labels**: on a pin or at a point (`dir`: `left`/`right`/`top`/`bottom`, needed only with `at`). **Blocks connect only through labels and power symbols**: a net that appears in two blocks is drawn as global labels automatically.
+- **labels**: on a pin or at a point (`dir`: `left`/`right`/`top`/`bottom`, needed only with `at`). These are always local, including across blocks. Use `power` for rails.
 - **nc**: pins intentionally unused. Every pin must be wired, powered, labelled or listed here.
 - **flags**: `PWR_FLAG` positions; `plan_check` says exactly which nets need one (`needs_pwr_flag`). Add none it does not ask for.
 - **netclasses**: wire and label colour by net name (`*` wildcard); a colour legend is drawn for you.

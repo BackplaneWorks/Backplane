@@ -25,7 +25,7 @@ The plan is given inline as `{plan_check: {plan: {...}}}` / `{plan_apply: {plan:
 
 - A block's coordinates are its own: any origin, negative numbers allowed. Put the main part at `[0, 0]` and place the rest relative to it.
 - The box is computed: content plus 4 units of margin (7 on top for the title). Blocks of one row get the same height; rows are widened a little so their right edges line up. You never give a box. A block above the title block (bottom right, 89 x 30 units) ends above it.
-- A point is `"REF.PIN"` (pin number, as answered by `{pins}`) or `[x, y]`. References are those of the block's own parts: blocks connect through labels and power symbols, never wires.
+- A point is `"REF.PIN"` (pin number, as answered by `{pins}`) or `[x, y]`. References are those of the block's own parts: plan blocks connect through matching local labels and power symbols.
 - Findings from `plan_check` give positions in the block's own coordinates: `@ [12, -6] in "MCU"`.
 - `{plan_check: {plan, layout: true}}` answers the rows used and each block's size. A row that is much taller than its neighbours, or a block much wider than its content needs, is a sign to move blocks between rows: copy the answered `rows`, rearrange, check again.
 
@@ -97,9 +97,11 @@ Short form when nothing else is needed: `"power": {"C1.2": "GND", "C1.1": "+3V3"
 Short form: `"labels": {"U1.1": "UART_TX", "U1.2": "UART_RX"}`.
 
 - A label's text runs away from the part for `0.9 x characters` units. `plan_check` reports text that hits anything.
-- A net whose labels sit in two or more blocks is drawn with global labels (a box around the name, 2 units longer); one that stays inside a block with plain labels. `"global": true/false` on an entry overrides, but keep all labels of one net the same kind: a plain and a global label of the same name are two different nets.
-- Use each net name at least twice (a label that appears once connects nothing and is reported), except where the name only documents a directly wired net.
-- Do not label a net that already has a power symbol with a different name: that shorts two names.
+- **Never use global labels (`global_label`) on any sheet.** Plans reject `"global": true`. Use direct wires for nearby connections, including passives, pull-ups, pull-downs and decoupling. Plan labels are conventional local net labels (`label`). Matching names on the same sheet connect even in different blocks.
+- Use each signal name at both ends unless it only documents a directly wired net.
+- Use `power` entries for rails such as GND, +3V3, +5V, VDD and VBUS. Never use local or global text labels for rails.
+- Group related signals (SPI, I2C, UART, GPIO banks, data, address and multi-channel groups) into buses with `bus_entry` breakouts and local labels on member wires. Between sheets, wire the parent `sheet` pins and use matching `hierarchical_label` items in the child, including hierarchical buses for groups.
+- Buses and sheet interfaces are separate KiCad edits outside the plan format. Restore them after a redraw and check the full hierarchy with `audit` and `nets`.
 
 ## flags
 
@@ -245,6 +247,8 @@ Same for a row of ground pins at the bottom: `["U4.23", [90, 164], [92, 164], "U
 | `pin_conflict` | the net is wrong, or the symbol's pin type does not fit this use: SKILL.md, "ERC items you cannot draw away" (`localsym`) |
 | `stub_joins` | an automatic stub (power symbol or label on a pin) ends on another wire or pin: change its `stub` (or `drop`), or move the neighbour |
 | `wire_end_free` | a wire ends on nothing: finish it on a pin, wire, label, power symbol or flag |
+| `global_label` | replace each occurrence with local labels, buses, hierarchical connections or power symbols, then verify connectivity |
+| `name_mix` | a local signal shares a power symbol’s name. Use `power` throughout the rail or rename the distinct signal |
 | `label_once` | the far end is not labelled yet (fine with `partial: true`), or a typo |
 | `no_room` | the blocks do not fit the paper. The message lists every block's size and, when your own `rows` are the cause, an arrangement that does fit. Otherwise tighten the widest and tallest blocks, or reorder `rows` |
 | `odd_character` | a character outside plain ASCII in a title, label or note |

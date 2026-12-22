@@ -88,14 +88,34 @@ fn kinds(l: &Libs, data: &Value, expect: Option<&[(String, Vec<String>)]>) -> (V
     assert_eq!((ss::side_of((1, 0), 0, ""), ss::side_of((1, 0), 90, ""), ss::side_of((1, 0), 180, ""), ss::side_of((0, -1), 0, "")), ("left", "bottom", "right", "top"));
 }
 
-#[test] fn a_good_plan_is_clean_and_blocks_join_through_global_labels() {
+#[test] fn a_good_plan_is_clean_and_blocks_join_through_local_labels() {
     let d = libdir(); let l = libs(&d);
     let data = plan(vec![reg_block(true, None), hdr_block()], json!({"netclasses": [{"name": "Power", "color": "red", "nets": ["+3V3", "+5V"]}], "notes": ["1. A note."]}));
     let (k, nets) = kinds(&l, &data, None);
     assert_eq!(k, Vec::<String>::new());
     assert_eq!(nets["MODE_SEL"], vec!["J1.1", "U1.4"]);
     let p = Plan::new(&data, &l, false);
-    assert!(p.m.labels.iter().filter(|x| x.text == "MODE_SEL").all(|x| x.kind == "global_label"), "a net in two blocks is drawn with global labels");
+    assert_eq!(p.m.labels.iter().filter(|x| x.text == "MODE_SEL").map(|x| x.kind).collect::<Vec<_>>(), ["label", "label"]);
+}
+
+#[test] fn a_plan_cannot_request_global_labels_even_with_force() {
+    let d = libdir(); let l = libs(&d);
+    let mut data = plan(vec![reg_block(true, None), hdr_block()], json!({}));
+    data["blocks"][0]["labels"][0]["global"] = json!(false);
+    assert!(kinds(&l, &data, None).0.is_empty());
+    data["blocks"][1]["labels"]["J1.1"] = json!({"net": "MODE_SEL", "global": true});
+    let e = st::plan_apply(&l, &json!({"plan": data, "force": true}), None).unwrap_err();
+    assert!(e["error"].as_str().unwrap().contains("global labels are forbidden"), "{e}");
+}
+
+#[test] fn a_local_label_cannot_stand_in_for_a_power_symbol_in_another_block() {
+    let d = libdir(); let l = libs(&d);
+    let mut data = plan(vec![reg_block(true, None), hdr_block()], json!({}));
+    data["blocks"][1]["labels"]["J1.1"] = json!("+3V3");
+    let (k, nets) = kinds(&l, &data, None);
+    assert!(k.iter().any(|x| x == "name_mix"), "{k:?}");
+    assert!(nets.is_empty(), "do not report a spurious connection to the rail");
+    assert!(st::plan_apply(&l, &json!({"plan": data}), None).is_err());
 }
 
 #[test] fn a_pin_type_that_fights_the_rail_is_named_before_kicad() {
@@ -179,7 +199,8 @@ fn kinds(l: &Libs, data: &Value, expect: Option<&[(String, Vec<String>)]>) -> (V
     assert!(date.len() == 10 && date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-', "{date}");
     assert_eq!((a["create"]["paper"].clone(), a["create"]["title"].clone()), (json!("A4"), json!("t")));
     let text = a["ops"].to_string();
-    for want in ["\"type\":\"global\"", "DESIGN NOTES", "NET COLOURS", "SetNetClasses", "\"no_connect\"", "\"fit\":false", "#PWR001", "#FLG001", "\"MPN\":\"REG-1\""] { assert!(text.contains(want), "{want} in {text}") }
+    assert!(!text.contains("\"type\":\"global\""));
+    for want in ["\"type\":\"local\"", "DESIGN NOTES", "NET COLOURS", "SetNetClasses", "\"no_connect\"", "\"fit\":false", "#PWR001", "#FLG001", "\"MPN\":\"REG-1\""] { assert!(text.contains(want), "{want} in {text}") }
     assert!(a["ops"].as_array().unwrap().iter().all(|o| o.get("plan_apply").is_none() && o.get("delete").is_none() && o.get("page_settings").is_none()));
     // every op is one kicad_edit already knows
     for o in a["ops"].as_array().unwrap() { assert!(["add", "set", "ipc"].iter().any(|k| o.get(*k).is_some()), "{o}") }
@@ -305,6 +326,21 @@ fn saved(d: &std::path::Path, body: &str) -> String {
     let p = d.join("s.kicad_sch");
     std::fs::write(&p, format!("(kicad_sch (version 20250114) (generator \"eeschema\") (paper \"A4\") (lib_symbols {lr}) {body})")).unwrap();
     p.to_string_lossy().into_owned()
+}
+
+#[test] fn audit_reads_legacy_labels_and_flags_each_global_even_when_paired() {
+    let d = libdir();
+    let p = saved(&d, &format!(r#"
+        (label "LOCAL" (at 50.8 50.8 0) {FONT})
+        (hierarchical_label "IN" (at 50.8 63.5 0) (shape input) {FONT})
+        (global_label "CLK" (at 50.8 76.2 0) (shape input) {FONT})
+        (global_label "CLK" (at 50.8 88.9 0) (shape output) {FONT})"#));
+    let v = au::audit_answer(&p, None, 0);
+    assert_eq!(v["stats"]["labels"], 4);
+    assert_eq!(v["clean"], false);
+    assert_eq!(v["counts"], json!({"global_label": 2}), "{v}");
+    assert_eq!(v["findings"][0]["fix"], au::GLOBAL_LABEL_FIX);
+    assert_eq!(au::erc_fix("single_global_label"), au::GLOBAL_LABEL_FIX);
 }
 
 #[test] fn audit_reads_a_saved_sheet() {

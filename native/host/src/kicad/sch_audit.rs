@@ -8,6 +8,7 @@ use super::sexpr::{self, Sx};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
+pub(super) const GLOBAL_LABEL_FIX: &str = "Replace global labels with local labels on one sheet, buses for groups, hierarchical sheet pins and matching labels between sheets, or power symbols for rails.";
 pub const GRID: f64 = 1.27;
 /// Average glyph advance of KiCad's stroke font as a fraction of the text size, and a line's height.
 pub const CHAR_W: f64 = 0.9;
@@ -348,7 +349,7 @@ pub fn audit(m: &Model, out: &mut Vec<Finding>) {
                 if let Some(r) = big.iter().find(|r| t.bx.hits(r, 0.2) && !t.bx.inside(&r.grow(0.3))) { add("block_edge", format!("{} at {} crosses the edge of block {r}", t.name, pt(t.at)), Some(t.at), "shorten the stub, move the text, or grow the block") }
             }
             for w in &m.wires {
-                if let Some(r) = big.iter().find(|r| r.has(w.a, 0.0) != r.has(w.b, 0.0)) { add("block_edge", format!("wire {} -> {} crosses the edge of block {r}", pt(w.a), pt(w.b)), Some(w.a), "connect blocks with labels or power symbols, not wires across block borders") }
+                if let Some(r) = big.iter().find(|r| r.has(w.a, 0.0) != r.has(w.b, 0.0)) { add("block_edge", format!("wire {} -> {} crosses the edge of block {r}", pt(w.a), pt(w.b)), Some(w.a), "connect blocks with local labels, buses or power symbols across block borders") }
             }
         }
     }
@@ -360,7 +361,10 @@ pub fn audit(m: &Model, out: &mut Vec<Finding>) {
     for x in &m.symbols { if x.full.hits(&tb, 0.0) { add("out_of_bounds", format!("{} at {} lies over the title block (bottom right {tb})", who(x), pt(x.at)), Some(x.at), "") } }
     for r in &big { if r.hits(&tb, 0.5) { add("out_of_bounds", format!("block rectangle {r} lies over the title block (bottom right {tb})"), Some((r.x0, r.y0)), "") } }
     // hygiene
-    for l in &m.labels { if (l.size - 1.27).abs() > 0.01 { add("label_size", format!("label {} at {} has text size {} (use 1.27)", l.text, pt(l.at), l.size), Some(l.at), "") } }
+    for l in &m.labels {
+        if l.kind == "global_label" { add("global_label", format!("global label {} at {}", l.text, pt(l.at)), Some(l.at), GLOBAL_LABEL_FIX) }
+        if (l.size - 1.27).abs() > 0.01 { add("label_size", format!("label {} at {} has text size {} (use 1.27)", l.text, pt(l.at), l.size), Some(l.at), "") }
+    }
     for x in &parts {
         if x.on_board && x.props.get("Footprint").map_or(true, |f| f.is_empty()) && !x.lib.starts_with("power:") { add("no_footprint", format!("{} ({}) has no Footprint", x.refd, x.value), Some(x.at), "{set: [ref], footprint: \"Lib:Name\"}") }
         if x.refd.ends_with('?') { add("unannotated", format!("{} at {} has reference {}", x.lib, pt(x.at), x.refd), Some(x.at), "") }
@@ -388,7 +392,7 @@ pub fn erc_fix(ty: &str) -> &'static str {
         "multiple_net_names" => "two different labels/power symbols are on one net: remove one or separate the nets",
         "pin_to_pin" => "two pin types KiCad does not allow on one net: check the net against the circuit; if it is right, copy the symbol with the pin typed for this use ({localsym: ...})",
         "similar_labels" => "labels differ only in case: make them identical",
-        "single_global_label" => "a global label appears once: use the same text at the other end or use a local label",
+        "single_global_label" | "global_label_dangling" => GLOBAL_LABEL_FIX,
         "isolated_pin_label" => "a label is attached to one pin only: the other end is missing",
         "no_connect_connected" => "a no-connect marker sits on a connected pin: remove it",
         "no_connect_dangling" => "a no-connect marker touches no pin: delete it",
