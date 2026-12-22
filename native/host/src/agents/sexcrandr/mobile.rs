@@ -55,6 +55,35 @@ fn options(p: &Value, hdris: &[&str]) -> Result<Value> {
     Ok(args)
 }
 
+/// The plot actor has no subscription for a PNG or a native Studio surface.
+/// Check only while a client is showing one, without exporting a legacy mesh.
+pub(super) async fn check_revision(
+    home: &Path,
+    root: &Path,
+    requested: Option<&str>,
+    expected: &str,
+) -> Result<Value> {
+    let read = || -> Result<Option<String>> {
+        let Ok(pcb) = resolve_pcb(root, requested) else {
+            return Ok(None);
+        };
+        Ok(Some(runtime::scene_revision(home, &pcb)?))
+    };
+    let first = read()?;
+    if first.as_deref().unwrap_or_default() != expected {
+        // Require a quiet interval before starting a costly export or
+        // reporting a deletion. Resolve the path again after a rename.
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        if read()? == first {
+            return Ok(match first {
+                Some(revision) => json!({"phase":"changed","revision":revision}),
+                None => json!({"phase":"board"}),
+            });
+        }
+    }
+    Ok(json!({"phase":"current"}))
+}
+
 pub(crate) async fn call(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Value> {
     let home = &hub.cfg.home;
     let thread = p["thread"].as_str().context("Missing thread")?;
@@ -80,6 +109,13 @@ pub(crate) async fn call(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Value
         }
         let status = job.state.lock().unwrap().clone();
         return Ok(status);
+    }
+    if action == "revision" {
+        let root = crate::files::root_of(hub, thread)
+            .await
+            .context("Missing project")?;
+        let expected = p["revision"].as_str().context("Missing revision")?;
+        return check_revision(home, &root, p["pcb"].as_str(), expected).await;
     }
     ensure!(matches!(action, "status" | "start"), "Unknown action");
     let Some(inst) = runtime::probe(home).filter(|i| i.is_wgpu && i.prep_cli.is_some()) else {
@@ -144,7 +180,7 @@ pub(crate) async fn call(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Value
         drop(hub);
         if let Some(result) = result {
             let state = match result {
-                Ok(_) => {
+                Ok(meta) => {
                     let file = path.clone();
                     let home = job.home.clone();
                     let registered = tokio::task::spawn_blocking(move || {
@@ -154,7 +190,9 @@ pub(crate) async fn call(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Value
                     .ok()
                     .flatten();
                     match registered {
-                        Some((sha, _)) => json!({"phase":"done","blob":format!("/blob/{sha}")}),
+                        Some((sha, _)) => {
+                            json!({"phase":"done","blob":format!("/blob/{sha}"),"revision":meta["revision"]})
+                        }
                         None => json!({"phase":"failed"}),
                     }
                 }
@@ -178,6 +216,43 @@ pub(crate) async fn call(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn revision_follows_atomic_saves_bursts_delete_and_recreate() {
+        let root = crate::plat::tmp::dir("studio-watch");
+        let board = root.join("live.kicad_pcb");
+        let staged = root.join("incoming");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/files/fixtures/plot");
+        let save = |name: &str| {
+            fs::copy(fixture.join(name), &staged).unwrap();
+            fs::rename(&staged, &board).unwrap();
+        };
+        save("ecc83-pp.kicad_pcb");
+        let expected = runtime::scene_revision(&root, &board).unwrap();
+        let check = || check_revision(&root, &root, board.to_str(), &expected);
+        assert_eq!(check().await.unwrap()["phase"], "current");
+        save("microwave.kicad_pcb");
+        let (during, ()) = tokio::join!(check(), async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            save("ecc83-pp.kicad_pcb");
+        });
+        assert_eq!(during.unwrap()["phase"], "current");
+        let changed = check().await.unwrap();
+        assert_eq!(changed["phase"], "changed");
+        assert_eq!(
+            changed["revision"],
+            runtime::scene_revision(&root, &board).unwrap()
+        );
+        fs::remove_file(&board).unwrap();
+        assert_eq!(check().await.unwrap()["phase"], "board");
+        save("microwave.kicad_pcb");
+        assert_eq!(
+            check_revision(&root, &root, board.to_str(), "")
+                .await
+                .unwrap()["phase"],
+            "changed"
+        );
+    }
+
     #[test]
     fn options_only_accept_known_presets_and_bound_the_output() {
         let mut p = json!({"mode":"deferred","shot":"hero","pcb":"a.kicad_pcb","high":true,

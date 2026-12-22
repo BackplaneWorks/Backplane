@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 mock.module("virtual:i18n", () => ({ CATALOGS: { en: {}, es: {}, ja: {} } }));
-const { cameraOrder, captureProgress, studioBoard, viewerBoard } = await import("../src/viewers/sexcrandr");
+const { cameraOrder, captureProgress, studioBoard, viewerBoard, watchScene } = await import("../src/viewers/sexcrandr");
 
 test("the selected board wins, split ignores a schematic and STEP stays in Mech", () => {
   expect(studioBoard("boards/b.KICAD_PCB", "a.kicad_pcb")).toBe("boards/b.KICAD_PCB");
@@ -28,4 +28,22 @@ test("studio progress includes the first sample and handles uncounted stages", (
 test("studio orders supported views by solid shortcuts and retains extra shots", () => {
   expect(cameraOrder(["corner", "right", "hero", "top", "left", "front"]))
     .toEqual(["hero", "top", "front", "right", "left", "corner"]);
+});
+
+test("studio observes deletion and reloads once after a stable replacement", async () => {
+  const phases = ["current", "board", "changed"];
+  const events: string[] = [];
+  await watchScene(() => true, async () => ({phase: phases.shift() ?? "unavailable"}),
+    () => events.push("hide"), () => events.push("render"), async () => {});
+  expect(events).toEqual(["hide", "render"]);
+});
+
+test("a watch response after leaving Studio or starting another shot is discarded", async () => {
+  let active = true;
+  let reloads = 0;
+  await watchScene(() => active, async () => {
+    active = false;
+    return {phase: "changed"};
+  }, () => {}, () => reloads++, async () => {});
+  expect(reloads).toBe(0);
 });

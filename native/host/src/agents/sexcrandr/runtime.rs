@@ -246,6 +246,7 @@ pub fn parse_stage_line(line: &str) -> Option<(u32, u32, String)> {
 
 #[path = "scene_cache.rs"]
 mod scene_cache;
+pub(crate) use scene_cache::current as scene_revision;
 
 /// Run the cached scene synthesizer (`cli.py prepare`) and return its JSON manifest summary,
 /// streaming optional stage progress updates from stderr.
@@ -265,6 +266,37 @@ where
         on_stage(4, 5, "Loaded cached PCB scene...".into());
         return Ok(summary);
     }
+    // A save during export makes the helper discard its partial scene.
+    // Retry that race even on first open, before a client has a revision.
+    for attempt in 0..3 {
+        let before = scene_revision(home, pcb)?;
+        match prepare_once(home, prep_cli, pcb, kicad_cli, force, &mut on_stage).await {
+            Ok(summary) => {
+                let mut meta = key.remember(summary);
+                // Older helpers lack a model list. Also retain the pre-export
+                // revision if a save raced dependency validation.
+                if meta["revision"].is_null() {
+                    meta["revision"] = Value::String(before);
+                }
+                return Ok(meta);
+            }
+            Err(_) if attempt < 2 && scene_revision(home, pcb)? != before => {
+                tokio::time::sleep(Duration::from_millis(180)).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+async fn prepare_once(
+    home: &Path,
+    prep_cli: &Path,
+    pcb: &Path,
+    kicad_cli: &str,
+    force: bool,
+    on_stage: &mut (impl FnMut(u32, u32, String) + Send),
+) -> Result<Value> {
     let (py, prefix) = resolve_python(home).await?;
     let mut cmd = tokio_cmd(Kind::Shell, &py);
     cmd.args(&prefix)
@@ -325,8 +357,7 @@ where
         .rev()
         .find(|l| l.trim_start().starts_with('{'))
         .with_context(|| format!("SexyRendr scene prep emitted no JSON summary: {stdout}"))?;
-    let summary = serde_json::from_str(line).context("Invalid JSON from SexyRendr scene preparation")?;
-    Ok(key.remember(summary))
+    serde_json::from_str(line).context("Invalid JSON from SexyRendr scene preparation")
 }
 
 /// Apply the optional bottom-left Backplane watermark to a rendered PNG.

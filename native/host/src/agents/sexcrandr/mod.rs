@@ -9,7 +9,7 @@ pub(crate) mod mobile;
 use crate::{
     files::kicad::{canonical, ipc, project},
     hub::Hub,
-    proc::{std_cmd, tokio_cmd, Kind},
+    proc::{tokio_cmd, Kind},
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -231,7 +231,11 @@ fn validate(op: &str, args: &Value) -> Result<()> {
 }
 
 /// Spawn the native SexyRendr interactive window detached (matches `kicad/open.rs`).
-pub fn spawn_detached(
+fn spawn_detached(
+    hub: &Arc<Hub>,
+    root: &Path,
+    pcb: &Path,
+    revision: &str,
     inst: &runtime::Installation,
     scene_json: &Path,
     shot: &str,
@@ -241,7 +245,7 @@ pub fn spawn_detached(
     width: i64,
     height: i64,
 ) -> Result<u32> {
-    let mut cmd = std_cmd(Kind::Local, &inst.bin);
+    let mut cmd = tokio_cmd(Kind::Local, &inst.bin);
     cmd.env("SEXCRANDR_ASSETS_DIR", &inst.assets)
         .arg("--scene")
         .arg(scene_json)
@@ -262,17 +266,47 @@ pub fn spawn_detached(
     if let Some(parent) = scene_json.parent() {
         cmd.current_dir(parent);
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    crate::plat::proc::own_group(&mut cmd);
-    let mut child = cmd
-        .spawn()
+    if inst.is_wgpu {
+        cmd.env("BACKPLANE_STUDIO_LIVE", "1").stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    crate::plat::proc::own_group_tokio(&mut cmd);
+    let mut child = cmd.spawn()
         .with_context(|| format!("Could not start SexyRendr at {}", inst.bin.display()))?;
-    let pid = child.id();
+    let pid = child.id().context("Missing Studio PID")?;
     crate::plat::proc::adopt(pid, false);
-    std::thread::spawn(move || {
-        let _ = child.wait();
+    let hub = Arc::downgrade(hub);
+    let (root, pcb, inst, mut revision) = (root.to_owned(), pcb.to_owned(), inst.clone(), revision.to_owned());
+    tokio::spawn(async move {
+        // A detached Studio has no client polling on its behalf. Stop
+        // preparing immediately when the window exits. EOF leaves it usable
+        // if the hub exits first.
+        if let Some(mut pipe) = child.stdin.take() {
+            let follow = async {
+                use tokio::io::AsyncWriteExt;
+                loop {
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    let Some(hub) = hub.upgrade() else { break };
+                    let Ok(reply) = mobile::check_revision(&hub.cfg.home, &root, pcb.to_str(), &revision).await else { continue };
+                    if reply["phase"] == "board" {
+                        if pipe.write_all(b"0").await.is_err() { break }
+                        revision.clear();
+                    } else if reply["phase"] == "changed" {
+                        let Ok((path, meta)) = ensure_scene(&hub, &inst, &pcb, false, None).await else {
+                            revision = reply["revision"].as_str().unwrap_or_default().into();
+                            continue;
+                        };
+                        let Some(path) = path.to_str().filter(|s| !s.contains(['\n','\r']) && s.len() < 16000) else { break };
+                        if pipe.write_all(format!("load {path}\n1").as_bytes()).await.is_err() { break }
+                        revision = meta["revision"].as_str().unwrap_or_default().into();
+                    }
+                }
+            };
+            tokio::select! { _ = child.wait() => return, _ = follow => () }
+        }
+        let _ = child.wait().await;
     });
     Ok(pid)
 }
@@ -290,7 +324,7 @@ async fn ensure_scene(
     pcb: &Path,
     force: bool,
     capture: Option<&Capture<'_>>,
-) -> Result<(PathBuf, Option<Value>)> {
+) -> Result<(PathBuf, Value)> {
     let prep_cli = inst
         .prep_cli
         .as_deref()
@@ -312,7 +346,7 @@ async fn ensure_scene(
             .as_str()
             .ok_or_else(|| anyhow!("Missing scene_json from preparation"))?,
     );
-    Ok((sj, Some(meta)))
+    Ok((sj, meta))
 }
 
 async fn run(
@@ -355,7 +389,10 @@ async fn run(
         let width = args.get("width").and_then(Value::as_i64).unwrap_or(1600);
         let height = args.get("height").and_then(Value::as_i64).unwrap_or(1000);
         let mat = args.get("mat").and_then(Value::as_bool).unwrap_or(true);
-        let pid = spawn_detached(&inst, &scene_json, shot, studio, hdri, mat, width, height)?;
+        let pid = spawn_detached(
+            hub, project_dir, &pcb, prep_meta["revision"].as_str().unwrap_or_default(),
+            &inst, &scene_json, shot, studio, hdri, mat, width, height,
+        )?;
         return Ok(json!({
             "opened": pcb.display().to_string(),
             "scene": scene_json.display().to_string(),
@@ -507,8 +544,9 @@ async fn run(
             "watermark": watermark,
             "renderer": renderer_label,
             "elapsed_ms": elapsed_ms,
-            "board_size_mm": prep_meta.as_ref().and_then(|m| m.get("board_size_mm")).cloned(),
-            "layer_count": prep_meta.as_ref().and_then(|m| m.get("layer_count")).cloned(),
+            "revision": prep_meta["revision"],
+            "board_size_mm": prep_meta["board_size_mm"],
+            "layer_count": prep_meta["layer_count"],
         }));
     }
 
@@ -559,8 +597,8 @@ pub async fn open_viewer(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<Stri
     // A viewer key is supplied by the client. Only the thread decides the project root.
     let file = key.splitn(3, '|').nth(2).filter(|file| !file.is_empty());
     let root = crate::files::root_of(hub, thread).await;
-    let pcb = match root.context("No project folder for this thread")
-        .and_then(|root| resolve_pcb(&root, file))
+    let (root, pcb) = match root.context("No project folder for this thread")
+        .and_then(|root| resolve_pcb(&root, file).map(|pcb| (root, pcb)))
     {
         Ok(pcb) => pcb,
         Err(e) => {
@@ -589,7 +627,7 @@ pub async fn open_viewer(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<Stri
     .await;
 
     let result = async {
-        let scene_json = if let Some(prep_cli) = &inst.prep_cli {
+        let (scene_json, revision) = if let Some(prep_cli) = &inst.prep_cli {
             let rt = ipc::runtime(hub).await;
             let hub_for_cb = Arc::clone(hub);
             let board_for_cb = board_name.clone();
@@ -621,11 +659,11 @@ pub async fn open_viewer(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<Stri
             )
             .await
             .map_err(|e| format!("{e:#}"))?;
-            PathBuf::from(
+            (PathBuf::from(
                 meta["scene_json"]
                     .as_str()
                     .ok_or_else(|| "Missing scene_json from preparation".to_string())?,
-            )
+            ), meta["revision"].as_str().unwrap_or_default().to_owned())
         } else {
             return Err("SexyRendr scene preparation helper (`sexcrandr-py/cli.py`) not found beside hub".into());
         };
@@ -642,7 +680,7 @@ pub async fn open_viewer(hub: &Arc<Hub>, thread: &str, key: &str) -> Result<Stri
         )
         .await;
 
-        spawn_detached(&inst, &scene_json, "hero", "dark", "", true, 1600, 1000)
+        spawn_detached(hub, &root, &pcb, &revision, &inst, &scene_json, "hero", "dark", "", true, 1600, 1000)
             .map_err(|e| format!("{e:#}"))?;
         Ok::<String, String>(pcb.display().to_string())
     }

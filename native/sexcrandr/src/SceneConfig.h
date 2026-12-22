@@ -36,7 +36,7 @@ struct SceneManifest {
     std::filesystem::path topLayers, botLayers;
 
     std::filesystem::path sceneDir;
-    std::string boardName;
+    std::string boardName, boardFile;
     float boardSizeX_mm = 84.0f;
     float boardSizeZ_mm = 54.0f;
     float boardCenterX_mm = 42.0f;
@@ -99,7 +99,8 @@ inline SceneManifest manifestFromJson(const Json& doc, const std::filesystem::pa
     pair("board_center_mm", m.boardCenterX_mm, m.boardCenterZ_mm);
     pair("board_y_mm", m.boardYBot_mm, m.boardYTop_mm);
     if (doc.contains("pcb_file") && doc["pcb_file"].is_string()) {
-        m.boardName = std::filesystem::path(doc["pcb_file"].get<std::string>()).filename().string();
+        m.boardFile = doc["pcb_file"].get<std::string>();
+        m.boardName = std::filesystem::path(m.boardFile).filename().string();
     } else {
         m.boardName = sceneDir.filename().string();
     }

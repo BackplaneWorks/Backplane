@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Linux, Xvfb + i3. Run once per build on the same machine with the same PCB.
-# bash test/sexcrandr-launch.sh BUNDLE BOARD.kicad_pcb RESULTS_DIRECTORY
+# bash test/sexcrandr-launch.sh BUNDLE BOARD.kicad_pcb RESULTS_DIRECTORY [REPLACEMENT.kicad_pcb]
 # BUNDLE contains backplane-{hub,gpui,sexcrandr} and renderer assets.
 # Set BACKPLANE_GPUI_ASSETS, BACKPLANE_KICAD_CLI, BACKPLANE_SEXCRANDR_PYTHON
 # and BENCH_PYTHON (python-xlib, numpy, Pillow) to absolute paths.
@@ -9,6 +9,8 @@ bundle=$(realpath "${1:?bundle}")
 board=$(realpath "${2:?board}")
 mkdir -p "${3:?output}"
 out=$(realpath "$3")
+replacement=()
+if [[ -n ${4:-} ]]; then replacement=(--replace-with "$(realpath "$4")"); fi
 cd "$(dirname "$0")/.."
 . scripts/lib-bptmp.sh
 rig=$(mktemp -d)
@@ -22,7 +24,9 @@ trap cleanup EXIT
 unset DISPLAY WAYLAND_DISPLAY
 mkdir -p "$rig"/{home,proj,bin,user}
 cp "$board" "$rig/proj/board.kicad_pcb"
-cp "${board%.kicad_pcb}.kicad_pro" "$rig/proj/board.kicad_pro"
+if [[ -f ${board%.kicad_pcb}.kicad_pro ]]; then
+  cp "${board%.kicad_pcb}.kicad_pro" "$rig/proj/board.kicad_pro"
+fi
 export HOME="$rig/user" XDG_CACHE_HOME="$rig/user/cache" XDG_CONFIG_HOME="$rig/user/config"
 export XDG_DATA_HOME="$rig/user/data" BACKPLANE_LOCK_DIR="$rig" BACKPLANE_NO_UPDATE=1
 export BACKPLANE_AGENTS="$rig/bin" BACKPLANE_GPUI_LOCAL="$rig/local.json" BACKPLANE_GPUI_RECTS=1
@@ -58,5 +62,5 @@ LP_NUM_THREADS=8 "$bundle/backplane-gpui" --url "http://127.0.0.1:$port" --token
 gpui=$!
 pids+=("$gpui")
 sleep 5
-"${BENCH_PYTHON:-python3}" test/sexcrandr-launch.py "$out" "$DISPLAY" "$gpui" | tee "$out/times.log"
+"${BENCH_PYTHON:-python3}" test/sexcrandr-launch.py "$out" "$DISPLAY" "$gpui" --board "$rig/proj/board.kicad_pcb" "${replacement[@]}" | tee "$out/times.log"
 i3-msg -s "$rig/i3.sock" '[class="backplane"] kill'

@@ -8,6 +8,7 @@ interface Reply {
   total?: number;
   job?: string;
   blob?: string;
+  revision?: string;
 }
 
 // Resolve the requested board before choosing a renderer. Split may start
@@ -33,6 +34,26 @@ export function captureProgress(r: Reply): string {
 const views = ["hero", "top", "bottom", "front", "right", "back", "left"];
 export function cameraOrder(shots: string[]): string[] {
   return [...views.filter(v => shots.includes(v)), ...shots.filter(v => !views.includes(v))];
+}
+
+// One check at a time. A camera change or a closed pane invalidates an
+// outstanding response, even if the user switches back to the same camera.
+export async function watchScene(
+  current: () => boolean,
+  check: () => Promise<Reply>,
+  missing: () => void,
+  reload: (revision?: string) => void,
+  wait = () => new Promise<void>(resolve => setTimeout(resolve, 650)),
+) {
+  while (current()) {
+    await wait();
+    if (!current()) break;
+    let reply: Reply;
+    try { reply = await check(); } catch { continue; }
+    if (!current() || reply.phase === "unavailable") break;
+    if (reply.phase === "board") missing();
+    if (reply.phase === "changed") { reload(reply.revision); break; }
+  }
 }
 
 // Only an explicit capability miss selects the old mesh. A busy GPU or a broken
@@ -119,7 +140,8 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
     if (e.pointerId === drag) { x += e.movementX; y += e.movementY; paint(); }
   };
 
-  let dead = false, job = "", url = "";
+  let dead = false, job = "", url = "", generation = 0;
+  let revision: string | undefined;
   const download = new AbortController();
   const request = (action: string, extra = {}) =>
     hub.rpc<Reply>("sexcrandr.pane", { action, thread, pcb, ...extra });
@@ -127,8 +149,9 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
     if (job) void request("cancel", { job }).catch(() => {});
     job = "";
   }
-  async function render(): Promise<boolean> {
+  async function render(live: boolean, attempted?: string): Promise<boolean> {
     if (dead || refresh.disabled) return true;
+    const active = ++generation;
     projection.disabled = refresh.disabled = true;
     for (const el of cameras.values()) el.disabled = true;
     save.hidden = true;
@@ -186,9 +209,11 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
       save.download = `${pcb.split(/[\\/]/).pop()}-${camera}.png`;
       image.alt = "SexyRendr · " + cameras.get(camera)?.textContent;
       image.hidden = save.hidden = false;
-      fit();
+      revision = r.revision;
+      if (!live) fit();
       status.textContent = "";
     } catch {
+      revision = attempted ?? revision;
       status.textContent = t("sexcrandr.phone.error", "Render failed");
     } finally {
       cancel();
@@ -196,11 +221,25 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
       projection.disabled = refresh.disabled = false;
       for (const el of cameras.values()) el.disabled = false;
       if (!dead) layout();
+      if (!dead && revision !== undefined) {
+        void watchScene(
+          () => !dead && generation === active,
+          () => request("revision", { revision }),
+          () => {
+            revision = "";
+            image.hidden = save.hidden = true;
+            if (url) URL.revokeObjectURL(url);
+            url = "";
+            status.textContent = t("android.viewer.noboard", "No board in this project yet");
+          },
+          next => run(true, next),
+        );
+      }
     }
     return true;
   }
   let fallback: () => void;
-  function run() { void render().then(ok => { if (!dead && !ok) fallback(); }); }
+  function run(live = false, attempted?: string) { void render(live, attempted).then(ok => { if (!dead && !ok) fallback(); }); }
   box.onkeydown = e => {
     if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
     const key = e.key.toLowerCase();
@@ -215,7 +254,7 @@ export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb:
   return {
     start(onFallback: () => void) {
       fallback = onFallback;
-      refresh.onclick = run;
+      refresh.onclick = () => run();
       run();
     },
     fit,

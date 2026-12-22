@@ -288,11 +288,12 @@ private struct DReplyPage: View {
 struct DZoom: UIViewRepresentable {
     let decoded: DDecodedImage
     let active: Bool
+    var preserveZoom = false
     var drag: ((CGFloat, Bool, CGFloat) -> Void)? = nil
     func makeUIView(context: Context) -> DZoomView { let v = DZoomView(); v.set(decoded); v.setActive(active); v.drag = drag; return v }
     func updateUIView(_ v: DZoomView, context: Context) {
         // the same picture in a fresh wrapper (DImageFull makes one each render) keeps its zoom
-        if v.decoded?.image !== decoded.image || v.decoded?.animated !== decoded.animated { v.set(decoded) }
+        if v.decoded?.image !== decoded.image || v.decoded?.animated !== decoded.animated { v.set(decoded, preserveZoom: preserveZoom) }
         v.setActive(active)
         v.drag = drag
         if !active { v.fit(animated: false) } // a page left behind is fitted again when it is next shown
@@ -320,9 +321,12 @@ final class DZoomView: UIScrollView, UIScrollViewDelegate {
         isAccessibilityElement = true; accessibilityIdentifier = "reply.viewer.page"; accessibilityTraits = .image
     }
     required init?(coder: NSCoder) { fatalError() }
-    func set(_ d: DDecodedImage) {
-        zoomScale = 1; pic.transform = .identity
-        decoded = d; laidOut = .zero
+    func set(_ d: DDecodedImage, preserveZoom: Bool = false) {
+        if !preserveZoom || image?.size != d.image.size {
+            zoomScale = 1; pic.transform = .identity
+            laidOut = .zero
+        }
+        decoded = d
         if let anim = d.animated { pic.set(animated: anim) } else { pic.set(staticImage: d.image) }
         accessibilityLabel = nil
         setNeedsLayout()

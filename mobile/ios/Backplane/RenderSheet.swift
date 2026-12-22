@@ -47,6 +47,7 @@ private struct RenderSheet: View {
     @State private var saving = false
     @State private var saveFailed = false
     @State private var request = 0
+    @State private var revision: String?
 
     private var name: String { URL(fileURLWithPath: pcb).deletingPathExtension().lastPathComponent + "-" + shot + ".png" }
 
@@ -54,7 +55,7 @@ private struct RenderSheet: View {
         NavigationStack {
             VStack(spacing: 10) {
                 if let result {
-                    DZoom(decoded: result.1, active: true).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    DZoom(decoded: result.1, active: true, preserveZoom: true).frame(maxWidth: .infinity, maxHeight: .infinity)
                     if !client.streamer {
                         HStack(spacing: 24) {
                             Button(Tr.k("common.save")) { saving = true }
@@ -67,7 +68,8 @@ private struct RenderSheet: View {
                         }
                         if saveFailed { Text(Tr.k("sexcrandr.phone.savefailed")).foregroundStyle(.red) }
                     }
-                    Button(Tr.k("sexcrandr.phone.mode")) { self.result = nil; state = RenderState(phase: "ready") }
+                    Button(Tr.k("sexcrandr.phone.mode")) { revision = nil; self.result = nil; state = RenderState(phase: "ready") }
+                        .disabled(state.phase != "done")
                 } else if state.running || state.phase == "download" {
                     Spacer()
                     if let fraction = state.fraction {
@@ -110,12 +112,37 @@ private struct RenderSheet: View {
             .toolbar { Button(Tr.k("common.close")) { dismiss() } }
         }
         .task(id: request) { await update() }
+        .task(id: revision) {
+            guard let revision else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(900))
+                guard !Task.isCancelled else { return }
+                guard let reply: RenderState = try? await client.call("sexcrandr.pane",
+                    ["thread":thread, "pcb":pcb, "action":"revision", "revision":revision]) else { continue }
+                guard !Task.isCancelled else { return }
+                if reply.phase == "unavailable" { return }
+                if reply.phase == "board" {
+                    result = nil
+                    state = reply
+                    self.revision = ""
+                } else if reply.phase == "changed" {
+                    request += 1
+                    return
+                }
+            }
+        }
     }
 
     private func update() async {
+        let previous = revision
+        revision = nil
         var job: String?
         let params = ["thread":thread, "pcb":pcb]
         defer {
+            if previous != nil && !Task.isCancelled && state.phase != "done" {
+                result = nil
+                if state.phase != "unavailable" { revision = previous }
+            }
             if let job {
                 Task { _ = try? await client.call("sexcrandr.pane", ["thread": thread, "action":"cancel", "job":job], as: RenderState.self) }
             }
@@ -141,12 +168,14 @@ private struct RenderSheet: View {
                 if state.running { state = RenderState(phase: "failed") }
                 return
             }
+            let rendered = state.revision
             state = RenderState(phase: "download")
             guard let data = await client.blobBytes(blob),
                   let decoded = await Task.detached(priority: .userInitiated, operation: { DDecodedImage.decode(data) }).value else {
                 state = RenderState(phase: "failed")
                 return
             }
+            revision = rendered
             result = (data, decoded)
             state = RenderState(phase: "done")
         } catch {

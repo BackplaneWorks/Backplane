@@ -215,7 +215,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         "account.view"
         | "accounts.page" => Passive,
         "sexcrandr.pane" => match params["action"].as_str() {
-            Some("status" | "poll") => Passive,
+            Some("status" | "poll" | "revision") => Passive,
             Some("start" | "cancel") => Activity,
             _ => Denied,
         },
@@ -348,7 +348,7 @@ mod tests {
     #[test]
     fn browser_captures_without_launching_a_window() {
         use serde_json::json;
-        for action in ["status", "poll", "start", "cancel"] {
+        for action in ["status", "poll", "revision", "start", "cancel"] {
             assert!(allowed("sexcrandr.pane", &json!({"action":action})));
         }
         for action in ["scene", "open", ""] {
