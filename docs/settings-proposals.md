@@ -18,6 +18,7 @@ carries the label and page Settings itself shows (a test keeps them in step):
 | `agent.model` | `default`, or a model of the default provider the proposal leaves |
 | `agent.thinking`, `fallback.on` | `on`, `off` (`fallback.on` needs an order) |
 | `viewer.mech` | `solidcraft`, `backplane` |
+| `labs.kicad_code` (Labs → KiCad Code Mode, Beta) | `off` (default) on every hub, `on` only on Linux x86-64 or ARM64 hubs with sandbox support |
 | `files.max.mb` | 1..4000 |
 | `update.channel` | `stable`, `beta`, `nightly` |
 | `fallback.chain` | comma-separated installed `provider/model`, at most 16 |

@@ -2,6 +2,7 @@
 //! log. `peer.own.*` is the hub's own; the telemetry keys go through the choice rules (telemetry.rs); `account.*` / `accounts.*` are
 //! refused from a client. An empty value removes the setting.
 use super::telemetry;
+use crate::agents::mcp::kicad_code;
 use crate::{api::{Caller, Fut, RpcHandler}, hub::{now_ms, Hub}};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -23,7 +24,7 @@ impl RpcHandler for SettingSet {
             }
             if p["key"] == "keybinds" { return vec![json!({"t":"reply","id":id,"ok":false,"error":"Use keybinds.set"})] }
             let (key, value) = (p.get("key").and_then(Value::as_str).unwrap_or(""), p.get("value").and_then(Value::as_str).unwrap_or(""));
-            if key == crate::agents::mcp::kicad_code::SETTING && !(value == "off" || value == "on" && crate::agents::mcp::pilot::SUPPORTED) {
+            if key == kicad_code::SETTING && !kicad_code::SETTING_VALUES.contains(&value) {
                 return vec![json!({"t":"reply","id":id,"ok":false,"error":"KiCad Code Mode needs on or off and a supported Linux hub"})]
             }
             if (key == "eda.backend" || key.starts_with(crate::files::kicad::project::PROJECT_SETTING_PREFIX)) && !matches!(value, "" | "auto" | "kicad" | "tscircuit") {

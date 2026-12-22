@@ -1,5 +1,5 @@
 //! Settings propose / approve: an agent proposes one setting or several from a closed allowlist (`SPECS`: appearance, notifications
-//! and quiet hours, default model, CAD viewer, attachments, update channel, provider fallback; never a credential, account, path or port); the
+//! and quiet hours, default model, CAD viewer, KiCad Code Mode, attachments, update channel, provider fallback; never a credential, account, path or port); the
 //! person reviews each as current → proposed with its reason and accepts all, some or none. Labels and pages are Settings' own words (a test keeps them so). The tool never applies anything. The proposal is
 //! stored in an ask (tool `settings_proposal`) with the value of each setting it was made against and an expiry; a write to any of its settings,
 //! or the clock, makes it stale (docs/settings-proposals.md).
@@ -7,6 +7,7 @@
 //! The ask's options are `{v:2, reason, expires, items:[{key, old, new, reason}]}`; a 0.16 `{old_on, old_chain, new_on, new_chain, expires}`
 //! record reads as the two fallback items. Answers: `accept` (every item), `accept:<key>,<key>` (those), `decline`.
 use super::fallback;
+use crate::agents::mcp::kicad_code;
 use crate::hub::Hub;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -54,6 +55,7 @@ pub const SPECS: &[Spec] = &[
     Spec { key: "agent.thinking", label: "Show thinking", page: "Agents", default: "off", check: on_off },
     Spec { key: "eda.backend", label: "EDA backend", page: "Editors", default: "auto", check: eda_backend },
     Spec { key: "viewer.mech", label: "Mech tab", page: "Editors", default: "solidcraft", check: mech },
+    Spec { key: kicad_code::SETTING, label: "KiCad Code Mode", page: "Labs", default: "off", check: |v, _| kicad_code::SETTING_VALUES.contains(&v) },
     Spec { key: "files.max.mb", label: "Largest attachment (MB)", page: "General", default: "512", check: files_mb },
     Spec { key: "update.channel", label: "Update channel", page: "About", default: "stable", check: channel },
     Spec { key: "update.silent.app", label: "Backplane silent auto-update", page: "About", default: "on", check: on_off },
@@ -181,6 +183,7 @@ fn lookup(v: &[(String, String)]) -> impl Fn(&str) -> String + '_ { move |k: &st
 pub async fn tool_inspect(hub: &Arc<Hub>, models: &Value) -> (bool, Value) {
     let now = now_values(hub).await; let get = lookup(&now);
     let allowed = |k: &str| -> Value { match k {
+        kicad_code::SETTING => json!(kicad_code::SETTING_VALUES),
         "ui.theme" => json!(["dark", "light"]), "eda.backend" => json!(["auto", "kicad", "tscircuit"]), "viewer.mech" => json!(["solidcraft", "backplane"]),
         "update.channel" => json!(["stable", "beta", "nightly"]), "agent.provider" => json!(PROVIDERS),
         "notify.quiet" => json!("off, or HH:MM-HH:MM (24 hours)"), "files.max.mb" => json!("1..4000"),
@@ -319,9 +322,56 @@ mod tests {
     fn sets(ev: &[Value]) -> Vec<(&str, &str)> { ev.iter().filter(|e| e["$"] == "SettingSet").map(|e| (e["key"].as_str().unwrap(), e["value"].as_str().unwrap())).collect() }
 
     #[test] fn only_allowlisted_safe_settings_can_be_proposed() {
-        for k in ["secret.openai", "enterprise.url", "account.thread.t1.claude", "kicad.main.t1", "home.at", "port", "project.link.p1", "push.apns.key", ""] { assert!(spec(k).is_none(), "{k}") }
+        for k in ["secret.openai", "enterprise.url", "account.thread.t1.claude", "kicad.main.t1", "harness.code_run", "labs.other", "home.at", "port", "project.link.p1", "push.apns.key", ""] { assert!(spec(k).is_none(), "{k}") }
         let e = requested(&json!({"items":[{"key":"secret.openai","value":"sk-x"}]}), &vals(&[])).unwrap_err(); assert!(e.contains("cannot be proposed"), "{e}");
         for s in SPECS { let l = s.key.to_ascii_lowercase(); assert!(!["secret", "token", "password", "key", "account", "path", "port"].iter().any(|w| l.contains(w)), "{}", s.key) }
+    }
+    async fn test_hub() -> crate::hub::TestHub {
+        let home = crate::plat::tmp::dir("settings-proposal");
+        let cfg = crate::hub::Cfg {
+            home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "127.0.0.1:0".into(),
+            os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into(),
+        };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        crate::hub::TestHub::new(hub, home)
+    }
+    #[tokio::test] async fn settings_inspect_lists_kicad_code_with_current_and_supported_values() {
+        let hub = test_hub().await;
+        let allowed = if crate::agents::mcp::pilot::SUPPORTED { json!(["on", "off"]) } else { json!(["off"]) };
+        for value in ["off", "on"] {
+            if value == "on" {
+                hub.commit(&json!({"$":"SettingSet","key":"labs.kicad_code","value":"on","at":1})).await.unwrap();
+            }
+            let (ok, body) = tool_inspect(&hub, &caps()).await;
+            assert!(ok);
+            let row = body["settings"].as_array().unwrap().iter().find(|s| s["key"] == "labs.kicad_code").unwrap();
+            assert_eq!(*row, json!({"key":"labs.kicad_code","label":"KiCad Code Mode","page":"Labs","value":value,"allowed":allowed}));
+        }
+    }
+    #[tokio::test] async fn settings_propose_kicad_code_checks_support_and_writes_only_on_accept() {
+        use crate::agents::{mcp::pilot::SUPPORTED, proc::Cli, Agents};
+        let hub = test_hub().await;
+        let ag = Agents::start_with(hub.hub.clone(), Cli::standin(&hub.cfg.home)).await.unwrap();
+        let key = "labs.kicad_code";
+        for (old, new, valid) in [("off", "bogus", false), ("off", "on", SUPPORTED), ("on", "off", true)] {
+            // A hub can inherit an enabled setting even when it cannot enable Code Mode itself.
+            if old == "on" && !SUPPORTED {
+                hub.commit(&json!({"$":"SettingSet","key":key,"value":old,"at":1})).await.unwrap();
+            }
+            let args = json!({"items":[{"key":key,"value":new}]});
+            let (ok, body) = tool_propose(&ag, "t1", &caps(), &args, 100, new).await;
+            assert_eq!(ok, valid, "{body}");
+            assert_eq!(effective_of(key, hub.setting(key).await.as_deref()), old);
+            if !valid {
+                assert!(!ag.world().await.asks.contains_key(new));
+                continue
+            }
+            let options = ag.world().await.asks[new].options.clone();
+            let start = hub.store.len();
+            answer_ask(&ag, new, "t1", &options, "accept", 101, &[]).await.unwrap();
+            let ev: Vec<Value> = hub.store.range(start, hub.store.len()).unwrap().iter().map(|line| serde_json::from_str(line).unwrap()).collect();
+            assert_eq!(sets(&ev), [(key, new)]);
+        }
     }
     #[test] fn a_single_and_a_batch_proposal_are_valid_only_with_values_their_settings_take() {
         assert!(prop(vec![it("ui.theme", "dark", "light")]).valid(&caps(), "claude"));
