@@ -252,6 +252,10 @@ function mountApp(): void {
   projCrumb.addEventListener("click", () => {
     if (projCrumbTargetId) openProjectHome(projCrumbTargetId);
   });
+  // another machine's thread: "ci-fleet · on cloud-hub", as the desktop's bar says it
+  const placeCrumb = document.createElement("span");
+  placeCrumb.className = "bp-crumb-place bp-hide-phone bp-hidden";
+  placeCrumb.setAttribute("data-testid", "crumb-machine");
   const sep2 = document.createElement("span");
   sep2.className = "bp-crumb-sep bp-hide-phone";
   sep2.textContent = "/";
@@ -301,7 +305,7 @@ function mountApp(): void {
   menu.append(threadItem, projectItem, chatItem);
   const createTop = document.createElement("div");
   createTop.className = "bp-create-top";
-  brand.append(logo, brandName, createTop, sep1, projCrumb, sep2, threadCrumb, planTopBadge);
+  brand.append(logo, brandName, createTop, sep1, projCrumb, placeCrumb, sep2, threadCrumb, planTopBadge);
 
   // STATE indicator (desktop)
   const stateBox = document.createElement("div");
@@ -2239,6 +2243,9 @@ function mountApp(): void {
       projCrumb.removeAttribute("title");
       projCrumb.removeAttribute("aria-label");
     }
+    placeCrumb.textContent = th?.mark?.label ? `· ${th.mark.label}` : "";
+    placeCrumb.title = th?.mark?.name ?? "";
+    placeCrumb.classList.toggle("bp-hidden", !th?.mark?.label);
     sep1.classList.toggle("bp-hidden", !proj && !chat);
     sep2.classList.toggle("bp-hidden", !th && !selectedSwarmId);
     threadCrumb.textContent = selectedSwarmId

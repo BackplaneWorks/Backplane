@@ -128,6 +128,8 @@ export interface ThreadItem {
   swarm?: string;
   memory?: import("./composer").MemoryProgress | null;
   planMode?: PlanModeInfo | null;
+  /** The machine it is on when that is another one: the hub's mark. */
+  mark?: MachineMark | null;
 }
 
 export interface BotItem {
@@ -198,7 +200,7 @@ export interface SectionMenuItem {
 }
 
 /** The hub's mark of another machine: the label no two machines share, its full name, whether it answers. */
-export interface MachineMark { short?: string; name?: string; away?: boolean }
+export interface MachineMark { short?: string; name?: string; away?: boolean; /** "on cloud-hub" */ label?: string }
 
 export interface SectionThreadRow {
   /** The machine it is on when that is another one: the hub's mark. */
@@ -3306,6 +3308,7 @@ export class SidebarView {
                   ago: formatAge(selectedMeta.updatedAt),
                   pinned: selectedMeta.pinned,
                   nav: selectedMeta.id,
+                  mark: selectedMeta.mark,
                 }, true));
               }
               if (!q) {

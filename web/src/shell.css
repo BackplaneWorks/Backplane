@@ -148,6 +148,7 @@ button.primary.stop {
 .bp-logo { width: 18px; height: 18px; flex-shrink: 0; }
 .bp-brand-name { font-weight: 700; color: var(--text); white-space: nowrap; }
 .bp-crumb-sep { color: var(--faint); }
+.bp-crumb-place { flex: none; white-space: nowrap; font-size: 12px; color: var(--dim); }
 .bp-crumb-proj {
   background: transparent;
   border: 0;
@@ -6274,6 +6275,7 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .bp-machine-switch svg, .bp-machine-slot svg { flex: none; width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.7; color: var(--dim); }
 .bp-machine-switch .bp-machine-chev { width: 11px; height: 11px; color: var(--faint); }
 .bp-machine-word { flex: none; font-size: 11px; font-weight: 400; color: var(--faint); }
+.bp-machine-word.bp-warn { color: var(--warn); }
 .bp-machine-menu { width: 264px; max-height: min(480px, 80vh); overflow-y: auto; }
 .bp-machine-menu button { justify-content: flex-start; gap: 8px; }
 .bp-machine-head { padding: 4px 12px 3px; font-size: 11px; color: var(--faint); }

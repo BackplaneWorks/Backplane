@@ -246,3 +246,17 @@ describe("web top-bar crew pill (Bub | faces +n ▾) and its switcher", () => {
     expect(host.find("crew-bot-b1")).not.toBeNull();
   });
 });
+
+describe("the open thread's row", () => {
+  test("says which machine it is on, as the listed rows do", () => {
+    body.replaceChildren();
+    const host = new StubEl("div");
+    body.appendChild(host);
+    const sb = new SidebarView(host as unknown as HTMLElement, { onSelectThread: () => {}, onNewThread: () => {}, onSelectBot: () => {} });
+    const mark = { short: "cloud-hub-2", name: "alex-cloud-hub-2", away: false };
+    sb.setData([], [{ id: "t1", project: "p1", title: "Long soak", state: "idle", updatedAt: 0, mark }], [], []);
+    sb.setSections([{ id: "recent", kind: "projects", title: "Recent", count: 1, rows: [{ id: "p1", title: "gnss-receiver", threads: [] }] }] as never, [], []);
+    sb.setSelected("t1");
+    expect(host.querySelectorAll(".bp-row-machine").map((e) => e.textContent)).toEqual(["cloud-hub-2"]);
+  });
+});

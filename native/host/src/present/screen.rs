@@ -1461,7 +1461,9 @@ pub fn machine_switch(far: &[(String,&State)],un: &Unified,pick: &str) -> Value 
     let here=if un.here.is_empty() { "This machine".to_string() } else { text(&un.mark(un.here),"short").to_string() };
     let mut v=vec![json!({"value":"","label":"All","on":pick.is_empty(),"away":false,"hint":"Every machine"}),
                    json!({"value":"@here","label":here,"on":pick=="@here","away":false,"hint":"This machine"})];
-    for (n,_) in far { let m=un.mark(n); let away=m["away"].as_bool().unwrap_or(false);
+    // by label: links come in the order of their ids, which says nothing to a person
+    let mut marks: Vec<(&String,Value)>=far.iter().map(|(n,_)|(n,un.mark(n))).collect(); marks.sort_by_cached_key(|(n,m)|(text(m,"short").to_lowercase(),(*n).clone()));
+    for (n,m) in marks { let away=m["away"].as_bool().unwrap_or(false);
         v.push(json!({"value":n,"label":m["short"],"on":pick==n,"away":away,"hint":if away { format!("{n} · away") } else { n.clone() }})); }
     json!(v)
 }
@@ -3397,6 +3399,18 @@ mod state_tests {
         assert!(p["machineChips"].as_array().unwrap().iter().any(|c|c["short"]=="laptop" && c["dim"]==true));
     }
     /// A picked machine that has gone off and left the live rows stays the choice, as one to wait for, and the line says it is away.
+    #[test] fn the_switcher_lists_this_machine_then_the_others_by_label() {
+        let st=State::new(); let names=["acmeworks-win01","alex-cloud-hub-2","bot-home","alex-cloud-hub"];
+        let far: Vec<(String,&State)>=names.iter().map(|n|(n.to_string(),&st)).collect();
+        let labels=crate::machine_label::labels(names.into_iter().chain(["desktop","acmeworks-desk-2nd"]));
+        let marks: HashMap<String,Value>=labels.iter().map(|(n,l)|(n.clone(),json!({"name":n,"short":l,"away":n=="acmeworks-win01"}))).collect();
+        let none=HashMap::new(); let rows=HashMap::new();
+        let v=machine_switch(&far,&Unified{ far:&none, marks:&marks, here:"desktop", rows:&rows },"alex-cloud-hub");
+        let of=|k: &str| v.as_array().unwrap().iter().map(|m|text(m,k).to_string()).collect::<Vec<_>>();
+        assert_eq!(of("label"),["All","desktop","bot-home","cloud-hub","cloud-hub-2","win01"]);
+        assert_eq!(of("value"),["","@here","bot-home","alex-cloud-hub","alex-cloud-hub-2","acmeworks-win01"],"a press sends the machine's name");
+        assert_eq!(v[3]["on"],true); assert_eq!(v[5]["away"],true);
+    }
     #[test] fn a_picked_machine_that_left_the_rows_stays_picked_and_away() {
         let row=json!({"default":{"machine":"","id":"pA1"},"machineChips":[{"name":"desktop","short":"desktop","here":true,"dim":false},{"name":"boat-hub","short":"boat-hub","here":false,"dim":true,"state":"off"}],"origin":""});
         let mut p=json!({"id":"h|pA1","newOn":[{"value":"pA1","label":"New thread on desktop","away":false}]});
