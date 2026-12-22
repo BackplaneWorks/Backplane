@@ -68,6 +68,21 @@ impl Stackup {
     }
     /// The finished board's thickness: copper, dielectrics and masks (what KiCad's Board Setup totals).
     pub fn thickness(&self) -> f64 { r(self.copper.iter().sum::<f64>() + self.dielectrics.iter().map(Dielectric::thickness).sum::<f64>() + self.mask.iter().flatten().map(|m| m.thickness).sum::<f64>()) }
+    /// BOARD_STACKUP::Deserialize requires each rounded thickness to be positive
+    /// and their sum to fit an int. Count each dielectric ply exactly once.
+    fn check_thicknesses(&self) -> Result<(), String> {
+        let masks = self.mask.iter().flatten().map(|m| m.thickness);
+        let plies = self.dielectrics.iter().flat_map(|d| d.subs.iter().map(|s| s.thickness));
+        let mut total = 0_i64;
+        for mm in self.copper.iter().copied().chain(masks).chain(plies) {
+            let nm = (mm * 1e6).round() as i64;
+            if nm <= 0 { return Err("every copper, mask and dielectric ply thickness must round to at least 1 nm".into()) }
+            if nm > i32::MAX as i64 - total { return Err("total stackup thickness exceeds KiCad's limit of 2147483647 nm".into()) }
+            total += nm;
+        }
+        Ok(())
+    }
+
     /// The names a `layers` patch may use, top to bottom.
     pub fn names(&self) -> Vec<String> {
         let n = self.copper.len(); let mut v = vec![];
@@ -332,7 +347,10 @@ fn length(v: &Value, what: &str, oz: bool) -> Result<f64, String> {
             else { take("um", 0.001).or(take("mil", 0.0254)).or(take("mm", 1.0)).or(t.parse().ok()).ok_or_else(bad)? } }
         _ => return Err(bad()),
     };
-    if x > 0.0 && x <= 10.0 { Ok(r(x)) } else { Err(bad()) }
+    if !(x > 0.0 && x <= 10.0) { return Err(bad()) }
+    let rounded = r(x);
+    if rounded == 0.0 { return Err(format!("{what} gives a zero thickness at KiCad's 1 nm resolution")) }
+    Ok(rounded)
 }
 fn ratio(v: &Value, what: &str, min: f64) -> Result<f64, String> { v.as_f64().filter(|x| *x >= min && *x < 1000.0).ok_or(format!("{what} is a number >= {min}, not {v}")) }
 fn text(v: &Value, what: &str) -> Result<String, String> { v.as_str().map(str::to_string).ok_or(format!("{what} is text, not {v}")) }
@@ -484,6 +502,7 @@ pub fn apply(cur: &Stackup, arg: &Value) -> Result<Stackup, String> {
             for x in free.iter_mut() { x.thickness = r(x.thickness + each) }
         }
     }
+    s.check_thicknesses()?;
     Ok(s)
 }
 
@@ -537,7 +556,17 @@ async fn enable_copper(c: &dyn Call, doc: &Value, n: usize, stack: &Value) -> Re
     let (old, mut other) = enabled_layers(&c.call(&get, json!({"board": doc})).await?)?;
     if old == n { return Ok(false) }
     if old > n { return Err(NEEDS_FILE.into()) }
-    for row in stack["layers"].as_array().into_iter().flatten() {
+    for (i, row) in stack["layers"].as_array().into_iter().flatten().enumerate() {
+        // Values inherited from an existing stack bypass the argument parser.
+        // Check them against the live write handler before growing the board.
+        let plies = row["dielectric"]["layer"].as_array().into_iter().flatten();
+        for material in row.get("soldermask").into_iter().chain(plies) {
+            if material["epsilon_r"].as_f64().unwrap_or_default() < 1.0
+                || material["loss_tangent"].as_f64().unwrap_or_default() < 0.0
+                || material["spec_frequency"].as_f64().unwrap_or_default() < 0.0 {
+                return Err(format!("stackup.layers[{i}] needs epsilon_r >= 1 and nonnegative loss_tangent and spec_frequency before enabling more layers"));
+            }
+        }
         if matches!(row["type"].as_str(), Some("BSLT_SILKSCREEN" | "BSLT_SOLDERMASK" | "BSLT_SOLDERPASTE")) {
             let layer = row["layer"].as_str().unwrap().to_owned();
             if !other.contains(&layer) { other.push(layer) }
@@ -873,6 +902,32 @@ mod tests {
         assert_eq!(f.set(json!({"copper_layers": 2})).unwrap_err(), NEEDS_FILE);
         assert_eq!(*f.count.lock().unwrap(), 8);
     }
+    #[test] fn live_stackup_refuses_unrepresentable_thickness_before_layer_growth() {
+        for arg in [
+            json!({"copper_layers":4, "outer_copper":0.0000001}),
+            json!({"copper_layers":4, "mask":{"thickness":"0.0001um"}}),
+            json!({"copper_layers":4, "layers":{"dielectric 2":{"sublayers":[{"thickness":0.1}, {"thickness":"1e-7mm"}]}}}),
+            json!({"copper_layers":4, "layers":{"dielectric 2":{"sublayers":vec![json!({"thickness":10}); 215]}}}),
+        ] {
+            let f = LayerBoard::new();
+            let result = f.set(arg.clone());
+            assert_eq!(*f.count.lock().unwrap(), 2, "invalid stackup grew the live board");
+            assert!(result.unwrap_err().contains("thickness"));
+            assert!(validate(&arg, true).is_err());
+        }
+        assert_eq!(length(&json!(0.0000005), "thickness", false).unwrap(), 0.000001);
+    }
+
+    #[test] fn live_stackup_checks_inherited_material_before_enabling_layers() {
+        let f = LayerBoard::new();
+        f.stack.lock().unwrap()["layers"][2]["soldermask"]["epsilon_r"] = json!(0);
+        let err = f.set(json!({"copper_layers":4})).unwrap_err();
+        assert!(err.contains("epsilon_r"), "{err}");
+        assert_eq!(*f.count.lock().unwrap(), 2);
+        f.set(json!({"copper_layers":4, "mask":{"epsilon_r":3.3}})).unwrap();
+        assert_eq!(*f.count.lock().unwrap(), 4);
+    }
+
     #[test] fn live_stackup_detects_ignored_layer_change() {
         let f = LayerBoard { ignore: true, ..LayerBoard::new() };
         let err = f.set(json!({"copper_layers": 6})).unwrap_err();

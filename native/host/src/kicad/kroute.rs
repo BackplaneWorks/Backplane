@@ -135,22 +135,31 @@ pub struct Board {
 }
 fn copper_order(l: &str) -> i64 { match l { "F.Cu" => 0, "B.Cu" => 1000, _ => l.strip_prefix("In").and_then(|s| s.strip_suffix(".Cu")).and_then(|n| n.parse().ok()).unwrap_or(999) } }
 fn arc_pts(a: P, m: P, b: P, steps: impl FnOnce(f64, f64) -> usize) -> Vec<P> {
-    // the circle through three points; a straight line when they are collinear
-    let d = 2.0 * (a.0 * (m.1 - b.1) + m.0 * (b.1 - a.1) + b.0 * (a.1 - m.1));
-    if d.abs() < 1e-9 { return vec![a, m, b] }
-    let s = |p: P| p.0 * p.0 + p.1 * p.1;
-    let c = P((s(a) * (m.1 - b.1) + s(m) * (b.1 - a.1) + s(b) * (a.1 - m.1)) / d, (s(a) * (b.0 - m.0) + s(m) * (a.0 - b.0) + s(b) * (m.0 - a.0)) / d);
-    let r = c.dist(a); let ang = |p: P| (p.1 - c.1).atan2(p.0 - c.0);
-    let (a0, am, mut a1) = (ang(a), ang(m), ang(b)); let tau = std::f64::consts::TAU;
-    let norm = |x: f64| x.rem_euclid(tau);
-    // go from a0 to a1 the way that passes am
-    let ccw = norm(am - a0) < norm(a1 - a0);
-    a1 = if ccw { a0 + norm(a1 - a0) } else { a0 - norm(a0 - a1) };
-    let n = steps(r, (a1 - a0).abs());
+    // KiCad's SHAPE_ARC with coincident endpoints is a full turn. Its mid
+    // point is opposite the start on the diameter, even for a one-node ring.
+    let tau = std::f64::consts::TAU;
+    let c = if a == b {
+        P((a.0 + m.0) / 2.0, (a.1 + m.1) / 2.0)
+    } else {
+        // Work relative to the start to avoid subtracting large board coordinates.
+        let (u, v) = (m.sub(a), b.sub(a));
+        let d = 2.0 * (u.0 * v.1 - u.1 * v.0);
+        if d.abs() < 1e-9 { return vec![a, m, b] }
+        let s = |p: P| p.0 * p.0 + p.1 * p.1;
+        P(a.0 + (s(u) * v.1 - s(v) * u.1) / d, a.1 + (s(v) * u.0 - s(u) * v.0) / d)
+    };
+    let r = c.dist(a);
+    let angle = |p: P| (p.1 - c.1).atan2(p.0 - c.0);
+    let a0 = angle(a);
+    let sweep = if a == b { tau } else {
+        let turn = (angle(b) - a0).rem_euclid(tau);
+        if (angle(m) - a0).rem_euclid(tau) < turn { turn } else { turn - tau }
+    };
+    let n = steps(r, sweep.abs());
     let mut points = Vec::with_capacity(n + 1);
     points.push(a);
     for i in 1..n {
-        let t = a0 + (a1 - a0) * i as f64 / n as f64;
+        let t = a0 + sweep * i as f64 / n as f64;
         points.push(P(c.0 + r * t.cos(), c.1 + r * t.sin()));
     }
     points.push(b);
@@ -343,13 +352,8 @@ impl Board {
         let mut zoned = 0u64;
         for z in zones {
             let ls = bits(&z["layers"]);
-            if z["type"] == "ZT_COPPER" { zoned |= ls;
-                // the zone's own outline: what stands in it on its net is joined by the pour once it is refilled (an island the pour cannot
-                // reach is KiCad's check to find, in the same call)
-                for i in 0..layers.len() { if ls & 1 << i != 0 { for p in z["outline"]["polygons"].as_array().into_iter().flatten() { b.fills.push((i, z["copper_settings"]["net"]["name"].as_str().unwrap_or("").into(), nodes(&p["outline"]).0)) } } }
-            } else {
-                keepouts(z, ls, None, &mut b.items);
-            }
+            if z["type"] == "ZT_COPPER" { zoned |= ls }
+            else { keepouts(z, ls, None, &mut b.items) }
             b.identify(z);
         }
         for s in shapes { if s["layer"] == "BL_Edge_Cuts" { edge(&s["shape"], &mut b.items) } else { copper(s, &mut b.items) } b.identify(s); }
@@ -357,18 +361,30 @@ impl Board {
         let total = b.items.iter().filter(|i| i.kind == Kind::Track).count().max(1);
         for i in 1..layers.len().saturating_sub(1) { if zoned & 1 << i != 0 && b.items.iter().filter(|x| x.kind == Kind::Track && x.layers == 1 << i).count() * 50 < total { b.planes |= 1 << i } }
         for z in zones.iter().filter(|z| z["type"] == "ZT_COPPER") {
-            let ls = bits(&z["layers"]) & !b.planes;
+            let ls = bits(&z["layers"]);
+            let outlines = z["outline"]["polygons"].as_array().map_or(&[][..], Vec::as_slice);
             for i in 0..layers.len() {
                 if ls & (1 << i) == 0 { continue }
-                let start = b.pours.len();
-                let polygon = |p: &Value| Pour::from_polygon(i, &z["copper_settings"], p);
-                for fill in z["filled_polygons"].as_array().into_iter().flatten() {
-                    if idx(fill["layer"].as_str().unwrap_or("")) == Some(i) {
-                        b.pours.extend(fill["shapes"]["polygons"].as_array().into_iter().flatten().filter_map(polygon));
-                    }
+                // ZONE::Serialize emits a PolySet for each layer even after UnFill.
+                // Only a completed, explicitly empty set means all islands were removed.
+                // A missing layer (or an unfilled empty set) still needs outline protection.
+                let shapes = z["filled_polygons"].as_array().into_iter().flatten()
+                    .find(|f| idx(f["layer"].as_str().unwrap_or("")) == Some(i))
+                    .and_then(|f| f.get("shapes")).filter(|s| s.is_object());
+                let filled = shapes.and_then(|s| s["polygons"].as_array());
+                if z["filled"] == true && shapes.is_some() && filled.is_none_or(Vec::is_empty) { continue }
+
+                // Keep the existing outline-based connectivity and plane cost model.
+                let settings = &z["copper_settings"];
+                for p in outlines {
+                    b.fills.push((i, settings["net"]["name"].as_str().unwrap_or("").into(), nodes(&p["outline"]).0));
                 }
+                if b.planes & (1 << i) != 0 { continue }
+                let start = b.pours.len();
+                let polygon = |p: &Value| Pour::from_polygon(i, settings, p);
+                b.pours.extend(filled.into_iter().flatten().filter_map(polygon));
                 if b.pours.len() == start {
-                    b.pours.extend(z["outline"]["polygons"].as_array().into_iter().flatten().filter_map(polygon));
+                    b.pours.extend(outlines.iter().filter_map(polygon));
                 }
             }
         }
@@ -989,6 +1005,47 @@ mod tests {
             &json!({"net":"EN", "layer":"F.Cu", "from":[2,-3], "to":[2,3], "width":0.1, "gap":0.1})).unwrap();
         assert_eq!(cut["available_mm"], 2.0);
         assert_eq!(across(&[fp], &[], "EN", 0).length, 4.0);
+    }
+
+    #[test] fn full_circle_arc_blocks_the_disk_in_footprints_and_pours() {
+        use serde_json::json;
+        // A horizontal diameter above the route. A straight path misses the
+        // diameter entirely but passes through the lower half of the disk.
+        let start = json!({"x_nm": "1000000", "y_nm": "-400000"});
+        let mid = json!({"x_nm": "3000000", "y_nm": "-400000"});
+        let circle = json!({"polygons":[{"outline":{"closed":true,
+            "nodes":[{"arc":{"start":start, "mid":mid, "end":start}}]}}]});
+        let mut zone = zone_fixture(json!({"keepout": true, "outline": [[0,0], [1,0], [1,1]]}));
+        zone["outline"] = circle.clone();
+        let fp = json!({"definition":{"items":[zone]}});
+        let mut pour = zone_fixture(json!({"net":"VIN_PWR", "clearance":0.2, "outline":[[-1,-2], [5,-2], [5,2], [-1,2]]}));
+        pour["filled"] = json!(true);
+        pour["filled_polygons"] = json!([{"layer":"BL_F_Cu", "shapes":circle}]);
+        for (r, gap) in [(across(&[fp], &[], "ESP_EN", 0), 0.1), (across(&[], &[pour], "UART_TX", 0), 0.3)] {
+            assert!(r.length > 4.0, "{r:?}");
+            for (a, b, _) in r.tracks {
+                assert!(seg_dist(P(2.0, -0.4), a, b) >= 1.0 + gap - 1e-6);
+            }
+        }
+    }
+
+    #[test] fn completed_empty_fill_is_distinct_from_an_unavailable_layer() {
+        use serde_json::json;
+        let mut zone = zone_fixture(json!({"net":"VIN_PWR", "layers":["F.Cu","B.Cu"], "clearance":0.2,
+            "outline":[[1.5,-1], [2.5,-1], [2.5,1], [1.5,1]]}));
+        for empty in [json!({}), json!({"polygons":[]})] {
+            zone["filled_polygons"] = json!([{"layer":"BL_F_Cu", "shapes":empty}]);
+            zone["filled"] = json!(true);
+            let zs = std::slice::from_ref(&zone);
+            let b = Board::from_raw(&["BL_F_Cu".into(), "BL_B_Cu".into()], &[], &[], &[], &[], zs, &[], &Value::Null, &Value::Null);
+            assert_eq!(b.pours.len(), 1);
+            assert_eq!(b.pours[0].layer, 1);
+            assert!(b.fills.iter().all(|(layer, _, _)| *layer != 0), "empty copper cannot connect pads either");
+            assert_eq!(across(&[], zs, "EN", 0).length, 4.0);
+            avoids_center(&across(&[], zs, "EN", 1), 0.3);
+            zone["filled"] = json!(false);
+            avoids_center(&across(&[], std::slice::from_ref(&zone), "EN", 0), 0.3);
+        }
     }
 
     #[test] fn straightened_tracks_clear_large_curved_keepouts_and_pours() {
