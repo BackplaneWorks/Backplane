@@ -10,6 +10,7 @@ use std::{collections::HashSet, path::Path};
 use tokio::net::TcpStream;
 
 pub(crate) const SETTING: &str = "labs.kicad_code";
+pub(crate) const SETTING_VALUES: &[&str] = if pilot::SUPPORTED { &["on", "off"] } else { &["off"] };
 const NAME: &str = "kicad_code";
 const BOARD: &[&str] = &["footprint", "pad", "track", "via", "arc", "zone", "net"];
 const SCHEMATIC: &[&str] = &["symbol", "wire", "label", "junction", "no_connect"];
