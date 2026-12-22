@@ -8,6 +8,17 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class PlotPartsTest {
+    @Test fun schematicNotesAndOutlinesKeepExplicitColors() {
+        for (layer in listOf(4L, 5L)) {
+            val wire = mapOf("l" to layer, "m" to 1L, "w" to 200L, "c" to 0xff8000L, "a" to 128L)
+            assertTrue(!PlotChunk.decode(wire).own)
+            val stroke = PlotChunk.decode(wire + ("own" to 1L))
+            assertTrue(stroke.own)
+            assertEquals(0xff8000, stroke.color)
+            assertEquals(128 / 255f, stroke.alpha, 0f)
+        }
+    }
+
     // one triangle (0,0,0) (1,0,0) (0,1,0), colour 5, as the hub writes a mesh
     private val tri = byteArrayOf(5, 0, 0, 0, 2, 0, 0, 1, 2, 0)
     private fun at(vararg m: FloatArray): ByteArray {

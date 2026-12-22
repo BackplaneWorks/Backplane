@@ -580,8 +580,8 @@ pub(super) fn render(
         );
         let fill = c.mode == 0;
         let width = if fill { 0. } else { c.width as f32 / 1000. };
-        let (color, alpha) = if !r.light || fill && c.width != 0 || r.key.starts_with("5|") {
-            (c.color, c.alpha)
+        let (color, alpha) = if !r.light || c.authored() || fill && c.width != 0 || r.key.starts_with("5|") {
+            (c.rgb(), c.alpha)
         } else if sch {
             ae_theme::schematic_look(true, c.layer)
         } else {
