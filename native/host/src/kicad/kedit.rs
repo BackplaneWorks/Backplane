@@ -957,12 +957,12 @@ fn fillable(z: &Value) -> bool { matches!(z["type"].as_str().unwrap_or(""), "ZT_
 fn pour_layer(layer: &Value) -> bool {
     layer.as_str().is_some_and(|l| l.ends_with("_Cu") || matches!(l, "BL_Edge_Cuts" | "BL_Margin"))
 }
-/// Footprint text can cut holes in copper. Include hidden fields too since an
-/// edit can toggle visibility or move a field between layers.
-fn has_pour_field(fp: &Value) -> bool {
+/// A Field wraps BoardText, while a graphic such as ${REFERENCE} stores
+/// its layer directly. Check both before and after layer or visibility edits.
+fn has_pour_text(fp: &Value) -> bool {
     [&fp["reference_field"], &fp["value_field"]].into_iter()
         .chain(fp["definition"]["items"].as_array().into_iter().flatten())
-        .any(|field| pour_layer(&field["text"]["layer"]))
+        .any(|item| pour_layer(&item["text"]["layer"]) || pour_layer(&item["layer"]))
 }
 /// Board geometry that can change a pour, including cutouts in the board edge.
 fn affects_pours(kind: &str, raw: &Value) -> bool {
@@ -1770,8 +1770,10 @@ struct Run<'a> { c: &'a dyn Call, path: String, doc: Value, board: bool, closed:
     vacated: Vec<(String, f64, f64)>,
     /// What the saved sheet files must show (reference, property, text), and how many updates KiCad deferred (the person is editing those items).
     expect: Vec<(String, String, String)>, deferred: usize,
-    /// Board geometry changed since the last full refill. Refill every pour before saving.
+    /// Board geometry changed since the last full refill. Refresh before routing or saving.
     refill_all: bool,
+    /// A failed mid-batch fill must not let split-commit recovery save stale copper.
+    refill_failed: bool,
     /// Schematic `add` quality tracking for wall-of-labels lint.
     sch_added: bool, symbols_added: usize, pin_stubs_added: usize, explicit_wires_added: usize,
     /// Per-step timeouts and overall wall-clock deadline for this `kicad_edit` call.
@@ -1939,6 +1941,20 @@ impl Run<'_> {
         }
         self.cache.insert(kind.into(), out.clone());
         Ok(out)
+    }
+    /// Called after committing edits, before reading copper islands or saving.
+    /// A route that adds or removes copper will schedule another fill.
+    async fn refill_pending(&mut self) -> Result<(), String> {
+        if self.refill_all {
+            self.refill.clear();
+            self.refill_every_zone().await?;
+            // Even in embedded mode, where we named each fillable zone.
+            self.refill_all = false;
+        } else if !self.refill.is_empty() {
+            let ids = std::mem::take(&mut self.refill);
+            self.refill_zones(ids).await?;
+        }
+        Ok(())
     }
     /// Automatic post-commit refill. Keep the named-zone workaround for older
     /// embedded editors that deferred FillAllZones past the save (#1224).
@@ -2524,9 +2540,9 @@ impl Run<'_> {
                     let mut ups = vec![];
                     let mut field_rows = vec![];
                     for (mut raw, sheet) in picked {
-                        let on_copper = self.board && has_pour_field(&raw);
+                        let on_copper = self.board && has_pour_text(&raw);
                         let res = attrs::apply_field_op(&kind, &mut raw, &fop)?;
-                        if on_copper || (self.board && has_pour_field(&raw)) { self.refill_all = true }
+                        if on_copper || (self.board && has_pour_text(&raw)) { self.refill_all = true }
                         if kind == "symbol" {
                             let r = text2(&raw["reference_field"]).to_string();
                             self.planned.remove(&r);
@@ -2655,7 +2671,7 @@ impl Run<'_> {
                     // schedule their own fills in update().
                     let field_only = kind == "footprint" && !w.keys().any(|k| matches!(k.as_str(), "at" | "rot" | "raw"));
                     let affects_fill = |raw: &Value| match kind.as_str() {
-                        "footprint" if field_only => has_pour_field(raw),
+                        "footprint" if field_only => has_pour_text(raw),
                         "zone" => false,
                         _ => affects_pours(&kind, raw),
                     };
@@ -2794,7 +2810,14 @@ impl Run<'_> {
                 use super::kroute as kr;
                 let pats: Vec<String> = match &op["route"] { Value::String(s) => vec![s.clone()], Value::Array(a) => a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect(), _ => vec![] };
                 if pats.is_empty() || !self.board { return Err("route takes a board's net names: \"/LED*\" or [\"/SDA\", \"/SCL\"]".into()) }
-                self.settle(i).await?; let (mut board, classes) = self.model().await?;
+                self.settle(i).await?;
+                // KiCad can keep the previous filled polygons after a change
+                // such as a copper-only keepout. Never infer connectivity from them.
+                self.refill_pending().await.map_err(|e| {
+                    self.refill_failed = true;
+                    format!("zone refill before routing failed: {e}")
+                })?;
+                let (mut board, classes) = self.model().await?;
                 let mut nets: Vec<String> = classes.as_object().into_iter().flatten().map(|(n, _)| n.clone()).filter(|n| pats.iter().any(|p| net_match(p, n))).collect();
                 let mut of_parts: Vec<String> = vec![];
                 // a part ("R3") or one of its pads ("R3.2") stands for the nets on it
@@ -3112,8 +3135,9 @@ impl Run<'_> {
                 Ok(json!({"considered": n("considered"), "optimized": n("optimized"), "skipped": n("skipped"), "skipped_diff_pair": n("skipped_diff_pair"), "skipped_arcs": n("skipped_arcs"),
                     "skipped_locked": n("skipped_locked"), "tracks_removed": r["removed"].as_array().map_or(0, Vec::len), "tracks_added": r["changed"].as_array().map_or(0, Vec::len)}))
             }
-            "refill" => { self.wrote = true; self.end("CMA_COMMIT", "").await?; let zs = match &op["refill"] { Value::Array(a) => a.iter().map(|i| json!({"value": i})).collect(), _ => vec![] };
-                self.refill_zones(zs).await?; Ok(json!({"refilled": true})) }
+            "refill" => { self.wrote = true; self.settle(i).await?; let zs = match &op["refill"] { Value::Array(a) => a.iter().map(|i| json!({"value": i})).collect(), _ => vec![] };
+                self.refill_zones(zs).await.inspect_err(|_| self.refill_failed = true)?;
+                Ok(json!({"refilled": true})) }
             "reload_library" => {
                 self.lib_kicked = false;
                 self.templates.clear();
@@ -3385,7 +3409,7 @@ pub async fn run_with_timeouts_err(
             .await
             .map_err(|e| batch::RunError::plain(if ipc_timed_out(&e) { format!("document open: {e}") } else { e }))?
     };
-    let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board, closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
+    let mut r = Run { c, path: path.to_string(), expect: vec![], deferred: 0, refill_all: false, refill_failed: false, sch_added: false, symbols_added: 0, pin_stubs_added: 0, explicit_wires_added: 0, planned: Default::default(), added: vec![], lib_kicked: false, pwr: None, touched: vec![], touch_all: false, vacated: vec![], field_fixes: c.caps().iter().any(|x| x == FIELD_FIXES), only: vec![], lib_step: std::time::Duration::from_millis(if cfg!(test) { 1 } else { 500 }), board, closed: false, doc, commit: None, sheets: None, refill: vec![], wrote: false, cache: Default::default(),
         message: a["message"].as_str().unwrap_or("kicad_edit").to_string(), split_state: batch::SplitState::None, ambiguous_retained: vec![], templates: Default::default(), timeouts: timeouts.clone(), deadline, live: None, staged: false, replaced: Default::default(),
         dir: std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), new_sheets: vec![], stackup_file: if ops.len() != 1 { Err("send the one stackup op in a kicad_edit call of its own (no other ops)") } else if a["save"].as_bool() == Some(false) { Err("that way always saves: send the call without save: false") } else { Ok(()) } };
     // KiCad's own check before the edit, so the answer can say what the edit added to it (check: false leaves it out)
@@ -3444,6 +3468,8 @@ pub async fn run_with_timeouts_err(
                     let want_save = a["save"].as_bool().unwrap_or(true);
                     let (saved_text, saved_ok) = if !want_save {
                         (String::new(), Some(false))
+                    } else if r.refill_failed {
+                        ("committed in KiCad but not saved because the zone refill failed. Refill before saving".to_string(), Some(false))
                     } else {
                         match tokio::time::timeout(timeouts.save, r.c.call(&format!("{C}SaveDocument"), json!({"document": r.doc}))).await {
                             Ok(Ok(s)) if s["not_saved"].is_string() => (format!("committed, and KiCad had nothing to save ({})", s["not_saved"].as_str().unwrap_or("")), Some(true)),
@@ -3545,17 +3571,7 @@ pub async fn run_with_timeouts_err(
     patient.post_commit.store(true, std::sync::atomic::Ordering::Relaxed);
     let commit_ms = commit_t0.elapsed().as_millis() as u64;
     let refill_t0 = std::time::Instant::now();
-    let refill: Result<(), String> = async {
-        if r.refill_all {
-            r.refill.clear();
-            r.refill_every_zone().await?;
-        }
-        if !r.refill.is_empty() {
-            let zs = std::mem::take(&mut r.refill);
-            r.refill_zones(zs).await?;
-        }
-        Ok(())
-    }.await;
+    let refill = r.refill_pending().await;
     let refill_ms = refill_t0.elapsed().as_millis() as u64;
     let mut out = json!({"results": results});
     if let Err(e) = refill {
@@ -3962,7 +3978,11 @@ mod tests {
                             cap[field]["visible"] = json!(true);
                             cap[field]["text"]["layer"] = json!("BL_F_Cu");
                         }
-                        json!({"items": [fp("R1", "10k", 1000000, 2000000), fp("R2", "10k", 3000000, 2000000), cap]})
+                        let mut resistor = fp("R2", "10k", 3000000, 2000000);
+                        resistor["definition"]["items"].as_array_mut().unwrap().push(json!({
+                            "@type":format!("{BT}BoardText"), "layer":"BL_F_Cu", "text":{"text":"${REFERENCE}"}
+                        }));
+                        json!({"items": [fp("R1", "10k", 1000000, 2000000), resistor, cap]})
                     }
                     "KOT_PCB_SHAPE" => json!({"items":[{"@type":format!("{BT}BoardGraphicShape"),"id":{"value":"edge1"},"layer":"BL_Edge_Cuts","shape":{"segment":{"start":{},"end":to_xy(10.,0.)}}}]}),
                     "KOT_PCB_TRACE" => json!({"items": [{"id": {"value": "t1"}, "start": {"x_nm": "146200000", "y_nm": "112400000"}, "end": {"x_nm": "153800000", "y_nm": "112400000"}, "width": {"value_nm": "200000"}, "layer": "BL_F_Cu", "net": {"name": "GND"}}]}),
@@ -4458,6 +4478,21 @@ mod tests {
             json!({"set":{"ref":"C1","field":"Reference"},"layer":"F.SilkS"}),
             json!({"set":{"ref":"R1","field":"Value"},"visible":true,"layer":"F.Cu"}),
         ] { check_neighboring_pours_after_refill(edit); }
+    }
+    #[test] fn dirty_pour_under_substituted_board_text_is_refilled() {
+        check_neighboring_pours_after_refill(json!({"set":"R2","ref":"R123"}));
+    }
+    #[test] fn failed_mid_batch_refill_stops_before_ripup_and_save() {
+        for op in [json!({"route":"GND","ripup":true}), json!({"refill":true})] {
+            let f = fake(Some("RefillZones"));
+            let error = go(&f, json!({"ops":[
+                {"add":{"track":{"from":[1,2],"to":[3,2],"width":0.2,"layer":"F.Cu","net":"GND"}}}, op
+            ]})).unwrap_err();
+            assert!(error.contains("committed in KiCad but not saved because the zone refill failed"), "{error}");
+            let calls = names(&f);
+            assert_eq!(&calls[calls.len()-3..], ["CreateItems", "EndCommit", "RefillZones"]);
+            assert!(!calls.iter().any(|s| s == "DeleteItems" || s == "SaveDocument"));
+        }
     }
 
     #[test] fn explicit_refill_consumes_only_the_pending_updates_it_covers() {

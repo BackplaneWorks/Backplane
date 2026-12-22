@@ -166,10 +166,11 @@ and tested without a KiCad; the driver in `kedit.rs` feeds it KiCad's own items)
   layer, including the diameter of each via and the rotated and offset primitives of custom pads. For complex primitives such as ellipses and
   Bézier curves the router reserves a bounding area for clearance. Such bounds cannot establish connectivity.
   An unfilled outline protects other nets but
-  cannot establish connectivity. To use a new or modified pour for connections, refill before routing.
-  A route after an explicit refill reads the new copper islands from KiCad, even within the same batch.
-  Later edits to copper, zones, board edges, Margin graphics, copper text or clearance rules schedule
-  another refill before save. A zone change can affect overlapping pours, so the refill covers those too.
+  cannot establish connectivity. Use `{refill: true}` for unfilled pours already present on the board.
+  Edits to copper, zones, board edges, Margin graphics, copper text (including footprint text substitutions)
+  or clearance rules schedule a refill. A zone change can affect overlapping pours, so the refill covers
+  those too. Before routing, the harness commits earlier edits in the batch, runs any pending refill and
+  reads the current islands. New traces or ripups schedule another refill before the next route or save.
   An A* search joins each net's unconnected groups on a grid a quarter of the track width or
   finer (0.0125 to 0.025 mm), in 45 degree steps, with the clearance of the net's class and of each neighbour's, the
   edge clearance and the hole clearance. Vias are the kinds the board already has (a through via, or the micro via of
