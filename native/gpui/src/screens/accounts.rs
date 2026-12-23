@@ -816,7 +816,9 @@ pub fn window_line(w: &Value, now: u64) -> Option<String> {
 }
 /// Opening the menu asks the hub to re-read each signed-in (or unchecked) account; the hub reads a profile at most every 5 minutes.
 pub fn refresh_usage(this: &mut Backplane) {
-    for p in profiles(&this.screens.acct.snap).iter().filter(|p| matches!(p["state"].as_str(), Some("connected" | "unchecked"))) { ask(this, json!({"op": "status", "profile": string(p, "id")})) }
+    for p in profiles(&this.screens.acct.snap).iter().filter(|p| matches!(p["state"].as_str(), Some("connected" | "unchecked"))) {
+        ask(this, json!({"op": "status", "profile": string(p, "id"), "bg": true}))
+    }
 }
 pub(super) fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) }
 

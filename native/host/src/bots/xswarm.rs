@@ -313,6 +313,25 @@ impl Bots {
         if !far::is(th) { return self.inbox.info(th).await }
         self.xs.seen.lock().unwrap().get(th).map(|s| s.info.clone())
     }
+    /// Batch lookup for all member threads of a board: one `inbox.info_many` for local threads
+    /// and one `xs.seen` lock for far threads.
+    pub(super) async fn x_info_many(&self, threads: &[String]) -> HashMap<String, ThreadInfo> {
+        let mut local = Vec::new();
+        let mut far_ids = Vec::new();
+        for th in threads {
+            if far::is(th) { far_ids.push(th); } else { local.push(th.clone()); }
+        }
+        let mut out = if local.is_empty() { HashMap::new() } else { self.inbox.info_many(&local).await };
+        if !far_ids.is_empty() {
+            let seen = self.xs.seen.lock().unwrap();
+            for th in far_ids {
+                if let Some(s) = seen.get(th.as_str()) {
+                    out.insert(th.clone(), s.info.clone());
+                }
+            }
+        }
+        out
+    }
     /// Whether a member elsewhere can be reached now (on a replica: as the home sees it, and the home itself)
     pub(super) fn x_member_reach(&self, home: Option<&str>, th: &str, now: u64) -> Reach {
         if !far::is(th) { return Reach::Live }

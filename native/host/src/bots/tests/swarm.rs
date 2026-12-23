@@ -11,6 +11,8 @@ pub(super) struct Peers {
     pub(super) fifo: std::sync::atomic::AtomicBool, pub(super) queue: StdMutex<HashMap<String, Vec<String>>>,
     pub(super) launched: StdMutex<Vec<Value>>, pub(super) rides: StdMutex<Vec<(String, String, String)>>, pub(super) notes: StdMutex<Vec<(String, String, String)>>, pub(super) got: StdMutex<Vec<(String, String)>>,
     pub(super) turn: StdMutex<HashMap<String, String>>, pub(super) locks: StdMutex<HashMap<String, String>>, pub(super) why: StdMutex<HashMap<String, String>>, pub(super) busy: StdMutex<HashMap<String, u64>>,
+    pub(super) info_calls: std::sync::atomic::AtomicUsize,
+    pub(super) info_many_calls: std::sync::atomic::AtomicUsize,
     /// the bots, so `unclaim` takes their world lock as the real one does (a freed lock is granted to its waiter, and that delivery takes it)
     bots: std::sync::OnceLock<std::sync::Weak<Bots>> }
 impl Inbox for Arc<Peers> {
@@ -21,10 +23,26 @@ impl Inbox for Arc<Peers> {
         if let Some(b) = self.ride_barrier.get() { b.wait().await; }
         Ok(()) }) }
     fn info<'a>(&'a self, th: &'a str) -> Fut<'a, Option<ThreadInfo>> { Box::pin(async move {
+        self.info_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let known = th == "t-boss" || th == "t-bot" || self.launched.lock().unwrap().iter().any(|a| a["_id"] == th);
         if !known { return None }
         let provider = self.launched.lock().unwrap().iter().find(|a| a["_id"] == th).map(|a| a["provider"].as_str().unwrap_or("").to_string()).unwrap_or("claude".into());
         Some(ThreadInfo { provider, turn: self.turn.lock().unwrap().get(th).cloned().unwrap_or_else(|| "completed".into()), project: "p1".into(), root: "/w".into(), why: self.why.lock().unwrap().get(th).cloned().unwrap_or_default(), busy: self.busy.lock().unwrap().get(th).copied().unwrap_or(0), ..Default::default() })
+    }) }
+    fn info_many<'a>(&'a self, threads: &'a [String]) -> Fut<'a, HashMap<String, ThreadInfo>> { Box::pin(async move {
+        self.info_many_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let launched = self.launched.lock().unwrap();
+        let turn = self.turn.lock().unwrap();
+        let why = self.why.lock().unwrap();
+        let busy = self.busy.lock().unwrap();
+        let mut out = HashMap::with_capacity(threads.len());
+        for th in threads {
+            let known = th == "t-boss" || th == "t-bot" || launched.iter().any(|a| a["_id"] == th.as_str());
+            if !known { continue }
+            let provider = launched.iter().find(|a| a["_id"] == th.as_str()).map(|a| a["provider"].as_str().unwrap_or("").to_string()).unwrap_or("claude".into());
+            out.insert(th.clone(), ThreadInfo { provider, turn: turn.get(th.as_str()).cloned().unwrap_or_else(|| "completed".into()), project: "p1".into(), root: "/w".into(), why: why.get(th.as_str()).cloned().unwrap_or_default(), busy: busy.get(th.as_str()).copied().unwrap_or(0), ..Default::default() });
+        }
+        out
     }) }
     fn launch<'a>(&'a self, _by: &'a str, a: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async move { let id = a["_id"].as_str().unwrap().to_string(); self.launched.lock().unwrap().push(a);
         if let Some(b) = self.launch_barrier.get() { b.wait().await; }
@@ -299,5 +317,20 @@ async fn swarm_claim_and_lock_release_never_deadlock_between_bots_world_and_work
         assert_eq!(rm.state, "", "existing swarm must not pause on budget tick when limits.budgets=off: {:?}", rm.reason);
     }
     let _ = peers;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn board_from_mode_batches_member_info_in_one_info_many_call() {
+    let (_hub, bots, peers) = hub_of("batched-info").await;
+    let members: Vec<Value> = (0..6).map(|i| json!({"provider":"claude","name":format!("m{i}")})).collect();
+    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"batched","members":members})).await;
+    assert!(ok, "{r}");
+    let room = r["room"].as_str().unwrap();
+    peers.info_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+    peers.info_many_calls.store(0, std::sync::atomic::Ordering::Relaxed);
+    let b = bots.board(room, "", 50, false).await.unwrap();
+    assert_eq!(b["members"].as_array().unwrap().len(), 6);
+    assert_eq!(peers.info_many_calls.load(std::sync::atomic::Ordering::Relaxed), 1, "board() must batch all member lookups into one info_many() call");
+    assert_eq!(peers.info_calls.load(std::sync::atomic::Ordering::Relaxed), 0, "board() must not call serial info() per member");
 }
 

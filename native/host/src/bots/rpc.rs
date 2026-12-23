@@ -30,6 +30,18 @@ pub trait Inbox: Send + Sync {
     fn defer<'a>(&'a self, thread: &'a str, id: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { self.note(thread, id, text) }
     /// a thread as a swarm sees it: None when there is no such thread
     fn info<'a>(&'a self, _thread: &'a str) -> Fut<'a, Option<super::swarm::ThreadInfo>> { Box::pin(async { None }) }
+    /// Batch lookup of multiple local threads in one lock acquisition.
+    fn info_many<'a>(&'a self, threads: &'a [String]) -> Fut<'a, std::collections::HashMap<String, super::swarm::ThreadInfo>> {
+        Box::pin(async move {
+            let mut out = std::collections::HashMap::with_capacity(threads.len());
+            for th in threads {
+                if let Some(info) = self.info(th).await {
+                    out.insert(th.clone(), info);
+                }
+            }
+            out
+        })
+    }
     /// thread_launch as `by` ("" for the person): the new thread's id
     fn launch<'a>(&'a self, _by: &'a str, _args: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async { Err(json!({"error":"no threads here"})) }) }
     /// a claim's locks: one per file (a KiCad document's own design lock, else `file-<hash>`), taken as `thread`: (lock, file, held, holder)
@@ -71,6 +83,38 @@ impl Inbox for Arc<Agents> {
         let wakes = crate::statehost::with_state_of(&self.hub, |st| st.settings.get(&format!("wakes.by.{thread}")).map_or(0, |v| v.split('\n').filter(|l| !l.is_empty()).count())).unwrap_or(0);
         let busy = (w.work(thread).0 + wakes) as u64;
         Some(super::swarm::ThreadInfo { busy, provider: t.provider.clone(), model: t.model.clone(), title: t.title.clone(), turn: t.turn.clone(), asking: asks, gone: t.archived || t.deleted, project: t.project.clone(), root: w.roots.get(&t.project).cloned().unwrap_or_default(), why: t.why.clone() })
+    }) }
+    fn info_many<'a>(&'a self, threads: &'a [String]) -> Fut<'a, std::collections::HashMap<String, super::swarm::ThreadInfo>> { Box::pin(async move {
+        if threads.is_empty() { return std::collections::HashMap::new() }
+        // Read wakes for all requested threads in ONE state.read before taking agents.world.
+        let wakes_map: std::collections::HashMap<String, usize> = crate::statehost::with_state_of(&self.hub, |st| {
+            threads.iter().filter_map(|th| {
+                let n = st.settings.get(&format!("wakes.by.{th}")).map_or(0, |v| v.split('\n').filter(|l| !l.is_empty()).count());
+                (n > 0).then(|| (th.clone(), n))
+            }).collect()
+        }).unwrap_or_default();
+        let w = self.world().await;
+        let asking_threads: std::collections::HashSet<&str> = w.asks.values().map(|a| a.thread.as_str()).collect();
+        let mut out = std::collections::HashMap::with_capacity(threads.len());
+        for th in threads {
+            let Some(t) = w.threads.get(th.as_str()) else { continue };
+            let asks = asking_threads.contains(th.as_str());
+            let wakes = wakes_map.get(th.as_str()).copied().unwrap_or(0);
+            let busy = (w.work(th).0 + wakes) as u64;
+            out.insert(th.clone(), super::swarm::ThreadInfo {
+                busy,
+                provider: t.provider.clone(),
+                model: t.model.clone(),
+                title: t.title.clone(),
+                turn: t.turn.clone(),
+                asking: asks,
+                gone: t.archived || t.deleted,
+                project: t.project.clone(),
+                root: w.roots.get(&t.project).cloned().unwrap_or_default(),
+                why: t.why.clone(),
+            });
+        }
+        out
     }) }
     fn launch<'a>(&'a self, by: &'a str, args: Value) -> Fut<'a, Result<String, Value>> { Box::pin(async move {
         let (ok, r) = self.tool_launch(by, &args).await;

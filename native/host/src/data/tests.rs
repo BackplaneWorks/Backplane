@@ -1535,3 +1535,138 @@ async fn perf_bench_data_ws_hotpaths() {
     println!("merged_row (1/100): all-100 = {:8.1} us | single-id  = {:7.1} us ({:.1}x faster)", mr_old_us, mr_new_us, mr_old_us / mr_new_us.max(0.1));
     println!("far_pushes       : seed     = {:8.1} us | steady hit = {:7.1} us ({:.1}x faster)", fp_seed_us, fp_steady_us, fp_seed_us / fp_steady_us.max(0.1));
 }
+
+#[test]
+fn select_top_k_threads_matches_full_sort_with_ties_and_more_flag() {
+    let mut base: Vec<(u64, String)> = (0..13_030usize)
+        .map(|i| ((i % 250) as u64 * 1000, format!("t-{:05}", (i * 7919) % 13_030)))
+        .collect();
+    for lim in [0usize, 1, 50, 200, 13_029, 13_030, 14_000] {
+        let mut expected = base.clone();
+        expected.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        let expected_more = expected.len() > lim;
+        expected.truncate(lim);
+
+        let mut actual = base.clone();
+        let actual_more = select_top_k_threads(&mut actual, lim);
+        assert_eq!(actual_more, expected_more, "lim={lim}");
+        assert_eq!(actual, expected, "lim={lim}");
+    }
+    base.clear();
+    assert!(!select_top_k_threads(&mut base, 50));
+    assert!(base.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "perf microbenchmark: run with --release -- --ignored --nocapture"]
+async fn bench_perf_rpcs_and_list() {
+    use std::time::{Duration, Instant};
+
+    // 1. data.threads.list (13,030 threads, all projects): old (model.read + local_raw clone + full sort) vs new (single policy state.read + select_top_k_threads)
+    let mut st = crate::state::State::default();
+    let n_threads = 13_030usize;
+    let mut model_threads: std::collections::HashMap<String, (u64, u64, String, bool, bool)> = std::collections::HashMap::with_capacity(n_threads);
+    for i in 0..n_threads {
+        let id = format!("th-{i:05}");
+        let proj = format!("p{}", i % 108);
+        let ts = 1_700_000_000u64 + ((i * 7919) % n_threads) as u64;
+        st.apply(&json!({"$":"ThreadCreated","id":id,"project":proj,"title":"","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":ts}));
+        model_threads.insert(id, (ts, ts, proj, false, false));
+    }
+    let lim = 50usize;
+    let iters = 50usize;
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        let local_raw: Vec<(String, u64)> = model_threads.iter()
+            .filter(|(i, (_, _, proj, del, arch))| !*del && !*arch && proj != crate::sidebar::SCRATCH && !crate::state::is_mail_run_id(i))
+            .map(|(i, (act, cre, _, _, _))| (i.clone(), ms((*act).max(*cre))))
+            .collect();
+        let mut keyed: Vec<(u64, String)> = local_raw.iter().filter(|(i, _)| !st.run_hidden(i)).map(|(i, act_ms)| (*act_ms, i.clone())).collect();
+        keyed.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        keyed.truncate(lim);
+        std::hint::black_box(&keyed);
+    }
+    let tl_old_us = t0.elapsed().as_micros() as f64 / iters as f64;
+
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        let mut keyed: Vec<(u64, String)> = Vec::new();
+        for (id, t) in &st.threads {
+            if t.deleted || t.archived || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) || st.run_hidden(id) {
+                continue;
+            }
+            keyed.push((ms(t.activity.max(t.created)), id.clone()));
+        }
+        let _more = select_top_k_threads(&mut keyed, lim);
+        std::hint::black_box(&keyed);
+    }
+    let tl_new_us = t0.elapsed().as_micros() as f64 / iters as f64;
+
+    // 2. rpc.editor.kicad.theme: uncached disk check vs memoized ensure_themes_installed_in_dir + applied_themes dedup
+    let tmp = crate::plat::tmp::dir("bench-kicad-theme");
+    let ver_dir = tmp.join("10.99");
+    let _ = crate::files::kicad::ae_theme::install_color_themes(&ver_dir);
+    let theme_iters = 200usize;
+    let t0 = Instant::now();
+    for _ in 0..theme_iters {
+        let _ = crate::files::kicad::ae_theme::install_color_themes(&ver_dir);
+    }
+    let theme_disk_us = t0.elapsed().as_micros() as f64 / theme_iters as f64;
+
+    let _ = crate::files::kicad::ae_theme::ensure_themes_installed_in_dir(&ver_dir);
+    crate::files::kicad::embed::mark_theme_applied("/bench/board.kicad_pro", 99999, "dark");
+    let t0 = Instant::now();
+    for _ in 0..theme_iters {
+        std::hint::black_box(crate::files::kicad::ae_theme::ensure_themes_installed_in_dir(&ver_dir));
+        std::hint::black_box(crate::files::kicad::embed::theme_already_applied("/bench/board.kicad_pro", 99999, "dark"));
+    }
+    let theme_cached_us = t0.elapsed().as_micros() as f64 / theme_iters as f64;
+
+    // 3. rpc.file.open validation: shell spawn vs Rust validate_linux_open
+    let f = tmp.join("sample.txt");
+    std::fs::write(&f, "ok").unwrap();
+    let f_str = f.to_string_lossy().into_owned();
+    let open_iters = 20usize;
+    let t0 = Instant::now();
+    for _ in 0..open_iters {
+        let _ = crate::files::git::proc("sh", &["-c", "p=\"$1\"; [ -e \"$p\" ] && [ -n \"$DISPLAY$WAYLAND_DISPLAY\" ]", "sh", &f_str], "/", &[]).await;
+    }
+    let open_sh_us = t0.elapsed().as_micros() as f64 / open_iters as f64;
+
+    let t0 = Instant::now();
+    for _ in 0..1000usize {
+        std::hint::black_box(crate::files::misc::validate_linux_open(&f_str, None, true).unwrap());
+    }
+    let open_rust_us = t0.elapsed().as_micros() as f64 / 1000.0;
+
+    // 4. rpc.accounts status: sync CLI spawn (150ms stand-in) vs bg: true non-blocking
+    #[cfg(unix)]
+    let (acct_sync_ms, acct_bg_ms) = {
+        use std::os::unix::fs::PermissionsExt;
+        let prog = tmp.join("fake-claude");
+        std::fs::write(&prog, "#!/bin/sh\nsleep 0.15\necho '{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"email\":\"b@example.com\",\"subscriptionType\":\"max\"}'\n").unwrap();
+        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let p2 = prog.clone();
+        let mgr = std::sync::Arc::new(crate::settings::accounts_io::Accounts::open(&tmp.join("acct-home"), std::sync::Arc::new(move |_: &str| Ok(p2.clone()))));
+        let added = mgr.request(&json!({"op":"add","provider":"claude","label":"Bench"})).await;
+        let pid = added["made"].as_str().unwrap().to_string();
+        let t0 = Instant::now();
+        let _ = mgr.request(&json!({"op":"status","profile":pid})).await;
+        let sync_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let t0 = Instant::now();
+        let _ = mgr.request(&json!({"op":"status","profile":pid,"bg":true})).await;
+        let bg_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        (sync_ms, bg_ms)
+    };
+    #[cfg(not(unix))]
+    let (acct_sync_ms, acct_bg_ms) = (0.0f64, 0.0f64);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+
+    println!("\n=== perf/rpcs-and-list benchmark (13,030 threads) ===");
+    println!("data.threads.list (13k) : old = {:8.1} us | new = {:7.1} us ({:.1}x faster)", tl_old_us, tl_new_us, tl_old_us / tl_new_us.max(0.1));
+    println!("editor.kicad.theme      : disk = {:7.1} us | memo+dedup = {:5.2} us ({:.0}x faster)", theme_disk_us, theme_cached_us, theme_disk_us / theme_cached_us.max(0.01));
+    println!("file.open validate      : sh   = {:7.1} us | rust = {:5.2} us ({:.0}x faster)", open_sh_us, open_rust_us, open_sh_us / open_rust_us.max(0.01));
+    println!("accounts status (150ms) : sync = {:7.2} ms | bg   = {:5.3} ms ({:.0}x faster)", acct_sync_ms, acct_bg_ms, acct_sync_ms / acct_bg_ms.max(0.001));
+}
