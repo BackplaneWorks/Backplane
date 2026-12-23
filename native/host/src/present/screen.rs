@@ -917,6 +917,46 @@ fn cap_rendered_ago(shown: &Value, project_page: Option<&Value>, st: &State, far
 /// inside `SidebarSnap` (`ago`, bot talking/resting, snooze, wait, swarm stale, recent/active/quiet cutoffs)
 /// could change without a state mutation. Capped at `now + 60`.
 fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown: &Value, project_page: Option<&Value>, hub: &str, now: u64) -> u64 {
+    let mut until = sidebar_valid_until_core(st, far, shown, project_page, hub, now);
+    for r in un.rows.values() {
+        if let Some(arr) = r["off"]["threads"].as_array() {
+            for t in arr {
+                if let Some(a) = t["activity"].as_u64() {
+                    if a > 0 {
+                        let next = ago_next_change(now, a);
+                        if next > now && next < until { until = next; }
+                    }
+                }
+            }
+        }
+    }
+    until
+}
+
+/// Earliest `now_s` strictly greater than `now` at which any time-dependent label or threshold
+/// inside a `data::sidebar.sections` response could change without a state mutation. Capped at `now + 60`.
+pub(crate) fn sections_valid_until(
+    st: &State,
+    far: &[(String, &State)],
+    reg: &[super::merged::RegProject],
+    sections: &Value,
+    project_page: Option<&Value>,
+    now: u64,
+) -> u64 {
+    let shown = serde_json::json!({"sections": sections});
+    let mut until = sidebar_valid_until_core(st, far, &shown, project_page, "", now);
+    for p in reg {
+        for t in &p.threads {
+            if t.activity > 0 {
+                let next = ago_next_change(now, t.activity);
+                if next > now && next < until { until = next; }
+            }
+        }
+    }
+    until
+}
+
+fn sidebar_valid_until_core(st: &State, far: &[(String, &State)], shown: &Value, project_page: Option<&Value>, hub: &str, now: u64) -> u64 {
     if crate::net::homemove::moving_note(setting(st, "home.moving"), now).is_some() {
         return now.saturating_add(1);
     }
@@ -1033,15 +1073,6 @@ fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown
         if let Ok(va) = v.parse::<u64>() {
             cap(now, &mut until, va.saturating_add(259_200));
             cap(now, &mut until, va.saturating_add(14 * 86400));
-        }
-    }
-    for r in un.rows.values() {
-        if let Some(arr) = r["off"]["threads"].as_array() {
-            for t in arr {
-                if let Some(a) = t["activity"].as_u64() {
-                    if a > 0 { cap(now, &mut until, ago_next_change(now, a)); }
-                }
-            }
         }
     }
     until

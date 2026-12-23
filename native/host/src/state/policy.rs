@@ -295,6 +295,9 @@ pub struct Policy {
     passive: AtomicBool,
     no_outward: AtomicBool,
     enrich_rev: std::sync::atomic::AtomicU64,
+    sidebar_rev: std::sync::atomic::AtomicU64,
+    jump_rev: std::sync::atomic::AtomicU64,
+    state_rev: std::sync::atomic::AtomicU64,
     line_gen: std::sync::atomic::AtomicU64,
     line_fresh: std::sync::Mutex<std::collections::HashMap<String, (u64, u64)>>,
 }
@@ -307,13 +310,37 @@ impl Policy {
             passive: AtomicBool::new(std::env::var("BACKPLANE_PASSIVE").map_or(false, |v| v == "1")),
             no_outward: AtomicBool::new(false),
             enrich_rev: std::sync::atomic::AtomicU64::new(0),
+            sidebar_rev: std::sync::atomic::AtomicU64::new(0),
+            jump_rev: std::sync::atomic::AtomicU64::new(0),
+            state_rev: std::sync::atomic::AtomicU64::new(0),
             line_gen: std::sync::atomic::AtomicU64::new(1),
             line_fresh: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
     fn bump_line_gen(&self) { self.line_gen.fetch_add(1, Ordering::Release); }
+    fn sync_revs(&self, st: &State) {
+        self.sidebar_rev.store(st.sidebar_rev, Ordering::Release);
+        self.jump_rev.store(st.jump_rev, Ordering::Release);
+        self.state_rev.store(st.rev, Ordering::Release);
+        self.enrich_rev.store(st.enrich_rev.wrapping_add(1), Ordering::Release);
+    }
+    fn clear_revs(&self) {
+        self.enrich_rev.store(0, Ordering::Release);
+        self.sidebar_rev.store(0, Ordering::Release);
+        self.jump_rev.store(0, Ordering::Release);
+        self.state_rev.store(0, Ordering::Release);
+    }
     /// Lock-free revision counter for `view.enrich` caching (0 while booting, non-zero once booted and bumped on enrich-affecting events).
     pub fn enrich_rev(&self) -> u64 { self.enrich_rev.load(Ordering::Acquire) }
+    /// Lock-free `(sidebar_rev, jump_rev, state_rev)` snapshot (`None` while booting or resyncing).
+    pub fn state_revs(&self) -> Option<(u64, u64, u64)> {
+        if !self.booted.load(Ordering::Acquire) { return None }
+        let sr = self.sidebar_rev.load(Ordering::Acquire);
+        let jr = self.jump_rev.load(Ordering::Acquire);
+        let rv = self.state_rev.load(Ordering::Acquire);
+        if !self.booted.load(Ordering::Acquire) { return None }
+        Some((sr, jr, rv))
+    }
     /// Read-only presentation over the same committed state the policies use. The closure must do no IO.
     pub fn with_state<R>(&self, f: impl FnOnce(&State) -> R) -> Option<R> {
         let g = self.shared();
@@ -397,7 +424,7 @@ impl Policy {
             seq += evs.len() as u64;
         }
         if derived_any {
-            self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
+            self.sync_revs(&g.core.st);
             if inv_line { self.bump_line_gen(); }
         }
         all_asks
@@ -409,7 +436,7 @@ impl Policy {
         if g.booting.is_some() { return (vec![], None) }
         let (ev, next) = if kind == "project" { (summary::project_done(now_s, id, text), None) } else { summary::thread_done(&g.core.st, now_s, id, text) };
         for e in &ev { g.core.st.apply(e); }
-        self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
+        self.sync_revs(&g.core.st);
         (ev, next.map(|n| (n.project, n.input)))
     }
     /// A batch returned by `before_commit` could not be written. The copy now holds marks the log lacks: fold the log again. True when the
@@ -420,7 +447,7 @@ impl Policy {
         g.booting = Some(vec![]);
         self.booted.store(false, Ordering::Release);
         self.bump_line_gen();
-        self.enrich_rev.store(0, Ordering::Release);
+        self.clear_revs();
         true
     }
     /// The 0.14 import wrote these lines (no transform saw them): they join the state the views read, and nothing is derived from them (they are history, not
@@ -433,7 +460,7 @@ impl Policy {
             let t = std::time::Instant::now(); let mut g = self.lock();
             if let Some(buf) = g.booting.as_mut() { buf.push((first_seq, slice.to_vec())); continue } // (a refold began meanwhile: it replays these)
             for e in slice { g.core.st.apply(e); }
-            self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
+            self.sync_revs(&g.core.st);
             self.bump_line_gen();
             drop(g); most = most.max(t.elapsed().as_millis() as u64);
         }
@@ -447,7 +474,7 @@ impl Policy {
         g.booting = Some(vec![]);
         self.booted.store(false, Ordering::Release);
         self.bump_line_gen();
-        self.enrich_rev.store(0, Ordering::Release);
+        self.clear_revs();
         true
     }
     /// The log through line `len` was folded into `core` (read AFTER the transform was registered): install it, replay the batches seen
@@ -464,9 +491,9 @@ impl Policy {
         }
         // Hub.autosettle.upgrade (Hub.recover.v): once at start, after the log is folded; nothing at version 1. On a fresh home it sets the version.
         derived.extend(autosettle::upgrade(&g.core.st, now_s));
+        self.sync_revs(&g.core.st);
         self.booted.store(true, Ordering::Release);
         self.bump_line_gen();
-        self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
         derived
     }
     /// Side-by-side mode (env `BACKPLANE_PASSIVE=1`, or set by the switchover): nothing the policies do on their own happens. The minute tick writes
