@@ -1055,8 +1055,8 @@ fn mouse(st: &State) -> Vec<Value> {
     let mut v = vec![row("Zoom direction", "Wheel and pinch, in every viewer.", vec![btn("Normal", "setting", &format!("{}=off", m::INVERT_KEY), !m::inverted(set(st, m::INVERT_KEY, ""))), btn("Inverted", "setting", &format!("{}=on", m::INVERT_KEY), m::inverted(set(st, m::INVERT_KEY, "")))])];
     let nav = m::Nav::parse(set(st, m::NAV_KEY, ""));
     v.push(row("Back and forward buttons", "A web page keeps its own.", m::Nav::ALL.iter().map(|n| btn(n.label(), "setting", &format!("{}={}", m::NAV_KEY, n.name()), *n == nav)).collect()));
-    let nat = m::natural_scroll(set(st, m::NATURAL_SCROLL_KEY, ""));
-    v.push(row("Trackpad natural scroll", "", vec![btn("On", "setting", &format!("{}=on", m::NATURAL_SCROLL_KEY), nat), btn("Off", "setting", &format!("{}=off", m::NATURAL_SCROLL_KEY), !nat)]));
+    let pan_inv = m::pan_inverted(set(st, m::PAN_INVERT_KEY, ""));
+    v.push(row("Pan direction", "Two-finger scroll and wheel pan, in every viewer.", vec![btn("Normal", "setting", &format!("{}=off", m::PAN_INVERT_KEY), !pan_inv), btn("Inverted", "setting", &format!("{}=on", m::PAN_INVERT_KEY), pan_inv)]));
     for (kind, title) in [(Kind::Plot, "Board and schematic"), (Kind::Solid, "3D and STEP")] {
         let text = set(st, kind.key(), "");
         let s = Scheme::parse(kind, text);
@@ -1997,7 +1997,7 @@ const ALSO: &[(&str, &str)] = &[("Quiet hours", "night do not disturb dnd silenc
     ("Speech to text", "dictation transcribe whisper voice mic microphone audio"), ("Always on", "hands free listen"), ("Send when I'm done", "end of turn auto send"),
     ("KiCad", "path kicad-cli install cad pcb schematic board eda"), ("FreeCAD", "path install mechanical cad 3d step"), ("SolidCraft", "path install step cad 3d mechanical"), ("Mech tab", "mechanical viewer step 3d cad solidcraft freecad"),
     ("Board 3D", "render model cad pcb 3d"), ("Open designs in", "viewer kicad editor cad pcb schematic"), ("Plan before routing", "routing plan approve"),
-    ("Show tray icon", "system tray menu bar status icon"), ("Start page", "browser home new tab"), ("Zoom direction", "scroll wheel invert natural"), ("Back and forward buttons", "mouse thumb side button xbutton navigate history previous next"), ("Trackpad natural scroll", "scroll trackpad pan natural invert reverse direction macos"), ("Ordering", "buy it order boards parts purchase"),
+    ("Show tray icon", "system tray menu bar status icon"), ("Start page", "browser home new tab"), ("Zoom direction", "scroll wheel invert natural"), ("Back and forward buttons", "mouse thumb side button xbutton navigate history previous next"), ("Pan direction", "scroll trackpad pan natural invert reverse direction macos"), ("Ordering", "buy it order boards parts purchase"),
     ("Price estimates", "buy it quote cost"), ("Add a device", "pair phone qr code link android iphone"), ("Browser access", "web ui https tailscale proxy network remote"),
     ("Pair another computer", "link machine code cloud vm uberbot move agents sign in"), ("Update channel", "updates version stable beta nightly upgrade proxy offline firewall"), ("Pairing link", "network tailscale proxy vpn remote pair"),
     ("Share anonymous usage", "telemetry analytics privacy data"), ("Replay first run", "setup onboarding again"), ("Standing rules", "instructions always")];

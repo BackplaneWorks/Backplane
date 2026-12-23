@@ -17,8 +17,8 @@ impl Kind {
     pub fn key(self) -> &'static str { match self { Kind::Plot => "mouse.2d", Kind::Solid => "mouse.3d" } }
 }
 pub const INVERT_KEY: &str = "mouse.invert";
-/// Whether two-finger trackpad / scroll pan follows natural scroll direction (`"on"` by default, `"off"` reverses pan direction).
-pub const NATURAL_SCROLL_KEY: &str = "mouse.natural";
+/// Whether two-finger trackpad and scroll-wheel pan are inverted relative to the OS scroll direction (`"off"` by default, `"on"` reverses pan).
+pub const PAN_INVERT_KEY: &str = "mouse.pan_invert";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)] pub enum Action { None, Pan, PanH, PanV, Zoom, Rotate, Roll }
 impl Action {
@@ -64,8 +64,8 @@ pub struct Scheme {
     pub select: Option<Button>,
     /// A trackpad's two-finger scroll (pixel deltas) pans, and with Ctrl it is the pinch and zooms; off, it is the wheel like any other.
     pub scroll_pans: bool,
-    /// Global pan direction supplied alongside the viewer bindings.
-    pub natural: bool,
+    /// Reverse scroll/trackpad pan direction relative to the OS scroll direction (supplied alongside the viewer bindings).
+    pub pan_invert: bool,
     /// A trackpad pinch zooms.
     pub pinch: bool,
 }
@@ -76,12 +76,12 @@ impl Scheme {
         use Action::*;
         match (p, kind) {
             // KiCad 10 defaults (common/settings/common_settings.cpp): wheel zooms, Ctrl+wheel pans sideways, Shift+wheel up and down; middle and right drag pan; the left button selects
-            (Preset::Kicad, Kind::Plot) => Scheme { base: p, drags: [None, Pan, Pan, None, None, None], wheels: [Zoom, PanV, PanH, None], select: Some(Button::Left), scroll_pans: true, pinch: true, natural: true },
+            (Preset::Kicad, Kind::Plot) => Scheme { base: p, drags: [None, Pan, Pan, None, None, None], wheels: [Zoom, PanV, PanH, None], select: Some(Button::Left), scroll_pans: true, pinch: true, pan_invert: false },
             // the 3D viewer (common/hidpi_gl_3d_canvas.cpp): the left drag turns the model, middle and right drag pan, the wheel zooms, Ctrl and Shift pan
-            (Preset::Kicad, Kind::Solid) => Scheme { base: p, drags: [Rotate, Pan, Pan, None, None, None], wheels: [Zoom, PanV, PanH, None], select: Some(Button::Left), scroll_pans: false, pinch: true, natural: true },
+            (Preset::Kicad, Kind::Solid) => Scheme { base: p, drags: [Rotate, Pan, Pan, None, None, None], wheels: [Zoom, PanV, PanH, None], select: Some(Button::Left), scroll_pans: false, pinch: true, pan_invert: false },
             // what the viewers did before the presets: the left drag pans a plot and turns a model, the wheel zooms, a two-finger scroll pans a plot
-            (Preset::Legacy, Kind::Plot) => Scheme { base: p, drags: [Pan, None, None, None, None, None], wheels: [Zoom, None, Zoom, None], select: Some(Button::Left), scroll_pans: true, pinch: true, natural: true },
-            (Preset::Legacy, Kind::Solid) => Scheme { base: p, drags: [Rotate, Pan, Pan, Pan, Pan, Roll], wheels: [Zoom, None, Zoom, None], select: Some(Button::Left), scroll_pans: false, pinch: true, natural: true },
+            (Preset::Legacy, Kind::Plot) => Scheme { base: p, drags: [Pan, None, None, None, None, None], wheels: [Zoom, None, Zoom, None], select: Some(Button::Left), scroll_pans: true, pinch: true, pan_invert: false },
+            (Preset::Legacy, Kind::Solid) => Scheme { base: p, drags: [Rotate, Pan, Pan, Pan, Pan, Roll], wheels: [Zoom, None, Zoom, None], select: Some(Button::Left), scroll_pans: false, pinch: true, pan_invert: false },
         }
     }
     /// What a stored text means (see the module): a preset, then `key=value` changes. Anything unknown is left out.
@@ -138,10 +138,11 @@ impl Scheme {
     /// Whether a click of this button, with no modifier held, selects.
     pub fn selects(&self, b: Button, m: Mods) -> bool { self.select == Some(b) && m == Mods::NONE }
     /// What a wheel or two-finger scroll does. `lines` says the delta is in lines (a mouse wheel's notches), else in pixels (a trackpad);
-    /// `(x, y)` is the delta as the system gave it, `invert` the person's zoom direction.
+    /// `(x, y)` is GPUI's scroll delta (already normalized across macOS, Wayland, X11, and Windows to screen-space content displacement,
+    /// `+x` right / `+y` down, honoring the OS scroll direction), `invert` the person's zoom direction.
     pub fn scroll(&self, m: Mods, lines: bool, x: f32, y: f32, invert: bool) -> Scroll {
         let sign = if invert { -1.0 } else { 1.0 };
-        let pan_sign = if self.natural { -1.0 } else { 1.0 };
+        let pan_sign = if self.pan_invert { -1.0 } else { 1.0 };
         if !lines && self.scroll_pans {
             // a trackpad's two fingers pan; with Ctrl held the system means the pinch (a browser's convention, and the platform's), which zooms
             return if m.ctrl { Scroll::Zoom { lines, y: y * sign, ctrl: true } } else { Scroll::Pan { dx: x * pan_sign, dy: y * pan_sign } };
@@ -151,7 +152,8 @@ impl Scheme {
             Action::Zoom => Scroll::Zoom { lines, y: y * sign, ctrl: m.ctrl },
             Action::Pan => Scroll::Pan { dx: x * k * pan_sign, dy: y * k * pan_sign },
             Action::PanH => Scroll::Pan { dx: (if x != 0.0 { x } else { y }) * k * pan_sign, dy: 0.0 },
-            Action::PanV => Scroll::Pan { dx: 0.0, dy: y * k * pan_sign },
+            // Shift+wheel is converted to horizontal (x != 0, y == 0) by Wayland, X11, Windows, and macOS AppKit; fall back to x symmetrically with PanH.
+            Action::PanV => Scroll::Pan { dx: 0.0, dy: (if y != 0.0 { y } else { x }) * k * pan_sign },
             _ => Scroll::None,
         }
     }
@@ -166,8 +168,8 @@ pub const PAN_LINE: f32 = 40.0;
 
 /// What `mouse.invert` stores, as a bool.
 pub fn inverted(v: &str) -> bool { v == "on" }
-/// What `mouse.natural` stores, as a bool (`true` unless explicitly `"off"`).
-pub fn natural_scroll(v: &str) -> bool { v.trim() != "off" }
+/// What `mouse.pan_invert` stores, as a bool (`false` unless explicitly `"on"`).
+pub fn pan_inverted(v: &str) -> bool { v.trim() == "on" }
 
 /// The setting for a mouse's Back and Forward buttons (the thumb buttons): `mouse.nav`.
 pub const NAV_KEY: &str = "mouse.nav";
@@ -212,5 +214,32 @@ mod tests {
         assert!(matches!(s.scroll(AL, true, 0.0, 1.0, false), Scroll::Pan { dy, .. } if dy == 0.0));
         let s = Scheme::parse(Kind::Solid, &Scheme::edited(Kind::Solid, "kicad", "select", "right"));
         assert!(s.selects(Button::Right, L) && !s.selects(Button::Left, L));
+    }
+
+    #[test] fn scroll_pan_preserves_gpui_delta_sign_by_default_and_reverses_when_inverted() {
+        const SH: Mods = Mods { shift: true, ctrl: false, alt: false };
+        const CT: Mods = Mods { shift: false, ctrl: true, alt: false };
+        let s = Scheme::parse(Kind::Plot, "kicad");
+        // Default (pan_invert=false): GPUI pixel deltas pass straight through (+x right, +y down)
+        assert_eq!(s.scroll(L, false, 12.0, -25.0, false), Scroll::Pan { dx: 12.0, dy: -25.0 });
+        // Mouse wheel pan with Shift (PanV: handles both vertical y and OS-shifted horizontal x) and Ctrl (PanH)
+        assert_eq!(s.scroll(SH, true, 0.0, -1.0, false), Scroll::Pan { dx: 0.0, dy: -PAN_LINE });
+        assert_eq!(s.scroll(SH, true, -1.0, 0.0, false), Scroll::Pan { dx: 0.0, dy: -PAN_LINE });
+        assert_eq!(s.scroll(CT, true, 0.0, -1.0, false), Scroll::Pan { dx: -PAN_LINE, dy: 0.0 });
+        assert_eq!(s.scroll(CT, true, -2.0, 0.0, false), Scroll::Pan { dx: -2.0 * PAN_LINE, dy: 0.0 });
+        // Wheel bound directly to Action::Pan (lines) and scroll=wheel with pixel deltas
+        let wheel_pan = Scheme::parse(Kind::Plot, "kicad;wheel=pan;scroll=wheel");
+        assert_eq!(wheel_pan.scroll(L, true, 1.0, -2.0, false), Scroll::Pan { dx: PAN_LINE, dy: -2.0 * PAN_LINE });
+        assert_eq!(wheel_pan.scroll(L, false, 5.0, -8.0, false), Scroll::Pan { dx: 5.0, dy: -8.0 });
+        // pan_invert=true reverses pan direction on both trackpad and wheel pan
+        let rev = Scheme { pan_invert: true, ..s.clone() };
+        assert_eq!(rev.scroll(L, false, 12.0, -25.0, false), Scroll::Pan { dx: -12.0, dy: 25.0 });
+        assert_eq!(rev.scroll(SH, true, 0.0, -1.0, false), Scroll::Pan { dx: 0.0, dy: PAN_LINE });
+        assert_eq!(rev.scroll(SH, true, -1.0, 0.0, false), Scroll::Pan { dx: 0.0, dy: PAN_LINE });
+        assert_eq!(rev.scroll(CT, true, 0.0, -1.0, false), Scroll::Pan { dx: PAN_LINE, dy: 0.0 });
+        // Ctrl + trackpad pinch-zoom is independent of `pan_invert`
+        assert_eq!(s.scroll(CT, false, 0.0, 5.0, false), Scroll::Zoom { lines: false, y: 5.0, ctrl: true });
+        assert_eq!(rev.scroll(CT, false, 0.0, 5.0, false), Scroll::Zoom { lines: false, y: 5.0, ctrl: true });
+        assert!(!pan_inverted("") && !pan_inverted("off") && pan_inverted("on") && pan_inverted(" on "));
     }
 }
