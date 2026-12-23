@@ -208,6 +208,12 @@ pub fn theme_sync_needed(pane_light: bool, target_light: bool, theme_sent: bool)
 pub fn should_sync_theme_on_info(prev: &Value, next: &Value) -> bool {
     next["state"] == "ready" && (prev["state"] != "ready" || next["pid"] != prev["pid"])
 }
+/// Whether an `editor.kicad.theme` RPC should be sent for `(pid, light)` given the last sent pair.
+/// Avoids duplicate sends for the same running KiCad process and polarity while always sending on
+/// unknown pid (`0`), restart (new pid), or polarity change.
+pub fn should_send_theme_rpc(last_sent: Option<(u64, bool)>, pid: u64, light: bool) -> bool {
+    pid == 0 || last_sent != Some((pid, light))
+}
 
 /// The hub's frame kind for a rail page.
 /// An editor.kicad.prewarm reply that builds nothing: refused (not ok), `prewarming: []`, or (a hub before 676b72333)
@@ -847,7 +853,7 @@ pub struct KicadPane {
     /// app's shows made (`active_by`) with an older number is not followed (`on_active`).
     chosen_at: u64,
     /// the theme told to the hub at least once; the main window (its first home), where Pop back in returns it
-    theme_sent: bool, home: u64,
+    theme_sent: bool, last_theme_sent: Option<(u64, bool)>, home: u64,
     /// files changed on disk that KiCad holds back over the person's unsaved edits (info `kicad.reload.<digest>`)
     pub conflicts: Vec<String>,
     /// live co-editing activity, waiting-on-unsaved state, and notices (info `kicad.coedit.<digest>`)
@@ -1254,7 +1260,7 @@ impl KicadPane {
             let _ = drained_tx.try_send(());
         } }).detach();
         KicadPane { born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
-            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
+            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, last_theme_sent: None, home: 0, conflicts: Vec::new(), coedit: Value::Null, coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
     pub fn edit_again(&mut self, cx: &mut Context<Self>) {
@@ -1373,8 +1379,12 @@ impl KicadPane {
         for f in info["frames"].as_array().into_iter().flatten().filter(|f| f["shown"] == true || f["realized"] == true) { if let Some(x) = f["xid"].as_u64() { if !self.ever_shown.contains(&x) { self.ever_shown.push(x); } } }
         // KiCad became ready (a launch, a restart): it is told Backplane's theme again
         if should_sync_theme_on_info(&self.info, &info) && !self.project.is_empty() {
+            let pid = info["pid"].as_u64().unwrap_or(0);
             self.theme_sent = true;
-            self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": theme_mode_str(self.light)}));
+            if should_send_theme_rpc(self.last_theme_sent, pid, self.light) {
+                if pid != 0 { self.last_theme_sent = Some((pid, self.light)); }
+                self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": theme_mode_str(self.light)}));
+            }
         }
         if info["pid"] != self.info["pid"] {
             let had_pid = !self.info["pid"].is_null();
@@ -1698,7 +1708,11 @@ impl KicadPane {
         if !theme_sync_needed(self.light, light, self.theme_sent) { return }
         self.light = light; self.theme_sent = true;
         if self.attached || !self.project.is_empty() {
-            self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": theme_mode_str(light)}));
+            let pid = self.info["pid"].as_u64().unwrap_or(0);
+            if should_send_theme_rpc(self.last_theme_sent, pid, light) {
+                if pid != 0 { self.last_theme_sent = Some((pid, light)); }
+                self.rpc("editor.kicad.theme", json!({"project": self.project, "mode": theme_mode_str(light)}));
+            }
         }
         cx.notify();
     }
@@ -3340,6 +3354,14 @@ mod tests {
         assert!(!should_sync_theme_on_info(&json!({"state": "ready", "pid": 100}), &json!({"state": "ready", "pid": 100})), "steady ready state must not spam");
         assert!(!should_sync_theme_on_info(&json!({"state": "starting", "pid": 100}), &json!({"state": "starting", "pid": 100})));
         assert!(!should_sync_theme_on_info(&json!({"state": "ready", "pid": 100}), &json!({"state": "stopped", "pid": 0})));
+
+        // Deduplicating duplicate RPCs for the same (pid, light) while allowing unknown pid (0), restarts, and toggles.
+        use super::should_send_theme_rpc;
+        assert!(should_send_theme_rpc(None, 100, false));
+        assert!(!should_send_theme_rpc(Some((100, false)), 100, false), "same pid + polarity must not resend");
+        assert!(should_send_theme_rpc(Some((100, false)), 100, true), "polarity flip must resend");
+        assert!(should_send_theme_rpc(Some((100, false)), 200, false), "new pid must resend");
+        assert!(should_send_theme_rpc(Some((100, false)), 0, false), "unknown pid 0 always sends");
     }
 }
 

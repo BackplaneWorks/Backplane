@@ -1679,6 +1679,7 @@ pub struct GuiRoute {
     pub cli: String,
     pub argv: String,
     pub version: String,
+    pub pid: u32,
     pub caps: Vec<String>,
     tx: mpsc::UnboundedSender<Msg>,
 }
@@ -1855,6 +1856,22 @@ static LAUNCHED_THEMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new
 fn launched_themes() -> &'static Mutex<HashMap<String, String>> { LAUNCHED_THEMES.get_or_init(Default::default) }
 pub fn launched_theme_of(pro: &str) -> String { launched_themes().lock().unwrap().get(&norm_pro_key(pro)).cloned().unwrap_or_default() }
 
+// The `(pid, mode)` last confirmed applied via `SetTheme` to the currently running KiCad process.
+// Deduplicates back-to-back `editor.kicad.theme` RPCs for the same `(pid, mode)` without hiding
+// restarts (new `pid`) or mode switches.
+static APPLIED_THEMES: OnceLock<Mutex<HashMap<String, (u32, String)>>> = OnceLock::new();
+fn applied_themes() -> &'static Mutex<HashMap<String, (u32, String)>> { APPLIED_THEMES.get_or_init(Default::default) }
+pub(crate) fn theme_already_applied(pro: &str, pid: u32, mode: &str) -> bool {
+    pid != 0 && applied_themes().lock().unwrap().get(&norm_pro_key(pro)).is_some_and(|(p, m)| *p == pid && m == mode)
+}
+pub(crate) fn mark_theme_applied(pro: &str, pid: u32, mode: &str) {
+    let key = norm_pro_key(pro);
+    launched_themes().lock().unwrap().insert(key.clone(), mode.to_string());
+    if pid != 0 {
+        applied_themes().lock().unwrap().insert(key, (pid, mode.to_string()));
+    }
+}
+
 /// Whether the KiCad runtime's descriptor advertises `kiapi.backplane.embed.SetTheme`
 /// (Backplane KiCad bp.9+, which supports both `--theme light|dark` at launch and `SetTheme` IPC).
 pub fn supports_set_theme(desc: &str) -> bool {
@@ -1985,11 +2002,12 @@ fn put_route(s: &Session, tx: &mpsc::UnboundedSender<Msg>) {
     if s.state == "ready" && !s.sock.is_empty() {
         r.insert(k, GuiRoute {
             pro: s.pro.clone(), mode: s.mode.clone(), sock: s.sock.clone(), desc: s.desc.clone(),
-            cli: s.cli.clone(), argv: s.argv.clone(), version: s.version.clone(), caps: s.caps.clone(),
+            cli: s.cli.clone(), argv: s.argv.clone(), version: s.version.clone(), pid: s.pid, caps: s.caps.clone(),
             tx: tx.clone(),
         });
     } else {
         r.remove(&k);
+        applied_themes().lock().unwrap().remove(&k);
     }
 }
 
@@ -2196,6 +2214,7 @@ pub(crate) fn mock_gui_route_for_test(
         cli: String::new(),
         argv: String::new(),
         version: "10.99.0-bp.13".into(),
+        pid: 0,
         caps: vec!["coedit".into()],
         tx,
     }
@@ -5344,7 +5363,8 @@ impl RpcHandler for EmbedRpc {
             }
             if method == "editor.kicad.theme" {
                 let mode = p["mode"].as_str().unwrap_or("");
-                if theme_mode(mode).is_empty() { return err_reply(id, "mode is light or dark") }
+                let rpc_mode = theme_mode(mode);
+                if rpc_mode.is_empty() { return err_reply(id, "mode is light or dark") }
                 themes().lock().unwrap().insert(norm_pro_key(&resolved.pro), mode.to_string());
                 let color_theme = bp_kicad_core::ae_theme::theme_name(mode == "light");
                 // a running fork that can: now, live; otherwise ensure themes are installed for the next launch
@@ -5352,20 +5372,23 @@ impl RpcHandler for EmbedRpc {
                     super::ae_theme::ensure_themes_installed("10.99");
                     return ok_reply(id, json!({"applied": false, "color_theme": color_theme, "why": "KiCad is not running"}))
                 };
+                if theme_already_applied(&resolved.pro, gui.pid, mode) {
+                    return ok_reply(id, json!({"applied": true, "color_theme": color_theme, "rpc_mode": rpc_mode, "launched_theme": mode, "theme": ""}))
+                }
                 // Never rewrite eeschema.json/pcbnew.json while KiCad is running (SETTINGS_MANAGER keeps
                 // them in memory and writes on exit); only ensure colors/*.json exist.
                 super::ae_theme::ensure_themes_installed(&gui.version);
-                if gui.mode != "fork" || !supports_set_theme(&gui.desc) {
+                let desc = (!gui.desc.is_empty()).then(|| proto::load(&gui.desc));
+                if gui.mode != "fork" || !desc.as_ref().is_some_and(|d| d.has_own("kiapi.backplane.embed.SetTheme")) {
                     return ok_reply(id, json!({"applied": false, "color_theme": color_theme, "why": "this KiCad cannot switch its theme (needs Backplane KiCad bp.9)"}))
                 }
-                let has_color_theme = proto::load(&gui.desc).has_field("kiapi.backplane.embed.SetTheme", "color_theme");
-                let rpc_mode = theme_mode(mode);
+                let has_color_theme = desc.as_ref().is_some_and(|d| d.has_field("kiapi.backplane.embed.SetTheme", "color_theme"));
                 let Some(payload) = set_theme_payload(mode, has_color_theme) else {
                     return err_reply(id, "mode is light or dark")
                 };
                 let o = gui_call(&gui, "kiapi.backplane.embed.SetTheme", payload).await;
                 return if o["ok"].as_bool().unwrap_or(false) {
-                    launched_themes().lock().unwrap().insert(norm_pro_key(&resolved.pro), mode.to_string());
+                    mark_theme_applied(&resolved.pro, gui.pid, mode);
                     ok_reply(id, json!({"applied": true, "color_theme": color_theme, "rpc_mode": rpc_mode, "launched_theme": mode, "theme": o["message"].clone()}))
                 } else {
                     err_reply(id, &format!("SetTheme: {}", o["error"].as_str().unwrap_or("")))
@@ -5520,7 +5543,7 @@ pub fn stand_in_route(pro: &str) -> (GuiRoute, mpsc::UnboundedReceiver<(String, 
     let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
     let (otx, orx) = mpsc::unbounded_channel();
     tokio::spawn(async move { while let Some(m) = rx.recv().await { if let Msg::Raw { ty, msg, reply, .. } = m { if otx.send((ty, msg, reply)).is_err() { return } } } });
-    (GuiRoute { pro: pro.into(), mode: "fork".into(), sock: "/stand-in".into(), desc: String::new(), cli: String::new(), argv: String::new(), version: "10.99.0-bp.13".into(), caps: vec![], tx }, orx)
+    (GuiRoute { pro: pro.into(), mode: "fork".into(), sock: "/stand-in".into(), desc: String::new(), cli: String::new(), argv: String::new(), version: "10.99.0-bp.13".into(), pid: 0, caps: vec![], tx }, orx)
 }
 
 /// Tests: registers a stand-in GUI route in `ROUTES` for `pro` and removes it on drop.
@@ -6650,6 +6673,20 @@ mod geom_guard_tests {
         assert_eq!(sanitize_host_geometry_params(&json!({"y": 50, "width": 1200, "height": 800, "visible": true, "raise": true})), (0, 0, 0, 0, false, false, true));
         assert_eq!(sanitize_host_geometry_params(&json!({"x": 100, "y": 50, "width": 1200, "height": 800, "visible": "yes", "raise": true})), (0, 0, 0, 0, false, false, true));
         assert_eq!(sanitize_host_geometry_params(&json!({"x": 100, "y": 50, "width": 1200, "height": 800, "visible": true, "raise": "yes"})), (0, 0, 0, 0, false, false, true));
+    }
+
+    #[test]
+    fn applied_theme_deduplicates_same_pid_and_mode_only() {
+        let pro = "/tmp/bp-test-applied-theme/board.kicad_pro";
+        assert!(!super::theme_already_applied(pro, 4242, "dark"));
+        super::mark_theme_applied(pro, 4242, "dark");
+        assert!(super::theme_already_applied(pro, 4242, "dark"), "same pid + mode short-circuits");
+        assert!(!super::theme_already_applied(pro, 4242, "light"), "mode change must re-apply");
+        assert!(!super::theme_already_applied(pro, 4243, "dark"), "new pid after restart must re-apply");
+        assert!(!super::theme_already_applied(pro, 0, "dark"), "pid 0 never short-circuits");
+        super::mark_theme_applied(pro, 4242, "light");
+        assert!(super::theme_already_applied(pro, 4242, "light"));
+        assert!(!super::theme_already_applied(pro, 4242, "dark"));
     }
 }
 

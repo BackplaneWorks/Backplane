@@ -1164,6 +1164,42 @@ impl Accounts {
         count
     }
 
+    /// Kick off a single-flight background status check for one profile without blocking the caller.
+    /// Returns `true` if a new background check was spawned, `false` if one is already in flight
+    /// (or the profile/runtime is unavailable).
+    pub fn spawn_status_bg(self: &Arc<Self>, pid: &str, asked: bool) -> bool {
+        {
+            let mut g = self.inner.lock().unwrap();
+            if !g.load_error.is_empty()
+                || g.jobs.contains_key(pid)
+                || g.reverify.contains(pid)
+                || !g.profiles.iter().any(|p| p.id == pid)
+            {
+                return false;
+            }
+            g.reverify.insert(pid.to_string());
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            self.inner.lock().unwrap().reverify.remove(pid);
+            return false;
+        };
+        struct ReverifyGuard { me: Arc<Accounts>, id: String }
+        impl Drop for ReverifyGuard {
+            fn drop(&mut self) {
+                self.me.inner.lock().unwrap().reverify.remove(&self.id);
+                self.me.rev_notify.notify_waiters();
+            }
+        }
+        let me = Arc::clone(self);
+        let id = pid.to_string();
+        rt.spawn(async move {
+            let _guard = ReverifyGuard { me: Arc::clone(&me), id: id.clone() };
+            let req = json!({"op": "status", "profile": id, "asked": asked});
+            let _ = Box::pin(me.request_inner(&req)).await;
+        });
+        true
+    }
+
     async fn request_inner(self: &Arc<Self>, r: &Value) -> Result<Value, Option<String>> {
         let op = r["op"].as_str().ok_or(None)?;
         { if !self.inner.lock().unwrap().load_error.is_empty() { return Err(None) } }
@@ -1218,6 +1254,10 @@ impl Accounts {
             // a gateway has no sign-in: its key was given when it was added
             "login" if p.kind == GATEWAY => return Err(Some("A gateway account has no sign-in. To change its key, delete it and add it again.".into())),
             "login" => { self.start(&p, if p.kind == SYNC { "sync" } else { r["mode"].as_str().unwrap_or("device") }).await.map_err(|why| why.map(str::to_string))?; return Ok(self.snapshot()) }
+            "status" if r["bg"] == true => {
+                self.spawn_status_bg(&pid, r["asked"] == true);
+                return Ok(self.snapshot());
+            }
             _ => {}
         }
         // Delete is the way out of a stuck sign-in: its attempt is ended first (its child is told to stop), and a job left behind by an attempt that is gone is dropped
@@ -2585,6 +2625,38 @@ for l in sys.stdin:
         let out_legacy = codex_default_login(Ok(json!({"account":null})));
         assert_eq!(out_legacy["state"], "signed-out");
         assert_eq!(codex_default_login(Err(()))["state"], "unknown");
+    }
+
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn status_bg_returns_immediately_and_deduplicates_single_flight() {
+        let (h, sd) = dirs("bg-status");
+        let calls = h.join("calls.log");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"auth\" ]; then\n  echo 1 >> '{}'\n  sleep 0.15\n  printf '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"configDirectory\":\"%s\",\"email\":\"bg@example.com\",\"subscriptionType\":\"max\"}}\\n' \"$CLAUDE_CONFIG_DIR\"\nfi\n",
+            calls.display()
+        );
+        let prog = sd.join("claude");
+        std::fs::write(&prog, script).unwrap();
+        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let p2 = prog.clone();
+        let a = Arc::new(Accounts::open(&h, Arc::new(move |_: &str| Ok(p2.clone()))));
+        let id = add(&a, "claude", "Work").await;
+        let rev_notify = a.rev_notify();
+        let t0 = std::time::Instant::now();
+        let s1 = a.request(&json!({"op":"status","profile":id,"bg":true})).await;
+        let s2 = a.request(&json!({"op":"status","profile":id,"bg":true})).await;
+        assert_eq!(s1["error"], "");
+        assert_eq!(s2["error"], "");
+        assert!(t0.elapsed() < Duration::from_millis(80), "bg status must return immediately without awaiting CLI: {:?}", t0.elapsed());
+        assert!(!a.spawn_status_bg(&id, false), "single-flight must deduplicate while in-flight");
+        // Wait for the background check to finish and notify.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while prof(&a.snapshot(), &id)["state"] != "connected" && std::time::Instant::now() < deadline {
+            let _ = tokio::time::timeout(Duration::from_millis(100), rev_notify.notified()).await;
+        }
+        assert_eq!(prof(&a.snapshot(), &id)["state"], "connected");
+        let n_calls = std::fs::read_to_string(&calls).unwrap_or_default().lines().count();
+        assert_eq!(n_calls, 1, "single-flight must spawn CLI once despite 3 concurrent bg requests");
+        let _ = std::fs::remove_dir_all(&h);
     }
 
 }

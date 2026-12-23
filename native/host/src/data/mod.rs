@@ -663,6 +663,23 @@ fn page_of(mut items: Vec<(u64, String, Value)>, limit: usize, before: &str) -> 
     (items.into_iter().map(|x| x.2).collect(), next)
 }
 fn limit_of(p: &Value, dflt: usize, max: usize) -> usize { p.get("limit").and_then(Value::as_u64).map_or(dflt, |n| (n as usize).clamp(1, max)) }
+/// Keep the top `lim` `(ts, id)` entries ordered by `b.0.cmp(&a.0).then(a.1.cmp(&b.1))`
+/// in O(N + lim log lim) via `select_nth_unstable_by` instead of sorting all N entries.
+/// Returns `true` when more than `lim` entries existed.
+pub(crate) fn select_top_k_threads(keyed: &mut Vec<(u64, String)>, lim: usize) -> bool {
+    let more = keyed.len() > lim;
+    if lim == 0 {
+        keyed.clear();
+        return more;
+    }
+    let cmp = |a: &(u64, String), b: &(u64, String)| b.0.cmp(&a.0).then(a.1.cmp(&b.1));
+    if keyed.len() > lim {
+        keyed.select_nth_unstable_by(lim, cmp);
+        keyed.truncate(lim);
+    }
+    keyed.sort_unstable_by(cmp);
+    more
+}
 
 /// The buttons of an ask, in the desktop's words (present/thread.rs asks_json): the files' approval of a buy thread is Send or Not now, a settings proposal Approve or Reject.
 fn ask_options(kind: &str, tool: &str, options: &str) -> Value {
@@ -1610,6 +1627,19 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
                         }).collect()
                     })
                 }
+            } else if let Some(keyed) = crate::statehost::policy_of(hub).and_then(|pol| pol.with_state(|st| {
+                let mut out = Vec::new();
+                for (id, t) in &st.threads {
+                    if t.deleted || t.archived != arch || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) || moved(id, &t.project) || st.run_hidden(id) {
+                        continue;
+                    }
+                    let (_, settled, settled_at) = shelf_flags(t);
+                    if want.map_or(false, |w| w != settled) { continue }
+                    out.push((if want == Some(true) { settled_at } else { ms(t.activity.max(t.created)) }, id.clone()));
+                }
+                out
+            })) {
+                keyed
             } else {
                 let local_raw: Vec<(String, u64)> = {
                     let g = hub.model().await;
@@ -1637,9 +1667,8 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
                 keyed.extend(machines::thread_keys(far, pick, un.far, proj, arch, want));
                 (keyed, un.far.clone(), machines::chips(far, un, pick))
             });
-            keyed.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
             if let Some((a, i)) = s(p, "before").split_once(':') { if let Ok(a) = a.parse::<u64>() { keyed.retain(|x| x.0 < a || (x.0 == a && x.1.as_str() > i)) } }
-            let more = keyed.len() > lim; keyed.truncate(lim);
+            let more = select_top_k_threads(&mut keyed, lim);
             // only the page's threads are built in full (the preview reads the log outside the model lock)
             let page_ids: Vec<String> = keyed.iter().map(|(_, i)| i.clone()).collect();
             let snaps = { let g = hub.model().await; ThreadSnap::capture_many(hub.store.path(), &g, page_ids.iter().map(String::as_str)) };

@@ -887,7 +887,7 @@ impl Hub {
                 let from = if p["action"] == "bot-memory" { p["value"].as_str() } else if p["action"] == "bot-tab" { None } else { p["session"]["memoryFrom"].as_str() }.and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
                 let tab = if p["action"] == "bot-memory" { "memory".to_string() } else { tab };
                 let me = self.arc();
-                let (th, pg) = Box::pin(crate::bots::bot_view_from(&me, id, &tab, now_ms() / 1000, from)).await;
+                let (th, pg) = { prof!("view.bot_page"); Box::pin(crate::bots::bot_view_from(&me, id, &tab, now_ms() / 1000, from)).await };
                 (th.map(|t| (id.to_string(), t)), pg)
             }
             _ => (None, None),
@@ -897,7 +897,8 @@ impl Hub {
             o.insert("botPage".into(), pg);
         }
         if let (("room", id), Some(o)) = ((p["target"]["kind"].as_str().unwrap_or(""), p["target"]["id"].as_str().unwrap_or("")), params.as_object_mut()) {
-            let me = self.arc(); if let Some(pg) = Box::pin(crate::bots::room_page(&me, id, now_ms() / 1000)).await { o.insert("roomPage".into(), pg); }
+            let me = self.arc();
+            if let Some(pg) = { prof!("view.room_page"); Box::pin(crate::bots::room_page(&me, id, now_ms() / 1000)).await } { o.insert("roomPage".into(), pg); }
         }
         let before = actor::page(c.client, &view_id, m, p["action"].as_str().unwrap_or(""), &p["target"], if m == "view.page" { page_before(p) } else { 0 });
         // the conversation the target shows: a thread's own, a bot's chat thread (a bot view without its window stays on "Updating conversation...")

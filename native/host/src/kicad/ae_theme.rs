@@ -9,7 +9,9 @@ use bp_kicad_core::ae_theme::{
     self, BACKPLANE_DARK_ALIAS, DARK_JSON, DARK_THEME_NAME, LIGHT_JSON, LIGHT_THEME_NAME,
 };
 use serde_json::{json, Value};
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 /// KiCad editor config files whose `appearance.color_theme` selects the canvas palette.
 pub const EDITOR_CONFIGS: &[(&str, u32)] = &[
@@ -131,6 +133,21 @@ pub fn sync_dir_for_mode(ver_dir: &Path, mode: &str, create_missing: bool) -> Re
     Ok(())
 }
 
+static ENSURED_THEME_DIRS: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+
+/// Memoized install of the American Embedded color themes into `ver_dir/colors/`.
+/// Returns `true` when disk verification/installation ran, `false` when already verified in this process.
+pub(crate) fn ensure_themes_installed_in_dir(ver_dir: &Path) -> bool {
+    let cache = ENSURED_THEME_DIRS.get_or_init(Default::default);
+    if cache.lock().unwrap().contains(ver_dir) {
+        return false;
+    }
+    if install_color_themes(ver_dir).is_ok() {
+        cache.lock().unwrap().insert(ver_dir.to_path_buf());
+    }
+    true
+}
+
 /// Ensure the American Embedded color theme JSONs (`american-embedded-dark.json`,
 /// `american-embedded-light.json`, `backplane_dark.json`) exist in `<config_root>/<ver>/colors/`
 /// without touching `eeschema.json`/`pcbnew.json` (safe while KiCad is running).
@@ -140,7 +157,7 @@ pub fn ensure_themes_installed(version: &str) {
     }
     let Some(root) = super::libtables::config_root() else { return };
     let ver = super::libtables::settings_version(version).unwrap_or_else(|| "10.99".into());
-    let _ = install_color_themes(&root.join(ver));
+    let _ = ensure_themes_installed_in_dir(&root.join(ver));
 }
 
 /// Sync the active Backplane KiCad runtime's settings directory (`<config_root>/<major.minor>`)
@@ -194,5 +211,18 @@ mod tests {
         sync_dir_for_mode(&ver_dir, "dark", false).unwrap();
         let sch3: Value = serde_json::from_str(&std::fs::read_to_string(ver_dir.join("eeschema.json")).unwrap()).unwrap();
         assert_eq!(sch3["appearance"]["color_theme"], DARK_THEME_NAME);
+    }
+
+    #[test]
+    fn ensure_themes_installed_in_dir_memoizes_after_first_install() {
+        let tmp = crate::plat::tmp::dir("ae-theme-memo");
+        let ver_dir = tmp.join("10.99");
+        assert!(ensure_themes_installed_in_dir(&ver_dir), "first call installs themes to disk");
+        assert!(ver_dir.join("colors").join(format!("{DARK_THEME_NAME}.json")).exists());
+        assert!(!ensure_themes_installed_in_dir(&ver_dir), "second call is memoized (no disk I/O)");
+        let other = tmp.join("11.0");
+        assert!(ensure_themes_installed_in_dir(&other), "distinct version dir installs once");
+        assert!(!ensure_themes_installed_in_dir(&other));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
