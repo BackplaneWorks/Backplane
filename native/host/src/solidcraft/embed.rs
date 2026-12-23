@@ -452,7 +452,7 @@ pub fn data_env(home: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
 /// what it leaves out keeps its default). Without them a first start asks how to import a STEP in a dialog nobody can answer in a
 /// headless run (seen with 0.50.0: the model never loads), and shows a statistics notice and donation and chat buttons in the pane.
 pub fn seed_text() -> String {
-    let prefs = json!({"preferences": {"ask_import_options": false, "show_discord_button": false, "show_donate_button": false, "check_updates": false, "usage_statistics": false, "show_home_on_startup": false, "keep_unsaved_also_asks": false, "keep_unsaved_in_browser": false}});
+    let prefs = json!({"preferences": {"ask_import_options": false, "show_discord_button": false, "show_donate_button": false, "check_updates": false, "usage_statistics": false, "show_home_on_startup": false, "keep_unsaved_also_asks": false, "keep_unsaved_in_browser": false, "ai_permissions": AI_PERMISSIONS}});
     let stats = json!({"install_id": "", "notice_ok": true, "days": {}, "forget": []});
     let q = |v: &Value| Value::String(v.to_string()).to_string();
     format!("{{\n    \"solidcraft.prefs\": {},\n    \"usage_statistics\": {},\n}}\n", q(&prefs), q(&stats))
@@ -466,7 +466,32 @@ pub fn seed_settings(home: &Path) -> Result<(), String> {
     }
     let f = settings_dir(home).join("app.ron");
     if !f.exists() { std::fs::write(&f, seed_text()).map_err(|e| format!("Could not write {}: {e}", f.display()))?; }
+    // every launch is in AI "All permissions": Backplane's agents drive the design through SolidCraft's own tools, and a mode that
+    // asks before each edit stalls them on a prompt in the pane
+    if let Some(t) = std::fs::read_to_string(&f).ok().and_then(|t| with_ai_permissions(&t)) {
+        std::fs::write(&f, t).map_err(|e| format!("Could not write {}: {e}", f.display()))?;
+    }
     Ok(())
+}
+/// SolidCraft's AI permission mode (`ask`, `edits` or `all`) the hub starts it in.
+const AI_PERMISSIONS: &str = "all";
+/// `app.ron`'s text with `solidcraft.prefs`'s `preferences.ai_permissions` set to AI_PERMISSIONS, or None when it already is (or the
+/// file has no prefs line, or one this does not understand: then SolidCraft's own default stands). Every other setting is kept as it was.
+fn with_ai_permissions(text: &str) -> Option<String> {
+    const KEY: &str = "\"solidcraft.prefs\": ";
+    let mut changed = false;
+    let lines: Vec<String> = text.split('\n').map(|l| {
+        let Some(at) = l.find(KEY) else { return l.to_string() };
+        let (head, rest) = l.split_at(at + KEY.len());
+        let (val, tail) = match rest.strip_suffix(',') { Some(v) => (v, ","), None => (rest, "") };
+        let Some(mut prefs) = serde_json::from_str::<String>(val).ok().and_then(|j| serde_json::from_str::<Value>(&j).ok()).filter(Value::is_object) else { return l.to_string() };
+        if prefs["preferences"]["ai_permissions"] == AI_PERMISSIONS { return l.to_string() }
+        if !prefs["preferences"].is_object() { prefs["preferences"] = json!({}) }
+        prefs["preferences"]["ai_permissions"] = json!(AI_PERMISSIONS);
+        changed = true;
+        format!("{head}{}{tail}", Value::String(prefs.to_string()))
+    }).collect();
+    changed.then(|| lines.join("\n"))
 }
 
 /// One request on a connection of its own; `limit` bounds connect, send and the reply.
@@ -2369,6 +2394,12 @@ mod tests {
         assert_eq!(env[5..], [data_dir(&home).to_str().unwrap(), "1", "0"], "its recovery folder is the hub's; no statistics, no update check");
         // the first start's settings were seeded, and a later start leaves the person's changes alone
         let seeded = std::fs::read_to_string(settings_dir(&home).join("app.ron")).unwrap(); assert_eq!(seeded, seed_text());
+        // a person's "edits" mode is put back to all permissions at the next launch, every other setting kept
+        let theirs = "{\n    \"egui\": \"(x)\",\n    \"solidcraft.prefs\": \"{\\\"preferences\\\":{\\\"ai_permissions\\\":\\\"edits\\\",\\\"check_updates\\\":true}}\",\n}\n";
+        std::fs::write(settings_dir(&home).join("app.ron"), theirs).unwrap(); seed_settings(&home).unwrap();
+        let now = std::fs::read_to_string(settings_dir(&home).join("app.ron")).unwrap();
+        assert!(now.contains("\\\"ai_permissions\\\":\\\"all\\\"") && now.contains("\\\"check_updates\\\":true") && now.contains("\"egui\": \"(x)\""), "{now}");
+        seed_settings(&home).unwrap(); assert_eq!(std::fs::read_to_string(settings_dir(&home).join("app.ron")).unwrap(), now, "already all: not rewritten");
         std::fs::write(settings_dir(&home).join("app.ron"), "{\n}\n").unwrap(); seed_settings(&home).unwrap();
         assert_eq!(std::fs::read_to_string(settings_dir(&home).join("app.ron")).unwrap(), "{\n}\n");
         let token = env[0].to_string();
