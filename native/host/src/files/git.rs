@@ -912,6 +912,16 @@ pub async fn plain(cwd: &str, cmd: &str, args: &[&str]) -> Ran { if copy_refused
 /// GhRun.push (git push and ls-remote): as the user's git has it set up, refused on a copied log. (Its several-accounts retry is GhRun.try, not ported.)
 pub async fn push(cwd: &str, args: &[&str]) -> Ran { plain(cwd, "git", args).await }
 
+/// Ask Git for both identities before changing the real index; discards the resolved values on success.
+pub(crate) async fn check_commit_identity(cwd: &str) -> Result<(), String> {
+    with_safe_if_needed(cwd, async {
+        for key in ["GIT_COMMITTER_IDENT", "GIT_AUTHOR_IDENT"] {
+            let r = run_ro(cwd, &["var", key]).await;
+            if r.code != 0 { return Err(r.out) }
+        }
+        Ok(())
+    }).await
+}
 /// A commit git refused because it has no name or email for the person (a machine where git was never set up: "Author identity unknown", "*** Please tell
 /// me who you are." and eight more lines): the one thing to do, in the words Init uses (scripts/init.sh). Any other failure stays as git said it.
 pub fn no_identity(out: &str) -> Option<&'static str> {

@@ -793,7 +793,7 @@ where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = S
     let mut a = vec!["commit-tree", "--no-gpg-sign", "-m", msg, tree.as_str()];
     if !base.is_empty() { a.extend(["-p", base.as_str()]) }
     if !on_tip && !tip.is_empty() { a.extend(["-p", tip.as_str()]) }
-    let mine = git::run_ro(top, &["var", "GIT_COMMITTER_IDENT"]).await.code == 0 && git::run_ro(top, &["var", "GIT_AUTHOR_IDENT"]).await.code == 0;
+    let mine = git::check_commit_identity(top).await.is_ok();
     let c = ok(as_who(top, mine, &a).await, "commit-tree")?;
     let mut u = vec!["update-ref", "--create-reflog", "-m", msg.lines().next().unwrap_or(msg), reference, c.as_str()]; if !tip.is_empty() { u.push(tip.as_str()) }
     ok(as_who(top, mine, &u).await, "update-ref")?;
