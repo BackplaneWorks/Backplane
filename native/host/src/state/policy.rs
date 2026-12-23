@@ -260,13 +260,58 @@ struct Inner {
     /// while the log is being folded (at start, and again after a failed commit): the batches `before_commit` saw, with their first line
     booting: Option<Vec<(u64, Vec<Value>)>>,
 }
+fn event_invalidates_line_fresh(e: &Value) -> bool {
+    match super::json::gstr(e, "$", "") {
+        "SettingSet" => {
+            let k = super::json::gstr(e, "key", "");
+            if k.starts_with("liveness.") {
+                let v = super::json::gstr(e, "value", "");
+                if v.is_empty() { return true }
+                let l = super::liveness::read(v);
+                l.nudged > 0 || l.last == 0
+            } else {
+                k == "locks.lease.minutes"
+                    || k.starts_with("launch.")
+                    || k.starts_with("bg.")
+                    || k.starts_with("watch.")
+                    || k.starts_with("order.wait.")
+                    || k.starts_with("thread.config.hold.")
+                    || k.starts_with("provider.resume.")
+            }
+        }
+        "TaskDelegated" | "TaskStateSet" | "TurnChanged" | "AskOpened" | "AskClosed" | "LockChanged" => true,
+        _ => false,
+    }
+}
+
 /// The policies behind one short lock. `before_commit` is the writer's call; `tick` and `read` are the ticker's and the viewers'.
 /// A read-write lock: the windows' views (`with_state`, the whole sidebar of every desktop and phone window) only read, so they draw side by
 /// side and wait only for a commit, never for each other (Dec 2026: behind a mutex, four windows made each switch of Bub, a swarm or a thread
 /// wait 0.7 to 2 s, as every agent's event moved every window to ask for its view again).
-pub struct Policy { inner: RwLock<Inner>, poisoned: AtomicBool, passive: AtomicBool, no_outward: AtomicBool, enrich_rev: std::sync::atomic::AtomicU64 }
+pub struct Policy {
+    inner: RwLock<Inner>,
+    poisoned: AtomicBool,
+    booted: AtomicBool,
+    passive: AtomicBool,
+    no_outward: AtomicBool,
+    enrich_rev: std::sync::atomic::AtomicU64,
+    line_gen: std::sync::atomic::AtomicU64,
+    line_fresh: std::sync::Mutex<std::collections::HashMap<String, (u64, u64)>>,
+}
 impl Policy {
-    pub fn new() -> Policy { Policy { inner: RwLock::new(Inner { core: Core::new(), booting: Some(vec![]) }), poisoned: AtomicBool::new(false), passive: AtomicBool::new(std::env::var("BACKPLANE_PASSIVE").map_or(false, |v| v == "1")), no_outward: AtomicBool::new(false), enrich_rev: std::sync::atomic::AtomicU64::new(0) } }
+    pub fn new() -> Policy {
+        Policy {
+            inner: RwLock::new(Inner { core: Core::new(), booting: Some(vec![]) }),
+            poisoned: AtomicBool::new(false),
+            booted: AtomicBool::new(false),
+            passive: AtomicBool::new(std::env::var("BACKPLANE_PASSIVE").map_or(false, |v| v == "1")),
+            no_outward: AtomicBool::new(false),
+            enrich_rev: std::sync::atomic::AtomicU64::new(0),
+            line_gen: std::sync::atomic::AtomicU64::new(1),
+            line_fresh: std::sync::Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+    fn bump_line_gen(&self) { self.line_gen.fetch_add(1, Ordering::Release); }
     /// Lock-free revision counter for `view.enrich` caching (0 while booting, non-zero once booted and bumped on enrich-affecting events).
     pub fn enrich_rev(&self) -> u64 { self.enrich_rev.load(Ordering::Acquire) }
     /// Read-only presentation over the same committed state the policies use. The closure must do no IO.
@@ -279,6 +324,8 @@ impl Policy {
     fn lock(&self) -> impl std::ops::DerefMut<Target = Inner> + '_ {
         prof_lock!("state.write", self.inner.write().unwrap_or_else(|p| {
             self.poisoned.store(true, Ordering::SeqCst);
+            self.booted.store(false, Ordering::Release);
+            self.bump_line_gen();
             self.inner.clear_poison(); // the flag, not the lock, remembers it from here
             let mut g: RwLockWriteGuard<'_, Inner> = p.into_inner(); g.booting = Some(vec![]); g
         }))
@@ -316,7 +363,7 @@ impl Policy {
         if g.booting.is_some() { vec![] } else { super::star::decide(&g.core.st.get(super::star::KEY, ""), token, action, now_s) }
     }
     /// whether the log has been folded: until then the policies decide nothing (and a batch is only remembered)
-    pub fn booted(&self) -> bool { self.shared().booting.is_none() }
+    pub fn booted(&self) -> bool { self.booted.load(Ordering::Acquire) }
     pub fn take_poisoned(&self) -> bool { self.poisoned.swap(false, Ordering::SeqCst) }
     /// The batch about to be written: the batch plus what the policies derive from it. While the log is being folded the batch is
     /// remembered (and returned as it came); `finish_boot` derives for it afterwards.
@@ -333,6 +380,7 @@ impl Policy {
         let mut seq = first_seq;
         let mut all_asks = Vec::new();
         let mut derived_any = false;
+        let mut inv_line = false;
         for evs in commits.iter_mut() {
             if evs.is_empty() { continue }
             if let Some(buf) = g.booting.as_mut() {
@@ -343,12 +391,14 @@ impl Policy {
             }
             let asks = g.core.derive_into(evs);
             turnend::strip_marks(evs);
+            if !inv_line && evs.iter().any(event_invalidates_line_fresh) { inv_line = true; }
             derived_any = true;
             all_asks.extend(asks);
             seq += evs.len() as u64;
         }
         if derived_any {
             self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
+            if inv_line { self.bump_line_gen(); }
         }
         all_asks
     }
@@ -368,6 +418,8 @@ impl Policy {
         let mut g = self.lock();
         if let Some(buf) = g.booting.as_mut() { buf.retain(|(s, _)| *s < first_seq); return false } // the writer calls this once with the batch's base: nothing at or past it was written
         g.booting = Some(vec![]);
+        self.booted.store(false, Ordering::Release);
+        self.bump_line_gen();
         self.enrich_rev.store(0, Ordering::Release);
         true
     }
@@ -382,13 +434,22 @@ impl Policy {
             if let Some(buf) = g.booting.as_mut() { buf.push((first_seq, slice.to_vec())); continue } // (a refold began meanwhile: it replays these)
             for e in slice { g.core.st.apply(e); }
             self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
+            self.bump_line_gen();
             drop(g); most = most.max(t.elapsed().as_millis() as u64);
         }
         most
     }
     /// The 0.14 import is about to write lines no transform sees: hold every batch from now on, as a start does, until `finish_boot` folds the
     /// log again (`host::refold_end`). False when a fold is already pending (its own `finish_boot` covers the import too).
-    pub fn begin_refold(&self) -> bool { let mut g = self.lock(); if g.booting.is_some() { return false } g.booting = Some(vec![]); self.enrich_rev.store(0, Ordering::Release); true }
+    pub fn begin_refold(&self) -> bool {
+        let mut g = self.lock();
+        if g.booting.is_some() { return false }
+        g.booting = Some(vec![]);
+        self.booted.store(false, Ordering::Release);
+        self.bump_line_gen();
+        self.enrich_rev.store(0, Ordering::Release);
+        true
+    }
     /// The log through line `len` was folded into `core` (read AFTER the transform was registered): install it, replay the batches seen
     /// since past `len`, and return the events they derive (to be committed by the caller).
     pub fn finish_boot(&self, core: Core, len: u64, now_s: u64) -> Vec<Value> {
@@ -403,6 +464,8 @@ impl Policy {
         }
         // Hub.autosettle.upgrade (Hub.recover.v): once at start, after the log is folded; nothing at version 1. On a fresh home it sets the version.
         derived.extend(autosettle::upgrade(&g.core.st, now_s));
+        self.booted.store(true, Ordering::Release);
+        self.bump_line_gen();
         self.enrich_rev.store(g.core.st.enrich_rev.wrapping_add(1), Ordering::Release);
         derived
     }
@@ -419,8 +482,42 @@ impl Policy {
         let g = self.shared();
         if g.booting.is_some() { vec![] } else { g.core.tick(now_s) }
     }
+    /// Watchdog.line for a pre-classified `why` string: uses a bounded per-thread 5-second freshness
+    /// cache so repeated streaming batches within the precision window return `vec![]` without taking `state.read`.
+    pub fn line_why(&self, thread: &str, now_s: u64, why: &str) -> Vec<Value> {
+        if !self.booted() { return vec![] }
+        let cur_gen = self.line_gen.load(Ordering::Acquire);
+        if let Ok(cache) = self.line_fresh.lock() {
+            if let Some(&(eg, next_due_s)) = cache.get(thread) {
+                if eg == cur_gen && now_s < next_due_s {
+                    return vec![];
+                }
+            }
+        }
+        let g = self.shared();
+        if g.booting.is_some() { return vec![] }
+        let (evs, next_due) = watchdog::line_with_why_due(&g.core.st, now_s, thread, why);
+        let snap_gen = self.line_gen.load(Ordering::Acquire);
+        drop(g);
+        if evs.is_empty() {
+            if let Some(due) = next_due {
+                if let Ok(mut cache) = self.line_fresh.lock() {
+                    if cache.len() >= 512 && !cache.contains_key(thread) {
+                        cache.retain(|_, (eg, _)| *eg == snap_gen);
+                        if cache.len() >= 512 { cache.clear(); }
+                    }
+                    cache.insert(thread.to_string(), (snap_gen, due));
+                }
+            }
+        }
+        evs
+    }
     /// Watchdog.line for one provider line of a thread's agent: the events that move its liveness record (to be committed by the caller)
     pub fn line(&self, thread: &str, now_s: u64, o: &Value) -> Vec<Value> {
+        if let Some(why) = watchdog::line_why(o) {
+            return self.line_why(thread, now_s, why);
+        }
+        if !watchdog::is_progress(o) || !self.booted() { return vec![] }
         let g = self.shared();
         if g.booting.is_some() { vec![] } else { watchdog::line(&g.core.st, now_s, thread, o) }
     }
@@ -573,6 +670,161 @@ mod tests {
         assert!(out[0].get("_end").is_none(), "the marker is stripped even then");
         assert!(p.take_poisoned(), "the host is told to fold the log again"); assert!(!p.take_poisoned());
         assert!(p.tick(10).is_empty(), "nothing is decided until the fold is done");
+    }
+    #[test]
+    fn line_why_freshness_cache_parity_and_invalidation() {
+        let p = Policy::new();
+        assert!(!p.booted(), "AtomicBool booted must be false before finish_boot");
+        let text_line = json!({"type":"stream_event","event":{"delta":{"text":"hi"}}});
+        let think_line = json!({"type":"stream_event","event":{"delta":{"thinking":"hmm"}}});
+        let ping_line = json!({"type":"system","subtype":"init"});
+        assert!(p.line("t1", 100, &text_line).is_empty(), "returns empty while booting");
+
+        let mut c = Core::new();
+        c.fold_line(P);
+        c.fold_line(T);
+        c.st.apply(&json!({"$":"TurnChanged","thread":"t1","state":"running","at":50}));
+        let _ = p.finish_boot(c, 3, 100);
+        assert!(p.booted(), "AtomicBool booted must be true after finish_boot");
+
+        // Non-output lines short-circuit via pure watchdog::line_why before locking.
+        assert_eq!(watchdog::line_why(&ping_line), None);
+        assert_eq!(watchdog::line_why(&think_line), Some("agent thinking"));
+        assert_eq!(watchdog::line_why(&text_line), Some("agent tool or stream output"));
+        assert!(p.line("t1", 100, &ping_line).is_empty());
+
+        // First real output emits liveness.t1 at t=100.
+        let ev100 = p.line("t1", 100, &text_line);
+        assert_eq!(ev100.len(), 1);
+        assert_eq!(ev100[0]["key"], "liveness.t1");
+        let gen0 = p.line_gen.load(Ordering::Acquire);
+        // Normal forward-progress liveness.t1 commit must NOT bump line_gen.
+        p.before_commit(4, ev100);
+        assert_eq!(p.line_gen.load(Ordering::Acquire), gen0, "normal forward-progress liveness write must not invalidate line_gen");
+
+        // Inside 5s window [100..105): first call populates cache, subsequent calls hit cache with 0 state.read.
+        for now in 100..105 {
+            assert!(p.line_why("t1", now, "agent tool or stream output").is_empty(), "inside 5s window at {now}");
+            assert!(p.line("t1", now, &text_line).is_empty());
+        }
+        assert!(p.line_fresh.lock().unwrap().contains_key("t1"), "t1 must be cached in line_fresh");
+
+        // Exact boundary t=105 fires!
+        let ev105 = p.line_why("t1", 105, "agent tool or stream output");
+        assert_eq!(ev105.len(), 1);
+        assert!(ev105[0]["value"].as_str().unwrap().contains(r#""last":105"#));
+        p.before_commit(5, ev105);
+        // Prime cache for [105..110).
+        assert!(p.line_why("t1", 106, "agent tool or stream output").is_empty());
+
+        // Nudged episode (nudged > 0) MUST invalidate line_gen and fire immediately inside [105..110)!
+        let gen_before_nudge = p.line_gen.load(Ordering::Acquire);
+        p.before_commit(6, vec![json!({"$":"SettingSet","key":"liveness.t1","value":r#"{"last":105,"nudged":106,"stalled":true,"reported":false,"reason":"r"}"#,"at":106})]);
+        assert_ne!(p.line_gen.load(Ordering::Acquire), gen_before_nudge, "nudged liveness write must bump line_gen");
+        let ev_nudge_clear = p.line_why("t1", 107, "agent tool or stream output");
+        assert_eq!(ev_nudge_clear.len(), 1, "open episode must end immediately even inside 5s window");
+        p.before_commit(7, ev_nudge_clear);
+        assert!(p.line_why("t1", 108, "agent tool or stream output").is_empty());
+
+        // Clearing liveness.t1 (empty value) MUST invalidate line_gen and fire immediately!
+        let g1 = p.line_gen.load(Ordering::Acquire);
+        p.before_commit(8, vec![json!({"$":"SettingSet","key":"liveness.t1","value":"","at":108})]);
+        assert_ne!(p.line_gen.load(Ordering::Acquire), g1);
+        assert_eq!(p.line_why("t1", 108, "agent tool or stream output").len(), 1);
+
+        // Verify all mutating event families bump line_gen.
+        let mutating = [
+            json!({"$":"SettingSet","key":"locks.lease.minutes","value":"10","at":110}),
+            json!({"$":"SettingSet","key":"launch.t1","value":"xt2","at":110}),
+            json!({"$":"SettingSet","key":"bg.t1","value":"k\tdesc","at":110}),
+            json!({"$":"SettingSet","key":"watch.t1","value":"w1","at":110}),
+            json!({"$":"SettingSet","key":"order.wait.t1","value":"1","at":110}),
+            json!({"$":"SettingSet","key":"thread.config.hold.t1","value":"on","at":110}),
+            json!({"$":"SettingSet","key":"provider.resume.t1","value":"120","at":110}),
+            json!({"$":"TaskDelegated","task":"k1","parent":"t2","child":"t1","depth":1,"provider":"claude","model":"","at":110}),
+            json!({"$":"TaskStateSet","task":"k1","state":"done","summary":""}),
+            json!({"$":"TurnChanged","thread":"t1","state":"completed","at":110}),
+            json!({"$":"AskOpened","id":"q1","thread":"t1","kind":"approval","tool":"Bash","detail":"x","options":""}),
+            json!({"$":"AskClosed","id":"q1","answer":"y","at":110}),
+            json!({"$":"LockChanged","name":"merge","lock":{"holder":{"id":"a","kind":"thread","thread":"t1","note":"","since":1,"lease":5},"waiters":[],"ready":false},"at":110}),
+        ];
+        let mut seq = 9u64;
+        for ev in mutating {
+            let before = p.line_gen.load(Ordering::Acquire);
+            p.before_commit(seq, vec![ev.clone()]);
+            seq += 1;
+            assert_ne!(p.line_gen.load(Ordering::Acquire), before, "event must bump line_gen: {ev}");
+        }
+
+        // begin_refold / commit_failed flip booted back to false and bump line_gen.
+        let g_ref = p.line_gen.load(Ordering::Acquire);
+        assert!(p.begin_refold());
+        assert!(!p.booted());
+        assert_ne!(p.line_gen.load(Ordering::Acquire), g_ref);
+        assert!(p.line_why("t1", 200, "agent tool or stream output").is_empty());
+        let mut c2 = Core::new();
+        c2.fold_line(P);
+        c2.fold_line(T);
+        let _ = p.finish_boot(c2, 2, 200);
+        assert!(p.booted());
+        let g_cf = p.line_gen.load(Ordering::Acquire);
+        assert!(p.commit_failed(99));
+        assert!(!p.booted());
+        assert_ne!(p.line_gen.load(Ordering::Acquire), g_cf);
+    }
+
+    #[test]
+    fn perf_policy_line_freshness_cache_bench() {
+        let p = booted();
+        let text_line = json!({"type":"stream_event","event":{"delta":{"text":"chunk"}}});
+        let ping_line = json!({"type":"system","subtype":"ping"});
+        let ev = p.line("t1", 1000, &text_line);
+        p.before_commit(3, ev);
+        // Prime freshness cache for [1000..1005).
+        assert!(p.line_why("t1", 1001, "agent tool or stream output").is_empty());
+
+        let iters = 20_000u32;
+        // Before: uncached state.read + watchdog::line per streamed line (simulated 80% output, 20% pings).
+        let t_uncached = std::time::Instant::now();
+        for i in 0..iters {
+            let line = if i % 5 == 0 { &ping_line } else { &text_line };
+            let g = p.shared();
+            let res = watchdog::line(&g.core.st, 1002, "t1", line);
+            std::hint::black_box(res);
+        }
+        let uncached_ms = t_uncached.elapsed().as_secs_f64() * 1e3;
+
+        // After: Policy::line (pure line_why short-circuit + lock-free booted + freshness cache).
+        let t_cached = std::time::Instant::now();
+        for i in 0..iters {
+            let line = if i % 5 == 0 { &ping_line } else { &text_line };
+            let res = p.line("t1", 1002, line);
+            std::hint::black_box(res);
+        }
+        let cached_ms = t_cached.elapsed().as_secs_f64() * 1e3;
+
+        // Batch-accumulated: 1 call per 20-line batch via Policy::line_why.
+        let t_batch = std::time::Instant::now();
+        for b in 0..(iters / 20) {
+            let mut batch_why: Option<&'static str> = None;
+            for j in 0..20u32 {
+                let line = if (b * 20 + j) % 5 == 0 { &ping_line } else { &text_line };
+                if let Some(why) = watchdog::line_why(line) {
+                    if batch_why.is_none() || (batch_why == Some("agent thinking") && why != "agent thinking") {
+                        batch_why = Some(why);
+                    }
+                }
+            }
+            if let Some(why) = batch_why {
+                std::hint::black_box(p.line_why("t1", 1002, why));
+            }
+        }
+        let batch_ms = t_batch.elapsed().as_secs_f64() * 1e3;
+        eprintln!(
+            "PERF_POLICY_LINE ({iters} streamed lines): uncached_state_read={uncached_ms:.3}ms -> cached_line={cached_ms:.3}ms ({:.1}x) | batch_line_why={batch_ms:.3}ms ({:.1}x)",
+            uncached_ms / cached_ms.max(0.001),
+            uncached_ms / batch_ms.max(0.001),
+        );
     }
 }
 

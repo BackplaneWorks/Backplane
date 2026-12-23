@@ -42,14 +42,12 @@ fn page_ents(rows: &[Value], thread: &str) -> Option<Vec<Ent>> {
     }
     let cap = rows.len();
     let mut raw: Vec<(String, Ent)> = Vec::with_capacity(cap);
-    let mut counts: HashMap<String, usize> = HashMap::with_capacity(cap);
     for r in rows {
         if !cell_eq(r, 3, thread) { continue } // a row this thread sent into another thread: not shown here (a gap in a key, not a refused screen); one another thread sent here is
         // (its `src`): a subthread's, a bot's or the uberbot's message is a message of this thread, and it is what cut into the turn
         let msg = match r.get(5).and_then(Value::as_str) { Some("msg") => true, Some("act") => false, _ => return None };
         let at = cell_u64(r, 9)?;
         let id = cell_owned(r, 2);
-        *counts.entry(id.clone()).or_insert(0) += 1;
         let text = if msg {
             match r.get(8) {
                 Some(Value::String(s)) => crate::settings::order::pay_shown(s),
@@ -62,24 +60,53 @@ fn page_ents(rows: &[Value], thread: &str) -> Option<Vec<Ent>> {
         raw.push((cell_owned(r, 0), Ent { id, msg, role: cell_owned(r, 6), akind: cell_owned(r, 7), text, at }));
     }
     raw.reverse();
-    let v = raw.into_iter().enumerate().map(|(idx, (seq, mut e))| {
-        if !e.id.is_empty() && counts.get(&e.id).copied().unwrap_or(0) > 1 {
-            let tag = if seq.is_empty() { idx.to_string() } else { seq };
-            e.id = format!("{}@{tag}", e.id);
+    let mut has_dup = false;
+    let mut counts: HashMap<&str, usize> = HashMap::with_capacity(raw.len());
+    for (_, e) in &raw {
+        if !e.id.is_empty() {
+            let n = counts.entry(e.id.as_str()).or_insert(0);
+            *n += 1;
+            if *n > 1 { has_dup = true; }
         }
-        e
-    }).collect();
+    }
+    let v = if !has_dup {
+        drop(counts);
+        raw.into_iter().map(|(_, e)| e).collect()
+    } else {
+        let dup_ids: std::collections::HashSet<String> = counts
+            .into_iter()
+            .filter_map(|(k, n)| (n > 1).then(|| k.to_string()))
+            .collect();
+        raw.into_iter().enumerate().map(|(idx, (seq, mut e))| {
+            if !e.id.is_empty() && dup_ids.contains(&e.id) {
+                let tag = if seq.is_empty() { idx.to_string() } else { seq };
+                e.id = format!("{}@{tag}", e.id);
+            }
+            e
+        }).collect()
+    };
     Some(v)
 }
 
 /// Disambiguate any duplicate ids in `es` (defense in depth for callers that build `Ent`s without `ents()`).
 fn dedup_ids(es: &mut [Ent]) {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    for e in es.iter() { if !e.id.is_empty() { *counts.entry(e.id.clone()).or_insert(0) += 1; } }
-    if counts.values().all(|&n| n <= 1) { return }
-    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut has_dup = false;
+    let mut counts: HashMap<&str, usize> = HashMap::with_capacity(es.len());
+    for e in es.iter() {
+        if !e.id.is_empty() {
+            let n = counts.entry(e.id.as_str()).or_insert(0);
+            *n += 1;
+            if *n > 1 { has_dup = true; }
+        }
+    }
+    if !has_dup { return }
+    let dup_ids: std::collections::HashSet<String> = counts
+        .into_iter()
+        .filter_map(|(k, n)| (n > 1).then(|| k.to_string()))
+        .collect();
+    let mut seen: HashMap<String, usize> = HashMap::with_capacity(dup_ids.len());
     for e in es.iter_mut() {
-        if !e.id.is_empty() && counts.get(&e.id).copied().unwrap_or(0) > 1 {
+        if !e.id.is_empty() && dup_ids.contains(&e.id) {
             let n = seen.entry(e.id.clone()).or_insert(0);
             *n += 1;
             e.id = format!("{}#{n}", e.id);
@@ -1213,19 +1240,19 @@ struct TimelineCacheLookup<'a> {
 }
 
 impl TimelineCacheLookup<'_> {
+    /// Context that affects the rendered prefix `es[..u]` (before the last plain user message `es[u]`).
+    /// `running`, `waiting`, `end`, and `unread` are intentionally excluded because `find_prefix_split`
+    /// guarantees `es[..u]` is independent of them and renders `es[..u]` with `(false, false, "", 0)`,
+    /// so turn start/end and wait/stop/fail transitions reuse the prefix `Packed` base in O(1).
     fn matches_prefix_context(&self, key: &TimelineCacheKey) -> bool {
         key.thread == self.thread
             && key.hub == self.hub
             && key.fold_boundary.as_deref() == self.fold_boundary
             && key.think_on == self.think_on
             && key.bot == self.bot
-            && key.running == self.running
-            && key.waiting == self.waiting
-            && key.end == self.end
             && key.now_day == self.now_day
             && key.ack_all_at == self.ack_all_at
             && key.unbound == self.unbound
-            && key.unread == self.unread
             && key.repo == self.repo
             && key.fold_override.as_deref() == self.fold_override
             && key.zone.as_ref() == self.zone
@@ -1238,6 +1265,10 @@ impl TimelineCacheLookup<'_> {
     fn matches(&self, key: &TimelineCacheKey) -> bool {
         key.rows_fp == self.rows_fp
             && key.page_size == self.page_size
+            && key.running == self.running
+            && key.waiting == self.waiting
+            && key.end == self.end
+            && key.unread == self.unread
             && self.matches_prefix_context(key)
     }
 
@@ -1490,9 +1521,10 @@ fn fingerprint_ents(es: &[Ent]) -> (usize, u64, u64) {
 }
 
 /// Find the last plain user-message boundary `u` (`2 <= u < es.len()`) where `es[..u]` is
-/// 100% independent of any changes in `es[u..]` (streaming updates, new tool calls, new replies),
-/// so `TimelineCache` misses can reuse `es[..u]`'s packed base array in O(1).
-fn find_prefix_split(es: &[Ent], running: bool, waiting: bool) -> Option<usize> {
+/// 100% independent of any changes in `es[u..]` (streaming updates, new tool calls, new replies,
+/// and `running`/`waiting`/`end`/`unread` transitions), so `TimelineCache` misses can reuse
+/// `es[..u]`'s packed base array in O(1).
+fn find_prefix_split(es: &[Ent], running: bool, waiting: bool, unread: &str) -> Option<usize> {
     if es.len() < 4 { return None; }
     // Ensure every assistant reply in `es` is within the newest 30 (`newest_replies`).
     if es.iter().filter(|e| e.msg && e.role == "assistant").count() > 30 { return None; }
@@ -1517,6 +1549,10 @@ fn find_prefix_split(es: &[Ent], running: bool, waiting: bool) -> Option<usize> 
     }
     // If running and `es[u..]` has only user messages, a tool fold in `es[..u]` could have `live = true`.
     if running && es[u..].iter().all(|e| e.msg && e.role == "user") && es[..u].iter().any(tool) {
+        return None;
+    }
+    // If running and an unread user message sits in `es[..u]`, its "not read yet" stamp depends on `running`/`unread`.
+    if running && !unread.is_empty() && es[..u].iter().any(|e| e.msg && e.role == "user" && !e.id.is_empty() && unread.split(' ').any(|w| w == e.id)) {
         return None;
     }
     Some(u)
@@ -2020,12 +2056,16 @@ pub(super) fn thread_with_projects(
             }
         };
         let page_size = page_size.min(rows_slice.len());
-        let es = page_ents(&rows_slice[..page_size], thread).ok_or("row.malformed-or-foreign")?;
+        let mut es = page_ents(&rows_slice[..page_size], thread).ok_or("row.malformed-or-foreign")?;
         if let Some(reason)=es.iter().find_map(row_refusal) { return Err(reason) }
         let newest_id = es.last().map(|e| e.id.clone()); // U.Hold.newest over the whole page (a hidden thought included)
-        let es: Vec<Ent> = es.into_iter().filter(|e| think_on || !(!e.msg && e.role == "thinking")).collect();
-        let backend = if bot { backend_replies_for_page(&rows_slice[page_size..], thread, &es, page["backendBefore"] == true) } else { Default::default() };
-        let es: Vec<Ent> = es.into_iter().filter(|e| !(bot && e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id)))).collect();
+        if !think_on {
+            es.retain(|e| !(!e.msg && e.role == "thinking"));
+        }
+        if bot {
+            let backend = backend_replies_for_page(&rows_slice[page_size..], thread, &es, page["backendBefore"] == true);
+            es.retain(|e| !(e.msg && (bot_private(&e.id, &e.role, &e.text) || backend.contains(&e.id))));
+        }
         let linkable_ver_start = crate::files::share::linkable_version();
         let skills_ver_start = crate::agents::skills::popup_cache_gen();
         let mimg_ver_start = crate::files::mimg::paths_version();
@@ -2148,7 +2188,7 @@ pub(super) fn thread_with_projects(
         };
         // Signal.why: the first error of the thread's last turn (newest first, stopping at the person's message), at most 400 characters
         let why: String = es.iter().rev().take_while(|e| !(e.msg && e.role == "user")).find(|e| !e.msg && e.role == "error").map(|e| e.text.trim().chars().take(400).collect()).unwrap_or_default();
-        let split_u = cache_lookup.as_ref().and_then(|_| find_prefix_split(&es, running, waiting));
+        let split_u = cache_lookup.as_ref().and_then(|_| find_prefix_split(&es, running, waiting, unread));
         if let (Some(lookup), Some(u)) = (cache_lookup.as_ref(), split_u) {
             let pfp = fingerprint_ents(&es[..u]);
             let mut tail_ents = entries_w_with_blocks_deduped(&es[u..], fold_boundary, running, waiting, unread, &fold_open_fn, now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
@@ -2156,7 +2196,7 @@ pub(super) fn thread_with_projects(
             let (entries_id, entries_arc, prev_opt) = if let Some(prev) = timeline_cache_get_prefix(lookup, pfp, st, projects) {
                 (prev.entries_id, std::sync::Arc::clone(&prev.entries), Some(prev))
             } else {
-                let mut prefix_ents = entries_w_with_blocks_deduped(&es[..u], fold_boundary, running, waiting, unread, &fold_open_fn, now_ms, zone.as_ref(), &mark, end, &render_blocks).ok_or("rows.unsupported")?;
+                let mut prefix_ents = entries_w_with_blocks_deduped(&es[..u], fold_boundary, false, false, "", &fold_open_fn, now_ms, zone.as_ref(), &mark, 0, &render_blocks).ok_or("rows.unsupported")?;
                 post_process(&mut prefix_ents);
                 (next_timeline_id(), std::sync::Arc::new(crate::retained::Packed::timeline(prefix_ents)), None)
             };
@@ -2848,6 +2888,106 @@ mod tests {
         eprintln!(
             "PERF_TIMELINE_PREFIX_AND_HIT (32 rich rows): uncached_miss={uncached_ms:.3}ms -> prefix_reused_miss={pfx_ms:.3}ms ({:.1}x) | cache_hit={hit_us:.1}us",
             uncached_ms / pfx_ms.max(0.001)
+        );
+    }
+
+    #[test]
+    fn perf_timeline_prefix_reuse_across_running_waiting_end_transitions() {
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"","at":1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t-trans","project":"p1","title":"Trans","at":1}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":"running","at":2000}));
+
+        let mut base_rows: Vec<Value> = Vec::with_capacity(32);
+        let rich_md = "Detailed analysis in `native/host/src/present/thread.rs`.\n\n\
+            - Verified prefix reuse across turn state flips\n\
+            - Checked `running`, `waiting`, `end`, and `unread` transitions\n\n\
+            ```rust\nfn reuse(x: u64) -> u64 { x + 1 }\n```\n".repeat(4);
+        base_rows.push(json!(["32", "32", "a15", "t-trans", "", "msg", "assistant", "", "Final reply text", "1995"]));
+        base_rows.push(json!(["31", "31", "u15", "t-trans", "", "msg", "user", "", "Run the check", "1980"]));
+        for k in (0..15).rev() {
+            let seq_a = (k * 2 + 2).to_string();
+            let seq_u = (k * 2 + 1).to_string();
+            base_rows.push(json!([seq_a, seq_a, format!("a{k}"), "t-trans", "", "msg", "assistant", "", format!("Turn {k}:\n{rich_md}"), (1000 + k * 20 + 10).to_string()]));
+            base_rows.push(json!([seq_u, seq_u, format!("u{k}"), "t-trans", "", "msg", "user", "", format!("Question {k}"), (1000 + k * 20).to_string()]));
+        }
+        let session = json!({"info":{}});
+        let hub_info = json!({});
+        let p = json!({"page":{"thread":"t-trans","rows":base_rows,"pageSize":32},"now":2000_000u64});
+
+        // 1. Running turn populates TimelineCache with prefix split at u15.
+        let (_, _, de_run, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        let de_run = de_run.unwrap();
+        let run_base_id = de_run.base_id;
+
+        // 2. Turn completes (running: true -> false): MUST reuse identical prefix base_id AND match cold build bit-for-bit!
+        st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":"completed","at":2001}));
+        let (_, _, de_done, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        let de_done = de_done.unwrap();
+        assert_eq!(de_done.base_id, run_base_id, "running->completed transition must reuse prefix base_id");
+        let done_mat = de_done.materialize();
+
+        // 3. Waiting on background work (waiting: false -> true): MUST reuse identical prefix base_id!
+        st.apply(&json!({"$":"SettingSet","key":"bg.t-trans","value":"b1\trunning","at":2002}));
+        let (_, _, de_wait, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        let de_wait = de_wait.unwrap();
+        assert_eq!(de_wait.base_id, run_base_id, "waiting=true transition must reuse prefix base_id");
+        let wait_mat = de_wait.materialize();
+
+        // 4. Turn failed (end: 0 -> 3): MUST reuse identical prefix base_id!
+        st.apply(&json!({"$":"SettingSet","key":"bg.t-trans","value":"","at":2003}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":"failed","at":2003}));
+        let (_, _, de_fail, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        let de_fail = de_fail.unwrap();
+        assert_eq!(de_fail.base_id, run_base_id, "failed (end=3) transition must reuse prefix base_id");
+        let fail_mat = de_fail.materialize();
+
+        // Verify bit-for-bit parity against cold uncached builds for completed, waiting, and failed states.
+        clear_timeline_cache_for_test();
+        let (_, _, cold_fail, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        assert_eq!(fail_mat, cold_fail.unwrap().materialize(), "failed state must match cold build bit-for-bit");
+
+        st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":"completed","at":2004}));
+        clear_timeline_cache_for_test();
+        let (_, _, cold_done, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        assert_eq!(done_mat, cold_done.unwrap().materialize(), "completed state must match cold build bit-for-bit");
+
+        st.apply(&json!({"$":"SettingSet","key":"bg.t-trans","value":"b1\trunning","at":2005}));
+        clear_timeline_cache_for_test();
+        let (_, _, cold_wait, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        assert_eq!(wait_mat, cold_wait.unwrap().materialize(), "waiting state must match cold build bit-for-bit");
+
+        // 5. Unread user message inside prefix es[..u] while running safely disables prefix split.
+        st.apply(&json!({"$":"SettingSet","key":"bg.t-trans","value":"","at":2006}));
+        st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":"running","at":2006}));
+        st.apply(&json!({"$":"SettingSet","key":"wait.t-trans","value":"u14","at":2006}));
+        let es_check = page_ents(&base_rows, "t-trans").unwrap();
+        assert!(find_prefix_split(&es_check, true, false, "u14").is_none(), "unread message in prefix must disable split");
+        assert!(find_prefix_split(&es_check, true, false, "u15").is_some(), "unread message at tail u15 still splits cleanly");
+
+        // Benchmark: turn state flip (running <-> completed) uncached full rebuild vs prefix reuse.
+        st.apply(&json!({"$":"SettingSet","key":"wait.t-trans","value":"","at":2007}));
+        let iters = 30u32;
+        let t_uncached = std::time::Instant::now();
+        for k in 0..iters {
+            clear_timeline_cache_for_test();
+            st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":if k % 2 == 0 { "running" } else { "completed" },"at":2010 + k as u64}));
+            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap());
+        }
+        let uncached_ms = t_uncached.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
+
+        // Prime cache, then flip running <-> completed hitting prefix reuse every time.
+        let _ = thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap();
+        let t_reuse = std::time::Instant::now();
+        for k in 0..iters {
+            st.apply(&json!({"$":"TurnChanged","thread":"t-trans","state":if k % 2 == 0 { "running" } else { "completed" },"at":2100 + k as u64}));
+            let _ = std::hint::black_box(thread_object_checked_with_session_and_info_defer(&st, "h", "t-trans", &p, &session, &hub_info, "", false, true).unwrap());
+        }
+        let reuse_ms = t_reuse.elapsed().as_secs_f64() * 1e3 / f64::from(iters);
+        eprintln!(
+            "PERF_TIMELINE_STATE_FLIP (32 rich rows, running<->completed): uncached={uncached_ms:.3}ms -> prefix_reused={reuse_ms:.3}ms ({:.1}x)",
+            uncached_ms / reuse_ms.max(0.001)
         );
     }
 }

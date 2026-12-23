@@ -183,6 +183,8 @@ impl Policies {
     pub fn enrich_rev(&self) -> u64 { self.policy.enrich_rev() }
     /// Watchdog.line: call for every provider line of a thread's agent (the stream-json line as parsed), commit the events it returns
     pub fn line(&self, thread: &str, now_s: u64, line: &Value) -> Vec<Value> { self.policy.line(thread, now_s, line) }
+    /// Watchdog.line for a batch-accumulated, pre-classified `why` string (called at most once per agent batch).
+    pub fn line_why(&self, thread: &str, now_s: u64, why: &str) -> Vec<Value> { self.policy.line_why(thread, now_s, why) }
     /// Side-by-side mode: no tick, boot or summary action on its own (see `Policy::passive`)
     pub fn set_passive(&self, on: bool) { self.policy.set_passive(on) }
     pub async fn read(&self, thread: &str, now_s: u64) -> Vec<Value> { self.policy.read(thread, now_s) }
