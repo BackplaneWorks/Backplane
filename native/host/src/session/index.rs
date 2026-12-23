@@ -239,7 +239,13 @@ pub fn verify_candidates(
         return (out, false);
     }
     let mut count: HashMap<&str, usize> = HashMap::new();
-    for chunk in candidates.chunks(32) {
+    let mut pos = 0usize;
+    let mut chunk_size = 32usize;
+    while pos < candidates.len() {
+        let end = (pos + chunk_size).min(candidates.len());
+        let chunk = &candidates[pos..end];
+        pos = end;
+        chunk_size = (chunk_size * 4).min(512);
         let batch: Vec<_> = chunk.iter().filter(|c| !per.is_some_and(|cap| count.get(c.thread.as_str()).copied().unwrap_or(0) >= cap)).collect();
         if batch.is_empty() { continue }
         let idxs: Vec<_> = batch.iter().map(|c| c.line as usize).collect();

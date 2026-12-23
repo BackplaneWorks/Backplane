@@ -47,43 +47,58 @@ fn owner(th: &str) -> &str { th.strip_prefix("@sub:").unwrap_or(th) }
 /// which checked its own clock: a fifth of the person's log was these. The streamed path (`line`) keeps its five seconds.
 pub const PROGRESS_PRECISION: u64 = 30;
 
-fn live(st: &State, th: &str) -> liveness::Live { liveness::read(&st.get(&liveness::key(th), "")) }
+fn get_prefixed<'a>(st: &'a State, kbuf: &mut String, prefix: &str, suffix: &str) -> &'a str {
+    kbuf.clear();
+    kbuf.push_str(prefix);
+    kbuf.push_str(suffix);
+    st.settings.get(kbuf.as_str()).map(String::as_str).unwrap_or("")
+}
+
+fn live_buf(st: &State, th: &str, kbuf: &mut String) -> liveness::Live {
+    liveness::read(get_prefixed(st, kbuf, "liveness.", th))
+}
 /// Watchdog.parent: who launched the thread, else the parent of its unfinished task
-fn parent(st: &State, th: &str) -> String {
-    let by: String = st.get(&format!("launch.{th}"), "").chars().skip(1).collect();
+fn parent_buf(st: &State, th: &str, kbuf: &mut String) -> String {
+    let by: String = get_prefixed(st, kbuf, "launch.", th).chars().skip(1).collect();
     if !by.is_empty() { return by }
     super::ext::task_of_child(st, th).map_or(String::new(), |(p, finished)| if finished { String::new() } else { p.to_string() })
 }
-fn rows(st: &State, th: &str) -> usize {
-    let n = |k: &str| st.get(&format!("{k}{th}"), "").split('\n').filter(|l| !l.is_empty()).count();
-    n("bg.") + n("watch.") + if st.get(&format!("order.wait.{th}"), "").is_empty() { 0 } else { 1 }
+fn rows_buf(st: &State, th: &str, kbuf: &mut String) -> usize {
+    let bg = get_prefixed(st, kbuf, "bg.", th).split('\n').filter(|l| !l.is_empty()).count();
+    let watch = get_prefixed(st, kbuf, "watch.", th).split('\n').filter(|l| !l.is_empty()).count();
+    let order = if get_prefixed(st, kbuf, "order.wait.", th).is_empty() { 0 } else { 1 };
+    bg + watch + order
 }
 /// Watchdog.active: a thread doing work the agent owns: not archived or deleted, not held or an ephemeral run or waiting on a provider's limit,
 /// executing (a turn, a start waiting on its worktree, tasks or rows), nothing queued as pending, no open request
-fn active(st: &State, th: &str) -> bool {
+fn active_buf(st: &State, th: &str, kbuf: &mut String) -> bool {
     let blank; let t = match st.threads.get(th) { Some(t) => t, None => { blank = crate::state::Thread::blank(); &blank } };
     if t.archived || t.deleted { return false }
     let ephemeral = st.private_thread(th) || st.runs.contains_key(th) || th.starts_with("run") || th.starts_with("mailcoord-");
-    if st.get(&format!("thread.config.hold.{th}"), "") == "on" || ephemeral || !st.get(&format!("provider.resume.{th}"), "").is_empty() { return false }
+    if get_prefixed(st, kbuf, "thread.config.hold.", th) == "on" || ephemeral || !get_prefixed(st, kbuf, "provider.resume.", th).is_empty() { return false }
     let waiting = st.queue.get(th).map_or(false, |q| q.iter().any(|(m, _)| !m.starts_with("handoff:")));
     let starting = waiting && t.worktree_mode && t.worktree.is_empty();
     let kids = super::ext::open_kids(st, th);
-    let executing = t.turn == Turn::Running || starting || kids + rows(st, th) > 0;
+    let executing = t.turn == Turn::Running || starting || kids + rows_buf(st, th, kbuf) > 0;
     executing && t.pending == 0 && !st.pebble.has_open_ask(th)
 }
 /// Locks.lease.seconds: the lock lease, the setting locks.lease.minutes (digits; 0 or unreadable: 20) in seconds
-fn lease_seconds(st: &State) -> u64 { let m = num_digits(&st.get("locks.lease.minutes", "20")); (if m == 0 { 20 } else { m }) * 60 }
+fn lease_seconds(st: &State) -> u64 {
+    let raw = st.settings.get("locks.lease.minutes").map(String::as_str).unwrap_or("20");
+    let m = num_digits(raw);
+    (if m == 0 { 20 } else { m }) * 60
+}
 fn num_digits(s: &str) -> u64 { if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) { s.parse().unwrap_or(0) } else { 0 } }
 /// Locks.heartbeat: progress renews the lease of every lock party the thread owns (not a client's), so a working holder is not told its lease went stale;
 /// a party is renewed only once less than half its lease is left (or none, or one is unread), so a working thread writes a LockChanged about once a
 /// half-lease, not on every step; a holder at work at least once a half-lease never reaches its lease
-fn heartbeat(st: &State, now: u64, th: &str, out: &mut Vec<Value>) {
+fn heartbeat_buf(st: &State, now: u64, th: &str, out: &mut Vec<Value>, kbuf: &mut String) {
     let locks = st.pebble.locks_for_thread(th);
     if locks.is_empty() { return }
     let span = lease_seconds(st); let lease = now + span;
     for name in locks {
-        let old = st.get(&format!("lock.{name}"), "");
-        let mut l = parse_or_null(&old);
+        let old = get_prefixed(st, kbuf, "lock.", name);
+        let mut l = parse_or_null(old);
         let mut changed = false;
         let mut renew = |p: &mut Value| {
             let due = p["lease"].as_u64().map_or(true, |at| at < now + span / 2); // Locks.heartbeat.half: half the lease or less is left
@@ -98,30 +113,37 @@ fn heartbeat(st: &State, now: u64, th: &str, out: &mut Vec<Value>) {
 }
 
 /// Watchdog.progress.k: the record moves to `now`; a restart-retry count is cleared with it
-fn progress_k(st: &State, now: u64, th: &str, reason: &str, out: &mut Vec<Value>) {
-    let l = liveness::progress(&live(st, th), now, &take(reason, 240));
+fn progress_k_buf(st: &State, now: u64, th: &str, reason: &str, out: &mut Vec<Value>, kbuf: &mut String) {
+    let l = liveness::progress(&live_buf(st, th, kbuf), now, &take(reason, 240));
     out.push(json!({"$": "SettingSet", "key": liveness::key(th), "value": liveness::write(&l), "at": now}));
-    if !st.get(&format!("restart.retry.{th}"), "").is_empty() || num(&st.get(&format!("restart.retry.n.{th}"), "0")) > 0 {
+    if !get_prefixed(st, kbuf, "restart.retry.", th).is_empty() || num(get_prefixed(st, kbuf, "restart.retry.n.", th)) > 0 {
         out.push(json!({"$": "SettingSet", "key": format!("restart.retry.{th}"), "value": "", "at": now}));
         out.push(json!({"$": "SettingSet", "key": format!("restart.retry.n.{th}"), "value": "0", "at": now}));
     }
-    heartbeat(st, now, th, out); // B.Locks.heartbeat: the same step also renews the thread's lock leases
+    heartbeat_buf(st, now, th, out, kbuf); // B.Locks.heartbeat: the same step also renews the thread's lock leases
 }
 /// Watchdog.progress: the thread itself (if its record is `precision` stale, or an episode is open), then up to four owners that are
 /// at work, each judged by its own record the same way (an owner whose clock is fresh says all its readers need without a rewrite).
 /// `moved`: the records this batch has written (the gate reads the state BEFORE the batch, so two of the batch's own outputs would
 /// each write otherwise); the first output's reason stands.
-fn progress(st: &State, now: u64, th: &str, why: &str, precision: u64, moved: &mut std::collections::HashSet<String>, out: &mut Vec<Value>) {
+fn progress_buf(st: &State, now: u64, th: &str, why: &str, precision: u64, moved: &mut std::collections::HashSet<String>, out: &mut Vec<Value>, kbuf: &mut String) {
     // cap precision to a quarter of the lock lease so even a 1-minute lease (half-lease = 30 s) always gets renewed before lapsing
     let prec = precision.min((lease_seconds(st) / 4).max(1));
     // a thread with no record yet (last 0) writes its first at once: the stall math of a running thread measured from epoch would nudge it on the first tick
-    let fresh = |t: &str| { let l = live(st, t); l.last == 0 || l.nudged > 0 || now >= l.last.saturating_add(prec) };
-    if !moved.contains(th) && fresh(th) { progress_k(st, now, th, why, out); moved.insert(th.to_string()); }
-    let why = format!("owned thread {th}: {why}");
-    let mut p = parent(st, th);
-    for _ in 0..4 {
-        if !p.is_empty() && active(st, &p) && !moved.contains(&p) && fresh(&p) { progress_k(st, now, &p, &why, out); moved.insert(p.clone()); }
-        p = parent(st, &p);
+    let fresh = |t: &str, kb: &mut String| { let l = live_buf(st, t, kb); l.last == 0 || l.nudged > 0 || now >= l.last.saturating_add(prec) };
+    if !moved.contains(th) && fresh(th, kbuf) { progress_k_buf(st, now, th, why, out, kbuf); moved.insert(th.to_string()); }
+    let mut p = parent_buf(st, th, kbuf);
+    if !p.is_empty() {
+        let mut owner_why: Option<String> = None;
+        for _ in 0..4 {
+            if !moved.contains(&p) && active_buf(st, &p, kbuf) && fresh(&p, kbuf) {
+                let w = owner_why.get_or_insert_with(|| format!("owned thread {th}: {why}"));
+                progress_k_buf(st, now, &p, w, out, kbuf);
+                moved.insert(p.clone());
+            }
+            p = parent_buf(st, &p, kbuf);
+            if p.is_empty() { break }
+        }
     }
 }
 /// Watchdog.after: the progress events for a batch. A batch that already writes a liveness record is the watchdog's own and adds nothing.
@@ -129,14 +151,15 @@ pub fn after(st: &State, now: u64, batch: &[Value]) -> Vec<Value> {
     let mut out = vec![];
     if batch.iter().any(|c| gstr(c, "$", "") == "SettingSet" && gstr(c, "key", "").starts_with("liveness.")) { return out }
     let mut moved: std::collections::HashSet<String> = Default::default();
+    let mut kbuf = String::with_capacity(48);
     for c in batch {
         if gstr(c, "$", "") == "AskClosed" {
             let th = st.asks.get(gstr(c, "id", "")).map(|a| a.0.clone()).unwrap_or_default();
-            if !th.is_empty() { progress_k(st, now, &th, "request resolved", &mut out); } // an episode ends: written whatever the clock says
+            if !th.is_empty() { progress_k_buf(st, now, &th, "request resolved", &mut out, &mut kbuf); } // an episode ends: written whatever the clock says
             continue;
         }
         let src = source(c);
-        if !src.is_empty() { progress(st, now, owner(&src), &reason(c), PROGRESS_PRECISION, &mut moved, &mut out); }
+        if !src.is_empty() { progress_buf(st, now, owner(&src), &reason(c), PROGRESS_PRECISION, &mut moved, &mut out, &mut kbuf); }
     }
     out
 }
@@ -178,25 +201,45 @@ pub fn line_is_output(o: &Value) -> bool {
         _ => false,
     }
 }
+/// Pure classification of a provider line into a liveness reason (no locks, no `State` access).
+/// Returns `None` for non-output lines (pings, usage, metadata, `task_progress`).
+pub fn line_why(o: &Value) -> Option<&'static str> {
+    if !line_is_output(o) { return None }
+    Some(if line_is_thinking_only(o) { "agent thinking" } else { "agent tool or stream output" })
+}
 /// Prog.is: a progress line of the thread's own agent (a subagent's goes to its log)
-fn is_progress(o: &Value) -> bool { gstr(o, "type", "") == "system" && gstr(o, "subtype", "") == "task_progress" && gstr(o, "parent_tool_use_id", "").is_empty() }
+pub fn is_progress(o: &Value) -> bool { gstr(o, "type", "") == "system" && gstr(o, "subtype", "") == "task_progress" && gstr(o, "parent_tool_use_id", "").is_empty() }
+/// Compute liveness/heartbeat events for a pre-classified `why` string AND, when empty because the
+/// thread is within its 5-second freshness window, return `Some(next_due_s)` so callers can cache
+/// freshness without acquiring `state.read`.
+pub fn line_with_why_due(st: &State, now: u64, th: &str, why: &str) -> (Vec<Value>, Option<u64>) {
+    let mut kbuf = String::with_capacity(48);
+    let l = live_buf(st, th, &mut kbuf);
+    if !(now >= l.last.saturating_add(5) || l.nudged > 0) {
+        return (vec![], (l.last > 0).then_some(l.last.saturating_add(5)));
+    }
+    let mut out = vec![];
+    let mut moved: std::collections::HashSet<String> = Default::default();
+    progress_buf(st, now, th, why, 5, &mut moved, &mut out, &mut kbuf);
+    (out, None)
+}
 /// Watchdog.line: the thread's record moves at five-second precision on real output, or on a task's progress line that says something new;
 /// an open episode ends on the first real output at once. `st` is the current state. The agents lane calls this for each provider line and
 /// commits the events it returns.
 pub fn line(st: &State, now: u64, th: &str, o: &Value) -> Vec<Value> {
-    let task = is_progress(o) && {
+    if let Some(why) = line_why(o) {
+        return line_with_why_due(st, now, th, why).0;
+    }
+    if is_progress(o) {
+        let mut kbuf = String::with_capacity(48);
         let id = gstr(o, "task_id", "");
-        let rows = st.get(&format!("bg.{th}"), "");
+        let rows = get_prefixed(st, &mut kbuf, "bg.", th);
         let known = rows.split('\n').filter(|l| !l.is_empty()).find(|row| row.split('\t').next() == Some(id)).map_or("", |row| row.split('\t').nth(1).unwrap_or(""));
-        gstr(o, "description", "") != known
-    };
-    if !(line_is_output(o) || task) { return vec![] } // most lines are not output: no record is read for them
-    let l = live(st, th);
-    if !(now >= l.last.saturating_add(5) || l.nudged > 0) { return vec![] }
-    let why = if !task && line_is_thinking_only(o) { "agent thinking" } else { "agent tool or stream output" };
-    let mut out = vec![]; let mut moved: std::collections::HashSet<String> = Default::default();
-    progress(st, now, th, why, 5, &mut moved, &mut out);
-    out
+        if gstr(o, "description", "") != known {
+            return line_with_why_due(st, now, th, "agent tool or stream output").0;
+        }
+    }
+    vec![]
 }
 
 #[cfg(test)]

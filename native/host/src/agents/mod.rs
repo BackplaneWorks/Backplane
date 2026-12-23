@@ -2163,12 +2163,17 @@ impl Actor {
         let st = &self.ag.stats; st.lines.fetch_add(ls.len() as u64, Relaxed); st.max_batch_lines.fetch_max(ls.len() as u64, Relaxed);
         let at = now_s(); self.heard = Instant::now();
         let mut events: Vec<Value> = vec![]; let mut clear = false; let mut ended = false; let mut lost = false; let mut writer_lock = false; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
+        let mut batch_watchdog_why: Option<&'static str> = None;
         for l in ls {
             if lost || writer_lock { break }
             if l.trim().is_empty() { continue }
             let raw = crate::store::clean(&l);
             let line = serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| { self.ag.stats.bad_lines.fetch_add(1, Relaxed); Value::String(raw.to_string()) });
-            if let Some(p) = crate::statehost::policies() { events.extend(p.line(&self.th, at, &line)) } // Watchdog.line
+            if let Some(why) = crate::state::fam::watchdog::line_why(&line) {
+                if batch_watchdog_why.is_none() || (batch_watchdog_why == Some("agent thinking") && why != "agent thinking") {
+                    batch_watchdog_why = Some(why);
+                }
+            }
             let re = match self.driver.as_mut() { Some(d) => d.on_line(&line), None => continue };
             if let Some(p) = &self.live_proc { for s in re.send { let _ = p.input.try_send(s); } }
             if !self.cx.running { continue } // stopped_turn_quiet: what a stopped turn's process still says is old news
@@ -2219,6 +2224,9 @@ impl Actor {
             events.extend(vevents);
             if fx.delta_end { clear = true }
             }
+        }
+        if let Some(why) = batch_watchdog_why {
+            if let Some(p) = crate::statehost::policies() { events.extend(p.line_why(&self.th, at, why)); } // Watchdog.line: at most once per batch
         }
         if dropped { clear = true; self.cx.running = false; if let Some(e) = self.partial(at) { events.push(e) } } // the process may exit before the switch stops it: that is no failed turn
         if clear { self.live_close().await }
@@ -2645,6 +2653,8 @@ impl Actor {
         let st = &self.ag.stats; st.lines.fetch_add(ls.len() as u64, Relaxed); st.max_batch_lines.fetch_max(ls.len() as u64, Relaxed);
         let ls = lines::merge(ls); let pace = lines::streaming(&ls); let at = now_s(); self.heard = Instant::now();
         let mut events: Vec<Value> = vec![]; let mut clear = false; let mut lost = false; let mut sends: Vec<String> = vec![]; let mut act: Option<crate::settings::driver::Act> = None; let mut dropped = false;
+        let mut batch_watchdog_why: Option<&'static str> = None;
+        let mut batch_task_prog: Vec<Value> = vec![];
         let think_limit = std::env::var("BACKPLANE_THINK_STALL_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
         for l in ls {
             if l.trim().is_empty() { continue }
@@ -2687,7 +2697,13 @@ impl Actor {
                 }
             }
             if v["type"] == "result" && v["is_error"] == true && self.can_retry_lost() && session_gone(&lines::Cx::why_of(&v)) { lost = true; continue } // the CLI never had the session: not a failed turn yet (session_lost)
-            if let Some(p) = crate::statehost::policies() { events.extend(p.line(&self.th, at, &v)) } // Watchdog.line: a long streamed turn is not silent to the liveness record
+            if let Some(why) = crate::state::fam::watchdog::line_why(&v) {
+                if batch_watchdog_why.is_none() || (batch_watchdog_why == Some("agent thinking") && why != "agent thinking") {
+                    batch_watchdog_why = Some(why);
+                }
+            } else if batch_watchdog_why != Some("agent tool or stream output") && crate::state::fam::watchdog::is_progress(&v) {
+                batch_task_prog.push(v.clone());
+            }
             // Prog: a main-agent task_progress line is written at most once every few seconds (the newest of each task always lands)
             if v["type"] == "system" && v["subtype"] == "task_progress" && v["parent_tool_use_id"].as_str().unwrap_or("").is_empty() {
                 let s = self.prog.line(at, v); self.prog = bg::Prog { at: s.at, pend: s.pend }; if !s.flush.is_empty() { events.extend(self.cx.progress(&s.flush, at)) } continue
@@ -2743,6 +2759,25 @@ impl Actor {
             if cmds::moves(&v) { // Wait.line: the messages the CLI has not read yet
                 let ids: Vec<&str> = self.cmds.unread().iter().filter_map(|u| self.sent.iter().find(|(x, _, _)| x == u).map(|(_, m, _)| m.as_str())).collect::<Vec<_>>().into_iter().map(|s| s).collect();
                 let w = ids.join(" "); if w != self.wait { events.push(set(format!("wait.{}", self.th), w.clone(), at)); self.wait = w }
+            }
+        }
+        if let Some(p) = crate::statehost::policies() {
+            if let Some(why) = batch_watchdog_why {
+                if why == "agent tool or stream output" || batch_task_prog.is_empty() {
+                    events.extend(p.line_why(&self.th, at, why));
+                } else {
+                    let mut emitted = false;
+                    for tp in &batch_task_prog {
+                        let evs = p.line(&self.th, at, tp);
+                        if !evs.is_empty() { events.extend(evs); emitted = true; break; }
+                    }
+                    if !emitted { events.extend(p.line_why(&self.th, at, why)); }
+                }
+            } else if !batch_task_prog.is_empty() {
+                for tp in &batch_task_prog {
+                    let evs = p.line(&self.th, at, tp);
+                    if !evs.is_empty() { events.extend(evs); break; }
+                }
             }
         }
         if dropped { clear = true; self.cx.running = false; if let Some(e) = self.partial(at) { events.push(e) } }

@@ -2159,17 +2159,27 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
         needs.push((if x.word == "needs" { 1 } else { 2 }, x.activity, with_project_mark(x.row.clone(), p))); } }
     // an ask outside every project (a bot's chat, a room's run, a scratch chat; a linked machine's too) is in Needs you like any other (a swarm's member is
     // not: its swarm's row says what it asks, swarm_need.rs)
-    { for &(s, machine) in &states { // (another machine's ask is believed for ACTIVE, as `far_word` has it)
+    {
+      let mut local_proj_idx: Option<HashMap<&str, usize>> = None;
+      let mut remote_proj_idx: Option<HashMap<(&str, &str), usize>> = None;
+      for &(s, machine) in &states { // (another machine's ask is believed for ACTIVE, as `far_word` has it)
       for id in s.pebble.attention_candidates() {
           let Some(t) = s.threads.get(id) else { continue };
           if t.deleted || s.run_hidden(id) || crate::state::visible::swarm_member(s, id) || !wants_person(s, id) || !(machine.is_empty() || (far_word("needs", false, c.now.saturating_sub(t.activity)) == "needs" && hidden_at(st, id) < t.activity.max(1))) { continue }
           let is_listed = if machine.is_empty() {
-              rows.iter().any(|p| p.here.as_deref() == Some(t.project.as_str()) && p.threads.iter().any(|mt| mt.id.as_ref() == id))
+              let idx = local_proj_idx.get_or_insert_with(|| {
+                  rows.iter().enumerate().filter_map(|(i, p)| p.here.as_deref().map(|h| (h, i))).collect()
+              });
+              idx.get(t.project.as_str()).is_some_and(|&pi| rows[pi].threads.iter().any(|mt| mt.id.as_ref() == id))
           } else {
-              rows.iter().any(|p| {
-                  p.ids.iter().any(|(m, pid)| m.as_str() == machine && pid.as_str() == t.project.as_str())
-                      && p.threads.iter().any(|mt| mt.id.as_ref() == id)
-              })
+              let idx = remote_proj_idx.get_or_insert_with(|| {
+                  let mut m = HashMap::new();
+                  for (i, p) in rows.iter().enumerate() {
+                      for (mach, pid) in p.ids.iter() { m.insert((mach.as_str(), pid.as_str()), i); }
+                  }
+                  m
+              });
+              idx.get(&(machine, t.project.as_str())).is_some_and(|&pi| rows[pi].threads.iter().any(|mt| mt.id.as_ref() == id))
           };
           if is_listed { continue }
           let is_chat = t.project == crate::sidebar::CHATS;

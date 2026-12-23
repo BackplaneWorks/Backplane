@@ -523,7 +523,7 @@ impl Bots {
         let generation = self.hub.store.quarantine_count();
         enum Slot {
             Hit { id: String, name: String, window: Arc<NewsWindow>, seen: u64 },
-            Miss { id: String, name: String, lines: Vec<usize>, seen: u64 },
+            Miss { id: String, name: String, total_len: usize, lines: Vec<usize>, seen: u64, prev: Option<Arc<NewsWindow>> },
         }
         let slots: Vec<Slot> = {
             let w = self.world_read().await;
@@ -544,8 +544,24 @@ impl Bots {
                     if c.len == len && c.last_line == last_line && (seen == c.seen || (seen > c.seen && c.posts.is_some())) {
                         return Slot::Hit { id: r.id.clone(), name: r.name.clone(), window: c, seen };
                     }
+                    // Incremental tail scan: when new posts appended to an already-cached prefix,
+                    // only read `lines[c.len..]` instead of re-scanning the entire cached history.
+                    if c.len > 0
+                        && c.len < len
+                        && lines[c.len - 1] == c.last_line
+                        && (seen == c.seen || (seen > c.seen && c.posts.is_some()))
+                    {
+                        return Slot::Miss {
+                            id: r.id.clone(),
+                            name: r.name.clone(),
+                            total_len: len,
+                            lines: lines[c.len..].to_vec(),
+                            seen,
+                            prev: Some(c),
+                        };
+                    }
                 }
-                Slot::Miss { id: r.id.clone(), name: r.name.clone(), lines: lines.to_vec(), seen }
+                Slot::Miss { id: r.id.clone(), name: r.name.clone(), total_len: len, lines: lines.to_vec(), seen, prev: None }
             }).collect()
         };
         let mut last_idxs: Vec<usize> = Vec::new();
@@ -568,7 +584,7 @@ impl Bots {
         let mut updates = Vec::new();
         let mut out = Vec::with_capacity(slots.len());
         for (slot, pos) in slots.into_iter().zip(last_pos) {
-            let Slot::Miss { id, name, lines, seen } = slot else {
+            let Slot::Miss { id, name, total_len, lines, seen, prev } = slot else {
                 if let Slot::Hit { id, name, window, seen } = slot {
                     out.push(super::plane::RoomNews { id, name, unread: window.count(seen), at: window.at });
                 }
@@ -600,8 +616,15 @@ impl Bots {
                     complete = false;
                     need_older = true;
                 }
+                let mut stopped_at_seen = !need_older;
                 if need_older && lines.len() > 1 {
-                    for chunk in lines[..lines.len() - 1].rchunks(32) {
+                    // Progressive chunk sizing (32 -> 128 -> 512) keeps small unread scans tiny while
+                    // coalescing archive frame decodes on rooms with deep unread backlogs.
+                    let mut end = lines.len() - 1;
+                    let mut chunk_size = 32usize;
+                    while end > 0 {
+                        let start = end.saturating_sub(chunk_size);
+                        let chunk = &lines[start..end];
                         let idxs: Vec<usize> = chunk.iter().rev().copied().filter(|&l| l > 0).map(|l| l - 1).collect();
                         let Ok(raws) = self.hub.store.get_many(&idxs) else { complete = false; break };
                         let mut done = false;
@@ -612,13 +635,30 @@ impl Bots {
                             if at <= seen { done = true; break }
                             record(at, e["from"] != "you");
                         }
-                        if done { break }
+                        if done { stopped_at_seen = true; break }
+                        end = start;
+                        chunk_size = (chunk_size * 4).min(512);
+                    }
+                }
+                if complete && !stopped_at_seen {
+                    if let Some(c) = prev {
+                        if last == 0 { last = c.at; }
+                        if let Some(prev_posts) = &c.posts {
+                            for &(at, other) in prev_posts {
+                                if at <= seen { break }
+                                record(at, other);
+                            }
+                        } else {
+                            // Oversized cached window with exact `seen == c.seen`: combine counts directly.
+                            unread += c.unread;
+                            posts = None;
+                        }
                     }
                 }
             }
             let last_line = lines.last().copied().unwrap_or(0);
             if complete {
-                updates.push((id.clone(), NewsWindow { len: lines.len(), last_line, seen, at: last, unread, posts }));
+                updates.push((id.clone(), NewsWindow { len: total_len, last_line, seen, at: last, unread, posts }));
             }
             out.push(super::plane::RoomNews { id, name, unread, at: last });
         }
@@ -816,3 +856,93 @@ impl crate::agents::mcp::ToolSet for BotToolSet {
     fn call<'a>(&'a self, thread: &'a str, name: &'a str, a: &'a Value) -> crate::api::Fut<'a, (bool, Value)> { Box::pin(async move { self.0.tool_call(thread, name, a).await }) }
 }
 
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use crate::hub::{Cfg, Hub};
+    use crate::presenter::Canned;
+
+    struct NoInbox;
+    impl super::super::rpc::Inbox for NoInbox {
+        fn deliver<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: Option<(String, String, String)>) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn stop<'a>(&'a self, _: &'a str) -> crate::api::Fut<'a, ()> { Box::pin(async {}) }
+        fn ride<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn note<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> crate::api::Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+    }
+
+    #[tokio::test]
+    async fn room_news_progressive_chunks_and_incremental_tail_parity_and_bench() {
+        let dir = crate::plat::tmp::dir("room-news-prog-inc");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+        let now = 2_000_000u64;
+        let seen = now - 10_000;
+        let mut evs = vec![
+            json!({"$":"RoomSet","id":"r-busy","name":"Busy","at":1}),
+            json!({"$":"SettingSet","key":"room.seen.r-busy","value":seen.to_string(),"at":seen}),
+            json!({"$":"RoomPosted","room":"r-busy","id":"p-old","from":"bot1","text":"before seen","at":seen}),
+        ];
+        // 600 unread posts: 500 from others, 100 from "you".
+        for i in 0..600u64 {
+            let from = if i % 6 == 0 { "you" } else { "bot1" };
+            evs.push(json!({"$":"RoomPosted","room":"r-busy","id":format!("p-{i}"),"from":from,"text":format!("msg {i}"),"at":seen + 1 + i}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+
+        // 1. Cold scan with progressive chunk sizing (32 -> 128 -> 512): <= 5 get_many calls instead of 20!
+        hub.store.reset_get_many_calls();
+        let t_cold = std::time::Instant::now();
+        let news1 = bots.room_news_unlocked(now).await;
+        let cold_ms = t_cold.elapsed().as_secs_f64() * 1000.0;
+        let cold_calls = hub.store.get_many_calls();
+        assert_eq!(news1.len(), 1);
+        assert_eq!((news1[0].unread, news1[0].at), (500, seen + 600));
+        assert!(cold_calls <= 5, "progressive chunks should scan 600 posts in <=5 get_many calls, got {cold_calls}");
+
+        // 2. Append 3 new posts (2 from bot2, 1 from you): incremental tail scan must NOT re-scan the 600 cached posts!
+        hub.commit_many(&[
+            json!({"$":"RoomPosted","room":"r-busy","id":"p-600","from":"bot2","text":"new 1","at":seen + 601}),
+            json!({"$":"RoomPosted","room":"r-busy","id":"p-601","from":"you","text":"new 2","at":seen + 602}),
+            json!({"$":"RoomPosted","room":"r-busy","id":"p-602","from":"bot2","text":"new 3","at":seen + 603}),
+        ]).await.unwrap();
+        hub.store.reset_get_many_calls();
+        let t_inc = std::time::Instant::now();
+        let news2 = bots.room_news_unlocked(now).await;
+        let inc_ms = t_inc.elapsed().as_secs_f64() * 1000.0;
+        let inc_calls = hub.store.get_many_calls();
+        assert_eq!((news2[0].unread, news2[0].at), (502, seen + 603));
+        assert!(inc_calls <= 2, "incremental tail scan for 3 new posts must take <=2 get_many calls, got {inc_calls}");
+
+        // 3. Exact parity against a fresh cold Bots instance with empty room_news_cache.
+        let bots_fresh = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+        let news_fresh = bots_fresh.room_news_unlocked(now).await;
+        assert_eq!((news2[0].unread, news2[0].at), (news_fresh[0].unread, news_fresh[0].at));
+
+        // 4. Advance seen forward and verify incremental + sliding cutoff parity.
+        hub.commit(&json!({"$":"SettingSet","key":"room.seen.r-busy","value":(seen + 500).to_string(),"at":now})).await.unwrap();
+        let news3 = bots.room_news_unlocked(now).await;
+        let news3_fresh = bots_fresh.room_news_unlocked(now).await;
+        assert_eq!((news3[0].unread, news3[0].at), (news3_fresh[0].unread, news3_fresh[0].at));
+
+        // 5. Simulate old fixed-32 full rescan on the 603-post room for apples-to-apples benchmark.
+        let room_lines = { let w = bots.world_read().await; w.room_lines.get("r-busy").cloned().unwrap() };
+        hub.store.reset_get_many_calls();
+        let t_old32 = std::time::Instant::now();
+        for chunk in room_lines[..room_lines.len() - 1].rchunks(32) {
+            let idxs: Vec<usize> = chunk.iter().rev().copied().filter(|&l| l > 0).map(|l| l - 1).collect();
+            let _ = hub.store.get_many(&idxs).unwrap();
+        }
+        let old32_ms = t_old32.elapsed().as_secs_f64() * 1000.0;
+        let old32_calls = hub.store.get_many_calls();
+        assert!(old32_calls >= 19, "fixed rchunks(32) should make >=19 get_many calls, got {old32_calls}");
+
+        eprintln!(
+            "PERF_ROOM_NEWS_600 (603 unread posts): old_fixed32={old32_ms:.3}ms ({old32_calls} get_many) | cold_prog={cold_ms:.3}ms ({cold_calls} get_many, {:.1}x) | inc_tail_3={inc_ms:.3}ms ({inc_calls} get_many, {:.1}x)",
+            old32_ms / cold_ms.max(0.001),
+            old32_ms / inc_ms.max(0.001),
+        );
+    }
+}
