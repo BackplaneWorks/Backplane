@@ -664,8 +664,8 @@ pub fn render_page(cx: &mut Context<Backplane>, light: bool, avail: f32) -> Vec<
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(div().size(px(6.)).bg(if s.any_active { c("ok") } else { c("faint") }))
-                .child(div().text_size(tpx(11.5)).text_color(c("dim")).child(line)),
+                .child(div().flex_shrink_0().size(px(6.)).bg(if s.any_active { c("ok") } else { c("faint") }))
+                .child(div().flex_1().min_w_0().text_size(tpx(11.5)).text_color(c("dim")).child(line)),
         );
         }
     }

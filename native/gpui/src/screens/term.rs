@@ -674,7 +674,8 @@ impl Backplane {
         let v = window.viewport_size();
         let left = if self.screens.side_shown { self.local.sidebar_px as f32 } else { super::viewer::STRIP_W };
         let (_, _, w, h) = panel_bounds(self.screens.term.remote.is_some(), v, left); // the box `view` draws
-        let (c, r) = grid_size(w - 2. * PAD, h - HEAD * crate::scale::s() - 2. * PAD, cw, LINE_PX);
+        // subtract 2 px for the panel's 1 px border on each side so the last column never clips at the inner edge
+        let (c, r) = grid_size(w - 2. * PAD - 2., h - HEAD * crate::scale::s() - 2. * PAD - 2., cw, LINE_PX);
         self.screens.term.cell = (cw, LINE_PX);
         if self.screens.term.resize(c, r) {
             let panel = &self.screens.term;

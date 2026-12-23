@@ -320,7 +320,7 @@
     }
    ],
    "text": [
-    "BOARD AND SCHEMATIC: EACH INPUT"
+    "Board and schematic: each input"
    ],
    "onscreen": [
     "set-row-zoom-direction"
@@ -654,7 +654,8 @@
   },
   {
    "name": "viewer-review",
-   "present": ["checks-rows"],
+   "present": ["review-panel"],
+   "gate_present": ["checks-rows"],
    "gate": ["thread"],
    "steps": [
     {

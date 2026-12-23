@@ -456,7 +456,55 @@ pub fn privacy_words(dir: &str, home: &str) -> String {
 /// and change time so replacing a file with preserved timestamps is visible.
 pub type FileStamp = Option<(u64, u64, u64, i64, i64)>;
 
+#[cfg(windows)]
+fn windows_file_identity_and_ctime(path: &std::path::Path, meta: &std::fs::Metadata) -> (u64, i64, i64) {
+    use fs::MetadataExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo,
+        GetFileInformationByHandle, GetFileInformationByHandleEx,
+    };
+    let mut identity = std::os::windows::fs::MetadataExt::creation_time(meta);
+    let (mut ctime, mut ctime_nsec) = (meta.ctime(), meta.ctime_nsec());
+    let Ok(file) = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+    else {
+        return (identity, ctime, ctime_nsec);
+    };
+    let handle = file.as_raw_handle();
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } != 0 {
+        let index = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
+        if index != 0 {
+            identity = index;
+        }
+    }
+    let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    if unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileBasicInfo,
+            (&mut basic as *mut FILE_BASIC_INFO).cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    } != 0
+        && basic.ChangeTime > 0
+    {
+        // Windows FILETIME: 100-ns ticks since 1601-01-01; 11644473600s before Unix epoch.
+        let unix_100ns = basic.ChangeTime.saturating_sub(116_444_736_000_000_000);
+        ctime = unix_100ns.div_euclid(10_000_000);
+        ctime_nsec = unix_100ns.rem_euclid(10_000_000) * 100;
+    }
+    (identity, ctime, ctime_nsec)
+}
+
 pub fn file_stamp(path: &std::path::Path) -> std::io::Result<FileStamp> {
+    #[cfg(unix)]
     use fs::MetadataExt;
     let m = match path.metadata() {
         Ok(m) => m,
@@ -467,8 +515,8 @@ pub fn file_stamp(path: &std::path::Path) -> std::io::Result<FileStamp> {
         .ok().and_then(|t| u64::try_from(t.as_nanos()).ok())
         .ok_or(std::io::ErrorKind::InvalidData)?;
     #[cfg(unix)]
-    let identity = m.ino();
+    let (identity, ctime, ctime_nsec) = (m.ino(), m.ctime(), m.ctime_nsec());
     #[cfg(windows)]
-    let identity = std::os::windows::fs::MetadataExt::creation_time(&m);
-    Ok(Some((m.len(), ns, identity, m.ctime(), m.ctime_nsec())))
+    let (identity, ctime, ctime_nsec) = windows_file_identity_and_ctime(path, &m);
+    Ok(Some((m.len(), ns, identity, ctime, ctime_nsec)))
 }

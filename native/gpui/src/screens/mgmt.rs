@@ -218,14 +218,14 @@ pub fn act(app: &mut Backplane, a: &str, cx: &mut Context<Backplane>) {
 
 /// Review mounts the same element and borrows the same scroll and selection
 /// state as the dock. A comparison has its own read-only report.
-pub fn review_panel(app: &mut Backplane, cx: &mut Context<Backplane>) -> Option<AnyElement> {
+pub fn review_panel(app: &mut Backplane, window: &Window, cx: &mut Context<Backplane>) -> Option<AnyElement> {
     app.screens.mgmt.review_snapshot = None;
     let viewer = &app.data["thread"]["viewer"];
     if viewer["open"] != "review" || viewer["review"]["empty"].is_object() { return None }
     let id = viewer["review"]["tabs"].as_array()?.iter().find(|tab| tab["on"] == true)?["page"].as_str()?.to_owned();
     let scope = viewer["designPanels"].get(&id)?.clone();
     if !scope["versions"].is_array() { want(app, scope["project"].as_str()?) }
-    app.screens.mgmt.panel_w = super::viewer::pane_width() as f32;
+    app.screens.mgmt.panel_w = if app.screens.detach.out() { f32::from(window.viewport_size().width) } else { super::viewer::pane_shown_width() };
     app.screens.mgmt.panel_placeholder = None;
     let panel = shared_panel(app, &id, &scope, PanelLocation::Review, app.light(), cx);
     if crate::art::rects_on() {
@@ -290,7 +290,8 @@ fn shared_panel(app: &mut Backplane, id: &str, scope: &Value, location: PanelLoc
         if id == "checks" { super::mgmt_checks::body(app, &data, light, cx) }
         else { super::mgmt_bom::panel(app, &data, matches!(location, PanelLocation::Dock { bottom: true }), light, cx) }
     };
-    div().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(head).when(!app.screens.mgmt.error.is_empty(), |d| d.child(div().text_color(theme::color(light, "bad")).child(app.screens.mgmt.error.clone()))).child(body).into_any_element()
+    let root = div().flex_1().min_h_0().flex().flex_col().overflow_hidden().child(head).when(!app.screens.mgmt.error.is_empty(), |d| d.child(div().text_color(theme::color(light, "bad")).child(app.screens.mgmt.error.clone()))).child(body);
+    if matches!(location, PanelLocation::Review) { root.id("review-panel").into_any_element() } else { root.into_any_element() }
 }
 
 struct EdgeDrag;
@@ -359,7 +360,9 @@ pub fn host(app: &mut Backplane, page: AnyElement, window: &mut Window, cx: &mut
     // at the side the pane has grown for the panel (viewer::pane_px, the same sum the pane's frame is made with)
     let avail = if bottom { f32::from(vp.height) * 0.8 } else { super::viewer::pane_px(app.data["thread"]["viewer"]["open"].as_str().unwrap_or(""), asked.max(MIN)) };
     let size = fit(asked, avail);
-    app.screens.mgmt.panel_w = if bottom { super::viewer::pane_width() as f32 } else { size };
+    app.screens.mgmt.panel_w = if bottom {
+        if app.screens.detach.out() { f32::from(vp.width) } else { super::viewer::pane_shown_width() }
+    } else { size };
     let scope = app.data["thread"]["viewer"]["designPanels"][&open].clone();
     let body = if scope.is_object() { shared_panel(app, &open, &scope, PanelLocation::Dock { bottom }, light, cx) } else { match VIEWS.iter().find(|v| v.id == open) { Some(v) => (v.body)(app, &data, light, cx), None => div().into_any_element() } };
     let handle = div().id("mgmt-edge").flex_shrink_0().bg(c("rule")).hover(|s| s.bg(c("accent")))
