@@ -2118,6 +2118,8 @@ impl PolicyState {
             | "person_timezone" | "focus_calendar_block" | "focus_publish_brief"
             | "focus_set_pillar" | "focus_snapshot" | "focus_stage_decision"
             | "focus_track_commitment" => self.check_capability(Capability::ComputeBotsOperate),
+            // the person's own phone widgets: words and numbers the agent already has
+            "widget_set" | "widget_list" | "widget_delete" => Ok(()),
             "mail" | "mail_context" | "mail_dispose" | "mail_done" | "mail_list" | "mail_read"
             | "mail_search" | "mail_snooze" | "mail_tag" | "gmail_search" | "gmail_read"
             | "gmail_send" | "gmail_draft" | "calendar_events" | "calendar_create"
@@ -2299,6 +2301,13 @@ impl PolicyState {
                     | "push.ack"
                     | "push.ack_all"
                     | "push.state"
+                    | "push.mute"
+                    | "glance.get"
+                    | "widgets.list"
+                    | "widgets.get"
+                    | "widgets.save"
+                    | "widgets.delete"
+                    | "widgets.act"
                     | "push.status"
                     | "push.test"
                     | "push.seen"

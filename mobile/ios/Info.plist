@@ -7,6 +7,8 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>remote-notification</string>
+		<!-- a spoken conversation goes on when the phone is locked, and in the car -->
+		<string>audio</string>
 	</array>
 	<!-- the hub is reached over the tailnet (WireGuard), as plain ws:// -->
 	<key>NSAppTransportSecurity</key>
@@ -20,6 +22,9 @@
 	<!-- dictation: the composer's mic records while the person dictates -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Backplane records your voice while you dictate into a thread, and sends it to your computer to turn into text.</string>
+	<!-- a spoken conversation: the words are made on the phone -->
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Backplane turns your speech into text on this phone when you talk to an agent.</string>
 	<!-- Save to Photos: a picture in a thread, long-pressed or from its full view -->
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Backplane saves the pictures you choose in a thread to your photo library.</string>
@@ -75,6 +80,51 @@
 	<true/>
 	<key>BPScheme</key>
 	<string>$(URL_SCHEME)</string>
+	<!-- where the widget extension reads the hubs (Shared/SurfaceVault.swift) -->
+	<key>BPShared</key>
+	<string>$(AppIdentifierPrefix)$(BASE_BUNDLE_ID).shared</string>
+	<key>BPCarPlay</key>
+	<string>$(BP_CARPLAY)</string>
+	<!-- the phone's scenes stay SwiftUI's own; the car's is connected only when the build is signed for it -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<true/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>CPTemplateApplicationSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneClassName</key>
+					<string>CPTemplateApplicationScene</string>
+					<key>UISceneConfigurationName</key>
+					<string>CarPlay</string>
+					<key>UISceneDelegateClassName</key>
+					<string>$(PRODUCT_MODULE_NAME).CarPlayScene</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+	<!-- the icon's menu: these two always, and what waits and the last project after them (Shared/HomeActions.swift) -->
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>talk</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>QuickTalk</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>mic.fill</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key>
+			<string>new</string>
+			<key>UIApplicationShortcutItemTitle</key>
+			<string>QuickNew</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key>
+			<string>square.and.pencil</string>
+		</dict>
+	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 </dict>

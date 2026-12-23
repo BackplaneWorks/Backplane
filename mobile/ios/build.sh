@@ -5,6 +5,10 @@
 #                                 (DEVICE=<id from `xcrun devicectl list devices`>, else the first)
 #   mobile/ios/build.sh archive   a signed App Store archive, uploaded to TestFlight (BUILD_NUMBER=<n>
 #                                 sets the build number, default the date and minute)
+#                                 DRY_RUN=1 archives, signs and exports the .ipa into build/export, and uploads nothing.
+#                                 Share to Backplane is embedded when ~/.bp-sign/share.mobileprovision is there and fits; without it
+#                                 the archive is made without that extension, and the app does not mention it
+#                                 CARPLAY_ENTITLEMENT=1|0 signs for CarPlay or not; unset, the App Store profile is looked at
 # MARKETING_VERSION or BACKPLANE_VERSION overrides the app version; otherwise it is synced from the
 # hub version (native/host/Cargo.toml / release git tags) when in a repo checkout, or project.pbxproj.
 # device and archive read signing.env beside this script (never committed;
@@ -112,6 +116,50 @@ signing() {
   : "${TEAM_ID:?signing.env sets TEAM_ID}" "${BUNDLE_ID:=dev.backplane.mobile}"
 }
 
+# The installed profile called $1, as a plist on stdout: the newest, as Xcode takes it.
+profile() {
+  for f in $(ls -t "$HOME/Library/MobileDevice/Provisioning Profiles/"*.mobileprovision "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles/"*.mobileprovision "$HOME/.bp-sign/"*.mobileprovision 2>/dev/null | tr ' ' '?'); do
+    plist=$(security cms -D -i "$(echo "$f" | tr '?' ' ')" 2>/dev/null) || continue
+    if [ "$(printf '%s' "$plist" | plutil -extract Name raw -o - - 2>/dev/null)" = "$1" ]; then printf '%s' "$plist"; return 0; fi
+  done
+  return 1
+}
+# Every entitlement $1 (an .app or .appex) was signed with has to be in the profile inside it: said here, before an upload Apple would refuse.
+signed_within_profile() {
+  codesign -d --entitlements - --xml "$1" 2>/dev/null > build/signed.plist
+  security cms -D -i "$1/embedded.mobileprovision" 2>/dev/null > build/profile.plist
+  python3 - "$1" <<'PY'
+import plistlib, sys
+signed = plistlib.load(open("build/signed.plist", "rb")); allowed = plistlib.load(open("build/profile.plist", "rb"))["Entitlements"]
+def ok(v, a):
+    if isinstance(v, list): return isinstance(a, list) and all(any(ok(x, y) for y in a) for x in v)
+    if isinstance(v, str) and isinstance(a, str) and a.endswith("*"): return v.startswith(a[:-1])
+    return v == a or (isinstance(a, list) and v in a)
+shared = plistlib.load(open(sys.argv[1] + "/Info.plist", "rb")).get("BPShared", "")
+if shared not in signed.get("keychain-access-groups", []): sys.exit(f"{sys.argv[1]}: BPShared is {shared!r}, which it is not signed for: the app and its extensions would not find the hubs")
+bad = [k for k, v in signed.items() if k not in allowed or not ok(v, allowed[k])]
+if bad: sys.exit(f"{sys.argv[1]}: signed with what its profile does not hold: {', '.join(bad)}")
+print(f"{sys.argv[1].rsplit('/', 1)[-1]}: {len(signed)} entitlements, all in its profile")
+PY
+}
+
+# The App Store profile of the share extension, as "<name>": printed when ~/.bp-sign holds one that fits this app, and put where Xcode looks for it.
+share_profile() {
+  f=$HOME/.bp-sign/share.mobileprovision
+  [ -f "$f" ] || { echo "no $f: archived without Share to Backplane" >&2; return 1; }
+  plist=$(security cms -D -i "$f" 2>/dev/null) || { echo "$f cannot be read: archived without Share to Backplane" >&2; return 1; }
+  val() { printf '%s' "$plist" | plutil -extract "$1" raw -o - - 2>/dev/null; }
+  id=$(val 'Entitlements.application-identifier'); name=$(val Name); uuid=$(val UUID)
+  [ "$id" = "$TEAM_ID.$BUNDLE_ID.share" ] && [ -n "$name" ] && [ -n "$uuid" ] || { echo "$f is for $id, not $TEAM_ID.$BUNDLE_ID.share: archived without Share to Backplane" >&2; return 1; }
+  left=$(python3 -c 'import datetime,plistlib,sys; print(int((plistlib.loads(sys.stdin.buffer.read())["ExpirationDate"]-datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)).total_seconds()))' <<EOF
+$plist
+EOF
+) || left=0
+  [ "$left" -gt 0 ] || { echo "$f has expired: archived without Share to Backplane" >&2; return 1; }
+  d="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; mkdir -p "$d"; [ -f "$d/$uuid.mobileprovision" ] || cp "$f" "$d/$uuid.mobileprovision"
+  printf '%s' "$name"
+}
+
 case $MODE in
   sim|device|archive) ;;
   *) echo "usage: $0 [sim|device|archive]" >&2; exit 2 ;;
@@ -158,28 +206,47 @@ archive)
   # committed): sign by hand with the Distribution identity in the
   # backplane-signing keychain, which works over SSH; else let Xcode sign
   kc=$HOME/Library/Keychains/backplane-signing.keychain-db
+  share=""; share_export=""
   if [ -f "$HOME/.bp-sign/kcpass" ] && [ -f "$kc" ]; then
     security unlock-keychain -p "$(cat "$HOME/.bp-sign/kcpass")" "$kc"
     set -- CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Distribution" OTHER_CODE_SIGN_FLAGS="--keychain $kc" \
       'PROVISIONING_PROFILE_SPECIFIER=$(BP_PROFILE_$(TARGET_NAME))' \
       BP_PROFILE_Backplane="Backplane AppStore" BP_PROFILE_BackplaneIsland="Backplane Island AppStore"
+    if share=$(share_profile); then
+      set -- "$@" BP_SHARE=YES BP_PROFILE_BackplaneShare="$share"
+      share_export="<key>$BUNDLE_ID.share</key><string>$share</string>"
+      echo "Share to Backplane is embedded ($share)"
+    else share=""; fi
     style="<key>signingStyle</key><string>manual</string>
   <key>signingCertificate</key><string>Apple Distribution</string>
   <key>provisioningProfiles</key><dict>
     <key>$BUNDLE_ID</key><string>Backplane AppStore</string>
     <key>$BUNDLE_ID.island</key><string>Backplane Island AppStore</string>
+    $share_export
   </dict>"
   else
     set --
     style="<key>signingStyle</key><string>automatic</string>"
   fi
+  # CarPlay needs Apple's approval for this app; the day the profile holds it, the build is signed for it, and until then it is left out
+  car=${CARPLAY_ENTITLEMENT:-}
+  if [ -z "$car" ]; then
+    car=0
+    if profile "Backplane AppStore" | grep -q 'com.apple.developer.carplay-voice-based-conversation'; then car=1; fi
+  fi
+  if [ "$car" = 1 ]; then set -- "$@" BP_ENTITLEMENTS=BackplaneCarPlay.entitlements BP_CARPLAY=YES; echo "signed for CarPlay"; else echo "not signed for CarPlay (the profile does not hold it)"; fi
+  dest=upload; [ "${DRY_RUN:-0}" = 1 ] && dest=export
   rm -rf build/Backplane.xcarchive
   xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Release \
     -destination 'generic/platform=iOS' -archivePath build/Backplane.xcarchive -derivedDataPath build/dd-archive \
     COMPILER_INDEX_STORE_ENABLE=NO DEVELOPMENT_TEAM="$TEAM_ID" BASE_BUNDLE_ID="$BUNDLE_ID" MARKETING_VERSION="$ver" CURRENT_PROJECT_VERSION="$n" \
     SWIFT_ACTIVE_COMPILATION_CONDITIONS="$CONDS" \
     "$@" $auth archive
+  apps=build/Backplane.xcarchive/Products/Applications/Backplane.app
+  if [ -n "$share" ]; then [ -d "$apps/PlugIns/BackplaneShare.appex" ] || { echo "the share extension is missing from the archive" >&2; exit 1; }
+  elif [ -d "$apps/PlugIns/BackplaneShare.appex" ]; then echo "an unsigned share extension is in the archive" >&2; exit 1; fi
   for plist in \
+    ${share:+"$apps/PlugIns/BackplaneShare.appex/Info.plist"} \
     build/Backplane.xcarchive/Products/Applications/Backplane.app/Info.plist \
     build/Backplane.xcarchive/Products/Applications/Backplane.app/PlugIns/BackplaneIsland.appex/Info.plist
   do
@@ -194,7 +261,7 @@ archive)
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>method</key><string>app-store-connect</string>
-  <key>destination</key><string>upload</string>
+  <key>destination</key><string>$dest</string>
   <key>teamID</key><string>$TEAM_ID</string>
   $style
   <key>manageAppVersionAndBuildNumber</key><false/>
@@ -204,6 +271,14 @@ PLIST
   rm -rf build/export
   xcodebuild -exportArchive -archivePath build/Backplane.xcarchive -exportOptionsPlist build/export.plist \
     -exportPath build/export $auth
+  if [ "$dest" = export ]; then
+    rm -rf build/ipa && mkdir -p build/ipa && unzip -q build/export/Backplane.ipa -d build/ipa
+    signed_within_profile build/ipa/Payload/Backplane.app
+    signed_within_profile build/ipa/Payload/Backplane.app/PlugIns/BackplaneIsland.appex
+    [ -z "$share" ] || signed_within_profile build/ipa/Payload/Backplane.app/PlugIns/BackplaneShare.appex
+    echo "exported Backplane $ver ($n) to build/export; nothing was uploaded"
+    exit 0
+  fi
   echo "uploaded Backplane $ver ($n) to App Store Connect (TestFlight)"
   ;;
 *)

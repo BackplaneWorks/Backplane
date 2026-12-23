@@ -231,6 +231,7 @@ impl Bots {
         super::ubsync::start(&hub);
         agents.add_tools(Arc::new(super::tools::BotToolSet(b.clone()))); // the bots' own MCP tools join Backplane's in a bot's thread
         agents.add_tools(Arc::new(super::focus_tools::FocusTools(Arc::downgrade(&b)))); // Executive Focus tools (Uberbot only, opt-in)
+        agents.add_tools(Arc::new(crate::push::widgets::Tools(Arc::downgrade(&hub)))); // the person's phone widgets, in every thread
         agents.add_tools(Arc::new(super::mail::tools::MailTools(b.clone()))); // the mailroom's, listed by what the thread is
         agents.set_mailroom(Arc::new(super::mail::funnel::Room(Arc::downgrade(&b))));
         // the memory tree (bots/recall): every bot's thread runs with infinite context unless its Settings turn it off; the compactor writes the lines in the background

@@ -25,7 +25,10 @@ unverified, needs a real iOS build). `mobile/ios/build.sh` has three modes:
   Connect (TestFlight). `signing.env` also needs `ASC_KEY_ID`,
   `ASC_ISSUER_ID`, `ASC_KEY_PATH`; `BUILD_NUMBER` defaults to the date and
   minute. It signs by hand with the `backplane-signing` keychain and
-  `~/.bp-sign` when present, else lets Xcode sign.
+  `~/.bp-sign` when present, else lets Xcode sign. Before it exports, it reads
+  the entitlements out of the signed app and extension and stops if either
+  holds one its provisioning profile does not. `DRY_RUN=1` does all of this,
+  exports to `build/export` and uploads nothing.
 
 From a Linux checkout, with the Mac `hs-mac-mini` reachable through
 `build/gpui/mac-ssh`:
@@ -58,6 +61,55 @@ From a Linux checkout, with the Mac `hs-mac-mini` reachable through
 
 Other `scripts/ios-*.sh` helpers (run, pair, shots, measure) exist; none is
 described here.
+
+## Widgets, the Island and Siri: how they reach the hub
+
+The widget extension has no App Group: the App Store profiles do not hold one.
+The app leaves each paired hub's address in the Keychain group
+`<TEAM_ID>.<BUNDLE_ID>.shared` (`Shared/SurfaceVault.swift`), which both
+profiles already allow through `<TEAM_ID>.*`. A widget, a Live Activity button,
+a Control Center control and Siri each open one data/1 socket from their own
+process (`Shared/HubWire.swift`), so they show live data with exactly the
+Release entitlements. `BPShared` in both Info.plists names the group.
+
+- `Backplane.entitlements`: notifications, time-sensitive alerts, Keychain groups.
+- `BackplaneIsland.entitlements`: Keychain groups alone.
+- `BackplaneCarPlay.entitlements`: the first, with CarPlay's voice conversation key.
+
+- `Share.entitlements`: Keychain groups alone.
+
+## Share to Backplane
+
+`BackplaneShare` (bundle id `<BUNDLE_ID>.share`, `Share/`) needs its own App
+Store profile. `build.sh archive` looks for
+`~/.bp-sign/share.mobileprovision` each time:
+
+- It is there, fits `<TEAM_ID>.<BUNDLE_ID>.share` and has not expired: the
+  extension is signed with it, embedded and checked like the others.
+- It is not: the archive is made without the extension and says why. The app
+  looks for `PlugIns/BackplaneShare.appex` in itself and mentions sharing only
+  when it is there.
+
+The Simulator build always embeds it (`BP_SHARE` in the project). To turn it on:
+register the App ID `<BUNDLE_ID>.share`, make an App Store profile for it with
+the same distribution certificate, and save it under that name on the Mac.
+
+## CarPlay
+
+Apple grants CarPlay for each app, and the App Store profile does not hold it
+today. `build.sh archive` looks in the profile: without
+`com.apple.developer.carplay-voice-based-conversation` it signs
+`Backplane.entitlements`, sets `BPCarPlay` to `NO`, and Settings says the car is
+not available. The Simulator build always signs for it.
+
+To turn it on:
+
+1. The account holder asks at <https://developer.apple.com/contact/carplay/>
+   for the voice-based conversational app category.
+2. Once granted, add CarPlay to the App ID and make a new App Store profile
+   with the name `build.sh` uses.
+3. Put the profile on the Mac and run `DRY_RUN=1 mobile/ios/build.sh archive`. It
+   prints whether it signed for CarPlay; `CARPLAY_ENTITLEMENT=0` leaves it out.
 
 ## Test on a real iPhone
 

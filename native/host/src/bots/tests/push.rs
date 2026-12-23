@@ -317,3 +317,76 @@ async fn duplicate_alerts_and_same_ask_never_double_fire_or_double_count() {
     assert!(book.seen_ids.iter().any(|d| d.id == "alert-tw-done-same-key-1"), "persisted dedup window recorded id");
 }
 
+
+// ---- the surfaces outside the app: what a glance says, and how an alert is treated ----
+async fn glance(hub: &Arc<Hub>) -> Value { call(hub, "glance.get", json!({})).await["result"].clone() }
+async fn call(hub: &Arc<Hub>, m: &str, p: Value) -> Value {
+    let h = hub.rpc_for(m).unwrap_or_else(|| panic!("no {m}")); h.call(hub, &crate::api::Caller { gen: "test".into(), client: 0 }, &json!(1), m, &p).await.remove(0)
+}
+async fn asked(s: &S, id: &str, tool: &str, detail: &str) {
+    s.hub.commit(&json!({"$":"AskOpened","id":id,"thread":"tw","kind":"approval","tool":tool,"detail":detail,"options":"","at":now_s()})).await.unwrap();
+    push::alert(&s.hub, "tw", "ask", id, &format!("Needs you: {detail}"), id, now_s()).await;
+}
+#[tokio::test] async fn a_glance_says_what_waits_and_streamer_mode_hides_it_before_it_leaves_the_hub() {
+    let s = setup("glance").await; worker(&s.hub, "tw").await;
+    s.hub.commit(&json!({"$":"TurnChanged","thread":"tw","turn":"r1","state":"running","at":now_s()})).await.unwrap();
+    asked(&s, "a1", "Bash", "cargo test").await; asked(&s, "a2", "Bash", "rm -rf secret-plans").await;
+    let g = glance(&s.hub).await;
+    assert_eq!((g["pending"].as_u64(), g["streamer"].as_bool()), (Some(2), Some(false)), "{g}");
+    assert_eq!((g["asks"][0]["quick"].as_str(), g["asks"][0]["risk"].as_str()), (Some("Bash: cargo test"), Some("low")));
+    assert_eq!((g["asks"][1]["quick"].is_null(), g["asks"][1]["risk"].as_str(), g["asks"][1]["text"].as_str()), (true, Some("high"), Some("rm -rf secret-plans")), "a dangerous request is shown and never one tap");
+    assert_eq!(g["threads"][0]["state"], "needs"); assert_eq!(g["bub"]["thread"], json!(s.chat));
+    set(&s.hub, "privacy.streamer", "on").await;
+    let t = glance(&s.hub).await.to_string();
+    for hidden in ["Worker", "cargo test", "secret-plans"] { assert!(!t.contains(hidden), "{hidden} in {t}") }
+    assert!(t.contains("\"a1\""), "the request is still counted and opens in the app");
+}
+#[tokio::test] async fn a_focus_that_hides_names_redacts_that_phone_and_no_other() {
+    let s = setup("focus").await; device(&s.hub, "tok2").await;
+    s.hub.commit(&crate::net::devices::prefs(&json!({"token":"tok2","private":true}), now_s()).unwrap()).await.unwrap();
+    let r = notify(&s, "needs_you", "Approve the merger deck?", now_s()).await; assert!(r.0, "{r:?}");
+    s.fake.wait(2).await;
+    let by = |t: &str| s.fake.sent.lock().unwrap().iter().find(|x| x.0 == t && x.1.push_type == "alert").map(|x| x.1.payload.clone()).unwrap();
+    assert_eq!(by("tok1")["aps"]["alert"]["body"], "Approve the merger deck?");
+    assert_eq!((by("tok2")["aps"]["alert"]["body"].as_str(), by("tok2").to_string().contains("merger")), (Some("•••"), false));
+    assert!(by("tok1")["aps"]["filter-criteria"].as_str().unwrap().starts_with("needs project=") && by("tok1")["aps"]["filter-criteria"].as_str().unwrap().ends_with(" named"));
+    assert!(by("tok2")["aps"]["filter-criteria"].as_str().unwrap().ends_with(" hidden"));
+    // a phone registering again in the same Focus stays hidden; the Focus ending shows names again, and neither touches its mute
+    device(&s.hub, "tok2").await; assert!(s.bots.world().await.devices["tok2"].private);
+    s.hub.commit(&crate::net::devices::prefs(&json!({"token":"tok2","mute":true}), now_s()).unwrap()).await.unwrap(); assert!(s.bots.world().await.devices["tok2"].private);
+    s.hub.commit(&crate::net::devices::prefs(&json!({"token":"tok2","private":false}), now_s()).unwrap()).await.unwrap();
+    { let w = s.bots.world().await; assert_eq!((w.devices["tok2"].private, w.devices["tok2"].mute), (false, true)); } // let go before the glance asks for it
+    assert_eq!((call(&s.hub, "glance.get", json!({"private":true})).await["result"]["streamer"].clone(), glance(&s.hub).await["streamer"].clone()), (json!(true), json!(false)));
+}
+#[tokio::test] async fn an_alert_offers_allow_only_when_it_is_safe_and_news_of_a_thread_replaces_its_older_news() {
+    let s = setup("treat").await; worker(&s.hub, "tw").await; set(&s.hub, push::DESK_TIMEOUT, "0").await; set(&s.hub, push::CAT_TURNS, "on").await;
+    asked(&s, "a1", "Bash", "cargo test").await; let a = s.fake.wait(1).await;
+    assert_eq!((a[0]["aps"]["category"].as_str(), a[0]["aps"]["interruption-level"].as_str(), a[0]["quick"].as_str()), (Some("APPROVAL_ASK"), Some("time-sensitive"), Some("Bash: cargo test")));
+    asked(&s, "a2", "Bash", "git push --force").await; let a = s.fake.wait(2).await;
+    assert_eq!((a[1]["aps"]["category"].as_str(), a[1]["risk"].as_str(), a[1]["quick"].is_null()), (Some("APPROVAL_REVIEW"), Some("high"), true));
+    push::alert(&s.hub, "tw", "done", "k1", "First", "", now_s()).await; s.fake.wait(3).await;
+    push::alert(&s.hub, "tw", "done", "k2", "Second", "", now_s()).await; let a = s.fake.wait(4).await;
+    assert_eq!((a[3]["aps"]["category"].as_str(), a[3]["aps"]["interruption-level"].as_str()), (Some("THREAD_DONE"), Some("active")));
+    assert_eq!(a[2]["key"], a[3]["key"], "the second takes the first's place on the phone"); assert_eq!(a[2]["aps"]["badge"], a[3]["aps"]["badge"], "and is not counted twice");
+    // answered on one device: the others are told which request went
+    s.hub.commit(&json!({"$":"AskClosed","id":"a1","answer":"accept","at":now_s()})).await.unwrap(); settle(&s).await;
+    assert!(s.fake.clears().iter().any(|c| c["dismiss_ask"] == "a1" && c["aps"]["badge"].is_u64()), "{:?}", s.fake.clears());
+    // muted: its news stays quiet, its requests do not
+    let r = call(&s.hub, "push.mute", json!({"thread":"tw","seconds":3600})).await; assert_eq!(r["ok"], true, "{r}");
+    push::alert(&s.hub, "tw", "done", "k3", "Third", "", now_s()).await; settle(&s).await; assert_eq!(s.fake.alerts().len(), 4);
+    asked(&s, "a3", "Read", "x.rs").await; assert_eq!(s.fake.wait(5).await.len(), 5);
+    call(&s.hub, "push.mute", json!({"thread":"tw","seconds":0})).await; assert!(push::mutes(s.hub.setting(push::MUTES).await.as_deref(), now_s()).is_empty());
+}
+#[tokio::test] async fn an_agent_makes_a_widget_the_phone_hears_of_it_and_a_tap_comes_back() {
+    use crate::agents::mcp::ToolSet;
+    let s = setup("widgets").await; worker(&s.hub, "tw").await; let t = push::widgets::Tools(Arc::downgrade(&s.hub));
+    let bad = t.call("tw", "widget_set", &json!({"title":"Tests","blueprint":{"body":{"type":"chart"}}})).await; assert!(!bad.0 && bad.1.to_string().contains("no block"), "{bad:?}");
+    let r = t.call("tw", "widget_set", &json!({"title":"Tests","data":{"pass":3,"todo":[{"text":"ship","done":false}]},"blueprint":{"body":{"type":"vstack","children":[{"type":"metric","value":"{{pass}}"},{"type":"checklist","key":"todo"}]}}})).await;
+    assert!(r.0, "{r:?}"); assert_eq!(r.1["id"], "tests"); settle(&s).await;
+    assert!(s.fake.clears().iter().any(|c| c["widgets"] == json!(["tests"])), "a silent push names it");
+    assert!(t.call("tw", "widget_set", &json!({"id":"tests","data":{"pass":4}})).await.0, "data alone");
+    let w = call(&s.hub, "widgets.get", json!({"id":"tests"})).await["result"].clone(); assert_eq!((w["widget"]["data"]["pass"].as_u64(), w["widget"]["by"].as_str()), (Some(4), Some("tw"))); assert!(w["glance"]["threads"].is_array());
+    let r = call(&s.hub, "widgets.act", json!({"id":"tests","do":"check","key":"todo","index":0,"text":"ship"})).await; assert_eq!(r["result"]["widget"]["data"]["todo"][0]["done"], true, "{r}");
+    set(&s.hub, "privacy.streamer", "on").await; let l = call(&s.hub, "widgets.list", json!({})).await.to_string(); assert!(!l.contains("Tests") && l.contains("private"), "{l}");
+    assert!(t.call("tw", "widget_delete", &json!({"id":"tests"})).await.0); assert_eq!(call(&s.hub, "widgets.get", json!({"id":"tests"})).await["ok"], false);
+}

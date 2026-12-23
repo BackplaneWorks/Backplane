@@ -57,8 +57,18 @@ pub fn registered(p: &Value, now: u64) -> Option<Value> {
 /// device.drop's event.
 pub fn dropped(p: &Value, now: u64) -> Value { json!({"$":"DeviceDropped","token":get(p,"token",""),"at":now}) }
 
-/// device.prefs' event: this phone's mute, by its token.
-pub fn prefs(p: &Value, now: u64) -> Option<Value> { (safe(get(p, "token", "")) || safe_endpoint(get(p,"token",""))).then(|| json!({"$":"DevicePrefs","token":get(p,"token",""),"mute":p["mute"] == true,"at":now})) }
+/// device.prefs' event: this phone's mute, by its token, and whether a Focus on it hides names (`private`, by its token and its installation). Only what is given changes;
+/// neither given is the older apps' "not muted".
+pub fn prefs(p: &Value, now: u64) -> Option<Value> {
+    let (token, installation) = (get(p, "token", ""), get(p, "installation", ""));
+    let private = p["private"].as_bool();
+    if !(safe(token) || safe_endpoint(token) || (private.is_some() && safe(installation))) { return None }
+    let mut ev = json!({"$":"DevicePrefs","token":token,"at":now});
+    if safe(installation) { ev["installation"] = json!(installation); }
+    if let Some(on) = private { ev["private"] = json!(on); }
+    if private.is_none() || p["mute"].is_boolean() { ev["mute"] = json!(p["mute"] == true); }
+    Some(ev)
+}
 
 pub struct Devices;
 impl RpcHandler for Devices {
@@ -77,6 +87,13 @@ impl RpcHandler for Devices {
 mod tests {
     use super::*;
     fn good() -> Value { json!({"token":"ab12:CD-3_4.5","platform":"ios","kind":"alert","bundle":"dev.backplane.works","env":"sandbox","thread":"t1"}) }
+    #[test] fn prefs_change_only_what_is_given() {
+        assert_eq!(prefs(&json!({"token":"a","mute":true}), 1), Some(json!({"$":"DevicePrefs","token":"a","mute":true,"at":1})));
+        assert_eq!(prefs(&json!({"token":"a"}), 1).unwrap()["mute"], false);
+        assert_eq!(prefs(&json!({"token":"a","private":true}), 1), Some(json!({"$":"DevicePrefs","token":"a","private":true,"at":1})), "a Focus leaves the mute alone");
+        assert_eq!(prefs(&json!({"installation":"i-1","private":false}), 1), Some(json!({"$":"DevicePrefs","token":"","installation":"i-1","private":false,"at":1})));
+        assert_eq!((prefs(&json!({"private":true}), 1), prefs(&json!({"installation":"i-1","mute":true}), 1)), (None, None));
+    }
     #[test] fn device_register_checks_every_field() {
         assert!(ok(&good()));
         let mut p = good(); p["env"] = json!("staging"); assert!(!ok(&p));

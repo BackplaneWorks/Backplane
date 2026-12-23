@@ -9,12 +9,50 @@ Outbox.swift | Edit | the outbox rows take the hub's queue row shape (English, l
 Outbox.swift | Remove | the same: a queue row button in the hub's words, translated where the strip draws it
 EnterpriseViews.swift | bpe_u_… | the shape of an account token, its fixed prefix
 PlotView.swift | dist=%.0f pan=%.0f,%.0f f=%.3f,%.3f,%.3f liftJump=%.3f | DEBUG-only 3D camera metrics read by gesture tests in a fixed format
-DataClient.swift | Sensor board · Rev C | Simulator-only example of a user-supplied thread title for the ActivityKit test
-DataClient.swift | USB-C power delivery · Rev F / controller validation | Simulator-only example of a user-supplied thread title for the ActivityKit test
-DataClient.swift | Bootloader recovery tests | Simulator-only example of a user-supplied thread title for the ActivityKit test
-DataClient.swift | Battery charger | Simulator-only example of a user-supplied thread title for the ActivityKit test
 IslandAttributes.swift | Hub | Static AppIntents parameter metadata requires a LocalizedStringResource
 IslandAttributes.swift | Thread | Static AppIntents parameter metadata requires a LocalizedStringResource
 IslandAttributes.swift | Request | Static AppIntents parameter metadata requires a LocalizedStringResource
 IslandAttributes.swift | Details | Static AppIntents parameter metadata requires a LocalizedStringResource
 IslandAttributes.swift | Allow | Static AppIntents parameter metadata requires a LocalizedStringResource
+BlueprintView.swift | Hub | Static AppIntents metadata requires a LocalizedStringResource
+BlueprintView.swift | Thread | Static AppIntents metadata requires a LocalizedStringResource
+BlueprintView.swift | Widget | Static AppIntents metadata requires a LocalizedStringResource
+BlueprintView.swift | check | a property name of a widget block (its value is the person's own text), not a word on screen
+BlueprintView.swift | delta | a property name of a widget block (its value is the person's own text), not a word on screen
+BlueprintView.swift | label | a property name of a widget block (its value is the person's own text), not a word on screen
+BlueprintView.swift | text | a property name of a widget block (its value is the person's own text), not a word on screen
+BlueprintView.swift | unit | a property name of a widget block (its value is the person's own text), not a word on screen
+BlueprintView.swift | value | a property name of a widget block (its value is the person's own text), not a word on screen
+PersonalWidget.swift | Backplane | the product name
+PersonalWidget.swift | Widget | Static AppIntents metadata requires a LocalizedStringResource
+SiriIntents.swift | Backplane | the product name
+SiriIntents.swift | Bot | Static AppIntents metadata requires a LocalizedStringResource
+SiriIntents.swift | Message | Static AppIntents metadata requires a LocalizedStringResource
+SiriIntents.swift | Request | Static AppIntents metadata requires a LocalizedStringResource
+SiriIntents.swift | Thread | Static AppIntents metadata requires a LocalizedStringResource
+SiriIntents.swift | What it shows | Static AppIntents metadata requires a LocalizedStringResource
+SiriIntents.swift | Widget | Static AppIntents metadata requires a LocalizedStringResource
+SurfaceIntents.swift | Action | Static AppIntents metadata requires a LocalizedStringResource
+SurfaceIntents.swift | Allow | Static AppIntents metadata requires a LocalizedStringResource
+SurfaceIntents.swift | Details | Static AppIntents metadata requires a LocalizedStringResource
+SurfaceIntents.swift | Hub | Static AppIntents metadata requires a LocalizedStringResource
+SurfaceIntents.swift | Link | Static AppIntents metadata requires a LocalizedStringResource
+SurfaceIntents.swift | Request | Static AppIntents metadata requires a LocalizedStringResource
+SurfaceIntents.swift | Thread | Static AppIntents metadata requires a LocalizedStringResource
+SurfaceIntents.swift | Widget | Static AppIntents metadata requires a LocalizedStringResource
+SurfaceSamples.swift | Bootloader recovery | an example title in the widget gallery, as a person would have typed it
+SurfaceSamples.swift | Build health | an example title in the widget gallery, as a person would have typed it
+SurfaceSamples.swift | Enclosure | an example title in the widget gallery, as a person would have typed it
+SurfaceSamples.swift | Firmware | an example title in the widget gallery, as a person would have typed it
+SurfaceSamples.swift | USB-C power board | an example title in the widget gallery, as a person would have typed it
+SurfaceSamples.swift | Watch | an example title in the widget gallery, as a person would have typed it
+SurfaceSamples.swift | Battery charger sourcing | an example title in the widget gallery, as a person would have typed it
+SurfaceSamples.swift | Waterproof button gasket | an example title in the widget gallery, as a person would have typed it
+SurfaceSamples.swift | OTA update signing | an example title in the widget gallery, as a person would have typed it
+SurfaceViews.swift | Backplane | the product name
+FocusIntent.swift | Only what needs you | a parameter's name in Settings, which App Intents reads from the code when the app is built
+FocusIntent.swift | Priority projects | a parameter's name in Settings, which App Intents reads from the code when the app is built
+FocusIntent.swift | Voice first | a parameter's name in Settings, which App Intents reads from the code when the app is built
+FocusIntent.swift | Streamer Mode | a parameter's name in Settings, which App Intents reads from the code when the app is built
+FocusIntent.swift | Backplane | the product name
+ShareJob.swift | Bub | the assistant's own name

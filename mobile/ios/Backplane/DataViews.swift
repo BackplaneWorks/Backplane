@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
+import WidgetKit
 
 // The phone app's screens for data/1 (docs/PHONE-DATA.md): native SwiftUI over typed values from DataClient, drawn as the desktop draws them (DataStyle.swift):
 // one list of projects and threads, one thread with its runs folded and the composer under it, this phone's settings. The same screens as the Android app's DataViews.kt.
@@ -109,6 +110,19 @@ struct DataRoot: View {
             if let t = ProcessInfo.processInfo.environment["BACKPLANE_SELECT"], !t.isEmpty { if t.hasPrefix("@") { path.append(DPage(name: String(t.dropFirst()))) } else if t.hasPrefix("viewer:") { let id = String(t.dropFirst(7)); path.append(id); path.append(DViewerRoute(id: id)) } else { path.append(t) } }
             // a link as if opened from outside, through the same route as onOpenURL: a simulator cannot answer iOS's own "Open in …?" before it
             if let s = ProcessInfo.processInfo.environment["BACKPLANE_OPEN_URL"], let u = URL(string: s) { try? await Task.sleep(for: .seconds(1)); route(u) }
+            // a Focus starting ("hide,urgent,voice,project=<title>") or ending ("off"), through the intent iOS itself runs: a simulator's Settings has no Focus page
+            if let f = ProcessInfo.processInfo.environment["BACKPLANE_FOCUS"] {
+                try? await Task.sleep(for: .seconds(2))
+                let on = f.split(separator: ",").map(String.init), i = BackplaneFocusFilterIntent()
+                i.streamerMode = on.contains("hide"); i.urgentOnly = on.contains("urgent"); i.voiceFirst = on.contains("voice")
+                i.projects = (try? await ProjectQuery().suggestedEntities())?.filter { on.contains("project=" + $0.title) }
+                _ = try? await i.perform()
+            }
+            // what widgets remember of each computer, made N seconds older, to see their age shown while no computer answers
+            if let s = ProcessInfo.processInfo.environment["BACKPLANE_GLANCE_AGE"].flatMap(Int.init) {
+                for h in SurfaceVault.share.hubs { if var g = SurfaceVault.remembered(h.key) { g.at = Int(Date.now.timeIntervalSince1970) - s; SurfaceVault.remember(h.key, g) } }
+                WidgetCenter.shared.reloadAllTimelines()
+            }
             // the Enterprise account without hands (scripts/mobile/ios-enterprise-journey.sh): "<server> <token> [sheet|connect]" signs in with the token,
             // loads the Cloud Hubs, then opens the account's sheet or connects to the first hub that is online (waking a stopped one first)
             if let e = ProcessInfo.processInfo.environment["BACKPLANE_ENTERPRISE"] { await enterpriseJourney(e.split(separator: " ").map(String.init)) }
@@ -139,6 +153,7 @@ struct DataRoot: View {
         .overlay(alignment: .bottom) { if !client.streamer { DDownloadStrip() } }
         .safeAreaInset(edge: .top, spacing: 0) { if !client.streamer { DLinkNote(client: client) } }
         .onOpenURL { route($0) }
+        .modifier(SurfaceRoot(client: client, path: $path, route: route))
         // the telemetry notice's Settings link: Settings over what is open
         .onChange(of: client.openSettings) { _, v in if v { path.append(DPage(name: "settings")); client.openSettings = false } }
         .onChange(of: client.openAccounts, initial: true) { _, v in if v { path.append(DPage(name: "settings")); path.append(DPage(name: "accounts")); client.openAccounts = false } }
@@ -251,6 +266,7 @@ struct DataRoot: View {
     private func route(_ url: URL) {
         if url.isFileURL { take(url); return }
         guard url.scheme == "backplane" || url.scheme == AppIdentity.scheme else { return }
+        if let r = SurfaceRoute(url) { SurfaceCenter.shared.wanted = r; return }
         // (a thread link from outside: the hub says which thread it is, so `desktop~t9` and a link id both open the one on that machine)
         if url.host == "island" {
             let fields = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
@@ -432,6 +448,7 @@ struct DataThreadsView: View {
             } else if !client.hasCachedSidebar && client.conn != .offline {
                 DLoading(text: Tr.t(client.conn == .online ? "Loading…" : "Connecting to the hub…"))
             } else if sectioned { tabs } else { list }
+            if !searching { QuickBar() }
         }
         .background(BackplaneDesign.background)
         .onAppear { client.markFirstPaint("sidebar") }
@@ -515,7 +532,7 @@ struct DataThreadsView: View {
             else if !r.file.isEmpty { DataViewerView(client: client, thread: DThread.stub(id: r.id, title: (r.file as NSString).lastPathComponent), openFile: r.file, line: r.line) }
             else { DLoading(text: Tr.t(client.conn == .online ? "Loading the thread…" : "Connecting to the hub…")) } // never a blank page while the thread list comes
         }
-        .navigationDestination(for: DPage.self) { p in if p.name == "settings" { DataSettingsView(client: client) } else if p.name == "focus" { DataFocusView(client: client) } else if let dest = DSettingsDestination.parse(p.name) { DataSettingsPageView(client: client, section: dest.section, highlightRow: dest.highlightRow) } else if p.name == "hub" { DataHubView(client: client) } else if p.name == "accounts" { DataAccountsView(client: client) } else if p.name == "mcp" { DataMcpView(client: client) } else { DataImprovementsView(client: client) } }
+        .navigationDestination(for: DPage.self) { p in if p.name == "settings" { DataSettingsView(client: client) } else if p.name == "surfaces" { SurfaceSettingsPage(client: client) } else if p.name == "widgets" { WidgetStudio(client: client) } else if p.name == "focus" { DataFocusView(client: client) } else if let dest = DSettingsDestination.parse(p.name) { DataSettingsPageView(client: client, section: dest.section, highlightRow: dest.highlightRow) } else if p.name == "hub" { DataHubView(client: client) } else if p.name == "accounts" { DataAccountsView(client: client) } else if p.name == "mcp" { DataMcpView(client: client) } else { DataImprovementsView(client: client) } }
         .navigationDestination(for: DAccountRoute.self) { DataAccountView(client: client, route: $0) }
         .navigationDestination(for: DTermsRoute.self) { DataTermsView(client: client, project: $0.project) }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting))
@@ -2101,6 +2118,7 @@ struct DataThreadView: View {
             }
             let queued = client.queueRows(id)
             if !queued.isEmpty || client.queueError[id] != nil { DataQueueStrip(client: client, thread: id, rows: queued) }
+            QuickBar(thread: id, running: thread?.state == "working")
             composer
                 .fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(1)
