@@ -57,7 +57,12 @@ final class SurfaceCenter {
         Task { await readFocus() }
         IslandDecision.answer = { hub, p in await SurfaceCenter.shared.fromIsland(hub, p) }
         IslandStop.stop = { hub, thread in await SurfaceCenter.shared.stopFromIsland(hub, thread) }
-        IslandStop.ask = { hub, thread in await SurfaceCenter.shared.show(hub) { $0.asking = thread; $0.problem = nil; $0.sent = nil } }
+        IslandStop.ask = { hub, thread in
+            await SurfaceCenter.shared.show(hub) { $0.asking = thread; $0.problem = nil; $0.sent = nil }
+            guard let thread else { return }
+            // a question nobody answers goes away; iOS gives the app about this long after a press
+            Task { try? await Task.sleep(for: .seconds(15)); await SurfaceCenter.shared.show(hub) { if $0.asking == thread { $0.asking = nil } } }
+        }
         VoiceEnd.end = { SurfaceCenter.shared.voice.stop() }
         SurfaceRouter.take = { r in SurfaceCenter.shared.wanted = r }
         AlertActions.register()
@@ -335,8 +340,8 @@ enum IslandPreview {
         let started = now() - 274
         let lines: [IslandAttributes.Line] = [
             .init(thread: "p1", title: Tr.k("surface.preview.first"), doing: "Running tests", project: "Studio", bot: "Bub", startedAt: started),
-            .init(thread: "p2", title: Tr.k("surface.preview.second"), doing: "Edit", project: "Studio", startedAt: started + 90),
-            .init(thread: "p3", title: Tr.k("surface.preview.third"), doing: "Searching", project: "Studio", startedAt: started + 200)]
+            .init(thread: "p2", title: Tr.k("surface.preview.second"), doing: "Editing files", project: "Studio", startedAt: started + 90),
+            .init(thread: "p3", title: Tr.k("surface.preview.third"), doing: "Searching the web", project: "Studio", startedAt: started + 200)]
         var s = IslandAttributes.ContentState(running: 3, startedAt: started, approvalId: "", pending: 0, headline: "Working", lines: lines)
         switch kind {
         case "needs", "risky":
