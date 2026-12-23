@@ -57,6 +57,7 @@ final class SurfaceCenter {
         Task { await readFocus() }
         IslandDecision.answer = { hub, p in await SurfaceCenter.shared.fromIsland(hub, p) }
         IslandStop.stop = { hub, thread in await SurfaceCenter.shared.stopFromIsland(hub, thread) }
+        IslandStop.ask = { hub, thread in await SurfaceCenter.shared.show(hub) { $0.asking = thread; $0.problem = nil; $0.sent = nil } }
         VoiceEnd.end = { SurfaceCenter.shared.voice.stop() }
         SurfaceRouter.take = { r in SurfaceCenter.shared.wanted = r }
         AlertActions.register()
@@ -172,7 +173,7 @@ final class SurfaceCenter {
 
     // MARK: the menu on the app's icon
     func shortcuts() {
-        let hidden = focus.hide || client.streamer || !client.streamerHubs.isEmpty
+        let hidden = hides
         var last = d.data(forKey: "surface.project").flatMap { try? JSONDecoder().decode(LastProject.self, from: $0) }
         // under Streamer Mode the hub's names are not names: the project is kept, its title is not
         if let l = HomeActions.last(whole), !whole.streamer { last = l; d.set(try? JSONEncoder().encode(l), forKey: "surface.project") }
@@ -200,6 +201,8 @@ final class SurfaceCenter {
         guard !allow || a.ask.oneTap else { return false }
         return await answer(a.hub, thread: a.ask.thread, ask: a.ask.id, allow ? "accept" : "decline", quick: a.ask.quick)
     }
+    /// Names and answers are not shown or said: Streamer Mode on any hub, or this phone's Focus.
+    var hides: Bool { overview.streamer || focus.hide || client.streamer || !client.streamerHubs.isEmpty }
     @discardableResult func stop(_ hub: String, thread: String) async -> Bool {
         guard sending[thread] == nil else { return false }
         sending[thread] = "stop"; problem[thread] = nil
@@ -240,7 +243,7 @@ final class SurfaceCenter {
         return ok
     }
     private func stopFromIsland(_ hub: String, _ thread: String) async -> Bool {
-        await show(hub) { $0.sending = "stop"; $0.problem = nil }
+        await show(hub) { $0.sending = "stop"; $0.problem = nil; $0.asking = nil }
         if hub == IslandPreview.hub { await IslandPreview.end(); return true }
         let ok = await stop(hub, thread: thread), why = problem[thread] ?? Tr.k("surface.offline")
         await show(hub) { $0.sending = nil; if ok { $0.sent = Tr.k("surface.stopped") } else { $0.problem = why } }

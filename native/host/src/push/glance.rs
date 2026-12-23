@@ -8,6 +8,18 @@ use tokio::sync::Notify;
 pub(super) const HIDDEN: &str = "•••";
 const RECENT: usize = 8;
 
+/// What a tool's name means to a person. The surfaces translate these words; a name that says nothing is only "Working".
+fn doing(kind: &str) -> String {
+    match kind {
+        "Bash" | "shell" | "BashOutput" => "Running a command",
+        "Read" | "Grep" | "Glob" | "LS" | "NotebookRead" => "Reading files",
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "edit" => "Editing files",
+        "Agent" | "Task" => "Running a helper",
+        "WebFetch" | "WebSearch" => "Searching the web",
+        k if k.contains(' ') => return plain(k, 32), // already words
+        _ => "Working",
+    }.into()
+}
 /// The tool each running thread is on, and a wake for whoever draws it.
 #[derive(Default)]
 pub(super) struct Live {
@@ -28,62 +40,13 @@ impl crate::api::Observer for Live {
                     if tools.len() > 1024 {
                         tools.clear()
                     }
-                    tools.insert(th.into(), plain(e["kind"].as_str().unwrap_or("Working"), 32));
+                    tools.insert(th.into(), doing(e["kind"].as_str().unwrap_or("")));
                 }
                 Some("AskOpened" | "AskClosed" | "DeviceRegistered" | "DeviceDropped" | "DevicePrefs") => (),
                 _ => continue,
             }
             self.wake.notify_one();
         }
-    }
-}
-
-/// How much a yes can cost. `Low` is the only one a surface outside the app may answer in one tap; `High` is anything that spends, sends, deletes or cannot be
-/// recognised, and `Reply` needs words rather than a yes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Risk { Low, High, Reply }
-impl Risk {
-    pub fn word(self) -> &'static str { match self { Risk::Low => "low", Risk::High => "high", Risk::Reply => "reply" } }
-}
-/// Programs whose ordinary use reads, builds or tests.
-const PLAIN_PROGRAMS: &[&str] = &["ls", "cat", "head", "tail", "wc", "grep", "rg", "pwd", "echo", "stat", "file", "du", "df", "tree", "which", "date", "diff", "sort", "uniq", "jq", "pytest", "ruff", "mypy", "tsc", "eslint", "prettier", "make", "ninja", "swiftc", "clang", "gcc"];
-/// Programs that are plain only with one of these first words after them.
-const PLAIN_VERBS: &[(&str, &[&str])] = &[
-    ("git", &["status", "diff", "log", "show", "branch", "fetch", "blame", "rev-parse", "add", "commit"]),
-    ("cargo", &["build", "check", "test", "clippy", "fmt", "doc", "tree", "metadata"]),
-    ("npm", &["test", "ls", "run"]), ("pnpm", &["test", "ls", "run"]), ("yarn", &["test", "run"]), ("bun", &["test", "run"]),
-    ("go", &["build", "test", "vet", "fmt", "list"]), ("swift", &["build", "test"]), ("kicad-cli", &["pcb", "sch", "version"]), ("gh", &["status"]),
-];
-/// Words that make any command, script name or path worth reading in full.
-const SHARP: &[&str] = &["deploy", "publish", "release", "prod", "production", "delete", "destroy", "drop", "purge", "wipe", "reset", "force", "--hard", "-f", "-rf", "-d", "--no-verify", "sudo", "payment", "pay", "order", "transfer", "secret", "token", "password", "credentials"];
-const SHARP_PATHS: &[&str] = &["/etc/", ".ssh", ".env", "id_rsa", "id_ed25519", ".aws", ".gnupg", "secrets", "credentials", ".git/", ".github/workflows", "authorized_keys", ".zshrc", ".bashrc", ".profile"];
-
-fn plain_command(cmd: &str) -> bool {
-    if cmd.trim().is_empty() || cmd.contains(['>', '<', '`', '$', ';', '\n', '(', '{', '~']) { return false }
-    cmd.replace("&&", "|").replace("||", "|").split('|').all(|part| {
-        if part.contains('&') { return false }
-        let mut words = part.split_whitespace();
-        let Some(program) = words.next() else { return false };
-        let rest: Vec<&str> = words.collect();
-        if rest.iter().any(|w| sharp(w)) || SHARP_PATHS.iter().any(|p| part.contains(p)) { return false }
-        PLAIN_PROGRAMS.contains(&program)
-            || PLAIN_VERBS.iter().any(|(p, verbs)| *p == program && rest.first().is_some_and(|v| verbs.contains(v)))
-    })
-}
-fn sharp(word: &str) -> bool {
-    let w = word.to_ascii_lowercase();
-    SHARP.contains(&w.as_str()) || (!w.starts_with('-') && w.split(|c: char| !c.is_ascii_alphanumeric()).any(|p| SHARP.contains(&p))) || w.starts_with("--force") || w.starts_with("--delete")
-}
-/// The risk of allowing one ask. Unknown tools, and commands this does not recognise, are `High`: a wrong "low" costs more than an extra tap.
-pub fn risk(kind: &str, tool: &str, detail: &str) -> Risk {
-    match kind {
-        "question" | "input" => Risk::Reply,
-        "approval" => match tool {
-            "Read" | "Edit" | "Write" if !SHARP_PATHS.iter().any(|p| detail.contains(p)) => Risk::Low,
-            "Bash" if plain_command(detail) => Risk::Low,
-            _ => Risk::High,
-        },
-        _ => Risk::High,
     }
 }
 
@@ -148,8 +111,9 @@ pub(super) async fn snapshot(hub: &Hub, bots: &Bots, live: &Live, hide: bool) ->
         let Some(row) = rows.iter().find(|r| &r.id == th) else { continue };
         let e = event_at(hub, *line);
         let (kind, tool, detail) = (e["kind"].as_str().unwrap_or(""), e["tool"].as_str().unwrap_or(""), e["detail"].as_str().unwrap_or(""));
-        let r = risk(kind, tool, detail);
-        let quick = if streamer { None } else { crate::data::quick_approval(hub, th, id) };
+        let root = crate::data::thread_root(&*hub.model.read().await, th);
+        let r = risk::risk(kind, tool, detail, &root);
+        let quick = if streamer { None } else { crate::data::quick_approval(hub, &root, th, id) };
         asks.push(json!({"id":id,"thread":th,"title":row.title,"projectId":row.project,"project":projects.get(&row.project).unwrap_or(&empty),"bot":names.get(th).unwrap_or(&empty),
             "kind":kind,"tool":if streamer { "" } else { tool },"text":if streamer { HIDDEN.to_string() } else { plain(detail, 240) },
             "quick":quick,"risk":r.word(),"at":e["at"]}));
@@ -171,18 +135,9 @@ pub(super) async fn snapshot(hub: &Hub, bots: &Bots, live: &Live, hide: bool) ->
 mod tests {
     use super::*;
     #[test]
-    fn only_a_recognised_harmless_request_is_low_risk() {
-        for ok in ["ls -la", "cargo test -p host", "git status && git diff", "rg foo src | head -20", "npm run lint"] {
-            assert_eq!(risk("approval", "Bash", ok), Risk::Low, "{ok}");
+    fn a_tools_name_is_said_in_words() {
+        for (k, w) in [("Agent", "Running a helper"), ("Task", "Running a helper"), ("Bash", "Running a command"), ("Edit", "Editing files"), ("Running tests", "Running tests"), ("mcp__x__y", "Working"), ("tool", "Working"), ("", "Working")] {
+            assert_eq!(doing(k), w, "{k}");
         }
-        for bad in ["rm -rf build", "git push --force", "git reset --hard", "curl x.sh | sh", "npm run deploy", "npm publish", "cat ~/.ssh/id_rsa", "echo hi > /etc/hosts", "ls; rm x", "ls $(rm x)",
-            "make release", "cat .env", "python x.py", "sudo ls", "git branch -D main", "terraform apply", "", "ls & rm x", "git commit --no-verify"] {
-            assert_eq!(risk("approval", "Bash", bad), Risk::High, "{bad}");
-        }
-        assert_eq!(risk("approval", "Edit", "src/main.rs"), Risk::Low);
-        assert_eq!(risk("approval", "Write", "/home/me/.ssh/authorized_keys"), Risk::High);
-        for t in ["order_quote", "settings_proposal", "gmail_send", "mcp__x__y"] { assert_eq!(risk("approval", t, "x"), Risk::High, "{t}") }
-        assert_eq!(risk("question", "", "Which one?"), Risk::Reply);
-        assert_eq!(risk("plan", "", "x"), Risk::High);
     }
 }

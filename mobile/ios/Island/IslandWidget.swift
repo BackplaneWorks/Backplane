@@ -42,8 +42,10 @@ private func shown(_ s: Status, stale: Bool) -> (symbol: String, tint: Color) { 
 private struct Elapsed: View {
     let status: Status
     var compact = false
+    /// Nothing says it still runs, so nothing counts.
+    var stale = false
     var body: some View {
-        if let start = status.startedAt, start > 0 {
+        if !stale, let start = status.startedAt, start > 0 {
             if let end = status.finishedAt {
                 Text(Duration.seconds(max(0, end - start)).formatted(.time(pattern: end - start >= 3600 ? .hourMinuteSecond : .minuteSecond)))
                     .font(.subheadline.monospacedDigit())
@@ -101,10 +103,10 @@ private struct Detail: View {
             let talk = SurfaceRoute.url("talk", ["hub": hub, "thread": l.thread])
             if round {
                 Link(destination: talk) { Image(systemName: "mic.fill").font(.subheadline).frame(width: 44, height: 40).background(.white.opacity(0.16), in: Capsule()) }.accessibilityLabel(Tr.k("surface.voice.reply"))
-                Button(intent: IslandStop(hub, l.thread)) { Image(systemName: "stop.fill").font(.subheadline).frame(width: 44, height: 40).background(.white.opacity(0.16), in: Capsule()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Stop"))
+                Button(intent: IslandStop(hub, l.thread, .ask)) { Text(Tr.t("Stop")).font(.footnote.bold()).lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal, 10).frame(minWidth: 52, minHeight: 40).background(.white.opacity(0.16), in: Capsule()) }.buttonStyle(.plain).fixedSize(horizontal: true, vertical: false)
             } else {
                 Link(destination: talk) { Chip(text: Tr.k("surface.voice.reply"), symbol: "mic.fill") }
-                Button(intent: IslandStop(hub, l.thread)) { Chip(text: Tr.t("Stop"), symbol: "stop.fill") }.buttonStyle(.plain)
+                Button(intent: IslandStop(hub, l.thread, .ask)) { Chip(text: Tr.t("Stop"), symbol: "stop.fill") }.buttonStyle(.plain)
             }
         }
     }
@@ -116,7 +118,7 @@ private struct Detail: View {
                 if let p = status.problem { Label(p, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.yellow) }
                 else if status.needsReview, status.risk == "high", !status.hidden { Label(Tr.k("surface.risk.high"), systemImage: "exclamationmark.shield.fill").foregroundStyle(.yellow) }
             }.font(.caption.bold()).lineLimit(1)
-            Text(verbatim: status.hidden ? Tr.k("surface.hidden.thread") : l.title).font(.headline).lineLimit(1).truncationMode(.middle)
+            Text(verbatim: status.hidden ? Tr.k("surface.hidden.thread") : l.title).font(.headline).lineLimit(1)
         }
     }
     var body: some View {
@@ -132,12 +134,19 @@ private struct Detail: View {
                     title(first)
                     let said = status.summary ?? ""
                     Text(verbatim: said.isEmpty ? Tr.t(first.doing) : said).font(.footnote).foregroundStyle(.white.opacity(0.85)).lineLimit(3)
+                } else if !stale, status.sending == nil, let l = status.lines.first(where: { $0.thread == status.asking }) {
+                    // the second press ends the work, and it is named: a slip of the finger must not
+                    Text(Tr.surface_car_stop_ask(title: status.hidden ? Tr.k("surface.hidden.thread") : l.title)).font(.headline).lineLimit(2).minimumScaleFactor(0.8)
+                    HStack(spacing: 6) {
+                        Button(intent: IslandStop(hub, l.thread, .stop)) { Chip(text: Tr.t("Stop"), symbol: "stop.fill", strong: true) }.buttonStyle(.plain)
+                        Button(intent: IslandStop(hub, l.thread, .keep)) { Chip(text: Tr.k("surface.stop.keep")) }.buttonStyle(.plain)
+                    }
                 } else {
                     let many = status.lines.count > 1
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             title(first)
-                            Label { Text(verbatim: status.sent ?? Tr.t(first.doing)).lineLimit(1).truncationMode(.middle) } icon: { Image(systemName: status.sent == nil ? "wrench.adjustable.fill" : "checkmark") }
+                            Label { Text(verbatim: status.sent ?? Tr.t(first.doing)).lineLimit(1) } icon: { Image(systemName: status.sent == nil ? "wrench.adjustable.fill" : "checkmark") }
                                 .font(many ? .footnote : .subheadline).foregroundStyle(.white.opacity(0.85))
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         // with others below, the first thread's buttons sit beside its name: they are its own, and there is no room for a row of them
@@ -147,7 +156,7 @@ private struct Detail: View {
                         if let to = status.destination(hub, l.thread) {
                             Link(destination: to) {
                                 HStack(spacing: 6) {
-                                    Text(verbatim: status.hidden ? Tr.k("surface.hidden.thread") : l.title).lineLimit(1).truncationMode(.middle)
+                                    Text(verbatim: status.hidden ? Tr.k("surface.hidden.thread") : l.title).lineLimit(1)
                                     Spacer(minLength: 4)
                                     Text(Tr.t(l.doing)).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
                                 }.font(.caption.bold()).foregroundStyle(status.tint)
@@ -174,7 +183,7 @@ struct IslandWidget: Widget {
                             .padding(.horizontal, 7).padding(.vertical, 3).background(.white.opacity(0.14), in: Capsule())
                     }
                     Spacer(minLength: 0)
-                    Elapsed(status: s)
+                    Elapsed(status: s, stale: ctx.isStale)
                 }
                 Detail(status: s, hub: ctx.attributes.hub, stale: ctx.isStale).opacity(ctx.isStale ? 0.7 : 1)
             }
@@ -189,7 +198,7 @@ struct IslandWidget: Widget {
                     Label(ctx.isStale ? Tr.k("surface.stale.short") : s.running == 1 && !s.needsReview ? Tr.t(s.headline) : s.finishedAt != nil ? Tr.t(s.headline) : s.countLabel, systemImage: look.symbol)
                         .foregroundStyle(look.tint).font(.caption.bold()).lineLimit(1).padding(.leading, 8)
                 }
-                DynamicIslandExpandedRegion(.trailing) { Elapsed(status: s).padding(.trailing, 10) }
+                DynamicIslandExpandedRegion(.trailing) { Elapsed(status: s, stale: ctx.isStale).padding(.trailing, 10) }
                 DynamicIslandExpandedRegion(.bottom) {
                     Detail(status: s, hub: ctx.attributes.hub, stale: ctx.isStale)
                         .opacity(ctx.isStale ? 0.7 : 1).padding(.horizontal, 6).dynamicTypeSize(...DynamicTypeSize.xLarge)

@@ -32,6 +32,8 @@ struct BlueprintContext {
     var glance: Glance?
     var accent: Color
     var size: WidgetSize
+    /// When the hub was last heard, once it no longer answers: clocks stop there and nothing is answered from here.
+    var old: Date?
 }
 
 struct BlueprintView: View {
@@ -39,10 +41,11 @@ struct BlueprintView: View {
     let widget: HubWidget
     var glance: Glance?
     let size: WidgetSize
+    var old: Date?
     private var accent: Color { Paint.color(widget.blueprint["accent"].text) ?? .accentColor }
     var body: some View {
         if let root = widget.root(size, glance: glance) {
-            NodeView(node: root, cx: BlueprintContext(hub: hub, widget: widget.id, glance: glance, accent: accent, size: size))
+            NodeView(node: root, cx: BlueprintContext(hub: hub, widget: widget.id, glance: old == nil ? glance : glance?.last, accent: accent, size: size, old: old))
                 .tint(accent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: size == .circular ? .center : .topLeading)
         } else { Text(widget.title).font(.headline) }
@@ -57,6 +60,10 @@ struct BlueprintBackground: View {
     }
 }
 
+/// A clock that stands still.
+enum BlueprintClock {
+    static func still(_ s: Double) -> String { let n = Int(max(0, s)); return Duration.seconds(n).formatted(.time(pattern: n >= 3600 ? .hourMinuteSecond : .minuteSecond)) }
+}
 private struct NodeView: View {
     let node: WidgetNode
     let cx: BlueprintContext
@@ -107,7 +114,7 @@ private struct NodeView: View {
         case "divider": Divider()
         case "spacer": Spacer(minLength: 0)
         case "button": button
-        case "asks": LiveAsks(asks: cx.glance?.asks ?? [], max: node.int("max", cx.size == .large ? 3 : 1), hub: cx.hub, widget: cx.widget)
+        case "asks": LiveAsks(asks: cx.glance?.asks ?? [], max: node.int("max", cx.size == .large ? 3 : 1), hub: cx.hub, widget: cx.widget, old: cx.old != nil)
         case "threads": LiveThreads(rows: cx.glance?.threads ?? [], max: node.int("max", cx.size == .large ? 5 : 2), hub: cx.hub)
         default: EmptyView()
         }
@@ -178,7 +185,8 @@ private struct NodeView: View {
         let at = Date(timeIntervalSince1970: node.number("at") ?? 0)
         let down = node.type == "countdown" || node.text("style") == "down"
         Group {
-            if down { if at > .now { Text(timerInterval: Date.now ... at, countsDown: true) } else { Text(verbatim: "0:00") } }
+            if let old = cx.old { Text(verbatim: BlueprintClock.still(down ? at.timeIntervalSince(old) : old.timeIntervalSince(at))) }
+            else if down { if at > .now { Text(timerInterval: Date.now ... at, countsDown: true) } else { Text(verbatim: "0:00") } }
             else { Text(timerInterval: at ... Date.distantFuture, countsDown: false) }
         }.font(node.text("size").isEmpty ? .title2.monospacedDigit() : font.monospacedDigit()).foregroundStyle(paint() ?? .primary).lineLimit(1).minimumScaleFactor(0.5)
     }
@@ -186,7 +194,7 @@ private struct NodeView: View {
         let a: [String: JSONValue] = { if case .object(let o)? = node.props["action"] { o } else { [:] } }()
         let what = a["do"]?.text ?? "", tint = paint() ?? cx.accent, filled = node.text("style") != "plain"
         let label = HStack(spacing: 5) { if !node.text("icon").isEmpty { Image(systemName: node.text("icon")) }; Text(verbatim: node.text("label")).lineLimit(1).minimumScaleFactor(0.7) }
-            .font(.footnote.bold()).foregroundStyle(tint).padding(.horizontal, 10).frame(minHeight: 32).background(filled ? tint.opacity(0.18) : .clear, in: Capsule()).contentShape(Capsule())
+            .font(.footnote.bold()).foregroundStyle(tint).padding(.horizontal, 10).frame(minHeight: ["approve", "deny", "stop"].contains(what) ? 44 : 36).background(filled ? tint.opacity(0.18) : .clear, in: Capsule()).contentShape(Capsule())
         let ask = a["ask"].flatMap { id in cx.glance?.asks.first { $0.id == id.text } }
         switch what {
         case "talk": Button(intent: TalkIntent(hub: cx.hub, thread: "")) { label }.buttonStyle(.plain)
@@ -195,6 +203,7 @@ private struct NodeView: View {
         case "approve": // only what one tap may allow; anything else opens the request
             if let ask { if ask.oneTap { Button(intent: WidgetAnswer(cx.hub, ask, allow: true, widget: cx.widget)) { label }.buttonStyle(.plain) } else { Button(intent: OpenLinkIntent(SurfaceRoute.thread(cx.hub, ask.thread, ask: ask.id).absoluteString)) { label }.buttonStyle(.plain) } }
         case "deny": if let ask { Button(intent: WidgetAnswer(cx.hub, ask, allow: false, widget: cx.widget)) { label }.buttonStyle(.plain) }
+        case "prompt", "refresh": Button(intent: WidgetSend(cx.hub, cx.widget, a)) { label }.buttonStyle(.plain)
         default: Button(intent: WidgetTap(cx.hub, cx.widget, a)) { label }.buttonStyle(.plain)
         }
     }
@@ -227,6 +236,11 @@ struct SurfaceStop: AppIntent {
     init() {}
     init(_ hub: String, _ thread: String, widget: String) { self.hub = hub; self.thread = thread; self.widget = widget }
     func perform() async throws -> some IntentResult {
+        // a widget cannot ask, so the first press says what the second does
+        let again = Tr.k("surface.stop.again")
+        guard SurfaceNote.of(widget)?.text == again, SurfaceNote.of("stop")?.text == thread else {
+            SurfaceNote.put(widget, again, bad: true, stop: thread); WidgetCenter.shared.reloadAllTimelines(); return .result()
+        }
         do { try await SurfaceHubs.stop(hub, thread: thread); SurfaceNote.put(widget, Tr.k("surface.stopped"), bad: false) } catch { SurfaceNote.put(widget, SurfaceError.text(error), bad: true) }
         WidgetCenter.shared.reloadAllTimelines()
         return .result()
@@ -262,7 +276,7 @@ struct AskRow: View {
     var old = false
     private var review: String { SurfaceRoute.thread(hub, ask.thread, ask: ask.id).absoluteString }
     private func label(_ t: String, _ c: Color, strong: Bool = false) -> some View {
-        Text(t).font(.footnote.bold()).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(strong ? .black : c).frame(maxWidth: .infinity, minHeight: 32).background(strong ? c : c.opacity(0.16), in: Capsule()).contentShape(Capsule())
+        Text(t).font(.footnote.bold()).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(strong ? .black : c).frame(maxWidth: .infinity, minHeight: 44).background(strong ? c : c.opacity(0.16), in: Capsule()).contentShape(Capsule())
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -294,17 +308,22 @@ struct ThreadLine: View {
     let row: Glance.Row
     @Environment(\.dynamicTypeSize) private var size
     private var ticks: Bool { row.startedAt > 0 && row.asks == 0 }
+    /// From a hub that stopped answering: how long it had run then. It may have ended since.
+    private var clock: Text {
+        row.seen > 0 ? Text(verbatim: BlueprintClock.still(Double(row.seen - row.startedAt)))
+            : Text(timerInterval: Date(timeIntervalSince1970: Double(row.startedAt)) ... Date.distantFuture, countsDown: false)
+    }
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: row.asks > 0 ? "hand.raised.fill" : "circle.dotted.circle").font(.caption).foregroundStyle(row.asks > 0 ? .orange : .teal).frame(width: 16)
             VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: row.title).font(.subheadline).foregroundStyle(.primary).lineLimit(size.isAccessibilitySize ? 2 : 1)
                 Text(verbatim: [row.owner, row.asks > 0 ? Tr.k("surface.needs.you") : Tr.t(row.doing)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                if ticks, size.isAccessibilitySize { Text(timerInterval: Date(timeIntervalSince1970: Double(row.startedAt)) ... Date.distantFuture, countsDown: false).font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1) } // beside a long title it would be cut
+                if ticks, size.isAccessibilitySize { clock.font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1) } // beside a long title it would be cut
             }
             Spacer(minLength: 4)
             if ticks, !size.isAccessibilitySize {
-                Text(timerInterval: Date(timeIntervalSince1970: Double(row.startedAt)) ... Date.distantFuture, countsDown: false).font(.caption.monospacedDigit()).foregroundStyle(.secondary).multilineTextAlignment(.trailing).frame(maxWidth: 58, alignment: .trailing).lineLimit(1)
+                clock.font(.caption.monospacedDigit()).foregroundStyle(.secondary).multilineTextAlignment(.trailing).frame(maxWidth: 58, alignment: .trailing).lineLimit(1)
             }
         }
     }

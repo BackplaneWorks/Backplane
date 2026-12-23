@@ -17,6 +17,7 @@
 //! the uberbot's own orders are unchanged.
 mod android;
 pub mod glance;
+pub mod risk;
 mod island;
 pub mod widgets;
 pub mod apns;
@@ -869,7 +870,7 @@ impl crate::api::RpcHandler for PushRpc {
                         say.title = "Backplane".into();
                         say.body = "•••".into();
                         String::new()
-                    } else { crate::data::quick_approval(hub,&say.thread,&say.ask).unwrap_or_default() };
+                    } else { crate::data::quick_approval(hub,&crate::data::thread_root(&m,&say.thread),&say.thread,&say.ask).unwrap_or_default() };
                     pending.push(json!({"quick":quick,"through":urgent && say.reason=="needs_you","key":key,"title":say.title,"body":say.body,"thread":say.thread,"ask":say.ask,"subKey":say.sub,"room":say.room,"link":say.link,"kind":say.reason,"hub":hub_url(),"sound":sound}));
                 }
             }
@@ -1116,8 +1117,9 @@ impl Worker {
         let through = self.hub.setting(QUIET_URGENT).await.as_deref() == Some("on") && say.reason == "needs_you";
         let badge = self.book.badge(self.asks());
         let sound = sound_on(self.hub.setting(SOUND).await.as_deref());
-        let quick = if streamer { String::new() } else { crate::data::quick_approval(&self.hub,&say.thread,&say.ask).unwrap_or_default() };
-        let (kind, risk) = crate::data::ask_risk(&self.hub, &say.ask);
+        let root = crate::data::thread_root(&*self.hub.model.read().await, &say.thread);
+        let quick = if streamer { String::new() } else { crate::data::quick_approval(&self.hub,&root,&say.thread,&say.ask).unwrap_or_default() };
+        let (kind, risk) = crate::data::ask_risk(&self.hub, &root, &say.ask);
         let needs = !say.ask.is_empty() || say.reason == "needs_you";
         let project = { let m = self.hub.model.read().await; m.threads.get(&say.thread).map(|t| t.project.clone()).unwrap_or_default() };
         let frame = apns::Frame::alert_with_sound(&say, badge, sound).treated(&treat(&say, &kind, risk, !quick.is_empty()), &quick).criteria(needs, &project, streamer);

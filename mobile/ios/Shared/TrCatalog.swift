@@ -35,6 +35,18 @@ surface.stopped	Stopped	停止	Detenido
 surface.allowing	Allowing	許可を送信中	Permitiendo
 surface.denying	Denying	拒否を送信中	Denegando
 surface.stopping	Stopping	停止中	Deteniendo
+surface.seen	Last seen {ago}	最終確認 {ago}	Visto {ago}
+surface.stop.keep	Keep running	続ける	Seguir
+surface.stop.again	Press Stop again to stop	もう一度押すと停止します	Pulsa Detener otra vez para parar
+surface.voice.mic.off	Microphone is off	マイクがオフです	El micrófono está desactivado
+surface.voice.speech.off	Speech recognition is off	音声認識がオフです	El reconocimiento de voz está desactivado
+surface.voice.silent	Nothing heard	聞き取れませんでした	No se oyó nada
+surface.share.lost	{n, plural, one {# item could not be read and will not be sent.} other {# items could not be read and will not be sent.}}	{n, plural, other {#件を読み取れませんでした。送信されません。}}	{n, plural, one {No se pudo leer # elemento y no se enviará.} other {No se pudieron leer # elementos y no se enviarán.}}
+surface.doing.command	Running a command	コマンドを実行中	Ejecutando un comando
+surface.doing.read	Reading files	ファイルを読み取り中	Leyendo archivos
+surface.doing.edit	Editing files	ファイルを編集中	Editando archivos
+surface.doing.helper	Running a helper	補助エージェントを実行中	Usando un ayudante
+surface.doing.web	Searching the web	ウェブを検索中	Buscando en la web
 surface.risk.high	Read before allowing	許可の前に内容を確認	Léela antes de permitir
 surface.hidden	Hidden by Streamer Mode	配信モードで非表示	Oculto por el modo Streamer
 surface.hidden.note	It shows again when Streamer Mode is off.	配信モードを切ると表示されます。	Volverá a verse al apagar el modo Streamer.
@@ -55,7 +67,6 @@ surface.voice.listening	Listening	聞き取り中	Escuchando
 surface.voice.thinking	Thinking	考えています	Pensando
 surface.voice.speaking	Speaking	話しています	Hablando
 surface.voice.idle	Tap to talk	タップして話す	Toca para hablar
-surface.voice.trouble	Something is in the way	開始できません	Algo lo impide
 surface.voice.release	Release to send	離すと送信	Suelta para enviar
 surface.voice.with	Talking to	話し相手	Hablando con
 surface.voice.interrupt	Interrupt	さえぎる	Interrumpir
@@ -10095,6 +10106,12 @@ web.media.copy.unsupported	This browser cannot copy this file type.	このブラ
 
     /// surface.ask.says = {title} wants to run: {text}
     static func surface_ask_says(title: String, text: String) -> String { f("surface.ask.says", ["title": title, "text": text]) }
+
+    /// surface.seen = Last seen {ago}
+    static func surface_seen(ago: String) -> String { f("surface.seen", ["ago": ago]) }
+
+    /// surface.share.lost = {n, plural, one {# item could not be read and will not be sent.} other {# items could not be read and will not be sent.}}
+    static func surface_share_lost(n: Int) -> String { f("surface.share.lost", ["n": String(n)]) }
 
     /// surface.studio.remove.ask = Delete the widget “{title}”?
     static func surface_studio_remove_ask(title: String) -> String { f("surface.studio.remove.ask", ["title": title]) }

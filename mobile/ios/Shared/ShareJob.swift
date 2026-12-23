@@ -47,6 +47,8 @@ struct ShareTarget: Identifiable, Hashable {
 /// One send, kept as long as the sheet is open. Whatever part of it the hub already has is not done again.
 @MainActor
 final class ShareJob {
+    /// How many of what another app gave could not be read.
+    nonisolated static func lost(_ read: [ShareItem?]) -> Int { read.count { $0 == nil } }
     struct Wire {
         var call: (_ hub: String, _ method: String, _ params: [String: Any]) async throws -> Data
         /// Sends one file to the thread's folder on the hub and gives its path there; `sent` counts bytes.

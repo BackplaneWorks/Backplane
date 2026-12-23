@@ -16,11 +16,16 @@ enum SurfaceRouter {
 /// What the last press on a widget came to, shown on it for a minute.
 struct SurfaceNote: Codable, Hashable {
     var text: String; var bad: Bool; var at: Date
-    static func put(_ widget: String, _ text: String, bad: Bool) { SurfaceVault.write("note", ["": SurfaceNote(text: text, bad: bad, at: .now), widget: SurfaceNote(text: text, bad: bad, at: .now)]) }
+    /// `stop`: the thread a second press ends.
+    static func put(_ widget: String, _ text: String, bad: Bool, stop: String = "") {
+        let n = SurfaceNote(text: text, bad: bad, at: .now)
+        SurfaceVault.write("note", stop.isEmpty ? ["": n, widget: n] : ["": n, widget: n, "stop": SurfaceNote(text: stop, bad: true, at: .now)])
+    }
     static func of(_ widget: String) -> SurfaceNote? { SurfaceVault.read("note", [String: SurfaceNote].self)?[widget].flatMap { $0.at.timeIntervalSinceNow > -60 ? $0 : nil } }
     static func clear() { SurfaceVault.write("note", [String: SurfaceNote]?.none) }
 }
 
+/// A press that changes the widget itself: a tick, a switch, a value. Fine on a locked phone.
 struct WidgetTap: AppIntent {
     static var title: LocalizedStringResource = "Widget button"
     static var isDiscoverable: Bool { false }
@@ -34,8 +39,28 @@ struct WidgetTap: AppIntent {
         self.action = (try? JSONEncoder().encode(action)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
     func perform() async throws -> some IntentResult {
+        guard !["prompt", "refresh"].contains(WidgetPress.what(action)) else { return .result() } // those need `WidgetSend`
+        await WidgetPress.run(hub, widget, action); return .result()
+    }
+}
+/// A press that writes to an agent. Whoever holds a locked phone cannot do that: iOS asks for its owner first.
+struct WidgetSend: AppIntent {
+    static var title: LocalizedStringResource = "Send from widget"
+    static var isDiscoverable: Bool { false }
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
+    @Parameter(title: "Hub") var hub: String
+    @Parameter(title: "Widget") var widget: String
+    @Parameter(title: "Action") var action: String
+    init() {}
+    init(_ hub: String, _ widget: String, _ action: [String: JSONValue]) { self.hub = hub; self.widget = widget; self.action = WidgetTap(hub, widget, action).action }
+    func perform() async throws -> some IntentResult { await WidgetPress.run(hub, widget, action); return .result() }
+}
+private enum WidgetPress {
+    static func read(_ action: String) -> [String: JSONValue]? { try? JSONDecoder().decode([String: JSONValue].self, from: Data(action.utf8)) }
+    static func what(_ action: String) -> String { read(action)?["do"]?.text ?? "" }
+    static func run(_ hub: String, _ widget: String, _ action: String) async {
         defer { WidgetCenter.shared.reloadAllTimelines() }
-        guard let d = action.data(using: .utf8), let a = try? JSONDecoder().decode([String: JSONValue].self, from: d) else { return .result() }
+        guard let a = read(action) else { return }
         func t(_ k: String) -> String { a[k]?.text ?? "" }
         do {
             let h = try SurfaceHubs.hub(hub)
@@ -50,18 +75,17 @@ struct WidgetTap: AppIntent {
                 let to = t("thread").isEmpty ? g.bub?.thread ?? "" : t("thread")
                 guard !to.isEmpty else { throw HubWire.Refused(message: Tr.k("surface.talk.nobody")) }
                 try await SurfaceHubs.send(hub, thread: to, t("text"))
-                SurfaceNote.put(widget, Tr.k("surface.sent"), bad: false); return .result()
+                SurfaceNote.put(widget, Tr.k("surface.sent"), bad: false); return
             case "refresh": // the numbers are read again below; when the widget says how, its maker is asked for new ones too
                 if let w = SurfaceVault.widgets(hub).first(where: { $0.id == widget }), !w.how.isEmpty {
                     let g = await SurfaceHubs.glance(h).glance
                     let to = w.by.isEmpty ? g.bub?.thread ?? "" : w.by
-                    if !to.isEmpty { try await SurfaceHubs.send(hub, thread: to, WidgetAsk.refresh(w)); SurfaceNote.put(widget, Tr.k("surface.widget.asked"), bad: false); return .result() }
+                    if !to.isEmpty { try await SurfaceHubs.send(hub, thread: to, WidgetAsk.refresh(w)); SurfaceNote.put(widget, Tr.k("surface.widget.asked"), bad: false); return }
                 }
-            default: return .result()
+            default: return
             }
             SurfaceNote.clear()
         } catch { SurfaceNote.put(widget, SurfaceError.text(error), bad: true) }
-        return .result()
     }
 }
 /// What a widget's maker is told, in words any agent acts on.

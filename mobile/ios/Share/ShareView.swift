@@ -13,7 +13,7 @@ struct ShareView: View {
                 case .reading: ProgressView(Tr.k("surface.share.reading")).frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .unpaired: trouble("link", Tr.k("surface.car.unpaired"), Tr.k("surface.share.unpaired"))
                 case .offline: trouble("wifi.exclamationmark", Tr.k("surface.car.offline"), Tr.k("surface.offline"), retry: true)
-                case .nothing: trouble("questionmark.folder", Tr.k("surface.share.nothing"), Tr.k("surface.share.nothing.note"))
+                case .nothing: trouble("questionmark.folder", Tr.k("surface.share.nothing"), (m.lost > 0 ? Tr.surface_share_lost(n: m.lost) + " " : "") + Tr.k("surface.share.nothing.note"))
                 case .sent: sent
                 default: form
                 }
@@ -29,7 +29,10 @@ struct ShareView: View {
     private var form: some View { ScrollViewReader { list in fields(list) } }
     private func fields(_ list: ScrollViewProxy) -> some View {
         Form {
-            Section { ForEach(m.items) { ShareRow(item: $0) } } footer: {
+            Section {
+                ForEach(m.items) { ShareRow(item: $0) }
+                if m.lost > 0 { Label { Text(Tr.surface_share_lost(n: m.lost)) } icon: { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }.accessibilityIdentifier("share.lost") }
+            } footer: {
                 if let b = m.tooBig { Label(b.name + ": " + Tr.upload_cap(mb: String(m.maxMb)), systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).accessibilityIdentifier("share.toobig") }
                 else if m.maxMb > 0, m.items.contains(where: { $0.file != nil }) { Text(Tr.surface_share_limit(mb: m.maxMb)) }
             }

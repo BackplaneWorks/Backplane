@@ -108,16 +108,16 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate, @prec
     // MARK: a request
     private func review(_ a: Overview.AskAt) {
         asking = a.id
-        let words = Briefing.ask(a.ask, streamer: streamer)
+        let words = Briefing.ask(a.ask, streamer: streamer, driving: true)
         var actions = [CPTextButton(title: Tr.k("surface.car.read"), textStyle: .normal) { [weak self] _ in self?.aloud(words) }]
         if a.ask.wantsReply { actions.append(CPTextButton(title: Tr.k("surface.car.answer"), textStyle: .confirm) { [weak self] _ in self?.speak(HandsFree.Target(hub: a.hub, thread: a.ask.thread, name: a.ask.title), once: true) }) }
-        if a.ask.oneTap { actions.append(CPTextButton(title: Tr.t("Allow"), textStyle: .confirm) { [weak self] _ in self?.answer(a, true) }) }
+        if a.ask.drivable { actions.append(CPTextButton(title: Tr.t("Allow"), textStyle: .confirm) { [weak self] _ in self?.answer(a, true) }) }
         if a.ask.approval { actions.append(CPTextButton(title: Tr.t("Deny"), textStyle: .cancel) { [weak self] _ in self?.answer(a, false) }) }
         if actions.count < 3 { actions.append(CPTextButton(title: Tr.k("surface.car.defer"), textStyle: .normal) { [weak self] _ in self?.later(a) }) }
         var items = [CPInformationItem(title: streamer ? nil : a.ask.project, detail: streamer ? Tr.k("surface.ask.hidden") : Briefing.spoken(a.ask.quick ?? a.ask.text, max: 160))]
-        if a.ask.approval, !a.ask.oneTap { items.append(CPInformationItem(title: Tr.k("surface.risk.high"), detail: Tr.k("surface.car.risky"))) }
+        if a.ask.approval, !a.ask.drivable { items.append(CPInformationItem(title: a.ask.oneTap ? nil : Tr.k("surface.risk.high"), detail: Tr.k("surface.car.risky"))) }
         let t = CPInformationTemplate(title: streamer ? Tr.k("surface.needs.you") : a.ask.title, layout: .leading, items: items, actions: Array(actions.prefix(3)))
-        if a.ask.oneTap { t.trailingNavigationBarButtons = [CPBarButton(title: Tr.k("surface.car.defer")) { [weak self] _ in self?.later(a) }] }
+        if a.ask.drivable { t.trailingNavigationBarButtons = [CPBarButton(title: Tr.k("surface.car.defer")) { [weak self] _ in self?.later(a) }] }
         car?.pushTemplate(t, animated: true) { _, _ in }
     }
     private func answer(_ a: Overview.AskAt, _ allow: Bool) {

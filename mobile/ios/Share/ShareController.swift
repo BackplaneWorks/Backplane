@@ -76,6 +76,8 @@ final class ShareModel {
     enum Phase: Equatable { case reading, ready, unpaired, offline, nothing, sending(Double), sent, failed(String) }
     private(set) var phase: Phase = .reading
     private(set) var items: [ShareItem] = []
+    /// How many of the things shared could not be read: said before Send, never left out in silence.
+    private(set) var lost = 0
     private(set) var overview = Overview(hubs: [])
     private(set) var groups: [ShareTarget.Group] = []
     var target: ShareTarget? { didSet { if target?.hub != oldValue?.hub || target?.kind != oldValue?.kind { model = [:]; Task { await readModels() } } } }
@@ -98,8 +100,10 @@ final class ShareModel {
 
     func take(_ given: [NSExtensionItem]) async {
         async let hubs: Void = look()
-        var got: [ShareItem] = []
-        for p in given.flatMap({ $0.attachments ?? [] }) { if let i = await ShareInbox.item(p) { got.append(i) } }
+        var read: [ShareItem?] = []
+        for p in given.flatMap({ $0.attachments ?? [] }) { read.append(await ShareInbox.item(p)) }
+        var got = read.compactMap { $0 }
+        lost = ShareJob.lost(read)
         // a page shared from Safari gives its address and its title: the title is the name of the link
         if got.count == 1, got[0].kind == .link, let t = given.first?.attributedContentText?.string, !t.isEmpty { got[0].name = t }
         items = got
