@@ -8,7 +8,7 @@ extension Overview {
         g.at = now; g.running = 2; g.pending = 1; g.bub = Glance.Bub(bot: "b", thread: "t-bub", name: "Bub")
         g.asks = [Glance.Ask(id: "a1", thread: "t1", title: "USB-C power board", project: "Watch", kind: "approval", tool: "Bash", text: "cargo test -p host", risk: "low", quick: "Bash: cargo test -p host", at: now - 40)]
         g.threads = [Glance.Row(thread: "t1", title: "USB-C power board", project: "Watch", state: "needs", startedAt: now - 260, at: now - 40, asks: 1),
-                     Glance.Row(thread: "t2", title: "Bootloader recovery", project: "Firmware", state: "running", doing: "Edit", startedAt: now - 905, at: now - 5)]
+                     Glance.Row(thread: "t2", title: "Bootloader recovery", project: "Firmware", state: "running", doing: "Editing files", startedAt: now - 905, at: now - 5)]
         g.projects = [Glance.Pulse(id: "p1", title: "Watch", running: 1, asks: 1), Glance.Pulse(id: "p2", title: "Firmware", running: 1), Glance.Pulse(id: "p3", title: "Enclosure")]
         g.recent = [Glance.Row(thread: "t3", title: "Battery charger sourcing", project: "Watch", state: "idle", at: now - 1500), Glance.Row(thread: "t4", title: "Waterproof button gasket", project: "Enclosure", state: "idle", at: now - 8200),
                     Glance.Row(thread: "t5", title: "OTA update signing", project: "Firmware", state: "idle", at: now - 17000)]

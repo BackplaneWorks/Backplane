@@ -167,6 +167,11 @@ final class SurfaceUITests: XCTestCase {
             XCUIDevice.shared.press(.home); sleep(2)
         }
         sleep(env["SURFACE_AGE"] == nil ? 4 : 28); shot("home-widgets-\(env["SURFACE_TAG"] ?? "light")")
+        // tick a checklist's row on the Home Screen: iOS runs the intent, the hub keeps it, and the widget draws what the hub then says
+        if let row = env["SURFACE_CHECK"] {
+            let b = board.buttons.matching(NSPredicate(format: "label CONTAINS %@", row)).firstMatch
+            if b.waitForExistence(timeout: 5) { b.tap(); sleep(5); shot("home-widgets-\(env["SURFACE_TAG"] ?? "light")-checked") } else { XCTFail("no row " + row) }
+        }
     }
     /// The menu on the app's icon, and each of its four entries with the app closed (cold) and running (warm).
     @MainActor func testMenu() async throws {
