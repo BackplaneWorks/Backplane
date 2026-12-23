@@ -124,7 +124,7 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate, @prec
         guard center.sending[a.ask.id] == nil else { return }
         Task {
             let ok = await center.answer(a, allow: allow)
-            tell(ok ? Tr.k(allow ? "surface.allowed" : "surface.denied") : center.problem[a.ask.id] ?? Tr.k("surface.offline"))
+            outcome(ok ? Tr.k(allow ? "surface.allowed" : "surface.denied") : center.problem[a.ask.id] ?? Tr.k("surface.offline"))
         }
     }
     /// It stays waiting, and the phone reminds the person when they pick it up.
@@ -151,7 +151,7 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate, @prec
         // a slip of the finger must not end an hour's work
         ask(Tr.surface_car_stop_ask(title: streamer ? Tr.k("surface.hidden.thread") : r.row.title), yes: Tr.t("Stop")) { [weak self] in
             guard let self else { return }
-            Task { let ok = await self.center.stop(r.hub, thread: r.row.thread); _ = try? await self.car?.popToRootTemplate(animated: true); self.tell(ok ? Tr.k("surface.stopped") : self.center.problem[r.row.thread] ?? Tr.k("surface.offline")) }
+            Task { let ok = await self.center.stop(r.hub, thread: r.row.thread); _ = try? await self.car?.popToRootTemplate(animated: true); self.outcome(ok ? Tr.k("surface.stopped") : self.center.problem[r.row.thread] ?? Tr.k("surface.offline")) }
         }
     }
 
@@ -163,6 +163,8 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate, @prec
         present(a)
     }
     private func tell(_ text: String) { present(CPAlertTemplate(titleVariants: [text], actions: [CPAlertAction(title: Tr.t("OK"), style: .default) { [weak self] _ in self?.car?.dismissTemplate(animated: true) { _, _ in } }])) }
+    /// What a press came to, shown and said: nobody should look twice at the screen to know it.
+    private func outcome(_ text: String) { tell(text); if !center.voice.active { aloud(text) } }
     private func present(_ t: CPTemplate) {
         guard let car else { return }
         if car.presentedTemplate != nil { car.dismissTemplate(animated: false) { _, _ in car.presentTemplate(t, animated: true) { _, _ in } } } else { car.presentTemplate(t, animated: true) { _, _ in } }
