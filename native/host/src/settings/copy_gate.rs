@@ -42,10 +42,10 @@ mod tests {
         let mode = std::env::var(PROBE).unwrap_or_default(); if mode != "resume-copy" && mode != "resume-real" { return }
         let h = home(&mode); let hub = hub_in(&h).await; resume_log(&hub).await;
         let n = hub.store.len();
-        assert_eq!(driver::ready_resumes(&hub, 1_000).await, vec![("provider.resume.t1".to_string(), "t1".to_string())], "the record is ready: the probe has teeth");
+        assert_eq!(driver::ready_resumes(&hub, 1_000).await, vec![("provider.resume.t1".to_string(), "t1".to_string(), false)], "the record is ready: the probe has teeth");
         let delivered = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let d = delivered.clone(); let hub2 = hub.clone();
-        driver::run_resumes(crate::copy::on(), &hub, 1_000, move |th, _msg, ev| { let (d, hub) = (d.clone(), hub2.clone()); async move { d.lock().unwrap().push(th); hub.commit_many(&ev).await.unwrap(); } }).await;
+        driver::run_resumes(crate::copy::on(), &hub, 1_000, move |th, _msg, _retry, ev| { let (d, hub) = (d.clone(), hub2.clone()); async move { d.lock().unwrap().push(th); hub.commit_many(&ev).await.unwrap(); } }).await;
         if mode == "resume-copy" {
             assert!(crate::copy::on());
             assert!(delivered.lock().unwrap().is_empty(), "nothing delivered on a copy"); assert_eq!(hub.store.len(), n, "the log did not grow");

@@ -51,11 +51,12 @@ use serde_json::json;
 /// Limit: a hold on a provider login (scope = the provider) or on a model (scope = `provider/model`). Unknown reset (0) stays held until cleared;
 /// no retry time is invented. No credential or account identifier is stored.
 /// `auth`: the login failed rather than ran out; it is held the same way, and only a fresh sign-in check or the person's own choice ends it.
+/// `start`: the CLI could not start on this machine ([`missing_limit`]); nothing ran out.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Limit { pub scope: String, pub reason: String, pub reset: u64, pub auth: bool }
+pub struct Limit { pub scope: String, pub reason: String, pub reset: u64, pub auth: bool, pub start: bool }
 impl Limit {
     /// Limit.json: the record kept as the setting `fallback.outage.<scope>` (the reason cut to 400 characters).
-    pub fn json(&self, now: u64) -> String { let mut o = json!({"scope":self.scope,"reason":self.reason.chars().take(400).collect::<String>(),"reset":self.reset,"at":now}); if self.auth { o["auth"] = json!(true) } o.to_string() }
+    pub fn json(&self, now: u64) -> String { let mut o = json!({"scope":self.scope,"reason":self.reason.chars().take(400).collect::<String>(),"reset":self.reset,"at":now}); if self.auth { o["auth"] = json!(true) } if self.start { o["start"] = json!(true) } o.to_string() }
     pub fn key(scope: &str) -> String { format!("fallback.outage.{scope}") }
 }
 /// Limit.active.o: a record holds from its start until its reset; an unknown reset (0) holds until cleared.
@@ -186,7 +187,7 @@ pub fn classify(p: &str, m: &str, o: &Value) -> Option<Limit> {
     let code = o["error"]["code"].as_str().or(o["error"]["type"].as_str()).unwrap_or("");
     let signal = rejected(o) || assistant(o) || envelope(o);
     let limited = [&o["status"], &o["status_code"], &o["error"]["code"], &o["error"]["status"]].iter().any(|v| **v == 429 || **v == "429");
-    if signal && !not_quota(&low) && (limited || rejected(o) || assistant(o) || quota_code(code) || quota_words(&low)) { Some(Limit { scope: scope_of(p, m, o), reason: reason(o), reset: reset_of(o), auth: false }) } else { None }
+    if signal && !not_quota(&low) && (limited || rejected(o) || assistant(o) || quota_code(code) || quota_words(&low)) { Some(Limit { scope: scope_of(p, m, o), reason: reason(o), reset: reset_of(o), auth: false, start: false }) } else { None }
 }
 /// A transport failure the provider's side ends on its own (Nov 11: agy's "http2: server sent GOAWAY and closed the connection ... server_shutting_down" while
 /// Google drained a frontend): the turn is resumed after a pause, never shown failed until the tries are spent. Only the provider's error envelope is read.
@@ -227,7 +228,7 @@ pub fn missing(p: &str, o: &Value, now: u64) -> Option<Limit> {
     let msg = o["message"].as_str().or(o["error"]["message"].as_str()).unwrap_or("");
     if missing_text(msg) { Some(missing_limit(p, msg, now)) } else { None }
 }
-pub fn missing_limit(p: &str, why: &str, now: u64) -> Limit { Limit { scope: p.to_string(), reason: why.chars().take(400).collect(), reset: now + MISSING_HOLD_S, auth: false } }
+pub fn missing_limit(p: &str, why: &str, now: u64) -> Limit { Limit { scope: p.to_string(), reason: why.chars().take(400).collect(), reset: now + MISSING_HOLD_S, auth: false, start: true } }
 /// Error.auth_code / Error.auth_words: what a provider's error envelope says when the login itself failed.
 fn auth_code(c: &str) -> bool { matches!(c, "authentication_error" | "invalid_api_key" | "permission_error" | "unauthorized" | "token_expired") }
 /// Claude Code 2.1.319 says "Failed to authenticate: OAuth session expired and could not be refreshed" when its refresh token is dead (OAuthRefreshDeadError: "OAuth refresh token is
@@ -245,13 +246,13 @@ pub fn auth_text(s: &str) -> bool { let low = s.to_lowercase(); !low.contains("c
 /// Error.auth: a failed login on a provider's error envelope, never arbitrary text: an assistant message saying the words is not one, and a cancelled turn is not one.
 /// The whole login is held (the provider's scope); nobody reports when it comes back, so the reset is unknown.
 pub fn auth_failure(p: &str, o: &Value) -> Option<Limit> {
-    if s_of(o, "type") == "assistant" && s_of(o, "error") == "authentication_failed" { return Some(Limit { scope: p.to_string(), reason: reason(o), reset: 0, auth: true }) }
+    if s_of(o, "type") == "assistant" && s_of(o, "error") == "authentication_failed" { return Some(Limit { scope: p.to_string(), reason: reason(o), reset: 0, auth: true, start: false }) }
     if !envelope(o) { return None }
     let low = reason(o).to_lowercase();
     let code = o["error"]["code"].as_str().or(o["error"]["type"].as_str()).unwrap_or("");
     let unauthorized = [&o["status"], &o["status_code"], &o["error"]["code"], &o["error"]["status"]].iter().any(|v| **v == 401 || **v == "401");
     if low.contains("cancelled") || low.contains("canceled") || !(unauthorized || auth_code(code) || auth_words(&low)) { return None }
-    Some(Limit { scope: p.to_string(), reason: reason(o), reset: 0, auth: true })
+    Some(Limit { scope: p.to_string(), reason: reason(o), reset: 0, auth: true, start: false })
 }
 /// A process that ended without a line saying why: what it left on stderr, read as the provider's own error envelope (its last 2000 characters; the limit or sign-in message is at the end).
 pub fn from_stderr(p: &str, m: &str, stderr: &str) -> Option<Limit> {
@@ -406,7 +407,7 @@ pub fn clearable(profile: &Value, keys: &[String], get: &dyn Fn(&str) -> String,
         if !hold_active(&o, now) { return o["reset"].as_u64().unwrap_or(0) == 0 }
         let at = o["at"].as_u64().unwrap_or(0);
         let model = k.split_once("model:").map(|(_, m)| m.split_once(':').map_or(m, |(_, x)| x)).unwrap_or("");
-        if o["auth"] == true { profile["checkedAt"].as_u64().unwrap_or(0) > at } else { profile["allowance"]["at"].as_u64().unwrap_or(0) > at && usage_score(profile, now, model).map_or(false, |s| s > 0) }
+        if o["auth"] == true { profile["checkedAt"].as_u64().unwrap_or(0) > at } else if o["start"] == true { false } else { profile["allowance"]["at"].as_u64().unwrap_or(0) > at && usage_score(profile, now, model).map_or(false, |s| s > 0) }
     }).cloned().collect()
 }
 /// The CLI's own login as a profile, for `clearable`: its reading is the default allowance the hub keeps (`allowance.claude`).
@@ -480,6 +481,8 @@ mod outage_tests {
         assert_eq!(clearable(&json!({"id":"w","provider":"claude","epoch":2,"state":"connected"}), &keys, &gone, now), [named.clone()], "past its end, with no reading at all");
         let reset_past = |k: &str| if k == named { json!({"scope":"claude","reset":now - 1,"at":now - 9000}).to_string() } else { String::new() };
         assert!(clearable(&json!({"id":"w","provider":"claude","epoch":2,"state":"connected"}), &keys, &reset_past, now).is_empty() && !hold_current(&reset_past, "claude", "w", 2, "", now), "past a known reset it holds nothing, and its record is left for the thread's return");
+        let start_hold = |k: &str| if k == named { missing_limit("claude", "could not start claude: claude is not installed", now - 60).json(now - 60) } else { String::new() };
+        assert!(clearable(&w, &keys, &start_hold, now).is_empty(), "a usage reading does not clear a failed-start hold");
         let model = hold_model_key("claude", "w", 2, "opus"); let mk = vec![named.clone(), model.clone(), hold_key("claude", "a", 1)];
         let mixed = |k: &str| if k == named || k == model { rec(0) } else if k == hold_key("claude", "a", 1) { json!({"scope":"claude","reset":0,"at":1,"auth":true}).to_string() } else { String::new() };
         assert_eq!(proven(&mk, &mixed, "claude", "w", 2, "opus"), [named.clone(), model.clone()], "a completed turn ends the login's and its model's holds");
@@ -515,7 +518,10 @@ mod outage_tests {
         assert!(auth_failure("claude", &json!({"type":"assistant","error":"authentication_failed","message":{"content":[{"type":"text","text":"Failed to authenticate: OAuth session expired and could not be refreshed"}]}})).unwrap().auth);
         let lock = json!({"type":"result","is_error":true,"result":"OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock"});
         assert_eq!(auth_failure("claude", &lock), None, "contention for the refresh lock is not a dead login"); assert!(!auth_text("OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock"));
-        assert!(!Value::from(serde_json::from_str::<Value>(&Limit { scope: "c".into(), reason: "r".into(), reset: 0, auth: false }.json(1)).unwrap()).as_object().unwrap().contains_key("auth"), "the record of a plain limit is as it always was");
+        let plain = Value::from(serde_json::from_str::<Value>(&Limit { scope: "c".into(), reason: "r".into(), reset: 0, auth: false, start: false }.json(1)).unwrap());
+        assert!(!plain.as_object().unwrap().contains_key("auth") && !plain.as_object().unwrap().contains_key("start"), "the record of a plain limit is as it always was");
+        let start = Value::from(serde_json::from_str::<Value>(&missing_limit("claude", "claude is not installed", 10).json(10)).unwrap());
+        assert_eq!(start["start"], json!(true));
     }
     #[test] fn a_request_never_goes_back_to_an_account_it_ran_out_on() {
         let xs = vec![json!({"id":"a","epoch":1,"provider":"claude","state":"connected"}), json!({"id":"b","epoch":1,"provider":"claude","state":"connected"})];
