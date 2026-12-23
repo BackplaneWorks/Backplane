@@ -184,10 +184,24 @@ pub fn soft_gl(c: &mut Command) {
     }
     #[cfg(not(all(unix, not(target_os = "macos"))))] { let _ = c; }
 }
-/// Every FreeCAD started here, GUI or console, a probe or a conversion: soft_gl's no-display, and Qt's offscreen platform. A FreeCAD that gets the
-/// session's DISPLAY can put a window on the person's screen: `freecadcmd --version` that turned out to be the GUI showed its "FreeCAD 1.1.0
-/// Revision…" box there, again at each check.
-pub fn headless(c: &mut Command) { soft_gl(c); c.env("QT_QPA_PLATFORM", "offscreen"); }
+/// Isolated FreeCAD user home for headless probes and conversions: FreeCAD 26.3+ treats an existing
+/// `FREECAD_USER_HOME` as custom directories, skipping the modal offscreen settings-migration dialog
+/// (`DlgVersionMigrator`) when an older profile exists, and leaving the person's own profile untouched.
+pub fn headless_home() -> PathBuf {
+    let dir = Path::new(&cache_dir()).join("freecad-home");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+/// Every FreeCAD started here, GUI or console, a probe or a conversion: soft_gl's no-display, Qt's offscreen
+/// platform (`FREECAD_QT_QPA_PLATFORM` too for FreeCAD 26.3+ AppImages whose AppRun overrides `QT_QPA_PLATFORM`;
+/// 1.1.4's AppRun hardcodes `xcb` for GUI so only its console runs headless via `console_args`), and an isolated
+/// `FREECAD_USER_HOME` so 26.3+ never blocks on a settings-migration dialog.
+pub fn headless(c: &mut Command) {
+    soft_gl(c);
+    c.env("QT_QPA_PLATFORM", "offscreen")
+        .env("FREECAD_QT_QPA_PLATFORM", "offscreen")
+        .env("FREECAD_USER_HOME", headless_home());
+}
 /// FreeCAD's AppImage (the file, or `freecadcmd` linked to it) runs its GUI whatever name it is called by: its AppRun looks only at its first
 /// argument, which picks a program of its own (`freecadcmd`) when it names one. True when `cmd` is such a file: its type-2 AppImage mark, `AI\x02`
 /// at byte 8 of the ELF.
@@ -310,6 +324,17 @@ pub fn convert_streaming(tools: &[Mesher], src: &str, stage: &str, detail: Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn headless_sets_qt_and_freecad_appimage_offscreen_platform() {
+        let mut c = Command::new("true");
+        c.env("DISPLAY", ":0");
+        headless(&mut c);
+        let env: Vec<(String, Option<String>)> = c.get_envs().map(|(k, v)| (k.to_string_lossy().into(), v.map(|v| v.to_string_lossy().into()))).collect();
+        assert!(env.contains(&("QT_QPA_PLATFORM".into(), Some("offscreen".into()))), "{env:?}");
+        assert!(env.contains(&("FREECAD_QT_QPA_PLATFORM".into(), Some("offscreen".into()))), "{env:?}");
+        let home = env.iter().find(|(k, _)| k == "FREECAD_USER_HOME").and_then(|(_, v)| v.as_deref()).expect("FREECAD_USER_HOME set");
+        assert!(Path::new(home).is_dir(), "FREECAD_USER_HOME must exist before FreeCAD reads it: {home}");
+        #[cfg(all(unix, not(target_os = "macos")))] assert!(env.contains(&("DISPLAY".into(), None)), "no display: {env:?}");
+    }
     #[cfg(unix)]
     #[test] fn a_stream_says_each_part_while_the_tool_runs_and_its_folder_goes_after() {
         use crate::plat::fs::PermissionsExt;
