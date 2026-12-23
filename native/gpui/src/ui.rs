@@ -1323,7 +1323,7 @@ impl Backplane {
         // the Backplane KiCad update at Edit: a row of its own above the pane (screens/kicad_update.rs), only while an editor is up
         let update = if self.screens.kicad.is_some() { crate::screens::kicad_update::view(self, cx) } else { None };
         self.screens.plots[0].loading.begin_frame(self.data["thread"]["id"].as_str().unwrap_or(""));
-        let review_panel = crate::screens::mgmt::review_panel(self, cx);
+        let review_panel = crate::screens::mgmt::review_panel(self, window, cx);
         let el = if docked {
             crate::screens::tiles::page(self, window, cx, light, review_panel)
         } else {
@@ -1983,8 +1983,9 @@ impl Render for Backplane {
             /* i18n-ok: registered controls the e2e drivers press */ if self.data["settings"].is_object() { for (page, title) in &self.screens.settings_ui.nav { ctl.push(CtlEntry { id: format!("set-nav:{page}"), label: title.clone(), ctl: Ctl::SettingsPage(page.clone()) }); } }
             // the search's results while the page area lists them: `set-hit:<page>:<n>`, the page's `n`th
             /* i18n-ok: registered controls the e2e drivers press */ if crate::screens::settings::is_open(self) && crate::screens::settings::results_shown(&self.screens.settings_ui) { let mut at: std::collections::HashMap<String, usize> = Default::default(); for (page, _, f) in crate::screens::settings::results(self) { let n = at.entry(page.clone()).or_default(); ctl.push(CtlEntry { id: format!("set-hit:{page}:{n}"), label: f.label.clone(), ctl: Ctl::SettingsHit(page.clone(), *n) }); *n += 1; } }
-            // the shown page's Advanced fold, while it has one: `set-adv:<page>`
+            // the shown page's Advanced fold and named folds, while it has them: `set-adv:<page>` and `set-adv:<key>`
             /* i18n-ok: registered controls the e2e drivers press */ if let Some(p) = crate::screens::settings::adv_shown(self) { ctl.push(CtlEntry { id: format!("set-adv:{p}"), label: "Advanced".into(), ctl: Ctl::SettingsAdv(p) }); }
+            /* i18n-ok: registered controls the e2e drivers press */ for k in crate::screens::settings::adv_folds(self) { ctl.push(CtlEntry { id: format!("set-adv:{k}"), label: k.clone(), ctl: Ctl::SettingsAdv(k) }); }
             // Settings > CAD's Install KiCad buttons (Install KiCad, Install, Cancel, Try again): `set:<action>`
             /* i18n-ok: registered controls the e2e drivers press */ for b in crate::screens::settings::parse(&self.data["settings"]).into_iter().flat_map(|r| r.buttons).filter(|b| b.action.starts_with("kicad-install") || b.action == "device-share-revoke") { ctl.push(CtlEntry { id: format!("set:{}", b.action), label: b.label, ctl: Ctl::Node(b.action, b.value) }); }
             /* i18n-ok: registered controls the e2e drivers press */ if let Some(p) = self.data["projects"].as_array().and_then(|p| p.first()) { let id = string(p, "id"); let id = id.rsplit_once('|').map_or(id.as_str(), |(_, r)| r).to_string(); ctl.push(CtlEntry { id: "ui:New thread".into(), label: "New thread".into(), ctl: Ctl::Node("new-thread".into(), id) }); }
@@ -2320,7 +2321,7 @@ impl Render for Backplane {
             .children(self.star_up(cx).then(|| crate::screens::star::card(cx, self.screens.star.clone().as_ref(), light, crate::screens::star::place(side_shown, self.local.sidebar_px as f32))).flatten())
             .children(floating_editor_notice)
             // the right-click menu of a sidebar row, over everything
-            .children(self.screens.ctx.clone().filter(|m|m.probe != "preview" || !self.screens.detach.out()).map(|m| { for it in &m.items { ctl.push(CtlEntry { id: format!("ctx:{}", it.label), label: it.label.clone(), ctl: Ctl::Node(it.action.clone(), it.value.clone()) }); } crate::screens::ctxmenu::render(cx, light, &m) }))
+            .children(self.screens.ctx.clone().filter(|m|m.probe != "preview" || !self.screens.detach.out()).map(|m| { for it in &m.items { ctl.push(CtlEntry { id: format!("ctx:{}", it.label), label: it.label.clone(), ctl: Ctl::Node(it.action.clone(), it.value.clone()) }); } crate::screens::ctxmenu::render(cx, window, light, &m) }))
             .children(crate::perf::on().then(|| crate::perf::overlay(light, &crate::keys::hint(&self.local, "perf")))).children(crate::perf::dev_elements(light))
             .children({
                 proposal_open.then(|| crate::screens::proposal_modal::view(cx, light, &thread["asks"], &self.screens.proposal_modal, &self.screens.proposal_focus)).flatten().map(|el| {

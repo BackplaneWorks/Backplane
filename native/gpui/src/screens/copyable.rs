@@ -81,7 +81,7 @@ fn button_impl(light: bool, id: impl Into<SharedString>, text: impl Into<SharedS
     let (i1, t1, i2, t2) = (id.clone(), text.clone(), id.clone(), text.clone());
     let probe = { let name = format!("copy:{id}"); canvas(|_, _, _| (), move |b, _, w, _| { if art::rects_on() { art::report(&name, b, w.scale_factor()) } }).absolute().top_0().left_0().size_full() };
     let label = if done { crate::i18n::trs("Copied") } else { crate::i18n::trs("Copy") };
-    div().id(SharedString::from(format!("copy-{id}"))).relative().flex().items_center().gap_1().px_1().h(crate::scale::tpx(18.)).flex_none().min_w_0().max_w_full().whitespace_nowrap()
+    div().id(SharedString::from(format!("copy-{id}"))).relative().flex().items_center().gap_1().px_1().min_h(crate::scale::tpx(18.)).flex_none().min_w_0().max_w_full().whitespace_nowrap()
         .cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c(if done { "ok" } else { "dim" })).hover(|s| s.text_color(c("text")).bg(c("raise")))
         .track_focus(&focus)
         // hidden until the pointer is over what it copies (`value`'s group) or it has the keyboard; shown while its check is
@@ -104,7 +104,7 @@ pub fn run_button(light: bool, id: impl Into<SharedString>, cmd: impl Into<Share
     let (a1, c1, a2, c2) = (app.clone(), cmd.clone(), app, cmd.clone());
     let probe = { let name = format!("run:{id}"); canvas(|_, _, _| (), move |b, _, w, _| { if art::rects_on() { art::report(&name, b, w.scale_factor()) } }).absolute().top_0().left_0().size_full() };
     let label = crate::i18n::trs("Run in terminal");
-    div().id(SharedString::from(format!("run-{id}"))).relative().flex().items_center().gap_1().px_1().h(crate::scale::tpx(18.)).flex_none().min_w_0().max_w_full().whitespace_nowrap()
+    div().id(SharedString::from(format!("run-{id}"))).relative().flex().items_center().gap_1().px_1().min_h(crate::scale::tpx(18.)).flex_none().min_w_0().max_w_full().whitespace_nowrap()
         .cursor_pointer().text_size(crate::scale::tpx(11.)).text_color(c("dim")).hover(|s| s.text_color(c("text")).bg(c("raise")))
         .track_focus(&focus).focus(|s| s.border_1().border_color(c("accent")))
         .when(!word, |d| d.tooltip(crate::keys::tip(&label, "", light)))

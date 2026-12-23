@@ -2072,6 +2072,12 @@ pub fn pane_width() -> u32 {
     if PANE_W.load(Relaxed) == u32::MAX { PANE_W.store(crate::local::Local::load().viewer_px, Relaxed); }
     match PANE_W.load(Relaxed) { 0 => PANE_SHARE.load(Relaxed), w => w }
 }
+/// The pane's actual width this frame: its preferred width clamped to `PANE_MOST` when the window leaves less room.
+pub fn pane_shown_width() -> f32 {
+    let w = pane_width() as f32;
+    let most = PANE_MOST.load(std::sync::atomic::Ordering::Relaxed) as f32;
+    if most > 0. { w.min(most) } else { w }
+}
 /// The width a drag to window x `x` makes (the pane runs from there to the rail on the right), kept in range and leaving the thread at least
 /// THREAD_LEAST wide beside the sidebar (0.14: Panes.room).
 pub fn width_for(window_w: f32, x: f32, rail: f32, sidebar: f32) -> u32 {

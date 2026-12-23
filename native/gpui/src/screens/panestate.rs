@@ -246,11 +246,14 @@ pub fn view_on_backdrop(back: Backdrop, st: &PaneState, retry: Option<AnyElement
         .into_any_element()
 }
 
-fn body_box(primary: Hsla, secondary: Hsla, st: &PaneState, retry: Option<AnyElement>) -> Div {
-    div().size_full().flex_1().min_h_0().flex().flex_col().items_center().justify_center().gap_2().px_6()
-        .child(div().max_w(px(360.)).text_center().text_size(crate::scale::tpx(13.)).text_color(primary).child(st.line.clone()))
-        .when(!st.next.is_empty(), |d| d.child(div().max_w(px(360.)).text_center().text_size(crate::scale::tpx(12.)).text_color(secondary).child(st.next.clone())))
-        .when(st.retry, |d| d.children(retry))
+fn body_box(primary: Hsla, secondary: Hsla, st: &PaneState, retry: Option<AnyElement>) -> Stateful<Div> {
+    div().id("pane-state-body").size_full().flex_1().min_h_0().overflow_y_scroll().flex().flex_col().items_center().px_6().py_4()
+        .child(div().flex_1().min_h_0())
+        .child(div().flex_shrink_0().w_full().max_w(px(360.)).flex().flex_col().items_center().gap_2()
+            .child(div().w_full().text_center().text_size(crate::scale::tpx(13.)).text_color(primary).child(st.line.clone()))
+            .when(!st.next.is_empty(), |d| d.child(div().w_full().text_center().text_size(crate::scale::tpx(12.)).text_color(secondary).child(st.next.clone())))
+            .when(st.retry, |d| d.children(retry)))
+        .child(div().flex_1().min_h_0())
 }
 
 #[cfg(test)]

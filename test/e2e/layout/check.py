@@ -107,8 +107,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def judge(path):
     """the merge gate's frames: every finding not in known.json, one line for each distinct one with where it was seen"""
     scens = {s['name']: s for s in json.load(open(os.path.join(HERE, 'scenarios.json')))['scenarios']}
-    # The headless gate builds this attachment row from the replies picture.
+    # The headless gate builds these frames from the recorded pictures.
     scens['media-actions'] = {'text': ['Save', 'Copy']}
+    scens['viewer-review-bom'] = {'present': ['bom-rows']}
     known = json.load(open(os.path.join(HERE, 'known.json')))
     seen, n = {}, 0
     for line in open(path, encoding='utf-8'):

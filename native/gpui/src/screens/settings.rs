@@ -2086,6 +2086,26 @@ pub fn adv_shown(this: &Backplane) -> Option<String> {
     let adv = device_section(&page, &device_rows(&this.local)).iter().any(is_adv) || (on_page && rows.iter().any(is_adv));
     adv.then_some(page)
 }
+/// Individual named fold keys drawn on the current Settings page (e.g. `accounts/add`, `mouse/Board and schematic: each input`),
+/// registered alongside `adv_shown` so scripted clicks can target any named fold.
+pub fn adv_folds(this: &Backplane) -> Vec<String> {
+    let ui = &this.screens.settings_ui;
+    if !is_open(this) || ui.hubs || ui.permissions { return vec![] }
+    let rows = parse(&this.data["settings"]);
+    let on_page = this.data["settings"].is_object() && !ui.keys && matches!(shown(&rows), Shown::Page) && !hub_behind(ui, &rows[0].label);
+    let page = page_shown(ui, if on_page { rows[0].label.as_str() } else { "" }, ui.keys);
+    if ui.accounts || page == "accounts" {
+        let mut out = vec![super::accounts::ADD_FOLD.to_string()];
+        if super::accounts::has_quiet_fold(&this.screens.acct) {
+            out.push(super::accounts::QUIET_FOLD.to_string());
+        }
+        return out;
+    }
+    let mut list = device_section(&page, &device_rows(&this.local));
+    if on_page { list.extend(rows); }
+    let folded: Vec<usize> = (0..list.len()).filter(|&i| is_adv(&list[i])).collect();
+    folds(&page, &list, &folded).into_iter().map(|f| f.key).collect()
+}
 /// What a shut fold says at its right: how it is set (the hub's words), else how many settings are under it.
 fn fold_says(f: &Fold, list: &[Row]) -> String { if f.sum.is_empty() { f.rows.iter().filter(|&&i| !is_heading(&list[i])).count().to_string() } else { tr_lines(&f.sum) } }
 /// A fold line: the chevron the sidebar's folds use, its name, and at its right `says`. A press opens or shuts it (`toggle_adv` on `key`); it stays
@@ -2094,9 +2114,10 @@ pub(super) fn fold_el(cx: &mut Context<Backplane>, light: bool, key: &str, label
     let c = |n: &str| theme::color(light, n);
     let (page, to) = (key, key.to_string());
     let d = div().id(SharedString::from(format!("set-adv-{key}"))).mt_2().px_4().py(px(7.)).flex().items_center().justify_between().gap_3().bg(c("panel")).border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")).border_color(c("rule")))
-        .child(div().flex().flex_none().items_center().gap_2().child(crate::art::icon(if open { "chevron-down" } else { "chevron-right" }, 14., c("dim")))
-            .child(div().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::MEDIUM).text_color(c("text")).child(label.to_string())))
-        .child(div().min_w_0().truncate().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(says.to_string()));
+        .child(div().flex().flex_1().min_w_0().items_center().gap_2()
+            .child(div().flex_shrink_0().child(crate::art::icon(if open { "chevron-down" } else { "chevron-right" }, 14., c("dim"))))
+            .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::MEDIUM).text_color(c("text")).child(label.to_string())))
+        .when(!says.is_empty(), |d| d.child(div().flex_shrink_0().max_w(relative(0.45)).min_w_0().truncate().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(says.to_string())));
     // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only): `set-adv:<page>`
     let d = if crate::art::rects_on() { let rn = format!("set-adv:{page}"); d.relative().child(crate::art::probe_rect(rn.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&rn, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
     d.on_click(cx.listener(move |this, _, _, cx| toggle_adv(this, &to, cx))).into_any_element()

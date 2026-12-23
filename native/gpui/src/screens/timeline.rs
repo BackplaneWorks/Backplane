@@ -1409,7 +1409,7 @@ pub fn block_el(cx: &mut Context<Backplane>, reg: &Reg, light: bool, b: &Block, 
             let id = SharedString::from(format!("code-{key}"));
             let app = cx.entity().downgrade();
             div().w_full().bg(c("raise")).border_1().border_color(c("line")).flex().flex_col()
-                .child(div().flex().flex_wrap().flex_shrink_0().justify_end().gap_1().px_2().pt_1()
+                .child(div().flex().flex_wrap().flex_shrink_0().justify_end().gap_1().px_2().pt_1().pb_1()
                     .when(*cmd, |d| d.child(super::copyable::run_button(light, id.clone(), t.clone(), true, app, cx)))
                     .child(div().relative().child(super::copyable::button(light, id.clone(), t.clone(), super::copyable::Opts { word: true, always: true }, cx)).child(copy_probe(reg, copy_ix))))
                 .child(div().id(SharedString::from(format!("code-{key}"))).min_w_0().flex().overflow_x_scroll().px_2().pb_2().text_size(crate::scale::tpx(12.)).whitespace_nowrap().child(div().flex_none().child({ let mut s = SelText::new(reg, plain_spans(t), Kind::Code, light); s.tokens = tokens.clone(); s.into_any_element() })))

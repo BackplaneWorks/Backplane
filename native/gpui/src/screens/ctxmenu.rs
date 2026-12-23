@@ -12,8 +12,8 @@ pub struct Item { pub label: String, pub action: String, pub value: String, pub 
 pub struct Menu { pub at: Point<Pixels>, pub items: Vec<Item>, /// the item whose confirming click is awaited
     pub armed: Option<usize>, /// the probe ids of its entries are `<probe>:<label>` ("ctx" unless the opener names its own, e.g. "run-on")
     pub probe: &'static str, /// the highlighted row: Up/Down/Home/End move it, the pointer over a row puts it there, Enter or Space takes it
-    pub cur: Option<usize> }
-impl Menu { pub fn new(at: Point<Pixels>, items: Vec<Item>, probe: &'static str) -> Self { Menu { at, items, armed: None, probe, cur: None } } }
+    pub cur: Option<usize>, pub scroll: ScrollHandle }
+impl Menu { pub fn new(at: Point<Pixels>, items: Vec<Item>, probe: &'static str) -> Self { Menu { at, items, armed: None, probe, cur: None, scroll: ScrollHandle::new() } } }
 
 /// A key that moves a menu's highlight.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -333,7 +333,9 @@ impl Backplane {
     /// Up/Down/Home/End in an open menu, wherever the keyboard is (keys.rs binds them under `CtxMenu` at each field's depth, so the field behind it never gets them).
     pub(crate) fn ctx_nav(&mut self, key: Nav, cx: &mut Context<Self>) {
         let Some(m) = self.screens.ctx.as_mut() else { return };
-        m.cur = step(m.cur, m.items.len(), key); cx.notify();
+        m.cur = step(m.cur, m.items.len(), key);
+        if let Some(i) = m.cur { m.scroll.scroll_to_item(i); }
+        cx.notify();
     }
     /// Enter or Space: what a click on the highlighted row does (a Delete's first press arms it, the second does it); nothing highlighted, nothing done.
     pub(crate) fn ctx_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -442,18 +444,19 @@ pub fn shown_armed_label(it: &Item) -> String {
 }
 
 /// Where a menu of `n` entries opens from a control: its left edge under the control, or above it when below there is not room for all of it
-/// (an entry is about 22 px, the border and padding 10 px; 4 px of air).
+/// (an entry is about 22 px scaled by text size, the border and padding 10 px; 4 px of air).
 pub fn anchored(from: Bounds<Pixels>, window_h: Pixels, n: usize) -> Point<Pixels> {
-    let h = px(n as f32 * 22. + 10.);
+    let h = px(n as f32 * 22. * crate::scale::s() + 10.);
     let below = from.origin.y + from.size.height + px(4.);
     let y = if below + h <= window_h - px(4.) { below } else { (from.origin.y - h - px(4.)).max(px(4.)) };
     point(from.origin.x, y)
 }
 
 /// The menu over everything, with a backdrop that closes it; never past the window's edge.
-pub fn render(cx: &mut Context<Backplane>, light: bool, m: &Menu) -> AnyElement {
+pub fn render(cx: &mut Context<Backplane>, window: &Window, light: bool, m: &Menu) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
-    let mut list = div().min_w(px(190.)).flex().flex_col().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).occlude();
+    let max_h = (window.viewport_size().height - px(8.)).max(px(64.));
+    let mut list = div().id("ctx-menu-list").track_scroll(&m.scroll).min_w(px(190.)).max_h(max_h).overflow_y_scroll().flex().flex_col().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).occlude();
     for (i, it) in m.items.iter().enumerate() {
         let (armed, lit) = (m.armed == Some(i), m.cur == Some(i));
         let label = if armed { shown_armed_label(it) } else if it.action == LOCAL_SUB { format!("{} \u{203a}", crate::i18n::trs(&it.label)) } else if it.action == LOCAL_QUOTE { crate::i18n::t("menu.quote") } else { crate::i18n::trs(&it.label) };
@@ -492,7 +495,7 @@ mod tests {
     }
     #[test] fn delete_asks_in_the_menu_and_the_second_click_deletes() {
         let t = j(r#"{"id":"http://h:1|t7","pinned":false}"#);
-        let mut m = Menu { at: Point::default(), items: thread_items(&t, "p1"), armed: None, probe: "ctx", cur: None };
+        let mut m = Menu::new(Point::default(), thread_items(&t, "p1"), "ctx");
         let del = m.items.iter().position(|i| i.action == "row-delete").unwrap();
         let s1 = press(&mut m, del, &Value::Null);
         assert_eq!(sent(&s1.send), Some(("row-delete".into(), "http://h:1|t7".into())), "the first click arms the hub's confirm"); assert!(!s1.close && m.armed == Some(del));
@@ -500,16 +503,16 @@ mod tests {
         let armed = j(r#"{"deleting":{"id":"http://h:1|t7"}}"#);
         let s2 = press(&mut m, del, &armed); assert_eq!(sent(&s2.send), Some(("row-delete".into(), "http://h:1|t7".into()))); assert!(s2.close, "the second click deletes and shuts the menu");
         // the hub forgot the armed delete in between (a sidebar page): the click arms it again, the menu stays
-        let mut m2 = Menu { at: Point::default(), items: thread_items(&t, "p1"), armed: Some(del), probe: "ctx", cur: None };
+        let mut m2 = Menu { armed: Some(del), ..Menu::new(Point::default(), thread_items(&t, "p1"), "ctx") };
         let s3 = press(&mut m2, del, &Value::Null); assert!(!s3.close && sent(&s3.send).is_some());
         // shut with Delete armed: the hub's confirm goes too; shut with nothing armed sends nothing
         assert_eq!(sent(&disarm(&m2)), Some(("delete-no".into(), String::new()))); m2.armed = None; assert!(disarm(&m2).is_none());
         // a project's Remove asks in the menu, the hub hears only the second click
-        let mut p = Menu { at: Point::default(), items: project_items("p1"), armed: None, probe: "ctx", cur: None };
+        let mut p = Menu::new(Point::default(), project_items("p1"), "ctx");
         let s = press(&mut p, 5, &Value::Null); assert!(s.send.is_none() && !s.close); assert_eq!(armed_label(&p.items[5]), "Click again to remove"); assert!(disarm(&p).is_none());
         let s = press(&mut p, 5, &Value::Null); assert_eq!(sent(&s.send), Some(("proj-remove".into(), "p1".into()))); assert!(s.close);
         // any other item does what it says at once
-        let mut m3 = Menu { at: Point::default(), items: thread_items(&t, "p1"), armed: None, probe: "ctx", cur: None }; let s = press(&mut m3, 0, &Value::Null); assert!(s.close && sent(&s.send).unwrap().0 == "row-pin");
+        let mut m3 = Menu::new(Point::default(), thread_items(&t, "p1"), "ctx"); let s = press(&mut m3, 0, &Value::Null); assert!(s.close && sent(&s.send).unwrap().0 == "row-pin");
     }
     #[test] fn the_thread_names_menu_asks_before_its_delete_too() {
         let d = j(r#"{"thread":{"id":"http://h:1|t7","menu":[{"label":"Diff","action":"diff","value":""},{"label":"Delete","action":"row-delete","value":"t7","danger":true}]},"projects":[]}"#);

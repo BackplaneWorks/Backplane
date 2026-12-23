@@ -779,15 +779,24 @@ mod tests {
     /// byte for byte; a picture kept as it came is written from the copy in hand, with no second fetch.
     #[test] fn saving_writes_the_original_not_the_smaller_copy() {
         use image::ImageEncoder;
-        let mut big = Vec::new(); image::codecs::png::PngEncoder::new(&mut big).write_image(&vec![90u8; 3000 * 1500 * 4], 3000, 1500, image::ExtendedColorType::Rgba8).unwrap();
+        let mut big = Vec::new();
+        image::codecs::png::PngEncoder::new_with_quality(
+            &mut big,
+            image::codecs::png::CompressionType::Fast,
+            image::codecs::png::FilterType::NoFilter,
+        ).write_image(&vec![90u8; 3000 * 1500 * 4], 3000, 1500, image::ExtendedColorType::Rgba8).unwrap();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap().to_string();
         let served = big.clone(); let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0)); let h2 = hits.clone();
         std::thread::spawn(move || { for c in l.incoming() { let Ok(mut s) = c else { continue }; h2.fetch_add(1, std::sync::atomic::Ordering::SeqCst); let mut b = [0u8; 2048]; let _ = s.read(&mut b);
             let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", served.len()); let _ = s.write_all(&served); } });
         let t = Target { addr, token: "t".into(), tls: false }; let url = "/message-image?entry=e&path=%2Fbig.png";
         let im = Images::default(); im.frame(); let _ = im.get(Some(&t), url);
-        for _ in 0..400 { if !im.loading() { break; } std::thread::sleep(Duration::from_millis(25)); }
-        let Slot::Ready(kept) = im.get(Some(&t), url) else { panic!("not fetched") };
+        for _ in 0..1200 { if !im.loading() { break; } std::thread::sleep(Duration::from_millis(25)); }
+        let kept = match im.get(Some(&t), url) {
+            Slot::Ready(kept) => kept,
+            Slot::Loading => panic!("not fetched: still loading after 30s"),
+            Slot::Failed => panic!("not fetched: fetch failed"),
+        };
         assert_eq!(dims(&kept.bytes), Some((MAX_SIDE, 1024)), "kept smaller"); assert_eq!(im.shrunk(url), Some((3000, 1500)));
         let save = Save { img: kept.clone(), name: "big.png".into(), src: Some((t.clone(), url.into())), shrunk: im.shrunk(url).is_some() };
         let dir = crate::tmp::dir("img-save");

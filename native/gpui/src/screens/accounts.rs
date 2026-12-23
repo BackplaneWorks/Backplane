@@ -566,6 +566,10 @@ pub const ADD_ROW_MIN: f32 = 380.0;
 pub const QUIET_FOLD: &str = "accounts/quiet";
 /// The key of the fold over the add box.
 pub const ADD_FOLD: &str = "accounts/add";
+/// Whether the Accounts page currently draws the "Providers not set up" fold.
+pub fn has_quiet_fold(st: &Accounts) -> bool {
+    st.snap["people"].as_array().is_some_and(|people| !arrange(&st.snap, people).1.is_empty())
+}
 pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32, fold_open: bool, add_open: bool) -> Vec<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let mut out: Vec<AnyElement> = vec![];
