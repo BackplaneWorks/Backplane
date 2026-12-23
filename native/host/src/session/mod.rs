@@ -739,12 +739,19 @@ fn policy_error(pol: &Value) -> Option<&'static str> {
 /// view.page history pages and every other request do not).
 fn acknowledges(method: &str, mirror: bool) -> bool { method == "view.open" && !mirror }
 
+type SubLogRow = (String, String, String, u64);
+type SubLogCachedRow = (u32, Option<Arc<SubLogRow>>);
 struct SubLogCacheEntry {
     store_path: std::path::PathBuf,
     thread: String,
     count: usize,
     value: Arc<Value>,
+    /// Hydrated `(seq, Option<Arc<(role, akind, text, at)>>)` for the newest `SUB_WINDOW` entries,
+    /// kept for the most-recent active threads so incremental subagent log growth only hydrates
+    /// the newly-appended `delta` entries from disk with zero String clones on reused rows.
+    rows: Option<Arc<Vec<SubLogCachedRow>>>,
 }
+const SUB_LOG_ROWS_RETAIN: usize = 8;
 static SUB_LOG_CACHE: std::sync::Mutex<Vec<SubLogCacheEntry>> = std::sync::Mutex::new(Vec::new());
 static SUB_LOG_HOST: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
 
@@ -755,17 +762,33 @@ fn sub_log_cache_get(store_path: &std::path::Path, thread: &str, count: usize) -
         .map(|e| Arc::clone(&e.value))
 }
 
-fn sub_log_cache_put(store_path: std::path::PathBuf, thread: String, count: usize, value: Arc<Value>) {
+fn sub_log_cache_prev_rows(store_path: &std::path::Path, thread: &str) -> Option<Arc<Vec<SubLogCachedRow>>> {
+    let g = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    g.iter()
+        .find(|e| e.thread == thread && e.store_path.as_path() == store_path)
+        .and_then(|e| e.rows.as_ref().map(Arc::clone))
+}
+
+fn sub_log_cache_put(
+    store_path: std::path::PathBuf,
+    thread: String,
+    count: usize,
+    value: Arc<Value>,
+    rows: Arc<Vec<SubLogCachedRow>>,
+) {
     let mut g = SUB_LOG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(e) = g.iter_mut().find(|e| e.thread == thread && e.store_path == store_path) {
-        e.count = count;
-        e.value = value;
-        return;
+    if let Some(pos) = g.iter().position(|e| e.thread == thread && e.store_path == store_path) {
+        g.remove(pos);
     }
     if g.len() >= 64 {
         g.remove(0);
     }
-    g.push(SubLogCacheEntry { store_path, thread, count, value });
+    g.push(SubLogCacheEntry { store_path, thread, count, value, rows: Some(rows) });
+    // Keep hydrated raw rows only for the newest `SUB_LOG_ROWS_RETAIN` threads to bound RAM.
+    let drop_before = g.len().saturating_sub(SUB_LOG_ROWS_RETAIN);
+    for e in &mut g[..drop_before] {
+        e.rows = None;
+    }
 }
 
 /// Slice `s` into UTF-8 chunks of at most `max_chars` Unicode scalar values without allocating a `Vec<char>`.
@@ -1279,15 +1302,83 @@ impl Hub {
     }
 
     async fn hydrate_sub_log(&self, thread: String, n: usize, snap: crate::model::TailEntsSnap) -> Arc<Value> {
+        prof!("view.sub_log");
         let store = self.store.clone();
-        let v = tokio::task::spawn_blocking(prof_carry!(move || {
+        let prev_rows = sub_log_cache_prev_rows(self.store.path(), &thread);
+        let (v, next_rows) = tokio::task::spawn_blocking(prof_carry!(move || {
             let ents = snap.resolve();
-            let rows: Vec<(String, String, String, u64)> = crate::model::Model::hydrate_tail(&store, &ents).into_iter().map(|r| (r.role, r.akind, r.text, r.at)).collect();
-            crate::present::panels::sub_log(&rows)
-        })).await.unwrap_or(Value::Null);
+            let cached_rows: Vec<SubLogCachedRow> = if let Some(prev) = prev_rows {
+                // Fast path: append-only log growth shifts the newest-first window by `delta` entries.
+                let prefix_delta = prev.first().and_then(|(first_seq, _)| {
+                    let delta = ents.iter().position(|e| e.seq == *first_seq)?;
+                    let overlap = ents.len() - delta;
+                    (overlap <= prev.len()
+                        && ents[delta..].iter().zip(prev[..overlap].iter()).all(|(e, (s, _))| e.seq == *s))
+                        .then_some(delta)
+                });
+                if let Some(delta) = prefix_delta {
+                    let missing = &ents[..delta];
+                    let hydrated_missing: std::collections::HashMap<u32, Arc<SubLogRow>> = if missing.is_empty() {
+                        std::collections::HashMap::new()
+                    } else {
+                        crate::model::Model::hydrate_tail(&store, missing)
+                            .into_iter()
+                            .map(|r| (r.seq as u32, Arc::new((r.role, r.akind, r.text, r.at))))
+                            .collect()
+                    };
+                    let mut out: Vec<SubLogCachedRow> = Vec::with_capacity(ents.len());
+                    for e in missing {
+                        out.push((e.seq, hydrated_missing.get(&e.seq).map(Arc::clone)));
+                    }
+                    let overlap = ents.len() - delta;
+                    out.extend(prev[..overlap].iter().map(|(s, r)| (*s, r.as_ref().map(Arc::clone))));
+                    out
+                } else {
+                    let prev_map: std::collections::HashMap<u32, usize> =
+                        prev.iter().enumerate().map(|(idx, (seq, _))| (*seq, idx)).collect();
+                    let missing: Vec<crate::model::Ent> = ents
+                        .iter()
+                        .copied()
+                        .filter(|e| !prev_map.contains_key(&e.seq))
+                        .collect();
+                    let hydrated_missing: std::collections::HashMap<u32, Arc<SubLogRow>> = if missing.is_empty() {
+                        std::collections::HashMap::new()
+                    } else {
+                        crate::model::Model::hydrate_tail(&store, &missing)
+                            .into_iter()
+                            .map(|r| (r.seq as u32, Arc::new((r.role, r.akind, r.text, r.at))))
+                            .collect()
+                    };
+                    ents.iter()
+                        .map(|e| {
+                            let row = if let Some(&idx) = prev_map.get(&e.seq) {
+                                prev[idx].1.as_ref().map(Arc::clone)
+                            } else {
+                                hydrated_missing.get(&e.seq).map(Arc::clone)
+                            };
+                            (e.seq, row)
+                        })
+                        .collect()
+                }
+            } else {
+                let hydrated = crate::model::Model::hydrate_tail(&store, &ents);
+                let mut by_seq: std::collections::HashMap<u32, Arc<SubLogRow>> = hydrated
+                    .into_iter()
+                    .map(|r| (r.seq as u32, Arc::new((r.role, r.akind, r.text, r.at))))
+                    .collect();
+                ents.iter().map(|e| (e.seq, by_seq.remove(&e.seq))).collect()
+            };
+            let v = crate::present::panels::sub_log_iter(
+                cached_rows
+                    .iter()
+                    .filter_map(|(_, r)| r.as_deref())
+                    .map(|(c, k, t, a)| (c.as_str(), k.as_str(), t.as_str(), *a)),
+            );
+            (v, Arc::new(cached_rows))
+        })).await.unwrap_or_else(|_| (Value::Null, Arc::new(Vec::new())));
         let host = SUB_LOG_HOST.get_or_init(|| async { crate::net::botnet::name().await }).await;
         let full = Arc::new(json!({"host": host, "calls": v}));
-        sub_log_cache_put(self.store.path().to_path_buf(), thread, n, Arc::clone(&full));
+        sub_log_cache_put(self.store.path().to_path_buf(), thread, n, Arc::clone(&full), next_rows);
         full
     }
 
@@ -1423,7 +1514,7 @@ impl Hub {
                 Some(w) => w,
                 None => {
                     let h = Arc::clone(&hit);
-                    tokio::task::spawn_blocking(move || h.window.load()).await.ok()?
+                    tokio::task::spawn_blocking(prof_carry!(move || h.window.load())).await.ok()?
                 }
             };
             let hot_page = hit.page_json.try_load_hot();
@@ -1923,6 +2014,126 @@ mod nohelper_tests {
         assert_eq!(w_packed, w_full);
         assert_eq!(w_packed["contextMessages"], json!(["a_vis", "u_vis"]));
 
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    async fn sub_log_incremental_hydration_exact_parity_across_growth_and_sliding_window() {
+        let home = crate::plat::tmp::dir("sub-log-inc");
+        let sub_key = crate::agents::bg::log("t1");
+        let mut lines = String::new();
+        lines.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"/tmp\",\"at\":1}\n");
+        lines.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T1\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
+        lines.push_str(&format!(
+            "{{\"$\":\"ActivityLogged\",\"thread\":\"{sub_key}\",\"act\":\"a0\",\"tone\":\"c1\",\"kind\":\"start:subagent\",\"summary\":\"Explore repo\",\"at\":100}}\n"
+        ));
+        lines.push_str(&format!(
+            "{{\"$\":\"ActivityLogged\",\"thread\":\"{sub_key}\",\"act\":\"a1\",\"tone\":\"c1\",\"kind\":\"about\",\"summary\":\"{{\\\"type\\\":\\\"research\\\",\\\"model\\\":\\\"sonnet\\\",\\\"prompt\\\":\\\"Check files\\\"}}\",\"at\":101}}\n"
+        ));
+        for i in 0..200u64 {
+            lines.push_str(&format!(
+                "{{\"$\":\"ActivityLogged\",\"thread\":\"{sub_key}\",\"act\":\"s{i}\",\"tone\":\"c1\",\"kind\":\"Read\",\"summary\":\"file_{i}.rs\",\"at\":{}}}\n",
+                102 + i
+            ));
+        }
+        std::fs::write(home.join("events.jsonl"), lines).unwrap();
+
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+
+        let oracle = |h: &Arc<Hub>| {
+            let h = h.clone();
+            let sub_key = sub_key.clone();
+            async move {
+                let rows: Vec<(String, String, String, u64)> = h
+                    .tail(&sub_key, crate::present::panels::SUB_WINDOW)
+                    .await
+                    .into_iter()
+                    .map(|r| (r.role, r.akind, r.text, r.at))
+                    .collect();
+                crate::present::panels::sub_log(&rows)
+            }
+        };
+
+        // 1. Cold hydration (202 entries).
+        let v1 = h.sub_log_for("t1").await;
+        assert_eq!(v1["calls"], oracle(&h).await);
+
+        // 2. Append 5 entries -> incremental hydration must match full oracle bit-for-bit.
+        for i in 200..205u64 {
+            h.commit(&json!({"$":"ActivityLogged","thread":sub_key,"act":format!("s{i}"),"tone":"c1","kind":"Grep","summary":format!("pat_{i}"),"at":102 + i})).await.unwrap();
+        }
+        let v2 = h.sub_log_for("t1").await;
+        assert_eq!(v2["calls"], oracle(&h).await);
+        assert_eq!(v2["calls"]["c1"]["steps"], json!(205));
+
+        // 3. Push past SUB_WINDOW (600) so the window slides -> incremental hydration must match full oracle bit-for-bit.
+        let mut batch = Vec::new();
+        for i in 205..620u64 {
+            batch.push(json!({"$":"ActivityLogged","thread":sub_key,"act":format!("s{i}"),"tone":"c1","kind":"Bash","summary":format!("cmd_{i}"),"at":102 + i}));
+        }
+        h.commit_many(&batch).await.unwrap();
+        let v3 = h.sub_log_for("t1").await;
+        assert_eq!(v3["calls"], oracle(&h).await);
+
+        // 4. Append 2 more past SUB_WINDOW (end + outcome) -> incremental hydration must match full oracle bit-for-bit.
+        h.commit_many(&[
+            json!({"$":"ActivityLogged","thread":sub_key,"act":"out1","tone":"c1","kind":"outcome","summary":"{\"summary\":\"done\",\"usage\":{\"total_tokens\":1234}}","at":900}),
+            json!({"$":"ActivityLogged","thread":sub_key,"act":"end1","tone":"c1","kind":"end","summary":"completed","at":901}),
+        ]).await.unwrap();
+        let v4 = h.sub_log_for("t1").await;
+        assert_eq!(v4["calls"], oracle(&h).await);
+        assert_eq!(v4["calls"]["c1"]["end"], json!("completed"));
+        assert_eq!(v4["calls"]["c1"]["tokens"], json!(1234));
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn bench_sub_log_incremental_vs_full_600_rows() {
+        let home = crate::plat::tmp::dir("sub-log-bench");
+        let sub_key = crate::agents::bg::log("t1");
+        let mut lines = String::new();
+        lines.push_str("{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"P\",\"root\":\"/tmp\",\"at\":1}\n");
+        lines.push_str("{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T1\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n");
+        for i in 0..600u64 {
+            lines.push_str(&format!(
+                "{{\"$\":\"ActivityLogged\",\"thread\":\"{sub_key}\",\"act\":\"s{i}\",\"tone\":\"c1\",\"kind\":\"Bash\",\"summary\":\"cargo test --offline module_{i} -- --nocapture\",\"at\":{}}}\n",
+                100 + i
+            ));
+        }
+        std::fs::write(home.join("events.jsonl"), lines).unwrap();
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let h = Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+
+        // Warm cache at 600 rows.
+        let _ = h.sub_log_for("t1").await;
+
+        let iters = 50u64;
+        // Measure full 600-row hydration (old behavior) on each +1 append.
+        let mut full_ns = 0u128;
+        let mut inc_ns = 0u128;
+        for i in 0..iters {
+            h.commit(&json!({"$":"ActivityLogged","thread":sub_key,"act":format!("inc{i}"),"tone":"c1","kind":"Read","summary":format!("src/file_{i}.rs"),"at":800 + i})).await.unwrap();
+            let snap = { h.model().await.tail_ents_snap(&sub_key, crate::present::panels::SUB_WINDOW) };
+            let t0 = std::time::Instant::now();
+            let ents = snap.resolve();
+            let rows: Vec<(String, String, String, u64)> = crate::model::Model::hydrate_tail(&h.store, &ents).into_iter().map(|r| (r.role, r.akind, r.text, r.at)).collect();
+            let v_full = crate::present::panels::sub_log(&rows);
+            full_ns += t0.elapsed().as_nanos();
+
+            let t1 = std::time::Instant::now();
+            let v_inc = h.sub_log_for("t1").await;
+            inc_ns += t1.elapsed().as_nanos();
+            assert_eq!(v_inc["calls"], v_full);
+        }
+        let full_ms = full_ns as f64 / 1e6 / iters as f64;
+        let inc_ms = inc_ns as f64 / 1e6 / iters as f64;
+        eprintln!(
+            "SUB_LOG_HYDRATE_BENCH (600-row window, +1 append, {iters} iters): full={full_ms:.3}ms | incremental={inc_ms:.3}ms | speedup={:.1}x",
+            full_ms / inc_ms.max(0.0001)
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

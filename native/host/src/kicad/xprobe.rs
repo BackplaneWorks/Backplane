@@ -13,7 +13,7 @@
 use super::{embed, ipc, kserve as ks, project, sexpr};
 use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
-use std::{collections::{BTreeSet, HashMap}, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock, Weak}};
+use std::{borrow::Cow, collections::{BTreeSet, HashMap}, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock, Weak}};
 
 // Pure rules -----------------------------------------------------------------------------------------------------------------
 
@@ -154,43 +154,481 @@ pub fn selection_event(ev: &Value) -> Option<(&'static str, Names)> {
 }
 
 // The project's names (`kicad.names`) -----------------------------------------------------------------------------------------
+//
+// Zero-allocation streaming S-expression scanner over `&[u8]`: skips non-matching top-level forms
+// (`segment`, `via`, `zone`, `gr_*`, `wire`, `junction`, `lib_symbols`, ...) and inner sublists
+// (`pad`, `fp_*`, `pin`, `polyline`, ...) in a tight byte loop instead of allocating a `Vec<&[u8]>` and
+// full `sexpr::Sx` AST trees across 20+ MB boards. Unbalanced or mid-write files (where
+// `sexpr::forms` returns `None`) discard partial results for exact parity.
 
-/// A board's reference designators and net names.
-pub fn board_names(b: &[u8], refs: &mut BTreeSet<String>, nets: &mut BTreeSet<String>) {
-    for f in sexpr::forms(b).unwrap_or_default() {
-        if !matches!(super::schematic::head(f), b"footprint" | b"module" | b"net") { continue }
-        let x = sexpr::parse(f);
-        match x.name() {
-            "footprint" | "module" => {
-                let r = super::board::prop(&x, "Reference");
-                let r = if r.is_empty() { x.all("fp_text").find(|t| t.arg(0) == "reference").map(|t| t.arg(1)).unwrap_or("") } else { r };
-                if is_reference(r) { refs.insert(r.to_string()); }
+#[inline]
+fn sx_skip_ws(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && b[i] <= 32 { i += 1; }
+    i
+}
+
+#[inline]
+fn sx_skip_string(b: &[u8], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    let n = b.len();
+    while j < n {
+        let c = b[j];
+        if c == b'"' {
+            return Some(j + 1);
+        }
+        if c == b'\\' {
+            j += 2;
+        } else {
+            j += 1;
+        }
+    }
+    None
+}
+
+/// Skip the remainder of a parenthesized list starting right after `(` (depth = 1).
+#[inline]
+fn sx_skip_list(b: &[u8], mut i: usize) -> Option<usize> {
+    let mut depth = 1u32;
+    let n = b.len();
+    while i < n {
+        let c = b[i];
+        i += 1;
+        if c == b'(' {
+            depth += 1;
+        } else if c == b')' {
+            depth -= 1;
+            if depth == 0 { return Some(i); }
+        } else if c == b'"' {
+            i = sx_skip_string(b, i - 1)?;
+        }
+    }
+    None
+}
+
+#[inline]
+fn sx_decode_slice(slice: &[u8]) -> Cow<'_, str> {
+    match std::str::from_utf8(slice) {
+        Ok(s) => Cow::Borrowed(s),
+        Err(_) => Cow::Owned(sexpr::decode(slice)),
+    }
+}
+
+fn sx_read_quoted(b: &[u8], i: usize) -> Option<(Cow<'_, str>, usize)> {
+    let start = i + 1;
+    let n = b.len();
+    let mut pos = start;
+    while pos < n && b[pos] != b'"' && b[pos] != b'\\' {
+        pos += 1;
+    }
+    if pos >= n { return None; }
+    if b[pos] == b'"' {
+        return Some((sx_decode_slice(&b[start..pos]), pos + 1));
+    }
+    let mut acc = b[start..pos].to_vec();
+    let mut j = pos;
+    let mut closed = false;
+    while j < b.len() {
+        let c = b[j];
+        if c == b'\\' {
+            j += 1;
+            if j < b.len() {
+                acc.push(if b[j] == b'n' { 10 } else { b[j] });
+                j += 1;
             }
-            // (net 3 "GND") in KiCad 9 and before, (net "GND") after
-            "net" => { let n = if x.args().len() >= 2 { x.arg(1) } else { x.arg(0) }; if clean_net(n) { nets.insert(n.to_string()); } }
-            _ => {}
+        } else if c == b'"' {
+            j += 1;
+            closed = true;
+            break;
+        } else {
+            acc.push(c);
+            j += 1;
+        }
+    }
+    if !closed { return None; }
+    let s = match String::from_utf8(acc) {
+        Ok(s) => s,
+        Err(e) => sexpr::decode(e.as_bytes()),
+    };
+    Some((Cow::Owned(s), j))
+}
+
+#[inline]
+fn sx_read_atom(b: &[u8], i: usize) -> (Cow<'_, str>, usize) {
+    let mut j = i;
+    while j < b.len() && b[j] > 32 && !matches!(b[j], b'(' | b')' | b'"') {
+        j += 1;
+    }
+    (sx_decode_slice(&b[i..j]), j)
+}
+
+/// Read the head atom of a child list starting right after `(`. Returns `(head_bytes, next_idx)`.
+/// If the list does not start with an atom (e.g. `("str" ...)` or `()`), returns `(&[], next_idx)`.
+#[inline]
+fn sx_child_head(b: &[u8], i: usize) -> (&[u8], usize) {
+    let start = sx_skip_ws(b, i);
+    if start >= b.len() || matches!(b[start], b'(' | b')' | b'"') {
+        return (&[], start);
+    }
+    let mut j = start;
+    while j < b.len() && b[j] > 32 && !matches!(b[j], b'(' | b')' | b'"') {
+        j += 1;
+    }
+    (&b[start..j], j)
+}
+
+/// Read the next argument inside a list (not at `)`). A nested list counts as an arg whose text is `""`.
+/// Returns `Ok(None)` if `)` is reached, `Ok(Some((text, next_i)))` for an arg, or `Err(())` on unbalanced/unclosed input.
+#[inline]
+fn sx_next_arg<'a>(b: &'a [u8], i: usize) -> Result<Option<(Cow<'a, str>, usize)>, ()> {
+    let i = sx_skip_ws(b, i);
+    if i >= b.len() { return Err(()); }
+    match b[i] {
+        b')' => Ok(None),
+        b'(' => {
+            let next = sx_skip_list(b, i + 1).ok_or(())?;
+            Ok(Some((Cow::Borrowed(""), next)))
+        }
+        b'"' => {
+            let (s, next) = sx_read_quoted(b, i).ok_or(())?;
+            Ok(Some((s, next)))
+        }
+        _ => {
+            let (s, next) = sx_read_atom(b, i);
+            Ok(Some((s, next)))
         }
     }
 }
-/// A schematic sheet's references and labels, and the sheet files it names (relative to its folder).
-pub fn sheet_names(b: &[u8], refs: &mut BTreeSet<String>, nets: &mut BTreeSet<String>) -> Vec<String> {
-    let mut subs = vec![];
-    for f in sexpr::forms(b).unwrap_or_default() {
-        if !matches!(super::schematic::head(f), b"symbol" | b"label" | b"global_label" | b"hierarchical_label" | b"sheet") { continue }
-        let x = sexpr::parse(f);
-        match x.name() {
-            "symbol" => {
-                // every instance's reference (a sheet used twice has two), else the symbol's own
-                let mut any = false;
-                for inst in x.all("instances") { for p in inst.all("project") { for path in p.all("path") { let r = path.get("reference").arg(0); if is_reference(r) { refs.insert(r.to_string()); any = true; } } } }
-                if !any { let r = super::board::prop(&x, "Reference"); if is_reference(r) { refs.insert(r.to_string()); } }
+
+/// Iterate top-level forms (depth 1 -> 2) in `b`, calling `on_form(head, after_head_pos)` which must
+/// consume the rest of the form up to and including its closing `)` and return the next byte index.
+/// Returns `true` iff the entire buffer was balanced with no unclosed strings (matching `sexpr::forms`).
+fn sx_scan_top(b: &[u8], mut on_form: impl FnMut(&[u8], usize) -> Option<usize>) -> bool {
+    let mut i = 0usize;
+    let mut depth = 0u32;
+    let n = b.len();
+    while i < n {
+        let c = b[i];
+        if c == b'"' {
+            let Some(next) = sx_skip_string(b, i) else { return false };
+            i = next;
+        } else if c == b'(' {
+            if depth == 0 {
+                depth = 1;
+                i += 1;
+            } else {
+                // depth == 1: top-level form starts at `i`.
+                let head_start = i + 1;
+                let mut h_end = head_start;
+                while h_end < n && b[h_end] > 32 && !matches!(b[h_end], b'(' | b')' | b'"') {
+                    h_end += 1;
+                }
+                let head = &b[head_start..h_end];
+                let Some(next) = on_form(head, h_end) else { return false };
+                i = next;
             }
-            "label" | "global_label" | "hierarchical_label" => { let n = x.arg(0); if clean_net(n) { nets.insert(n.to_string()); } }
-            "sheet" => { let f = super::schematic::sheet_prop(&x, "Sheetfile", "Sheet file"); if !f.is_empty() { subs.push(f.to_string()); } }
-            _ => {}
+        } else if c == b')' {
+            if depth == 0 { return false; }
+            depth -= 1;
+            i += 1;
+        } else {
+            i += 1;
         }
     }
-    subs
+    depth == 0
+}
+
+fn scan_footprint_ref(b: &[u8], mut i: usize) -> Option<(Option<String>, usize)> {
+    let mut prop_ref: Option<String> = None;
+    let mut fp_text_ref: Option<String> = None;
+    loop {
+        i = sx_skip_ws(b, i);
+        if i >= b.len() { return None; }
+        match b[i] {
+            b')' => {
+                let found = prop_ref.filter(|s| !s.is_empty()).or(fp_text_ref);
+                return Some((found, i + 1));
+            }
+            b'"' => { i = sx_skip_string(b, i)?; }
+            b'(' => {
+                let (head, after_head) = sx_child_head(b, i + 1);
+                if prop_ref.is_none() && head == b"property" {
+                    let mut j = after_head;
+                    if let Ok(Some((a0, j1))) = sx_next_arg(b, j) {
+                        j = j1;
+                        if a0 == "Reference" {
+                            if let Ok(Some((a1, j2))) = sx_next_arg(b, j) {
+                                j = j2;
+                                let val = a1.into_owned();
+                                let non_empty = !val.is_empty();
+                                prop_ref = Some(val);
+                                i = sx_skip_list(b, j)?;
+                                if non_empty {
+                                    // Found non-empty (property "Reference" "..."); skip rest of footprint.
+                                    let end = sx_skip_list(b, i)?;
+                                    return Some((prop_ref, end));
+                                }
+                                continue;
+                            } else {
+                                prop_ref = Some(String::new());
+                            }
+                        }
+                    }
+                    i = sx_skip_list(b, j)?;
+                } else if fp_text_ref.is_none() && head == b"fp_text" {
+                    let mut j = after_head;
+                    if let Ok(Some((a0, j1))) = sx_next_arg(b, j) {
+                        j = j1;
+                        if a0 == "reference" {
+                            if let Ok(Some((a1, j2))) = sx_next_arg(b, j) {
+                                j = j2;
+                                fp_text_ref = Some(a1.into_owned());
+                            } else {
+                                fp_text_ref = Some(String::new());
+                            }
+                        }
+                    }
+                    i = sx_skip_list(b, j)?;
+                } else {
+                    i = sx_skip_list(b, after_head)?;
+                }
+            }
+            _ => {
+                let (_, next) = sx_read_atom(b, i);
+                i = next;
+            }
+        }
+    }
+}
+
+fn scan_symbol_refs(b: &[u8], mut i: usize, out_refs: &mut Vec<String>) -> Option<usize> {
+    let mut any_inst = false;
+    let mut prop_ref: Option<String> = None;
+    loop {
+        i = sx_skip_ws(b, i);
+        if i >= b.len() { return None; }
+        match b[i] {
+            b')' => {
+                if !any_inst {
+                    if let Some(r) = prop_ref {
+                        if is_reference(&r) { out_refs.push(r); }
+                    }
+                }
+                return Some(i + 1);
+            }
+            b'"' => { i = sx_skip_string(b, i)?; }
+            b'(' => {
+                let (head, after_head) = sx_child_head(b, i + 1);
+                if head == b"instances" {
+                    // (instances (project "..." (path "..." (reference "R1") ...)))
+                    let mut j = after_head;
+                    loop {
+                        j = sx_skip_ws(b, j);
+                        if j >= b.len() { return None; }
+                        match b[j] {
+                            b')' => { i = j + 1; break; }
+                            b'"' => { j = sx_skip_string(b, j)?; }
+                            b'(' => {
+                                let (phead, pafter) = sx_child_head(b, j + 1);
+                                if phead == b"project" {
+                                    let mut k = pafter;
+                                    loop {
+                                        k = sx_skip_ws(b, k);
+                                        if k >= b.len() { return None; }
+                                        match b[k] {
+                                            b')' => { j = k + 1; break; }
+                                            b'"' => { k = sx_skip_string(b, k)?; }
+                                            b'(' => {
+                                                let (path_head, path_after) = sx_child_head(b, k + 1);
+                                                if path_head == b"path" {
+                                                    let mut m = path_after;
+                                                    let mut got_ref = false;
+                                                    loop {
+                                                        m = sx_skip_ws(b, m);
+                                                        if m >= b.len() { return None; }
+                                                        match b[m] {
+                                                            b')' => { k = m + 1; break; }
+                                                            b'"' => { m = sx_skip_string(b, m)?; }
+                                                            b'(' => {
+                                                                let (rhead, rafter) = sx_child_head(b, m + 1);
+                                                                if !got_ref && rhead == b"reference" {
+                                                                    got_ref = true;
+                                                                    let mut n = rafter;
+                                                                    if let Ok(Some((r, n1))) = sx_next_arg(b, n) {
+                                                                        n = n1;
+                                                                        if is_reference(&r) {
+                                                                            out_refs.push(r.into_owned());
+                                                                            any_inst = true;
+                                                                        }
+                                                                    }
+                                                                    m = sx_skip_list(b, n)?;
+                                                                } else {
+                                                                    m = sx_skip_list(b, rafter)?;
+                                                                }
+                                                            }
+                                                            _ => { let (_, next) = sx_read_atom(b, m); m = next; }
+                                                        }
+                                                    }
+                                                } else {
+                                                    k = sx_skip_list(b, path_after)?;
+                                                }
+                                            }
+                                            _ => { let (_, next) = sx_read_atom(b, k); k = next; }
+                                        }
+                                    }
+                                } else {
+                                    j = sx_skip_list(b, pafter)?;
+                                }
+                            }
+                            _ => { let (_, next) = sx_read_atom(b, j); j = next; }
+                        }
+                    }
+                } else if prop_ref.is_none() && head == b"property" {
+                    let mut j = after_head;
+                    if let Ok(Some((a0, j1))) = sx_next_arg(b, j) {
+                        j = j1;
+                        if a0 == "Reference" {
+                            if let Ok(Some((a1, j2))) = sx_next_arg(b, j) {
+                                j = j2;
+                                prop_ref = Some(a1.into_owned());
+                            } else {
+                                prop_ref = Some(String::new());
+                            }
+                        }
+                    }
+                    i = sx_skip_list(b, j)?;
+                } else {
+                    i = sx_skip_list(b, after_head)?;
+                }
+            }
+            _ => {
+                let (_, next) = sx_read_atom(b, i);
+                i = next;
+            }
+        }
+    }
+}
+
+fn scan_sheet_file(b: &[u8], mut i: usize) -> Option<(Option<String>, usize)> {
+    let mut sf1: Option<String> = None;
+    let mut sf2: Option<String> = None;
+    loop {
+        i = sx_skip_ws(b, i);
+        if i >= b.len() { return None; }
+        match b[i] {
+            b')' => {
+                let found = sf1.filter(|s| !s.is_empty()).or(sf2).filter(|s| !s.is_empty());
+                return Some((found, i + 1));
+            }
+            b'"' => { i = sx_skip_string(b, i)?; }
+            b'(' => {
+                let (head, after_head) = sx_child_head(b, i + 1);
+                if head == b"property" {
+                    let mut j = after_head;
+                    if let Ok(Some((a0, j1))) = sx_next_arg(b, j) {
+                        j = j1;
+                        if sf1.is_none() && a0 == "Sheetfile" {
+                            if let Ok(Some((a1, j2))) = sx_next_arg(b, j) {
+                                j = j2;
+                                let val = a1.into_owned();
+                                let non_empty = !val.is_empty();
+                                sf1 = Some(val);
+                                i = sx_skip_list(b, j)?;
+                                if non_empty {
+                                    let end = sx_skip_list(b, i)?;
+                                    return Some((sf1, end));
+                                }
+                                continue;
+                            } else {
+                                sf1 = Some(String::new());
+                            }
+                        } else if sf2.is_none() && a0 == "Sheet file" {
+                            if let Ok(Some((a1, j2))) = sx_next_arg(b, j) {
+                                j = j2;
+                                sf2 = Some(a1.into_owned());
+                            } else {
+                                sf2 = Some(String::new());
+                            }
+                        }
+                    }
+                    i = sx_skip_list(b, j)?;
+                } else {
+                    i = sx_skip_list(b, after_head)?;
+                }
+            }
+            _ => {
+                let (_, next) = sx_read_atom(b, i);
+                i = next;
+            }
+        }
+    }
+}
+
+/// A board's reference designators and net names.
+pub fn board_names(b: &[u8], refs: &mut BTreeSet<String>, nets: &mut BTreeSet<String>) {
+    let mut local_refs: Vec<String> = Vec::new();
+    let mut local_nets: Vec<String> = Vec::new();
+    let balanced = sx_scan_top(b, |head, after_head| {
+        match head {
+            b"footprint" | b"module" => {
+                let (r, end) = scan_footprint_ref(b, after_head)?;
+                if let Some(r) = r {
+                    if is_reference(&r) { local_refs.push(r); }
+                }
+                Some(end)
+            }
+            // (net 3 "GND") in KiCad 9 and before, (net "GND") after
+            b"net" => {
+                let (a0, j1) = match sx_next_arg(b, after_head).ok()? {
+                    Some((v, j)) => (v, j),
+                    None => return Some(sx_skip_ws(b, after_head) + 1),
+                };
+                let (chosen, j2) = match sx_next_arg(b, j1).ok()? {
+                    Some((a1, j)) => (a1, j),
+                    None => (a0, j1),
+                };
+                if clean_net(&chosen) { local_nets.push(chosen.into_owned()); }
+                sx_skip_list(b, j2)
+            }
+            _ => sx_skip_list(b, after_head),
+        }
+    });
+    if balanced {
+        refs.extend(local_refs);
+        nets.extend(local_nets);
+    }
+}
+
+/// A schematic sheet's references and labels, and the sheet files it names (relative to its folder).
+pub fn sheet_names(b: &[u8], refs: &mut BTreeSet<String>, nets: &mut BTreeSet<String>) -> Vec<String> {
+    let mut local_refs: Vec<String> = Vec::new();
+    let mut local_nets: Vec<String> = Vec::new();
+    let mut local_subs: Vec<String> = Vec::new();
+    let balanced = sx_scan_top(b, |head, after_head| {
+        match head {
+            b"symbol" => scan_symbol_refs(b, after_head, &mut local_refs),
+            b"label" | b"global_label" | b"hierarchical_label" => {
+                let (n, j1) = match sx_next_arg(b, after_head).ok()? {
+                    Some((v, j)) => (v, j),
+                    None => return Some(sx_skip_ws(b, after_head) + 1),
+                };
+                if clean_net(&n) { local_nets.push(n.into_owned()); }
+                sx_skip_list(b, j1)
+            }
+            b"sheet" => {
+                let (f, end) = scan_sheet_file(b, after_head)?;
+                if let Some(f) = f { local_subs.push(f); }
+                Some(end)
+            }
+            _ => sx_skip_list(b, after_head),
+        }
+    });
+    if balanced {
+        refs.extend(local_refs);
+        nets.extend(local_nets);
+        local_subs
+    } else {
+        Vec::new()
+    }
 }
 /// The project's names: its board's and every sheet's (at most 64 sheets).
 pub fn project_names(pcb: &str, sch: &str) -> (Vec<String>, Vec<String>) {
@@ -234,6 +672,7 @@ struct ProjectNamesEntry {
 struct FilesOfEntry {
     files: Option<project::Files>,
     watch_stamps: Vec<(PathBuf, Option<FileStamp>)>,
+    watch_exists: Vec<(PathBuf, bool)>,
     expires_at: Option<std::time::Instant>,
 }
 const FILE_NAMES_CAP: usize = 512;
@@ -362,10 +801,16 @@ pub fn start(hub: &Arc<Hub>) {
     hub.register_rpc(Arc::new(XprobeRpc));
 }
 
-fn files_of_watch_stamps(raw: &str, files: &project::Files) -> Vec<(PathBuf, Option<FileStamp>)> {
+fn files_of_watch_stamps(raw: &str, files: &project::Files) -> (Vec<(PathBuf, Option<FileStamp>)>, Vec<(PathBuf, bool)>) {
     let mut paths: Vec<PathBuf> = Vec::with_capacity(8);
+    let mut exists_paths: Vec<PathBuf> = Vec::with_capacity(2);
+    let pcb_p = (!files.pcb.is_empty()).then(|| PathBuf::from(&files.pcb));
+    let sch_p = (!files.sch.is_empty()).then(|| PathBuf::from(&files.sch));
+    let is_board_or_sheet = |p: &Path| {
+        pcb_p.as_deref() == Some(p) || sch_p.as_deref() == Some(p)
+    };
     let mut push_unique = |p: PathBuf| {
-        if !p.as_os_str().is_empty() && !paths.contains(&p) {
+        if !p.as_os_str().is_empty() && !is_board_or_sheet(&p) && !paths.contains(&p) {
             paths.push(p);
         }
     };
@@ -380,19 +825,27 @@ fn files_of_watch_stamps(raw: &str, files: &project::Files) -> Vec<(PathBuf, Opt
     if let Some(pro_dir) = pro_p.parent() {
         push_unique(pro_dir.to_path_buf());
         push_unique(pro_dir.join(".backplane.json"));
-        // Also watch intermediate directories between `raw` and `pro_dir` (e.g. `boards/`).
-        let mut cur = pro_dir.parent();
-        for _ in 0..4 {
-            let Some(d) = cur else { break };
-            push_unique(d.to_path_buf());
-            if d == raw_p.as_path() { break }
-            cur = d.parent();
+        // Also watch intermediate directories strictly between `raw` and `pro_dir` (e.g. `boards/`).
+        // Never walk above `raw_p`, otherwise unrelated writes in parent dirs (like `$HOME` or `$BP_TMP`) invalidate the cache.
+        if raw_p.is_dir() && pro_dir != raw_p.as_path() && pro_dir.starts_with(&raw_p) {
+            let mut cur = pro_dir.parent();
+            for _ in 0..4 {
+                let Some(d) = cur else { break };
+                push_unique(d.to_path_buf());
+                if d == raw_p.as_path() { break }
+                cur = d.parent();
+            }
         }
     }
     push_unique(pro_p);
-    if !files.pcb.is_empty() { push_unique(PathBuf::from(&files.pcb)); }
-    if !files.sch.is_empty() { push_unique(PathBuf::from(&files.sch)); }
-    paths.into_iter().map(|p| { let st = file_stamp(&p); (p, st) }).collect()
+    // Editing an existing .kicad_pcb / .kicad_sch in place does not change which files belong to
+    // the project; watch existence (`is_file()`) alongside the directory + .backplane.json + .kicad_pro
+    // stamps so in-place saves stay a FILES_OF cache hit while deletes/renames/new files still invalidate.
+    if let Some(p) = pcb_p { exists_paths.push(p); }
+    if let Some(p) = sch_p { if !exists_paths.contains(&p) { exists_paths.push(p); } }
+    let stamps = paths.into_iter().map(|p| { let st = file_stamp(&p); (p, st) }).collect();
+    let exists = exists_paths.into_iter().map(|p| { let ex = p.is_file(); (p, ex) }).collect();
+    (stamps, exists)
 }
 
 fn files_of_neg_watch_stamps(raw: &str) -> Vec<(PathBuf, Option<FileStamp>)> {
@@ -422,12 +875,15 @@ fn files_of_neg_watch_stamps(raw: &str) -> Vec<(PathBuf, Option<FileStamp>)> {
 /// while immediately detecting added/removed/edited `.kicad_pro`/`.kicad_pcb`/`.kicad_sch` or `.backplane.json`.
 pub fn files_of(path: &str) -> Option<project::Files> {
     let cache = FILES_OF.get_or_init(Default::default);
-    if let Some((watch_stamps, files, expires_at)) = {
+    if let Some((watch_stamps, watch_exists, files, expires_at)) = {
         let g = cache.lock().unwrap_or_else(|e| e.into_inner());
-        g.get(path).map(|e| (e.watch_stamps.clone(), e.files.clone(), e.expires_at))
+        g.get(path).map(|e| (e.watch_stamps.clone(), e.watch_exists.clone(), e.files.clone(), e.expires_at))
     } {
         let fresh = expires_at.map_or(true, |exp| std::time::Instant::now() < exp);
-        if fresh && watch_stamps.iter().all(|(p, st)| file_stamp(p) == *st) {
+        if fresh
+            && watch_stamps.iter().all(|(p, st)| file_stamp(p) == *st)
+            && watch_exists.iter().all(|(p, ex)| p.is_file() == *ex)
+        {
             return files;
         }
     }
@@ -443,6 +899,7 @@ pub fn files_of(path: &str) -> Option<project::Files> {
         g.insert(path.to_string(), FilesOfEntry {
             files: None,
             watch_stamps,
+            watch_exists: Vec::new(),
             expires_at: Some(std::time::Instant::now() + FILES_OF_NEG_TTL),
         });
         return None;
@@ -459,13 +916,13 @@ pub fn files_of(path: &str) -> Option<project::Files> {
         let (pcb, sch) = (p.with_extension("kicad_pcb"), p.with_extension("kicad_sch"));
         f = project::Files { pro: pro.clone(), pcb: if pcb.is_file() { pcb.to_string_lossy().into() } else { String::new() }, sch: if sch.is_file() { pcb_or_sch_str(&sch) } else { String::new() }, all: vec![] };
     }
-    let watch_stamps = files_of_watch_stamps(path, &f);
+    let (watch_stamps, watch_exists) = files_of_watch_stamps(path, &f);
     {
         let mut g = cache.lock().unwrap_or_else(|e| e.into_inner());
         if g.len() >= FILES_OF_CAP && !g.contains_key(path) {
             g.clear();
         }
-        g.insert(path.to_string(), FilesOfEntry { files: Some(f.clone()), watch_stamps, expires_at: None });
+        g.insert(path.to_string(), FilesOfEntry { files: Some(f.clone()), watch_stamps, watch_exists, expires_at: None });
     }
     Some(f)
 }
@@ -700,4 +1157,240 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    #[test] fn streaming_board_and_sheet_names_exact_parity_with_sexpr_parse() {
+        fn ref_board_names(b: &[u8], refs: &mut BTreeSet<String>, nets: &mut BTreeSet<String>) {
+            for f in sexpr::forms(b).unwrap_or_default() {
+                if !matches!(super::super::schematic::head(f), b"footprint" | b"module" | b"net") { continue }
+                let x = sexpr::parse(f);
+                match x.name() {
+                    "footprint" | "module" => {
+                        let r = super::super::board::prop(&x, "Reference");
+                        let r = if r.is_empty() { x.all("fp_text").find(|t| t.arg(0) == "reference").map(|t| t.arg(1)).unwrap_or("") } else { r };
+                        if is_reference(r) { refs.insert(r.to_string()); }
+                    }
+                    "net" => { let n = if x.args().len() >= 2 { x.arg(1) } else { x.arg(0) }; if clean_net(n) { nets.insert(n.to_string()); } }
+                    _ => {}
+                }
+            }
+        }
+        fn ref_sheet_names(b: &[u8], refs: &mut BTreeSet<String>, nets: &mut BTreeSet<String>) -> Vec<String> {
+            let mut subs = vec![];
+            for f in sexpr::forms(b).unwrap_or_default() {
+                if !matches!(super::super::schematic::head(f), b"symbol" | b"label" | b"global_label" | b"hierarchical_label" | b"sheet") { continue }
+                let x = sexpr::parse(f);
+                match x.name() {
+                    "symbol" => {
+                        let mut any = false;
+                        for inst in x.all("instances") { for p in inst.all("project") { for path in p.all("path") { let r = path.get("reference").arg(0); if is_reference(r) { refs.insert(r.to_string()); any = true; } } } }
+                        if !any { let r = super::super::board::prop(&x, "Reference"); if is_reference(r) { refs.insert(r.to_string()); } }
+                    }
+                    "label" | "global_label" | "hierarchical_label" => { let n = x.arg(0); if clean_net(n) { nets.insert(n.to_string()); } }
+                    "sheet" => { let f = super::super::schematic::sheet_prop(&x, "Sheetfile", "Sheet file"); if !f.is_empty() { subs.push(f.to_string()); } }
+                    _ => {}
+                }
+            }
+            subs
+        }
+
+        let pcb = br##"(kicad_pcb (version 20241229)
+  (net 0 "")
+  (net 1 "GND")
+  (net 2 "/I2C/SDA\"_\\line")
+  (net "VBUS_K10")
+  (net UNQUOTED_NET)
+  (segment (start 1 2) (end 3 4) (width 0.25) (layer "F.Cu") (net 1))
+  (via (at 1 2) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))
+  (zone (net 1) (net_name "GND") (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10))))
+  (footprint "R_0603" (layer "F.Cu") (property "Value" "10k") (property "Reference" "R12") (pad "1" smd rect (net 1 "GND")))
+  (footprint "C_0402" (layer "F.Cu") (property "Reference" "") (fp_text reference "C99" (at 0 0)))
+  (module "SOT-23" (layer "F.Cu") (fp_text value "BSS138") (fp_text reference "Q1") (pad "1" smd rect))
+  (footprint "PWR" (layer "F.Cu") (property "Reference" "#PWR01"))
+  (footprint "MULTI" (layer "F.Cu") (property "Reference" "U3A") (property "Reference" "U99"))
+)"##;
+        let (mut r_new, mut n_new) = (BTreeSet::new(), BTreeSet::new());
+        let (mut r_old, mut n_old) = (BTreeSet::new(), BTreeSet::new());
+        board_names(pcb, &mut r_new, &mut n_new);
+        ref_board_names(pcb, &mut r_old, &mut n_old);
+        assert_eq!(r_new, r_old);
+        assert_eq!(n_new, n_old);
+        assert!(r_new.contains("R12") && r_new.contains("C99") && r_new.contains("Q1") && r_new.contains("U3A"));
+        assert!(!r_new.contains("U99") && !r_new.contains("#PWR01"));
+        assert!(n_new.contains("GND") && n_new.contains("VBUS_K10") && n_new.contains("UNQUOTED_NET"));
+
+        let sch = br##"(kicad_sch (version 20231120)
+  (lib_symbols (symbol "Device:R" (property "Reference" "R999")))
+  (wire (pts (xy 0 0) (xy 10 0)))
+  (junction (at 0 0))
+  (symbol (lib_id "Device:R") (property "Reference" "R1")
+    (instances (project "p" (path "/a" (reference "R10A") (unit 1)) (path "/b" (reference "R10B") (unit 1)))))
+  (symbol (lib_id "Device:C") (property "Reference" "C7")
+    (instances (project "p" (path "/c" (reference "#PWR02")))))
+  (symbol (lib_id "Device:L") (property "Reference" "L3"))
+  (label "SCL" (at 0 0 0))
+  (global_label "NET_\"ESC\"_\\1" (shape input))
+  (hierarchical_label HIER_ATOM (shape output))
+  (sheet (property "Sheetname" "a") (property "Sheetfile" "sub_a.kicad_sch"))
+  (sheet (property "Sheet name" "b") (property "Sheet file" "sub_b.kicad_sch"))
+  (sheet (property "Sheetfile" "") (property "Sheet file" "fallback.kicad_sch"))
+)"##;
+        let (mut sr_new, mut sn_new) = (BTreeSet::new(), BTreeSet::new());
+        let (mut sr_old, mut sn_old) = (BTreeSet::new(), BTreeSet::new());
+        let subs_new = sheet_names(sch, &mut sr_new, &mut sn_new);
+        let subs_old = ref_sheet_names(sch, &mut sr_old, &mut sn_old);
+        assert_eq!(sr_new, sr_old);
+        assert_eq!(sn_new, sn_old);
+        assert_eq!(subs_new, subs_old);
+        assert!(sr_new.contains("R10A") && sr_new.contains("R10B") && sr_new.contains("C7") && sr_new.contains("L3"));
+        assert!(!sr_new.contains("R1") && !sr_new.contains("R999"));
+        assert_eq!(subs_new, vec!["sub_a.kicad_sch", "sub_b.kicad_sch", "fallback.kicad_sch"]);
+
+        // Truncated / unbalanced files must discard partial results (exact parity with sexpr::forms == None).
+        for bad in [
+            &b"(kicad_pcb (net 1 \"GND\") (footprint \"R\" (property \"Reference\" \"R1\"))"[..],
+            &b"(kicad_pcb (net 1 \"GND\") (footprint \"R\" (property \"Reference\" \"R1\")) \"unclosed)"[..],
+            &b"(kicad_pcb (net 1 \"GND\")))"[..],
+        ] {
+            let (mut r1, mut n1) = (BTreeSet::new(), BTreeSet::new());
+            board_names(bad, &mut r1, &mut n1);
+            assert!(r1.is_empty() && n1.is_empty(), "unbalanced board must yield empty");
+            let s1 = sheet_names(bad, &mut r1, &mut n1);
+            assert!(r1.is_empty() && n1.is_empty() && s1.is_empty(), "unbalanced sheet must yield empty");
+        }
+    }
+
+    #[test] fn files_of_cache_survives_inplace_pcb_edit_and_invalidates_on_delete_or_add() {
+        let d = crate::plat::tmp::dir("xprobe-files-of-inplace");
+        let pro = d.join("b.kicad_pro");
+        let pcb = d.join("b.kicad_pcb");
+        let sch = d.join("b.kicad_sch");
+        std::fs::write(&pro, "{}").unwrap();
+        std::fs::write(&pcb, "(kicad_pcb (version 20240108))").unwrap();
+        std::fs::write(&sch, "(kicad_sch (version 20231120))").unwrap();
+        let dir_s = d.to_string_lossy().to_string();
+        let pcb_s = pcb.to_string_lossy().to_string();
+
+        // Cold call walks once for dir_s and once for pcb_s.
+        let w0 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let f1 = files_of(&dir_s).unwrap();
+        assert_eq!(f1.pcb, pcb_s);
+        let w1 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(w1 - w0, 1);
+
+        let f_pcb1 = files_of(&pcb_s).unwrap();
+        assert_eq!(f_pcb1.pcb, pcb_s);
+        let w2 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(w2 - w1, 1);
+
+        // In-place edit of .kicad_pcb and .kicad_sch must NOT invalidate FILES_OF for either dir_s or pcb_s!
+        std::fs::write(&pcb, "(kicad_pcb (version 20240108) (net 1 \"GND\") (footprint \"R\" (property \"Reference\" \"R1\")))").unwrap();
+        std::fs::write(&sch, "(kicad_sch (version 20231120) (label \"SDA\"))").unwrap();
+        let f2 = files_of(&dir_s).unwrap();
+        let f_pcb2 = files_of(&pcb_s).unwrap();
+        let w3 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(w3 - w2, 0, "in-place .kicad_pcb/.kicad_sch edit must stay a FILES_OF cache hit");
+        assert_eq!(f2.pcb, pcb_s);
+        assert_eq!(f_pcb2.pcb, pcb_s);
+
+        // Deleting .kicad_pcb must invalidate FILES_OF immediately.
+        std::fs::remove_file(&pcb).unwrap();
+        let f3 = files_of(&dir_s).unwrap();
+        let w4 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(w4 - w3, 1, "deleting .kicad_pcb must invalidate FILES_OF");
+        assert!(f3.pcb.is_empty(), "deleted .kicad_pcb must no longer be reported");
+
+        // Re-creating .kicad_pcb must invalidate FILES_OF immediately.
+        std::fs::write(&pcb, "(kicad_pcb (version 20240108))").unwrap();
+        let f4 = files_of(&dir_s).unwrap();
+        let w5 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(w5 - w4, 1, "re-creating .kicad_pcb must invalidate FILES_OF");
+        assert_eq!(f4.pcb, pcb_s);
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_board_names_21mb_streaming_vs_sexpr_parse() {
+        fn old_board_names(b: &[u8], refs: &mut BTreeSet<String>, nets: &mut BTreeSet<String>) {
+            for f in sexpr::forms(b).unwrap_or_default() {
+                if !matches!(super::super::schematic::head(f), b"footprint" | b"module" | b"net") { continue }
+                let x = sexpr::parse(f);
+                match x.name() {
+                    "footprint" | "module" => {
+                        let r = super::super::board::prop(&x, "Reference");
+                        let r = if r.is_empty() { x.all("fp_text").find(|t| t.arg(0) == "reference").map(|t| t.arg(1)).unwrap_or("") } else { r };
+                        if is_reference(r) { refs.insert(r.to_string()); }
+                    }
+                    "net" => { let n = if x.args().len() >= 2 { x.arg(1) } else { x.arg(0) }; if clean_net(n) { nets.insert(n.to_string()); } }
+                    _ => {}
+                }
+            }
+        }
+        // Build a realistic ~21 MB synthetic .kicad_pcb: 300 nets, 500 rich footprints (40 pads + 24 fp_lines each),
+        // 85,000 segments, 20,000 vias, and 40 copper zones.
+        let mut pcb = String::with_capacity(24 * 1024 * 1024);
+        pcb.push_str("(kicad_pcb (version 20241229) (generator \"pcbnew\")\n  (setup (stackup (copper_finish \"ENIG\")))\n");
+        for i in 0..300 {
+            pcb.push_str(&format!("  (net {i} \"NET_{i}_SIGNAL\")\n"));
+        }
+        for i in 1..=500 {
+            pcb.push_str(&format!("  (footprint \"Package_QFP:LQFP-48_7x7mm\" (layer \"F.Cu\") (uuid \"00000000-0000-0000-0000-{i:012}\") (at 100.0 100.0)\n"));
+            pcb.push_str(&format!("    (property \"Reference\" \"U{i}\" (at 0 -5 0) (layer \"F.SilkS\"))\n"));
+            pcb.push_str("    (property \"Value\" \"STM32G474\" (at 0 5 0) (layer \"F.Fab\"))\n");
+            for p in 1..=40 {
+                pcb.push_str(&format!("    (pad \"{p}\" smd roundrect (at {p}.0 3.5) (size 0.3 1.2) (layers \"F.Cu\" \"F.Paste\" \"F.Mask\") (net {} \"NET_{}_SIGNAL\"))\n", p % 300, p % 300));
+            }
+            for l in 0..24 {
+                pcb.push_str(&format!("    (fp_line (start {l}.0 0) (end {l}.0 7.0) (stroke (width 0.12) (type solid)) (layer \"F.SilkS\"))\n"));
+            }
+            pcb.push_str("  )\n");
+        }
+        for i in 0..85_000 {
+            pcb.push_str(&format!("  (segment (start 10.123 20.456) (end 30.789 40.012) (width 0.2) (layer \"F.Cu\") (net {}) (uuid \"11111111-1111-1111-1111-{i:012}\"))\n", i % 300));
+        }
+        for i in 0..20_000 {
+            pcb.push_str(&format!("  (via (at 15.5 25.5) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net {}) (uuid \"22222222-2222-2222-2222-{i:012}\"))\n", i % 300));
+        }
+        for z in 0..40 {
+            pcb.push_str(&format!("  (zone (net {}) (net_name \"NET_{}_SIGNAL\") (layer \"In1.Cu\") (filled_polygon (layer \"In1.Cu\") (pts", z % 300, z % 300));
+            for k in 0..1000 {
+                pcb.push_str(&format!(" (xy {k}.12 {z}.34)"));
+            }
+            pcb.push_str(")))\n");
+        }
+        pcb.push_str(")\n");
+        let bytes = pcb.as_bytes();
+        let mb = bytes.len() as f64 / (1024.0 * 1024.0);
+
+        let (mut r_old, mut n_old) = (BTreeSet::new(), BTreeSet::new());
+        let (mut r_new, mut n_new) = (BTreeSet::new(), BTreeSet::new());
+        old_board_names(bytes, &mut r_old, &mut n_old);
+        board_names(bytes, &mut r_new, &mut n_new);
+        assert_eq!(r_new, r_old);
+        assert_eq!(n_new, n_old);
+
+        let iters = 10;
+        let t_old = std::time::Instant::now();
+        for _ in 0..iters {
+            let (mut r, mut n) = (BTreeSet::new(), BTreeSet::new());
+            old_board_names(bytes, &mut r, &mut n);
+            std::hint::black_box((r, n));
+        }
+        let old_ms = t_old.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        let t_new = std::time::Instant::now();
+        for _ in 0..iters {
+            let (mut r, mut n) = (BTreeSet::new(), BTreeSet::new());
+            board_names(bytes, &mut r, &mut n);
+            std::hint::black_box((r, n));
+        }
+        let new_ms = t_new.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "XPROBE_BOARD_NAMES_BENCH ({mb:.2} MB, {} refs, {} nets): old={old_ms:.2}ms | new={new_ms:.2}ms | speedup={:.1}x",
+            r_new.len(),
+            n_new.len(),
+            old_ms / new_ms.max(0.001)
+        );
+    }
 }
