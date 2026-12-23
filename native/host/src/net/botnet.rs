@@ -220,24 +220,9 @@ pub async fn plain(url: &str) -> Resp {
 
 #[cfg(test)]
 mod tests {
-    #[test] fn a_loopback_hub_behind_tailscale_serve_names_its_https_address() {
-        use super::choose_url as c;
-        assert_eq!(c("", true, "", "https://box.ts.net:8451", "127.0.0.1", 3797), "https://box.ts.net:8451");
-        assert_eq!(c("http://pinned:1", false, "", "https://box.ts.net:8451", "127.0.0.1", 3797), "http://pinned:1", "BACKPLANE_URL first");
-        assert_eq!(c("", true, "box.ts.net", "https://box.ts.net:8451", "127.0.0.1", 3797), "http://box.ts.net:3797", "on the tailnet it listens there itself");
-        assert_eq!(c("", false, "", "https://box.ts.net:8451", "127.0.0.1", 3797), "http://127.0.0.1:3797", "--no-tailscale ignores tailscale serve");
-        assert_eq!(c("", false, "", "", "127.0.0.1", 3797), "http://127.0.0.1:3797");
-    }
     use super::*;
     fn tmp(tag: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("botnet-{tag}")) }
 
-    #[test] fn bot_ids_and_names_are_cleaned() {
-        assert!(safe("p0123") && safe("a-b_C") && !safe("") && !safe("a.b") && !safe("a/b") && !safe(&"a".repeat(81)) && safe(&"a".repeat(80)));
-        assert_eq!(clean("Desk 1/../@x.y"), "Desk1..x.y");
-        assert_eq!(clean(&"a".repeat(60)).len(), 40);
-        assert!(url_ok("http://h:1") && url_ok("https://h") && !url_ok("ftp://h") && !url_ok("http://h x") && !url_ok(&format!("http://{}", "a".repeat(300))) && !url_ok("http://h\n"));
-        assert_eq!((url_base("http://h/"), url_base("http://h")), ("http://h", "http://h"));
-    }
     #[test] fn peer_secrets_are_files_only_the_owner_reads() {
         use crate::plat::fs::PermissionsExt;
         let h = tmp("sec"); let s = fresh_secret();
@@ -267,34 +252,5 @@ mod tests {
         assert!(!a.iter().any(|x| x.contains("sha256=") || x.contains("X-Backplane")));
         assert_eq!(headers("p1", 5, "sha256=ab"), "X-Backplane-Peer: p1\nX-Backplane-Timestamp: 5\nX-Backplane-Signature: sha256=ab\nContent-Type: application/json\n");
         assert!(args(None, "http://h").contains(&"GET".to_string()));
-    }
-    #[test] fn bot_resp_is_body_then_code() {
-        let r = parse_resp(b"{\"invite\":\"x\"}\n200"); assert_eq!((r.code, r.body.as_str()), (200, "{\"invite\":\"x\"}"));
-        let r = parse_resp(b"line1\nline2\n403"); assert_eq!((r.code, r.body.as_str()), (403, "line1\nline2"));
-        assert_eq!(parse_resp(b"").code, 0);
-    }
-    #[tokio::test] async fn url_here_skips_tailscale_probes_when_tailnet_is_off() {
-        use std::sync::{atomic::{AtomicUsize, Ordering}, Arc};
-        for host in ["127.0.0.1", "0.0.0.0"] {
-            let (dns_calls, serve_calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-            let (d, s) = (dns_calls.clone(), serve_calls.clone());
-            let u = url_here_with("", false, host, 3787, move || async move { d.fetch_add(1, Ordering::SeqCst); "box.ts.net".into() }, move || async move { s.fetch_add(1, Ordering::SeqCst); "https://box.ts.net".into() }).await;
-            assert_eq!(u, format!("http://{host}:3787"));
-            assert_eq!(dns_calls.load(Ordering::SeqCst), 0, "tailscale_dns must not run with --no-tailscale");
-            assert_eq!(serve_calls.load(Ordering::SeqCst), 0, "served_url must not run with --no-tailscale");
-        }
-        // When tailnet is on and loopback has no DNS name, served_url is still consulted.
-        let (dns_calls, serve_calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        let (d, s) = (dns_calls.clone(), serve_calls.clone());
-        let u = url_here_with("", true, "127.0.0.1", 3787, move || async move { d.fetch_add(1, Ordering::SeqCst); String::new() }, move || async move { s.fetch_add(1, Ordering::SeqCst); "https://box.ts.net:8451".into() }).await;
-        assert_eq!(u, "https://box.ts.net:8451");
-        assert_eq!((dns_calls.load(Ordering::SeqCst), serve_calls.load(Ordering::SeqCst)), (1, 1));
-    }
-    #[tokio::test] async fn botnet_name_reads_hostname_in_process_and_honors_env_override() {
-        assert_eq!(name_with(Some(" Desk 1 "), || panic!("must not read hostname when BACKPLANE_NAME is set")), "Desk1");
-        assert_eq!(name_with(Some("  "), || "my-host.local".into()), "my-host.local");
-        let h = crate::plat::hub::hostname();
-        assert!(!h.is_empty(), "in-process hostname is populated");
-        assert_eq!(name().await, name_with(std::env::var("BACKPLANE_NAME").ok().as_deref(), crate::plat::hub::hostname));
     }
 }

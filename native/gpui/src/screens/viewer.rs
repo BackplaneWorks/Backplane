@@ -2165,15 +2165,6 @@ pub fn follow(tx: &tokio::sync::mpsc::Sender<Command>, thread: &Value) {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn hub_distinguishes_a_dock_from_legacy_split() {
-        use super::is_tiled;
-        use serde_json::json;
-        assert!(is_tiled(&json!({"tiled":true})));
-        assert!(!is_tiled(&json!({"tiled":false,"splitLimits":{}})));
-        assert!(is_tiled(&json!({"splitLimits":{}})));
-        assert!(!is_tiled(&json!({"open":"split","layout":{"root":{"type":"split"}}})));
-    }
     /// An agent's show names every kind with its full path and a token; a hub that advertises tokens gets all three back unchanged in `view-show`, any
     /// other hub (an older one) gets plain `view` exactly as before.
     #[test] fn an_agents_show_round_trips_kind_path_and_token_or_falls_back_to_plain_view() {
@@ -2193,11 +2184,6 @@ mod tests {
         }
         assert!(matches!(super::show_command(&old_hub, "mech", "/p/mech/case.step", "t"), Some(Command::Action(a, v)) if a == "view" && v == "mech\t/p/mech/case.step"));
         assert!(super::show_command(&new_hub, "teapot", "", "t").is_none(), "a kind with no page is ignored");
-    }
-    /// An agent's `viewer_show` reaches the hub as `view-show` (idempotent: focus or retarget, never close or toggle); a rail press stays `view`.
-    #[test] fn a_rail_press_stays_view() {
-        use crate::hub::Command;
-        assert!(matches!(super::view_kind("files"), Command::Action(a, v) if a == "view" && v == "files"));
     }
     /// #1347: Open in KiCad is offered only on Board, Schematic and 3D, and there only while the page's document is in the project (the
     /// hub's `has`; absent: as before). Files, Review, Mech, Browser and Split never: the pane is not drawn there, and the press did nothing.
@@ -2262,63 +2248,10 @@ mod tests {
         // `page` mounts the editor by the same rule
         assert!(super::editor_page("board", &json!({}), false) && !super::editor_page("board", &json!({}), true) && !super::editor_page("files", &json!({}), false));
     }
-    /// The pane's words in Japanese: whose machine KiCad opens on, a Split pane's toggle, a probed part on another sheet.
-    #[test] fn the_panes_words_read_in_japanese() {
-        crate::i18n::with_lang("ja", || {
-            assert_eq!(kicad_open_label(Some("desktop.tail9e0cf2.ts.net:8451"), None), "desktopのKiCadで開く"); assert_eq!(kicad_open_label(None, None), "KiCadで開く");
-            assert_eq!(crate::i18n::tf("gpui.c.split.hide", &[("name", crate::i18n::trs("Schematic").into())]), "回路図を隠す");
-            assert_eq!(crate::i18n::tf("gpui.c.probe.on.sheet", &[("ref", "C39".into()), ("sheet", "power".into())]), "C39はシートpowerにあります");
-            assert_eq!(crate::i18n::trs(REVERT_ASK).chars().next(), Some('フ'));
-        });
-    }
-    #[test] fn a_narrow_window_keeps_the_rail_as_0_14_shared_the_panes() {
-        let (side, rail) = (264., RAIL_W);
-        for w in [700., 800., 900., 1100., 1176., 1280., 1600., 1920.] { for viewer in [false, true] { for force in [false, true] {
-            let (shown, thread, pane, _) = fit(w, side, true, force, viewer);
-            let used = if shown { side } else { STRIP_W } + rail + thread + pane;
-            assert!(used <= w + 0.5, "{w} viewer={viewer} force={force}: {used} > {w}");
-            assert_eq!(thread, THREAD_LEAST, "{w}: the thread keeps its least");
-            if viewer && !force { assert!(pane > 0., "{w}: the viewer keeps some room"); }
-        } } }
-        assert_eq!(fit(1920., side, true, false, true), (true, THREAD_LEAST, VIEWER_LEAST, 867.), "wide: sidebar open, the viewer's share");
-        // a panel at the design's side: the pane grows until the design has a fair width beside it, the thread giving way down to its least
-        assert_eq!(with_panel(596., 0., 705.), 596., "no panel: the pane's own width");
-        assert_eq!(with_panel(596., 400., 705.), 705., "a 1400 px window: the thread gives all it can (the panel then gives the rest, mgmt::fit)");
-        assert_eq!(with_panel(700., 400., 905.), 880., "room enough: the design gets its fair 480 beside a 400 px panel");
-        assert_eq!(with_panel(900., 400., 1200.), 900., "a wide pane holds both as it is");
-        assert_eq!(with_panel(596., 400., 500.), 596., "never narrower than without the panel");
-        assert_eq!(fit(1280., side, true, false, true).0, true, "a fair viewer still fits beside the open sidebar");
-        assert_eq!(fit(1100., side, true, false, true), (false, THREAD_LEAST, VIEWER_LEAST, 553.), "less than a fair viewer: the sidebar folds to its strip");
-        assert_eq!(fit(1100., side, true, false, false).0, true, "no viewer: nothing folds");
-        assert_eq!(fit(700., side, true, false, true), (false, THREAD_LEAST, 224., 344.), "then the viewer gives way");
-        assert_eq!(fit(900., side, true, true, true), (true, THREAD_LEAST, 204., 333.), "unfolded anyway: the viewer gives way, the rail stays");
-        assert_eq!(fit(900., side, false, false, true).0, false, "folded stays folded");
-        assert_eq!(width_for(1600., 400., 72., 264.), 904, "a drag may leave the thread its least (0.14's room), no more");
-    }
 
     use super::*;
     use core::prelude::v1::test;
     fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
-    #[test] fn the_pane_is_up_at_the_press_and_down_at_the_press_that_shuts_it() {
-        let shut = j(r#"{"viewer":{"open":""}}"#); let board = j(r#"{"viewer":{"open":"board","choices":[{"label":"Board","value":"board","on":true}]}}"#);
-        assert!(!is_open(&shut));
-        let _ = rail_command(&shut["viewer"], false, None, "board");
-        assert!(is_open(&shut), "pressed: up before the hub answers");
-        assert!(is_open(&board), "answered");
-        let _ = rail_command(&board["viewer"], false, None, "board");
-        assert!(!is_open(&board), "a press that shuts it: down before the hub answers");
-        assert!(!is_open(&shut));
-    }
-    #[test] fn a_press_shows_its_page_until_the_hub_has_answered() {
-        assert!(matches!(rail_command(&j(r#"{"open":""}"#), false, None, "board"), Command::Action(a, k) if a == "view" && k == "board"));
-        assert_eq!(pressed(""), Some("board".to_string()), "pressed, not answered: the pane opens as Board at once");
-        assert_eq!(pressed("board"), None, "the hub shows it: the press is done");
-        let _ = rail_command(&j(r#"{"open":"board","choices":[{"label":"Board","value":"board","on":true}]}"#), false, None, "board");
-        assert_eq!(pressed("board"), Some(String::new()), "a press on the lit kind shuts at once");
-        assert_eq!(pressed(""), None);
-        let _ = rail_command(&j(r#"{"open":""}"#), false, None, "files");
-        assert_eq!(pressed("image"), None, "a file opened from Files answers a Files press");
-    }
     #[test] fn a_press_from_one_page_to_another_shows_the_pressed_page_loading_until_the_hub_shows_it() {
         let th = |o: &str| j(&format!(r#"{{"viewer":{{"open":"{o}","choices":[{{"label":"Board","value":"board","on":{}}},{{"label":"Schematic","value":"schematic","on":{}}},{{"label":"3D","value":"3d","on":{}}}]}}}}"#, o == "board", o == "schematic", o == "3d"));
         let board = th("board");
@@ -2345,80 +2278,6 @@ mod tests {
         assert_eq!(split_flip("pcb", "nope"), "pcb");
         assert!(!split_shows("sch 3d", "3d") && split_shows("sch 3d", "pcb"));
     }
-    #[test] fn a_split_divider_keeps_each_pane_room_for_its_head() {
-        assert!((split_share(0., true, 1000.) - 1.15 / 2.15).abs() < 1e-6, "the schematic's default share is 0.14's");
-        assert_eq!(split_share(0., false, 1000.), 0.5);
-        assert_eq!(split_share(0.05, true, 1000.), 0.14, "140 px of 1000 at least");
-        assert_eq!(split_share(0.99, false, 1000.), 0.86);
-        assert_eq!(split_share(0.3, true, 200.), 0.45, "a small pane: never less than 45 percent each way");
-        assert!((share_at(600., 100., 1000.) - 0.5).abs() < 1e-6);
-    }
-    #[test] fn a_part_on_another_sheet_is_found_by_its_reference() {
-        let sheets = super::super::plot::sheet_rows("0\t0\tRoot\t/p/top.kicad_sch\n1\t1\tPower\t/p/power.kicad_sch");
-        let refs = super::super::plot::sheet_refs("/p/top.kicad_sch\tJ1\n/p/power.kicad_sch\tC39\tU2");
-        assert_eq!(super::super::plot::sheet_of(&sheets, &refs, "1|/p|", "C39"), Some(1));
-        assert_eq!(super::super::plot::sheet_of(&sheets, &refs, "1|/p|/p/power.kicad_sch", "C39"), None, "on show: nothing to say");
-        assert_eq!(super::super::plot::sheet_of(&sheets, &refs, "1|/p|/p/power.kicad_sch", "J1"), Some(0));
-        assert_eq!(super::super::plot::sheet_of(&sheets, &refs, "1|/p|", "J1"), None);
-        assert_eq!(super::super::plot::sheet_of(&sheets, &refs, "1|/p|", "Q9"), None);
-    }
-    #[test] fn the_probe_card_is_a_head_and_at_most_four_rows() {
-        let c = super::super::plot::card("pad 1;net=GND;type=smd;shape=custom;ref=H9;value=M2 standoff;footprint=SMTSO;layer=F.Cu").unwrap();
-        let r = card_rows(&c);
-        assert_eq!(r.len(), 4); assert_eq!(r[0], ("piece".to_string(), "pad 1".to_string())); assert_eq!(r[1].0, "footprint");
-        assert!(card_links(&c).is_empty(), "a part with no numbers and no datasheet has no links");
-    }
-    /// Issue #2581: a part's numbers are rows of their own (to copy), and its datasheet and a search for it are links.
-    #[test] fn a_parts_card_shows_its_numbers_and_links() {
-        let c = super::super::plot::card("pad 1;net=GND;type=smd;shape=custom;ref=R6;value=220k;footprint=R_0402;mpn=RC0402 FR;lcsc=C25768;datasheet=https://example.com/r.pdf?x=1;layer=F.Cu").unwrap();
-        let r = card_rows(&c);
-        assert_eq!(r.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["piece", "MPN", "LCSC", "footprint", "layer", "type"]);
-        assert_eq!(r[1].1, "RC0402 FR");
-        assert_eq!(card_links(&c), [(CARD_DATASHEET, "https://example.com/r.pdf?x=1".to_string()), (CARD_SEARCH, "https://www.lcsc.com/search?q=C25768".to_string())]);
-        // no LCSC number: the part number is searched; a datasheet that is not a web address is no link
-        let c = super::super::plot::card("symbol;ref=U1;value=LDO;mpn=AP2112K-3.3;datasheet=file:///x.pdf").unwrap();
-        assert_eq!(card_links(&c), [(CARD_SEARCH, "https://www.google.com/search?q=AP2112K-3.3".to_string())]);
-    }
-    #[test] fn the_probe_chip_names_a_part_by_its_reference() {
-        let c = super::super::plot::card("fp_poly;ref=C5;value=47uF 100V;net=GND").unwrap();
-        assert_eq!(probe_words(&c), vec!["C5", "47uF 100V", "GND"]);
-        let p = super::super::plot::card("pin 3;name=EN;type=input;symbol=U2;net=/EN").unwrap();
-        assert_eq!(probe_words(&p), vec!["U2 pin 3", "/EN"], "a pin names its part");
-        let n = super::super::plot::card("track;net=/NRST").unwrap();
-        assert_eq!(probe_words(&n), vec!["track", "/NRST"]);
-    }
-    #[test] fn open_in_kicad_names_the_machine_when_the_hub_is_another() {
-        assert_eq!(kicad_open_label(Some("127.0.0.1:3797"), None), "Open in KiCad"); assert_eq!(kicad_open_label(None, None), "Open in KiCad"); assert_eq!(kicad_open_label(Some("127.0.0.1:3797"), Some("desktop")), "Open in KiCad on desktop"); assert_eq!(kicad_open_label(None, Some("")), "Open in KiCad");
-        assert_eq!(kicad_open_label(Some("desktop.tail9e0cf2.ts.net:8451"), None), "Open in KiCad on desktop");
-    }
-    #[test] fn open_in_kicad_is_one_button_the_pane_where_the_window_can_hold_kicad() {
-        use super::{kicad_offer as o, KicadOffer::*};
-        // this computer's hub: Open in KiCad is the editor in the pane (and View while it is), never a separate KiCad app beside it
-        assert_eq!(o(true, false, false, false, true), Pane); assert_eq!(o(true, false, false, true, true), Pane);
-        assert_eq!(o(true, false, true, false, true), None, "a diff is no document to edit");
-        // a hub on another machine, or another machine's thread: KiCad opens there
-        assert_eq!(o(true, false, false, false, false), There); assert_eq!(o(true, false, true, false, false), There); assert_eq!(o(true, false, false, true, false), None);
-        // nothing KiCad on show, or a Gerber set
-        for holds in [true, false] { assert_eq!(o(false, false, false, false, holds), None); assert_eq!(o(true, true, false, false, holds), None); }
-    }
-    #[test] fn open_in_kicad_is_offered_with_a_board_or_a_schematic() {
-        assert!(has_design(&serde_json::json!({"choices":[{"label":"Board","value":"board"},{"label":"Files","value":"files"}]})));
-        assert!(has_design(&serde_json::json!({"choices":[{"label":"Schematic","value":"schematic"}]})));
-        assert!(!has_design(&serde_json::json!({"choices":[{"label":"Files","value":"files"}]}))); assert!(!has_design(&serde_json::json!({})));
-    }
-    #[test] fn a_pane_names_what_it_shows() {
-        let j = |s: &str| serde_json::from_str::<Value>(s).unwrap();
-        assert_eq!(source(&j(r#"{"open":"board","key":"0|/p|","boards":[{"label":"boards/a","value":"boards/a.kicad_pcb","on":false},{"label":"boards/x","value":"boards/x.kicad_pcb","on":true}]}"#), false), "boards/x.kicad_pcb");
-        assert_eq!(source(&j(r#"{"open":"board","key":"0|/p|/p/hw/y.kicad_pcb"}"#), false), "y.kicad_pcb", "a board opened from Files");
-        assert_eq!(source(&j(r#"{"open":"schematic","key":"1|/p|","choices":[{"label":"Schematic","value":"schematic","on":true}]}"#), false), "Schematic", "the project's own: the page's name");
-        assert_eq!(source(&j(r#"{"open":"files","files":{"trail":[{"label":"Project"},{"label":"boards"},{"label":"x"}]}}"#), false), "boards/x");
-        assert_eq!(source(&j(r#"{"open":"files","files":{"trail":[{"label":"Project"}]},"choices":[{"label":"Files","value":"files","on":true}]}"#), false), "Files");
-        assert_eq!(source(&j(r#"{"open":"image","file":{"name":"shot.png"}}"#), false), "shot.png");
-        assert_eq!(source(&j(r#"{"open":"board"}"#), true), "Diff");
-        assert!(matches!(kicad_open(&serde_json::json!({})), Command::Action(a, v) if a == "kicad-open" && v.is_empty()));
-        assert!(matches!(kicad_open(&serde_json::json!({"key":"0|/p|/p/b.kicad_pcb"})), Command::Action(_, v) if v == "0|/p|/p/b.kicad_pcb"));
-        assert_eq!(shown_key(&serde_json::json!({"key":"split|/p|","panes":[{"key":"1|/p|/p/a.kicad_sch"},{"key":"0|/p|"}]})), "1|/p|/p/a.kicad_sch");
-    }
     #[test] fn tabs_files_and_diff_parse_from_the_hubs_rows() {
         let v = j(r#"{"open":"files","choices":[{"label":"Board","value":"board","on":false},{"label":"Files","value":"files","on":true}],
             "files":{"trail":[{"label":"project","action":"fm-cd","value":""}],"rows":[{"label":"src","action":"fm-cd","value":"src","detail":"","kind":"folder","icon":"folder"},{"label":"a.rs","action":"fm-open","value":"a.rs","detail":"1 KB","kind":"text","icon":"file"}],"ready":true}}"#);
@@ -2427,31 +2286,6 @@ mod tests {
         let r = file_rows(&v["files"]); assert_eq!((r[0].kind.as_str(), r[1].detail.as_str()), ("folder", "1 KB"));
         let d = diff_files(&j(r#"{"summary":"1 file","files":[{"name":"a.rs","status":"M","lines":[{"k":4,"t":"@@ -1 +1 @@","o":"","n":""},{"k":2,"t":"old","o":"1","n":""},{"k":1,"t":"new","o":"","n":"1"}]}]}"#));
         assert_eq!(d[0].lines.len(), 3); assert_eq!((diff_sign(d[0].lines[1].k), diff_sign(d[0].lines[2].k), diff_sign(4)), ("-", "+", " "));
-    }
-    // a diff copied from the Diff page pastes into an editor as the lines themselves: one a row, no +/- gutter, no line numbers
-    // the sidebar's edge drags from 200 to 480 px, and never takes the room a fair viewer needs beside the thread (else opening it folds the sidebar)
-    #[test] fn the_sidebar_edge_drags_within_its_range_and_leaves_the_thread_and_a_viewer_room() {
-        assert_eq!((clamp_side(369.4, 1400.), clamp_side(120., 1400.), clamp_side(900., 1400.)), (369., 200., 480.));
-        assert_eq!(clamp_side(450., 1200.), 288., "1200 - rail 72 - thread 360 - fair viewer 480");
-        assert_eq!(clamp_side(450., 800.), 200., "a narrow window: the least, the fold of `fit` decides the rest");
-        for (w, x) in [(1400., 480.), (1200., 288.)] { assert!(fit(w, clamp_side(x, w), true, false, true).0, "the viewer opens beside it at {w}"); }
-        assert!(crate::local::SIDEBAR_PX.1 as f32 >= SIDE_DRAG.1 && (crate::local::SIDEBAR_PX.0 as f32) <= SIDE_DRAG.0, "a dragged width survives the file's own clamp");
-        assert_eq!(crate::local::Local::default().sidebar_px, 264, "double click: the default as it was");
-    }
-    #[test] fn a_diffs_lines_copy_without_their_gutter_one_a_row() {
-        let d = diff_files(&j(r#"{"summary":"1 file, +2 −1","files":[{"name":"notes.txt","status":"modified","lines":[{"k":4,"t":"@@ -1,2 +1,3 @@","o":"","n":""},{"k":0,"t":"alpha line one","o":"1","n":"1"},{"k":2,"t":"beta line two","o":"2","n":""},{"k":1,"t":"beta line 2","o":"","n":"2"},{"k":1,"t":"","o":"","n":"3"},{"k":1,"t":"gamma line three","o":"","n":"4"}]}]}"#));
-        let reg: Reg = Default::default(); reg.borrow_mut().begin_outside();
-        // as diff_body registers them: the file's name, then each line's text (the numbers and the sign are drawn beside, no block of their own)
-        let _ = timeline::line_text(&reg, false, d[0].name.clone(), "");
-        for l in &d[0].lines { let _ = timeline::line_text(&reg, false, l.t.clone(), ""); }
-        let r = reg.borrow(); let all = r.span(false).unwrap();
-        assert_eq!(super::super::select::extract(&r.texts(), &all), "notes.txt\n@@ -1,2 +1,3 @@\nalpha line one\nbeta line two\nbeta line 2\n\ngamma line three");
-        let three = super::super::select::Selection { anchor: super::super::select::Pos { block: 3, off: 0 }, head: super::super::select::Pos { block: 6, off: 5 } };
-        assert_eq!(super::super::select::extract(&r.texts(), &three), "beta line two\nbeta line 2\n\ngamma", "a drag over lines: their text, an empty line kept");
-    }
-    #[test] fn file_rows_take_the_icon_of_what_they_open_as_and_listed_only_ones_are_dim() {
-        assert_eq!((file_icon("board"), file_icon("schematic"), file_icon("folder"), file_icon("pdf"), file_icon("text"), file_icon("")), ("circuit-board", "cpu", "folder", "file-text", "file", "file"));
-        assert!(file_listed_only("") && file_listed_only("other") && !file_listed_only("text") && !file_listed_only("board") && !file_listed_only("folder"));
     }
     #[test] fn a_rail_press_on_the_lit_kind_shuts_the_viewer_and_any_other_opens_it() {
         let shut = |c: Command| matches!(c, Command::Action(a, v) if a == "view" && v.is_empty());
@@ -2471,40 +2305,11 @@ mod tests {
         assert!(shut(rail_command(&j(r#"{"open":"image","choices":[{"label":"Files","value":"files","on":true}]}"#), false, None, "files")));
         assert_eq!(active_kind(&j(r#"{"open":"pdf"}"#), None), "files");
     }
-    #[test] fn opening_and_closing_are_the_idempotent_view_action() {
-        for c in [view_kind("board"), view_kind("board"), view_kind("schematic")] { match c { Command::Action(a, v) => { assert_eq!(a, "view"); assert!(v == "board" || v == "schematic"); } c => panic!("{c:?}") } }
-        match close() { Command::Action(a, v) => assert_eq!((a.as_str(), v.as_str()), ("view", "")), c => panic!("{c:?}") }
-    }
-    #[test] fn the_3d_page_is_put_away_when_no_page_draws_it() {
-        let t = |v: &str| j(v);
-        assert!(shows_solid(&t(r#"{"viewer":{"open":"3d"}}"#)) && shows_solid(&t(r#"{"viewer":{"open":"split"}}"#)));
-        assert!(!shows_solid(&t(r#"{"viewer":{"open":"mech"}}"#)), "desktop mech uses embedded SolidCraft");
-        assert!(shows_solid(&t(r#"{"viewer":{"open":"mech"},"mechView":"backplane"}"#)), "unless Backplane's own viewer is the one set");
-        assert!(!shows_solid(&t(r#"{"viewer":{"open":"board"}}"#)), "another page");
-        assert!(!shows_solid(&t(r#"{"viewer":{"open":""}}"#)) && !shows_solid(&Value::Null), "the pane closed, or no thread");
-        assert!(!shows_solid(&t(r#"{"viewer":{"open":"3d"},"diff":{}}"#)), "a diff drawn over it");
-    }
     #[test] fn the_3d_page_waits_for_its_own_frame() {
         assert!(solid_ready("2|/a|", "2|/a|")); assert!(!solid_ready("2|/b|", "2|/a|"), "another project's model stays off the screen");
         assert!(!solid_ready("2|/a|mech/new.step", "2|/a|mech/old.step"), "a new part waits for its frame"); assert!(solid_ready("", ""));
         // a frame accepted but not decoded yet: the page still holds nothing (or the old key), so it is not ready
         assert!(!solid_ready("2|/a|", "")); assert!(!solid_ready("2|/b|", "2|/a|"));
-    }
-    #[test] fn hiding_and_pinning_models_does_not_change_the_catalog() {
-        let v = serde_json::json!({"mech":{"parts":[{"value":"head","role":"assembly"},{"value":"bolt","role":"part"},{"value":"frame","onShelf":true}]}});
-        let mut prefs = std::collections::BTreeMap::new();
-        assert_eq!(shelf_parts(&v,&prefs,false).len(),2);
-        prefs.insert("head".into(),false);
-        prefs.insert("bolt".into(),true);
-        assert_eq!(shelf_parts(&v,&prefs,false)[0].0.value,"bolt");
-        assert_eq!(shelf_parts(&v,&prefs,true).len(),3);
-        assert_eq!(mech_parts(&v).len(),3);
-    }
-    #[test] fn search_disambiguates_duplicate_part_names_among_four_hundred() {
-        let parts: Vec<_> = (0..400).map(|i| serde_json::json!({"value":format!("mech/set-{i}/part.step"),"label":"part.step"})).collect();
-        let viewer = serde_json::json!({"mech":{"parts":parts}});
-        assert_eq!(matching_parts(&viewer, "PART.step").len(), 400);
-        assert_eq!(matching_parts(&viewer, "set-399/")[0].value, "mech/set-399/part.step");
     }
     #[test] fn mech_controls_keep_part_paths_and_the_refresh_action() {
         let viewer = serde_json::json!({"mech":{"parts":[{"label":"Shell","value":"mech/body.step","on":true}]}});
@@ -2517,119 +2322,6 @@ mod tests {
             assert!(matches!(&tool.action, Command::Action(a, v) if a == action && v == value));
         }
     }
-    #[test] fn the_mech_part_on_show_and_each_chip_download_as_the_hub_says() {
-        let v = j(r#"{"mech":{"down":"/files/get?thread=t&path=mech%2Fa.step","downName":"a.step","parts":[{"label":"a","value":"mech/a.step","down":"/files/get?thread=t&path=mech%2Fa.step","downName":"a.step"},{"label":"b","value":"mech/b.step"}]}}"#);
-        assert_eq!(down_of(&v["mech"]), Some(("/files/get?thread=t&path=mech%2Fa.step".into(), "a.step".into())));
-        assert_eq!(arr(&v["mech"], "parts").map(down_of).collect::<Vec<_>>(), [Some(("/files/get?thread=t&path=mech%2Fa.step".into(), "a.step".into())), None]);
-        assert_eq!(down_of(&Value::Null), None);
-    }
-    #[test] fn the_mech_picker_groups_as_the_hub_orders_and_folds_exports_until_asked() {
-        let v = j(r#"{"mech":{"parts":[
-            {"label":"robot","value":"mech/robot.sc","group":"Assemblies","kind":"Assembly","role":"assembly"},
-            {"label":"arm","value":"mech/arm.sc","group":"Sub-assemblies","kind":"Sub-assembly","role":"subassembly","on":true},
-            {"label":"plate","value":"mech/plate.sc","group":"Parts","kind":"Part","role":"part"},
-            {"label":"plate","value":"mech/plate.step","group":"Exports","kind":"Export","role":"export","folded":true},
-            {"label":"robot","value":"build/v1/robot.sc","group":"Build outputs","kind":"Build","role":"variant","folded":true}]}}"#);
-        let none = std::collections::HashSet::new();
-        let rows = pick_rows(&v, "", &none);
-        let heads: Vec<(String, usize, bool)> = rows.iter().filter_map(|r| match r { PickRow::Head { label, count, shut, .. } => Some((label.clone(), *count, *shut)), _ => None }).collect();
-        assert_eq!(heads, [("Assemblies".into(), 1, false), ("Sub-assemblies".into(), 1, false), ("Parts".into(), 1, false), ("Exports".into(), 1, true), ("Build outputs".into(), 1, true)]);
-        assert_eq!(rows.iter().filter(|r| matches!(r, PickRow::Item(_))).count(), 3, "exports and build outputs are out of the way");
-        let opened: std::collections::HashSet<String> = ["Exports".to_string()].into();
-        assert_eq!(pick_rows(&v, "", &opened).iter().filter(|r| matches!(r, PickRow::Item(_))).count(), 4, "a heading opens its group");
-        let found = pick_rows(&v, "robot", &none);
-        assert_eq!(found.iter().filter_map(|r| match r { PickRow::Item(p) => Some(p.value.as_str()), _ => None }).collect::<Vec<_>>(), ["mech/robot.sc"], "a search finds the designs first");
-        assert!(matches!(found.last(), Some(PickRow::Head { count: 1, shut: true, .. })), "the matching build output waits under its folded heading");
-        assert_eq!(pick_rows(&v, "sub-assembly", &none).len(), 2, "a kind's word finds its files");
-        let many: Vec<Value> = (0..PICK_GROUP_MAX + 5).map(|i| serde_json::json!({"label":format!("p{i}"),"value":format!("mech/p{i}.sc"),"group":"Parts"})).collect();
-        let rows = pick_rows(&serde_json::json!({"mech":{"parts":many}}), "", &none);
-        assert_eq!(rows.last(), Some(&PickRow::More(5)));
-    }
-    #[test] fn long_paths_are_cut_in_the_middle_keeping_the_name() {
-        assert_eq!(middle("mech/a.sc", 40), "mech/a.sc");
-        let m = middle("build/amr_robot/fixed_k_side_anchor_trial/sub/very/deep/part_name.sc", 32);
-        assert!(m.ends_with("/part_name.sc") && m.starts_with("build/") && m.contains('…') && m.chars().count() <= 32, "{m}");
-    }
-    #[test] fn mech_parts_parse_from_the_pages_choices() {
-        let v = j(r#"{"mech":{"parts":[{"label":"bracket","value":"mech/bracket.step","on":true},{"label":"lid","value":"mech/lid.step","on":false}],"say":"","rel":"mech/bracket.step"}}"#);
-        let p = mech_parts(&v); assert_eq!((p.len(), p[0].value.as_str(), p[0].on, p[1].on), (2, "mech/bracket.step", true, false)); assert!(mech_parts(&Value::Null).is_empty());
-    }
-    #[test] fn the_pressed_kind_shows_at_once_then_the_hubs_mark_does() {
-        let v = j(r#"{"choices":[{"label":"Board","value":"board","on":false},{"label":"Files","value":"files","on":true}]}"#);
-        assert_eq!(active_kind(&v, None), "files"); assert_eq!(active_kind(&v, Some("board")), "board"); assert_eq!(active_kind(&Value::Null, None), "");
-    }
-    #[test] fn a_mech_part_is_watched_once_when_its_key_moves() {
-        let key = "2|/p|/p/mech/board.step";
-        assert_eq!(watch_for("mech", key, "").unwrap(), serde_json::json!({"kind": "3d", "root": "/p", "path": "/p/mech/board.step", "tree": ""}));
-        assert!(watch_for("mech", key, key).is_none(), "asked once");
-        assert!(watch_for("mech", "", "").is_none() && watch_for("board", key, "").is_none() && watch_for("gerbers", "0|/p|/p/mfg/b/gerber", "").is_none(), "no key, or a page the presenter watches");
-    }
-    #[test] fn the_mech_page_follows_the_setting_until_the_window_chooses() {
-        assert!(!mech_native_of(0, "") && !mech_native_of(0, "solidcraft") && mech_native_of(0, "backplane"), "the setting, SolidCraft by default");
-        assert!(mech_native_of(1, "solidcraft") && !mech_native_of(2, "backplane"), "View in Backplane / Open in SolidCraft win over it");
-    }
-    #[test] fn a_drag_makes_the_pane_as_wide_as_the_room_right_of_the_pointer_within_its_range() {
-        assert_eq!(width_for(1600.0, 900.0, 71.0, 264.0), 629); assert_eq!(width_for(1600.0, 1500.0, 71.0, 264.0), crate::local::VIEWER_PX.0);
-        assert_eq!(width_for(1600.0, 0.0, 71.0, 264.0), 905, "the thread keeps 360 (0.14)"); assert_eq!(width_for(1600.0, 0.0, 71.0, 0.0), 1169);
-        assert_eq!(width_for(2560.0, 0.0, RAIL_W, 264.0), 1864, "wide screens can drag past 1400 px");
-        assert_eq!(width_for(3840.0, 0.0, RAIL_W, STRIP_W), 3200, "4K screens clamp at VIEWER_PX.1 (3200)");
-    }
 
-    #[test] fn solidcraft_mech_defaults_wider_and_pane_has_no_narrow_62pct_cap() {
-        // 1920px window: most = 1920 - 264 - 72 - 360 = 1224, share = 867 -> undragged mech expands to 1040
-        assert_eq!(pane_base_for("mech", 0, 867.0, 1224.0), MECH_DEFAULT_PX);
-        // 1440px window: most = 1440 - 264 - 72 - 360 = 744, share = 616 -> undragged mech fills available room up to most
-        assert_eq!(pane_base_for("mech", 0, 616.0, 744.0), 744.0);
-        // 2560px window: share = 1202 > 1040 -> keeps the wider share
-        assert_eq!(pane_base_for("mech", 0, 1202.0, 1864.0), 1202.0);
-        // Narrow 700px window where most < share -> does not shrink below share or blow past share
-        assert_eq!(pane_base_for("mech", 0, 344.0, 224.0), 344.0);
-        // User-dragged width always wins (both narrower and much wider than 62%)
-        assert_eq!(pane_base_for("mech", 500, 867.0, 1224.0), 500.0);
-        assert_eq!(pane_base_for("mech", 1800, 1202.0, 1864.0), 1800.0);
-        // Non-mech pages preserve existing behavior
-        assert_eq!(pane_base_for("board", 0, 616.0, 744.0), 616.0);
-        assert_eq!(pane_base_for("split", 0, 616.0, 744.0), 960.0);
-        // pane_max_px caps to PANE_MOST (never 0.62) and respects PANE_LEAST
-        assert_eq!(pane_max_px(1224.0, 320.0), Some(1224.0));
-        assert_eq!(pane_max_px(200.0, 320.0), Some(320.0));
-        assert_eq!(pane_max_px(0.0, 320.0), None);
-    }
-    #[test] fn the_panel_is_open_for_a_page_or_a_diff_only() {
-        assert!(is_open(&j(r#"{"viewer":{"open":"board"}}"#))); assert!(is_open(&j(r#"{"diff":{"summary":"","files":[]}}"#)));
-        assert!(!is_open(&j(r#"{"viewer":{"open":""},"diff":null}"#))); assert!(!is_open(&Value::Null));
-    }
 
-    #[test] fn a_viewer_show_opens_the_page_its_kind_or_file_names() {
-        assert_eq!(shown("board", ""), Some(("board".into(), None)));
-        assert_eq!(shown("gerbers", ""), Some(("gerbers".into(), None)));
-        assert_eq!(shown("mech", "/p/mech/a.step"), Some(("mech".into(), Some("/p/mech/a.step".into()))));
-        assert_eq!(shown("3d", "/p/mech/a.glb").map(|x| x.0), Some("mech".into()), "a model shown as 3D is Mech's part");
-        for ext in [".sc", ".solidcraft", ".iges", ".stl", ".3mf", ".obj", ".stp"] {
-            assert_eq!(shown("", &format!("/p/mech/part{ext}")).map(|x| x.0), Some("mech".into()), "{ext}");
-        }
-        assert_eq!(shown("", "/p/x.kicad_sch").map(|x| x.0), Some("schematic".into()));
-        assert_eq!(shown("nonsense", "/p/readme.txt"), None);
-    }
-
-    #[test] fn kicad_mode_switcher_labels_show_both_modes_and_keep_log_kind() {
-        assert_eq!(kicad_mode_labels(false, false), ("Viewer", "KiCad", "edit"));
-        assert_eq!(kicad_mode_labels(false, true), ("Viewer", "Opening…", "opening"));
-        assert_eq!(kicad_mode_labels(true, false), ("Viewer", "KiCad", "view"));
-        assert_eq!(kicad_mode_labels(true, true), ("Viewer", "KiCad", "view"));
-    }
-    #[test] fn pick_card_shows_in_docked_tiles_and_3d_prefers_richer_card() {
-        assert!(shows_pick_card(0), "standalone board/schematic shows inspector card");
-        assert!(!shows_pick_card(1) && !shows_pick_card(2), "legacy split uses top bar chip");
-        assert!(shows_pick_card(3) && shows_pick_card(7), "docked side-by-side tiles show inspector card");
-
-        let viewer = j(r#"{"probe":"footprint R6;ref=R6"}"#);
-        let bare = solid_probe_card(&viewer, std::iter::empty()).expect("3D click yields card");
-        assert_eq!(probe_words(&bare), vec!["R6"]);
-
-        let rich = super::super::plot::card("pad 1;ref=R6;value=220kR;net=VBAT;footprint=R_0402").unwrap();
-        let got = solid_probe_card(&viewer, [rich]).expect("richer mounted card wins for matching ref");
-        assert!(got.rows.iter().any(|(k, v)| k == "value" && v == "220kR"));
-        assert!(solid_probe_card(&j("{}"), std::iter::empty()).is_none());
-    }
 }

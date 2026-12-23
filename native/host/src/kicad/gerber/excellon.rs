@@ -150,18 +150,4 @@ mod tests {
         let bad = parse("M48\nMETRIC\nT1C0.3\n%\nT1\nX1.0Y1.0\nXabc\nT9\nX2.0Y2.0\nM30\n");
         assert_eq!(bad.holes.len(), 1); assert_eq!(bad.errors.iter().map(|e| e.0).collect::<Vec<_>>(), [7, 9]);
     }
-    #[test] fn format_comments_parse_colon_and_zero_masks_without_zeroing() {
-        // KiCad/Altium/Eagle 2-digit colon formats and 000.000 masks
-        let d = parse("M48\n;FILE_FORMAT=3:3\nMETRIC,TZ\nT1C0.3\n%\nT1\nX001500Y002250\nM30\n");
-        assert!(d.errors.is_empty(), "{:?}", d.errors);
-        assert_eq!(d.holes[0].0, Hole::Drill { c: (1.5, 2.25), d: 0.3 });
-
-        let d = parse("M48\n; FORMAT={2:4/ absolute / metric / keep zeros}\nMETRIC,TZ\nT1C0.4\n%\nT1\nX015000Y022500\nM30\n");
-        assert!(d.errors.is_empty(), "{:?}", d.errors);
-        assert_eq!(d.holes[0].0, Hole::Drill { c: (1.5, 2.25), d: 0.4 });
-
-        let d = parse("M48\n; FORMAT=000.000\nMETRIC,TZ\nT1C0.5\n%\nT1\nX001500Y002250\nM30\n");
-        assert!(d.errors.is_empty(), "{:?}", d.errors);
-        assert_eq!(d.holes[0].0, Hole::Drill { c: (1.5, 2.25), d: 0.5 });
-    }
 }

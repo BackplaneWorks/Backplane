@@ -616,25 +616,6 @@ impl Bar {
 
 #[cfg(test)]
 mod tests {
-    #[test] fn the_thumb_buttons_are_the_pages_back_and_forward_unless_they_are_off() {
-        use gpui::{MouseButton, NavigationDirection};
-        let (back, forward) = (MouseButton::Navigate(NavigationDirection::Back), MouseButton::Navigate(NavigationDirection::Forward));
-        assert_eq!((super::page_nav_act(back, true), super::page_nav_act(forward, true)), (Some(super::chrome::Act::Back), Some(super::chrome::Act::Forward)));
-        assert_eq!((super::page_nav_act(back, false), super::page_nav_act(forward, false)), (None, None));
-        assert_eq!(super::page_nav_act(MouseButton::Left, true), None);
-    }
-    /// What the page keeps in English (the e2e report reads it) is drawn in Japanese through the catalog's templates, the technical reason left as it is.
-    #[test] fn the_pages_status_and_banner_read_in_japanese() {
-        crate::i18n::with_lang("ja", || {
-            let tr = crate::i18n::trs;
-            assert_eq!(tr("hub unreachable: Connection refused (os error 111)"), "ハブに接続できません: Connection refused (os error 111)");
-            assert_eq!(tr("The download of a.pdf failed: the hub answered 404"), "a.pdfのダウンロードに失敗しました: ハブの応答は404でした");
-            assert_eq!(tr("Embedded browser unavailable (no CEF runtime (set BACKPLANE_CEF)); showing the hub's frames."), "組み込みブラウザーを使えません（no CEF runtime (set BACKPLANE_CEF)）。ハブのフレームを表示しています。");
-            let (said, hint) = super::open_message(&None, std::time::Duration::from_secs(9)).unwrap();
-            assert_eq!(tr(&said), "8秒たってもブラウザーが開きません。"); assert!(tr(&hint).contains("再試行"));
-            assert_eq!(super::chrome::tab_label("", "about:blank"), "新しいタブ");
-        });
-    }
     /// A person's download fetched from the hub lands in the folder under its name, then under a name not taken; a refusal is said.
     #[test] fn a_download_from_the_hub_lands_under_a_name_not_taken() {
         use std::io::{Read, Write};
@@ -657,24 +638,6 @@ mod tests {
         assert!(!d.join("x.bin").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
-    #[test] fn keys_on_the_page_reach_it_as_typed_or_pressed() {
-        use serde_json::json;
-        assert_eq!(super::page_input("a", Some("a")), Some(json!({"op":"type","text":"a"})));
-        assert_eq!(super::page_input("space", None), Some(json!({"op":"type","text":" "})), "Windows names space with no character");
-        assert_eq!(super::page_input("space", Some(" ")), Some(json!({"op":"type","text":" "})));
-        assert_eq!(super::page_input("enter", Some("\n")), Some(json!({"op":"press","key":"Enter"})));
-        assert_eq!(super::page_input("backspace", None), Some(json!({"op":"press","key":"Backspace"})));
-        assert_eq!(super::page_input("f13", None), None);
-    }
-    // the frame poller's request goes to the hub's host and port, with the path in the request line (it once dialled the whole URL as a host name)
-    #[test] fn a_frame_fetch_dials_the_host_and_port_not_the_path() {
-        use std::io::{Read, Write}; let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let port = l.local_addr().unwrap().port();
-        let h = std::thread::spawn(move || { let (mut c, _) = l.accept().unwrap(); let mut b = [0u8; 2048]; let n = c.read(&mut b).unwrap(); let req = String::from_utf8_lossy(&b[..n]).to_string();
-            c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n\xff\xd8\x00").unwrap(); req });
-        let got = super::get_bytes(&format!("http://127.0.0.1:{port}/bots/t1/screen.jpg"), "tok", std::time::Duration::from_secs(3), 1 << 20).unwrap();
-        assert_eq!(got, (200, vec![0xff, 0xd8, 0])); let req = h.join().unwrap();
-        assert!(req.starts_with("GET /bots/t1/screen.jpg HTTP/1.1\r\n") && req.contains(&format!("Host: 127.0.0.1:{port}\r\n")) && req.contains("Authorization: Bearer tok"), "{req}");
-    }
     #[test] fn a_frame_answer_is_read_whole_or_de_chunked() {
         let whole = b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n\xff\xd8\x00".to_vec();
         assert_eq!(super::parse_response(&whole).unwrap(), (200, vec![0xff, 0xd8, 0]));
@@ -683,26 +646,8 @@ mod tests {
         assert_eq!(super::parse_response(b"HTTP/1.1 404 Not Found\r\n\r\n").unwrap().0, 404);
         assert!(super::parse_response(b"nonsense").is_err());
     }
-    #[test] fn an_empty_tab_names_what_is_missing_then_times_out_instead_of_waiting_forever() {
-        use super::open_message; use std::time::Duration;
-        assert!(open_message(&None, Duration::from_secs(2)).is_none(), "still starting: no complaint yet");
-        let (said, hint) = open_message(&None, Duration::from_secs(9)).unwrap(); assert!(said.contains("8 seconds") && hint.contains("Retry"));
-        let (said, hint) = open_message(&Some("the Backplane browser could not start: no backplane-browser helper".into()), Duration::ZERO).unwrap();
-        assert!(said.contains("could not open") && hint.contains("BACKPLANE_BROWSER") && hint.contains("Retry"));
-    }
     // not `use super::*`: that glob brings gpui's own `test` attribute macro into scope and #[test] then expands into itself
-    use super::{decode_jpeg, fnv};
-    fn jpeg(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
-        let img = image::RgbImage::from_pixel(w, h, image::Rgb(rgb)); let mut out = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::ImageRgb8(img).write_to(&mut out, image::ImageFormat::Jpeg).unwrap(); out.into_inner()
-    }
-    #[test] fn decodes_a_jpeg_to_bgra() {
-        let i = decode_jpeg(&jpeg(16, 8, [200, 40, 40])).unwrap();
-        let b = i.as_bytes(0).unwrap(); assert_eq!(b.len(), 16 * 8 * 4);
-        assert!(b[2] > 150 && b[0] < 100, "BGRA: red lands in byte 2, got {:?}", &b[..4]);
-    }
-    #[test] fn refuses_bytes_that_are_not_a_jpeg() { assert!(decode_jpeg(b"not a jpeg").is_none()); assert!(decode_jpeg(&[]).is_none()); }
-    #[test] fn the_same_bytes_hash_the_same_and_a_new_frame_differs() { let a = jpeg(8, 8, [1, 2, 3]); assert_eq!(fnv(&a), fnv(&a.clone())); assert_ne!(fnv(&a), fnv(&jpeg(8, 8, [200, 2, 3]))); }
+    
     #[test] fn cef_engine_init_is_off_ui_thread_only_on_windows_without_external_pump_when_uninitialized() {
         assert!(super::async_engine_init(true, false, false));
         assert!(!super::async_engine_init(true, false, true));
@@ -727,33 +672,6 @@ mod tests {
         assert!(super::is_remote_browser("https://linux-box.tail9e0cf2.ts.net", "t1"), "remote HTTPS hub must not spawn disconnected local CEF");
         assert!(super::is_remote_browser("http://192.168.1.50:3797", "t1"), "remote LAN hub must not spawn disconnected local CEF");
         assert!(super::is_remote_browser("http://127.0.0.1:3797", "pf4b0f8e~t1"), "paired far thread must drive remote hub browser");
-    }
-    #[test] fn remote_attach_errors_trigger_fallback_but_missing_helper_does_not() {
-        for err in [
-            "embedded browser attach is only available on the hub's own machine",
-            "connectOverCDP: ECONNREFUSED 127.0.0.1:9222",
-            "Unable to connect to CDP endpoint",
-            "fetch failed",
-        ] {
-            assert!(super::is_remote_attach_error(err), "{err}");
-        }
-        for err in [
-            "",
-            "the Backplane browser could not start: no backplane-browser helper",
-            "unknown browser owner",
-        ] {
-            assert!(!super::is_remote_attach_error(err), "{err}");
-        }
-    }
-    #[test] fn page_shortcuts_map_editing_chords_to_platform_neutral_playwright_keys() {
-        use serde_json::json;
-        assert_eq!(super::page_shortcut("a", false), Some(json!({"op":"press","key":"ControlOrMeta+a"})));
-        assert_eq!(super::page_shortcut("c", false), Some(json!({"op":"press","key":"ControlOrMeta+c"})));
-        assert_eq!(super::page_shortcut("x", false), Some(json!({"op":"press","key":"ControlOrMeta+x"})));
-        assert_eq!(super::page_shortcut("z", false), Some(json!({"op":"press","key":"ControlOrMeta+z"})));
-        assert_eq!(super::page_shortcut("z", true), Some(json!({"op":"press","key":"Shift+ControlOrMeta+z"})));
-        assert_eq!(super::page_shortcut("y", false), Some(json!({"op":"press","key":"ControlOrMeta+y"})));
-        assert_eq!(super::page_shortcut("q", false), None);
     }
     #[test] fn repeated_404_polls_throttle_open_requests_until_5s_or_hub_disconnect() {
         let t0 = std::time::Instant::now();

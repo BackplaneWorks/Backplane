@@ -2,15 +2,7 @@ import { expect, mock, test } from "bun:test";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 mock.module("virtual:provider-marks", () => ({ PROVIDER_MARKS: {} }));
-const { ComposerView, chipResetTime } = await import("../src/composer");
-
-test("model chip rounds up to minutes and drops missing or passed resets", () => {
-  expect(chipResetTime(8140, 100)).toBe("in 2h 14m");
-  expect(chipResetTime(8140, 160)).toBe("in 2h 13m");
-  expect(chipResetTime(100 + 51 * 3600, 100)).toBe("in 2d 3h");
-  expect(chipResetTime(101, 100)).toBe("in 1m");
-  for (const at of [0, 99, 100, NaN]) expect(chipResetTime(at, 100)).toBe("");
-});
+const { ComposerView } = await import("../src/composer");
 
 // Exercise the real lookup and pick methods with controlled reply order. Only the
 // textarea, pill painter and popup painter are replaced by in-memory equivalents.

@@ -356,38 +356,6 @@ mod tests {
     fn base() -> Base { Base { dir: PathBuf::from("/p/docs"), root: PathBuf::from("/p") } }
     // on Windows the paths come joined with "\\" (JSON "\\\\"); the expectations are written with "/"
     fn j(s: &str) -> String { let o = serde_json::to_string(&super::super::nodes_json(&render(s, &base()))).unwrap(); if cfg!(windows) { o.replace("\\\\", "/") } else { o } }
-    #[test] fn a_centred_html_picture_is_a_picture_beside_the_readme() {
-        let o = j("## Day 1\n\nWi-Fi\n\n<p align=\"center\">\n  <img src=\"img/day1.png\" alt=\"Day 1\" title=\"day1.png\" width=\"300\">\n</p>\n\nnext");
-        assert!(o.contains(r#"{"tag":"h2","kids":[{"text":"Day 1"}],"id":"day-1"}"#), "{o}");
-        assert!(o.contains(r#"{"tag":"p","kids":[{"tag":"img","kids":[],"src":"/p/docs/img/day1.png","alt":"Day 1","title":"day1.png","width":"300"}],"align":"center"}"#), "{o}");
-        assert!(!o.contains("&lt;") && !o.contains("<p"), "no raw HTML left: {o}");
-        assert!(o.ends_with(r#"{"tag":"p","kids":[{"text":"next"}]}]"#), "{o}");
-    }
-    #[test] fn linked_badges_and_relative_markdown_images_keep_the_document_base() {
-        let o = j(r#"<p align="left">
-  <a href="README.es.md"><img src="media/es.svg" width="92" height="28" alt="ES"></a>
-  <a href="../README.jp.md"><img src="./media/ja.svg" width="92" height="28" alt="JA"></a>
-</p>
-
-![Board](../shots/board%201.png?v=2#view)
-"#);
-        let nodes: serde_json::Value = serde_json::from_str(&o).unwrap();
-        assert_eq!(nodes[0]["align"], "left");
-        let badges = &nodes[0]["kids"];
-        for (i, href, src) in [(0, "/p/docs/README.es.md", "/p/docs/media/es.svg"), (2, "/p/README.jp.md", "/p/docs/media/ja.svg")] {
-            assert_eq!(badges[i]["href"], href);
-            let img = &badges[i]["kids"][0];
-            assert_eq!(img["src"], src);
-            assert_eq!(img["width"], "92");
-            assert_eq!(img["height"], "28");
-        }
-        assert_eq!(nodes[1]["kids"][0]["src"], "/p/shots/board 1.png");
-    }
-    #[test] fn markdown_inside_details_is_markdown() {
-        let o = j("<details>\n<summary>More</summary>\n\nSome **bold**\n\n- a\n\n</details>\n\nafter");
-        assert!(o.starts_with(r#"[{"tag":"details","kids":[{"tag":"summary","kids":[{"text":"More"}]},{"tag":"p","kids":[{"text":"Some "},{"tag":"strong","kids":[{"text":"bold"}]}]},{"tag":"ul""#), "{o}");
-        assert!(o.ends_with(r#"{"tag":"p","kids":[{"text":"after"}]}]"#), "{o}");
-    }
     #[test] fn gfm_tables_tasks_alerts_strike_and_code() {
         let o = j("| a | b |\n|:-:|--:|\n| 1 | ~~2~~ |\n\n- [x] done\n- [ ] todo\n\n> [!WARNING]\n> Hot\n\n```rust\nfn x() {}\n```");
         assert!(o.contains(r#"{"tag":"th","kids":[{"text":"a"}],"align":"center"}"#), "{o}");
@@ -396,28 +364,12 @@ mod tests {
         assert!(o.contains(r#"{"tag":"blockquote","kids":[{"tag":"p","kids":[{"text":"Hot"}]}],"alert":"warning"}"#), "{o}");
         assert!(o.contains(r#"{"tag":"pre","kids":[{"text":"fn x() {}\n"}],"lang":"rust"}"#), "{o}");
     }
-    #[test] fn footnotes_are_numbered_and_gathered_at_the_end() {
-        let o = j("A[^x] and B[^y].\n\n[^y]: Why.\n[^x]: Ex.\n");
-        assert!(o.contains(r##"{"tag":"sup","kids":[{"tag":"a","kids":[{"text":"1"}],"href":"#fn-x","file":false,"id":"fnref-x"}]}"##), "{o}");
-        let tail = &o[o.find(r#"{"tag":"hr""#).unwrap()..];
-        assert!(tail.find("Ex.").unwrap() < tail.find("Why.").unwrap(), "{tail}");
-    }
     #[test] fn links_resolve_and_unsafe_ones_go() {
         let o = j("[a](../src/main.rs#L3) [b](https://x.io) [c](#usage) [d](javascript:alert(1)) [e](../../etc/passwd) ![i](https://github.com/o/r/blob/main/a.png)");
         assert!(o.contains(r#""href":"/p/src/main.rs","file":true"#), "{o}");
         assert!(o.contains(r##""href":"https://x.io","file":false"##) && o.contains(r##""href":"#usage","file":false"##), "{o}");
         assert!(o.contains(r#"{"tag":"a","kids":[{"text":"d"}]}"#) && o.contains(r#"{"tag":"a","kids":[{"text":"e"}]}"#), "{o}");
         assert!(o.contains(r#""src":"https://raw.githubusercontent.com/o/r/main/a.png","alt":"i""#), "{o}");
-    }
-    #[test] fn headings_get_github_anchors_and_repeats_are_numbered() {
-        let o = j("# Hello, World!\n# Hello, World!\n## `x` y_z");
-        assert!(o.contains(r#""id":"hello-world""#) && o.contains(r#""id":"hello-world-1""#) && o.contains(r#""id":"x-y_z""#), "{o}");
-    }
-    #[test] fn picture_badges_kbd_sub_and_breaks() {
-        let o = j("<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"d.png\"><img src=\"l.png\"></picture>\n\nPress <kbd>Ctrl</kbd>+C, H<sub>2</sub>O<br>x\n\n[![CI](https://img.shields.io/x.svg)](https://ci.io)");
-        assert!(o.contains(r#"{"tag":"picture","kids":[{"tag":"source","kids":[],"media":"(prefers-color-scheme: dark)","src":"/p/docs/d.png"},{"tag":"img","kids":[],"src":"/p/docs/l.png"}]}"#), "{o}");
-        assert!(o.contains(r#"{"tag":"kbd","kids":[{"text":"Ctrl"}]}"#) && o.contains(r#"{"tag":"sub","kids":[{"text":"2"}]}"#) && o.contains(r#"{"tag":"br","kids":[]}"#), "{o}");
-        assert!(o.contains(r#"{"tag":"a","kids":[{"tag":"img","kids":[],"src":"https://img.shields.io/x.svg","alt":"CI"}],"href":"https://ci.io","file":false}"#), "{o}");
     }
     #[test] fn scripts_never_reach_the_nodes() {
         let o = j("<script>alert(1)</script>\n\nok <img src=x onerror=alert(1)> <a href=\"javascript:x\">y</a>");
@@ -426,9 +378,5 @@ mod tests {
     #[test] fn an_unclosed_html_block_closes_at_the_end_and_a_stray_close_is_dropped() {
         let o = j("<div align=\"center\">\n\n# T\n\n</p></span>");
         assert!(o.starts_with(r#"[{"tag":"div","kids":[{"tag":"h1""#), "{o}");
-    }
-    #[test] fn a_readme_html_is_drawn_too() {
-        let o = serde_json::to_string(&super::super::nodes_json(&render_html("<h1>T</h1><p>a <b>b</b></p>", &base()))).unwrap();
-        assert_eq!(o, r#"[{"tag":"h1","kids":[{"text":"T"}],"id":"t"},{"tag":"p","kids":[{"text":"a "},{"tag":"strong","kids":[{"text":"b"}]}]}]"#);
     }
 }

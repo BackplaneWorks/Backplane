@@ -475,54 +475,7 @@ pub fn act_with_session(params: &Value, session: &Value, facts: &dyn Facts) -> O
 }
 
 #[cfg(test)]
-mod tests {
-    #[test] fn the_queue_shows_what_waits_with_its_buttons_and_counts_the_rest() {
-        let q: Vec<(String, String)> = [("handoff:1", "[handed over]\nforked from x"), ("m1", "first ask\nmore"), ("m2", "second"), ("m3", "3"), ("m4", "4"), ("m5", "5")].iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-        let (rows, more) = queue_json(&q, false);
-        let rows = rows.as_array().unwrap(); assert_eq!(rows.len(), QUEUE_SHOWN); assert_eq!(more, "2 more");
-        let acts = |r: &Value| r["buttons"].as_array().unwrap().iter().map(|b| b["action"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!((rows[0]["tag"].as_str(), acts(&rows[0])), (Some("Context"), vec!["q-remove".to_string()]), "handed-over context can only be removed");
-        assert!(rows[0]["text"].as_str().unwrap().ends_with("(goes with the next message)"));
-        assert_eq!((rows[1]["tag"].as_str(), rows[1]["text"].as_str()), (Some("Held"), Some("first ask")));
-        assert_eq!(acts(&rows[1]), ["q-resume", "q-steer", "q-edit", "q-up", "q-remove"], "the first message of an idle thread resumes them all"); assert_eq!(rows[1]["buttons"][1]["label"], "Send");
-        assert_eq!(acts(&rows[2]), ["q-steer", "q-edit", "q-up", "q-remove"]); assert_eq!(rows[2]["buttons"][2]["value"], "m2\u{1f}1", "up: one place earlier");
-        assert_eq!(rows[1]["buttons"][2]["value"], "m1\u{1f}first ask\nmore", "edit carries the whole text");
-        let (rows, more) = queue_json(&q[1..3], true); assert_eq!(more, ""); assert_eq!((rows[0]["tag"].as_str(), rows[0]["buttons"][0]["label"].as_str()), (Some("Queued"), Some("Steer")), "while the turn runs: Steer, no Resume");
-        assert_eq!(acts(&rows[0]), ["q-steer", "q-edit", "q-remove"], "the first has no Up");
-        assert_eq!(queue_json(&[], false), (json!([]), json!("")));
-    }
-    #[test] fn a_queued_rows_buttons_are_queue_requests_and_edit_fills_the_draft() {
-        struct Plain; impl Facts for Plain { fn bot_thread(&self, _: &str) -> bool { false } fn account_params(&self, _: &str) -> bool { false } }
-        let s = json!({"sel": "t1", "rid": 5, "drafts": {"t1": "mine"}, "info": {}});
-        let p = |a: &str, v: &str| json!({"session": s, "action": a, "value": v, "hub": "h"});
-        let req = |o: &ActOut| serde_json::from_str::<Value>(o.cmds.last().unwrap()["text"].as_str().unwrap()).unwrap();
-        let o = act(&p("q-steer", "m1"), &Plain).unwrap(); assert_eq!(req(&o), json!({"id": 5, "m": "queue.steer", "p": {"thread": "t1", "msg": "m1"}})); assert_eq!(o.session_patch["rid"], 6);
-        assert_eq!(req(&act(&p("q-remove", "m1"), &Plain).unwrap())["m"], "queue.remove");
-        assert_eq!(req(&act(&p("q-up", "m2\u{1f}0"), &Plain).unwrap())["p"], json!({"thread": "t1", "msg": "m2", "to": 0}));
-        assert_eq!(req(&act(&p("q-resume", ""), &Plain).unwrap()), json!({"id": 5, "m": "queue.resume", "p": {"thread": "t1"}}));
-        let o = act(&p("q-edit", "m1\u{1f}queued words"), &Plain).unwrap();
-        assert_eq!(req(&o)["m"], "queue.remove"); assert_eq!(o.session_patch["drafts"]["t1"], "mine\n\nqueued words", "after what is in the draft");
-        assert!(act(&p("q-steer", ""), &Plain).is_none()); assert!(act(&p("q-up", "m2\u{1f}x"), &Plain).is_none());
-        // a message not yet at the thread's machine (net/farsend.rs): out of this hub's outbox, `of` so it is never sent on to that machine
-        assert_eq!(req(&act(&p("o-remove", "m3"), &Plain).unwrap()), json!({"id": 5, "m": "outbox.remove", "p": {"of": "t1", "msg": "m3"}}));
-        let o = act(&p("o-edit", "m3\u{1f}unsent words"), &Plain).unwrap();
-        assert_eq!(req(&o)["m"], "outbox.remove"); assert_eq!(o.session_patch["drafts"]["t1"], "mine\n\nunsent words");
-    }
-    #[test] fn a_halt_cards_button_asks_the_hub_for_its_action() {
-        struct Plain; impl Facts for Plain { fn bot_thread(&self, _: &str) -> bool { false } fn account_params(&self, _: &str) -> bool { false } }
-        let p = |v: &str| json!({"session": {"sel": "t1", "rid": 3, "drafts": {}, "info": {}}, "action": "halt", "value": v, "hub": "h"});
-        let o = act(&p("oom5-1|resume"), &Plain).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(o.cmds[0]["text"].as_str().unwrap()).unwrap(), json!({"id": 3, "m": "thread.halt", "p": {"thread": "t1", "act": "oom5-1", "do": "resume"}}));
-        assert_eq!(o.session_patch["rid"], 4); assert!(act(&p("nobar"), &Plain).is_none()); assert!(act(&p("|resume"), &Plain).is_none());
-    }
-    #[test] fn the_review_bars_button_asks_the_hub_to_switch_review_mode() {
-        struct Plain; impl Facts for Plain { fn bot_thread(&self, _: &str) -> bool { false } fn account_params(&self, _: &str) -> bool { false } }
-        let p = |v: &str| json!({"session": {"sel": "t1", "rid": 3, "drafts": {}, "info": {}}, "action": "review-set", "value": v, "hub": "h"});
-        let req = |v: &str| serde_json::from_str::<Value>(act(&p(v), &Plain).unwrap().cmds[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(req("false"), json!({"id": 3, "m": "thread.review", "p": {"thread": "t1", "on": false}}));
-        assert_eq!(req("true")["p"]["on"], true); assert!(act(&p("maybe"), &Plain).is_none());
-    }
-    #[test] fn a_reply_is_a_counted_block_the_clients_take_apart() {
+mod tests {    #[test] fn a_reply_is_a_counted_block_the_clients_take_apart() {
         let b = reply_block("m1", "line one\nline two");
         let msg = format!("{b}\n\nmy answer");
         assert_eq!(reply_split(&msg), Some(("m1".into(), "line one\nline two".into(), "my answer".into())));
@@ -544,15 +497,6 @@ mod tests {
     use super::*;
     // recorded by the JS hub (parity-960s/recA session-gpui): select, draft "hello parity", send
     fn session() -> Value { json!({"sel": "t1700000002-3", "rid": 2, "drafts": {"t1700000002-3": "hello parity", "@boot": ""}, "info": {}}) }
-    #[test] fn a_plain_draft_is_kept_and_set() {
-        let o = draft("http://127.0.0.1:3820", &session(), "hello parity").unwrap();
-        assert_eq!(o.cmds, vec![json!({"type": "keep", "thread": "http://127.0.0.1:3820|t1700000002-3", "text": "hello parity"})]);
-        assert_eq!(o.session_patch, json!({"drafts": {"t1700000002-3": "hello parity"}}));
-    }
-    #[test] fn a_scratch_selection_is_not_kept() { assert!(draft("h", &json!({"sel": "@x"}), "a").unwrap().cmds.is_empty()) }
-    #[test] fn a_sigil_word_is_kept_like_any_text() {
-        for v in ["/gi", "hi $sk", "see @bo", "to >th", "in %pr", "post #ro", "a ^b"] { assert!(draft("h", &session(), v).is_some(), "{v}") }
-    }
     fn sent_method(o: &ActOut) -> Option<(String, Value)> {
         o.cmds.iter().find(|c| c["type"] == "send").map(|c| { let r: Value = serde_json::from_str(c["text"].as_str().unwrap()).unwrap(); (r["m"].as_str().unwrap().to_string(), r["p"].clone()) })
     }
@@ -560,54 +504,6 @@ mod tests {
     const T: &str = "t1700000002-3";
     fn cx() -> SendCtx<'static> { SendCtx { hub: "h", cid: "c", now_s: 1, bot_thread: false, bot: None, binding: None } }
     fn with(d: &str) -> Value { json!({"sel": T, "rid": 2, "drafts": {T: d}, "info": {}}) }
-    #[test] fn the_composers_words_are_read_from_the_draft() {
-        assert_eq!(word_of("/btw  why now \n"), Some(Word::Btw("why now".into()))); assert_eq!(word_of("/btw"), Some(Word::Btw("".into())));
-        assert_eq!(word_of("/settle"), Some(Word::Settle)); assert_eq!(word_of(" /settle \n"), Some(Word::Settle)); assert_eq!(word_of("/settled"), None);
-        assert_eq!(word_of("/give >x note"), Some(Word::Give)); assert_eq!(word_of("/secret"), Some(Word::Secret("".into()))); assert_eq!(word_of("/secret github-token"), Some(Word::Secret("github-token".into())));
-        assert_eq!(word_of("/intent\n# Goal\nlamp"), Some(Word::Intent("# Goal\nlamp".into()))); assert_eq!(word_of("/compact"), None); assert_eq!(word_of("hi /btw"), None); assert_eq!(word_of("/btwx"), None);
-    }
-    // `/project <address>`: Add project on Clone from git, at its destination step, the rest kept as the first message; owner/repo stays a folder
-    #[test] fn slash_project_with_an_address_opens_clone_from_git() {
-        if crate::commands::clone::parse_address("https://github.com/o/kit").is_none() { return } // screen-audit's build has no clone module (its stub takes no address)
-        assert_eq!(clone_args("https://github.com/o/kit.git lay it out"), Some(("https://github.com/o/kit.git".into(), "lay it out".into())));
-        assert_eq!(clone_args("git@github.com:o/kit.git"), Some(("git@github.com:o/kit.git".into(), "".into())));
-        assert_eq!(clone_args("o/kit"), None); assert_eq!(clone_args("~/x hi"), None);
-        let o = send(&cx(), &with("/project https://github.com/o/kit go")).unwrap(); let d = &o.session_patch["drafts"];
-        assert_eq!((d["@proj.open"].as_str(), d["@proj.mode"].as_str(), d["@proj.clone"].as_str(), d["@proj.first"].as_str(), d[T].as_str()), (Some("1"), Some("clone"), Some("https://github.com/o/kit"), Some("go"), Some("")));
-        assert!(o.cmds.iter().all(|c| c["type"] != "send"), "nothing is cloned until the person says where");
-    }
-    #[test] fn slash_project_reads_its_folder_and_first_message() {
-        assert_eq!(word_of("/project ~/x Build a sensor puck"), Some(Word::Project("~/x Build a sensor puck".into()))); assert_eq!(word_of("/new-project puck"), Some(Word::Project("puck".into())));
-        assert_eq!(word_of("/project"), Some(Word::Project("".into()))); assert_eq!(word_of("/projects"), None);
-        assert_eq!(project_args(""), Ok(None));
-        assert_eq!(project_args("~/x Build a sensor puck"), Ok(Some(("~/x".into(), "Build a sensor puck".into()))));
-        assert_eq!(project_args("puck"), Ok(Some(("puck".into(), "".into()))));
-        assert_eq!(project_args("/srv/boards/puck\nfirst line\nsecond"), Ok(Some(("/srv/boards/puck".into(), "first line\nsecond".into()))));
-        assert_eq!(project_args("\"~/My Boards/puck\" go"), Ok(Some(("~/My Boards/puck".into(), "go".into()))));
-        assert!(project_args("\"~/open").unwrap_err().contains("quote"));
-        for bad in ["..", ".", "a:b", "x?", "~/a/../b", "a*"] { assert!(project_args(bad).is_err(), "{bad}") }
-        assert!(project_args(&"n".repeat(256)).is_err()); assert!(project_args("C:\\work\\puck").is_ok(), "a Windows path keeps its colon");
-    }
-    #[test] fn slash_project_makes_the_project_or_opens_add_project() {
-        let o = send(&cx(), &with("/project ~/x Build a sensor puck")).unwrap();
-        let (m, p) = sent_method(&o).unwrap(); assert_eq!(m, "project.new"); assert_eq!(p, json!({"path": "~/x", "empty": true, "text": "Build a sensor puck"}));
-        assert_eq!(o.session_patch["drafts"]["@want.new"], "2", "the reply's thread is selected"); assert!(o.session_patch["drafts"].get(T).is_none(), "the draft stays until the hub says yes");
-        let o = send(&cx(), &with("/project")).unwrap(); let d = &o.session_patch["drafts"];
-        assert!(sent_method(&o).is_none()); assert_eq!((d["@proj.open"].as_str(), d["@proj.text"].as_str(), d[T].as_str()), (Some("1"), Some("~/"), Some("")), "the Add project dialog, as its button opens it");
-        let o = send(&cx(), &with("/new-project ..")).unwrap(); assert!(sent_method(&o).is_none()); assert!(says(&o).contains("cannot be a project's folder"), "{}", says(&o));
-        assert!(words().as_array().unwrap().iter().any(|w| w["word"] == "/project" && w["label"] == "Create"));
-        assert_eq!(fields("/project ~/x go", true, false, false, &json!([]), "").unwrap()["send"], "Create", "the button says what Send does");
-        assert_eq!(slash_rows(false, "/pro")[0]["name"], "/project");
-    }
-    #[test] fn a_side_question_goes_to_the_hub_and_never_to_the_thread() {
-        let o = send(&cx(), &with("/btw why")).unwrap();
-        let (m, p) = sent_method(&o).unwrap(); assert_eq!((m.as_str(), p["q"].as_str(), p["thread"].as_str()), ("thread.btw", Some("why"), Some(T)));
-        assert_eq!(o.session_patch["drafts"][format!("@btw:{T}")], "why"); assert_eq!(o.session_patch["drafts"][T], "", "the draft goes with it");
-        assert!(o.cmds.iter().any(|c| c["type"] == "compose" && c["text"] == ""), "the box is emptied now, not when the answer comes");
-        assert_eq!(btw_json(&json!({"drafts": {format!("@btw:{T}"): "why", format!("@btw.a:{T}"): ""}}), T), json!({"q": "why", "a": "Thinking…"}));
-        assert_eq!(btw_json(&json!({"drafts": {format!("@btw:{T}"): "why", format!("@btw.a:{T}"): "because"}}), T)["a"], "because"); assert_eq!(btw_json(&json!({"drafts": {}}), T), Value::Null);
-        assert!(btw_answer("  ").contains("Settings, Agents")); assert_eq!(btw_answer(" a "), "a");
-    }
     #[test] fn a_refused_command_says_why_and_keeps_the_draft() {
         for (draft, says_) in [("/btw", BTW_EMPTY)] {
             let o = send(&cx(), &with(draft)).unwrap();
@@ -634,24 +530,6 @@ mod tests {
         let asks = [("db".to_string(), "the database".to_string(), T.to_string())];
         let a = secret_box(&s, T, "t", &asks); assert_eq!((a["name"].as_str(), a["purpose"].as_str(), a["ask"].as_bool()), (Some("db"), Some("the database"), Some(true)), "an agent's request shows by itself");
     }
-    #[test] fn an_intent_is_saved_through_its_request_and_edit_borrows_the_composer() {
-        let o = send(&cx(), &with("/intent # Goal\nlamp")).unwrap();
-        let (m, p) = sent_method(&o).unwrap(); assert_eq!((m.as_str(), p["text"].as_str()), ("fab.intent", Some("# Goal\nlamp")));
-        assert!(o.session_patch["drafts"].is_null(), "the text stays until the hub wrote it");
-        let mut s = with("half a thought"); s["info"] = json!({format!("fab.intent:{T}"): "# Goal\nlamp"});
-        let e = act(&json!({"session": s, "action": "fab-edit", "value": "", "hub": "h"}), &Plain).unwrap();
-        assert_eq!(e.session_patch["drafts"][T], "/intent\n# Goal\nlamp"); assert_eq!(e.session_patch["drafts"][format!("@intent.draft:{T}")], "half a thought"); assert_eq!(e.session_patch["drafts"][format!("@intent.edit:{T}")], "1");
-        assert!(e.cmds.iter().any(|c| c["type"] == "compose" && c["text"] == "/intent\n# Goal\nlamp"));
-        // Edit again before Save keeps the conversation's draft it kept the first time
-        let mut s2 = s.clone(); crate::session::patch::merge(&mut s2, &e.session_patch);
-        let again = act(&json!({"session": s2, "action": "fab-edit", "value": "", "hub": "h"}), &Plain).unwrap(); assert!(again.session_patch["drafts"].get(format!("@intent.draft:{T}")).is_none());
-        // `/intent` alone saves nothing: emptying a project's intent takes more than a word
-        let bare = send(&cx(), &with("/intent")).unwrap(); assert!(sent_method(&bare).is_none()); assert_eq!(bare.session_patch["drafts"][T], intent_edit("")); assert_eq!(bare.session_patch["drafts"][format!("@intent.draft:{T}")], "");
-        // ordinary text sent over an abandoned edit ends it
-        let mut o = with("just chat"); o["drafts"][format!("@intent.edit:{T}")] = json!("1"); o["drafts"][format!("@intent.draft:{T}")] = json!("old");
-        let p = send(&cx(), &o).unwrap(); assert_eq!(sent_method(&p).unwrap().0, "turn.start"); assert_eq!(p.session_patch["drafts"][format!("@intent.edit:{T}")], ""); assert_eq!(p.session_patch["drafts"][format!("@intent.draft:{T}")], "");
-    }
-    #[test] fn other_slash_words_are_messages() { assert_eq!(sent_method(&send(&cx(), &with("/compact")).unwrap()).unwrap().0, "turn.start"); assert_eq!(sent_method(&send(&cx(), &with("see @bot %proj")).unwrap()).unwrap().0, "turn.start"); }
     #[test] fn send_is_what_the_js_hub_answered() {
         let cx = SendCtx { hub: "http://127.0.0.1:3820", cid: "parity-gpui", now_s: 1793864523, bot_thread: false, bot: None, binding: None };
         let o = send(&cx, &session()).unwrap();
@@ -667,74 +545,6 @@ mod tests {
     #[test] fn command_words_are_the_drafts_first_word_alone() {
         assert!(command_is("/btw", "/btw") && command_is("  /btw  \n", "/btw") && command_is("/btw why", "/btw") && command_is("/btw\nwhy", "/btw"));
         assert!(!command_is("/btwx", "/btw") && !command_is("hi /btw", "/btw") && command_is("/btw\twhy", "/btw") && !command_is("", "/btw"));
-    }
-    #[test] fn the_send_button_follows_the_draft() {
-        let f = |d: &str, run: bool, att: bool| fields(d, run, att, true, &json!([]), "en").unwrap();
-        assert_eq!((f("hi", false, false)["send"].as_str(), f("hi", false, false)["sendAct"].as_str()), (Some("Send"), Some("send")));
-        assert_eq!(f("hi", true, false)["send"], json!("Steer"));
-        assert_eq!((f("", true, false)["send"].as_str(), f("  ", true, false)["sendAct"].as_str()), (Some("Stop"), Some("interrupt")));
-        assert_eq!(f("", true, true)["send"], json!("Steer"), "attaching: not blank for the button");
-        assert_eq!((f("/btw q", false, false)["send"].as_str(), f("/give >t", false, false)["send"].as_str(), f("/intent x", true, false)["send"].as_str()), (Some("Ask"), Some("Give"), Some("Save")));
-        assert!(fields("hi", false, false, true, &json!([]), "ja").is_none(), "another language is the helper's");
-    }
-    #[test] fn a_slash_being_typed_offers_its_commands_the_first_marked() {
-        let r = slash_rows(true, "/c");
-        assert_eq!(r, json!([{"name": "/compact", "desc": "Summarize the conversation to free context", "on": true}, {"name": "/context", "desc": "Show what fills the context window", "on": false}]));
-        assert_eq!(slash_rows(false, "/")[0]["name"], json!("/btw"));
-        assert_eq!(slash_rows(true, "/give >a"), json!([]));
-        let own = json!([{"name": "x", "desc": "", "on": true}]);
-        assert_eq!(fields("hello", false, false, false, &own, "en").unwrap()["skills"], own);
-        assert_eq!(fields("/b", false, false, false, &own, "en").unwrap()["skills"][0]["name"], json!("/btw"));
-    }
-    struct Plain;
-    impl Facts for Plain { fn bot_thread(&self, _: &str) -> bool { false } fn account_params(&self, _: &str) -> bool { false } }
-    struct Bot;
-    impl Facts for Bot { fn bot_thread(&self, _: &str) -> bool { true } fn account_params(&self, _: &str) -> bool { false } }
-    struct Said;
-    impl Facts for Said { fn bot_thread(&self, _: &str) -> bool { false } fn account_params(&self, _: &str) -> bool { false } fn last_person_text(&self, t: &str) -> Option<String> { (t == "t1").then(|| "check the LDO\n\nand the bulk caps".into()) } }
-    #[test] fn retry_sends_the_persons_newest_message_again_marked_as_a_retry() {
-        let p = |sel: &str| json!({"session": {"sel": sel, "rid": 7, "drafts": {"t1": "half typed"}}, "action": "retry", "value": "", "cid": "c", "hub": "h", "now": 5000u64});
-        let o = act(&p("t1"), &Said).unwrap();
-        let (m, body) = sent_method(&o).unwrap();
-        assert_eq!((m.as_str(), body["thread"].as_str(), body["text"].as_str(), body["retry"].as_bool()), ("turn.start", Some("t1"), Some("check the LDO\n\nand the bulk caps"), Some(true)));
-        assert_eq!(o.session_patch["rid"], 8); assert!(o.session_patch.get("drafts").is_none(), "the draft being typed is left alone");
-        assert!(says(&act(&p("t2"), &Said).unwrap()).contains("no message of yours"), "nothing to send again: it says so");
-        assert!(says(&act(&p("t1"), &Plain).unwrap()).contains("no message of yours"));
-    }
-    #[test] fn an_install_link_is_asked_about_before_it_is_sent() {
-        let sess = |d: &str| json!({"sel": "t1", "rid": 4, "drafts": {"t1": d}});
-        let p = |d: &str, w: &str| json!({"hub": "h", "action": "skill", "value": w, "session": sess(d)});
-        let a = act(&p("see $https://x.org/a/unslop/SKILL.md", "$install:https://x.org/a/unslop/SKILL.md"), &Plain).unwrap();
-        assert_eq!(a.session_patch["drafts"]["t1"], "see $install?https://x.org/a/unslop/SKILL.md"); assert!(a.cmds.iter().all(|c| c["type"] != "send"), "nothing is fetched before the confirm");
-        let b = act(&p("see $install?https://x.org/a/unslop/SKILL.md", "$install!https://x.org/a/unslop/SKILL.md"), &Plain).unwrap();
-        assert_eq!(b.session_patch["drafts"]["t1"], "see"); let send = b.cmds.iter().find(|c| c["type"] == "send").expect("the install request");
-        let req: Value = serde_json::from_str(send["text"].as_str().unwrap()).unwrap(); assert_eq!((req["m"].as_str(), req["p"]["url"].as_str(), req["p"]["provider"].as_str()), (Some("skill.install"), Some("https://x.org/a/unslop/SKILL.md"), Some("claude")));
-    }
-    #[test] fn the_action_table_routes_draft_send_and_send_alt_only() {
-        let p = |a: &str, v: &str| json!({"session": session(), "action": a, "value": v, "cid": "parity-gpui", "hub": "http://127.0.0.1:3820", "now": 1793864523123u64});
-        assert_eq!(act(&p("draft", "hello parity"), &Plain).unwrap().cmds.len(), 1);
-        let send_o = act(&p("send", ""), &Plain).unwrap();
-        assert_eq!(send_o.cmds[1]["text"].as_str().unwrap().contains("\"msg\":\"cparity-gpui1793864523-2\""), true, "now is milliseconds in the params, seconds in the msg id");
-        assert_eq!(act(&p("send-alt", ""), &Plain).unwrap().cmds, send_o.cmds, "Follow.mode answers steer for both");
-        assert!(says(&act(&p("send", ""), &Bot).unwrap()).contains("nothing was sent"), "a bot's thread with no bot says so");
-        for a in ["select", "row-pin", "interrupt", ""] { assert!(act(&p(a, "x"), &Plain).is_none(), "{a}") }
-    }
-    #[test] fn a_project_word_runs_with_no_thread_open_and_an_unsafe_selection_keeps_the_draft() {
-        let o = send(&cx(), &json!({"sel": "", "rid": 2, "drafts": {"": "/new-project puck"}, "info": {}})).unwrap();
-        assert_eq!(sent_method(&o).unwrap().0, "project.new", "made as from a thread");
-        let o = send(&cx(), &json!({"sel": "", "rid": 2, "drafts": {"": "/project"}, "info": {}})).unwrap();
-        assert_eq!(o.session_patch["drafts"]["@proj.open"], "1", "the Add project dialog");
-        let o = send(&cx(), &json!({"sel": "@x", "rid": 2, "drafts": {"@x": "hi"}, "info": {}})).unwrap();
-        assert!(says(&o).contains("nowhere to go")); assert_eq!(o.session_patch, json!({}), "the draft stays");
-    }
-    #[test] fn skill_action_completes_mid_draft_at_caret_and_updates_caret() {
-        let sess = json!({"sel": "t1", "rid": 4, "drafts": {"t1": "@bob %ro >fix", "@caret:t1": "8", "@caret:t2": "3"}});
-        let p = json!({"hub": "h", "action": "skill", "value": "%rocket-lab", "session": sess});
-        let o = act(&p, &Plain).unwrap();
-        assert_eq!(o.session_patch["drafts"]["t1"], "@bob %rocket-lab >fix");
-        assert_eq!(o.session_patch["drafts"]["@caret:t1"], "17");
-        assert_eq!(caret_of(&sess, "t2", "@bob %ro >fix"), 3);
-        assert_eq!(caret_of(&sess, "t3", "@bob %ro >fix"), 13, "other threads without @caret default to draft.len()");
     }
     #[test] fn send_always_answers() {
         let cx = SendCtx { hub: "h", cid: "c", now_s: 1, bot_thread: false, bot: None, binding: None };

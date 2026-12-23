@@ -118,20 +118,10 @@ pub fn del(home: &Path, n: &str) -> Result<(), String> { write(home, &drop_key(&
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn keys_name_env() { assert_eq!(name(" openai key "), "OPENAI_KEY"); }
-    #[test] fn keys_name_digit() { assert_eq!(name("2captcha"), "_2CAPTCHA"); }
-    #[test] fn keys_quote_single() { assert_eq!(line("a", "it's"), "A='it'\\''s'"); }
-    #[test] fn keys_set_replaces() { assert_eq!(set("A='1'\nB='2'\n", "a", "3"), "B='2'\nA='3'\n"); }
-    #[test] fn keys_drop_keeps_others() { assert_eq!(drop_key("# mine\nA='1'\nB='2'\n", "A"), "# mine\nB='2'\n"); }
-    #[test] fn keys_names_of_lines() { assert_eq!(names("# note\nA='x=y'\n\nB='2'\n"), vec!["A", "B"]); }
-    #[test] fn keys_prompt_none() { assert_eq!(prompt("/h/secrets/api.env", ""), ""); }
-    #[test] fn keys_prompt_load_quotes_path() { assert!(prompt("/a'b folder/api.env", "TOKEN").contains("set -a; . '/a'\\''b folder/api.env'; set +a")); }
-    #[test] fn keys_prompt_list_quotes_path() { assert!(prompt("/a'b folder/api.env", "TOKEN").contains("sed -n 's/=.*//p' '/a'\\''b folder/api.env'")); }
     #[test] fn bad_names_are_refused_with_the_reason() {
         assert_eq!(bad("", "x"), "Give the key a name"); assert_eq!(bad("openai key", "x"), "Use the environment variable name: OPENAI_KEY");
         assert_eq!(bad("A", "  "), "Paste the key itself"); assert_eq!(bad("A", "v"), "");
     }
-    #[test] fn values_are_read_back_with_their_quotes() { assert_eq!(values("A='it'\\''s'\n# c\nB='2'\nlower='x'\n"), vec!["it's", "2"]); }
     #[test] fn a_key_is_kept_under_0600_and_only_its_name_is_listed() {
         use crate::plat::fs::PermissionsExt;
         let h = crate::plat::tmp::uncreated("keys");

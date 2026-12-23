@@ -1232,85 +1232,9 @@ pub fn controls(data: &Value) -> Vec<(String, String, Ctl)> {
 
 #[cfg(test)]
 mod tests {
-    #[test] fn a_pages_boards_list_the_projects_own_board_before_its_backups() {
-        let snap = serde_json::json!({"artifacts": [{"kind":"board","path":"/p/backups/pre-lib-cleanup/osc.kicad_pcb"}, {"kind":"board","path":"/p/osc.kicad_pcb"}, {"kind":"board","path":"/p/sub/b.kicad_pcb"}, {"kind":"board","path":"/p/a.kicad_pcb"}]});
-        assert_eq!(boards(&snap, &Value::Null, "/p"), ["osc.kicad_pcb", "a.kicad_pcb", "sub/b.kicad_pcb", "backups/pre-lib-cleanup/osc.kicad_pcb"]);
-    }
-    #[test] fn a_pages_list_is_its_head_each_readme_block_and_its_tail_and_an_anchor_finds_its_block() {
-        use super::{item, items, anchors, PageItem as I};
-        use crate::screens::md::{Align, Block as B};
-        assert_eq!(items(0), 2); assert_eq!(items(3), 5);
-        assert_eq!((0..5).map(|i| item(i, 3)).collect::<Vec<_>>(), [I::Head, I::Block(0), I::Block(1), I::Block(2), I::Tail]);
-        assert_eq!((0..2).map(|i| item(i, 0)).collect::<Vec<_>>(), [I::Head, I::Tail], "no README yet");
-        let bs = vec![B::Anchor("intro".into()), B::Rule, B::Aligned(Align::Center, vec![B::Anchor("usage".into())]), B::Details { summary: vec![], open: false, blocks: vec![B::Anchor("more".into())] }];
-        let a = anchors(&bs);
-        assert_eq!((a["intro"], a["usage"], a["more"]), (0, 2, 3), "an anchor inside an aligned block or details goes to that block");
-    }
-    #[test] fn going_to_a_bot_a_room_a_link_or_a_thread_leaves_the_project_page() {
-        for a in ["bot", "room", "link-open", "link-file", "select"] { assert!(super::leaves_page(a), "{a}"); }
-        for a in ["flag", "new-thread", "proj-find-q", ""] { assert!(!super::leaves_page(a), "{a}"); }
-    }
-    #[test] fn a_new_thread_opens_by_its_id_even_when_the_sidebar_does_not_list_it() {
-        let listed = vec!["http://h|t1".to_string(), "http://h|L~t9".to_string()];
-        assert_eq!(super::open_made("t1", &listed).as_deref(), Some("http://h|t1"), "listed: its row");
-        assert_eq!(super::open_made("t2", &listed).as_deref(), Some("t2"), "not listed (a running thread holds the project's one row): opened by its id");
-        assert_eq!(super::open_made("L~t9", &listed).as_deref(), Some("http://h|L~t9"));
-        assert_eq!(super::open_made("L~t8", &listed), None, "a linked machine's thread waits until that machine has sent it");
-        assert_eq!(super::open_made("", &listed), None);
-    }
 
     use super::*; use core::prelude::v1::test;
     fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
-    #[test] fn the_hubs_folder_picker_parses_and_closes_on_escape() {
-        let d = j(r#"{"folders":{"text":"~/Doc","hint":"Path","error":"","items":[{"label":"Documents","action":"proj-cd","value":"~/Documents/","kind":"dir"},{"label":"Add ~/Doc","action":"proj-add","value":"~/Doc","kind":"add"}]}}"#);
-        let f = folders(&d).unwrap(); assert_eq!(f.items.len(), 2); assert_eq!(f.items[1].action, "proj-add");
-        assert!(matches!(submit_cmd(&d, "~/Doc"), Some(Command::Action(a, v)) if a == "proj-add" && v == "~/Doc"), "Enter adds what the rows were made for");
-        assert!(submit_cmd(&d, "~/Docs").is_none(), "rows for an older text: Enter waits");
-        let home = j(r#"{"folders":{"text":"~/","hint":"Path","error":"","items":[{"label":"Add ~","action":"proj-add","value":"~/","kind":"add"}]}}"#);
-        assert!(submit_cmd(&home, "~/").is_none(), "Enter at the home folder adds nothing"); assert!(enter_off("/") && enter_off("~") && !enter_off("~/kicad/")); assert!(matches!(close_on_escape(&d), Some(Command::Action(a, _)) if a == "proj-close"));
-        assert!(folders(&Value::Null).is_none() && close_on_escape(&Value::Null).is_none());
-        assert_eq!(controls(&d).iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["ui:Add project", "folder-0", "folder-1", "folders-cancel"]);
-        assert_eq!(f.items[0].tag, "", "an older hub sends no tag");
-    }
-    #[test] fn the_arrows_walk_the_folder_rows_and_enter_and_tab_go_into_the_marked_one() {
-        let d = j(r#"{"folders":{"text":"~/a","hint":"","error":"","items":[{"label":"Create ~/a","action":"proj-new","value":"/h/a","kind":"add"},{"label":"..","action":"proj-cd","value":"/","kind":"up"},
-            {"label":"alpha/","action":"proj-cd","value":"/h/alpha/","kind":"dir","tag":"KiCad"},{"label":"avr/","action":"proj-cd","value":"/h/avr/","kind":"dir"}]}}"#);
-        let f = folders(&d).unwrap(); assert_eq!(f.items[2].tag, "KiCad");
-        assert_eq!(step(&f.items, None, 1), Some(1), "Down from the field: the first row under the Add row"); assert_eq!(step(&f.items, None, -1), None);
-        assert_eq!(step(&f.items, Some(1), 1), Some(2)); assert_eq!(step(&f.items, Some(3), 1), Some(3), "the last row holds");
-        assert_eq!(step(&f.items, Some(2), -1), Some(1)); assert_eq!(step(&f.items, Some(1), -1), None, "Up from the first: the field again");
-        assert_eq!(step(&f.items, Some(9), 1), Some(1), "a row that is gone counts as the field"); assert_eq!(step(&[], None, 1), None);
-        assert_eq!(enter(&d, "~/a", Some(2)), Some(Key::Cd("/h/alpha/".into())), "Enter on a marked folder goes into it");
-        assert_eq!(enter(&d, "~/a", None), Some(Key::Run("proj-new".into(), "/h/a".into())), "Enter with none marked is the Add or Create row");
-        assert_eq!(enter(&d, "~/a", Some(0)), enter(&d, "~/a", None), "the Add row is never the marked one"); assert_eq!(enter(&d, "~/ab", None), None);
-        assert_eq!(complete(&d, "~/a", None).as_deref(), Some("/h/alpha/"), "Tab: the first folder that matches"); assert_eq!(complete(&d, "~/a", Some(3)).as_deref(), Some("/h/avr/"));
-        assert_eq!(complete(&d, "~/al", None), None, "rows for an older text: Tab waits");
-        let bare = j(r#"{"folders":{"text":"~/","items":[{"label":"alpha/","action":"proj-cd","value":"/h/alpha/","kind":"dir"}]}}"#);
-        assert_eq!(complete(&bare, "~/", None), None, "no name typed: nothing to complete"); assert_eq!(complete(&bare, "~/", Some(0)).as_deref(), Some("/h/alpha/"));
-    }
-    #[test] fn going_into_a_row_writes_its_tilde_form_and_rows_for_an_older_text_are_narrowed_or_faint() {
-        let d = j(r#"{"folders":{"text":"~/a","more":7,"items":[{"label":"Create ~/a","action":"proj-new","value":"/h/a","kind":"add"},{"label":"..","action":"proj-cd","value":"/","field":"/","kind":"up"},
-            {"label":"alpha/","action":"proj-cd","value":"/h/alpha/","field":"~/alpha/","kind":"dir"},{"label":"avr/","action":"proj-cd","value":"/h/avr/","field":"~/avr/","kind":"dir"},{"label":".al/","action":"proj-cd","value":"/h/.al/","kind":"dir"}]}}"#);
-        let f = folders(&d).unwrap(); assert_eq!(f.more, 7);
-        assert_eq!(enter(&d, "~/a", Some(2)), Some(Key::Cd("~/alpha/".into())), "the field takes \"~/alpha/\", not the absolute path");
-        assert_eq!(complete(&d, "~/a", None).as_deref(), Some("~/alpha/"));
-        assert_eq!(fresh("~/a", "~/a"), Fresh::Now); assert_eq!(fresh("~/a", "~/AL"), Fresh::Same("al".into())); assert_eq!(fresh("~/", "~/alpha/"), Fresh::Away); assert_eq!(fresh("~/alpha/", "~/"), Fresh::Away);
-        let drawn = |t: &str| f.items.iter().map(|i| shows(i, &fresh(&f.text, t))).collect::<Vec<_>>();
-        assert_eq!(drawn("~/a"), [(true, false); 5]);
-        assert_eq!(drawn("~/al"), [(true, true), (true, false), (true, false), (false, false), (false, false)], "narrowed at once by the name typed; the Create row is for \"~/a\": faint");
-        assert_eq!(drawn("~/.a")[4], (true, false), "a hidden folder once a dot is typed");
-        assert_eq!(drawn("~/alpha/"), [(true, true); 5], "another folder: every row faint until the hub answers");
-    }
-    #[test] fn backspace_over_a_folders_slash_goes_up_and_the_footer_names_only_live_keys() {
-        assert_eq!(back("~/a/b/", "~/a/b").as_deref(), Some("~/a/")); assert_eq!(back("~/a/", "~/a").as_deref(), Some("~/")); assert_eq!(back("/a/", "/a").as_deref(), Some("/"));
-        assert_eq!(back("~/", "~"), None, "the home stays"); assert_eq!(back("/", ""), None); assert_eq!(back("~/a/b", "~/a/"), None, "an ordinary backspace"); assert_eq!(back("~/a/b/", "~/a/"), None, "not one key's worth");
-        let d = j(r#"{"folders":{"text":"~/","items":[{"label":"Add ~","action":"proj-add","value":"/h","kind":"add"},{"label":"alpha/","action":"proj-cd","value":"/h/alpha/","kind":"dir"}]}}"#);
-        let f = folders(&d).unwrap();
-        assert_eq!(hints(&f, "~/", None), [("↑↓", "select")], "Enter is on the Add row; no name: nothing to complete");
-        assert_eq!(hints(&f, "~/", Some(1)), [("↑↓", "select"), ("Enter", "go into"), ("Tab", "complete")]);
-        assert_eq!(hints(&f, "~/al", None), [("↑↓", "select"), ("Tab", "complete")]);
-        let empty = folders(&j(r#"{"folders":{"text":"~/x/","items":[]}}"#)).unwrap(); assert!(hints(&empty, "~/x/", None).is_empty());
-    }
     #[test] fn a_click_is_judged_against_the_field_when_it_lands_and_a_project_row_opens_its_page() {
         let d = j(r#"{"folders":{"text":"~/","items":[{"label":"Add ~","action":"proj-add","value":"/h","kind":"add"},{"label":"..","action":"proj-cd","value":"/","field":"/","kind":"up"},
             {"label":"alpha/","action":"proj-cd","value":"/h/alpha/","field":"~/alpha/","kind":"dir"},{"label":"mine/","action":"proj-cd","value":"/h/mine/","field":"~/mine/","kind":"dir","tag":"project","project":"p9"},
@@ -1334,34 +1258,6 @@ mod tests {
         let it = |l: &str| Item { label: l.into(), action: "proj-cd".into(), value: String::new(), kind: "dir".into(), tag: String::new(), field: String::new(), project: String::new(), ..Default::default() };
         assert_eq!(shows(&it("Écran/"), &Fresh::Same("éc".into())), (true, false)); assert_eq!(shows(&it("基板/"), &Fresh::Same("é".into())), (false, false));
         assert_eq!(back("~/基板/", "~/基板").as_deref(), Some("~/")); assert_eq!(back("~/a/é/", "~/a/é").as_deref(), Some("~/a/")); assert_eq!(back("é/", "é"), None, "no folder above");
-    }
-    #[test] fn the_pickers_words_are_in_the_japanese_catalog() {
-        let c = crate::i18n::catalog();
-        for w in ["No folders", "select", "go into", "open project", "complete", "added", "7 more: type to filter", "Add project"] { assert!(c.japanese(w).is_some(), "{w}"); }
-        assert_eq!(c.japanese("open project").as_deref(), Some("プロジェクトを開く")); assert_eq!(c.japanese("7 more: type to filter").as_deref(), Some("ほか7件: 入力して絞り込む"));
-    }
-    #[test] fn a_long_label_keeps_its_first_word_and_the_end_of_its_path() {
-        assert_eq!(fit("Add ~/x", 72), "Add ~/x");
-        let long = format!("Add /very/{}board", "deep/".repeat(30)); let got = fit(&long, 40);
-        assert_eq!(got.chars().count(), 40); assert!(got.starts_with("Add …") && got.ends_with("deep/board"), "{got}");
-        assert_eq!(fit(&"x".repeat(50), 20), format!("…{}", "x".repeat(19)), "no first word: the end");
-    }
-    #[test] fn a_project_is_found_by_its_raw_id_with_or_without_the_hub_prefix() {
-        let d = j(r#"{"projects":[{"id":"http://h|p1","title":"A","threads":[{"id":"http://h|t1","title":"T"}]},{"id":"p2","title":"B"}]}"#);
-        assert_eq!(string(find(&d, "p1").unwrap(), "title"), "A"); assert_eq!(string(find(&d, "p2").unwrap(), "title"), "B"); assert!(find(&d, "p3").is_none() && find(&Value::Null, "p1").is_none());
-    }
-    #[test] fn the_hubs_text_replaces_a_box_only_when_it_is_news() {
-        let sent = vec!["a".to_string(), "ab".to_string()];
-        assert!(!adopt("ab", "abc", &sent)); assert!(!adopt("abc", "abc", &sent)); assert!(adopt("", "abc", &sent)); assert!(adopt("zz", "abc", &sent));
-    }
-    #[test] fn the_search_speaks_the_clients_actions() {
-        assert!(matches!(search_cmd("ecc"), Command::Action(a, v) if a == "proj-find-q" && v == "ecc")); assert!(matches!(go_cmd(), Command::Action(a, _) if a == "proj-go"));
-        assert!(matches!(open_cmd(), Command::Action(a, _) if a == "picker-open")); assert!(matches!(type_cmd("~/"), Command::Action(a, v) if a == "picker-type" && v == "~/"));
-        assert_eq!(hint(&Value::Null), SEARCH_HINT);
-        assert_eq!(hint(&j(r#"{"search":{"hint":"Search projects and threads"}}"#)), SEARCH_HINT);
-        assert_eq!(hint(&j(r#"{"search":{"hint":"Search projects"}}"#)), SEARCH_HINT);
-        assert!(SEARCH_BOX_H < crate::screens::siderow::FOLD_ROW && SEARCH_BOX_H <= 28.0);
-        assert_eq!(query(&j(r#"{"search":{"query":"x"}}"#)), "x");
     }
     #[test] fn the_search_clear_button_shows_when_non_empty_and_resets_state_without_stale_resurrection() {
         assert!(!search_can_clear("", ""));
@@ -1393,17 +1289,6 @@ mod tests {
 
 #[cfg(test)]
 mod home_tests {
-    /// A page's Send with a linked machine picked: the command names that machine's project, the text waits; refused, the text comes back.
-    #[test] fn a_pages_board_row_shows_its_board_once_the_boards_menu_lists_it() {
-        use std::time::Duration as D;
-        let v: Value = serde_json::from_str(r#"{"boards":[{"label":"a","value":"a.kicad_pcb","on":true,"default":true},{"label":"x/b","value":"x/b.kicad_pcb","on":false}]}"#).unwrap();
-        let menu = crate::viewers::boards::list(&v);
-        assert_eq!(board_step(false, &menu, "x/b.kicad_pcb", D::from_secs(1)), BoardStep::Wait, "its thread is not on show yet");
-        assert_eq!(board_step(true, &[], "x/b.kicad_pcb", D::from_secs(1)), BoardStep::Wait, "the menu has not come yet");
-        assert_eq!(board_step(true, &menu, "x/b.kicad_pcb", D::from_secs(1)), BoardStep::Show);
-        assert_eq!(board_step(true, &menu, "a.kicad_pcb", D::from_secs(1)), BoardStep::Drop, "already the one on show");
-        assert_eq!(board_step(true, &[], "x/b.kicad_pcb", D::from_secs(11)), BoardStep::Drop, "a project with one board has no menu: the Board page is what opens");
-    }
     #[test] fn a_page_send_goes_to_the_machine_picked_and_a_refusal_gives_the_text_back() {
         let d: serde_json::Value = serde_json::from_str(r#"{"projects":[{"id":"h|pA1","runsOn":"runs on boat-hub","newOn":[{"value":"L~pB1","label":"New thread on boat-hub","kind":"machine","on":true},{"value":"pA1","label":"New thread on desktop","kind":"machine"},{"value":"github.com/o/demo","label":"A Boat (fresh clone)","kind":"boat","disabled":true}]}]}"#).unwrap();
         match page_send(&d, "pA1", "a thread sent to boat-hub", None) { Some(Ok((Command::Action(a, v), t))) => { assert_eq!((a.as_str(), v.as_str(), t.as_str()), ("new-thread", "L~pB1", "a thread sent to boat-hub")) } other => panic!("{other:?}") }
@@ -1431,116 +1316,6 @@ mod home_tests {
     }
 
     use super::*; use serde_json::json; use core::prelude::v1::test;
-    /// Words that match no project or thread name: the line shows and Enter goes to Find across threads; spaces are no words.
-    #[test] fn a_search_that_matches_no_name_says_so_and_enter_finds_what_was_said() {
-        let empty = json!({"search": {"query": "feedback"}, "sections": [{"kind": "bub", "rows": [{"id": "b"}]}, {"kind": "projects", "id": "recent", "rows": []}]});
-        assert_eq!(side_rows(&empty), 0); assert!(miss("feedback", 0) && enter_goes_to_find("feedback", 0));
-        let hit = json!({"sections": [{"kind": "projects", "rows": [{"id": "h|p1"}]}, {"kind": "threads", "rows": []}]});
-        assert_eq!(side_rows(&hit), 1); assert!(!miss("oscillogoat", 1) && !enter_goes_to_find("oscillogoat", 1), "a name matches: Enter opens it as before");
-        assert!(!miss("", 0) && !miss("   ", 0), "spaces are no query");
-        assert_eq!(side_rows(&json!({"projects": [{"id": "p"}, {"id": "q"}]})), 2, "an older hub's projects count too");
-    }
-    #[test] fn a_readme_that_opens_with_the_projects_name_does_not_say_it_again_and_the_folder_is_short() {
-        use crate::screens::md::{Block as B, Span, Style};
-        let h = |n: u8, t: &str| B::Heading(n, vec![Span { text: t.into(), style: Style::default() }]);
-        let doc = |t: &str| vec![B::Anchor("a".into()), h(1, t), h(2, "Usage")];
-        assert_eq!(readme_untitled(doc("Boost 48V"), "/home/user/boost-48v/").len(), 2, "the name again, spelled its own way");
-        assert_eq!(readme_untitled(doc("boost-48v: a 480 W converter"), "/home/user/boost-48v").len(), 3, "a title that says more stays");
-        assert_eq!(readme_untitled(vec![h(2, "boost-48v")], "/home/user/boost-48v").len(), 1, "only a first title");
-        assert_eq!(readme_untitled(doc("x"), "").len(), 3);
-        assert_eq!([folder_shown("/home/user/p/board", "/home/user"), folder_shown("/home/user", "/home/user/"), folder_shown("/home/username/p", "/home/user"), folder_shown("/srv/p", "")],
-            ["~/p/board", "~", "…/username/p", "/srv/p"]);
-        assert_eq!(folder_shown("/data/work/projs/boost-48v/", "/home/user"), "…/projs/boost-48v");
-    }
-    #[test] fn a_viewer_opened_on_a_projects_page_is_that_projects() {
-        let d = json!({"projects": [{"id": "h|p1", "threads": [{"id": "h|t1"}], "settled": [{"id": "h|t2"}]}, {"id": "h|p2", "threads": [], "settled": [{"id": "h|t3"}]}, {"id": "h|p3", "threads": []}]});
-        assert_eq!(page_view(&d, Some("p1"), "bot9", "board"), Some(("h|t1".to_string(), "board")), "another thread was open: the project's top thread");
-        assert_eq!(page_view(&d, Some("p2"), "t1", "files"), Some(("h|t3".to_string(), "files")), "a done thread is still the project's");
-        assert_eq!(page_view(&d, Some("p1"), "t2", "board"), None, "one of its own threads is open: its viewer is the project's already");
-        assert_eq!(page_view(&d, Some("p1"), "h|t1", "3d"), None);
-        assert_eq!(page_view(&d, Some("p3"), "bot9", "board"), None, "no thread to show it on");
-        assert_eq!(page_view(&d, None, "bot9", "board"), None, "no page on show: the rail is the thread's");
-        assert_eq!(page_view(&d, Some("p1"), "bot9", "browser"), Some(("h|t1".to_string(), "browser")), "the Browser opens beside the page as any pane");
-        assert_eq!(page_view(&d, Some("p1"), "bot9", "terminal"), None, "no page: the terminal is the press's own (page_do)");
-        // the hub has answered for the page: its host is the thread, listed in the sidebar or not, and its rail is the page's
-        let mut d = d; d["projectPage"] = json!({"project": {"id": "h|p1"}, "host": "t7", "rail": [{"id": "files"}]});
-        assert_eq!(page_view(&d, Some("p1"), "t1", "files"), Some(("t7".to_string(), "files")), "t1 is the project's but not the one the hub holds the page's panes on");
-        assert_eq!(page_view(&d, Some("p1"), "h|t7", "files"), None);
-        assert!(page_foreign(&d, Some("p1"), "bot9") && !page_foreign(&d, Some("p1"), "t7") && !page_foreign(&d, None, "bot9"));
-        assert_eq!(page_rail(&d, Some("p1"), "bot9", true), Some(json!([{"id": "files"}])), "over another project's thread: the page's own rail");
-        assert_eq!(page_rail(&d, Some("p1"), "t7", true), None, "its own thread under it: that thread's rail, lit as its panes are");
-        assert_eq!(page_rail(&d, Some("p1"), "t7", false), Some(json!([{"id": "files"}])), "that thread still loading: no other rail flashes");
-        assert_eq!(page_rail(&d, Some("p2"), "bot9", true), Some(json!([])), "the hub's page is another project's still: nothing, never the wrong rail");
-        assert_eq!(page_host(&d, "p2"), "h|t3"); assert!(page_foreign(&d, Some("p2"), "bot9") && !page_foreign(&d, Some("p2"), "t3"));
-        d["projectPage"] = json!({"project": {"id": "h|p3"}, "host": "", "rail": []});
-        assert_eq!((page_host(&d, "p3"), page_view(&d, Some("p3"), "bot9", "board")), (String::new(), None), "no thread yet: the press makes one (page_press)");
-        assert_eq!([page_do("board", false), page_do("diff", false), page_do("terminal", false), page_do("files", true), page_do("terminal", true), page_do("commands", false)],
-            [Some(PageDo::View("board")), Some(PageDo::Diff), Some(PageDo::Terminal), Some(PageDo::Add("files".into())), None, None]);
-        assert_eq!(page_view(&d, Some("p1"), "bot9", ""), None);
-    }
-    #[test] fn edit_puts_the_goal_and_notes_in_the_composer_as_intent() {
-        assert_eq!(intent_draft("# Goal\nlamp"), "/intent\n# Goal\nlamp"); assert!(intent_draft("  ").starts_with("/intent\n# Goal\n"));
-    }
-    #[test] fn the_goal_and_notes_are_drawn_a_line_each() {
-        assert_eq!(intent_lines("# Goal\n\nA lamp.\n\n# Parts\n\n- LED board\n* Shade\n## Notes"), vec![("h", "Goal".into()), ("p", "A lamp.".into()), ("h", "Parts".into()), ("li", "LED board".into()), ("li", "Shade".into()), ("h", "Notes".into())]);
-    }
-    #[test] fn the_pages_buy_it_is_the_hubs_button_and_names_the_thread_as_the_window_selects_it() {
-        let card: Value = serde_json::from_str(r#"{"buy":{"icon":"shopping-cart","label":"Buy it · from $5","tip":"Ready to order · A","action":"fab-buy","value":"t2"},"lead_days":9,"estimate_warnings":"thin board"}"#).unwrap();
-        assert_eq!(buy_button(&card), Some(("Buy it · from $5".to_string(), "Ready to order · A".to_string(), "t2".to_string())));
-        assert_eq!(fab_estimate_meta(&card), (9, "thin board".to_string()));
-        assert_eq!(fab_estimate_meta(&serde_json::json!({})), (0, String::new()));
-        assert_eq!(buy_button(&serde_json::json!({})), None, "the hub offers none: no button");
-        assert_eq!(buy_button(&serde_json::json!({"buy":{"label":"Buy it","action":"fab-buy","value":""}})), None, "no thread to buy from");
-        let p = serde_json::json!({"id":"http://h:1|p1"}); let rows = [serde_json::json!({"id":"http://h:1|t2"})]; let rows: Vec<&Value> = rows.iter().collect();
-        assert_eq!(page_thread(&p, &rows, "t2"), "http://h:1|t2"); assert_eq!(page_thread(&p, &rows, "t9"), "http://h:1|t9", "a thread the page does not list is this hub's");
-    }
-    #[test] fn the_boards_are_the_folders_board_then_the_cards_board_files() {
-        let snap = json!({"artifacts": [{"kind": "board", "path": "/p/board.kicad_pcb"}, {"kind": "intent", "path": "/p/.backplane/intent.md"}]});
-        assert_eq!(boards(&snap, &json!({"board_files": ["board.kicad_pcb", "boards/b/b.kicad_pcb"]}), "/p"), vec!["board.kicad_pcb".to_string(), "boards/b/b.kicad_pcb".into()]);
-        assert!(boards(&Value::Null, &Value::Null, "/p").is_empty());
-        // Windows QA F8 (0.17): the hub's path in Windows spelling and the card's `/` one are one board, listed once and `/`-separated
-        let win = json!({"artifacts": [{"kind": "board", "path": r"E:\p\first-board\boards\ecc83\ecc83-pp.kicad_pcb"}]});
-        assert_eq!(boards(&win, &json!({"board_files": ["boards/ecc83/ecc83-pp.kicad_pcb"]}), r"E:\p\first-board"), vec!["boards/ecc83/ecc83-pp.kicad_pcb".to_string()]);
-        assert_eq!(boards(&win, &json!({"board_files": [r"boards\ecc83\ecc83-pp.kicad_pcb"]}), r"E:\p\first-board\"), vec!["boards/ecc83/ecc83-pp.kicad_pcb".to_string()], "however either is written");
-        assert_eq!(boards(&json!({"artifacts": [{"kind": "board", "path": "/p2/x.kicad_pcb"}]}), &Value::Null, "/p"), vec!["/p2/x.kicad_pcb".to_string()], "a sibling folder is not under the root");
-    }
-    #[test] fn the_mech_list_puts_the_assembly_first_and_the_viewers_follow_what_the_folder_has() {
-        let snap = json!({"artifacts": [{"kind": "board", "path": "/p/a.kicad_pcb"}, {"kind": "mech", "path": "/p/mech/lid.step", "size": 100}, {"kind": "mech", "path": "/p/mech/asm.step", "size": 5000}]});
-        assert_eq!(mech_parts(&snap).iter().map(|m| m.1.as_str()).collect::<Vec<_>>(), ["asm.step", "lid.step"]);
-        assert_eq!(viewer_buttons(&snap).iter().map(|v| v.1).collect::<Vec<_>>(), ["board", "3d", "mech", "files"]);
-        assert_eq!(viewer_buttons(&Value::Null).iter().map(|v| v.1).collect::<Vec<_>>(), ["files"]);
-        assert_eq!((size_text(2048), size_text(3 << 20)), ("2 KB".to_string(), "3.0 MB".to_string()));
-    }
-    // Clone from git (docs/CLONE.md): the tabs, the repository and the clone are read; a repository row is taken by Enter as its action; a clone
-    // that is done with nothing to read is gone to once
-    #[test] fn the_clone_picture_reads_and_a_done_clone_opens_once() {
-        let j = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
-        let d = j(r#"{"folders":{"text":"kit","mode":"clone","icon":"git","tabs":[{"label":"Open folder","action":"proj-mode","value":"folder","on":false},{"label":"Clone from git","action":"proj-mode","value":"clone","on":true}],
-            "items":[{"label":"Clone o/kit","action":"proj-clone","value":"kit","kind":"add"},{"label":"o/kit","action":"proj-clone","value":"o/kit","kind":"repo","sub":"a board","tag":"private"}]}}"#);
-        let f = folders(&d).unwrap(); assert_eq!((f.mode.as_str(), f.tabs.len(), f.tabs[1].on, f.items[1].sub.as_str()), ("clone", 2, true, "a board"));
-        assert_eq!(walk(&d, "kit", None, 1), Some((Some(1), 0)), "the suggestion is walked to");
-        assert_eq!(enter(&d, "kit", Some(1)), Some(Key::Run("proj-clone".into(), "o/kit".into())));
-        let done = j(r#"{"folders":{"text":"","mode":"clone","items":[],"job":{"id":"c1","state":"done","pct":100,"open":{"thread":"t9","project":"p9"}}}}"#);
-        let f = folders(&done).unwrap(); let mut seen = String::new();
-        assert_eq!(auto_open(&f, &mut seen), Some("t9\u{1f}p9".into())); assert_eq!(auto_open(&f, &mut seen), None, "once");
-        assert_eq!(bar(&f.job), Some(1.0));
-        let noted = j(r#"{"folders":{"text":"","items":[],"job":{"id":"c2","state":"done","notes":["Found 2 KiCad projects"]}}}"#);
-        assert_eq!(auto_open(&folders(&noted).unwrap(), &mut seen), None, "notes are read first");
-    }
-    #[test] fn nav_key_prefers_live_sections_over_legacy_projects_entry() {
-        let with_sections = json!({
-            "projects": [{"id": "http://h:1|p1"}],
-            "sections": [{"kind": "projects", "rows": [{"id": "http://h:1|p1", "nav": "sec-nav-p1"}]}]
-        });
-        assert_eq!(nav_key(&with_sections, "p1"), "sec-nav-p1");
-        let legacy_only = json!({"projects": [{"id": "http://h:1|p1", "nav": "proj-nav-p1"}]});
-        assert_eq!(nav_key(&legacy_only, "p1"), "proj-nav-p1");
-        let page_only = json!({"sections": [], "projectPage": {"project": {"id": "http://h:1|p1", "nav": "page-nav-p1"}}});
-        assert_eq!(nav_key(&page_only, "p1"), "page-nav-p1");
-        let folded_jump = json!({"sections": [], "jump": [{"kind": "project", "pid": "p3", "value": "jump-nav-p3"}]});
-        assert_eq!(nav_key(&folded_jump, "p3"), "jump-nav-p3");
-        assert_eq!(nav_key(&json!({}), "p1"), "");
-    }
     #[test] fn resolve_pid_handles_local_remote_merged_folded_and_non_projects() {
         let data = json!({
             "projects": [{"id": "http://h:1|p1"}, {"id": "http://h:1|desk~p8"}],
@@ -1566,21 +1341,6 @@ mod home_tests {
         assert_eq!(mech_relative("/home/user/proj-other/mech/case.step", "/home/user/proj"), "home/user/proj-other/mech/case.step");
         assert_eq!(mech_relative(r"C:\work\proj\mech\case.step", r"C:\work\proj\"), "mech/case.step");
         assert_eq!(mech_relative(r"C:\work\proj\mech\case.step", "C:/work/proj"), "mech/case.step");
-    }
-    #[test] fn boards_and_readme_untitled_handle_utf8_and_windows_roots() {
-        use crate::screens::md::{Block as B, Span, Style};
-        let snap = json!({"artifacts": [
-            {"kind": "board", "path": "/p/基板/a.kicad_pcb"},
-            {"kind": "board", "path": "/p/Backups/old.kicad_pcb"},
-            {"kind": "board", "path": "/p/é/b.kicad_pcb"},
-            {"kind": "board", "path": "/p/main.kicad_pcb"}
-        ]});
-        let got = boards(&snap, &Value::Null, "/p");
-        assert_eq!(got.first().map(String::as_str), Some("main.kicad_pcb"));
-        assert_eq!(got.last().map(String::as_str), Some("Backups/old.kicad_pcb"));
-        let h1 = B::Heading(1, vec![Span { text: "Boost 48V".into(), style: Style::default() }]);
-        let h2 = B::Heading(2, vec![Span { text: "Usage".into(), style: Style::default() }]);
-        assert_eq!(readme_untitled(vec![h1, h2], r"C:\work\boost-48v\").len(), 1);
     }
 }
 

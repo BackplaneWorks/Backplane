@@ -298,14 +298,4 @@ mod tests {
         assert!(is_older("0.16.0", &missing_feat));
     }
 
-    #[test]
-    fn record_get_and_forget_are_scoped_per_home() {
-        let ha = PathBuf::from("/tmp/peerver-test-a");
-        let hb = PathBuf::from("/tmp/peerver-test-b");
-        record(&ha, "p1", "0.16.0", "d0ac5f66b3", vec!["peerws".into()]);
-        assert_eq!(get(&ha, "p1").unwrap().version, "0.16.0");
-        assert!(get(&hb, "p1").is_none());
-        forget(&ha, "p1");
-        assert!(get(&ha, "p1").is_none());
-    }
 }

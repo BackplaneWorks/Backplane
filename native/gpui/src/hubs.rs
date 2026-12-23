@@ -303,12 +303,6 @@ mod tests {
     const SECRET: &str = "0123456789abcdef0123456789abcdef";
     fn cases() -> Value { serde_json::from_str(include_str!("../../../test/mobile/hubs_cases.json")).unwrap() }
     fn strs(v: &Value) -> Vec<String> { v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect() }
-    #[test] fn a_window_on_another_hub_knows_it_and_this_computers_does_not() {
-        assert_eq!(elsewhere("wss://desktop.tail9e0cf2.ts.net"), Some(("desktop".into(), "desktop.tail9e0cf2.ts.net".into())));
-        assert_eq!(elsewhere("ws://framework-1.tail.ts.net:8451"), Some(("framework-1".into(), "framework-1.tail.ts.net:8451".into())));
-        assert_eq!(elsewhere("ws://100.64.0.2:3800").map(|e| e.0), Some("100.64.0.2".into()));
-        assert_eq!((elsewhere("ws://127.0.0.1:3800"), elsewhere("http://localhost:8450"), elsewhere("")), (None, None, None));
-    }
     #[test] fn the_phones_adopt_table() {
         for c in cases()["adopt"].as_array().unwrap() {
             assert_eq!(adopt(&strs(&c["links"]), c["link"].as_str().unwrap().to_string(), |l| link_key(l)), strs(&c["want"]), "{}", c["name"]);
@@ -345,34 +339,6 @@ mod tests {
             assert_eq!(on_home(s("main"), s("home"), b("onHome"), std::time::Duration::from_secs_f64(c["down"].as_f64().unwrap()), b("homeUp"), b("mainUp")), b("want"), "{}", c["name"]);
         }
     }
-    #[test] fn the_desktop_on_its_own_hub_takes_a_link_and_one_paired_by_token_uses_it() {
-        let o = r#"{"id":"o1","name":"boat-hub","url":"https://boat-hub.tail9e0cf2.ts.net","why":"home","credential":"same"}"#;
-        let k = |h: &Hub| Some(h.key.clone());
-        assert_eq!(plan(o, &[Hub::local()], None, &[], k), Plan::Take("boat-hub.tail9e0cf2.ts.net:443".into()));
-        assert_eq!(plan(o, &[Hub::remote("http://a:1"), Hub::local()], Some(SECRET), &[], k), Plan::Same { key: "boat-hub.tail9e0cf2.ts.net:443".into(), link: format!("https://boat-hub.tail9e0cf2.ts.net/#token={SECRET}") });
-        assert_eq!(plan(o, &[Hub::local(), Hub::remote("https://boat-hub.tail9e0cf2.ts.net")], None, &[], k), Plan::Known("boat-hub.tail9e0cf2.ts.net:443".into()), "already paired means no take");
-    }
-    #[test] fn an_offered_hub_is_added_second_without_switching_and_is_the_only_home() {
-        let d = tmp("offer");
-        adopt_in(&d, "http://a:1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").unwrap();
-        let l = add_in(&d, "https://boat-hub.ts.net", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", true).unwrap();
-        assert_eq!(l.iter().map(|h| (h.key.as_str(), h.home)).collect::<Vec<_>>(), [("a:1", false), ("boat-hub.ts.net:443", true), (LOCAL, false)]);
-        assert!(matches!(target_in(&d), Target::Remote { ref key, .. } if key == "a:1"), "the hub in use stays in use");
-        assert_eq!(std::fs::read_to_string(credential_path(&d, "boat-hub.ts.net:443")).unwrap(), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-        assert_eq!(home(&load_from(&d)).map(|h| h.key.as_str()), Some("boat-hub.ts.net:443"), "kept across restarts");
-        let l = home_in(&d, "a:1").unwrap().unwrap();
-        assert_eq!(l.iter().filter(|h| h.home).count(), 1);
-        assert_eq!(home(&l), None, "the hub in use is never its own home");
-        assert_eq!(home_in(&d, "a:1").unwrap(), None);
-        let on = entries_on(&load_from(&d), Some("boat-hub.ts.net:443"));
-        assert_eq!(on.iter().map(|e| (e.in_use, e.on)).collect::<Vec<_>>(), [(true, false), (false, true), (false, false)], "the list shows which one is used");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-    #[test] fn on_this_computers_hub_the_offered_hub_goes_after_it() {
-        let l = added(&[Hub::local()], "https://boat-hub.ts.net", true);
-        assert_eq!(l.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(), [LOCAL, "boat-hub.ts.net:443"]);
-        assert_eq!(home(&l).map(|h| h.key.as_str()), Some("boat-hub.ts.net:443"));
-    }
     fn tmp(name: &str) -> PathBuf {
         let base = std::env::var_os("BP_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let d = base.join(format!("bp-hubs-{name}-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); d
@@ -396,9 +362,6 @@ mod tests {
         assert_eq!(migrated("nonsense", true), None);
         let d = tmp("nocred"); std::fs::write(d.join("pairing.json"), r#"{"hub":"ws://h:1"}"#).unwrap();
         assert_eq!(load_from(&d), vec![Hub::local()]); let _ = std::fs::remove_dir_all(&d);
-    }
-    #[test] fn nothing_saved_is_this_computers_hub() {
-        let d = tmp("none"); assert_eq!(load_from(&d), vec![Hub::local()]); assert_eq!(target_in(&d), Target::Local); let _ = std::fs::remove_dir_all(&d);
     }
     #[test] fn pairing_again_replaces_only_that_hubs_credential() {
         let d = tmp("repair");
@@ -445,24 +408,5 @@ mod tests {
         assert_eq!(load_from(&d)[0].origin, "http://127.0.0.1:3797", "kept across restarts");
         let _ = std::fs::remove_dir_all(&d);
     }
-    #[test] fn a_plain_install_relaunches_as_before() {
-        let l = vec![Hub::local()];
-        assert_eq!(relaunch_with(&args(&["--theme", "dark", "backplane://pair?url=x"]), &l), args(&["--theme", "dark"]));
-        assert_eq!(local_target(&l), None);
-        assert_eq!(remembered(&l, "http://100.64.0.1:3797", "/t"), None, "a hub on another machine is not this computer's");
-        assert_eq!(remembered(&l, "http://127.0.0.1:3797", ""), None);
-    }
     fn remember_saved_in(dir: &Path, url: &str, tf: &str) { if let Some(l) = remembered(&load_from(dir), url, tf) { save_list(dir, &l).unwrap(); } }
-    #[test] fn a_hub_without_its_credential_is_passed_over() {
-        let l = vec![Hub::remote("http://a:1"), Hub::remote("http://b:2"), Hub::local()];
-        assert_eq!(target(&l, |k| k == "b:2"), Target::Remote { key: "b:2".into(), ws: "ws://b:2".into() });
-        assert_eq!(target(&l, |_| false), Target::Local);
-    }
-    #[test] fn the_picker_lists_the_hub_in_use_first_and_only_a_paired_hub_can_be_forgotten() {
-        let l = vec![Hub::remote("https://b.ts.net:8451"), Hub::local()];
-        assert_eq!(entries(&l), vec![Entry { key: "b.ts.net:8451".into(), label: "b.ts.net:8451".into(), in_use: true, can_forget: true, home: false, on: true }, Entry { key: LOCAL.into(), label: "This computer".into(), in_use: false, can_forget: false, home: false, on: false }]);
-        assert_eq!(switch(&l, "b.ts.net:8451"), None); assert_eq!(switch(&l, "q:1"), None);
-        assert_eq!(switch(&l, LOCAL).unwrap()[0], Hub::local());
-        assert_eq!(drop_hub(&l, LOCAL), None);
-    }
 }

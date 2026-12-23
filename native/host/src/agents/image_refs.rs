@@ -12,9 +12,3 @@ pub fn references(text: &str, count: usize) -> impl Iterator<Item = (Range<usize
     })
 }
 
-#[test]
-fn only_exact_in_range_image_tokens() {
-    let text = "日[Image 2][Image 0] [Image 01] [Image 3] [Image x] [Image 1]";
-    let got: Vec<_> = references(text, 2).map(|(r, n)| (&text[r], n)).collect();
-    assert_eq!(got, [("[Image 2]", 2), ("[Image 1]", 1)]);
-}

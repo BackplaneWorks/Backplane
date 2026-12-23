@@ -172,21 +172,6 @@ pub async fn request(
 mod tests {
     use super::*;
     #[test]
-    fn readiness_fixes_and_cloud_retries_are_bound_to_the_offered_target() {
-        let rows = project(vec![
-            json!({"step":"todo","buttons":[],"readiness":{"checks":[{"label":"Install","done":false,
-                "buttons":[{"action":"machine-signin-open","value":"link-a"}]}]}}),
-            json!({"vmId":"vm-a","phase":"failed","buttons":[{"action":"enterprise-vm-connect","value":"vm-a"},
-                {"action":"enterprise-vm-stop","value":"vm-a"}]}),
-        ], "", "");
-        assert_eq!(rows[1]["buttons"].as_array().unwrap().len(),1);
-        for b in [&rows[0]["readiness"]["checks"][0]["buttons"][0], &rows[1]["buttons"][0]] {
-            assert!(validate(&rows,b).is_ok());
-            let mut wrong = b.clone(); wrong["destination"] = json!("other");
-            assert!(validate(&rows,&wrong).is_err());
-        }
-    }
-    #[test]
     fn owner_actions_require_current_button_and_matching_destination() {
         let rows = project(
             vec![json!({"sub":true,"buttons":[

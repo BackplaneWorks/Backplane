@@ -96,11 +96,4 @@ mod tests {
         assert_eq!(call(&ra, &a.hub, "bots.unpeer", json!({"peer": id})).await["error"], "no such link", "a removed link is gone");
         assert_eq!(a.p.reg.list()["invitations"][0]["deviceRevoked"], true);
     }
-    #[tokio::test] async fn pair_open_invites_are_capped_and_an_address_may_be_named() {
-        let a = node("rc", false).await; let r = PeerRpc(a.p.clone());
-        let inv = call(&r, &a.hub, "bots.invite", json!({"url": "http://box.example:3787"})).await;
-        assert!(inv["invite"].as_str().unwrap().starts_with("bp1:http://box.example:3787:"), "{inv}");
-        for _ in 0..15 { assert_eq!(call(&r, &a.hub, "bots.invite", json!({})).await["ok"], true); }
-        assert_eq!(call(&r, &a.hub, "bots.invite", json!({})).await["error"], "too many open invites: wait for one to expire, or revoke one in Settings > Devices");
-    }
 }

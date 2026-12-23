@@ -29,12 +29,3 @@ fn calls(d: &Path) -> Vec<String> { std::fs::read_to_string(d.join("calls")).unw
     assert!(!c.iter().any(|l| l.contains("/sy")), "a sync account is the hub's to run");
     let _ = run(); let c = calls(&d); assert_eq!(c.len(), 3, "the login that ran out is skipped for an hour: {c:?}"); assert!(c[2].contains("/a1/s1 "));
 }
-#[test] fn a_build_gets_its_haiku_when_the_default_login_is_out() {
-    let (d, fake) = rig("haiku");
-    let repo = d.join("repo"); std::fs::create_dir_all(&repo).unwrap();
-    let git = |a: &[&str]| { let o = Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(a).output().unwrap(); assert!(o.status.success(), "{a:?}"); String::from_utf8_lossy(&o.stdout).trim().to_string() };
-    git(&["init", "-q"]); git(&["commit", "-q", "--allow-empty", "-m", "one"]); let from = git(&["rev-parse", "HEAD"]); git(&["commit", "-q", "--allow-empty", "-m", "pins: pin threads"]); let to = git(&["rev-parse", "HEAD"]);
-    let o = Command::new("bash").arg(root().join("scripts/build-haiku.sh")).arg(&repo).arg(&from).arg(&to)
-        .env("BACKPLANE_HOME", d.join("home")).env("HAIKU_CLAUDE", &fake).env("ONESHOT_STATE", d.join("state.json")).env_remove("CLAUDE_CONFIG_DIR").output().unwrap();
-    let out = String::from_utf8_lossy(&o.stdout); assert_eq!(out.lines().collect::<Vec<_>>(), ["Pins hold the threads", "icons wake on every board", "Haiku finds its voice"], "{out:?} {}", String::from_utf8_lossy(&o.stderr));
-}

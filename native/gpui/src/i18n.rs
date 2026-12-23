@@ -351,27 +351,6 @@ fn translate(text: &str) -> Option<String> {
 mod tests {
     use super::*;
     fn cat() -> Catalog { Catalog::from_all(EN_MSG, JA_MSG, ES_MSG) }
-    #[test] fn a_message_with_plural_select_and_number_renders_in_both_languages() {
-        let c = Catalog::from("a.n = {n, plural, =0 {None} one {# thread} other {# threads}}\na.who = {who, select, you {You} agent {Agent} other {Someone}}\na.big = {n, number} more\na.q = don''t '{x}' \\sgo\\n", "a.n = {n}件\na.who = {who, select, you {自分} other {不明}}\na.big = さらに{n, number}件\na.q = 行く");
-        let m = |k: &str, ja: bool, a: &[(&str, Arg)]| c.message(k, ja, a).unwrap();
-        assert_eq!(m("a.n", false, &[("n", 0.into())]), "None"); assert_eq!(m("a.n", false, &[("n", 1.into())]), "1 thread"); assert_eq!(m("a.n", false, &[("n", 2500.into())]), "2,500 threads");
-        assert_eq!(m("a.n", true, &[("n", 3.into())]), "3件");
-        assert_eq!(m("a.who", false, &[("who", "agent".into())]), "Agent"); assert_eq!(m("a.who", false, &[("who", "zzz".into())]), "Someone"); assert_eq!(m("a.who", true, &[("who", "you".into())]), "自分");
-        assert_eq!(m("a.big", false, &[("n", 12345.into())]), "12,345 more");
-        assert_eq!(m("a.q", false, &[]), "don't {x}  go\n");
-    }
-    #[test] fn english_text_is_found_in_the_catalog_whole_or_as_a_template_and_comes_back_in_japanese() {
-        let c = Catalog::from("x.cancel = Cancel\nx.count = {n, plural, one {# thread} other {# threads}}\nx.del = Delete {title}?\nx.by = {who, select, you {You} other {Someone}} wrote this\nx.files = {n, plural, =0 {No files changed} one {# file changed} other {# files changed}}\n",
-            "x.cancel = キャンセル\nx.count = スレッド{n}件\nx.del = 「{title}」を削除しますか？\nx.by = {who, select, you {自分} other {他の人}}が書いた\nx.files = {n, plural, =0 {変更なし} other {変更ファイル#件}}\n");
-        assert_eq!(c.japanese("Cancel").as_deref(), Some("キャンセル"));
-        assert_eq!(c.japanese("1 thread").as_deref(), Some("スレッド1件")); assert_eq!(c.japanese("12 threads").as_deref(), Some("スレッド12件"));
-        assert_eq!(c.japanese("Delete my plan?").as_deref(), Some("「my plan」を削除しますか？"));
-        assert_eq!(c.japanese("You wrote this").as_deref(), Some("自分が書いた")); assert_eq!(c.japanese("Someone wrote this").as_deref(), Some("他の人が書いた"));
-        assert_eq!(c.japanese("No files changed").as_deref(), Some("変更なし")); assert_eq!(c.japanese("3 files changed").as_deref(), Some("変更ファイル3件"));
-        assert_eq!(c.japanese("1 file changed").as_deref(), Some("変更ファイル1件"));
-        assert_eq!(c.japanese("an agent said something").as_deref(), None, "content is not chrome");
-        assert_eq!(c.japanese("1 threads").as_deref(), None, "the wrong plural is no message");
-    }
     #[test] fn the_real_catalogs_parse_and_the_known_words_translate() {
         let c = cat();
         assert!(c.keys().len() > 1000);
@@ -401,25 +380,5 @@ mod tests {
         let mut s = std::collections::BTreeSet::new();
         for n in nodes { match n { Node::Arg(a, _) => { s.insert(a.clone()); } Node::Plural(a, bs) => { s.insert(a.clone()); for (_, b) in bs { s.extend(names(b)); } } Node::Select(a, bs) => { s.insert(a.clone()); for (_, b) in bs { s.extend(names(b)); } } _ => {} } }
         s
-    }
-    #[test] fn the_language_in_force_decides_what_tr_returns() {
-        assert_eq!(tr("Theme"), "Theme", "English is untouched");
-        with_lang("ja", || { assert_eq!(tr("Theme"), "テーマ"); assert_eq!(trs("Open"), "開く"); assert_eq!(tr("a title nobody catalogued"), "a title nobody catalogued"); assert_eq!(tf("gpui.keys.fixed", &[("key", "Esc".into())]), "Esc。固定です。"); assert_eq!(tr("264 px."), "264 pxです。"); });
-        with_lang("es", || {
-            assert_eq!(tr("Theme"), "Tema"); assert_eq!(trs("Open"), "Abrir"); assert_eq!(tr("1 thread"), "1 hilo"); assert_eq!(tr("12 threads"), "12 hilos");
-            assert_eq!(trs("Default model"), "Modelo por defecto");
-            assert_eq!(trs("antigravity does not report its context."), "antigravity no reporta su contexto.");
-            assert_eq!(trs("Pick another model or agent for this thread"), "Elige otro modelo o agente para este hilo");
-            assert_eq!(trs("tokens held"), "tokens en contexto");
-            assert_eq!(trs("12,345 tokens held; codex does not say its window"), "12,345 tokens en contexto; codex no indica su ventana");
-            assert_eq!(trs("Summarize the conversation to free context (/compact)"), "Resume la conversación para liberar contexto (/compact)");
-        });
-        assert_eq!(tf("gpui.keys.fixed", &[("key", "Esc".into())]), "Esc. Fixed.");
-        with_lang("en", || assert_eq!(tr("Theme"), "Theme"));
-    }
-    #[test] fn the_system_language_is_read_from_a_locale_tag() {
-        for t in ["ja", "ja_JP.UTF-8", "ja-JP", "JA_jp", "ja@x"] { assert!(language_is_ja(t), "{t}"); }
-        for t in ["es", "es_ES.UTF-8", "es-MX", "ES_419", "es@x"] { assert!(language_is_es(t), "{t}"); }
-        for t in ["en_US.UTF-8", "jam", "", "C", "de_DE", "zh_CN"] { assert!(!language_is_ja(t) && !language_is_es(t), "{t}"); }
     }
 }

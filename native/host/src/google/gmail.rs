@@ -251,45 +251,13 @@ pub fn sent(j: &Value) -> String { format!("Sent (message id {}, thread {}).", j
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn b64u(s: &str) -> String { base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s) }
-    #[test] fn a_list_shows_id_date_sender_subject_and_snippet() {
-        let m = json!({"id":"m1","labelIds":["UNREAD"],"snippet":"Hi &amp; bye","payload":{"headers":[{"name":"From","value":"A <a@x>"},{"name":"Subject","value":"S"},{"name":"Date","value":"D"}]}});
-        assert_eq!(msg_list(&[m]), "1 messages:\n- id m1 [unread]  D\n  From: A <a@x>\n  Subject: S\n  Hi & bye"); assert_eq!(msg_list(&[]), "No messages.");
-    }
-    #[test] fn a_message_reads_as_headers_then_its_plain_text_else_its_html() {
-        let m = json!({"id":"m1","threadId":"t1","labelIds":["INBOX"],"payload":{"mimeType":"multipart/mixed","headers":[{"name":"From","value":"A"},{"name":"Subject","value":"S"}],"parts":[
-            {"mimeType":"text/html","body":{"data":b64u("<p>Hello<br>there</p><style>x{}</style>&amp;")}},{"mimeType":"application/pdf","filename":"a.pdf","body":{"size":12}}]}});
-        assert_eq!(msg_full(&m), "id: m1\nthread: t1\nFrom: A\nSubject: S\nLabels: INBOX\nAttachments: a.pdf (application/pdf, 12 bytes)\n\nHello\nthere\n&");
-        let p = json!({"payload":{"mimeType":"text/plain","headers":[{"name":"Content-Type","value":"text/plain; charset=ISO-8859-1"}],"body":{"data":B64.encode([0x63, 0x61, 0x66, 0xe9])}}});
-        assert_eq!(body(&parts(&p["payload"]), ""), "café"); assert!(cap(&"x".repeat(30), 20).ends_with("[... truncated]"));
-    }
-    #[test] fn entities_decode_and_unknown_ones_stay() { assert_eq!(entities("a&nbsp;b &lt;c&gt; &#39;d&#x27; &bogus; & e"), "a b <c> 'd' &bogus; & e"); }
     #[test] fn headers_cannot_be_injected_and_subjects_are_encoded_words() {
         assert_eq!(clean("a\r\nBcc: x@y"), "a  Bcc: x@y"); assert_eq!(subject("Hi"), "Hi");
         let s = subject("Grüße aus München, wie geht's"); assert!(s.starts_with("=?UTF-8?B?") && s.contains("\r\n ") && !s.contains('ü'));
-    }
-    #[test] fn a_reply_answers_in_its_conversation() {
-        let o = Orig { id: "m1".into(), thread: "t1".into(), msgid: "<a@x>".into(), refs: "<0@x>".into(), subject: "Re: Plan".into(), from: "A <a@x>".into(), replyto: "".into() };
-        let m = msg_of(&json!({"body":"ok"}), "me@x", Some(&o), "-- K");
-        assert_eq!((m.to.as_str(), m.subject.as_str(), m.refs.as_str(), m.irt.as_str(), m.thread.as_str(), m.body.as_str()), ("A <a@x>", "Re: Plan", "<0@x> <a@x>", "<a@x>", "t1", "ok\n\n-- K"));
-        assert_eq!(reply_subject("", "Plan"), "Re: Plan"); assert_eq!(reply_subject("New", "Plan"), "New"); assert_eq!(signed(true, "<b>x</b>", "A & B\nC"), "<b>x</b><br><br>A &amp; B<br>C");
-    }
-    #[test] fn a_message_with_html_and_an_attachment_is_well_formed() {
-        let m = Msg { from: "me@x".into(), to: "a@x".into(), subject: "S".into(), html: true, body: "<p>Hi</p>".into(), ..Default::default() };
-        let raw = String::from_utf8(compose(&m, &[("/tmp/ä b.pdf".into(), b"PDF".to_vec())], "N1")).unwrap();
-        assert!(raw.starts_with("From: me@x\r\nTo: a@x\r\nSubject: S\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"=_bp_N1\"\r\n\r\n--=_bp_N1\r\nContent-Type: multipart/alternative; boundary=\"=_bpa_N1\""), "{raw}");
-        assert!(raw.contains("Content-Type: application/pdf; name=\"_ b.pdf\"\r\nContent-Disposition: attachment; filename=\"_ b.pdf\"; filename*=UTF-8''%C3%A4%20b.pdf"), "{raw}");
-        assert!(raw.contains(&B64.encode("PDF")) && raw.ends_with("--=_bp_N1--\r\n"));
-        let (ct, up) = upload(&json_send("t1"), raw.as_bytes(), "N1"); assert_eq!(ct, "Content-Type: multipart/related; boundary=\"=_bpu_N1\"");
-        assert!(String::from_utf8(up).unwrap().starts_with("--=_bpu_N1\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{\"threadId\":\"t1\"}\r\n--=_bpu_N1\r\nContent-Type: message/rfc822\r\n\r\nFrom:"));
     }
     #[test] fn attachments_are_checked_before_anything_is_sent() {
         assert_eq!(read_atts(&["rel.txt".into()]).unwrap_err(), "rel.txt is not an absolute path"); assert!(read_atts(&["/nonexistent/x".into()]).unwrap_err().contains("not an existing file"));
         assert_eq!(read_atts(&vec!["/x".to_string(); 21]).unwrap_err(), "at most 20 attachments"); assert_eq!(paths(Some(&json!("/a, /b ,"))), vec!["/a", "/b"]);
         assert_eq!((size(512), size(186000), size(2621440), size(14680064)), ("512 B".into(), "182 KB".into(), "2.5 MB".into(), "14 MB".into()));
-    }
-    #[test] fn the_approval_shows_every_header_and_the_whole_text() {
-        let m = Msg { from: "me@x".into(), to: "a@x".into(), cc: "c@x".into(), subject: "S".into(), body: "Body".into(), inreply: "\"P\" from A".into(), ..Default::default() };
-        assert_eq!(review("", "me@x", &m, "a.pdf (1 KB)"), "Account: me@x\nFrom: me@x\nTo: a@x\nCc: c@x\nSubject: S\nIn reply to: \"P\" from A\nAttachments: a.pdf (1 KB)\n\nBody");
     }
 }

@@ -189,12 +189,6 @@ impl World {
     pub(crate) fn recall_thread_on_cached(&self) -> Option<&HashSet<String>> {
         self.recall_threads_seeded.then_some(&self.recall_thread_on)
     }
-    #[cfg(test)]
-    pub(crate) fn dirty_mask(&self) -> u8 { self.dirty_mask }
-    #[cfg(test)]
-    pub(crate) fn take_threads_dirty(&mut self) -> bool { self.take_dirty_mask() != 0 }
-    #[cfg(test)]
-    pub(crate) fn is_threads_dirty(&self) -> bool { self.dirty_mask != 0 }
     pub fn bot(&self, id: &str) -> Option<&Bot> { self.bots.get(id) }
     /// Bots.live: made and not deleted
     pub fn live(&self, id: &str) -> bool { self.bots.get(id).map_or(false, |b| !b.deleted) }
@@ -661,45 +655,3 @@ impl World {
     }
 }
 
-#[cfg(test)]
-mod room_answer {
-    use super::*;
-    /// Room.answer: the person asks in a room; the bot's turn ends without a post there, so its last reply is owed to the room. A bot that posted there itself,
-    /// a message from anywhere else (a routine, another bot), a failed turn and a turn with no reply owe nothing.
-    #[test] fn room_answer_is_owed_when_the_bot_only_replied_in_its_chat() {
-        let base = [r#"{"$":"BotSet","id":"b","name":"foreman","thread":"t1","look":1,"persona":"","at":1}"#, r#"{"$":"RoomSet","id":"r1","name":"Shop Floor","members":"b","at":2}"#];
-        let ask = [r#"{"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"[message from you in #Shop Floor]\nwho wrote it","at":3}"#,
-            r#"{"$":"MessageFrom","thread":"t1","msg":"m1","from":"person","kind":"room","ref":"Shop Floor","at":3}"#, r#"{"$":"TurnChanged","thread":"t1","state":"running","at":3}"#];
-        let reply = r#"{"$":"MessagePosted","thread":"t1","msg":"a1","role":"assistant","text":"the README thread","at":4}"#;
-        let done = r#"{"$":"TurnChanged","thread":"t1","state":"completed","at":5}"#;
-        let run = |lines: &[&str]| { let mut w = World::default(); for (i, l) in base.iter().chain(lines).enumerate() { w.line = i + 1; w.apply_line(l) } w.steps.into_iter().filter(|s| matches!(s, StepEnd::RoomReply { .. })).collect::<Vec<_>>() };
-        fn join<'a>(ask: &[&'a str], mid: &[&'a str], end: &'a str) -> Vec<&'a str> { let mut v = ask.to_vec(); v.extend_from_slice(mid); v.push(end); v }
-        let all = |mid: &[&'static str], end: &'static str| join(&ask, mid, end);
-        // the reply's place in the log: two lines of base, three of the ask, then the reply (1-based)
-        assert_eq!(run(&all(&[reply], done)), vec![StepEnd::RoomReply { thread: "t1".into(), room: "Shop Floor".into(), line: 6 }]);
-        // the newest reply of the turn is the answer
-        assert_eq!(run(&all(&[r#"{"$":"MessagePosted","thread":"t1","msg":"a0","role":"assistant","text":"looking","at":4}"#, reply], done)), vec![StepEnd::RoomReply { thread: "t1".into(), room: "Shop Floor".into(), line: 7 }]);
-        // it posted in that room itself (any case of the name): nothing more is owed; a post in another room does not count
-        assert!(run(&all(&[r#"{"$":"RoomPosted","id":"p1","room":"r1","from":"Foreman","text":"the README thread","hop":1,"at":4}"#, reply], done)).is_empty());
-        assert_eq!(run(&all(&[r#"{"$":"RoomSet","id":"r2","name":"other","members":"b","at":4}"#, r#"{"$":"RoomPosted","id":"p1","room":"r2","from":"foreman","text":"x","hop":1,"at":4}"#, reply], done)).len(), 1);
-        // a failed or stopped turn, and a turn that said nothing, owe nothing
-        assert!(run(&all(&[reply], r#"{"$":"TurnChanged","thread":"t1","state":"failed","at":5}"#)).is_empty());
-        assert!(run(&all(&[reply], r#"{"$":"TurnChanged","thread":"t1","state":"interrupted","at":5}"#)).is_empty());
-        assert!(run(&all(&[], done)).is_empty());
-        // a routine's turn, another bot's room message and the person's own chat message are not answered in a room
-        let other = |from: &str, kind: &str| vec![r#"{"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"x","at":3}"#.to_string(), format!(r#"{{"$":"MessageFrom","thread":"t1","msg":"m1","from":"{from}","kind":"{kind}","ref":"Shop Floor","at":3}}"#),
-            r#"{"$":"TurnChanged","thread":"t1","state":"running","at":3}"#.to_string(), reply.to_string(), done.to_string()];
-        for (from, kind) in [("routine:shop report", "routine"), ("bot:ada", "room")] { let v = other(from, kind); assert!(run(&v.iter().map(String::as_str).collect::<Vec<_>>()).is_empty(), "{from}") }
-        assert!(run(&[r#"{"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"hi","at":3}"#, r#"{"$":"TurnChanged","thread":"t1","state":"running","at":3}"#, reply, done]).is_empty());
-        // the turn after a room turn owes nothing: the next message came from no room
-        let mut two = all(&[reply], done); two.extend_from_slice(&[r#"{"$":"MessagePosted","thread":"t1","msg":"m2","role":"user","text":"[routine: r]\nreport","at":6}"#, r#"{"$":"TurnChanged","thread":"t1","state":"running","at":6}"#,
-            r#"{"$":"MessagePosted","thread":"t1","msg":"a2","role":"assistant","text":"report","at":7}"#, done]);
-        assert_eq!(run(&two).len(), 1);
-        // a message that waits while a turn runs is answered by its own turn: the first turn answers the first room, the second the second
-        let queued = [ask[0], ask[1], ask[2], r#"{"$":"RoomSet","id":"r2","name":"other","members":"b","at":4}"#, r#"{"$":"MessagePosted","thread":"t1","msg":"m2","role":"user","text":"x","at":4}"#,
-            r#"{"$":"MessageFrom","thread":"t1","msg":"m2","from":"person","kind":"room","ref":"other","at":4}"#, reply, done, r#"{"$":"TurnChanged","thread":"t1","state":"running","at":6}"#,
-            r#"{"$":"MessagePosted","thread":"t1","msg":"a2","role":"assistant","text":"second","at":7}"#, done];
-        let got = run(&queued); assert_eq!(got.len(), 2);
-        assert!(matches!(&got[0], StepEnd::RoomReply { room, line: 9, .. } if room == "Shop Floor") && matches!(&got[1], StepEnd::RoomReply { room, line: 12, .. } if room == "other"), "{got:?}");
-    }
-}

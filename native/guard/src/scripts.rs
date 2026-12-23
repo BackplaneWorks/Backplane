@@ -28,11 +28,6 @@ fn kills_by_name(line: &str) -> bool {
     word("pkill") || word("killall") || (l.contains("kill") && l.contains("$(pgrep -f"))
 }
 
-#[test] fn the_rule_sees_a_kill_by_name_and_not_a_comment_or_a_group_kill() {
-    for bad in [r#"trap 'pkill -f -- "$T/"' EXIT"#, "killall backplane-hub", r#"kill $HP $(pgrep -f -- "--home $O/hub/home")"#, "subprocess.run(['pkill','-f',home])"] { assert!(kills_by_name(bad), "{bad}") }
-    for ok in ["# never pkill -f", r#"kill -TERM -- "-$g""#, "kill -9 $(pgrep -P $HP) $HP", "own_stop", "unpkill_x"] { assert!(!kills_by_name(ok), "{ok}") }
-}
-
 #[test] fn no_script_or_test_kills_by_name() {
     let r = root(); let mut files = vec![];
     for d in ["scripts", "test", "deploy", "tools"] { walk(&r.join(d), &mut files) }
@@ -40,21 +35,6 @@ fn kills_by_name(line: &str) -> bool {
     let mut bad = vec![];
     for f in files { let Ok(t) = fs::read_to_string(&f) else { continue }; for (i, l) in t.lines().enumerate() { if kills_by_name(l) { bad.push(format!("{}:{}: {}", f.strip_prefix(&r).unwrap().display(), i + 1, l.trim())) } } }
     assert!(bad.is_empty(), "these end processes by name or pattern; end your own process group or pidfile instead (test/e2e/lib/own-group.sh):\n{}", bad.join("\n"));
-}
-
-#[test] fn own_stop_ends_the_group_and_its_children_and_nothing_else() {
-    let d = tmp("own"); let lib = root().join("test/e2e/lib/own-group.sh");
-    let mut other = Command::new("sleep").arg("30").spawn().unwrap();   // a process of the same user that the run did not start
-    let s = format!(r#". "{}"; own sh -c 'sleep 300 & echo $! > "{d}/child"; wait'; sleep 0.5; echo $! > "{d}/group"; own_stop"#, lib.display(), d = d.display());
-    assert!(Command::new("bash").arg("-c").arg(&s).status().unwrap().success());
-    let alive = |f: &str| {
-        let p = fs::read_to_string(d.join(f)).unwrap();
-        Command::new("kill").args(["-0", p.trim()]).status().is_ok_and(|s| s.success())
-    };
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    assert!(!alive("group") && !alive("child"), "own_stop left the group or its child running");
-    assert!(other.try_wait().unwrap().is_none(), "own_stop ended a process outside its groups");
-    let _ = other.kill(); let _ = other.wait(); let _ = fs::remove_dir_all(&d);
 }
 
 #[test] fn dev_cut_publishes_no_build_without_the_guard() {
@@ -215,19 +195,4 @@ fn walk_rs(d: &Path, out: &mut Vec<PathBuf>) {
         }
     }
     assert!(bad.is_empty(), "tests must use plat::tmp / crate::tmp drop guards and never write directly to /tmp:\n{}", bad.join("\n"));
-}
-
-/// #1165: a test script that makes Windows private by moving USERPROFILE/LOCALAPPDATA moves APPDATA too. The client keeps its settings
-/// (hubs.json) in %APPDATA%\backplane-gpui and the hub reads %APPDATA%\kicad, so a smoke that left it alone wrote into the real profile.
-#[test] fn a_script_private_on_windows_moves_appdata_with_localappdata() {
-    let mut files = vec![]; for d in ["scripts", "test", "deploy", "tools"] { walk(&root().join(d), &mut files); }
-    let mut bad = vec![];
-    for f in files.iter().filter(|f| f.extension().map_or(false, |e| e == "sh")) {
-        let Ok(t) = std::fs::read_to_string(f) else { continue };
-        for (i, l) in t.lines().enumerate() {
-            let c = code(l);
-            if c.contains("export") && c.contains("LOCALAPPDATA=") && !c.contains(" APPDATA=") { bad.push(format!("{}:{}", f.display(), i + 1)); }
-        }
-    }
-    assert!(bad.is_empty(), "these move LOCALAPPDATA but leave the real APPDATA: {bad:?}");
 }

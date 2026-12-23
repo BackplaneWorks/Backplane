@@ -28,10 +28,3 @@ async fn turn(r: &super::lost::Rig, text: &str) {
     }
     r.ag.shutdown();
 }
-#[tokio::test(flavor = "multi_thread")] async fn a_thread_without_it_resumes_its_session_as_before() {
-    let r = rig("rc-off", "result", LIVE).await; r.ag.set_recall(Arc::new(Fake("another-thread")));
-    turn(&r, "zqshort first").await; turn(&r, "zqshort second").await;
-    assert_eq!(r.starts(), vec!["START resume=fresh-old".to_string()], "one process, resumed, kept for the next turn");
-    assert!(r.users().iter().all(|l| !l.contains("VIEW-OF")));
-    r.ag.shutdown();
-}

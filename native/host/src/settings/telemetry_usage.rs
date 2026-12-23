@@ -86,5 +86,3 @@ pub fn events(id: &str, v: &View) -> Vec<Value> {
     let c = counts().lock().unwrap();
     c.days.iter().filter(|(d, a)| a.iter().any(|n| *n > 0) && d.as_str() <= v.day.as_str()).map(|(d, a)| event(d, a, id, v)).collect()
 }
-/// Tests: the counts held now.
-#[cfg(test)] pub fn held() -> BTreeMap<String, [u64; 12]> { counts().lock().unwrap().days.clone() }

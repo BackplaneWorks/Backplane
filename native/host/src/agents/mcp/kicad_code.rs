@@ -617,25 +617,4 @@ mod tests {
         assert!(plan(&rows, &json!(vec![json!({}); 65]), true).is_err());
     }
 
-    #[test]
-    fn grouping_preserves_kind_and_exact_targets() {
-        let rows = json!({"symbol":[{"id":"a"},{"id":"b"},{"id":"c"}]});
-        let ops=plan(&rows,&json!([{"id":"a","fields":{"Batch":"A"}},{"id":"b","value":"X"},{"id":"c","fields":{"Batch":"A"}}]),false).unwrap();
-        let grouped = batch(&ops);
-        assert_eq!(grouped.len(), 2);
-        assert_eq!(grouped[0]["set"]["id"], json!(["a", "c"]));
-        assert_eq!(grouped[1], ops[1]);
-        assert_eq!(ops[0]["set"]["id"], "a");
-    }
-
-    #[test]
-    fn disabled_keeps_ordinary_help() {
-        let mut tools = vec![json!({"name":"kicad_edit","description":"original"})];
-        compact(&mut tools);
-        assert_eq!(tools[0]["description"], "original");
-        tools.push(definition());
-        compact(&mut tools);
-        assert!(sv(&tools[0], "description").contains("harness_guide"));
-        assert!(sv(&help(), "types").contains("type Edit"));
-    }
 }

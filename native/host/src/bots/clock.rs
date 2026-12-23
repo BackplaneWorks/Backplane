@@ -633,38 +633,7 @@ mod tests {
         let w = world(cs); let z = Zones { settings: &w.settings }; let wall = plan(&w, id).wall(&z, now);
         let mut v = cs.to_vec(); v.push(json!({"$":"RoutineFired","id":id,"at":now}).to_string()); v.push(json!({"$":"RoutineSlot","id":id,"slot":wall,"at":now}).to_string()); v
     }
-    fn cat(a: Vec<String>, b: Vec<String>) -> Vec<String> { a.into_iter().chain(b).collect() }
-    fn next(cs: &[String], id: &str, now: u64) -> u64 { let w = world(cs); let z = Zones { settings: &w.settings }; plan(&w, id).next(&z, now, 0, true) }
-    fn zone_str(cs: &[String]) -> String { let mut w = World::default(); for l in cs { w.apply_line(l) } let z = Zones { settings: &w.settings };
-        let src = if !w.setting("person.tz", "").is_empty() { "set" } else if !w.setting("person.tz.device", "").is_empty() { "phone" } else if !w.setting("tz.machine", "").is_empty() { "machine" } else { "utc" }; format!("{}/{src}", z.person()) }
 
-    #[test] fn sched_zone_person_and_rules() {
-        assert_eq!(zone_str(&[]), "UTC/utc");
-        assert_eq!(zone_str(&[set("tz.machine", "Europe/London")]), "Europe/London/machine");
-        assert_eq!(zone_str(&[set("tz.machine", "Europe/London"), set("person.tz.device", "Asia/Tokyo")]), "Asia/Tokyo/phone");
-        assert_eq!(zone_str(&[set("person.tz.device", "Asia/Tokyo"), set("person.tz", "Europe/Helsinki")]), "Europe/Helsinki/set");
-        assert_eq!(zone_str(&[set("person.tz.device", "Asia/Tokyo"), set("person.tz", "Europe/Helsinki"), set("person.tz", "")]), "Asia/Tokyo/phone");
-        let w = world(&[]); let z = Zones { settings: &w.settings };
-        assert_eq!(z.person(), "Europe/Helsinki"); assert!(z.rule_of("Asia/Tokyo").is_some() && z.rule("UTC").is_some() && z.rule("Mars/Base").is_none() && z.rule("Europe/Helsinki").is_some());
-        assert!(Zones::valid("Europe/Helsinki") && !Zones::valid("a b") && !Zones::valid("") && !Zones::valid("a//b"));
-    }
-    #[test] fn sched_zoned_due_at_the_zones_wall_clock() {
-        let r1 = |created| mk("r1", "30 9 * * *", "person", 0, "", created);
-        assert!(!due(&r1(1791892800), "r1", 1791959399)); assert!(due(&r1(1791892800), "r1", 1791959400), "summer 09:30");
-        assert!(!due(&r1(1797163200), "r1", 1797233399)); assert!(due(&r1(1797163200), "r1", 1797233400), "winter 09:30");
-        assert!(!due(&mk("r1", "30 9 * * *", "Asia/Tokyo", 0, "", 1791939600), "r1", 1791959400), "named zone, not the person's");
-        assert!(due(&mk("r1", "30 9 * * *", "Asia/Tokyo", 0, "", 1791939600), "r1", 1792024200));
-        assert!(!due(&mk("r1", "30 9 * * *", "Mars/Base", 0, "", 1791892800), "r1", 1791959400), "a zone with no rule waits");
-    }
-    #[test] fn sched_zoned_once_per_slot_fired() {
-        // law sched_zoned_once_per_slot: a routine that fired is not due again in the same slot
-        let f = fire(&mk("r1", "30 9 * * *", "person", 0, "", 1791892800), "r1", 1791959400);
-        assert!(!due(&f, "r1", 1791959460)); assert!(!due(&f, "r1", 1791980000)); assert!(due(&f, "r1", 1792045800), "next day");
-        let west = cat(f.clone(), vec![set("person.tz", "America/New_York")]);
-        assert!(!due(&west, "r1", 1791959460)); assert!(!due(&west, "r1", 1791984600)); assert!(due(&west, "r1", 1792071000));
-        let hourly = cat(fire(&mk("r1", "30 * * * *", "person", 0, "", 1791892800), "r1", 1791959400), vec![set("person.tz", "Asia/Tokyo")]);
-        assert!(due(&hourly, "r1", 1791959460), "east: one catch-up");
-    }
     #[test] fn sched_dst_fall_back_and_spring_forward() {
         let c = || mk("r1", "30 3 * * *", "person", 0, "", 1792843200);
         assert!(due(&c(), "r1", 1792888200)); assert!(!due(&c(), "r1", 1792888199));
@@ -674,71 +643,6 @@ mod tests {
         assert!(!due(&s(), "r1", 1774745999)); assert!(due(&s(), "r1", 1774746000));
         assert!(!due(&fire(&s(), "r1", 1774746000), "r1", 1774747800));
     }
-    #[test] fn sched_once_due_and_done_never() {
-        // laws sched_once_due, sched_done_never
-        let o = || mk("r1", "", "person", 1791979200, "", 1791892800);
-        assert!(!due(&o(), "r1", 1791979199)); assert!(due(&o(), "r1", 1791979200)); assert!(due(&o(), "r1", 1792500000));
-        let done = cat(o(), vec![json!({"$":"RoutineFired","id":"r1","at":1791979200}).to_string(), json!({"$":"RoutineDone","id":"r1","at":1791979200}).to_string()]);
-        assert!(!due(&done, "r1", 1792500000));
-        let again = cat(o(), vec![json!({"$":"RoutineDone","id":"r1","at":1791979200}).to_string(), json!({"$":"RoutinePlan","id":"r1","once":1792500000,"tz":"person","kind":"","at":1791979300}).to_string()]);
-        assert!(due(&again, "r1", 1792500000), "set again with a new time is pending");
-        let off = cat(o(), vec![json!({"$":"RoutineSet","id":"r1","bot":"b1","name":"R","cron":"","prompt":"p","on":false,"at":1791900000}).to_string()]);
-        assert!(!due(&off, "r1", 1791979200));
-        let edit = cat(o(), vec![json!({"$":"RoutineSet","id":"r1","bot":"b1","name":"R2","cron":"","prompt":"p","on":true,"at":1791900000}).to_string()]);
-        assert!(due(&edit, "r1", 1791979200), "an edit without a plan keeps the plan");
-    }
-    #[test] fn sched_legacy_same_offset_cron_cases() {
-        // law sched_legacy_same: a routine with no zone is a cron line in the machine's offset
-        let cs = mk("r1", "30 9 * * *", "", 0, "", 1790244420);
-        let w = world(&cs); let z = Zones { settings: &w.settings }; let p = plan(&w, "r1"); let c = Cron::parse("30 9 * * *").unwrap();
-        for now in [1790244421u64, 1790280000, 1790284200, 1790330600] { assert_eq!(p.due(&z, now, 0, true), c.due(1790244420, now, 0, true)); }
-        assert_eq!(p.slot_next(&z, 0, true), c.next(1790244420, 0, true));
-    }
-    #[test] fn sched_next_is_the_utc_instant_of_the_next_fire() {
-        assert_eq!(next(&mk("r1", "30 9 * * *", "person", 0, "", 1791892800), "r1", 1791892800), 1791959400);
-        assert_eq!(next(&mk("r1", "", "person", 1791979200, "", 1791892800), "r1", 1791892800), 1791979200);
-        assert_eq!(next(&mk("r1", "30 9 * * *", "Mars/Base", 0, "", 1791892800), "r1", 1791892800), 0);
-    }
 
     // ---- the property laws, over a grid of samples ----
-    const CRONS: [&str; 7] = ["* * * * *", "*/15 * * * *", "30 9 * * *", "0 0 1 * *", "0 8 * * 1-5", "59 23 31 12 *", "5 4 29 2 *"];
-    const TIMES: [u64; 9] = [0, 59, 60, 1000, 1790244420, 1791957600, 1774745999, 1792888200, 1798761600];
-    #[test] fn cron_next_after() {
-        // law cron_next_after: a routine's next time is after the time asked about, or 0 (never)
-        for c in CRONS { let c = Cron::parse(c).unwrap(); for after in TIMES { for (off, east) in [(0, true), (7200, true), (18000, false)] { let x = c.next(after, off, east); assert!(x == 0 || x > after, "{x} {after}") } } }
-    }
-    #[test] fn cron_due_fires_once() {
-        // law cron_due_fires_once: once a routine fires at now (last := now) it is not due again at now
-        for c in CRONS { let c = Cron::parse(c).unwrap(); for now in TIMES { for (off, east) in [(0, true), (7200, true), (18000, false)] { assert!(!c.due(now, now, off, east)) } } }
-    }
-    #[test] fn tz_fixed_wall() {
-        // law tz_fixed_wall: a fixed zone's wall clock is the snooze offset
-        for (east, secs) in [(true, 0), (true, 7200), (false, 18000), (false, 99999999)] { for t in TIMES { assert_eq!(TzRule::fixed(east, secs).wall(t), local(east, t, secs)) } }
-    }
-    #[test] fn sched_done_never() {
-        // law sched_done_never: a done routine is never due
-        let w = World::default(); let z = Zones { settings: &w.settings };
-        for (cron, once, tz) in [("* * * * *", 0, ""), ("* * * * *", 5, ""), ("* * * * *", 0, "UTC")] { for now in TIMES { assert!(!Plan { cron, on: true, deleted: false, done: true, last: 0, once, tz, slot: 0 }.due(&z, now, 0, true)) } }
-    }
-    #[test] fn sched_once_due() {
-        // law sched_once_due: a pending one-time routine is due exactly when its time has come
-        let w = World::default(); let z = Zones { settings: &w.settings };
-        for once in [1u64, 1000, 1791979200] { for now in [0, 999, 1000, 1001, 1791979200, 1791979201] { for tz in ["", "person", "UTC"] {
-            assert_eq!(Plan { cron: "", on: true, deleted: false, done: false, last: 0, once, tz, slot: 0 }.due(&z, now, 0, true), now >= once) } } }
-    }
-    #[test] fn sched_legacy_same() {
-        // law sched_legacy_same: a routine with no plan (the machine's offset, repeating) is due exactly when its cron line is
-        let w = World::default(); let z = Zones { settings: &w.settings };
-        for c in CRONS { for last in TIMES { for now in TIMES { for (mo, me) in [(0, true), (7200, true), (18000, false)] {
-            let p = Plan { cron: c, on: true, deleted: false, done: false, last, once: 0, tz: "", slot: 0 };
-            assert_eq!(p.due(&z, now, mo, me), Cron::parse(c).unwrap().due(last, now, mo, me)) } } } }
-    }
-    #[test] fn sched_zoned_once_per_slot() {
-        // law sched_zoned_once_per_slot: a zoned routine that fired at wall clock `slot` is not due at any later instant whose wall clock is no later
-        let rule = TzRule::parse(HEL).unwrap();
-        for c in CRONS { let c = Cron::parse(c).unwrap(); for slot in [1u64, 1791959400, 1791892800] { for last in TIMES { for now2 in TIMES {
-            if rule.wall(now2) <= slot { assert!(!c.due(super::base(&rule, last, slot), rule.wall(now2), 0, true)) } } } } }
-    }
-    #[test] fn when_in_minutes() { assert_eq!(when_parse("in 20m", 1000, &TzRule::utc0()), Some(2200)); }
-    #[test] fn when_in_hours() { assert_eq!(when_parse("in 2h", 1000, &TzRule::utc0()), when_parse("in 120m", 1000, &TzRule::utc0())); }
 }

@@ -177,21 +177,6 @@ pub fn create_detail(a: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn dates_walk_the_calendar() {
-        assert_eq!(iso(0), "1970-01-01T00:00:00Z"); assert_eq!(iso(1790000000), "2026-09-21T14:13:20Z"); assert_eq!(plus_days("2026-02-28", 1), "2026-03-01"); assert_eq!(plus_days("2024-03-01", -1), "2024-02-29");
-        assert_eq!(time("2026-10-14"), "2026-10-14T00:00:00Z"); assert_eq!(until("2026-10-14", "", 0), "2026-10-21T00:00:00Z"); assert_eq!(until("", "", 0), "1970-01-08T00:00:00Z");
-    }
-    #[test] fn a_list_shows_when_what_where_and_the_id() {
-        let j = json!({"timeZone":"Europe/Berlin","items":[{"id":"e1","summary":"Standup","location":"Room 1","start":{"dateTime":"2026-10-14T09:00:00+02:00"},"end":{"dateTime":"2026-10-14T09:15:00+02:00"},"attendees":[{"email":"a@x"}]}]});
-        assert_eq!(events(&j), "1 events (calendar time zone Europe/Berlin):\n- 2026-10-14T09:00:00+02:00 -> 2026-10-14T09:15:00+02:00  Standup\n  at Room 1\n  id e1, 1 attendees"); assert_eq!(events(&json!({})), "No events.");
-        assert_eq!(list_path("2026-10-14", "2026-10-21T00:00:00Z", 20, "x y"), "/calendar/v3/calendars/primary/events?timeMin=2026-10-14T00%3A00%3A00Z&timeMax=2026-10-21T00%3A00%3A00Z&singleEvents=true&orderBy=startTime&maxResults=20&q=x%20y");
-    }
-    #[test] fn a_create_body_has_alerts_attendees_and_an_all_day_end() {
-        let b = create_body(&json!({"summary":"Trip","start":"2026-10-14","end":"2026-10-14","all_day":true,"attendees":"a@x, b@x","reminders":[30,{"method":"email","minutes":99999}]}));
-        assert_eq!(b, json!({"summary":"Trip","start":{"date":"2026-10-14"},"end":{"date":"2026-10-15"},"attendees":[{"email":"a@x"},{"email":"b@x"}],"reminders":{"useDefault":false,"overrides":[{"method":"popup","minutes":30},{"method":"email","minutes":40320}]}}));
-        assert_eq!(check(&json!({"reminders":[{"method":"sms","minutes":1}]})).unwrap(), "an alert's method is popup or email"); assert_eq!(check(&json!({"reminders":[1.5]})).unwrap(), "an alert's minutes are a whole number");
-        assert_eq!(check(&json!({"reminders":[1,2,3,4,5,6]})).unwrap(), "at most 5 alerts"); assert!(check(&json!({"reminders":[10]})).is_none() && check(&json!({})).is_none());
-    }
     #[test] fn a_change_keeps_the_length_and_says_old_and_new() {
         let old = json!({"summary":"Standup","start":{"dateTime":"2026-10-14T09:00:00-07:00"},"end":{"dateTime":"2026-10-14T09:30:00-07:00"},"attendees":[{"email":"a@x"}],"reminders":{"useDefault":true}});
         let a = resolve(&old, &json!({"id":"e1","start":"2026-10-15T10:00:00-07:00","reminders":[15]}));

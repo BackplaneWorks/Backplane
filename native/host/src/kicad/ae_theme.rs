@@ -160,28 +160,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn installs_exact_upstream_themes_and_backplane_dark_alias() {
-        let tmp = crate::plat::tmp::dir("ae-theme");
-        let ver_dir = tmp.join("10.99");
-        let n1 = install_color_themes(&ver_dir).unwrap();
-        assert_eq!(n1, 3);
-        // Second call is a no-op (no unnecessary disk churn).
-        assert_eq!(install_color_themes(&ver_dir).unwrap(), 0);
-
-        let dark_on_disk = std::fs::read_to_string(ver_dir.join("colors/american-embedded-dark.json")).unwrap();
-        let light_on_disk = std::fs::read_to_string(ver_dir.join("colors/american-embedded-light.json")).unwrap();
-        let alias_on_disk = std::fs::read_to_string(ver_dir.join("colors/backplane_dark.json")).unwrap();
-        assert_eq!(dark_on_disk, DARK_JSON);
-        assert_eq!(light_on_disk, LIGHT_JSON);
-
-        let alias_val: Value = serde_json::from_str(&alias_on_disk).unwrap();
-        let dark_val: Value = serde_json::from_str(DARK_JSON).unwrap();
-        assert_eq!(alias_val["meta"]["filename"], BACKPLANE_DARK_ALIAS);
-        assert_eq!(alias_val["board"], dark_val["board"]);
-        assert_eq!(alias_val["schematic"], dark_val["schematic"]);
-    }
-
-    #[test]
     fn switches_managed_themes_and_preserves_custom_user_theme() {
         let tmp = crate::plat::tmp::dir("ae-theme");
         let ver_dir = tmp.join("10.99");

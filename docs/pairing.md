@@ -100,7 +100,7 @@ whose every address is the hub's own computer (`localOnly`: the hub runs on
 Settings → Devices and Setup show a warning beside it; Setup does the same for a
 machine invite that names 127.0.0.1. `test/mobile/hubs_cases.json` holds both
 phones to the same list and address rules (`HubListTest`,
-`scripts/mobile/ios-hub-list-test.sh`, `test/mobile/hub_list_ref.py`).
+`scripts/mobile/ios-unit-tests.sh`, `test/mobile/hub_list_ref.py`).
 
 `test/e2e/pairing/link.py` links two running temp-home hubs: first by a machine code and an
 approval (a wrong code, a denied request, a request that waits and links nothing until approved, both sides recording

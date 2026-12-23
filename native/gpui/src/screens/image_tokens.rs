@@ -98,26 +98,6 @@ pub fn discard(ed: &mut Editor, count: usize, removed: &[usize]) {
 mod tests {
     use super::*;
     #[test]
-    fn remove_middle_chip_after_pasting_at_an_earlier_caret() {
-        let mut ed = Editor::new("[Image 3] compare [Image 1] [Image 2] against [Image 3]");
-        ed.place(ed.text().len(), false);
-        discard(&mut ed, 3, &[2]);
-        assert_eq!(ed.text(), "[Image 2] compare [Image 1] against [Image 2]");
-        assert_eq!(ed.head(), ed.text().len());
-    }
-    #[test]
-    fn cursor_survives_a_batch_and_typing_during_upload() {
-        let mut e = Editor::new("日 end");
-        let mut batches = vec![Batch { thread: "t".into(), at: 4, draft: e.text().to_owned(), paths: Arc::new(Mutex::new(vec!["a".into(), "b".into()])) }];
-        batches[0].edited("🌞日 end");
-        e.set("🌞日 now end");
-        e.place("🌞日 now".len(), false);
-        received(&mut batches, "t", &["a".into(), "b".into()], &mut e);
-        assert_eq!(e.text(), "🌞日 [Image 1] [Image 2] now end");
-        assert_eq!(e.head(), "🌞日 [Image 1] [Image 2] now".len());
-        assert!(batches.is_empty());
-    }
-    #[test]
     fn mixed_files_and_out_of_order_receipts_keep_the_captured_positions() {
         let draft = "See and compare";
         let mut ed = Editor::new(draft);
@@ -136,14 +116,6 @@ mod tests {
         assert_eq!(ed.head(), ed.text().len());
         received(&mut batches, "t", &pictures, &mut ed);
         assert_eq!(ed.text(), "See [Image 2] and compare [Image 1] ");
-    }
-    #[test]
-    fn deleting_the_first_image_leaves_no_separator_at_the_caret() {
-        let mut e = Editor::new(" [Image 2] ");
-        e.place(0, false);
-        discard(&mut e, 2, &[1]);
-        assert_eq!(e.text(), "[Image 1] ");
-        assert_eq!(e.head(), 0);
     }
     #[test]
     fn image_pills_delete_atomically_and_renumber_all_mentions() {

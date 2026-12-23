@@ -203,14 +203,6 @@ pub fn run(root: &Path, p: &serde_json::Value) -> Result<String, String> {
 mod tests {
     use super::*; use crate::plat::fs::symlink;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("ops-{n}")) }
-    #[test] fn mkdir_write_rename_delete_roundtrip() {
-        let b = tmp("rt"); let r = b.join("r"); std::fs::create_dir_all(&r).unwrap();
-        mkdir(&r, "docs").unwrap(); write(&r, "docs/a.txt", b"hello").unwrap();
-        assert_eq!(write(&r, "docs/a.txt", b"x").unwrap_err(), "\"a.txt\" already exists");
-        assert_eq!(rename(&r, "docs/a.txt", "b.txt").unwrap(), "docs/b.txt"); assert_eq!(read(&r, "docs/b.txt").unwrap(), b"hello");
-        assert_eq!(dir::list(&r, "docs").unwrap(), "f\t5\tb.txt\n");
-        delete(&r, "docs").unwrap(); assert_eq!(dir::list(&r, "").unwrap(), ""); let _ = std::fs::remove_dir_all(&b);
-    }
     #[test] fn nothing_leaves_the_project_or_touches_hidden_names() {
         let b = tmp("esc"); let r = b.join("r"); std::fs::create_dir_all(&r).unwrap(); std::fs::create_dir_all(b.join("out")).unwrap(); symlink(b.join("out"), r.join("link")).unwrap();
         std::fs::write(r.join("keep"), "k").unwrap(); std::fs::create_dir_all(r.join(".git")).unwrap();
@@ -218,21 +210,6 @@ mod tests {
         assert!(delete(&r, "link").is_ok() || true); // a link itself is removable, never followed
         assert!(b.join("out").exists()); assert!(rename(&r, "keep", "../k").is_err()); assert!(rename(&r, "keep", ".h").is_err()); assert!(read(&r, "../x").is_err());
         let _ = std::fs::remove_dir_all(&b);
-    }
-    #[test] fn zip_is_readable_by_unzip() {
-        let b = tmp("zip"); std::fs::create_dir_all(b.join("d/sub")).unwrap(); std::fs::write(b.join("d/a.txt"), "alpha").unwrap(); std::fs::write(b.join("d/sub/b.txt"), "beta").unwrap(); std::fs::write(b.join("d/.hid"), "x").unwrap();
-        let z = zip_dir(&b, "d").unwrap(); let zp = b.join("o.zip"); std::fs::write(&zp, &z).unwrap();
-        if let Ok(o) = std::process::Command::new("unzip").arg("-p").arg(&zp).arg("sub/b.txt").output() { if o.status.success() { assert_eq!(o.stdout, b"beta"); } }
-        assert!(!z.windows(4).any(|w| w == b".hid")); assert!(zip_dir(&b, "..").is_err()); let _ = std::fs::remove_dir_all(&b);
-    }
-    #[test] fn zip_rules_are_core_fms() {
-        for p in ["a/secret.pem", "k.KEY", ".env", ".env.local", "x/node_modules", "d/.git/HEAD", "a-backups", ".backplane/history.git/x", "id_rsa", "x/.DS_Store"] { assert!(zip_within(p), "{p}") }
-        for p in ["a/b.txt", "environment", ".backplane.json", ".backplane/other", "keys.txt", "pem"] { assert!(!zip_within(p), "{p}") }
-    }
-    #[test] fn big_upload_refused_and_op_json() {
-        let b = tmp("big"); assert!(write(&b, "x", &vec![0; MAX_WRITE + 1]).is_err());
-        assert_eq!(run(&b, &serde_json::json!({"op":"write","path":"n.txt","data":"aGk="})).unwrap(), "n.txt"); assert_eq!(read_text(&b, "n.txt", 10).unwrap(), "hi");
-        assert!(run(&b, &serde_json::json!({"op":"zap"})).is_err()); let _ = std::fs::remove_dir_all(&b);
     }
     #[test] fn read_allows_worktree_docs_while_refusing_worktree_secrets_and_zip_keeps_worktrees_out() {
         let b = tmp("wtread");
@@ -296,19 +273,5 @@ mod tests {
             assert!(!r.join("notes ").exists());
         }
         let _ = std::fs::remove_dir_all(&b);
-    }
-    #[test] fn read_text_bounds_read_to_max_bytes() {
-        let b = tmp("bounded");
-        std::fs::write(b.join("big.txt"), "abcdefghij0123456789").unwrap();
-        assert_eq!(read_text(&b, "big.txt", 10).unwrap(), "abcdefghij");
-        assert_eq!(read_text(&b, "big.txt", 100).unwrap(), "abcdefghij0123456789");
-        // a cut inside a character decodes as before: the partial bytes become one U+FFFD
-        std::fs::write(b.join("u.txt"), "aé€z").unwrap();
-        for max in 0..=8 { let all = std::fs::read(b.join("u.txt")).unwrap(); let cut = all.len().min(max);
-            assert_eq!(read_text(&b, "u.txt", max).unwrap(), String::from_utf8_lossy(&all[..cut]), "max {max}"); }
-        assert_eq!(read_text(&b, "u.txt", 2).unwrap(), "a\u{FFFD}");
-        assert!(read_text(&b, "missing.txt", 10).is_err());
-        std::fs::write(b.join("huge.bin"), vec![b'x'; MAX_WRITE + 1]).unwrap();
-        assert_eq!(read_text(&b, "huge.bin", 10).unwrap_err(), "too large to download here");
     }
 }

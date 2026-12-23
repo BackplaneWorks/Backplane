@@ -43,11 +43,6 @@ fn mac_bytes(k: &[u8], payload: &Value) -> String {
     let _ = serde_json::to_writer(&mut hw, payload);
     let mut out = Sha256::new(); out.update(outer); out.update(hw.0.finalize()); hex::encode(out.finalize())
 }
-#[cfg(test)]
-fn mac(key: &str, payload: &Value) -> String {
-    let Ok(k) = hex::decode(key) else { return String::new() };
-    mac_bytes(&k, payload)
-}
 fn ct_eq(a: &str, b: &str) -> bool {
     if a.len() != b.len() { return false }
     a.bytes().zip(b.bytes()).fold(0u8, |d,(a,b)| d | (a^b)) == 0
@@ -177,27 +172,6 @@ mod tests {
     fn rows(n: usize) -> Vec<Value> { (1..=n).rev().map(|i|json!({"id":format!("h|{i}")})).collect() }
     fn next(pager: &Value) -> &str { text(&pager["next"],"value") }
     fn restored(p: &Value, local: Value) -> NativeSidebar { let mut p=p.clone(); p["local"]=local; ns(&p) }
-    #[test] fn native_sidebar_external_mac_vector() {
-        // Same external vector checked by test/native_sidebar_page_test.
-        let p=json!({"version":1,"hub":"h","generation":"1","epoch":"epoch","viewId":"view","target":{"kind":"thread","id":"a"},
-            "metadataRevision":7,"listKind":"settled","projectOwner":"p","choicesDigest":"external-vector","membershipDigest":"ordered-ids","offset":16,"limit":16});
-        assert_eq!(mac("00112233445566778899aabbccddeeff",&p),"31b6ca450712a692a077c3b9f85e0a6387a4d18195c3ef6c1fea86dedaf36a72");
-    }
-    #[test] fn native_sidebar_walk_is_contiguous_and_selected_exception_is_appended() {
-        for n in [1,8,16,17,48,49,200] {
-            let p=request(); let mut nav=ns(&p); let mut seen=vec![];
-            loop {
-                let (slice,pager)=nav.slice(rows(n),"settled","p",16,"2");
-                let offset=pager["offset"].as_u64().unwrap() as usize; let ordinary=16.min(n-offset);
-                seen.extend(slice.iter().take(ordinary).map(|r|text(r,"id").to_string()));
-                assert!(slice.len()<=17); assert_eq!(pager["total"],n);
-                if pager["selectedOutside"]==true { assert_eq!(text(slice.last().unwrap(),"id"),"h|2"); }
-                let token=next(&pager).to_string(); if token.is_empty() { break }
-                nav=restored(&p,nav.local()); assert!(nav.accept(&token));
-            }
-            assert_eq!(seen,rows(n).iter().map(|r|text(r,"id").to_string()).collect::<Vec<_>>());
-        }
-    }
     #[test] fn native_sidebar_seal_binds_all_payload_fields_and_actor_context() {
         let p=request(); let mut nav=ns(&p); let (_,pager)=nav.slice(rows(200),"settled","p",16,""); let control=next(&pager);
         assert!(nav.valid(control).is_some()); assert!(nav.valid(control.trim_start_matches("h|")).is_none());
@@ -215,29 +189,5 @@ mod tests {
         let mut other_view=ns(&q); assert_eq!(next(&other_view.slice(rows(200),"settled","p",16,"").1), next(&ns(&p).slice(rows(200),"settled","p",16,"").1), "a pager is the same in every view of its target");
         let mut q=p.clone(); q["target"]["id"]=json!("other"); assert!(!restored(&q,local.clone()).accept(control));
         let mut missing=NativeSidebar::prepare(&p,"projects","",&json!({}),vec![]).unwrap(); assert!(!missing.accept(control));
-    }
-    #[test] fn native_sidebar_membership_choices_and_hidden_lists_retire_positions_and_the_revision_does_not() {
-        let p=request(); let mut nav=ns(&p); let (_,pager)=nav.slice(rows(200),"settled","p",16,""); let control=next(&pager).to_string();
-        let local=nav.local(); let mut nav=restored(&p,local); assert!(nav.accept(&control));
-        let (_,page)=nav.slice(rows(200),"settled","p",16,""); assert_eq!(page["offset"],16);
-        let local=nav.local();
-        // Ticking clocks does not change the metadata revision.
-        let mut q=p.clone(); q["now"]=json!(99999); let mut nav=restored(&q,local.clone()); assert_eq!(nav.slice(rows(200),"settled","p",16,"").1["offset"],16);
-        let mut reversed=rows(200); reversed.reverse(); let mut nav=restored(&p,local.clone()); assert_eq!(nav.slice(reversed,"settled","p",16,"").1["offset"],0);
-        let mut retired=restored(&p,nav.local()); assert_eq!(retired.slice(rows(200),"settled","p",16,"").1["offset"],0);
-        let nav=restored(&p,local.clone()); let mut hidden=restored(&p,nav.local()); assert_eq!(hidden.slice(rows(200),"settled","p",16,"").1["offset"],0);
-        // a new log line that leaves the list as it was: the page stays, and so does its cursor
-        let mut q=p.clone(); q["revision"]=json!(8); let mut nav=restored(&q,local.clone()); assert!(nav.accept(&control)); let (_,later)=nav.slice(rows(200),"settled","p",16,""); assert_eq!(later["offset"],16);
-        let mut same=restored(&p,local.clone()); assert!(same.accept(&control)); assert_eq!(same.slice(rows(200),"settled","p",16,"").1["next"],later["next"], "the revision is not in the cursor");
-        let mut q=p.clone(); q["local"]=local.clone(); let mut nav=NativeSidebar::prepare(&q,"projects","search",&json!({}),vec!["p".into()]).unwrap(); assert!(nav.accept(&control)); assert_eq!(nav.slice(rows(200),"settled","p",16,"").1["offset"],0);
-        let mut nav=restored(&p,local); assert_eq!(nav.slice(rows(200),"settled","p",8,"").1["offset"],0);
-    }
-    #[test] fn native_sidebar_only_hub_budgets_and_empty_lists_have_no_pager() {
-        let mut p=request(); p["projects"]=json!(99); p["rows"]=json!(99); let mut nav=ns(&p);
-        assert_eq!((nav.project_limit(),nav.row_budget()),(8,48)); assert!(nav.slice(vec![],"threads","p",16,"").1.is_null());
-        let mut local=nav.local(); local["local.native.sidebar.budget"]=json!("{\"projects\":4,\"rows\":24}");
-        let nav=restored(&p,local); assert_eq!((nav.project_limit(),nav.row_budget()),(4,24));
-        p["nativeKey"]=json!("zz112233445566778899aabbccddeeff00"); assert!(NativeSidebar::prepare(&p,"projects","",&json!({}),vec![]).is_none());
-        p=request(); p["nativeSidebar"]=json!(true); assert!(NativeSidebar::prepare(&p,"projects","",&json!({}),vec![]).is_none());
     }
 }

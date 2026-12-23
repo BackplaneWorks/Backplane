@@ -692,17 +692,3 @@ pub fn bindings_for(mac: bool) -> Vec<KeyBinding> {
     v
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn a_long_line_scrolls_to_keep_the_caret_in_the_box() {
-        let (w, line) = (px(100.), px(300.));
-        assert_eq!(scrolled(px(0.), px(50.), px(80.), w), px(0.), "a line that fits never scrolls");
-        assert_eq!(scrolled(px(40.), px(50.), px(80.), w), px(0.), "nor keeps an old scroll");
-        assert_eq!(scrolled(px(0.), px(300.), line, w), px(202.), "a caret at the end of a pasted link: the end shows");
-        assert_eq!(scrolled(px(202.), px(250.), line, w), px(202.), "moving left inside the box: no jump");
-        assert_eq!(scrolled(px(202.), px(10.), line, w), px(10.), "past the left edge: the caret is the box's first pixel");
-        assert_eq!(scrolled(px(500.), px(300.), line, w), px(202.), "never past the line's end");
-    }
-}

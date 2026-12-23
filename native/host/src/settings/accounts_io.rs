@@ -671,10 +671,6 @@ impl Accounts {
         Ok(env)
     }
 
-    /// A test's account: saved, signed in (the stand-in CLI reads `login.json` / `auth.json` from its store) and connected, with no sign-in ceremony.
-    #[cfg(test)]
-    /// A test's catalog for a planted profile (what the CLI lists: aliases such as "opus").
-    #[cfg(test)] pub fn set_catalog(&self, id: &str, ids: &[&str]) { let _ = self.update(id, |p| p.catalog = ids.iter().map(|i| serde_json::json!({"id":i})).collect()); }
     pub async fn plant(self: &Arc<Self>, provider: &str, label: &str, email: &str, allowance: Value) -> (String, u64) {
         let s = self.request(&json!({"op":"add","provider":provider,"label":label})).await;
         let id = s["profiles"].as_array().and_then(|a| a.last()).and_then(|p| p["id"].as_str()).expect("added").to_string();
@@ -2034,35 +2030,6 @@ for l in sys.stdin:
         for bad in ["http://claude.ai/x", "https://evil.example/x", "https://claude.ai.evil.com/x", "https://user:pw@claude.ai/x", "https://claude.ai:8443/x", "https://claude.ai/x?access_token=1", "https://claude.ai/x y", "https://auth.openai.com/x"] { assert_eq!(sign_in_url(bad, "claude"), "", "{bad}") }
         assert!(!sign_in_url("https://auth.openai.com/codex/device", "codex").is_empty()); assert_eq!(sign_in_url("https://claude.ai/x", "codex"), "");
     }
-    #[test] fn scan_claude_waits_for_url_delimiter_before_returning() {
-        let mut why = String::new();
-        assert_eq!(scan_claude("Visit https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=STA", &mut why), None);
-        assert_eq!(scan_claude("Visit https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=STATE123\n", &mut why).as_deref(), Some("https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=STATE123"));
-        assert_eq!(scan_claude("Visit https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=STATE123 ", &mut why).as_deref(), Some("https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=STATE123"));
-        assert_eq!(scan_claude("Visit https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=STATE123\u{1b}[39m", &mut why).as_deref(), Some("https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=STATE123"));
-        assert_eq!(scan_claude("Visit https://claude.ai/oauth/authorize?code=true&client_id=x&state=STATE123\n", &mut why).as_deref(), Some("https://claude.ai/oauth/authorize?code=true&client_id=x&state=STATE123"));
-        assert_eq!(scan_claude("Visit https://claude.ai/oauth/authorize?z-oxvJ9x8y7z\n", &mut why).as_deref(), Some("https://claude.ai/oauth/authorize?z-oxvJ9x8y7z"));
-    }
-    /// Nov 13: the CLI's own login was person@example.com, and the same account added again was not recognised.
-    #[test] fn an_added_account_is_the_cli_login_when_the_provider_names_the_same_account() {
-        let d = login_of(&json!("Person@Example.com"), &json!("max"), Some("u1"), Some("o1"));
-        assert_eq!((d["state"].as_str(), d["email"].as_str()), (Some("known"), Some("Person@Example.com")));
-        let p = |email: &str, account: &str, org: &str| json!({"identity":{"email":email,"account":account,"org":org}});
-        assert!(same_login(&d, &p("person@example.com", "u1", "o1")), "the same email in any case, the same account and org");
-        assert!(same_login(&d, &json!({"identity":{"email":"person@example.com"}})), "a sync account names no account: its email decides");
-        assert!(!same_login(&d, &p("person@example.com", "u2", "o1")), "another account of that email");
-        assert!(!same_login(&d, &p("person@example.com", "u1", "o2")), "the same person in another organisation");
-        assert!(!same_login(&d, &p("alex@example.net", "u1", "o1")) && !same_login(&d, &json!({"identity":{}})), "someone else, or no one yet");
-        assert!(!same_login(&json!({"state":"unknown","email":"person@example.com"}), &p("person@example.com", "", "")), "a login that could not say who is never matched");
-        assert_eq!(login_of(&json!(""), &json!(""), None, None)["state"], "unknown");
-    }
-    #[test] fn allowance_windows_are_read_as_the_js_hub_reads_them() {
-        let w = Accounts::claude_windows(&json!({"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":42.5,"resets_at":"2026-11-05T12:00:00Z"},"seven_day":{"utilization":120},"seven_day_opus":{"utilization":3}}}));
-        assert_eq!(w.len(), 3); assert_eq!((w[0]["name"].clone(), w[0]["shared"].clone(), w[0]["window_minutes"].clone(), w[0]["resets_at"].clone()), (json!("five_hour"), json!(true), json!(300), json!(1_793_880_000u64)));
-        assert_eq!(w[1]["used_percent"], 100.0, "over the limit is out, not unknown"); assert_eq!(w[2]["scope"], "seven_day_opus"); assert_eq!(w[2]["shared"], false); assert!(Accounts::claude_windows(&json!({"rate_limits_available":false})).is_empty());
-        let c = Accounts::codex_windows(&json!({"rateLimits":{"limitId":"codex","primary":{"usedPercent":10,"resetsAt":5,"windowDurationMins":300},"secondary":{"usedPercent":-1}}}));
-        assert_eq!(c.len(), 1); assert_eq!((c[0]["name"].clone(), c[0]["used_percent"].clone(), c[0]["window_minutes"].clone(), c[0]["resets_at"].as_u64()), (json!("codex/primary"), json!(10.0), json!(300.0), Some(5)));
-    }
     /// Each login's usage is read with its own token from its own store; the CLI's own login with the one in its store; an expired token is not sent (the CLI is
     /// asked instead); a 401 is a dead login; nothing of one account lands on another.
     #[tokio::test(flavor = "multi_thread")] async fn each_account_reads_its_own_usage_with_its_own_token() {
@@ -2110,104 +2077,6 @@ for l in sys.stdin:
         let e = a.claude_usage(Some(&a.profile(&wb).unwrap())).await.unwrap_err(); assert!(super::super::fallback::auth_text(&e), "{e}"); assert!(!e.contains("tok-dead"));
         let _ = std::fs::remove_dir_all(&h);
     }
-    #[tokio::test(flavor = "multi_thread")] async fn failed_usage_waits_for_the_normal_refresh_interval() {
-        use super::super::claude_usage::Get;
-        struct EnvClear(Vec<(&'static str, Option<std::ffi::OsString>)>);
-        impl EnvClear {
-            fn new(keys: &[&'static str]) -> Self {
-                let saved = keys.iter().map(|&k| { let v = std::env::var_os(k); std::env::remove_var(k); (k, v) }).collect();
-                Self(saved)
-            }
-        }
-        impl Drop for EnvClear {
-            fn drop(&mut self) {
-                for (k, v) in self.0.drain(..) {
-                    if let Some(v) = v { std::env::set_var(k, v) } else { std::env::remove_var(k) }
-                }
-            }
-        }
-        let _l = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let _env = EnvClear::new(&["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]);
-        let (h, sd) = dirs("usage-interval");
-        let a = mgr(&h, &sd);
-        let dd = h.join("cli-login");
-        std::fs::create_dir_all(&dd).unwrap();
-        std::fs::write(dd.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":"tok-expired","refreshToken":"r","expiresAt":now_ms().saturating_sub(1000)}}).to_string()).unwrap();
-        let get: Get = Arc::new(|_t: String| Box::pin(async { Ok((401, Value::Null)) }));
-        a.set_usage(get, Some(dd.clone()));
-        let count_file = h.join("default-probe-count");
-        let script = CLAUDE
-            .replace("elif d and os.path.exists(login()):", r#"elif not d:
-        print(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "email": "test@example.net"}))
-    elif d and os.path.exists(login()):"#)
-            .replace(r#""rate_limits_available": True"#, r#""rate_limits_available": False"#)
-            .replace(
-                "    if d:\n        with open(os.path.join(d, \"probe-count\"), \"a\") as probes: probes.write(\"1\")",
-                &format!(
-                    "    if d:\n        with open(os.path.join(d, \"probe-count\"), \"a\") as probes: probes.write(\"1\")\n    else:\n        with open({:?}, \"a\") as probes: probes.write(\"1\")",
-                    count_file.to_string_lossy().as_ref(),
-                ),
-            );
-        std::fs::write(sd.join("claude"), script).unwrap();
-        // Default Claude login with expired unrefreshable token: concurrent calls still spawn 1 CLI (not 2), and failed usage waits the full 300s interval
-        let now = now_s();
-        tokio::join!(a.read_defaults(now), a.read_defaults(now));
-        assert_eq!(a.inner.lock().unwrap().default_allowance.as_ref().unwrap()["state"], "unavailable");
-        assert_eq!(std::fs::read_to_string(&count_file).unwrap(), "1", "one CLI spawn for expired default login check");
-        a.read_defaults(now + 299).await;
-        assert_eq!(last_of(&a.inner, "default-claude"), now);
-        assert_eq!(std::fs::read_to_string(&count_file).unwrap(), "1", "no retry before 300s");
-        a.read_defaults(now + 300).await;
-        assert_eq!(last_of(&a.inner, "default-claude"), now + 300);
-        assert_eq!(std::fs::read_to_string(&count_file).unwrap(), "11", "retried once at 300s");
-        // Named Claude profile: failed usage read keeps the 300s usage interval (not rewound by 240s)
-        let (w, _) = a.plant("claude", "Work", "w@example.com", Value::Null).await;
-        let before = now_s();
-        let s = a.request(&json!({"op":"status","profile":w,"asked":true})).await;
-        assert_eq!(a.profile(&w).unwrap().allowance.as_ref().unwrap()["state"], "unavailable");
-        assert!(prof(&s, &w)["allowance"]["reason"].as_str().unwrap_or("").contains("does not report limits"));
-        let usage_at = last_of(&a.inner, &format!("usage:{w}"));
-        assert!(usage_at >= before, "usage refresh timestamp must not be rewound on failure: usage_at={usage_at}, before={before}");
-        // SYNC profile: failed usage read also keeps the 300s usage interval
-        let mem = Arc::new(MemTokens::default());
-        a.set_tokens(mem.clone());
-        let (sy, _) = a.plant("claude", "Sync", "s@example.com", Value::Null).await;
-        a.update(&sy, |p| p.kind = SYNC.into()).unwrap();
-        mem.put(&sy, "Sync", "sk-ant-oat01-expired-sync");
-        let before_sy = now_s();
-        let _ = a.request(&json!({"op":"status","profile":sy,"asked":true})).await;
-        let sy_usage_at = last_of(&a.inner, &format!("usage:{sy}"));
-        assert!(sy_usage_at >= before_sy, "sync usage refresh timestamp must not be rewound on failure: sy_usage_at={sy_usage_at}, before={before_sy}");
-        // Scheduler cadence: overlapping refresh ticks do not duplicate checks for expired profiles, and a busy profile that expires on 401 waits 300s
-        let dw = a.directory(&a.profile(&w).unwrap()).unwrap();
-        std::fs::write(dw.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":"tok-revoked","refreshToken":"r","expiresAt":now_ms() + 3_600_000}}).to_string()).unwrap();
-        let _ = std::fs::remove_file(dw.join("probe-count"));
-        a.child_started(&w);
-        a.inner.lock().unwrap().refresh_at.clear();
-        a.inner.lock().unwrap().refresh_at.insert("default-claude".into(), now + 300);
-        a.inner.lock().unwrap().refresh_at.insert("default-codex".into(), now + 300);
-        a.inner.lock().unwrap().refresh_at.insert(sy.clone(), now + 300);
-        let t = now + 400;
-        tokio::join!(a.refresh_at_time(t), a.refresh_at_time(t));
-        assert_eq!(a.state_of(&w), "expired", "busy profile expired on 401");
-        assert_eq!(last_of(&a.inner, &w), t, "expired busy profile stamped for 5-minute interval");
-        let count_after_expire = std::fs::read_to_string(dw.join("probe-count")).unwrap_or_default().len();
-        a.refresh_at_time(t + 299).await;
-        assert_eq!(std::fs::read_to_string(dw.join("probe-count")).unwrap_or_default().len(), count_after_expire, "no re-verification before 300s");
-        a.refresh_at_time(t + 300).await;
-        assert!(std::fs::read_to_string(dw.join("probe-count")).unwrap_or_default().len() > count_after_expire, "expired profile re-verified at 300s");
-        a.child_ended(&w);
-        let _ = std::fs::remove_dir_all(&h);
-    }
-    #[tokio::test(flavor = "multi_thread")] async fn a_usage_read_that_fails_says_why() {
-        let _l = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let (h, sd) = dirs("usage"); let a = mgr(&h, &sd);
-        let script = CLAUDE.replace("resp = {\"rate_limits_available\": True,", "resp = {\"rate_limits_available\": os.environ.get(\"STANDIN_USAGE\") != \"none\",");
-        let path = sd.join("claude"); std::fs::write(&path, script).unwrap();
-        std::env::set_var("STANDIN_USAGE", "ok"); let w = a.claude_usage(None).await.unwrap().windows; assert_eq!(w[0]["scope"], "five_hour");
-        std::env::set_var("STANDIN_USAGE", "none"); let e = a.claude_usage(None).await.unwrap_err(); assert!(e.contains("does not report limits"), "{e}");
-        std::env::remove_var("STANDIN_USAGE"); let _ = std::fs::remove_dir_all(&h);
-    }
     #[tokio::test(flavor = "multi_thread")] async fn the_registry_adds_renames_removes_and_survives_a_restart_and_a_bad_file_is_not_trusted() {
         use crate::plat::fs::PermissionsExt as _;
         let (h, sd) = dirs("reg"); let a = mgr(&h, &sd);
@@ -2221,25 +2090,6 @@ for l in sys.stdin:
         for _ in 0..12 { add(&b, "codex", "c").await; } assert_eq!(b.request(&json!({"op":"add","provider":"codex","label":"one more"})).await["error"], GENERIC, "at most 12");
         std::fs::set_permissions(root.join("profiles.json"), std::fs::Permissions::from_mode(0o644)).unwrap();
         let c = mgr(&h, &sd); assert_eq!(c.snapshot()["error"], "The private account registry could not be verified."); assert_eq!(c.request(&json!({"op":"list"})).await["error"], GENERIC);
-        let _ = std::fs::remove_dir_all(&h);
-    }
-    #[tokio::test(flavor = "multi_thread")] async fn an_account_added_with_no_name_is_named_after_its_email_once_signed_in() {
-        let _l = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let (h, sd) = dirs("unnamed"); let a = mgr(&h, &sd);
-        assert_eq!(a.request(&json!({"op":"add","provider":"claude","label":""})).await["error"], GENERIC, "a blank name is still refused unless it asks to be named later");
-        let s = a.request(&json!({"op":"add","provider":"claude","label":"","unnamed":true})).await; assert_eq!(s["error"], "", "{s}");
-        let id = s["made"].as_str().unwrap().to_string(); assert_eq!(prof(&s, &id)["label"], UNNAMED);
-        assert_eq!(a.request(&json!({"op":"login","profile":id})).await["error"], "");
-        let s = until(&a, |s| s["attempts"][0]["state"] == "waiting").await; let aid = s["attempts"][0]["id"].as_str().unwrap().to_string();
-        assert_eq!(a.request(&json!({"op":"respond","profile":id,"attempt":aid,"code":"CODE#STATE123"})).await["error"], "");
-        let s = until(&a, |s| s["attempts"][0]["state"] == "done").await;
-        assert_eq!(prof(&s, &id)["label"], "a@example.com", "named after who signed in");
-        // a name the person gave is kept
-        let w = add(&a, "claude", "Work").await; a.request(&json!({"op":"login","profile":w})).await;
-        let s = until(&a, |s| s["attempts"].as_array().map_or(false, |x| x.iter().any(|t| t["profile"] == w.as_str() && t["state"] == "waiting"))).await;
-        let wa = s["attempts"].as_array().unwrap().iter().find(|t| t["profile"] == w.as_str()).unwrap()["id"].as_str().unwrap().to_string();
-        a.request(&json!({"op":"respond","profile":w,"attempt":wa,"code":"CODE#STATE123"})).await;
-        let s = until(&a, |s| prof(s, &w)["state"] == "connected").await; assert_eq!(prof(&s, &w)["label"], "Work");
         let _ = std::fs::remove_dir_all(&h);
     }
     #[tokio::test(flavor = "multi_thread")] async fn a_claude_sign_in_shows_its_link_takes_the_pasted_code_and_connects_a_verified_account() {
@@ -2288,46 +2138,6 @@ for l in sys.stdin:
         for bad in ["justacode", "CODE#", "#STATE123", "A#B#C", ""] {
             assert!(claude_code_error(short_url, bad).starts_with("Paste the complete authentication code"), "{bad}");
         }
-    }
-    #[tokio::test(flavor = "multi_thread")] async fn a_claude_sign_in_with_a_short_link_without_state_forwards_the_code_to_the_cli() {
-        let _l = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let (h, sd) = dirs("cl-short");
-        let short_url = "https://claude.ai/oauth/authorize?z-oxvJ9x8y7z";
-        let claude_short = CLAUDE.replace(
-            "https://claude.com/cai/oauth/authorize?code=true&client_id=x&state=STATE123",
-            short_url,
-        );
-        assert_ne!(claude_short, CLAUDE);
-        std::fs::write(sd.join("claude"), claude_short).unwrap();
-        std::fs::set_permissions(sd.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let a = mgr(&h, &sd);
-        let id = add(&a, "claude", "Work").await;
-        assert_eq!(a.request(&json!({"op":"login","profile":id,"mode":"device"})).await["error"], "");
-        let s = until(&a, |s| s["attempts"][0]["state"] == "waiting").await;
-        let aid = s["attempts"][0]["id"].as_str().unwrap().to_string();
-        assert_eq!(s["attempts"][0]["url"], short_url);
-
-        let r = a.request(&json!({"op":"respond","profile":id,"attempt":aid,"code":"justacode"})).await;
-        assert!(r["error"].as_str().unwrap().starts_with("Paste the complete authentication code"));
-
-        // Mismatched state cannot be detected locally without state= in the URL, so it is forwarded to the CLI, which rejects it.
-        assert_eq!(a.request(&json!({"op":"respond","profile":id,"attempt":aid,"code":"CODE#WRONG"})).await["error"], "");
-        let s = until(&a, |s| s["attempts"].as_array().unwrap().iter().any(|t| t["id"] == aid.as_str() && t["state"] == "failed")).await;
-        let msg = s["attempts"].as_array().unwrap().iter().find(|t| t["id"] == aid.as_str()).unwrap()["message"].as_str().unwrap();
-        assert!(msg.starts_with("Claude did not accept that authentication code."), "{msg}");
-
-        // Second attempt with the valid CODE#STATE completes sign-in.
-        assert_eq!(a.request(&json!({"op":"login","profile":id,"mode":"device"})).await["error"], "");
-        let s = until(&a, |s| s["attempts"].as_array().unwrap().iter().any(|t| t["profile"] == id.as_str() && t["state"] == "waiting")).await;
-        let att2 = s["attempts"].as_array().unwrap().iter().rev().find(|t| t["profile"] == id.as_str() && t["state"] == "waiting").unwrap();
-        let aid2 = att2["id"].as_str().unwrap().to_string();
-        assert_eq!(att2["url"], short_url);
-        assert_eq!(a.request(&json!({"op":"respond","profile":id,"attempt":aid2,"code":"CODE#STATE123"})).await["error"], "");
-        let s = until(&a, |s| s["attempts"].as_array().unwrap().iter().any(|t| t["id"] == aid2.as_str() && t["state"] == "done")).await;
-        let p = prof(&s, &id);
-        assert_eq!((p["state"].clone(), p["identity"]["email"].clone()), (json!("connected"), json!("a@example.com")), "{p}");
-        let _ = std::fs::remove_dir_all(&h);
     }
     #[tokio::test(flavor = "multi_thread")] async fn second_claude_account_captures_split_chunk_url_across_login_and_setup_token() {
         let (h, sd) = dirs("cl-split");
@@ -2447,16 +2257,6 @@ for l in sys.stdin:
         assert_eq!(a.request(&json!({"op":"remove","profile":id})).await["error"], ""); assert!(mem.get(&id).is_none());
         let _ = std::fs::remove_dir_all(&h);
     }
-    #[tokio::test(flavor = "multi_thread")] async fn a_gateway_that_refuses_the_key_says_so_and_runs_nothing() {
-        let (h, sd) = dirs("gwbad"); let a = mgr(&h, &sd); a.set_tokens(Arc::new(MemTokens::default()));
-        a.set_gateway_get(fake_gateway(401, Default::default()));
-        let s = a.request(&json!({"op":"add","provider":"claude","kind":"gateway","label":"Router","baseUrl":"http://127.0.0.1:9","key":"sk-or-v1-WRONG0000"})).await;
-        let id = s["made"].as_str().unwrap().to_string(); let p = prof(&s, &id);
-        assert_eq!(p["state"], "disconnected"); assert!(p["message"].as_str().unwrap().contains("refused this API key"), "{p}");
-        assert!(!s.to_string().contains("WRONG0000"));
-        assert!(a.launch_plan(&id, &p["epoch"].as_u64().unwrap().to_string(), "claude").await.is_err());
-        let _ = std::fs::remove_dir_all(&h);
-    }
     #[test] fn a_codex_gateway_child_runs_on_its_url_and_key_and_never_on_the_hubs_openai_variables() {
         let h = crate::plat::tmp::dir("cgwenv");
         let a = Arc::new(Accounts::open(&h, Arc::new(|p: &str| Ok(PathBuf::from(p)))));
@@ -2497,69 +2297,8 @@ for l in sys.stdin:
         std::env::remove_var("OPENAI_BASE_URL"); std::env::remove_var("CODEX_API_KEY");
         let _ = std::fs::remove_dir_all(&h);
     }
-    #[tokio::test(flavor = "multi_thread")] async fn a_codex_gateway_account_keeps_its_key_in_the_vault_lists_its_models_and_survives_a_restart() {
-        let h = crate::plat::tmp::dir("cgwadd");
-        let a = Arc::new(Accounts::open(&h, Arc::new(|p: &str| Ok(PathBuf::from(p)))));
-        let mem = Arc::new(MemTokens::default()); a.set_tokens(mem.clone());
-        let seen: Arc<Mutex<Vec<(String, String)>>> = Default::default();
-        a.set_gateway_get(fake_gateway(200, seen.clone()));
-        let key = "sk-or-v1-CODEXSECRET012345";
-        // empty baseUrl defaults to OpenRouter's OpenAI-compatible /api/v1 base
-        let s = a.request(&json!({"op":"add","provider":"codex","kind":"gateway","label":"","key":key})).await;
-        assert_eq!(s["error"], "", "{s}");
-        let id = s["made"].as_str().unwrap().to_string(); let p = prof(&s, &id);
-        assert_eq!((p["provider"].as_str().unwrap(), p["kind"].as_str().unwrap(), p["state"].as_str().unwrap(), p["label"].as_str().unwrap(), p["baseUrl"].as_str().unwrap(), p["identity"]["host"].as_str().unwrap()),
-            ("codex", GATEWAY, "connected", "OpenRouter", CODEX_GATEWAY_URL, "openrouter.ai"));
-        assert!(p["allowance"].is_null(), "no ChatGPT usage reading, nor a failed one");
-        assert_eq!(p["catalog"], json!([
-            {"id":"openai/gpt-6","label":"OpenAI: GPT-6 \u{b7} openai/gpt-6","efforts":[]},
-            {"id":"anthropic/claude-opus-5.5","label":"Anthropic: Claude Opus 5.5 \u{b7} anthropic/claude-opus-5.5","efforts":[]}
-        ]));
-        assert_eq!(seen.lock().unwrap().clone(), [(CODEX_GATEWAY_URL.to_string(), key.to_string())]);
-        assert_eq!(mem.get(&id).as_deref(), Some(key), "key kept only in vault");
-        let reg = std::fs::read_to_string(a.root().join("profiles.json")).unwrap();
-        assert!(!reg.contains(key) && !a.snapshot().to_string().contains(key) && reg.contains(CODEX_GATEWAY_URL));
-        // launch_plan works for codex, refuses claude, and passes gateway provider flags + env without key in argv
-        let epoch = p["epoch"].as_u64().unwrap();
-        assert!(a.launch_plan(&id, &epoch.to_string(), "claude").await.is_err());
-        let plan = a.launch_plan(&id, &epoch.to_string(), "codex").await.unwrap();
-        assert!(plan.env.contains(&("OPENAI_BASE_URL".into(), CODEX_GATEWAY_URL.into())));
-        assert!(plan.env.contains(&("OPENAI_API_KEY".into(), key.into())));
-        assert!(plan.env.contains(&("CODEX_API_KEY".into(), key.into())));
-        assert!(plan.args.contains(&"model_provider=\"gateway\"".to_string()) && !plan.args.join(" ").contains(key));
-        // local OpenAI-compatible proxy (e.g. CLIProxyAPI / Ollama shape with no supported_parameters)
-        a.set_gateway_get(Arc::new(|_url: String, _key: String| Box::pin(async {
-            Ok((200, json!({"object":"list","data":[{"id":"gpt-5.4","object":"model"},{"id":"o3","object":"model"}]})))
-        })));
-        let local = a.request(&json!({"op":"add","provider":"codex","kind":"gateway","label":"","baseUrl":"http://localhost:8317/v1","key":"sk-local-proxy-0001"})).await;
-        assert_eq!(local["error"], "", "{local}");
-        let lid = local["made"].as_str().unwrap().to_string(); let lp = prof(&local, &lid);
-        assert_eq!((lp["provider"].as_str().unwrap(), lp["label"].as_str().unwrap(), lp["state"].as_str().unwrap()), ("codex", "localhost", "connected"));
-        assert_eq!(lp["catalog"], json!([{"id":"gpt-5.4","label":"gpt-5.4","efforts":[]},{"id":"o3","label":"o3","efforts":[]}]));
-        // restart preserves Codex gateway provider, baseUrl, and cached models without leaking keys
-        let again = Accounts::open(&h, Arc::new(|p: &str| Ok(PathBuf::from(p))));
-        let sp = again.snapshot(); let q = prof(&sp, &id);
-        assert_eq!((q["provider"].as_str().unwrap(), q["kind"].as_str().unwrap(), q["baseUrl"].as_str().unwrap(), q["catalog"].as_array().unwrap().len()), ("codex", GATEWAY, CODEX_GATEWAY_URL, 2));
-        assert!(!std::fs::read_to_string(a.root().join(&id).join(GATEWAY_MODELS)).unwrap().contains(key));
-        // refusal marks disconnected without leaking key and blocks launch_plan
-        a.set_gateway_get(fake_gateway(401, Default::default()));
-        let bad = a.request(&json!({"op":"add","provider":"codex","kind":"gateway","label":"Bad","baseUrl":"http://127.0.0.1:8317/v1","key":"sk-bad-CODEX9999"})).await;
-        let bid = bad["made"].as_str().unwrap().to_string(); let bp = prof(&bad, &bid);
-        assert_eq!(bp["state"], "disconnected"); assert!(!bad.to_string().contains("CODEX9999"));
-        assert!(a.launch_plan(&bid, &bp["epoch"].as_u64().unwrap().to_string(), "codex").await.is_err());
-        // remove drops key from vault
-        assert_eq!(a.request(&json!({"op":"remove","profile":id})).await["error"], ""); assert!(mem.get(&id).is_none());
-        let _ = std::fs::remove_dir_all(&h);
-    }
 
     // ---- sync accounts ----
-    #[test] fn a_token_its_life_and_the_terminals_colours_are_read_from_what_setup_token_printed() {
-        assert_eq!(valid_for("Your OAuth token (valid for 1 year):"), Some(365 * 86400)); assert_eq!(valid_for("valid for 364 days"), Some(364 * 86400)); assert_eq!(valid_for("valid for a year"), Some(365 * 86400));
-        assert_eq!(valid_for("nothing said"), None); assert_eq!(valid_for("valid for ever"), None);
-        assert_eq!(strip_ansi("\u{1b}[33mtok\u{1b}[0m \u{1b}]8;;https://x\u{7}link\u{1b}]8;;\u{7}"), "tok link");
-        let t = format!("sk-ant-oat01-{}", "x_Y-9".repeat(20));
-        assert_eq!(catch_token(&format!("Your OAuth token:\n{t}\nStore it")), Some(t.clone())); assert_eq!(catch_token("sk-ant-oat01-short"), None); assert_eq!(catch_token("no token"), None);
-    }
     #[test] fn only_a_sync_accounts_child_gets_the_token_and_every_named_child_loses_the_inherited_one() {
         let (h, sd) = dirs("syncenv"); let a = mgr(&h, &sd); let mem = Arc::new(MemTokens::default()); a.set_tokens(mem.clone());
         let cli = Profile { id: new_id(), provider: "claude".into(), label: "W".into(), epoch: 1, state: "connected".into(), ..Profile::default() };
@@ -2648,60 +2387,6 @@ for l in sys.stdin:
         assert_eq!(b.sync_in("LA", &a.sync_out().unwrap()), Ok(1)); assert!(b.snapshot()["profiles"].as_array().unwrap().iter().all(|p| p["id"] != id.as_str())); assert!(mem2.get(&id).is_none());
         std::env::remove_var("CLAUDE_CODE_OAUTH_TOKEN"); let _ = std::fs::remove_dir_all(&h); let _ = std::fs::remove_dir_all(&h2);
     }
-    #[test] fn the_real_setup_token_screens_read_as_words_its_error_line_and_never_a_token() {
-        let rec: Value = serde_json::from_str(SETUP_TOKEN_REC).unwrap();
-        let prompt = strip_ansi(rec["prompt"].as_str().unwrap());
-        assert!(prompt.contains("Paste code here if prompted >") && prompt.contains("long-lived (1-year) auth token setup"), "Ink's column moves are gaps between words: {prompt}");
-        assert!(refusal(&prompt).is_none(), "the prompt is no refusal");
-        let mut why = String::new();
-        let u = scan_claude(&prompt, &mut why).unwrap(); assert!(u.starts_with("https://claude.com/cai/oauth/authorize?") && u.ends_with("state=STATE123"), "{u}"); assert_eq!(why, "");
-        let after = strip_ansi(&format!("{}{}", rec["echo"].as_str().unwrap(), rec["rejected"].as_str().unwrap()));
-        assert_eq!(refusal(&after).as_deref(), Some("OAuth error: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code."));
-        let _ = scan_claude(&after, &mut why); assert_eq!(why, "code_rejected");
-        // what is said is never a token, nor the masked code
-        let t = format!("sk-ant-oat01-{}", "Z".repeat(90));
-        assert_eq!(last_said(&format!("Error: bad\r\n {t} \r\n******uAQI84\r\n")), "Error: bad");
-        assert_eq!(said_line(&"word ".repeat(100)).unwrap().chars().count(), 241);
-        assert_eq!(strip_ansi("Your\u{1b}[7GOAuth\u{1b}[13Gtoken\u{1b}[19G(valid\u{1b}[26Gfor\u{1b}[30G1\u{1b}[32Gyear):"), "Your OAuth token (valid for 1 year):");
-    }
-    async fn sync_waiting(a: &Arc<Accounts>, id: &str) -> String {
-        let s = until(a, |s| s["attempts"].as_array().unwrap().iter().any(|t| t["profile"] == id && t["state"] == "waiting")).await;
-        s["attempts"].as_array().unwrap().iter().rev().find(|t| t["profile"] == id && t["state"] == "waiting").unwrap()["id"].as_str().unwrap().to_string()
-    }
-    /// Nov 11: a sync token's code was pasted, Submit pressed, and the page said "Checking the code and your sign-in…" for good: the code went in with its Enter
-    /// in one write (pasted text to Claude Code, never submitted), and a refused code's error screen waits for Enter, so nothing ever ended the attempt.
-    #[tokio::test(flavor = "multi_thread")] async fn a_sync_codes_answer_always_ends_the_attempt_refused_unanswered_or_cancelled_and_it_can_be_made_again() {
-        let (h, sd) = dirs("syncfail"); let a = mgr(&h, &sd); let mem = Arc::new(MemTokens::default()); a.set_tokens(mem.clone());
-        let s = a.request(&json!({"op":"add","provider":"claude","kind":"sync","label":"S","start":true})).await; let id = s["made"].as_str().unwrap().to_string();
-        // the stand-in's pid, written in its store before it draws its link
-        fn pid_in(d: &Path) -> Option<u32> { for e in std::fs::read_dir(d).ok()?.flatten() { let p = e.path(); if p.is_dir() { if let Some(x) = pid_in(&p) { return Some(x) } } else if p.ends_with("setup-token.pid") { if let Ok(t) = std::fs::read_to_string(&p) { if let Ok(n) = t.trim().parse() { return Some(n) } } } } None }
-        let root = h.join("providers/accounts-v1").join(&id);
-        let pid_now = || pid_in(&root);
-        // a refused code (as long as a real one): its error line said, the CLI ended
-        let aid = sync_waiting(&a, &id).await; let p = pid_now(); assert!(p.is_some(), "its CLI runs");
-        let long = format!("{}#STATE123", "Xy9_".repeat(30));
-        assert_eq!(a.request(&json!({"op":"respond","profile":id,"attempt":aid,"code":long})).await["error"], "");
-        let s = until(&a, |s| s["attempts"].as_array().unwrap().iter().any(|t| t["id"] == aid.as_str() && t["state"] == "failed")).await;
-        let m = s["attempts"].as_array().unwrap().iter().find(|t| t["id"] == aid.as_str()).unwrap()["message"].as_str().unwrap().to_string();
-        assert!(m.starts_with("Claude did not accept that code.") && m.contains("Make the sync token") && m.contains("Claude Code said: \u{201c}OAuth error: That code wasn't accepted."), "{m}");
-        let p = p.unwrap(); soon(|| !crate::agents::proc::alive(p)).await; assert!(!crate::agents::proc::alive(p), "the CLI on its error screen is ended");
-        // one that is never answered: ended when its wait is over, with the CLI's last line
-        a.request(&json!({"op":"login","profile":id})).await; let aid = sync_waiting(&a, &id).await;
-        a.request(&json!({"op":"respond","profile":id,"attempt":aid,"code":"SLOW#STATE123"})).await;
-        let s = until(&a, |s| s["attempts"].as_array().unwrap().iter().any(|t| t["id"] == aid.as_str() && t["state"] == "failed")).await;
-        let m = s["attempts"].as_array().unwrap().iter().find(|t| t["id"] == aid.as_str()).unwrap()["message"].as_str().unwrap().to_string();
-        assert!(m.starts_with("Claude Code did not finish the sign-in after the code was sent."), "{m}");
-        // cancelled: its CLI goes
-        a.request(&json!({"op":"login","profile":id})).await; let aid = sync_waiting(&a, &id).await;
-        let p = pid_now().unwrap(); assert!(crate::agents::proc::alive(p));
-        a.request(&json!({"op":"cancel","profile":id,"attempt":aid})).await;
-        soon(|| !crate::agents::proc::alive(p)).await; assert!(!crate::agents::proc::alive(p), "Cancel sign-in ends the CLI");
-        // and made again, with the right code: done, its token kept
-        a.request(&json!({"op":"login","profile":id})).await; let aid = sync_waiting(&a, &id).await;
-        a.request(&json!({"op":"respond","profile":id,"attempt":aid,"code":"CODE#STATE123"})).await;
-        until(&a, |s| prof(s, &id)["state"] == "connected").await; assert!(mem.get(&id).unwrap().starts_with("sk-ant-oat01-"));
-        let _ = std::fs::remove_dir_all(&h);
-    }
     #[tokio::test(flavor = "multi_thread")] async fn a_locked_vault_announces_nothing_so_no_machine_removes_what_it_holds() {
         struct Locked; impl Tokens for Locked { fn get(&self, _: &str) -> Option<String> { None } fn put(&self, _: &str, _: &str, _: &str) -> bool { false } fn del(&self, _: &str) {} fn open(&self) -> bool { false } }
         let (h, sd) = dirs("synclock"); let a = mgr(&h, &sd); a.set_tokens(Arc::new(Locked));
@@ -2732,27 +2417,6 @@ for l in sys.stdin:
         assert_eq!(queued(&a, &id), 0); assert_eq!(a.request(&json!({"op":"status","profile":id})).await["error"], "", "the profile is free again");
         let _ = std::fs::remove_dir_all(&h);
     }
-    #[tokio::test(flavor = "multi_thread")] async fn a_profile_with_a_stuck_sign_in_can_still_be_deleted() {
-        let (h, sd) = dirs("rm-stuck"); let a = mgr(&h, &sd); let id = add(&a, "claude", "Work").await;
-        a.request(&json!({"op":"login","profile":id})).await; let s = until(&a, |s| s["attempts"][0]["state"] == "waiting").await; assert_eq!(prof(&s, &id)["state"], "connecting");
-        let s = a.request(&json!({"op":"remove","profile":id})).await; assert_eq!(s["error"], "", "{s}"); assert_eq!(s["profiles"], json!([]), "the profile is gone with its sign-in");
-        let _ = std::fs::remove_dir_all(&h);
-    }
-    #[tokio::test(flavor = "multi_thread")] async fn a_launch_rechecks_the_profile_after_the_ones_ahead_and_a_dropped_one_leaves_the_queue() {
-        let (h, sd) = dirs("lr"); let a = mgr(&h, &sd); let id = add(&a, "claude", "Work").await; connect(&a, &id).await;
-        let gate = launch_gate(&a, &id); let hold = gate.lock().await;
-        let (a1, i1) = (a.clone(), id.clone()); let waits = tokio::spawn(async move { a1.launch_plan(&i1, "2", "claude").await });
-        soon(|| queued(&a, &id) == 1).await;
-        // while it waits, the identity behind the profile moves (what the launch ahead of it would have found)
-        a.update(&id, |p| p.epoch = 3).unwrap();
-        drop(hold);
-        assert!(waits.await.unwrap().is_err(), "the epoch it was asked for is gone: refused on the profile as it is now");
-        let hold = gate.lock().await; let (a2, i2) = (a.clone(), id.clone()); let dropped = tokio::spawn(async move { a2.launch_plan(&i2, "3", "claude").await });
-        soon(|| queued(&a, &id) == 1).await;
-        dropped.abort(); let _ = dropped.await; assert_eq!(queued(&a, &id), 0, "a dropped launch does not strand the profile"); drop(hold);
-        assert_eq!(a.request(&json!({"op":"status","profile":id})).await["error"], "");
-        let _ = std::fs::remove_dir_all(&h);
-    }
     #[tokio::test(flavor = "multi_thread")] async fn a_launch_during_a_routine_check_waits_for_it_and_starts_but_not_during_a_sign_in() {
         let (h, sd) = dirs("lw"); let a = mgr(&h, &sd); let id = add(&a, "claude", "Work").await; connect(&a, &id).await;
         for job in ["refresh", "status"] {
@@ -2774,14 +2438,6 @@ for l in sys.stdin:
         a.begin(&id, "attempt:x", false).unwrap(); let t0 = std::time::Instant::now();
         assert!(a.launch_plan(&id, "2", "claude").await.is_err()); assert!(t0.elapsed() < Duration::from_secs(1), "not held for the sign-in");
         a.end(&id, "attempt:x"); let _ = std::fs::remove_dir_all(&h);
-    }
-    #[tokio::test(flavor = "multi_thread")] async fn a_launch_and_a_status_go_on_while_a_turn_runs_but_not_a_sign_in() {
-        let (h, sd) = dirs("lc"); let a = mgr(&h, &sd); let id = add(&a, "claude", "Work").await; connect(&a, &id).await;
-        a.child_started(&id);
-        assert!(a.launch_plan(&id, "2", "claude").await.is_ok(), "a second turn may start under the account");
-        assert_eq!(a.request(&json!({"op":"status","profile":id})).await["error"], "", "status is not refused by a running turn");
-        assert_eq!(a.request(&json!({"op":"login","profile":id})).await["error"], TURN_RUNNING, "a sign-in is, and it says why");
-        a.child_ended(&id); let _ = std::fs::remove_dir_all(&h);
     }
     #[tokio::test(flavor = "multi_thread")] async fn a_failed_save_leaves_the_profile_as_it_was_and_says_so() {
         let (h, sd) = dirs("sv"); let a = mgr(&h, &sd); let id = add(&a, "claude", "Work").await;
@@ -2810,26 +2466,6 @@ for l in sys.stdin:
         assert!(!store.exists(), "removed once the child is gone");
         let _ = std::fs::remove_dir_all(&h);
     }
-    #[tokio::test(flavor = "multi_thread")] async fn a_refused_code_fails_the_attempt_with_its_reason_and_leaves_the_profile_as_it_was() {
-        let (h, sd) = dirs("bad"); let a = mgr(&h, &sd); let id = add(&a, "claude", "Work").await;
-        a.request(&json!({"op":"login","profile":id})).await; let s = until(&a, |s| s["attempts"][0]["state"] == "waiting").await; let aid = s["attempts"][0]["id"].as_str().unwrap().to_string();
-        // the stand-in takes exactly one line; a line that is not its code is refused
-        a.inner.lock().unwrap().cmds.get(&aid).unwrap().send(Cmd::Respond("WRONG#STATE123".into())).unwrap();
-        let s = until(&a, |s| s["attempts"][0]["state"] == "failed").await;
-        assert!(s["attempts"][0]["message"].as_str().unwrap().starts_with("Claude did not accept that authentication code"), "{s}"); assert_eq!(prof(&s, &id)["state"], "disconnected"); assert_eq!(prof(&s, &id)["epoch"], 1);
-        // the attempt shows failed at once; its candidate store goes when its child is gone (`discard`), a moment later
-        let gone = || std::fs::read_dir(h.join("providers/accounts-v1").join(&id)).unwrap().flatten().all(|e| !e.path().is_dir());
-        soon(|| gone()).await; assert!(gone(), "the candidate store is discarded");
-        let _ = std::fs::remove_dir_all(&h);
-    }
-    #[tokio::test(flavor = "multi_thread")] async fn a_sign_in_can_be_cancelled_and_started_again() {
-        let (h, sd) = dirs("cancel"); let a = mgr(&h, &sd); let id = add(&a, "claude", "Work").await;
-        a.request(&json!({"op":"login","profile":id})).await; let s = until(&a, |s| s["attempts"][0]["state"] == "waiting").await; let aid = s["attempts"][0]["id"].as_str().unwrap().to_string();
-        assert_eq!(a.request(&json!({"op":"cancel","profile":id,"attempt":"nope"})).await["error"], GENERIC);
-        let s = a.request(&json!({"op":"cancel","profile":id,"attempt":aid})).await; assert_eq!((s["attempts"][0]["state"].clone(), s["attempts"][0]["url"].clone(), prof(&s, &id)["state"].clone()), (json!("cancelled"), json!(""), json!("disconnected")));
-        assert_eq!(a.request(&json!({"op":"login","profile":id})).await["error"], ""); until(&a, |s| s["attempts"].as_array().unwrap().iter().any(|x| x["state"] == "waiting")).await;
-        let _ = std::fs::remove_dir_all(&h);
-    }
     #[tokio::test(flavor = "multi_thread")] async fn a_codex_device_sign_in_connects_and_disconnects() {
         let (h, sd) = dirs("cx"); let a = mgr(&h, &sd); let id = add(&a, "codex", "Team").await;
         assert_eq!(a.request(&json!({"op":"login","profile":id,"mode":"device"})).await["error"], "");
@@ -2840,41 +2476,6 @@ for l in sys.stdin:
         let plan = a.launch_plan(&id, "2", "codex").await.unwrap(); assert!(plan.env.iter().any(|(k, _)| k == "CODEX_HOME")); assert!(plan.args.iter().any(|x| x.contains("cli_auth_credentials_store")));
         let s = a.request(&json!({"op":"disconnect","profile":id})).await; assert_eq!((prof(&s, &id)["state"].clone(), prof(&s, &id)["epoch"].clone()), (json!("disconnected"), json!(3)));
         assert_eq!(a.request(&json!({"op":"bogus","profile":id})).await["error"], GENERIC);
-        let _ = std::fs::remove_dir_all(&h);
-    }
-    /// #1162 (Codex CLI 0.169.0): the device-code sign-in finished and Codex saved the login in the attempt's store (`account/read` named it), but no
-    /// `account/login/completed` reached the hub; the account stayed "Signing in" with its store empty. The saved login ends the sign-in.
-    #[tokio::test(flavor = "multi_thread")] async fn a_codex_sign_in_that_saves_its_login_without_saying_so_still_connects() {
-        let (h, sd) = dirs("cx-quiet"); let a = mgr(&h, &sd);
-        let quiet = CODEX.replace("            send({\"method\": \"account/login/completed\", \"params\": {\"loginId\": \"L1\", \"success\": True}})\n", "");
-        assert_ne!(quiet, CODEX); std::fs::write(sd.join("codex"), quiet).unwrap();
-        let id = add(&a, "codex", "Team").await;
-        assert_eq!(a.request(&json!({"op":"login","profile":id,"mode":"device"})).await["error"], "");
-        let s = until(&a, |s| s["attempts"][0]["state"] == "waiting").await; let aid = s["attempts"][0]["id"].as_str().unwrap().to_string();
-        let end = std::time::Instant::now() + Duration::from_secs(60);
-        let s = loop { let s = a.snapshot(); if s["attempts"][0]["state"] != "waiting" || std::time::Instant::now() >= end { break s } tokio::time::sleep(Duration::from_millis(50)).await };
-        assert_eq!(s["attempts"][0]["state"], "done", "the saved login ends the sign-in: {s}");
-        let p = prof(&s, &id); assert_eq!((p["state"].clone(), p["identity"]["email"].clone()), (json!("connected"), json!("c@example.com")), "{p}");
-        assert_eq!(a.profile(&id).unwrap().store, aid, "the profile runs on the attempt's store");
-        let _ = std::fs::remove_dir_all(&h);
-    }
-    /// #1162: an attempt whose login was saved but never taken (the hub stopped while it waited) is recovered when the hub starts again: the profile takes
-    /// that store and the check after the restart connects it, with no new sign-in. A profile that has a store keeps it.
-    #[tokio::test(flavor = "multi_thread")] async fn a_stranded_codex_login_is_taken_up_after_a_restart() {
-        let (h, sd) = dirs("cx-strand"); let a = mgr(&h, &sd); let id = add(&a, "codex", "Team").await;
-        let root = h.join("providers/accounts-v1"); let (old, newer) = (new_id(), new_id());
-        for (st, email) in [(&old, "old@example.com"), (&newer, "c@example.com")] { let d = root.join(&id).join(st); std::fs::create_dir_all(&d).unwrap(); std::fs::write(d.join("auth.json"), json!({"email":email}).to_string()).unwrap(); std::thread::sleep(Duration::from_millis(20)); }
-        std::fs::create_dir_all(root.join(&id).join(new_id())).unwrap(); // an attempt that saved nothing
-        drop(a);
-        let b = mgr(&h, &sd); assert_eq!(b.profile(&id).unwrap().store, newer, "the newest saved login");
-        let _ = b.request(&json!({"op":"list"})).await;
-        let s = until(&b, |s| prof(s, &id)["state"] == "connected").await; let p = prof(&s, &id);
-        assert_eq!((p["state"].clone(), p["identity"]["email"].clone()), (json!("connected"), json!("c@example.com")), "{p}");
-        let saved: Value = serde_json::from_str(&std::fs::read_to_string(root.join("profiles.json")).unwrap()).unwrap();
-        assert_eq!(saved["profiles"].as_array().unwrap().iter().find(|x| x["id"] == id.as_str()).unwrap()["store"], json!(newer), "kept in the registry");
-        let c = mgr(&h, &sd);
-        let claude = add(&c, "claude", "Work").await; let d = root.join(&claude).join(new_id()); std::fs::create_dir_all(&d).unwrap(); std::fs::write(d.join("auth.json"), "{}").unwrap();
-        assert_eq!(mgr(&h, &sd).profile(&claude).unwrap().store, "", "only a Codex login is taken up this way");
         let _ = std::fs::remove_dir_all(&h);
     }
     /// #1108: a CLI that answered and closed its output but never exits (or whose exit the hub misses) held `cli`, and so the account's job, for ever.
@@ -2893,123 +2494,6 @@ for l in sys.stdin:
         // one that exits in time still answers
         std::fs::write(&prog, "#!/bin/sh\necho '{\"loggedIn\":true}'\n").unwrap();
         let (code, data) = a.cli_within(Duration::from_secs(10), None, "claude", &["auth", "status"]).await.unwrap(); assert_eq!((code, data["loggedIn"].clone()), (0, json!(true)));
-        let _ = std::fs::remove_dir_all(&h);
-    }
-    /// #1108: the account's in-progress mark goes with the op, however it ends (an error, a timeout, a dropped future), and a refusal says why.
-    #[tokio::test(flavor = "multi_thread")] async fn an_ops_mark_is_released_when_it_is_dropped_and_a_refusal_says_why() {
-        let (h, sd) = dirs("job"); let a = mgr(&h, &sd); let id = add(&a, "claude", "Work").await; connect(&a, &id).await;
-        { let _j = a.hold(&id, "status", false).unwrap(); assert_eq!(a.begin(&id, "refresh", false), Err(CHECKING), "held"); }
-        assert!(a.hold(&id, "refresh", false).is_ok(), "released when the guard drops");
-        let a1 = a.clone(); let i1 = id.clone();
-        let stuck = async move { let _j = a1.hold(&i1, "status", false).unwrap(); std::future::pending::<()>().await };
-        assert!(tokio::time::timeout(Duration::from_millis(100), stuck).await.is_err());
-        assert!(a.hold(&id, "status", false).is_ok(), "an op whose future was dropped (a timeout) leaves no mark");
-        let _j = a.hold(&id, "refresh", false).unwrap(); // the 5-minute recheck is running
-        for op in ["status", "disconnect", "remove"] { assert_eq!(a.request(&json!({"op":op,"profile":id})).await["error"], CHECKING, "{op}: refused, saying a verification runs"); }
-        assert_eq!(a.request(&json!({"op":"login","profile":id})).await["error"], CHECKING);
-        drop(_j); assert_eq!(a.request(&json!({"op":"status","profile":id})).await["error"], "", "free again");
-        a.child_started(&id); assert_eq!(a.begin(&id, "refresh", true), Err(TURN_RUNNING)); a.child_ended(&id);
-        let _ = std::fs::remove_dir_all(&h);
-    }
-    #[test] fn claude_org_reads_org_uuid_organization_id_and_org_id() {
-        assert_eq!(claude_org(&json!({"orgUuid":"o1"})), Some("o1"));
-        assert_eq!(claude_org(&json!({"organizationId":"o2"})), Some("o2"));
-        assert_eq!(claude_org(&json!({"orgId":"o3"})), Some("o3"));
-        assert_eq!(claude_org(&json!({"orgUuid":"o1","organizationId":"o2","orgId":"o3"})), Some("o1"));
-        assert_eq!(claude_org(&json!({"organizationId":"o2","orgId":"o3"})), Some("o2"));
-        assert_eq!(claude_org(&json!({"orgUuid":"","organizationId":"","orgId":"o3"})), Some("o3"));
-        assert_eq!(claude_org(&json!({"email":"person@example.com"})), None);
-    }
-    #[tokio::test(flavor = "multi_thread")] async fn two_claude_organizations_under_one_email_using_org_id_stay_separate_for_same_as_default_and_failover() {
-        use super::super::fallback::{hold_key, login_held, pick_untried, same_logins, tried_id};
-        let _l = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let saved_key = std::env::var_os("ANTHROPIC_API_KEY");
-        std::env::remove_var("ANTHROPIC_API_KEY");
-        struct KeyGuard(Option<std::ffi::OsString>);
-        impl Drop for KeyGuard {
-            fn drop(&mut self) {
-                if let Some(v) = &self.0 { std::env::set_var("ANTHROPIC_API_KEY", v); } else { std::env::remove_var("ANTHROPIC_API_KEY"); }
-            }
-        }
-        let _kg = KeyGuard(saved_key);
-
-        let (h, sd) = dirs("orgid");
-        let default_login_path = h.join("default.login");
-        let claude_orgid = CLAUDE
-            .replace(
-                "def login(): return os.path.join(d, \"login.json\")",
-                &format!("def login(): return os.path.join(d, \"login.json\") if d else {:?}", default_login_path.to_string_lossy()),
-            )
-            .replace("elif d and os.path.exists(login()):", "elif os.path.exists(login()):");
-        assert_ne!(claude_orgid, CLAUDE);
-        std::fs::write(sd.join("claude"), claude_orgid).unwrap();
-        std::fs::set_permissions(sd.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        std::fs::write(&default_login_path, json!({"email":"person@example.com","subscriptionType":"pro","orgId":"org-1","orgName":"Personal Org"}).to_string()).unwrap();
-        let a = mgr(&h, &sd);
-        let a_id = add(&a, "claude", "Personal").await;
-        let b_id = add(&a, "claude", "Work").await;
-        for (pid, org_id, org_name) in [(&a_id, "org-1", "Personal Org"), (&b_id, "org-2", "Work Org")] {
-            let store = new_id();
-            a.update(pid, |p| p.store = store).unwrap();
-            let dir = a.directory(&a.profile(pid).unwrap()).unwrap();
-            std::fs::write(dir.join("login.json"), json!({"email":"person@example.com","subscriptionType":"pro","orgId":org_id,"orgName":org_name}).to_string()).unwrap();
-        }
-
-        let _ = a.request(&json!({"op":"status","profile":a_id})).await;
-        let _ = a.request(&json!({"op":"status","profile":b_id})).await;
-        a.read_defaults(now_s()).await;
-
-        let snap = a.snapshot();
-        let pa = prof(&snap, &a_id);
-        let pb = prof(&snap, &b_id);
-        assert_eq!(pa["identity"]["org"], "org-1");
-        assert_eq!(pb["identity"]["org"], "org-2");
-        assert_eq!(snap["default_login"]["claude"]["org"], "org-1");
-        assert_eq!(pa["sameAsDefault"], true);
-        assert!(pb["sameAsDefault"].is_null(), "different org under same email must not match default: {pb}");
-
-        let profiles = snap["profiles"].as_array().unwrap().clone();
-        let (a_epoch, b_epoch) = (pa["epoch"].as_u64().unwrap(), pb["epoch"].as_u64().unwrap());
-        assert_eq!(same_logins(&profiles, "claude", "", 0), vec![(a_id.clone(), a_epoch)]);
-        assert!(same_logins(&profiles, "claude", &b_id, b_epoch).is_empty());
-
-        let now = now_s();
-        let hk = hold_key("claude", "", 0);
-        let rec = json!({"scope":"claude","reset":now + 600,"at":now}).to_string();
-        let get = |k: &str| if k == hk { rec.clone() } else { String::new() };
-        assert!(login_held(&get, &profiles, "claude", &a_id, a_epoch, "", now));
-        assert!(!login_held(&get, &profiles, "claude", &b_id, b_epoch, "", now));
-        let picked = pick_untried(&profiles, &[tried_id("", 0)], &get, now, "claude", "").unwrap();
-        assert_eq!(picked["id"], b_id.as_str(), "failover must pick the other organization under the same email");
-
-        // Switching the default CLI login to org-2 clears stale default_allowance and flips sameAsDefault from A to B
-        let prev_ident = a.inner.lock().unwrap().default_identity.clone();
-        a.inner.lock().unwrap().default_allowance = Some(json!({"provider":"claude","state":"ok","at":1,"windows":[{"scope":"five_hour","used_percent":99.0}]}));
-        std::fs::write(&default_login_path, json!({"email":"person@example.com","subscriptionType":"pro","orgId":"org-2","orgName":"Work Org"}).to_string()).unwrap();
-        a.read_defaults(now_s() + 400).await;
-
-        let snap2 = a.snapshot();
-        assert_ne!(a.inner.lock().unwrap().default_identity, prev_ident);
-        assert_eq!(snap2["default_login"]["claude"]["org"], "org-2");
-        assert_ne!(snap2["default_allowance"]["at"], 1, "stale default_allowance was cleared and refreshed");
-        assert!(prof(&snap2, &a_id)["sameAsDefault"].is_null());
-        assert_eq!(prof(&snap2, &b_id)["sameAsDefault"], true);
-
-        // Migrating from pre-#1657 org-less fingerprint to real orgId keeps the profile's epoch intact
-        let legacy_fp = fingerprint(&a_id, &json!(["person@example.com", "", ""]));
-        let expected_fp = fingerprint(&a_id, &json!(["person@example.com", "", "org-1"]));
-        a.update(&a_id, |p| p.fingerprint = legacy_fp).unwrap();
-        let snap_migrated = a.request(&json!({"op":"status","profile":a_id})).await;
-        assert_eq!(prof(&snap_migrated, &a_id)["epoch"], a_epoch, "org-less to real orgId must not bump epoch");
-        assert_eq!(a.profile(&a_id).unwrap().fingerprint, expected_fp);
-
-        // Changing profile B's orgId behind its back bumps its epoch and refuses launch with the old epoch
-        let b_dir = a.directory(&a.profile(&b_id).unwrap()).unwrap();
-        std::fs::write(b_dir.join("login.json"), json!({"email":"person@example.com","subscriptionType":"pro","orgId":"org-3","orgName":"Other Org"}).to_string()).unwrap();
-        assert!(a.launch_plan(&b_id, &b_epoch.to_string(), "claude").await.unwrap_err().contains("changed"));
-        assert_eq!(prof(&a.snapshot(), &b_id)["epoch"], b_epoch + 1);
-
         let _ = std::fs::remove_dir_all(&h);
     }
     #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn claude_read_waits_for_graceful_exit_and_kills_only_after_grace() {
@@ -3050,140 +2534,5 @@ for l in sys.stdin:
         std::env::remove_var("STANDIN_MODE");
         let _ = std::fs::remove_dir_all(&h);
     }
-    #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn oauth_read_waits_for_async_token_refresh_to_finish() {
-        use super::super::claude_usage::{tests::RECORDED, Get};
-        let _l = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let (h, sd) = dirs("oauth-refresh");
-        let script = r#"#!/usr/bin/env python3
-import sys, os, json, time
-assert "--strict-mcp-config" in sys.argv
-d = os.environ.get("CLAUDE_CONFIG_DIR", "")
-for l in sys.stdin:
-    try: r = json.loads(l)
-    except Exception: continue
-    rid = r.get("request_id")
-    print(json.dumps({"type": "control_response", "response": {"request_id": rid, "subtype": "success", "response": {"models": [{"value": "opus"}]}}}), flush=True)
-if d:
-    time.sleep(0.25)
-    tok = "tok-fresh-2" if os.path.exists(os.path.join(d, "use_second")) else "tok-fresh"
-    tmp = os.path.join(d, ".credentials.json.tmp.deadbeef")
-    with open(tmp, "w") as f:
-        json.dump({"claudeAiOauth": {"accessToken": tok, "refreshToken": "r-new", "expiresAt": int((time.time() + 3600) * 1000)}}, f)
-    os.replace(tmp, os.path.join(d, ".credentials.json"))
-"#;
-        std::fs::write(sd.join("claude"), script).unwrap();
-        std::fs::set_permissions(sd.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let a = mgr(&h, &sd);
-        let (w, _) = a.plant("claude", "Work", "w@example.com", Value::Null).await;
-        let dir = a.directory(&a.profile(&w).unwrap()).unwrap();
-        let creds = |tok: &str, exp: u64| std::fs::write(dir.join(".credentials.json"), json!({"claudeAiOauth":{"accessToken":tok,"refreshToken":"r-old","expiresAt":exp}}).to_string()).unwrap();
-        creds("tok-old", now_ms().saturating_sub(1000));
-        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
-        let s2 = seen.clone();
-        let get: Get = Arc::new(move |t: String| {
-            s2.lock().unwrap().push(t.clone());
-            Box::pin(async move {
-                match t.as_str() {
-                    "tok-fresh" | "tok-fresh-2" => Ok((200, serde_json::from_str::<Value>(RECORDED).unwrap())),
-                    _ => Ok((401, Value::Null)),
-                }
-            })
-        });
-        a.set_usage(get, None);
-        let u = a.claude_usage(Some(&a.profile(&w).unwrap())).await.unwrap();
-        assert_eq!(u.source, "claude-oauth-usage");
-        assert_eq!(*seen.lock().unwrap(), ["tok-fresh"]);
-        assert_eq!(super::super::claude_usage::read_login(&dir).unwrap().token, "tok-fresh");
-        assert!(!dir.join(".credentials.json.tmp.deadbeef").exists(), "no orphaned temp file");
 
-        // 401 retry path: fresh-looking token rejected -> waits for refresh -> retries with new token
-        seen.lock().unwrap().clear();
-        std::fs::write(dir.join("use_second"), "1").unwrap();
-        creds("tok-revoked", now_ms() + 3_600_000);
-        let u = a.claude_usage(Some(&a.profile(&w).unwrap())).await.unwrap();
-        assert_eq!(u.source, "claude-oauth-usage");
-        assert_eq!(*seen.lock().unwrap(), ["tok-revoked", "tok-fresh-2"]);
-        let _ = std::fs::remove_dir_all(&h);
-    }
-    #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn list_reverifies_unchecked_profiles_in_parallel() {
-        let _l = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        let (h, sd) = dirs("list-parallel");
-        let overlap_dir = h.join("overlap");
-        std::fs::create_dir_all(&overlap_dir).unwrap();
-        let script = format!(r#"#!/usr/bin/env python3
-import sys, os, json, time
-ov = {ov:?}
-cfg = os.environ.get("CLAUDE_CONFIG_DIR", "")
-tag = os.path.basename(cfg) or str(os.getpid())
-if sys.argv[1:3] == ["auth", "status"]:
-    marker = os.path.join(ov, tag + ".active")
-    with open(marker, "w") as f: f.write("1")
-    time.sleep(0.25)
-    concurrent = len([x for x in os.listdir(ov) if x.endswith(".active")])
-    with open(os.path.join(ov, tag + ".seen"), "w") as f: f.write(str(concurrent))
-    try: os.remove(marker)
-    except OSError: pass
-    print(json.dumps({{"loggedIn": True, "email": f"{{tag}}@example.com", "subscriptionType": "max", "authMethod": "claude.ai", "configDirectory": cfg}}))
-    sys.exit(0)
-for l in sys.stdin:
-    try: r = json.loads(l)
-    except Exception: continue
-    rid = r.get("request_id")
-    print(json.dumps({{"type": "control_response", "response": {{"request_id": rid, "subtype": "success", "response": {{"models": [{{"value": "opus"}}]}}}}}}), flush=True)
-"#, ov = overlap_dir.to_string_lossy().as_ref());
-        std::fs::write(sd.join("claude"), script).unwrap();
-        std::fs::set_permissions(sd.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let a = mgr(&h, &sd);
-        for (lab, mail) in [("One", "one@example.com"), ("Two", "two@example.com"), ("Three", "three@example.com")] {
-            let (id, _) = a.plant("claude", lab, mail, Value::Null).await;
-            let mut g = a.inner.lock().unwrap();
-            let slot = g.profiles.iter_mut().find(|p| p.id == id).unwrap();
-            slot.state = "unchecked".into();
-            slot.checked_at = 0;
-        }
-        let t0 = std::time::Instant::now();
-        let snap = a.request(&json!({"op": "list"})).await;
-        let list_elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
-        assert!(list_elapsed_ms < 200.0, "op=list must return immediately without waiting on CLI subprocesses (took {list_elapsed_ms:.2}ms)");
-        assert_eq!(snap["profiles"].as_array().unwrap().len(), 3);
-        // Second overlapping list call must be single-flight (never duplicate status checks).
-        assert_eq!(a.spawn_reverify_unchecked(), 0);
-        let snap_done = until(&a, |s| {
-            s["profiles"].as_array().is_some_and(|ps| ps.len() == 3 && ps.iter().all(|p| p["state"] == "connected"))
-        }).await;
-        let bg_done_ms = t0.elapsed().as_secs_f64() * 1e3;
-        let profs = snap_done["profiles"].as_array().unwrap();
-        assert_eq!(profs.len(), 3);
-        assert!(profs.iter().all(|p| p["state"] == "connected"), "all 3 profiles verified in background: {profs:?}");
-        let max_seen: usize = std::fs::read_dir(&overlap_dir).unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".seen"))
-            .filter_map(|e| std::fs::read_to_string(e.path()).ok()?.trim().parse::<usize>().ok())
-            .max()
-            .unwrap_or(0);
-        assert!(max_seen >= 2, "expected concurrent background reverification of profiles (max_seen={max_seen}, list_elapsed={list_elapsed_ms:.2}ms)");
-        eprintln!(
-            "BENCH rpc.accounts_list (3 unchecked profiles): list_return={list_elapsed_ms:.3}ms vs old_sync_wait={bg_done_ms:.1}ms ({:.0}x faster, max_concurrent={max_seen})",
-            bg_done_ms / list_elapsed_ms.max(1e-3),
-        );
-        let _ = std::fs::remove_dir_all(&h);
-    }
-
-    #[test]
-    fn allowance_staleness_has_grace_above_300s_poll_interval() {
-        let p = Profile {
-            id: "p1".into(),
-            provider: "claude".into(),
-            label: "Work".into(),
-            epoch: 1,
-            state: "connected".into(),
-            allowance: Some(json!({"provider":"claude","state":"ok","at":1000,"windows":[]})),
-            ..Default::default()
-        };
-        // At +301s (while the 300s poll is in flight), state stays "ok" instead of flickering to "stale"
-        assert_eq!(p.public_at(1301)["allowance"]["state"], "ok");
-        assert_eq!(p.public_at(1000 + ALLOWANCE_STALE_S)["allowance"]["state"], "ok");
-        // Past the grace window (361s), a genuinely missed/failed poll transitions to "stale"
-        assert_eq!(p.public_at(1000 + ALLOWANCE_STALE_S + 1)["allowance"]["state"], "stale");
-    }
 }

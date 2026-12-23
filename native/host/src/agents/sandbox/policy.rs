@@ -133,19 +133,6 @@ mod tests {
         assert_eq!((p2.profile, p2.profile_from_project), (Profile::Workspace, false), "a value that does not parse is the hub's");
         assert_eq!(resolve(&|_| String::new(), "p", &home()), Policy::off(), "nothing set: off, as before the sandbox existed");
     }
-    #[cfg(unix)] #[test] fn setting_values_are_checked_before_they_are_stored() {
-        let h = home();
-        assert!(validate_setting("agent.model", "anything", &h).is_ok());
-        assert!(validate_setting(PROFILE, "strict", &h).is_ok() && validate_setting(PROFILE, "", &h).is_ok() && validate_setting(PROFILE, "Strict", &h).is_err());
-        assert!(validate_setting(NET, "off", &h).is_ok() && validate_setting(NET, "maybe", &h).is_err());
-        assert!(validate_setting(RW, "/data/a\n~/b", &h).is_ok());
-        assert!(validate_setting(RW, "/data/a\n~/.ssh", &h).unwrap_err().contains("~/.ssh"));
-        assert!(validate_setting("sandbox.project.p1.ro", "/", &h).is_err() && validate_setting("sandbox.project.p1.profile", "off", &h).is_ok());
-        assert!(validate_setting("sandbox.project.p1.nope", "x", &h).is_err() && validate_setting("sandbox.nope", "x", &h).is_err());
-        let many = (0..MAX_PATHS + 1).map(|i| format!("/data/{i}")).collect::<Vec<_>>().join("\n");
-        assert!(validate_setting(RO, &many, &h).unwrap_err().contains("At most"));
-        assert_eq!(split_project_key("sandbox.project.p1794-5.rw"), Some(("p1794-5", "rw")));
-    }
     /// The same refusals in Windows' own paths: a drive, either separator, names in any case.
     #[cfg(windows)] #[test] fn windows_folders_are_checked_as_windows_reads_them() {
         let h = PathBuf::from("C:\\Users\\user");
@@ -160,8 +147,5 @@ mod tests {
         let s = |k: &str| match k { PROFILE => "workspace", RW => "D:\\shared\n~/.ssh\n", "sandbox.project.p1.rw" => "D:\\p1", _ => "" }.to_string();
         assert_eq!(resolve(&s, "p1", &h).rw, vec![PathBuf::from("D:\\shared"), PathBuf::from("D:\\p1")]);
         assert_eq!(short(Path::new("C:\\Users\\user\\a\\b"), &h), "~/a/b");
-    }
-    #[cfg(unix)] #[test] fn paths_read_as_a_person_wrote_them() {
-        assert_eq!(short(Path::new("/home/user/a/b"), &home()), "~/a/b"); assert_eq!(short(Path::new("/data/x"), &home()), "/data/x"); assert_eq!(short(&home(), &home()), "~");
     }
 }

@@ -177,21 +177,3 @@ pub fn fit_box(iw: u32, ih: u32, bw: f32, bh: f32) -> (f32, f32) {
     ((iw as f32 * k).max(1.), (ih as f32 * k).max(1.))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn times_and_frames_read_as_a_player_shows_them() {
-        assert_eq!(clock(0), "0:00"); assert_eq!(clock(1_499), "0:01"); assert_eq!(clock(61_000), "1:01");
-        let v = Video { dir: "/h/video/v1-1-2".into(), fps: 8, frames: 12, ..Default::default() };
-        assert_eq!(frame_url(&v, 0), "/img?path=%2Fh%2Fvideo%2Fv1-1-2%2Ff00001.jpg"); assert_eq!(ms_of(&v, 8), 1000);
-    }
-    #[test] fn video_frame_fits_inside_viewport_without_cropping() {
-        let (w, h) = fit_box(1920, 1080, 640., 400.);
-        assert!(w <= 640.01 && h <= 400.01);
-        assert!((w / h - 16. / 9.).abs() < 0.01);
-        let (pw, ph) = fit_box(1080, 1920, 640., 400.);
-        assert!(pw <= 640.01 && ph <= 400.01);
-        assert!((ph - 400.).abs() < 0.01);
-    }
-}

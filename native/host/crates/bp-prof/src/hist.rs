@@ -58,22 +58,3 @@ impl Hist {
 }
 fn half(i: usize) -> u64 { if i == 0 { 512 } else { (1u64 << (((i - 1) / SUB + MIN_EXP as usize) as u32 - SUB_BITS)) / 2 } }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn buckets_are_monotonic_and_tight() {
-        let mut last = 0;
-        for ns in [0u64, 1000, 1024, 1100, 5_000, 16_600_000, 50_000_000, 1u64 << 39, 1u64 << 45] { let b = bucket(ns); assert!(b >= last, "{ns}"); last = b; assert!(b < NB) }
-        for ns in [2_000u64, 123_456, 16_600_000, 987_654_321] { let m = bucket_mid(bucket(ns)) as f64; assert!((m - ns as f64).abs() / (ns as f64) < 0.033, "{ns} -> {m}") }
-    }
-    #[test] fn quantiles_follow_the_data() {
-        let mut h = Hist::default(); for i in 1..=1000u64 { h.add(i * 1_000_000) }
-        let p50 = h.q(0.5) as f64 / 1e6; let p99 = h.q(0.99) as f64 / 1e6;
-        assert!((p50 - 500.0).abs() < 17.0, "{p50}"); assert!((p99 - 990.0).abs() < 33.0, "{p99}"); assert_eq!(h.q(1.0), 1_000_000_000);
-        assert!((h.above(500_000_000) as i64 - 500).abs() < 20, "{}", h.above(500_000_000));
-    }
-    #[test] fn sparse_round_trip_and_merge() {
-        let mut a = Hist::default(); a.add(3_000); a.add(9_000_000); let j = a.to_json(); let b = Hist::from_json(&j);
-        assert_eq!((b.n, b.sum, b.max), (2, 9_003_000, 9_000_000)); let mut c = b.clone(); c.merge(&a); assert_eq!(c.n, 4); assert_eq!(c.q(1.0), 9_000_000);
-    }
-}

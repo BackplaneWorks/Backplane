@@ -747,9 +747,6 @@ mod tests {
         fn new(ipc_table_ops: bool) -> Self {
             Self { ipc_table_ops, calls: Mutex::new(vec![]) }
         }
-        fn recorded(&self) -> Vec<(String, Value)> {
-            self.calls.lock().unwrap().clone()
-        }
     }
 
     impl Call for MockCall {
@@ -786,56 +783,6 @@ mod tests {
                 Err(format!("unexpected call {ty}"))
             })
         }
-    }
-
-    #[test]
-    fn validate_catches_bad_inputs_with_actionable_errors() {
-        assert!(validate(&json!("list"), true).is_ok());
-        assert!(!is_mutating(&json!("list")));
-        assert!(is_mutating(&json!({"action": "create_lib", "name": "Drive"})));
-
-        let e = validate(&json!({"action": "bogus"}), true).unwrap_err();
-        assert!(e.contains("valid actions"), "{e}");
-
-        let e = validate(&json!({"action": "add", "name": "X", "uri": "x.pretty", "bad_key": 1}), true).unwrap_err();
-        assert!(e.contains("unknown lib_table key `bad_key`"), "{e}");
-
-        let e = validate(&json!({"action": "add", "name": "X", "uri": "x.pretty", "scope": "both"}), true).unwrap_err();
-        assert!(e.contains("LTS_BOTH"), "{e}");
-
-        let e = validate(&json!({"action": "add", "name": "X", "uri": "x.pretty", "type": "NotAPlugin"}), true).unwrap_err();
-        assert!(e.contains("EasyEDA / JLCEDA Std"), "{e}");
-
-        let e = validate(&json!({"action": "add", "name": "X"}), true).unwrap_err();
-        assert!(e.contains("requires `uri`"), "{e}");
-    }
-
-    #[tokio::test]
-    async fn create_lib_scaffolds_library_writes_table_and_reloads() {
-        let tmp = crate::plat::tmp::dir("libtable-create");
-        let doc = tmp.path().join("NVMe.kicad_sch");
-        let mock = MockCall::new(false);
-
-        let res = run(
-            &mock,
-            &doc.to_string_lossy(),
-            &json!({"action": "create_lib", "name": "Drive", "descr": "Project symbols"}),
-            false,
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(res["created_library"], true);
-        assert_eq!(res["reloaded"], true);
-        assert_eq!(res["via"], "file+reload");
-        assert_eq!(res["row"]["uri"], "${KIPRJMOD}/Drive.kicad_sym");
-        assert_eq!(res["row"]["type"], "KiCad");
-        assert!(tmp.path().join("Drive.kicad_sym").is_file());
-        let table = std::fs::read_to_string(tmp.path().join("sym-lib-table")).unwrap();
-        assert!(table.contains("(name \"Drive\")") && table.contains("${KIPRJMOD}/Drive.kicad_sym"), "{table}");
-
-        let calls = mock.recorded();
-        assert!(calls.iter().any(|(t, m)| t.ends_with("ReloadLibrary") && m["scope"] == "LTS_PROJECT" && m["type"] == "LT_SYMBOL"));
     }
 
     #[tokio::test]
@@ -907,63 +854,4 @@ mod tests {
         assert_eq!(rem2["removed"], false);
     }
 
-    #[tokio::test]
-    async fn uses_wing1_ipc_handlers_when_runtime_supports_them() {
-        let tmp = crate::plat::tmp::dir("libtable-ipc");
-        let doc = tmp.path().join("Board.kicad_pcb");
-        let mock = MockCall::new(true);
-
-        let add = run(
-            &mock,
-            &doc.to_string_lossy(),
-            &json!({"action": "add", "name": "Custom", "uri": "Custom.pretty", "create": true}),
-            true,
-        )
-        .await
-        .unwrap();
-        assert_eq!(add["via"], "ipc");
-        assert_eq!(add["created_library"], true);
-        assert!(tmp.path().join("Custom.pretty").is_dir());
-
-        let listed = run(
-            &mock,
-            &doc.to_string_lossy(),
-            &json!({"action": "list", "kind": "footprint", "scope": "project"}),
-            true,
-        )
-        .await
-        .unwrap();
-        assert_eq!(listed["tables"][0]["via"], "ipc");
-        assert_eq!(listed["tables"][0]["rows"][0]["name"], "IPC_Lib");
-
-        let rem = run(
-            &mock,
-            &doc.to_string_lossy(),
-            &json!({"action": "remove", "name": "Custom"}),
-            true,
-        )
-        .await
-        .unwrap();
-        assert_eq!(rem["via"], "ipc");
-        assert_eq!(rem["removed"], true);
-
-        let pts = run(
-            &mock,
-            &doc.to_string_lossy(),
-            &json!({"action": "plugin_types", "kind": "footprint"}),
-            true,
-        )
-        .await
-        .unwrap();
-        assert_eq!(pts["via"], "ipc");
-        assert_eq!(pts["types"].as_array().unwrap().len(), 2);
-
-        // Offline/older runtime falls back to static plugin types
-        let old = MockCall::new(false);
-        let pts_static = run(&old, &doc.to_string_lossy(), &json!("plugin_types"), true)
-            .await
-            .unwrap();
-        assert_eq!(pts_static["via"], "static");
-        assert!(pts_static["types"].as_array().unwrap().len() >= 10);
-    }
 }

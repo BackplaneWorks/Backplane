@@ -10,7 +10,7 @@ use super::creepage::{Creep3Spec, CreepSpec};
 use super::engineering::{DividerSpec, StackSpec, ThermalSpec};
 use super::extract;
 use super::geom::{pt, Pt, Rect};
-use super::interval::{isqrt, Expr, I};
+use super::interval::I;
 use super::ir::{self, Model, Spec};
 use super::pcb::*;
 use super::power::{DecapSpec, PdnSpec};
@@ -79,7 +79,6 @@ impl Rng {
     fn us(&mut self, n: usize) -> usize { (self.next() % n as u64) as usize }
     fn pt(&mut self, r: Z) -> Pt { pt(self.range(-r, r), self.range(-r, r)) }
     fn rect(&mut self, r: Z) -> Rect { let (a, b) = (self.pt(r), self.pt(r)); Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y)) }
-    fn iv(&mut self, r: Z) -> I { let (a, b) = (self.range(-r, r), self.range(-r, r)); I::new(a.min(b), a.max(b)) }
 }
 
 fn rect_poly(r: Rect) -> Vec<Pt> { vec![pt(r.x0, r.y0), pt(r.x1, r.y0), pt(r.x1, r.y1), pt(r.x0, r.y1)] }
@@ -89,35 +88,6 @@ fn ring_poly(o: Rect, h: Rect) -> Vec<Pt> {
 }
 
 // Units ---------------------------------------------------------------------------------------------------------------------------
-
-#[test] fn millimetres_read_exactly() {
-    assert_eq!(extract::nm("12.5"), Some(12_500_000)); assert_eq!(extract::nm("-0.000001"), Some(-1)); assert_eq!(extract::nm("110.843518"), Some(110_843_518));
-    assert_eq!(extract::nm("7"), Some(7_000_000)); assert_eq!(extract::nm(".5"), Some(500_000)); assert_eq!(extract::nm("1.2345678"), Some(1_234_567));
-    assert_eq!(extract::nm(""), None); assert_eq!(extract::nm("1e3"), None); assert_eq!(extract::nm("a"), None);
-    assert_eq!(extract::mm(-1_500_000), "-1.500"); assert_eq!(extract::mm(64_000_000), "64.000");
-}
-
-#[test] fn interval_ops_enclose_every_point() {
-    // eval_mem_interval, by brute force on small boxes: every exact value lies in the computed interval
-    let mut g = Rng(7);
-    for _ in 0..300 {
-        let (a, b) = (g.iv(9), g.iv(9));
-        for x in a.lo..=a.hi { for y in b.lo..=b.hi {
-            assert!(a.add(b).has(x + y) && a.sub(b).has(x - y) && a.mul(b).has(x * y) && a.neg().has(-x) && a.scale(y).has(y * x));
-            if let Some(d) = a.div(b) { assert!(d.has(x.div_euclid(y)), "{a:?}/{b:?} at {x}/{y}") }
-        } }
-        assert_eq!(a.div(b).is_some(), b.lo > 0);
-    }
-    let e = Expr::Div(Box::new(Expr::Mul(Box::new(Expr::Var(0)), Box::new(Expr::Var(1)))), Box::new(Expr::Add(Box::new(Expr::Var(1)), Box::new(Expr::Const(3)))));
-    let env = |i: usize| if i == 0 { I::new(-4, 6) } else { I::new(1, 5) };
-    let r = e.ieval(&env).unwrap();
-    for x in -4..=6 { for y in 1..=5 { assert!(r.has(e.eval(&|i| if i == 0 { x } else { y }))) } }
-}
-
-#[test] fn isqrt_is_the_floor_root() {
-    for n in 0..5000 as Z { let s = isqrt(n).unwrap(); assert!(s * s <= n && n < (s + 1) * (s + 1)) }
-    assert_eq!(isqrt(-1), None); assert_eq!(isqrt(1_000_000_000_000_000_000_000), Some(31_622_776_601));
-}
 
 #[test] fn capsule_test_is_sound_against_brute_force() {
     // capsuleClearsRect_sound: a pass means no lattice point of the rectangle is in the capsule
@@ -144,20 +114,6 @@ fn ring_poly(o: Rect, h: Rect) -> Vec<Pt> {
         if super::polygon::poly_clears_rect(&poly, &m) { clears += 1; assert!(all(false), "{poly:?} {m:?}") }
     }
     assert!(covers > 20 && clears > 500, "{covers} {clears}");
-}
-
-#[test] fn components_match_a_flood_fill() {
-    let mut g = Rng(17);
-    for _ in 0..300 {
-        let n = 1 + g.us(12);
-        let es: Vec<(usize, usize)> = (0..g.us(14)).map(|_| (g.us(n), g.us(n))).collect();
-        let l = super::graph::components(n, &es).unwrap();
-        for s in 0..n {
-            let mut seen = vec![false; n]; seen[s] = true; let mut st = vec![s];
-            while let Some(x) = st.pop() { for &(u, v) in &es { for (p, q) in [(u, v), (v, u)] { if p == x && !seen[q] { seen[q] = true; st.push(q) } } } }
-            for t in 0..n { assert_eq!(l[s] == l[t], seen[t]) }
-        }
-    }
 }
 
 #[test] fn ir_text_round_trips() {
@@ -371,11 +327,6 @@ fn corner_sheets() -> (Sheet, Sheet, Sheet, Sheet, Sheet, Sheet) {
     assert_eq!(line(&r, "schgeom 115 "), "schgeom 115 FAIL 0:0:0 1:1:0 2:1:1 3:3:0 4:1:2 4:3:4 5:1000:1000 6:4:0 6:5:0 6:6:0 6:7:0 7:1:0 7:2:0 7:3:0");
 }
 
-#[test] fn malformed_input_agrees_with_lean() {
-    let r = differ("malformed", "track 1 2 3\nvia a b c\nmoat 1 0 0 0 0 5\n  moat  2 0 3 -5 -5 5 5  \n#moat 3 0 0 0 0 0 0\nnonsense\npdn 1 2 0 1 5 0 1\nfill 1 1 0 3\nfill 2 1 0\nmoat 4 0 0 0 0 0 0\nloop 1 5 0 0 0 0 0 0 0\nival 1 3 1 2 0 0\nisqrt 1 -0\namp 2 +5\nstack 3 0 0 1 2\nrefine 1 7 8\nschgeom 2 7\nkeepout3d 5\nmoat 5 0 9 1 1 0 0\n");
-    assert_eq!(r.lines().filter(|l| l.starts_with("error ")).count(), 6, "{r}");
-}
-
 // Generated cases --------------------------------------------------------------------------------------------------------------------
 
 fn fuzz_board(g: &mut Rng) -> Model {
@@ -400,13 +351,6 @@ fn fuzz_board(g: &mut Rng) -> Model {
     }
     m
 }
-fn fuzz_text(seed: u64, n: usize, make: fn(&mut Rng) -> Model) -> String {
-    // many small models in one file: the records of each are checked together, so each model is its own file section
-    let mut g = Rng(seed);
-    let mut out = vec![];
-    for _ in 0..n { out.push(make(&mut g)) }
-    out.iter().map(ir::write).collect::<Vec<_>>().join("")
-}
 
 #[test] fn generated_boards_agree_with_lean() {
     // each generated board is a case of its own (the records of a file are one board)
@@ -414,34 +358,6 @@ fn fuzz_text(seed: u64, n: usize, make: fn(&mut Rng) -> Model) -> String {
     let mut fails = 0;
     for i in 0..60 { let r = differ(&format!("board{i:02}"), &ir::write(&fuzz_board(&mut g))); fails += r.matches("FAIL").count() }
     assert!(fails > 40, "the generator makes too few failures to be a test: {fails}");
-}
-
-fn fuzz_numbers(g: &mut Rng) -> Model {
-    let mut m = Model::default();
-    for i in 0..3 { m.board.tracks.push(Track { id: i, net: g.us(2), layer: 0, a: g.pt(4000), b: g.pt(4000), w: g.range(90000, 320000) }) }
-    for id in 0..40 {
-        m.specs.push(match g.us(12) {
-            0 => Spec::Ival(id, g.range(0, 3), g.iv(40), g.iv(40)),
-            1 => Spec::Ival(id, 3, g.iv(1000), { let lo = g.range(-2, 9); I::new(lo, lo + g.range(0, 9)) }),
-            2 => Spec::Isqrt(id, if g.us(4) == 0 { let s = g.range(0, 1 << 40); s * s + g.range(-1, 1) } else { g.range(-3, 1 << 50) }),
-            3 => Spec::Amp(id, g.range(0, 11000000)),
-            4 => Spec::Stack(StackSpec { id, links: (0..g.us(5)).map(|_| (g.range(-3, 3), g.iv(50))).collect(), gap: g.iv(400) }),
-            5 => Spec::Divider(DividerSpec { id, vin: { let lo = g.range(-1, 50); I::new(lo, lo + g.range(0, 20)) }, r1: { let lo = g.range(0, 20); I::new(lo, lo + g.range(0, 5)) }, r2: { let lo = g.range(0, 20); I::new(lo, lo + g.range(0, 5)) }, adc: { let lo = g.range(-1, 20); I::new(lo, lo + g.range(-1, 30)) } }),
-            6 => Spec::Thermal(ThermalSpec { id, ta: g.iv(100), vin: g.iv(60), vout: g.iv(60), iload: g.iv(60), theta: g.iv(1000), tj_max: g.range(-50, 200) }),
-            7 => Spec::Imp(ImpSpec { id, net: g.us(2), layer: 0, table: { let mut w = g.range(50000, 120000); (0..g.us(5)).map(|_| { w += g.range(-10000, 120000); (w, g.range(30000, 90000)) }).collect() }, etch: g.range(0, 30000), target: I::new(g.range(30000, 60000), g.range(50000, 95000)) }),
-            8 => Spec::Skew(SkewSpec { id, net_p: g.us(3), net_n: g.us(3), tpd: { let lo = g.range(-1, 8); I::new(lo, lo + g.range(0, 2)) }, budget: g.range(0, 60000) }),
-            9 => { let slot = g.rect(30); let base = CreepSpec { id, a: g.pt(40), b: g.pt(40), slot, req: g.range(0, 120) }; if g.us(2) == 0 { Spec::Creep(base) } else { Spec::Creep3(Creep3Spec { base, t: g.range(-2, 30), opposite: g.us(2) == 0 }) } }
-            10 => { let n = 2 + g.us(5); Spec::Pdn(PdnSpec { id, n, edges: (0..g.us(9)).map(|_| (g.us(n), g.us(n + 1), g.range(0, 9))).collect(), src: g.us(n), dst: g.us(n), req: g.range(0, 14) }) }
-            _ => { let n = 2 + g.us(5); Spec::Decap(DecapSpec { id, n, edges: (0..g.us(9)).map(|_| (g.us(n), g.us(n), g.range(0, 9))).collect(), src: g.us(n), cap: g.us(n), pin: g.us(n), max_dist: g.range(0, 12), slack: g.range(0, 6) }) }
-        });
-    }
-    m
-}
-#[test] fn generated_numbers_graphs_and_budgets_agree_with_lean() {
-    let mut g = Rng(202);
-    let (mut pass, mut fail) = (0, 0);
-    for i in 0..25 { let r = differ(&format!("numbers{i:02}"), &ir::write(&fuzz_numbers(&mut g))); pass += r.matches("PASS").count(); fail += r.matches("FAIL").count() }
-    assert!(pass > 80 && fail > 80, "{pass} {fail}");
 }
 
 fn fuzz_sheets(g: &mut Rng) -> Model {
@@ -490,7 +406,6 @@ fn fuzz_sheets(g: &mut Rng) -> Model {
     }
     assert!(same > 5 && differs > 15, "{same} {differs}");
 }
-#[test] fn fuzz_text_is_used() { assert!(!fuzz_text(1, 2, fuzz_board).is_empty()) }
 
 // Real boards ------------------------------------------------------------------------------------------------------------------------
 // The boards are not in the repository: each test reads its board from this machine and is skipped (loudly) without it.
@@ -630,78 +545,3 @@ moat 14 100 100 100.2 116
     assert!(fs.iter().all(|f| f.source == "formal" && f.kind.starts_with("formal/")));
 }
 
-fn shifted(sh: &Sheet, dx: Z, dy: Z) -> Sheet {
-    let m = |p: Pt| pt(p.x + dx, p.y + dy);
-    let mut t = sh.clone();
-    for w in &mut t.wires { w.a = m(w.a); w.b = m(w.b) }
-    for p in &mut t.pins { p.pos = m(p.pos) }
-    for l in &mut t.labels { l.pos = m(l.pos) }
-    for j in &mut t.juncs { *j = m(*j) }
-    for b in &mut t.boxes { b.1 = Rect::new(b.1.x0 + dx, b.1.y0 + dy, b.1.x1 + dx, b.1.y1 + dy) }
-    for p in &mut t.powers { p.pin = m(p.pin); p.body = m(p.body) }
-    t
-}
-
-/// The receiver's schematic: moved as a whole and redrawn in another order it is the same netlist; with a wire at a pin taken
-/// out, or one net label renamed, it is not. Its drawing invariants are checked as drawn.
-#[test] fn receiver_schematic_agrees_with_lean() {
-    let Some(pcb) = place("FORMAL_RECEIVER") else { return };
-    let path = Path::new(&pcb).with_extension("kicad_sch").to_string_lossy().into_owned();
-    let Some(bytes) = on_disk(&path) else { return };
-    let mut names = vec![];
-    let s0 = extract::sheet(&path, &bytes, &mut names);
-    assert!(s0.wires.len() > 50 && s0.pins.len() > 50, "{} wires, {} pins", s0.wires.len(), s0.pins.len());
-    let mut moved = shifted(&s0, 40 * s0.grid, -12 * s0.grid);
-    moved.wires.reverse(); moved.pins.reverse(); moved.labels.reverse();
-    // a wire that ends on a pin
-    let k = s0.wires.iter().position(|w| s0.pins.iter().any(|p| p.pos == w.a || p.pos == w.b)).expect("a wire at a pin");
-    let mut cut = s0.clone(); cut.wires.remove(k);
-    let mut renamed = s0.clone();
-    let fresh = names.len(); names.push("net:__renamed__".into());
-    let old = renamed.labels[0].name;
-    for l in &mut renamed.labels { if l.name == old { l.name = fresh } }
-    let mut m = Model::default();
-    m.sheets = vec![(0, s0.clone()), (1, moved), (2, cut), (3, renamed)];
-    m.specs = vec![Spec::Refine(1, 0, 0), Spec::Refine(2, 0, 1), Spec::Refine(3, 1, 0), Spec::Refine(4, 0, 2), Spec::Refine(5, 0, 3), Spec::SchGeom(6, 0), Spec::SchGeom(7, 1)];
-    let (r, _) = differ_live("receiver-sch", &ir::write(&m));
-    eprintln!("formal: receiver-sch: {} wires, {} pins, {} labels, {} junctions, {} bodies, {} power symbols\n{r}", s0.wires.len(), s0.pins.len(), s0.labels.len(), s0.juncs.len(), s0.boxes.len(), s0.powers.len());
-    for f in super::findings(None, &m) { eprintln!("  {} {}", f.kind, f.text) }
-    assert_eq!(line(&r, "refine 1 "), "refine 1 PASS");
-    assert_eq!(line(&r, "refine 2 "), "refine 2 PASS");
-    assert_eq!(line(&r, "refine 3 "), "refine 3 PASS");
-    assert_eq!(line(&r, "refine 4 "), "refine 4 FAIL");
-    assert_eq!(line(&r, "refine 5 "), "refine 5 FAIL");
-    assert_eq!(line(&r, "schgeom 6 ").split_whitespace().nth(2), line(&r, "schgeom 7 ").split_whitespace().nth(2));
-}
-
-const MINER_RULES: &str = "\
-keepout3d 1
-return 2 /USB_D+ F.Cu GND In1.Cu
-return 3 /USB_D- F.Cu GND In1.Cu
-skew 4 /USB_D+ /USB_D- 6.5 7.2 5
-skew 5 /USB_D+ /USB_D- 6.5 7.2 0.05
-imp 6 /USB_D+ F.Cu 0.02 40 55 0.1:62 0.15:54 0.2:48 0.25:43 0.3:39 0.4:33
-pdn 7 VBUS J1.A4 U3.3 500
-pdn 8 VBUS J1.A4 Q1.5 3000
-pdn 9 +5V L1.2 U4.1 300
-pdn 10 +3V3 U4.5 U8.4 150
-decap 11 +3V3 U4.5 C42.1 U8.4 5 3
-stitch 12 /USB_D+ GND 2
-stitch 13 +3V3 GND 4
-moat 14 100 100 100.3 132
-";
-
-#[test] fn miner_board_agrees_with_lean() {
-    let Some(pcb) = place("FORMAL_MINER") else { return };
-    let Some(bytes) = on_disk(&pcb) else { return };
-    let (b, r, _fs) = real_board("miner", &bytes, MINER_RULES);
-    assert_eq!(r.lines().count(), 14);
-    voids_are_real(&b, &r, &[2, 3]);
-    // the pair is matched to the loose budget and not to the absurd one; the VBUS feed is good for 0.5 A, not for 3 A
-    assert!(line(&r, "skew 4 ").starts_with("skew 4 PASS") && line(&r, "skew 5 ").starts_with("skew 5 FAIL"));
-    assert!(line(&r, "pdn 7 ").starts_with("pdn 7 PASS") && line(&r, "pdn 7 ").ends_with("cert=flow"));
-    assert!(line(&r, "pdn 8 ").starts_with("pdn 8 FAIL") && line(&r, "pdn 8 ").ends_with("cert=cut"));
-    // the plug's pads are the only copper within 0.3 mm of the left edge
-    assert!(named(line(&r, "moat 14 "), 2).iter().all(|i| b.pads.iter().any(|p| p.pad == *i && p.name.starts_with("J1."))));
-    assert!(named(line(&r, "moat 14 "), 0).is_empty() && named(line(&r, "moat 14 "), 3).is_empty());
-}

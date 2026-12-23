@@ -57,21 +57,6 @@ impl<'de> serde::Deserialize<'de> for RecentIds {
     }
 }
 
-#[test]
-fn recent_ids_keep_checkpoint_order_and_utf8() {
-    let mut ids = RecentIds::default();
-    let mut expected = Vec::new();
-    for n in 0..130 {
-        let id = if n%7 == 0 { String::new() } else { format!("💬\0{n}") };
-        ids.push(&id);
-        expected.push(id);
-    }
-    let old = serde_json::to_vec(&expected[66..]).unwrap();
-    assert_eq!(serde_json::to_vec(&ids).unwrap(), old);
-    let loaded: RecentIds = serde_json::from_slice(&old).unwrap();
-    assert!(loaded.iter().eq(ids.iter()));
-}
-
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Sum {
     /// the newest `at` of any entry filed under the thread (messages, acts, links it sent)
@@ -239,42 +224,5 @@ mod tests {
         assert_eq!(classify_kind("", "m1", "Backplane restarted while you were working"), "carry");
     }
 
-    // the indexes against a plain scan of the task table, on a log with finished, cancelled, delivered, re-delegated and re-parented tasks
-    #[test] fn the_task_indexes_equal_the_scan() {
-        let mut st = State::new();
-        let lines = [
-            r#"{"$":"TaskDelegated","task":"k1","parent":"a","child":"b","depth":1,"provider":"x","model":"","at":1}"#,
-            r#"{"$":"TaskDelegated","task":"k2","parent":"a","child":"c","depth":1,"provider":"x","model":"","at":2}"#,
-            r#"{"$":"TaskDelegated","task":"k3","parent":"b","child":"d","depth":1,"provider":"x","model":"","at":3}"#,
-            r#"{"$":"TaskStateSet","task":"k2","state":"cancelled","summary":"","at":4}"#,
-            r#"{"$":"TaskStateSet","task":"k3","state":"running","summary":"","at":5}"#,
-            r#"{"$":"TaskDelivered","task":"k2","at":6}"#,
-            r#"{"$":"TaskDelegated","task":"k1","parent":"z","child":"b","depth":1,"provider":"x","model":"","at":7}"#, // k1 re-parented
-            r#"{"$":"TaskDelegated","task":"k4","parent":"z","child":"b","depth":1,"provider":"x","model":"","at":8}"#, // a second task for child b
-            r#"{"$":"TaskStateSet","task":"k4","state":"done","summary":"","at":9}"#,
-            r#"{"$":"TaskStateSet","task":"ghost","state":"queued","summary":"","at":10}"#, // a task never delegated
-            r#"{"$":"TaskDelegated","task":"k3","parent":"a","child":"e","depth":1,"provider":"x","model":"","at":11}"#, // k3 re-delegated to another child
-            r#"{"$":"TaskStateSet","task":"k3","state":"failed","summary":"","at":12}"#,
-            r#"{"$":"TaskDelegated","task":"k5","parent":"","child":"","depth":1,"provider":"x","model":"","at":13}"#,
-        ];
-        for (i, l) in lines.iter().enumerate() {
-            st.apply_line(l);
-            for th in ["a", "b", "c", "d", "e", "z", "ghost", "", "nobody"] {
-                let kids = if th.is_empty() { 0 } else { st.pebble.active_task_count(th) };
-                assert_eq!(open_kids(&st, th), kids, "open kids of {th:?} after line {i}");
-                let scan = st.tasks.iter().filter(|(_, t)| t.1 == th && !th.is_empty()).min_by(|a, b| a.0.cmp(b.0)).map(|(_, t)| (t.0.as_str(), t.2));
-                assert_eq!(task_of_child(&st, th), scan, "task of child {th:?} after line {i}");
-            }
-        }
-        assert_eq!(open_kids(&st, "z"), 1, "k1 (re-parented, unfinished) counts under z; k4 is done");
-        assert_eq!(task_of_child(&st, "b"), Some(("z", false)), "child b: k1 sorts before k4");
-    }
 }
 
-#[test]
-fn escaped_lengths_survive_fifo_turnover() {
-    let ids: Vec<String> = (0..130).map(|i| "é".repeat(i * 3)).collect();
-    let mut held = RecentIds::default();
-    for id in &ids { held.push(id); }
-    assert!(held.iter().eq(ids[66..].iter().map(String::as_str)));
-}

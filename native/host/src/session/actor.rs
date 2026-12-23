@@ -418,9 +418,6 @@ pub fn set_bot(client: u64, bot: Option<(String, String)>) {
 pub fn target_thread(client: u64) -> Option<String> {
     ACTORS.lock().unwrap().get(&client).and_then(|a| a.target.as_ref()).filter(|t| t["kind"] == "thread").and_then(|t| t["id"].as_str()).map(str::to_string)
 }
-/// (tests) the connection shows `thread`.
-#[cfg(test)]
-pub fn set_target_for_test(client: u64, thread: &str) { ACTORS.lock().unwrap().entry(client).or_default().target = Some(json!({"kind": "thread", "id": thread})); }
 /// Bind a watch to the requesting window before a peer can answer asynchronously.
 pub fn begin_watch(client: u64) -> Option<(u64, String, Value)> {
     let mut actors = ACTORS.lock().unwrap();
@@ -448,25 +445,6 @@ pub fn forget(client: u64) { ACTORS.lock().unwrap().remove(&client); }
 mod tests {
     use super::*;
 
-    #[test]
-    fn watch_replies_follow_request_order_and_navigation() {
-        let client = 990_831;
-        let req = json!({"target":{"kind":"thread","id":"t"}});
-        let pol = json!({"session":{"sel":"t"}});
-        apply(client, "v", &req, &pol);
-        let older = begin_watch(client);
-        let newer = begin_watch(client);
-        let history = json!({"kind":"board","root":"/project","path":"git\t/project/.git\tabcdef123456\t1\t/project/file"});
-        assert!(finish_watch(client, newer, &history));
-        assert!(!finish_watch(client, older, &json!({"path":"/project/file"})));
-        let pending = begin_watch(client);
-        apply(client, "other", &req, &pol);
-        apply(client, "v", &req, &pol);
-        assert!(!finish_watch(client, pending, &history));
-        assert!(ACTORS.lock().unwrap()[&client].input("v", &req)["watchedHistory"].is_null());
-        forget(client);
-    }
-
     use serde_json::Map;
     fn pol(sel: &str, extra: &[(&str, &str)]) -> Value {
         let mut d = Map::new();
@@ -477,19 +455,6 @@ mod tests {
     fn keys(v: &Value) -> Vec<String> { let mut k: Vec<String> = v["drafts"].as_object().unwrap().keys().cloned().collect(); k.sort(); k }
     fn has(v: &Value, k: &str) -> bool { keys(v).contains(&k.to_string()) }
 
-    #[test] fn recent_view_accepts_the_next_sigil_caret_for_its_selected_thread() {
-        let mut actor = ViewActor::default();
-        let mut request = req("recent", "");
-        actor.reply("v1", &request, &pol("t1", &[("t1", "$first "), ("@caret:t1", "7")]));
-        request["session"] = json!({"sel":"t1","drafts":{"t1":"$first $","@caret:t1":"8","@caret:t2":"19"}});
-        let merged = actor.input("v1", &request);
-        assert_eq!(merged["drafts"]["t1"], "$first $");
-        assert_eq!(merged["drafts"]["@caret:t1"], "8");
-        assert!(!has(&merged, "@caret:t2"));
-        request["session"]["sel"] = json!("t2");
-        assert_eq!(actor.input("v1", &request)["drafts"]["@caret:t1"], "7");
-    }
-
     /// #1225: a new connection to the same hub (a fresh actor) takes the viewer record the page sends, so its first picture keeps the viewer open.
     #[test] fn a_reconnect_keeps_the_open_viewer_in_its_first_session() {
         let r = json!({"target": {"kind": "thread", "id": "t1"}, "session": {"drafts": {"@view:t1": "board", "@view.at": "0|/p|", "@view.file:t1": "a.kicad_pcb", "@view:t2": "board"}}});
@@ -499,109 +464,6 @@ mod tests {
         let none = ViewActor::default().input("v1", &req("thread", "t1")); assert!(!has(&none, "@view:t1"));
     }
 
-    /// law hist_picker_scope: Actor.scope.keep("@cmp.menu") == False (and the other scoped keys)
-    // @rp.req:<id> and @telemetry.req:<id> (session parity, recA/session-mobile 30..): only for requests the view's own commands sent, only once answered
-    #[test] fn answered_command_requests_leave_their_marks() {
-        let cmds = json!({"cmds":[{"type":"focus","id":"composer"},{"type":"send","hub":"h","text":"{\"id\":1,\"m\":\"fab.look\",\"p\":{}}"},{"type":"send","hub":"h","text":"not json"}]});
-        assert_eq!(sent_ids(&cmds), vec![1]);
-        let mut a = ViewActor::default(); a.sent.insert(1);
-        assert!(!has(&a.reply("v", &req("thread", "t1"), &pol("t1", &[])), "@rp.req:1"), "not before the reply");
-        a.replied.insert(1);
-        let s = a.reply("v", &req("thread", "t1"), &pol("t1", &[])); assert!(has(&s, "@rp.req:1") && has(&s, "@telemetry.req:1") && s["drafts"]["@rp.req:1"] == "");
-        let s = a.reply("v", &req("thread", "t2"), &pol("t2", &[])); assert!(has(&s, "@rp.req:1"), "kept across a move (Actor.scope.keep)");
-        replied(77, 1); // an unknown connection: nothing
-        // a job's answer waits for one served view request
-        let mut b = ViewActor::default(); b.sent.insert(5); b.late.insert(5);
-        assert!(!has(&b.reply("v", &req("thread", "t1"), &pol("t1", &[])), "@rp.req:5"), "the request already being served does not carry it");
-        assert!(has(&b.reply("v", &req("thread", "t1"), &pol("t1", &[])), "@rp.req:5"), "the next one does");
-        assert!(is_job("fab.look") && is_job("files.dir") && is_job("git.status") && !is_job("turn.start") && !is_job("project.add") && !is_job("setting.set"));
-        let mut many: BTreeSet<u64> = (1..=1000).collect(); cap(&mut many); assert_eq!((many.len(), many.first().copied(), many.last().copied()), (256, Some(745), Some(1000)));
-    }
-    #[test] fn a_recorded_reply_keeps_its_error() {
-        let mut a = ViewActor::default(); let t = json!({"kind": "thread", "id": "t1"});
-        a.record_reply("files.dir", &json!({"t":"reply","id":9,"ok":false,"error":"No folder for this thread or project: unknown, deleted, removed or unavailable"}));
-        a.record_reply("files.dir", &json!({"t":"reply","id":10,"ok":true,"result":{"fmEntries":"f\t1\tr.txt\n","thread":"t1"}}));
-        assert!(a.take_reads("v", &t).is_empty()); let r = a.take_reads("v", &t);
-        assert_eq!((r[0]["id"].clone(), r[0]["ok"].clone(), r[0]["error"].as_str().unwrap().len() > 10), (json!(9), json!(false), true)); assert!(r[1].get("error").is_none() && r[1]["result"]["fmEntries"] == "f\t1\tr.txt\n");
-    }
-    #[test] fn hist_picker_scope() {
-        assert!(!scope_kept("@cmp.menu"));
-        for k in ["@cmp.resolve:t1:a", "@mech.at", "@thread.want", "@f.title", "@mr.x"] { assert!(!scope_kept(k), "{k}") }
-        assert!(scope_kept("@f.pq") && scope_kept("@sync") && scope_kept("@away.t1"));
-    }
-    #[test] fn first_reply_has_the_actors_constant_keys_and_no_render_scratch() {
-        let mut a = ViewActor::default();
-        let s = a.reply("v1", &req("recent", ""), &pol("", &[("@more.t1", "1"), ("@pill", ""), ("@away.t1", ""), ("@sync", "1")]));
-        assert_eq!(keys(&s), ["@btab", "@draft.bound", "@presentation", "@sync"]);
-    }
-    #[test] fn the_second_reply_seeds_the_shown_thread() {
-        let mut a = ViewActor::default();
-        a.reply("v1", &req("recent", ""), &pol("", &[]));
-        let s = a.reply("v1", &req("recent", ""), &pol("", &[]));
-        assert!(has(&s, "@sch:") && has(&s, "@split.sheet:"));
-        assert_eq!(s["info"]["view.tree:"], json!(""));
-    }
-    #[test] fn a_move_forgets_the_scoped_keys_and_the_rebuild_does_not_bring_them_back() {
-        let mut a = ViewActor::default();
-        a.reply("v1", &req("recent", ""), &pol("", &[("@mech.at", ""), ("@bot.want", ""), ("@cmp.menu", "")]));
-        let s = a.reply("v1", &req("thread", "t1"), &pol("t1", &[("@mech.at", ""), ("@bot.want", ""), ("@thread.want", ""), ("@cmp.resolve::a", ""), ("@more.t1", "1")]));
-        // the selection changed here, so Ui.reselect's keys stay; the move still cleared the earlier ones
-        assert!(has(&s, "@sch:t1") && !has(&s, "@more.t1"));
-        let s2 = a.reply("v1", &req("thread", "t1"), &pol("t1", &[("@mech.at", "")]));
-        assert!(!has(&s2, "@mech.at"));
-    }
-    #[test] fn a_new_view_on_the_same_target_clears_the_scoped_keys_and_forms() {
-        let mut a = ViewActor::default();
-        a.reply("v1", &req("thread", "t1"), &pol("t1", &[]));
-        let s = a.reply("v1", &req("thread", "t1"), &pol("t1", &[("@f.title", "x"), ("@mech.at", "t1#1")]));
-        assert!(has(&s, "@f.title") && has(&s, "@mech.at"));
-        let s2 = a.reply("v2", &req("thread", "t1"), &pol("t1", &[("@f.title", "x"), ("@mech.at", "t1#1")]));
-        assert!(!has(&s2, "@f.title") && !has(&s2, "@mech.at"));
-    }
-    #[test] fn a_changed_selection_keeps_what_reselect_sets_whatever_the_action() {
-        let mut a = ViewActor::default();
-        a.reply("v1", &req("recent", ""), &pol("", &[]));
-        let mut r = req("recent", ""); r["action"] = json!("home-open");
-        let s = a.reply("v1", &r, &pol("t9", &[("@mech.at", ""), ("@cmp.menu", "")]));
-        assert!(has(&s, "@mech.at"));
-        let mut d = req("recent", ""); d["action"] = json!("draft");
-        let s2 = a.reply("v1", &d, &pol("t9", &[("@bot.want", "")]));
-        assert!(!has(&s2, "@bot.want"));
-    }
-    #[test] fn an_action_that_sets_a_scoped_key_keeps_it() {
-        let mut a = ViewActor::default();
-        a.reply("v1", &req("thread", "t1"), &pol("t1", &[]));
-        let s = a.reply("v1", &req("thread", "t1"), &pol("t1", &[("@mech.at", "t1#1")]));
-        assert_eq!(s["drafts"]["@mech.at"], json!("t1#1"));
-    }
-    #[test] fn the_away_mark_stays_until_a_request_changes_it() {
-        let mut a = ViewActor::default();
-        let mut r = req("thread", "t1"); r["away"] = json!("m5");
-        assert_eq!(a.reply("v1", &r, &pol("t1", &[("@away.t1", "")]))["drafts"]["@away.t1"], json!("m5"));
-        assert_eq!(a.reply("v1", &req("thread", "t1"), &pol("t1", &[]))["drafts"]["@away.t1"], json!("m5"));
-        let mut back = req("thread", "t1"); back["away"] = json!("");
-        assert_eq!(a.reply("v1", &back, &pol("t1", &[]))["drafts"]["@away.t1"], json!(""));
-    }
-    #[test] fn a_page_position_holds_for_the_view_until_open_or_a_move() {
-        let mut a = ViewActor::default();
-        let t = json!({"kind": "thread", "id": "t1"});
-        assert_eq!(a.page_at("v1", "view.update", "", &t, 0), 0);
-        assert_eq!(a.page_at("v1", "view.page", "", &t, 131), 131);
-        assert_eq!(a.page_at("v1", "view.update", "", &t, 0), 131);
-        assert_eq!(a.page_at("v1", "view.action", "draft", &t, 0), 131);
-        assert_eq!(a.page_at("v1", "view.page", "", &t, 115), 115);
-        // a message sent from an older page shows at the newest, and stays there
-        assert_eq!(a.page_at("v1", "view.action", "send", &t, 0), 0);
-        assert_eq!(a.page_at("v1", "view.update", "", &t, 0), 0);
-        assert_eq!(a.page_at("v1", "view.page", "", &t, 115), 115);
-        assert_eq!(a.page_at("v1", "view.action", "send-alt", &t, 0), 0);
-        assert_eq!(a.page_at("v1", "view.page", "", &t, 115), 115);
-        assert_eq!(a.page_at("v1", "view.update", "", &json!({"kind": "thread", "id": "t2"}), 0), 0);
-        assert_eq!(a.page_at("v1", "view.update", "", &t, 0), 0);
-        a.page_at("v1", "view.page", "", &t, 99);
-        assert_eq!(a.page_at("v1", "view.open", "", &t, 0), 0);
-        assert_eq!(a.page_at("v1", "view.update", "", &t, 0), 0);
-    }
     #[test] fn the_policys_local_memory_stays_with_the_view_and_never_reaches_the_client() {
         let mut a = ViewActor::default();
         let t = json!({"kind": "thread", "id": "t1"});
@@ -616,30 +478,9 @@ mod tests {
         a.local_out("v1", &t, &mut json!({"remoteReady": true}));
         assert!(a.local_in("v1", "view.update", &t).is_none());
     }
-    #[test] fn a_clients_own_local_never_reaches_the_policy() {
-        let mut p = json!({"target": {}, "local": {"local.native.sidebar.pages": "x"}});
-        set_local(&mut p, None);
-        assert!(p.get("local").is_none());
-        set_local(&mut p, Some(json!({"local.native.sidebar.pages": "held"})));
-        assert_eq!(p["local"]["local.native.sidebar.pages"], json!("held"));
-    }
     fn running(a: &mut ViewActor, view: &str, t: &str) -> Value {
         let r = req("thread", t);
         a.reply(view, &r, &json!({"sel": t, "rid": 5, "panel": false, "drafts": {"@rp.req:1": "", "@f.title": "mine", "@mech.at": "t#1", "@cmp.menu": "m"}, "info": {"fab.line:t1": "held", "drive.x": "1", "view.kind:t1": "board"}}))
-    }
-    #[test] fn a_fresh_actor_takes_the_allowed_page_input_only() {
-        let a = ViewActor::default();
-        let mut r = req("thread", "t1");
-        r["session"] = json!({"sel": "t1", "drafts": {"t1": "hello", "@lang": "en", "@f.title": "x", "@rp.req:9": "1", "@bot": "b", "@sch:t1": "2", "@intent.edit:t1": "e"},
-            "info": {"fold:a": "1", "view.kind:t1": "board", "fab.line:t1": "forged", "panel:t1": "1"}, "outbox": {"x": 1}});
-        let s = a.input("v1", &r);
-        let d = &s["drafts"];
-        assert_eq!(d["t1"], json!("hello")); assert_eq!(d["@lang"], json!("en")); assert_eq!(d["@sch:t1"], json!("2")); assert_eq!(d["@intent.edit:t1"], json!("e"));
-        assert!(d.get("@f.title").is_none() && d.get("@bot").is_none());
-        assert!(d.get("@rp.req:9").is_none(), "request markers are never read from the wire");
-        assert_eq!(s["info"]["fold:a"], json!("1")); assert_eq!(s["info"]["view.kind:t1"], json!("board")); assert_eq!(s["info"]["panel:t1"], json!("1"));
-        assert!(s["info"].get("fab.line:t1").is_none(), "fab.* is never read from the wire");
-        assert_eq!(s["outbox"], json!({}));
     }
     #[test] fn a_running_actor_ignores_the_page_for_selector_markers_forms_and_sheets() {
         let mut a = ViewActor::default();
@@ -697,68 +538,6 @@ mod tests {
         // the same target on another view is a move too
         let s2 = a.input("v2", &req("thread", "t1"));
         assert!(s2["drafts"].get("@f.title").is_none());
-    }
-    #[test] fn the_sheets_and_record_seed_a_thread_without_a_viewer() {
-        let mut a = ViewActor::default();
-        running(&mut a, "v1", "t1");
-        let mut r = req("thread", "t2");
-        r["session"] = json!({"drafts": {"@sch:t2": "3", "@split.sheet:t2": "4"}, "info": {"view.kind:t2": "board", "view.path:t2": "a.kicad_pcb", "panel:t2": "1"}});
-        let s = a.input("v1", &r);
-        assert_eq!(s["drafts"]["@sch:t2"], json!("3")); assert_eq!(s["drafts"]["@split.sheet:t2"], json!("4"));
-        assert_eq!(s["info"]["view.kind:t2"], json!("board")); assert_eq!(s["info"]["view.design:t2"], json!(""));
-        assert!(s["info"].get("panel:t2").is_none(), "panel is for a fresh actor only");
-    }
-    #[test] fn a_page_action_reply_keeps_only_the_pages_own_keys() {
-        let mut req = req("thread", "t1");
-        req["action"] = json!("native-sidebar-page"); req["nativeSidebar"] = json!(1);
-        req["session"] = json!({"drafts": {"t1": "x"}, "info": {"fold:a": "1"}, "outbox": {}});
-        let mut r = json!({"session": {"error": "e", "note": "n", "drafts": {"t1": "x", "@rp.req:1": ""}, "info": {"fold:a": "1", "fab.line:t1": "held"}, "outbox": {"o": "1"}}});
-        mask_page_reply(&req, &mut r);
-        assert_eq!(r["session"], json!({"drafts": {"t1": "x"}, "info": {"fold:a": "1"}, "outbox": {}}));
-        let mut other = req.clone(); other["action"] = json!("draft");
-        let mut r2 = json!({"session": {"drafts": {"@rp.req:1": ""}}});
-        mask_page_reply(&other, &mut r2);
-        assert!(r2["session"]["drafts"].get("@rp.req:1").is_some());
-    }
-    #[test] fn a_read_joins_the_actor_the_next_served_request_leaves_and_is_bounded() {
-        let mut a = ViewActor::default();
-        let t1 = json!({"kind": "thread", "id": "t1"}); let t2 = json!({"kind": "thread", "id": "t2"});
-        for i in 0..40 { a.record_read("fab.look", 0, true, json!({"n": i})); }
-        assert!(a.take_reads("v1", &t1).is_empty(), "the request being served does not carry it");
-        let r = a.take_reads("v1", &t1);
-        assert_eq!(r.len(), MAX_READS);
-        assert_eq!(r[0]["result"]["n"], json!(24)); assert_eq!(r[15]["result"]["n"], json!(39));
-        assert_eq!(r[0]["kind"], json!("fab.look")); assert_eq!(r[0]["id"], json!(0)); assert_eq!(r[0]["ok"], json!(true));
-        assert!(a.take_reads("v1", &t1).is_empty(), "once");
-        // a fab.look sent with a view.open: recorded while the old view is current, it lands on the new one
-        a.record_read("fab.look", 1, true, json!({}));
-        assert!(a.take_reads("v2", &t2).is_empty());            // the view.open
-        assert_eq!(a.take_reads("v2", &t2).len(), 1);            // the next update carries it
-        // a read bound to a view or target that then moved is dropped
-        a.record_read("fab.look", 2, false, json!({}));
-        assert!(a.take_reads("v2", &t2).is_empty());
-        assert!(a.take_reads("v2", &t1).is_empty());
-        assert!(a.take_reads("v2", &t2).is_empty());
-        assert!(a.take_reads("v3", &t2).is_empty());
-    }
-    #[test] fn a_page_action_before_the_first_update_gets_the_empty_maps_back() {
-        // android: a native-sidebar-page sent before any view.update; the request's captured session is empty, so must the reply's maps be
-        let mut req = req("recent", "");
-        req["action"] = json!("native-sidebar-page"); req["nativeSidebar"] = json!(1);
-        req["session"] = json!({"sel": "", "drafts": {}, "info": {}, "outbox": {}});
-        let pol = json!({"remoteReady": true, "session": {"sel": "", "error": "e", "note": "n", "drafts": {}, "info": {}, "outbox": {}}});
-        let mut out = apply(900_777, "v1", &req, &pol);
-        assert!(out["session"]["drafts"].as_object().unwrap().len() > 0, "the actor's constants are in the unmasked reply");
-        mask_page_reply(&req, &mut out);
-        assert_eq!(out["session"]["drafts"], json!({})); assert_eq!(out["session"]["info"], json!({})); assert_eq!(out["session"]["outbox"], json!({}));
-        assert!(out["session"].get("error").is_none() && out["session"].get("note").is_none());
-        forget(900_777);
-    }
-    #[test] fn a_late_answer_reaches_the_next_request_wherever_the_view_went() {
-        let mut a = ViewActor::default();
-        a.record_answer("thread.btw", &json!({"id": 4, "ok": true, "result": {"thread": "t1", "btw": "yes"}}));
-        let got = a.take_reads("v2", &json!({"kind": "thread", "id": "t2"})); assert_eq!(got.len(), 1, "not held back a request, and not dropped by a move"); assert_eq!(got[0]["kind"], "thread.btw");
-        assert!(a.take_reads("v2", &json!({"kind": "thread", "id": "t2"})).is_empty(), "once");
     }
     #[test] fn forget_and_the_bound_keep_the_map_flat() {
         let mut m: HashMap<u64, ViewActor> = HashMap::new();

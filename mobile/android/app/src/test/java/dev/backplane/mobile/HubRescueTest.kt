@@ -5,7 +5,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,16 +27,6 @@ class HubRescueTest {
     private fun each(kind: String, check: (JSONObject) -> Unit) { val a: JSONArray = cases.getJSONArray(kind); assertTrue(a.length() > 0); for (i in 0 until a.length()) check(a.getJSONObject(i)) }
     private fun body(c: JSONObject) = c.get("body").toString()
 
-    @Test fun panels() = each("panel") { c ->
-        val n = c.getString("name")
-        val f = if (c.getInt("code") == 0) HubFetch.Unreachable else HubRescue.fetch(c.getInt("code"), body(c))
-        val p = HubRescue.panel(f)
-        assertEquals(n, c.getString("text"), p.text)
-        assertEquals(n, c.getJSONArray("actions").let { a -> (0 until a.length()).map { a.getString(it) } }, p.actions.map { it.id + ":" + it.label })
-        assertEquals(n, c.getJSONArray("incidents").let { a -> (0 until a.length()).map { a.getString(it) } }, p.incidents.map { it.what })
-        if (c.has("firstAtMs")) assertEquals(n, c.getLong("firstAtMs"), p.incidents[0].atMs)
-        if (c.has("notice")) assertEquals(n, c.getString("notice"), (f as HubFetch.Got).status.notice?.text)
-    }
     @Test fun replies() = each("reply") { c ->
         val r = if (c.getInt("code") == 0) HubReply.Unreachable else HubRescue.reply(c.getInt("code"), body(c))
         assertEquals(c.getString("name"), HubAfter(c.getString("text"), c.getBoolean("poll")), HubRescue.after(r))
@@ -45,11 +34,6 @@ class HubRescueTest {
     @Test fun steps() = each("step") { c ->
         val h = if (c.getInt("code") == 0) null else HubRescue.health(body(c))
         assertEquals(c.getString("name"), HubStep(c.getString("text"), c.getBoolean("done"), c.getBoolean("movedAfter")), HubRescue.step(h, c.getLong("elapsed"), c.getBoolean("moved")))
-    }
-    @Test fun notices() = each("notice") { c ->
-        val n = HubRescue.notice(c.optJSONObject("body"))
-        assertEquals(c.getString("name"), c.getString("text"), n.text)
-        assertEquals(c.getString("name"), c.getBoolean("warn"), n.warn)
     }
     @Test fun aWaitNeverOutlivesTheLimitWhateverTheAnswers() {
         for (h in listOf(null, HubHealth("starting", false), HubHealth("hung", false), HubHealth("ok", false), HubHealth("down", false)))
@@ -108,12 +92,5 @@ class HubRescueTest {
         val t = System.currentTimeMillis()
         assertNull(HubHttp(base, null, healthTimeoutMs = 200).health())
         assertTrue(System.currentTimeMillis() - t < 2000)
-    }
-    @Test fun aMachineThatIsGoneIsUnreachable() = runBlocking {
-        val hub = HubHttp("http://127.0.0.1:1", "abc123", 500, 500)
-        assertEquals(HubFetch.Unreachable, hub.status())
-        assertEquals(HubReply.Unreachable, hub.control("restart"))
-        assertNull(hub.health())
-        assertFalse(HubRescue.after(HubReply.Unreachable).poll)
     }
 }

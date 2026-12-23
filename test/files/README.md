@@ -13,10 +13,8 @@ Registered through api.rs by `files::start(hub)`. Raw numbers: `build/gpui/resul
 - **Deliberate differences from the JS hub** (all refusals): unknown thread ids list/run nothing (the JS hub lists `/` and runs git in its own cwd); `kicad.watch`, `kicad.warm`, `kicad_ipc`
   and `mech.render` name only folders/files under known projects; NUL in a path is refused with the Fm.safe error; `file.open` is refused on a copied log.
 
-## Tests (all on Boat)
-`sh test/files/boat-test-job.sh` (harness crate of pure modules + the main crate's `files::` tests), `sh test/files/boat-build-job.sh` (release build, binary to `build/gpui/files-bin/`).
-End to end against the JS hub on the desktop (finished binaries, own ports 3850-3859): `e2e_parity.mjs` (files.dir, /img), `e2e_plot.mjs` (kicad.watch/info frames byte for byte), `e2e_git.mjs`, `bench.mjs`, `bench_rpc.mjs`.
-3D and renders: `glb_fixtures.py DIR` (48 hand-made GLBs, malformed ones included), `glb_corpus.sh OUT RUNTIME` (demo boards through kicad-cli), `mesh_compare.py OUT ORACLE BPPLOT DIR...`, `mesh_bench.py`, `e2e_solid.mjs` (JS hub against Rust hub, ports 3890-3899: 3D watches, `mech.render`, the process tree; `SOLID_FREECAD=1` meshes a STEP with no Bun, `SOLID_CHILD=1` is the fallback). `boat-step2glb-job.sh` builds the tool for the STEP oracle. `harness/tests/kicad_mesh_parity.rs` holds Rust against goldens binary wrote (`fixtures/mesh/`), so Boat checks parity with no . A fitted camera stands outside the model, so near-plane clipping is never reached by a render: only `mesh.rs`'s unit test covers it.
+## Tests
+`scripts/cargo-q test --offline files::` in `native/host`.
 
 ## Not ported
 the hub binary's own `--render` flag (agents are told to run `<hub> --render`: main.rs must call `kicad::render::run`, not this stream's file; `bp-plot --render` does the same today), web stamps (`stamps`), split views, history `PWarm` beyond versions, `kicad.install`,
@@ -25,7 +23,6 @@ the hub binary's own `--render` flag (agents are told to run `<hub> --render`: m
 ## Design review and KiCad 10 copies
 `files/rv.rs` (review.bom, checks, tick, comment, release; the parts change on a new pull request) and `files/export10.rs` (kicad.export10, and `mcp` for the agents' kicad_export10) run in the hub, with no `--review` child and no Bun. The rules are pure twins in `kicad/{bj,cad,bom,checks,release,review,kexport}.rs`; `bj.rs` is core/json exactly, because serde_json is neither as lenient nor keeps a number's text. Their shell text is extracted like the rest.
 Deliberate differences, all refusals, listed at the top of `rv.rs`: a version must name the thread's own repository and a commit id (the JS hub runs `git show` anywhere, and a commit word starting with "-" is an option to it: `--output` writes a file); no checklist write through a link; a comment needs a thread with a folder; a hub on a copied log ticks nothing, releases nothing and runs no project's own checks.
-`e2e_review.mjs` compares both hubs on the same paths (ports 3880/3881) and exits 1 when release, gate, publish or consent did not really run: equal failures are not parity. It must not override XDG_RUNTIME_DIR, which `systemd-run --user` needs. Results: `build/gpui/results/files/README.md`.
 
 ## KiCad IPC checks
 

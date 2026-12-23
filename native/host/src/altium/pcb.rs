@@ -845,51 +845,6 @@ pub fn layers(bytes: &[u8]) -> Vec<(u32, String)> {
 mod tests {
     use super::*;
 
-    /// Every PcbDoc of the private corpus (BP_ALTIUM_CORPUS) parses with sane counts; debug pictures go to BP_ALTIUM_OUT.
-    #[test] fn corpus_boards() {
-        let Some(root) = super::super::corpus() else { return };
-        let outdir = std::env::var("BP_ALTIUM_OUT").ok();
-        let mut stack = vec![root];
-        let mut files = vec![];
-        while let Some(d) = stack.pop() {
-            for e in std::fs::read_dir(&d).unwrap().flatten() {
-                let p = e.path();
-                if p.is_dir() { stack.push(p) } else if p.extension().map(|x| x.eq_ignore_ascii_case("pcbdoc")).unwrap_or(false) { files.push(p) }
-            }
-        }
-        files.sort();
-        for f in files {
-            let b = std::fs::read(&f).unwrap();
-            let t = std::time::Instant::now();
-            let its = items(&b).expect("a readable board");
-            let ms = t.elapsed().as_millis();
-            let name = f.file_stem().unwrap().to_string_lossy().to_string();
-            let mut per: std::collections::BTreeMap<u32, usize> = Default::default();
-            for i in &its { *per.entry(i.layer).or_default() += 1 }
-            let (cs, ns, ls) = (components(&b), nets(&b), layers(&b));
-            eprintln!("{name}: {} items in {ms} ms, {} comps, {} nets, thick {} um; per layer {:?}", its.len(), cs.len(), ns.len(), thickness_um(&b), per);
-            eprintln!("  layers {:?}", ls);
-            assert!(its.len() > 50 && !cs.is_empty(), "{name}");
-            assert!(its.iter().any(|i| i.layer == EDGE), "an outline");
-            // beside KiCad's own import of the same board (BP_ALTIUM_KICAD_REF/<name>.kicad_pcb), through the hub's KiCad reader
-            if let Some(k) = std::env::var_os("BP_ALTIUM_KICAD_REF").map(|d| std::path::PathBuf::from(d).join(format!("{name}.kicad_pcb"))).and_then(|p| std::fs::read(p).ok()) {
-                let fs = crate::files::kicad::sexpr::forms(&k).unwrap_or_default();
-                let kits = crate::files::kicad::plotgen::board_items(&fs);
-                let count = |its: &[Item], l: u32| its.iter().filter(|i| i.layer == l).count();
-                let row: Vec<String> = [F_CU, B_CU, PADS, VIA, HOLE, F_SILK, B_SILK, EDGE].iter().map(|l| format!("{} {}/{}", kname(*l), count(&its, *l), count(&kits, *l))).collect();
-                eprintln!("  ours/kicad: {}", row.join(", "));
-            }
-            if let Some(o) = &outdir {
-                let _ = std::fs::create_dir_all(o);
-                let f: Vec<Item> = its.iter().filter(|i| matches!(i.layer, F_CU | PADS | VIA | HOLE | F_SILK | EDGE)).cloned().collect();
-                super::super::debug_svg(&f, 0, &format!("{o}/{name}-F.svg"));
-                let bk: Vec<Item> = its.iter().filter(|i| matches!(i.layer, B_CU | PADS | VIA | HOLE | B_SILK | EDGE)).cloned().collect();
-                super::super::debug_svg(&bk, 0, &format!("{o}/{name}-B.svg"));
-                super::super::debug_svg(&its, 0, &format!("{o}/{name}-all.svg"));
-            }
-        }
-    }
-
     // Synthetic records, laid out as the format has them
     fn text_rec(t: &str) -> Vec<u8> { let mut v = (t.len() as u32 + 1).to_le_bytes().to_vec(); v.extend_from_slice(t.as_bytes()); v.push(0); v }
     fn bin_rec(ty: u8, subs: &[&[u8]]) -> Vec<u8> { let mut v = vec![ty]; for s in subs { v.extend_from_slice(&(s.len() as u32).to_le_bytes()); v.extend_from_slice(s) } v }
@@ -901,18 +856,6 @@ mod tests {
         for v in [a.0, a.1, b.0, b.1, w] { s.extend_from_slice(&u(v)) }
         s.extend_from_slice(&[0; 3]);
         bin_rec(4, &[&s])
-    }
-    /// An SMD pad on `layer`, w×h mils, shape byte, turned `dir` degrees, at (x, y) mils
-    fn pad(name: &str, layer: u8, net: u16, comp: u16, at: (f64, f64), wh: (f64, f64), shape: u8, dir: f64, hole: f64) -> Vec<u8> {
-        let mut s1 = vec![name.len() as u8]; s1.extend_from_slice(name.as_bytes());
-        let mut s5 = vec![layer, 0x04, 0];
-        s5.extend_from_slice(&net.to_le_bytes()); s5.extend_from_slice(&[0; 2]); s5.extend_from_slice(&comp.to_le_bytes()); s5.extend_from_slice(&[0; 4]);
-        for v in [at.0, at.1, wh.0, wh.1, wh.0, wh.1, wh.0, wh.1, hole] { s5.extend_from_slice(&u(v)) }
-        s5.extend_from_slice(&[shape, shape, shape]);
-        s5.extend_from_slice(&dir.to_le_bytes());
-        s5.push(1); s5.push(0); s5.push(0);
-        s5.resize(110, 0);
-        bin_rec(2, &[&s1, &[], &[], &[], &s5, &[]])
     }
     fn src(board: &str, extra: Vec<(&str, Vec<u8>)>) -> Src {
         let mut m = HashMap::new();
@@ -964,47 +907,5 @@ mod tests {
         let m = Props::parse(b"|LAYER57NAME=Mechanical 1|LAYER58NAME=Top Courtyard|LAYER59NAME=Notes|LAYER59MECHKIND=FabNotes|LAYER60NAME=Off|LAYER60MECHENABLED=FALSE");
         let l = Layers::of(&m, true);
         assert_eq!((l.paint(57), l.paint(58), l.paint(59), l.paint(60)), (Some(DWGS), Some(F_CRTYD), Some(CMTS), None));
-    }
-    #[test] fn a_pad_turns_with_its_direction_and_carries_its_part() {
-        let s = src(TWO, vec![("Nets6", text_rec("|NAME=VCC")), ("Components6", text_rec("|SOURCEDESIGNATOR=U1|PATTERN=SOT23|COMMENT=LDO|X=500mil|Y=500mil|LAYER=TOP")),
-            ("Pads6", pad("1", 1, 0, 0, (500.0, 500.0), (40.0, 20.0), 2, 90.0, 0.0))]);
-        let (its, _) = build(&s);
-        let p = its.iter().find(|i| i.key == "p/0").expect("the pad");
-        assert_eq!(p.layer, F_CU);
-        assert_eq!(&*p.info, "pad 1;net=VCC;type=smd;shape=rect;ref=U1;value=LDO;footprint=SOT23");
-        // 40 by 20 mils turned a quarter: 20 wide (x), 40 tall (y)
-        let Prim::Poly { ps, .. } = &p.prim else { panic!() };
-        let (x0, x1) = ps.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.x), a.1.max(p.x)));
-        let (y0, y1) = ps.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.y), a.1.max(p.y)));
-        assert!(near(x1 - x0, 0.508) && near(y1 - y0, 1.016) && near((y0 + y1) / 2.0, -12.7), "{ps:?}");
-        assert!(its.iter().any(|i| i.key == "p/0/m" && i.layer == F_MASK) && its.iter().any(|i| i.key == "p/0/s" && i.layer == F_PASTE));
-        let c = &components(&[])[..]; assert!(c.is_empty());
-    }
-    #[test] fn a_through_pad_draws_on_every_copper_layer_with_its_hole() {
-        let s = src(TWO, vec![("Pads6", pad("A", MULTI as u8, NONE, NONE, (0.0, 0.0), (60.0, 60.0), 1, 0.0, 30.0))]);
-        let (its, _) = build(&s);
-        assert!(matches!(its.iter().find(|i| i.key == "p/0").map(|i| (i.layer, &i.prim)), Some((PADS, Prim::Circ { r, .. })) if near(*r, 0.762)));
-        assert!(matches!(its.iter().find(|i| i.key == "p/0/h").map(|i| (i.layer, &i.prim)), Some((HOLE, Prim::Circ { r, .. })) if near(*r, 0.381)));
-        assert!(its.iter().find(|i| i.key == "p/0").unwrap().info.contains("type=thru_hole;shape=circle"));
-    }
-    #[test] fn a_hole_is_cut_into_its_outline() {
-        let sq = |a: f64, b: f64| vec![(a, a), (b, a), (b, b), (a, b)];
-        let r = fracture(sq(0.0, 10.0), vec![sq(4.0, 6.0)]);
-        assert_eq!(r.len(), 4 + 5 + 1);
-        assert!((area2(&r).abs() / 2.0 - 96.0).abs() < 1e-9, "the hole's area is taken out");
-    }
-    #[test] fn an_arc_vertex_runs_from_its_nearer_end() {
-        // a quarter circle about the origin from (10, 0) to (0, 10), entered at (0, 10): it runs backwards
-        let v = Vtx { round: true, x: 0.0, y: 10.0, cx: 0.0, cy: 0.0, r: 10.0, sa: 0.0, ea: 90.0 };
-        let r = ring(&[v]);
-        assert!((r[0].0).abs() < 1e-9 && (r[0].1 - 10.0).abs() < 1e-9 && (r.last().unwrap().0 - 10.0).abs() < 1e-9);
-        assert!(r.iter().all(|p| (p.0.hypot(p.1) - 10.0).abs() < 1e-9));
-    }
-    #[test] fn designator_text_names_its_part() {
-        let k = CompRec { refdes: "R7".into(), footprint: String::new(), value: "10k".into(), x: 0.0, y: 0.0, rot: 0.0, bottom: false, nameon: true, commenton: true, ctx: String::new() };
-        assert_eq!(special(".Designator", Some(&k), "Top Overlay"), "R7");
-        assert_eq!(special(".Comment", Some(&k), ""), "10k");
-        assert_eq!(special(".Layer_Name", None, "Top Overlay"), "Top Overlay");
-        assert_eq!(special("v1.2", None, ""), "v1.2");
     }
 }

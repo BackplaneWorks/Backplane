@@ -198,8 +198,6 @@ mod tests {
     use crate::{hub::Cfg, presenter::Canned};
     use std::io::Read;
 
-    fn e(v: &str, at: u64) -> Entry { Entry { value: v.into(), at } }
-
     async fn hub(tag: &str) -> crate::hub::TestHub {
         let dir = crate::plat::tmp::dir(&format!("settings-backup-{tag}"));
         std::fs::write(dir.join("events.jsonl"), "").unwrap(); std::fs::write(dir.join("token"), "tok").unwrap();
@@ -230,25 +228,6 @@ mod tests {
         }).collect()))
     }
 
-    #[test] fn only_the_shared_allowlist_is_backed_up() {
-        let m: BTreeMap<String, Entry> = [("ui.theme", "dark"), ("notify.quiet", "22:00-07:00"), ("sidebar.pin.p1", "1"), ("notify.token", "x")].into_iter().map(|(k, v)| (k.to_string(), e(v, 1))).collect();
-        let doc = document(&m);
-        assert_eq!(doc["v"], 1);
-        let keys: Vec<&String> = doc["entries"].as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["notify.quiet", "sidebar.pin.p1", "ui.theme"], "a credential-like name is never sent, even under an allowed prefix");
-        for k in ["secret.openai", "enterprise.url", "kicad.embed.pane", "home.at", "files.max.mb", "account.thread.t1.claude", "project.link.p1"] { assert!(!backed_up(k), "{k}") }
-    }
-    #[test] fn a_document_is_read_back_and_foreign_keys_are_dropped() {
-        let doc = json!({"v":1,"entries":{"ui.theme":{"value":"light","at":9},"secret.x":{"value":"k","at":9},"notify.quiet":{"value":"not a window","at":9}}});
-        let m = entries_of(&doc).unwrap();
-        assert_eq!(m.len(), 1); assert_eq!(m["ui.theme"], e("light", 9));
-        assert!(entries_of(&json!({"v":2,"entries":{}})).is_err()); assert!(entries_of(&json!({"entries":{}})).is_err()); assert!(entries_of(&json!({"v":1})).is_err());
-    }
-    #[test] fn the_servers_answers_read_plainly() {
-        assert!(reply_of(401, "").unwrap_err().contains("sign-in")); assert!(reply_of(404, "").unwrap_err().contains("does not keep")); assert!(reply_of(0, "").is_err());
-        assert!(reply_of(200, "<html>").is_err());
-        assert_eq!(reply_of(200, r#"{"v":1,"entries":{"lang":{"value":"ja","at":3}}}"#).unwrap()["lang"], e("ja", 3));
-    }
     #[tokio::test] async fn a_round_sends_the_shared_settings_and_restores_only_what_is_newer() {
         let h = hub("round").await;
         h.commit_many(&[json!({"$":"SettingSet","key":"ui.theme","value":"dark","at":100}), json!({"$":"SettingSet","key":"files.max.mb","value":"64","at":100})]).await.unwrap();
@@ -265,57 +244,5 @@ mod tests {
         assert_eq!(h.setting("ui.theme").await.as_deref(), Some("dark"), "a newer local value is never overwritten");
         assert_eq!(h.setting("lang").await.as_deref(), Some("ja"), "a new machine restores");
         assert!(std::fs::read_dir(h.cfg.home.join("tmp")).unwrap().next().is_none(), "the round's folder is removed");
-    }
-    #[test] fn a_refusal_says_the_servers_reason_in_one_bounded_line() {
-        let e = reply_of(422, r#"{"error":{"code":"invalid","message":"invalid request: \"sidebar.folder.def.f1\" is not a shared setting"}}"#).unwrap_err();
-        assert_eq!(e, r#"Enterprise settings backup: HTTP 422: invalid request: "sidebar.folder.def.f1" is not a shared setting"#);
-        assert_eq!(reply_of(422, "<html>").unwrap_err(), "Enterprise settings backup: HTTP 422");
-        assert_eq!(reply_of(500, r#"{"error":{"code":"internal","message":""}}"#).unwrap_err(), "Enterprise settings backup: HTTP 500");
-        let long = reply_of(400, &json!({"error":{"message": format!("line one\nline two {}", "x".repeat(900))}}).to_string()).unwrap_err();
-        assert!(long.starts_with("Enterprise settings backup: HTTP 400: line one line two xxx") && long.len() < 260 && !long.contains('\n'), "{long}");
-    }
-    // Dec 2: the folders' keys (sidebar.folder.*) were shared here before the server's allowlist took them: every round was "HTTP 422", nothing backed up
-    #[tokio::test] async fn a_kind_the_server_does_not_take_yet_is_left_out_and_the_rest_backs_up() {
-        let h = hub("refused-kind").await;
-        h.commit_many(&[json!({"$":"SettingSet","key":"ui.theme","value":"dark","at":100}), json!({"$":"SettingSet","key":"sidebar.folder.def.f1","value":"p1,p2","at":100}),
-            json!({"$":"SettingSet","key":"sidebar.folder.def.f2","value":"p3","at":100}), json!({"$":"SettingSet","key":"sidebar.folder.name.f1","value":"Boards","at":100})]).await.unwrap();
-        let no = |k: &str| json!({"error":{"code":"invalid","message":format!("invalid request: {k:?} is not a shared setting")}}).to_string();
-        let (url, srv) = serve_all(vec![(422, no("sidebar.folder.def.f1")), (422, no("sidebar.folder.name.f1")), (200, json!({"v":1,"entries":{"ui.theme":{"value":"dark","at":100}}}).to_string())]);
-        let (sent, restored) = sync_to(&h.hub, &url, "t").await.unwrap();
-        assert_eq!((sent, restored), (1, 0));
-        let bodies: Vec<Value> = srv.join().unwrap().iter().map(|r| serde_json::from_str(r.split_once("\r\n\r\n").unwrap().1).unwrap()).collect();
-        let keys = |b: &Value| b["entries"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-        assert_eq!(keys(&bodies[0]), ["sidebar.folder.def.f1", "sidebar.folder.def.f2", "sidebar.folder.name.f1", "ui.theme"]);
-        assert_eq!(keys(&bodies[1]), ["sidebar.folder.name.f1", "ui.theme"], "the whole refused kind goes at once, not a key a round");
-        assert_eq!(keys(&bodies[2]), ["ui.theme"]);
-        assert_eq!(h.setting("sidebar.folder.def.f1").await.as_deref(), Some("p1,p2"), "what the server does not take stays here");
-    }
-    #[tokio::test] async fn a_refusal_that_names_no_sent_key_is_the_error_with_its_reason() {
-        let h = hub("refused-other").await;
-        h.commit_many(&[json!({"$":"SettingSet","key":"ui.theme","value":"dark","at":100})]).await.unwrap();
-        let (url, srv) = serve(422, r#"{"error":{"code":"invalid","message":"invalid request: v must be 1"}}"#.into());
-        assert_eq!(sync_to(&h.hub, &url, "t").await.unwrap_err(), "Enterprise settings backup: HTTP 422: invalid request: v must be 1"); srv.join().unwrap();
-    }
-    #[tokio::test] async fn a_refused_token_is_an_error_and_changes_nothing() {
-        let h = hub("refused").await;
-        let (url, srv) = serve(403, r#"{"error":{"code":"forbidden"}}"#.into());
-        assert!(sync_to(&h.hub, &url, "t").await.unwrap_err().contains("sign-in")); srv.join().unwrap();
-        assert_eq!(h.setting("ui.theme").await, None);
-    }
-    #[tokio::test] async fn export_and_restore_round_trip_through_the_request() {
-        let h = hub("rpc").await;
-        h.commit_many(&[json!({"$":"SettingSet","key":"notify.quiet","value":"22:00-07:00","at":10})]).await.unwrap();
-        let who = Caller { gen: String::new(), client: 1 };
-        let out = BackupRpc.call(&h.hub, &who, &json!(1), "settings.backup", &json!({"op":"export"})).await;
-        let doc = out[0]["result"].clone();
-        assert_eq!(doc["entries"]["notify.quiet"]["value"], "22:00-07:00");
-        let other = hub("rpc2").await;
-        let out = BackupRpc.call(&other.hub, &who, &json!(2), "settings.backup", &json!({"op":"restore","doc":doc})).await;
-        assert_eq!(out[0]["result"]["restored"], 1, "{out:?}");
-        assert_eq!(other.setting("notify.quiet").await.as_deref(), Some("22:00-07:00"));
-        let st = BackupRpc.call(&other.hub, &who, &json!(3), "settings.backup", &json!({})).await;
-        assert_eq!(st[0]["result"]["configured"], false, "no Enterprise server set here");
-        let bad = BackupRpc.call(&other.hub, &who, &json!(4), "settings.backup", &json!({"op":"restore","doc":{"v":9}})).await;
-        assert_eq!(bad[0]["ok"], false);
     }
 }

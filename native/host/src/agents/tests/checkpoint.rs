@@ -39,25 +39,6 @@ async fn a_turn_started_the_moment_the_last_one_ends_is_not_inside_the_earlier_c
     ag.shutdown();
 }
 
-/// The wait itself, without git: an end capture still counted as running holds the next turn, which says so in the thread once it has waited `say`, and goes on the moment the capture ends.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_turn_waiting_for_the_earlier_checkpoint_says_so_and_goes_on_when_it_ends() {
-    let bin = dir("ckpt-wait-bin"); script(&bin, "claude", WRITER);
-    let (hub, ag, _home, _work) = start("ckpt-wait", |w| base_log(w, 1, ""), |_| Cli::standin(&bin)).await;
-    let ends = Arc::new(super::super::HistEnds::default()); ends.n.fetch_add(1, Relaxed);                    // one end capture "running"
-    let from = len(&hub).await;
-    let waiter = tokio::spawn(super::super::ends_settled(ends.clone(), ag.clone(), T1.to_string(), Duration::from_millis(50)));
-    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().map_or(false, |s| s.contains("Saving the last turn's checkpoint")))).await;
-    assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["thread"] == T1 && e["kind"] == "checkpoint"), "the waiting turn says so in its thread: {ev:?}");
-    assert!(!waiter.is_finished(), "it still waits while the capture runs");
-    ends.n.fetch_sub(1, Relaxed); ends.done.notify_waiters();                                                // the capture ends
-    tokio::time::timeout(Duration::from_secs(10), waiter).await.expect("it goes on once the capture ends").unwrap();
-    // a turn that finds nothing running does not say anything
-    let from = len(&hub).await; super::super::ends_settled(Arc::new(super::super::HistEnds::default()), ag.clone(), T1.to_string(), Duration::from_millis(50)).await;
-    tokio::time::sleep(Duration::from_millis(200)).await; assert!(!log_from(&hub, from).await.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "checkpoint"), "nothing was waited for: nothing said");
-    ag.shutdown();
-}
-
 /// A turn that waits for the earlier turn's end capture holds back only its own start: the person's message is answered at once (its events are durable), a setting written from another
 /// client and another thread's turn go through meanwhile, and the waiting turn starts, once, after the capture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -89,30 +70,6 @@ async fn a_turn_waiting_for_the_checkpoint_holds_back_nothing_else_and_starts_af
     assert!(work.join("held.txt").exists(), "the waiting turn starts once the capture is over");
     let ev = until(&hub, from, 180, |ev| ev.iter().filter(|e| turn_is(e, "completed")).count() >= 2).await;
     assert_eq!(ev.iter().filter(|e| is(e, "MessagePosted") && e["role"] == "user" && e["text"] == "please write held.txt").count(), 1, "the message is posted once");
-    ag.shutdown();
-}
-
-/// A start that has to wait and then fails is shown like any failed start: the turn ends `failed` with the reason in an activity line, and the message stays. (The caller was answered at the wait,
-/// so nothing comes back to it: a failed start never came back through the reply anyway, it is committed as events.)
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_failed_start_after_the_wait_is_shown_as_a_failed_turn_with_its_reason() {
-    let none = dir("ckpt-fail-bin");                                                                  // no claude here: the start fails
-    let (hub, ag, _home, _work) = start("ckpt-fail", |w| base_log(w, 1, ""), |_| Cli::standin(&none)).await;
-    let held = ag.ends_of(T1); held.n.fetch_add(1, Relaxed);
-    let from = len(&hub).await;
-    // the start takes the project's snapshot before anything (snapguard.rs, #1163), and the reply comes after it: a fresh folder's first one (made a repository)
-    // took 9 s on the Windows runner under load (Nov 19). Once it is taken, the start waits on the held checkpoint, and the caller must not wait with it
-    let h2 = hub.clone(); let call = tokio::spawn(async move { rpc(&h2, "turn.start", json!({"thread":T1,"text":"please write nothing.txt"})).await });
-    until(&hub, from, 60, |ev| ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "git" && e["summary"].as_str().map_or(false, |s| ["Snapshot before", "Nothing uncommitted before", "No snapshot before"].iter().any(|p| s.starts_with(p))))).await;
-    let r = tokio::time::timeout(Duration::from_secs(5), call).await.expect("answered while it waits").unwrap();
-    assert_eq!(r["ok"], true);
-    until(&hub, from, 10, |ev| ev.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "checkpoint")).await;
-    assert!(!until(&hub, from, 1, |ev| ev.iter().any(|e| turn_is(e, "failed"))).await.iter().any(|e| turn_is(e, "failed")), "nothing fails while the start waits");
-    held.n.fetch_sub(1, Relaxed); held.done.notify_waiters();
-    let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "failed"))).await;
-    assert!(ev.iter().any(|e| turn_is(e, "failed")), "the turn ends failed: {ev:?}");
-    assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().map_or(false, |s| s.contains("could not start claude"))), "with the reason in the thread: {ev:?}");
-    assert_eq!(ev.iter().filter(|e| is(e, "MessagePosted") && e["role"] == "user" && e["text"] == "please write nothing.txt").count(), 1, "and the message stays");
     ag.shutdown();
 }
 

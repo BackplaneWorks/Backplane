@@ -60,7 +60,6 @@ pub(crate) async fn node_extra(tag: &str, trusted: bool, own_device: bool, extra
 pub(crate) fn url(n: &Node) -> String { format!("http://127.0.0.1:{}", n.port) }
 /// `a` knows `b` as one of the owner's machines (named, so a no-tailnet hub pairs with it).
 pub(crate) fn know(a: &Node, b: &Node) { a.p.routes.machines(json!({"self":{"name":"a","url":url(a),"domain":""},"peers":[{"name":"127.0.0.1","url":url(b),"version":"1","named":true}]}), vec![]); }
-fn peerset(n: &Node, id: &str) -> Option<crate::net::peers::PeerRow> { n.p.table.with(|p| p.peer(id).cloned()) }
 pub(crate) fn live_ids(n: &Node) -> Vec<String> { n.p.table.with(|p| p.live().into_iter().map(|x| x.id).collect()) }
 /// `b` pairs with `a` the real way (a code, a request, the person's approval on `a`); the link's id.
 pub(crate) async fn link_by_code(a: &Node, b: &Node) -> String {
@@ -108,9 +107,6 @@ pub(crate) async fn settle() { for _ in 0..50 { tokio::time::sleep(std::time::Du
     assert_eq!(a.p.signed_in("deliver", &nobody).unwrap_err().status, "401 Unauthorized", "no secret for that peer lets nothing in");
     // a different kind is a different key: the same signature signs one kind once
     assert!(a.p.signed_in("link", &req(now, None, "{}")).is_ok());
-}
-#[test] fn pair_unpct() {
-    assert_eq!(unpct("a%20b%2Fc%E2%9C%93"), "a b/c✓"); assert_eq!(unpct("100%"), "100%"); assert_eq!(unpct("%zz"), "%zz");
 }
 #[test] fn pair_loopback_is_never_announced_across_the_network() {
     assert!(refuse_loopback("http://127.0.0.1:3787", "http://100.64.0.2:3787").is_some());

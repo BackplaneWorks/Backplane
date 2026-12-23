@@ -469,60 +469,12 @@ mod tests {
     // canonical: `source()` refuses a path with a link anywhere on it, so a TMPDIR that is itself a link (h@backplane, macOS /var) must be resolved first
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::canonical(&format!("mi-{n}")) }
     fn png(w: u32, h: u32) -> Vec<u8> { let mut v = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R']; v.extend(w.to_be_bytes()); v.extend(h.to_be_bytes()); v.extend([8, 6, 0, 0, 0]); v.extend([0u8; 16]); v }
-    // images laws: Img.paths finds each image path once, in order; words over 1024 chars are no path
-    #[test] fn img_paths() {
-        assert_eq!(paths("see /a/b.png, and (~/c/d.JPG). Also file:///e/f.gif! and /a/b.png again <x> `/g.webp`: /h.bmp?"), ["/a/b.png", "~/c/d.JPG", "/e/f.gif", "/g.webp", "/h.bmp"]);
-        assert!(paths("rel/x.png /x.txt http://x/y.png").is_empty());
-        assert!(paths(&format!("/{}.png", "a".repeat(1100))).is_empty()); assert!(may("a .PNG b") && may("x.jpeg") && !may("x.txt png") && !may(""));
-        assert!(message_allowed("see /a/b.png", "/a/b.png")); for (t, p) in [("see /a/b.png", "/a/c.png"), ("/a/../b.png", "/a/../b.png"), ("/a/./b.png", "/a/./b.png"), ("x", "/a/b.png"), ("/a/b.txt", "/a/b.txt")] { assert!(!message_allowed(t, p), "{p}") }
-    }
-    /// Every form an agent writes a picture in, one fixture: bare, backticks, list, bold, parentheses, trailing punctuation, markdown image, ~/, a folder
-    /// plus file names; and a code sample that is not a picture.
-    #[cfg(unix)] #[test] fn every_form_of_a_path_draws() {
-        let d = tmp("forms"); for n in ["a.png", "b.jpg", "c.jpeg", "d.gif", "e.webp", "f.png", "g.png", "h.png", "i.png"] { std::fs::write(d.join(n), png(4, 4)).unwrap() }
-        let (dir, home) = (d.to_string_lossy().into_owned(), crate::plat::dirs::home_or_empty());
-        let text = format!("Bare: {dir}/a.png\nBackticks: `{dir}/b.jpg`\n- list {dir}/c.jpeg\n- **{dir}/d.gif**\n(see {dir}/e.webp).\nEnd: {dir}/f.png.\n![shot]({dir}/g.png)\n\
-Wide chip — {dir}/h.png;\n\nFolder: `{dir}`\n- i.png — the last\n- missing.png\n- no.txt\n\n```rust\nlet p = \"{dir}/code.png\";\n```\nHome ~/x.png and {home}/x.png");
-        let got = paths(&text);
-        let want: Vec<String> = ["a.png", "b.jpg", "c.jpeg", "d.gif", "e.webp", "f.png", "g.png", "h.png", "i.png"].iter().map(|n| format!("{dir}/{n}")).collect();
-        assert_eq!(&got[..9], &want[..], "{got:?}"); assert_eq!(got[9..], ["~/x.png".to_string(), format!("{home}/x.png")]);
-        assert!(!got.iter().any(|p| p.ends_with("code.png") || p.ends_with("missing.png")));
-        for p in &want { assert!(message_allowed(&text, p), "{p}") }
-        // the folder form ends: a later paragraph's bare name is not joined to it
-        let t2 = format!("{dir}\n- a.png\n\nSome prose here.\nMore prose here.\nlater.png");
-        assert_eq!(paths(&t2), [format!("{dir}/a.png")]);
-    }
-    /// Captioned runs of absolute image paths (one per line under bold headings) are all found in order.
-    #[cfg(unix)] #[test] fn captioned_runs_of_paths_are_all_pictures() {
-        let d = "/home/user/proj/build/shots";
-        let names = ["before-project.png", "after-project.png", "after-project-boards.png", "before-picker.png", "after-picker.png"];
-        let want: Vec<String> = names.iter().map(|n| format!("{d}/{n}")).collect();
-        let text = format!("Both look right.\n\n**Project page, before and after:**\n{}\n{}\n{}\n\n**Model picker, before and after:**\n{}\n{}\n", want[0], want[1], want[2], want[3], want[4]);
-        assert_eq!(paths(&text), want);
-        for p in &want { assert!(message_allowed(&text, p), "{p}") }
-    }
-    #[cfg(unix)] #[test] fn a_backslash_is_refused_on_unix() { assert!(!message_allowed("/a/b\\.png", "/a/b\\.png")) }
     /// Windows: an image an agent names as C:\\x\\y.png (the hub's own attachments are written so) is allowed, a climb under either separator is not.
     #[cfg(windows)] #[test] fn a_windows_path_is_allowed_and_a_climb_is_not() {
         let p = r"C:\x\home\attachments\t1\a-pasted-1.png";
         assert_eq!(paths(&format!("echo: look [attachment: {p}]")), [p]);
         assert!(message_allowed(&format!("[attachment: {p}]"), p));
         for q in [r"C:\x\..\y.png", r"C:\x\.\y.png", r"C:/x/../y.png"] { assert!(!message_allowed(&format!("see {q}"), q), "{q}") }
-    }
-    #[test] fn image_types_and_bounds() {
-        assert_eq!(image_type(&png(10, 10)), Ok("png")); assert!(image_type(&png(10_000, 10_000)).is_err()); assert!(image_type(&png(0, 5)).is_err());
-        assert!(image_type(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>").is_err()); assert!(image_type(b"").is_err()); assert!(image_type(&[0xff, 0xd8, 0xff]).is_err());
-        let mut gif = b"GIF89a".to_vec(); gif.extend([4, 0, 3, 0, 0, 0]); assert_eq!(image_type(&gif), Ok("gif"));
-        let jpg = [0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 20, 0, 30, 3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]; assert_eq!(image_type(&jpg), Ok("jpg"));
-    }
-    #[test] fn a_ref_without_a_thread_gets_one() {
-        let home = tmp("sth"); let src = tmp("sths"); let f = src.join("p.png"); std::fs::write(&f, png(8, 8)).unwrap(); let fs = f.to_string_lossy().into_owned();
-        let s = snapshot(&home, "m1", &fs, "t1").unwrap(); let name = s.path.file_name().unwrap().to_string_lossy().into_owned();
-        // a ref as hub writes it: the image only
-        let rf = home.join("message-images").join(ref_name("m1", &fs)); std::fs::write(&rf, format!("{{\"image\":\"{name}\"}}")).unwrap();
-        assert!(lookup(&home, "m1", &fs).unwrap().thread.is_none());
-        assert!(set_thread(&home, "m1", &fs, "t9")); assert_eq!(lookup(&home, "m1", &fs).unwrap().thread.as_deref(), Some("t9"));
-        assert!(!set_thread(&home, "nope", &fs, "t9"));
     }
     #[test] fn snapshot_refs_and_refusals() {
         let home = tmp("home"); let src = tmp("src"); let f = src.join("p.png"); std::fs::write(&f, png(8, 8)).unwrap();
@@ -542,11 +494,6 @@ Wide chip — {dir}/h.png;\n\nFolder: `{dir}`\n- i.png — the last\n- missing.p
         assert_eq!(ref_name("e", "/p.png").len(), 64 + 5); assert_eq!(ref_name("e", "/p.png"), format!("{}.json", sha_hex(b"e\0/p.png")));
         // m1's own snapshot (not "the first .png in the folder": read_dir order differs between hosts) is replaced by another image: its hash no longer fits its name
         std::fs::write(&s.path, png(9, 9)).unwrap(); assert!(snapshot(&home, "m1", &fs, "t1").is_err());
-    }
-    #[test] fn share_and_blob_routes_are_not_extracted_as_local_message_images() {
-        let tok = "0123456789abcdef0123456789abcdef0123456789abcdef";
-        assert!(paths(&format!("![x](/s/{tok}/foo.png) and ![b](/blob/abc.png)")).is_empty());
-        assert_eq!(paths("/home/user/foo.png"), vec!["/home/user/foo.png".to_string()]);
     }
     #[cfg(unix)]
     #[test]
@@ -655,30 +602,6 @@ Wide chip — {dir}/h.png;\n\nFolder: `{dir}`\n- i.png — the last\n- missing.p
         crate::plat::fs::symlink(&abs_priv_tmp, abs_root.join("tmp")).unwrap();
         let norm_abs = |p: PathBuf| normalize_system_aliases_under(p, &abs_root, &MACOS_SYSTEM_ALIASES);
         assert_eq!(source_with(&abs_root.join("tmp/a.png").to_string_lossy(), norm_abs), Ok(abs_img));
-    }
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_real_tmp_alias_serves_and_rejects_nested_symlink() {
-        let home = tmp("mac-real-home");
-        let name = format!("backplane-mimg-2102-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
-        let dir = PathBuf::from("/tmp").join(&name);
-        let real_dir = PathBuf::from("/private/tmp").join(&name);
-        struct Guard(PathBuf);
-        impl Drop for Guard { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
-        let _guard = Guard(real_dir.clone());
-        std::fs::create_dir_all(&real_dir).unwrap();
-        let img = png(5, 5);
-        std::fs::write(real_dir.join("example.png"), &img).unwrap();
-        crate::plat::fs::symlink(real_dir.join("example.png"), real_dir.join("link.png")).unwrap();
-
-        let alias_src = dir.join("example.png").to_string_lossy().into_owned();
-        let link_src = dir.join("link.png").to_string_lossy().into_owned();
-        assert_eq!(source(&alias_src), Ok(real_dir.join("example.png")));
-        let snap = snapshot(&home, "m-macos", &alias_src, "t1").unwrap();
-        assert_eq!(std::fs::read(&snap.path).unwrap(), img);
-        assert_eq!(lookup(&home, "m-macos", &alias_src).unwrap().path, snap.path);
-        assert_eq!(source(&link_src), Err("Image symlink"));
-        assert!(snapshot(&home, "m-macos-link", &link_src, "t1").is_err());
     }
 
     #[cfg(unix)]

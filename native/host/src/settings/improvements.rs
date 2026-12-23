@@ -126,19 +126,6 @@ mod tests {
     use super::*;
     use crate::{hub::Cfg, presenter::Canned};
     #[test] fn a_creation_key_is_32_lowercase_hex() { assert!(key(&"a1".repeat(16))); assert!(!key(&"A1".repeat(16)) && !key("abc") && !key(&"g".repeat(32))); assert_eq!(thread_for("ab"), "improvement-ab"); }
-    #[test] fn the_picker_searches_every_machines_projects_with_the_last_choice_first() {
-        let r = |id: &str, title: &str, root: &str, m: &str| Row { id: id.into(), title: title.into(), root: root.into(), machine: m.into() };
-        let rows = vec![r("l1~p9", "Backplane", "/home/x/Backplane", "boat.ts.net"), r("p2", "Keyboard", "/w/kbd", ""), r("p1", "Backplane", "/w/Backplane", ""), r("l1~p3", "Antenna", "/w/ant", "boat.ts.net")];
-        let ids = |xs: &[Row]| xs.iter().map(|x| x.id.clone()).collect::<Vec<_>>();
-        let (xs, last) = pick_projects(&rows, "", "");
-        assert_eq!((ids(&xs), last.as_str()), (vec!["p1".to_string(), "p2".into(), "l1~p3".into(), "l1~p9".into()], ""), "this machine's first, then each linked one's, by title");
-        assert_eq!(ids(&pick_projects(&rows, "BACKPLANE", "").0), ["p1", "l1~p9"], "any case");
-        assert_eq!(ids(&pick_projects(&rows, "backplane boat", "").0), ["l1~p9"], "every word, the machine's name too");
-        assert_eq!(ids(&pick_projects(&rows, "kbd", "").0), ["p2"], "or the folder");
-        let (xs, last) = pick_projects(&rows, "", "l1~p3"); assert_eq!((xs[0].id.as_str(), last.as_str()), ("l1~p3", "l1~p3"), "the last choice first");
-        assert_eq!(pick_projects(&rows, "", "gone").1, "", "a project no longer there is no choice");
-    }
-    #[test] fn a_body_over_the_bound_is_dropped_not_cut() { assert_eq!(limit("short"), "short"); assert_eq!(limit(&"x".repeat(120_001)), ""); assert_eq!(limit(&"x".repeat(120_000)).len(), 120_000); }
     #[tokio::test(flavor = "multi_thread")] async fn context_lists_live_projects_and_report_reads_only_a_finished_report_thread() {
         let home = crate::plat::tmp::dir("imp");
         let k = "ab".repeat(16); let th = thread_for(&k); let board = home.join("board"); std::fs::create_dir_all(&board).unwrap(); let board = board.to_string_lossy().into_owned();

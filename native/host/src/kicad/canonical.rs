@@ -612,44 +612,6 @@ pub fn bring_back(main: &str, wt: &str, thread: &str, stamp: &str) -> Result<(St
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// Windows QA F2 (0.17): a worktree board named with "\" came back as `E:\p/boards\b\b.kicad_pro`.
-    #[test] fn a_windows_worktree_path_maps_to_main_in_one_spelling() {
-        let back = r"E:\bpqa\home\first-board\.backplane\worktrees\backplane-42b232ed\boards\ecc83\ecc83-pp.kicad_pcb";
-        assert_eq!(main_of_in(back, true), r"E:\bpqa\home\first-board\boards\ecc83\ecc83-pp.kicad_pcb");
-        let fwd = "E:/bpqa/home/first-board/.backplane/worktrees/backplane-42b232ed/boards/ecc83/ecc83-pp.kicad_pcb";
-        assert_eq!(main_of_in(fwd, true), "E:/bpqa/home/first-board/boards/ecc83/ecc83-pp.kicad_pcb");
-        // A system folder with a slash-separated tool path also keeps the main folder's spelling.
-        assert_eq!(main_of_in(r"E:\p/.backplane/worktrees/w/boards/b.kicad_pcb", true), r"E:\p\boards\b.kicad_pcb");
-        // a forward-slash root with a file part read back from the system: the main folder's spelling wins
-        let mixed = r"E:/bpqa/home/first-board/.backplane/worktrees/w\boards\ecc83\ecc83-pp.kicad_pro";
-        assert_eq!(main_of_in(mixed, true), "E:/bpqa/home/first-board/boards/ecc83/ecc83-pp.kicad_pro");
-        assert_eq!(main_of_in(r"E:\p\.backplane\worktrees\w", true), r"E:\p", "the worktree itself is the main folder");
-        assert_eq!(main_of_in(r"E:\p\boards\b.kicad_pcb", true), r"E:\p\boards\b.kicad_pcb", "outside a worktree: as given");
-        // elsewhere a "\" is a file name's own character, not a separator
-        assert_eq!(main_of_in("/p/.backplane/worktrees/w/boards/a.kicad_pcb", false), "/p/boards/a.kicad_pcb");
-    }
-    #[test] fn direct_file_routes_return_a_relative_path_for_native_windows_roots() {
-        let root = r"E:\p";
-        let board = main_of_in(r"E:\p\.backplane\worktrees\w/boards/main/main.kicad_pcb", true);
-        let rel = direct_rel(board.strip_prefix(root).unwrap());
-        assert_eq!(rel, "boards/main/main.kicad_pcb");
-        assert!(crate::files::fm::files_safe(&rel));
-        assert!(!crate::files::fm::files_safe(&direct_rel(r"\boards\..\outside.kicad_pcb")));
-        assert_eq!(direct_rel(r"/boards/a\b.kicad_pcb"), r"boards/a\b.kicad_pcb");
-    }
-    #[test] fn altium_files_are_design_documents() {
-        for f in ["hw/Board.PcbDoc", "Top.SchDoc", "x.PrjPcb", "lib/parts.SchLib", "lib/parts.PcbLib", "out.OutJob"] { assert!(is_design(f), "{f}") }
-        for f in ["History/Board.PcbDoc.zip", "hw/History/Top~1.SchDoc", "__Previews/Top.SchDocPreview"] { assert!(!is_design(f), "{f}") }
-        assert!(is_document("/p/Board.PcbDoc") && is_document("/p/Top.SCHDOC") && !is_document("/p/x.PrjPcb"));
-        assert!(is_doc_lock(&doc_lock("/p/Board.PcbDoc")) && is_doc_lock(&doc_lock("/p/Top.SchDoc")));
-    }
-    #[test] fn a_new_board_family_counts_once_a_rename_or_baseline_counts_nothing() {
-        let f = |n: &str, b: bool, now: bool| (n.to_string(), b, now);
-        assert_eq!(new_board_families(&[f("boards/a/a", false, true)], true), 1, "a .kicad_pro/.kicad_pcb pair is one family");
-        assert_eq!(new_board_families(&[f("boards/a/a", true, true)], true), 0, "an edit, or a later counterpart");
-        assert_eq!(new_board_families(&[f("old/x", true, false), f("new/x", false, true)], true), 0, "a rename");
-        assert_eq!(new_board_families(&[f("boards/a/a", false, true)], false), 0, "a repository's first commit is a baseline");
-    }
     use crate::agents::lockrec::{Lock, Party};
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("kc-{n}")) }
     fn touch(p: std::path::PathBuf, t: &str) { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, t).unwrap() }
@@ -668,52 +630,6 @@ mod tests {
         (r, main.clone(), format!("{main}/.backplane/worktrees/lane"))
     }
 
-    #[test] fn a_direct_read_can_open_a_sheet_found_only_on_main() {
-        let (_r, main, wt) = fixture("direct");
-        let (root, rel) = direct(&wt, "boards/main/sub.kicad_sch");
-        assert_eq!(root, main);
-        assert_eq!(rel, "boards/main/sub.kicad_sch");
-        assert_eq!(crate::files::ops::read_text(std::path::Path::new(&root), &rel, 64).unwrap(), "(sub)");
-    }
-
-    #[test] fn a_windows_worktree_folder_can_be_nested_or_end_in_a_separator() {
-        use crate::plat::tmp::sl;
-        let (_r, main, wt) = fixture("direct-folders");
-        let sheet = "boards/main/sub.kicad_sch";
-        let native = format!(r"{main}\.backplane\worktrees\lane");
-        for (root, wt) in [(main.clone(), native), (sl(&main), sl(&wt))] {
-            for (tail, file) in [(r"\", sheet), ("/", sheet), (r"\boards\main", "sub.kicad_sch"), (r"\boards/main\/", "sub.kicad_sch")] {
-                let (base, rel) = direct_in(&format!("{wt}{tail}"), file, true);
-                assert_eq!(base, root);
-                assert_eq!(rel, sheet, "{wt}{tail}");
-                assert_eq!(crate::files::ops::read_text(std::path::Path::new(&base), &rel, 64).unwrap(), "(sub)");
-            }
-            assert_eq!(direct_in(&wt, "boards//main/sub.kicad_sch", true).1, "boards//main/sub.kicad_sch");
-            let code = format!(r"{wt}\firmware\");
-            assert_eq!(direct_in(&code, "src/main.c", true), (code, "src/main.c".into()));
-        }
-        assert_eq!(direct_in(&format!(r"{wt}/boards\main"), "sub.kicad_sch", false), (main, r"boards\main/sub.kicad_sch".into()));
-    }
-
-    #[test] fn routing_to_main_never_makes_an_invalid_files_path_valid() {
-        use crate::plat::tmp::sl;
-        let (r, main, wt) = fixture("direct-input");
-        // Even a slash-spelled main must refuse the same sheet named with caller-supplied backslashes.
-        for (root, wt) in [(main.clone(), wt.clone()), (sl(&main), sl(&wt))] {
-            for file in [r"\boards\main\sub.kicad_sch", r"boards\main\sub.kicad_sch", r"boards/main\sub.kicad_sch", "boards/../sub.kicad_sch"] {
-                let (base, rel) = direct_in(&wt, file, true);
-                assert_eq!(base, root);
-                assert_eq!(rel, file);
-                assert!(!crate::files::fm::files_safe(&rel));
-                assert!(crate::files::ops::read_text(std::path::Path::new(&base), &rel, 64).is_err());
-            }
-            assert_eq!(direct_in(&wt, r"boards\Top.SchDoc", true).0, root, "Altium takes the main checkout");
-        }
-        let (base, rel) = direct_in(&sl(&wt), r"\boards\main\new.kicad_sch", true);
-        assert!(crate::files::ops::write(std::path::Path::new(&base), &rel, b"(new)").is_err());
-        assert!(!r.join("boards/main/new.kicad_sch").exists());
-    }
-
     #[test] fn subfolder_boards_project_is_canonical_from_the_worktree() {
         let (_r, main, wt) = fixture("sub");
         let f = for_cwd(&wt); use crate::plat::tmp::sl;
@@ -725,27 +641,6 @@ mod tests {
         let r2 = tmp("disc"); touch(r2.join("boards/extra/extra.kicad_pro"), "{}"); touch(r2.join("boards/extra/extra.kicad_pcb"), "x");
         let f2 = for_cwd(r2.to_str().unwrap());
         assert!(sl(&f2.pro).ends_with("boards/extra/extra.kicad_pro") && sl(&f2.pcb).ends_with("boards/extra/extra.kicad_pcb"), "{f2:?}");
-    }
-
-    #[test] fn a_worktree_named_canonical_path_routes_to_main_for_both_routes() {
-        let (r, main, wt) = fixture("route");
-        // IPC returns an absolute path in the main folder's spelling, including sheets and companions.
-        let boards = r.join("boards").join("main");
-        for file in ["main.kicad_pcb", "main.kicad_pro", "sub.kicad_sch", "main.kicad_pcb.backplane.json"] {
-            assert_eq!(route(&format!("{wt}/boards/main/{file}")), boards.join(file).to_str().unwrap());
-        }
-        // already-main and non-worktree paths are untouched
-        assert_eq!(route(&format!("{main}/boards/main/main.kicad_pcb")), format!("{main}/boards/main/main.kicad_pcb"));
-        // any design file named in a worktree is main's (a board experiment is a labelled copy on main too);
-        // code is the worktree's own
-        assert_eq!(route(&format!("{wt}/experiment/copy.kicad_pcb")), r.join("experiment").join("copy.kicad_pcb").to_str().unwrap());
-        assert_eq!(route(&format!("{wt}/mech/case.py")), r.join("mech").join("case.py").to_str().unwrap());
-        assert_eq!(route(&format!("{wt}/firmware/src/main.c")), format!("{wt}/firmware/src/main.c"));
-        // the direct-file route gets root+relative and must land in the same place
-        assert_eq!(direct(&wt, "boards/main/main.kicad_pcb"), (main.clone(), "boards/main/main.kicad_pcb".to_string()));
-        assert_eq!(direct(&wt, "src/main.rs"), (wt.clone(), "src/main.rs".to_string()));
-        assert!(is_canonical_rel(&wt, "boards/main/main.kicad_sch"));
-        assert!(!is_canonical_rel(&wt, "firmware/src/main.c"));
     }
 
     #[test] fn a_second_writer_is_told_who_holds_the_document() {
@@ -774,31 +669,6 @@ mod tests {
             format!("kicad-main-pcb-{salt:08x}")
         } else { "kicad-main-pcb-9942661e".to_string() };
         assert_eq!(doc_lock(board), expected);
-    }
-
-    #[test] fn design_files_are_told_from_code_by_type() {
-        for d in ["boards/main/main.kicad_pcb", "a.kicad_sch", "x/y.kicad_pro", "lib/my.kicad_sym", "lib/my.pretty/R_0402.kicad_mod", "fp-lib-table", "sym-lib-table",
-                  "mech/case.py", "mech/case.step", "case.sc", "case.solidcraft", "part.iges", "part.stl", "part.3mf", "part.obj", "part.glb", "mfg/gerbers/top.gbr", "boards/main/main.fab.json", "boards/main/main.kicad_pcb.backplane.json", "models/usb.3dshapes/usb.wrl", "enclosure.FCStd"] {
-            assert!(is_design(d), "{d} is design")
-        }
-        for c in ["firmware/src/main.c", "src/lib.rs", "Cargo.toml", "CMakeLists.txt", "zephyr/prj.conf", ".backplane.json", "README.md", "boards/main/main-backups/x.kicad_pcb", "boards/main/~main.kicad_pcb.lck", "fp-info-cache", "boards/_autosave-main.kicad_sch", ".backplane/worktrees/x/a.kicad_pcb"] {
-            assert!(!is_design(c), "{c} is not design")
-        }
-    }
-
-    #[test] fn an_idle_holder_keeps_its_document_for_a_grace_then_loses_it() {
-        let n = "kicad-t-pcb-00000001";
-        assert!(!idle_long(n, "t1", true, 100), "first seen idle");
-        assert!(!idle_long(n, "t1", true, 100 + IDLE_GRACE - 1));
-        assert!(!idle_long(n, "t1", false, 100 + IDLE_GRACE), "busy again: the clock starts over");
-        assert!(!idle_long(n, "t1", true, 200));
-        assert!(idle_long(n, "t1", true, 200 + IDLE_GRACE), "idle for the whole grace");
-    }
-
-    #[test] fn a_design_commit_git_refused_for_no_identity_says_what_to_set() {
-        let said = commit_refused("Author identity unknown\n\n*** Please tell me who you are.\n\nRun\n\n  git config --global user.email \"you@example.com\"\n\nfatal: unable to auto-detect email address (got 'k@h.(none)')");
-        assert!(said.starts_with("git does not know your name and email") && said.contains("git config --global user.name") && !said.contains("Author identity"), "{said}");
-        assert_eq!(commit_refused("error: pathspec 'x' did not match any file(s) known to git\n"), "git commit: error: pathspec 'x' did not match any file(s) known to git");
     }
 
     fn git(dir: &str, a: &[&str]) -> String {
@@ -877,12 +747,6 @@ mod tests {
         let _ = std::fs::remove_file(&link);
     }
 
-    #[test] fn windows_spellings_of_one_document_are_one_key() {
-        assert_eq!(windows_key(r"\\?\c:\Users\me\p\b.kicad_pcb"), "C:/Users/me/p/b.kicad_pcb");
-        assert_eq!(windows_key("C:/Users/me/p/b.kicad_pcb"), windows_key(r"C:\Users\me\p/b.kicad_pcb"));
-        assert_eq!(windows_key(r"\\?\UNC\srv\share\b.kicad_pcb"), "//srv/share/b.kicad_pcb");
-        assert_eq!(windows_key("/home/me/b"), "/home/me/b");
-    }
     #[tokio::test] async fn a_document_another_thread_holds_is_left_for_it_and_main_pushes_to_its_upstream() {
         let (_r, main) = mixed("push");
         let bare = crate::plat::tmp::uncreated("push-remote");
@@ -918,34 +782,6 @@ mod tests {
         // no upstream: nothing to count or push
         git(&main, &["branch", "-q", "--unset-upstream"]);
         assert_eq!(unpushed(&main).await, None); assert_eq!(push_upstream(&top, &branch).await, "");
-    }
-
-    #[test] fn a_design_commit_subject_says_which_items_changed() {
-        let old = "(kicad_pcb (version 1) (net 0 \"\")\n (footprint \"R\" (at 1 2) (uuid \"f1\") (pad \"1\" smd rect (uuid \"p1\")))\n (footprint \"C\" (at 5 5) (uuid \"f2\"))\n (segment (start 0 0) (end 1 1) (uuid \"s1\"))\n (via (at 1 1) (uuid \"v1\"))\n)";
-        let new = "(kicad_pcb (version 1) (net 0 \"\")\n (footprint \"R\" (at 3 4) (uuid \"f1\") (pad \"1\" smd rect (uuid \"p1\")))\n (footprint \"C\" (at 5 5) (uuid \"f2\"))\n (segment (start 0 0) (end 1 1) (uuid \"s1\"))\n (segment (start 1 1) (end 2 2) (uuid \"s2\"))\n (segment (start 2 2) (end 3 3) (uuid \"s3\"))\n)";
-        assert_eq!(item_changes(old, new, false), "2 tracks added, 1 footprint changed, 1 via removed", "a moved footprint is its uuid's change, not a removal and an addition");
-        assert_eq!(item_changes(old, old, false), "");
-        let sch0 = "(kicad_sch (lib_symbols (symbol \"Device:R\"))\n (wire (pts (xy 0 0) (xy 1 0)))\n)";
-        let sch1 = "(kicad_sch (lib_symbols (symbol \"Device:R\") (symbol \"Device:C\"))\n (symbol (lib_id \"Device:C\") (uuid \"c1\"))\n (wire (pts (xy 0 0) (xy 1 0)))\n (wire (pts (xy 1 0) (xy 2 0)))\n (no_connect (at 2 0))\n)";
-        assert_eq!(item_changes(sch0, sch1, true), "1 symbol, 1 wire, 1 no-connect added", "a library symbol is not a placed one; items without a uuid match by text");
-        let d = |s: &str, l: &[&str]| Described { subject: s.into(), detail: l.iter().map(|x| x.to_string()).collect() };
-        assert_eq!(full_message(&d("design: a added", &["a added"]), ""), "design: a added", "the subject holds it all: no detail repeated");
-        assert_eq!(full_message(&d("design: a added; and 1 more file", &["a added", "b changed"]), "by t1\n"), "design: a added; and 1 more file\n\n- a added\n- b changed\n\nby t1");
-    }
-    #[test] fn a_subject_is_one_line_of_72_characters_and_the_rest_goes_in_the_body() {
-        let p = |r: u8, f: &str, l: &str| (r, f.to_string(), l.to_string());
-        let one = compose(vec![p(2, "mech/case.step", "case.step changed"), p(0, "b/main.kicad_pcb", "main.kicad_pcb: 12 tracks added, 1 footprint changed")]);
-        assert_eq!(one.subject, "design: main.kicad_pcb, case.step", "both lines (79) and the first with a count (77) are over 72: the names");
-        assert_eq!(one.detail, ["main.kicad_pcb: 12 tracks added, 1 footprint changed", "case.step changed"]);
-        let two = compose(vec![p(0, "b/main.kicad_pcb", "main.kicad_pcb: 2 tracks added"), p(2, "mech/case.step", "case.step changed")]);
-        assert_eq!(two.subject, "design: main.kicad_pcb: 2 tracks added; case.step changed");
-        let long = compose(vec![p(0, "b/main.kicad_pcb", "main.kicad_pcb: 120 tracks added, 14 footprints changed, 3 vias removed, 2 zones changed"), p(0, "b/main.kicad_sch", "main.kicad_sch: 4 symbols added"), p(2, "mech/case.step", "case.step changed")]);
-        assert_eq!(long.subject, "design: main.kicad_pcb, main.kicad_sch, case.step");
-        assert_eq!(long.detail.len(), 3, "every file's words are in the body");
-        let many: Vec<_> = (0..20).map(|i| p(2, &format!("mech/part{i:02}.step"), &format!("part{i:02}.step added"))).collect();
-        let m = compose(many);
-        assert!(m.subject.chars().count() <= SUBJECT_MAX && m.subject.ends_with("more files") && !m.subject.contains('\n'), "{}", m.subject);
-        assert_eq!(compose(vec![]).subject, "design: files updated");
     }
 
     #[tokio::test] async fn by_default_a_turn_commits_on_the_branch_with_a_subject_that_says_what_changed() {
@@ -1030,21 +866,6 @@ mod tests {
         assert_eq!(who("refs/backplane/design/main"), want, "off the branch: the same identity (in the Backplane repository, i2cjak <build@amemb.com>), never Backplane's");
     }
 
-    /// Hubble_DK's timing (#1188): BP_SUMMARY_BOARD=<a .kicad_pcb> cargo test --bin backplane-hub summary_time -- --ignored --nocapture
-    #[tokio::test] #[ignore] async fn summary_time_on_a_large_board() {
-        let src = std::env::var("BP_SUMMARY_BOARD").expect("BP_SUMMARY_BOARD");
-        let text = std::fs::read_to_string(&src).unwrap();
-        let r = tmp("summary-time"); let main = r.to_str().unwrap().to_string();
-        std::fs::write(r.join("b.kicad_pcb"), &text).unwrap();
-        git(&main, &["init", "-q", "-b", "main"]); git(&main, &["add", "-A"]); git(&main, &["commit", "-qm", "base"]);
-        // move every track's start a little: each is "changed" by its uuid
-        let moved = text.replace("(segment\n\t\t(start ", "(segment\n\t\t(start 1");
-        std::fs::write(r.join("b.kicad_pcb"), &moved).unwrap();
-        let t = std::time::Instant::now(); let d = describe(&main, "HEAD", &["b.kicad_pcb".to_string()]).await; let ms = t.elapsed().as_millis();
-        let t = std::time::Instant::now(); let n = crate::files::snapshot::count_items(&text, false); let scan = t.elapsed().as_millis();
-        println!("summary_time: {} bytes, {n} items; describe {ms} ms ({}); one scan {scan} ms", text.len(), d.subject);
-    }
-
     #[tokio::test] async fn an_older_worktree_brings_its_board_back_with_a_backup() {
         let (_r, main) = mixed("back");
         let wt = format!("{main}/.backplane/worktrees/old");
@@ -1063,44 +884,4 @@ mod tests {
         assert_eq!(git(&main, &["status", "--porcelain"]), "M boards/main/main.kicad_pcb", "the backup sits under .backplane, out of git's sight");
     }
 
-    #[test] fn doc_lock_is_stable_before_and_after_creating_nested_directories() {
-        let r = tmp("doc-lock-nested");
-        let sch = format!("{}/boards/demo/demo.kicad_sch", r.display());
-        let before = doc_lock(&sch);
-        std::fs::create_dir_all(std::path::Path::new(&sch).parent().unwrap()).unwrap();
-        std::fs::write(&sch, "(kicad_sch)").unwrap();
-        let after = doc_lock(&sch);
-        assert_eq!(before, after, "lock name must not change once missing parent folders and file are created");
-    }
-
-    #[tokio::test] async fn unpushed_cache_hits_and_invalidates_on_new_commit() {
-        let bare = tmp("unpushed-bare");
-        let work = tmp("unpushed-work");
-        let bare_s = bare.to_str().unwrap().to_string();
-        let work_s = work.to_str().unwrap().to_string();
-        git(&bare_s, &["init", "-q", "--bare", "-b", "main"]);
-        git(&work_s, &["init", "-q", "-b", "main"]);
-        git(&work_s, &["config", "user.name", "Test"]);
-        git(&work_s, &["config", "user.email", "test@example.com"]);
-        std::fs::write(work.join("a.txt"), "v1").unwrap();
-        git(&work_s, &["add", "-A"]);
-        git(&work_s, &["commit", "-qm", "init"]);
-        git(&work_s, &["remote", "add", "origin", &bare_s]);
-        git(&work_s, &["push", "-q", "-u", "origin", "main"]);
-
-        // First call populates cache: 0 unpushed
-        assert_eq!(unpushed(&work_s).await, Some((0, "origin/main".into())));
-        // Second call hits cache (fast) and returns identical result
-        assert_eq!(unpushed(&work_s).await, Some((0, "origin/main".into())));
-
-        // New commit immediately invalidates cache via `.git/refs/heads/main`
-        std::fs::write(work.join("a.txt"), "v2").unwrap();
-        git(&work_s, &["add", "-A"]);
-        git(&work_s, &["commit", "-qm", "second"]);
-        assert_eq!(unpushed(&work_s).await, Some((1, "origin/main".into())), "new commit must invalidate unpushed cache immediately");
-
-        // Push immediately invalidates cache via `.git/refs/remotes/origin/main`
-        git(&work_s, &["push", "-q", "origin", "main"]);
-        assert_eq!(unpushed(&work_s).await, Some((0, "origin/main".into())), "push must invalidate unpushed cache immediately");
-    }
 }

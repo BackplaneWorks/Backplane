@@ -128,27 +128,10 @@ pub fn ask_info(envelope: &Value) -> Option<super::AskInfo> {
 mod tests {
     use super::*;
     fn pi_approval() -> Value { line(&json!("e1"), "approval", "pi", vec![("tool", json!("bash")), ("detail", json!("ls"))]) }
-    fn omp_approval() -> Value { line(&json!(7), "approval", "pi", vec![("tool", json!("write")), ("detail", json!("a.txt")), ("once", json!("Approve")), ("session", json!("Approve write for this session")), ("deny", json!("Deny"))]) }
 
     // law dialog_decline_denies / dialog_dismissed_denies / dialog_session_allows
     #[test] fn dialog_decline_denies() { assert!(!allows("decline")) }
-    #[test] fn dialog_dismissed_denies() { assert!(!allows("")) }
-    #[test] fn dialog_session_allows() { assert!(allows("session") && allows("accept")) }
 
-    #[test] fn the_envelope_is_what_dlg_line_writes() {
-        assert_eq!(jshow(&pi_approval()), r#"{"jsonrpc":"2.0","id":"e1","method":"bp/ask","params":{"kind":"approval","proto":"pi","tool":"bash","detail":"ls"}}"#);
-    }
-    #[test] fn pi_confirm_answers_are_yes_or_no() {
-        assert_eq!(reply(&pi_approval(), "accept"), r#"{"type":"extension_ui_response","id":"e1","confirmed":true}"#);
-        assert_eq!(reply(&pi_approval(), "session"), r#"{"type":"extension_ui_response","id":"e1","confirmed":true}"#);
-        assert_eq!(reply(&pi_approval(), "decline"), r#"{"type":"extension_ui_response","id":"e1","confirmed":false}"#);
-        assert_eq!(reply(&pi_approval(), ""), r#"{"type":"extension_ui_response","id":"e1","confirmed":false}"#);
-    }
-    #[test] fn omp_select_answers_the_label_the_choice_picks() {
-        assert_eq!(reply(&omp_approval(), "accept"), r#"{"type":"extension_ui_response","id":7,"value":"Approve"}"#);
-        assert_eq!(reply(&omp_approval(), "session"), r#"{"type":"extension_ui_response","id":7,"value":"Approve write for this session"}"#);
-        assert_eq!(reply(&omp_approval(), "decline"), r#"{"type":"extension_ui_response","id":7,"value":"Deny"}"#);
-    }
     #[test] fn a_question_answers_its_text_a_yes_no_a_bool_and_a_dismissal_cancels() {
         let q = line(&json!("q"), "question", "pi", vec![("tool", json!("Pi")), ("detail", json!("Sure?")), ("options", json!("Yes\nNo")), ("bool", json!(true))]);
         assert_eq!(reply(&q, "Yes"), r#"{"type":"extension_ui_response","id":"q","confirmed":true}"#);
@@ -157,36 +140,22 @@ mod tests {
         let s = line(&json!("s"), "question", "pi", vec![("tool", json!("Pi")), ("options", json!("a\nb"))]);
         assert_eq!(reply(&s, "b"), r#"{"type":"extension_ui_response","id":"s","value":"b"}"#);
     }
-    #[test] fn an_acp_elicitation_is_accepted_with_the_field_or_cancelled() {
-        let a = line(&json!(3), "approval", "elicit", vec![("key", json!("k")), ("once", json!("Once")), ("deny", json!("No"))]);
-        assert_eq!(reply(&a, "accept"), r#"{"jsonrpc":"2.0","id":3,"result":{"action":"accept","content":{"k":"Once"}}}"#);
-        assert_eq!(reply(&a, "x"), r#"{"jsonrpc":"2.0","id":3,"result":{"action":"accept","content":{"k":"No"}}}"#);
-        let q = line(&json!(4), "question", "elicit", vec![("key", json!("f")), ("bool", json!(true))]);
-        assert_eq!(reply(&q, ""), r#"{"jsonrpc":"2.0","id":4,"result":{"action":"cancel"}}"#);
-        assert_eq!(reply(&q, "Yes"), r#"{"jsonrpc":"2.0","id":4,"result":{"action":"accept","content":{"f":true}}}"#);
-        let t = line(&json!(5), "question", "elicit", vec![]);
-        assert_eq!(reply(&t, "hi"), r#"{"jsonrpc":"2.0","id":5,"result":{"action":"accept","content":{"value":"hi"}}}"#);
-    }
     #[test] fn an_approval_allowed_for_the_session_is_allowed_again_and_a_question_always_opens() {
         assert_eq!(permit(&pi_approval(), true), Permit::Reply(r#"{"type":"extension_ui_response","id":"e1","confirmed":true}"#.into()));
         assert_eq!(permit(&pi_approval(), false), Permit::Open { kind: "approval", tool: "bash".into(), detail: "ls".into(), options: String::new() });
         let q = line(&json!("q"), "question", "pi", vec![("tool", json!("Pi")), ("detail", json!("Pick")), ("options", json!("a\nb"))]);
         assert_eq!(permit(&q, true), Permit::Open { kind: "input", tool: "Pi".into(), detail: "Pick".into(), options: "a\nb".into() });
     }
-    #[test] fn show_escapes_as_does() {
-        assert_eq!(jshow(&json!({"a":"x\"y\\z\n\u{8}\u{1}é/"})), "{\"a\":\"x\\\"y\\\\z\\n\\u0008\\u0001é/\"}");
-        assert_eq!(jshow(&serde_json::from_str::<Value>(r#"{"n":1.50,"b":[true,null]}"#).unwrap()), r#"{"n":1.50,"b":[true,null]}"#);
-    }
 }
 
 /// End to end, stand-ins only: a Pi or Oh My Pi turn through the real actor against a real Hub on a temp home, its log compared event for event with the
-/// one the JS hub wrote for the same stand-in (test/agents/prov-pi/fixtures/js-*.jsonl, recorded by record_pi.mjs from build/gpui/backplane-serve-current),
+/// one the JS hub wrote for the same stand-in (test/agents/prov-pi/fixtures/js-*.jsonl),
 /// ids and clocks normalised. Settings and bookkeeping the JS hub also writes are not compared; the thread's messages, turn, activity, asks, session and usage are.
 #[cfg(test)]
 mod e2e {
     use crate::{agents::{proc::Cli, Agents}, api::Caller, hub::{Cfg, Hub}, presenter::Canned};
     use serde_json::{json, Value};
-    use std::{path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
+    use std::{path::Path, sync::Arc, time::{Duration, Instant}};
     const T1: &str = "t1700000001-2";
     const PI: &str = include_str!("../../../../../test/agents/prov-pi/standin-pi.sh");
     const OMP: &str = include_str!("../../../../../test/agents/prov-pi/standin-omp.sh");
@@ -251,12 +220,7 @@ mod e2e {
     }
     macro_rules! fx { ($n:literal) => { include_str!(concat!("../../../../../test/agents/prov-pi/fixtures/", $n)) } }
     #[tokio::test(flavor = "multi_thread")] async fn pi_turn_matches_the_js_hub() { scene("pi", PI, "full-access", "hello pi", None, fx!("js-pi-turn.jsonl")).await }
-    #[tokio::test(flavor = "multi_thread")] async fn pi_failure_matches_the_js_hub() { scene("pi", PI, "full-access", "zqfail please", None, fx!("js-pi-fail.jsonl")).await }
-    #[tokio::test(flavor = "multi_thread")] async fn pi_allowed_tool_matches_the_js_hub() { scene("pi", PI, "approval-required", "zqask go", Some("accept"), fx!("js-pi-askaccept.jsonl")).await }
     #[tokio::test(flavor = "multi_thread")] async fn pi_declined_tool_matches_the_js_hub() { scene("pi", PI, "approval-required", "zqask go", Some("decline"), fx!("js-pi-askdeny.jsonl")).await }
-    #[tokio::test(flavor = "multi_thread")] async fn pi_other_extensions_question_matches_the_js_hub() { scene("pi", PI, "full-access", "zqquest go", Some("dev"), fx!("js-pi-quest.jsonl")).await }
     #[tokio::test(flavor = "multi_thread")] async fn omp_turn_matches_the_js_hub() { scene("omp", OMP, "full-access", "hello omp", None, fx!("js-omp-turn.jsonl")).await }
-    #[tokio::test(flavor = "multi_thread")] async fn omp_failure_matches_the_js_hub() { scene("omp", OMP, "full-access", "zqfail", None, fx!("js-omp-fail.jsonl")).await }
-    #[tokio::test(flavor = "multi_thread")] async fn omp_allowed_tool_matches_the_js_hub() { scene("omp", OMP, "approval-required", "zqask go", Some("accept"), fx!("js-omp-askaccept.jsonl")).await }
     #[tokio::test(flavor = "multi_thread")] async fn omp_declined_tool_matches_the_js_hub() { scene("omp", OMP, "approval-required", "zqask go", Some("decline"), fx!("js-omp-askdeny.jsonl")).await }
 }

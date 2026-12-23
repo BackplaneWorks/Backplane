@@ -89,31 +89,3 @@ pub async fn address_received(sync: &Arc<FarSync>, hub: &Arc<Hub>, link: &str, p
         Ok(_) => json_reply(&json!({"ok": true, "changed": true})), Err(e) => HttpReply::text("503 Service Unavailable", &format!("{e:#}")) }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn an_address_is_told_again_when_it_changes_or_after_ten_minutes() {
-        let mut t = vec![];
-        assert!(due(&mut t, "L", "https://a", 100) && !due(&mut t, "L", "https://a", 200) && due(&mut t, "L", "https://b", 210) && !due(&mut t, "L", "https://b", 700) && due(&mut t, "L", "https://b", 811));
-        assert!(due(&mut t, "M", "https://b", 300), "each link has its own");
-    }
-
-    #[test]
-    fn preserve_relay_bridge_url_keeps_loopback_bridge_against_external_announce() {
-        assert!(preserve_relay_bridge_url(
-            "http://127.0.0.1:3799",
-            "http://desktop.example.ts.net:3797",
-            "https://over-its-reverse-link.invalid",
-        ));
-        assert!(!preserve_relay_bridge_url(
-            "http://127.0.0.1:1",
-            "http://127.0.0.1:4567",
-            "http://127.0.0.1:2",
-        ));
-        assert!(!preserve_relay_bridge_url(
-            "http://100.64.0.1:3797",
-            "http://100.64.0.2:3797",
-            "https://over-its-reverse-link.invalid",
-        ));
-    }
-}

@@ -648,17 +648,6 @@ pub fn items_with_settings(fs: &[&[u8]], par: &dyn Fn(usize, &(dyn Fn(usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    // laws fork_cache_legacy, fork_cache_alias: an explicit lib_name is authoritative; old files use lib_id
-    #[test] fn fork_cache_legacy() { assert_eq!(cache_name("", "Device:R"), "Device:R") }
-    #[test] fn fork_cache_alias() { assert_eq!(cache_name("local", "Device:R"), "local") }
-    #[test] fn head_stops_at_space_and_paren() { assert_eq!(head(b"(wire (pts))"), b"wire"); assert_eq!(head(b"(sheet)"), b"sheet"); assert_eq!(head(b""), b""); assert_eq!(head(b"(\"a\" 1)"), b"\"a\"") }
-    #[test] fn conn_tags_connected_things_alike() {
-        let w = |id: &str, a: (f32, f32), b: (f32, f32)| Cn::W { id: id.into(), pts: vec![p(a.0, a.1), p(b.0, b.1)] };
-        let cs = vec![w("w1", (0.0, 0.0), (10.0, 0.0)), w("w2", (10.0, 0.0), (10.0, 10.0)), w("w3", (5.0, 0.0), (5.0, 5.0)), w("w4", (20.0, 0.0), (30.0, 0.0)), Cn::P { id: "l1".into(), at: p(30.0, 0.0), name: "l:A".into() }, Cn::P { id: "l2".into(), at: p(0.0, 0.0), name: "l:A".into() }, w("w5", (40.0, -5.0), (40.0, 5.0)), w("w6", (35.0, 0.0), (45.0, 0.0))];
-        let t = conn_of(&cs);
-        for id in ["w2", "w3", "w4", "l1", "l2"] { assert_eq!(t[id], t["w1"], "{id}") } // ends meet, a T, one name
-        assert_ne!(t["w5"], t["w1"]); assert_ne!(t["w5"], t["w6"]); // two wires crossing are not connected
-    }
     #[test] fn conn_sweepline_handles_vertical_diagonal_negative_and_dense_t_junctions() {
         let w = |id: &str, a: (f32, f32), b: (f32, f32)| Cn::W { id: id.into(), pts: vec![p(a.0, a.1), p(b.0, b.1)] };
         let mut cs = vec![

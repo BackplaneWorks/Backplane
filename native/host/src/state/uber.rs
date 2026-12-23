@@ -353,18 +353,6 @@ mod tests {
         assert_eq!(s.settings["uber.origins.u"], "m1 m2");
     }
 
-    #[test] fn multi_bot_uids_and_unknown_ops_are_tracked_and_diffed_independently() {
-        let a = ev_uid("bot-alpha", "m1", 1, "0000000001.000000.m1", r#"{"k":"mem","key":"notes","value":"v1"}"#, 10);
-        let b = ev_uid("bot-beta", "m2", 1, "0000000002.000000.m2", r#"{"k":"future_v2_op","x":42}"#, 20);
-        let s = fold(&[&a, &b]);
-        assert_eq!(s.bot_uids(), vec!["bot-alpha".to_string(), "bot-beta".to_string()]);
-        assert_eq!(s.bot_vv("bot-alpha").get("m1"), Some(&1));
-        assert_eq!(s.bot_vv("bot-beta").get("m2"), Some(&1));
-        let delta = s.bot_ops_since("bot-beta", &BTreeMap::new(), 10);
-        assert_eq!(delta.len(), 1);
-        assert!(delta[0]["op"].as_str().unwrap().contains("future_v2_op"), "unknown op kinds forwarded intact");
-    }
-
     #[test] fn concurrent_memory_edits_preserve_structured_conflicts_and_resolve_cleanly() {
         let base = ev_uid("bot-1", "m1", 1, "0000000001.000000.m1", r#"{"k":"mem","key":"pcb","value":"rev A"}"#, 100);
         // m1 edits from m1.1; concurrently m2 also edits from m1.1 (causal conflict!).

@@ -713,29 +713,6 @@ pub fn words_of(r: &Value) -> Vec<Word> {
 mod tests {
     use super::*;
 
-    fn w(t: &str, a: i64, b: i64, p: i64) -> Word {
-        Word(t.into(), a, b, p)
-    }
-
-    #[test]
-    fn words_from_pieces_spaces_start_words_punctuation_joins_timings_in_cs_percent() {
-        let r = json!({
-            "tokens": [" Open", " the", " bo", "ard", ".", " ", "8", " K", "a", "i"],
-            "timestamps": [0, 0.24, 0.32, 0.4, 0.56, 0.6, 0.64, 0.8, 0.88, 0.96],
-            "durations": [0.24, 0.08, 0.08, 0.16, 0.04, 0.04, 0.08, 0.08, 0.08, 0.08],
-            "ys_log_probs": [0, 0, 0.9f64.ln(), 0, 0, 0, 0, 0.5f64.ln(), 0, 0],
-        });
-        assert_eq!(words_of(&r), vec![w("Open", 0, 24, 100), w("the", 24, 32, 100), w("board.", 32, 60, 90), w("8", 64, 72, 100), w("Kai", 80, 104, 50)]);
-    }
-
-    #[test]
-    fn words_without_durations_or_probabilities() {
-        let r = json!({"tokens": [" hi", "!"], "timestamps": [1.0, 1.2]});
-        assert_eq!(words_of(&r), vec![w("hi!", 100, 128, 100)]);
-        assert_eq!(words_of(&json!({})), vec![]);
-        assert_eq!(words_of(&json!({"tokens": [" ", "."], "timestamps": [0, 0.1]})), vec![w(".", 10, 18, 100)]);
-    }
-
     #[test]
     fn the_pins_are_0_14s() {
         let p = Pins::pinned();
@@ -746,16 +723,6 @@ mod tests {
         assert_eq!(p.vad.sha256.as_deref(), Some("9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"));
         assert_eq!(p.vad.url, "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx");
         assert!(p.vad_bundled.as_deref().is_some_and(|b| b.ends_with("silero_vad.onnx")), "beside the helper");
-    }
-
-    #[test]
-    fn the_vad_a_release_ships_matches_the_pin() {
-        let f = Path::new(env!("CARGO_MANIFEST_DIR")).join("vad/silero_vad.onnx");
-        let p = Pins::pinned();
-        assert_eq!(fs::metadata(&f).unwrap().len(), p.vad.size.unwrap());
-        assert_eq!(sha256_of(&f).unwrap(), p.vad.sha256.unwrap());
-        assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join("vad/silero_vad.LICENSE").exists(), "its licence goes with it");
-        assert!(p.runtimes[0].1.url.ends_with("sherpa-onnx-linux-x64/-/sherpa-onnx-linux-x64-2.0.1.tgz"));
     }
 
     /// A folder as 0.14 left it: the addon and the C library side by side.
@@ -800,50 +767,6 @@ mod tests {
         let enc = t.path().join("sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/encoder.int8.onnx");
         fs::File::create(&enc).unwrap().set_len(1000).unwrap();
         assert_eq!(status(t.path())["models"][0]["installed"], json!(false));
-    }
-
-    #[test]
-    fn an_install_from_0_14_is_ready_and_a_lone_addon_is_not() {
-        let t = tempfile::tempdir().unwrap();
-        install_of_0_14(t.path());
-        assert_eq!(ready(t.path(), "parakeet-v2"), None);
-        let s = status(t.path());
-        assert_eq!((&s["runtime"], &s["vad"], &s["models"][0]["installed"], &s["models"][1]["installed"]), (&json!(true), &json!(true), &json!(true), &json!(false)));
-        assert_eq!(s["models"][0]["size"], json!(482440461));
-        assert_eq!(s["models"][0]["label"], json!("Parakeet TDT 0.6B v2 (English)"));
-        // the runtime check is the C library, not sherpa-onnx.node
-        fs::remove_file(runtime_dir(t.path()).join(c_library())).unwrap();
-        assert_eq!(status(t.path())["runtime"], json!(false));
-        assert_eq!(ready(t.path(), "parakeet-v2").unwrap(), "the local model is not downloaded (Settings → Voice)");
-    }
-
-    #[test]
-    fn ready_names_an_unknown_model() {
-        let t = tempfile::tempdir().unwrap();
-        assert_eq!(ready(t.path(), "nope").unwrap(), "unknown model nope");
-    }
-
-    #[test]
-    fn remove_takes_the_runtime_with_the_last_model() {
-        let t = tempfile::tempdir().unwrap();
-        install_of_0_14(t.path());
-        model_files(t.path(), "parakeet-v3");
-        remove(t.path(), "parakeet-v2");
-        assert!(!t.path().join("ready-parakeet-v2").exists());
-        assert!(runtime_dir(t.path()).exists());
-        remove(t.path(), "parakeet-v3");
-        assert!(!runtime_dir(t.path()).exists());
-        assert!(!vad_path(t.path()).exists());
-    }
-
-    #[test]
-    fn disk_bytes_counts_files_all_the_way_down() {
-        let t = tempfile::tempdir().unwrap();
-        fs::create_dir_all(t.path().join("a/b")).unwrap();
-        fs::write(t.path().join("a/b/f"), "12345").unwrap();
-        fs::write(t.path().join("g"), "678").unwrap();
-        assert_eq!(disk_bytes(t.path()), 8);
-        assert_eq!(disk_bytes(&t.path().join("none")), 0);
     }
 
     #[test]

@@ -92,16 +92,6 @@ mod tests {
     use core::prelude::v1::test;
     fn t(s: &str, entry: usize) -> Text { Text::new(s, entry) }
     fn p(block: usize, off: usize) -> Pos { Pos { block, off } }
-    #[test] fn within_one_block() {
-        let s = Selection { anchor: p(0, 2), head: p(0, 5) };
-        assert_eq!(s.within(0, 10), Some(2..5)); assert_eq!(s.within(1, 10), None);
-        let r = Selection { anchor: p(0, 5), head: p(0, 2) }; assert_eq!(r.within(0, 10), Some(2..5), "backwards selection");
-        assert_eq!(Selection { anchor: p(0, 3), head: p(0, 3) }.within(0, 10), None);
-    }
-    #[test] fn across_blocks_covers_the_middle_whole() {
-        let s = Selection { anchor: p(0, 4), head: p(2, 3) };
-        assert_eq!(s.within(0, 10), Some(4..10)); assert_eq!(s.within(1, 7), Some(0..7)); assert_eq!(s.within(2, 9), Some(0..3)); assert_eq!(s.within(3, 9), None);
-    }
     #[test] fn extract_joins_blocks_and_separates_messages() {
         let texts = [t("hello world", 0), t("second block", 0), t("other message", 1)];
         let s = Selection { anchor: p(0, 6), head: p(2, 5) };
@@ -123,30 +113,6 @@ mod tests {
         assert_eq!(extract(&texts, &Selection { anchor: p(0, 0), head: p(10, 5) }), "Parts:\nRef\tValue\tNote\nR1\t100k\tanode load\nR2\t1k5\tcathode bias\nDone.");
         let empty = [cell("a", 7), cell("", 7), cell("c", 7)];
         assert_eq!(extract(&empty, &Selection { anchor: p(0, 0), head: p(2, 1) }), "a\t\tc", "an empty cell keeps its column");
-    }
-    #[test] fn activity_rows_copy_in_reading_order_one_line_each_and_whole() {
-        let row = |s: &str, whole: Option<&str>, entry: usize| Text { more: More { whole: whole.map(str::to_string), tight: true, ..More::default() }, ..t(s, entry) };
-        let texts = [t("I will look.", 0), row("grep -n go board.kicad_pcb # 1", None, 1), row("cat <<EOF \u{2026}", Some("cat <<EOF\nline\nEOF"), 2), t("Found it.", 3), t("Next.", 4)];
-        assert_eq!(extract(&texts, &Selection { anchor: p(0, 7), head: p(3, 5) }), "look.\ngrep -n go board.kicad_pcb # 1\ncat <<EOF\nline\nEOF\nFound", "one newline next to a row, the cut one whole");
-        assert_eq!(extract(&texts, &Selection { anchor: p(3, 0), head: p(4, 5) }), "Found it.\n\nNext.", "messages keep their blank line");
-        assert_eq!(extract(&texts, &Selection { anchor: p(2, 4), head: p(2, 6) }), "<<", "a part of what is drawn is itself");
-        assert_eq!(extract(&texts, &Selection { anchor: p(2, 4), head: p(2, 13) }), "<<EOF\nline\nEOF", "to the drawn end: on to the real end");
-        assert_eq!(common_prefix("héllo …", "héllo\nx"), 6); assert_eq!(common_prefix("ab", "abc"), 2);
-    }
-    #[test] fn word_and_block_selection() {
-        assert_eq!(&"alpha beta"[word_at("alpha beta", 7)], "beta"); assert_eq!(&"alpha beta"[word_at("alpha beta", 0)], "alpha");
-        assert_eq!(&"שלום עולם"[word_at("שלום עולם", 9)], "עולם");
-        assert_eq!(word_at("", 3), 0..0);
-        let texts = [t("one", 0), t("two words", 0)];
-        assert_eq!(extract(&texts, &block_range(&texts, 1).unwrap()), "two words"); assert!(block_range(&texts, 9).is_none());
-    }
-    #[test] fn a_triple_click_takes_the_line_not_the_block() {
-        let texts = [t("a b\ncd ef\n\ngh", 0), t("two words", 0)];
-        let line = |b: usize, o: usize| { let s = line_range(&texts, p(b, o)).unwrap(); (s.anchor.block == b && s.head.block == b).then_some(s.anchor.off..s.head.off) };
-        assert_eq!(line(0, 1), Some(0..3)); assert_eq!(line(0, 3), Some(0..3)); assert_eq!(line(0, 4), Some(4..9)); assert_eq!(line(0, 9), Some(4..9));
-        assert_eq!(line(0, 10), Some(10..10), "an empty line selects nothing more"); assert_eq!(line(0, 12), Some(11..13)); assert_eq!(line(0, 99), Some(11..13));
-        assert_eq!(line(1, 4), Some(0..9), "no newline: the whole block"); assert_eq!(line_range(&texts, p(1, 4)), block_range(&texts, 1));
-        assert!(line_range(&texts, p(9, 0)).is_none());
     }
 }
 

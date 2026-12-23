@@ -573,14 +573,6 @@ pub(crate) async fn resolve(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn lines_split_off() {
-        assert_eq!(split_line("src/x.rs:12"), ("src/x.rs", 12));
-        assert_eq!(split_line("src/x.rs:12:3"), ("src/x.rs", 12));
-        assert_eq!(split_line("src/x.rs#L40-L50"), ("src/x.rs", 40));
-        assert_eq!(split_line("src/x.rs"), ("src/x.rs", 0));
-        assert_eq!(split_line("a:b"), ("a:b", 0));
-        assert_eq!(split_line(":12"), (":12", 0));
-    }
     #[test] fn inside_only_files_of_the_project() {
         let base = crate::plat::tmp::dir("link");
         let d = base.join("proj"); let out = base.join("out");

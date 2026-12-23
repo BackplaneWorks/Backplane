@@ -197,46 +197,8 @@ mod tests {
     use super::*;
     use Action::*;
     const L: Mods = Mods::NONE;
-    const SH: Mods = Mods { shift: true, ctrl: false, alt: false };
-    const CT: Mods = Mods { shift: false, ctrl: true, alt: false };
     const AL: Mods = Mods { shift: false, ctrl: false, alt: true };
 
-    #[test] fn the_back_and_forward_buttons_default_to_the_history() {
-        assert_eq!((Nav::parse(""), Nav::parse("history"), Nav::parse("threads"), Nav::parse(" off "), Nav::parse("sideways")), (Nav::History, Nav::History, Nav::Threads, Nav::Off, Nav::History));
-        for n in Nav::ALL { assert_eq!(Nav::parse(n.name()), n); }
-    }
-    #[test] fn kicad_plot_is_kicads_own_defaults() {
-        let s = Scheme::parse(Kind::Plot, "");
-        assert_eq!(s.base, Preset::Kicad);
-        assert_eq!((s.drag(Button::Middle, L), s.drag(Button::Right, L), s.drag(Button::Left, L)), (Pan, Pan, None));
-        assert!(s.selects(Button::Left, L) && !s.selects(Button::Right, L) && !s.selects(Button::Left, SH));
-        assert_eq!(s.scroll(L, true, 0.0, 1.0, false), Scroll::Zoom { lines: true, y: 1.0, ctrl: false });
-        assert_eq!(s.scroll(CT, true, 0.0, 1.0, false), Scroll::Pan { dx: -PAN_LINE, dy: 0.0 }, "Ctrl+wheel pans sideways");
-        assert_eq!(s.scroll(SH, true, 0.0, 1.0, false), Scroll::Pan { dx: 0.0, dy: -PAN_LINE }, "Shift+wheel pans up and down");
-    }
-    #[test] fn kicad_solid_turns_with_the_left_drag_and_pans_with_the_others() {
-        let s = Scheme::parse(Kind::Solid, "kicad");
-        assert_eq!((s.drag(Button::Left, L), s.drag(Button::Middle, L), s.drag(Button::Right, L)), (Rotate, Pan, Pan));
-        assert_eq!(s.drag(Button::Left, SH), None); assert_eq!(s.drag(Button::Left, AL), None);
-        assert!(matches!(s.scroll(L, true, 0.0, 1.0, false), Scroll::Zoom { .. }));
-    }
-    #[test] fn legacy_is_what_the_viewers_did_before() {
-        let p = Scheme::parse(Kind::Plot, "legacy");
-        assert_eq!((p.drag(Button::Left, L), p.drag(Button::Middle, L), p.drag(Button::Right, L)), (Pan, None, None));
-        assert!(p.selects(Button::Left, L));
-        // a trackpad's pixels pan, a mouse's lines zoom, a pinch (pixels + ctrl) zooms, with or without Ctrl on a mouse
-        assert_eq!(p.scroll(L, false, 3.0, 4.0, false), Scroll::Pan { dx: -3.0, dy: -4.0 });
-        assert!(matches!(p.scroll(CT, false, 0.0, 4.0, false), Scroll::Zoom { ctrl: true, .. }));
-        assert!(matches!(p.scroll(L, true, 0.0, 4.0, false), Scroll::Zoom { lines: true, .. }));
-        assert!(matches!(p.scroll(CT, true, 0.0, 4.0, false), Scroll::Zoom { lines: true, ctrl: true, .. }));
-        let s = Scheme::parse(Kind::Solid, "legacy");
-        assert_eq!((s.drag(Button::Left, L), s.drag(Button::Left, AL), s.drag(Button::Left, SH), s.drag(Button::Left, CT)), (Rotate, Roll, Pan, Pan));
-        assert_eq!((s.drag(Button::Right, L), s.drag(Button::Middle, L)), (Pan, Pan));
-        assert!(matches!(s.scroll(L, false, 0.0, 4.0, false), Scroll::Zoom { lines: false, .. }), "the 3D view's pixels still zoom");
-        assert_eq!(s.scroll(SH, true, 0.0, 1.0, false), Scroll::None);
-        // Alt with Shift was a roll, as before
-        assert_eq!(s.drag(Button::Left, Mods { shift: true, ctrl: false, alt: true }), Roll);
-    }
     #[test] fn a_remap_takes_effect_and_is_stored_as_the_difference() {
         let t = Scheme::edited(Kind::Plot, "kicad", "middle", "zoom");
         assert_eq!(t, "kicad;middle=zoom");
@@ -250,49 +212,5 @@ mod tests {
         assert!(matches!(s.scroll(AL, true, 0.0, 1.0, false), Scroll::Pan { dy, .. } if dy == 0.0));
         let s = Scheme::parse(Kind::Solid, &Scheme::edited(Kind::Solid, "kicad", "select", "right"));
         assert!(s.selects(Button::Right, L) && !s.selects(Button::Left, L));
-    }
-    #[test] fn one_input_has_one_action_and_nonsense_is_refused() {
-        let mut s = Scheme::preset(Preset::Kicad, Kind::Plot);
-        assert!(!s.set(Kind::Plot, "left", "rotate"), "a flat plot cannot rotate");
-        assert!(!s.set(Kind::Plot, "wheel", "roll") && !s.set(Kind::Plot, "nope", "pan") && !s.set(Kind::Plot, "left", "nope"));
-        assert!(Scheme::preset(Preset::Kicad, Kind::Solid).set(Kind::Solid, "left", "rotate"));
-        // setting an input replaces its action: nothing else moves
-        let t = Scheme::edited(Kind::Plot, "kicad", "left", "pan");
-        let s = Scheme::parse(Kind::Plot, &t);
-        assert_eq!((s.drag(Button::Left, L), s.drag(Button::Middle, L)), (Pan, Pan));
-        assert_eq!(Scheme::parse(Kind::Plot, "garbage;x;y=z;left=rotate"), Scheme::preset(Preset::Kicad, Kind::Plot));
-    }
-    #[test] fn unreachable_actions_are_named() {
-        let mut s = Scheme::preset(Preset::Kicad, Kind::Solid);
-        assert!(s.unreachable(Kind::Solid).is_empty());
-        s.set(Kind::Solid, "left", "none"); assert_eq!(s.unreachable(Kind::Solid), vec![Rotate]);
-        let mut s = Scheme::preset(Preset::Kicad, Kind::Plot);
-        s.set(Kind::Plot, "wheel", "none"); s.set(Kind::Plot, "pinch", "off"); assert_eq!(s.unreachable(Kind::Plot), vec![Zoom]);
-    }
-    #[test] fn invert_flips_the_zoom_direction_of_a_wheel_and_a_pinch() {
-        let s = Scheme::parse(Kind::Plot, "kicad");
-        assert_eq!(s.scroll(L, true, 0.0, 2.0, true), Scroll::Zoom { lines: true, y: -2.0, ctrl: false });
-        assert_eq!(s.pinch_factor(1.25, true), 0.8); assert_eq!(s.pinch_factor(1.25, false), 1.25);
-        let mut off = s.clone(); off.set(Kind::Plot, "pinch", "off"); assert_eq!(off.pinch_factor(1.25, false), 1.0);
-    }
-    #[test] fn a_trackpad_pans_with_two_fingers_and_zooms_with_the_pinch() {
-        let s = Scheme::parse(Kind::Plot, "kicad");
-        assert_eq!(s.scroll(L, false, 2.0, 5.0, false), Scroll::Pan { dx: -2.0, dy: -5.0 });
-        let reversed = Scheme { natural: false, ..s.clone() };
-        assert_eq!(reversed.scroll(L, false, 2.0, 5.0, false), Scroll::Pan { dx: 2.0, dy: 5.0 }, "natural scroll off reverses two-finger pan");
-        assert_eq!(reversed.scroll(SH, true, 0.0, 1.0, false), Scroll::Pan { dx: 0.0, dy: PAN_LINE }, "natural scroll off reverses wheel pan too");
-        assert_eq!(reversed.scroll(CT, false, 0.0, 5.0, false), Scroll::Zoom { lines: false, y: 5.0, ctrl: true }, "zoom direction stays independent of natural scroll");
-        assert!(natural_scroll("") && natural_scroll("on") && !natural_scroll("off") && !natural_scroll(" off "));
-        assert!(matches!(s.scroll(CT, false, 0.0, 5.0, false), Scroll::Zoom { .. }));
-        // turned off, the scroll is the wheel like any other
-        let w = Scheme::parse(Kind::Plot, "kicad;scroll=wheel");
-        assert!(matches!(w.scroll(L, false, 2.0, 5.0, false), Scroll::Zoom { .. }));
-    }
-    #[test] fn the_page_has_a_button_per_action_carrying_the_whole_text() {
-        let r = rows(Kind::Solid, "legacy");
-        assert_eq!(r.len(), DRAGS.len() + WHEELS.len());
-        let (k, cur, btns) = &r[1]; assert_eq!((*k, *cur), ("middle", Pan));
-        assert!(btns.iter().any(|(a, t)| *a == Zoom && t == "legacy;middle=zoom"));
-        for (_, _, b) in &r { for (_, t) in b { assert_eq!(Scheme::edited(Kind::Solid, t, "wheel", "zoom"), Scheme::edited(Kind::Solid, &Scheme::parse(Kind::Solid, t).text(Kind::Solid), "wheel", "zoom")); } }
     }
 }

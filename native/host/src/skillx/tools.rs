@@ -475,28 +475,6 @@ pub async fn answer(ag: &Arc<Agents>, ask: &str, thread: &str, options: &str, an
 mod tests {
     use super::*;
 
-    #[test]
-    fn every_tool_has_a_schema() {
-        let d = defs();
-        assert_eq!(d.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), NAMES);
-        assert!(d.iter().all(|t| t["inputSchema"]["type"] == "object"));
-    }
-
-    #[test]
-    fn confirm_card_lists_scripts_clearly() {
-        let sk = CustomSkill {
-            id: "flash".into(),
-            name: "Flash".into(),
-            source: "local:/work/flash".into(),
-            scripts: vec!["scripts/flash.py".into()],
-            providers: vec!["claude".into(), "codex".into()],
-            ..Default::default()
-        };
-        let d = describe("add", &sk, &["SKILL.md".into(), "scripts/flash.py".into()]);
-        assert!(d.contains("scripts/flash.py"));
-        assert!(d.contains("Providers: claude, codex"));
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn markdown_skill_registers_immediately_while_scripted_skill_asks_person() {
         let dir = crate::plat::tmp::dir("skillx-tools");

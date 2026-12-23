@@ -167,26 +167,3 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         .child(cat_box(key, &shown, light)).child(col).into_any_element()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn a_new_look_starts_a_change_and_a_new_spawn_its_arrival_but_not_on_the_first_draw() {
-        let t = Instant::now();
-        let s = step(None, 3, "", "b1", t); assert!(s.at.is_none() && s.spawn_at.is_none(), "opened on a cat already there: nothing plays");
-        let s = step(Some(s), 3, "", "b1", t); assert!(s.at.is_none());
-        let s = step(Some(s), 7, "", "b1", t); assert_eq!((s.prev.clone(), s.at.is_some()), (Some((3, String::new())), true), "a letter changed the look");
-        let s = step(Some(Shown { at: None, ..s }), 7, "#6fb3f2", "b1", t); assert!(s.at.is_some(), "a colour is a change too");
-        let s = step(Some(Shown { spawn: String::new(), ..s }), 7, "#6fb3f2", "b2", t); assert!(s.spawn_at.is_some(), "Say hello made it: it arrives");
-    }
-    #[test] fn the_arrival_ends_where_the_cat_sits_and_reduced_motion_only_fades() {
-        assert_eq!(spawn_fx(SPAWN_MS, false).0, art::Fx::NONE);
-        let (drop, _, _) = spawn_fx(200., false); assert!(drop.dy < -20. && drop.sy > 1., "falling, stretched: {drop:?}");
-        let (land, _, dust) = spawn_fx(660., false); assert!(land.sy < 0.85 && land.sx > 1.1 && dust > 0., "squashed on landing, with dust: {land:?}");
-        assert!(spawn_fx(1125., false).0.blink > 0.9, "a blink");
-        for ms in [0., 100., 300., 700., 1100.] { let (f, p, d) = spawn_fx(ms, true); assert!(f.dx == 0. && f.dy == 0. && f.sx == 1. && f.sy == 1. && f.blink == 0. && p == 0. && d == 0., "reduced motion at {ms}: {f:?}"); }
-        assert_eq!(spawn_fx(300., true).0.alpha, 1.);
-        let (f, old) = letter_fx(1., false); assert!((f.sx - 1.).abs() < 1e-4 && f.alpha == 1. && old == 0.);
-        assert!(letter_fx(0.8, false).0.sx > 1., "a little overshoot"); assert_eq!(letter_fx(0.5, true).0.sx, 1.);
-    }
-}

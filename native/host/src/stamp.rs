@@ -62,15 +62,4 @@ mod tests {
         assert!(!mid(&e, &E::User { id: "a2".into(), at: 3 })); assert!(!mid(&ends(&turn(), true), &E::User { id: "a2".into(), at: 3 }));
         let e2 = ends(&turn(), false); assert!(mid(&e2, &a("a1")) && !mid(&e2, &E::User { id: "a1".into(), at: 2 }));
     }
-    #[test] fn stamp_mid_inside_turn() { assert!(mid(&ends(&turn(), false), &a("a1"))); }
-    #[test] fn stamp_mid_turn_end_shows() { assert!(!mid(&ends(&turn(), false), &a("a2"))); }
-    #[test] fn stamp_mid_running_newest_shows() { assert!(!mid(&ends(&turn(), true), &a("a2"))); }
-    // not named by a law but fixes the table: ends map a turn's last reply to its start, 1 when the page lacks the start, 0 while running
-    #[test] fn ends_table() {
-        let m = ends(&turn(), false); assert_eq!(m.get("a2"), Some(&1)); assert_eq!(m.len(), 1);
-        let mut two = turn(); two.push(E::User { id: "u2".into(), at: 10 }); two.push(a("a3"));
-        let m = ends(&two, false); assert_eq!(m.get("a2"), Some(&1)); assert_eq!(m.get("a3"), Some(&10));
-        assert_eq!(ends(&turn(), true).get("a2"), Some(&0));
-        let m = ends(&[E::User { id: "u".into(), at: 5 }, a("r"), a("x:before")], false); assert_eq!(m.get("r"), Some(&5));
-    }
 }

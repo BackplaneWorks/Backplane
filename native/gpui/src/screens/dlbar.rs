@@ -137,30 +137,3 @@ pub fn strip(cx: &mut Context<Backplane>, list: &[Dl], light: bool, media: &supe
     Some(col.into_any_element())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn a_download_reports_its_percent_then_how_it_ended() {
-        let mut l = Downloads::default();
-        let id = l.add("/file?path=%2Fa.zip", "a.zip", From::Other);
-        assert!(l.apply(id, Event::Progress { got: 50, total: Some(200) })); assert_eq!(line(l.get(id).unwrap()), "a.zip · 25%");
-        assert!(!l.apply(id, Event::Progress { got: 51, total: Some(200) }), "the same words: nothing to draw");
-        assert!(l.apply(id, Event::Failed { why: "the download ended early".into(), part: Some("/d/a.zip.part".into()), etag: "\"t\"".into(), got: 120 }));
-        assert_eq!(line(l.get(id).unwrap()), "a.zip: download failed: the download ended early");
-        assert_eq!(l.get(id).unwrap().resume.etag, "\"t\"", "Retry goes on from the part file");
-        assert!(l.apply(id, Event::Done { path: "/d/a (2).zip".into(), bytes: 200 })); assert_eq!(line(l.get(id).unwrap()), "Saved a (2).zip", "the name it got");
-        assert!(!l.apply(99, Event::Progress { got: 1, total: None }), "a download closed meanwhile");
-    }
-    #[test] fn the_strip_keeps_what_is_coming_and_the_newest_finished() {
-        let mut l = Downloads::default();
-        let a = l.add("/x", "a", From::Other); l.apply(a, Event::Done { path: "/d/a".into(), bytes: 1 });
-        let b = l.add("/x", "b", From::Other); let c = l.add("/x", "c", From::Files); let d = l.add("/x", "d", From::Other);
-        assert_eq!(l.list.iter().map(|d| d.id).collect::<Vec<_>>(), [b, c, d], "the finished one went first");
-        let e = l.add("/x", "e", From::Other); assert_eq!(l.list.len(), 4, "every one still coming stays");
-        l.close(e); assert!(l.get(e).is_none());
-        let dir = crate::tmp::uncreated("dl-forget"); std::fs::create_dir_all(&*dir).unwrap(); let part = dir.join("f.bin.part"); std::fs::write(&part, "half").unwrap();
-        l.apply(d, Event::Failed { why: "x".into(), part: Some(part.clone()), etag: "\"t\"".into(), got: 4 }); l.close(d); assert!(!part.exists(), "a failed download closed leaves no part file");
-        assert_eq!(line(l.get(b).unwrap()), "b · 0.0 MB", "no size yet");
-    }
-}

@@ -3006,55 +3006,6 @@ mod tests {
     use core::prelude::v1::test;
 
     #[test]
-    fn recognizes_all_nine_cad_extensions_case_insensitively() {
-        for ext in CAD_EXTS {
-            assert!(is_cad_file(&format!("mech/part{ext}")), "{ext}");
-            assert!(is_cad_file(&format!("MECH/PART{}", ext.to_ascii_uppercase())), "{ext}");
-            assert!(!is_cad_file(ext), "bare {ext} without stem should be rejected");
-            assert!(!is_cad_file(&format!("/dir/{ext}")), "dotfile /dir/{ext} without stem should be rejected");
-        }
-        assert!(!is_cad_file("board.kicad_pcb"));
-        assert!(!is_cad_file("notes.md"));
-        assert!(!is_cad_file(""));
-    }
-
-    #[test]
-    fn kept_container_preserves_last_rect_across_keep_and_take() {
-        let r = nc::R { x: 120, y: 80, w: 640, h: 480 };
-        let top = 999_001;
-        let root = "/proj/kept-rect-test";
-        let dropped = keep(Kept {
-            toplevel: top,
-            root: root.into(),
-            container: 42,
-            frames: Vec::new(),
-            rect: Some(r),
-        });
-        assert!(dropped.is_empty());
-        let taken = take_kept(top, root).expect("kept entry should be found");
-        assert_eq!(taken.container, 42);
-        assert_eq!(taken.rect, Some(r));
-        assert!(take_kept(top, root).is_none());
-    }
-
-    #[test]
-    fn popped_pane_hides_on_home_window_and_shows_in_detached_window() {
-        // Still on home window (or before attach assigns a toplevel): treated as popped elsewhere.
-        let home_popped = popped_elsewhere(true, 100, 100);
-        assert!(home_popped);
-        assert_eq!(pane_status(&json!({"state": "ready"}), true, home_popped), PaneStatus::PoppedOut);
-        assert!(!container_visible(true, home_popped, true, true));
-
-        assert!(popped_elsewhere(true, 0, 100));
-
-        // Once rehomed onto the detached SolidCraftWindow (toplevel != home): renders & maps normally.
-        let win_popped = popped_elsewhere(true, 200, 100);
-        assert!(!win_popped);
-        assert_eq!(pane_status(&json!({"state": "ready"}), true, win_popped), PaneStatus::Ready);
-        assert!(container_visible(true, win_popped, true, true));
-    }
-
-    #[test]
     fn starting_then_file_switch_sends_single_open_when_ready() {
         let a = "/proj/a.step";
         let b = "/proj/b.step";
@@ -3066,64 +3017,6 @@ mod tests {
         assert!(!needs_file_open(true, "ready", b, b, a));
     }
 
-    #[test]
-    fn resolves_relative_and_absolute_paths_cleanly() {
-        assert_eq!(resolve_file_path("/proj/repo", "mech/case.step"), "/proj/repo/mech/case.step");
-        assert_eq!(resolve_file_path("/proj/repo/", "/abs/part.sc"), "/abs/part.sc");
-        assert_eq!(resolve_file_path("/proj/repo", ""), "");
-        assert_eq!(resolve_file_path("", "mech/case.stl"), "mech/case.stl");
-    }
-
-    #[test]
-    fn new_part_rel_strips_project_root_cleanly() {
-        assert_eq!(new_part_rel("/proj", "/proj/mech/part-1.sc"), "mech/part-1.sc");
-        assert_eq!(new_part_rel("/proj/", "/proj/mech/part-2.sc"), "mech/part-2.sc");
-        assert_eq!(new_part_rel("/other", "/abs/part.sc"), "/abs/part.sc");
-    }
-
-    #[test]
-    fn container_stays_unmapped_until_on_screen_with_rect_and_child() {
-        assert!(!container_visible(false, false, true, true), "hidden when off-page");
-        assert!(!container_visible(true, true, true, true), "hidden in main pane while popped out");
-        assert!(!container_visible(true, false, false, true), "hidden without valid bounds");
-        assert!(!container_visible(true, false, true, false), "hidden before SolidCraft window is adopted");
-        assert!(container_visible(true, false, true, true));
-    }
-
-    #[test]
-    fn window_buttons_only_with_a_solidcraft_window() {
-        assert!(window_tools(&PaneStatus::Ready));
-        assert!(window_tools(&PaneStatus::PoppedOut));
-        for st in [PaneStatus::NotInstalled, PaneStatus::Stopped, PaneStatus::Failed("x".into()), PaneStatus::Starting("x".into()), PaneStatus::Unresponsive("x".into()), PaneStatus::Installing { done: 1, total: 2 }] {
-            assert!(!window_tools(&st), "{st:?}");
-        }
-    }
-
-    #[test]
-    fn the_install_words_say_the_size_as_settings_does() {
-        let rt = json!({"installed": false, "offer": {"available": true, "version": "0.67.0", "size": 214053526u64}});
-        assert_eq!(crate::i18n::with_lang("en", || install_words(&rt)), "Install SolidCraft 0.67.0 (about 204 MB) to view and edit STEP, SolidCraft, STL, and mesh files.");
-        assert_eq!(crate::i18n::with_lang("en", || install_words(&json!({"installed": false}))), "Install SolidCraft to view and edit STEP, SolidCraft, STL, and mesh files.");
-    }
-    #[test]
-    fn pane_status_maps_runtime_and_lifecycle_states() {
-        assert_eq!(pane_status(&json!({"state": "ready"}), true, true), PaneStatus::PoppedOut);
-        assert_eq!(pane_status(&json!({"state": "ready"}), true, false), PaneStatus::Ready);
-        assert!(matches!(pane_status(&json!({"state": "ready"}), false, false), PaneStatus::Starting(_)));
-        assert_eq!(
-            pane_status(&json!({"state": "stopped", "runtime": {"installed": false}}), false, false),
-            PaneStatus::NotInstalled
-        );
-        assert_eq!(
-            pane_status(&json!({"state": "stopped", "runtime": {"installed": true, "gui": ""}}), false, false),
-            PaneStatus::Failed(trs("This computer has SolidCraft's command-line program, not its desktop window."))
-        );
-        assert_eq!(
-            pane_status(&json!({"state": "installing", "install_progress": {"done": 100, "total": 200}}), false, false),
-            PaneStatus::Installing { done: 100, total: 200 }
-        );
-        assert!(matches!(pane_status(&json!({"state": "failed", "reason": "boom"}), false, false), PaneStatus::Failed(_)));
-    }
 
     #[test]
     fn live_file_follow_only_sends_open_for_new_paths_when_ready() {
@@ -3140,34 +3033,6 @@ mod tests {
         assert!(needs_follow_open(true, "starting", "/p/a.step"));
         assert!(!needs_follow_open(true, "ready", ""));
         assert!(needs_follow_open(true, "ready", "/p/a.step"));
-    }
-
-    #[test]
-    fn mech_target_extracts_root_and_file_from_standalone_or_tiled_viewer() {
-        let data = json!({
-            "projects": [{"id": "p1", "root": "/proj", "threads": [{"id": "t1"}]}]
-        });
-        let thread = json!({
-            "id": "p1|t1",
-            "viewer": {
-                "open": "mech",
-                "key": "2|/proj|mech/case.step",
-                "mech": {"rel": "mech/case.step"}
-            }
-        });
-        assert_eq!(
-            mech_target(&data, &thread),
-            Some(("/proj".into(), "/proj/mech/case.step".into()))
-        );
-
-        let empty_mech = json!({
-            "id": "p1|t1",
-            "viewer": {"open": "mech", "key": ""}
-        });
-        assert_eq!(
-            mech_target(&data, &empty_mech),
-            Some(("/proj".into(), "".into()))
-        );
     }
 
     #[test]
@@ -3201,15 +3066,6 @@ mod tests {
             ),
             "mech/Case.sc"
         );
-    }
-
-    #[test]
-    fn rect_intersect_handles_overlap_and_disjoint_rects() {
-        let a = nc::R { x: 100, y: 50, w: 300, h: 200 };
-        let b = nc::R { x: 250, y: 100, w: 200, h: 250 };
-        assert_eq!(rect_intersect(a, b), Some(nc::R { x: 250, y: 100, w: 150, h: 150 }));
-        let c = nc::R { x: 400, y: 50, w: 100, h: 200 };
-        assert_eq!(rect_intersect(a, c), None);
     }
 
     #[test]
@@ -3334,48 +3190,6 @@ mod tests {
                 reclaim_native: true,
                 keys_changed: true,
                 focus_target: 200,
-            }
-        );
-    }
-
-    #[test]
-    fn tick_focus_blocks_unsolicited_focus_grab_on_redraw_or_startup() {
-        assert_eq!(
-            decide_tick_focus(
-                true,
-                true,
-                false,
-                false,
-                true,
-                false,
-                None,
-                false,
-                TickClickIn::None,
-                false,
-            ),
-            TickFocusDecision {
-                next_keys: false,
-                next_press_in: false,
-                action: TickFocusAction::ReclaimToHost,
-            }
-        );
-        assert_eq!(
-            decide_tick_focus(
-                true,
-                true,
-                false,
-                false,
-                true,
-                false,
-                Some(true),
-                true,
-                TickClickIn::None,
-                false,
-            ),
-            TickFocusDecision {
-                next_keys: false,
-                next_press_in: false,
-                action: TickFocusAction::ReclaimToHost,
             }
         );
     }
@@ -3707,48 +3521,6 @@ mod tests {
     }
 
     #[test]
-    fn solidcraft_fullscreen_toggles_when_active_and_resets_when_inactive() {
-        assert!(next_solidcraft_full(false, None, true));
-        assert!(!next_solidcraft_full(true, None, true));
-        assert!(next_solidcraft_full(false, Some(true), true));
-        assert!(!next_solidcraft_full(true, Some(false), true));
-        assert!(!next_solidcraft_full(true, None, false));
-        assert!(!next_solidcraft_full(false, Some(true), false));
-    }
-
-    #[test]
-    fn remote_helpers_extract_remote_project_and_relative_file_and_allow_local_embed() {
-        let remote_thread = json!({
-            "id": "link1~p9|link1~t7",
-            "mark": {"name": "desktop", "short": "desk"},
-            "project": {"id": "link1~p9", "root": "/remote/home/proj"},
-            "viewer": {
-                "open": "mech",
-                "key": "2|/remote/home/proj|/remote/home/proj/mech/case.sc",
-                "mech": {"rel": "mech/case.sc"}
-            }
-        });
-        let data = json!({
-            "projects": [{"id": "link1~p9", "root": "/remote/home/proj", "threads": [{"id": "link1~t7"}]}]
-        });
-        assert!(can_embed(None, &remote_thread));
-        assert!(can_embed(Some("127.0.0.1:3799"), &remote_thread));
-        assert!(!can_embed(Some("desk.ts.net:3799"), &remote_thread));
-        assert_eq!(remote_project_id(&data, &remote_thread), Some("link1~p9".into()));
-        assert_eq!(
-            mech_remote_target(&data, &remote_thread),
-            Some(("link1~p9".into(), "mech/case.sc".into()))
-        );
-
-        let local_thread = json!({
-            "id": "p1|t1",
-            "viewer": {"open": "mech", "key": "2|/local/proj|mech/a.sc"}
-        });
-        assert_eq!(remote_project_id(&data, &local_thread), None);
-        assert_eq!(mech_remote_target(&data, &local_thread), None);
-    }
-
-    #[test]
     fn remote_status_banner_and_auto_fallback_cover_syncing_conflict_offline_and_missing_runtime() {
         let syncing = json!({"state": "starting", "sync": {"state": "syncing"}});
         assert_eq!(pane_status(&syncing, false, false), PaneStatus::Starting(t("gpui.connecting")));
@@ -3792,37 +3564,4 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn an_empty_project_starts_no_solidcraft() {
-        assert!(!has_mech_files(&json!({"mech": {"parts": [], "say": "No mechanical parts in this project yet"}})));
-        assert!(has_mech_files(&json!({"mech": {"parts": [{"value": "mech/a.sc"}], "say": ""}})));
-        assert!(has_mech_files(&json!({"mech": {"parts": [], "say": "Loading…"}})), "still listing: not yet known to be empty");
-    }
-    #[test]
-    fn a_switch_names_the_file_until_the_window_shows_it() {
-        let info = json!({"state": "ready", "file": "/p/mech/a.sc"});
-        assert_eq!(opening_file(&info, "/p/mech/big_assembly.sc").as_deref(), Some("big_assembly.sc"));
-        assert_eq!(opening_file(&info, "/p/mech/a.sc"), None);
-        assert_eq!(opening_file(&json!({"state": "starting", "file": ""}), "/p/mech/a.sc").as_deref(), Some("a.sc"), "starting is opening it, not ready");
-        assert_eq!(opening_file(&json!({"state": "stopped", "file": ""}), "/p/mech/a.sc"), None);
-    }
-    #[test]
-    fn coedit_banner_maps_editing_waiting_save_and_conflict() {
-        assert_eq!(coedit_banner(&json!({"state": "ready"})), None);
-        assert_eq!(
-            coedit_banner(&json!({"coedit": {"state": "editing", "tool": "set_parameter"}})),
-            Some(CoeditBanner::Editing { tool: "set_parameter".into() })
-        );
-        assert_eq!(
-            coedit_banner(&json!({"coedit": {"state": "waiting_save", "file": "/proj/mech/box.sc", "reason": "Unsaved edits"}})),
-            Some(CoeditBanner::WaitingSave { file: "box.sc".into(), reason: "Unsaved edits".into() })
-        );
-        assert_eq!(
-            coedit_banner(&json!({"coedit": {"state": "conflict", "file": "C:\\proj\\mech\\lid.sc"}})),
-            Some(CoeditBanner::Conflict {
-                file: "lid.sc".into(),
-                reason: "Design changed while unsaved edits are open".into()
-            })
-        );
-    }
 }

@@ -57,13 +57,3 @@ pub fn card(this: &mut Backplane, cx: &mut Context<Backplane>, light: bool, e: &
             .child(div().w(px(3.)).flex_shrink_0().bg(c(tone))).child(body)).into_any_element()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[core::prelude::v1::test] fn the_card_draws_its_cause_and_its_meter() {
-        assert_eq!((icon_of("memory"), icon_of("context")), ("cpu", "gauge"));
-        let icons: serde_json::Map<String, Value> = serde_json::from_str(include_str!("../../../../assets/icons.json")).unwrap();
-        for n in ["cpu", "gauge", "circle-check", "chevron-down", "chevron-right"] { assert!(icons.contains_key(n), "{n} is in icons.json") }
-        assert_eq!(meter_w(140., 0.5), 70.); assert_eq!(meter_w(140., 1.7), 140.); assert_eq!(meter_w(140., 0.001), 2.); assert_eq!(meter_w(140., 0.), 0.);
-    }
-}

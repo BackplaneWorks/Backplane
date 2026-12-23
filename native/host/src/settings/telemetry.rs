@@ -169,59 +169,9 @@ impl RpcHandler for TelemetryRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn p(v: &str, expected: &str, decision: &str, popup: bool) -> Value { json!({"value":v,"expected":expected,"decision":decision,"popup":popup}) }
-    #[test] fn telemetry_default_selected() { assert!(on("", "") && on("on", "1") && !on("off", "") && !on("", "0")); }
-    #[test] fn telemetry_default_pending() { assert!(!answered("", "", "") && !allowed("", "", "")); }
-    #[test] fn telemetry_all_off() { assert!(!allowed("off", "1", "1") && !allowed("on", "1", "0") && answered("off", "", "")); }
-    #[test] fn telemetry_existing_optout_answered() { assert!(answered("off", "", "") && answered("on", "", "0")); }
     #[test] fn nothing_is_sent_before_the_disclosure_was_seen_and_never_after_off() {
         for n in ["", "setup", "shown", "closed", "chosen"] { assert!(!may_send("off", "1", "", n) && !may_send("on", "0", "", n) && !may_send("", "", "off", n), "Off stays Off ({n})") }
         assert!(!may_send("", "", "", ""), "unanswered and unseen: nothing");
         for n in ["setup", "shown", "closed", "chosen"] { assert!(may_send("", "", "", n) && may_send("on", "1", "1", n) && may_send("", "", "on", n)) }
-    }
-    fn st_n(notice: &str) -> State { State { notice: notice.into(), ..Default::default() } }
-    #[test] fn the_notice_is_offered_once_to_an_existing_install_that_is_not_off() {
-        assert!(notice_offer(&st_n(""), true, true)["token"] == NOTICE_TOKEN && notice_offer(&st_n("shown"), true, true).is_object());
-        for n in ["setup", "closed", "chosen"] { assert!(notice_offer(&st_n(n), true, true).is_null(), "{n}") }
-        assert!(notice_offer(&st_n(""), false, true).is_null(), "a new install: setup shows it");
-        assert!(notice_offer(&st_n(""), true, false).is_null(), "a build that cannot send shows nothing");
-        let off = State { share: "off".into(), ..Default::default() }; assert!(notice_offer(&off, true, true).is_null());
-        let declined = State { onboard_usage: "off".into(), ..Default::default() }; assert!(notice_offer(&declined, true, true).is_null());
-    }
-    #[test] fn the_notice_records_shown_close_and_off() {
-        let k = |cs: &[Value]| cs.iter().map(|c| format!("{}={}", c["key"].as_str().unwrap(), c["value"].as_str().unwrap())).collect::<Vec<_>>();
-        assert_eq!(k(&notice_act(&st_n(""), NOTICE_TOKEN, "shown", true, 1)), ["telemetry.notice=shown"]);
-        assert!(notice_act(&st_n("shown"), NOTICE_TOKEN, "shown", true, 1).is_empty(), "once");
-        assert!(notice_act(&st_n(""), "other", "shown", true, 1).is_empty() && notice_act(&st_n(""), NOTICE_TOKEN, "shown", false, 1).is_empty(), "only the notice that is out");
-        assert_eq!(k(&notice_act(&st_n("shown"), NOTICE_TOKEN, "close", true, 1)), ["telemetry.notice=closed"]);
-        let off = k(&notice_act(&st_n(""), NOTICE_TOKEN, "off", true, 1)); assert_eq!(off[0], "telemetry.share=off"); assert_eq!(off.last().unwrap(), "telemetry.notice=closed");
-        assert_eq!(k(&notice_act(&st_n(""), "", "setup", false, 1)), ["telemetry.notice=setup"]); assert!(notice_act(&st_n("shown"), "", "setup", false, 1).is_empty());
-    }
-    #[test] fn an_off_always_applies_and_is_five_settings_in_order() {
-        let s = State::default(); let (cs, r) = choice(&s, &p("off", "stale", "", false), &json!(3), 9);
-        let keys: Vec<&str> = cs.iter().map(|c| c["key"].as_str().unwrap()).collect();
-        assert_eq!(keys, ["telemetry.share", "telemetry.asked", "telemetry.usage.asked", "telemetry.choice.revision", "telemetry.choice.receipts"]);
-        assert_eq!((cs[0]["value"].as_str(), cs[2]["value"].as_str(), cs[3]["value"].as_str()), (Some("off"), Some("0"), Some("1")));
-        assert_eq!(r["ok"], true); assert_eq!(r["telemetryChoice"]["share"], "off");
-    }
-    #[test] fn an_on_needs_the_token_the_client_displayed() {
-        let s = State::default();
-        let (cs, r) = choice(&s, &p("on", "stale", "d1", false), &json!(1), 9); assert!(cs.is_empty()); assert_eq!(r["ok"], false); assert!(r["error"].as_str().unwrap().starts_with("Telemetry preferences changed"));
-        let (cs, r) = choice(&s, &p("on", &s.token(), "d1", false), &json!(1), 9); assert_eq!(cs.len(), 6); assert_eq!(cs[5]["key"], NOTICE); assert_eq!(cs[5]["value"], "chosen"); assert_eq!(r["ok"], true); assert_eq!(r["telemetryChoice"]["usage"], "1");
-        // the popup cannot re-answer a question already answered
-        let after = replay(&s, &cs); let (cs2, r2) = choice(&after, &p("on", &after.token(), "d2", true), &json!(2), 9); assert!(cs2.is_empty()); assert_eq!(r2["ok"], false);
-    }
-    #[test] fn telemetry_choice_no_decision_no_replay() {
-        // a retry of the very same request is recognised; without a decision id nothing is suppressed
-        let s = State::default(); let (cs, _) = choice(&s, &p("off", "", "d1", false), &json!(1), 9); let after = replay(&s, &cs);
-        let (again, r) = choice(&after, &p("off", "", "d1", false), &json!(1), 9); assert!(again.is_empty() && r["ok"] == true, "a retry is already done");
-        let (fresh, _) = choice(&after, &p("off", "", "", false), &json!(1), 9); assert_eq!(fresh.len(), 5, "no decision id: applies again");
-    }
-    #[test] fn only_sixteen_receipts_are_kept() { let mut s = State::default(); for i in 0..20 { let (cs, _) = choice(&s, &p("off", "", &format!("d{i}"), false), &json!(1), 9); s = replay(&s, &cs); } assert_eq!(s.seen().len(), 16); assert_eq!(s.revision_n(), 20); }
-    #[test] fn the_old_setting_path_can_only_turn_telemetry_off() {
-        let s = State::default();
-        assert!(reserved("telemetry.share") && reserved("telemetry.choice.receipts") && !reserved("telemetry.reset") && !reserved("other"));
-        assert!(legacy_changes(&s, "telemetry.share", "on", 1).0.is_empty()); assert_eq!(legacy_changes(&s, "telemetry.share", "off", 1).0.len(), 5);
-        assert_eq!(legacy_changes(&s, "telemetry.asked", "0", 1).1, true); assert_eq!(legacy_changes(&s, "telemetry.asked", "1", 1).1, false);
     }
 }

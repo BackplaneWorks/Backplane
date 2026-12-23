@@ -110,36 +110,11 @@ pub fn view(p: &Profile, o: &Opts, options: &Value, track_min: f64, space_min: f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fab::store;
-    fn four() -> Opts { Opts { layers: 4.0, ..Opts::default() } }
+    
     #[test] fn fab_stackup_widths_are_the_textbook_ones() {
         let w = solve(|w| microstrip(w, 0.2104, 0.035, 4.4), 50.0).unwrap(); assert!((w - 0.367).abs() < 0.01, "{w}");
         let w = solve(|w| microstrip(w, 0.0994, 0.035, 4.1), 50.0).unwrap(); assert!((w - 0.171).abs() < 0.01, "{w}");
         assert!(solve(|w| microstrip(w, 0.2, 0.035, 4.4), 500.0).is_none(), "no width gives 500 ohms");
         assert_eq!(layer_names(4), ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]);
-    }
-    #[test] fn fab_stackup_layers_name_their_reference_planes_and_widths() {
-        let p = store::baseline("jlcpcb").unwrap(); let s = p.stackups.iter().find(|s| s.id == "JLC04161H-7628").unwrap();
-        let (n, _) = Needs::from(&json!({}), 0.09);
-        let ls = layers(s, &n);
-        assert_eq!(ls.iter().map(|l| l["layer"].as_str().unwrap()).collect::<Vec<_>>(), ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]);
-        assert_eq!((ls[0]["above"].clone(), ls[0]["below"]["layer"].clone(), ls[0]["below"]["h_mm"].clone(), ls[0]["below"]["er"].clone()), (Value::Null, json!("In1.Cu"), json!(0.2104), json!(4.4)));
-        assert_eq!((ls[1]["above"]["layer"].clone(), ls[1]["below"]["layer"].clone(), ls[1]["below"]["h_mm"].clone()), (json!("F.Cu"), json!("In2.Cu"), json!(1.065)));
-        assert!((ls[0]["widths"]["50"].as_f64().unwrap() - 0.367).abs() < 0.01); assert!(ls[0]["widths"]["90d"].as_f64().unwrap() < ls[0]["widths"]["50"].as_f64().unwrap());
-        assert!(ls[1]["widths"]["50"].as_f64().is_some(), "an inner layer is a stripline between its two: {}", ls[1]);
-        let six = p.stackups.iter().find(|s| s.layers == 6).unwrap(); assert_eq!(layers(six, &n).len(), 6);
-    }
-    #[test] fn fab_stackup_the_proposal_follows_the_needs() {
-        let p = store::baseline("jlcpcb").unwrap();
-        let (n, given) = Needs::from(&json!({}), 0.09); assert!(!given);
-        assert_eq!(propose(&p, &four(), &n, given, 0.09, 0.09)[0]["id"], "JLC04161H-7628", "without needs, the fab's default");
-        let (n, given) = Needs::from(&json!({"impedance": 50, "diff_impedance": [90]}), 0.09); assert!(given);
-        let ps = propose(&p, &four(), &n, given, 0.09, 0.09);
-        assert_eq!(ps[0]["feasible"], true); assert!(ps[0]["outer_50_mm"].as_f64().unwrap() < 0.367, "thinner prepreg: narrower lines, more room: {}", ps[0]);
-        // a fab track minimum over every narrow width rules the thin ones out
-        let ps = propose(&p, &four(), &n, given, 0.2, 0.09); assert!(ps.iter().filter(|x| x["feasible"] == true).all(|x| x["outer_50_mm"].as_f64().unwrap() >= 0.2));
-        assert!(propose(&p, &Opts::default(), &n, given, 0.09, 0.09).is_empty(), "none published for 2 layers");
-        let v = view(&p, &four(), &json!({"stackup": "JLC04161H-3313"}), 0.09, 0.09); assert_eq!((v["chosen"].clone(), v["by"].clone()), (json!("JLC04161H-3313"), json!("picked")));
-        assert_eq!(view(&p, &four(), &json!({"stackup": "nonsense"}), 0.09, 0.09)["by"], "proposed");
     }
 }

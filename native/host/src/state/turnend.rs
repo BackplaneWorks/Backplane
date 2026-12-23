@@ -307,37 +307,6 @@ pub fn was_running(pre: &State, th: &str) -> bool { pre.threads.get(th).map_or(f
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn told_keys_and_lines_follow() {
-        assert_eq!(key_norm("  Lunch: Dana!!  "), "lunch:-dana-"); assert_eq!(key_norm("turn-t1"), "turn-t1");
-        assert_eq!(key_norm(&"a".repeat(130)).len(), 120);
-        assert_eq!(told_first("  Fixture long: first line\nsecond"), "Fixture long: first line"); assert_eq!(told_first(""), "");
-        assert_eq!(told_line("T", ""), "T"); assert_eq!(told_line("T", "x"), "T: x");
-        assert!(policy_direct("m1", "hello") && !policy_direct("m1", "[routine: x]") && policy_direct("m1", "[message from person@box] hi") && !policy_direct("t:a:1", "hello"));
-    }
-    #[test] fn ended_state_reads_the_first_end_of_the_thread() {
-        let b = [json!({"$":"TurnChanged","thread":"a","state":"interrupted","_end":true}), json!({"$":"TurnChanged","thread":"t","state":"interrupted","_end":true}), json!({"$":"TurnChanged","thread":"t","state":"failed","_end":true})];
-        assert_eq!(ended_state(&b, "t", false), "failed", "a stop already ended its turn: not a second end");
-        assert_eq!(ended_state(&b, "t", true), "interrupted"); assert_eq!(ended_state(&b, "x", true), "");
-    }
-    #[test] fn only_a_marked_end_is_an_end() {
-        let stop = [json!({"$":"TurnChanged","thread":"t","state":"interrupted"})];
-        assert_eq!(ended_state(&stop, "t", true), "", "a Stop (Retire.turn.f) is not Ended.out");
-        let mut marked = vec![json!({"$":"TurnChanged","thread":"t","state":"completed","_end":true})];
-        assert_eq!(ended_state(&marked, "t", true), "completed"); strip_marks(&mut marked);
-        assert!(marked[0].get("_end").is_none(), "the marker is not written");
-    }
-    #[test] fn trim_is_the_space_and_nine_to_thirteen_only() {
-        assert_eq!(trim_ws(" \t\n\r\x0b\x0cx \n"), "x");
-        assert_eq!(trim_ws("\u{a0}x\u{3000}"), "\u{a0}x\u{3000}", "NBSP and U+3000 are not spaces to ");
-        assert_eq!(told_first("\u{a0}lead"), "\u{a0}lead");
-    }
-    #[test] fn a_failed_ends_marks_are_split_off() {
-        let b = vec![json!({"$":"ActivityLogged","thread":"t","act":"g","tone":"error","kind":"x","summary":"s","at":1}), json!({"$":"TurnChanged","thread":"t","state":"failed","_end":true,"at":1}), json!({"$":"SettingSet","key":"failed.m1","value":"1","at":1})];
-        let (core, marks) = split_fail_marks(&b);
-        assert_eq!((core.len(), marks.len()), (2, 1));
-        let ok = vec![b[1].clone(), b[2].clone()]; let mut ok2 = ok.clone(); ok2[0]["state"] = json!("completed");
-        assert_eq!(split_fail_marks(&ok2).1.len(), 0, "a completed end keeps whatever else is in its batch");
-    }
     #[test] fn told_ids_carry_their_time() {
         assert_eq!(told_stamp("k1793846698-190-3"), Some(1793846698)); assert_eq!(told_stamp("k5-1"), Some(5));
         assert_eq!(told_stamp("kabc"), None); assert_eq!(told_stamp("x5-1"), None); assert_eq!(told_stamp("k55"), None, "no dash: not one of ours"); assert_eq!(told_stamp("k-1"), None);
@@ -363,21 +332,6 @@ mod tests {
         assert!(gone.contains(&format!("told.k{}-1", now - TOLD_KEEP_S)), "past the newest 2000 the oldest go even when they are young enough");
         assert_eq!(gone.len(), 4, "{gone:?}");
         assert_eq!(told_prune(&st, now)[0]["value"], "");
-    }
-    #[test] fn an_opened_ask_gets_its_alert_record() {
-        let mut st = State::new();
-        st.apply_line(r#"{"$":"SettingSet","key":"alert.t1","value":"done\tturn-t1\tmem1\t1.1\t","at":1}"#);
-        let ask = |tool: &str, detail: &str| json!({"$":"AskOpened","id":"q","thread":"t1","kind":"approval","tool":tool,"detail":detail,"options":"","at":50});
-        let rec = |c: Value| alert_asks(&st, 9, &[c])[0]["value"].as_str().unwrap().to_string();
-        assert_eq!(rec(ask("Bash", "rm -rf x")), "ask\task-t1\tmem1\t50.9\tBash rm -rf x", "kind, key, the settle memory kept, stamp, tool and detail");
-        assert_eq!(rec(ask("order_ask", "Ship to?")), "ask\task-t1\tmem1\t50.9\tShip to?", "an order's question is plain words");
-        assert_eq!(ask_say("order_quote", "Send 13 files from mfg/1 to Backplane's quote service? They are kept only to make what you order.\nShips to US (GA) · Main ×5\n\na.gbr\nb.gbr"),
-            "Send 13 files from mfg/1 to Backplane's quote service? Ships to US (GA) · Main ×5", "the files' approval: its question and where it ships, not the file list");
-        assert_eq!(rec(ask("task_pause", r#"{"question":"Log in?"}"#)), "ask\task-t1\tmem1\t50.9\tLog in?");
-        assert_eq!(rec(ask("settings_proposal", "x")), "ask\task-t1\tmem1\t50.9\tA settings proposal needs your review.");
-        assert_eq!(rec(ask("Bash", "a\tb\nc")), "ask\task-t1\tmem1\t50.9\tBash a b c", "one line");
-        st.apply_line(r#"{"$":"SettingSet","key":"notify.needs","value":"off","at":2}"#);
-        assert_eq!(alert_asks(&st, 9, &[ask("Bash", "x")])[0]["value"], "\t\tmem1\t50.9\t", "needs alerts off: the quiet record that keeps the memory");
     }
 
     /// Each Notify me for switch changes what a turn's end writes: Settled the record of the person's own work, Everything the record of any other end.

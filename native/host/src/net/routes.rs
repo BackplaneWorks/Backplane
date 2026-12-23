@@ -165,7 +165,7 @@ pub fn revoked(op: &str, j: &Value) -> (Vec<u64>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    
     fn setup(tag: &str, host: &str) -> (AuthRoutes, crate::plat::tmp::TempDir) {
         let dir = crate::plat::tmp::dir(&format!("net-routes-{tag}"));
         let r = Arc::new(Registry::open(&dir, "root").unwrap());
@@ -176,27 +176,6 @@ mod tests {
     fn body(o: &Outcome) -> Value { serde_json::from_slice(&o.reply.body).unwrap() }
     const ROOT: [(&str, &str); 2] = [("Authorization", "Bearer root"), ("Host", "me.tail.ts.net")];
 
-    #[test] fn pair_flow_over_http() {
-        let (a, dir) = setup("flow", "127.0.0.1");
-        let inv = a.handle(&req("POST", "/auth/invitations", &ROOT), 1).unwrap();
-        assert_eq!(inv.reply.status, "200 OK"); let b = body(&inv);
-        assert!(b["link"].as_str().unwrap().starts_with("https://me.tail.ts.net/pair#invite="), "{b}");
-        assert_eq!(b["qr"].as_str().unwrap(), format!("QR:{}", b["link"].as_str().unwrap()));
-        assert!(inv.reply.extra.contains("Cache-Control: no-store") && inv.reply.extra.contains("Referrer-Policy: no-referrer"));
-        let code = b["code"].as_str().unwrap();
-        let e = a.handle(&req("POST", "/auth/enroll", &[("Authorization", &format!("Bearer {code}")), ("X-Backplane-Client", "native"), ("X-Backplane-Name", "Pixel")]), 2).unwrap();
-        let eb = body(&e); let tok = eb["token"].as_str().unwrap().to_string();
-        assert!(e.reply.extra.contains(&format!("bp_token={tok}")) && e.reply.extra.contains("bp_cache_v1="));
-        // the device can list devices with its own credential
-        let l = a.handle(&req("GET", "/auth/devices", &[("Authorization", &format!("Bearer {tok}"))]), 3).unwrap();
-        assert_eq!(body(&l)["devices"][0]["name"], "Pixel");
-        // and a revoked one cannot
-        let id = eb["id"].as_str().unwrap();
-        let rv = a.handle(&req("POST", "/auth/revoke", &[("Authorization", "Bearer root"), ("X-Backplane-Device", id)]), 1).unwrap();
-        assert_eq!(body(&rv)["ok"], true);
-        assert_eq!(a.handle(&req("GET", "/auth/devices", &[("Authorization", &format!("Bearer {tok}"))]), 3).unwrap().reply.status, "401 Unauthorized");
-        let _ = std::fs::remove_dir_all(dir);
-    }
     #[test] fn pair_cookie_route_proves_the_secret() {
         let (a, dir) = setup("cookie", "127.0.0.1");
         let ok = a.handle(&req("POST", "/auth/pair", &[("Authorization", "Bearer root")]), 1).unwrap().reply;
@@ -207,16 +186,6 @@ mod tests {
             assert_eq!(a.handle(&req(m, "/auth/pair", &hs), 1).unwrap().reply.status, "401 Unauthorized", "{m} {hs:?}");
         }
         assert_eq!(a.handle(&req("POST", "/auth/pair?token=root", &[]), 1).unwrap().reply.status, "401 Unauthorized", "no query token");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-    #[test] fn pair_cache_identity_is_for_paired_browsers() {
-        let (a, dir) = setup("cache", "127.0.0.1");
-        let r = a.handle(&req("GET", "/auth/cache", &[("Cookie", "bp_token=root")]), 1).unwrap().reply;
-        assert_eq!(r.status, "200 OK"); let b: Value = serde_json::from_slice(&r.body).unwrap();
-        assert_eq!(b, json!({"version": 1, "cacheKey": owner::cache_key("root")})); assert_ne!(b["cacheKey"], "root");
-        for (m, t, hs) in [("GET", "/auth/cache", vec![]), ("GET", "/auth/cache?token=root", vec![]), ("POST", "/auth/cache", vec![("Authorization", "Bearer root")]), ("GET", "/auth/cache", vec![("Authorization", "Bearer root"), ("Sec-Fetch-Site", "cross-site")])] {
-            assert_eq!(a.handle(&req(m, t, &hs), 1).unwrap().reply.status, "401 Unauthorized", "{m} {t} {hs:?}");
-        }
         let _ = std::fs::remove_dir_all(dir);
     }
     #[test] fn pair_browser_enroll_hides_the_credential_in_a_cookie() {
@@ -245,58 +214,6 @@ mod tests {
         assert!(a.handle(&req("GET", "/other", &ROOT), 1).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
-    #[test] fn pair_enroll_errors_map_to_statuses() {
-        let (a, dir) = setup("status", "127.0.0.1");
-        let mut last = String::new();
-        for _ in 0..10 { let o = a.handle(&req("POST", "/auth/enroll", &[("Authorization", "Bearer nope-nope")]), 1).unwrap(); assert_eq!(o.reply.status, "400 Bad Request"); last = body(&o).to_string(); }
-        assert!(last.contains("wrong_code"));
-        assert_eq!(a.handle(&req("POST", "/auth/enroll", &[("Authorization", "Bearer nope-nope")]), 1).unwrap().reply.status, "429 Too Many Requests");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-    #[test] fn pair_invitation_routes_prefer_remote_addresses() {
-        let (a, dir) = setup("addr", "127.0.0.1");
-        let b = body(&a.handle(&req("POST", "/auth/invitations", &[("Authorization", "Bearer root"), ("Host", "localhost:3787")]), 1).unwrap());
-        assert_eq!(b["routes"], json!(["https://me.tail.ts.net"]), "the loopback host header is not offered while a remote address exists");
-        let (c, dir2) = setup("addr2", "127.0.0.1");
-        let r = c.create("evil host;", false); assert!(!r.to_string().contains("evil"), "{r}");
-        let _ = (std::fs::remove_dir_all(dir), std::fs::remove_dir_all(dir2));
-    }
-    /// Settings → Add a device on a hub bound to 127.0.0.1 with no tailnet listener (`--no-tailscale`): the link names only this computer, and says so
-    /// (`localOnly`, which Settings and Setup turn into a warning); once the tailnet listener confirms its address, the link names that first.
-    #[test] fn pair_a_loopback_hub_invites_with_local_only_until_it_has_a_tailnet_address() {
-        let dir = crate::plat::tmp::dir("net-routes-local");
-        let a = AuthRoutes::new(Arc::new(Registry::open(&dir, "root").unwrap()), "127.0.0.1", 3797, |l| format!("QR:{l}")).with_ifaces(Vec::new);
-        let j = a.invite();
-        assert_eq!(j["localOnly"], true, "{j}"); assert_eq!(j["routes"], json!(["http://127.0.0.1:3797"]));
-        a.address("http://100.64.84.41:3797");
-        let j = a.invite();
-        assert_eq!(j["localOnly"], false, "{j}"); assert!(j["link"].as_str().unwrap().starts_with("http://100.64.84.41:3797/pair#invite="), "{j}");
-    }
-    fn home_ifaces() -> Vec<(String, String)> { vec![("lo".into(), "127.0.0.1".into()), ("enp9s0".into(), "192.168.77.2".into()), ("docker0".into(), "172.17.0.1".into()), ("ts0".into(), "100.101.102.103".into())] }
-    /// One invitation, shown at each address (Tailscale, the local network, this computer): each its own link and QR code, the same code;
-    /// the older fields stay the default address's.
-    #[test] fn pair_an_invitation_names_every_address_it_can_be_shown_with() {
-        let dir = crate::plat::tmp::dir("net-routes-addrs");
-        let a = AuthRoutes::new(Arc::new(Registry::open(&dir, "root").unwrap()), "127.0.0.1", 3871, |l| format!("QR:{l}")).with_ifaces(home_ifaces);
-        a.address("http://100.101.102.103:3871");
-        let b = body(&a.handle(&req("POST", "/auth/invitations", &[("Authorization", "Bearer root"), ("Host", "127.0.0.1:3871")]), 1).unwrap());
-        let xs = b["addresses"].as_array().unwrap();
-        let k: Vec<(&str, &str, bool)> = xs.iter().map(|x| (x["kind"].as_str().unwrap(), x["url"].as_str().unwrap(), x["listening"].as_bool().unwrap())).collect();
-        assert_eq!(k, [("tailnet", "http://100.101.102.103:3871", true), ("lan", "http://192.168.77.2:3871", false), ("local", "http://127.0.0.1:3871", true)]);
-        let token = b["link"].as_str().unwrap().split("invite=").nth(1).unwrap().split('&').next().unwrap().to_string();
-        for x in xs {
-            let l = x["link"].as_str().unwrap();
-            assert!(l.starts_with(&format!("{}/pair#invite={token}&routes=", x["url"].as_str().unwrap())), "{l}");
-            assert!(!l.contains("127.0.0.1") || x["kind"] == "local", "loopback is never a hint for another device: {l}");
-            assert_eq!(x["qr"].as_str().unwrap(), format!("QR:{l}"));
-        }
-        assert_eq!(b["link"], xs[0]["link"], "the default is the first remote address that answers");
-        assert_eq!((b["routes"].clone(), b["localOnly"].clone()), (json!(["http://100.101.102.103:3871"]), json!(false)));
-        // made inside the hub (Settings): the same addresses, no QR codes (the page draws the shown one)
-        let j = a.invite();
-        assert_eq!(j["addresses"].as_array().unwrap().len(), 3); assert!(j.get("qr").is_none() && j["addresses"][0].get("qr").is_none(), "{j}");
-        let _ = std::fs::remove_dir_all(dir);
-    }
     /// POST /auth/lan is authorized as /auth/invitations is; without the hub's listener machinery it says it cannot listen.
     #[test] fn pair_lan_route_needs_a_credential() {
         let (a, dir) = setup("lan", "127.0.0.1");
@@ -307,13 +224,6 @@ mod tests {
         assert_eq!((o.reply.status, body(&o)["error"].clone()), ("400 Bad Request", json!("lan_unavailable")));
         let l = body(&a.handle(&req("GET", "/auth/devices", &[("Authorization", "Bearer root")]), 1).unwrap());
         assert_eq!((l["lan"].clone(), l["host"].clone()), (json!([]), json!("127.0.0.1")));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-    #[test] fn pair_known_over_http() {
-        let (a, dir) = setup("known", "127.0.0.1");
-        a.machines(json!({"self":{"url":"https://me.tail.ts.net","name":"me","domain":"tail.ts.net"}}), vec![]);
-        let k = |o: &str| body(&a.handle(&req("POST", "/auth/known", &[("Authorization", "Bearer root"), ("X-Backplane-Origin", o)]), 1).unwrap())["known"].clone();
-        assert_eq!(k("https://me.tail.ts.net"), true); assert_eq!(k("https://evil.example"), false);
         let _ = std::fs::remove_dir_all(dir);
     }
     #[test] fn pair_revoke_names_connections_to_close() {

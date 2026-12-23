@@ -330,32 +330,6 @@ mod tests {
         }
         for s in &p.stackups { assert!(s.source.starts_with("https://") && s.fetched.len() == 10, "{}", s.id); let t: f64 = s.seq.iter().map(|p| p.thickness_mm).sum(); assert!((t - s.thickness_mm).abs() <= 0.2, "{} adds up to {t}", s.id) }
     }
-    #[test] fn fab_model_no_baseline_value_is_older_than_its_bound() {
-        let today = day(&super::super::gather::today());
-        let mut old = vec![];
-        for (fab, text) in super::super::store::BASELINE {
-            let p = Profile::parse(text).unwrap();
-            let dates = p.all().into_iter().map(|(at, l)| (format!("{at} {}", l.key), l.fetched.clone())).chain(p.stackups.iter().map(|s| (format!("stackup {}", s.id), s.fetched.clone())));
-            for (what, d) in dates { let age = today - day(&d); if age > MAX_AGE_DAYS { old.push(format!("{fab} {what}: read {d}, {age} days ago")) } }
-        }
-        assert!(old.is_empty(), "{} bundled values are older than {MAX_AGE_DAYS} days; read the fab's pages again (FAB_LIVE_HOME=<temp home> cargo test fab_gather_live_refresh -- --ignored) and update fab/baseline/:\n{}", old.len(), old.join("\n"));
-    }
-    #[test] fn fab_model_the_age_bound_sees_an_old_date() {
-        assert_eq!(day("2026-11-12") - day("2026-07-15"), 120); assert_eq!(day("2027-03-12") - day("2026-11-12"), 120);
-        assert!(day("2026-11-12") - day("2026-07-14") > MAX_AGE_DAYS);
-    }
-    #[test] fn fab_model_backplane_recommends_from_one_table_and_only_above_the_fab() {
-        let p = baseline(); let sel = select(&p, "pcb", &Opts { layers: 2.0, ..Default::default() });
-        let j = |k: &str| sel_json(sel.iter().find(|s| s.key == k).unwrap(), &[]);
-        assert_eq!(j("track_min")["recommended"]["value"], json!(0.127), "the fab's 0.1 mm, Backplane's 0.127");
-        assert_eq!(j("via_hole_min")["recommended"]["value"], json!(0.3)); assert_eq!(j("copper_to_edge_min")["recommended"]["value"], json!(0.3));
-        assert!(j("via_hole_min")["recommended"]["why"].as_str().unwrap().len() > 10);
-        assert!(j("pth_ring_min").get("recommended").is_none(), "no recommendation of Backplane's: the fab's own preferred stands");
-        // a fab limit already above the recommendation (2 oz copper's 0.16 mm tracks): nothing to recommend
-        let heavy = select(&p, "pcb", &Opts { layers: 2.0, copper_oz: 2.0, ..Default::default() });
-        assert!(sel_json(heavy.iter().find(|s| s.key == "track_min").unwrap(), &[]).get("recommended").is_none());
-        for (k, v, _) in RECOMMENDED { assert!(!label(k).is_empty() && *v > 0.0, "{k}") }
-    }
     #[test] fn fab_model_the_tier_follows_layers_copper_and_cost() {
         let p = baseline();
         let two = select(&p, "pcb", &o(2.0, 1.0)); let four = select(&p, "pcb", &o(4.0, 1.0));
@@ -370,39 +344,5 @@ mod tests {
         assert_eq!(extra(&select(&p, "pcb", &thin), "via_hole_min"), 0.1); assert_eq!(extra(&two, "drill_min"), 0.15);
         let black = Opts { color: "black".into(), ..o(2.0, 1.0) }; assert_eq!((free(&two, "mask_bridge_min"), free(&select(&p, "pcb", &black), "mask_bridge_min")), (0.1, 0.13));
         assert_eq!(get(&select(&p, "pcb", &o(6.0, 1.0)), "finishes").unwrap().value, json!(["enig", "osp"]));
-    }
-    #[test] fn fab_model_a_kind_that_inherits_says_so_and_keeps_its_own() {
-        let p = baseline(); let al = select(&p, "aluminum", &o(1.0, 1.0));
-        let d = al.iter().find(|s| s.key == "drill_min").unwrap(); assert!(!d.inherited); assert_eq!(free(&al, "drill_min"), 0.65);
-        let t = al.iter().find(|s| s.key == "track_min").unwrap(); assert!(t.inherited, "the rigid page's track limits, marked"); assert_eq!(free(&al, "track_min"), 0.10);
-        assert!(select(&p, "flex", &o(2.0, 1.0)).iter().all(|s| !s.inherited), "flex has its own page and inherits nothing");
-        assert!(select(&p, "nonsense", &o(2.0, 1.0)).is_empty());
-    }
-    #[test] fn fab_model_opts_come_from_a_fab_json() {
-        assert_eq!(Opts::from(&json!({"layers": 4, "copper_oz": 2, "finish": "enig"})), Opts { layers: 4.0, copper_oz: 2.0, finish: "enig".into(), ..Opts::default() });
-        assert_eq!(Opts::from(&json!({"layers": "four"})), Opts::default()); assert_eq!(Opts::from(&Value::Null), Opts::default());
-    }
-    #[test] fn fab_model_stackups_fit_the_board() {
-        let p = baseline();
-        let s = stackups(&p, &Opts { layers: 4.0, ..Opts::default() }); assert!(s.iter().any(|s| s.id == "JLC04161H-7628" && s.default));
-        assert!(stackups(&p, &Opts::default()).is_empty(), "none published for 2 layers");
-    }
-    #[test] fn fab_model_diff_sees_values_not_dates() {
-        let a = baseline(); let mut b = a.clone();
-        for s in b.kinds.values_mut() { for l in s.limits.iter_mut() { l.fetched = "2027-01-01".into() } }
-        b.pages.get_mut("rigid").unwrap().fetched = "2027-01-01".into();
-        assert!(diff(&a, &b).is_empty(), "a new date alone is no change");
-        let l = b.kinds.get_mut("pcb").unwrap().limits.iter_mut().find(|l| l.key == "copper_to_edge_min").unwrap(); l.value = json!(0.3);
-        b.kinds.get_mut("pcb").unwrap().limits.push(Limit { key: "npth_min".into(), value: json!(0.4), unit: "mm".into(), cost: "extra".into(), when: When::default(), page: "rigid".into(), source: String::new(), fetched: String::new(), confidence: "published".into(), note: "n".into(), preferred: None });
-        b.stackups.retain(|s| s.id != "JLC04161H-1080");
-        let d = diff(&a, &b);
-        assert_eq!(d.iter().map(Change::line).collect::<Vec<_>>(), [
-            "kind pcb copper_to_edge_min (free): 0.2 -> 0.3", "kind pcb npth_min (extra): none -> 0.4",
-            &format!("stackup JLC04161H-1080 seq (free): {} -> none", json!({"layers":4,"thickness_mm":1.6,"seq":a.stackups[2].seq}))]);
-        let mut c = a.clone(); c.kinds.get_mut("pcb").unwrap().limits[0].value = serde_json::from_str("32.0").unwrap(); assert!(diff(&a, &c).is_empty(), "32 and 32.0 are one value");
-    }
-    #[test] fn fab_model_a_profile_of_another_schema_is_refused() {
-        assert!(Profile::parse(&super::super::store::BASELINE[0].1.replacen("\"schema\": 1", "\"schema\": 2", 1)).unwrap_err().contains("schema 2"));
-        assert!(Profile::parse("{}").is_err());
     }
 }

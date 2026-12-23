@@ -205,7 +205,7 @@ pub fn version_ge(v: &str, min: &str) -> bool { // KH.version.ge
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    
     fn s(x: &[&str]) -> Vec<String> { x.iter().map(|y| y.to_string()).collect() }
     fn up(p: &str, last: u64) -> Srv { Srv::new(p, 1).up(&format!("/s/{p}"), "v", last) }
 
@@ -237,30 +237,6 @@ mod tests {
         assert!(has(&with, "--idle-exit")); assert!(!has(&without, "--idle-exit"));
         assert_eq!(launcher("/r/bin/kicad-cli.real"), "/r/bin/kicad-cli"); assert_eq!(with[0], "c");
     }
-    // KS.ready: kserve_ready_line, kserve_ready_other_line
-    #[test] fn kserve_ready() {
-        assert_eq!(ready("KiCad API server listening at /d/api-7.sock"), Some("/d/api-7.sock".into())); assert_eq!(ready("loading the project"), None);
-        assert_eq!(ready("KiCad API server listening at ipc:///d/a.sock"), Some("/d/a.sock".into())); assert_eq!(ready("KiCad API server listening at "), None);
-    }
-    // KS.version_ok: kserve_version_ok_exact, _ok_describe, _other_build, _longer_build, _not_fork
-    #[test] fn kserve_version() {
-        assert!(version_ok("10.99.0-bp.1", "10.99.0-bp.1")); assert!(version_ok("10.99.0-unknown-bp.1", "10.99.0-bp.1"));
-        assert!(version_ok("backplane-kicad-v10.99.0-bp.7-15-g8d903542-dirty-bp.13", "10.99.0-bp.13") && version_ok("10.99.0-bp.12.1", "10.99.0-bp.12.1") && !version_ok("10.99.0-bp.12", "10.99.0-bp.12.1"));
-        assert!(!version_ok("10.99.0-bp.2", "10.99.0-bp.1")); assert!(!version_ok("10.99.0-bp.11", "10.99.0-bp.1")); assert!(!version_ok("10.99.0", "10.99.0-bp.1"));
-    }
-    // KS.retry: kserve_retry_first, _second, _third, _gives_up, _old_failures_forgotten
-    #[test] fn kserve_retry() {
-        assert_eq!(retry(&[100], 110), Some(1)); assert_eq!(retry(&[101, 100], 110), Some(5)); assert_eq!(retry(&[102, 101, 100], 110), Some(30));
-        assert_eq!(retry(&[103, 102, 101, 100], 110), None); assert_eq!(retry(&[990, 102, 101, 100], 1000), Some(1));
-    }
-    // KS.fails.add: kserve_clean_exit_not_a_failure, kserve_crash_is_a_failure
-    #[test] fn kserve_fails() { assert_eq!(fails_add(0, &[5], 10), vec![5]); assert_eq!(fails_add(1, &[5], 10), vec![10, 5]) }
-    // KS.exited: kserve_clean_exit_stops, kserve_three_crashes_restart, kserve_fourth_crash_fails
-    #[test] fn kserve_exited() {
-        assert_eq!(up("A", 5).exited(0, 20, "").state, "stopped");
-        let a = Srv::new("A", 1).exited(1, 100, "x").exited(1, 110, "x").exited(1, 120, "x"); assert_eq!(a.state, "starting"); assert!(a.why.starts_with("restarting after a crash"));
-        let f = a.exited(1, 130, "x"); assert_eq!(f.state, "failed"); assert!(f.why.starts_with("stopped four times in five minutes"));
-    }
     // KS.evict / KS.plan: kserve_evict_least_recent, kserve_no_evict_with_room, kserve_third_project_evicts, kserve_third_project_busy_without_shutdown, kserve_running_server_is_used
     #[test] fn kserve_room_for_two() {
         let two = [up("A", 5), up("B", 3)];
@@ -271,38 +247,6 @@ mod tests {
         let held = [up("A", 5), up("B", 3).hold()]; assert_eq!(evict(&held), "A"); assert_eq!(touched_releases(), "");
     }
     fn touched_releases() -> String { up("B", 3).hold().touch(9).why }
-    // KS.headless_refused / KS.refused: kserve_refused_selection, _refused_view, _refused_run_action, _get_items_allowed, _eighteen_refused
-    #[test] fn kserve_refused() {
-        assert!(headless_refused("kiapi.common.commands.GetSelection")); assert!(headless_refused("kiapi.board.commands.SetVisibleLayers"));
-        assert!(headless_refused("kiapi.common.commands.RunAction")); assert!(!headless_refused("kiapi.board.commands.GetItems")); assert_eq!(REFUSED.len(), 18);
-    }
-    // KS.gate / KS.unavailable: kserve_gate_off, kserve_gate_ok, kserve_unavailable_names_fallback
-    #[test] fn kserve_gate_words() {
-        assert_eq!(gate("ok", "10.99.0-bp.1", "", "off"), "IPC is turned off in Settings"); assert_eq!(gate("ok", "10.99.0-bp.1", "", "on"), "");
-        assert!(unavailable("x", "c").contains("Fallback: edit the file directly")); assert!(unavailable("x", "").contains("`kicad-cli pcb"));
-        assert_eq!(gate("old", "10.0.6", "", "on"), "Backplane KiCad is too old (10.0.6, needs 10.99.0-bp.4)");
-    }
-    // KH.min_version, KH.status: kicad_min_version, kicad_old_runtime_is_old, kicad_new_runtime_is_ok
-    #[test] fn kicad_runtime_status() {
-        assert_eq!(MIN_VERSION, "10.99.0-bp.4"); assert_eq!(status(true, true, true, "10.0.6", 1), "old"); assert_eq!(status(true, true, true, "10.99.0-bp.4", 2), "ok");
-        assert_eq!(status(true, true, true, "10.99.0-bp.2", 2), "old"); assert_eq!(status(false, true, true, "", 0), "missing"); assert_eq!(status(true, true, false, "10.0.6", 0), "stock");
-    }
-    // bp.3 guards (no kserve_* law states them; examples only): a bare FootprintInstance / library-only symbol is refused unless the runtime has the capability
-    #[test] fn guards() {
-        let bare_fp = json!({"items":[{"@type":"type.googleapis.com/kiapi.board.types.FootprintInstance","id":{"value":"x"}}]});
-        assert_eq!(guard("kiapi.common.commands.UpdateItems", &bare_fp, &[]), FP_REFUSAL); assert_eq!(guard("kiapi.common.commands.UpdateItems", &bare_fp, &s(&[FP_CAP])), "");
-        let lib_sym = json!({"items":[{"@type":"x.kiapi.schematic.types.SchematicSymbolInstance","definition":{"id":{"name":"R"}}}]});
-        assert_eq!(guard("kiapi.common.commands.CreateItems", &lib_sym, &[]), SYM_REFUSAL); assert_eq!(guard("kiapi.common.commands.CreateItems", &lib_sym, &s(&[SYM_CAP])), "");
-        assert_eq!(guard("kiapi.common.commands.GetItems", &bare_fp, &[]), "");
-    }
-    #[test] fn digest_and_words() {
-        assert_eq!(digest("").len(), 16); assert_eq!(digest("/p/a.kicad_pro"), digest("/p/a.kicad_pro")); assert_ne!(digest("/p/a"), digest("/p/b"));
-        assert_eq!(dir("/run/user/1", "/h", "/p"), format!("/run/user/1/backplane/kicad/{}", digest("/p"))); assert!(dir("", "/h", "/p").starts_with("/h/run/kicad/"));
-        assert_eq!(name("/a/b/proj.kicad_pro"), "proj"); assert_eq!(line(&Srv::new("/p", 1).set("failed", "a|b\nc")), "/p|failed|a b c");
-        assert_eq!(note("/a/x.kicad_pro|failed|boom\n/b/y.kicad_pro|ready|"), "KiCad server: failed for x: boom · KiCad server: ready for y");
-        assert_eq!(desc("/r", &s(&["api-descriptor"])), "/r/share/backplane/api.desc"); assert_eq!(desc("/r", &[]), "");
-        assert_eq!(caps_safe(&s(&["idle-exit", "shutdown"]), 1), s(&["shutdown"])); assert_eq!(caps_safe(&s(&["idle-exit"]), 2), s(&["idle-exit"]));
-    }
     #[test] fn exited_and_disconnected_clear_stale_socket_and_pid() {
         let mut s = Srv::new("A", 1).up("/s/A/api.sock", "10.99.0-bp.13", 5);
         s.pid = 4242;

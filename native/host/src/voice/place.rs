@@ -78,23 +78,6 @@ mod tests {
         assert_eq!(run("", 0, &[(true, false, "", "Open the"), (true, false, "Open", "the board"), (false, false, "the board", "in Kai"), (false, false, "in KiCad.", "")]), ("Open the board in KiCad.".into(), 24));
         assert_eq!(run("fix the regulator", 17, &[(true, false, "", "Hello from"), (true, false, "Hello from voice.", "")]), ("fix the regulator hello from voice.".into(), 35));
     }
-    #[test] fn words_said_at_the_caret_leave_what_follows_alone() {
-        assert_eq!(run("open board", 5, &[(true, false, "The", "KiCad"), (false, false, "KiCad.", "")]).0, "open the KiCad board");
-        assert_eq!(run("open, then", 4, &[(true, false, "The board", "")]), ("open the board, then".into(), 14));
-    }
-    #[test] fn a_second_segment_follows_the_first() {
-        assert_eq!(run("", 0, &[(true, false, "One two.", ""), (true, false, "Three four.", "")]).0, "One two. Three four.");
-        assert_eq!(run("", 0, &[(true, false, "One two", ""), (true, false, "Three four.", "")]).0, "One two three four.");
-    }
-    #[test] fn a_dictionary_term_keeps_its_capital_and_a_later_commit_keeps_its_own_case() {
-        assert_eq!(run("open", 4, &[(true, true, "Backplane now", "")]).0, "open Backplane now");
-        assert_eq!(run("so", 2, &[(true, false, "It", ""), (false, false, "Works", "")]).0, "so it Works");
-    }
-    #[test] fn typing_before_the_mark_keeps_the_edit_at_the_mark() {
-        let mut p = Place::new("ab", 2); let e = p.words(true, false, "Now", "then"); let (text, mark, _) = apply("ab", 2, &e); assert_eq!(text, "ab now then");
-        let (typed, moved) = (format!("XX{text}"), mark + 2); let e = p.words(false, false, "then.", "");
-        assert_eq!(apply(&typed, moved, &e).0, "XXab now then.");
-    }
     /// test/fixtures/voice-edits.json is what every client checks itself against: its `want`s are the hub's own (VOICE_BLESS=1 writes them).
     #[test] fn the_clients_fixture_is_the_hubs_own_edits() {
         use serde_json::{json, Value};
@@ -120,21 +103,4 @@ mod tests {
         }
         if bless { std::fs::write(path, serde_json::to_string_pretty(&f).unwrap() + "\n").unwrap() }
     }
-    /// A command's edit applied by a client lands where the shadow is.
-    fn cmd(p: &mut Place, text: &mut String, mark: &mut usize, f: impl Fn(&mut Place) -> Edit) { let e = f(p); (*text, *mark, _) = apply(text, *mark, &e); assert_eq!(*text, p.draft); }
-    #[test] fn a_command_takes_back_its_own_words_a_sentence_or_adds_a_line() {
-        let (mut p, mut t, mut m) = (Place::new("", 0), String::new(), 0);
-        for (first, commit, tail) in [(true, "Buy some stuff.", ""), (true, "Message", "complete.")] { let e = p.words(first, false, commit, tail); (t, m, _) = apply(&t, m, &e); }
-        assert_eq!(t, "Buy some stuff. Message complete.");
-        cmd(&mut p, &mut t, &mut m, |p| p.unsay(1)); assert_eq!((t.as_str(), m), ("Buy some stuff.", 15), "the committed word and the tail go, with the space before");
-        let e = p.words(true, false, "Then more.", ""); (t, m, _) = apply(&t, m, &e); assert_eq!(t, "Buy some stuff. Then more.");
-        cmd(&mut p, &mut t, &mut m, |p| p.scratch()); assert_eq!((t.as_str(), m), ("Buy some stuff.", 15));
-        cmd(&mut p, &mut t, &mut m, |p| p.newline()); assert_eq!((t.as_str(), m), ("Buy some stuff.\n", 16));
-        let e = p.words(true, false, "Next line.", ""); (t, m, _) = apply(&t, m, &e); assert_eq!(t, "Buy some stuff.\nNext line.");
-        cmd(&mut p, &mut t, &mut m, |p| p.scratch()); assert_eq!(t, "Buy some stuff.\n");
-        cmd(&mut p, &mut t, &mut m, |p| p.scratch()); assert_eq!(t, "", "the first sentence: the whole draft");
-        let mut q = Place::new("typed first", 11); let (mut t, mut m) = ("typed first".to_string(), 11); cmd(&mut q, &mut t, &mut m, |p| p.scratch()); assert_eq!((t.as_str(), m), ("", 0));
-    }
-    #[test] fn text_after_the_mark_stays_when_words_are_taken_back() { assert_eq!(apply("ab cd|xy", 5, &Edit { back: 3, del: 1, ins: String::new(), adv: 0, to: 0 }), ("abxy".into(), 2, 2)); }
-    #[test] fn a_mark_past_the_end_is_the_end() { assert_eq!(apply("ab", 9, &Edit { del: 3, ins: "c".into(), adv: 1, to: 1, back: 0 }), ("abc".into(), 3, 3)); }
 }

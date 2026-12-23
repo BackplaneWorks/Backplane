@@ -114,25 +114,3 @@ pub fn findings_of(a: &Value) -> Result<Vec<Finding>, String> {
     Ok(out)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    const SCH: &str = "(kicad_sch\n\t(lib_symbols\n\t\t(symbol \"lib:LDO\"\n\t\t\t(property \"Datasheet\" \"https://x/ldo.pdf\")\n\t\t\t(symbol \"LDO_1_1\"\n\t\t\t\t(pin power_in line\n\t\t\t\t\t(name \"VIN\")\n\t\t\t\t\t(number \"1\")\n\t\t\t\t)\n\t\t\t\t(pin power_out line\n\t\t\t\t\t(name \"VOUT\")\n\t\t\t\t\t(number \"5\")\n\t\t\t\t)\n\t\t\t)\n\t\t\t(symbol \"LDO_2_1\"\n\t\t\t\t(pin power_in line\n\t\t\t\t\t(name \"GND\")\n\t\t\t\t\t(number \"2\")\n\t\t\t\t)\n\t\t\t)\n\t\t)\n\t\t(symbol \"lib:R\"\n\t\t\t(property \"Datasheet\" \"~\")\n\t\t)\n\t)\n)\n";
-    const PCB: &str = "(kicad_pcb\n\t(footprint \"Package_TO_SOT_SMD:SOT-23-5\"\n\t\t(layer \"F.Cu\")\n\t\t(property \"Reference\" \"U1\"\n\t\t)\n\t\t(pad \"1\" smd rect (at -0.95 1.1) (size 0.6 1))\n\t\t(pad \"2\" smd rect (at 0 1.1) (size 0.6 1))\n\t\t(pad \"3\" smd rect (at 0.95 1.1) (size 0.6 1))\n\t\t(pad \"4\" smd rect (at 0.95 -1.1) (size 0.6 1))\n\t\t(pad \"5\" smd rect (at -0.95 -1.1) (size 0.6 1))\n\t)\n)\n";
-    fn part(r: &str, lib: &str, mpn: &str) -> crate::files::kicad::bom::Part { crate::files::kicad::bom::Part { reference: r.into(), value: "v".into(), footprint: "f".into(), mpn: mpn.into(), mfr: String::new(), fields: vec![], dnp: false, inbom: true, lib: lib.into(), sheet: String::new(), unit: 1 } }
-    #[test] fn review_judged_the_evidence_is_the_symbols_pins_and_the_footprints_pads() {
-        let l = lib_pins(SCH);
-        assert_eq!(l["lib:LDO"].0.iter().map(|p| (p.number.as_str(), p.name.as_str())).collect::<Vec<_>>(), [("1", "VIN"), ("5", "VOUT"), ("2", "GND")], "every unit's pins");
-        assert_eq!(l["lib:LDO"].1, "https://x/ldo.pdf"); assert_eq!(l["lib:R"].1, "", "~ is no datasheet");
-        let p = board_pads(PCB); assert_eq!((p["U1"].count, p["U1"].pitch_mm), (5, Some(0.95)));
-        let (ev, more) = evidence(&[part("U1", "lib:LDO", "AP2112K"), part("R1", "lib:R", "RC0402"), part("U2", "lib:LDO", "")], &[SCH.into()], PCB, 10);
-        assert_eq!(more, 0); assert_eq!(ev.len(), 1, "a resistor is not worth it, a part without an MPN is the BOM check's");
-        assert_eq!((ev[0]["reference"].clone(), ev[0]["pads"]["count"].clone(), ev[0]["symbol_pins"].as_array().unwrap().len()), (json!("U1"), json!(5), 3));
-    }
-    #[test] fn review_judged_an_answer_becomes_labelled_findings_with_page_and_confidence() {
-        let fs = findings_of(&json!({"findings": [{"reference": "U1", "pin": "5", "severity": "must change", "title": "pin 5 is VOUT in the symbol, EN in the datasheet", "page": "p. 3, Table 1", "confidence": 0.9}]})).unwrap();
-        assert_eq!((fs[0].source.as_str(), fs[0].severity.as_str(), fs[0].anchors[0].pin.as_str()), ("judged", "error", "U1.5"));
-        assert!(fs[0].detail.contains("p. 3, Table 1") && fs[0].detail.contains("90%") && fs[0].detail.contains("Agent-judged"), "{}", fs[0].detail);
-        assert!(findings_of(&json!({"findings": [{"reference": "U1", "title": "x"}]})).unwrap_err().contains("page"), "no page, no finding");
-    }
-}

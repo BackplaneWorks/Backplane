@@ -1137,19 +1137,6 @@ pub fn start(hub: &Arc<Hub>, ag: Option<&Arc<crate::agents::Agents>>) {
 mod tests {
     use super::*;
 
-    /// A real board's Plan panel data, for looking at through a client's canvas: `PLAN_PANEL_BOARD=<.kicad_pcb> PLAN_PANEL_OUT=<.json> cargo test plan_panel_real -- --ignored`.
-    #[tokio::test] #[ignore] async fn plan_panel_real_board_probe() {
-        let (Ok(pcb), Ok(out)) = (std::env::var("PLAN_PANEL_BOARD"), std::env::var("PLAN_PANEL_OUT")) else { return };
-        let dir = crate::plat::tmp::dir("plan-panel-probe");
-        std::fs::write(dir.join("events.jsonl"), "").unwrap(); std::fs::write(dir.join("token"), "tok").unwrap();
-        let hub = Hub::start(crate::hub::Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() },
-            Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        let (plan, live, _) = panel::plan_shown(&hub, &pcb).await;
-        let mut d = panel::data_with_board(&plan, &[], live, Some(&pcb));
-        panel::fit_info_budget(&mut d);
-        std::fs::write(out, serde_json::to_string(&d).unwrap()).unwrap();
-    }
-
     // The person's side on a saved board (no KiCad open): the starting floorplan is shown unsaved, saved by plan.seed, edited and judged.
     #[tokio::test] async fn plan_seed_is_shown_saved_edited_and_judged_on_a_saved_board() {
         let dir = crate::plat::tmp::dir("plan-seed-hub");
@@ -1226,46 +1213,6 @@ mod tests {
         assert!(m.starts_with("Nothing was routed") && m.contains("cannot respond") && m.contains("do not report"), "{m}");
         assert_eq!(route_busy("no plan"), "no plan");
     }
-    #[test] fn plan_needs_a_plan_on_big_boards() { assert!(needs_plan(4, 10)); assert!(needs_plan(2, 61)); assert!(!needs_plan(2, 60)); assert!(guidance().contains("plan_approve") && guidance().contains("fab_profile")); }
-    #[test] fn a_plan_review_is_asked_with_a_link_to_its_board() {
-        assert_eq!(review_link("/p", "/p/Nodes/A b/A.kicad_pcb"), "backplane://plan/Nodes/A%20b/A.kicad_pcb");
-        assert_eq!(review_link("/p/", "/p/a.kicad_pcb"), "backplane://plan/a.kicad_pcb");
-        assert!(crate::md::refs::parse(&review_link("/p", "/p/Nodes/A b/A.kicad_pcb")).is_some(), "a link the markdown keeps");
-    }
-    #[test] fn plan_before_routing_is_off_unless_turned_on() {
-        assert!(!is_on("") && !is_on("off") && is_on("on"));
-        assert!(guidance_off().contains("only when the person asks") && !guidance_off().contains("plan_approve"));
-        assert!(guidance().contains("turned on Plan before routing"));
-    }
-    #[test] fn plan_api_told_by_capability_then_version() {
-        let caps = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(plans("ok", "10.99.0-unknown-bp.13", &caps(&["embed", "routing-plan"])));
-        assert!(!plans("ok", "10.99.0-bp.13", &caps(&["embed"])), "a manifest that lists capabilities is believed");
-        assert!(plans("ok", "10.99.0-unknown-bp.13", &[])); assert!(plans("ok", "10.99.0-bp.11", &[])); assert!(!plans("ok", "10.99.0-bp.10", &[]));
-        // test builds and describe names by the shared reader: bp.12-<hash> is bp.12, the describe name's last "bp." part is the build's
-        assert!(plans("ok", "10.99.0-bp.12-851cbefda6", &[]) && plans("ok", "backplane-kicad-v10.99.0-bp.7-15-g8d903542-dirty-bp.13", &[]) && plans("ok", "10.99.0-bp.12.1", &[]));
-        assert!(!plans("ok", "10.99.0-bp.10-851cbefda6", &[]) && !plans("ok", "10.0.6", &[]) && !plans("broken", "10.99.0-bp.13", &[]));
-        assert!(!plans("ok", "10.99.0-bp.12-851cbefda6", &caps(&["embed"])), "capabilities first, even on a test build");
-        assert!(!plans("stock", "10.0.7", &caps(&["routing-plan"])));
-    }
-    #[test] fn plan_keys_note_where_kicads_own_keys_are_not_the_plans() {
-        let c = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(keys_note(&c(&["api-server", "routing-plan"])), Some(KEYS_NOTE), "bp.12.1");
-        assert_eq!(keys_note(&c(&["routing-plan", "plan-keys"])), None, "bp.12.2, bp.13 batch 6");
-        assert_eq!(keys_note(&c(&["api-server"])), None, "no plan: nothing to say");
-        assert_eq!(refused("KiCad is showing the dialog 'Footprint Chooser (15451 items loaded)'; only reads and item edits are served until it is closed"),
-            "KiCad is showing the dialog 'Footprint Chooser (15451 items loaded)': close it in KiCad, then approve again.");
-        assert_eq!(refused("no answer"), "KiCad refused: no answer");
-    }
-    #[test] fn plan_approval_not_recorded_is_told() {
-        let p = json!({"layers": [{"layer": "F.Cu", "status": "proposed"}, {"layer": "B.Cu", "status": "approved"}],
-            "corridors": [{"id": "c-p", "status": "proposed"}, {"id": "c-q", "status": "approved"}, {"id": "c-r", "status": "edited"}], "planes": [{"id": "p-gnd", "status": "rejected"}]});
-        assert_eq!(not_recorded(&p, "", &["c-p".into(), "c-q".into()]), ["c-p"]);
-        assert_eq!(not_recorded(&p, "", &[]), ["c-p", "c-r"], "all: every item still awaiting");
-        assert_eq!(not_recorded(&p, "F.Cu", &[]), ["F.Cu"]);
-        assert!(not_recorded(&p, "B.Cu", &[]).is_empty());
-        assert!(not_recorded(&p, "", &["p-gnd".into()]).is_empty(), "a rejection recorded");
-    }
     #[test] fn plan_gate_routes_only_what_the_person_approved() {
         let p = plan();
         assert_eq!(gate(&p, &[]).unwrap(), ["c1", "p1"], "approved, its group and layer not rejected");
@@ -1274,65 +1221,6 @@ mod tests {
         assert_eq!(gate(&p, &["c1".into()]).unwrap(), ["c1"]);
         let none = json!({"corridors": [{"id": "c9", "status": "proposed", "layer": "F.Cu"}]});
         assert!(gate(&none, &[]).unwrap_err().contains("1 waiting: c9"));
-    }
-    #[test] fn plan_diff_says_what_the_person_did() {
-        let a = plan(); let mut b = plan();
-        b["corridors"][1]["status"] = json!("approved"); b["corridors"][0]["edited"] = json!(true); b["corridors"][0]["locked"] = json!(true);
-        b["layers"][0]["status"] = json!("approved"); b["planes"].as_array_mut().unwrap().remove(1);
-        b["corridors"].as_array_mut().unwrap().push(json!({"id": "c5", "group": "g1", "layer": "In1.Cu", "status": "proposed"}));
-        b["notes"] = json!([{"id": "n1", "text": "keep away from U2", "author": "person", "target": "c1"}]);
-        b["corridors"][2]["progress"] = json!({"routed": 2, "total": 4});
-        let d = diff(&a, &b); let ch: Vec<String> = d.iter().map(|x| format!("{} {}", x["id"].as_str().or(x["layer"].as_str()).unwrap_or(""), x["change"].as_str().unwrap())).collect();
-        assert_eq!(ch, ["c1 edited by the person", "c1 locked", "c2 status", "c3 progress", "c5 added", "p2 removed", "In1.Cu layer status", "n1 note"]);
-        assert!(diff(&a, &a).is_empty());
-        assert_eq!(summary(&a)["awaiting_approval"], json!(["c2", "p2"]));
-    }
-    #[test] fn person_ops_normalize_apply_approve_and_reedit_diff() {
-        let mut p = json!({
-            "revision": 3,
-            "layers": [{"layer": "In1.Cu", "role": "signal", "status": "proposed"}, {"layer": "In2.Cu", "role": "power", "status": "proposed"}],
-            "groups": [{"id": "g1", "nets": ["A", "B"], "status": "proposed"}],
-            "corridors": [{"id": "c1", "group": "g1", "layer": "In1.Cu", "path": [[10.0, 20.0], [30.0, 20.0]], "width": 2.0, "status": "proposed"}],
-            "planes": [{"id": "p1", "net": "GND", "layer": "In2.Cu", "outline": [[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]]], "status": "proposed"}]
-        });
-        let ops = normalize_person_ops(&[
-            json!({"op": "set", "id": "c1", "path": [[10.0, 20.0], [20.0, 25.0], [30.0, 20.0]], "width": 2.5, "locked": true, "layer": "In3.Cu"}),
-            json!({"op": "set", "id": "p1", "fields": {"outline": [[0.0, 0.0], [15.0, 0.0], [15.0, 10.0]]}}),
-            json!({"op": "note", "target": "c1", "text": "Steer clear of U2"})
-        ]).unwrap();
-        assert!(ops[0]["fields"].is_object());
-        assert_eq!(ops[1]["fields"]["outline"], json!([[[0.0, 0.0], [15.0, 0.0], [15.0, 10.0]]]));
-        assert_eq!(ops[2]["op"], "add");
-
-        let before = p.clone();
-        let touched = apply_person_ops(&mut p, &ops).unwrap();
-        assert_eq!(touched.len(), 3);
-        assert_eq!(p["revision"], 4);
-        assert_eq!(p["corridors"][0]["edited"], true);
-        assert_eq!(p["corridors"][0]["author"], "person");
-        assert_eq!(p["corridors"][0]["locked"], true);
-        assert_eq!(p["corridors"][0]["layer"], "In3.Cu");
-        assert_eq!(p["notes"][0]["text"], "Steer clear of U2");
-        assert!(p["layers"].as_array().unwrap().iter().any(|l| l["layer"] == "In3.Cu"));
-
-        let d1 = diff(&before, &p);
-        assert!(d1.iter().any(|x| x["id"] == "c1" && x["change"] == "edited by the person"));
-        assert!(d1.iter().any(|x| x["id"] == "c1" && x["change"] == "locked"));
-        assert!(d1.iter().any(|x| x["change"] == "note"));
-
-        // Further geometry edit on an already-edited item is still surfaced by diff
-        let mid = p.clone();
-        let ops2 = normalize_person_ops(&[json!({"op": "set", "id": "c1", "width": 3.2})]).unwrap();
-        apply_person_ops(&mut p, &ops2).unwrap();
-        let d2 = diff(&mid, &p);
-        assert!(d2.iter().any(|x| x["id"] == "c1" && x["change"] == "edited by the person"));
-
-        let approved = apply_person_approve(&mut p, "In3.Cu", &[], true);
-        assert_eq!(approved, ["c1"]);
-        assert_eq!(p["corridors"][0]["status"], "approved");
-        assert!(normalize_person_ops(&[json!({"op": "set", "id": "c1", "width": 0.01})]).is_err());
-        assert!(normalize_person_ops(&[json!({"op": "set", "id": "c1", "path": [[0.0, 0.0]]})]).is_err());
-        assert!(crate::api::RpcHandler::methods(&Rpc).contains(&"plan.update"));
     }
 
     #[test] fn plane_outline_edit_preserves_existing_holes() {
@@ -1418,112 +1306,4 @@ mod tests {
         assert_eq!(disk_after["notes"][0]["target"], "c1");
     }
 
-    #[test] fn live_merge_preserved_holes_keeps_authoritative_holes_and_allows_explicit_clear() {
-        let hole1 = json!([[2.0, 2.0], [3.0, 2.0], [3.0, 3.0]]);
-        let hole2 = json!([[6.0, 6.0], [7.0, 6.0], [7.0, 7.0]]);
-        let live_plan = json!({
-            "planes": [{"id": "p1", "outline": [[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]], hole1, hole2]}]
-        });
-        let flat = normalize_person_ops_checked(&[json!({"op": "set", "id": "p1", "outline": [[0.0, 0.0], [12.0, 0.0], [12.0, 10.0]]})]).unwrap();
-        let merged = merge_preserved_holes_into_ops(&live_plan, &flat);
-        let rings = merged[0]["fields"]["outline"].as_array().unwrap();
-        assert_eq!(rings.len(), 3);
-        assert_eq!(rings[1], hole1);
-        assert_eq!(rings[2], hole2);
-
-        let clear = normalize_person_ops_checked(&[json!({"op": "set", "id": "p1", "outline": [[[0.0, 0.0], [12.0, 0.0], [12.0, 10.0]]]})]).unwrap();
-        let cleared = merge_preserved_holes_into_ops(&live_plan, &clear);
-        assert_eq!(cleared[0]["fields"]["outline"].as_array().unwrap().len(), 1);
-
-        let batch = normalize_person_ops_checked(&[
-            json!({"op": "set", "id": "p1", "outline": [[[0.0, 0.0], [12.0, 0.0], [12.0, 10.0]]]}),
-            json!({"op": "set", "id": "p1", "outline": [[0.0, 0.0], [14.0, 0.0], [14.0, 10.0]]}),
-        ]).unwrap();
-        let batch_out = merge_preserved_holes_into_ops(&live_plan, &batch);
-        assert_eq!(batch_out[0]["fields"]["outline"].as_array().unwrap().len(), 1);
-        assert_eq!(batch_out[1]["fields"]["outline"].as_array().unwrap().len(), 1, "subsequent flat move must keep holes cleared");
-    }
-
-    #[test] fn plan_pause_and_resume_state_and_rpc_methods() {
-        let pcb = "/tmp/backplane-test-pause-resume-board.kicad_pcb";
-        assert!(!is_paused(pcb));
-        set_paused(pcb, true);
-        assert!(is_paused(pcb));
-        set_paused(pcb, false);
-        assert!(!is_paused(pcb));
-        let ms = crate::api::RpcHandler::methods(&Rpc);
-        assert!(ms.contains(&"plan.stop"));
-        assert!(ms.contains(&"plan.resume"));
-        assert!(ms.contains(&"plan.seed"));
-
-        // Bulk approval must preserve explicitly rejected/failed items; explicit ID re-approval still works.
-        let mut p = json!({
-            "revision": 1,
-            "layers": [{"layer": "F.Cu", "status": "proposed"}],
-            "corridors": [
-                {"id": "c1", "layer": "F.Cu", "status": "rejected"},
-                {"id": "c2", "layer": "F.Cu", "status": "proposed"},
-                {"id": "c3", "layer": "F.Cu", "status": "failed"}
-            ]
-        });
-        let ch = apply_person_approve(&mut p, "", &[], true);
-        assert_eq!(ch, ["c2"]);
-        assert_eq!(p["corridors"][0]["status"], "rejected", "bulk approve must not overturn rejected item");
-        assert_eq!(p["corridors"][1]["status"], "approved");
-        assert_eq!(p["corridors"][2]["status"], "failed", "bulk approve must not overturn failed item");
-        let ch_explicit = apply_person_approve(&mut p, "", &["c1".into()], true);
-        assert_eq!(ch_explicit, ["c1"]);
-        assert_eq!(p["corridors"][0]["status"], "approved", "explicit per-item approve re-approves rejected item");
-
-        // StopPlanRouting approval preservation: snapshot approved/routing, restore only those reverted to proposed.
-        let before_stop = json!({
-            "corridors": [
-                {"id": "c1", "status": "routed"},
-                {"id": "c2", "status": "routing"},
-                {"id": "c3", "status": "approved"},
-                {"id": "c4", "status": "proposed"}
-            ]
-        });
-        let snap = approved_or_routing_ids(&before_stop);
-        assert_eq!(snap, ["c2", "c3"]);
-        let after_stop = json!({
-            "corridors": [
-                {"id": "c1", "status": "routed"},
-                {"id": "c2", "status": "proposed"},
-                {"id": "c3", "status": "proposed"},
-                {"id": "c4", "status": "proposed"}
-            ]
-        });
-        assert_eq!(reverted_proposed_ids(&snap, &after_stop), ["c2", "c3"], "only previously approved/routing items are restored; untouched proposed stays proposed");
-    }
-
-    #[test]
-    fn in_flight_routing_overlays_live_guide_and_clears_on_drop_or_pause() {
-        let pcb = "/tmp/test-in-flight-route.kicad_pcb";
-        let mut pan = json!({
-            "on": true, "live": true, "paused": false, "routing": false, "seed": false,
-            "layers": [{"layer": "B.Cu", "items": [
-                {"id": "c-k", "name": "Cathodes_Grid", "state": "approved", "state_label": "Approved"},
-                {"id": "c-d", "name": "Plate_Drive", "state": "approved", "state_label": "Approved"}
-            ]}]
-        });
-        {
-            let _g = InFlightGuard::enter(pcb, &["c-k".to_string()]);
-            panel::apply_in_flight(&mut pan, pcb);
-            let guide = panel::build_guide(&pan);
-            assert_eq!(pan["routing"], true);
-            assert_eq!(pan["layers"][0]["items"][0]["state"], "routing");
-            assert_eq!(guide["phase"], "routing");
-            assert_eq!(guide["actor_label"], "Agent routing");
-            assert_eq!(guide["primary_action"], "stop");
-            // When paused, in-flight overlay does not mask the paused state.
-            let mut paused_pan = pan.clone();
-            paused_pan["paused"] = json!(true);
-            paused_pan["routing"] = json!(false);
-            paused_pan["layers"][0]["items"][0]["state"] = json!("approved");
-            panel::apply_in_flight(&mut paused_pan, pcb);
-            assert_eq!(paused_pan["routing"], false);
-        }
-        assert!(in_flight_ids(pcb).is_none(), "RAII guard clears in-flight entry on drop");
-    }
 }

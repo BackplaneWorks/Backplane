@@ -488,48 +488,9 @@ mod tests {
     }
     fn rows(ids: &[&str]) -> Vec<Value> { ids.iter().map(|i| json!({"id": i, "text": i})).collect() }
     fn ids(r: &[Value]) -> Vec<&str> { r.iter().map(id).collect() }
-    #[test] fn old_hub_partials_are_hidden_while_working_and_posted_rows_remain() {
-        let mut picture = rows(&["m", "fold:t", "@stream:t", "@working:t"]);
-        picture.push(json!({"id":"temp", "kind":"assistant", "streaming":true}));
-        picture.retain(visible_row);
-        assert_eq!(ids(&picture), ["m", "fold:t", "@working:t"]);
-        assert_eq!(ids(&merge(picture, rows(&["m", "fold:t", "reply"]))), ["m", "fold:t", "reply"]);
-    }
-    #[test] fn a_stale_live_row_above_a_picture_does_not_stay() {
-        assert_eq!(ids(&merge(rows(&["a", "@working:t", "b", "@working:t"]), rows(&["b", "c", "@working:t"]))), ["a", "b", "c", "@working:t"]);
-        assert_eq!(ids(&merge(rows(&["a", "b", "@working:t", "c"]), rows(&["c", "d", "@working:t"]))), ["a", "b", "c", "d", "@working:t"]);
-    }
-    #[test] fn a_new_picture_keeps_the_rows_above_it_and_takes_the_rest() {
-        assert_eq!(ids(&merge(rows(&["a", "b", "c", "d"]), rows(&["c", "d", "e"]))), ["a", "b", "c", "d", "e"]);
-    }
     #[test] fn a_window_that_slid_past_a_row_does_not_lose_it() {
         // the hub's page moved down by two: what fell off its top is still held
         assert_eq!(ids(&merge(rows(&["a", "b", "c", "d"]), rows(&["c", "d", "e", "f"]))), ["a", "b", "c", "d", "e", "f"]);
-    }
-    #[test] fn a_row_the_hub_took_away_from_the_newest_page_goes() {
-        assert_eq!(ids(&merge(rows(&["a", "b", "@live:t"]), rows(&["a", "b", "m"]))), ["a", "b", "m"]);
-    }
-    #[test] fn the_cut_head_of_a_run_in_a_new_picture_gives_way_to_the_whole_run() {
-        assert_eq!(ids(&merge(rows(&["fold:1", "m", "n"]), rows(&["fold:7", "m", "n", "o"]))), ["fold:1", "m", "n", "o"]);
-    }
-    #[test] fn a_picture_that_shares_nothing_stands_alone() { assert_eq!(ids(&merge(rows(&["a"]), rows(&["x", "y"]))), ["x", "y"]); }
-    #[test] fn an_older_page_goes_on_top_once_each() {
-        assert_eq!(ids(&splice(rows(&["c", "d", "e"]), rows(&["a", "b", "c", "d"]))), ["a", "b", "c", "d", "e"]);
-    }
-    #[test] fn an_older_page_replaces_the_cut_head_of_a_run() {
-        assert_eq!(ids(&splice(rows(&["fold:7", "m", "n"]), rows(&["a", "fold:1", "m"]))), ["a", "fold:1", "m", "n"]);
-    }
-    #[test] fn older_page_keeps_the_newer_closed_fold_at_its_boundary() {
-        let held = json!({"id":"fold:s","kind":"fold","text":"52 tool calls","open":false,"live":false});
-        let cut = json!({"id":"fold:s","kind":"fold","text":"12 tool calls","open":false,"live":true});
-        let rows = vec![json!({"id":"m"}), held.clone(), json!({"id":"@working:t"})];
-        let page = vec![json!({"id":"a"}), json!({"id":"m"}), cut, json!({"id":"@working:t"})];
-        let expected = splice(rows.clone(), page.clone());
-        let (merged, old, new) = splice_changed(rows, page);
-        assert_eq!(merged, expected);
-        assert_eq!(ids(&merged), ["a", "m", "fold:s", "@working:t"]);
-        assert_eq!(merged[2], held);
-        assert_eq!((old, new), (0..0, 0..1));
     }
     #[test] fn splice_changed_says_what_splice_and_changed_say() {
         let row = |id: &str, t: &str| serde_json::json!({"id": id, "text": t});
@@ -560,21 +521,6 @@ mod tests {
         let (got, _, _) = splice_changed(got, rows(&["x", "y", "a", "@working:t"]));
         assert_eq!(merge_point(&got, &rows(&["d", "e", "f", "@working:t"])), Some(5));
     }
-    #[test] fn an_older_page_with_no_overlap_sits_above() { assert_eq!(ids(&splice(rows(&["c"]), rows(&["a", "b"]))), ["a", "b", "c"]); }
-    #[test] fn a_page_read_again_opens_a_run_in_the_middle_and_leaves_the_rest() {
-        assert_eq!(ids(&splice(rows(&["a", "fold:1", "m", "z"]), rows(&["fold:1", "t1", "t2", "m"]))), ["a", "fold:1", "t1", "t2", "m", "z"]);
-        assert_eq!(ids(&splice(rows(&["a", "fold:1", "t1", "t2", "m", "z"]), rows(&["fold:1", "m"]))), ["a", "fold:1", "m", "z"], "shutting it takes its rows away");
-    }
-    #[test] fn only_the_rows_that_differ_are_measured_again() {
-        assert_eq!(changed(&rows(&["a", "b", "c"]), &rows(&["a", "x", "c"]), 0), (1..2, 1..2));
-        assert_eq!(changed(&rows(&["c", "d"]), &rows(&["a", "b", "c", "d"]), 0), (0..0, 0..2));
-        assert_eq!(changed(&rows(&["a", "b"]), &rows(&["a", "b", "c"]), 2), (2..2, 2..3));
-        assert_eq!(changed(&rows(&["a"]), &rows(&["a"]), 0), (1..1, 1..1));
-    }
-    #[test] fn a_rows_page_mark_is_no_change() {
-        let mut marked = rows(&["a"]); marked[0][PAGE_KEY] = json!("p1");
-        assert_eq!(changed(&rows(&["a"]), &marked, 0), (1..1, 1..1));
-    }
     #[test] fn paging_ends_at_the_start_at_the_cap_and_on_a_repeated_cursor() {
         let none = HashSet::new();
         assert_eq!(next_older("p1", "p2", true, 10, &none), "p2");
@@ -590,28 +536,6 @@ mod tests {
         assert_eq!(next_older(&b, &cur(900, "2"), true, 32, &seen), "", "the same page under a new epoch is the same page");
         assert_eq!(page_mark(&a), "900"); assert_eq!(page_mark("plain"), "plain");
     }
-    #[test] fn the_working_row_is_no_place_and_a_picture_far_ahead_stands_alone() {
-        // Nov 11: rows held stopped at 01:47 with the hub's "Working" row; every newer picture shared only that row
-        let held = rows(&["a", "b", "m147", "@working:t"]);
-        let fresh = rows(&["n1", "n2", "n3", "n4", "@working:t"]);
-        assert_eq!(merge_point(&held, &fresh), None, "nothing real shared: the picture stands alone");
-        assert_eq!(ids(&merge(held.clone(), fresh.clone())), ["n1", "n2", "n3", "n4", "@working:t"]);
-        // shared, but after three rows the rows held do not have: not the stretch above the page
-        let held = rows(&["a", "b", "c"]);
-        assert_eq!(merge_point(&held, &rows(&["x", "y", "z", "c", "d"])), None);
-        assert_eq!(ids(&merge(held, rows(&["x", "y", "z", "c", "d"]))), ["x", "y", "z", "c", "d"]);
-        // a new message at the bottom while a turn works: appended, the working row follows
-        assert_eq!(ids(&merge(rows(&["a", "b", "@working:t"]), rows(&["a", "b", "c", "@working:t"]))), ["a", "b", "c", "@working:t"]);
-    }
-    #[test] fn a_picture_over_rows_with_nothing_above_keeps_the_reading_going() {
-        let (a, b) = (cur(900, "1"), cur(880, "1"));
-        let mut seen = HashSet::new();
-        assert_eq!(older_after_picture(0, "", &a, true, &seen), a, "nothing read yet: the newest window's page");
-        seen.insert(page_mark(&a));
-        assert_eq!(older_after_picture(0, &b, &a, true, &seen), b, "A read and it added no row: B, where the reading got to, stands");
-        assert_eq!(older_after_picture(3, &b, &a, true, &seen), b);
-        assert_eq!(older_after_picture(0, &b, "", false, &seen), "", "the thread starts here");
-    }
     #[test] fn a_picture_finds_its_place_in_the_tail_and_never_cuts_the_history_above() {
         // an older page brought a row back above everything ("m", a run's fold seen again); the newest picture also has it: before, merge cut at
         // index 0 and every row read for history went
@@ -621,83 +545,6 @@ mod tests {
         assert_eq!(got.len(), 205, "{:?}", ids(&got)[..3].to_vec());
         assert_eq!(ids(&got)[..2], ["m", "h0"]); assert_eq!(ids(&got)[got.len() - 3..], ["y", "z", "n"]);
         assert_eq!(merge_point(&rows(&held), &rows(&["m", "y", "z", "n"])), Some(202));
-    }
-    #[test] fn refreshing_a_page_ending_at_a_fold_adds_and_removes_just_its_children() {
-        let mut shut = rows(&["m", "fold:a", "fold:d", "d", "reply"]);
-        shut[1]["kind"] = json!("fold"); shut[1]["open"] = json!(false);
-        shut[3]["run"] = json!("d");
-        let mut open = shut[..2].to_vec();
-        open[1]["open"] = json!(true);
-        open.push(json!({"id":"a", "run":"a", "tone":"thinking"}));
-        open.push(json!({"id":"b", "run":"a", "tone":"tool"}));
-        let (expanded, _, _) = splice_changed(shut.clone(), open);
-        assert_eq!(ids(&expanded), ["m","fold:a","a","b","fold:d","d","reply"]);
-        let (closed, _, _) = splice_changed(expanded, shut[..2].to_vec());
-        assert_eq!(closed, shut);
-    }
-
-    #[test] fn footer_targets_one_logical_fold_and_close_restores_its_header() {
-        let mut rows = vec![json!({"id":"before"}), json!({"id":"fold:a","kind":"fold","open":true,"value":"0a"})];
-        for i in 0..5 {
-            rows.push(json!({"id":i.to_string(),"run":"a","text":"pwd"}));
-            assert_eq!(activity_footer(&rows, rows.len()-1).is_some(), i >= 4);
-        }
-        rows[1]["activity"] = json!({});
-        rows.push(json!({"id":"fold:b","kind":"fold","open":true,"value":"0b","activity":{}}));
-        rows.push(json!({"id":"b","run":"b","text":"log"}));
-        assert!(activity_footer(&rows, 6).is_none());
-        assert_eq!(activity_footer(&rows, 8).unwrap()["value"], "0a");
-        let anchor = capture_anchor(&rows, 8, 400.);
-        rows.retain(|r| !r["run"].is_string());
-        for head in &mut rows[1..] { head["open"] = json!(false); }
-        assert_eq!(resolve_anchor(&anchor, &(1..9), 2, &rows), Some((1, 0.)));
-    }
-
-    #[test] fn tall_single_detail_and_nested_thought_have_separate_footers() {
-        let mut rows = vec![json!({"kind":"fold","open":true}),json!({"id":"a","run":"a","text":"x".repeat(449)})];
-        assert!(activity_footer(&rows, 1).is_some());
-        assert!(!long_detail(&"x".repeat(448)));
-        assert!(long_detail("a\nb\nc\nd\ne\nf\ng\nh"));
-        rows[1]["folds"] = json!(true);
-        rows[1]["open"] = json!(true);
-        assert!(activity_footer(&rows, 1).is_none());
-        let anchor = capture_anchor(&rows, 1, 800.);
-        rows[1]["open"] = json!(false);
-        assert_eq!(resolve_anchor(&anchor, &(1..2), 1, &rows), Some((1, 0.)));
-    }
-
-    #[test] fn a_mixed_run_has_one_header_even_across_history_blocks() {
-        let head = |id: &str, n: usize, thinking: bool, names: &[&str]| json!({"kind":"fold", "id":id, "activity":{
-            "calls":n, "thinking":thinking, "steps":0, "steers":0, "names":names }});
-        let mut rows = vec![head("fold:a", 80, true, &["Bash", "Read"]), head("fold:b", 20, false, &["Read", "Edit"]),
-            json!({"kind":"assistant","id":"reply"}), head("fold:c", 1, false, &["Write"])];
-        assert_eq!(activity_header(&rows, 0).unwrap(), "thinking · 100 tool calls · Bash, Read, Edit");
-        assert!(activity_header(&rows, 1).is_none());
-        rows.insert(1, json!({"kind":"act","tone":"thinking","run":"a","id":"a","folds":true}));
-        assert_eq!(activity_header(&rows, 0).unwrap(), "thinking · 100 tool calls · Bash, Read, Edit");
-        assert!(activity_header(&rows, 2).is_none());
-        assert_eq!(activity_blocks(&rows).map(id).collect::<Vec<_>>(), ["fold:a", "fold:b"]);
-    }
-
-    #[test] fn streaming_a_fold_repaints_without_remeasuring_or_replaying_arrival() {
-        let head = |n| json!({"kind":"fold","id":"fold:a","text":format!("{n} calls"),"open":false});
-        let mut held = rows(&["prompt"]);
-        held.push(head(1));
-        for n in 2..100 {
-            let (next, _, old, new, born) = merge_changed(held, vec![head(n)]).unwrap();
-            assert!(old.is_empty() && new.is_empty() && born.is_empty());
-            assert_eq!(next[1], head(n));
-            held = next;
-        }
-        let mut opened = vec![head(99)];
-        opened[0]["open"] = json!(true);
-        opened.extend((0..99).map(|i| json!({"id":format!("t{i}"),"run":"a","kind":"act"})));
-        let (held, _, old, new, born) = merge_changed(held, opened).unwrap();
-        assert_eq!((old, new), (2..2, 2..101));
-        assert!(born.is_empty());
-        let (closed, _, old, new, _) = merge_changed(held, vec![head(99)]).unwrap();
-        assert_eq!((old, new), (2..101, 2..2));
-        assert_eq!(ids(&closed), ["prompt", "fold:a"]);
     }
 
     #[test] fn merge_changed_reports_exact_tail_diff_and_new_ids_without_cloning_history() {

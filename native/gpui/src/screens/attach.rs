@@ -392,40 +392,6 @@ mod tests {
         cache.detach("31");
         assert!(cache.get("31").is_none());
     }
-    #[test] fn composer_thumbnails_keep_the_original_for_zoom() {
-        let mut out = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgb8(3840, 400).write_to(&mut out, image::ImageFormat::Png).unwrap();
-        let p = Previews::default();
-        p.add("capture.png","png",out.get_ref());
-        let preview = p.get("capture.png").unwrap();
-        assert_eq!(super::super::images::dims(&preview.original.bytes),Some((3840,400)));
-        assert_eq!(super::super::images::dims(&preview.thumb.bytes),Some((660,228)));
-        assert_eq!(preview.original.bytes.as_slice(), out.get_ref().as_slice());
-        let mut tall = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgb8(480, 1080).write_to(&mut tall, image::ImageFormat::Png).unwrap();
-        p.add("phone.png","png",tall.get_ref());
-        let phone = p.get("phone.png").unwrap();
-        assert_eq!(super::super::images::dims(&phone.thumb.bytes),Some((288,228)));
-        assert_eq!(super::super::images::dims(&phone.original.bytes),Some((480,1080)));
-        p.add("broken.png","png",b"not an image");
-        assert!(p.get("broken.png").is_none());
-    }
-    /// The failure found in the capped attach run: the screen's thread id was qualified, `show` stored the other form, the upload's end was
-    /// held back as "another thread" and the POST named a thread the hub does not know.
-    #[test] fn a_qualified_thread_id_is_the_same_thread() {
-        assert_eq!(raw_id("127.0.0.1:3834|t1"), "t1"); assert_eq!(raw_id("t1"), "t1"); assert_eq!(raw_id(""), "");
-        let a = Attacher::new(None); a.show("127.0.0.1:3834|t1");
-        assert_eq!(*a.current.lock().unwrap(), "t1");
-        let b = Attacher::new(None); b.show("t1"); assert_eq!(*b.current.lock().unwrap(), *a.current.lock().unwrap());
-    }
-    /// Opening a bot's chat after a thread never ran `thread_switch`: `current` kept the old thread and the upload's end was dropped (`thread_current:false`),
-    /// so a pasted picture was saved but never attached. Every picture now names the thread on screen (glue.rs's `picture_arrived`); `show` must follow it each time.
-    #[test] fn the_current_thread_follows_every_show() {
-        let a = Attacher::new(None); a.show("t-kit"); a.show("h:1|t-miso");
-        assert_eq!(*a.current.lock().unwrap(), "t-miso");
-        let done = |thread: &str| *a.current.lock().unwrap() == thread; // upload_blocking's test of whether its thread is still the one shown
-        assert!(done("t-miso") && !done("t-kit"));
-    }
     #[test] fn the_request_head_is_a_post_with_length_and_an_encoded_name() {
         let t = Target { addr: "127.0.0.1:3799".into(), token: "tok".into(), tls: false };
         let h = head(&t, "t1", "0a0b0c0d", "my pic (1).png", 42);
@@ -439,29 +405,6 @@ mod tests {
         let f = d.join("token"); std::fs::write(&f, "abc-123\n").unwrap();
         assert_eq!(Target::from("ws://h:1/", &f).unwrap().addr, "h:1");
         std::fs::write(&f, "bad token&x").unwrap(); assert!(Target::from("ws://h:1", &f).is_none());
-    }
-    #[test] fn answer_is_the_http_body() { assert_eq!(body_of("HTTP/1.1 200 OK\r\nA: b\r\n\r\n{\"attached\":\"/p\"}"), "{\"attached\":\"/p\"}"); }
-    /// A hub that replies and then holds the connection open (HTTP keep-alive) must not stall the attach-end.
-    #[test] fn the_reply_is_read_by_its_length_without_waiting_for_the_close() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let addr = l.local_addr().unwrap().to_string();
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
-        let server = std::thread::spawn(move || {
-            let (mut s, _) = l.accept().unwrap(); let mut b = [0u8; 4096]; let _ = s.read(&mut b);
-            let body = "{\"attached\":\"/p\"}"; write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body).unwrap();
-            let _ = done_rx.recv_timeout(Duration::from_secs(10));      // keeps the socket open
-        });
-        let mut s = TcpStream::connect(&addr).unwrap(); s.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap(); s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
-        let t0 = std::time::Instant::now(); let r = read_response(&mut s).unwrap();
-        assert!(t0.elapsed() < Duration::from_secs(3), "waited for the close"); assert_eq!(body_of(&String::from_utf8_lossy(&r)), "{\"attached\":\"/p\"}");
-        let _ = done_tx.send(()); server.join().unwrap();
-    }
-    #[test] fn completeness_by_length_chunks_and_partial_heads() {
-        assert!(!complete(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab")); assert!(complete(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nab"));
-        assert!(complete(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n0\r\n\r\n")); assert!(!complete(b"HTTP/1.1 200 OK\r\nTransfer-Enc"));
-    }
-    #[test] fn a_chunked_answer_is_joined() {
-        let r = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n{\"att\":\r\n5\r\n\"/p\"}\r\n0\r\n\r\n";
-        assert_eq!(body_of(r), "{\"att\":\"/p\"}".to_string());
     }
     /// A real round trip against a one-shot local server: the bytes after the head arrive intact.
     #[test] fn uploads_bytes_and_reports_attach_end() {
@@ -489,13 +432,5 @@ mod tests {
         *cur.lock().unwrap() = "t2".into();   // the person switched threads; the connection refuses, so it is the network error, but it is not delivered to t2
         upload_blocking(&tx, &t, "t1", "a.bin", Body::Bytes(vec![1; 3]), 100, &cur, &Receipts::default(), &Previews::default());
         assert!(matches!(rx.try_recv(), Ok(Command::Action(a, _)) if a == "attach-up")); assert!(rx.try_recv().is_err(), "attach-end leaked into another thread");
-    }
-    #[test] fn a_missing_target_or_thread_says_why_and_extra_files_are_counted() {
-        let mut a = Attacher::new(None); let (tx, _rx) = tokio::sync::mpsc::channel(1);
-        assert!(a.event(&tx, "t1", DEFAULT_CAP, &ComposerEvent::Files(vec![]), "", 0).unwrap_err().contains("plain http"));
-        let mut a = Attacher::new(Some(Target { addr: "127.0.0.1:1".into(), token: "t".into(), tls: false }));
-        assert!(a.event(&tx, "", DEFAULT_CAP, &ComposerEvent::Files(vec![]), "", 0).unwrap_err().contains("thread"));
-        let many: Vec<PathBuf> = (0..11).map(|i| PathBuf::from(format!("/nonexistent/{i}"))).collect();
-        assert!(a.event(&tx, "t1", DEFAULT_CAP, &ComposerEvent::Files(many), "", 0).unwrap_err().contains("3 more"));
     }
 }

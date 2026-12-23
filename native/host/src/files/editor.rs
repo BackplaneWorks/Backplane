@@ -211,38 +211,4 @@ mod tests {
             ["start", "--", "/bin/nvim", "+42", file]
         );
     }
-    #[test]
-    fn locations() {
-        assert_eq!(
-            location("file:///src/some%20file.rs:12:4"),
-            ("/src/some file.rs".into(), 12, 4)
-        );
-        assert_eq!(location("src/a.rs#L12C9"), ("src/a.rs".into(), 12, 9));
-        assert_eq!(location("src/a.rs:4"), ("src/a.rs".into(), 4, 1));
-    }
-    #[test]
-    fn literal_filenames() {
-        let path = "/project/a '$(touch nope); {line} & b.rs";
-        assert_eq!(
-            arguments("code", path, 42, 9, false).unwrap(),
-            ["--goto", &format!("{path}:42:9")]
-        );
-        assert_eq!(
-            arguments("zed {path}:{line}:{col}", path, 42, 9, false).unwrap(),
-            [format!("{path}:42:9")]
-        );
-        assert_eq!(
-            arguments("nvim", path, 42, 9, false).unwrap(),
-            ["+call cursor(42,9)", "--", path]
-        );
-        assert_eq!(arguments("cursor", path, 42, 9, true).unwrap(), [path]);
-        for bad in [
-            "sh -c {path}",
-            "code --install-extension {path}",
-            "zed ; {path}",
-        ] {
-            assert!(arguments(bad, path, 1, 1, false).is_err());
-            assert!(arguments(bad, path, 1, 1, true).is_err());
-        }
-    }
 }

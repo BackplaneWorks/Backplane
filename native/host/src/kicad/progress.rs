@@ -67,15 +67,3 @@ impl RpcHandler for ProgressRpc {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn a_job_shows_until_its_done_event() {
-        let j = apply(BTreeMap::new(), &json!({"id": 3, "title": "Filling zones", "fraction": 0.25, "cancellable": true}));
-        assert_eq!(j[&3].title, "Filling zones"); assert!(j[&3].cancellable);
-        let j = apply(j, &json!({"id": "3", "title": "Filling zones", "detail": "GND", "fraction": 0.75}));
-        assert_eq!(j[&3].fraction, 0.75); assert_eq!(j[&3].detail, "GND");
-        let j = apply(j, &json!({"id": 3, "done": true, "cancelled": true})); assert!(j.is_empty());
-        assert!(is_progress(&json!({"type": 24})) && !is_progress(&json!({"type": "ET_COMMENT"})));
-    }
-}

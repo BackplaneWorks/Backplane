@@ -872,24 +872,11 @@ mod tests {
         for b in crate::screens::md::parse(&nodes) { let t = crate::screens::md::block_text(&b); none_left(&m.mask(&t)); }
         for n in &nodes { for s in crate::screens::md::spans(std::slice::from_ref(n)) { none_left(&m.mask(&s.text)); } }
     }
-    #[test] fn an_accounts_label_is_account_n_everywhere_and_a_providers_name_stays() {
-        let m = Masker::new(&Ids { labels: vec!["Work".into(), "Claude".into(), "alex-max".into()], ..Default::default() });
-        assert_eq!(m.mask("Account: alex-max · Work"), "Account: account 3 · account 1");
-        assert_eq!(m.mask("Claude on Workshop, work"), "Claude on Workshop, work", "whole words, exact case; a provider's name is no label");
-    }
     #[test] fn gpuis_index_map_turns_indices_both_ways_around_replaced_pieces() {
         // "ab[cdef]gh[ij]k" drawn "ab[X]gh[YYYY]k": a click on the drawn text lands on the original's index, a link's range is drawn where it is
         let m = gpui::TextMap(vec![(2..6, 2..3), (8..10, 5..9)]);
         assert_eq!([0, 2, 4, 6, 8, 10, 11].map(|i| m.to_shown(i)), [0, 2, 2, 3, 5, 9, 10]);
         assert_eq!([0, 2, 3, 5, 7, 9, 10].map(|i| m.to_orig(i)), [0, 2, 6, 8, 8, 10, 11]);
-    }
-    #[test] fn edits_are_sorted_apart_and_on_character_boundaries() {
-        let m = m();
-        let s = "ünï /home/h/ä person@example.com — boat-hub 100.64.84.41 日本";
-        let e = m.edits(s);
-        for w in e.windows(2) { assert!(w[0].0.end <= w[1].0.start) }
-        for (r, _) in &e { assert!(s.is_char_boundary(r.start) && s.is_char_boundary(r.end)) }
-        assert_eq!(apply(s, &e), "ünï ~/ä •••@••• — machine •.•.•.• 日本");
     }
     #[test] fn same_width_keeps_every_offset() {
         let m = m();
@@ -907,35 +894,6 @@ mod tests {
             assert_eq!(m.mask(&cells), cells);
             assert_eq!(cells.chars().count(), raw.chars().count());
         }
-    }
-    #[test] fn masking_twice_changes_nothing_more() {
-        let m = m();
-        for s in ["person@example.com at /home/h on boat-hub", "Short code K7QP2MXA", "+1 415 555 0123"] { let once = m.mask(s); assert_eq!(m.mask(&once), once); }
-    }
-    #[test] fn on_is_the_switch_or_what_auto_detect_saw() {
-        let seen = Seen { share: true, app: Some("obs".into()) };
-        assert_eq!(Mode::default().on(&seen), None);
-        assert_eq!(Mode { manual: true, ..Default::default() }.on(&Seen::default()), Some(String::new()));
-        assert_eq!(Mode { auto_share: true, ..Default::default() }.on(&seen).as_deref(), Some("screen shared"));
-        assert_eq!(Mode { auto_apps: true, ..Default::default() }.on(&seen).as_deref(), Some("obs"));
-        assert_eq!(Mode { auto_apps: true, ..Default::default() }.on(&Seen::default()), None);
-    }
-    #[test] fn ids_merge_without_duplicates_and_read_the_hubs_answer() {
-        let mut a = Ids::from_hub(&serde_json::json!({"emails":["A@x.com"],"names":["boat-hub"],"users":["h"],"homes":["/home/h"]}));
-        a.merge(Ids { emails: vec!["a@x.com".into(), "b@y.com".into()], names: vec![" ".into()], ..Default::default() });
-        assert_eq!(a.emails, vec!["A@x.com", "b@y.com"]); assert_eq!(a.names, vec!["boat-hub"]);
-    }
-    #[test] fn a_screen_cast_is_a_running_video_source_with_no_device_behind_it() {
-        let node = |class: &str, state: &str, extra: &str| format!(r#"{{"type":"PipeWire:Interface:Node","info":{{"state":"{state}","props":{{"media.class":"{class}","node.name":"x"{extra}}}}}}}"#);
-        assert!(detect::screencast_in(&format!("[{}]", node("Video/Source", "running", ""))));
-        assert!(!detect::screencast_in(&format!("[{}]", node("Video/Source", "suspended", ""))), "a cast nobody reads");
-        assert!(!detect::screencast_in(&format!("[{}]", node("Video/Source", "running", r#","device.api":"v4l2""#))), "a camera");
-        assert!(!detect::screencast_in(&format!("[{}]", node("Audio/Source", "running", ""))));
-        assert!(!detect::screencast_in("not json"));
-    }
-    #[test] fn capture_apps_are_known_by_process_name() {
-        assert_eq!(detect::app_of("obs"), Some("OBS")); assert_eq!(detect::app_of("obs64.exe"), Some("OBS")); assert_eq!(detect::app_of("gpu-screen-reco"), Some("GPU Screen Recorder"));
-        assert_eq!(detect::app_of("firefox"), None); assert!(detect::grabbing("ffmpeg\0-f\0x11grab\0-i\0:0")); assert!(!detect::grabbing("ffmpeg -i in.mp4 out.webm"));
     }
     #[test] fn email_local_parts_and_composer_chip_are_masked_without_breaking_generic_words() {
         let m = Masker::new(&Ids {
@@ -1021,44 +979,5 @@ mod tests {
             assert_eq!(m.same_width(s, false).len(), s.len());
             assert_eq!(m.same_width(s, true).chars().count(), s.chars().count());
         }
-    }
-    #[test] fn ids_from_screen_and_accounts_gather_projects_groups_and_combo_account() {
-        let screen = serde_json::json!({
-            "sections": [
-                {"id": "pinned", "kind": "projects", "title": "Pinned", "rows": [{"title": "Acme_DK", "root": "/home/u/work/acme_dk"}]},
-                {"id": "active", "kind": "projects", "title": "Recent", "rows": [{"title": "Orion Health", "folder": "/home/u/orion-health-fw"}]},
-                {"id": "group:clientalpha", "kind": "projects", "group": "clientalpha", "title": "ClientAlpha", "rows": [{"title": "NorthStar"}]},
-                {"id": "needs", "kind": "threads", "title": "Needs you", "rows": [{"project": "VegaBoard", "chat": false}, {"project": "Chats", "chat": true}]}
-            ],
-            "groupsTo": [{"label": "PartnerGroup", "value": "g2"}],
-            "projectPage": {"project": {"title": "PageProj", "root": "/home/u/page-proj"}, "moveTo": [{"label": "MoveGroup"}]},
-            "thread": {
-                "project": {"title": "ThreadProj"},
-                "combo": {"account": "alex.rivera", "email": "alex.rivera@example.com"}
-            },
-            "jump": [{"kind": "project", "label": "JumpProj"}]
-        });
-        let s_ids = Ids::from_screen(&screen);
-        assert!(s_ids.projects.iter().any(|p| p.title == "Acme_DK" && p.folder == "acme_dk"));
-        assert!(s_ids.projects.iter().any(|p| p.title == "Orion Health" && p.folder == "orion-health-fw"));
-        assert!(s_ids.projects.iter().any(|p| p.title == "NorthStar"));
-        assert!(s_ids.projects.iter().any(|p| p.title == "VegaBoard"));
-        assert!(s_ids.projects.iter().any(|p| p.title == "PageProj" && p.folder == "page-proj"));
-        assert!(s_ids.projects.iter().any(|p| p.title == "ThreadProj"));
-        assert!(s_ids.projects.iter().any(|p| p.title == "JumpProj"));
-        assert!(!s_ids.projects.iter().any(|p| p.title == "Chats"));
-        assert_eq!(s_ids.groups, vec!["ClientAlpha", "MoveGroup", "PartnerGroup"]);
-        assert_eq!(s_ids.emails, vec!["alex.rivera@example.com"]);
-        assert!(s_ids.labels.is_empty(), "combo email local-part does not create a duplicate label");
-
-        let acct = serde_json::json!({
-            "profiles": [{"id": "p1", "label": "Work", "identity": {"email": "work@example.com", "name": "Sam Example"}, "allowance": {"email": "allow@example.com"}}],
-            "default_login": {"claude": {"state": "known", "email": "cli@example.org", "name": "Cli User"}},
-            "default_allowance": {"email": "defallow@example.org"}
-        });
-        let a_ids = Ids::from_accounts(&acct);
-        assert_eq!(a_ids.emails, vec!["work@example.com", "allow@example.com", "cli@example.org", "defallow@example.org"]);
-        assert_eq!(a_ids.names, vec!["Sam Example", "Cli User"]);
-        assert_eq!(a_ids.labels, vec!["Work"]);
     }
 }

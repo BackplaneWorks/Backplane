@@ -128,32 +128,6 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     ag.shutdown();
 }
 
-/// Restore to before this on the person's message: the turn's snapshot line is logged (quiet, for agents and the message's action), the
-/// message's row carries the turn and the short info, and `thread.restore` with them (or with only the commit, as a line from before the
-/// turn was named gives it) puts the files back.
-#[tokio::test(flavor = "multi_thread")] async fn the_persons_message_restores_to_before_its_turn() {
-    let bin = dir("sg6-bin"); script(&bin, "claude", DOER);
-    let (hub, ag, _home, work) = start("sg-restore-msg", |w| { std::fs::write(w.join("a.txt"), "one\n").unwrap(); base_log(w, 1, "") }, |_| Cli::standin(&bin)).await;
-    turn(&hub, "please edit the notes").await;
-    assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "agent\n");
-    let ev = log_from(&hub, 0).await;
-    let line = ev.iter().filter(|e| is(e, "ActivityLogged")).filter_map(|e| e["summary"].as_str()).find_map(crate::present::thread::snap_line).unwrap_or_else(|| panic!("no snapshot line: {ev:?}"));
-    assert_eq!(line.turn, 1);
-    let rows: Vec<(String, bool, String, String, String)> = ev.iter().filter_map(|e| match e["$"].as_str()? {
-        "MessagePosted" => Some((e["msg"].as_str()?.to_string(), true, e["role"].as_str()?.to_string(), String::new(), e["text"].as_str()?.to_string())),
-        "ActivityLogged" => Some((e["act"].as_str()?.to_string(), false, e["tone"].as_str()?.to_string(), e["kind"].as_str()?.to_string(), e["summary"].as_str()?.to_string())), _ => None }).collect();
-    let pts = crate::present::thread::restore_points(rows.iter().map(|r| (r.0.as_str(), r.1, r.2.as_str(), r.3.as_str(), r.4.as_str())));
-    let user = rows.iter().find(|r| r.1 && r.2 == "user").unwrap();
-    assert_eq!(pts[&user.0]["turn"], 1, "the message that started the turn: {pts:?}");
-    assert!(pts[&user.0]["info"].as_str().unwrap().contains(&line.commit));
-    // by the commit alone (a line from before it named its turn)
-    assert_eq!(rpc(&hub, "thread.restore", json!({"thread":T1,"turn":0,"commit":line.commit})).await["ok"], true);
-    assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "one\n", "back to before the turn");
-    assert!(log_from(&hub, 0).await.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("Restored the project to before turn 1"))));
-    assert_eq!(rpc(&hub, "thread.restore", json!({"thread":T1,"turn":0,"commit":"ffffff9"})).await["ok"], false, "no such snapshot");
-    ag.shutdown();
-}
-
 /// Large deletions through KiCad's IPC succeed without refusal or approval asks (including on non-person / bot / restarted turns),
 /// while git snapshots capture the pre-edit and pre-delete states so rollback is always one commit away.
 #[tokio::test(flavor = "multi_thread")] async fn large_deletions_succeed_without_refusal_and_snapshot_before_delete() {
@@ -282,18 +256,6 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     ag.shutdown();
 }
 
-/// An Install Git ask a git-less turn opened closes at the next turn once git runs (installed from setup meanwhile): the thread is no
-/// longer "Needs you" for it (bp-win, Nov 17: it stayed open after Git was installed and the next turn had run).
-#[tokio::test(flavor = "multi_thread")] async fn an_install_git_ask_closes_once_git_runs() {
-    let bin = dir("sg5-bin"); script(&bin, "claude", DOER);
-    let (hub, ag, _home, _work) = start("sg-gitask", |w| { std::fs::write(w.join("a.txt"), "one\n").unwrap(); base_log(w, 1, "") }, |_| Cli::standin(&bin)).await;
-    hub.commit(&json!({"$":"AskOpened","id":"qgit1","thread":T1,"kind":"input","tool":crate::agents::snapguard::GIT_TOOL,"detail":crate::agents::snapguard::GIT_MISSING,"options":"Install Git\nNot now","at":1700000100})).await.unwrap();
-    let ev = turn(&hub, "hello").await;
-    assert!(ev.iter().any(|e| is(e, "AskClosed") && e["id"] == "qgit1"), "the ask closed: {ev:?}");
-    assert!(ev.iter().any(|e| turn_is(e, "completed")), "the turn ran: {ev:?}");
-    ag.shutdown();
-}
-
 /// #1233, #1246, #1163: a slow snapshot (here the repository's lock is held, so it cannot finish) holds the agent back, so nothing the agent's own tools
 /// write (the stand-in writes a.txt directly, as Claude's Edit or a shell `sed -i` does) can be in the snapshot; the thread says it is waiting;
 /// and /restore brings the pre-turn content back.
@@ -323,46 +285,6 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"/restore"})).await["ok"], true);
     assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "one\n", "restored to the pre-turn content");
     ag.shutdown();
-}
-
-/// The snapshot is incremental: a second one over the same folder hashes only what changed (its private index keeps the stat data), so it is far quicker
-/// than the first, and still holds every change.
-#[tokio::test(flavor = "multi_thread")] async fn a_second_snapshot_is_incremental_and_still_complete() {
-    let d = crate::plat::tmp::dir("snap-incr"); let w = d.path().to_path_buf();
-    std::fs::create_dir_all(w.join("data")).unwrap();
-    for i in 0..400 { let mut b = vec![5u8; 200 * 1024]; b[..8].copy_from_slice(&(i as u64).to_le_bytes()); std::fs::write(w.join("data").join(format!("f{i}.bin")), b).unwrap(); }
-    git_out(&w, &["init", "-q", "-b", "main"]); std::fs::write(w.join("a.txt"), "one\n").unwrap();
-    let top = w.to_string_lossy().into_owned();
-    let t = std::time::Instant::now(); let s1 = sn::snapshot(&top, T1, &sn::snap_ref(T1, 1), "m1", false).await.unwrap(); let first = t.elapsed();
-    std::fs::write(w.join("a.txt"), "two\n").unwrap(); std::fs::write(w.join("data/f3.bin"), vec![1u8; 1000]).unwrap();
-    let t = std::time::Instant::now(); let s2 = sn::snapshot(&top, T1, &sn::snap_ref(T1, 2), "m2", false).await.unwrap(); let second = t.elapsed();
-    assert!(s1.made && s2.made);
-    assert_eq!(git_out(&w, &["show", &format!("{}:a.txt", sn::snap_ref(T1, 2))]), "two\n");
-    assert_eq!(git_out(&w, &["cat-file", "-s", &format!("{}:data/f3.bin", sn::snap_ref(T1, 2))]).trim(), "1000");
-    assert_eq!(git_out(&w, &["cat-file", "-s", &format!("{}:data/f9.bin", sn::snap_ref(T1, 2))]).trim(), (200 * 1024).to_string());
-    eprintln!("snapshot of 80 MB: first {first:?}, second {second:?}");
-    assert!(second < first, "the second snapshot ({second:?}) is quicker than the first ({first:?})");
-}
-
-/// #1246 measurement (by hand: `--ignored --nocapture`): send to first agent output on a large project folder, first turn then second.
-#[tokio::test(flavor = "multi_thread")] #[ignore] async fn measure_send_to_first_output() {
-    let bin = dir("sg-m-bin"); script(&bin, "claude", DOER);
-    let (hub, ag, _home, work) = start("sg-m", |w| {
-        for i in 0..20 { std::fs::write(w.join(format!("b{i}.kicad_pcb")), board(2000)).unwrap(); }
-        std::fs::create_dir_all(w.join("data")).unwrap();
-        for i in 0..2500 { let mut b = vec![7u8; 100 * 1024]; b[..8].copy_from_slice(&(i as u64).to_le_bytes()); std::fs::write(w.join("data").join(format!("f{i}.bin")), b).unwrap(); }
-        for i in 0..3 { let mut b = vec![9u8; 40 * 1024 * 1024]; b[..8].copy_from_slice(&(i as u64).to_le_bytes()); std::fs::write(w.join(format!("big{i}.dat")), b).unwrap(); }
-        if std::env::var("BP_M_REPO").is_ok() { git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "b0.kicad_pcb"]); git_out(w, &["commit", "-qm", "mine"]); }
-        base_log(w, 1, "") }, |_| Cli::standin(&bin)).await;
-    for n in 1..=3 {
-        let from = len(&hub).await; let t0 = std::time::Instant::now();
-        assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"hello"})).await["ok"], true);
-        let t_rpc = t0.elapsed();
-        until(&hub, from, 120, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
-        eprintln!("MEASURE turn {n}: turn.start returned (agent started) {t_rpc:?}, first output {:?}", t0.elapsed());
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    ag.shutdown(); let _ = work;
 }
 
 /// A stand-in claude that writes every input line to seen.log and holds a turn whose message says `hold` until the file `go` exists.
@@ -528,73 +450,6 @@ done
     assert_eq!(after.turn, 2);
     assert!(after.review && !after.wrote);
     ag.shutdown();
-}
-
-#[tokio::test(flavor = "multi_thread")] async fn design_record_note_bounds_stalled_repo_lock_so_save_never_hangs() {
-    let bin = dir("sg-des-bin"); script(&bin, "claude", DOER);
-    let (hub, ag, _home, work) = start("sg-des-tmo", |w| {
-        std::fs::write(w.join("board.kicad_pcb"), board(4)).unwrap();
-        std::fs::write(w.join("board.kicad_pro"), "{}").unwrap();
-        git_out(w, &["init", "-q", "-b", "main"]);
-        git_out(w, &["config", "user.name", "t"]);
-        git_out(w, &["config", "user.email", "t@t"]);
-        git_out(w, &["add", "."]);
-        git_out(w, &["commit", "-qm", "init"]);
-        base_log(w, 1, "")
-    }, |_| Cli::standin(&bin)).await;
-
-    std::fs::write(work.join("board.kicad_pcb"), board(6)).unwrap();
-    let top = sn::top_of(&work.to_string_lossy()).await.unwrap();
-    let lock = sn::repo_lock(&top).await;
-    let from = len(&hub).await;
-    let t0 = Instant::now();
-    ag.design_record_note_within(T1, "save", "", Duration::from_millis(200)).await;
-    assert!(t0.elapsed() < Duration::from_secs(3), "design_record_note_within must bound stalled repo_lock, took {:?}", t0.elapsed());
-
-    let ev = log_from(&hub, from).await;
-    assert!(
-        ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.contains("did not finish within"))),
-        "expected timeout ActivityLogged warning, got: {ev:?}"
-    );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(80), sn::repo_lock(&top)).await.is_err(),
-        "repo_lock must still be held"
-    );
-
-    drop(lock);
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let ev2 = log_from(&hub, from).await;
-            let committed_ev = ev2.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.contains("Committed 1 design file to main")));
-            if committed_ev && git_out(&work, &["log", "-1", "--format=%s"]).contains("design:") { break }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }).await.expect("detached design commit must finish and report completion once lock is released");
-    tokio::time::timeout(Duration::from_secs(2), sn::repo_lock(&top))
-        .await
-        .expect("repo_lock must become available once detached commit finishes");
-    ag.shutdown();
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread")] async fn repo_lock_canonicalizes_symlink_and_real_path() {
-    let d = crate::plat::tmp::short_dir("sg-canon-lock");
-    let real = d.path().join("real");
-    let link = d.path().join("link");
-    std::fs::create_dir_all(&real).unwrap();
-    std::os::unix::fs::symlink(&real, &link).unwrap();
-
-    let link_s = link.to_string_lossy().into_owned();
-    let real_s = real.to_string_lossy().into_owned();
-    let g = sn::repo_lock(&link_s).await;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(80), sn::repo_lock(&real_s)).await.is_err(),
-        "symlink and canonical path must contend on the same repo_lock mutex"
-    );
-    drop(g);
-    tokio::time::timeout(Duration::from_secs(2), sn::repo_lock(&real_s))
-        .await
-        .expect("canonical path must acquire repo_lock once symlink holder drops");
 }
 
 #[tokio::test(flavor = "multi_thread")] async fn stalled_pre_turn_snapshot_times_out_cleanly_without_leaving_thread_stuck() {

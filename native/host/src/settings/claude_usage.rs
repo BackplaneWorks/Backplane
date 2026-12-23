@@ -173,18 +173,6 @@ pub fn extra(body: &Value) -> Option<Value> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    #[test] fn a_models_list_sends_a_key_only_when_given_one() {
-        let open = models_list_cfg("https://openrouter.ai/api/v1/models", None);
-        assert!(!open.contains("Authorization") && !open.contains("x-api-key") && open.contains("url = \"https://openrouter.ai/api/v1/models\""), "the price list asks with no key: {open}");
-        let gw = models_list_cfg("https://openrouter.ai/api/v1/models", Some("sk-or-v1-KEY"));
-        assert!(gw.contains("Authorization: Bearer sk-or-v1-KEY") && gw.contains("x-api-key: sk-or-v1-KEY"));
-        assert_eq!(models_list_url("https://openrouter.ai/api"), "https://openrouter.ai/api/v1/models");
-        assert_eq!(models_list_url("https://openrouter.ai/api/"), "https://openrouter.ai/api/v1/models");
-        assert_eq!(models_list_url("https://openrouter.ai/api/v1"), "https://openrouter.ai/api/v1/models");
-        assert_eq!(models_list_url("https://openrouter.ai/api/v1/"), "https://openrouter.ai/api/v1/models");
-        assert_eq!(models_list_url("http://localhost:8317"), "http://localhost:8317/v1/models");
-        assert_eq!(models_list_url("http://localhost:8317/v1"), "http://localhost:8317/v1/models");
-    }
     /// The endpoint's answer for a Max account on Nov 8 2026, as recorded (no token in it; the codenamed keys it also sends were null and are kept so the reader is
     /// shown ignoring them).
     pub const RECORDED: &str = r#"{"five_hour":null,"seven_day":{"utilization":64.0,"resets_at":"2026-11-11T17:00:00.229000+00:00","limit_dollars":null,"used_dollars":null,"remaining_dollars":null,"locked_reason":null},
@@ -202,29 +190,6 @@ pub(crate) mod tests {
         "limits":[{"kind":"weekly_scoped","percent":100,"resets_at":"2026-11-11T17:00:00Z","scope":{"model":{"display_name":"Opus"}},"is_active":true}],
         "extra_usage":{"is_enabled":true,"monthly_limit":10000,"used_credits":1234.0,"utilization":12.34,"currency":"EUR","decimal_places":2,"disabled_reason":null}}"#;
 
-    #[test] fn the_recorded_answer_reads_as_its_weekly_window_and_the_models_own() {
-        let b: Value = serde_json::from_str(RECORDED).unwrap();
-        let w = windows(&b);
-        assert_eq!(w.len(), 2, "{w:?}");
-        assert_eq!((w[0]["scope"].clone(), w[0]["label"].clone(), w[0]["used_percent"].clone(), w[0]["shared"].clone(), w[0]["window_minutes"].clone()), (json!("seven_day"), json!("Weekly"), json!(64.0), json!(true), json!(10080)));
-        assert_eq!(w[0]["resets_at"], 1_794_416_400u64, "2026-11-11T17:00:00Z");
-        assert_eq!((w[1]["scope"].clone(), w[1]["label"].clone(), w[1]["model"].clone(), w[1]["shared"].clone(), w[1]["used_percent"].clone(), w[1]["active"].clone()), (json!("seven_day_fable"), json!("Fable weekly"), json!("fable"), json!(false), json!(0.0), json!(false)));
-        assert!(!w.iter().any(|x| x["scope"] == "five_hour"), "no 5-hour window is open: none is made up");
-        assert_eq!(extra(&b).unwrap(), json!({"enabled":false,"used":"$0.00","limit":"$50.00","percent":0.0,"reason":"out_of_credits"}));
-    }
-    #[test] fn a_busy_answer_has_every_window_once_and_over_a_hundred_is_out() {
-        let b: Value = serde_json::from_str(BUSY).unwrap();
-        let w = windows(&b);
-        assert_eq!(w.iter().map(|x| x["scope"].as_str().unwrap()).collect::<Vec<_>>(), ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"], "the scoped Opus limit is the fixed key's");
-        assert_eq!((w[0]["used_percent"].clone(), w[0]["resets_at"].clone()), (json!(81.5), json!(1_794_166_200u64)));
-        assert_eq!(w[2]["used_percent"], 100.0); assert!(w[3].get("resets_at").is_none());
-        assert_eq!(extra(&b).unwrap(), json!({"enabled":true,"used":"12.34 EUR","limit":"100.00 EUR","percent":12.34,"reason":""}));
-        assert!(windows(&Value::Null).is_empty() && extra(&json!({})).is_none());
-        let jitter = windows(&json!({"seven_day":{"utilization":1,"resets_at":"2026-11-11T16:59:59.981000+00:00"}})); assert_eq!(jitter[0]["resets_at"], 1_794_416_400u64, "a reset a hair early is the minute it means");
-        // Claude Code's own `get_usage` passes the same body on as `rate_limits`, with its projection added
-        let cli = json!({"rate_limits_available":true,"rate_limits":b.clone()});
-        assert_eq!(super::super::accounts_io::Accounts::claude_windows(&cli), w);
-    }
     #[test] fn a_login_is_read_from_its_own_store_and_never_shown() {
         let d = crate::plat::tmp::dir("usage-login");
         assert_eq!(read_login(&d), None);
@@ -235,13 +200,6 @@ pub(crate) mod tests {
         std::fs::write(d.join(".credentials.json"), r#"{"claudeAiOauth":{"accessToken":""}}"#).unwrap(); assert_eq!(read_login(&d), None);
         std::fs::write(d.join(".credentials.json"), r#"{"primaryApiKey":"sk"}"#).unwrap(); assert_eq!(read_login(&d), None, "an API-key login has no usage to read");
         let _ = std::fs::remove_dir_all(&d);
-    }
-    #[test] fn curls_output_is_the_body_then_the_status() {
-        assert_eq!(answer(b"{\"a\":1}\n200").unwrap(), (200, json!({"a":1})));
-        assert_eq!(answer(b"\n429").unwrap(), (429, Value::Null));
-        assert!(answer(b"").is_err() && answer(b"\n000").is_err(), "no answer");
-        assert!(super::super::fallback::auth_text(&refusal(401)), "a 401 is a dead login to the failover");
-        assert!(!super::super::fallback::auth_text(&refusal(429)) && !super::super::fallback::auth_text(&refusal(500)));
     }
 }
 

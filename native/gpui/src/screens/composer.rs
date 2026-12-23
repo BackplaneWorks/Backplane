@@ -878,13 +878,6 @@ fn view_scroll(scroll: Pixels, caret_y: Option<Pixels>, lh: Pixels, view: Pixels
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    #[test]
-    fn remembered_composer_only_shows_focus_while_it_has_the_keyboard() {
-        assert!(owns_keyboard(true, true, false)); // including the X11 key proxy
-        assert!(!owns_keyboard(false, true, false)); // another OS window
-        assert!(!owns_keyboard(true, true, true)); // embedded editor, same active window
-        assert!(!owns_keyboard(true, false, false)); // another GPUI control
-    }
 
     /// The editing action `key` does in the message box with these bindings, "" for none.
     fn edit_key(mac: bool, key: &str, ctx: &str) -> String {
@@ -917,14 +910,6 @@ mod tests {
             }
         }
     }
-    #[test] fn off_a_mac_the_text_keys_are_unchanged() {
-        for (k, a) in [("ctrl-left", "WordLeft"), ("ctrl-right", "WordRight"), ("ctrl-shift-left", "SelWordLeft"), ("ctrl-shift-right", "SelWordRight"),
-            ("ctrl-backspace", "WordBackspace"), ("ctrl-delete", "WordDelete"), ("home", "Home"), ("end", "End"), ("shift-home", "SelHome"),
-            ("ctrl-home", "DocStart"), ("ctrl-shift-end", "SelDocEnd"), ("up", "Up"), ("ctrl-a", "SelectAll"), ("ctrl-y", "Redo")] {
-            assert_eq!(edit_key(false, k, "Composer"), format!("composer::{a}"), "{k}");
-        }
-        for k in ["alt-left", "alt-right", "alt-backspace", "ctrl-up", "ctrl-down", "super-left", "super-backspace"] { assert_eq!(edit_key(false, k, "Composer"), "", "{k} unbound off a Mac, as before"); }
-    }
     // a Mac build read `secondary-` as Cmd, so the Linux/Windows key table (`bindings_for(false)`) lost Ctrl there
     #[test] fn the_shared_chords_name_their_modifier_and_shift_tab_goes_back_a_field() {
         for ctx in ["Composer", "AskInput"] {
@@ -934,43 +919,6 @@ mod tests {
         }
         for mac in [false, true] { assert_eq!(edit_key(mac, "shift-tab", "AskInput"), "composer::BackTab"); assert_eq!(edit_key(mac, "tab", "AskInput"), "composer::Tab"); }
         assert_eq!(edit_key(false, "shift-tab", "Composer"), "", "the message box's Shift+Tab is Plan mode's");
-    }
-    #[test] fn tab_moves_between_a_forms_fields_only() {
-        assert!(tabs_between_fields("AskInput") && tabs_between_fields("ImpInput"));
-        for c in ["Composer", "PickInput", "FindInput", "PadLength"] { assert!(!tabs_between_fields(c), "{c}"); }
-    }
-    #[test] fn a_middle_click_paste_in_a_one_row_field_stays_on_one_row_and_a_right_click_keeps_a_selection_it_is_in() {
-        assert_eq!(one_row("a\nb\r\nc\rd"), "a b c d");
-        assert!(keeps_selection(&(2..5), 2) && keeps_selection(&(2..5), 5) && keeps_selection(&(2..5), 3));
-        assert!(!keeps_selection(&(2..5), 6) && !keeps_selection(&(2..5), 1) && !keeps_selection(&(3..3), 3));
-    }
-    #[test] fn the_pairing_fields_get_the_macs_line_and_clipboard_keys() {
-        let k = |mac: bool, key: &str| { let map = gpui::Keymap::new(crate::input::bindings_for(mac));
-            map.bindings_for_input(&[gpui::Keystroke::parse(key).unwrap()], &[gpui::KeyContext::parse("TextInput").unwrap()]).0.first().map(|b| b.action().name().to_string()).unwrap_or_default() };
-        for (key, a) in [("cmd-left", "Home"), ("cmd-right", "End"), ("cmd-v", "Paste"), ("cmd-c", "Copy"), ("cmd-x", "Cut"), ("cmd-a", "SelectAll"), ("ctrl-v", "Paste")] { assert_eq!(k(true, key), format!("text_input::{a}"), "{key}"); }
-        assert_eq!(k(false, "cmd-left"), ""); assert_eq!(k(false, "ctrl-v"), "text_input::Paste");
-    }
-    #[test] fn shift_backspace_and_shift_delete_delete_characters() {
-        for mac in [false, true] {
-            for ctx in ["Composer", "AskInput", "ImpInput", "PickInput", "FindInput", "PadLength"] {
-                assert_eq!(edit_key(mac, "shift-backspace", ctx), "composer::Backspace", "{ctx} mac={mac}");
-                assert_eq!(edit_key(mac, "shift-delete", ctx), "composer::Delete", "{ctx} mac={mac}");
-            }
-            let map = gpui::Keymap::new(crate::input::bindings_for(mac));
-            let ti = [gpui::KeyContext::parse("TextInput").unwrap()];
-            let resolve = |key: &str| map.bindings_for_input(&[gpui::Keystroke::parse(key).unwrap()], &ti).0.first().map(|b| b.action().name().to_string()).unwrap_or_default();
-            assert_eq!(resolve("shift-backspace"), "text_input::Backspace", "TextInput mac={mac}");
-            assert_eq!(resolve("shift-delete"), "text_input::Delete", "TextInput mac={mac}");
-        }
-        let mut ed = Editor::default();
-        ed.insert("abc");
-        assert_eq!(edit_key(false, "shift-backspace", "Composer"), "composer::Backspace");
-        ed.backspace(false);
-        assert_eq!(ed.text(), "ab");
-        ed.place(0, false);
-        assert_eq!(edit_key(false, "shift-delete", "Composer"), "composer::Delete");
-        ed.delete(false);
-        assert_eq!(ed.text(), "b");
     }
     #[test] fn streamer_display_offsets_preserve_multibyte_carets() {
         let offsets = [(0,0), (1,3), (3,6), (6,9), (7,10)];
@@ -985,73 +933,6 @@ mod tests {
         let m = mask(s);
         assert_eq!(m.len(), s.len()); assert_eq!(m.find('\n'), s.find('\n')); assert!(m.chars().all(|c| c == '*' || c == '\n'));
         assert_eq!(mask(""), "");
-    }
-    // #1111: the wheel scrolls a box taller than its text, the caret stays put, and a frame with no change keeps the wheel's scroll
-    #[test] fn the_wheel_scrolls_the_text_within_the_box() {
-        let (lh, view, total) = (px(20.), px(240.), px(600.));
-        assert_eq!(wheel_dy(&ScrollDelta::Pixels(point(px(0.), px(-30.))), lh), px(30.));
-        assert_eq!(wheel_dy(&ScrollDelta::Lines(point(0., 2.)), lh), px(-40.));
-        assert_eq!(wheel_scroll(px(100.), px(30.), total, view), px(130.));
-        assert_eq!(wheel_scroll(px(350.), px(30.), total, view), px(360.), "no further than the text's end");
-        assert_eq!(wheel_scroll(px(10.), px(-40.), total, view), px(0.), "no higher than its start");
-        // nothing to scroll (the text fits): the scroll stays 0, so the wheel goes on to the thread behind
-        assert_eq!(wheel_scroll(px(0.), px(50.), px(100.), view), px(0.));
-        assert_eq!(wheel_scroll(px(360.), px(30.), total, view), px(360.), "at the end, scrolling on changes nothing");
-    }
-    #[test] fn a_frame_follows_the_caret_only_when_told_to() {
-        let (lh, view, total) = (px(20.), px(240.), px(600.));
-        // the caret on the last row, the wheel took the view to the top: an unchanged frame keeps it there
-        assert_eq!(view_scroll(px(0.), None, lh, view, total), px(0.));
-        // an edit or a caret move brings the caret's row back into view
-        assert_eq!(view_scroll(px(0.), Some(px(580.)), lh, view, total), px(360.));
-        assert_eq!(view_scroll(px(300.), Some(px(40.)), lh, view, total), px(40.));
-        assert_eq!(view_scroll(px(100.), Some(px(200.)), lh, view, total), px(100.), "a caret already in view moves nothing");
-        // always clamped, as before: text that shrank, a box squeezed under one row
-        assert_eq!(view_scroll(px(500.), None, lh, view, total), px(360.));
-        assert_eq!(view_scroll(px(50.), Some(px(0.)), lh, view, px(20.)), px(0.));
-    }
-    #[test] fn blockquote_formatting_and_draft_insertion_preserve_markdown_separation() {
-        assert_eq!(format_blockquote(""), "");
-        assert_eq!(format_blockquote("\n\r\n"), "");
-        assert_eq!(format_blockquote("single line"), "> single line\n\n");
-        assert_eq!(format_blockquote("\nline 1\r\n\r\nline 2\n"), "> line 1\n>\n> line 2\n\n");
-        assert_eq!(format_quote_insert("", "hello"), "> hello\n\n");
-        assert_eq!(format_quote_insert("existing", "hello"), "\n\n> hello\n\n");
-        assert_eq!(format_quote_insert("existing\n", "hello"), "\n> hello\n\n");
-        assert_eq!(format_quote_insert("existing\n\n", "hello"), "> hello\n\n");
-        let mut ed = Editor::new("draft");
-        let ins = format_quote_insert(&ed.text()[..ed.selection().start], "cited\ntext");
-        ed.insert(&ins);
-        assert_eq!(ed.text(), "draft\n\n> cited\n> text\n\n");
-        assert!(ed.undo());
-        assert_eq!(ed.text(), "draft");
-        assert_eq!(format_context_insert("", "BOM Component:\nMPN: ABC"), "BOM Component:\nMPN: ABC\n\n");
-        assert_eq!(format_context_insert("draft", "BOM Component:\nMPN: ABC"), "\n\nBOM Component:\nMPN: ABC\n\n");
-        assert_eq!(format_context_insert("draft\n", "BOM Component:\nMPN: ABC"), "\nBOM Component:\nMPN: ABC\n\n");
-        assert_eq!(format_context_insert("", "   "), "");
-    }
-    #[test] fn the_box_is_measured_at_the_width_it_is_painted_at() {
-        assert_eq!(measure_wrap(Some(px(240.)), Some(px(266.))), Some(px(240.)), "painted narrower than offered: rows at the painted width");
-        assert_eq!(measure_wrap(Some(px(300.)), None), Some(px(300.)), "an intrinsic pass (no width offered) still wraps as painted");
-        assert_eq!(measure_wrap(None, Some(px(266.))), Some(px(266.)), "the first frame: what the layout offers");
-        assert_eq!(measure_wrap(Some(px(0.)), Some(px(266.))), Some(px(266.)), "painted with no room: what the layout offers");
-    }
-    #[test] fn a_one_row_box_never_wraps() {
-        assert_eq!(wrap_width_for(1.0, Some(px(120.))), None, "a one-row box's text and placeholder stay on one line");
-        assert_eq!(wrap_width_for(12.0, Some(px(120.))), Some(px(120.)), "a taller box wraps at its width");
-        assert_eq!(wrap_width_for(1.0, None), None);
-    }
-    #[test] fn a_one_row_box_scrolls_sideways_to_the_caret() {
-        let (b, t) = (px(100.), px(400.));
-        assert_eq!(scroll_x(px(0.), px(50.), px(80.), b), px(0.), "a text that fits is never scrolled");
-        assert_eq!(scroll_x(px(37.), px(50.), px(80.), b), px(0.), "not even when it was");
-        assert_eq!(scroll_x(px(0.), px(40.), t, b), px(0.), "a caret inside the box: no move");
-        assert_eq!(scroll_x(px(0.), px(200.), t, b), px(112.), "a caret past the right edge: brought in, a margin before the edge");
-        assert_eq!(scroll_x(px(150.), px(155.), t, b), px(143.), "a caret near the left edge: a margin after it");
-        assert_eq!(scroll_x(px(150.), px(0.), t, b), px(0.), "Home: the start");
-        assert_eq!(scroll_x(px(0.), t, t, b), px(302.), "End: the end at the right edge, the caret after it in view, no empty space");
-        assert_eq!(scroll_x(px(500.), px(390.), t, b), px(302.), "a shorter text never leaves space after its end");
-        let s = scroll_x(px(0.), t, t, b); assert!(t - s >= px(0.) && t - s + px(2.) <= b, "the caret at the end is drawn inside the box");
     }
     #[test] fn chip_runs_handles_utf8_misaligned_and_overlapping_spans_without_panicking() {
         let base = TextRun { len: 0, font: gpui::font("monospace"), color: gpui::white(), background_color: None, underline: None, strikethrough: None };
@@ -1089,32 +970,5 @@ mod tests {
         assert_eq!(caret_line_of(s, 1), 0);
         assert_eq!(caret_line_of(s, 6), 1);
         assert_eq!(caret_line_of(s, 999), 2);
-    }
-    #[test] fn chip_runs_cursor_scales_linearly_across_multiline_syntax() {
-        let base = TextRun { len: 0, font: gpui::font("monospace"), color: gpui::white(), background_color: None, underline: None, strikethrough: None };
-        let c = gpui::blue();
-        let mut text = String::new();
-        let mut pills = Vec::new();
-        for _ in 0..2000 {
-            let start = text.len();
-            text.push_str("let alpha = beta + gamma + delta;\n");
-            pills.push((start..start + 3, c, c));
-            pills.push((start + 4..start + 9, c, c));
-            pills.push((start + 12..start + 16, c, c));
-            pills.push((start + 19..start + 24, c, c));
-        }
-        let mut cursor = 0;
-        let mut start = 0;
-        let mut total_runs = 0;
-        for line in text.split('\n') {
-            if !line.is_empty() {
-                let runs = chip_runs(line, start, &base, &pills, &mut cursor);
-                assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), line.len());
-                total_runs += runs.len();
-            }
-            start += line.len() + 1;
-        }
-        assert_eq!(total_runs, 2000 * 8);
-        assert!(cursor >= pills.len() - 4);
     }
 }

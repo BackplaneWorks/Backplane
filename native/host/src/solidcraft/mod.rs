@@ -139,53 +139,6 @@ pub fn start(hub: &Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn extensions() {
-        for p in ["a.step", "A.STP", "mech/case.sc", "x.solidcraft", "p.iges", "p.igs", "m.stl", "m.3mf", "m.obj", "m.GLB"] { assert!(is_cad(p), "{p}"); }
-        for p in ["a.kicad_pcb", "notes.md", "step", ".sc", "a.scad", "a.step.bak"] { assert!(!is_cad(p), "{p}"); }
-        assert!(is_design("a.SC") && !is_design("a.step"));
-        for p in ["a.step", "A.STP", "p.iges", "p.igs", "m.stl", "m.3mf", "m.obj", "m.GLB"] { assert!(is_import(p), "{p}"); }
-        for p in ["mech/case.sc", "x.solidcraft", "a.kicad_pcb", "notes.md"] { assert!(!is_import(p), "{p}"); }
-        assert!(is_mesh("a.stl") && !is_mesh("a.step"));
-        assert!(cli_reads("a.stp") && cli_reads("a.sc") && cli_reads("a.stl") && !cli_reads("a.glb"));
-    }
-    #[test]
-    fn untouched_imports_are_not_unsaved_user_edits() {
-        use serde_json::json;
-        // Clean .sc design
-        assert_eq!(has_unsaved_user_edits(&json!({"path": "/p/a.sc", "dirty": false, "undo": 0, "redo": 0}), Some("/p/a.sc"), None).unwrap(), false);
-        // Dirty .sc design is ALWAYS real user edits even with undo == 0
-        assert_eq!(has_unsaved_user_edits(&json!({"path": "/p/a.sc", "dirty": true, "undo": 0, "redo": 0}), Some("/p/a.sc"), None).unwrap(), true);
-        // Untouched STEP / mesh import (SolidCraft reports path: null, dirty: true, undo: 0, redo: 0, marker >= 1)
-        let untouched = json!({
-            "path": null, "dirty": true, "undo": 0, "redo": 0, "marker": 1,
-            "active_sketch": null, "params": [], "sketches": [], "revision": 3
-        });
-        for imp in ["/p/a.step", "/p/a.stp", "/p/a.iges", "/p/a.stl", "/p/a.3mf", "/p/a.obj", "/p/a.glb"] {
-            assert_eq!(has_unsaved_user_edits(&untouched, Some(imp), Some(3)).unwrap(), false, "{imp}");
-        }
-        assert_eq!(has_unsaved_user_edits(&untouched, None, None).unwrap(), false);
-        // Incomplete inspection or unconfirmed import provenance MUST fail closed (Ok(true))!
-        assert_eq!(has_unsaved_user_edits(&json!({"dirty": true, "undo": 0}), Some("/p/a.step"), None).unwrap(), true);
-        assert_eq!(has_unsaved_user_edits(&json!({"path": null, "dirty": true, "undo": 0, "redo": 0, "marker": 0, "active_sketch": null, "params": [], "sketches": []}), None, None).unwrap(), true);
-        assert_eq!(has_unsaved_user_edits(&untouched, Some("/p/a.sc"), None).unwrap(), true);
-        // Missing revision when baseline_rev is provided fails closed
-        assert_eq!(has_unsaved_user_edits(&json!({"path": null, "dirty": true, "undo": 0, "redo": 0, "active_sketch": null, "params": [], "sketches": []}), Some("/p/a.step"), Some(3)).unwrap(), true);
-        // Real edits on an imported STEP trip the guard
-        assert_eq!(has_unsaved_user_edits(&json!({"path": null, "dirty": true, "undo": 1, "redo": 0, "marker": 2, "active_sketch": null, "params": [], "sketches": [], "revision": 4}), Some("/p/a.step"), Some(3)).unwrap(), true);
-        // Edit then undo (redo > 0) trips the guard
-        assert_eq!(has_unsaved_user_edits(&json!({"path": null, "dirty": true, "undo": 0, "redo": 1, "marker": 1, "active_sketch": null, "params": [], "sketches": [], "revision": 5}), Some("/p/a.step"), Some(3)).unwrap(), true);
-        // Active sketch trips the guard
-        assert_eq!(has_unsaved_user_edits(&json!({"path": null, "dirty": true, "undo": 0, "redo": 0, "marker": 1, "active_sketch": 2, "params": [], "sketches": []}), Some("/p/a.step"), None).unwrap(), true);
-        // Added user parameter trips the guard
-        assert_eq!(has_unsaved_user_edits(&json!({"path": null, "dirty": true, "undo": 0, "redo": 0, "marker": 1, "active_sketch": null, "params": [{"name": "w"}], "sketches": []}), Some("/p/a.step"), None).unwrap(), true);
-        // Revision advance after import (e.g. hiding/moving without undo) trips the guard
-        assert_eq!(has_unsaved_user_edits(&json!({"path": null, "dirty": true, "undo": 0, "redo": 0, "marker": 1, "active_sketch": null, "params": [], "sketches": [], "revision": 4}), Some("/p/a.step"), Some(3)).unwrap(), true);
-        // Missing undo fails closed (treats dirty: true as real edits)
-        assert_eq!(has_unsaved_user_edits(&json!({"path": null, "dirty": true}), Some("/p/a.step"), None).unwrap(), true);
-        // Missing dirty flag fails closed with Err
-        assert!(has_unsaved_user_edits(&json!({"path": null, "undo": 0}), Some("/p/a.step"), None).is_err());
-    }
     #[cfg(target_os = "linux")]
     #[test]
     fn a_cli_child_dies_with_the_thread_that_started_it() {

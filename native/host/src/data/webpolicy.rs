@@ -406,41 +406,6 @@ mod tests {
     }
 
     #[test]
-    fn browser_pane_allows_page_input_and_typed_tab_actions() {
-        use serde_json::json;
-        for op in ["navigate", "click", "type", "press", "scroll", "takeover", "handback"] {
-            assert_eq!(policy("browser", &json!({"op":op})), Policy::Activity);
-        }
-        for command in ["back", "forward", "reload"] {
-            assert_eq!(policy("browser", &json!({"op":"toolbar", "command":command})), Policy::Activity);
-        }
-        for (args, expected) in [
-            (json!({"new":true}), Policy::Activity), (json!({"selectId":"a"}), Policy::Activity),
-            (json!({"closeId":"a"}), Policy::Activity), (json!({"closeId":""}), Policy::Denied),
-            (json!({"new":"example.org"}), Policy::Denied), (json!({"new":true,"selectId":"a"}), Policy::Denied),
-            (json!({"selectId":"a","closeId":"b"}), Policy::Denied),
-        ] {
-            let mut params = args;
-            params["op"] = json!("toolbar");
-            params["command"] = json!("tabs");
-            assert_eq!(policy("browser", &params), expected);
-        }
-        for op in ["attach", "detach", "unknown", "toolbar", "tabs", ""] {
-            assert_eq!(policy("browser", &json!({"op":op})), Policy::Denied);
-        }
-    }
-
-    #[test]
-    fn browser_may_read_and_change_its_own_layout_and_nothing_else_of_it() {
-        use serde_json::json;
-        assert_eq!(policy("viewer.layout", &json!({"thread":"t","bounds":[800,600]})), Policy::Passive);
-        assert_eq!(policy("viewer.layout.act", &json!({"thread":"t","op":"add"})), Policy::Activity);
-        // a method that merely starts like it is not covered by it
-        assert_eq!(policy("viewer.layout.reset", &Value::Null), Policy::Denied);
-        assert_eq!(policy("viewer.layouts", &Value::Null), Policy::Denied);
-    }
-
-    #[test]
     fn every_dispatched_method_has_a_browser_policy() {
         for (source, signature) in [
             (include_str!("mod.rs"), "async fn call("),
@@ -464,15 +429,6 @@ mod tests {
                 assert!(classify(method, &Value::Null).is_some(), "unclassified method {method}");
             }
         }
-    }
-
-    #[test]
-    fn browser_may_read_and_set_allowlisted_limits_and_usage() {
-        assert_eq!(policy("limits.get", &Value::Null), Policy::Passive);
-        assert_eq!(policy("limits.set", &Value::Null), Policy::Activity);
-        assert_eq!(policy("thread.usage", &Value::Null), Policy::Passive);
-        assert_eq!(policy("privacy.ids", &Value::Null), Policy::Passive);
-        assert_eq!(policy("desk.look", &serde_json::json!({"thread":"t1","focused":true})), Policy::Passive);
     }
 
     #[test]

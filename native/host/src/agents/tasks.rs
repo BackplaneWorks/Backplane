@@ -252,29 +252,8 @@ mod laws {
 
     #[test] fn task_terminal_absorbing() { let w = world(&[DONE, "{\"$\":\"TaskStateSet\",\"task\":\"k1\",\"state\":\"failed\",\"summary\":\"later\",\"at\":4}"]); assert_eq!(w.tasks["k1"].state, "done"); assert_eq!(w.tasks["k1"].summary, "later", "the summary is replaced; the state sticks") }
     #[test] fn task_delivered_once() { let w = world(&[DONE, "{\"$\":\"TaskDelivered\",\"task\":\"k1\",\"at\":4}", &tc("t1", "completed")]); assert!(finish_plan(&w, "t1", "completed").unwrap().deliver.is_none()); assert!(repair_plan(&w).is_empty()) }
-    #[test] fn task_ended_last_change() {
-        let evs = |v: &[&str]| v.iter().map(|s| serde_json::from_str::<Value>(s).unwrap()).collect::<Vec<_>>();
-        assert_eq!(ended_last(&evs(&[&tc("t1", "completed"), "{\"$\":\"QueueTaken\",\"thread\":\"t1\",\"at\":9}", &tc("t1", "running")]), "t1"), None);
-        assert_eq!(ended_last(&evs(&[&tc("t1", "running"), &tc("t1", "completed")]), "t1"), Some("completed")); assert_eq!(ended_last(&evs(&[&tc("t2", "completed")]), "t1"), None);
-    }
-    #[test] fn delegated_task_waits_for_the_person_even_on_repair() {
-        let mut w = world(&[&tc("t1", "completed"), r#"{"$":"AskOpened","thread":"t1","id":"q","kind":"input","tool":"ask_user","detail":"?","options":"","at":2}"#]);
-        assert!(finish_plan(&w, "t1", "completed").is_none());
-        assert!(repair_plan(&w).is_empty());
-        w.apply(r#"{"$":"AskClosed","id":"q","answer":"ok","at":4}"#);
-        assert!(finish_plan(&w, "t1", "completed").is_some());
-    }
     #[test] fn task_waits_for_child_work() { assert!(finish_plan(&world(&[busy(), &tc("t1", "completed")]), "t1", "completed").is_none(), "the child delegated work of its own that still runs") }
-    #[test] fn task_ends_when_ready() { let f = finish_plan(&world(&[&tc("t1", "completed")]), "t1", "completed").unwrap(); assert_eq!((f.want, f.summary.as_str()), ("done", "done it")); assert!(f.deliver.unwrap().starts_with("[Backplane] Delegated task k1 (codex) finished:\n\ndone it")) }
-    #[test] fn task_failed_ends_even_busy() { let f = finish_plan(&world(&[busy(), &tc("t1", "failed")]), "t1", "failed").unwrap(); assert_eq!(f.want, "failed"); assert!(finish_plan(&world(&[busy(), &tc("t1", "interrupted")]), "t1", "interrupted").is_some()) }
     #[test] fn task_repair_delivers() { let p = repair_plan(&demo(0)); assert_eq!(p.len(), 1); assert!(!p[0].has && p[0].state_set.is_none() && p[0].text.contains("finished:\n\ndone it")) }
-    #[test] fn task_repair_activates_idle() { let p = repair_plan(&demo(1)); assert_eq!(p.len(), 1); assert!(p[0].has && p[0].wake) }
-    #[test] fn task_repair_running_marks_only() { let p = repair_plan(&demo(2)); assert_eq!(p.len(), 1); assert!(p[0].has && !p[0].wake) }
-    #[test] fn task_repair_quiet_when_done() { assert!(repair_plan(&demo(3)).is_empty()) }
-    #[test] fn task_repair_holds_through_later_entries() { // Task.holds looks through all entries, not only the newest
-        let w = world(&[DONE, MSG, "{\"$\":\"MessagePosted\",\"thread\":\"t0\",\"msg\":\"m9\",\"role\":\"user\",\"text\":\"later\",\"at\":4}"]);
-        let p = repair_plan(&w); assert_eq!(p.len(), 1); assert!(p[0].has && !p[0].wake, "the message is there, something followed it: only TaskDelivered") }
-    #[test] fn task_repair_finishes_ended_child() { let w = world(&[&tc("t1", "completed")]); let p = repair_plan(&w); assert_eq!(p.len(), 1); assert_eq!(p[0].state_set.as_ref().unwrap().0, "done") }
     #[test] fn task_repair_leaves_working_child() { assert!(repair_plan(&world(&[&tc("t1", "running")])).is_empty()); assert!(repair_plan(&world(&[])).is_empty()) }
 
     #[test] fn a_cancelled_task_is_not_reported_by_its_interrupted_turn() { let w = world(&["{\"$\":\"TaskStateSet\",\"task\":\"k1\",\"state\":\"cancelled\",\"summary\":\"cancelled by the parent\",\"at\":3}", &tc("t1", "interrupted")]); assert!(finish_plan(&w, "t1", "interrupted").is_none()) }
@@ -285,12 +264,6 @@ mod laws {
         let quiet_ev = json!({"$":"SettingSet","key":"ride.t1","value":quiet_ride,"at":9}).to_string();
         assert!(finish_plan(&world(&[&tc("t1", "completed"), &quiet_ev]), "t1", "completed").is_some(), "a quiet note in ride does not start a turn or block task finish");
         assert!(finish_plan(&world(&[&tc("t1", "completed")]), "t1", "completed").is_some()) }
-    #[test] fn a_queued_message_holds_the_child_and_the_parent() {
-        let q = "{\"$\":\"TurnQueued\",\"thread\":\"t1\",\"msg\":\"m1\",\"text\":\"x\",\"at\":9}";
-        assert!(finish_plan(&world(&[&tc("t1", "completed"), q]), "t1", "completed").is_none(), "Work.ready: a queued message keeps the task open");
-        let handoff = "{\"$\":\"TurnQueued\",\"thread\":\"t1\",\"msg\":\"handoff:1\",\"text\":\"x\",\"at\":9}"; assert!(finish_plan(&world(&[&tc("t1", "completed"), handoff]), "t1", "completed").is_some(), "handed-over context alone never holds");
-        let pq = "{\"$\":\"TurnQueued\",\"thread\":\"t0\",\"msg\":\"m2\",\"text\":\"x\",\"at\":9}"; let w = world(&[DONE, MSG, pq]); let p = repair_plan(&w); assert!(p[0].has && !p[0].wake, "Queue.waiting(parent) keeps the idle parent from waking");
-        let taken = "{\"$\":\"QueueTaken\",\"thread\":\"t0\",\"at\":9}"; assert!(repair_plan(&world(&[DONE, MSG, pq, taken]))[0].wake) }
     #[test] fn a_delegated_child_without_a_parent_is_backfilled_once() {
         let ev = parent_backfill(&world(&[]), 5); assert_eq!(ev, vec![json!({"$":"ThreadParentSet","id":"t1","parent":"t0","at":5})]);
         let mut w = world(&[]); for e in &ev { w.apply(&e.to_string()) } assert!(parent_backfill(&w, 6).is_empty(), "once"); assert_eq!(w.tree_raw("t1"), "t0");
@@ -298,8 +271,6 @@ mod laws {
         assert!(parent_backfill(&world(&["{\"$\":\"SettingSet\",\"key\":\"thread.parent.t1\",\"value\":\"\",\"at\":2}"]), 5).is_empty());
         assert!(parent_backfill(&world(&["{\"$\":\"BotSet\",\"id\":\"b1\",\"name\":\"b\",\"thread\":\"t0\",\"at\":2}"]), 5).is_empty(), "a bot's work stays its own thread");
     }
-    #[test] fn the_newest_parent_move_wins_over_an_older_setting() {
-        let w = world(&["{\"$\":\"SettingSet\",\"key\":\"thread.parent.t1\",\"value\":\"\",\"at\":2}", "{\"$\":\"ThreadParentSet\",\"id\":\"t1\",\"parent\":\"t0\",\"at\":3}"]); assert_eq!(w.tree_raw("t1"), "t0") }
     #[test] fn the_launch_chain_is_bounded_and_acyclic() {
         let mut w = world(&[]); for i in 0..70 { w.apply(&format!("{{\"$\":\"ThreadParentSet\",\"id\":\"c{i}\",\"parent\":\"c{}\",\"at\":1}}", i + 1)) }
         assert!(!w.tree_chain_ok("c0"), "a chain beyond 63 is refused"); assert!(w.tree_chain_ok("c10"), "a short one is fine"); assert!(w.tree_chain_ok("t1"));

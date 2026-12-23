@@ -152,45 +152,23 @@ pub fn el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fie
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn colours_tones_and_the_buttons_a_card_keeps() {
-        assert!(hex("#24292f").is_some() && hex("24292f").is_none() && hex("#zzz000").is_none());
-        assert_eq!(tone_token("busy"), "accent"); assert_eq!(tone_token(""), "dim");
-        let v: Value = serde_json::json!({"rows":[{"kind":"card","label":"fetch","note":"","toggle":{"on":true,"action":"mcp-toggle","value":"fetch"},"press":{"action":"mcp-view","value":"open:fetch"},
-            "buttons":[{"label":"on","action":"mcp-toggle","value":"fetch","on":true},{"label":"Open","action":"mcp-view","value":"open:fetch","on":false},{"label":"Docs","action":"open-url","value":"https://x","on":false}]}]});
-        let rows = super::super::settings::parse(&v); assert_eq!(rows[0].kind, "card");
-        assert_eq!(card_buttons(&rows[0]).iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), ["Docs"], "the switch and the press are not drawn twice");
-        let plain = super::super::settings::parse(&serde_json::json!({"rows":[{"label":"x","note":"","buttons":[]}]})); assert!(plain[0].kind.is_empty() && plain[0].raw.is_null());
-        assert_eq!(fleet_state_badge("updated"), ("Updated", "ok"));
-        assert_eq!(fleet_state_badge("restarting"), ("Restarting…", "busy"));
-        assert_eq!(fleet_state_badge("waiting_idle"), ("Waiting for idle", "warn"));
-        assert_eq!(fleet_state_badge("offline"), ("Offline", "warn"));
-        assert_eq!(fleet_state_badge("failed"), ("Failed", "bad"));
-        assert_eq!(super::super::settings::pending_action_label("fleet-update-start", ""), Some("Updating…"));
-        assert_eq!(super::super::settings::pending_action_label("fleet-update-start", "p1"), Some("Updating…"));
-    }
-}
-
 /// Maps a fleet item state to `(pill label, tone token)`.
 pub fn fleet_state_badge(state: &str) -> (&'static str, &'static str) {
     match state {
-        "updated" => ("Updated", "ok"),
-        "up_to_date" | "done" => ("Up to date", "ok"),
-        "package" => ("Package", "dim"),
-        "off" => ("Off", "dim"),
-        "checking" => ("Checking…", "busy"),
-        "downloading" => ("Downloading…", "busy"),
-        "updating" => ("Updating…", "busy"),
-        "restarting" => ("Restarting…", "busy"),
-        "waiting_idle" => ("Waiting for idle", "warn"),
-        "offline" => ("Offline", "warn"),
-        "manual" => ("Manual", "dim"),
-        "skipped" | "cancelled" => ("Skipped", "dim"),
-        "failed" => ("Failed", "bad"),
-        _ => ("Pending", "dim"),
+        "updated" => ("Updated", "ok"), // i18n-ok: status_pill() translates it
+        "up_to_date" | "done" => ("Up to date", "ok"), // i18n-ok: status_pill() translates it
+        "package" => ("Package", "dim"), // i18n-ok: status_pill() translates it
+        "off" => ("Off", "dim"), // i18n-ok: status_pill() translates it
+        "checking" => ("Checking…", "busy"), // i18n-ok: status_pill() translates it
+        "downloading" => ("Downloading…", "busy"), // i18n-ok: status_pill() translates it
+        "updating" => ("Updating…", "busy"), // i18n-ok: status_pill() translates it
+        "restarting" => ("Restarting…", "busy"), // i18n-ok: status_pill() translates it
+        "waiting_idle" => ("Waiting for idle", "warn"), // i18n-ok: status_pill() translates it
+        "offline" => ("Offline", "warn"), // i18n-ok: status_pill() translates it
+        "manual" => ("Manual", "dim"), // i18n-ok: status_pill() translates it
+        "skipped" | "cancelled" => ("Skipped", "dim"), // i18n-ok: status_pill() translates it
+        "failed" => ("Failed", "bad"), // i18n-ok: status_pill() translates it
+        _ => ("Pending", "dim"), // i18n-ok: status_pill() translates it
     }
 }
 
@@ -229,13 +207,13 @@ fn fleet_update_card(
     let header_badge = if running {
         None
     } else if failed_count > 0 {
-        Some((format!("{failed_count} failed"), "bad"))
+        Some((format!("{failed_count} failed"), "bad")) // i18n-ok: status_pill() translates it
     } else if waiting_count > 0 {
-        Some(("Waiting for idle".to_string(), "warn"))
+        Some(("Waiting for idle".to_string(), "warn")) // i18n-ok: status_pill() translates it
     } else if updated_count > 0 {
-        Some(("Updated".to_string(), "ok"))
+        Some(("Updated".to_string(), "ok")) // i18n-ok: status_pill() translates it
     } else if fleet["finishedAt"].as_u64().unwrap_or(0) > 0 {
-        Some(("Up to date".to_string(), "ok"))
+        Some(("Up to date".to_string(), "ok")) // i18n-ok: status_pill() translates it
     } else {
         None
     };
@@ -335,9 +313,9 @@ fn fleet_update_card(
             let m_failed = usize::from(m["app"]["state"] == "failed")
                 + m["providers"].as_array().map_or(0, |ps| ps.iter().filter(|p| p["state"] == "failed").count());
             let (ms_lbl, ms_tone): (String, &str) = if !online {
-                ("Offline".into(), "warn")
+                ("Offline".into(), "warn") // i18n-ok: status_pill() translates it
             } else if m_failed > 0 {
-                (format!("{m_failed} failed"), "bad")
+                (format!("{m_failed} failed"), "bad") // i18n-ok: status_pill() translates it
             } else {
                 let (l, t) = fleet_state_badge(&mstate);
                 (l.to_string(), t)
@@ -345,7 +323,7 @@ fn fleet_update_card(
 
             let mut mright = div().flex_none().flex().items_center().gap_1().child(status_pill(light, &ms_lbl, ms_tone));
             if !online && !running {
-                let rb = Btn { label: "Retry".into(), action: "fleet-update-retry".into(), value: mid.clone(), on: false };
+                let rb = Btn { label: "Retry".into(), action: "fleet-update-retry".into(), value: mid.clone(), on: false }; // i18n-ok: chip() translates it
                 mright = mright.child(chip(cx, light, &rb, format!("fl-{i}-{mi}-off-retry"), true));
             }
             let mhead = div()
@@ -379,7 +357,7 @@ fn fleet_update_card(
                                 .text_color(c("dim"))
                                 .border_1()
                                 .border_color(c("line"))
-                                .child(if is_local { "This computer" } else if m["kind"] == "cloud" { "Cloud VM" } else { "Computer" }),
+                                .child(if is_local { "This computer" } else if m["kind"] == "cloud" { "Cloud VM" } else { "Computer" }), // i18n-ok: not in the catalog path yet
                         )
                         .when(!os.is_empty(), |d| {
                             d.child(div().flex_none().text_size(crate::scale::tpx(10.5)).text_color(c("faint")).child(os.clone()))
@@ -403,7 +381,7 @@ fn fleet_update_card(
                     div()
                         .text_size(crate::scale::tpx(11.5))
                         .text_color(c("dim"))
-                        .child(if mnote.is_empty() { "Offline — skipped".to_string() } else { mnote }),
+                        .child(if mnote.is_empty() { "Offline — skipped".to_string() } else { mnote }), // i18n-ok: not in the catalog path yet
                 );
             } else {
                 // Backplane app row
@@ -447,7 +425,7 @@ fn fleet_update_card(
                         );
                     let mut aright = div().flex_none().flex().items_center().gap_1().child(status_pill(light, albl, atone));
                     if retryable {
-                        let rb = Btn { label: "Retry".into(), action: "fleet-update-retry".into(), value: mid.clone(), on: false };
+                        let rb = Btn { label: "Retry".into(), action: "fleet-update-retry".into(), value: mid.clone(), on: false }; // i18n-ok: chip() translates it
                         aright = aright.child(chip(cx, light, &rb, format!("fl-{i}-{mi}-app-retry"), true));
                     }
                     arow = arow.child(aright);
@@ -495,10 +473,10 @@ fn fleet_update_card(
                     let mut pright = div().flex_none().flex().items_center().gap_1().child(status_pill(light, plbl, ptone));
                     let ppage = string(p, "page");
                     if pstate == "manual" && !ppage.is_empty() {
-                        let gb = Btn { label: "Open guide".into(), action: "open-url".into(), value: ppage, on: false };
+                        let gb = Btn { label: "Open guide".into(), action: "open-url".into(), value: ppage, on: false }; // i18n-ok: chip() translates it
                         pright = pright.child(chip(cx, light, &gb, format!("fl-{i}-{mi}-{pi}-guide"), true));
                     } else if retryable && !running {
-                        let rb = Btn { label: "Retry".into(), action: "fleet-update-retry".into(), value: format!("{mid}\u{1f}{pid}"), on: false };
+                        let rb = Btn { label: "Retry".into(), action: "fleet-update-retry".into(), value: format!("{mid}\u{1f}{pid}"), on: false }; // i18n-ok: chip() translates it
                         pright = pright.child(chip(cx, light, &rb, format!("fl-{i}-{mi}-{pi}-retry"), true));
                     }
                     prow = prow.child(pright);

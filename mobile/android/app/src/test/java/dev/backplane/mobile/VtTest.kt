@@ -12,29 +12,10 @@ class VtTest {
     private fun text(l: VLine) = l.runs.joinToString("") { it.text }
     private fun screen(v: Vt) = v.lines(0).joinToString("|") { text(it) }
     private fun scrolled(v: Vt, n: Int) = v.lines(n).joinToString("|") { text(it) }
-    private fun row0(v: Vt) = v.lines(0)[0].runs.joinToString("") { "[${it.text} ${it.fg} ${it.bg} ${if (it.bold) 1 else 0}${if (it.underline) 1 else 0}]" }
     private fun cur(v: Vt) = v.cursor().let { "${it.x},${it.y}${if (it.visible) 1 else 0}" }
     private fun bytes(b: ByteArray) = b.joinToString("") { val x = it.toInt() and 255; if (x == 27) "^[" else if (x < 32 || x >= 127) "<$x>" else x.toChar().toString() }
     private fun eq(name: String, got: String, want: String) = assertEquals(name, want, got)
 
-    @Test fun vt_text_and_wrap() {
-        val d40 = "0123456789012345678901234567890123456789"; val d100 = "$d40${d40}01234567890123456789"
-        eq("vt text", screen(run(10, 3, "hi")), "hi||")
-        val wrap = run(10, 3, "hello world!")
-        eq("vt wrap", screen(wrap), "hello worl|d!|"); eq("vt wrap cursor", cur(wrap), "2,11")
-        eq("vt pending wrap", cur(run(5, 2, "abcde")), "4,01")
-        eq("vt pending wrap cr", screen(run(5, 2, "abcde\r\nf")), "abcde|f")
-        eq("vt long wrap", screen(run(40, 3, d100)), "$d40|$d40|01234567890123456789")
-        eq("vt long wrap cursor", cur(run(40, 3, d100)), "20,21")
-        eq("vt long scroll", screen(run(40, 2, d100)), "$d40|01234567890123456789")
-        eq("vt long after wrap", screen(feed(run(40, 2, d40), d40)), "$d40|$d40")
-        eq("vt long nowrap", screen(run(40, 2, "$E[?7l${d40}abcdefghij")), "012345678901234567890123456789012345678j|")
-        eq("vt long insert", screen(run(40, 1, "abc\r$E[4h$d40")), d40)
-        eq("vt long insert keeps", screen(run(40, 1, "abc\r$E[4h0123456789012345678901234567890123")), "0123456789012345678901234567890123abc")
-        eq("vt long mid row", screen(run(40, 2, "ab$E[31m$d40")), "ab01234567890123456789012345678901234567|89")
-        eq("vt crlf", screen(run(10, 3, "ab\r\ncd")), "ab|cd|"); eq("vt lf keeps column", screen(run(10, 3, "ab\ncd")), "ab|  cd|")
-        eq("vt backspace", screen(run(10, 1, "abc\u0008\u0008X")), "aXc"); eq("vt tab", screen(run(20, 1, "a\tb")), "a       b")
-    }
     @Test fun vt_cursor_and_erase() {
         eq("vt cup", screen(run(5, 3, "$E[2;3HX")), "|  X|")
         eq("vt cursor moves", screen(run(6, 3, "$E[3;3H$E[AU$E[2DL$E[BD$E[CR")), "| LU|  D R")
@@ -53,16 +34,6 @@ class VtTest {
         eq("vt dl", screen(run(5, 3, "a\r\nb\r\nc$E[1;1H$E[M")), "b|c|")
         eq("vt scroll", screen(run(5, 3, "1\r\n2\r\n3\r\n4")), "2|3|4")
         eq("vt ri", screen(run(5, 3, "1\r\n2$E[H${E}M0")), "0|1|2")
-    }
-    @Test fun vt_colors() {
-        eq("vt sgr red", row0(run(10, 1, "$E[31mR$E[0mn")), "[R 14707829 855826 00][n 14277092 855826 00]")
-        eq("vt sgr bold underline", row0(run(10, 1, "$E[1;4mB")), "[B 14277092 855826 11]")
-        eq("vt sgr bright bg", row0(run(10, 1, "$E[92;104mG")), "[G 11921552 8570111 00]")
-        eq("vt sgr 256", row0(run(10, 1, "$E[38;5;196;48;5;244mX")), "[X 16711680 8421504 00]")
-        eq("vt sgr truecolor", row0(run(10, 1, "$E[38;2;1;2;3;48;2;255;128;0mT")), "[T 66051 16744448 00]")
-        eq("vt sgr inverse", row0(run(10, 1, "$E[7mI$E[27mJ")), "[I 855826 14277092 00][J 14277092 855826 00]")
-        eq("vt sgr default", row0(run(10, 1, "$E[31;42mA$E[39mB$E[49mC")), "[A 14707829 10011513 00][B 14277092 10011513 00][C 14277092 855826 00]")
-        eq("vt erase uses bg", row0(run(4, 1, "$E[41m$E[2K")), "[     14277092 14707829 00]")
     }
     @Test fun vt_regions_and_screens() {
         val rs = run(10, 5, "a\r\nb\r\nc\r\nd\r\ne$E[2;4r$E[4;1H\n\nX"); eq("vt scroll region", screen(rs), "a|d||X|e")

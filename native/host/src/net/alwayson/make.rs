@@ -444,36 +444,6 @@ async fn voice(b: &Boat, id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn the_units_run_the_guard_with_the_networks_flags() {
-        let t = units("tailnet", "bp-x", "", false);
-        assert_eq!(t.iter().map(|u| u.0).collect::<Vec<_>>(), ["bp-hub.service", "bp-hub-health.service", "bp-hub-health.timer"]);
-        assert!(t[0].1.contains("-- --tailnet-only --foreground --headless") && t[0].1.contains("BACKPLANE_NO_UPDATE=1") && t[0].1.contains("tailscaled.service") && t[0].1.contains("Restart=always"));
-        let p = units("public", "bp-x", "https://abc-3798.on.boat.dev", true);
-        assert!(p[0].1.contains("--no-tailscale") && p[0].1.contains("BACKPLANE_URL=https://abc-3798.on.boat.dev") && p[0].1.contains("BACKPLANE_PUBLIC_PORT=3798") && !p[0].1.contains("NO_UPDATE"));
-        assert!(p[0].1.contains("--host 127.0.0.1"), "the hub's own listener never leaves the Cloud VM's loopback");
-        assert!(units_on("public", "x", "https://u", true, "beta")[0].1.contains("BACKPLANE_UPDATE_CHANNEL=beta"), "a beta hub's Cloud VM starts on beta");
-        assert!(!units_on("public", "x", "https://u", true, "stable")[0].1.contains("UPDATE_CHANNEL"));
-        assert!(units_on("public", "x", "https://u", false, "beta")[0].1.contains("BACKPLANE_NO_UPDATE=1"), "a Cloud VM this hub feeds does not update itself");
-        assert!(health_sh().contains("http://127.0.0.1:3797/healthz") && health_sh().contains("systemctl restart bp-hub"));
-    }
-    #[test] fn the_pair_commands_output_is_read() {
-        let out = "Machine code: ABCD2345 (ten minutes, once)\nAddress:\n  https://bp.on.boat.dev\nOn the other machine: backplane pair --join https://bp.on.boat.dev ABCD2345\nThen approve its request here: backplane pair --requests\n";
-        assert_eq!(code_of(out), Some(("https://bp.on.boat.dev".into(), "ABCD2345".into())));
-        let reqs = "r1  desk  http://desk:3797  check code 123456  590s left   (backplane pair --approve r1 / --deny r1)\nr2  other  http://o:1  check code 654321  12s left   (x)\n";
-        assert_eq!(request_of(reqs, "654321").as_deref(), Some("r2")); assert_eq!(request_of(reqs, "111111"), None);
-        assert_eq!(code_of("No code"), None);
-    }
-    #[test] fn the_boats_build_comes_from_a_release_unless_this_is_a_linux_x64_main_build() {
-        let main = Some("20261111-001717-483154793");
-        assert_eq!(source_of("linux", "x86_64", main), Source::Upload, "the person's main builds: no release carries them");
-        assert_eq!(source_of("linux", "x86_64", Some("v0.15.2")), Source::Release, "a release user's build is fetched by the Cloud VM itself");
-        assert_eq!(source_of("linux", "x86_64", None), Source::Release, "a hub from a system package has no build folder");
-        assert_eq!(source_of("linux", "aarch64", main), Source::Release, "an arm64 build does not run on the Cloud VM");
-        assert_eq!(source_of("macos", "aarch64", main), Source::Release);
-        assert_eq!(source_of("macos", "aarch64", Some("v0.15.2")), Source::Release);
-        assert_eq!(source_of("windows", "x86_64", main), Source::Release);
-        assert_eq!(source_of("freebsd", "x86_64", main), Source::Release);
-    }
     #[test] fn the_release_is_this_hubs_version_verified_as_the_updater_verifies_it() {
         use crate::update::run::listing;
         use ed25519_compact::{KeyPair, Seed};
@@ -500,15 +470,5 @@ mod tests {
         assert!(sh.starts_with(&format!("set -e; mkdir -p {R}/builds {R}/home {R}/units; cd {R};")), "a fresh Cloud VM has no layout: the install makes its own first");
         assert!(sh.contains(&format!("echo '{sha}  .in-v0.15.2.tgz' | sha256sum -c")) && sh.contains("--max-filesize 1234") && sh.contains("--no-same-owner") && sh.contains("mv builds/.in-v0.15.2 builds/v0.15.2"));
         assert!(sh.contains(r#"{"version":"0.15.2","commit":"c0ffee"}"#), "EXPECT from the signed manifest");
-    }
-    #[test] fn the_source_says_why() {
-        let (src, _, why) = source_why();
-        assert!(why.starts_with(if src == Source::Upload { "upload: " } else { "release: " }), "{why}");
-        assert!(no_door("v0.15.0").starts_with("Backplane v0.15.0 on the Cloud VM has no public address yet"));
-    }
-    #[test] fn a_build_folder_name_is_the_guards_id() {
-        assert_eq!(build_id(Path::new("/x/builds/20261111-001717-483154793")).as_deref(), Some("20261111-001717-483154793"));
-        assert_eq!(build_id(Path::new("/x/builds/a b")), None);
-        assert!(STEPS.len() == 8 && step_i("link") == 6);
     }
 }

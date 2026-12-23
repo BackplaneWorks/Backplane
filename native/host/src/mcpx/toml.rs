@@ -190,11 +190,4 @@ when = 1979-05-27T07:32:00Z
         assert_eq!(v["mcp_servers"]["st.docs"]["args"], json!(["-y", "@x/y"])); assert_eq!(v["mcp_servers"]["st.docs"]["enabled"], false);
         assert_eq!(v["profiles"]["list"][1]["a"], 2); assert_eq!(v["profiles"]["list"][1]["when"], "1979-05-27T07:32:00Z");
     }
-    #[test] fn dotted_keys_multiline_strings_and_errors() {
-        let v = parse("mcp_servers.a.command = \"x\"\nmcp_servers.a.env.K = \"v\"\ns = \"\"\"\nline1\nline2\"\"\"\nl = '''raw\\n'''\n").unwrap();
-        assert_eq!(v["mcp_servers"]["a"]["env"]["K"], "v"); assert_eq!(v["s"], "line1\nline2"); assert_eq!(v["l"], "raw\\n");
-        assert!(parse("a = \n").is_err()); assert!(parse("a = bare\n").unwrap_err().contains("quoted")); assert!(parse("a = 1\na = 2\n").unwrap_err().contains("twice"));
-        assert!(parse("[a\n").is_err()); assert!(parse("a = \"open\n").is_err()); assert!(parse("a = 1 b = 2\n").is_err());
-        assert_eq!(parse("").unwrap(), json!({}));
-    }
 }

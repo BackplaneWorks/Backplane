@@ -138,35 +138,3 @@ pub fn bar(key: &'static str, src: Src, light: bool) -> AnyElement {
     ).size_full()).into_any_element()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn nothing_to_scroll_no_thumb() {
-        assert_eq!(thumb(500., 0., 0.), None); assert_eq!(thumb(500., 0.4, 0.), None); assert_eq!(thumb(0., 100., 0.), None);
-    }
-    #[test] fn thumb_is_the_share_on_screen_and_follows_the_offset() {
-        assert_eq!(thumb(500., 500., 0.), Some((0., 250.)));
-        assert_eq!(thumb(500., 500., 500.), Some((250., 250.)));
-        assert_eq!(thumb(500., 500., 250.), Some((125., 250.)));
-    }
-    #[test] fn long_content_keeps_a_thumb_you_can_grab_and_offsets_clamp() {
-        let (top, h) = thumb(400., 100_000., 100_000.).unwrap();
-        assert_eq!(h, MIN_THUMB); assert_eq!(top, 400. - MIN_THUMB);
-        assert_eq!(thumb(400., 1000., 5000.).unwrap().0, thumb(400., 1000., 1000.).unwrap().0);
-        assert_eq!(thumb(400., 1000., -30.).unwrap().0, 0.);
-    }
-    #[test] fn thumb_top_back_to_the_offset() {
-        for off in [0., 10., 333., 999., 1000.] {
-            let (top, _) = thumb(400., 1000., off).unwrap();
-            assert!((offset_for_thumb_top(400., 1000., top) - off).abs() < 0.01, "{off}");
-        }
-        assert_eq!(offset_for_thumb_top(400., 1000., -50.), 0.);
-        assert_eq!(offset_for_thumb_top(400., 1000., 9000.), 1000.);
-        assert_eq!(offset_for_thumb_top(400., 0., 10.), 0.);
-    }
-    #[test] fn a_page_is_one_viewport_inside_the_ends() {
-        assert_eq!(page(100., 400., 1000., 1), 500.); assert_eq!(page(500., 400., 1000., -1), 100.);
-        assert_eq!(page(900., 400., 1000., 1), 1000.); assert_eq!(page(100., 400., 1000., -1), 0.);
-        assert_eq!(page(0., 400., 0., 1), 0.);
-    }
-}

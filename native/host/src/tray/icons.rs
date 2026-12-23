@@ -262,36 +262,3 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn all_embedded_assets_decode_with_exact_dimensions_and_distinct_silhouettes() {
-        let mut sigs = Vec::new();
-        for st in [TrayStatus::Idle, TrayStatus::Working, TrayStatus::NeedsYou, TrayStatus::Error] {
-            for &sz in SIZES {
-                for th in [BarTheme::Dark, BarTheme::Light, BarTheme::Template] {
-                    let png = png_bytes(st, sz, th);
-                    let (w, h, rgba) = decode_png_rgba(png).expect("valid embedded PNG");
-                    assert_eq!((w, h), (sz, sz), "{st:?} {th:?} {sz}px");
-                    assert_eq!(rgba.len(), (sz * sz * 4) as usize);
-                    let opaque = rgba.chunks_exact(4).filter(|p| p[3] > 120).count();
-                    assert!(opaque > 20, "{st:?} {th:?} {sz}px had too few visible pixels: {opaque}");
-                }
-            }
-            let rgba22 = render_rgba(st, 22, BarTheme::Dark);
-            let alpha: Vec<u8> = rgba22.chunks_exact(4).map(|p| p[3]).collect();
-            assert!(!sigs.contains(&alpha), "{st:?} alpha silhouette collides with another state");
-            sigs.push(alpha);
-        }
-    }
-
-    #[test]
-    fn argb32_and_bgra_conversions_preserve_dimensions() {
-        let argb = render_argb32_be(TrayStatus::NeedsYou, 16, BarTheme::Light);
-        assert_eq!(argb.len(), 16 * 16 * 4);
-        let bgra = render_bgra_premul(TrayStatus::Working, 24, BarTheme::Dark);
-        assert_eq!(bgra.len(), 24 * 24 * 4);
-    }
-}

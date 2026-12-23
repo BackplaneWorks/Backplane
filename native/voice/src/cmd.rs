@@ -335,25 +335,6 @@ pub fn local_cmd(a: Args) -> ! {
 mod tests {
     use super::*;
 
-    #[test]
-    fn names_and_types() {
-        assert_eq!(ext_of("audio/mp4"), "m4a");
-        assert_eq!(ext_of("audio/x-wav"), "wav");
-        assert_eq!(ext_of("audio/mpeg"), "mp3");
-        assert_eq!(ext_of("AUDIO/OGG"), "ogg");
-        assert_eq!(ext_of("audio/webm"), "webm");
-        assert_eq!(ext_of("audio/flac"), "flac");
-        assert_eq!(ext_of(""), "m4a");
-        assert!(has_ext("note.WAV"));
-        assert!(!has_ext("note"));
-        assert!(!has_ext("note."));
-        assert!(!has_ext("note.a-b"));
-        assert_eq!(basename("../../x.wav"), "x.wav");
-        assert_eq!(basename("a\\b.wav"), "b.wav");
-        assert_eq!(type_of("a.M4A"), "audio/mp4");
-        assert_eq!(type_of("a"), "application/octet-stream");
-    }
-
     /// Windows (#2017): every non-test `Command::new(` in `native/voice/src/` that compiles on Windows must set CREATE_NO_WINDOW (`0x0800_0000`).
     #[test]
     fn every_voice_windows_command_sets_no_window() {

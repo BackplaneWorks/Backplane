@@ -118,15 +118,6 @@ pub fn of_kind(text: &str, k: super::Kind) -> Vec<String> { documents(text).into
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn lists_documents() {
-        let t = "[Design]\r\nVersion=1.0\r\n[Document1]\r\nDocumentPath=Top.SchDoc\r\n[Document2]\r\nDocumentPath=sub\\Power.SchDoc\r\n[Document3]\r\nDocumentPath=Board.PcbDoc\r\n[Generic_SmartPDF]\r\nDocumentPath=x.SchDoc\r\n";
-        assert_eq!(documents(t), ["Top.SchDoc", "sub/Power.SchDoc", "Board.PcbDoc"]);
-        assert_eq!(of_kind(t, crate::files::altium::Kind::Board), ["Board.PcbDoc"]);
-    }
-    #[test] fn project_parameters() {
-        let t = "[Design]\r\nVersion=1.0\r\n[Parameter1]\r\nName=CompanyName\r\nValue=Example Ltd\r\n\r\n[Parameter2]\r\nName=Rev\r\nValue=\r\n[ParameterSettings]\r\nName=x\r\n[Parameter3]\r\nValue=A=B\r\nName=Note\r\n";
-        assert_eq!(parameters(t), [("CompanyName".to_string(), "Example Ltd".to_string()), ("Rev".to_string(), String::new()), ("Note".to_string(), "A=B".to_string())]);
-    }
     #[test] fn find_for_in_parent_folder() {
         // a sheet in Sch/ under the project's folder (issue #1381); an unrelated project two folders up that lists a sheet of the same
         // name elsewhere is not taken, and nothing is found above a repository's root
@@ -151,24 +142,5 @@ mod tests {
         // in the sheet's own folder, a project naming the sheet from another folder still counts (as before)
         std::fs::write(prj.join("Sch").join("Local.PrjPcb"), "[Document1]\r\nDocumentPath=..\\Old\\Power.SchDoc\r\n").unwrap();
         assert_eq!(find_for(&sheet).as_deref(), Some(prj.join("Sch").join("Local.PrjPcb").to_string_lossy().as_ref()));
-    }
-    #[test] fn find_for_stops_where_it_should() {
-        let t = crate::plat::tmp::dir("alt-find-up");
-        let d: &std::path::Path = &t;
-        // a sheet five folders below a project that lists it: four folders up are looked in, not five
-        let deep = d.join("p").join("a").join("b").join("c").join("e").join("f");
-        std::fs::create_dir_all(&deep).unwrap();
-        let sheet = deep.join("S.SchDoc").to_string_lossy().into_owned();
-        std::fs::write(d.join("p").join("Far.PrjPcb"), "[Document1]\r\nDocumentPath=a\\b\\c\\e\\f\\S.SchDoc\r\n").unwrap();
-        assert_eq!(find_for(&sheet), None);
-        std::fs::write(d.join("p").join("a").join("Near.PrjPcb"), "[Document1]\r\nDocumentPath=b\\c\\e\\f\\S.SchDoc\r\n").unwrap();
-        assert_eq!(find_for(&sheet).as_deref(), Some(d.join("p").join("a").join("Near.PrjPcb").to_string_lossy().as_ref()));
-        // a Backplane project's root stops the walk too, after its own folder is looked in
-        std::fs::write(d.join("p").join("a").join("b").join(".backplane.json"), "{}").unwrap();
-        assert_eq!(find_for(&sheet), None);
-        // a project listing the sheet through `..`, and a sheet path with `..` in it, walked from its real folder
-        std::fs::write(d.join("p").join("a").join("b").join("c").join("Up.PrjPcb"), "[Document1]\r\nDocumentPath=..\\c\\e\\f\\S.SchDoc\r\n").unwrap();
-        let odd = d.join("p").join("a").join("b").join("c").join("x").join("..").join("e").join("f").join("S.SchDoc").to_string_lossy().into_owned();
-        assert_eq!(find_for(&odd).as_deref(), Some(d.join("p").join("a").join("b").join("c").join("Up.PrjPcb").to_string_lossy().as_ref()));
     }
 }

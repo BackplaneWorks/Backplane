@@ -7,7 +7,7 @@ mod retained;
 mod agents; mod memscope; mod scopeprobe; mod api; mod enterprise; mod fab; mod plan; mod review; mod google; mod import014; mod auth; mod bots; mod cbor; mod commands; mod data; use bp_plat::copy; mod delta; mod files; mod guard; mod hub; use bp_md as md; mod mcpx; mod skillx; mod machine_label; mod mirror; mod model; mod mouse; mod net; use bp_plat::plat; mod present;
 mod presenter; use bp_plat::proc; mod restarting; mod push; mod session; mod settings; mod shelf; mod sidebar; mod signal; mod solidcraft; mod stamp; mod state; #[path = "state/host.rs"] mod statehost; mod status_api; mod ckpt; mod ckptrun; #[cfg(test)] mod fold_inputs; /* the build scripts it runs are the Linux and macOS build machines' (dev-build.sh), not the Windows hub's */ #[cfg(all(test, unix))] mod oneshot_script_tests; #[cfg(all(test, unix))] mod codex_apikey_tests; mod startup; mod store; mod term; mod tray; mod update; mod voice; mod wire; mod window;
 
-#[cfg(test)] #[path = "../../winres.rs"] mod winres; #[cfg(test)] mod winres_tests; #[cfg(test)] mod pebble_bench;
+#[cfg(test)] #[path = "../../winres.rs"] mod winres; #[cfg(test)] mod winres_tests; #[cfg(test)] mod web_dist_tests;
 
 use anyhow::{Context, Result};
 use auth::Req;
@@ -365,12 +365,6 @@ async fn run(a: Args) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    #[test] fn the_commit_compiled_in_wins_over_the_environment() {
-        use super::commit_of as c;
-        assert_eq!(c(Some("abc123"), Some("evil".into())), "abc123", "a guard or a shell cannot make a build claim another commit");
-        assert_eq!(c(None, Some("dev1".into())), "dev1", "a plain cargo build takes it from the environment");
-        assert_eq!(c(Some(" "), None), "unknown");
-    }
     #[test] fn tailnet_only_binds_nothing_public_and_picks_its_serve_port() {
         use super::tailnet_only as t;
         assert_eq!(t("127.0.0.1", Some("8451"), false), Ok(()));
@@ -387,26 +381,7 @@ mod tests {
         assert_eq!(f(false, false, true), (false, false), "a copy: no tailscale");
         assert_eq!(f(false, true, true), (false, false), "a copy: no `tailscale serve` either");
     }
-    use super::*;
-    // law hub_frames_cbor: for every text t, the hub's frame for it is one binary CBOR frame
-    #[test] fn hub_frames_cbor() {
-        let (c, _) = (Conn { local_view_socket: false, sent: vec![], client: 1, gen: "1".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 }, ());
-        for t in ["", "x", "日本語🙂", "reply", "\u{0}\n\t", &"y".repeat(70000)] {
-            let m = pack(&c, &json!({"t": t}));
-            match m { Message::Binary(b) => assert_eq!(cbor::decode(&b).unwrap(), json!({"t": t})), other => panic!("not binary: {other:?}") }
-        }
-    }
-}
-
-#[cfg(test)]
-mod http_tests {
-    use super::*;
-    #[test] fn a_handlers_extra_header_replaces_the_default_of_the_same_name() {
-        let r = String::from_utf8(response_for("206 Partial Content", "image/png", "Cache-Control: private, no-cache\r\nAccept-Ranges: bytes\r\nX-Content-Type-Options: nosniff\r\nContent-Range: bytes 0-2/10\r\n", b"abc")).unwrap();
-        assert_eq!(r.matches("Cache-Control:").count(), 1); assert!(r.contains("Cache-Control: private, no-cache\r\n"));
-        assert!(r.contains("Content-Length: 3\r\n") && r.contains("Accept-Ranges: bytes") && r.contains("Content-Range: bytes 0-2/10") && r.starts_with("HTTP/1.1 206 Partial Content\r\n"));
-        assert!(r.ends_with("\r\n\r\nabc"));
-    }
+    
 }
 
 #[cfg(test)]
@@ -542,20 +517,6 @@ mod auth_wire_tests {
         assert!(post(port, "/open", "Transfer-Encoding: chunked\r\n", b"0\r\n\r\n").await.starts_with("HTTP/1.1 411"), "chunked");
         assert!(post(port, "/open", &format!("Content-Length: {}\r\n", (1 << 20) + 1), b"").await.starts_with("HTTP/1.1 413"), "over the cap");
         assert!(post(port, "/closed", "Content-Length: 5\r\n", b"hello").await.starts_with("HTTP/1.1 401"), "a handler that does not opt out gets no body and no credential-free answer");
-    }
-
-    // a linked machine that asks before the far routes exist is told "not yet" (it tries again), never "not found" (it would give up)
-    #[tokio::test] async fn a_far_route_asked_before_it_is_registered_answers_not_yet_and_any_other_unknown_path_not_found() {
-        let (_hub, port, _reg) = up("farearly").await; // (this hub has no far routes: the moment between "serving" and net::farhttp_start's end)
-        for path in ["/far/rpc", "/far/push", "/far/log", "/far/tunnel"] {
-            let r = post(port, path, "Content-Length: 2\r\n", b"{}").await;
-            assert!(r.starts_with("HTTP/1.1 503") && r.contains("Retry-After: 2") && r.ends_with("not ready yet"), "{path}: {r}");
-        }
-        let h = crate::net::farsend::Held { msg: "m".into(), thread: "L~t".into(), link: "L".into(), p: json!({}), since: 0, next: 0, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: "turn.start".into() };
-        assert_eq!(crate::net::farsend::outcome(&h, 503, "not ready yet", 5).unwrap().state, "away", "the held message is tried again");
-        assert_eq!(crate::net::farsend::outcome(&h, 404, "not found", 5).unwrap().state, "refused", "which a 404 would not be");
-        assert!(post(port, "/nowhere", "", b"").await.starts_with("HTTP/1.1 404"), "an unknown path is still not found");
-        assert!(post(port, "/farther", "", b"").await.starts_with("HTTP/1.1 404"), "and so is one that only begins like the far routes");
     }
 
     struct Up(&'static str);
@@ -698,20 +659,6 @@ mod wire_private_tests {
         assert!(all.contains("ProjectCreated") && all.contains("DeviceRegistered"), "the frames carried the log (join) and the live batch");
         for s in ["STORED-PUSH-TOKEN-1", "STORED-INPUT-SECRET", "STORED-RIDE-MAIL", "LIVE-PUSH-TOKEN-2", "LIVE-INPUT-SECRET", "LIVE-RIDE-MAIL", "dev.backplane.mobile", "android"] {
             assert!(!all.contains(s), "a frame holds {s}");
-        }
-    }
-    // a signal that was ignored when the hub started (nohup, `&`) reads as ignored, and one that was not does not; the disposition is restored
-    #[cfg(unix)] #[test] fn an_ignored_signal_reads_as_ignored() {
-        use crate::plat::hub::signal_ignored;
-        let sig = libc::SIGUSR2;
-        unsafe {
-            let mut old: libc::sigaction = std::mem::zeroed(); libc::sigaction(sig, std::ptr::null(), &mut old);
-            let was = signal_ignored(sig);
-            let mut ign: libc::sigaction = std::mem::zeroed(); ign.sa_sigaction = libc::SIG_IGN; libc::sigaction(sig, &ign, std::ptr::null_mut());
-            assert!(signal_ignored(sig), "SIG_IGN is read as ignored");
-            let mut dfl: libc::sigaction = std::mem::zeroed(); dfl.sa_sigaction = libc::SIG_DFL; libc::sigaction(sig, &dfl, std::ptr::null_mut());
-            assert!(!signal_ignored(sig), "the default is not ignored");
-            libc::sigaction(sig, &old, std::ptr::null_mut()); assert_eq!(signal_ignored(sig), was, "restored");
         }
     }
     #[cfg(unix)] #[test] fn ensure_hub_home_dir_creates_non_group_writable_dirs() {

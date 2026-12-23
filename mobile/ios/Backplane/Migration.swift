@@ -29,7 +29,7 @@ struct DMigCard: Equatable {
     }
 }
 
-/// What the app holds of it: the newest card until the person answers it. Pure, so the rules have a test (Tests/MigrationTests.swift).
+/// What the app holds of it: the newest card until the person answers it. Pure.
 struct DMigration: Equatable {
     private(set) var card: DMigCard?
     /// a frame or a hello: the hub's newest word replaces what was shown (null on hello: nothing is coming across)

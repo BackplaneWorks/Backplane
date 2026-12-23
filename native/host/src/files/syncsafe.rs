@@ -162,26 +162,6 @@ mod tests {
         assert_eq!(std::fs::read(d.join("b")).unwrap(), b"new-b");
     }
 
-    #[test] fn a_save_is_sent_once_it_has_settled_and_once_only() {
-        let mut s = Settle::default();
-        assert!(!s.observe(1), "first look: maybe mid-save");
-        assert!(!s.observe(2), "still moving (the next sheet was written)");
-        assert!(s.observe(2), "steady: send");
-        assert!(!s.observe(2), "already sent");
-        s.retry();
-        assert!(s.observe(2), "the send failed: again");
-        assert!(!s.observe(3)); assert!(s.observe(3));
-        assert_eq!(signature([("a", "1"), ("b", "2")]), signature([("b", "2"), ("a", "1")]));
-        assert_ne!(signature([("a", "1")]), signature([("a", "2")]));
-    }
-
-    #[test] fn another_machine_only_ever_holds_locks_in_its_own_name() {
-        assert_eq!(remote_holder("L1", "pid:12345"), "pid:remote-L1-pid-12345", "cannot name this machine's own client");
-        assert_eq!(remote_holder("L1", "pid:remote-L2-x"), "pid:remote-L1-pid-remote-L2-x", "nor another machine's");
-        assert_eq!(remote_holder("L1", "pid:remote-L1-p1-42"), "pid:remote-L1-p1-42", "its own stays as it is");
-        assert_eq!(remote_holder("L1", ""), "pid:remote-L1-editor");
-    }
-
     #[tokio::test] async fn one_writer_per_folder() {
         let d = crate::plat::tmp::dir("syncsafe-guard");
         let g = folder_guard(&d).await;

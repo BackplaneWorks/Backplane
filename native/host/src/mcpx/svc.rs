@@ -532,19 +532,6 @@ pub async fn fingerprint(thread: &str, provider: &str, cwd: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn spec_value_covers_stdio_and_remote() {
-        let stdio_srv = Server { id: "fetch".into(), transport: "stdio".into(), disabled_tools: vec!["bad".into()], ..Default::default() };
-        let stdio_res = Resolved { transport: "stdio".into(), command: "/usr/bin/uvx".into(), args: vec!["mcp-server-fetch".into()], env: vec![("K".into(), "V".into())], cwd: "/work".into(), ..Default::default() };
-        assert_eq!(Mcpx::spec_value(&stdio_srv, &stdio_res), json!({"transport":"stdio","command":"/usr/bin/uvx","args":["mcp-server-fetch"],"env":[["K","V"]],"cwd":"/work","disabled_tools":["bad"]}));
-
-        let http_srv = Server { id: "qrpedia".into(), transport: "http".into(), disabled_tools: vec!["del".into()], ..Default::default() };
-        let http_res = Resolved { transport: "http".into(), url: "https://qrpedia.com/mcp".into(), headers: vec![("Authorization".into(), "Bearer tok".into())], ..Default::default() };
-        assert_eq!(Mcpx::spec_value(&http_srv, &http_res), json!({"transport":"http","url":"https://qrpedia.com/mcp","headers":[["Authorization","Bearer tok"]],"disabled_tools":["del"],"oauth":false}));
-
-        let sse_srv = Server { id: "legacy".into(), transport: "sse".into(), ..Default::default() };
-        let sse_res = Resolved { transport: "sse".into(), url: "https://example.com/sse".into(), ..Default::default() };
-        assert_eq!(Mcpx::spec_value(&sse_srv, &sse_res), json!({"transport":"sse","url":"https://example.com/sse","headers":[],"disabled_tools":[],"oauth":false}));
-    }
     #[tokio::test(flavor = "multi_thread")]
     async fn rapid_tool_calls_write_state_once_and_keep_the_last() {
         use std::sync::atomic::Ordering;

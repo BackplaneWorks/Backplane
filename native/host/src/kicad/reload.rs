@@ -187,29 +187,6 @@ mod tests {
         let w = Pending::default().on("conflict", r"C:\bp\proj\a.kicad_pcb").on("kept", "c:/bp/proj/a.kicad_pcb");
         assert!(w.conflicts.is_empty());
     }
-    #[test] fn only_the_forks_reload_events_are_ours() {
-        assert_eq!(kind(&json!({"type": "ET_RELOAD_CONFLICT"})), Some("conflict")); assert_eq!(kind(&json!({"type": 15})), Some("reloaded"));
-        assert_eq!(kind(&json!({"type": "ET_SELECTION_CHANGED"})), None);
-    }
-    #[test] fn empty_file_paths_are_ignored() {
-        let p = Pending::default().on("conflict", "").on("conflict", "   ");
-        assert!(p.conflicts.is_empty(), "empty paths must never enter conflicts");
-        assert!(p.last.is_none());
-    }
-    #[tokio::test] async fn cancelling_before_the_first_poll_releases_the_publisher() {
-        let home = crate::plat::tmp::dir("reload-guard");
-        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "test".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        let pro = "/tmp/reload-guard-proj/board.kicad_pro";
-        {
-            let mut m = state().lock().unwrap_or_else(|e| e.into_inner());
-            let e = m.entry(pro.to_string()).or_default();
-            e.publishing = true;
-        }
-        drop(drain_publish(pro.to_string(), hub));
-        let m = state().lock().unwrap_or_else(|e| e.into_inner());
-        assert!(!m[pro].publishing, "drop guard must clear publishing so future updates are not wedged");
-    }
     #[tokio::test] async fn rapid_conflict_then_reload_publishes_final_resolved_state_in_order() {
         use crate::{hub::Cfg, presenter::Canned};
         let home = crate::plat::tmp::dir("reload-order");

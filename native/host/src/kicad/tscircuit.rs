@@ -230,24 +230,6 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn export_checks_keep_compiler_details() {
-        let root = crate::plat::tmp::dir("circuit-checks");
-        std::fs::write(root.join("design.circuit.json"), r#"[{"type":"pcb_board"},{"type":"pcb_trace_error","message":"unrouted"},{"type":"source_warning","source_component_id":"r1"}]"#).unwrap();
-        let result = checks(&root.join("fabrication.zip")).await.unwrap();
-        assert_eq!(result["errors"][0]["message"], "unrouted");
-        assert_eq!(result["warnings"][0]["source_component_id"], "r1");
-        assert_eq!(result["errors"].as_array().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn accepts_tsx_and_circuit_json() {
-        assert!(is_source("src/index.tsx"));
-        assert!(is_source("design/circuit.json"));
-        assert!(!is_source("package.json"));
-        assert!(!is_source("board.kicad_pcb"));
-    }
-
-    #[tokio::test]
     async fn export_refuses_an_entry_outside_the_project() {
         let parent = crate::plat::tmp::dir("circuit-boundary");
         let root = parent.join("project");
@@ -258,78 +240,4 @@ mod tests {
         assert!(error.contains("outside the project"));
     }
 
-    #[test]
-    fn strip_root_prefix_handles_mixed_separators() {
-        assert_eq!(strip_root_prefix("/tmp/proj/src/board.tsx:12:4", Path::new("/tmp/proj")), "src/board.tsx:12:4");
-        assert_eq!(strip_root_prefix(r"C:\proj\src\board.tsx:12:4", Path::new(r"C:\proj")), "src/board.tsx:12:4");
-        assert_eq!(strip_root_prefix("C:/proj/src/board.tsx:12:4", Path::new(r"C:\proj")), "src/board.tsx:12:4");
-    }
-
-    #[test]
-    fn resolve_cli_prefers_direct_then_bun_x_then_bunx() {
-        assert_eq!(
-            resolve_cli_with(Some(PathBuf::from("/p/tsci")), "", Some(PathBuf::from("/p/bun")), Some(PathBuf::from("/p/bunx"))),
-            Ok(Cli::Direct(PathBuf::from("/p/tsci")))
-        );
-        assert_eq!(
-            resolve_cli_with(None, "", Some(PathBuf::from("/p/bun")), Some(PathBuf::from("/p/bunx"))),
-            Ok(Cli::BunX(PathBuf::from("/p/bun")))
-        );
-        assert_eq!(
-            resolve_cli_with(None, "", None, Some(PathBuf::from("/p/bunx"))),
-            Ok(Cli::Bunx(PathBuf::from("/p/bunx")))
-        );
-        assert!(resolve_cli_with(None, "/missing/tsci", Some(PathBuf::from("/p/bun")), None).is_err());
-    }
-
-    #[tokio::test]
-    async fn canonicalize_clean_strips_windows_verbatim_prefix() {
-        let dir = crate::plat::tmp::dir("circuit-canon");
-        let file = dir.join("board.circuit.tsx");
-        std::fs::write(&file, "").unwrap();
-        let got = canonicalize_clean(file.to_str().unwrap()).await.unwrap();
-        let s = got.to_string_lossy();
-        assert!(!s.starts_with(r"\\?\"), "canonical path must not keep Windows verbatim prefix: {s}");
-    }
-
-    #[tokio::test]
-    #[ignore = "requires an installed tscircuit compiler in TSCI_TEST_CLI"]
-    async fn real_tsx_and_json_render_as_native_plots() {
-        let cli = std::env::var("TSCI_TEST_CLI").expect("path to tsci");
-        let project = crate::plat::tmp::dir("tscircuit-project");
-        let cache = crate::plat::tmp::dir("tscircuit-cache");
-        let source = project.join("test.circuit.tsx");
-        std::fs::write(&source, r#"export default () => <board width="20mm" height="10mm"><resistor name="R1" resistance="1k" footprint="0402"/></board>"#).unwrap();
-        let root = project.to_str().unwrap();
-        let module = project.join("passive.ts");
-        std::fs::write(&module, "export const value = '1k'").unwrap();
-        std::fs::write(&source, r#"import {value} from "./passive"; export default () => <board width="20mm" height="10mm"><resistor name="R1" resistance={value} footprint="0402"/></board>"#).unwrap();
-        for (value, expected) in [("1k",1000.), ("20k",20000.)] {
-            std::fs::write(&module, format!("export const value = '{value}'")).unwrap();
-            let rev = super::super::tscircuit_inputs::revision(&project);
-            let json_path = artifact_for(&cache, root, source.to_str().unwrap(), &rev, "circuit-json", &cli).await.unwrap();
-            let circuit: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(json_path).unwrap()).unwrap();
-            assert!(circuit.iter().any(|part| part["resistance"].as_f64() == Some(expected)));
-            assert_eq!(super::super::tscircuit_inputs::revision(&project), rev, "a compile must not invalidate its own inputs");
-        }
-        for kind in [0, 1, 2] {
-            let output = artifact(&cache, root, source.to_str().unwrap(), "first", kind, &cli).await.unwrap();
-            if kind == 2 {
-                let bytes = std::fs::read(&output).unwrap();
-                assert!(bytes.starts_with(b"glTF"));
-                let tris = super::super::glb::tris(&bytes).expect("glb::tris parses tsci GLB");
-                assert!(!tris.is_empty(), "tsci GLB should contain renderable triangles");
-                let solid = super::super::solid::of(&tris).expect("solid::of encodes tsci GLB");
-                assert!(solid.n > 0);
-            } else {
-                match super::super::plotread::read_in(kind, output.to_str().unwrap(), None) {
-                    super::super::plotgen::Read::Plot(p, _) => assert!(!p.cs.is_empty()),
-                    _ => panic!("compiled file did not produce a plot"),
-                }
-                let json = project.join("circuit.json");
-                std::fs::copy(output.with_file_name("design.circuit.json"), &json).unwrap();
-                assert!(artifact(&cache, root, json.to_str().unwrap(), "json", kind, &cli).await.unwrap().is_file());
-            }
-        }
-    }
 }

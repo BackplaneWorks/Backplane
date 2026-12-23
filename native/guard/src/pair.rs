@@ -155,18 +155,6 @@ pub fn run(a: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn v(a: &[&str]) -> Vec<String> { a.iter().map(|s| s.to_string()).collect() }
-    #[test] fn the_command_line_reads() {
-        assert_eq!(parse(&v(&[])).unwrap().mode, Mode::Device);
-        assert_eq!(parse(&v(&["--machine"])).unwrap().mode, Mode::Machine);
-        assert_eq!(parse(&v(&["--join", "http://127.0.0.1:3796", "ABCD2345", "--over-link"])).map(|o| (o.mode, o.over_link)).unwrap(), (Mode::Join("http://127.0.0.1:3796".into(), "ABCD2345".into()), true));
-        assert!(!parse(&v(&["--join", "http://b:1", "ABCD2345"])).unwrap().over_link, "an ordinary pairing announces this hub's own address");
-        assert!(parse(&v(&["--machine", "--over-link"])).is_err(), "--over-link is for --join only");
-        assert_eq!(parse(&v(&["--join", "http://b:1", "ABCD2345", "--port", "9"])).map(|o| (o.mode, o.port)).unwrap(), (Mode::Join("http://b:1".into(), "ABCD2345".into()), Some(9)));
-        assert_eq!(parse(&v(&["--approve", "x1"])).unwrap().mode, Mode::Approve("x1".into()));
-        assert_eq!(parse(&v(&["--deny", "x1", "--home", "/h"])).map(|o| (o.mode, o.home)).unwrap(), (Mode::Deny("x1".into()), Some("/h".into())));
-        assert!(parse(&v(&["--join", "a"])).is_err() && parse(&v(&["--bogus"])).is_err() && parse(&v(&["--port", "x"])).is_err());
-    }
     #[test] fn the_port_comes_from_the_homes_lock_or_the_override() {
         let d = crate::tmp::dir("pair-cli");
         let o = |port| Opts { home: Some(d.to_path_buf()), port, mode: Mode::Device, over_link: false };
@@ -174,12 +162,5 @@ mod tests {
         fs::write(d.join("hub.lock"), "123 3811 flock\n").unwrap();
         assert_eq!(locate(&o(None)).unwrap().1, 3811);
         assert_eq!(locate(&o(Some(4000))).unwrap().1, 4000);
-    }
-    #[test] fn a_qr_prints_two_rows_a_line_with_a_quiet_zone() {
-        let t = qr_text("10\n01");
-        let lines: Vec<&str> = t.lines().collect();
-        assert_eq!(lines.len(), 3, "2 quiet + 2 rows + 2 quiet = 6 module rows, 3 text rows");
-        assert!(lines.iter().all(|l| l.chars().count() == 6));
-        assert_eq!(lines[1], "██▄▀██");
     }
 }

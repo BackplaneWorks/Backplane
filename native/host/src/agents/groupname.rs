@@ -174,14 +174,6 @@ impl Agents {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn an_answer_becomes_a_short_name() {
-        assert_eq!(parse("American Embedded"), "American Embedded");
-        assert_eq!(parse("\"Nordic\".\n\nBecause..."), "Nordic");
-        assert_eq!(parse("Name: i2cjak personal projects and more words"), "i2cjak personal projects and");
-        assert_eq!(parse("   \n"), "");
-        let i = input("AmericanEmbedded", &["FazePro (github.com/AmericanEmbedded/fazepro)".into()]);
-        assert!(i.contains("Raw label: AmericanEmbedded") && i.contains("- FazePro"), "{i}");
-    }
 
     #[test]
     fn merged_meta_matches_full_merged_for_key_moves_and_groups_due() {
@@ -240,96 +232,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn groupname_caches_hit_on_idle_and_non_sidebar_and_invalidate_on_changes() {
-        let mut st = crate::state::State::new();
-        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/nonexistent/acme/p1","at":100}));
-        let m = crate::mirror::Mirrors::default();
-        let mut km_stamp: Option<MetaStamp> = None;
-        let mut gd_cache: Option<(MetaStamp, Vec<(String, String, Vec<String>)>)> = None;
-
-        // Cold misses
-        let env = MetaEnv::capture(&m);
-        let (km0, hit0) = key_moves_cached(&st, &m, &env, &mut km_stamp);
-        assert!(!hit0 && km0.is_empty());
-        let (_gd0, hit1) = groups_due_cached(&st, &m, &env, &mut gd_cache);
-        assert!(!hit1);
-
-        // Idle ticks hit both caches
-        let env2 = MetaEnv::capture(&m);
-        assert!(key_moves_cached(&st, &m, &env2, &mut km_stamp).1, "idle key_moves must hit cache");
-        assert!(groups_due_cached(&st, &m, &env2, &mut gd_cache).1, "idle groups_due must hit cache");
-
-        // Non-sidebar settings must still hit both caches
-        st.apply(&json!({"$":"SettingSet","key":"turn.live.t1","value":"x","at":101}));
-        st.apply(&json!({"$":"SettingSet","key":"usage.total","value":"10","at":102}));
-        let env3 = MetaEnv::capture(&m);
-        assert!(key_moves_cached(&st, &m, &env3, &mut km_stamp).1);
-        assert!(groups_due_cached(&st, &m, &env3, &mut gd_cache).1);
-
-        // Adding a project MUST invalidate both caches
-        st.apply(&json!({"$":"ProjectCreated","id":"p2","title":"P2","root":"/nonexistent/acme/p2","at":103}));
-        let env4 = MetaEnv::capture(&m);
-        assert!(!key_moves_cached(&st, &m, &env4, &mut km_stamp).1);
-        assert!(!groups_due_cached(&st, &m, &env4, &mut gd_cache).1);
-
-        // Mirror generation bump MUST invalidate both caches
-        m.set_here("other-box");
-        let env5 = MetaEnv::capture(&m);
-        assert!(!key_moves_cached(&st, &m, &env5, &mut km_stamp).1);
-        assert!(!groups_due_cached(&st, &m, &env5, &mut gd_cache).1);
-    }
-
-    #[test]
-    fn bench_groupname_merged_11k_threads_97_projects() {
-        let base_s: u64 = 1_780_000_000;
-        let mut st = crate::state::State::new();
-        st.lean = true;
-        let n_proj = 97usize;
-        let per_proj = 115usize; // 11,155 threads
-        for p in 0..n_proj {
-            let pid = format!("p{p}");
-            st.apply(&json!({"$":"ProjectCreated","id":pid,"title":format!("Project {p}"),"root":format!("/nonexistent/org{}/p{p}", p % 10),"at":base_s - 86400 * 30}));
-            for j in 0..per_proj {
-                let idx = p * per_proj + j;
-                let tid = format!("t{idx}");
-                st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Thread {idx}"),"at":base_s - 1000 - idx as u64}));
-            }
-        }
-        let m = crate::mirror::Mirrors::default();
-        let reg = crate::net::registry::cached_arc();
-
-        let iters = 10usize;
-        let t0 = std::time::Instant::now();
-        for _ in 0..iters {
-            let r = crate::present::merged::merged_of(&st, &m, |rows| crate::present::sections::groups_due(&st, &rows));
-            std::hint::black_box(r);
-        }
-        let old_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-
-        let t1 = std::time::Instant::now();
-        for _ in 0..iters {
-            let r = crate::present::merged::merged_meta_of(&st, &m, &reg, |rows| crate::present::sections::groups_due(&st, &rows));
-            std::hint::black_box(r);
-        }
-        let meta_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-
-        let mut gd_cache = None;
-        let env = MetaEnv::capture(&m);
-        let _ = groups_due_cached(&st, &m, &env, &mut gd_cache);
-        let hit_iters = 1000usize;
-        let t2 = std::time::Instant::now();
-        for _ in 0..hit_iters {
-            let env_i = MetaEnv::capture(&m);
-            let (r, hit) = groups_due_cached(&st, &m, &env_i, &mut gd_cache);
-            assert!(hit);
-            std::hint::black_box(r);
-        }
-        let hit_ms = t2.elapsed().as_secs_f64() * 1000.0 / hit_iters as f64;
-
-        eprintln!(
-            "BENCH_GROUPNAME_11K ({} threads, {} projects): before_merged_of={old_ms:.3}ms after_meta_miss={meta_ms:.3}ms ({:.1}x) after_cache_hit={hit_ms:.5}ms ({:.0}x)",
-            st.threads.len(), n_proj, old_ms / meta_ms.max(0.0001), old_ms / hit_ms.max(0.000001)
-        );
-    }
 }

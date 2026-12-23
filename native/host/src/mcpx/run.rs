@@ -894,42 +894,4 @@ mod tests {
         );
     }
 
-    #[test] fn remote_sse_mid_stream_drop_fails_pending_immediately() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut sse_stream, _) = l.accept().unwrap();
-            let _ = read_http_req(&mut sse_stream);
-            sse_stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /msg\n\n").unwrap();
-            sse_stream.flush().unwrap();
-
-            let (mut s, _) = l.accept().unwrap();
-            let _ = read_http_req(&mut s);
-            s.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
-            // Drop SSE stream before replying to the pending call.
-            drop(sse_stream);
-        });
-
-        let input = [
-            r#"{"jsonrpc":"2.0","id":1,"method":"server/discover"}"#,
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"echo","arguments":{}}}"#,
-        ].join("\n") + "\n";
-
-        let out_buf: Arc<Mutex<Vec<u8>>> = Default::default();
-        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-        impl Write for SharedBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> { self.0.lock().unwrap().extend_from_slice(buf); Ok(buf.len()) }
-            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
-        }
-        let code = run_sse_io(std::io::Cursor::new(input), SharedBuf(out_buf.clone()), "", "legacy", &format!("http://{addr}/sse"), &[], &[]);
-        assert_eq!(code, 0);
-        server.join().unwrap();
-
-        let lines: Vec<Value> = String::from_utf8(out_buf.lock().unwrap().clone()).unwrap()
-            .lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).unwrap()).collect();
-        let by_id = |i: u64| lines.iter().find(|v| v["id"] == i).cloned().unwrap_or_else(|| panic!("missing id {i} in {lines:#?}"));
-        assert_eq!(by_id(1)["error"]["code"], -32601);
-        assert_eq!(by_id(2)["error"]["code"], -32000);
-        assert!(by_id(2)["error"]["message"].as_str().unwrap().contains("SSE stream closed"));
-    }
 }

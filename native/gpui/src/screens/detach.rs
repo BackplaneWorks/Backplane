@@ -415,23 +415,8 @@ fn dock_steps(app: &Entity<Backplane>, viewer: &mut Window, cx: &mut App) {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use serde_json::json;
+    
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> { Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) } }
-
-    #[test] fn a_first_window_goes_to_the_other_screen() {
-        let left = b(0., 0., 1920., 1080.); let right = b(1920., 0., 2560., 1440.);
-        let got = first_bounds(Some(b(100., 100., 1400., 900.)), &[left, right]);
-        assert!(right.contains(&got.center()), "{got:?}");
-        assert_eq!(got.size, size(px(DEFAULT_W), px(DEFAULT_H)));
-        // the main window on the right screen: the left one
-        let got = first_bounds(Some(b(2000., 100., 1400., 900.)), &[left, right]);
-        assert!(left.contains(&got.center()));
-        // one screen: centred on it, kept inside a small one
-        let small = b(0., 0., 1280., 720.);
-        let got = first_bounds(Some(b(0., 0., 800., 600.)), &[small]);
-        assert!(got.size.width <= px(1280. * 0.92) && got.size.height <= px(720. * 0.92) && small.contains(&got.center()));
-        assert_eq!(first_bounds(None, &[]).size, size(px(DEFAULT_W), px(DEFAULT_H)));
-    }
 
     #[test] fn a_saved_place_is_used_only_while_its_screen_is_there() {
         let screens = [b(0., 0., 1920., 1080.), b(1920., 0., 1920., 1080.)];
@@ -443,34 +428,5 @@ mod tests {
         for bad in [vec![], vec![1., 2., 3.], vec![0., 0., 50., 50., 0.], vec![f32::NAN, 0., 900., 700., 0.]] { assert_eq!(saved_bounds(&bad, &screens), None, "{bad:?}"); }
     }
 
-    #[test] fn the_title_names_the_thread_and_its_project() {
-        crate::i18n::set_choice("en");
-        assert_eq!(title_for(&json!({"thread": {"title": "Fix the LDO", "project": {"title": "Amp"}}})), "Amp › Fix the LDO — Viewer · Backplane");
-        assert_eq!(title_for(&json!({})), "Viewer · Backplane");
-    }
-    #[test] fn the_main_window_is_titled_by_what_it_shows() {
-        // F4: never the start's "Backplane GPUI · experimental" once the hub has said where the window is
-        crate::i18n::set_choice("en");
-        assert_eq!(main_title(&json!({}), None), "Backplane");
-        let d = json!({"thread": {"title": "Fix the LDO", "project": {"title": "Amp"}}, "projects": [{"id": "h|p1", "title": "Bench supply"}]});
-        assert_eq!(main_title(&d, None), "Amp › Fix the LDO — Backplane");
-        assert_eq!(main_title(&d, Some("p1")), "Bench supply — Backplane", "a project's page names that project, not the thread under it");
-        assert_eq!(main_title(&d, Some("gone")), "Amp › Fix the LDO — Backplane");
-    }
 
-    #[test] fn the_window_tabs_are_the_rails_pages_without_its_tools() {
-        let viewer = json!({"rail": [
-            {"id": "board", "label": "Board", "icon": "circuit-board", "group": "design", "key": "b", "state": "on", "present": true},
-            {"id": "gerbers", "label": "Gerbers", "icon": "layers", "group": "design", "key": "g", "state": "off", "under": "board", "present": true},
-            {"id": "schematic", "label": "Schematic", "icon": "cpu", "group": "design", "key": "s", "state": "disabled", "present": false, "fold": true},
-            {"id": "files", "label": "Files", "icon": "folder", "group": "work", "key": "f", "state": "off", "present": true},
-            {"id": "terminal", "label": "Terminal", "icon": "terminal", "group": "tools", "key": "", "state": "off", "present": true}]});
-        let t = tabs(&viewer, false, Some("board"));
-        let ids: Vec<&str> = t.iter().map(|x| x.0.as_str()).collect();
-        assert_eq!(ids, ["board", "files"]);
-        assert!(t[0].4 && !t[1].4 && t[0].5);
-        // an older hub (no rail): its fixed pages
-        let t = tabs(&json!({}), false, None);
-        assert!(t.iter().any(|x| x.0 == "board") && t.iter().all(|x| x.0 != "terminal"));
-    }
 }

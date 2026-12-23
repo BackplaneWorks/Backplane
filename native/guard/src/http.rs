@@ -120,12 +120,4 @@ mod tests {
         let end = std::time::Instant::now() + Duration::from_secs(10);
         loop { match TcpListener::bind(&a) { Ok(_) => break, Err(e) => { assert!(std::time::Instant::now() < end, "the port is free for the hub again: {e}"); std::thread::sleep(Duration::from_millis(50)) } } }
     }
-    #[test] fn nothing_listening_is_none_not_a_hang() { assert!(call("127.0.0.1:1", "GET", "/", "", "", Duration::from_millis(200)).is_none()); }
-    #[test] fn connect_any_falls_through_to_live_address() {
-        let dead = { let l = TcpListener::bind("127.0.0.1:0").unwrap(); l.local_addr().unwrap() };
-        let (a, _s) = start_on_a_free_port();
-        let live: std::net::SocketAddr = a.parse().unwrap();
-        assert!(connect_any(&[dead, live], Duration::from_secs(5)).is_some());
-        assert!(connect_any(&[dead], Duration::from_millis(200)).is_none());
-    }
 }

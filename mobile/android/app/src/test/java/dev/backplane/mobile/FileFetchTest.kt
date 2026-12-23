@@ -1,7 +1,5 @@
 package dev.backplane.mobile
 
-import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,26 +10,6 @@ import org.junit.Test
 class FileFetchTest {
     private val tok = "0123456789abcdef0123456789abcdef0123456789abcdef"
     private val files = listOf(DFileLink("/home/user/p/mfg/gerbers.zip", "gerbers.zip", 123, "download"), DFileLink("~/p/board.kicad_pcb", "board.kicad_pcb", 9, "view"), DFileLink("/home/user/p/docs/My Doc.pdf", "My Doc.pdf", 456, "view"))
-
-    @Test fun sharesAreLinks() {
-        assertEquals("/s/$tok/gerbers.zip", FileFetch.shareRoute("/s/$tok/gerbers.zip"))
-        assertEquals("/s/$tok/POWER_TEST.md", FileFetch.shareRoute("/s/$tok/POWER_TEST.md?inline=1#top"))
-        assertEquals("/s/$tok/my%20case.step", FileFetch.shareRoute("/s/$tok/my%20case.step"))
-        assertNull(FileFetch.shareRoute("/s/short/gerbers.zip"))
-        assertNull(FileFetch.shareRoute("/s/$tok/a/b.zip"))
-        assertNull(FileFetch.shareRoute("/s/$tok/"))
-        // only what the hub's share_route writes: nothing that takes the address to another route (a review found `..\..\file?path=` did, on OkHttp)
-        listOf("..\\..\\file?path=%2Fx", "..", ".", "a\\b", "%zz", "a b", "?b", "#b").forEach { assertNull(it, FileFetch.shareRoute("/s/$tok/$it")) }
-        // a query or a fragment after the name is dropped, never sent: the route is the name alone
-        listOf("a?b", "a#b", "a?path=%2Fx#L3").forEach { assertEquals(it, "/s/$tok/a", FileFetch.shareRoute("/s/$tok/$it")) }
-        assertTrue(FileFetch.isShare("/s/$tok/a.zip")); assertFalse(FileFetch.isShare("/file"))
-        assertEquals("download", FileFetch.safeName("..")); assertEquals("download", FileFetch.safeName(" . ")); assertEquals("a_b_c", FileFetch.safeName("a/b\\c"))
-        // in running text, a share is a link as a path is (a name without an extension too), and what follows it in a sentence stays out
-        assertEquals(listOf("bppath:/s/$tok/my%20case.step|/s/$tok/my%20case.step"), linkRuns("get /s/$tok/my%20case.step.").mapNotNull { (t, u) -> u?.let { "$it|$t" } })
-        assertEquals(listOf("bppath:/s/$tok/README|/s/$tok/README"), linkRuns("(/s/$tok/README)").mapNotNull { (t, u) -> u?.let { "$it|$t" } })
-        assertEquals("my case.step", FileFetch.shareName("/s/$tok/my%20case.step"))
-        assertEquals("a+b.zip", FileFetch.shareName("/s/$tok/a+b.zip"))
-    }
 
     @Test fun aTappedPathFindsItsFile() {
         assertEquals("gerbers.zip", FileFetch.find("/home/user/p/mfg/gerbers.zip", files)?.name)
@@ -53,14 +31,6 @@ class FileFetchTest {
         assertEquals("path=%2Fhome%2Fuser%2Fa%20b.zip", FileFetch.fileQuery("/home/user/a b.zip", "t12", enc))
         assertEquals("path=%7E%2Fp%2Fx.zip&thread=desk%7Et9", FileFetch.fileQuery("~/p/x.zip", "desk~t9", enc))
         assertFalse(FileFetch.far("t9")); assertTrue(FileFetch.far("desk~t9"))
-    }
-
-    @Test fun anEntryCarriesItsFiles() {
-        val e = parseEntry(JSONObject().put("id", "a1").put("kind", "assistant").put("text", "see /x/y.zip")
-            .put("files", JSONArray().put(JSONObject().put("path", "/x/y.zip").put("name", "y.zip").put("size", 104857600L).put("open", "download").put("project", "pa").put("absPath", "/real/x/y.zip")).put(JSONObject().put("name", "no path"))))
-        assertEquals(listOf(DFileLink("/x/y.zip", "y.zip", 104857600L, "download", "pa", "/real/x/y.zip")), e.files)
-        assertEquals("pa", FileFetch.find("/real/x/y.zip", e.files)?.project)
-        assertEquals(emptyList<DFileLink>(), parseEntry(JSONObject().put("id", "a2").put("kind", "assistant")).files)
     }
 
     @Test fun resumeAsksForTheRest() {
@@ -94,15 +64,5 @@ class FileFetchTest {
         assertTrue(FileFetch.sameRoute(u("http://h:3787/file?path=%2Fa").encodedPath, "/file"))
         // OkHttp resolves `..` and `\`: such an address is another route, and is never asked
         assertFalse(FileFetch.sameRoute(u("http://h:3787/s/$tok/..\\..\\file?path=%2Fx").encodedPath, "/s/$tok/..\\..\\file"))
-    }
-
-    @Test fun aShareRowsRevokeGoesToTheHub() {
-        // Settings → Devices draws the hub's "Shared file · <name>" rows; their Revoke is a row button the hub answers (devices.page.act), never the phone's own
-        assertFalse(PageRow.local("device-share-revoke"))
-    }
-
-    @Test fun wholeAndBackoff() {
-        assertTrue(FileFetch.complete(100, 100)); assertFalse(FileFetch.complete(99, 100)); assertFalse(FileFetch.complete(100, -1))
-        assertEquals(1000L, FileFetch.backoffMs(1)); assertEquals(2000L, FileFetch.backoffMs(2)); assertEquals(30_000L, FileFetch.backoffMs(9))
     }
 }

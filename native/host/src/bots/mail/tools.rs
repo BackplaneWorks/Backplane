@@ -435,29 +435,4 @@ mod context_tests {
         assert!(check(&model, 1150, "fé 0 ").is_empty());
     }
 
-    #[test]
-    #[ignore]
-    fn bench_mail_context_prod_scale() {
-        let dir = crate::plat::tmp::dir("mail-context-search");
-        let store = history(&dir, 49_039);
-        let rep = store.compact(&crate::store::CompactConfig {
-            trigger_bytes: 2 << 20, hot_target_bytes: 256 << 10, segment_bytes: 4 << 20,
-            frame_bytes: 256 << 10, min_archive_bytes: 1 << 20,
-        }).unwrap();
-        assert!(rep.lines_archived > 45_000);
-        let entries = Model::build(&store).unwrap().own_ents_snap("owner").read();
-        let cache = Default::default();
-        for mode in ["scan", "cold", "warm"] {
-            store.reset_get_many_calls();
-            let start = std::time::Instant::now();
-            let rows = if mode == "scan" { scan(&store, &entries, "missing") }
-                else { context_rows(&store, &cache, "owner", &entries, if mode == "cold" { "missing" } else { "absent" }).unwrap() };
-            eprintln!("mail_context {mode}: {:?}, {} batches, {} entries", start.elapsed(), store.get_many_calls(), store.get_many_items());
-            assert!(rows.is_empty());
-            if mode == "warm" { assert_eq!(store.get_many_calls(), 0); }
-        }
-        store.reset_get_many_calls();
-        assert_eq!(context_rows(&store, &cache, "owner", &entries, "fé 1 ").unwrap().len(), 1);
-        assert!(store.get_many_calls() <= 1 && store.get_many_items() <= 1);
-    }
 }

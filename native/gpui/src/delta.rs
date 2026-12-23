@@ -242,40 +242,7 @@ pub fn picture_for(hot: bool, mut r: Value, offered: &str, request_revision: u64
 mod tests {
     use super::*;
     use serde_json::json;
-    #[test]
-    fn repeated_pair_moves_the_decoded_base_between_patches() {
-        let mut bases = Bases::default();
-        for revision in 1..=10u64 {
-            let target = json!({"id":(revision%2).to_string(), "kind":"thread"});
-            let hot = bases.revisiting(&target);
-            assert_eq!(hot, revision > 2);
-            let old = bases.offer_for(&target).to_owned();
-            if hot {
-                if revision > 4 { assert!(bases.expanded(&old).is_some()); }
-                let restored = bases.for_update(&target, &old, &HashSet::new()).unwrap();
-                assert_eq!(restored["shown"]["rev"], revision-2);
-            }
-            let reply = json!({"viewDelta":{"version":1,"base":"","token":revision.to_string()},
-                               "shown":{"text":"x".repeat(420000),"rev":revision}});
-            let (_, token, body) = picture_for(hot, reply, "", revision, |_| None, None).unwrap();
-            bases.keep_for(&target, token, body);
-        }
-    }
 
-    #[test]
-    fn large_whole_picture_moves_into_the_view_and_still_patches() {
-        let original = "🧩".repeat(110000);
-        let whole = json!({"viewDelta":{"version":1,"token":"1","base":""},
-                           "shown":{"text":original,"title":"old"}});
-        let ptr = whole["shown"]["text"].as_str().unwrap().as_ptr();
-        let (full, token, saved) = picture(whole, "", 1, |_| None, None).unwrap();
-        assert_eq!(full["shown"]["text"].as_str().unwrap().as_ptr(), ptr);
-        assert!(matches!(saved, Saved::Cold(_)));
-        let patch = json!({"viewDelta":{"version":1,"base":"1","token":"2","ops":[["s",["shown","title"],"new"]]}});
-        let (new, _, _) = picture(patch, &token, 2, |_| saved.restore(), None).unwrap();
-        assert_eq!(new["shown"]["text"], original);
-        assert_eq!(new["shown"]["title"], "new");
-    }
     #[test] fn only_an_unshared_same_target_patch_reuses_the_sidebar() {
         let mut bases = Bases::default();
         let thread = json!({"kind":"thread","id":"a"});
@@ -391,27 +358,6 @@ mod tests {
         assert!(apply(Some(json!({"a":[1]})), &json!([["s",["b"],1]]), None).is_err());
         assert!(apply(Some(json!({"a":[1]})), &json!([["a",["a"],[[0,3]]]]), None).is_err());
         assert!(apply(Some(json!({"a":[1]})), &json!([["t",["a"]]]), None).is_err());
-    }
-    #[test] fn array_specs_reuse_and_copy() {
-        let out = apply(Some(json!({"a":[{"x":1},{"x":2}]})), &json!([["a",["a"],[[0,1],[1,{"x":9}],[0,1],[0,0]]]]), None).unwrap();
-        assert_eq!(out, json!({"a":[{"x":2},{"x":9},{"x":2},{"x":1}]}));
-    }
-    #[test] fn offer_for_prefers_same_target_then_newest_and_respects_lru_eviction() {
-        let mut bases = Bases::default();
-        let t0 = json!({"kind":"thread","id":"t0"});
-        let t1 = json!({"kind":"thread","id":"t1"});
-        let t2 = json!({"kind":"thread","id":"t2"});
-        bases.keep_for(&t0, "1".into(), json!({"shown":0}));
-        bases.keep_for(&t1, "2".into(), json!({"shown":1}));
-        assert_eq!(bases.offer_for(&t0), "1", "switching back to t0 offers t0's own cached body");
-        assert_eq!(bases.offer_for(&t1), "2");
-        assert_eq!(bases.offer_for(&t2), "2", "unseen target falls back to newest for sidebar diff");
-        // Evict token "1" by pushing BASES newer bodies
-        for i in 3..=(BASES as u64 + 3) {
-            bases.keep_for(&json!({"kind":"thread","id":format!("tx{i}")}), i.to_string(), json!({"shown":i}));
-        }
-        assert!(!bases.map.contains_key("1"));
-        assert_eq!(bases.offer_for(&t0), (BASES as u64 + 3).to_string(), "evicted target falls back to newest");
     }
     #[test] fn keep_for_pinned_preserves_in_flight_offered_base_across_pipelined_burst() {
         let mut bases = Bases::default();

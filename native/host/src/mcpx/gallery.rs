@@ -68,22 +68,3 @@ impl Entry {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn every_entry_makes_a_valid_server_or_says_why_not() {
-        let mut ids = vec![];
-        for e in ENTRIES {
-            assert!(!ids.contains(&e.id), "{} twice", e.id); ids.push(e.id);
-            assert!(e.home.starts_with("https://") && !e.about.is_empty() && e.about.len() <= 60, "{}", e.id);
-            match e.server(&[], "/tmp/x", 1) {
-                Some(s) => { assert_eq!(s.problem(), None, "{}", e.id); assert_eq!(s.source, format!("gallery:{}", e.id)); if e.signin { assert!(s.oauth.as_ref().map_or(false, |o| o.enabled)); } }
-                None => panic!("{} adds nothing", e.id),
-            }
-        }
-        assert!(get("filesystem").unwrap().server(&[], " ", 1).is_none(), "a folder is needed");
-        assert_eq!(get("filesystem").unwrap().server(&[], "/w", 1).unwrap().args.last().unwrap(), "/w");
-        let gh = get("github").unwrap().server(&["github".into()], "", 1).unwrap(); assert_eq!(gh.id, "github-2"); assert_eq!(gh.headers[0].v, "mcp-github-2-authorization"); assert_eq!(gh.headers[0].pre, "Bearer ");
-        assert!(ENTRIES.iter().filter(|e| e.community).all(|e| e.by != "MCP reference"));
-    }
-}

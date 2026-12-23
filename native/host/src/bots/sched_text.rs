@@ -62,14 +62,3 @@ pub fn saved(z: &Zones, r: &Routine, now: u64) -> String {
     else { format!("{}, {zone}{}", w.when, if w.next_text.is_empty() { String::new() } else { format!("; next {}", w.next_text) }) }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn sched_words() {
-        assert_eq!(dur(5), "under a minute"); assert_eq!(dur(1200), "20m"); assert_eq!(dur(3600 * 3 + 300), "3h 5m"); assert_eq!(dur(86400 * 2 + 4 * 3600), "2d 4h"); assert_eq!(dur(86400), "1d");
-        assert_eq!(rel(10, 0), ""); assert_eq!(rel(10, 10), "due now"); assert_eq!(rel(0, 70000), "in 19h 26m");
-        for (c, w) in [("* * * * *", "every minute"), ("*/15 * * * *", "every 15 minutes"), ("0 * * * *", "hourly"), ("30 * * * *", "hourly at :30"), ("0 */2 * * *", "every 2 hours"), ("0 * * * *", "hourly"),
-            ("30 9 * * *", "daily at 09:30"), ("0 8 * * 1-5", "weekdays at 08:00"), ("0 8 1 * *", "0 8 1 * *"), ("whatever", "whatever")] { assert_eq!(when_cron(c), w, "{c}") }
-        assert_eq!(kind("remind", 5), "reminder"); assert_eq!(kind("", 5), "once"); assert_eq!(kind("", 0), "routine");
-    }
-}

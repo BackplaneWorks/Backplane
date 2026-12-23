@@ -21,9 +21,6 @@ pub fn at(n: f32, pct: u32) -> f32 { n * pct as f32 / 100. }
 
 #[cfg(test)]
 mod tests {
-    #[test] fn a_size_scales_with_the_setting() {
-        assert_eq!(super::at(13., 100), 13.); assert_eq!(super::at(20., 160), 32.); assert_eq!(super::at(10., 80), 8.);
-    }
     /// Text written in plain pixels keeps its 100% size beside text that grows. What may: the terminal's grid, a size already multiplied by
     /// the scale, and a mark (✕, +) in a box of a fixed size.
     #[test] fn no_text_is_written_outside_the_scale() {

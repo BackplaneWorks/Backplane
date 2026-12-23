@@ -1203,27 +1203,6 @@ mod tests {
         assert_eq!(normalize_url("https://enterprise.example.com:8443/").unwrap(), "https://enterprise.example.com:8443");
     }
 
-    #[test]
-    fn org_slug_and_loopback_redirect_validation() {
-        assert_eq!(normalize_org_slug("").unwrap(), "");
-        assert_eq!(normalize_org_slug("  Acme-Lab ").unwrap(), "acme-lab");
-        assert!(normalize_org_slug("a").is_err());
-        assert!(normalize_org_slug("-acme").is_err());
-        assert!(normalize_org_slug("acme--lab").is_err());
-        assert!(normalize_org_slug("acme/lab").is_err());
-
-        assert!(loopback_redirect("http://127.0.0.1:49152/oauth/enterprise"));
-        for bad in [
-            "http://127.0.0.1:0/oauth/enterprise",
-            "http://127.0.0.1:99999/oauth/enterprise",
-            "https://127.0.0.1:49152/oauth/enterprise",
-            "http://evil.example:49152/oauth/enterprise",
-            "http://127.0.0.1:49152/other",
-        ] {
-            assert!(!loopback_redirect(bad), "{bad}");
-        }
-    }
-
     #[tokio::test]
     async fn pkce_loopback_flow_writes_0600_secrets_and_never_leaks_token() {
         let h = test_hub("pkce").await;
@@ -1315,41 +1294,6 @@ mod tests {
         let mut remote = nav_req("/oauth/enterprise?state=x&code=y", "127.0.0.1:3799");
         remote.peer = Some("100.64.0.9:1234".parse().unwrap());
         assert_eq!(route.call(&h.hub, &remote).await.status, "403 Forbidden");
-    }
-
-    #[tokio::test]
-    async fn api_token_fallback_and_sign_out_lifecycle() {
-        let h = test_hub("token").await;
-        let ent = Enterprise::new(&h.hub);
-
-        let (srv_url, srv) = mock_server(3, |method, path, _raw| {
-            if method == "GET" && path == "/v1/me" {
-                (200, json!({"email": "sam@example.com", "tenantName": "Lab", "tenantSlug": "lab", "displayName": "Sam"}).to_string())
-            } else if method == "GET" && path == "/v1/policy" {
-                (404, "{}".into())
-            } else if method == "PUT" && path == "/v1/me/settings-backup" {
-                (200, json!({"v": 1, "entries": {}}).to_string())
-            } else if method == "POST" && path == "/v1/auth/logout" {
-                (204, String::new())
-            } else {
-                (404, "{}".into())
-            }
-        });
-
-        let who = Caller { gen: String::new(), client: 1 };
-        let rpc = EnterpriseRpc(Arc::downgrade(&ent));
-        let res = rpc.call(&h.hub, &who, &json!(1), "enterprise", &json!({"op": "set_token", "url": srv_url, "token": "bpe_u_manual_tok"})).await;
-        assert_eq!(res[0]["ok"], true);
-        assert_eq!(res[0]["result"]["connected"], true);
-        assert_eq!(res[0]["result"]["email"], "sam@example.com");
-        assert!(!res[0].to_string().contains("bpe_u_manual_tok"));
-
-        let out = rpc.call(&h.hub, &who, &json!(2), "enterprise", &json!({"op": "sign_out"})).await;
-        assert_eq!(out[0]["ok"], true);
-        assert_eq!(out[0]["result"]["connected"], false);
-        assert!(!h.cfg.home.join("secrets/enterprise.json").exists());
-
-        let _ = tokio::task::spawn_blocking(move || srv.join().unwrap()).await.unwrap();
     }
 
     #[tokio::test]

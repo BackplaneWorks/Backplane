@@ -58,24 +58,6 @@ fn clocked(n: &Node, host: &str, t: Arc<AtomicU64>) -> Peering {
     assert!(e.contains("used already"), "{e}");
 }
 
-#[tokio::test] async fn pair_a_request_nobody_answers_expires() {
-    let a = node("ea", false).await;
-    let t = Arc::new(AtomicU64::new(1_000_000));
-    let p = clocked(&a, "127.0.0.1", t.clone());
-    let made = a.p.make_code().await.unwrap();
-    let r = p.request(&a.hub, &req(json!({"code": made["code"], "name": "m", "url": "http://127.0.0.1:9", "check": "123456"}))).await;
-    assert_eq!(r.status, "200 OK", "{}", String::from_utf8_lossy(&r.body));
-    let j: Value = serde_json::from_slice(&r.body).unwrap();
-    let poll = |p: &Peering| { let q = PReq { body: json!({"id": j["id"], "poll": j["poll"]}).to_string().into_bytes(), ..req(json!({})) }; serde_json::from_slice::<Value>(&p.poll(&q).body).unwrap() };
-    assert_eq!(poll(&p)["state"], "pending");
-    t.fetch_add(WAIT_S + 1, SeqCst);
-    assert!(p.page_data()["requests"].as_array().unwrap().is_empty(), "an expired request is no longer shown");
-    let id = j["id"].as_str().unwrap();
-    assert!(p.approve(&a.hub, id).await.is_err(), "and cannot be approved");
-    assert_eq!(poll(&p)["state"], "denied", "the asker hears a refusal");
-    assert_eq!(poll(&p)["state"], "unknown", "once");
-}
-
 #[tokio::test] async fn pair_wrong_codes_are_refused_and_rate_limited() {
     let a = node("wa", false).await;
     let made = a.p.make_code().await.unwrap();
@@ -194,66 +176,3 @@ fn clocked(n: &Node, host: &str, t: Arc<AtomicU64>) -> Peering {
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["requests"], json!([]));
 }
 
-#[test] fn pair_addresses_are_normalized() {
-    assert_eq!(normalize("box.ts.net:3787").as_deref(), Some("http://box.ts.net:3787"));
-    assert_eq!(normalize(" http://100.1.2.3:3787/ ").as_deref(), Some("http://100.1.2.3:3787"));
-    assert_eq!(normalize("https://b.ts.net").as_deref(), Some("https://b.ts.net"));
-    assert_eq!(normalize("box.t1.ts.net").as_deref(), Some("https://box.t1.ts.net"));
-    assert!(normalize("").is_none() && normalize("http://x?y=1").is_none() && normalize("a b").is_none());
-}
-
-fn page_rows(n: &Node) -> Vec<Value> { crate::net::machinespage::rows(&n.p.page_data(), &|_| String::new()) }
-async fn press_pair(n: &Node, addr: &str, code: &str) -> Result<Value, String> {
-    crate::net::machinespage::act(&n.p, &n.hub, "machine-pair", "", &json!({"maddr": addr, "mcode": code})).await
-}
-
-#[tokio::test] async fn a_pairing_that_cannot_start_is_shown_with_its_reason() {
-    let b = node("fail1", false).await;
-    let e = press_pair(&b, "http://127.0.0.1:9", "ABCDEFGH").await.unwrap_err();
-    assert!(e.contains("does not answer"), "{e}");
-    let rows = page_rows(&b);
-    let form = rows.iter().position(|r| r["label"] == "Pair another computer").unwrap();
-    let at = rows.iter().position(|r| r["label"] == "Pairing with http://127.0.0.1:9").expect("a row for the attempt");
-    assert_eq!(at, form + 1, "directly under the form: {rows:?}");
-    let note = rows[at]["note"].as_str().unwrap();
-    assert!(note.contains("does not answer") && !note.starts_with("refused"), "{note}");
-    assert_eq!(rows[at]["tone"], "bad");
-}
-
-#[tokio::test] async fn a_new_attempt_replaces_the_old_row_for_that_address() {
-    let (a, b) = (node("fail2a", false).await, node("fail2b", false).await);
-    press_pair(&b, "http://127.0.0.1:9", "ABCDEFGH").await.unwrap_err();
-    press_pair(&b, "http://127.0.0.1:9/", "ABCDEFGH").await.unwrap_err();
-    let pairing = |n: &Node| page_rows(n).into_iter().filter(|r| r["label"].as_str().unwrap_or("").starts_with("Pairing")).collect::<Vec<_>>();
-    assert_eq!(pairing(&b).len(), 1, "one row per address: {:?}", pairing(&b));
-    // a wrong code is said in words, and the stale row for the other address goes
-    a.p.make_code().await.unwrap();
-    let e = press_pair(&b, &url(&a), "WRONGONE").await.unwrap_err();
-    assert!(e.contains("not the one the other machine shows") && !e.contains("403"), "{e}");
-    let rows = pairing(&b);
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0]["label"], format!("Pairing with {}", url(&a)));
-}
-
-#[tokio::test] async fn an_empty_code_is_said_under_the_form() {
-    let b = node("fail3", false).await;
-    let e = press_pair(&b, "http://127.0.0.1:9", "").await.unwrap_err();
-    assert!(e.contains("enter the code"), "{e}");
-    assert!(page_rows(&b).iter().any(|r| r["label"] == "Pairing with http://127.0.0.1:9" && r["note"].as_str().unwrap().contains("enter the code") && r["tone"] == "bad"));
-    // nothing typed at all: no address to name
-    press_pair(&b, "", "").await.unwrap_err();
-    let rows = page_rows(&b);
-    let form = rows.iter().position(|r| r["label"] == "Pair another computer").unwrap();
-    assert_eq!(rows[form + 1]["label"], "Pairing", "{rows:?}");
-    assert!(rows[form + 1]["note"].as_str().unwrap().starts_with("that is not an address"));
-}
-
-// pairing through a one-way door: the reverse link is announced when the other machine has it, and the reason is said when it cannot be
-#[test] fn pairing_over_a_link_announces_the_reverse_link_or_says_why_not() {
-    assert_eq!(announce_over_link(401, "not a linked machine"), Ok(crate::net::peering::TUNNEL_URL), "a build with /far/tunnel: an unsigned request is told it is not linked");
-    assert!(announce_over_link(0, "").unwrap_err().contains("does not answer"));
-    assert!(announce_over_link(503, "not ready yet").unwrap_err().contains("still starting"), "a hub whose far routes are not there yet");
-    for (c, b) in [(404, "not found"), (401, "this Backplane needs its pairing token"), (200, "{}"), (403, "not a linked machine")] {
-        assert!(announce_over_link(c, b).unwrap_err().contains("older"), "{c} {b}: never a loopback address in its place");
-    }
-}

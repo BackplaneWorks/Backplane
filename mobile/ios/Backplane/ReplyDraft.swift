@@ -2,7 +2,7 @@ import Foundation
 
 // The desktop's Reply on the phone (docs/PHONE-DATA.md, feature `reply`): which messages offer it, what the composer's strip shows, and what the
 // send carries. The hub builds the `<in_reply_to msg=… chars=…>` block from `replyTo {id, text}` (bots/reply.rs `wrap`), so the agent reads what it
-// reads from the desktop. Pure: no UI, no socket (test: Tests/ReplyDraftTests.swift; scripts/mobile/ios-unit-tests.sh). Android: ReplyDraft.kt.
+// reads from the desktop. Pure: no UI, no socket. Android: ReplyDraft.kt.
 
 /// A reply being written: the message answered (its id and its text as shown) and who wrote it ("user" or "assistant").
 struct DReplyRef: Codable, Equatable {

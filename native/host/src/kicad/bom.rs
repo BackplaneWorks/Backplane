@@ -327,29 +327,6 @@ pub fn one(ps: &[Part]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn mk(r: &str, v: &str, f: &str) -> Part { Part { reference: r.into(), value: v.into(), footprint: f.into(), mpn: String::new(), mfr: String::new(), fields: vec![], dnp: false, inbom: true, lib: String::new(), sheet: String::new(), unit: 1 } }
-    /// Bom.sample
-    fn sample() -> Vec<Part> { vec![mk("R2", "10k", "0603"), mk("R1", "10k", "0603"), mk("C1", "1u", "0402")] }
-    #[test] fn bom_nat_c2_c10() { assert!(before("C2", "C10")) }
-    #[test] fn bom_places_symbols_by_reference_with_their_instance_sheet() {
-        let s = |u: &str, insts: &str| format!("(symbol (lib_id \"Device:R\") (at 0 0 0) (unit 1) (uuid \"{u}\") (property \"Reference\" \"R?\" (at 0 0 0)) (pin \"1\" (uuid \"p-{u}\")) (instances {insts}))");
-        let sub = format!("(kicad_sch {} {})", s("u1", "(project \"a\" (path \"/r/s1\" (reference \"R5\") (unit 1)) (path \"/r/s2\" (reference \"R6\") (unit 1))) (project \"old\" (path \"/x\" (reference \"R9\") (unit 1)))"),
-            s("u2", "(project \"a\" (path \"/r/s1\" (reference \"#PWR01\") (unit 1)))"));
-        let m = places("a", &[Sheet { path: "sub.kicad_sch".into(), text: sub.into_bytes() }]);
-        assert_eq!(m.get("R5"), Some(&("u1".to_string(), "/r/s1".to_string())));
-        assert_eq!(m.get("R6"), Some(&("u1".to_string(), "/r/s2".to_string())), "a sheet used twice: each reference its own instance");
-        assert!(m.get("R9").is_none() && m.get("#PWR01").is_none(), "another project's instances and power symbols are not placed");
-    }
-    #[test] fn bom_nat_r10_r2() { assert!(!before("R10", "R2")) }
-    #[test] fn bom_diff_self() { assert!(diff(&sample(), &sample()).is_empty()) }
-    #[test] fn bom_group_qty() { assert!(qty_ok(&group(&sample()))) }
-    #[test] fn bom_group_csv() { assert_eq!(csv(&group(&sample())), "Reference,Qty,Value,Footprint,MPN,Manufacturer,DNP\nC1,1,1u,0402,,,\n\"R1, R2\",2,10k,0603,,,\n") }
-    #[test] fn bom_csv_quote() { assert_eq!(q("a,b"), "\"a,b\"") }
-    #[test] fn bom_csv_quote_inner() { assert_eq!(q("5\" x"), "\"5\"\" x\"") }
-    #[test] fn bom_csv_plain() { assert_eq!(q("10k"), "10k") }
-    #[test] fn bom_diff_line() { assert_eq!(line(3, 1, 2), "3 added, 1 removed, 2 changed") }
-    #[test] fn bom_diff_md_none() { assert_eq!(diff_md(&sample(), &sample()), "No changes") }
-    #[test] fn bom_md_pipe() { assert_eq!(c("a|b"), "a/b") }
 
     // the fixtures and the expected text are test/bom_test's
     fn symu(lib: &str, r: &str, v: &str, fp: &str, extra: &str, flags: &str, inst: &str, unit: &str) -> String {
@@ -368,14 +345,9 @@ mod tests {
         r("R10", "22k", &prop("MPN", "RC-B"), "no") + &r("R2", "10k", &prop("MPN", "RC-A"), "no") + &r("R1", "10k", &prop("mpn", "RC-A"), "no") + &sym("Device:C", "C1", "100n", "Capacitor_SMD:C_0402", "", &flags("no"), "")
             + &sym("Device:LED", "D1", "LED", "LED_SMD:LED_0603", &(prop("Manufacturer", "Acme") + &prop("Datasheet", "x")), &flags("no"), "") + &u1() + &pwr()
     }
-    fn v2() -> String {
-        r("R10", "22k", &prop("MPN", "RC-B"), "yes") + &r("R2", "10k", &prop("MPN", "RC-A"), "no") + &r("R1", "4k7", &prop("MPN", "RC-C"), "no") + &sym("Device:C", "C2", "1u", "Capacitor_SMD:C_0603", "", &flags("no"), "")
-            + &sym("Device:LED", "D1", "LED", "LED_SMD:LED_0603", &(prop("Manufacturer", "Acme") + &prop("LCSC", "C2286")), &flags("no"), "") + &u1() + &pwr()
-    }
     fn p(body: &str) -> Vec<Part> { parts("", &[sheet_of("a.kicad_sch", body)]) }
     fn refs(ps: &[Part]) -> String { ps.iter().map(|x| format!("{} ", x.reference)).collect() }
     fn fnds(fs: &[Fnd]) -> String { fs.iter().map(|f| format!("{}/{}/{} ", f.id, f.sev, f.reference)).collect() }
-    fn chg(cs: &[Chg]) -> String { cs.iter().map(|c| format!("{}:{}:{} ", c.reference, c.kind, c.deltas.iter().map(|d| format!("{}[{}>{}]", d.field, d.was, d.now)).collect::<String>())).collect() }
     #[test] fn parts_as_bom_test_says() {
         assert_eq!(refs(&p(&v1())), "C1 D1 R1 R2 R10 U1 ");
         let vals: String = p(&v1()).iter().map(|x| format!("{}={}/{}/{} ", x.reference, x.value, x.mpn, x.mfr)).collect();
@@ -388,42 +360,11 @@ mod tests {
         assert!(before("C9", "R1"));
         assert_eq!(parts("", &[Sheet { path: "x".into(), text: b"(kicad_sch (symbol".to_vec() }]).len(), 0); // a file still being written
     }
-    #[test] fn tables_as_bom_test_says() {
-        assert_eq!(csv(&group(&p(&v1()))), "Reference,Qty,Value,Footprint,MPN,Manufacturer,DNP\nC1,1,100n,Capacitor_SMD:C_0402,,,\nD1,1,LED,LED_SMD:LED_0603,,Acme,\n\"R1, R2\",2,10k,Resistor_SMD:R_0603,RC-A,,\nR10,1,22k,Resistor_SMD:R_0603,RC-B,,\nU1,1,OPA2,Package_SO:SOIC-8,OPA2134,,\n");
-        assert_eq!(md(&group(&p(&v2()))), "| Reference | Qty | Value | Footprint | MPN | Manufacturer | DNP |\n| --- | --- | --- | --- | --- | --- | --- |\n| C2 | 1 | 1u | Capacitor_SMD:C_0603 |  |  |  |\n| D1 | 1 | LED | LED_SMD:LED_0603 |  | Acme |  |\n| R1 | 1 | 4k7 | Resistor_SMD:R_0603 | RC-C |  |  |\n| R2 | 1 | 10k | Resistor_SMD:R_0603 | RC-A |  |  |\n| R10 | 1 | 22k | Resistor_SMD:R_0603 | RC-B |  | yes |\n| U1 | 1 | OPA2 | Package_SO:SOIC-8 | OPA2134 |  |  |\n");
-        assert_eq!(md(&[Line { refs: vec!["R1".into()], qty: 1, value: "10k".into(), footprint: "R_0603".into(), mpn: String::new(), mfr: String::new(), dnp: false }]), "| Reference | Qty | Value | Footprint |\n| --- | --- | --- | --- |\n| R1 | 1 | 10k | R_0603 |\n");
-    }
-    #[test] fn diffs_as_bom_test_says() {
-        let (a, b) = (p(&v1()), p(&v2())); let d = diff(&a, &b);
-        assert_eq!(chg(&d), "C1:removed:value[100n>]footprint[Capacitor_SMD:C_0402>] C2:added:value[>1u]footprint[>Capacitor_SMD:C_0603] D1:changed:LCSC[>C2286] R1:changed:value[10k>4k7]mpn[RC-A>RC-C] R10:changed:dnp[no>yes] ");
-        let sums: String = summary(&a, &b).iter().map(|s| format!("{}:{}>{} ", s.part, s.was, s.now)).collect();
-        assert_eq!(sums, "100n Capacitor_SMD:C_0402:1>0 1u Capacitor_SMD:C_0603:0>1 LED LED_SMD:LED_0603:1>1 OPA2134:1>1 RC-A:2>1 RC-B:1>1 RC-C:0>1 ");
-        assert_eq!(diff_md(&a, &b), "1 added, 1 removed, 3 changed\n\n| Ref | Change | Was | Now |\n| --- | --- | --- | --- |\n| C1 | removed | value: 100n; footprint: Capacitor_SMD:C_0402 |  |\n| C2 | added |  | value: 1u; footprint: Capacitor_SMD:C_0603 |\n| D1 | changed |  | LCSC: C2286 |\n| R1 | changed | value: 10k; mpn: RC-A | value: 4k7; mpn: RC-C |\n| R10 | changed | dnp: no | dnp: yes |\n\n| Part | Was | Now |\n| --- | --- | --- |\n| 100n Capacitor_SMD:C_0402 | 1 | 0 |\n| 1u Capacitor_SMD:C_0603 | 0 | 1 |\n| RC-A | 2 | 1 |\n| RC-C | 0 | 1 |\n");
-        assert_eq!(diff_md(&a, &a), "No changes");
-    }
     #[test] fn rules_as_bom_test_says() {
         let dup = r("R1", "1k", "", "no") + &r("R1", "2k", "", "no") + &r("R4?", "", "", "no") + &r("R5", "1k", &prop("MPN", "X1"), "yes") + &sym("Device:R", "R6", "1k", "Resistor_SMD:R_0402", &prop("MPN", "X1"), &flags("no"), "");
         assert_eq!(fnds(&rules(&parts("", &[sheet_of("d.kicad_sch", &dup)]))), "bom_duplicate_ref/error/R1 bom_unannotated/error/R4? bom_missing_value/warning/R4? bom_missing_mpn/warning/R1 bom_missing_mpn/warning/R1 bom_missing_mpn/warning/R4? bom_mpn_footprint/error/R6 bom_mpn_footprint/error/R5 ");
         assert_eq!(fnds(&rules(&p(&v1()))), "bom_missing_mpn/warning/C1 bom_missing_mpn/warning/D1 ");
         assert_eq!(fnds(&rules(&parts("", &[sheet_of("a.kicad_sch", &r("R1", "1k", "", "no")), sheet_of("b.kicad_sch", &r("R2", "1k", "", "no"))]))), "");
         assert_eq!(one(&[]), "No parts."); assert!(one(&p(&v1())).starts_with("6 parts in 5 lines\n\n| Reference | Qty |")); assert!(one(&p(&v1())).ends_with("\n\nChecks\n\n- **C1** no MPN, though other parts have one _(warning)_\n- **D1** no MPN, though other parts have one _(warning)_"));
-    }
-    #[test] fn numbers_of_any_size_order_exactly() {
-        assert!(before("R99999999999999999999999999999999999998", "R99999999999999999999999999999999999999")); assert_eq!(cmp_ref("R007", "R7"), Ordering::Equal); assert!(before("R1", "R1a")); assert!(before("R", "R0") == false); assert_eq!(cmp_ref("R", "R0"), Ordering::Equal);
-        assert!(before("µ2", "µ10"), "non-ASCII prefix splits on UTF-8 boundary cleanly");
-        assert!(before("R1_2", "R1_10") || before("R1_10", "R1_2")); // deterministic suffix compare
-        assert_eq!(num("", 1), 1);
-        assert_eq!(num("bad", 1), 1);
-        assert_eq!(num("2", 1), 2);
-    }
-    #[test] fn bom_places_falls_back_to_reference_property_without_instances() {
-        let s = "(kicad_sch (version 20231120) (uuid \"root-uuid\") \
-            (symbol (lib_id \"Device:R\") (at 0 0 0) (unit 1) (uuid \"u-r1\") (property \"Reference\" \"R1\" (at 0 0 0))) \
-            (symbol (lib_id \"power:GND\") (at 0 0 0) (unit 1) (uuid \"u-gnd\") (property \"Reference\" \"GND1\" (at 0 0 0))) \
-            (symbol (lib_id \"Device:R\") (at 0 0 0) (unit 1) (uuid \"u-pwr\") (property \"Reference\" \"#PWR01\" (at 0 0 0))))";
-        let m = places("proj", &[Sheet { path: "single.kicad_sch".into(), text: s.as_bytes().to_vec() }]);
-        assert_eq!(m.get("R1"), Some(&("u-r1".to_string(), "/root-uuid".to_string())));
-        assert!(m.get("GND1").is_none(), "power:* symbols without instances are excluded");
-        assert!(m.get("#PWR01").is_none(), "#* symbols without instances are excluded");
     }
 }

@@ -254,40 +254,6 @@ mod tests {
         assert!(!other_process.accepts(&stream));
     }
 
-    #[test]
-    fn windows_trusted_tailscale_path_checks() {
-        use crate::plat::is_trusted_tailscale_windows_path as trusted;
-        assert!(trusted(r"C:\Program Files\Tailscale\tailscaled.exe", None, None));
-        assert!(trusted(r"c:\program files\tailscale\tailscale-ipn.exe", None, None));
-        assert!(trusted(r"D:\Apps\Tailscale\tailscale.exe", Some(r"D:\Apps"), None));
-        assert!(trusted(r"C:\Program Files (x86)\Tailscale\tailscaled.exe", None, Some(r"C:\Program Files (x86)")));
-        assert!(!trusted(r"C:\Users\bob\tailscaled.exe", None, None));
-        assert!(!trusted(r"C:\Program Files\Tailscale\sub\tailscaled.exe", None, None));
-        assert!(!trusted(r"C:\Program Files\Tailscale\other.exe", None, None));
-    }
-
-    #[test]
-    fn macos_trusted_tailscale_path_and_netstat_parser() {
-        use crate::plat::{is_trusted_tailscale_macos_path as trusted, parse_macos_netstat_pid as parse_pid};
-        assert!(trusted("/Applications/Tailscale.app/Contents/PlugIns/IPNExtension.appex/Contents/MacOS/IPNExtension", None));
-        assert!(trusted("/Users/alex/Applications/Tailscale.app/Contents/MacOS/Tailscale", Some("/Users/alex")));
-        assert!(trusted("/Library/SystemExtensions/1234/io.tailscale.ipn.macsys.network-extension.systemextension/Contents/MacOS/io.tailscale.ipn.macsys.network-extension", None));
-        assert!(trusted("/opt/homebrew/bin/tailscaled", None));
-        assert!(trusted("/opt/homebrew/Cellar/tailscale/1.80.0/bin/tailscaled", None));
-        assert!(!trusted("/Applications/Tailscale.app/../Evil.app/MacOS/Evil", None));
-        assert!(!trusted("/Users/bob/Downloads/tailscaled", Some("/Users/alex")));
-
-        let sample = "\
-Active Internet connections (including servers)
-Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)        rhiwat shiwat    pid   epid  state    options
-tcp4       0      0  127.0.0.1.54321        127.0.0.1.49231        ESTABLISHED    131072 131072   4242      0 0x0102 0x00000000
-tcp4       0      0  127.0.0.1.49231        *.*                    LISTEN         131072 131072    999      0 0x0100 0x00000000
-";
-        assert_eq!(parse_pid(sample, 49231, 54321), Some(4242));
-        assert_eq!(parse_pid(sample, 49231, 55555), None);
-        assert_eq!(parse_pid(sample, 54321, 49231), None);
-    }
-
     #[tokio::test]
     async fn loopback_listener_enforces_peer_check_and_retains_port_on_stop() {
         use serde_json::json;

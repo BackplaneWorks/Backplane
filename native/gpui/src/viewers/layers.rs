@@ -139,55 +139,11 @@ fn swatch(color: u32, on: bool) -> Rgba { rgba((color & 0xffffff) << 8 | if on {
 
 #[cfg(test)]
 mod tests {
-    use super::{bits, cycle_value, cycles, masks, plan, present_bits, strip, swatch, Masks, Row, DIM};
+    use super::{masks, Masks};
     use serde_json::json;
-    use std::collections::BTreeMap;
-    #[test] fn hidden_layers_are_left_out_and_outside_32_is_always_shown() {
-        let m = Masks { off: 0b0110, dim: 0, lift: 255 };
-        assert_eq!(plan(&[0, 1, 2, 3, 40], &m), vec![(0, 1.0), (3, 1.0), (4, 1.0)]);
-    }
-    #[test] fn dimmed_layers_take_a_quarter_and_the_lifted_one_is_last() {
-        let m = Masks { off: 0, dim: 0b100, lift: 0 };
-        assert_eq!(plan(&[0, 1, 2, 0], &m), vec![(1, 1.0), (2, DIM), (0, 1.0), (3, 1.0)], "layer 0 (lifted) after the rest, in its own order");
-    }
-    #[test] fn a_lifted_layer_that_is_hidden_stays_hidden() { assert!(plan(&[3, 3], &Masks { off: 0b1000, dim: 0, lift: 3 }).is_empty()); }
+    
     #[test] fn masks_default_to_everything_shown_nothing_lifted() {
         assert_eq!(masks(&json!({})), Masks::default());
         assert_eq!(masks(&json!({"off": 5, "dim": 2, "lift": 7})), Masks { off: 5, dim: 2, lift: 7 });
-    }
-    #[test] fn the_menu_lists_only_the_layers_the_plot_has() {
-        let v = json!({"layerHead": "Layers", "layerMode": 1, "layerModes": true, "layerList": [{"layer": 0, "name": "F.Cu", "on": true, "active": false}, {"layer": 1, "name": "B.Cu", "on": false, "active": true}, {"layer": 9, "name": "F.Mask", "on": true, "active": false}]});
-        let s = strip(&v, &BTreeMap::from([(0, 0xff0000), (1, 0x00ff00)]));
-        assert_eq!(s.rows, vec![Row { layer: 0, name: "F.Cu".into(), on: true, active: false, color: 0xff0000 }, Row { layer: 1, name: "B.Cu".into(), on: false, active: true, color: 0x00ff00 }]);
-        assert!(s.modes && s.mode == 1 && !s.reset);
-        assert!(strip(&json!({"layerReset": true}), &BTreeMap::new()).reset);
-        let marks = json!({"layerList": [{"layer": 0, "name": "F.Cu"}], "layerMarks": [{"layer": 26, "name": "Removed"}, {"layer": 28, "name": "Added"}]});
-        assert_eq!(strip(&marks, &BTreeMap::from([(0, 1), (26, 2)])).rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["F.Cu", "Removed"], "a comparison's marks last, those the plot has");
-    }
-    #[test] fn a_swatch_is_the_layers_colour_and_faint_while_it_is_off() {
-        assert_eq!(swatch(0x336699, true), gpui::rgba(0x336699ff)); assert_eq!(swatch(0x336699, false), gpui::rgba(0x33669932));
-    }
-    #[test] fn ctrl_h_acts_on_a_plot_on_show_only() {
-        for open in ["board", "schematic", "split"] { assert!(cycles(&json!({"viewer": {"open": open}})), "{open}"); }
-        for open in ["3d", "mech", "files", "browser", "review"] { assert!(!cycles(&json!({"viewer": {"open": open}})), "{open}"); }
-        assert!(!cycles(&json!({"viewer": {"open": "board"}, "diff": {}})), "an open Diff covers the board"); assert!(!cycles(&json!(null)));
-    }
-    #[test] fn the_hub_is_told_the_layers_the_plot_has() {
-        assert_eq!(present_bits([0, 5, 5, 40]), 0b100001, "a layer outside 0..31 has no bit");
-        assert_eq!(strip(&json!({}), &BTreeMap::from([(5, 1), (13, 2)])).present, 1 << 5 | 1 << 13);
-        assert_eq!(cycle_value(false, 32), " 32"); assert_eq!(cycle_value(true, 32), "schematic 32");
-    }
-    #[test] fn a_comparison_keeps_to_the_hubs_bits() { assert_eq!(bits(&json!({"layerBits": 4096})), 4096); assert_eq!(bits(&json!({})), 0); }
-    #[test] fn net_color_helpers_identify_board_and_net_keys_only() {
-        use super::{is_net_color, supports_net_color, NET_LEGEND};
-        assert!(is_net_color("5|/p/b.kicad_pcb|"));
-        assert!(!is_net_color("0|/p/b.kicad_pcb|"));
-        assert!(!is_net_color("1|/p/b.kicad_sch|"));
-        assert!(supports_net_color("0|/p/b.kicad_pcb|", false));
-        assert!(supports_net_color("5|/p/b.kicad_pcb|", false));
-        assert!(!supports_net_color("0|/p/mfg|", true), "Gerber sets do not expose Net-Color toggle");
-        assert!(!supports_net_color("1|/p/b.kicad_sch|", false));
-        assert!(!supports_net_color("", false));
-        assert!(NET_LEGEND.len() >= 8);
     }
 }

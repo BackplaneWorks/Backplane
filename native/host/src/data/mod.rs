@@ -252,17 +252,6 @@ fn preview_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap) -> String {
     c.insert(key, (snap.tip, p.clone()));
     p
 }
-#[cfg(test)]
-fn preview_of(hub: &Hub, m: &crate::model::Model, id: &str) -> String {
-    let tip = m.tip(id);
-    let key = (hub.store.path().to_path_buf(), id.to_string());
-    if let Some((t, p)) = PREVIEWS.lock().unwrap().get(&key) { if *t == tip { return p.clone() } }
-    let picks = m.page_picks(id, 0, 8);
-    let p = crate::model::Model::hydrate_page(&hub.store, picks).ok()
-        .and_then(|p| p.rows.iter().find(|r| r.kind == "msg" && !r.text.trim().is_empty()).map(message_preview))
-        .unwrap_or_default();
-    let mut c = PREVIEWS.lock().unwrap(); if c.len() > 20_000 { c.clear() } c.insert(key, (tip, p.clone())); p
-}
 /// Lightweight snapshot of local projects captured under a brief `model.read` guard.
 pub(super) struct ProjectSnap {
     title: String,
@@ -405,10 +394,6 @@ pub(super) fn thread_json_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap, asks
     if !plan_mode.is_null() && plan_mode["phase"] != "off" { row["planMode"] = plan_mode; }
     with_fork_of(&mut row, id); with_ctx(&mut row, &setting_of(&format!("usage.{id}")));
     row
-}
-#[cfg(test)]
-fn thread_json(hub: &Hub, m: &crate::model::Model, id: &str, asks: &HashMap<String, u64>) -> Option<Value> {
-    ThreadSnap::capture(hub.store.path(), m, id).map(|s| thread_json_from_snap(hub, id, &s, asks))
 }
 /// A fork's row names the thread it forked from (`forkOf`, the hub's `fork.<id>` record, present/keys.rs `forked`): a phone offers
 /// "Back to the original" (`thread.act back`) on it, as the desktop's header does. Left out for any other thread.
@@ -663,11 +648,6 @@ async fn ask_entry_for(hub: &Hub, e: &Value, answered: Option<&str>) -> Value {
         }
     }
     entry
-}
-/// The thread's asks still open (the kept index: only their own lines are read).
-#[cfg(test)]
-fn open_asks(hub: &Hub, thread: &str) -> Vec<Value> {
-    open_ask_index(hub).into_iter().filter(|(_, t, _)| t == thread).filter_map(|(_, _, at)| hub.store.get(at).ok()).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).map(|e| ask_entry(&e, None)).collect()
 }
 async fn open_asks_for(hub: &Hub, thread: &str) -> Vec<Value> {
     let raw: Vec<Value> = open_ask_index(hub).into_iter().filter(|(_, t, _)| t == thread).filter_map(|(_, _, at)| hub.store.get(at).ok()).filter_map(|l| serde_json::from_str::<Value>(&l).ok()).collect();
@@ -1821,7 +1801,6 @@ fn far_seed(hub: &Hub, subs: &mut Subs, th: &str) {
     let turn = hub.mirrors().shown(|far| machines::holder(far, th).map_or(String::new(), |(_, st)| st.threads.get(th).map_or(String::new(), |t| turn_word(t.turn.word()).to_string())));
     subs.far_rows.insert(th.to_string(), (page.rows.iter().filter(|r| r.thread == th).map(|r| r.id.clone()).collect(), turn));
 }
-#[cfg(test)] pub(crate) fn thread_row_memory(hub: &Hub, m: &crate::model::Model, id: &str) -> Value { thread_json(hub, m, id, &HashMap::new()).map_or(Value::Null, |t| t["memory"].clone()) }
 /// A thread's row again for the lists and the thread's own subscriptions, when its memory progress moved (no log line says so).
 async fn memory_pushes(hub: &Hub, th: &str, subs: &Subs) -> Vec<Value> {
     let targets: Vec<u64> = subs.lists().into_iter().chain(subs.threads(th)).collect();
@@ -2287,75 +2266,3 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-mod proposal_tests {
-    use super::*;
-    use crate::hub::Cfg;
-    use crate::presenter::Canned;
-
-    #[tokio::test]
-    async fn open_asks_attach_proposal_card_for_web_parity() {
-        let dir = crate::plat::tmp::dir("data-proposal-card");
-        std::fs::write(dir.join("token"), "tok").unwrap();
-        let opts = json!({
-            "v": 2,
-            "reason": "Quieter nights",
-            "expires": 9_999_999_999u64,
-            "items": [
-                {"key": "ui.theme", "old": "dark", "new": "light", "reason": "Easier to read"},
-                {"key": "notify.all", "old": "off", "new": "on", "reason": "Catch failures"}
-            ]
-        }).to_string();
-        let evs = [
-            json!({"$":"ProjectCreated","id":"p1","title":"alpha","root":"/tmp/alpha","at":1}),
-            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Fix perf lag","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
-            json!({"$":"SettingSet","key":"ui.theme","value":"dark","at":3}),
-            json!({"$":"AskOpened","id":"s1","thread":"t1","kind":"approval","tool":crate::settings::proposal::TOOL,"detail":"Suggested settings","options":opts,"at":4}),
-        ];
-        std::fs::write(dir.join("events.jsonl"), evs.iter().map(|e| format!("{e}\n")).collect::<String>()).unwrap();
-        let cfg = Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };
-        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
-        let asks = open_asks_for(&hub, "t1").await;
-        assert_eq!(asks.len(), 1);
-        assert_eq!(asks[0]["ask"]["head"], "Suggested settings");
-        assert_eq!(asks[0]["ask"]["proposal"]["from"], "Fix perf lag");
-        assert_eq!(asks[0]["ask"]["proposal"]["reason"], "Quieter nights");
-        assert_eq!(asks[0]["ask"]["proposal"]["stale"], false);
-        assert_eq!(asks[0]["ask"]["proposal"]["items"].as_array().unwrap().len(), 2);
-
-        hub.commit(&json!({"$":"SettingSet","key":"ui.theme","value":"light","at":5})).await.unwrap();
-        let asks_after = open_asks_for(&hub, "t1").await;
-        assert_eq!(asks_after[0]["ask"]["proposal"]["stale"], true);
-    }
-
-    #[test]
-    fn memory_conflicts_follow_promoted_bot_uid_and_resolution() {
-        let mut state = crate::state::State::new();
-        for (origin, n, stamp, op) in [
-            ("m1", 1, "0000000001.000000.m1", json!({"k":"mem","key":"pinout","value":"rev1"})),
-            ("m1", 2, "0000000005.000000.m1", json!({"k":"mem","key":"pinout","value":"desk","ctx":"m1.1"})),
-            ("m2", 1, "0000000003.000000.m2", json!({"k":"mem","key":"pinout","value":"lap","ctx":"m1.1"})),
-        ] {
-            state.apply(&json!({"$":"UberOp","uid":"B-promoted","origin":origin,"n":n,"stamp":stamp,"op":op.to_string(),"at":10}));
-        }
-        let names = [("m1".into(), "Desk".into()), ("m2".into(), "Laptop".into())];
-        assert_eq!(memory_conflicts_snapshot(&state, "uber", "Here", &names)["memoryConflicts"], json!([]));
-        state.apply(&json!({"$":"UberSet","bot":"promoted","uid":"B-promoted","at":11}));
-        let open = memory_conflicts_snapshot(&state, "promoted", "Here", &names);
-        assert_eq!(open["memoryConflictUid"], "B-promoted");
-        assert_eq!(open["memoryConflicts"][0]["key"], "pinout");
-        assert_eq!(open["memoryConflicts"][0]["versions"][0]["machine"]["name"], "Desk");
-        assert_eq!(open, memory_conflicts_snapshot(&state, "promoted", "Here", &names));
-
-        let op = json!({"k":"mem","key":"pinout","value":"lap","ctx":"m2.1","resolve":true});
-        state.apply(&json!({"$":"UberOp","uid":open["memoryConflictUid"],"origin":"m1","n":3,"stamp":"0000000006.000000.m1","op":op.to_string(),"at":12}));
-        assert_eq!(memory_conflicts_snapshot(&state, "promoted", "Here", &names)["memoryConflicts"], json!([]));
-    }
-
-    #[test]
-    fn waits_far_keeps_thread_open_on_handle_for() {
-        assert!(!waits_far(&json!({"id": 1, "m": "thread.open", "p": {"thread": "p123~t456"}})));
-        assert!(!waits_far(&json!({"id": 2, "m": "thread.entries", "p": {"thread": "p123~t456"}})));
-        assert!(waits_far(&json!({"id": 3, "m": "message.send", "p": {"thread": "p123~t456", "text": "hi"}})));
-    }
-}

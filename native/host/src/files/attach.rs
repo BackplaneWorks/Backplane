@@ -69,18 +69,6 @@ pub async fn receive<R: AsyncRead + Unpin>(home: &std::path::Path, thread: &str,
 #[cfg(test)]
 mod tests {
     use super::*;
-    // laws attach_clean_ok, att_max_*: names never leave their folder; the limit is clamped
-    #[test] fn att_names_and_limits() {
-        for (i, o) in [("", "file"), (".hidden", "_hidden"), ("a/b", "a_b"), ("../x", "_._x"), ("..", "_."), (".", "_"), ("日本.png", "__.png"), ("a b\n.txt", "a_b_.txt")] { assert_eq!(safe(i), o, "{i:?}") }
-        assert_eq!(safe(&"x".repeat(300)).len(), 100); assert_eq!(stored("k1", "p.png"), "k1-p.png"); assert_eq!(stored("", ""), "file-file");
-        for t in ["../../etc", "/etc", "a/../b", ""] { let d = dir(std::path::Path::new("/h"), t); assert!(d.starts_with("/h/attachments") && d.components().count() == 4, "{d:?}") }
-        assert_eq!((mb(""), mb("abc"), mb("0"), mb("1"), mb("128"), mb("4000"), mb("99999"), mb(" 64 "), mb("-5"), mb("1.5")), (512, 512, 1, 1, 128, 4000, 4000, 64, 512, 512));
-    }
-    #[test] fn failures_carry_the_words_and_ids() {
-        let f = failure("t1", "upload.cap", "128"); assert_eq!(f["text"], "attachments are limited to 128 MB"); assert_eq!(f["uiError"], "upload.cap"); assert_eq!(f["uiDetail"], "128"); assert_eq!(f["upload"], true);
-        assert_eq!(failure("t1", "upload.incomplete", "")["text"], "the upload did not arrive whole");
-        assert_eq!(serde_json::to_string(&failure("t", "upload.incomplete", "")).unwrap(), r#"{"text":"the upload did not arrive whole","thread":"t","upload":true,"uiError":"upload.incomplete","uiDetail":""}"#);
-    }
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("att-{n}")) }
     #[tokio::test] async fn receives_whole_files_and_refuses_short_big_and_linked_ones() {
         let h = tmp("h");

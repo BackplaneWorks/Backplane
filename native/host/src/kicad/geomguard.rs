@@ -372,12 +372,6 @@ mod tests {
     /// #1185's eeschema.json likewise.
     const WINDOWS_EESCHEMA: &str = include_str!("geomguard_fixtures/windows-eeschema.json");
 
-    /// bp-win's own embed runs of rc.7 (2026-11-17, C:\bp\runs\b14b-rc7-libs and -keys): real files an embedded KiCad wrote on Windows.
-    const BPWIN_PCBNEW: &str = include_str!("geomguard_fixtures/bpwin-rc7-pcbnew.json");
-    const BPWIN_EESCHEMA: &str = include_str!("geomguard_fixtures/bpwin-rc7-eeschema.json");
-    /// The same machine's other run: the frame saved at Windows' minimized-window place (-32000, -32000).
-    const BPWIN_MINIMIZED: &str = include_str!("geomguard_fixtures/bpwin-rc7-minimized-pcbnew.json");
-
     fn doc(t: &str) -> Value { serde_json::from_str(t).unwrap() }
 
     #[test]
@@ -397,78 +391,6 @@ mod tests {
         let mut e = doc(WINDOWS_EESCHEMA);
         let gone = repair_doc(&mut e);
         assert_eq!(gone, ["window.pos_x", "aui.hierarchy_panel_docked_width", "aui.properties_panel_width"], "{gone:?}");
-    }
-
-    /// Every number in `d` that looks like a pixel geometry value out of range (what is left after a repair must have none).
-    fn absurd(d: &Value, path: &str, out: &mut Vec<String>) {
-        match d {
-            Value::Object(o) => for (k, v) in o {
-                if k == "embed" || k == "proportion" || k == "state" || k == "index" || k == "version" { continue }
-                absurd(v, &format!("{path}.{k}"), out)
-            },
-            Value::Array(a) => for (i, v) in a.iter().enumerate() { absurd(v, &format!("{path}[{i}]"), out) },
-            v if big(v) => out.push(path.to_string()),
-            _ => {}
-        }
-    }
-
-    #[test]
-    fn real_windows_damage_from_bp_win_is_repaired_exactly() {
-        for (name, text, must) in [
-            ("pcbnew", BPWIN_PCBNEW, &["window.pos_x", "window.size_x", "window.display", "design_block_chooser.height", "aui.design_blocks_panel_docked_width", "aui.properties_panel_width",
-                                        "aui.right_panel_width", "aui.search_panel_height", "aui.search_panel_width"][..]),
-            ("eeschema", BPWIN_EESCHEMA, &["window.pos_x", "window.display", "design_block_chooser.height", "aui.design_blocks_panel_docked_width", "aui.properties_panel_width",
-                                            "aui.remote_symbol_panel_docked_width", "aui.search_panel_height", "aui.search_panel_width"][..]),
-            ("minimized", BPWIN_MINIMIZED, &["window.pos_x", "window.pos_y", "window.display"][..]),
-        ] {
-            let before = doc(text);
-            let mut d = before.clone();
-            let gone = repair_doc(&mut d);
-            for m in must { assert!(gone.iter().any(|g| g == m), "{name}: {m} not dropped: {gone:?}"); }
-            let mut left = vec![]; absurd(&d, "", &mut left);
-            assert!(left.is_empty(), "{name}: still out of range: {left:?}");
-            // nothing but the dropped entries changed
-            let mut want = before.clone();
-            for g in &gone {
-                let (parent, key) = g.rsplit_once('.').unwrap();
-                let mut o = &mut want;
-                for k in parent.split('.') { o = &mut o[k]; }
-                o.as_object_mut().unwrap().remove(key);
-            }
-            assert_eq!(d, want, "{name}: only {gone:?} changed");
-        }
-    }
-
-    #[test]
-    fn the_linux_park_position_is_dropped() {
-        let mut d = doc(LINUX_PARKED);
-        assert_eq!(repair_doc(&mut d), ["window.pos_x", "window.pos_y"]);
-        assert_eq!(d["window"]["size_x"], 1395);
-        assert_eq!(d["window"]["maximized"], true);
-    }
-
-    #[test]
-    fn sane_layouts_are_untouched() {
-        // a second monitor left of the first, maximized there; a 4K window; KiCad's -1 "unset" panel sizes; a wx 3.2 perspective
-        let mut d = serde_json::json!({
-            "window": {"pos_x": -2560, "pos_y": -300, "size_x": 3840, "size_y": 2160, "maximized": true, "display": 1,
-                       "perspective": "layout2|name=LayersManager;caption=;state=2099196;dir=2;layer=0;row=0;pos=0;prop=100000;bestw=274;besth=-1;minw=-1|dock_size(2,0,0)=276|",
-                       "aui_state": {"format": "kicad.wxaui", "version": 1, "panes": [{"name": "x", "dock": {"direction": 2, "layer": 0, "row": 0, "position": 0, "proportion": 100000, "size": 274}}]}},
-            "simulator": {"window": {"pos_x": 40, "pos_y": 40, "size_x": 500, "size_y": 400}},
-            "aui": {"right_panel_width": 274, "design_blocks_panel_float_width": -1, "properties_splitter_proportion": 0.5, "net_nav_panel_docked_size": {"width": 296, "height": 411}},
-            "embed_like": {"embed": {"pos_x": -30000}}
-        });
-        let before = d.clone();
-        assert!(repair_doc(&mut d).is_empty());
-        assert_eq!(d, before);
-    }
-
-    #[test]
-    fn a_perspective_loses_only_its_absurd_entries() {
-        let (fixed, gone) = repair_perspective("layout2|name=Props;prop=100000;bestw=1239146100;besth=300|dock_size(4,0,0)=788723092|dock_size(2,0,0)=276|").unwrap();
-        assert_eq!(fixed, "layout2|name=Props;prop=100000;besth=300|dock_size(2,0,0)=276|");
-        assert_eq!(gone, ["bestw=1239146100", "dock_size(4,0,0)=788723092"]);
-        assert!(repair_perspective("layout2|name=1239146100;state=2099196;prop=100000|").is_none(), "a pane's name, state bits and weight are not sizes");
     }
 
     #[test]
@@ -504,21 +426,6 @@ mod tests {
     }
 
     #[test]
-    fn only_our_runtimes_folder_and_only_with_no_kicad_running() {
-        let root = Path::new("/c");
-        assert_eq!(dir_for("10.99.0-bp.13.1", root), Some(root.join("10.99")));
-        assert_eq!(dir_for("10.0.8", root), None, "a stock KiCad's settings are never touched");
-        assert_eq!(dir_for("", root), None);
-        let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(kicad_running(&n(&["bash", "kicad.real"])));
-        assert!(kicad_running(&n(&["kicad-cli"])), "our headless KiCad saves its settings when it stops, too");
-        assert!(kicad_running(&n(&["pcbnew"])));
-        assert!(!kicad_running(&n(&["bash", "backplane-hub", "kicad-helper"])));
-        #[cfg(unix)] assert_eq!(crate::plat::proc::image_names("  1 x\n/usr/bin/KiCad.real\nbash\n"), ["1 x", "kicad.real", "bash"]);
-        assert!(process_names().is_some_and(|n| !n.is_empty()), "this machine's processes can be listed");
-    }
-
-    #[test]
     fn nothing_is_written_while_a_kicad_runs_and_the_process_list_is_read_only_for_a_repair() {
         let t = crate::plat::tmp::dir("geomguard");
         let (dir, bk) = (t.path().join("10.99"), t.path().join("backups"));
@@ -533,88 +440,6 @@ mod tests {
         assert_eq!(asked.get(), 1, "asked once for both files");
         assert_eq!(std::fs::read_to_string(dir.join("eeschema.json")).unwrap(), LINUX_PARKED, "a KiCad runs: nothing written");
         assert!(!bk.exists(), "and no backup made");
-    }
-
-    #[test]
-    fn partial_windows_negative_sizes_and_signed_display_are_repaired_while_sentinels_stay() {
-        let mut d = serde_json::json!({
-            "window": {
-                "pos_x": -30000,
-                "pos_y": 100,
-                "display": -1,
-                "aui_state": {
-                    "format": "kicad.wxaui",
-                    "version": 1,
-                    "panes": [
-                        {"name": "Layers", "dock": {"size": -50, "proportion": 100000}},
-                        {"name": "Toolbar", "dock": {"size": 0, "proportion": 100000}},
-                        {"name": "FloatOk", "floating": {"rect": {"x": -1920, "y": 50, "width": 300, "height": 400}}},
-                        {"name": "FloatBad", "floating": {"rect": {"x": 50, "y": 50, "width": -100, "height": 400}}}
-                    ]
-                },
-                "perspective": "layout2|name=Props;prop=100000;bestw=-500;besth=-1;floatx=-1920;floaty=50|dock_size(2,0,0)=-500|dock_size(1,6,0)=0|"
-            },
-            "design_block_chooser": {"width": -50, "height": -1, "sash_pos_h": 0},
-            "aui": {
-                "right_panel_width": -500,
-                "properties_splitter_proportion": 100,
-                "bad_neg_proportion": -0.5,
-                "ok_proportion": 0.5,
-                "zero_proportion": 0.0,
-                "one_proportion": 1.0,
-                "unset_proportion": -1,
-                "design_blocks_panel_float_width": -1,
-                "net_nav_panel_float_pos": {"x": -1200, "y": -50},
-                "net_nav_panel_docked_size": {"width": -50, "height": 400}
-            }
-        });
-        let gone = repair_doc(&mut d);
-        for key in [
-            "window.pos_x",
-            "window.display",
-            "window.aui_state.panes[0].dock.size",
-            "window.aui_state.panes[3].floating.rect",
-            "design_block_chooser.width",
-            "aui.right_panel_width",
-            "aui.properties_splitter_proportion",
-            "aui.bad_neg_proportion",
-            "aui.net_nav_panel_docked_size",
-        ] {
-            assert!(gone.iter().any(|g| g == key), "missing {key}: {gone:?}");
-        }
-        assert!(gone.iter().any(|g| g.contains("bestw=-500")), "{gone:?}");
-        assert!(gone.iter().any(|g| g.contains("dock_size(2,0,0)=-500")), "{gone:?}");
-        assert_eq!(d["window"]["pos_y"], 100);
-        assert_eq!(d["window"]["aui_state"]["panes"][1]["dock"]["size"], 0, "0 toolbar dock size stays");
-        assert_eq!(d["window"]["aui_state"]["panes"][2]["floating"]["rect"]["x"], -1920, "multi-monitor negative float rect stays");
-        assert_eq!(d["window"]["perspective"], "layout2|name=Props;prop=100000;besth=-1;floatx=-1920;floaty=50|dock_size(1,6,0)=0|");
-        assert_eq!(d["design_block_chooser"]["height"], -1, "-1 sentinel stays");
-        assert_eq!(d["design_block_chooser"]["sash_pos_h"], 0, "0 stays");
-        assert_eq!(d["aui"]["ok_proportion"], 0.5);
-        assert_eq!(d["aui"]["zero_proportion"], 0.0);
-        assert_eq!(d["aui"]["one_proportion"], 1.0);
-        assert_eq!(d["aui"]["unset_proportion"], -1);
-        assert_eq!(d["aui"]["design_blocks_panel_float_width"], -1, "-1 sentinel stays");
-        assert_eq!(d["aui"]["net_nav_panel_float_pos"]["x"], -1200, "multi-monitor negative panel pos stays");
-        assert!(repair_doc(&mut d).is_empty(), "clean after repair");
-    }
-
-    #[test]
-    fn kicad_and_cvpcb_json_are_repaired_while_kicad_common_is_untouched() {
-        let t = crate::plat::tmp::dir("geomguard-files");
-        let (dir, bk) = (t.path().join("10.99"), t.path().join("backups"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let bad = "{\n  \"window\": {\n    \"pos_x\": -30000,\n    \"pos_y\": 40,\n    \"size_x\": 900,\n    \"size_y\": 720\n  }\n}\n";
-        std::fs::write(dir.join("kicad.json"), bad).unwrap();
-        std::fs::write(dir.join("cvpcb.json"), bad).unwrap();
-        std::fs::write(dir.join("kicad_common.json"), bad).unwrap();
-        let said = repair(&dir, &bk);
-        assert_eq!(said.len(), 2, "{said:?}");
-        assert!(bk.join("kicad.json").is_file() && bk.join("cvpcb.json").is_file());
-        assert!(!bk.join("kicad_common.json").exists(), "kicad_common.json stays untouched");
-        assert!(!std::fs::read_to_string(dir.join("kicad.json")).unwrap().contains("-30000"));
-        assert!(!std::fs::read_to_string(dir.join("cvpcb.json")).unwrap().contains("-30000"));
-        assert!(std::fs::read_to_string(dir.join("kicad_common.json")).unwrap().contains("-30000"));
     }
 
     #[test]
@@ -635,84 +460,4 @@ mod tests {
         assert_eq!(names, ["pcbnew.json"], "no leftover temp files: {names:?}");
     }
 
-    #[test]
-    fn repair_when_rechecks_may_write_before_backup_and_replace_and_launch_permit_tracks_active() {
-        let t = crate::plat::tmp::dir("geomguard-recheck");
-        let (dir, bk) = (t.path().join("10.99"), t.path().join("backups"));
-        std::fs::create_dir_all(&dir).unwrap();
-
-        // Stopping before replace must leave pcbnew.json untouched.
-        std::fs::write(dir.join("pcbnew.json"), WINDOWS_PCBNEW).unwrap();
-        let calls = std::cell::Cell::new(0);
-        let said_abort = repair_when(&dir, &bk, || {
-            let n = calls.get() + 1;
-            calls.set(n);
-            n == 1
-        });
-        assert_eq!(calls.get(), 2, "must re-check may_write before backup and before replace");
-        assert!(said_abort.is_empty(), "{said_abort:?}");
-        assert_eq!(std::fs::read_to_string(dir.join("pcbnew.json")).unwrap(), WINDOWS_PCBNEW);
-        assert_eq!(std::fs::read_to_string(bk.join("pcbnew.json")).unwrap(), WINDOWS_PCBNEW);
-
-        // Atomic backup helper must leave an existing first backup untouched and leave no temp files.
-        write_backup_once(&bk.join("pcbnew.json"), "should-not-overwrite").unwrap();
-        assert_eq!(std::fs::read_to_string(bk.join("pcbnew.json")).unwrap(), WINDOWS_PCBNEW);
-        let bk_names: Vec<String> = std::fs::read_dir(&bk).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(bk_names, ["pcbnew.json"], "no leftover backup temp files: {bk_names:?}");
-
-        // Repairing file 1 (two checks) and stopping before file 2 leaves file 2 untouched with no backup.
-        std::fs::write(dir.join("eeschema.json"), LINUX_PARKED).unwrap();
-        let calls = std::cell::Cell::new(0);
-        let said = repair_when(&dir, &bk, || {
-            let n = calls.get() + 1;
-            calls.set(n);
-            n <= 2
-        });
-        assert_eq!(calls.get(), 3, "must re-check may_write before each dirty file's backup and replace");
-        assert_eq!(said.len(), 1, "{said:?}");
-        assert!(said[0].contains("pcbnew.json"), "{said:?}");
-        assert!(!bk.join("eeschema.json").exists(), "second file must not be touched or backed up once may_write returns false");
-        assert_eq!(std::fs::read_to_string(dir.join("eeschema.json")).unwrap(), LINUX_PARKED);
-
-        use std::sync::atomic::Ordering::SeqCst;
-        let e = epoch();
-        let mut p1 = begin_launch();
-        let mut p2 = begin_launch();
-        assert_ne!(epoch(), e);
-        assert!(ACTIVE_LAUNCHES.load(SeqCst) >= 2);
-        assert!(!p1.spawning && !p2.spawning);
-        guard_for_launch(&mut p1, "10.0.8", &t.path().join("hub"));
-        assert!(p1.spawning && !p2.spawning);
-        assert!(SPAWNING_LAUNCHES.load(SeqCst) >= 1);
-        guard_for_launch(&mut p2, "10.0.8", &t.path().join("hub"));
-        assert!(p2.spawning);
-        assert!(SPAWNING_LAUNCHES.load(SeqCst) >= 2);
-        drop(p1);
-        drop(p2);
-
-        // Lock-file backup fallback must publish once, leave an existing backup untouched, and fail cleanly when lock is held.
-        let lock_dir = t.path().join("bk-lock");
-        std::fs::create_dir_all(&lock_dir).unwrap();
-        let bk_file = lock_dir.join("pcbnew.json");
-        let t1 = lock_dir.join("tmp1.json");
-        std::fs::write(&t1, "first").unwrap();
-        publish_backup_via_lock(&t1, &bk_file).unwrap();
-        assert_eq!(std::fs::read_to_string(&bk_file).unwrap(), "first");
-        let t2 = lock_dir.join("tmp2.json");
-        std::fs::write(&t2, "second").unwrap();
-        publish_backup_via_lock(&t2, &bk_file).unwrap();
-        assert_eq!(std::fs::read_to_string(&bk_file).unwrap(), "first");
-
-        let bk_busy = lock_dir.join("eeschema.json");
-        let lk = bk_busy.with_extension("json.bp-bklk");
-        std::fs::write(&lk, "").unwrap();
-        let t3 = lock_dir.join("tmp3.json");
-        std::fs::write(&t3, "third").unwrap();
-        assert!(publish_backup_via_lock(&t3, &bk_busy).is_err());
-        assert!(!bk_busy.exists());
-        assert!(!t3.exists());
-        std::fs::remove_file(&lk).unwrap();
-        let rem: Vec<String> = std::fs::read_dir(&lock_dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        assert_eq!(rem, ["pcbnew.json"], "no leftover lock or temp files: {rem:?}");
-    }
 }

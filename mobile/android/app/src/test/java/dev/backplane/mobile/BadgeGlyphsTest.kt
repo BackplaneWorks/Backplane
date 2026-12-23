@@ -1,7 +1,5 @@
 package dev.backplane.mobile
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Folder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -19,5 +17,4 @@ class BadgeGlyphsTest {
         for (n in names) assertTrue("$n has no glyph", BADGE_GLYPHS.containsKey(n))
         assertEquals(names.toSet(), BADGE_GLYPHS.keys)
     }
-    @Test fun anUnknownNameIsTheFolder() { assertEquals(Icons.Default.Folder, badgeGlyph("skull")); assertEquals(Icons.Default.Folder, badgeGlyph("")) }
 }

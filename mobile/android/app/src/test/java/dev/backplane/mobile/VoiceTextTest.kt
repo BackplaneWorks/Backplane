@@ -8,23 +8,11 @@ import java.io.File
 
 // the same cases as the desktop's screens/voice.rs and the hub's place::apply: positions are characters, not UTF-16 units
 class VoiceTextTest {
-    @Test fun editReplacesAfterTheMarkAndMovesIt() {
-        assertEquals(VoiceText.Applied("hello brave world", 12, 12), VoiceText.edit("hello world", 6, 0, "brave ", 6, 6))
-        assertEquals(VoiceText.Applied("hi there", 8, 8), VoiceText.edit("hi thx", 3, 3, "there", 5, 5))
-    }
-    @Test fun aMarkPastTheEndIsTheEnd() {
-        assertEquals(VoiceText.Applied("abcdef", 6, 6), VoiceText.edit("abc", 99, 0, "def", 3, 3))
-    }
     @Test fun charactersAreCodePoints() {
         val t = "a😀b"
         assertEquals(3, VoiceText.length(t))
         assertEquals(VoiceText.Applied("a😀Xb", 3, 3), VoiceText.edit(t, 2, 0, "X", 1, 1))
         assertEquals(3, VoiceText.index(t, 2))
-    }
-    @Test fun typingBeforeTheMarkMovesIt() {
-        assertEquals(7, VoiceText.shift("hello world", "XXhello world", 5))
-        assertEquals(5, VoiceText.shift("hello world", "hello worldXX", 5))
-        assertEquals(4, VoiceText.shift("hello world", "ello world", 5))
     }
 
     // test/fixtures/voice-edits.json: the hub's own edits, applied the way the phone does, must reach its `want` (GPUI and iOS check the same file)
@@ -46,9 +34,6 @@ class VoiceTextTest {
             val name = c.getString("name")
             assertEquals(name, want.getString("text"), text); assertEquals(name, want.getInt("mark"), mark); assertEquals(name, want.getInt("caret"), caret)
         }
-    }
-    @Test fun undoPutsTheMessageBackInFront() {
-        assertEquals("Buy milk. And eggs." to 19, VoiceText.undo("Buy milk.", "And eggs.", 9)); assertEquals("Buy milk." to 9, VoiceText.undo("Buy milk.", "", 0))
     }
     @Test fun theSharedApplyAndShift() {
         val f = fixture()

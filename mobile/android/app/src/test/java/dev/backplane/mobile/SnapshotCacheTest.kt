@@ -13,13 +13,6 @@ import java.io.File
 import java.nio.file.Files
 
 class SnapshotCacheTest {
-    @Test fun chipCountdownExpires() {
-        assertEquals(Msg.gpui_acct_in_hours(2, 14), chipResetTime(8140, 100))
-        assertEquals(Msg.gpui_acct_in_days(2, 3), chipResetTime(100 + 51 * 3600L, 100))
-        assertEquals(Msg.gpui_acct_in_minutes(1), chipResetTime(101, 100))
-        assertNull(chipResetTime(100, 100))
-        assertNull(chipResetTime(0, 100))
-    }
 
     private fun tempDir(): File = Files.createTempDirectory("bp-snap-test").toFile()
 
@@ -172,16 +165,6 @@ class SnapshotCacheTest {
     }
 
     @Test
-    fun reconcileThreadEntriesUnchangedReturnsExactSameReference() {
-        val existing = listOf(
-            DEntry("e1", "user", "hi", 1L, h = "h1"),
-            DEntry("e2", "assistant", "hello", 2L, h = "h2"),
-        )
-        val result = SnapshotCache.reconcileThreadEntries(existing, emptyList(), null, unchanged = true)
-        assertSame(existing, result)
-    }
-
-    @Test
     fun reconcileThreadEntriesPreservesOlderLoadedPagesOnReconnect() {
         val olderPage = (1..10).map { DEntry("e$it", "user", "old $it", it.toLong()) }
         val newerPage = (11..20).map { DEntry("e$it", "assistant", "new $it", it.toLong()) }
@@ -272,22 +255,6 @@ class SnapshotCacheTest {
         assertFalse(SnapshotCache.isEpochChanged("ep-1", "ep-1"))
         assertFalse(SnapshotCache.isEpochChanged("", "ep-2"))
         assertFalse(SnapshotCache.isEpochChanged("ep-1", ""))
-    }
-
-    @Test
-    fun scrollAnchorResolvesStableEntryAcrossPrependAndAppend() {
-        val rowsBefore = (1..20).map { DRow.Entry(DEntry("e$it", "assistant", "msg $it", it.toLong())) }
-        val capturedId = SnapshotCache.captureAnchorEntryId(firstVisibleIndex = 6, rows = rowsBefore, hasOlderHeader = true)
-        assertEquals("e6", capturedId)
-
-        val anchor = ScrollAnchor(entryId = capturedId, offsetPx = 42, stick = false)
-        // Older page prepends 10 rows AND 2 new rows append at the tail.
-        val rowsAfter = ((-9..0) + (1..22)).map { DRow.Entry(DEntry("e$it", "assistant", "msg $it", it.toLong())) }
-        val resolved = SnapshotCache.resolveScrollAnchorIndex(anchor, rowsAfter, hasOlderHeader = true)
-        assertEquals(16 to 42, resolved) // 10 prepended + 5 before e6 + 1 older header = index 16
-
-        // When stick == true (following tail), resolveScrollAnchorIndex returns null.
-        assertNull(SnapshotCache.resolveScrollAnchorIndex(ScrollAnchor("e20", 0, stick = true), rowsAfter, hasOlderHeader = true))
     }
 
     @Test

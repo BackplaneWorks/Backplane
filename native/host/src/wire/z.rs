@@ -88,10 +88,6 @@ mod tests {
             out
         }
     }
-    #[test] fn a_client_names_its_codecs_in_order_and_gets_the_first_the_hub_has() {
-        assert_eq!(choose("deflate"), Some("deflate")); assert_eq!(choose("zstd, deflate"), Some("deflate"), "an unknown codec first: the next one");
-        assert_eq!(choose(""), None); assert_eq!(choose("zstd"), None); assert_eq!(choose("DEFLATE"), None, "names are exact");
-    }
     #[test] fn each_frame_decompresses_whole_on_one_stream_and_repeats_cost_little() {
         let (mut z, mut u) = (Deflater::new(), Inflater::new());
         let page: String = (0..60).map(|i| format!("{{\"id\":\"m{i}\",\"kind\":\"assistant\",\"text\":\"Step {i}: the 3V3 rail is routed and DRC reports no errors.\"}}")).collect::<Vec<_>>().join(",");

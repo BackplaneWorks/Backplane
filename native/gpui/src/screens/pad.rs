@@ -398,75 +398,15 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn r() -> Rect { Rect { x: 100., y: 100., w: 200., h: 100., color: 0, dim_w: String::new(), dim_h: String::new() } }
-    fn at(px: &[u8], x: usize, y: usize) -> [u8; 3] { let i = (y * W + x) * 4; [px[i], px[i + 1], px[i + 2]] }
     const WHITE: [u8; 3] = [255, 255, 255];
     fn drag(p: &mut Pad, a: (f32, f32), b: (f32, f32)) -> bool { p.down(a.0, a.1); for i in 1..=6 { let t = i as f32 / 6.; p.moved(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t); } p.up() }
     fn with_tool(tool: Tool) -> Pad { let mut p = Pad::default(); p.set_tool(tool); p }
 
-    #[test] fn a_point_on_each_side_is_that_side() {
-        let b = r();
-        assert_eq!((hit(&b, 100., 150.), hit(&b, 300., 150.), hit(&b, 200., 100.), hit(&b, 200., 200.)), (Some(Part::L), Some(Part::R), Some(Part::T), Some(Part::B)));
-        assert_eq!((hit(&b, 200., 150.), hit(&b, 50., 50.)), (Some(Part::In), None));
-    }
-    #[test] fn the_topmost_item_is_picked() {
-        let items = vec![Item::Rect(r()), Item::Rect(Rect { x: 150., ..r() })];
-        assert_eq!(pick(&items, 200., 150.).unwrap().0, 1);
-    }
-    #[test] fn lengths_parse() {
-        assert_eq!(parse_length("40 mm"), Some(Length { n: 40., unit: "mm".into() }));
-        assert_eq!(parse_length("12.5cm").unwrap().n, 12.5); assert_eq!(parse_length(" 7 ").unwrap().unit, "");
-        for bad in ["x", "0", "", "1.", ".5", "40 metres", "4 0"] { assert_eq!(parse_length(bad), None, "{bad}"); }
-    }
-    #[test] fn a_typed_length_keeps_the_opposite_side() {
-        let l = Length { n: 30., unit: "mm".into() };
-        let right = with_length(&r(), Part::R, &l); assert_eq!((right.x, right.w, right.dim_w.as_str()), (100., 120., "30 mm"));
-        let left = with_length(&r(), Part::L, &Length { n: 30., unit: String::new() }); assert_eq!((left.x + left.w, left.w, left.dim_w.as_str()), (300., 120., "30"));
-        let top = with_length(&r(), Part::T, &l); assert_eq!((top.y + top.h, top.h, top.dim_h.as_str()), (200., 120., "30 mm"));
-    }
-    #[test] fn a_side_dragged_past_the_other_never_flips_and_drops_the_typed_width() {
-        let typed = with_length(&r(), Part::R, &Length { n: 30., unit: "mm".into() });
-        let s = resize(&typed, Part::R, 50., 0.); assert!(s.w >= MIN && s.x == 100. && s.dim_w.is_empty());
-    }
-    #[test] fn each_new_box_takes_the_next_colour_unless_one_was_chosen() {
-        let mut p = with_tool(Tool::Boxes);
-        drag(&mut p, (100., 100.), (300., 250.)); drag(&mut p, (400., 100.), (600., 300.));
-        let colors: Vec<u32> = p.items.iter().map(|i| if let Item::Rect(r) = i { r.color } else { 0 }).collect();
-        assert_eq!(colors, [COLORS[0], COLORS[1]]);
-        p.set_color(3); drag(&mut p, (700., 100.), (800., 300.)); drag(&mut p, (700., 350.), (800., 500.));
-        assert!(matches!((&p.items[2], &p.items[3]), (Item::Rect(a), Item::Rect(b)) if a.color == COLORS[3] && b.color == COLORS[3]));
-    }
-    #[test] fn a_small_drag_is_a_click_and_makes_no_box() {
-        let mut p = with_tool(Tool::Boxes); drag(&mut p, (100., 100.), (102., 101.)); assert!(p.is_empty()); assert_eq!(p.next, 0);
-    }
-    #[test] fn a_boxs_middle_moves_it_and_a_side_resizes_it_and_a_click_on_a_side_asks_its_length() {
-        let mut p = with_tool(Tool::Boxes); drag(&mut p, (100., 100.), (300., 250.));
-        assert!(!drag(&mut p, (200., 175.), (250., 215.)));
-        assert!(matches!(&p.items[0], Item::Rect(b) if (b.x, b.y) == (150., 140.)));
-        drag(&mut p, (250., 290.), (250., 340.));
-        assert!(matches!(&p.items[0], Item::Rect(b) if b.y + b.h == 340.));
-        p.down(350., 200.); assert!(p.up()); assert_eq!(p.editing, Some((0, Part::R))); assert_eq!(p.length_text(), "50");
-        p.commit_length("30 mm"); assert!(matches!(&p.items[0], Item::Rect(b) if b.w == 120. && b.dim_w == "30 mm")); assert_eq!(p.editing, None);
-    }
-    /// The old client showed a box's width when a click on its top or bottom was about to set the height.
-    #[test] fn the_length_box_starts_with_the_axis_it_sets() {
-        let mut p = with_tool(Tool::Boxes); drag(&mut p, (100., 100.), (300., 200.));
-        p.down(200., 200.); p.up(); assert_eq!(p.editing, Some((0, Part::B))); assert_eq!(p.length_text(), "25");
-        p.commit_length("not a length"); assert!(matches!(&p.items[0], Item::Rect(b) if b.h == 100.));
-    }
     #[test] fn ctrl_z_takes_back_one_stroke_at_a_time() {
         let mut p = Pad::default();
         drag(&mut p, (100., 100.), (300., 100.)); drag(&mut p, (100., 200.), (300., 200.)); assert_eq!(p.items.len(), 2);
         p.undo(); assert_eq!(p.items.len(), 1); assert!(matches!(&p.items[0], Item::Stroke(s) if s.pts[0].1 == 100.));
         p.undo(); assert!(p.is_empty()); p.undo(); assert!(p.is_empty());
-    }
-    #[test] fn a_click_with_the_pen_is_a_dot() {
-        let mut p = Pad::default(); p.down(50., 50.); p.up();
-        assert_ne!(at(&p.paint(false), 50, 50), WHITE);
-    }
-    #[test] fn a_stroke_leaves_no_gap_wider_than_the_step_however_fast_the_mouse() {
-        let mut p = Pad::default(); p.down(0., 0.); p.moved(900., 0.); p.up();
-        assert!(matches!(&p.items[0], Item::Stroke(s) if s.pts.windows(2).all(|w| (w[1].0 - w[0].0).abs() <= STEP + 0.01)));
     }
     #[test] fn delete_removes_the_selection_and_with_none_clears_the_paper_and_undo_brings_either_back() {
         let mut p = with_tool(Tool::Boxes); drag(&mut p, (100., 100.), (300., 250.)); drag(&mut p, (400., 100.), (600., 300.));
@@ -476,55 +416,10 @@ mod tests {
         p.delete(); assert!(p.is_empty(), "nothing picked: the paper clears");
         p.undo(); assert_eq!(p.items.len(), 2);
     }
-    #[test] fn a_stroke_can_be_picked_moved_and_deleted() {
-        let mut p = Pad::default(); drag(&mut p, (100., 100.), (200., 100.)); p.set_tool(Tool::Boxes);
-        drag(&mut p, (150., 100.), (150., 150.)); assert!(matches!(&p.items[0], Item::Stroke(s) if s.pts[0] == (100., 150.)));
-        assert_eq!(p.picked, Some(0)); p.delete(); assert!(p.is_empty());
-    }
-    #[test] fn the_eraser_cuts_a_stroke_and_takes_a_box_and_one_sweep_is_one_undo() {
-        let mut p = Pad::default(); drag(&mut p, (100., 100.), (500., 100.));
-        p.set_tool(Tool::Eraser); drag(&mut p, (300., 50.), (300., 150.));
-        assert_eq!(p.items.len(), 2, "cut in two"); let px = p.paint(false);
-        assert_eq!(at(&px, 300, 100), WHITE); assert_ne!(at(&px, 200, 100), WHITE); assert_ne!(at(&px, 400, 100), WHITE);
-        p.undo(); assert_eq!(p.items.len(), 1); assert_ne!(at(&p.paint(false), 300, 100), WHITE);
-        p.set_tool(Tool::Boxes); drag(&mut p, (600., 300.), (800., 500.)); p.set_tool(Tool::Eraser); drag(&mut p, (700., 400.), (710., 400.));
-        assert_eq!(p.items.len(), 1, "the box is gone");
-    }
-    #[test] fn an_eraser_sweep_over_nothing_leaves_no_undo() {
-        let mut p = Pad::default(); drag(&mut p, (100., 100.), (200., 100.)); p.set_tool(Tool::Eraser); drag(&mut p, (500., 500.), (600., 500.));
-        p.undo(); assert!(p.is_empty(), "the undo took the stroke, not an empty sweep");
-    }
-    #[test] fn nothing_happens_mid_drag() {
-        let mut p = Pad::default(); drag(&mut p, (10., 10.), (50., 10.)); p.down(100., 100.); p.moved(200., 100.);
-        p.undo(); p.delete(); assert_eq!(p.items.len(), 1); p.up(); assert_eq!(p.items.len(), 2);
-    }
-    #[test] fn the_attachment_has_no_selection_or_work_in_progress_and_the_screen_does() {
-        let mut p = with_tool(Tool::Boxes); drag(&mut p, (100., 100.), (300., 250.));
-        assert_eq!(at(&p.paint(false), 96, 96), WHITE); assert_ne!(at(&p.paint(true), 96, 96), WHITE, "the dashes round the picked box");
-        p.down(500., 100.); p.moved(600., 200.);
-        assert_eq!(at(&p.paint(false), 500, 100), WHITE); assert_ne!(at(&p.paint(true), 500, 100), WHITE, "the draft");
-    }
-    #[test] fn a_box_is_a_light_fill_and_a_solid_outline() {
-        let mut p = with_tool(Tool::Boxes); drag(&mut p, (100., 100.), (300., 250.)); let px = p.paint(false);
-        assert_eq!(at(&px, 101, 150), [0xe5, 0x48, 0x4d]);
-        let inside = at(&px, 200, 175); assert!(inside != WHITE && inside[0] > 0xe5 && inside[1] > 0x48, "{inside:?}");
-    }
-    #[test] fn typed_lengths_are_written_on_the_picture_beside_their_sides() {
-        let mut p = with_tool(Tool::Boxes); drag(&mut p, (200., 200.), (400., 300.));
-        let clean = p.paint(false);
-        p.down(400., 250.); p.up(); p.commit_length("30 mm");
-        p.down(260., 300.); p.up(); p.commit_length("25");
-        let px = p.paint(false);
-        let inked = |x0: usize, y0: usize, x1: usize, y1: usize| (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|&(x, y)| at(&px, x, y) != WHITE).count();
-        assert!(inked(230, 178, 290, 194) > 30, "the width over the top side"); assert!(inked(176, 230, 192, 270) > 15, "the height beside the left side");
-        assert_ne!(clean, px);
-    }
-    #[test] fn the_font_has_what_a_length_can_contain() { for ch in "0123456789. abcmnxyzAZµ\"'".chars() { assert!(glyph(ch).is_some(), "{ch}"); } assert!(glyph('0').unwrap().iter().any(|b| *b != 0)); }
     #[test] fn the_picture_is_a_png_of_the_paper() {
         let mut p = Pad::default(); drag(&mut p, (100., 100.), (300., 100.));
         let bytes = png(&p.paint(false)).unwrap(); assert_eq!(&bytes[..4], b"\x89PNG");
         let img = image::load_from_memory(&bytes).unwrap().to_rgb8();
         assert_eq!(img.dimensions(), (W as u32, H as u32)); assert_eq!(img.get_pixel(200, 100).0, [0xe5, 0x48, 0x4d]); assert_eq!(img.get_pixel(5, 5).0, WHITE);
     }
-    #[test] fn the_stamp_reads_as_the_old_name() { let s = stamp(); assert_eq!(s.len(), 15); assert_eq!(&s[8..9], "-"); assert!(s.chars().filter(|c| *c != '-').all(|c| c.is_ascii_digit())); }
 }

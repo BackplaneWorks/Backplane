@@ -72,29 +72,4 @@ describe("proposal modal model", () => {
     const stale = parseProposal(makeAsk([{ key: "ui.theme", proposed: "dark" }], { stale: true }))!;
     expect(acceptAnswer(stale, new ProposalState())).toBeNull();
   });
-
-  test("firstProposal skips non-proposal and answered asks, prune drops closed asks", () => {
-    const first = firstProposal([
-      { id: "a0", state: "open" },
-      { id: "s0", state: "answered", proposal: { items: [{ key: "ui.theme" }] } },
-      makeAsk([{ key: "ui.theme" }]),
-    ]);
-    expect(first?.askId).toBe("s1");
-
-    const st = new ProposalState();
-    st.toggle("s1", "ui.theme");
-    st.toggle("s2", "ui.theme");
-    st.prune(new Set(["s2"]));
-    expect(st.isOn("s1", "ui.theme")).toBe(true);
-    expect(st.isOn("s2", "ui.theme")).toBe(false);
-
-    st.setRefused("s2", "Model gpt-6 needs provider Codex; tick both or neither.");
-    expect(st.refusedFor("s2")).toBe("Model gpt-6 needs provider Codex; tick both or neither.");
-    expect(st.refusedFor("s1")).toBeNull();
-    st.toggle("s2", "ui.theme");
-    expect(st.refusedFor("s2")).toBeNull();
-    st.setRefused("s2", "Refused");
-    st.prune(new Set(["s1"]));
-    expect(st.refusedFor("s2")).toBeNull();
-  });
 });

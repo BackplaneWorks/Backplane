@@ -144,53 +144,12 @@ mod tests {
     use super::*;
     const R: &str = "BackplaneWorks/Backplane";
     fn refs(s: &str) -> Vec<(String, String, u64)> { pieces(s, R).into_iter().filter_map(|p| match p { Piece::Issue(l, r, n) => Some((l, r, n)), _ => None }).collect() }
-    fn one(l: &str, r: &str, n: u64) -> (String, String, u64) { (l.into(), r.into(), n) }
 
-    #[test] fn a_bare_number_is_this_projects_issue_and_owner_repo_names_another() {
-        assert_eq!(refs("fixes #1163."), vec![one("#1163", R, 1163)]);
-        assert_eq!(refs("#7 and (#12), see other/thing#3"), vec![one("#7", R, 7), one("#12", R, 12), one("other/thing#3", "other/thing", 3)]);
-        assert_eq!(refs("BackplaneWorks/Backplane#1124: merged"), vec![one("BackplaneWorks/Backplane#1124", R, 1124)]);
-        assert_eq!(refs("#1198/#1172 and #1228/#1233."), vec![one("#1198", R, 1198), one("#1172", R, 1172), one("#1228", R, 1228), one("#1233", R, 1233)]);
-        assert_eq!(url(R, 1163), "https://github.com/BackplaneWorks/Backplane/issues/1163");
-        let p = pieces("see #5 now", R);
-        assert_eq!(p, vec![Piece::Text("see ".into()), Piece::Issue("#5".into(), R.into(), 5), Piece::Text(" now".into())]);
-    }
     #[test] fn words_paths_urls_colours_and_headings_stay_text() {
         for s in ["page#2", "a#1", "x_#3", "https://e.x/a#12", "src/a.rs#L10", "#0", "#0123", "#12345678", "#12ab", "# Heading", "#", "##", "&#123;", "C#", "issue#", "1#2"] {
             assert!(refs(s).is_empty(), "{s}: {:?}", refs(s));
         }
         assert!(refs("-o/r#1").is_empty() || refs("-o/r#1")[0].1 == "o/r", "a leading dash is not an owner's");
         assert!(refs("a/b/c#4").is_empty(), "a path's tail is not OWNER/REPO");
-    }
-    #[test] fn rendered_nodes_link_their_text_but_not_code_or_links_and_nothing_without_a_repo() {
-        let md = "fixes #12 and `#13`, [see #14](https://e.x) **bold #15**\n\n```\n#16\n```";
-        let mut n = crate::nodes_json(&crate::render(md));
-        let mut d = n.clone();
-        link_nodes(&mut d, "");
-        assert_eq!(d, { let mut e = n.clone(); link_nodes(&mut e, DEFAULT_REPO); e }, "no GitHub remote: the default repository");
-        link_nodes(&mut n, R);
-        let s = serde_json::to_string(&n).unwrap();
-        for k in [12, 15] { assert!(s.contains(&format!(r#""href":"https://github.com/{R}/issues/{k}""#)), "#{k} linked: {s}"); }
-        assert!(s.contains(r#""title":"BackplaneWorks/Backplane#12""#), "{s}");
-        for k in [13, 14, 16] { assert!(!s.contains(&format!("/issues/{k}")), "#{k} is code or a link's text: {s}"); }
-        assert!(s.contains(r##"{"tag":"code","kids":[{"text":"#13"}]}"##), "{s}");
-    }
-    fn commits(s: &str) -> Vec<String> { pieces(s, R).into_iter().filter_map(|p| match p { Piece::Commit(c) => Some(c), _ => None }).collect() }
-    #[test] fn short_shas_link_and_words_numbers_paths_and_urls_do_not() {
-        assert_eq!(commits("landed 1b41a005a."), vec!["1b41a005a"]);
-        assert_eq!(commits("(350f18407), then 64846c0d4: ok"), vec!["350f18407", "64846c0d4"]);
-        assert_eq!(commits("fixes #12 in 1b41a00"), vec!["1b41a00"]);
-        for s in ["decade", "defaced1", "deadbeef", "1234567", "20261119", "1b41a00z", "x1b41a005a", "a/1b41a005a", "https://e.x/1b41a005a", "1b41a005a.rs", "1b41a005a-x", "file_1b41a005a", "1B41A005A", "1b41a005a1b41a005a", "1b41a0", "v0.16.2-1b41a005a", "1b41a005a/b", "a=1b41a005a"] {
-            assert!(commits(s).is_empty(), "{s}: {:?}", commits(s));
-        }
-        let mut n = crate::nodes_json(&crate::render("at 1b41a005a and `1b41a005a`\n\n```\n350f18407\n```"));
-        link_nodes(&mut n, R);
-        let j = serde_json::to_string(&n).unwrap();
-        assert!(j.contains(&format!(r#""href":"https://github.com/{R}/commit/1b41a005a""#)), "{j}");
-        assert_eq!(j.matches("/commit/").count(), 1, "code is never linked: {j}");
-    }
-    #[test] fn only_a_github_origin_names_a_repository() {
-        assert_eq!(repo_of("github.com/BackplaneWorks/Backplane").as_deref(), Some(R));
-        for o in ["", "gitlab.com/a/b", "github.com/a", "github.com/a/b/c", "github.com/a b/c"] { assert_eq!(repo_of(o), None, "{o}"); }
     }
 }

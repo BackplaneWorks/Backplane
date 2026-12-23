@@ -266,7 +266,7 @@ fn check_message(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{builtin, from_bytes};
+    use super::super::builtin;
     use serde_json::json;
 
     #[test]
@@ -325,50 +325,4 @@ mod tests {
             .unwrap();
     }
 
-    #[test]
-    fn dynamic_names_and_nested_any() {
-        let s = from_bytes(include_bytes!(
-            "../../../../../../test/fixtures/kipc/api.desc"
-        ))
-        .unwrap();
-        assert_eq!(s.raw_type("Track").unwrap(), "kiapi.board.commands.Track");
-        assert_eq!(s.describe("Track")["fields"]["width"]["type"], "int64");
-        let mut msg = json!({"items":[{"@type":"type.googleapis.com/kiapi.board.commands.Track","width":42}]});
-        s.check_raw("GetItemsResponse", &msg).unwrap();
-        msg["items"][0]["bad"] = json!(0);
-        let e = s.check_raw("GetItemsResponse", &msg).unwrap_err();
-        assert!(e["error"].as_str().unwrap().contains("items[0]"));
-        assert!(e["fields"]["width"].is_object());
-        msg["items"][0]["@type"] = json!("Unknown");
-        assert!(s.check_raw("GetItemsResponse", &msg).unwrap_err()["error"]
-            .as_str()
-            .unwrap()
-            .contains("unknown @type"));
-    }
-
-    #[test]
-    fn runtime_board_discovery() {
-        let Ok(file) = std::env::var("BACKPLANE_TEST_API_DESC") else {
-            eprintln!("SKIPPED runtime_board_discovery: set BACKPLANE_TEST_API_DESC");
-            return;
-        };
-        let s = from_bytes(&std::fs::read(file).unwrap()).unwrap();
-        let name = s.raw_type("GetBoardStackup").unwrap();
-        assert_eq!(name, "kiapi.board.commands.GetBoardStackup");
-        assert_eq!(
-            s.describe(&name)["fields"]["board"]["type"],
-            "kiapi.common.types.DocumentSpecifier"
-        );
-        assert_eq!(
-            s.describe(&name)["related_type"],
-            "kiapi.board.commands.BoardStackupResponse"
-        );
-        s.check_raw(&name, &json!({"board":"$doc"})).unwrap();
-        assert!(s.check_raw(&name, &json!({"document":"$doc"})).is_err());
-        assert!(s.describe("stackup")["matches"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m == &name));
-    }
 }

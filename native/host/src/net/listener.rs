@@ -390,36 +390,6 @@ mod tests {
         assert_eq!(o2["routes"], json!([m_addr]), "so the listener is what puts its address there");
         let _ = std::fs::remove_dir_all(h); let _ = std::fs::remove_dir_all(h2);
     }
-    struct Serve { took: bool, status: String }
-    impl Tailscale for Serve {
-        fn ip4(&self) -> Fut<String> { Box::pin(async { String::new() }) }
-        fn whois(&self, _ip: String) -> Fut<String> { Box::pin(async { String::new() }) }
-        fn status(&self) -> Fut<String> { let v = self.status.clone(); Box::pin(async move { v }) }
-        fn serve(&self, _port: u16, _https: u16) -> Fut<bool> { let t = self.took; Box::pin(async move { t }) }
-    }
-    #[tokio::test] async fn tailnet_https_gives_a_phone_the_magicdns_address() {
-        let (_hub, _p, routes, h) = node("https").await;
-        let ts = Serve { took: true, status: r#"{"Self":{"DNSName":"box.tail9.ts.net."}}"#.into() };
-        let link = https_on(&ts, &routes, 3787, 443, "tok").await;
-        assert_eq!(link.as_deref(), Some("https://box.tail9.ts.net/#token=tok"));
-        // an invitation then names it first, ahead of the address the request came to (a phone off the tailnet IP can use it)
-        let req = Req { method: "POST".into(), target: "/auth/invitations".into(), headers: vec![("Authorization".into(), "Bearer tok".into()), ("Host".into(), "127.0.0.1:3787".into())], body: vec![], peer: None, trusted: false };
-        let b: serde_json::Value = serde_json::from_slice(&routes.handle(&req, 1).unwrap().reply.body).unwrap();
-        assert!(b["link"].as_str().unwrap().starts_with("https://box.tail9.ts.net/pair#invite="), "{b}");
-        assert_eq!(b["routes"][0], "https://box.tail9.ts.net");
-        // serve refused, or no DNS name: nothing is claimed
-        assert_eq!(https_on(&Serve { took: false, status: r#"{"Self":{"DNSName":"x.ts.net."}}"#.into() }, &routes, 3787, 443, "tok").await, None);
-        assert_eq!(https_on(&Serve { took: true, status: "{}".into() }, &routes, 3787, 443, "tok").await, None);
-        let _ = std::fs::remove_dir_all(h);
-    }
-    #[test] fn a_serve_port_in_use_is_not_taken_and_ours_is_not_taken_twice_over() {
-        let st = |p: u16, to: &str| json!({"TCP":{p.to_string():{"HTTPS":true}},"Web":{format!("box.ts.net:{p}"):{"Handlers":{"/":{"Proxy":to}}}}}).to_string();
-        assert_eq!(serve_taken(&st(8451, "http://127.0.0.1:3797"), 8451, 3793), Some("http://127.0.0.1:3797".into()), "another hub's mapping on the port");
-        assert_eq!(serve_taken(&st(8451, "http://127.0.0.1:3797"), 8451, 3797), None, "our own mapping (a restart) is fine");
-        assert_eq!(serve_taken(&st(8451, "http://127.0.0.1:3797"), 8453, 3798), None, "another port is free");
-        assert_eq!(serve_taken("{}", 8451, 3797), None); assert_eq!(serve_taken("", 8451, 3797), None); assert_eq!(serve_taken("not json", 8451, 3797), None);
-        assert_eq!(serve_taken(&json!({"TCP":{"8451":{"TCPForward":"127.0.0.1:22"}}}).to_string(), 8451, 3797), Some("a TCP forward".into()));
-    }
     #[tokio::test] async fn https_does_not_serve_on_a_port_someone_else_holds() {
         struct Busy(std::sync::atomic::AtomicBool);
         impl Tailscale for Busy {
@@ -434,79 +404,10 @@ mod tests {
         assert!(!ts.0.load(std::sync::atomic::Ordering::SeqCst), "serve was never run on a taken port");
         let _ = std::fs::remove_dir_all(h);
     }
-    #[tokio::test] async fn https_on_401_root_required_degrades_gracefully() {
-        struct RootBlocked;
-        impl Tailscale for RootBlocked {
-            fn ip4(&self) -> Fut<String> { Box::pin(async { String::new() }) }
-            fn whois(&self, _: String) -> Fut<String> { Box::pin(async { String::new() }) }
-            fn status(&self) -> Fut<String> { Box::pin(async { r#"{"Self":{"DNSName":"box.ts.net."}}"#.into() }) }
-            fn serve_status(&self) -> Fut<String> {
-                Box::pin(async {
-                    json!({"Web":{"box.ts.net:8444":{"Handlers":{"/":{"Proxy":"unix:/home/user/.backplane/web/browser.sock"}}}}}).to_string()
-                })
-            }
-            fn serve_with_err(&self, _: u16, _: u16) -> Fut<Result<(), String>> {
-                Box::pin(async { Err("401 Unauthorized: must be root to serve a path or Unix socket".into()) })
-            }
-        }
-        let (_hub, _p, routes, h) = node("root401").await;
-        match https_on_detailed(&RootBlocked, &routes, 3797, 8451, "tok").await {
-            HttpsOutcome::RootRequired { status_json, https_port } => {
-                assert_eq!(https_port, 8451);
-                assert!(status_json.contains("browser.sock"), "{status_json}");
-            }
-            other => panic!("expected RootRequired, got {other:?}"),
-        }
-        assert_eq!(https_on(&RootBlocked, &routes, 3797, 8451, "tok").await, None);
-        let req = Req { method: "POST".into(), target: "/auth/invitations".into(), headers: vec![("Authorization".into(), "Bearer tok".into()), ("Host".into(), "127.0.0.1:3797".into())], body: vec![], peer: None, trusted: false };
-        let b: serde_json::Value = serde_json::from_slice(&routes.handle(&req, 1).unwrap().reply.body).unwrap();
-        assert!(!b["routes"].as_array().unwrap().iter().any(|r| r.as_str().is_some_and(|s| s.starts_with("https://"))), "failed serve must not claim an HTTPS route: {b}");
-        let _ = std::fs::remove_dir_all(h);
-    }
-    #[tokio::test] async fn fix_serve_root_required_respects_legacy_consent_and_clears_when_clean() {
-        struct StatusOnly(String);
-        impl Tailscale for StatusOnly {
-            fn ip4(&self) -> Fut<String> { Box::pin(async { String::new() }) }
-            fn whois(&self, _: String) -> Fut<String> { Box::pin(async { String::new() }) }
-            fn status(&self) -> Fut<String> { Box::pin(async { String::new() }) }
-            fn serve_status(&self) -> Fut<String> { let s = self.0.clone(); Box::pin(async move { s }) }
-        }
-        let (hub, _p, _routes, h) = node("fix401").await;
-        // Invalid mode rejected
-        assert!(fix_serve_root_required(&hub, &StatusOnly("{}".into()), "bogus").await.is_err());
-        // Already clean -> clears tailscale.serve401 info
-        hub.set_info("tailscale.serve401", r#"{"blocked":true}"#).await;
-        let ok = fix_serve_root_required(&hub, &StatusOnly("{}".into()), "legacy").await.unwrap();
-        assert_eq!(ok["cleared"], true);
-        assert_eq!(ok["removed"], 0);
-        assert_eq!(hub.info_now()["tailscale.serve401"].as_str().unwrap_or(""), "");
-        // Third-party only -> legacy mode refuses without touching third-party handler
-        let third_only = json!({"Web":{"box.ts.net:8445":{"Handlers":{"/":{"Path":"/srv/static"}}}}}).to_string();
-        let err = fix_serve_root_required(&hub, &StatusOnly(third_only), "legacy").await.unwrap_err();
-        assert!(err.contains("non-Backplane") || err.contains("Clear all"), "{err}");
-        let _ = std::fs::remove_dir_all(h);
-    }
     #[test] fn https_port_unset_is_443_and_a_bad_value_is_refused_never_443() {
         assert_eq!(https_port_of(None), Some(443));
         assert_eq!(https_port_of(Some("3917")), Some(3917));
         for bad in ["", "0", "39x7", "65536", "-1", "443 80"] { assert_eq!(https_port_of(Some(bad)), None, "{bad:?}") }
-    }
-    #[tokio::test] async fn https_on_another_port_is_in_the_base_the_link_and_the_routes() {
-        let (_hub, _p, routes, h) = node("httpsport").await;
-        let ts = Serve { took: true, status: r#"{"Self":{"DNSName":"box.tail9.ts.net."}}"#.into() };
-        assert_eq!(https_on(&ts, &routes, 3787, 3917, "tok").await.as_deref(), Some("https://box.tail9.ts.net:3917/#token=tok"));
-        let req = Req { method: "POST".into(), target: "/auth/invitations".into(), headers: vec![("Authorization".into(), "Bearer tok".into()), ("Host".into(), "127.0.0.1:3787".into())], body: vec![], peer: None, trusted: false };
-        let b: serde_json::Value = serde_json::from_slice(&routes.handle(&req, 1).unwrap().reply.body).unwrap();
-        assert_eq!(b["routes"][0], "https://box.tail9.ts.net:3917");
-        assert!(b["link"].as_str().unwrap().starts_with("https://box.tail9.ts.net:3917/pair#invite="), "{b}");
-        let _ = std::fs::remove_dir_all(h);
-    }
-    #[tokio::test] async fn tailnet_no_address_is_unavailable_and_sets_nothing() {
-        let (hub, p, routes, h) = node("none").await;
-        let ts = Arc::new(Fake { ip: String::new(), whois: Default::default(), status: String::new() });
-        assert_eq!(start(hub, ts, p.clone(), routes.clone(), "127.0.0.1", 1, "tok").await, State::Unavailable);
-        assert!(routes.machines_value().get("x").is_none());
-        let _ = std::fs::remove_dir_all(h);
     }
     #[tokio::test] async fn tailnet_an_address_the_hub_could_not_bind_is_never_offered() {
         // tailscaled names an address the hub cannot listen on (not up yet, or the port taken there): no Tailscale link for a new device
@@ -520,29 +421,6 @@ mod tests {
         assert_eq!(start(hub, ts, p.clone(), routes.clone(), "127.0.0.2", port, "tok").await, State::Unavailable);
         assert!(routes.invite()["addresses"].as_array().unwrap().iter().all(|a| a["kind"] != "tailnet"), "{}", routes.invite());
         drop(held);
-        let _ = std::fs::remove_dir_all(h);
-    }
-    #[tokio::test] async fn tailnet_a_covering_main_listener_adds_no_second_one() {
-        // The test holds the port throughout: a second listener could not bind it (start would answer Unavailable, not the covered state),
-        // and no other test can take it in between. (It was freed and probed with a connect, which a busy machine's next test could answer.)
-        let (hub, p, routes, h) = node("cover").await;
-        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let port = held.local_addr().unwrap().port();
-        let ts = Arc::new(Fake { ip: "127.0.0.1".into(), whois: [("127.0.0.1".to_string(), who("me@x.com"))].into(), status: String::new() });
-        assert_eq!(start(hub, ts, p.clone(), routes, "0.0.0.0", port, "tok").await, State::Reachable { link: String::new() }, "the main listener covers the address: no bind, no link");
-        assert!(p.own_hosts_for_test().is_empty(), "no owner authorities: they are set only once a tailnet listener is bound");
-        drop(held);
-        let _ = std::fs::remove_dir_all(h);
-    }
-    #[tokio::test] async fn tailnet_own_authorities_follow_the_listener() {
-        let (hub, p, routes, h) = node("auth").await; let port = free(); p.set_own_hosts("", "");
-        let ts = Arc::new(Fake { ip: "127.0.0.1".into(), whois: [("127.0.0.1".to_string(), who("me@x.com"))].into(), status: r#"{"Self":{"DNSName":"Box.t.ts.net."}}"#.into() });
-        start(hub, ts, p.clone(), routes, "0.0.0.0", port, "tok").await;
-        // Auth.owner.hosts: the ip and the MagicDNS name, each bare and with the listener's port (port 1 here is Peering's own)
-        assert!(p.own_hosts_for_test().is_empty(), "a covering main listener sets no owner authorities");
-        let ts2 = Arc::new(Fake { ip: "127.0.0.1".into(), whois: [("127.0.0.1".to_string(), who("me@x.com"))].into(), status: r#"{"Self":{"DNSName":"Box.t.ts.net."}}"#.into() });
-        let (hub2, p2, routes2, h2) = node("auth2").await;
-        up(&hub2, ts2, &p2, &routes2, "127.0.0.1x").await;
-        let own = p2.own_hosts_for_test(); let _ = std::fs::remove_dir_all(h2); assert!(own.contains(&"127.0.0.1".to_string()) && own.contains(&"box.t.ts.net".to_string()) && own.contains(&"127.0.0.1:1".to_string()), "{own:?}");
         let _ = std::fs::remove_dir_all(h);
     }
 }

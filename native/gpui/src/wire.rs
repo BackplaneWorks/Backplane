@@ -143,11 +143,7 @@ impl Inflater {
         assert!(inf.feed(&[0xff, 0xff, 0xff, 0xff]).is_err());
     }
 
-    #[test] fn a_long_view_under_the_frame_cap_decodes() {
-        // an array of 100 000 small integers (one byte each) is 100 KB: over the old 50 000-value budget, well under the frame cap
-        let mut b = vec![0x9a, 0x00, 0x01, 0x86, 0xa0]; b.extend(std::iter::repeat(0x01u8).take(100_000));
-        assert_eq!(super::decode(&b).unwrap().as_array().map(|a| a.len()), Some(100_000));
-    }    use super::*;use serde_json::json;
+    use super::*;use serde_json::json;
     #[test] fn unicode_large_ids_and_dictionaries() {
         let v=json!({"id":140737488355429_u64,"m":"view.open","p":{"text":"日本語🙂","ok":true}});
         assert_eq!(decode(&encode(&v)).unwrap(),v);

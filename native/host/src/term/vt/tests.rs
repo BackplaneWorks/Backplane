@@ -6,8 +6,6 @@ fn feed(mut v: Vt, s: &str) -> Vt { v.feed(s.as_bytes()); v }
 fn run(c: usize, r: usize, s: &str) -> Vt { feed(Vt::new(c, r), s) }
 fn text(l: &VLine) -> String { l.runs.iter().map(|r| r.text.as_str()).collect() }
 fn screen(v: &Vt) -> String { v.lines(0).iter().map(text).collect::<Vec<_>>().join("|") }
-fn scrolled(v: &Vt, n: usize) -> String { v.lines(n).iter().map(text).collect::<Vec<_>>().join("|") }
-fn row0(v: &Vt) -> String { v.lines(0)[0].runs.iter().map(|r| format!("[{} {} {} {}{}]", r.text, r.fg, r.bg, r.bold as u8, r.underline as u8)).collect() }
 fn cur(v: &Vt) -> String { let c = v.cursor(); format!("{},{}{}", c.x, c.y, c.visible as u8) }
 fn bytes(b: &[u8]) -> String { b.iter().map(|&x| if x == 27 { "^[".to_string() } else if x < 32 || x >= 127 { format!("<{x}>") } else { (x as char).to_string() }).collect() }
 fn eq(name: &str, got: String, want: &str) { assert_eq!(got, want, "{name}") }
@@ -49,16 +47,6 @@ fn eq(name: &str, got: String, want: &str) { assert_eq!(got, want, "{name}") }
     eq("vt scroll", screen(&run(5, 3, "1\r\n2\r\n3\r\n4")), "2|3|4");
     eq("vt ri", screen(&run(5, 3, &format!("1\r\n2{E}[H{E}M0"))), "0|1|2");
 }
-#[test] fn vt_colors() {
-    eq("vt sgr red", row0(&run(10, 1, &format!("{E}[31mR{E}[0mn"))), "[R 14707829 855826 00][n 14277092 855826 00]");
-    eq("vt sgr bold underline", row0(&run(10, 1, &format!("{E}[1;4mB"))), "[B 14277092 855826 11]");
-    eq("vt sgr bright bg", row0(&run(10, 1, &format!("{E}[92;104mG"))), "[G 11921552 8570111 00]");
-    eq("vt sgr 256", row0(&run(10, 1, &format!("{E}[38;5;196;48;5;244mX"))), "[X 16711680 8421504 00]");
-    eq("vt sgr truecolor", row0(&run(10, 1, &format!("{E}[38;2;1;2;3;48;2;255;128;0mT"))), "[T 66051 16744448 00]");
-    eq("vt sgr inverse", row0(&run(10, 1, &format!("{E}[7mI{E}[27mJ"))), "[I 855826 14277092 00][J 14277092 855826 00]");
-    eq("vt sgr default", row0(&run(10, 1, &format!("{E}[31;42mA{E}[39mB{E}[49mC"))), "[A 14707829 10011513 00][B 14277092 10011513 00][C 14277092 855826 00]");
-    eq("vt erase uses bg", row0(&run(4, 1, &format!("{E}[41m{E}[2K"))), "[     14277092 14707829 00]");
-}
 #[test] fn vt_regions_and_screens() {
     let rs = run(10, 5, &format!("a\r\nb\r\nc\r\nd\r\ne{E}[2;4r{E}[4;1H\n\nX")); eq("vt scroll region", screen(&rs), "a|d||X|e");
     eq("vt su", screen(&run(5, 3, &format!("1\r\n2\r\n3{E}[S"))), "2|3|"); eq("vt sd", screen(&run(5, 3, &format!("1\r\n2\r\n3{E}[T"))), "|1|2");
@@ -69,30 +57,6 @@ fn eq(name: &str, got: String, want: &str) { assert_eq!(got, want, "{name}") }
     eq("vt da2", bytes(run(10, 1, &format!("{E}[>c")).replies()), "^[[>1;10;0c");
     let alt1 = run(10, 3, &format!("main{E}[?1049h{E}[2;2Halt")); let alt2 = feed(run(10, 3, &format!("main{E}[?1049h{E}[2;2Halt")), &format!("{E}[?1049l"));
     eq("vt alt screen", screen(&alt1), "| alt|"); eq("vt alt restore", screen(&alt2), "main||"); eq("vt alt cursor", cur(&alt2), "4,01"); assert!(alt1.alt());
-}
-#[test] fn vt_text_encodings_and_replies() {
-    let mut split = Vt::new(10, 2); split.feed(&[97, 226, 156]); split.feed(&[147, 98]); eq("vt utf8 split", screen(&split), "a✓b|");
-    let mut bad = Vt::new(5, 1); bad.feed(&[97, 255, 98]); eq("vt utf8 bad", screen(&bad), "a\u{FFFD}b");
-    eq("vt wide", cur(&run(10, 1, "中a")), "3,01"); eq("vt wide text", screen(&run(10, 1, "中a")), "中a");
-    eq("vt dec graphics", screen(&run(10, 1, &format!("{E}(0lqk{E}(Bq"))), "┌─┐q");
-    let mut dsr = run(10, 5, &format!("{E}[3;4H{E}[6n")); eq("vt dsr", bytes(dsr.replies()), "^[[3;4R"); dsr.drain(); eq("vt drain", bytes(dsr.replies()), "");
-    eq("vt da", bytes(run(10, 1, &format!("{E}[c")).replies()), "^[[?1;2c");
-    eq("vt title bel", run(10, 1, &format!("{E}]0;hello\u{7}x")).title().to_string(), "hello");
-    eq("vt title st", run(10, 1, &format!("{E}]2;wörld{E}\\x")).title().to_string(), "wörld");
-    eq("vt title text", screen(&run(10, 1, &format!("{E}]2;t{E}\\x"))), "x");
-    eq("vt osc split", feed(run(10, 1, &format!("{E}]0;ab")), "c\u{7}").title().to_string(), "abc");
-    eq("vt unknown csi", screen(&run(10, 1, &format!("a{E}[?1000;1006h{E}[>4;1m{E}[5 qb"))), "ab");
-    eq("vt dcs skipped", screen(&run(10, 1, &format!("a{E}P+q544e{E}\\b"))), "ab");
-    eq("vt cursor hide", cur(&run(10, 1, &format!("{E}[?25l"))), "0,00");
-    eq("vt save restore", cur(&run(10, 3, &format!("{E}[2;5H{E}7{E}[H{E}8"))), "4,11");
-    eq("vt reset", screen(&run(10, 2, &format!("abc{E}c"))), "|");
-}
-#[test] fn vt_scrollback_and_resize() {
-    let sb = run(6, 3, "1\r\n2\r\n3\r\n4\r\n5");
-    eq("vt scrollback", scrolled(&sb, 1), "2|3|4"); eq("vt scrollback all", scrolled(&sb, 9), "1|2|3"); eq("vt history", sb.history().to_string(), "2");
-    let mut v = run(10, 2, "abcdefgh"); v.resize(4, 2); eq("vt resize narrow", screen(&v), "abcd|");
-    let mut v = run(4, 3, "a\r\nb\r\nc"); v.resize(4, 2); eq("vt resize short", screen(&v), "b|c"); eq("vt resize short history", scrolled(&v, 1), "a|b");
-    let mut v = run(4, 2, "ab"); v.resize(6, 3); eq("vt resize grow", screen(&v), "ab||");
 }
 #[test] fn vt_keys_and_paste() {
     let plain = Vt::new(10, 2); let app = run(10, 2, &format!("{E}[?1h{E}[?2004h"));

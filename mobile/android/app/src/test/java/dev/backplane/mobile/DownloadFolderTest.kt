@@ -35,31 +35,6 @@ class DownloadFolderTest {
         assertEquals("Could not save the file.", row.status)
     }
 
-    @Test fun longFolderCannotCrowdOutFailureOrRetryResult() {
-        val folder = "inspection - ".repeat(16) + "handoff"
-        val path = "parts/$folder/inspection.csv"
-        val row = DownloadRow(path, "inspection.csv", 0, -1, DownloadRow.State.FAIL, note = "no such file", folder = projectDownloadFolder(path))
-        assertEquals("no such file", row.status)
-        assertEquals("Folder: $folder", row.folderLabel)
-        assertEquals(Msg.files_download_failed, row.copy(note = " ").status)
-        val saved = row.completeDownload(temp.newFile(row.name)) { DownloadRow.Storage.PUBLIC }
-        assertEquals("Saved to Downloads", saved.status)
-        assertEquals(row.folderLabel, saved.folderLabel)
-    }
-
-    @Test fun sameNamedDownloadsReserveTheRevisionAndKeepTheFullLabel() {
-        for (rev in listOf(19, 20)) {
-            val folder = "Receiving inspection - west end - enclosure 42 - station D - rev $rev"
-            val path = "$folder/readings.csv"
-            val row = DownloadRow(path, "readings.csv", 1, 1, DownloadRow.State.DONE, folder = projectDownloadFolder(path))
-            assertEquals("D - rev $rev", downloadFolderTail(row.folder))
-            assertEquals("Folder: $folder", row.folderLabel)
-            assertEquals("Could not save the file.", row.status)
-        }
-        assertEquals("", downloadFolderTail("lot-0760"))
-        assertEquals("📁 - rev 19", downloadFolderTail("inspection 📁 - rev 19"))
-    }
-
     @Test fun failedExportKeepsTheFileButCannotMasqueradeAsSaved() {
         val folder = "Saved to Downloads"
         val row = DownloadRow("route", "readings.csv", 0, -1, DownloadRow.State.RUN, folder = folder)

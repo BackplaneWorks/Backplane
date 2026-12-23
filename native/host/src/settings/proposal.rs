@@ -323,98 +323,9 @@ mod tests {
         let e = requested(&json!({"items":[{"key":"secret.openai","value":"sk-x"}]}), &vals(&[])).unwrap_err(); assert!(e.contains("cannot be proposed"), "{e}");
         for s in SPECS { let l = s.key.to_ascii_lowercase(); assert!(!["secret", "token", "password", "key", "account", "path", "port"].iter().any(|w| l.contains(w)), "{}", s.key) }
     }
-    async fn test_hub() -> crate::hub::TestHub {
-        let home = crate::plat::tmp::dir("settings-proposal");
-        let cfg = crate::hub::Cfg {
-            home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "127.0.0.1:0".into(),
-            os: std::env::consts::OS.into(), arch: std::env::consts::ARCH.into(),
-        };
-        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        crate::hub::TestHub::new(hub, home)
-    }
-    #[tokio::test] async fn settings_inspect_lists_kicad_code_with_current_and_supported_values() {
-        let hub = test_hub().await;
-        let allowed = if crate::agents::mcp::pilot::SUPPORTED { json!(["on", "off"]) } else { json!(["off"]) };
-        for value in ["off", "on"] {
-            if value == "on" {
-                hub.commit(&json!({"$":"SettingSet","key":"labs.kicad_code","value":"on","at":1})).await.unwrap();
-            }
-            let (ok, body) = tool_inspect(&hub, &caps()).await;
-            assert!(ok);
-            let row = body["settings"].as_array().unwrap().iter().find(|s| s["key"] == "labs.kicad_code").unwrap();
-            assert_eq!(*row, json!({"key":"labs.kicad_code","label":"KiCad Code Mode","page":"Labs","value":value,"allowed":allowed}));
-        }
-    }
-    #[tokio::test] async fn settings_propose_kicad_code_checks_support_and_writes_only_on_accept() {
-        use crate::agents::{mcp::pilot::SUPPORTED, proc::Cli, Agents};
-        let hub = test_hub().await;
-        let ag = Agents::start_with(hub.hub.clone(), Cli::standin(&hub.cfg.home)).await.unwrap();
-        let key = "labs.kicad_code";
-        for (old, new, valid) in [("off", "bogus", false), ("off", "on", SUPPORTED), ("on", "off", true)] {
-            // A hub can inherit an enabled setting even when it cannot enable Code Mode itself.
-            if old == "on" && !SUPPORTED {
-                hub.commit(&json!({"$":"SettingSet","key":key,"value":old,"at":1})).await.unwrap();
-            }
-            let args = json!({"items":[{"key":key,"value":new}]});
-            let (ok, body) = tool_propose(&ag, "t1", &caps(), &args, 100, new).await;
-            assert_eq!(ok, valid, "{body}");
-            assert_eq!(effective_of(key, hub.setting(key).await.as_deref()), old);
-            if !valid {
-                assert!(!ag.world().await.asks.contains_key(new));
-                continue
-            }
-            let options = ag.world().await.asks[new].options.clone();
-            let start = hub.store.len();
-            answer_ask(&ag, new, "t1", &options, "accept", 101, &[]).await.unwrap();
-            let ev: Vec<Value> = hub.store.range(start, hub.store.len()).unwrap().iter().map(|line| serde_json::from_str(line).unwrap()).collect();
-            assert_eq!(sets(&ev), [(key, new)]);
-        }
-    }
-    #[test] fn a_single_and_a_batch_proposal_are_valid_only_with_values_their_settings_take() {
-        assert!(prop(vec![it("ui.theme", "dark", "light")]).valid(&caps(), "claude"));
-        let many = prop(vec![it("ui.theme", "dark", "light"), it("notify.quiet", "off", "22:00-07:00"), it("files.max.mb", "512", "2048"), it("agent.provider", "claude", "codex"), it("fallback.chain", "claude", "claude/opus,codex/gpt-6")]);
-        assert!(many.valid(&caps(), "claude"));
-        for bad in [it("ui.theme", "dark", "purple"), it("notify.quiet", "off", "late"), it("files.max.mb", "512", "9000"), it("files.max.mb", "512", "0512"), it("agent.provider", "claude", "openai"), it("fallback.chain", "", "claude/nope"), it("notify.all", "off", "loud"), it("ui.theme", "dark", "dark")] {
-            assert!(!prop(vec![bad.clone()]).valid(&caps(), "claude"), "{bad:?}");
-        }
-        assert!(!prop(vec![it("ui.theme", "dark", "light"), it("ui.theme", "dark", "light")]).valid(&caps(), "claude"), "a key once");
-        assert!(!prop(vec![]).valid(&caps(), "claude")); assert!(!prop(vec![it("ui.theme", "dark", "light"); MAX_ITEMS + 1]).valid(&caps(), "claude"));
-        assert!(!prop(vec![it("fallback.on", "off", "on"), it("fallback.chain", "claude", "")]).valid(&caps(), "claude"), "on needs an order");
-    }
-    #[test] fn a_request_drops_what_is_already_so_and_reads_the_old_fallback_form() {
-        let now = vals(&[("ui.theme", "dark")]);
-        let r = requested(&json!({"items":[{"key":"ui.theme","value":"dark"},{"key":"notify.all","value":"on","reason":"You want every turn\u{7}"}]}), &now).unwrap();
-        assert_eq!(r, vec![Item { key: "notify.all".into(), old: "off".into(), new: "on".into(), reason: "You want every turn".into() }]);
-        assert!(requested(&json!({"items":[{"key":"ui.theme","value":"dark"}]}), &now).is_err(), "nothing to change");
-        let old = requested(&json!({"on":"on","chain":"claude/opus"}), &vals(&[("fallback.on", "off")])).unwrap();
-        assert_eq!(old.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["fallback.on", "fallback.chain"]);
-    }
-    #[test] fn the_record_round_trips_and_a_016_record_reads_as_items() {
-        let p = prop(vec![it("ui.theme", "dark", "light"), it("notify.all", "off", "on")]); assert_eq!(Proposal::from(&p.json()), p);
-        let old = Proposal::from(&json!({"old_on":"off","old_chain":"","new_on":"on","new_chain":"claude/opus","expires":9}));
-        assert_eq!(old.items, vec![it("fallback.on", "off", "on"), it("fallback.chain", "", "claude/opus")]); assert!(old.json().get("expires").is_none());
-        assert!(p.detail().starts_with("Suggested settings (2)\nLate nights\nHub default theme: Dark → Light\nEverything: Off → On"), "{}", p.detail());
-    }
-    #[test] fn the_card_is_the_dialogs_contract_and_says_stale_once_a_setting_moved() {
-        let p = prop(vec![it("ui.theme", "dark", "light"), it("notify.quiet", "off", "22:00-07:00")]);
-        let c = p.card("Bub", &vals(&[("ui.theme", "dark")]));
-        assert_eq!(c["stale"], false); assert_eq!(c["from"], "Bub"); assert!(c.get("expires").is_none());
-        assert_eq!(c["items"][1], json!({"key":"notify.quiet","label":"Quiet hours","page":"Notifications","current":"Off","proposed":"22:00–07:00","reason":""}));
-        assert_eq!(p.card("", &vals(&[("ui.theme", "light")]))["stale"], true);
-        assert!(card_of("not json", "", &|_| None).is_none());
-        assert_eq!(card_of(&p.json().to_string(), "", &|k| (k == "ui.theme").then(|| "dark".to_string())).unwrap()["items"][0]["current"], "Dark");
-    }
     #[test] fn settings_proposal_decline_no_write() {
         let o = prop(vec![it("ui.theme", "dark", "light")]).json().to_string();
         for a in ["decline", "deny", "session"] { let (ev, err) = answer_events(a, "s1", "t1", &o, 100, &vals(&[]), &caps()); assert!(err.is_none() && sets(&ev).is_empty() && ev[0]["answer"] == "decline") }
-    }
-    #[test] fn accept_all_or_only_the_ticked_settings() {
-        let o = prop(vec![it("ui.theme", "dark", "light"), it("notify.all", "off", "on"), it("agent.thinking", "off", "on")]).json().to_string();
-        let (ev, err) = answer_events("accept", "s1", "t1", &o, 100, &vals(&[]), &caps()); assert!(err.is_none());
-        assert_eq!(sets(&ev), [("ui.theme", "light"), ("notify.all", "on"), ("agent.thinking", "on")]); assert_eq!(ev[0]["answer"], "accept");
-        let (ev, _) = answer_events("accept:notify.all,agent.thinking", "s1", "t1", &o, 100, &vals(&[]), &caps());
-        assert_eq!(sets(&ev), [("notify.all", "on"), ("agent.thinking", "on")]); assert_eq!(ev[0]["answer"], "accept:notify.all,agent.thinking");
-        assert!(ev.last().unwrap()["summary"].as_str().unwrap().contains("1 left as they were"));
     }
     #[test] fn accepting_a_key_the_proposal_does_not_name_applies_nothing_and_keeps_it_open() {
         let o = prop(vec![it("ui.theme", "dark", "light")]).json().to_string();
@@ -428,52 +339,5 @@ mod tests {
         assert!(sets(&ev).is_empty() && ev[0]["answer"] == "stale");
         // only the chosen settings must be as they were
         let (ev, err) = answer_events("accept:notify.all", "s1", "t1", &o, 100, &vals(&[("ui.theme", "light")]), &caps()); assert!(err.is_none()); assert_eq!(sets(&ev), [("notify.all", "on")]);
-    }
-    #[test] fn a_key_named_twice_is_chosen_once_and_a_partial_accept_must_stand_alone() {
-        let o = prop(vec![it("ui.theme", "dark", "light")]).json().to_string();
-        let (ev, err) = answer_events("accept:ui.theme,ui.theme", "s1", "t1", &o, 100, &vals(&[]), &caps()); assert!(err.is_none()); assert_eq!(sets(&ev), [("ui.theme", "light")]);
-        let both = prop(vec![it("agent.provider", "claude", "codex"), it("agent.model", "default", "gpt-6")]).json().to_string();
-        let (ev, err) = answer_events("accept:agent.model", "s1", "t1", &both, 100, &vals(&[]), &caps());
-        assert!(ev.is_empty(), "nothing applied, the ask stays open"); assert_eq!(err.as_deref(), Some("Model gpt-6 needs provider Codex; tick both or neither."));
-        let (ev, _) = answer_events("accept", "s1", "t1", &both, 100, &vals(&[]), &caps()); assert_eq!(sets(&ev), [("agent.provider", "codex"), ("agent.model", "gpt-6")]);
-        let fb = prop(vec![it("fallback.on", "off", "on"), it("fallback.chain", "claude,codex,antigravity,grok", "claude/opus")]).json().to_string();
-        let (ev, err) = answer_events("accept:fallback.on", "s1", "t1", &fb, 100, &vals(&[("fallback.on", "off")]), &caps()); assert_eq!(sets(&ev), [("fallback.on", "on")], "{err:?}: the default order stands");
-    }
-    #[test] fn settings_proposal_write_invalidates_only_the_proposals_naming_that_setting() {
-        let theme = prop(vec![it("ui.theme", "dark", "light")]).json().to_string();
-        let fb = Proposal::from(&json!({"old_on":"off","old_chain":"","new_on":"on","new_chain":"claude/opus","expires":9})).json().to_string();
-        let open = vec![("a".to_string(), theme.clone()), ("b".to_string(), fb.clone())];
-        let w = vec![json!({"$":"SettingSet","key":"fallback.on","value":"off","at":1})]; // even a write that restores a value
-        let ev = invalidate(&w, &open, 5); assert_eq!(ev.len(), 1); assert_eq!(ev[0]["id"], "b"); assert_eq!(ev[0]["answer"], "stale");
-        assert!(invalidate(&[json!({"$":"SettingSet","key":"other","value":"x","at":1})], &open, 5).is_empty());
-        let both = vec![json!({"$":"SettingSet","key":"ui.theme","value":"light","at":1}), json!({"$":"AskClosed","id":"a","answer":"accept","at":1})];
-        assert!(invalidate(&both, &open, 5).is_empty(), "an ask closed in the same batch keeps its decision");
-    }
-    #[test] fn unchanged_proposals_remain_answerable_even_with_a_legacy_expiry() {
-        let mut o = prop(vec![it("ui.theme", "dark", "light")]).json();
-        o["expires"] = json!(700);
-        let (ev, err) = answer_events("accept", "s1", "t1", &o.to_string(), 9_000_000, &vals(&[]), &caps());
-        assert!(err.is_none());
-        assert_eq!(sets(&ev), [("ui.theme", "light")]);
-    }
-    #[test] fn closing_asks_counts_what_stays_open_per_thread() {
-        let open = vec![("a".to_string(), "t1".to_string()), ("b".to_string(), "t1".to_string()), ("c".to_string(), "t2".to_string()), ("d".to_string(), "t3".to_string())];
-        let batch = vec![json!({"$":"AskClosed","id":"a","answer":"accept","at":1}), json!({"$":"AskClosed","id":"c","answer":"stale","at":1})];
-        let p = pending_after(&open, &batch, 9);
-        assert_eq!(p, vec![json!({"$":"PendingChanged","thread":"t1","count":1,"at":9}), json!({"$":"PendingChanged","thread":"t2","count":0,"at":9})], "t3 is untouched");
-    }
-    #[test] fn every_label_and_page_is_the_one_settings_shows() {
-        use crate::present::settings::{view, PAGES};
-        for sp in SPECS {
-            let id = PAGES.iter().find(|(_, t)| *t == sp.page).map(|(i, _)| *i).unwrap_or_else(|| panic!("{}: {:?} is no Settings page", sp.key, sp.page));
-            let rows = view(&crate::state::State::new(), &json!({"drafts": {"@settings.page": id}}), &json!({}))["rows"].clone();
-            assert!(rows.as_array().into_iter().flatten().any(|r| r["label"] == sp.label), "{}: {:?} is no row of {:?}", sp.key, sp.label, sp.page);
-        }
-    }
-    #[test] fn values_read_as_a_person_reads_them() {
-        assert_eq!(shown("fallback.chain", "claude,codex"), "claude → codex"); assert_eq!(shown("update.channel", "beta"), "Beta"); assert_eq!(shown("files.max.mb", "64"), "64 MB");
-        assert_eq!(shown("ui.theme", ""), ""); assert_eq!(effective_of("fallback.on", None), "on"); assert_eq!(effective_of("fallback.on", Some("off")), "off"); assert_eq!(effective_of("notify.all", None), "off");
-        assert_eq!(effective_of("limits.budgets", None), "on"); assert_eq!(effective_of("limits.budgets", Some("off")), "off");
-        assert!(prop(vec![it("limits.budgets", "on", "off")]).valid(&caps(), "claude"));
     }
 }

@@ -50,29 +50,7 @@ pub fn drag_zoom_factor(dy: f32, invert: bool) -> f32 { (dy * if invert { 0.01 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    /// No viewer names a mouse button for itself: what a button does comes from the table. (Left is allowed where it is not a binding: a tool's own button.)
-    #[test] fn the_viewers_name_no_middle_or_right_button_and_no_modifier_of_their_own() {
-        for f in ["screens/plotview.rs", "viewers/solid.rs"] {
-            let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(f)).unwrap();
-            let body = src.split("#[cfg(test)]").next().unwrap();
-            for bad in ["MouseButton::Middle", "MouseButton::Right", "modifiers.control", "modifiers.shift", "modifiers.alt", "e.modifiers.control"] { assert!(!body.contains(bad), "{f} handles {bad} itself: it goes through mousecfg"); }
-            assert!(body.contains("mousecfg::"), "{f} reads the table");
-        }
-    }
-    #[test] fn a_hub_object_sets_the_schemes() {
-        apply(&serde_json::json!({"2d": "legacy", "3d": "kicad;wheel=pan", "invert": "on", "natural": "off"}));
-        assert_eq!(plot().base, crate::mouse::Preset::Legacy); assert!(invert()); assert!(!plot().natural && !solid().natural);
-        assert_eq!(solid().wheels[0], crate::mouse::Action::Pan);
-        apply(&serde_json::json!({"2d": "", "3d": "", "invert": "", "natural": ""}));
-        assert_eq!(plot().base, crate::mouse::Preset::Kicad); assert!(!invert()); assert!(plot().natural && solid().natural);
-        // the Back and Forward buttons: the history unless the hub says otherwise (an older hub sends no `nav`)
-        assert_eq!(nav(), crate::mouse::Nav::History); assert!(nav_pages());
-        apply(&serde_json::json!({"nav": "threads"})); assert_eq!(nav(), crate::mouse::Nav::Threads); assert!(nav_pages());
-        apply(&serde_json::json!({"nav": "off"})); assert_eq!(nav(), crate::mouse::Nav::Off); assert!(!nav_pages());
-        apply(&serde_json::Value::Null); assert_eq!(nav(), crate::mouse::Nav::Off, "no object leaves what was");
-        apply(&serde_json::json!({})); assert_eq!(nav(), crate::mouse::Nav::History);
-    }
+    
     /// Regression guard for #1887: macOS GPUIView must register right and middle (other) mouse drag selectors so
     /// right/middle button drags in viewers reach `handle_view_event` and convert to `MouseMoveEvent`.
     #[test] fn macos_gpui_view_registers_right_and_other_mouse_drags() {

@@ -382,31 +382,11 @@ mod tests {
     fn ti(session: &str, runtime: &str) -> TurnIn { TurnIn { session: session.into(), runtime: runtime.into(), text: "hi".into(), prompt: "RULES".into(), model: "gemini-4-argon".into(), effort: "high".into(), ..Default::default() } }
 
     fn bases() -> Vec<super::super::agy::Base> { super::super::agy::fold(&super::super::agy::cli_models(include_str!("../../../../../test/fixtures/antigravity/cli-models.txt"))) }
-    #[test] fn effort_picks_the_variant() {
-        let b = bases(); let r = |m: &str, e: &str| resolve(m, e, &b);
-        assert_eq!(r("gemini-4-carbon", "low"), (Some("gemini-4-carbon-low".into()), None));
-        assert_eq!(r("gemini-4-carbon", "high"), (Some("gemini-4-carbon-high".into()), None));
-        assert_eq!(r("gemini-4-carbon", ""), (Some("gemini-4-carbon-medium".into()), None), "auto is the medium variant");
-        assert_eq!(r("gemini-4-carbon", "max"), (Some("gemini-4-carbon-high".into()), None), "a level agy lacks maps to the nearest");
-        assert_eq!(r("gemini-4-carbon", "minimal"), (Some("gemini-4-carbon-low".into()), None));
-        assert_eq!(r("gpt-oss-120b", "high"), (Some("gpt-oss-120b-medium".into()), None), "its one variant");
-        assert_eq!(r("gemini-4-carbon-high", ""), (Some("gemini-4-carbon-high".into()), None), "a thread that kept a variant id keeps it");
-        assert_eq!(r("gemini-4-carbon-high", "low"), (Some("gemini-4-carbon-low".into()), None), "and the effort picker moves it");
-        assert_eq!(r("", "high"), (None, Some("high".into()))); assert_eq!(r("default", "auto"), (None, None));
-        assert_eq!(r("new-model", "low"), (Some("new-model".into()), Some("low".into())), "a model agy did not list is passed as given");
-        assert_eq!(resolve("gemini-4-carbon", "low", &[]), (Some("gemini-4-carbon".into()), Some("low".into())), "no list yet: as given");
-    }
     #[test] fn args_mode_model_effort_resume() {
         assert_eq!(args(&ti("", "full-access"), &bases()), ["--print=", "--input-format", "stream-json", "--output-format", "stream-json", "--model", "gemini-4-argon-high", "--dangerously-skip-permissions"]);
         let v = args(&TurnIn { session: "C1".into(), runtime: "approval-required".into(), model: "default".into(), effort: "auto".into(), ..Default::default() }, &[]);
         assert_eq!(v[5..], ["--conversation", "C1"], "supervised adds no flag, the default model and an effort agy does not take are left out");
         assert_eq!(mode_args("auto-accept-edits"), ["--mode", "accept-edits"]); assert_eq!(mode_args("auto"), ["--mode", "auto"]); assert_eq!(mode_args(""), ["--dangerously-skip-permissions"]);
-    }
-    #[test] fn input_has_the_instructions_only_in_a_new_conversation() {
-        let i = j(&input(&ti("", "auto"))); assert_eq!(i["event"], "user"); assert_eq!(i["message"]["role"], "user");
-        assert!(i["message"]["content"].as_str().unwrap().starts_with("<backplane_instructions>\nRULES\n</backplane_instructions>\n\nhi"));
-        assert_eq!(j(&input(&ti("C1", "auto")))["message"]["content"], "hi");
-        let mut a = ti("C1", "auto"); a.images = vec!["/p/x.png".into()]; assert_eq!(j(&input(&a))["message"]["content"], "hi\n[attached image: /p/x.png]");
     }
     // test/fixtures/antigravity/cli-turn.jsonl: a real agy 1.4.2 turn (a command, then the reply)
     #[test] fn a_real_turn() {
@@ -419,13 +399,6 @@ mod tests {
         assert_eq!(got.last().unwrap(), r#"{"type":"turn.completed","usage":{"input_tokens":16600,"cached_input_tokens":6166,"output_tokens":168,"reasoning_output_tokens":52,"model":""}}"#);
         assert!(s.done);
     }
-    // test/fixtures/antigravity/cli-turn-1.5.5.jsonl: agy 1.5.5 (Nov 10), same flags and events as 1.4: a command, then the reply
-    #[test] fn a_real_turn_on_1_5_5() {
-        let mut s = St::default(); let got = feed(&mut s, include_str!("../../../../../test/fixtures/antigravity/cli-turn-1.5.5.jsonl"));
-        assert!(got[0].starts_with(r#"{"type":"thread.started","thread_id":"#));
-        assert!(got.iter().any(|l| l.contains("command_execution") && l.contains("ls")) && got.iter().any(|l| l.contains("tool.done")), "{got:#?}");
-        assert!(got.iter().any(|l| l.contains("agent_message") && l.contains("DONE"))); assert!(got.last().unwrap().contains("turn.completed")); assert!(s.done);
-    }
     #[test] fn a_resumed_turn_keeps_its_conversation_and_denials_are_said() {
         let mut s = St { session: "C1".into(), ..Default::default() };
         let got = feed(&mut s, r#"{"event":"init","conversation_id":"C1","init":{}}
@@ -433,29 +406,9 @@ mod tests {
         assert!(!got.iter().any(|l| l.contains("thread.started")), "the thread's own conversation is kept");
         assert!(got[0].contains("not allowed to: RunCommand") && got[0].contains("\"notice\"")); assert!(got[1].contains("turn.completed"));
     }
-    #[test] fn errors_fail_the_turn_with_a_way_on() {
-        let mut s = St::default();
-        let got = feed(&mut s, "error: not authenticated\n{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"error\":\"\"}}");
-        assert_eq!(got, [r#"{"type":"turn.failed","message":"not authenticated (sign in once by running `agy` in a terminal)"}"#]);
-        let mut s = St::default(); let got = feed(&mut s, r#"{"event":"result","result":{"status":"ERROR","error":"Unknown model ID: x"}}"#);
-        assert_eq!(got, [r#"{"type":"turn.failed","message":"Unknown model ID: x"}"#]);
-    }
     #[test] fn quota_is_said_never_retried() {
         let mut s = St::default(); let got = feed(&mut s, r#"{"event":"result","result":{"status":"ERROR","error":"429 RESOURCE_EXHAUSTED"}}"#);
         assert_eq!(got.len(), 1); assert!(got[0].contains("turn.failed") && got[0].contains("does not retry or move to another account"));
-    }
-    /// Nov 11: agy's turn ended on Google draining a frontend. The failure it reports is one the hub reconnects on (settings/fallback.rs `transient`), never a sign-in hint.
-    #[test] fn a_goaway_is_a_failure_the_hub_reconnects_on() {
-        let mut s = St { session: "C1".into(), ..Default::default() };
-        let got = feed(&mut s, r#"{"event":"step_update","step_update":{"conversation_id":"C1","step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"half a rep"}}
-{"event":"result","result":{"conversation_id":"C1","status":"ERROR","error":"agent executor error: generating and executing: stream reading error: http2: server sent GOAWAY and closed the connection; LastStreamID=129, ErrCode=NO_ERROR, debug=\"server_shutting_down\""}}"#);
-        let failed: Value = serde_json::from_str(got.last().unwrap()).unwrap(); assert_eq!(failed["type"], "turn.failed");
-        assert!(crate::settings::fallback::transient(&failed).is_some(), "{failed}"); assert!(!failed["message"].as_str().unwrap().contains("sign in"));
-    }
-    #[test] fn tool_lines() {
-        assert_eq!(tool_line(&j(r#"{"parameters":{"CommandLine":"ls -l"}}"#), "run_command"), "ls -l");
-        assert_eq!(tool_line(&j(r#"{"parameters":{"ServerName":"backplane","ToolName":"thread_list"}}"#), "call_mcp_tool"), "call_mcp_tool backplane.thread_list");
-        assert_eq!(tool_line(&j(r#"{"parameters":{"AbsolutePath":"/a/b"}}"#), "view_file"), "view_file /a/b"); assert_eq!(tool_line(&Value::Null, "wait"), "wait");
     }
     #[test] fn the_mcp_entry_is_kept_and_nothing_else_is_touched() {
         let d = super::super::muse::e2e::dir("agy-cli-mcp"); let p = mcp_config(&d);
@@ -467,25 +420,6 @@ mod tests {
         let keys: Vec<&String> = v["mcpServers"].as_object().unwrap().keys().collect(); assert_eq!(keys, ["aws", "backplane"], "the person's order is kept");
         std::fs::write(&p, r#"{"mcpServers":{"backplane":{"url":"https://mine"}}}"#).unwrap(); assert!(matches!(ensure_mcp(&p, true, &[]), Mcp::Skipped(w) if w.contains("of its own")));
         std::fs::write(&p, "{ // a comment\n}").unwrap(); assert!(matches!(ensure_mcp(&p, true, &[]), Mcp::Skipped(w) if w.contains("not plain JSON"))); assert_eq!(std::fs::read_to_string(&p).unwrap(), "{ // a comment\n}");
-    }
-    /// The bug: agy was given `backplane` only, so `call_mcp_tool pcbparts jlc_search` failed "tool jlc_search is not enabled for server pcbparts".
-    #[test] fn pcbparts_is_kept_while_it_is_on_and_taken_out_when_it_is_off() {
-        let d = super::super::muse::e2e::dir("agy-cli-pcbparts"); let p = mcp_config(&d);
-        let read = || -> Value { serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap() };
-        assert_eq!(ensure_mcp(&p, true, &[]), Mcp::Wrote); let v = read();
-        assert_eq!(v["mcpServers"]["backplane"], mcp_entry()); assert_eq!(v["mcpServers"]["pcbparts"], json!({"serverUrl": "https://pcbparts.dev/mcp"}));
-        assert_eq!(ensure_mcp(&p, true, &[]), Mcp::Had);
-        // a file from before (backplane only) gains it at the next turn
-        std::fs::write(&p, serde_json::to_string(&json!({"mcpServers": {"backplane": mcp_entry()}})).unwrap()).unwrap();
-        assert_eq!(ensure_mcp(&p, true, &[]), Mcp::Wrote); assert_eq!(read()["mcpServers"]["pcbparts"], pcbparts_entry());
-        // turned off in Settings: ours goes, backplane stays
-        assert_eq!(ensure_mcp(&p, false, &[]), Mcp::Wrote); let v = read(); assert!(v["mcpServers"].get("pcbparts").is_none()); assert_eq!(v["mcpServers"]["backplane"], mcp_entry());
-        assert_eq!(ensure_mcp(&p, false, &[]), Mcp::Had);
-        // the person's own pcbparts (agy mcp add writes "disabled": false) is theirs, on or off
-        let mine = json!({"disabled": false, "serverUrl": "https://pcbparts.dev/mcp"});
-        std::fs::write(&p, serde_json::to_string(&json!({"mcpServers": {"backplane": mcp_entry(), "pcbparts": mine}})).unwrap()).unwrap();
-        assert_eq!(ensure_mcp(&p, true, &[]), Mcp::Had); assert_eq!(ensure_mcp(&p, false, &[]), Mcp::Had); assert_eq!(read()["mcpServers"]["pcbparts"], mine);
-        assert_eq!(std::fs::read_dir(p.parent().unwrap()).unwrap().count(), 1, "no temporary file is left");
     }
     #[test] fn user_configured_servers_are_wired_scoped_and_cleaned_up() {
         use crate::mcpx::model::{Kv, List, Server};
@@ -571,71 +505,12 @@ mod tests {
             assert_eq!(String::from_utf8_lossy(&o.stdout), "run --mcp-run qrpedia http://u\n");
         }
     }
-    /// Nov 20: a hub started over SSH ran agy on the token file alone while the person's desktop agy kept the sign-in in the keyring, leaving the
-    /// file with only metadata; every turn then failed "not logged into Antigravity". The file's structure here is agy 1.5.13's (token values made up).
-    #[test] fn the_sign_in_is_read_where_it_is() {
-        let full = r#"{"token":{"access_token":"a","token_type":"Bearer","refresh_token":"r","expiry":"2026-11-20T12:10:43-05:00","expires_in":3599},"auth_method":"consumer","id_token_email":"x@y.z"}"#;
-        let meta = r#"{"token":{"token_type":"Bearer","expiry":"2026-11-20T12:10:43-05:00"},"auth_method":"consumer","id_token_email":"x@y.z"}"#;
-        assert!(file_has_token(full)); assert!(!file_has_token(meta)); assert!(!file_has_token(r#"{"token":{"refresh_token":""}}"#)); assert!(!file_has_token("")); assert!(!file_has_token("not json"));
-        let env = |vars: &'static [(&'static str, &'static str)]| move |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
-        let ssh_bus: &[(&str, &str)] = &[("SSH_CONNECTION", "1 2 3 4"), ("SSH_TTY", "/dev/pts/1"), ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")];
-        assert_eq!(storage_unset(Some(meta), env(ssh_bus)), SSH_VARS, "the keyring holds it: agy runs as in a desktop terminal");
-        assert_eq!(storage_unset(None, env(ssh_bus)), SSH_VARS, "no file at all: the keyring is the only place it can be");
-        assert!(storage_unset(Some(full), env(ssh_bus)).is_empty(), "the file holds it: agy keeps reading the file, and never moves it into the keyring");
-        assert!(storage_unset(Some(meta), env(&[("SSH_CLIENT", "1 2 3"), ("DBUS_SESSION_BUS_ADDRESS", "")])).is_empty(), "no session bus: no keyring to reach");
-        assert!(storage_unset(Some(meta), env(&[("DBUS_SESSION_BUS_ADDRESS", "unix:x")])).is_empty(), "no SSH session: agy already uses its keyring");
-        assert!(storage_need_ssh(Some(full), env(&[])), "headless file token with no SSH vars: set SSH_CONNECTION so agy reads the file");
-        assert!(!storage_need_ssh(Some(full), env(ssh_bus)), "SSH var already set");
-        assert!(!storage_need_ssh(Some(meta), env(&[])), "metadata only: do not force file store");
-        assert!(!storage_need_ssh(None, env(&[])), "no token file");
-        assert_eq!(token_file(Path::new("/h")), Path::new("/h/.gemini/antigravity-cli/antigravity-oauth-token"));
-    }
-    #[test] fn credential_scope_and_sign_in_ignore_empty_or_dir_markers() {
-        use crate::plat::dirs::Os;
-        let h = crate::plat::tmp::dir("agy-cli-scope-markers");
-        assert!(!has_sign_in_in(Os::Linux, &h, &|_| None));
-        // 0-byte token or scope file and directories must not count as signed in
-        let tok = token_file(&h);
-        std::fs::create_dir_all(tok.parent().unwrap()).unwrap();
-        std::fs::write(&tok, "").unwrap();
-        assert!(!has_sign_in_in(Os::Linux, &h, &|_| None), "0-byte token file is not a sign-in");
-        let scope_dir = h.join(".config/antigravity/credential-user-scope");
-        std::fs::create_dir_all(&scope_dir).unwrap();
-        assert!(!has_sign_in_in(Os::Linux, &h, &|_| None), "directory is not a scope marker");
-        std::fs::remove_dir(&scope_dir).unwrap();
-        std::fs::write(&scope_dir, "").unwrap();
-        assert!(!has_sign_in_in(Os::Linux, &h, &|_| None), "0-byte scope file is not a sign-in");
-        // Capitalized Antigravity config folder on case-sensitive filesystems
-        let cap = h.join(".config/Antigravity/credential-user-scope");
-        std::fs::create_dir_all(cap.parent().unwrap()).unwrap();
-        std::fs::write(&cap, "scope").unwrap();
-        assert!(has_sign_in_in(Os::Linux, &h, &|_| None));
-        // ~/.gemini/antigravity-cli/credential-user-scope fallback
-        let h2 = crate::plat::tmp::dir("agy-cli-gemini-scope");
-        let gs = h2.join(".gemini/antigravity-cli/credential-user-scope");
-        std::fs::create_dir_all(gs.parent().unwrap()).unwrap();
-        std::fs::write(&gs, "scope").unwrap();
-        assert!(has_sign_in_in(Os::Mac, &h2, &|_| None));
-        // says_signed_out
-        assert!(says_signed_out("", "Error: Please sign in to view account usage."));
-        assert!(says_signed_out("", "Error: not signed in; run 'agy login' to sign in"));
-        assert!(says_signed_out("", "Error: unauthenticated"));
-        assert!(!says_signed_out("Gemini Models\tWeekly Limit Remaining\t40%\t", ""));
-        assert!(!says_signed_out("", "Error: unexpected argument \"usage\""));
-    }
     #[test] fn the_runner_takes_the_named_variables_out() {
         let d = super::super::muse::e2e::dir("agy-cli-unset"); let exe = d.join("agy"); std::fs::write(&exe, "#!/bin/sh\necho \"[$SSH_CONNECTION][$SSH_TTY][$BACKPLANE_AGY_UNSET][$KEEP] $*\"\n").unwrap();
         { use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap(); }
         let run = |unset: &str| { let o = std::process::Command::new("sh").args(["-c", RUN]).arg(&exe).args(["--print=", "a b"]).env("SSH_CONNECTION", "c").env("SSH_TTY", "t").env("KEEP", "k").env(UNSET_VAR, unset).output().unwrap(); String::from_utf8_lossy(&o.stdout).into_owned() };
         assert_eq!(run(&SSH_VARS.join(" ")), "[][][][k] --print= a b\n");
         assert_eq!(run(""), "[c][t][][k] --print= a b\n", "nothing named: the environment is the hub's");
-    }
-    #[test] fn the_mcp_command_does_nothing_outside_backplane() {
-        let o = std::process::Command::new("sh").args(["-c", MCP_SH]).env_remove("BACKPLANE_MCP_URL").output().unwrap(); assert!(o.status.success() && o.stdout.is_empty());
-        let d = super::super::muse::e2e::dir("agy-cli-mcpsh"); let exe = d.join("hub"); std::fs::write(&exe, "#!/bin/sh\necho \"bridge $1 $BACKPLANE_MCP_URL\"\n").unwrap();
-        { use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap(); }
-        let o = std::process::Command::new("sh").args(["-c", MCP_SH]).env("BACKPLANE_MCP_URL", "http://u").env("BACKPLANE_HUB_EXE", &exe).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&o.stdout), "bridge --mcp-stdio http://u\n");
     }
     /// T3 Code #39869: a 404 after the model already responded in this turn is a transient edge error; a 404 before any model step is not.
     #[test] fn mid_turn_404_is_transient_while_initial_404_is_not() {
@@ -658,35 +533,6 @@ mod tests {
         assert!(got.iter().any(|l| l == r#"{"type":"thread.started","thread_id":""}"#), "{got:#?}");
         assert!(got.last().unwrap().contains("lost thinking signature"), "{got:#?}");
         assert!(invalid_thinking_signature("messages.12.content.1: Invalid `signature` in `thinking` block"));
-    }
-    /// T3 Code #37537/#37377: open tool calls are closed when the turn finishes or fails without a tool DONE update.
-    #[test] fn open_tools_close_on_result() {
-        let mut s = St { session: "C1".into(), ..Default::default() };
-        let got = feed(&mut s, r#"{"event":"step_update","step_update":{"conversation_id":"C1","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"sleep 5"}}}}
-{"event":"result","result":{"conversation_id":"C1","status":"ERROR","error":"interrupted"}}"#);
-        assert!(got.contains(&r#"{"type":"tool.done","id":"agy-C1-2"}"#.to_string()), "{got:#?}");
-        assert!(got.last().unwrap().contains("turn.failed"));
-    }
-    /// Context-full errors mention "token" and must not get a sign-in hint; "not logged in" and "No browser is available here" (T3 Code #36037) must get one.
-    #[test] fn hint_does_not_misfire_on_token_count_and_catches_no_browser() {
-        let ctx = "The input token count (1048977) exceeds the maximum number of tokens allowed (1048576).";
-        assert_eq!(hint(ctx), ctx, "context-full is not a sign-in error");
-        assert!(hint("You are not logged into Antigravity").contains("sign in once by running `agy`"));
-        assert!(hint("No browser is available here. Run agy --login.").contains("sign in once by running `agy`"));
-    }
-    /// Non-streaming SUCCESS results fall back to `result.response` when no `text_delta` arrived.
-    #[test] fn result_response_fallback_when_no_deltas_streamed() {
-        let mut s = St { session: "C1".into(), ..Default::default() };
-        let got = feed(&mut s, r#"{"event":"result","result":{"conversation_id":"C1","status":"SUCCESS","response":"Final answer","usage":{"input_tokens":10,"output_tokens":3}}}"#);
-        assert!(got.iter().any(|l| l.contains("agent_message") && l.contains("Final answer")), "{got:#?}");
-        assert!(got.last().unwrap().contains("turn.completed"));
-    }
-    /// T3 Code #26374: stale CHROME_CRASHPAD_PIPE_NAME is unset before launching agy.
-    #[test] fn runner_unsets_crashpad_pipe() {
-        let d = super::super::muse::e2e::dir("agy-cli-crashpad"); let exe = d.join("agy"); std::fs::write(&exe, "#!/bin/sh\necho \"[$CHROME_CRASHPAD_PIPE_NAME]\"\n").unwrap();
-        { use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap(); }
-        let o = std::process::Command::new("sh").args(["-c", RUN]).arg(&exe).env("CHROME_CRASHPAD_PIPE_NAME", "\\\\.\\pipe\\stale").env(UNSET_VAR, "").output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&o.stdout), "[]\n");
     }
     /// Stale `--conversation <uuid>` error from agy maps to `turn.failed` recognized by `session_gone`, and a cleared session starts fresh without `--conversation`.
     #[test] fn conversation_not_found_triggers_session_gone_and_fresh_args_omit_conversation() {

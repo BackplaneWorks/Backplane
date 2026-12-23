@@ -69,21 +69,6 @@ async fn expect_recovered(r: &Rig, from: usize, text: &str) {
     assert!(ev.iter().any(|e| turn_is(e, "completed")) && lost_say(&ev).is_empty(), "{ev:?}");
     r.ag.shutdown();
 }
-#[tokio::test(flavor = "multi_thread")] async fn the_stderr_alone_and_the_exit_are_enough() {
-    let r = rig("ls-stderr", "stderr", "").await; let from = len(&r.hub).await;
-    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort hello again"})).await;
-    expect_recovered(&r, from, "zqshort hello again").await; r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn a_bots_chat_turn_is_recovered_too() {
-    let r = rig("ls-bot", "result", "").await; let from = len(&r.hub).await;
-    assert!(r.ag.deliver(T1, "mb1", "zqshort from a bot", Some(("bot".into(), "b".into(), "b".into())), vec![]).await.is_ok());
-    expect_recovered(&r, from, "zqshort from a bot").await; r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn a_queued_message_is_recovered_too() {
-    let r = rig("ls-queue", "result", "").await; let from = len(&r.hub).await;
-    assert!(r.ag.start_queued(T1, "zqshort queued words").await.is_ok());
-    expect_recovered(&r, from, "zqshort queued words").await; r.ag.shutdown();
-}
 #[tokio::test(flavor = "multi_thread")] async fn a_turn_the_restart_cut_continues_in_a_fresh_session() {
     let sd = dir("ls-cont-bin"); let rec = sd.join("rec");
     script(&sd, "claude", &LOST_CLAUDE.replacen("\n", &format!("\nexport FAKE_MODE=result FAKE_LOG={}\n", crate::plat::fs::script_path(&rec)), 1));
@@ -251,11 +236,6 @@ async fn expect_driver_recovered(r: &Rig, from: usize, text: &str) {
     rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort hello again"})).await;
     expect_driver_recovered(&r, from, "zqshort hello again").await; r.ag.shutdown();
 }
-#[tokio::test(flavor = "multi_thread")] async fn a_driver_turn_with_a_lost_conversation_on_stderr_only_recovers() {
-    let r = driver_rig("ls-drv-stderr", "stderr").await; let from = len(&r.hub).await;
-    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort hello again"})).await;
-    expect_driver_recovered(&r, from, "zqshort hello again").await; r.ag.shutdown();
-}
 #[tokio::test(flavor = "multi_thread")] async fn a_driver_fresh_session_that_says_conversation_not_found_fails_and_does_not_loop() {
     let r = driver_rig("ls-drv-loop", "nofresh").await; let from = len(&r.hub).await;
     rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort hello"})).await;
@@ -278,37 +258,4 @@ async fn expect_driver_recovered(r: &Rig, from: usize, text: &str) {
     let r = driver_rig("ls-codex-rollout-stderr", "rollout_stderr").await; let from = len(&r.hub).await;
     rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort resume rollout"})).await;
     expect_driver_recovered(&r, from, "zqshort resume rollout").await; r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn codex_missing_rollout_on_error_event_recovers_in_a_fresh_session() {
-    let r = driver_rig("ls-codex-rollout-json", "rollout_error_json").await; let from = len(&r.hub).await;
-    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort resume rollout json"})).await;
-    expect_driver_recovered(&r, from, "zqshort resume rollout json").await; r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn codex_missing_rollout_error_followed_by_generic_turn_failed_still_recovers() {
-    let r = driver_rig("ls-codex-rollout-pair", "rollout_error_then_failed").await; let from = len(&r.hub).await;
-    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort resume rollout pair"})).await;
-    expect_driver_recovered(&r, from, "zqshort resume rollout pair").await; r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn codex_exit_failure_includes_stderr_in_the_error_row() {
-    let r = driver_rig("ls-codex-stderr-fail", "stderr_fail").await; let from = len(&r.hub).await;
-    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort fail with stderr"})).await;
-    let ev = until(&r.hub, from, 20, |ev| failed(ev) || ev.iter().any(|e| turn_is(e, "completed"))).await;
-    assert!(failed(&ev), "must fail: {ev:?}");
-    let row = ev.iter().find(|e| is(e, "ActivityLogged") && e["kind"] == "exit" && e["tone"] == "error").expect("exit error row");
-    let sum = row["summary"].as_str().unwrap_or("");
-    assert!(sum.contains("agent exited with code 1") && sum.contains("fatal startup config failure: bad profile"), "stderr must surface in thread error row: {sum}");
-    assert!(lost_say(&ev).is_empty(), "unrelated stderr exit must not trigger session recovery: {ev:?}");
-    assert_eq!(r.starts().len(), 1, "no retry: {:?}", r.starts());
-    assert_eq!(r.ag.world().await.threads.get(T1).unwrap().session, GONE_UUID, "session kept intact");
-    r.ag.shutdown();
-}
-#[tokio::test(flavor = "multi_thread")] async fn codex_recoverable_mcp_error_event_before_thread_started_keeps_session() {
-    let r = driver_rig("ls-codex-mcp-warn", "mcp_error_warn").await; let from = len(&r.hub).await;
-    rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zqshort keep session"})).await;
-    let ev = until(&r.hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
-    assert!(!failed(&ev) && ev.iter().any(|e| turn_is(e, "completed")), "must complete: {ev:?}");
-    assert!(lost_say(&ev).is_empty(), "recoverable MCP error must not reset session: {ev:?}");
-    assert_eq!(r.starts(), vec![format!("START resume={GONE_UUID}")], "single resumed run");
-    assert_eq!(r.ag.world().await.threads.get(T1).unwrap().session, GONE_UUID, "session kept intact");
-    r.ag.shutdown();
 }

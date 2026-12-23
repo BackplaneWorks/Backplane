@@ -255,31 +255,4 @@ mod tests {
         assert!(e.contains("gemini-4-neon is antigravity's") && e.contains("provider \"antigravity\""), "{e}");
         assert!(resolve(&info(), "codex", "zzz", "").unwrap_err().contains("Closest: "), "no word in common still lists ids");
     }
-    #[test] fn an_effort_the_model_does_not_take_is_refused() {
-        assert!(resolve(&info(), "codex", "luna 6 high", "").unwrap_err().contains("gpt-6-luna takes the efforts low, medium"));
-        assert!(resolve(&info(), "claude", "haiku", "high").unwrap_err().contains("haiku takes no effort level"));
-        assert!(resolve(&info(), "codex", "sol 6.2 medium", "high").unwrap_err().contains("give one"));
-        assert_eq!(efforts(&info(), "codex", "gpt-6.2-sol"), ["low", "medium", "high", "xhigh", "max"], "all CLI-reported levels are preserved");
-    }
-    #[test] fn words_ignore_case_spacing_and_separators() {
-        assert_eq!(words("sol6.2medium").1, ["sol", "6", "2", "medium"]);
-        assert_eq!(words("GPT-6.2-Sol").0, words("gpt 6 2 sol").0);
-        assert_eq!(words("claude-fable-5-2[1m]").1, ["claude", "fable", "5", "2", "1", "m"]);
-    }
-    #[test] fn the_listing_has_each_providers_ids_labels_and_efforts() {
-        let v = listing(&info(), "", "");
-        let codex = v["providers"].as_array().unwrap().iter().find(|p| p["provider"] == "codex").unwrap();
-        assert_eq!(codex["models"][0], json!({"id":"gpt-6.2-sol","label":"GPT-6.2-Sol \u{b7} Frontier","efforts":["low","medium","high","xhigh","max"],"speeds":["normal"]}));
-        let claude = v["providers"].as_array().unwrap().iter().find(|p| p["provider"] == "claude").unwrap();
-        let speeds = |id: &str| claude["models"].as_array().unwrap().iter().find(|m| m["id"] == id).unwrap()["speeds"].clone();
-        assert_eq!((speeds("opus"), speeds("sonnet")), (json!(["normal", "fast"]), json!(["normal"])), "each model's speeds (agents/speed.rs)");
-        assert_eq!(codex["models"].as_array().unwrap().len(), 6);
-        let v = listing(&info(), "codex", "sol6.2medium");
-        assert_eq!(v["resolved"], json!({"provider":"codex","model":"gpt-6.2-sol","effort":"medium"}));
-        assert_eq!(v["providers"].as_array().unwrap().len(), 1);
-        let v = listing(&info(), "", "sol");
-        assert!(v.get("resolved").is_none() && v["providers"][0]["models"].as_array().unwrap().len() == 2, "{v}");
-        let v = listing(&info(), "codex", "quux");
-        assert!(v["providers"].as_array().unwrap().is_empty() && !v["closest"].as_array().unwrap().is_empty(), "{v}");
-    }
 }

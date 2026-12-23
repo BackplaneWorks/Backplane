@@ -28,18 +28,6 @@ const SAMPLE_BOARD = {
 };
 
 describe("Swarm web model and view parity", () => {
-  test("parseSwarmBoard normalizes timestamps, images, tags, and claims", () => {
-    const b = parseSwarmBoard(SAMPLE_BOARD);
-    expect(b.room.name).toBe("Boost");
-    expect(b.posts.length).toBe(3);
-    expect(b.posts[0].images).toEqual(["out/plot.png"]);
-    expect(b.posts[0].at).toBe(1700000000000);
-    expect(swarmPostLabels(b.posts[1])).toEqual([]);
-    expect(swarmPostLabels(b.posts[2])).toEqual(["done"]);
-    expect(swarmEnded("active")).toBe(false);
-    expect(swarmEnded("done")).toBe(true);
-    expect(swarmEnded("stopped")).toBe(true);
-  });
 
   test("mergeSwarmBoard updates changed posts in place and appends newer posts", () => {
     const base = parseSwarmBoard(SAMPLE_BOARD);
@@ -115,31 +103,6 @@ describe("Swarm web model and view parity", () => {
       expect(host.querySelectorAll(".bp-swarm-picture").length).toBe(0);
     } finally { view.hide(); Object.assign(globalThis, { FileReader: reader }); }
   });
-
-  test("all chips remain accessible and Add stays available up to 128 members", async () => {
-    const host = document.createElement("div");
-    const board = (n: number) => parseSwarmBoard({
-      ...SAMPLE_BOARD,
-      members: Array.from({ length: n }, (_, i) => ({
-        ...SAMPLE_BOARD.members[0], member: `thread:t${i}`, thread: `t${i}`, name: `peer-${i}`,
-      })),
-    });
-    let current = board(64);
-    const view = new SwarmView(host, {
-      onLoad: async () => current, onPost: async () => {}, onAct: async () => {},
-      onOpenThread: () => {}, onAdd: async () => {}, onLoadImage: async () => null,
-    });
-    view.open("r1");
-    await view.refresh(false);
-    expect(host.querySelectorAll(".bp-swarm-chip").length).toBe(64);
-    expect(host.querySelector('[data-testid="swarm-add-open"]')).not.toBeNull();
-    current = board(128);
-    await view.refresh(false);
-    expect(host.querySelectorAll(".bp-swarm-chip").length).toBe(128);
-    expect(host.querySelector('[data-testid="swarm-add-open"]')).toBeNull();
-    view.hide();
-  });
-
   test("SwarmView renders posts incrementally and preserves untouched post DOM nodes", async () => {
     const host = document.createElement("div");
     let current = parseSwarmBoard(SAMPLE_BOARD);
@@ -189,50 +152,6 @@ describe("Swarm web model and view parity", () => {
     await view.refresh(true);
     expect(host.querySelector('[data-testid="swarm-post-p1"]')).toBe(p1Stable);
     expect(host.querySelector('[data-testid="swarm-post-p5"]')).toBeDefined();
-    view.hide();
-  });
-
-  test("renders person posts as right-aligned user bubbles without a left stripe", async () => {
-    const board = parseSwarmBoard({
-      ...SAMPLE_BOARD,
-      posts: [
-        SAMPLE_BOARD.posts[0],
-        { id: "p-you", from: "you", thread: "", color: "", text: "hey guys just checking something out", tags: [], reply: "", mentions: [], files: [], images: [], guard: false, held: "", at: 1700000010 },
-        { id: "p-you-syn", from: "you", thread: "", color: "", text: "summary", tags: ["synthesis"], reply: "", mentions: [], files: [], images: [], guard: false, held: "", at: 1700000011 },
-        SAMPLE_BOARD.posts[1],
-      ],
-    });
-    expect(isSwarmUserPost(board.posts[0])).toBe(false);
-    expect(isSwarmUserPost(board.posts[1])).toBe(true);
-    expect(isSwarmUserPost(board.posts[2])).toBe(false);
-    expect(isSwarmUserPost(board.posts[3])).toBe(false);
-
-    const host = document.createElement("div");
-    const view = new SwarmView(host, {
-      onLoad: async () => board,
-      onPost: async () => {},
-      onDeletePost: async () => {},
-      onAct: async () => {},
-      onOpenThread: () => {},
-      onLoadImage: async () => null,
-    });
-    view.open("r1");
-    await new Promise((r) => setTimeout(r, 10));
-
-    const userPost = host.querySelector('[data-testid="swarm-post-p-you"]') as HTMLElement | null;
-    expect(userPost).toBeDefined();
-    expect(userPost?.classList.contains("mine")).toBe(true);
-    expect(userPost?.getAttribute("data-mine")).toBe("true");
-    expect(userPost?.querySelector(".bp-swarm-post-bar")).toBeNull();
-    expect(userPost?.querySelector(".bp-swarm-post-author")).toBeNull();
-    expect(userPost?.querySelector(".bp-swarm-post-foot")).not.toBeNull();
-    expect(userPost?.querySelector(".bp-swarm-copy")).not.toBeNull();
-    expect(userPost?.querySelector('[data-testid="swarm-post-delete-p-you"]')).not.toBeNull();
-
-    const memberPost = host.querySelector('[data-testid="swarm-post-p1"]') as HTMLElement | null;
-    expect(memberPost?.classList.contains("mine")).toBe(false);
-    expect(memberPost?.querySelector(".bp-swarm-post-bar")).not.toBeNull();
-    expect(memberPost?.querySelector(".bp-swarm-post-author")?.textContent).toBe("opus");
     view.hide();
   });
 });

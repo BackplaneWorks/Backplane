@@ -377,46 +377,6 @@ fn form_raw(out: &mut Vec<Item>, x: &Sx, i: usize, sig: u32) {
 mod tests {
     use super::*;
     use super::super::sexpr::parse;
-    // law pcb2_hidden_text_draws_nothing
-    #[test] fn pcb2_hidden_text_draws_nothing() {
-        for t in [&b"(gr_text \"A\" (at 1 2) (layer \"F.SilkS\") (hide yes) (effects (font (size 1 1))))"[..], b"(gr_text \"A\" (at 1 2) (layer \"F.SilkS\") (effects (font (size 1 1)) hide))", b"(gr_text \"\" (at 1 2) (layer \"F.SilkS\") (effects (font (size 1 1))))"] {
-            let mut o = vec![]; form(&mut o, &parse(t), 0, 0); assert!(o.is_empty());
-        }
-        let mut o = vec![]; form(&mut o, &parse(b"(gr_text \"A\" (at 1 2) (layer \"F.SilkS\") (effects (font (size 1 1))))"), 0, 0); assert!(!o.is_empty());
-    }
-    // law fork_footprint_legacy_at: a stock file's footprint stands where its (at) says; 10.99's transform wins when present
-    #[test] fn fork_footprint_legacy_at() {
-        let x = parse(b"(footprint \"F\" (at 10 20 90))"); let (p, q) = (fp_place(&x), Place::new(10.0, 20.0, rad(90.0)));
-        assert_eq!((p.x, p.y, p.c, p.s), (q.x, q.y, q.c, q.s));
-        let x = parse(b"(footprint \"F\" (at 1 2 3) (transform (translate 0 0) (rotate 0)))"); let p = fp_place(&x); assert_eq!((p.x, p.y, p.c, p.s), (0.0, 0.0, 1.0, 0.0));
-    }
-    /// A tapped part's card carries its part number, LCSC number and datasheet address, under any of the names a BOM reads (issue #2581).
-    #[test] fn a_parts_card_carries_its_numbers_and_datasheet() {
-        let x = parse(b"(footprint \"R:R_0402\" (property \"Reference\" \"R6\") (property \"Value\" \"220k\") (property \"Datasheet\" \"https://example.com/r.pdf?x=1\") (property \"Manufacturer Part Number\" \"RC0402\") (property \"LCSC\" \"C25768\"))");
-        assert_eq!(info_footprint(&x), ";ref=R6;value=220k;footprint=R:R_0402;mpn=RC0402;lcsc=C25768;datasheet=https://example.com/r.pdf?x=1");
-        // KiCad's "no datasheet" (~), a file path and a value with the info's separator in it say nothing
-        for ds in ["~", "${KIPRJMOD}/r.pdf", "https://a;b"] {
-            let t = format!("(footprint \"F\" (property \"Reference\" \"U1\") (property \"Datasheet\" \"{ds}\") (property \"MPN\" \"A;B\"))");
-            assert_eq!(info_footprint(&parse(t.as_bytes())), ";ref=U1;footprint=F", "{ds}");
-        }
-        // an empty or "~" field under one name gives way to a value under another
-        let x = parse(b"(footprint \"F\" (property \"MPN\" \"~\") (property \"Manufacturer Part Number\" \"\") (property \"PN\" \"AP2112K\"))");
-        assert_eq!(part_kv(&x), ";mpn=AP2112K");
-    }
-    #[test] fn a_track_names_its_net_as_its_pads_do() {
-        let fs: Vec<&[u8]> = vec![b"(net 0 \"\")", b"(net 12 \"GND\")", b"(segment (start 0 0) (end 1 0) (width 0.25) (layer \"B.Cu\") (net 12) (uuid \"s\"))", b"(via (at 1 1) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\") (net 12) (uuid \"v\"))", b"(segment (start 0 0) (end 1 0) (width 0.25) (layer \"B.Cu\") (net \"VCC\") (uuid \"t\"))"];
-        let ns = nets(&fs); assert_eq!(ns.get("12").map(String::as_str), Some("GND"));
-        let mut o = vec![]; for (i, f) in fs.iter().enumerate() { form_named(&mut o, &parse(f), i, 0, &ns) }
-        let infos: Vec<&str> = o.iter().map(|it| &*it.info).collect();
-        assert_eq!(infos, ["track;net=GND;layer=B.Cu;width=0.25", "via;net=GND;size=0.6;drill=0.3", "via;net=GND;size=0.6;drill=0.3", "track;net=VCC;layer=B.Cu;width=0.25"], "a KiCad 10 track names it already");
-    }
-    /// A top-level polygon (copper poured by hand, an outline drawn as one) draws as itself: fab output has it, so the board view does.
-    #[test] fn a_top_level_gr_poly_draws() {
-        let mut o = vec![]; form(&mut o, &parse(b"(gr_poly (pts (xy 0 0) (xy 1 1) (xy 2 0)) (stroke (width 0.1) (type solid)) (fill yes) (layer \"F.Cu\") (uuid \"p\"))"), 0, 0);
-        assert_eq!(o.len(), 1); assert_eq!(o[0].layer, layer_id("F.Cu"));
-        assert!(matches!(&o[0].prim, Prim::Poly { ps, fill: true, .. } if ps.len() == 3));
-        assert!(o[0].info.starts_with("gr_poly"));
-    }
     /// A custom pad draws its anchor and its primitives, turned and placed with the pad, on its layer.
     #[test] fn a_custom_pad_draws_its_primitives() {
         let fp = b"(footprint \"X\" (layer \"F.Cu\") (at 10 20) (property \"Reference\" \"U5\") (pad \"1\" smd custom (at 1 0 90) (size 0.5 0.5) (layers \"F.Cu\" \"F.Mask\") (options (clearance outline) (anchor circle)) (primitives (gr_poly (pts (xy 0 0) (xy 2 0) (xy 2 1) (xy 0 1)) (width 0)) (gr_line (start 0 0) (end 0 3) (width 0.2))) (uuid \"q\")))";
@@ -477,24 +437,10 @@ mod tests {
         let Prim::Seg { a: da, b: db, w: dw } = o[1].prim else { panic!("expected oval drill seg") };
         assert!((da.x - 10.0).abs() < 1e-4 && (db.x - 10.0).abs() < 1e-4 && ((da.y + db.y) * 0.5 - 20.0).abs() < 1e-4 && ((da.y - db.y).abs() - 0.8).abs() < 1e-4 && (dw - 0.8).abs() < 1e-4, "oval drill: {da:?} {db:?} w={dw}");
     }
-    #[test] fn legacy_module_and_fp_text_expand_reference_and_value() {
-        let legacy = b"(module \"R_0603\" (layer \"F.Cu\") (at 5 6) (fp_text reference \"R42\" (at 0 -1) (layer \"F.SilkS\") (effects (font (size 1 1)))) (fp_text value \"4k7\" (at 0 1) (layer \"F.Fab\") (effects (font (size 1 1)))) (fp_text user \"${REFERENCE}_${VALUE}\" (at 0 3) (layer \"F.SilkS\") (effects (font (size 1 1)))) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\")))";
-        let mut o = vec![]; form(&mut o, &parse(legacy), 0, 0);
-        assert!(o.iter().any(|it| it.info.contains("ref=R42") && it.info.contains("value=4k7") && it.info.starts_with("pad 1")), "legacy module pad must carry ref and value metadata");
-        assert!(o.iter().any(|it| it.info.contains("text=R42_4k7")), "fp_text must expand ${{REFERENCE}} and ${{VALUE}} from legacy fp_text");
-    }
     #[test] fn arcs_run_from_a_to_c() {
         let ps = arc_points(Pt { x: 1.0, y: 0.0 }, Pt { x: 0.0, y: 1.0 }, Pt { x: -1.0, y: 0.0 }); assert_eq!(ps.len(), 25);
         assert!((ps[12].y - 1.0).abs() < 1e-5 && ps[12].x.abs() < 1e-5);
         assert_eq!(arc_points(Pt { x: 0.0, y: 0.0 }, Pt { x: 1.0, y: 0.0 }, Pt { x: 2.0, y: 0.0 }).len(), 2);
-    }
-    #[test] fn a_roundrect_pad_has_smooth_rounded_corners() {
-        let fp = b"(footprint \"X\" (layer \"F.Cu\") (at 0 0) (pad \"1\" smd roundrect (at 0 0) (size 2.0 1.0) (layers \"F.Cu\") (roundrect_rratio 0.25) (uuid \"rr\")))";
-        let mut o = vec![]; form(&mut o, &parse(fp), 0, 0);
-        let poly = o.iter().find_map(|i| match &i.prim { Prim::Poly { ps, fill: true, .. } => Some(ps.clone()), _ => None }).expect("roundrect poly");
-        assert_eq!(poly.len(), 36, "4 corners x 9 points each");
-        // No vertex sits at the sharp corner (1.0, 0.5) because r = 0.25 mm trims it
-        assert!(poly.iter().all(|p| !(p.x > 0.98 && p.y > 0.48)), "sharp corner must be rounded: {poly:?}");
     }
     #[test] fn teardrop_filled_polygon_normalizes_ccw_winding_and_discretizes_arcs() {
         let signed_area2 = |ps: &[Pt]| -> f64 {

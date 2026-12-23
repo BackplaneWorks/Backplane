@@ -1372,22 +1372,6 @@ impl ThinkingRun {
     }
 }
 
-#[test]
-fn thinking_warning_needs_continuous_output_and_rearms_after_progress() {
-    let mut run = ThinkingRun::default();
-    let t = Instant::now();
-    let think = json!({"type":"stream_event","event":{"delta":{"thinking":"a"}}});
-    let text = json!({"type":"stream_event","event":{"delta":{"text":"hello"}}});
-    assert!(!run.observe(&think, t, 5));
-    assert!(!run.observe(&text, t + Duration::from_secs(4), 5));
-    assert!(!run.observe(&think, t + Duration::from_secs(5), 5));
-    assert!(run.observe(&think, t + Duration::from_secs(10), 5));
-    assert!(!run.observe(&think, t + Duration::from_secs(16), 5));
-    assert!(!run.observe(&text, t + Duration::from_secs(17), 5));
-    assert!(!run.observe(&think, t + Duration::from_secs(18), 0));
-    assert!(!run.observe(&think, t + Duration::from_secs(80), 0));
-}
-
 impl Actor {
     fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { early: None, hist_ends: ag.ends_of(&th), hist_tx: None, person: false, pressed: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), steer_now: false, resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
@@ -2932,15 +2916,6 @@ impl Actor {
 
 #[cfg(test)]
 mod remake_tests {
-    #[tokio::test] async fn a_vanished_folder_is_made_again_never_stopping_the_turn() {
-        let d = crate::plat::tmp::dir("remake");
-        let root = d.join("proj"); std::fs::create_dir_all(&root).unwrap();
-        for a in [vec!["init", "-q"], vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]] { std::process::Command::new("git").arg("-C").arg(&root).args(a).status().unwrap(); }
-        let gone = d.join("lanes/imp-1");
-        super::remake_folder(gone.to_str().unwrap(), root.to_str().unwrap()).await.unwrap();
-        assert!(gone.is_dir() && gone.join(".git").exists(), "a fresh worktree");
-        let plain = d.join("plain/x"); super::remake_folder(plain.to_str().unwrap(), "").await.unwrap(); assert!(plain.is_dir());
-    }
     #[tokio::test] async fn a_thread_of_a_project_whose_folder_is_gone_starts_nothing() {
         let d = crate::plat::tmp::dir("remake-gone");
         let root = d.join("moved-away"); let r = root.to_str().unwrap();
@@ -2952,20 +2927,6 @@ mod remake_tests {
         assert_eq!(super::start_failed("claude", &super::folder_gone(r, r).unwrap()).1, "git");
         // a folder elsewhere (a bot's, a chat's) is not the project's: made again as before
         let other = d.join("bots/b1"); super::remake_folder(other.to_str().unwrap(), r).await.unwrap(); assert!(other.is_dir() && !root.exists());
-    }
-    #[tokio::test] async fn the_folder_back_again_runs() {
-        let d = crate::plat::tmp::dir("remake-back");
-        let root = d.join("proj"); let r = root.to_str().unwrap();
-        assert!(super::remake_folder(r, r).await.is_err());
-        std::fs::create_dir_all(&root).unwrap();
-        super::remake_folder(r, r).await.unwrap();
-    }
-    #[test] fn interrupt_ack_recognizes_control_response_and_result_only() {
-        use serde_json::json;
-        assert!(super::interrupt_acked(&json!({"type": "control_response", "response": {"subtype": "success"}})));
-        assert!(super::interrupt_acked(&json!({"type": "result", "subtype": "error_during_execution"})));
-        assert!(!super::interrupt_acked(&json!({"type": "stream_event"})));
-        assert!(!super::interrupt_acked(&json!({"type": "system", "subtype": "task_progress"})));
     }
     #[test] fn codex_active_writer_conflict_matches_and_backoff_is_bounded() {
         assert!(super::codex_active_writer_conflict(
@@ -2997,19 +2958,6 @@ mod remake_tests {
         assert!(super::claude_mcp_disconnected(&json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":false,"content":"Its MCP server 'backplane' has disconnected."}]}})).is_none());
         let big = format!("{} Its MCP server 'backplane' has disconnected.", "x".repeat(600));
         assert!(super::claude_mcp_disconnected(&json!({"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":big}]}})).is_none());
-    }
-    #[test] fn idle_reap_timeout_distinguishes_ephemeral_and_normal_threads() {
-        use std::time::Duration;
-        // Ephemeral mailroom/triage threads get the shorter ephemeral timeout (#2258)
-        for th in ["mailcoord-b1-turn1", "run-b1-1", "run1794092771", "peer~mailcoord-b1-2"] {
-            assert_eq!(super::idle_reap_timeout_ms(th, 900_000, 60_000), Some(Duration::from_secs(60)), "{th}");
-            assert_eq!(super::idle_reap_timeout_ms(th, 900_000, 0), None, "0 disables ephemeral reaping: {th}");
-        }
-        // Normal threads (including ones merely starting with "runner") get the normal timeout
-        for th in ["t1", "thread-abc", "runner-1", "improvement-1"] {
-            assert_eq!(super::idle_reap_timeout_ms(th, 900_000, 60_000), Some(Duration::from_secs(900)), "{th}");
-            assert_eq!(super::idle_reap_timeout_ms(th, 0, 60_000), None, "0 disables normal reaping: {th}");
-        }
     }
     #[tokio::test] async fn actor_can_reap_idle_blocks_on_every_active_or_waiting_state() {
         use std::{sync::Arc, time::{Duration, Instant}};

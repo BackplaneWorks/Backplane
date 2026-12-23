@@ -1,8 +1,8 @@
 import Foundation
 
 // Clone from git (docs/CLONE.md): the hub's clone.* answers and pushes, read forgivingly, and the few decisions the Add project sheet makes from
-// them (what clone.start is given, which push belongs to the job on show, where the sheet goes when the clone is done). Compiled alone in
-// mobile/ios/Tests/CloneModelTests.swift (scripts/mobile/ios-unit-tests.sh), so nothing here reaches into the rest of the app.
+// them (what clone.start is given, which push belongs to the job on show, where the sheet goes when the clone is done). Foundation only,
+// so nothing here reaches into the rest of the app.
 
 private extension KeyedDecodingContainer {
     func cs(_ k: Key) -> String { (try? decodeIfPresent(String.self, forKey: k)) ?? "" }

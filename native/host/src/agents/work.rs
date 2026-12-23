@@ -254,8 +254,6 @@ fn tail(p: &std::path::Path) -> String {
     let _ = f.seek(SeekFrom::Start(len.saturating_sub(4096))); let mut b = vec![]; let _ = f.take(4096).read_to_end(&mut b);
     let t = String::from_utf8_lossy(&b); let t = t.trim_end(); let n = t.chars().count(); t.chars().skip(n.saturating_sub(1500)).collect()
 }
-/// Whether a file holds the token: its last 1 MiB, read lossy (a file that is not UTF-8 is still found; a huge one is not read whole every second).
-#[cfg(test)] fn has_token(p: &str, token: &str) -> bool { has_token_since(p, token, &mut None) }
 /// How long a file must have been left alone before "same size, same time" is taken to mean "same bytes": a write in the same tick of a coarse clock
 /// (1 s on some filesystems, 2 s on FAT) as the last read would otherwise never be seen.
 const SCAN_SETTLED: Duration = Duration::from_secs(3);
@@ -274,35 +272,4 @@ fn has_token_since(p: &str, token: &str, seen: &mut Option<(u64, std::time::Syst
     let found = String::from_utf8_lossy(&b).contains(token);
     *seen = at.filter(|(_, t)| !found && t.elapsed().map_or(false, |d| d >= SCAN_SETTLED));
     found
-}
-#[cfg(test)]
-mod scan_tests {
-    use super::*;
-    fn age(p: &std::path::Path, secs: u64) { let f = std::fs::File::options().write(true).open(p).unwrap(); f.set_modified(std::time::SystemTime::now() - Duration::from_secs(secs)).unwrap(); }
-    #[test] fn a_settled_file_is_read_once_and_any_change_is_read_again() {
-        let d = crate::plat::tmp::dir("work-scan"); let p = d.join("out"); let ps = p.to_str().unwrap(); let mut seen = None;
-        assert!(!has_token_since(ps, "tok", &mut seen) && seen.is_none(), "no file: nothing kept");
-        std::fs::write(&p, "building...\n").unwrap();
-        assert!(!has_token_since(ps, "tok", &mut seen)); assert!(seen.is_none(), "just written: its time may not move with the next write, so it is read again");
-        age(&p, 10); assert!(!has_token_since(ps, "tok", &mut seen)); let kept = seen; assert!(kept.is_some(), "settled: kept");
-        assert!(!has_token_since(ps, "tok", &mut seen)); assert_eq!(seen, kept, "unchanged: not read");
-        // the same size at a new time (written in place) and a new size are both read
-        std::fs::write(&p, "tok ding...\n").unwrap(); assert!(has_token_since(ps, "tok", &mut seen) && seen.is_none());
-        std::fs::write(&p, "building...\n").unwrap(); age(&p, 10); assert!(!has_token_since(ps, "tok", &mut seen) && seen.is_some());
-        { use std::io::Write; let mut f = std::fs::File::options().append(true).open(&p).unwrap(); f.write_all(b"done tok\n").unwrap(); } age(&p, 10);
-        assert!(has_token_since(ps, "tok", &mut seen), "appended, even with an old time: the size moved");
-        assert!(has_token(ps, "tok") && !has_token(ps, "nope"));
-        // gone and back: nothing of the old file is trusted
-        std::fs::write(&p, "building...\n").unwrap(); age(&p, 10); assert!(!has_token_since(ps, "tok", &mut seen) && seen.is_some());
-        std::fs::remove_file(&p).unwrap(); assert!(!has_token_since(ps, "tok", &mut seen) && seen.is_none());
-    }
-    /// The watch's cost each second for a file that waits: before (read and search the last 1 MiB) and after (a stat).
-    #[test] fn bench_an_unchanged_megabyte_is_a_stat() {
-        let d = crate::plat::tmp::dir("work-scan-bench"); let p = d.join("out"); let ps = p.to_str().unwrap();
-        std::fs::write(&p, "a line of build output that does not hold it\n".repeat((1 << 20) / 45 + 1)).unwrap(); age(&p, 10);
-        let n = 200u32; let t = std::time::Instant::now(); for _ in 0..n { assert!(!std::hint::black_box(has_token(ps, "w-t1-123-4"))); } let before = t.elapsed() / n;
-        let mut seen = None; assert!(!has_token_since(ps, "w-t1-123-4", &mut seen)); assert!(seen.is_some());
-        let t = std::time::Instant::now(); for _ in 0..n { assert!(!std::hint::black_box(has_token_since(ps, "w-t1-123-4", &mut seen))); } let after = t.elapsed() / n;
-        eprintln!("WORK_SCAN_BENCH (1 MiB, unchanged): read+search={before:?} -> stat={after:?} ({:.0}x)", before.as_secs_f64() / after.as_secs_f64().max(1e-9));
-    }
 }

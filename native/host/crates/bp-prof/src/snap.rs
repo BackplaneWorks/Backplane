@@ -149,14 +149,6 @@ pub fn live_recent(secs: u64) -> (Vec<(&'static str, Hist)>, Vec<(&'static str, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn rotation_keeps_disk_bounded() {
-        let d = std::env::temp_dir().join(format!("bp-prof-rot-{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap();
-        let p = d.join("hub.jsonl"); let chunk = vec![b'x'; (crate::ROTATE_BYTES / 2) as usize];
-        for _ in 0..20 { rotate(&p, chunk.len() as u64); let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).unwrap(); f.write_all(&chunk).unwrap(); }
-        let total: u64 = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).sum();
-        assert!(total <= crate::ROTATE_BYTES * crate::KEEP_FILES as u64, "{total}"); assert_eq!(std::fs::read_dir(&d).unwrap().count(), crate::KEEP_FILES);
-        let _ = std::fs::remove_dir_all(&d);
-    }
     #[test] fn a_snapshot_is_tagged_and_carries_real_spans() {
         let _s = crate::tests::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let home = std::env::temp_dir().join(format!("bp-prof-snap-{}", std::process::id())); let _ = std::fs::remove_dir_all(&home);

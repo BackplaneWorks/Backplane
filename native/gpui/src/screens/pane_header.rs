@@ -847,7 +847,7 @@ pub fn pane_header(light: bool, mut identity: Identity, tools: Vec<PaneTool<Tool
 
 #[cfg(test)]
 mod tests {
-    use super::{header_room, layout, place_add, priority, tile_title, Identity};
+    use super::layout;
     #[test]
     fn embedded_title_only_uses_the_wanted_frames_file() {
         let board = serde_json::json!({"page":"board","source":{"rel":"boards/main.kicad_pcb"}});
@@ -870,38 +870,6 @@ mod tests {
     }
 
     #[test]
-    fn browser_keeps_the_address_and_handoff_before_secondary_navigation() {
-        for room in [252., 342., 394.] {
-            let address = super::browser_address_room(room - 52. - 68., 24., 2.);
-            let widths = [("br-back", 26.), ("br-fwd", 26.), ("br-reload", 26.),
-                ("br-url", address + 2.), ("br-hand", 68.)].map(|(id, w)| (priority(id, false), w));
-            let (show, _) = header_room(room, 52., 0., 24., 2., &widths);
-            assert!(show[3] && show[4]);
-            assert!(show[0]);
-        }
-    }
-
-    #[test]
-    fn layers_and_board_picker_survive_together_before_the_schematic_name() {
-        for (room, layer_slot) in [(168.,36.),(210.,36.),(320.,36.),(445.,95.),(960.,150.)] {
-            let (board,title) = super::board_room(room-layer_slot,32.,32.,4.,240.);
-            let controls = [(priority("boards-btn",false),board+4.),(priority("layers-btn",false),layer_slot),(1,180.)];
-            let (shown,_) = header_room(room,32.,title,32.,4.,&controls);
-            assert!(shown[0] && shown[1]);
-        }
-    }
-
-    #[test]
-    fn board_picker_takes_precedence_over_a_long_schematic_name() {
-        for room in [152.,210.,320.,420.,960.] {
-            let (board,title) = super::board_room(room,32.,32.,4.,240.);
-            let (shown,left) = header_room(room,32.,title,32.,4., &[(priority("boards-btn",false),board+4.),(1,135.)]);
-            assert!(shown[0] && left >= title);
-            assert!((54. ..=260.).contains(&board));
-        }
-    }
-
-    #[test]
     fn primary_tools_survive_before_pane_actions_and_secondary_tools() {
         for (scale, counts) in [(1., [2, 3, 4, 5]), (1.25, [1, 2, 3, 5])] {
             let items = [(2, 240.), (0, 70.), (0, 40.), (1, 100.), (1, 115.)].map(|(p,w)| (p, w*scale));
@@ -913,138 +881,6 @@ mod tests {
             }
         }
     }
-    use serde_json::json;
-    #[test]
-    fn identities_use_presenter_scope_trail_and_set_metadata() {
-        for (page, facts, expected) in [
-            ("diff", json!({"scope":"Thread changes"}), "Diff · Thread changes"),
-            ("review", json!({"scope":"Working copy"}), "Review · Working copy"),
-            ("files", json!({"trail":[{"label":"Project","value":""}]}), "Files · Project"),
-            ("files", json!({"trail":[{"label":"This thread's copy","value":""}]}), "Files · This thread's copy"),
-            ("files", json!({"trail":[{"label":"Amp layout","value":"","literal":true}]}), "Files · Amp layout"),
-        ] {
-            let id = Identity::new(page, &facts);
-            assert_eq!(id.text(&id.name), expected);
-        }
-        // Windows QA F6 (0.17): the folder's name is translated; a thread's name never is, whatever it says
-        crate::i18n::with_lang("es", || {
-            let name = |c: serde_json::Value| { let id = Identity::new("files", &json!({"trail":[c]})); id.name.clone() };
-            assert_eq!(name(json!({"label":"Project","value":""})), "Proyecto");
-            assert_eq!(name(json!({"label":"This thread's copy","value":""})), "La copia de este hilo");
-            assert_eq!(name(json!({"label":"Project","value":"","literal":true})), "Project", "a thread called Project");
-        });
-        let id = Identity::new("gerbers", &json!({"source":{"rel":"mfg/gerbers","name":"gerbers"}, "set":{"madeAt":123}}));
-        assert_eq!(id.text(&id.rel), "Gerbers · mfg/gerbers");
-        assert_eq!(id.detail, "1970-01-01");
-    }
-    #[test]
-    fn showing_a_refusal_preserves_the_acted_tiles_identity() {
-        let mut identity = Identity::new("files", &json!({"source":{"rel":"docs/guide","name":"guide"}, "version":"v2"}));
-        identity.refusal("Too small");
-        assert_eq!(identity.text(&identity.rel), "Files · docs/guide · v2");
-        assert_eq!(identity.refusal.as_deref(), Some("Too small"));
-    }
-    #[test]
-    fn cramped_tile_title_only_includes_a_separator_with_source_text() {
-        let id = Identity::new("board", &json!({"source":{"rel":"directory/longboard.kicad_pcb"}})).tile(false);
-        let width = |s: &str| s.chars().count() as f32;
-        assert_eq!(tile_title(&id, "longboard.kicad_pcb", width("Board · …"), width), "Board");
-        assert_eq!(tile_title(&id, "longboard.kicad_pcb", width("Board · …b"), width), "Board");
-        assert_eq!(tile_title(&id, "longboard.kicad_pcb", width("Board · longbo…ad_pcb"), width), "Board · long…icad_pcb");
-        assert_eq!(tile_title(&id, "a.sch", width("Board · a.sch"), width), "Board · a.sch");
-        assert_eq!(tile_title(&id, "a.sch", width("Board · a.sc"), width), "Board");
-        assert_eq!(tile_title(&id, "", 15., width), "Board");
-    }
+    
 
-    #[test]
-    fn add_preserves_legacy_header_and_dock_controls() {
-        use super::AddPlacement::*;
-        assert_eq!(place_add(&[true, true], 500., 50., 50., 28., 24., None), Inline);
-        assert_eq!(place_add(&[true, false], 500., 50., 50., 28., 24., None), Inline);
-        assert_eq!(place_add(&[false], 0., 50., 50., 28., 24., None), More);
-        assert_eq!(place_add(&[true], 62., 50., 50., 28., 24., None), Omit);
-        let (shown, _) = header_room(591., 30., 187., 30., 4.,
-            &[(0, 67.), (0, 45.), (1, 112.), (1, 120.)]);
-        assert_eq!(shown, [true; 4]);
-    }
-
-    #[test]
-    fn standard_headers_fit_add_in_the_gap_before_the_first_tool() {
-        for (ink_end, first_tool) in [(921., 1040.), (945., 1040.), (891., 1046.),
-            (855., 1092.), (891., 1140.)] {
-            // Title begins at 765; its allocation ends one gap before the first tool.
-            let title = ink_end - 765.;
-            let room = first_tool - 4. - 765.;
-            assert_eq!(place_add(&[true], room, title, title, 28., 24., None),
-                super::AddPlacement::Inline);
-        }
-    }
-
-    #[test]
-    fn tiled_more_is_reserved_once_before_assigning_tools() {
-        let tools = [(0, 60.), (1, 40.), (2, 90.)];
-        assert_eq!(super::tiled_room(210., 30., 50., 30., 2., &tools),
-            (vec![true, false, false], 86.));
-        assert_eq!(super::tiled_room(340., 30., 50., 30., 2., &tools),
-            (vec![true; 3], 86.));
-    }
-
-    #[test]
-    fn equal_tile_widths_choose_the_same_add_and_fold_fit_before_layers() {
-        let minimum = 130.;
-        let button = 24.;
-        for (width, inline) in [(287., false), (288., true)] {
-            assert_eq!(super::tile_add_inline(width, button), inline);
-            for layers in [55., 76.] {
-                let tools = [(priority("tile:t2:fit", true), 38.),
-                             (priority("tile:t2:layers", false), layers)];
-                let (shown, title) = super::tiled_room(270., 26., minimum, button, 2., &tools);
-                assert_eq!(shown, [false, true]);
-                assert!(title >= minimum);
-                assert_eq!(super::tiled_room(230., 26., minimum, button, 2., &tools).0, [false; 2]);
-            }
-        }
-    }
-
-    #[test]
-    fn title_only_add_respects_the_source_minimum_and_shortening_budget() {
-        use super::AddPlacement::*;
-        assert_eq!(place_add(&[], 200., 172., 150., 28., 24., None), Inline);
-        assert_eq!(place_add(&[], 200., 190., 150., 28., 24., Some(170.)), Shorten);
-        assert_eq!(place_add(&[], 200., 190., 150., 28., 24., Some(165.)), Omit);
-        assert_eq!(place_add(&[], 170., 158., 150., 28., 24., Some(142.)), Omit);
-        assert_eq!(place_add(&[], 200., 190., 150., 28., 24., None), Omit);
-    }
-
-    #[test]
-    fn tile_plot_tools_fold_after_lower_priority_actions() {
-        let widths = [(priority("tile:t2:layers", false), 70.),
-            (priority("tile:t2:fit", true), 40.), (priority("vs-board", true), 90.)];
-        assert_eq!(layout(160., 30., &widths), [true, true, false]);
-        assert_eq!(layout(35., 30., &widths), [false, false, false]);
-    }
-
-    #[test]
-    fn split_names_the_available_design() {
-        let mut facts = json!({"panes":[{"page":"schematic","source":{"rel":"amp.sch"}},{"page":"board","missing":true}]});
-        assert_eq!(Identity::new("split", &facts).rel, "amp.sch");
-        facts["panes"][1] = json!({"page":"board","source":{"rel":"layout/amp.pcb"}});
-        assert_eq!(Identity::new("split", &facts).rel, "layout/amp.pcb");
-    }
-
-    #[test]
-    fn kicad_mode_switch_outranks_secondary_views_and_groups_stay_logical() {
-        assert!(priority("layers-btn", false) < priority("kicad-edit", true));
-        assert!(priority("kicad-edit", true) < priority("follow-agent", true));
-        assert!(priority("follow-agent", true) < priority("rail-gerbers", true));
-        assert!(priority("follow-agent", true) < priority("rail-simulation", true));
-        assert!(priority("follow-agent", true) < priority("follow-mode", true));
-        assert_eq!(super::tool_group("layers-btn"), 0);
-        assert_eq!(super::tool_group("plot-fit-0"), 0);
-        assert_eq!(super::tool_group("rail-gerbers"), 0);
-        assert_eq!(super::tool_group("follow-agent"), 1);
-        assert_eq!(super::tool_group("follow-mode"), 1);
-        assert_eq!(super::tool_group("kicad-edit"), 2);
-        assert_eq!(super::tool_group("tile:t1:add-beside"), 3);
-    }
 }

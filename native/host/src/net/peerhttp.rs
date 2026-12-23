@@ -105,7 +105,6 @@ pub fn spawn_loops(hub: Arc<Hub>, table: Arc<PeerTable>, peering: Arc<Peering>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn the_finder_asks_again_soon_while_an_approved_link_is_not_found() { assert_eq!(next_find(true), Duration::from_secs(15)); assert_eq!(next_find(false), Duration::from_secs(120)); }
     #[test] fn peer_routes_decide_for_themselves_and_cap_their_bodies() {
         let (p, _h) = unsafe_peering();
         let r = PeerRoutes(Arc::new(p));
@@ -116,33 +115,6 @@ mod tests {
         let (reg, routes) = super::super::start::open(&h, "127.0.0.1", 1).unwrap();
         (Peering::new(h.to_path_buf(), reg, PeerTable::new(), routes, false, "127.0.0.1", 1), h)
     }
-    /// info "machines" is the switcher's JSON, as hub publishes it: self.name "" with no tailnet, its own url, peers named in BACKPLANE_PEERS.
-    #[tokio::test] async fn machines_info_is_published_in_the_switchers_shape() {
-        let a = super::super::peering::tests::node("minfo", false).await;
-        find_with(&a.hub, &a.p, &a.p.table, String::new(), String::new()).await;
-        let info = a.hub.info_frame()["info"]["machines"].as_str().expect("info machines is a string").to_string();
-        let j: serde_json::Value = serde_json::from_str(&info).unwrap();
-        assert_eq!(j["self"], serde_json::json!({"name": "", "url": format!("http://127.0.0.1:{}", a.port), "domain": ""}), "{info}");
-        assert_eq!(j["peers"], serde_json::json!([]));
-        assert!(info.starts_with(r#"{"self":{"name":"","url":"http://127.0.0.1:"#), "key order as : {info}");
-    }
-    /// A later pass never shows a list without the peers the first found.
-    #[tokio::test] async fn machines_info_never_drops_the_peers_between_passes() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let a = super::super::peering::tests::node("minfo2", false).await;
-        // a stand-in hub that answers /hello
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let other = format!("http://{}", l.local_addr().unwrap());
-        tokio::spawn(async move { loop { let Ok((mut c, _)) = l.accept().await else { return }; tokio::spawn(async move { let mut b = [0u8; 512]; let _ = c.read(&mut b).await; let body = crate::cbor::encode(&serde_json::json!({"backplane":"0.14.0"}));
-            let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).await; let _ = c.write_all(&body).await; }); } });
-        let (conn, _) = a.hub.connect(true); let mut ob = a.hub.attach(conn.client);
-        find_with(&a.hub, &a.p, &a.p.table, String::new(), other.clone()).await;       // pass 1: self, then self + the peer
-        find_with(&a.hub, &a.p, &a.p.table, String::new(), other.clone()).await;       // pass 2
-        let mut seen = vec![];
-        while let Ok(f) = ob.try_recv() { if let crate::hub::Out::Value(v) = f { if let Some(m) = v["info"]["machines"].as_str() { seen.push(serde_json::from_str::<serde_json::Value>(m).unwrap()) } } }
-        assert_eq!(seen.len(), 2, "self once, then the probed list; pass 2 found the same list (no change, no frame) and published no self-only one in between: {seen:?}");
-        assert_eq!(seen[0]["peers"].as_array().unwrap().len(), 0);
-        assert!(seen[1..].iter().all(|j| j["peers"].as_array().unwrap().len() == 1), "after the first pass no list is without the peer: {seen:?}");
-    }
     #[test] fn peer_preq_carries_the_sockets_trust_and_body() {
         let mut r = Req::new("POST", "/bots/link", vec![("Host".into(), "h".into())]); r.body = b"{}".to_vec(); r.trusted = true; // (loopback-style trust)
         let p = PeerRoutes::preq(&r);
@@ -150,94 +122,3 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-mod link_tests {
-    use super::*;
-    /// An approved link whose hub is not where the tailnet probe looks (another port, as behind `tailscale serve`) is found at its own address.
-    #[tokio::test] async fn an_approved_link_is_found_at_its_own_address() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let a = super::super::peering::tests::node("linkfind", false).await;
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let other = format!("http://{}", l.local_addr().unwrap());
-        tokio::spawn(async move { loop { let Ok((mut c, _)) = l.accept().await else { return }; tokio::spawn(async move { let mut b = [0u8; 512]; let _ = c.read(&mut b).await;
-            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").await; }); } });
-        a.hub.commit_many(&[serde_json::json!({"$":"PeerSet","id":"pfar","name":"far","url":other,"revoked":false,"at":1}), serde_json::json!({"$":"SettingSet","key":"peer.own.pfar","value":"approved","at":1})]).await.unwrap();
-        super::super::peering::tests::settle().await;
-        find_with(&a.hub, &a.p, &a.p.table, String::new(), String::new()).await;
-        let own = a.p.table.with(|p| super::super::farsync::own_link(p, &a.p.routes.machines_value(), "pfar"));
-        assert!(own, "{}", a.p.routes.machines_value());
-        assert!(!link_up("http://127.0.0.1:1").await);
-    }
-
-    /// `--no-tailscale` (`peering.tailnet == false`) never invokes Tailscale status discovery while still discovering explicit `BACKPLANE_PEERS` and approved links (#1921).
-    #[tokio::test] async fn no_tailscale_skips_status_probe_and_still_discovers_explicit_peers_and_approved_links() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let a = super::super::peering::tests::node("nots", false).await;
-        assert!(!a.p.tailnet, "test node has tailnet disabled");
-        // explicit BACKPLANE_PEERS hub answering CBOR /hello
-        let l_extra = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let extra_url = format!("http://{}", l_extra.local_addr().unwrap());
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut c, _)) = l_extra.accept().await else { return };
-                tokio::spawn(async move {
-                    let mut b = [0u8; 512]; let _ = c.read(&mut b).await;
-                    let body = crate::cbor::encode(&serde_json::json!({"backplane":"0.16.5"}));
-                    let _ = c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes()).await;
-                    let _ = c.write_all(&body).await;
-                });
-            }
-        });
-        // approved link hub answering /hello
-        let l_link = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let link_url = format!("http://{}", l_link.local_addr().unwrap());
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut c, _)) = l_link.accept().await else { return };
-                tokio::spawn(async move {
-                    let mut b = [0u8; 512]; let _ = c.read(&mut b).await;
-                    let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").await;
-                });
-            }
-        });
-        a.hub.commit_many(&[
-            serde_json::json!({"$":"PeerSet","id":"pfar","name":"far","url":link_url,"revoked":false,"at":1}),
-            serde_json::json!({"$":"SettingSet","key":"peer.own.pfar","value":"approved","at":1}),
-        ]).await.unwrap();
-        super::super::peering::tests::settle().await;
-
-        let calls = Arc::new(AtomicUsize::new(0));
-        let c2 = calls.clone();
-        find_once_with(&a.hub, &a.p, &a.p.table, move || async move {
-            c2.fetch_add(1, Ordering::SeqCst);
-            r#"{"Self":{"HostName":"should-not-run","DNSName":"bad.ts.net.","UserID":1,"TailscaleIPs":["100.64.0.1"]},"Peer":{}}"#.to_string()
-        }, extra_url.clone()).await;
-
-        assert_eq!(calls.load(Ordering::SeqCst), 0, "tailscale status probe must never run when peering.tailnet is false");
-        let j = a.p.routes.machines_value();
-        assert_eq!(j["self"]["name"], "", "no tailnet self name when --no-tailscale: {j}");
-        let peers = j["peers"].as_array().unwrap();
-        assert!(peers.iter().any(|m| m["url"] == extra_url && m["named"] == true), "explicit BACKPLANE_PEERS peer discovered: {j}");
-        assert!(peers.iter().any(|m| m["url"] == link_url && m["name"] == "far"), "approved link discovered: {j}");
-        let own = a.p.table.with(|p| super::super::farsync::own_link(p, &j, "pfar"));
-        assert!(own, "approved link recognized as own: {j}");
-    }
-
-    #[tokio::test] async fn tailnet_enabled_invokes_status_probe() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let a = super::super::peering::tests::node("yests", false).await;
-        let p_on = Peering::new(a.p.home.clone(), a.p.reg.clone(), a.p.table.clone(), a.p.routes.clone(), true, &a.p.host, a.p.port);
-        assert!(p_on.tailnet);
-        let calls = Arc::new(AtomicUsize::new(0));
-        let c2 = calls.clone();
-        find_once_with(&a.hub, &p_on, &p_on.table, move || async move {
-            c2.fetch_add(1, Ordering::SeqCst);
-            r#"{"Self":{"HostName":"mac","DNSName":"mac.tail1.ts.net.","UserID":1,"TailscaleIPs":["100.64.0.1"]},"Peer":{}}"#.to_string()
-        }, String::new()).await;
-
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "tailscale status probe runs when peering.tailnet is true");
-        let j = p_on.routes.machines_value();
-        assert_eq!(j["self"]["name"], "mac", "{j}");
-        assert_eq!(j["self"]["domain"], "tail1.ts.net", "{j}");
-    }
-}

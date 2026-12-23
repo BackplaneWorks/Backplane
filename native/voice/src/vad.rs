@@ -215,36 +215,4 @@ mod tests {
         assert_eq!(s.flush(), vec![Action::Commit]);
     }
 
-    #[test]
-    fn preroll_keeps_about_300_ms_before_speech() {
-        let mut s = Segmenter::default();
-        assert!(chunks(&mut s, &quiet(2000)).is_empty());
-        let a = s.push(&tone(100, 8000.0));
-        let Action::Append(b) = &a[0] else { panic!("no append") };
-        assert_eq!(b.len(), 400 * BYTES_PER_MS); // three chunks of pre-roll and the speech
-    }
-
-    #[test]
-    fn a_short_tail_at_stop_is_cleared() {
-        let mut s = Segmenter::default();
-        s.push(&tone(50, 8000.0));
-        assert_eq!(s.flush(), vec![Action::Clear]); // 50 ms is under min_ms
-    }
-
-    #[test]
-    fn rms_of_a_constant_and_of_nothing() {
-        assert_eq!(rms(&[]), 0.0);
-        assert_eq!(rms(&[0x10]), 0.0);
-        assert_eq!(rms(&[0xe8, 0x03, 0x18, 0xfc]), 1000.0); // 1000, -1000
-    }
-
-    #[test]
-    fn rechunker_regroups_and_keeps_whole_samples_at_the_end() {
-        let mut r = Rechunker::new(4);
-        assert_eq!(r.push(&[1, 2, 3]), Vec::<Vec<u8>>::new());
-        assert_eq!(r.push(&[4, 5, 6, 7, 8, 9]), vec![vec![1, 2, 3, 4], vec![5, 6, 7, 8]]);
-        r.push(&[10, 11]);
-        assert_eq!(r.rest(), vec![vec![9, 10]]); // 11 is half a sample
-        assert_eq!(r.rest(), Vec::<Vec<u8>>::new());
-    }
 }

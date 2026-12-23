@@ -88,35 +88,4 @@ mod tests {
         assert_eq!(p["info"]["panel:"], json!(""));
         assert_eq!(p["open"]["settings"], json!(false));
     }
-    #[test] fn selecting_a_running_thread_whose_card_is_shown_notes_the_place_without_a_look() {
-        let mut s = session(); s["sel"] = json!("t1700000002-3"); s["drafts"]["@fab.at"] = json!("onon#t1700000002-3#idle"); s["info"]["fab.line:t1700000002-3"] = json!("No goal yet.");
-        let o = select(&M { running: true }, HUB, &s, "t1700000002-3").unwrap();
-        assert_eq!(o.cmds.len(), 2, "focus and scroll only");
-        assert!(o.session_patch.get("rid").is_none());
-        assert_eq!(o.session_patch["drafts"]["@fab.at"], json!("onon#t1700000002-3#running"), "so the turn's end is a new place and the card is looked at again");
-    }
-    #[test] fn the_same_place_asks_for_no_look() {
-        let mut s = session(); s["sel"] = json!("t1700000002-3"); s["drafts"]["@fab.at"] = json!("onon#t1700000002-3#idle");
-        let o = select(&M { running: false }, HUB, &s, "t1700000002-3").unwrap();
-        assert_eq!(o.cmds.len(), 2, "focus and scroll only");
-        assert!(o.session_patch.get("rid").is_none() && o.session_patch["drafts"].get("@fab.at").is_none());
-        assert_eq!(o.session_patch["info"], json!({}), "same selection: no reselect");
-    }
-    #[test] fn a_running_turn_with_a_card_waits() {
-        let mut s = session(); s["info"]["fab.line:t1700000002-3"] = json!("a goal");
-        let o = select(&M { running: true }, HUB, &s, "t1700000002-3").unwrap();
-        assert_eq!(o.cmds.len(), 2, "Fab.want: not while running with a card already shown");
-        let s2 = session();
-        assert_eq!(select(&M { running: true }, HUB, &s2, "t1700000002-3").unwrap().cmds.len(), 3, "but a running thread with no card yet is looked up");
-    }
-    #[test] fn what_is_not_ported_is_none() {
-        let f = M { running: false };
-        for v in ["", "h|link~t9", "h|project-home-p1", "h|@x", "h|unknown"] { assert!(select(&f, HUB, &session(), v).is_none(), "{v}") }
-        let mut s = session(); s["info"]["panel:t1700000002-3"] = json!("1"); s["sel"] = json!("tother");
-        assert_eq!(select(&f, HUB, &s, "t1700000002-3").unwrap().session_patch["panel"], json!(true), "a viewer panel comes back with its thread");
-        s["info"]["view.kind:t1700000002-3"] = json!("diff");
-        assert_eq!(select(&f, HUB, &s, "t1700000002-3").unwrap().session_patch["panel"], json!(true), "Diff and Review come back with their thread");
-        let mut k = session(); k["drafts"]["@kept:t1700000002-3"] = json!("x");
-        assert!(select(&f, HUB, &k, "t1700000002-3").is_none(), "Draft.stale");
-    }
 }

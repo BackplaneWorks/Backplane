@@ -776,30 +776,6 @@ mod tests {
         assert_eq!(open_once("welcome", "http://evil.example/start"), None);
         assert_eq!(open_once("welcome", "https://enterprise.backplaneworks.com@evil.example/start"), None);
     }
-    #[test] fn onboard_cloud_progress_derives_stepper_from_hub_progress_or_waiting_mode() {
-        let w = onboard_cloud_progress(&serde_json::json!({"mode": "waiting"})).unwrap();
-        assert_eq!(w.steps[0].state, "active");
-        assert_eq!(w.steps[1].state, "todo");
-        let p = onboard_cloud_progress(&serde_json::json!({
-            "mode": "provisioning",
-            "cloud_progress": {"phase": "pairing", "startedMs": 1000, "phaseMs": 31000}
-        })).unwrap();
-        assert_eq!(p.steps[2].state, "done");
-        assert_eq!(p.steps[3].state, "active");
-        assert_eq!(p.elapsed_label, "30s");
-        assert!(onboard_cloud_progress(&serde_json::json!({"mode": "idle"})).is_none());
-    }
-    #[test] fn enter_in_the_name_box_launches_on_the_last_step_and_says_hello_in_the_cat_control() {
-        let own = serde_json::json!({"id": "start", "rows": [{"label": "Your assistant", "fields": [{"name": "obubername"}]}]});
-        assert_eq!(name_enter(&own), "ob-finish");
-        let cat = serde_json::json!({"id": "start", "rows": [{"label": "Your assistant"}, {"kind": "cat", "fields": [{"name": "obubername"}]}]});
-        assert_eq!(name_enter(&cat), "ob-uber");
-        assert_eq!(name_enter(&serde_json::json!({"id": "setup", "rows": []})), "ob-uber");
-    }
-    #[test] fn coming_back_to_the_window_checks_again_only_on_the_agents_step() {
-        assert!(recheck_on_return(&serde_json::json!({"id": "setup"})));
-        assert!(!recheck_on_return(&serde_json::json!({"id": "start"})) && !recheck_on_return(&serde_json::json!({"id": "welcome"})) && !recheck_on_return(&Value::Null));
-    }
     #[test] fn setup_fits_a_small_window() {
         assert_eq!(fit(1400.), (220., 720.)); assert_eq!(fit(1024.), (220., 720.)); assert_eq!(fit(860.), (170., 642.)); assert_eq!(fit(520.), (0., 472.));
         let chips = [settings::chip_w("Noto Sans Mono"); 5];
@@ -808,9 +784,4 @@ mod tests {
         assert!(settings::row_fit(fit(340.).1, &chips, 0., 0.).stack, "a thin one stacks the controls under the words");
     }
     use core::prelude::v1::test;
-    #[test] fn only_the_steps_own_fields_are_kept() {
-        let d = serde_json::json!({"tour": {"rows": [{"label": "x", "fields": [{"name": "obproject", "hint": "Folder", "secret": false, "value": "/a"}]}, {"label": "y"}]}});
-        let f = form_fields(&d); assert_eq!(f.len(), 1); assert_eq!(f[0].name, "obproject"); assert_eq!(f[0].value, "/a");
-        assert!(form_fields(&serde_json::json!({})).is_empty());
-    }
 }

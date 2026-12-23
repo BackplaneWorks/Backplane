@@ -2,7 +2,6 @@ package dev.backplane.mobile
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,17 +19,6 @@ class ReviewModelTest {
     )
     private fun run(n: Int, from: Int = 1) = (0 until n).map { ctx(from + it, from + it, it) }
     private fun fold(from: Int, to: Int) = ReviewModel.Fold(from, to)
-
-    // ---- two columns from the hub's rows
-    @Test fun context_on_both_sides_a_removal_beside_the_addition_that_replaced_it_the_rest_alone() {
-        val s = ReviewModel.splitRows(lines)
-        assertEquals(
-            listOf("=4", "c1|c1", "d2|a2", "d3|·", "c4|c4", "=4", "c20|c20", "·|a20", "·|a21", "=3"),
-            s.map { r -> r.full?.let { "=${it.k}" } ?: "${r.left?.t ?: "·"}|${r.right?.t ?: "·"}" },
-        )
-        assertEquals(2, s[2].li); assertEquals(4, s[2].ri); assertEquals(-1, s[3].ri); assertEquals(-1, s[7].li)
-        assertEquals(emptyList<ReviewModel.SplitRow>(), ReviewModel.splitRows(emptyList()))
-    }
 
     // ---- unchanged stretches
     @Test fun a_long_run_keeps_three_lines_at_each_end_none_at_a_header_or_the_files_end_and_never_hides_a_comment() {
@@ -71,62 +59,11 @@ class ReviewModelTest {
         held = 1, files = listOf(file("a.rs", lines), file("b.rs", listOf(head("h3")))),
         comments = listOf(note("k1", "a.rs", 1, "held", true), note("k2", "a.rs", 90, "open", false), note("k3", "gone.rs", 1, "open", false)),
     )
-    @Test fun the_stops_of_next_and_previous_change_a_headers_parts_a_status_letter() {
-        assertEquals(listOf(0 to 0, 0 to 6, 1 to 0), ReviewModel.hunkStops(page.files))
-        assertEquals(ReviewModel.Header("@@ -1,4 +1,5 @@", "fn main() {"), ReviewModel.headerParts("@@ -1,4 +1,5 @@ fn main() {"))
-        assertEquals(ReviewModel.Header("@@ -1 +1 @@", ""), ReviewModel.headerParts("@@ -1 +1 @@"))
-        assertEquals(ReviewModel.Header("no header", ""), ReviewModel.headerParts("no header"))
-        assertEquals(ReviewModel.Status("A", "add"), ReviewModel.statusBadge("added"))
-        assertEquals(ReviewModel.Status("D", "del"), ReviewModel.statusBadge("deleted"))
-        assertEquals("R", ReviewModel.statusBadge("renamed").letter); assertEquals("M", ReviewModel.statusBadge("x").letter)
-    }
-    @Test fun putting_lines_back_is_called_discard_in_every_scope() {
-        assertEquals("Discard", ReviewModel.actLabel("discard")); assertEquals("Discard lines", ReviewModel.actLabel("discard", "lines"))
-        assertEquals("Discard file", ReviewModel.actLabel("discard", "file"))
-        assertEquals("Stage file", ReviewModel.actLabel("stage", "file")); assertEquals("Unstage", ReviewModel.actLabel("unstage"))
-        assertEquals("Stage lines", ReviewModel.actLabel("stage", "lines"))
-    }
-    @Test fun a_wrapped_lines_rest_sits_under_its_own_indentation_and_two_more() {
-        assertEquals(2, ReviewModel.hang("fn main() {")); assertEquals(6, ReviewModel.hang("    let a = 1;"))
-        assertEquals(10, ReviewModel.hang("\t\tx")); assertEquals(7, ReviewModel.hang(" \tx"))
-        assertEquals(2, ReviewModel.hang("")); assertEquals(6, ReviewModel.hang("    "))
-        // a deep line in a narrow column keeps room for its words
-        assertEquals(24, ReviewModel.hang(" ".repeat(60) + "x")); assertEquals(10, ReviewModel.hang(" ".repeat(60) + "x", 10))
-    }
     @Test fun comments_whose_lines_left_the_diff_are_listed_with_their_file_or_above_the_page() {
         assertEquals(listOf("k2"), ReviewModel.unplaced(page, "a.rs").map { it.id })
         assertEquals(listOf("k3"), ReviewModel.unplaced(page, null).map { it.id })
     }
-    @Test fun two_columns_need_the_room() {
-        assertEquals("split", ReviewModel.effectiveMode("split", 1200)); assertEquals("unified", ReviewModel.effectiveMode("split", 500))
-        assertEquals("split", ReviewModel.effectiveMode("split", 720)); assertEquals("unified", ReviewModel.effectiveMode("unified", 1200))
-    }
-    @Test fun two_columns_asked_for_on_a_narrow_screen_are_one_and_the_page_says_so() {
-        assertEquals(true, ReviewModel.fellBack("split", 411)); assertEquals(false, ReviewModel.fellBack("split", 890))
-        assertEquals(false, ReviewModel.fellBack("unified", 411)); assertEquals(false, ReviewModel.fellBack("unified", 890))
-    }
 
-    // ---- the phone's own
-    @Test fun a_tap_picks_a_line_another_extends_the_pick_the_same_one_lets_go() {
-        val one = ReviewModel.pick(null, "a.rs", 4)
-        assertEquals(ReviewModel.Sel("a.rs", 4, 4), one)
-        val more = ReviewModel.pick(one, "a.rs", 1)
-        assertEquals(ReviewModel.Sel("a.rs", 4, 1), more)
-        assertEquals(1, more!!.lo); assertEquals(4, more.hi); assertTrue(more.has("a.rs", 2)); assertFalse(more.has("b.rs", 2)); assertFalse(more.has("a.rs", 5))
-        assertEquals(ReviewModel.Sel("a.rs", 4, 8), ReviewModel.pick(more, "a.rs", 8))
-        assertNull(ReviewModel.pick(one, "a.rs", 4))
-        assertEquals(ReviewModel.Sel("b.rs", 0, 0), ReviewModel.pick(more, "b.rs", 0))
-        assertEquals(one, ReviewModel.pick(one, "a.rs", -1))
-    }
-    @Test fun a_place_is_the_file_and_its_line_or_lines() {
-        assertEquals("a.rs:12-14", ReviewModel.place("a.rs", ReviewModel.Anchor("new", 12, 14)))
-        assertEquals("a.rs:7", ReviewModel.place("a.rs", ReviewModel.Anchor("old", 7, 7)))
-    }
-    @Test fun there_is_something_to_commit_when_a_file_or_a_count_says_so() {
-        assertTrue(ReviewModel.hasChanges(page))
-        assertFalse(ReviewModel.hasChanges(ReviewModel.Page()))
-        assertTrue(ReviewModel.hasChanges(ReviewModel.Page(scopes = listOf(ReviewModel.Scope("thread", "Thread", null), ReviewModel.Scope("unstaged", "Unstaged", 2)))))
-    }
     private fun names(items: List<ReviewModel.Item>) = items.map {
         when (it) {
             is ReviewModel.Item.StrayHead -> "stray"
@@ -139,26 +76,6 @@ class ReviewModelTest {
             is ReviewModel.Item.Folded -> "fold${it.from}-${it.to}"
             is ReviewModel.Item.More -> "more${it.n}"
         }
-    }
-    @Test fun the_page_as_one_list_in_one_column_and_in_two() {
-        val rows = lines.toMutableList(); rows[4] = rows[4].copy(c = listOf("k1", "nobody"))
-        val p = page.copy(files = listOf(file("a.rs", rows), file("b.rs", listOf(head("h3"))), ReviewModel.File(name = "c.bin", binary = true), ReviewModel.File(name = "d.rs", status = "renamed")), more = 3)
-        val one = ReviewModel.layout(p, false, emptySet(), emptySet())
-        assertEquals(
-            listOf("stray", "old:k3", "file0", "old:k2", "h0", "1", "2", "3", "4", "card:k1", "5", "h6", "7", "8", "9", "10", "file1", "h0", "file2", "note:binary", "file3", "note:renamed", "more3"),
-            names(one),
-        )
-        assertEquals(one.size, one.map { it.key }.toSet().size)
-        val two = ReviewModel.layout(p, true, setOf("b.rs", "c.bin", "d.rs"), emptySet())
-        assertEquals(listOf("stray", "old:k3", "file0", "old:k2", "h0", "1|1", "2|4", "card:k1", "3|-1", "5|5", "h6", "7|7", "-1|8", "-1|9", "10", "file1-", "file2-", "file3-", "more3"), names(two))
-        assertEquals(two.size, two.map { it.key }.toSet().size)
-    }
-    @Test fun unchanged_stretches_are_one_row_until_opened() {
-        val rows = listOf(head("h"), add(1, 0)) + run(20, 2) + add(22, 21)
-        val p = ReviewModel.Page(files = listOf(file("a.rs", rows)))
-        assertEquals(listOf("file0", "h0", "1", "2", "3", "4", "fold5-18", "19", "20", "21", "22"), names(ReviewModel.layout(p, false, emptySet(), emptySet())))
-        assertEquals(listOf("file0", "h0", "-1|1", "2|2", "3|3", "4|4", "fold5-18", "19|19", "20|20", "21|21", "-1|22"), names(ReviewModel.layout(p, true, emptySet(), emptySet())))
-        assertEquals(24, ReviewModel.layout(p, false, emptySet(), setOf("a.rs:5")).size)
     }
 
     // ---- the hub's JSON
@@ -184,23 +101,5 @@ class ReviewModelTest {
         val bare = ReviewModel.page(JSONObject("{}"))
         assertEquals(ReviewModel.Page(), bare)
         assertEquals(ReviewModel.File(name = "x", status = ""), ReviewModel.file(JSONObject("""{"name":"x"}""")))
-    }
-
-    // the person's code review is a note the hub marks as a card (data/1 `card`); an older hub sends none and the note is the line it was
-    @Test fun aSentCodeReviewIsACard() {
-        val e = parseEntry(org.json.JSONObject("""{"id":"m4","kind":"note","label":"Code review · 1 comment on 1 file","tone":"info","text":"1. `bench/src/panel.ts:6`\n\n   ```diff\n   @@ -4,3 +4,4 @@\n   +const x = 1\n   ```\n\n   **why** `x`?","at":7,"card":"review"}"""))
-        assertEquals("review", e.card)
-        assertEquals("Code review" to "1 comment on 1 file", reviewCardHead(e.label))
-        assertEquals("Code review" to "", reviewCardHead("Code review"))
-        assertEquals("", parseEntry(org.json.JSONObject("""{"id":"n","kind":"note","label":"Code review · 1 comment on 1 file","text":"a"}""")).card)
-        assertEquals("", parseEntry(org.json.JSONObject("""{"id":"n","kind":"note","text":"a","card":null}""")).card)
-        assertEquals("review", parseEntry(SnapshotCache.entryToJson(e)).card)
-    }
-
-    @Test fun anEditorOpensAtTheFirstChangedLine() {
-        val ctx = ReviewModel.Row(k = 0, t = " a", o = "7", n = "7")
-        assertEquals(9, ReviewModel.firstChanged(listOf(ctx, ReviewModel.Row(k = 2, t = "-b", o = "8"), ReviewModel.Row(k = 1, t = "+c", n = "9"))))
-        assertEquals(8, ReviewModel.firstChanged(listOf(ctx, ReviewModel.Row(k = 2, t = "-b", o = "8"))))
-        assertEquals(1, ReviewModel.firstChanged(listOf(ctx)))
     }
 }

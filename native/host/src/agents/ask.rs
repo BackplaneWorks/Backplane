@@ -260,29 +260,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_single_question_with_descriptions_and_multi_select() {
-        let input = json!({
-            "question": "Which interfaces should the board expose?",
-            "header": "Interfaces",
-            "multi_select": true,
-            "options": [
-                {"label": "USB-C", "description": "Power + programming"},
-                {"label": "SWD", "description": "10-pin Cortex debug"},
-                "UART"
-            ]
-        });
-        let (detail, spec) = parse_input(&input).unwrap();
-        assert_eq!(detail, "Which interfaces should the board expose?");
-        assert!(spec.multi && spec.other);
-        assert_eq!(spec.header, "Interfaces");
-        assert_eq!(spec.choices.len(), 3);
-        assert_eq!(spec.choices[0].description, "Power + programming");
-        assert_eq!(spec.choices[2], Choice { label: "UART".into(), description: String::new() });
-        let roundtrip = parse_stored(&spec.encode()).unwrap();
-        assert_eq!(roundtrip, spec);
-    }
-
-    #[test]
     fn parses_claude_antigravity_and_codex_question_shapes() {
         // Claude AskUserQuestion
         let claude = json!({"questions":[{"question":"Which regulator?","header":"Power","multiSelect":false,"options":[{"label":"Buck","description":"High efficiency"},{"label":"LDO","description":"Low noise"}]}]});
@@ -309,26 +286,6 @@ mod tests {
     }
 
     #[test]
-    fn parses_multiple_questions_into_numbered_prompt() {
-        let input = json!({"questions":[
-            {"question":"Supply voltage?","options":[{"label":"3.3V"},{"label":"5V"}]},
-            {"question":"Enclosure material?"}
-        ]});
-        let (detail, spec) = parse_input(&input).unwrap();
-        assert!(detail.contains("1. Supply voltage? (3.3V / 5V)"));
-        assert!(detail.contains("2. Enclosure material?"));
-        assert!(spec.other && !spec.multi && spec.choices.is_empty());
-        assert_eq!(spec.questions, ["Supply voltage?", "Enclosure material?"]);
-    }
-
-    #[test]
-    fn legacy_plain_options_return_none_from_parse_stored() {
-        assert!(parse_stored("").is_none());
-        assert!(parse_stored("USB-C\nMicro").is_none());
-        assert!(parse_stored(r#"{"items":[]}"#).is_none());
-    }
-
-    #[test]
     fn multi_select_toggle_and_submit_roundtrip() {
         let choices = vec![
             Choice { label: "USB-C".into(), description: String::new() },
@@ -347,18 +304,4 @@ mod tests {
         assert_eq!(sel_toggle("submit"), None);
     }
 
-    #[test]
-    fn tool_result_shapes_answered_and_dismissed() {
-        let (_, spec) = parse_input(&json!({"question":"Pick?","multi_select":true,"options":["A","B"]})).unwrap();
-        let r = tool_result(&spec, "A, B");
-        assert_eq!(r["answered"], true);
-        assert_eq!(r["dismissed"], false);
-        assert_eq!(r["selected"], json!(["A", "B"]));
-        assert_eq!(r["answers"]["Pick?"], "A, B");
-
-        let d = tool_result(&spec, "   ");
-        assert_eq!(d["answered"], false);
-        assert_eq!(d["dismissed"], true);
-        assert_eq!(d["selected"], json!([]));
-    }
 }

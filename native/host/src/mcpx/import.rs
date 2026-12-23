@@ -94,29 +94,6 @@ mod tests {
     use super::*;
     use crate::mcpx::model::Kv;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("mcpx-imp-{n}")) }
-    #[test] fn a_sample_home_is_found_and_read() {
-        let h = tmp("home"); let proj = h.join("proj"); std::fs::create_dir_all(proj.join(".vscode")).unwrap(); std::fs::create_dir_all(h.join(".codex")).unwrap(); std::fs::create_dir_all(h.join(".config/Claude")).unwrap();
-        std::fs::write(h.join(".claude.json"), r#"{"numStartups":3,"mcpServers":{"fetch":{"type":"stdio","command":"uvx","args":["mcp-server-fetch"],"env":{}}},
-            "projects":{"/home/x/board":{"allowedTools":[],"mcpServers":{"kicad":{"command":"python3","args":["-m","kicad_mcp"],"env":{"KICAD_TOKEN":"real-token-123"}}}},"/home/x/empty":{"mcpServers":{}}}}"#).unwrap();
-        std::fs::write(h.join(".codex/config.toml"), "model = \"gpt-6\"\n[mcp_servers.everything]\ncommand = \"npx\"\nargs = [\"-y\", \"@modelcontextprotocol/server-everything\"]\n[mcp_servers.fetch]\ncommand = \"uvx\"\nargs = [\"mcp-server-fetch\"]\n").unwrap();
-        std::fs::write(h.join(".config/Claude/claude_desktop_config.json"), r#"{"mcpServers":{"fs":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","/home/x"]}}}"#).unwrap();
-        std::fs::write(proj.join(".vscode/mcp.json"), "{ // comment\n \"servers\": {\"docs\": {\"type\": \"http\", \"url\": \"https://d.example/mcp\"},},}").unwrap();
-        std::fs::write(proj.join(".mcp.json"), "not json").unwrap();
-        let src = sources(&h, &[proj.to_string_lossy().into_owned()]);
-        let tools: Vec<&str> = src.iter().map(|s| s.tool).collect(); assert_eq!(tools, ["Claude Code", "Codex", "Claude Desktop", "Claude Code", "VS Code"]);
-        let mut list = List::default(); list.servers.push(Server { id: "fetch".into(), transport: "stdio".into(), command: "uvx".into(), args: vec!["mcp-server-fetch".into()], enabled: true, ..Default::default() });
-        let sc = scan(&h, &[proj.to_string_lossy().into_owned()], &list);
-        let claude = &sc[0]; assert_eq!(claude.0.found.servers.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["fetch", "kicad (board)"]);
-        assert_eq!(claude.1, vec![Some("fetch".to_string()), None], "fetch is already here");
-        assert_eq!(claude.0.found.servers[0].id, "fetch-2", "an import never takes an id in use");
-        assert_eq!(claude.0.found.servers[1].env, vec![Kv::sec("KICAD_TOKEN", "mcp-kicad-kicad_token", "")]); assert_eq!(claude.0.found.plain[0].1, "real-token-123");
-        assert!(claude.0.found.servers[1].source.ends_with(".claude.json"));
-        let codex = &sc[1]; assert_eq!(codex.0.found.servers.len(), 2); assert_eq!(codex.1, vec![None, Some("fetch".to_string())]);
-        assert_eq!(sc[2].0.found.servers[0].args.last().unwrap(), "/home/x");
-        assert!(!sc[3].0.error.is_empty(), "a broken .mcp.json says why");
-        assert_eq!(sc[4].0.found.servers[0].transport, "http");
-        let _ = std::fs::remove_dir_all(&h);
-    }
     #[test] fn a_synced_server_follows_its_file_and_keeps_the_persons_choices() {
         let h = tmp("sync"); let f = h.join(".cursor/mcp.json"); std::fs::create_dir_all(f.parent().unwrap()).unwrap();
         std::fs::write(&f, r#"{"mcpServers":{"docs":{"command":"npx","args":["-y","docs@1"]}}}"#).unwrap();

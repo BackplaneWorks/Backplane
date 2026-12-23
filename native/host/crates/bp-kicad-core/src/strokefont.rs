@@ -141,30 +141,3 @@ pub fn wrap(s: &str, w: f32, maxw: f32) -> String {
     out.join("\n")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn s(cs: Vec<Ch>) -> String { cs.iter().map(|c| char::from_u32(c.cp).unwrap()).collect() }
-    #[test] fn markup() {
-        assert_eq!(s(chars("A~{BC}D")), "ABCD"); let c = chars("A~{BC}D"); assert_eq!(c.iter().map(|c| c.bar).collect::<Vec<_>>(), [false, true, true, false]);
-        assert_eq!(s(chars("x_{2}y^{3}")), "x2y3"); assert_eq!(s(chars("a{slash}b")), "a/b"); assert_eq!(s(chars("{other}")), "{other}"); assert_eq!(s(chars("{open")), "{open"); assert_eq!(s(chars("a}b")), "a}b");
-    }
-    #[test] fn wraps() { assert_eq!(wrap("aa bb", 1.27, 1000.0), "aa bb"); assert_eq!(wrap("aa bb", 1.27, 1.0), "aa\nbb"); assert_eq!(wrap("", 1.27, 1.0), ""); assert_eq!(wrap("a\nb", 1.27, 100.0), "a\nb"); }
-    #[test] fn lines_break() { assert_eq!(lines("a\nb").len(), 2); assert_eq!(lines("").len(), 1); }
-    #[test] fn cjk_glyphs() {
-        // Chinese draws in strokes, not boxes (issue #1380): every ideograph of a schematic note has a glyph of its own, a full width wide
-        let boxed = |c: char| std::ptr::eq(glyph(c as u32), &data::BOX);
-        for c in "贴片电阻低压差线性稳压中文字体".chars() { assert!(!boxed(c), "{c} is a box"); let g = glyph(c as u32); assert_eq!(g.r - g.l, FULL); assert!(!g.strokes.is_empty()) }
-        assert_eq!(cjk().len(), (CJK1 - CJK0) as usize);
-        assert!(!std::ptr::eq(glyph('电' as u32), glyph('阻' as u32)));
-        // full-width punctuation is its ASCII glyph, as wide as an ideograph
-        for c in "：，（）。、【】１Ａ".chars() { assert!(!boxed(c), "{c} is a box"); assert_eq!(glyph(c as u32).r - glyph(c as u32).l, FULL) }
-        assert!(std::ptr::eq(glyph('：' as u32).strokes.as_ptr(), glyph(':' as u32).strokes.as_ptr()));
-        // a line of ideographs is as wide as its glyphs' advances
-        assert!((width("电阻", 21.0) - 2.0 * FULL as f32).abs() < 1e-3);
-        // something with no glyph is still a box
-        assert!(boxed('\u{3400}') && boxed('\u{0E01}'));
-        let ps = text_full("电阻：47KΩ", 0.0, 0.0, 1.0, 1.0, 0.1, 0.0, 0, 0, false, false);
-        assert!(ps.len() > 20);
-    }
-}

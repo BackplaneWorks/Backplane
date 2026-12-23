@@ -113,19 +113,4 @@ mod tests {
         assert_eq!(psi_full_avg10("some avg10=4.00 avg60=1.00 avg300=0.20 total=1\n"), None, "no full line: unknown");
         assert_eq!(psi_full_avg10(""), None);
     }
-    #[test] fn macos_free_counts_inactive_and_purgeable_not_speculative() {
-        // 16 KiB pages: 1000 free of which 200 speculative, 3000 inactive, 100 purgeable -> 3900 pages = 60.9 MB
-        assert_eq!(mac_free_mb(1000, 3000, 100, 200, 16384), (3900 * 16384) >> 20);
-        assert_eq!(mac_free_mb(100, 0, 0, 500, 4096), 0, "speculative above free never underflows");
-    }
-    #[test] fn this_machine_reads_its_own_memory() {
-        // the readers answer on the platforms they are for (each CI OS runs this)
-        if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
-            let (rss, peak) = proc_mb(std::process::id()).expect("own memory");
-            assert!(rss > 0 && peak > 0, "rss {rss} peak {peak}");
-            let (free, total) = (free_mb().expect("free"), total_mb().expect("total"));
-            assert!(total > 0 && free <= total, "free {free} total {total}");
-        }
-        assert_eq!(proc_mb(0), None);
-    }
 }

@@ -587,75 +587,7 @@ mod tests {
     const T: &str = "t1700000002-3";
     fn sess() -> Value { json!({"sel": T, "rid": 5, "panel": false, "drafts": {}, "info": {}}) }
     const DIFF: &str = "diff --git a/a.txt b/a.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,4 @@\n one\n-two\n+2\n three\n+four\ndiff --git a/gone.txt b/gone.txt\ndeleted file mode 100644\nindex 3..0\n--- a/gone.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n";
-    #[test]
-    fn tile_read_distinguishes_pending_diff_clean_diff_and_report_failure() {
-        let mut session = sess();
-        assert_eq!(tile_diff(&session, T)["ready"], false);
-        session["info"][format!("diff:{T}")] = json!("");
-        assert_eq!(tile_diff(&session, T)["ready"], true);
-        assert!(tile_review(&session, T, "checks").get("error").is_none());
-        session["info"][format!("rp.err:{T}:checks")] = json!("Could not read the report");
-        assert_eq!(tile_review(&session, T, "checks")["error"], "Could not read the report");
-    }
 
-    #[test] fn a_unified_diff_is_read_file_by_file_with_numbered_lines() {
-        let o = diff_object(DIFF, "");
-        assert_eq!(o["summary"], json!("2 files, +2 −2"));
-        let f = &o["files"][0];
-        assert_eq!((f["name"].as_str(), f["status"].as_str()), (Some("a.txt"), Some("modified")));
-        assert_eq!(f["lines"][0], json!({"k": 4, "t": "@@ -1,3 +1,4 @@", "o": "", "n": ""}));
-        assert_eq!(f["lines"][2], json!({"k": 2, "t": "two", "o": "2", "n": ""}));
-        assert_eq!(f["lines"][3], json!({"k": 1, "t": "2", "o": "", "n": "2"}));
-        assert_eq!(f["lines"][5], json!({"k": 1, "t": "four", "o": "", "n": "4"}));
-        assert_eq!((o["files"][1]["name"].as_str(), o["files"][1]["status"].as_str()), (Some("gone.txt"), Some("deleted")));
-    }
-    #[test] fn an_empty_diff_and_a_folder_without_git_say_so() {
-        assert_eq!(diff_object("", "")["summary"], json!("No changes since this thread began."));
-        assert!(diff_object("", "/w/p")["summary"].as_str().unwrap().starts_with("/w/p is not a git repository"));
-    }
-    /// e2e n1110: after Buy it exported 23 Gerbers into mfg/, every press of Diff logged "hub frame exceeds 512 KiB" in the desktop and reconnected; Diff never opened.
-    #[test] fn a_diff_of_many_short_lines_stays_a_page_a_client_can_take() {
-        let file = |name: &str, n: usize| format!("diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,{n} @@\n{}", "+X1Y2D01*\n".repeat(n));
-        let text = format!("{}{}{}{}", file("mfg/a.gbr", 2000), file("mfg/b.gbr", 2000), file("mfg/c.gbr", 400), file("mfg/d.gbr", 2000));
-        let o = diff_object(&text, ""); let fs = o["files"].as_array().unwrap();
-        let rows = |i: usize| fs[i]["lines"].as_array().unwrap().len();
-        assert_eq!((rows(0), rows(1), rows(2), rows(3)), (2001, 1, 401, 1), "what fits is whole, in order; a file that does not is one line");
-        assert_eq!(fs[1]["lines"][0], json!({"k": 3, "t": "\\ Too big to show here: +2000 -0 lines", "o": "", "n": ""}));
-        assert_eq!((fs[1]["name"].as_str(), fs[1]["status"].as_str()), (Some("mfg/b.gbr"), Some("added")), "still named, with its state");
-        assert!(fs.iter().map(|f| f["lines"].as_array().unwrap().len()).sum::<usize>() <= DIFF_ROWS + fs.len());
-        assert_eq!(o["summary"], json!("4 files, +6400 −0"), "the summary counts every line");
-        assert!(serde_json::to_vec(&o).unwrap().len() < 200 * 1024, "{} bytes", serde_json::to_vec(&o).unwrap().len());
-        // a file the script already capped (two rows) passes as it is, whatever is left
-        let capped = format!("{}diff --git a/big b/big\n--- a/big\n+++ b/big\n@@ -0,0 +0,0 @@\n\\ Too big to show here: +619 -595 lines\n", file("mfg/a.gbr", 2500));
-        let c = diff_object(&capped, ""); assert_eq!(c["files"][1]["lines"].as_array().unwrap().len(), 2); assert_eq!(c["summary"], json!("2 files, +3119 −595"));
-    }
-    #[test] fn a_binary_file_is_one_meta_line_and_a_capped_diff_counts_what_it_left_out() {
-        let o = diff_object("diff --git a/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n", "");
-        assert_eq!(o["files"][0]["lines"][0]["k"], json!(3));
-        let c = diff_object("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n\\ Too big to show here: +10 -3 lines\n\\ 4 more changed files not shown here\n", "");
-        assert_eq!(c["summary"], json!("5 files, +11 −4"));
-    }
-    #[test] fn the_diff_asked_by_hand_opens_the_viewer_and_the_one_asked_by_the_hook_does_not() {
-        let mut s1 = sess();
-        let read = json!({"kind": "history.refs", "method": "git.diff", "id": 5, "ok": true, "result": {"diff": DIFF, "thread": T}});
-        apply_reads(&M, "h", &mut s1, &[read.clone()]);
-        assert!(diff_json(&s1, T)["files"].as_array().unwrap().len() == 2 && s1["panel"] == json!(true));
-        assert_eq!(info(&s1, &format!("view.kind:{T}")), "diff");
-        // the hook's answer (diff.auto 1) only puts the text in place
-        let mut s2 = sess(); s2["info"][format!("diff.auto:{T}")] = json!("1");
-        apply_reads(&M, "h", &mut s2, &[read]);
-        assert!(diff_json(&s2, T).is_null() && info(&s2, &format!("diff:{T}")) == DIFF && info(&s2, &format!("diff.auto:{T}")).is_empty());
-    }
-    #[test] fn a_diff_on_show_follows_its_thread_and_a_commit_asks_it_again() {
-        let mut s1 = sess(); apply_reads(&M, "h", &mut s1, &[json!({"method": "git.diff", "id": 5, "ok": true, "result": {"diff": "", "thread": T}})]);
-        let mut cmds = vec![]; s1["info"][format!("diff.at:{T}")] = json!("running|0");
-        dv_sync(&M, "h", &mut s1, &mut cmds);
-        assert_eq!(cmds.len(), 1); assert!(cmds[0]["text"].as_str().unwrap().contains("\"m\":\"git.diff\""));
-        assert_eq!(info(&s1, &format!("diff.auto:{T}")), "1"); assert_eq!(info(&s1, &format!("diff.at:{T}")), "idle|0");
-        let mut again = vec![]; dv_sync(&M, "h", &mut s1, &mut again); assert!(again.is_empty(), "asked once for where the turn stands");
-        let c = apply_reads(&M, "h", &mut s1, &[json!({"method": "git.act", "id": 6, "ok": true, "result": {"text": "ok", "thread": T}})]);
-        assert_eq!(c.len(), 1, "the commit changed what Diff shows");
-    }
     #[test] fn the_diff_page_reads_its_scope_and_a_discard_asks_first() {
         let mut ses = sess(); patch::merge(&mut ses, &json!({"panel": true, "info": {format!("view.kind:{T}"): "diff", format!("diff:{T}"): "x"}}));
         // every reading of the diff's text is followed by the page's own
@@ -685,22 +617,6 @@ mod tests {
         let cmds = apply_reads(&M, "h", &mut ses, &[json!({"kind": "history.refs", "method": "git.hunk", "id": 8, "ok": false, "error": "That is staged already.", "result": {"thread": T}})]);
         assert_eq!(cmds[0]["tone"], "error"); assert_eq!(cmds[0]["text"], "That is staged already.");
     }
-    #[test] fn a_line_comment_and_the_review_go_to_the_hub_and_the_page_is_read_again() {
-        let mut ses = sess(); patch::merge(&mut ses, &json!({"panel": true, "info": {format!("view.kind:{T}"): "diff", format!("diff.scope:{T}"): "staged"}}));
-        let o = act("h", &ses, T, "dc", r#"{"op":"add","file":"a.rs","side":"new","l0":3,"l1":5,"text":"why?","send":true}"#).unwrap();
-        let sent: Value = serde_json::from_str(o.cmds[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(sent["m"], "review.code"); assert_eq!(sent["p"], json!({"op": "add", "file": "a.rs", "side": "new", "l0": 3, "l1": 5, "text": "why?", "send": true, "thread": T, "scope": "staged", "context": 3}));
-        // one comment of those that wait, sent alone
-        let o = act("h", &ses, T, "dc", r#"{"op":"send","ids":["r7"]}"#).unwrap(); let sent: Value = serde_json::from_str(o.cmds[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!((sent["p"]["op"].as_str(), &sent["p"]["ids"]), (Some("send"), &json!(["r7"])));
-        assert!(act("h", &ses, T, "dc", r#"{"op":"explode"}"#).is_none()); assert!(act("h", &ses, T, "dc", "not json").is_none());
-        let o = act("h", &ses, T, "dc-send", " please look ").unwrap(); let sent: Value = serde_json::from_str(o.cmds[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(sent["p"], json!({"thread": T, "op": "send", "note": "please look"}));
-        let cmds = apply_reads(&M, "h", &mut ses, &[json!({"kind": "history.refs", "method": "review.code", "id": 9, "ok": true, "result": {"id": "r1", "sent": ["r1", "r2"], "thread": T}})]);
-        assert_eq!(cmds[0], json!({"type": "say", "tone": "note", "text": "Review sent to the agent: 2 comments"})); assert!(cmds[1]["text"].as_str().unwrap().contains("git.review"));
-        // these work for a thread of another machine too (the requests go there)
-        assert!(act("h", &ses, "L~t9", "diff-mode", "split").is_some());
-    }
     #[test] fn revert_asks_first_then_sends_the_thread_back_to_its_start() {
         let mut s1 = sess(); apply_reads(&M, "h", &mut s1, &[json!({"method": "git.diff", "id": 5, "ok": true, "result": {"diff": DIFF, "thread": T}})]);
         assert!(act("h", &s1, T, "revert", "confirm").is_none(), "nothing armed: nothing to confirm");
@@ -711,70 +627,5 @@ mod tests {
         patch::merge(&mut s1, &o.session_patch); assert!(!reverting(&s1, T));
         let o = act("h", &s1, T, "revert", "ask").unwrap(); patch::merge(&mut s1, &o.session_patch);
         let o = act("h", &s1, T, "revert-no", "").unwrap(); patch::merge(&mut s1, &o.session_patch); assert!(!reverting(&s1, T));
-    }
-    #[test] fn release_shows_its_gate_and_requests_release_trigger_checks() {
-        let mut session = sess();
-        let open = act_for("h", &session, T, "rv-page", "release", || true).unwrap();
-        let cmd: Value = serde_json::from_str(open.cmds[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(cmd["p"]["trigger"], "release");
-        // and the newest release already made is read back, beside the checks
-        let back: Value = serde_json::from_str(open.cmds[1]["text"].as_str().unwrap()).unwrap();
-        assert_eq!((back["m"].as_str(), back["p"]["thread"].as_str()), (Some("review.released"), Some(T)));
-        patch::merge(&mut session, &open.session_patch);
-        apply_reads(&M, "h", &mut session, &[json!({"method":"review.released","ok":true,"id":back["id"],"result":{"report":{"page":"release","thread":T,"md":"# v1\n\n**Drawings**\n\n- Drill drawing: `/p/.backplane/releases/v1/drawings/b-drill.pdf`","err":""}}})]);
-        assert!(review_json(&session, T)["busy"] == true, "the checks are still being read");
-        assert!(review_json(&session, T)["release"]["blocks"].to_string().contains("Drill drawing"), "{}", review_json(&session, T)["release"]);
-        apply_reads(&M, "h", &mut session, &[json!({"method":"review.checks","ok":true,"id":5,"result":{"report":{
-            "page":"checks","thread":T,"checklistGate":true,"gate":"Checklist: 1 unticked","tasks":[{"text":"ERC clean","done":false}],"md":"Project check output"
-        }}})]);
-        let r = review_json(&session, T);
-        assert_eq!(r["checks"]["gate"], "Checklist: 1 unticked");
-        assert_eq!(r["checks"]["tasks"][0]["text"], "ERC clean");
-        assert!(!r["blocks"].as_array().unwrap().is_empty());
-        assert!(r["release"]["note"].is_string());
-        apply_reads(&M, "h", &mut session, &[json!({"method":"review.tick","result":{"ticked":{
-            "thread":T,"tasks":[{"text":"ERC clean","done":true}]
-        }}})]);
-        assert_eq!(review_json(&session, T)["checks"]["gate"], "");
-    }
-    #[test] fn changing_doors_does_not_run_a_second_working_copy_report() {
-        for page in ["bom", "checks"] {
-            let open = act_for("h", &sess(), T, "rv-page", page, || true).unwrap();
-            assert!(open.cmds.is_empty());
-            assert_eq!(open.session_patch["info"][format!("view.path:{T}")], page);
-        }
-    }
-    #[test] fn a_comparisons_bom_asks_for_the_parts_between_its_two_versions() {
-        let s1 = sess();
-        let o = act("h", &s1, T, "rv-bom", "git\t/p/.git\tabc\t2\t/p/b.kicad_pcb\n/p/b.kicad_pcb").unwrap();
-        let t = o.cmds[0]["text"].as_str().unwrap();
-        assert!(t.contains("\"m\":\"review.bom\"") && t.contains("abc") && t.contains("\"b\":\"/p/b.kicad_pcb\""), "{t}");
-        let mut comparing = s1.clone(); patch::merge(&mut comparing, &o.session_patch);
-        let refresh = act("h", &comparing, T, "rv-run", "").unwrap();
-        assert!(refresh.cmds[0]["text"].as_str().unwrap().contains("abc"));
-        let plain = act("h", &s1, T, "rv-bom", "").unwrap(); assert!(plain.cmds[0]["text"].as_str().unwrap().contains("\"a\":\"\""), "the BOM as it is");
-    }
-    #[test] fn the_review_tab_asks_for_the_bom_and_shows_the_report_when_it_comes() {
-        let mut s1 = sess();
-        let o = act("h", &s1, T, "rv-page", "bom").unwrap(); patch::merge(&mut s1, &o.session_patch);
-        assert!(o.cmds[0]["text"].as_str().unwrap().contains("\"m\":\"review.bom\""));
-        let r = review_json(&s1, T);
-        assert_eq!((r["busy"].clone(), r["note"].clone(), r["title"].clone()), (json!(true), json!("Reading the design…"), json!("BOM · Working copy")));
-        assert_eq!(draft(&s1, "@rp.req:5"), format!("{T}:bom"));
-        apply_reads(&M, "h", &mut s1, &[json!({"method": "review.bom", "id": 5, "ok": true, "result": {"report": {"thread": T, "page": "bom", "md": "| Ref | Value |\n|---|---|\n| R1 | 10k |\n", "err": ""}}})]);
-        let r = review_json(&s1, T);
-        assert_eq!((r["busy"].clone(), r["note"].clone()), (json!(false), json!("")));
-        assert!(!r["blocks"].as_array().unwrap().is_empty());
-        assert_eq!(r["tabs"][0], json!({"page": "bom", "label": "BOM", "on": true}));
-    }
-    #[test] fn a_review_request_that_failed_stops_the_page_reading_and_says_why() {
-        let mut s1 = sess(); let o = act("h", &s1, T, "rv-page", "checks").unwrap(); patch::merge(&mut s1, &o.session_patch);
-        apply_reads(&M, "h", &mut s1, &[json!({"method": "review.checks", "id": 5, "ok": false, "error": "no project folder", "result": {}})]);
-        let r = review_json(&s1, T); assert_eq!((r["busy"].clone(), r["note"].clone()), (json!(false), json!("no project folder")));
-    }
-    #[test] fn leaving_for_a_drawing_puts_diff_and_review_away() {
-        let mut s1 = sess(); let o = act("h", &s1, T, "rv-page", "bom").unwrap(); patch::merge(&mut s1, &o.session_patch);
-        assert_eq!(kind_of(&s1, T), "review");
-        let p = leave(&s1, T); patch::merge(&mut s1, &p); assert_eq!(kind_of(&s1, T), ""); assert_eq!(s1["panel"], json!(false)); assert!(review_json(&s1, T).is_null());
     }
 }

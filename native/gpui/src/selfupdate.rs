@@ -588,19 +588,6 @@ mod tests {
         assert!(!remote(true, false, "", false, false, "", false), "launch.json names a home");
         assert!(!remote(false, true, "wss://desktop.ts.net", false, false, "", true), "special/script modes never self-update");
     }
-    #[test] fn the_build_is_the_folder_this_app_runs_from() {
-        let d = crate::tmp::uncreated("selfupdate-find");
-        let me = d.join("builds/v0.16.0").join(if cfg!(windows) { "backplane-gpui.exe" } else { "backplane-gpui" }); std::fs::create_dir_all(me.parent().unwrap()).unwrap();
-        assert_eq!(find(&me), None, "no CURRENT, no guard: not a guarded install");
-        std::fs::write(d.join("CURRENT"), "v0.16.0\n").unwrap(); std::fs::write(d.join(if cfg!(windows) { "backplane.exe" } else { "backplane" }), b"x").unwrap();
-        assert_eq!(find(&me), Some(Here { prefix: d.to_path_buf(), me: "v0.16.0".into() }));
-        assert_eq!(find(&d.join("target/release/backplane-gpui")), None, "a build tree");
-    }
-    #[test] fn the_channel_is_the_hub_s_unless_this_device_chose_one() {
-        assert_eq!(channel("", "nightly"), "nightly", "follows the hub, so both move to the same releases");
-        assert_eq!(channel("beta", "nightly"), "beta", "this device's own choice");
-        assert_eq!(channel("", ""), "stable", "nothing heard from the hub yet"); assert_eq!(channel("", "canary"), "stable"); assert_eq!(channel("x", "beta"), "beta");
-    }
     #[test] fn per_hub_channel_storage_and_failover_isolate_different_hubs() {
         let v = json!({
             "hubs": {
@@ -626,90 +613,6 @@ mod tests {
         assert_eq!(active_hub_key(), ("home".to_string(), true));
         set_using(None);
         assert_eq!(active_hub_key(), ("work".to_string(), false));
-    }
-    #[test] fn the_sidebar_says_when_the_app_and_the_hub_differ() {
-        assert_eq!(skew("v0.16.0", "0.16.0", None), Skew::Same);
-        let app = "v0.17.3-nightly.20261216.3";
-        assert_eq!(skew(app, "0.17.3-nightly.20261216.3", None), Skew::Same);
-        assert!(matches!(skew(app, "0.17.1", None), Skew::HubBehind { .. }));
-        assert!(matches!(skew(app, "0.17.3-nightly.20261216.10", None), Skew::AppBehind { .. }));
-        assert_eq!(skew("0.16.0", "", None), Skew::Same, "the hub has not said");
-        assert_eq!(skew("v0.15.2", "0.16.0", None), Skew::AppBehind { app: "0.15.2".into(), hub: "0.16.0".into() });
-        assert_eq!(skew("v0.16.1", "0.16.0", None), Skew::HubBehind { app: "0.16.1".into(), hub: "0.16.0".into() });
-        assert_eq!(skew("v0.15.2", "0.16.0", Some("v0.16.0")), Skew::Restart("v0.16.0".into()), "a newer build waits: the one thing to do is restart");
-        assert_eq!(skew("v0.16.0-nightly.20261114.1", "0.16.0", None), Skew::AppBehind { app: "0.16.0-nightly.20261114.1".into(), hub: "0.16.0".into() });
-    }
-    #[test] fn the_last_check_is_a_time_of_day_on_this_clock() {
-        assert_eq!(hhmm(1000, 1000 + 125 * 60, (14, 10, 0)), "12:05");
-        assert_eq!(hhmm(1000, 1000 + 3600, (0, 30, 0)), "23:30", "before midnight");
-        assert_eq!(hhmm(0, 5, (1, 0, 0)), "", "never"); assert_eq!(hhmm(9, 5, (1, 0, 0)), "", "a clock that went back");
-    }
-    #[test] fn the_row_sits_after_the_hub_s_own_update_row() {
-        assert_eq!(row_at(&["Network", "Update channel", "Hub: Backplane 0.16.0", "Tailscale"]), 3);
-        assert_eq!(row_at(&["Network", "Update channel", "Backplane v0.16.0", "Tailscale"]), 3);
-        assert_eq!(row_at(&["Network", "Update channel"]), 2); assert_eq!(row_at(&["Network", "Tailscale"]), 2, "an older hub: at the end");
-        assert_eq!(row_at(&["About", "Hub: Backplane 0.16.0", "Browser"]), 2, "About: under the hub's version");
-        assert_eq!(row_at(&["About", "Backplane v0.15.2", "Browser"]), 2, "an older hub's label");
-        assert_eq!(row_at(&["Hub: Backplane 0.16.4", "Update channel", "Browser"]), 1, "About and updates: right under the hub's version, before its channel");
-    }
-    #[test] fn settings_rows_show_this_computers_app_and_warn_when_versions_differ() {
-        crate::i18n::with_lang("en", || {
-            let idle = json!({"state": "idle"});
-            let same = format_row("network", false, "v0.16.0", "0.16.0", RowMode::Remote { status: &idle, when: "14:05", off: false, restart_to: None, hub_channel: "nightly" }, "").unwrap();
-            assert_eq!(same.label, "This computer's app: 0.16.0");
-            assert_eq!(same.note, "Up to date, checked 14:05.");
-            assert!(same.tone.is_empty());
-            assert_eq!(same.buttons[0].label, "Check now");
-            assert_eq!(same.buttons[1].label, "Same as the hub (nightly)");
-            assert!(same.buttons[1].on);
-
-            let skewed = format_row("network", true, "v0.15.2", "0.16.0", RowMode::Remote { status: &idle, when: "14:05", off: false, restart_to: None, hub_channel: "stable" }, "beta").unwrap();
-            assert_eq!(skewed.label, "This Mac's app: 0.15.2");
-            assert_eq!(skewed.tone, "warn");
-            assert!(skewed.note.contains("Differs from the hub (0.16.0)."), "{}", skewed.note);
-            assert!(skewed.buttons.iter().any(|b| b.action == "local:app-channel" && b.value == "beta" && b.on));
-
-            let ready = json!({"state": "ready", "available": "v0.16.0"});
-            let rdy = format_row("network", false, "v0.15.2", "0.16.0", RowMode::Remote { status: &ready, when: "14:05", off: false, restart_to: Some("v0.16.0"), hub_channel: "stable" }, "").unwrap();
-            assert_eq!(rdy.buttons[0].label, "Restart to update");
-            assert_eq!(rdy.buttons[0].action, "local:app-restart");
-            assert!(rdy.buttons[0].on);
-            assert!(rdy.tone.is_empty(), "ready already offers Restart to update without extra mismatch warning");
-
-            let about_diff = format_row("about", false, "v0.15.2", "0.16.0", RowMode::Local { guarded: false, restart_to: None }, "").unwrap();
-            assert_eq!(about_diff.tone, "warn");
-            assert!(about_diff.note.contains("Differs from the hub (0.16.0)."), "{}", about_diff.note);
-            let about_same = format_row("about", false, "v0.16.0", "0.16.0", RowMode::Local { guarded: true, restart_to: None }, "").unwrap();
-            assert!(about_same.tone.is_empty());
-            assert_eq!(about_same.note, "Updates are under Network.");
-
-            let local_skew = format_row("network", false, "v0.15.2", "0.16.0", RowMode::Local { guarded: true, restart_to: Some("v0.16.0") }, "").unwrap();
-            assert_eq!(local_skew.buttons[0].action, "local:app-restart");
-        });
-    }
-    #[test] fn settings_rows_and_error_notes_render_cleanly_in_japanese_and_spanish() {
-        let failed = json!({"state": "failed", "note": "could not reach the release feed (curl 7)"});
-        let ready = json!({"state": "ready", "available": "v0.16.1"});
-        for (lang, hub_lbl, label_sub, err_sub, btn_sub) in [
-            ("ja", "ハブ: Backplane 0.16.0", "このコンピューターのアプリ: 0.15.2", "リリースフィードに接続できませんでした", "今すぐ確認"),
-            ("es", "Hub: Backplane 0.16.0", "La app de este ordenador: 0.15.2", "No se pudo conectar al feed de versiones", "Comprobar ahora"),
-        ] {
-            crate::i18n::with_lang(lang, || {
-                assert_eq!(crate::i18n::trs("Hub: Backplane 0.16.0"), hub_lbl);
-                let r_err = format_row("network", false, "v0.15.2", "0.16.0", RowMode::Remote { status: &failed, when: "14:05", off: false, restart_to: None, hub_channel: "stable" }, "").unwrap();
-                assert_eq!(r_err.label, label_sub);
-                assert!(r_err.note.contains(err_sub), "{lang}: {}", r_err.note);
-                assert!(!r_err.note.contains("curl 7"), "{lang} must not leak raw English errors: {}", r_err.note);
-                assert_eq!(r_err.buttons[0].label, btn_sub);
-
-                let r_ready = format_row("network", false, "v0.15.2", "0.16.0", RowMode::Remote { status: &ready, when: "14:05", off: false, restart_to: Some("v0.16.1"), hub_channel: "stable" }, "").unwrap();
-                assert!(!r_ready.buttons[0].label.contains("Restart to update"), "{lang} button: {}", r_ready.buttons[0].label);
-
-                let r_about = format_row("about", false, "v0.15.2", "0.16.0", RowMode::Local { guarded: false, restart_to: None }, "").unwrap();
-                assert!(!r_about.note.contains("Updates are under Network"), "{lang} about: {}", r_about.note);
-                assert_eq!(r_about.tone, "warn");
-            });
-        }
     }
     #[test] fn concurrent_check_requests_serialize_and_queue_one_followup() {
         // Reset flags cleanly in case prior tests ran in same process

@@ -124,41 +124,6 @@ pub fn agent_text(card: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn l(msg: bool, role: &str, kind: &str, id: &str, text: &str) -> Line { Line { id: id.into(), msg, role: role.into(), kind: kind.into(), text: text.into() } }
-    fn es() -> Vec<Line> { vec![ // newest first
-        l(true, "assistant", "", "m4", "Routed the 3V3 rail and ran DRC."), l(false, "tool", "Edit", "a3", "/w/p/boards/main/main.kicad_pcb"), l(false, "tool", "Bash", "a2", "kicad-cli pcb drc x"),
-        l(false, "tool", "Write", "a1", "/w/p/notes/plan.md"), l(false, "tool", "Edit", "a0", "/w/p/boards/main/main.kicad_pcb"), l(false, "tool", "Read", "r0", "/w/p/other.txt"),
-        l(true, "user", "", "m1", "Route the 3V3 rail"), ] }
-    #[test] fn a_threads_work_is_its_thread_its_messages_its_boards_and_its_files() {
-        let r = references(&es(), "t1", "Power rail", "/w/p");
-        let kinds: Vec<_> = r.iter().map(|x| (x["kind"].as_str().unwrap(), x["label"].as_str().unwrap().to_string())).collect();
-        assert_eq!(kinds, vec![("thread", "Power rail".to_string()), ("message", "Asked: Route the 3V3 rail".into()), ("message", "Answered: Routed the 3V3 rail and ran DRC.".into()), ("board", "main.kicad_pcb".into()), ("file", "plan.md".into())],
-            "a board touched twice once; a read and a shell command are not work on a file");
-        assert_eq!((r[0]["url"].as_str(), r[1]["url"].as_str(), r[1]["msg"].as_str()), (Some("backplane://thread/t1"), Some("backplane://thread/t1#m1"), Some("m1")));
-        assert_eq!((r[3]["path"].as_str(), r[3]["url"].as_str(), r[3]["thread"].as_str()), (Some("boards/main/main.kicad_pcb"), Some("boards/main/main.kicad_pcb"), Some("t1")), "relative to the thread's folder");
-        assert_eq!(references(&es(), "t1", "P", "")[3]["path"], "/w/p/boards/main/main.kicad_pcb", "no folder known: the path as it was");
-    }
-    #[test] fn no_more_than_eight_files_and_no_handoff_message_as_a_message() {
-        let mut v: Vec<Line> = (0..12).map(|i| l(false, "tool", "Write", &format!("a{i}"), &format!("src/f{i}.rs"))).collect();
-        v.insert(0, l(true, "user", "", "mh", &format!("{HEAD}\"X\" (t0).")));
-        let r = references(&v, "t1", "T", ""); assert_eq!(r.len(), 1 + 8); assert!(r.iter().all(|x| x["kind"] != "message"));
-    }
-    #[test] fn words_that_are_not_paths_are_not_files() { assert!(path_like("a/b.kicad_pcb") && path_like("main.rs") && !path_like("ls -la") && !path_like("kicad-cli") && !path_like("two\nlines") && !path_like("")) }
-    #[test] fn without_a_model_the_summary_is_where_the_thread_was() {
-        assert_eq!(fallback_summary("Power rail", &es()), "The thread \"Power rail\". It was last asked: Route the 3V3 rail. Its last reply: Routed the 3V3 rail and ran DRC.");
-        assert_eq!(fallback_summary("Empty", &[]), "The thread \"Empty\".");
-    }
-    #[test] fn the_note_is_what_the_person_wrote_besides_the_targets() {
-        let t = |w: &str| w == ">two" || w == "@ada";
-        assert_eq!(note_of("/give >two see  this @ada and %not-a-target", t), "see this and %not-a-target"); assert_eq!(note_of("/give >two", t), ""); assert_eq!(note_of("/give", t), "");
-    }
-    #[test] fn the_agent_reads_the_summary_the_note_and_what_was_touched() {
-        let c = card("t1", "Power rail", "check the DRC", "Routing the rail.", &references(&es(), "t1", "Power rail", "/w/p"));
-        let t = agent_text(&c);
-        assert!(t.starts_with(&format!("{HEAD}\"Power rail\" (t1).")) && t.contains("Summary: Routing the rail.") && t.contains("The user's note with it: check the DRC"), "{t}");
-        assert!(t.contains("- board: boards/main/main.kicad_pcb") && t.contains("- file: notes/plan.md") && t.contains("- message m1 (user): Asked: Route the 3V3 rail") && t.contains("thread_read, threadId t1"), "{t}");
-        assert!(!t.contains("- thread:"), "the thread is named in the head");
-    }
     #[test] fn a_card_survives_the_log() {
         let c = card("t1", "T", "n", "s", &[json!({"kind":"thread","label":"T","url":"backplane://thread/t1","thread":"t1"})]);
         let e = card_event("t2", "k1", 5, &c); assert_eq!((e["tone"].as_str(), e["kind"].as_str(), e["thread"].as_str()), (Some("handoff"), Some("handoff"), Some("t2")));

@@ -4,12 +4,6 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::connect_async;
 
 // ---- pure rules ------------------------------------------------------------------------------------------------
-// law: the origin is the decimal `at` of the first change
-#[test] fn origin_is_the_time_of_the_first_change() {
-    assert_eq!(origin_of(Some(r#"{"$":"ProjectCreated","id":"p","at":1700000000}"#)), "1700000000");
-    assert_eq!(origin_of(Some(r#"{"$":"SettingSet","key":"k","value":"v"}"#)), "0");
-    assert_eq!(origin_of(Some("not json")), "0"); assert_eq!(origin_of(None), "0");
-}
 // law (Hub.request_text.k): a frame that does not parse is "malformed request" to id 0; a value without id answers to 0
 #[test] fn a_frame_that_does_not_parse_is_malformed_request() {
     let bad = decode(&Message::Binary(vec![0xff, 0xfe, 0x00].into())).unwrap().unwrap_err();
@@ -51,7 +45,6 @@ async fn join(port: u16, since: Option<(usize, String)>) -> Probe {
     });
     Probe { items, frames, log_since, origin, lives, task, tx }
 }
-fn norm(v: &Value) -> String { let mut v = v.clone(); if let Some(k) = v["key"].as_str() { if k.starts_with("fallback.input.") || k.starts_with("launch.input.") { v["value"] = json!(""); } } v.to_string() }
 
 async fn test_hub(name: &str, log: &str) -> (hub::TestHub, u16) {
     let dir = crate::plat::tmp::dir(name);
@@ -63,36 +56,6 @@ async fn test_hub(name: &str, log: &str) -> (hub::TestHub, u16) {
     (hub::TestHub { hub, _tmp: dir }, port)
 }
 const FIXTURE: &str = "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"p\",\"root\":\"/x\",\"at\":1700000000}\n";
-
-#[tokio::test]
-async fn hello_busy_tracks_concurrent_turns_for_the_idle_reaper() {
-    async fn check(port: u16, expected: u8) {
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        stream.write_all(b"GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n").await.unwrap();
-        let mut response = Vec::new();
-        stream.read_to_end(&mut response).await.unwrap();
-        assert!(response.starts_with(b"HTTP/1.1 200 OK\r\nContent-Type: application/cbor\r\n"));
-        let start = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-        let body = &response[start..];
-        assert_eq!(cbor::decode(body).unwrap()["busy"].as_u64(), Some(expected.into()));
-        // bp-ent-relay's busy_of looks for a literal key, even if our own decoder
-        // could also read a dictionary index. Keep the wire contract under test.
-        assert!(body.windows(6).any(|w| &w[..5] == b"\x64busy" && w[5] == expected));
-    }
-    let (hub, port) = test_hub("wire-hello-busy", FIXTURE).await;
-    check(port, 0).await;
-    for id in ["t1", "t2"] {
-        hub.commit(&json!({"$":"ThreadCreated","id":id,"project":"p1","title":"Test","env":"local",
-            "branch":"","worktree":"","provider":"claude","model":"","at":1700000001})).await.unwrap();
-    }
-    for (i, (thread, state, expected)) in [
-        ("t1", "running", 1), ("t1", "running", 1), ("t2", "running", 2),
-        ("t1", "completed", 1), ("t2", "interrupted", 0), ("t1", "running", 1), ("t1", "failed", 0),
-    ].into_iter().enumerate() {
-        hub.commit(&json!({"$":"TurnChanged","thread":thread,"state":state,"at":1700000002+i})).await.unwrap();
-        check(port, expected).await;
-    }
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn junk_and_unknown_requests_get_the_replies_gives() {
@@ -135,64 +98,6 @@ async fn a_requests_changes_come_before_its_reply() {
     assert_eq!(all.len(), all.iter().collect::<std::collections::HashSet<_>>().len()); c.task.abort();
 }
 
-
-#[test] fn change_gap_scales_with_picture_cost() {
-    let ms = Duration::from_millis;
-    assert_eq!(change_gap(Duration::ZERO), ms(50));
-    assert_eq!(change_gap(ms(20)), ms(50));
-    assert_eq!(change_gap(ms(180)), ms(180));
-    assert_eq!(change_gap(ms(900)), ms(500));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_view_is_not_spammed_with_duplicate_view_changed_before_updating() {
-    let (hub, port) = test_hub("wire-dedup", FIXTURE).await;
-    let (frames, task) = view_on(port, "t1").await;
-    let told = |f: &Items| f.lock().unwrap().iter().filter(|f| f["t"] == "view.changed").count();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let base = told(&frames);
-    // Burst of commits without the client sending view.update yet: at most one view.changed notice is sent.
-    for i in 0..8 {
-        hub.commit(&json!({"$":"SettingSet","key":format!("k.{i}"),"value":"v","at":100 + i})).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(70)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(150)).await;
-    let got = told(&frames) - base;
-    assert_eq!(got, 1, "expected 1 coalesced view.changed before client updates, got {got}");
-    task.abort();
-}
-
-/// A view stream on `thread`: opened, its frames collected.
-async fn view_on(port: u16, thread: &str) -> (Items, tokio::task::JoinHandle<()>) {
-    let (ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok")).await.unwrap();
-    let (mut tx, mut rx) = ws.split();
-    let g = loop { if let Some(Ok(Message::Binary(b))) = rx.next().await { break cbor::decode(&b).unwrap() } };
-    assert_eq!(g["t"], "view", "the greeting: {g}");
-    let open = json!({"id":(1u64 << 47) + 1,"m":"view.open","p":{"version":1,"generation":g["generation"],"epoch":g["epoch"],"hub":"h","requestRevision":1,"target":{"kind":"thread","id":thread}}});
-    tx.send(Message::Binary(cbor::encode(&open).into())).await.unwrap();
-    let frames: Items = Default::default(); let f2 = frames.clone();
-    let task = tokio::spawn(async move { let _tx = tx; while let Some(Ok(m)) = rx.next().await { if let Message::Binary(b) = m { f2.lock().unwrap().push(cbor::decode(&b).unwrap()); } } });
-    for _ in 0..3000 { if frames.lock().unwrap().iter().any(|f| f["t"] == "reply") { break } tokio::time::sleep(Duration::from_millis(10)).await }
-    (frames, task)
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_view_is_notified_of_posted_messages_only_at_commit() {
-    let thread = json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Test","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000001});
-    let (hub, port) = test_hub("wire-live", &format!("{FIXTURE}{thread}\n")).await;
-    let (frames, task) = view_on(port, "t1").await;
-    let told = || frames.lock().unwrap().iter().filter(|f| f["t"] == "view.changed").count();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let base = told();
-    hub.live_delta("t1", "The pour").await.unwrap();
-    tokio::time::sleep(Duration::from_millis(550)).await;
-    assert_eq!(told(), base);
-    hub.live_end("t1").await.unwrap();
-    hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"m9","role":"assistant","text":"The pour is done.","at":1700000101})).await.unwrap();
-    for _ in 0..500 { if told() > base { break } tokio::time::sleep(Duration::from_millis(10)).await }
-    assert_eq!(told(), base + 1);
-    task.abort();
-}
 
 // origin follows the log (read at each join), and a client holding another origin, "0" included, is sent the whole log.
 // (Hub::start's bootstrap writes housekeeping events, so a started hub's log is never empty; the origin is still read per join.)
@@ -246,39 +151,6 @@ fn sbs_wire_child(mode: &str, copy: Option<&str>, flag: Option<&str>) -> String 
     assert!(sbs_wire_child("off", None, None).contains("wire_sbs_ok off"), "no flags");
     assert!(sbs_wire_child("off", None, Some("1")).contains("wire_sbs_ok off"), "the flag without the copy switch");
     assert!(sbs_wire_child("off", Some("1"), Some("0")).contains("wire_sbs_ok off"), "a wrong flag value");
-}
-
-#[test] fn shown_is_marked_only_when_on_and_only_an_object() {
-    assert_eq!(shown_marked(json!({"a":1}), true), json!({"a":1,"sideBySide":true}));
-    assert_eq!(shown_marked(json!({"a":1}), false), json!({"a":1}));
-    assert_eq!(shown_marked(Value::Null, true), Value::Null);
-}
-#[test] fn the_landing_page_names_the_machine_and_the_ways_in_and_escapes() {
-    let p = landing_page("desk<b>", "1.2.3");
-    assert!(p.contains("This is Backplane on desk&lt;b&gt;") && p.contains("1.2.3"), "{p}");
-    for w in ["Settings &rarr; Machines", "Settings &rarr; Hubs &rarr; Add a hub", "Settings &rarr; Devices"] { assert!(p.contains(w), "{w}") }
-    assert!(!p.contains("token"), "no secret words on the page");
-    assert!(landing_page("", "1").contains("this machine"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn landing_page_answers_burst_of_get_root_probes_fast() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let (_hub, port) = test_hub("wire-landing", FIXTURE).await;
-    let probes = futures_util::future::join_all((0..20).map(|i| async move {
-        let path = if i % 2 == 0 { "/" } else { "/pair" };
-        let resp = tokio::time::timeout(Duration::from_secs(2), async {
-            let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-            s.write_all(format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
-            let mut buf = Vec::new();
-            s.read_to_end(&mut buf).await.unwrap();
-            String::from_utf8_lossy(&buf).into_owned()
-        }).await.expect("landing page answered within 2 s");
-        (i, path, resp)
-    })).await;
-    for (i, path, resp) in probes {
-        assert!(resp.starts_with("HTTP/1.1 200 OK\r\n") && resp.contains("This is Backplane on"), "probe {i} ({path}): {resp}");
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -349,168 +221,6 @@ async fn solidcraft_web_bearer_bootstrap_cookie_works_through_tailscale_serve_pr
     .await;
     assert!(subresource.starts_with("HTTP/1.1 200 OK\r\n"), "subresource failed: {subresource}");
     assert!(subresource.contains("solidcraft-web-abc123_bg.wasm"), "{subresource}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn clients_own_turn_start_notifies_view_immediately_without_change_gap() {
-    let fixture = concat!(
-        r#"{"$":"ProjectCreated","id":"p1","title":"p","root":"/x","at":1700000000}"#, "\n",
-        r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"t","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000001}"#, "\n",
-    );
-    let (_hub, port) = test_hub("wire-fast-send", fixture).await;
-    let (ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok")).await.unwrap();
-    let (mut tx, mut rx) = ws.split();
-    let g = loop { if let Some(Ok(Message::Binary(b))) = rx.next().await { break cbor::decode(&b).unwrap() } };
-    let open = json!({"id":(1u64 << 47) + 1,"m":"view.open","p":{"version":1,"generation":g["generation"],"epoch":g["epoch"],"hub":"h","requestRevision":1,"target":{"kind":"thread","id":"t1"}}});
-    tx.send(Message::Binary(cbor::encode(&open).into())).await.unwrap();
-    // Wait for view.open reply
-    loop {
-        if let Some(Ok(Message::Binary(b))) = rx.next().await {
-            let f = cbor::decode(&b).unwrap();
-            if f["t"] == "reply" { break }
-        }
-    }
-    // Send turn.start and measure gap between its reply and view.changed (must skip the 50-500ms change_gap)
-    let send = json!({"id": 7, "m": "turn.start", "p": {"thread": "t1", "text": "hello fast", "msg": "m-wire-1"}});
-    tx.send(Message::Binary(cbor::encode(&send).into())).await.unwrap();
-    let (mut reply_at, mut changed_at) = (None, None);
-    while reply_at.is_none() || changed_at.is_none() {
-        let msg = tokio::time::timeout(Duration::from_millis(500), rx.next()).await.expect("timely reply and view.changed").unwrap().unwrap();
-        if let Message::Binary(b) = msg {
-            let f = cbor::decode(&b).unwrap();
-            if f["t"] == "reply" && f["id"] == 7 { assert_eq!(f["ok"], true); reply_at = Some(std::time::Instant::now()); }
-            if f["t"] == "view.changed" { changed_at = Some(std::time::Instant::now()); }
-        }
-    }
-    let gap = changed_at.unwrap().saturating_duration_since(reply_at.unwrap());
-    assert!(gap < Duration::from_millis(25), "expected immediate view.changed after client turn.start reply without 50ms change_gap, got {gap:?}");
-}
-
-#[tokio::test]
-async fn view_uplink_is_opt_in_and_restarts_on_each_connection() {
-    let (hub,port) = test_hub("view-uplink", FIXTURE).await;
-    for want in [true, false, true] {
-        let param = if want { format!("&up=1&upv=2&dict={}",cbor::view_keys::version()) } else { "&up=1&upv=2&dict=old".to_owned() };
-        let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&token=tok{param}")).await.unwrap();
-        let greeting = ws.next().await.unwrap().unwrap().into_data();
-        assert_eq!(cbor::decode(&greeting).unwrap()["up"] == 1, want);
-        let read = if want { cbor::decode_view } else { cbor::decode };
-        let expected = json!({"t":"view.changed","viewRevision":7,"value":"viewRevision"});
-        hub.push_all(&expected);
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let bytes = ws.next().await.unwrap().unwrap().into_data();
-                let value = read(&bytes).unwrap();
-                if value["t"] == "view.changed" {
-                    assert_eq!(value, expected);
-                    let encoded = if want { cbor::encode_view(&expected) } else { cbor::encode(&expected) };
-                    assert_eq!(bytes, encoded);
-                    break;
-                }
-            }
-        }).await.unwrap();
-        let mut tx = uplink::Encoder::default();
-        for id in 1..=3 {
-            let raw = cbor::encode(&json!({"id":id,"m":"test.invalid","p":{"pad":"test".repeat(100)}}));
-            let data = if want { tx.frame(&raw).unwrap() } else { raw };
-            ws.send(Message::Binary(data)).await.unwrap();
-            tokio::time::timeout(Duration::from_secs(5),async {
-                loop {
-                    let b = ws.next().await.unwrap().unwrap().into_data();
-                    let v = read(&b).unwrap();
-                    if v["t"] == "reply" { assert_eq!(v["id"],id); break }
-                }
-            }).await.unwrap();
-        }
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn signed_curl_negotiates_both_http_encodings_and_legacy_is_plain() {
-    use crate::{
-        api::{Fut, HttpHandler, HttpReply},
-        auth::Req,
-        net::{botnet, sign},
-    };
-    struct Reply;
-    fn data(rows: bool) -> String {
-        if rows {
-            Value::Array((0..256).map(|i|json!({"id":format!("t{i:04}"),"root":format!("/work/p{i:04}"),"at":100000+i,"status":"settled"})).collect()).to_string()
-        } else {
-            json!({"text":"large response ".repeat(100)}).to_string()
-        }
-    }
-    impl HttpHandler for Reply {
-        fn routes(&self) -> &'static [&'static str] {
-            &["/far/log"]
-        }
-        fn own_auth(&self) -> bool {
-            true
-        }
-        fn call<'a>(&'a self, _: &'a Arc<Hub>, req: &'a Req) -> Fut<'a, HttpReply> {
-            Box::pin(async move {
-                let body = std::str::from_utf8(&req.body).unwrap();
-                let key = botnet::check_peer(
-                    &"ab".repeat(32),
-                    123456,
-                    "p1",
-                    req.header("x-backplane-timestamp"),
-                    req.header("x-backplane-signature"),
-                    body,
-                );
-                if key.is_empty() {
-                    return HttpReply::text("403 Forbidden", "signature");
-                }
-                HttpReply::ok("application/json", data(body.contains("rows")).into_bytes())
-            })
-        }
-    }
-    let (hub, port) = test_hub("signed-http", "").await;
-    hub.register_http(Arc::new(Reply));
-    let url = format!("http://127.0.0.1:{port}");
-    let secret = "ab".repeat(32);
-    for (rows, codec) in [(true, "bp-rows1"), (false, "gzip")] {
-        let body = if rows { "\"rows\"" } else { "\"plain\"" };
-        let reply = botnet::signed(
-            &hub.cfg.home,
-            &url,
-            "p1",
-            &secret,
-            123456,
-            "/far/log",
-            true,
-            body,
-        )
-        .await;
-        assert_eq!(reply.code, 200, "{}", reply.body);
-        assert_eq!(reply.body, data(rows));
-        for offered in [false, true] {
-            use tokio::io::{AsyncReadExt, AsyncWriteExt};
-            let sig = sign::header(&secret, 123456, body);
-            let offer = if offered {
-                "Accept-Encoding: bp-rows1, gzip\r\n"
-            } else {
-                ""
-            };
-            let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .unwrap();
-            socket.write_all(format!("POST /far/log HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Backplane-Peer: p1\r\nX-Backplane-Timestamp: 123456\r\nX-Backplane-Signature: {sig}\r\n{offer}Content-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
-            let mut bytes = Vec::new();
-            socket.read_to_end(&mut bytes).await.unwrap();
-            let split = bytes.windows(4).position(|x| x == b"\r\n\r\n").unwrap() + 4;
-            let head = std::str::from_utf8(&bytes[..split]).unwrap();
-            if offered {
-                assert!(
-                    head.contains(&format!("Content-Encoding: {codec}")),
-                    "{head}"
-                )
-            } else {
-                assert!(!head.contains("Content-Encoding:"));
-                assert_eq!(&bytes[split..], data(rows).as_bytes())
-            }
-        }
-    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

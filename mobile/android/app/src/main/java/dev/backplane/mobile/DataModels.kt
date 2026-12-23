@@ -463,7 +463,7 @@ fun presenceArg(a: JSONObject): Any = HubSays.arg(a) ?: ""
 
 /** What the hub hands a client to say (docs/PHONE-DATA.md): `{label_key, args: [{k, v, as?, currency?}]}`. This app says the key from its
  *  own catalog with the values written the phone's way; a key it has no words for, or a line left with an unfilled `{name}`, is null: the
- *  caller draws nothing (never a key or a brace on screen). Pure: HubSaysTest. */
+ *  caller draws nothing (never a key or a brace on screen). Pure. */
 object HubSays {
     /** The locale numbers, money and dates are written in: the phone's own when the app speaks its language, else the app's language. */
     val locale: java.util.Locale get() { val d = java.util.Locale.getDefault(); return if (d.language == Tr.lang) d else java.util.Locale(Tr.lang) }

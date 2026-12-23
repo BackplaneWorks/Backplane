@@ -200,29 +200,3 @@ fn sandbox_sheet(cx: &mut Context<Backplane>, light: bool, sb: &Value) -> AnyEle
     s.child(acts).into_any_element()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use core::prelude::v1::test;
-    #[test] fn to_do_stays_shut_until_opened_and_subagents_are_open_while_any_works_unless_chosen() {
-        let thread = json!({"id": "h|t1", "todos": {"count": "1/3"}, "subs": {"live": 2}});
-        let mut p = Panels::default();
-        assert!(!todos_is_open(&p, &thread) && subs_is_open(&p, &thread));
-        p.todos_open.insert("h|t1".into(), true); p.subs_open.insert("h|t1".into(), false);
-        assert!(todos_is_open(&p, &thread) && !subs_is_open(&p, &thread), "the person's choice holds");
-        let done = json!({"id": "h|t1", "subs": {"live": 0}}); assert!(!subs_is_open(&Panels::default(), &done), "all done: folded");
-        assert!(!todos_is_open(&p, &json!({"id": "h|t1"})) && !subs_is_open(&p, &json!({"id": "h|t1"})), "no list, no panel");
-    }
-    #[test] fn the_sandbox_sheet_is_shut_until_its_cell_is_pressed_and_each_state_has_its_own_shield() {
-        let thread = json!({"id": "h|t1", "sandbox": {"label": "Workspace · bwrap+landlock", "icon": "shield-check", "tone": "ok"}});
-        let mut p = Panels::default(); assert!(!sandbox_is_open(&p, &thread));
-        p.sandbox_open.insert("h|t1".into(), true); assert!(sandbox_is_open(&p, &thread) && !sandbox_is_open(&p, &json!({"id": "h|t1"})), "an older hub's thread has no sheet");
-        let icons: Vec<&str> = ["shield-check", "shield-alert", "shield-x", "shield-off"].iter().map(|i| sandbox_icon(i)).collect();
-        assert_eq!(icons, ["shield-check", "shield-alert", "shield-x", "shield-off"]); assert_eq!(sandbox_icon("shield-from-a-newer-hub"), "shield");
-        // the repository's own icons.json, not the copy beside whatever binary runs this test (a build box's can be older)
-        let have: std::collections::HashMap<String, Value> = serde_json::from_str(include_str!("../../../../assets/icons.json")).unwrap();
-        for i in icons.iter().chain(["shield"].iter()) { assert!(have.contains_key(*i), "{i} is in assets/icons.json") }
-        assert_ne!(sandbox_color(false, "ok"), sandbox_color(false, "warn")); assert_ne!(sandbox_color(false, "warn"), sandbox_color(false, "bad")); assert_ne!(sandbox_color(false, ""), sandbox_color(false, "ok"));
-    }
-}

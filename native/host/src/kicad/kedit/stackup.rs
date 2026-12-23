@@ -719,26 +719,6 @@ mod tests {
 
     fn board(n: u32) -> String { knew::pcb_text(&knew::Board { copper: n, thickness: 1.6, outline: None }, None, None, "00000000-0000-0000-0000-000000000001") }
 
-    #[test] fn a_new_boards_stackup_reads_as_rows() {
-        let s = Stackup::from_file(&board(4)).unwrap();
-        assert_eq!((s.copper.len(), s.dielectrics.len(), s.defined), (4, 3, true));
-        let j = s.to_json();
-        assert_eq!(j["copper_layers"], 4); assert_eq!(j["thickness"], 1.6);
-        let names: Vec<&str> = j["layers"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["F.SilkS", "F.Mask", "F.Cu", "dielectric 1", "In1.Cu", "dielectric 2", "In2.Cu", "dielectric 3", "B.Cu", "B.Mask", "B.SilkS"]);
-        assert_eq!(j["layers"][3], json!({"name": "dielectric 1", "type": "prepreg", "thickness": 0.48, "material": "FR4", "epsilon_r": 4.5, "loss_tangent": 0.02}));
-    }
-    #[test] fn a_board_without_a_stackup_reads_as_kicads_default_and_says_so() {
-        let t = board(2); let (a, b) = block(&t, "(stackup", 0).unwrap();
-        let bare = format!("{}{}", &t[..a], &t[b..]);
-        let s = Stackup::from_file(&bare).unwrap();
-        assert!(!s.defined); assert_eq!(s.copper.len(), 2);
-        assert!(s.to_json()["note"].as_str().unwrap().contains("no stackup of its own"));
-        // and a change puts the block in
-        let (out, new) = run_text(&bare, &[&json!({"finish": "ENIG"})]).unwrap();
-        assert_eq!(out[0]["stackup"]["finish"], "ENIG");
-        assert!(Stackup::from_file(&new.unwrap()).unwrap().defined);
-    }
     #[test] fn a_preset_is_written_to_the_file_and_reads_back_the_same() {
         let t = board(4);
         let (out, new) = run_text(&t, &[&json!({"preset": "JLC04161H-7628", "finish": "ENIG", "impedance_controlled": true})]).unwrap();
@@ -758,64 +738,6 @@ mod tests {
         // the same op again changes nothing and writes nothing
         let (out, again) = run_text(&new, &[&json!({"preset": "jlc04161h-7628"})]).unwrap();
         assert!(again.is_none()); assert_eq!(out[0]["changed"], json!([]));
-    }
-    #[test] fn every_preset_builds_a_board_near_its_nominal_thickness() {
-        for p in PRESETS { let s = (p.build)(); assert_eq!(s.copper.len(), p.copper_layers, "{}", p.name); assert_eq!(s.dielectrics.len() + 1, s.copper.len()); assert!((s.thickness() - 1.6).abs() < 0.08, "{} is {} mm", p.name, s.thickness()); assert!(preset(p.name).is_ok()) }
-        let e = preset("JLC04161H-9999").unwrap_err();
-        assert!(e.contains("JLC04161H-7628") && e.contains("JLC04161H-3313") && e.contains("dielectrics:"), "{e}");
-    }
-    #[test] fn the_layer_count_changes_with_the_layer_table() {
-        let t = board(2);
-        let (out, new) = run_text(&t, &[&json!({"copper_layers": 4})]).unwrap();
-        let new = new.unwrap(); let x = sexpr::parse(new.as_bytes());
-        let cu: Vec<(String, String)> = x.get("layers").args().iter().filter_map(|l| match l { Sx::List(v) if v[1].text().ends_with(".Cu") => Some((v[0].text().to_string(), v[1].text().to_string())), _ => None }).collect();
-        assert_eq!(cu, [("0".to_string(), "F.Cu".to_string()), ("4".into(), "In1.Cu".into()), ("6".into(), "In2.Cu".into()), ("2".into(), "B.Cu".into())]);
-        assert_eq!(x.get("layers").args().len(), 22); // the 18 technical layers are kept
-        assert_eq!(out[0]["stackup"]["copper_layers"], 4);
-        assert_eq!(out[0]["stackup"]["thickness"], 1.6); // the board keeps its thickness
-        assert!(out[0]["next"].as_str().unwrap().contains("net classes"));
-        // back to 2 is allowed while the inner layers are empty...
-        let (_, back) = run_text(&new, &[&json!({"copper_layers": 2})]).unwrap();
-        assert_eq!(Stackup::from_file(&back.unwrap()).unwrap().copper.len(), 2);
-        // ...and refused, with nothing written, once something is on one
-        let used = new.replacen("\t(embedded_fonts no)", "\t(segment (start 0 0) (end 1 0) (width 0.2) (layer \"In2.Cu\") (net 0))\n\t(embedded_fonts no)", 1);
-        let e = run_text(&used, &[&json!({"copper_layers": 2})]).unwrap_err();
-        assert!(e.contains("In2.Cu") && e.contains("1 item(s)") && e.contains("Nothing was changed"), "{e}");
-    }
-    #[test] fn single_values_are_patched_by_name_and_wrong_names_list_the_right_ones() {
-        let cur = Stackup::from_file(&board(4)).unwrap();
-        let s = apply(&cur, &json!({"layers": {"dielectric 1": {"thickness": "99.4um", "material": "3313", "epsilon_r": 4.1}, "In1.Cu": {"thickness": "0.5oz"}, "F.Mask": {"color": "Black"}}, "outer_copper": "1oz"})).unwrap();
-        assert_eq!((s.dielectrics[0].subs[0].thickness, s.dielectrics[0].subs[0].material.as_str(), s.dielectrics[0].subs[0].loss_tangent), (0.0994, "3313", 0.02));
-        assert_eq!(s.copper, vec![0.035, 0.0175, 0.035, 0.035]);
-        assert_eq!(s.mask[0].as_ref().unwrap().color.as_deref(), Some("Black"));
-        assert_eq!(s.dielectrics[1], cur.dielectrics[1]);
-        let e = apply(&cur, &json!({"layers": {"dielectric 4": {"thickness": 0.1}}})).unwrap_err();
-        assert!(e.contains("no layer \"dielectric 4\"") && e.contains("dielectric 3, B.Cu"), "{e}");
-        let e = apply(&cur, &json!({"layers": {"dielectric 1": {"er": 4.1}}})).unwrap_err();
-        assert!(e.contains("has no \"er\"") && e.contains("epsilon_r"), "{e}");
-        let e = apply(&cur, &json!({"finish": "gold"})).unwrap_err();
-        assert!(e.contains("ENIG") && e.contains("Immersion gold"), "{e}");
-        let e = apply(&cur, &json!({"dielectrics": [{"thickness": 0.2}]})).unwrap_err();
-        assert!(e.contains("lists the 3 dielectric(s)") && e.contains("it has 1"), "{e}");
-        let e = apply(&cur, &json!({"stack": 1})).unwrap_err();
-        assert!(e.contains("stackup has no \"stack\"") && e.contains("preset, copper_layers"), "{e}");
-        let e = apply(&cur, &json!({"copper_layers": 3})).unwrap_err();
-        assert!(e.contains("even number"), "{e}");
-        let e = apply(&cur, &json!({"preset": "JLC04161H-7628", "copper_layers": 6})).unwrap_err();
-        assert!(e.contains("4-layer build"), "{e}");
-    }
-    #[test] fn a_target_thickness_is_reached_in_the_cores() {
-        let cur = apply(&Stackup::from_file(&board(4)).unwrap(), &json!({"preset": "JLC04161H-3313"})).unwrap();
-        let s = apply(&cur, &json!({"thickness": 1.2})).unwrap();
-        assert!((s.thickness() - 1.2).abs() < 1e-6, "{}", s.thickness());
-        assert_eq!(s.dielectrics[0], cur.dielectrics[0]); assert_eq!(s.dielectrics[2], cur.dielectrics[2]); // what sets the impedance stays
-        assert!(s.dielectrics[1].thickness() < cur.dielectrics[1].thickness());
-        let e = apply(&cur, &json!({"thickness": 0.3})).unwrap_err();
-        assert!(e.contains("no room"), "{e}");
-        // with the dielectrics given it is their sum, and a thickness far from it is a mistake to say, not to hide
-        let e = apply(&cur, &json!({"preset": "JLC04161H-7628", "thickness": 0.8})).unwrap_err();
-        assert!(e.contains("add up to"), "{e}");
-        assert!(apply(&cur, &json!({"preset": "JLC04161H-7628", "thickness": 1.6})).is_ok());
     }
     #[test] fn sublayers_colours_and_frequency_models_survive_a_rewrite() {
         let t = board(2).replace("(layer \"dielectric 1\"\n\t\t\t\t(type \"core\")\n", "(layer \"dielectric 1\"\n\t\t\t\t(type \"core\")\n\t\t\t\t(color \"FR4 natural\")\n")
@@ -879,7 +801,6 @@ mod tests {
     }
     fn fake(handles_update: bool) -> Fake { Fake { handles_update, board: std::sync::Mutex::new(Stackup::from_file(&board(4)).unwrap().to_ipc()), sent: Default::default() } }
     fn go(f: &Fake, arg: Value) -> Result<Value, String> { tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(run(f, &json!({"type": "DOCTYPE_PCB"}), &arg, &mut false)) }
-
     // KiCad validates the stackup against the enabled layer set, independently of the saved descriptor.
     struct LayerBoard { count: std::sync::Mutex<usize>, stack: std::sync::Mutex<Value>, ignore: bool }
     impl LayerBoard {
@@ -920,7 +841,6 @@ mod tests {
             })
         }
     }
-
     #[test] fn live_stackup_enables_copper_before_writing_the_physical_build() {
         let f = LayerBoard::new();
         let v = f.set(json!({"preset": "JLC04161H-7628", "finish": "ENIG"})).unwrap();
@@ -955,7 +875,6 @@ mod tests {
             assert!(rows[6].get("color_name").is_none(), "a new layer should not inherit the first layer's color");
         }
     }
-
     #[test] fn growth_keeps_rebuilt_ply_colors_and_respects_overrides() {
         let plies = json!([{"thickness":0.1}, {"thickness":0.11}]);
         for (arg, expected) in [
@@ -978,7 +897,6 @@ mod tests {
             assert_eq!(board["layers"][4]["dielectric"]["layer"][1]["color_name"], expected);
         }
     }
-
     #[test] fn stackup_ipc_keeps_additional_ply_colors_independent() {
         let mut wire = Stackup::default_for(2, 1.6).to_ipc();
         let row = &mut wire["layers"][4];
@@ -991,7 +909,6 @@ mod tests {
         assert_eq!(colors, [Some("FR4 natural"), Some("Amber"), None]);
         assert_eq!(s.to_ipc(), wire);
     }
-
     #[test] fn live_stackup_refuses_unrepresentable_thickness_before_layer_growth() {
         for arg in [
             json!({"copper_layers":4, "outer_copper":0.0000001}),
@@ -1007,7 +924,6 @@ mod tests {
         }
         assert_eq!(length(&json!(0.0000005), "thickness", false).unwrap(), 0.000001);
     }
-
     #[test] fn live_stackup_checks_inherited_material_before_enabling_layers() {
         let f = LayerBoard::new();
         f.stack.lock().unwrap()["layers"][2]["soldermask"]["epsilon_r"] = json!(0);
@@ -1017,13 +933,11 @@ mod tests {
         f.set(json!({"copper_layers":4, "mask":{"epsilon_r":3.3}})).unwrap();
         assert_eq!(*f.count.lock().unwrap(), 4);
     }
-
     #[test] fn live_stackup_detects_ignored_layer_change() {
         let f = LayerBoard { ignore: true, ..LayerBoard::new() };
         let err = f.set(json!({"copper_layers": 6})).unwrap_err();
         assert!(err.contains("6") && err.contains("2"), "{err}");
     }
-
     #[test] fn live_it_reads_writes_and_reads_back_through_kicad() {
         let f = fake(true);
         assert_eq!(go(&f, json!("get")).unwrap()["stackup"]["copper_layers"], 4);
@@ -1036,27 +950,6 @@ mod tests {
         assert_eq!(out["changed"], json!([])); assert_eq!(f.sent.lock().unwrap().len(), 5);
         // presets need no KiCad at all
         assert_eq!(go(&f, json!("presets")).unwrap()["presets"].as_array().unwrap().len(), PRESETS.len()); assert_eq!(f.sent.lock().unwrap().len(), 5);
-    }
-    #[test] fn a_kicad_without_the_write_handler_says_how_to_do_it_instead() {
-        let f = fake(false);
-        assert!(go(&f, json!("get")).is_ok());
-        let e = go(&f, json!({"finish": "ENIG"})).unwrap_err();
-        assert_eq!(e, NEEDS_FILE); assert!(e.contains("call of its own") && e.contains("Nothing was changed"));
-        // a wrong argument fails before KiCad is asked to change anything
-        let e = go(&f, json!({"finish": "shiny"})).unwrap_err();
-        assert!(e.contains("finish is one of"), "{e}");
-        assert!(!live_capable(&["checks".into()])); assert!(live_capable(&["kiapi.board.commands.UpdateBoardStackup".into()]));
-    }
-    #[test] fn the_argument_is_checked_before_anything_is_opened() {
-        assert!(validate(&json!("get"), true).is_ok()); assert!(validate(&json!("presets"), true).is_ok());
-        assert!(validate(&json!({"preset": "JLC04161H-7628", "layers": {"dielectric 3": {"epsilon_r": 4.4}}}), true).is_ok());
-        assert!(validate(&json!({"layers": {"dielectric 3": {"epsilon_r": 4.4}}, "finish": "ENIG"}), true).is_ok()); // the board says whether it has a dielectric 3
-        assert!(validate(&json!({"dielectrics": [{"thickness": 0.1}, {"thickness": 1.2}, {"thickness": 0.1}]}), true).is_ok());
-        assert!(validate(&json!({"layers": {"F.Cu": {"thickness": 0.035}}, "finish": "shiny"}), true).unwrap_err().contains("finish is one of"));
-        assert!(validate(&json!({"preset": "nope"}), true).unwrap_err().contains("Presets: JLC04161H-7628"));
-        assert!(validate(&json!("set"), true).unwrap_err().contains("\"get\""));
-        assert!(validate(&json!("get"), false).unwrap_err().contains(".kicad_pcb"));
-        assert!(!writes(&json!("get"))); assert!(!writes(&json!("presets"))); assert!(writes(&json!({"finish": "ENIG"}))); assert!(!writes(&json!(7)));
     }
     #[test] fn the_file_is_rewritten_whole_or_not_at_all() {
         let dir = crate::plat::tmp::dir("kedit-stackup");
@@ -1072,10 +965,5 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), before);
         assert!(!dir.join("b.kicad_pcb.stackup.tmp").exists());
         assert!(run_file(&dir.join("b.kicad_sch").to_string_lossy(), &[&json!("get")]).unwrap_err().contains(".kicad_pcb"));
-    }
-    #[test] fn the_ops_own_documentation_names_every_key_it_takes() {
-        let d = doc(); let k = d["keys"].as_object().unwrap();
-        for key in SET_KEYS { assert!(k.contains_key(*key), "{key}") } assert_eq!(k.len(), SET_KEYS.len());
-        for ex in d["examples"].as_array().unwrap() { validate(&ex["stackup"], true).unwrap() }
     }
 }

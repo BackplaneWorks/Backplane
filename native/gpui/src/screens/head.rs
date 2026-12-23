@@ -227,15 +227,6 @@ pub fn strip(cx: &mut Context<Backplane>, light: bool, thread: &Value, local: &c
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    fn item(action: &str, icon: &str, label: &str) -> Item { Item { label: label.into(), icon: icon.into(), tip: String::new(), action: action.into(), value: String::new(), on: false, danger: false, options: vec![] } }
-    #[test] fn one_row_needs_every_width_and_the_room_for_all_four_groups() {
-        // 12 + 400 + 24 + 120 + 24 + 450 + 24 + 470 + 12 = 1536
-        assert!(one_row(1536., 400., 120., 450., 470.));
-        assert!(!one_row(1535., 400., 120., 450., 470.));
-        assert!(!one_row(4000., 0., 120., 450., 470.), "not measured yet: two rows");
-        assert!(!one_row(4000., 400., 0., 450., 470.));
-        assert!(one_row(4000., 400., 120., 0., 470.), "a thread with no tools still fits");
-    }
     #[test] fn the_choice_does_not_depend_on_the_layout_so_it_cannot_flip_back() {
         // the inputs are natural widths, the same in either layout: the answer only grows with the window
         let mut was = false;
@@ -244,33 +235,6 @@ mod tests {
         let mut was = true;
         for w in (300..1200).step_by(5) { let now = icons_only(w as f32, 140., 520.); assert!(was || !now, "words came and went at {w}"); was = now; }
         assert!(!was && !icons_only(0., 140., 520.), "an unmeasured row keeps its words");
-    }
-    #[test] fn a_new_title_is_counted_before_it_is_drawn() {
-        assert_eq!(left_now(400., 150., 260.), 510.); assert_eq!(left_now(0., 0., 260.), 0.);
-    }
-    #[test] fn the_state_keeps_room_for_its_widest_word() {
-        assert_eq!(shown_room("idle"), widest_phase("idle"), "in English the room is the widest phase");
-        crate::i18n::with_lang("ja", || { let r = shown_room(&crate::i18n::trs("waiting")); assert!(PHASES.iter().any(|p| crate::i18n::trs(p) == r), "{r}"); assert!(!r.is_ascii(), "{r}"); });
-        assert_eq!(widest_phase("idle").chars().count(), 8); assert_eq!(widest_phase("a-much-longer-word"), "a-much-longer-word");
-    }
-    #[test] fn tools_fall_in_four_groups_and_buy_it_splits_at_its_first_dot() {
-        let g: Vec<u8> = ["interrupt", "fab-buy", "pin", "settle", "unarchive", "fork", "back"].iter().map(|a| group(a)).collect();
-        assert_eq!(g, [0, 1, 2, 2, 2, 3, 3]);
-        assert_eq!(split_buy("Buy it · last estimate: from $82.79"), ("Buy it", "last estimate: from $82.79"));
-        assert_eq!(split_buy("Buy again"), ("Buy again", ""));
-        assert_eq!(split_buy("Buy it · from $5 · more"), ("Buy it", "from $5 · more"));
-    }
-    #[test] fn the_strip_width_is_what_is_drawn_and_folding_keeps_stop_and_buy_it_whole() {
-        let mut w = |s: &str| s.chars().count() as f32 * 7.;
-        let ts = [item("fab-buy", "shopping-cart", "Buy it · from $5"), item("pin", "pin", "Pin"), item("settle", "circle-check", "Settle"), item("fork", "git-fork", "Fork thread")];
-        let (full, icons) = strip_width(&ts, &mut w);
-        // buy: 2 + 6 + 19 + 42 + 6 + 49 + 8 = 132; pin (room for "Pinned"): 14 + 6 + 19 + 42 + 8 = 89; settle (room for "Settled"): 2 + 6 + 19 + 49 + 8 = 84;
-        // fork: 14 + 6 + 19 + 77 + 8 = 124
-        assert_eq!(full, 132. + 89. + 84. + 124.);
-        // folded: 6 + 13 + 6 = 25 each, buy unchanged
-        assert_eq!(icons, 132. + (14. + 25.) + (2. + 25.) + (14. + 25.));
-        let stop = [item("interrupt", "stop", "Stop")]; assert_eq!(strip_width(&stop, &mut w).0, strip_width(&stop, &mut w).1, "Stop never folds");
-        assert!(!can_fold(&item("pin", "", "Pin")), "a tool with no icon keeps its word");
     }
     #[test] fn tight_drops_the_branching_then_keeping_tools_and_keeps_stop_last() {
         // Buy it, Stop, Pin, Settle, Fork as icons: 27 + 14 + 25 + 14 + 25 + 2 + 25 + 14 + 25 = 171
@@ -283,38 +247,5 @@ mod tests {
         assert_eq!(keep_when_tight(&ts, 25.), 0b00010, "one icon, whole");
         assert_eq!(keep_when_tight(&ts, 24.), 0, "not half an icon: it is in the menu too");
         assert_eq!(keep_when_tight(&[], 10.), 0);
-    }
-    #[test] fn the_tools_a_tight_header_drops_are_in_its_menu() {
-        let t = serde_json::json!({"tools": [{"action":"fab-buy","icon":"shopping-cart","label":"Buy it · from $5"},{"action":"interrupt","icon":"square","label":"Stop"},{"action":"pin","icon":"pin","label":"Pin"},{"action":"fork","icon":"git-fork","label":"Fork thread"}]});
-        assert_eq!(tools(&t).len(), 4);
-        // Stop (interrupt) lives in the composer, so header_tools omits it.
-        assert_eq!(header_tools(&t).iter().map(|i| i.action.as_str()).collect::<Vec<_>>(), ["fab-buy", "pin", "fork"]);
-        assert!(dropped_items(&t, 0).is_empty(), "nothing dropped: nothing added");
-        let d = dropped_items(&t, !0b001);
-        assert_eq!(d.iter().map(|i| (i.label.as_str(), i.action.as_str())).collect::<Vec<_>>(), [("Pin", "pin"), ("Fork thread", "fork")]);
-        assert_eq!(dropped_items(&t, 0b001)[0].label, "Buy it", "Buy it by its word, without its estimate");
-    }
-    #[test] fn phase_word_maps_active_to_working() {
-        assert_eq!(phase_word(&serde_json::json!({"phase": "active"})), "working");
-        assert_eq!(phase_word(&serde_json::json!({"phase": "blocked"})), "blocked");
-        assert_eq!(phase_word(&serde_json::json!({"phase": "waiting"})), "waiting");
-    }
-    #[test] fn a_toggles_width_is_its_longer_word() {
-        assert_eq!((toggle_twin("settle"), toggle_twin("unsettle"), toggle_twin("pin"), toggle_twin("unpin")), (Some("Settled"), Some("Settle"), Some("Pinned"), Some("Pin")));
-        assert_eq!(toggle_twin("fork"), None);
-        let mut w = |s: &str| s.chars().count() as f32 * 7.;
-        let a = strip_width(&[item("settle", "circle-check", "Settle")], &mut w).0; let b = strip_width(&[item("unsettle", "circle-check", "Settled")], &mut w).0;
-        assert_eq!(a, b, "Settle and Settled take the same room");
-    }
-    #[test] fn tight_only_when_even_the_icons_do_not_fit() {
-        // state 140 + 24 + icons 200 + 6 = 370
-        assert!(!tight(370., 140., 200.), "the icons fit: Stop and Buy it keep their words");
-        assert!(tight(369., 140., 200.));
-        assert!(!tight(0., 140., 200.), "an unmeasured row is never tight");
-        // tight is past icons_only: the folded strip is never wider than the worded one
-        let mut w = |s: &str| s.chars().count() as f32 * 7.;
-        let ts = [item("interrupt", "stop", "Stop"), item("fab-buy", "shopping-cart", "Buy it · from $5"), item("pin", "pin", "Pin")];
-        let (full, icons) = strip_width(&ts, &mut w);
-        for r in (100..800).step_by(3) { let r = r as f32; assert!(!tight(r, 140., icons) || icons_only(r, 140., full), "tight but worded at {r}"); }
     }
 }

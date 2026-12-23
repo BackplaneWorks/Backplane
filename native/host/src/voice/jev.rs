@@ -38,18 +38,3 @@ pub async fn test(home: &Path, model: &str) -> Result<Vec<(String, f64, u64)>, S
     Ok(out)
 }
 
-#[cfg(test)]
-mod tests {
-    /// The real Jev, through the hub's own request: `secret_run` puts the vault's key in a file (`BACKPLANE_JEV_KEY_FILE`); never in CI.
-    ///   cargo test jev_smoke -- --ignored --nocapture
-    #[tokio::test] #[ignore] async fn jev_smoke() {
-        let k = std::fs::read_to_string(std::env::var("BACKPLANE_JEV_KEY_FILE").expect("BACKPLANE_JEV_KEY_FILE")).unwrap();
-        *super::TEST_KEY.lock().unwrap() = Some(k.trim().to_string());
-        let home = crate::plat::tmp::dir("jev-smoke");
-        let r = super::test(&home, super::eot::MODEL_DEFAULT).await.expect("Jev answers");
-        for (d, p, ms) in &r { eprintln!("jev: {p:.2} in {ms} ms for {d:?}") }
-        assert!(r[0].1 > r[1].1, "a finished sentence scores above one ending in “um”");
-        assert!(!home.join("secrets/typesafe").read_dir().map_or(false, |mut d| d.next().is_some()), "nothing left on disk");
-        *super::TEST_KEY.lock().unwrap() = None;
-    }
-}

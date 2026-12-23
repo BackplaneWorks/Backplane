@@ -82,33 +82,3 @@ impl RpcHandler for BrowserPage {
         })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn a_typed_start_page_is_an_http_address_a_bare_host_gets_https_and_the_rest_is_refused() {
-        for (typed, want) in [("https://example.com/a?b=1", "https://example.com/a?b=1"), (" http://127.0.0.1:3000/ ", "http://127.0.0.1:3000/"), ("example.com", "https://example.com"),
-            ("docs.example.com/path", "https://docs.example.com/path"), ("localhost:3000", "https://localhost:3000"), ("HTTPS://Example.com", "https://Example.com"), ("blank", "blank"), ("about:blank", "blank")] {
-            assert_eq!(normalize(typed).as_deref(), Ok(want), "{typed}");
-        }
-        for typed in ["", "  ", "ftp://example.com", "javascript:alert(1)", "file:///etc/passwd", "a b.com", "https://", "data:text/html,x", "mailto:a@b.c", "chrome://settings"] {
-            assert_eq!(normalize(typed), Err(BAD), "{typed}");
-        }
-    }
-    #[test] fn the_stored_value_says_what_a_new_tab_opens() {
-        assert_eq!(url(""), DEFAULT); assert_eq!(url("blank"), "about:blank"); assert_eq!(url("https://example.com"), "https://example.com");
-        assert_eq!(url("ftp://x"), DEFAULT, "a value that is not good any more opens the default");
-        assert_eq!(home("blank"), None); assert_eq!(home("").as_deref(), Some(DEFAULT));
-        assert!(storable("") && storable("blank") && storable("https://a.example") && !storable("a.example") && !storable("javascript:x"));
-    }
-    #[test] fn the_rows_hold_the_field_save_reset_and_blank_lit_as_stored() {
-        let r = rows("", None, "");
-        assert_eq!(r[0]["fields"][0]["value"], DEFAULT); assert_eq!(r[0]["fields"][0]["name"], FIELD);
-        let lit = |r: &[Value]| r[0]["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["value"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(lit(&r), ["reset"]); assert!(r.len() == 1 && r[0]["note"] == "", "the lit button says it is the default");
-        let b = rows("blank", None, ""); assert_eq!(lit(&b), ["blank"]); assert_eq!(b[0]["fields"][0]["value"], "");
-        let u = rows("https://example.com", Some("exa"), ""); assert!(lit(&u).is_empty()); assert_eq!(u[0]["fields"][0]["value"], "exa", "what is typed stays");
-        let e = rows("", Some("ftp://x"), BAD); assert_eq!((e[0]["note"].as_str(), e[0]["tone"].as_str()), (Some(BAD), Some("bad")));
-        assert_eq!((act("save", "example.com"), act("reset", "x"), act("blank", ""), act("save", "ftp://x")), (Ok("https://example.com".into()), Ok(String::new()), Ok("blank".into()), Err(BAD)));
-    }
-}

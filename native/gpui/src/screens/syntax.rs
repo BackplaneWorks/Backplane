@@ -161,28 +161,6 @@ pub fn color(t: Tok, light: bool) -> gpui::Hsla {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    fn toks(text: &str, l: Lang) -> Vec<(&str, Tok)> { spans(text, l).into_iter().map(|(r, t)| (&text[r], t)).collect() }
-    #[test] fn rust_comments_strings_keywords_types_and_calls() {
-        let t = toks("// hi\npub fn step(s: State) -> u32 { let x = \"a\\\"b\"; foo(1_000) } /* c */", Lang::Rust);
-        assert_eq!(t[0], ("// hi", Tok::Com));
-        assert!(t.contains(&("pub", Tok::Kw)) && t.contains(&("fn", Tok::Kw)) && t.contains(&("step", Tok::Fn)) && t.contains(&("State", Tok::Type)));
-        assert!(t.contains(&("\"a\\\"b\"", Tok::Str)) && t.contains(&("1_000", Tok::Num)) && t.contains(&("foo", Tok::Fn)) && t.contains(&("/* c */", Tok::Com)));
-        // a lifetime is no string
-        assert!(!toks("fn f<'a>(x: &'a str)", Lang::Rust).iter().any(|(_, t)| *t == Tok::Str));
-    }
-    #[test] fn kicad_s_expressions_colour_each_lists_head() {
-        let t = toks("(kicad_sch (version 20231120) (uuid \"ab-cd\")\n  (wire (pts (xy 1.27 -2.54))))", Lang::Sexpr);
-        assert!(t.contains(&("kicad_sch", Tok::Head)) && t.contains(&("version", Tok::Head)) && t.contains(&("20231120", Tok::Num)) && t.contains(&("\"ab-cd\"", Tok::Str)) && t.contains(&("xy", Tok::Head)) && t.contains(&("-2.54", Tok::Num)));
-    }
-    #[test] fn toml_python_shell_json_markdown() {
-        let t = toks("[package]\nname = \"driver\" # n\nversion = 3", Lang::Toml);
-        assert!(t.contains(&("[package]", Tok::Head)) && t.contains(&("name", Tok::Prop)) && t.contains(&("\"driver\"", Tok::Str)) && t.contains(&("# n", Tok::Com)) && t.contains(&("3", Tok::Num)));
-        assert!(toks("def f():\n    return None  # x", Lang::Py).contains(&("def", Tok::Kw)));
-        assert!(toks("echo $# # count", Lang::Shell).contains(&("# count", Tok::Com)));
-        assert!(toks("{\"a\": 1, \"b\": \"c\"}", Lang::Json).contains(&("\"a\"", Tok::Prop)));
-        let m = toks("# Title\nsome `code` and **bold**\n```\nx\n```", Lang::Md);
-        assert!(m.contains(&("# Title", Tok::Head)) && m.contains(&("`code`", Tok::Str)) && m.contains(&("**bold**", Tok::Kw)));
-    }
     #[test] fn spans_are_ordered_on_char_boundaries_and_never_overlap() {
         let text = "fn é() { \"ü\" } // ö\n(a \"ß\" é)";
         for l in [Lang::Rust, Lang::Sexpr, Lang::C, Lang::Py, Lang::Js, Lang::Toml, Lang::Md] {

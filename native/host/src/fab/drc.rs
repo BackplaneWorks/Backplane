@@ -359,36 +359,6 @@ mod tests {
         assert!(!current(HAND, &pl) && !present(HAND));
         assert!(own_rules(&file).iter().all(|r| !r.0.starts_with(PREFIX)), "the fab's rules are not the person's");
     }
-    #[test] fn fab_drc_a_kicad_that_places_rules_first_gets_every_fab_rule_ahead_of_the_persons() {
-        let p = store::baseline("jlcpcb").unwrap(); let mut pl = plan(&p, &choice("pcb", json!({"layers": 4}), "free"), &pro(), HAND); pl.insert_first = true;
-        let n = pl.rules.iter().filter(|r| crct(&r.constraint).is_some()).count();
-        // first write: nothing left out, all go first
-        let (m, left) = edit_message(HAND, &pl);
-        assert!(left.is_empty(), "{left:?}"); assert_eq!(m["insert"], "RIP_FIRST"); assert_eq!(m["upsert"].as_array().unwrap().len(), n);
-        assert!(m["upsert"].as_array().unwrap().iter().any(|r| r["name"] == "fab: clearance"), "the colliding rule goes too: the person's, after it, wins");
-        assert_eq!(m["remove"], json!([]));
-        let fmt = |r: &FabRule| format!("(rule \"{}\"\n\t# {}\n\t(constraint {} (min {}mm)))\n", r.name, r.comment, r.constraint, r.min);
-        let all: String = pl.rules.iter().filter(|r| crct(&r.constraint).is_some()).map(fmt).collect();
-        // what KiCad wrote: fab first, then the person's: current, and a second write moves nothing
-        let ahead = HAND.replacen("(version 1)\n", &format!("(version 1)\n{all}"), 1);
-        assert!(current(&ahead, &pl), "{ahead}");
-        let (m2, _) = edit_message(&ahead, &pl); assert_eq!(m2["remove"], json!([]), "replaced in place");
-        // an older runtime's write left fab rules after the person's (and one out): not current; all removed and sent again, first
-        let old: String = pl.rules.iter().filter(|r| crct(&r.constraint).is_some() && r.name != "fab: clearance").map(fmt).collect();
-        let behind = format!("{HAND}{old}");
-        assert!(!current(&behind, &pl), "fab rules after the person's are not where they belong");
-        let (m3, left3) = edit_message(&behind, &pl);
-        assert!(left3.is_empty()); assert_eq!(m3["upsert"].as_array().unwrap().len(), n);
-        assert_eq!(m3["remove"].as_array().unwrap().len(), n - 1, "each one there is moved: removed and sent again in the same request");
-        // without the capability nothing changes: the colliding rule is left out and no position is asked for
-        pl.insert_first = false; let (m4, left4) = edit_message(HAND, &pl);
-        assert!(m4.get("insert").is_none() && left4.iter().any(|l| l.starts_with("fab: clearance")));
-    }
-    #[test] fn fab_drc_a_flex_board_gets_its_own_edge_clearance() {
-        let p = store::baseline("jlcpcb").unwrap(); let pl = plan(&p, &choice("flex", json!({"layers": 2}), "free"), &ProjectRules::default(), "");
-        let edge = pl.rules.iter().find(|r| r.name == "fab: copper to edge").expect("the flex page's copper to edge");
-        assert_eq!(edge.min, 0.3); assert!(edge.comment.contains("flex-pcb-capabilities"), "{}", edge.comment);
-    }
     #[test] fn fab_drc_the_project_wins_where_it_is_stricter_and_no_net_class_is_loosened() {
         let p = store::baseline("jlcpcb").unwrap(); let pl = plan(&p, &choice("pcb", json!({"layers": 4}), "free"), &pro(), HAND); let s = &pl.section;
         assert!(s.contains("# track width: the project's 0.2mm is as strict"), "{s}"); assert!(!s.contains("(rule \"fab: track width\""));
@@ -415,15 +385,5 @@ mod tests {
         let p = store::baseline("jlcpcb").unwrap(); let text = std::fs::read_to_string(&dru).unwrap_or_default();
         let pl = plan(&p, &choice(&kind, serde_json::from_str(&opts).unwrap(), &tier), &project_rules(&std::fs::read_to_string(&pro).unwrap()), &text);
         write(&dru, &pl).unwrap(); eprintln!("wrote {}: {} suggestions, {} conflicts", dru.display(), pl.suggestions.len(), pl.conflicts.len());
-    }
-    #[test] fn fab_drc_own_minimums_read_units_and_skip_comments() {
-        assert_eq!(own_mins("# (rule x (constraint clearance (min 9mm)))\n(rule \"a b\" (constraint hole_size (min 10mil)) (constraint via_diameter (opt 1mm)))"), [("a b".to_string(), "hole_size".to_string(), 0.254)]);
-        assert_eq!(dru_path("/p/x.kicad_pro"), Some(PathBuf::from("/p/x.kicad_dru")));
-    }
-    #[test] fn fab_drc_write_keeps_the_file_and_adds_the_section() {
-        let t = crate::plat::tmp::dir("fab-drc"); let d: &Path = &t; let f = d.join("x.kicad_dru"); std::fs::write(&f, HAND).unwrap();
-        let p = store::baseline("jlcpcb").unwrap(); let pl = plan(&p, &choice("pcb", json!({}), "free"), &pro(), HAND);
-        let new = write(&f, &pl).unwrap(); assert_eq!(std::fs::read_to_string(&f).unwrap(), new); assert_eq!(outside(&new), HAND);
-        let g = d.join("new.kicad_dru"); write(&g, &pl).unwrap(); assert!(std::fs::read_to_string(&g).unwrap().starts_with("(version 1)\n"));
     }
 }

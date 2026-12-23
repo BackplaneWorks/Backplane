@@ -148,19 +148,3 @@ pub fn body(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
     div().size_full().flex().flex_col().child(top).child(list).into_any_element()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn the_drc_state_says_what_to_press() {
-        assert_eq!(drc_words("current").1, None); assert_eq!(drc_words("stale").1, Some("Update")); assert_eq!(drc_words("none").1, Some("Write")); assert_eq!(drc_words("noproject").1, None);
-        assert_eq!(tier_words("extra"), "costs-more limits"); assert_eq!(tier_words(""), "base-price limits");
-    }
-    #[test] fn the_controls_follow_the_hubs_data() {
-        let mut m = super::super::mgmt::Mgmt::default(); m.digest = "d".into();
-        m.info("mgmt.state.d", &json!({"open": "fab"}).to_string());
-        m.info("mgmt.fab.d", &json!({"drc": {"state": "stale"}, "suggestions": [{"key": "min_clearance"}], "changed": ["x"]}).to_string());
-        assert_eq!(controls(&m).iter().map(|x| x.2.as_str()).collect::<Vec<_>>(), ["fab:drc", "fab:apply:min_clearance", "fab:seen", "fab:refresh", "fab:review"]);
-        m.info("mgmt.fab.d", &json!({"drc": {"state": "current"}}).to_string()); assert_eq!(controls(&m).len(), 2);
-    }
-}

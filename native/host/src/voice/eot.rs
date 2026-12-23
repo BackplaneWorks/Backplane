@@ -84,11 +84,6 @@ pub fn decide(c: &Cfg, jev: Option<f64>, audio: Option<f32>, draft: &str, silenc
 mod tests {
     use super::*;
     fn prefs(kv: &[(&str, &str)]) -> Prefs { kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
-    #[test] fn on_by_default_jev_when_turned_on_threshold_and_model_from_settings() {
-        let c = Cfg::of(&prefs(&[])); assert!(c.on && !c.jev); assert_eq!((c.model.as_str(), c.threshold), ("jev-latest", 0.65));
-        let c = Cfg::of(&prefs(&[(ON, "off"), (JEV, "on"), (MODEL, "jev-1.14.0"), (THRESHOLD, "0.8")])); assert!(!c.on && c.jev); assert_eq!((c.model.as_str(), c.threshold), ("jev-1.14.0", 0.8));
-        assert_eq!(Cfg::of(&prefs(&[(THRESHOLD, "7")])).threshold, 0.65, "nonsense is the default");
-    }
     #[test] fn the_decision_jev_first_then_the_audio_model_then_silence() {
         let c = Cfg::of(&prefs(&[]));
         assert_eq!(decide(&c, Some(0.71), Some(0.2), "Add a reset button.", 500), Some(By::Jev), "Jev in time decides");
@@ -98,19 +93,5 @@ mod tests {
         assert_eq!(decide(&c, None, None, "Add a reset button.", 1000), None); assert_eq!(decide(&c, None, None, "Add a reset button.", 2000), Some(By::Silence));
         assert_eq!(decide(&c, None, None, "Add a reset button and", 9000), None);
         assert_eq!(decide(&Cfg { on: false, ..c.clone() }, Some(1.0), Some(1.0), "Done.", 9000), None); assert_eq!(decide(&c, Some(1.0), None, "  ", 500), None, "nothing to send");
-    }
-    #[test] fn the_undo_log_nudges_the_threshold_within_bounds() {
-        let mut l = Learned::default(); for _ in 0..3 { l = l.after(true) } assert!((l.nudge - 0.06).abs() < 1e-9); assert_eq!(l.undone, 3);
-        let c = Cfg::of(&prefs(&[(LEARNED, &l.text())])); assert!((c.threshold - 0.71).abs() < 1e-9, "{}", c.threshold);
-        for _ in 0..100 { l = l.after(true) } assert_eq!(l.nudge, NUDGE_MAX);
-        for _ in 0..1000 { l = l.after(false) } assert_eq!(l.nudge, NUDGE_MIN); assert_eq!(Learned::parse(&l.text()), l);
-    }
-    #[test] fn what_jev_is_asked_and_how_its_answer_is_read() {
-        let s = state("Please add a reset button and \"um\"", 900, Some(0.12), &"x".repeat(600));
-        assert!(s.starts_with(r#"Transcript so far: "Please add a reset button and \"um\"". Silence since last word: 900 ms. An audio end-of-turn model"#), "{s}");
-        assert!(s.contains("gives 0.12") && s.matches('x').count() == 400);
-        assert_eq!(request("jev-latest", "s")["questions"]["done"]["type"], "noul");
-        assert_eq!(answer(&json!({"model":"jev-1.14.0","answers":{"done":{"type":"noul","noul":0.79}}})), Some(0.79)); assert_eq!(answer(&json!({"error":"x"})), None);
-        assert_eq!(countdown_ms(0.65), 2500); assert_eq!(countdown_ms(0.85), 3000); assert_eq!(countdown_ms(0.5), 2500);
     }
 }

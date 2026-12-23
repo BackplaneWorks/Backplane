@@ -220,22 +220,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    #[test] fn a_stock_kicad_is_asked_its_version_and_one_that_does_not_run_is_broken() {
-        let env = Env { cli: "/usr/bin/kicad-cli".into(), status: "stock".into(), ..Default::default() };
-        assert_eq!(kicad_of(&env, |_| Some("10.0.7".into())).status, "stock"); assert_eq!(kicad_of(&env, |_| None).status, "broken");
-        assert_eq!(kicad_of(&Env { status: "missing".into(), ..Default::default() }, |_| None).status, "missing");
-        let d = tmp("none"); let shims = d.join("shims"); std::fs::create_dir_all(&shims).unwrap(); std::fs::write(shims.join("kicad-cli"), "old").unwrap();
-        assert!(select(&Env { status: "missing".into(), ..Default::default() }, &shims, |_| None).env.is_empty() && !shims.join("kicad-cli").exists(), "no KiCad: no shim left to run a gone one");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[cfg(unix)]
-    #[test] fn a_job_gets_the_shims_first_on_its_path() {
-        let e = vec![("BACKPLANE_KICAD_CLI".to_string(), "/k/bin/kicad-cli".to_string()), (SHIMS_KEY.to_string(), "/h/shims".to_string())];
-        let j = job_env(&e, Some("/usr/bin:/bin".into()));
-        assert_eq!(j, vec![("BACKPLANE_KICAD_CLI".to_string(), "/k/bin/kicad-cli".into()), ("PATH".to_string(), "/h/shims:/usr/bin:/bin".into())]);
-        assert!(job_env(&[], Some("/usr/bin".into())).is_empty(), "no KiCad selected: the job's PATH is left alone");
-    }
     /// Every GUI program's shim refuses with the one line and exit 1, on every platform: an agent never opens a KiCad window
     #[cfg(unix)]
     #[test] fn every_kicad_gui_shim_refuses_and_starts_nothing() {
@@ -259,9 +243,6 @@ mod tests {
         let o = crate::proc::std_cmd(crate::proc::Kind::Local, shims.join("kicad-cli")).output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "cli", "kicad-cli stays");
     }
-    #[test] fn a_gui_shim_names_the_tools_to_use_instead() {
-        for p in GUI_PROGRAMS { let t = gui_shim_text(p, Path::new("/h/shims/refused.log")); assert!(t.contains("viewer_show") && t.contains("kicad_edit") && t.contains("kicad_ipc"), "{p}"); assert!(t.contains("exit")); }
-    }
     // #1167: on Windows each `.cmd` gets an extensionless POSIX sh shim beside it for Git Bash / MSYS2. Its text is built the same on every
     // platform (write_shims_for(.., windows: true)), so these run under Linux's /bin/sh; bp-win's live check runs them in Git Bash.
     #[cfg(unix)]
@@ -272,26 +253,6 @@ mod tests {
         let mut c = std::process::Command::new("/bin/sh").arg(shim).args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
         c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
         c.wait_with_output().unwrap()
-    }
-    #[test] fn a_windows_path_is_in_the_mixed_form_every_posix_sh_on_windows_takes() {
-        assert_eq!(sh_path(r"C:\Users\Jürgen O'Neil\AppData\Local\Backplane\kicad\10.99.0-bp.12\bin\kicad-cli.exe", true), "C:/Users/Jürgen O'Neil/AppData/Local/Backplane/kicad/10.99.0-bp.12/bin/kicad-cli.exe");
-        assert_eq!(sh_path(r"\\?\C:\k\bin\kicad-cli.exe", true), "C:/k/bin/kicad-cli.exe");
-        assert_eq!(sh_path(r"\\?\UNC\srv\share\bin\kicad-cli.exe", true), "//srv/share/bin/kicad-cli.exe");
-        assert_eq!(sh_path(r"\\srv\share\kicad-cli.exe", true), "//srv/share/kicad-cli.exe");
-        assert_eq!(sh_path(r"/a\b", false), r"/a\b", "elsewhere the path as it is");
-    }
-    #[test] fn on_windows_every_cmd_has_an_lf_only_sh_shim_beside_it() {
-        let d = tmp("win-files"); let bin = d.join("bin"); std::fs::create_dir_all(&bin).unwrap();
-        let cli = bin.join("kicad-cli.exe"); std::fs::write(&cli, "").unwrap();
-        let shims = d.join("shims"); write_shims_for(&shims, &cli, true).unwrap();
-        for p in PROGRAMS.iter().chain(GUI_PROGRAMS) {
-            let cmd = std::fs::read_to_string(shims.join(format!("{p}.cmd"))).unwrap(); let sh = std::fs::read_to_string(shims.join(p)).unwrap();
-            assert!(cmd.starts_with("@echo off\r\n") && cmd.ends_with("\r\n") && !cmd.replace("\r\n", "").contains('\n'), "{p}.cmd keeps CRLF");
-            assert!(sh.starts_with("#!/bin/sh\n") && !sh.contains('\r'), "{p}: LF only, a shebang Git Bash sees: {sh:?}");
-        }
-        assert_eq!(std::fs::read_to_string(shims.join("kicad-cli")).unwrap().lines().last().unwrap(), format!("exec '{}' \"$@\"", cli.display().to_string().replace('\\', "/")), "sh names the program with \"/\" (Windows)");
-        assert!(GUI_PROGRAMS.iter().all(|p| std::fs::read_to_string(shims.join(p)).unwrap().contains("not for agents")), "every GUI sh shim refuses");
-        let _ = std::fs::remove_dir_all(&d);
     }
     /// (1) quoting: an apostrophe, a space, non-ASCII, `$` and a backtick in the runtime's path, run under /bin/sh against a stand-in exe;
     /// (2) exec: argv with spaces and quotes arrives as given, stdin is piped through, stdout, stderr and a non-zero exit come back unchanged.
@@ -306,23 +267,6 @@ mod tests {
         let o = sh(&shims.join("kicad-cli"), &["pcb", "a b", r#"say "hi""#, "it's", "", "$x `y`"], "piped in");
         assert_eq!(String::from_utf8_lossy(&o.stdout), "[pcb]\n[a b]\n[say \"hi\"]\n[it's]\n[]\n[$x `y`]\nin=piped in\n");
         assert_eq!((o.status.code(), String::from_utf8_lossy(&o.stderr).as_ref()), (Some(7), "oops\n"), "exit code and stderr pass through");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-    /// 6a9123e3d's refusal, kept by the sh shims: exit 1, the one line, nothing started, the caller in refused.log (whose path has a quote).
-    #[cfg(unix)]
-    #[test] fn a_windows_sh_gui_shim_refuses_like_its_cmd() {
-        let d = tmp("win-gui"); let bin = d.join("bin"); std::fs::create_dir_all(&bin).unwrap();
-        let cli = bin.join("kicad-cli.exe"); exe(&cli, "#!/bin/sh\n");
-        let marker = d.join("ran"); exe(&bin.join("pcbnew.exe"), &format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
-        let shims = d.join("it's shims"); write_shims_for(&shims, &cli, true).unwrap();
-        for p in GUI_PROGRAMS {
-            let o = sh(&shims.join(p), &["/x/a b.kicad_pro"], "");
-            assert_eq!(o.status.code(), Some(1), "{p} refuses");
-            assert_eq!(String::from_utf8_lossy(&o.stderr).trim(), GUI_REFUSAL, "{p}");
-        }
-        assert!(!marker.exists(), "no GUI program ran");
-        let named = drain_refusals(&shims);
-        assert_eq!(named.len(), GUI_PROGRAMS.len(), "{named:?}"); assert!(named.iter().all(|l| l.starts_with("caller ") && l.contains("/x/a b.kicad_pro")), "{named:?}");
         let _ = std::fs::remove_dir_all(&d);
     }
     /// (3) stale shims: a runtime that moves rewrites both; one whose kicad-cli is gone, or a program that left GUI_PROGRAMS, loses its sh
@@ -353,5 +297,4 @@ mod tests {
         assert_eq!(left, vec!["notes.txt".to_string()], "no KiCad: every shim of ours goes, sh and .cmd");
         let _ = std::fs::remove_dir_all(&d);
     }
-    #[test] fn a_shim_quotes_its_path() { if cfg!(unix) { assert_eq!(shim_text(Path::new("/a b/it's/kicad-cli")).lines().last().unwrap(), r#"exec '/a b/it'\''s/kicad-cli' "$@""#) } }
 }

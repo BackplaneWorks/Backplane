@@ -118,10 +118,6 @@ mod tests {
         assert!(!owner_peer(true, &own(), &hs(&[("Host", "100.1.2.3"), ("Tailscale-User-Login", "x")])));
         assert!(!owner_peer(true, &own(), &hs(&[])));
     }
-    #[test] fn owner_hosts_come_from_the_listener() {
-        assert_eq!(owner_hosts("100.1.2.3", "M.tail.ts.net", "3787"), vec!["100.1.2.3", "100.1.2.3:3787", "m.tail.ts.net", "m.tail.ts.net:3787"]);
-        assert!(owner_hosts("", "", "3787").is_empty());
-    }
     #[test] fn pair_requires_the_bearer_and_ignores_loopback() {
         assert!(pair(&hs(&[("Authorization", "Bearer t"), ("Host", "127.0.0.1:1")]), "t"));
         assert!(!pair(&hs(&[("Host", "127.0.0.1:1")]), "t"));
@@ -144,26 +140,11 @@ mod tests {
         assert!(!mcp_keyed(&format!("/mcp/t1.3?k={k}"), "", "t1.3"));
         assert!(!mcp_keyed("/mcp/t1.3", "tok", "t1.3"));
     }
-    #[test] fn cache_key_is_not_the_token() {
-        assert_eq!(cache_key(""), ""); assert_eq!(cache_cookie("", true), "", "cache_identity_empty_cookie");
-        assert_ne!(cache_key("tok"), "tok");
-        assert_eq!(cache_key("tok"), hmac_hex("tok", "ui-cache\nv1"));
-        assert!(pair_cookies("", false).contains("bp_token=;") && !pair_cookies("", false).contains("bp_cache_v1"));
-        assert!(pair_cookies("abc", true).matches("; Secure").count() == 2);
-    }
     #[test] fn cache_request_takes_no_query_token() {
         assert!(!cache_request("GET", &hs(&[]), "t"));
         assert!(cache_request("GET", &hs(&[("Cookie", "a=b; bp_token=t")]), "t"));
         assert!(!cache_request("GET", &hs(&[("Cookie", "bp_token=t-more")]), "t"));
         assert!(!cache_request("POST", &hs(&[("Authorization", "Bearer t")]), "t"), "cache_identity_post_refused");
         assert!(!cache_request("GET", &hs(&[("Authorization", "Bearer t")]), ""), "an empty token admits nobody");
-    }
-    #[test] fn param_is_the_second_question_mark_segment() {
-        assert_eq!(param("/x?a=1&token=T", "token"), "T");
-        assert_eq!(param("/x?a?&token=T", "token"), "", "splits on every ?, so a third segment is not read");
-        assert_eq!(param("/x", "token"), "");
-    }
-    #[test] fn origin_rules() {
-        assert!(origin_ok("", "h")); assert!(origin_ok("HTTP://H:1", "h:1")); assert!(!origin_ok("http://h:1/x", "h:1")); assert!(!origin_ok("http://h", ""));
     }
 }

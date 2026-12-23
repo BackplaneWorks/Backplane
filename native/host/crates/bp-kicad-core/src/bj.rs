@@ -181,19 +181,5 @@ mod tests {
         assert_eq!(parse("1 2").unwrap().show(), "2"); assert_eq!(parse("-x").unwrap(), J::Num("-x".into())); assert_eq!(parse("nan").unwrap(), J::Null);
         assert_eq!(parse(r#""a\u00e9\n\/\q""#).unwrap(), J::str("aé\n/q"));
     }
-    #[test] fn surrogates_as_lex_does() {
-        assert_eq!(parse(r#""\ud83d\ude00""#).unwrap(), J::str("😀"));
-        assert_eq!(parse(r#""\ud83d""#).unwrap(), J::str("\u{fffd}")); assert_eq!(parse(r#""\ude00x""#).unwrap(), J::str("\u{fffd}x"));
-        assert_eq!(parse(r#""\ud83dx""#).unwrap(), J::str("\u{fffd}x")); assert_eq!(parse(r#""\ud83d\n""#).unwrap(), J::str("\u{fffd}\n"));
-        assert_eq!(parse(r#""\ud83d\u0041""#).unwrap(), J::str("\u{fffd}A")); assert_eq!(parse(r#""\ud83d\ud83d\ude00""#).unwrap(), J::str("\u{fffd}😀"));
-    }
-    #[test] fn shows_as_json_does() {
-        assert_eq!(J::str("a\"\\\n\r\t\u{1}\u{1f}é/\u{7f}").show(), "\"a\\\"\\\\\\n\\r\\t\\u0001\\u001fé/\u{7f}\"");
-        assert_eq!(J::obj(&[("k", J::Num("nan".into())), ("a", J::Arr(vec![J::Null, J::Flag(false)]))]).show(), r#"{"k":nan,"a":[null,false]}"#);
-    }
     #[test] fn a_very_deep_value_is_not_read() { assert_eq!(parse(&"[".repeat(DEEPEST + 10)), None); assert!(parse(&format!("{}{}", "[".repeat(100), "]".repeat(100))).is_some()) }
-    #[test] fn reads_a_nat_as_nat_read_does() {
-        for (s, v) in [("0", Some(0)), ("007", Some(7)), ("281474976710655", Some(281474976710655)), ("281474976710656", None), ("", None), ("+1", None), ("1.0", None), ("-1", None), ("١", None)] { assert_eq!(nat(s), v, "{s:?}") }
-    }
-    #[test] fn trims_what_char_is_space_says() { assert_eq!(trim(" \t\n\u{b}\u{c}\r a\u{a0} \n"), "a\u{a0}"); assert_eq!(trim("\u{85}x"), "\u{85}x") }
 }

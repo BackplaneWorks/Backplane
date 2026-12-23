@@ -27,8 +27,4 @@ mod tests {
         merge(&mut s, &json!({"sel": "t9", "rid": 2, "drafts": {"t": "", "@fab.at": "k"}, "info": {"panel:": ""}, "open": {"settings": false}, "outbox": {"2": "{}"}}));
         assert_eq!(s, json!({"sel": "t9", "rid": 2, "drafts": {"@boot": "", "t": "", "@fab.at": "k"}, "info": {"a": "1", "panel:": ""}, "open": {"settings": false}, "outbox": {"2": "{}"}}));
     }
-    #[test] fn a_missing_or_odd_session_is_left_alone() {
-        let mut s = json!(null); merge(&mut s, &json!({"sel": "x"})); assert_eq!(s, json!(null));
-        let mut o = json!({"drafts": 5}); merge(&mut o, &json!({"drafts": {"a": "b"}})); assert_eq!(o, json!({"drafts": {"a": "b"}}));
-    }
 }

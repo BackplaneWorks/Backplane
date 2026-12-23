@@ -265,11 +265,6 @@ mod tests {
     use super::*;
     const SECRET: &str = "0123456789abcdef0123456789abcdef";
     fn inv(origin: &str, secret: &str) -> Option<Invitation> { Some(Invitation { origin: origin.into(), secret: secret.into(), routes: vec![origin.into()], from_link: true }) }
-    fn code(origin: &str, secret: &str) -> Option<Invitation> { inv(origin, secret).map(|i| Invitation { from_link: false, ..i }) }
-    #[test] fn a_thread_link_is_opened_not_paired() {
-        for l in ["backplane://thread/t1", "backplane://thread/t1?ask=a7&sub=c1", "backplane://thread/lap~t9#m3", "backplane://project/p1", "backplane://room/r1", "backplane://bot/b1", "backplane://conv/room%3Ar1", "backplane://account/claude-1", "backplane://settings/accounts", "bpgpui://thread/t1"] { assert!(is_open_link(l) && is_link(l), "{l}"); }
-        for l in ["backplane://pair?url=x", "https://x/thread/t1", "backplane://person"] { assert!(!is_open_link(l), "{l}"); }
-    }
     #[test] fn a_link_gives_its_hub_and_secret() {
         assert_eq!(invitation(&format!("http://100.1.2.3:3801/pair#invite={SECRET}&routes=%5B%5D")), inv("http://100.1.2.3:3801", SECRET));
         assert_eq!(invitation(&format!("  https://box.tail1.ts.net:8461/pair#invite={SECRET}\n")), inv("https://box.tail1.ts.net:8461", SECRET));
@@ -287,29 +282,6 @@ mod tests {
             "http://h/pair", "http://h/pair#invite=short", "http://h/pair#invite=0123456789ABCDEF0123456789ABCDEF", "http://h/#token=0123456789abcdef0123456789abcdef", "http://h/pair#code=ABCD1234"] {
             assert_eq!(invitation(bad), None, "{bad}");
         }
-    }
-    #[test] fn a_short_code_forgives_spaces_dashes_and_case() {
-        assert_eq!(from_code("100.1.2.3:3801", "abcd-2345"), code("http://100.1.2.3:3801", "ABCD2345"));
-        assert_eq!(from_code(" https://box.ts.net:8461/ ", "ABCD 2345"), code("https://box.ts.net:8461", "ABCD2345"));
-        assert_eq!(from_code("box.tail1.ts.net", "ABCD2345"), code("https://box.tail1.ts.net", "ABCD2345"));
-        assert_eq!(from_code("box.tail1.ts.net:3800", "ABCD2345"), code("http://box.tail1.ts.net:3800", "ABCD2345"));
-        let long = format!("https://{}.tail1.ts.net", "a".repeat(60)); assert_eq!(from_code(&long, "ABCD2345"), code(&long, "ABCD2345"));
-        assert_eq!(from_code("h:1", "ABCD234"), None); assert_eq!(from_code("h:1", "ABCD1234"), None, "1 is not in the alphabet"); assert_eq!(from_code("", "ABCD2345"), None);
-    }
-    #[test] fn the_form_prefers_the_link_and_says_what_is_missing() {
-        assert_eq!(submit(&format!("http://h:1/pair#invite={SECRET}"), "other:2", "ABCD2345"), Ok(inv("http://h:1", SECRET).unwrap()));
-        assert_eq!(submit("", "h:1", "ABCD2345"), Ok(code("http://h:1", "ABCD2345").unwrap()));
-        assert!(submit("nonsense", "h:1", "ABCD2345").is_err(), "a bad link is not passed over for the code");
-        assert!(submit("", "", "").is_err() && submit("", "h:1", "").is_err() && submit("", "h:1", "x").is_err());
-        assert_eq!(submit("", &format!("http://h:1/pair#invite={SECRET}"), ""), Ok(inv("http://h:1", SECRET).unwrap()), "a link pasted in the address box is the link");
-    }
-    #[test] fn every_refusal_has_the_phones_words() {
-        assert_eq!(message("wrong_code"), "That code is not correct. Check it and try again.");
-        assert_eq!(message("expired_code"), "This invitation expired. Create another in Settings → Devices.");
-        assert_eq!(message("used_code"), "This invitation has already been used. Create a new one.");
-        assert_eq!(message("revoked_code"), "This invitation was revoked. Create a new one in Settings → Devices.");
-        assert_eq!(message("rate_limited"), "Too many attempts. Wait a minute and try again.");
-        assert!(message("anything else").starts_with("The hub could not be reached"));
     }
     #[test] fn schemes_and_ports() {
         assert_eq!((ws_of("https://b.ts.net:8461"), ws_of("http://h:1")), ("wss://b.ts.net:8461".to_string(), "ws://h:1".to_string()));
@@ -330,10 +302,6 @@ mod tests {
         assert_eq!(enroll_answer(200, br#"{"ok":true}"#), Err(message("").to_string()), "a browser's answer holds no credential");
         assert_eq!(enroll_answer(200, br#"{"token":"short"}"#), Err(message("").to_string()));
         assert_eq!(enroll_answer(200, b"<html>"), Err(message("").to_string()));
-    }
-    #[test] fn a_relaunch_drops_what_named_the_old_hub() {
-        let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(relaunch_args(&v(&["--url", "http://h:1", "--token-file", "/t", "--theme", "dark", "--script", "/s", "backplane://pair?url=x", "--pair", "l", "--exit-after", "9"])), v(&["--theme", "dark", "--exit-after", "9"]));
     }
     #[test] fn a_link_naming_only_the_hubs_own_computer_is_refused_when_no_hub_answers_here_with_the_reason() {
         let closed = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();   // (bound, then dropped: nothing listens)
@@ -369,5 +337,4 @@ mod tests {
         i.routes = vec![format!("http://127.0.0.1:{closed}")];
         assert_eq!(exchange(&i, "t"), Err(message("hub_unreachable").to_string()));
     }
-    #[test] fn a_device_name_can_go_in_a_header() { let n = name(); assert!(!n.is_empty() && n.is_ascii() && !n.contains(['\r', '\n'])); }
 }

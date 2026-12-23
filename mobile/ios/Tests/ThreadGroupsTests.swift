@@ -1,4 +1,4 @@
-// ThreadGroups against hand-made rows. Compiled with Backplane/ThreadGroups.swift alone, outside the app: scripts/mobile/ios-thread-groups-test.sh.
+// ThreadGroups against hand-made rows. Compiled with Backplane/ThreadGroups.swift alone, outside the app: scripts/mobile/ios-unit-tests.sh.
 import Foundation
 
 struct T: ShelvedThread { var id: String; var project = "p"; var settled = false; var pinned = false; var pinOrder = 0; var archived = false; var updatedAt = 0; var settledAt = 0 }
@@ -32,7 +32,7 @@ check(ThreadGroups.split(rows, project: "none").active.isEmpty, "no threads", ""
 check(ThreadGroups.count(hub: 40, loaded: 3) == 40 && ThreadGroups.count(hub: nil, loaded: 3) == 3 && ThreadGroups.count(hub: 0, loaded: 2) == 2, "count", "")
 check(ThreadGroups.title(7) == "Settled (7)", "title", ThreadGroups.title(7))
 
-// Conversation history (Android: DHistoryTest, the same cases)
+// Conversation history
 let hl = [T(id: "live", project: "scratch")], hr = [T(id: "old1", project: "scratch"), T(id: "live", project: "scratch"), T(id: "old2", project: "scratch")]
 check(ids(ThreadGroups.history(live: hl, rows: hr, open: false)) == ["live"], "history shut: the live chat alone", ids(ThreadGroups.history(live: hl, rows: hr, open: false)))
 check(ids(ThreadGroups.history(live: hl, rows: hr, open: true)) == ["live", "old1", "old2"], "history open: live first, none twice", ids(ThreadGroups.history(live: hl, rows: hr, open: true)))

@@ -1,6 +1,6 @@
 import Foundation
 
-// What a terminal card in a thread shows (pure; Tests/TermCardTests.swift): a few rows of the screen, and the state words.
+// What a terminal card in a thread shows (pure): a few rows of the screen, and the state words.
 enum TermCard {
     /// The card's rows: the last `n` rows of the screen up to the last one with text or the cursor. `cursor` is the cursor's row within them (nil: not shown).
     static func rows(_ lines: [VLine], cursor: VCur, n: Int) -> (lines: [VLine], cursorRow: Int?) {

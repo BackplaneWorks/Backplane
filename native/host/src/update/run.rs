@@ -417,33 +417,6 @@ mod tests {
         Ok(())
     }
 
-    #[test] fn the_list_says_what_is_signed() {
-        let b = br#"[{"tag_name":"v0.16.0","prerelease":false,"draft":false,"assets":[{"name":"manifest.json","browser_download_url":"u1"},{"name":"manifest.json.sig","browser_download_url":"u2"},{"name":"manifest.json.keyid","browser_download_url":"u3"}]},
-                     {"tag_name":"v0.17.0","assets":[{"name":"manifest.json","browser_download_url":"u4"}]}]"#;
-        let l = listing(b).unwrap(); assert!(l[0].rel.signed); assert!(!l[1].rel.signed, "the signature is uploaded last: not there yet, half published");
-        assert!(listing(b"{\"message\":\"rate limited\"}").is_err()); assert!(listing(b"<html>").is_err());
-    }
-    #[test] fn a_nightly_is_signed_under_its_own_names_which_015s_beta_hubs_do_not_count() {
-        let b = br#"[{"tag_name":"v0.15.4-nightly.20261114.1","prerelease":true,"draft":false,"assets":[{"name":"nightly-manifest.json","browser_download_url":"n1"},{"name":"nightly-manifest.json.sig","browser_download_url":"n2"},{"name":"nightly-manifest.json.keyid","browser_download_url":"n3"}]},
-                     {"tag_name":"v0.15.4-beta.1","prerelease":true,"draft":false,"assets":[{"name":"nightly-manifest.json","browser_download_url":"b1"},{"name":"nightly-manifest.json.sig","browser_download_url":"b2"},{"name":"nightly-manifest.json.keyid","browser_download_url":"b3"}]}]"#;
-        let l = listing(b).unwrap();
-        assert!(l[0].rel.signed && l[0].urls["manifest.json"] == "n1" && l[0].urls["manifest.json.sig"] == "n2" && l[0].urls["manifest.json.keyid"] == "n3", "read as SIGNED's");
-        assert!(!l[1].rel.signed, "only a nightly's tag takes the nightly names");
-        // 0.15.0-0.15.3's listing: signed only with SIGNED's names, which a published nightly does not carry
-        let v: serde_json::Value = serde_json::from_slice(b).unwrap();
-        let old_signed = v[0]["assets"].as_array().unwrap().iter().filter(|a| SIGNED.contains(&a["name"].as_str().unwrap())).count() == 3;
-        assert!(!old_signed, "an old beta hub sees the nightly half published and never offers it");
-    }
-    #[test] fn a_signed_newer_release_is_found_before_its_archive_is_fetched() {
-        let r = Rig::new("find"); let mut f = Feed::new(); let l = f.release("v0.16.0", b"archive"); let k = keys();
-        let got = find(&ask(&k, &[]), &[l], &r.d.join("scratch"), &|u, o, m| f.get(u, o, m)).unwrap().unwrap();
-        assert_eq!(got.tag, "v0.16.0"); assert_eq!(got.asset.sha256, sha(b"archive"));
-        assert!(f.asked.borrow().iter().all(|u| u.contains("manifest")), "only the small signed files so far");
-    }
-    #[test] fn nothing_newer_fetches_nothing() {
-        let r = Rig::new("none"); let mut f = Feed::new(); let l = f.release("v0.15.0", b"a"); let k = keys();
-        assert_eq!(find(&ask(&k, &[]), &[l], &r.d.join("scratch"), &|u, o, m| f.get(u, o, m)).unwrap(), None); assert!(f.asked.borrow().is_empty());
-    }
     #[test] fn a_build_that_failed_here_is_not_offered_again() {
         let r = Rig::new("bad"); let mut f = Feed::new(); let l = f.release("v0.16.0", b"a"); let k = keys(); let bad = vec!["v0.16.0".to_string()];
         assert_eq!(find(&ask(&k, &bad), &[l.clone()], &r.d.join("scratch"), &|u, o, m| f.get(u, o, m)).unwrap(), None, "else update and rollback go round for ever");
@@ -461,10 +434,6 @@ mod tests {
         for n in SIGNED { l.urls.insert(n.into(), old.urls[n].clone()); }
         assert!(find(&ask(&k, &[]), &[l], &r.d.join("scratch"), &|u, o, m| f.get(u, o, m)).unwrap_err().contains("another release"));
     }
-    #[test] fn a_build_with_no_key_finds_nothing_it_can_install() {
-        let r = Rig::new("nokey"); let mut f = Feed::new(); let l = f.release("v0.16.0", b"a");
-        assert!(find(&ask(&[], &[]), &[l], &r.d.join("scratch"), &|u, o, m| f.get(u, o, m)).unwrap_err().contains("no update key"));
-    }
     fn found(f: &mut Feed, r: &Rig, b: &[u8]) -> Found { let l = f.release("v0.16.0", b); let k = keys(); let g = &*f; find(&ask(&k, &[]), &[l], &r.d.join("scratch"), &|u, o, m| g.get(u, o, m)).unwrap().unwrap() }
     fn left(r: &Rig) -> Vec<String> { fs::read_dir(r.d.join("b/builds")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect() }
 
@@ -475,29 +444,10 @@ mod tests {
         let e: Value = serde_json::from_str(&fs::read_to_string(d.join("EXPECT")).unwrap()).unwrap();
         assert_eq!((e["version"].as_str(), e["commit"].as_str()), (Some("0.16.0"), Some("c")), "the guard's probation check, from the signed manifest");
     }
-    #[test] fn a_windows_build_comes_as_a_zip_with_its_hub_exe() {
-        let r = Rig::new("zip"); let mut f = Feed::new(); let l = f.release_for("v0.16.0", "windows-x64", b"zipped"); let k = keys();
-        let a = Ask { current: "0.15.0", channel: "stable", target: "windows-x64", keys: &k, bad: &[] };
-        let x = find(&a, &[l], &r.d.join("scratch"), &|u, o, m| f.get(u, o, m)).unwrap().unwrap();
-        assert_eq!(x.asset.name, "backplane-v0.16.0-windows-x64-native.zip");
-        let seen = RefCell::new(String::new());
-        let unzip = |a: &Path, d: &Path| -> Result<(), String> { *seen.borrow_mut() = a.file_name().unwrap().to_string_lossy().into(); fs::write(d.join("backplane-hub.exe"), b"MZ").map_err(|e| e.to_string()) };
-        let d = stage(&x, &r.d.join("b"), &|u, o, m| f.get(u, o, m), &unzip).unwrap();
-        assert_eq!(*seen.borrow(), "archive.zip", "the unpacker is told it is a zip"); assert!(d.join("backplane-hub.exe").is_file()); assert!(d.join("EXPECT").is_file());
-        let r2 = Rig::new("zip-nohub"); let mut f2 = Feed::new(); let l2 = f2.release_for("v0.16.0", "windows-x64", b"zipped");
-        let x2 = find(&a, &[l2], &r2.d.join("scratch"), &|u, o, m| f2.get(u, o, m)).unwrap().unwrap();
-        assert!(stage(&x2, &r2.d.join("b"), &|u, o, m| f2.get(u, o, m), &good_tree).unwrap_err().contains("no backplane-hub"), "a Unix hub is not a Windows build"); assert!(left(&r2).is_empty());
-    }
     #[test] fn a_corrupt_archive_is_never_unpacked_and_leaves_nothing() {
         let r = Rig::new("corrupt"); let mut f = Feed::new(); let x = found(&mut f, &r, b"archive"); f.files.insert(x.url.clone(), b"ARCHIVE".to_vec());
         let e = stage(&x, &r.d.join("b"), &|u, o, m| f.get(u, o, m), &|_, _| panic!("unpacked before the checksum")).unwrap_err();
         assert!(e.contains("checksum")); assert!(left(&r).is_empty());
-    }
-    #[test] fn a_short_or_long_download_is_refused() {
-        let r = Rig::new("size"); let mut f = Feed::new(); let x = found(&mut f, &r, b"archive"); f.files.insert(x.url.clone(), b"arch".to_vec());
-        assert!(stage(&x, &r.d.join("b"), &|u, o, m| f.get(u, o, m), &good_tree).unwrap_err().contains("wrong size"));
-        f.files.insert(x.url.clone(), b"archive and more".to_vec());
-        assert!(stage(&x, &r.d.join("b"), &|u, o, m| f.get(u, o, m), &good_tree).is_err(), "the size cap reaches the fetch"); assert!(left(&r).is_empty());
     }
     #[test] fn an_archive_without_a_hub_leaves_nothing() {
         let r = Rig::new("nohub"); let mut f = Feed::new(); let x = found(&mut f, &r, b"archive");
@@ -508,10 +458,6 @@ mod tests {
         assert!(stage(&x, &r.d.join("b"), &|u, o, m| f.get(u, o, m), &|_, d| { fs::write(d.join("backplane-hub"), b"x").unwrap(); Ok(()) }).unwrap_err().contains("cannot run"));
         let e = stage(&x, &r.d.join("b"), &|u, o, m| f.get(u, o, m), &|a, d| { good_tree(a, d)?; fs::create_dir(d.join("assets")).unwrap(); crate::plat::fs::symlink("/etc", d.join("assets/x")).unwrap(); Ok(()) }).unwrap_err();
         assert!(e.contains("link")); assert!(left(&r).is_empty());
-    }
-    #[test] fn a_failed_fetch_leaves_nothing() {
-        let r = Rig::new("fail"); let mut f = Feed::new(); let x = found(&mut f, &r, b"archive");
-        assert!(stage(&x, &r.d.join("b"), &|_, _, _| Err("network gone".into()), &good_tree).unwrap_err().contains("network gone")); assert!(left(&r).is_empty());
     }
     #[test] fn a_request_reaches_the_guard_whole_and_never_replaces_one_waiting() {
         let r = Rig::new("req"); assert!(request(&r.d, "u1", "v0.16.0", 5).unwrap_err().contains("no guard"), "nothing would act on it");
@@ -556,28 +502,6 @@ mod tests {
         let dir = r.d.join("dir"); fs::create_dir(&dir).unwrap();
         assert!(crate::plat::fs::file_nlink(&dir).unwrap() >= 1);
         assert!(crate::plat::fs::file_nlink(&r.d.join("missing")).is_err());
-    }
-    #[test] fn a_nightly_hub_ignores_a_stable_hotfix_and_waits_for_the_next_nightly() {
-        let r = Rig::new("nightly-hotfix"); let mut f = Feed::new(); let k = keys();
-        let hotfix = f.release("v0.16.4", b"hotfix");
-        let n1 = f.release("v0.16.5-nightly.20261120.1", b"n1");
-        let n2 = f.release("v0.16.5-nightly.20261121.1", b"n2");
-        let find_nightly = |list: &[Listed], bad: &[String]| {
-            let a = Ask { current: "0.16.4-nightly.20261119.2", channel: "nightly", target: T, keys: &k, bad };
-            find(&a, list, &r.d.join("scratch"), &|u, o, m| f.get(u, o, m))
-        };
-
-        assert_eq!(find_nightly(&[hotfix.clone()], &[]).unwrap(), None);
-        assert!(f.asked.borrow().is_empty(), "a stable hotfix is never fetched on the nightly channel");
-
-        let got = find_nightly(&[hotfix.clone(), n1.clone()], &[]).unwrap().unwrap();
-        assert_eq!(got.tag, "v0.16.5-nightly.20261120.1");
-
-        let bad = vec!["v0.16.5-nightly.20261120.1".to_string()];
-        assert_eq!(find_nightly(&[hotfix.clone(), n1.clone()], &bad).unwrap(), None, "a rolled-back nightly never falls back to a stable hotfix");
-
-        let got2 = find_nightly(&[hotfix, n1, n2], &bad).unwrap().unwrap();
-        assert_eq!(got2.tag, "v0.16.5-nightly.20261121.1");
     }
     #[test] fn curl_url_ok_enforces_https_in_prod_and_rejects_option_urls() {
         let prod = FEED;

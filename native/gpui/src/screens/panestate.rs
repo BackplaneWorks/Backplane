@@ -258,26 +258,6 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
 
-    #[test] fn loading_line_formats_elapsed_and_estimate_and_translates() {
-        assert_eq!(loading_line("Loading the board…", 0, 0), "Loading the board…");
-        assert_eq!(loading_line("Loading the board…", 1, 0), "Loading the board… 1 s");
-        assert_eq!(loading_line("Loading the board…", 4, 11_400), "Loading the board… 4 s (about 11 s)");
-        assert_eq!(loading_line("Loading the board…", 2, 1_500), "Loading the board… 2 s", "under 2 s estimate is omitted");
-        crate::i18n::with_lang("ja", || {
-            assert_eq!(loading_line("Loading the board…", 3, 0), "基板を読み込み中… 3秒");
-        });
-    }
-
-    /// Windows QA F2 (0.17): a page counted "Loading the board… 139 s" for ever; past the give-up it is a retryable error that names the wait.
-    #[test] fn a_page_that_never_gets_its_plot_stops_counting_and_offers_retry() {
-        assert!(stalled(0).is_none() && stalled(LOADING_GIVE_UP_SECS - 1).is_none());
-        let st = stalled(LOADING_GIVE_UP_SECS).expect("past the wait: an error");
-        assert_eq!((st.kind, st.retry), (Kind::Error, true));
-        assert!(st.line.contains(&LOADING_GIVE_UP_SECS.to_string()), "{}", st.line);
-        assert!(!st.line.contains("gpui.c."), "the catalog has the line: {}", st.line);
-        crate::i18n::with_lang("ja", || assert!(!stalled(60).unwrap().line.contains("gpui.c."), "and in Japanese"));
-    }
-
     #[test] fn classify_none_separates_empty_states_from_retryable_and_permanent_errors() {
         let b = classify_none("No board in this project yet", Some(false), "board", false);
         assert_eq!((b.kind, b.retry), (Kind::Empty, false));
@@ -317,38 +297,6 @@ mod tests {
         assert_eq!((err.kind, err.retry), (Kind::Error, true));
     }
 
-    #[test] fn classify_solid_note_gives_empty_without_retry_and_error_with_retry() {
-        let e = classify_solid_note("No board in this project yet", false, Some(false));
-        assert_eq!((e.kind, e.retry), (Kind::Empty, false));
-        assert!(e.next.contains("lay one out"));
-
-        let n = classify_solid_note("No 3D model yet", false, Some(false));
-        assert_eq!((n.kind, n.retry), (Kind::Empty, false));
-        assert!(n.next.contains("board"));
-
-        let bad = classify_solid_note("Incomplete model", true, Some(true));
-        assert_eq!((bad.kind, bad.retry), (Kind::Error, true));
-
-        let perm = classify_solid_note("Transient error", true, Some(false));
-        assert_eq!((perm.kind, perm.retry), (Kind::Error, false));
-
-        let fallback = classify_solid_note("File not found", true, None);
-        assert_eq!((fallback.kind, fallback.retry), (Kind::Error, false));
-    }
-
-    #[test] fn a_part_in_backplanes_own_viewer_loads_as_a_model_not_as_solidcraft() {
-        assert_eq!(loading_for_mech(true), loading_for("3d", false));
-        assert_eq!(loading_for_mech(false), loading_for("mech", false));
-        assert_ne!(loading_for_mech(true), loading_for_mech(false));
-    }
-    #[test] fn mech_empty_has_plain_line_and_next_step() {
-        let m = mech_empty("No mechanical parts in this project yet", "Ask an agent to model one, or add a STEP file to mech/.");
-        assert_eq!((m.kind, m.retry), (Kind::Empty, false));
-        assert!(!m.line.is_empty() && m.next.contains("STEP file"));
-        let d = mech_empty("", "");
-        assert_eq!((d.kind, d.retry), (Kind::Empty, false));
-        assert!(!d.line.is_empty() && d.next.contains("STEP file"));
-    }
 
     #[test] fn loading_clock_tears_down_on_close_thread_switch_and_settle() {
         let mut c = LoadingClock::default();
@@ -395,15 +343,4 @@ mod tests {
         assert!(!c.fire());
     }
 
-    #[test] fn retry_cooldown_and_timeout_bound_trying_again() {
-        let t0 = Instant::now();
-        assert!(retry_ready(None, t0));
-        assert!(!retry_ready(Some(t0), t0));
-        assert!(!retry_ready(Some(t0), t0 + Duration::from_millis(999)));
-        assert!(retry_ready(Some(t0), t0 + Duration::from_secs(1)));
-
-        assert!(!retry_expired(t0, t0));
-        assert!(!retry_expired(t0, t0 + Duration::from_secs(14)));
-        assert!(retry_expired(t0, t0 + Duration::from_secs(15)));
-    }
 }

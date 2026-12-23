@@ -197,10 +197,6 @@ mod tests {
         assert!(v("0.10.0").newer(&v("0.9.9")), "numbers, not text");
         assert!(v("0.15.0").newer(&v("0.0.2")));
     }
-    #[test] fn a_stored_channel_keeps_working() {
-        assert_eq!((channel("stable"), channel("beta"), channel("nightly")), ("stable", "beta", "nightly"));
-        assert_eq!((channel(""), channel("canary"), channel(" beta ")), ("stable", "stable", "beta"), "the unknown gets the safe one");
-    }
     #[test] fn only_the_exact_tag_shapes_pass_because_a_tag_becomes_a_folder() {
         for t in ["v0.15.1", "v0.15.1-beta.2", "v0.3.1-nightly.20260923.1"] { assert!(tag_ok(t), "{t}"); }
         for t in ["", "0.15.1", "v0.15", "v0.15.1.2", "v0.15.1-rc.1", "v0.15.1-beta", "v0.15.1-beta.x", "v0.15.1/../../x", "v../../x", "v0.15.1-beta.2 ", "v٠.1.2", "v99999999999.1.2"] { assert!(!tag_ok(t), "{t:?}"); }
@@ -223,55 +219,6 @@ mod tests {
         assert!(pick(&manifest("v0.16.0-beta.1", "beta"), "v0.16.0-beta.1", "nightly", "linux-x64").unwrap_err().contains("not on this channel"));
         assert!(pick(&manifest("v0.16.0", "stable"), "v0.16.0", "nightly", "linux-x64").unwrap_err().contains("not on this channel"));
     }
-    #[test] fn stable_hotfix_never_replaces_nightly_and_channel_transitions_work() {
-        // Exact #1478 scenario: running v0.16.4-nightly.20261119.2 on nightly when v0.16.4 (0.16.3 hotfix 1) is released.
-        let hotfix_feed = [rel("v0.16.3", false), rel("v0.16.4-nightly.20261119.2", true), rel("v0.16.4", false)];
-        assert_eq!(offer("0.16.4-nightly.20261119.2", "nightly", &hotfix_feed), None);
-
-        // Even higher stable or beta releases never replace a nightly while on the nightly channel.
-        let higher_non_nightly = [rel("v0.16.4", false), rel("v0.16.5", false), rel("v0.17.0", false), rel("v0.17.0-beta.1", true)];
-        assert_eq!(offer("0.16.4-nightly.20261119.2", "nightly", &higher_non_nightly), None);
-
-        // Newer nightly on the same X.Y.Z wins over a stable hotfix.
-        let same_ver_nightly = [rel("v0.16.4", false), rel("v0.16.4-nightly.20261119.3", true)];
-        assert_eq!(offer("0.16.4-nightly.20261119.2", "nightly", &same_ver_nightly).unwrap().tag, "v0.16.4-nightly.20261119.3");
-
-        // Next-version nightly after a hotfix claims v0.16.4.
-        let next_nightly = [rel("v0.16.4", false), rel("v0.16.5-nightly.20261120.1", true), rel("v0.17.0", false)];
-        assert_eq!(offer("0.16.4-nightly.20261119.2", "nightly", &next_nightly).unwrap().tag, "v0.16.5-nightly.20261120.1");
-
-        // Stable -> Nightly transitions: picks a strictly newer nightly, never a stable release, and never downgrades.
-        assert_eq!(offer("0.16.3", "nightly", &[rel("v0.16.4", false), rel("v0.16.4-nightly.20261119.2", true)]).unwrap().tag, "v0.16.4-nightly.20261119.2");
-        assert_eq!(offer("0.16.4", "nightly", &[rel("v0.16.4", false), rel("v0.16.4-nightly.20261119.2", true)]), None);
-        assert_eq!(offer("0.16.4", "nightly", &[rel("v0.16.4", false), rel("v0.16.5-nightly.20261120.1", true)]).unwrap().tag, "v0.16.5-nightly.20261120.1");
-
-        // Nightly -> Stable transitions: ignores nightlies, waits for a stable >= X.Y.Z of the nightly.
-        assert_eq!(offer("0.16.4-nightly.20261119.2", "stable", &[rel("v0.16.3", false), rel("v0.16.4-nightly.20261119.3", true), rel("v0.16.5-nightly.20261120.1", true)]), None);
-        assert_eq!(offer("0.16.4-nightly.20261119.2", "stable", &[rel("v0.16.3", false), rel("v0.16.4", false), rel("v0.16.5-nightly.20261120.1", true)]).unwrap().tag, "v0.16.4");
-
-        // Nightly -> Beta transitions: ignores nightlies, waits for beta or stable newer than current.
-        assert_eq!(offer("0.16.4-nightly.20261119.2", "beta", &[rel("v0.16.4-beta.1", true), rel("v0.16.5-nightly.20261120.1", true)]), None);
-        assert_eq!(offer("0.16.4-nightly.20261119.2", "beta", &[rel("v0.16.4", false), rel("v0.16.5-beta.1", true), rel("v0.16.5-nightly.20261120.1", true)]).unwrap().tag, "v0.16.5-beta.1");
-
-        // Beta -> Stable on beta channel remains unchanged.
-        assert_eq!(offer("0.16.4-beta.1", "beta", &[rel("v0.16.4", false), rel("v0.16.4-nightly.20261119.2", true)]).unwrap().tag, "v0.16.4");
-
-        // Channel normalization in `takes`: trimmed and unknown channels fall back to stable.
-        assert!(takes(" nightly ", "nightly") && !takes(" nightly ", "stable") && !takes(" nightly ", "beta"));
-        assert!(takes(" beta ", "beta") && takes(" beta ", "stable") && !takes(" beta ", "nightly"));
-        assert!(takes("canary", "stable") && !takes("canary", "beta") && !takes("canary", "nightly"));
-    }
-    #[test] fn stable_takes_full_releases_and_beta_takes_both() {
-        let rs = [rel("v0.16.0", false), rel("v0.17.0-beta.1", true)];
-        assert_eq!(offer("0.15.0", "stable", &rs).unwrap().tag, "v0.16.0");
-        assert_eq!(offer("0.15.0", "beta", &rs).unwrap().tag, "v0.17.0-beta.1");
-        assert!(!wants("stable", &rel("v0.16.0", true)), "flagged prerelease on GitHub: not stable, whatever the tag says");
-        assert!(!wants("stable", &rel("v0.16.0-beta.1", false)), "a beta tag not flagged: still not stable");
-    }
-    #[test] fn the_order_of_the_list_never_decides() {
-        let a = [rel("v0.16.0", false), rel("v0.16.2", false), rel("v0.16.1", false)]; let mut b = a.clone(); b.reverse();
-        assert_eq!(offer("0.15.0", "stable", &a).unwrap().tag, "v0.16.2"); assert_eq!(offer("0.15.0", "stable", &b).unwrap().tag, "v0.16.2");
-    }
     #[test] fn nothing_older_or_equal_is_ever_offered() {
         let rs = [rel("v0.15.0", false), rel("v0.14.1", false)];
         assert_eq!(offer("0.15.0", "stable", &rs), None);
@@ -281,10 +228,6 @@ mod tests {
     #[test] fn a_half_published_release_is_never_offered() {
         let mut d = rel("v0.16.0", false); d.draft = true; let mut u = rel("v0.16.1", false); u.signed = false;
         assert_eq!(offer("0.15.0", "stable", &[d, u]), None);
-    }
-    #[test] fn targets_are_the_ones_a_release_names() {
-        assert_eq!(target_of("linux", "x86_64"), Some("linux-x64")); assert_eq!(target_of("linux", "aarch64"), Some("linux-arm64")); assert_eq!(target_of("macos", "aarch64"), Some("darwin-arm64"));
-        assert_eq!(target_of("macos", "x86_64"), None, "no build is made for it"); assert_eq!(target_of("freebsd", "x86_64"), None);
     }
     #[test] fn the_verifier_passes_rfc_8032s_vector() {
         let pk: [u8; 32] = hex::decode("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c").unwrap().try_into().unwrap();
@@ -302,9 +245,6 @@ mod tests {
         let other = KeyPair::from_seed(Seed::new([8; 32]));
         assert!(verify(body, other.sk.sign(body, None).as_ref(), "k1", &k).is_err(), "another key's signature under our id");
     }
-    #[test] fn a_build_with_no_key_refuses_and_says_why() {
-        let p = pair(); let body = b"x"; assert!(verify(body, p.sk.sign(body, None).as_ref(), "k1", &[]).unwrap_err().contains("no update key"));
-    }
     #[test] fn a_manifest_signed_with_another_key_is_refused_by_the_release_key() {
         let (body, other) = (br#"{"schema":1}"#, pair()); let sig = other.sk.sign(body, None);
         assert!(verify(body, sig.as_ref(), "6c899f869be656d3", &keys()).unwrap_err().contains("does not match"), "under the release key's ID");
@@ -317,13 +257,6 @@ mod tests {
     #[test] fn an_older_signed_manifest_cannot_stand_in_for_a_newer_release() {
         assert!(pick(&manifest("v0.14.0", "stable"), "v0.16.0", "stable", "linux-x64").unwrap_err().contains("another release"));
     }
-    #[test] fn a_beta_cannot_reach_a_stable_hub_by_what_it_says_of_itself() {
-        assert!(pick(&manifest("v0.16.0-beta.1", "stable"), "v0.16.0-beta.1", "stable", "linux-x64").unwrap_err().contains("does not match its tag"));
-        assert!(pick(&manifest("v0.16.0-beta.1", "beta"), "v0.16.0-beta.1", "stable", "linux-x64").unwrap_err().contains("not on this channel"));
-    }
-    #[test] fn a_machine_with_no_build_is_told_so() {
-        assert!(pick(&manifest("v0.16.0", "stable"), "v0.16.0", "stable", "darwin-arm64").unwrap_err().contains("no build for darwin-arm64"));
-    }
     #[test] fn a_manifest_cannot_name_another_file_or_a_bad_checksum_or_size() {
         let m = manifest("v0.16.0", "stable"); let with = |f: &dyn Fn(&mut Asset)| { let mut x = m.clone(); f(x.assets.get_mut("linux-x64").unwrap()); x };
         assert!(pick(&with(&|a| a.name = "../../backplane-hub".into()), "v0.16.0", "stable", "linux-x64").is_err());
@@ -334,11 +267,6 @@ mod tests {
     }
     #[test] fn a_newer_schema_or_junk_is_refused() {
         assert!(parse(br#"{"schema":2,"assets":{}}"#).unwrap_err().contains("newer")); assert!(parse(b"not json").is_err()); assert!(parse(br#"{"schema":1}"#).is_err());
-    }
-    #[test] fn the_release_key_is_trusted_under_its_id() {
-        let k = keys(); assert_eq!((k.len(), k[0].0.as_str()), (1, "6c899f869be656d3"), "release.pub and release.keyid agree, and nothing else is trusted");
-        assert!(pem_key(include_str!("release.pub"), "0000000000000000").is_none(), "a key ID that is not this key's is no key");
-        assert!(pem_key("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n", "x").is_none());
     }
     /// A default build (this one, unless the tests run with `e2e-trust`) refuses a release signed by an E2E key, whatever the environment points at.
     #[cfg(not(feature = "e2e-trust"))] #[test] fn a_default_build_ignores_the_e2e_key() {

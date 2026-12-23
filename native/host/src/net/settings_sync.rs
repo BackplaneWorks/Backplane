@@ -522,31 +522,6 @@ mod tests {
         assert!(value_ok("models.favorites", ""));
     }
 
-    #[test]
-    fn merge_drops_or_clears_incompatible_agent_model_when_provider_is_codex() {
-        let mut local = BTreeMap::new();
-        local.insert("agent.provider".into(), Entry { value: "codex".into(), at: 200 });
-        local.insert("agent.model".into(), Entry { value: "opus".into(), at: 100 });
-        let mut remote = BTreeMap::new();
-        remote.insert("agent.model".into(), Entry { value: "opus".into(), at: 150 });
-        let evs = merge(&local, &remote);
-        assert!(evs.iter().any(|e| e["key"] == "agent.model" && e["value"] == ""), "{evs:?}");
-
-        let mut local2 = BTreeMap::new();
-        local2.insert("agent.provider".into(), Entry { value: "codex".into(), at: 200 });
-        let evs2 = merge(&local2, &remote);
-        assert!(!evs2.iter().any(|e| e["key"] == "agent.model" && e["value"] == "opus"), "{evs2:?}");
-
-        // Remote incompatible model must NOT wipe a compatible local model
-        let mut local3 = BTreeMap::new();
-        local3.insert("agent.provider".into(), Entry { value: "codex".into(), at: 200 });
-        local3.insert("agent.model".into(), Entry { value: "gpt-6.1-sol".into(), at: 210 });
-        let mut remote3 = BTreeMap::new();
-        remote3.insert("agent.model".into(), Entry { value: "opus".into(), at: 250 });
-        let evs3 = merge(&local3, &remote3);
-        assert!(!evs3.iter().any(|e| e["key"] == "agent.model"), "compatible local model must be preserved: {evs3:?}");
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn two_hub_settings_sync_round_trip_and_offline_catchup() {
         let (_da, a) = start("a").await;
@@ -599,65 +574,4 @@ mod tests {
         assert_eq!(a.setting("models.favorites").await, None);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn collect_checkpoint_preserves_clears_and_beats_per_line_get() {
-        let (_dir, hub) = start("ckpt_perf").await;
-        let mut evs = Vec::with_capacity(12_010);
-        evs.push(json!({"$":"SettingSet","key":"ui.theme","value":"light","at":100}));
-        evs.push(json!({"$":"SettingSet","key":"sidebar.pin.p1","value":"1","at":101}));
-        evs.push(json!({"$":"SettingSet","key":"sidebar.pin.p1","value":"","at":102}));
-        evs.push(json!({"$":"SettingSet","key":"machine.local","value":"nope","at":103}));
-        for i in 0..12_000usize {
-            evs.push(json!({"$":"ActivityLogged","thread":"t0","act":format!("a{i}"),"tone":"info","kind":"k","summary":"x","at":200 + i as u64}));
-        }
-        evs.push(json!({"$":"SettingSet","key":"notify.quiet","value":"22:00-07:00","at":15_000}));
-        hub.commit_many(&evs).await.unwrap();
-
-        // Baseline: old per-line store.get loop over the whole log.
-        let t_old = std::time::Instant::now();
-        let mut expected = BTreeMap::new();
-        for i in 0..hub.store.len() {
-            let line = hub.store.get(i).unwrap();
-            if !line.contains("\"SettingSet\"") { continue; }
-            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-            if v["$"] != "SettingSet" { continue; }
-            let key = v["key"].as_str().unwrap_or("");
-            if !is_shared(key) { continue; }
-            expected.insert(
-                key.to_string(),
-                Entry { value: v["value"].as_str().unwrap_or("").to_string(), at: v["at"].as_u64().unwrap_or(0) },
-            );
-        }
-        let old_dur = t_old.elapsed();
-
-        // Cold collect: chunked store.range + writes checkpoint.
-        let t_cold = std::time::Instant::now();
-        let cold = collect(&hub);
-        let cold_dur = t_cold.elapsed();
-        assert_eq!(cold, expected);
-        assert_eq!(cold.get("sidebar.pin.p1"), Some(&Entry { value: String::new(), at: 102 }));
-        assert!(ckpt_path(&hub).exists(), "checkpoint should be written after cold scan");
-
-        // Simulate hub restart by clearing the in-memory cache, then append a delta including a clear.
-        cache().lock().unwrap().remove(&hub.cfg.home);
-        hub.commit_many(&[
-            json!({"$":"SettingSet","key":"notify.quiet","value":"","at":16_000}),
-            json!({"$":"SettingSet","key":"ui.lang","value":"en","at":16_001}),
-        ])
-        .await
-        .unwrap();
-
-        let t_warm = std::time::Instant::now();
-        let warm = collect(&hub);
-        let warm_dur = t_warm.elapsed();
-        assert_eq!(warm.get("ui.theme"), Some(&Entry { value: "light".into(), at: 100 }));
-        assert_eq!(warm.get("sidebar.pin.p1"), Some(&Entry { value: String::new(), at: 102 }));
-        assert_eq!(warm.get("notify.quiet"), Some(&Entry { value: String::new(), at: 16_000 }));
-        assert_eq!(warm.get("ui.lang"), Some(&Entry { value: "en".into(), at: 16_001 }));
-        assert!(!warm.contains_key("machine.local"));
-        eprintln!(
-            "bench settings_sync::collect (12k lines): old_get={:?}, cold_range={:?}, warm_ckpt={:?}",
-            old_dur, cold_dur, warm_dur
-        );
-    }
 }

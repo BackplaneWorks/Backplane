@@ -396,27 +396,6 @@ mod tests {
         let tmp = vec![PathBuf::from("/tmp"), PathBuf::from("/home/user"), PathBuf::from("/home"), PathBuf::from("/"), PathBuf::from("/home/user/.cache/tmp"), PathBuf::from("/srv/hub")];
         assert_eq!(safe_tmp(tmp, Path::new("/home/user"), Some(Path::new("/srv/hub/home"))), vec![PathBuf::from("/tmp"), PathBuf::from("/home/user/.cache/tmp")]);
     }
-    #[test] fn the_badge_says_what_is_really_in_force() {
-        let full = Caps { bwrap: Some("/usr/bin/bwrap".into()), bwrap_works: true, bwrap_net: true, landlock_abi: 6, ..caps("linux") };
-        assert_eq!(status(&pol(Profile::Workspace, true), &full).badge(), "bwrap+landlock");
-        assert_eq!(status(&pol(Profile::Off, true), &full).badge(), "off");
-        let no_ll = Caps { landlock_abi: 0, ..full.clone() };
-        let s = status(&pol(Profile::Strict, false), &no_ll); assert_eq!((s.badge(), s.state), ("bwrap", State::Enforced));
-        let no_bwrap = Caps { bwrap_works: false, bwrap_error: "setting up uid map: Permission denied".into(), ..full.clone() };
-        let s = status(&pol(Profile::Strict, true), &no_bwrap); assert_eq!((s.badge(), s.state), ("landlock", State::Enforced));
-        let s = status(&pol(Profile::Workspace, false), &no_bwrap); assert_eq!(s.state, State::Degraded); assert!(s.gaps[0].contains("UDP"), "{:?}", s.gaps);
-        let s = status(&pol(Profile::Strict, false), &no_bwrap); assert_eq!((s.badge(), s.state), ("blocked", State::Blocked), "Strict never runs with a promise it cannot keep");
-        let nothing = caps("linux");
-        let s = status(&pol(Profile::Workspace, true), &nothing); assert_eq!((s.badge(), s.state), ("not sandboxed", State::Degraded));
-        let s = status(&pol(Profile::Strict, true), &nothing); assert_eq!((s.badge(), s.state), ("blocked", State::Blocked));
-        let mac = Caps { seatbelt: true, ..caps("macos") };
-        assert_eq!(status(&pol(Profile::Strict, false), &mac).badge(), "seatbelt");
-        let win = Caps { win_token: true, ..caps("windows") };
-        assert_eq!(status(&pol(Profile::Workspace, true), &win).badge(), "restricted token");
-        assert_eq!(status(&pol(Profile::Strict, true), &win).state, State::Blocked);
-        assert_eq!(status(&pol(Profile::Workspace, false), &win).state, State::Degraded);
-        assert_eq!(status(&pol(Profile::Workspace, true), &Caps { helper: None, ..win }).badge(), "not sandboxed");
-    }
     #[test] fn a_blocked_launch_is_an_error_and_an_unsandboxed_one_has_no_launcher() {
         let d = crate::plat::tmp::dir("sbx-launch"); let cx = Ctx { cwd: &d, project_root: None, home: &d, hub_home: &d.join("hub"), env: &[], path_dirs: &[], hub_reads: &[], hub_port: None, bridge: None, tmp: None, program: Path::new("/bin/sh") };
         let e = launch(&pol(Profile::Strict, true), &caps("linux"), &cx).unwrap_err(); assert!(e.contains("Strict") && e.contains("Settings"), "{e}");

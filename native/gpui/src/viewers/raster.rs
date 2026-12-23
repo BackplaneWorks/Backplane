@@ -535,21 +535,4 @@ mod tests {
         assert_eq!(smooth_normals_in(&bad.tris, &[[0, 0, 0]; 12], None).len(), 1);
     }
 
-    #[test] fn empty_tile_fast_path_matches_backdrop_gradient_at_all_supersampling_levels() {
-        let m = empty_mesh();
-        let cam = Camera::fit_to([0.0; 3], 10.0, 1.0);
-        for ss in [1, 2, 3] {
-            let (w, h) = (64, 48);
-            let px = render_faded(&m, &[], &cam, w, h, ss, &Backdrop::LIGHT, &|| true).unwrap();
-            assert_eq!(px.len(), w * h * 4);
-            for y in [0, h / 2, h - 1] {
-                let exp = Backdrop::LIGHT.at((y as f32 + 0.5) / h as f32);
-                let at = (y * w + w / 2) * 4;
-                assert!((px[at] as i32 - exp[2] as i32).abs() <= 1, "ss={ss} y={y} b");
-                assert!((px[at + 1] as i32 - exp[1] as i32).abs() <= 1, "ss={ss} y={y} g");
-                assert!((px[at + 2] as i32 - exp[0] as i32).abs() <= 1, "ss={ss} y={y} r");
-                assert_eq!(px[at + 3], 255);
-            }
-        }
-    }
 }

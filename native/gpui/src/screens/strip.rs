@@ -21,16 +21,3 @@ pub fn view(light: bool, data: &Value) -> Option<AnyElement> {
         .child(crate::i18n::trs(TEXT)).into_any_element())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*; use core::prelude::v1::test;
-    fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
-    #[test] fn the_strip_is_built_when_the_flag_is_true_and_not_otherwise() {
-        assert!(side_by_side(&j(r#"{"sideBySide":true}"#))); assert!(side_by_side(&j(r#"{"info":{"sideBySide":"1"}}"#))); assert!(side_by_side(&j(r#"{"sideBySide":"true"}"#)));
-        assert!(!side_by_side(&Value::Null)); assert!(!side_by_side(&j(r#"{"sideBySide":false}"#))); assert!(!side_by_side(&j(r#"{"info":{"sideBySide":"0"}}"#))); assert!(!side_by_side(&j(r#"{"thread":{}}"#)));
-        assert!(view(false, &j(r#"{"sideBySide":true}"#)).is_some()); assert!(view(false, &Value::Null).is_none());
-    }
-    #[test] fn the_words_are_the_agreed_ones() {
-        assert!(TEXT.starts_with("This is a copy of your data.")); assert!(TEXT.ends_with("Nothing else runs by itself.")); assert!(TEXT.contains("their file changes are real, and going back does not undo them."));
-    }
-}

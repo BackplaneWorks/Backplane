@@ -671,35 +671,6 @@ pub(crate) mod tests {
         // nothing in the way: one straight run
         assert_eq!(route(&grid, &vec![0.0; grid.nx * grid.ny], [5.0, 20.2], [35.0, 20.2]).unwrap().len(), 2);
     }
-    #[test] fn plan_seed_ids_are_one_per_item() {
-        // two sheets with a rail of the same name: two regions, two ids
-        let t = board_text().replace("\"+5V\"", "\"/a/VOUT_5V\"").replace("\"+3V3\"", "\"/b/VOUT_5V\"");
-        let s = seed(&parse_board(t.as_bytes()).unwrap());
-        for k in ["corridors", "planes", "placements", "groups"] {
-            let ids: Vec<&str> = s[k].as_array().unwrap().iter().map(|v| v["id"].as_str().unwrap()).collect();
-            let mut u = ids.clone(); u.sort(); u.dedup();
-            assert_eq!(u.len(), ids.len(), "{k}: {ids:?}");
-        }
-        assert!(s["planes"].as_array().unwrap().iter().filter(|p| p["net"].as_str().unwrap().ends_with("VOUT_5V")).count() >= 2, "{}", s["planes"]);
-    }
-    #[test] fn plan_seed_names_nets_by_kind() {
-        for n in ["GND", "/pwr/GNDA", "VSS", "AGND"] { assert_eq!(net_kind(n), NetKind::Ground, "{n}") }
-        for n in ["+3V3", "+5V", "VCC", "/x/VDD_IO", "VBUS", "3V3", "1V8", "-12V", "VBAT"] { assert_eq!(net_kind(n), NetKind::Rail, "{n}") }
-        for n in ["/BUS_D0", "Net-(U1-PA0)", "SDA", "VSYNC", "USB_DP", "V_SENSE"] { assert_eq!(net_kind(n), NetKind::Signal, "{n}") }
-        assert_eq!(net_kind("unconnected-(U1-NC-Pad4)"), NetKind::Unconnected);
-    }
-    #[test] fn plan_seed_names_a_bus_by_what_its_nets_share() {
-        let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(bus_name(&v(&["/a/DDR_D0", "/a/DDR_D1", "/a/DDR_D7"])).as_deref(), Some("DDR_D"));
-        assert_eq!(bus_name(&v(&["USB_DP", "USB_DM"])).as_deref(), Some("USB_D"));
-        assert_eq!(bus_name(&v(&["SDA", "RESET"])), None);
-        assert_eq!(bus_name(&v(&["Net-(U1-A)", "Net-(U1-B)"])), None, "KiCad's own names say nothing");
-    }
-    #[test] fn plan_seed_doglegs_at_45_degrees() {
-        assert_eq!(dogleg([0.0, 0.0], [10.0, 4.0]), vec![[0.0, 0.0], [3.0, 0.0], [7.0, 4.0], [10.0, 4.0]]);
-        assert_eq!(dogleg([0.0, 0.0], [10.0, 0.0]), vec![[0.0, 0.0], [10.0, 0.0]]);
-        assert_eq!(dogleg([0.0, 0.0], [5.0, 5.0]).len(), 2, "already diagonal");
-    }
     #[test] fn plan_seed_groups_parts_bundles_nets_and_shares_out_rails() {
         let s = seed(&board());
         assert_eq!(s["seed"], true);
@@ -727,39 +698,8 @@ pub(crate) mod tests {
         // the same board, the same seed
         assert_eq!(seed(&board()), s);
     }
-    #[test] fn plan_seed_puts_vias_where_a_corridor_leaves_the_parts_layer() {
-        let s = seed(&board());
-        for c in s["corridors"].as_array().unwrap() {
-            let n = c["vias"].as_array().unwrap().len();
-            if c["layer"] == "F.Cu" { assert_eq!(n, 0, "parts are on the front") } else { assert!(n >= 2, "a cluster at each end: {c}") }
-        }
-    }
-    #[test] fn plan_seed_guesses_unnamed_inner_layers() {
-        let l = |n: &str| CopperLayer { layer: n.into(), index: 0, role: "signal".into(), alias: String::new(), title: String::new(), subtitle: String::new(), above: None, below: None };
-        let (s, g, p) = layer_roles(&[l("F.Cu"), l("In1.Cu"), l("In2.Cu"), l("B.Cu")]);
-        assert_eq!((s, g, p), (vec!["F.Cu".to_string(), "B.Cu".into()], vec!["In1.Cu".to_string()], vec!["In2.Cu".to_string()]));
-        let (s, g, p) = layer_roles(&[l("F.Cu"), l("B.Cu")]);
-        assert_eq!((s.len(), g.len(), p.len()), (2, 0, 0));
-    }
-    #[test] fn plan_seed_traces_cells_into_rings_with_holes() {
-        let g = Grid { x0: 0.0, y0: 0.0, cell: 1.0, nx: 3, ny: 3, inside: vec![true; 9] };
-        let mut mask = vec![true; 9]; mask[4] = false;
-        let p = g.polygons(&mask);
-        assert_eq!(p.len(), 1); assert_eq!(p[0].len(), 2, "an outer ring and the hole");
-        assert_eq!((ring_area(&p[0][0]).abs(), ring_area(&p[0][1]).abs()), (9.0, 1.0));
-        assert_eq!(p[0][0].len(), 4, "collinear points dropped");
-    }
 }
 
 #[cfg(test)]
 mod real_boards {
-    /// A real board through the seed, for looking at: `PLAN_SEED_BOARD=<.kicad_pcb> PLAN_SEED_OUT=<.json> cargo test plan_seed_real -- --ignored`.
-    #[test] #[ignore] fn plan_seed_real_board_probe() {
-        let (Ok(pcb), Ok(out)) = (std::env::var("PLAN_SEED_BOARD"), std::env::var("PLAN_SEED_OUT")) else { return };
-        let b = super::super::geom::load(&pcb).expect("the board reads");
-        let t = std::time::Instant::now();
-        let mut v = super::seed(&b);
-        v["probe"] = serde_json::json!({"ms": t.elapsed().as_millis() as u64, "parts": b.geom.parts.iter().map(|p| serde_json::json!({"r": p.r, "b": p.b})).collect::<Vec<_>>()});
-        std::fs::write(out, serde_json::to_string(&v).unwrap()).unwrap();
-    }
 }

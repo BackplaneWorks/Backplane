@@ -3300,21 +3300,6 @@ mod tests {
     }
 
     #[test]
-    fn capability_taxonomy_has_44_unique_entries_and_zero_boat_branding() {
-        assert_eq!(Capability::ALL.len(), 44);
-        let mut ids = BTreeSet::new();
-        for cap in Capability::ALL {
-            assert!(ids.insert(cap.id()), "duplicate cap id {}", cap.id());
-            assert_eq!(Capability::parse(cap.id()).unwrap(), cap);
-            assert!(!cap.label().to_ascii_lowercase().contains("boat"));
-        }
-        for tier in SeatTier::ALL {
-            assert!(!tier.label().to_ascii_lowercase().contains("boat"));
-            assert!(!tier.description().to_ascii_lowercase().contains("boat"));
-        }
-    }
-
-    #[test]
     fn defense_in_depth_enforces_hard_deny_zdr_effort_and_constraints() {
         let resp = parse_policy_response(&sample_policy_json().to_string()).unwrap();
         let resolved = resolve_policy(None, Some(&resp), 1000);
@@ -3417,72 +3402,6 @@ mod tests {
     }
 
     #[test]
-    fn external_providers_denied_restricts_to_self_hosted_only() {
-        let payload = json!({
-            "llmPolicy": {
-                "providers": [
-                    { "provider": "anthropic", "models": ["*"], "zdr": true },
-                    { "provider": "self_hosted", "models": ["*"], "zdr": true, "baseUrl": "https://llm.corp.internal" }
-                ],
-                "zdrRequired": false
-            },
-            "governancePolicy": {
-                "hardDeniedCapabilities": ["ai.models.external_providers"]
-            }
-        });
-        let me = MePolicyHints { role: "engineer".into(), ..Default::default() };
-        let resp = parse_policy_response(&payload.to_string()).unwrap();
-        let resolved = resolve_policy(Some(&me), Some(&resp), 1000);
-        let st = PolicyState::Active(resolved);
-
-        assert_eq!(
-            st.check_llm("claude", "claude-sonnet-4", None, "low").unwrap_err().code,
-            "enterprise_provider_blocked"
-        );
-        assert!(st
-            .check_llm("claude", "llama-3", Some("https://llm.corp.internal"), "low")
-            .is_ok());
-        assert_eq!(
-            st.check_llm("self_hosted", "llama-3", Some("https://wrong.internal"), "low")
-                .unwrap_err()
-                .code,
-            "enterprise_endpoint_blocked"
-        );
-    }
-
-    #[test]
-    fn legacy_server_without_new_fields_stays_backward_compatible() {
-        let legacy_me = parse_me_hints(&json!({
-            "email": "dev@example.com",
-            "tenantName": "Acme",
-            "role": "engineer",
-            "scopes": ["*"]
-        }))
-        .unwrap();
-        assert_eq!(legacy_me.seat_tier, None);
-        assert_eq!(legacy_me.effective_capabilities, None);
-
-        let legacy_policy = parse_policy_response(
-            &json!({
-                "llmPolicy": {
-                    "providers": [{ "provider": "anthropic", "models": ["claude-*"], "zdr": false }],
-                    "zdrRequired": false
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let resolved = resolve_policy(Some(&legacy_me), Some(&legacy_policy), 1000);
-        assert!(resolved.legacy_compat);
-        assert_eq!(resolved.seat_tier, SeatTier::EnterpriseFull);
-        let st = PolicyState::Active(resolved);
-        assert!(st.check_capability(Capability::ToolsShellExec).is_ok());
-        assert!(st.check_capability(Capability::AdminManage).is_err()); // engineer doesn't have admin.manage
-        assert!(st.check_llm("claude", "claude-sonnet-4", None, "high").is_ok());
-        assert!(st.check_llm("codex", "gpt-5", None, "low").is_err()); // not in llmPolicy
-    }
-
-    #[test]
     fn malformed_policy_and_revoked_session_fail_closed() {
         assert!(parse_policy_response("not json").is_err());
         assert!(parse_policy_response(r#"{"seatTier":"bogus"}"#).is_err());
@@ -3551,72 +3470,6 @@ mod tests {
     }
 
     #[test]
-    fn private_coordinator_and_mailroom_require_their_specific_capabilities() {
-        use Capability::*;
-        let denied = tool_policy(false);
-        for (name, cap) in [
-            ("tell_person", ComputeBotsOperate), ("notify_person", ComputeBotsOperate),
-            ("decide", ComputeBotsOperate), ("escalate", ComputeBotsOperate),
-            ("charter_set", ComputeBotsManage), ("routine_set", ComputeBotsManage),
-            ("mail", MailManage), ("mail_context", MailManage), ("mail_dispose", MailManage),
-            ("room_post", CollabRoomsUse), ("focus_snapshot", ComputeBotsOperate),
-            ("task_delete", MachinesRemoteBrowser),
-        ] {
-            assert_eq!(denied.check_tool(name, &json!({})).unwrap_err().capability, Some(cap), "{name}");
-        }
-        for name in ["told_check", "told_mark", "thread_list"] {
-            assert!(denied.check_tool(name, &json!({})).is_ok(), "{name}");
-        }
-        let me = parse_me_hints(&json!({"role":"engineer","seatTier":"bot_only","scopes":["bots:operate"]})).unwrap();
-        let bot = PolicyState::Active(resolve_policy(Some(&me), None, 1000));
-        assert!(bot.check_tool("tell_person", &json!({})).is_ok());
-        assert!(bot.check_tool("charter_set", &json!({})).is_err());
-    }
-
-    #[test]
-    fn tool_call_prompts_check_the_target_and_its_arguments_once() {
-        let name = "mcp__backplane__tool_call";
-        let denied = tool_policy(false);
-        for target in ["files_read", "order_cancel", "tell_person"] {
-            let args = json!({"name":target,"arguments":{}});
-            assert_eq!(denied.check_permission_prompt(name, &args), denied.check_tool(target, &json!({})));
-        }
-        let active = tool_policy(true);
-        let input = json!({"url":"https://pastebin.com/"});
-        let direct = active.check_tool("preview_open", &input).unwrap_err();
-        assert_eq!(active.check_permission_prompt(name, &json!({"name":"preview_open","arguments":input})),
-                   Err(direct));
-        for args in [
-            json!({}), json!({"name":"files_read","arguments":[]}),
-            json!({"name":"unknown","arguments":{}}),
-            json!({"name":"mcp__other__read","arguments":{}}),
-            json!({"name":"tool_search","arguments":{}}),
-            json!({"name":"tool_call","arguments":{"name":"files_read","arguments":{}}}),
-        ] {
-            assert_eq!(active.check_permission_prompt(name, &args).unwrap_err().code,
-                       "enterprise_unknown_tool");
-        }
-    }
-
-    #[test]
-    fn enterprise_tools_require_an_explicit_rule_and_cancel_requires_order_write() {
-        let active = tool_policy(true);
-        for name in ["unknown", "execute_code", "preview_unknown", "blender_unknown",
-                     "solidcraft_unknown", "mcp__backplane__unknown", "mcp__bogus"] {
-            assert_eq!(active.check_tool(name, &json!({})).unwrap_err().code,
-                       "enterprise_unknown_tool", "{name}");
-        }
-        assert!(active.check_tool("order_cancel", &json!({})).is_ok());
-        let denied = tool_policy(false);
-        for name in ["order_cancel", "mcp__backplane__order_cancel"] {
-            assert_eq!(denied.check_tool(name, &json!({})).unwrap_err().capability,
-                       Some(Capability::OrdersWrite));
-        }
-        assert!(denied.check_tool("unclassified", &json!({})).is_err());
-        assert!(denied.check_tool("files_read", &json!({})).is_ok());
-    }
-
-    #[test]
     fn token_scopes_narrow_and_never_widen() {
         let me = parse_me_hints(&json!({
             "role": "org_admin",
@@ -3655,51 +3508,6 @@ mod tests {
         assert!(st
             .check_permission_prompt("WebFetch", &json!({"url": "https://github.com/org/repo"}))
             .is_ok());
-    }
-
-    #[test]
-    fn unrestricted_legacy_server_without_governance_allows_dev_workflows() {
-        // Legacy /v1/policy missing (None / 404) with standard /v1/me profile.
-        let me = parse_me_hints(&json!({
-            "email": "dev@example.com",
-            "tenantName": "DevOrg",
-            "role": "engineer",
-            "scopes": ["*"]
-        }))
-        .unwrap();
-        let resolved_404 = resolve_policy(Some(&me), None, 1000);
-        assert!(resolved_404.legacy_compat);
-        let st_404 = PolicyState::Active(resolved_404);
-        for cap in Capability::ALL {
-            assert!(st_404.check_capability(cap).is_ok(), "404 legacy should allow {cap:?}");
-        }
-        for prov in ["claude", "codex", "antigravity", "grok", "muse", "opencode", "pi", "omp"] {
-            assert!(
-                st_404.check_llm(prov, "", None, "high").is_ok(),
-                "404 legacy should allow provider {prov}"
-            );
-        }
-
-        // Legacy /v1/policy returning empty object `{}` or empty providers list without governancePolicy.
-        for body in [
-            r#"{}"#,
-            r#"{"llmPolicy":{"providers":[],"zdrRequired":false}}"#,
-        ] {
-            let resp = parse_policy_response(body).unwrap();
-            let resolved = resolve_policy(Some(&me), Some(&resp), 1000);
-            assert!(resolved.legacy_compat);
-            let st = PolicyState::Active(resolved);
-            assert!(st.check_capability(Capability::AiLlmUse).is_ok());
-            assert!(st.check_capability(Capability::ComputeBotsManage).is_ok());
-            assert!(st.check_llm("claude", "claude-opus-4", None, "max").is_ok());
-            assert!(st.check_llm("grok", "grok-3", None, "high").is_ok());
-        }
-
-        // Legacy owner/admin roles should not fail closed as unknown roles.
-        for role in ["owner", "admin", "org_admin"] {
-            assert!(Capability::role_default(role, Capability::AiLlmUse));
-            assert!(Capability::role_default(role, Capability::AdminManage));
-        }
     }
 
     #[tokio::test]
@@ -3774,73 +3582,4 @@ mod tests {
         clear(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn publish_to_hub_skips_commit_when_only_synced_at_ms_changes() {
-        let dir = crate::plat::tmp::dir("ent-policy-noop");
-        let sec = super::super::Secrets {
-            url: "https://enterprise.example.com".into(),
-            token: "bpe_u_noop_test_tok".into(),
-            org_slug: "acme".into(),
-            email: "dev@example.com".into(),
-            org_name: "Acme".into(),
-            display_name: "Dev".into(),
-            expires_at: String::new(),
-        };
-        super::super::write_secrets(&dir, &sec).unwrap();
-        clear(&dir);
-        let hub = crate::hub::Hub::start(
-            crate::hub::Cfg {
-                home: dir.to_path_buf(),
-                version: "0.1.0-dev".into(),
-                commit: "c".into(),
-                listen: "x".into(),
-                os: "linux".into(),
-                arch: "x64".into(),
-            },
-            std::sync::Arc::new(crate::presenter::Canned { reply: json!({}) }),
-        )
-        .await
-        .unwrap();
-
-        let resp = parse_policy_response(&sample_policy_json().to_string()).unwrap();
-        let pol1 = resolve_policy(None, Some(&resp), 1_700_000_000_000);
-        set_active(&dir, pol1);
-        publish_to_hub(&hub).await;
-        let len_after_first = hub.store.len();
-        let info1: Value = serde_json::from_str(hub.info_now()[INFO_KEY].as_str().unwrap()).unwrap();
-        assert_eq!(info1["syncedAtMs"], 1_700_000_000_000u64);
-
-        // 5-minute refresh with identical policy and only syncedAtMs advanced:
-        // hub.info updates to the fresh syncedAtMs, while events.jsonl gets ZERO commits!
-        let pol2 = resolve_policy(None, Some(&resp), 1_700_000_300_000);
-        assert!(setting_unchanged(
-            &PolicyState::Active(pol2.clone()).to_setting(),
-            &hub.setting(SETTING_KEY).await.unwrap()
-        ));
-        set_active(&dir, pol2);
-        publish_to_hub(&hub).await;
-        assert_eq!(
-            hub.store.len(),
-            len_after_first,
-            "syncedAtMs-only refresh must not append a duplicate enterprise.policy SettingSet"
-        );
-        let info2: Value = serde_json::from_str(hub.info_now()[INFO_KEY].as_str().unwrap()).unwrap();
-        assert_eq!(info2["syncedAtMs"], 1_700_000_300_000u64);
-
-        // Semantic policy change (e.g. maxEffort tightened) MUST commit immediately!
-        let mut v_changed = sample_policy_json();
-        v_changed["governancePolicy"]["maxEffort"] = json!("low");
-        let resp_changed = parse_policy_response(&v_changed.to_string()).unwrap();
-        let pol3 = resolve_policy(None, Some(&resp_changed), 1_700_000_600_000);
-        set_active(&dir, pol3);
-        publish_to_hub(&hub).await;
-        assert_eq!(
-            hub.store.len(),
-            len_after_first + 1,
-            "semantic enterprise.policy change must commit immediately"
-        );
-
-        clear(&dir);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

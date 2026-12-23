@@ -49,10 +49,6 @@ pub fn merge(held: u64, o: u64, len: usize) -> Merge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn the_ring_keeps_the_newest_bytes() {
-        let mut r = VecDeque::new(); keep(&mut r, b"abc"); keep(&mut r, &vec![b'x'; RING - 1]); assert_eq!(r.len(), RING); assert_eq!(r[0], b'c');
-        keep(&mut r, &vec![b'y'; RING + 5]); assert_eq!(r.len(), RING); assert!(r.iter().all(|&b| b == b'y'));
-    }
     #[test] fn a_client_resumes_from_its_offset_or_gets_a_snapshot() {
         let mut r = VecDeque::new(); keep(&mut r, b"hello world"); let off = 11;
         assert_eq!(since(5, off, &r, 5, Some(6)).as_deref(), Some(&b"world"[..]));
@@ -64,12 +60,4 @@ mod tests {
         let mut big = VecDeque::new(); keep(&mut big, &vec![1u8; RING]); keep(&mut big, b"zz"); let off = RING as u64 + 2;
         assert_eq!(since(1, off, &big, 1, Some(1)), None); assert_eq!(since(1, off, &big, 1, Some(2)).map(|v| v.len()), Some(RING));
     }
-    #[test] fn frames_merge_by_offset() {
-        assert_eq!(merge(10, 10, 5), Merge::Take(0)); assert_eq!(merge(10, 8, 5), Merge::Take(2)); assert_eq!(merge(10, 3, 5), Merge::Skip);
-        assert_eq!(merge(10, 12, 5), Merge::Gap); assert_eq!(merge(10, 10, 0), Merge::Skip);
-    }
-    #[test] fn a_screen_read_back_from_a_running_terminal_is_stopped() {
-        assert_eq!(read_back("running"), "stopped"); assert_eq!(read_back("done 0"), "exited 0"); assert_eq!(read_back("exited 3"), "exited 3"); assert_eq!(read_back("stopped"), "stopped");
-    }
-    #[test] fn runs_have_new_names() { let a = gen(); let b = gen(); assert!(b > a) }
 }

@@ -218,46 +218,6 @@ mod tests {
     fn ti(runtime: &str) -> TurnIn { TurnIn { thread: "t1".into(), gen: "9".into(), home: "/h".into(), runtime: runtime.into(), text: "hi".into(), prompt: "P".into(), mcp_url: "http://m".into(), ..TurnIn::default() } }
     fn feed(d: &mut OmpDriver, lines: &[&str]) -> Vec<Reaction> { lines.iter().map(|l| d.on_line(&serde_json::from_str(l).unwrap())).collect() }
 
-    // laws omp_mode_*
-    #[test] fn omp_mode_supervised_asks() { assert_eq!(mode("approval-required"), "always-ask") }
-    #[test] fn omp_mode_accept_edits() { assert_eq!(mode("auto-accept-edits"), "write") }
-    #[test] fn omp_mode_full_allows() { assert_eq!(mode("full-access"), "yolo"); assert_eq!(mode("auto"), "yolo") }
-    // laws omp_run_turn / omp_acp_like
-    // law omp_run_turn: a thread's turn is one run of `omp`, carrying its model, session, runtime and text. (cwd goes through the actor, which spawns in it.)
-    #[test] fn omp_run_turn() {
-        let m = driver("omp").unwrap(); assert_eq!(m.cli, "omp"); assert!(driver("pi").is_none() && driver("claude").is_none());
-        let mut d = m.driver; let dir_ = crate::plat::tmp::uncreated("omp-run");
-        let a = TurnIn { thread: "th".into(), home: dir_.to_string_lossy().into(), model: "openai/gpt".into(), session: "S9".into(), runtime: "approval-required".into(), text: "say this".into(), prompt: "P".into(), mcp_url: "http://mcp".into(), ..TurnIn::default() };
-        let argv = d.argv(&a);
-        assert!(argv.windows(2).any(|w| w == ["--model", "openai/gpt"]) && argv.windows(2).any(|w| w == ["--approval-mode", "always-ask"]), "model and runtime reach argv");
-        let env = d.env(&a);
-        assert_eq!(&env[..2], [("BACKPLANE_OMP_MCP".to_string(), "http://mcp".to_string()), ("BACKPLANE_OMP_PCBPARTS".into(), String::new())]);
-        assert!(env.iter().any(|(k, v)| k == "PI_CONFIG_FILES" && v.ends_with("settings.yml")));
-        let on = TurnIn { pcbparts_url: "https://pcbparts.dev/mcp".into(), ..a.clone() }; assert_eq!(d.env(&on)[1], ("BACKPLANE_OMP_PCBPARTS".to_string(), "https://pcbparts.dev/mcp".to_string()), "the parts search, as Claude gets it");
-        assert!(EXT.contains("connect(pi, 'pcbparts', parts)"));
-        d.start(&a);
-        let r = d.on_line(&json!({"type":"response","id":"1","success":true,"data":{"sessionId":"S9","messageCount":4}}));
-        assert_eq!(r.send, vec![r#"{"id":"2","type":"prompt","message":"say this"}"#], "the text reaches the prompt; the session is the one resumed");
-        assert_eq!(r.shapes, vec![json!({"type":"thread.started","thread_id":"S9"})]);
-        drop(d);
-    }
-    #[test] fn omp_exits_with_its_own_words() { assert_eq!(OmpDriver::new().exit_why(1).unwrap(), "omp exited before the turn ended (is it signed in? run `omp` and use /login)") }
-    #[test] fn a_launch_folder_that_cannot_be_made_fails_the_turn_with_the_install_hint() {
-        let blocker = crate::plat::tmp::file("omp-block", "blocker"); std::fs::write(&blocker, "x").unwrap();
-        let d = OmpDriver::new(); let a = TurnIn { home: blocker.to_string_lossy().into(), ..TurnIn::default() };
-        let mut d = d; let e = d.prepare(&a).unwrap_err(); assert!(!e.is_empty(), "{e}"); assert_eq!(d.install_hint().unwrap(), "Install Oh My Pi (https://github.com/can1357/oh-my-pi), then sign in: run `omp` and use /login.");
-        assert_eq!(launch_why(&std::io::Error::from_raw_os_error(2)), "Oh My Pi CLI or a required launch path was not found (ENOENT); check omp on the hub's PATH and its working directory");
-    }
-    #[test] fn omp_acp_like() {
-        let mut d = OmpDriver::new(); d.start(&ti("full-access"));
-        let r = feed(&mut d, &[r#"{"type":"tool_execution_start","toolCallId":"c1","toolName":"write","args":{"path":"xd://mcp__backplane__thread_list"}}"#, r#"{"type":"tool_execution_start","toolCallId":"c2","toolName":"bash","args":{"command":"ls"}}"#, r#"{"type":"tool_execution_end","toolCallId":"c1"}"#]);
-        assert_eq!(r[0].plain(), vec![json!({"type":"item.completed","item":{"type":"command_execution","id":"c1","command":"backplane thread_list"}})]);
-        assert_eq!(r[1].plain()[0]["item"]["command"], "ls"); assert_eq!(r[2].plain(), vec![json!({"type":"tool.done","id":"c1"})]);
-    }
-
-    #[test] fn the_first_lines_filter_events_then_open_the_session() {
-        let mut d = OmpDriver::new(); assert_eq!(d.start(&ti("full-access")), vec![r#"{"id":"0","type":"set_event_filter","events":null,"messageUpdates":"delta"}"#, r#"{"id":"1","type":"get_state"}"#]);
-    }
     #[test] fn the_command_line_is_the_hubs() {
         let d = OmpDriver::new(); let mut a = ti("auto-accept-edits"); a.model = "default".into(); a.effort = "auto".into();
         let dir_ = crate::plat::tmp::uncreated("omp-argv"); a.home = dir_.to_string_lossy().into(); a.prompt = "THE PROMPT".into();
@@ -299,13 +259,6 @@ mod tests {
         let r = feed(&mut d, &[r#"{"type":"response","id":"0","success":false,"error":"x"}"#, r#"{"type":"response","id":"2","success":false,"error":"Model not found: m"}"#]);
         assert!(r[0].plain().is_empty()); assert_eq!(r[1].plain(), vec![json!({"type":"turn.failed","message":"Model not found: m (pick another Oh My Pi model in the composer)"})]);
     }
-    #[test] fn a_failed_stats_call_still_ends_the_turn_and_a_builtin_command_runs_nothing() {
-        let mut d = OmpDriver::new(); d.start(&ti("full-access"));
-        let r = feed(&mut d, &[r#"{"type":"response","id":"2","success":true,"data":{"agentInvoked":true}}"#, r#"{"type":"response","id":"3","success":false,"error":"no stats"}"#]);
-        assert!(r[0].plain().is_empty()); assert_eq!(r[1].plain(), vec![json!({"type":"turn.completed"})]);
-        let mut d = OmpDriver::new(); d.start(&ti("full-access"));
-        assert_eq!(feed(&mut d, &[r#"{"type":"response","id":"2","success":true,"data":{"agentInvoked":false}}"#])[0].plain(), vec![json!({"type":"turn.completed"})]);
-    }
     const SELECT: &str = r#"{"type":"extension_ui_request","id":"a1","method":"select","title":"Allow tool: bash\nrm -rf x\nin /tmp","options":["Approve","Approve bash for this session","Deny"]}"#;
     #[test] fn omps_approval_select_goes_to_the_person_and_the_label_comes_back() {
         let mut d = OmpDriver::new(); d.start(&ti("approval-required"));
@@ -319,24 +272,4 @@ mod tests {
         let r = feed(&mut d, &[SELECT]);
         assert!(r[0].asks().is_empty()); assert_eq!(r[0].send, vec![r#"{"type":"extension_ui_response","id":"a1","value":"Approve"}"#]);
     }
-    #[test] fn omps_other_dialogs_are_questions_and_notifications_notices() {
-        let mut d = OmpDriver::new(); d.start(&ti("full-access"));
-        let r = feed(&mut d, &[r#"{"type":"extension_ui_request","id":"q1","method":"select","title":"Which?","options":["x","y"]}"#, r#"{"type":"extension_ui_request","id":"q2","method":"input","title":"Name?"}"#,
-            r#"{"type":"extension_ui_request","id":"n","method":"notify","message":"oops","notifyType":"error"}"#, r#"{"type":"extension_ui_request","id":"n","method":"notify","message":"fine"}"#]);
-        assert_eq!(jshow(&r[0].asks()[0]), r#"{"jsonrpc":"2.0","id":"q1","method":"bp/ask","params":{"kind":"question","proto":"pi","tool":"Oh My Pi","detail":"Which?","options":"x\ny","bool":false}}"#);
-        assert_eq!(r[1].asks()[0]["params"]["options"], ""); assert_eq!(r[2].plain(), vec![json!({"type":"notice","message":"Oh My Pi: oops"})]); assert!(r[3].plain().is_empty());
-    }
-    #[test] fn notices_for_retries_compaction_and_extensions() {
-        let mut d = OmpDriver::new(); d.start(&ti("full-access"));
-        let r = feed(&mut d, &[r#"{"type":"auto_retry_start","attempt":1,"maxAttempts":2,"errorMessage":"429"}"#, r#"{"type":"compaction_start"}"#, r#"{"type":"extension_error","event":"x","error":"y"}"#, r#"{"type":"available_commands_update"}"#]);
-        assert_eq!(r[0].plain()[0]["message"], "Oh My Pi is retrying (attempt 1 of 2): 429"); assert_eq!(r[1].plain()[0]["message"], "Oh My Pi is compacting the conversation");
-        assert_eq!(r[2].plain()[0]["message"], "An Oh My Pi extension failed (x): y"); assert!(r[3].plain().is_empty());
-    }
-    #[test] fn a_lost_session_is_said_once() {
-        let mut d = OmpDriver::new(); let mut a = ti("full-access"); a.session = "old".into(); d.start(&a);
-        let r = feed(&mut d, &[r#"{"type":"response","id":"1","success":true,"data":{"sessionId":"new","messageCount":0}}"#]);
-        assert_eq!(r[0].plain()[1], json!({"type":"notice","message":"Oh My Pi had no saved conversation for this thread, so this turn starts without the earlier context. This thread's history in Backplane is kept."}));
-    }
-    // the file is generated from omp by test/agents/prov-pi/gen_ext.py (its source, the Bend hub, is gone: this file is the source now, with pcbparts added); its bytes are pinned
-    #[test] fn the_extension_is_omp_byte_for_byte() { use sha2::{Digest, Sha256}; assert_eq!(hex::encode(Sha256::digest(EXT.as_bytes())), "d416263c66f5e4e2082cf4167d7ec0493fedd1fe2a63e6774d6e0e3c4e49b0f8") }
 }

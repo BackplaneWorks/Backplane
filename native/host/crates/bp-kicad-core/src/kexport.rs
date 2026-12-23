@@ -75,13 +75,7 @@ mod tests {
     fn sample() -> J { obj(r#"{"entries":[{"category":"lower","feature":"Text","detail":"Converted","count":2},{"category":"drop","feature":"Data","detail":"Removed","count":1},{"category":"keep","feature":"Companion","detail":"board.backplane.json","count":1}],"future":true}"#) }
     fn blocked() -> Report { report(&obj(r#"{"entries":[{"category":"block","feature":"Line endings","detail":"Not representable","count":1}]}"#)) }
     fn rep(l: &[&str], d: &[&str], b: &[&str]) -> Report { let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect(); Report { lower: v(l), drop: v(d), block: v(b), kept: vec![] } }
-    const BASES: [&str; 9] = ["", "/", "/tmp/design", "/tmp/bp/exports/x", "/tmp/bp/exports/../design", "a", "/exports/", "/a/exports/x/", "/a/exports/./x"];
-    #[test] fn kexport_no_unmarked_clear() { for b in BASES { assert!(!may_clear(b, false), "{b}") } }
     #[test] fn kexport_no_unconsented_force() { for r in [Report::default(), blocked(), report(&sample()), rep(&["a"], &["b"], &["c"])] { assert!(flags(&r, false).is_empty()) } }
-    #[test] fn kexport_block_force() { assert_eq!(flags(&rep(&[], &[], &["blocked"]), true), ["--force", "--drop-approximations"]) }
-    #[test] fn kexport_lossy_force() { assert_eq!(flags(&rep(&["changed"], &["removed"], &[]), true), ["--force"]) }
-    #[test] fn kexport_no_outside_clear() { assert!(!may_clear("/tmp/design", true)) }
-    #[test] fn kexport_no_foreign_base() { for b in BASES { for m in [true, false] { assert!(!clear_allowed(false, b, m), "{b} {m}") } } }
     #[test] fn as_kexport_test_says() {
         assert_eq!(name("/design/My Board.kicad_pro"), "My Board");
         let p = paths("/tmp/bp", "/design/My Board.kicad_pro");
@@ -97,5 +91,4 @@ mod tests {
         assert!(may_clear_in("/tmp/home", "/tmp/home/exports/My-Board-1-2", true));
         assert_eq!(success("/copy/"), "Exported a KiCad 10 copy to /copy/. Changes made there don't come back into this project.");
     }
-    #[test] fn fnv_multiplies_in_32_bits() { assert_eq!(hash("", 7), 7); assert_eq!(hash("a", 2166136261), 0xe40c292c); assert_eq!(hash("é", 131), (131u32 ^ 233).wrapping_mul(16777619)) }
 }

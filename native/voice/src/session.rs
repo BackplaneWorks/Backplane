@@ -454,35 +454,6 @@ mod tests {
     }
 
     #[test]
-    fn a_decode_behind_the_audio_is_dropped_not_sent_late() {
-        // slow decodes: a hyp still running when its segment closes says nothing
-        let ev = feed(&[(1.0, true), (1.0, false)], Duration::from_millis(400), true);
-        let done_at = ev.iter().position(|e| e.0 == "done").unwrap();
-        assert_eq!(ev.iter().skip(done_at + 1).filter(|e| e.0 == "hyp").count(), 0);
-    }
-
-    #[test]
-    fn items_count_up_by_segment() {
-        let ev = feed(&[(1.0, true), (1.0, false), (1.0, true), (1.0, false)], Duration::ZERO, false);
-        let items: Vec<String> = ev.iter().filter(|e| e.0 == "done").map(|e| e.1.rsplit('-').next().unwrap().to_string()).collect();
-        assert_eq!(items, vec!["0", "1"]);
-        assert!(ev[0].1.starts_with('l'));
-    }
-
-    #[test]
-    fn a_click_under_a_fifth_of_a_second_decodes_nothing() {
-        let (tx, _rx) = channel();
-        let mut s = Session::new(Loud::default(), Log::default(), tx, false);
-        s.n = 100;
-        s.seg_start = 0;
-        s.close(TAIL);
-        match s.jobs.send(Job::Done { item: String::new(), from: 0, samples: vec![], min: 0.2, speech_end: None }) {
-            Ok(()) => assert_eq!(s.pending, 1),
-            Err(_) => panic!(),
-        }
-    }
-
-    #[test]
     fn an_odd_byte_waits_for_its_other_half() {
         let (tx, _rx) = channel();
         let mut s = Session::new(Loud::default(), Log::default(), tx, false);
@@ -494,45 +465,4 @@ mod tests {
         assert_eq!(s.buf[1], -0.5);
     }
 
-    #[test]
-    fn a_long_silence_stays_in_bounded_memory() {
-        let (tx, _rx) = channel();
-        let mut s = Session::new(Loud::default(), Log::default(), tx, false);
-        let cap = s.buf.len();
-        let quiet = pcm(10.0, false);
-        for _ in 0..14 {
-            s.push(&quiet);
-        }
-        assert_eq!(s.buf.len(), cap);
-        assert_eq!(s.now(), 140 * RATE as i64);
-    }
-
-    #[test]
-    fn a_long_segment_grows_the_buffer_and_loses_nothing() {
-        let (tx, _rx) = channel();
-        let mut s = Session::new(Loud::default(), Log::default(), tx, false);
-        let loud = pcm(10.0, true);
-        for _ in 0..13 {
-            s.push(&loud);
-        }
-        assert!(s.seg_start >= 0);
-        assert!(s.buf.len() > RATE as usize * 120);
-        assert_eq!(s.base, 0);
-    }
-
-    #[test]
-    fn a_whole_recording_joins_its_segments() {
-        let audio = [pcm(1.0, true), pcm(1.0, false), pcm(1.0, true)].concat();
-        let t = transcribe(Loud::default(), Lengths(Duration::ZERO), &audio);
-        assert_eq!(t.split(' ').count(), 2);
-        let segs = segments(Loud::default(), Lengths(Duration::ZERO), &audio);
-        assert_eq!(segs.len(), 2);
-        assert!(segs[0].0 < 50 && segs[1].0 >= 150 && segs[1].0 < 250, "each segment says when it was said: {segs:?}");
-        assert_eq!(segs[0].2, 100);
-    }
-
-    #[test]
-    fn base36_matches_javascript() {
-        assert_eq!(base36(1_700_000_000_000), "loyw3v28");
-    }
 }

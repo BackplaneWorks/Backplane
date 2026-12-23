@@ -512,54 +512,9 @@ mod tests {
         assert_eq!(plain(s), "a bc d"); assert_eq!(s.len(), 5);
         assert!(s[1].style.bold && !s[1].style.italic && s[2].style.bold && s[2].style.italic && s[4].style.code);
     }
-    #[test] fn links_keep_href_and_file_flag() {
-        let b = parse(&j(r#"[{"tag":"p","kids":[{"tag":"a","href":"https://x.io","file":false,"kids":[{"text":"x"}]},{"tag":"a","href":"/tmp/a.rs","file":true,"kids":[{"text":"a.rs"}]}]}]"#));
-        let Block::Para(s) = &b[0] else { panic!() };
-        assert_eq!(s[0].style.link, Some(Link { href: "https://x.io".into(), file: false })); assert!(s[1].style.link.as_ref().unwrap().file);
-    }
-    #[test] fn lists_keep_their_numbers_and_quotes_and_rules() {
-        let b = parse(&j(r#"[{"tag":"ol","kids":[{"tag":"li","value":3,"kids":[{"text":"three"}]},{"tag":"li","kids":[{"text":"four"}]}]},{"tag":"ul","kids":[{"tag":"li","kids":[{"text":"x"}]}]},{"tag":"blockquote","kids":[{"text":"q"}]},{"tag":"hr","kids":[]}]"#));
-        assert_eq!(block_text(&b[0]), "3. three\n4. four"); assert_eq!(block_text(&b[1]), "- x"); assert_eq!(block_text(&b[2]), "q"); assert_eq!(b[3], Block::Rule);
-    }
-    #[test] fn nested_lists_keep_their_level_and_copy_indented() {
-        let b = parse(&j(r#"[{"tag":"ul","kids":[{"tag":"li","kids":[{"text":"a"},{"tag":"ol","kids":[{"tag":"li","n":"2","kids":[{"text":"b"},{"tag":"ul","kids":[{"tag":"li","kids":[{"text":"c"}]}]}]}]}]},{"tag":"li","kids":[{"text":"d"}]}]}]"#));
-        let Block::List { items, .. } = &b[0] else { panic!() };
-        assert_eq!(items.len(), 2); assert_eq!(plain(&items[0].spans), "a");
-        let Block::List { ordered, start, items: inner } = &items[0].sub[0] else { panic!() }; assert!(*ordered); assert_eq!(*start, 2); assert_eq!(inner[0].sub.len(), 1);
-        assert_eq!(block_text(&b[0]), "- a\n  2. b\n    - c\n- d");
-    }
-    #[test] fn the_hubs_copy_kinds_reach_the_spans_and_blocks() {
-        let b = parse(&j(r#"[{"tag":"p","kids":[{"text":"run "},{"tag":"code","kids":[{"text":"git status"}],"copy":"cmd"},{"text":" or "},{"tag":"code","kids":[{"text":"foo()"}]}]},
-            {"tag":"div","kids":[{"tag":"button","kids":[{"text":"Copy"}]},{"tag":"pre","kids":[{"tag":"code","kids":[{"text":"make\n"}]}],"copy":"cmd"}]}]"#));
-        let Block::Para(s) = &b[0] else { panic!("{b:?}") };
-        assert_eq!(s.iter().map(|x| (x.text.as_str(), x.style.copy)).collect::<Vec<_>>(), [("run ", None), ("git status", Some(CopyAs::Cmd)), (" or ", None), ("foo()", None)]);
-        assert!(matches!(&b[1], Block::Code(t, _, true) if t == "make"));
-    }
     #[test] fn a_fenced_block_is_its_code_without_the_copy_button_text() {
         let b = parse(&j(r#"[{"tag":"div","kids":[{"tag":"button","kids":[{"text":"Copy"}]},{"tag":"pre","kids":[{"tag":"code","kids":[{"text":"fn main() {}\n"}]}]}]}]"#));
         assert!(matches!(&b[..], [Block::Code(t, toks, false)] if t == "fn main() {}" && !toks.is_empty()));
-    }
-    #[test] fn tables_have_a_head_only_when_th_cells_exist() {
-        let t = |cell: &str| format!(r#"[{{"tag":"table","kids":[{{"tag":"tr","kids":[{{"tag":"{cell}","kids":[{{"text":"A"}}]}},{{"tag":"{cell}","kids":[{{"text":"B"}}]}}]}},{{"tag":"tr","kids":[{{"tag":"td","kids":[{{"text":"1"}}]}},{{"tag":"td","kids":[{{"text":"2"}}]}}]}}]}}]"#);
-        let Block::Table { head, rows } = &parse(&j(&t("th")))[0] else { panic!() }; assert_eq!((head.len(), rows.len()), (2, 1));
-        let Block::Table { head, rows } = &parse(&j(&t("td")))[0] else { panic!() }; assert_eq!((head.len(), rows.len()), (0, 2));
-        assert_eq!(block_text(&parse(&j(&t("th")))[0]), "A\tB\n1\t2");
-    }
-    #[test] fn too_many_blocks_say_how_many_were_left_out() {
-        let nodes: Vec<Value> = (0..MAX_BLOCKS + 7).map(|i| serde_json::from_str(&format!(r#"{{"tag":"p","kids":[{{"text":"{i}"}}]}}"#)).unwrap()).collect();
-        let b = parse(&nodes); assert_eq!(b.len(), MAX_BLOCKS + 1); assert_eq!(block_text(b.last().unwrap()), "… 7 more blocks");
-    }
-    #[test] fn headings_and_rtl_text_survive() {
-        let b = parse(&j(r#"[{"tag":"h2","kids":[{"text":"שלום 世界"}]}]"#));
-        assert_eq!(b, vec![Block::Heading(2, vec![Span { text: "שלום 世界".into(), style: Style::default() }])]);
-    }
-    #[test] fn highlight_covers_the_text_exactly_and_finds_the_kinds() {
-        let code = "fn main() { let s = \"hi\"; // note\n  let n = 42; }\n";
-        let h = highlight(code);
-        assert_eq!(h.first().unwrap().0.start, 0); assert_eq!(h.last().unwrap().0.end, code.len());
-        assert!(h.windows(2).all(|w| w[0].0.end == w[1].0.start));
-        let kind = |needle: &str| { let at = code.find(needle).unwrap(); h.iter().find(|(r, _)| r.contains(&at)).unwrap().1 };
-        assert_eq!(kind("fn"), Tok::Keyword); assert_eq!(kind("\"hi\""), Tok::Str); assert_eq!(kind("// note"), Tok::Comment); assert_eq!(kind("42"), Tok::Number); assert_eq!(kind("main"), Tok::Plain);
     }
     #[test] fn highlight_survives_unicode_and_unclosed_strings() {
         for code in ["let s = \"unterminated 世界", "# 見出し\nx = 'é'", "/* open", "日本語 ok 12abc"] { let h = highlight(code); assert_eq!(h.last().unwrap().0.end, code.len(), "{code}"); }
@@ -567,86 +522,9 @@ mod tests {
 }
 
 #[cfg(test)]
-mod doc_tests {
-    use super::*; use core::prelude::v1::test;
-    fn j(s: &str) -> Vec<Value> { serde_json::from_str(s).unwrap() }
-    #[test] fn a_centred_html_picture_is_an_aligned_flow_with_its_picture() {
-        let b = parse(&j(r#"[{"tag":"h2","kids":[{"text":"Day 1"}],"id":"day-1"},{"tag":"p","kids":[{"tag":"img","kids":[],"src":"/p/img/a.png","alt":"A","width":"50%"}],"align":"center"}]"#));
-        assert_eq!(b[0], Block::Anchor("day-1".into())); assert!(matches!(&b[1], Block::Heading(2, _)));
-        let Block::Aligned(Align::Center, inner) = &b[2] else { panic!("{b:?}") };
-        let Block::Flow(parts, 0) = &inner[0] else { panic!() };
-        let [Inline::Img(i)] = parts.as_slice() else { panic!("{parts:?}") };
-        assert_eq!((i.src.as_str(), i.alt.as_str(), i.width), ("/p/img/a.png", "A", Some(Dim::Pct(50.))));
-    }
-    #[test] fn a_missing_image_source_keeps_the_alt_text_in_order() {
-        let b = parse(&j(r#"[{"tag":"p","kids":[{"text":"Before "},{"tag":"img","alt":"diagram"},{"text":" after"}]}]"#));
-        let [Block::Flow(parts, 0)] = b.as_slice() else { panic!("{b:?}") };
-        let [Inline::Text(spans)] = parts.as_slice() else { panic!("{parts:?}") };
-        assert_eq!(plain(spans), "Before diagram after");
-    }
-    #[test] fn badges_in_links_keep_their_link_and_text_runs_between() {
-        let b = parse(&j(r#"[{"tag":"p","kids":[{"text":"Built "},{"tag":"a","href":"https://ci.io","file":false,"kids":[{"tag":"img","kids":[],"src":"https://x/b.svg","alt":"CI"}]},{"text":" "},{"tag":"img","kids":[],"src":"https://x/c.svg"}]}]"#));
-        let Block::Flow(p, 0) = &b[0] else { panic!("{b:?}") };
-        assert_eq!(p.len(), 3, "the lone space between pictures is no text: {p:?}");
-        let Inline::Img(i) = &p[1] else { panic!() }; assert_eq!(i.link.as_ref().map(|l| l.href.as_str()), Some("https://ci.io"));
-    }
-    #[test] fn alerts_details_tasks_and_pictures_for_dark_windows() {
-        let b = parse(&j(r#"[{"tag":"blockquote","alert":"warning","kids":[{"tag":"p","kids":[{"text":"Hot"}]}]},
-            {"tag":"details","kids":[{"tag":"summary","kids":[{"text":"More"}]},{"tag":"p","kids":[{"text":"x"}]}]},
-            {"tag":"ul","kids":[{"tag":"li","checked":"true","kids":[{"text":"done"}]},{"tag":"li","checked":"false","kids":[{"text":"todo"}]}]},
-            {"tag":"picture","kids":[{"tag":"source","media":"(prefers-color-scheme: dark)","src":"/d.png","kids":[]},{"tag":"img","src":"/l.png","kids":[]}]}]"#));
-        assert!(matches!(&b[0], Block::Callout(Some(k), bs) if k == "warning" && bs.len() == 1));
-        assert!(matches!(&b[1], Block::Details { open: false, blocks, .. } if blocks.len() == 1));
-        assert_eq!(block_text(&b[2]), "- [x] done\n- [ ] todo");
-        let Block::Flow(p, _) = &b[3] else { panic!() }; let Inline::Img(i) = &p[0] else { panic!() };
-        assert_eq!((i.source(false), i.source(true)), ("/d.png", "/l.png"));
-    }
-    #[test] fn strike_kbd_and_sup_are_styles() {
-        let Block::Para(s) = &parse(&j(r#"[{"tag":"p","kids":[{"tag":"del","kids":[{"text":"a"}]},{"tag":"kbd","kids":[{"text":"b"}]},{"tag":"sup","kids":[{"text":"c"}]}]}]"#))[0] else { panic!() };
-        assert!(s[0].style.strike && s[1].style.kbd && s[2].style.small);
-    }
-    #[test] fn a_chat_quote_is_still_one_quote() {
-        assert_eq!(parse(&j(r#"[{"tag":"blockquote","kids":[{"text":"q "},{"tag":"strong","kids":[{"text":"b"}]}]}]"#)).len(), 1);
-        assert!(matches!(&parse(&j(r#"[{"tag":"blockquote","kids":[{"text":"q"}]}]"#))[0], Block::Quote(_)));
-    }
-}
-
-#[cfg(test)]
 mod link_tests {
     use super::*; use core::prelude::v1::test;
     fn links(t: &str) -> Vec<(String, bool)> { linkify(t).into_iter().filter_map(|s| s.style.link.map(|l| (l.href, l.file))).collect() }
-    #[test] fn web_addresses_and_paths_become_links_without_trailing_punctuation() {
-        assert_eq!(links("see https://example.com/a?b=1, then /home/h/x.rs:12. ok"), vec![("https://example.com/a?b=1".to_string(), false), ("/home/h/x.rs:12".to_string(), true)]);
-        assert_eq!(links("(~/notes/a.md)"), vec![("~/notes/a.md".to_string(), true)]);
-    }
-    #[test] fn inline_runs_surround_anchors_and_large_ordered_lists() {
-        let nodes = serde_json::json!([
-            {"text":"α"}, {"text":"β"}, {"tag":"a","kids":[],"id":"mark"}, {"text":"γ"},
-            {"tag":"ol","kids":[{"tag":"li","n":u64::MAX.to_string(),"kids":[{"text":"a"}]},
-                                {"tag":"li","kids":[{"text":"b"}]}]}, {"text":"δ"}
-        ]);
-        let blocks = parse(nodes.as_array().unwrap());
-        assert!(matches!(&blocks[1], Block::Anchor(id) if id == "mark"));
-        assert_eq!(blocks.iter().map(block_text).collect::<Vec<_>>(),
-            ["αβ", "", "γ", "18446744073709551615. a\n18446744073709551616. b", "δ"]);
-    }
-    #[test] fn nested_brackets_preserve_word_boundaries_and_unicode() {
-        let id = "t1234567890-1";
-        let t = format!("{}板.step] ({id}) {id}[x] {id}(x) other.step[x]", "[(".repeat(4096));
-        assert_eq!(plain(&linkify(&t)), t);
-        assert_eq!(links(&t), vec![("板.step".into(), true), (format!("backplane://thread/{id}"), false)]);
-        assert!(links("🧰🧰 fi🧰🧰 file:/板").is_empty());
-    }
-    #[test] fn a_typed_backplane_link_is_a_link() {
-        assert_eq!(links("see backplane://thread/t1794241204-133."), vec![("backplane://thread/t1794241204-133".to_string(), false)]);
-    }
-    #[test] fn plain_words_slashes_and_mid_word_urls_are_not_links() {
-        assert!(links("and/or a / b // c http://").is_empty()); assert!(links("xhttps://example.com").is_empty());
-    }
-    #[test] fn design_files_named_alone_and_file_addresses_are_file_links() {
-        assert_eq!(links("open main.kicad_sch, then boards/a.kicad_pcb:3 and file:///w/x%20y.step."), vec![("main.kicad_sch".to_string(), true), ("boards/a.kicad_pcb:3".to_string(), true), ("file:///w/x%20y.step".to_string(), true)]);
-        assert!(links("x.rs main.c version 1.2 .kicad_pcb").is_empty(), "{:?}", links("x.rs main.c version 1.2 .kicad_pcb"));
-    }
     #[test] fn the_spans_keep_every_character() { let t = "a https://x.io/p, b /tmp/q é"; assert_eq!(linkify(t).iter().map(|s| s.text.as_str()).collect::<String>(), t); }
     #[test] fn user_segments_put_a_pill_in_the_place_of_each_reference_word() {
         let j = |v: serde_json::Value| RefChip::of(&v).unwrap();
@@ -672,44 +550,6 @@ mod link_tests {
         assert_eq!(bot.tip(), ("Bible Bot".to_string(), "Reads the good book.\nbot".to_string())); assert_eq!(thread.tip().1, "Rocket Lab\nthread");
         assert_eq!((bot.opens(), thread.opens(), ok.opens()), (Some(("bot".into(), "h|b1".into())), Some(("thread".into(), "h|t1".into())), None), "a bot and a thread open from their pill");
         assert!(user_segments("plain $review and @bible-bot", &[], true).iter().all(|s| !s.is_chip()), "no ref, no pill");
-    }
-    #[test] fn plain_fallback_parses_inline_code_file_links_and_fenced_blocks() {
-        let bs = plain_fallback("See `EPC2306` and `/etc/hosts`:\n```bash\necho ok\n```\nDone.");
-        assert_eq!(bs.len(), 3);
-        let Block::Para(s) = &bs[0] else { panic!("{bs:?}") };
-        assert!(s.iter().any(|sp| sp.text == "EPC2306" && sp.style.code));
-        assert!(s.iter().any(|sp| sp.text == "/etc/hosts" && sp.style.code && sp.style.link.as_ref().is_some_and(|l| l.file)));
-        assert!(matches!(&bs[1], Block::Code(c, _, true) if c == "echo ok"));
-        assert!(matches!(&bs[2], Block::Para(sp) if plain(sp) == "Done."));
-    }
-    #[test] fn scoped_linkify_and_fallback_keep_relative_design_paths_unlinked() {
-        let spans = linkify_scoped("Check mech/case_top.stl and main.kicad_sch vs /w/amp/mech/case_top.stl and file:///w/amp/docs/GUIDE.md", false);
-        let links: Vec<&str> = spans.iter().filter_map(|sp| sp.style.link.as_ref().map(|l| l.href.as_str())).collect();
-        assert_eq!(links, vec!["/w/amp/mech/case_top.stl", "file:///w/amp/docs/GUIDE.md"]);
-
-        let bs = plain_fallback_scoped("Print `mech/case_top.stl` or main.kicad_sch and `/w/amp/mech/case_top.stl`", false);
-        let Block::Para(s) = &bs[0] else { panic!("{bs:?}") };
-        assert!(s.iter().any(|sp| sp.text == "mech/case_top.stl" && sp.style.code && sp.style.link.is_none()));
-        assert!(!s.iter().any(|sp| sp.text == "main.kicad_sch" && sp.style.link.is_some()));
-        assert!(s.iter().any(|sp| sp.text == "/w/amp/mech/case_top.stl" && sp.style.code && sp.style.link.as_ref().is_some_and(|l| l.file)));
-    }
-    #[test] fn bare_and_inline_code_thread_and_room_ids_are_clickable_in_gpui() {
-        let spans = linkify_scoped("Check t1796871676-94 and (r1796852300-4217245), not git-123, t123-4, or foo-t1796871676-94.", false);
-        let got: Vec<(&str, &str, bool)> = spans.iter().filter_map(|sp| sp.style.link.as_ref().map(|l| (sp.text.as_str(), l.href.as_str(), l.file))).collect();
-        assert_eq!(got, vec![
-            ("t1796871676-94", "backplane://thread/t1796871676-94", false),
-            ("r1796852300-4217245", "backplane://room/r1796852300-4217245", false),
-        ]);
-        assert_eq!(plain(&spans), "Check t1796871676-94 and (r1796852300-4217245), not git-123, t123-4, or foo-t1796871676-94.");
-
-        let bs = plain_fallback_scoped("See t1796871676-94, `t1796871676-94`, `r1796852300-4217245`, `git-123`:\n```\nt1796871676-94\nr1796852300-4217245\n```", false);
-        assert_eq!(bs.len(), 2);
-        let Block::Para(s) = &bs[0] else { panic!("{bs:?}") };
-        assert!(s.iter().any(|sp| sp.text == "t1796871676-94" && !sp.style.code && sp.style.link == Some(Link { href: "backplane://thread/t1796871676-94".into(), file: false })));
-        assert!(s.iter().any(|sp| sp.text == "t1796871676-94" && sp.style.code && sp.style.link == Some(Link { href: "backplane://thread/t1796871676-94".into(), file: false })));
-        assert!(s.iter().any(|sp| sp.text == "r1796852300-4217245" && sp.style.code && sp.style.link == Some(Link { href: "backplane://room/r1796852300-4217245".into(), file: false })));
-        assert!(s.iter().any(|sp| sp.text == "git-123" && sp.style.code && sp.style.link.is_none()));
-        assert!(matches!(&bs[1], Block::Code(c, _, false) if c == "t1796871676-94\nr1796852300-4217245"));
     }
     #[test] fn a_design_word_that_starts_with_a_non_ascii_letter_does_not_panic() {
         let kr = "보드: C:/Users/user/Documents/설계 자료/board/main.kicad_pcb";

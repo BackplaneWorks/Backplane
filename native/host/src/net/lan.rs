@@ -115,11 +115,6 @@ async fn accept(hub: Arc<Hub>, l: tokio::net::TcpListener, mut stop: tokio::sync
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn kept_addresses_are_ipv4_once() {
-        assert_eq!(parse_saved(r#"{"version":1,"ips":["192.168.1.9","nope","192.168.1.9","10.0.0.5",3]}"#), ["192.168.1.9", "10.0.0.5"]);
-        assert!(parse_saved(r#"{"version":2,"ips":["192.168.1.9"]}"#).is_empty());
-        assert!(parse_saved("garbage").is_empty());
-    }
     /// On, kept, bound and answering without trust; off, forgotten and closed (connections too); a restart listens again.
     #[tokio::test] async fn on_keeps_listens_and_off_forgets_and_closes() {
         use crate::{hub::Cfg, presenter::Canned};

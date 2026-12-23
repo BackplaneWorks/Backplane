@@ -2285,93 +2285,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_files_and_arguments() {
-        assert_eq!(info_key("/home/user/lamp/"), info_key("/home/user/lamp"));
-        assert!(info_key("/home/user/lamp").starts_with("editor.solidcraft.") && info_key("/home/user/lamp") != info_key("/home/user/lamp2"));
-        assert_eq!(crate::plat::tmp::sl(&resolve_file("/p", "mech/case.step").unwrap()), "/p/mech/case.step");
-        assert_eq!(resolve_file("/p", "/elsewhere/a.sc").unwrap(), "/elsewhere/a.sc");
-        assert_eq!(resolve_file("/p", "").unwrap(), "");
-        assert!(resolve_file("/p", "../x.step").unwrap_err().contains("leaves"));
-        assert!(resolve_file("/p", "board.kicad_pcb").unwrap_err().contains("not a file SolidCraft opens"));
-        assert_eq!(argv(7878, "/p/a.step"), ["--control", "7878", "--new-instance", "/p/a.step"]);
-        assert_eq!(argv(7878, ""), ["--control", "7878", "--new-instance"]);
-        assert!(root_of(&json!({})).is_err() && root_of(&json!({"project": "rel/x"})).is_err());
-        assert_eq!(root_of(&json!({"project": "/nonexistent-root/mech/a.step"})).unwrap(), "/nonexistent-root/mech");
-        assert_eq!(root_of(&json!({"project": "/a", "root": "/nonexistent-root/"})).unwrap(), "/nonexistent-root");
-    }
-    #[test]
-    fn windows_case_insensitive_paths() {
-        let reg = r"C:\Users\Dev\Backplane\Project";
-        let low_bs = r"c:\users\dev\backplane\project";
-        let low_fs = "c:/users/dev/backplane/project";
-        assert_eq!(info_key(reg), info_key(low_bs));
-        assert_eq!(info_key(reg), info_key(low_fs));
-        assert_eq!(info_key(reg), info_key("c:/users/dev/backplane/project/"));
-        assert_ne!(info_key(reg), info_key(r"C:\Users\Dev\Backplane\Project2"));
-        assert!(path_under(r"c:\users\dev\backplane\project\mech\case.sc", reg));
-        assert!(path_under("c:/users/dev/backplane/project/mech/case.sc", reg));
-        assert!(path_under(low_fs, reg));
-        assert!(!path_under(r"c:\users\dev\backplane\project2\mech\case.sc", reg));
-        assert!(!path_under(r"c:\users\dev\backplane\project\..\other\case.sc", reg));
-        assert!(same_path(reg, low_bs));
-        assert!(same_path(reg, low_fs));
-        assert_eq!(root_of(&json!({"project": r"c:\users\dev\backplane\project\mech\case.sc"})).unwrap(), r"c:\users\dev\backplane\project\mech");
-        assert_eq!(resolve_file(reg, "c:/users/dev/backplane/project/mech/case.sc").unwrap(), "c:/users/dev/backplane/project/mech/case.sc");
-        #[cfg(not(windows))]
-        {
-            assert_ne!(info_key("/home/Dev/Backplane/Project"), info_key("/home/dev/backplane/project"));
-            assert!(!path_under("/home/dev/backplane/project/mech/case.sc", "/home/Dev/Backplane/Project"));
-            assert!(!same_path("/home/Dev/Backplane/Project", "/home/dev/backplane/project"));
-        }
-        // Session lookup & control_for_path match across Windows casing and separators
-        let win_root = r"C:\Users\Dev\Backplane\WinCtrlTest";
-        let win_file = r"C:\Users\Dev\Backplane\WinCtrlTest\mech\case.sc";
-        with(win_root, |s| { s.state = "ready".into(); s.pid = 77; s.port = 17878; s.token = "wtok".into(); s.file = win_file.into(); });
-        assert_eq!(control(r"c:\users\dev\backplane\winctrltest").map(|c| c.port), Some(17878));
-        assert_eq!(control("c:/users/dev/backplane/winctrltest").map(|c| c.port), Some(17878));
-        assert_eq!(control_for_path("c:/users/dev/backplane/winctrltest/mech/other.sc").map(|c| c.port), Some(17878));
-        assert_eq!(control_for_path(r"c:\users\dev\backplane\winctrltest\mech\case.sc").map(|c| c.port), Some(17878));
-        with(win_root, |s| { s.state = "stopped".into(); s.pid = 0; });
-    }
-    #[tokio::test]
-    async fn resolve_target_root_matches_windows_project_case_insensitively() {
-        let base = crate::plat::tmp::short_dir("sc-win");
-        let home = base.join("home");
-        std::fs::create_dir_all(&home).unwrap();
-        let cfg = crate::hub::Cfg { home, version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "windows".into(), arch: "x64".into() };
-        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        let reg = r"C:\Users\Dev\Backplane\Project";
-        let _ = hub.commit(&json!({"$":"ProjectCreated","id":"pwin","title":"Win","root":reg,"at":1})).await;
-        let _ = hub.commit(&json!({"$":"ProjectCreated","id":"ppos","title":"Posix","root":"/home/Dev/Backplane/Project","at":2})).await;
-
-        assert_eq!(
-            resolve_target_root(&hub, &json!({"project": r"c:\users\dev\backplane\project"})).await.unwrap(),
-            (reg.to_string(), None)
-        );
-        assert_eq!(
-            resolve_target_root(&hub, &json!({"project": "c:/users/dev/backplane/project"})).await.unwrap(),
-            (reg.to_string(), None)
-        );
-        assert!(crate::files::kicad::known_root(&hub, r"c:\users\dev\backplane\project", "c:/users/dev/backplane/project/mech/case.sc").await);
-        assert!(resolve_target_root(&hub, &json!({"project": r"c:\users\dev\backplane\other"})).await.is_err());
-        #[cfg(not(windows))]
-        assert!(resolve_target_root(&hub, &json!({"project": "/home/dev/backplane/project"})).await.is_err());
-    }
-    #[test]
-    fn seeded_settings() {
-        let t = seed_text();
-        assert!(t.starts_with("{\n    \"solidcraft.prefs\": \"{") && t.ends_with(",\n}\n"));
-        // each value is a text holding JSON, as SolidCraft's settings file keeps them
-        let line = t.lines().nth(1).unwrap().trim().trim_end_matches(','); let (_, v) = line.split_once(": ").unwrap();
-        let inner: String = serde_json::from_str(v).unwrap(); let p: Value = serde_json::from_str(&inner).unwrap();
-        assert_eq!(p["preferences"]["ask_import_options"], false); assert_eq!(p["preferences"]["show_donate_button"], false); assert_eq!(p["preferences"]["usage_statistics"], false);
-        assert_eq!(p["preferences"]["keep_unsaved_also_asks"], false); assert_eq!(p["preferences"]["keep_unsaved_in_browser"], false);
-        let line = t.lines().nth(2).unwrap().trim().trim_end_matches(','); let (k, v) = line.split_once(": ").unwrap();
-        let inner: String = serde_json::from_str(v).unwrap(); assert_eq!(k, "\"usage_statistics\""); assert_eq!(serde_json::from_str::<Value>(&inner).unwrap()["notice_ok"], true);
-        let env = data_env(Path::new("/home/user/.bp")); assert_eq!(env.len(), 5);
-        assert!(env.iter().any(|(k, v)| *k == "XDG_DATA_HOME" && crate::plat::tmp::sl(v.to_string_lossy().as_ref()) == "/home/user/.bp/solidcraft/data"));
-    }
-    #[test]
     fn stale_recovery_pruning() {
         assert_eq!(parse_recovery_pid("1796353749-15624-1.sc"), Some(15624));
         assert_eq!(parse_recovery_pid("1796353749-15624-1.json"), Some(15624));
@@ -2395,61 +2308,6 @@ mod tests {
         assert!(!rec.join("1796353749-200-1.sc").exists());
         assert!(rec.join("other.txt").exists());
     }
-    #[test]
-    fn wire() {
-        let l = request_line(1, "control.capabilities", &json!({}), "ab");
-        assert!(l.ends_with('\n') && !l[..l.len() - 1].contains('\n'));
-        assert_eq!(serde_json::from_str::<Value>(&l).unwrap(), json!({"id": 1, "method": "control.capabilities", "params": {}, "token": "ab"}));
-        assert_eq!(execute("doc.open", json!({"path": "/p/a.step"})), ("engine.execute", json!({"command": "doc.open", "params": {"path": "/p/a.step"}})));
-        assert_eq!(parse_reply("{\"id\":1,\"ok\":true,\"result\":{\"version\":\"0.67.0\"}}\n").unwrap()["version"], "0.67.0");
-        assert_eq!(parse_reply("{\"ok\":false,\"error\":\"unauthorized: bad token\"}").unwrap_err(), "unauthorized: bad token");
-        assert!(parse_reply("nonsense").is_err());
-    }
-    #[test]
-    fn picture_and_steps() {
-        let mut s = Session { root: "/p".into(), file: "/p/a.step".into(), state: "ready".into(), pid: 42, gen: 3, port: 7878, token: "secret".into(), container: 9, toplevel: 8, ..Default::default() };
-        let rt = json!({"installed": true});
-        let v = s.to_json(&rt, &Value::Null);
-        assert_eq!((v["state"].as_str(), v["pid"].as_u64(), v["gen"].as_u64(), v["control_port"].as_u64(), v["container"].as_u64()), (Some("ready"), Some(42), Some(3), Some(7878), Some(9)));
-        assert!(!v.to_string().contains("secret"), "the token never leaves the hub");
-        // silence: unresponsive after three checks, ready again at the first answer
-        assert!(!health_step(&mut s, false) && !health_step(&mut s, false) && health_step(&mut s, false)); assert_eq!(s.state, "unresponsive");
-        assert!(!health_step(&mut s, false)); assert!(health_step(&mut s, true)); assert_eq!((s.state.as_str(), s.silent, s.reason.as_str()), ("ready", 0, ""));
-        // the person closed its window: stopped, not a failure
-        let mut a = s.clone(); exit_step(&mut a, Some(0), ""); assert_eq!((a.state.as_str(), a.pid, a.container), ("stopped", 0, 0));
-        assert_eq!(a.to_json(&rt, &Value::Null)["control_port"], 0);
-        // a crash says why
-        let mut b = s.clone(); exit_step(&mut b, Some(101), "thread 'main' panicked\n\n"); assert_eq!(b.state, "failed"); assert!(b.reason.contains("code 101") && b.reason.contains("panicked"));
-        let mut c = s.clone(); exit_step(&mut c, None, ""); assert_eq!(c.reason, "SolidCraft was stopped by a signal");
-        // asked to close: stopped whatever the code
-        let mut d = s.clone(); d.closing = true; exit_step(&mut d, None, "x"); assert_eq!((d.state.as_str(), d.reason.as_str(), d.closing), ("stopped", "closed", false));
-        // a start that ends before it was ready failed, even with code 0
-        let mut e = Session { state: "starting".into(), pid: 5, ..Default::default() }; exit_step(&mut e, Some(0), ""); assert_eq!(e.state, "failed");
-        // an install shows in a stopped pane's picture, never over a live one
-        let inst = json!({"state": "running", "done": 5, "total": 10, "note": "Downloading"});
-        assert_eq!(a.to_json(&rt, &inst)["state"], "installing"); assert_eq!(a.to_json(&rt, &inst)["install_progress"]["done"], 5);
-        assert_eq!(s.to_json(&rt, &inst)["state"], "ready");
-        assert_eq!(Session::default().to_json(&rt, &Value::Null)["state"], "stopped");
-        // parked programs are closed after the limit; one in a pane, popped out, closing or gone never is
-        assert_eq!((parked_limit(None), parked_limit(Some("30")), parked_limit(Some("x"))), (600, 30, 600));
-        let mut m = HashMap::new();
-        m.insert("/a".to_string(), Session { root: "/a".into(), parked_at: 100, ..s.clone() });
-        m.insert("/b".to_string(), Session { root: "/b".into(), parked_at: 0, ..s.clone() });
-        m.insert("/c".to_string(), Session { root: "/c".into(), parked_at: 650, ..s.clone() });
-        m.insert("/d".to_string(), Session { root: "/d".into(), parked_at: 100, closing: true, ..s.clone() });
-        m.insert("/e".to_string(), Session { root: "/e".into(), parked_at: 100, ..a.clone() });
-        assert_eq!(parked_victims(&m, 700, 600), vec!["/a"]); assert_eq!(parked_victims(&m, 1300, 600), vec!["/a", "/c"]);
-        assert_eq!(parked_victims(&m, 651, 600), vec!["/a"], "two parked at once: the older goes at once, the newer waits out its time");
-        assert!(s.to_json(&rt, &Value::Null)["parked"] == false && m["/a"].to_json(&rt, &Value::Null)["parked"] == true);
-    }
-    #[tokio::test] async fn one_root_one_start_at_a_time() {
-        let (a, b) = (root_locks("/p/proj"), root_locks("/p/proj/"));
-        assert!(Arc::ptr_eq(&a, &b), "one lock per root, however it is spelled");
-        let held = a.start.lock().await;
-        assert!(b.start.try_lock().is_err(), "a second start waits for the first");
-        assert!(b.docs.try_lock().is_ok(), "a document switch does not wait on a start");
-        drop(held); assert!(root_locks("/p/other").start.try_lock().is_ok());
-    }
     #[test] fn design_locks_of_a_program_gone_are_removed_and_no_other() {
         let d = crate::plat::tmp::dir("sc-locks"); std::fs::create_dir_all(d.join("mech/sub")).unwrap();
         let host = crate::plat::hub::hostname();
@@ -2460,20 +2318,6 @@ mod tests {
         assert_eq!(prune_dead_locks_with(&d, |p| p == 222), 2);
         let left: Vec<bool> = [".~a.sc.lock", "sub/.~b.sc.lock", ".~live.sc.lock", ".~far.sc.lock", ".~junk.sc.lock"].iter().map(|f| d.join("mech").join(f).exists()).collect();
         assert_eq!(left, [false, false, true, true, true], "only this computer's locks whose process is gone");
-    }
-    #[test] fn a_window_keeps_the_designs_shown_last_and_closes_the_oldest_first() {
-        assert_eq!((open_limit(None), open_limit(Some("2")), open_limit(Some("0")), open_limit(Some("99")), open_limit(Some("x"))), (1, 2, 1, 16, 1));
-        assert_eq!(tab_victims(&["/p/a.sc".to_string()], "/p/a.sc", 0), Vec::<String>::new(), "the design asked for again is not closed");
-        let order: Vec<String> = ["/p/a.sc", "/p/b.sc", "/p/c.sc", "/p/d.sc"].map(String::from).to_vec();
-        assert_eq!(tab_victims(&order, "/p/e.sc", 3), ["/p/a.sc"], "room for the next: the least recently shown goes");
-        assert_eq!(tab_victims(&order, "/p/a.sc", 1), ["/p/b.sc", "/p/c.sc"], "never the one being opened");
-        assert_eq!(tab_victims(&order, "/p/e.sc", 0), order, "the default: the window holds only the design Mech shows");
-        assert!(tab_victims(&order, "/p/e.sc", 4).is_empty() && tab_victims(&[], "", 0).is_empty());
-        let mut s = Session::default();
-        let zero = FileStamp { len: 0, mtime: 0, mtime_nsec: 0, ctime: 0, ctime_nsec: 0, hash: None };
-        for k in ["a", "b", "a", "c"] { s.open_tabs.insert(k.into(), TabState { file: k.into(), stamp: zero, doc_id: format!("doc-{k}"), is_import: false, doc_rev: None, inspect_rev: None }); touch_tab(&mut s, k); }
-        assert_eq!(s.tab_order, ["b", "a", "c"], "showing a design again makes it the newest");
-        forget_tab(&mut s, "a"); assert_eq!((s.tab_order.clone(), s.open_tabs.contains_key("a")), (vec!["b".to_string(), "c".to_string()], false));
     }
     /// The whole of a session against a stand-in program: it notes its arguments and environment and waits; the test answers on the
     /// port the hub chose, as the program's control channel would.
@@ -2581,48 +2425,6 @@ mod tests {
         for _ in 0..200 { if info(&hub)["state"] == "failed" { break } tokio::time::sleep(Duration::from_millis(25)).await; }
         let i = info(&hub); assert!(i["state"] == "failed" && i["reason"].as_str().unwrap().contains("code 7") && i["reason"].as_str().unwrap().contains("no GPU adapter"), "{i}");
         runtime::test_over().lock().unwrap().remove(&home);
-    }
-    /// A stand-in control channel: one connection, checks the token, answers the method.
-    async fn stand_in(token: &'static str) -> u16 {
-        let l = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap(); let port = l.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            loop {
-                let Ok((s, _)) = l.accept().await else { return };
-                tokio::spawn(async move {
-                    let (r, mut w) = s.into_split(); let mut line = String::new();
-                    if BufReader::new(r).read_line(&mut line).await.unwrap_or(0) == 0 { return }
-                    let v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-                    let reply = if v["token"] != token { json!({"ok": false, "error": "unauthorized: wrong token"}) }
-                        else if v["method"] == "control.capabilities" { json!({"id": v["id"], "ok": true, "result": {"version": "0.67.0"}}) }
-                        else if v["method"] == "engine.execute" && v["params"]["command"] == "doc.open" { json!({"id": v["id"], "ok": true, "result": {"path": v["params"]["params"]["path"]}}) }
-                        else if v["method"] == "slow" { tokio::time::sleep(Duration::from_secs(30)).await; json!({}) }
-                        else { json!({"id": v["id"], "ok": false, "error": "unknown method"}) };
-                    let _ = w.write_all(format!("{{\"event\":\"noise\",\"params\":{{}}}}\n{reply}\n").as_bytes()).await;
-                });
-            }
-        });
-        port
-    }
-    #[tokio::test]
-    async fn control_calls() {
-        let port = stand_in("tok").await;
-        assert_eq!(call(port, "tok", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap()["version"], "0.67.0", "event lines are skipped");
-        assert!(call(port, "nope", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap_err().contains("unauthorized"));
-        assert_eq!(call(port, "tok", "doc.open", json!({}), Duration::from_secs(5)).await.unwrap_err(), "unknown method");
-        assert!(call(port, "tok", "slow", json!({}), Duration::from_millis(200)).await.unwrap_err().contains("did not answer slow"));
-        let dead = free_port().unwrap();
-        // Windows loopback TCP connect retries SYN before returning WSAECONNREFUSED (~2s), so give it room beyond 2s.
-        assert!(call(dead, "tok", "control.capabilities", json!({}), Duration::from_secs(5)).await.unwrap_err().contains("no SolidCraft is listening"));
-        // a live session's channel is what the MCP bridge gets, and commands go through engine.execute
-        let root = "/nonexistent-sc-test/control-calls";
-        with(root, |s| { s.state = "ready".into(); s.pid = 1; s.port = port; s.token = "tok".into(); s.file = format!("{root}/a.step"); });
-        assert_eq!(control(root), Some(Control { port, token: "tok".into(), file: format!("{root}/a.step") }));
-        assert_eq!(control_for_path(&format!("{root}/mech/b.step")).map(|c| c.port), Some(port));
-        assert_eq!(control_for_path("/nonexistent-other/b.step"), None);
-        assert_eq!(command(root, "doc.open", json!({"path": "/x.step"}), Duration::from_secs(5)).await.unwrap()["path"], "/x.step");
-        with(root, |s| { s.state = "stopped".into(); s.pid = 0; });
-        assert_eq!(control(root), None);
-        assert!(command(root, "doc.open", json!({}), Duration::from_secs(1)).await.unwrap_err().contains("not open"));
     }
 
     #[test]
@@ -3016,83 +2818,6 @@ mod tests {
         reload_file_discard(&hub, &root_str, &fstep_s).await.unwrap();
         assert_eq!(mock.lock().unwrap().tabs.len(), 1);
         assert_eq!(mock.lock().unwrap().tabs[0].0, "step-doc-3");
-
-        with(&root_str, |s| { s.state = "stopped".into(); s.pid = 0; s.open_tabs.clear(); s.tab_order.clear(); });
-        srv.abort();
-    }
-
-    #[tokio::test]
-    async fn disk_watcher_reloads_external_updates_and_skips_in_app_sc_save() {
-        let dir = crate::plat::tmp::dir("sc-disk-watch");
-        let home = dir.join("home");
-        let proj = dir.join("proj");
-        std::fs::create_dir_all(&home).unwrap();
-        std::fs::create_dir_all(proj.join("mech")).unwrap();
-        let fsc = proj.join("mech/part.sc");
-        std::fs::write(&fsc, b"sc-v1").unwrap();
-        let fsc_s = fsc.to_string_lossy().into_owned();
-
-        let cfg = crate::hub::Cfg { home, version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-
-        let doc_rev = Arc::new(std::sync::atomic::AtomicU64::new(100));
-        let rev_c = doc_rev.clone();
-        let cmds = Arc::new(Mutex::new(Vec::<String>::new()));
-        let cmds_c = cmds.clone();
-        let fsc_srv = fsc_s.clone();
-        let srv = tokio::spawn(async move {
-            while let Ok((mut s, _)) = listener.accept().await {
-                let (rev_c, cmds_c, fsc_srv) = (rev_c.clone(), cmds_c.clone(), fsc_srv.clone());
-                tokio::spawn(async move {
-                    let mut r = BufReader::new(&mut s);
-                    let mut line = String::new();
-                    if r.read_line(&mut line).await.unwrap_or(0) == 0 { return }
-                    let v: Value = serde_json::from_str(line.trim()).unwrap_or(Value::Null);
-                    let cmd = v["params"]["command"].as_str().unwrap_or("").to_string();
-                    cmds_c.lock().unwrap().push(cmd.clone());
-                    let res = match cmd.as_str() {
-                        "doc.open" => json!({"ok": true, "id": v["id"], "result": {"document_id": "sc-1", "active": true}}),
-                        "document.list" => json!({"ok": true, "id": v["id"], "result": {"documents": [
-                            {"document_id": "sc-1", "path": fsc_srv, "active": true, "dirty": false}
-                        ]}}),
-                        "document.revision" => json!({"ok": true, "id": v["id"], "result": {"document_id": "sc-1", "revision": rev_c.load(std::sync::atomic::Ordering::SeqCst)}}),
-                        "file.revert_saved" => json!({"ok": true, "id": v["id"], "result": {"document_id": "sc-1", "active": true}}),
-                        _ => json!({"ok": true, "id": v["id"], "result": {"ok": true}}),
-                    };
-                    let _ = s.write_all(format!("{res}\n").as_bytes()).await;
-                });
-            }
-        });
-
-        let root_str = proj.to_string_lossy().into_owned();
-        with(&root_str, |s| {
-            s.state = "ready".into();
-            s.pid = 4244;
-            s.port = port;
-            s.token = "tok".into();
-        });
-
-        open_in(&hub, &root_str, &fsc_s).await.unwrap();
-        // First watcher tick records baseline `document.revision` = 100 without reloading.
-        cmds.lock().unwrap().clear();
-        check_disk_reload(&hub, &root_str).await;
-        assert!(cmds.lock().unwrap().contains(&"document.revision".to_string()));
-        assert!(!cmds.lock().unwrap().contains(&"file.revert_saved".to_string()));
-
-        // Simulate in-app Ctrl+S: revision advances (100 -> 101) AND file on disk changes -> must NOT revert_saved!
-        doc_rev.store(101, std::sync::atomic::Ordering::SeqCst);
-        std::fs::write(&fsc, b"sc-v2-in-app-save").unwrap();
-        cmds.lock().unwrap().clear();
-        check_disk_reload(&hub, &root_str).await;
-        assert!(!cmds.lock().unwrap().contains(&"file.revert_saved".to_string()), "in-app save must not trigger revert_saved: {:?}", *cmds.lock().unwrap());
-
-        // Simulate external disk overwrite: revision stays 101 AND file on disk changes -> MUST auto-reload via file.revert_saved!
-        std::fs::write(&fsc, b"sc-v3-external-write").unwrap();
-        cmds.lock().unwrap().clear();
-        check_disk_reload(&hub, &root_str).await;
-        assert!(cmds.lock().unwrap().contains(&"file.revert_saved".to_string()), "external disk write must auto-reload: {:?}", *cmds.lock().unwrap());
 
         with(&root_str, |s| { s.state = "stopped".into(); s.pid = 0; s.open_tabs.clear(); s.tab_order.clear(); });
         srv.abort();

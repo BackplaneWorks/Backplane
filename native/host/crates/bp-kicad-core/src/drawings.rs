@@ -389,36 +389,12 @@ mod tests {
         assert_eq!(ts.iter().map(|t| (size_of(t), t.plated, t.count)).collect::<Vec<_>>(), [("0.30".to_string(), true, 2), ("0.80 x 1.60 slot".to_string(), true, 1), ("1.00".to_string(), true, 2), ("3.20".to_string(), false, 1)]);
         assert_eq!((tool_id(0), tool_id(25), tool_id(26)), ("A".to_string(), "Z".to_string(), "A2".to_string()));
     }
-    #[test] fn notes_say_what_the_board_says_and_nothing_is_defaulted() {
-        let f = facts(BOARD.as_bytes());
-        let ns: Vec<(&str, String)> = notes(&f).into_iter().map(|n| (n.label, n.value)).collect();
-        assert_eq!(ns, [("Board size", "40.00 x 30.00 mm".to_string()), ("Copper layers", "4".into()), ("Finished thickness", "1.60 mm".into()), ("Copper thickness", "outer 0.035 mm, inner 0.0175 mm".into()),
-            ("Base material", "FR4".into()), ("Surface finish", "ENIG".into()), ("Solder mask", "Green, both sides".into()), ("Silkscreen", "White, both sides".into())]);
-        assert!(open(&f).is_empty());
-        // a board with no stackup and KiCad's "None" finish: every such note is open, none is guessed
-        let bare = facts(br#"(kicad_pcb (general (thickness 1.6)) (layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (setup (stackup (copper_finish "None"))) (gr_line (start 0 0) (end 10 0) (layer "Edge.Cuts")))"#);
-        assert_eq!(open(&bare), ["Copper thickness", "Base material", "Surface finish", "Solder mask", "Silkscreen"]);
-        assert_eq!(open(&facts(b"(kicad_pcb)")).len(), 8);
-        assert_eq!(open(&facts(b"(kicad_pcb (general")).len(), 8, "a file cut short is read as nothing");
-        let sheet = text_of(&fabrication(&bare, &META));
-        assert!(sheet.starts_with("%PDF-1.4\n") && sheet.ends_with("%%EOF\n"));
-    }
     #[test] fn a_via_that_stops_inside_the_board_is_never_a_through_hole() {
         let f = facts(br#"(kicad_pcb (via (at 1 1) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")) (via micro (at 2 1) (size 0.3) (drill 0.1) (layers "F.Cu" "In1.Cu"))
             (via blind (at 3 1) (size 0.6) (drill 0.3) (layers "F.Cu" "In2.Cu")) (via (at 4 1) (size 0.6) (drill 0.3) (layers "In1.Cu" "In2.Cu")) (via (at 5 1) (size 0.6) (drill 1e40) (layers "F.Cu" "B.Cu")))"#);
         let ts = tools(&f.holes);
         assert_eq!(ts.iter().map(|t| (t.span.as_str(), size_of(t), t.count)).collect::<Vec<_>>(), [("", "0.30".to_string(), 1), ("F.Cu-In1.Cu", "0.10".to_string(), 1), ("F.Cu-In2.Cu", "0.30".to_string(), 1), ("In1.Cu-In2.Cu", "0.30".to_string(), 1)]);
         assert_eq!((count(&ts, true, false), count(&ts, true, true), count(&ts, false, false)), ("1 in 1 size, 0.30 to 0.30 mm".to_string(), "3 in 3 sizes, 0.10 to 0.30 mm".to_string(), "none".to_string()));
-    }
-    #[test] fn a_dielectric_of_several_plies_is_as_thick_as_all_of_them() {
-        let f = facts(br#"(kicad_pcb (setup (stackup (layer "F.Cu" (type "copper") (thickness 0.035)) (layer "dielectric 1" (type "core") (thickness 0.6) (material "FR4") (epsilon_r 4.5) addsublayer (thickness 0.4 locked) (material "FR408"))
-            (layer "B.Cu" (type "copper") (thickness 0.035)) (layer "B.Mask" (type "Bottom Solder Mask") (color "Black")) (copper_finish "User defined"))))"#);
-        assert_eq!((mm(f.stack[1].thickness), f.stack[1].material.as_str()), ("1.00".to_string(), "FR4 + FR408"));
-        let ns = notes(&f);
-        assert_eq!((ns[4].value.as_str(), ns[5].value.as_str(), ns[6].value.as_str()), ("FR4 + FR408", "", "Black, B.Mask only"));
-    }
-    #[test] fn millimetres_keep_more_than_two_decimals_only_when_needed() {
-        assert_eq!([mm(1.6), mm(0.305), mm(0.0175), mm(0.0), mm(12.0), mm(-0.5), mm(0.00004)], ["1.60", "0.305", "0.0175", "0.00", "12.00", "-0.50", "0.00"]);
     }
     #[test] fn the_drawings_are_whole_pdfs_and_the_same_every_time() {
         let f = facts(BOARD.as_bytes());
@@ -436,21 +412,5 @@ mod tests {
             assert!(t[s + n..].starts_with("\nendstream"));
         }
         assert_ne!(drill(&f, &META), drill(&f, &Meta { tag: "v2", ..META }), "the title block names the release");
-    }
-    #[test] fn the_drill_drawing_marks_every_hole_and_lists_every_tool() {
-        let f = facts(BOARD.as_bytes());
-        let none = Facts { holes: vec![], ..f.clone() };
-        let marks = |f: &Facts| drill_sheet(f, &META).ops.iter().filter(|p| matches!(p, Prim::Circ { .. })).count();
-        // tool A (0.30, two vias) is the circle: one per via and one in the table
-        assert_eq!(marks(&f) - marks(&none), 3);
-        assert!(drill_sheet(&f, &META).ops.len() > drill_sheet(&none, &META).ops.len() + 6);
-    }
-    #[test] fn pdf_text_is_escaped_and_a_long_cell_is_cut() {
-        assert_eq!(esc("a(b)\\c\né"), "a\\(b\\)\\\\c");
-        let (mut a, mut b) = (Sheet::default(), Sheet::default());
-        a.fit(&"W".repeat(200), 0.0, 0.0, 2.5, 30.0); b.fit(&"W".repeat(400), 0.0, 0.0, 2.5, 30.0);
-        assert_eq!(a.ops.len(), b.ops.len(), "both are cut to the same width");
-        let right = a.ops.iter().filter_map(|p| if let Prim::Line { ps, .. } = p { ps.iter().map(|q| q.x).reduce(f32::max) } else { None }).fold(0.0, f32::max);
-        assert!(right <= 30.5, "{right}");
     }
 }

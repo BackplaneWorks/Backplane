@@ -46,11 +46,6 @@ impl TaskFold {
             crate::ckpt::saved("term_tasks", self.seen);
         }
     }
-    #[cfg(test)]
-    pub fn save_now(&self, store: &Store) {
-        crate::ckpt::save_json(&Self::path(store), store, self.seen, crate::ckpt::stamps::TERM_TASKS, self);
-        crate::ckpt::saved("term_tasks", self.seen);
-    }
     pub fn parse_line(line: &str) -> Option<(bool, String, String, String)> {
         if !(line.contains("\"TaskSet\"") || line.contains("\"TaskDeleted\"")) { return None }
         let v = serde_json::from_str::<Value>(line).ok()?;

@@ -7,7 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 
-// test/mobile/hubs_cases.json holds this and iOS's HubList.swift to the same answers (scripts/mobile/ios-hub-list-test.sh runs the Swift side,
+// test/mobile/hubs_cases.json holds this and iOS's HubList.swift to the same answers (scripts/mobile/ios-unit-tests.sh runs the Swift side,
 // test/mobile/hub_list_ref.py the table itself).
 class HubListTest {
     private val cases: JSONObject by lazy {

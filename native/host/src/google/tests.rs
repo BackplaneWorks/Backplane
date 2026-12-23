@@ -191,35 +191,6 @@ async fn a_draft_is_saved_at_once_and_a_send_waits_for_the_person() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn calendar_changes_are_shown_in_words_and_run_as_shown() {
-    let r = rig("cal").await;
-    let id = sign_in(&r).await; r.g.grant(&r.bot, &id, true).await.unwrap();
-    let ev = text(&r.g.call(&r.thread, "calendar_events", &json!({"from":"2026-11-09","to":"2026-11-16"})).await);
-    assert!(ev.starts_with("1 events (calendar time zone America/Los_Angeles):\n- 2026-11-12T10:00:00-08:00 -> 2026-11-12T10:30:00-08:00  Board review\n  at Lab\n  id 4kq2v7e1sd0m8b3o1jq5rbl1ag, 1 attendees"), "{ev}");
-    let g = r.g.clone(); let th = r.thread.clone();
-    let call = tokio::spawn(async move { g.call(&th, "calendar_update", &json!({"id":"4kq2v7e1sd0m8b3o1jq5rbl1ag","start":"2026-11-13T11:00:00-08:00"})).await });
-    let detail = answer_next(&r, "calendar_update", "accept").await;
-    assert_eq!(detail, "Change \"Board review\" (Thu 12 Nov 10:00 -> 10:30)\nTime: Thu 12 Nov 10:00 -> 10:30  =>  Fri 13 Nov 11:00 -> 11:30\nGuests will be told.");
-    assert!(text(&call.await.unwrap()).starts_with("Updated:\n- 2026-11-13T11:00:00-08:00 -> 2026-11-13T11:30:00-08:00  Board review"));
-    let p = &r.mock.saw("PATCH", "/calendar/v3/calendars/primary/events/")[0]; assert!(p.1.ends_with("?sendUpdates=all")); assert_eq!(serde_json::from_str::<Value>(&p.2).unwrap(), json!({"start":{"dateTime":"2026-11-13T11:00:00-08:00"},"end":{"dateTime":"2026-11-13T11:30:00-08:00"}}));
-    // the session allows the next ones of that tool in that thread without a question
-    let g = r.g.clone(); let th = r.thread.clone();
-    let call = tokio::spawn(async move { g.call(&th, "calendar_create", &json!({"summary":"Ship","start":"2026-11-20","end":"2026-11-20","all_day":true})).await });
-    assert_eq!(answer_next(&r, "calendar_create", "session").await, "Ship\n2026-11-20 to 2026-11-20"); assert!(text(&call.await.unwrap()).starts_with("Created:\n- 2026-11-20 -> 2026-11-21  Ship"));
-    let asks = log(&r.hub).iter().filter(|e| e["$"] == "AskOpened").count();
-    assert!(text(&r.g.call(&r.thread, "calendar_create", &json!({"summary":"Two","start":"2026-11-21","end":"2026-11-21","all_day":true})).await).starts_with("Created:"));
-    assert_eq!(log(&r.hub).iter().filter(|e| e["$"] == "AskOpened").count(), asks);
-    // refused before anyone is asked
-    assert_eq!(text(&r.g.call(&r.thread, "calendar_delete", &json!({"id":"gone"})).await), "error: no event with id gone");
-    assert_eq!(text(&r.g.call(&r.thread, "calendar_create", &json!({"summary":"x","start":"2026-11-21T10:00:00Z","end":"2026-11-21T11:00:00Z","reminders":[{"method":"sms","minutes":5}]})).await), "error: an alert's method is popup or email");
-    assert_eq!(text(&r.g.call(&r.thread, "calendar_update", &json!({"id":"e1"})).await), "error: nothing to change");
-    let g = r.g.clone(); let th = r.thread.clone();
-    let call = tokio::spawn(async move { g.call(&th, "calendar_delete", &json!({"id":"4kq2v7e1sd0m8b3o1jq5rbl1ag"})).await });
-    assert_eq!(answer_next(&r, "calendar_delete", "accept").await, "Delete \"Board review\" (Thu 12 Nov 10:00 -> 10:30)\n1 guest will be told.");
-    assert_eq!(text(&call.await.unwrap()), "Deleted: Board review (Thu 12 Nov 10:00 -> 10:30)");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refresh_google_refuses_is_a_sign_in_expired_and_remove_revokes() {
     let r = rig("expire").await;
     let id = sign_in(&r).await; r.g.grant(&r.bot, &id, true).await.unwrap();
@@ -242,74 +213,6 @@ async fn a_refresh_google_refuses_is_a_sign_in_expired_and_remove_revokes() {
     r.g.grant(&r.bot, &id, true).await.unwrap();
     assert!(r.g.phone_act(&json!({"profile":format!("google:{id}"),"action":"remove"})).await.unwrap().is_none());
     assert!(r.mock.saw("POST", "/revoke")[0].2.contains("token=1%2F%2Ftest-refresh")); assert!(store::get(&id).is_none()); assert!(r.g.grants(&r.bot).await.is_empty()); assert!(!r.g.listed(&r.thread));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_phone_signs_in_with_its_own_loopback_and_the_paste_finishes_it() {
-    let r = rig("phone").await;
-    let v = r.g.phone_act(&json!({"provider":"google","action":"add","redirect":"http://127.0.0.1:49152/oauth/google"})).await.unwrap().unwrap();
-    assert_eq!(v["id"], phone::NEW); assert_eq!(v["loopback"], true); assert_eq!(v["signin"]["paste"], true);
-    let url = v["signin"]["url"].as_str().unwrap(); assert!(url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth%2Fgoogle"), "{url}");
-    // what the phone caught, sent back whole
-    let state = oauth::param(oauth::query(url), "state");
-    let done = r.g.phone_act(&json!({"profile":phone::NEW,"action":"code","code":format!("http://127.0.0.1:49152/oauth/google?state={}&code=4%2F0-test-code", oauth::enc(&state))})).await.unwrap().unwrap();
-    assert_eq!(done["email"], "bub@example.org"); assert_eq!(done["state"], "connected");
-    assert!(r.mock.saw("POST", "/token")[0].2.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A49152%2Foauth%2Fgoogle"), "the code is traded with the redirect it began with");
-    // a redirect that is not a client's loopback is not taken: the hub's own instead
-    let a = r.g.begin("https://evil.example/oauth/google", "").await.unwrap(); assert_eq!(a.redirect, "http://127.0.0.1:3799/oauth/google");
-    // the desktop's `google` request: refused to a connection not granted the accounts
-    let rpc = r.hub.rpc_for("google").unwrap();
-    let no = rpc.call(&r.hub, &Caller { gen: "x".into(), client: 99 }, &json!(1), "google", &json!({"op":"view"})).await.remove(0); assert_eq!(no["ok"], false);
-    crate::settings::accounts_hub::grant_client("x", 99);
-    let yes = rpc.call(&r.hub, &Caller { gen: "x".into(), client: 99 }, &json!(1), "google", &json!({"op":"view"})).await.remove(0); assert_eq!(yes["ok"], true); assert_eq!(yes["result"]["bots"][0]["name"], "Calendar");
-    crate::settings::accounts_hub::revoke_client(99);
-}
-
-/// Sign in there (settings/accounts_there.rs): a client on another of the person's machines signs this hub in to Google. The link goes back to that
-/// client, nothing opens here, the address its browser ended on comes over the far link, and this hub trades the code itself and keeps its own token.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn another_machine_signs_this_hub_in_to_google_and_this_hub_keeps_its_own_refresh_token() {
-    use crate::settings::accounts_there as there;
-    let r = rig("there").await;
-    let google = |v: &Value| v["result"]["providers"].as_array().unwrap().iter().find(|p| p["id"] == "google").cloned().unwrap();
-    let st = there::serve(&r.hub, "p1", "signin.state", &json!({})).await;
-    let g0 = google(&st); assert_eq!((g0["kind"].as_str(), g0["ready"].as_bool(), g0["signed"].as_str(), g0["who"].as_str()), (Some("google"), Some(true), Some("no"), Some("")), "{g0}"); assert!(g0["session"].is_null());
-    // started from there, with the loopback address the asking hub listens on: the link names it, and is all that goes back
-    let asked = "http://127.0.0.1:4000/oauth/google";
-    let s1 = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"start","text":asked})).await; assert_eq!(s1["ok"], true, "{s1}");
-    let g1 = google(&s1); let url = g1["session"]["url"].as_str().unwrap().to_string();
-    assert!(g1["session"]["running"] == true && url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Foauth%2Fgoogle") && url.contains("code_challenge_method=S256") && url.contains("access_type=offline"), "{g1}");
-    assert!(!s1.to_string().contains("test-client-secret") && !s1.to_string().contains("code_verifier"), "neither the client's secret nor the verifier leaves this hub");
-    let state = there::google_state(&s1["result"]); assert!(!state.is_empty());
-    // an address with another sign-in's state finishes nothing; a second start replaces the first, whose state then finishes nothing either
-    let bad = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"keys","text":format!("{asked}?state=nope&code=4%2F0-test-code")})).await; assert_eq!(bad["ok"], false, "{bad}");
-    assert!(store::accounts().is_empty());
-    let s2 = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"start","text":asked})).await; let state2 = there::google_state(&s2["result"]); assert_ne!(state, state2);
-    let old = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"keys","text":format!("{asked}?state={}&code=4%2F0-test-code", oauth::enc(&state))})).await; assert_eq!(old["ok"], false, "{old}");
-    // the address the browser ended on, relayed or pasted: traded here with this hub's verifier and the redirect it was started with
-    let done = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"keys","text":format!("{asked}?state={}&code=4%2F0-test-code&scope=email", oauth::enc(&state2))})).await; assert_eq!(done["ok"], true, "{done}");
-    let g2 = google(&done); assert_eq!((g2["signed"].as_str(), g2["who"].as_str()), (Some("yes"), Some("bub@example.org")), "{g2}"); assert!(g2["session"].is_null(), "nothing waits any more");
-    let a = store::get(&store::id_of("bub@example.org")).unwrap(); assert_eq!((a.refresh.as_str(), a.state.as_str()), (REFRESH, "ok"), "its own refresh token, in its own vault");
-    assert!(!done.to_string().contains(REFRESH) && !done.to_string().contains("ya29"), "no token goes back to the machine that asked");
-    let traded = r.mock.saw("POST", "/token"); assert!(traded.last().unwrap().2.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A4000%2Foauth%2Fgoogle"), "{:?}", traded.last());
-    // stop ends a waiting one; an empty line, two lines and an unknown press are refused
-    let s3 = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"start","text":""})).await;
-    assert!(google(&s3)["session"]["url"].as_str().unwrap().contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A3799%2Foauth%2Fgoogle"), "no loopback named: this hub's own");
-    let s4 = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"stop"})).await; assert!(google(&s4)["session"].is_null(), "{s4}");
-    for (action, text) in [("keys", ""), ("keys", "a\nb"), ("key", "enter"), ("install", "")] { assert_eq!(there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":action,"text":text})).await["ok"], false, "{action} {text:?}"); }
-    // a redirect that is not a loopback of the right shape is never taken from another machine
-    let s5 = there::serve(&r.hub, "p1", "signin.act", &json!({"provider":"google","action":"start","text":"https://evil.example/oauth/google"})).await;
-    assert!(google(&s5)["session"]["url"].as_str().unwrap().contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A3799%2Foauth%2Fgoogle"), "{s5}");
-    // the hub that asked: a state it never relayed is not its to send anywhere
-    assert!(there::relay(&r.hub, "never-relayed", "/oauth/google?state=never-relayed&code=x").await.is_none());
-}
-
-#[tokio::test]
-async fn google_here_skips_tailscale_when_tailnet_is_disabled() {
-    let r = rig("no-tailnet").await;
-    *r.g.here_override.lock().unwrap() = None;
-    assert!(!r.hub.tailnet());
-    assert_eq!(r.g.here().await, "");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

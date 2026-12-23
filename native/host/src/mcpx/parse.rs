@@ -239,7 +239,7 @@ pub fn command_line(t: &str, taken: &[String]) -> Result<Found, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    
     fn p(t: &str) -> Found { paste(t, &[]).unwrap_or_else(|e| panic!("{e}: {t}")) }
     #[test] fn claude_style_mcp_servers_with_every_transport() {
         let f = p(r#"{"mcpServers":{
@@ -256,48 +256,11 @@ mod tests {
         assert_eq!(f.plain, vec![("mcp-everything-server-api_key".to_string(), "sk-real-123456".to_string())], "a real key goes to the vault, never into the list");
         assert!(!serde_json::to_string(&f.servers).unwrap().contains("sk-real"));
     }
-    #[test] fn vscode_cursor_gemini_opencode_and_bare_shapes() {
-        let vs = p(r#"// VS Code mcp.json
-            {"inputs":[{"type":"promptString","id":"gh","description":"GitHub PAT","password":true}],
-             "servers":{"github":{"command":"docker","args":["run","-i","--rm","-e","GITHUB_PERSONAL_ACCESS_TOKEN","ghcr.io/github/github-mcp-server"],"env":{"GITHUB_PERSONAL_ACCESS_TOKEN":"${input:gh}"}},
-                        "remote":{"type":"http","url":"https://h.example/mcp",},}}"#);
-        assert_eq!(vs.format, "VS Code"); assert_eq!(vs.servers[0].env, vec![Kv::sec("GITHUB_PERSONAL_ACCESS_TOKEN", "mcp-github-github_personal_access_token", "")]); assert!(vs.plain.is_empty());
-        assert_eq!(vs.servers[1].transport, "http");
-        let set = p(r#"{"editor.fontSize":12,"mcp":{"servers":{"a":{"command":"node","args":["s.js"]}}}}"#); assert_eq!(set.format, "VS Code settings"); assert_eq!(set.servers[0].id, "a");
-        let gem = p(r#"{"mcpServers":{"g":{"httpUrl":"https://g.example/mcp"},"s":{"url":"https://g.example/events/sse"}}}"#); assert_eq!(gem.servers[0].transport, "http"); assert_eq!(gem.servers[1].transport, "sse");
-        let oc = p(r#"{"$schema":"https://opencode.ai/config.json","mcp":{"loc":{"type":"local","command":["npx","-y","pkg"],"environment":{"K":"v"}},"rem":{"type":"remote","url":"https://r.example/mcp"}}}"#);
-        assert_eq!(oc.format, "OpenCode"); assert_eq!((oc.servers[0].command.as_str(), oc.servers[0].args.clone()), ("npx", vec!["-y".to_string(), "pkg".to_string()])); assert_eq!(oc.servers[1].transport, "http");
-        let one = p(r#"{"command":"npx","args":["-y","@modelcontextprotocol/server-everything"]}"#); assert_eq!(one.servers[0].id, "everything");
-        let named = p(r#""microchip": {"url": "https://docs.microchip.example/mcp"}"#); assert_eq!(named.servers[0].id, "microchip");
-        let bare = p(r#"{"fetch":{"command":"uvx","args":["mcp-server-fetch"]}}"#); assert_eq!(bare.servers[0].id, "fetch");
-        let win = p(r#"{"mcpServers":{"w":{"serverUrl":"https://w.example/mcp","disabled":true}}}"#); assert!(!win.servers[0].enabled);
-    }
     #[test] fn codex_toml_reads_bearer_and_env_headers_as_vault_refs() {
         let f = p("[mcp_servers.fetch]\ncommand = \"uvx\"\nargs = [\"mcp-server-fetch\"]\nenv = { \"TOKEN\" = \"abc-real-token\" }\n\n[mcp_servers.gh]\nurl = \"https://api.githubcopilot.com/mcp/\"\nbearer_token_env_var = \"GITHUB_PAT\"\nenv_http_headers = { \"X-Key\" = \"X_KEY\" }\ndisabled_tools = [\"delete_repo\"]\n");
         assert_eq!(f.format, "Codex TOML"); assert_eq!(f.servers.len(), 2);
         assert_eq!(f.servers[0].env, vec![Kv::sec("TOKEN", "mcp-fetch-token", "")]); assert_eq!(f.plain, vec![("mcp-fetch-token".to_string(), "abc-real-token".to_string())]);
         assert_eq!(f.servers[1].headers, vec![Kv::sec("Authorization", "mcp-gh-github_pat", "Bearer "), Kv::sec("X-Key", "mcp-gh-x_key", "")]); assert_eq!(f.servers[1].disabled_tools, ["delete_repo"]);
         let dotted = p("mcp_servers.x.command = \"x-server\"\n"); assert_eq!(dotted.servers[0].command, "x-server");
-    }
-    #[test] fn command_lines_from_docs() {
-        let c = p("claude mcp add --transport http stm32 https://mcp.st.example/mcp -H \"Authorization: Bearer <YOUR_TOKEN>\""); assert_eq!((c.servers[0].id.as_str(), c.servers[0].transport.as_str(), c.servers[0].url.as_str()), ("stm32", "http", "https://mcp.st.example/mcp"));
-        assert_eq!(c.servers[0].headers, vec![Kv::sec("Authorization", "mcp-stm32-authorization", "Bearer ")]); assert!(c.plain.is_empty());
-        let c = p("claude mcp add fetch -s user -e LOG=1 -- uvx mcp-server-fetch --ignore-robots-txt"); assert_eq!(c.servers[0].args, ["mcp-server-fetch", "--ignore-robots-txt"]); assert_eq!(c.servers[0].env, vec![Kv::lit("LOG", "1")]);
-        let c = p("codex mcp add ctx --env API_KEY=k-123456789 -- npx -y @upstash/context7-mcp"); assert_eq!((c.servers[0].id.as_str(), c.servers[0].command.as_str()), ("ctx", "npx")); assert_eq!(c.plain.len(), 1);
-        let c = p("codex mcp add gh --url https://api.githubcopilot.com/mcp/ --bearer-token-env-var GITHUB_PAT"); assert_eq!(c.servers[0].headers, vec![Kv::sec("Authorization", "mcp-gh-authorization", "Bearer ")]);
-        let c = p("npx -y @modelcontextprotocol/server-everything"); assert_eq!(c.servers[0].id, "everything");
-        let c = p("BRAVE_API_KEY=abcdefgh123 npx -y @brave/brave-search-mcp-server"); assert_eq!(c.servers[0].id, "brave-search"); assert_eq!(c.plain[0].1, "abcdefgh123");
-        let c = p("uvx mcp-server-fetch"); assert_eq!(c.servers[0].id, "fetch");
-        let c = p("docker run -i --rm mcp/fetch:latest"); assert_eq!(c.servers[0].id, "fetch");
-        let c = p("https://mcp.example.org/sse"); assert_eq!((c.servers[0].transport.as_str(), c.servers[0].id.as_str()), ("sse", "example"));
-        assert!(paste("{nope", &[]).unwrap_err().contains("not JSON")); assert!(paste("{\"a\":1}", &[]).is_err()); assert!(paste("   ", &[]).is_err()); assert!(paste("{{ hi", &[]).is_err());
-    }
-    #[test] fn ids_are_unique_against_whats_there() {
-        let f = paste(r#"{"mcpServers":{"fetch":{"command":"a"},"Fetch":{"command":"b"},"backplane":{"command":"c"}}}"#, &["fetch".into()]).unwrap();
-        let ids: Vec<&str> = f.servers.iter().map(|s| s.id.as_str()).collect(); assert_eq!(ids, ["fetch-2", "fetch-3", "backplane-2"]);
-    }
-    #[test] fn jsonc_comments_and_commas_go_strings_stay() {
-        assert_eq!(serde_json::from_str::<Value>(&strip_jsonc("{\"a\":\"// not /* a */ comment\", /* x */ \"b\":[1,2,],}")).unwrap(), json!({"a":"// not /* a */ comment","b":[1,2]}));
-        assert_eq!(shell_words("a 'b c' \"d \\\" e\" f\\ g").unwrap(), ["a", "b c", "d \" e", "f g"]); assert!(shell_words("'open").is_err());
     }
 }

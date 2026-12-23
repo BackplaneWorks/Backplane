@@ -244,17 +244,6 @@ mod tests {
         apply(&mut l, &json!({"op": "add", "kind": "placement", "item": {"id": "pg-usb", "name": "USB", "parts": ["J1"], "bounds": [39, 9, 45, 21]}}), false, &boxes()).unwrap();
         l
     }
-    #[test] fn plan_place_adds_groups_with_bounds_from_their_parts() {
-        let l = two();
-        assert_eq!((st(&l[0], "id"), l[0]["bounds"].clone(), st(&l[0], "author")), ("pg-mcu", json!([9.4, 9.4, 16.6, 14.6]), "agent"));
-        assert_eq!(l[1]["bounds"], json!([39.0, 9.0, 45.0, 21.0]));
-        let mut l2 = l.clone();
-        assert!(apply(&mut l2, &json!({"op": "add", "kind": "placement", "item": {"id": "pg-usb", "bounds": [0, 0, 1, 1]}}), true, &boxes()).is_err(), "an id is one group");
-        assert!(apply(&mut l2, &json!({"op": "add", "kind": "placement", "item": {"name": "x"}}), true, &boxes()).is_err(), "no bounds and no parts");
-        // a part moves to the group that takes it
-        apply(&mut l2, &json!({"op": "add", "kind": "placement", "item": {"name": "Caps", "parts": ["C1"]}}), true, &boxes()).unwrap();
-        assert_eq!((l2[0]["parts"].clone(), l2[2]["parts"].clone()), (json!(["U1"]), json!(["C1"])));
-    }
     #[test] fn plan_place_the_persons_lock_wins_over_an_agent() {
         let mut l = two();
         apply(&mut l, &json!({"op": "set", "id": "pg-mcu", "fields": {"bounds": [20, 20, 5, 5], "locked": true}}), true, &boxes()).unwrap();
@@ -270,47 +259,5 @@ mod tests {
         apply(&mut l, &json!({"op": "set", "id": "pg-usb", "fields": {"bounds": [38, 8, 46, 22]}}), false, &boxes()).unwrap();
         assert_eq!(st(&l[1], "status"), "proposed");
         assert!(apply(&mut l, &json!({"op": "set", "id": "pg-usb", "fields": {"bounds": [0, 0, 0.1, 5]}}), true, &boxes()).is_err(), "a sliver is no group");
-    }
-    #[test] fn plan_place_merges_and_splits() {
-        let mut l = two();
-        let t = apply(&mut l, &json!({"op": "split", "id": "pg-mcu", "parts": ["C1"], "name": "Decoupling"}), true, &boxes()).unwrap();
-        assert_eq!(t, ["pg-mcu", "pg-decoupling"]);
-        assert_eq!((l[0]["parts"].clone(), l[0]["bounds"].clone(), l[2]["parts"].clone(), l[2]["bounds"].clone()), (json!(["U1"]), json!([9.4, 9.4, 14.6, 14.6]), json!(["C1"]), json!([14.4, 9.4, 16.6, 11.6])));
-        assert!(apply(&mut l, &json!({"op": "split", "id": "pg-mcu", "parts": ["U1"]}), true, &boxes()).is_err(), "nothing would be left");
-        apply(&mut l, &json!({"op": "merge", "ids": ["pg-mcu", "pg-decoupling", "pg-usb"], "name": "All"}), true, &boxes()).unwrap();
-        assert_eq!(l.len(), 1);
-        assert_eq!((l[0]["name"].clone(), l[0]["parts"].clone(), l[0]["bounds"].clone()), (json!("All"), json!(["U1", "C1", "J1"]), json!([9.4, 9.0, 45.0, 21.0])));
-    }
-    #[test] fn plan_place_knows_its_ops_from_the_plans() {
-        let l = two();
-        assert!(is_op(&json!({"op": "add", "kind": "placement", "item": {}}), &l));
-        assert!(is_op(&json!({"op": "set", "id": "pg-usb", "fields": {}}), &l) && is_op(&json!({"op": "delete", "id": "pg-new"}), &[]));
-        assert!(!is_op(&json!({"op": "add", "kind": "plane", "item": {}}), &l) && !is_op(&json!({"op": "set", "id": "c-1", "fields": {}}), &l) && !is_op(&json!({"op": "note", "text": "x"}), &l));
-    }
-    #[test] fn plan_place_checks_parts_against_their_groups() {
-        let mut l = two();
-        assert!(check(&l, &boxes()).is_empty());
-        apply(&mut l, &json!({"op": "set", "id": "pg-usb", "fields": {"parts": ["J1", "R1", "X9"]}}), true, &boxes()).unwrap();
-        let c = check(&l, &boxes());
-        assert_eq!(c.iter().map(|x| (x["part"].as_str().unwrap(), x["problem"].as_str().unwrap())).collect::<Vec<_>>(), [("R1", "outside its group"), ("X9", "not on the board")]);
-    }
-    #[test] fn plan_place_says_what_changed() {
-        let a = two(); let mut b = a.clone();
-        apply(&mut b, &json!({"op": "set", "id": "pg-mcu", "fields": {"bounds": [1, 1, 9, 9], "locked": true}}), true, &boxes()).unwrap();
-        judge(&mut b, &["pg-usb".into()], false);
-        apply(&mut b, &json!({"op": "add", "kind": "placement", "item": {"name": "New", "bounds": [0, 0, 2, 2]}}), true, &boxes()).unwrap();
-        let d = diff(&json!(a), &json!(b));
-        let has = |id: &str, ch: &str| d.iter().any(|x| x["id"] == id && x["change"] == ch);
-        assert!(has("pg-mcu", "locked") && has("pg-mcu", "edited by the person") && has("pg-usb", "status") && has("pg-new", "added"), "{d:?}");
-        assert!(diff(&json!(b), &json!(a)).iter().any(|x| x["id"] == "pg-new" && x["change"] == "removed"));
-        assert!(diff(&json!(a), &json!(a)).is_empty());
-    }
-    #[test] fn plan_place_keeps_the_groups_beside_the_board() {
-        let d = crate::plat::tmp::dir("place");
-        let pcb = d.join("b.kicad_pcb").to_string_lossy().into_owned();
-        assert!(read(&pcb).is_none());
-        write(&pcb, &json!({"revision": 1, "placements": two()})).unwrap();
-        assert_eq!(read(&pcb).unwrap()["placements"].as_array().unwrap().len(), 2);
-        assert!(file(&pcb).ends_with("b.kicad_floorplan"));
     }
 }

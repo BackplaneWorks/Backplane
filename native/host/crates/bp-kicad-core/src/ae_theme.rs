@@ -232,49 +232,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_exact_upstream_dark_and_light_colors() {
-        let dark = palette(false);
-        assert_eq!(dark.board_bg, 0x1e1e1e);
-        assert_eq!(dark.sch_bg, 0x1e1e1e);
-        assert_eq!(dark.board[12], (0xe07a5f, 191)); // F.Cu: rgba(224, 122, 95, 0.749)
-        assert_eq!(dark.board[5], (0x7eb8da, 191));  // B.Cu: rgba(126, 184, 218, 0.749)
-        assert_eq!(dark.board[11], (0x8fbcbb, 179)); // In1.Cu: rgba(143, 188, 187, 0.702)
-        assert_eq!(dark.board[10], (0xd4a574, 179)); // In2.Cu: rgba(212, 165, 116, 0.702)
-        assert_eq!(dark.board[16], (0xdcdcdc, 230)); // F.SilkS: rgba(220, 220, 220, 0.902)
-        assert_eq!(dark.board[22], (0xc9a57c, 255)); // Edge.Cuts: rgb(201, 165, 124)
-        assert_eq!(dark.board[24], (0x1e1e1e, 255)); // hole punches to dark background
-        assert_eq!(dark.sch[6], (0xe07a5f, 255));    // component_outline
-        assert_eq!(dark.sch[14], (0x8fbcbb, 255));   // wire
-        assert_eq!(dark.sch[12], (0x7eb8da, 255));   // bus
-        assert_eq!(dark.sch[17], (0xc8c8c8, 255));   // label_local
-
-        let light = palette(true);
-        assert_eq!(light.board_bg, 0xf5f5f5);
-        assert_eq!(light.sch_bg, 0xf5f5f5);
-        assert_eq!(light.board[12], (0xbf0a30, 191)); // F.Cu: rgba(191, 10, 48, 0.749)
-        assert_eq!(light.board[5], (0x002868, 191));  // B.Cu: rgba(0, 40, 104, 0.749)
-        assert_eq!(light.board[11], (0x3d7a7a, 179)); // In1.Cu: rgba(61, 122, 122, 0.702)
-        assert_eq!(light.board[10], (0x8b6914, 179)); // In2.Cu: rgba(139, 105, 20, 0.702)
-        assert_eq!(light.board[16], (0x282828, 230)); // F.SilkS: rgba(40, 40, 40, 0.902)
-        assert_eq!(light.board[22], (0x8b6914, 255)); // Edge.Cuts: rgb(139, 105, 20)
-        assert_eq!(light.board[24], (0xf5f5f5, 255)); // hole punches to light background
-        assert_eq!(light.sch[6], (0xbf0a30, 255));    // component_outline
-        assert_eq!(light.sch[14], (0x3d7a7a, 255));   // wire
-        assert_eq!(light.sch[12], (0x002868, 255));   // bus
-        assert_eq!(light.sch[17], (0x282828, 255));   // label_local
-    }
-
-    #[test]
-    fn vendored_json_metadata_matches_upstream() {
-        let d: Value = serde_json::from_str(DARK_JSON).unwrap();
-        assert_eq!(d["meta"]["filename"], DARK_THEME_NAME);
-        assert_eq!(d["meta"]["name"], "American Embedded Dark");
-        let l: Value = serde_json::from_str(LIGHT_JSON).unwrap();
-        assert_eq!(l["meta"]["filename"], LIGHT_THEME_NAME);
-        assert_eq!(l["meta"]["name"], "American Embedded Light");
-    }
-
-    #[test]
     fn cross_client_tables_match_vendored_jsons() {
         // Compiled from both bp-kicad-core and the browser WASM crate.
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors()

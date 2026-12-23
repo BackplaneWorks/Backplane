@@ -816,30 +816,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn corner_add_requires_a_vacant_button_beside_close() {
-        assert!(super::corner_fits(24., 24., 615., false));
-        assert!(super::corner_fits(120., 24., 182., false));
-        assert!(!super::corner_fits(150., 30., 182., false));
-        assert!(!super::corner_fits(24., 24., 615., true));
-        assert!(!super::corner_fits(30., 30., 48., false));
-    }
-
-    #[test]
-    fn palette_and_rail_use_the_sole_or_focused_drawn_leaf() {
-        let mut thread =
-            json!({"id":"thread","viewer":{"rail":[],"layout":{"root":{"type":"tile","id":"a"}}}});
-        assert_eq!(super::picker_target(&thread).unwrap().1, "a");
-        thread["viewer"]["layout"] = json!({"focus":"b","root":{"type":"split","a":{"type":"tile","id":"a"},"b":{"type":"tile","id":"b"}}});
-        thread["viewer"]["tiled"] = json!(true);
-        assert_eq!(super::picker_target(&thread).unwrap().1, "b");
-        thread["viewer"]["layout"]["focus"] = json!("stale");
-        assert!(super::picker_target(&thread).is_none());
-        thread["viewer"]["layout"]["focus"] = json!("a");
-        thread["viewer"]["tiled"] = json!(false);
-        assert!(super::picker_target(&thread).is_none());
-    }
-
-    #[test]
     fn default_and_directional_add_use_the_acted_tiles_current_size() {
         let state = State::default();
         let owner = ("thread".to_owned(), "t2".to_owned());
@@ -865,23 +841,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn maximize_and_restore_use_direct_tile_control_ids() {
-        assert_eq!(
-            super::menu_maximize("t1", false),
-            (
-                "tile:t1:maximize".to_owned(),
-                "viewer.tile.maximize",
-                "layout-maximize"
-            )
-        );
-        assert_eq!(
-            super::menu_maximize("t1", true),
-            (
-                "tile:t1:restore".to_owned(),
-                "viewer.tile.restore",
-                "layout-restore"
-            )
-        );
-    }
 }

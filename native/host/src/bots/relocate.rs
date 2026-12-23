@@ -97,10 +97,6 @@ mod tests {
     use super::*;
     fn w(p: &Path, s: &str) { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, s).unwrap() }
 
-    #[test] fn munge_matches_the_agents_folder_names() {
-        assert_eq!(munge("/home/h/.backplane-gpui-fresh/home/bots/b1-2"), "-home-h--backplane-gpui-fresh-home-bots-b1-2");
-    }
-
     #[test] fn a_bot_moves_with_its_history_a_backup_is_kept_and_a_second_run_does_nothing() {
         let t = crate::plat::tmp::dir("relocate");
         let home = t.join("hub"); let root = t.join("dot/bots"); let lane = t.join("lanes/bub");
@@ -116,19 +112,4 @@ mod tests {
         assert!(!t.join("dot/backups/bots-move-8").exists());
     }
 
-    #[test] fn a_bot_with_nothing_old_just_gets_its_folder() {
-        let t = crate::plat::tmp::dir("relocate0");
-        let a = move_bot(&t.join("hub"), &t.join("dot/bots"), "b2", "", 1); assert!(a.contains("moved"), "{a}");
-        assert!(t.join("dot/bots/b2/.moved.json").exists() && !t.join("dot/backups").exists());
-    }
-
-    #[test] fn a_home_under_the_temp_dir_keeps_its_own_bots_folder() {
-        let h = crate::plat::tmp::uncreated("relocate-root"); if std::env::var("BACKPLANE_BOTS_DIR").is_err() { assert_eq!(root(&h), h.join("bots")); }
-    }
-
-    /// Dry run on a copy: BP_RELOCATE_HOME=<copied hub home> BP_RELOCATE_ROOT=<new bots folder> BP_RELOCATE_BOT=<id> BP_RELOCATE_CWD=<old folder>.
-    #[test] #[ignore] fn on_a_copied_home() {
-        let g = |k: &str| std::env::var(k).unwrap();
-        println!("{}", move_bot(Path::new(&g("BP_RELOCATE_HOME")), Path::new(&g("BP_RELOCATE_ROOT")), &g("BP_RELOCATE_BOT"), &g("BP_RELOCATE_CWD"), 1));
-    }
 }

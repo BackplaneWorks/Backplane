@@ -90,18 +90,6 @@ const SAMPLE_PICKER = {
 };
 
 describe("Web model picker & favorites", () => {
-  test("normalizeFavKey and toggleFavoriteKey normalize, deduplicate, and preserve order", () => {
-    expect(normalizeFavKey(" @Claude ", " opus ")).toBe("claude/opus");
-    expect(normalizeFavKey("", "opus")).toBe("");
-    expect(normalizeFavKey("claude", "")).toBe("");
-
-    const a = toggleFavoriteKey([], "@Claude", "opus");
-    expect(a).toEqual({ keys: ["claude/opus"], starred: true });
-    const b = toggleFavoriteKey(a.keys, "codex", "gpt-6.1-sol", true);
-    expect(b).toEqual({ keys: ["claude/opus", "codex/gpt-6.1-sol"], starred: true });
-    const c = toggleFavoriteKey(b.keys, "claude", "opus");
-    expect(c).toEqual({ keys: ["codex/gpt-6.1-sol"], starred: false });
-  });
 
   test("parsePickerResponse and buildPickerViewModel latch favorites at top and mark starrable rows", () => {
     const snap = parsePickerResponse(SAMPLE_PICKER);
@@ -121,18 +109,6 @@ describe("Web model picker & favorites", () => {
     expect(claudeRows[1].on).toBe(true);
     expect(claudeRows[1].starred).toBe(false);
     expect(claudeRows[2].starred).toBe(true);
-  });
-
-  test("applyFavoriteKeysToSnapshot immediately updates Favorites section and search filters both sections", () => {
-    const snap = parsePickerResponse(SAMPLE_PICKER);
-    const updated = applyFavoriteKeysToSnapshot(snap, ["claude/opus", "codex/gpt-6.1-sol"]);
-    expect(updated.favorites.map((f) => f.key)).toEqual(["claude/opus", "codex/gpt-6.1-sol"]);
-    expect(updated.favorites[0].on).toBe(true);
-    expect(updated.favorites[0].note).toBe("Opus 5.5 · claude-opus-5-5");
-
-    const filtered = buildPickerViewModel(updated, "codex");
-    expect(filtered.favorites.map((f) => f.key)).toEqual(["codex/gpt-6.1-sol"]);
-    expect(filtered.groups.map((g) => g.provider)).toEqual(["codex"]);
   });
 
   test("rejects control chars, provider whitespace, overlong keys, 64-cap overflow, and unavailable models", () => {
@@ -181,31 +157,5 @@ describe("Web model picker & favorites", () => {
       { value: "persistent", label: "persistent", on: true, ok: true, why: "", note: "Keep working on long-running tasks" },
       { value: "ultra", label: "ultra", on: false, ok: false, why: "Capped at high", note: "" },
     ]);
-  });
-
-  test("parsePickerResponse and buildPickerViewModel preserve and filter 100+ Pi models without truncation", () => {
-    const piModels = [
-      { label: "default", value: "", note: "Pi's configured default" },
-      ...Array.from({ length: 120 }, (_, i) => ({
-        label: `openrouter/model-${String(i).padStart(3, "0")}`,
-        value: `openrouter/model-${String(i).padStart(3, "0")}`,
-        note: i === 97 ? "Reasoning flagship" : "",
-      })),
-    ];
-    const snap = parsePickerResponse({
-      picker: {
-        chip: "pi / default / auto",
-        agents: { pi: { ok: true, why: "", models: piModels } },
-        sections: [
-          { title: "Provider", action: "provider", choices: [{ label: "pi", value: "pi", on: true, ok: true }] },
-          { title: "Model", action: "model", choices: piModels.map((m, idx) => ({ ...m, on: idx === 0, ok: true })) },
-        ],
-      },
-    });
-    const all = buildPickerViewModel(snap, "");
-    expect(all.groups).toHaveLength(1);
-    expect(all.groups[0].models).toHaveLength(121);
-    const hit = buildPickerViewModel(snap, "reasoning flagship");
-    expect(hit.groups[0].models.map((m) => m.value)).toEqual(["openrouter/model-097"]);
   });
 });

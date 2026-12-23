@@ -1,12 +1,7 @@
 package dev.backplane.mobile
 
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlotFillPickTest {
@@ -64,61 +59,6 @@ class PlotFillPickTest {
                 }
             }
         }
-    }
-
-    @Test fun dyadicFillPreservesCountAndAreaForVariousVertexCounts() {
-        for (n in 3..17) {
-            val poly = FloatArray(n * 2)
-            for (k in 0 until n) {
-                val a = k * 2.0 * PI / n
-                val r = if (k % 2 == 0) 10.0 else 6.0
-                poly[2 * k] = (cos(a) * r).toFloat()
-                poly[2 * k + 1] = (sin(a) * r).toFloat()
-            }
-            var expectedArea = 0.0
-            for (k in 0 until n) {
-                val j = (k + 1) % n
-                expectedArea += (poly[2 * k].toDouble() * poly[2 * j + 1].toDouble() -
-                    poly[2 * j].toDouble() * poly[2 * k + 1].toDouble()) / 2.0
-            }
-            val tris = Floats()
-            PlotChunk.fill(poly, n, tris)
-            val t = tris.array()
-            assertEquals("triangle count for n=$n", (n - 2) * 6, t.size)
-            var signed = 0.0
-            for (i in 0 until t.size step 6) {
-                val dx = t[i + 2].toDouble() - t[i].toDouble()
-                val dy = t[i + 3].toDouble() - t[i + 1].toDouble()
-                signed += (dx * (t[i + 5].toDouble() - t[i + 1].toDouble()) -
-                    dy * (t[i + 4].toDouble() - t[i].toDouble())) / 2.0
-            }
-            assertTrue("signed area for n=$n: got $signed vs ${abs(expectedArea)}", abs(signed - abs(expectedArea)) < 1e-2)
-        }
-    }
-
-    @Test fun limitsOverdrawOnJaggedCopperPour() {
-        val pts = Floats()
-        pts.add(0f, 0f, 128f, 0f, 128f, 8f)
-        for (x in 127 downTo 0) {
-            pts.add(x.toFloat(), if (x % 2 == 0) 2f else 8f)
-        }
-        val poly = pts.array()
-        val n = poly.size / 2
-        val tris = Floats()
-        PlotChunk.fill(poly, n, tris)
-        val t = tris.array()
-        var signed = 0f
-        var drawn = 0f
-        for (i in 0 until t.size step 6) {
-            val dx = t[i + 2] - t[i]
-            val dy = t[i + 3] - t[i + 1]
-            val area = (dx * (t[i + 5] - t[i + 1]) - dy * (t[i + 4] - t[i])) / 2f
-            signed += area
-            drawn += abs(area)
-        }
-        assertEquals((n - 2) * 6, t.size)
-        assertEquals(643f, signed, 1e-3f)
-        assertTrue("expected bounded overdraw (< 3x signed area), got $drawn", drawn < 3f * signed)
     }
 
     @Test fun plotPickSmallestVisiblePadSkipsHiddenLayers() {

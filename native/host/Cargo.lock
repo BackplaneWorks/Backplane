@@ -189,7 +189,6 @@ name = "bp-plat"
 version = "0.17.3"
 dependencies = [
  "libc",
- "serde_json",
  "tokio",
  "windows-sys 0.61.2",
 ]

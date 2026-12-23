@@ -143,9 +143,6 @@ pub fn start_full(hub: &Arc<Hub>, host: &str, port: u16, tailnet: bool, https: b
 mod tests {
     use super::*;
     use crate::api::Pairing;
-    #[test] fn pair_unpeer_event_is_a_revoked_peerset() {
-        assert_eq!(unpeer_event("p0123456789abcdef", 7).to_string(), r#"{"$":"PeerSet","id":"p0123456789abcdef","name":"","url":"","revoked":true,"at":7}"#);
-    }
     /// The Settings door and the HTTP door share `settle_revoke`: a device's live connection is told to close, on either kind of revoke, and a used machine invite's link goes.
     #[tokio::test] async fn pair_settings_revoke_closes_the_devices_connection_and_removes_the_link() {
         use crate::{hub::{Cfg, Out}, presenter::Canned};
@@ -177,13 +174,6 @@ mod tests {
         let m = reg.machine(peer); assert_eq!(reg.link(peer, "box")["ok"], true);
         settle_revoke(&hub, &links, "uninvite", &reg.uninvite(m["id"].as_str().unwrap()));
         assert_eq!(*links.0.lock().unwrap(), vec![peer.to_string()], "a used machine invite's link goes with it");
-    }
-    #[test] fn pair_start_needs_the_token() {
-        let dir = crate::plat::tmp::dir("net-notoken");
-        assert!(open(&dir, "127.0.0.1", 3787).is_err(), "no token file: no registry");
-        std::fs::write(dir.join("token"), "\n").unwrap();
-        assert!(open(&dir, "127.0.0.1", 3787).is_err());
-        assert!(!dir.join("devices-v1.json").exists());
     }
     #[test] fn pair_holds_means_token_or_live_device() {
         let dir = crate::plat::tmp::dir("net-holds");

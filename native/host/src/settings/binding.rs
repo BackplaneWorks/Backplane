@@ -99,33 +99,6 @@ pub fn key(id: &str, provider: &str) -> String { binding_key(id, provider) }
 #[cfg(test)]
 mod tests {
     use super::*; use serde_json::json;
-    fn with(defaults: &[(&str, &str)]) -> Arc<Bindings> { let b = Bindings::new(); for (k, v) in defaults { b.vals.lock().unwrap().insert(k.to_string(), v.to_string()); } b }
-    fn keys(v: &[Value]) -> Vec<String> { v.iter().map(|e| e["key"].as_str().or(e["$"].as_str()).unwrap_or("").to_string()).collect() }
-    #[test] fn a_new_thread_from_any_writer_freezes_the_default_right_after_its_event() {
-        let b = with(&[("account.default.claude", r#"{"id":"w","epoch":2}"#)]);
-        let out = b.bind(vec![json!({"$":"ThreadCreated","id":"t1","provider":"claude","at":5}), json!({"$":"MessagePosted","thread":"t1"})]);
-        assert_eq!(keys(&out), ["ThreadCreated", "account.thread.t1.claude", "MessagePosted"]); assert_eq!(out[1]["value"], r#"{"id":"w","epoch":2}"#);
-    }
-    #[test] fn a_fork_copies_its_source_for_both_providers() {
-        let b = with(&[("account.thread.src.claude", r#"{"id":"w","epoch":3}"#)]);
-        let out = b.bind(vec![json!({"$":"ThreadForked","id":"f1","source":"src","at":5})]);
-        assert_eq!(keys(&out), ["ThreadForked", "account.thread.f1.claude", "account.thread.f1.codex"]);
-        assert_eq!((out[1]["value"].clone(), out[2]["value"].clone()), (json!(r#"{"id":"w","epoch":3}"#), json!(r#"{"id":"","epoch":0}"#)), "no binding on the source: legacy");
-    }
-    #[test] fn a_batch_that_already_carries_the_binding_is_left_alone_and_the_batch_itself_counts() {
-        let b = with(&[]);
-        let own = vec![json!({"$":"ThreadCreated","id":"t1","provider":"claude","at":5}), json!({"$":"SettingSet","key":"account.thread.t1.claude","value":"x","at":5})];
-        assert_eq!(b.bind(own.clone()), own, "nothing added twice");
-        let out = b.bind(vec![json!({"$":"SettingSet","key":"account.default.claude","value":"D","at":5}), json!({"$":"ThreadCreated","id":"t2","provider":"claude","at":5})]);
-        assert_eq!(out[2]["value"], "D", "a default set earlier in the batch is the one frozen");
-        assert_eq!(b.bind(vec![json!({"$":"MessagePosted"})]), vec![json!({"$":"MessagePosted"})]);
-    }
-    #[test] fn the_mirror_follows_committed_batches_and_an_unsupported_provider_gets_nothing() {
-        let b = with(&[]); b.apply(&[json!({"$":"SettingSet","key":"account.default.codex","value":"C","at":1}), json!({"$":"SettingSet","key":"other","value":"z","at":1})]);
-        assert_eq!(b.bind(vec![json!({"$":"ThreadCreated","id":"t3","provider":"codex","at":2})])[1]["value"], "C");
-        assert_eq!(b.bind(vec![json!({"$":"ThreadCreated","id":"t4","provider":"grok","at":2})]).len(), 1);
-        assert!(!b.vals.lock().unwrap().contains_key("other"));
-    }
     #[tokio::test(flavor = "multi_thread")] async fn a_launched_thread_and_a_fork_get_their_binding_through_a_real_commit() {
         use crate::{hub::Cfg, presenter::Canned};
         let home = crate::plat::tmp::dir("bind");

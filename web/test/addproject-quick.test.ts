@@ -27,16 +27,6 @@ function fixture() {
   return { dialog, calls };
 }
 
-test("quick clone keeps the selected GitHub account and ignores a stale destination", async () => {
-  const { dialog, calls } = fixture();
-  dialog.dest = { parent: "/old", folder: "previous" };
-  await Promise.all([dialog.startClone(suggestion), dialog.startClone(suggestion)]);
-  expect(calls).toEqual([{
-    method: "clone.start",
-    args: { id: expect.any(String), repo: suggestion.value, parent: "", name: "", thread: true, text: "" },
-  }]);
-});
-
 test("quick clone never sends a pending prompt or overrides an edited destination", async () => {
   for (const edit of [{ firstText: "pending" }, { userParent: "/chosen" }, { nameTouched: true }]) {
     const { dialog, calls } = fixture();

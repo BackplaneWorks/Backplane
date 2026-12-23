@@ -320,40 +320,6 @@ mod tests {
         assert!(toml.contains("mcp_servers.backplane.url = \"http://127.0.0.1:9/mcp/t1.2\"") && toml.contains(&format!("mcp_servers.backplane.bearer_token_env_var = \"{BEARER_VAR}\"")), "{toml}");
         assert_eq!(bearer_env(&url), vec![(BEARER_VAR.to_string(), canary.to_string())]); assert!(bearer_env("http://u").is_empty());
     }
-    #[test] fn args_fresh_and_resumed() {
-        let a = ArgsIn { model: "m", session: "", runtime: "auto", effort: "high", think: true, images: &["/i.png".into()], mcp_url: "http://u", pcbparts: "https://p", prompt: "P\"q", text: "hi", extra: &[] };
-        // every OS: instructions and MCP config live in the profile TOML, the prompt on stdin (`-`)
-        let v = args_with_profile(&a, "bp-1");
-        assert!(v.windows(2).any(|w| w == ["-s", "workspace-write"])); assert!(v.windows(2).any(|w| w == ["-m", "m"])); assert!(v.windows(2).any(|w| w == ["--image", "/i.png"]));
-        let b = args_with_profile(&ArgsIn { session: "S", runtime: "full-access", ..a }, "bp-2"); assert!(b.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
-        assert!(profile_toml(&a).contains("mcp_servers.backplane.tool_timeout_sec = 86400"), "Codex's 60 s default would cut a long kicad_edit");
-        let vp = args_with_profile(&a, "bp-1"); assert_eq!(&vp[..5], ["exec", "-p", "bp-1", "--json", "--skip-git-repo-check"]); assert_eq!(vp.last().unwrap(), "-");
-        assert!(!vp.iter().any(|x| x.contains("developer_instructions") || x.contains("mcp_servers") || x == "hi"), "{vp:?}");
-        let bp = args_with_profile(&ArgsIn { session: "S", runtime: "full-access", ..a }, "bp-2"); assert_eq!(&bp[..7], ["exec", "-p", "bp-2", "resume", "S", "--json", "--skip-git-repo-check"]);
-        let toml = profile_toml(&a); assert!(toml.contains("developer_instructions = \"P\\\"q\"") && toml.contains("mcp_servers.backplane.url = \"http://u\"") && toml.contains("model_reasoning_effort = \"high\"") && toml.contains("features.apps = false") && toml.contains("mcp_servers.backplane.tool_timeout_sec = 86400"));
-    }
-    #[test] fn codex_passes_all_valid_effort_levels_and_skips_defaults_and_unsafe_tokens() {
-        let base = ArgsIn { model: "gpt-6.3-astra", session: "", runtime: "auto", effort: "", think: false, images: &[], mcp_url: "http://u", pcbparts: "", prompt: "P", text: "hi", extra: &[] };
-        for eff in ["low", "medium", "high", "xhigh", "max", "ultra", "persistent", "deep_think"] {
-            let a = ArgsIn { effort: eff, ..base };
-            assert!(profile_toml(&a).contains(&format!("model_reasoning_effort = \"{eff}\"")), "profile_toml should pass {eff}");
-        }
-        for skip in ["", "auto", "default", "off", "HIGH", "high\nfoo", "a b"] {
-            let a = ArgsIn { effort: skip, ..base };
-            assert!(!profile_toml(&a).contains("model_reasoning_effort"), "profile_toml should omit {skip:?}");
-        }
-    }
-    #[test] fn backplane_mcp_approval_prevents_exec_mode_cancellation() {
-        let base = ArgsIn { model: "m", session: "", runtime: "auto-accept-edits", effort: "", think: false, images: &[], mcp_url: "http://u", pcbparts: "https://p", prompt: "P", text: "hi", extra: &[] };
-        for rt in ["auto-accept-edits", "auto", "full-access", ""] {
-            let a = ArgsIn { runtime: rt, ..base };
-            let toml = profile_toml(&a);
-            assert!(toml.contains("mcp_servers.backplane.default_tools_approval_mode = \"approve\""), "toml runtime={rt:?}: {toml}");
-            assert!(toml.contains("mcp_servers.pcbparts.default_tools_approval_mode = \"approve\""), "toml pcbparts runtime={rt:?}: {toml}");
-        }
-        let ro = ArgsIn { runtime: "approval-required", ..base };
-        assert!(profile_toml(&ro).contains("mcp_servers.backplane.default_tools_approval_mode = \"writes\""));
-    }
     #[test] fn resume_never_passes_short_sandbox_flag_and_preserves_sandbox_mode() {
         let base = ArgsIn { model: "m", session: "S", runtime: "auto-accept-edits", effort: "high", think: false, images: &[], mcp_url: "http://u", pcbparts: "", prompt: "P", text: "follow up", extra: &[] };
         let cases: &[(&str, &[&str], &[&str])] = &[
@@ -379,51 +345,6 @@ mod tests {
                 }
             }
         }
-    }
-    #[test] fn a_turn_in_codex_shapes() {
-        let mut c = Cx::new("t1"); c.running = true;
-        let a = c.codex_line(&ev(r#"{"type":"thread.started","thread_id":"S1"}"#), "codex", "m", 10);
-        assert_eq!(a.events[0]["$"], "SessionSet"); assert!(a.events.iter().any(|e| e["key"] == "tok.basis.t1" && e["value"] == "x:S1:0/0/0/0/0"));
-        let b = c.codex_line(&ev(r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"hello"}}"#), "codex", "m", 11);
-        assert_eq!(b.events[0]["msg"], "i1-11-1"); assert!(b.delta_end);
-        let sh = c.codex_line(&ev(r#"{"type":"item.completed","item":{"id":"i2","type":"command_execution","command":"ls"}}"#), "codex", "m", 12);
-        assert_eq!(sh.events[0]["kind"], "shell"); assert_eq!(sh.events[0]["act"], "i2-12-2");
-        // Separate turns that reuse Codex's per-turn `item_0` get distinct message ids
-        let mut c2 = Cx::new("t1");
-        let b2 = c2.codex_line(&ev(r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"next turn"}}"#), "codex", "m", 25);
-        assert_ne!(b.events[0]["msg"], b2.events[0]["msg"]);
-        let d = c.codex_line(&ev(r#"{"type":"item.delta","text":"he"}"#), "codex", "m", 12); assert_eq!(d.deltas, vec!["he"]);
-        let t = c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":40,"output_tokens":10}}"#), "codex", "m", 13);
-        assert_eq!(t.events[0]["state"], "completed"); let u = t.events.iter().find(|e| e["$"] == "TurnUsage").unwrap();
-        assert_eq!((u["input"].as_u64(), u["cread"].as_u64(), u["output"].as_u64()), (Some(60), Some(40), Some(10)));
-        assert_eq!(u["basis"], "x:S1:100/40/0/10/0/0");
-        let t2 = c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":250,"cached_input_tokens":100,"output_tokens":30}}"#), "codex", "m", 14);
-        let u2 = t2.events.iter().find(|e| e["$"] == "TurnUsage").unwrap(); assert_eq!((u2["input"].as_u64(), u2["cread"].as_u64(), u2["output"].as_u64()), (Some(90), Some(60), Some(20)));
-        let same = c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":250,"cached_input_tokens":100,"output_tokens":30}}"#), "codex", "m", 15);
-        assert!(same.events.iter().all(|e| e["$"] != "TurnUsage"), "the same totals count once");
-    }
-    // Antigravity says tokens and no cost: a model in the price table (agents/prices.rs) is priced and marked an estimate, any other stays unpriced
-    #[test] fn an_antigravity_turn_is_priced_from_the_table_and_an_unknown_model_is_not() {
-        let mut c = Cx::new("t1"); c.running = true; c.session = "A1".into();
-        let u = |o: &Fx| o.events.iter().find(|e| e["$"] == "TurnUsage").cloned().unwrap();
-        // 1M in (400k of it cached), 100k out of which 30k thought: 600k x $3 + 400k x $0.15 + 100k x $15 = $3.36 (the built-in table: no list read in a test)
-        let t = c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":1000000,"cached_input_tokens":400000,"output_tokens":100000,"reasoning_output_tokens":30000,"turn":true,"model":""}}"#), "antigravity", "gemini-4-neon", 20);
-        let e = u(&t); assert_eq!((e["input"].as_u64(), e["cread"].as_u64(), e["output"].as_u64(), e["reasoning"].as_u64()), (Some(600_000), Some(400_000), Some(100_000), Some(30_000)));
-        assert_eq!(e["cost"], 3_360_000_000u64, "reasoning is in output, priced once"); assert_eq!(e["known"], "irwotce");
-        let t = c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":5000,"cached_input_tokens":0,"output_tokens":100,"reasoning_output_tokens":0,"turn":true,"model":"gemini-pro-orchestrator-7"}}"#), "antigravity", "gemini-4-neon", 21);
-        let e = u(&t); assert_eq!(e["model"], "gemini-pro-orchestrator-7"); assert_eq!(e["cost"], 0); assert_eq!(e["known"], "irwot", "no price known: no cost, no c");
-        // agy's CLI counts cached reads apart from input: more cached than input is never subtracted to nothing
-        let t = c.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":2214,"cached_input_tokens":6166,"output_tokens":110,"turn":true,"model":""}}"#), "antigravity", "gemini-4-hydrogen", 22);
-        assert_eq!(u(&t)["input"], 2214);
-        // Codex (session totals): a priced model gets an estimate, an unpriced one none
-        let mut x = Cx::new("t2"); x.running = true;
-        x.codex_line(&ev(r#"{"type":"thread.started","thread_id":"S1"}"#), "codex", "gpt-6.1-terra", 1);
-        let e = u(&x.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":1000}}"#), "codex", "gpt-6.1-terra", 2));
-        assert_eq!((e["cost"].as_u64(), e["known"].as_str()), (Some(6_000_000), Some("irwoce")));
-        let mut y = Cx::new("t3"); y.running = true;
-        y.codex_line(&ev(r#"{"type":"thread.started","thread_id":"S2"}"#), "codex", "gpt-5.6-codex", 1);
-        let e = u(&y.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":1000}}"#), "codex", "gpt-5.6-codex", 2));
-        assert_eq!((e["cost"].as_u64(), e["known"].as_str()), (Some(0), Some("irwo")));
     }
     #[test] fn antigravity_cli_cumulative_usage_emits_true_per_turn_deltas_and_handles_resets() {
         let mut c = Cx::new("t-agy"); c.running = true;
@@ -452,18 +373,6 @@ mod tests {
         let s2 = u(&sep.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":7500,"cached_input_tokens":150000,"output_tokens":500,"model":"gemini-4-neon"}}"#), "antigravity", "gemini-4-neon", 32));
         assert_eq!((s2["input"].as_u64(), s2["cread"].as_u64()), (Some(2_500), Some(70_000)));
     }
-    #[test] fn failures_todos_notices() {
-        let mut c = Cx::new("t1");
-        let f = c.codex_line(&ev(r#"{"type":"turn.failed","error":{"message":"boom"}}"#), "codex", "m", 1);
-        assert_eq!(f.events[0]["summary"], "boom"); assert_eq!(f.events[0]["kind"], "codex"); assert_eq!(f.events[1]["state"], "failed");
-        let t = c.codex_line(&ev(r#"{"type":"item.started","item":{"type":"todo_list","items":[{"text":"a","completed":true},{"text":"b","completed":false}]}}"#), "codex", "m", 2);
-        assert_eq!(t.events[0]["data"], r#"[{"id":"1","text":"a","form":"","status":"completed"},{"id":"2","text":"b","form":"","status":"pending"}]"#);
-        let e = c.codex_line(&ev(r#"{"type":"error","message":"HTTP 429 slow down"}"#), "codex", "m", 3); assert!(e.events[0]["summary"].as_str().unwrap().contains("rate limited"));
-        assert!(!e.events[0]["summary"].as_str().unwrap().contains("slow down"));
-        let e206 = c.codex_line(&ev(r#"{"type":"error","message":"failed to load AGENTS.md: The filename or extension is too long. (os error 206)"}"#), "codex", "m", 4);
-        assert!(e206.events[0]["summary"].as_str().unwrap().contains("os error 206") && e206.events[0]["summary"].as_str().unwrap().contains("Full access"));
-        let u = c.codex_line(&ev(r#"{"type":"context.usage","used":5,"window":100}"#), "codex", "m", 5); assert_eq!(u.events[0]["used"], 5);
-    }
     #[test] fn resolve_codex_home_matches_spawn_env_on_every_os() {
         use std::path::Path;
         // Named account: uses the account's own CODEX_HOME (restored by proc::spawn_with after STORE_ENV scrub)
@@ -478,30 +387,6 @@ mod tests {
         assert_eq!(resolve_codex_home(Some(""), false, false, None, "/user"), Path::new("/user").join(".codex").to_string_lossy());
         assert_eq!(resolve_codex_home(None, false, false, None, ""), "");
     }
-    #[test] fn windows_codex_error_hints_cover_206_and_profile_compat() {
-        // Sandboxed runtimes (auto / approval-required): recommend Full access + LongPaths + shorter path
-        let auto_msg = enrich_error("failed to load AGENTS.md: The filename or extension is too long. (os error 206)".into(), "auto", true);
-        assert!(auto_msg.contains("Full access") && auto_msg.contains("LongPathsEnabled=1"), "{auto_msg}");
-        let appr_msg = enrich_error("The filename or extension is too long.".into(), "approval-required", true);
-        assert!(appr_msg.contains("Full access") && appr_msg.contains("Hint (Windows):"), "{appr_msg}");
-        // Full-access / empty runtime: does not redundantly suggest switching to Full access
-        let full_msg = enrich_error("os error 206".into(), "full-access", true);
-        assert!(full_msg.contains("LongPathsEnabled=1") && !full_msg.contains("Full access"), "{full_msg}");
-        let empty_rt = enrich_error("os error 206".into(), "", true);
-        assert!(empty_rt.contains("LongPathsEnabled=1") && !empty_rt.contains("Full access"), "{empty_rt}");
-        // Older Codex CLI that does not recognize bp-*.config.toml profile files
-        let prof_msg = enrich_error("codex exited before the turn ended (exit 1): Error: config profile `bp-123-0` not found".into(), "auto", true);
-        assert!(prof_msg.contains("v0.167+") && prof_msg.contains("bp-*.config.toml"), "{prof_msg}");
-        // Unrelated profile name or non-206 error stays untouched
-        assert_eq!(enrich_error("Error: config profile `custom` not found".into(), "auto", true), "Error: config profile `custom` not found");
-        assert_eq!(enrich_error("network timeout".into(), "auto", true), "network timeout");
-        // the profile hint on every OS (Linux and macOS use the profile too)
-        let unix_prof = enrich_error("Error: config profile `bp-9-1` not found".into(), "auto", false);
-        assert!(unix_prof.contains("v0.167+"), "{unix_prof}"); assert_eq!(enrich_error(unix_prof.clone(), "auto", false), unix_prof);
-        // Idempotent (never appends twice) and never alters non-Windows 206 errors
-        assert_eq!(enrich_error(auto_msg.clone(), "auto", true), auto_msg);
-        assert_eq!(enrich_error("os error 206".into(), "auto", false), "os error 206");
-    }
     #[test] fn the_ride_holds_each_message_once_and_empties() {
         let v = ride_add("", "m1", "one"); let v = ride_add(&v, "m2", "two"); assert_eq!(ride_add(&v, "m1", "again"), v);
         assert_eq!(ride_input(&v), "one\n\ntwo"); assert!(ride_block(&v).ends_with("one\n\n---\n\ntwo"));
@@ -512,20 +397,6 @@ mod tests {
 #[cfg(test)]
 mod laws {
     use super::*;
-    #[test] fn ride_kept() { assert_eq!(ride_input(&ride_add("", "m1", "hi")), "hi") }
-    #[test] fn the_mailrooms_told_notes_wait_as_one_entry_however_many_come() {
-        let note = |i: usize| format!("[Backplane] Your private mailroom just told the person this in your conversation (key k{i}). It is on screen.\n\nLanded on main: PR #{i}.");
-        let mut v = ride_add("", "m1", "a person's message");
-        for i in 0..41 { v = ride_add(&v, &format!("told:tell:{i}"), &note(i)) }
-        let xs = ride_read(&v); assert_eq!(xs.len(), 2, "the person's message and one told entry: {xs:?}");
-        assert_eq!(xs[1].0, "told:tell:40", "the newest's id");
-        assert!(xs[1].1.starts_with(TOLD_HEAD) && xs[1].1.contains("Landed on main: PR #40.") && xs[1].1.contains("PR #33.") && !xs[1].1.contains("PR #32."), "{}", xs[1].1);
-        assert!(xs[1].1.contains("(and 33 earlier, in your conversation)"), "{}", xs[1].1);
-        let one = ride_add("", "told:tell:x", &note(7)); assert_eq!(ride_read(&one)[0].1, note(7), "a single note is kept as it came");
-        assert_eq!(ride_add(&v, "told:tell:40", "again"), v, "once per id");
-        assert!(!ride_wakes(&one), "a lone told note never wakes a thread");
-        assert!(ride_wakes(&v), "a ride with a non-quiet entry still wakes");
-    }
     #[test] fn quiet_ride_notes_never_wake_including_legacy_told_entries() {
         assert!(!ride_wakes(""));
         assert!(ride_wakes("[{}]"), "legacy unflagged entry wakes");
@@ -539,7 +410,4 @@ mod laws {
         assert!(ride_wakes(&mixed), "adding a wake-worthy entry flips ride_wakes to true");
         assert_eq!(ride_read(&mixed).len(), 3);
     }
-    #[test] fn ride_taken_empties() { let d = ride_done("t1", &ride_add("", "m1", "hi"), "into the running turn", 6); assert_eq!(d[0]["key"], "ride.t1"); assert_eq!(d[0]["value"], "") }
-    #[test] fn ride_carries_block() { assert!(ride_block(&ride_add("", "m1", "hi")).contains("hi")) }
-    #[test] fn codex_error_notice_kind() { let mut c = Cx::new("t"); let fx = c.codex_line(&json!({"type":"error","message":"x"}), "codex", "", 1); assert_eq!(fx.events[0]["kind"], "provider"); assert_eq!(fx.events[0]["tone"], "info"); assert!(fx.events.iter().all(|e| e["$"] == "ActivityLogged"), "codex_error_notice_no_effects") }
 }

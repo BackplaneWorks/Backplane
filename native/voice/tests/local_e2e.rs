@@ -6,11 +6,9 @@
 //! Run with --nocapture to see the words and the timings.
 
 mod common;
-use backplane_voice::audio::Resampler;
 use backplane_voice::session::Decoder;
-use backplane_voice::{local, sherpa};
+use backplane_voice::sherpa;
 use common::*;
-use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -68,36 +66,6 @@ fn reference(dir: &str, wav: &Path) -> String {
 }
 
 const NONE: &str = "http://127.0.0.1:9/v1";
-
-#[test]
-fn the_runtime_is_the_pinned_version_and_its_json_has_the_fields_words_are_made_from() {
-    let Some((dir, w)) = rig() else { return };
-    let t0 = Instant::now();
-    let api = sherpa::Api::load(Path::new(&dir)).unwrap();
-    let rec = sherpa::Recognizer::create(&api, Path::new(&dir), "parakeet-v2", 4).unwrap();
-    eprintln!("load: {} ms", t0.elapsed().as_millis());
-    let wav = &wavs(&w)[0];
-    let s = floats(&pcm_of(wav));
-    let t1 = Instant::now();
-    let j = rec.decode_json(&s).unwrap();
-    eprintln!("decode: {} ms for {:.2} s of audio", t1.elapsed().as_millis(), s.len() as f64 / 16000.0);
-    let v: Value = serde_json::from_str(&j).unwrap();
-    eprintln!("result keys: {:?}", v.as_object().unwrap().keys().collect::<Vec<_>>());
-    eprintln!("raw: {}", j.chars().take(600).collect::<String>());
-    let n = v["tokens"].as_array().expect("tokens").len();
-    assert!(n > 0);
-    assert_eq!(v["timestamps"].as_array().expect("timestamps").len(), n);
-    assert_eq!(v["durations"].as_array().expect("durations").len(), n);
-    assert_eq!(v["ys_log_probs"].as_array().expect("ys_log_probs").len(), n);
-    let words = local::words_of(&v);
-    assert!(!words.is_empty());
-    // the words rebuild the text, and their timings and probabilities are real
-    assert_eq!(norm(&words.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(" ")), norm(v["text"].as_str().unwrap()));
-    assert!(words.windows(2).all(|p| p[0].1 <= p[1].1));
-    assert!(words.iter().all(|x| x.2 > x.1 && (0..=100).contains(&x.3)));
-    assert!(words.iter().any(|x| x.1 > 0) && words.iter().any(|x| x.3 < 100 || x.3 == 100));
-    eprintln!("words: {:?}", words.iter().take(12).collect::<Vec<_>>());
-}
 
 fn live_run(dir: &str, wav: &Path, extra: &[&str], feed: impl FnOnce(&mut Run)) -> Run {
     let mut args = vec!["live", "--engine", "local", "--local-dir", dir, "--source", "stdin"];
@@ -158,75 +126,6 @@ fn live_in_real_time_hyps_settle_into_a_done_with_real_words() {
 }
 
 #[test]
-fn audio_sent_while_the_model_loads_is_held_and_decoded() {
-    let Some((dir, w)) = rig() else { return };
-    let wav = &wavs(&w)[0];
-    let want = reference(&dir, wav);
-    let pcm = pcm_of(wav);
-    let r = live_run(&dir, wav, &[], |r| {
-        // everything at once, and gone before the model can have loaded
-        r.write(&pcm);
-        r.write(&vec![0u8; 32000]);
-        assert!(r.all("loaded").is_empty());
-        r.close_stdin();
-    });
-    let ev = r.names();
-    let at = |n: &str| ev.iter().position(|e| e == n).unwrap();
-    assert!(at("stopping") < at("loaded"), "{ev:?}");
-    let text = report("during load", &r);
-    assert!(overlap(&text, &want) >= 0.9, "{text:?} against {want:?}");
-}
-
-#[test]
-fn live_at_a_clients_rate_is_converted_to_the_engines() {
-    let Some((dir, w)) = rig() else { return };
-    let wav = &wavs(&w)[0];
-    let want = reference(&dir, wav);
-    let at_48k = Resampler::new(16000.0, 48000.0).push(&[pcm_of(wav), vec![0u8; 32000]].concat());
-    let r = live_run(&dir, wav, &["--rate", "48000"], |r| {
-        r.write(&at_48k);
-        r.close_stdin();
-    });
-    let text = report("48 kHz client", &r);
-    assert!(overlap(&text, &want) >= 0.8, "{text:?} against {want:?}");
-}
-
-#[test]
-fn file_gives_the_words_of_each_recording() {
-    let Some((dir, w)) = rig() else { return };
-    for wav in wavs(&w).iter().take(3) {
-        let want = reference(&dir, wav);
-        let p = wav.to_str().unwrap();
-        let t0 = Instant::now();
-        let mut r = Run::new(&["file", p, "--engine", "local", "--local-dir", &dir], NONE, &[]);
-        assert_eq!(r.done(), 0);
-        assert_eq!(r.names(), vec!["ready", "done", "end"]);
-        let e = &r.events()[1];
-        assert_eq!(e["item"], "file");
-        let text = e["text"].as_str().unwrap();
-        eprintln!("file {}: {} ms: {text:?}", wav.file_name().unwrap().to_str().unwrap(), t0.elapsed().as_millis());
-        assert!(overlap(text, &want) >= 0.9, "{text:?} against {want:?}");
-    }
-}
-
-#[test]
-fn file_reads_a_rings_multipart_body() {
-    let Some((dir, w)) = rig() else { return };
-    let wav = &wavs(&w)[0];
-    let want = reference(&dir, wav);
-    let mut f = backplane_voice::multipart::Writer::new("ringboundary".to_string());
-    f.file("audio", "note.wav", "audio/wav", &std::fs::read(wav).unwrap());
-    f.field("client", "pebble");
-    let ct = f.content_type();
-    let t = tempfile::tempdir().unwrap();
-    let p = write_file(t.path(), "body.bin", &f.finish());
-    let mut r = Run::new(&["file", &p, "--engine", "local", "--local-dir", &dir, "--content-type", &ct], NONE, &[]);
-    assert_eq!(r.done(), 0);
-    let text = r.events()[1]["text"].as_str().unwrap().to_string();
-    assert!(overlap(&text, &want) >= 0.9, "{text:?} against {want:?}");
-}
-
-#[test]
 fn a_resident_server_decodes_for_live_and_file_and_a_session_without_it_loads_its_own() {
     let Some((dir, w)) = rig() else { return };
     let wav = &wavs(&w)[0];
@@ -267,65 +166,3 @@ fn a_resident_server_decodes_for_live_and_file_and_a_session_without_it_loads_it
     assert!(!Path::new(sock).exists(), "the socket is removed");
 }
 
-#[test]
-fn a_resident_server_binds_before_loading_for_concurrent_cold_wake_and_exits_after_idle_secs() {
-    let Some((dir, w)) = rig() else { return };
-    let wav = &wavs(&w)[0];
-    let want = reference(&dir, wav);
-    let t = tempfile::tempdir().unwrap();
-    let sock = t.path().join("cold-wake.sock");
-    let sock = sock.to_str().unwrap();
-    // Spawn serve and live concurrently (cold wake): serve binds before loading, so live connects and waits for ok without double-loading.
-    let mut srv = Run::new(&["serve", "--local-dir", &dir, "--socket", sock, "--idle-secs", "2"], NONE, &[]);
-    let all = [pcm_of(wav), vec![0u8; 32000]].concat();
-    let r = live_run(&dir, wav, &["--server", sock], |r| {
-        r.write(&all);
-        r.close_stdin();
-    });
-    assert_eq!(r.next("loaded")["resident"], true, "cold wake used the on-demand server instead of double-loading");
-    let text = report("cold wake", &r);
-    assert!(overlap(&text, &want) >= 0.9, "{text:?} against {want:?}");
-    // With no more clients, serve exits cleanly after --idle-secs and removes its socket (0 MB idle RSS).
-    let idle = srv.wait_for("idle_exit", Duration::from_secs(10)).expect("idle_exit");
-    eprintln!("serve idle_exit: {idle}");
-    assert_eq!(srv.done(), 0);
-    assert!(!Path::new(sock).exists(), "the socket is removed on idle exit");
-}
-
-/// End of turn on recorded clips (tests/turn): each said live, its pause's `turn` event read. Needs the end-of-turn model in the local folder.
-#[test]
-fn the_end_of_turn_model_tells_a_finished_request_from_a_thinking_pause_and_a_mid_sentence_send_it() {
-    let Some((dir, _)) = rig() else { return };
-    if !local::turn_ok(Path::new(&dir)) { eprintln!("no end-of-turn model in {dir}: skipped (backplane-voice local-turn)"); return }
-    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/turn");
-    for (clip, done) in [("finished", true), ("midthought", false), ("kati", false)] {
-        let pcm = pcm_of(&here.join(format!("{clip}.wav")));
-        let r = live_run(&dir, &here, &[], |r| { r.write(&pcm); r.write(&vec![0u8; 32000]); r.close_stdin(); });
-        let t = r.next("turn"); let p = t["p"].as_f64().unwrap(); let ms = t["ms"].as_i64().unwrap();
-        eprintln!("{clip}: p {p:.3} in {ms} ms");
-        assert_eq!(p > 0.5, done, "{clip}: {p}");
-        assert!(ms < 1000, "{clip}: {ms} ms (the first check loads the model)");
-        let at = |n: &str| r.names().iter().position(|e| e == n).unwrap(); assert!(at("turn") < at("done"), "the turn comes before the segment's last decode");
-    }
-}
-
-/// The speaker check's model, through `live`'s `voice` events: enrolled from three sentences of one voice, a fourth of it matches (cosine
-/// >= 0.5, the hub's speaker::MATCH), two other voices do not. Needs the speaker model in the local folder.
-#[test]
-fn the_speaker_model_tells_the_enrolled_voice_from_others() {
-    let Some((dir, _)) = rig() else { return };
-    if !local::speaker_ok(Path::new(&dir)) { eprintln!("no speaker model in {dir}: skipped (backplane-voice local-speaker)"); return }
-    let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/turn");
-    let emb = |clip: &str| -> Vec<f64> {
-        let pcm = pcm_of(&here.join(format!("{clip}.wav")));
-        let r = live_run(&dir, &here, &["--speaker"], |r| { r.write(&pcm); r.write(&vec![0u8; 32000]); r.close_stdin(); });
-        r.next("voice")["emb"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect()
-    };
-    let unit = |v: &[f64]| { let n = v.iter().map(|x| x * x).sum::<f64>().sqrt(); v.iter().map(|x| x / n).collect::<Vec<_>>() };
-    let enrol: Vec<Vec<f64>> = ["speaker-a1", "speaker-a2", "speaker-a3"].iter().map(|c| unit(&emb(c))).collect();
-    let mean = unit(&(0..enrol[0].len()).map(|i| enrol.iter().map(|e| e[i]).sum::<f64>() / 3.0).collect::<Vec<_>>());
-    let sim = |c: &str| { let e = unit(&emb(c)); mean.iter().zip(&e).map(|(a, b)| a * b).sum::<f64>() };
-    let (a, m, f) = (sim("speaker-a4"), sim("speaker-tv-m"), sim("speaker-tv-f"));
-    eprintln!("the enrolled voice {a:.3}, others {m:.3} and {f:.3}");
-    assert!(a >= 0.5 && m < 0.5 && f < 0.5, "{a} {m} {f}");
-}

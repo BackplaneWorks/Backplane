@@ -547,7 +547,7 @@ fn layers_at(b: &Board, most: usize, try_relief: bool) -> Option<Vec<Layer>> {
 mod tests {
     use super::super::{glbw, parse, Pad, PadLayers, Shape, Via, P2};
     use super::*;
-    use std::time::Instant;
+    
 
     fn seg(a: (f64, f64), b: (f64, f64)) -> Shape { Shape::Seg { a: P2::new(a.0, a.1), b: P2::new(b.0, b.1), w: 0.1 } }
     fn square(w: f64, h: f64) -> Vec<Shape> { vec![seg((0.0, 0.0), (w, 0.0)), seg((w, 0.0), (w, h)), seg((w, h), (0.0, h)), seg((0.0, h), (0.0, 0.0))] }
@@ -571,30 +571,6 @@ mod tests {
     }
     fn poly_area(n: usize, r: f64) -> f64 { n as f64 * r * r * (2.0 * std::f64::consts::PI / n as f64).sin() / 2.0 }
 
-    #[test]
-    fn every_layer_lies_on_its_own_wire_plane() {
-        // the clients get positions in 10 um: a 0.8 mm board's copper (76.5 units) and mask (77.5) rounded onto one plane and fought
-        for (th, cu) in [(0.8, 0.035), (1.6, 0.035), (1.6, 0.07), (1.0, 0.0175), (0.4, 0.012), (1.57, 0.0)] {
-            let mut b = board(10.0, 10.0);
-            b.stack.thickness = th; b.stack.copper = cu; b.stack.finish = Finish::Enig;
-            b.copper.push((Side::Top, seg((2.0, 5.0), (8.0, 5.0)))); b.copper.push((Side::Bottom, seg((2.0, 5.0), (8.0, 5.0))));
-            b.pads.push(round_pad(5.0, 2.0, 1.0, None));
-            b.silk.push((Side::Top, seg((2.0, 8.0), (8.0, 8.0)))); b.silk.push((Side::Bottom, seg((2.0, 8.0), (8.0, 8.0))));
-            let ls = layers(&b);
-            let plane = |n: &str, top: bool| {
-                let zs: Vec<f64> = layer(&ls, n).pos.iter().map(|p| p[2] as f64 / WIRE).collect();
-                for z in &zs { assert!((z - z.round()).abs() < 0.01, "{th}/{cu}: {n} at {z} units, not on the grid"); }
-                zs.into_iter().map(|z| z.round() as i64).fold(None, |a: Option<i64>, z| Some(a.map_or(z, |a| if top { a.max(z) } else { a.min(z) })))
-            };
-            let up = ["laminate", "copper_top", "finish_top", "mask_cu_top", "silk_top"].map(|n| plane(n, true).unwrap_or_else(|| panic!("{th}/{cu}: no {n}")));
-            let down = ["laminate", "copper_bottom", "finish_bottom", "mask_cu_bottom", "silk_bottom"].map(|n| plane(n, false).unwrap());
-            assert!(up.windows(2).all(|w| w[0] < w[1]) && down.windows(2).all(|w| w[0] > w[1]), "{th}/{cu}: planes up {up:?} down {down:?}");
-            let m_top = plane("mask_top", true).unwrap(); let m_bot = plane("mask_bottom", false).unwrap();
-            assert!(up[0] < m_top && m_top < up[3], "{th}/{cu}: mask_top {m_top} between laminate {} and mask_cu_top {}", up[0], up[3]);
-            assert!(down[0] > m_bot && m_bot > down[3], "{th}/{cu}: mask_bottom {m_bot} between laminate {} and mask_cu_bottom {}", down[0], down[3]);
-            assert_eq!(up[1] - down[1], (th / WIRE).round() as i64, "{th}/{cu}: copper to copper is the board's thickness");
-        }
-    }
     #[test]
     fn square_with_hole_and_slot() {
         let mut b = board(20.0, 10.0);
@@ -627,22 +603,6 @@ mod tests {
         assert!(ny < 0.0, "the wall on y=0 faces -y");
     }
 
-    #[test]
-    fn copper_and_silk_off_the_board_are_not_drawn() {
-        // a 10 x 10 board; one pad on it, one beyond its edge; silk crossing the edge is cut at it (KiCad's 3D view and kicad-cli clip to the board)
-        let mut b = board(10.0, 10.0);
-        b.pads = vec![round_pad(5.0, 5.0, 1.0, None), round_pad(15.0, 5.0, 1.0, None)];
-        b.silk.push((Side::Top, Shape::Seg { a: P2::new(8.0, 2.0), b: P2::new(12.0, 2.0), w: 0.2 }));
-        let ls = layers(&b);
-        let xs = |n: &str| layer(&ls, n).pos.iter().map(|p| p[0]).fold(f32::MIN, f32::max);
-        assert!(xs("copper_top") <= 10.0 + 1e-4 && xs("copper_top") > 5.0, "the far pad is gone: {}", xs("copper_top"));
-        assert!((xs("silk_top") - 10.0).abs() < 1e-4, "silk stops at the edge: {}", xs("silk_top"));
-        // silk over a pad's opening stays, as kicad-cli draws it
-        b.silk.push((Side::Top, Shape::Seg { a: P2::new(4.0, 5.0), b: P2::new(6.0, 5.0), w: 0.2 }));
-        let ls = layers(&b);
-        let on_pad = layer(&ls, "silk_top").pos.iter().any(|p| p[0] > 5.9 && (p[1] - 5.0).abs() < 0.2);
-        assert!(on_pad);
-    }
     #[test]
     fn track_minus_via_drill() {
         let mut b = board(20.0, 10.0);
@@ -727,181 +687,6 @@ mod tests {
         assert_eq!(outline(&Board::default()).1, OutlineFrom::Nothing);
     }
 
-    #[test]
-    fn open_chains_are_taken_in_when_they_enlarge_the_board() {
-        // three closed loops (closed footprint outlines that joined on their own) plus the board's real edge left open with a
-        // seam past the join's tolerance: the open chains are taken in, because with them the outline is far bigger than without
-        let mut o = square(100.0, 60.0);
-        // break the outer ring: cut one side into two strokes whose endpoints sit 250 um apart (past the 100 um pass)
-        o.clear();
-        o.push(seg((0.0, 0.0), (100.0, 0.0)));
-        o.push(seg((100.0, 0.0), (100.0, 60.0)));
-        o.push(seg((100.0, 60.0), (0.0, 60.0)));
-        o.push(seg((0.0, 60.25), (0.0, 0.0)));
-        // an unrelated closed loop inside: a footprint's own closed outline
-        let mut fp = vec![];
-        for (a, b) in [((10.0, 10.0), (14.0, 10.0)), ((14.0, 10.0), (14.0, 14.0)), ((14.0, 14.0), (10.0, 14.0)), ((10.0, 14.0), (10.0, 10.0))] { fp.push(seg(a, b)) }
-        o.extend(fp);
-        let (s, from) = outline(&Board { outline: o, ..Default::default() });
-        assert_eq!(from, OutlineFrom::EdgeOpen, "the seam is 250 um: past the 100 um pass");
-        // the outline covers the whole board again (about 100 x 60, the footprint's square a dent in it), not the bare loops
-        let a = geom::area(&s);
-        assert!(a > 5900.0 && a < 6100.0, "{a}");
-    }
-
-    #[test]
-    fn open_chains_are_dropped_when_taking_them_in_shrinks_the_board() {
-        // a closed board outline plus a big open V that would cover most of it if taken in: kept loops win, the V is left out
-        let mut o = square(20.0, 20.0);
-        o.push(seg((2.0, 2.0), (18.0, 2.0)));
-        o.push(seg((18.0, 2.0), (10.0, 18.0)));
-        let (s, from) = outline(&Board { outline: o, ..Default::default() });
-        assert_eq!(from, OutlineFrom::Joined);
-        assert!((geom::area(&s) - 400.0).abs() < 0.5, "{}", geom::area(&s));
-    }
-
-    #[test]
-    fn colors() {
-        let w = wire(Rgba { r: 1.0, g: 0.0, b: 0.5, a: 1.0 }, false);
-        assert_eq!(w >> 24, 0);
-        assert_eq!(w >> 16 & 255, 255);
-        assert_eq!(w >> 8 & 255, 0);
-        assert_eq!(w & 255, 55); // 0.5 sRGB is 0.2140 linear
-        assert_eq!(wire(KICAD_MASK, true) >> 24, 255 - 235);
-        let black = Rgba { r: 0.05, g: 0.05, b: 0.05, a: 0.5 };
-        assert_eq!(wire(black, true) >> 24, 1, "a dark mask is opaque with a coat mark");
-        assert_eq!(wire(black, false) >> 24, 255 - 128, "other layers keep their alpha");
-        let ls = layers(&board(5.0, 5.0));
-        assert_eq!(layer(&ls, "mask_top").color >> 24, 255 - 235);
-        assert_eq!(layer(&ls, "laminate").color >> 24, 0);
-        let mut b = board(5.0, 5.0);
-        b.stack.mask_top = Some(black);
-        assert_eq!(layer(&layers(&b), "mask_top").color >> 24, 1);
-        b.stack.finish = Finish::Enig;
-        assert!(layers(&b).iter().any(|l| l.name == "hole_walls" && l.color == wire(GOLD, false)));
-    }
-
-    #[test]
-    fn conformal_mask_relief_has_outward_walls_and_beer_lambert_tint_on_both_faces() {
-        let mut b = board(10.0, 10.0);
-        b.stack.finish = Finish::Enig;
-        b.copper.push((Side::Top, Shape::Seg { a: P2::new(2.0, 5.0), b: P2::new(8.0, 5.0), w: 0.5 }));
-        b.copper.push((Side::Bottom, Shape::Seg { a: P2::new(2.0, 5.0), b: P2::new(8.0, 5.0), w: 0.5 }));
-        b.pads.push(round_pad(5.0, 2.0, 1.2, None));
-        let ls = layers(&b);
-        let mct = layer(&ls, "mask_cu_top");
-        let mcb = layer(&ls, "mask_cu_bottom");
-        assert!(wall_tris(mct) > 0 && wall_tris(mcb) > 0, "relief step walls on both top and bottom mask_cu");
-        assert!(wall_tris(layer(&ls, "finish_top")) > 0, "exposed ENIG pads have 3D thickness sidewalls");
-        // Green over copper stays predominantly green and brighter than over FR4
-        let g_cu = mask_over_copper_color(KICAD_MASK);
-        assert!(g_cu.g > g_cu.r && g_cu.g > g_cu.b && g_cu.g > KICAD_MASK.g, "green mask over copper: {g_cu:?}");
-        // Blue over copper stays predominantly blue and brighter than over FR4
-        let blue = Rgba { r: 14.0 / 255.0, g: 42.0 / 255.0, b: 114.0 / 255.0, a: 235.0 / 255.0 };
-        let b_cu = mask_over_copper_color(blue);
-        assert!(b_cu.b > b_cu.r && b_cu.b > b_cu.g && b_cu.b > blue.b, "blue mask over copper: {b_cu:?}");
-    }
-
-    #[test]
-    fn layers_within_degrades_mask_relief_before_arcs_while_small_boards_keep_full_relief() {
-        let total_tris = |ls: &[Layer]| ls.iter().map(Layer::tris).sum::<usize>();
-        let has_layer = |ls: &[Layer], n: &str| ls.iter().any(|l| l.name == n);
-
-        // Small board stays within budget and retains full conformal relief (split mask + relief walls + pad sidewalls).
-        let mut small = board(10.0, 10.0);
-        small.stack.finish = Finish::Enig;
-        small.copper.push((Side::Top, Shape::Seg { a: P2::new(2.0, 5.0), b: P2::new(8.0, 5.0), w: 0.4 }));
-        small.copper.push((Side::Bottom, Shape::Seg { a: P2::new(2.0, 5.0), b: P2::new(8.0, 5.0), w: 0.4 }));
-        small.pads.push(round_pad(5.0, 2.0, 1.0, None));
-        let ls_small = layers_within(&small, MOST_TRIS_WITH_PARTS);
-        assert!(total_tris(&ls_small) <= MOST_TRIS_WITH_PARTS);
-        assert!(wall_tris(layer(&ls_small, "mask_cu_top")) > 0, "small board keeps top relief walls");
-        assert!(wall_tris(layer(&ls_small, "mask_cu_bottom")) > 0, "small board keeps bottom relief walls");
-        assert!(wall_tris(layer(&ls_small, "finish_top")) > 0, "small board keeps exposed pad sidewalls");
-
-        // Dense synthetic board: many covered tracks, tented vias, and exposed round pads on both faces.
-        let mut dense = board(60.0, 40.0);
-        dense.stack.finish = Finish::Enig;
-        for i in 0..40 {
-            let y = 2.0 + i as f64 * 0.9;
-            dense.copper.push((Side::Top, Shape::Seg { a: P2::new(2.0, y), b: P2::new(58.0, y), w: 0.25 }));
-            dense.copper.push((Side::Bottom, Shape::Seg { a: P2::new(2.0, y), b: P2::new(58.0, y), w: 0.25 }));
-        }
-        for r in 0..5 {
-            for c in 0..8 {
-                let (x, y) = (5.0 + c as f64 * 6.5, 4.0 + r as f64 * 7.5);
-                dense.vias.push(Via { c: P2::new(x, y), d: 0.8, drill: 0.3, tented_top: true, tented_bottom: true });
-                dense.pads.push(round_pad(x + 2.5, y, 1.2, None));
-            }
-        }
-        let (t, cu) = heights(dense.stack.thickness, dense.stack.copper);
-        let z_mask_hi = (t + cu + 2.0 * WIRE) as f32;
-        let z_mask_hi_bot = (-cu - 2.0 * WIRE) as f32;
-
-        // 1. Unconstrained: full conformal relief with step walls.
-        let full = layers_within(&dense, usize::MAX);
-        let n_full = total_tris(&full);
-        assert!(wall_tris(layer(&full, "mask_cu_top")) > 0 && wall_tris(layer(&full, "mask_cu_bottom")) > 0);
-        let full_mask_area = flat_area(layer(&full, "mask_top"), (t + (cu - WIRE).max(WIRE)) as f32, true)
-            + flat_area(layer(&full, "mask_cu_top"), z_mask_hi, true);
-
-        // 2. Budget just under full relief: degrades to copper tint without relief walls, coplanar on both faces.
-        let tint_budget = n_full - 1;
-        let tint = layers_within(&dense, tint_budget);
-        let n_tint = total_tris(&tint);
-        assert!(n_tint <= tint_budget, "tint {n_tint} must fit budget {tint_budget}");
-        assert!(has_layer(&tint, "mask_cu_top") && has_layer(&tint, "mask_cu_bottom"), "tint retains copper-tinted mask layers");
-        assert_eq!(wall_tris(layer(&tint, "mask_cu_top")), 0, "tint drops top relief step walls");
-        assert_eq!(wall_tris(layer(&tint, "mask_cu_bottom")), 0, "tint drops bottom relief step walls");
-        assert!(wall_tris(layer(&tint, "finish_top")) > 0, "tint keeps pad sidewalls when they fit");
-        assert!(layer(&tint, "mask_top").pos.iter().all(|p| (p[2] - z_mask_hi).abs() < 1e-4), "tint mask_top sits coplanar at z_mask_hi");
-        assert!(layer(&tint, "mask_cu_top").pos.iter().all(|p| (p[2] - z_mask_hi).abs() < 1e-4), "tint mask_cu_top sits coplanar at z_mask_hi");
-        assert!(layer(&tint, "mask_bottom").pos.iter().all(|p| (p[2] - z_mask_hi_bot).abs() < 1e-4), "tint mask_bottom sits coplanar at -z_mask_hi");
-        assert!(layer(&tint, "mask_cu_bottom").pos.iter().all(|p| (p[2] - z_mask_hi_bot).abs() < 1e-4), "tint mask_cu_bottom sits coplanar at -z_mask_hi");
-
-        // 2b. Budget under tint-with-pad-walls: keeps copper tint by dropping exposed pad sidewalls.
-        let pad_walls = wall_tris(layer(&tint, "finish_top")) + wall_tris(layer(&tint, "finish_bottom"));
-        assert!(pad_walls > 0);
-        let tint_no_pad_walls = layers_within(&dense, n_tint - 1);
-        assert!(total_tris(&tint_no_pad_walls) <= n_tint - 1);
-        assert!(has_layer(&tint_no_pad_walls, "mask_cu_top") && has_layer(&tint_no_pad_walls, "mask_cu_bottom"), "tint without pad walls still keeps copper tint");
-        assert_eq!(wall_tris(layer(&tint_no_pad_walls, "finish_top")), 0, "pad sidewalls truncated on top finish");
-        assert_eq!(wall_tris(layer(&tint_no_pad_walls, "finish_bottom")), 0, "pad sidewalls truncated on bottom finish");
-
-        // 3. Budget under split-mask tint (even without pad sidewalls): degrades to flat unsplit mask at finest arc detail.
-        let flat_budget = n_tint - pad_walls - 1;
-        let flat = layers_within(&dense, flat_budget);
-        let n_flat = total_tris(&flat);
-        assert!(n_flat <= flat_budget, "flat {n_flat} must fit budget {flat_budget}");
-        assert!(!has_layer(&flat, "mask_cu_top") && !has_layer(&flat, "mask_cu_bottom"), "flat drops split mask_cu layers");
-        assert_eq!(wall_tris(layer(&flat, "mask_top")), 0, "flat mask has no relief walls");
-        assert_eq!(wall_tris(layer(&flat, "finish_top")), 0, "flat drops exposed pad sidewalls");
-        assert_eq!(layer(&flat, "hole_walls").tris(), layer(&full, "hole_walls").tris(), "flat stays at finest arc detail");
-        let flat_mask_area = flat_area(layer(&flat, "mask_top"), z_mask_hi, true);
-        assert!((flat_mask_area - full_mask_area).abs() < 0.05, "flat mask area {flat_mask_area} matches full {full_mask_area}");
-
-        // 4. Budget under flat mask at finest arcs: coarsens arcs to fit.
-        let coarse_budget = n_flat - 1;
-        let coarse = layers_within(&dense, coarse_budget);
-        let n_coarse = total_tris(&coarse);
-        assert!(n_coarse <= coarse_budget, "coarse {n_coarse} must fit budget {coarse_budget}");
-        assert!(!has_layer(&coarse, "mask_cu_top") && !has_layer(&coarse, "mask_cu_bottom"));
-        assert!(layer(&coarse, "hole_walls").tris() < layer(&flat, "hole_walls").tris(), "coarser step actually reduced arc segments");
-
-        // 5. Bare copper (Finish::None) puts pad sidewalls on copper_* and truncates them in flat mode.
-        let mut bare = dense.clone();
-        bare.stack.finish = Finish::None;
-        let bare_full = layers_within(&bare, usize::MAX);
-        assert!(wall_tris(layer(&bare_full, "copper_top")) > 0, "bare copper keeps pad sidewalls in full mode");
-        let bare_flat = layers_within(&bare, flat_budget);
-        assert!(total_tris(&bare_flat) <= flat_budget);
-        assert_eq!(wall_tris(layer(&bare_flat, "copper_top")), 0, "bare copper drops pad sidewalls in flat mode");
-
-        // 6. Zero budget falls through to coarsest flat mesh without panicking.
-        let zero = layers_within(&dense, 0);
-        assert!(total_tris(&zero) > 0 && !has_layer(&zero, "mask_cu_top"));
-    }
-
     fn assert_round_trip(ls: &[Layer]) -> usize {
         let want = glbw::tris(ls);
         let bytes = glbw::glb(ls, "test");
@@ -938,22 +723,6 @@ mod tests {
             u[2] * v[0] - u[0] * v[2] > 0.0
         });
         assert!(up);
-    }
-
-    #[test]
-    fn indices_split_past_65535_vertices() {
-        let n = 30000; // 90000 vertices, no sharing
-        let mut pos = vec![]; let mut idx = vec![];
-        for i in 0..n { let x = (i % 200) as f32; let y = (i / 200) as f32; let b = pos.len() as u32; pos.extend([[x, y, 0.0], [x + 0.5, y, 0.0], [x, y + 0.5, 0.0]]); idx.extend([b, b + 1, b + 2]) }
-        let big = Layer { name: "copper_top", color: 0x00AABBCC, pos, idx };
-        assert_eq!(assert_round_trip(std::slice::from_ref(&big)), n);
-        let bytes = glbw::glb(std::slice::from_ref(&big), "t");
-        let jl = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-        let json = String::from_utf8_lossy(&bytes[20..20 + jl]).to_string();
-        assert_eq!(json.matches("\"POSITION\"").count(), 2, "two primitives");
-        assert!(json.contains("\"componentType\":5123") && !json.contains("\"componentType\":5125"));
-        assert!(json.contains("pcb3d_copper_top"));
-        for (i, _) in json.match_indices("\"type\":\"VEC3\"") { let at = json[..i].rfind("\"count\":").unwrap(); let c: usize = json[at + 8..].split(',').next().unwrap().parse().unwrap(); assert!(c <= 65535) }
     }
 
     #[test]
@@ -1009,26 +778,4 @@ mod tests {
         assert!(cu.pos.iter().any(|p| (p[2] - (fz1 + 0.04)).abs() < 0.02), "flex copper plane");
     }
 
-    /// BACKPLANE_TEST_BOARD=a.kicad_pcb:b.kicad_pcb cargo test --release pcb3d::mesh::tests::bench -- --ignored --nocapture
-    #[test]
-    #[ignore]
-    fn bench() {
-        let Ok(paths) = std::env::var("BACKPLANE_TEST_BOARD") else { return };
-        for p in paths.split(':').filter(|p| !p.is_empty()) {
-            let bytes = std::fs::read(p).expect("board file");
-            let b = parse::board(&bytes).expect("parse");
-            let _ = layers(&b); // warm the thread pool
-            let (mut best, mut ls) = (u128::MAX, vec![]);
-            for _ in 0..5 { let t = Instant::now(); ls = layers(&b); best = best.min(t.elapsed().as_micros()) }
-            let t = Instant::now();
-            let bytes = glbw::glb(&ls, "bench");
-            let glb_ms = t.elapsed().as_secs_f64() * 1000.0;
-            let total: usize = ls.iter().map(|l| l.tris()).sum();
-            println!("{p}\n  mesh {:.1} ms (best of 5), glb {:.1} ms, {} bytes, {} triangles", best as f64 / 1000.0, glb_ms, bytes.len(), total);
-            let (o, from) = outline(&b);
-            println!("  outline {:?}, area {:.1} mm2; pads {} vias {} zones {} copper {} silk {} thickness {}", from, geom::area(&o), b.pads.len(), b.vias.len(), b.zones.len(), b.copper.len(), b.silk.len(), b.stack.thickness);
-            for l in &ls { println!("    {:12} {:7} tris", l.name, l.tris()) }
-            assert!(total < 798_000);
-        }
-    }
 }

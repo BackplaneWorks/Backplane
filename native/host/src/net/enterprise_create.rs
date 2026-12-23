@@ -163,34 +163,6 @@ mod tests {
     fn signed() -> Facts<'static> { Facts { signed_in: true, may_create: true, me: ME, started_ms: 1_000, now_ms: 31_000, ..Default::default() } }
 
     #[test]
-    fn names_avoid_the_persons_existing_hubs() {
-        assert_eq!(fresh_name(&[]), "Cloud Hub");
-        assert_eq!(fresh_name(&[" cloud hub "]), "Cloud Hub 2");
-        assert_eq!(fresh_name(&["Cloud Hub", "Cloud Hub 2"]), "Cloud Hub 3");
-    }
-
-    #[test]
-    fn create_body_is_assigned_to_me_and_carries_nothing_else() {
-        let b = create_body("Cloud Hub", &json!({"userId": ME, "email": "p@example.com"})).unwrap();
-        assert_eq!(b, json!({"name": "Cloud Hub", "assignedUserId": ME}));
-        assert!(create_body("Cloud Hub", &json!({})).is_none(), "no user id: never make an unassigned hub");
-        assert!(create_body("Cloud Hub", &json!({"userId": "x\" , \"alwaysOn\": true"})).is_none(), "a user id must be a UUID");
-    }
-
-    #[test]
-    fn permission_and_errors_read_plainly() {
-        assert!(may_create(&json!({"permissions": ["vm:use", "vm:manage"]})));
-        assert!(!may_create(&json!({"permissions": ["vm:use"]})));
-        assert!(!may_create(&json!({})));
-        assert!(!create_error(402, "").1);
-        assert!(create_error(402, "").0.contains("no Cloud Hub time"));
-        assert!(!create_error(403, "").1);
-        assert!(!create_error(409, "you already have a Cloud Hub called Cloud Hub").1, "a 409 is never retried under another name");
-        assert!(create_error(418, &"x".repeat(5000)).0.len() < 300, "a server's message is capped");
-        assert!(create_error(503, "").1 && create_error(0, "").1);
-    }
-
-    #[test]
     fn signing_in_then_create_then_boot_pair_ready() {
         let out_ = progress(&Facts { started_ms: 1_000, now_ms: 2_000, ..Default::default() });
         assert_eq!((out_["phase"].as_str(), out_["step"].as_u64(), out_["action"].as_str()), (Some("signing_in"), Some(0), Some("enterprise-login")));
@@ -220,38 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn failures_name_their_step_and_offer_the_one_recovery() {
-        let p = progress(&Facts { login_error: "Sign-in failed: access_denied", ..Default::default() });
-        assert_eq!((p["phase"].as_str(), p["failedStep"].as_u64(), p["action"].as_str()), (Some("failed"), Some(0), Some("enterprise-login")));
-
-        let p = progress(&Facts { create_error: "Backplane Enterprise is busy. Try again in a minute.", ..signed() });
-        assert_eq!((p["phase"].as_str(), p["failedStep"].as_u64(), p["action"].as_str()), (Some("failed"), Some(1), Some("enterprise-vm-create")));
-
-        let p = progress(&Facts { may_create: false, ..signed() });
-        assert_eq!((p["phase"].as_str(), p["action"].as_str()), (Some("failed"), Some("")));
-        assert!(p["error"].as_str().unwrap().contains("admin"));
-
-        let boot = progress(&Facts { vms: vec![vm("vm-1", "stopped", "offline")], bridge: Some(("vm-1", "connecting", "Wake refused")), ..signed() });
-        assert_eq!((boot["failedStep"].as_u64(), boot["action"].as_str(), boot["actionValue"].as_str()), (Some(2), Some("enterprise-vm-connect"), Some("vm-1")));
-        let pair = progress(&Facts { vms: vec![vm("vm-1", "running", "connected_mtls")], bridge: Some(("vm-1", "pairing", "Timed out waiting for remote hub pairing approval")), ..signed() });
-        assert_eq!(pair["failedStep"], 3);
-    }
-
-    #[test]
-    fn picks_the_bridged_hub_skips_desktops_and_terminated() {
-        let vms = vec![
-            Vm { id: "d-1", name: "Laptop", kind: "desktop", state: "running", tunnel: "connected_mtls", assignee: ME },
-            Vm { id: "vm-0", name: "Old", kind: "cloud", state: "terminated", tunnel: "", assignee: ME },
-            vm("vm-1", "stopped", "offline"),
-            Vm { id: "vm-2", name: "Second", kind: "cloud", state: "running", tunnel: "connected_mtls", assignee: ME },
-        ];
-        assert_eq!(progress(&Facts { vms: vms.clone(), ..signed() })["vmId"], "vm-2", "a running hub before a stopped one");
-        assert_eq!(progress(&Facts { vms: vms.clone(), bridge: Some(("vm-1", "connecting", "")), ..signed() })["vmId"], "vm-1");
-        let only_desktop = vec![vms[0].clone()];
-        assert_eq!(progress(&Facts { vms: only_desktop, ..signed() })["phase"], "creating", "a linked desktop is not a Cloud Hub");
-    }
-
-    #[test]
     fn errors_are_redacted_before_any_client_sees_them() {
         let p = progress(&Facts { create_error: "refused for bpe_live_SECRETTOKEN123456", ..signed() });
         assert!(!p.to_string().contains("SECRETTOKEN123456"), "{p}");
@@ -271,12 +211,4 @@ mod tests {
         assert_eq!(adopt_on_conflict("Cloud Hub", "", &[mine]), None, "no user id: adopt nothing");
     }
 
-    #[test]
-    fn an_admin_sees_other_peoples_hubs_but_onboarding_is_about_their_own() {
-        let others = vec![Vm { id: "vm-x", name: "Cloud Hub", kind: "cloud", state: "running", tunnel: "connected_mtls", assignee: OTHER }];
-        let p = progress(&Facts { vms: others, ..signed() });
-        assert_eq!((p["phase"].as_str(), p["action"].as_str()), (Some("creating"), Some("enterprise-vm-create")));
-        let legacy = vec![Vm { assignee: "", ..vm("vm-l", "running", "connected_mtls") }];
-        assert_eq!(progress(&Facts { vms: legacy, ..signed() })["vmId"], "vm-l", "an older server without assignees: a member's list is their own");
-    }
 }

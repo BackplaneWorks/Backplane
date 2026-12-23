@@ -10,7 +10,7 @@ import java.io.IOException
 import kotlin.coroutines.coroutineContext
 
 // One download, start to whole (docs/file-links.md, "Resuming downloads"): the requests FileFetch plans, each answer's body streamed into the `.part`
-// file, never held in memory. Plain JVM (OkHttp, no Android), so FileFetchLiveTest runs this same code against a live hub. Call it off the main thread.
+// file, never held in memory. Plain JVM (OkHttp, no Android). Call it off the main thread.
 object FileFetchRun {
     /** Where to ask, as it is now (the hub the app is connected to may change between tries); null: not connected. */
     data class Where(val url: String, val token: String?)

@@ -1,5 +1,5 @@
 // HubList against test/mobile/hubs_cases.json (the table Android's HubListTest reads). Compiled with Backplane/HubList.swift alone, outside the app:
-// scripts/mobile/ios-hub-list-test.sh. The table's path is the first argument.
+// scripts/mobile/ios-unit-tests.sh. The table's path is the first argument.
 import Foundation
 
 var failed = 0, passed = 0

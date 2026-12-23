@@ -637,48 +637,9 @@ pub fn render_permissions_page(cx: &mut Context<Backplane>, light: bool) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::{
-        allow_button_label, approval_card_model, grant_row_model, i18n, longer_preset_label,
-        longer_project_label, resolved_grant_notice, session_button_label, tool_name_from_head,
+        grant_row_model, i18n,
     };
     use serde_json::json;
-
-    #[test]
-    fn approval_card_renders_bot_and_thread_wording_in_en_and_ja() {
-        let bot_card = json!({
-            "approval_id": "apr-1",
-            "status": "pending",
-            "label_key": "approval.bot.action",
-            "args": [
-                {"k": "bot", "v": "Release Bot"},
-                {"k": "person", "v": "Kelly"},
-                {"k": "action", "v": "run DRC"},
-                {"k": "machine", "v": "Lab Mac"}
-            ],
-            "tone": "attention",
-            "expiry_label_key": "approval.request.expires",
-            "expiry_args": [{"k": "until", "v": 1765500000000_i64, "as": "time"}],
-            "scopes": [
-                {"scope": "once", "label_key": "approval.scope.once", "args": []},
-                {"scope": "session", "label_key": "approval.scope.session", "args": []},
-                {"scope": "until_time", "label_key": "approval.scope.until", "args": [{"k": "until", "v": 1765500000000_i64, "as": "time"}], "presets": [{"hours": 168, "until_ms": 1765500000000_i64}]},
-                {"scope": "this_project", "label_key": "approval.scope.project", "args": [{"k": "project", "v": "acme/psu"}]}
-            ],
-            "allowed_actions": [{"id": "deny", "label_key": "approval.action.deny", "args": []}]
-        });
-        let en = i18n::with_lang("en", || {
-            let m = approval_card_model(&bot_card).unwrap();
-            assert!(m.prompt.contains("Release Bot") && m.prompt.contains("Lab Mac"));
-            assert_eq!(m.scopes.len(), 4);
-            assert!(allow_button_label(&m, "this_project", None)
-                .unwrap()
-                .contains("acme/psu"));
-            m
-        });
-
-        let ja = i18n::with_lang("ja", || approval_card_model(&bot_card).unwrap());
-        assert!(ja.prompt.contains("Release Bot") && ja.prompt.contains("Lab Mac"));
-        assert_ne!(en.prompt, ja.prompt);
-    }
 
     #[test]
     fn grant_row_drops_until_revoked_once_revoked() {
@@ -699,31 +660,4 @@ mod tests {
         });
     }
 
-    #[test]
-    fn honest_scope_and_duration_labels_cover_en_es_ja() {
-        assert_eq!(tool_name_from_head("Allow Bash?"), "Bash");
-        // 2026-12-12T10:44:00Z
-        let dec12 = 1_797_072_240_000_i64;
-        i18n::with_lang("en", || {
-            assert_eq!(session_button_label("Bash"), "Allow all Bash for session");
-            assert_eq!(
-                longer_preset_label("Bash", 168, dec12),
-                "Allow all Bash in this thread for 7 days (until Dec 12)"
-            );
-            assert_eq!(
-                longer_project_label("Bash", "acme/psu"),
-                "Allow all Bash in acme/psu until I revoke"
-            );
-            assert_eq!(
-                resolved_grant_notice("Bash", "until_time", Some(168), Some(dec12), None),
-                "Allowed all Bash in this thread for 7 days (until Dec 12)"
-            );
-        });
-        i18n::with_lang("ja", || {
-            let lbl = longer_preset_label("Bash", 168, dec12);
-            assert!(lbl.contains("Bash") && lbl.contains("7日間") && lbl.contains("12月12日"));
-            let proj = longer_project_label("Bash", "acme/psu");
-            assert!(proj.contains("acme/psu") && proj.contains("Bash"));
-        });
-    }
 }

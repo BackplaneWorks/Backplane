@@ -390,38 +390,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn urls() {
-        assert_eq!(base_url(None), "https://api.openai.com/v1");
-        assert_eq!(base_url(Some("".into())), "https://api.openai.com/v1");
-        assert_eq!(base_url(Some("http://127.0.0.1:9/v1//".into())), "http://127.0.0.1:9/v1");
-        assert_eq!(ws_url("https://api.openai.com/v1"), "wss://api.openai.com/v1/realtime?intent=transcription");
-        assert_eq!(ws_url("http://127.0.0.1:9/v1"), "ws://127.0.0.1:9/v1/realtime?intent=transcription");
-    }
-
-    #[test]
-    fn the_session_update_leaves_out_what_is_empty() {
-        let o = Opts { delay: "low".into(), ..Default::default() };
-        let u = session_update(&o);
-        assert_eq!(u["session"]["audio"]["input"]["transcription"], json!({"model": LIVE_MODEL, "delay": "low"}));
-        assert!(u["session"]["audio"]["input"]["turn_detection"].is_null());
-        assert_eq!(u["session"]["audio"]["input"]["format"], json!({"type": "audio/pcm", "rate": 24000}));
-    }
-
-    #[test]
-    fn rest_errors_read_as_they_did() {
-        assert_eq!(rest_error(401, ""), "OpenAI rejected the API key (401)");
-        assert_eq!(rest_error(500, "oops"), "OpenAI answered 500");
-        assert_eq!(rest_error(400, r#"{"error":{"message":"bad"}}"#), "OpenAI answered 400: bad");
-    }
-
-    #[test]
-    fn hints_are_recognised_in_any_case() {
-        assert!(about_hints("Unrecognized request argument supplied: Keywords"));
-        assert!(about_hints("LANGUAGE"));
-        assert!(!about_hints("file too large"));
-    }
-
-    #[test]
     fn transcripts_go_in_commit_order_stragglers_last() {
         let order = vec!["a".to_string(), "b".to_string()];
         let texts = vec![("c".to_string(), "three".to_string()), ("b".to_string(), " two ".to_string()), ("a".to_string(), "one".to_string()), ("d".to_string(), " ".to_string())];

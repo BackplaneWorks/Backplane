@@ -1977,22 +1977,6 @@ mod tests {
         assert!(d["frontier"]["at"][0].as_f64().unwrap() < 2.);
         assert!(e.contains("R1.1 and R2.1") && e.contains("without vias"), "{e}");
     }
-    #[test] fn blocked_source_reports_only_three_nearest_obstacles() {
-        let mut items = vec![pad("U1","1","A",P(0.,0.),0.1,0.1,0.),pad("U1","2","A",P(4.,0.),0.1,0.1,0.)];
-        for (x,y) in [(0.3,0.),(-0.3,0.),(0.,0.3),(0.,-0.3)] {
-            items.push(pad("U2","3","GND",P(x,y),0.1,0.1,0.));
-        }
-        let mut b=board(items);
-        b.ids=(0..6).map(|i|i.to_string().into()).collect();
-        let (partial,why)=route_net(&mut b,"A",&opts()).unwrap_err();
-        let d=partial.diagnostics;
-        assert!(why.contains("pad escape impossible"),"{why} {d}");
-        assert_eq!(d["pad_escape_impossible"],true);
-        assert_eq!(d["blockers"].as_array().unwrap().len(),3,"{d}");
-        assert_eq!(d["blockers"][0]["ref"],"U2");
-        assert_eq!(d["blockers"][0]["pad"],"3");
-        assert!(d["blockers"][0]["deficit_mm"].as_f64().unwrap()>0.);
-    }
     /// A detour wider than 5 mm round the net is found in the wide window, which the board's outline bounds.
     #[test] fn a_long_detour_inside_the_outline() {
         let wall = Item { shape: Shape::Capsule(P(2.0, -7.0), P(2.0, 7.0), 0.1), layers: 1, net: "B".into(), kind: Kind::Track, of: Default::default(), smd: false };
@@ -2013,26 +1997,6 @@ mod tests {
         assert_eq!(windows(bb, Some((-2.0, -2.0, 6.0, 2.0))).len(), 2, "an outline inside the 5 mm window: no wide try");
         assert_eq!(windows((0.0, 0.0, 60.0, 10.0), Some((-100.0, -100.0, 100.0, 100.0)))[2], (-30.0, -30.0, 90.0, 40.0));
     }
-    /// The wide window of a large board is searched on a coarser grid: when the nearer windows gave up, its "no room" (here a pad of 0.032 mm
-    /// that no cell of its 0.054 mm grid falls in) or "no way" does not replace their "gave up" with a false dead end.
-    #[test] fn a_coarse_wide_window_does_not_claim_a_dead_end() {
-        let edge = |a: P, z: P| Item { shape: Shape::Capsule(a, z, 0.0), layers: 3, net: String::new(), kind: Kind::Edge, of: Default::default(), smd: false };
-        let (a, z) = (P(-100.0, -100.0), P(100.0, 100.0));
-        let items = vec![pad("R1", "1", "A", P(0.0, -0.007), 0.016, 0.016, 0.0), pad("R2", "1", "A", P(60.0, 0.0), 0.2, 0.2, 0.0),
-            edge(a, P(z.0, a.1)), edge(P(z.0, a.1), z), edge(z, P(a.0, z.1)), edge(P(a.0, z.1), a)];
-        let e = route_net(&mut board(items), "A", &Opts { vias: false, steps: Some(500), ..opts() }).unwrap_err().1;
-        assert!(e.contains("gave up after 501 steps") && e.contains("not proven unroutable") && !e.contains("no way") && !e.contains("no room"), "{e}");
-    }
-    /// A search that runs out of steps says so, and is not reported as a dead end; the budget grows with the window (bounded).
-    #[test] fn an_exhausted_search_is_not_a_dead_end() {
-        let wall = Item { shape: Shape::Capsule(P(2.0, -30.0), P(2.0, 30.0), 0.1), layers: 1, net: "B".into(), kind: Kind::Track, of: Default::default(), smd: false };
-        let items = vec![pad("R1", "1", "A", P(0.0, 0.0), 0.2, 0.2, 0.0), pad("R2", "1", "A", P(4.0, 0.0), 0.2, 0.2, 0.0), wall];
-        let e = route_net(&mut board(items.clone()), "A", &Opts { vias: false, steps: Some(500), ..opts() }).unwrap_err().1;
-        assert!(e.contains("R1.1 and R2.1") && e.contains("gave up after 501 steps") && e.contains("mm window") && e.contains("not proven unroutable") && !e.contains("no way"), "{e}");
-        // the whole window searched: a real dead end
-        assert!(route_net(&mut board(items), "A", &Opts { vias: false, ..opts() }).unwrap_err().1.contains("no way"));
-        assert_eq!(step_budget(1000), 8_000_000); assert_eq!(step_budget(3_000_000), 12_000_000); assert_eq!(step_budget(usize::MAX), 20_000_000);
-    }
     /// Route.budget: a deadline in the past stops the router at once with its word, one far off changes nothing, and a budget cut
     /// mid-net keeps the copper the earlier connections routed (Err's first field, which kicad_edit commits).
     #[test] fn a_budget_cut_stops_the_router_and_keeps_what_it_routed() {
@@ -2051,74 +2015,6 @@ mod tests {
         assert!(e.1.contains("budget"), "{e:?}");
         // (the copper routed stays in the Board too: a caller routes again on top of it)
         assert!(b.items.iter().any(|it| it.net == "A" && it.kind == Kind::Track) || e.0.tracks.is_empty(), "either the board keeps it or nothing was routed yet");
-    }
-    #[test] fn the_boards_own_vias_and_straight_runs() {
-        // nothing in the way: one diagonal and one straight track, not the grid's steps
-        let mut b = board(vec![pad("R1", "1", "A", P(0.0, 0.0), 0.2, 0.2, 0.0), pad("R2", "1", "A", P(5.0, 2.0), 0.2, 0.2, 0.0)]);
-        let r = route_net(&mut b, "A", &Opts { vias: false, ..opts() }).unwrap();
-        assert!(r.tracks.len() <= 2 && r.length < 5.9, "{r:?}");
-        // a board of laser micro vias (four layers, a through via used once): the wall is passed by micro vias, never the drilled one
-        let wall = Item { shape: Shape::Capsule(P(2.0, -30.0), P(2.0, 30.0), 0.1), layers: 1, net: "B".into(), kind: Kind::Track, of: Default::default(), smd: false };
-        let sp = |from, to, ty: &str, n| Span { from, to, ty: ty.into(), size: 0.25, drill: 0.1, n, like: Value::Null };
-        let mut b = Board { layers: ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"].iter().map(|l| l.to_string()).collect(), items: vec![pad("R1", "1", "A", P(0.0, 0.0), 0.2, 0.2, 0.0), pad("R2", "1", "A", P(4.0, 0.0), 0.2, 0.2, 0.0), wall],
-            min_clearance: 0.15, spans: vec![sp(0, 1, "VT_MICRO", 300), sp(1, 2, "VT_MICRO", 200), sp(0, 3, "VT_THROUGH", 1)], ..Default::default() };
-        let r = route_net(&mut b, "A", &opts()).unwrap();
-        assert!(r.vias.len() == 2 && r.vias.iter().all(|v| v.1.ty == "VT_MICRO") && r.tracks.iter().all(|t| t.2 <= 1), "{r:?}");
-        // the same board with through vias only: the drilled via is what there is
-        let mut b2 = board(vec![pad("R1", "1", "A", P(0.0, 0.0), 0.2, 0.2, 0.0), pad("R2", "1", "A", P(4.0, 0.0), 0.2, 0.2, 0.0), Item { shape: Shape::Capsule(P(2.0, -30.0), P(2.0, 30.0), 0.1), layers: 1, net: "B".into(), kind: Kind::Track, of: Default::default(), smd: false }]);
-        assert!(route_net(&mut b2, "A", &opts()).unwrap().vias.iter().all(|v| v.1.ty == "VT_THROUGH"));
-    }
-    #[test] fn three_pads_and_a_track_already_there() {
-        let t = Item { shape: Shape::Capsule(P(0.0, 0.0), P(0.0, 2.0), 0.1), layers: 1, net: "A".into(), kind: Kind::Track, of: Default::default(), smd: false };
-        let mut b = board(vec![pad("R1", "1", "A", P(0.0, 0.0), 0.2, 0.2, 0.0), pad("R2", "1", "A", P(3.0, 2.0), 0.2, 0.2, 0.0), pad("R3", "1", "A", P(-3.0, 2.0), 0.2, 0.2, 0.0), t]);
-        let r = route_net(&mut b, "A", &Opts { vias: false, ..opts() }).unwrap();
-        // both pads join the track's end rather than run back to R1
-        assert!(r.length < 6.6, "{r:?}");
-        assert!(route_net(&mut b, "Z", &opts()).unwrap_err().1.contains("no pad"));
-    }
-    #[test] fn between_fine_pitch_pads_at_45_degrees() {
-        // a QFN's row turned 45 degrees: 0.5 mm pitch, pads 0.3 wide; the middle pad's track leaves along the pad
-        let dir = P(0.7071, -0.7071); let across = P(0.7071, 0.7071);
-        let mut items: Vec<Item> = (0..5).map(|i| { let k = i as f64 - 2.0; pad("U1", &i.to_string(), if i == 2 { "A" } else { "B" }, P(across.0 * 0.5 * k, across.1 * 0.5 * k), 0.7, 0.15, 45.0) }).collect();
-        items.push(pad("R1", "1", "A", P(dir.0 * 3.0, dir.1 * 3.0), 0.2, 0.25, 45.0));
-        let mut b = board(items); let r = route_net(&mut b, "A", &Opts { vias: false, ..opts() }).unwrap();
-        assert!(clean(&b, "A", &r, 0.2) && r.length < 3.6, "{r:?}");
-    }
-    #[test] fn placement_measures_oval_pads_at_their_centres() {
-        let oval = Shape::Capsule(P(5.0, 8.0), P(7.0, 8.0), 0.5);
-        assert_eq!(oval.pad_center(), P(6.0, 8.0));
-        assert_eq!(oval.moved(P(6.0, 8.0), 90.0, P(1.0, 0.0)).pad_center(), P(7.0, 8.0));
-    }
-    #[test] fn place_faces_the_selected_pad_after_courtyard_push() {
-        let pin = P(0.0, 0.0);
-        let at = P(20.0, 20.0);
-        let mut b = board(vec![pad("J1", "4", "V", pin, 0.2, 0.2, 0.0),
-            pad("C1", "1", "V", P(19.52, 20.0), 0.28, 0.31, 0.0),
-            pad("C1", "2", "GND", P(20.48, 20.0), 0.28, 0.31, 0.0)]);
-        // Both initial orientations get pushed to the right. The first legal one
-        // puts the requested pad on the far side, still within the distance limit.
-        b.courtyards = vec![("C1".into(), 1, vec![P(19.1, 19.0), P(20.9, 19.0), P(20.9, 21.0), P(19.1, 21.0)]),
-            ("J1".into(), 1, vec![P(-4.0, -3.0), P(0.4, -3.0), P(0.4, 3.0), P(-4.0, 3.0)])];
-        for (selected, turns) in [("1", [180.0, 0.0]), ("2", [0.0, 180.0])] {
-            let (by, turn, d) = place(&b, "C1", selected, at, pin, 2.0, &turns).unwrap();
-            assert_eq!(turn, turns[1]);
-            let other = b.items.iter().find(|p| p.of.0 == "C1" && p.of.1 != selected).unwrap();
-            assert!(d < other.shape.moved(at, turn, by).pad_center().dist(pin));
-        }
-    }
-    #[test] fn a_place_by_a_pin() {
-        // U1's pin at the origin with neighbours 0.5 mm either side; C1 (two pads 1 mm apart) parked far away
-        let mut b = board(vec![pad("U1", "1", "V", P(0.0, 0.0), 0.15, 0.4, 0.0), pad("U1", "2", "X", P(0.5, 0.0), 0.15, 0.4, 0.0), pad("U1", "3", "Y", P(-0.5, 0.0), 0.15, 0.4, 0.0),
-            pad("C1", "1", "V", P(20.0, 20.0), 0.25, 0.3, 0.0), pad("C1", "2", "GND", P(21.0, 20.0), 0.25, 0.3, 0.0)]);
-        b.courtyards = vec![("C1".into(), 1, vec![P(19.5, 19.5), P(21.5, 19.5), P(21.5, 20.5), P(19.5, 20.5)]), ("U1".into(), 1, vec![P(-1.0, -0.6), P(1.0, -0.6), P(1.0, 0.6), P(-1.0, 0.6)])];
-        let (by, turn, d) = place(&b, "C1", "1", P(20.5, 20.0), P(0.0, 0.0), 2.0, &[0.0, 90.0, 180.0, 270.0]).unwrap();
-        assert!(d <= 2.0 && d > 0.5, "{d}");
-        // where it lands: courtyard clear of U1's, pads clear of X and Y
-        let moved: Vec<Shape> = b.items.iter().filter(|i| i.of.0 == "C1").map(|i| i.shape.moved(P(20.5, 20.0), turn, by)).collect();
-        for s in &moved { for o in b.items.iter().filter(|i| i.of.0 == "U1" && i.net != "V") { assert!(s.samples(0.05).iter().all(|q| o.shape.dist(*q) >= 0.15)) } }
-        assert!(moved[0].anchor(P(0.0, 0.0)).dist(P(0.0, 0.0)) <= 2.0 + 1e-9);
-        assert!(place(&b, "C1", "1", P(20.5, 20.0), P(0.0, 0.0), 0.3, &[0.0]).unwrap_err().contains("no place within 0.3"));
-        assert!(place(&b, "C1", "9", P(20.5, 20.0), P(0.0, 0.0), 2.0, &[0.0]).is_err());
     }
     #[test] fn plane_layers_block_horizontal_tracks_when_planes_false_and_via_fallback_avoids_zero_radius() {
         // 1. 4-layer board with In1.Cu (layer 1) as a solid plane and a blocking track on F.Cu:

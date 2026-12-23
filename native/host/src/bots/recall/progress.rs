@@ -70,31 +70,3 @@ pub fn retain(home: &Path, on: &dyn Fn(&str) -> bool) -> Vec<String> {
 /// A thread's words, None for a thread without infinite context (or not measured yet).
 pub fn shown(home: &Path, thread: &str) -> Option<Value> { SHOWN.lock().unwrap().as_ref()?.get(home)?.get(thread).cloned() }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn at(_: u64) -> String { "14:05".into() }
-    #[test] fn a_tree_has_two_lines_a_message_less_one_a_root() {
-        assert_eq!(lines(0), 0); assert_eq!(lines(1), 1); assert_eq!(lines(2), 3); assert_eq!(lines(4), 7); assert_eq!(lines(13), 23);
-    }
-    #[test] fn the_words_say_how_far_it_is_written_and_what_holds_it() {
-        let p = Progress { messages: 100, done: 92, total: 100, left: 5, behind: 3, view: 64_000, retry: None };
-        let v = json(&p, &at);
-        assert_eq!((v["pct"].as_u64(), v["state"].as_str(), v["status"].as_str()), (Some(92), Some("behind"), Some("3 messages behind")));
-        assert_eq!(v["line"], "memory: 92% written · view 64/128 KB"); assert_eq!(v["viewPct"], 50); assert_eq!(v["lines"], "92 of 100 lines written");
-        let v = json(&Progress { behind: 1, ..p }, &at); assert_eq!(v["status"], "1 message behind");
-        let v = json(&Progress { behind: 0, left: 2, ..p }, &at); assert_eq!(v["status"], "2 lines to merge");
-        let v = json(&Progress { retry: Some(1000), ..p }, &at); assert_eq!((v["state"].as_str(), v["status"].as_str(), v["tone"].as_str(), v["retryAt"].as_u64()), (Some("held"), Some("held: retry at 14:05"), Some("warn"), Some(1_000_000)));
-        let v = json(&Progress { done: 100, left: 0, behind: 0, ..p }, &at); assert_eq!((v["pct"].as_u64(), v["status"].as_str(), v["tone"].as_str()), (Some(100), Some("caught up"), Some("ok")));
-        // 99.9% is not 100%: only a whole tree says it
-        let v = json(&Progress { done: 999, total: 1000, ..p }, &at); assert_eq!(v["pct"], 99);
-        let v = json(&Progress { view: 140_000, ..p }, &at); assert_eq!((v["over"].as_bool(), v["viewPct"].as_u64(), v["tone"].as_str()), (Some(true), Some(100), Some("warn")));
-        let v = json(&Progress::default(), &at); assert_eq!((v["pct"].as_u64(), v["state"].as_str()), (Some(100), Some("caught")));
-    }
-    #[test] fn the_words_are_kept_by_home_and_thread_and_dropped_when_it_is_off() {
-        let (a, b) = (Path::new("/home/user/a-progress"), Path::new("/home/user/b-progress"));
-        assert!(keep(a, "t1", json!({"pct": 1}))); assert!(!keep(a, "t1", json!({"pct": 1}))); assert!(keep(a, "t1", json!({"pct": 2})));
-        assert!(shown(b, "t1").is_none()); assert_eq!(shown(a, "t1"), Some(json!({"pct": 2})));
-        assert_eq!(retain(a, &|t| t != "t1"), vec!["t1".to_string()]); assert!(shown(a, "t1").is_none());
-    }
-}

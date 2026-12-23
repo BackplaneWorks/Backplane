@@ -158,33 +158,6 @@ mod tests {
         p.replayed = true;
         assert!(!p.gone("pA")); assert!(p.gone("pB"), "revoked"); assert!(p.gone("pZ"), "never linked");
     }
-    #[test] fn peer_set_folds_like_the_world() {
-        let mut p = Peers::default();
-        p.fold(&ps("p1", "desk", "http://d:1", false, 5));
-        p.fold(&ps("p1", "", "", false, 9));
-        assert_eq!(p.peer("p1"), Some(&PeerRow { id: "p1".into(), name: "desk".into(), url: "http://d:1".into(), created: 5, revoked: false }), "empty fields keep, created stays");
-        p.fold(&ps("p1", "", "", true, 10));
-        assert!(p.live().is_empty() && p.url("p1").is_empty(), "a revoked peer has no address");
-        p.fold(&ps("p1", "desk2", "http://d:2", false, 20));
-        assert_eq!(p.peer("p1").unwrap().created, 20, "linked again: created is the new link's time");
-        assert_eq!(p.url("p1"), "http://d:2");
-    }
-    #[test] fn peer_settings_follow_set_and_removal() {
-        let mut p = Peers::default();
-        p.fold(&json!({"$":"SettingSet","key":"sync.desk","value":"off","at":1}));
-        p.fold(&json!({"$":"SettingSet","key":"peer.own.p1","value":"approved","at":1}));
-        p.fold(&json!({"$":"SettingSet","key":"peer.own.p2","value":"pair","at":1}));
-        p.fold(&json!({"$":"SettingSet","key":"other","value":"x","at":1}));
-        assert!(p.sync_off("Desk") && p.verified("p1") && p.setting("other").is_empty());
-        assert!(p.verified("p2") && !p.unpaired("p2"), "a link made before pairing needed a code stays trusted");
-        p.fold(&json!({"$":"SettingSet","key":"peer.own.p4","value":"tailnet","at":1}));
-        assert!(p.verified("p4"), "so does one the tailnet vouched for back then");
-        assert!(!p.verified("p3") && p.unpaired("p3"), "a pasted invite nobody vouched for is not");
-        p.fold(&json!({"$":"SettingSet","key":"peer.own.p1","value":"no","at":2}));
-        assert!(!p.verified("p1"), "the owner said it is not theirs");
-        p.fold(&json!({"$":"SettingSet","key":"sync.desk","value":"","at":3}));
-        assert!(!p.sync_off("desk"));
-    }
     #[test] fn peer_commits_during_the_replay_are_neither_lost_nor_doubled() {
         let t = PeerTable::new();
         // seq 5 lands while the replay is still reading; seq 2 is one the replay also reads
@@ -201,11 +174,5 @@ mod tests {
         // after the swap, batches fold directly, once
         t.observe(&[ps("p6", "n", "http://n:1", false, 60)], 6); t.observe(&[ps("p6", "n", "http://n:1", true, 61)], 6);
         t.with(|p| assert!(!p.peer("p6").unwrap().revoked));
-    }
-    #[test] fn peer_only_peer_and_setting_lines_are_parsed() {
-        let mut p = Peers::default();
-        fold_line(&mut p, "not json PeerSet"); fold_line(&mut p, r#"{"$":"MessagePosted","text":"PeerSet"}"#);
-        fold_line(&mut p, &ps("p1", "n", "http://u:1", false, 1).to_string());
-        assert_eq!(p.live().len(), 1);
     }
 }

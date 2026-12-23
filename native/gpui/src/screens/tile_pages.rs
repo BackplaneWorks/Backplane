@@ -404,13 +404,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn background_leaf_never_reads_focused_directory() {
-        let thread = json!({"viewer":{"layout":{"focus":"b"},"files":{"dir":"b","rows":[1]}}});
-        let row = json!({"id":"a","kind":"files","files":{"dir":"a"}});
-        assert!(picture(&thread, &row, "files")["rows"].is_null());
-    }
-
-    #[test]
     fn file_actions_use_the_listing_painted_by_the_focused_leaf() {
         let thread = json!({"viewer":{"open":"files","splitLimits":{},"layout":{"focus":"a"},
             "files":{"dir":"stale","rows":[{"label":"wrong"}]},

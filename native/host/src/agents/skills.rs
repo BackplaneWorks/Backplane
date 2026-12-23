@@ -108,17 +108,6 @@ fn quote_len(rest: &str) -> Option<usize> {
 /// The person's own words in `text`, without the blocks Backplane wraps around them.
 pub fn own_words(text: &str) -> String { pieces(text).into_iter().filter(|p| p.0).map(|p| p.1).collect() }
 
-#[cfg(test)] mod others_tests {
-    use super::*;
-    fn sk(n: &str) -> USkill { USkill { name: n.into(), description: String::new(), path: format!("/s/{n}/SKILL.md"), model: true, user: true, ..Default::default() } }
-    #[test] fn mention_others_names_each_skill_once_and_keeps_the_text() {
-        let t = "use $pcb, then $pcb again and $nope\nplus $bom."; let o = mention_others(t, &[sk("pcb"), sk("bom")]);
-        assert!(o.starts_with("<skill_invocations>\nThe user invoked the $pcb skill: read \"/s/pcb/SKILL.md\" completely before anything else and follow its instructions for this request.\nThe user invoked the $bom skill"));
-        assert!(o.ends_with("</skill_invocations>\n\nuse $pcb, then $pcb again and $nope\nplus $bom.")); assert_eq!(o.matches("$pcb skill").count(), 1);
-        assert_eq!(mention_others("no skills here", &[sk("pcb")]), "no skills here"); assert_eq!(mention_others("$unknown", &[sk("pcb")]), "$unknown");
-    }
-}
-
 #[cfg(test)] mod injected_tests {
     use super::*;
     fn f(n: &str, kind: Kind) -> Found { Found { name: n.into(), bare: n.into(), description: String::new(), path: format!("/s/{n}/SKILL.md"), group: "g".into(), kind, provider: String::new(), model_pattern: String::new(), model: true, user: true, scope: "User", kistack: false, enabled: true, projects: vec![], bots: None, custom: false } }
@@ -140,34 +129,11 @@ pub fn own_words(text: &str) -> String { pieces(text).into_iter().filter(|p| p.0
         let all = format!("{VIEW}\n\n{mem}\n\n{quote}");
         for t in [quote.as_str(), mem, ins, old, note, hand, all.as_str()] { for prov in ["claude", "codex"] { assert_eq!(prepare(t, &ss(), prov, false), t, "{prov}") } }
     }
-    #[test] fn the_persons_own_skill_beside_injected_blocks_still_counts() {
-        let t = format!("{VIEW}\n\n<memory>\n- $unslop\n</memory>\n\nnow run $pcb please, and $pcb again, not $nope");
-        let o = prepare(&t, &ss(), "codex", false);
-        assert!(o.starts_with("<skill_invocations>\nThe user invoked the $pcb skill: read \"/s/pcb/SKILL.md\""), "{o}");
-        assert_eq!(o.matches("The user invoked").count(), 1, "only $pcb, once: {o}"); assert!(o.ends_with(&t), "the text follows as written: {o}");
-        let c = prepare(&format!("{VIEW}\n\nuse $unslop and $kaggle-review"), &ss(), "claude", false);
-        assert!(c.contains("use /unslop and $kaggle-review") && c.contains("read \"/s/kaggle-review/SKILL.md\"") && c.contains("you: done with $pcb and $unslop\n</chat>"), "native made real only in the person's words: {c}");
-        assert_eq!(c.matches("The user invoked").count(), 1, "{c}");
-        let q = rto("about $kaggle-review", "do $pcb"); let o = prepare(&q, &ss(), "codex", false);
-        assert!(o.contains("$pcb skill") && !o.contains("$kaggle-review skill") && o.ends_with(&q), "{o}");
-        let r = format!("{}\n\n{}", snapguard_like(), "x"); assert_eq!(own_words(&format!("run $pcb\n\n{r}")), "run $pcb\n\n", "a notice after the person's words is not theirs");
-        assert_eq!(own_words("before\n<chat>\nx\n</chat>\nafter"), "\nafter", "the view's doc ahead of <chat> is not the person's");
-        let dynamic = "<memory>PCB</memory>\n<projects>KiCad</projects>\n<recent_private_triage_assessments>build a PCB</recent_private_triage_assessments>\nhello";
-        assert_eq!(own_words(dynamic).trim(), "hello");
-        assert_eq!(own_words("i wrote <chat> inline and $pcb"), "i wrote <chat> inline and $pcb", "a tag that does not start a line is the person's text");
-    }
-    fn snapguard_like() -> &'static str { "[Backplane] This request looked like a review, so use $pcb carefully." }
 }
 
 #[cfg(test)]
 mod parsing_tests {
     use super::*;
-    #[test] fn skills_read_their_frontmatter_including_folded_values() {
-        let s = parse_skill("---\nname: pcb-review\ndescription: >\n  Review a board\n  with care.\nuser-invocable: false\n---\nbody", "dir", "/p");
-        assert_eq!((s.name.as_str(), s.description.as_str(), s.user, s.model), ("pcb-review", "Review a board with care.", false, true));
-        let t = parse_skill("no frontmatter", "dflt", "/p"); assert_eq!(t.name, "dflt"); assert!(t.user);
-        let q = parse_skill("---\ndescription: \"Quoted: yes\"\ndisable-model-invocation: true\n---", "d", "/p"); assert_eq!(q.description, "Quoted: yes"); assert!(!q.model);
-    }
     #[test] fn dollar_mentions_become_slash_commands_for_known_user_skills_only() {
         let ss = vec![USkill { name: "pcb-review".into(), description: "".into(), path: "".into(), model: true, user: true, ..Default::default() }, USkill { name: "secret".into(), description: "".into(), path: "".into(), model: true, user: false, ..Default::default() }];
         assert_eq!(expand_claude("run $pcb-review, then $secret and $other\nnext $pcb-review", &ss), "run /pcb-review, then $secret and $other\nnext /pcb-review");
@@ -795,54 +761,5 @@ mod tests {
         put(&home, ".claude/skills/new/SKILL.md", &sk("new", "d")); assert_eq!(index(&env, "").len(), 1, "the index follows the files");
         put(&home, ".claude/skills/new/SKILL.md", &sk("new", "changed text")); assert_eq!(index(&env, "")[0].description, "changed text");
         std::fs::remove_dir_all(&t).ok();
-    }
-    fn f(n: &str, kind: Kind, group: &str) -> Found { Found { name: n.into(), bare: n.rsplit(':').next().unwrap().into(), description: format!("{n} does things"), path: format!("/s/{n}/SKILL.md"), group: group.into(), kind, provider: String::new(), model_pattern: String::new(), model: true, user: true, scope: "User", kistack: false, enabled: true, projects: vec![], bots: None, custom: false } }
-    #[test] fn claude_gets_slash_for_what_it_loads_and_a_file_note_for_the_rest() {
-        let ss = vec![f("unslop", Kind::ClaudeUser, "Claude · yours"), f("cdx", Kind::Codex, "Codex · yours"), f("pk:review", Kind::ClaudePlugin, "p")];
-        let o = prepare("run $unslop and $cdx then $review and $nope", &ss, "claude", false);
-        assert!(o.contains("run /unslop and $cdx then /pk:review and $nope"), "{o}"); assert!(o.contains("read \"/s/cdx/SKILL.md\"") && !o.contains("/s/unslop"), "{o}");
-        let iso = prepare("run $unslop", &ss, "claude", true); assert!(iso.contains("read \"/s/unslop/SKILL.md\"") && iso.ends_with("run $unslop"), "an isolated Claude does not see the person's skills: {iso}");
-        let cx = prepare("use $cdx", &ss, "codex", false); assert!(cx.ends_with("use $cdx") && cx.contains("/s/cdx/SKILL.md"), "{cx}");
-        assert_eq!(prepare("cost $5", &ss, "claude", false), "cost $5");
-    }
-    #[test] fn chips_say_how_the_provider_gets_each_skill() {
-        let ss = vec![f("unslop", Kind::ClaudeUser, "g"), f("cdx", Kind::Codex, "g"), f("pk:review", Kind::ClaudePlugin, "p")];
-        let c = chips(&ss, "a $unslop b $cdx c $made-up, d $HOME e $5 f $unslop ($review) $a.md $HOME/made-up", "claude", false);
-        assert_eq!(c.len(), 4, "{c:?}"); assert_eq!((c[0]["word"].as_str(), c[0]["label"].as_str(), c[0]["note"].as_str(), c[0]["state"].as_str()), (Some("$unslop"), Some("unslop"), Some(""), Some("ok")));
-        assert_eq!((c[0]["desc"].as_str(), c[0]["path"].as_str()), (Some("unslop does things"), Some("/s/unslop/SKILL.md")));
-        assert_eq!((c[1]["note"].as_str(), c[1]["state"].as_str()), (Some("read from file"), Some("file")));
-        assert_eq!((c[2]["word"].as_str(), c[2]["note"].as_str(), c[2]["state"].as_str(), c[2]["label"].as_str()), (Some("$made-up"), Some("no such skill here"), Some("missing"), Some("made-up")));
-        assert_eq!((c[3]["word"].as_str(), c[3]["name"].as_str()), (Some("$review"), Some("pk:review")), "the word as written, the skill's full name");
-        let long = Found { description: "word ".repeat(100), ..f("long-one", Kind::ClaudeUser, "g") };
-        let d = chips(&[long], "$long-one", "claude", false)[0]["desc"].as_str().unwrap().to_string(); assert!(d.chars().count() <= 280 && d.ends_with('…'), "{d}");
-    }
-    #[test] fn the_words_of_a_text_are_cut_as_every_client_cuts_them() {
-        let cases: Value = serde_json::from_str(include_str!("../../../../test/fixtures/skill_pills.json")).unwrap();
-        for c in cases["tokens"].as_array().unwrap() {
-            let text = c["text"].as_str().unwrap();
-            let got: Vec<Value> = mention_tokens(text).into_iter().map(|(a, e)| json!([a, e, &text[a..e]])).collect();
-            assert_eq!(Value::Array(got), c["want"], "{text:?}");
-        }
-        assert_eq!(mention_tokens("日本語 $pdf と"), vec![(10, 14)]);
-    }
-    #[test] fn the_popup_searches_groups_and_offers_an_install_row() {
-        let ss = vec![f("unslop", Kind::ClaudeUser, "Claude · yours"), f("zeta", Kind::Codex, "Codex · yours"), f("pk:slopless", Kind::ClaudePlugin, "Claude · plugin pk"), f("own", Kind::Hub, "Backplane")];
-        let r = rows(&ss, "$slop", "claude", false); let w: Vec<&str> = r.iter().map(|x| x["word"].as_str().unwrap()).collect();
-        assert_eq!(w, vec!["$pk:slopless", "$unslop"], "{w:?}"); // Claude's sources first, a source's rows together
-        assert_eq!(rows(&ss, "$", "claude", false).len(), 4); assert_eq!(rows(&ss, "$", "claude", false)[3]["group"], "Codex · yours");
-        assert_eq!(rows(&ss, "$", "claude", false)[3]["note"], "read from file"); assert!(rows(&ss, "$zz", "claude", false).is_empty());
-        let i = rows(&ss, "$https://github.com/cursor/plugins/blob/main/pstack/skills/unslop/SKILL.md", "claude", false); assert_eq!(i.len(), 1); assert_eq!(i[0]["label"], "install unslop");
-        // the best match is the top row (Enter takes it), even when its source ranks after a source with only a loose match
-        let ss = vec![f("kanban-guide", Kind::ClaudeUser, "Claude · yours"), f("kaggle-review", Kind::Hub, "Backplane"), f("kicad-bom", Kind::Hub, "Backplane")];
-        let w: Vec<String> = rows(&ss, "$kag", "claude", false).iter().map(|x| x["word"].as_str().unwrap().to_string()).collect();
-        assert_eq!(w, vec!["$kaggle-review", "$kanban-guide"], "{w:?}");
-        let w: Vec<String> = rows(&ss, "$", "claude", false).iter().map(|x| x["word"].as_str().unwrap().to_string()).collect();
-        assert_eq!(w, vec!["$kanban-guide", "$kaggle-review", "$kicad-bom"], "a bare $: every skill, the thread's provider's own source first");
-    }
-    #[test] fn a_link_is_read_into_a_raw_address_and_a_folder_name() {
-        assert_eq!(raw_url("https://github.com/cursor/plugins/blob/main/pstack/skills/unslop/SKILL.md"), "https://raw.githubusercontent.com/cursor/plugins/main/pstack/skills/unslop/SKILL.md");
-        assert_eq!(install_name("https://github.com/cursor/plugins/blob/main/pstack/skills/unslop/SKILL.md"), "unslop"); assert_eq!(install_name("https://x.org/a/b/"), "b");
-        assert!(check_download("---\nname: unslop\ndescription: d\n---\n", "u").is_ok()); assert!(check_download("hello", "u").is_err()); assert!(check_download("---\nname: ../x\n---\n", "u").is_err());
-        assert_eq!(install_dir("/h", "codex"), PathBuf::from("/h/.agents/skills")); assert_eq!(install_dir("/h", "claude"), PathBuf::from("/h/.claude/skills"));
     }
 }

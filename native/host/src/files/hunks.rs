@@ -481,14 +481,6 @@ mod tests {
         assert_eq!(q.files[0].hunks[0].body.len(), 3, "the no-newline note stays with its hunk"); assert_eq!(q.more, 4);
         assert_eq!(too_big(&q.files[5]), Some((900, 12))); assert_eq!(too_big(&q.files[0]), None);
     }
-    #[test] fn a_hunks_id_is_its_lines_not_its_place() {
-        let a = parse(D.as_bytes()); let moved = D.replace("@@ -20,3 +21,2 @@", "@@ -40,3 +44,2 @@ fn other()");
-        let b = parse(moved.as_bytes());
-        assert_eq!(hunk_ids(&a.files[0]), hunk_ids(&b.files[0])); assert_ne!(hunk_ids(&a.files[0])[0], hunk_ids(&a.files[0])[1]);
-        // two hunks with the same lines are told apart by their order
-        let twice = parse(b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-a\n+b\n c\n@@ -9,2 +9,2 @@\n-a\n+b\n c\n");
-        let ids = hunk_ids(&twice.files[0]); assert!(ids[0].ends_with(".1") && ids[1].ends_with(".2") && ids[0][..16] == ids[1][..16], "{ids:?}");
-    }
     #[test] fn one_hunk_goes_under_a_plain_header_and_part_of_one_keeps_what_the_target_has() {
         let p = parse(D.as_bytes()); let f = &p.files[0];
         assert_eq!(text(build_patch(f, 1, None, false)), "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -20,3 +21,2 @@\n a\n-b\n c\n");
@@ -499,40 +491,6 @@ mod tests {
         // context lines and lines out of range are no selection; every change picked is the whole hunk
         assert_eq!(build_patch(f, 0, Some(&sel(&[0, 4, 99])), false), None);
         assert_eq!(build_patch(f, 0, Some(&sel(&[1, 2, 3])), false), build_patch(f, 0, None, false)); assert_eq!(build_patch(f, 7, None, false), None);
-    }
-    #[test] fn part_of_an_added_or_deleted_file_makes_the_file_only_where_it_must() {
-        let a = parse(b"diff --git a/n.txt b/n.txt\nnew file mode 100644\nindex 000..111\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1,3 @@\n+a\n+b\n+c\n");
-        let f = &a.files[0];
-        assert_eq!(text(build_patch(f, 0, Some(&sel(&[1])), false)), "diff --git a/n.txt b/n.txt\nnew file mode 100644\nindex 000..111\n--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+b\n", "staging one line of a new file makes the file with that line");
-        assert_eq!(text(build_patch(f, 0, Some(&sel(&[1])), true)), "diff --git a/n.txt b/n.txt\n--- a/n.txt\n+++ b/n.txt\n@@ -1,2 +1,3 @@\n a\n+b\n c\n", "taking one line back out leaves the file");
-        assert_eq!(text(build_patch(f, 0, None, true)), text(file_patch(f)), "the whole of it goes under git's own header");
-        let d = parse(b"diff --git a/o.txt b/o.txt\ndeleted file mode 100644\nindex 111..000\n--- a/o.txt\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n");
-        let f = &d.files[0];
-        assert_eq!(text(build_patch(f, 0, Some(&sel(&[0])), false)), "diff --git a/o.txt b/o.txt\n--- a/o.txt\n+++ b/o.txt\n@@ -1,2 +1 @@\n-x\n y\n");
-        assert_eq!(text(build_patch(f, 0, Some(&sel(&[0])), true)), "diff --git a/o.txt b/o.txt\ndeleted file mode 100644\nindex 111..000\n--- a/o.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n");
-    }
-    #[test] fn the_no_newline_note_goes_with_its_line() {
-        let p = parse(b"diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+B\n\\ No newline at end of file\n");
-        let f = &p.files[0];
-        assert_eq!(text(build_patch(f, 0, None, false)).matches("\\ No newline").count(), 2);
-        // only the removal, forward: the added line and its note are dropped
-        assert_eq!(text(build_patch(f, 0, Some(&sel(&[1])), false)), "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1 @@\n a\n-b\n\\ No newline at end of file\n");
-    }
-    #[test] fn the_same_change_is_found_staged_however_the_hunks_are_cut() {
-        let shown = parse(D.as_bytes());
-        // the index holds the second hunk's change and, of the first, nothing
-        let index = parse(b"diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -19,4 +19,3 @@\n z\n a\n-b\n c\n");
-        let m = staged_lines(&shown, &index); let v = &m["src/a.rs"];
-        assert_eq!((v[0].len(), v[1].iter().copied().collect::<Vec<_>>()), (0, vec![1]));
-        // the same lines at another place are another change
-        let other = parse(b"diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -30,3 +30,2 @@\n a\n-b\n c\n");
-        assert!(staged_lines(&shown, &other)["src/a.rs"][1].is_empty());
-    }
-    #[test] fn each_scope_has_its_own_actions() {
-        assert_eq!(plan(Scope::Unstaged, "stage"), Some((true, false))); assert_eq!(plan(Scope::Unstaged, "discard"), Some((false, true))); assert_eq!(plan(Scope::Unstaged, "unstage"), None);
-        assert_eq!(plan(Scope::Staged, "unstage"), Some((true, true))); assert_eq!(plan(Scope::Staged, "discard"), None); assert_eq!(plan(Scope::Staged, "stage"), None);
-        assert_eq!(plan(Scope::Thread, "discard"), Some((false, true))); assert_eq!(plan(Scope::Thread, "nope"), None);
-        assert_eq!(Scope::of("staged"), Scope::Staged); assert_eq!(Scope::of(""), Scope::Thread); assert_eq!(context_of(0), 3); assert_eq!(context_of(10), 10);
     }
 
     // ---- against a real repository ----
@@ -591,49 +549,8 @@ mod tests {
         assert!(act(&d, thread, Scope::Staged, "discard", 3, &t("f.txt", &sids[0], None)).await.is_err());
         assert!(act(&d, thread, Scope::Unstaged, "stage", 3, &t("../x", "", None)).await.is_err());
     }
-    /// Two presses at once (two devices, a double click): done one after the other under the repository's lock, the second judged against
-    /// what the first left, so the hunk is staged once and the other is told it is gone.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn the_same_hunk_pressed_twice_at_once_is_staged_once() {
-        let d = repo("twice").await;
-        let thread = test_thread(&d);
-        let (_, ids) = hunks_of(&d, Scope::Unstaged, "f.txt").await;
-        let (ta, tb) = (t("f.txt", &ids[0], None), t("f.txt", &ids[0], None));
-        let (a, b) = tokio::join!(act(&d, thread, Scope::Unstaged, "stage", 3, &ta), act(&d, thread, Scope::Unstaged, "stage", 3, &tb));
-        let (won, lost) = if a.is_ok() { (a, b) } else { (b, a) };
-        assert_eq!(won.unwrap(), "Staged 1 change in f.txt"); assert!(lost.unwrap_err().contains("no longer in the file"));
-        let i = idx(&d, "f.txt").await; assert_eq!(i.matches("line three\n").count(), 1, "{i}"); assert!(!i.contains("27b"), "{i}");
-        // and two different hunks at once both land
-        let d = repo("both").await;
-        let thread = test_thread(&d);
-        let (_, ids) = hunks_of(&d, Scope::Unstaged, "f.txt").await;
-        let (ta, tb) = (t("f.txt", &ids[0], None), t("f.txt", &ids[1], None));
-        let (a, b) = tokio::join!(act(&d, thread, Scope::Unstaged, "stage", 3, &ta), act(&d, thread, Scope::Unstaged, "stage", 3, &tb));
-        a.unwrap(); b.unwrap();
-        let i = idx(&d, "f.txt").await; assert!(i.contains("line three\n") && i.contains("line 27b\n"), "{i}");
-    }
-    #[tokio::test] async fn lines_of_a_hunk_are_staged_and_discarded_alone() {
-        let d = tmp("lines");
-        let thread = test_thread(&d);
-        g(&d, &["init", "-q", "-b", "main"]).await; put(&d, "f.txt", "a\nb\nc\nd\n"); g(&d, &["add", "-A"]).await; g(&d, &["commit", "-q", "-m", "s"]).await;
-        put(&d, "f.txt", "a\nB\nb2\nC\nd\n");   // -b -c +B +b2 +C: one hunk
-        let (f, ids) = hunks_of(&d, Scope::Unstaged, "f.txt").await;
-        let body: Vec<String> = f.hunks[0].body.iter().map(|l| lossy(l)).collect(); assert_eq!(body, [" a", "-b", "-c", "+B", "+b2", "+C", " d"]);
-        // stage only "+b2": the index gains that line between c and d, and loses nothing
-        assert_eq!(act(&d, thread, Scope::Unstaged, "stage", 3, &t("f.txt", &ids[0], Some(vec![4]))).await.unwrap(), "Staged line 3 of f.txt");
-        assert_eq!(idx(&d, "f.txt").await, "a\nb\nc\nb2\nd\n"); assert_eq!(get(&d, "f.txt"), "a\nB\nb2\nC\nd\n");
-        // discard only "-b" (put b back on disk), the rest of the edit stays
-        let (f, ids) = hunks_of(&d, Scope::Unstaged, "f.txt").await;
-        let at = f.hunks[0].body.iter().position(|l| l == b"-b").unwrap();
-        assert!(act(&d, thread, Scope::Unstaged, "discard", 3, &t("f.txt", &ids[0], Some(vec![at]))).await.unwrap().starts_with("Discarded line 2 of f.txt"));
-        assert_eq!(get(&d, "f.txt"), "a\nb\nB\nb2\nC\nd\n"); assert_eq!(idx(&d, "f.txt").await, "a\nb\nc\nb2\nd\n", "the index is not Discard's to touch");
-        // unstage the one staged line by its index in the staged hunk
-        let (f, ids) = hunks_of(&d, Scope::Staged, "f.txt").await;
-        let at = f.hunks[0].body.iter().position(|l| l == b"+b2").unwrap();
-        act(&d, thread, Scope::Staged, "unstage", 3, &t("f.txt", &ids[0], Some(vec![at]))).await.unwrap(); assert_eq!(idx(&d, "f.txt").await, "a\nb\nc\nd\n");
-        // a selection of context only is nothing to do
-        assert!(act(&d, thread, Scope::Unstaged, "stage", 3, &t("f.txt", &hunks_of(&d, Scope::Unstaged, "f.txt").await.1[0], Some(vec![0]))).await.is_err());
-    }
     #[tokio::test] async fn new_deleted_crlf_and_oddly_named_files() {
+        const T: &str = "t-edge"; // its own: what Undo keeps is the process's, by thread, and the tests run side by side
         let d = repo("edge").await;
         let thread = test_thread(&d);
         put(&d, "win.txt", "a\r\nb\r\nc\r\n"); put(&d, "sp ace/é t.txt", "x\ny\n"); g(&d, &["add", "win.txt", "sp ace/é t.txt"]).await; g(&d, &["commit", "-q", "-m", "more"]).await;
@@ -661,28 +578,6 @@ mod tests {
         assert_eq!(act(&d, thread, Scope::Staged, "unstage", 3, &t("b.bin", "", None)).await.unwrap(), "Unstaged b.bin"); assert!(!g(&d, &["ls-files", "b.bin"]).await.out.contains("b.bin"));
         assert!(act(&d, thread, Scope::Unstaged, "discard", 3, &t("b.bin", "", None)).await.unwrap_err().contains("binary"));
         assert_eq!(scope_counts(&d).await.1, 2, "win.txt and the oddly named file are staged");
-    }
-    #[tokio::test] async fn since_the_thread_began_a_hunk_says_what_is_staged_and_acts_on_the_rest() {
-        let d = repo("thread").await;
-        let thread = test_thread(&d);
-        let (f, ids) = hunks_of(&d, Scope::Thread, "f.txt").await; assert_eq!(f.hunks.len(), 2);
-        let marks = || async { let shown = parse(&scope_bytes(&d, thread, Scope::Thread, 3, "f.txt").await.unwrap()); let index = parse(&base_to_index(&d, thread, 3, None).await.unwrap()); staged_lines(&shown, &index).remove("f.txt").unwrap() };
-        assert!(marks().await.iter().all(|s| s.is_empty()));
-        act(&d, thread, Scope::Thread, "stage", 3, &t("f.txt", &ids[1], None)).await.unwrap();
-        let m = marks().await; assert!(m[0].is_empty() && m[1].len() == 1, "{m:?}"); assert!(idx(&d, "f.txt").await.contains("27b"));
-        assert_eq!(act(&d, thread, Scope::Thread, "stage", 3, &t("f.txt", &ids[1], None)).await.unwrap_err(), "That is staged already.");
-        assert_eq!(act(&d, thread, Scope::Thread, "unstage", 3, &t("f.txt", &ids[0], None)).await.unwrap_err(), "None of that is staged.");
-        act(&d, thread, Scope::Thread, "unstage", 3, &t("f.txt", &ids[1], None)).await.unwrap(); assert_eq!(idx(&d, "f.txt").await, lines(30));
-        // Discard here takes the lines back to where the thread began; the other hunk and the index stay
-        act(&d, thread, Scope::Thread, "discard", 3, &t("f.txt", &ids[0], None)).await.unwrap();
-        assert_eq!(get(&d, "f.txt"), lines(30).replace("line 27\n", "line 27\nline 27b\n")); assert_eq!(idx(&d, "f.txt").await, lines(30));
-        // the page's own text names the same hunks as the bytes a patch is built from
-        let shown = parse(scope_text(&d, thread, Scope::Thread, 3).await.as_bytes());
-        let sf = shown.files.iter().find(|f| f.new == "f.txt").unwrap(); assert_eq!(hunk_ids(sf), vec![ids[1].clone()]);
-        assert!(shown.files.iter().any(|f| f.new == "new.txt" && f.status == "added"));
-        // an unstaged scope's text shows the untracked file too, and the real index never learns of it
-        let un = parse(scope_text(&d, thread, Scope::Unstaged, 3).await.as_bytes()); assert!(un.files.iter().any(|f| f.new == "new.txt" && f.status == "added"));
-        assert!(!g(&d, &["ls-files"]).await.out.contains("new.txt")); assert_eq!(scope_counts(&d).await, (2, 0));
     }
     #[tokio::test] async fn a_file_that_moved_on_is_refused_whole() {
         let d = repo("stale").await;

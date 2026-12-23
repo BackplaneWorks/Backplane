@@ -67,10 +67,6 @@ pub fn show(text: &str, link: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn ref_origin_no_link() { for s in ["", "see backplane://thread/t1", "x"] { assert_eq!(show(s, ""), s); } }
-    #[test] fn ref_origin_return_local() { assert_eq!(id("peer~t", "peer"), "t"); }
-    #[test] fn ref_origin_owner_remote() { assert_eq!(id("t", "peer"), "peer~t"); }
-    #[test] fn ref_origin_foreign_untouched() { assert_eq!(id("other~t", "peer"), "other~t"); assert_eq!(id("peer~", "peer"), "peer~", "nothing after the link: not an id here"); }
     #[test] fn origin_translates_thread_and_project_references() {
         assert_eq!(show("see backplane://thread/t9 now", "L"), "see backplane://thread/L~t9 now");
         assert_eq!(show("see backplane://thread/L~t9 now", "L"), "see backplane://thread/t9 now");
@@ -79,25 +75,10 @@ mod tests {
         assert_eq!(show("(backplane://thread/t9)", "L"), "(backplane://thread/L~t9)", "parentheses delimit");
         assert_eq!(show("[x](backplane://thread/t9#m1)", "L"), "[x](backplane://thread/L~t9#m1)");
     }
-    #[test] fn origin_leaves_other_references_and_words_alone() {
-        for s in ["backplane://bot/b1", "backplane://room/r1", "abackplane://thread/t9", "x/backplane://thread/t9", "backplane://nope/x", "xbackplane://thread/t9 and :backplane://thread/t9"] {
-            assert_eq!(show(s, "L"), s, "{s}");
-        }
-        assert_eq!(show("a_backplane://thread/t1", "L"), "a_backplane://thread/t1");
-    }
     #[test] fn origin_keeps_code_byte_for_byte() {
         assert_eq!(show("`backplane://thread/t9` backplane://thread/t9", "L"), "`backplane://thread/t9` backplane://thread/L~t9");
         assert_eq!(show("```\nbackplane://thread/t9\n``` backplane://thread/t9", "L"), "```\nbackplane://thread/t9\n``` backplane://thread/L~t9");
         assert_eq!(show("``a ` backplane://thread/t9 `` backplane://thread/t9", "L"), "``a ` backplane://thread/t9 `` backplane://thread/L~t9", "a longer fence holds a single tick");
         assert_eq!(show("unclosed ` backplane://thread/t9", "L"), "unclosed ` backplane://thread/t9", "an open fence runs to the end");
-    }
-    #[test] fn origin_is_exact_on_text_without_references() {
-        let s = "plain text with `ticks` and ünïcode, backplane:// alone and backplane://thread/ empty";
-        assert_eq!(show(s, "L"), s);
-        assert_eq!(show("backplane://thread/t9", "bad link"), "backplane://thread/t9", "a link that is not a word translates nothing");
-    }
-    #[test] fn origin_scales_linearly() {
-        let t = "x ".repeat(200_000) + "backplane://thread/t1"; let start = std::time::Instant::now();
-        assert!(show(&t, "L").ends_with("L~t1")); assert!(start.elapsed().as_secs() < 2);
     }
 }

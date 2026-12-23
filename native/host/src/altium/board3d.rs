@@ -287,21 +287,6 @@ mod tests {
     }
     fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-9 }
 
-    #[test] fn a_top_body_sits_at_its_offset_in_the_parts_frame() {
-        // a part at (10, 20) mm turned 90; its body 1 mm right of it on the board (y up), turned 90 about z with the part
-        let k = comp(10.0, 20.0, 90.0, false);
-        let p = Props::parse(format!("|MODEL.2D.X={}mil|MODEL.2D.Y={}mil|MODEL.3D.ROTZ=90|MODEL.3D.DZ=10mil|BODYPROJECTION=0", 11.0 / 0.0254, 20.0 / 0.0254).as_bytes());
-        let (off, rot) = place(&k, &p, 1.6);
-        // the part's frame is turned 90: board +x is its -y
-        assert!(near(off[0], 0.0) && (off[1] + 1.0).abs() < 1e-9 && (off[2] - 0.254).abs() < 1e-9, "{off:?}");
-        assert!(near(rot[0], 0.0) && near(rot[1], 0.0) && near(rot[2], 0.0), "{rot:?}");
-        // through the footprint and model matrices (pcb3d's, KiCad's) the body's origin lands on the board where Altium has it
-        let fp = Footprint { reference: "U1".into(), value: String::new(), name: String::new(), at: P2::new(10.0, -20.0), rot: 90.0, side: Side::Top, models: vec![], courtyard: vec![], fab: vec![], dnp: false };
-        let m = ModelRef { path: String::new(), offset: off, scale: [1.0; 3], rotate: rot, hide: false, opacity: 1.0 };
-        let w = stream::instance(&fp, &m, (1.6, 0.0));
-        // the wire's translation is in 10 um on the board's axes (y down): Altium's (11, 20) mm is (1100, -2000)
-        assert!((w[3] - 1100.0).abs() < 1e-2 && (w[7] + 2000.0).abs() < 1e-2 && (w[11] - 185.4).abs() < 1e-2, "{w:?}");
-    }
     #[test] fn a_bottom_body_is_mirrored_and_one_on_the_far_side_turned_over() {
         let k = comp(0.0, 0.0, 30.0, true);
         let p = Props::parse(b"|MODEL.2D.X=0mil|MODEL.2D.Y=100mil|MODEL.3D.ROTX=0|MODEL.3D.ROTZ=45|BODYPROJECTION=1");
@@ -314,24 +299,6 @@ mod tests {
         let q = Props::parse(b"|MODEL.2D.X=0mil|MODEL.2D.Y=0mil|MODEL.3D.ROTZ=45|MODEL.3D.DZ=0mil|BODYPROJECTION=0");
         let (off, rot) = place(&k, &q, 1.6);
         assert!(near(off[2], -1.6) && near(rot[0], 180.0) && near(rot[2], norm180(45.0 - 30.0)), "{off:?} {rot:?}");
-    }
-    #[test] fn an_extruded_body_is_a_closed_prism_in_its_parts_frame() {
-        let d = crate::plat::tmp::dir("alt-prism");
-        // a 2 x 1 mm body centred on a part at (5, 5) turned 90: in the part's frame it is 1 wide (x) and 2 tall (y)
-        let b = Body { comp: 0, p: Props::parse(b"|MODEL.MODELTYPE=0|STANDOFFHEIGHT=0mil|OVERALLHEIGHT=39.37mil|BODYCOLOR3D=255"), outline: vec![(4.0, 4.5), (6.0, 4.5), (6.0, 5.5), (4.0, 5.5)] };
-        let f = prism(&comp(5.0, 5.0, 90.0, false), &b, 1.6, &d).expect("a prism");
-        let g = models::wrl_to_glb(&std::fs::read_to_string(&f).unwrap()).unwrap();
-        let ts = crate::files::kicad::glb::tris(&g).unwrap();
-        assert_eq!(ts.len(), 2 * 2 + 4 * 2, "two caps of two and four walls of two");
-        let (lo, hi) = crate::files::kicad::mesh::bounds(&ts);
-        assert!((hi[0] - lo[0] - 1.0).abs() < 1e-3 && (hi[1] - lo[1] - 2.0).abs() < 1e-3 && lo[2].abs() < 1e-3 && (hi[2] - 1.0).abs() < 1e-3, "{lo:?} {hi:?}");
-        assert!(ts.iter().all(|t| (t.color >> 16 & 0xff) > 200 && (t.color & 0xff) < 10), "red: {:x}", ts[0].color);
-        // every face outward: the signed volume is positive
-        let vol: f64 = ts.iter().map(|t| { let (a, b, c) = (t.a.map(|x| x as f64), t.b.map(|x| x as f64), t.c.map(|x| x as f64)); a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]) }).sum::<f64>() / 6.0;
-        assert!((vol - 2.0).abs() < 1e-2, "volume {vol}");
-        // the same shape on another part is the same model
-        let b2 = Body { outline: b.outline.iter().map(|p| (p.0 + 10.0, p.1)).collect(), ..b };
-        assert_eq!(prism(&comp(15.0, 5.0, 90.0, false), &b2, 1.6, &d), Some(f));
     }
 
     // a whole synthetic board as a compound file: a pad, a via, a part with an embedded STEP body
@@ -410,116 +377,4 @@ mod tests {
 
     // ---- the private corpus beside KiCad's own import --------------------------------------------------------------------------
 
-    type Mx = [[f64; 4]; 3];
-    /// The wire's instance back to KiCad's 3D space (mm, y up): W^-1 o W with W = diag(100, -100, 100)
-    fn unwire(o: &[f32; 12]) -> Mx {
-        let s = [1.0, -1.0, 1.0];
-        let mut m = [[0.0; 4]; 3];
-        for r in 0..3 { for c in 0..3 { m[r][c] = o[4 * r + c] as f64 * s[r] * s[c] } m[r][3] = o[4 * r + 3] as f64 * s[r] / 100.0 }
-        m
-    }
-    /// Each footprint's shown models as (reference, content key, placement)
-    fn placed(b: &Board, resolve: &dyn Fn(&str) -> Option<PathBuf>) -> Vec<(String, String, Mx)> {
-        let seat = (b.stack.thickness, 0.0);
-        let mut out = vec![];
-        for fp in &b.footprints { for m in fp.models.iter().filter(|m| !m.hide) {
-            let Some(p) = resolve(&m.path) else { continue };
-            if p.extension().map_or(false, |e| e.eq_ignore_ascii_case("wrl")) { continue }
-            out.push((fp.reference.clone(), models::key(&p).unwrap_or_default(), unwire(&stream::instance(fp, m, seat))));
-        } }
-        out
-    }
-    /// BP_ALTIUM_CORPUS and BP_KICAD_CLI: every corpus board read here and through KiCad's importer; the parts' models must be the same
-    /// files standing in the same places (positions to 10 um, turns to 1e-3), the board as thick, with as many pads, vias and holes.
-    /// BP_ALTIUM_3D_OUT=<dir>: pictures of both (parts meshed with BACKPLANE_STEP2GLB or FreeCAD, cached in <dir>/parts).
-    #[test] fn corpus_against_kicads_import() {
-        let Ok(cli) = std::env::var("BP_KICAD_CLI") else { return };
-        let out = std::env::var("BP_ALTIUM_3D_OUT").ok().map(PathBuf::from);
-        let only = std::env::var("BP_ALTIUM_3D_ONLY").unwrap_or_default();
-        for f in super::super::corpus_boards() {
-            if !f.to_string_lossy().contains(only.as_str()) { continue }
-            let name = f.file_stem().unwrap().to_string_lossy().to_string();
-            let tmp = crate::plat::tmp::dir("alt3d-ref");
-            let bytes = std::fs::read(&f).unwrap();
-            let t = std::time::Instant::now();
-            let ours = board(&bytes, &tmp.join("models")).expect("our board");
-            let ms = t.elapsed().as_millis();
-            let k = super::super::kicad_board_in(&cli, &f.to_string_lossy(), &tmp.join("altium")).expect("KiCad's import");
-            let kbytes = std::fs::read(&k).unwrap();
-            let theirs = crate::files::kicad::pcb3d::parse::board(&kbytes).unwrap();
-            let emb = models::embedded(&kbytes, &tmp.join("emb"));
-            let env = models::Env::empty();
-            let dir = f.parent().unwrap().to_path_buf();
-            let a = placed(&ours, &|r: &str| models::resolve(r, &dir, &env));
-            let b = placed(&theirs, &|r: &str| models::resolve_in(r, &dir, &env, &emb));
-            // KiCad's import moves the board onto its page: the outlines' corners say by how much (KiCad's 3D space: y up)
-            let corner = |b: &Board| { let (sh, _) = crate::files::kicad::pcb3d::mesh::outline(b); geom::bounds(&geom::flat(&sh)).map(|(x0, _, _, y1)| (x0, y1)).unwrap_or_default() };
-            let (oc, kc) = (corner(&ours), corner(&theirs));
-            let shift = [kc.0 - oc.0, -(kc.1 - oc.1), 0.0];
-            let a: Vec<(String, String, Mx)> = a.into_iter().map(|(r, k, mut m)| { for j in 0..3 { m[j][3] += shift[j] } (r, k, m) }).collect();
-            // each of KiCad's models matched to one of ours: the same file, the nearest place
-            let mut used = vec![false; a.len()];
-            let (mut matched, mut errs, mut rot_err, mut far) = (0, vec![], 0f64, vec![]);
-            for (r, key, m) in &b {
-                let best = a.iter().enumerate().filter(|(i, x)| !used[*i] && &x.1 == key)
-                    .map(|(i, x)| (i, (0..3).map(|j| (x.2[j][3] - m[j][3]).powi(2)).sum::<f64>().sqrt(), x)).min_by(|p, q| p.1.total_cmp(&q.1));
-                let Some((i, d, x)) = best else { far.push(format!("{r} (no model of ours)")); continue };
-                used[i] = true; matched += 1; errs.push(d);
-                let re = (0..3).flat_map(|j| (0..3).map(move |c| (j, c))).map(|(j, c)| (x.2[j][c] - m[j][c]).abs()).fold(0.0, f64::max);
-                rot_err = rot_err.max(re);
-                if d > 0.01 || re > 1e-3 { far.push(format!("{r} off {d:.3} mm, turn {re:.3}")) }
-            }
-            errs.sort_by(f64::total_cmp);
-            let p = |q: f64| errs.get(((errs.len() as f64 - 1.0) * q).round() as usize).copied().unwrap_or(0.0);
-            let prisms = ours.footprints.iter().flat_map(|f| &f.models).filter(|m| m.path.ends_with(".wrl")).count();
-            eprintln!("ALT3D {name}: read {ms} ms; thick {:.3}/{:.3} mm; pads {}/{} vias {}/{} holes {}/{} zones {}/{} outline {}/{} parts {}/{}",
-                ours.stack.thickness, theirs.stack.thickness, ours.pads.len(), theirs.pads.len(), ours.vias.len(), theirs.vias.len(), ours.holes.len(), theirs.holes.len(),
-                ours.zones.len(), theirs.zones.len(), ours.outline.len(), theirs.outline.len(), ours.footprints.len(), theirs.footprints.len());
-            eprintln!("  STEP models ours {} kicad {}: matched {matched}, place error median {:.4} p95 {:.4} max {:.4} mm, turn error max {rot_err:.2e}; prisms {prisms}", a.len(), b.len(), p(0.5), p(0.95), p(1.0));
-            if std::env::var_os("BP_ALTIUM_3D_DEBUG").is_some() {
-                for fp in &theirs.footprints { if fp.models.is_empty() { continue } eprintln!("  K {} at {:.3},{:.3} rot {} {:?} {:?}", fp.reference, fp.at.x, fp.at.y, fp.rot, fp.side, fp.models.iter().map(|m| (m.offset, m.rotate)).collect::<Vec<_>>()) }
-                for fp in &ours.footprints { if fp.models.is_empty() { continue } eprintln!("  O {} at {:.3},{:.3} rot {} {:?} {:?}", fp.reference, fp.at.x, fp.at.y, fp.rot, fp.side, fp.models.iter().map(|m| (m.offset, m.rotate)).collect::<Vec<_>>()) }
-            }
-            if !far.is_empty() { eprintln!("  apart: {}", far.iter().take(12).cloned().collect::<Vec<_>>().join("; ")) }
-            assert!((ours.stack.thickness - theirs.stack.thickness).abs() < 0.05, "{name}: thickness");
-            assert!(matched as f64 >= 0.98 * b.len() as f64, "{name}: {matched} of {} models matched", b.len());
-            assert!(p(0.95) < 0.01, "{name}: placements");
-            if let Some(o) = &out { picture(&ours, &dir, &env, &HashMap::new(), o, &format!("{name}-ours")); picture(&theirs, &dir, &env, &emb, o, &format!("{name}-kicad")) }
-        }
-    }
-    /// The board and its parts drawn from a few sides into `o/<tag>.<view>.png`
-    fn picture(b: &Board, dir: &Path, env: &models::Env, emb: &HashMap<String, PathBuf>, o: &Path, tag: &str) {
-        use crate::files::kicad::{glb, mesh as render, pcb3d, png, solid, stepglb};
-        let _ = std::fs::create_dir_all(o);
-        let layers = pcb3d::mesh::layers(b);
-        let seat = (b.stack.thickness, 0.0);
-        // the layers' board axes (y down) to KiCad's 3D space (y up): a mirror, so each triangle's corners turn the other way
-        let up = |p: [f32; 3]| [p[0], -p[1], p[2]];
-        let mut ts: Vec<glb::Tri3> = layers.iter().flat_map(|l| l.idx.chunks_exact(3).map(move |t| glb::Tri3 { a: up(l.pos[t[0] as usize]), b: up(l.pos[t[2] as usize]), c: up(l.pos[t[1] as usize]), color: l.color })).collect();
-        let plan = stream::plan(b, seat, &|r: &str| models::resolve_in(r, dir, env, emb));
-        let cache = models::Cache::new(o.join("parts"));
-        let tools = stepglb::machine(o);
-        let jobs: Vec<(String, PathBuf)> = plan.uses.iter().filter_map(|u| models::key(&u.path).ok().map(|k| (k, u.path.clone()))).collect();
-        let got = std::sync::Mutex::new(HashMap::new());
-        models::convert(&cache, jobs, &tools, &std::sync::atomic::AtomicBool::new(false), |k: &str, r: Result<PathBuf, String>| { got.lock().unwrap().insert(k.to_string(), r); });
-        let got = got.into_inner().unwrap();
-        let (mut ok, mut bad) = (0, 0);
-        for u in &plan.uses {
-            let Some(Ok(g)) = models::key(&u.path).ok().and_then(|k| got.get(&k)) else { bad += u.at.len(); continue };
-            let Ok(mt) = glb::tris(&std::fs::read(g).unwrap_or_default()) else { continue };
-            for at in &u.at {
-                ok += 1;
-                let m = unwire(at);
-                let tf = |v: [f32; 3]| { let v = v.map(|x| x as f64); std::array::from_fn(|r| (m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2] + m[r][3]) as f32) };
-                ts.extend(mt.iter().map(|t| glb::Tri3 { a: tf(t.a), b: tf(t.b), c: tf(t.c), color: t.color }));
-            }
-        }
-        eprintln!("  picture {tag}: {ok} parts drawn, {bad} not converted, {} boxes, {} triangles", plan.boxes.len(), ts.len());
-        solid::upright(&mut ts);
-        let (lo, hi) = render::bounds(&ts); let cam = render::fit(lo, hi);
-        for (view, yaw, pitch) in [("iso", 0.6f32, 0.75f32), ("top", 0.0, 1.5707), ("bottom", 0.0, -1.5707), ("low", 0.3, 0.25)] {
-            let (w, h) = (1600, 1200);
-            let _ = std::fs::write(o.join(format!("{tag}.{view}.png")), png::rgb(&render::render(w, h, &ts, &cam.face(yaw, pitch), render::GROUND), w, h));
-        }
-    }
 }

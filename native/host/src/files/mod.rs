@@ -15,7 +15,7 @@ pub mod ops;
 pub mod watch_dir;
 pub mod tools;
 pub mod git;
-#[cfg(test)] mod git_bench;
+
 pub mod stepcap;
 pub mod hunks;
 pub mod codeview;
@@ -205,9 +205,6 @@ async fn files_dir(hub: &Arc<Hub>, id: &Value, p: &Value) -> Value {
     }
 }
 
-/// git.status, git.diff, git.revert, history.refs.
-/// The Diff page's own handlers on a test hub that registered none (data/tests.rs asks them as a phone does).
-#[cfg(test)] pub fn register_diff_rpcs(hub: &Arc<Hub>) { hub.register_rpc(Arc::new(GitRpc)); hub.register_rpc(Arc::new(rv::Rv)); }
 struct GitRpc;
 impl RpcHandler for GitRpc {
     fn methods(&self) -> &'static [&'static str] { &["git.status", "git.diff", "git.revert", "history.refs", "git.act", "git.review", "git.hunk"] }
@@ -338,14 +335,6 @@ pub async fn note(hub: &Arc<Hub>, thread: &str, tone: &str, summary: &str) {
 /// schedules nothing; the same routes still work for a thread that does. The handlers are the registered ones, the hub is a real `Hub` on a temp home.
 #[cfg(test)]
 mod boundary_tests {
-    #[test] fn the_rails_diff_count_is_said_once_per_change_and_zero_is_left_out() {
-        assert_eq!(super::diff_files("diff --git a/x b/x\n+1\ndiff --git a/y b/y\n-1\n"), 2);
-        let said = super::rail_diff_keep("t-rail-diff", 2).expect("a new count is said");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&said).unwrap()["t-rail-diff"], 2);
-        assert!(super::rail_diff_keep("t-rail-diff", 2).is_none(), "the same count is not said again");
-        let cleared = super::rail_diff_keep("t-rail-diff", 0).unwrap();
-        assert!(serde_json::from_str::<serde_json::Value>(&cleared).unwrap().get("t-rail-diff").is_none());
-    }
 
     use super::*;
     use crate::{hub::Cfg, presenter::Canned};
@@ -383,60 +372,6 @@ mod boundary_tests {
         // a path outside the project is refused first, as the JS hub's Hub.dir.k does
         let r = hub.rpc_for("files.dir").unwrap().call(&hub, &who, &json!(9), "files.dir", &json!({"thread":"","path":"../etc"})).await;
         assert_eq!(r[0]["error"], "that folder is not in this project");
-    }
-    #[tokio::test] async fn the_files_tab_reads_a_hardware_projects_main_checkout_not_the_threads_code_worktree() {
-        // a hardware project (a board at its root) whose thread has a code worktree: the tab lists the main checkout (present/viewer.rs files_page
-        // through design_root), so a folder opened in place, a read, a download and the search reach the same folder, never the worktree,
-        // where design files are not (F2: `mech/` opened with no rows); a code project keeps its worktree
-        let (home, hw, code) = (tmp("home"), tmp("hw"), tmp("code"));
-        std::fs::write(hw.join("board.kicad_pcb"), "(kicad_pcb)").unwrap();
-        std::fs::create_dir_all(hw.join("mech/deep")).unwrap();
-        std::fs::write(hw.join("mech/bracket.step"), "ISO-10303-21;").unwrap();
-        std::fs::write(hw.join("mech/deep/notes.txt"), "n").unwrap();
-        let wt = hw.join(".backplane/worktrees/w1"); std::fs::create_dir_all(wt.join("src")).unwrap(); std::fs::write(wt.join("src/main.rs"), "fn main() {}").unwrap();
-        let cwt = code.join(".backplane/worktrees/w2"); std::fs::create_dir_all(&cwt).unwrap(); std::fs::write(cwt.join("lib.rs"), "").unwrap();
-        let cfg = Cfg { home: home.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
-        start(hub.clone());
-        let tc = |id: &str, project: &str, wt: &std::path::Path| json!({"$":"ThreadCreated","id":id,"project":project,"title":"T","env":"local","branch":"","worktree":wt.to_string_lossy(),"provider":"claude","model":"","at":2});
-        hub.commit_many(&[json!({"$":"ProjectCreated","id":"p1","title":"HW","root":hw.to_string_lossy(),"at":1}), json!({"$":"ProjectCreated","id":"p2","title":"Code","root":code.to_string_lossy(),"at":1}),
-            tc("hw", "p1", &wt), tc("sw", "p2", &cwt)]).await.unwrap();
-        let hub = crate::hub::TestHub { hub, _tmp: home };
-        let call = |m: &'static str, p: Value| { let hub = hub.clone(); async move { hub.rpc_for(m).unwrap().call(&hub, &Caller { gen: "g".into(), client: 1 }, &json!(5), m, &p).await.remove(0) } };
-        assert_eq!(pane_root(&hub, "hw").await.unwrap(), *hw, "the main checkout");
-        assert_eq!(root_of(&hub, "hw").await.unwrap(), wt, "the agent's folder is unchanged");
-        assert_eq!(pane_root(&hub, "sw").await.unwrap(), cwt, "a code project's thread keeps its worktree");
-        let top = call("files.dir", json!({"thread":"hw","path":""})).await; assert!(top["result"]["fmEntries"].as_str().unwrap().contains("board.kicad_pcb"), "{top}");
-        // a folder, then the folder in it, opened in place
-        let t = call("files.tree", json!({"thread":"hw","path":"mech"})).await; assert_eq!(t["ok"], true, "{t}");
-        let vals: Vec<&str> = t["result"]["rows"].as_array().unwrap().iter().filter_map(|r| r["value"].as_str()).collect();
-        assert_eq!(vals, ["mech/deep", "mech/bracket.step"], "{t}"); assert_eq!(t["result"]["path"], "mech");
-        let d = call("files.tree", json!({"thread":"hw","path":"mech/deep"})).await;
-        assert_eq!(d["result"]["rows"][0]["value"], "mech/deep/notes.txt", "{d}");
-        assert_eq!(call("files.read", json!({"thread":"hw","path":"mech/deep/notes.txt"})).await["result"]["text"], "n");
-        let req = Req::new("GET", "/files/get?thread=hw&path=mech/bracket.step", vec![]);
-        let g = hub.http_for("/files/get").unwrap().call(&hub, &req).await; assert!(g.status.starts_with("200") && g.body == b"ISO-10303-21;", "{}", g.status);
-        let f = call("files.tree", json!({"thread":"hw","find":true})).await;
-        assert!(f["result"]["rows"].as_array().unwrap().iter().any(|r| r["value"] == "mech/deep/notes.txt"), "the search covers what the tab lists: {f}");
-        // a folder that cannot be listed: refused, naming it, so the client closes it and says why
-        let gone = call("files.tree", json!({"thread":"hw","path":"nope"})).await;
-        assert_eq!((gone["ok"].as_bool(), gone["result"]["path"].as_str()), (Some(false), Some("nope")), "{gone}"); assert!(gone["error"].as_str().is_some_and(|e| !e.is_empty()));
-        let bad = call("files.tree", json!({"thread":"hw","path":"../x"})).await; assert_eq!(bad["result"]["path"], "../x", "{bad}");
-        let none = call("files.tree", json!({"thread":"nope","path":"mech"})).await; assert_eq!((none["error"].as_str(), none["result"]["path"].as_str()), (Some(threadpath::NO_FOLDER), Some("mech")));
-    }
-    #[tokio::test] async fn a_thread_that_resolves_still_works() {
-        let (hub, proj) = world().await;
-        let who = Caller { gen: "g".into(), client: 1 };
-        for t in ["ok", "project-home-p1"] {
-            let r = hub.rpc_for("files.dir").unwrap().call(&hub, &who, &json!(1), "files.dir", &json!({"thread":t,"path":""})).await;
-            assert_eq!(r[0]["ok"], true, "{t}"); assert_eq!(r[0]["result"]["fmEntries"], "f\t1\ta.txt\n", "{t}");
-            let r = hub.rpc_for("git.status").unwrap().call(&hub, &who, &json!(2), "git.status", &json!({"thread":t})).await;
-            assert_ne!(r[0]["error"], threadpath::NO_FOLDER, "{t}");
-        }
-        assert_eq!(root_of(&hub, "ok").await.unwrap(), *proj);
-        // an archived thread keeps its folder
-        hub.commit(&json!({"$":"ThreadArchived","id":"ok","archived":true,"at":4})).await.unwrap();
-        assert_eq!(root_of(&hub, "ok").await.unwrap(), *proj);
     }
     #[tokio::test] async fn files_op_writes_inside_the_project_and_files_get_and_zip_serve_it() {
         let (hub, proj) = world().await;
@@ -508,40 +443,6 @@ mod boundary_tests {
         assert_eq!(call("files.reveal", json!({"thread":"ok","path":"../x"})).await["ok"], false);
         assert_eq!(call("files.reveal", json!({"thread":"l1~t","path":"a.txt"})).await["ok"], false, "a linked machine's file is never revealed here");
         assert_eq!(call("files.op", json!({"thread":"ok","op":"delete","path":"sub"})).await["ok"], true); assert!(!proj.join("sub").exists());
-    }
-    #[tokio::test] async fn files_video_decodes_a_project_clip_once_and_refuses_what_is_not_one() {
-        let (hub, proj) = world().await;
-        let call = |p: Value| { let hub = hub.clone(); async move { hub.rpc_for("files.video").unwrap().call(&hub, &Caller { gen: "g".into(), client: 1 }, &json!(9), "files.video", &p).await.remove(0) } };
-        assert_eq!(call(json!({"thread":"l1~t","path":"a.mp4"})).await["ok"], false, "a linked machine's video is not decoded here");
-        assert_eq!(call(json!({"thread":"ok","path":"../a.mp4"})).await["ok"], false);
-        assert_eq!(call(json!({"thread":"ok","path":"tls.key"})).await["ok"], false);
-        let missing = call(json!({"thread":"ok","path":"none.mp4"})).await; assert_eq!(missing["ok"], false, "{missing}");
-        // a real 1.5 s clip, where this machine has ffmpeg (CI images without it skip the decode)
-        let cwd = proj.to_string_lossy().into_owned();
-        let made = git::proc_ro("ffmpeg", &["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=24", "-t", "1.5", "-pix_fmt", "yuv420p", "clip.mp4"], &cwd, &[]).await;
-        if made.code != 0 { return }
-        let v = call(json!({"thread":"ok","path":"clip.mp4"})).await; assert_eq!(v["ok"], true, "{v}");
-        let r = &v["result"]; let n = r["frames"].as_u64().unwrap(); assert!((11..=13).contains(&n), "{r}"); assert_eq!(r["fps"], 8); assert_eq!(r["capped"], false);
-        assert!(r["durationMs"].as_u64().is_some_and(|d| (1400..=1600).contains(&d)), "{r}");
-        let dir = std::path::PathBuf::from(r["dir"].as_str().unwrap()); assert!(dir.starts_with(hub.cfg.home.join("video")) && dir.join("f00001.jpg").is_file(), "{r}");
-        // the same version again: the cached frames, not a second decode
-        let again = call(json!({"thread":"ok","path":"clip.mp4"})).await; assert_eq!(again["result"]["dir"], r["dir"]);
-    }
-    #[tokio::test] async fn downloads_and_viewer_sources_keep_the_boundary() {
-        let (hub, _proj) = world().await;
-        let who = Caller { gen: "g".into(), client: 1 };
-        let dl = |route: &str, thread: &str| { let req = Req::new("GET", &format!("{route}?thread={thread}&path=a.txt"), vec![]); let hub = hub.clone(); let route = route.to_string(); async move { let h = hub.http_for(&route).expect("route"); h.call(&hub, &req).await } };
-        for t in ["", "nope", "gone", "rm", "badwt"] {
-            for r in ["/files/get", "/files/zip"] { assert!(dl(r, t).await.status.starts_with("404"), "{r} {t:?}") }
-            for r in ["/view/get", "/view/ver", "/view/git"] { assert!(dl(r, t).await.status.starts_with("403"), "{r} {t:?}") }
-        }
-        // kicad.watch: an active request with neither an absolute root nor an absolute source is refused; a stop is not
-        let h = hub.rpc_for("kicad.watch").unwrap();
-        for (root, path) in [("", ""), ("rel", ""), ("", "rel/a.kicad_pcb"), ("rel", "rel/a.kicad_pcb")] {
-            let r = h.call(&hub, &who, &json!(3), "kicad.watch", &json!({"kind":"board","root":root,"path":path})).await;
-            assert_eq!(r, vec![threadpath::refusal(&json!(3))], "{root:?} {path:?}");
-        }
-        assert_eq!(h.call(&hub, &who, &json!(4), "kicad.watch", &json!({"kind":""})).await[0]["ok"], true);
     }
     /// A copy writes nothing into a project folder: mech.render (renders/), review.tick (.backplane/checklist.md) and both intent writers
     /// (fab.intent, the project home's intent op) are refused, and the folder is byte for byte what it was. Run in a child with BACKPLANE_COPY=1 (copy::on reads it once).

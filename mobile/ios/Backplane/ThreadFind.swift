@@ -1,7 +1,7 @@
 import Foundation
 
 /// The thread's find bar and the search snippets, kept out of the views (the UI is dumb): which match is current when an answer comes,
-/// next and previous with wrap, the "n of total" label, and the query's words to set bold in a snippet. Tested by Tests/ThreadFindTests.swift.
+/// next and previous with wrap, the "n of total" label, and the query's words to set bold in a snippet.
 /// `matches` are the hub's `find` answer, oldest first (docs/PHONE-DATA.md, find).
 enum ThreadFind {
     /// The match to show when an answer arrives: the newest one (the last), none when nothing matched.
