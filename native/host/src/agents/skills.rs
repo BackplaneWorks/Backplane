@@ -316,7 +316,7 @@ fn is_cad_or_order_skill(name: &str) -> bool {
     matches!(
         name,
         "altium" | "backplane-buy" | "fab-spec" | "freecad" | "kicad-ipc" | "kicad-sim"
-            | "manufacturing-review" | "sendcutsend" | "solidcraft-cad"
+            | "manufacturing-review" | "sendcutsend" | "solidcraft-cad" | "mechanical-cad"
             | "layout-placement" | "pcb-product-render"
     ) || name.starts_with("kicad-")
 }
