@@ -47,7 +47,7 @@ pub fn claude(servers: &[&Server], c: &Ctx, vault: Vault) -> Value {
             let mut o = json!({"type": s.transport, "url": s.url});
             let plain: Vec<(String, String)> = s.headers.iter().filter(|k| !private_header(s, k)).map(|k| (k.k.clone(), k.v.clone())).collect();
             if !plain.is_empty() { o["headers"] = obj(&plain) }
-            if s.headers.iter().any(|k| private_header(s, k)) { o["headersHelper"] = json!(format!("{} --mcp-headers {} {}", sh_quote(&c.exe), sh_quote(&s.id), sh_quote(&c.url))) }
+            if s.headers.iter().any(|k| private_header(s, k)) { o["headersHelper"] = json!(format!("{} --mcp-headers {} {} {}", sh_quote(&c.exe), sh_quote(&s.id), sh_quote(&c.url), sh_quote(&s.url))) }
             let _ = vault; o
         } else { let (cmd, args, env) = wrapper(s, c); json!({"type":"stdio","command":cmd,"args":args,"env":obj(&env)}) };
         m.insert(s.id.clone(), v);
@@ -141,7 +141,7 @@ mod tests {
         let m = v["mcpServers"].as_object().unwrap(); assert_eq!(m.keys().collect::<Vec<_>>(), ["backplane", "pcbparts", "fetch", "gh"]);
         assert_eq!(v["mcpServers"]["fetch"], json!({"type":"stdio","command":"/opt/bp/backplane-hub","args":["--mcp-run","fetch"],"env":{"BACKPLANE_MCP_URL":"http://127.0.0.1:9/mcp/t.1?k=K"}}));
         assert_eq!(v["mcpServers"]["gh"]["headers"], json!({"X-Mode":"ro"}));
-        assert_eq!(v["mcpServers"]["gh"]["headersHelper"], "'/opt/bp/backplane-hub' --mcp-headers 'gh' 'http://127.0.0.1:9/mcp/t.1?k=K'");
+        assert_eq!(v["mcpServers"]["gh"]["headersHelper"], "'/opt/bp/backplane-hub' --mcp-headers 'gh' 'http://127.0.0.1:9/mcp/t.1?k=K' 'https://api.githubcopilot.com/mcp/'");
         assert!(!v.to_string().contains("ghp_SECRET") && !v.to_string().contains("mcp-fetch-api_key"), "no secret and no vault name in Claude's config");
         assert_eq!(claude_disallowed(&[&a, &b]), ["mcp__gh__delete_repo"]);
         let off = claude(&[], &Ctx { pcbparts: false, ..c() }, &vault); assert_eq!(off["mcpServers"].as_object().unwrap().len(), 1);
