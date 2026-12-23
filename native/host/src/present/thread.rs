@@ -1830,10 +1830,15 @@ impl Drop for CachedPageGuard {
 }
 
 #[cfg(test)]
-pub(crate) fn clear_timeline_cache_for_test() {
+pub(crate) fn clear_timeline_only_for_test() {
     if let Ok(mut guard) = timeline_cache().lock() {
         guard.clear();
     }
+}
+
+#[cfg(test)]
+pub(crate) fn clear_timeline_cache_for_test() {
+    clear_timeline_only_for_test();
     if let Ok(mut guard) = processed_blocks_cache().lock() {
         *guard = Default::default();
     }
