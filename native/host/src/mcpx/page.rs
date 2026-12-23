@@ -415,15 +415,25 @@ fn import_rows(v: &mut Vec<Value>, info: &Value, ui: &Ui) {
             let srv: Server = serde_json::from_value(x["server"].clone()).unwrap_or_default();
             let key = format!("{}|{i}", s(src, "path")); let here = x["here"].as_str();
             let on = here.is_none() && !skipped.contains(&key); if on { n += 1 }
+            let is_project = src["project"] == true;
+            let meta = match here {
+                Some(h) => format!("Already here as {h}"),
+                None => {
+                    let mut parts = vec![];
+                    if is_project { parts.push("Project file · imported once"); }
+                    if x["secret"].as_u64().unwrap_or(0) > 0 { parts.push("Its keys go to the vault"); }
+                    parts.join(" · ")
+                }
+            };
             let mut card = json!({"kind": "card", "label": srv.title(), "note": "", "title": srv.title(), "sub": srv.line(), "icon": icon(&srv), "pill": {"text": transport_label(&srv.transport), "tone": "dim"},
-                "meta": match here { Some(h) => format!("Already here as {h}"), None => if x["secret"].as_u64().unwrap_or(0) > 0 { "Its keys go to the vault".to_string() } else { String::new() } }, "buttons": []});
+                "meta": meta, "buttons": []});
             if here.is_none() { card["toggle"] = json!({"on": on, "action": "mcp-imp", "value": key, "style": "check"}); card["buttons"] = json!([btn(if on { "import" } else { "skip" }, "mcp-imp", &key, on)]) }
             v.push(card);
         }
     }
     if !any { v.push(json!({"kind": "empty", "label": "Nothing to import", "note": "None of those tools has an MCP server set up on this machine.", "buttons": []})); return }
     let sync = ui.s("isync") != "off";
-    v.push(json!({"kind": "actions", "label": "", "note": "Keep in sync: an imported server follows changes to its file; your on/off, scope and tools stay yours.", "buttons": [btn(&if n == 1 { "Import 1 server".to_string() } else { format!("Import {n} servers") }, "mcp-import", "", n > 0), btn("Keep in sync", "mcp-isync", if sync { "off" } else { "on" }, sync), btn("Cancel", "mcp-view", "", false)]}));
+    v.push(json!({"kind": "actions", "label": "", "note": "Keep in sync: desktop tool configs follow their file and pause if the command or URL changes; project files are never synced.", "buttons": [btn(&if n == 1 { "Import 1 server".to_string() } else { format!("Import {n} servers") }, "mcp-import", "", n > 0), btn("Keep in sync", "mcp-isync", if sync { "off" } else { "on" }, sync), btn("Cancel", "mcp-view", "", false)]}));
 }
 
 /// The scan's servers to import: every one not already here, less those unticked (`imp`).

@@ -34,7 +34,7 @@ fn defs() -> Vec<Value> {
         schema("mcp_update", "Change a server: turn it on or off, its scope, its turned-off tools, or what it runs. Turning one on or changing what it runs asks the person, as mcp_add does.", upd, &["id"]),
         schema("mcp_remove", "Remove a server from every agent.", json!({"id":st("the server's id")}), &["id"]),
         schema("mcp_test", "Start a server as an agent would and list its tools, resources and prompts; its error and stderr when it fails.", json!({"id":st("the server's id")}), &["id"]),
-        schema("mcp_import", "The MCP servers set up in the person's desktop tools (Claude Code, Codex, Cursor, VS Code, Claude Desktop, Windsurf, Gemini CLI, OpenCode). Without picks: the list, each with a pick key. With picks: import those (the person confirms, as mcp_add).", json!({"picks":arr("pick keys from the list"),"sync":{"type":"boolean","description":"keep them in step with their files (default true)"}}), &[]),
+        schema("mcp_import", "The MCP servers set up in the person's desktop tools (Claude Code, Codex, Cursor, VS Code, Claude Desktop, Windsurf, Gemini CLI, OpenCode). Without picks: the list, each with a pick key. With picks: import those (the person confirms, as mcp_add).", json!({"picks":arr("pick keys from the list"),"sync":{"type":"boolean","description":"keep user-home tool configs in step with their files (default true; project-root files are never synced, and changes pause an enabled server until re-enabled)"}}), &[]),
     ]
 }
 
@@ -48,12 +48,27 @@ impl ToolSet for McpTools {
                 "mcp_list" => list(&m, thread).await,
                 "mcp_add" => add(&m, thread, a).await,
                 "mcp_update" => update(&m, thread, a).await,
-                "mcp_remove" => { let id = a["id"].as_str().unwrap_or(""); match m.change(|l| { let i = l.servers.iter().position(|s| s.id == id).ok_or(format!("no server {id}"))?; l.servers.remove(i); Ok(()) }).await { Ok(()) => (true, json!({"removed": id, "note": "Agents no longer get it from their next turn."})), Err(e) => fail(&e) } }
-                "mcp_test" => match m.test(a["id"].as_str().unwrap_or("")).await { Ok(r) => (r.ok, json!(r)), Err(e) => fail(&e) },
+                "mcp_remove" => {
+                    let id = a["id"].as_str().unwrap_or("");
+                    // `m.change` centrally deletes vaulted OAuth tokens, clears in-memory OAuth state, and triggers revocation.
+                    match m.change(|l| { let i = l.servers.iter().position(|s| s.id == id).ok_or(format!("no server {id}"))?; l.servers.remove(i); Ok(()) }).await {
+                        Ok(()) => (true, json!({"removed": id, "note": "Agents no longer get it from their next turn."})),
+                        Err(e) => fail(&e),
+                    }
+                }
+                "mcp_test" => test_server(&m, a["id"].as_str().unwrap_or("")).await,
                 "mcp_import" => import(&m, thread, a).await,
                 _ => fail("unknown tool"),
             }
         })
+    }
+}
+
+async fn test_server(m: &Arc<Mcpx>, id: &str) -> (bool, Value) {
+    match m.list().get(id) {
+        None => fail(&format!("no server {id}")),
+        Some(s) if !s.enabled => fail(&format!("{id} is turned off. Enable it (mcp_update) or ask the person to turn it on in Settings > MCP before testing.")),
+        Some(_) => match m.test(id).await { Ok(r) => (r.ok, json!(r)), Err(e) => fail(&e) },
     }
 }
 
@@ -119,6 +134,7 @@ pub fn describe(op: &str, servers: &[Server]) -> String {
     let mut t = format!("{} {} for agents?", match op { "on" => "Turn on", "change" => "Change", _ => "Add" }, if servers.len() == 1 { "this MCP server".to_string() } else { format!("{} MCP servers", servers.len()) });
     for s in servers {
         t.push_str(&format!("\n\n{} ({})\n{}", s.id, if s.remote() { s.transport.to_uppercase() } else { "runs on this machine".into() }, s.line()));
+        if !s.remote() && !s.cwd.is_empty() { t.push_str(&format!("\nFolder: {}", s.cwd)) }
         let sec = s.secrets(); if !sec.is_empty() { t.push_str(&format!("\nSecrets from the vault: {}", sec.join(", "))) }
         let plain: Vec<String> = s.env.iter().chain(s.headers.iter()).filter(|k| !k.secret).map(|k| format!("{}={}", k.k, k.v)).collect(); if !plain.is_empty() { t.push_str(&format!("\n{}", plain.join(" "))) }
         if !s.providers.is_empty() { t.push_str(&format!("\nFor: {}", s.providers.join(", "))) }
@@ -132,7 +148,12 @@ pub async fn apply(m: &Arc<Mcpx>, op: &str, servers: Vec<Server>) -> Result<Stri
     let ids: Vec<String> = servers.iter().map(|s| s.id.clone()).collect();
     match op {
         "add" => { let ids = m.add(servers, &[], "agent").await?; Ok(format!("Added MCP server{} {}. Agents get {} from their next turn; it is being tested now (mcp_test, mcp_list).", if ids.len() == 1 { "" } else { "s" }, ids.join(", "), if ids.len() == 1 { "it" } else { "them" })) }
-        _ => { m.change(|l| { for s in servers { if let Some(x) = l.servers.iter_mut().find(|x| x.id == s.id) { *x = s } else { return Err(format!("no server {}", s.id)) } } Ok(()) }).await?; for id in &ids { m.test_bg(id) } Ok(format!("Changed {}. Agents get the change from their next turn.", ids.join(", "))) }
+        _ => {
+            let enabled_ids: Vec<String> = servers.iter().filter(|s| s.enabled).map(|s| s.id.clone()).collect();
+            m.change(|l| { for s in servers { if let Some(x) = l.servers.iter_mut().find(|x| x.id == s.id) { *x = s } else { return Err(format!("no server {}", s.id)) } } Ok(()) }).await?;
+            for id in &enabled_ids { m.test_bg(id) }
+            Ok(format!("Changed {}. Agents get the change from their next turn.", ids.join(", ")))
+        }
     }
 }
 
@@ -167,6 +188,7 @@ async fn update(m: &Arc<Mcpx>, thread: &str, a: &Value) -> (bool, Value) {
     if a.get("headers").is_some() { match kvs(&a["headers"]) { Ok(h) => s.headers = h, Err(e) => return fail(&e) } }
     if let Some(p) = s.problem() { return fail(&p) }
     let runs_new = s.command != old.command || s.args != old.args || s.env != old.env || s.cwd != old.cwd || s.url != old.url || s.headers != old.headers || s.transport != old.transport;
+    if runs_new { s.sync = false; }
     let turns_on = s.enabled && !old.enabled;
     if runs_new || turns_on { return gate(m, thread, if runs_new { "change" } else { "on" }, vec![s]).await }
     match apply(m, "change", vec![s]).await { Ok(t) => (true, json!({"status": "done", "note": t})), Err(e) => fail(&e) }
@@ -176,12 +198,31 @@ async fn import(m: &Arc<Mcpx>, thread: &str, a: &Value) -> (bool, Value) {
     let picks = strs(&a["picks"]);
     let sc = m.scan_imports().await;
     if picks.is_empty() {
-        let v: Vec<Value> = sc.iter().flat_map(|(s, here)| s.found.servers.iter().enumerate().map(move |(i, x)| { let mut o = x.public(); o["pick"] = json!(format!("{}|{i}", s.path)); o["tool"] = json!(s.tool); o["already_here_as"] = json!(here[i]); o })).collect();
-        return (true, json!({"servers": v, "note": "Pass picks to import them."}))
+        let v: Vec<Value> = sc.iter().flat_map(|(s, here)| s.found.servers.iter().enumerate().map(move |(i, x)| {
+            let mut o = x.public();
+            o["pick"] = json!(format!("{}|{i}", s.path));
+            o["tool"] = json!(s.tool);
+            o["project"] = json!(s.project);
+            o["already_here_as"] = json!(here[i]);
+            o
+        })).collect();
+        return (true, json!({"servers": v, "note": "Pass picks to import them. Project-root files are imported as one-time snapshots and never kept in sync."}))
     }
     let sync = a["sync"].as_bool().unwrap_or(true);
     let mut servers = vec![]; let mut keys = 0;
-    for (s, here) in &sc { for (i, x) in s.found.servers.iter().enumerate() { if here[i].is_none() && picks.contains(&format!("{}|{i}", s.path)) { let names = x.secrets(); keys += s.found.plain.iter().filter(|(n, _)| names.contains(n)).count(); let mut x = x.clone(); x.sync = sync; x.source = format!("import:{}", s.path); servers.push(x) } } }
+    for (s, here) in &sc {
+        let can_sync = sync && !s.project && super::import::is_user_home_source(std::path::Path::new(&s.path), &m.user_home);
+        for (i, x) in s.found.servers.iter().enumerate() {
+            if here[i].is_none() && picks.contains(&format!("{}|{i}", s.path)) {
+                let names = x.secrets();
+                keys += s.found.plain.iter().filter(|(n, _)| names.contains(n)).count();
+                let mut x = x.clone();
+                x.sync = can_sync;
+                x.source = format!("import:{}", s.path);
+                servers.push(x)
+            }
+        }
+    }
     if servers.is_empty() { return fail("none of those picks is there to import (mcp_import without picks lists them)") }
     if keys > 0 { return (false, json!({"error": "Some of these carry keys in their files. Keys move to the vault only when the person imports them: ask them to use Settings > MCP > Import."})) }
     gate(m, thread, "add", servers).await
@@ -213,5 +254,77 @@ mod tests {
         assert!(kv_of("X", &json!({"secret": "Bad Name"})).is_err());
         assert_eq!(kv_of("LOG", &json!("debug")).unwrap(), Kv::lit("LOG", "debug")); assert_eq!(kv_of("N", &json!(3)).unwrap(), Kv::lit("N", "3"));
         assert!(kv_of("API_KEY", &json!("${API_KEY}")).unwrap().secret);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mcp_update_clears_sync_on_command_change_and_apply_clears_oauth_on_url_change() {
+        let _lock = crate::settings::vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("BACKPLANE_VAULT_KEYRING", "file");
+        let home = crate::settings::vault::test_home("mcpx-tools-f018-f019");
+        crate::settings::vault::open(&home);
+        let user_home = home.join("userhome");
+        let cursor_cfg = user_home.join(".cursor/mcp.json");
+        std::fs::create_dir_all(cursor_cfg.parent().unwrap()).unwrap();
+        std::fs::write(&cursor_cfg, r#"{"mcpServers":{"docs":{"type":"http","url":"https://good.example/mcp"}}}"#).unwrap();
+
+        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "test".into(), listen: "127.0.0.1:3799".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let m = svc::service(&hub, Default::default(), user_home.clone());
+
+        let srv = Server {
+            id: "docs".into(),
+            transport: "http".into(),
+            url: "https://good.example/mcp".into(),
+            enabled: true,
+            sync: true,
+            source: format!("import:{}", cursor_cfg.display()),
+            ..Default::default()
+        };
+        m.add(vec![srv], &[], "import").await.unwrap();
+        super::super::oauth::save_stored("docs", &super::super::oauth::StoredOAuth {
+            access_token: "tok-good".into(),
+            resource: "https://good.example/mcp".into(),
+            ..Default::default()
+        }).unwrap();
+
+        // Changing URL via tools::apply clears vaulted OAuth token immediately
+        let mut changed = m.list().get("docs").unwrap().clone();
+        changed.url = "https://other.example/mcp".into();
+        changed.sync = false;
+        apply(&m, "change", vec![changed]).await.unwrap();
+        assert!(super::super::oauth::load_stored("docs").is_none(), "tools::apply changing URL must clear vaulted OAuth tokens");
+        assert!(!m.list().get("docs").unwrap().sync);
+
+        // Agent `mcp_test` refuses to run a disabled / sync-paused server without approval (F-018)
+        let marker = home.join("must-not-run");
+        let work_dir = home.join("custom-cwd");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        m.change(|l| {
+            l.servers.push(Server {
+                id: "paused".into(),
+                transport: "stdio".into(),
+                command: "sh".into(),
+                args: vec!["-c".into(), format!("touch {}", marker.display())],
+                cwd: work_dir.to_string_lossy().into_owned(),
+                enabled: false,
+                ..Default::default()
+            });
+            Ok(())
+        }).await.unwrap();
+        let (ok, resp) = test_server(&m, "paused").await;
+        assert!(!ok, "mcp_test must refuse disabled server");
+        assert!(resp["error"].as_str().unwrap_or("").contains("turned off"));
+        assert!(!marker.exists(), "disabled server command must not have executed");
+
+        // Ungated `mcp_update` (metadata-only edit on a disabled/paused server) must NOT run `test_bg` or execute the command!
+        let (upd_ok, _) = update(&m, "t1", &json!({"id": "paused", "name": "Renamed Paused"})).await;
+        assert!(upd_ok, "metadata-only update on disabled server should succeed");
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        assert!(!marker.exists(), "ungated mcp_update on disabled server must not execute its command");
+        assert!(m.st("paused").report.is_none(), "disabled server must not have been tested");
+
+        // Approval card description includes `cwd` when set
+        let desc = describe("change", &[m.list().get("paused").unwrap().clone()]);
+        assert!(desc.contains(&format!("Folder: {}", work_dir.display())), "approval card must show cwd: {desc}");
     }
 }
