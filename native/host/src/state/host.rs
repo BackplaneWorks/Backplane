@@ -181,6 +181,8 @@ impl Policies {
     pub fn with_state<R>(&self, f: impl FnOnce(&crate::state::State) -> R) -> Option<R> { self.policy.with_state(f) }
     /// Lock-free revision counter for `view.enrich` caching (0 while booting).
     pub fn enrich_rev(&self) -> u64 { self.policy.enrich_rev() }
+    /// Lock-free `(sidebar_rev, jump_rev, state_rev)` snapshot (`None` while booting or resyncing).
+    pub fn state_revs(&self) -> Option<(u64, u64, u64)> { self.policy.state_revs() }
     /// Watchdog.line: call for every provider line of a thread's agent (the stream-json line as parsed), commit the events it returns
     pub fn line(&self, thread: &str, now_s: u64, line: &Value) -> Vec<Value> { self.policy.line(thread, now_s, line) }
     /// Watchdog.line for a batch-accumulated, pre-classified `why` string (called at most once per agent batch).
@@ -261,6 +263,8 @@ static POLICIES: OnceLock<Arc<Policies>> = OnceLock::new();
 /// `refold_end` after its last folds the whole log again, as a start does. True from begin when this call owns the fold.
 static FOLDS: std::sync::Mutex<Vec<(std::path::PathBuf, std::sync::Weak<Policy>)>> = std::sync::Mutex::new(Vec::new());
 pub(crate) fn policy_of(hub: &Hub) -> Option<Arc<Policy>> { FOLDS.lock().unwrap().iter().find(|(h, _)| h == &hub.cfg.home).and_then(|(_, w)| w.upgrade()) }
+/// This hub's own policy if registered, falling back to the process-wide `policies()`.
+pub(crate) fn policy_for(hub: &Hub) -> Option<Arc<Policy>> { policy_of(hub).or_else(|| POLICIES.get().map(|p| p.policy.clone())) }
 /// Lines the 0.14 import wrote, into the policies' state (the views read it), with nothing derived: `Policy::fold_quiet`.
 pub fn fold_quiet(hub: &Hub, first_seq: u64, events: Vec<serde_json::Value>) -> u64 { policy_of(hub).map_or(0, |p| p.fold_quiet(first_seq, events)) }
 /// Whether the policies' start fold is over (an import that begins by itself waits for it).

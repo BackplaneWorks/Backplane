@@ -23,6 +23,8 @@ pub struct Mirrors { st: RwLock<HashMap<String, State>>, names: OnceLock<Names>,
     models: RwLock<HashMap<String, String>>,
     /// moves when what the merged rows are made of moves (an origin learned, a machine away or back): `publish` redraws the clients then
     gen: std::sync::atomic::AtomicU64,
+    /// moves whenever any mirrored `State` is mutated (`fold`, `forget`, `clear`)
+    st_gen: std::sync::atomic::AtomicU64,
     /// moves only when mirror state read by `view.enrich` / `view_bots_meta` changes (`here`, `away`, `forget`/`clear`, or mirrored `BotSet`/`BotDeleted`)
     enrich_gen: std::sync::atomic::AtomicU64,
     published: std::sync::atomic::AtomicU64,
@@ -43,10 +45,13 @@ impl Mirrors {
     pub fn here(&self) -> String { self.here.read().unwrap().clone() }
     /// Monotonic generation bumped when origins, rels, away status, or `here` changes.
     pub fn generation(&self) -> u64 { self.gen.load(std::sync::atomic::Ordering::Relaxed) }
+    /// Monotonic generation bumped whenever any mirrored `State` changes (`fold`, `forget`, `clear`).
+    pub fn state_gen(&self) -> u64 { self.st_gen.load(std::sync::atomic::Ordering::Relaxed) }
     /// Narrower generation bumped only when `here`, `away`, mirror link membership, or mirrored bots change (used by `ENRICH_CACHE` and `VIEW_BOTS_META_CACHE`).
     pub fn enrich_generation(&self) -> u64 { self.enrich_gen.load(std::sync::atomic::Ordering::Relaxed) }
     /// Fold renamed events of one link.
     pub fn fold(&self, link: &str, events: &[Value]) {
+        if events.is_empty() { return }
         let mut bot_changed = false;
         {
             let mut g = self.st.write().unwrap();
@@ -58,6 +63,7 @@ impl Mirrors {
                 st.apply(e);
             }
         }
+        self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if bot_changed {
             self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -78,6 +84,7 @@ impl Mirrors {
     /// A link's history was replaced.
     pub fn forget(&self, link: &str) {
         if self.st.write().unwrap().remove(link).is_some() {
+            self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }
@@ -105,6 +112,7 @@ impl Mirrors {
         if !g.is_empty() {
             g.clear();
             drop(g);
+            self.st_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     }

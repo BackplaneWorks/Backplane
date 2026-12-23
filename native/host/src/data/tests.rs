@@ -1198,3 +1198,340 @@ async fn positional_remote_catalog_and_desktop_launch() {
     assert_eq!(calls[0],("thread.create".into(),json!({"project":"peer~p3","provider":"codex","model":"gpt-6.3-astra","preflightSend":true})));
     assert_eq!((calls[1].0.as_str(),s(&calls[1].1,"thread"),s(&calls[1].1,"text")),("turn.start","peer~made","check this"));
 }
+
+async fn boot_unshared_policies(hub: &Arc<Hub>) -> Arc<crate::statehost::Policies> {
+    let pol = crate::statehost::start_unshared(hub.clone());
+    for _ in 0..200 {
+        if pol.booted() { break }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(pol.booted(), "unshared policies must boot");
+    pol
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sidebar_sections_cache_hit_miss_and_invalidation_parity() {
+    let (h, _port) = up("sec-cache").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let now = 1_700_000_050u64; // 40s after t1 (at 1700000010), 20s after t3 (1700000030)
+
+    let p_base = json!({});
+    let hits0 = sidebar_sections_cache_hits();
+    let r1 = sidebar_sections_at(&h.hub, &p_base, now).unwrap();
+    assert_eq!(sidebar_sections_cache_hits(), hits0, "first call is a cache miss");
+
+    // Identical call within valid_until must hit cache and return identical JSON.
+    let r2 = sidebar_sections_at(&h.hub, &p_base, now).unwrap();
+    assert_eq!(sidebar_sections_cache_hits(), hits0 + 1, "second call at same now must hit cache");
+    assert_eq!(r1, r2);
+
+    // Parameter variations: open, query, page, pageDone, jump, machine.
+    let p_open = json!({"open": ["sec:quiet"]});
+    let r_open = sidebar_sections_at(&h.hub, &p_open, now).unwrap();
+    let r_open2 = sidebar_sections_at(&h.hub, &p_open, now).unwrap();
+    assert_eq!(r_open, r_open2);
+
+    let p_query = json!({"query": "First"});
+    let r_q1 = sidebar_sections_at(&h.hub, &p_query, now).unwrap();
+    let r_q2 = sidebar_sections_at(&h.hub, &p_query, now).unwrap();
+    assert_eq!(r_q1, r_q2);
+    assert_ne!(r_q1["sections"], r1["sections"]);
+
+    let p_jump = json!({"jump": true});
+    let r_j1 = sidebar_sections_at(&h.hub, &p_jump, now).unwrap();
+    assert!(r_j1.get("jump").is_some());
+    let hits_before_j2 = sidebar_sections_cache_hits();
+    let r_j2 = sidebar_sections_at(&h.hub, &p_jump, now).unwrap();
+    assert_eq!(sidebar_sections_cache_hits(), hits_before_j2 + 1);
+    assert_eq!(r_j1, r_j2);
+
+    // State mutation (sidebar_rev bump) invalidates cache.
+    h.commit(&json!({"$":"ThreadRenamed","id":"t1","title":"Renamed First","at":now})).await.unwrap();
+    let hits_before_mut = sidebar_sections_cache_hits();
+    let r_mut = sidebar_sections_at(&h.hub, &p_base, now).unwrap();
+    assert_eq!(sidebar_sections_cache_hits(), hits_before_mut, "ThreadRenamed must invalidate cache");
+    assert!(r_mut.to_string().contains("Renamed First"), "updated title must appear: {r_mut}");
+
+    // Mirror fold & away transition invalidate cache.
+    h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
+    h.mirrors().fold("peer", &[
+        json!({"$":"ProjectCreated","id":"peer~p9","title":"RemoteLab","root":"/work/lab","at":now}),
+        json!({"$":"ThreadCreated","id":"peer~t9","project":"peer~p9","title":"FarThread","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":now}),
+    ]);
+    let r_far1 = sidebar_sections_at(&h.hub, &json!({"machine":"Lab"}), now).unwrap();
+    assert!(r_far1["machines"].as_array().is_some_and(|a| !a.is_empty()));
+    let hits_before_away = sidebar_sections_cache_hits();
+    h.mirrors().set_away("peer", true);
+    let r_far_away = sidebar_sections_at(&h.hub, &json!({"machine":"Lab"}), now).unwrap();
+    assert_eq!(sidebar_sections_cache_hits(), hits_before_away, "mirror set_away must invalidate cache");
+    assert_ne!(r_far1["machines"], r_far_away["machines"]);
+
+    // Time-threshold expiry: advance `now` by 120s past max valid_until window (+60s) -> must miss and recompute.
+    let hits_before_t = sidebar_sections_cache_hits();
+    let r_later = sidebar_sections_at(&h.hub, &p_base, now + 120).unwrap();
+    assert_eq!(sidebar_sections_cache_hits(), hits_before_t, "advancing past valid_until must miss cache");
+    // Verify parity with a completely cleared cache at now + 120.
+    sidebar_sections_cache_clear();
+    let r_later_fresh = sidebar_sections_at(&h.hub, &p_base, now + 120).unwrap();
+    assert_eq!(r_later, r_later_fresh, "cached and uncached sidebar.sections must match identically");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn threads_list_single_pass_parity_and_zero_lock_batch() {
+    let more = concat!(
+        r#"{"$":"ThreadPinned","id":"t1","pinned":true,"at":1700000040}"#, "\n",
+        r#"{"$":"ThreadSettled","id":"t2","at":1700000050}"#, "\n",
+        r#"{"$":"ThreadCreated","id":"run-1","project":"p1","title":"HiddenMail","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000055}"#, "\n",
+        r#"{"$":"SettingSet","key":"fork.t1","value":"t2","at":1700000060}"#, "\n",
+        r#"{"$":"SettingSet","key":"usage.t1","value":"25000/100000","at":1700000061}"#, "\n",
+    );
+    let (h, port) = up_with("threads-parity", more).await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    let mut ws = open(port, "&enc=json").await;
+    next(&mut ws).await;
+
+    // 1. Active (settled=false) for p1: only t1 (t2 is settled, mail-run-1 is hidden, t3 is archived in p2).
+    let r_act = ask(&mut ws, 1, "threads.list", json!({"project":"p1","settled":false})).await;
+    let ts = r_act["result"]["threads"].as_array().unwrap();
+    assert_eq!(ts.len(), 1, "{r_act}");
+    assert_eq!(ts[0]["id"], "t1");
+    assert_eq!(ts[0]["pinned"], true);
+    assert_eq!(ts[0]["forkOf"], "t2");
+    assert_eq!(ts[0]["ctxPct"], 25);
+
+    // 2. Settled (settled=true) for p1: only t2.
+    let r_set = ask(&mut ws, 2, "threads.list", json!({"project":"p1","settled":true})).await;
+    let ts = r_set["result"]["threads"].as_array().unwrap();
+    assert_eq!(ts.len(), 1, "{r_set}");
+    assert_eq!(ts[0]["id"], "t2");
+    assert_eq!(ts[0]["settled"], true);
+
+    // 3. All threads across all projects (project="", settled omitted): paginate with `before` cursor.
+    let r_all = ask(&mut ws, 3, "threads.list", json!({"limit":1})).await;
+    let first_page = r_all["result"]["threads"].as_array().unwrap();
+    assert_eq!(first_page.len(), 1);
+    let cursor = r_all["result"]["next"].as_str().expect("next cursor");
+    let r_p2 = ask(&mut ws, 4, "threads.list", json!({"limit":10,"before":cursor})).await;
+    let rest_page = r_p2["result"]["threads"].as_array().unwrap();
+    assert_eq!(rest_page.len(), 2);
+    assert!(r_p2["result"]["next"].is_null());
+    let all_ids: Vec<&str> = first_page.iter().chain(rest_page.iter()).filter_map(|x| x["id"].as_str()).collect();
+    assert_eq!(all_ids, vec!["t3", "t2", "t1"], "newest first, run-1 excluded");
+
+    // 4. ThreadArchived is read as Settled (model.rs): t3 appears under settled=true for p2, archived=true is empty.
+    let r_p2_set = ask(&mut ws, 5, "threads.list", json!({"project":"p2","settled":true})).await;
+    let ts = r_p2_set["result"]["threads"].as_array().unwrap();
+    assert_eq!(ts.len(), 1);
+    assert_eq!(ts[0]["id"], "t3");
+    let r_arch = ask(&mut ws, 6, "threads.list", json!({"archived":true})).await;
+    assert_eq!(r_arch["result"]["threads"].as_array().unwrap().len(), 0);
+
+    // 5. ThreadRowBatch parity vs thread_json_from_snap for t1 & t2.
+    let ids = vec!["t1".to_string(), "t2".to_string()];
+    let snaps = { let g = h.model().await; ThreadSnap::capture_many(h.store.path(), &g, ids.iter().map(String::as_str)) };
+    let asks = open_ask_counts(&h.hub);
+    let batch = ThreadRowBatch::build(&h.hub, &ids);
+    for id in &ids {
+        let batched = thread_json_batched_from_snap(&h.hub, id, &snaps[id], &asks, &batch);
+        let single = thread_json_from_snap(&h.hub, id, &snaps[id], &asks);
+        assert_eq!(batched, single, "batched row must match single row for {id}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn merged_row_matches_merged_rows_for_local_partnered_and_far() {
+    let (h, _port) = up("merged-row-parity").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
+    h.mirrors().fold("peer", &[
+        json!({"$":"ProjectCreated","id":"peer~pfar","title":"FarOnly","root":"/work/far","at":1700000100}),
+        json!({"$":"ThreadCreated","id":"peer~tfar","project":"peer~pfar","title":"FarT","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000101}),
+    ]);
+    h.mirrors().set_origins("peer", &[("peer~pfar".into(), "".into())]);
+
+    let projs = { let g = h.model().await; capture_projects(&g) };
+    let asks = open_ask_counts(&h.hub);
+    let all: HashMap<String, Value> = with_far(&h.hub, "", |far, un, _| {
+        merged_rows(&h.hub, &projs, &asks, far, un).into_iter().map(|(_, id, v)| (id, v)).collect()
+    });
+    assert!(all.contains_key("p1") && all.contains_key("p2") && all.contains_key("peer~pfar"), "keys: {:?}", all.keys().collect::<Vec<_>>());
+    for (id, expected) in &all {
+        let got = merged_row(&h.hub, &projs, &asks, id);
+        assert_eq!(got.as_ref(), Some(expected), "merged_row must match merged_rows for {id}");
+    }
+    assert!(merged_row(&h.hub, &projs, &asks, "nonexistent").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn far_pushes_parity_and_unchanged_skip() {
+    let (h, _port) = up("far-pushes-parity").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
+    h.mirrors().fold("peer", &[
+        json!({"$":"ProjectCreated","id":"peer~p9","title":"RemoteLab","root":"/work/lab","at":1700000100}),
+        json!({"$":"ThreadCreated","id":"peer~t9","project":"peer~p9","title":"FarThread","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000101}),
+    ]);
+
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Lists));
+
+    // 1. Initial seed produces no diff pushes and records fingerprint.
+    let p0 = far_pushes(&h.hub, &mut subs).await;
+    assert!(p0.is_empty(), "initial seed should emit nothing: {p0:?}");
+    assert!(subs.far_fp.is_some());
+
+    // 2. Unchanged tick skips work completely and emits nothing.
+    let p1 = far_pushes(&h.hub, &mut subs).await;
+    assert!(p1.is_empty());
+
+    // 3. Mirror thread update emits exact thread push.
+    h.mirrors().fold("peer", &[
+        json!({"$":"ThreadRenamed","id":"peer~t9","title":"FarThreadV2","at":1700000105}),
+    ]);
+    let p2 = far_pushes(&h.hub, &mut subs).await;
+    assert!(p2.iter().any(|f| f["k"] == "thread" && f["thread"]["id"] == "peer~t9" && f["thread"]["title"] == "FarThreadV2"), "expected far thread push: {p2:?}");
+
+    // 4. Machine away transition emits thread/project updates.
+    h.mirrors().set_away("peer", true);
+    let p3 = far_pushes(&h.hub, &mut subs).await;
+    assert!(p3.iter().any(|f| f["k"] == "thread" && f["thread"]["id"] == "peer~t9" && f["thread"]["mark"]["away"] == true), "expected away push: {p3:?}");
+
+    // 5. Local AskOpened changes open_ask_counts -> emits updated project waiting count.
+    h.commit(&json!({"$":"AskOpened","id":"q99","thread":"t2","kind":"approval","tool":"Bash","detail":"echo hi","options":"","at":1700000110})).await.unwrap();
+    let p4 = far_pushes(&h.hub, &mut subs).await;
+    assert!(p4.iter().any(|f| f["k"] == "project" && f["project"]["id"] == "p1" && f["project"]["waiting"] == 2), "expected ask-count project push: {p4:?}");
+}
+
+/// Scale microbenchmark (~10,000 threads, ~100 projects, ~150k settings) measuring before vs after.
+/// Run with: `scripts/cargo-q test --offline --profile fast data::tests::perf_bench_data_ws_hotpaths -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn perf_bench_data_ws_hotpaths() {
+    use std::time::Instant;
+    let dir = crate::plat::tmp::dir("data-ws-bench");
+    std::fs::write(dir.join("token"), "tok").unwrap();
+
+    let n_projs = 100usize;
+    let n_threads = 10_000usize;
+    let n_settings = 150_000usize;
+    let base_at = 1_700_000_000u64;
+    let mut log = String::with_capacity(32 * 1024 * 1024);
+    for p in 0..n_projs {
+        use std::fmt::Write;
+        let _ = writeln!(log, r#"{{"$":"ProjectCreated","id":"p{p}","title":"Project {p}","root":"/nonexistent/bench/p{p}","at":{}}}"#, base_at + p as u64);
+    }
+    for t in 0..n_threads {
+        use std::fmt::Write;
+        let p = t % n_projs;
+        let at = base_at + 1000 + t as u64;
+        let _ = writeln!(log, r#"{{"$":"ThreadCreated","id":"t{t}","project":"p{p}","title":"Thread {t}","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":{at}}}"#);
+        if t % 3 == 0 {
+            let _ = writeln!(log, r#"{{"$":"ThreadSettled","id":"t{t}","at":{}}}"#, at + 5);
+        }
+    }
+    for s_idx in 0..n_settings {
+        use std::fmt::Write;
+        let _ = writeln!(log, r#"{{"$":"SettingSet","key":"bench.k.{s_idx}","value":"v{s_idx}","at":{}}}"#, base_at + 20_000);
+    }
+    std::fs::write(dir.join("events.jsonl"), &log).unwrap();
+    drop(log);
+
+    let cfg = Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };
+    let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    let _pol = boot_unshared_policies(&hub).await;
+    let now = base_at + 20_100;
+
+    // 1. sidebar.sections: cold uncached rebuild vs warm cache hit
+    let sec_iters = 20usize;
+    let p_sec = json!({});
+    let t0 = Instant::now();
+    for _ in 0..sec_iters {
+        sidebar_sections_cache_clear();
+        let _ = sidebar_sections_at(&hub, &p_sec, now).unwrap();
+    }
+    let sec_uncached_us = t0.elapsed().as_micros() as f64 / sec_iters as f64;
+
+    let _ = sidebar_sections_at(&hub, &p_sec, now).unwrap();
+    let hit_iters = 500usize;
+    let t0 = Instant::now();
+    for _ in 0..hit_iters {
+        let _ = sidebar_sections_at(&hub, &p_sec, now).unwrap();
+    }
+    let sec_cached_us = t0.elapsed().as_micros() as f64 / hit_iters as f64;
+
+    // 2. threads.list: old per-thread lock storm vs new single-pass
+    let local_raw: Vec<(String, u64)> = {
+        let g = hub.model().await;
+        g.threads.iter().filter(|(_, t)| !t.deleted && !t.archived).map(|(i, t)| (i.clone(), ms(t.activity.max(t.created)))).collect()
+    };
+    let pol = crate::statehost::policy_for(&hub).unwrap();
+    let t0 = Instant::now();
+    let old_cnt: usize = local_raw.iter().filter(|(i, _)| {
+        let hidden = pol.with_state(|st| st.run_hidden(i)).unwrap_or(false);
+        let (_, settled, _) = pol.with_state(|st| st.threads.get(i).map(shelf_flags)).flatten().unwrap_or((false, false, 0));
+        !hidden && !settled
+    }).count();
+    let tl_old_us = t0.elapsed().as_micros() as f64;
+
+    let tl_iters = 20usize;
+    let t0 = Instant::now();
+    let mut new_cnt = 0usize;
+    for _ in 0..tl_iters {
+        new_cnt = pol.with_state(|st| {
+            local_raw.iter().filter(|(i, _)| !st.run_hidden(i)).filter(|(i, _)| {
+                !st.threads.get(i).map(shelf_flags).unwrap_or((false, false, 0)).1
+            }).count()
+        }).unwrap();
+    }
+    let tl_new_us = t0.elapsed().as_micros() as f64 / tl_iters as f64;
+    assert_eq!(old_cnt, new_cnt);
+
+    // Single-project threads.list via pebble.project_threads
+    let t0 = Instant::now();
+    for _ in 0..100 {
+        let _ = pol.with_state(|st| {
+            st.pebble.project_threads("p0").into_iter().flatten().filter(|id| {
+                st.threads.get(*id).is_some_and(|t| !t.deleted && !t.archived && !st.run_hidden(id))
+            }).count()
+        }).unwrap();
+    }
+    let tl_proj_us = t0.elapsed().as_micros() as f64 / 100.0;
+
+    // 3. merged_row: old full-100-project merged_rows().find() vs new O(1) merged_row()
+    let projs = { let g = hub.model().await; capture_projects(&g) };
+    let asks = open_ask_counts(&hub);
+    let mr_iters = 50usize;
+    let t0 = Instant::now();
+    for _ in 0..mr_iters {
+        let _ = with_far(&hub, "", |far, un, _| {
+            merged_rows(&hub, &projs, &asks, far, un).into_iter().find(|x| x.1 == "p0").map(|x| x.2)
+        });
+    }
+    let mr_old_us = t0.elapsed().as_micros() as f64 / mr_iters as f64;
+
+    let t0 = Instant::now();
+    for _ in 0..mr_iters {
+        let _ = merged_row(&hub, &projs, &asks, "p0");
+    }
+    let mr_new_us = t0.elapsed().as_micros() as f64 / mr_iters as f64;
+
+    // 4. far_pushes: seed tick (batched) vs steady unchanged tick (fingerprinted skip)
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Lists));
+    let t0 = Instant::now();
+    let _ = far_pushes(&hub, &mut subs).await;
+    let fp_seed_us = t0.elapsed().as_micros() as f64;
+
+    let fp_iters = 500usize;
+    let t0 = Instant::now();
+    for _ in 0..fp_iters {
+        let _ = far_pushes(&hub, &mut subs).await;
+    }
+    let fp_steady_us = t0.elapsed().as_micros() as f64 / fp_iters as f64;
+
+    println!("\n=== data-ws hotpaths benchmark (10k threads, 100 projects, 150k settings) ===");
+    println!("sidebar.sections : uncached = {:8.1} us | cached hit = {:7.1} us ({:.1}x faster)", sec_uncached_us, sec_cached_us, sec_uncached_us / sec_cached_us.max(0.1));
+    println!("threads.list all : per-lock = {:8.1} us | 1-pass     = {:7.1} us ({:.1}x faster) | 1-proj pebble = {:.1} us", tl_old_us, tl_new_us, tl_old_us / tl_new_us.max(0.1), tl_proj_us);
+    println!("merged_row (1/100): all-100 = {:8.1} us | single-id  = {:7.1} us ({:.1}x faster)", mr_old_us, mr_new_us, mr_old_us / mr_new_us.max(0.1));
+    println!("far_pushes       : seed     = {:8.1} us | steady hit = {:7.1} us ({:.1}x faster)", fp_seed_us, fp_steady_us, fp_seed_us / fp_steady_us.max(0.1));
+}
