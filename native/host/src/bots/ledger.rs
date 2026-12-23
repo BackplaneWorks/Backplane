@@ -5,6 +5,37 @@ use super::rpc::Bots;
 use super::world::World;
 use crate::state::fam::turnend::{trim_ws as trim, key_norm};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex as StdMutex};
+
+/// Incremental prefix cache for `told.*` and `board.*` settings: caches `(seq, Option<T>)`
+/// keyed by full setting key so steady-state `told_all()` / `board_all()` make 0 `store.get_many`
+/// calls and unparseable/malformed values are not re-read repeatedly.
+pub(crate) struct PrefixCache<T> {
+    quarantine_gen: usize,
+    entries: HashMap<String, (u32, Option<T>)>,
+}
+impl<T> Default for PrefixCache<T> {
+    fn default() -> Self {
+        Self { quarantine_gen: 0, entries: HashMap::new() }
+    }
+}
+
+fn parse_told(_k: &str, raw: &str) -> Option<Told> {
+    let o: Value = serde_json::from_str(raw).ok()?;
+    Some(Told {
+        key: gs(&o, "key").into(),
+        text: gs(&o, "text").into(),
+        channel: gsd(&o, "channel", "other").into(),
+        bot: gs(&o, "bot").into(),
+        at: gnat(&o, "at", 0),
+    })
+}
+
+fn parse_board(k: &str, raw: &str) -> Option<Item> {
+    let o: Value = serde_json::from_str(raw).ok()?;
+    Some(Item::stored(k.strip_prefix("board.")?, &o))
+}
 
 pub const JSON: &str = include_str!("ledger.json");
 pub const NAMES: &[&str] = &["told_check", "told_mark", "task_board_list", "task_board_add", "task_board_update", "task_board_remove", "task_board_import"];
@@ -264,15 +295,93 @@ impl Bots {
         };
         crate::present::home::agenda_set(rows);
     }
+    /// Incrementally load a setting prefix (`told.` or `board.`) off the `model.read()` lock and
+    /// off Tokio async workers (`spawn_blocking`), reading from `store.get_many` only for new or
+    /// changed `(key, seq)` entries and preserving reverse key order for tie-breaking parity.
+    async fn prefix_load<T: Clone + Send + 'static>(
+        &self,
+        prefix: &'static str,
+        cache: &Arc<StdMutex<PrefixCache<T>>>,
+        parse: fn(&str, &str) -> Option<T>,
+    ) -> Vec<T> {
+        let snap = { self.hub.model().await.settings_snapshot(&[prefix], &[]) };
+        let store = self.hub.store.clone();
+        let cache = Arc::clone(cache);
+        tokio::task::spawn_blocking(move || {
+            let seqs = snap.resolve_seqs();
+            let qgen = store.quarantine_count();
+            let mut misses: Vec<(String, u32, usize)> = Vec::new();
+            {
+                let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.quarantine_gen != qgen {
+                    guard.entries.clear();
+                    guard.quarantine_gen = qgen;
+                }
+                guard.entries.retain(|k, _| seqs.get(k).copied().unwrap_or(0) != 0);
+                for (k, &seq) in &seqs {
+                    if seq == 0 { continue; }
+                    if !guard.entries.get(k).is_some_and(|(cseq, _)| *cseq == seq) {
+                        misses.push((k.clone(), seq, seq as usize - 1));
+                    }
+                }
+                if misses.is_empty() {
+                    let mut out = Vec::with_capacity(seqs.len());
+                    for (k, &seq) in seqs.iter().rev() {
+                        if seq == 0 { continue; }
+                        if let Some((_, Some(item))) = guard.entries.get(k) {
+                            out.push(item.clone());
+                        }
+                    }
+                    return out;
+                }
+            }
+            let idxs: Vec<usize> = misses.iter().map(|(_, _, idx)| *idx).collect();
+            let lines: Vec<Option<String>> = match store.get_many(&idxs) {
+                Ok(lines) => lines.into_iter().map(Some).collect(),
+                Err(_) => idxs.iter().map(|&idx| store.get(idx).ok()).collect(),
+            };
+            let mut parsed: HashMap<String, (u32, Option<T>)> = HashMap::with_capacity(misses.len());
+            for ((k, seq, _), line_opt) in misses.into_iter().zip(lines) {
+                let val = line_opt.and_then(|line| {
+                    let v: Value = serde_json::from_str(&line).ok()?;
+                    let raw = v["value"].as_str()?;
+                    parse(&k, raw)
+                });
+                parsed.insert(k, (seq, val));
+            }
+            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.quarantine_gen == qgen {
+                for (k, (seq, val)) in &parsed {
+                    match guard.entries.get(k) {
+                        Some((cseq, _)) if *cseq > *seq => {}
+                        _ => { guard.entries.insert(k.clone(), (*seq, val.clone())); }
+                    }
+                }
+            }
+            let mut out = Vec::with_capacity(seqs.len());
+            for (k, &seq) in seqs.iter().rev() {
+                if seq == 0 { continue; }
+                if let Some((cseq, item)) = guard.entries.get(k) {
+                    if *cseq == seq {
+                        if let Some(it) = item { out.push(it.clone()); }
+                        continue;
+                    }
+                }
+                if let Some((pseq, Some(it))) = parsed.get(k) {
+                    if *pseq == seq { out.push(it.clone()); }
+                }
+            }
+            out
+        }).await.unwrap_or_default()
+    }
     /// Told.all: every record, newest first
     pub(super) async fn told_all(&self) -> Vec<Told> {
-        let mut v: Vec<Told> = self.family("told.").await.iter().rev().filter_map(|(_, x)| { let o: Value = serde_json::from_str(x).ok()?;
-            Some(Told { key: gs(&o, "key").into(), text: gs(&o, "text").into(), channel: gsd(&o, "channel", "other").into(), bot: gs(&o, "bot").into(), at: gnat(&o, "at", 0) }) }).collect();
+        let mut v = self.prefix_load("told.", &self.told_cache, parse_told).await;
         v.sort_by(|a, b| b.at.cmp(&a.at)); v
     }
     /// Tb.all: every item (Tb.order sorts them)
     pub(super) async fn board_all(&self) -> Vec<Item> {
-        self.family("board.").await.iter().rev().filter_map(|(k, x)| { let o: Value = serde_json::from_str(x).ok()?; Some(Item::stored(k.strip_prefix("board.")?, &o)) }).collect()
+        self.prefix_load("board.", &self.board_cache, parse_board).await
     }
     fn tb_json(w: &World, t: &Item) -> Value {
         let mut o = serde_json::Map::new(); o.insert("ownerName".into(), json!(Self::owner_name(w, &t.owner))); o.insert("projectName".into(), json!(Self::proj_name(w, &t.project)));
@@ -439,5 +548,147 @@ impl Bots {
             (w.also(now, evs), added, dups, skipped)
         };
         self.ledger_commit(evs, json!({"added":added,"duplicates":dups,"skipped":skipped})).await
+    }
+}
+
+#[cfg(test)]
+mod ledger_cache_tests {
+    use super::*;
+    use crate::api::Fut;
+    use crate::bots::rpc::Inbox;
+    use std::sync::Arc;
+
+    struct NoopInbox;
+    impl Inbox for NoopInbox {
+        fn deliver<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str, _: Option<(String, String, String)>) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn stop<'a>(&'a self, _: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
+        fn ride<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+        fn note<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
+    }
+
+    #[tokio::test]
+    async fn ledger_prefix_cache_add_update_delete_malformed_and_zero_reads() {
+        let dir = crate::plat::tmp::dir("ledger-cache-parity");
+        let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.17.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoopInbox)).await;
+
+        // Seed told.* (including tie in `at` and a malformed value) and board.* settings.
+        let evs = vec![
+            json!({"$":"SettingSet","key":"told.a","value":json!({"key":"k1","text":"first","channel":"chat","bot":"","at":100}).to_string(),"at":100}),
+            json!({"$":"SettingSet","key":"told.b","value":json!({"key":"k2","text":"second","channel":"alert","bot":"","at":100}).to_string(),"at":101}),
+            json!({"$":"SettingSet","key":"told.bad","value":"not valid json","at":102}),
+            json!({"$":"SettingSet","key":"board.1","value":json!({"id":"1","title":"One","status":"todo","at":10,"updated":10}).to_string(),"at":103}),
+            json!({"$":"SettingSet","key":"board.2","value":json!({"id":"2","title":"Two","status":"doing","at":20,"updated":20}).to_string(),"at":104}),
+            json!({"$":"SettingSet","key":"board.bad","value":"{broken","at":105}),
+        ];
+        hub.commit_many(&evs).await.unwrap();
+
+        // Cold load populates caches and matches uncached `family()` parsing exactly (including reverse key order on ties).
+        let told_cold = bots.told_all().await;
+        let board_cold = bots.board_all().await;
+        assert_eq!(told_cold.len(), 2);
+        assert_eq!(told_cold[0].key, "k2", "reverse key order preserved on equal `at`");
+        assert_eq!(told_cold[1].key, "k1");
+        assert_eq!(board_cold.len(), 2);
+        assert_eq!(board_cold[0].id, "2");
+        assert_eq!(board_cold[1].id, "1");
+
+        // Steady-state calls must make 0 `store.get_many` calls (malformed entries stay cached as None).
+        hub.store.reset_get_many_calls();
+        assert_eq!(bots.told_all().await, told_cold);
+        assert_eq!(bots.board_all().await, board_cold);
+        assert_eq!(hub.store.get_many_calls(), 0, "steady-state told_all/board_all must make 0 store.get_many calls");
+
+        // Incremental update + add + delete:
+        hub.commit_many(&[
+            json!({"$":"SettingSet","key":"told.a","value":json!({"key":"k1","text":"first-updated","channel":"chat","bot":"","at":200}).to_string(),"at":200}),
+            json!({"$":"SettingSet","key":"board.2","value":"","at":201}),
+            json!({"$":"SettingSet","key":"board.3","value":json!({"id":"3","title":"Three","status":"blocked","at":30,"updated":30}).to_string(),"at":202}),
+        ]).await.unwrap();
+
+        hub.store.reset_get_many_calls();
+        let told2 = bots.told_all().await;
+        assert_eq!(hub.store.get_many_calls(), 1, "only changed key read via 1 get_many");
+        assert_eq!(told2.len(), 2);
+        assert_eq!(told2[0].text, "first-updated");
+
+        hub.store.reset_get_many_calls();
+        let board2 = bots.board_all().await;
+        assert_eq!(hub.store.get_many_calls(), 1, "only new key read via 1 get_many");
+        let ids: Vec<&str> = board2.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["3", "1"]);
+
+        // Subsequent steady-state calls again make 0 `store.get_many` calls.
+        hub.store.reset_get_many_calls();
+        assert_eq!(bots.told_all().await, told2);
+        assert_eq!(bots.board_all().await, board2);
+        assert_eq!(hub.store.get_many_calls(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn bench_ledger_told_board_cached() {
+        let dir = crate::plat::tmp::dir("bench-ledger-cache");
+        let path = dir.join("events.jsonl");
+        let mut log = String::with_capacity(2 * 1024 * 1024);
+        for i in 0..2000usize {
+            let val = json!({"key":format!("k{i}"),"text":format!("told event {i} details"),"channel":"chat","bot":"","at":1000 + i}).to_string();
+            log.push_str(&json!({"$":"SettingSet","key":format!("told.{i:05}"),"value":val,"at":1000 + i}).to_string());
+            log.push('\n');
+        }
+        for i in 0..500usize {
+            let val = json!({"id":format!("b{i:04}"),"title":format!("Task {i}"),"status":"todo","at":2000 + i,"updated":2000 + i}).to_string();
+            log.push_str(&json!({"$":"SettingSet","key":format!("board.b{i:04}"),"value":val,"at":2000 + i}).to_string());
+            log.push('\n');
+        }
+        std::fs::write(&path, &log).unwrap();
+        let store = crate::store::Store::open(&path).unwrap();
+        let cfg_c = crate::store::CompactConfig {
+            trigger_bytes: 1,
+            hot_target_bytes: 32 * 1024,
+            segment_bytes: 512 * 1024,
+            frame_bytes: 128 * 1024,
+            min_archive_bytes: 32 * 1024,
+        };
+        let _ = store.compact(&cfg_c).unwrap();
+        drop(store);
+
+        let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.17.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoopInbox)).await;
+
+        // Baseline: uncached `family("told.")` + JSON parse (cold Hub::setting_cache).
+        hub.store.reset_get_many_calls();
+        let t0 = std::time::Instant::now();
+        let raw_told: Vec<Told> = bots.family("told.").await.iter().rev().filter_map(|(k, x)| parse_told(k, x)).collect();
+        let old_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let old_calls = hub.store.get_many_calls();
+        assert_eq!(raw_told.len(), 2000);
+
+        // New: cold `told_all()` then 100 steady-state `told_all()` calls.
+        hub.store.reset_get_many_calls();
+        let t1 = std::time::Instant::now();
+        let cold = bots.told_all().await;
+        let cold_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let cold_calls = hub.store.get_many_calls();
+        assert_eq!(cold.len(), 2000);
+
+        hub.store.reset_get_many_calls();
+        let t2 = std::time::Instant::now();
+        for _ in 0..100 {
+            let v = bots.told_all().await;
+            std::hint::black_box(v.len());
+        }
+        let warm_per_call_ms = t2.elapsed().as_secs_f64() * 1000.0 / 100.0;
+        let warm_calls = hub.store.get_many_calls();
+
+        eprintln!(
+            "BENCH ledger told_all (2000 zstd entries): OLD_COLD={:.2}ms ({} get_many) | NEW_COLD={:.2}ms ({} get_many) | NEW_WARM={:.3}ms/call ({} get_many over 100 calls, {:.1}x)",
+            old_ms, old_calls, cold_ms, cold_calls, warm_per_call_ms, warm_calls, old_ms / warm_per_call_ms
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

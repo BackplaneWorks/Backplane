@@ -938,6 +938,59 @@ impl Model {
             settings: self.settings.clone(),
         })
     }
+    /// Consume an owned `Model` into a `ModelSnapshot` with zero cloning (used by off-lock `advance_checkpoint`).
+    fn into_snapshot_for_save(self, store_len: usize) -> Option<ModelSnapshot> {
+        if self.lines as usize != store_len || !self.dead.is_empty() { return None }
+        Some(ModelSnapshot {
+            lines: self.lines,
+            next_ord: self.next_ord,
+            disk: self.disk,
+            all: self.all,
+            folds: self.folds,
+            own: self.own,
+            sent: self.sent,
+            own_mat: self.own_mat,
+            sent_mat: self.sent_mat,
+            threads: self.threads,
+            projects: self.projects,
+            settings: self.settings,
+        })
+    }
+    /// Advance `ckpt/model.bin` completely off-lock by loading the existing on-disk checkpoint,
+    /// folding only the tail lines `loaded.lines .. target` in 4,096-line chunks, and writing
+    /// atomically. Returns `Ok(true)` if a checkpoint was advanced and written, or `Ok(false)`
+    /// if no valid checkpoint exists on disk (cold seed fallback) or it is already at `target`.
+    pub fn advance_checkpoint(store: &Store, target_lines: usize) -> Result<bool> {
+        Self::advance_checkpoint_to(store, &Self::path(store), target_lines)
+    }
+    pub fn advance_checkpoint_to(store: &Store, path: &std::path::Path, target_lines: usize) -> Result<bool> {
+        let Some(mut m) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::load_from(store, path)))
+            .ok()
+            .flatten()
+        else {
+            return Ok(false);
+        };
+        let target = target_lines.min(store.len());
+        if m.lines as usize >= target {
+            return Ok(false);
+        }
+        let mut pos = m.lines as usize;
+        while pos < target {
+            let end = (pos + 4096).min(target);
+            let lines = store.range(pos, end)?;
+            for (i, l) in lines.iter().enumerate() {
+                let at = pos + i;
+                store.fold(at, l, |l| m.apply_line((at + 1) as u32, l));
+            }
+            m.settle(store);
+            pos = end;
+        }
+        m.lines = target as u32;
+        match m.into_snapshot_for_save(target) {
+            Some(snap) => snap.into_save()?.write_to(store, path),
+            None => Ok(false),
+        }
+    }
     /// Snapshot and materialize the model's bytes so fingerprinting, hashing and disk I/O run via `ModelSave::write`.
     pub fn prepare_save(&self, store_len: usize) -> Result<Option<ModelSave>> {
         self.snapshot_for_save(store_len).map(ModelSnapshot::into_save).transpose()
@@ -1691,6 +1744,121 @@ mod tests {
             assert!(!model.has_recent_message(&s, "t1", "u100-999"), "unseen msg is not a duplicate");
             assert!(!model.has_recent_message(&s, "t2", "u100-1"), "other thread does not collide");
         }
+    }
+
+    #[test]
+    fn advance_checkpoint_off_lock_parity_and_concurrent_appends() {
+        let d = crate::plat::tmp::dir("model-advance-ckpt");
+        let p = d.join("events.jsonl");
+        let mut init_lines = vec![
+            json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}).to_string(),
+            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","at":2}).to_string(),
+            json!({"$":"SettingSet","key":"k.keep","value":"v1","at":3}).to_string(),
+            json!({"$":"SettingSet","key":"k.overwrite","value":"old","at":4}).to_string(),
+            json!({"$":"SettingSet","key":"k.drop","value":"bye","at":5}).to_string(),
+            json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"first","at":6}).to_string(),
+            json!({"$":"MessagePosted","thread":"t1","msg":"m2","role":"assistant","text":"reply","at":7}).to_string(),
+            json!({"$":"ActivityLogged","thread":"t1","act":"a1","tone":"tool","kind":"tool","summary":"s1","at":8}).to_string(),
+        ];
+        std::fs::write(&p, init_lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+        let s = Store::open(&p).unwrap();
+
+        // No checkpoint on disk yet -> returns Ok(false) so caller falls back to cold seed.
+        assert!(!Model::advance_checkpoint(&s, s.len()).unwrap());
+
+        // Seed initial checkpoint at initial length.
+        let m0 = Model::build(&s).unwrap();
+        assert!(m0.save(&s).unwrap());
+        // Already at target -> returns Ok(false).
+        assert!(!Model::advance_checkpoint(&s, s.len()).unwrap());
+
+        // Append tail batch 1 (covered by `target`): overwrites, removals, messages, activities, and MessageDeleted.
+        let tail1 = vec![
+            json!({"$":"SettingSet","key":"k.overwrite","value":"new","at":9}).to_string(),
+            json!({"$":"SettingSet","key":"k.drop","value":"","at":10}).to_string(),
+            json!({"$":"SettingSet","key":"k.added","value":"v2","at":11}).to_string(),
+            json!({"$":"MessagePosted","thread":"t1","msg":"m3","role":"user","text":"third","at":12}).to_string(),
+            json!({"$":"MessageDeleted","thread":"t1","msg":"m2","at":13}).to_string(),
+            json!({"$":"ActivityLogged","thread":"t1","act":"a2","tone":"tool","kind":"tool","summary":"s2","at":14}).to_string(),
+        ];
+        for l in &tail1 { s.append(l).unwrap(); }
+        let target = s.len();
+
+        // Append tail batch 2 PAST `target` to simulate concurrent writes while `advance_checkpoint` runs!
+        let tail2 = vec![
+            json!({"$":"MessagePosted","thread":"t1","msg":"m4","role":"assistant","text":"after target","at":15}).to_string(),
+            json!({"$":"SettingSet","key":"k.after","value":"post","at":16}).to_string(),
+        ];
+        for l in &tail2 { s.append(l).unwrap(); }
+        assert!(s.len() > target);
+
+        // Advance checkpoint strictly to `target` (even though `s.len() > target`).
+        assert!(Model::advance_checkpoint(&s, target).unwrap());
+
+        // Reloaded checkpoint must be at `target`, and `Model::open(&s)` must match `Model::build(&s)` 100%!
+        let loaded_ckpt = Model::load(&s).expect("advanced checkpoint must load cleanly");
+        assert_eq!(loaded_ckpt.lines as usize, target);
+        assert_eq!(loaded_ckpt.setting_seq("k.drop"), None);
+        assert!(loaded_ckpt.setting_seq("k.added").is_some());
+
+        let opened = Model::open(&s).unwrap();
+        let fresh = Model::build(&s).unwrap();
+        assert_eq!(opened.digest(), fresh.digest(), "advanced checkpoint + tail must match fresh Model::build");
+
+        let _ = init_lines.len();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_model_advance_checkpoint() {
+        let d = crate::plat::tmp::dir("bench-model-advance");
+        let p = d.join("events.jsonl");
+        let mut log = String::with_capacity(8 * 1024 * 1024);
+        log.push_str(&json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/p1","at":1}).to_string());
+        log.push('\n');
+        // 12,800 threads + 20,000 settings + 10,000 messages to mimic production `model.bin` scale.
+        for i in 0..12_800usize {
+            log.push_str(&json!({"$":"ThreadCreated","id":format!("t{i}"),"project":"p1","title":format!("Thread {i}"),"at":i + 2}).to_string());
+            log.push('\n');
+        }
+        for i in 0..20_000usize {
+            log.push_str(&json!({"$":"SettingSet","key":format!("s.{i:06}"),"value":format!("v{i}"),"at":20_000 + i}).to_string());
+            log.push('\n');
+        }
+        for i in 0..10_000usize {
+            log.push_str(&json!({"$":"MessagePosted","thread":format!("t{}", i % 100),"msg":format!("m{i}"),"role":"user","text":"hello","at":50_000 + i}).to_string());
+            log.push('\n');
+        }
+        std::fs::write(&p, &log).unwrap();
+        let s = Store::open(&p).unwrap();
+        let mut m = Model::build(&s).unwrap();
+        assert!(m.save(&s).unwrap());
+
+        // Append 5,000 new lines (one checkpoint interval).
+        for i in 0..5_000usize {
+            let line = json!({"$":"MessagePosted","thread":format!("t{}", i % 100),"msg":format!("m_new_{i}"),"role":"assistant","text":"reply","at":80_000 + i}).to_string();
+            s.append(&line).unwrap();
+            m.apply_line(s.len() as u32, &line);
+        }
+        let n = s.len();
+
+        // Baseline: `snapshot_for_save(n)` hold time under `model.read` lock.
+        let t_lock = std::time::Instant::now();
+        let snap = m.snapshot_for_save(n).unwrap();
+        let lock_hold_ms = t_lock.elapsed().as_secs_f64() * 1000.0;
+        drop(snap);
+
+        // New: off-lock `Model::advance_checkpoint(&s, n)` -> 0.00ms `model.read` lock hold.
+        let t_adv = std::time::Instant::now();
+        assert!(Model::advance_checkpoint(&s, n).unwrap());
+        let adv_total_ms = t_adv.elapsed().as_secs_f64() * 1000.0;
+
+        eprintln!(
+            "BENCH model checkpoint (12.8k threads, 20k settings, +5k lines): OLD_LOCK_HOLD={:.2}ms | NEW_LOCK_HOLD=0.00ms (off-lock total={:.2}ms)",
+            lock_hold_ms, adv_total_ms
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
 }

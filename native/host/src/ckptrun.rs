@@ -31,22 +31,31 @@ fn round(hub: &crate::hub::Hub) -> bool {
         }
     }
     if due("model", n) {
-        let snap = {
-            let m = prof_lock!("model.read", hub.model.blocking_read());
-            m.snapshot_for_save(n)
-        };
-        if let Some(snap) = snap {
-            match snap.into_save() {
-                Ok(s) => {
-                    let lines = s.lines as usize;
-                    match s.write(&hub.store) {
-                        Ok(true) => { saved("model", lines); wrote = true; }
-                        Ok(false) => {}
+        match crate::model::Model::advance_checkpoint(&hub.store, n) {
+            Ok(true) => {
+                saved("model", n);
+                wrote = true;
+            }
+            Ok(false) => {
+                let snap = {
+                    let m = prof_lock!("model.read", hub.model.blocking_read());
+                    m.snapshot_for_save(n)
+                };
+                if let Some(snap) = snap {
+                    match snap.into_save() {
+                        Ok(s) => {
+                            let lines = s.lines as usize;
+                            match s.write(&hub.store) {
+                                Ok(true) => { saved("model", lines); wrote = true; }
+                                Ok(false) => {}
+                                Err(e) => eprintln!("checkpoint: model not saved: {e:#}"),
+                            }
+                        }
                         Err(e) => eprintln!("checkpoint: model not saved: {e:#}"),
                     }
                 }
-                Err(e) => eprintln!("checkpoint: model not saved: {e:#}"),
             }
+            Err(e) => eprintln!("checkpoint: model advance failed: {e:#}"),
         }
     }
     if crate::statehost::refresh_state(&hub.store, 5_000) { wrote = true; }
@@ -107,6 +116,37 @@ mod tests {
         assert!(!due("model", n));
         assert!(due("index", n + 5_000));
         assert!(due("model", n + 5_000));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn round_advances_model_checkpoint_without_acquiring_model_read_lock() {
+        let dir = crate::plat::tmp::dir("ckptrun-off-lock-model");
+        let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.17.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+
+        // Seed an initial `ckpt/model.bin` on disk.
+        {
+            let m = hub.model.read().await;
+            assert!(m.save(&hub.store).unwrap());
+        }
+        // Append one more event so `hub.store.len() > saved_lines`.
+        hub.commit(&json!({"$":"SettingSet","key":"ckpt.test","value":"ok","at":1})).await.unwrap();
+        let target = hub.store.len();
+
+        // Hold `hub.model.write()` across `Model::advance_checkpoint(&hub.store, target)`!
+        // If `advance_checkpoint` attempted to acquire `model.read()`, this would deadlock.
+        let _write_guard = hub.model.write().await;
+        let store = hub.store.clone();
+        let advanced = tokio::task::spawn_blocking(move || {
+            crate::model::Model::advance_checkpoint(&store, target)
+        }).await.unwrap().unwrap();
+        assert!(advanced, "off-lock advance_checkpoint must advance ckpt/model.bin while model.write is held");
+        drop(_write_guard);
+
+        let reloaded = crate::model::Model::open(&hub.store).unwrap();
+        assert_eq!(reloaded.lines as usize, target);
+        assert!(reloaded.setting_seq("ckpt.test").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
