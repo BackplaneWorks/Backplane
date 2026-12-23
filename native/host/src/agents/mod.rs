@@ -1758,7 +1758,9 @@ impl Actor {
         ev.push(set(format!("restart.retry.{th}"), String::new(), now));             // Fallback.manual
         ev.push(set(format!("provider.resume.{th}"), String::new(), now));
         ev.extend(extra);
-        ev.push(set(format!("fallback.input.{th}"), text.clone(), now));             // Fallback.attempt
+        if !text.starts_with("[Backplane]") {
+            ev.push(set(format!("fallback.input.{th}"), text.clone(), now));         // Fallback.attempt
+        }
         ev.extend(self.new_request(now).await);
         let handed = self.handed(&mut ev, now).await; // what a switch or a fork owes the agent goes with this message
         self.commit(ev).await;

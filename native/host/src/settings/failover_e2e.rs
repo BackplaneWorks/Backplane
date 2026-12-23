@@ -90,8 +90,8 @@ impl Rig {
     async fn zone(&self) -> String { self.hub.setting("tz.machine").await.unwrap_or_default() }
     async fn tick(&self, at: u64) {
         let ag = self.ag.clone();
-        driver::run_resumes(false, &self.hub, at, |th, msg, ev| { let ag = ag.clone(); async move { driver::resume_on(&ag, &th, &msg, ev, at).await } }).await;
-        driver::sweep_holds(&self.hub, at).await; driver::returns(&self.hub, at).await;
+        driver::run_resumes(false, &self.hub, at, |th, msg, retry, ev| { let ag = ag.clone(); async move { driver::resume_on(&ag, &th, &msg, retry, ev, at).await } }).await;
+        driver::sweep_holds(&self.hub, at).await; driver::returns(&self.hub, Some(&self.ag), at).await;
     }
 }
 
@@ -336,6 +336,110 @@ impl Rig {
     r.say(T, "m3", "THIRD").await; r.rest(T, "completed", 5).await; let ts = r.turns();
     assert_eq!(ts[4]["who"], "p@x.com"); assert!(ts[4]["text"].as_str().unwrap().contains("answered by c@x.com"), "what Codex did goes with it:\n{}", ts[4]["text"]);
     let _ = w;
+}
+/// A wait that ends because a failed start is tried again goes on with the provider that could not start, and the agent is not told that a limit reset: the switch on the
+/// way clears the record that says which it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_failed_start_tried_again_on_another_provider_never_claims_a_limit_reset() {
+    let r = rig("startagain", "codex").await; let (_w, _p, c) = r.across().await; r.bind(T, "codex", &c).await; let due = now() + fb::MISSING_HOLD_S;
+    r.say(T, "m1", "THE-REQUEST").await; r.rest(T, "completed", 1).await;
+    r.hub.commit_many(&[json!({"$":"SettingSet","key":fb::hold_key("codex", &c.0, c.1),"value":json!({"scope":"codex","reason":"You've hit your usage limit","reset":due + 3600,"at":now()}).to_string(),"at":now()}),
+        json!({"$":"TurnChanged","thread":T,"state":"interrupted","at":now()}),
+        json!({"$":"SettingSet","key":format!("provider.resume.{T}"),"value":json!({"target":"codex/","reset":due,"reason":"x","retry":true}).to_string(),"at":now()})]).await.unwrap();
+    r.tick(due + 1).await; r.rest(T, "completed", 2).await;
+    assert_eq!(r.provider(T).await, "claude"); let ts = r.turns(); let got = ts[1]["text"].as_str().unwrap();
+    assert!(got.contains(driver::RETRY_TEXT) && !got.contains("limit reset"), "{got}");
+    r.said(T, |l| l == "Trying again: the provider could not start on this machine").await;
+}
+/// When a thread is waiting on a missing CLI and the CLI is still absent when the 15-minute hold ends, ticks stay quiet (no repeated failed starts or messages).
+/// As soon as the CLI appears (or another installed provider in the order frees up), the thread resumes with `RETRY_TEXT` and never claims a limit reset.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_missing_cli_waits_quietly_until_installed_or_another_provider_frees_up() {
+    use crate::plat::fs::PermissionsExt;
+    let r = rig("missing-quiet", "claude").await;
+    let bin = r.ag.cli.dir().unwrap().to_path_buf();
+    let claude_bin = bin.join("claude");
+    let saved = std::fs::read(&claude_bin).unwrap();
+    // 1. Only Claude in the chain and its CLI is missing: ticks past `due` write nothing and start no turn.
+    std::fs::remove_file(&claude_bin).unwrap();
+    let due = now() + fb::MISSING_HOLD_S;
+    r.hub.commit_many(&[
+        json!({"$":"SettingSet","key":format!("fallback.input.{T}"),"value":"BUILD-THE-BOARD","at":now()}),
+        json!({"$":"SettingSet","key":fb::Limit::key("claude"),"value":fb::missing_limit("claude", "could not start claude: claude is not installed", now()).json(now()),"at":now()}),
+        json!({"$":"TurnChanged","thread":T,"state":"interrupted","at":now()}),
+        json!({"$":"SettingSet","key":format!("provider.resume.{T}"),"value":json!({"target":"claude/","reset":due,"reason":"could not start here","retry":true}).to_string(),"at":now()}),
+    ]).await.unwrap();
+    let before = r.hub.store.len();
+    r.tick(due + 1).await;
+    r.tick(due + 31).await;
+    assert_eq!(r.hub.store.len(), before, "missing CLI stays quiet instead of logging repeated failed starts");
+    assert_eq!(r.turns().len(), 0);
+    assert!(!r.hub.setting(&format!("provider.resume.{T}")).await.unwrap_or_default().is_empty(), "resume record stays ready until CLI appears");
+    // 2. Installing the CLI lets the next tick resume cleanly with RETRY_TEXT and the original user request.
+    std::fs::write(&claude_bin, &saved).unwrap();
+    std::fs::set_permissions(&claude_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.tick(due + 61).await;
+    r.rest(T, "completed", 1).await;
+    let ts = r.turns();
+    let first_prompt = ts[0]["text"].as_str().unwrap();
+    assert!(first_prompt.contains(driver::RETRY_TEXT) && first_prompt.contains("BUILD-THE-BOARD"), "{first_prompt}");
+    r.said(T, |l| l == "Trying again: the provider could not start on this machine").await;
+    r.cleared(&format!("provider.resume.{T}")).await;
+    // 3. With Claude missing again and Codex in the order (rate-limited until codex_reset): quiet while Codex is held, then switches to Codex once Codex resets,
+    //    and returns() does NOT move the thread back to Claude while Claude is still missing; once Claude is installed, returns() moves it back saying "trying it again".
+    let (_w, _p, c) = r.across().await;
+    r.bind(T, "claude", &_w).await;
+    std::fs::remove_file(&claude_bin).unwrap();
+    let due2 = due + 1000;
+    let codex_reset = due2 + 3600;
+    r.hub.commit_many(&[
+        json!({"$":"SettingSet","key":fb::hold_key("claude", &_w.0, _w.1),"value":fb::missing_limit("claude", "could not start claude: claude is not installed", due2 - fb::MISSING_HOLD_S).json(due2 - fb::MISSING_HOLD_S),"at":due2 - fb::MISSING_HOLD_S}),
+        json!({"$":"SettingSet","key":fb::hold_key("claude", &_p.0, _p.1),"value":fb::missing_limit("claude", "could not start claude: claude is not installed", due2 - fb::MISSING_HOLD_S).json(due2 - fb::MISSING_HOLD_S),"at":due2 - fb::MISSING_HOLD_S}),
+        json!({"$":"SettingSet","key":fb::hold_key("codex", &c.0, c.1),"value":json!({"scope":"codex","reason":"You've hit your usage limit","reset":codex_reset,"at":due2 - 10}).to_string(),"at":due2 - 10}),
+        json!({"$":"TurnChanged","thread":T,"state":"interrupted","at":due2 - 10}),
+        json!({"$":"SettingSet","key":format!("provider.resume.{T}"),"value":json!({"target":"claude/","reset":due2,"reason":"nothing in the failover order can run here","retry":true}).to_string(),"at":due2 - 10}),
+    ]).await.unwrap();
+    let before2 = r.hub.store.len();
+    r.tick(due2 + 1).await;
+    assert_eq!(r.hub.store.len(), before2, "still quiet while Claude is missing and Codex is held");
+    r.tick(codex_reset + 1).await;
+    r.rest(T, "completed", 2).await;
+    assert_eq!(r.provider(T).await, "codex");
+    r.said(T, |l| l == "Switched to Codex (Spare): Claude is not installed on this machine").await;
+    let ts = r.turns();
+    assert!(ts[1]["text"].as_str().unwrap().contains(driver::RETRY_TEXT), "{:?}", ts[1]);
+    // returns() must not bounce back to Claude while Claude's CLI is still missing
+    r.tick(codex_reset + 60).await;
+    assert_eq!(r.provider(T).await, "codex", "returns must skip missing Claude CLI");
+    // Once Claude is installed again, returns() moves the thread back saying "trying it again" (not "it has reset")
+    std::fs::write(&claude_bin, &saved).unwrap();
+    std::fs::set_permissions(&claude_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    r.tick(codex_reset + 120).await;
+    assert_eq!(r.provider(T).await, "claude");
+    r.said(T, |l| l == "Back on Claude (Personal): trying it again" || l == "Back on Claude (Work): trying it again").await;
+    // 4. Finding 1: on Codex (rate-limited for hours) while Claude is missing (15m retry=true), quiet wait skips Claude at due3,
+    //    and when Codex itself resets later, it resumes on Codex with RESUME_TEXT and "Provider limit reset" (never RETRY_TEXT).
+    r.bind(T, "codex", &c).await;
+    r.hub.commit(&json!({"$":"ProviderSet","id":T,"provider":"codex","model":"","at":codex_reset + 125})).await.unwrap();
+    std::fs::remove_file(&claude_bin).unwrap();
+    let due3 = codex_reset + 1000;
+    let codex_reset2 = due3 + 3600;
+    r.hub.commit_many(&[
+        json!({"$":"SettingSet","key":fb::hold_key("claude", &_w.0, _w.1),"value":fb::missing_limit("claude", "could not start claude: claude is not installed", due3 - fb::MISSING_HOLD_S).json(due3 - fb::MISSING_HOLD_S),"at":due3 - fb::MISSING_HOLD_S}),
+        json!({"$":"SettingSet","key":fb::hold_key("claude", &_p.0, _p.1),"value":fb::missing_limit("claude", "could not start claude: claude is not installed", due3 - fb::MISSING_HOLD_S).json(due3 - fb::MISSING_HOLD_S),"at":due3 - fb::MISSING_HOLD_S}),
+        json!({"$":"SettingSet","key":fb::hold_key("codex", &c.0, c.1),"value":json!({"scope":"codex","reason":"You've hit your usage limit","reset":codex_reset2,"at":due3 - 10}).to_string(),"at":due3 - 10}),
+        json!({"$":"TurnChanged","thread":T,"state":"interrupted","at":due3 - 10}),
+        json!({"$":"SettingSet","key":format!("provider.resume.{T}"),"value":json!({"target":"codex/","reset":due3,"reason":"nothing in the failover order can run here","retry":true}).to_string(),"at":due3 - 10}),
+    ]).await.unwrap();
+    let before3 = r.hub.store.len();
+    r.tick(due3 + 1).await;
+    assert_eq!(r.hub.store.len(), before3, "Claude is still missing and Codex is still limited");
+    r.tick(codex_reset2 + 1).await;
+    r.rest(T, "completed", 3).await;
+    assert_eq!(r.provider(T).await, "codex");
+    let ts = r.turns();
+    let resumed_prompt = ts[2]["text"].as_str().unwrap();
+    let delivered = resumed_prompt.rsplit_once("[End of the handed-over context. The user's message follows.]").map_or(resumed_prompt, |(_, tail)| tail);
+    assert!(delivered.contains(driver::RESUME_TEXT) && !delivered.contains(driver::RETRY_TEXT), "{delivered}");
+    r.said(T, |l| l == "Provider limit reset; continuing from the last step").await;
 }
 /// thread_update {provider, model, account} from another thread (a lead moving a lane), between turns: the conversation goes with it as a switch by hand does; a choice
 /// made this way stays (the chain does not move it back up by itself), and a thread the chain moved down is brought back by it with the chain's bookkeeping cleared.

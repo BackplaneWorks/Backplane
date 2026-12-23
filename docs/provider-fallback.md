@@ -23,6 +23,13 @@ At a confirmed usage limit:
    the highest provider above it that has an account free again, and to the
    account it left once that account has reset.
 
+A provider that cannot start on this machine (its CLI is not installed, or the
+system refuses its command line as too long) is held for 15 minutes and the
+work moves down the order in the same way. When nothing else can run, the
+thread says why the provider did not start and tries again when the hold ends
+(staying quiet while the CLI is still not installed, until it is installed or
+another provider can run). It never calls this a usage limit.
+
 Each switch writes one timeline line ("Switched to Codex (Spare): Claude
 (Personal) ran out (resets 15:40)", "Back on Claude (Personal): it has reset").
 The conversation is handed over the same way as a person's switch; parallel

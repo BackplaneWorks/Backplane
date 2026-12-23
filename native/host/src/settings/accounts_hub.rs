@@ -543,7 +543,13 @@ pub fn holds_from(settings: &std::collections::BTreeMap<String, String>, profile
     for p in own.iter().chain(profiles.as_array().into_iter().flatten()) { let (id, pv, e) = (p["id"].as_str().unwrap_or(""), p["provider"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0));
         if out.contains_key(id) || !fb::hold_current(&get, pv, id, e, model, now) { continue }
         let until = fb::hold_until(&get, pv, id, e, model);
-        out.insert(id.to_string(), json!({"until":until,"text":limited_text(&zone, until, now)}));
+        let rec: Value = serde_json::from_str(&get(&fb::hold_key(pv, id, e))).unwrap_or(Value::Null);
+        let text = if rec["start"] == true && fb::hold_active(&rec, now) && fb::hold_end(&rec) == until {
+            if fb::too_long_text(rec["reason"].as_str().unwrap_or("")) { "could not start here".to_string() } else { "not installed on this machine".to_string() }
+        } else {
+            limited_text(&zone, until, now)
+        };
+        out.insert(id.to_string(), json!({"until":until,"text":text}));
     }
     Value::Object(out)
 }
@@ -651,5 +657,25 @@ mod tests {
         assert_eq!((a["text"].as_str().unwrap(), a["link"].as_str().unwrap(), a["provider"].as_str().unwrap()), ("Claude sign-in expired: tap to sign in again", "account:w", "claude"));
         let told = a.to_string(); let get2 = |k: &str| if k == held { rec.clone() } else if k == alert_key("claude") { told.clone() } else { String::new() };
         assert!(signin_alert(&ps, &get2, 100, "w").is_none(), "one alert a provider until one of its accounts is back");
+    }
+    #[test] fn holds_from_does_not_call_a_failed_start_limited() {
+        let now = 1_000u64;
+        let profiles = json!([
+            {"id":"w","provider":"claude","epoch":2,"state":"connected"},
+            {"id":"p","provider":"claude","epoch":1,"state":"connected"},
+            {"id":"c","provider":"codex","epoch":1,"state":"connected"}
+        ]);
+        let mut settings = std::collections::BTreeMap::new();
+        settings.insert(fb::hold_key("claude", "w", 2), fb::missing_limit("claude", "could not start claude: claude is not installed", now).json(now));
+        settings.insert(fb::hold_key("claude", "p", 1), fb::missing_limit("claude", "could not start claude: Argument list too long (os error 7)", now).json(now));
+        settings.insert(fb::hold_key("codex", "c", 1), fb::Limit { scope: "codex".into(), reason: "You've hit your usage limit".into(), reset: now + 3600, auth: false, start: false }.json(now));
+        let h = holds_from(&settings, &profiles, "opus", now);
+        assert_eq!(h["w"]["text"], "not installed on this machine");
+        assert_eq!(h["p"]["text"], "could not start here");
+        assert!(h["c"]["text"].as_str().unwrap().starts_with("limited until "), "{h}");
+        // a model usage limit that outlasts the failed start still shows as limited
+        settings.insert(fb::hold_model_key("claude", "w", 2, "opus"), fb::Limit { scope: "claude/opus".into(), reason: "usage limit".into(), reset: now + 5000, auth: false, start: false }.json(now));
+        let h2 = holds_from(&settings, &profiles, "opus", now);
+        assert!(h2["w"]["text"].as_str().unwrap().starts_with("limited until "), "{h2}");
     }
 }

@@ -328,6 +328,7 @@ pub fn observed(get: &dyn Fn(&str) -> String, provider: &str, now: u64) -> Value
     let rec = |k: &str| serde_json::from_str::<Value>(&get(k)).unwrap_or(Value::Null);
     let seen = rec(&seen_key(provider));
     let hold = rec(&super::fallback::Limit::key(provider));
+    let hold = if hold["start"] == true { Value::Null } else { hold };
     let l = if seen["at"].as_u64().unwrap_or(0) >= hold["at"].as_u64().unwrap_or(0) { seen } else { hold };
     if !s(&l, "scope").is_empty() || !s(&l, "reason").is_empty() {
         let end = super::fallback::hold_end(&l);
@@ -460,5 +461,18 @@ mod tests {
         assert_eq!(bad["state"], "unavailable"); assert!(!worth(&ok.to_string(), &bad, 1300), "a failed look does not hide the windows");
         assert_eq!(reading("muse", "muse-usage", Ok((vec![], String::new())), 5)["reason"], "Muse reported no limit windows");
         assert_eq!(unreported("pi", 5)["reason"], "usage not reported by Pi");
+    }
+
+    #[test] fn observed_ignores_failed_start_holds() {
+        let now = 1_000u64;
+        let hold_k = super::super::fallback::Limit::key("grok");
+        let start = super::super::fallback::missing_limit("grok", "could not start grok: grok is not installed", now).json(now);
+        let get = |k: &str| if k == hold_k { start.clone() } else { String::new() };
+        let ob = observed(&get, "grok", now);
+        assert!(ob["limit"].is_null(), "failed-start hold must not appear as a rate limit: {ob}");
+        let entries = people(&json!([{"provider":"grok","allowance":{"state":"unreported","reason":"usage not reported by Grok"},"observed":ob}]), "", now);
+        assert_eq!(entries[0]["logins"][0]["hold"], "");
+        assert_eq!(entries[0]["logins"][0]["out"], false);
+        assert!(!entries[0]["logins"][0]["note"].as_str().unwrap().contains("rate limit"), "{}", entries[0]);
     }
 }
