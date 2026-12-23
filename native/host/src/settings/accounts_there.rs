@@ -197,12 +197,12 @@ async fn run(cmd: &std::path::Path, args: &[&str]) -> Option<(i32, String, Strin
 }
 /// One provider here: where its CLI is, its version, whether it is signed in and as whom (Claude and Codex say; the others cannot be asked).
 async fn check_one(cli: &crate::agents::proc::Cli, p: &Provider) -> Value {
-    use super::onboard::{claude_signed, codex_signed, probe_agy_signed, version_of};
+    use super::onboard::{claude_signed, probe_agy_signed, probe_codex_signed, version_of};
     let Ok(path) = cli.resolve(p.id) else { return json!({"id": p.id, "path": ""}) };
     let version = run(&path, &["--version"]).await.filter(|r| r.0 == 0).map_or(String::new(), |r| version_of(&r.1));
     let (signed, who) = match p.id {
         "claude" => run(&path, &["auth", "status"]).await.map_or(("unknown", String::new()), |r| claude_signed(r.0, &r.1)),
-        "codex" => (run(&path, &["login", "status"]).await.map_or("unknown", |r| codex_signed(r.0, &r.1, &r.2)), String::new()),
+        "codex" => (probe_codex_signed(&path, cli.child_path().as_deref(), TIMEOUT).await, String::new()),
         "agy" => (probe_agy_signed(&path, cli.child_path().as_deref(), TIMEOUT).await, String::new()),
         _ => ("unknown", String::new()),
     };

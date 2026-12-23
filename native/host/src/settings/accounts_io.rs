@@ -431,13 +431,30 @@ fn stranded_store(root: &Path, p: &Profile) -> Option<String> {
 
 // ---- child processes ----
 
+/// On Windows, unwrap npm `.cmd` / `#!/bin/sh` shims directly to their target `.exe` or `node.exe <script>` so probes never go through `cmd.exe` or `sh.exe`.
+fn unshim_cmd(cmd: &Path) -> (PathBuf, Vec<String>) {
+    if cfg!(windows) {
+        if let Some((prog, pre)) = crate::agents::proc::unshim(cmd, &|| crate::agents::proc::find_in(crate::agents::proc::search_dirs(), "node", true)) {
+            return (prog, pre);
+        }
+    }
+    (cmd.to_path_buf(), vec![])
+}
+
 /// Codex's app-server over JSON lines on stdio: requests with ids, notifications to a channel. Closed after its timeout.
 struct Rpc { stdin: ChildStdin, next: u64, pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, ()>>>>>, notes: mpsc::UnboundedReceiver<Value>, child: Child }
 impl Rpc {
     async fn open(prog: &Path, env: &[(String, String)], named: bool) -> Result<Rpc, ()> {
-        let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, prog);
-        c.args(["-c", "cli_auth_credentials_store=\"file\"", "-c", "features.daemon_auto_start=false", "-c", "analytics.enabled=false", "app-server", "--listen", "stdio://"]);
+        let (prog, pre) = unshim_cmd(prog);
+        let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, &prog);
+        c.args(&pre);
+        if named { c.args(["-c", "cli_auth_credentials_store=\"file\""]); }
         apply_env(&mut c, env, named);
+        Self::start(c).await
+    }
+    /// The app-server of the Codex command `c`, which has its environment and any settings of its own.
+    async fn start(mut c: tokio::process::Command) -> Result<Rpc, ()> {
+        c.args(["-c", "features.daemon_auto_start=false", "-c", "analytics.enabled=false", "app-server", "--listen", "stdio://"]);
         c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
         let mut child = spawn(c).await.map_err(|_| ())?;
         let (stdin, stdout) = (child.stdin.take().ok_or(())?, child.stdout.take().ok_or(())?);
@@ -469,6 +486,23 @@ impl Rpc {
     }
     /// Killed, and its exit waited for a moment only: a missed exit (#1108) must not hold the op that closes it.
     async fn close(self) { crate::proc::kill_wait(self.child, Duration::from_secs(3)).await }
+}
+/// Codex's `account/read` for the person's own login, their settings as they are (credential store, provider, minus inherited `STORE_ENV`):
+/// `account`, null when there is none, and `requiresOpenaiAuth`, whether their provider needs one. None when it does not answer within `limit`.
+pub async fn codex_account(prog: &Path, path: Option<&std::ffi::OsStr>, limit: Duration) -> Option<Value> {
+    let deadline = tokio::time::Instant::now() + limit;
+    let (prog, pre) = unshim_cmd(prog);
+    let mut c = crate::proc::tokio_cmd_probe(crate::proc::Kind::Agent, &prog);
+    if let Some(p) = path { c.env("PATH", p); }
+    apply_env(&mut c, &[], false);
+    c.args(&pre);
+    let mut rpc = tokio::time::timeout_at(deadline, Rpc::start(c)).await.ok()?.ok()?;
+    let r = tokio::time::timeout_at(deadline, async {
+        rpc.initialize().await?;
+        rpc.request("account/read", json!({"refreshToken":false}), 12).await
+    }).await;
+    rpc.close().await;
+    r.ok()?.ok()
 }
 /// What a gateway account's child gets on top of its store, by provider:
 /// - Claude: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, empty `ANTHROPIC_API_KEY`, and `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`.
@@ -1704,7 +1738,7 @@ impl Accounts {
         if claim("default-codex") {
             let Ok(prog) = (self.resolve)("codex") else { return };
             let read = async {
-                let mut rpc = Rpc::open(&prog, &self.environment(None).unwrap_or_default(), true).await.map_err(|_| ())?;
+                let mut rpc = Rpc::open(&prog, &self.environment(None).unwrap_or_default(), false).await.map_err(|_| ())?;
                 let r = async {
                     rpc.initialize().await?;
                     let a = rpc.request("account/read", json!({"refreshToken":false}), 12).await?;
@@ -1729,13 +1763,18 @@ impl Accounts {
                 }
                 else if let Some(a) = g.default_codex_allowance.as_mut() { if a["state"] == "ok" { a["state"] = json!("stale"); g.revision += 1 } }
             }
-            say("codex", match read {
-                Ok(a) if a["account"]["type"] == "chatgpt" => login_of(&a["account"]["email"], &a["account"]["planType"], a["workspaceRouting"]["chatgptAccountId"].as_str(), None),
-                Ok(a) if a["account"].is_null() => json!({"state":"signed-out"}),
-                Ok(_) => json!({"state":"unknown","reason":"Codex is signed in with an API key: it does not say whose"}),
-                Err(_) => json!({"state":"unknown","reason":"Codex did not say who is signed in"}),
-            });
+            say("codex", codex_default_login(read));
         }
+    }
+}
+/// Classify Codex's default-login `account/read` response for `defaultLogin.codex`.
+fn codex_default_login(read: Result<Value, ()>) -> Value {
+    match read {
+        Ok(a) if a["account"]["type"] == "chatgpt" => login_of(&a["account"]["email"], &a["account"]["planType"], a["workspaceRouting"]["chatgptAccountId"].as_str(), None),
+        Ok(a) if a["account"].is_null() && a["requiresOpenaiAuth"] == false => json!({"state":"unknown","reason":"Codex uses a custom provider that does not require OpenAI sign-in"}),
+        Ok(a) if a["account"].is_null() => json!({"state":"signed-out"}),
+        Ok(_) => json!({"state":"unknown","reason":"Codex is signed in with an API key: it does not say whose"}),
+        Err(_) => json!({"state":"unknown","reason":"Codex did not say who is signed in"}),
     }
 }
 /// Organization id from `claude auth status`: `orgUuid` / `organizationId`, or `orgId` (Claude Code 2.1.330+, #1657).
@@ -2533,6 +2572,19 @@ for l in sys.stdin:
 
         std::env::remove_var("STANDIN_MODE");
         let _ = std::fs::remove_dir_all(&h);
+    }
+    #[test] fn codex_default_login_classifies_chatgpt_api_key_custom_provider_and_signed_out() {
+        let gpt = codex_default_login(Ok(json!({"account":{"type":"chatgpt","email":"person@example.com","planType":"plus"},"workspaceRouting":{"chatgptAccountId":"acc1"},"requiresOpenaiAuth":true})));
+        assert_eq!((gpt["state"].as_str(), gpt["email"].as_str()), (Some("known"), Some("person@example.com")));
+        let key = codex_default_login(Ok(json!({"account":{"type":"apiKey"},"requiresOpenaiAuth":true})));
+        assert_eq!(key["state"], "unknown");
+        let custom = codex_default_login(Ok(json!({"account":null,"requiresOpenaiAuth":false})));
+        assert_eq!(custom["state"], "unknown", "custom provider needing no OpenAI auth is not signed-out: {custom}");
+        let out = codex_default_login(Ok(json!({"account":null,"requiresOpenaiAuth":true})));
+        assert_eq!(out["state"], "signed-out");
+        let out_legacy = codex_default_login(Ok(json!({"account":null})));
+        assert_eq!(out_legacy["state"], "signed-out");
+        assert_eq!(codex_default_login(Err(()))["state"], "unknown");
     }
 
 }

@@ -1530,7 +1530,7 @@ fn disk_mb(dir: &Path) -> Option<u64> {
 }
 fn mem_mb() -> Option<u64> { std::fs::read_to_string("/proc/meminfo").ok()?.lines().find(|l| l.starts_with("MemAvailable:"))?.split_whitespace().nth(1)?.parse::<u64>().ok().map(|kb| kb / 1024) }
 /// One provider's sign-in here: `yes`, `no` or `unknown` (installed, but its CLI has no status to read), and who. Claude and Codex are asked their own
-/// status (`auth status`, `login status`: no turn, no usage); a connected named account (a sync account included) counts as signed in.
+/// status (`auth status`, `login status`, `account/read`: no turn, no usage); a connected named account (a sync account included) counts as signed in.
 async fn signed_here(hub: &Arc<Hub>, cli: &crate::agents::proc::Cli, provider: &str) -> Value {
     // the manager's own snapshot (a sync account counts), the info only where there is no manager
     let live: Value = match hub.accounts.get() { Some(m) => m.snapshot(), None => hub.info_now()["accounts.live"].as_str().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null) };
@@ -1544,7 +1544,7 @@ async fn signed_here(hub: &Arc<Hub>, cli: &crate::agents::proc::Cli, provider: &
     }
     let (mut signed, who) = match provider {
         "claude" => run(&prog, &["auth", "status"]).await.map_or(("unknown", String::new()), |r| crate::settings::onboard::claude_signed(r.0, &r.1)),
-        "codex" => (run(&prog, &["login", "status"]).await.map_or("unknown", |r| crate::settings::onboard::codex_signed(r.0, &r.1, &r.2)), String::new()),
+        "codex" => (crate::settings::onboard::probe_codex_signed(&prog, cli.child_path().as_deref(), std::time::Duration::from_secs(15)).await, String::new()),
         "antigravity" => (crate::settings::onboard::probe_agy_signed(&prog, cli.child_path().as_deref(), std::time::Duration::from_secs(15)).await, String::new()),
         _ => ("unknown", String::new()),
     };
