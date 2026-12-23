@@ -100,9 +100,9 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate, @prec
         if let asking, !o.asks.contains(where: { $0.id == asking }), center.sending.isEmpty { self.asking = nil; car?.popToRootTemplate(animated: true) { _, _ in } }
     }
     /// "4 min · Running tests": minutes, not a clock that ticks beside the road.
-    static func line(_ r: Glance.Row) -> String {
+    static func line(_ r: Glance.Row, owner: Bool = true) -> String {
         let m = r.startedAt > 0 ? max(0, Int(Date.now.timeIntervalSince1970) - r.startedAt) / 60 : 0
-        return [m > 0 ? Duration.seconds(m * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)) : "", Tr.t(r.doing.isEmpty ? "Working" : r.doing), r.owner].filter { !$0.isEmpty }.joined(separator: " · ")
+        return [m > 0 ? Duration.seconds(m * 60).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)) : "", Tr.t(r.doing.isEmpty ? "Working" : r.doing), owner ? r.owner : ""].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     // MARK: a request
@@ -141,7 +141,7 @@ final class CarPlayScene: UIResponder, CPTemplateApplicationSceneDelegate, @prec
 
     // MARK: a running thread
     private func thread(_ r: Overview.RowAt) {
-        let t = CPInformationTemplate(title: streamer ? Tr.k("surface.hidden.thread") : r.row.title, layout: .leading, items: [CPInformationItem(title: streamer ? nil : r.row.owner, detail: streamer ? Tr.k("surface.hidden") : Self.line(r.row))], actions: [
+        let t = CPInformationTemplate(title: streamer ? Tr.k("surface.hidden.thread") : r.row.title, layout: .leading, items: [CPInformationItem(title: streamer ? nil : r.row.owner, detail: streamer ? Tr.k("surface.hidden") : Self.line(r.row, owner: false))], actions: [
             CPTextButton(title: Tr.k("surface.car.read"), textStyle: .normal) { [weak self] _ in self?.aloud(Tr.surface_brief_thread(title: Briefing.spoken(r.row.title), doing: Self.line(r.row))) },
             CPTextButton(title: Tr.k("surface.car.steer"), textStyle: .confirm) { [weak self] _ in self?.speak(HandsFree.Target(hub: r.hub, thread: r.row.thread, name: r.row.title), once: true) },
             CPTextButton(title: Tr.t("Stop"), textStyle: .cancel) { [weak self] _ in self?.stop(r) }])

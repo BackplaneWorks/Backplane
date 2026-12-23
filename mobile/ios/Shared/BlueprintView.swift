@@ -242,12 +242,14 @@ struct LiveAsks: View {
     let hub: String
     let widget: String
     var hubOf: ((Glance.Ask) -> String)?
+    /// No computer answers now: the request may be gone, so it is opened, not answered.
+    var old = false
     var body: some View {
         if asks.isEmpty {
             Label(Tr.k("surface.needs.none"), systemImage: "checkmark.circle.fill").font(.subheadline).foregroundStyle(.secondary)
         } else {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(asks.prefix(Swift.max(1, max))) { a in AskRow(ask: a, hub: hubOf?(a) ?? hub, widget: widget) }
+                ForEach(asks.prefix(Swift.max(1, max))) { a in AskRow(ask: a, hub: hubOf?(a) ?? hub, widget: widget, old: old) }
                 if asks.count > max { Text(Tr.surface_more(n: asks.count - max)).font(.caption).foregroundStyle(.secondary) }
             }
         }
@@ -257,6 +259,7 @@ struct AskRow: View {
     let ask: Glance.Ask
     let hub: String
     let widget: String
+    var old = false
     private var review: String { SurfaceRoute.thread(hub, ask.thread, ask: ask.id).absoluteString }
     private func label(_ t: String, _ c: Color, strong: Bool = false) -> some View {
         Text(t).font(.footnote.bold()).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(strong ? .black : c).frame(maxWidth: .infinity, minHeight: 32).background(strong ? c : c.opacity(0.16), in: Capsule()).contentShape(Capsule())
@@ -266,9 +269,9 @@ struct AskRow: View {
             Text(verbatim: ask.title).font(.subheadline.bold()).lineLimit(1)
             Text(verbatim: ask.quick ?? ask.text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2)
             HStack(spacing: 6) {
-                if ask.oneTap { Button(intent: WidgetAnswer(hub, ask, allow: true, widget: widget)) { label(Tr.t("Allow"), .orange, strong: true) }.buttonStyle(.plain) }
-                if ask.approval { Button(intent: WidgetAnswer(hub, ask, allow: false, widget: widget)) { label(Tr.t("Deny"), .primary) }.buttonStyle(.plain) }
-                if !ask.oneTap { Button(intent: OpenLinkIntent(review)) { label(Tr.t(ask.wantsReply ? "Reply" : "Review"), .orange) }.buttonStyle(.plain) }
+                if ask.oneTap, !old { Button(intent: WidgetAnswer(hub, ask, allow: true, widget: widget)) { label(Tr.t("Allow"), .orange, strong: true) }.buttonStyle(.plain) }
+                if ask.approval, !old { Button(intent: WidgetAnswer(hub, ask, allow: false, widget: widget)) { label(Tr.t("Deny"), .primary) }.buttonStyle(.plain) }
+                if !ask.oneTap || old { Button(intent: OpenLinkIntent(review)) { label(Tr.t(ask.wantsReply ? "Reply" : "Review"), .orange) }.buttonStyle(.plain) }
             }
         }
     }

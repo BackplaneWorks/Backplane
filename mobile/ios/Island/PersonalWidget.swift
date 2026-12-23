@@ -244,7 +244,7 @@ private struct NeedsView: View {
                 if family == .systemSmall, let a = asks.first { // no room for the whole request and three buttons: read it, then answer in the app
                     Text(verbatim: a.ask.title).font(.footnote.bold()).lineLimit(2); Text(verbatim: a.ask.quick ?? a.ask.text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3)
                 } else {
-                    LiveAsks(asks: asks.map(\.ask), max: family == .systemLarge ? 3 : 1, hub: "", widget: "needs", hubOf: { hubs[$0.id] ?? "" })
+                    LiveAsks(asks: asks.map(\.ask), max: family == .systemLarge ? 3 : 1, hub: "", widget: "needs", hubOf: { hubs[$0.id] ?? "" }, old: entry.old != nil)
                     if family == .systemLarge, asks.count < 3, !o.working.isEmpty {
                         let of = Dictionary(o.working.map { ($0.row.thread, $0.hub) }) { a, _ in a }
                         Part(text: Tr.k("surface.agents"))
@@ -272,8 +272,11 @@ private struct PulseView: View {
                     HStack(spacing: 6) {
                         Text(verbatim: p.project.title).lineLimit(1); Spacer(minLength: 4)
                         if p.project.asks > 0 { Label("\(p.project.asks)", systemImage: "hand.raised.fill").foregroundStyle(.orange) }
-                        if p.project.running > 0 { Label("\(p.project.running)", systemImage: "gearshape.2.fill").foregroundStyle(.teal) }
-                        if p.project.asks + p.project.running == 0 { Text(Tr.k("surface.quiet")).foregroundStyle(.secondary) }
+                        if p.project.running > 0, family != .systemSmall || p.project.asks == 0 { Label("\(p.project.running)", systemImage: "gearshape.2.fill").foregroundStyle(.teal) }
+                        if p.project.asks + p.project.running == 0 {
+                            // no room for the words beside a name on the small one
+                            if family == .systemSmall { Image(systemName: "minus").foregroundStyle(.secondary).accessibilityLabel(Tr.k("surface.quiet")) } else { Text(Tr.k("surface.quiet")).foregroundStyle(.secondary).lineLimit(1) }
+                        }
                     }.font(family == .systemSmall ? .caption : .subheadline).labelStyle(.titleAndIcon).monospacedDigit().accessibilityElement(children: .combine)
                 }
             }

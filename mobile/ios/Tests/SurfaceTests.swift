@@ -70,6 +70,8 @@ check(root.children[3].text("text") == "2 running", "the live picture is bound t
 check(root.children[4].props["action"]?["text"].text == "fix hub", "an action's words fill")
 check(w.root(.small, glance: nil)?.type == "metric" && w.root(.large, glance: nil)?.type == "vstack" && w.root(.circular, glance: nil) == nil, "each size takes its own tree, else the body")
 check(w.inline(glance: nil) == "98% pass" && w.headline! == ("98", "Pass"), "the Lock Screen line and circle")
+let plain = WidgetNode.resolve(json(#"{"type":"list","items":"{{next}}"}"#), WidgetScope(data: json(#"{"next":["Calibrate",{"text":"Burn in"}]}"#)))
+check(plain?.props["items"]?.list.map { $0["text"].text } == ["Calibrate", "Burn in"], "a list takes plain words as rows", plain?.props as Any)
 var deep = "{\"type\":\"text\",\"text\":\"x\"}"; for _ in 0..<40 { deep = "{\"type\":\"vstack\",\"children\":[\(deep)]}" }
 func depth(_ n: WidgetNode) -> Int { 1 + (n.children.map(depth).max() ?? 0) }
 check(depth(WidgetNode.resolve(json(deep), WidgetScope(data: .null))!) <= WidgetNode.maxDepth + 1, "a tree too deep is cut, not followed")

@@ -103,6 +103,8 @@ struct WidgetNode: Hashable, Identifiable {
             else { props[k] = scope.fill(x) }
         }
         if type == "checklist", let k = o["key"]?.text, !k.isEmpty { props["items"] = scope.data[k] }
+        // a row given as plain words is a row with that text
+        if case .array(let a)? = props["items"] { props["items"] = .array(a.map { if case .string(let s) = $0 { .object(["text": .string(s)]) } else { $0 } }) }
         let kids = (o["children"]?.list ?? []).enumerated().compactMap { resolve($1, scope, at: "\(id).\($0)", depth: depth + 1) }
         return WidgetNode(id: id, type: type, props: props, children: kids)
     }

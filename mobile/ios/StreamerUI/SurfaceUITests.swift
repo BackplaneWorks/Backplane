@@ -32,6 +32,7 @@ final class SurfaceUITests: XCTestCase {
         app.terminate()
         app.launchEnvironment = e
         if !link.isEmpty { app.launchEnvironment["BACKPLANE_LINK"] = link; app.launchEnvironment["BACKPLANE_LINK_KEEP"] = "1" }
+        if let a = env["SURFACE_AGE"] { app.launchEnvironment["BACKPLANE_GLANCE_AGE"] = a }
         if let f = env["SURFACE_FOCUS"] { app.launchEnvironment["BACKPLANE_FOCUS"] = f }
         app.launchArguments = ["-BackplaneLang", lang, "-AppleLanguages", "(\(lang))"] + (name.contains("testAlerts") ? [] : ["-alerts.later.at", "9999999999"]) + args
         app.launch()
@@ -97,12 +98,16 @@ final class SurfaceUITests: XCTestCase {
         try "go".write(toFile: env["SURFACE_SHOTS"]! + "/alerts.go", atomically: true, encoding: .utf8)
         sleep(14); lockButton(); sleep(2); shot("alerts-lock")
         board.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).press(forDuration: 0.05, thenDragTo: board.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))); sleep(2); shot("alerts-center")
-        // by place: a one-tap request is on top, then a risky one
-        for (name, y) in [("ask", 0.305), ("review", 0.41)] {
-            board.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: y)).press(forDuration: 1.6); sleep(2); shot("alerts-actions-" + name)
-            board.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap(); sleep(2)
-        }
         XCUIDevice.shared.press(.home); sleep(1); XCUIDevice.shared.press(.home); sleep(1) // a phone left locked opens no app
+    }
+    /// A banner pulled down on the Home Screen: the request and its buttons. The runner sends SURFACE_TAG's notification when alerts.go appears.
+    @MainActor func testBanner() async throws {
+        start(); sleep(5); XCUIDevice.shared.press(.home); sleep(2)
+        try "go".write(toFile: env["SURFACE_SHOTS"]! + "/alerts.go", atomically: true, encoding: .utf8)
+        sleep(4); shot("banner-\(env["SURFACE_TAG"] ?? "ask")")
+        board.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.09)).press(forDuration: 0.1, thenDragTo: board.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))); sleep(2)
+        shot("alerts-actions-\(env["SURFACE_TAG"] ?? "ask")")
+        board.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap(); sleep(1); XCUIDevice.shared.press(.home); sleep(1)
     }
     /// The widgets, put on the Home Screen by hand as a person does, one kind after another.
     @MainActor func testGallery() async throws {
@@ -143,6 +148,8 @@ final class SurfaceUITests: XCTestCase {
     /// Widgets that stay on the Home Screen, drawn by iOS from the hub's own answer: SURFACE_ADD names gallery pages by position.
     @MainActor func testHome() async throws {
         start(); sleep(6)
+        XCUIDevice.shared.appearance = env["SURFACE_THEME"] == "dark" ? .dark : .light
+        if env["SURFACE_ADD"] == "" { XCUIDevice.shared.press(.home); sleep(1); XCUIDevice.shared.press(.home); sleep(1); board.swipeLeft(); sleep(1) }
         for page in (env["SURFACE_ADD"] ?? "1,6").split(separator: ",").compactMap({ Int($0) }) {
             XCUIDevice.shared.press(.home); sleep(1); XCUIDevice.shared.press(.home); sleep(1)
             board.swipeLeft(); sleep(1)
@@ -154,7 +161,7 @@ final class SurfaceUITests: XCTestCase {
             board.buttons.matching(NSPredicate(format: "label CONTAINS 'Add Widget'")).firstMatch.tap(); sleep(2)
             XCUIDevice.shared.press(.home); sleep(2)
         }
-        sleep(4); shot("home-widgets-\(env["SURFACE_TAG"] ?? "light")")
+        sleep(env["SURFACE_AGE"] == nil ? 4 : 28); shot("home-widgets-\(env["SURFACE_TAG"] ?? "light")")
     }
     /// The menu on the app's icon, and each of its four entries with the app closed (cold) and running (warm).
     @MainActor func testMenu() async throws {
@@ -238,6 +245,22 @@ final class SurfaceUITests: XCTestCase {
             b.tap(); sleep(3); shot("focus-" + name.split(separator: " ")[0].lowercased())
         }
         print(s.debugDescription)
+    }
+    /// The same intent as an action in a shortcut made by hand: what it answers with, words and picture.
+    @MainActor func testAction() async throws {
+        start(); sleep(5)
+        let s = XCUIApplication(bundleIdentifier: "com.apple.shortcuts"); s.terminate(); s.launch(); sleep(3)
+        for t in ["Continue", "Get Started", "OK"] where s.buttons[t].exists { s.buttons[t].tap(); sleep(1) }
+        s.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.097)).tap(); sleep(3); shot("action-0")
+        let f = s.searchFields.firstMatch
+        guard f.waitForExistence(timeout: 5) else { XCTFail(s.debugDescription); return }
+        f.tap(); sleep(1); s.typeText(env["SURFACE_ACTION"] ?? "Check agent status"); sleep(3); shot("action-1")
+        let hit = s.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (elementType == 49 OR elementType == 45)", env["SURFACE_ACTION"] ?? "Check agent status")).firstMatch
+        guard hit.waitForExistence(timeout: 5) else { XCTFail(s.debugDescription); return }
+        hit.tap(); sleep(3); shot("action-2")
+        s.coordinate(withNormalizedOffset: CGVector(dx: 0.845, dy: 0.937)).tap() // the play button
+        for t in ["Allow", "Always Allow"] { let b = board.buttons[t].firstMatch; if b.waitForExistence(timeout: 2) { b.tap() } }
+        sleep(5); shot("siri-\(env["SURFACE_TAG"] ?? "status")")
     }
     /// An App Shortcut run from the Shortcuts app: the snippet Siri shows too.
     @MainActor func testShortcut() async throws {
