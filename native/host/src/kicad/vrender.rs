@@ -1110,17 +1110,7 @@ async fn rasterize_svg_to_png(
             }
             Ok(o) => {
                 let _ = std::fs::remove_file(&part_path);
-                let msg = String::from_utf8_lossy(&o.stderr).trim().to_string();
-                let msg = if msg.is_empty() {
-                    String::from_utf8_lossy(&o.stdout).trim().to_string()
-                } else {
-                    msg
-                };
-                last_err = format!(
-                    "{label} exited with {}: {}",
-                    o.status.code().unwrap_or(-1),
-                    msg.chars().take(300).collect::<String>()
-                );
+                last_err = format_raster_exit_error(label, o.status.code(), &o.stderr, &o.stdout);
                 None
             }
             Err(e) => {
@@ -1184,11 +1174,61 @@ async fn rasterize_svg_to_png(
         }
     }
 
-    if tried.is_empty() {
-        Err("no SVG-to-PNG rasterizer found on PATH (tried rsvg-convert, resvg, python3 cairosvg, inkscape, magick)".into())
-    } else {
-        Err(format!("SVG-to-PNG rasterization failed (tried {}): {last_err}", tried.join(", ")))
+    Err(raster_error(&tried, &last_err))
+}
+
+const RASTER_ERR_MAX_CHARS: usize = 300;
+
+/// Keep at most `max_chars` Unicode scalar values from a converter's output:
+/// from the end when `keep_tail` is true (e.g. a Python traceback, which puts
+/// the exception line last), or from the start otherwise.
+fn clip_raster_output(msg: &str, max_chars: usize, keep_tail: bool) -> &str {
+    if !keep_tail {
+        return match msg.char_indices().nth(max_chars) {
+            Some((end, _)) => &msg[..end],
+            None => msg,
+        };
     }
+    if max_chars == 0 {
+        return "";
+    }
+    match msg.char_indices().rev().nth(max_chars - 1) {
+        Some((start, _)) => &msg[start..],
+        None => msg,
+    }
+}
+
+fn format_raster_exit_error(label: &str, code: Option<i32>, stderr: &[u8], stdout: &[u8]) -> String {
+    let raw = String::from_utf8_lossy(stderr);
+    let trimmed = raw.trim();
+    let fallback;
+    let msg = if trimmed.is_empty() {
+        fallback = String::from_utf8_lossy(stdout);
+        fallback.trim()
+    } else {
+        trimmed
+    };
+    // Python tracebacks put the exception (e.g. `ModuleNotFoundError: No module named 'cairosvg'`)
+    // at the end, so keep the tail rather than the leading stack frames.
+    let keep_tail = label.ends_with("(cairosvg)");
+    let snippet = clip_raster_output(msg, RASTER_ERR_MAX_CHARS, keep_tail);
+    format!("{label} exited with {}: {snippet}", code.unwrap_or(-1))
+}
+
+/// Why no PNG came out, and what to install. Python is on most Linux systems without CairoSVG,
+/// so a failed attempt can also mean that no converter is there.
+fn raster_error(tried: &[String], last_err: &str) -> String {
+    let what = if tried.is_empty() {
+        "no SVG-to-PNG converter found".to_string()
+    } else {
+        format!(
+            "SVG-to-PNG rasterization failed (tried {}): {last_err}",
+            tried.join(", ")
+        )
+    };
+    format!(
+        "{what}\nSchematic and 2D board renders need one working converter on the hub's PATH: rsvg-convert (librsvg), resvg, CairoSVG for Python 3, Inkscape or ImageMagick."
+    )
 }
 
 pub(super) struct StageDir(pub(super) PathBuf);
@@ -1922,6 +1962,101 @@ mod tests {
         let hier = include_bytes!("../../../../test/files/fixtures/plot/complex_hierarchy.kicad_sch");
         let subs = sch_subsheets(hier);
         assert!(subs.iter().any(|(n, f)| n == "ampli_ht_vertical" && f == "ampli_ht.kicad_sch"), "{subs:?}");
+    }
+
+    #[test]
+    fn raster_error_lists_converters_whether_or_not_any_was_tried() {
+        let none = raster_error(&[], "");
+        assert!(none.starts_with("no SVG-to-PNG converter found\n"), "{none}");
+        for expected in [
+            "rsvg-convert (librsvg)",
+            "resvg",
+            "CairoSVG for Python 3",
+            "Inkscape",
+            "ImageMagick",
+            "PATH",
+        ] {
+            assert!(none.contains(expected), "missing {expected:?} in: {none}");
+        }
+
+        let tried = vec!["python3(cairosvg)".to_string()];
+        let last = "python3(cairosvg) exited with 1: ModuleNotFoundError: No module named 'cairosvg'";
+        let failed = raster_error(&tried, last);
+        assert!(
+            failed.starts_with("SVG-to-PNG rasterization failed (tried python3(cairosvg)): "),
+            "{failed}"
+        );
+        assert!(failed.contains(last), "{failed}");
+        for expected in [
+            "rsvg-convert (librsvg)",
+            "resvg",
+            "CairoSVG for Python 3",
+            "Inkscape",
+            "ImageMagick",
+        ] {
+            assert!(failed.contains(expected), "missing {expected:?} in: {failed}");
+        }
+
+        let multi = raster_error(&["python3(cairosvg)".into(), "convert".into()], "convert exited with 1: err");
+        assert!(multi.contains("(tried python3(cairosvg), convert)"), "{multi}");
+    }
+
+    #[test]
+    fn clip_raster_output_handles_head_tail_and_multibyte_utf8() {
+        assert_eq!(clip_raster_output("", 10, false), "");
+        assert_eq!(clip_raster_output("", 10, true), "");
+        assert_eq!(clip_raster_output("abcdef", 0, false), "");
+        assert_eq!(clip_raster_output("abcdef", 0, true), "");
+        assert_eq!(clip_raster_output("abc", 3, false), "abc");
+        assert_eq!(clip_raster_output("abc", 3, true), "abc");
+        assert_eq!(clip_raster_output("abc", 10, false), "abc");
+        assert_eq!(clip_raster_output("abc", 10, true), "abc");
+        assert_eq!(clip_raster_output("abcdef", 3, false), "abc");
+        assert_eq!(clip_raster_output("abcdef", 3, true), "def");
+
+        // Multi-byte UTF-8: 2-byte ('é'), 3-byte ('日'/'本'/'語'), 4-byte ('🚀').
+        let utf8 = "aé🚀b日本語";
+        assert_eq!(clip_raster_output(utf8, 3, false), "aé🚀");
+        assert_eq!(clip_raster_output(utf8, 3, true), "日本語");
+        assert_eq!(clip_raster_output(utf8, 5, true), "🚀b日本語");
+        assert_eq!(clip_raster_output(utf8, 7, true), utf8);
+        assert_eq!(clip_raster_output(utf8, 8, true), utf8);
+    }
+
+    #[test]
+    fn format_raster_exit_error_keeps_tail_for_cairosvg_and_head_for_others() {
+        // Long Python traceback with multi-byte UTF-8 path characters before the exception line.
+        let padding = "café/日本語/".repeat(40);
+        let tb = format!(
+            "Traceback (most recent call last):\n  File \"/{padding}script.py\", line 1, in <module>\n    import cairosvg\nModuleNotFoundError: No module named 'cairosvg'\n"
+        );
+        assert!(tb.chars().count() > RASTER_ERR_MAX_CHARS);
+
+        for label in ["python3(cairosvg)", "python(cairosvg)"] {
+            let err = format_raster_exit_error(label, Some(1), tb.as_bytes(), b"");
+            assert!(err.starts_with(&format!("{label} exited with 1: ")), "{err}");
+            assert!(
+                err.contains("ModuleNotFoundError: No module named 'cairosvg'"),
+                "python tail should keep exception: {err}"
+            );
+            assert!(
+                !err.contains("Traceback (most recent call last):"),
+                "python tail should drop leading traceback header: {err}"
+            );
+            let snippet = err.split_once(": ").unwrap().1;
+            assert_eq!(snippet.chars().count(), RASTER_ERR_MAX_CHARS);
+        }
+
+        // Non-Python converters keep the leading characters.
+        let rsvg_msg = format!("HEAD_CAUSE: {}", "é".repeat(400));
+        let err = format_raster_exit_error("rsvg-convert", Some(2), rsvg_msg.as_bytes(), b"");
+        assert!(err.starts_with("rsvg-convert exited with 2: HEAD_CAUSE: "), "{err}");
+        let snippet = err.split_once(": ").unwrap().1;
+        assert_eq!(snippet.chars().count(), RASTER_ERR_MAX_CHARS);
+
+        // Falls back to stdout when stderr is empty/whitespace, and uses -1 when code is None.
+        let fallback = format_raster_exit_error("resvg", None, b"  \n ", b"  bad svg input \n");
+        assert_eq!(fallback, "resvg exited with -1: bad svg input");
     }
 
 }
