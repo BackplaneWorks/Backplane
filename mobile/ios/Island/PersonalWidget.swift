@@ -19,6 +19,11 @@ private func entry(_ o: Overview, now: Date = .now) -> SurfaceEntry {
     let at = o.hubs.map(\.glance.at).filter { $0 > 0 }.min()
     return SurfaceEntry(date: now, overview: o, old: o.offline ? at.map { Date(timeIntervalSince1970: Double($0)) } : nil)
 }
+/// An unreachable hub's picture says its age in words, so it is drawn again as it ages, also when iOS lets nothing be fetched.
+private func aging(_ e: SurfaceEntry) -> [SurfaceEntry] {
+    guard e.old != nil else { return [e] }
+    return [0, 5, 10, 20, 30, 45, 60, 120, 180, 240, 360, 480, 720, 1440].map { var x = e; x.date = e.date.addingTimeInterval($0 * 60); return x }
+}
 /// Sooner while something waits or runs, and never so often that iOS's daily allowance runs out before the evening.
 private func next(_ e: SurfaceEntry) -> Date { e.date.addingTimeInterval(e.note != nil ? 60 : e.overview.offline ? 600 : e.overview.pendingCount + e.overview.runningCount > 0 ? 900 : 2700) }
 
@@ -30,7 +35,7 @@ private struct GlanceProvider: TimelineProvider {
         Task { completion(entry(await SurfaceHubs.focused())) }
     }
     func getTimeline(in: Context, completion: @escaping (Timeline<SurfaceEntry>) -> Void) {
-        Task { var e = entry(await SurfaceHubs.focused()); e.note = SurfaceNote.of(kind); completion(Timeline(entries: [e], policy: .after(next(e)))) }
+        Task { var e = entry(await SurfaceHubs.focused()); e.note = SurfaceNote.of(kind); completion(Timeline(entries: aging(e), policy: .after(next(e)))) }
     }
 }
 
@@ -44,14 +49,14 @@ struct ChooseWidget: WidgetConfigurationIntent {
 private struct PersonalProvider: AppIntentTimelineProvider {
     func placeholder(in: Context) -> SurfaceEntry { SurfaceEntry(date: .now, overview: .sample, widget: .sample) }
     func snapshot(for c: ChooseWidget, in x: Context) async -> SurfaceEntry { x.isPreview && c.widget == nil ? placeholder(in: x) : await load(c) }
-    func timeline(for c: ChooseWidget, in: Context) async -> Timeline<SurfaceEntry> { let e = await load(c); return Timeline(entries: [e], policy: .after(next(e))) }
+    func timeline(for c: ChooseWidget, in: Context) async -> Timeline<SurfaceEntry> { let e = await load(c); return Timeline(entries: aging(e), policy: .after(next(e))) }
     private func load(_ c: ChooseWidget) async -> SurfaceEntry {
         let s = SurfaceVault.share
         guard let chosen = c.widget else { return SurfaceEntry(date: .now, overview: Overview(hubs: [])) }
         let p = WidgetEntity.parts(chosen.id)
         guard let h = s.hubs.first(where: { $0.key == p.hub }) else { return SurfaceEntry(date: .now, overview: Overview(hubs: []), missing: true) }
         func made(_ w: HubWidget, _ g: Glance?, live: Bool) -> SurfaceEntry {
-            SurfaceEntry(date: .now, overview: Overview(hubs: [HubGlance(key: h.key, name: h.name, glance: g ?? Glance(), live: live)]), widget: w, hub: h.key, note: SurfaceNote.of(w.id), old: live ? nil : Date(timeIntervalSince1970: Double(w.updated)))
+            SurfaceEntry(date: .now, overview: Overview(hubs: [HubGlance(key: h.key, name: h.name, glance: g ?? Glance(), live: live)]), widget: w, hub: h.key, note: SurfaceNote.of(w.id), old: live ? nil : Date(timeIntervalSince1970: Double(max(g?.at ?? 0, w.updated))))
         }
         switch await WidgetStore.one(h, p.widget, hidden: s.hidden.contains(h.key)) {
         case .live(let w, let g): return made(w, g, live: true)
@@ -86,14 +91,14 @@ private struct PersonalView: View {
         case .accessoryInline: Label(w.inline(glance: g), systemImage: w.blueprint["icon"].text.isEmpty ? "square.grid.2x2" : w.blueprint["icon"].text).containerBackground(.clear, for: .widget)
         case .accessoryCircular:
             Group {
-                if w.root(.circular, glance: g) != nil { BlueprintView(hub: entry.hub, widget: w, glance: g, size: .circular) }
+                if w.root(.circular, glance: g) != nil { BlueprintView(hub: entry.hub, widget: w, glance: g, size: .circular, old: entry.old) }
                 else if let h = w.headline { VStack(spacing: 0) { Text(verbatim: h.value).font(.title3.bold()).minimumScaleFactor(0.4).lineLimit(1); Text(verbatim: h.label).font(.system(size: 9)).lineLimit(1) }.padding(4) }
                 else { Image(systemName: w.blueprint["icon"].text.isEmpty ? "square.grid.2x2" : w.blueprint["icon"].text).font(.title2) }
             }.containerBackground(for: .widget) { AccessoryWidgetBackground() }.widgetURL(link)
-        case .accessoryRectangular: BlueprintView(hub: entry.hub, widget: w, glance: g, size: .rectangular).containerBackground(.clear, for: .widget).widgetURL(link)
+        case .accessoryRectangular: BlueprintView(hub: entry.hub, widget: w, glance: g, size: .rectangular, old: entry.old).containerBackground(.clear, for: .widget).widgetURL(link)
         default:
             VStack(alignment: .leading, spacing: 6) {
-                BlueprintView(hub: entry.hub, widget: w, glance: g, size: family == .systemSmall ? .small : family == .systemLarge ? .large : .medium)
+                BlueprintView(hub: entry.hub, widget: w, glance: g, size: family == .systemSmall ? .small : family == .systemLarge ? .large : .medium, old: entry.old)
                 Foot(entry: entry)
             }
             .environment(\.colorScheme, w.blueprint["gradient"].list.count >= 2 ? .dark : colors)
@@ -105,11 +110,16 @@ private struct PersonalView: View {
 /// The last press's outcome, else how old an unreachable hub's picture is; nothing when all is well.
 private struct Foot: View {
     let entry: SurfaceEntry
+    /// From this entry's own time: the timeline holds one for each step of it.
+    private func ago(_ old: Date) -> String {
+        let f = RelativeDateTimeFormatter(); f.locale = Tr.locale; f.unitsStyle = .short
+        return f.localizedString(for: min(old, entry.date.addingTimeInterval(-1)), relativeTo: entry.date)
+    }
     var body: some View {
         if let n = entry.note {
             Label(n.text, systemImage: n.bad ? "exclamationmark.triangle.fill" : "checkmark.circle.fill").font(.caption2.bold()).foregroundStyle(n.bad ? .red : .green).lineLimit(1)
         } else if let old = entry.old {
-            Label { Text(old, style: .relative).lineLimit(1) } icon: { Image(systemName: "wifi.exclamationmark") }.font(.caption2).foregroundStyle(.secondary).accessibilityLabel(Tr.k("surface.stale"))
+            Label { Text(Tr.surface_seen(ago: ago(old))).lineLimit(1).minimumScaleFactor(0.8) } icon: { Image(systemName: "wifi.exclamationmark") }.font(.caption2).foregroundStyle(.secondary)
         } else if entry.overview.filtered > 0 {
             Label(Tr.k("surface.focus.filtered"), systemImage: "moon.fill").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
@@ -157,7 +167,8 @@ private struct Preset<C: View>: View {
     }
 }
 private extension Overview {
-    var sorted: [RowAt] { threads.sorted { ($0.row.asks > 0 ? 0 : 1, $0.id) < ($1.row.asks > 0 ? 0 : 1, $1.id) } }
+    /// What moves first: the count above is of these, and what waits has a widget of its own.
+    var sorted: [RowAt] { threads.sorted { ($0.row.asks > 0 ? 1 : 0, $0.id) < ($1.row.asks > 0 ? 1 : 0, $1.id) } }
 }
 private struct Part: View {
     let text: String
@@ -244,7 +255,7 @@ private struct NeedsView: View {
                 if family == .systemSmall, let a = asks.first { // no room for the whole request and three buttons: read it, then answer in the app
                     Text(verbatim: a.ask.title).font(.footnote.bold()).lineLimit(2); Text(verbatim: a.ask.quick ?? a.ask.text).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(3)
                 } else {
-                    LiveAsks(asks: asks.map(\.ask), max: family == .systemLarge ? 3 : 1, hub: "", widget: "needs", hubOf: { hubs[$0.id] ?? "" }, old: entry.old != nil)
+                    LiveAsks(asks: asks.map(\.ask), max: family == .systemLarge ? 2 : 1, hub: "", widget: "needs", hubOf: { hubs[$0.id] ?? "" }, old: entry.old != nil)
                     if family == .systemLarge, asks.count < 3, !o.working.isEmpty {
                         let of = Dictionary(o.working.map { ($0.row.thread, $0.hub) }) { a, _ in a }
                         Part(text: Tr.k("surface.agents"))

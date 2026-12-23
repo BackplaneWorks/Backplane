@@ -323,12 +323,17 @@ async fn glance(hub: &Arc<Hub>) -> Value { call(hub, "glance.get", json!({})).aw
 async fn call(hub: &Arc<Hub>, m: &str, p: Value) -> Value {
     let h = hub.rpc_for(m).unwrap_or_else(|| panic!("no {m}")); h.call(hub, &crate::api::Caller { gen: "test".into(), client: 0 }, &json!(1), m, &p).await.remove(0)
 }
+/// A thread in a folder that is there: what a yes costs is judged by where the work is.
+async fn placed(s: &S) {
+    worker(&s.hub, "tw").await;
+    s.hub.commit(&json!({"$":"WorktreeSet","id":"tw","worktree":s.hub.cfg.home.to_string_lossy(),"at":1})).await.unwrap();
+}
 async fn asked(s: &S, id: &str, tool: &str, detail: &str) {
     s.hub.commit(&json!({"$":"AskOpened","id":id,"thread":"tw","kind":"approval","tool":tool,"detail":detail,"options":"","at":now_s()})).await.unwrap();
     push::alert(&s.hub, "tw", "ask", id, &format!("Needs you: {detail}"), id, now_s()).await;
 }
 #[tokio::test] async fn a_glance_says_what_waits_and_streamer_mode_hides_it_before_it_leaves_the_hub() {
-    let s = setup("glance").await; worker(&s.hub, "tw").await;
+    let s = setup("glance").await; placed(&s).await;
     s.hub.commit(&json!({"$":"TurnChanged","thread":"tw","turn":"r1","state":"running","at":now_s()})).await.unwrap();
     asked(&s, "a1", "Bash", "cargo test").await; asked(&s, "a2", "Bash", "rm -rf secret-plans").await;
     let g = glance(&s.hub).await;
@@ -359,7 +364,7 @@ async fn asked(s: &S, id: &str, tool: &str, detail: &str) {
     assert_eq!((call(&s.hub, "glance.get", json!({"private":true})).await["result"]["streamer"].clone(), glance(&s.hub).await["streamer"].clone()), (json!(true), json!(false)));
 }
 #[tokio::test] async fn an_alert_offers_allow_only_when_it_is_safe_and_news_of_a_thread_replaces_its_older_news() {
-    let s = setup("treat").await; worker(&s.hub, "tw").await; set(&s.hub, push::DESK_TIMEOUT, "0").await; set(&s.hub, push::CAT_TURNS, "on").await;
+    let s = setup("treat").await; placed(&s).await; set(&s.hub, push::DESK_TIMEOUT, "0").await; set(&s.hub, push::CAT_TURNS, "on").await;
     asked(&s, "a1", "Bash", "cargo test").await; let a = s.fake.wait(1).await;
     assert_eq!((a[0]["aps"]["category"].as_str(), a[0]["aps"]["interruption-level"].as_str(), a[0]["quick"].as_str()), (Some("APPROVAL_ASK"), Some("time-sensitive"), Some("Bash: cargo test")));
     asked(&s, "a2", "Bash", "git push --force").await; let a = s.fake.wait(2).await;

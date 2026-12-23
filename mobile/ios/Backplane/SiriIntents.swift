@@ -194,10 +194,11 @@ struct MakeWidgetIntent: AppIntent {
 struct RefreshWidgetIntent: AppIntent {
     static var title: LocalizedStringResource = "Refresh widget"
     static var description = IntentDescription("Asks a personal widget's maker for fresh data and draws every widget again.")
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
     @Parameter(title: "Widget") var widget: WidgetEntity
     @MainActor func perform() async throws -> some IntentResult & ProvidesDialog {
         let p = WidgetEntity.parts(widget.id)
-        _ = try await WidgetTap(p.hub, p.widget, ["do": .string("refresh")]).perform()
+        _ = try await WidgetSend(p.hub, p.widget, ["do": .string("refresh")]).perform()
         return .result(dialog: "\(SurfaceNote.of(p.widget)?.text ?? Tr.k("surface.widget.fresh"))")
     }
 }

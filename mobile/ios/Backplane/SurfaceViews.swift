@@ -130,6 +130,7 @@ struct AskButtons: View {
 struct NeedsPage: View {
     @Environment(\.dismiss) private var dismiss
     @State private var center = SurfaceCenter.shared
+    @State private var ending: Overview.RowAt?
     var body: some View {
         let o = center.overview
         ScrollView {
@@ -147,8 +148,12 @@ struct NeedsPage: View {
                     ForEach(o.working) { r in
                         HStack(spacing: 8) {
                             Button { dismiss(); DataClient.shared.openPush(thread: r.row.thread, ask: "", hub: r.hub) } label: { ThreadLine(row: r.row).contentShape(Rectangle()) }.buttonStyle(.plain)
-                            Button { Task { await center.stop(r.hub, thread: r.row.thread) } } label: { if center.sending[r.row.thread] != nil { ProgressView().controlSize(.small) } else { Image(systemName: "stop.fill") } }
-                                .buttonStyle(DButton(danger: true, compact: true)).accessibilityLabel(Tr.t("Stop"))
+                            Button { ending = r } label: { if center.sending[r.row.thread] != nil { ProgressView().controlSize(.small) } else { Text(Tr.t("Stop")) } }
+                                .buttonStyle(DButton(danger: true)).disabled(center.sending[r.row.thread] != nil).accessibilityIdentifier("surface.needs.stop")
+                                .confirmationDialog(Tr.surface_car_stop_ask(title: center.overview.streamer ? Tr.k("surface.hidden.thread") : r.row.title), isPresented: Binding(get: { ending?.id == r.id }, set: { if !$0 { ending = nil } }), titleVisibility: .visible) {
+                                    Button(Tr.t("Stop"), role: .destructive) { Task { await center.stop(r.hub, thread: r.row.thread) } }
+                                    Button(Tr.k("surface.stop.keep"), role: .cancel) {}
+                                }
                         }.frame(minHeight: 48)
                     }
                 }
@@ -175,10 +180,11 @@ struct FocusNote: View {
 struct TalkScreen: View {
     @State private var center = SurfaceCenter.shared
     private var v: HandsFree { center.voice }
+    private func hide(_ s: String) -> String { center.hides ? "•••" : s }
     private var tint: Color { switch v.phase { case .listening: BackplaneDesign.bad; case .thinking: .purple; case .speaking: BackplaneDesign.accent; case .failed: BackplaneDesign.warn; case .idle: BackplaneDesign.dim } }
     private var word: String {
         switch v.phase {
-        case .listening: Tr.k("surface.voice.listening"); case .thinking: Tr.k("surface.voice.thinking"); case .speaking: Tr.k("surface.voice.speaking"); case .failed: Tr.k("surface.voice.trouble"); case .idle: Tr.k("surface.voice.idle")
+        case .listening: Tr.k("surface.voice.listening"); case .thinking: Tr.k("surface.voice.thinking"); case .speaking: Tr.k("surface.voice.speaking"); case .failed(let t): t.title; case .idle: Tr.k("surface.voice.idle")
         }
     }
     var body: some View {
@@ -186,7 +192,7 @@ struct TalkScreen: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Tr.k("surface.voice.with")).dui(12).foregroundStyle(BackplaneDesign.dim)
-                    Text(streamed(v.target?.name ?? "Backplane")).dui(18, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+                    Text(v.target.map { hide($0.name) } ?? "Backplane").dui(18, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
                 }
                 Spacer()
                 Button { v.stop() } label: { Image(systemName: "xmark").dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).frame(width: 44, height: 44).background(BackplaneDesign.raised, in: Circle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("surface.talk.close")
@@ -195,11 +201,11 @@ struct TalkScreen: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         ForEach(v.turns) { t in
-                            Text(verbatim: streamed(t.you)).dui(17).foregroundStyle(BackplaneDesign.text).padding(12).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.card)).frame(maxWidth: .infinity, alignment: .trailing)
-                            if !t.them.isEmpty { Text(verbatim: streamed(t.them)).dui(17).foregroundStyle(BackplaneDesign.text).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
+                            Text(verbatim: hide(t.you)).dui(17).foregroundStyle(BackplaneDesign.text).padding(12).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.card)).frame(maxWidth: .infinity, alignment: .trailing)
+                            if !t.them.isEmpty { Text(verbatim: t.ask ? t.them : hide(t.them)).dui(17).foregroundStyle(BackplaneDesign.text).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled) }
                             if t.ask, let a = center.overview.asks.first(where: { $0.ask.thread == v.target?.thread }) { AskButtons(a: a) { if !a.ask.oneTap { v.stop() } } }
                         }
-                        if v.phase == .listening, !v.heard.isEmpty { Text(verbatim: v.heard).dui(22, weight: .medium).foregroundStyle(BackplaneDesign.text).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("surface.talk.heard") }
+                        if v.phase == .listening, !v.heard.isEmpty { Text(verbatim: hide(v.heard)).dui(22, weight: .medium).foregroundStyle(BackplaneDesign.text).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("surface.talk.heard") }
                         if case .failed(let t) = v.phase {
                             VStack(alignment: .leading, spacing: 10) {
                                 Text(t.text).dui(16).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true)

@@ -22,6 +22,17 @@ final class HandsFree: NSObject {
             case .refused(let why): why
             }
         }
+        /// What is wrong, in a few words, where "Listening" would be.
+        var title: String {
+            switch self {
+            case .microphone: Tr.k("surface.voice.mic.off")
+            case .speech: Tr.k("surface.voice.speech.off")
+            case .unheard: Tr.k("surface.voice.silent")
+            case .offline: Tr.k("surface.car.offline")
+            case .unpaired: Tr.k("surface.car.unpaired")
+            case .refused: Tr.k("surface.not.sent")
+            }
+        }
         /// Only the phone's Settings can change it.
         var settings: Bool { self == .microphone || self == .speech }
     }
@@ -216,11 +227,14 @@ final class HandsFree: NSObject {
                     let a = try await SurfaceHubs.answer(t.hub, thread: t.thread, to: id); misses = 0
                     guard mine == round else { return }
                     if !a.text.isEmpty { turns[turns.count - 1].them = a.text; show() }
-                    if a.done { reply(a.text); return }
+                    if a.done { // Streamer Mode or a Focus may have come on while it worked: asked again before a word is said aloud
+                        await SurfaceCenter.shared.load(); guard mine == round else { return }
+                        reply(Briefing.answer(a.text, hidden: SurfaceCenter.shared.hides)); return
+                    }
                     // it stopped to ask: say the request, the answer to it is a press
                     if looks % 3 == 0, let ask = await SurfaceCenter.shared.load().asks.first(where: { $0.hub == t.hub && $0.ask.thread == t.thread }) {
                         guard mine == round else { return }
-                        let text = Briefing.ask(ask.ask, streamer: SurfaceCenter.shared.overview.streamer)
+                        let text = Briefing.ask(ask.ask, streamer: SurfaceCenter.shared.hides)
                         turns[turns.count - 1].them = text; turns[turns.count - 1].ask = true; reply(text, asks: true); return
                     }
                 } catch {
@@ -232,6 +246,7 @@ final class HandsFree: NSObject {
             }
         }
     }
+    /// `text` as it is to be said.
     private func reply(_ text: String, asks: Bool = false) {
         waiting = nil
         let again: () -> Void = { [weak self] in
@@ -240,7 +255,7 @@ final class HandsFree: NSObject {
         }
         guard SurfaceCenter.shared.speaks, session() else { again(); return }
         phase = .speaking
-        utter(Briefing.spoken(text), then: again)
+        utter(text, then: again)
     }
     private func utter(_ text: String, then done: @escaping () -> Void) {
         spoken = done
@@ -255,11 +270,11 @@ final class HandsFree: NSObject {
     private func phaseMoved() {
         moved?(phase)
         if active, activity == nil, ActivityAuthorizationInfo().areActivitiesEnabled, UIApplication.shared.applicationState == .active {
-            activity = try? Activity.request(attributes: VoiceAttributes(name: SurfaceCenter.shared.overview.streamer ? "" : target?.name ?? ""), content: ActivityContent(state: content, staleDate: nil))
+            activity = try? Activity.request(attributes: VoiceAttributes(name: SurfaceCenter.shared.hides ? "" : target?.name ?? ""), content: ActivityContent(state: content, staleDate: nil))
         } else { show() }
     }
     private var content: VoiceAttributes.ContentState {
-        let words = SurfaceCenter.shared.overview.streamer ? "" : phase == .listening ? heard : turns.last.map { $0.them.isEmpty ? $0.you : $0.them } ?? ""
+        let words = SurfaceCenter.shared.hides ? "" : phase == .listening ? heard : turns.last.map { $0.them.isEmpty ? $0.you : $0.them } ?? ""
         return .init(phase: word, since: since, words: String(words.prefix(300)))
     }
     private func show() {

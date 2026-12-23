@@ -59,6 +59,8 @@ struct IslandAttributes: ActivityAttributes {
         var sending: String? = nil
         var sent: String? = nil
         var problem: String? = nil
+        /// The thread whose Stop was pressed once: the card asks before the second press ends it.
+        var asking: String? = nil
     }
 }
 
@@ -127,10 +129,14 @@ struct IslandStop: LiveActivityIntent {
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresLocalDeviceAuthentication }
     @Parameter(title: "Hub") var hub: String
     @Parameter(title: "Thread") var thread: String
+    @Parameter(title: "Request") var step: String
+    enum Step: String { case ask, stop, keep }
     @MainActor static var stop: ((String, String) async -> Bool)?
+    @MainActor static var ask: ((String, String?) async -> Void)?
     init() {}
-    init(_ hub: String, _ thread: String) { self.hub = hub; self.thread = thread }
+    init(_ hub: String, _ thread: String, _ step: Step) { self.hub = hub; self.thread = thread; self.step = step.rawValue }
     @MainActor func perform() async throws -> some IntentResult {
+        guard step == Step.stop.rawValue else { await Self.ask?(hub, step == Step.ask.rawValue ? thread : nil); return .result() }
         guard let stop = Self.stop, await stop(hub, thread) else { throw URLError(.cannotConnectToHost) }
         return .result()
     }

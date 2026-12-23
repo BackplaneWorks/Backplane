@@ -169,9 +169,15 @@ pub(crate) fn save_ask_index_if_due(hub: &Hub) -> bool {
 }
 /// The thread of an ask still open.
 pub fn ask_thread(hub: &Hub, ask: &str) -> Option<String> { open_ask_index(hub).into_iter().find(|(a, ..)| a == ask).map(|(_, t, _)| t) }
+/// The folder a thread works in: its worktree, else its project's. Empty when it has neither.
+pub(crate) fn thread_root(m: &crate::model::Model, thread: &str) -> String {
+    let Some(t) = m.threads.get(thread) else { return String::new() };
+    if !t.worktree.is_empty() { return t.worktree.clone() }
+    m.projects.get(&t.project).filter(|p| !p.removed).map(|p| p.root.clone()).unwrap_or_default()
+}
 /// The entire request must fit in the notification. Orders, proposals, plans and
 /// free-form input always require the full review UI.
-pub(crate) fn quick_approval(hub: &Hub, thread:&str, id:&str) -> Option<String> {
+pub(crate) fn quick_approval(hub: &Hub, root: &str, thread:&str, id:&str) -> Option<String> {
     if thread.is_empty() || id.is_empty() { return None }
     let (_,_,seq)=open_ask_index(hub).into_iter().find(|(a,t,_)| a==id && t==thread)?;
     let event:Value=serde_json::from_str(&hub.store.get(seq).ok()?).ok()?;
@@ -179,16 +185,16 @@ pub(crate) fn quick_approval(hub: &Hub, thread:&str, id:&str) -> Option<String> 
     let detail=s(&event,"detail").trim();
     if s(&event,"kind")!="approval" || detail.is_empty() || !matches!(tool,"Edit"|"Write"|"Read"|"Bash") { return None }
     // one tap outside the app is only for what costs nothing to allow
-    if crate::push::glance::risk("approval", tool, detail) != crate::push::glance::Risk::Low { return None }
+    if crate::push::risk::risk("approval", tool, detail, root) != crate::push::risk::Risk::Low { return None }
     let text=format!("{tool}: {detail}");
     (text.chars().count()<=64 && !text.chars().any(char::is_control)).then_some(text)
 }
-/// An open ask's kind and what allowing it can cost (`push/glance.rs`); both empty when it is closed.
-pub(crate) fn ask_risk(hub: &Hub, id: &str) -> (String, &'static str) {
+/// An open ask's kind and what allowing it can cost (`push/risk.rs`); both empty when it is closed.
+pub(crate) fn ask_risk(hub: &Hub, root: &str, id: &str) -> (String, &'static str) {
     if id.is_empty() { return Default::default() }
     let Some((_, _, seq)) = open_ask_index(hub).into_iter().find(|(a, ..)| a == id) else { return Default::default() };
     let e: Value = hub.store.get(seq).ok().and_then(|l| serde_json::from_str(&l).ok()).unwrap_or(Value::Null);
-    (s(&e, "kind").to_string(), crate::push::glance::risk(s(&e, "kind"), s(&e, "tool"), s(&e, "detail")).word())
+    (s(&e, "kind").to_string(), crate::push::risk::risk(s(&e, "kind"), s(&e, "tool"), s(&e, "detail"), root).word())
 }
 /// Whether `thread` currently has any open ask.
 pub fn thread_has_open_ask(hub: &Hub, thread: &str) -> bool { open_ask_index(hub).into_iter().any(|(_, t, _)| t == thread) }
@@ -1727,7 +1733,8 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
         "message.image" => message_image(hub, p).await,
         "ask.answer" => {
             if p.get("quick").is_some() {
-                let expected=quick_approval(hub,s(p,"thread"),s(p,"ask"));
+                let root=thread_root(&*hub.model.read().await,s(p,"thread"));
+                let expected=quick_approval(hub,&root,s(p,"thread"),s(p,"ask"));
                 if expected.as_deref()!=Some(s(p,"quick")) || !matches!(s(p,"answer"),"accept"|"decline") {
                     return Err(err("Open the thread to review this request"))
                 }

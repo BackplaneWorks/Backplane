@@ -47,6 +47,13 @@ check(Briefing.ask(g.asks[0], streamer: false).hasSuffix(Tr.k("surface.ask.risky
 check(Briefing.ask(g.asks[0], streamer: true) == Tr.k("surface.ask.hidden"), "Streamer Mode says nothing of it")
 var hiddenG = g; hiddenG.streamer = true
 check(!Briefing.status(Overview(hubs: [HubGlance(key: "h", name: "", glance: hiddenG, live: true)])).contains("BOM"), "Streamer Mode names nothing in the briefing")
+check(Briefing.answer("The **gerbers** are at /home/me/x.", hidden: true) == Tr.k("surface.siri.hidden"), "with names hidden, by Streamer Mode or a Focus, a thread's answer is not read to the room")
+check(Briefing.answer("The **gerbers** are ready", hidden: false).hasPrefix("The gerbers are ready"), "and is otherwise")
+func approval(_ tool: String, _ risk: String = "low") -> Glance.Ask { Glance.Ask(id: "x", thread: "t", title: "Host", tool: tool, text: "src/a.rs", risk: risk, quick: risk == "low" ? tool + ": src/a.rs" : nil) }
+check(["Bash", "Read", "Write", "Edit"].map { approval($0).drivable } == [true, true, false, false] && !approval("Bash", "high").drivable, "a change to a file is never allowed from the car")
+check(approval("Write").oneTap && Briefing.ask(approval("Write"), streamer: false, driving: true).hasSuffix(Tr.k("surface.ask.risky")) && !Briefing.ask(approval("Write"), streamer: false).hasSuffix(Tr.k("surface.ask.risky")), "the car says to review it on the phone")
+let gone = Overview(hubs: [HubGlance(key: "h", name: "", glance: g, live: false), HubGlance(key: "i", name: "", glance: g, live: true)])
+check(gone.threads.allSatisfy { ($0.row.seen > 0) == ($0.hub == "h") } && gone.threads.contains { $0.row.seen == g.at }, "a hub that stopped answering has its clocks stopped at what it last said")
 let md = Briefing.spoken("## Done\n- **Moved** `J1` two mm\n```\nkicad-cli pcb drc\n```\nSee [the report](https://x.y/z) at https://a.b/c")
 check(md == "Done. Moved J1 two mm. There is code in the thread. See the report at a link.", "markdown is said as words", md)
 let long = Briefing.spoken(String(repeating: "One sentence here. ", count: 80), max: 100)
@@ -138,6 +145,7 @@ check(Set(names).count == names.count && !names.contains { $0.contains("Power") 
 check(HubFiles.url(URL(string: "ws://h:3787/ws?token=k&x=1")!, thread: "t 1", key: "ab", name: "a&b.pdf")?.absoluteString == "http://h:3787/attach?token=k&thread=t%201&key=ab&name=a%26b.pdf", "the upload's address")
 check((try? HubFiles.path(Data(#"{"attached":"/a/b.pdf"}"#.utf8))) == "/a/b.pdf", "the file's path on the hub")
 do { _ = try HubFiles.path(Data(#"{"uiError":"upload.cap","uiDetail":"512"}"#.utf8)); check(false, "over the limit is a failure") } catch { check((error as? HubWire.Refused)?.message.contains("512") == true, "over the limit says the limit", error) }
+check(ShareJob.lost([ShareItem(kind: .text, text: "a"), nil, nil]) == 2 && ShareJob.lost([]) == 0 && Tr.surface_share_lost(n: 1).hasPrefix("1 item could not be read"), "what could not be read is counted and said")
 let pdf = ShareItem(id: "f1", kind: .file, name: "a.pdf", bytes: 3 << 20), link = ShareItem(id: "l1", kind: .link, text: "https://x.y")
 check(ShareJob.tooBig([pdf], maxMb: 2)?.id == "f1" && ShareJob.tooBig([pdf], maxMb: 3) == nil && ShareJob.tooBig([pdf], maxMb: 0) == nil, "too large is known before sending")
 

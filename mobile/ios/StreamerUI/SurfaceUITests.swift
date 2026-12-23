@@ -51,6 +51,10 @@ final class SurfaceUITests: XCTestCase {
             let island = board.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.035))
             island.press(forDuration: 1.4); sleep(1)
             shot("island-\(scenario)-expanded")
+            if env["SURFACE_STOP"] != nil { // the first press asks, and names the thread
+                let stop = board.buttons["Stop"].firstMatch
+                if stop.waitForExistence(timeout: 3) { stop.tap(); sleep(2); shot("island-\(scenario)-stop") } else { XCTFail("no Stop in the island") }
+            }
             board.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap(); sleep(1)
             lockButton(); sleep(2); lockButton(); sleep(2)
             if n == 0 { allowAlerts() }
@@ -77,7 +81,8 @@ final class SurfaceUITests: XCTestCase {
             start(e, lang: lang, args: (env["SURFACE_TYPE"].map { ["-UIPreferredContentSizeCategoryName", $0] } ?? []))
             _ = app.wait(for: .runningForeground, timeout: 10); sleep(page == "talk" ? 5 : 6)
             shot("app-\(page)-\(tag)")
-            if page == "talk" { sleep(3); shot("app-talk-reply-\(tag)") }
+            if page == "needs", env["SURFACE_STOP"] != nil { let b = app.buttons["surface.needs.stop"].firstMatch; if b.waitForExistence(timeout: 4) { b.tap(); sleep(1); shot("app-needs-stop-\(tag)") } else { XCTFail("no Stop in the list") } }
+            if page == "talk" { for _ in 0..<25 where app.staticTexts["surface.talk.phase"].firstMatch.label != "Speaking" { sleep(1) }; sleep(1); shot("app-talk-reply-\(tag)") }
             if page == "surfaces" || page == "widgets" { app.swipeUp(); sleep(1); shot("app-\(page)-2-\(tag)") }
         }
     }

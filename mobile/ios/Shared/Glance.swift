@@ -6,6 +6,8 @@ struct Glance: Codable, Hashable {
     struct Row: Codable, Hashable, Identifiable {
         var thread = "", title = "", projectId = "", project = "", bot = "", state = "", doing = ""
         var startedAt = 0, at = 0, asks = 0
+        /// When the hub last said this, once it no longer answers; 0 while it does. Then nothing about the row is known to go on, so no clock ticks.
+        var seen = 0
         var id: String { thread }
         var running: Bool { state == "running" || (state == "needs" && startedAt > 0) }
         /// The bot's name, else the project's: whose work this is.
@@ -26,6 +28,8 @@ struct Glance: Codable, Hashable {
         var quick: String?
         var at = 0
         var oneTap: Bool { risk == "low" && !(quick ?? "").isEmpty }
+        /// What a driver may allow: a command or a file to read. A change to a file is judged by reading it, and the car cannot show it.
+        var drivable: Bool { oneTap && (tool == "Bash" || tool == "Read") }
         var approval: Bool { kind == "approval" }
         /// Answered with words, not a yes.
         var wantsReply: Bool { kind == "question" || kind == "input" }
@@ -52,6 +56,9 @@ struct Glance: Codable, Hashable {
     var threads: [Row] = [], recent: [Row] = []
     var asks: [Ask] = []
     var projects: [Pulse] = []
+
+    /// The same picture from a hub that no longer answers.
+    var last: Glance { var g = self; for i in g.threads.indices { g.threads[i].seen = max(1, at) }; return g }
 
     init() {}
     init(from d: Decoder) throws {
@@ -91,7 +98,7 @@ struct Overview: Hashable {
     /// Requests of the hubs that answered: one remembered from an hour ago may be answered already.
     var asks: [AskAt] { hubs.filter(\.live).flatMap { h in h.glance.asks.map { AskAt(hub: h.key, hubName: h.name, ask: $0) } }.sorted { (late($0), $0.ask.at, $0.id) < (late($1), $1.ask.at, $1.id) } }
     private func late(_ a: AskAt) -> Int { first.isEmpty || first.contains(a.hub + "|" + a.ask.projectId) ? 0 : 1 }
-    var threads: [RowAt] { hubs.flatMap { h in h.glance.threads.map { RowAt(hub: h.key, hubName: h.name, row: $0) } } }
+    var threads: [RowAt] { hubs.flatMap { h in (h.live ? h.glance : h.glance.last).threads.map { RowAt(hub: h.key, hubName: h.name, row: $0) } } }
     var working: [RowAt] { threads.filter { $0.row.running && $0.row.asks == 0 } }
     var recent: [RowAt] { hubs.flatMap { h in h.glance.recent.map { RowAt(hub: h.key, hubName: h.name, row: $0) } }.sorted { ($0.row.at, $0.id) > ($1.row.at, $1.id) } }
     var projects: [(hub: String, hubName: String, project: Glance.Pulse)] { hubs.flatMap { h in h.glance.projects.map { (h.key, h.name, $0) } } }
@@ -134,12 +141,15 @@ enum Briefing {
         if !away.isEmpty { out.append(Tr.surface_brief_away(n: away.count)) }
         return out.joined(separator: " ")
     }
-    static func ask(_ a: Glance.Ask, streamer: Bool) -> String {
+    /// A thread's answer, read aloud. A room hears it, so with names hidden only that it came is said.
+    static func answer(_ text: String, hidden: Bool) -> String { hidden ? Tr.k("surface.siri.hidden") : spoken(text) }
+    /// `driving`: what may be allowed in the car is less than on the phone.
+    static func ask(_ a: Glance.Ask, streamer: Bool, driving: Bool = false) -> String {
         if streamer { return Tr.k("surface.ask.hidden") }
         let what = spoken(a.quick ?? a.text)
         if a.wantsReply { return Tr.surface_ask_question(title: spoken(a.title), text: what) }
         let base = Tr.surface_ask_says(title: spoken(a.title), text: what)
-        return a.oneTap ? base : base + " " + Tr.k("surface.ask.risky")
+        return !a.approval || (driving ? a.drivable : a.oneTap) ? base : base + " " + Tr.k("surface.ask.risky")
     }
 
     /// Text as it should be said: no markdown, no code, no addresses or long ids, and no longer than a person will listen to.
