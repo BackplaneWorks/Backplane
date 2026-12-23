@@ -59,7 +59,7 @@ struct WidgetStudio: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(verbatim: i.widget.isPrivate ? Tr.k("surface.widget.hidden") : i.widget.title).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text)
-                if center.overview.several { Text(verbatim: streamed(i.hub.name)).dui(12).foregroundStyle(BackplaneDesign.dim) }
+                if center.overview.several { Text(verbatim: streamed(center.overview.hubs.first { $0.key == i.hub.key }?.name ?? i.hub.name)).dui(12).foregroundStyle(BackplaneDesign.dim) }
                 Spacer()
                 if i.widget.updated > 0 { Text(Date(timeIntervalSince1970: Double(i.widget.updated)), style: .relative).dui(12).foregroundStyle(BackplaneDesign.faint).lineLimit(1) }
             }
