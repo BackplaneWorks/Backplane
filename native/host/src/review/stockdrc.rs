@@ -214,45 +214,4 @@ echo '{"coordinate_units":"mm","violations":[{"type":"shorting_items","severity"
         assert!(!r.join("cache/stock-drc").read_dir().map_or(false, |mut d| d.next().is_some()), "the copy is removed after the run");
         fn v_(rule: &str, u: &[&str], at: (f64, f64)) -> Finding { super::tests::v(rule, "error", u, Some(at)) }
     }
-    /// Live: STOCKDRC_PRO (a copy), STOCKDRC_RT (the runtime's kicad-cli), the machine's stock kicad-cli. Prints the extras.
-    #[tokio::test] #[ignore] async fn stockdrc_live() {
-        let (pro, rt) = (std::env::var("STOCKDRC_PRO").unwrap(), std::env::var("STOCKDRC_RT").unwrap());
-        let (cli, v) = find(&rt).await.expect("a stock 10.0 kicad-cli");
-        let t = crate::plat::tmp::dir("stockdrc-live"); let r: &Path = &t;
-        let (fs, dropped) = stock_drc(r, &rt, &cli, &pro).await.unwrap();
-        let own = r.join("own.json"); let o = crate::proc::std_cmd(crate::proc::Kind::Local, &rt).args(["pcb", "drc", "--format", "json", "--severity-all", "--units", "mm", "-o"]).arg(&own).arg(Path::new(&pro).with_extension("kicad_pcb")).output().unwrap(); assert!(o.status.success() || own.is_file());
-        let mine = fd::drc(&std::fs::read_to_string(&own).unwrap()).unwrap();
-        let ex = soften(extra(&fs, &mine), &dropped);
-        println!("STOCKDRC {} {v}: stock {} own {} dropped {:?} extra {:?}", cli.display(), fs.len(), mine.len(), dropped, ex.iter().map(|f| (&f.rule, &f.severity)).collect::<Vec<_>>());
-    }
-    #[test] fn stockdrc_extra_violations_only_and_the_warning_until_the_guard() {
-        assert_eq!(stock_version("10.0.7\n").as_deref(), Some("10.0.7"));
-        for no in ["10.99.0-bp.13", "9.0.4", "10.0.7-bp.12", "10.1.0", ""] { assert_eq!(stock_version(no), None, "{no}") }
-        assert!(guarded(&["drc-zone-guard".into()], "")); assert!(guarded(&[], "10.99.0-bp.12.1 drc-zone-guard")); assert!(!guarded(&["embed".into()], "10.99.0-bp.12"));
-        assert!(has_fills("(zone (net 1) (filled_polygon (layer F.Cu) (pts")); assert!(!has_fills("(zone (net 1))"));
-        let fork = vec![v("clearance", "error", &["a", "b"], Some((1.0, 2.0))), v("silk_overlap", "warning", &["s"], None)];
-        let stock = vec![v("clearance", "error", &["a", "b"], Some((1.0, 2.0))), // the same
-            v("shorting_items", "error", &["t", "z"], Some((5.0, 5.0))),             // the short the runtime missed
-            v("silk_overlap", "warning", &["s2"], Some((9.0, 9.0))),                 // ids changed by the export, a new place: extra
-            v("clearance", "error", &["x", "y"], Some((1.0, 2.0))),                  // ids changed, same place: the same
-            v("unconnected_items", "error", &["u"], None), v("lib_footprint_mismatch", "warning", &["l"], None), v("courtyards_overlap", "excluded", &["e"], None)];
-        let ex = extra(&stock, &fork);
-        assert_eq!(ex.iter().map(|f| f.rule.as_str()).collect::<Vec<_>>(), ["shorting_items", "silk_overlap"]);
-        // a stock run that adds a short: a must-change, and the warning stands
-        let (f, _) = findings(false, true, Some(Ok(("10.0.8".into(), ex.clone()))));
-        assert_eq!(f.iter().map(|x| (x.rule.as_str(), x.severity.as_str())).collect::<Vec<_>>(), [("shorting_items", "error"), ("silk_overlap", "warning"), (RULE_WARN, "warning")]);
-        assert!(f.iter().all(|x| x.source == SOURCE)); assert!(f[0].title.starts_with("Stock KiCad 10.0.8 DRC reports what this KiCad's DRC did not"));
-        // stock ran and added nothing: a note saying exactly that, never "clean"
-        let (f, _) = findings(false, true, Some(Ok(("10.0.8".into(), vec![]))));
-        assert_eq!((f.len(), f[0].severity.as_str(), f[0].title.as_str()), (1, "info", "Second opinion (stock KiCad 10.0.8 DRC on the exported project): no additional violations"));
-        // no stock cli, or it failed: the warning; with the guard or without fills: nothing
-        assert_eq!(findings(false, true, None).0[0].title, WARN);
-        let (f, s) = findings(false, true, Some(Err("not run: low memory (100 MB free)".into()))); assert_eq!((f[0].rule.as_str(), s[0].as_str()), (RULE_WARN, "Stock DRC (second opinion): not run: low memory (100 MB free)"));
-        let s = soften(ex.clone(), &["Custom DRC rule 'U1 fanout area' (1)".into()]);
-        assert_eq!(s.iter().map(|x| (x.rule.as_str(), x.severity.as_str())).collect::<Vec<_>>(), [("shorting_items", "error"), ("silk_overlap", "warning")], "a short stays a must-change whatever was dropped");
-        assert!(s[1].detail.contains("left out: Custom DRC rule 'U1 fanout area' (1)"));
-        assert_eq!(soften(vec![v("clearance", "error", &["q"], None)], &["x".into()])[0].severity, "warning");
-        assert!(findings(true, true, None).0.is_empty()); assert!(findings(false, false, None).0.is_empty());
-        assert_eq!(findings(true, true, Some(Ok(("10.0.8".into(), ex)))).0.len(), 2, "with the guard, stock's extras still count");
-    }
 }

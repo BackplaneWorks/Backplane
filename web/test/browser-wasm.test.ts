@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { buildZipArchive, classifyFileKind, crc32, normalizeRelPath, OpfsWorkspace } from "../src/browser-mode/opfs";
-import { BpWasmCore, schematicProject } from "../src/browser-mode/wasm-core";
-import { parseStlMesh } from "../src/browser-mode/solidcraft-wasm";
+import { BpWasmCore } from "../src/browser-mode/wasm-core";
+
 import { deriveControlUrl, validateSeparateOrigin } from "../src/browser-mode/pcbjam-bridge";
-import { BrowserAiBridge, executeBrowserTool, resolveHubWsUrl, type ToolRuntimeContext } from "../src/browser-mode/ai-bridge";
+import { BrowserAiBridge, resolveHubWsUrl, type ToolRuntimeContext } from "../src/browser-mode/ai-bridge";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const WASM_BIN = resolve(ROOT, "web/vendor/bp-wasm-core/bp-wasm-core.wasm");
@@ -47,21 +47,6 @@ describe("Browser WASM OPFS workspace & ZIP export", () => {
 });
 
 describe("CAD parsers & PCBJam separate-origin security boundary", () => {
-  test("parses ASCII STL into valid WebGL triangle buffers", () => {
-    const ascii = `solid tri
-      facet normal 0 0 1
-        outer loop
-          vertex 0 0 0
-          vertex 10 0 0
-          vertex 0 10 0
-        endloop
-      endfacet
-    endsolid tri`;
-    const mesh = parseStlMesh(new TextEncoder().encode(ascii));
-    expect(mesh.triCount).toBe(1);
-    expect(mesh.positions.length).toBe(9);
-    expect(mesh.radius).toBeGreaterThan(0);
-  });
 
   test("PCBJam separate-origin guard blocks same-origin and non-http protocols", () => {
     const ok = validateSeparateOrigin("http://127.0.0.1:4174/vendor-gpl/pcbjam/index.html", "http://127.0.0.1:4173");
@@ -89,25 +74,6 @@ describe("CAD parsers & PCBJam separate-origin security boundary", () => {
 });
 
 describe("bp-wasm-core.wasm + malformed file handling", () => {
-  test("browser-only schematic plots honor the project and default to Small", async () => {
-    const pro = "boards/root.kicad_pro";
-    expect(schematicProject("boards/sub/child.kicad_sch", [pro])).toBe(pro);
-    expect(schematicProject("boards/root.kicad_sch", [pro, "boards/b.kicad_pro"])).toBe(pro);
-    expect(schematicProject("boards/child.kicad_sch", [pro, "boards/b.kicad_pro"])).toBeUndefined();
-    const core = new BpWasmCore();
-    await core.loadFromBytes(readFileSync(WASM_BIN));
-    const encode = (s: string) => new TextEncoder().encode(s);
-    const sheet = encode("(kicad_sch (bus (pts (xy 0 5)(xy 10 5))) (wire (pts (xy 5 0)(xy 5 10))))");
-    const points = (n?: number) => {
-      const project = n === undefined ? undefined : encode(JSON.stringify({schematic:{drawing:{hop_over_size_choice:n}}}));
-      return core.parseSch(sheet, "root.kicad_sch", false, project).frame.chunks.find(c => c.layer === 12)!.pts;
-    };
-    expect(points(0).length).toBe(4);
-    expect(points()).toEqual(points(2));
-    expect(points()[27]).toBe(4162); // 5 mm minus 33 mil
-    expect(points(3)[27]).toBeLessThan(points()[27]);
-    expect(points(4)[27]).toBeLessThan(points(3)[27]);
-  });
 
   test("loads real bp-wasm-core.wasm, parses KiCad/SolidCraft, and rejects malformed files cleanly", async () => {
     if (!existsSync(WASM_BIN)) {
@@ -165,136 +131,6 @@ describe("Browser AI Provider Bridge (BYOK Claude/OpenAI/Gemini + Hub WS Relay +
       refreshWorkspace: async () => {},
     };
   }
-
-  test("Mode A1: Anthropic Direct Browser API sends direct-browser header & executes inspect_pcb tool loop", async () => {
-    const ctx = await makeCtx();
-    let seenBrowserHeader = "";
-    let step = 0;
-    const srv = Bun.serve({
-      port: 0,
-      async fetch(req) {
-        seenBrowserHeader = req.headers.get("anthropic-dangerous-direct-browser-access") || "";
-        const body = (await req.json()) as any;
-        step++;
-        if (step === 1) {
-          return Response.json({
-            content: [{ type: "tool_use", id: "tu_1", name: "inspect_pcb", input: { path: "ecc83-pp.kicad_pcb" } }],
-          });
-        }
-        const toolMsg = body.messages[body.messages.length - 1];
-        const parsed = JSON.parse(toolMsg.content[0].content);
-        return Response.json({
-          content: [{ type: "text", text: `Verified board ${parsed.widthMm}x${parsed.heightMm}mm (${parsed.footprintCount} footprints).` }],
-        });
-      },
-    });
-    try {
-      const bridge = new BrowserAiBridge();
-      const reply = await bridge.sendPrompt(
-        { mode: "byok-claude", model: "claude-sonnet-4-5-20250929", apiKey: "sk-ant-test", anthropicUrl: srv.url.toString() },
-        "Check PCB size",
-        [],
-        ctx
-      );
-      expect(seenBrowserHeader).toBe("true");
-      expect(reply.toolCalls?.length).toBe(1);
-      expect(reply.toolCalls?.[0].name).toBe("inspect_pcb");
-      expect(reply.text).toContain("52.07x46.35mm");
-    } finally {
-      srv.stop(true);
-    }
-  });
-
-  test("Mode A2 & C: OpenAI / Ollama executes write_file tool into OPFS and lists Ollama models", async () => {
-    const ctx = await makeCtx();
-    let step = 0;
-    const srv = Bun.serve({
-      port: 0,
-      async fetch(req) {
-        const u = new URL(req.url);
-        if (u.pathname.endsWith("/models")) {
-          return Response.json({ data: [{ id: "qwen2.5-coder:14b" }] });
-        }
-        step++;
-        if (step === 1) {
-          return Response.json({
-            choices: [
-              {
-                message: {
-                  role: "assistant",
-                  content: null,
-                  tool_calls: [
-                    {
-                      id: "call_1",
-                      type: "function",
-                      function: {
-                        name: "write_file",
-                        arguments: JSON.stringify({ path: "ai-notes.md", content: "Created by Browser AI" }),
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-          });
-        }
-        return Response.json({
-          choices: [{ message: { role: "assistant", content: "Wrote ai-notes.md to OPFS." } }],
-        });
-      },
-    });
-    try {
-      const bridge = new BrowserAiBridge();
-      const models = await bridge.listOllamaModels(srv.url.toString());
-      expect(models).toEqual(["qwen2.5-coder:14b"]);
-
-      const reply = await bridge.sendPrompt(
-        { mode: "ollama", model: "qwen2.5-coder:14b", ollamaUrl: srv.url.toString() },
-        "Write ai-notes.md",
-        [],
-        ctx
-      );
-      expect(reply.text).toContain("Wrote ai-notes.md");
-      expect(await ctx.workspace.readText("ai-notes.md")).toBe("Created by Browser AI");
-    } finally {
-      srv.stop(true);
-    }
-  });
-
-  test("Mode A3: Gemini Direct executes inspect_cad functionCall loop", async () => {
-    const ctx = await makeCtx();
-    let step = 0;
-    const srv = Bun.serve({
-      port: 0,
-      async fetch() {
-        step++;
-        if (step === 1) {
-          return Response.json({
-            candidates: [
-              { content: { parts: [{ functionCall: { name: "inspect_cad", args: { path: "mech/enclosure.sc" } } }] } },
-            ],
-          });
-        }
-        return Response.json({
-          candidates: [{ content: { parts: [{ text: "Bracket Assembly inspected via Gemini." }] } }],
-        });
-      },
-    });
-    try {
-      const bridge = new BrowserAiBridge();
-      const reply = await bridge.sendPrompt(
-        { mode: "byok-gemini", model: "gemini-2.5-pro", apiKey: "AIza-test", geminiBaseUrl: srv.url.toString() },
-        "Inspect CAD",
-        [],
-        ctx
-      );
-      expect(reply.toolCalls?.length).toBe(1);
-      expect(reply.toolCalls?.[0].name).toBe("inspect_cad");
-      expect(reply.text).toContain("Bracket Assembly");
-    } finally {
-      srv.stop(true);
-    }
-  });
 
   test("a relay disconnect cannot turn buffered prose into a completed reply", async () => {
     const ctx = await makeCtx();

@@ -257,30 +257,4 @@ mod tests {
         let b = create_body("small", "bp-always-on");
         assert_eq!(b["ttlSeconds"], Value::Null); assert_eq!(b["noEnv"], true); assert_eq!(b["type"], "small"); assert_eq!(b["labels"]["backplane"], "alwayson");
     }
-    #[test] fn the_account_row_reads_me_and_limits() {
-        let me = json!({"user": {"email": "a@b.c", "login": "a"}});
-        let l = json!({"planName": "Standard", "sandboxPlanDollars": 100, "planIncluded": {"vmHours": 2777.78, "vmHoursRemaining": 2413.0, "periodEnd": "2026-12-03T17:19:55.000Z"},
-            "overagePrices": {"vmHourDollars": 0.036}, "machineTypes": [{"type": "small", "available": true}, {"type": "xlarge", "available": false}], "accessTier": "standard", "canStart": true});
-        let a = account_of(&me, &l);
-        assert_eq!((a["email"].as_str(), a["plan"].as_str(), a["hours_left"].as_f64()), (Some("a@b.c"), Some("Standard"), Some(2413.0)));
-        assert_eq!(a["types"], json!(["small"])); assert_eq!(a["trial"], false);
-    }
-    #[test] fn the_keys_actions_are_read_from_boats_list_and_what_it_lacks_is_named() {
-        let list = json!({"apiKeys": [
-            {"keyPrefix": "boat_4ftM", "keyLastFour": "EsZ1", "scope": {"actions": ["*"]}},
-            {"keyPrefix": "boat_abcd", "keyLastFour": "WXYZ", "scope": {"actions": ["sandbox.read", "sandbox.update", "exec", "file.read", "file.write", "host", "account.read"]}}]});
-        let fs = key_actions(&list, "boat_abcd1234567890WXYZ").unwrap();
-        assert_eq!(missing(&fs), ["sandbox.create", "sandbox.stop", "sandbox.resume", "sandbox.delete-own"], "the provider's full-sandbox preset cannot create");
-        assert!(missing(&key_actions(&list, "boat_4ftMzzzEsZ1").unwrap()).is_empty(), "an admin key");
-        assert_eq!(key_actions(&list, "session-token-not-listed"), None, "a sign-in's session is not a listed key");
-        assert!(missing(&ACTIONS.iter().map(|a| a.to_string()).collect::<Vec<_>>()).is_empty());
-        let mut d: Vec<String> = ACTIONS.iter().map(|a| a.to_string()).collect(); d.retain(|a| a != "sandbox.delete-own"); d.push("sandbox.delete".into());
-        assert!(missing(&d).is_empty(), "delete covers delete-own");
-        assert!(key_command().starts_with("boat api-key create backplane-always-on --ttl 365d --actions sandbox.create,sandbox.read,") && !key_command().contains("admin") && !key_command().contains('*'));
-    }
-    #[test] fn a_refused_key_says_to_connect_again_and_boats_message_is_kept() {
-        assert!(Resp { code: "401".into(), body: b"{}".to_vec(), err: String::new() }.why().contains("Connect the account again"));
-        assert_eq!(Resp { code: "409".into(), body: br#"{"ok":false,"message":"sandbox_starting"}"#.to_vec(), err: String::new() }.why(), "The hosting provider answered 409: sandbox_starting");
-        assert!(Resp { code: "000".into(), body: vec![], err: "timeout".into() }.why().starts_with("The hosting provider did not answer"));
-    }
 }

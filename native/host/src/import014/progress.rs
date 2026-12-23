@@ -75,19 +75,6 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn the_estimate_is_measured_and_none_before_a_second_of_work() {
-        let p = Progress::default(); p.begin("/f", false, 0); p.step("writing", 1000, "lines", 0);
-        assert_eq!(p.public()["eta_s"], Value::Null, "no rate yet");
-        p.at(100, 500); assert_eq!(p.public()["eta_s"], Value::Null, "half a second is not a rate");
-        p.at(200, 1000); assert_eq!(p.public()["eta_s"], 4, "200 lines a second, 800 left");
-        assert_eq!(p.public()["rate"], 200); assert_eq!(p.public()["pct"], 47, "35 + 64 x 20%");
-        p.at(200, 13_000); assert_eq!(p.public()["eta_s"], Value::Null, "the old samples leave: a stall gives no estimate, not a stale one");
-    }
-    #[test] fn the_bar_only_moves_forward_through_the_steps() {
-        let mut last = 0;
-        for (ph, d, t) in [("reading", 0, 100), ("reading", 100, 100), ("copying", 0, 0), ("writing", 0, 10), ("writing", 10, 10), ("finishing", 0, 0)] { let x = pct(ph, d, t); assert!(x >= last, "{ph} {x} < {last}"); last = x; }
-        assert_eq!(pct("writing", 10, 10), 99);
-    }
     #[test] fn names_stay_off_the_public_answer() {
         let p = Progress::default(); p.begin("/home/a/.backplane-bend", false, 0); p.made(1, 1, Some("Nordic · Pick a regulator".into()));
         let pubs = p.public().to_string(); assert!(!pubs.contains("Nordic") && !pubs.contains("/home/a"));

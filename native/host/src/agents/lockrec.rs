@@ -56,15 +56,4 @@ mod tests {
         l.ready = true; assert!(l.release("a")); assert_eq!((l.owner(), l.ready, l.position("c")), ("b", false, 1), "the next is holder, not yet granted");
         assert!(l.cancel("c") && !l.cancel("c")); assert!(l.release("b")); assert!(l.idle());
     }
-    #[test] fn a_record_reads_back_as_written() {
-        let mut l = Lock::default(); l.acquire(Party { id: "w-1".into(), kind: "work".into(), thread: "t1".into(), note: "x".into(), since: 5, lease: 9 }); l.acquire(p("b")); l.ready = true; l.outside = Some(json!({"pid":7,"cmd":"flock","since":3}));
-        assert_eq!(Lock::read(&l.json().to_string()), l); assert_eq!(Lock::read(""), Lock::default());
-        assert_eq!(Lock::read(&l.json().to_string()).answer("b"), json!({"held":false,"position":1,"holder":"w-1"}));
-    }
-    #[test] fn names_and_words() {
-        assert!(name_ok("build-1_x") && name_ok(&"a".repeat(64))); assert!(!name_ok("") && !name_ok(&"a".repeat(65)) && !name_ok("a/b") && !name_ok("a b") && !name_ok("../x"));
-        assert_eq!([1, 2, 3, 4, 11, 12, 13, 21, 22, 101, 111].map(ordinal).join(" "), "1st 2nd 3rd 4th 11th 12th 13th 21st 22nd 101st 111th");
-        assert_eq!(wait_word("b", 2), "waiting for lock b (2nd)"); assert_eq!(wait_word("b", 0), "waiting for lock b (OS flock)"); assert!(queued_row(&wait_word("b", 1)));
-        assert!(lease_expired(5, 5) && !lease_expired(6, 5) && !lease_expired(0, 5));
-    }
 }

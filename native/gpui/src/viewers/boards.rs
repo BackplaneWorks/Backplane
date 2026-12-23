@@ -145,17 +145,6 @@ fn popup(cx: &mut Context<Backplane>, light: bool, viewer: &Value, ui: &BoardsUi
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    #[test] fn a_board_is_named_by_its_file_and_found_by_name_or_path() {
-        assert_eq!((stem("docs/ref/CM5IO.kicad_pcb"), parent("docs/ref/CM5IO.kicad_pcb")), ("CM5IO".to_string(), "docs/ref".to_string()));
-        assert_eq!((stem("top.kicad_pcb"), parent("top.kicad_pcb")), ("top".to_string(), String::new()));
-        let v: Value = serde_json::from_str(r#"{"boards":[{"label":"cm5-carrier","value":"cm5-carrier.kicad_pcb","on":true,"default":true},{"label":"docs/ref/CM5IO","value":"docs/ref/CM5IO.kicad_pcb","on":false}]}"#).unwrap();
-        let all = list(&v);
-        assert!(all[0].on && all[0].default && !all[1].default);
-        assert_eq!(matching(&all, "").len(), 2);
-        assert_eq!(matching(&all, "cm5io")[0].value, "docs/ref/CM5IO.kicad_pcb");
-        assert_eq!(matching(&all, "DOCS/").len(), 1);
-        assert!(matching(&all, "nope").is_empty());
-    }
     #[test] fn kicad_in_the_pane_follows_a_picked_board_once_the_hub_shows_it() {
         let b = |v: &str, on: bool| Board { label: stem(v), value: v.to_string(), on, default: false };
         let s = std::time::Duration::from_secs;

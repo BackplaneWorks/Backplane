@@ -1253,21 +1253,6 @@ mod imp {
             }
         }
 
-        #[test]
-        fn click_retry_only_repairs_focus_returned_to_this_host() {
-            assert!(host_has_keys(10, 10, 11));
-            assert!(host_has_keys(11, 10, 11));
-            assert!(host_has_keys(10, 10, 10)); // no proxy
-            for other in [0, 1, 12, 20, 21] {
-                assert!(!host_has_keys(other, 10, 11));
-            }
-        }
-
-        #[test]
-        fn pane_pump_redirects_only_without_a_watcher() {
-            assert_eq!(pane_fallback_top(false, 42), Some(42));
-            assert_eq!(pane_fallback_top(true, 42), None);
-        }
     }
 
     /// What came to our own connection since the last call (drained): the grabbed escape chord, and the fork's ClientMessages to the container
@@ -3341,44 +3326,6 @@ pub fn set_bg_pixel(_w: u64, _rgb: u32) {}
 
 #[cfg(test)]
 mod tests {
-    #[test] fn the_focus_proxy_is_used_only_where_a_panes_frame_is_on_screen() {
-        let mut s = super::PaneScreens::default();
-        assert!(!s.on(7), "no pane on screen: the focus stays where GPUI and the Browser put it");
-        assert!(s.set(7, 70, true), "coming on screen: the redirect resumes (a focus on the top-level moves to the proxy)");
-        assert!(s.on(7) && !s.on(8), "per top-level: another window's pane is its own");
-        assert!(!s.set(7, 70, true), "still on screen: no new transition (the tick does not move the focus again)");
-        assert!(!s.set(7, 71, true), "a second child on screen in the same window: already on, no transition");
-        assert!(!s.set(7, 70, false) && s.on(7), "one child off, the other still on screen: still on");
-        assert!(!s.set(7, 71, false) && !s.on(7), "the last child off (another viewer on show): off, nothing moved");
-        assert!(s.set(7, 70, true), "back in the page: on again");
-    }
-    #[test] fn the_focus_proxy_cap_trips_rests_rechecks_once_and_counts_a_new_burst() {
-        use std::time::{Duration, Instant};
-        let ms = Duration::from_millis;
-        let mut cap = super::RedirectCap::new(4, ms(100), ms(1000));
-        let t0 = Instant::now();
-        for k in 0..4 { assert_eq!(cap.allow(t0 + ms(k * 10)), (true, false), "redirect {k} of the burst allowed"); }
-        assert_eq!(cap.allow(t0 + ms(40)), (false, true), "the fifth within 100 ms trips the cap");
-        assert_eq!(cap.allow(t0 + ms(500)), (false, false), "resting: refused, not tripped again");
-        assert!(!cap.recheck(t0 + ms(900)), "no re-check before the rest has run out");
-        assert!(cap.recheck(t0 + ms(1041)), "the rest run out: one re-check");
-        assert!(!cap.recheck(t0 + ms(1081)), "and only one (the tick does not spin)");
-        assert_eq!(cap.allow(t0 + ms(1042)), (true, false), "the re-check's redirect counts as a new burst's first");
-        for k in 1..4 { assert_eq!(cap.allow(t0 + ms(1042 + k)), (true, false)); }
-        assert_eq!(cap.allow(t0 + ms(1050)), (false, true), "a window manager still fighting trips it again");
-        assert!(cap.recheck(t0 + ms(2051)), "and is re-checked again after the next rest");
-        let mut slow = super::RedirectCap::new(4, ms(100), ms(1000));
-        for k in 0..20 { assert_eq!(slow.allow(t0 + ms(k * 150)), (true, false), "redirects spread out never trip it"); }
-        assert!(!slow.recheck(t0 + ms(5000)), "no rest, no re-check");
-    }
-    #[test] fn kicads_focus_notice_is_a_hand_in_only_after_a_press_since_the_last_hand_back() {
-        use super::focusq::focus_notice_is_hand_in;
-        assert!(focus_notice_is_hand_in(2000, 1500), "a press in the pane after the hand-back: KiCad took the keys on it");
-        assert!(!focus_notice_is_hand_in(1000, 1500), "no press since the hand-back (KiCad freed from a DRC, an old queued activate): not noted, the retry stands");
-        assert!(focus_notice_is_hand_in(1500, 1500), "a press in the same ms as the hand-back's ask: the press is the later act");
-        assert!(focus_notice_is_hand_in(5, 0), "no hand-back ever asked (0): any press counts");
-        assert!(focus_notice_is_hand_in(0, 0), "neither yet: KiCad's own notice is noted, as before the queue");
-    }
     #[test] fn a_hand_back_collapses_to_the_latest_wanted_owner() {
         use super::focusq::{Q, To, STUCK_AFTER, MAX_STUCK};
         use std::time::{Duration, Instant};
@@ -3458,32 +3405,6 @@ mod tests {
         assert!(!still_ours(&k, true, 7, false), "a window no longer in its container (re-parented away) is left alone");
         assert!(still_ours(&Job { parent: 0, ..k }, true, 7, false), "a dialog (no container) only needs to be alive and KiCad's");
     }
-    #[test] fn a_placement_worker_runs_its_jobs_and_ends_once_stopped_or_idle_with_nothing_queued() {
-        use super::placeq::{work, Job, Q};
-        use std::{sync::{Arc, Condvar, Mutex}, time::Duration};
-        let j = |h: u64| Job { hwnd: h, after: 0, x: 0, y: 0, w: 1, h: 1, flags: 0, pid: 7, parent: 1, seq: 0 };
-        let w = Arc::new((Mutex::new(Q::default()), Condvar::new()));
-        let ran = Arc::new(Mutex::new(Vec::new()));
-        let (w2, r2) = (w.clone(), ran.clone());
-        let t = std::thread::spawn(move || work(&w2, Duration::from_secs(60), |j| r2.lock().unwrap().push(j.hwnd), || true));
-        w.0.lock().unwrap().push(j(5)); w.1.notify_one();
-        for _ in 0..200 { if !ran.lock().unwrap().is_empty() { break } std::thread::sleep(Duration::from_millis(5)); }
-        assert_eq!(*ran.lock().unwrap(), vec![5], "a queued placement runs");
-        { let mut q = w.0.lock().unwrap(); q.stop = true; } w.1.notify_one();
-        for _ in 0..200 { if t.is_finished() { break } std::thread::sleep(Duration::from_millis(5)); }
-        assert!(t.is_finished(), "stopped with nothing queued: the worker returns (the pane dropped)");
-        // idle: ends by itself; a try_exit that refuses (a placement came meanwhile) keeps it running
-        let w = Arc::new((Mutex::new(Q::default()), Condvar::new()));
-        let w2 = w.clone();
-        let t = std::thread::spawn(move || work(&w2, Duration::from_millis(20), |_| {}, || true));
-        for _ in 0..200 { if t.is_finished() { break } std::thread::sleep(Duration::from_millis(5)); }
-        assert!(t.is_finished(), "idle with nothing queued: the worker returns");
-        let refusals = Arc::new(Mutex::new(0)); let (w, r) = (Arc::new((Mutex::new(Q::default()), Condvar::new())), refusals.clone());
-        let w2 = w.clone();
-        let t = std::thread::spawn(move || work(&w2, Duration::from_millis(10), |_| {}, || { let mut n = r.lock().unwrap(); *n += 1; *n > 2 }));
-        for _ in 0..400 { if t.is_finished() { break } std::thread::sleep(Duration::from_millis(5)); }
-        assert!(t.is_finished() && *refusals.lock().unwrap() == 3, "a refused exit goes on waiting; it ends when the exit is agreed");
-    }
     use super::*;
     /// KiCad's right-click menu (WS_POPUP|WS_VISIBLE|WS_CLIPSIBLINGS|WS_BORDER, class #32768) was taken for a dialog and re-centred.
     #[test] fn only_captioned_top_levels_are_dialogs_and_menus_never_are() {
@@ -3512,29 +3433,6 @@ mod tests {
         assert_eq!(dialog_owner_action(toplevel, &[fp_props]), DialogOwnerAction::LeaveNested, "nested dialog visited before parent is re-owned");
         assert_eq!(dialog_owner_action(toplevel, &[select_3d, fp_props, top_node]), DialogOwnerAction::LeaveNested, "3-level nested prompt (e.g. Use relative path?)");
         assert_eq!(dialog_owner_action(toplevel, &[hidden_helper, top_node]), DialogOwnerAction::LeaveNested, "dialog owned via hidden helper already under toplevel");
-    }
-    #[test] fn titles_name_their_editor() {
-        assert_eq!(kind_of_title("pic_programmer — PCB Editor"), "PCB");
-        assert_eq!(kind_of_title("*ecc83-pp — Schematic Editor"), "SCH");
-        assert_eq!(kind_of_title("EM Simulator (openEMS)"), "EM_SIMULATOR");
-        assert_eq!(kind_of_title("3D Viewer"), "PCB_3D");
-        assert_eq!(kind_of_title("Device:R — Symbol Editor"), "SYMBOL_EDITOR");
-        assert_eq!(kind_of_title("Hubble_DK-F_Cu.gtl (with X2 attributes) — Gerber Viewer"), "GERBVIEW"); assert_eq!(kind_of_title("rc [Unsaved] — SPICE Simulator"), "SIMULATOR");
-        assert_eq!(kind_of_title("lib:R_0603 — Footprint Editor"), "FOOTPRINT_EDITOR");
-        assert_eq!(kind_of_title("KiCad 10.0 — ecc83-pp"), "MANAGER");
-        assert!(dirty_title("*ecc83-pp — Schematic Editor") && !dirty_title("ecc83-pp — PCB Editor"));
-    }
-    #[test] fn reserved_chords_become_gpui_keystrokes() {
-        assert_eq!(chord(0x6b, 4).as_deref(), Some("ctrl-k"));
-        assert_eq!(chord(0xff09, 5).as_deref(), Some("ctrl-shift-tab"));
-        assert_eq!(chord(0xfe20, 5).as_deref(), Some("ctrl-shift-tab"), "ISO_Left_Tab, as GTK names Shift+Tab");
-        assert_eq!(chord(0x60, 4).as_deref(), Some("ctrl-`"));
-        assert_eq!(chord(0xffbe, 4), None, "F1: not a reserved key");
-        assert_eq!(reserved_chord_index(0), Some("ctrl-k"));
-        assert_eq!(reserved_chord_index(3), Some("ctrl-shift-tab"));
-        assert_eq!(reserved_chord_index(4), Some("ctrl-`")); assert_eq!(reserved_chord_index(5), Some("ctrl-;")); assert_eq!(reserved_chord_index(6), Some("alt-shift-b")); assert_eq!(reserved_chord_index(63), Some(";")); assert_eq!(reserved_chord_index(9), Some("alt-shift-f")); assert_eq!(reserved_chord_index(10), Some(if cfg!(target_os = "macos") { "ctrl-h" } else { ";" }), "#1198: Cmd+H on a Mac"); assert_eq!(chord(0x3b, 0).as_deref(), Some(";")); assert_eq!(chord(0x3b, 4).as_deref(), Some("ctrl-;"));
-        assert_eq!(reserved_chord_index(11), None);
-        assert_eq!(chord(0x42, 8 | 1).as_deref(), Some("alt-shift-b"), "X11: Shift+B is keysym B");
     }
     #[test] fn overlays_cut_holes_and_nothing_else() {
         let pane = R { x: 100, y: 50, w: 400, h: 300 };

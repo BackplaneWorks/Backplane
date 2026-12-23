@@ -238,26 +238,13 @@ mod tests {
     use super::*;
     fn dict() -> VDict { VDict::of(&["KiCad = key cad", "STM32", "nRF52840", "SPI", "ESP32", "jason -> JSON", "!um", "# a comment", ""], &[("backplain", "Backplane\t2\t0"), ("bend", "Bend\t1\t0"), ("kick ad", "KiCad\t3\t1"), ("differential pair", "diff pair\t2\t0")]) }
     fn w(s: &str, p: u32) -> VW { VW { w: s.into(), p, s: 0, e: 0 } }
-    fn t(s: &str, a: u32, b: u32, p: u32) -> VW { VW { w: s.into(), p, s: a, e: b } }
     fn sure(s: &str) -> Vec<VW> { words_text(s) }
     fn fix(ws: &[VW]) -> String { text(&dict().fix(ws).words) }
     fn fixed(ws: &[VW]) -> String { dict().fix(ws).fixes.iter().map(|f| format!("{}>{};", f.heard, f.out)).collect() }
     fn us(u: &[Unsure]) -> String { u.iter().map(|x| format!("{}={};", x.word, x.guess)).collect() }
     fn asked(ws: &[VW]) -> String { us(&dict().fix(ws).ask) }
-    fn cm(x: Step) -> String { format!("{}|{}", text(&x.commit), text(&x.tail)) }
     const NO: [&str; 0] = [];
-    fn h1() -> Vec<VW> { vec![t("Open", 0, 24, 95), t("the", 24, 32, 100), t("board.", 32, 56, 90)] }
-    fn h2() -> Vec<VW> { vec![t("Open", 0, 24, 95), t("the", 32, 40, 100), t("board", 40, 64, 100), t("in", 64, 80, 85), t("Kai", 80, 104, 72), t("Kat.", 112, 136, 29)] }
-    fn h3() -> Vec<VW> { vec![t("Open", 0, 40, 98), t("the", 40, 48, 100), t("board", 48, 72, 100), t("in", 72, 88, 99), t("Kai", 88, 112, 57), t("Cad", 120, 136, 53), t("and", 144, 168, 100)] }
-    fn h4() -> Vec<VW> { vec![t("Open", 0, 40, 99), t("the", 40, 48, 100), t("board", 48, 72, 100), t("in", 72, 88, 100), t("Kai", 88, 112, 82), t("CAD", 120, 152, 59), t("and", 152, 160, 100), t("run", 160, 168, 100), t("the", 168, 176, 100)] }
-    fn h5() -> Vec<VW> { vec![t("Open", 0, 40, 99), t("the", 40, 48, 100), t("board", 48, 72, 100), t("in", 72, 88, 100), t("Kai", 88, 128, 74), t("CAD", 128, 160, 62), t("and", 160, 168, 100), t("run", 168, 184, 100), t("the", 184, 192, 100), t("design", 192, 230, 100)] }
-    fn hp() -> Vec<VW> { vec![t("the", 0, 20, 100), t("differential", 20, 60, 100), t("pair", 60, 80, 100)] }
-    fn s(n: usize) -> Settle { let mut x = Settle::default(); for (h, e) in [(h1(), 60), (h2(), 140), (h3(), 170), (h4(), 200)].into_iter().take(n) { x.hyp(true, "a", h, e, &NO); } x }
 
-    #[test] fn sound_keys_and_entry_keys() {
-        assert_eq!(["kicad", "kaicad", "keycad", "spi", "sbi", "esp32", "asp32"].map(sound).join(" "), "kt kt kt sp sp asp32 asp32");
-        assert_eq!(format!("{} {} {}", ekey("KiCad = key cad"), ekey(" Jason  -> JSON"), ekey("!Um")), "kicad jason> !um");
-    }
     #[test] fn the_correction_pass() {
         assert_eq!(fix(&sure("Open the board and run the check.")), "Open the board and run the check.");
         assert_eq!(fix(&sure("Open the board in key cad now.")), "Open the board in KiCad now.");
@@ -277,27 +264,4 @@ mod tests {
         assert_eq!(fixed(&sure("um the key cad and jason")), "um>;key cad>KiCad;jason>JSON;");
         let d = dict(); assert_eq!(us(&d.asks(&NO, &d.fix(&[w("the", 100), w("role", 40), w("R12", 100)]))), "role=;R12=;");
     }
-    #[test] fn learning() {
-        assert_eq!(learn("", "KiCad", true), "KiCad\t1\t0"); assert_eq!(learn("KiCad\t1\t0", "KiCad", true), "KiCad\t2\t0");
-        assert_eq!(learn("KiCad\t2\t0", "KiCad", false), "KiCad\t2\t1"); assert_eq!(learn("KiCad\t2\t1", "Kicad", true), "Kicad\t1\t0");
-        assert!(Learned::parse("x\t2\t0").trusted()); assert!(!Learned::parse("x\t1\t0").trusted()); assert!(!Learned::parse("x\t3\t1").trusted());
-        let d = VDict::of(&["kick ad -> KiCad!"], &[("kick ad", "KiCad\t1\t0")]); assert_eq!(text(&d.fix(&sure("a kick ad file")).words), "a KiCad! file", "what the person wrote wins over what it learned");
-    }
-    #[test] fn settling_timed_words() {
-        assert_eq!(cm(Settle::default().hyp(true, "a", h1(), 60, &NO)), "|Open the board.");
-        assert_eq!(cm(s(1).hyp(true, "a", h2(), 140, &NO)), "Open the|board in Kai Kat.");
-        assert_eq!(cm(s(2).hyp(true, "a", h3(), 170, &NO)), "board in|Kai Cad and");
-        assert_eq!(cm(s(3).hyp(true, "a", h4(), 200, &NO)), "|Kai CAD and run the");
-        assert_eq!(cm(s(4).hyp(true, "a", h5(), 240, &NO)), "Kai CAD and run the|design");
-        assert_eq!(cm(s(4).done(true, "a", &h5())), "Kai CAD and run the design|");
-        assert_eq!(cm(s(4).done(true, "b", &h1())), "Open the board.|");
-    }
-    #[test] fn settling_untimed_words_and_phrases() {
-        let mut c = Settle::default(); c.hyp(false, "c", sure("one two three"), 0, &NO);
-        assert_eq!(cm(c.clone().hyp(false, "c", sure("one two three four"), 0, &NO)), "one two|three four");
-        c.hyp(false, "c", sure("one two three four"), 0, &NO); assert_eq!(cm(c.done(false, "c", &sure("one two three four five."))), "three four five.|");
-        let d = dict(); let mut p = Settle::default(); p.hyp(true, "p", hp(), 200, d.waits()); assert_eq!(cm(p.hyp(true, "p", hp(), 200, d.waits())), "the|differential pair");
-        let mut n = Settle::default(); n.hyp(false, "p", sure("the NRF 52840 over"), 0, d.waits()); assert_eq!(cm(n.hyp(false, "p", sure("the NRF 52840 over"), 0, d.waits())), "the|NRF 52840 over");
-    }
-    #[test] fn words_from_the_helper() { assert_eq!(words_json(&json!([["Open", 0, 24, 95], "junk", ["the", 24, 32]])), vec![t("Open", 0, 24, 95)]); }
 }

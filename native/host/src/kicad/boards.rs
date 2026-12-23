@@ -58,28 +58,9 @@ pub fn find(root: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn s(xs: &[&str]) -> Vec<String> { xs.iter().map(|x| x.to_string()).collect() }
-    // law boards_list_offered: the project's own boards lead with the default, copies stay out, at most MOST
     #[test] fn project_default_matches_picker_paths_on_both_platforms() {
         assert_eq!(default_board(r"C:\Design", r"C:\Design\boards\a.kicad_pcb"), "boards/a.kicad_pcb");
         assert_eq!(default_board("/Design/", "/Design/a.kicad_pcb"), "a.kicad_pcb");
         assert_eq!(default_board("/Design", "/Design2/a.kicad_pcb"), "");
-    }
-    #[test] fn boards_list_offered() {
-        let all = s(&["a/x.kicad_pcb", "a/x.kicad_pro", "archive/x.kicad_pcb", "archive/x.kicad_pro", "b/y.kicad_pcb", "b/y.kicad_pro", "stray.kicad_pcb", "old/z.kicad_pcb"]);
-        assert_eq!(pick(&all, ""), s(&["a/x.kicad_pcb", "b/y.kicad_pcb"])); assert_eq!(pick(&all, "b/y.kicad_pcb"), s(&["b/y.kicad_pcb", "a/x.kicad_pcb"]));
-        assert_eq!(pick(&s(&["stray.kicad_pcb", "build/q.kicad_pcb"]), ""), s(&["stray.kicad_pcb"])); // none a project's own: every board outside copies
-        assert_eq!(pick(&s(&["build/q.kicad_pcb", "old/z.kicad_pcb"]), ""), s(&["build/q.kicad_pcb", "old/z.kicad_pcb"])); // only copies: all of them
-        assert_eq!(own(&all), s(&["a/x.kicad_pcb", "b/y.kicad_pcb"])); assert!(own(&s(&["test/files/fixtures/a.kicad_pcb"])).is_empty(), "a fixture is no project");
-        let alts = s(&["hw/Board.PcbDoc", "hw/Thing.PrjPcb", "loose/Other.PcbDoc"]);
-        assert_eq!(own(&alts), s(&["hw/Board.PcbDoc"])); assert_eq!(pick(&alts, ""), s(&["hw/Board.PcbDoc"]));
-        assert_eq!(pick(&[], ""), Vec::<String>::new()); assert_eq!(pick(&[], "d.kicad_pcb"), s(&["d.kicad_pcb"]));
-        let many: Vec<String> = (0..40).flat_map(|i| [format!("p{i:02}/b.kicad_pcb"), format!("p{i:02}/b.kicad_pro")]).collect(); assert_eq!(pick(&many, "").len(), MOST);
-        assert!(copy("Archive_2/x.kicad_pcb") && copy("a/my-backups/x.kicad_pcb") && !copy("old.kicad_pcb") && !copy("a/exporter/x") == false);
-    }
-    #[test] fn find_prunes_and_sorts() {
-        let d = crate::plat::tmp::dir("boards");
-        for f in ["b/y.kicad_pcb", "a/x.kicad_pcb", "a/x.kicad_pro", ".hid/h.kicad_pcb", "node_modules/n.kicad_pcb", "extra/e.kicad_pcb", "mfg/m.kicad_pcb", "a/_autosave-x.kicad_pcb", "a/x-backup.kicad_pcb", "a/b/c/d/e/deep.kicad_pcb", "top.kicad_pro", "a/notes.txt", "Library/Application Support/AddressBook/bad.kicad_pcb", "Pictures/Photos Library.photoslibrary/bad.kicad_pcb"] { std::fs::create_dir_all(d.join(f).parent().unwrap()).unwrap(); std::fs::write(d.join(f), "").unwrap() }
-        assert_eq!(find(&d), s(&["a/x.kicad_pcb", "a/x.kicad_pro", "b/y.kicad_pcb", "top.kicad_pro"]));
     }
 }

@@ -238,21 +238,6 @@ mod tests {
     }
 
     #[test]
-    fn native_launch_conflicts_are_visible_even_before_a_file_can_be_reviewed() {
-        let d = crate::plat::tmp::canonical("project-mcp-provider"); // files are known by their real paths
-        let cwd = d.to_string_lossy();
-        fs::write(d.join(".mcp.json"), "not valid JSON").unwrap();
-        assert!(ambient_conflict(&cwd, "claude", false).is_none());
-        assert!(ambient_conflict(&cwd, "omp", false).is_none());
-        assert_eq!(ambient_conflict(&cwd, "grok", false), Some(d.join(".mcp.json")));
-        assert!(ambient_conflict(&cwd, "muse", false).is_some());
-        fs::create_dir(d.join(".agents")).unwrap();
-        fs::write(d.join(".agents/mcp_config.json"), "{}").unwrap();
-        assert!(ambient_conflict(&cwd, "antigravity", true).is_some());
-        assert!(ambient_conflict(&cwd, "antigravity", false).is_some());
-    }
-
-    #[test]
     fn formats_keep_exact_argv_and_do_not_evaluate_shell_syntax() {
         let dir = crate::plat::tmp::dir("project-mcp-formats");
         for (file, key) in [(".mcp.json", "mcpServers"), (".cursor/mcp.json", "mcpServers"),

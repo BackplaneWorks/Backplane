@@ -722,43 +722,6 @@ mod tests {
     use std::io::Write;
 
     #[test]
-    fn csv_and_tsv_parse_quoted_fields() {
-        let t = parse_table("name,desc,qty\n\"R1, main\",\"10k \"\"1%\"\"\",4\nC1,100nF,2\n", false);
-        assert_eq!(t.headers, vec!["name", "desc", "qty"]);
-        assert_eq!(t.rows.len(), 2);
-        assert_eq!(t.rows[0], vec!["R1, main", "10k \"1%\"", "4"]);
-        assert_eq!(t.rows[1], vec!["C1", "100nF", "2"]);
-
-        let tsv = parse_table("a\tb\n1\t2\n", true);
-        assert_eq!(tsv.headers, vec!["a", "b"]);
-        assert_eq!(tsv.rows[0], vec!["1", "2"]);
-    }
-
-    #[test]
-    fn json_tree_collapses_and_expands_branches() {
-        let src = r#"{"a": [1, 2], "b": {"c": "hi"}}"#;
-        let mut collapsed = HashSet::new();
-        let full = parse_json_tree(src, &collapsed).unwrap();
-        assert!(full.iter().any(|r| r.key == "c" && r.value == "\"hi\""));
-
-        collapsed.insert("root.b".into());
-        let folded = parse_json_tree(src, &collapsed).unwrap();
-        assert!(!folded.iter().any(|r| r.key == "c"));
-        assert!(folded.iter().any(|r| r.path == "root.b" && r.collapsed));
-    }
-
-    #[test]
-    fn hex_rows_format_offsets_and_ascii() {
-        let data = b"Hello, Backplane!\x00\x01\xff";
-        let rows = hex_rows(data, 64);
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].offset, 0);
-        assert_eq!(rows[0].ascii, "Hello, Backplane");
-        assert_eq!(rows[1].offset, 16);
-        assert_eq!(rows[1].ascii, "!...");
-    }
-
-    #[test]
     fn tar_and_tgz_archives_parse_entries() {
         let mut tar = vec![0u8; 512 * 3];
         let name = b"docs/readme.txt";

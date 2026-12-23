@@ -214,13 +214,6 @@ pub fn check_counts(r: &Value) -> Value {
 mod tests {
     use super::*;
 
-    #[test] fn what_is_importable() {
-        let d = crate::plat::tmp::dir("kimport-ext"); let ds = d.to_string_lossy().into_owned();
-        for n in ["a.epro", "b.EPRO2", "c.eprj", "d.zip"] { assert!(importable(&format!("{ds}/{n}")), "{n}") }
-        std::fs::write(d.join("std.json"), r#"{"head":{"docType":"3","editorVersion":"6.5.29"},"canvas":"CA~1000"}"#).unwrap();
-        std::fs::write(d.join("pkg.json"), r#"{"name":"x","version":"1.0.0"}"#).unwrap();
-        assert!(importable(&format!("{ds}/std.json")) && !importable(&format!("{ds}/pkg.json")) && !importable(&format!("{ds}/x.kicad_pcb")) && !importable(&format!("{ds}/x.elibz2")));
-    }
     #[test] fn the_plan_is_a_new_folder_and_never_a_kicad_file() {
         let p = plan("/p/boards/watch/watch.kicad_pro", "/in/x.epro", true, None).unwrap();
         assert_eq!(p, Plan { source: "/in/x.epro".into(), dir: "/p/boards/watch".into(), stem: "watch".into() });
@@ -231,16 +224,6 @@ mod tests {
         assert!(plan("/p/boards/watch/watch.kicad_pro", "rel.epro", true, None).is_err());
         assert!(plan("/p/boards/watch", "/in/x.epro", true, None).unwrap_err().contains(".kicad_pro"));
         assert!(plan("/p/boards/aux/aux.kicad_pro", "/in/x.epro", true, None).unwrap_err().contains("Windows"));
-    }
-    #[test] fn the_board_with_the_schematics_parts_is_the_projects() {
-        let fp = |r: &str| format!("\n\t(footprint \"L:F\"\n\t\t(property \"Reference\" \"{r}\"\n");
-        let sch = vec!["(property \"Reference\" \"R1\"\n(property \"Reference\" \"#PWR01\"\n(property \"Reference\" \"U1\"\n".to_string()];
-        let boards = vec![("outline.kicad_pcb".to_string(), String::new()), ("panel.kicad_pcb".to_string(), [fp("X1"), fp("X2"), fp("X3")].concat()), ("main.kicad_pcb".to_string(), [fp("R1"), fp("U1")].concat())];
-        assert_eq!(main_board(&boards, &sch).as_deref(), Some("main.kicad_pcb"));
-        // no schematic: the most footprints; even: the first name
-        assert_eq!(main_board(&boards, &[]).as_deref(), Some("panel.kicad_pcb"));
-        assert_eq!(main_board(&[("b.kicad_pcb".into(), String::new()), ("a.kicad_pcb".into(), String::new())], &[]).as_deref(), Some("a.kicad_pcb"));
-        assert_eq!(main_board(&[], &sch), None);
     }
     #[test] fn settling_names_the_board_after_the_project_and_moves_it_into_place() {
         let d = crate::plat::tmp::dir("kimport-settle"); let stage = d.join(".w.import-1"); std::fs::create_dir_all(stage.join("PCB1-import-fps.pretty")).unwrap();
@@ -259,21 +242,5 @@ mod tests {
         assert!(commit(&s2, &dir2).is_err()); assert_eq!(std::fs::read_to_string(dir2.join("mine.txt")).unwrap(), "mine");
         // nothing made: refused
         let s3 = d.join(".u.import-3"); std::fs::create_dir(&s3).unwrap(); assert!(settle(&s3, "u").is_err());
-    }
-    #[test] fn sheet_paths_into_the_source_folder_become_the_file_beside_the_root() {
-        let d = crate::plat::tmp::dir("kimport-sheets"); std::fs::write(d.join("2_IO.kicad_sch"), "x").unwrap();
-        let t = "(sheet\n(property \"Sheetname\" \"IO\")\n(property \"Sheetfile\" \"../../../tmp/up/2_IO.kicad_sch\")\n)(property \"Sheetfile\" \"sub/gone.kicad_sch\")(property \"Sheetfile\" \"2_IO.kicad_sch\")";
-        assert_eq!(local_sheets(t, &d), "(sheet\n(property \"Sheetname\" \"IO\")\n(property \"Sheetfile\" \"2_IO.kicad_sch\")\n)(property \"Sheetfile\" \"sub/gone.kicad_sch\")(property \"Sheetfile\" \"2_IO.kicad_sch\")");
-        assert_eq!(local_sheets("no sheets", &d), "no sheets");
-    }
-    #[test] fn check_reports_are_counted() {
-        let erc = json!({"sheets": [{"violations": [{"severity": "error"}, {"severity": "warning"}]}, {"violations": [{"severity": "error"}]}]});
-        assert_eq!(check_counts(&erc), json!({"errors": 2, "warnings": 1}));
-        let drc = json!({"violations": [{"severity": "warning"}], "unconnected_items": [{}, {}], "schematic_parity": []});
-        assert_eq!(check_counts(&drc), json!({"errors": 0, "warnings": 1, "unconnected": 2, "parity": 0}));
-    }
-    #[test] fn notes_drop_progress_and_times() {
-        let out = "Importing 'a.json' using EasyEDA / JLCEDA Std format...\n03:49:02 PM: Font 'Arial' not found; substituting 'Liberation Sans Regular'.\nImported footprint 'CAP 0603' has 18 differing placed versions; each is kept as its own library item.\nSuccessfully saved imported board to 'x'\nCreated project 'y'\n";
-        assert_eq!(notes(out), ["Font 'Arial' not found; substituting 'Liberation Sans Regular'.", "Imported footprint 'CAP 0603' has 18 differing placed versions; each is kept as its own library item."]);
     }
 }

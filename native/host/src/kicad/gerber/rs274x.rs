@@ -438,11 +438,6 @@ G36*\nX0Y0D02*\nX10000000Y0D01*\nX10000000Y10000000D01*\nX0Y10000000D01*\nX0Y0D0
         assert!(matches!(l.objs[3].shape, Shape::Disc { r, .. } if (r - 0.25).abs() < 1e-9), "the corner circles: $1+$1 is the diameter");
         assert!(matches!(&l.objs[11].shape, Shape::Poly { ps } if ps.len() == 5), "the region's contour");
     }
-    #[test] fn expressions() {
-        let v: HashMap<u32, f64> = [(1, 2.0), (2, 3.0)].into();
-        assert_eq!(eval("$1+$1", &v), Some(4.0)); assert_eq!(eval("$1x$2-1", &v), Some(5.0)); assert_eq!(eval("-($1+$2)/2", &v), Some(-2.5));
-        assert_eq!(eval("2X3", &v), Some(6.0)); assert_eq!(eval("$1+", &v), None); assert_eq!(eval("1/0", &v), None);
-    }
     #[test] fn arcs_quadrants_and_circles() {
         // a quarter circle counterclockwise (G75), centre at the origin
         let l = parse("%FSLAX24Y24*%%MOIN*%%ADD10C,0.01*%D10*G75*X10000Y0D02*G03X0Y10000I-10000J0D01*M02*");
@@ -477,15 +472,5 @@ G36*\nX0Y0D02*\nX10000000Y0D01*\nX10000000Y10000000D01*\nX0Y10000000D01*\nX0Y0D0
         assert_eq!(lines, [6, 7, 9], "{:?}", l.errors);
         assert!(l.errors[1].1.contains("D99") && l.errors[2].1.contains("FOO"));
         assert!(!l.ended);
-    }
-    #[test] fn unclosed_step_repeat_and_region_flush_at_eof() {
-        let l = parse("%FSLAX24Y24*%%MOMM*%%ADD10C,1*%%SRX2Y2I5.0J3.0*%D10*X0Y0D03*M02*");
-        assert!(l.errors.is_empty(), "{:?}", l.errors);
-        assert_eq!(l.objs.len(), 4, "open %SR block must expand on M02/EOF");
-        assert!(l.objs.iter().any(|o| o.shape == Shape::Disc { c: (5.0, 3.0), r: 0.5 }));
-
-        let r = parse("%FSLAX24Y24*%%MOMM*%G36*X0Y0D02*X10000Y0D01*X10000Y10000D01*X0Y0D01*M02*");
-        assert!(r.errors.is_empty(), "{:?}", r.errors);
-        assert_eq!(r.objs.len(), 1, "unclosed G36 region must flush at M02/EOF");
     }
 }

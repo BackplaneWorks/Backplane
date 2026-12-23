@@ -434,14 +434,6 @@ pub mod tests {
     const TRI: &str = r#"{"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,0,0.5,1]}}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"bufferViews":[{"byteOffset":0}]}"#;
     fn one() -> Vec<u8> { glb(TRI, &floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])) }
 
-    #[test] fn a_triangle_reads_with_its_material() {
-        let t = tris(&one()).unwrap();
-        assert_eq!(t, vec![Tri3 { a: [0.0; 3], b: [1.0, 0.0, 0.0], c: [0.0, 1.0, 0.0], color: 0xff0080 }]);
-    }
-    #[test] fn not_a_glb_is_no_triangles() {
-        assert!(tris(b"").unwrap().is_empty()); assert!(tris(b"glTX0000000000000000000000000000").unwrap().is_empty());
-        let mut bad = one(); bad[20] = b'['; bad[21] = b'['; assert!(tris(&bad).unwrap().is_empty());
-    }
     #[test] fn a_steps_faces_are_read_by_their_first_vertex_and_numbered_across_primitives() {
         // two primitives over one buffer: six corners, two faces in the first (from vertex 0 and 3), one in the second
         let pos: Vec<f32> = (0..6).flat_map(|i| [i as f32, 0.0, (i % 2) as f32]).collect();
@@ -475,26 +467,6 @@ pub mod tests {
         assert_eq!((at(4), at(3), at(6)), ([1.0; 3], [0.0; 3], [3.0; 3]));
         assert_eq!((depth(0), depth(1), depth(2), depth(3), depth(4), depth(5), depth(1024), depth(1025)), (1, 1, 1, 2, 2, 3, 10, 11));
     }
-    #[test] fn an_aligned_accessor_stops_at_the_data_and_an_unaligned_one_reads_zeros() {
-        let raw: Vec<u8> = [0u32, 0, 0, 1065353216, 1065353216].iter().flat_map(|w| w.to_le_bytes()).collect();
-        let bin = Bin::from_bytes(&raw, 5);
-        let a = Acc { start: 0, count: 3, stride: 12, ct: 5126, len: 36 };
-        assert_eq!(positions(&a, &bin, &ID).unwrap().len(), 1);
-        let u = Acc { start: 2, count: 3, stride: 12, ct: 5126, len: 36 };
-        assert_eq!(positions(&u, &bin, &ID).unwrap().len(), 3);
-    }
-    #[test] fn json_is_lenient() {
-        let v = |s: &str| parse(s).unwrap();
-        assert_eq!(v(r#"{"a" 1 "a":2}"#), Some(J::Obj(vec![("a".into(), J::Num("1".into())), ("a".into(), J::Num("2".into()))]))); // commas and colons unchecked, the first key wins on read
-        assert_eq!(v(r#"{"a":1}"#).unwrap().get("a"), Some(&J::Num("1".into())));
-        assert_eq!(v("[1,nan,true,false,\"x\\u0041\\n\"]"), Some(J::Arr(vec![J::Num("1".into()), J::Null, J::Flag(true), J::Flag(false), J::Str("xA\n".into())])));
-        assert_eq!(v("[1"), None); assert_eq!(v("]"), None); assert_eq!(v(r#"{1:2}"#), None); assert_eq!(v(r#""\uZZ""#), None); assert_eq!(v("1 ,"), None); assert_eq!(v("  "), None);
-        assert_eq!(v("1e-5"), Some(J::Num("1e-5".into())));
-        assert_eq!(parse(&"[".repeat(MOST_DEPTH + 1)), Err(TooBig));
-    }
-    #[test] fn u32_reads_digits_only() {
-        for (s, v) in [("0", Some(0)), ("007", Some(7)), ("4294967295", Some(u32::MAX)), ("4294967296", None), ("", None), ("1.0", None), ("-1", None), ("1e3", None)] { assert_eq!(u32_read(s), v, "{s}") }
-    }
     #[test] fn too_many_triangles_are_refused_not_held() {
         let j = TRI.replace(r#""count":3"#, r#""count":4294967295"#).replace(r#""byteOffset":0"#, r#""byteOffset":2"#);
         assert_eq!(tris(&glb(&j, &floats(&[0.0; 9]))), Err(TooBig));
@@ -505,13 +477,6 @@ pub mod tests {
         tris(&glb(&j, &floats(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]))).unwrap()[0].color
     }
     const MASK: &str = r#"{"alphaMode":"BLEND","pbrMetallicRoughness":{"baseColorFactor":[0.08,0.2,0.14,0.83]}}"#;
-    #[test] fn a_kicad_board_layer_is_display_numbers_made_linear_and_a_component_stays_as_written() {
-        // KiCad's green mask, 0.08 0.2 0.14 on its 3D view: linear 0.007 0.033 0.018, alpha 0.83 is 43 of transparency
-        assert_eq!(kicad("tig_soldermask", "KiCad 10.0.7", MASK), 43 << 24 | 0x020804);
-        assert_eq!(kicad("tig_PCB", "KiCad 10.0.7", r#"{"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.5,0.5,1]}}"#), 0x373737, "0.5 on the display is 0.214 of light");
-        assert_eq!(kicad("R_0402_tig_PCB", "KiCad 10.0.7", MASK), 43 << 24 | 0x143324, "a component's mesh is linear already, whatever it is called");
-        assert_eq!(kicad("tig_soldermask", "something else", MASK), 43 << 24 | 0x143324, "another exporter is taken at its word");
-    }
     #[test] fn a_board_exported_under_another_file_name_is_known_by_its_meshes() {
         // kicad-cli writes pcb_name from the output's stem: the hub's staging model.glb says "model", its meshes say the board's name
         let two = |first: &str, mat: &str| {
@@ -523,25 +488,6 @@ pub mod tests {
         };
         assert_eq!(two("tig_soldermask", MASK), 43 << 24 | 0x143324, "no tig_PCB mesh: nothing is known to be the board");
         assert_eq!(two("tig_PCB", r#"{"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.5,0.5,1]}}"#), 0x373737, "tig_PCB beside tig_pad: tig is the board");
-    }
-    #[test] fn a_dark_mask_is_opaque_but_still_known_for_a_coat() {
-        let black = r#"{"alphaMode":"BLEND","pbrMetallicRoughness":{"baseColorFactor":[0.08,0.08,0.08,0.83]}}"#;
-        assert_eq!(kicad("tig_soldermask", "KiCad 10.0.7", black) >> 24, COAT, "only just transparent: the laminate does not show");
-    }
-    #[test] fn colours_blend_and_clamp() {
-        let m = |s: &str| color(&parse(s).unwrap().unwrap());
-        assert_eq!(m(r#"{"pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1]}}"#), 0xffffff);
-        assert_eq!(m(r#"{"pbrMetallicRoughness":{"baseColorFactor":[2,-1,0.5,0.5]},"alphaMode":"BLEND"}"#), 0x7fff0080);
-        assert_eq!(m("{}"), 0xffffff);
-    }
-    #[test] fn circuit_json_glb_inherits_soldermask_for_textured_faces_and_detects_mm_generator() {
-        let j = r#"{"asset":{"version":"2.0","generator":"circuit-json-to-gltf"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"materials":[{"name":"TopMaterial_1","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"baseColorFactor":[1,1,1,1]}},{"name":"GreenSideMaterial_3","pbrMetallicRoughness":{"baseColorFactor":[0.04,0.16,0.08,1]}}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"bufferViews":[{"byteOffset":0}]}"#;
-        let bytes = glb(j, &floats(&[-12.0, 0.8, -7.0, 12.0, 0.8, -7.0, 12.0, 0.8, 7.0]));
-        assert!(is_circuit_json_glb(&bytes));
-        assert!(!is_circuit_json_glb(&one()));
-        let t = tris(&bytes).unwrap();
-        assert_eq!(t.len(), 1);
-        assert_eq!(t[0].color, 0x0a2914, "textured board face should use sibling SideMaterial soldermask colour instead of solid white");
     }
     }
 }

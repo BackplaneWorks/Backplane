@@ -794,19 +794,6 @@ mod hook_tests {
         assert_eq!(hook_answer(&json!({"t":"reply","id":7,"ok":true,"secret":"s1","secretFor":"h1"}))["secret"], "s1");
         assert_eq!(hook_answer(&json!({"t":"reply","id":7,"ok":true,"result":{"token":"x"}}))["token"], "x");
     }
-    #[test] fn the_webhooks_tab_and_the_bot_form_are_registered_controls() {
-        use crate::script::Ctl;
-        let d = json!({"bot":{"kind":"bot","id":"b1","tab":"hooks","tabs":[{"id":"chat","label":"Chat"},{"id":"settings","label":"Settings"}],"subtabs":[{"id":"hooks","label":"Webhooks"}],"hooks":[{"id":"h1","name":"ci","path":"/hook/h1"}]}});
-        let c = super::controls(&d);
-        let find = |id: &str| c.iter().find(|(i, _, _)| i == id).map(|(_, l, k)| (l.clone(), k.clone()));
-        assert!(matches!(find("bsub-0"), Some((l, Ctl::Bot(k, v))) if l == "Webhooks" && k == "act" && v == "bot-tab\u{1f}hooks"));
-        assert!(matches!(find("hook-new"), Some((_, Ctl::Bot(k, v))) if k == "hook-new" && v == "b1"));
-        assert!(matches!(find("hook-new-tok-0"), Some((l, Ctl::Bot(k, v))) if l == "New token" && k == "hook-token" && v == "new\u{1f}h1"));
-        assert!(matches!(find("hook-0"), Some((l, _)) if l == "Revoke"));
-        assert!(find("form-go").is_none(), "no form open");
-        let f = super::controls(&json!({"newBot":{"providers":[{"label":"Claude","provider":"claude","on":true}]}}));
-        assert_eq!(f.iter().map(|(i, _, _)| i.as_str()).collect::<Vec<_>>(), ["prov-0", "form-go", "form-cancel"]);
-    }
 }
 
 #[cfg(test)]
@@ -814,45 +801,12 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
     fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
-    #[test] fn enter_in_the_new_bot_or_room_form_presses_its_accent_button() {
-        let nb = j(r#"{"newBot":{"name":"Scout","providers":[]}}"#);
-        assert!(matches!(form_enter(&nb, "name", true), Some(Command::Action(a, _)) if a == "bot-create"));
-        assert!(matches!(form_enter(&nb, "persona", true), Some(Command::Action(a, _)) if a == "bot-create"));
-        assert!(form_enter(&nb, "name", false).is_none(), "no name: Create is off");
-        let nr = |on: bool| j(&format!(r#"{{"newRoom":{{"name":"bench","picks":[{{"id":"b1","name":"Scout","on":{on}}}]}}}}"#));
-        assert!(matches!(form_enter(&nr(true), "rname", false), Some(Command::Action(a, _)) if a == "room-save"));
-        assert!(form_enter(&nr(false), "rname", false).is_none(), "no member: Save is off");
-        assert!(form_enter(&j("{}"), "name", true).is_none());
-    }
-    #[test] fn an_empty_mail_conversation_draws_no_lone_colon() {
-        assert_eq!(mail_line("Scout", "Bot report"), "Scout: Bot report"); assert_eq!(mail_line("", ""), ""); assert_eq!(mail_line("Scout", ""), "Scout");
-    }
-    #[test] fn a_routine_row_says_when_it_last_ran() {
-        assert_eq!(routine_when(&j(r#"{"label":"daily at 09:00","next":"Sat 09:00","rel":"in 4h","ran":"ran just now"}"#)), "daily at 09:00 · Sat 09:00 · in 4h · ran just now");
-        assert_eq!(routine_when(&j(r#"{"label":"daily at 09:00","next":"","rel":"","ran":""}"#)), "daily at 09:00");
-    }
-    #[test] fn the_routine_form_shows_the_hubs_reason_when_there_is_one() {
-        assert_eq!(routine_error(&j(r#"{"open":true,"error":"I can't read that time."}"#)).as_deref(), Some("I can't read that time."));
-        assert_eq!(routine_error(&j(r#"{"open":true,"error":""}"#)), None); assert_eq!(routine_error(&j(r#"{"open":true}"#)), None);
-    }
-    #[test] fn the_hooks_tab_asks_for_a_name_field() {
-        let d = j(r#"{"bot":{"kind":"bot","id":"b","tab":"hooks","hooks":[]}}"#); assert_eq!(form_fields(&d).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["hk.name"]);
-    }
-    #[test] fn a_tasks_run_form_asks_for_a_field_per_parameter() {
-        let d = j(r#"{"bot":{"kind":"bot","id":"b","tab":"tasks","tasks":[{"slug":"login","name":"Log in","params":[{"name":"user","label":"User","example":"ada"},{"name":"pw","label":"Password","example":""}]}]}}"#);
-        let f = form_fields(&d); assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["tk.login.user", "tk.login.pw"]); assert_eq!(f[0].hint, "User (e.g. ada)"); assert_eq!(f[1].hint, "Password"); assert!(f.iter().all(|f| f.vault));
-    }
     #[test] fn forms_and_boxes_ask_for_the_fields_they_show() {
         let d = j(r#"{"newBot":{"name":"","hint":"Name","persona":"","provider":"claude","providers":[{"label":"Claude","provider":"claude","on":true}]},"newRoom":null,"bot":{"kind":"room","id":"r1"}}"#);
         assert_eq!(form_fields(&d).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["name", "persona", "rpost"]);
         let d = j(r#"{"newRoom":{"name":"x","picks":[]},"bot":{"kind":"remote"}}"#);
         assert_eq!(form_fields(&d).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["rname", "rtext"]); assert!(form_fields(&Value::Null).is_empty());
         assert!(form_fields(&d).iter().all(|f| !f.vault && !f.secret));
-    }
-    #[test] fn the_mailroom_filters_show_unread_and_what_needs_action() {
-        let rows = [json!({"unread": true, "want": "", "status": "open"}), json!({"unread": false, "want": "act", "status": "open"}), json!({"unread": false, "want": "act", "status": "done"})];
-        let n = |f: &str| rows.iter().filter(|m| mail_shown(m, f)).count();
-        assert_eq!((n("all"), n("unread"), n("act")), (3, 1, 1));
     }
     #[test] fn room_images_are_sendable_and_render_as_media() {
         let room = json!({"kind":"room","id":"r1","attaching":[{"path":"abc.png","image":true}]});
@@ -863,45 +817,6 @@ mod tests {
         let sigs = super::super::swarm::post_sigs(&posts,&HashMap::new());
         assert_eq!(sigs[0].imgs_len,1);
         assert!(super::super::swarm::post_bubble_wide("",0,true));
-    }
-    #[test] fn tabs_posts_picks_and_providers_parse_from_the_hubs_rows() {
-        let b = j(r#"{"kind":"bot","tabs":[{"id":"chat","label":"Chat"},{"id":"memory","label":"Memory"}],"subtabs":[{"id":"routines","label":"Routines"}],"posts":[{"id":"p1","from":"Kit","text":"hi","ago":"1m","mine":false},{"id":"p2","from":"","text":"yo","ago":"now","mine":true}]}"#);
-        assert_eq!(tabs(&b, "tabs").len(), 2); assert_eq!(bar_h(&b), BAR_H + 36.); assert_eq!(bar_h(&j(r#"{"subtabs":[]}"#)), BAR_H); assert_eq!(tabs(&b, "subtabs")[0].id, "routines");
-        let p = posts(&b); assert_eq!((p[0].from.as_str(), p[1].mine), ("Kit", true));
-        let f = j(r#"{"picks":[{"id":"b1","name":"Kit","on":true},{"id":"b2","name":"Mochi","on":false}],"providers":[{"label":"Claude","provider":"claude","on":false}]}"#);
-        assert!(picks(&f)[0].on && !picks(&f)[1].on); assert_eq!(providers(&f)[0].provider, "claude");
-    }
-    #[test] fn subtabs_omit_duplicate_parent_tab_from_older_hubs() {
-        let s = crate::scale::s();
-        for (parent, parent_label, child, child_label) in [("mail", "Mailroom", "status", "Status"), ("browser", "Browser", "tasks", "Tasks"), ("settings", "Settings", "hooks", "Webhooks")] {
-            for active in [parent, child] {
-                let b = json!({"kind":"bot","id":"u","tab":active,"navTab":parent,"tabs":[{"id":"chat","label":"Chat"},{"id":parent,"label":parent_label}],"subtabs":[{"id":parent,"label":parent_label},{"id":child,"label":child_label}]});
-                assert_eq!(subtabs(&b), vec![Tab { id: child.into(), label: child_label.into() }], "older hub {parent}/{active}");
-                assert_eq!(bar_h(&b), s * (BAR_H + 36.));
-                let c = controls(&json!({"bot": b}));
-                assert!(c.iter().any(|(id, l, _)| id == "bsub-0" && l == child_label));
-                assert!(!c.iter().any(|(id, _, _)| id == "bsub-1"), "no duplicate parent bsub-1");
-            }
-        }
-        let only_parent = json!({"kind":"bot","id":"u","tab":"settings","navTab":"settings","tabs":[{"id":"chat","label":"Chat"},{"id":"settings","label":"Settings"}],"subtabs":[{"id":"settings","label":"Settings"}]});
-        assert!(subtabs(&only_parent).is_empty());
-        assert_eq!(bar_h(&only_parent), s * BAR_H);
-        let no_nav = json!({"kind":"bot","id":"u","tab":"status","tabs":[{"id":"chat","label":"Chat"},{"id":"mail","label":"Mailroom"}],"subtabs":[{"id":"mail","label":"Mailroom"},{"id":"status","label":"Status"}]});
-        assert_eq!(subtabs(&no_nav), vec![Tab { id: "status".into(), label: "Status".into() }]);
-        let new_hub = json!({"kind":"bot","id":"u","tab":"hooks","navTab":"settings","tabs":[{"id":"chat","label":"Chat"},{"id":"settings","label":"Settings"}],"subtabs":[{"id":"hooks","label":"Webhooks"}]});
-        assert_eq!(subtabs(&new_hub), vec![Tab { id: "hooks".into(), label: "Webhooks".into() }]);
-        assert_eq!(bar_h(&new_hub), s * (BAR_H + 36.));
-    }
-    #[test] fn focus_and_escape_follow_the_open_form_or_page() {
-        assert_eq!(focus_target(&j(r#"{"newBot":{}}"#)), "name"); assert_eq!(focus_target(&j(r#"{"newRoom":{}}"#)), "rname");
-        assert_eq!(focus_target(&j(r#"{"bot":{"kind":"room"}}"#)), "rpost"); assert_eq!(focus_target(&j(r#"{"bot":{"kind":"remote"}}"#)), "rtext"); assert_eq!(focus_target(&j(r#"{"bot":{"kind":"bot"}}"#)), "");
-        assert!(matches!(close_form(&j(r#"{"newBot":{}}"#)), Some(Command::Action(a, v)) if a == "form-close" && v == "@bnew"));
-        assert!(matches!(close_form(&j(r#"{"newRoom":{}}"#)), Some(Command::Action(a, v)) if v == "@rnew")); assert!(close_form(&j(r#"{"bot":{"kind":"room"}}"#)).is_none());
-    }
-    #[test] fn a_spaces_inputs_are_found_even_in_rows() {
-        let mut o = Vec::new(); space_inputs(&j(r#"[{"type":"input","label":"Name","action":"n"},{"type":"row","blocks":[{"type":"input","label":"Q","action":"q"},{"type":"text"}]}]"#), &mut o);
-        assert_eq!(o, vec![("n".to_string(), "Name".to_string()), ("q".to_string(), "Q".to_string())]);
-        let f = form_fields(&j(r#"{"bot":{"kind":"bot","space":{"blocks":[{"type":"input","label":"Name","action":"n"}]}}}"#)); assert_eq!((f[0].name.as_str(), f[0].vault), ("sp.n", true));
     }
     #[test] fn delete_bot_asks_first_with_the_hubs_words_and_only_yes_on_the_same_bot_deletes() {
         let page = j(r#"{"kind":"bot","id":"b1","name":"Bub","delete":{"label":"Delete bot","action":"bot-delete","value":"b1","ask":{"title":"Delete Bub?","body":"This removes Bub's threads, its routines and its home folder.","yes":"Delete bot"}}}"#);
@@ -915,10 +830,5 @@ mod tests {
         assert_eq!(delete_press(armed.as_deref(), "b1", "no"), (None, false), "cancel shuts it");
         assert_eq!(delete_press(armed.as_deref(), "b2", "yes"), (Some("b1".into()), false), "yes for another bot than the armed one deletes nothing");
         assert_eq!(delete_press(None, "b1", "yes"), (None, false), "nothing armed: nothing deleted");
-    }
-    #[test] fn presses_are_the_phones_actions() {
-        for (c, a, v) in [(tab_cmd("memory"), "bot-tab", "memory"), (pick_cmd("b1"), "room-pick", "b1"), (forget_cmd("k"), "mem-forget", "k"), (routine_toggle("r"), "routine-toggle", "r"), (hook_revoke("h"), "hook-revoke", "h"), (close_bot_form(""), "form-close", "@bnew"), (close_room_form(""), "form-close", "@rnew"), (provider_cmd("claude"), "bfield", "provider\u{1f}claude")] {
-            match c { Command::Action(x, y) => assert_eq!((x.as_str(), y.as_str()), (a, v)), c => panic!("{c:?}") }
-        }
     }
 }

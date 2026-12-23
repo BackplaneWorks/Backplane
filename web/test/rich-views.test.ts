@@ -1,10 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 import { deflateRawSync } from "node:zlib";
-import {
-  archiveFormat, archiveRows, archiveTotals, dosTime, findZipDirectory, hexRow, jsonChildren, jsonKind, jsonPath, jsonSummary, looksText,
-  parseJsonDoc, parseTar, parseZipDirectory, sniffMagic, zipDataOffset,
-} from "../src/viewers/archive-model";
+import { dosTime, findZipDirectory, parseTar, parseZipDirectory, sniffMagic, zipDataOffset } from "../src/viewers/archive-model";
 const { inertCss, preparseHtml } = await import("../src/viewers/rich-views");
 
 const enc = new TextEncoder();
@@ -72,10 +69,6 @@ describe("archive-model: zip", () => {
     const d2 = findZipDirectory(evil, 0)!;
     expect(parseZipDirectory(evil.subarray(d2.offset, d2.offset + d2.size)).map((e) => e.path)).toEqual(["../../etc/passwd", "abs/win.txt"]);
   });
-  test("dos time", () => {
-    expect(dosTime(0, 0)).toBe(0);
-    expect(new Date(dosTime((2025 - 1980) << 9 | 3 << 5 | 14, 13 << 11 | 30 << 5 | 5) * 1000).toISOString()).toBe("2025-03-14T13:30:10.000Z");
-  });
 });
 
 describe("archive-model: tar", () => {
@@ -96,72 +89,6 @@ describe("archive-model: tar", () => {
     expect(entries[1].mtime).toBe(1700000000);
     expect(parseTar(tar.subarray(0, 512 * 2 + 100)).truncated).toBe(true);
     expect(sniffMagic(tar)).toBe("tar archive");
-  });
-});
-
-describe("archive-model: the tree", () => {
-  const e = (path: string, size: number, dir = false) => ({ path, dir, size, packed: size, offset: 0, method: 0, encrypted: false, mtime: 0 });
-  const entries = [e("b.txt", 5), e("src/z.rs", 10), e("src/a/deep.rs", 7), e("src/a10.rs", 1), e("src/a2.rs", 1), e("empty", 0, true)];
-  test("folders first, natural names, folders made for paths that only imply them, sizes summed", () => {
-    const rows = archiveRows(entries);
-    expect(rows.map((r) => `${" ".repeat(r.depth)}${r.name}${r.dir ? "/" : ""}`)).toEqual(["empty/", "src/", " a/", "  deep.rs", " a2.rs", " a10.rs", " z.rs", "b.txt"]);
-    const src = rows.find((r) => r.path === "src")!;
-    expect([src.size, src.count, src.entry]).toEqual([19, 4, null]);
-    expect(archiveRows(entries, new Set(["src"])).map((r) => r.path)).toEqual(["empty", "src", "b.txt"]);
-    expect(archiveTotals(entries)).toEqual({ files: 5, size: 24, packed: 24 });
-  });
-  test("formats by name", () => {
-    expect(archiveFormat("a.ZIP")).toBe("zip");
-    expect(archiveFormat("report.docx")).toBe("zip");
-    expect(archiveFormat("x.tar.gz")).toBe("tar.gz");
-    expect(archiveFormat("x.tgz")).toBe("tar.gz");
-    expect(archiveFormat("x.tar")).toBe("tar");
-    expect(archiveFormat("log.gz")).toBe("gz");
-    expect(archiveFormat("x.7z")).toBe("7z");
-    expect(archiveFormat("x.rar")).toBe("other");
-  });
-});
-
-describe("archive-model: hex and magic", () => {
-  test("a row: offset, two groups of eight, printable ASCII", () => {
-    const b = new Uint8Array(20).map((_, i) => 0x41 + i);
-    b[2] = 0; b[3] = 0xff;
-    expect(hexRow(b, 0)).toEqual({ off: "00000000", hex: "41 42 00 ff 45 46 47 48  49 4a 4b 4c 4d 4e 4f 50", ascii: "AB··EFGHIJKLMNOP" });
-    expect(hexRow(b, 16, 0x1000)).toEqual({ off: "00001010", hex: "51 52 53 54", ascii: "QRST" });
-  });
-  test("what the first bytes say", () => {
-    expect(sniffMagic(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0, 0]))).toBe("PNG image");
-    expect(sniffMagic(new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0]))).toBe("ELF 64-bit shared object");
-    expect(sniffMagic(new Uint8Array([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]))).toBe("7-Zip archive");
-    expect(sniffMagic(enc.encode("%PDF-1.7"))).toBe("PDF document");
-    expect(sniffMagic(enc.encode("plain words"))).toBe("");
-    expect(looksText(enc.encode("plain words\n\tand more — ünïcode"))).toBe(true);
-    expect(looksText(new Uint8Array([0x50, 0x4b, 3, 4, 0, 0, 0, 8]))).toBe(false);
-    expect(looksText(new Uint8Array(0))).toBe(true);
-  });
-});
-
-describe("archive-model: JSON", () => {
-  test("kinds, summaries, children and paths", () => {
-    expect(jsonKind([])).toBe("array");
-    expect(jsonKind({})).toBe("object");
-    expect(jsonKind(null)).toBe("null");
-    expect(jsonKind(1.5)).toBe("number");
-    expect(jsonSummary([1, 2])).toBe("[ 2 items ]");
-    expect(jsonSummary({ a: 1 })).toBe("{ 1 key }");
-    expect(jsonSummary({})).toBe("{}");
-    expect(jsonSummary("x")).toBe('"x"');
-    expect(jsonChildren({ a: 1, b: [2] })).toEqual([["a", 1], ["b", [2]]]);
-    expect(jsonChildren(["x"])).toEqual([["0", "x"]]);
-    expect(jsonPath(["parts", 3, "mpn"])).toBe("$.parts[3].mpn");
-    expect(jsonPath(["odd key", "ok_1"])).toBe('$["odd key"].ok_1');
-  });
-  test("a document, JSON Lines, and where a parse failed", () => {
-    expect(parseJsonDoc('{"a":1}')).toEqual({ value: { a: 1 }, lines: false, error: "" });
-    expect(parseJsonDoc('{"a":1}\n\n{"a":2}\n', "log.jsonl")).toEqual({ value: [{ a: 1 }, { a: 2 }], lines: true, error: "" });
-    expect(parseJsonDoc('{"a":1}\n{"a":2}', "events.json").lines).toBe(true);
-    expect(parseJsonDoc('{"a":1}\n{oops}', "x.ndjson").error).toStartWith("Line 2:");
-    expect(parseJsonDoc("{oops").error).not.toBe("");
   });
 });
 

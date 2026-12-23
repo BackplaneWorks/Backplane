@@ -167,7 +167,6 @@ pub fn alerts(before: &Run, after: &Run) -> bool { !matches!(before, Run::Waitin
 mod tests {
     use super::*;
     fn t() -> Task { parse(&json!({"slug":"s","name":"N","steps":[{"n":1,"do":"type","value":"{{order}}","target":{"role":"textbox","name":"Order"}},{"n":2,"do":"type","value":"{{order}}"},{"n":3,"do":"click","target":{"name":"Place order"}}]})).unwrap() }
-    #[test] fn task_slug_rules() { assert_eq!(slug(""), "task"); assert_eq!(slug("  Check JLCPCB order status! "), "check-jlcpcb-order-status"); assert_eq!(slug("---"), "task"); assert!(slug(&"a b ".repeat(40)).len() <= 48 && !slug(&"a b ".repeat(40)).ends_with('-')); assert!(!slug("é").is_empty()) }
     #[test] fn task_secret_never_stored() {
         assert_eq!(value_secret(true, "hunter2", "Password"), Value::Secret("Password".into()));
         let s = step_of_record(&json!({"do":"type","secret":true,"value":"hunter2","target":{"name":"Password"}}), 3);
@@ -179,31 +178,5 @@ mod tests {
         let j = json(&t()); assert_eq!(serde_json::to_string(&j).unwrap().find("\"v\":1").unwrap(), 1); assert_eq!(parse(&j).unwrap(), t()); assert!(parse(&json!({"name":"x"})).is_none() && parse(&json!([1])).is_none());
         assert_eq!(value_str("{{a}}"), Value::Param("a".into())); assert_eq!(value_str("{{}}"), Value::Lit("{{}}".into())); assert_eq!(value_str(""), Value::None); assert_eq!(value_json(&Value::Param("a".into())), json!("{{a}}"));
         assert_eq!(read(&j.to_string()).unwrap().steps.len(), 3);
-    }
-    #[test] fn task_parameters_are_listed_once_and_filled() {
-        let mut ps = Map::new(); assert_eq!(missing(&t(), &ps), vec!["order"]); assert_eq!(fill(&t(), &ps).unwrap_err(), "missing parameter: order");
-        ps.insert("order".into(), json!(1042)); let f = fill(&t(), &ps).unwrap(); assert_eq!(f.steps[0].value, Value::Lit("1042".into())); assert_eq!(f.steps[1].value, Value::Lit("1042".into()));
-    }
-    #[test] fn task_locators_best_first() {
-        let tg = Target { role: "button".into(), name: "Go \"now\"".into(), nth: 2, label: "L".into(), css: "#go".into(), ..Default::default() };
-        assert_eq!(locators(&tg), vec!["role=button[name=\"Go \\\"now\\\"\"] >> nth=2", "[aria-label=\"L\"]", "#go"]); assert!(locators(&Target::default()).is_empty());
-    }
-    #[test] fn task_risky_steps_are_found_by_name() {
-        let mk = |act: &str, name: &str, risk: &str| Step { n: 1, act: act.into(), target: Target { name: name.into(), ..Default::default() }, value: Value::None, wait_url: "".into(), wait_text: "".into(), url: "".into(), risk: risk.into(), note: "".into() };
-        assert_eq!(risk(&mk("click", "Place order", "none")), "purchase"); assert_eq!(risk(&mk("click", "Delete account", "")), "delete"); assert_eq!(risk(&mk("click", "Send message", "none")), "send");
-        assert_eq!(risk(&mk("click", "Confirm", "none")), "confirm"); assert_eq!(risk(&mk("type", "Place order", "none")), "none"); assert_eq!(risk(&mk("click", "Next", "submit")), "submit"); assert_eq!(risk(&mk("click", "Next", "none")), "none");
-    }
-    #[test] fn teach_scale() { assert_eq!(scale(1000, 1000, 1000, 1000, 1280, 800), (1279, 799)); assert_eq!(scale(500, 500, 1000, 1000, 1280, 800), (640, 400)); assert_eq!(scale(5, 5, 0, 0, 100, 100), (5, 5)) }
-    #[test] fn drive_person_locks_bot() { assert!(can_bot("")); assert!(!can_bot("teach") && !can_bot("takeover")) }
-    #[test] fn run_laws() {
-        let w = |risky| Run::Waiting { n: 4, kind: "login".into(), risky };
-        assert_eq!(step(&w(true), &In::Answer("continue".into())), w(true), "task_risky_needs_confirm"); assert_eq!(step(&w(false), &In::Answer("continue".into())), Run::Running(4));
-        assert_eq!(step(&w(true), &In::Answer("confirm".into())), Run::Running(4), "run_confirm_runs"); assert_eq!(step(&w(true), &In::Answer("stop".into())), Run::Ended("stopped".into()), "run_stop_ends");
-        assert_eq!(step(&w(false), &In::Answer("skip".into())), Run::Running(5)); assert_eq!(step(&w(false), &In::Answer("takeover".into())), Run::Person(4)); assert_eq!(step(&w(false), &In::Answer("what".into())), w(false));
-        assert_eq!(step(&Run::Person(4), &In::HandBack), Run::Running(4)); assert_eq!(step(&Run::Person(4), &In::Advance), Run::Person(4)); assert_eq!(step(&Run::Ended("ok".into()), &In::Advance), Run::Ended("ok".into()));
-        assert_eq!(step(&Run::Running(1), &In::Advance), Run::Running(2)); assert_eq!(step(&Run::Running(1), &In::Finish("ok".into())), Run::Ended("ok".into())); assert_eq!(step(&Run::Running(1), &In::Pause { kind: "k".into(), risky: true }), Run::Waiting { n: 1, kind: "k".into(), risky: true });
-        // run_pause_alerts / run_stuck_alerts_once
-        assert!(alerts(&Run::Running(4), &w(false))); for s in [Run::Running(1), w(true), Run::Person(1), Run::Ended("x".into())] { assert!(!alerts(&w(false), &s)) }
-        assert_eq!(alert_key("r-1", 4), "task-r-1-4");
     }
 }

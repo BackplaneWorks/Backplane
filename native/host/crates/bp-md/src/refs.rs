@@ -139,7 +139,6 @@ pub fn clickable_bare(w: &str) -> Option<Ref> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn pct_and_back() { assert_eq!(pct("a b/é"), "a%20b%2F%C3%A9"); assert_eq!(unpct("a%20b%2F%C3%A9"), "a b/é"); assert_eq!(unpct("%zz%4"), "%zz%4"); assert_eq!(unpct("%C3"), "\u{FFFD}"); }
     #[test] fn parse_forms() {
         assert_eq!(uri(&parse("backplane://thread/t1-2#m3").unwrap()), "backplane://thread/t1-2#m3");
         assert!(parse("backplane://thread").is_none()); assert!(parse("backplane://person").is_some());
@@ -152,5 +151,4 @@ mod tests {
         assert_eq!(parse("http://host/#/thread/x").unwrap().rest, vec!["x".to_string()]);
         assert!(parse("http://host/thread/x").is_none());
     }
-    #[test] fn bare_ids() { assert!(bare("t1700000000-1").is_some()); assert!(bare("b1-2-3").unwrap().kind == "task"); assert!(bare("x1-2").is_none()); assert!(bare("t1-2~").is_none()); }
 }

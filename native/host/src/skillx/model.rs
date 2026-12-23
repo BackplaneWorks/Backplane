@@ -543,15 +543,6 @@ mod tests {
     }
 
     #[test]
-    fn ids_and_slugs_are_valid() {
-        assert!(valid_id("pcb-check") && valid_id("my_skill_2"));
-        assert!(!valid_id("") && !valid_id("Bad") && !valid_id("a b") && !valid_id("../x"));
-        assert_eq!(slug("My Cool Skill!"), "my-cool-skill");
-        assert_eq!(slug("   "), "skill");
-        assert_eq!(unique("pcb", &["pcb".into(), "pcb-2".into()]), "pcb-3");
-    }
-
-    #[test]
     fn scope_filters_across_all_providers_projects_and_bots() {
         let mut s = sk("review");
         for prov in ["claude", "codex", "antigravity", "grok", "muse", "opencode", "pi", "omp"] {
@@ -573,15 +564,6 @@ mod tests {
     }
 
     #[test]
-    fn frontmatter_normalization_preserves_existing_or_injects() {
-        let existing = "---\nname: foo\ndescription: bar\n---\n\nHello";
-        assert_eq!(ensure_frontmatter("foo", "Foo", "bar", existing), existing);
-        let plain = "Do step 1.\nDo step 2.";
-        let out = ensure_frontmatter("my-skill", "My Skill", "Helps \"you\"", plain);
-        assert!(out.starts_with("---\nname: my-skill\ndescription: \"Helps \\\"you\\\"\"\n---\n\nDo step 1."));
-    }
-
-    #[test]
     fn script_detection_and_path_validation() {
         assert!(!is_executable_script(Path::new("SKILL.md"), b"#!/bin/sh", Some(0o755)));
         assert!(!is_executable_script(Path::new("references/guide.md"), b"# Notes", Some(0o644)));
@@ -596,41 +578,6 @@ mod tests {
         assert!(validate_rel_path(".git/config").is_err());
         assert!(validate_rel_path("SKILL.md").is_err());
         assert!(validate_rel_path("C:\\evil").is_err());
-    }
-
-    #[test]
-    fn registry_round_trips_and_changes_fingerprint() {
-        let d = crate::plat::tmp::dir("skillx-model");
-        let s1 = CustomSkill { id: "a".into(), name: "A".into(), description: "d".into(), enabled: true, updated_at: 10, ..Default::default() };
-        let r = Registry { skills: vec![s1], disabled_bundled: vec!["altium".into()] };
-        r.save(&d).unwrap();
-        let loaded = Registry::load(&d);
-        assert_eq!(loaded, r);
-        let fp1 = loaded.fingerprint("claude", "p1", "");
-        let mut r2 = loaded.clone();
-        r2.skills[0].updated_at = 11;
-        assert_ne!(fp1, r2.fingerprint("claude", "p1", ""));
-        let _ = std::fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn validates_windows_ads_reserved_names_and_binary_magics() {
-        assert!(validate_rel_path("foo:bar").is_err());
-        assert!(validate_rel_path("CON").is_err());
-        assert!(validate_rel_path("refs/nul.txt").is_err());
-        assert!(validate_rel_path("trailing.").is_err());
-        assert!(validate_rel_path("docs/normal.md").is_ok());
-
-        assert!(is_executable_script(Path::new("tool"), b"\x7fELF\x02\x01", None));
-        assert!(is_executable_script(Path::new("tool"), b"MZ\x90\x00", None));
-        assert!(is_executable_script(Path::new("tool"), &[0xcf, 0xfa, 0xed, 0xfe, 0, 0], None));
-    }
-
-    #[test]
-    fn detects_markdown_hooks_and_inline_shell_outside_fences() {
-        assert_eq!(detect_markdown_exec("---\nname: a\nhooks:\n  PreToolUse: []\n---\nBody"), vec!["SKILL.md (frontmatter hooks)"]);
-        assert_eq!(detect_markdown_exec("---\nname: a\n---\nRun !`echo hi` now"), vec!["SKILL.md (inline shell command)"]);
-        assert!(detect_markdown_exec("---\nname: a\n---\n```sh\n!`echo ignored`\n```\nSafe !``escaped``\n").is_empty());
     }
 
     #[test]

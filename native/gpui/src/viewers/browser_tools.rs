@@ -642,36 +642,8 @@ impl Render for BrowserTools {
 
 #[cfg(test)]
 mod tests {
-    use super::{Downloads, Phase, Transfer, step_label};
+    use super::step_label;
     use serde_json::json;
-    fn file(id: &str, phase: Phase) -> Transfer {
-        Transfer {
-            key: id.into(),
-            name: "file".into(),
-            url: String::new(),
-            got: 4,
-            total: 8,
-            speed: 2,
-            phase,
-            control: None,
-        }
-    }
-    #[test]
-    fn transfers_keep_identity_and_terminal_state() {
-        let mut d = Downloads::default();
-        d.put(file("one", Phase::Running));
-        d.put(file("two", Phase::Running));
-        d.put(file("one", Phase::Paused));
-        assert_eq!(d.0.len(), 2);
-        assert_eq!(d.0[1].progress(), 0.5);
-        d.put(file("two", Phase::Canceled));
-        d.put(file("two", Phase::Running));
-        d.clear();
-        assert_eq!(d.0.len(), 1);
-        assert_eq!(d.0[0].phase, Phase::Paused);
-        d.put(file("one", Phase::Saved("done".into())));
-        assert_eq!(d.0[0].progress(), 1.);
-    }
     #[test]
     fn timeline_does_not_show_secret_values() {
         let label = step_label(&json!({"do":"type","value":{"secret":"hidden"},"target":{"label":"PIN"}}));

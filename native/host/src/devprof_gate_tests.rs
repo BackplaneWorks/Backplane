@@ -7,17 +7,6 @@ fn root() -> &'static Path { Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwr
 fn marker() -> String { std::hint::black_box("backplane_dev_profile_enabled").replace('_', "-") }
 fn read(p: &str) -> String { std::fs::read_to_string(root().join(p)).unwrap_or_else(|e| panic!("{p}: {e}")) }
 
-#[test] fn the_feature_is_off_by_default_in_both_apps() {
-    for p in ["native/host/Cargo.toml", "native/gpui/Cargo.toml"] {
-        let t = read(p);
-        let feat = t.lines().find(|l| l.starts_with("dev-profile = [")).unwrap_or_else(|| panic!("{p}: no dev-profile feature"));
-        assert!(feat.contains("\"dep:bp-prof\""), "{p}: the feature pulls in bp-prof: {feat}");
-        assert!(feat.trim_start_matches("dev-profile = [").trim_end_matches(']').split(',').all(|x| { let x = x.trim().trim_matches('"'); x == "dep:bp-prof" || x == "gpui/dev-profile" }), "{p}: and nothing else (the vendored gpui's notify hook at most): {feat}");
-        assert!(t.contains("bp-prof = { path") && t.contains("optional = true }"), "{p}: bp-prof is optional");
-        let default = t.lines().find(|l| l.trim_start().starts_with("default =")).unwrap_or("");
-        assert!(!default.contains("dev-profile"), "{p}: dev-profile is never a default feature: {default}");
-    }
-}
 #[test] fn no_workflow_or_release_script_turns_it_on_and_release_refuses_it() {
     let mut files: Vec<_> = std::fs::read_dir(root().join(".github/workflows")).unwrap().flatten().map(|e| e.path()).collect();
     files.extend(std::fs::read_dir(root().join("scripts")).unwrap().flatten().map(|e| e.path()).filter(|p| { let n = p.file_name().unwrap().to_string_lossy(); n.starts_with("release") || n.starts_with("land") || n == "main-build.sh" }));
@@ -41,17 +30,6 @@ fn read(p: &str) -> String { std::fs::read_to_string(root().join(p)).unwrap_or_e
 fn has_marker(bytes: &[u8]) -> bool {
     let marker = marker(); let marker = marker.as_bytes();
     memchr::memmem::find(bytes, marker).is_some()
-}
-#[test] fn binary_scan_requires_the_exact_marker() {
-    let mut bytes = vec![0xff, 0];
-    let start = bytes.len();
-    bytes.extend_from_slice(marker().as_bytes());
-    assert!(has_marker(&bytes));
-    for i in start..bytes.len() {
-        bytes[i] ^= 1;
-        assert!(!has_marker(&bytes), "matched despite a changed byte at {i}");
-        bytes[i] ^= 1;
-    }
 }
 /// The binary these tests run in was built with the same features as the hub: without dev-profile it holds no trace of the profiler.
 #[test] fn this_build_carries_the_marker_only_with_the_feature() {

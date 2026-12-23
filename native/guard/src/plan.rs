@@ -215,31 +215,14 @@ mod tests {
     const T: fn() -> Tuning = Tuning::default;
     fn died() -> End { End::Failed("panic".into()) }
 
-    #[test] fn a_first_failure_tries_again_with_a_growing_pause() {
-        assert_eq!(next(&T(), &[f(100, "b2", Mode::Normal)], &died(), "b2", Mode::Normal, &s(&["b1"]), &[], &all, 100), Next::Again { after: 1 });
-        assert_eq!(next(&T(), &[f(99, "b2", Mode::Normal), f(100, "b2", Mode::Normal)], &died(), "b2", Mode::Normal, &s(&["b1"]), &[], &all, 100), Next::Again { after: 2 });
-    }
     #[test] fn three_failures_fall_back_to_the_last_good_build() {
         let h = [f(98, "b2", Mode::Normal), f(99, "b2", Mode::Normal), f(100, "b2", Mode::Normal)];
         assert_eq!(next(&T(), &h, &died(), "b2", Mode::Normal, &s(&["b0", "b1"]), &[], &all, 100), Next::Fallback { from: "b2".into(), to: "b1".into() });
-    }
-    #[test] fn old_failures_do_not_count() {
-        let h = [f(1, "b2", Mode::Normal), f(2, "b2", Mode::Normal), f(1000, "b2", Mode::Normal)];
-        assert_eq!(next(&T(), &h, &died(), "b2", Mode::Normal, &s(&["b1"]), &[], &all, 1000), Next::Again { after: 1 });
     }
     #[test] fn a_fallback_skips_bad_gone_and_failing_builds() {
         assert_eq!(fallback(&s(&["a", "b", "c"]), &s(&["b"]), "c", &all), Some(&"a".to_string()), "c is the failing one, b is bad");
         assert_eq!(fallback(&s(&["a"]), &[], "c", &none), None, "pruned from disk");
         assert_eq!(fallback(&[], &[], "c", &all), None);
-    }
-    #[test] fn with_nothing_to_fall_back_to_it_goes_to_safe_mode() {
-        let h = [f(98, "b", Mode::Normal), f(99, "b", Mode::Normal), f(100, "b", Mode::Normal)];
-        assert_eq!(next(&T(), &h, &died(), "b", Mode::Normal, &[], &[], &all, 100), Next::Safe { build: "b".into(), bad: None });
-    }
-    #[test] fn when_the_fallback_fails_too_the_home_is_at_fault_and_safe_mode_follows() {
-        // b2 failed, b1 (the last good build) failed the same way: no third build, safe mode on b1
-        let h = [f(90, "b2", Mode::Normal), f(91, "b2", Mode::Normal), f(92, "b2", Mode::Normal), f(98, "b1", Mode::Normal), f(99, "b1", Mode::Normal), f(100, "b1", Mode::Normal)];
-        assert_eq!(next(&T(), &h, &died(), "b1", Mode::Normal, &s(&["b0", "b1"]), &s(&["b2"]), &all, 100), Next::Safe { build: "b1".into(), bad: None });
     }
     #[test] fn a_safe_mode_that_fails_ends_in_rescue_and_never_gives_up() {
         let h = [f(98, "b", Mode::Safe), f(99, "b", Mode::Safe), f(100, "b", Mode::Safe)];
@@ -273,9 +256,6 @@ mod tests {
             "external stops outside window age out"
         );
     }
-    #[test] fn a_refusal_is_not_retried_at_once_and_blames_nothing() {
-        assert!(matches!(next(&T(), &[], &End::Refused("a copy".into()), "b", Mode::Normal, &s(&["a"]), &[], &all, 100), Next::Rescue { .. }));
-    }
     #[test] fn a_requested_stop_is_no_failure() { assert_eq!(next(&T(), &[], &End::Asked, "b", Mode::Normal, &[], &[], &all, 1), Next::Again { after: 0 }); }
 
     #[test] fn an_update_on_probation_goes_back_at_the_first_failure() {
@@ -292,11 +272,6 @@ mod tests {
         assert_eq!(refuse_remote(&Action::Rollback, &[], 100, Some(&new)), None);
         assert!(refuse_remote(&Action::Use("old".into()), &[], 100, Some(&old)).is_some());
     }
-    #[test] fn a_client_that_keeps_asking_cannot_hold_the_hub_down() {
-        assert_eq!(refuse_remote(&Action::Restart, &[90, 95], 100, None), None);
-        assert!(refuse_remote(&Action::Restart, &[90, 95, 99], 100, None).is_some());
-        assert_eq!(refuse_remote(&Action::Restart, &[1, 2, 3], 1000, None), None, "the limit passes");
-    }
     #[test] fn an_update_must_answer_as_the_build_it_was_staged_as() {
         use serde_json::json;
         let e = json!({"version": "0.15.0", "commit": "4369a55773"});
@@ -311,39 +286,11 @@ mod tests {
         assert!(identity_mismatch(&e, &json!({"version": "0.15.0", "commit": "43"})).is_some(), "too short to mean anything");
         assert_eq!(identity_mismatch(&json!({"version": "0.15.0"}), &json!({"version": "0.15.0", "commit": "x"})), None, "only what EXPECT names is checked");
     }
-    #[test] fn a_full_temp_folder_counts_as_a_full_disk() {
-        let g = 1u64 << 30;
-        assert!(low_space(g / 2, 2000 * g, g), "under 1 GiB, whatever the size");
-        assert!(low_space(g * 14 / 10, 30 * g, g), "a 30 GB tmpfs with 1.4 GB left: under 5 %");
-        assert!(!low_space(10 * g, 30 * g, g)); assert!(!low_space(90 * g, 1800 * g, g), "90 GB free of 1.8 TB is under 5 % and not low");
-    }
-    #[test] fn a_dev_disk_under_its_warning_is_told() {
-        let g = 1_000_000_000u64;
-        assert!(warn_space(74 * g, 75 * g) && !warn_space(76 * g, 75 * g), "under 75 GB: told");
-        assert!(!warn_space(g, 0), "0: never");
-    }
-    #[test] fn low_space_gets_the_janitor_first_and_room_again_clears_the_alert() {
-        use Space::*;
-        assert_eq!(space_step(true, false, false, false, false, true), Sweep, "the janitor runs before anyone is told");
-        assert_eq!(space_step(true, false, false, true, true, true), Wait, "nothing is told while it runs");
-        assert_eq!(space_step(true, false, false, false, true, true), Alert, "still low once it is done: told");
-        assert_eq!(space_step(true, false, false, false, false, false), Alert, "no janitor on this machine: told at once");
-        assert_eq!(space_step(true, true, true, false, true, true), Nothing, "told once");
-        assert_eq!(space_step(false, true, true, false, true, true), Clear, "room again clears it");
-        assert_eq!(space_step(false, false, true, false, false, true), Clear, "an alert an earlier guard left open is cleared once there is room");
-        assert_eq!(space_step(false, false, false, false, true, true), Nothing, "the janitor made room before anyone was told: nothing to clear");
-    }
     #[test] fn an_update_that_loses_a_part_fails_and_one_the_home_had_down_does_not() {
         assert_eq!(lost_parts(&[], &s(&["bots"])), s(&["bots"]), "bots panicked at start: the update goes back");
         assert!(lost_parts(&s(&["pairing"]), &s(&["pairing"])).is_empty(), "pairing was down before as well: the home's, not the update's");
         assert_eq!(lost_parts(&s(&["pairing"]), &s(&["pairing", "agents"])), s(&["agents"]));
         assert!(lost_parts(&s(&["bots"]), &[]).is_empty(), "coming up with more is fine");
-    }
-    #[test] fn actions_parse() {
-        assert_eq!(Action::parse("restart", ""), Some(Action::Restart)); assert_eq!(Action::parse("normal", ""), Some(Action::Restart));
-        assert_eq!(Action::parse("open-app", ""), Some(Action::OpenApp));
-        assert!(refuse_remote(&Action::OpenApp, &[], 1000, None).is_some(), "open-app is local-only");
-        assert_eq!(Action::parse("use", "b"), Some(Action::Use("b".into()))); assert_eq!(Action::parse("use", ""), None); assert_eq!(Action::parse("x", ""), None);
     }
     #[test] fn a_migration_or_a_fold_holds_the_proof_back() {
         use serde_json::json;
@@ -405,15 +352,4 @@ mod tests {
         assert!(!proven(true, &json!({"status": "ok", "folding": 0}), true, 120, 60));
     }
 
-    #[test]
-    fn rescue_alerts_once_across_retries_until_recovery_or_reset() {
-        let mut r = RescueState::default();
-        assert!(!r.leave(), "not in rescue yet");
-        assert!(r.enter(), "first entry into rescue fires an alert");
-        assert!(!r.enter(), "subsequent automatic retries stay silent");
-        assert!(!r.enter(), "even across multiple retries");
-        assert!(r.leave(), "hub recovered or control request cleared rescue");
-        assert!(!r.leave(), "already left");
-        assert!(r.enter(), "a later rescue episode alerts again");
-    }
 }

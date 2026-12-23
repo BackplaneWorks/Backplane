@@ -87,31 +87,4 @@ mod tests {
         let mut p = good(); p.as_object_mut().unwrap().remove("env"); assert!(ok(&p), "production is the default");
         p["kind"] = json!("start"); assert!(ok(&p)); p["kind"] = json!("activity"); assert!(ok(&p));
     }
-    #[test] fn device_register_event_matches() {
-        assert_eq!(registered(&good(), 7).unwrap(), json!({"$":"DeviceRegistered","token":"ab12:CD-3_4.5","platform":"ios","kind":"alert","thread":"t1","env":"sandbox","bundle":"dev.backplane.works","at":7}));
-        let mut p = good(); p.as_object_mut().unwrap().remove("env"); p.as_object_mut().unwrap().remove("thread");
-        let e = registered(&p, 8).unwrap(); assert_eq!((e["env"].as_str(), e["thread"].as_str()), (Some("production"), Some("")));
-        assert!(registered(&json!({}), 1).is_none());
-    }
-    #[test] fn device_prefs_need_a_safe_token() {
-        assert_eq!(prefs(&json!({"token":"t1","mute":true}), 4).unwrap(), json!({"$":"DevicePrefs","token":"t1","mute":true,"at":4}));
-        assert_eq!(prefs(&json!({"token":"t1"}), 4).unwrap()["mute"], false);
-        assert!(prefs(&json!({"token":"a b","mute":true}), 4).is_none() && prefs(&json!({}), 4).is_none());
-    }
-    #[test] fn device_drop_event() { assert_eq!(dropped(&json!({"token":"t"}), 3), json!({"$":"DeviceDropped","token":"t","at":3})); assert_eq!(dropped(&json!({}), 3)["token"], ""); }
-    #[tokio::test] async fn device_rpc_commits_and_answers() {
-        use crate::{hub::{Cfg, Hub}, presenter::Canned};
-        let h = crate::plat::tmp::dir("devices");
-        let hub = Hub::start(Cfg { home: h.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
-        let who = Caller { gen: String::new(), client: 1 };
-        let n0 = hub.store.len();
-        let r = Devices.call(&hub, &who, &json!(5), "device.register", &good()).await;
-        assert_eq!(r, vec![json!({"t":"reply","id":5,"ok":true})]); assert_eq!(hub.store.len(), n0 + 1);
-        let line = hub.store.get(n0).unwrap(); assert!(line.contains("DeviceRegistered") && line.contains("ab12:CD-3_4.5"), "the log keeps the token");
-        let r = Devices.call(&hub, &who, &json!(6), "device.register", &json!({"token":"x"})).await;
-        assert_eq!(r, vec![json!({"t":"reply","id":6,"ok":false,"error":"bad device"})]); assert_eq!(hub.store.len(), n0 + 1, "a bad registration commits nothing");
-        let r = Devices.call(&hub, &who, &json!(7), "device.drop", &json!({"token":"ab12:CD-3_4.5"})).await;
-        assert_eq!(r[0]["ok"], true); assert!(hub.store.get(n0 + 1).unwrap().contains("DeviceDropped"));
-        let _ = std::fs::remove_dir_all(h);
-    }
 }

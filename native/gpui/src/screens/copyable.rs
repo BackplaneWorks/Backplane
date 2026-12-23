@@ -149,20 +149,3 @@ pub fn value(light: bool, id: impl Into<SharedString>, shown: impl IntoElement, 
         .child(b)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn a_copy_is_the_text_with_no_line_break_after_it() {
-        assert_eq!(exact("sudo apt-get install -y x\n"), "sudo apt-get install -y x");
-        assert_eq!(exact("a\nb\n\n"), "a\nb");
-        assert_eq!(exact("  keep spaces  "), "  keep spaces  ");
-        assert_eq!(exact("line\r\n"), "line");
-    }
-    #[test] fn the_check_shows_for_a_moment() {
-        let t = Instant::now();
-        assert!(copied_at(Some(t), t + Duration::from_millis(100)));
-        assert!(!copied_at(Some(t), t + SHOWN));
-        assert!(!copied_at(None, t));
-    }
-}

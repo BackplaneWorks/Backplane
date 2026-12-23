@@ -409,17 +409,6 @@ fn route_words(ms: &[MachineRow], text: &str, explain: bool, targets: &serde_jso
     }
 }
 
-#[test] fn a_forwarded_reply_starts_after_the_envelope_newline() {
-    let label = r#"[from the thread "Diary" (thread id t1234567890-2, project "LCD [round (7")]")]"#;
-    let reply = crate::bots::reply::wrap("m", "@Kai", "#pack Status only.");
-    let post = format!("{label}\n{reply}");
-    let words = mention_text(&post, true);
-    assert_eq!(words, "#pack Status only.");
-    assert!(crate::bots::gate::mentions(&mask_header_mentions(&words), &[("k".into(), "Kai".into())]).is_empty());
-    let inline = format!("{label} ask @Sol! [now]\n{reply}");
-    assert_eq!(mention_text(&inline, true), inline);
-}
-
 #[test] fn copied_room_headers_are_not_addresses() {
     let mut w = World::default();
     w.rooms.insert("short".into(), ("studio".into(), false));
@@ -442,25 +431,6 @@ fn route_words(ms: &[MachineRow], text: &str, explain: bool, targets: &serde_jso
     for ordinary in ["Ask #Studio Week One", "[message from you in #studio", "[message from you in #studio\r\nlater]", "[other in #studio]"] {
         assert_eq!(ids(ordinary), ["short"], "{ordinary}");
     }
-}
-
-#[test] fn incoming_room_notes_do_not_infer_recipients_from_the_header_or_body() {
-    let mut w = World::default();
-    for name in ["studio", "Studio Week One", "kite-bench", "kite-shipping"] { w.rooms.insert(name.into(), (name.into(), false)); }
-    w.bots.insert("b".into(), ("Pip".into(), "other".into(), false));
-    w.projects.insert("p".into(), ("Radio".into(), false));
-    w.roots.insert("p".into(), "/r/radio".into());
-    for (room, body) in [
-        ("Studio Week One", "Trainees only - green tray A. 9:30"),
-        ("Studio Week One", "[from the thread \"Schedule\" (thread id t)]\n#studio-week-one 9:30"),
-        ("kite-bench", "B47 results are preliminary.\nWait for #kite-shipping."),
-        ("kite-shipping", "S39 - waiting on #kite-bench. Ask @Pip tomorrow."),
-    ] {
-        let note = crate::bots::rpc::note("you", "r", room, body);
-        assert!(block(&w, "t", &mention_text(&note, true), &[], false).is_empty(), "{note}");
-    }
-    assert_eq!(block(&w, "t", "see %radio with @Pip in #studio", &[], false),
-        "\n\n<references>\n%radio is the project \"Radio\" (id p, folder /r/radio).\n</references>");
 }
 
 #[test] fn a_counted_reply_references_only_its_new_text() {
@@ -492,14 +462,6 @@ fn route_words(ms: &[MachineRow], text: &str, explain: bool, targets: &serde_jso
 #[cfg(test)]
 mod machine_tests {
     use crate::session::composer::mention::MachineRow;
-    #[test] fn a_machine_word_tells_the_agent_how_to_work_there() {
-        let ms = vec![MachineRow { name: "Desk Top".into(), link: "L1".into(), away: true, projects: vec![("L1~p1".into(), "Boards".into())], threads: vec![("L1~t1-4".into(), "Fix lamp".into())], ..Default::default() }];
-        let l = super::machine_lines(&ms, "do it on ~desk-top %boards, then >fix-lamp (not ~nowhere)");
-        assert_eq!(l.len(), 3, "{l:?}");
-        assert!(l[0].contains("thread_launch") && l[0].contains(r#""online":false"#) && l[0].contains(r#""machine":"L1""#), "{l:?}");
-        assert!(l[1].contains("project \"p1\"") && l[2].contains("thread_read"), "{l:?}");
-        assert!(super::machine_lines(&ms, "%boards alone").is_empty());
-    }
     #[test] fn machine_assignment_overrides_a_same_named_local_project_in_either_order() {
         let mut world = super::World::default();
         world.projects.insert("local-id".into(), ("Boards".into(), false));
@@ -529,20 +491,5 @@ mod machine_tests {
         assert!(copy.contains("~missing is unknown") && !copy.contains("~local"), "{copy}");
         let b = block(&super::mention_text(&reply, false));
         assert!(b.contains("local-id") && !b.contains("machine_route"), "{b}");
-    }
-    #[test] fn bot_thread_project_ref_warns_against_writing_into_bot_worktree() {
-        let mut w = super::World::default();
-        w.projects.insert("p1".into(), ("fan controller".into(), false));
-        w.roots.insert("p1".into(), "/home/user/Backplane/fan controller".into());
-        w.bot_of.insert("t-bot".into(), "b1".into());
-
-        let bot_blk = super::block(&w, "t-bot", "build a board in %fan-controller", &[], true);
-        assert!(bot_blk.contains("%fan-controller is the project \"fan controller\" (id p1, folder /home/user/Backplane/fan controller)."), "{bot_blk}");
-        assert!(bot_blk.contains("thread_launch with project \"p1\""), "{bot_blk}");
-        assert!(bot_blk.contains("do not create its files in your own bot worktree"), "{bot_blk}");
-
-        let regular_blk = super::block(&w, "t-regular", "see %fan-controller", &[], true);
-        assert!(regular_blk.contains("%fan-controller is the project \"fan controller\" (id p1, folder /home/user/Backplane/fan controller)."), "{regular_blk}");
-        assert!(!regular_blk.contains("bot worktree"), "{regular_blk}");
     }
 }

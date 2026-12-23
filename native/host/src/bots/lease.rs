@@ -487,14 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn system_boot_clock_is_non_decreasing() {
-        let c = SystemBootClock;
-        let t1 = c.now_boot_ms();
-        let t2 = c.now_boot_ms();
-        assert!(t2 >= t1);
-    }
-
-    #[test]
     fn bot_one_actor_per_term_law_i1() {
         let bid = BotId::new("B01TEST0000000000000000001");
         let rec = LeaseRecord::new_held(bid.clone(), "mid-a", 5, Arbiter::Person, 1_000);

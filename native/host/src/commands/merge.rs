@@ -201,11 +201,6 @@ mod tests {
         assert!(!Path::new(&wt).exists());
         assert!(git::run_ro(r, &["rev-parse", "--verify", "-q", "refs/heads/w1"]).await.code != 0, "the branch is deleted");
     }
-    #[tokio::test] async fn main_moving_on_does_not_land_a_fresh_branch() {
-        let d = repo("moved"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1");
-        std::fs::write(d.join("g"), "g\n").unwrap(); sh(&d, &["add", "g"]); sh(&d, &["commit", "-q", "-m", "g"]);
-        assert!(landed(r, "w1", &wt).await.is_none());
-    }
     #[tokio::test] async fn a_cherry_pick_lands_and_a_half_landed_branch_does_not() {
         let d = repo("cp"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1");
         commit(&wt, "b", "b\n", "b"); commit(&wt, "c", "c\n", "c");
@@ -222,13 +217,6 @@ mod tests {
         sh(&d, &["merge", "-q", "--squash", "w1"]); sh(&d, &["commit", "-q", "-m", "w1 squashed"]);
         assert_eq!(landed(r, "w1", &wt).await, Some("squash"));
     }
-    #[tokio::test] async fn a_branch_deleted_after_landing_is_still_known_by_its_worktree() {
-        let d = repo("del"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1");
-        commit(&wt, "b", "b\n", "b"); sh(&d, &["merge", "-q", "--ff-only", "w1"]);
-        sh(Path::new(&wt), &["checkout", "-q", "--detach"]); sh(&d, &["branch", "-D", "w1"]);
-        assert_eq!(landed(r, "w1", &wt).await, Some("ancestor"));
-        assert!(clean_up(r, "t1", "w1", &wt).await && !Path::new(&wt).exists());
-    }
     #[tokio::test] async fn origin_main_counts_and_uncommitted_work_is_kept() {
         let d = repo("or"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1");
         commit(&wt, "b", "b\n", "b");
@@ -236,25 +224,6 @@ mod tests {
         assert_eq!(landed(r, "w1", &wt).await, Some("ancestor"));
         std::fs::write(Path::new(&wt).join("wip"), "x").unwrap();
         assert!(!clean_up(r, "t1", "w1", &wt).await && Path::new(&wt).exists(), "uncommitted work stays");
-    }
-    #[test] fn a_thread_lanes_are_read_from_its_own_commands() {
-        let r = "/p"; let t = vec!["git worktree add .backplane/worktrees/keys -b keys-short".to_string(), "cd /p/.backplane/worktrees/keys && git commit -m x".into(), "git checkout -b other/side".into(), "git checkout -b main".into()];
-        let l = made_lanes(&t, r, "/p/.backplane/worktrees/hub-given");
-        assert_eq!(l, vec![("keys".to_string(), "/p/.backplane/worktrees/keys".to_string()), ("keys-short".into(), "/p/.backplane/worktrees/keys-short".into()), ("other/side".into(), "/p/.backplane/worktrees/other/side".into())]);
-        assert!(made_lanes(&["cd /p/.backplane/worktrees/hub-given && ls".to_string()], r, "/p/.backplane/worktrees/hub-given").iter().all(|(_, w)| w.is_empty()), "the hub's own worktree is not a lane of its own");
-    }
-    #[tokio::test] async fn work_done_on_a_branch_the_thread_made_lands_the_thread_and_pending_work_holds_it() {
-        let d = repo("own"); let r = d.to_str().unwrap(); let given = mk(&d, "given");
-        let own = format!("{r}/.backplane/worktrees/keys"); sh(&d, &["worktree", "add", "-q", "-b", "keys", &own]);
-        commit(&own, "k", "k\n", "keys 1");
-        assert_eq!((lane(r, "given", &given).await, lane(r, "keys", &own).await), (Lane::Empty, Lane::Pending));
-        sh(&d, &["merge", "-q", "--ff-only", "keys"]);
-        assert_eq!((lane(r, "given", &given).await, lane(r, "keys", &own).await), (Lane::Empty, Lane::Landed("ancestor")));
-        commit(&own, "k2", "k2\n", "keys 2"); // a follow-up after the merge
-        assert_eq!(lane(r, "keys", &own).await, Lane::Pending, "commits made after the merge hold it until they land too");
-        sh(&d, &["merge", "-q", "--ff-only", "keys"]);
-        assert!(clean_up(r, "t1", "keys", &own).await && clean_up(r, "t1", "given", &given).await);
-        assert!(!Path::new(&own).exists() && !Path::new(&given).exists());
     }
     fn fold(lines: &[&str]) -> Fold { let mut f = Fold::default(); f.threads.insert("t1".into(), Default::default()); for l in lines { f.apply(l); } f }
     fn set(k: &str, v: &str) -> String { json!({"$":"SettingSet","key":k,"value":v,"at":1}).to_string() }

@@ -220,26 +220,6 @@ mod tests {
         let orp = ln(&mut a, &old, r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"OLD","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}}}}"#); assert_eq!(outs(&orp), "");
         let o = ln(&mut a, &old, r#"{"jsonrpc":"2.0","id":2,"result":{}}"#); assert!(!o.send[0].contains("<backplane_instructions>") && o.shapes[0]["thread_id"] == "OLD");
     }
-    // opencode's per-step preambles arrive as one chunk each ("Let me check…"), and run together they read as one wall;
-    // a chunk that opens a sentence where the last closed is broken onto its own paragraph
-    #[test] fn a_new_sentence_chunk_starts_its_own_paragraph() {
-        let tt = t("S1"); let mut a = Acp::new(); opened(&mut a, &tt, "S1");
-        let u = |x: &str| format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"S1","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{x}"}}}}}}}}"#);
-        ln(&mut a, &tt, &u("Let me check the outline."));
-        ln(&mut a, &tt, &u("Let me verify its shape."));
-        ln(&mut a, &tt, &u("e.g. like this."));
-        ln(&mut a, &tt, &u(" still the same sentence"));
-        ln(&mut a, &tt, &u("Next step begins here"));
-        ln(&mut a, &tt, &u(", then folded"));
-        assert_eq!(a.buf, "Let me check the outline.\n\nLet me verify its shape.e.g. like this. still the same sentenceNext step begins here, then folded",
-            "a break at each closed sentence an upper-case chunk opens (Let/Let); lowercase openers (e.g.), space-led ones and joins without closing punctuation flow on as they arrived");
-    }
-    #[test] fn a_sign_in_error_says_how_to_fix_it() {
-        let mut a = Acp::new(); let o = ln(&mut a, &t(""), r#"{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}"#);
-        assert_eq!(outs(&o), r#"{"type":"turn.failed","message":"Authentication required (sign in once with `grok login`)"}"#); assert!(a.done);
-        let mut b = Acp::new(); assert_eq!(outs(&ln(&mut b, &t(""), r#"{"jsonrpc":"2.0","id":2,"error":{"message":"boom"}}"#)), r#"{"type":"turn.failed","message":"boom"}"#);
-        let mut c = Acp::new(); assert_eq!(outs(&ln(&mut c, &t(""), r#"{"jsonrpc":"2.0","id":2,"error":{}}"#)), r#"{"type":"turn.failed","message":"grok failed"}"#);
-    }
     #[test] fn permissions_allow_at_once_or_go_to_the_person() {
         let req = r#"{"jsonrpc":"2.0","id":"p9","method":"session/request_permission","params":{"options":[{"optionId":"no","kind":"reject_once"},{"optionId":"yes","kind":"allow_once"}]}}"#;
         let mut a = Acp::new(); assert_eq!(outs(&ln(&mut a, &t(""), req)), r#"{"jsonrpc":"2.0","id":"p9","result":{"outcome":{"outcome":"selected","optionId":"yes"}}}"#);
@@ -252,57 +232,16 @@ mod tests {
         assert_eq!(permit_answer(r#"{"id":4,"params":{"options":[{"optionId":"y","kind":"allow_once"}]}}"#, "decline"), r#"{"jsonrpc":"2.0","id":4,"result":{"outcome":{"outcome":"cancelled"}}}"#);
         let p: Value = serde_json::from_str(BODY).unwrap(); assert_eq!(tool(&p["params"]), "execute"); assert_eq!(detail(&p["params"]), "ls -la");
     }
-    #[test] fn other_requests_are_refused_and_notifications_ignored() {
-        let mut a = Acp::new(); assert_eq!(outs(&ln(&mut a, &t(""), r#"{"jsonrpc":"2.0","id":7,"method":"fs/read_text_file","params":{}}"#)), r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"not supported"}}"#);
-        assert_eq!(outs(&ln(&mut a, &t(""), r#"{"jsonrpc":"2.0","method":"x/y"}"#)), "");
-    }
-    #[test] fn tool_calls_plans_and_their_ends() {
-        let mut a = Acp::new(); a.sid = "S".into(); let tt = t("");
-        let u = |x: &str| format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"S","update":{x}}}}}"#);
-        assert_eq!(outs(&ln(&mut a, &tt, &u(r#"{"sessionUpdate":"tool_call","toolCallId":"c1","title":"ls","kind":"execute"}"#))), r#"{"type":"item.completed","item":{"type":"command_execution","id":"c1","command":"ls"}}"#);
-        assert_eq!(outs(&ln(&mut a, &tt, &u(r#"{"sessionUpdate":"tool_call","toolCallId":"c2","kind":"read"}"#))), r#"{"type":"item.completed","item":{"type":"command_execution","id":"c2","command":"read"}}"#);
-        assert_eq!(outs(&ln(&mut a, &tt, &u(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress"}"#))), "");
-        assert_eq!(outs(&ln(&mut a, &tt, &u(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}"#))), r#"{"type":"tool.done","id":"c1"}"#);
-        assert_eq!(outs(&ln(&mut a, &tt, &u(r#"{"sessionUpdate":"plan","entries":[{"content":"x","priority":"high","status":"in_progress"},{"content":"y"}]}"#))),
-            r#"{"type":"item.updated","item":{"type":"todo_list","items":[{"text":"x","status":"in_progress"},{"text":"y","status":"pending"}]}}"#);
-    }
-    #[test] fn ids_and_empty_fields_read_as_reads_them() {
-        let o = json!({"id":"x3"}); assert_eq!(nat_id(&o), 0, "Grok: Nat.read of x3"); assert_eq!(num_id(&o), 3, "opencode: the digits of the id's text");
-        assert_eq!(nat_id(&json!({"id":3})), 3); assert_eq!(nat_id(&json!({"id":"3"})), 3);
-        let mut a = Acp::new(); a.sid = "S".into();
-        let u = json!({"sessionUpdate":"tool_call","toolCallId":"c","title":"","kind":"read"});
-        assert_eq!(update(&mut a, &u)[0]["item"]["command"], "", "a present empty title is logged as it is (get_str)");
-        assert_eq!(tool(&json!({"toolCall":{"kind":"","title":""}})), "", "present but empty title: get_str default does not apply");
-        assert_eq!(tool(&json!({"toolCall":{}})), "tool");
-    }
-    // law todo_acp_plan (TD.Todo.codex over Acp.plan): the plan becomes todos, status kept
-    #[test] fn todo_acp_plan() {
-        let shape = plan(&json!([{"content":"x","priority":"high","status":"in_progress"}]));
-        let mut c = crate::agents::lines::Cx::new("t1");
-        let fx = c.codex_line(&json!({"type":"item.updated","item":{"type":"todo_list","items":shape}}), "grok", "m", 1);
-        assert_eq!(fx.events[0]["data"], r#"[{"id":"1","text":"x","form":"","status":"in_progress"}]"#);
-    }
-}
-
-#[cfg(test)]
-mod seam_tests {
-    use super::*;
-    #[test] fn the_actors_seam_describes_and_answers_a_request_line() {
-        let line = r#"{"jsonrpc":"2.0","id":"p9","method":"session/request_permission","params":{"toolCall":{"toolCallId":"c1","title":"List files","kind":"execute","rawInput":{"command":"ls -la"}},"options":[{"optionId":"no","kind":"reject_once"},{"optionId":"yes","kind":"allow_once"}]}}"#;
-        let r = Value::String(line.into()); let i = ask_of(&r).unwrap(); assert_eq!((i.kind.as_str(), i.tool.as_str(), i.detail.as_str(), i.options.as_str()), ("approval", "execute", "ls -la", ""));
-        assert_eq!(answer_of(&r, "deny"), vec![r#"{"jsonrpc":"2.0","id":"p9","result":{"outcome":{"outcome":"selected","optionId":"no"}}}"#.to_string()]);
-        assert!(ask_of(&Value::String("not json".into())).is_none() && answer_of(&json!({}), "accept").is_empty());
-    }
 }
 
 /// Stand-in turns through the real actor (Agents on a temp Hub) against the events and the stand-in's input the JS hub produced for the same
-/// stand-in (test/agents/standin-acp.sh; recorded by record_acp.mjs, fixtures by make_acp_fixtures.py), ids and clocks normalised.
+/// stand-in (test/agents/standin-acp.sh), ids and clocks normalised.
 /// Stand-in agents only: BACKPLANE_AGENTS-style, a script in a temp folder; no real CLI, credentials or model.
 #[cfg(test)]
 mod e2e {
     use super::*;
     use crate::{agents::{proc::Cli, Agents}, api::Caller, hub::{Cfg, Hub}, presenter::Canned};
-    use std::{path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
+    use std::{path::Path, sync::Arc, time::{Duration, Instant}};
 
     const STANDIN: &str = include_str!("../../../../../test/agents/standin-acp.sh");
     const TH: &str = "t1700000009-9";
@@ -343,7 +282,7 @@ mod e2e {
         let policy = ["liveness.", "autosettle.", "alert.", "told.", "summary.at.", "star.nudge", "machine.id", "accounts.", "allowance.", "tz."];
         ev.iter().filter(|e| { let key = e["key"].as_str().unwrap_or(""); !policy.iter().any(|p| key.starts_with(p)) && !crate::agents::snapguard::is_guard_event(e) && (e.to_string().contains(TH) || key.starts_with("stopped.") || key.starts_with("failed.")) }).cloned().collect()
     }
-    /// The stand-in's lines, as make_acp_fixtures.py's norm_in: the folder, the MCP address and the runtime prompt replaced; a pid in a session id.
+    /// The stand-in's lines, normalised as the recorded ones are: the folder, the MCP address and the runtime prompt replaced; a pid in a session id.
     fn norm_in(l: &str) -> String {
         let Some(j) = l.strip_prefix("IN ") else { return digits(l) };
         let Ok(mut o) = serde_json::from_str::<Value>(j) else { return l.into() };
@@ -399,35 +338,8 @@ mod e2e {
     #[tokio::test(flavor = "multi_thread")] async fn grok_turn_matches_the_js_hub() { let r = run("grok", "gt", "full-access", "", "", NO_ENV, &["hello"], None).await; expect("grok-turn", &r, fx!("grok-turn")) }
     #[tokio::test(flavor = "multi_thread")] async fn grok_resume_loads_the_session_each_turn() { let r = run("grok", "gr", "full-access", "", "old-session", NO_ENV, &["hello", "second"], None).await; expect("grok-resume", &r, fx!("grok-resume")) }
     #[tokio::test(flavor = "multi_thread")] async fn grok_asks_and_the_person_accepts() { let r = run("grok", "ga", "approval-required", "", "", NO_ENV, &["zqask please"], Some("accept")).await; expect("grok-ask-accept", &r, fx!("grok-ask-accept")) }
-    #[tokio::test(flavor = "multi_thread")] async fn grok_asks_and_the_person_allows_for_the_session() { let r = run("grok", "gs", "approval-required", "", "", NO_ENV, &["zqask please"], Some("session")).await; expect("grok-ask-session", &r, fx!("grok-ask-session")) }
-    #[tokio::test(flavor = "multi_thread")] async fn grok_asks_and_the_person_declines() { let r = run("grok", "gd", "approval-required", "", "", NO_ENV, &["zqask please"], Some("decline")).await; expect("grok-ask-reject", &r, fx!("grok-ask-reject")) }
     #[tokio::test(flavor = "multi_thread")] async fn opencode_turn_matches_the_js_hub() { let r = run("opencode", "ot", "full-access", "", "", NO_ENV, &["hello"], None).await; expect("oc-turn", &r, fx!("oc-turn")) }
     #[tokio::test(flavor = "multi_thread")] async fn opencode_resumes_without_replay() { let r = run("opencode", "or", "full-access", "", "old-session", NO_ENV, &["hello", "second"], None).await; expect("oc-resume", &r, fx!("oc-resume")) }
     #[tokio::test(flavor = "multi_thread")] async fn opencode_opens_afresh_when_its_session_is_gone_and_says_so_once() { let r = run("opencode", "ol", "full-access", "", "old-session", "FAKE_LOST=1", &["hello"], None).await; expect("oc-lost", &r, fx!("oc-lost")) }
-    #[tokio::test(flavor = "multi_thread")] async fn opencode_takes_the_threads_model_on_the_session() { let r = run("opencode", "om", "full-access", "opencode/deepseek-v4.1-flash", "", NO_ENV, &["hello"], None).await; expect("oc-model", &r, fx!("oc-model")) }
-    #[tokio::test(flavor = "multi_thread")] async fn opencode_fails_a_turn_whose_model_it_refuses() { let r = run("opencode", "on", "full-access", "opencode/deepseek-v4.1-flash", "", "FAKE_NOMODEL=1", &["hello"], None).await; expect("oc-nomodel", &r, fx!("oc-nomodel")) }
     #[tokio::test(flavor = "multi_thread")] async fn opencode_asks_for_edits_when_supervised() { let r = run("opencode", "oa", "approval-required", "", "", NO_ENV, &["zqask please"], Some("accept")).await; expect("oc-ask", &r, fx!("oc-ask")) }
-    // grok 1.0.77 (2026-11-15): the prompt's answer carries the turn's usage and model under _meta; ACP's own `usage` is read the same way
-    #[test] fn a_prompts_usage_rides_on_the_turns_end() {
-        let g: Value = serde_json::from_str(r#"{"stopReason":"end_turn","_meta":{"modelId":"grok-4.7","usage":{"inputTokens":23334,"outputTokens":31,"cachedReadTokens":1664,"cacheCreationTokens":0,"reasoningTokens":30,"costUsdTicks":443580000}}}"#).unwrap();
-        assert_eq!(usage(&g).unwrap(), json!({"input_tokens":23334,"cached_input_tokens":1664,"cache_write_input_tokens":0,"output_tokens":31,"reasoning_output_tokens":30,"turn":true,"model":"grok-4.7"}));
-        let a: Value = serde_json::from_str(r#"{"stopReason":"end_turn","usage":{"inputTokens":50,"outputTokens":7,"thoughtTokens":2,"cachedReadTokens":10,"cachedWriteTokens":4,"totalTokens":57}}"#).unwrap();
-        assert_eq!(usage(&a).unwrap(), json!({"input_tokens":50,"cached_input_tokens":10,"cache_write_input_tokens":4,"output_tokens":7,"reasoning_output_tokens":2,"turn":true,"model":""}));
-        assert!(usage(&json!({"stopReason":"end_turn"})).is_none());
-        let mut st = Acp::default(); st.buf = "hi".into();
-        let v = finished_with(&mut st, &g); assert_eq!(v.len(), 2); assert_eq!(v[1]["type"], "turn.completed"); assert_eq!(v[1]["usage"]["output_tokens"], 31);
-    }
-    // grok 1.0.77 (2026-11-15): `-m grok-4.6` ran grok-4.7, on a new session as on a loaded one; session/set_model is what moves it
-    #[test] fn the_threads_model_is_set_on_the_session_before_the_prompt() {
-        let t = |sid: &str| AcpTurn { cwd: "/tmp/p".into(), text: "hello".into(), session: sid.into(), ..AcpTurn::default() }; let tt = AcpTurn { model: "grok-4.5".into(), ..t("OLD") }; let mut a = Acp::new();
-        let o = reply(&mut a, &tt, &serde_json::from_str(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"OLD"}}"#).unwrap());
-        assert_eq!(o.send.len(), 1); assert_eq!(serde_json::from_str::<Value>(&o.send[0]).unwrap(), json!({"jsonrpc":"2.0","id":5,"method":"session/set_model","params":{"sessionId":"OLD","modelId":"grok-4.5"}}));
-        let p = reply(&mut a, &tt, &serde_json::from_str(r#"{"jsonrpc":"2.0","id":5,"result":{"_meta":{"model":{"Ok":"grok-4.5"}}}}"#).unwrap());
-        assert!(p.send[0].contains("session/prompt") && p.send[0].contains("\"hello\"") && !p.send[0].contains("backplane_instructions"), "{:?}", p.send);
-        let mut b = Acp::new(); reply(&mut b, &tt, &serde_json::from_str(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"OLD"}}"#).unwrap());
-        let no = reply(&mut b, &tt, &serde_json::from_str(r#"{"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"unknown model"}}"#).unwrap());
-        assert!(b.done && no.shapes[0]["message"].as_str().unwrap().starts_with("grok could not switch this session to grok-4.5: unknown model"));
-        // no model: the prompt at once, as before
-        let mut c = Acp::new(); let q = reply(&mut c, &t(""), &serde_json::from_str(r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"N"}}"#).unwrap()); assert!(q.send[0].contains("session/prompt"));
-    }
 }

@@ -1,7 +1,7 @@
 // The web client on a swarm's board, in headless Chrome, saved as a PNG: the picture half of test/e2e/swarm_xmachine_two_hub.py.
 //   bun test/e2e/swarm_xmachine_web_shot.mjs HUB_URL TOKEN SWARM_NAME OUT.png [add | done]
 // The client is this tree's built bundle (web/dist), served from a loopback port whose /ws goes on to the hub with the token (the way
-// test/web/sidebar-dense-shots.mjs does it: a hub serves the bundle only behind its browser ingress). The swarm is opened from the sidebar
+// the web client's rigs do it: a hub serves the bundle only behind its browser ingress). The swarm is opened from the sidebar
 // by its name and the window is saved. With `add`, Add member is pressed first, so the picker's machine choices are in the picture; with
 // `done` the board stays open until the synthesis is on it (a swarm that ends leaves the sidebar, so its last picture is taken from a
 // page opened before). The board's text as the page shows it is printed, so a log says what the picture holds. If the board never opens,

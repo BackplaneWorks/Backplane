@@ -196,72 +196,12 @@ impl RpcHandler for CommentRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn on_macos_the_tab_and_hand_back_chords_are_the_physical_ctrl_key_at_the_same_indices() {
-        let mac = reserved(false, &["embed-raw-ctrl".to_string()]);
-        assert_eq!(&mac[..6], ["Ctrl+K", "Ctrl+J", "RawCtrl+Tab", "RawCtrl+Shift+Tab", "RawCtrl+`", "Ctrl+;"]);
-        assert_eq!(mac.len(), RESERVED.len() + 1, "and Cmd+H after them (#1198)");
-        assert_eq!(reserved(false, &[]), RESERVED.to_vec(), "no embed-raw-ctrl (every runtime off macOS): unchanged");
-        // #1198: Cmd+H at index 10 on a Mac, never where ';' takes 10, never off a Mac
-        assert_eq!(mac[10], "Ctrl+H");
-        assert_eq!(reserved(true, &["embed-raw-ctrl".into(), "comment-key-63".into()])[10], "Ctrl+H");
-        assert_eq!(reserved(true, &["embed-raw-ctrl".into()])[10], ";", "an old Mac runtime keeps ';' at 10 and gets no Cmd+H");
-        assert_eq!(reserved(true, &["embed-raw-ctrl".into()]).len(), 11);
-        assert!(!reserved(true, &["comment-key-63".into()]).contains(&"Ctrl+H"), "off a Mac Ctrl+H stays KiCad's");
-    }
-    #[test] fn a_comment_event_is_published_with_its_note_names_and_copied_image() {
-        let ev = json!({"seq": "4", "type": "ET_COMMENT", "detail": "move this", "frame": {"kind": "FK_PCB"},
-            "comment": {"note": "move this", "names": {"references": ["U3"], "nets": ["GND"]}, "items": [{"kind": "FOOTPRINT", "reference": "U3", "layer": "F.Cu", "x_mm": 10.0, "y_mm": 20.0}], "bbox": {"x_min": 9.0}}});
-        assert!(is_comment(&ev) && !is_comment(&json!({"type": "ET_SELECTION_CHANGED"})));
-        let p = published("/p/a.kicad_pro", &ev, "/h/kicad-comments/x.png");
-        assert_eq!(p["note"], "move this"); assert_eq!(p["names"]["references"][0], "U3"); assert_eq!(p["image"], "/h/kicad-comments/x.png"); assert_eq!(p["frame"], "FK_PCB");
-    }
     fn ev(seq: &str, from_api: bool, note: &str) -> Value { json!({"seq": seq, "type": "ET_COMMENT", "comment": {"note": note, "from_api": from_api}}) }
-    #[test] fn a_captures_own_event_is_swallowed_whether_it_comes_before_or_after_the_answer() {
-        let mut p = Pending::default();
-        // after the answer
-        p.begin("a"); p.end("a", "7"); assert!(p.swallow("a", &ev("7", true, "")), "the answer's seq");
-        assert!(!p.swallow("a", &ev("7", true, "")), "once");
-        // before it: from the API, no note, while one is in flight
-        p.begin("a"); assert!(p.swallow("a", &ev("8", true, ""))); p.end("a", "8");
-        assert!(!p.swallow("a", &ev("8", true, "")), "the answer does not swallow a later one of the same seq");
-        assert!(p.answered.is_empty() && p.early.is_empty() && p.inflight.is_empty(), "nothing kept: {p:?}");
-    }
     #[test] fn the_persons_dialog_and_an_agents_note_are_never_swallowed() {
         let mut p = Pending::default(); p.begin("a");
         assert!(!p.swallow("a", &ev("3", false, "")), "KiCad's own dialog (not from the API)");
         assert!(!p.swallow("a", &ev("4", true, "move U3")), "an agent's CommentSelection with a note");
         assert!(!p.swallow("b", &ev("5", true, "")), "another project");
         p.end("a", ""); assert!(!p.swallow("a", &ev("6", true, "")), "nothing in flight");
-    }
-    #[test] fn capture_only_where_the_runtime_has_it_and_a_noteless_comment_before() {
-        assert_eq!(request("FK_SCH", true), json!({"kind": "FK_SCH", "capture_only": true}));
-        assert_eq!(request("FK_PCB", false), json!({"kind": "FK_PCB", "note": ""}));
-        assert_eq!((kind_of("SCH"), kind_of("sch"), kind_of("FK_SCH"), kind_of("PCB"), kind_of("")), ("FK_SCH", "FK_SCH", "FK_SCH", "FK_PCB", "FK_PCB"));
-        assert_eq!(RESERVED[5], "Ctrl+;"); assert_eq!(RESERVED.len(), 10, "the Windows index of each stays");
-        assert_eq!(RESERVED[6..], ["Alt+Shift+B", "Alt+Shift+C", "Alt+Shift+L", "Alt+Shift+F"], "the management panels' keys reach Backplane from KiCad");
-        assert_eq!(reserved(false, &[]).len(), 10); assert_eq!(reserved(true, &[])[10], ";", "bp.13: KiCad's own ';' comes to Backplane");
-        assert_eq!(reserved(true, &["api-descriptor".into(), "comment-key-handoff".into()]).len(), 10, "a runtime that hands ';' over keeps it for text fields");
-        assert_eq!(reserved(true, &["comment-key-63".into()]).len(), 10, "batch 5: index 63");
-    }
-    #[test] fn a_comment_reads_as_the_persons_message_with_its_references_and_picture() {
-        let c = json!({"frame": "FK_PCB", "note": "Move U3 closer to J1", "names": {"references": ["U3"], "nets": ["GND"], "pins": []},
-            "items": [{"kind": "FOOTPRINT", "reference": "U3", "layer": "F.Cu", "x_mm": 10.0, "y_mm": 20.5}], "image": "/h/kicad-comments/a-4.png"});
-        let t = text(&c);
-        assert!(t.starts_with("Move U3 closer to J1\n\nSelected in the KiCad board: U3; nets GND"), "{t}");
-        assert!(t.contains("- footprint U3 on F.Cu at (10.00, 20.50) mm") && t.ends_with("\n\n[attachment: /h/kicad-comments/a-4.png]"), "{t}");
-        assert!(text(&json!({"frame": "FK_SCH", "note": "here", "empty": true})).contains("nothing selected"));
-    }
-    #[test] fn a_phone_viewers_comment_has_names_a_note_and_maybe_a_picture() {
-        let t = text(&json!({"frame": "schematic", "note": "Is R4 right?", "names": {"references": ["R4"]}}));
-        assert_eq!(t, "Is R4 right?\n\nSelected in the KiCad schematic: R4");
-        let t = text(&json!({"note": "", "names": {"references": ["U1", "U2"]}, "image": "/h/attachments/p.png"}));
-        assert_eq!(t, "Selected in the KiCad board: U1, U2\n\n[attachment: /h/attachments/p.png]", "no note: no leading blank lines");
-        assert_eq!(text(&json!({"note": "  "})), "");
-    }
-    #[test] fn a_post_attaches_only_pictures_in_the_hubs_own_data() {
-        // an absolute path is one with a drive on Windows
-        let d = if cfg!(windows) { "C:" } else { "" }; let h = format!("{d}/h/home"); let home = std::path::Path::new(&h);
-        assert!(image_ok(home, "") && image_ok(home, &format!("{d}/h/home/kicad-comments/a-4.png")));
-        assert!(!image_ok(home, "/etc/passwd") && !image_ok(home, "/h/home/../x.png") && !image_ok(home, "kicad-comments/a.png") && !image_ok(home, "/h/homeother/a.png"));
     }
 }

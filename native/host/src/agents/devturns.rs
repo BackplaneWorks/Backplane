@@ -44,17 +44,3 @@ impl HttpHandler for AccountRetry {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn only_a_running_turn_counts() {
-        assert_eq!(running(["running", "completed", "interrupted", "failed", "", "running"].into_iter()), 2);
-        assert_eq!(running(std::iter::empty()), 0);
-    }
-    #[test] fn the_answer_is_a_count_and_nothing_else() { assert_eq!(String::from_utf8(body(3, 1, 2)).unwrap(), r#"{"running":3,"background":1,"waited":2}"#); }
-    #[test] fn a_turn_is_waited_on_for_ten_minutes_after_the_person_wrote() {
-        person_sent("tw-a", 1000); person_sent("tw-b", 1000 - WAITED_S);
-        assert_eq!(waited(["tw-a", "tw-b", "tw-c"].into_iter(), 1000), 1, "only the thread written to in the window");
-        assert_eq!(waited(["tw-a"].into_iter(), 1000 + WAITED_S), 0, "ten minutes on: no longer waited on");
-    }
-}

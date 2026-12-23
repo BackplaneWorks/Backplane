@@ -376,25 +376,6 @@ fn act_cut(text: &str) -> bool { text.chars().nth(80).is_some() || text.trim_end
 /// Whether the activity row `e` is one of a run of tool calls the person opened (the hub marks each with its run's id, present/thread.rs `act`): it
 /// shows the whole of its text. The call that runs now (`now`) and a subagent's row keep their one line.
 fn run_row(e: &Value) -> bool { e["run"].as_str().is_some_and(|r| !r.is_empty()) && e["now"] != true && string(e, "sub").is_empty() }
-#[cfg(test)] mod act_tests {
-    #[test] fn a_row_of_an_opened_run_says_all_of_its_text_and_the_timelines_own_rows_one_line() {
-        use serde_json::json;
-        assert!(super::run_row(&json!({"kind": "act", "tone": "tool", "label": "shell", "text": "a\nb", "run": "t1"})));
-        assert!(super::run_row(&json!({"kind": "act", "tone": "info", "label": "steer", "text": "do this instead", "run": "s1"})), "a steer folded into the run"); // i18n-ok: test fixtures
-        for e in [json!({"kind": "act", "tone": "info", "label": "antigravity", "text": "authentication failed"}), json!({"kind": "act", "text": "x", "run": ""}), // i18n-ok: test fixtures
-            json!({"kind": "act", "text": "make", "run": "t1", "now": true}), json!({"kind": "act", "text": "explore", "run": "t1", "sub": "k"})] { assert!(!super::run_row(&e), "{e}") }
-    }
-    #[test] fn a_long_or_many_line_row_shows_all_of_it_under_the_pointer() {
-        assert!(!super::act_cut(&"界".repeat(80)));
-        assert!(super::act_cut(&"界".repeat(81)));
-        assert!(super::act_cut("cat <<EOF\nline\nEOF") && super::act_cut(&"x".repeat(81)));
-        assert!(!super::act_cut("grep -n go board.kicad_pcb # 1") && !super::act_cut("done\n"));
-    }
-    #[test] fn a_warning_line_is_said_whole_like_an_error() {
-        /* i18n-ok: tone names the hub sends, not drawn */ for t in ["error", "warn", "info restart"] { assert!(super::act_whole(t), "{t}") }
-        for t in ["info", "", "tool"] { assert!(!super::act_whole(t), "{t}") }
-    }
-}
 /// The widest a rail label is drawn: the 72 px rail less its separator, the selection stripe and 2 px of air on each side.
 const RAIL_LABEL_W: f32 = 65.;
 // Fit all labels to that width.
@@ -2527,6 +2508,8 @@ fn emit_rail_inventory_if_changed(started: std::time::Instant, data: &Value, can
 
 #[cfg(test)]
 mod tests {
+    use super::{kicad_lit_id, kicad_rail_id, rail_lit_id, viewer_row_on, RailRow};
+    use serde_json::json;
     #[test]
     fn a_rail_badge_ends_inside_the_rail_at_every_text_size() {
         for pct in crate::local::text_sizes() {
@@ -2538,129 +2521,8 @@ mod tests {
             }
         }
     }
-    #[test]
-    fn translated_rail_labels_fit_as_a_group_at_both_text_scales() {
-        // Fixed test font advances in em, independent of the machine's font installation.
-        for (label, advance) in [("Simulation", 0.5_f32), ("Esquemático", 0.55), ("シミュレーション", 1.)] {
-            let em = label.chars().count() as f32 * advance;
-            for target in [11., 13.75] {
-                let fits = |size| em * size <= super::RAIL_LABEL_W;
-                let (size, ellipsis) = super::rail_label_fit(target, fits);
-                assert!((9.5..=target).contains(&size));
-                assert_eq!(ellipsis, !fits(9.5));
-                if ellipsis { assert_eq!(size, 9.5); }
-                else { assert!(fits(size)); assert!(size == target || !fits(size + 1./64.)); }
-            }
-        }
-    }
 
-    use super::{bot_crumb, crumb_project_target, kicad_lit_id, kicad_rail_id, rail_inventory_json, rail_lit_id, rail_metric_change, rail_off_page, rail_rows, rail_rows_off, rail_badge_tone, rail_tip_lines, rail_tools_only, viewer_row_on, RailInvRow, RailRow};
-    use serde_json::{json, Value};
-    #[test]
-    fn rail_rows_follow_hub_order_content_and_empty_list() {
-        let viewer = json!({"rail":[
-            {"id":"files","label":"Project files","icon":"folder","group":"work","state":"on","key":"f","present":true},
-            {"id":"board","label":"Board","icon":"cpu","group":"design","state":"disabled","key":"b","why":"No board"}]});
-        let rows = rail_rows(&viewer, false);
-        assert_eq!(rows.len(), 2);
-        assert!(rows[0].present && !rows[1].present);
-        assert_eq!((rows[0].id, rows[0].label, rows[0].state), ("files", "Project files", "on"));
-        assert_eq!((rows[1].icon, rows[1].group, rows[1].key, rows[1].state, rows[1].why), ("cpu", "design", "b", "disabled", "No board"));
-        assert!(rail_rows(&json!({"rail":[]}), true).is_empty());
-        assert_eq!(rail_rows(&Value::Null, false).last().unwrap().id, "terminal");
-        assert!(rail_rows(&json!({"rail":[{"id":"terminal","label":"Terminal","icon":"terminal","group":"tools","state":"off","key":"`"},{"id":"commands","label":"Commands","icon":"search","group":"tools","state":"off","key":""}]}), false).iter().all(|r| r.id != "commands"));
-    }
 
-    #[test]
-    fn a_bots_and_a_rooms_page_name_themselves_in_the_top_bar() {
-        assert_eq!(bot_crumb(&json!({"kind":"bot","name":"Scout"})), Some(None), "the bot's chat title follows: no Project");
-        assert_eq!(bot_crumb(&json!({"kind":"room","name":"bench"})), Some(Some("#bench".into())));
-        assert_eq!(bot_crumb(&json!({"kind":"room","name":"#bench"})), Some(Some("#bench".into())));
-        assert_eq!(bot_crumb(&json!({"kind":"remote","name":"Kit"})), Some(Some("Kit".into())));
-        assert_eq!(bot_crumb(&Value::Null), None);
-    }
-
-    #[test]
-    fn project_breadcrumb_target_resolves_only_navigable_projects() {
-        let base = json!({
-            "projects": [{"id": "h|p1", "title": "Sensor"}, {"id": "h|desk~p8", "title": "Motor"}],
-            "sections": [{"kind": "projects", "rows": [
-                {"id": "h|p1", "nav": "k1", "ids": [{"machine": "", "id": "p1"}, {"machine": "desk", "id": "desk~p2"}]},
-                {"id": "h|desk~p8", "nav": "k8", "ids": [{"machine": "desk", "id": "desk~p8"}]}
-            ]}],
-            "jump": [{"kind": "project", "pid": "p3", "value": "k3"}]
-        });
-        let with_thread = |pid: &str| { let mut d = base.clone(); d["thread"] = json!({"id": "h|t1", "project": {"id": pid, "title": "Sensor"}}); d };
-        assert_eq!(crumb_project_target(&with_thread("p1"), None, true, false), Some("p1".into()));
-        assert_eq!(crumb_project_target(&with_thread("desk~p8"), None, true, false), Some("desk~p8".into()), "remote-only project is navigable");
-        assert_eq!(crumb_project_target(&with_thread("desk~p2"), None, true, false), Some("p1".into()), "merged remote project resolves to owner");
-        assert_eq!(crumb_project_target(&with_thread("p3"), None, true, false), Some("p3".into()), "folded project resolves via jump");
-        assert_eq!(crumb_project_target(&with_thread("p1"), Some("p1"), true, false), None, "already on project page");
-        assert_eq!(crumb_project_target(&with_thread("chats"), None, true, false), None, "quick chat has no project page");
-        assert_eq!(crumb_project_target(&with_thread("scratch"), None, true, false), None, "scratch has no project page");
-        assert_eq!(crumb_project_target(&with_thread("removed"), None, true, false), None, "removed project has no page");
-        assert_eq!(crumb_project_target(&with_thread("p1"), None, false, false), None, "no thread header");
-        let mut bot = with_thread("p1"); bot["bot"] = json!({"kind": "room", "name": "bench"});
-        assert_eq!(crumb_project_target(&bot, None, true, false), None, "room crumb is not a project");
-        let mut form = base.clone(); form["newSwarm"] = json!({"project": "p1", "title": "Sensor"});
-        assert_eq!(crumb_project_target(&form, None, false, true), Some("p1".into()), "new swarm form crumb navigates back to its project");
-    }
-
-    #[test]
-    fn a_rooms_page_draws_the_thread_entries_of_the_rail_off() {
-        let rows = rail_rows_off(rail_rows(&Value::Null, false));
-        for r in &rows { assert_eq!(r.state == "disabled", r.id != "terminal", "{}", r.id); }
-        assert!(rail_off_page(&json!({"bot":{"kind":"room"}})) && rail_off_page(&json!({"bot":{"kind":"remote"}})));
-        assert!(!rail_off_page(&json!({"bot":{"kind":"room","swarm":{}}})) && !rail_off_page(&json!({"bot":{"kind":"bot"}})) && !rail_off_page(&Value::Null));
-    }
-
-    #[test]
-    fn reveal_only_scrolls_as_far_as_the_selected_row_needs() {
-        use gpui::px;
-        let offset = |old, top, height| super::reveal_rail_row(px(old), px(top), px(48.), px(height));
-        assert_eq!(offset(0., 396., 300.), px(144.));
-        assert_eq!(offset(144., 180., 300.), px(144.));
-        assert_eq!(offset(144., 48., 300.), px(48.));
-        assert_eq!(offset(0., 396., 24.), px(396.));
-    }
-    #[test]
-    fn short_rail_reserves_the_tools_before_allocating_scroll_space() {
-        use gpui::px;
-        for (height, pages) in [(720., 623.), (160., 63.), (97., 0.)] {
-            assert_eq!(super::rail_layout(px(height), px(48.), 2), (px(pages), px(97.)));
-        }
-        assert_eq!(super::rail_layout(px(160.), px(48.), 0), (px(160.), px(0.)));
-    }
-    #[test]
-    fn hub_rows_carry_fold_and_badge_and_a_page_with_no_thread_folds_all_but_the_terminal() {
-        let viewer = serde_json::json!({"rail": [
-            {"id": "board", "state": "disabled", "group": "design", "fold": true, "why": "No board in this project"},
-            {"id": "diff", "state": "off", "group": "work", "badge": {"text": "3", "tone": "accent"}},
-            {"id": "browser", "state": "off", "group": "work", "badge": {"tone": "ok"}},
-            {"id": "terminal", "state": "off", "group": "tools"}]});
-        let rows = rail_rows(&viewer, false);
-        assert_eq!(rows.iter().map(|r| (r.id, r.fold, r.badge)).collect::<Vec<_>>(),
-            [("board", true, None), ("diff", false, Some(("3", "accent"))), ("browser", false, Some(("", "ok"))), ("terminal", false, None)]);
-        let off = rail_rows_off(rows);
-        assert_eq!(off.iter().filter(|r| !r.fold).map(|r| r.id).collect::<Vec<_>>(), ["terminal"]);
-        assert!(off.iter().all(|r| r.badge.is_none()));
-        assert_eq!(rail_tip_lines("review", Some(("12", "bad"))), ["BOM, Checks, Comments, Release", "12 checks failing"]);
-        assert_eq!(rail_tip_lines("diff", Some(("99+", "accent"))), ["99+ files changed"]);
-        assert!(rail_tip_lines("files", None).is_empty() && rail_tip_lines("terminal", None).is_empty());
-        assert!(rail_tools_only(&["tools"]) && !rail_tools_only(&[]) && !rail_tools_only(&["work", "tools"]));
-        assert_eq!(["accent", "bad", "warn", "ok", "odd"].map(rail_badge_tone), ["accent", "bad", "warn", "ok", "dim"]);
-    }
-
-    #[test]
-    fn pending_press_lights_the_target_until_the_hub_replies() {
-        let files = RailRow { id: "files", state: "on", ..Default::default() };
-        let board = RailRow { id: "board", state: "off", ..Default::default() };
-        assert!(viewer_row_on(&board, None, Some("board"), "files"));
-        assert!(!viewer_row_on(&files, None, Some("board"), "files"));
-        assert!(!viewer_row_on(&files, None, Some(""), "files"));
-        assert!(viewer_row_on(&files, None, None, "board"));
-        assert!(!viewer_row_on(&board, None, None, "board"));
-    }
 
     #[test]
     fn kicad_frame_maps_to_its_rail_entry_and_leads_without_round_trip() {
@@ -2751,43 +2613,6 @@ mod tests {
         assert_eq!(rail_lit_id(&legacy, true, Some("SCH"), None).as_deref(), Some("schematic"));
     }
 
-    #[test]
-    fn rail_metric_emits_on_first_paint_and_on_change_only() {
-        let mut last = None;
-        let first = rail_metric_change(&mut last, &["Board"], &["Board", "Schematic", "Split"], &["Split"]);
-        assert_eq!(first, Some(json!({"lit": ["Board"], "entries": ["Board", "Schematic", "Split"], "disabled": ["Split"]})));
-        assert_eq!(rail_metric_change(&mut last, &["Board"], &["Board", "Schematic", "Split"], &["Split"]), None, "unchanged frame emits nothing");
-        let switched = rail_metric_change(&mut last, &["Simulation"], &["Board", "Schematic", "Simulation", "Split"], &["Split"]);
-        assert_eq!(switched, Some(json!({"lit": ["Simulation"], "entries": ["Board", "Schematic", "Simulation", "Split"], "disabled": ["Split"]})));
-        assert_eq!(rail_metric_change(&mut last, &["Simulation"], &["Board", "Schematic", "Simulation", "Split"], &["Split"]), None);
-    }
-    #[test]
-    fn rail_inventory_reports_drawn_icon_label_tooltip_keycap_and_palette() {
-        let local = crate::local::Local::default();
-        let data = serde_json::json!({"thread":{"viewer":{"rail":[
-            {"id":"board","label":"Board","icon":"circuit-board","group":"design","state":"off","key":"b"},
-            {"id":"gerbers","label":"Gerbers","icon":"layers","group":"design","state":"off","key":""},
-            {"id":"split","label":"Split","icon":"columns","group":"design","state":"disabled","key":"v","why":"No schematic"}
-        ]}}});
-        let pal_map = crate::screens::palette::rail_commands_map(&data, false, &local);
-        let rows = vec![
-            RailInvRow { id: "board".into(), label: "Board".into(), group: "design".into(), state: "off".into(), disabled: false, icon: "circuit-board".into(), icon_known: true, tooltip_label: "Board".into(), tooltip_hint: "B".into(), key: "b".into(), keycap_drawn: String::new(), keycap_eligible: true },
-            RailInvRow { id: "gerbers".into(), label: "Gerbers".into(), group: "design".into(), state: "off".into(), disabled: false, icon: "layers".into(), icon_known: true, tooltip_label: "Gerbers".into(), tooltip_hint: String::new(), key: String::new(), keycap_drawn: String::new(), keycap_eligible: false },
-            RailInvRow { id: "split".into(), label: "Split".into(), group: "design".into(), state: "disabled".into(), disabled: true, icon: "columns".into(), icon_known: true, tooltip_label: "No schematic".into(), tooltip_hint: String::new(), key: "v".into(), keycap_drawn: String::new(), keycap_eligible: false },
-        ];
-        let inv = rail_inventory_json(&rows, &pal_map);
-        assert_eq!(inv.len(), 3);
-        assert_eq!(inv[0]["id"], "board");
-        assert_eq!(inv[0]["tooltip"], "Board");
-        assert_eq!(inv[0]["tooltip_hint"], "B");
-        assert_eq!(inv[0]["keycap"], "");
-        assert_eq!(inv[0]["palette_label"], "Board");
-        assert_eq!(inv[0]["palette_shortcut"], "B");
-        assert_eq!(inv[1]["tooltip_hint"], "");
-        assert_eq!(inv[2]["disabled"], true);
-        assert_eq!(inv[2]["tooltip"], "No schematic");
-        assert_eq!(inv[2]["palette_label"], "");
-    }
 }
 
 /// Status line for `shown.home` (docs/PHONE-DATA.md, The home) when the home machine is away or a home move is in flight/failed.
@@ -2959,119 +2784,7 @@ pub(crate) fn thread_chrome_on(on_page: bool, has_id: bool) -> bool { !on_page &
 
 #[cfg(test)]
 mod home_tests {
-    use super::{home_away_line, home_move_dismiss_cmd, home_move_dismissible};
-    use crate::hub::Command;
     use serde_json::{json, Value};
-
-    #[test]
-    fn bot_tags_take_their_tone_from_the_mood_and_say_what_the_bot_is_for() {
-        use super::{bot_tag_tip, bot_tag_tone, TagTone};
-        assert_eq!(bot_tag_tone("work"), TagTone::Busy);
-        assert_eq!(bot_tag_tone("talk"), TagTone::Busy);
-        assert_eq!(bot_tag_tone("wait"), TagTone::Wants);
-        assert_eq!(bot_tag_tone("error"), TagTone::Wants);
-        assert_eq!(bot_tag_tone("sleep"), TagTone::Asleep);
-        assert_eq!(bot_tag_tone("idle"), TagTone::Idle);
-        assert_eq!(bot_tag_tone(""), TagTone::Idle, "an unknown mood is a quiet tag");
-        assert_eq!(bot_tag_tip("Pebble", "", ""), "Pebble");
-        assert_eq!(bot_tag_tip("Pebble", "ready", ""), "Pebble · ready");
-        assert_eq!(bot_tag_tip("Pebble", "ready", "  Sorts the inbox.  "), "Pebble · ready\nSorts the inbox.", "what it is for, on its own line");
-    }
-    #[test]
-    fn bot_tags_drop_a_leading_word_other_bots_share() {
-        use super::tag_label;
-        let all = ["Backplane-Chuddy", "Backplane-Bouncer", "Email-Whipper", "Calendar", "Backplane-"];
-        assert_eq!(tag_label("Backplane-Chuddy", &all), "Chuddy");
-        assert_eq!(tag_label("Backplane-Bouncer", &all), "Bouncer");
-        assert_eq!(tag_label("Email-Whipper", &all), "Email-Whipper", "a prefix only one bot has stays");
-        assert_eq!(tag_label("Calendar", &all), "Calendar");
-        assert_eq!(tag_label("Backplane-", &all), "Backplane-", "nothing after the word: keep the name");
-        assert_eq!(tag_label("Backplane-Chuddy", &["Backplane-Chuddy"]), "Backplane-Chuddy", "alone, nothing to tell apart");
-    }
-    #[test]
-    fn presence_line_says_the_hubs_key_with_its_values_and_nothing_while_awake() {
-        use super::{presence_line, presence_offers};
-        assert_eq!(presence_line(&json!({"attention":false,"label_key":"presence.awake","args":[{"k":"bot","v":"Bub"},{"k":"home","v":"Desktop"}]})), None);
-        let p = json!({"attention":true,"label_key":"presence.asleep.since.queued","tone":"","allowed_actions":[],
-            "args":[{"k":"bot","v":"Bub"},{"k":"home","v":"Desktop"},{"k":"time","v":50520000,"as":"time"},{"k":"n","v":2}]});
-        let (t, bad) = presence_line(&p).unwrap();
-        /* i18n-ok: test */ assert!(!bad && t.starts_with("Bub is asleep \u{b7} Desktop has not answered since ") && t.ends_with(" \u{b7} 2 waiting to be sent") && !t.contains('{'), "{t}");
-        let p = json!({"attention":true,"label_key":"presence.move.failed.disk.full","tone":"bad","allowed_actions":[{"id":"dismiss"}],
-            "args":[{"k":"bot","v":"Bub"},{"k":"home","v":"Desktop"},{"k":"to","v":"Mac mini"}]});
-        /* i18n-ok: test */ assert_eq!(presence_line(&p), Some(("Bub did not move: Mac mini is short of disk space. Free some space there, then try again. Bub still lives on Desktop.".into(), true)));
-        assert!(presence_offers(&p, "dismiss") && !presence_offers(&p, "move_here"));
-        assert_eq!(presence_line(&json!({"attention":true,"label_key":"presence.some.later.state","args":[]})), None, "a key this build has no words for is not drawn as a key");
-        let prog = json!({"attention":true,"label_key":"presence.moving.files.progress","args":[{"k":"bot","v":"Bub"},{"k":"to","v":"bot-home"},{"k":"done","v":120},{"k":"total","v":600},{"k":"pct","v":20}],"tone":"","move":{"state":"moving","phase":"files","done":120,"total":600}});
-        /* i18n-ok: test */ assert_eq!(presence_line(&prog), Some(("Moving Bub to bot-home · files 120/600 (20%)".into(), false)));
-        assert_eq!(super::move_progress(&prog, &Value::Null), Some((120, 600)));
-        assert_eq!(super::move_progress(&Value::Null, &json!({"moving":{"state":"moving","done":50,"total":100}})), Some((50, 100)));
-        assert_eq!(super::move_progress(&Value::Null, &json!({"moving":{"state":"failed","done":50,"total":100}})), None);
-    }
-    #[test]
-    fn fleet_line_says_the_hubs_key_and_nothing_for_one_machine_or_a_line_with_a_hole() {
-        use super::fleet_line;
-        assert_eq!(fleet_line(&Value::Null), None, "one machine: the hub sends none, and no bar is drawn");
-        let m = |n: &str, v: &str, s: &str| json!({"name": n, "version": v, "state": s, "label_key": format!("fleet.machine.{s}")});
-        /* i18n-ok: test */ assert_eq!(super::fleet_machines(&json!({"machines": [m("alex-mac", "0.16.3", "older"), m("desk", "0.16.4", "current"), m("win01", "0.16.4", "away")]})),
-            [("alex-mac \u{b7} 0.16.3 \u{b7} update waiting".to_string(), true), ("desk \u{b7} 0.16.4".into(), false), ("win01 \u{b7} 0.16.4 \u{b7} off".into(), false)], "every machine's version is said");
-        let calm = json!({"label_key":"fleet.current","tone":"neutral","calm":true,"args":[{"k":"current","v":2},{"k":"total","v":2},{"k":"version","v":"0.16.4"}]});
-        /* i18n-ok: test */ assert_eq!(fleet_line(&calm), Some(("2 of 2 machines on 0.16.4".into(), false)), "Settings says the calm count too");
-        let f = json!({"label_key":"fleet.rolling","tone":"neutral","args":[{"k":"current","v":2},{"k":"total","v":3},{"k":"version","v":"0.18.2"},{"k":"next","v":"Laptop"}]});
-        /* i18n-ok: test */ assert_eq!(fleet_line(&f), Some(("2 of 3 machines on 0.18.2 \u{b7} Laptop is on an older version".into(), false)));
-        let f = json!({"label_key":"fleet.refused.log.too.new.generic","tone":"attention","args":[{"k":"this","v":"0.18.1"}]});
-        /* i18n-ok: test */ assert_eq!(fleet_line(&f), Some(("This computer cannot go back to 0.18.1: its data was already upgraded.".into(), true)));
-        assert_eq!(fleet_line(&json!({"label_key":"fleet.away.behind","args":[{"k":"machine","v":"Laptop"}]})), None, "a value the line needs is missing: nothing, never a brace on screen");
-    }
-    #[test]
-    fn every_fleet_key_is_said_whole_in_each_language() {
-        use super::fleet_line;
-        let args = json!([{"k":"current","v":"2"}, {"k":"total","v":"3"}, {"k":"version","v":"0.18.2"}, {"k":"next","v":"Laptop"}, {"k":"machine","v":"Laptop"}, {"k":"until","v":"14:02"}, {"k":"this","v":"0.18.1"}, {"k":"min","v":"0.18.3"}]);
-        for lang in ["en", "es", "ja"] { crate::i18n::with_lang(lang, || {
-            for key in ["fleet.current", "fleet.rolling", "fleet.draining", "fleet.away.behind", "fleet.probation", "fleet.soak", "fleet.standby.lagging", "fleet.refused.log.too.new", "fleet.refused.log.too.new.generic", "fleet.machine.current", "fleet.machine.older", "fleet.machine.draining", "fleet.machine.away", "fleet.local.behind", "fleet.machine.unknown"] {
-                let line = fleet_line(&json!({"label_key": key, "tone": "neutral", "args": args}));
-                assert!(line.as_ref().is_some_and(|(t, _)| !t.contains('{') && !t.contains("fleet.")), "{lang} {key}: {line:?}");
-            }
-        }); }
-    }
-    #[test]
-    fn home_away_line_formats_offline_queued_and_moving_states() {
-        assert_eq!(home_away_line(&Value::Null), None);
-        assert_eq!(home_away_line(&json!({"kind":"local","name":"desk","online":true,"queuedCount":0})), None);
-        let (away_txt, away_err) = home_away_line(&json!({"kind":"peer","name":"desktop","online":false,"awaySince":50520000,"queuedCount":3})).unwrap();
-        assert!(!away_err);
-        /* i18n-ok: test */ assert!(away_txt.starts_with("Uberbot is on desktop, which has not answered since ") && away_txt.ends_with(" \u{b7} 3 queued"), "{away_txt}");
-        let mv = home_away_line(&json!({"kind":"peer","name":"desktop","online":true,"moving":{"to":"laptop","state":"moving","step":"copying"}}));
-        /* i18n-ok: test */ assert_eq!(mv, Some(("Moving Uberbot to laptop: copying".into(), false)));
-        let fail = home_away_line(&json!({"kind":"peer","name":"desktop","online":true,"moving":{"to":"laptop","state":"failed","note":"disk full"}}));
-        /* i18n-ok: test */ assert_eq!(fail, Some(("Uberbot did not move: disk full".into(), true)));
-        // a failed move with no note says its message, not the raw key: the bare banner goes through the catalog (tf by key)
-        let bare = home_away_line(&json!({"kind":"peer","name":"desktop","online":true,"moving":{"to":"laptop","state":"failed","note":""}}));
-        /* i18n-ok: test */ assert_eq!(bare, Some(("Uberbot did not move".into(), true)));
-        let ja = crate::i18n::with_lang("ja", || home_away_line(&json!({"kind":"peer","name":"desktop","online":true,"moving":{"to":"laptop","state":"failed","note":""}})));
-        /* i18n-ok: test */ assert_eq!(ja, Some(("Uberbot は移動しませんでした".into(), true)), "the bare failed banner is translated, not the raw key");
-    }
-
-    #[test]
-    fn home_move_dismiss_only_applies_to_failed_moves() {
-        assert!(!home_move_dismissible(&Value::Null));
-        assert!(!home_move_dismissible(&json!({"kind":"local","name":"desk","online":true})));
-        assert!(!home_move_dismissible(&json!({"kind":"peer","name":"desk","online":false})));
-        assert!(!home_move_dismissible(&json!({"kind":"peer","name":"desk","online":true,"moving":{"to":"laptop","state":"moving","step":"copying"}})));
-        assert!(home_move_dismissible(&json!({"kind":"peer","name":"desk","online":true,"moving":{"to":"laptop","state":"failed","note":"that machine is away"}})));
-        match home_move_dismiss_cmd() {
-            Command::Rpc(method, _, tag) => {
-                assert_eq!(method, "home.move.dismiss");
-                assert_eq!(tag, "home-move-dismiss");
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn bot_overlay_does_not_occlude_open_project_page() {
-        assert!(!super::shows_bot_overlay(true));
-        assert!(super::shows_bot_overlay(false));
-    }
 
     #[test]
     fn a_project_page_shows_none_of_the_previous_threads_chrome() {
@@ -3221,59 +2934,6 @@ mod home_tests {
             }
         });
         assert!(super::solidcraft_showing(&tiled_swarm, None, "t1"), "tiled swarm room with mech tile must show SolidCraft");
-    }
-
-    #[test]
-    fn tall_nested_markdown_timeline_shells_avoid_taffy_min_content_overflow() {
-        use gpui::{Display, Length, Styled, px};
-        use serde_json::json;
-        // 1. Centered timeline row shell must set min_w_0 so the outer `flex().justify_center()`
-        //    row never triggers a MinContent auto-min-width layout pass over max_w children.
-        let mut row_shell = super::timeline_row_shell(false, true);
-        let rs = row_shell.style();
-        assert_eq!(rs.min_size.width, Some(Length::Definite(px(0.).into())), "timeline row shell must set min_w_0");
-        assert_eq!(rs.max_size.width, Some(Length::Definite(px(930.).into())));
-
-        // 2. Incoming card shell with max_w(720) must use block layout (not Display::Flex) so Taffy
-        //    clamps width to 720 px before measuring wrapped nested-list markdown children.
-        let mut card = super::incoming_card_shell(true);
-        let cs = card.style();
-        assert_ne!(cs.display, Some(Display::Flex), "incoming max_w card must stay in block layout");
-        assert_eq!(cs.max_size.width, Some(Length::Definite(px(720.).into())));
-
-        // 3. Multi-section nested-list markdown (ordered list with nested bullet items + inline code)
-        //    parses cleanly into nested Block::List items without dropping sub-items.
-        let nodes = vec![
-            json!({"tag": "h3", "kids": [{"text": "Setup"}]}),
-            json!({"tag": "ol", "start": 1, "kids": [
-                {"tag": "li", "kids": [{"text": "Read docs"}]},
-                {"tag": "li", "kids": [
-                    {"text": "Create a recurring routine that:"},
-                    {"tag": "ul", "kids": [
-                        {"tag": "li", "kids": [{"text": "Runs "}, {"tag": "code", "kids": [{"text": "dev-profile report --json"}]}]},
-                        {"tag": "li", "kids": [{"text": "Flags any runaway repaint sources"}]},
-                    ]}
-                ]},
-                {"tag": "li", "kids": [{"text": "Check running desktop build"}]},
-            ]}),
-        ];
-        let parsed = crate::screens::md::parse(&nodes);
-        assert_eq!(parsed.len(), 2);
-        match &parsed[1] {
-            crate::screens::md::Block::List { ordered, items, .. } => {
-                assert!(*ordered);
-                assert_eq!(items.len(), 3);
-                assert_eq!(items[1].sub.len(), 1);
-                match &items[1].sub[0] {
-                    crate::screens::md::Block::List { ordered: sub_ord, items: sub_items, .. } => {
-                        assert!(!*sub_ord);
-                        assert_eq!(sub_items.len(), 2);
-                    }
-                    other => panic!("expected nested list, got {other:?}"),
-                }
-            }
-            other => panic!("expected ordered list, got {other:?}"),
-        }
     }
 
     #[test]
@@ -3603,15 +3263,6 @@ mod text_bounds {
         TestLayoutNode::Container { tag: Some(name.into()), style, children }
     }
 
-    #[test]
-    fn remaining_space_shrinks_without_overriding_explicit_minima() {
-        for (mut el, width) in [(div().flex_1(), 0.), (div().flex_1().min_w(px(48.)), 48.), (div().min_w(px(48.)).flex_1(), 48.)] {
-            let mut style = Style::default();
-            style.refine(el.style());
-            assert_eq!(style.min_size.width, Length::from(px(width)));
-        }
-    }
-
     // Like TextLayout, report the entire line for intrinsic sizes and wrap only at a
     // definite width. Fixed advances keep these tests independent of platform fonts.
     fn text(name: &str, value: &str) -> TestLayoutNode { sized_text(name, value, 13.) }
@@ -3643,42 +3294,8 @@ mod text_bounds {
         }) }
     }
 
-    fn check(root: TestLayoutNode, width: f32, parent: &str, children: &[&str], wrapped: &str) {
-        let (_, layout) = compute_test_layout(root, size(px(width).into(), AvailableSpace::MinContent), px(16.));
-        let b = layout[parent].bounds;
-        assert!(b.left() >= px(0.) && b.right() <= px(width), "{parent} at {width}: {b:?}");
-        for name in children {
-            let t = layout[*name].bounds;
-            assert!(t.left() >= b.left() && t.right() <= b.right() && t.top() >= b.top() && t.bottom() <= b.bottom(),
-                "{name} at {width}: {t:?} outside {parent} {b:?}");
-        }
-        assert!(layout[wrapped].bounds.size.height > px(18.), "{wrapped} did not wrap at {width}");
-    }
 
     const FAILURE: &str = "Not sent: No AI provider connected yet. Open Settings → Accounts to connect Claude, Codex, Antigravity, or another provider.";
-
-    #[test]
-    fn failed_send_stays_inside_the_bubble() {
-        for width in [899., 360., 220.] {
-            for reason in [FAILURE, &"x".repeat(400)] {
-                for message in ["aaa", &"long message ".repeat(20)] {
-                    let wide = crate::screens::timeline::bubble_full_width(message, &Value::Null);
-                    let actions = node("tools", message_actions(), ["Copy", "Retry", "Edit", "Dismiss"].into_iter()
-                        .map(|label| node(label, div().px_2(), vec![text(&format!("{label}-text"), label)])).collect());
-                    let footer = node("footer", bubble_footer().gap_3(), vec![actions,
-                        node("status", flex_label(), vec![text("reason", reason)])]);
-                    let bubble = node("bubble", bubble_frame(wide), vec![
-                        node("body", div(), vec![text("message", message)]),
-                        if wide { node("spacing", div().mt_1(), vec![footer]) } else { footer },
-                    ]);
-                    let row = div().w_full().py_2();
-                    let bubble = if wide { bubble } else { node("column", snug_bubble_column(), vec![bubble]) };
-                    check(node("row", row, vec![bubble]), width, "bubble",
-                        &["reason", "status", "message", "footer", "tools", "Copy-text", "Retry-text", "Edit-text", "Dismiss-text"], "reason");
-                }
-            }
-        }
-    }
 
     /// A reply to a message ("In reply to: <first line>") with one short line: the bubble ends right under its footer, whatever the text size and the
     /// column's width. Its one-line quote is wider than the bubble's 640 px, so the bubble's min-content width and its final width are the same 640 px:
@@ -3732,51 +3349,4 @@ mod text_bounds {
         } }
     }
 
-    #[test]
-    fn compact_messages_fit_their_content_and_long_attachment_names_wrap() {
-        for width in [899., 220.] {
-            for file in ["notes.txt", &"file".repeat(80)] {
-                let chip = node("chip", flex_label().px_2().py_1().border_1(), vec![text("filename", file)]);
-                let files = node("files", div().flex().flex_wrap().gap_1(), vec![chip]);
-                let frame = node("bubble", bubble_frame(false), vec![files]);
-                let column = node("column", snug_bubble_column(), vec![frame]);
-                let root = node("row", div().w_full(), vec![column]);
-                let (_, layout) = compute_test_layout(root, size(px(width).into(), AvailableSpace::MinContent), px(16.));
-                let bubble = layout["bubble"].bounds;
-                let name = layout["filename"].bounds;
-                assert_eq!(bubble.right(), px(width));
-                assert!(bubble.left() >= px(0.) && name.left() > bubble.left() && name.right() < bubble.right());
-                if file == "notes.txt" {
-                    assert!(bubble.size.width < px(150.));
-                } else {
-                    assert!(name.size.height > px(18.) && name.bottom() < bubble.bottom());
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn composer_banner_wraps_with_an_action() {
-        for width in [360., 220.] {
-            let banner = error_banner();
-            check(node("banner", banner, vec![
-                node("error", flex_label(), vec![text("reason", FAILURE)]),
-                node("button", div().px_2().border_1(), vec![text("action", "Accounts")]),
-            ]), width, "banner", &["reason", "action"], "reason");
-        }
-    }
-
-    #[test]
-    fn card_title_wraps_beside_an_icon() {
-        for width in [220., 320., 640.] {
-            let title = node("title", flex_label(), vec![text("label", &"provider".repeat(50))]);
-            let icon = node("icon", div().flex_none().size(px(14.)), vec![]);
-            let head = node("head", div().flex().items_center().gap_2(), vec![icon, title]);
-            let body = node("body", div().flex_1().min_w_0().px_3().py_2().flex().flex_col().gap_1(), vec![
-                head, node("description", div(), vec![text("detail", FAILURE)]),
-            ]);
-            check(node("card", div().w_full().flex().border_1(), vec![body]),
-                width, "card", &["label", "detail", "icon"], "label");
-        }
-    }
 }

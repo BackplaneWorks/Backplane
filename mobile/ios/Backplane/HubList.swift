@@ -1,7 +1,7 @@
 import Foundation
 
 // The hubs this phone is paired with, and where an invitation is tried. Pure Foundation, so Tests/HubListTests.swift compiles it alone
-// (scripts/mobile/ios-hub-list-test.sh). Android's HubList.kt is the same, and test/mobile/hubs_cases.json holds both to the same answers.
+// (scripts/mobile/ios-unit-tests.sh). Android's HubList.kt is the same, and test/mobile/hubs_cases.json holds both to the same answers.
 // The first link is the hub in use.
 enum HubList {
     /// scheme://host[:port] of an http(s) address, or nil: string rules, not a URL parser's, so both phones agree.

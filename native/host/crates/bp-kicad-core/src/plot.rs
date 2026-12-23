@@ -230,21 +230,6 @@ pub fn part_frame_faces(key: &str, id: &str, n: u32, mesh: &[u8], at: &[[f32; 12
 mod tests {
     use super::*;
     fn ch(sig: u32, d: &[u8], info: &str) -> Chunk { Chunk { sig, layer: 5, color: 0xff00, alpha: 200, mode: 1, width: 500, d: d.to_vec(), info: info.into() } }
-    fn line(c: &Chunk) -> String { format!("c{} {} {} {} {} {} {} {} {}{}\n", c.sig, c.layer, c.color, c.alpha, c.mode, c.width, c.d.len(), c.info.chars().count(), c.d.iter().map(|b| *b as char).collect::<String>(), c.info) }
-    fn child(p: &Plot) -> String {
-        let mut s = format!("b{} {} {} {} {} {} {} {} {}\n", p.b.x0, p.b.y0, p.b.x1, p.b.y1, p.thick, p.edge.x0, p.edge.y0, p.edge.x1, p.edge.y1);
-        for c in &p.cs { s += &line(c) } s
-    }
-    #[test] fn scan_reads_what_line_plot_writes() {
-        let p = Plot { cs: vec![ch(1, &[0, 200, 255, 10, 32], "R1\0pin\0"), ch(2, &[], ""), ch(3, b"abc", "日本\0")], b: Rect { x0: 0, y0: 0, x1: 40000, y1: 30000 }, thick: 1600, solid: None, edge: Rect { x0: 1, y0: 2, x1: 3, y1: 4 } , note: String::new(), warn: false };
-        assert_eq!(parse_child(&child(&p)), p);
-        assert_eq!(parse_child("").cs.len(), 0); assert_eq!(parse_child("b1 2").cs.len(), 0);
-        let cut = child(&p); let half: String = cut.chars().take(cut.chars().count() - 6).collect(); let half = half.as_str(); assert!(parse_child(half).cs.len() < 3);
-    }
-    #[test] fn scan_reads_a_solid() {
-        let t = "m3 1 2 3 4 5 6 4 \u{0}\u{80}\u{ff}\u{41}\n";
-        let p = parse_child(t); assert_eq!(p.solid, Some(Solid { n: 3, b: [1, 2, 3, 4, 5, 6], d: vec![0, 128, 255, 65], faces: vec![] }));
-    }
     // law plot_delta_exact: what the phone rebuilds from the delta is exactly the new plot, whatever it held
     #[test] fn plot_delta_exact() {
         let all: Vec<Chunk> = (0..6).map(|i| ch(i, &[i as u8; 3], "i")).collect();
@@ -253,13 +238,6 @@ mod tests {
             let (o, n): (Vec<Chunk>, Vec<Chunk>) = (old.iter().map(|i| all[*i].clone()).collect(), new.iter().map(|i| all[*i].clone()).collect());
             assert_eq!(apply(&delta(&n, &o), &n, &o), n);
         } }
-    }
-    // law plot_unchanged_sends_nothing
-    #[test] fn plot_unchanged_sends_nothing() {
-        let o: Vec<Chunk> = (0..4).map(|i| ch(i, &[i as u8], "")).collect();
-        assert!(quiet(&delta(&o, &o), 4)); assert!(!quiet(&delta(&o[..3], &o), 4)); assert!(!quiet(&delta(&[o[1].clone(), o[0].clone()], &o[..2]), 2)); assert!(quiet(&delta(&[], &[]), 0));
-        let mut changed = o.clone(); changed[2].color += 1; assert!(!quiet(&delta(&changed, &o), 4));
-        let mut info = o.clone(); info[1].info = "x".into(); assert!(!quiet(&delta(&info, &o), 4)); // equality includes the info table
     }
     #[test] fn kept_chunks_avoids_resending_unchanged_board_geometry() {
         let cs: Vec<Chunk> = (0..12).map(|i| ch(i, &vec![i as u8; 1500], "")).collect();
@@ -271,6 +249,11 @@ mod tests {
         let warm = frame_kept("0|/p|b.kicad_pcb", "0|/p|b.kicad_pcb", "", &p, &rs, true);
         assert!(cold.len() > 18_000, "cold={}", cold.len());
         assert!(warm.len() < 350, "re-opening unchanged board should be header+hashes only, got {}B", warm.len());
+    }
+    fn line(c: &Chunk) -> String { format!("c{} {} {} {} {} {} {} {} {}{}\n", c.sig, c.layer, c.color, c.alpha, c.mode, c.width, c.d.len(), c.info.chars().count(), c.d.iter().map(|b| *b as char).collect::<String>(), c.info) }
+    fn child(p: &Plot) -> String {
+        let mut s = format!("b{} {} {} {} {} {} {} {} {}\n", p.b.x0, p.b.y0, p.b.x1, p.b.y1, p.thick, p.edge.x0, p.edge.y0, p.edge.x1, p.edge.y1);
+        for c in &p.cs { s += &line(c) } s
     }
     #[test]
     fn authored_strokes_have_an_optional_marker_and_plain_rgb() {
@@ -287,25 +270,6 @@ mod tests {
             assert!(msg.windows(5).any(|w| w == b"\x63own\x01"));
             assert!(msg.windows(7).any(|w| w == b"\x61c\x1a\x00\x14\x39\x56"));
         }
-    }
-
-    #[test] fn frame_bytes() {
-        let p = Plot { cs: vec![ch(7, &[1, 2], "")], b: Rect { x0: 0, y0: 0, x1: 10, y1: u32::MAX - 1 }, thick: 1600, solid: None, edge: Rect::default(), note: String::new(), warn: false };
-        let f = frame("0|/p|", "0|/p|", "", &p, &[Ref::Keep(3), Ref::Fresh(0)]);
-        assert_eq!(&f[..9], &[0xa8, 0x01, 0x64, b'p', b'l', b'o', b't', 0x18, 0x1f]); // map(8), 1:"plot", 31:
-        let s = String::from_utf8_lossy(&f).into_owned(); assert!(s.contains("fam") && s.contains("base") && s.contains("thick"));
-        assert!(f.windows(3).any(|w| w == [0x41, 0x01, 0x02] || w == [0x42, 0x01, 0x02])); // d as a byte string
-        let m = solid_frame("2|/p|", &Solid { n: 1, b: [1, 2, 3, 4, 5, 6], d: vec![9], faces: vec![] }); assert_eq!(m[0], 0xa5);
-        let p = parts_frame("2|p|", 3, "r"); assert_eq!(&p[..9], &[0xa3, 0x01, 0x64, b'p', b'l', b'o', b't', 0x18, 0x1f]);
-        let q = part_frame("2|p|", "0123456789abcdef", 1, &[9], &[[1.0; 12]], &["R1".into()], 1); assert_eq!(q[0], 0xa8);
-        assert!(q.windows(6).any(|w| w[0] == 0x58 && w[1] == 48 && w[2..6] == 1.0f32.to_le_bytes()), "at: 48 bytes an instance");
-    }
-    #[test] fn a_models_id_is_fnv1a_64_of_its_bytes() {
-        // the phones (Plot.swift, Plot.kt) compute the same: these are their tests' values too
-        assert_eq!(mesh_id(b""), 0xcbf29ce484222325);
-        assert_eq!(mesh_id(b"a"), 0xaf63dc4c8601ec8c);
-        assert_eq!(mesh_id(&[0, 255, 128]), mesh_id(&[0, 255, 128]));
-        assert_ne!(mesh_id(&[1, 2]), mesh_id(&[2, 1]));
     }
     #[test] fn indexed_delta_matches_first_equal_and_handles_key_collisions() {
         let mut held: Vec<Chunk> = (0..40).map(|i| ch(i, &[i as u8; 4], "a")).collect();

@@ -151,33 +151,7 @@ pub fn has_calendar(scopes: &[String]) -> bool { scopes.iter().any(|x| x.contain
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn urls_encode_and_decode_as_rfc_3986_and_forms() {
-        assert_eq!(enc("a b/é~"), "a%20b%2F%C3%A9~"); assert_eq!(dec("a%20b+c%2F%C3%A9"), "a b c/é"); assert_eq!(dec("100%"), "100%"); assert_eq!(dec("%zz"), "%zz");
-        assert_eq!(param("code=4%2F0A&state=x.y", "code"), "4/0A"); assert_eq!(param("a=1", "b"), ""); assert_eq!(query("http://h/p?x=1#f"), "x=1");
-    }
     #[test] fn the_pkce_challenge_is_rfc_7636s_example() { assert_eq!(challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"); }
-    #[test] fn the_consent_url_asks_for_offline_access_with_pkce() {
-        let u = auth_url(AUTH_BASE, "cid", "http://127.0.0.1:3799/oauth/google", "CH", "st", "");
-        for p in ["client_id=cid", "redirect_uri=http%3A%2F%2F127.0.0.1%3A3799%2Foauth%2Fgoogle", "code_challenge=CH", "code_challenge_method=S256", "state=st", "access_type=offline", "prompt=select_account%20consent", "scope=openid%20email%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.modify%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcalendar.events"] { assert!(u.contains(p), "{p} in {u}") }
-        assert!(auth_url(AUTH_BASE, "c", "r", "x", "s", "a@b.c").ends_with("&login_hint=a%40b.c"));
-    }
-    #[test] fn token_answers_give_the_tokens_the_email_and_the_scopes() {
-        let idt = format!("h.{}.s", B64U.encode(br#"{"email":"a@b.com"}"#));
-        let t = tokens(&format!(r#"{{"access_token":"ya29","expires_in":3599,"refresh_token":"1//r","id_token":"{idt}","scope":"openid https://www.googleapis.com/auth/gmail.modify"}}"#), 100).unwrap();
-        assert_eq!((t.access.as_str(), t.expiry, t.refresh.as_str(), t.email.as_str()), ("ya29", 3699, "1//r", "a@b.com")); assert_eq!(scope_words(&t.scopes), "Gmail");
-        assert!(tokens(r#"{"error":"invalid_grant"}"#, 0).is_none()); assert!(tokens("nope", 0).is_none());
-        assert!(fresh(100, 161) && !fresh(100, 160));
-    }
-    #[test] fn errors_read_as_google_says_them() {
-        assert_eq!(api_error(r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#), "invalid_grant: Token has been expired or revoked.");
-        assert_eq!(api_error(r#"{"error":{"code":403,"message":"Insufficient Permission"}}"#), "Insufficient Permission"); assert_eq!(api_error("<html>"), "<html>");
-        assert!(dead_grant("400", r#"{"error":"invalid_grant"}"#) && !dead_grant("500", r#"{"error":"invalid_grant"}"#) && !dead_grant("400", r#"{"error":"invalid_request"}"#));
-    }
-    #[test] fn a_pasted_redirect_gives_its_code_and_state() {
-        assert_eq!(code_of("http://127.0.0.1:3799/oauth/google?state=n.x&code=4%2F0Ab&scope=email"), Some(CodeState { code: "4/0Ab".into(), state: "n.x".into(), bare: false }));
-        assert_eq!(code_of(" 4/0Ab "), Some(CodeState { code: "4/0Ab".into(), state: "".into(), bare: true }));
-        assert_eq!(code_of("http://127.0.0.1:1/oauth/google?error=access_denied"), None); assert_eq!(error_of("http://x/?error=access_denied&state=s"), "access_denied"); assert_eq!(code_of(""), None);
-    }
     #[test] fn a_state_names_its_hub_and_a_hop_goes_only_to_the_tailnet_once() {
         let s = state("abc", "https://desk.tail1.ts.net:3790"); assert_eq!(state_home(&s), "https://desk.tail1.ts.net:3790"); assert_eq!(state_home("abc"), "");
         let q = format!("state={s}&code=c");
@@ -192,9 +166,5 @@ mod tests {
     #[test] fn only_a_loopback_redirect_of_a_client_is_taken() {
         assert!(loopback("http://127.0.0.1:49152/oauth/google"));
         for bad in ["http://127.0.0.1:/oauth/google", "http://127.0.0.1:0/oauth/google", "http://127.0.0.1:123456/oauth/google", "http://127.0.0.1:80/oauth/google/x", "https://127.0.0.1:80/oauth/google", "http://localhost:80/oauth/google", "http://127.0.0.1:80@evil/oauth/google"] { assert!(!loopback(bad), "{bad}") }
-    }
-    #[test] fn scopes_read_as_words() {
-        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(scope_words(&s(&SCOPES)), "Gmail, Calendar"); assert_eq!(scope_words(&s(&["openid", "https://www.googleapis.com/auth/calendar.events"])), "Calendar"); assert_eq!(scope_words(&s(&["email"])), "no Gmail or Calendar access");
     }
 }

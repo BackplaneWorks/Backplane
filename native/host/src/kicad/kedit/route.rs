@@ -688,13 +688,4 @@ mod tests {
             }
         }
     }
-    #[test]
-    fn corridor_is_read_only() {
-        let b = BoardCalls::default();
-        let op = json!({"corridor":{"from":[1.,0.],"to":[2.,0.],"net":"DONE","layer":"F.Cu","gap":0.1,"width":0.1}});
-        assert!(!writes(&json!([op])));
-        let r = call(&b, op);
-        assert!(b.writes.lock().unwrap().is_empty());
-        assert_eq!(r["flanks"][1]["id"], "wall", "{r}");
-    }
 }

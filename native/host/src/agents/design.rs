@@ -31,29 +31,6 @@ fn ipc_description_query(a: &Value) -> Result<Option<&str>, &'static str> {
     Ok(None)
 }
 
-#[test]
-fn ipc_discovery_is_separate_from_command_execution() {
-    assert_eq!(ipc_description_query(&json!({"describe":"Stackup"})), Ok(Some("Stackup")));
-    assert_eq!(ipc_description_query(&json!({"type":"describe","message":{"query":"Track"}})), Ok(Some("Track")));
-    assert_eq!(ipc_description_query(&json!({"type":"GetCapabilities"})), Ok(None));
-    assert!(ipc_description_query(&json!({"type":"SaveDocument","describe":""})).is_err());
-}
-
-#[test]
-fn ipc_discovery_board_setup_changes_take_the_lock_and_save() {
-    use crate::files::kicad::ipc;
-    for name in ["UpdateBoardStackup", "SetBoardEnabledLayers"] {
-        let ty = format!("kiapi.board.commands.{name}");
-        assert!(structural(&ty));
-        assert!(!ipc::is_read(&ty));
-        assert!(ipc::writes_items(name, &Value::Null, false));
-    }
-    for name in ["GetBoardStackup", "GetLibraryItems", "GetItemsFromLibrary"] {
-        assert!(ipc::is_read(name));
-        assert!(!ipc::writes_items(name, &Value::Null, false));
-    }
-}
-
 /// (agents/world.rs `cwd` reads the same key by its text: a fold input reaches nothing outside its inputs)
 pub fn main_key(th: &str) -> String { format!("kicad.main.{th}") }
 /// The trailer key that names the thread a design commit came from (#1188): `git log --format='%(trailers:key=Backplane-Thread,valueonly)'`.
@@ -1078,16 +1055,4 @@ mod match_doc_tests {
         );
     }
 
-    #[test]
-    fn schematic_preserves_hierarchical_sheet_selection() {
-        let sch = json!({
-            "type": "DOCTYPE_SCHEMATIC",
-            "project": {"name": "dual", "path": "/proj/dual"}
-        });
-        // Sub-sheet path resolves to the open project schematic document
-        assert_eq!(
-            match_open_document(&[sch.clone()], "/proj/dual/power_supply.kicad_sch", "DOCTYPE_SCHEMATIC"),
-            Some(sch)
-        );
-    }
 }

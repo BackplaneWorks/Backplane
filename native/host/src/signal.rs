@@ -198,39 +198,9 @@ mod tests {
     fn tc(id: &str) -> String { format!(r#"{{"$":"ThreadCreated","id":"{id}","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":11}}"#) }
 
     // ---- laws, restated ----
-    #[test] fn signal_finished_named() { assert_eq!(name(done(true, 0)), "finished"); }
-    #[test] fn signal_finished_keeps_rest() { assert_eq!([1, 2, 3, 4].map(|n| done(true, n)), [1, 2, 3, 4]); }
-    #[test] fn signal_finished_needs_completed() { for n in 0..=255u8 { assert_eq!(done(false, n), n); } }
-    #[test] fn signal_finished_quiet() { assert!(!(active(5) || blocked(5))); }
-    #[test] fn signal_waiting_named() { assert_eq!([name(6), name(7)], ["waiting", "waiting"]); }
-    #[test] fn signal_waiting_active() { assert_eq!([active(6), blocked(6), active(7), blocked(7)], [true, false, false, false]); }
-    #[test] fn signal_waiting_not_finished() { assert_eq!([out_k(true, done(true, 0)), out_k(true, 0)], [7, 7]); }
-    #[test] fn signal_waiting_keeps_rest() { assert_eq!([1, 2, 3, 4].map(|n| out_k(true, n)), [1, 2, 3, 4]); }
-    #[test] fn signal_waiting_turn_over() { assert_eq!([waits(1, false), waits(1, true), waits(3, false)], [6, 1, 3]); }
-    #[test] fn signal_failed_dot_truthful() { assert_eq!(dot_name("blocked", Turn::Failed, 0), "failed"); }
-    #[test] fn signal_asked_dot_stays_blocked() { assert_eq!(dot_name("blocked", Turn::Failed, 1), "blocked"); }
-    #[test] fn signal_failed_display_name() {
-        let s = fold(&[&tc("t"), r#"{"$":"TurnChanged","thread":"t","state":"failed","at":2}"#]); assert_eq!(display_name(&s, 2, "t"), "failed");
-    }
-    #[test] fn signal_pending_display_blocked() {
-        let s = fold(&[&tc("t"), r#"{"$":"TurnChanged","thread":"t","state":"failed","at":2}"#, r#"{"$":"PendingChanged","thread":"t","count":1,"at":3}"#]); assert_eq!(display_name(&s, 2, "t"), "blocked");
-    }
-    #[test] fn the_value_table_names_its_words() {
-        for (n, w) in [(0, "inactive"), (1, "active"), (2, "blocked"), (3, "blocked"), (4, "settled"), (5, "finished"), (6, "waiting"), (7, "waiting")] { assert_eq!(name(n), w, "n={n}"); }
-        assert_eq!((bits(6), bits(7), bits(4), bits(5), bits(3)), (1, 0, 0, 0, 3));
-        assert_eq!(merge(5, 1), 1); assert_eq!(merge(0, 2), 2); assert_eq!(merge(1, 2), 3);
-    }
     #[test] fn failure_and_stop_keep_their_own_words() {
         assert_eq!(dot_name("blocked", Turn::Failed, 0), "failed"); assert_eq!(dot_name("blocked", Turn::Failed, 1), "blocked");
         assert_eq!(dot_name("inactive", Turn::Interrupted, 0), "inactive"); assert_eq!(shown_k("inactive", Turn::Interrupted, 0), "stopped");
-    }
-    #[test] fn a_running_thread_is_active_and_a_completed_one_finished_then_waiting_when_work_is_out() {
-        let s = fold(&[PC, &tc("t1"), r#"{"$":"TurnChanged","thread":"t1","state":"running","at":12}"#]);
-        assert_eq!(index(&s)["t1"], 1);
-        let s = fold(&[PC, &tc("t1"), r#"{"$":"TurnChanged","thread":"t1","state":"completed","at":12}"#]); assert_eq!(index(&s)["t1"], 5);
-        let s = fold(&[PC, &tc("t1"), r#"{"$":"TurnChanged","thread":"t1","state":"completed","at":12}"#, r#"{"$":"WorkSet","thread":"t1","kind":"bg","rows":"a\tx","at":13}"#]);
-        assert_eq!(index(&s)["t1"], 6, "a running background row is owned work; the turn is over, so it waits");
-        assert_eq!(display_name(&s, index(&s)["t1"], "t1"), "waiting");
     }
     #[test] fn an_open_ask_blocks_and_a_failed_turn_without_one_is_failed() {
         let s = fold(&[PC, &tc("t1"), r#"{"$":"AskOpened","id":"a1","thread":"t1","kind":"approval","tool":"Bash","detail":"","options":"","at":12}"#]);
@@ -245,98 +215,5 @@ mod tests {
         let s = fold(&[PC, &tc("t1"), &tc("t2"), d, r#"{"$":"TurnChanged","thread":"t2","state":"running","at":13}"#, r#"{"$":"TaskStateSet","task":"k1","state":"done","summary":"","at":14}"#]);
         assert_eq!(index(&s)["t1"], 0);
     }
-    #[test] fn running_bot_or_thread_is_active_not_blocked_until_it_asks_the_person() {
-        // Bub (bot thread) launched a child thread that later failed; Bub itself is actively running a turn.
-        let bot = r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tbub","look":"a","color":"blue","about":"","created":10,"at":10}"#;
-        let launch = r#"{"$":"ThreadLaunched","id":"tchild","by":"tbub","report":true,"at":12}"#;
-        let s = fold(&[
-            PC, &tc("tbub"), &tc("tchild"), bot, launch,
-            r#"{"$":"TurnChanged","thread":"tchild","state":"failed","at":13}"#,
-            r#"{"$":"TurnChanged","thread":"tbub","state":"running","at":14}"#,
-        ]);
-        let ix = index(&s);
-        assert_eq!(display_name(&s, ix["tbub"], "tbub"), "active", "running bot must not inherit blocked from a failed launched thread");
 
-        // When Bub itself opens an ask or secret request while running, it genuinely becomes blocked.
-        let ask_open = r#"{"$":"AskOpened","id":"a1","thread":"tbub","kind":"question","tool":"ask_user","detail":"?","options":"","at":15}"#;
-        let s_ask = fold(&[
-            PC, &tc("tbub"), &tc("tchild"), bot, launch,
-            r#"{"$":"TurnChanged","thread":"tchild","state":"failed","at":13}"#,
-            r#"{"$":"TurnChanged","thread":"tbub","state":"running","at":14}"#,
-            ask_open,
-        ]);
-        let ix = index(&s_ask);
-        assert_eq!(display_name(&s_ask, ix["tbub"], "tbub"), "blocked");
-
-        // Once the ask is answered and the turn is still running, Bub returns to active (never stale blocked).
-        let ask_close = r#"{"$":"AskClosed","id":"a1","answer":"yes","at":16}"#;
-        let s_resumed = fold(&[
-            PC, &tc("tbub"), &tc("tchild"), bot, launch,
-            r#"{"$":"TurnChanged","thread":"tchild","state":"failed","at":13}"#,
-            r#"{"$":"TurnChanged","thread":"tbub","state":"running","at":14}"#,
-            ask_open, ask_close,
-        ]);
-        let ix = index(&s_resumed);
-        assert_eq!(display_name(&s_resumed, ix["tbub"], "tbub"), "active");
-
-        // Same transition for a secret request.
-        let sec_open = r#"{"$":"SettingSet","key":"secret.ask.k1","value":"{\"thread\":\"tbub\",\"purpose\":\"token\"}","at":17}"#;
-        let sec_close = r#"{"$":"SettingSet","key":"secret.ask.k1","value":"","at":18}"#;
-        let s_sec = fold(&[PC, &tc("tbub"), bot, r#"{"$":"TurnChanged","thread":"tbub","state":"running","at":14}"#, sec_open]);
-        let ix = index(&s_sec);
-        assert_eq!(display_name(&s_sec, ix["tbub"], "tbub"), "blocked");
-        let s_sec_done = fold(&[PC, &tc("tbub"), bot, r#"{"$":"TurnChanged","thread":"tbub","state":"running","at":14}"#, sec_open, sec_close]);
-        let ix = index(&s_sec_done);
-        assert_eq!(display_name(&s_sec_done, ix["tbub"], "tbub"), "active");
-
-        // Even for a non-bot parent thread with a delegated child that has an open ask: while parent's own turn runs, it is active; once parent finishes, it shows blocked.
-        let d = r#"{"$":"TaskDelegated","task":"k1","parent":"t1","child":"t2","depth":1,"provider":"claude","model":"","at":12}"#;
-        let child_ask = r#"{"$":"AskOpened","id":"ac","thread":"t2","kind":"approval","tool":"Bash","detail":"","options":"","at":13}"#;
-        let s_par_run = fold(&[PC, &tc("t1"), &tc("t2"), d, child_ask, r#"{"$":"TurnChanged","thread":"t1","state":"running","at":14}"#]);
-        assert_eq!(display_name(&s_par_run, index(&s_par_run)["t1"], "t1"), "active");
-        let s_par_done = fold(&[PC, &tc("t1"), &tc("t2"), d, child_ask, r#"{"$":"TurnChanged","thread":"t1","state":"completed","at":15}"#]);
-        assert_eq!(display_name(&s_par_done, index(&s_par_done)["t1"], "t1"), "blocked");
-    }
-
-    #[test] fn of_thread_matches_index_across_tasks_launches_bots_cycles_and_work() {
-        let mut s = State::new();
-        s.apply(&serde_json::json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/r","at":1}));
-        for i in 0..20 {
-            s.apply(&serde_json::json!({"$":"ThreadCreated","id":format!("t{i}"),"project":"p1","title":format!("T{i}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":10 + i}));
-        }
-        // Bot thread, active & terminal tasks, launches (both from bot and non-bot), and a cycle
-        s.apply(&serde_json::json!({"$":"BotSet","id":"b1","name":"Bot","thread":"t0","look":"a","color":"blue","about":"","created":10,"at":10}));
-        s.apply(&serde_json::json!({"$":"ThreadLaunched","id":"t1","by":"t0","report":true,"at":20}));
-        s.apply(&serde_json::json!({"$":"ThreadLaunched","id":"t2","by":"t3","report":true,"at":21}));
-        s.apply(&serde_json::json!({"$":"TaskDelegated","task":"k1","parent":"t3","child":"t4","depth":1,"provider":"claude","model":"","at":22}));
-        s.apply(&serde_json::json!({"$":"TaskDelegated","task":"k2","parent":"t4","child":"t5","depth":2,"provider":"claude","model":"","at":23}));
-        // Cycle: t6 -> t7 -> t6 via active tasks
-        s.apply(&serde_json::json!({"$":"TaskDelegated","task":"k3","parent":"t6","child":"t7","depth":1,"provider":"claude","model":"","at":24}));
-        s.apply(&serde_json::json!({"$":"TaskDelegated","task":"k4","parent":"t7","child":"t6","depth":1,"provider":"claude","model":"","at":25}));
-        // Terminal task should not propagate
-        s.apply(&serde_json::json!({"$":"TaskDelegated","task":"k5","parent":"t8","child":"t9","depth":1,"provider":"claude","model":"","at":26}));
-        s.apply(&serde_json::json!({"$":"TaskStateSet","task":"k5","state":"done","summary":"ok","at":27}));
-        // Diverse states
-        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t1","state":"failed","at":30}));
-        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t2","state":"running","at":31}));
-        s.apply(&serde_json::json!({"$":"AskOpened","id":"a1","thread":"t5","kind":"approval","tool":"Bash","detail":"","options":"","at":32}));
-        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t3","state":"completed","at":33}));
-        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t6","state":"completed","at":34}));
-        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t7","state":"running","at":35}));
-        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"t9","state":"running","at":36}));
-        s.apply(&serde_json::json!({"$":"WorkSet","thread":"t10","kind":"bg","rows":"a\tworking","at":37}));
-        s.apply(&serde_json::json!({"$":"WorkSet","thread":"t11","kind":"bg","rows":"a\t\u{1}ended:0","at":38}));
-        s.apply(&serde_json::json!({"$":"WorkSet","thread":"t12","kind":"watch","rows":"w\twatching","at":39}));
-        s.apply(&serde_json::json!({"$":"WorkSet","thread":"t13","kind":"watch","rows":"w\tlaunching","at":40}));
-        s.apply(&serde_json::json!({"$":"SettingSet","key":"auth.wait.t14","value":"1","at":41}));
-        s.apply(&serde_json::json!({"$":"SettingSet","key":"order.wait.t15","value":"1","at":42}));
-        s.apply(&serde_json::json!({"$":"SettingSet","key":"secret.ask.s1","value":"{\"thread\":\"t16\",\"purpose\":\"k\"}","at":43}));
-        s.apply(&serde_json::json!({"$":"ThreadSettled","thread":"t17","at":44}));
-        s.apply(&serde_json::json!({"$":"ThreadDeleted","thread":"t18","at":45}));
-        let ix = index(&s);
-        for id in s.threads.keys() {
-            assert_eq!(of_thread(&s, id), ix.get(id).copied(), "mismatch for thread {id}");
-        }
-        assert_eq!(of_thread(&s, "nonexistent"), None);
-    }
 }

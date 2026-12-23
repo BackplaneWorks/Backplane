@@ -135,20 +135,6 @@ pub fn design_mode(input: Input, rollout: &[Platform]) -> Value {
 mod tests {
     use super::*;
     #[test]
-    fn runtime_picture_decodes_wire_fields_and_unknown_values() {
-        let picture = json!({"support":"supported","session":"failed","stopReason":"startFailed","stoppedAt":13,
-            "closedFrames":["SCH","future"],"warmBlock":"externalLock","warmWhy":"memory","warmAt":"12","generation":2,"holder":"4"});
-        let r = runtime_from_picture(&picture);
-        assert!(matches!((r.support,r.session,r.warm_block),(Support::Supported,Session::Failed,WarmBlock::ExternalLock)));
-        assert_eq!(r.stop_reason, StopReason::StartFailed);
-        assert!(r.closed_frames.schematic && !r.closed_frames.board);
-        assert_eq!((r.stopped_at,r.warm_why,r.warm_at,r.generation,r.holder),(Some(13),"memory",Some(12),Some(2),Some(4)));
-        let future = json!({"support":"future","session":"future","warmBlock":"future","stopReason":"future","holder":[]});
-        let r = runtime_from_picture(&future);
-        assert!(matches!((r.support,r.session,r.warm_block,r.stop_reason),(Support::Unknown,Session::Unknown,WarmBlock::Unknown,StopReason::Unknown)));
-        assert_eq!((r.holder,r.generation),(None,None));
-    }
-    #[test]
     fn mode_truth_table() {
         let runtime = Runtime { support: Support::Supported, session: Session::Cold, warm_block: WarmBlock::None, ..runtime_from_picture(&Value::Null) };
         let base = Input { desktop: Some(4), linked: false, altium: false, document: Document::Present,

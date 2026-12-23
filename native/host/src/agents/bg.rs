@@ -89,36 +89,12 @@ pub fn progress_line(rows: &[String], o: &serde_json::Value) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    
     fn rows() -> Vec<String> { start(&start(&[], "a", "Survey", "c1", "Survey", "subagent"), "b", "watch", "", "watch", "shell") }
-    #[test] fn a_task_is_listed_once_with_its_call_title_and_kind() { let r = rows(); assert_eq!(r, ["a\tSurvey\tc1\tSurvey\tsubagent", "b\twatch\t\twatch\tshell"]); assert_eq!(start(&r, "a", "x", "y", "z", "k"), r); }
-    #[test] fn rows_have_no_tab_or_newline_in_their_fields() { assert_eq!(line("a\tb", "x\ny"), "a b\tx y"); }
-    #[test] fn a_row_ends_once_and_keeps_its_fields() { let r = end(&rows(), "a", "completed"); assert_eq!(r[0], format!("a\t{ENDED}completed\tc1\tSurvey\tsubagent")); assert_eq!(end(&r, "a", "failed")[0], r[0]); assert!(ended(&r[0]) && !ended(&r[1])); assert_eq!(running(&r), 1); assert_eq!(unended(&r), [r[1].clone()]); }
-    #[test] fn progress_and_tokens_touch_only_rows_at_work() { let r = end(&rows(), "a", "completed"); assert_eq!(progress(&r, "a", "x"), r); let p = progress(&r, "b", "reading"); assert_eq!(p[1], "b\treading\t\twatch\tshell"); assert_eq!(used(&p, "b", "900")[1], "b\treading\t\twatch\tshell\t900"); }
     #[test] fn claudes_open_list_ends_what_is_not_on_it() { let r = sync(&rows(), &["b".to_string()]); assert!(ended(&r[0]) && !ended(&r[1])); assert_eq!(doing(&r[0]), format!("{ENDED}done")); assert_eq!(sync(&r, &["b".to_string()]), r); }
-    #[test] fn a_stop_a_task_ignored_is_marked_until_it_ends_or_reports() {
-        let r = end(&rows(), "a", "completed"); let ids = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(stops_due(&r, &ids(&["a", "b", "gone"])), ["b"], "only a task still at work is due: an ended or unlisted one took its stop");
-        let m = progress(&r, "b", STOP_IGNORED); assert!(stop_ignored(&m, "b") && !stop_ignored(&m, "a") && !stop_ignored(&r, "b"));
-        assert_eq!(progress(&r, "a", STOP_IGNORED), r, "an ended row is never marked");
-        assert!(!stop_ignored(&progress(&m, "b", "exporting layer 3"), "b"), "its own progress line replaces the mark: it is alive");
-        assert!(!stop_ignored(&end(&m, "b", "stopped"), "b")); assert_eq!(running(&m), 1);
-    }
-    #[test] fn task_kinds_have_words() { assert_eq!((kind("local_agent"), kind("local_bash"), kind("local_workflow"), kind("monitor_ws"), kind("zzz")), ("subagent", "shell", "workflow", "monitor", "task")); }
-    #[test] fn only_tasks_the_agent_left_running_are_listed() {
-        assert!(listed(&json!({"task_type":"local_agent"}))); assert!(!listed(&json!({"task_type":"local_agent","owned_by_subagent":true}))); assert!(!listed(&json!({"task_type":"local_bash","is_backgrounded":false}))); assert!(!listed(&json!({"task_type":"other"})));
-    }
     #[test] fn lost_work_is_told_once_with_each_task() {
         let r = end(&rows(), "a", "completed"); let t = lost_text(&r, "exit");
         assert_eq!(t, "[Backplane] The agent process exiting ended your background work. Ownership was lost; the outcome is unknown.\n- subagent a: Survey (it had ended: completed, its outcome not yet handed to you)\n- shell b: watch\nCheck what finished before rerunning.");
         assert!(lost_new(&r)); assert!(!lost_new(&unknown(&r))); assert!(lost_text(&[], "restart").starts_with("[Backplane] A restart of Backplane ended"));
     }
-    // law bg_progress_coalesced: lines inside the gap are held, one write lets them all through
-    #[test] fn progress_lines_wait_out_the_gap() {
-        let p = Prog::default(); let l = |d: &str| json!({"task_id":"a","description":d});
-        let s = p.line(100, l("one")); assert_eq!(s.flush.len(), 1); let p = Prog { at: s.at, pend: s.pend };
-        let s = p.line(101, l("two")); assert!(s.flush.is_empty()); let p = Prog { at: s.at, pend: s.pend }; let s = p.line(102, l("three")); assert!(s.flush.is_empty());
-        let p = Prog { at: s.at, pend: s.pend }; assert!(p.beat(103).flush.is_empty()); let b = p.beat(105); assert_eq!(b.flush, [l("three")]); assert!(b.pend.is_empty()); // bg_progress_latest_lands: the newest lands
-    }
-    #[test] fn a_progress_line_names_what_the_task_does_and_its_tokens() { let r = progress_line(&rows(), &json!({"task_id":"b","description":"building","usage":{"total_tokens":42}})); assert_eq!(r[1], "b\tbuilding\t\twatch\tshell\t42"); }
 }

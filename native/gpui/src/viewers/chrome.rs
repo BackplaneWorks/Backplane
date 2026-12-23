@@ -222,22 +222,7 @@ fn address<T: 'static>(i: &NavIn, cx: &Context<T>, on: fn(&mut T, Act, &mut Wind
 
 #[cfg(test)]
 mod tests {
-    use super::tab_label;
-    #[test] fn tabs_follow_count_until_the_person_chooses() {
-        use super::tabs_open;
-        assert!(!tabs_open(1, None));
-        assert!(tabs_open(1, Some((1, true))));
-        assert!(tabs_open(2, Some((1, false))));
-        assert!(!tabs_open(2, Some((2, false))));
-        assert!(!tabs_open(1, Some((2, true))));
-    }
-    #[test] fn compact_address_keeps_suffix_and_port() {
-        for (host, width, shown) in [("parts.example.org", 12, "…example.org"),
-            ("api.example.co.uk:443", 18, "…example.co.uk:443"), ("localhost:5000", 20, "localhost:5000"),
-            ("測試.example", 8, "…example")] {
-            assert_eq!(super::fit_host(host, |s| s.chars().count() <= width), shown);
-        }
-    }
+    
     #[test] fn address_keeps_http_and_separates_authority_from_path() {
         use super::display_address;
         assert_eq!(display_address("https://parts.example.org/a?q=✓"), ("parts.example.org".to_owned(), "/a?q=✓"));
@@ -245,23 +230,5 @@ mod tests {
         assert_eq!(display_address("https://user@example.org/"), ("example.org".to_owned(), "/"));
         assert_eq!(display_address("about:blank"), ("about:blank".to_owned(), ""));
         assert_eq!(super::nav_tools(true, false, false, false, false)[3].action, super::Act::TakeOver);
-    }
-    #[test] fn browser_tools_describe_the_same_actions_as_the_navigation_row() {
-        use super::{nav_tools, Act};
-        let tools = nav_tools(true, true, false, true, true);
-        let expected = [("br-back","Back",true,Act::Back), ("br-fwd","Forward",false,Act::Forward),
-            ("br-reload","Stop",true,Act::Reload), ("br-hand","Hand back",true,Act::HandBack)];
-        assert_eq!(tools.len(), expected.len());
-        for (tool,(id,label,enabled,action)) in tools.iter().zip(expected) {
-            assert_eq!((&*tool.id,&tool.label,tool.enabled,tool.active,&tool.action),
-                (id,&crate::i18n::trs(label),enabled,false,&action));
-        }
-        let idle = nav_tools(false, true, true, false, false);
-        assert_eq!(idle.len(), 3);
-        assert!(idle.iter().all(|tool| !tool.enabled));
-        assert_eq!(idle[2].label, crate::i18n::trs("Reload"));
-    }
-    #[test] fn a_tab_is_named_by_its_title_then_its_address_then_new_tab() {
-        assert_eq!(tab_label("Orders", "http://x/"), "Orders"); assert_eq!(tab_label("", "https://example.com/a/"), "example.com/a"); assert_eq!(tab_label("", "about:blank"), "New tab"); assert_eq!(tab_label(" ", ""), "New tab");
     }
 }

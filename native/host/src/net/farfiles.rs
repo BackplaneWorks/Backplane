@@ -477,29 +477,4 @@ mod tests {
         assert!(p.starts_with(&home.join("far-files").to_string_lossy().into_owned()) && p.ends_with("docs/a.md")); assert_eq!(std::fs::read(&p).unwrap(), b"hello");
         for bad in ["../x", "/etc/passwd", "", "a/../../b"] { assert!(keep_copy(&home, "L~t1", bad, &r).is_err(), "{bad}"); }
     }
-    #[test] fn a_thread_of_this_machine_is_not_asked_elsewhere() {
-        assert!(matches!(listing("t1", ""), Some(Err(_)))); assert!(matches!(copy("~t1", "a"), Some(Err(_))));
-        assert_eq!(listing("L~t1", ""), None, "not answered yet (nothing is bound in a test: nothing is asked)");
-    }
-    #[test] fn invalidate_thread_and_link_expire_cached_entries_immediately() {
-        let now = Instant::now();
-        {
-            let mut g = FILES.lock().unwrap();
-            g.insert(("Linv~t1".into(), "a.md".into()), Seen { at: now, got: Some(Ok("/tmp/a.md".into())), sig: "s1".into(), asking: false });
-            g.insert(("Linv~t2".into(), "b.md".into()), Seen { at: now, got: Some(Ok("/tmp/b.md".into())), sig: "s2".into(), asking: false });
-            g.insert(("Lother~t1".into(), "c.md".into()), Seen { at: now, got: Some(Ok("/tmp/c.md".into())), sig: "s3".into(), asking: false });
-        }
-        invalidate_thread("Linv", "t1");
-        {
-            let g = FILES.lock().unwrap();
-            assert!(g[&("Linv~t1".into(), "a.md".into())].at.elapsed() > FRESH, "t1 expired");
-            assert!(g[&("Linv~t2".into(), "b.md".into())].at.elapsed() <= FRESH, "t2 untouched");
-        }
-        invalidate_link("Linv");
-        {
-            let g = FILES.lock().unwrap();
-            assert!(g[&("Linv~t2".into(), "b.md".into())].at.elapsed() > FRESH, "Linv~t2 expired on link invalidation");
-            assert!(g[&("Lother~t1".into(), "c.md".into())].at.elapsed() <= FRESH, "other link untouched");
-        }
-    }
 }

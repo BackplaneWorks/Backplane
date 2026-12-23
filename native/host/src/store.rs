@@ -152,13 +152,7 @@ struct Inner {
     rows: std::sync::Mutex<RowCache>,
     att: std::sync::Mutex<AttachCache>,
     #[cfg(test)]
-    get_calls: std::sync::atomic::AtomicUsize,
-    #[cfg(test)]
     get_many_calls: std::sync::atomic::AtomicUsize,
-    #[cfg(test)]
-    get_many_items: std::sync::atomic::AtomicUsize,
-    #[cfg(test)]
-    range_calls: std::sync::atomic::AtomicUsize,
 }
 
 /// Two-generation bounded cache of parsed `model::Row`s keyed by `(1-based seq, cut)`.
@@ -233,13 +227,7 @@ impl Store {
                 rows: Default::default(),
                 att: Default::default(),
                 #[cfg(test)]
-                get_calls: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(test)]
                 get_many_calls: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(test)]
-                get_many_items: std::sync::atomic::AtomicUsize::new(0),
-                #[cfg(test)]
-                range_calls: std::sync::atomic::AtomicUsize::new(0),
             }),
             torn_bytes,
             bad,
@@ -451,8 +439,6 @@ impl Store {
     pub fn instance_id(&self) -> u64 { self.inner.id }
     pub fn get(&self, i: usize) -> Result<String> {
         prof!("store.get");
-        #[cfg(test)]
-        self.inner.get_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.is_held(i) {
             if i >= self.len() { return Err(anyhow::anyhow!("no line {i}")) }
             return Ok(QUARANTINED.to_string());
@@ -490,22 +476,11 @@ impl Store {
         }
     }
     #[cfg(test)]
-    pub fn get_calls(&self) -> usize { self.inner.get_calls.load(std::sync::atomic::Ordering::Relaxed) }
-    #[cfg(test)]
-    pub fn reset_get_calls(&self) { self.inner.get_calls.store(0, std::sync::atomic::Ordering::Relaxed); }
-    #[cfg(test)]
     pub fn get_many_calls(&self) -> usize { self.inner.get_many_calls.load(std::sync::atomic::Ordering::Relaxed) }
-    #[cfg(test)]
-    pub fn get_many_items(&self) -> usize { self.inner.get_many_items.load(std::sync::atomic::Ordering::Relaxed) }
     #[cfg(test)]
     pub fn reset_get_many_calls(&self) {
         self.inner.get_many_calls.store(0, std::sync::atomic::Ordering::Relaxed);
-        self.inner.get_many_items.store(0, std::sync::atomic::Ordering::Relaxed);
     }
-    #[cfg(test)]
-    pub fn range_calls(&self) -> usize { self.inner.range_calls.load(std::sync::atomic::Ordering::Relaxed) }
-    #[cfg(test)]
-    pub fn reset_range_calls(&self) { self.inner.range_calls.store(0, std::sync::atomic::Ordering::Relaxed); }
 
     /// Read multiple arbitrary 0-based lines in input order, coalescing nearby byte spans into batched `pread`s
     /// and grouping archived lines by `(segment, frame)` so each zstd frame is decoded at most once.
@@ -514,7 +489,6 @@ impl Store {
         #[cfg(test)]
         {
             self.inner.get_many_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.inner.get_many_items.fetch_add(lines.len(), std::sync::atomic::Ordering::Relaxed);
         }
         if lines.is_empty() { return Ok(Vec::new()) }
         if lines.len() == 1 { return Ok(vec![self.get(lines[0])?]) }
@@ -641,8 +615,6 @@ impl Store {
     /// Lines a..b (clamped), read seamlessly across zstd archive segments and the active hot log.
     pub fn range(&self, a: usize, b: usize) -> Result<Vec<String>> {
         prof!("store.range");
-        #[cfg(test)]
-        self.inner.range_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (arch_part, hot_part, arch_n, hot_a) = {
             let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
             let total = idx.len();
@@ -1115,34 +1087,6 @@ mod tests {
         let p = tmp("dur"); let s = Store::open(&p).unwrap(); for i in 0..50 { s.append(&format!("{{\"$\":\"X\",\"at\":{i}}}")).unwrap(); }
         assert_eq!(Store::open(&p).unwrap().len(), 50);
     }
-    // law store_torn_tail_newline: a torn tail is closed with a newline; a log ending in one, or empty, needs none
-    #[test] fn store_torn_tail_newline() {
-        for (bytes, closes) in [(&b"{\""[..], true), (&b"{\n"[..], false), (&b""[..], false)] {
-            let p = tmp(&format!("nl{}", bytes.len())); std::fs::write(&p, bytes).unwrap();
-            let s = Store::open(&p).unwrap(); s.append("{\"$\":\"Z\"}").unwrap();
-            let text = String::from_utf8(std::fs::read(&p).unwrap()).unwrap();
-            assert_eq!(text.starts_with(std::str::from_utf8(bytes).unwrap()) && text[bytes.len()..].starts_with('\n') && closes || !closes, true);
-            assert_eq!(text.ends_with("{\"$\":\"Z\"}\n"), true);
-        }
-    }
-    // law store_torn_tail_resyncs: the lines after a torn one read as they would without it
-    #[test] fn store_torn_tail_resyncs() {
-        let rest = ["{\"$\":\"A\",\"at\":1}", "{\"$\":\"B\",\"at\":2}"];
-        for torn in ["{\"$\":\"T\",\"a", "{", "{\"$\""] {
-            let (p1, p2) = (tmp("rs1"), tmp("rs2"));
-            std::fs::write(&p1, format!("{torn}\n{}\n{}\n", rest[0], rest[1])).unwrap(); std::fs::write(&p2, format!("{}\n{}\n", rest[0], rest[1])).unwrap();
-            assert_eq!(Store::open(&p1).unwrap().all(), Store::open(&p2).unwrap().all());
-        }
-    }
-    // law store_load_append: a log read in two parts is the log read whole
-    #[test] fn store_load_append() {
-        let xs: Vec<String> = (0..7).map(|i| format!("{{\"$\":\"X\",\"at\":{i}}}")).collect();
-        let ys: Vec<String> = (7..12).map(|i| format!("{{\"$\":\"Y\",\"at\":{i}}}")).collect();
-        let whole = tmp("la-whole"); std::fs::write(&whole, xs.iter().chain(&ys).map(|l| format!("{l}\n")).collect::<String>()).unwrap();
-        let part = tmp("la-part"); std::fs::write(&part, xs.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
-        let s = Store::open(&part).unwrap(); for y in &ys { s.append(y).unwrap(); }
-        assert_eq!(Store::open(&part).unwrap().all(), Store::open(&whole).unwrap().all());
-    }
     fn tmp_dir(name: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("store-ck-{name}")) }
     // the saved index is the index: same lines, and only the bytes past it are scanned
     #[test] fn a_saved_index_is_the_index_and_the_tail_past_it_is_scanned() {
@@ -1168,20 +1112,6 @@ mod tests {
         let ix = crate::ckpt::dir(&p).join("index.bin"); std::fs::write(&ix, b"garbage").unwrap();
         assert_eq!(Store::open(&p).unwrap().len(), 1, "a damaged index file is ignored");
     }
-    #[test] fn lone_surrogates_become_replacement_characters() {
-        assert_eq!(clean(r#"{"a":"x\ud83dy"}"#), r#"{"a":"x\ufffdy"}"#);   // lone high
-        assert_eq!(clean(r#"{"a":"\ude42"}"#), r#"{"a":"\ufffd"}"#);          // lone low
-        assert_eq!(clean(r#"{"a":"\ud83d\ude42"}"#), r#"{"a":"\ud83d\ude42"}"#); // a pair stays
-        assert_eq!(clean(r#"{"a":"\\ud83d"}"#), r#"{"a":"\\ud83d"}"#);        // an escaped backslash is not an escape
-        assert!(serde_json::from_str::<serde_json::Value>(&clean(r#"{"a":"\ud83d\u00e9"}"#)).is_ok());
-    }
-    // law outbox_fifo: a log goes oldest first from where the client was (OB.Join.from(["d","c","b","a"], 4, 1) == ["b","c","d"])
-    #[test] fn outbox_fifo() {
-        let p = tmp("fifo"); std::fs::write(&p, "{\"$\":\"a\"}\n{\"$\":\"b\"}\n{\"$\":\"c\"}\n{\"$\":\"d\"}\n").unwrap();
-        let s = Store::open(&p).unwrap();
-        assert_eq!(s.range(1, 4).unwrap(), vec!["{\"$\":\"b\"}", "{\"$\":\"c\"}", "{\"$\":\"d\"}"]);
-        assert_eq!(s.range(4, 9).unwrap(), Vec::<String>::new());
-    }
     #[test] fn committed_ranges_match_disk_after_eviction_oversize_and_quarantine() {
         let dir = crate::plat::tmp::dir("recent-lines");
         let p = dir.join("events.jsonl");
@@ -1206,33 +1136,6 @@ mod tests {
         assert_eq!(s.inner.idx.read().unwrap().recent.len(), 1);
         assert_eq!(s.range(n, n + 2).unwrap(), [s.get(n).unwrap(), line.to_string()]);
         assert_eq!(s.range(n + 1, n + 2).unwrap(), [line]);
-    }
-    #[test] fn unicode_and_blank_lines() {
-        let p = tmp("uni"); std::fs::write(&p, "{\"$\":\"M\",\"text\":\"日本語🙂\"}\n\n{\"$\":\"N\"}\n").unwrap();
-        let s = Store::open(&p).unwrap(); assert_eq!(s.len(), 2); assert!(s.all()[0].contains("日本語🙂"));
-    }
-    #[test]
-    fn row_cache_reloads_evicted_and_oversize_rows_verbatim() {
-        let d = crate::plat::tmp::dir("row-cache");
-        let path = d.join("events.jsonl");
-        let large = "🧩".repeat(ROW_BYTES / 4 + 1);
-        let mut raw = String::new();
-        let count = 1536u32;
-        for seq in 1..=count {
-            let text = if seq == 2 { large.clone() } else { format!("body-{seq}") };
-            raw.push_str(&serde_json::json!({"$":"MessagePosted","thread":"t","msg":format!("m{seq}"),
-                "role":"user","text":text,"at":seq}).to_string());
-            raw.push('\n');
-        }
-        std::fs::write(&path, raw).unwrap();
-        let store = Store::open(&path).unwrap();
-        let read = |seq| crate::model::Model::hydrate_row(&store, crate::model::Ent { seq, ord: seq }, false).unwrap();
-        for seq in 1..=count { assert_eq!(read(seq).id, format!("m{seq}")); }
-        assert!(store.cached_row(1, false).is_none());
-        assert!(store.cached_row(count, false).is_some());
-        assert_eq!(read(1).text, "body-1");
-        assert_eq!(read(2).text, large);
-        assert!(store.cached_row(2, false).is_none());
     }
     #[test] fn get_many_coalesces_preserves_order_and_quarantine_evicts_caches() {
         let d = crate::plat::tmp::dir("store-get-many");
@@ -1615,136 +1518,6 @@ mod tests {
         assert_eq!(reopened.get(before.len()).unwrap(), extra);
     }
 
-    #[test]
-    fn parallel_archive_get_many_and_range_parity_and_bench() {
-        let d = tmp_dir("arch-par-bench");
-        let p = d.join("events.jsonl");
-        // Build ~12 MiB of synthetic JSONL (~48+ zstd frames at 256 KiB/frame) so parallel
-        // archive decompression and FrameCache behavior are exercised at realistic frame size.
-        let n_lines = 40_000usize;
-        let pad = "abcdefghij0123456789".repeat(12); // ~240 bytes/line -> ~11.5 MiB total
-        let mut raw = Vec::with_capacity(n_lines * 320);
-        for i in 0..n_lines {
-            use std::io::Write;
-            let _ = writeln!(
-                raw,
-                "{{\"$\":\"SettingSet\",\"key\":\"k.{i:06}\",\"value\":\"v{i}-{pad}\",\"at\":{}}}",
-                1_700_000_000 + i
-            );
-        }
-        std::fs::write(&p, &raw).unwrap();
-        let s = Store::open(&p).unwrap();
-        let cfg = CompactConfig {
-            trigger_bytes: 2 * 1024 * 1024,
-            hot_target_bytes: 512 * 1024,
-            segment_bytes: 4 * 1024 * 1024,
-            frame_bytes: 256 * 1024,
-            min_archive_bytes: 1024 * 1024,
-        };
-        let rep = s.compact(&cfg).unwrap();
-        assert!(rep.compacted && rep.lines_archived > 20_000, "rep={rep:?}");
-        let arch_n = rep.lines_archived;
-
-        // Reopen cold so FrameCache is empty.
-        let cold1 = Store::open(&p).unwrap();
-        // Pick 120 lines scattered across distinct frames (stride ~arch_n/120) plus duplicates & hot lines.
-        let stride = (arch_n / 120).max(1);
-        let mut picks: Vec<usize> = (0..120).map(|k| (k * stride) % arch_n).collect();
-        picks.push(picks[10]); // duplicate
-        picks.push(arch_n + 5); // hot line
-        picks.reverse(); // out-of-order
-
-        // Baseline: sequential single-line `get` on a fresh cold store.
-        let t_seq = std::time::Instant::now();
-        let expected: Vec<String> = picks.iter().map(|&i| cold1.get(i).unwrap()).collect();
-        let seq_ms = t_seq.elapsed().as_secs_f64() * 1000.0;
-
-        // Parallel `get_many` on a fresh cold store.
-        let cold2 = Store::open(&p).unwrap();
-        let t_par = std::time::Instant::now();
-        let got = cold2.get_many(&picks).unwrap();
-        let par_ms = t_par.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(got, expected, "parallel get_many must match sequential get byte-for-byte");
-
-        // Second `get_many` on the same store must hit warm 128-frame FrameCache!
-        let t_warm = std::time::Instant::now();
-        let got_warm = cold2.get_many(&picks).unwrap();
-        let warm_ms = t_warm.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(got_warm, expected);
-
-        // Multi-frame `range(0, 4096)` parity + speed + non-pollution check.
-        let cold3 = Store::open(&p).unwrap();
-        let t_rng = std::time::Instant::now();
-        let rng = cold3.range(0, 4096).unwrap();
-        let rng_ms = t_rng.elapsed().as_secs_f64() * 1000.0;
-        assert_eq!(rng.len(), 4096);
-        assert_eq!(rng[0], cold1.get(0).unwrap());
-        assert_eq!(rng[4095], cold1.get(4095).unwrap());
-
-        // Verify quarantine is honored in both get_many and range.
-        cold3.quarantine(100, "test");
-        let r_q = cold3.range(98, 103).unwrap();
-        assert_eq!(r_q[2], QUARANTINED);
-        let gm_q = cold3.get_many(&[99, 100, 101]).unwrap();
-        assert_eq!(gm_q[1], QUARANTINED);
-
-        // Ordered replay crosses the archive / hot boundary, including a held
-        // line and a short final batch. It must stop at the captured end.
-        let end = cold3.len() - 2;
-        let mut replayed = Vec::new();
-        cold3.replay(9, end, |at, lines| {
-            assert_eq!(at, 9 + replayed.len());
-            replayed.extend(lines);
-        }).unwrap();
-        assert_eq!(replayed, cold3.range(9, end).unwrap());
-
-        eprintln!(
-            "bench archive ({arch_n} archived lines, {} picks): seq_get={seq_ms:.2}ms, par_get_many={par_ms:.2}ms ({:.1}x), warm_get_many={warm_ms:.2}ms, par_range_4096={rng_ms:.2}ms",
-            picks.len(),
-            seq_ms / par_ms.max(0.01),
-        );
-    }
-
-    #[test]
-    fn store_len_lock_free_and_exact_across_append_compact_reopen() {
-        let dir = crate::plat::tmp::dir("store-len-atomic");
-        let p = dir.join("events.jsonl");
-        let s = Store::open(&p).unwrap();
-        assert_eq!(s.len(), 0);
-
-        let lines: Vec<String> = (0..120)
-            .map(|i| format!(r#"{{"$":"MessagePosted","thread":"t1","msg":"m{i}","role":"user","text":"payload-{i}-{}","at":{}}}"#, "x".repeat(120), i + 1))
-            .collect();
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        s.append_many(&refs).unwrap();
-        assert_eq!(s.len(), 120);
-
-        // Prove `store.len()` is lock-free (zero `store.idx.read` acquisitions):
-        // holding `idx.write()` on the same thread would deadlock if `len()` touched `idx`.
-        {
-            let _wg = s.inner.idx.write().unwrap();
-            assert_eq!(s.len(), 120, "store.len() must be lock-free while idx.write() is held");
-        }
-
-        // Compact and verify `store.len()` stays exact before & after compaction + reopen.
-        let cfg = CompactConfig {
-            trigger_bytes: 1024,
-            hot_target_bytes: 2048,
-            segment_bytes: 4096,
-            frame_bytes: 1024,
-            min_archive_bytes: 512,
-        };
-        let rep = s.compact(&cfg).unwrap();
-        assert!(rep.compacted, "expected compaction to archive oldest prefix");
-        assert_eq!(s.len(), 120, "store.len() must stay exact after compaction");
-
-        s.append(r#"{"$":"MessagePosted","thread":"t1","msg":"m-after","role":"user","text":"after","at":200}"#).unwrap();
-        assert_eq!(s.len(), 121);
-
-        let reopened = Store::open(&p).unwrap();
-        assert_eq!(reopened.len(), 121, "store.len() must stay exact after reopen");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }
 
 #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]

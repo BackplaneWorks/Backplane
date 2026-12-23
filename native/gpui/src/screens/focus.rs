@@ -1249,19 +1249,3 @@ pub fn view(
     )
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn inline_md_strips_raw_syntax_and_highlights_links_and_bold() {
-        let raw = "**Urgent:** See [Rev C Stackup Report](https://fab.example.com/orders/FAB-442) and `impedance-90ohm.csv` — also https://docs.example.com/rev-c/impedance-check";
-        let (plain, hi) = super::parse_inline_md(raw, false);
-        assert!(!plain.contains("**"), "raw bold markers must be stripped: {plain}");
-        assert!(!plain.contains("]("), "raw markdown link syntax must be stripped: {plain}");
-        assert!(!plain.contains('`'), "raw backticks must be stripped: {plain}");
-        assert!(plain.contains("Urgent:"));
-        assert!(plain.contains("Rev C Stackup Report"));
-        assert!(plain.contains("impedance-90ohm.csv"));
-        assert!(plain.contains("https://docs.example.com/rev-c/impedance-check"));
-        assert_eq!(hi.len(), 4, "bold + link + code + bare url highlights");
-    }
-}

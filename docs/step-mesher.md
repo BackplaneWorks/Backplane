@@ -88,7 +88,7 @@ is alone in a project of its own, measured cold (empty cache), reopened on the s
 | scs_workbench_standing | 7244 ms | 475 ms | 788 ms | 11 | 2 ms | 41 ms |
 | usb_sniffer_board | 9685 ms | 489 ms | 969 ms | 8 | 2 ms | 31 ms |
 
-The client's share, on those frames (`real_frames_decode_and_draw_in_time`, fast profile), all on its render thread, none on the UI
+The client's share, on those frames (measured in the fast profile by a benchmark since removed), all on its render thread, none on the UI
 thread: decode with the normals up to 43 ms (168,000 triangles), the GPU's vertices up to 5 ms, a CPU picture at 1280×800 up to 18 ms.
 As parts arrive, the CPU drawer (macOS, Windows) appends each new layer instead of copying every layer again.
 

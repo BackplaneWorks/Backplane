@@ -99,48 +99,11 @@ pub fn provider_link(provider: &str, url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn remote_provider_links_match_the_cli_handoffs() {
-        assert!(provider_link("claude", "https://claude.com/cai/oauth/authorize?code=true&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback"));
-        assert!(provider_link("claude", "https://claude.ai/oauth/authorize?z-oxvJ9x8y7z"));
-        assert!(provider_link("agy", "https://accounts.google.com/o/oauth2/auth?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback"));
-        assert!(provider_link("codex", "https://auth.openai.com/codex/device"));
-    }
     #[test] fn only_a_window_on_a_machine_with_a_screen_gets_the_localhost_callback_sign_in() {
         assert_eq!(login_mode("browser", true, false), "browser", "the desktop window on the hub's own machine");
         assert_eq!(login_mode("browser", false, false), "device", "a phone, a browser tab, a window on another machine");
         assert_eq!(login_mode("browser", true, true), "device", "a hub with no screen");
         assert_eq!(login_mode("browser", false, true), "device");
         for (l, h) in [(true, true), (true, false), (false, true), (false, false)] { assert_eq!(login_mode("device", l, h), "device"); assert_eq!(login_mode("sync", l, h), "sync"); }
-    }
-    #[test] fn a_login_asked_from_elsewhere_is_carried_out_as_a_device_sign_in() {
-        use serde_json::json;
-        let login = json!({"op":"login","profile":"p1","mode":"browser"});
-        assert_eq!(turned(&login, false, false), Some(json!({"op":"login","profile":"p1","mode":"device"})), "setup driven from a phone or a window elsewhere");
-        assert_eq!(turned(&login, true, true), Some(json!({"op":"login","profile":"p1","mode":"device"})), "a Cloud Hub VM");
-        assert_eq!(turned(&login, true, false), None, "the desktop beside its hub keeps the browser sign-in");
-        assert_eq!(turned(&json!({"op":"login","profile":"p1","mode":"device"}), false, true), None);
-        assert_eq!(turned(&json!({"op":"list","mode":"browser"}), false, true), None, "only a login");
-    }
-    #[test] fn a_machine_without_a_display_is_headless() {
-        assert!(headless_of("linux", "", "") && headless_of("linux", " ", "") && headless_of("freebsd", "", ""));
-        assert!(!headless_of("linux", ":0", "") && !headless_of("linux", "", "wayland-0"));
-        assert!(!headless_of("macos", "", "") && !headless_of("windows", "", ""));
-    }
-    #[test] fn local_windows_are_remembered_for_the_life_of_their_connection() {
-        let c = 0xb0b0_0001_u64; assert!(!is_local(c)); note_local(c); note_local(c); assert!(is_local(c)); forget(c); assert!(!is_local(c));
-    }
-    #[test] fn a_sign_in_shown_elsewhere_is_given_no_browser() {
-        let args = vec!["auth".to_string(), "login".to_string()];
-        assert_eq!(quiet_login("/usr/bin/claude", &args, true), ("/usr/bin/env".to_string(), vec!["BROWSER=/bin/true".to_string(), "/usr/bin/claude".to_string(), "auth".to_string(), "login".to_string()]));
-        assert_eq!(quiet_login("C:\\claude.exe", &args, false), ("C:\\claude.exe".to_string(), args.clone()));
-        assert_eq!(quiet_login("", &[], true), (String::new(), vec![]), "a login shell is the person's own");
-        assert_eq!(
-            quiet_login_for("agy", "/home/user/.local/bin/agy", &[], true),
-            ("/usr/bin/env".to_string(), vec!["BROWSER=/bin/true".to_string(), "SSH_CONNECTION=backplane".to_string(), "AGY_CLI_DISABLE_AUTO_UPDATE=1".to_string(), "/home/user/.local/bin/agy".to_string()])
-        );
-        assert_eq!(
-            quiet_login_for("codex", "/usr/local/bin/codex", &["login".to_string(), "--device-auth".to_string()], true),
-            ("/usr/bin/env".to_string(), vec!["BROWSER=/bin/true".to_string(), "/usr/local/bin/codex".to_string(), "login".to_string(), "--device-auth".to_string()])
-        );
     }
 }

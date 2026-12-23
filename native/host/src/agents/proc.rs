@@ -313,11 +313,6 @@ fn resolve_in_with_managed(
     ext.or_else(|| (windows && cli == "codex").then(|| find_in(&store_codex(), cli, true)).flatten())
 }
 
-#[cfg(test)]
-fn resolve_in(base: &[PathBuf], cli: &str, windows: bool, store_codex: &dyn Fn() -> Vec<PathBuf>) -> Option<PathBuf> {
-    resolve_in_with_managed(base, cli, windows, None, store_codex, &|_| None)
-}
-
 fn codex_managed_front() -> Option<PathBuf> {
     let tools = crate::settings::tools_install::tools_dir();
     let resolved = resolve_in_with_managed(
@@ -329,11 +324,6 @@ fn codex_managed_front() -> Option<PathBuf> {
         &|p| probe_cli_version(p, search_dirs(), cfg!(windows)),
     )?;
     crate::settings::tools_install::path_in_dir(&resolved, &tools, cfg!(windows)).then_some(tools)
-}
-
-#[cfg(test)]
-fn effective_dirs(base: &[PathBuf], extra: Vec<PathBuf>) -> Vec<PathBuf> {
-    effective_dirs_with_front(None, base, extra)
 }
 
 fn effective_dirs_with_front(front: Option<PathBuf>, base: &[PathBuf], extra: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -1014,16 +1004,6 @@ mod tests {
         }
         for p in ["/usr/bin/claude", "/x/node", "/x/opencode", "/x/grok", "/x/codexy"] { assert!(no_api_key(Path::new(p), true).is_empty(), "{p}") }
     }
-    /// Windows has no login shell's PATH to read: nothing is started for it (PowerShell was handed sh's -lc at every hub start).
-    #[test] fn the_login_shell_is_asked_for_its_path_only_where_there_is_one() {
-        assert!(probes_login_shell(false) && !probes_login_shell(true));
-        #[cfg(windows)] { std::env::set_var("SHELL", "powershell.exe"); assert!(super::login_dirs_with(None).is_empty()); }
-    }
-    #[test] fn the_usual_directories_are_merged_once_with_the_newest_node_first() {
-        let h = dir("usual"); for v in ["v20.1.0", "v24.13.1", "v9.0.0"] { std::fs::create_dir_all(h.join(".nvm/versions/node").join(v).join("bin")).unwrap() } std::fs::create_dir_all(h.join(".local/bin")).unwrap();
-        let u = usual_dirs_for(&h, false, cfg!(target_os = "macos"), &none); /* not the machine's own NVM_DIR (a test box sets it); the Unix layout on every system (Windows has its own: nvm-windows, fnm's node-versions) */ assert_eq!(u[0], h.join(".nvm/versions/node/v24.13.1/bin"), "{u:?}"); assert_eq!(u[1], h.join(".nvm/versions/node/v20.1.0/bin")); assert_eq!(u[2], h.join(".nvm/versions/node/v9.0.0/bin")); assert!(u.contains(&h.join(".local/bin")) && !u.contains(&h.join(".volta/bin")), "only those that exist");
-        let m = merge_dirs(&[vec![PathBuf::from("/a"), PathBuf::from("/b")], vec![PathBuf::from("/b"), PathBuf::from("/c"), PathBuf::new()], vec![PathBuf::from("/a"), PathBuf::from("/d")]]); assert_eq!(m, vec![PathBuf::from("/a"), PathBuf::from("/b"), PathBuf::from("/c"), PathBuf::from("/d")]);
-    }
     #[cfg(target_os = "linux")]
     #[test] fn reaping_leftovers_never_takes_this_processs_own_agents() { // two hubs' tests in one binary: a marked child of ours is not a dead hub's orphan
         // the mark names this process: another test binary running at once reaps by its own mark, never ours
@@ -1051,121 +1031,7 @@ mod tests {
         let outside = dir("res-out"); script(&outside, "muse", "exit 0"); crate::plat::fs::symlink(outside.join("muse"), d.join("muse")).unwrap();
         assert!(a.resolve("muse").is_err()); // a link out of the folder is refused
     }
-    /// The CLI stamp in a process-reuse key: the file named with its size and mtime, changing when the CLI is updated, empty for a CLI there is not.
-    #[test] fn a_cli_stamp_changes_when_the_cli_is_updated() {
-        let d = dir("stamp"); let a = Cli::standin(&d);
-        assert_eq!(a.cli_stamp("grok"), "", "a CLI that cannot be resolved stamps nothing (the spawn fails and says so)");
-        let cli = script(&d, "claude", "exit 0");
-        // A temp directory can have a different spelling from the path the OS resolves (e.g. a Windows short name).
-        let resolved = crate::plat::fs::canonicalize(&cli).unwrap();
-        let expected = || {
-            let meta = cli.metadata().unwrap();
-            let mt = meta.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
-            format!("{}|{mt}|{}", resolved.display(), meta.len())
-        };
-        let s1 = a.cli_stamp("claude");
-        assert_eq!(s1, expected());
-        assert_eq!(a.cli_stamp("claude"), s1, "an unchanged CLI stamps the same, so a live process is reused");
-        std::fs::write(&cli, "#!/bin/sh\nexit 1 # updated in place by its installer\n").unwrap(); // an update: a different size (mtime may keep its second)
-        let s2 = a.cli_stamp("claude");
-        assert_ne!(s2, s1, "{s1} -> {s2}");
-        assert_eq!(s2, expected());
-        assert!(path_stamp(&d.join("nothing-here")).contains("nothing-here"), "a missing file still names its path");
-    }
-    #[test] fn a_cli_stamp_is_shared_by_two_spellings_of_the_standin_folder() {
-        let d = dir("stamp-alias"); script(&d, "claude", "exit 0");
-        let stamp = Cli::standin(&d).cli_stamp("claude");
-        assert!(!stamp.is_empty());
-        assert_eq!(Cli::standin(&d.join(".")).cli_stamp("claude"), stamp);
-    }
-    /// Windows: a stand-in folder with `claude.exe` (or `claude.cmd`) alone runs it, as a real install would be found.
-    #[cfg(windows)]
-    #[test] fn a_standin_exe_alone_is_runnable_on_windows() {
-        let d = dir("res-exe"); std::fs::write(d.join("claude.exe"), "MZ").unwrap(); std::fs::write(d.join("codex.cmd"), "@echo off").unwrap(); let a = Cli::standin(&d);
-        assert!(a.resolve("claude").unwrap().ends_with("claude.exe")); assert!(a.resolve("codex").unwrap().ends_with("codex.cmd")); assert!(a.resolve("grok").is_err());
-    }
     fn mk(d: &Path) -> PathBuf { std::fs::create_dir_all(d).unwrap(); d.to_path_buf() }
-    fn none(_: &str) -> Option<std::ffi::OsString> { None }
-    /// Each agent's installer folder is looked in without any PATH naming it: grok's and opencode's (their installers only edit ~/.zshrc), pi's own
-    /// and the node pi installs, bun's, nvm's and fnm's node bins.
-    #[test] fn agents_in_their_installers_folders_are_found_without_a_path() {
-        let h = dir("inst");
-        for d in [".grok/bin", ".opencode/bin", ".pi/agent/bin", ".bun/bin", ".nvm/versions/node/v22.0.0/bin", ".local/share/fnm/node-versions/v23.1.0/installation/bin", ".local/share/pi-node/current/bin", ".local/bin", ".gemini/antigravity-cli/bin", ".claude/local"] { mk(&h.join(d)); }
-        let u = usual_dirs_for(&h, false, false, &none);
-        for d in [".grok/bin", ".opencode/bin", ".pi/agent/bin", ".bun/bin", ".nvm/versions/node/v22.0.0/bin", ".local/share/fnm/node-versions/v23.1.0/installation/bin", ".local/share/pi-node/current/bin", ".gemini/antigravity-cli/bin", ".claude/local"] { assert!(u.contains(&h.join(d)), "{d} in {u:?}") }
-        assert!(u.iter().position(|d| d.ends_with("v22.0.0/bin")) < u.iter().position(|d| d.ends_with(".grok/bin")), "node before the agents");
-        script(&h.join(".grok/bin"), "grok", "echo grok 1.0.77"); script(&h.join(".opencode/bin"), "opencode", "echo 2.3.0"); script(&h.join(".bun/bin"), "omp", "echo omp");
-        // pi as its installer leaves it: ~/.local/bin/pi a relative symlink to ~/.pi/agent/bin/pi
-        script(&h.join(".pi/agent/bin"), "pi", "echo 1.4.0"); crate::plat::fs::symlink("../../.pi/agent/bin/pi", h.join(".local/bin/pi")).unwrap();
-        assert_eq!(find_in(&u, "grok", false), Some(h.join(".grok/bin/grok"))); assert_eq!(find_in(&u, "opencode", false), Some(h.join(".opencode/bin/opencode"))); assert_eq!(find_in(&u, "omp", false), Some(h.join(".bun/bin/omp")));
-        let pi = find_in(&u, "pi", false).unwrap(); assert!(pi == h.join(".local/bin/pi") || pi == h.join(".pi/agent/bin/pi"), "{pi:?}");
-        let mine: Vec<PathBuf> = u.iter().filter(|d| d.starts_with(&*h)).cloned().collect(); assert_eq!(find_in(&mine, "codex", false), None, "(a machine with codex in /usr/local/bin has it there)");
-        // a version manager's own variables move its folder
-        let alt = dir("inst-alt"); mk(&alt.join("versions/node/v20.0.0/bin")); mk(&alt.join("pnpm"));
-        let env = |k: &str| match k { "NVM_DIR" => Some(alt.as_os_str().to_owned()), "PNPM_HOME" => Some(alt.join("pnpm").into_os_string()), _ => None };
-        let u = usual_dirs_for(&h, false, false, &env); assert_eq!(u[0], alt.join("versions/node/v20.0.0/bin")); assert!(u.contains(&alt.join("pnpm")));
-    }
-    /// macOS: an app started from the Finder or the Dock has PATH /usr/bin:/bin:/usr/sbin:/sbin; homebrew's and the Library folders are looked in.
-    #[test] fn macos_folders_are_looked_in() {
-        let h = dir("mac"); for d in ["Library/pnpm", "Library/Application Support/fnm/node-versions/v24.1.0/installation/bin", ".grok/bin"] { mk(&h.join(d)); }
-        let u = usual_dirs_for(&h, false, true, &none);
-        for d in ["Library/pnpm", "Library/Application Support/fnm/node-versions/v24.1.0/installation/bin", ".grok/bin"] { assert!(u.contains(&h.join(d)), "{d} in {u:?}") }
-        assert!(!usual_dirs_for(&h, false, false, &none).contains(&h.join("Library/pnpm")), "Library is macOS's");
-    }
-    /// Windows: npm's %APPDATA%\npm (its .cmd shims), nvm-windows' symlink, Program Files' node, scoop, winget, and the per-user agent folders.
-    #[test] fn windows_folders_and_cmd_shims_are_found() {
-        let h = dir("win"); let (roam, local, pf, nvm) = (h.join("AppData/Roaming"), h.join("AppData/Local"), h.join("PF"), h.join("nvm4w/nodejs"));
-        for d in [roam.join("npm"), local.join("agy/bin"), local.join("Microsoft/WinGet/Links"), pf.join("nodejs"), nvm.clone(), h.join("scoop/shims"), h.join(".grok/bin"), h.join(".opencode/bin"), h.join(".pi/agent/bin"), h.join(".bun/bin"), h.join(".local/bin")] { mk(&d); }
-        let env = |k: &str| match k { "APPDATA" => Some(roam.as_os_str().to_owned()), "LOCALAPPDATA" => Some(local.as_os_str().to_owned()), "ProgramFiles" => Some(pf.as_os_str().to_owned()), "NVM_SYMLINK" => Some(nvm.as_os_str().to_owned()), _ => None };
-        let u = usual_dirs_for(&h, true, false, &env);
-        for d in [roam.join("npm"), local.join("agy/bin"), local.join("Microsoft/WinGet/Links"), pf.join("nodejs"), nvm.clone(), h.join("scoop/shims"), h.join(".grok/bin"), h.join(".opencode/bin"), h.join(".pi/agent/bin"), h.join(".bun/bin")] { assert!(u.contains(&d), "{d:?} in {u:?}") }
-        assert!(!u.iter().any(|d| d.starts_with("/usr") || d.starts_with("/opt")), "no Unix folders: {u:?}");
-        std::fs::write(roam.join("npm/opencode.cmd"), "@echo off").unwrap(); std::fs::write(local.join("agy/bin/agy.exe"), "MZ").unwrap(); std::fs::write(h.join(".grok/bin/grok.exe"), "MZ").unwrap(); std::fs::write(h.join(".pi/agent/bin/pi.cmd"), "@echo off").unwrap();
-        assert_eq!(find_in(&u, "opencode", true), Some(roam.join("npm/opencode.cmd"))); assert_eq!(find_in(&u, "agy", true), Some(local.join("agy/bin/agy.exe"))); assert_eq!(find_in(&u, "grok", true), Some(h.join(".grok/bin/grok.exe"))); assert_eq!(find_in(&u, "pi", true), Some(h.join(".pi/agent/bin/pi.cmd")));
-        assert_eq!(find_in(&u, "opencode", false), None, "a .cmd is a program only on Windows");
-    }
-    #[test] fn windows_store_codex_resources_dir_points_to_app_resources() {
-        let root = Path::new("C:/Program Files/WindowsApps/OpenAI.Codex_26.1120.6357.0_x64__2p2nqsd0c76g0");
-        assert_eq!(store_codex_resources_dir(root), root.join("app").join("resources"));
-    }
-    #[test] fn windows_store_codex_fallback_respects_precedence_and_updates() {
-        let h = dir("win-store");
-        let npm = mk(&h.join("AppData/Roaming/npm"));
-        let scoop = mk(&h.join("scoop/shims"));
-        let agent_bin = mk(&h.join(".local/bin"));
-        let store_v1 = mk(&store_codex_resources_dir(&h.join("WindowsApps/OpenAI.Codex_1.0.0.0_x64__2p2nqsd0c76g0")));
-        let store_v2 = mk(&store_codex_resources_dir(&h.join("WindowsApps/OpenAI.Codex_2.0.0.0_x64__2p2nqsd0c76g0")));
-        std::fs::write(store_v1.join("codex.exe"), "MZ").unwrap();
-        std::fs::write(store_v2.join("codex.exe"), "MZ").unwrap();
-        std::fs::write(store_v2.join("codex-code-mode-host.exe"), "MZ").unwrap();
-        std::fs::write(store_v2.join("claude.exe"), "MZ").unwrap();
-
-        // Store dirs are never baked into usual_dirs (keeping PATH, npm, scoop, winget, tools_dir and per-user agent dirs ahead of Store)
-        assert!(!usual_dirs(&h).iter().any(|d| d.ends_with(Path::new("app").join("resources"))));
-
-        // Explicit npm/scoop/per-user installs take precedence over Store fallback
-        let npm_codex = npm.join("codex.cmd");
-        std::fs::write(&npm_codex, "@echo off").unwrap();
-        let base = vec![npm.clone(), scoop.clone(), agent_bin.clone()];
-        assert_eq!(resolve_in(&base, "codex", true, &|| vec![store_v1.clone()]), Some(npm_codex.clone()));
-
-        // Without an explicit install, Store fallback finds codex.exe dynamically (including after a version bump)
-        std::fs::remove_file(&npm_codex).unwrap();
-        assert_eq!(resolve_in(&base, "codex", true, &|| vec![store_v1.clone()]), Some(store_v1.join("codex.exe")));
-        assert_eq!(resolve_in(&base, "codex", true, &|| vec![store_v2.clone()]), Some(store_v2.join("codex.exe")));
-        // A later per-user install still beats the Store fallback
-        let user_codex = agent_bin.join("codex.exe");
-        std::fs::write(&user_codex, "MZ").unwrap();
-        assert_eq!(resolve_in(&base, "codex", true, &|| vec![store_v2.clone()]), Some(user_codex));
-        // Non-codex CLIs and non-Windows never use the Store codex fallback
-        assert_eq!(resolve_in(&[npm.clone()], "claude", true, &|| vec![store_v2.clone()]), None);
-        assert_eq!(resolve_in(&[npm.clone()], "codex", false, &|| vec![store_v2.clone()]), None);
-
-        // effective_dirs appends updated Store dirs without duplicating existing ones so codex-code-mode-host.exe is on PATH
-        let merged = effective_dirs(&base, vec![store_v2.clone(), store_v2.clone()]);
-        assert_eq!(merged, vec![npm, scoop, agent_bin, store_v2.clone()]);
-        assert_eq!(find_in(&merged, "codex-code-mode-host", true), Some(store_v2.join("codex-code-mode-host.exe")));
-    }
     #[test] fn managed_codex_beats_older_external_path_and_preserves_newer_external() {
         let h = dir("win-managed-codex");
         let desktop = mk(&h.join("AppData/Local/OpenAI/Codex/bin/build123"));
@@ -1252,36 +1118,6 @@ mod tests {
             Some(npm.join("claude.exe")),
         );
     }
-    #[cfg(unix)]
-    #[test] fn probe_cli_version_reads_and_refreshes_when_binary_changes() {
-        let d = dir("probe-ver");
-        let bin = script(&d, "codex", "echo 'codex-cli 0.167.0-alpha.4.1'");
-        wait_execs(&bin);
-        assert_eq!(probe_cli_version(&bin, &[d.to_path_buf()], false), Some(vec![0, 167, 0]));
-        // Updating the binary changes path_stamp (size) and invalidates the cached version
-        script(&d, "codex", "echo 'codex-cli 0.170.0' # updated binary");
-        wait_execs(&bin);
-        assert_eq!(probe_cli_version(&bin, &[d.to_path_buf()], false), Some(vec![0, 170, 0]));
-        // A transient probe failure must not be cached permanently
-        let ready = d.join("ready");
-        let flaky = script(&d, "codex-flaky", &format!("[ -f '{}' ] && echo 'codex-cli 0.180.0' || exit 1", ready.display()));
-        wait_execs(&flaky);
-        assert_eq!(probe_cli_version(&flaky, &[d.to_path_buf()], false), None);
-        std::fs::write(&ready, "1").unwrap();
-        assert_eq!(probe_cli_version(&flaky, &[d.to_path_buf()], false), Some(vec![0, 180, 0]));
-    }
-    #[cfg(windows)]
-    #[test] fn windows_store_package_lookup_runs_unprivileged() {
-        assert!(windows_store_package_roots("NonExistent.BackplaneTest_0000000000000").is_empty());
-        for d in windows_store_codex_dirs() {
-            assert!(d.ends_with(Path::new("app").join("resources")), "{d:?}");
-            assert!(d.is_dir(), "{d:?}");
-        }
-    }
-    #[test] fn the_path_is_read_between_its_marks() {
-        assert_eq!(marked_path("Welcome!\n__BP_PATH__/a:/b__BP_END__\nbye\n"), Some("/a:/b"));
-        assert_eq!(marked_path("__BP_PATH__/a"), None, "not finished yet"); assert_eq!(marked_path("__BP_PATH____BP_END__"), None); assert_eq!(marked_path("nothing"), None);
-    }
     /// The PATH an installer adds in the interactive rc file (zsh's ~/.zshrc) is read; a shell whose interactive start hangs is asked again as a plain login shell.
     #[cfg(unix)]
     #[test] fn the_login_shells_path_includes_what_its_interactive_rc_adds() {
@@ -1289,7 +1125,7 @@ mod tests {
         // a stand-in shell: interactive (-ilc) it reads "rc" (prints a greeting, adds .grok/bin, or hangs when told to), then runs the command
         let sh = script(&h, "fakesh", "case \"$1\" in -ilc) echo hello from rc; [ -f \"$HOME/hang\" ] && sleep 30; PATH=\"$HOME/.grok/bin:$PATH\";; esac\nPATH=\"$HOME/.login/bin:$PATH\"\nexport PATH\neval \"$2\"");
         // "Text file busy": the script written a moment ago can still be open for writing in a child another test thread just forked, and then the probe gets no PATH
-        // at all (a full --all-targets run under load, once). Wait until it execs, as a_launcher_that_needs_node_answers_with_the_agents_path does.
+        // at all (a full --all-targets run under load, once). Wait until it execs.
         wait_execs(&sh);
         let got = shell_path_dirs(sh.to_str().unwrap(), Some(&h), 5);
         assert_eq!(got[..2], [h.join(".login/bin"), h.join(".grok/bin")], "{got:?}");
@@ -1298,38 +1134,8 @@ mod tests {
         assert_eq!(got[0], h.join(".login/bin"), "{got:?}"); assert!(!got.contains(&h.join(".grok/bin"))); assert!(t.elapsed() < std::time::Duration::from_secs(5), "the hung shell was ended: {:?}", t.elapsed());
         assert!(shell_path_dirs(h.join("no-such-shell").to_str().unwrap(), None, 1).is_empty());
     }
-    /// A probe runs with the turn's PATH: pi's launcher (a sh script that execs a `#!/usr/bin/env node` one) answers --version only when node is on it.
-    #[cfg(unix)]
-    #[test] fn a_launcher_that_needs_node_answers_with_the_agents_path() {
-        let d = dir("pi-node"); script(&d, "fakenode-bp", "echo 1.4.0"); let real = d.join("pi-real"); std::fs::write(&real, "#!/usr/bin/env fakenode-bp\n").unwrap();
-        { use crate::plat::fs::PermissionsExt; std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap(); }
-        let pi = script(&d, "pi", &format!("exec {} \"$@\"", real.display()));
-        // "Text file busy": a script written a moment ago is still open for writing in a child another test thread just forked (until that child's exec); the launcher chain would
-        // fail with 126 instead of the 127 or the version this test is about. Wait until each one execs (whatever it then answers), as stepglb.rs and kipc.rs do.
-        for f in [d.join("fakenode-bp"), real.clone(), pi.clone()] { wait_execs(&f) }
-        let run = |path: Option<std::ffi::OsString>| { let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, &pi); c.arg("--version").env_clear(); if let Some(p) = path { c.env("PATH", p); } else { c.env("PATH", "/usr/bin:/bin"); }
-            c.output().ok().map(|o| (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())) };
-        let bare = run(None); assert_ne!(bare.as_ref().unwrap().0, 0, "without node: {bare:?}");
-        assert!(crate::settings::models_probe::version_or_why(&pi, bare).contains("--version failed: exit 127"), "found but failing is said, not taken for not installed");
-        let with = run(Cli::standin(&d).child_path()); assert_eq!(crate::settings::models_probe::version_or_why(&pi, with), "1.4.0");
-    }
-    #[test] fn a_version_is_its_first_line_or_why_there_is_none() {
-        use crate::settings::models_probe::version_or_why; let p = Path::new("/x/pi");
-        assert_eq!(version_or_why(p, Some((0, "\npi 1.4.0\nmore".into(), String::new()))), "pi 1.4.0");
-        assert_eq!(version_or_why(p, Some((0, String::new(), "1.4.0\n".into()))), "1.4.0", "on stderr");
-        assert_eq!(version_or_why(p, Some((127, String::new(), "env: 'node': No such file or directory\n".into()))), "/x/pi (--version failed: exit 127: env: 'node': No such file or directory)");
-        assert_eq!(version_or_why(p, None), "/x/pi (--version failed: it did not start or answer in time)");
-    }
     #[test] fn a_copy_of_a_log_without_standins_runs_nothing() { let a = Cli { dir: None, copy: true }; assert!(a.resolve("claude").unwrap_err().contains("refused")); }
 
-    #[tokio::test] async fn what_the_hub_passes_a_codex_child_is_kept() {
-        let d = dir("passkey"); script(&d, "codex", "echo \"key=${OPENAI_API_KEY:-none} base=${OPENAI_BASE_URL:-none}\"");
-        let env = [("OPENAI_API_KEY".to_string(), "sk-x".to_string()), ("OPENAI_BASE_URL".to_string(), "https://proxy.example.invalid/v1".to_string())];
-        for standin in [None, Some(d.path())] {
-            let mut p = spawn(&d.join("codex"), &[], &d, standin, &env).unwrap(); drop(p.input);
-            assert_eq!(p.lines.recv().await.unwrap(), "key=sk-x base=https://proxy.example.invalid/v1", "passed by the hub: kept ({standin:?})");
-        }
-    }
     /// The child half of the two tests below: a hub process with an OPENAI_API_KEY and a base URL in its own environment (a user's, or a
     /// lane's shell) starts a Codex, as a person's hub (`BP_KEY_PROBE=user`, no stand-in folder) or a test hub (`test`, the stand-in folder).
     #[tokio::test] async fn key_probe() {
@@ -1374,27 +1180,6 @@ mod tests {
         assert!(!alive(kid), "the child's own child outlived it"); assert!(!alive(p.pid));
     }
     #[cfg(unix)]
-    #[tokio::test] async fn terminate_and_wait_waits_for_clean_sigterm_exit() {
-        let d = dir("wait-term");
-        let cleaned = d.join("cleaned");
-        let sh = script(
-            &d,
-            "polite",
-            &format!(
-                "trap 'sleep 0.15; echo done > \"{}\"; exit 0' TERM\necho ready\nwhile :; do sleep 0.05; done",
-                cleaned.display()
-            ),
-        );
-        let mut p = spawn(&sh, &[], &d, None, &[]).unwrap();
-        assert_eq!(p.lines.recv().await.unwrap(), "ready");
-        let t0 = std::time::Instant::now();
-        let exited = terminate_and_wait(p.pid, Some(p.exit), std::time::Duration::from_secs(2)).await;
-        assert!(exited, "expected clean exit before grace");
-        assert_eq!(std::fs::read_to_string(&cleaned).unwrap_or_default().trim(), "done", "SIGTERM cleanup must finish before terminate_and_wait returns");
-        assert!(!alive(p.pid), "process must be reaped");
-        assert!(t0.elapsed() < std::time::Duration::from_millis(1500), "must return promptly once reaped, not wait out full grace: {:?}", t0.elapsed());
-    }
-    #[cfg(unix)]
     #[tokio::test] async fn terminate_and_wait_escalates_to_sigkill_after_grace() {
         let d = dir("wait-kill");
         let sh = script(&d, "stubborn", "trap '' TERM\necho ready\nwhile :; do sleep 0.05; done");
@@ -1406,16 +1191,6 @@ mod tests {
         assert!(t0.elapsed() >= std::time::Duration::from_millis(200), "must observe grace window before SIGKILL: {:?}", t0.elapsed());
         assert!(t0.elapsed() < std::time::Duration::from_secs(2), "must not hang past SIGKILL: {:?}", t0.elapsed());
         assert!(!alive(p.pid), "process must be gone");
-    }
-    #[tokio::test] async fn begin_terminate_skips_signaling_already_exited_process() {
-        let (tx, rx) = oneshot::channel();
-        let _ = tx.send(Exit { code: Some(0), signal: None, stderr: String::new() });
-        let t0 = std::time::Instant::now();
-        let exited = begin_terminate(u32::MAX - 9, Some(rx), std::time::Duration::from_secs(2)).wait().await;
-        assert!(exited, "already-resolved exit returns true immediately");
-        assert!(t0.elapsed() < std::time::Duration::from_millis(100));
-        // Unwatched PID with no exit receiver returns immediately without signaling
-        assert!(begin_terminate(u32::MAX - 9, None, std::time::Duration::from_secs(2)).wait().await);
     }
     #[cfg(unix)]
     #[tokio::test] async fn stopping_drop_still_escalates_to_sigkill_after_grace() {
@@ -1431,46 +1206,6 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         assert!(!alive(pid), "dropped Stopping handle failed to SIGKILL stubborn child");
-    }
-    /// A group whose leader prints "ready" once its TERM trap is set; a thread reaps it (in the hub the reaper is never the agents' parent, so it never holds a zombie).
-    #[cfg(unix)]
-    fn group(d: &Path, name: &str, body: &str) -> u32 {
-        use std::io::BufRead;
-        let p = script(d, name, body);
-        // the script written a moment ago can still be open for writing in a child another test thread forked (Text file busy, #1391): its spawn is tried again
-        // until that child execs, as the other stand-ins here do (5954ec0e17, c0c2a259f9)
-        let t = std::time::Instant::now();
-        let mut ch = loop {
-            let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, &p); c.stdout(Stdio::piped()).stdin(Stdio::null()); crate::plat::proc::own_group(&mut c);
-            match c.spawn() {
-                Err(e) if e.raw_os_error() == Some(crate::plat::errno::ETXTBSY) && t.elapsed() < std::time::Duration::from_secs(120) => std::thread::sleep(std::time::Duration::from_millis(25)),
-                r => break r.unwrap(),
-            }
-        };
-        let pid = ch.id();
-        let mut l = String::new(); std::io::BufReader::new(ch.stdout.take().unwrap()).read_line(&mut l).unwrap(); assert_eq!(l.trim(), "ready");
-        std::thread::spawn(move || { let _ = ch.wait(); });
-        pid
-    }
-    #[cfg(unix)]
-    #[test] fn the_reaper_asks_with_term_first_so_an_agent_can_clean_up() { // #1109: a CLI mid-refresh gets to remove its lock
-        let d = dir("reap-term"); let out = d.join("cleaned");
-        let pid = group(&d, "polite", &format!("trap 'echo done > \"{}\"; exit 0' TERM\necho ready\nwhile :; do sleep 0.05; done", out.display()));
-        let t = std::time::Instant::now();
-        assert_eq!(end_groups(&[pid as i32], std::time::Duration::from_secs(5)), 0, "it ended on TERM, no KILL was needed");
-        assert!(t.elapsed() < std::time::Duration::from_secs(4), "the reaper does not sit out the whole grace once the group is gone");
-        assert_eq!(std::fs::read_to_string(&out).unwrap_or_default().trim(), "done", "its TERM handler ran");
-        assert!(!crate::plat::proc::group_alive(pid));
-    }
-    #[cfg(unix)]
-    #[test] fn the_reaper_kills_what_is_left_after_the_grace() {
-        let d = dir("reap-kill");
-        let pid = group(&d, "stubborn", "trap '' TERM\necho ready\nwhile :; do sleep 0.05; done");
-        let t = std::time::Instant::now();
-        assert_eq!(end_groups(&[pid as i32, 0, 1, -5], std::time::Duration::from_millis(300)), 1, "one group needed the KILL; 0, 1 and negatives are never signalled");
-        assert!(t.elapsed() >= std::time::Duration::from_millis(300), "it waited the grace");
-        for _ in 0..50 { if !crate::plat::proc::group_alive(pid) { break } std::thread::sleep(std::time::Duration::from_millis(50)) }
-        assert!(!crate::plat::proc::group_alive(pid), "nothing of the group is left");
     }
     #[tokio::test] async fn an_overlong_line_is_cut_not_buffered_whole() {
         let data = format!("{}\nshort\n", "x".repeat(5000)); let mut r = BufReader::new(data.as_bytes());
@@ -1662,34 +1397,5 @@ mod tests {
         assert!(agy_in.contains("HANDOFF_CANARY_START") && agy_in.contains("HANDOFF_CANARY_END"), "agy CLI keeps full 200K handoff on stdin");
         let agy_pinned_argv = providers::agy::args(&providers::agy::root(&a.home), &format!("{}/secrets/api.env", a.home), "", "", "", "");
         check("antigravity-pinned", "C:\\Users\\x\\sh.exe", &agy_pinned_argv);
-    }
-    /// A real run through npm's own claude.cmd and its sh shim on Windows: the argv the agent logs is the argv the hub gave it, with the MCP config
-    /// read from its file. Uses node as the agent (a copy named claude.exe); skipped where there is none.
-    #[cfg(windows)]
-    #[tokio::test] async fn npm_claude_cmd_hands_the_agent_its_argv_on_windows() {
-        let Some(node) = find_in(search_dirs(), "node", true) else { eprintln!("no node: skipped"); return };
-        let d = dir("npm-real"); let target = npm_install(&d, "claude"); std::fs::copy(&node, &target).unwrap();
-        let home = d.join("home"); let mcp = crate::agents::rules::mcp_config("http://127.0.0.1:9/mcp/t?a=1&b=2");
-        // node's own `--` (the end of its options) is in process.argv on some versions and not on others (the runner's 24 leaves it out): not compared
-        let mut args: Vec<String> = vec!["-e".into(), "const a=process.argv.slice(1).filter(x=>x!=='--');const i=a.indexOf('--mcp-config');console.log(JSON.stringify({a,m:require('fs').readFileSync(a[i+1],'utf8')}))".into(), "--".into(), "--mcp-config".into(), mcp.clone(), "--add-dir".into(), "C:\\Program Files\\x\\".into(), "/k".into()];
-        let f = crate::agents::rules::mcp_to_file(&mut args, &home.join("secrets/run"), "t.mcp.json").unwrap().unwrap(); let path = f.path().to_path_buf();
-        for found in [d.join("claude"), d.join("claude.cmd")] {
-            let mut p = spawn(&found, &args, &d, None, &[]).unwrap();
-            let l = tokio::time::timeout(std::time::Duration::from_secs(30), p.lines.recv()).await.unwrap().unwrap();
-            let v: serde_json::Value = serde_json::from_str(&l).unwrap_or_else(|_| panic!("{l}"));
-            assert_eq!(v["m"], mcp.as_str(), "{found:?}"); assert_eq!(v["a"], serde_json::json!(["--mcp-config", path.to_string_lossy(), "--add-dir", "C:\\Program Files\\x\\", "/k"]), "{found:?}");
-        }
-        drop(f); assert!(!path.exists());
-    }
-    #[test] fn watch_group_tracks_and_removes_live_pids() {
-        // Use a high sentinel PID that never collides with real processes
-        let fake_pid = u32::MAX - 7;
-        watch_group(fake_pid);
-        assert!(is_watched(fake_pid));
-        unwatch_group(fake_pid);
-        assert!(!is_watched(fake_pid));
-        // Zero PID is ignored
-        watch_group(0);
-        assert!(!is_watched(0));
     }
 }

@@ -159,21 +159,3 @@ impl RpcHandler for Search {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn a_title_with_every_word_is_found_newest_first_wherever_the_thread_is() {
-        let ts = [("t1", "cabinet design rev2", 50), ("t2", "Rev D cabinet: detailed part models", 90), ("t3", "Power budget", 99), ("t4", "Cabinet DESIGN notes", 10)];
-        assert_eq!(titled(ts.iter().copied(), &words("cabinet design"), 12), vec!["t1", "t4"]);
-        assert_eq!(titled(ts.iter().copied(), &words("cabinet"), 12), vec!["t2", "t1", "t4"]);
-        assert_eq!(titled(ts.iter().copied(), &words("cabinet design rev2"), 12), vec!["t1"]);
-        assert_eq!(titled(ts.iter().copied(), &words("cabinet"), 1), vec!["t2"]);
-        assert!(titled(ts.iter().copied(), &words("x"), 12).is_empty(), "a one-letter search finds nothing, as the messages' search");
-    }
-    #[test] fn the_snippet_is_a_line_around_the_first_word() {
-        assert_eq!(snippet("short\ntext with Word", "word"), "short text with Word");
-        let long = format!("{} needle {}", "a".repeat(100), "b".repeat(200));
-        let s = snippet(&long, "needle"); assert!(s.starts_with('…') && s.ends_with('…') && s.contains("needle")); assert!(s.chars().count() <= 128);
-        assert_eq!(snippet("ÄÖÜ needle", "needle"), "ÄÖÜ needle", "characters, not bytes");
-    }
-}

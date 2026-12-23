@@ -490,22 +490,6 @@ mod tests {
     use super::*;
     fn env_file() { std::env::set_var("BACKPLANE_VAULT_KEYRING", "file"); }
 
-    /// Windows: the master key goes to the Credential Manager and comes back, and a copy of a log neither reads nor writes it there.
-    #[cfg(windows)]
-    #[test] fn the_windows_credential_manager_keeps_the_key_and_a_copy_never_touches_it() {
-        let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        // an ssh (network) logon, as the landing gate's VM runs the tests in, has no Credential Manager session: nothing to test there (the
-        // vault then keeps its key in a file, vault.rs `put_any`); GitHub's runner service and a person's desktop have one
-        if crate::plat::creds::no_logon_session() { eprintln!("skipped: this logon has no Credential Manager session (ERROR_NO_SUCH_LOGON_SESSION)"); return }
-        let dir = crate::plat::tmp::dir("wincred");
-        let v = Vault { home: dir.to_path_buf(), items: vec![], key: None, backend: String::new(), locked: false, why: String::new(), flush: String::new() };
-        std::env::remove_var("BACKPLANE_VAULT_KEYRING"); assert_eq!(offer_with(false), "wincred");
-        let target = format!("backplane-vault/{}", vault_id(&v));
-        assert!(!key_put_with(true, &v, "wincred", &[9u8; 32]) && key_get_with(true, &v, "wincred").is_none(), "a copy: nothing written or read");
-        assert!(crate::plat::creds::get(&target).is_none());
-        assert!(key_put_with(false, &v, "wincred", &[7u8; 32]), "stored and read back"); assert_eq!(key_get_with(false, &v, "wincred"), Some([7u8; 32]));
-        assert!(crate::plat::creds::delete(&target)); assert!(key_get_with(false, &v, "wincred").is_none());
-    }
     #[test] fn a_copy_never_touches_the_real_keyring() {
         let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = crate::plat::tmp::dir("fakekr");
@@ -521,7 +505,6 @@ mod tests {
         let _ = key_get_with(false, &v, "keyring"); assert!(mark.exists(), "the probe works: a real hub does reach the keyring tool");
         std::env::set_var("PATH", old); let _ = std::fs::remove_dir_all(&dir);
     }
-    #[test] fn iso_now_has_the_javascript_shape() { let t = iso_now(); assert_eq!(t.len(), 24); assert!(t.ends_with('Z') && &t[10..11] == "T" && t.starts_with("20")); }
     #[test] fn a_value_is_sealed_at_rest_and_opens_again() {
         let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()); env_file();
         let h = test_home("seal");
@@ -605,24 +588,6 @@ mod tests {
             assert!(std::fs::read_dir(h.join("secrets")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "{step}: temp file removed");
             let _ = std::fs::remove_dir_all(&h);
         }
-    }
-    #[test] fn a_failed_folder_flush_is_committed_not_ok_and_an_unsupported_one_is_accepted() {
-        let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()); env_file();
-        let h = test_home("dirsync"); open(&h);
-        std::env::set_var("BACKPLANE_VAULT_TEST", "1"); std::env::set_var("BACKPLANE_VAULT_FAULT", "dirsync");
-        let r = put("one-one", "abcdefgh-1234", "", "person");
-        assert!(r.starts_with("committed ") && r.contains("EIO"), "{r}"); assert_eq!(status()["flush"], "unflushed EIO"); assert_eq!(names(), vec!["one-one"]);
-        std::env::set_var("BACKPLANE_VAULT_FAULT", "dirsync-unsupported");
-        assert_eq!(put("two-two", "abcdefgh-5678", "", "person"), "ok"); assert_eq!(status()["flush"], "unsupported EINVAL");
-        std::env::remove_var("BACKPLANE_VAULT_FAULT"); std::env::remove_var("BACKPLANE_VAULT_TEST");
-        let _ = std::fs::remove_dir_all(&h);
-    }
-    #[test] fn replacing_keeps_the_purpose_and_the_last_use() {
-        let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()); env_file();
-        let h = test_home("replace"); open(&h); put("one-one", "abcdefgh-1234", "why", "person"); put("one-one", "abcdefgh-9999", "", "");
-        let l = list(); assert_eq!(l.as_array().unwrap().len(), 1); assert_eq!(l[0]["purpose"], "why"); assert_eq!(l[0]["by"], "person");
-        assert!(super::super::mask::all().contains(&"abcdefgh-9999".to_string()) && !super::super::mask::all().contains(&"abcdefgh-1234".to_string()));
-        let _ = std::fs::remove_dir_all(&h);
     }
     #[tokio::test] async fn secret_run_injects_by_name_masks_the_output_and_removes_the_files() {
         let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()); env_file();

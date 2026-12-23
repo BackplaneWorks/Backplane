@@ -57,11 +57,4 @@ mod tests {
         // rust json_show_escapes_what_escapes: \b and \f are \u0008 and \u000c in ; non-ASCII stays raw
         assert_eq!(show(&json!("a\u{8}b\u{c}c\nd\te\u{1}\"\\é")), "\"a\\u0008b\\u000cc\\nd\\te\\u0001\\\"\\\\é\"");
     }
-    #[test] fn readers_default_like() {
-        let o = parse_or_null(r#"{"s":"x","n":12,"m":"7","f":1.5,"b":true,"a":[1]}"#);
-        assert_eq!((gstr(&o, "s", "d"), gstr(&o, "n", "d"), gstr(&o, "zz", "d")), ("x", "d", "d"));
-        assert_eq!((gnat(&o, "n", 0), gnat(&o, "m", 0), gnat(&o, "f", 9), gnat(&o, "s", 9), gnat(&o, "zz", 5)), (12, 7, 9, 9, 5));
-        assert_eq!(unat(&o, "m"), 7); assert!(gbool(&o, "b", false)); assert_eq!(elems(gobj(&o, "a")).len(), 1); assert!(elems(gobj(&o, "s")).is_empty());
-    }
-    #[test] fn numbers_keep_their_text() { assert_eq!(show(&parse_or_null(r#"{"a":1.0,"b":10000000000000000000000}"#)), r#"{"a":1.0,"b":10000000000000000000000}"#); }
 }

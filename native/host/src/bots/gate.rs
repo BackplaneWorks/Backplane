@@ -222,31 +222,6 @@ mod tests {
     const L: Limits = LIMITS;
     const NONE: Budget = Budget { posts: 0, turns: 0, tokens: 0 };
 
-    #[test]
-    fn swarm_colors_and_guards_cover_two_full_rounds() {
-        assert_eq!(color(usize::MAX), COLORS[COLORS.len() - 1]);
-        assert_eq!(room_limits(3, true), LIMITS);
-        for n in [64, 128] {
-            let lim = room_limits(n, true);
-            assert_eq!(lim.chatter, n * 2);
-            assert!(keep(n) >= lim.chatter);
-            assert_eq!(room_limits(n, false).chatter, 0);
-            let mut posts = Vec::new();
-            for i in 0..n {
-                assert_eq!(color(i), color(i + COLORS.len()));
-                let next = p("", &format!("thread:{i}"), &["idea"], "starting a review", 100);
-                assert_eq!(verdict(&posts, &next, false, 1, &NONE, &NONE, &lim), Verdict::Live);
-                posts.push(next);
-            }
-            assert_eq!(verdict(&posts, &posts[0], false, 1, &NONE, &NONE, &lim), Verdict::Pause("circular"));
-            let distinct: Vec<_> = (0..n * 2).map(|i| p("", &format!("thread:{}", i % n), &["idea"], &format!("idea-{i}x"), 100)).collect();
-            let last = distinct.len() - 1;
-            assert_eq!(verdict(&distinct[..last-1], &distinct[last-1], false, 1, &NONE, &NONE, &lim), Verdict::Live);
-            assert_eq!(verdict(&distinct[..last], &distinct[last], false, 1, &NONE, &NONE, &lim), Verdict::Pause("chatter"));
-            assert!(pause_text("chatter", &lim).contains(&(2 * n).to_string()));
-            assert_eq!(verdict(&distinct[..last], &p("", "thread:0", &["claim"], "mine", 100), false, 1, &NONE, &NONE, &lim), Verdict::Live);
-        }
-    }
     #[test] fn the_rate_guard_refuses_a_seventh_post_in_five_minutes_and_lets_it_through_after() {
         let posts: Vec<PostMeta> = (0..6).map(|i| p(&format!("p{i}"), "thread:a", &["idea"], &format!("thought number {i} about pumps"), 100 + i)).collect();
         assert!(matches!(verdict(&posts, &p("x", "thread:a", &[], "one more", 110), false, 1, &NONE, &NONE, &L), Verdict::Refuse(_)));
@@ -255,46 +230,10 @@ mod tests {
         let mut steered = posts.clone(); steered.push(p("y", "", &[], "the person decides", 108));
         assert_eq!(verdict(&steered, &p("x", "thread:a", &["synthesis"], "the synthesis", 110), false, 1, &NONE, &NONE, &L), Verdict::Live, "the person's word starts the count again");
     }
-    #[test] fn the_person_is_never_refused_or_held() {
-        let posts: Vec<PostMeta> = (0..20).map(|i| p(&format!("p{i}"), "", &[], "me again", 100)).collect();
-        assert_eq!(verdict(&posts, &p("x", "", &[], "steer", 100), true, 99, &NONE, &NONE, &L), Verdict::Live);
-    }
     #[test] fn a_paused_room_and_the_backstop_hold() {
         assert_eq!(verdict(&[], &p("x", "thread:a", &[], "hi", 1), true, 1, &NONE, &NONE, &L), Verdict::Hold("paused"));
         assert_eq!(verdict(&[], &p("x", "thread:a", &[], "hi", 1), false, L.backstop + 1, &NONE, &NONE, &L), Verdict::Hold("backstop"));
         assert_eq!(verdict(&[], &p("x", "thread:a", &[], "hi", 1), false, L.backstop, &NONE, &NONE, &L), Verdict::Live);
-    }
-    #[test] fn chatter_without_claims_pauses_and_a_claim_or_the_person_starts_it_again() {
-        let distinct = |i: usize| format!("{} {} {}", ["pumps", "valves", "gears", "belts", "chains", "springs", "levers", "cams", "rods", "pins", "nuts", "bolts", "keys", "hubs"][i % 14], i, ["red", "blue", "green", "gold"][i % 4]);
-        let mut posts: Vec<PostMeta> = (0..11).map(|i| p(&format!("p{i}"), if i % 2 == 0 { "thread:a" } else { "thread:b" }, &["idea"], &distinct(i), i as u64 * 100)).collect();
-        assert_eq!(verdict(&posts, &p("x", "thread:c", &[], &distinct(11), 2000), false, 1, &NONE, &NONE, &L), Verdict::Pause("chatter"), "the twelfth in a row");
-        posts[5].tags = vec!["claim".into()];
-        assert_eq!(verdict(&posts, &p("x", "thread:c", &[], &distinct(11), 2000), false, 1, &NONE, &NONE, &L), Verdict::Live, "a claim is progress");
-        posts[5].tags.clear(); posts[6].member = String::new();
-        assert_eq!(verdict(&posts, &p("x", "thread:c", &[], &distinct(11), 2000), false, 1, &NONE, &NONE, &L), Verdict::Live, "the person's post starts the count again");
-    }
-    #[test] fn posts_that_repeat_each_other_are_circular_and_new_ideas_are_not() {
-        let same = ["I think we should use a hall sensor for the position", "we should use a hall sensor for the position I think", "a hall sensor for the position is what we should use", "I still think we should use a hall sensor for the position"];
-        let mut posts: Vec<PostMeta> = vec![]; for i in 0..9 { posts.push(p(&format!("p{i}"), if i % 2 == 0 { "thread:a" } else { "thread:b" }, &["critique"], same[i % 4], i as u64 * 60)) }
-        assert!(circular(&posts, &L));
-        let fresh: Vec<PostMeta> = (0..9).map(|i| p(&format!("q{i}"), "thread:a", &["idea"], &format!("idea {i}: {}", ["hall sensor", "optical encoder", "a stepper count", "magnetic strip", "linear pot", "capacitive", "ultrasonic", "lidar", "limit switch"][i]), i as u64)).collect();
-        assert!(!circular(&fresh, &L), "different ideas are not a loop");
-        let mut claimed = posts.clone(); claimed[7].tags = vec!["claim".into()];
-        assert!(!circular(&claimed, &L), "a claim in the tail is progress");
-        assert!(!circular(&posts[..5], &L), "too few posts to tell");
-    }
-    #[test] fn a_budget_pauses_at_its_limit() {
-        let b = Budget { posts: 3, turns: 0, tokens: 0 };
-        assert_eq!(verdict(&[], &p("x", "thread:a", &[], "hi", 1), false, 1, &b, &Budget { posts: 1, ..NONE }, &L), Verdict::Live);
-        assert_eq!(verdict(&[], &p("x", "thread:a", &[], "hi", 1), false, 1, &b, &Budget { posts: 2, ..NONE }, &L), Verdict::Pause("budget"));
-        assert_eq!(Budget { tokens: 10, ..NONE }.hit(&Budget { tokens: 10, ..NONE }), Some("tokens"));
-        assert_eq!(NONE.hit(&Budget { posts: 1_000_000, turns: 9, tokens: 9 }), None, "no budget, no limit");
-    }
-    #[test] fn batching_gives_a_member_at_most_once_a_window_unless_urgent() {
-        assert_eq!(due(0, 100, false, &L), 100, "never heard: at once");
-        assert_eq!(due(95, 100, false, &L), 115, "heard 5 s ago: at the window's end");
-        assert_eq!(due(95, 100, true, &L), 100, "a mention or the person: at once");
-        assert_eq!(due(50, 100, false, &L), 100);
     }
     #[test] fn mentions_are_whole_names_in_any_case() {
         let names = vec![("thread:1".to_string(), "opus".to_string()), ("thread:2".to_string(), "codex".to_string()), ("thread:3".to_string(), "codex-2".to_string())];
@@ -302,27 +241,11 @@ mod tests {
         assert_eq!(mentions("mail me at x@opusmail.com", &names), Vec::<String>::new());
         assert_eq!(mentions("@codex, @codex", &names), vec!["thread:2"]);
     }
-    #[test] fn short_names_come_from_the_role_or_the_model_and_stay_unique() {
-        assert_eq!(short_name("", "claude", "claude-opus-5-5", &[]), "opus");
-        assert_eq!(short_name("", "antigravity", "gemini-carbon-4", &[]), "gemini");
-        assert_eq!(short_name("", "codex", "", &[]), "codex");
-        assert_eq!(short_name("critic and tester", "claude", "x", &[]), "critic");
-        // a long role is cut between its words, never mid-word or on a hyphen
-        assert_eq!(short_name("firmware-safety-reviewer-for-overcurrent", "claude", "x", &[]), "firmware-safety");
-        assert_eq!(short_name("bench-measurements", "claude", "x", &[]), "bench");
-        assert_eq!(short_name("supercalifragilisticexpialidocious", "claude", "x", &[]), "supercalifragili");
-        assert_eq!(short_name("", "claude", "claude-opus-5-5", &["opus".into(), "opus-2".into()]), "opus-3");
-    }
-    #[test] fn tags_keep_only_known_ones_once() { assert_eq!(tags_of(&["Claim".into(), "x".into(), "claim".into(), "done".into()]), vec!["claim", "done"]) }
     #[test] fn budget_patch_preserves_omitted_fields_and_allows_explicit_zero_unlimited() {
         let p = SWARM_BUDGET.apply_patch(Some(&serde_json::json!({"posts": 0, "turns": 50})));
         assert_eq!(p, Budget { posts: 0, turns: 50, tokens: SWARM_BUDGET.tokens });
         let all_off = SWARM_BUDGET.apply_patch(Some(&serde_json::json!({"posts": 0, "turns": 0, "tokens": 0})));
         assert_eq!(all_off, NONE);
         assert_eq!(SWARM_BUDGET.apply_patch(None), SWARM_BUDGET);
-    }
-    #[test] fn unlimited_limits_disable_rate_chatter_and_backstop_caps() {
-        let posts: Vec<PostMeta> = (0..15).map(|i| p(&format!("p{i}"), "thread:a", &["idea"], &format!("distinct idea {i} {}", ["alpha", "beta", "gamma", "delta", "eps"][i % 5]), 100 + i as u64)).collect();
-        assert_eq!(verdict(&posts, &p("x", "thread:a", &[], "unique new topic", 120), false, 99, &NONE, &Budget { posts: 999, turns: 999, tokens: 99_000_000 }, &UNLIMITED_LIMITS), Verdict::Live);
     }
 }

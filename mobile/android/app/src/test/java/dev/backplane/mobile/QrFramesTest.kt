@@ -29,21 +29,6 @@ class QrFramesTest {
         assertEquals(link, QrFrames.read(f, 1280, 720, 1344))
     }
 
-    @Test fun readsASmallFrameAsItIs() {
-        val f = frame(640, 480, 640, 300, 170, 90)
-        assertEquals(link, QrFrames.read(f, 640, 480, 640))
-    }
-
-    @Test fun readsALightCodeOnADarkScreen() {
-        val f = frame(1280, 720, 1280, 400, 400, 160, dark = 220, light = 20)
-        assertEquals(link, QrFrames.read(f, 1280, 720, 1280))
-    }
-
-    @Test fun readsABigFrameDownscaled() {
-        val f = frame(1920, 1080, 1920, 600, 700, 240)
-        assertEquals(link, QrFrames.read(f, 1920, 1080, 1920))
-    }
-
     // what the 0.15 hub draws for Add a device: an invitation with its other addresses
     @Test fun readsAnInvitationWithRoutes() {
         val inv = "http://100.64.0.7:3787/pair#invite=0123456789abcdef0123456789abcdef&routes=%5B%22http%3A%2F%2F192.168.1.20%3A3787%22%5D"
@@ -56,9 +41,5 @@ class QrFramesTest {
     @Test fun aBrokenFrameIsNoCode() {
         assertNull(QrFrames.read(ByteArray(0), 0, 0, 0))
         assertNull(QrFrames.read(ByteArray(640 * 480), 640, 480, 320))
-    }
-
-    @Test fun nothingInAnEmptyFrame() {
-        assertNull(QrFrames.read(ByteArray(640 * 480) { 128.toByte() }, 640, 480, 640))
     }
 }

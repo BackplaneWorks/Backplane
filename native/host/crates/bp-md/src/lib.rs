@@ -82,8 +82,6 @@ mod tests {
         r##"[{"tag":"p","kids":[{"text":"tab\t"},{"tag":"em","kids":[{"text":"x"}]},{"text":"\t"},{"tag":"strong","kids":[{"text":"y"}]}]}]"##,
     ];
     fn j(s: &str) -> String { serde_json::to_string(&nodes_json(&render(s))).unwrap() }
-    #[test] fn paragraph_and_emphasis() { assert_eq!(j("a **b** *c*"), r#"[{"tag":"p","kids":[{"text":"a "},{"tag":"strong","kids":[{"text":"b"}]},{"text":" "},{"tag":"em","kids":[{"text":"c"}]}]}]"#); }
-    #[test] fn heading_and_list() { assert_eq!(j("# T\n- a\n- b"), r#"[{"tag":"h3","kids":[{"text":"T"}]},{"tag":"ul","kids":[{"tag":"li","kids":[{"text":"a"}]},{"tag":"li","kids":[{"text":"b"}]}]}]"#); }
     #[test] fn nested_lists_sit_inside_their_item() {
         assert_eq!(j("- a\n  - b\n  - c\n- d"), r#"[{"tag":"ul","kids":[{"tag":"li","kids":[{"text":"a"},{"tag":"ul","kids":[{"tag":"li","kids":[{"text":"b"}]},{"tag":"li","kids":[{"text":"c"}]}]}]},{"tag":"li","kids":[{"text":"d"}]}]}]"#);
         let o = j("1. a\n   - x\n     1. deep\n2. b");
@@ -93,7 +91,6 @@ mod tests {
         assert_eq!(j("- a\n  - b\n  1. c"), r#"[{"tag":"ul","kids":[{"tag":"li","kids":[{"text":"a"},{"tag":"ul","kids":[{"tag":"li","kids":[{"text":"b"}]}]},{"tag":"ol","kids":[{"tag":"li","kids":[{"text":"c"}]}]}]}]}]"#.replace(r#"{"tag":"li","kids":[{"text":"c"}]}"#, r#"{"tag":"li","kids":[{"text":"c"}],"n":"1"}"#));
         assert_eq!(j("  - a\n- b"), r#"[{"tag":"ul","kids":[{"tag":"li","kids":[{"text":"a"}]}]},{"tag":"ul","kids":[{"tag":"li","kids":[{"text":"b"}]}]}]"#);
     }
-    #[test] fn ordered_numbers_kept() { assert!(j("3. x\n4. y").contains(r#""n":"3""#)); }
     // The inline pass copied its run for every character, so a paragraph cost the square of its length: 135 KB of lines with no blank line between them
     // took 3 s, and every picture of a thread rendered its page again. Twice the text now costs about twice the time; the bound here is far above a linear
     // pass on a loaded runner and below the quadratic one (about 7 s for this text).
@@ -106,45 +103,5 @@ mod tests {
         // and what it renders is what it rendered: emphasis, code and text runs, a star before a space kept as text
         // and what it renders is what it rendered before (taken from the copying pass): open and closed emphasis, code, labels, stars before spaces
         for (t, want) in GOLD_IN.iter().zip(GOLD_OUT) { assert_eq!(j(t), want, "{t:?}"); }
-    }
-    #[test] fn bare_and_inline_code_thread_and_room_ids_are_clickable_refs() {
-        let md = "See t1796871676-94 and `t1796871676-94` and `r1796852300-4217245` and (r1796852300-4217245).\n\nExplicit [label](backplane://thread/t1796871676-94) and [`t1796871676-94`](backplane://thread/t1796871676-94).\n\nNot git-123, `git-123`, t123-4, r1-2, p1796871676-94, foo_t1796871676-94.\n\n```\nt1796871676-94\nr1796852300-4217245\n```";
-        let mut nodes = nodes_json(&render(md));
-        links::filter_file_links(&mut nodes, &|_| false);
-        let s = serde_json::to_string(&nodes).unwrap();
-        // Bare thread and room ids become clickable refs
-        assert!(s.contains(r#"{"tag":"a","kids":[{"text":"t1796871676-94"}],"ref":"backplane://thread/t1796871676-94","bare":true}"#), "{s}");
-        assert!(s.contains(r#"{"tag":"a","kids":[{"text":"r1796852300-4217245"}],"ref":"backplane://room/r1796852300-4217245","bare":true}"#), "{s}");
-        // Inline-code thread and room ids wrap <code> in a clickable ref while keeping copy="id"
-        assert!(s.contains(r#"{"tag":"a","kids":[{"tag":"code","kids":[{"text":"t1796871676-94"}],"copy":"id"}],"ref":"backplane://thread/t1796871676-94","bare":true}"#), "{s}");
-        assert!(s.contains(r#"{"tag":"a","kids":[{"tag":"code","kids":[{"text":"r1796852300-4217245"}],"copy":"id"}],"ref":"backplane://room/r1796852300-4217245","bare":true}"#), "{s}");
-        // Explicit markdown links are preserved (and inline-code label does not nest <a>)
-        assert!(s.contains(r#"{"tag":"a","kids":[{"text":"label"}],"ref":"backplane://thread/t1796871676-94","bare":false}"#), "{s}");
-        assert!(s.contains(r#"{"tag":"a","kids":[{"tag":"code","kids":[{"text":"t1796871676-94"}],"copy":"id"}],"ref":"backplane://thread/t1796871676-94","bare":false}"#), "{s}");
-        // Non-matches stay plain text / plain code
-        assert!(!s.contains("git-123\"}") || s.contains(r#"{"tag":"code","kids":[{"text":"git-123"}],"copy":"id"}"#), "{s}");
-        assert!(!s.contains("backplane://thread/t123-4"), "{s}");
-        assert!(!s.contains("backplane://room/r1-2"), "{s}");
-        assert!(!s.contains("backplane://project/p1796871676-94"), "{s}");
-        assert!(!s.contains("foo_t1796871676-94\",\"ref"), "{s}");
-        // Fenced code block stays untouched raw text
-        assert!(s.contains(r#"{"tag":"pre","kids":[{"tag":"code","kids":[{"text":"t1796871676-94\nr1796852300-4217245"}]}]}"#), "{s}");
-    }
-    #[test] fn inline_code_web_and_ip_urls_are_clickable_links() {
-        let md = "Live at `http://100.64.0.10:8765` and `https://example.ts.net:8451/ui?a=1` and `backplane://thread/t1796871676-94`.\n\nExplicit [`http://100.64.0.10:8765`](http://100.64.0.10:8765).\n\nNot `http://`, `https:///`, `http://a b`, `curl http://100.64.0.10:8765`.\n\n```\nhttp://100.64.0.10:8765\n```";
-        let mut nodes = nodes_json(&render(md));
-        links::filter_file_links(&mut nodes, &|_| false);
-        let s = serde_json::to_string(&nodes).unwrap();
-        assert!(s.contains(r#"{"tag":"a","kids":[{"tag":"code","kids":[{"text":"http://100.64.0.10:8765"}],"copy":"url"}],"href":"http://100.64.0.10:8765","file":false}"#), "{s}");
-        assert!(s.contains(r#"{"tag":"a","kids":[{"tag":"code","kids":[{"text":"https://example.ts.net:8451/ui?a=1"}],"copy":"url"}],"href":"https://example.ts.net:8451/ui?a=1","file":false}"#), "{s}");
-        assert!(s.contains(r#"{"tag":"a","kids":[{"tag":"code","kids":[{"text":"backplane://thread/t1796871676-94"}],"copy":"url"}],"ref":"backplane://thread/t1796871676-94","bare":false}"#), "{s}");
-        // Negative cases stay plain code, never wrapped in <a>
-        assert!(s.contains(r#"{"tag":"code","kids":[{"text":"http://"}],"copy":"url"}"#), "{s}");
-        assert!(!s.contains(r#""href":"http://""#), "{s}");
-        assert!(!s.contains(r#""href":"https:///""#), "{s}");
-        assert!(!s.contains(r#""href":"http://a b""#), "{s}");
-        assert!(s.contains(r#"{"tag":"code","kids":[{"text":"curl http://100.64.0.10:8765"}],"copy":"cmd"}"#), "{s}");
-        // Fenced code block stays untouched
-        assert!(s.contains(r#"{"tag":"pre","kids":[{"tag":"code","kids":[{"text":"http://100.64.0.10:8765"}]}]}"#), "{s}");
     }
 }

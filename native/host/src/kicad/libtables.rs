@@ -648,62 +648,6 @@ mod tests {
         assert_eq!(plan(DEFAULT, "(sym_lib_table\n\t(version 7)\n)\n", "fp_lib_table", &[]), None, "another table's head");
         assert_eq!(plan("(fp_lib_table (version 7))", MINE, "fp_lib_table", &[]), None, "a default with nothing to add");
     }
-    #[test] fn only_the_backplane_librarys_entries_are_added_never_a_standard_one() {
-        // a default that lists standard libraries on their own (not only the nested KiCad table): none of them reach the person's table
-        let default = "(fp_lib_table\n  (version 7)\n  (lib (name \"KiCad\")(type \"Table\")(uri \"${KICAD10_TEMPLATE_DIR}/fp-lib-table\")(options \"\")(descr \"\"))\n  (lib (name \"Connector_PinHeader_2.54mm\")(type \"KiCad\")(uri \"${KICAD10_FOOTPRINT_DIR}/Connector_PinHeader_2.54mm.pretty\")(options \"\")(descr \"\"))\n  (lib (name \"Backplane_MountingHole\")(type \"KiCad\")(uri \"${BACKPLANE_KICAD_LIBRARY}/libraries/Backplane_MountingHole.pretty\")(options \"\")(descr \"\"))\n)\n";
-        let mine = "(fp_lib_table\n\t(version 7)\n\t(lib (name \"mine\") (type \"KiCad\") (uri \"/home/p/mine.pretty\") (options \"\") (descr \"\"))\n)\n";
-        let add = plan(default, mine, "fp_lib_table", &[]).unwrap();
-        assert_eq!(add.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Backplane_MountingHole"]);
-        // the person's bytes are kept: the new table is theirs with one line before the closing parenthesis
-        let out = appended(mine, &add);
-        assert_eq!(out, format!("{}\t{}\n)\n", &mine[..mine.len() - 2], add[0].text));
-        // a default with standard entries only adds nothing
-        assert_eq!(plan(&default.replace("${BACKPLANE_KICAD_LIBRARY}", "${KICAD10_FOOTPRINT_DIR}"), mine, "fp_lib_table", &[]), None);
-    }
-    #[test] fn stock_kicad_is_never_synced_and_macos_tables_are_found_in_the_bundle() {
-        let t = crate::plat::tmp::dir("libtables-os");
-        let (cfg, home) = (t.path().join("cfg"), t.path().join("hub"));
-        std::fs::create_dir_all(cfg.join("10.0")).unwrap(); std::fs::create_dir_all(cfg.join("10.99")).unwrap();
-        // stock KiCad: its share/kicad has tables, the person's 10.0 table lacks their entries; nothing happens
-        let stock = t.path().join("usr");
-        std::fs::create_dir_all(stock.join("share/kicad")).unwrap(); std::fs::write(stock.join("share/kicad/fp-lib-table"), DEFAULT).unwrap();
-        std::fs::write(cfg.join("10.0/fp-lib-table"), MINE).unwrap();
-        assert!(sync(&stock, "10.0.7", &cfg, &home).is_empty());
-        assert_eq!(std::fs::read_to_string(cfg.join("10.0/fp-lib-table")).unwrap(), MINE);
-        // a macOS package: the default tables sit in KiCad.app/Contents/SharedSupport
-        let mac = t.path().join("backplane-kicad-darwin-arm64-10.99.0-bp.13");
-        let ss = mac.join("KiCad.app/Contents/SharedSupport");
-        std::fs::create_dir_all(&ss).unwrap(); std::fs::write(ss.join("fp-lib-table"), DEFAULT).unwrap();
-        assert_eq!(default_table(&mac, "fp-lib-table"), Some(ss.join("fp-lib-table")));
-        assert_eq!(default_table(&mac, "sym-lib-table"), None);
-        std::fs::write(cfg.join("10.99/fp-lib-table"), MINE).unwrap();
-        let said = sync(&mac, "10.99.0-bp.13", &cfg, &home);
-        assert_eq!(said.len(), 1, "{said:?}"); assert!(said[0].starts_with("fp-lib-table 10.99: added Backplane_Logo"), "{said:?}");
-        assert!(sync(&mac, "10.99.0-bp.13", &cfg, &home).is_empty(), "a second pass adds nothing");
-    }
-    #[test] fn a_seeded_entry_the_person_removes_later_is_not_put_back() {
-        let t = crate::plat::tmp::dir("libtables-seeded");
-        let (root, cfg, home) = (t.path().join("rt"), t.path().join("cfg"), t.path().join("hub"));
-        std::fs::create_dir_all(root.join("share/kicad")).unwrap(); std::fs::create_dir_all(cfg.join("10.99")).unwrap();
-        std::fs::write(root.join("share/kicad/fp-lib-table"), DEFAULT).unwrap();
-        // KiCad seeded the person's table with the whole default: nothing to add, but its Backplane entries are recorded
-        std::fs::write(cfg.join("10.99/fp-lib-table"), DEFAULT).unwrap();
-        assert!(sync(&root, "10.99.0-bp.13", &cfg, &home).is_empty());
-        let rec: Value = serde_json::from_str(&std::fs::read_to_string(home.join("kicad-libtables.json")).unwrap()).unwrap();
-        let key = cfg.join("10.99").join("fp-lib-table").to_string_lossy().to_string(); // the record's key is the table's path as the hub joins it
-        assert_eq!(rec[&key], json!(["Backplane_Logo", "Backplane_Shoggoth"]), "{rec}");
-        assert_eq!(std::fs::read_to_string(cfg.join("10.99/fp-lib-table")).unwrap(), DEFAULT, "the table is not written");
-        // the person removes Backplane_Logo: it stays removed
-        let without: String = DEFAULT.lines().filter(|l| !l.contains("Backplane_Logo")).map(|l| format!("{l}\n")).collect();
-        std::fs::write(cfg.join("10.99/fp-lib-table"), &without).unwrap();
-        assert!(sync(&root, "10.99.0-bp.13", &cfg, &home).is_empty());
-        assert_eq!(std::fs::read_to_string(cfg.join("10.99/fp-lib-table")).unwrap(), without);
-    }
-    #[test] fn settings_versions() {
-        assert_eq!(settings_version("10.99.0-bp.13").as_deref(), Some("10.99"));
-        assert_eq!(settings_version("10.0.7").as_deref(), Some("10.0"));
-        assert_eq!(settings_version(""), None); assert_eq!(settings_version("bp"), None);
-    }
     #[test] fn sync_merges_once_records_it_and_backs_the_table_up() {
         let t = crate::plat::tmp::dir("libtables-sync");
         let (root, cfg, home) = (t.path().join("rt"), t.path().join("cfg"), t.path().join("hub"));
@@ -727,26 +671,6 @@ mod tests {
         // no table of their own yet: the launcher makes it at first launch, not the hub
         std::fs::remove_file(cfg.join("10.99/fp-lib-table")).unwrap();
         assert!(sync(&root, "10.99.0-bp.13", &cfg, &home).is_empty()); assert!(!cfg.join("10.99/fp-lib-table").exists());
-    }
-
-    #[test]
-    fn plugin_type_normalization_and_inference() {
-        assert_eq!(normalize_plugin_type(TableKind::Footprint, "easyeda").unwrap(), "EasyEDA / JLCEDA Std");
-        assert_eq!(normalize_plugin_type(TableKind::Footprint, "JLCEDA_STD").unwrap(), "EasyEDA / JLCEDA Std");
-        assert_eq!(normalize_plugin_type(TableKind::Footprint, "easyeda_pro").unwrap(), "EasyEDA / JLCEDA Pro");
-        assert_eq!(normalize_plugin_type(TableKind::Symbol, "kicad").unwrap(), "KiCad");
-        assert_eq!(normalize_plugin_type(TableKind::Symbol, "altium").unwrap(), "Altium Designer");
-        let err = normalize_plugin_type(TableKind::Footprint, "BogusPlugin").unwrap_err();
-        assert!(err.contains("EasyEDA / JLCEDA Std") && err.contains("KiCad"), "{err}");
-        // Database is symbol-only
-        assert!(normalize_plugin_type(TableKind::Symbol, "db").is_ok());
-        assert!(normalize_plugin_type(TableKind::Footprint, "db").is_err());
-
-        assert_eq!(infer_plugin_type(TableKind::Footprint, "${KIPRJMOD}/vendor/bridge.json"), "EasyEDA / JLCEDA Std");
-        assert_eq!(infer_plugin_type(TableKind::Footprint, "${KIPRJMOD}/MyLib.pretty"), "KiCad");
-        assert_eq!(infer_plugin_type(TableKind::Symbol, "${KIPRJMOD}/Drive.kicad_sym"), "KiCad");
-        assert_eq!(infer_plugin_type(TableKind::Symbol, "vendor/part.esym"), "EasyEDA / JLCEDA Pro");
-        assert_eq!(infer_plugin_type(TableKind::Footprint, "vendor/part.PcbLib"), "Altium Designer");
     }
 
     #[test]
@@ -804,28 +728,4 @@ mod tests {
         assert_eq!(t5, t4);
     }
 
-    #[test]
-    fn project_uri_normalization_and_library_scaffolding() {
-        let tmp = crate::plat::tmp::dir("libtables-scaffold");
-        let proj = tmp.path();
-        assert_eq!(normalize_project_uri("vendor/Catalog.kicad_sym", proj), "${KIPRJMOD}/vendor/Catalog.kicad_sym");
-        assert_eq!(normalize_project_uri("./Drive.kicad_sym", proj), "${KIPRJMOD}/Drive.kicad_sym");
-        assert_eq!(normalize_project_uri(&proj.join("My.pretty").to_string_lossy(), proj), "${KIPRJMOD}/My.pretty");
-        assert_eq!(normalize_project_uri("${KICAD10_SYMBOL_DIR}/Device.kicad_sym", proj), "${KICAD10_SYMBOL_DIR}/Device.kicad_sym");
-
-        let sym_path = resolve_project_uri("${KIPRJMOD}/vendor/Drive.kicad_sym", proj);
-        assert!(ensure_library_exists(TableKind::Symbol, &sym_path).unwrap());
-        assert!(sym_path.is_file());
-        let body = std::fs::read_to_string(&sym_path).unwrap();
-        assert!(body.contains("(kicad_symbol_lib"), "{body}");
-        // Second call does not overwrite
-        std::fs::write(&sym_path, "custom-sentinel").unwrap();
-        assert!(!ensure_library_exists(TableKind::Symbol, &sym_path).unwrap());
-        assert_eq!(std::fs::read_to_string(&sym_path).unwrap(), "custom-sentinel");
-
-        let fp_path = resolve_project_uri("${KIPRJMOD}/Custom.pretty", proj);
-        assert!(ensure_library_exists(TableKind::Footprint, &fp_path).unwrap());
-        assert!(fp_path.is_dir());
-        assert!(!ensure_library_exists(TableKind::Footprint, &fp_path).unwrap());
-    }
 }

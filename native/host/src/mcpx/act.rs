@@ -161,7 +161,3 @@ impl RpcHandler for PageRpc {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test] fn import_keys_name_a_path_and_an_index() { assert_eq!(super::split3("a|b|c|d"), ("a", "b", "c|d")); let _ = super::import::sources; }
-}

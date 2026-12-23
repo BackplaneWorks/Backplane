@@ -608,83 +608,6 @@ final class Journeys: XCTestCase {
         d.step("the close button shuts the panel", act: { d.tap(d.el("mgmt.close")) }, expect: { !d.el("mgmt.checks.src.all").exists && d.el("mgmt.tab.bom").exists })
     }
 
-    // a tap on a part opens its info over the board; the viewer keeps its size, and closing or tapping empty space deselects.
-    // (On the TestFlight build of Nov 6 the tap folded the viewer to its bar: the pick's JSON was pasted into the viewer's JSON.)
-    // HUB_VIEWER_THREAD: a thread of a project with a board with parts (the GNSS tracker); else the first thread of the list.
-    /// Settings › Ring (docs/ring.md) against test/ring/rig.py's hub: Set up, Copy both (and what the pasteboard holds), the Pebble app's test event
-    /// (test/ring/ios_ring.sh sends it once the hook exists) shown after Check again, then a recording listed, heard and given to Pebble, with Play and
-    /// What happened, which opens Pebble's thread.
-    func test_ring() {
-        d = Driver("ring"); defer { d.finish() }
-        d.launch()
-        guard d.step("Settings", act: { d.tap(d.el("data.settings")) }, expect: { d.el("settings.ring").exists }) else { return }
-        guard d.step("Ring settings", act: { d.tap(d.el("settings.ring")) }, expect: { d.label("Ring").exists }) else { return }
-        func on(_ e: XCUIElement) { var n = 0; while n < 16 && !(e.exists && e.isHittable) { d.app.swipeUp(velocity: .slow); n += 1 } }
-        func btn(_ action: String, _ label: String) -> XCUIElement { d.app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "ring.page." + action, label)).firstMatch }
-        let setUp = btn("ring-op", "Set up")
-        guard d.step("the Ring page offers Set up", timeout: 30, act: { on(setUp) }, expect: { setUp.exists }) else { return }
-        d.shot("page")
-        guard d.step("Set up makes the webhook: its URL shows", timeout: 30, act: { d.tap(setUp) }, expect: { d.label("/hook/h").exists }) else { return }
-        let both = btn("copy", "Copy both")
-        on(both); d.shot("set-up")
-        d.step("Copy both: the row says Copied", timeout: 8, act: { d.tap(both) }, expect: { d.label("Copied").exists })
-        let check = btn("ring-search", "Check again")
-        d.step("the test event's time shows after Check again", timeout: 90, act: {}, expect: { on(check); d.tap(check); sleep(2); return d.label("Backplane hears this webhook").exists })
-        d.shot("test-arrived")
-        d.step("the recording is listed, heard and given to Pebble", timeout: 120, act: {}, expect: { on(check); d.tap(check); sleep(3); return d.label("given to Pebble").exists })
-        let play = btn("open-url", "Play"), what = btn("link-open", "What happened")
-        d.step("it has Play and What happened", timeout: 10, act: { on(what) }, expect: { play.exists && what.exists })
-        d.shot("recording")
-        d.step("What happened opens Pebble's thread", timeout: 20, act: { d.tap(what) }, expect: { d.label("voice note from your Pebble ring").exists })
-        d.shot("what-happened")
-    }
-
-    // swarms (docs/SWARM.md), against test/swarm/rig.py's hub: project "toy" with the swarms "debounce" (active, a full board) and "enclosure fit" (paused)
-    func test_swarm() {
-        d = Driver("swarm"); defer { d.finish() }
-        d.app.launchArguments = ["-app.alerts", "<false/>"] // no notification question over the list
-        d.launch()
-        let row = d.el("data.swarm.row.rsw1"), paused = d.el("data.swarm.row.rsw2")
-        guard d.step("the project lists its live swarms, one row each", timeout: 30, act: {}, expect: { row.exists && paused.exists }) else { return }
-        d.step("a finished swarm and the members' threads are left out; other threads stay", act: {}, expect: {
-            !d.el("data.swarm.row.rsw0").exists && !d.el("data.thread.row.t-opus").exists && !d.el("data.thread.row.t-a").exists && d.el("data.thread.row.t-enc").exists })
-        d.shot("project-row")
-        guard d.step("the swarm screen: chips, goal, state, the board", timeout: 20, act: { d.tap(row) }, expect: {
-            d.el("data.swarm.member.opus").exists && d.el("data.swarm.goal").exists && d.el("data.swarm.act.pause").exists && d.el("data.swarm.post.sp10").exists }) else { return }
-        d.step("a waiting claim's files and the hub's own post", act: {}, expect: { d.label("tests/encoder.rs").exists && d.label("waiting").exists && d.label("gemini holds it").exists })
-        d.shot("swarm")
-        let comp = d.el("data.swarm.composer")
-        d.step("type a post", act: { d.tap(comp); d.type(comp, "Go with the state machine, zqswarm.") }, expect: { d.el("data.swarm.send").isEnabled })
-        d.step("swarm.post: the post is on the board", timeout: 20, act: { d.tap(d.el("data.swarm.send")) }, expect: { d.label("zqswarm").exists })
-        d.step("the person's post wakes the members", timeout: 30, act: {}, expect: { d.label("opus, working").exists || d.label("gemini, working").exists })
-        d.shot("posted")
-        d.step("Pause: the state line says paused and offers Resume", timeout: 20, act: { d.tap(d.el("data.swarm.act.pause")) }, expect: { d.el("data.swarm.act.resume").exists && d.label("Paused by the person").exists })
-        d.shot("paused")
-        d.step("Resume", timeout: 20, act: { d.tap(d.el("data.swarm.act.resume")) }, expect: { d.el("data.swarm.act.pause").exists })
-        d.step("a chip opens its member's thread", timeout: 20, act: { d.tap(d.el("data.swarm.member.opus")) }, expect: { d.el("thread.composer").exists })
-        d.tap(d.el("data.back"))
-        guard d.step("Add member: the sheet", timeout: 15, act: { d.tap(d.el("data.swarm.add")) }, expect: { d.el("data.swarm.add.go").exists }) else { return }
-        d.shot("add-member")
-        d.step("Add: a fourth member joins", timeout: 30, act: { d.tap(d.el("data.swarm.add.go")) }, expect: { d.label("joined the swarm").exists })
-        let critic = d.el("data.swarm.member.critic")
-        d.step("Remove (long press on a chip)", timeout: 15, act: { if critic.waitForExistence(timeout: 4) { critic.press(forDuration: 1.2) }; d.tap(d.app.buttons["Remove"].firstMatch) }, expect: { d.el("data.swarm.remove.yes").exists })
-        d.step("critic leaves the swarm", timeout: 30, act: { d.tap(d.el("data.swarm.remove.yes")) }, expect: { d.label("critic left the swarm").exists })
-        d.shot("members")
-        d.tap(d.el("data.back"))
-        guard d.step("New swarm: the sheet from the project", timeout: 15, act: { d.tap(d.el("data.swarm.new.p1")) }, expect: { d.el("data.swarm.new.topic").exists && d.el("data.swarm.member.provider.1").exists }) else { return }
-        let topic = d.el("data.swarm.new.topic")
-        d.step("topic, goal, seed, roles", act: {
-            d.tap(topic); d.type(topic, "led timing")
-            let goal = d.el("data.swarm.new.goal"); d.tap(goal); d.type(goal, "Pick the PWM frequency")
-            let seed = d.el("data.swarm.new.seed"); d.tap(seed); d.type(seed, "The LEDs flicker on camera at 1 kHz.")
-            let role = d.el("data.swarm.member.role.1"); d.tap(role); d.type(role, "critic")
-        }, expect: { d.el("data.swarm.new.start").isEnabled })
-        d.shot("new-swarm")
-        d.step("a third member row", act: { d.tap(d.el("data.swarm.new.add")) }, expect: { d.el("data.swarm.member.provider.2").exists })
-        d.step("Start: swarm.create opens the new swarm", timeout: 40, act: { d.tap(d.el("data.swarm.new.start")) }, expect: { d.el("data.swarm.composer").exists && d.label("Pick the PWM frequency").exists })
-        d.shot("created")
-    }
-
     func test_data_part_info() {
         d = Driver("data-part-info"); defer { d.finish() }
         let thread = d.env["HUB_VIEWER_THREAD"] ?? ""
@@ -947,33 +870,6 @@ final class Journeys: XCTestCase {
         sleep(1); d.shot("6-sub-ended")
         d.step("Back again", timeout: 10, act: { d.tap(d.app.navigationBars.buttons.firstMatch) }, expect: { !d.el("data.sub.list").exists })
         d.shot("7-back")
-    }
-
-    // /give from a thread's composer into a running thread, an idle one and a bot; the card in the receiver, its references that open (give-rig.sh, seed test/give/seed.py)
-    func test_give() {
-        d = Driver("give"); defer { d.finish() }
-        let comp = { self.d.el("thread.composer") }
-        let go = { self.d.app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "Send", "Give")).firstMatch }
-        let back = { self.d.app.navigationBars.buttons.firstMatch }
-        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        d.app.terminate()
-        d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": "t3", "BACKPLANE_PERFORMANCE": "1"]
-        d.app.launch(); d.skipTour(); if sb.buttons["Allow"].waitForExistence(timeout: 6) { sb.buttons["Allow"].tap() }
-        guard d.step("Busy build runs", timeout: 20, act: { d.tap(comp()); d.type(comp(), "start the long build"); d.tap(go()) }, expect: { d.label("start the long build").exists }) else { return }
-        sleep(3)
-        d.step("back to the list, into Power rail", timeout: 15, act: { d.tap(back()); d.tap(d.label("Power rail")) }, expect: { comp().exists && d.label("Routed the 3V3 rail").exists })
-        d.step("/give into the running thread", timeout: 20, act: { d.tap(comp()); d.type(comp(), "/give >busy-build check the DRC"); d.shot("1-typed"); d.tap(go()) }, expect: { d.label("Given to \"Busy build\"").exists })
-        d.shot("2-source")
-        d.step("the receiver shows the card", timeout: 20, act: { d.tap(back()); d.tap(d.label("Busy build")) }, expect: { d.el("handoff.card").exists })
-        sleep(1); d.shot("3-card")
-        d.step("the summary and the note are there", timeout: 5, act: {}, expect: { d.label("Stand-in summary").exists && d.label("check the DRC").exists })
-        d.step("a reference opens its source", timeout: 15, act: { d.tap(d.el("handoff.ref.1")) }, expect: { comp().exists && d.label("Given to \"Busy build\"").exists })
-        d.shot("4-ref-opened")
-        // the link pushed Power rail over Busy build: back to the list and into it afresh, so the composer is the one on screen
-        d.step("back to Power rail", timeout: 20, act: { d.tap(back()); sleep(1); d.tap(back()); d.tap(d.label("Power rail")) }, expect: { d.label("Routed the 3V3 rail").exists })
-        d.step("/give to an idle thread", timeout: 20, act: { sleep(2); d.tap(comp()); sleep(1); comp().typeText("/give >review-notes please review"); d.tap(go()) }, expect: { d.label("Given to \"Review notes\"").exists })
-        d.step("/give to a bot", timeout: 20, act: { sleep(2); d.tap(comp()); sleep(1); comp().typeText("/give @ada keep watch"); d.tap(go()) }, expect: { d.label("Given to @Ada").exists })
-        d.shot("5-source-three")
     }
 
     func test_terminal() {

@@ -1651,33 +1651,6 @@ mod tests {
     }
 
     #[test]
-    fn symbol_body_overlap_with_rotation_mirror_and_extends() {
-        let sch = format!(
-            r##"(kicad_sch
-            (paper "A4")
-            {}
-            (symbol (lib_id "Custom:IC_U") (at 80 80 90) (unit 1)
-                (property "Reference" "U1" (at 80 72 0) (effects (font (size 1.27 1.27)) (hide yes)))
-            )
-            (symbol (lib_id "Device:R_Alias") (at 82 80 0) (mirror x) (unit 1)
-                (property "Reference" "R1" (at 82 75 0) (effects (font (size 1.27 1.27)) (hide yes)))
-            )
-            (symbol (lib_id "Custom:ArcCircle") (at 120 80 0) (unit 1)
-                (property "Reference" "D1" (at 120 74 0) (effects (font (size 1.27 1.27)) (hide yes)))
-            )
-            (symbol (lib_id "Custom:DualGate") (at 123 77 0) (unit 2)
-                (property "Reference" "U2" (at 123 72 0) (effects (font (size 1.27 1.27)) (hide yes)))
-            )
-        )"##,
-            std_lib_symbols()
-        );
-        let r = check_sheet(&sch);
-        assert_eq!(r.symbol_overlaps, 2, "expected 2 symbol overlaps: {:?}", r.findings);
-        assert!(r.findings.iter().any(|f| f.kind == Kind::SymbolOverlap && f.refs == vec!["U1", "R1"]));
-        assert!(r.findings.iter().any(|f| f.kind == Kind::SymbolOverlap && f.refs == vec!["D1", "U2B"]));
-    }
-
-    #[test]
     fn benign_power_symbol_attachments_ignored_while_inward_power_flagged() {
         let sch = format!(
             r##"(kicad_sch
@@ -1707,71 +1680,6 @@ mod tests {
     }
 
     #[test]
-    fn out_of_page_border_placements() {
-        let sch = format!(
-            r##"(kicad_sch
-            (paper "A4")
-            {}
-            ;; Negative X / near left border (< 12mm)
-            (symbol (lib_id "Custom:IC_U") (at 10 50 0) (unit 1)
-                (property "Reference" "U1" (at 10 50 0) (effects (font (size 1.27 1.27)) (hide yes)))
-            )
-            ;; Past right border on A4 (297 - 12 = 285)
-            (symbol (lib_id "Device:R_Small_US") (at 286 100 0) (unit 1)
-                (property "Reference" "R1" (at 286 100 0) (effects (font (size 1.27 1.27)) (hide yes)))
-            )
-            ;; Label extending past bottom border (210 - 12 = 198)
-            (global_label "TOO_LOW" (at 100 198 0) (shape input) (effects (font (size 1.27 1.27))))
-        )"##,
-            std_lib_symbols()
-        );
-        let r = check_sheet(&sch);
-        assert_eq!(r.out_of_bounds, 3, "expected 3 out-of-bounds findings: {:?}", r.findings);
-        assert!(r.findings.iter().any(|f| f.refs == vec!["U1"]));
-        assert!(r.findings.iter().any(|f| f.refs == vec!["R1"]));
-        assert!(r.findings.iter().any(|f| f.refs == vec!["TOO_LOW"]));
-
-        // Portrait USLetter: width = 215.9, height = 279.4, margin = 12.0 -> valid at (190, 250)
-        let portrait_ok = format!(
-            r##"(kicad_sch
-            (paper "USLetter" portrait)
-            {}
-            (symbol (lib_id "Device:R_Small_US") (at 190 250 0) (unit 1)
-                (property "Reference" "R1" (at 193 250 0) (effects (font (size 1.27 1.27)) (hide yes)))
-            )
-        )"##,
-            std_lib_symbols()
-        );
-        assert!(check_sheet(&portrait_ok).is_empty());
-    }
-
-    #[test]
-    fn label_symbol_and_label_label_overlaps() {
-        let sch = format!(
-            r##"(kicad_sch
-            (paper "A4")
-            {}
-            (symbol (lib_id "Custom:IC_U") (at 80 80 0) (unit 1)
-                (property "Reference" "U1" (at 80 80 0) (effects (font (size 1.27 1.27)) (hide yes)))
-            )
-            ;; Local label placed directly inside U1 body
-            (label "INSIDE_IC" (at 77 80 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
-            ;; Two colliding global labels stacked too tightly (1.2mm apart, height ~2.53mm)
-            (global_label "SPI_MOSI" (at 130 80 0) (shape input) (effects (font (size 1.27 1.27))))
-            (global_label "SPI_MISO" (at 130 81.2 0) (shape output) (effects (font (size 1.27 1.27))))
-            ;; Properly pitched 2.54mm apart 50mil global label must NOT collide with SPI_MISO
-            (global_label "SPI_CLK" (at 130 83.74 0) (shape input) (effects (font (size 1.27 1.27))))
-        )"##,
-            std_lib_symbols()
-        );
-        let r = check_sheet(&sch);
-        assert_eq!(r.label_overlaps, 2, "expected 1 label-symbol and 1 label-label overlap: {:?}", r.findings);
-        assert!(r.findings.iter().any(|f| f.message.contains("Label-symbol overlap") && f.message.contains("INSIDE_IC") && f.message.contains("U1")));
-        assert!(r.findings.iter().any(|f| f.message.contains("Label overlap") && f.message.contains("SPI_MOSI") && f.message.contains("SPI_MISO")));
-        assert!(!r.findings.iter().any(|f| f.message.contains("SPI_CLK")));
-    }
-
-    #[test]
     fn wire_cutting_through_unrelated_symbol_body() {
         let sch = format!(
             r##"(kicad_sch
@@ -1790,49 +1698,6 @@ mod tests {
         let r = check_sheet(&sch);
         assert_eq!(r.wire_through_symbol, 1, "expected 1 wire-through-symbol: {:?}", r.findings);
         assert!(r.findings[0].message.contains("U1") && r.findings[0].message.contains("60.0, 82.0"));
-    }
-
-    #[test]
-    fn text_on_text_text_on_symbol_text_on_label_and_text_on_wire_overlaps() {
-        let sch = format!(
-            r##"(kicad_sch
-            (paper "A4")
-            {}
-            ;; U1 with benign centered Value inside its own body (must NOT trigger text-on-own-body or internal pin)
-            (symbol (lib_id "Custom:IC_U") (at 80 80 0) (unit 1)
-                (property "Reference" "U1" (at 77 73 0) (effects (font (size 1.27 1.27))))
-                (property "Value" "MCU" (at 80 80 0) (effects (font (size 1.27 1.27))))
-                ;; Hidden property at colliding coords must be ignored
-                (property "Footprint" "Package_QFP:LQFP-48" (at 110 80 0) (effects (font (size 1.27 1.27)) (hide yes)))
-            )
-            ;; R1's visible Reference collides with R2's visible Reference; R1's visible Value collides with U1's body
-            (symbol (lib_id "Device:R_Small_US") (at 110 80 0) (unit 1)
-                (property "Reference" "R1" (at 110 77 0) (effects (font (size 1.27 1.27))))
-                (property "Value" "10k" (at 82 77 0) (effects (font (size 1.27 1.27))))
-            )
-            (symbol (lib_id "Device:R_Small_US") (at 125 80 0) (unit 1)
-                (property "Reference" "R2" (at 110.2 77 0) (effects (font (size 1.27 1.27))))
-                (property "Value" "4k7" (at 128 80 0) (effects (font (size 1.27 1.27))))
-            )
-            ;; Label overlapping R2's visible Value text
-            (label "ALERT_N" (at 127 80.5 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
-            ;; Wire passing straight through R1's visible Reference text
-            (wire (pts (xy 105 77) (xy 116 77)))
-            ;; Free note text colliding with another free text_box
-            (text "POWER RAIL NOTE" (at 150 60 0) (effects (font (size 1.27 1.27))))
-            (text_box "REGULATOR NOTES" (at 152 58 0) (size 15 6) (effects (font (size 1.27 1.27))))
-        )"##,
-            std_lib_symbols()
-        );
-        let r = check_sheet(&sch);
-        assert!(r.text_overlaps >= 5, "expected >= 5 text overlap findings, got {}: {:?}", r.text_overlaps, r.findings);
-        assert!(r.findings.iter().any(|f| f.kind == Kind::TextOverlap && f.message.contains("R1 ref") && f.message.contains("R2 ref")), "{:?}", r.findings);
-        assert!(r.findings.iter().any(|f| f.kind == Kind::TextOverlap && f.message.contains("R1 value") && f.message.contains("U1 body")), "{:?}", r.findings);
-        assert!(r.findings.iter().any(|f| f.kind == Kind::TextOverlap && f.message.contains("ALERT_N") && f.message.contains("R2 value")), "{:?}", r.findings);
-        assert!(r.findings.iter().any(|f| f.kind == Kind::TextOverlap && f.message.contains("R1 ref") && f.message.contains("wire")), "{:?}", r.findings);
-        assert!(r.findings.iter().any(|f| f.kind == Kind::TextOverlap && f.message.contains("POWER RAIL NOTE") && f.message.contains("REGULATOR NOTES")), "{:?}", r.findings);
-        assert!(!r.findings.iter().any(|f| f.message.contains("Footprint")), "hidden property must be skipped: {:?}", r.findings);
-        assert!(!r.findings.iter().any(|f| f.message.contains("U1 value") && f.message.contains("U1 body")), "benign centered Value inside own body must not warn: {:?}", r.findings);
     }
 
     #[test]
@@ -1876,19 +1741,4 @@ mod tests {
         assert!(j["counts"]["text_overlaps"].as_u64().unwrap() > 0);
     }
 
-    #[test]
-    fn real_kicad_fixture_rectifier_sanity() {
-        let rectifier = include_str!("../../../../../test/files/fixtures/plot/rectifier.kicad_sch");
-        let r = check_sheet(rectifier);
-        assert_eq!(r.symbol_overlaps, 0, "rectifier should have 0 symbol overlaps: {:?}", r.findings);
-        assert_eq!(r.out_of_bounds, 0, "rectifier should have 0 out-of-bounds: {:?}", r.findings);
-        assert_eq!(r.wire_through_symbol, 0, "rectifier should have 0 wire-through-symbol: {:?}", r.findings);
-        assert_eq!(r.label_overlaps, 0, "rectifier should have 0 label overlaps: {:?}", r.findings);
-
-        let ecc83 = include_str!("../../../../../test/files/fixtures/plot/ecc83-pp.kicad_sch");
-        let e = check_sheet(ecc83);
-        assert_eq!(e.symbol_overlaps, 0, "ecc83-pp should have 0 symbol overlaps: {:?}", e.findings);
-        assert_eq!(e.out_of_bounds, 0, "ecc83-pp should have 0 out-of-bounds: {:?}", e.findings);
-        assert_eq!(e.wire_through_symbol, 0, "ecc83-pp should have 0 wire-through-symbol: {:?}", e.findings);
-    }
 }

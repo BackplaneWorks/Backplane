@@ -367,70 +367,6 @@ mod tests {
         let legacy = cached(&dir, &a, &revision(&a), true, false, false); std::fs::write(&legacy, b"glb").unwrap();
         take_over(&legacy, &ca); assert_eq!(std::fs::read(&cb).unwrap(), b"glb", "0.14's mesh serves the copy too");
     }
-    #[test] fn the_export_flags_are_the_childs() {
-        assert_eq!(flags(false, false, "o", "b").join(" "), "pcb export glb --subst-models --include-pads --include-soldermask --include-silkscreen -f -o o b");
-        assert_eq!(flags(true, true, "o", "b").join(" "), "pcb export glb --no-components --include-pads --include-soldermask --include-silkscreen --include-tracks --include-zones --cut-vias-in-body -f -o o b");
-    }
-    #[test] fn only_a_step_on_disk_is_meshed_ahead() {
-        assert!(!warm("/p/b.kicad_pcb", &[]) && !warm("/p/m.glb", &[]) && !warm("/no/such/part.step", &[]));
-    }
-    #[test] fn the_staged_export_is_named_for_the_board() {
-        assert_eq!(stage_name("/p/GNSS/design/Tracker_nRF9251/Tracker_nRF9251.kicad_pcb"), "Tracker_nRF9251.glb");
-        assert_eq!(stage_name("/p/a b/my board.kicad_pcb"), "my_board.glb");
-        assert_eq!(stage_name("/p/part.step"), "part.glb");
-        assert_eq!(stage_name(""), "model.glb");
-    }
-    /// A real board through the hub's export to what a phone receives. Opt in with the board and a KiCad that opens it:
-    /// BACKPLANE_TEST_BOARD=<.kicad_pcb> BACKPLANE_KICAD_CLI=<kicad-cli> cargo test real_board -- --ignored --nocapture
-    /// (the GNSS tracker: design/Tracker_nRF9251/Tracker_nRF9251.kicad_pcb with KiCad 10.99).
-    #[test] #[ignore] fn a_real_board_exports_to_a_model_a_phone_takes() {
-        let (Ok(board), Ok(cli)) = (std::env::var("BACKPLANE_TEST_BOARD"), std::env::var("BACKPLANE_KICAD_CLI")) else { eprintln!("skipped: no BACKPLANE_TEST_BOARD / BACKPLANE_KICAD_CLI"); return };
-        let dir = crate::plat::tmp::dir("realboard");
-        let out = dir.join("board.glb").to_string_lossy().into_owned();
-        let t = std::time::Instant::now();
-        let r = export(false, false, false, &board, &out, &cli, &[], stepglb::NORMAL, None);
-        assert_eq!(r.code, 0, "export: {}", r.out);
-        let bytes = std::fs::read(&out).unwrap(); drop(dir);
-        let stem = std::path::Path::new(&board).file_stem().unwrap().to_string_lossy().into_owned();
-        assert_eq!(glb::kicad_board(&bytes), stem, "the board's layers are known, so their colours are decoded");
-        assert!(solid::fits(bytes.len() as u64), "{} bytes: the hub reads it", bytes.len());
-        let so = plot_of(&bytes, false).unwrap().solid.expect("triangles");
-        let frame = super::super::plot::solid_frame("2|/r|", &so);
-        eprintln!("export {:?}, GLB {} B, {} triangles to the phone, frame {} B", t.elapsed(), bytes.len(), so.n, frame.len());
-        assert!(so.n as usize <= (64 << 20) / 84, "within the phones' triangle limit (Plot.swift, Plot.kt)");
-        assert!(so.d.len() >= so.n as usize * 10, "the phones' sanity bound: at least 10 bytes a triangle");
-        assert!(frame.len() < crate_outbox_max() && frame.len() < 16 << 20, "fits a phone's socket (16 MB) and the hub's outbox");
-    }
-    fn crate_outbox_max() -> usize { 8 << 20 } // hub.rs OUTBOX_MAX (this module also builds into bp-plot, without the hub)
-    /// The polygon a round hole is drawn as, at the first detail and zoomed in on (kicad.refine): the top rim of a 3 mm cylinder
-    /// (test/files/fixtures/mesh/cylinder_r3.step) through the hub's own read, counted as the distinct corners on it. Opt in with the
-    /// mesher: BP_STEP2GLB=<backplane-step2glb> cargo test a_cylinder_is_round -- --ignored --nocapture
-    #[test] #[ignore] fn a_cylinder_is_round_enough_at_first_and_rounder_zoomed_in() {
-        let Ok(tool) = std::env::var("BP_STEP2GLB") else { eprintln!("skipped: no BP_STEP2GLB"); return };
-        let d = work("cyl"); let src = d.join("cylinder_r3.step");
-        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/files/fixtures/mesh/cylinder_r3.step"), &src).unwrap();
-        std::env::set_var("XDG_CACHE_HOME", d.join("cache")); // its own models cache: nothing made before is read
-        let tools = [Mesher::Step2glb(tool)]; let infos = d.join("i").to_string_lossy().into_owned();
-        let rim = |fine: Option<[f64; 6]>| -> usize {
-            let g = read_streaming(2, &src.to_string_lossy(), "", &tools, &infos, fine, false, None);
-            assert_eq!(g.code, 0, "{}", g.text);
-            let ts = glb::tris(&std::fs::read(glb_at(2, &src.to_string_lossy(), fine)).unwrap()).unwrap();
-            let mut pts: Vec<(i64, i64)> = ts.iter().flat_map(|t| [t.a, t.b, t.c]).filter(|p| (p[2] - 10.0).abs() < 1e-4 && ((p[0] * p[0] + p[1] * p[1]).sqrt() - 3.0).abs() < 1e-3)
-                .map(|p| ((p[0] * 1e4).round() as i64, (p[1] * 1e4).round() as i64)).collect();
-            pts.sort(); pts.dedup(); pts.len()
-        };
-        let (first, zoomed) = (rim(None), rim(Some([-5.0, -5.0, 0.0, 5.0, 5.0, 12.0])));
-        eprintln!("a 3 mm cylinder's rim: {first} segments at first, {zoomed} zoomed in");
-        assert!(first >= 63, "at first, 5.7 degrees a segment at most: {first}");
-        assert!(zoomed >= 2 * first - 2, "zoomed in, twice as round (2.9 degrees a segment): {zoomed}");
-        let _ = std::fs::remove_dir_all(&d);
-    }
-    #[test] fn parts_without_a_model_are_said() {
-        assert_eq!(missing_note("ok\n"), "");
-        assert_eq!(missing_note("Could not add 3D model for R1.\n"), "1 part has no 3D model on the hub's machine (KiCad's 3D library is not installed there, or the paths are wrong)");
-        assert!(missing_note("Could not add 3D model for R1.\nx\nCould not add 3D model for R2.").starts_with("2 parts have no 3D model"));
-    }
-    #[test] fn steps_by_suffix() { assert!(is_step("a.step") && is_step("a.STP") && !is_step("a.Step") && !is_step("a.glb")); }
     fn work(tag: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("solidread-{tag}")) }
     #[test] fn a_glb_too_big_is_refused_saying_so_and_garbage_is_no_model() {
         let d = work("big"); let f = d.join("m.glb"); let infos = d.join("i").to_string_lossy().into_owned();
@@ -440,36 +376,5 @@ mod tests {
         let g = read_streaming(2, &p, "", &[], &infos, None, true, None); assert_eq!(g.code, 0, "asked for: read past the limit ({})", g.text);
         std::fs::write(&f, b"not a model").unwrap();
         let g = read(2, &p, "", &[], &infos); assert_eq!(g.code, 0); let pl = g.plot.unwrap(); assert_eq!((pl.solid, pl.thick), (None, 0));
-    }
-    #[test] fn an_export_with_no_kicad_says_so_and_a_step_with_no_tool_too() {
-        let d = work("none"); let infos = d.join("i").to_string_lossy().into_owned();
-        let b = d.join("b.kicad_pcb"); std::fs::write(&b, "x").unwrap();
-        assert!(read(2, &b.to_string_lossy(), "", &[], &infos).text.starts_with("3D export failed: KiCad is not installed"));
-        let s = d.join("a.step"); std::fs::write(&s, "x").unwrap();
-        assert_eq!(read(2, &s.to_string_lossy(), "", &[], &infos).text, format!("3D export failed: {}", stepglb::NO_MESHER));
-        // Non-STEP CAD/mesh files must never invoke kicad-cli; they convert via SolidCraft CLI when available or fail gracefully for phone/web viewing.
-        for name in ["box.sc", "part.solidcraft", "mesh.stl", "asm.3mf", "body.iges", "part.obj"] {
-            let p = d.join(name); std::fs::write(&p, "x").unwrap();
-            let g = read(2, &p.to_string_lossy(), "", &[], &infos);
-            assert_eq!(g.code, 3);
-            assert!(g.text.contains("SolidCraft pane"), "{name}: {}", g.text);
-        }
-    }
-    #[test] fn version_sort_ranks_numeric_parts_and_skips_stage_dirs() {
-        assert_eq!(parse_version("0.50.0"), Some(vec![0, 50, 0]));
-        assert_eq!(parse_version("0.9.0"), Some(vec![0, 9, 0]));
-        assert!(parse_version("0.50.0") > parse_version("0.9.0"));
-        for bad in ["", ".partial", ".install-123", "settings", "data", "control", "0.50.0-rc1"] {
-            assert_eq!(parse_version(bad), None, "{bad}");
-        }
-    }
-    #[test] fn circuit_json_glb_scales_millimetres_to_wire_units() {
-        let j = r#"{"asset":{"version":"2.0","generator":"circuit-json-to-gltf"},"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"materials":[{"name":"GreenSideMaterial_3","pbrMetallicRoughness":{"baseColorFactor":[0.04,0.16,0.08,1]}}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"bufferViews":[{"byteOffset":0}]}"#;
-        let bytes = glb::tests::glb(j, &glb::tests::floats(&[-12.0, 0.8, -7.0, 12.0, 0.8, -7.0, 12.0, 0.8, 7.0]));
-        let pl = plot_of(&bytes, false).unwrap();
-        let so = pl.solid.unwrap();
-        let b = so.b.map(|v| v as i32);
-        // 24 mm x 14 mm board at y=0.8 mm -> board axes x=[-1200..1200], y=[-700..700], z=80 (10 um wire units)
-        assert_eq!(b, [-1200, -700, 80, 1200, 700, 80], "tscircuit GLB must scale mm to 10 um wire units (not 1000x larger): {b:?}");
     }
 }

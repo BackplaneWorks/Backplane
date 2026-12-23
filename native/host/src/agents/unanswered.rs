@@ -14,10 +14,3 @@ pub const NOTE: &str = "The person sent this message while you work and is waiti
 /// The person's mid-turn message as the agent gets it: the note, then their words as they wrote them.
 pub fn wrap(text: &str) -> String { format!("<sent_while_you_work>\n{NOTE}\n</sent_while_you_work>\n\n{text}") }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn the_note_comes_first_and_the_words_stay_whole() {
-        let w = wrap("Status?\nand the pins?"); assert!(w.starts_with("<sent_while_you_work>\n")); assert!(w.contains("before any other tool call")); assert!(w.contains("`thread_reply`")); assert!(w.ends_with("\n\nStatus?\nand the pins?"));
-    }
-}

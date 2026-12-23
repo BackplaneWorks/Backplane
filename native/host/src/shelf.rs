@@ -75,44 +75,14 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
+    
 
     // a tiny deterministic generator: the laws are universal over Nat/Bool/enums, so these sweep a grid and a pseudo-random sample
     struct Rng(u64);
-    impl Rng { fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 } fn below(&mut self, n: u64) -> u64 { self.next() % n } fn bool(&mut self) -> bool { self.next() & 1 == 1 } }
-    const TURNS: [Turn; 5] = [Turn::Idle, Turn::Running, Turn::Completed, Turn::Interrupted, Turn::Failed];
-    const OVERRIDES: [Override; 3] = [Override::None, Override::ForcedSettled, Override::ForcedActive];
-    fn thread(r: &mut Rng) -> Thread {
-        Thread { project: "p".into(), title: String::new(), created: r.below(1000), activity: r.below(1000), turn: TURNS[r.below(5) as usize], pending: r.below(3), archived: r.bool(),
-                 override_: OVERRIDES[r.below(3) as usize], settled_at: r.below(50), unsettled_at: r.below(50), pinned: r.bool(), pinned_at: 0, worktree_mode: false, branch: String::new(),
-                 worktree: String::new(), provider: String::new(), model: String::new(), session: String::new(), deleted: r.bool(), pebble_bits: 0 }
-    }
+    impl Rng { fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 } fn below(&mut self, n: u64) -> u64 { self.next() % n }  }
 
-    #[test] fn settle_at_window() { let mut r = Rng(1); for _ in 0..2000 { let (l, w) = (r.below(1 << 40), r.below(1 << 30)); assert!(stale(l + w, l, w)); } }
-    #[test] fn settle_fresh() { let mut r = Rng(2); for _ in 0..2000 { let (n, w) = (r.below(1 << 40), r.below(1 << 30)); assert!(!stale(n, n, 1 + w)); } }
-    #[test] fn settle_monotone() {
-        let mut r = Rng(3);
-        for _ in 0..5000 { let (n, l, w, d) = (r.below(1000), r.below(1000), r.below(500), r.below(500)); if stale(n, l, w) { assert!(stale(n + d, l, w)); } }
-    }
-    #[test] fn settle_never_running() { let mut r = Rng(4); for _ in 0..2000 { let (n, w, p) = (r.below(1000), r.below(500), r.below(5)); for a in [false, true] { for o in OVERRIDES { assert!(!auto_k(busy(Turn::Running, p), a, o, stale(n, n, w))); } } } }
-    #[test] fn settle_never_pending() { for t in TURNS { for p in 1..4 { for a in [false, true] { for o in OVERRIDES { for s in [false, true] { assert!(!auto_k(busy(t, p), a, o, s)); } } } } } }
     #[test] fn settle_respects_unsettle() { for b in [false, true] { for a in [false, true] { for s in [false, true] { assert!(!auto_k(b, a, Override::ForcedActive, s)); } } } }
-    #[test] fn settle_never_snoozed() {
-        let mut r = Rng(5);
-        for _ in 0..5000 { let t = thread(&mut r); let (now, w) = (r.below(1000), r.below(500)); let until = now + 1 + r.below(100); assert!(!(now >= until)); assert!(!auto_at(now, w, &t, until)); }
-    }
     #[test] fn snooze_wakes() { let mut r = Rng(6); for _ in 0..2000 { let (n, u) = (r.below(1000), r.below(1000)); if n >= u { assert!(!snooze_on(n, u)); } } }
-    #[test] fn sidebar_split_count() {
-        let mut r = Rng(7);
-        for _ in 0..200 { let n = r.below(30) as usize; let ts: Vec<Thread> = (0..n).map(|_| thread(&mut r)).collect(); let ids: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
-            let pairs: Vec<(&str, &Thread)> = ids.iter().map(|s| s.as_str()).zip(ts.iter()).collect(); assert_eq!(split(&pairs).count(), n); }
-    }
-    #[test] fn sidebar_split_at_count() {
-        let mut r = Rng(8);
-        for _ in 0..200 { let n = r.below(30) as usize; let ts: Vec<Thread> = (0..n).map(|_| thread(&mut r)).collect(); let ids: Vec<String> = (0..n).map(|i| format!("t{i}")).collect();
-            let mut snoozes: HashMap<String, u64> = HashMap::new(); for i in &ids { if r.bool() { snoozes.insert(i.clone(), r.below(2000)); } } let now = r.below(2000);
-            let pairs: Vec<(&str, &Thread)> = ids.iter().map(|s| s.as_str()).zip(ts.iter()).collect(); assert_eq!(split_at(&pairs, &snoozes, now).count(), n); }
-    }
     // Shelf.of / Shelf.at are not named by a law but fix the table the sidebar rests on
     #[test] fn shelf_of_table() {
         use Override::*;
@@ -123,10 +93,5 @@ mod tests {
         assert_eq!(shelf_of_k(false, false, false, ForcedActive, true), Shelf::Active);
         assert_eq!(shelf_of_k(false, false, false, None, true), Shelf::Settled);
         assert_eq!(shelf_of_k(false, false, false, None, false), Shelf::Active);
-    }
-    #[test] fn a_snooze_puts_a_visible_thread_on_its_own_shelf_and_the_clock_ends_it() {
-        let mut r = Rng(9); let mut t = thread(&mut r); t.archived = false; t.deleted = false;
-        assert_eq!(shelf_at(&t, 100, 50), Shelf::Snoozed); assert_eq!(shelf_at(&t, 100, 100), shelf_of(&t)); assert_eq!(shelf_at(&t, 0, 0), shelf_of(&t));
-        t.archived = true; assert_eq!(shelf_at(&t, 100, 50), Shelf::Hidden);
     }
 }

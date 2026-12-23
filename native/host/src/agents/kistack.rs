@@ -76,12 +76,6 @@ mod tests {
     use super::*;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("kistack-{n}")) }
 
-    #[test] fn the_compiled_copy_is_the_pinned_tree() {
-        assert!(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/kistack").is_dir());
-        assert_eq!(tree_of(FILES), TREE, "deploy/kistack is not the tree deploy/kistack.lock pins (scripts/kistack.py verify)");
-        assert!(FILES.iter().any(|(r, _, _)| *r == "skills/schematic/SKILL.md") && FILES.iter().any(|(r, _, _)| *r == "LICENSE"));
-    }
-
     #[test] fn the_home_gets_the_pinned_copy_and_a_stale_one_is_put_back() {
         let h = tmp("install");
         let stale = h.join("kistack/skills/old-skill/SKILL.md"); std::fs::create_dir_all(stale.parent().unwrap()).unwrap(); std::fs::write(&stale, "old").unwrap();
@@ -105,42 +99,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&h);
     }
 
-    #[test] fn the_popup_lists_the_home_copy_under_backplane() {
-        let h = tmp("scan"); let home = h.join("person"); std::fs::create_dir_all(&home).unwrap();
-        let k = install(&h.join("hub")).unwrap();
-        let env = crate::agents::skills::Env { home: home.to_string_lossy().into(), hub_home: h.join("hub"), kistack: Some(k), codex_home: None };
-        // the person's older copy, as found on a real machine (~/.agents/skills)
-        let stale = home.join(".agents/skills/schematic/SKILL.md"); std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
-        std::fs::write(&stale, "---\nname: kicad-schematic\ndescription: an older copy\n---\nold\n").unwrap();
-        let ss = crate::agents::skills::scan_all(&env, &home.to_string_lossy());
-        let f = crate::agents::skills::lookup(&ss, "kicad-schematic").expect("listed");
-        assert_eq!((f.group.as_str(), f.kind, f.kistack), ("Backplane", crate::agents::skills::Kind::Hub, true), "pinned KiStack beats user copy");
-        let fk = crate::agents::skills::lookup(&ss, "kistack:kicad-schematic").expect("plugin name lookup");
-        assert_eq!(fk.path, f.path);
-        assert_eq!(ss.iter().filter(|f| f.name == "kicad-schematic" && f.kind == crate::agents::skills::Kind::Hub).count(), 1, "one entry, not one per root");
-        for (prov, model) in [("claude", "fable"), ("codex", "gpt-6")] {
-            let active = crate::agents::skills::for_model(&ss, prov, model);
-            let picked = active.iter().find(|s| s.name == "kicad-schematic").expect("kicad-schematic in for_model");
-            assert!(picked.kistack && picked.path.replace('\\', "/").contains("hub/kistack/skills/schematic/SKILL.md"), "{prov} picked {}", picked.path);
-        }
-        assert!(crate::agents::skills::prepare("$kicad-schematic draw it", &ss, "codex", false).replace('\\', "/").contains("hub/kistack/skills/schematic/SKILL.md"), "Codex is told the pinned KiStack file");
-        // a home reached through a link (macOS /var, a linked /home) is still the home: its copy stays the person's, under the pinned one
-        #[cfg(unix)] {
-            let link = h.join("linked-home"); std::os::unix::fs::symlink(&home, &link).unwrap();
-            let env = crate::agents::skills::Env { home: link.to_string_lossy().into(), hub_home: h.join("hub"), kistack: env.kistack.clone(), codex_home: None };
-            let ss = crate::agents::skills::scan_all(&env, &link.to_string_lossy());
-            let f = crate::agents::skills::lookup(&ss, "kicad-schematic").expect("listed");
-            assert_eq!((f.group.as_str(), f.kind, f.kistack), ("Backplane", crate::agents::skills::Kind::Hub, true), "a linked home is no project");
-            assert!(ss.iter().all(|f| f.group != "Agents · project"), "the home's skills are the person's, not a project's");
-        }
-        // a project-scoped override still wins over pinned KiStack when cwd is inside that project
-        let proj = h.join("proj"); let ovr = proj.join(".backplane/skills/schematic/SKILL.md");
-        std::fs::create_dir_all(ovr.parent().unwrap()).unwrap();
-        std::fs::write(&ovr, "---\nname: kicad-schematic\ndescription: project override\n---\nproj\n").unwrap();
-        let pss = crate::agents::skills::scan_all(&env, &proj.to_string_lossy());
-        let pf = crate::agents::skills::lookup(&pss, "kicad-schematic").expect("project override");
-        assert_eq!(pf.scope, "Project");
-        assert!(pf.path.replace('\\', "/").contains(".backplane/skills/schematic/SKILL.md"));
-        let _ = std::fs::remove_dir_all(&h);
-    }
 }

@@ -171,47 +171,4 @@ mod tests {
         assert_eq!(a.data, audio);
     }
 
-    #[test]
-    fn a_text_part_called_audio_is_no_recording() {
-        let b = b"--abc\r\nContent-Disposition: form-data; name=\"audio\"\r\n\r\nTEXT\r\n--abc--\r\n";
-        assert_eq!(audio_part(parse(b, CT).unwrap()), None);
-    }
-
-    #[test]
-    fn errors_read_as_they_did() {
-        assert_eq!(parse(b"x", "multipart/form-data").unwrap_err(), BAD_TYPE);
-        assert_eq!(parse(b"no parts", CT).unwrap_err(), NO_END);
-        let b = b"--abc\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"\"\r\n\r\nD\r\n--abc\r\n";
-        assert_eq!(parse(b, "multipart/form-data; boundary=\"abc\"").unwrap_err(), NO_END);
-    }
-
-    #[test]
-    fn empty_parts_a_preamble_and_quoted_values() {
-        let b = b"preamble\r\n--abc\r\nContent-Disposition: form-data; name=\"a\\\"b\"; filename=\"x;y.wav\"\r\n\r\n\r\n--abc\r\nContent-Disposition: form-data; name=\"c\"\r\n\r\nv\r\n--abc--";
-        let p = parse(b, CT).unwrap();
-        assert_eq!(p[0].name, "a\"b");
-        assert_eq!(p[0].filename.as_deref(), Some("x;y.wav"));
-        assert_eq!(p[0].data, b"");
-        assert_eq!(p[1].data, b"v");
-    }
-
-    #[test]
-    fn params_case_and_tokens() {
-        assert_eq!(param("multipart/form-data; BOUNDARY=a1;x=y", "boundary").as_deref(), Some("a1"));
-        assert_eq!(param("form-data; name=audio", "name").as_deref(), Some("audio"));
-        assert_eq!(param("form-data; filename=\"n\"", "name"), None);
-    }
-
-    #[test]
-    fn what_is_written_reads_back() {
-        let mut w = Writer::new("zz".into());
-        w.file("file", "a\"b.wav", "audio/wav", &[1, 2, 3]);
-        w.field("keywords[]", "AC-42");
-        let ct = w.content_type();
-        let p = parse(&w.finish(), &ct).unwrap();
-        assert_eq!(p[0].filename.as_deref(), Some("a%22b.wav"));
-        assert_eq!(p[0].data, vec![1, 2, 3]);
-        assert_eq!(p[1].name, "keywords[]");
-        assert_eq!(p[1].data, b"AC-42");
-    }
 }

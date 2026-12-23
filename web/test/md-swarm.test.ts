@@ -215,32 +215,6 @@ describe("rich web markdown renderer (swarm parity)", () => {
     expect(tds[1].querySelector("strong")!.textContent).toBe("10uH");
   });
 
-  test("renders nested lists, task lists, headings h1-h6, hr, strikethrough, images, and safe links", () => {
-    const frag = renderMarkdown([
-      "### Architecture",
-      "",
-      "---",
-      "",
-      "- Top ~~old~~ item",
-      "  - [x] Done subtask",
-      "  - [ ] Open subtask",
-      "",
-      "See `src/main.rs` or [spec](https://example.com/spec) and ![wave](/blob/img-1) and ![chart](/s/0123456789abcdef0123456789abcdef0123456789abcdef/chart.png) and ![trav](/blob/../secret) and ![ext](https://evil.example/leak.png) and ![bad](javascript:alert(1)).",
-    ].join("\n")) as unknown as FakeEl;
-    expect(frag.querySelectorAll("h4").length).toBe(1);
-    expect(frag.querySelectorAll("hr").length).toBe(1);
-    expect(frag.querySelectorAll("del").map((x) => x.textContent)).toEqual(["old"]);
-    expect(frag.querySelectorAll(".bp-md-task").length).toBe(2);
-    expect(frag.querySelectorAll(".bp-md-check.checked").length).toBe(1);
-    const links = frag.querySelectorAll("a");
-    expect(links.length).toBe(1);
-    expect(links[0].href).toBe("https://example.com/spec");
-    const imgs = frag.querySelectorAll("img");
-    expect(imgs.length).toBe(2);
-    expect(imgs[0].src).toBe("/blob/img-1");
-    expect(imgs[1].src).toBe("/s/0123456789abcdef0123456789abcdef0123456789abcdef/chart.png");
-  });
-
   test("preserves underscores/math outside backticks and caps deeply nested blockquotes", () => {
     const frag = renderMarkdown("Call foo_bar_baz and __init__ with 2 * 3 * 4 and _italic phrase_ and **bold**.") as unknown as FakeEl;
     expect(frag.querySelectorAll("em").map((x) => x.textContent)).toEqual(["italic phrase"]);

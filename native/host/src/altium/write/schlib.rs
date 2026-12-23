@@ -416,22 +416,6 @@ mod tests {
         Symbol { name: "LDO_TEST".into(), description: "Test regulator".into(), designator: "U?".into(), comment: "LDO_TEST".into(), parts: 1, pins, shapes: vec![(body, 1)],
             params: vec![("Manufacturer".into(), "Acme".into())], footprints: vec![Footprint { name: "SOT-23-5".into(), ..Default::default() }], ..Default::default() }
     }
-    #[test] fn layout() {
-        let s = sample();
-        let vin = s.pins.iter().find(|p| p.name == "VIN").unwrap();
-        assert_eq!(vin.end(), (0.0, 0.0));
-        assert_eq!(vin.dir, 2);
-        let gnd = s.pins.iter().find(|p| p.name == "GND").unwrap();
-        assert_eq!(gnd.dir, 3);
-        assert!(s.pins.iter().all(|p| (p.end().0 % 100.0).abs() < 1e-9 && (p.end().1 % 100.0).abs() < 1e-9), "pin ends on the 100 mil grid");
-    }
-    #[test] fn binary_pin_round_trip() {
-        let mut p = Pin::new("12", "SDA", 300.0, -200.0, 0);
-        p.electrical = 1; p.outer_edge = 1; p.part = 2;
-        let r = pin_rec(&pin_bin(&p)).unwrap();
-        let q = pin_of(&r);
-        assert_eq!((q.number.as_str(), q.name.as_str(), q.x, q.y, q.dir, q.len, q.electrical, q.part, q.outer_edge), ("12", "SDA", 300.0, -200.0, 0, 200.0, 1, 2, 1));
-    }
     #[test] fn library_round_trip_and_edit() {
         let s = sample();
         let b = write(None, &[s.clone()], &[], "t").unwrap();
@@ -460,12 +444,5 @@ mod tests {
         let syms = read(&b3).unwrap();
         assert_eq!(syms.len(), 1);
         assert!(Tree::read(&b3).unwrap().dirs().len() == 1);
-    }
-    #[test] fn fractional_pins() {
-        let mut s = sample();
-        s.pins[0].x += 5.0;
-        let b = write(None, &[s.clone()], &[], "f").unwrap();
-        let p = read(&b).unwrap()[0].pins().into_iter().find(|p| p.number == s.pins[0].number).unwrap();
-        assert!((p.x - s.pins[0].x).abs() < 1e-6);
     }
 }

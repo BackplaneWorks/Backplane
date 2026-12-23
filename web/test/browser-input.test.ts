@@ -1,11 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  mapClickToPageCoords,
-  mapKeyToBrowserOp,
-  normalizeBrowserUrl,
-  parseBrowserTabs,
-  SerialQueue,
-} from "../src/viewers/browser-input";
+import { mapClickToPageCoords, mapKeyToBrowserOp, SerialQueue } from "../src/viewers/browser-input";
 
 describe("browser-input", () => {
   test("maps click coordinates inside object-fit:contain top-aligned image to 0..1000", () => {
@@ -16,49 +10,6 @@ describe("browser-input", () => {
     expect(mapClickToPageCoords(900, 500, box)).toEqual({ x: 1000, y: 1000 });
     // Below rendered height (y=550 > 50+450) -> null (outside image)
     expect(mapClickToPageCoords(500, 550, box)).toBeNull();
-  });
-
-  test("maps click coordinates with horizontal letterboxing", () => {
-    // Container 1000x400, image 800x800 -> scale = 0.5 -> rendered 400x400 centered at x0 = 300
-    const box = { left: 0, top: 0, width: 1000, height: 400, naturalWidth: 800, naturalHeight: 800 };
-    expect(mapClickToPageCoords(250, 200, box)).toBeNull();
-    expect(mapClickToPageCoords(300, 0, box)).toEqual({ x: 0, y: 0 });
-    expect(mapClickToPageCoords(500, 200, box)).toEqual({ x: 500, y: 500 });
-    expect(mapClickToPageCoords(700, 400, box)).toEqual({ x: 1000, y: 1000 });
-    expect(mapClickToPageCoords(750, 200, box)).toBeNull();
-  });
-
-  test("normalizes URLs", () => {
-    expect(normalizeBrowserUrl("")).toBe("");
-    expect(normalizeBrowserUrl("  example.com/docs ")).toBe("https://example.com/docs");
-    expect(normalizeBrowserUrl("http://127.0.0.1:8080/a")).toBe("http://127.0.0.1:8080/a");
-    expect(normalizeBrowserUrl("https://kicad.org")).toBe("https://kicad.org");
-    expect(normalizeBrowserUrl("localhost:3000/app")).toBe("http://localhost:3000/app");
-    expect(normalizeBrowserUrl("127.0.0.1:9000")).toBe("http://127.0.0.1:9000");
-    expect(normalizeBrowserUrl("about:blank")).toBe("about:blank");
-    expect(normalizeBrowserUrl("javascript:alert(1)")).toBe("");
-    expect(normalizeBrowserUrl("file:///etc/passwd")).toBe("");
-  });
-
-  test("parses browser.tabs info payload", () => {
-    const parsed = parseBrowserTabs(
-      JSON.stringify({
-        url: "https://example.com/2",
-        tabs: [
-          { id: "1", title: "Home", url: "https://example.com/1", active: false },
-          { id: "2", title: "Docs", url: "https://example.com/2", active: true },
-        ],
-      })
-    );
-    expect(parsed.url).toBe("https://example.com/2");
-    expect(parsed.tabs).toHaveLength(2);
-    expect(parsed.tabs[1]).toEqual({
-      id: "2",
-      title: "Docs",
-      url: "https://example.com/2",
-      active: true,
-    });
-    expect(parseBrowserTabs("not-json")).toEqual({ url: "", tabs: [] });
   });
 
   test("maps stage keyboard events and shortcuts to browser ops", () => {

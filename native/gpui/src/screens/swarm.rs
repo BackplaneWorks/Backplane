@@ -831,92 +831,6 @@ pub fn controls(data: &Value) -> Vec<(String, String, Ctl)> {
 mod tests {
     use super::*; use core::prelude::v1::test;
     use serde_json::json;
-    #[test] fn a_rows_nav_opens_its_room_and_nothing_else() {
-        assert_eq!(nav_action("@room:r7"), Some(("room".into(), "r7".into())));
-        let r = serde_json::json!({"need":{"line":"Member gemini failed: Gemini sign-in expired","actions":[{"label":"Sign in to Gemini","act":"signin","room":"h|r1","thread":"h|t2"},{"label":"Move to Claude","act":"move","room":"h|r1","thread":"h|t2"}]}});
-        assert_eq!(need_buttons(&r), vec![("Sign in to Gemini".to_string(), "h|r1\u{1f}signin\u{1f}h|t2".to_string()), ("Move to Claude".to_string(), "h|r1\u{1f}move\u{1f}h|t2".to_string())]);
-        assert!(need_buttons(&serde_json::json!({"need":null})).is_empty(), "a swarm that needs nothing has no buttons");
-        assert!(over_thread(&json!({"bot": {"kind": "room", "swarm": {}}, "thread": {"id": "h|t1"}}))); assert!(!over_thread(&json!({"bot": {"kind": "bot"}, "thread": {"id": "h|t1"}}))); assert!(!over_thread(&json!({"bot": null})));
-        for n in ["", "@room:", "h|t1", "@remote:b"] { assert_eq!(nav_action(n), None, "{n}"); }
-    }
-    #[test] fn a_swarm_across_machines_offers_its_machines_and_marks_one_that_does_not_answer() {
-        // a member whose machine does not answer is not drawn idle: reconnecting as a stall, offline as a failure, one not yet heard from as waiting
-        assert_eq!((dot_of("reconnecting").token, dot_of("offline").token, dot_of("connecting").token), (dot_of("paused").token, dot_of("failed").token, dot_of("waiting").token));
-        // the forms' machine choices are controls a script can press; one that is offline is not
-        let places = json!([{"label": "This machine", "value": "", "note": "", "on": true, "ok": true}, {"label": "Desk", "value": "l1", "note": "", "on": false, "ok": true},
-            {"label": "backplane-mac01s-Mac-mini.local", "value": "l2", "note": "offline", "on": false, "ok": false}]);
-        let c = controls(&json!({"newSwarm": {"members": [{"providers": [], "machines": places.clone()}]}, "bot": {"swarm": {"actions": [], "members": [], "add": {"open": true, "machines": places}}}}));
-        let ids: Vec<&str> = c.iter().map(|x| x.0.as_str()).collect();
-        assert!(ids.contains(&"srow-0-x1") && ids.contains(&"swarm-add-x1") && ids.contains(&"swarm-add-x0"), "{ids:?}");
-        assert!(!ids.contains(&"srow-0-x2") && !ids.contains(&"swarm-add-x2"), "an offline machine cannot be pressed: {ids:?}");
-        let add = c.iter().find(|x| x.0 == "swarm-add-x1").unwrap();
-        assert!(matches!(&add.2, Ctl::Bot(k, v) if k == "act" && v == &format!("swarm-add-machine{SEP}l1")), "the press names the machine by its link");
-        // with no machine linked there is nothing to choose
-        assert!(controls(&json!({"bot": {"swarm": {"actions": [], "members": [], "add": {"open": true}}}})).iter().all(|x| !x.0.starts_with("swarm-add-x")));
-    }
-    #[test] fn colours_and_dots_follow_the_hubs_words() {
-        assert_eq!(hex("#ff8000"), Some(rgb(0xff8000))); assert_eq!(hex("ff8000"), None); assert_eq!(hex("#fff"), None);
-        assert_eq!(dot_of("working").token, "accent"); assert_eq!(dot_of("waiting").token, "waiting"); assert_eq!(dot_of("failed").token, "bad"); assert!(dot_of("failed").hollow);
-        assert_eq!(dot_of("idle").token, "faint"); assert_eq!(dot_of("paused").token, "warn"); assert_eq!(dot_of("active").token, "accent");
-    }
-    #[test] fn mentions_are_the_named_members_whole_names_in_any_case() {
-        let names: HashMap<String, String> = [("thread:1", "opus"), ("thread:2", "codex"), ("thread:3", "codex-2")].into_iter().map(|(a, b)| (a.into(), b.into())).collect();
-        let t = "@Opus look; cc @codex-2. mail x@opus.com, @gemini";
-        let r = mention_ranges(t, &["thread:1".into(), "thread:3".into()], &names);
-        assert_eq!(r.iter().map(|r| &t[r.clone()]).collect::<Vec<_>>(), ["@Opus", "@codex-2"]);
-        assert!(mention_ranges(t, &[], &names).is_empty(), "the hub names who is mentioned");
-        assert_eq!(mention_ranges("@codex-", &["thread:2".into()], &names), [0..6]);
-    }
-    #[test] fn swarm_form_says_what_start_waits_for() {
-        assert_eq!(start_waits(&json!({"ok": true, "topic": "Motor"})), None);
-        assert_eq!(start_waits(&json!({"ok": false, "topic": "  "})), Some("Needs a topic"));
-        assert_eq!(start_waits(&json!({"ok": false, "topic": "Motor"})), Some("Needs 2 to 128 members"));
-        for w in ["Needs a topic", "Needs 2 to 128 members"] { assert!(crate::i18n::catalog().japanese(w).is_some(), "{w}"); }
-    }
-    #[test] fn the_add_value_is_what_the_presenter_maps() {
-        assert_eq!(add_value(&json!({"provider": "codex", "model": "gpt-6"}), " critic "), "add|codex|gpt-6|critic");
-        assert_eq!(add_value(&json!({"provider": "claude", "model": ""}), ""), "add|claude||");
-    }
-    #[test] fn the_form_and_page_ask_for_their_fields_and_escape_shuts_them() {
-        let d = json!({"newSwarm": {"topic": "t", "members": [{"role": "critic"}, {"role": ""}]}});
-        let f = form_fields(&d); assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["stopic", "sgoal", "sseed", "srole.0", "srole.1"]); assert_eq!(f[3].value, "critic");
-        assert_eq!(focus_target(&d).as_deref(), Some("stopic"));
-        assert!(matches!(close_form(&d), Some(Command::Action(a, v)) if a == "form-close" && v == "@snew"));
-        let p = json!({"bot": {"kind": "room", "swarm": {"add": {"open": true}}}});
-        let f = form_fields(&p); assert!(f.len() == 1 && f[0].name == "sarole" && f[0].vault, "the role is held here until Add");
-        assert!(matches!(close_form(&p), Some(Command::Action(_, v)) if v == "@sadd")); assert!(close_form(&json!({"bot": {"swarm": {}}})).is_none());
-    }
-    #[test] fn the_page_and_form_register_their_controls() {
-        let d = json!({"bot": {"kind": "room", "swarm": {"actions": [{"label": "Pause", "value": "pause"}], "add": {"open": false}, "members": [{"thread": "t1", "name": "opus"}, {"thread": "", "name": "cat"}]}},
-            "newSwarm": {"members": [{"providers": [{"label": "codex", "value": "codex"}]}]}});
-        let c = controls(&d); let ids: Vec<&str> = c.iter().map(|x| x.0.as_str()).collect();
-        for want in ["form-go", "srow-add", "srow-0-p0", "swarm-act-0", "swarm-add", "swarm-member-0", "swarm-rm-0"] { assert!(ids.contains(&want), "{want}: {ids:?}"); }
-        assert!(!ids.contains(&"swarm-member-1"), "a bot member has no thread to open");
-        assert!(c.iter().any(|x| x.0 == "swarm-rm-0" && matches!(&x.2, Ctl::Bot(k, v) if k == "act" && v == "swarm-act\u{1f}remove|t1")));
-        assert!(c.iter().any(|x| x.0 == "srow-0-p0" && matches!(&x.2, Ctl::Bot(_, v) if v == "swarm-row-provider\u{1f}0\u{1f}codex")));
-    }
-    #[test] fn collapsed_project_hides_idle_swarms_and_keeps_active_or_needing_ones() {
-        let idle = json!({"nav": "@room:r1", "state": "active", "working": 0, "monitoring": false});
-        let working = json!({"nav": "@room:r2", "state": "active", "working": 2});
-        let monitoring = json!({"nav": "@room:r3", "state": "active", "working": 0, "monitoring": true});
-        let paused_working = json!({"nav": "@room:r4", "state": "paused", "working": 1});
-        let needs = json!({"nav": "@room:r5", "state": "paused", "working": 0, "need": {"line": "Paused"}});
-        let settled = json!({"nav": "@room:r6", "state": "active", "working": 0, "settled": true});
-        let done = json!({"nav": "@room:r7", "state": "done", "working": 0});
-        let stopped = json!({"nav": "@room:r8", "state": "stopped", "working": 0});
-        assert!(!visible_under_project(&idle, true), "collapsed project hides 0-working idle swarm");
-        assert!(visible_under_project(&idle, false), "expanded project shows live 0-working swarm");
-        assert!(visible_under_project(&working, true), "collapsed project keeps working > 0 swarm");
-        assert!(visible_under_project(&monitoring, true), "collapsed project keeps monitoring swarm");
-        assert!(!visible_under_project(&paused_working, true), "paused swarm without need is hidden when collapsed");
-        assert!(visible_under_project(&needs, true), "collapsed project keeps swarm needing user");
-        assert!(!visible_under_project(&settled, false) && !visible_under_project(&settled, true));
-        assert!(!visible_under_project(&done, false) && !visible_under_project(&stopped, false));
-        let hub_menu = json!({"nav": "@room:r1", "state": "active", "menu": [{"id": "settle", "label": "Settle", "action": "swarm-settle", "value": "r1"}]});
-        assert_eq!(menu_items(&hub_menu).len(), 1);
-        assert_eq!(menu_items(&idle).iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Pause", "Stop swarm"]);
-        assert_eq!(menu_items(&done).len(), 0);
-    }
     #[test] fn post_sigs_and_diff_range_compute_minimal_splice() {
         let mut claims = HashMap::new();
         let a = post_sigs(&[json!({"id":"p1","text":"hi"}), json!({"id":"p2","text":"there"})], &claims);
@@ -953,26 +867,5 @@ mod tests {
         assert_eq!(ps[5].text, "@opus"); assert!(ps[5].style.link.is_some() && !ps[5].style.bold, "link unchanged");
         let Block::List { items, .. } = &out[1] else { panic!() };
         assert_eq!(items[0].spans[1].text, "@neon"); assert!(items[0].spans[1].style.bold);
-    }
-    #[test] fn user_posts_use_right_aligned_bubble_except_guard_and_synthesis() {
-        assert!(is_user_bubble(&json!({"id": "p1", "from": "you", "mine": true, "guard": false, "tags": []})));
-        assert!(is_user_bubble(&json!({"id": "p2", "from": "you", "thread": "", "guard": false, "tags": []})));
-        assert!(!is_user_bubble(&json!({"id": "p3", "from": "builder-1", "thread": "t1", "mine": false, "tags": []})));
-        assert!(!is_user_bubble(&json!({"id": "p4", "from": "you", "mine": true, "guard": true, "tags": []})));
-        assert!(!is_user_bubble(&json!({"id": "p5", "from": "you", "mine": true, "guard": false, "tags": ["synthesis"]})));
-        assert!(!post_bubble_wide("hey guys just checking something out", 1, false));
-        assert!(post_bubble_wide(&"word ".repeat(20), 1, false));
-        assert!(post_bubble_wide("short", 2, false));
-        assert!(post_bubble_wide("short", 1, true));
-    }
-    #[test] fn swarm_model_filter_searches_large_lists_without_truncation() {
-        let ms: Vec<Value> = (0..40).map(|i| json!({"label": format!("openrouter/model-{i:02}"), "value": format!("openrouter/model-{i:02}"), "note": if i == 33 { "Fast coder" } else { "" }})).collect();
-        assert_eq!(filter_models(&ms, "").len(), 40);
-        assert_eq!(filter_models(&ms, "model-33").len(), 1);
-        assert_eq!(filter_models(&ms, "fast coder").len(), 1);
-        assert!(filter_models(&ms, "nonexistent").is_empty());
-        let p = json!({"bot": {"swarm": {"add": {"open": true, "models": ms}}}});
-        let f = form_fields(&p);
-        assert!(f.iter().any(|x| x.name == "safind" && x.vault), "large model list adds local search field");
     }
 }

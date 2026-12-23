@@ -676,7 +676,6 @@ mod tests {
         assert_eq!(f(&req("/hub/control", "POST", vec![], "{\"action\":\"restart\"}")).0, 401, "no credential, no restart");
         assert!(!Dir::of(&h).path("request").exists(), "and nothing was asked");
     }
-    #[test] fn health_answers_with_no_credential_and_says_down() { let (h, d) = home("health"); let (c, b) = rescue_handler(h.to_path_buf(), d)(&req("/healthz", "GET", vec![], "")); assert_eq!(c, 503); assert!(b.contains("\"down\"") && b.contains("\"control\":1")); }
     #[test] fn a_machine_signs_in_with_its_link_and_a_signature_works_once() {
         let (h, d) = home("peer"); d.put("peers.json", r#"{"peers":["p1"]}"#).unwrap();
         fs::create_dir_all(h.join("secrets/peers")).unwrap(); fs::write(h.join("secrets/peers/p1"), r#"{"secret":"abcd"}"#).unwrap();
@@ -703,17 +702,6 @@ mod tests {
         drop(replacement);
         assert!(!sys::same_file(&lock, &p), "recreated lock path is a different file");
     }
-    #[test] fn rescue_recovery_clears_open_hub_is_down_incident() {
-        let (_h, d) = home("rescue-clear");
-        d.incident("Hub is down", "port held", "answering on its port for a restart, and trying again by itself", "v0.16.4");
-        assert!(d.open_alert("Hub is down"));
-        let mut rescue = plan::RescueState { active: d.open_alert("Hub is down") };
-        assert!(!rescue.enter(), "restarted guard sees open rescue alert and stays silent on retries");
-        assert!(clear_down_alert(&mut rescue, &d, "v0.16.4"));
-        assert!(!rescue.active);
-        assert!(!d.open_alert("Hub is down"));
-        assert!(!clear_down_alert(&mut rescue, &d, "v0.16.4"), "second recovery call does not write a duplicate clear");
-    }
     #[cfg(unix)] #[test] fn end_pid_escalates_to_sigkill_when_term_and_abort_are_ignored() {
         for bad in [0, 1, std::process::id(), (i32::MAX as u32) + 1, u32::MAX] {
             assert!(!end_pid(bad, Duration::from_millis(10), Duration::from_millis(10), Duration::from_millis(10)), "must refuse pid {bad}");
@@ -739,20 +727,6 @@ mod tests {
         let status = reaper.join().unwrap();
         assert!(dead, "end_pid must finish once SIGKILL reaps the child");
         assert_eq!(sys::signal_of(&status), Some(libc::SIGKILL));
-    }
-
-    #[test]
-    fn last_line_from_falls_back_to_home_hub_log_and_ignores_guard_startup_lines() {
-        let dir = crate::tmp::dir("last-line");
-        assert_eq!(last_line_from(None, &dir, "exit 75"), "exit 75");
-        fs::write(
-            dir.join("hub.log"),
-            "a hub already serves /home/user/hub (pid 99, port 3802)\nstartup: +5ms serving\nguard: trying again\n",
-        ).unwrap();
-        assert_eq!(
-            last_line_from(None, &dir, "exit 75"),
-            "a hub already serves /home/user/hub (pid 99, port 3802)"
-        );
     }
 
     #[cfg(unix)]

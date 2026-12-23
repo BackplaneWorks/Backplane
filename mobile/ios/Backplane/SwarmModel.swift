@@ -1,7 +1,7 @@
 import Foundation
 
 // Swarms (docs/SWARM.md, Client data; feature `swarm`): a permanent room whose members are threads. The hub's data as typed values and the few
-// decisions the phone makes from it, each a pure function with a test (Tests/SwarmModelTests.swift; Foundation only, compiled alone).
+// decisions the phone makes from it, each a pure function (Foundation only).
 // A swarm across linked machines (the hub's bots/xswarm.rs) is drawn in the hub's own words, the same on every client: a member elsewhere has a
 // `machine` (its badge, `@Desk`, on its chip, posts and claims; a member here has none), `room.sync` says where the swarm runs and what is wrong
 // or was just put right, a claim has its `line`, and the sheets offer the hub's `places` (This machine, then each linked one).

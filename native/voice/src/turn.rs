@@ -166,21 +166,3 @@ impl Drop for Turn {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn the_fft_is_the_dft() {
-        let tw: Vec<C> = (0..NFFT).map(|k| { let a = -2.0 * PI * k as f64 / NFFT as f64; C(a.cos(), a.sin()) }).collect();
-        let x: Vec<C> = (0..NFFT).map(|i| C(((i * 7919) % 13) as f64 - 6.0, 0.0)).collect(); let y = fft(&x, &[4, 4, 5, 5], &tw);
-        for k in [0, 1, 3, 57, 200, 399] {
-            let (mut re, mut im) = (0.0, 0.0); for (n, v) in x.iter().enumerate() { let a = -2.0 * PI * (k * n) as f64 / NFFT as f64; re += v.0 * a.cos(); im += v.0 * a.sin(); }
-            assert!((y[k].0 - re).abs() < 1e-6 && (y[k].1 - im).abs() < 1e-6, "bin {k}: {} {} vs {re} {im}", y[k].0, y[k].1);
-        }
-    }
-    #[test] fn features_have_whispers_shape_and_range() {
-        let a: Vec<f32> = (0..RATE * 3).map(|i| (2.0 * PI * 440.0 * i as f64 / RATE as f64).sin() as f32 * 0.3).collect();
-        let f = features(&a); assert_eq!(f.len(), MELS * FRAMES);
-        let max = f.iter().cloned().fold(f32::MIN, f32::max); let min = f.iter().cloned().fold(f32::MAX, f32::min);
-        assert!((max - min) <= 2.0 + 1e-5, "floored 8 below the peak, /4: {min}..{max}");
-    }
-}

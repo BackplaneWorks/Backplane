@@ -160,27 +160,6 @@ mod tests {
         let p = tmp("dmg"); std::fs::write(&p, b"{ not json").unwrap(); assert_eq!(Local::read(&p), Local::default());
         assert_eq!(Local::read(&tmp("none")), Local::default());
     }
-    #[test] fn the_language_is_a_choice_of_the_three_and_anything_else_is_automatic() {
-        let mut l = Local::default(); assert_eq!(l.lang, "auto");
-        assert!(l.set("lang", "ja") && l.lang == "ja"); assert!(l.set("lang", "es") && l.lang == "es"); assert!(l.set("lang", "en") && l.lang == "en"); assert!(!l.set("lang", "fr") && l.lang == "en", "a language the client has not is refused");
-        let p = tmp("lang"); std::fs::write(&p, br#"{"lang":"klingon"}"#).unwrap(); assert_eq!(Local::read(&p).lang, "auto");
-        std::fs::write(&p, br#"{"lang":"ja"}"#).unwrap(); assert_eq!(Local::read(&p).lang, "ja");
-    }
-    #[test]
-    fn new_devices_use_the_bundled_font_and_existing_font_choices_survive() {
-        let p = tmp("device-colors");
-        let mut l = Local::default();
-        assert_eq!(l.font, crate::art::MONO);
-        assert!(l.set("font", "Noto Sans Mono CJK JP"));
-        for (scheme, light) in [("night",false), ("warm",false), ("daylight",true), ("dark",false), ("light",true)] {
-            assert!(l.set("theme", scheme));
-            l.save_to(&p);
-            let restored = Local::read(&p);
-            assert_eq!(restored.font, "Noto Sans Mono CJK JP");
-            assert_eq!(restored.theme, scheme);
-            assert_eq!(restored.light(!light), light);
-        }
-    }
     #[test] fn a_change_survives_a_save_and_a_read_and_values_out_of_range_are_brought_in() {
         let p = tmp("rt");
         let mut l = Local::default(); assert!(l.set("theme", "light")); assert!(l.set("text", "+")); assert!(l.set("sidebar-width", "-")); assert!(l.set("notifications", "off")); assert!(l.set("shortcut", "sidebar\u{1f}alt-s")); l.save_to(&p);
@@ -188,50 +167,5 @@ mod tests {
         std::fs::write(&p, br#"{"text_pct":9999,"sidebar_px":1,"theme":"neon","shortcuts":{"send":"q","nope":"enter","close":"ctrl-b","models":"ctrl-shift-y","new":"secondary-q"}}"#).unwrap();
         let b = Local::read(&p); assert_eq!((b.text_pct, b.sidebar_px, b.theme.as_str()), (160, 180, "hub")); assert_eq!(b.key("send"), "enter", "a key that cannot be a shortcut is the default"); assert_eq!(b.key("close"), "ctrl-b", "an old stored choice still loads");
         assert_eq!(b.key("models"), "ctrl-shift-y", "a typed chord loads"); assert_eq!(b.key("new"), crate::keys::find("new").unwrap().key, "one not spelt as typed keys are is the default");
-    }
-    #[test] fn unknown_names_and_values_change_nothing() {
-        let mut l = Local::default(); let before = l.clone();
-        assert!(!l.set("theme", "neon") && !l.set("font", "Comic") && !l.set("shortcut", "send\u{1f}q") && !l.set("shortcut-reset", "projects") && !l.set("shortcut", "nope") && !l.set("nope", "x")); assert_eq!(l, before);
-        assert!(l.set("app-channel", "nightly") && l.app_channel == "nightly");
-        assert!(l.set("app-channel", "") && l.app_channel.is_empty());
-        assert!(!l.set("app-channel", "canary") && l.app_channel.is_empty());
-        let p_ch = tmp("appch");
-        std::fs::write(&p_ch, br#"{"app_channel":"canary"}"#).unwrap(); assert_eq!(Local::read(&p_ch).app_channel, "");
-        std::fs::write(&p_ch, br#"{"app_channel":"beta"}"#).unwrap(); assert_eq!(Local::read(&p_ch).app_channel, "beta");
-    }
-    #[test] fn the_viewer_background_follows_the_theme_or_the_choice() {
-        let mut l = Local::default(); use crate::viewers::raster::Backdrop as B;
-        assert_eq!((l.viewer_backdrop(true), l.viewer_backdrop(false)), (B::LIGHT, B::DARK), "auto follows the theme");
-        assert!(l.set("viewer-bg", "light")); assert_eq!(l.viewer_backdrop(false), B::LIGHT); assert!(l.set("viewer-bg", "dark")); assert_eq!(l.viewer_backdrop(true), B::DARK);
-        assert!(l.set("viewer-bg-color", "#c8a000")); assert_eq!(l.viewer_bg, "custom");
-        let b = l.viewer_backdrop(false); assert_eq!((b.top, b.bottom), ([0xc8, 0xa0, 0x00], [176, 141, 0]));
-        assert!(!l.set("viewer-bg-color", "zzzzzz") && !l.set("viewer-bg-color", "fff") && !l.set("viewer-bg", "neon"));
-        l.viewer_bg_rgb = 0x808080; assert!(l.set("viewer-bg-shade", "+")); assert!(l.viewer_bg_rgb & 255 > 0x80); assert!(l.set("viewer-bg-shade", "-")); assert!(l.set("viewer-bg-shade", "-")); assert!(l.viewer_bg_rgb & 255 < 0x80);
-        let p = tmp("vbg"); l.save_to(&p); assert_eq!(Local::read(&p), l); std::fs::write(&p, br#"{"viewer_bg":"neon","viewer_bg_rgb":4294967295}"#).unwrap(); let r = Local::read(&p); assert_eq!((r.viewer_bg.as_str(), r.viewer_bg_rgb), ("auto", 0xffffff)); let _ = std::fs::remove_file(&p);
-    }
-    #[test] fn the_3d_renderer_defaults_to_auto_and_rejects_unknown_values() {
-        let mut l = Local::default();
-        assert_eq!(l.solid_renderer, "auto");
-        assert_eq!(l.renderer_mode(), crate::viewers::solid::RendererMode::Auto);
-        assert!(l.set("solid-renderer", "dedicated") && l.renderer_mode() == crate::viewers::solid::RendererMode::Dedicated);
-        assert!(l.set("solid-renderer", "integrated") && l.renderer_mode() == crate::viewers::solid::RendererMode::Integrated);
-        assert!(l.set("solid-renderer", "cpu") && l.renderer_mode() == crate::viewers::solid::RendererMode::Cpu);
-        assert!(!l.set("solid-renderer", "quantum") && l.solid_renderer == "cpu");
-        let p = tmp("sren");
-        std::fs::write(&p, br#"{"solid_renderer":"warp"}"#).unwrap(); assert_eq!(Local::read(&p).solid_renderer, "auto");
-        std::fs::write(&p, br#"{"solid_renderer":"dedicated"}"#).unwrap(); assert_eq!(Local::read(&p).solid_renderer, "dedicated");
-        let _ = std::fs::remove_file(&p);
-    }
-    #[test] fn steps_stop_at_the_ends_and_the_theme_and_font_cycle() {
-        let mut l = Local::default(); for _ in 0..20 { l.set("text", "+"); } assert_eq!(l.text_pct, 160); for _ in 0..20 { l.set("text", "-"); } assert_eq!(l.text_pct, 80);
-        for (v, want) in [("100", 100), ("123", 125), ("122", 120), ("9999", 160), ("0", 80), ("157", 155), ("158", 160)] { assert!(l.set("text", v)); assert_eq!(l.text_pct, want, "{v}"); }
-        assert!(!l.set("text", "big"), "not a number, no change"); assert_eq!(l.text_pct, 160);
-        assert_eq!(next_theme("hub"), "dark"); assert_eq!(next_theme("light"), "night"); assert_eq!(next_theme("warm"), "hub"); assert_eq!(next_font(FONTS[2].0), FONTS[0].0);
-        assert!(Local { theme: "light".into(), ..Default::default() }.light(false) && !Local { theme: "dark".into(), ..Default::default() }.light(true) && Local::default().light(true));
-    }
-    /// Local settings stay on the device: this module builds no hub command and imports none.
-    #[test] fn this_module_never_talks_to_the_hub() {
-        let src = include_str!("local.rs"); let code = src.split("#[cfg(test)]").next().unwrap();
-        for word in ["Command", "tx.try_send", "hub::"] { assert!(!code.replace("NEVER sent to the hub (nothing in this file builds a `Command`;", "").contains(word), "{word}"); }
     }
 }

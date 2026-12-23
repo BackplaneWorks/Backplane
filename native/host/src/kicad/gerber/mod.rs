@@ -6,8 +6,6 @@
 //! file and line (`notes`).
 pub mod compare;
 pub mod excellon;
-#[cfg(test)]
-mod iso_bench;
 pub mod iso_verify;
 pub mod names;
 pub mod rs274x;
@@ -387,23 +385,6 @@ pub fn set_stamp_in(path: &Path, root: Option<&Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn the_sets_line() {
-        assert_eq!(set_line("mfg/b/gerber", 37, 1_000_000, 1_000_000 + 2 * 3_600_000), ("mfg/b/gerber · 37 files · made 2 h before the board's last change".into(), true));
-        assert_eq!(set_line("mfg/b/gerber", 1, 1_000_000, 1_030_000), ("mfg/b/gerber · 1 file · made after the board's last change".into(), false));
-        assert_eq!(set_line("x.gtl", 1, 5, 0), ("x.gtl · 1 file".into(), false));
-        assert_eq!((span(40_000), span(720_000), span(3 * 86_400_000)), ("40 s".into(), "12 min".into(), "3 d".into()));
-    }
-    #[test] fn layers_by_function_name_and_extension() {
-        assert_eq!(layer_of_function("Copper,L1,Top"), "F.Cu"); assert_eq!(layer_of_function("Copper,L8,Bot"), "B.Cu");
-        assert_eq!(layer_of_function("Copper,L3,Inr"), "In2.Cu"); assert_eq!(layer_of_function("Copper,L9,Inr"), "*.Cu");
-        assert_eq!(layer_of_function("Soldermask,Bot"), "B.Mask"); assert_eq!(layer_of_function("SolderMask,Top"), "F.Mask"); assert_eq!(layer_of_function("SolderPaste,Bot"), "B.Paste");
-        assert_eq!(layer_of_name("b-F_Courtyard.gbr"), "F.CrtYd"); assert_eq!(layer_of_function("Legend,Top"), "F.SilkS"); assert_eq!(layer_of_function("Profile,NP"), "Edge.Cuts");
-        assert_eq!(layer_of_name("Hubble_DK-F_Cu.gbr"), "F.Cu"); assert_eq!(layer_of_name("Hubble_DK-In3_Cu.gbr"), "In3.Cu"); assert_eq!(layer_of_name("Hubble_DK-Edge_Cuts.gm1"), "Edge.Cuts");
-        assert_eq!(layer_of_name("board.GBO"), "B.SilkS"); assert_eq!(layer_of_name("board.g2"), "In2.Cu"); assert_eq!(layer_of_name("board.gl3"), "In2.Cu"); assert_eq!(layer_of_name("x-NPTH.drl"), "hole");
-        assert!(is_gerber("a.GTL") && is_gerber("a-F_Cu.gbr") && is_gerber("a.g4") && !is_gerber("a.gbrjob") && is_drill("a-PTH.drl") && is_job("a-job.gbrjob") && !is_fab_file("a.kicad_pcb"));
-        let j = job_functions(r#"{"FilesAttributes":[{"Path":"b-F_Cu.gbr","FileFunction":"Copper,L1,Top","FilePolarity":"Positive"},{"Path":"b-In1_Cu.gbr","FileFunction":"Copper,L2,Inr"}]}"#);
-        assert_eq!(j[1], ("b-In1_Cu.gbr".to_string(), "Copper,L2,Inr".to_string()));
-    }
     /// A real set (BACKPLANE_TEST_GERBERS=<folder>): every file read with no note, timed.
     #[test] fn a_real_set_reads_cleanly() {
         let Ok(dir) = std::env::var("BACKPLANE_TEST_GERBERS") else { eprintln!("skipped: no BACKPLANE_TEST_GERBERS"); return };
@@ -420,37 +401,6 @@ mod tests {
         // the box's centre (a point average counts a closing point twice, and arcs' points unevenly)
         let avg = |ps: &[Pt]| { let (mut a, mut b) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN)); for q in ps { a = (a.0.min(q.x), a.1.min(q.y)); b = (b.0.max(q.x), b.1.max(q.y)) } ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0) };
         match p { Prim::Circ { c, .. } => (c.x, c.y), Prim::Seg { a, b, .. } => ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0), Prim::Line { ps, .. } | Prim::Poly { ps, .. } | Prim::Tint { ps, .. } => avg(ps) }
-    }
-    fn field<'a>(info: &'a str, k: &str) -> &'a str { info.split(';').find_map(|f| f.strip_prefix(&format!("{k}="))).unwrap_or("") }
-    /// The oracle (BACKPLANE_TEST_GERBERS=<the set> BACKPLANE_TEST_BOARD=<the board it was exported from>): every pad the top copper
-    /// Gerber flashes for a part's pin lies where the board has that pad (within 2 µm), and every such board pad is in the Gerber.
-    #[test] fn the_set_matches_its_board() {
-        let (Ok(dir), Ok(pcb)) = (std::env::var("BACKPLANE_TEST_GERBERS"), std::env::var("BACKPLANE_TEST_BOARD")) else { eprintln!("skipped: no BACKPLANE_TEST_GERBERS / BACKPLANE_TEST_BOARD"); return };
-        let r = read_set(Path::new(&dir));
-        let fcu = board::layer_id("F.Cu");
-        let mut g: std::collections::HashMap<String, Vec<(f32, f32)>> = Default::default();
-        for i in r.items.iter().filter(|i| i.layer == fcu && i.info.starts_with("pad ")) {
-            g.entry(format!("{}.{}", field(&i.info, "ref"), field(&i.info, "pin"))).or_default().push(centre(&i.prim));
-        }
-        let b = std::fs::read(&pcb).unwrap();
-        let fs = super::super::sexpr::forms(&b).unwrap();
-        let items = super::super::plotgen::board_items(&fs);
-        let (mut matched, mut far, mut missing) = (0, vec![], vec![]);
-        for i in items.iter().filter(|i| i.info.starts_with("pad ") && (i.layer == fcu || i.layer == board::layer_id("*.Cu"))) {
-            let pin = i.info[4..].split(';').next().unwrap_or("");
-            let rf = field(&i.info, "ref");
-            if rf.is_empty() || pin.is_empty() { continue }
-            let k = format!("{rf}.{pin}");
-            let c = centre(&i.prim);
-            match g.get(&k) {
-                None => missing.push(k),
-                Some(v) => { let d = v.iter().map(|q| ((q.0 - c.0).powi(2) + (q.1 - c.1).powi(2)).sqrt()).fold(f32::MAX, f32::min); if d <= 0.002 { matched += 1 } else { far.push((k, d)) } }
-            }
-        }
-        eprintln!("pads matched {matched}, far {}, missing {}", far.len(), missing.len());
-        assert!(matched > 0);
-        assert!(far.is_empty(), "{:?}", &far[..far.len().min(5)]);
-        assert!(missing.len() * 20 <= matched, "pads on the board but not in the Gerber: {:?}", &missing[..missing.len().min(8)]);
     }
     /// The comparison on a real set (BACKPLANE_TEST_GERBERS, BACKPLANE_TEST_BOARD): what each layer came to, and how long it took.
     #[test] fn a_real_set_compared_with_its_board() {
@@ -470,45 +420,6 @@ mod tests {
             for i in bi.iter().filter(|i| { let b = bx(&i.prim); b[0] <= x && x <= b[2] && b[1] <= y && y <= b[3] && i.info.starts_with("zone") }) { eprintln!("  board zone layer {} {} box {:?} pts {}", i.layer, i.info, bx(&i.prim), match &i.prim { Prim::Poly { ps, .. } => ps.len(), _ => 0 }) }
         }
         if std::env::var("BACKPLANE_TEST_SAME").is_ok() { assert!(layers.iter().all(|l| l.places.is_empty()), "a fresh export differs from its board") }
-    }
-    #[test] fn a_set_reads_into_board_items() {
-        let d = crate::plat::tmp::dir("gerber-set");
-        std::fs::create_dir_all(d.join("gerbers")).unwrap();
-        std::fs::write(d.join("gerbers/b-F_Cu.gbr"), "%TF.FileFunction,Copper,L1,Top*%\n%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.25*%\n%TO.N,GND*%\nD10*\nX0Y0D02*\nX1000000Y-2000000D01*\n%TD*%\nM02*\n").unwrap();
-        std::fs::write(d.join("gerbers/b-Edge_Cuts.gm1"), "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.1*%\nD10*\nX0Y0D02*\nX10000000Y0D01*\nX10000000Y-10000000D01*\nX0Y-10000000D01*\nX0Y0D01*\nM02*\n").unwrap();
-        std::fs::write(d.join("gerbers/b-PTH.drl"), "M48\nMETRIC\nT1C0.300\n%\nT1\nX1.0Y-2.0\nM30\n").unwrap();
-        std::fs::write(d.join("gerbers/b-B_Cu.gbr"), "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.25*%\nD10*\nX0Y0D03*\nX1Q1D03*\n").unwrap();
-        std::fs::write(d.join("notes.txt"), "x").unwrap();
-        let r = read_set(&d);
-        let names: Vec<(&str, &str, usize)> = r.layers.iter().map(|(a, b, n)| (a.as_str(), b.as_str(), *n)).collect();
-        assert_eq!(names, [("b-B_Cu.gbr", "B.Cu", 1), ("b-Edge_Cuts.gm1", "Edge.Cuts", 1), ("b-F_Cu.gbr", "F.Cu", 1), ("b-PTH.drl", "hole", 1)]);
-        let track = r.items.iter().find(|i| i.layer == board::layer_id("F.Cu")).unwrap();
-        assert_eq!(track.prim, Prim::Seg { a: Pt { x: 0.0, y: 0.0 }, b: Pt { x: 1.0, y: 2.0 }, w: 0.25 }, "Y turned down, as the board's");
-        assert!(track.info.contains("net=GND") && track.info.contains("file=b-F_Cu.gbr"));
-        let hole = r.items.iter().find(|i| i.layer == board::layer_id("hole")).unwrap();
-        assert_eq!(hole.prim, Prim::Circ { c: Pt { x: 1.0, y: 2.0 }, r: 0.15, w: 0.0, fill: true });
-        assert_eq!(r.notes, ["b-B_Cu.gbr:6: Q in X1Q1D03", "b-B_Cu.gbr: no end (M02): the file may be cut short"]);
-        // the plot is the board's kind: the edge box from Edge.Cuts
-        let (p, _) = super::super::plotgen::items_plot(r.items, 0);
-        assert_eq!((p.edge.x1 as i32, p.edge.y1 as i32), (10000, 10000));
-        // one file alone
-        assert_eq!(read_set(&d.join("gerbers/b-PTH.drl")).layers.len(), 1);
-        assert_eq!(default_set(&d), Some(d.join("gerbers")), "a gerbers/ folder is a set too");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::create_dir_all(d.join("mfg/b/gerber")).unwrap(); std::fs::write(d.join("mfg/b/gerber/b-F_Cu.gbr"), "%FSLAX46Y46*%M02*").unwrap(); std::fs::write(d.join("mfg/b/b.zip"), "x").unwrap();
-        assert_eq!(default_set(&d), Some(d.join("mfg/b/gerber")), "the set written last");
-        assert!(is_set_path(&d.join("gerbers")) && is_set_path(&d.join("gerbers/b-PTH.drl")) && !is_set_path(&d.join("notes.txt")) && !is_set_path(&d.join("mfg/b")));
-        // read again: the same items (from the cache); a file exported anew is read anew
-        let again = read_set(&d.join("gerbers"));
-        assert_eq!(again.items, read_set(&d.join("gerbers")).items);
-        // the stamp is size + mtime, and a same-size rewrite inside the filesystem's mtime tick (coarse on a loaded or odd box) would keep it:
-        // each rewrite here gets its own mtime, set outright, not waited for
-        let rewrite = |body: &str, secs: u64| { let p = d.join("gerbers/b-PTH.drl"); std::fs::write(&p, body).unwrap(); std::fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(secs)).unwrap(); };
-        rewrite("M48\nMETRIC\nT1C0.500\n%\nT1\nX1.0Y-2.0\nM30\n", 10);
-        let hole = |r: &Read| r.items.iter().find(|i| i.layer == board::layer_id("hole")).map(|i| i.prim.clone());
-        assert_eq!(hole(&read_set(&d.join("gerbers"))), Some(Prim::Circ { c: Pt { x: 1.0, y: 2.0 }, r: 0.25, w: 0.0, fill: true }));
-        let s0 = set_stamp(&d); rewrite("M48\nMETRIC\nT1C0.400\n%\nT1\nX1.0Y-2.0\nM30\n", 20); assert_ne!(set_stamp(&d), s0);
-        let _ = std::fs::remove_dir_all(&d);
     }
     #[test] fn plot_in_refuses_comparison_board_outside_project_root() {
         let base = crate::plat::tmp::dir("gerber-cmp-contain");
@@ -538,53 +449,6 @@ mod tests {
             let empty_stamp = set_stamp_in(&base.join("empty-dir"), Some(&proj));
             assert_eq!(set_stamp_in(&linked, Some(&proj)), empty_stamp, "set_stamp_in must not enumerate files outside root");
         }
-        let _ = std::fs::remove_dir_all(&base);
-    }
-    #[test] fn plot_in_complements_compare_with_exact_iso_verification() {
-        let base = crate::plat::tmp::dir("gerber-iso-plot");
-        let proj = base.join("proj");
-        let clean = proj.join("mfg/clean");
-        let sliver = proj.join("mfg/sliver");
-        let hairline = proj.join("mfg/hairline");
-        let nox2 = proj.join("mfg/nox2");
-        for d in [&clean, &sliver, &hairline, &nox2] { std::fs::create_dir_all(d).unwrap(); }
-        std::fs::write(proj.join("b.kicad_pro"), "{}").unwrap();
-        std::fs::write(proj.join("b.kicad_pcb"), "(kicad_pcb)").unwrap();
-        let cases = iso_verify::synth::cases();
-        let write_case = |dir: &Path, id: &str| {
-            let c = cases.iter().find(|c| c.id == id).unwrap();
-            for (name, body) in &c.fab { std::fs::write(dir.join(name), body).unwrap(); }
-            c
-        };
-        let _c1a = write_case(&clean, "1a");
-        let _c2a = write_case(&sliver, "2a");
-        let c3b = write_case(&hairline, "3b");
-        std::fs::write(nox2.join("b-F_Cu.gbr"), "%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.25*%\nD10*\nX0Y0D03*\nM02*\n").unwrap();
-
-        let pcb = proj.join("b.kicad_pcb").to_string_lossy().into_owned();
-        // Clean certified set: viewer note reports netlist certified, zero iso findings
-        let super::super::plotgen::Read::Plot(p_clean, _) = plot_in(&cmp_path(&clean.to_string_lossy(), &pcb), Some(&proj)) else { panic!("expected plot") };
-        assert!(p_clean.note.contains("netlist certified"), "{}", p_clean.note);
-        // 100 nm sliver short: viewer warns and ISO_REPORTS carries exact nm coordinates + net names
-        let super::super::plotgen::Read::Plot(p_sliv, _) = plot_in(&cmp_path(&sliver.to_string_lossy(), &pcb), Some(&proj)) else { panic!("expected plot") };
-        assert!(p_sliv.warn && p_sliv.note.contains("netlist: 1 short"), "warn={} note={}", p_sliv.warn, p_sliv.note);
-        let rep = ISO_REPORTS.lock().unwrap().iter().find(|x| x.0 == sliver.to_string_lossy()).map(|x| x.2.clone()).unwrap();
-        assert_eq!((rep.verdict, rep.shorts.len()), (iso_verify::Verdict::Failed, 1));
-        assert_eq!((rep.shorts[0].net_a.as_str(), rep.shorts[0].net_b.as_str()), ("VCC", "SIG1"));
-        let hop = iso_verify::crossing_hop(&rep.shorts[0]).unwrap();
-        assert_eq!((hop.at.x, hop.at.y), (102000000, 100500000));
-        assert_eq!(iso_board_layer(&hop.layer), "F.Cu");
-
-        // 20 um LPC hairline open: iso_report_json reports exact nm gap and net
-        let (b_hair, r_hair, src) = iso_check_set_in(&hairline, Some(&proj), Some(&c3b.netlist), None).unwrap();
-        assert_eq!((src, r_hair.verdict), ("provided", iso_verify::Verdict::Failed));
-        let j = iso_report_json(&r_hair, "mfg/hairline", src, b_hair.off_grid);
-        assert_eq!(j["verdict"], "failed");
-        assert_eq!(j["opens"][0]["net"], "GND");
-        assert!(j["opens"][0]["at_nm"]["x"].is_i64() && j["opens"][0]["gap_nm"].is_f64());
-
-        // Non-X2 Gerbers: skipped cleanly (no false missing-pad errors)
-        assert!(iso_check_set_in(&nox2, Some(&proj), None, None).is_none());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

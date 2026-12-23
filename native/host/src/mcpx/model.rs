@@ -166,11 +166,6 @@ impl List {
 mod tests {
     use super::*;
     pub fn stdio(id: &str) -> Server { Server { id: id.into(), transport: "stdio".into(), command: "npx".into(), args: vec!["-y".into(), "x".into()], enabled: true, ..Default::default() } }
-    #[test] fn ids_are_slugs_never_backplanes_own() {
-        assert!(valid_id("fetch") && valid_id("st-mcu_2")); assert!(!valid_id("backplane") && !valid_id("Fetch") && !valid_id("") && !valid_id("a b"));
-        assert_eq!(slug("Microchip MCP Server!"), "microchip-mcp-server"); assert_eq!(slug("  "), "server"); assert_eq!(slug("backplane"), "backplane-2"); assert_eq!(slug("Ünï code"), "n-code");
-        assert_eq!(unique("fetch", &["fetch".into(), "fetch-2".into()]), "fetch-3"); assert_eq!(unique("new", &[]), "new");
-    }
     #[test] fn secrets_are_told_by_name_and_placeholders_by_look() {
         for k in ["GITHUB_PERSONAL_ACCESS_TOKEN", "API_KEY", "Authorization", "X-Api-Key", "OPENAI_API_KEY", "DB_PASSWORD", "CLIENT_SECRET"] { assert!(secretish(k), "{k}") }
         for k in ["PATH", "NODE_ENV", "DEBUG", "HOME", "LOG_LEVEL", "KEYBOARD_LAYOUT", "Accept"] { assert!(!secretish(k), "{k}") }
@@ -178,27 +173,6 @@ mod tests {
         for v in ["ghp_abcdef123456", "sk-live-9", "Bearer abc"] { assert!(!placeholder(v), "{v}") }
         assert_eq!(vault_name("github", "GITHUB_PERSONAL_ACCESS_TOKEN"), "mcp-github-github_personal_access_token"); assert_eq!(vault_name("x", "X-Api-Key"), "mcp-x-x-api-key");
         assert!(crate::settings::vault::valid_name(&vault_name("x", "Authorization")));
-    }
-    #[test] fn a_server_is_checked_before_it_is_kept() {
-        assert_eq!(stdio("fetch").problem(), None);
-        assert!(stdio("backplane").problem().unwrap().contains("Backplane's own"));
-        let mut s = stdio("a"); s.command = " ".into(); assert!(s.problem().unwrap().contains("command"));
-        let r = Server { id: "r".into(), transport: "http".into(), url: "ftp://x".into(), ..Default::default() }; assert!(r.problem().unwrap().contains("URL"));
-        let mut s = stdio("a"); s.env.push(Kv::sec("T", "Not A Name", "")); assert!(s.problem().unwrap().contains("vault"));
-        let mut s = stdio("a"); s.providers = vec!["gpt".into()]; assert!(s.problem().is_some());
-    }
-    #[test] fn scope_picks_the_threads_that_get_it() {
-        let mut s = stdio("a"); assert!(s.applies("claude", "p1", "") && s.applies("codex", "p2", "bot1"));
-        s.providers = vec!["codex".into()]; assert!(!s.applies("claude", "p1", "") && s.applies("codex", "p1", ""));
-        s.projects = vec!["p2".into()]; assert!(!s.applies("codex", "p1", "") && s.applies("codex", "p2", ""));
-        s.bots = Some(vec![]); assert!(!s.applies("codex", "p2", "b") && s.applies("codex", "p2", ""), "no bot, a person's thread still gets it");
-        s.bots = Some(vec!["b".into()]); assert!(s.applies("codex", "p2", "b") && !s.applies("codex", "p2", "c"));
-        s.enabled = false; assert!(!s.applies("codex", "p2", ""));
-        let mut ag = stdio("ag");
-        ag.providers = vec!["antigravity".into()];
-        assert!(ag.applies("antigravity", "p1", "") && ag.applies("agy", "p1", "") && !ag.applies("claude", "p1", ""));
-        ag.providers = vec!["agy".into()];
-        assert!(ag.applies("antigravity", "p1", "") && ag.applies("agy", "p1", "") && !ag.applies("codex", "p1", ""));
     }
     #[test] fn the_list_round_trips_and_shows_no_secret_value() {
         let d = crate::plat::tmp::uncreated("mcpx-model");

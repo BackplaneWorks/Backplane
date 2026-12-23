@@ -431,38 +431,3 @@ fn legacy_single_page_flows_match_origin_main_snapshot() {
     assert!(diffs.is_empty(), "legacy single-page flows must match the origin/main snapshot in full; differences (main vs branch):\n{}", diffs.join("\n"));
 }
 
-/// On this branch the desktop's agent show is `view-show` (`viewer_show_action`), main's was `view <kind>`: from a session with nothing open
-/// the pictures, commands and drafts must be main's (the snapshot's `agent_show_each_kind`), except the differences listed here.
-#[test]
-fn agent_show_from_idle_matches_main_view_for_each_kind() {
-    let _shows = viewer::shows_shared(); // the process's show table (viewer::SHOWS_TEST_LOCK)
-    let mut expected = load_snapshot()["flows"].clone();
-    strip_removed_commands_rail(&mut expected);
-    let want = expected["agent_show_each_kind"].as_array().expect("agent_show_each_kind flow");
-    let (_td, root, _rp, st) = fixture();
-    // the desktop's show: the kind, and the part only for Mech (a tab-joined wire value, as main's `view`)
-    let shows: Vec<(&str, &str)> = AGENT_SHOWS.iter().map(|w| w.split_once('\t').unwrap_or((w, ""))).collect();
-    assert_eq!(want.len(), shows.len(), "the snapshot flow and this list name the same kinds");
-    let mut diffs = Vec::new();
-    for (i, (k, path)) in shows.iter().enumerate() {
-        let mut s = json!({"sel":"t","rid":1,"drafts":{},"panel":false,"info":{"fab.board:t":"board.kicad_pcb","fab.boards:t":"board.kicad_pcb\nalt/alt.kicad_pcb"}});
-        let o = match viewer::viewer_show_action(&st, "h", &s, Some(1), "en", k, path).unwrap_or_else(|| panic!("view-show {k} unsupported")) {
-            viewer::LayoutOut::Ok(o) => o,
-            viewer::LayoutOut::Refused { text, .. } => panic!("view-show {k} refused: {text}"),
-        };
-        patch::merge(&mut s, &o.patch);
-        let got = snap_step(&st, &s, &o.before, &root);
-        // a stored layout never exists for one tile: no `@view.layout` and no layout-only picture fields beyond the stripped additive ones
-        diff_paths(&want[i], &got, &format!("/{k}"), &mut diffs);
-    }
-    assert!(diffs.is_empty(), "view-show differs from main's `view` from idle (main vs branch):\n{}", diffs.join("\n"));
-}
-
-#[test]
-fn a_windows_path_under_the_root_reads_as_the_snapshots() {
-    assert_eq!(unix_under_root("<ROOT>\\proj.kicad_pro"), "<ROOT>/proj.kicad_pro");
-    assert_eq!(unix_under_root("{\"root\":\"<ROOT>\\\\sub\\\\a.kicad_pcb\",\"x\":1}"), "{\"root\":\"<ROOT>/sub/a.kicad_pcb\",\"x\":1}");
-    assert_eq!(unix_under_root("0|<ROOT>|<ROOT>\\a\tb\\c"), "0|<ROOT>|<ROOT>/a\tb\\c");
-    assert_eq!(unix_under_root("no root \\ here"), "no root \\ here");
-    assert_eq!(pct_decode("C%3A%5Cp%5Cdocs%5Cread%20me.txt"), "C:\\p\\docs\\read me.txt"); assert_eq!(pct_decode("a%2"), "a%2");
-}

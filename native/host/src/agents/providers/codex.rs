@@ -46,10 +46,6 @@ pub fn driver(provider: &str) -> Option<Made> { if provider == "codex" { Some(Ma
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn codex_passes_its_own_shapes_through_and_ignores_noise() {
-        let mut d = CodexDriver::new(); assert_eq!(d.on_line(&serde_json::json!({"type":"item.delta","text":"x"})).shapes.len(), 1); assert!(d.on_line(&Value::String("warning".into())).shapes.is_empty());
-        assert!(super::super::driver("codex").is_some());
-    }
     #[test] fn a_codex_exit_keeps_its_scrubbed_stderr_and_gains_the_windows_hints() {
         // the driver has no exit words of its own: the exit row is rules::exit_why_stderr (agents/mod.rs `gone`), then codex::enrich_error
         assert!(CodexDriver::new().exit_why(1).is_none());

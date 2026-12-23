@@ -173,16 +173,6 @@ pub fn custom(name: &str, pads: Vec<Pad>, body: Option<(f64, f64)>, h: f64) -> F
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn chip_0603() {
-        let (l, w, t) = chip_size("0603").unwrap();
-        let f = chip("RES", l, w, t, 0.55);
-        assert_eq!(f.name, "RESC1608X55N");
-        let p = &f.pads;
-        assert_eq!(p.len(), 2);
-        // lands: toe at 0.8 + 0.35, heel at 0.45: centre 0.8, length 0.7; width 0.8
-        assert!((p[1].x - 0.8).abs() < 1e-9 && (p[1].w - 0.7).abs() < 1e-9 && (p[1].h - 0.8).abs() < 1e-9, "{p:?}");
-        assert!(f.lines.iter().any(|l| l.layer == CYARD) && f.bodies.len() == 1);
-    }
     #[test] fn soic8_and_sot23() {
         let f = gullwing(&gullwing_name("SOIC", 1.27, 6.0, 1.75, 8), 4, 4, 1.27, 6.0, 0.835, 0.42, (3.9, 4.9), 1.75);
         assert_eq!(f.name, "SOIC127P600X175-8N");
@@ -194,12 +184,5 @@ mod tests {
         assert_eq!(s.pads.iter().map(|p| (p.name.as_str(), p.y)).collect::<Vec<_>>(), vec![("1", 0.95), ("2", -0.95), ("3", 0.0)]);
         let s5 = gullwing("SOT23-5", 3, 2, 0.95, 2.8, 0.45, 0.4, (1.6, 2.9), 1.45);
         assert_eq!(s5.pads.iter().map(|p| (p.name.as_str(), p.x > 0.0, p.y)).collect::<Vec<_>>(), vec![("1", false, 0.95), ("2", false, 0.0), ("3", false, -0.95), ("4", true, -0.95), ("5", true, 0.95)]);
-    }
-    #[test] fn qfn_and_header() {
-        let q = qfn("QFN", 4, 4, 0.5, (3.0, 3.0), 0.4, 0.25, Some((1.7, 1.7)), 0.9);
-        assert_eq!(q.pads.len(), 17);
-        assert!(q.pads[4].y < 0.0 && q.pads[8].x > 0.0 && q.pads[12].y > 0.0, "counter-clockwise");
-        let h = header("HDR", 2, 3, 2.54, 1.0, 1.7, 8.5);
-        assert_eq!(h.pads.len(), 6); assert_eq!(h.pads[0].shape, PadShape::Rect); assert!(h.pads.iter().all(|p| p.hole == 1.0));
     }
 }

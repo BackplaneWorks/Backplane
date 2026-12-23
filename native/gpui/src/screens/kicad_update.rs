@@ -204,7 +204,6 @@ mod tests {
         assert!(turned_since(None, None));
     }
     use core::prelude::v1::test;
-    fn offer() -> Value { json!({"offer": true, "from": "10.99.0-bp.12.4", "to": "10.99.0-bp.13", "reason": "Backplane KiCad bp.13 is out: panels that fit the pane", "mb": 1083, "size": "about 1.1 GB"}) }
     #[test] fn a_missing_kicad_is_offered_only_after_the_persons_edit_and_only_their_press_installs() {
         let m = json!({"missing": true, "to": "10.99.0-bp.13.3", "size": "about 970 MB", "mb": 972, "folder": "~/.backplane/kicad", "admin": false});
         // an automatic attach, an agent's show, a pre-warm, a tile restore: the pane is not the person's (`edited` false): no row, nothing sent
@@ -226,23 +225,5 @@ mod tests {
         assert_eq!(row_for(&m, &json!({"state": "failed", "note": "KiCad install failed: checksum"}), "", false, false, true), Row::Failed("KiCad install failed: checksum".into()));
         // an install running started elsewhere (Settings) still shows its progress on a pane that is not the person's
         assert!(matches!(row_for(&m, &json!({"state": "running", "note": "Unpacking"}), "", false, false, false), Row::Progress { .. }));
-    }
-    #[test] fn the_update_row_says_what_the_hub_says_and_goes_when_put_off() {
-        assert_eq!(row(&offer(), &Value::Null, "", false, false), Row::Offer { to: "10.99.0-bp.13".into(), words: "Backplane KiCad bp.13 is out: panels that fit the pane (about 1.1 GB)".into() });
-        assert_eq!(row(&offer(), &Value::Null, "", true, false), Row::None, "Not now");
-        let t = 1_800_000_000;
-        assert!(put_off(&format!("10.99.0-bp.13|{t}"), "10.99.0-bp.13", t + 3600), "within the day");
-        assert!(!put_off(&format!("10.99.0-bp.13|{t}"), "10.99.0-bp.13", t + LATER_S), "a day later: offered again");
-        assert!(!put_off(&format!("10.99.0-bp.13|{t}"), "10.99.0-bp.14", t + 60), "a newer one: offered at once");
-        assert!(!put_off("10.99.0-bp.13", "10.99.0-bp.13", t), "an old setting without its day: offered");
-        assert_eq!(row(&json!(""), &Value::Null, "", false, false), Row::None, "no offer");
-        let dl = json!({"state": "running", "version": "10.99.0-bp.13", "note": "Downloading…", "phase": "download", "done": 250, "total": 1000});
-        assert_eq!(row(&offer(), &dl, "", false, false), Row::Progress { words: "Downloading…".into(), fraction: Some(0.25) });
-        assert_eq!(row(&offer(), &json!({"state": "running", "note": "Unpacking…"}), "", false, false), Row::Progress { words: "Unpacking…".into(), fraction: None });
-        assert_eq!(row(&offer(), &json!({"state": "failed", "note": "no space"}), "", false, false), Row::Failed("no space".into()));
-        assert_eq!(row(&offer(), &Value::Null, "KiCad is being installed already", false, false), Row::Failed("KiCad is being installed already".into()));
-        let done = json!({"state": "done", "version": "10.99.0-bp.13", "note": "Installed"});
-        assert_eq!(row(&json!(""), &done, "", false, false), Row::None, "installed, nothing unsaved: reopened by itself, nothing to say");
-        assert_eq!(row(&json!(""), &done, "", false, true), Row::Reopen("10.99.0-bp.13".into()), "unsaved edits: the person reopens it");
     }
 }

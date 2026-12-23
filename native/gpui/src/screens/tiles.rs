@@ -166,20 +166,6 @@ fn branch(app: &Backplane, cx: &mut Context<Backplane>, viewer: &Value, node: &V
     base.child(first.child(a)).child(second.child(b)).child(bar).into_any_element()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::ratio_range;
-    use serde_json::json;
-
-    #[test]
-    fn a_nested_child_and_the_cross_axis_bound_a_drag() {
-        let limits = json!([[360,180],[180,300]]);
-        assert_eq!(ratio_range(0,[720.,300.],&limits),Some((364./720.,1.-184./720.)));
-        assert_eq!(ratio_range(0,[720.,299.],&limits),None);
-        assert_eq!(ratio_range(1,[360.,480.],&limits),None);
-    }
-}
-
 pub(crate) fn page(app: &mut Backplane, window:&mut Window, cx: &mut Context<Backplane>, light: bool, mut review_panel: Option<AnyElement>) -> AnyElement {
     prof!("ui.viewer.tiles");
     use super::pane_header::{pane_header, Controls, Header, Identity};

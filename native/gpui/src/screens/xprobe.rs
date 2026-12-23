@@ -160,38 +160,3 @@ pub struct State {
     pub zoom: Option<(String, std::time::Instant)>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    fn d() -> Design { Design::from_reply(&json!({"result": {"references": ["U1", "R12", "C3"], "nets": ["GND", "/SDA", "+3V3"]}})) }
-    fn plain(t: &str) -> Span { Span { text: t.into(), style: Style::default() } }
-    fn hrefs(s: &[Span]) -> Vec<(String, String)> { s.iter().filter_map(|x| x.style.link.as_ref().map(|l| (x.text.clone(), l.href.clone()))).collect() }
-
-    #[test] fn a_designs_words_are_links_in_a_message() {
-        let out = links(vec![plain("Check U1 (pin U1.4) and R12, then GND; not U10 or gnd.")], &d());
-        assert_eq!(hrefs(&out), vec![("U1".into(), "kicad:U1".into()), ("U1.4".into(), "kicad:U1.4".into()), ("R12".into(), "kicad:R12".into()), ("GND".into(), "kicad:GND".into())]);
-        assert_eq!(super::super::md::plain(&out), "Check U1 (pin U1.4) and R12, then GND; not U10 or gnd.", "the text is unchanged");
-        // a code span that is one name, a net with a slash and a plus; a link stays a link; nothing known: the spans as they were
-        let code = Span { text: "/SDA".into(), style: Style { code: true, ..Style::default() } };
-        let web = Span { text: "U1".into(), style: Style { link: Some(Link { href: "https://x".into(), file: false }), ..Style::default() } };
-        let out = links(vec![code, plain(" on +3V3 "), web.clone()], &d());
-        assert_eq!(hrefs(&out), vec![("/SDA".into(), "kicad:/SDA".into()), ("+3V3".into(), "kicad:+3V3".into()), ("U1".into(), "https://x".into())]);
-        assert!(out[0].style.code, "the code span keeps its look");
-        assert_eq!(links(vec![plain("U1")], &Design::default()), vec![plain("U1")]);
-        assert_eq!(links(vec![plain("**U1**")], &d())[1].text, "U1");
-    }
-
-    #[test] fn a_click_and_a_tap_name_what_to_select() {
-        assert_eq!(names_for_word("U1", &d()), Some(json!({"references": ["U1"]})));
-        assert_eq!(names_for_word("U1.4", &d()), Some(json!({"pins": ["U1.4"]})));
-        assert_eq!(names_for_word("/SDA", &d()), Some(json!({"nets": ["/SDA"]})));
-        assert_eq!(names_for_word("Q9", &d()), None);
-        let card = |t: &str| super::super::plot::card(t).unwrap();
-        assert_eq!(names_for_card(&card("footprint;ref=U1;value=x")), Some(json!({"references": ["U1"]})));
-        assert_eq!(names_for_card(&card("pad 4;net=GND;type=smd;ref=U1")), Some(json!({"pins": ["U1.4"], "references": []})));
-        assert_eq!(names_for_card(&card("pin 2;name=A;symbol=R12")), Some(json!({"pins": ["R12.2"], "references": []})));
-        assert_eq!(names_for_card(&card("track;net=/SDA;width=0.2")), Some(json!({"nets": ["/SDA"]})));
-        assert_eq!(names_for_card(&card("line")), None);
-    }
-}

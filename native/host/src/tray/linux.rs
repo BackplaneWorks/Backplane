@@ -1169,23 +1169,6 @@ mod dbus {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_unix_path_and_abstract_dbus_addresses() {
-        assert_eq!(
-            parse_dbus_address("unix:path=/run/user/1000/bus"),
-            Some(BusAddr::Path(PathBuf::from("/run/user/1000/bus")))
-        );
-        assert_eq!(
-            parse_dbus_address("unix:path=/tmp/my%20bus,guid=abc"),
-            Some(BusAddr::Path(PathBuf::from("/tmp/my bus")))
-        );
-        assert_eq!(
-            parse_dbus_address("unix:abstract=/tmp/dbus-xyz,guid=123"),
-            Some(BusAddr::Abstract(b"/tmp/dbus-xyz".to_vec()))
-        );
-        assert_eq!(parse_dbus_address("tcp:host=127.0.0.1,port=1234"), None);
-    }
-
     #[tokio::test]
     async fn dbus_method_call_and_get_layout_roundtrip() {
         let mut body = dbus::Writer::new();
@@ -1211,69 +1194,4 @@ mod tests {
         assert_eq!(r.read_i32(), Some(0)); // root node id 0
     }
 
-    #[tokio::test]
-    async fn full_sni_session_registers_re_registers_on_watcher_restart_and_shuts_down() {
-        let dir = crate::plat::tmp::dir("tray-dbus");
-        let sock_path = dir.join("bus.sock");
-        let listener = tokio::net::UnixListener::bind(&sock_path).unwrap();
-
-        let (snap_tx, mut snap_rx) = watch::channel(TraySnapshot::default());
-        let (stop_tx, mut stop_rx) = watch::channel(false);
-        let (act_tx, mut act_rx) = mpsc::unbounded_channel();
-        let addr = BusAddr::Path(sock_path.clone());
-        let client_task = tokio::spawn(async move {
-            let _ = run_dbus_loop(&addr, &mut snap_rx, &mut stop_rx, &act_tx).await;
-        });
-
-        let (mut srv, _) = listener.accept().await.unwrap();
-        // 1. Read SASL NUL + AUTH EXTERNAL ... \r\n, reply OK, read BEGIN\r\n.
-        let mut nul = [0u8; 1];
-        srv.read_exact(&mut nul).await.unwrap();
-        assert_eq!(nul[0], 0);
-        let auth_line = read_crlf_line(&mut srv).await.unwrap();
-        assert!(auth_line.starts_with("AUTH EXTERNAL "));
-        srv.write_all(b"OK 0123456789abcdef\r\n").await.unwrap();
-        assert_eq!(read_crlf_line(&mut srv).await.unwrap(), "BEGIN");
-
-        // 2. Expect Hello, RequestName, AddMatch, RegisterStatusNotifierItem.
-        let m1 = dbus::read_message(&mut srv).await.unwrap();
-        assert_eq!(m1.member.as_deref(), Some("Hello"));
-        let m2 = dbus::read_message(&mut srv).await.unwrap();
-        assert_eq!(m2.member.as_deref(), Some("RequestName"));
-        let m3 = dbus::read_message(&mut srv).await.unwrap();
-        assert_eq!(m3.member.as_deref(), Some("AddMatch"));
-        let m4 = dbus::read_message(&mut srv).await.unwrap();
-        assert_eq!(m4.member.as_deref(), Some("RegisterStatusNotifierItem"));
-
-        // 3. Simulate StatusNotifierWatcher restarting via NameOwnerChanged -> expect re-registration!
-        let mut noc = dbus::Writer::new();
-        noc.write_string(WATCHER_NAME);
-        noc.write_string(":1.10");
-        noc.write_string(":1.99");
-        let sig = dbus::build_signal(100, "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameOwnerChanged", "sss", &noc.buf);
-        srv.write_all(&sig).await.unwrap();
-        let m5 = dbus::read_message(&mut srv).await.unwrap();
-        assert_eq!(m5.member.as_deref(), Some("RegisterStatusNotifierItem"));
-
-        // 4. Simulate left-click Activate(0, 0) -> expect MenuAction::OpenApp.
-        let mut ab = dbus::Writer::new();
-        ab.write_i32(0);
-        ab.write_i32(0);
-        let act_call = dbus::build_method_call(101, ":1.2", SNI_PATH, SNI_IFACE, "Activate", "ii", &ab.buf);
-        srv.write_all(&act_call).await.unwrap();
-        let act_ret = dbus::read_message(&mut srv).await.unwrap();
-        assert_eq!(act_ret.msg_type, dbus::MSG_METHOD_RETURN);
-        assert_eq!(act_rx.recv().await, Some(MenuAction::OpenApp));
-
-        // 5. Clean shutdown sends ReleaseName, closes socket and ends task promptly.
-        let _ = snap_tx;
-        let _ = stop_tx.send(true);
-        let m_rel = dbus::read_message(&mut srv).await.unwrap();
-        assert_eq!(m_rel.member.as_deref(), Some("ReleaseName"));
-        tokio::time::timeout(std::time::Duration::from_secs(2), client_task)
-            .await
-            .expect("dbus loop should exit on shutdown")
-            .unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

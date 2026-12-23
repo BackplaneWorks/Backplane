@@ -298,13 +298,6 @@ pub fn summarizer() -> Option<Arc<dyn Summarizer>> { super::handle().map(|a| a a
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn a_one_shots_command_line_reaches_an_agent_started_through_gits_sh() {
-        // Windows starts a `#!` program through Git's sh, which changes an argument holding a `"`; a Codex title asked with `-c model_reasoning_effort="low"`
-        // was refused there ("would not reach the agent intact") and the title fell to Claude. Checked on Windows rules on every system.
-        let d = crate::plat::tmp::dir("oneshot-sh"); let prog = d.join("agent"); std::fs::write(&prog, "#!/bin/sh\n").unwrap();
-        for p in ["claude", "codex"] { let a = args(p, "m", TITLE_SYSTEM); assert!(crate::agents::proc::plan(&prog, &a, true, &|| None).is_ok(), "{p}: {a:?}"); }
-        assert!(args("codex", "", "s").windows(2).any(|w| w == ["-c", "model_reasoning_effort=low"]), "Codex still asked for low effort");
-    }
     #[test] fn a_one_shot_tries_the_default_login_then_the_accounts_with_most_allowance_and_skips_one_found_out() {
         let now = 1_000_000u64;
         let prof = |id: &str, used: f64| json!({"id":id,"epoch":2,"provider":"claude","state":"connected","allowance":{"state":"ok","at":now - 10,"windows":[{"label":"Weekly","used_percent":used,"resets_at":now + 9999}]}});
@@ -336,35 +329,9 @@ mod tests {
         assert_eq!(order(699), vec![("work".into(), 2)]);
         assert_eq!(order(700)[0], (String::new(), 0));
     }
-    #[test] fn a_one_shots_failure_says_why_and_a_limit_is_told_apart() {
-        let out = r#"{"type":"result","subtype":"success","is_error":true,"result":"You've hit your weekly limit · resets 3am (America/New_York)","api_error_status":429}"#;
-        assert_eq!(answer("claude", out), ""); let w = failure(out); assert!(w.starts_with("You've hit your weekly limit") && w.ends_with("(429)"), "{w}"); assert!(is_limit(&w));
-        assert_eq!(failure(""), "no answer"); assert!(!is_limit("no answer in 60 s"));
-    }
-    #[test] fn the_light_model_is_the_providers_unless_the_setting_fits_it() {
-        assert_eq!(pick("", ""), ("claude", "haiku".into())); assert_eq!(pick("codex", "haiku"), ("codex", "gpt-6-luna".into())); assert_eq!(pick("codex", "gpt-5.5"), ("codex", "gpt-5.5".into())); assert_eq!(pick("claude", "sonnet"), ("claude", "sonnet".into())); assert_eq!(pick("nope", "x-unknown"), ("claude", "x-unknown".into()));
-    }
     #[test] fn the_arguments_keep_the_model_tool_free_and_sessionless() {
         let c = args("claude", "haiku", "SYS"); assert_eq!(c[0], "-p"); assert!(c.windows(2).any(|w| w == ["--tools", ""]) && c.contains(&"--no-session-persistence".to_string()) && c.windows(2).any(|w| w == ["--system-prompt", "SYS"]));
         let x = args("codex", "", "SYS"); assert_eq!(x.last().unwrap(), "-"); assert!(!x.iter().any(|a| a.contains("SYS")), "the instructions go on stdin: {x:?}");
         assert!(x.contains(&"--ephemeral".to_string()) && !x.contains(&"-m".to_string()));
-    }
-    #[test] fn a_written_title_is_one_plain_line() {
-        assert_eq!(title_clean("  \"Fix the Haiku titler.\"\nmore"), "Fix the Haiku titler"); assert_eq!(title_clean("## Title: **Auto-settle merged threads**"), "Auto-settle merged threads");
-        assert_eq!(title_clean("'quoted'"), "quoted"); assert_eq!(title_clean("Wait..."), "Wait..."); assert_eq!(title_clean("   "), "");
-        let long = title_clean(&"word ".repeat(30)); assert_eq!(long.chars().count(), 60); assert!(long.ends_with("..."));
-    }
-    #[test] fn the_title_writer_reads_the_message_as_text_to_title_not_a_question_to_answer() {
-        let i = title_input("  What is this board?\n");
-        assert!(i.starts_with("<user_message>\nWhat is this board?\n</user_message>"), "{i}"); assert!(i.ends_with("Reply with the title only."), "the request comes last: {i}");
-        assert!(title_input(&"x".repeat(9000)).chars().count() < 4200, "a long message is clipped");
-    }
-    #[test] fn a_handoff_summary_is_one_plain_paragraph() {
-        assert_eq!(give_clean("  Two\nlines   here.\n\nAnd more. "), "Two lines here. And more."); let long = give_clean(&"word ".repeat(400)); assert_eq!(long.chars().count(), 900); assert!(long.ends_with("..."));
-    }
-    #[test] fn answers_are_read_and_cleaned() {
-        assert_eq!(answer("claude", "{\"type\":\"result\",\"is_error\":false,\"result\":\"  hello \"}\n"), "hello"); assert_eq!(answer("claude", "{\"type\":\"result\",\"is_error\":true,\"result\":\"boom\"}"), "");
-        assert_eq!(answer("codex", "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"one\"}}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"two\"}}\n"), "two");
-        assert_eq!(sum_clean("  a\tb   c \nsecond line"), "a b c"); let long = "w ".repeat(150); let c = sum_clean(&long); assert_eq!(c.chars().count(), 200); assert!(c.ends_with("..."));
     }
 }

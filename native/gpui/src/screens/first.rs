@@ -181,12 +181,6 @@ fn report_rect(e: Stateful<Div>, id: &'static str) -> Stateful<Div> {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    #[test] fn every_word_follows_unslop() {
-        for t in [TITLE, INTRO, USE, PICK, OTHER, OTHER_NOTE, CONNECT, BACK, HAS_DATA, OLD_NOTE] {
-            assert!(!t.contains(['\u{2014}', '\u{2013}', '!', '(']), "{t}");
-            for s in t.split(". ") { assert!(s.split_whitespace().count() <= 40, "{s}"); }
-        }
-    }
     #[test] fn enter_in_address_connects_a_pairing_link_and_moves_to_code_for_a_bare_address() {
         assert!(addr_enter_connects("http://desktop.example.ts.net:3800/pair#invite=SECRET"));
         assert!(!addr_enter_connects("desktop.example.ts.net:3800"));

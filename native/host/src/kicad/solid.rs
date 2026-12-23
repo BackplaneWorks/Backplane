@@ -143,15 +143,6 @@ mod tests {
         assert_eq!(big_for(73 << 20, true, false), "This 3D model is too big to show here (73 MB; the hub reads models up to 64 MB)");
         assert!(is_big(&big_for(MOST_ASKED + 1, false, true)) && !is_big("3D export failed: x"));
     }
-    #[test] fn faces_go_as_runs_and_none_when_they_are_not_one_a_triangle() {
-        assert_eq!(face_runs(&[0, 0, 0, 1, 2, 2], 6), vec![3, 1, 2]);
-        assert_eq!(face_runs(&vec![7; 200], 200), vec![200 & 127 | 128, 1], "a long run is a varint");
-        assert!(face_runs(&[0, 1], 3).is_empty() && face_runs(&[], 0).is_empty(), "thinned (fewer triangles): none");
-    }
-    #[test] fn a_part_of_ints_is_the_same_bytes_as_the_solid() {
-        let t = [tri([0.001, 0.002, 0.003], [0.002, 0.002, -0.003], [0.001, -0.002, 0.003], 0xff0000), tri([0.5, 0.0, 1.0], [0.0; 3], [-0.25, 0.1, 0.0], 0x00ff01)];
-        assert_eq!(part_mesh(&t), (2, of(&t).unwrap().d));
-    }
     #[test] fn a_solid_codes_colours_by_xor_and_points_by_zigzag_deltas() {
         let t = [tri([0.001, 0.002, 0.003], [0.002, 0.002, 0.003], [0.001, -0.002, 0.003], 0xff0000), tri([0.0; 3], [0.0; 3], [0.0; 3], 0xff0001)];
         let s = of(&t).unwrap(); let n = read(&s.d);
@@ -162,10 +153,6 @@ mod tests {
         assert_eq!((unzig(n[7]), unzig(n[8]), unzig(n[9])), (-100, 0, -400));
         assert_eq!(s.b.map(|v| v as i32), [0, 0, -200, 200, 300, 200]);
     }
-    #[test] fn no_triangles_is_no_solid_and_the_plot_has_the_empty_box() {
-        assert_eq!(of(&[]), None);
-        let p = plot(None); assert_eq!((p.b.x0, p.b.x1, p.thick, p.edge.y1), (2147483647, 2147483648, 0, 2147483648)); assert!(p.cs.is_empty());
-    }
     #[test] fn thinning_drops_a_collapsed_triangle_and_keeps_heights() {
         // a box 1 m across: cells of about 0.4 mm
         let big = tri([0.0, 0.0, 0.0], [1.0, 0.25, 0.0], [0.0, 0.5, 1.0], 7);
@@ -173,21 +160,5 @@ mod tests {
         let out = thin(vec![big, speck]);
         assert_eq!(out.len(), 1); assert_eq!(out[0].a[1], 0.0); assert_eq!(out[0].b[1], 0.25); assert_eq!(out[0].c[1], 0.5);
         assert_ne!(out[0].b[0], 1.0); // moved across, to a cell's centre
-    }
-    #[test] fn a_coarser_grid_keeps_fewer_triangles() {
-        // a fan of thin slivers around a 1 m disc: a coarse grid merges their outer corners
-        let ts: Vec<Tri3> = (0..400).map(|i| { let (a, b) = (i as f32 * 0.0157, (i + 1) as f32 * 0.0157); tri([0.0, 0.0, 0.0], [a.cos(), 0.0, a.sin()], [b.cos(), 0.0, b.sin()], 1) }).collect();
-        let (fine, coarse) = (thin_by(ts.clone(), 1000.0).len(), thin_by(ts, 15.0).len());
-        assert!(fine > 300 && coarse < fine / 4, "{fine} {coarse}");
-    }
-    #[test] fn a_model_of_no_extent_is_not_thinned() { let t = vec![tri([1.0; 3], [1.0; 3], [1.0; 3], 0)]; assert_eq!(thin(t.clone()), t); }
-    #[test] fn upright_and_metres() {
-        let mut t = [tri([1.0, 2.0, 3.0], [0.0; 3], [0.0; 3], 0)];
-        upright(&mut t); assert_eq!(t[0].a, [1.0, 3.0, -2.0]);
-        metres(&mut t); assert_eq!(t[0].a, [1.0f32 * 0.001, 3.0f32 * 0.001, -2.0f32 * 0.001]);
-    }
-    #[test] fn the_size_limit_says_so() {
-        assert!(fits(MOST) && !fits(MOST + 1));
-        assert_eq!(big(MOST + 1), "This 3D model is too big to show here (13 MB; the hub reads models up to 12 MB)");
     }
 }

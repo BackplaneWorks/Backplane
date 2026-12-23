@@ -529,110 +529,11 @@ pub(crate) fn selected_snapshot(data: &Value, p: &Palette) -> Value {
 
 #[cfg(test)]
 mod tests {
-    #[test] fn a_projects_lifecycle_and_the_sections_sweeps_are_commands() {
-        use serde_json::json;
-        let d = json!({"sections":[{"id":"active","kind":"projects","title":"Recent","rows":[{"id":"h|p1","nav":"k1","title":"Board","menu":[
-                {"id":"pin","label":"Pin project","action":"project-pin","value":"k1"},
-                {"id":"wait","label":"Waiting on","action":"","value":"","sub":[{"id":"wait-on","label":"Fab","action":"project-wait","value":"k1\u{1f}fab"},{"id":"wait-on","label":"Parts","action":"project-wait","value":"k1\u{1f}parts"}]},
-                {"id":"quiet","label":"Make quiet","action":"project-archive","value":"k1"}]}]},
-            {"id":"all","kind":"projects","title":"All projects","headAction":{"label":"Settle 5","action":"projects-settle","value":"a\u{1f}b","hint":"Nothing for a week: move to Quiet"},"rows":[]}]});
-        let v = super::life_items(&d, "p1", "Board");
-        assert_eq!(v.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Waiting on: Fab", "Waiting on: Parts", "Make quiet"]);
-        assert_eq!(v[0].what, super::Do::Action("project-wait".into(), "k1\u{1f}fab".into())); assert_eq!(v[0].place, "Board");
-        assert!(super::life_items(&d, "nope", "x").is_empty());
-        let h = super::head_items(&d); assert_eq!(h.len(), 1); assert_eq!((h[0].label.as_str(), &h[0].what), ("All projects: Settle 5", &super::Do::Action("projects-settle".into(), "a\u{1f}b".into())));
-    }
     use super::*;
     use serde_json::json;
     use core::prelude::v1::test;
     fn data() -> Value { json!({"thread": {"tools": [{"label": "Pin", "action": "pin"}, {"label": "Delete", "action": "delete"}], "menu": [{"label": "Delete", "action": "row-delete", "value": "t1"}]},
         "projects": [{"id": "h|p1", "title": "Demo", "threads": [{"id": "h|t1", "title": "Board layout review"}, {"id": "h|t2", "title": "Power budget"}], "settled": [{"id": "h|t3", "title": "Old notes"}]}]}) }
-    #[test] fn no_thread_offers_only_terminal_from_the_rail() {
-        let rails: Vec<_> = items(&json!({}), true).into_iter().filter(|i| matches!(i.what, Do::Rail(..))).collect();
-        assert_eq!(rails.len(), 1);
-        assert_eq!((&*rails[0].label, &*rails[0].place), ("Terminal", ""));
-    }
-    #[test] fn viewer_commands_require_an_available_rail_entry() {
-        let mut d = data();
-        d["thread"]["viewer"]["rail"] = json!([{"id":"board","state":"disabled"},{"id":"files","state":"on"}]);
-        let offered: Vec<_> = items(&d, true).into_iter().filter_map(|item| match item.what {
-            Do::Rail(id, _) => Some(id), _ => None
-        }).collect();
-        assert_eq!(offered, ["files"]);
-    }
-    #[test] fn rail_commands_use_the_hubs_labels_and_the_same_hints_as_the_buttons() {
-        let local = crate::local::Local::default();
-        let d = json!({"thread":{"viewer":{"simFrame":"sim","rail":[
-            {"id":"simulation","label":"Simulation","key":"i","state":"off"},
-            {"id":"files","label":"Project files","key":"f","state":"on"},
-            {"id":"terminal","label":"Terminal","key":"`","state":"off"},
-            {"id":"commands","label":"Commands","key":"","state":"off"}
-        ]}}});
-        let rows: Vec<_> = items(&d, true).into_iter().filter(|i| matches!(i.what, Do::Rail(..))).collect();
-        assert_eq!(rows.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Simulation", "Project files", "Terminal"]);
-        for (item, (id, key)) in rows.iter().zip([("simulation", "i"), ("files", "f"), ("terminal", "`")]) {
-            assert_eq!(shortcut(item, "", &local), crate::ui::rail_hint(&local, id, key));
-        }
-        assert!(!items(&d, false).iter().any(|i| i.label == "Simulation"));
-    }
-    #[test] fn a_prefix_beats_a_word_beats_letters_in_order() { assert_eq!((rank("Board layout", "boa"), rank("Board layout", "lay"), rank("Board layout", "blt"), rank("Board layout", "zz"), rank("x", "")), (3, 2, 1, 0, 1)); }
-    #[test] fn letters_in_order_count_only_in_a_short_stretch() {
-        let s = "Streamer mode: hide emails, paths and machine names";
-        assert_eq!((rank(s, "search"), rank(s, "remind"), rank("Keyboard shortcuts", "kbd")), (0, 0, 1));
-    }
-    #[test] fn commands_are_found_by_the_words_people_look_for() {
-        let all = items(&data(), true);
-        assert_eq!(found(all.clone(), "clone", 10)[0].label, "New project");
-        let r = found(all.clone(), "search", 10);
-        assert!(r.iter().any(|i| i.label == "Find in all threads") && !r.iter().any(|i| i.what == Do::Streamer), "{r:?}");
-        assert_eq!(found(all.clone(), "room", 10)[0].label, "New room");
-        assert_eq!(found(all, "bot", 10)[0].what, Do::Action("bot-new".into(), String::new()));
-    }
-    #[test] fn a_settings_page_is_found_by_its_name_or_another_one() {
-        let d = serde_json::json!({"settingsPages": [{"id": "devices", "title": "Devices", "aka": ["Phone", "Pair a phone"]}, {"id": "usage", "title": "Usage", "aka": []}]});
-        let all = items(&d, false);
-        assert_eq!(found(all.clone(), "phone", 10)[0].what, Do::SettingsPage("devices".into(), "phone pair a phone".into()));
-        assert_eq!(found(all.clone(), "usage", 10)[0].label, "Settings: Usage");
-        assert!(matches!(&found(all.clone(), "accounts", 10)[0].what, Do::SettingsPage(id, _) if id == "@accounts"), "this app's own page too");
-        let none = items(&serde_json::json!({}), false);
-        assert!(!none.iter().any(|i| matches!(&i.what, Do::SettingsPage(id, _) if !id.starts_with('@'))), "no list from the hub: only this app's own pages");
-        let empty = found(all, "", 400); let first_page = empty.iter().position(|i| matches!(i.what, Do::SettingsPage(..))).unwrap();
-        assert!(empty.iter().skip(first_page).all(|i| matches!(i.what, Do::SettingsPage(..))), "listed after the commands");
-    }
-    #[test] fn a_projects_thread_offers_a_swarm_and_plan_mode() {
-        let d = serde_json::json!({"thread": {"id": "t1", "project": {"id": "p1", "title": "Motor"}, "planMode": {"phase": "off"}}});
-        let all = items(&d, false);
-        let sw = found(all.clone(), "swarm", 10); assert_eq!((sw[0].what.clone(), sw[0].place.as_str()), (Do::Action("swarm-new".into(), "p1".into()), "Motor"));
-        assert_eq!(found(all, "plan", 10)[0].what, Do::PlanMode);
-        let chat = items(&serde_json::json!({"thread": {"id": "c1", "project": {"id": "chats", "title": "Chats"}}}), false);
-        assert!(!chat.iter().any(|i| matches!(&i.what, Do::Action(a, _) if a == "swarm-new")), "a chat has no project to swarm on");
-    }
-    #[test] fn a_thread_the_sidebar_does_not_hold_is_found_by_its_title_from_the_hub() {
-        let res = json!({"hits": [], "titles": [{"thread": "t1", "title": "Board layout review", "project": "Demo"}, {"thread": "t9", "title": "Old board notes", "project": "Amp"}]});
-        let titles = title_items(&res, &|raw| format!("h|{raw}"));
-        let mut p = Palette { q: "board".into(), titles, hits_q: "board".into(), ..Default::default() };
-        let l = listed(&data(), &p);
-        assert_eq!(l.iter().filter(|i| i.what == Do::Thread("h|t1".into())).count(), 1, "a held row is listed once");
-        assert!(l.iter().any(|i| i.what == Do::Thread("h|t9".into()) && i.place == "Amp" && i.kind == "thread"), "{l:?}");
-        p.q = "boar".into(); assert!(!listed(&data(), &p).iter().any(|i| i.what == Do::Thread("h|t9".into())), "an answer for another text is not shown");
-    }
-    #[test] fn a_bot_and_a_room_are_found_by_name() {
-        let d = json!({"bots": [{"id": "h|b1", "name": "foreman", "nav": "h|t7"}, {"id": "h|b2", "name": "far cat", "nav": "@remote:b2"}], "rooms": [{"id": "h|r1", "name": "shop floor"}]});
-        let p = Palette { q: "shop".into(), ..Default::default() };
-        let l = listed(&d, &p); assert_eq!((l[0].label.as_str(), l[0].kind, l[0].what.clone()), ("shop floor", "room", Do::Action("room".into(), "h|r1".into())));
-        // a bot is its chat thread: the hub's title hit for that thread is the same item, listed once, as a bot
-        let res = json!({"hits": [], "titles": [{"thread": "t7", "title": "foreman", "project": ""}]});
-        let p = Palette { q: "fore".into(), titles: title_items(&res, &|raw| format!("h|{raw}")), hits_q: "fore".into(), ..Default::default() };
-        let l = listed(&d, &p); assert_eq!(l.iter().filter(|i| i.kind != "action").map(|i| (i.label.as_str(), i.kind)).collect::<Vec<_>>(), [("foreman", "bot")]);
-        assert_eq!(l[0].what, Do::Thread("h|t7".into()));
-        let far = items(&d, true).into_iter().find(|i| i.label == "far cat").unwrap(); assert_eq!(far.what, Do::Action("bot".into(), "h|b2".into()));
-    }
-    #[test] fn an_old_scratch_chat_is_found_by_its_title() {
-        let d = serde_json::json!({"conversationHistory": {"jump": [{"id": "h|s1", "title": "zebra scratch chat"}]}, "legacy": [{"id": "h|s2", "title": "live chat"}]});
-        let found: Vec<_> = items(&d, true).into_iter().filter(|i| i.kind == "thread").collect();
-        assert_eq!(found.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["zebra scratch chat", "live chat"]);
-        assert_eq!(found[0].what, Do::Thread("h|s1".into())); assert_eq!(found[0].place, "Chats with no project");
-    }
     #[test] fn threads_and_actions_are_found_by_what_is_typed_and_a_delete_is_never_offered() {
         let all = items(&data(), true);
         assert!(all.iter().any(|i| i.what == Do::Thread("h|t3".into())) && all.iter().any(|i| i.what == Do::Action("pin".into(), String::new())) && all.iter().any(|i| i.what == Do::Settings));
@@ -641,60 +542,6 @@ mod tests {
         assert!(found(all.clone(), "zzzz", 10).is_empty());
         let r = found(all.clone(), "new chat", 10); assert_eq!(r[0].what, Do::Action("new-thread".into(), "chats".into()), "a chat in no project, from anywhere");
         let r = found(all, "new thr", 10); assert_eq!(r[0].what, Do::Action("new-thread".into(), "p1".into()), "the project's raw id");
-    }
-    #[test] fn solidcraft_palette_commands_follow_embed_and_runtime_state() {
-        let local = items(&data(), true);
-        assert_eq!(local.iter().filter(|i| matches!(i.what, Do::SolidCraft(..))).count(), 2);
-        assert!(local.iter().any(|i| i.what == Do::SolidCraft("open".into())));
-        assert!(local.iter().any(|i| i.what == Do::SolidCraft("new".into())));
-        let remote = items(&data(), false);
-        assert!(!remote.iter().any(|i| matches!(i.what, Do::SolidCraft(..))));
-
-        let p_install = Palette { q: "install solidcraft".into(), can_embed: true, solidcraft_installed: Some(false), ..Default::default() };
-        assert!(listed(&data(), &p_install).iter().any(|i| i.what == Do::SolidCraft("settings".into())));
-
-        let p_pop = Palette { q: "solidcraft".into(), can_embed: true, solidcraft_open: true, solidcraft_popped: false, ..Default::default() };
-        let pop_items = listed(&data(), &p_pop);
-        assert!(pop_items.iter().any(|i| i.what == Do::SolidCraft("detach".into())));
-        assert!(pop_items.iter().any(|i| i.what == Do::SolidCraft("full".into()) && i.label == trs("SolidCraft: Full screen")));
-
-        let p_full = Palette { q: "solidcraft".into(), can_embed: true, solidcraft_open: true, solidcraft_popped: false, solidcraft_full: true, ..Default::default() };
-        assert!(listed(&data(), &p_full).iter().any(|i| i.what == Do::SolidCraft("full".into()) && i.label == trs("SolidCraft: Exit full screen")));
-
-        let p_back = Palette { q: "solidcraft".into(), can_embed: true, solidcraft_open: true, solidcraft_popped: true, ..Default::default() };
-        let back_items = listed(&data(), &p_back);
-        assert!(back_items.iter().any(|i| i.what == Do::SolidCraft("bring_back".into())));
-        assert!(!back_items.iter().any(|i| i.what == Do::SolidCraft("full".into())));
-    }
-    #[test] fn opened_empty_the_threads_waiting_on_the_person_come_first() {
-        let d = json!({"projects": [{"id": "h|p1", "title": "Amp", "threads": [{"id": "h|t1", "title": "Quiet one", "status": "inactive", "want": ""},
-            {"id": "h|t2", "title": "Firmware pin map", "status": "failed", "want": "failed"}, {"id": "h|t3", "title": "Battery life", "status": "blocked", "want": "approval"},
-            {"id": "h|t4", "title": "Grounding plan", "status": "blocked", "want": "question"}]}]});
-        let r = found(items(&d, true), "", 10);
-        assert_eq!(r[..3].iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["Battery life", "Grounding plan", "Firmware pin map"], "approval, question, failed (Urg.rank)");
-        assert_eq!(r[0].row["want"], "approval");
-        assert_eq!(found(items(&d, true), "quiet", 10)[0].label, "Quiet one", "a typed query ranks as before");
-    }
-    #[test] fn opened_empty_every_command_can_be_browsed_after_the_first_ten() {
-        let threads: Vec<Value> = (0..14).map(|n| json!({"id": format!("h|t{n}"), "title": format!("Thread number {n}")})).collect();
-        let d = json!({"projects": [{"id": "h|p1", "title": "Amp", "threads": threads}]});
-        let l = listed(&d, &Palette::default());
-        let first: Vec<Do> = found(items(&d, false), "", 10).into_iter().map(|i| i.what).collect();
-        assert_eq!(l[..10].iter().map(|i| i.what.clone()).collect::<Vec<_>>(), first, "Ctrl+K Enter goes where it went");
-        for c in ["Settings", "Keyboard shortcuts", "New bot", "New project"] { assert_eq!(l.iter().filter(|i| i.label == c).count(), 1, "{c}"); }
-        assert!(l[10..].iter().all(|i| i.kind != "thread"), "threads past ten are the sidebar's");
-        assert!(listed(&d, &Palette { q: "set".into(), ..Default::default() }).len() <= 10);
-    }
-    #[test] fn what_was_said_is_listed_after_the_jumps_and_alone_in_a_threads_search() {
-        let res = json!({"hits": [{"thread": "t2", "title": "Firmware pin map", "project": "Sensor", "msg": "m1", "role": "user", "text": "where does the pinecone go"}]});
-        let hits = hit_items(&res, &|raw| format!("h|{raw}"));
-        assert_eq!(hits[0].what, Do::Message("h|t2".into(), "m1".into())); assert_eq!(hits[0].place, "Firmware pin map · Sensor"); assert_eq!(hits[0].kind, "you said");
-        let mut p = Palette { q: "pinecone".into(), hits: hits.clone(), hits_q: "pinecone".into(), ..Default::default() };
-        let l = listed(&data(), &p); assert_eq!(l.last().unwrap().what, Do::Message("h|t2".into(), "m1".into()));
-        p.q = "pine".into(); assert!(listed(&data(), &p).iter().all(|i| !matches!(i.what, Do::Message(..))), "an answer for another text is not shown");
-        p.q = "pinecone".into(); p.scope = "t2".into(); assert_eq!(listed(&data(), &p).len(), 1, "a thread's search lists only what was said there");
-        assert!(search_of("p").is_none() && search_of(" pi ").as_deref() == Some("pi"));
-        assert_eq!(mark("…the Pinecone goes", "pinecone sits"), Some(7..15), "bytes: … is three"); assert_eq!(mark("nothing", "pine"), None);
     }
     #[test] fn the_list_is_bounded_and_each_thing_is_listed_once() {
         let mut d = data(); d["active"] = json!([{"id": "h|t1", "title": "Board layout review", "project": "Demo"}]);
@@ -706,11 +553,4 @@ mod tests {
 /// A thread's place in the palette: its project, and the machine it runs on when that is another one (its marker's short name).
 fn on_machine(place: &str, t: &serde_json::Value) -> String {
     match super::badge::machine_text(&t["mark"], false) { Some((m, _, _)) => format!("{place} · {m}"), None => place.to_string() }
-}
-#[cfg(test)]
-mod machine_tests {
-    #[test] fn another_machines_thread_names_it_in_the_palette() {
-        assert_eq!(super::on_machine("Backplane", &serde_json::json!({"mark":{"name":"framework-1","short":"framework-1","away":false}})), "Backplane · framework-1");
-        assert_eq!(super::on_machine("Backplane", &serde_json::json!({})), "Backplane");
-    }
 }

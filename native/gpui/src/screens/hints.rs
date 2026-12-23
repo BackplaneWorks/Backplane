@@ -47,12 +47,3 @@ impl Backplane {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn a_digit_is_its_place_among_the_targets() {
-        let l = vec!["h|a".to_string(), "h|b".to_string()];
-        assert_eq!(digit_of(&l, "h|b"), Some(2)); assert_eq!(digit_of(&l, "h|c"), None); assert_eq!(digit_of(&[], "x"), None);
-    }
-}

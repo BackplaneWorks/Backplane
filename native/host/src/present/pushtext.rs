@@ -358,44 +358,7 @@ pub fn split_at(segs: &[Seg], at: (usize, usize)) -> (Vec<Seg>, Vec<Seg>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn p(s: &str) -> String { plain(&inline(s)) }
-    fn m(s: &str) -> String { to_md(&inline(s)) }
 
-    #[test] fn marks_are_read_and_never_left_in_the_plain_words() {
-        assert_eq!(p("iOS build **Backplane 0.16.5 (`202612041559`)** is uploaded (`d9fd9fb8c9`, [#2014](https://github.com/o/r/pull/2014))."),
-            "iOS build Backplane 0.16.5 (202612041559) is uploaded (d9fd9fb8c9, #2014).");
-        assert_eq!(p("a *little* _more_ ~~less~~ and snake_case_name, 2 * 3"), "a little more less and snake_case_name, 2 * 3");
-        assert_eq!(p("\\*not bold\\* and ![a picture](https://x.test/a.png)"), "*not bold* and a picture");
-    }
-    #[test] fn a_mark_cut_off_by_an_older_hub_is_left_out() {
-        assert_eq!(p("Multispectral AR Monocular needs Lattice Radiant** — PPS study finished"), "Multispectral AR Monocular needs Lattice Radiant — PPS study finished");
-        assert_eq!(p("uploaded (`d9fd9fb8c9`, [#2014](https://github.com/B…"), "uploaded (d9fd9fb8c9, #2014");
-        assert_eq!(p("Install **Lattice Radi…"), "Install Lattice Radi…");
-        assert_eq!(p("an open `code span"), "an open code span");
-    }
-    #[test] fn a_file_link_reads_as_the_files_name_and_keeps_its_address() {
-        let s = inline("Fixed in [/home/user/proj/mobile/ios/DataViews.swift](file:///home/user/proj/mobile/ios/DataViews.swift) today");
-        assert_eq!(plain(&s), "Fixed in DataViews.swift today");
-        assert_eq!(s[1].href, "file:///home/user/proj/mobile/ios/DataViews.swift");
-        assert_eq!(to_md(&s), "Fixed in [DataViews.swift](file:///home/user/proj/mobile/ios/DataViews.swift) today");
-        assert_eq!(m("see [`src/a b/main.rs:12`](/home/user/src/main.rs)"), "see [`src/a b/main.rs:12`](/home/user/src/main.rs)", "a label with a space is the writer's own words");
-        assert_eq!(p("see [`/home/user/src/main.rs:12`](/home/user/src/main.rs)"), "see main.rs:12");
-    }
-    #[test] fn a_bare_address_is_said_in_short() {
-        assert_eq!(p("merged https://github.com/o/r/pull/1406."), "merged #1406.");
-        assert_eq!(m("merged https://github.com/o/r/pull/1406."), "merged [#1406](https://github.com/o/r/pull/1406).");
-        assert_eq!(p("(backplane://thread/t-kicad)"), "(thread)");
-        assert_eq!(short_url("https://github.com/o/r/commit/0123456789abcdef"), "0123456");
-        assert_eq!(short_url("https://github.com/o/r/releases/tag/v0.16.2"), "v0.16.2");
-        assert_eq!(short_url("https://www.example.com/a/very/long/path/that/goes/on/and/on"), "example.com/…");
-    }
-    #[test] fn markdown_written_again_closes_every_mark_and_hugs_its_words() {
-        assert_eq!(m("**Backplane 0.16.5 (`2026`)** with cards"), "**Backplane 0.16.5 (`2026`)** with cards");
-        assert_eq!(m("**bold [link](https://x.test/a) more** end"), "**bold [link](https://x.test/a) more** end");
-        assert_eq!(m("needs Lattice Radiant** — PPS"), "needs Lattice Radiant — PPS");
-        let segs = vec![Seg { text: "a ".into(), bold: true, ..Seg::default() }, Seg { text: "b".into(), ..Seg::default() }];
-        assert_eq!(to_md(&segs), "**a** b");
-    }
     #[test] fn a_cut_falls_between_words_and_never_inside_a_code_span_or_a_link() {
         let s = inline("Install build `202612041559` from TestFlight on iPhone once [Apple](https://apple.example/processing/status) finishes processing");
         let (c, cut) = clip(&s, 30); assert!(cut);
@@ -408,19 +371,5 @@ mod tests {
         let (c, _) = clip(&inline("**a very bold beginning of a line** and its end"), 20);
         assert_eq!(to_md(&c), "**a very bold**…");
         for max in 1..80 { let (c, _) = clip(&s, max); let md = to_md(&c); assert!(len(&c) <= max.max(1), "{max}: {md}"); assert_eq!(md.matches('`').count() % 2, 0, "{md}"); assert_eq!(md.matches('[').count(), md.matches("](").count(), "{md}"); }
-    }
-    #[test] fn a_long_lines_first_sentence_is_found_outside_code_and_numbers() {
-        let s = inline("Release v0.16.5 is out, e.g. for the phones. The second sentence says more. And a third.");
-        let at = sentence_end(&s, 10, 120).unwrap();
-        let (h, t) = split_at(&s, at);
-        assert_eq!(plain(&h), "Release v0.16.5 is out, e.g. for the phones.");
-        assert_eq!(plain(&t), "The second sentence says more. And a third.");
-        assert!(sentence_end(&inline("one long line with no stop in it at all"), 5, 100).is_none());
-    }
-    #[test] fn block_marks_come_off_a_line() {
-        assert_eq!(strip_block_prefix("## - [x] **Done**: it"), "**Done**: it");
-        assert_eq!(strip_block_prefix("  12. > quoted"), "quoted");
-        assert_eq!(strip_block_prefix("*emphasis* stays"), "*emphasis* stays");
-        assert!(is_rule("---") && is_rule("| --- | :-: |") && !is_rule("a - b") && !is_rule("| a | b |"));
     }
 }

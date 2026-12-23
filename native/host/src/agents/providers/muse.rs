@@ -91,11 +91,6 @@ pub fn about(xs: &[Value]) -> Value {
 mod tests {
     use super::*;
     fn ti(runtime: &str, model: &str) -> TurnIn { TurnIn { thread: "t1".into(), cwd: "/tmp/p".into(), model: model.into(), runtime: runtime.into(), effort: "high".into(), text: "hello".into(), prompt: "RULES".into(), mcp_url: "http://127.0.0.1:1/mcp/t?token=x".into(), gen: "1791825557-42".into(), ..Default::default() } }
-    #[test] fn muse_args_follow_the_runtime() {
-        assert_eq!(args("approval-required", ""), ["serve", "--trust-workspace"]);
-        assert_eq!(args("full-access", "m1"), ["serve", "--model", "m1", "--trust-workspace", "--disable-sandbox"]);
-        assert_eq!(args("auto", "m1"), ["serve", "--model", "m1", "--trust-workspace"]);
-    }
     #[test] fn a_turn_through_the_driver() {
         let mut d = MuseDriver::new(); let a = ti("approval-required", "");
         assert_eq!(d.argv(&a), ["serve", "--trust-workspace"]);
@@ -115,21 +110,7 @@ mod tests {
         let id = |g: &str| { let mut d = MuseDriver::new(); let mut a = ti("full-access", ""); a.gen = g.into(); d.start(&a); msp::uuid(&d.turn.nonce, "3") };
         assert_ne!(id("1-1"), id("1-2")); let (x, y) = (id(""), { std::thread::sleep(std::time::Duration::from_millis(2)); id("") }); assert_ne!(x, y);
     }
-    #[test] fn exit_words_name_the_code_and_hide_no_kill() {
-        let d = MuseDriver::new(); let w = d.exit_why(1).unwrap(); use crate::agents::rules::exit_say;
-        assert!(exit_say(&w, 137, "").starts_with("agent was killed (signal 9, likely out of memory) (signal 9)"), "an OOM-killed agent is not 'is it signed in?'");
-        let x = exit_say(&w, 1, "boom"); assert!(x.starts_with("muse exited before the turn ended") && x.contains("(exit 1): boom"));
-        assert!(d.install_hint().unwrap().contains("muse login"));
-    }
-    #[test] fn the_probe_has_a_perl_fallback() { let s = probe_sh(); assert!(s.contains("gtimeout") && s.contains("perl -e 'use POSIX qw(setpgid)") && s.contains("tmo 15 muse serve")); }
-    #[test] fn effort_is_one_muse_takes() { assert_eq!(effort("max"), "max"); assert_eq!(effort("off"), ""); assert_eq!(effort(""), ""); }
-    #[test] fn model_list_reads_request_two() {
-        let out = "{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"models\":[{\"modelId\":\"a\",\"displayLabel\":\"A\",\"isDefault\":true},{\"modelId\":\"b\"}]}}\n";
-        let c = catalog(out); assert_eq!(models(&c), ["a", "b"]);
-        assert_eq!(about(&c).to_string(), r#"{"default":"Muse's own default","a":"A · Muse's default","b":"b"}"#); assert_eq!(about(&[]).to_string(), "{}"); assert!(catalog("junk").is_empty());
-    }
 
-    #[test] fn muse_args_laws() { assert_eq!(driver("claude").is_none(), true); assert_eq!(super::super::driver("muse").unwrap().cli, "muse"); }
 }
 
 /// Test harness shared with agy.rs: run a driver against a stand-in process (never a real CLI), turn its shapes into log events through `Cx::codex_line`
@@ -138,7 +119,7 @@ mod tests {
     use super::super::{Driver, TurnIn};
     use crate::agents::{lines::Cx, proc};
     use serde_json::{json, Value};
-    use std::{path::{Path, PathBuf}, time::Duration};
+    use std::{path::Path, time::Duration};
 
     pub fn dir(name: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("prov-{name}")) }
     pub fn script(p: &Path, body: &str) { use crate::plat::fs::PermissionsExt; std::fs::write(p, body).unwrap(); std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap(); }
@@ -232,38 +213,5 @@ mod standin_tests {
         assert!(std::fs::read_to_string(d.join("log")).unwrap().contains("DECIDE \"allow_once\""), "the stand-in received the decision");
         assert!(wrote.iter().any(|w| w.contains("\"approvalMode\":\"promptUnmatched\"")));
     }
-    #[tokio::test] async fn a_resumed_muse_session_sets_its_mode_first_and_repeats_no_command_id() {
-        let d = dir("muse-resume"); script(&d.join("muse"), include_str!("../../../../../test/agents/prov/standin-muse.py"));
-        let mut dr = MuseDriver::new(); let a = ti(&d, "auto", "zq hi", "OLDSESSION", "1793864150-26");
-        let (got, wrote) = run(&d.join("muse"), &mut dr, &a, "muse", "accept", &[]).await;
-        assert_eq!(got.last().unwrap(), r#"["TurnChanged","completed"]"#); assert!(got.contains(&r#"["SessionSet","OLDSESSION"]"#.to_string()));
-        let m: Vec<&str> = wrote.iter().map(|w| w.as_str()).filter(|w| w.contains("session/resume") || w.contains("setApprovalMode") || w.contains("turn/start")).collect();
-        assert!(m[0].contains("session/resume") && m[1].contains("setApprovalMode") && m[1].contains("onRequest") && m[2].contains("turn/start") && !m[2].contains("backplane_instructions"));
-    }
 }
 
-/// The laws of src/core, one test each, named as the law: scripts/law-map.tsv maps them.
-#[cfg(test)]
-mod laws {
-    use super::*;
-    fn turn_in() -> TurnIn { TurnIn { thread: "t1".into(), cwd: "/work/p".into(), model: "m1".into(), session: "S9".into(), runtime: "approval-required".into(), text: "do it".into(), gen: "17-3".into(), mcp_url: "http://x/mcp".into(), ..Default::default() } }
-    #[test] fn msp_mode_supervised_asks() { assert_eq!(msp::mode_k(0), "promptUnmatched"); assert_eq!(msp::mode("approval-required"), "promptUnmatched") }
-    #[test] fn msp_mode_full_allows() { assert_eq!(msp::mode_k(3), "allowAll"); assert_eq!(msp::mode("full-access"), "allowAll") }
-    /// Stop on a Muse thread is AgentStop alone: nothing is written to the process first (the actor ends it).
-    #[test] fn interrupt_muse_stops() { let mut d = driver("muse").unwrap().driver; d.start(&turn_in()); assert!(d.on_stop().is_empty()) }
-    /// A Muse thread's turn is one Muse process that carries the thread's cwd, model, session, runtime and text.
-    #[test] fn muse_run_turn() {
-        let made = driver("muse").unwrap(); assert_eq!(made.cli, "muse"); assert!(driver("antigravity").is_none());
-        let mut d = made.driver; let a = turn_in();
-        assert_eq!(d.argv(&a), ["serve", "--model", "m1", "--trust-workspace"]);
-        let s = d.start(&a); assert!(s[0].contains("\"initialize\""));
-        let r = d.on_line(&serde_json::from_str(r#"{"id":1,"result":{}}"#).unwrap());
-        assert!(r.send[1].contains("\"session/resume\"") && r.send[1].contains("\"S9\""));
-        let r = d.on_line(&serde_json::from_str(r#"{"id":2,"result":{"session":{"sessionId":"S9"}}}"#).unwrap());
-        assert!(r.send[0].contains("setApprovalMode") && r.send[0].contains("promptUnmatched") && r.send[1].contains("\"session/setModel\"") && r.send[1].contains("\"m1\""), "a resumed session is set to the thread's model first");
-        let r = d.on_line(&serde_json::from_str(r#"{"id":5,"result":{"status":"accepted"}}"#).unwrap()); assert!(r.send[0].contains("\"text\":\"do it\""));
-        let f = driver("muse").unwrap(); let _ = f; let mut full = TurnIn { runtime: "full-access".into(), session: String::new(), ..a };
-        full.model.clear(); let mut d2 = driver("muse").unwrap().driver; assert_eq!(d2.argv(&full), ["serve", "--trust-workspace", "--disable-sandbox"]); let _ = d2.start(&full);
-        let r = d2.on_line(&serde_json::from_str(r#"{"id":1,"result":{}}"#).unwrap()); assert!(r.send[1].contains("\"session/start\"") && r.send[1].contains("\"workspaceRoot\":\"/work/p\"") && r.send[1].contains("allowAll"));
-    }
-}

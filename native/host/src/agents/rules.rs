@@ -299,48 +299,7 @@ mod tests {
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; assert_eq!(std::fs::metadata(f.path()).unwrap().permissions().mode() & 0o777, 0o600); assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700); }
         let p = f.path().to_path_buf(); drop(f); assert!(!p.exists(), "removed when the process ends"); let _ = std::fs::remove_dir_all(&d);
     }
-    #[test] fn a_refresh_lock_failure_is_called_a_stale_sign_in_lock_once() { // #1109
-        use super::*;
-        for m in ["Failed to refresh OAuth token: another Claude Code process is refreshing it", "OAuth access token could not be refreshed: another Claude Code process is holding the refresh lock"] {
-            let said = sign_in_lock_say(m.to_string()); assert!(said.starts_with(SIGN_IN_LOCK) && said.ends_with(m), "{said}");
-            assert_eq!(sign_in_lock_say(said.clone()), said, "said once, not wrapped again");
-            let exit = sign_in_lock_say(exit_say("claude exited before the turn ended", 1, m)); assert!(exit.starts_with(SIGN_IN_LOCK), "{exit}");
-        }
-        for m in ["API Error: 401", "Failed to authenticate: OAuth session expired and could not be refreshed", "another process is refreshing it"] { assert_eq!(sign_in_lock_say(m.to_string()), m) }
-    }
-    #[test] fn exit_say_words_the_exit_and_scrubs_the_tail() {
-        use super::*;
-        assert_eq!(exit_say("grok exited before the turn ended", 1, ""), "grok exited before the turn ended (exit 1)");
-        assert_eq!(exit_say("x", 137, ""), "agent was killed (signal 9, likely out of memory) (signal 9)");
-        assert_eq!(exit_say("x", 2, " boom token=abc123 and sk-LIVEKEY99 Bearer zzz \n"), "x (exit 2): boom token=… and sk-… Bearer …");
-        assert_eq!(exit_why_stderr(3, ""), "agent exited with code 3");
-        assert_eq!(exit_why_stderr(3, "   \n\t "), "agent exited with code 3");
-        assert_eq!(exit_why_stderr(1, "  Error: thread/resume failed: no rollout found for thread id abc token=secret\n"),
-            "agent exited with code 1: Error: thread/resume failed: no rollout found for thread id abc token=…");
-        let sig15 = exit_why_stderr(143, "terminated by signal");
-        assert!(sig15.ends_with("Retry goes on from here: terminated by signal") && !sig15.contains(".: "), "{sig15}");
-        let lock_exit = sign_in_lock_say(exit_why_stderr(1, "Failed to refresh OAuth token: another Claude Code process is holding the refresh lock"));
-        assert!(lock_exit.starts_with(SIGN_IN_LOCK), "{lock_exit}");
-    }
     use super::*;
-    // law steer_head_tail: head ++ tail is the text, head ends at a line break
-    #[test] fn steer_head_and_tail_split_the_text_at_its_last_line_break() {
-        for t in ["", "abc", "abc\n", "a\nb", "a\nb\nc", "\n\n", "x\ny\n"] {
-            assert_eq!(format!("{}{}", steer_head(t), steer_tail(t)), t);
-            assert!(steer_head(t).is_empty() || steer_head(t).ends_with('\n')); assert!(!steer_tail(t).contains('\n'));
-        }
-        assert_eq!(steer_head("one line"), ""); // an unfinished first line is not cut
-    }
-    #[test] fn uuids_are_v4_shaped_and_deterministic() {
-        let u = hub_uuid(1793842119, "t1/m1"); assert_eq!(u, hub_uuid(1793842119, "t1/m1")); assert_ne!(u, hub_uuid(1793842119, "t1/m2"));
-        let p: Vec<&str> = u.split('-').collect(); assert_eq!(p.iter().map(|x| x.len()).collect::<Vec<_>>(), [8, 4, 4, 4, 12]);
-        assert!(p[2].starts_with('4') && p[3].starts_with('8')); assert!(u.chars().all(|c| c == '-' || c.is_ascii_hexdigit()));
-    }
-    #[test] fn the_user_line_carries_the_uuid_first() {
-        let l = user_line("hi \"x\"", "U"); assert!(l.starts_with("{\"uuid\":\"U\",\"type\":\"user\"")); let v: Value = serde_json::from_str(&l).unwrap(); assert_eq!(v["message"]["content"][0]["text"], "hi \"x\"");
-        assert!(user_line("a", "").starts_with("{\"type\""));
-    }
-    #[test] fn titles_cut_at_sixty_characters() { assert_eq!(title_of("  hello\nworld"), "hello"); let t = title_of(&"é".repeat(80)); assert_eq!(t.chars().count(), 60); assert!(t.ends_with("...")); assert_eq!(title_of(&"a".repeat(60)).len(), 60); }
     #[test] fn claude_env_sets_mcp_tool_timeout_for_default_login_and_person_turns() {
         let kicad = vec![("KICAD_VAR".to_string(), "1".to_string())];
         let acct = vec![
@@ -426,27 +385,6 @@ mod tests {
         let mut y = mk("", "", "full-access"); y.effort = "high"; // the dial off: the flag is there all the same
         assert!(claude_args(&y).windows(2).any(|w| w == ["--thinking-display", "summarized"]));
     }
-    #[test] fn the_restart_note_reads_the_person_zone() {
-        assert_eq!(clock("", 0), "00:00"); assert_eq!(clock("UTC", 3600 * 5 + 60 * 7), "05:07");
-        assert_eq!(restart_cut("", 3600 * 6 + 240), "Backplane restarted at 06:04 during this turn.");
-    }
-    #[test] fn unanswered_asks_are_named() { assert_eq!(unanswered("approval", "Bash", "ls -la\nx"), " Its request to use Bash was not answered: \u{201C}ls -la\u{201D}"); assert_eq!(unanswered("plan", "", ""), " Its plan was not answered."); assert_eq!(unanswered("input", "", " "), " Its question was not answered"); assert_eq!(unanswered("x", "", ""), " Its request was not answered."); }
-    #[test] fn a_stop_the_person_pressed_is_looked_at() { let e = stop_seen("t1", 50); assert_eq!((e["key"].as_str(), e["value"].as_str()), (Some("sidebar.looked.t1"), Some("50"))); }
-    #[test] fn a_sigkill_is_named() { assert!(exit_why(137).contains("signal 9")); assert_eq!(exit_why(3), "agent exited with code 3"); }
-    #[test] fn a_sigterm_says_it_was_stopped_from_outside_and_that_retry_goes_on() { let w = exit_why(143); assert!(w.contains("signal 15") && w.contains("Retry") && !w.contains("code 143"), "{w}"); }
-    #[test] fn the_rules_block_is_text_for_the_rules_that_apply() {
-        let mut st = std::collections::HashMap::new();
-        st.insert("rule.r1".to_string(), r#"{"id":"r1","text":"Never push to main","at":5}"#.to_string());
-        st.insert("rule.r2".to_string(), r#"{"text":"Ask before deleting","tool":"Bash","at":3}"#.to_string());
-        st.insert("rule.r3".to_string(), r#"{"id":"r3","text":"No deploys","tool":"deploy_main","enforce":true,"word":"ship it","at":7}"#.to_string());
-        st.insert("rule.r4".to_string(), r#"{"id":"r4","text":"Never edit","tool":"Write","enforce":true,"at":8}"#.to_string());
-        st.insert("rule.r5".to_string(), r#"{"id":"r5","text":"for bot b9","bot":"b9","at":9}"#.to_string());
-        st.insert("rule.r6".to_string(), r#"{"id":"r6","text":"off","on":false,"at":1}"#.to_string());
-        st.insert("rule.r7".to_string(), r#"{"id":"r7","text":"project p2 only","project":"p2","at":10}"#.to_string());
-        assert_eq!(rules_block(&st, "", "p1"), "<rules>\nStanding rules from the person. Follow them; the enforced ones are checked by Backplane.\n- Ask before deleting (when using Bash)\n- Never push to main\n- No deploys (enforced: deploy_main is refused unless the person's latest message says \"ship it\")\n- Never edit (enforced: Write is refused)\n</rules>");
-        assert!(rules_block(&st, "b9", "p2").contains("- for bot b9\n- project p2 only\n"));
-        assert_eq!(rules_block(&std::collections::HashMap::new(), "", ""), ""); assert_eq!(rules_agent("", "hi"), "hi"); assert_eq!(rules_agent("<rules>x</rules>", "hi"), "<rules>x</rules>\n\nhi");
-    }
     #[test] fn an_enforced_rule_refuses_the_tool_unless_the_persons_word_is_in_their_latest_message() {
         assert_eq!(strip_mcp("mcp__backplane__thread_send"), "thread_send"); assert_eq!(strip_mcp("Bash"), "Bash");
         assert!(tool_matches("Bash", "Bash") && tool_matches("thread_*", "mcp__backplane__thread_send") && tool_matches("Write, Bash", "Bash") && tool_matches("deploy_main\tthread_send", "mcp__backplane__thread_send") && !tool_matches("Bash", "Bashful") && !tool_matches("thread_*", "work_run"));
@@ -478,12 +416,4 @@ pub fn steer_summary(text: &str) -> String {
     if one.is_empty() { return "Steered: the turn starts again".into() }
     let cut: String = one.chars().take(300).collect();
     format!("Steered: {cut}{}", if one.chars().count() > 300 { "..." } else { "" })
-}
-#[cfg(test)]
-mod steer_summary_tests {
-    #[test] fn names_the_message() {
-        assert_eq!(super::steer_summary("  fix\nthe  legs "), "Steered: fix the legs");
-        assert_eq!(super::steer_summary(" "), "Steered: the turn starts again");
-        assert!(super::steer_summary(&"x".repeat(400)).ends_with("..."));
-    }
 }

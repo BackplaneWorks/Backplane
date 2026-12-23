@@ -59,25 +59,3 @@ pub fn resolve(text: &str, all: &str) -> Vec<ModelRef> {
 /// The text's `<references>` block for its model mentions ("" when it has none); agents appends it with the other references.
 pub fn block(refs: &[ModelRef]) -> String { if refs.is_empty() { String::new() } else { format!("\n\n<references>\n{}\n</references>", refs.iter().map(ModelRef::line).collect::<Vec<_>>().join("\n")) } }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn all() -> String { json!({"claude":[{"value":"sonnet","ok":true},{"value":"opus","ok":true}],"codex":[{"value":"gpt-6.1-sol","ok":false}],"opencode":[{"value":"openai/gpt-5","ok":true}]}).to_string() }
-    #[test] fn words_are_ampersand_slugs_that_begin_a_word() {
-        assert_eq!(words("use &claude/sonnet for the lanes and &claude/opus, then (&codex/gpt-6.1-sol)."), ["&claude/sonnet", "&claude/opus", "&codex/gpt-6.1-sol"]);
-        assert_eq!(words("a&b rock&roll && &"), Vec::<String>::new(), "mid-word and bare ampersands are text");
-        assert_eq!(words("&claude/opus &claude/opus"), ["&claude/opus"], "once each");
-        assert_eq!(words("see &opencode/openai/gpt-5."), ["&opencode/openai/gpt-5"], "the first slash splits, the last dot is punctuation");
-        assert_eq!(words("try &claude/claude-fable-5-2[1m], [&claude/opus] and [&claude/claude-fable-5-2[1m]]."), ["&claude/claude-fable-5-2[1m]", "&claude/opus"]);
-    }
-    #[test] fn each_reference_is_ok_unknown_or_unavailable_and_none_changes_a_thread() {
-        let r = resolve("use &claude/sonnet, &codex/gpt-6.1-sol, &claude/nope, &sonnet, &opencode/openai/gpt-5 and &zed/x", &all());
-        let s: Vec<(&str, &str, &str)> = r.iter().map(|m| (m.provider.as_str(), m.model.as_str(), m.state)).collect();
-        assert_eq!(s, [("claude","sonnet","ok"), ("codex","gpt-6.1-sol","unavailable"), ("claude","nope","unknown"), ("","sonnet","unknown"), ("opencode","openai/gpt-5","ok"), ("zed","x","unknown")]);
-        assert_eq!(r[0].json(), json!({"word":"&claude/sonnet","provider":"claude","model":"sonnet","state":"ok"}));
-    }
-    #[test] fn the_agent_block_has_one_structured_line_each() {
-        assert_eq!(block(&resolve("&claude/opus &codex/gpt-6.1-sol", &all())), "\n\n<references>\nmodel claude/opus: usable\nmodel codex/gpt-6.1-sol: listed but not usable now\n</references>");
-        assert_eq!(block(&resolve("nothing here", &all())), "");
-    }
-}

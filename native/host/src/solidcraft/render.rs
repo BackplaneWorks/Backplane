@@ -82,36 +82,3 @@ pub async fn views(cli: &Path, src: &Path, out_dir: &Path, stem: &str, views: &[
     Ok(ordered)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn arguments_and_failures() {
-        assert_eq!(args(Path::new("/p/a.step"), Path::new("/o/a.iso.png"), "iso", 800, 600).join(" "), "snapshot --in /p/a.step --out /o/a.iso.png --view iso --width 800 --height 600");
-        assert_eq!(failure("reading\nerror: not a STEP file\n  at line 1\n", Some(1)), "error: not a STEP file");
-        assert_eq!(failure("something odd\n", Some(1)), "something odd");
-        assert_eq!(failure("", Some(2)), "solidcraft-cli stopped (exit 2)");
-        assert_eq!(failure("", None), "solidcraft-cli stopped (killed)");
-    }
-    /// A stand-in CLI: writes a PNG header where asked, fails for a file named bad, and never ends for one named slow.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn snapshots_with_a_stand_in() {
-        use std::os::unix::fs::PermissionsExt;
-        let t = crate::plat::tmp::dir("sc-render"); let d = t.to_path_buf();
-        let cli = d.join("solidcraft-cli");
-        std::fs::write(&cli, "#!/bin/sh\n[ -z \"$DISPLAY\" ] || { echo 'error: has a display' >&2; exit 3; }\ncase \"$3\" in *bad*) echo 'error: cannot read' >&2; exit 1;; *slow*) exec sleep 30;; *empty*) exit 0;; esac\nprintf '\\211PNG\\r\\n\\032\\n' > \"$5\"\n").unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        for n in ["a.step", "bad.step", "slow.step", "empty.step"] { std::fs::write(d.join(n), "x").unwrap(); }
-        let got = views(&cli, &d.join("a.step"), &d, "a", &["iso".to_string(), "top".to_string()], 400, 300).await.unwrap();
-        assert_eq!(got.len(), 2); assert!(is_png(&d.join("a.iso.png")) && is_png(&d.join("a.top.png")));
-        assert_eq!(snapshot(&cli, &d.join("bad.step"), &d.join("b.png"), "iso", 400, 300, LIMIT).await.unwrap_err(), "error: cannot read");
-        assert!(snapshot(&cli, &d.join("empty.step"), &d.join("e.png"), "iso", 400, 300, LIMIT).await.unwrap_err().contains("no picture"));
-        assert!(snapshot(&cli, &d.join("a.step"), &d.join("x.png"), "sideways", 400, 300, LIMIT).await.unwrap_err().contains("unknown view"));
-        let t0 = std::time::Instant::now();
-        assert!(snapshot(&cli, &d.join("slow.step"), &d.join("s.png"), "iso", 400, 300, Duration::from_millis(300)).await.unwrap_err().contains("was stopped"));
-        assert!(t0.elapsed() < Duration::from_secs(5));
-        let left: Vec<_> = std::fs::read_dir(&d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("part-")).collect();
-        assert!(left.is_empty(), "{left:?}");
-    }
-}

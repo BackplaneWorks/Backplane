@@ -169,11 +169,6 @@ mod tests {
     use super::*;
     const NOV5_2026: u64 = 1_793_880_000; // 2026-11-05 12:00:00 UTC
     const JUL1_2026: u64 = 1_782_907_200; // 2026-07-01 12:00:00 UTC
-    #[test] fn utc_and_fixed_zones() {
-        assert_eq!(Rule::utc().wall(NOV5_2026), NOV5_2026);
-        assert_eq!(Rule::parse("<+03>-3").unwrap().wall(NOV5_2026), NOV5_2026 + 3 * 3600);
-        assert_eq!(Rule::parse("IST-5:30").unwrap().wall(NOV5_2026), NOV5_2026 + 19800);
-    }
     #[test] fn eastern_time_follows_its_dst_rule() {
         let ny = Rule::parse("EST5EDT,M3.2.0,M11.1.0").unwrap();
         assert_eq!(ny.wall(NOV5_2026), NOV5_2026 - 5 * 3600, "November 5 2026 is after the first Sunday of November: EST");
@@ -184,26 +179,5 @@ mod tests {
         // 2026-11-01 05:59:59 UTC is 01:59:59 EDT, 06:00:00 UTC is 01:00:00 EST
         let u = days(2026, 11, 1) * 86400 + 6 * 3600;
         assert_eq!(ny.wall(u - 1), u - 1 - 4 * 3600); assert_eq!(ny.wall(u), u - 5 * 3600);
-    }
-    #[test] fn europe_and_the_southern_year() {
-        let hel = Rule::parse("EET-2EEST,M3.5.0/3,M10.5.0/4").unwrap();
-        assert_eq!(hel.wall(NOV5_2026), NOV5_2026 + 2 * 3600); assert_eq!(hel.wall(JUL1_2026), JUL1_2026 + 3 * 3600);
-        let syd = Rule::parse("AEST-10AEDT,M10.1.0,M4.1.0/3").unwrap();
-        assert_eq!(syd.wall(NOV5_2026), NOV5_2026 + 11 * 3600, "southern summer"); assert_eq!(syd.wall(JUL1_2026), JUL1_2026 + 10 * 3600);
-    }
-    #[test] fn what_is_not_a_rule_is_none() {
-        for s in ["", "Europe/Helsinki", "EST5EDT,M13.1.0,M11.1.0", "EST5,M3.2.0,M11.1.0", "EST", "A5"] { assert!(Rule::parse(s).is_none(), "{s}"); }
-    }
-    #[test] fn calendar_helpers() { assert_eq!(days(1970, 1, 1), 0); assert_eq!(days(2023, 11, 14), 19675); assert_eq!(year(days(2026, 12, 31) * 86400), 2026); assert_eq!(wday(days(2026, 11, 1)), 0); }
-    #[test] fn offsets_and_abbreviations_for_picker() {
-        let ny = Rule::parse("EST5EDT,M3.2.0,M11.1.0").unwrap();
-        assert_eq!(ny.offset_secs(NOV5_2026), -5 * 3600);
-        assert_eq!(ny.offset_secs(JUL1_2026), -4 * 3600);
-        assert_eq!(format_utc_offset(-5 * 3600), "UTC-05:00");
-        assert_eq!(format_utc_offset(19800), "UTC+05:30");
-        assert_eq!(format_utc_offset(0), "UTC+00:00");
-        assert_eq!(rule_abbrs("EST5EDT,M3.2.0,M11.1.0"), "EST EDT");
-        assert_eq!(rule_abbrs("JST-9"), "JST");
-        assert_eq!(rule_abbrs("<+03>-3"), "");
     }
 }

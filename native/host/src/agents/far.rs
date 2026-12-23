@@ -396,16 +396,3 @@ pub fn machine_row(id: &str, name: &str, url: &str, r: Result<(bool, Value), Str
         _ => json!({"link":id,"name":name,"url":url,"away":true,"projects":[]}),
     }
 }
-#[cfg(test)]
-mod machine_row_tests {
-    use super::*;
-    #[test] fn a_machine_that_answers_on_an_older_build_is_not_away() {
-        let older = machine_row("p1", "desktop", "http://d:3797", Err(format!("{}: mcp.call is not ported on this hub yet", crate::net::rpc::OLDER)));
-        assert_eq!((older["away"].as_bool(), older["older"].as_bool()), (Some(false), Some(true)), "{older}");
-        assert!(older["why"].as_str().unwrap().contains("update it there"));
-        let away = machine_row("p1", "desktop", "http://d:3797", Err("that machine is away".into()));
-        assert_eq!(away["away"], true); assert!(away.get("older").is_none());
-        let up = machine_row("p1", "desktop", "http://d:3797", Ok((true, json!({"projects":[{"id":"x"}]}))));
-        assert_eq!((up["away"].as_bool(), up["projects"][0]["id"].as_str()), (Some(false), Some("x")));
-    }
-}

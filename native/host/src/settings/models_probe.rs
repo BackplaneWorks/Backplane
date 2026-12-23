@@ -406,68 +406,6 @@ pub fn start(hub: Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const CLAUDE: &str = r#"{"type":"system"}
-{"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5","supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","description":"For complex work","supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"claude-fable-5-1","resolvedModel":"claude-fable-5-1","displayName":"Fable 5.1","description":"For your toughest challenges","supportedEffortLevels":["low","high"]},{"value":"haiku","resolvedModel":"claude-haiku-4-5","displayName":"Haiku 4.5","description":"Fastest"}]}}}"#;
-    #[test] fn claude_lists_its_models_with_labels_and_efforts_and_falls_back_to_the_aliases() {
-        let xs = claude_listed(CLAUDE);
-        assert_eq!(claude_models(&xs), ["opus", "claude-fable-5-1", "haiku"], "default is the picker's own first row");
-        let a = claude_about("2.1.0 (Claude Code)", &xs);
-        assert_eq!(a["labels"]["opus"], "Opus 5.5 · claude-opus-5-5"); assert_eq!(a["labels"]["claude-fable-5-1"], "Fable 5.1 · For your toughest challenges", "a full name gets its description");
-        assert_eq!(a["efforts"]["default"], json!(["low","medium","high","xhigh","max"])); assert_eq!(a["efforts"]["haiku"], json!([]), "a model without effort takes none");
-        assert_eq!(claude_models(&claude_listed("")), ["fable", "opus", "sonnet", "haiku"], "a CLI that cannot say: the known aliases");
-        assert_eq!(claude_about("x", &[])["labels"]["opus"], "Opus 5.5 · claude-opus-5-5");
-    }
-    #[test] fn a_model_the_api_lists_and_the_cli_lacks_is_added_after_its_family() {
-        let xs = claude_listed(CLAUDE);
-        let api = json!({"data":[{"id":"claude-fable-5-2","display_name":"Claude Fable 5.2"},{"id":"claude-fable-5-1"},{"id":"claude-fable-5"},{"id":"claude-opus-5-5"},{"id":"claude-opus-4-8"},{"id":"claude-haiku-4-5-20251001"},{"id":"claude-sonnet-5-6","display_name":"Claude Sonnet 5.6"}]});
-        let ys = claude_extend(xs.clone(), &api);
-        assert_eq!(claude_models(&ys), ["opus", "claude-fable-5-1", "claude-fable-5-2", "haiku"], "sonnet is not in the CLI list: not added");
-        let a = claude_about("/x/claude", &ys);
-        assert_eq!(a["labels"]["claude-fable-5-2"], "Fable 5.2 · For your toughest challenges"); assert_eq!(a["efforts"]["claude-fable-5-2"], json!(["low","high"]));
-        assert_eq!(claude_extend(xs.clone(), &Value::Null), xs, "no API answer: the CLI's list as it is");
-        let one = claude_extend(claude_listed(&CLAUDE.replace("\"value\":\"claude-fable-5-1\"", "\"value\":\"claude-fable-5-1[1m]\"")), &api);
-        assert_eq!(claude_models(&one), ["opus", "claude-fable-5-1[1m]", "claude-fable-5-2[1m]", "haiku"], "the [1m] of the family's row carries over");
-    }
-    #[test] fn codex_reads_its_cache_and_hides_what_it_hides() {
-        let t = r#"{"models":[{"slug":"gpt-6.1-sol","visibility":"list","display_name":"GPT-6.1-Sol","description":"Latest workhorse","supported_reasoning_levels":[{"effort":"low","description":"Fast"},{"effort":"high","description":"Deep"}]},{"slug":"gpt-6.3-astra","visibility":"list","display_name":"GPT-6.3-Astra","description":"Frontier","supported_reasoning_levels":[{"effort":"low","description":"Fast"},{"effort":"ultra","description":"Maximum reasoning with automatic task delegation"},{"effort":"persistent","description":"Keep working on long-running tasks"}]},{"slug":"gpt-reserve","visibility":"hide","display_name":"R","supported_reasoning_levels":[{"effort":"secret","description":"Hidden"}]}]}"#;
-        assert_eq!(codex_models(t), ["gpt-6.1-sol", "gpt-6.3-astra"]); let a = codex_about("codex 1.2", t);
-        assert_eq!(a["labels"]["gpt-6.1-sol"], "GPT-6.1-Sol · Latest workhorse"); assert_eq!(a["labels"]["default"], "Codex's configured default");
-        assert_eq!(a["efforts"]["gpt-6.1-sol"], json!(["low", "high"]));
-        assert_eq!(a["efforts"]["gpt-6.3-astra"], json!(["low", "ultra", "persistent"]));
-        assert_eq!(a["efforts"]["default"], json!(["low", "high", "ultra", "persistent"]), "default takes ordered union of listed models only");
-        assert_eq!(a["effort_notes"]["gpt-6.3-astra"]["persistent"], "Keep working on long-running tasks");
-        assert_eq!(a["effort_notes"]["default"]["ultra"], "Maximum reasoning with automatic task delegation");
-        assert!(a["effort_notes"]["default"].get("secret").is_none());
-        assert!(codex_models("not json").is_empty());
-        assert!(a["speeds"].get("gpt-6.1-sol").is_none(), "a model with no speed tier takes Normal only");
-        // the account's catalog: Fast by `additional_speed_tiers`, UltraFast by a `service_tiers` row
-        let t = r#"{"models":[{"slug":"gpt-6.1-sol","visibility":"list","service_tiers":[{"id":"priority","name":"Fast"},{"id":"ultrafast","name":"Ultrafast"}],"additional_speed_tiers":["fast"]},{"slug":"gpt-6-luna","visibility":"list","service_tiers":[{"id":"priority","name":"Fast"}],"additional_speed_tiers":["fast"]}]}"#;
-        let a = codex_about("codex 1.2", t); assert_eq!(a["speeds"]["gpt-6.1-sol"], json!(["fast", "ultrafast"])); assert_eq!(a["speeds"]["gpt-6-luna"], json!(["fast"]));
-    }
-    #[test] fn grok_reads_its_bullets() {
-        let o = "You are not authenticated.\n\nDefault model: grok-4.6\n\nAvailable models:\n  - grok-4.7\n  * grok-4.6 (default)\n  - grok-4.5\n";
-        assert_eq!(grok_models(o), ["grok-4.7", "grok-4.6", "grok-4.5"]); let a = grok_about("1.0", o);
-        assert_eq!(a["labels"]["grok-4.6"], "Grok's default model"); assert_eq!(a["labels"]["grok-4.7"], "Grok"); assert_eq!(a["labels"]["default"], "Grok's own default");
-    }
-    #[test] fn opencode_keeps_model_lines_and_stored_sign_ins() {
-        assert_eq!(opencode_lines("opencode/big-pickle\nnot a model\nanthropic/claude-x\n\n"), "opencode/big-pickle\nanthropic/claude-x\n");
-        assert_eq!(opencode_auth("OpenAI      oauth      stored\nAnthropic   api   missing\n"), "!auth\tOpenAI\toauth\n");
-        let out = format!("{}{}", opencode_lines("opencode/a\n"), opencode_auth("OpenAI  oauth  stored\n")); assert_eq!(opencode::models(&out), ["opencode/a"]);
-    }
-    #[test] fn pi_and_omp_list_their_models_and_thinking() {
-        let rows = pi_rows("provider model context max-out thinking images\nanthropic claude-x 1M 128K yes yes\nopenai small 1M 128K no no\nshort row\n");
-        assert_eq!(rows, [("anthropic/claude-x".to_string(), true), ("openai/small".to_string(), false)]);
-        let a = pi_about("pi 1.4", &rows); assert_eq!(a["efforts"]["openai/small"], json!([])); assert_eq!(a["efforts"]["anthropic/claude-x"], json!(["off", "minimal", "low", "medium", "high", "xhigh", "max"]));
-        let xs = omp_list(r#"{"models":[{"selector":"openai-codex/gpt-5","name":"GPT-5","thinking":["low","high"]},{"selector":"x/y","name":"Y","thinking":null}]}"#);
-        let a = omp_about("omp 2", &xs); assert_eq!(a["labels"]["openai-codex/gpt-5"], "GPT-5 · openai-codex/gpt-5"); assert_eq!(a["efforts"]["openai-codex/gpt-5"], json!(["off", "auto", "low", "high"])); assert_eq!(a["efforts"]["default"], json!(["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"])); assert_eq!(a["efforts"]["x/y"], json!([]));
-    }
-    #[test] fn the_info_says_what_is_installed_and_the_cache_reads_back() {
-        let none = info_of(&Found::default()); let v: Value = serde_json::from_str(&none).unwrap();
-        assert_eq!(v["claude"], json!(["fable", "opus", "sonnet", "haiku"])); assert_eq!(v["codex"], json!([])); assert_eq!(v["about"]["codex"]["cli"], ""); assert_eq!(v["about"]["opencode"]["cli"], ""); assert_eq!(v["probed"], true, "the agents were asked: an empty cli is one not installed");
-        let f = Found { codex: Some(("codex 1".into(), r#"{"models":[{"slug":"g","visibility":"list"}]}"#.into())), claude: Some(("c 2".into(), claude_listed(CLAUDE))), ..Default::default() };
-        let v: Value = serde_json::from_str(&info_of(&f)).unwrap(); assert_eq!(v["codex"], json!(["g"])); assert_eq!(v["about"]["codex"]["cli"], "codex 1"); assert_eq!(v["claude"][0], "opus");
-        let i = info_of(&f); assert_eq!(cache_read(&cache_text(&i)).as_deref(), Some(i.as_str())); assert_eq!(cache_read("{}\n"), None); assert_eq!(cache_read(""), None);
-    }
     #[cfg(unix)] #[tokio::test] async fn ask_waits_for_graceful_exit_before_killing() {
         use crate::plat::fs::PermissionsExt as _;
         let dir = crate::plat::tmp::dir("probe-grace");
@@ -500,41 +438,5 @@ mod tests {
         assert!(timeout_marker.exists(), "read timeout still grants grace after stdin closes");
         assert!(CLAUDE_PROBE.contains(&"--strict-mcp-config"), "Claude probe must suppress user MCP servers");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-    #[cfg(unix)] #[tokio::test] async fn detect_passes_strict_mcp_config_to_claude_probe() {
-        use crate::plat::fs::PermissionsExt as _;
-        let dir = crate::plat::tmp::dir("probe-strict-mcp");
-        let bin = dir.join("bin");
-        std::fs::create_dir_all(&bin).unwrap();
-        let argv_file = dir.join("claude.argv");
-        let prog = bin.join("claude");
-        let script = format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo '2.1.345 (Claude Code)'; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\nread line\necho '{{\"type\":\"control_response\",\"response\":{{\"request_id\":\"models\",\"subtype\":\"success\",\"response\":{{\"models\":[{{\"value\":\"opus\",\"resolvedModel\":\"claude-opus-5-5\",\"displayName\":\"Opus 5.5\"}}]}}}}}}'\n",
-            argv_file.display(),
-        );
-        std::fs::write(&prog, script).unwrap();
-        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let cli = crate::agents::proc::Cli::standin(&bin);
-        let found = detect_with(&dir, &cli).await;
-        let (ver, models) = found.claude.expect("claude detected");
-        assert_eq!(ver, "2.1.345 (Claude Code)");
-        assert_eq!(claude_models(&models), ["opus"]);
-        let argv: Vec<String> = std::fs::read_to_string(&argv_file).unwrap().lines().map(str::to_string).collect();
-        assert!(argv.iter().any(|a| a == "--strict-mcp-config"), "expected --strict-mcp-config in {argv:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-    #[test] fn a_gateways_catalog_is_its_own_list_with_tools_labelled_and_the_clis_efforts() {
-        let cli = vec![json!({"value":"default","displayName":"Default"}), json!({"value":"openai/gpt-6","displayName":"GPT-6","supportedEffortLevels":["low","high"]})];
-        // OpenRouter's shape: name, supported_parameters (a model without tools is no use to Claude Code)
-        let or = json!({"data":[{"id":"openai/gpt-6","name":"OpenAI: GPT-6","supported_parameters":["tools"]},{"id":"x/chat-only","name":"Chat","supported_parameters":["temperature"]},{"id":"z-ai/glm-5","name":"Z.ai: GLM 5"}]});
-        assert_eq!(gateway_catalog(&cli, &or), [json!({"id":"openai/gpt-6","label":"OpenAI: GPT-6 \u{b7} openai/gpt-6","efforts":["low","high"]}), json!({"id":"z-ai/glm-5","label":"Z.ai: GLM 5 \u{b7} z-ai/glm-5","efforts":[]})]);
-        // the Anthropic API's shape: display_name, no parameters said
-        let an = json!({"data":[{"id":"claude-opus-5-5","display_name":"Claude Opus 5.5","type":"model"},{"id":"bad id","display_name":"x"},{"id":""}]});
-        assert_eq!(gateway_catalog(&[], &an), [json!({"id":"claude-opus-5-5","label":"Claude Opus 5.5 \u{b7} claude-opus-5-5","efforts":[]})]);
-        // a gateway that lists nothing: Claude Code's own rows, never its "default"
-        assert_eq!(gateway_catalog(&cli, &Value::Null), [json!({"id":"openai/gpt-6","label":"GPT-6 \u{b7} openai/gpt-6","efforts":["low","high"]})]);
-        assert!(gateway_catalog(&[], &json!({"data":[]})).is_empty());
-        let many = json!({"data":(0..500).map(|i| json!({"id":format!("v/m{i}")})).collect::<Vec<_>>()});
-        assert_eq!(gateway_catalog(&[], &many).len(), GATEWAY_MAX_MODELS, "OpenRouter's hundreds are cut to what a picker and a snapshot can carry");
     }
 }

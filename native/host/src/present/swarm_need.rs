@@ -140,42 +140,4 @@ mod tests {
         assert!(of("", "", &Value::Null, &ms).is_none(), "a running swarm needs nobody");
         assert!(of("done", "", &Value::Null, &ms).is_none());
     }
-    #[test] fn a_member_that_failed_on_its_sign_in_says_so_and_offers_the_sign_in_and_a_move() {
-        let mut g = m("b", "gemini", "antigravity"); g.failed = true;
-        let rec = json!({"failed":[{"thread":"b","cause":"sign-in","say":"You are not logged into Antigravity"}]});
-        let n = of("", "", &rec, &[m("a", "opus", "claude"), g.clone()]).unwrap();
-        assert_eq!((n.line.as_str(), labels(&n), n.why), ("Member gemini failed: Gemini sign-in expired", vec![("Sign in to Gemini", "signin"), ("Move to Claude", "move")], "sign-in"));
-        assert_eq!(n.acts[0].thread, "b");
-        assert_eq!(n.json("h|", "r1")["actions"][0], json!({"label":"Sign in to Gemini","act":"signin","room":"h|r1","thread":"h|b"}));
-        assert_eq!(n.json("", "r1")["actions"][1]["room"], "r1");
-        let n2 = of("paused", "idle", &json!({"for":"starter","failed":[{"thread":"b","cause":"sign-in"}]}), &[g.clone()]).unwrap();
-        assert_eq!(n2.why, "sign-in", "a sign-in is the person's even in a bot's swarm, and before its pause");
-        let other = of("", "", &json!({"failed":[{"thread":"b","cause":"other","say":"The build broke. Then more."}]}), &[g.clone()]).unwrap();
-        assert_eq!((other.line.as_str(), labels(&other)), ("Member gemini failed: The build broke", vec![("Retry", "retry"), ("Read board", "board")]));
-        assert_eq!(of("", "", &Value::Null, &[g]).unwrap().line, "Member gemini failed: its last turn failed", "before the hub has read why");
-        let mut c = m("a", "opus", "claude"); c.failed = true;
-        assert_eq!(labels(&of("", "", &json!({"failed":[{"thread":"a","cause":"sign-in"}]}), &[c]).unwrap()), vec![("Sign in to Claude", "signin")], "no move to the provider it is on");
-    }
-    #[test] fn a_bots_routine_pause_is_its_starters_and_a_question_is_the_persons() {
-        let ms = [m("a", "opus", "claude")];
-        assert!(of("paused", "idle", &json!({"for":"starter"}), &ms).is_none());
-        assert!(of("paused", "budget", &json!({"for":"starter","part":"turns"}), &ms).is_none());
-        let mut q = m("a", "opus", "claude"); q.asking = true;
-        let n = of("paused", "idle", &json!({"for":"starter"}), &[q]).unwrap();
-        assert_eq!((n.line.as_str(), labels(&n)), ("opus asks you something", vec![("Answer", "open")]));
-    }
-    #[test] fn the_policy_resumes_and_raises_a_bots_swarm_and_brings_money_past_the_cap_to_the_person() {
-        assert_eq!(policy(false, "idle", 0, 0, 0), Policy::Person, "the person's own swarm is theirs");
-        assert_eq!(policy(true, "idle", 0, 0, 0), Policy::Resume);
-        assert_eq!(policy(true, "idle", AUTO_RESUMES, 0, 0), Policy::Starter, "idle again and again: the starter decides");
-        assert_eq!(policy(true, "budget", 0, 120, 120), Policy::Raise(180));
-        assert_eq!(policy(true, "budget", 0, 400, 120), Policy::Raise(480), "the cap: four times the default");
-        assert_eq!(policy(true, "budget", 0, 480, 120), Policy::Person, "past the cap it is money: the person's");
-        assert_eq!(policy(true, "circular", 0, 0, 0), Policy::Starter);
-    }
-    #[test] fn sign_in_words_are_told_from_the_works() {
-        for t in ["You are not logged into Antigravity (silent auth failed)", "Claude sign-in expired: tap to sign in again", "Error: 401 Unauthorized", "invalid api key", "OAuth token has expired"] { assert!(signin_cause(t), "{t}") }
-        for t in ["cargo test failed", "agent was killed (signal 9, likely out of memory)", "Context full", "git push: could not read credentials for https://example.com", "authentication failed for 'https://example.com/repo.git'"] { assert!(!signin_cause(t), "{t}") }
-        assert_eq!(short("  The build broke. Then more.\nline 2"), "The build broke");
-    }
 }

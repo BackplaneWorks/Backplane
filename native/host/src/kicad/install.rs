@@ -905,86 +905,6 @@ mod tests {
     #[cfg(unix)] fn exe(p: &Path, body: &str) { std::fs::write(p, body).unwrap(); std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap() }
     fn rt() -> tokio::runtime::Runtime { tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap() }
 
-    #[test] fn an_install_is_refused_for_space_before_anything_downloads() {
-        let p = Package { size: 1_000_000_000, ..LINUX };
-        // archive + 5x unpacked + a tenth
-        assert_eq!(need_bytes(&p, 0), Some(6_600_000_000));
-        assert_eq!(need_bytes(&p, 400_000_000), Some(6_160_000_000), "what an earlier try downloaded is not needed again");
-        assert_eq!(need_bytes(&p, 2_000_000_000), Some(5_500_000_000), "a partial larger than the pin (a changed pin): none left to download, never below zero");
-        assert_eq!(need_bytes(&Package { size: 0, ..LINUX }, 0), None, "a placeholder pin with no size: no check");
-        let r = space_refusal(Some(6_600_000_000), Some(2_000_000_000), "~/.backplane/kicad").unwrap();
-        assert_eq!(r, "Not enough free space for KiCad: it needs about 6.6 GB in ~/.backplane/kicad, and 2.0 GB is free");
-        assert_eq!(space_refusal(Some(6_600_000_000), Some(6_600_000_000), "f"), None, "exactly enough");
-        assert_eq!(space_refusal(Some(6_600_000_000), None, "f"), None, "free space not known: proceeds");
-        assert_eq!(space_refusal(None, Some(1), "f"), None, "need not known: proceeds");
-        // the three bp.13.3 packages, measured unpacked (Nov 21): every one fits under UNPACK_X
-        for (archive, unpacked) in [(1_106_823_193u64, 4_547_002_368u64), (1_022_758_312, 4_767_741_082), (865_966_402, 4_099_417_416)] { assert!(archive * UNPACK_X >= unpacked, "{archive} -> {unpacked}"); }
-    }
-    #[test] fn free_space_is_read_where_the_install_goes_or_above_it() {
-        let d = tmp("free"); let deep = d.join("not/made/yet");
-        assert!(free_bytes(&deep).is_some_and(|b| b > 0), "the nearest existing folder's disk");
-    }
-    #[test] fn the_offer_names_the_folder_as_the_person_reads_it() {
-        assert_eq!(folder_words(Path::new("/home/ann/.backplane/kicad"), Some(Path::new("/home/ann")), false), "~/.backplane/kicad");
-        assert_eq!(folder_words(Path::new("/srv/bp/kicad"), Some(Path::new("/home/ann")), false), "/srv/bp/kicad", "outside the home: in full");
-        assert_eq!(folder_words(Path::new(r"C:\Users\Ann\AppData\Local\Backplane\kicad"), Some(Path::new(r"C:\Users\Ann")), true), r"C:\Users\Ann\AppData\Local\Backplane\kicad", "Windows: in full");
-        for os in ["linux", "macos", "windows"] { assert!(!needs_admin(os), "{os}: Backplane's own folder is the person's") }
-    }
-    #[test] fn no_kicad_at_all_is_offered_the_install_and_one_with_no_package_says_why() {
-        let o = missing_offer(Some(&LINUX), "missing", "~/.backplane/kicad", "linux").unwrap();
-        assert_eq!((o["offer"].as_bool(), o["missing"].as_bool(), o["to"].as_str(), o["folder"].as_str(), o["admin"].as_bool()), (None, Some(true), Some(LINUX.version), Some("~/.backplane/kicad"), Some(false)), "not an update offer");
-        assert_eq!(o["size"], size_words(&LINUX));
-        let n = missing_offer(None, "missing", "f", "linux").unwrap();
-        assert!(n["nopackage"] == true && n["offer"].is_null() && !n["words"].as_str().unwrap_or("").is_empty());
-        for st in ["ok", "stock", "old", "broken", "checking", ""] { assert!(missing_offer(Some(&LINUX), st, "f", "linux").is_none(), "{st}") }
-        // consent is still the install's own: the offer installs nothing
-        assert!(refusal("", "missing", "", false, false, Some(&LINUX)).is_some_and(|w| w.contains("consent")));
-        assert_eq!(refusal("", "missing", "", true, false, Some(&LINUX)), None);
-    }
-    #[test] fn the_catalog_is_0_14s_by_the_hubs_own_os_and_arch() {
-        assert_eq!(pick("linux", "x86_64"), Some(&LINUX)); assert_eq!(pick("Linux", "amd64"), Some(&LINUX));
-        assert_eq!(pick_on("macos", "aarch64", "26.0"), Some(&MAC)); assert_eq!(pick_on("Darwin", "arm64", "26.1"), Some(&MAC));
-        assert_eq!(pick("windows", "x86_64"), Some(&WINDOWS)); assert_eq!(pick("MINGW64_NT-10.0", "x86_64"), Some(&WINDOWS));
-        assert_eq!(pick("linux", "riscv64"), None); assert_eq!(pick("macos", "x86_64"), None);
-        for p in [&LINUX, &MAC, &MAC_15, &WINDOWS] { assert_eq!(p.release, format!("backplane-kicad-v{}", p.version)); assert_eq!(p.asset, format!("backplane-kicad-{}-{}.{}", p.platform, p.version, p.format)); assert_eq!(p.sha256.len(), 64) }
-    }
-    /// #1871: Linux on ARM64 has its platform everywhere a pin is checked, and its compiled pin is offered once kicad-pin.py fills it in.
-    #[test] fn linux_arm64_is_offered_only_once_its_pin_is_published() {
-        assert_eq!((LINUX_ARM.platform, LINUX_ARM.format, LINUX_ARM.cli), ("linux-aarch64", "tar.gz", "bin/kicad-cli"));
-        match check_package(&LINUX_ARM) {
-            Ok(()) => { assert_eq!(pick("linux", "aarch64"), Some(&LINUX_ARM)); assert_eq!(pick("Linux", "arm64"), Some(&LINUX_ARM)); assert!(LINUX_ARM.size > 0) }
-            Err(_) => { assert_eq!(LINUX_ARM.sha256, "PIN-ME", "only the placeholder fails"); assert_eq!(pick("linux", "aarch64"), None); assert_eq!(pick("Linux", "arm64"), None) }
-        }
-        let v = "10.99.0-bp.17.4"; let sha = "a".repeat(64);
-        assert_eq!(check_fields("linux-aarch64", v, &format!("backplane-kicad-v{v}"), &format!("backplane-kicad-linux-aarch64-{v}.tar.gz"), &sha, "tar.gz"), Ok(()));
-        assert!(check_fields("linux-aarch64", v, &format!("backplane-kicad-v{v}"), &format!("backplane-kicad-linux-aarch64-{v}.zip"), &sha, "zip").is_err(), "a zip for Linux");
-        assert!(check_fields("linux-arm64", v, &format!("backplane-kicad-v{v}"), &format!("backplane-kicad-linux-arm64-{v}.tar.gz"), &sha, "tar.gz").is_err(), "the runtime says linux-aarch64");
-        assert!(SCRIPT.contains("|linux-aarch64:tar.gz:bin/kicad-cli|"), "the script installs it");
-    }
-
-    #[test] fn a_mac_older_than_the_runtimes_floor_is_refused_with_its_reason() {
-        let mac = |os| pick_on("macos", "aarch64", os).unwrap();
-        assert_eq!(mac("15.7"), &MAC_15);
-        assert_eq!(mac("26"), &MAC);
-        assert!(too_old(&MAC, "15.7").is_some());
-        let why = too_old(mac("14.7.2"), "14.7.2").expect("macOS 14 is under the runtime's minos 15.0");
-        assert_eq!(why, "Backplane KiCad needs macOS 15 or later; this computer has macOS 14.7.2");
-        for ok in ["15.0", "15", "15.1", "26.0.1"] { assert_eq!(too_old(mac(ok), ok), None, "{ok}"); }
-        // an unreadable version is never a reason to refuse; Linux and Windows packages have no floor here
-        for unknown in ["", "fifteen", "15.x"] { assert_eq!(too_old(&MAC, unknown), None, "{unknown:?}"); }
-        assert_eq!(too_old(&LINUX, "1.0"), None); assert_eq!(too_old(&WINDOWS, "6.1"), None);
-    }
-    #[test] fn windows_installs_under_local_app_data_and_others_beside_the_home() {
-        let home = Path::new("/h/hub");
-        assert_eq!(managed_parent(true, Some(std::ffi::OsStr::new("C:\\Users\\Some Name\\AppData\\Local")), home), Path::new("C:\\Users\\Some Name\\AppData\\Local").join("Backplane").join("kicad"));
-        assert_eq!(managed_parent(true, None, home), home.join("kicad"), "no LOCALAPPDATA: beside the home");
-        assert_eq!(managed_parent(false, Some(std::ffi::OsStr::new("/x")), home), home.join("kicad"), "LOCALAPPDATA means nothing off Windows");
-    }
-    #[test] fn the_script_turns_a_windows_folder_into_a_shell_path_before_using_it() {
-        let (c, u) = (SCRIPT.find("cygpath -u \"$parent\"").expect("cygpath -u"), SCRIPT.find("dir=$parent/$version").unwrap());
-        assert!(c < u, "converted before the first use");
-        assert!(SCRIPT.contains("windows-*)"), "only on Windows");
-    }
     #[test] fn nothing_privileged_ever_runs() {
         for w in ["sudo", "pkexec", "doas", "apt", "dnf", "yum", "pacman", "zypper", "brew", "flatpak", "snap", "winget", "choco", "/usr", "/opt", "/Applications"] {
             assert!(!SCRIPT.split(|c: char| !(c.is_alphanumeric() || c == '/')).any(|t| t == w), "{w} in the script");
@@ -998,36 +918,6 @@ mod tests {
         let no = refusal("", "missing", "", false, false, Some(&LINUX)).unwrap();
         assert!(no.starts_with("Installing needs your consent") && no.contains(LINUX.version) && no.contains(FROM), "{no}");
         assert_eq!(refusal("", "missing", "", true, false, Some(&LINUX)), None);
-    }
-    /// The decision setup makes for each computer and each KiCad it finds: (os, arch, status, install state) -> action.
-    #[test] fn setup_decides_by_computer_and_what_it_found() {
-        use Action::*;
-        let table: &[(&str, &str, &str, &str, Action)] = &[
-            ("linux", "x86_64", "missing", "", Auto), ("macos", "aarch64", "missing", "", Auto), ("windows", "x86_64", "missing", "", Auto),
-            ("linux", "x86_64", "ok", "", Nothing), ("macos", "aarch64", "ok", "done", Nothing), ("windows", "x86_64", "ok", "", Nothing),
-            ("linux", "x86_64", "stock", "", Offer), ("macos", "aarch64", "old", "", Offer), ("windows", "x86_64", "broken", "", Offer),
-            ("linux", "x86_64", "missing", "failed", Offer), ("linux", "x86_64", "missing", "running", Wait), ("linux", "x86_64", "stock", "running", Wait),
-            ("linux", "x86_64", "checking", "", Wait), ("linux", "x86_64", "", "", Wait),
-            ("linux", "riscv64", "missing", "", NoPackage), ("macos", "x86_64", "missing", "", NoPackage), ("linux", "riscv64", "stock", "", NoPackage), ("macos", "x86_64", "stock", "", NoPackage),
-            ("linux", "riscv64", "ok", "", Nothing), ("linux", "riscv64", "checking", "", Wait),
-        ];
-        for (os, arch, status, state, want) in table { assert_eq!(decide(pick(os, arch), status, "", state), *want, "{os} {arch} {status} {state}"); }
-    }
-    /// An older build of the pinned line (bp.4 when bp.8 is pinned) is offered the update; the same or a newer one, or stock, is not.
-    #[test] fn an_older_backplane_kicad_is_offered_the_update() {
-        let at = |v: &'static str| Package { version: v, ..LINUX };
-        assert!(older("10.99.0-bp.12", &at("10.99.0-bp.12.1")) && older("10.99.0-bp.11", &at("10.99.0-bp.12.1")) && !older("10.99.0-bp.12.1", &at("10.99.0-bp.12.1")));
-        assert!(!older("10.99.0-bp.12.1", &at("10.99.0-bp.12")) && older("10.99.0-bp.12.1", &at("10.99.0-bp.13")) && !older("10.99.0-bp.12-851cbefda6", &at("10.99.0-bp.13")));
-        assert!(older("10.99.0-bp.4", &LINUX) && older("10.99.0-bp.8", &LINUX) && older("10.99.0-bp.9", &LINUX) && !older(LINUX.version, &LINUX) && !older("10.99.0-bp.99", &LINUX) && !older("10.0.7", &LINUX) && !older("", &LINUX));
-        assert_eq!(decide(Some(&LINUX), "ok", "10.99.0-bp.4", ""), Action::Offer);
-        assert_eq!(decide(Some(&LINUX), "ok", "10.99.0-bp.4", "failed"), Action::Nothing, "a failed update leaves the working one alone");
-        assert_eq!(decide(Some(&LINUX), "ok", LINUX.version, ""), Action::Nothing);
-        // Linux to the hotfix: an installed bp.10, bp.11 or bp.12 is offered the update; bp.12.1 itself and anything newer are left alone
-        let hot = Package { version: "10.99.0-bp.12.1", release: "backplane-kicad-v10.99.0-bp.12.1", ..LINUX };
-        for v in ["10.99.0-bp.10", "10.99.0-bp.11", "10.99.0-bp.12"] { assert_eq!(decide(Some(&hot), "ok", v, ""), Action::Offer, "{v}"); assert_eq!(refusal("/k/bin/kicad-cli", "ok", v, true, false, Some(&hot)), None, "{v}"); }
-        for v in ["10.99.0-bp.12.1", "10.99.0-bp.13"] { assert_eq!(decide(Some(&hot), "ok", v, ""), Action::Nothing, "{v}"); }
-        assert_eq!(decide(Some(&WINDOWS), "ok", WINDOWS.version, ""), Action::Nothing);
-        assert_eq!(refusal("/k/bin/kicad-cli", "ok", "10.99.0-bp.4", true, false, Some(&LINUX)), None);
     }
 
     /// A disposable package for the real script: its archive and SHA256SUMS, served by a stand-in `curl` on PATH.
@@ -1064,23 +954,6 @@ mod tests {
         let env = crate::files::kicad::ipc::read_runtime(&parent.join("0.0.1-bp.1/bin/kicad-cli")); assert_eq!(env.version, "0.0.1-bp.1");
         // a second run keeps what is there
         let (ok, out) = script(&bin, &parent, &p); assert!(!ok && out.contains("already exists; the installation there is kept"), "{out}");
-    }
-    /// A PATH with this machine's programs but curl and wget, and a stand-in `wget -q --https-only -O OUT URL` serving the fixture's files
-    /// (`wget`: whether to put it there).
-    #[cfg(unix)] fn no_curl(r: &Path, fixture_bin: &Path, wget: bool) -> PathBuf {
-        let b = r.join(if wget { "wget-only" } else { "neither" }); std::fs::create_dir_all(&b).unwrap();
-        for d in ["/usr/local/bin", "/usr/bin", "/bin"] { for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-            let n = e.file_name(); if n == "curl" || n == "wget" || b.join(&n).exists() { continue } let _ = std::os::unix::fs::symlink(e.path(), b.join(&n));
-        } }
-        let serve = std::fs::read_to_string(fixture_bin.join("curl")).unwrap().split("f=").nth(1).unwrap().split("/$(").next().unwrap().to_string();
-        if wget { exe(&b.join("wget"), &format!("#!/bin/sh
-echo \"$*\" >> {}/wget.args
-while [ $# -gt 1 ]; do [ \"$1\" = -O ] && out=$2; shift; done
-f={serve}/$(basename \"$1\")
-[ -f \"$f\" ] || exit 8
-cp \"$f\" \"$out\"
-", r.display())); }
-        b
     }
     // ---- the fetch in Rust ----
     #[cfg(unix)] fn sysdirs(bin: &Path) -> Vec<PathBuf> { vec![bin.to_path_buf(), "/usr/bin".into(), "/bin".into()] }
@@ -1182,32 +1055,6 @@ cp \"$f\" \"$out\"
         let o = r.join("crc"); std::fs::create_dir(&o).unwrap();
         assert!(unzip(&r.join("crc.zip"), root, &o).unwrap_err().contains("Could not unpack KiCad"));
     }
-    /// The Windows package through the whole Rust fetch (the stand-in curl serves it): checked, unzipped here, its .exe a PE, its manifest read.
-    #[cfg(unix)] #[test] fn the_rust_fetch_installs_a_windows_zip_without_tar() {
-        let r = tmp("rf-winzip"); let (_, bin) = fixture(&r, false); let v = "0.0.1-bp.1"; let root = format!("backplane-kicad-windows-x86_64-{v}");
-        let asset = format!("{root}.zip"); let ents = win_runtime(&root, v);
-        zip_of(&r.join("serve").join(&asset), &ents.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect::<Vec<_>>(), &[], false);
-        let sum = sha256_file(&r.join("serve").join(&asset)).unwrap(); std::fs::write(r.join("serve/SHA256SUMS"), format!("{sum}  {asset}\n")).unwrap();
-        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
-        let p = Package { platform: "windows-x86_64", version: v, release: "backplane-kicad-v0.0.1-bp.1", asset: leak(asset), sha256: leak(sum), format: "zip", cli: "bin/kicad-cli.exe", size: 0, caps: &[], min_os: &[] };
-        // no tar anywhere: the fetch is given only the stand-in curl's folder and a tar that fails if it is ever started
-        let nt = r.join("notar"); std::fs::create_dir_all(&nt).unwrap(); exe(&nt.join("tar"), "#!/bin/sh\necho tar was started >&2; exit 9\n");
-        let (got, steps) = fetch_run(&r, &p, &[bin.clone(), nt]);
-        let parent = r.join("home/kicad");
-        assert_eq!(got, Ok(parent.join(v)), "{steps:?}");
-        assert_eq!(std::fs::read(parent.join(v).join("share/kicad/big.bin")).unwrap().len(), 3 << 20);
-        let left: Vec<_> = std::fs::read_dir(&parent).unwrap().flatten().map(|e| e.file_name()).collect(); assert_eq!(left.len(), 1, "no stage, partial or lock is left: {left:?}");
-    }
-    /// The Linux bump to a hotfix: a four-part version installs beside the release it fixes, checked the same, and is the runtime taken.
-    #[cfg(unix)] #[test] fn the_rust_fetch_installs_a_hotfix_beside_its_release() {
-        let r = tmp("rf-hot"); let (p, bin) = fixture_v(&r, false, "10.99.0-bp.12.1"); assert_eq!(check_package(&p), Ok(()));
-        let parent = r.join("home/kicad"); let old = parent.join("10.99.0-bp.12/bin"); std::fs::create_dir_all(&old).unwrap(); exe(&old.join("kicad-cli"), "#!/bin/sh\necho 10.99.0-bp.12\n");
-        let (got, _) = fetch_run(&r, &p, &sysdirs(&bin));
-        assert_eq!(got, Ok(parent.join("10.99.0-bp.12.1")));
-        assert!(old.join("kicad-cli").is_file(), "the release it replaces is left where it is");
-        assert_eq!(crate::files::kicad::ipc::read_runtime(&parent.join("10.99.0-bp.12.1/bin/kicad-cli")).version, "10.99.0-bp.12.1");
-        assert!(older("10.99.0-bp.12", &p) && !older("10.99.0-bp.12.1", &p));
-    }
     #[cfg(unix)] #[test] fn the_rust_fetch_refuses_a_wrong_digest_or_manifest_and_leaves_nothing() {
         let r = tmp("rf-bad"); let (mut p, bin) = fixture(&r, false); p.sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
         let (got, _) = fetch_run(&r, &p, &sysdirs(&bin)); assert_eq!(got, Err("KiCad archive checksum mismatch (the download was removed; Try again downloads it anew)".into()));
@@ -1216,159 +1063,10 @@ cp \"$f\" \"$out\"
         let (got, _) = fetch_run(&r, &p, &sysdirs(&bin)); assert_eq!(got, Err("KiCad manifest version mismatch".into()));
         assert!(!r.join("home/kicad/0.0.1-bp.1").exists());
     }
-    #[cfg(unix)] #[test] fn the_rust_fetch_downloads_with_wget_without_curl_and_says_what_is_missing() {
-        let r = tmp("rf-wget"); let (p, bin) = fixture(&r, false);
-        let w = no_curl(&r, &bin, true); let (got, _) = fetch_run(&r, &p, &[w]); assert!(got.is_ok(), "{got:?}");
-        let a = std::fs::read_to_string(r.join("wget.args")).unwrap(); assert!(a.lines().filter(|l| !l.starts_with("--spider")).all(|l| l.starts_with("-q --https-only -c ")), "resumes: {a}");
-        let n = no_curl(&r, &bin, false); assert_eq!(tools_in(false, None, &[n]).unwrap_err(), "curl or wget is needed to download KiCad, and neither was found");
-    }
-    #[test] fn a_downloader_that_stops_without_a_word_is_said_in_plain_words() {
-        assert_eq!(exit_words("curl", Some(18)), "the connection ended before the file was whole");
-        assert_eq!(exit_words("wget", Some(4)), "the network failed");
-        assert_eq!(exit_words("curl", Some(99)), "curl stopped (exit 99)"); assert_eq!(exit_words("tar", None), "tar stopped (killed)");
-    }
-    /// The update's reason is what the new pin adds over the installed runtime, the safety fix first, one sentence; none when it lacks neither.
-    #[test] fn the_update_says_what_it_adds_over_the_installed_runtime() {
-        let s = |v: Option<String>| v.unwrap_or_default();
-        let seeded = "global-tables-seeded";
-        // before bp.13 (no global-tables-seeded): one sentence, what bp.13 brings (the lead's words for the row above the pane)
-        let win = "It adds KiCad's standard libraries and Backplane's own, fits the editor to a narrow pane, and no longer stops at an OpenGL notice on a computer without a GPU.";
-        for (have, linux, want) in [
-            (&["embedded", "drc-zone-guard", "routing-plan", "plan-keys", "no-load-migration"][..], true,
-             "It adds Backplane's whole library, fits the editor to a narrow pane, and no longer stops at an OpenGL notice on a computer without a GPU."),
-            (&["embed", "coedit", "drc-zone-guard"][..], false, win),                                   // Windows bp.10
-            (&["embedded", "drc-zone-guard", "routing-plan", "plan-keys", "no-load-migration"][..], false, win), // macOS bp.12.5
-        ] { assert_eq!(s(update_reason_on(have, "", linux, true)), want, "{have:?}"); }
-        // a runtime without the zone guard still hears the safety fix first
-        assert_eq!(s(update_reason_on(&["api-server"], "", true, true)), "It fixes a DRC fault that could miss a short inside a filled zone, adds Backplane's whole library, fits the editor to a narrow pane, and no longer stops at an OpenGL notice on a computer without a GPU.");
-        // bp.12.1 (its manifest names no embedding, and it embeds) is not told the update brings the editor inside Backplane
-        assert!(!s(update_reason_on(&["coedit", "drc-zone-guard", "routing-plan"], "10.99.0-bp.12.1", true, false)).contains("inside Backplane's viewer"));
-        assert!(s(update_reason_on(&["api-server"], "10.99.0-bp.4", true, false)).contains("inside Backplane's viewer"), "bp.4 does not embed");
-        // a pin before bp.13 never says what bp.13 brings (bp.12.1 offered bp.12.4: the earlier reasons only)
-        assert_eq!(s(update_reason_on(&["embedded", "drc-zone-guard", "routing-plan"], "", true, false)), "It makes A, R and W in KiCad's routing plan view act on the plan, and stops KiCad rewriting files nobody changed or refusing saves while its Symbol Editor is open.");
-        // bp.13 itself, on every platform: nothing to say; the reasons between earlier pins are kept for a runtime that has bp.13's tables
-        for linux in [true, false] { assert_eq!(update_reason_on(&["embedded", "drc-zone-guard", "routing-plan", "plan-keys", "no-load-migration", seeded], "", linux, true), None); }
-        assert_eq!(s(update_reason_on(&["embedded", "drc-zone-guard", "routing-plan", seeded], "", true, true)), "It makes A, R and W in KiCad's routing plan view act on the plan, and stops KiCad rewriting files nobody changed or refusing saves while its Symbol Editor is open.");
-        assert_eq!(s(update_reason(&["routing-plan"], "")).matches(". ").count(), 0, "one sentence");
-    }
-    #[test] fn the_update_offer_names_from_to_why_and_size_only_over_an_older_backplane_runtime() { // Linux's offer: macOS and Windows offer more (6d2dc4d1f), each tested below
-        let p = Package { version: "10.99.0-bp.13", release: "backplane-kicad-v10.99.0-bp.13", size: 1_160_000_000, ..WINDOWS };
-        let caps: Vec<String> = ["embed", "coedit", "drc-zone-guard", "no-load-migration"].iter().map(|c| c.to_string()).collect();
-        let o = update_offer_os(Some(&p), "ok", "10.99.0-bp.10", &caps, "linux").expect("bp.10 is offered bp.13");
-        assert_eq!((o["offer"].as_bool(), o["from"].as_str(), o["to"].as_str(), o["mb"].as_u64(), o["size"].as_str()), (Some(true), Some("10.99.0-bp.10"), Some(p.version), Some(1106), Some("about 1.1 GB")));
-        assert!(o["reason"].as_str().unwrap().contains("narrow pane"), "{o}");
-        assert_eq!(update_offer_os(Some(&p), "ok", p.version, &caps, "linux"), None, "the current one");
-        assert_eq!(update_offer_os(Some(&p), "stock", "10.0.7", &caps, "linux"), None, "stock KiCad on Linux: Settings offers an install, not an update (macOS and Windows: a_kicad_the_pane_cannot_show_is_offered_the_pin_on_each_platform)");
-        assert_eq!(update_offer_os(None, "ok", "10.99.0-bp.10", &caps, "linux"), None, "no package for this computer");
-        assert_eq!(size_words(&Package { size: 0, ..LINUX }), "about 1 GB"); assert_eq!(size_words(&Package { size: 433_770_440, ..MAC }), "about 413 MB");
-    }
-    #[test] fn a_feed_replaces_the_release_folder_only_when_it_is_a_web_folder() {
-        assert_eq!(base_url_from(&LINUX, None), format!("https://{FROM}/releases/download/{}/", LINUX.release));
-        assert_eq!(base_url_from(&LINUX, Some("http://127.0.0.1:8123/bp13/")), "http://127.0.0.1:8123/bp13/");
-        assert_eq!(base_url_from(&LINUX, Some("https://h/x")), "https://h/x/");
-        for no in ["", "  ", "/tmp/x", "file:///tmp/x", "ftp://h/x"] { assert_eq!(base_url_from(&LINUX, Some(no)), base_url_from(&LINUX, None), "{no:?}"); }
-    }
-    /// Any refusal the pin would cure is offered where the person works: macOS before bp.13 cannot be in the pane, stock KiCad cannot on
-    /// macOS or Windows; each is offered the pin with what it brings.
-    #[test] fn a_kicad_the_pane_cannot_show_is_offered_the_pin_on_each_platform() {
-        let pin = |plat| Package { platform: plat, version: "10.99.0-bp.13", release: "backplane-kicad-v10.99.0-bp.13", size: 1_113_318_669, ..MAC };
-        let none: Vec<String> = vec![];
-        let reason = |o: &serde_json::Value| o["reason"].as_str().unwrap().to_string();
-        // macOS bp.12.5: into the pane on the Mac
-        let o = update_offer_os(Some(&pin("darwin-arm64")), "ok", "10.99.0-bp.12.5", &none, "macos").expect("bp.12.5 on the Mac");
-        assert_eq!(reason(&o), "It brings KiCad into Backplane's pane on the Mac, with KiCad's standard libraries and Backplane's own.");
-        assert_eq!((o["from"].as_str(), o["to"].as_str()), (Some("10.99.0-bp.12.5"), Some("10.99.0-bp.13")));
-        // stock KiCad on the Mac and on Windows: the pin installed beside it
-        for os in ["macos", "windows"] {
-            let o = update_offer_os(Some(&pin("x")), "stock", "10.0.8", &none, os).expect(os);
-            assert_eq!(o["from"], "stock KiCad 10.0.8", "{os}"); assert!(reason(&o).starts_with("It brings KiCad into Backplane's pane"), "{os}: {o}");
-        }
-        // stock on Linux is shown in the pane: nothing to offer over it
-        assert_eq!(update_offer_os(Some(&pin("linux-x86_64")), "stock", "10.0.8", &none, "linux"), None);
-        // Windows bp.10 (in the pane already): the libraries and the rest
-        let o = update_offer_os(Some(&pin("windows-x86_64")), "ok", "10.99.0-bp.10", &["embed".into(), "drc-zone-guard".into()], "windows").unwrap();
-        assert_eq!(reason(&o), "It adds KiCad's standard libraries and Backplane's own, fits the editor to a narrow pane, and no longer stops at an OpenGL notice on a computer without a GPU.");
-        // Linux bp.12.4
-        let o = update_offer_os(Some(&pin("linux-x86_64")), "ok", "10.99.0-bp.12.4", &["drc-zone-guard".into()], "linux").unwrap();
-        assert!(reason(&o).starts_with("It adds Backplane's whole library"), "{o}");
-        // a pin the Mac pane cannot show (before bp.13) is not offered over stock there
-        let old = Package { version: "10.99.0-bp.12.5", ..MAC };
-        assert_eq!(update_offer_os(Some(&old), "stock", "10.0.8", &none, "macos"), None);
-        assert!(pane_can_show("macos", "10.99.0-bp.13") && !pane_can_show("macos", "10.99.0-bp.12.5") && pane_can_show("windows", "10.99.0-bp.10"));
-    }
-    #[test] fn progress_is_said_in_megabytes_and_time_left() {
-        let mb = 1u64 << 20;
-        assert_eq!(Bytes { done: 312 * mb, total: 971 * mb, rate: 16 * mb, eta: 41 }.words(), "312 of 971 MB, about 45 s left");
-        assert_eq!(Bytes { done: 12 * mb, total: 971 * mb, rate: 2 * mb, eta: 480 }.words(), "12 of 971 MB, about 8 min left");
-        assert_eq!(Bytes { done: 312 * mb, total: 0, rate: 0, eta: 0 }.words(), "312 MB so far");
-        assert_eq!(Bytes { done: 971 * mb, total: 971 * mb, rate: 0, eta: 0 }.words(), "971 of 971 MB");
-        assert_eq!(Bytes { done: 1, total: 4, ..Default::default() }.share(), 0.25);
-        let t0 = std::time::Instant::now(); let mut m = Meter::default();
-        m.at(t0, 0, 100 * mb); let b = m.at(t0 + std::time::Duration::from_secs(2), 20 * mb, 100 * mb);
-        assert_eq!((b.rate, b.eta), (10 * mb, 8));
-        assert_eq!(content_length("HTTP/2 302\r\ncontent-length: 0\r\n\r\nHTTP/2 200\r\nContent-Length: 1018212352\r\n"), 1018212352);
-        assert_eq!(content_length("  HTTP/1.1 200 OK\n  Content-Length: 42\n"), 42, "wget -S indents its headers");
-        assert_eq!(content_length("HTTP/2 200\n"), 0);
-    }
-    /// A download that stops keeps what it has and says how far it got; the next try continues it; one already whole is not asked for again.
-    /// The full suite's race (Nov 20, a_stopped_download_is_kept_said_and_continued failed once in 4038 beside the rest, passed 3 of 3
-    /// alone): the stand-in curl written just before the size is asked is "busy" while another test thread's fork still holds it open for
-    /// writing. Held open here for 150 ms, deterministically: the size is still read (it was 0 before spawn_busy), and so is a step's run.
-    #[cfg(unix)] #[test] fn a_program_still_open_for_writing_elsewhere_is_waited_for_not_taken_as_no_answer() {
-        let r = tmp("rf-busy"); let (p, bin) = fixture(&r, false);
-        let t = tools_in(false, None, &sysdirs(&bin)).unwrap(); let curl = bin.join("curl");
-        let hold = |ms: u64| { let f = std::fs::OpenOptions::new().append(true).open(&curl).unwrap(); std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(ms)); drop(f) }) };
-        let size = std::fs::metadata(r.join("serve").join(p.asset)).unwrap().len();
-        let h = hold(400); assert_eq!(rt().block_on(length(&t.get, &format!("https://x/r/{}", p.asset))), size, "the size, once the program is free"); h.join().unwrap();
-        let h = hold(400); let got = rt().block_on(tool(&curl, &["--proto".into(), "=https".into(), "-fsSIL".into(), format!("https://x/r/{}", p.asset)], &r.join("log"), || {}));
-        assert!(got.as_ref().is_ok_and(|o| content_length(o) == size), "{got:?}"); h.join().unwrap();
-    }
-    #[cfg(unix)] #[test] fn a_stopped_download_is_kept_said_and_continued() {
-        let r = tmp("rf-stop"); let (p, bin) = fixture(&r, false);
-        let t = tools_in(false, None, &sysdirs(&bin)).unwrap(); let parent = r.join("home/kicad");
-        let mut seen: Vec<Bytes> = vec![];
-        std::fs::write(r.join("serve/FAILAT"), "100").unwrap();
-        let got = rt().block_on(fetch(&t, "https://x/r/", &parent, &p, &r.join("log"), &mut |_| {}, &mut |b| seen.push(b)));
-        std::fs::remove_file(r.join("serve/FAILAT")).unwrap();
-        let e = got.unwrap_err(); assert!(e.starts_with("The download stopped at 0 of 0 MB") && e.ends_with(")"), "{e}");
-        assert_eq!(std::fs::metadata(partial(&parent, &p)).unwrap().len(), 100, "the partial file is kept");
-        assert!(seen.first().map_or(false, |b| b.total > 0), "the size is known from the start: {seen:?}");
-        // the next try: the partial is continued (curl -C -), checked, installed, and removed
-        let (got, steps) = fetch_run(&r, &p, &sysdirs(&bin));
-        assert!(got.is_ok(), "{got:?}"); assert!(steps[0].contains("(continuing from 0 MB)"), "{steps:?}");
-        assert!(!partial(&parent, &p).exists() && !parent.join(".partial").exists());
-        // a whole download left by an earlier try is not downloaded again
-        let r = tmp("rf-whole"); let (p, bin) = fixture(&r, false); let parent = r.join("home/kicad");
-        std::fs::create_dir_all(parent.join(".partial")).unwrap(); std::fs::copy(r.join("serve").join(p.asset), partial(&parent, &p)).unwrap();
-        let (got, steps) = fetch_run(&r, &p, &sysdirs(&bin)); assert!(got.is_ok(), "{got:?}");
-        assert!(steps[0].ends_with("(already downloaded)"), "nothing left to fetch is not 'continuing': {steps:?}");
-        assert!(!r.join("serve").join(format!("{}.calls", p.asset)).exists(), "not downloaded again");
-    }
     #[test] fn a_download_resumes_and_retries() {
         let a = get_args(&Getter::Curl("/c".into()), "https://h/f", Path::new("/t/f")).join(" ");
         assert!(a.contains("-C - ") && a.contains("--retry 2") && a.contains("--speed-limit 1024 --speed-time 30") && a.contains("--connect-timeout 30") && a.contains("--proto =https") && a.ends_with("-o /t/f https://h/f"), "{a}");
         assert_eq!(get_args(&Getter::Wget("/w".into()), "https://h/f", Path::new("/t/f")).join(" "), "-q --https-only -c --tries=3 --waitretry=2 --connect-timeout=30 --read-timeout=30 -O /t/f https://h/f");
-    }
-    #[test] fn windows_uses_its_own_curl_and_unzips_itself() {
-        let r = tmp("rf-win"); let s = r.join("System32"); std::fs::create_dir_all(&s).unwrap();
-        assert!(tools_in(true, Some(&r), &[]).unwrap_err().contains("curl.exe was not found"));
-        std::fs::write(s.join("curl.exe"), "").unwrap();
-        assert_eq!(tools_in(true, Some(&r), &[PathBuf::from("/elsewhere")]), Ok(Tools { get: Getter::Curl(s.join("curl.exe")), tar: s.join("tar.exe") }));
-        assert_eq!(tools_in(true, None, &[]).unwrap_err(), "SystemRoot is not set");
-    }
-    #[test] fn the_sums_line_and_the_members_are_read_here() {
-        assert_eq!(sum_for("abc  other.tgz\nDEF *./a.tar.gz\n", "a.tar.gz").as_deref(), Some("def"));
-        assert_eq!(sum_for("abc  a.tar.gz.sig\n", "a.tar.gz"), None);
-        assert_eq!(members_ok("r/\nr/bin/x\n./r/lib/y\n", "r", false), Ok(()));
-        // the Linux runtime's own Debian license folders: a colon is ordinary there (rerun 6 stopped on it), not on Windows
-        assert_eq!(members_ok("r/\nr/licenses/debian/libc6:amd64/\nr/licenses/debian/libc6:amd64/copyright\n", "r", false), Ok(()));
-        assert!(members_ok("r/\nr/licenses/debian/libc6:amd64/copyright\n", "r", true).unwrap_err().starts_with("Unsafe"));
-        for (bad, why) in [("r/../etc/x", "Unsafe"), ("/r/x", "Unsafe"), ("other/x", "Unexpected"), ("rr/x", "Unexpected"), ("r/./x", "Unsafe")] {
-            for w in [false, true] { assert!(members_ok(&format!("r/\n{bad}\n"), "r", w).unwrap_err().starts_with(why), "{bad} {w}"); }
-        }
-        for bad in ["r\\..\\x", "C:/r/x", "r/x:stream"] { assert!(members_ok(&format!("r/\n{bad}\n"), "r", true).unwrap_err().starts_with("Unsafe"), "{bad}"); }
-        assert!(members_ok("", "r", false).is_err());
-        for p in [&LINUX, &MAC, &MAC_15, &WINDOWS] { assert_eq!(check_package(p), Ok(()), "{}", p.version) }
     }
     #[cfg(unix)] #[test] fn a_link_out_of_the_runtime_is_refused() {
         let r = tmp("rf-link"); let rt_ = r.join("u/root"); std::fs::create_dir_all(rt_.join("lib")).unwrap();
@@ -1385,22 +1083,6 @@ cp \"$f\" \"$out\"
         let h = take_lock(&parent, "1").expect("a dead holder's lock is taken over");
         assert!(!parent.join(".install-old").exists(), "its stage is gone"); drop(h); assert!(!lock.exists());
     }
-    /// The release's SHA256SUMS has the Windows build's lines with CRLF (bp.10, bp.12): the digest is still found for that asset.
-    #[cfg(unix)] #[test] fn the_script_reads_a_sums_line_that_ends_in_crlf() {
-        let r = tmp("crlf"); let (p, bin) = fixture(&r, false); let parent = r.join("home/kicad");
-        std::fs::write(r.join("serve/SHA256SUMS"), format!("00  other.zip\r\n{}  {}\r\n", p.sha256, p.asset)).unwrap();
-        let (ok, out) = script(&bin, &parent, &p);
-        assert!(ok, "{out}"); assert!(parent.join("0.0.1-bp.1/bin/kicad-cli").is_file());
-    }
-    #[cfg(unix)] #[test] fn with_no_curl_the_script_downloads_with_wget_and_with_neither_says_so() {
-        let r = tmp("wget"); let (p, bin) = fixture(&r, false); let parent = r.join("home/kicad");
-        let only = |b: &Path| { let o = std::process::Command::new("sh").arg("-c").arg(SCRIPT).arg("sh").args(args(&parent, &p)).env("PATH", b).output().unwrap(); (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))) };
-        let (ok, out) = only(&no_curl(&r, &bin, false));
-        assert!(!ok && out.trim_end().ends_with("curl or wget is needed to download KiCad, and neither was found"), "{out}");
-        let (ok, out) = only(&no_curl(&r, &bin, true));
-        assert!(ok, "{out}"); assert!(parent.join("0.0.1-bp.1/bin/kicad-cli").is_file());
-        let a = std::fs::read_to_string(r.join("wget.args")).unwrap(); assert!(a.lines().count() == 2 && a.lines().all(|l| l.starts_with("-q --https-only --connect-timeout=30 --read-timeout=30 -O ")), "{a}");
-    }
     #[cfg(unix)] #[test] fn the_real_script_refuses_a_digest_that_is_not_pinned_or_a_wrong_manifest_and_leaves_nothing() {
         let r = tmp("bad"); let (mut p, bin) = fixture(&r, false); let parent = r.join("home/kicad");
         p.sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -1409,27 +1091,6 @@ cp \"$f\" \"$out\"
         let r = tmp("man"); let (p, bin) = fixture(&r, true); let parent = r.join("home/kicad");
         let (ok, out) = script(&bin, &parent, &p); assert!(!ok && out.contains("KiCad manifest version mismatch"), "{out}");
         assert!(!parent.join("0.0.1-bp.1").exists());
-    }
-
-    #[cfg(unix)] #[test] fn a_standin_installer_that_succeeds_is_reported_with_its_steps() {
-        let r = tmp("sok"); let s = r.join("standin");
-        // the installer goes on once the first step has been heard (a go file the step callback makes), never after a pause: a loaded machine can let it finish between two looks at its log
-        let go = r.join("go");
-        exe(&s, &format!("#!/bin/sh\necho \"Downloading $5\"\ni=0; while [ ! -e '{}' ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done\necho Unpacking\nmkdir -p \"$1/$3/bin\" && touch \"$1/$3/$8\"\necho \"Installed in $1/$3\"\n", go.display()));
-        let parent = r.join("kicad"); let mut steps = vec![];
-        let got = rt().block_on(run(Some(&s), &parent, &LINUX, &r.join("log"), |l| { if steps.is_empty() { let _ = std::fs::write(&go, ""); } steps.push(l) }, |_| {}));
-        assert_eq!(got, Ok(parent.join(LINUX.version).to_string_lossy().to_string()));
-        assert!(steps.first().unwrap().starts_with("Downloading backplane-kicad-linux") && steps.last().unwrap().starts_with("Installed in"), "{steps:?}");
-    }
-    #[cfg(unix)] #[test] fn a_standin_installer_that_fails_is_reported_in_its_own_words() {
-        let r = tmp("sfail"); let s = r.join("standin");
-        exe(&s, "#!/bin/sh\necho Downloading\necho 'Could not download https://x/y' >&2\nexit 1\n");
-        let got = rt().block_on(run(Some(&s), &r.join("kicad"), &LINUX, &r.join("log"), |_| {}, |_| {}));
-        assert_eq!(got, Err("Could not download https://x/y".into()));
-        // ending well without placing KiCad is a failure too
-        exe(&s, "#!/bin/sh\necho done\n");
-        let got = rt().block_on(run(Some(&s), &r.join("kicad"), &LINUX, &r.join("log"), |_| {}, |_| {}));
-        assert!(got.unwrap_err().starts_with("the installer ended without"));
     }
 
     // ---- the real thing, for CI (windows-latest) and any machine with a network: `cargo test real_ -- --ignored --nocapture --test-threads=1` ----

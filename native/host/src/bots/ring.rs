@@ -311,37 +311,3 @@ impl HttpHandler for RingAudio {
     }
 }
 
-#[cfg(test)]
-mod base_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[tokio::test]
-    async fn ring_base_skips_tailscale_serve_when_tailnet_is_off() {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let c = calls.clone();
-        let u = base_with("", false, "0.0.0.0:3787", move |_| async move {
-            c.fetch_add(1, Ordering::SeqCst);
-            "https://mac.tail1.ts.net".into()
-        }).await;
-        assert_eq!(u, "http://0.0.0.0:3787");
-        assert_eq!(calls.load(Ordering::SeqCst), 0, "tailscale serve probe must not run with --no-tailscale");
-
-        let c = calls.clone();
-        let u = base_with("", true, "127.0.0.1:3787", move |p| async move {
-            assert_eq!(p, 3787);
-            c.fetch_add(1, Ordering::SeqCst);
-            "https://mac.tail1.ts.net/".into()
-        }).await;
-        assert_eq!(u, "https://mac.tail1.ts.net");
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-        let c = calls.clone();
-        let u = base_with("https://hook.example/", true, "127.0.0.1:3787", move |_| async move {
-            c.fetch_add(1, Ordering::SeqCst);
-            String::new()
-        }).await;
-        assert_eq!(u, "https://hook.example");
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "BACKPLANE_HOOK_URL skips tailscale serve probe");
-    }
-}

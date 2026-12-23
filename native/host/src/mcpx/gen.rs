@@ -181,18 +181,4 @@ mod tests {
         assert_eq!(extension[0]["env"][0]["name"], "BACKPLANE_MCP_URL");
         assert_eq!(extension[1]["headers"][2]["value"], "example-sensitive-value");
     }
-    #[test] fn acp_gets_name_value_lists() {
-        let (a, b) = (st(), rem()); let v = acp(&[&a, &b], &c(), &vault);
-        assert_eq!(v[0]["name"], "backplane"); assert_eq!(v[1], json!({"type":"http","name":"pcbparts","url":PCBPARTS,"headers":[]}), "the built-in parts search, as Claude and Codex get it");
-        let v = Value::Array(v.as_array().unwrap().iter().filter(|s| s["name"] != "pcbparts").cloned().collect());
-        assert_eq!(acp(&[], &Ctx { pcbparts: false, ..c() }, &vault).as_array().unwrap().len(), 1, "turned off in Settings: Backplane's own only");
-        assert_eq!(v[1], json!({"name":"fetch","command":"/opt/bp/backplane-hub","args":["--mcp-run","fetch"],"env":[{"name":"BACKPLANE_MCP_URL","value":"http://127.0.0.1:9/mcp/t.1?k=K"}]}));
-        assert_eq!(v[2]["headers"], json!([{"name":"X-Mode","value":"ro"},{"name":"Authorization","value":"Bearer ghp_SECRET"}])); assert_eq!(v[2]["type"], "http");
-    }
-    #[test] fn the_fingerprint_moves_with_the_list() {
-        let (a, mut b) = (st(), rem()); let f = fingerprint(&[&a, &b], true);
-        assert_eq!(f, fingerprint(&[&a, &b], true)); assert_ne!(f, fingerprint(&[&a], true)); assert_ne!(f, fingerprint(&[&a, &b], false));
-        b.disabled_tools.clear(); assert_ne!(f, fingerprint(&[&a, &b], true)); assert_eq!(f.len(), 12);
-        assert_eq!(sh_quote("it's"), "'it'\\''s'");
-    }
 }

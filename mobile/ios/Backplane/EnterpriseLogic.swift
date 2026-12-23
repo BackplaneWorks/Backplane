@@ -3,7 +3,7 @@ import Foundation
 
 // Sign in with Backplane Enterprise and the person's Cloud Hubs, the parts with no screen and no network: addresses, the PKCE pair, the callback the
 // browser comes back with, and what a Cloud Hub's row says and offers. Foundation and CryptoKit only, so Tests/EnterpriseLogicTests.swift compiles it
-// alone (scripts/mobile/ios-enterprise-test.sh). Android's EnterpriseLogic.kt is the same, and test/mobile/enterprise_cases.json holds both to the
+// alone (scripts/mobile/ios-unit-tests.sh). Android's EnterpriseLogic.kt is the same, and test/mobile/enterprise_cases.json holds both to the
 // same answers.
 //
 // The flow is the desktop's (native/host/src/net/enterprise_hub.rs), with the app's own address where the desktop has a loopback listener:

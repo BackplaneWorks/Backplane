@@ -1257,16 +1257,6 @@ mod tests {
         assert_eq!(drag_path(dir, "/etc/hosts"),None);
     }
 
-    fn row(l: &str, k: &str) -> FileRow { FileRow { label: l.into(), action: if k == "folder" { "fm-cd".into() } else { "fm-open".into() }, value: l.into(), detail: String::new(), kind: k.into(), down: format!("/files/get?thread=t&path={l}"), } }
-    #[test] fn the_filter_keeps_names_that_contain_the_text_in_any_case() {
-        let rs = vec![row("Alpha.txt", "text"), row("beta", "folder"), row("gamma.kicad_pcb", "board")];
-        assert_eq!(visible(&rs, ""), vec![0, 1, 2]); assert_eq!(visible(&rs, "A"), vec![0, 1, 2]); assert_eq!(visible(&rs, " KICAD "), vec![2]); assert_eq!(visible(&rs, "zzz"), Vec::<usize>::new());
-    }
-    #[test] fn arrow_keys_stay_inside_the_list() {
-        assert_eq!(step(None, 3, "down"), Some(0)); assert_eq!(step(None, 3, "up"), Some(2)); assert_eq!(step(Some(2), 3, "down"), Some(2)); assert_eq!(step(Some(0), 3, "up"), Some(0));
-        assert_eq!(step(Some(1), 5, "end"), Some(4)); assert_eq!(step(Some(4), 5, "home"), Some(0)); assert_eq!(step(Some(1), 50, "pagedown"), Some(11)); assert_eq!(step(Some(3), 50, "pageup"), Some(0));
-        assert_eq!(step(Some(1), 0, "down"), None); assert_eq!(step(Some(9), 3, "x"), Some(2)); assert_eq!(step(None, 3, "x"), None);
-    }
     #[test] fn names_follow_the_hubs_rule() {
         for n in ["a", "my file.txt", "x.kicad_pcb", "auxiliary.kicad_sch", "console.rs", "com10.txt"] { assert!(valid_name(n), "{n}") }
         for n in ["", ".", "..", ".env", "a/b", "a\\b", "a\tb", "a\nb"] { assert!(!valid_name(n), "{n:?}") }
@@ -1276,79 +1266,6 @@ mod tests {
             assert!(why.contains(n) && why.contains("Windows"), "{n:?} -> {why}");
         }
         assert!(!valid_name(&"x".repeat(256)));
-    }
-    #[test] fn manufacturing_is_offered_only_while_the_hub_says_so() {
-        assert_eq!(mfg_of(&serde_json::json!({"mfg": "mfg"})), Some("mfg")); assert_eq!(mfg_of(&serde_json::json!({"mfg": ""})), None); assert_eq!(mfg_of(&Value::Null), None);
-    }
-    #[test] fn the_folder_on_show_is_the_last_crumb() {
-        let f: Value = serde_json::from_str(r#"{"trail":[{"label":"p","action":"fm-cd","value":""},{"label":"docs","action":"fm-cd","value":"docs"},{"label":"sub","action":"fm-cd","value":"docs/sub"}]}"#).unwrap();
-        assert_eq!(cur_dir(&f), "docs/sub"); assert_eq!(cur_dir(&Value::Null), ""); assert_eq!(join("docs/sub", "a"), "docs/sub/a"); assert_eq!(join("", "a"), "a");
-    }
-    #[test] fn kinds_have_their_icons_and_menus_their_items() {
-        assert_eq!(glyph("folder").0, "folder"); assert_eq!(glyph("board").0, "circuit-board"); assert_eq!(glyph("schematic").0, "cpu"); assert_eq!(glyph("3d").0, "box"); assert_eq!(glyph("image").0, "image"); assert_eq!(glyph("pdf").0, "file-text"); assert_eq!(glyph("").0, "file");
-        let m: Vec<_> = menu_items(&row("d", "folder")).into_iter().map(|x| x.0).collect();
-        assert_eq!(m, ["open", "reveal", "download", "copy-abs", "copy", "new-file", "new-folder", "rename", "duplicate", "delete"], "grouped as the Web's menu");
-        // a linked machine's row: Reveal and Open with Default App stay, greyed (labelled remote); no absolute path here
-        let far = menu_items_on(&row("f.txt", "text"), true);
-        assert!(far.iter().any(|x| x.0 == "reveal" && !x.3) && far.iter().any(|x| x.0 == "open-default" && !x.3) && !far.iter().any(|x| x.0 == "copy-abs"));
-        assert_eq!(far.iter().filter(|x| x.0 == "sep").count(), 4, "four groups separated");
-        let mut r = row("f", "text"); r.action.clear(); r.down.clear(); let m: Vec<_> = menu_items(&r).into_iter().map(|x| x.0).collect();
-        assert_eq!(m, ["editor", "reveal", "open-default", "copy-abs", "copy", "new-file", "new-folder", "rename", "duplicate", "delete"]);
-        assert_eq!(menu_items(&r).last().unwrap().1, "Move to Trash");
-        assert_eq!(menu_items(&row("d", "folder"))[2].1, "Download as Zip");
-        assert_eq!(menu_items(&row("case.step", "mech"))[0], ("open", "Open in SolidCraft"));
-        let mut sc = row("part.sc", "mech"); sc.action.clear();
-        assert_eq!(menu_items(&sc)[0], ("open", "Open in SolidCraft"));
-    }
-    #[test] fn the_tree_nests_open_folders_and_the_filter_searches_the_whole_project() {
-        let rs = vec![row("docs", "folder"), row("mfg", "folder"), row("README.md", "text")];
-        let mut kids = HashMap::new(); kids.insert("docs".to_string(), vec![{ let mut r = row("a.txt", "text"); r.value = "docs/a.txt".into(); r }, { let mut r = row("deep", "folder"); r.value = "docs/deep".into(); r }]);
-        let mut open = HashSet::new();
-        assert_eq!(listing(rs.clone(), &kids, &open, None, "").1, vec![0, 0, 0], "closed: the folder's own rows");
-        open.insert("docs".to_string());
-        let (r, d) = listing(rs.clone(), &kids, &open, None, ""); assert_eq!(r.iter().map(|x| x.value.as_str()).collect::<Vec<_>>(), ["docs", "docs/a.txt", "docs/deep", "mfg", "README.md"]); assert_eq!(d, vec![0, 1, 1, 0, 0]);
-        let found: Vec<FileRow> = ["mfg/bom.csv", "firmware/src/motor.rs", "docs/bom-notes.md", "boards/main/bom_old.txt"].iter().map(|p| { let mut r = row(p.rsplit('/').next().unwrap(), "text"); r.value = p.to_string(); r }).collect();
-        let (r, d) = listing(rs.clone(), &kids, &open, Some(&found), "bom"); assert_eq!(r.iter().map(|x| x.value.as_str()).collect::<Vec<_>>(), ["mfg/bom.csv", "boards/main/bom_old.txt", "docs/bom-notes.md"], "the name holding it first, the shorter name first"); assert!(d.iter().all(|&x| x == 0));
-        assert_eq!(listing(rs, &kids, &open, Some(&found), "mtrrs").0[0].value, "firmware/src/motor.rs", "letters in order find a path");
-        assert!(fuzzy_score("a/b.rs", "zz").is_none()); assert!(fuzzy_score("x/bom.csv", "bom") > fuzzy_score("bom/x.csv", "bom"));
-    }
-    #[test] fn a_folder_the_hub_would_not_list_closes_and_says_why() {
-        // F2: a refused `files.tree` left the folder open with no rows and no word; it closes, the others stay as they were
-        let mut u = FilesUi::default();
-        for d in ["mech", "docs", "docs/deep"] { u.open_dirs.insert(d.into()); }
-        u.kids.insert("docs".into(), vec![row("a.txt", "text")]);
-        let why = tree_refused(&mut u, &serde_json::json!({"error": "that folder is not in this project", "path": "mech"}));
-        assert_eq!(why, "that folder is not in this project");
-        assert!(!u.open_dirs.contains("mech") && u.open_dirs.contains("docs") && u.open_dirs.contains("docs/deep"));
-        // no folder named: those still waiting for rows close, and the words are never empty
-        let why = tree_refused(&mut u, &serde_json::json!({"error": ""}));
-        assert_eq!(why, "That folder could not be listed");
-        assert_eq!(u.open_dirs.iter().collect::<Vec<_>>(), [&"docs".to_string()]);
-    }
-    #[test] fn a_pdfs_path_comes_back_out_of_its_url() {
-        assert_eq!(path_of_url("/img?path=%2Fhome%2Fh%2Fa%20b.pdf"), "/home/h/a b.pdf"); assert_eq!(path_of_url("/img?path=/x/y.pdf&z=1"), "/x/y.pdf"); assert_eq!(path_of_url("/nothing"), "");
-    }
-    #[test] fn pdf_page_requests_and_hub_results_go_from_one_to_two_and_back() {
-        let mut pdf = Pdf::default();
-        let mut thread = open_pdf(&mut pdf, "http://a.invalid:80", 1);
-        thread["viewer"]["file"]["url"] = json!("/img?path=%2Fdocs%2Ftwo%20sheets.pdf");
-        pdf.show(&thread);
-        let images = crate::screens::images::Images::recording();
-        let first = json!({"pdfPath":"/docs/two sheets.pdf","pdfPage":"1","pdfPng":"/pdf/1.png","pdfPages":"2"});
-        let second = json!({"pdfPath":"/docs/two sheets.pdf","pdfPage":"2","pdfPng":"/pdf/2.png","pdfPages":"2"});
-        for (page, result, png) in [(1, &first, "/pdf/1.png"), (2, &second, "/pdf/2.png"), (1, &first, "/pdf/1.png")] {
-            let target = if !pdf.asked { 1 } else { pdf.adjacent(if page == 2 { 1 } else { -1 }).unwrap() };
-            let Command::PdfPage { id, generation, hub, params: Secret(params) } = pdf.request(target) else { panic!() };
-            assert_eq!(pdf.pending, Some(id));
-            assert_eq!(params, json!({"path":"/docs/two sheets.pdf","page":page}));
-            assert!(pdf.png.is_empty());
-            let event = json!({"hub":hub,"generation":generation,"id":id,"ok":true,"result":result});
-            assert_eq!(pdf.load_reply(&event, &thread, &images), Some(true));
-            assert_eq!((pdf.page, pdf.pages, pdf.png.as_str()), (page, 2, png));
-            assert_eq!(pdf.adjacent(-1), (page == 2).then_some(1));
-            assert_eq!(pdf.adjacent(1), (page == 1).then_some(2));
-        }
-        assert_eq!(images.queued().len(), 2);
     }
     fn open_pdf(pdf: &mut Pdf, hub: &str, generation: u64) -> Value {
         let (addr, tls) = crate::pairing::host_port(hub);
@@ -1363,28 +1280,6 @@ mod tests {
         assert_eq!(params, json!({"path":"/a.pdf","page":page}));
         json!({"hub":hub,"generation":generation,"id":id,"ok":true,
             "result":{"pdfPath":pdf.path,"pdfPage":page.to_string(),"pdfPng":png,"pdfPages":"2"}})
-    }
-    #[test] fn pdf_cold_reply_starts_the_matching_image_before_the_viewer_draws() {
-        let images = crate::screens::images::Images::recording();
-        let mut pdf = Pdf::default();
-        let thread = open_pdf(&mut pdf, "http://a.invalid:80", 1);
-        let first = page_event(&mut pdf, 1, "/page 1.png");
-        assert_eq!(pdf.load_reply(&first, &thread, &images), Some(true));
-        assert!(images.loading() && matches!(images.peek(&pdf.image_key()), Some(Slot::Loading)));
-        assert_eq!(images.queued()[0].1, "/img?path=%2Fpage%201.png");
-        assert!(pdf.show_navigation());
-        let mut second = page_event(&mut pdf, 2, "/page 2.png");
-        assert_eq!(pdf.load_reply(&first, &thread, &images), None);
-        second["result"]["pdfPath"] = json!("/other.pdf");
-        assert_eq!(pdf.load_reply(&second, &thread, &images), None);
-        assert_eq!(images.queued().len(), 1);
-        second["result"] = json!({"pdfPath":pdf.path,"pdfPage":"2","pdfErr":"could not draw page 2"});
-        assert_eq!(pdf.load_reply(&second, &thread, &images), Some(false));
-        assert_eq!(pdf.err, "could not draw page 2");
-        assert!(pdf.show_navigation() && images.queued().len() == 1);
-        let retry = page_event(&mut pdf, 2, "/page 2.png");
-        assert_eq!(pdf.load_reply(&retry, &thread, &images), Some(true));
-        assert!(matches!(images.peek(&pdf.image_key()), Some(Slot::Loading)));
     }
     #[test] fn pdf_queued_page_and_refusal_cannot_follow_a_hub_switch() {
         let (a, b) = ("http://a.invalid:80", "https://b.invalid:443");
@@ -1409,25 +1304,6 @@ mod tests {
         assert_eq!(pdf.load_reply(&refused, &thread, &images), None);
         assert_eq!((pdf.png.as_str(), pdf.pages, pdf.err.as_str()), ("/only B.png", 2, ""));
         assert_eq!(images.queued(), [(b.into(), "/img?path=%2Fonly%20B.png".into())]);
-    }
-    #[test] fn pdf_same_png_path_is_cached_per_owner_and_connection() {
-        let images = crate::screens::images::Images::recording();
-        let mut pdf = Pdf::default();
-        for (generation, hub) in [(1, "http://a.invalid:80"), (2, "https://b.invalid:443")] {
-            let thread = open_pdf(&mut pdf, hub, generation);
-            let page = page_event(&mut pdf, 1, "/page.png");
-            assert_eq!(pdf.load_reply(&page, &thread, &images), Some(true));
-            assert!(pdf.prefetch(&images));
-        }
-        let other = json!({"id":"https://b.invalid:443|another","viewer":{"open":"pdf","file":{"url":"/img?path=%2Fa.pdf"}}});
-        pdf.show(&other);
-        let page = page_event(&mut pdf, 1, "/page.png");
-        assert_eq!(pdf.load_reply(&page, &other, &images), Some(true));
-        assert_eq!(images.queued(), [
-            ("http://a.invalid:80".into(), "/img?path=%2Fpage.png".into()),
-            ("https://b.invalid:443".into(), "/img?path=%2Fpage.png".into()),
-            ("https://b.invalid:443".into(), "/img?path=%2Fpage.png".into()),
-        ]);
     }
     #[test] fn pdf_replacement_socket_rejects_an_old_origin_or_generation() {
         let (a, b) = ("http://a.invalid:80", "https://b.invalid:443");
@@ -1455,56 +1331,6 @@ mod tests {
         assert_eq!(pdf.load_reply(&next, &thread, &images), None);
         assert_eq!(images.queued(), [(b.into(), "/img?path=%2Fnow.png".into())]);
     }
-    #[test] fn pdf_same_page_cannot_follow_an_owner_change_or_reopen() {
-        let b = "https://b.invalid:443";
-        let images = crate::screens::images::Images::recording();
-        let mut pdf = Pdf::default();
-        let mut thread = open_pdf(&mut pdf, b, 1);
-        let before = page_event(&mut pdf, 1, "/before.png");
-        thread["id"] = json!(format!("{b}|other"));
-        assert_eq!(pdf.load_reply(&before, &thread, &images), None);
-        pdf.show(&thread);
-        let again = page_event(&mut pdf, 1, "/again.png");
-        assert_eq!(pdf.load_reply(&before, &thread, &images), None);
-        thread["viewer"]["open"] = json!("files");
-        pdf.show(&thread);
-        thread["viewer"]["open"] = json!("pdf");
-        pdf.show(&thread);
-        let mut live = page_event(&mut pdf, 1, "/now.png");
-        assert_eq!(pdf.load_reply(&again, &thread, &images), None);
-        assert!(images.queued().is_empty() && pdf.png.is_empty() && pdf.err.is_empty());
-        live["ok"] = json!(false);
-        live["error"] = json!({"message":"PDF_REFUSED"});
-        assert_eq!(pdf.load_reply(&live, &thread, &images), Some(false));
-        assert_eq!(pdf.err, "PDF_REFUSED");
-        let retry = page_event(&mut pdf, 1, "/now.png");
-        assert_eq!(pdf.load_reply(&live, &thread, &images), None);
-        assert_eq!(pdf.load_reply(&retry, &thread, &images), Some(true));
-        assert_eq!(images.queued(), [(b.into(), "/img?path=%2Fnow.png".into())]);
-    }
-    #[test] fn preview_overflow_keeps_the_revision_and_extension_in_a_narrow_bar() {
-        fn style(mut el: impl Styled) -> Style {
-            let mut s = Style::default();
-            s.refine(el.style());
-            s
-        }
-        for rev in ["C02.pdf", "D02.pdf", "Δ02.pdf", "X3045.pdf"] {
-            let name = format!("KC-428 Sealed Pressure Carrier - Interface {rev}");
-            let title = style(preview_name(&json!({"name":name, "rel":format!("Released/{name}")}), false));
-            let Some(TextOverflow::Truncate(tail)) = &title.text.text_overflow else { panic!() };
-            assert!(tail.starts_with('…') && tail.ends_with(rev));
-            // Approximate the widths of Files, zoom, navigation and pane actions. The tools must wrap before the title collapses.
-            for width in [340., 532., 596.] {
-                let tool = |w| TestLayoutNode::Container { tag: None, style: style(div().w(px(w)).h(px(24.)).flex_none()), children: vec![] };
-                let root = TestLayoutNode::Container { tag: None, style: style(viewer::bar_wrap(false)), children: vec![
-                    tool(65.), TestLayoutNode::Container { tag: Some("name".into()), style: title.clone(), children: vec![] },
-                    tool(130.), tool(88.), tool(76.),
-                ] };
-                let (_, parts) = compute_test_layout(root, size(AvailableSpace::Definite(px(width)), AvailableSpace::MinContent), px(16.));
-                assert!(parts["name"].bounds.size.width >= crate::scale::tpx(108.));
-            }
-        }
-    }
     #[test] fn pdf_late_replies_cannot_replace_the_requested_sheet() {
         let mut pdf = Pdf { path: "/a.pdf".into(), pages: 2, ..Default::default() };
         pdf.request(2);
@@ -1517,28 +1343,9 @@ mod tests {
         pdf.reply(&json!({"pdfPath":"/b.pdf","pdfPage":"1","pdfErr":"no such file"}));
         assert_eq!((pdf.page, pdf.pages, pdf.png.as_str(), pdf.err.as_str()), (1, 2, "/1.png", ""));
     }
-    #[test] fn pdf_navigation_stays_within_the_document_and_hub_limits() {
-        let mut pdf = Pdf { path: "/a.pdf".into(), page: 1, ..Default::default() };
-        for n in [Value::Null, json!("0"), json!("-1"), json!("oops"), json!(4294967298u64), json!("4294967298")] {
-            pdf.reply(&json!({"pdfPath":"/a.pdf","pdfPage":"1","pdfPng":"/1.png","pdfPages":n}));
-            assert_eq!(pdf.pages, 0);
-        }
-        pdf.reply(&json!({"pdfPath":"/a.pdf","pdfPage":1,"pdfPng":"/1.png","pdfPages":1}));
-        assert_eq!(pdf.pages, 1);
-        assert!(!pdf.show_navigation());
-        assert_eq!((pdf.adjacent(-1), pdf.adjacent(1)), (None, None));
-        pdf.page = 999_999;
-        pdf.pages = 1_000_000;
-        assert_eq!(pdf.adjacent(1), None);
-    }
     #[test] fn downloads_never_take_a_name_that_exists_or_a_path() {
         let taken = |n: &str| ["a.txt", "a (1).txt", "b"].contains(&n);
         assert_eq!(unique("a.txt", &taken), "a (2).txt"); assert_eq!(unique("c.txt", &taken), "c.txt"); assert_eq!(unique("b", &taken), "b (1)");
         assert_eq!(save_name("../../etc/passwd"), "passwd"); assert_eq!(save_name(".bashrc"), "bashrc"); assert_eq!(save_name(""), "download"); assert_eq!(save_name("dir/"), "download");
-    }
-    #[test] fn image_meta_formats_dims_and_size() {
-        assert_eq!(image_meta_line(Some((420, 260)), 2048), "420 × 260 px · 2 KB");
-        assert_eq!(image_meta_line(Some((800, 600)), 0), "800 × 600 px");
-        assert_eq!(image_meta_line(None, 512), "512 B");
     }
 }

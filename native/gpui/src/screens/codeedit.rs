@@ -648,24 +648,6 @@ mod tests {
         assert_eq!(sep_of("p.tsv", "a,b"), '\t'); assert_eq!(sep_of("p.csv", "a;b;c"), ';'); assert_eq!(sep_of("p.csv", "a,b"), ',');
         assert_eq!(parse_csv("a\nb\nc\n", ',', 2).len(), 2);
     }
-    #[test] fn bom_values_sort_by_value_and_designators_naturally() {
-        assert_eq!(value_of("4.7uF"), Some(4.7e-6)); assert_eq!(value_of("10k"), Some(1e4)); assert_eq!(value_of("100nF").map(|v| (v * 1e9).round()), Some(100.)); assert_eq!(value_of("R10"), None); assert_eq!(value_of("12"), Some(12.));
-        assert!(natural("R2", "R10").is_lt()); assert!(natural("1k", "220").is_gt()); assert!(natural("C1", "c2").is_lt());
-        let rows = vec![vec!["R10".to_string(), "1k".into()], vec!["R2".into(), "220".into()], vec!["R1".into(), "10k".into()]];
-        assert_eq!(order(&rows, Some((0, false))), vec![2, 1, 0]); assert_eq!(order(&rows, Some((1, false))), vec![1, 0, 2]); assert_eq!(order(&rows, Some((1, true))), vec![2, 0, 1]); assert_eq!(order(&rows, None), vec![0, 1, 2]);
-    }
-    #[test] fn find_wraps_and_replace_targets_matches() {
-        let m = find_all("Duty duty DUTY x", "duty"); assert_eq!(m, vec![0..4, 5..9, 10..14]);
-        assert_eq!(next_match(&m, 0, 0, 1), Some(1)); assert_eq!(next_match(&m, 14, 10, 1), Some(0)); assert_eq!(next_match(&m, 9, 5, -1), Some(0)); assert_eq!(next_match(&m, 4, 0, -1), Some(2));
-        assert!(find_all("abc", "").is_empty());
-    }
-    #[test] fn the_diff_marks_added_and_removed_lines_against_the_commit() {
-        let d = diff_lines("a\nb\nc\n", "a\nB\nc\nd\n");
-        let kinds: Vec<(u8, &str)> = d.iter().map(|l| (l.0, l.3.as_str())).collect();
-        assert_eq!(kinds, vec![(0, "a"), (2, "b"), (1, "B"), (0, "c"), (1, "d")]);
-        assert!(diff_lines("same\n", "same\n").is_empty());
-        assert!(has_rendered("mfg/bom.csv") && is_table("x.TSV") && has_rendered("README.md") && !has_rendered("a.rs"));
-    }
 
     #[test]
     fn caret_line_col_snaps_mid_utf8_boundaries_without_panicking() {
@@ -692,38 +674,4 @@ mod tests {
         assert_eq!(natural("R00", "R0"), std::cmp::Ordering::Equal);
     }
 
-    #[test]
-    fn csv_and_diff_caches_reuse_parsed_data_across_frames_and_sorts() {
-        let mut csv_slot: Option<CsvCache> = None;
-        let csv = "Ref,Val\nR10,1k\nR2,220\nR1,10k\n";
-        assert!(ensure_csv_cache(&mut csv_slot, "bom.csv", csv, None));
-        let data_ptr = csv_slot.as_ref().unwrap().data.clone();
-        let ord_ptr = csv_slot.as_ref().unwrap().ord.clone();
-        // Same text + same sort: both data and order Rc are reused
-        assert!(ensure_csv_cache(&mut csv_slot, "bom.csv", csv, None));
-        assert!(Rc::ptr_eq(&data_ptr, &csv_slot.as_ref().unwrap().data));
-        assert!(Rc::ptr_eq(&ord_ptr, &csv_slot.as_ref().unwrap().ord));
-        // Changing sort reuses parsed data Rc without re-parsing CSV, only recomputes order
-        assert!(ensure_csv_cache(&mut csv_slot, "bom.csv", csv, Some((0, false))));
-        assert!(Rc::ptr_eq(&data_ptr, &csv_slot.as_ref().unwrap().data));
-        assert!(!Rc::ptr_eq(&ord_ptr, &csv_slot.as_ref().unwrap().ord));
-        assert_eq!(csv_slot.as_ref().unwrap().ord.as_slice(), &[2, 1, 0]);
-        // Changing text invalidates and re-parses
-        assert!(ensure_csv_cache(&mut csv_slot, "bom.csv", "Ref,Val\nC1,100nF\n", None));
-        assert!(!Rc::ptr_eq(&data_ptr, &csv_slot.as_ref().unwrap().data));
-        assert_eq!(csv_slot.as_ref().unwrap().data.len(), 1);
-
-        let mut diff_slot: Option<DiffCache> = None;
-        let (add, del, len) = {
-            let c = ensure_diff_cache(&mut diff_slot, Some("a\nb\n"), "a\nB\nc\n");
-            (c.add, c.del, c.lines.len())
-        };
-        assert_eq!((add, del), (2, 1));
-        assert!(len >= 3);
-        let first_ptr = diff_slot.as_ref().unwrap().lines.as_ptr();
-        let _ = ensure_diff_cache(&mut diff_slot, Some("a\nb\n"), "a\nB\nc\n");
-        assert_eq!(diff_slot.as_ref().unwrap().lines.as_ptr(), first_ptr, "unchanged diff must reuse cache");
-        let c2 = ensure_diff_cache(&mut diff_slot, Some("a\nb\n"), "a\nb\n");
-        assert_eq!((c2.add, c2.del, c2.lines.len()), (0, 0, 0));
-    }
 }

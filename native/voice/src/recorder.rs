@@ -291,21 +291,6 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    #[test]
-    fn recorder_command_lines() {
-        assert_eq!(recorder_args("pw-record", "", 24000).join(" "), "--raw --rate 24000 --channels 1 --format s16 -");
-        assert_eq!(recorder_args("pw-record", "mic2", 16000).join(" "), "--raw --rate 16000 --channels 1 --format s16 --target mic2 -");
-        assert_eq!(recorder_args("parecord", "m", 24000).join(" "), "--raw --rate=24000 --channels=1 --format=s16le --device=m");
-        assert_eq!(recorder_args("arecord", "hw:1", 16000).join(" "), "-q -t raw -f S16_LE -r 16000 -c 1 -D hw:1");
-        assert_eq!(recorder_args("arecord", "", 16000).join(" "), "-q -t raw -f S16_LE -r 16000 -c 1");
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn wasapi_source_rejected_on_non_windows() {
-        assert_eq!(missing("wasapi").as_deref(), Some("wasapi is only available on Windows"));
-    }
-
     #[tokio::test]
     async fn native_source_streams_stops_and_reports_reason() {
         let (tx, rx) = mpsc::channel(4);

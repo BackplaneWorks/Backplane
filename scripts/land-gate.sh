@@ -68,7 +68,8 @@ run_crate_test() {
     BP_TEST_RUST=$(rustc -V | awk '{print $2}'); export BP_TEST_RUST
   fi
   local c=$1 d=$2
-  if [ "$c" = host ]; then (cd "$d" && "$cargo" test --locked --offline -- "${skips[@]}")
+  # then the hub's own programs without cfg(test): its tests build none of them, so product code that names a test-only item would pass
+  if [ "$c" = host ]; then (cd "$d" && "$cargo" test --locked --offline -- "${skips[@]}" && "$cargo" check --locked --offline --bins)
   elif [ "$c" = voice ]; then (cd "$d" && RUSTC_WRAPPER= "$cargo" test --all-targets --locked --offline)
   else (cd "$d" && "$cargo" test --locked --offline); fi
 }

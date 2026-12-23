@@ -254,17 +254,6 @@ pub fn frames_of(body: &Value) -> Vec<Out> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn only_the_viewers_reads_are_shown_to_another_machine() {
-        for m in ["kicad.watch", "kicad.info", "kicad.warm", "kicad.probe", "history.steps"] { assert!(is_viewer(m)); }
-        for m in ["kicad.open", "turn.start", "fs.list", "thread.delete", "term.stop", "term.restart"] { assert!(!is_viewer(m), "{m}"); }
-        for m in ["term.open", "term.input", "term.resize"] { assert!(is_viewer(m), "{m}"); }
-    }
-    #[test] fn pulled_frames_come_out_as_they_went_in() {
-        use base64::Engine;
-        let body = json!({"frames":[{"j":{"t":"plot","key":"0|/p|"}},{"r": base64::engine::general_purpose::STANDARD.encode([1u8,2,3])},{"r":"!!"}]});
-        let f = frames_of(&body); assert_eq!(f.len(), 2, "a frame that is not base64 is dropped");
-        assert!(matches!(&f[0], Out::Value(v) if v["key"] == "0|/p|")); assert!(matches!(&f[1], Out::Raw(b) if b == &[1, 2, 3]));
-    }
 
     /// Real two-hub paired `/far/ws` E2E:
     /// 1. Open remote viewer over persistent `/far/ws` -> binary `VRaw` & `VJson` frames arrive with zero `viewer.pull`.

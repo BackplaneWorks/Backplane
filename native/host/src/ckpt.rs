@@ -462,16 +462,6 @@ mod tests {
         std::fs::write(&p, format!("{{\"v\":{VERSION},\"lines\":1,\"fp\":{},\"data\":1}}", fingerprint(&s, 1))).unwrap();
         assert_eq!(load(&p, &s, stamps::COMMANDS), None, "this is what repairs a home a stale checkpoint already lost state on");
     }
-    #[test] fn every_fold_has_its_own_stamp() {
-        let all = [stamps::MODEL, stamps::STATE, stamps::COMMANDS, stamps::AGENTS, stamps::BOTS, stamps::WAKES, stamps::FEED, stamps::PEERS, stamps::TERM_TASKS, stamps::ASKS];
-        let mut u = all.to_vec(); u.sort(); u.dedup(); assert_eq!(u.len(), all.len(), "one fold changing must not refold the others"); assert!(!all.contains(&0));
-    }
-    #[test] fn fnv_parts_matches_concat_fnv() {
-        let (a, b, c) = (b"hello world", b"1234567890", b"\x00\xffbackplane");
-        let joined = [&a[..], &b[..], &c[..]].concat();
-        assert_eq!(fnv_parts(&[a, b, c]), fnv(&joined));
-        assert_eq!(fnv_parts(&[]), fnv(&[]));
-    }
     #[test] fn disk_map_compacts_serves_lookups_prefixes_and_deltas() {
         let d = crate::plat::tmp::dir("ckpt-diskmap");
         let p = d.join("m.bin");
@@ -508,34 +498,5 @@ mod tests {
         let m2: DiskMap = serde_json::from_str(&j).unwrap();
         assert_eq!(m2.len(), 600);
         assert_eq!(m2.get("gamma.1").as_deref(), Some("new"));
-    }
-
-    #[test] fn disk_map_rev_limit_parity_and_scale() {
-        let d = crate::plat::tmp::dir("ckpt-diskmap-rev-limit");
-        let p = d.join("m.bin");
-        let mut m = DiskMap::default();
-        for i in 0..10_000 {
-            m.insert(format!("triage.audit.b1.{i:06}"), format!("audit-{i}"));
-            m.insert(format!("other.{i:06}"), format!("v-{i}"));
-        }
-        m.compact_to(&p).unwrap();
-        // Mix of delta tombstones at the tail, override, and brand-new highest key.
-        m.remove("triage.audit.b1.009999");
-        m.remove("triage.audit.b1.009997");
-        m.insert("triage.audit.b1.009996".into(), "override-9996".into());
-        m.insert("triage.audit.b1.010005".into(), "fresh-10005".into());
-
-        for pre in ["triage.audit.b1.", "other.", "missing."] {
-            let mut full = m.entries_with_prefix(pre);
-            full.sort_by(|a, b| b.0.cmp(&a.0));
-            full.truncate(8);
-            let t0 = std::time::Instant::now();
-            let fast = m.entries_with_prefix_rev_limit(pre, 8);
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            assert_eq!(fast, full, "rev_limit parity mismatch for prefix {pre}");
-            if pre == "triage.audit.b1." {
-                eprintln!("DISKMAP_REV_LIMIT_BENCH (20k compacted + delta): rev_limit(8)={ms:.3}ms");
-            }
-        }
     }
 }

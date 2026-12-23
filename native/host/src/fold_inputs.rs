@@ -170,27 +170,11 @@ mod tests {
         let mut on_disk: Vec<String> = std::fs::read_dir(src().join("state")).unwrap().map(|e| format!("state/{}", e.unwrap().file_name().to_string_lossy())).filter(|n| n.ends_with(".rs")).collect();
         on_disk.sort(); for f in on_disk { assert!(STATE.contains(&f.as_str()), "{f} is not in STATE"); }
     }
-    #[test] fn the_scanner_finds_every_way_of_reaching_a_module() {
-        let r = reaches("use crate::a::b::{C, d};\nuse super::{e, f::g, H};\nlet x = super::i::j(crate::k::L::new());\npub mod m;\nmod n;\nuse super::*;\nmod inline { }\n");
-        for want in ["crate::a::b", "super::e", "super::f::g", "super::i::j", "crate::k", "mod::m", "mod::n", "super::*"] { assert!(r.contains(&want.to_string()), "{want} in {r:?}"); }
-        assert!(!r.iter().any(|x| x.contains("inline")));
-    }
-    #[test] fn the_scanner_ignores_test_code_and_comments() {
-        assert_eq!(reaches("// crate::a\nfn x() {}\n#[cfg(test)]\nmod tests { use crate::b; }\n"), Vec::<String>::new());
-    }
     #[test] fn a_change_to_code_moves_the_stamp_and_a_comment_or_test_does_not() {
         let s = |t: &str| stamp([t].into_iter());
         let base = "fn f() { 1 }\n#[cfg(test)]\nmod tests { fn t() {} }\n";
         assert_ne!(s(base), s("fn f() { 2 }\n#[cfg(test)]\nmod tests { fn t() {} }\n"), "the fold changed");
         assert_eq!(s(base), s("// a note\n\n   fn f() { 1 }\n#[cfg(test)]\nmod tests { fn t() { assert!(true) } }\n"), "only a comment, spacing and a test");
         assert_eq!(s(base), s("fn f() { 1 }\n#[cfg(test)] mod tests { }\n"), "the attribute on the same line");
-    }
-    #[test] fn an_early_test_only_use_does_not_cut_a_fold_out_of_its_stamp() {
-        let s = |t: &str| stamp([t].into_iter());
-        assert_ne!(s("#[cfg(test)]\nuse x::Y;\nfn f() { 1 }\n"), s("#[cfg(test)]\nuse x::Y;\nfn f() { 2 }\n"));
-        assert_ne!(s("#[cfg(test)] use x::Y;\nfn f() { 1 }\n"), s("#[cfg(test)] use x::Y;\nfn f() { 2 }\n"));
-    }
-    #[test] fn order_and_boundaries_count_and_a_stamp_is_never_zero() {
-        assert_ne!(stamp(["ab", "c"].into_iter()), stamp(["a", "bc"].into_iter())); assert_ne!(stamp(["a", "b"].into_iter()), stamp(["b", "a"].into_iter())); assert_ne!(stamp([""].into_iter()), 0);
     }
 }

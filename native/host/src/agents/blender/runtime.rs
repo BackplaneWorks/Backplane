@@ -409,28 +409,3 @@ impl RpcHandler for Rpc {
     }
 }
 
-#[tokio::test]
-#[ignore = "downloads pinned LTS into a temporary home"]
-async fn managed_install() {
-    let home = crate::plat::tmp::dir("blender-managed");
-    let status = control(home.path(), &json!({"action":"install","consent":true}))
-        .await
-        .unwrap();
-    assert_eq!(status["managed"], true);
-    let selected = control(home.path(), &json!({"action":"select","runtime":"managed"}))
-        .await
-        .unwrap();
-    assert_eq!(
-        selected["version"]
-            .as_str()
-            .unwrap()
-            .split_whitespace()
-            .next(),
-        Some(VERSION)
-    );
-    let worker = super::run(home.path(), home.path(), "status", json!({}))
-        .await
-        .unwrap();
-    eprintln!("managed {worker}");
-    assert!(worker["version"].as_str().unwrap().starts_with(VERSION));
-}

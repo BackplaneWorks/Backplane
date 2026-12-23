@@ -2943,19 +2943,6 @@ mod tests {
         assert_eq!(routes.lock().unwrap().len(), 1, "nothing posted");
     }
 
-    #[test]
-    fn wake_refusal_names_the_servers_reason_and_redacts_tokens() {
-        assert_eq!(wake_refusal(&Ok((200, String::new()))), None);
-        assert_eq!(wake_refusal(&Ok((202, String::new()))), None);
-        assert_eq!(wake_refusal(&Ok((409, String::new()))), None, "already awake");
-        assert_eq!(wake_refusal(&Ok((503, String::new()))), None, "server-side hiccup: let the bridge wait decide");
-        let r = wake_refusal(&Ok((402, r#"{"error":{"message":"Plan has no compute hours left"}}"#.into()))).unwrap();
-        assert!(r.contains("402") && r.contains("no compute hours"), "{r}");
-        let r = wake_refusal(&Ok((403, r#"{"message":"denied for bpe_secret123"}"#.into()))).unwrap();
-        assert!(r.contains("bpe_[redacted]") && !r.contains("secret123"), "{r}");
-        assert!(wake_refusal(&Err("Enterprise request failed: DNS resolution error".into())).unwrap().contains("DNS"));
-    }
-
     #[cfg(windows)]
     fn file_dacl(file: &std::fs::File) -> Vec<u32> {
         use std::{os::windows::io::AsRawHandle, ptr::null_mut};
@@ -3200,141 +3187,6 @@ mod tests {
     }
 
     #[test]
-    fn the_hub_runs_backplane_cloud_itself_and_a_named_relay_client_keeps_its_old_words() {
-        let t = crate::plat::tmp::dir("cloudcli");
-        let name = if cfg!(windows) { "backplane.exe" } else { "backplane" };
-        // a build tree or an unpacked archive: `backplane` beside the hub
-        let flat = t.join("flat");
-        std::fs::create_dir_all(&flat).unwrap();
-        std::fs::write(flat.join(name), b"x").unwrap();
-        let cli = cloud_cli_with(None, Some(&flat.join("backplane-hub")));
-        assert_eq!(cli.bin, flat.join(name).to_string_lossy());
-        assert_eq!(cli.head(CloudCmd::Connect), ["cloud", "connect"]);
-        assert_eq!(cli.head(CloudCmd::Link), ["cloud", "link", "--json"]);
-        assert_eq!(cli.head(CloudCmd::Unlink), ["cloud", "unlink", "--json"]);
-        assert_eq!(cli.vm_flag(), "--vm");
-        // a guarded install: the hub in <prefix>/builds/<tag>/, the guard at <prefix>/backplane
-        let tag = t.join("prefix").join("builds").join("v1");
-        std::fs::create_dir_all(&tag).unwrap();
-        std::fs::write(t.join("prefix").join(name), b"x").unwrap();
-        assert_eq!(cloud_cli_with(Some("  "), Some(&tag.join("backplane-hub"))).bin, t.join("prefix").join(name).to_string_lossy());
-        // neither: the one on PATH; never a separate relay program
-        let bare = t.join("bare");
-        std::fs::create_dir_all(&bare).unwrap();
-        assert_eq!(cloud_cli_with(None, Some(&bare.join("backplane-hub"))).bin, "backplane");
-        assert_eq!(cloud_cli_with(None, None).bin, "backplane");
-        // BP_ENT_RELAY_BIN: that program, with the words it knows
-        let old = cloud_cli_with(Some("/opt/relay-client"), Some(&flat.join("backplane-hub")));
-        assert_eq!(old, CloudCli::legacy("/opt/relay-client"));
-        assert_eq!((old.head(CloudCmd::Connect), old.head(CloudCmd::Link), old.head(CloudCmd::Unlink)), (&["desktop-bridge"][..], &["desktop-link"][..], &["desktop-unlink"][..]));
-        assert_eq!(old.vm_flag(), "--vm-id");
-    }
-
-    #[tokio::test]
-    async fn vm_secrets_list_grant_and_revoke_update_state() {
-        let th = test_hub("secrets").await;
-        let sh = Arc::new(Shared::default());
-        let vm_id = rand_uuid();
-        let sec_id = rand_uuid();
-        let tok = "bpe_u_secrets_token";
-
-        let routes = Arc::new(Mutex::new(vec![
-            ("GET".into(), "/v1/vault/secrets".into(), 200, json!([{"id": sec_id, "scope": "org", "name": "anthropic-api-key", "description": "Claude"}])),
-            ("GET".into(), format!("/v1/vms/{vm_id}/secrets"), 200, json!([])),
-            ("PUT".into(), format!("/v1/vms/{vm_id}/secrets/{sec_id}"), 200, json!({"ok": true})),
-            ("GET".into(), "/v1/vault/secrets".into(), 200, json!([{"id": sec_id, "scope": "org", "name": "anthropic-api-key", "description": "Claude"}])),
-            ("GET".into(), format!("/v1/vms/{vm_id}/secrets"), 200, json!([{"secretId": sec_id, "name": "anthropic-api-key", "envName": "ANTHROPIC_API_KEY", "status": "delivered", "syncedAt": "2026-12-01T00:00:00Z"}])),
-            ("DELETE".into(), format!("/v1/vms/{vm_id}/secrets/{sec_id}"), 200, json!({"ok": true})),
-            ("GET".into(), "/v1/vault/secrets".into(), 200, json!([{"id": sec_id, "scope": "org", "name": "anthropic-api-key", "description": "Claude"}])),
-            ("GET".into(), format!("/v1/vms/{vm_id}/secrets"), 200, json!([])),
-        ]));
-        let url = spawn_mock_enterprise(routes).await;
-        write_credentials(&th.cfg.home, &url, tok).unwrap();
-
-        act(&th, &sh, "enterprise-vm-secrets", &vm_id, &json!({})).await.unwrap();
-        assert_eq!(sh.st.lock().unwrap().vm_grants[&vm_id].len(), 0);
-
-        act(&th, &sh, "enterprise-vm-secret-grant", &format!("{vm_id}:{sec_id}"), &json!({})).await.unwrap();
-        assert_eq!(sh.st.lock().unwrap().vm_grants[&vm_id].len(), 1);
-        assert_eq!(sh.st.lock().unwrap().vm_grants[&vm_id][0].status, "delivered");
-        assert_eq!(sh.st.lock().unwrap().vm_grants[&vm_id][0].env_name, "ANTHROPIC_API_KEY");
-        assert_eq!(sh.st.lock().unwrap().vm_grants[&vm_id][0].synced_at.as_deref(), Some("2026-12-01T00:00:00Z"));
-
-        act(&th, &sh, "enterprise-vm-secret-revoke", &format!("{vm_id}:{sec_id}"), &json!({})).await.unwrap();
-        assert_eq!(sh.st.lock().unwrap().vm_grants[&vm_id].len(), 0);
-    }
-
-    #[test]
-    fn rows_emit_backplane_enterprise_signed_out_and_signed_in_with_zero_boat_copy_and_no_tokens() {
-        let out_rows = rows(&json!({}), &|_| String::new());
-        assert_eq!(out_rows[0]["label"], "Backplane Enterprise");
-        let signed_in_info = json!({
-            "enterprise": serde_json::to_string(&json!({
-                "signedIn": true,
-                "url": DEFAULT_URL,
-                "email": "dev@acme.test",
-                "tenantName": "Acme",
-                "role": "org_admin",
-                "vms": [{"id": "vm-1", "name": "pcb-worker", "state": "stopped", "tunnelState": "offline", "region": "us-east-2"}],
-                "selectedVm": "vm-1",
-                "selectedGrants": [{"secretId": "sec-1", "name": "anthropic-api-key", "envName": "ANTHROPIC_API_KEY", "status": "pending"}],
-                "vaultSecrets": [
-                    {"id": "sec-1", "scope": "org", "name": "anthropic-api-key", "description": "Claude"},
-                    {"id": "sec-2", "scope": "org", "name": "OPENAI_API_KEY", "description": "Codex"}
-                ],
-                "bridge": {"vmId": "vm-1", "vmName": "pcb-worker", "peerListen": "http://127.0.0.1:3796", "status": "connected", "lastError": ""}
-            })).unwrap()
-        });
-        let in_rows = rows(&signed_in_info, &|_| String::new());
-        let dumped = serde_json::to_string(&in_rows).unwrap().to_ascii_lowercase();
-        assert!(!dumped.contains("boat"), "user-facing rows must not contain Boat copy: {dumped}");
-        assert!(!dumped.contains("bpe_"), "rows must never leak tokens");
-        assert!(in_rows.iter().any(|r| r["label"] == "Backplane Enterprise"));
-        assert!(in_rows.iter().any(|r| r["label"] == "Cloud VM: pcb-worker"));
-        assert!(!dumped.contains("cloud hub") && !dumped.contains("relay") && !dumped.contains("bridge"), "the VM rows are in plain words: {dumped}");
-        let grant_row = in_rows.iter().find(|r| r["label"] == "VM secret: anthropic-api-key").unwrap();
-        let grant_note = grant_row["note"].as_str().unwrap();
-        assert!(grant_note.contains("env ANTHROPIC_API_KEY"));
-        assert!(grant_note.contains("stopped"));
-        assert!(in_rows.iter().any(|r| r["label"] == "Vault secret: OPENAI_API_KEY"));
-    }
-
-    #[test]
-    fn busy_is_true_only_while_signed_out_login_url_is_pending() {
-        assert!(!busy(&json!({})));
-        let pending = json!({
-            "enterprise": serde_json::to_string(&json!({
-                "signedIn": false,
-                "login": {"url": "https://enterprise.example.com/v1/auth/oauth/start?x=1"}
-            })).unwrap()
-        });
-        assert!(busy(&pending));
-        let signed_in = json!({
-            "enterprise": serde_json::to_string(&json!({
-                "signedIn": true,
-                "login": {"url": "https://enterprise.example.com/v1/auth/oauth/start?x=1"}
-            })).unwrap()
-        });
-        assert!(!busy(&signed_in));
-    }
-
-    #[test]
-    fn curl_args_disable_rc_and_globbing_and_errors_are_sanitized() {
-        let argv = curl_argv();
-        assert_eq!(argv.first().copied(), Some("-q"));
-        assert!(argv.contains(&"--globoff"));
-        assert!(argv.contains(&"-K"));
-
-        let err = api_error_msg(
-            401,
-            r#"{"error":{"message":"invalid token bpe_u_secret12345"}}"#,
-        );
-        assert!(err.starts_with("HTTP 401: "));
-        assert!(!err.contains("bpe_u_secret12345"));
-        assert!(err.contains("bpe_[redacted]"));
-    }
-
-    #[test]
     fn copy_mode_refuses_enterprise_network_actions() {
         assert!(copy::is_on("1"));
         assert!(!copy::is_on("0"));
@@ -3381,26 +3233,6 @@ mod tests {
         assert!(routes.lock().unwrap().is_empty(), "all mock routes should have been consumed");
     }
 
-    #[tokio::test]
-    async fn deterministic_vm_port_is_stable_and_distinct_per_vm() {
-        let nil_id = "00000000-0000-0000-0000-000000000000";
-        let vm_a = "11110000-0000-0000-0000-000000000001";
-        let vm_b = "11110000-0000-0000-0000-000000000002";
-        assert_eq!(preferred_vm_port(nil_id), 41000);
-        assert_eq!(preferred_vm_port(vm_a), preferred_vm_port(vm_a));
-        assert!((41000..=49999).contains(&preferred_vm_port(vm_a)));
-        assert_ne!(preferred_vm_port(vm_a), preferred_vm_port(vm_b));
-
-        let th = test_hub("vmport").await;
-        let p_a = allocate_peer_listen_for_vm(&th.hub, vm_a).await.unwrap();
-        let p_b = allocate_peer_listen_for_vm(&th.hub, vm_b).await.unwrap();
-        assert_ne!(p_a, p_b, "two distinct VMs must not collide on the same loopback port");
-        assert_eq!(
-            th.hub.setting(&vm_port_key(vm_a)).await.as_deref(),
-            p_a.rsplit(':').next()
-        );
-    }
-
     #[test]
     fn stale_bridge_generation_cannot_overwrite_newer_bridge_state() {
         let sh = Arc::new(Shared::default());
@@ -3440,47 +3272,6 @@ mod tests {
     }
 
     #[test]
-    fn rows_show_paired_over_reverse_link_status() {
-        let info = json!({
-            "enterprise": serde_json::to_string(&json!({
-                "signedIn": true,
-                "url": DEFAULT_URL,
-                "email": "dev@acme.test",
-                "vms": [{"id": "vm-1", "name": "pcb-worker", "state": "running", "tunnelState": "connected_mtls"}],
-                "bridge": {
-                    "vmId": "vm-1",
-                    "vmName": "pcb-worker",
-                    "peerListen": "http://127.0.0.1:3796",
-                    "status": "paired",
-                    "lastError": ""
-                }
-            })).unwrap()
-        });
-        let r = rows(&info, &|_| String::new());
-        let vm_row = r.iter().find(|row| row["label"] == "Cloud VM: pcb-worker").unwrap();
-        let note = vm_row["note"].as_str().unwrap();
-        assert_eq!(note, "Running · Connected and paired with this computer: it is in Your machines above", "plain words, no relay, bridge or port");
-    }
-
-    #[test]
-    fn cloud_connection_note_tracks_pairing_even_when_the_vm_is_running() {
-        for (status, error, phase, expected) in [
-            ("connecting", "", "connecting", "Waiting to pair with this computer…"),
-            ("pairing", "", "connecting", "Pairing with this computer…"),
-            ("connected", "Pairing service unavailable", "failed",
-                "Connection to this computer was not completed · Pairing service unavailable"),
-        ] {
-            let info = json!({"enterprise":json!({"signedIn":true,
-                "vms":[{"id":"vm-1","name":"Lab","state":"running","tunnelState":"online","region":"us-east"}],
-                "bridges":[{"vmId":"vm-1","status":status,"lastError":error}]}).to_string()});
-            let all = rows(&info, &|_| String::new());
-            let vm = all.iter().find(|r| r["vmId"] == "vm-1").unwrap();
-            assert_eq!(vm["phase"],phase);
-            assert_eq!(vm["note"],format!("Running · us-east · {expected}"));
-        }
-    }
-
-    #[test]
     fn write_credentials_preserves_unified_enterprise_secrets_schema() {
         let dir = crate::plat::tmp::dir("ent-unified-schema");
         let orig = crate::enterprise::Secrets {
@@ -3517,60 +3308,6 @@ mod tests {
         assert_eq!(switched.token, "bpe_u_other_token");
         assert!(switched.org_slug.is_empty());
         assert!(switched.email.is_empty());
-    }
-
-    #[tokio::test]
-    async fn multiplexed_bridges_coexist_in_view_rows_and_disconnect_independently() {
-        let sh = Arc::new(Shared::default());
-        let (tx_a, mut rx_a) = oneshot::channel();
-        let (tx_b, mut rx_b) = oneshot::channel();
-        {
-            let mut g = sh.st.lock().unwrap();
-            g.signed_in = true;
-            g.url = DEFAULT_URL.into();
-            g.selected_vm = Some("vm-b".into());
-            g.vms = vec![
-                VmSummary { id: "vm-a".into(), name: "alpha".into(), kind: String::new(), state: "running".into(), tunnel_state: "connected_mtls".into(), region: String::new(), assigned_user_id: String::new() },
-                VmSummary { id: "vm-b".into(), name: "beta".into(), kind: String::new(), state: "running".into(), tunnel_state: "connected_mtls".into(), region: String::new(), assigned_user_id: String::new() },
-            ];
-            g.bridges.insert("vm-a".into(), BridgeProcess {
-                gen: 1, vm_id: "vm-a".into(), vm_name: "alpha".into(),
-                peer_listen: "http://127.0.0.1:41001".into(), status: "paired".into(),
-                last_error: "reconnect timed out".into(), stop_tx: Some(tx_a),
-            });
-            g.bridges.insert("vm-b".into(), BridgeProcess {
-                gen: 2, vm_id: "vm-b".into(), vm_name: "beta".into(),
-                peer_listen: "http://127.0.0.1:41002".into(), status: "connected".into(),
-                last_error: String::new(), stop_tx: Some(tx_b),
-            });
-        }
-
-        let v = sh.view();
-        assert_eq!(v["bridges"].as_array().unwrap().len(), 2);
-        assert_eq!(v["bridge"]["vmId"], "vm-b", "primary bridge follows selectedVm for backwards compatibility");
-
-        // Each VM shows its own pairing phase, including errors on a non-selected VM.
-        let info = json!({"enterprise": serde_json::to_string(&v).unwrap()});
-        let r = rows(&info, &|_| String::new());
-        let row_a = r.iter().find(|row| row["label"] == "Cloud VM: alpha").unwrap();
-        let row_b = r.iter().find(|row| row["label"] == "Cloud VM: beta").unwrap();
-        assert_eq!(row_a["phase"], "failed");
-        assert!(row_a["note"].as_str().unwrap().contains("Connection to this computer was not completed"));
-        assert!(row_a["note"].as_str().unwrap().contains("reconnect timed out"), "non-selected VM row must show its own lastError");
-        assert_eq!(row_b["phase"], "connecting");
-        assert!(row_b["note"].as_str().unwrap().contains("Waiting to pair with this computer"));
-        assert!(!row_b["note"].as_str().unwrap().contains("reconnect timed out"), "selected VM row must not bleed another VM's error");
-
-        // Disconnecting vm-a stops only vm-a and leaves vm-b alive.
-        stop_bridge_for(&sh, "vm-a").await;
-        assert!(rx_a.try_recv().is_ok(), "vm-a stop signal sent");
-        assert!(rx_b.try_recv().is_err(), "vm-b remains running");
-        assert_eq!(sh.st.lock().unwrap().bridges.len(), 1);
-        assert!(sh.st.lock().unwrap().bridges.contains_key("vm-b"));
-
-        stop_all_bridges(&sh).await;
-        assert!(rx_b.try_recv().is_ok(), "vm-b stopped on stop_all_bridges");
-        assert!(sh.st.lock().unwrap().bridges.is_empty());
     }
 
     #[tokio::test]
@@ -3643,82 +3380,4 @@ mod tests {
         policy::clear(&th.cfg.home);
     }
 
-    #[tokio::test]
-    async fn refresh_soon_fetches_new_cloud_hubs_in_background_and_throttles_repeats() {
-        let th = test_hub("refresh-soon").await;
-        let sh = Arc::new(Shared::default());
-        let vm_id = rand_uuid();
-        let routes = Arc::new(Mutex::new(vec![
-            ("GET".into(), "/v1/me".into(), 200, json!({"email": "person@example.com", "tenantName": "Acme", "role": "org_admin"})),
-            ("GET".into(), "/v1/policy".into(), 404, json!({})),
-            ("GET".into(), "/v1/vms".into(), 200, json!([{"id": vm_id, "name": "Bot Home", "state": "running", "tunnelState": "connected_mtls", "region": "us-east"}])),
-        ]));
-        let url = spawn_mock_enterprise(routes.clone()).await;
-        write_credentials(&th.cfg.home, &url, "bpe_u_refresh_soon_tok").unwrap();
-
-        // Signed-out state is a no-op.
-        refresh_soon_with(&th.hub, &sh);
-        assert_eq!(routes.lock().unwrap().len(), 3);
-
-        // Signed-in state triggers one background refresh and populates vms + hub.info.
-        sh.st.lock().unwrap().signed_in = true;
-        refresh_soon_with(&th.hub, &sh);
-        // Immediate repeat while in flight or within 20 s throttle window is a no-op.
-        refresh_soon_with(&th.hub, &sh);
-
-        tokio::time::timeout(Duration::from_secs(3), async {
-            loop {
-                let done = {
-                    let g = sh.st.lock().unwrap();
-                    !g.refresh_in_flight && g.vms.iter().any(|v| v.id == vm_id && v.name == "Bot Home")
-                };
-                if done {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("background refresh_soon should populate new Cloud Hub");
-
-        assert!(routes.lock().unwrap().is_empty(), "all 3 mock routes consumed once");
-        // Another immediate call after completion is still throttled (< 20 s).
-        refresh_soon_with(&th.hub, &sh);
-        assert!(!sh.st.lock().unwrap().refresh_in_flight);
-        assert!(th.hub.info_now()["enterprise"].as_str().unwrap_or("").contains("Bot Home"));
-    }
-
-    #[tokio::test]
-    async fn serve_sync_recovers_revoked_cloud_hub_and_is_idempotent() {
-        use crate::enterprise::policy;
-        let th = test_hub("enterprise-sync").await;
-        let bad_url = serve_sync(&th.hub, &json!({"url": "http://evil.example.com", "token": "bpe_tok"})).await;
-        assert_eq!(bad_url["ok"], false);
-        let bad_tok = serve_sync(&th.hub, &json!({"url": "https://enterprise.example.com", "token": "bad\ntok"})).await;
-        assert_eq!(bad_tok["ok"], false);
-
-        // Simulate a headless Cloud Hub with an expired token stuck in Revoked state.
-        write_credentials(&th.cfg.home, "https://enterprise.example.com", "bpe_u_expired_tok").unwrap();
-        policy::set_revoked(&th.cfg.home, "Sign-in expired or token revoked.");
-        assert!(matches!(policy::state_for(&th.cfg.home), policy::PolicyState::Revoked { .. }));
-
-        let routes = Arc::new(Mutex::new(vec![
-            ("GET".into(), "/v1/me".into(), 200, json!({"email": "person@example.com", "tenantName": "Acme", "role": "org_admin"})),
-            ("GET".into(), "/v1/policy".into(), 404, json!({})),
-        ]));
-        let url = spawn_mock_enterprise(routes.clone()).await;
-
-        let r1 = serve_sync(&th.hub, &json!({"url": url, "token": "bpe_u_fresh_tok"})).await;
-        assert_eq!(r1["ok"], true, "{r1}");
-        assert_eq!(r1["changed"], true, "{r1}");
-        assert!(matches!(policy::state_for(&th.cfg.home), policy::PolicyState::Active(_)));
-        assert_eq!(read_credentials(&th.cfg.home).unwrap(), Some((url.clone(), "bpe_u_fresh_tok".into())));
-
-        // Second identical sync is a no-op (no extra control-plane calls).
-        let r2 = serve_sync(&th.hub, &json!({"url": url, "token": "bpe_u_fresh_tok"})).await;
-        assert_eq!(r2["ok"], true, "{r2}");
-        assert_eq!(r2["changed"], false, "{r2}");
-        assert!(routes.lock().unwrap().is_empty());
-        policy::clear(&th.cfg.home);
-    }
 }

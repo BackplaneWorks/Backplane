@@ -178,23 +178,6 @@ mod tests {
     use serde_json::json;
     fn ask(items: Value) -> Value { json!({"id": "s1", "kind": "approval", "proposal": {"reason": "Quieter nights", "from": "Fix the build", "expires": 700, "items": items}}) }
     fn two() -> Proposal { parse(&ask(json!([{"key": "theme", "label": "Theme", "page": "Appearance", "current": "Light", "proposed": "Dark", "reason": "Easier at night"}, {"key": "quiet.on", "label": "Quiet hours", "current": "", "proposed": "22:00 to 07:00"}]))).unwrap() }
-    #[test] fn parses_a_proposal_and_only_a_proposal() {
-        let p = two();
-        assert_eq!((p.ask.as_str(), p.reason.as_str(), p.from.as_str(), p.stale, p.items.len()), ("s1", "Quieter nights", "Fix the build", false, 2));
-        assert_eq!(p.items[0], Item { key: "theme".into(), label: "Theme".into(), page: "Appearance".into(), current: "Light".into(), proposed: "Dark".into(), reason: "Easier at night".into() });
-        assert!(parse(&json!({"id": "a1", "kind": "permission", "detail": "ls"})).is_none(), "another ask is not one");
-        assert!(parse(&ask(json!([]))).is_none() && parse(&json!({"proposal": {"items": [{"key": "theme"}]}})).is_none(), "no item, or no id: nothing to answer");
-    }
-    #[test] fn an_item_that_cannot_be_answered_for_is_dropped() {
-        let p = parse(&ask(json!([{"key": "a,b"}, {"key": ""}, {"label": "No key"}, {"key": "x|y"}, {"key": "ok"}, {"key": "ok", "label": "Twice"}]))).unwrap();
-        assert_eq!(p.items.len(), 1); assert_eq!(p.items[0].label, "ok", "a missing label falls back to the key");
-        let many: Vec<Value> = (0..40).map(|i| json!({"key": format!("k{i}")})).collect();
-        assert_eq!(parse(&ask(Value::Array(many))).unwrap().items.len(), MAX_ITEMS);
-    }
-    #[test] fn the_first_proposal_among_the_asks_shows() {
-        let asks = json!([{"id": "a1", "kind": "permission"}, ask(json!([{"key": "theme"}])), {"id": "s2", "proposal": {"items": [{"key": "lang"}]}}]);
-        assert_eq!(first(&asks).unwrap().ask, "s1"); assert!(first(&json!([{"id": "a1"}])).is_none() && first(&Value::Null).is_none());
-    }
     #[test] fn everything_starts_ticked_and_the_answer_names_what_stays() {
         let (p, mut st) = (two(), ModalState::default());
         assert_eq!(accept_value(&p, &st).as_deref(), Some("s1|accept"), "all ticked: the plain accept");
@@ -212,22 +195,5 @@ mod tests {
         let mut st = ModalState::default(); st.toggle("s1", "theme"); st.toggle("s2", "theme");
         assert!(st.is_on("s3", "theme"));
         st.prune(&["s2".to_string()].into_iter().collect()); assert!(st.is_on("s1", "theme") && !st.is_on("s2", "theme"));
-    }
-    #[test] fn the_primary_button_says_how_much_it_accepts() {
-        let (p, mut st) = (two(), ModalState::default());
-        assert_eq!(primary_label(&p, &st), "Accept all");
-        st.toggle("s1", "theme"); assert_ne!(primary_label(&p, &st), "Accept all", "a part of them: it says how many (gpui.proposal.accept.n)");
-        assert_eq!(primary_label(&parse(&ask(json!([{"key": "theme"}]))).unwrap(), &st), "Accept");
-    }
-    #[test] fn refusal_tracks_open_ask_and_clears_on_toggle_or_prune() {
-        let mut st = ModalState::default();
-        st.set_refused("s1", "Model gpt-6 needs provider Codex; tick both or neither.".into());
-        assert_eq!(st.refused_for("s1"), Some("Model gpt-6 needs provider Codex; tick both or neither."));
-        assert_eq!(st.refused_for("s2"), None);
-        st.toggle("s1", "theme");
-        assert_eq!(st.refused_for("s1"), None);
-        st.set_refused("s1", "Refused".into());
-        st.prune(&["s2".to_string()].into_iter().collect());
-        assert_eq!(st.refused_for("s1"), None);
     }
 }

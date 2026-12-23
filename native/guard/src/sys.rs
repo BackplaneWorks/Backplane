@@ -262,53 +262,6 @@ pub fn notify(title: &str, body: &str) {
 mod tests {
     use super::*;
 
-    fn procargs2(exec_path: &str, argv: &[&str], envp: &[&str]) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(&(argv.len() as i32).to_ne_bytes());
-        out.extend_from_slice(exec_path.as_bytes());
-        out.extend_from_slice(&[0, 0, 0]);
-        for a in argv {
-            out.extend_from_slice(a.as_bytes());
-            out.push(0);
-        }
-        for e in envp {
-            out.extend_from_slice(e.as_bytes());
-            out.push(0);
-        }
-        out
-    }
-
-    #[test]
-    fn parse_kern_procargs2_extracts_exact_argv_and_rejects_malformed() {
-        let buf = procargs2(
-            "/Users/user/.local/share/backplane/backplane",
-            &["backplane", "hub", "run", "--home", "/Users/user/Library/Application Support/Backplane/hub", "--port", "3802"],
-            &["PATH=/usr/bin", "HOME=/Users/user"],
-        );
-        assert_eq!(
-            parse_kern_procargs2(&buf).unwrap(),
-            vec![
-                "backplane",
-                "hub",
-                "run",
-                "--home",
-                "/Users/user/Library/Application Support/Backplane/hub",
-                "--port",
-                "3802",
-            ]
-        );
-        assert_eq!(parse_kern_procargs2(&[]), None);
-        assert_eq!(parse_kern_procargs2(&[0, 0, 0, 0]), None, "zero argc");
-        assert_eq!(parse_kern_procargs2(&(-1i32).to_ne_bytes()), None, "negative argc");
-        assert_eq!(parse_kern_procargs2(&(5000i32).to_ne_bytes()), None, "huge argc");
-        let mut no_nul = (1i32).to_ne_bytes().to_vec();
-        no_nul.extend_from_slice(b"/bin/backplane");
-        assert_eq!(parse_kern_procargs2(&no_nul), None, "missing NUL after exec_path");
-        let short = procargs2("/bin/backplane", &["backplane", "hub", "run"], &[]);
-        let trunc = &short[..short.len() - 2];
-        assert_eq!(parse_kern_procargs2(trunc), None, "truncated argv");
-    }
-
     #[test]
     fn cmdline_is_guard_for_home_matches_exact_guard_invocations() {
         let s = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();

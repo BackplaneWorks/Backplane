@@ -1,7 +1,7 @@
 package dev.backplane.mobile
 
 // The cat control's decisions (feature `cats`, docs/PHONE-DATA.md): how a colour typed is read, what a rig is cached by, and what the
-// preview asks `cat.rig` while a name is typed. No Android here, so CatPickTest runs it on the JVM.
+// preview asks `cat.rig` while a name is typed. No Android here.
 object CatPick {
     /** A colour as the hub keeps it: "#rrggbb" in lower case from "#RRGGBB" or "rrggbb" (spaces around are fine); null for anything else.
      *  (bots/cat.rs `parse_color`: the same rule, so a colour this accepts is never refused.) */

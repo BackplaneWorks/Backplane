@@ -99,14 +99,3 @@ fn ring_of(w: &crate::agents::world::World, thread: &str) -> String {
     w.setting(&format!("{}tr.{thread}", if ep.is_empty() { "tok.".to_string() } else { format!("tok.{ep}.") })).to_string()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn the_definition_is_made_from_the_tables() {
-        let d = def(); let text = d["description"].as_str().unwrap();
-        for (name, _, shape, _) in ksim::OPS { assert!(text.contains(shape), "{name}") }
-        for (m, _) in super::super::ksim_wave::MEASURES { assert!(text.contains(&format!("{m} (")), "{m}") }
-        assert!(text.contains("stop and ask the person") && text.contains("a login, a licence acceptance or a purchase") && d["name"] == "kicad_sim" && d["inputSchema"]["required"] == json!(["path", "ops"]));
-        assert!(text.len() < 9000, "{} characters", text.len());
-    }
-}

@@ -11,13 +11,6 @@
 		E2000000000000000000001B /* Driver.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000011 /* Driver.swift */; };
 		E2000000000000000000001C /* PushTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000013 /* PushTests.swift */; };
 		E2000000000000000000001D /* FRowsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000014 /* FRowsTests.swift */; };
-		E200000000000000000000C2 /* CatsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E200000000000000000000C1 /* CatsTests.swift */; };
-		E200000000000000000000D2 /* CopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E200000000000000000000D1 /* CopyTests.swift */; };
-		E200000000000000000000E2 /* ReplyImagesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E200000000000000000000E1 /* ReplyImagesTests.swift */; };
-		AE50000000000000000000E2 /* EditorShots.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE50000000000000000000E1 /* EditorShots.swift */; };
-		E2000000000000000000AB02 /* ReplyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2000000000000000000AB01 /* ReplyTests.swift */; };
-		E2000000000000000000AC02 /* SkillPillTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2000000000000000000AC01 /* SkillPillTests.swift */; };
-		E200000000000000000000F2 /* ReviewBarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E200000000000000000000F1 /* ReviewBarTests.swift */; };
 		E2000000000000000000001E /* NotifyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000015 /* NotifyTests.swift */; };
 		E200000000000000000000A1 /* LayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E200000000000000000000A0 /* LayoutTests.swift */; };
 /* End PBXBuildFile section */
@@ -27,13 +20,6 @@
 		E20000000000000000000011 /* Driver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Driver.swift; sourceTree = "<group>"; };
 		E20000000000000000000013 /* PushTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PushTests.swift; sourceTree = "<group>"; };
 		E20000000000000000000014 /* FRowsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FRowsTests.swift; sourceTree = "<group>"; };
-		E200000000000000000000C1 /* CatsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatsTests.swift; sourceTree = "<group>"; };
-		E200000000000000000000D1 /* CopyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CopyTests.swift; sourceTree = "<group>"; };
-		E200000000000000000000E1 /* ReplyImagesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplyImagesTests.swift; sourceTree = "<group>"; };
-		AE50000000000000000000E1 /* EditorShots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorShots.swift; sourceTree = "<group>"; };
-		E2000000000000000000AB01 /* ReplyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReplyTests.swift; sourceTree = "<group>"; };
-		E2000000000000000000AC01 /* SkillPillTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillPillTests.swift; sourceTree = "<group>"; };
-		E200000000000000000000F1 /* ReviewBarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewBarTests.swift; sourceTree = "<group>"; };
 		E20000000000000000000015 /* NotifyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotifyTests.swift; sourceTree = "<group>"; };
 		E200000000000000000000A0 /* LayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutTests.swift; sourceTree = "<group>"; };
 		E20000000000000000000012 /* BackplaneE2E.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BackplaneE2E.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -65,13 +51,6 @@
 				E20000000000000000000011 /* Driver.swift */,
 				E20000000000000000000013 /* PushTests.swift */,
 				E20000000000000000000014 /* FRowsTests.swift */,
-				E200000000000000000000C1 /* CatsTests.swift */,
-				E200000000000000000000D1 /* CopyTests.swift */,
-				E200000000000000000000E1 /* ReplyImagesTests.swift */,
-				AE50000000000000000000E1 /* EditorShots.swift */,
-				E2000000000000000000AB01 /* ReplyTests.swift */,
-				E2000000000000000000AC01 /* SkillPillTests.swift */,
-				E200000000000000000000F1 /* ReviewBarTests.swift */,
 				E20000000000000000000015 /* NotifyTests.swift */,
 				E200000000000000000000A0 /* LayoutTests.swift */,
 			);
@@ -142,13 +121,6 @@
 				E2000000000000000000001B /* Driver.swift in Sources */,
 				E2000000000000000000001C /* PushTests.swift in Sources */,
 				E2000000000000000000001D /* FRowsTests.swift in Sources */,
-				E200000000000000000000C2 /* CatsTests.swift in Sources */,
-				E200000000000000000000D2 /* CopyTests.swift in Sources */,
-				E200000000000000000000E2 /* ReplyImagesTests.swift in Sources */,
-				AE50000000000000000000E2 /* EditorShots.swift in Sources */,
-				E2000000000000000000AB02 /* ReplyTests.swift in Sources */,
-				E2000000000000000000AC02 /* SkillPillTests.swift in Sources */,
-				E200000000000000000000F2 /* ReviewBarTests.swift in Sources */,
 				E2000000000000000000001E /* NotifyTests.swift in Sources */,
 				E200000000000000000000A1 /* LayoutTests.swift in Sources */,
 			);

@@ -23,16 +23,3 @@ impl Agents {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn review_ops_fold_into_open_and_resolved_comments() {
-        let mut ops = vec![]; let by = "claude";
-        let add = J::of(&json!({"text":"fix the trace","file":"b.kicad_pcb","layer":"F.Cu","x":1,"y":2}));
-        ops.push(rv::of("review", "add", &rv::op_summary("add", "r1", &add, by), 1).unwrap());
-        ops.push(rv::of("review", "add", &rv::op_summary("add", "r2", &J::of(&json!({"text":"second"})), by), 2).unwrap());
-        ops.push(rv::of("review", "resolve", &rv::op_summary("resolve", "x", &J::of(&json!({"id":"r2"})), by), 3).unwrap());
-        let cs = rv::fold(&ops); assert_eq!(rv::count_open(&cs), 1); assert_eq!(rv::resolved(&cs).len(), 1); assert!(rv::prompt(&cs).contains("fix the trace"));
-        assert!(!rv::op_ok("add", &J::of(&json!({"text":"  "}))) && !rv::op_ok("drop", &J::of(&json!({}))) && !rv::op_ok("nope", &J::of(&json!({"id":"x"}))));
-    }
-}

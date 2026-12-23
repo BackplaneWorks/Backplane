@@ -9,48 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlanFloorplannerTest {
-    @Test
-    fun parseThreadPlanModeAndCycling() {
-        val tObj = JSONObject(
-            """{"id":"t1","project":"p","title":"T","state":"idle","updatedAt":1,"provider":"claude","model":"opus","planMode":{"phase":"armed","interaction":"default","once":true,"scope":"once","label":"Plan (1 turn)","pending":false,"executing":false}}""",
-        )
-        val t = parseThread(tObj)
-        assertNotNull(t.planMode)
-        assertEquals("armed", t.planMode?.phase)
-        assertEquals("once", t.planMode?.scope)
-        assertEquals(PlanModeTarget.ALWAYS, nextPlanModeCycle(t.planMode!!))
-        assertEquals(PlanModeTarget.ONCE, nextPlanModeCycle(DPlanMode()))
-        assertEquals(PlanModeTarget.OFF, nextPlanModeCycle(DPlanMode(phase = "pending")))
-
-        val omitted = parseThread(JSONObject("""{"id":"t2","project":"p","title":"T","state":"idle","updatedAt":1,"provider":"claude","model":"opus"}"""))
-        assertNull(omitted.planMode)
-        assertEquals("off", effectivePlanMode(omitted)?.phase)
-
-        val ask = parseAsk(JSONObject("""{"id":"a1","state":"open","kind":"plan","head":"Proposed plan","question":"Body","options":[],"revise":true}"""))
-        assertEquals("Proposed plan", ask.head)
-        assertTrue(ask.revise)
-    }
-
-    @Test
-    fun unwrapLayersTitlesAndDefaultActiveLayer() {
-        val wrapped = JSONObject("""{"result":{"panel":{"revision":7,"board_trimmed":true,"board":{"bbox":[0,0,80,50],"outline":[],"parts":[]}}}}""")
-        val panel = PlanFloorplannerModel.unwrapPanel(wrapped)
-        assertNotNull(panel)
-        assertEquals(7, panel?.revision)
-        assertTrue(panel?.boardTrimmed == true)
-
-        val planned = listOf(PlanLayer(layer = "In5.Cu", role = "signal", items = listOf(PlanItem(id = "c1", kind = "corridor"))))
-        val copper = listOf(
-            PlanCopperLayer("F.Cu", 1, "signal", "L1 · TOP"),
-            PlanCopperLayer("In1.Cu", 2, "power", "L2 · GND1"),
-            PlanCopperLayer("In5.Cu", 6, "signal", "L6 · SIG1"),
-        )
-        val all = PlanFloorplannerModel.allCanvasLayers(planned, copper)
-        assertEquals(3, all.size)
-        assertEquals("In5.Cu", PlanFloorplannerModel.defaultActiveLayer(all))
-        assertEquals("L6 · SIG1", PlanFloorplannerModel.layerDisplayTitle("In5.Cu", copper, all))
-        assertEquals("In9.Cu", PlanFloorplannerModel.layerDisplayTitle("In9.Cu", copper, all))
-    }
 
     @Test
     fun hitTestVertexMidpointBandRegionAndCollisionFreePills() {

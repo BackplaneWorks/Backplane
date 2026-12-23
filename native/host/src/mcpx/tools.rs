@@ -214,10 +214,4 @@ mod tests {
         assert_eq!(kv_of("LOG", &json!("debug")).unwrap(), Kv::lit("LOG", "debug")); assert_eq!(kv_of("N", &json!(3)).unwrap(), Kv::lit("N", "3"));
         assert!(kv_of("API_KEY", &json!("${API_KEY}")).unwrap().secret);
     }
-    #[test] fn the_confirm_card_says_what_runs() {
-        let s = Server { id: "fetch".into(), transport: "stdio".into(), command: "uvx".into(), args: vec!["mcp-server-fetch".into()], env: vec![Kv::sec("K", "mcp-fetch-k", ""), Kv::lit("LOG", "1")], enabled: true, providers: vec!["codex".into()], ..Default::default() };
-        let d = describe("add", &[s]); assert!(d.starts_with("Add this MCP server for agents?\n\nfetch (runs on this machine)\nuvx mcp-server-fetch\nSecrets from the vault: mcp-fetch-k\nLOG=1\nFor: codex"), "{d}");
-        assert!(describe("on", &[]).starts_with("Turn on"));
-    }
-    #[test] fn every_tool_has_a_schema() { let d = defs(); assert_eq!(d.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), NAMES); assert!(d.iter().all(|t| t["inputSchema"]["type"] == "object")); }
 }

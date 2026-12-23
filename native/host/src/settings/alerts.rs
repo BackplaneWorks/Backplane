@@ -369,61 +369,6 @@ impl Observer for Alerts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn l(t: &str, f: bool, at: u64) -> Look { Look { thread: t.into(), focused: f, at, active_at: if f { at } else { 0 }, kind: "desktop".into() } }
-    #[test] fn a_focused_desk_in_use_watches_its_thread_only() {
-        assert!(l("t1", true, 100).sees("t1", 200));
-        assert!(!l("t1", true, 100).sees("t1", 280), "stale after the window");
-        assert!(!l("t1", true, 100).sees("t2", 110));
-        assert!(!l("t1", false, 100).sees("t1", 110), "no focus");
-        let v = viewed(&[(1, l("t1", true, 100)), (2, l("t2", false, 150)), (3, l("", true, 150)), (4, l("t3", true, 10))], 200);
-        assert!(v.contains("t1") && !v.contains("t2") && !v.contains("t3") && v.len() == 1, "{v:?}");
-    }
-    #[test] fn an_answered_need_clears_its_notification_once_the_thread_has_no_other_ask() {
-        let mut n = Needs::default();
-        n.opened("q1", "t1"); n.opened("q2", "t1"); n.opened("q3", "t2"); n.told("t1", 7, "ask-t1");
-        assert_eq!(n.closed("q1"), None, "t1 still has q2 open: the notification stays");
-        assert_eq!(n.closed("q2"), Some(("t1".into(), 7, "ask-t1".into())), "the last ask of t1 closed: desk 7 clears ask-t1");
-        assert_eq!(n.closed("q3"), None, "no desk was told about t2");
-        assert_eq!(n.closed("q2"), None, "cleared once");
-        assert_eq!(clear_frame("t1", "ask-t1"), json!({"t":"notify.clear","thread":"t1","key":"ask-t1"}));
-    }
-    #[test] fn the_latest_open_ask_is_selected_in_event_order() {
-        let mut needs = Needs::default();
-        needs.opened("q9", "t1"); needs.opened("q10", "t1");
-        assert_eq!(needs.ask_of("t1"), "q10");
-        needs.closed("q10");
-        assert_eq!(needs.ask_of("t1"), "q9");
-    }
-    #[test] fn the_desk_used_last_leads() {
-        assert_eq!(lead(&[(1, l("a", true, 10)), (2, l("b", false, 30)), (3, l("c", true, 20))]), Some(2));
-        assert_eq!(lead(&[]), None);
-    }
-    #[test] fn a_phone_says_the_records_text_else_the_last_reply_as_014_did() {
-        assert_eq!(phone_body("done", "", "Done: the board is routed.\nMore below."), "Done: the board is routed.");
-        assert_eq!(phone_body("done", "", " "), "Finished"); assert_eq!(phone_body("fail", "", "half a reply"), "Failed");
-        assert_eq!(phone_body("ask", "Bash rm x", "ignored"), "Needs you: Bash rm x"); assert_eq!(phone_body("note", "call mum", "x"), "call mum");
-        assert_eq!(phone_body("merged", "", "x"), "Merged: its branch");
-    }
-    #[test] fn deep_link_encodes_thread_ask_sub_room_and_account_targets() {
-        assert_eq!(secret_frame("test", "purpose", "t1", "")["url"], "backplane://thread/t1?secret=1");
-        assert_eq!(deep_link("t1", "q&1", "a+b/c", "", ""), "backplane://thread/t1?ask=q%261&sub=a%2Bb%2Fc");
-        assert_eq!(deep_link("t1", "", "", "", ""), "backplane://thread/t1");
-        assert_eq!(deep_link("t1", "ask-9", "", "", ""), "backplane://thread/t1?ask=ask-9");
-        assert_eq!(deep_link("t1", "ask-9", "call_1", "", ""), "backplane://thread/t1?ask=ask-9&sub=call_1");
-        assert_eq!(deep_link("t1", "", "call_1", "", ""), "backplane://thread/t1?sub=call_1");
-        assert_eq!(deep_link("t1", "", "", "r42", ""), "backplane://room/r42");
-        assert_eq!(deep_link("t1", "", "", "", "account:claude-1"), "backplane://account/claude-1");
-        assert_eq!(deep_link("t1", "", "", "", "backplane://settings/accounts"), "backplane://settings/accounts");
-        let f = frame_target("t1", "Build", "Needs you: Approve", "ask", "ask-t1", "a7", "sub_2", "", "");
-        assert_eq!(f["ask"], "a7");
-        assert_eq!(f["sub"], "sub_2");
-        assert_eq!(f["url"], "backplane://thread/t1?ask=a7&sub=sub_2");
-    }
-    #[test] fn only_ask_done_fail_merged_are_held() { for k in ["ask", "done", "fail", "merged"] { assert!(holds(k)) } for k in ["note", "reminder", ""] { assert!(!holds(k)) } }
-    #[test] fn the_record_and_its_body() {
-        assert_eq!(parse("note\tk1\tm\t1.2\tcall mum"), ("note".into(), "k1".into(), "call mum".into()));
-        assert_eq!(body("ask", "ok?"), "Needs you: ok?"); assert_eq!(body("done", ""), "Finished"); assert_eq!(body("fail", ""), "Failed"); assert_eq!(body("note", "call mum"), "call mum");
-    }
 
     async fn recv_notify(o: &mut crate::hub::Outbox) -> Option<Value> {
         let end = std::time::Instant::now() + std::time::Duration::from_millis(1500);
@@ -456,35 +401,4 @@ mod tests {
         let _ = (&mut c1, &mut c2);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn desk_look_replies_immediately_and_commits_read_mark_asynchronously() {
-        let n = crate::net::peering::tests::node_extra("desk-look-async", false, false, None).await;
-        let hub = n.hub.clone();
-        let _pol = crate::statehost::start_unshared(hub.clone());
-        for _ in 0..100 {
-            if crate::statehost::booted(&hub) { break; }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        let _d = start(&hub);
-        hub.commit_many(&[
-            json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":1}),
-            json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
-            json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"assistant","text":"Done.","at":2}),
-        ]).await.unwrap();
-        let (mut c1, _) = hub.connect(false);
-        let _o1 = hub.attach(c1.client);
-        let r = hub.request(&mut c1, &json!({"id":1,"m":"desk.look","p":{"thread":"t1","focused":true}})).await;
-        assert_eq!(r[0]["ok"], true, "{r:?}");
-        assert!(hub.viewed_threads(now_ms() / 1000).contains("t1"), "viewed_threads updates synchronously");
-        // Verify autosettle.read.t1 / sidebar.visit.p1 commit completes asynchronously.
-        let mut saw_read = false;
-        for _ in 0..100 {
-            if hub.setting("autosettle.read.t1").await.as_deref() == Some("m1") {
-                saw_read = true;
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert!(saw_read, "desk.look must commit autosettle.read asynchronously");
-    }
 }

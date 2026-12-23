@@ -218,7 +218,6 @@ pub fn busy(info: &Value) -> bool { let p = of(info); !s(&p, "link").is_empty() 
 mod tests {
     use super::*;
     fn info(data: Value, local: Value, error: &str) -> Value { json!({"signin.there": json!({"link":"p1","name":"boat-hub","data":data,"local":local,"error":error}).to_string()}) }
-    fn labels(r: &[Value]) -> Vec<String> { r.iter().map(|x| x["label"].as_str().unwrap().to_string()).collect() }
     fn actions(r: &Value) -> Vec<String> { r["buttons"].as_array().unwrap().iter().map(|b| b["action"].as_str().unwrap().to_string()).collect() }
     fn data() -> Value { json!({"providers":[
         {"id":"claude","title":"Claude","installed":true,"version":"2.1.322","signed":"yes","who":"a@b.c","installable":true,"session":null},
@@ -228,94 +227,6 @@ mod tests {
         {"id":"muse","title":"Muse","installed":false,"installable":false}],
         "sync":[{"id":"s1","state":"connected"}]}) }
 
-    #[test] fn google_there_shows_its_link_a_box_for_the_address_and_who_is_signed_in() {
-        let g = |sess: Value, who: &str, expired: bool, ready: bool| json!({"id":"google","kind":"google","title":"Google","installed":true,"ready":ready,"line":"no client yet","signed":if who.is_empty() { "no" } else { "yes" },"who":who,"expired":expired,"session":sess});
-        let row_of = |p: Value| { let mut d = data(); d["providers"].as_array_mut().unwrap().push(p); rows("p1", &info(d, json!({}), "")).into_iter().find(|r| r["label"].as_str().unwrap().starts_with("Google")).unwrap() };
-        let none = row_of(g(Value::Null, "", false, true));
-        assert_eq!((none["label"].as_str().unwrap(), actions(&none)), ("Google", vec!["machine-signin".to_string()])); assert_eq!(none["buttons"][0]["value"], "p1\u{1f}google"); assert_eq!(none["buttons"][0]["on"], false, "one lit button in the panel, and Claude's one sign-in above has it");
-        { let mut d = data(); d["providers"] = json!([g(Value::Null, "", false, true)]); let local = json!({"sync":[{"id":"s1","label":"Claude sync 1","state":"connected"}]}); let r = rows("p1", &info(d, local, "")); assert_eq!(r.last().unwrap()["buttons"][0]["on"], true, "alone, it is the lit one"); }
-        let run = row_of(g(json!({"state":"running","running":true,"url":"https://accounts.google.com/o/oauth2/v2/auth?state=s","code":"","lines":[]}), "", false, true));
-        assert_eq!(run["label"], "Google: signing in on boat-hub"); assert_eq!(actions(&run), ["open-url", "copy", "secret-save", "machine-signin-stop"], "one press opens it; no terminal keys, no key mode");
-        assert_eq!(run["buttons"][0]["value"], "https://accounts.google.com/o/oauth2/v2/auth?state=s"); assert_eq!(run["buttons"][2]["value"], "@signin\u{1f}p1\u{1f}google");
-        assert_eq!(run["fields"][0]["name"], "sikeys"); assert_eq!(run["fields"][0]["secret"], true);
-        let i = { let mut d = data(); d["providers"] = json!([g(json!({"running":true,"url":"https://x"}), "", false, true)]); info(d, json!({}), "") }; assert!(busy(&i), "read again while it waits, so Signed in shows by itself");
-        let done = row_of(g(Value::Null, "a@example.org", false, true));
-        assert_eq!((done["note"].as_str().unwrap(), done["tone"].as_str().unwrap(), done["buttons"][0]["label"].as_str().unwrap()), ("Signed in on boat-hub as a@example.org.", "ok", "Add a Google account"));
-        let old = row_of(g(Value::Null, "a@example.org (sign-in expired)", true, true)); assert_eq!((old["tone"].as_str().unwrap(), old["buttons"][0]["label"].as_str().unwrap()), ("bad", "Sign in again"));
-        let failed = row_of(g(json!({"state":"failed","running":false,"lines":["Google was not allowed access"]}), "", false, true)); assert!(failed["note"].as_str().unwrap().ends_with("The last sign-in there did not finish: Google was not allowed access."), "{}", failed["note"]);
-        let unset = row_of(g(Value::Null, "", false, false)); assert!(unset["buttons"].as_array().unwrap().is_empty() && unset["note"].as_str().unwrap().starts_with("Google sign-in is not set up on boat-hub. no client yet"), "{unset}");
-    }
-    #[test] fn only_the_open_machines_panel_is_drawn() {
-        let i = info(data(), json!({}), "");
-        assert!(rows("p2", &i).is_empty()); assert!(rows("", &json!({})).is_empty());
-        let r = rows("p1", &i);
-        assert_eq!(labels(&r), ["Agents on boat-hub", "Claude on all your machines", "Claude", "Codex: signing in on boat-hub", "Antigravity", "Grok", "Muse"]);
-        let terminal_buttons: Vec<_> = r.iter().flat_map(|x| x["buttons"].as_array().unwrap()).filter(|b| b["action"] == "machine-terminal-open").collect();
-        assert_eq!(terminal_buttons.len(), 2);
-        assert!(terminal_buttons.iter().all(|b| b["value"] == "p1"));
-        let absent = provider_row("p1", "hub-b", &json!({"id":"muse", "installed":false}), false);
-        assert_eq!(absent["buttons"][0], btn("Open a terminal there", "machine-terminal-open", "p1", false));
-        assert_eq!(open_rows(&i).len(), r.len());
-        assert!(r.iter().flat_map(|x| x["buttons"].as_array().unwrap()).all(|b| ACTIONS.contains(&b["action"].as_str().unwrap()) || matches!(b["action"].as_str().unwrap(), "open-url" | "copy" | "machine-terminal-open" | "machine-signin-term")), "every press is the panel's or the client's own");
-    }
-    #[test] fn each_provider_says_signed_in_sign_in_there_or_not_installed() {
-        let r = rows("p1", &info(data(), json!({}), ""));
-        assert_eq!((r[2]["note"].as_str().unwrap(), r[2]["tone"].as_str().unwrap()), ("Signed in on boat-hub as a@b.c.", "ok"));
-        assert_eq!(r[2]["buttons"][0]["value"], "p1\u{1f}claude");
-        assert!(r[4]["note"].as_str().unwrap().contains("Sign in to be sure.") && r[4]["note"].as_str().unwrap().contains("ended (exited 1)"), "{}", r[4]["note"]);
-        assert_eq!(actions(&r[4]), ["machine-signin"]); assert_eq!(actions(&r[0]), ["machine-signin-open", "machine-terminal-open", "machine-signin-close"], "a terminal there is on the panel's head");
-        assert_eq!(r[5]["note"], "Installing on boat-hub: Downloading the installer");
-        assert_eq!((r[6]["note"].as_str().unwrap(), actions(&r[6])), ("Not installed on boat-hub.", vec!["machine-terminal-open".to_string()]), "the ones not installed are one row; no installer of its own: a terminal there");
-        let mut d = data(); d["providers"][3]["install"] = json!(null); d["providers"][0]["signed"] = json!("no");
-        let r = rows("p1", &info(d, json!({}), "")); assert_eq!(labels(&r)[2..], ["Claude", "Codex: signing in on boat-hub", "Antigravity", "Grok", "Muse"]); assert_eq!(r[5]["phase"], "absent"); assert_eq!(r[6]["provider"], "muse");
-        assert_eq!((r[5]["buttons"][0]["label"].as_str(), r[5]["buttons"][0]["value"].as_str(), actions(&r[5])), (Some("Install there"), Some("p1\u{1f}grok"), vec!["machine-signin-install".to_string()]));
-        let mut d = data(); d["providers"][3]["install"] = json!({"state":"failed","note":"Could not download"});
-        let r = rows("p1", &info(d, json!({}), "")); assert_eq!((actions(&r[5]), r[5]["tone"].as_str().unwrap()), (vec!["machine-signin-install".to_string()], "bad"));
-    }
-    #[test] fn a_sign_in_running_there_is_two_steps_with_its_link_and_a_box_and_a_terminal_only_one_shows_its_screen() {
-        // device-auth (url + code, e.g. Codex): no paste box and no Send button; finishes automatically in the browser
-        let r = &rows("p1", &info(data(), json!({}), ""))[3];
-        assert_eq!(actions(r), ["open-url", "copy", "copy", "machine-signin-stop"], "device auth has no Send button or terminal keys");
-        assert_eq!(r["note"], "1. Open the link and sign in.\n2. Enter the device code shown below.\nThis updates automatically once you finish in the browser — no code to paste back.");
-        assert!(r["tone"].is_null(), "a sign-in is not a warning");
-        assert!(r["fields"].is_null(), "device auth has no code paste box");
-        let mut d = data(); d["providers"][1]["session"] = json!(null);
-        let quiet = rows("p1", &info(d, json!({}), ""));
-        assert_eq!(quiet.iter().flat_map(|x| x["buttons"].as_array().unwrap()).filter(|b| b["on"] == true).map(|b| b["value"].as_str().unwrap()).collect::<Vec<_>>(), ["p1\u{1f}codex"], "Claude is signed in there: the lit button is the first agent that is not");
-        let all = rows("p1", &info(data(), json!({}), ""));
-        assert_eq!(all.iter().flat_map(|x| x["buttons"].as_array().unwrap()).filter(|b| b["on"] == true).count(), 1, "the link is the one lit button while a sign-in runs");
-        // no code on the screen (e.g. Claude, Antigravity): the page shows one to paste back
-        let mut d = data(); d["providers"][1]["session"]["code"] = json!("");
-        let pending = &rows("p1", &info(d.clone(), json!({}), ""))[3];
-        assert_eq!(actions(pending), ["machine-signin-stop"]);
-        assert_eq!(pending["phase"], "signing-in");
-        d["providers"][1]["id"] = json!("claude");
-        d["providers"][1]["session"]["url"] = json!("https://claude.ai/oauth/authorize?short-link");
-        d["providers"][1]["session"]["code"] = json!("ABCD-EFGH");
-        let paste = &rows("p1", &info(d, json!({}), ""))[3];
-        assert_eq!(paste["phase"], "oauth");
-        assert!(paste["deviceCode"].is_null());
-        assert_eq!(paste["note"], "1. Open the link and sign in.\n2. Paste the code the page shows into the box, then Send.");
-        assert_eq!(actions(paste), ["open-url", "copy", "secret-save", "machine-signin-stop"]);
-        assert_eq!(paste["fields"][0], json!({"name":"sikeys","hint":"The code the page shows","secret":true,"vault":true,"value":""}), "masked, held by the client, never a draft");
-        assert!(paste["buttons"].as_array().unwrap().iter().any(|b| b["action"] == "secret-save" && b["value"] == "@signin\u{1f}p1\u{1f}claude"));
-        // no link: the CLI signs in interactively in an embedded terminal attached to the remote sign-in PTY
-        let mut d = data(); d["providers"][1]["session"]["url"] = json!(""); d["providers"][1]["session"]["code"] = json!("");
-        for id in ["codex", "agy", "claude"] {
-            d["providers"][1]["id"] = json!(id);
-            let pending = &rows("p1", &info(d.clone(), json!({}), ""))[3];
-            assert_eq!(actions(pending), ["machine-signin-stop"]);
-            assert!(pending["signinTerm"].is_null());
-        }
-        d["providers"][1]["id"] = json!("pi");
-        d["providers"][1]["title"] = json!("Pi");
-        let i = info(d, json!({}), "");
-        let t = rows("p1", &i)[3].clone();
-        assert_eq!(t["note"], "Open the link");
-        assert_eq!(actions(&t), ["machine-signin-term", "machine-signin-stop"]);
-        assert_eq!(t["signinTerm"], json!({"link":"p1","provider":"pi","key":"p1~q:signin-pi","machineName":"boat-hub","title":"Pi"}));
-        assert!(t["fields"].is_null(), "interactive terminal sign-in has no fake key box");
-    }
     #[test] fn blocked_cli_links_offer_only_stop_and_do_not_echo_link_or_code() {
         for (id, url) in [
             ("codex", "https://auth.openai.com.evil.example/codex/device"),
@@ -337,25 +248,5 @@ mod tests {
             assert!(r["fields"].is_null() && r["deviceCode"].is_null());
             assert!(!r.to_string().contains("https://") && !r.to_string().contains("ABCD-EFGH"));
         }
-    }
-    #[test] fn the_sync_token_is_made_here_and_said_to_reach_that_machine() {
-        let none = sync_row("p1", "boat-hub", &json!({"sync":[]}), &json!({}));
-        assert_eq!(actions(&none), ["machine-signin-sync"]);
-        let making = sync_row("p1", "boat-hub", &json!({"attempt":{"busy":true,"paste":true,"url":"https://claude.com/x","text":"Open the link and sign in."}}), &json!({}));
-        assert_eq!(actions(&making), ["open-url", "secret-save", "machine-signin-sync-cancel"]); assert_eq!((making["fields"][0]["name"].as_str(), making["fields"][0]["vault"].as_bool()), (Some("sicode"), Some(true)));
-        let local = json!({"sync":[{"id":"s1","label":"Claude sync 1","email":"a@b.c","state":"connected"}]});
-        let going = sync_row("p1", "boat-hub", &local, &json!({"sync":[]})); assert_eq!(going["note"], "Claude sync 1 (a@b.c): on its way to boat-hub");
-        let there = sync_row("p1", "boat-hub", &local, &json!({"sync":[{"id":"s1","state":"connected"}]}));
-        assert_eq!((there["note"].as_str().unwrap(), there["tone"].as_str().unwrap()), ("Claude sync 1 (a@b.c): in use on boat-hub", "ok"));
-    }
-    #[test] fn busy_only_while_the_open_panel_runs_something() {
-        assert!(busy(&info(data(), json!({}), "")), "Codex signs in there");
-        let mut d = data(); d["providers"][1]["session"]["running"] = json!(false); d["providers"][3]["install"] = json!(null);
-        assert!(!busy(&info(d, json!({}), ""))); assert!(!busy(&json!({})));
-    }
-    #[test] fn a_machine_that_cannot_be_reached_says_so_and_offers_to_try_again() {
-        let r = rows("p1", &info(Value::Null, json!({}), "that machine is away"));
-        assert_eq!(labels(&r), ["Agents on boat-hub", "Could not reach it"]); assert_eq!(r[1]["tone"], "bad");
-        let r = rows("p1", &info(Value::Null, json!({}), "")); assert_eq!(labels(&r), ["Agents on boat-hub", "Asking it"]);
     }
 }

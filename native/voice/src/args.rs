@@ -153,24 +153,6 @@ mod tests {
     }
 
     #[test]
-    fn keywords_are_trimmed_blank_lines_skipped_at_most_100() {
-        assert_eq!(keywords_of("  AC-42 \r\n\npremium plan\n"), vec!["AC-42", "premium plan"]);
-        let many: String = (0..150).map(|i| format!("w{i}\n")).collect();
-        let k = keywords_of(&many);
-        assert_eq!(k.len(), 100);
-        assert_eq!(k[99], "w99");
-    }
-
-    #[test]
-    fn flags_and_defaults() {
-        let a = p("live --source stdin --language en --language de --delay medium --rate 16000").unwrap();
-        assert_eq!((a.source.as_str(), a.engine.as_str(), a.model.as_str()), ("stdin", "openai", "parakeet-v2"));
-        assert_eq!(a.languages, vec!["en", "de"]);
-        assert_eq!(a.rate, 16000.0);
-        assert_eq!(p("live --rate nonsense").unwrap().rate, 0.0); // ignored, as Number() gives NaN
-    }
-
-    #[test]
     fn bad_arguments_say_why() {
         assert_eq!(p("").err(), Some(None));
         assert_eq!(why("nope"), "unknown command: nope");

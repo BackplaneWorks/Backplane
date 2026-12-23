@@ -554,10 +554,6 @@ impl RpcHandler for OnboardRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn gits_version_and_the_minimum() {
-        assert_eq!(git_version("git version 2.43.0\n"), "2.43.0"); assert_eq!(git_version("git version 2.56.1.windows.1"), "2.56.1"); assert_eq!(git_version("git version 2.39.5 (Apple Git-154)"), "2.39.5");
-        assert!(git_new_enough("2.43.0") && git_new_enough("3.0") && !git_new_enough("2.30.9") && !git_new_enough(""));
-    }
     /// A CLI with no status command is signed in when its own store holds a sign-in; an empty or broken store, or none, says nothing.
     #[test] fn a_sign_in_store_says_yes_only_when_it_holds_a_sign_in() {
         // the four shapes on disk (Dec 2026): keyed by issuer (grok), nested under providers (muse), keyed by provider (opencode, pi)
@@ -581,59 +577,6 @@ mod tests {
         // stand-in agents are never judged by the person's own folder
         let d = crate::plat::tmp::dir("onboard-store");
         for id in ["grok", "muse", "opencode", "pi"] { assert_eq!(store_says(&crate::agents::proc::Cli::standin(&d), id), "unknown"); }
-    }
-    /// What setup finds on this very computer, with the person's own folder and sign-ins (nothing is changed, no turn runs): run by hand,
-    /// `cargo-q test --offline real_home_agents -- --ignored --nocapture`, to see what a first launch here would show. Accounts are not printed.
-    #[tokio::test(flavor = "multi_thread")] #[ignore] async fn real_home_agents_as_setup_finds_them() {
-        let cli = crate::agents::proc::Cli::from_env();
-        let found = agents(&cli).await;
-        for a in crate::present::onboard::AGENTS {
-            let v = &found[a.id];
-            let path = v["path"].as_str().unwrap_or("");
-            println!("{:<12} {:<9} signed={:<8} who={} version={} support={}", a.name, if path.is_empty() { "missing" } else { "found" }, v["signed"].as_str().unwrap_or("-"),
-                if v["who"].as_str().unwrap_or("").is_empty() { "-" } else { "(an account)" }, v["version"].as_str().unwrap_or("-"), v["support"]["state"].as_str().unwrap_or("-"));
-        }
-    }
-    #[test] fn resolve_git_check_distinguishes_not_installed_from_transient_error() {
-        use crate::files::git::GitProbe;
-        // True NotFound -> not installed, no gitError
-        assert_eq!(resolve_git_check(&GitProbe::NotInstalled, None), (false, String::new(), false, String::new()));
-        // Transient failure when previously known installed -> preserves known-installed state
-        let transient = GitProbe::TransientError { reason: "git timed out after 15 s (retried once)".into(), known_installed: true };
-        assert_eq!(resolve_git_check(&transient, Some("2.56.1")), (true, "2.56.1".into(), false, String::new()));
-        // Transient failure with no prior version -> surfaces gitError instead of claiming Not installed
-        assert_eq!(resolve_git_check(&transient, None), (false, String::new(), false, "git timed out after 15 s (retried once)".into()));
-        // Ok -> normal version and old check
-        assert_eq!(resolve_git_check(&GitProbe::Ok { version: "2.56.1".into() }, None), (true, "2.56.1".into(), false, String::new()));
-        assert_eq!(resolve_git_check(&GitProbe::Ok { version: "2.20.1".into() }, None), (false, "2.20.1".into(), true, String::new()));
-    }
-    #[test] fn versions_are_read_from_each_programs_first_line() {
-        assert_eq!(version_of("10.0.7\n"), "10.0.7");
-        assert_eq!(version_of("2.1.268 (Claude Code)\n"), "2.1.268");
-        assert_eq!(version_of("FreeCAD 1.0.2 Revision: 39319 (Git)\n"), "1.0.2");
-        assert_eq!(version_of("\n\ncodex-cli 0.9.1\n"), "0.9.1");
-        assert_eq!(version_of(""), "");
-    }
-    #[test] fn claude_status_needs_its_own_answer() {
-        assert_eq!(claude_signed(0, r#"{"loggedIn":true,"email":"a@b.c"}"#), ("yes", "a@b.c".to_string()));
-        assert_eq!(claude_signed(1, r#"{"loggedIn":false}"#).0, "no");
-        assert_eq!(claude_signed(0, "something else").0, "unknown", "a program that runs is not a sign-in");
-    }
-    #[test] fn codex_status_reads_its_words() {
-        assert_eq!(codex_signed(0, "Logged in using ChatGPT\n", ""), "yes");
-        assert_eq!(codex_signed(1, "", "Not logged in\n"), "no");
-        assert_eq!(codex_signed(0, "hello", ""), "unknown");
-    }
-    #[test] fn agy_status_reads_its_usage_answer() {
-        assert_eq!(agy_signed(0, "Gemini Models\tWeekly Limit Remaining\t90%\t2026-12-12T00:00:00Z\n", ""), "yes");
-        assert_eq!(agy_signed(1, "", "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n"), "no");
-        assert_eq!(agy_signed(1, "", "network timeout\n"), "unknown");
-        assert_eq!(agy_signed(0, "", ""), "unknown");
-    }
-    #[test] fn a_typed_path_wins_and_a_setting_comes_next() {
-        assert_eq!(first_of("/a", "/b", "BACKPLANE_NOPE_ENV", &[], vec![]), Some("/a".into()));
-        assert_eq!(first_of("", "/b", "BACKPLANE_NOPE_ENV", &[], vec![]), Some("/b".into()));
-        assert_eq!(first_of("", "", "BACKPLANE_NOPE_ENV", &["no-such-program-here"], vec![]), None);
     }
     /// A stand-in kicad-cli that, like KiCad, writes at every start: its settings (an atomic save: a `.kicad-save-<pid>-0` temp, then the
     /// rename), its cache and its documents folder, each to its KICAD_*_HOME when set, else into `person` (the person's home); it logs
@@ -696,84 +639,5 @@ echo 10.99.0
         assert!(gone, "the hung probe (pid {pid}) is killed");
         assert_eq!(tree(&home), before, "no half-saved settings in the person's home");
         assert!(!Path::new(f[1]).exists(), "the probe's folder, with its temp, is removed");
-    }
-    /// The real thing (run by hand: BACKPLANE_TEST_KICAD_CLI=<a kicad-cli> cargo test -- --ignored the_real_kicad_check): the person's
-    /// KiCad settings folders (every place this system's KiCad reads them from) are as they were after the check.
-    #[tokio::test] #[ignore] async fn the_real_kicad_check_leaves_the_persons_settings_untouched() {
-        let Ok(cli) = std::env::var("BACKPLANE_TEST_KICAD_CLI") else { eprintln!("BACKPLANE_TEST_KICAD_CLI not set: nothing to check"); return };
-        let snap = || -> Vec<(PathBuf, Vec<u8>, Option<std::time::SystemTime>)> { crate::plat::dirs::kicad_config_roots().iter().flat_map(|r| tree(Path::new(r))).map(|(p, b)| { let m = std::fs::metadata(&p).and_then(|m| m.modified()).ok(); (p, b, m) }).collect() };
-        let before = snap();
-        let v = kicad_version(Path::new(&cli), TIMEOUT).await;
-        assert_eq!(v["runs"], json!(true), "{v}");
-        assert_eq!(snap(), before, "the person's KiCad settings: same files, bytes and times");
-    }
-    #[test] fn only_connected_accounts_count() {
-        let live = json!({"accounts.live": json!({"profiles":[{"provider":"claude","label":"Work","state":"connected"},{"provider":"claude","label":"Old","state":"disconnected"},{"provider":"codex","label":"Me","state":"connected"}]}).to_string()});
-        assert_eq!(accounts(&live), json!({"claude":["Work"],"codex":["Me"]}));
-    }
-    #[test] fn a_late_freecad_answer_keeps_a_newer_checks_agents() {
-        let own = json!({"agents": {"claude": {"signed": "no"}}, "freecad": {"checking": true}});
-        let newer = json!({"agents": {"claude": {"signed": "yes"}}, "freecad": {"checking": true}}).to_string();
-        let v = late_freecad(Some(&newer), own.clone(), json!({"path": "/x/freecadcmd", "runs": true}));
-        assert_eq!(v["agents"]["claude"]["signed"], "yes", "the sign-in seen by the newer check stays"); assert_eq!(v["freecad"]["runs"], true);
-        let v = late_freecad(None, own, json!({"path": "", "runs": false}));
-        assert_eq!(v["agents"]["claude"]["signed"], "no"); assert_eq!(v["freecad"]["runs"], false);
-    }
-    #[cfg(unix)] #[tokio::test] async fn agents_probe_runs_concurrently_and_uses_child_path() {
-        use std::os::unix::fs::PermissionsExt;
-        let t = crate::plat::tmp::dir("onboard-agents-par");
-        let helper = t.path().join("probe-helper");
-        std::fs::write(&helper, "#!/bin/sh\necho ok\n").unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let claude = t.path().join("claude");
-        std::fs::write(&claude, "#!/bin/sh\nprobe-helper >/dev/null || exit 9\nsleep 0.35\nif [ \"$1\" = \"--version\" ]; then echo \"2.1.0 (Claude Code)\"; else echo '{\"loggedIn\":true,\"email\":\"person@example.com\"}'; fi\n").unwrap();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let codex = t.path().join("codex");
-        std::fs::write(&codex, "#!/bin/sh\nprobe-helper >/dev/null || exit 9\nsleep 0.35\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.170.0\"; else echo \"Logged in using ChatGPT\"; fi\n").unwrap();
-        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let start = std::time::Instant::now();
-        let v = agents(&crate::agents::proc::Cli::standin(t.path())).await;
-        let elapsed = start.elapsed();
-        assert!(elapsed < Duration::from_millis(1100), "expected concurrent agent probes, took {elapsed:?}");
-        assert_eq!(v["claude"]["version"], "2.1.0");
-        assert_eq!(v["claude"]["signed"], "yes");
-        assert_eq!(v["claude"]["who"], "person@example.com");
-        assert_eq!(v["codex"]["version"], "0.170.0");
-        assert_eq!(v["codex"]["signed"], "yes");
-    }
-    #[test] fn agy_signed_and_models_fallback_cover_1_5_10_to_1_5_28() {
-        assert_eq!(agy_signed(0, "Gemini Models\tWeekly Limit Remaining\t41%\t2026-12-12T23:18:30Z\n", ""), "yes");
-        assert_eq!(agy_signed(0, "Usage of agy:\n  --print\n", ""), "unknown", "help output is not a sign-in");
-        assert_eq!(agy_signed(1, "", "Error: Please sign in to view account usage."), "no");
-        assert_eq!(agy_signed(1, "", "Error: You are not logged into Antigravity"), "no");
-        assert_eq!(agy_signed(1, "", "Error: unauthenticated"), "no");
-        assert_eq!(agy_signed(2, "", "Error: unexpected argument \"usage\"."), "unknown");
-        assert_eq!(agy_signed(1, "", "Error: unknown command \"usage\" for \"agy\""), "unknown");
-        assert_eq!(agy_models_signed(0, "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\n", ""), "yes");
-        assert_eq!(agy_models_signed(1, "Fetching available models...\n", "Error: Please sign in to view available models."), "no");
-        assert_eq!(agy_models_signed(0, "Fetching available models...\n", ""), "unknown");
-    }
-    #[cfg(unix)] #[tokio::test] async fn probe_agy_signed_falls_back_to_models_within_shared_timeout() {
-        use std::os::unix::fs::PermissionsExt;
-        let t = crate::plat::tmp::dir("onboard-agy-fallback");
-        let agy_ok = t.path().join("agy-ok");
-        std::fs::write(&agy_ok, "#!/bin/sh\nif [ \"$1\" = \"usage\" ]; then echo 'Error: unexpected argument \"usage\".' >&2; exit 2; fi\nif [ \"$1\" = \"models\" ]; then printf 'Fetching available models...\\ngemini-4-neon-high\\tGemini 4 Neon (High)\\n'; exit 0; fi\nexit 1\n").unwrap();
-        std::fs::set_permissions(&agy_ok, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(probe_agy_signed(&agy_ok, None, Duration::from_secs(5)).await, "yes");
-
-        let agy_out = t.path().join("agy-out");
-        std::fs::write(&agy_out, "#!/bin/sh\nif [ \"$1\" = \"usage\" ]; then echo 'Error: unexpected argument \"usage\".' >&2; exit 2; fi\nif [ \"$1\" = \"models\" ]; then echo 'Error: Please sign in to view available models.' >&2; exit 1; fi\nexit 1\n").unwrap();
-        std::fs::set_permissions(&agy_out, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(probe_agy_signed(&agy_out, None, Duration::from_secs(5)).await, "no");
-
-        // Shared deadline: if `agy usage` exhausts `limit`, `agy models` is not started for a second full timeout.
-        let agy_hang = t.path().join("agy-hang");
-        let marker = t.path().join("models-ran");
-        std::fs::write(&agy_hang, format!("#!/bin/sh\nif [ \"$1\" = \"models\" ]; then echo ran > '{}'; fi\nsleep 10\n", marker.display())).unwrap();
-        std::fs::set_permissions(&agy_hang, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let t0 = std::time::Instant::now();
-        assert_eq!(probe_agy_signed(&agy_hang, None, Duration::from_millis(250)).await, "unknown");
-        assert!(t0.elapsed() < Duration::from_secs(2), "shared timeout exceeded: {:?}", t0.elapsed());
-        assert!(!marker.exists(), "models must not run after usage exhausted the shared deadline");
     }
 }

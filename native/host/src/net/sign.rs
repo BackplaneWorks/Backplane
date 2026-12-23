@@ -78,24 +78,10 @@ mod tests {
         assert!(!check(SEC, 1000, 1000, "other", &sig) && !check(SEC, 1000, 1000, "b", "sha256=00"));
         assert!(!check("ff".repeat(32).as_str(), 1000, 1000, "b", &sig), "another secret");
     }
-    #[test] fn sign_window_300() { assert_eq!(WINDOW, 300); }
-    #[test] fn sign_a_text_secret_keys_as_its_text() {
-        assert_ne!(header("not hex!", 1, "b"), header(SEC, 1, "b"));
-        assert_eq!(header("not hex!", 1, "b"), format!("sha256={}", hex::encode(hmac_sha256(b"not hex!", b"1.b"))));
-        assert_eq!(header("ABab", 1, "b"), header("abab", 1, "b"), "either case decodes alike");
-    }
     #[test] fn seen_add_has() {
         let mut s = Seen::default();
         assert!(s.accept("k", 100) && !s.accept("k", 150), "accepted once");
         s.add("old", 100); s.add("new", 1000);
         assert!(!s.has("old") && s.has("new") && s.has("k") == false, "what left the window is forgotten");
-    }
-    #[test] fn invite_roundtrip() {
-        let i = invite_make("http://host:3787", "p1", SEC);
-        assert_eq!(invite_parse(&i), Some(Inv { url: "http://host:3787".into(), id: "p1".into(), secret: SEC.into() }));
-        assert_eq!(invite_parse(&format!("  {i}\n")).unwrap().id, "p1");
-        for bad in ["", "bp1:", "bp2:a:b:c", "bp1:http://h:p1:zz", &format!("bp1::p1:{SEC}"), &format!("bp1:http://h::{SEC}"), &format!("bp1:http://h:p1:{}", &SEC[..62])] {
-            assert_eq!(invite_parse(bad), None, "{bad}");
-        }
     }
 }

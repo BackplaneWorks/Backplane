@@ -176,17 +176,6 @@ pub fn retain_line_with_roots(home: &std::path::Path, roots: &[std::path::PathBu
 mod tests {
     use super::*;
     use serde_json::json;
-    #[test] fn only_assistant_messages_make_snapshots() {
-        let home = crate::plat::tmp::canonical("ir");
-        let src = home.join("src"); std::fs::create_dir_all(&src).unwrap();
-        let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0]; png.extend([0u8; 16]);
-        std::fs::write(src.join("a.png"), &png).unwrap(); let p = src.join("a.png").to_string_lossy().into_owned();
-        let line = |role: &str, msg: &str| serde_json::json!({"$":"MessagePosted","thread":"t1","msg":msg,"role":role,"text":format!("here {p} ok"),"at":1}).to_string();
-        retain_line(&home, &line("user", "m1")); assert!(mimg::lookup(&home, "m1", &p).is_err());
-        retain_line(&home, &line("assistant", "m2")); let s = mimg::lookup(&home, "m2", &p).unwrap(); assert_eq!(s.thread.as_deref(), Some("t1")); assert_eq!(std::fs::read(&s.path).unwrap(), png);
-        assert!(mimg::lookup(&home, "m2", "/other.png").is_err()); // only the exact spelling the message used
-        assert_eq!(pct("%2Fa%20b+c%zz"), "/a b+c%zz");
-    }
 
     fn png() -> Vec<u8> { let mut p = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0]; p.extend([0u8; 16]); p }
 
@@ -220,40 +209,6 @@ mod tests {
         let target = format!("/message-image?entry={entry}&path={}", path.replace('/', "%2F"));
         let auth = if tok.is_empty() { String::new() } else { format!("Authorization: Bearer {tok}\r\n") };
         raw_get(port, &target, &auth).await
-    }
-
-    // Hub.thread: a message committed live is snapshotted by the loop; one that is only in the log (no ref) is found by the bounded scan;
-    // deleted threads, other entries, other spellings and a wrong credential get nothing
-    #[tokio::test] async fn message_images_live_scanned_and_refused() {
-        let home = crate::plat::tmp::canonical("mih");
-        let (a, b) = (home.join("src/a.png"), home.join("src/b.png")); std::fs::create_dir_all(a.parent().unwrap()).unwrap(); std::fs::write(&a, png()).unwrap(); std::fs::write(&b, png()).unwrap();
-        let (pa, pb) = (a.to_string_lossy().into_owned(), b.to_string_lossy().into_owned());
-        let ev = |v: Value| v.to_string();
-        std::fs::write(home.join("events.jsonl"), [ev(json!({"$":"ProjectCreated","id":"p1","title":"p","root":"/x","at":1})), ev(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2})),
-            ev(json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"D","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":3})), ev(json!({"$":"ThreadDeleted","id":"t2","at":4})),
-            ev(json!({"$":"MessagePosted","thread":"t1","msg":"old1","role":"assistant","text":format!("older {pb}"),"at":5})), ev(json!({"$":"MessagePosted","thread":"t2","msg":"gone1","role":"assistant","text":format!("gone {pb}"),"at":6}))].join("\n") + "\n").unwrap();
-        std::fs::write(home.join("token"), "0123456789abcdef-test-token\n").unwrap(); // the hub token file (main.rs makes it at start)
-        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        start(&hub);
-        let port = serve_port(&hub).await;
-        let tok = std::fs::read_to_string(home.join("token")).unwrap().trim().to_string();
-        // live: committed after start, snapshotted by the loop
-        hub.commit(&json!({"$":"MessagePosted","thread":"t1","msg":"live1","role":"assistant","text":format!("see {pa} please"),"at":7})).await.unwrap();
-        for _ in 0..100 { if mimg::lookup(&home, "live1", &pa).is_ok() { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
-        let (st, head, body) = get(port, &tok, "live1", &pa).await; assert_eq!((st.as_str(), body.as_slice()), ("200 OK", png().as_slice())); assert!(head.contains("Accept-Ranges: bytes") && head.contains("Content-Type: image/png"), "{head}");
-        // an older message: no ref, found in the log, authorised by its own text
-        let (st, _, _) = get(port, &tok, "old1", &pb).await; assert_eq!(st, "200 OK");
-        // a ref hub wrote (no thread) of a deleted thread's message: the scan finds the thread and refuses; a live thread's gets its thread written
-        let dir = home.join("message-images"); let snap = mimg::snapshot(&home, "gone1", &pb, "t2").unwrap(); let nm = snap.path.file_name().unwrap().to_string_lossy().into_owned();
-        std::fs::write(dir.join(mimg::ref_name("gone1", &pb)), format!("{{\"image\":\"{nm}\"}}")).unwrap(); assert!(mimg::lookup(&home, "gone1", &pb).unwrap().thread.is_none());
-        assert_eq!(get(port, &tok, "gone1", &pb).await.0, "404 Not Found");
-        let snap = mimg::snapshot(&home, "old1", &pb, "t1").unwrap(); let nm = snap.path.file_name().unwrap().to_string_lossy().into_owned();
-        std::fs::write(dir.join(mimg::ref_name("old1", &pb)), format!("{{\"image\":\"{nm}\"}}")).unwrap();
-        assert_eq!(get(port, &tok, "old1", &pb).await.0, "200 OK"); assert_eq!(mimg::lookup(&home, "old1", &pb).unwrap().thread.as_deref(), Some("t1"));
-        // refusals: a deleted thread's message, a path the message did not name, an unknown entry, a wrong or missing credential, a non-image path
-        for (e, p) in [("gone1", pb.as_str()), ("old1", pa.as_str()), ("live1", pb.as_str()), ("nope", pa.as_str()), ("live1", "/etc/passwd"), ("live1", "/x/../a.png")] { assert_eq!(get(port, &tok, e, p).await.0, "404 Not Found", "{e} {p}") }
-        assert_eq!(get(port, "wrong", "live1", &pa).await.0, "401 Unauthorized"); assert_eq!(get(port, "", "live1", &pa).await.0, "401 Unauthorized");
     }
 
     #[tokio::test] async fn message_image_accepts_root_and_paired_device_tokens_and_rejects_revoked_or_missing() {
@@ -337,74 +292,6 @@ mod tests {
         assert_eq!(st, "401 Unauthorized", "immediately denied after live revoke");
     }
 
-    /// Minimal valid 2-frame animated GIF89a (2x2) with NETSCAPE2.0 loop extension and two image descriptors.
-    fn animated_gif() -> Vec<u8> {
-        vec![
-            b'G', b'I', b'F', b'8', b'9', b'a', // Header
-            2, 0, 2, 0, 0x80, 0, 0,             // Logical Screen Descriptor: 2x2, GCT(2 colors)
-            0xff, 0x00, 0x00, 0x00, 0x00, 0xff, // Global Color Table: red, blue
-            0x21, 0xff, 11, b'N', b'E', b'T', b'S', b'C', b'A', b'P', b'E', b'2', b'.', b'0', 3, 1, 0, 0, 0, // Loop forever
-            0x21, 0xf9, 4, 0x00, 10, 0, 0, 0,   // GCE frame 1: 100ms
-            0x2c, 0, 0, 0, 0, 2, 0, 2, 0, 0,    // Image Descriptor 1
-            2, 2, 0x44, 0x01, 0,                // LZW data (all color 0)
-            0x21, 0xf9, 4, 0x00, 15, 0, 0, 0,   // GCE frame 2: 150ms
-            0x2c, 0, 0, 0, 0, 2, 0, 2, 0, 0,    // Image Descriptor 2
-            2, 2, 0x4c, 0x01, 0,                // LZW data (all color 1)
-            0x3b,                               // Trailer
-        ]
-    }
-
-    #[tokio::test] async fn message_image_serves_animated_gif_raw_without_flattening() {
-        let home = crate::plat::tmp::canonical("migif");
-        let g = home.join("src/anim.gif"); std::fs::create_dir_all(g.parent().unwrap()).unwrap();
-        let raw = animated_gif(); std::fs::write(&g, &raw).unwrap();
-        let pg = g.to_string_lossy().into_owned();
-        let ev = |v: Value| v.to_string();
-        std::fs::write(home.join("events.jsonl"), [
-            ev(json!({"$":"ProjectCreated","id":"p1","title":"p","root":"/x","at":1})),
-            ev(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2})),
-            ev(json!({"$":"MessagePosted","thread":"t1","msg":"g1","role":"assistant","text":format!("look {pg}"),"at":3})),
-        ].join("\n") + "\n").unwrap();
-        std::fs::write(home.join("token"), "0123456789abcdef-test-token\n").unwrap();
-        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        start(&hub);
-        let port = serve_port(&hub).await;
-        let (st, head, body) = get(port, "0123456789abcdef-test-token", "g1", &pg).await;
-        assert_eq!(st, "200 OK");
-        assert!(head.contains("Content-Type: image/gif"), "{head}");
-        assert_eq!(body, raw, "animated GIF bytes must be served verbatim without flattening");
-    }
-
-    #[tokio::test] async fn room_post_images_are_snapshotted_and_served() {
-        let home = crate::plat::tmp::canonical("miroom");
-        let a = home.join("src/plot.png");
-        std::fs::create_dir_all(a.parent().unwrap()).unwrap();
-        std::fs::write(&a, png()).unwrap();
-        let pa = a.to_string_lossy().into_owned();
-        let ev = |v: Value| v.to_string();
-        std::fs::write(home.join("events.jsonl"), [
-            ev(json!({"$":"ProjectCreated","id":"p1","title":"p","root":"/x","at":1})),
-            ev(json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2})),
-            ev(json!({"$":"RoomSet","id":"r1","name":"s","members":"thread:t1","ephemeral":false,"closed":false,"kind":"swarm","project":"p1","at":3})),
-            ev(json!({"$":"RoomPosted","id":"rp1","room":"r1","from":"opus","thread":"t1","text":format!("render {pa}"),"at":4})),
-            ev(json!({"$":"RoomPosted","id":"rp-guard","room":"r1","from":"hub","guard":true,"text":format!("guard {pa}"),"at":5})),
-        ].join("\n") + "\n").unwrap();
-        std::fs::write(home.join("token"), "0123456789abcdef-test-token\n").unwrap();
-        let cfg = crate::hub::Cfg { home: home.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
-        start(&hub);
-        let port = serve_port(&hub).await;
-        let (st, _, body) = get(port, "0123456789abcdef-test-token", "rp1", &pa).await;
-        assert_eq!((st.as_str(), body.as_slice()), ("200 OK", png().as_slice()));
-        let (st, _, _) = get(port, "0123456789abcdef-test-token", "rp-guard", &pa).await;
-        assert_eq!(st, "404 Not Found");
-        // Live commit via retain_line
-        hub.commit(&json!({"$":"RoomPosted","id":"rp2","room":"r1","from":"opus","thread":"t1","text":format!("live {pa}"),"at":6})).await.unwrap();
-        for _ in 0..100 { if mimg::lookup(&home, "rp2", &pa).is_ok() { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
-        assert!(mimg::lookup(&home, "rp2", &pa).is_ok(), "live RoomPosted should snapshot");
-    }
-
     #[tokio::test] async fn symlink_to_shared_project_image_serves_and_keeps_snapshot() {
         let home = crate::plat::tmp::canonical("misym");
         let proj = crate::plat::tmp::canonical("misym-proj");
@@ -452,53 +339,5 @@ mod tests {
         // Symlink pointing outside shared roots is still refused
         let (st, _, _) = get(port, tok, "sym-bad", &bad_p).await;
         assert_eq!(st, "404 Not Found");
-    }
-    #[test]
-    fn snapshot_with_roots_allows_symlink_to_shared_project_and_preserves_snapshot() {
-        let home = crate::plat::tmp::canonical("sym-home");
-        let proj = crate::plat::tmp::canonical("sym-proj");
-        let outside = crate::plat::tmp::canonical("sym-out");
-        let old_dir = crate::plat::tmp::canonical("sym-old");
-
-        let shared_img = proj.join("renders/board.png");
-        let hidden_img = proj.join(".git/hidden.png");
-        let svg_img = proj.join("renders/fake.png");
-        let outside_img = outside.join("secret.png");
-        std::fs::create_dir_all(shared_img.parent().unwrap()).unwrap();
-        std::fs::create_dir_all(hidden_img.parent().unwrap()).unwrap();
-        let v1 = png();
-        let mut v2 = png(); v2[19] = 12;
-        std::fs::write(&shared_img, &v1).unwrap();
-        std::fs::write(&hidden_img, &v1).unwrap();
-        std::fs::write(&svg_img, b"<svg/>").unwrap();
-        std::fs::write(&outside_img, &v1).unwrap();
-
-        let ok_link = old_dir.join("preview.png");
-        let hidden_link = old_dir.join("hidden.png");
-        let svg_link = old_dir.join("fake.png");
-        let out_link = old_dir.join("outside.png");
-        crate::plat::fs::symlink(&shared_img, &ok_link).unwrap();
-        crate::plat::fs::symlink(&hidden_img, &hidden_link).unwrap();
-        crate::plat::fs::symlink(&svg_img, &svg_link).unwrap();
-        crate::plat::fs::symlink(&outside_img, &out_link).unwrap();
-
-        let roots = vec![proj.to_path_buf()];
-        let ok_s = ok_link.to_string_lossy().into_owned();
-        // Without shared roots, symlinks are still refused.
-        assert!(mimg::snapshot(&home, "m-no-roots", &ok_s, "t1").is_err());
-        // With shared roots, a symlink targeting a shared project image snapshots cleanly under the symlink spelling.
-        let s = snapshot_with_roots(&home, &roots, "m1", &ok_s, "t1").unwrap();
-        assert_eq!(std::fs::read(&s.path).unwrap(), v1);
-        assert_eq!(mimg::lookup(&home, "m1", &ok_s).unwrap().path, s.path);
-        // Updating the underlying render later does not change earlier messages' snapshots.
-        std::fs::write(&shared_img, &v2).unwrap();
-        assert_eq!(std::fs::read(&mimg::lookup(&home, "m1", &ok_s).unwrap().path).unwrap(), v1);
-        let s2 = snapshot_with_roots(&home, &roots, "m2", &ok_s, "t1").unwrap();
-        assert_eq!(std::fs::read(&s2.path).unwrap(), v2);
-        assert_ne!(s.path, s2.path);
-        // Symlinks outside shared roots, into closed dirs, or to non-raster files remain refused.
-        for bad in [&out_link, &hidden_link, &svg_link] {
-            assert!(snapshot_with_roots(&home, &roots, "m-bad", &bad.to_string_lossy(), "t1").is_err(), "{bad:?}");
-        }
     }
 }

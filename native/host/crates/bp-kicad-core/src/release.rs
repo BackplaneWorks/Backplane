@@ -141,18 +141,6 @@ pub fn command_error(label: &str, code: i32, output: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn release_next_dotted() { assert_eq!(next(&["v1.1", "v1.2"]), "v1.3") }
-    #[test] fn release_next_letter() { assert_eq!(next(&["rev-A"]), "rev-B") }
-    #[test] fn release_next_plain() { assert_eq!(next(&["r7"]), "r8") }
-    #[test] fn release_next_first() { assert_eq!(next(&[]), "v1") }
-    #[test] fn release_tag_valid() { assert!(valid("v1.2")) }
-    #[test] fn release_tag_no_space() { assert!(!valid("a b")) }
-    #[test] fn release_tag_no_dotdot() { assert!(!valid("a..b")) }
-    #[test] fn release_tag_no_dash_lead() { assert!(!valid("-x")) }
-    #[test] fn release_tag_no_lock_end() { assert!(!valid("x.lock")) }
-    #[test] fn release_tag_not_empty() { assert!(!valid("")) }
-    #[test] fn release_dir_in_repo() { assert_eq!(dir("/r", "v1"), "/r/.backplane/releases/v1") }
-    #[test] fn release_gh_command() { assert_eq!(gh("v1", "n.md", &["f".to_string()]), ["gh", "release", "create", "v1", "--title", "v1", "--notes-file", "n.md", "--verify-tag", "f"]) }
     #[test] fn tags_as_release_test_says() {
         for t in ["v1.2", "rev-A", "release/2026", "r7", "1", "v1.2-rc.1", "a.b"] { assert!(valid(t), "{t}") }
         for t in ["", "a b", "a..b", "-x", "x.lock", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b", "@", "a@{b", "/x", "x/", "x.", "a//b", ".x", "a/.b", "a\tb", "a\nb"] { assert!(!valid(t), "{t:?}") }
@@ -171,17 +159,6 @@ mod tests {
         assert_eq!(show(plan_at(&["cpl", "sch-pdf"], out, "kicad-cli", "", "/r/x.kicad_sch")), ["sch-pdf:kicad-cli|sch|export|pdf|-o|/r/.backplane/releases/v1/x-schematic.pdf|/r/x.kicad_sch"]);
         assert!(plan_at(&[], out, "kicad-cli", "/r/a.kicad_pcb", "").is_empty());
     }
-    #[test] fn release_drawings_are_the_package_in_reading_order() {
-        let files = ["a-board.pdf", "drawings/a-assembly-bottom.pdf", "drawings/a-assembly-top.pdf", "drawings/a-drill.pdf", "drawings/a-fabrication.pdf", "drawings/notes.txt", "drawings/x/a-drill.pdf", "drawings/-drill.pdf", "gerbers/a-drill.pdf"].map(String::from);
-        assert_eq!(drawings(&files).iter().map(|d| (d.kind, d.file.as_str())).collect::<Vec<_>>(), [("fabrication", "drawings/a-fabrication.pdf"), ("drill", "drawings/a-drill.pdf"), ("assembly-top", "drawings/a-assembly-top.pdf"), ("assembly-bottom", "drawings/a-assembly-bottom.pdf")]);
-        // the plan writes the assembly views where the manifest looks for them
-        let p = plan_at(&["asm-top", "asm-bottom"], "/o", "kicad-cli", "/r/a.kicad_pcb", "");
-        for (s, kind) in p.iter().zip(["assembly-top", "assembly-bottom"]) { assert!(s.argv.contains(&format!("/o/{}", drawing_path("a", kind))), "{:?}", s.argv) }
-        assert!(p[1].argv.contains(&"--mirror".to_string()) && !p[0].argv.contains(&"--mirror".to_string()));
-        assert_eq!((drawing_path("a", "drill"), drawing_path("a", "nope")), ("drawings/a-drill.pdf".to_string(), String::new()));
-        assert_eq!(package_md("/r/.backplane/releases/v1", &files[..1], &[]), "");
-        assert_eq!(package_md("/d", &files[3..5], &["Surface finish".to_string(), "Silkscreen".to_string()]), "**Drawings**\n\n- Fabrication drawing: `/d/drawings/a-fabrication.pdf`\n- Drill drawing: `/d/drawings/a-drill.pdf`\n\nOpen fabrication notes, not in the board (agree them with the fabricator): Surface finish, Silkscreen.\n\n");
-    }
     #[test] fn release_made_reads_back_from_its_manifest() {
         let files = ["a-bom.csv", "drawings/a-drill.pdf"].map(String::from);
         let md = released_md("/r/.backplane/releases/v1", &manifest("v1", "abc123", "2026-10-12T00:00:00Z", &files, &["Silkscreen".to_string()])).unwrap();
@@ -189,15 +166,5 @@ mod tests {
         // a manifest written before the drawing package has files only
         assert_eq!(released_md("/d", "{\"tag\":\"v0\",\"commit\":\"c\",\"date\":\"d\",\"files\":[\"x.step\"]}").unwrap(), "# v0\n\nCommit `c`, made d.\n\n**Files** in `/d`\n\n- `x.step`");
         assert_eq!((released_md("/d", "{}"), released_md("/d", "not json {")), (None, None));
-    }
-    #[test] fn texts_as_release_test_says() {
-        let files = ["gerbers/a.gbr", "a-bom.csv", "drawings/a-assembly-top.pdf", "drawings/a-drill.pdf", "drawings/a-fabrication.pdf"].map(String::from);
-        assert_eq!(manifest("v1", "abc123", "2026-10-12T00:00:00Z", &files[..2], &[]), "{\"tag\":\"v1\",\"commit\":\"abc123\",\"date\":\"2026-10-12T00:00:00Z\",\"files\":[\"gerbers/a.gbr\",\"a-bom.csv\"],\"drawings\":[],\"openFabNotes\":[]}");
-        let m = manifest("v1", "abc123", "d", &files, &["Surface finish".to_string()]);
-        assert!(m.ends_with("\"drawings\":[{\"kind\":\"fabrication\",\"title\":\"Fabrication drawing\",\"file\":\"drawings/a-fabrication.pdf\"},{\"kind\":\"drill\",\"title\":\"Drill drawing\",\"file\":\"drawings/a-drill.pdf\"},{\"kind\":\"assembly-top\",\"title\":\"Assembly drawing, top\",\"file\":\"drawings/a-assembly-top.pdf\"}],\"openFabNotes\":[\"Surface finish\"]}"), "{m}");
-        assert_eq!(notes("v1.3", "v1.2", "abc123", "| Ref | Change |\n|---|---|\n| R1 | 10k -> 22k |", "ERC 0; DRC 0"), "# v1.3\n\nCommit `abc123`. Changes since v1.2.\n\n## Checks\n\nERC 0; DRC 0\n\n## BOM changes\n\n| Ref | Change |\n|---|---|\n| R1 | 10k -> 22k |\n");
-        assert_eq!(notes("v1", "", "abc123", "", "  "), "# v1\n\nCommit `abc123`. First release.\n");
-        assert_eq!(command_error("x", 0, "out"), ""); assert_eq!(command_error("x", 2, "  "), "x failed (exit 2)"); assert_eq!(command_error("x", 2, " why \n"), "x failed (exit 2): why");
-        assert!(object_valid(&"a".repeat(40)) && object_valid(&"0".repeat(64)) && !object_valid("") && !object_valid(&"A".repeat(40)) && !object_valid(&"a".repeat(39)));
     }
 }

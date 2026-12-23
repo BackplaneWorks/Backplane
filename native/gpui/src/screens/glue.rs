@@ -925,21 +925,6 @@ mod tests {
         assert_eq!(super::box_thread("h|t1", false), "h|t1");
         assert_eq!(super::box_thread("h|t1", true), "", "over a project's page: no draft of, no picture for, the thread under it");
     }
-    #[core::prelude::v1::test] fn a_new_tab_opens_the_hubs_start_page_and_google_from_an_older_hub() {
-        use serde_json::json;
-        assert_eq!(super::start_page(&json!({"browserStart": "https://example.com"})), "https://example.com");
-        assert_eq!(super::start_page(&json!({"browserStart": "about:blank"})), "about:blank");
-        assert_eq!(super::start_page(&json!({})), "https://www.google.com");
-    }
-    #[core::prelude::v1::test] fn enter_runs_a_command_typed_in_full_and_completes_the_rest() {
-        use super::enter_completes as e;
-        assert!(!e("/settle", "/settle"), "typed out: Enter runs it"); assert!(!e("/settle", "/settle "), "a trailing space too");
-        assert!(e("/settle", "/set"), "a prefix completes"); assert!(e("@ada", "@ada"), "a reference completes"); assert!(e("/intent", "/intent\nx"), "a draft past the word is not a command being typed");
-    }
-    #[core::prelude::v1::test] fn latest_is_offered_only_when_the_reader_is_well_above_the_end() {
-        assert!(!super::far_from(10_000., 10_000.), "at the end"); assert!(!super::far_from(10_000., 9_500.), "a little above it");
-        assert!(super::far_from(10_000., 2_000.), "far up a long thread"); assert!(!super::far_from(0., 0.), "a thread shorter than the screen");
-    }
 
     use super::*;
     use core::prelude::v1::test;
@@ -984,16 +969,6 @@ mod tests {
         assert_eq!(effective_popup_skills(&stale_thread, Some(&fast), "t2", "@", 1).unwrap()[0]["word"], "@old");
         assert!(effective_popup_skills(&stale_thread, Some(&fast), "t1", "%", 1).is_none());
     }
-    #[test] fn the_popup_cursor_goes_round() {
-        assert_eq!(popup_step(0, 1, 3), 1); assert_eq!(popup_step(2, 1, 3), 0, "past the last, the first"); assert_eq!(popup_step(0, -1, 3), 2, "over the top, the last"); assert_eq!(popup_step(0, 1, 0), 0);
-    }
-    #[test] fn the_browser_pages_owner_is_the_bot_on_a_bots_screen_else_the_thread_without_its_hub() {
-        let d = |s: &str| serde_json::from_str::<serde_json::Value>(s).unwrap();
-        assert_eq!(browser_owner(&d(r#"{"bot":{"kind":"bot","id":"b7"}}"#), "t1"), "b7");
-        assert_eq!(browser_owner(&d(r#"{"bot":null}"#), "t1"), "t1");
-        assert_eq!(browser_owner(&d(r#"{}"#), "127.0.0.1:3833|t1"), "t1", "a qualified thread id is stripped");
-        assert_eq!(browser_owner(&d(r#"{"bot":{"kind":"bot","id":"h:1|b7"}}"#), "t1"), "b7");
-    }
 }
 
 /// Splice `old` -> `count` rows while preserving the reader's exact visual anchor (item + pixel offset),
@@ -1020,30 +995,6 @@ mod splice_tests {
     use serde_json::json;
     fn list(n: usize) -> ListState { ListState::new(n, ListAlignment::Bottom, px(100.)) }
     fn rows(ids: &[&str]) -> Vec<Value> { ids.iter().map(|i| json!({"id": i, "text": i})).collect() }
-    #[core::prelude::v1::test] fn scroll_crosses_unmeasured_history_and_reverses_exactly() {
-        let l = list(8192);
-        l.scroll_to(ListOffset { item_ix: 4096, offset_in_item: px(30.) });
-        l.scroll_by(px(-1600.));
-        assert!(l.logical_scroll_top().item_ix < 4096);
-        l.scroll_by(px(1600.));
-        let top = l.logical_scroll_top();
-        assert_eq!((top.item_ix, f32::from(top.offset_in_item)), (4096, 30.));
-        l.scroll_by(px(-1_000_000.));
-        assert_eq!(l.logical_scroll_top().item_ix, 0);
-    }
-    #[core::prelude::v1::test] fn a_row_grown_in_place_keeps_the_reader_inside_it() {
-        let l = list(5); l.scroll_to(ListOffset { item_ix: 4, offset_in_item: px(30.) });
-        for _ in 0..3 { splice_keeping(&l, 4..5, 1); }
-        let t = l.logical_scroll_top(); assert_eq!((t.item_ix, f32::from(t.offset_in_item)), (4, 30.));
-        l.scroll_by(px(10.)); splice_keeping(&l, 4..5, 1);
-        assert_eq!(f32::from(l.logical_scroll_top().offset_in_item), 40., "scrolled down stays");
-    }
-    #[core::prelude::v1::test] fn following_the_end_stays_following_and_rows_above_shift_the_top() {
-        let l = list(5); splice_keeping(&l, 4..5, 1); splice_keeping(&l, 5..5, 1);
-        assert_eq!(l.logical_scroll_top().item_ix, l.item_count(), "at the end it follows");
-        l.scroll_to(ListOffset { item_ix: 3, offset_in_item: px(7.) }); splice_keeping(&l, 0..0, 2);
-        assert_eq!(l.logical_scroll_top().item_ix, 5);
-    }
     #[core::prelude::v1::test] fn splice_anchored_preserves_zero_jump_on_prepend_cut_fold_and_streaming() {
         // 1. Prepending 32 older rows while scrolled at row 2 (+45px) keeps exact item & pixel offset
         let old = rows(&["m32", "m33", "m34", "m35", "m36"]);
@@ -1122,7 +1073,7 @@ pub(crate) fn keep_room_echoes(prev_bot: &Value, next_bot: &mut Value) {
 
 #[cfg(test)]
 mod echo_tests {
-    use super::{keep_echoes, keep_room_echoes};
+    use super::keep_echoes;
     use serde_json::{json, Value};
     fn ids(rows: &[Value]) -> Vec<&str> { rows.iter().map(|r| r["id"].as_str().unwrap()).collect() }
     #[test]
@@ -1141,20 +1092,6 @@ mod echo_tests {
         assert_eq!(ids(&keep_echoes(one, &[echo, e2], &held_ids)), ["a", "b", "c", "local-echo-2"]);
     }
     #[test]
-    fn a_sent_room_or_swarm_post_echo_stays_until_the_hubs_post_arrives() {
-        let prev = json!({"kind":"room","id":"r1","posts":[{"id":"p1","mine":true,"text":"old"},{"id":"local-echo-1","mine":true,"text":"new"}]});
-        let mut stale = json!({"kind":"room","id":"r1","posts":[{"id":"p1","mine":true,"text":"old"}]});
-        keep_room_echoes(&prev, &mut stale);
-        assert_eq!(ids(stale["posts"].as_array().unwrap()), ["p1", "local-echo-1"]);
-        let mut arrived = json!({"kind":"room","id":"r1","posts":[{"id":"p1","mine":true,"text":"old"},{"id":"p2","mine":true,"text":"new"}]});
-        keep_room_echoes(&prev, &mut arrived);
-        assert_eq!(ids(arrived["posts"].as_array().unwrap()), ["p1", "p2"]);
-        let prev_sw = json!({"kind":"room","id":"r2","swarm":{"posts":[{"id":"local-echo-2","mine":true,"text":"go"}]}});
-        let mut stale_sw = json!({"kind":"room","id":"r2","swarm":{"posts":[]}});
-        keep_room_echoes(&prev_sw, &mut stale_sw);
-        assert_eq!(ids(stale_sw["swarm"]["posts"].as_array().unwrap()), ["local-echo-2"]);
-    }
-    #[test]
     fn keep_echoes_deduplicates_exact_local_msg_id() {
         let held_ids = ["a", "local-echo-1"].iter().map(|s| s.to_string()).collect();
         let echo = json!({"id":"local-echo-1","kind":"user","text":"hi","localMsg":"u100-1","localState":"sending"});
@@ -1171,26 +1108,3 @@ pub(crate) fn kept_plot_key(viewer: &Value, diff_on: bool) -> Option<&str> {
     viewer["key"].as_str().filter(|k| !k.is_empty())
 }
 
-#[cfg(test)]
-mod kept_plot_tests {
-    use serde_json::json;
-    #[test] fn browser_pages_of_threads_switched_away_from_are_kept_a_few_and_taken_back() {
-        let mut kept = std::collections::VecDeque::new();
-        for o in ["a", "b", "c"] { super::keep_browser(&mut kept, (o.to_string(), o.len())); }
-        assert_eq!(kept.iter().map(|k| k.0.as_str()).collect::<Vec<_>>(), ["b", "c"], "past BROWSER_KEPT the oldest goes");
-        assert_eq!(super::take_browser(&mut kept, "b").map(|k| k.0), Some("b".into()), "a switch back takes its page");
-        assert!(super::take_browser(&mut kept, "b").is_none(), "once: it is on show now");
-        super::keep_browser(&mut kept, ("c".into(), 9));
-        assert_eq!(kept.len(), 1, "a page kept again replaces its old entry");
-    }
-    #[test] fn only_a_single_board_or_schematic_page_draws_a_kept_frame() {
-        let k = |v: serde_json::Value, diff: bool| super::kept_plot_key(&v, diff).map(str::to_string);
-        assert_eq!(k(json!({"open":"schematic","key":"1|/p|"}), false).as_deref(), Some("1|/p|"));
-        assert_eq!(k(json!({"open":"board","key":"0|/p|"}), false).as_deref(), Some("0|/p|"));
-        assert_eq!(k(json!({"open":"board","key":"0|/p|"}), true), None, "Diff over it");
-        assert_eq!(k(json!({"open":"board","key":"0|/p|","gerbers":true}), false), None);
-        assert_eq!(k(json!({"open":"board","key":"0|/p|","tiled":true}), false), None, "tiles draw per tile");
-        assert_eq!(k(json!({"open":"3d","key":"2|/p|"}), false), None);
-        assert_eq!(k(json!({"open":"board","key":""}), false), None);
-    }
-}

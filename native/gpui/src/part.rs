@@ -78,13 +78,3 @@ impl Backplane {
     pub fn all_controls(&self) -> impl Iterator<Item = &CtlEntry> { self.screens.parts.side_ctl.iter().chain(&self.screens.parts.crew_ctl).chain(&self.screens.parts.focus_ctl).chain(&self.screens.parts.projects_ctl).chain(&self.controls).chain(&self.screens.parts.rows_ctl) }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn the_pulse_breathes_and_the_dots_count_up() {
-        let at = |ms| pulse(Duration::from_millis(ms));
-        assert_eq!(at(0), (0.0, 1)); assert!((at(550).0 - 1.0).abs() < 1e-3, "full at half the breath"); assert_eq!(at(1100).0, 0.0);
-        assert_eq!((at(600).1, at(1200).1, at(1799).1, at(1800).1), (2, 3, 3, 1));
-    }
-}

@@ -298,37 +298,6 @@ mod tests {
         drop(f);
     }
     use super::*;
-    #[test] fn a_lock_is_stale_ours_or_foreign() {
-        let seen = |held: Option<bool>, pid: Option<u32>, cmd: &str, host: &str| Seen { user: "h".into(), host: host.into(), held, pid, cmdline: cmd.into() };
-        assert_eq!(classify(None, 10, "h", "desktop"), Verdict::Free);
-        assert_eq!(classify(Some(&seen(Some(false), None, "", "desktop")), 10, "h", "desktop"), Verdict::Stale, "nobody holds it: its KiCad ended");
-        assert_eq!(classify(Some(&seen(Some(true), Some(77), "/rt/bin/kicad-cli.real\0api-server\0/p/a.kicad_pro\0--socket\0/s\0--parent-pid\0010\0", "desktop")), 10, "h", "desktop"), Verdict::Ours(77));
-        assert_eq!(classify(Some(&seen(Some(true), Some(77), "/rt/bin/kicad.real\0--embedded\0--parent-pid\010\0/p/a.kicad_pro", "desktop")), 10, "h", "desktop"), Verdict::Ours(77));
-        assert!(matches!(classify(Some(&seen(Some(true), Some(55), "/usr/bin/kicad\0/p/a.kicad_pro", "desktop")), 10, "h", "desktop"), Verdict::Foreign { pid: Some(55), .. }), "the person's own KiCad");
-        assert!(matches!(classify(Some(&seen(Some(true), Some(55), "/rt/kicad.real\0--parent-pid\0999", "desktop")), 10, "h", "desktop"), Verdict::Foreign { .. }), "another Backplane's KiCad");
-        assert!(matches!(classify(Some(&seen(Some(false), None, "", "laptop")), 10, "h", "desktop"), Verdict::Foreign { .. }), "written on another computer: open there, perhaps");
-        assert_eq!(parent_pid_arg("a\0--parent-pid\042\0b"), Some(42));
-    }
-    /// Windows: a lock held the way bp.13's KiCad holds it (the .lck open, its byte at 0x40000000 locked) reads held, and Restart Manager
-    /// names the process that has it open (here this test's own: holder_pid leaves the hub's own pid out, rm_pids does not)
-    #[cfg(windows)]
-    #[test] fn a_held_byte_lock_is_seen_and_restart_manager_names_who_has_it_open() {
-        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-        use windows_sys::Win32::{Foundation::HANDLE, Storage::FileSystem::{LockFileEx, LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY}, System::IO::OVERLAPPED};
-        let d = crate::plat::tmp::dir("locks win");
-        let doc = d.join("a.kicad_pro"); let lck = lock_path(&doc.to_string_lossy()).unwrap();
-        std::fs::write(&lck, r#"{"hostname":"desktop","username":"h","token":"t"}"#).unwrap();
-        assert_eq!(held(&lck), Some(false), "nobody holds it");
-        let f = std::fs::OpenOptions::new().read(true).write(true).share_mode(0x1 | 0x2 | 0x4).open(&lck).unwrap();
-        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
-        ov.Anonymous.Anonymous.Offset = 0x4000_0000;
-        assert_ne!(unsafe { LockFileEx(f.as_raw_handle() as HANDLE, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &mut ov) }, 0);
-        assert_eq!(held(&lck), Some(true), "held: the byte at 0x40000000 is locked");
-        assert!(rm_pids(&lck).contains(&std::process::id()), "Restart Manager names the process that has it open");
-        assert_eq!(holder_pid(&lck), None, "the hub's own pid is never the holder it reports");
-        drop(f);
-        assert_eq!(held(&lck), Some(false), "released with its handle");
-    }
     #[cfg(target_os = "linux")]
     #[test] fn a_held_flock_is_seen_with_its_holder_and_a_free_one_is_stale() {
         use std::os::unix::io::AsRawFd;

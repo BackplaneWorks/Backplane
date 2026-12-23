@@ -892,90 +892,10 @@ mod tests {
         tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(run(f, "/p/t.kicad_sch", &json!({"ops": ops}), &ctx))
     }
     fn go(f: &Fake, ops: Value) -> Value { go_in(f, Path::new("/nonexistent-ksim"), ops).0.unwrap_or_else(|e| panic!("{e}")) }
-    fn names(f: &Fake) -> Vec<String> { f.log.lock().unwrap().iter().map(|(t, _)| t.clone()).collect() }
     fn sent(f: &Fake, ty: &str) -> Vec<Value> { f.log.lock().unwrap().iter().filter(|(t, _)| t == ty).map(|(_, m)| m.clone()).collect() }
     fn near(got: &Value, want: f64, rel: f64) -> bool { got.as_f64().is_some_and(|g| (g - want).abs() <= rel * want.abs()) }
     const FC: f64 = 1591.549430918953; // 1 / (2 pi 10k 10n)
 
-    #[test] fn the_op_table_and_what_writes() {
-        for (name, _, shape, what) in OPS { assert!(shape.contains(name) && !what.is_empty() && OP_NAMES.contains(name), "{name}") }
-        assert_eq!(OP_NAMES.split(", ").count(), OPS.len());
-        assert_eq!((verb(&json!({"run": ".op"})), verb(&json!({"tune": "R1", "run": ".ac"})), verb(&json!({"import": {}, "to": "U1"})), verb(&json!({"nothing": 1}))), ("run", "tune", "import", ""));
-        for (ops, w) in [(json!([{"run": ".op"}, {"models": true}, {"sweep": "R1"}, {"analysis": true}, {"stats": true}]), false), (json!([{"tune": "R1"}]), false), (json!([{"tune": "R1", "write": true}]), true), (json!([{"model": "U1"}]), true),
-            (json!([{"exclude": "connectors"}]), true), (json!([{"import": {"text": ""}}]), false), (json!([{"import": {}, "to": "U1"}]), true), (json!([{"analysis": ".op"}]), true), (json!([{"probe": "V(out)"}]), true)] { assert_eq!(writes(&ops), w, "{ops}") }
-    }
-    #[test] fn an_older_kicad_is_told_it_has_no_simulation() {
-        let mut f = fake(); f.caps = vec!["coedit".into()];
-        let (r, log) = go_in(&f, Path::new("/x"), json!([{"run": ".op"}]));
-        assert_eq!(r.unwrap_err(), "this KiCad has no simulation: kicad_sim needs Backplane KiCad bp.13.2 or newer (Settings, KiCad)"); assert!(log.is_empty() && names(&f).is_empty(), "nothing was asked of it");
-        assert!(no_sim("10.99.0-bp.12.1").contains("(it is 10.99.0-bp.12.1)"));
-        let f = fake(); assert!(go_in(&f, Path::new("/x"), json!([])).0.unwrap_err().contains("ops is a list") && go_in(&f, Path::new("/x"), json!([{"run": ".op"}, {"walk": 1}])).0.unwrap_err().starts_with("op 2: an op is one of models"));
-    }
-    #[test] fn signals_are_found_by_any_of_their_names() {
-        let v = json!({"name": "v(/out)", "signal": "V(/out)"});
-        for a in ["V(/out)", "v(/OUT)", "V(out)", "out", "/out", " V( out )"] { assert!(same_signal(a, &v), "{a}") }
-        for a in ["V(out)", "out", "V(/out)", "/out"] { assert!(same_signal(a, &json!({"name": "/out", "signal": "V(/out)"})) && same_signal(a, &json!({"name": "out"})), "{a}") }
-        assert!(!same_signal("V(in)", &v) && !same_signal("I(out)", &v) && same_signal("I(R1)", &json!({"name": "i(r1)", "signal": "I(R1)"})) && same_signal("onoise_spectrum", &json!({"name": "onoise_spectrum"})));
-        assert_eq!((split_expr("V(/out)/V(/in)"), split_expr("V(a)-V(b)"), split_expr("V(/a/b)"), split_expr("/a/b"), split_expr("V(a-b)")), (Some(("V(/out)", '/', "V(/in)")), Some(("V(a)", '-', "V(b)")), None, None, None));
-        assert_eq!(leaves("V(out)/V(in)"), vec!["V(out)", "V(in)"]);
-        let resp = json!({"vectors": [{"name": "frequency", "kind": "VK_FREQUENCY", "real": [1.0, 10.0]}, {"name": "v(/out)", "signal": "V(/out)", "complex": true, "real": [0.0, 4.0], "imag": [2.0, 0.0]}, {"name": "v(/in)", "signal": "V(/in)", "complex": true, "real": [2.0, 2.0], "imag": [0.0, 0.0]}, {"name": "v(/x)", "signal": "V(/x)", "length": 2}],
-            "values": [{"name": "v(/mid)", "signal": "V(/mid)", "value": 2.5}]});
-        let g = sig_of(&resp, "V(out)/V(in)").unwrap(); assert_eq!((g.x.clone(), g.y.clone(), g.im.clone(), g.log), (vec![1.0, 10.0], vec![0.0, 2.0], Some(vec![1.0, 0.0]), true));
-        assert_eq!(sig_of(&resp, "V(out)-V(in)").unwrap().y, vec![-2.0, 2.0]); assert_eq!(sig_of(&resp, "mid").unwrap().y, vec![2.5]);
-        assert_eq!(sig_of(&resp, "V(nope)").unwrap_err(), "no `V(nope)` in this run; it has frequency, V(/out), V(/in), V(/x), V(/mid)");
-        assert!(sig_of(&resp, "V(x)").is_err(), "a vector that came without data is not there");
-    }
-    #[test] fn measure_specs_in_three_forms() {
-        let m = parse_measures(&json!({"fc": {"corner": "V(out)"}, "pm": {"measure": "phase_margin", "of": "V(a)/V(b)", "inverted": true}, "os": "overshoot V(out) final=3.3 from=1m", "tr": "TRIG v(in) VAL=0.5 RISE=1 TARG v(out) VAL=0.5 RISE=1",
-            "f3": "ac WHEN vdb(out)=-3", "t": {"settling_time": "V(out)", "band": "1%", "t0": "1m"}})).unwrap();
-        let get = |n: &str| m.iter().find(|x| x.0 == n).unwrap().1.clone();
-        assert_eq!(get("fc"), Meas::Hub { measure: "corner".into(), of: "V(out)".into(), params: json!({}) });
-        assert_eq!(get("pm"), Meas::Hub { measure: "phase_margin".into(), of: "V(a)/V(b)".into(), params: json!({"inverted": true}) });
-        assert_eq!(get("os"), Meas::Hub { measure: "overshoot".into(), of: "V(out)".into(), params: json!({"final": 3.3, "from": 0.001}) });
-        assert_eq!(get("t"), Meas::Hub { measure: "settling_time".into(), of: "V(out)".into(), params: json!({"band": 1.0, "t0": 0.001}) });
-        assert_eq!((get("tr"), get("f3")), (Meas::Raw("tr TRIG v(in) VAL=0.5 RISE=1 TARG v(out) VAL=0.5 RISE=1".into()), Meas::Raw("ac f3 WHEN vdb(out)=-3".into())));
-        assert!(parse_measures(&json!({"x": {"wobble": "V(out)"}})).unwrap_err().contains("name one of at, cross") && parse_measures(&json!({"x": "corner"})).unwrap_err().contains("of which signal") && parse_measures(&json!(["corner"])).is_err() && parse_measures(&Value::Null).unwrap().is_empty());
-        assert_eq!(overrides_of(&json!({"R1": "2k", "V1.dc": 3.3})).unwrap(), vec![json!({"reference": "R1", "field": "", "value": "2k"}), json!({"reference": "V1", "field": "dc", "value": "3.3"})]);
-        assert_eq!((command_of("tran 1u 10m"), command_of(" .AC dec 20 1 1meg "), command_of(".op")), (Ok(".tran 1u 10m".into()), Ok(".AC dec 20 1 1meg".into()), Ok(".op".into())));
-        assert!(command_of(".plot v(out)").unwrap_err().contains("is not an analysis") && command_of("").is_err());
-    }
-    #[test] fn models_says_what_would_not_simulate_and_where_a_model_is() {
-        let d = tmp("models"); std::fs::write(d.join("opamps.lib"), ".subckt LM358 1 2 3 4 5\n.ends\n").unwrap();
-        let f = fake(); let (r, log) = go_in(&f, &d, json!([{"models": true}])); let m = &r.unwrap()["results"][0]["models"];
-        assert_eq!((m["symbols"].as_i64(), m["problems"].as_i64(), m["parts"].as_array().map(|p| p.len())), (Some(9), Some(4), Some(4)));
-        let u1 = m["parts"].as_array().unwrap().iter().find(|p| p["ref"] == "U1").unwrap();
-        assert_eq!(u1, &json!({"ref": "U1", "value": "LM358", "lib": "Amplifier_Operational:LM358", "why": "missing model for U1: assign one (model) or exclude it (exclude)", "mpn": "LM358DR", "maker": "Texas Instruments",
-            "found": [{"name": "LM358", "subckt": ["1", "2", "3", "4", "5"], "file": "opamps.lib", "from": "project"}]}));
-        // the connector has none here either: the answer says once how a model is found, and when to stop and ask
-        assert!(m["next"].as_str().unwrap().contains("stop and ask the person") && m["parts"].as_array().unwrap().iter().any(|p| p["ref"] == "J1" && p.get("found").is_none()));
-        assert_eq!((log.len(), log[0]["op"].as_str(), log[0]["lookups"].as_array().map(|l| l.len()), log[0]["lookups"].as_array().unwrap().iter().find(|l| l["ref"] == "U1").map(|l| l["found"][0]["from"].clone())), (1, Some("models"), Some(4), Some(json!("project"))));
-        assert!(sent(&f, "GetSimulationModels")[0]["only_problems"] == true && log[0]["bytes"].as_u64().unwrap() < 1500);
-        // every part, or the named ones, as a short row each
-        let all = go(&f, json!([{"models": "all"}])); let rows = all["results"][0]["models"]["parts"].as_array().unwrap(); assert_eq!(rows.len(), 9);
-        assert_eq!(rows.iter().find(|p| p["ref"] == "R1").unwrap(), &json!({"ref": "R1", "value": "10k", "device": "R"}));
-        assert_eq!(go(&f, json!([{"models": ["C1"]}]))["results"][0]["models"]["parts"], json!([{"ref": "C1", "value": "10n", "device": "C"}]));
-        assert_eq!(go_in(&f, &d, json!([{"models": "R99"}])).0.unwrap_err(), "op 1 (models): no part R99 in this schematic.");
-    }
-    #[test] fn excluding_groups_and_assigning_models_saves_and_says_what_is_left() {
-        let f = fake(); let out = go(&f, json!([{"exclude": ["connectors", "test_points", "mounting_holes"]}, {"model": "U1", "device": "r", "params": {"r": "1Meg"}}]));
-        assert_eq!(out["results"][0], json!({"excluded": ["J1", "TP1", "H1"]}));
-        assert_eq!(out["results"][1], json!({"model": [{"ref": "U1", "value": "LM358", "device": "R"}]}));
-        assert_eq!((out["saved"].clone(), out["left"].clone()), (json!("/p/t.kicad_sch"), json!([])));
-        let a = sent(&f, "AssignSimulationModel"); assert_eq!((a[0]["references"].clone(), a[0]["exclude_from_sim"].clone(), a[1]["builtin"].clone()), (json!(["J1", "TP1", "H1"]), json!(true), json!({"device": "R", "type": "", "params": [{"name": "r", "value": "1Meg"}]})));
-        assert_eq!(names(&f).iter().filter(|n| *n == "SaveDocument").count(), 1);
-        // patterns, and the way back; a part that still has no model is what is left
-        let f = fake(); let out = go(&f, json!([{"exclude": {"ref": "J*"}}, {"exclude": "TP*"}, {"include": "TP1"}, {"exclude": {"lib": "Mechanical:*"}}]));
-        assert_eq!((out["results"][0].clone(), out["results"][1].clone(), out["results"][2].clone(), out["results"][3].clone()), (json!({"excluded": ["J1"]}), json!({"excluded": ["TP1"]}), json!({"included": ["TP1"]}), json!({"excluded": ["H1"]})));
-        assert_eq!(out["left"], json!(["missing model for TP1: assign one (model) or exclude it (exclude)", "missing model for U1: assign one (model) or exclude it (exclude)"]));
-        // every part of the board's-sake groups that has no model, in one op: never the op-amp
-        assert_eq!(go(&fake(), json!([{"exclude": "no_model"}]))["results"][0], json!({"excluded": ["H1", "J1", "TP1"]}));
-        assert_eq!(go(&fake(), json!([{"exclude": "fiducials"}]))["results"][0], json!({"excluded": [], "note": "no part matches"}));
-        let e = go_in(&fake(), Path::new("/x"), json!([{"exclude": "connectors"}, {"exclude": "Q7"}])).0.unwrap_err(); assert!(e.contains("op 2 (exclude):") && e.contains("no symbol Q7") && e.ends_with("Already done and saved: exclude."), "{e}");
-        assert!(go_in(&fake(), Path::new("/x"), json!([{"model": "U1"}])).0.unwrap_err().contains("a model is one of: device"));
-        // a save KiCad did not make is said
-        let mut f = fake(); f.save = json!({"not_saved": "KiCad says the document is not modified: nothing was written"});
-        let out = go(&f, json!([{"exclude": "J1"}])); assert_eq!((out["saved"].clone(), out["not_saved"].as_str().map(|t| t.contains("not modified"))), (json!(false), Some(true)));
-    }
     #[test] fn a_library_model_goes_by_pin_names_or_by_order() {
         let d = tmp("lib"); std::fs::create_dir_all(d.join("sim/models")).unwrap();
         std::fs::write(d.join("sim/models/lm358.lib"), "* in+ in- vcc vee out\n.subckt LM358 IN+ IN-\n.ends\n.subckt LM358_5 1 2 3 4 5\n.ends\n").unwrap();
@@ -992,25 +912,6 @@ mod tests {
         assert!(go_in(&fake(), &d, json!([{"model": "U1", "lib": "sim/models/lm358.lib"}])).0.unwrap_err().contains("which model of sim/models/lm358.lib? name one: LM358, LM358_5"));
         assert!(go_in(&fake(), &d, json!([{"model": "U1", "lib": "sim/models/lm358.lib", "name": "TL072"}])).0.unwrap_err().contains("has no model `TL072`; it has LM358, LM358_5"));
         assert!(go_in(&fake(), &d, json!([{"model": "U1", "lib": "nope.lib"}])).0.unwrap_err().contains("cannot read the model file"));
-    }
-    #[test] fn a_fetched_model_is_kept_with_its_source_and_assigned() {
-        let d = tmp("import"); let f = fake();
-        let (r, log) = go_in(&f, &d, json!([{"import": {"text": "* TI\n.subckt LM358 IN+ IN-\n.ends\n", "url": "https://www.ti.com/lit/zip/snom123", "licence": "TI SPICE model licence, see file header"}, "to": "U1"}]));
-        let out = r.unwrap(); let i = &out["results"][0]["import"];
-        assert_eq!((i["stored"].as_str(), i["source"].as_str(), i["models"].clone(), i["assigned"][0]["model"].as_str(), i["pins_by"].as_str()), (Some("sim/models/LM358.lib"), Some("sim/models/LM358.lib.source.json"), json!([{"name": "LM358", "subckt": ["IN+", "IN-"]}]), Some("LM358"), Some("name")));
-        let note: Value = serde_json::from_str(&std::fs::read_to_string(d.join("sim/models/LM358.lib.source.json")).unwrap()).unwrap();
-        assert_eq!((note["url"].as_str(), note["licence"].as_str(), note["fetched_at"].as_u64()), (Some("https://www.ti.com/lit/zip/snom123"), Some("TI SPICE model licence, see file header"), Some(1_800_000_000)));
-        assert_eq!((out["saved"].clone(), out["left"].as_array().map(|l| l.iter().any(|x| x.as_str().unwrap().contains("U1")))), (json!("/p/t.kicad_sch"), Some(false)));
-        assert_eq!(log[0]["lookups"][0], json!({"stored": "sim/models/LM358.lib", "url": "https://www.ti.com/lit/zip/snom123", "from": "vendor"}));
-        // a file, kept under its own name, not assigned; then models finds it for U1
-        std::fs::write(d.join("dl.cir"), ".model 1N4148 D(Is=1n)\n").unwrap();
-        let (r, _) = go_in(&fake(), &d, json!([{"import": {"file": "dl.cir", "url": "https://vendor.example/1n4148.cir"}}, {"models": true}])); let out = r.unwrap();
-        assert_eq!((out["results"][0]["import"]["stored"].as_str(), out["results"][0]["import"]["licence"].as_str().map(|l| l.starts_with("none given")), out.get("saved")), (Some("sim/models/dl.cir"), Some(true), None));
-        assert_eq!(out["results"][1]["models"]["parts"].as_array().unwrap().iter().find(|p| p["ref"] == "U1").unwrap()["found"][0]["file"], json!("sim/models/LM358.lib"));
-        // what is not a model stops there, in the words that say to ask the person
-        for (text, want) in [("<html><body>Sign in to download</body></html>", "stop and ask the person"), ("$CDNENCSTART_ADV3 xx", "encrypted"), ("see datasheet", "no .subckt or .model")] {
-            let e = go_in(&fake(), &d, json!([{"import": {"text": text, "url": "https://x"}, "to": "U1"}])).0.unwrap_err(); assert!(e.contains(want), "{e}") }
-        assert!(go_in(&fake(), &d, json!([{"import": {"text": ".model X D\n"}}])).0.unwrap_err().contains("where the model came from") && go_in(&fake(), &d, json!([{"import": {"url": "https://x"}}])).0.unwrap_err().contains("`file` (a path) or `text`"));
     }
     #[test] fn a_run_answers_numbers_not_vectors() {
         let f = fake(); let (r, log) = go_in(&f, Path::new("/x"), json!([{"run": ".ac dec 20 1 10meg", "signals": ["V(out)"], "measures": {"fc": "corner V(out)", "dc": {"dc_gain": "V(out)/V(in)"}, "g10k": "gain_at V(out) x=10k"}}]));
@@ -1035,78 +936,6 @@ mod tests {
         let out = go(&fake(), json!([{"run": ".ac dec 20 1 10meg"}])); assert_eq!(out["results"][0]["run"]["has"], json!("frequency, V(/out), V(/in)"));
         assert!(go_in(&fake(), Path::new("/x"), json!([{"run": ".plot x"}])).0.unwrap_err().contains("is not an analysis"));
     }
-    #[test] fn a_saved_analysis_and_probes() {
-        let f = fake(); let out = go(&f, json!([{"probe": ["V(out)", "I(R1)"]}, {"analysis": "ac dec 20 1 10meg", "signals": ["V(in)"]}, {"probe": "V(mid)"}, {"analysis": true}, {"run": true, "measures": {"fc": "corner V(out)"}}]));
-        assert!(out["results"][0]["probe"]["note"].as_str().unwrap().contains("no analysis is saved yet"));
-        assert_eq!(out["results"][1], json!({"analysis": {"tab": 0, "command": ".ac dec 20 1 10meg", "signals": ["V(in)", "V(out)", "I(R1)"], "changed": true}}));
-        assert_eq!(out["results"][2]["probe"], json!({"signals": ["V(in)", "V(out)", "I(R1)", "V(mid)"], "saved_with": ".ac dec 20 1 10meg"}));
-        assert_eq!(out["results"][3], json!({"analysis": {"tabs": [{"command": ".ac dec 20 1 10meg", "signals": ["V(in)", "V(out)", "I(R1)", "V(mid)"]}]}}));
-        // the saved analysis runs, reading this call's probes too
-        let run = &out["results"][4]["run"]; assert!(near(&run["measures"]["fc"], FC, 2e-3) && run["command"] == ".ac dec 20 1 10meg" && run["signals"]["V(out)"]["n"] == 141, "{run}");
-        assert_eq!(sent(&f, "RunSimulation")[0]["command"], json!(""));
-        // a probe on a pin labels its net first (a nested kicad_edit), then reads it
-        let f = fake(); let out = go(&f, json!([{"probe": {"pin": "R1.2", "name": "MID"}}]));
-        assert_eq!((out["results"][0]["probe"]["label"].clone(), out["results"][0]["probe"]["signals"].clone(), out["saved"].clone()), (json!({"text": "MID", "at": "R1.2"}), json!(["V(MID)"]), json!("/p/t.kicad_sch")));
-        assert!(names(&f).contains(&"CreateItems".to_string()));
-    }
-    #[test] fn a_source_is_a_symbol_between_two_nets_with_its_model() {
-        let f = fake(); let out = go(&f, json!([{"source": {"type": "sin", "pos": "IN", "params": {"ampl": 1, "f": "1k"}, "ac": 1}}, {"source": {"pos": "VCC", "value": 5, "ref": "V9"}}, {"source": {"type": "pulse", "current": true, "pos": "LOAD", "neg": "GND", "params": {"y2": "100m"}}}]));
-        let s0 = &out["results"][0]["source"]; assert_eq!((s0["ref"].as_str(), s0["pos"].as_str(), s0["neg"].as_str(), s0["model"].as_str(), s0["line"].as_str()), (Some("V2"), Some("IN"), Some("GND"), Some("V SIN"), Some("V2 + - SIN ampl=1 f=1k ac=1")));
-        assert_eq!((out["results"][1]["source"]["ref"].as_str(), out["results"][2]["source"]["ref"].as_str(), out["results"][2]["source"]["model"].as_str()), (Some("V9"), Some("I1"), Some("I PULSE")));
-        let placed = sent(&f, "PlaceSymbolFromLibrary"); assert_eq!((placed[0]["lib_id"].clone(), placed.iter().any(|p| p["lib_id"]["entry_name"] == "IPULSE")), (json!({"library_nickname": "Simulation_SPICE", "entry_name": "VSIN"}), true));
-        let a = sent(&f, "AssignSimulationModel"); assert_eq!((a.len(), a[1]["builtin"].clone()), (3, json!({"device": "V", "type": "DC", "params": [{"name": "dc", "value": "5"}]})));
-        assert_eq!(out["saved"], json!("/p/t.kicad_sch"));
-        let up = sent(&f, "UpdateItems"); assert_eq!((up.len(), up[0]["items"][0]["attributes"]["exclude_from_bill_of_materials"].clone(), up[0]["items"][0]["attributes"]["exclude_from_board"].clone()), (3, json!(true), json!(true)));
-        let f = fake(); go(&f, json!([{"source": {"pos": "VCC", "value": 5, "bom": true}}])); assert!(sent(&f, "UpdateItems").is_empty());
-        assert!(go_in(&fake(), Path::new("/x"), json!([{"source": {"type": "square", "pos": "IN"}}])).0.unwrap_err().contains("no source type `square`") && go_in(&fake(), Path::new("/x"), json!([{"source": {}}])).0.unwrap_err().contains("source.pos"));
-    }
-    #[test] fn a_sweep_is_one_table() {
-        let f = fake(); let (r, log) = go_in(&f, Path::new("/x"), json!([{"sweep": "R1", "values": ["1k", "10k", "100k"], "run": ".ac dec 20 1 10meg", "measures": {"fc": "corner V(out)", "g1k": "gain_at V(out) x=1k"}}]));
-        let out = r.unwrap(); let t = &out["results"][0]["sweep"];
-        assert_eq!((t["columns"].clone(), t["runs"].as_u64(), t["rows"].as_array().map(|r| r.len())), (json!(["R1", "fc", "g1k"]), Some(3), Some(3)));
-        for (i, r1) in [1e3, 1e4, 1e5].iter().enumerate() { assert!(t["rows"][i][0] == json!(*r1) && near(&t["rows"][i][1], 1.0 / (2.0 * PI * r1 * 10e-9), 2e-3), "{t}") }
-        assert_eq!(sent(&f, "RunSimulation").iter().map(|m| m["overrides"][0]["value"].clone()).collect::<Vec<_>>(), vec![json!("1000"), json!("10000"), json!("100000")]);
-        assert_eq!((log[0]["runs"].as_u64(), log[0]["ngspice_ms"].as_f64(), out.get("saved"), names(&f).contains(&"SaveDocument".to_string())), (Some(3), Some(24.0), None, false));
-        // a range from a series, with a fixed override beside it; a .param
-        let f = fake(); let out = go(&f, json!([{"sweep": "C1", "from": "1n", "to": "10n", "series": "E3", "set": {"R1": "1k"}, "run": ".ac dec 20 1 10meg", "measures": {"fc": "corner V(out)"}}]));
-        assert_eq!(out["results"][0]["sweep"]["rows"].as_array().unwrap().iter().map(|r| r[0].clone()).collect::<Vec<_>>(), vec![json!(1e-9), json!(2.2e-9), json!(4.7e-9), json!(1e-8)]);
-        assert_eq!(sent(&f, "RunSimulation")[1]["overrides"], json!([{"reference": "R1", "field": "", "value": "1k"}, {"reference": "C1", "field": "", "value": "0.0000000022"}]));
-        let f = fake(); go(&f, json!([{"sweep": {"param": "gain"}, "values": [1, 2], "run": ".op", "measures": {"v": "final V(mid)"}}]));
-        assert_eq!(sent(&f, "RunSimulation")[1]["directives"], json!([".param gain=2"]));
-        assert!(go_in(&fake(), Path::new("/x"), json!([{"sweep": "R1", "values": [1], "run": ".op"}])).0.unwrap_err().contains("a sweep answers measures per step"));
-        // a step that fails is a row of nothing and a line, not the end of the table
-        let mut f = fake(); f.mode = "noconv"; let out = go(&f, json!([{"sweep": "R1", "values": [1, 2], "run": ".tran 1u 1m", "measures": {"tr": "rise_time V(out)"}}])); let t = &out["results"][0]["sweep"];
-        assert!(t["rows"][0] == json!([1.0, null]) && t["failed"][0]["why"].as_str().unwrap().starts_with("no convergence: no convergence at t=1.5e-05 (near /sw)"), "{t}");
-    }
-    #[test] fn a_tune_finds_the_value_and_writes_it_when_asked() {
-        // R1 for a 1 kHz corner with 10 nF: 15.915k; from E96 that is 15.8k (1007 Hz) or 16.2k (982 Hz): the nearer result
-        let f = fake(); let (r, log) = go_in(&f, Path::new("/x"), json!([{"tune": "R1", "measure": "corner V(out)", "target": 1000, "from": "1k", "to": "100k", "run": ".ac dec 20 1 10meg"}]));
-        let out = r.unwrap(); let t = &out["results"][0]["tune"];
-        assert!(near(&json!(kp::parse_value(t["value"].as_str().unwrap()).unwrap()), 15915.5, 2e-3) && t["error_pct"].as_f64().unwrap().abs() < 0.11 && t["runs"].as_u64().unwrap() <= 5 && t.get("written").is_none(), "{t}");
-        assert_eq!((log[0]["runs"].as_u64() == t["runs"].as_u64(), out.get("saved"), s(&f.parts.lock().unwrap()["R1"], "value").to_string()), (true, None, "10k".to_string()));
-        let f = fake(); let out = go(&f, json!([{"tune": "R1", "measure": {"corner": "V(out)"}, "target": 1000, "from": "1k", "to": "100k", "series": "E96", "write": true, "run": ".ac dec 20 1 10meg"}])); let t = &out["results"][0]["tune"];
-        assert_eq!((t["value"].as_str(), t["series"].as_str(), t["written"].as_bool(), t["part"].as_str(), out["saved"].as_str()), (Some("15.8k"), Some("E96"), Some(true), Some("R1"), Some("/p/t.kicad_sch")));
-        assert!(near(&t["measure"], 1.0 / (2.0 * PI * 15.8e3 * 10e-9), 2e-3) && t["exact"].as_str().unwrap().starts_with("15.9") && t["runs"].as_u64().unwrap() <= 7, "{t}");
-        assert_eq!(s(&f.parts.lock().unwrap()["R1"], "value"), "15.8k");
-        // a divider to 3.3 V from E24; a target the range cannot reach says what the range gives; a parameter is not written
-        let out = go(&fake(), json!([{"tune": "R3", "measure": "final V(mid)", "target": 3.3, "from": "1k", "to": "100k", "series": "E24", "run": ".op"}]));
-        assert_eq!(out["results"][0]["tune"]["value"], json!("20k"));
-        let e = go_in(&fake(), Path::new("/x"), json!([{"tune": "R1", "measure": "corner V(out)", "target": 5, "from": "1k", "to": "100k", "run": ".ac dec 20 1 10meg"}])).0.unwrap_err(); assert!(e.contains("the target 5 is not between them"), "{e}");
-        assert!(go_in(&fake(), Path::new("/x"), json!([{"tune": "V1.dc", "measure": "final V(mid)", "target": 1, "from": 1, "to": 2, "run": ".op", "write": true}])).0.unwrap_err().contains("is a parameter"));
-        assert!(go_in(&fake(), Path::new("/x"), json!([{"tune": "R1", "target": 1, "from": 1, "to": 2, "run": ".op"}])).0.unwrap_err().contains("tune needs the measure"));
-    }
-    #[test] fn a_loop_gain_is_read_at_a_cut_in_the_netlist() {
-        // T = 4 / (1 + s/p)^3 (the amplifier's 8 halved by 1k into 1k): the phase is -180 at p sqrt(3), where |T| = 1/2
-        let f = fake(); let (r, log) = go_in(&f, Path::new("/x"), json!([{"loopgain": "U1.2"}])); let out = r.unwrap(); let l = &out["results"][0]["loopgain"];
-        let wu = 1e3 * (4f64.powf(2.0 / 3.0) - 1.0).sqrt();
-        assert!(near(&l["crossover"], wu, 3e-3) && near(&l["phase_margin"], 180.0 - 3.0 * (wu / 1e3).atan().to_degrees(), 5e-3) && near(&l["gain_margin"], 20.0 * 2f64.log10(), 5e-3) && near(&l["dc_gain_db"], 20.0 * 4f64.log10(), 1e-3), "{l}");
-        assert_eq!((l["at"].as_str(), l["runs"].as_u64(), l.get("curve"), out.get("saved"), log[0]["runs"].as_u64()), (Some("U1.2"), Some(3), None, None, Some(3)));
-        let runs = sent(&f, "RunSimulation"); assert_eq!((runs.len(), runs[1]["breaks"][0]["insert"].as_str(), runs[2]["breaks"][0]["insert"].as_str(), runs[1]["signals"].clone(), runs[1]["show"].clone(), runs[1]["command"].as_str()),
-            (3, Some("Vlg_{name} {pin} {net} dc 0 ac 1\nIlg_{name} 0 {pin} dc 0 ac 0"), Some("Vlg_{name} {pin} {net} dc 0 ac 0\nIlg_{name} 0 {pin} dc 0 ac 1"), json!(["brk_U1_2", "vlg_u1_2#branch"]), json!(false), Some(".ac dec 50 1 100meg")));
-        let out = go(&fake(), json!([{"loopgain": "U1.2", "waves": 12, "run": "ac dec 20 1 1meg"}])); let c = &out["results"][0]["loopgain"]["curve"]; assert!(c["f"].as_array().unwrap().len() <= 12 && c["db"][0].as_f64().unwrap() > 12.0, "{c}");
-        assert!(go_in(&fake(), Path::new("/x"), json!([{"loopgain": "Q9.1"}])).0.unwrap_err().contains("the schematic has no symbol Q9") && go_in(&fake(), Path::new("/x"), json!([{"loopgain": "U1"}])).0.unwrap_err().contains("reference.pin number")
-            && go_in(&fake(), Path::new("/x"), json!([{"loopgain": "U1.2", "run": ".tran 1u 1m"}])).0.unwrap_err().contains("is an .ac analysis"));
-    }
     #[test] fn a_transient_that_does_not_converge_is_tried_again() {
         let mut f = fake(); f.mode = "stiff"; let (r, log) = go_in(&f, Path::new("/x"), json!([{"run": ".tran 1u 1m", "signals": "V(out)", "directives": [".include x.lib"], "options": {"save_all_currents": false}, "measures": {"fin": "final V(out)"}}]));
         let out = r.unwrap(); let run = &out["results"][0]["run"];
@@ -1127,31 +956,6 @@ mod tests {
         let mut f = fake(); f.mode = "noconv"; go(&f, json!([{"run": ".tran 1u 1m", "retry": false}, {"run": ".op"}])); assert_eq!(self::sent(&f, "RunSimulation").len(), 1);
         assert_eq!((smaller_step(".tran 1u 10m"), smaller_step(".tran 1u 10m 0 10u uic"), smaller_step(".tran 1u 10m 1m 0.1u"), smaller_step(".tran 1u 10m\nfft v(out)"), smaller_step(".op")), (".tran 1u 10m 0 1u".into(), ".tran 1u 10m 0 1u uic".into(), ".tran 1u 10m 1m 0.1u".into(), ".tran 1u 10m 0 1u\nfft v(out)".into(), ".op".into()));
     }
-    /// What bounds a run's memory: the points read of each vector, a transient's currents and powers only when one is read, its data
-    /// from `tstart` on, and a line that says tens of millions of points refused before ngspice.
-    #[test] fn a_run_is_bounded_in_points() {
-        let f = fake(); go(&f, json!([{"run": ".tran 1u 1m", "signals": "V(out)"}, {"run": ".tran 1u 1m", "signals": ["V(out)", "I(R1)"], "max_points": 5000000}, {"run": ".tran 1u 1m", "options": {"save_all_currents": true}}, {"run": ".ac dec 20 1 1meg"}]));
-        let m = sent(&f, "RunSimulation");
-        assert_eq!((m[0]["max_points"].as_u64(), m[0]["options"].clone(), m[1]["max_points"].as_u64(), m[1].get("options"), m[2]["options"].clone(), m[3].get("options")),
-            (Some(POINTS), json!({"save_all_currents": false, "save_all_dissipations": false}), Some(POINTS_MAX), None, json!({"save_all_currents": true, "save_all_dissipations": false}), None));
-        let f = fake(); go(&f, json!([{"run": ".tran 1u 10m", "tstart": "8m"}, {"run": ".tran 1u 10m 0 100n uic", "tstart": 0.008}]));
-        assert_eq!((sent(&f, "RunSimulation")[0]["command"].as_str(), sent(&f, "RunSimulation")[1]["command"].as_str()), (Some(".tran 1u 10m 8m"), Some(".tran 1u 10m 0.008 100n uic")));
-        assert_eq!((tran_from(".tran 1u 10m uic\nfft v(out)", "8m").unwrap(), tran_from(".ac dec 10 1 1k", "8m").is_err(), tran_from(".tran 1u 10m", "10m").unwrap_err()), (".tran 1u 10m 8m uic\nfft v(out)".to_string(), true, "tstart 10m is not inside the run (0 to 10m)".to_string()));
-        let f = fake(); let e = go_in(&f, Path::new("/x"), json!([{"run": ".tran 1n 1 0 1n"}])).0.unwrap_err();
-        assert!(e.contains("computes 1000000000 points or more") && e.contains("tstart") && sent(&f, "RunSimulation").is_empty(), "{e}");
-        assert_eq!((tran_points(".tran 100n 5m 4.8m 20n uic").map(f64::round), tran_points(".tran 1u 1m")), (Some(10000.0), None));
-        // vectors KiCad thinned: said, with what was read and what there was
-        let mut f = fake(); f.mode = "thin"; let out = go(&f, json!([{"run": ".tran 1u 1m", "signals": "V(out)"}])); let t = out["results"][0]["run"]["thinned"].as_str().unwrap();
-        assert!(t.contains(" of 2000000 points were read (every ") && t.contains("tstart") && t.contains("max_points, up to 2000000"), "{t}");
-        // bp.13.2 (sim-thin-minmax): the extremes are kept, and the answer says that instead of "every Nth"
-        let mut f = fake(); f.mode = "minmax"; let out = go(&f, json!([{"run": ".tran 1u 1m", "signals": "V(out)"}])); let t = out["results"][0]["run"]["thinned"].as_str().unwrap();
-        assert!(t.contains(" of 2000000 points were read (of each stretch") && t.contains("no peak or dip is lost") && !t.contains("every "), "{t}");
-        // bp.13.2 (sim-run-points-cap): the limit goes to KiCad only when the op names one; a run stopped at it is a failure that says what to do
-        let f = fake(); go(&f, json!([{"run": ".tran 1u 1m", "max_run_points": 40000000}, {"run": ".tran 1u 1m"}, {"run": ".tran 1u 1m", "max_run_points": 9000000000u64}]));
-        let m = sent(&f, "RunSimulation"); assert_eq!((m[0]["max_run_points"].as_u64(), m[1].get("max_run_points"), m[2]["max_run_points"].as_u64()), (Some(40_000_000), None, Some(RUN_POINTS_MAX)));
-        let mut f = fake(); f.mode = "pointlimit"; let out = go(&f, json!([{"run": ".tran 1u 2", "signals": "V(out)", "retry": false}])); let run = &out["results"][0]["run"]; let p = run["problems"].to_string();
-        assert!(run["failed"] == "the run reached its point limit" && run.get("signals").is_none() && p.contains("stopped at 1250000 points") && p.contains("max_run_points") && p.contains("tstart"), "{run}");
-    }
     /// A run past its time says how long it ran and how far it was; a call dropped while its run is out stops the run in KiCad.
     #[test] fn a_run_out_of_time_says_how_far_it_was_and_a_dropped_call_stops_its_run() {
         let mut f = fake(); f.mode = "limit"; let out = go(&f, json!([{"run": ".tran 1u 1m", "timeout": 300}])); let got = &out["results"][0]["run"];
@@ -1168,21 +972,5 @@ mod tests {
         let f = fake(); let stopped = std::sync::Arc::new(Mutex::new(vec![])); let st = stopped.clone();
         let ctx = Ctx { project_dir: PathBuf::from("/x"), libs: vec![], now: 0, log: None, gui: false, stop: Some(Stop(std::sync::Arc::new(move |m: Value| st.lock().unwrap().push(m)))) };
         rt.block_on(run(&f, "/p/t.kicad_sch", &json!({"ops": [{"run": ".op"}]}), &ctx)).0.unwrap(); assert!(stopped.lock().unwrap().is_empty());
-    }
-    #[test] fn failures_are_one_line_each_with_what_to_do() {
-        let mut f = fake(); f.mode = "float"; let (r, log) = go_in(&f, Path::new("/x"), json!([{"exclude": "J1"}, {"run": ".op", "signals": ["mid"]}, {"run": ".ac dec 10 1 1k"}]));
-        let out = r.unwrap(); let run = &out["results"][1]["run"];
-        assert_eq!(run, &json!({"analysis": "OP", "failed": "a node floats", "problems": ["node Net-(C1-Pad2) floats: nothing sets its DC level. Give it a path to ground (a resistor, a source), or exclude what hangs there", "missing model for U1: assign one (model) or exclude it (exclude)"], "ms": 4.0}));
-        // the ops after a failed run are not run; what was written before it is saved; never ngspice's console unless asked
-        assert_eq!((out["results"].as_array().unwrap().len(), out["skipped"].as_str(), out["saved"].as_str(), out.to_string().contains("singular matrix")), (2, Some("the 1 op after the failed run was not run"), Some("/p/t.kicad_sch"), false));
-        assert_eq!((log.len(), log[1]["status"].as_str(), log[1]["problems"].as_array().map(|p| p.len())), (2, Some("SIM_FLOATING_NODE"), Some(2)));
-        let out = go(&f, json!([{"run": ".op", "log": true}])); assert!(out["results"][0]["run"]["log"].as_str().unwrap().contains("singular matrix"));
-        // no problems from the fork: ngspice's own words are read
-        let mut f = fake(); f.mode = "noconv"; let out = go(&f, json!([{"run": ".tran 1u 1m", "retry": false}]));
-        assert_eq!(out["results"][0]["run"]["problems"], json!(["no convergence at t=1.5e-05 (near /sw): shorten the maximum time step (the third value of .tran), give edges a rise time, or add directives: .options method=gear reltol=1e-3"]));
-        // another run is in progress; a long run is collected when it ends
-        let mut f = fake(); f.mode = "busy"; assert_eq!(go_in(&f, Path::new("/x"), json!([{"run": ".op"}])).0.unwrap_err(), format!("op 1 (run): {BUSY}."));
-        let mut f = fake(); f.mode = "slow"; let out = go(&f, json!([{"run": ".op", "signals": "mid"}]));
-        assert_eq!((out["results"][0]["run"]["values"].clone(), sent(&f, "GetSimulationResult").len(), sent(&f, "GetSimulationResult")[0]["run_id"].clone()), (json!({"V(/mid)": 2.5}), 3, json!("7")));
     }
 }

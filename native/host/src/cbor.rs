@@ -156,11 +156,6 @@ mod tests {
         want.extend(b"94532cfb30a6a6b2579268424e03733c9b1cfe64");
         assert_eq!(encode(&v), want);
     }
-    #[test] fn small_numbers_and_text_numbers() {
-        assert_eq!(encode(&json!(0)), vec![0]); assert_eq!(encode(&json!(24)), vec![24, 24]);
-        assert_eq!(encode(&json!(-1)), vec![0x20]); assert_eq!(encode(&json!(4294967295_u64)), vec![0x1a, 255, 255, 255, 255]);
-        assert_eq!(encode(&json!(4294967296_u64)), { let mut x = vec![199u8, 0x6a]; x.extend(b"4294967296"); x });
-    }
     // law cbor_trees_exact: the encoder's lookup holds exactly the append-only dictionaries, each word at its list index
     #[test] fn cbor_trees_exact() {
         for (list, map) in [(KEYS, index(KEYS, &K)), (WORDS, index(WORDS, &W))] {

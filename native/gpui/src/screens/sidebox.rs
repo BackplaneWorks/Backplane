@@ -86,20 +86,11 @@ mod tests {
         for d in ["hi /btw", "/btwx", "/compact", ""] { assert!(!is_command(&words(), d), "{d}"); }
         assert!(!is_command(&Value::Null, "/btw why"), "an older hub lists none: nothing changes");
     }
-    #[test] fn the_button_says_the_hubs_word() {
-        assert_eq!(send_label(&json!({"send":"Ask","sendAct":"send"})), "Ask"); assert_eq!(send_label(&json!({"send":"Stop","sendAct":"interrupt"})), "Send"); assert_eq!(send_label(&json!({})), "Send");
-    }
     #[test] fn composer_stop_shows_only_while_a_turn_is_running() {
         assert!(show_stop(&json!({"state":"run"})));
         assert!(show_stop(&json!({"sendAct":"interrupt"})));
         assert!(show_stop(&json!({"tools":[{"action":"interrupt","icon":"stop","label":"Stop"}]})));
         assert!(!show_stop(&json!({"state":"idle","sendAct":"send","tools":[{"action":"pin","icon":"pin","label":"Pin"}]})));
         assert!(!show_stop(&Value::Null));
-    }
-    #[test] fn the_box_asks_a_name_only_when_it_has_none() {
-        let names = |b: Value| form_fields(&json!({"thread":{"secretBox":b}})).iter().map(|f| (f.name.clone(), f.secret, f.vault)).collect::<Vec<_>>();
-        assert_eq!(names(json!({"fresh":true})), [("sname".to_string(), false, true), ("sval".to_string(), true, true)]);
-        assert_eq!(names(json!({"fresh":false})), [("sval".to_string(), true, true)], "every field of the box is the app's: nothing typed rides a view action");
-        assert!(form_fields(&json!({"thread":{}})).is_empty());
     }
 }

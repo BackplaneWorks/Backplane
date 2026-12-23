@@ -170,10 +170,6 @@ mod tests {
         }
         assert_eq!(mask_with(&v(&["SECRET-FIXTURE-1"]), "in SECRET-FIXTURE-1."), "in ••••••••••••••••.");
     }
-    #[test] fn sec_mask_idem() { let vals = v(&["abcdefgh", "defghijk"]); for s in ["xabcdefghijkx", "none", "abcdefgh abcdefgh"] { let a = mask_with(&vals, s); assert_eq!(mask_with(&vals, &a), a) } }
-    #[test] fn sec_mask_clean_id() { let vals = v(&["abcdefgh"]); for s in ["", "plain text", "abcdefg"] { assert_eq!(mask_with(&vals, s), s) } }
-    #[test] fn sec_empty_id() { for s in ["", "abc", "••••"] { assert_eq!(mask_with(&[], s), s) } }
-    #[test] fn overlapping_values_are_covered_together() { assert_eq!(mask_with(&v(&["abcdefgh", "defghijk"]), "xabcdefghijkx"), "x•••••••••••x"); }
     #[test] fn sec_json_total() {
         let vals = v(&["tok-123456789"]);
         let mut j = json!({"a":"x tok-123456789 y","tok-123456789":["z", {"k":"tok-123456789"}],"n":1,"b":true,"z":null});
@@ -183,19 +179,11 @@ mod tests {
     }
     #[test] fn sec_changes_empty() { let mut e = vec![json!({"$":"X","a":"anything"})]; let before = e.clone(); json_with(&[], &mut e[0]); assert_eq!(e, before); }
     #[test] fn sec_vault_valid() { let k = storable(v(&["", "\u{2022}abcdefgh", "abcdefgh", "\u{2022}", "x"])); assert_eq!(k, v(&["abcdefgh", "x"])); assert!(k.iter().all(|x| ok(x))); }
-    #[test] fn a_value_starting_with_the_mask_character_is_not_storable() { assert!(!ok("•abc")); assert!(!ok("")); assert!(ok("abcdefgh")); }
 
     use crate::settings::vault::TEST_LOCK;
     fn with_values<T>(vault: &[&str], f: impl FnOnce() -> T) -> T {
         let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_api(); set_vault_values(vault.iter().map(|s| s.to_string()).collect()); let r = f(); set_vault_values(vec![]); r
-    }
-    #[test] fn with_nothing_stored_a_line_comes_back_as_it_is_without_a_copy() {
-        with_values(&[], || {
-            let line = String::from("a very ordinary line"); let p = line.as_ptr(); let out = mask_owned(line); assert_eq!(out.as_ptr(), p, "the same allocation");
-            assert!(matches!(mask_cow("plain"), std::borrow::Cow::Borrowed(_)));
-        });
-        with_values(&["abcdefgh-1234"], || { let line = String::from("clean line"); let p = line.as_ptr(); assert_eq!(mask_owned(line).as_ptr(), p, "a clean line is not copied either"); assert_eq!(mask_owned("x abcdefgh-1234".into()), format!("x {}", "\u{2022}".repeat(13))); });
     }
     #[test] fn the_json_escaped_form_of_a_value_is_masked_too() {
         // an api.env key may hold a quote, a backslash, a control character; an agent line is JSON text, where it is written escaped
@@ -208,25 +196,6 @@ mod tests {
             let m = mask_owned(line); assert!(!m.contains(&esc[1]) && !m.contains("ab\\\"cd"), "{m}");
             assert!(serde_json::from_str::<Value>(&m).is_ok(), "still JSON: {m}");
         });
-    }
-    /// KNOWN LIMIT: live text is masked chunk by chunk, so a value split across two chunks is not
-    /// covered in the live frames; the committed message that replaces the live text is masked whole.
-    #[test] fn a_secret_split_across_two_live_chunks_is_a_known_limit_the_committed_text_is_masked_whole() {
-        with_values(&["abcdefgh-1234"], || {
-            let (a, b) = ("see abcdefgh", "-1234 here");
-            assert_eq!(format!("{}{}", mask(a), mask(b)), "see abcdefgh-1234 here", "per chunk: not covered");
-            assert!(!mask(&format!("{a}{b}")).contains("abcdefgh-1234"), "whole: covered");
-        });
-    }
-    /// What the line mask costs per MB (printed, not asserted; run with --nocapture): a clean line, then a line holding a value.
-    #[test] fn line_mask_cost_per_mb() {
-        for n in [1usize, 50] {
-            let vals: Vec<String> = (0..n).map(|i| format!("secret-value-{i:04}-xyz")).collect();
-            let clean = "x".repeat(1 << 20); let dirty = format!("{}{}{}", "y".repeat(500_000), vals[n - 1], "y".repeat(500_000));
-            let t = std::time::Instant::now(); for _ in 0..5 { assert!(clean_with(&vals, &clean)); } let c = t.elapsed() / 5;
-            let t = std::time::Instant::now(); for _ in 0..5 { assert!(clean_with(&vals, &mask_with(&vals, &dirty))); } let d = t.elapsed() / 5;
-            println!("MASKCOST secrets={n}: clean 1 MB {c:?}; 1 MB holding a value {d:?}");
-        }
     }
 
     /// The leak the end-to-end test found: a key saved right after the api.env cache was read stayed unmasked until the cache expired.

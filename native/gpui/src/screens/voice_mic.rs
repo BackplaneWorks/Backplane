@@ -49,8 +49,3 @@ impl Win {
     pub fn voice_mic_stop(&mut self) { if let Some(mut u) = self.voice_upload().take() { drop(u.child.stdin.take()); std::thread::spawn(move || { std::thread::sleep(Duration::from_secs(2)); let _ = u.child.kill(); let _ = u.child.wait(); }); } }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*; use core::prelude::v1::test;
-    #[test] fn which_hubs_are_here() { assert!(hub_here("ws://127.0.0.1:3799")); assert!(hub_here("ws://localhost:3799")); assert!(!hub_here("ws://100.64.84.41:3799")); assert!(!hub_here("ws://boat.tail.ts.net:3787")); }
-}

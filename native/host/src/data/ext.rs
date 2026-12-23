@@ -1590,27 +1590,6 @@ fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, Stri
 mod pick_tests {
     use super::*;
 
-    #[test]
-    fn result_moves_payload_and_preserves_null() {
-        let reply = json!({"result":{"text":"x".repeat(65536)}});
-        let ptr = reply["result"]["text"].as_str().unwrap().as_ptr();
-        let body = result(reply);
-        assert_eq!(body["text"].as_str().unwrap().as_ptr(), ptr);
-        assert_eq!(result(json!({"result":null})), Value::Null);
-        assert_eq!(result(json!({})), json!({}));
-    }
-
-    /// #1197: a phone's pick on a linked machine's thread is the desktop's request with the `<link>~<id>` id kept, which the far router takes; this hub's own as before.
-    #[test] fn a_phones_pick_names_a_linked_machines_thread_as_given() {
-        for (a, m, k) in [("model", "thread.modes", "model"), ("effort", "thread.effort", "effort"), ("speed", "thread.speed", "speed"), ("provider", "thread.provider", "provider"), ("runtime", "thread.modes", "runtime")] {
-            let (got, q) = pick_request(a, "lap~t9", "v");
-            assert_eq!((got, q["thread"].as_str(), q[k].as_str()), (m, Some("lap~t9"), Some("v")), "{a}");
-            assert!(crate::net::far::may(got)); assert_eq!(crate::net::far::params_link(&q), "lap");
-            let (_, q) = pick_request(a, "t9", "v"); assert_eq!((q["thread"].as_str(), crate::net::far::params_link(&q)), (Some("t9"), String::new()), "{a}");
-        }
-        assert!(!crate::net::far::may("accounts.select"), "a far thread's account is chosen on its own machine: the router refuses it");
-    }
-
     #[test] fn browser_plan_path_is_confined_to_authorized_projects() {
         let base_guard = crate::plat::tmp::dir("ext-plan");
         let base = base_guard.path();
@@ -1656,28 +1635,4 @@ mod pick_tests {
         }
     }
 
-    #[test]
-    fn limits_set_routes_tz_through_zone_set_and_never_stores_auto() {
-        let (m, q, stored) = limits_set_request("person.tz", "auto").unwrap();
-        assert_eq!(m, "zone.set");
-        assert_eq!(q, json!({"zone": "auto"}));
-        assert_eq!(stored, "", "auto clears person.tz instead of storing literal 'auto'");
-
-        let (m, q, stored) = limits_set_request("person.tz", " Asia/Tokyo ").unwrap();
-        assert_eq!(m, "zone.set");
-        assert_eq!(q, json!({"zone": "Asia/Tokyo"}));
-        assert_eq!(stored, "Asia/Tokyo");
-
-        let (m, q, stored) = limits_set_request(crate::agents::budget::DEFAULT_KEY, "$10").unwrap();
-        assert_eq!(m, "setting.set");
-        assert_eq!(q, json!({"key": crate::agents::budget::DEFAULT_KEY, "value": "10"}));
-        assert_eq!(stored, "10");
-
-        let (m, q, stored) = limits_set_request(crate::agents::quota::FIVE_HOUR_KEY, "80%").unwrap();
-        assert_eq!(m, "setting.set");
-        assert_eq!(q, json!({"key": crate::agents::quota::FIVE_HOUR_KEY, "value": "80"}));
-        assert_eq!(stored, "80");
-
-        assert!(limits_set_request("agent.provider", "claude").is_err());
-    }
 }

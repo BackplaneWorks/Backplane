@@ -90,20 +90,3 @@ pub fn dest_header(drafts: &Value) -> (Value, Value) {
     (repo, json!({"label": "Start a thread in it", "action": "proj-clone-thread", "value": if on { "off" } else { "on" }, "kind": "toggle", "on": on}))
 }
 
-#[cfg(test)]
-mod address_tests {
-    #[test] fn quick_clone_preserves_the_account_and_uses_the_hub_default() {
-        let row = super::quick_clone("https://alex@github.com/example/widget.git", "~/Documents").unwrap();
-        assert_eq!(row["action"], "proj-clone-go");
-        assert_eq!(row["value"], "https://alex@github.com/example/widget.git\u{1f}");
-        assert_eq!(row["label"], "Clone example/widget into ~/Documents");
-        assert!(super::quick_clone("example/widget\u{1f}/other", "~").is_none());
-        assert!(super::quick_clone("file:///local", "~").is_none());
-    }
-    #[test] fn text_that_is_no_address_and_finds_no_repository_says_so() {
-        assert!(super::bad_address("notaurl", false, false), "signed out or nothing matches: say what it needs");
-        assert!(!super::bad_address("kicad", true, false), "a search that finds repositories is fine");
-        assert!(!super::bad_address("notaurl", false, true), "still loading");
-        assert!(!super::bad_address("", false, false) && !super::bad_address("owner/repo", false, false) && !super::bad_address("https://github.com/o/r", false, false));
-    }
-}

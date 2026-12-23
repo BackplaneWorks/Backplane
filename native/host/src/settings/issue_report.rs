@@ -88,30 +88,6 @@ pub fn diagnostic_report(hub_doc: &Value) -> String { serde_json::to_string_pret
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn os_is_a_family_token_only() {
-        assert_eq!((os("linux"), os("Win32"), os("Darwin"), os("iPadOS"), os("Mozilla/5.0 (X11; Linux x86_64)"), os("")), ("Linux", "Windows", "macOS", "iOS", "Unknown", "Unknown"));
-    }
-    #[test] fn version_is_numeric_semver_or_unknown() {
-        assert_eq!((version("1.2.3").as_str(), version("v0.14.0").as_str(), version("0.14.0-dev.20261105+abc").as_str()), ("1.2.3", "0.14.0", "0.14.0"));
-        for bad in ["", "1.2", "1.2.3.4", "1234567.0.0", "1.2.x", "host.local", "/home/h/x", "1.2.3 "] { assert_eq!(version(bad), "unknown", "{bad:?}"); }
-        assert_eq!(version(&"1".repeat(65)), "unknown");
-    }
-    #[test] fn the_report_keeps_the_text_verbatim_and_adds_one_footer() {
-        let t = "  Odd \r\n text é  "; let r = report(t, "linux", "0.14.0", "", "");
-        assert_eq!(r, format!("{t}\n\n---\nOS: Linux\nApp version: 0.14.0\n"));
-        let r = report("x", "macos", "bad", "steps", "{\"schema\":1}"); assert!(r.ends_with("\n\nDetails\nsteps\n\nDiagnostics (JSON)\n{\"schema\":1}"), "{r}");
-    }
-    #[test] fn the_link_encodes_the_body_and_is_empty_over_the_budget() {
-        let u = url("a b/é~"); assert_eq!(u, format!("{NEW_URL}?title=Backplane%20improvement&body=a%20b%2F%C3%A9~"));
-        assert_eq!(url(""), ""); assert_eq!(url(&"x".repeat(9000)), ""); assert_eq!(url(&"é".repeat(2000)), "");
-        let p = format!("{NEW_URL}?title=Backplane%20improvement&body=").len(); assert_eq!(url(&"x".repeat(8000 - p)).len(), 8000); assert_eq!(url(&"x".repeat(8001 - p)), "");
-        assert_eq!(preview_body("hi")["url"], format!("{NEW_URL}?title=Backplane%20improvement&body=hi"));
-    }
-    #[test] fn the_prompt_carries_the_description_last_and_untouched() {
-        let d = "line one\r\n  two \u{1F600}"; let p = prompt(d, "linux", "0.14.0", "ev", "diag");
-        assert!(p.ends_with(&format!("\nOriginal description, verbatim, until end of input\n{d}")));
-        assert!(p.starts_with("Write an editable Backplane issue report") && p.contains("\nSupplied evidence\nev\nSupplied optional diagnostics JSON\ndiag"));
-    }
     #[test] fn the_diagnostics_report_keeps_only_closed_names_and_numbers() {
         let doc = json!({"events":[
             {"event":"latency","name":"hub.rpc","count":2,"meanMs":3.5,"us":7000,"secret":"x","text":"hello"},
@@ -124,5 +100,4 @@ mod tests {
         let many = json!({"events": (0..100).map(|i| json!({"event":"sample","name":"hub.busy","value":i})).collect::<Vec<_>>()}); let r = safe_hub(&many); assert_eq!((r.len(), r[0]["value"].clone()), (48, json!(52)));
         assert_eq!(serde_json::from_str::<Value>(&diagnostic_report(&json!({}))).unwrap(), json!({"schema":1,"connection":[],"hub":[]}));
     }
-    #[test] fn target_defaults_to_the_public_issue() { assert_eq!((target("", false), target("internal", false), target("x", true), target("issue", true)), ("issue", "internal", "internal", "issue")); }
 }

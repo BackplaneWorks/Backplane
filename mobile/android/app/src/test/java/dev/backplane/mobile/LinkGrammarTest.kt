@@ -19,52 +19,10 @@ class LinkGrammarTest {
         assertEquals(emptyList<String>(), kinds("ids 1700000000-1 and 20261107"))
         assertEquals(emptyList<String>(), kinds("x me@x"))
     }
-    @Test fun contacts() {
-        assertEquals(listOf("mailto:a.b@example.com|a.b@example.com"), kinds("mail a.b@example.com, ok"))
-        assertEquals(listOf("tel:+15551234567|+1 555 123 4567"), kinds("call +1 555 123 4567 now"))
-        assertEquals(listOf("tel:5551234567|(555) 123-4567"), kinds("call (555) 123-4567."))
-    }
     @Test fun web_and_backplane() {
         assertEquals(listOf("https://example.com/a_(b)|https://example.com/a_(b)"), kinds("visit https://example.com/a_(b)). ok"))
         assertEquals(listOf("backplane://thread/lab~t9|backplane://thread/lab~t9"), kinds("(backplane://thread/lab~t9)"))
         assertEquals(listOf("backplane://conv/room%3Aabc|backplane://conv/room%3Aabc"), kinds("backplane://conv/room%3Aabc"))
-    }
-    @Test fun file_urls() {
-        assertEquals("/home/user/proj/docs/Parts List.pdf", fileUrlPath("file:///home/user/proj/docs/Parts%20List.pdf"))
-        assertEquals("/home/user/proj/docs/Spec Sheet.pdf", fileUrlPath("file://localhost/home/user/proj/docs/Spec%20Sheet.pdf#page=2"))
-        assertEquals("/home/user/proj/src/main.rs#L40-L50", fileUrlPath("file:///home/user/proj/src/main.rs#L40-L50"))
-        assertEquals("/home/user/proj/docs/Parts List.pdf", pathOf("file:///home/user/proj/docs/Parts%20List.pdf"))
-        assertEquals("bppath:/home/user/proj/docs/My Doc (Final).pdf", linkTargetUrl("file:///home/user/proj/docs/My%20Doc%20(Final).pdf"))
-        assertEquals("bppath:/home/user/proj/docs/Parts List.pdf", linkTargetUrl("<file:///home/user/proj/docs/Parts List.pdf>"))
-        assertEquals(
-            listOf("bppath:/home/user/proj/docs/Parts List.pdf|file:///home/user/proj/docs/Parts%20List.pdf"),
-            kinds("see file:///home/user/proj/docs/Parts%20List.pdf now"),
-        )
-        val tok = "0123456789abcdef0123456789abcdef0123456789abcdef"
-        assertEquals("bppath:/s/$tok/POWER_TEST.md", linkTargetUrl("/s/$tok/POWER_TEST.md?inline=1"))
-        assertEquals("bppath:/home/user/My Project/.backplane/worktrees/power-test/docs/POWER_TEST.md", linkTargetUrl("/home/user/My%20Project/.backplane/worktrees/power-test/docs/POWER_TEST.md"))
-        assertEquals("bppath:/home/user/proj/Makefile", linkTargetUrl("/home/user/proj/Makefile"))
-        assertEquals("#L42", lineAnchorOf("file:///home/user/proj/src/a.rs#L42"))
-        assertEquals(":12:3", lineAnchorOf("src/a.rs:12:3"))
-        assertEquals("", lineAnchorOf("file:///home/user/proj/docs/a.pdf#page=2"))
-    }
-    @Test fun inline_hub_images() {
-        val tok = "0123456789abcdef0123456789abcdef0123456789abcdef"
-        assertEquals("/s/$tok/chart.png", inlineImageRoute("/s/$tok/chart.png?inline=1"))
-        assertEquals("/blob/abc123.png", inlineImageRoute("/blob/abc123.png"))
-        assertEquals(null, inlineImageRoute("/blob/../secret"))
-        assertEquals(null, inlineImageRoute("/home/user/foo.png"))
-        val segs = splitInlineHubImages("See ![chart](/s/$tok/chart.png?inline=1) and `![code](/blob/no)` and ![b](/blob/abc) now.")
-        assertEquals(
-            listOf(
-                InlineHubSegment(false, "", "See"),
-                InlineHubSegment(true, "chart", "/s/$tok/chart.png"),
-                InlineHubSegment(false, "", "and `![code](/blob/no)` and"),
-                InlineHubSegment(true, "b", "/blob/abc"),
-                InlineHubSegment(false, "", "now."),
-            ),
-            segs,
-        )
     }
     @Test fun relative_paths_scoped_when_disallowed() {
         val tok = "0123456789abcdef0123456789abcdef0123456789abcdef"

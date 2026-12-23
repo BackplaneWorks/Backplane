@@ -1,5 +1,5 @@
 // EnterpriseLogic against test/mobile/enterprise_cases.json (the table Android's EnterpriseLogicTest reads). Compiled with Backplane/EnterpriseLogic.swift
-// alone, outside the app: scripts/mobile/ios-enterprise-test.sh. The table's path is the first argument.
+// alone, outside the app: scripts/mobile/ios-unit-tests.sh. The table's path is the first argument.
 import Foundation
 
 var failed = 0, passed = 0

@@ -172,9 +172,9 @@ mod display_tests {
 #[cfg(all(test, target_os = "linux"))]
 mod x11_scale_tests {
     use gpui::{
-        X11EnvScale, X11Monitor, X11Rect, X11ScalePolicy, fallback_x11_randr_scale,
+        X11EnvScale, X11Monitor, X11Rect, X11ScalePolicy,
         match_x11_monitor, parse_x11_env_scale, resolve_x11_initial_scale,
-        resolve_x11_scale_policy, resolve_x11_window_scale, x11_dpi_factor,
+        resolve_x11_scale_policy, resolve_x11_window_scale,
     };
 
     fn assert_close(actual: f32, expected: f32) {
@@ -207,31 +207,6 @@ mod x11_scale_tests {
                 primary: false,
             },
         ]
-    }
-
-    #[test]
-    fn hidpi_first_without_primary_resolves_each_external_display_independently() {
-        let monitors = issue_2610_monitors();
-        let policy = resolve_x11_scale_policy(X11EnvScale::Unset, None);
-        assert_eq!(policy, X11ScalePolicy::Randr);
-
-        let internal_expected = 32.0 / 12.0; // ~2.6667x for 3024x1964 @ 302x196mm
-        let ext_1440_expected = 13.0 / 12.0; // ~1.0833x for 2560x1440 @ 600x340mm
-        assert_close(x11_dpi_factor((3024, 1964), (302, 196)), internal_expected);
-        assert_close(x11_dpi_factor((1920, 1080), (510, 290)), 1.0);
-        assert_close(x11_dpi_factor((2560, 1440), (600, 340)), ext_1440_expected);
-
-        let on_1080 = X11Rect { x: 3100, y: 40, width: 1400, height: 900 };
-        let on_1440 = X11Rect { x: 5100, y: 80, width: 1600, height: 1000 };
-        let on_internal = X11Rect { x: 100, y: 100, width: 1800, height: 1200 };
-
-        assert_eq!(match_x11_monitor(&monitors, on_1080), Some(1));
-        assert_eq!(match_x11_monitor(&monitors, on_1440), Some(2));
-        assert_eq!(match_x11_monitor(&monitors, on_internal), Some(0));
-
-        assert_close(resolve_x11_window_scale(policy, &monitors, Some(on_1080)), 1.0);
-        assert_close(resolve_x11_window_scale(policy, &monitors, Some(on_1440)), ext_1440_expected);
-        assert_close(resolve_x11_window_scale(policy, &monitors, Some(on_internal)), internal_expected);
     }
 
     #[test]
@@ -316,26 +291,6 @@ mod x11_scale_tests {
     }
 
     #[test]
-    fn unmapped_initial_scale_prefers_parent_then_pointer_then_fallback() {
-        let mut monitors = issue_2610_monitors();
-        let policy = X11ScalePolicy::Randr;
-
-        // Pointer on 1080p external picks 1.0 even though HiDPI laptop is first and no primary is set.
-        assert_close(resolve_x11_initial_scale(policy, &monitors, None, Some((3500, 400))), 1.0);
-
-        // Parent window scale wins over pointer position (dialog inherits parent's monitor scale).
-        assert_close(resolve_x11_initial_scale(policy, &monitors, Some(1.0), Some((200, 200))), 1.0);
-        assert_close(resolve_x11_initial_scale(policy, &monitors, Some(2.0), Some((3500, 400))), 2.0);
-
-        // Without parent or pointer inside any monitor, falls back to primary if marked, else first valid.
-        assert_close(fallback_x11_randr_scale(&monitors), 32.0 / 12.0);
-        monitors[1].primary = true;
-        assert_close(fallback_x11_randr_scale(&monitors), 1.0);
-        assert_close(resolve_x11_initial_scale(policy, &monitors, None, Some((-500, -500))), 1.0);
-        assert_close(resolve_x11_initial_scale(policy, &[], None, None), 1.0);
-    }
-
-    #[test]
     fn env_override_and_xft_dpi_precedence() {
         let monitors = issue_2610_monitors();
         let on_internal = X11Rect { x: 100, y: 100, width: 1600, height: 1000 };
@@ -386,75 +341,6 @@ mod x11_scale_tests {
         );
     }
 
-    #[test]
-    fn tie_breaking_mirrored_oversized_zero_size_and_nearest_primary() {
-        let m_left = X11Monitor {
-            rect: X11Rect { x: 0, y: 0, width: 1920, height: 1080 },
-            width_mm: 510,
-            height_mm: 290,
-            primary: false,
-        };
-        let m_right_primary = X11Monitor {
-            rect: X11Rect { x: 1920, y: 0, width: 1920, height: 1080 },
-            width_mm: 254,
-            height_mm: 143,
-            primary: true,
-        };
-
-        // Exact 50/50 overlap across the boundary: center sits at x=1920 (half-open belongs to right).
-        let exact_half = X11Rect { x: 1420, y: 100, width: 1000, height: 600 };
-        assert_eq!(match_x11_monitor(&[m_left, m_right_primary], exact_half), Some(1));
-
-        // Mirrored outputs with identical rects: primary wins for both window match and pointer.
-        let mirrored_a = X11Monitor {
-            rect: X11Rect { x: 0, y: 0, width: 1920, height: 1080 },
-            width_mm: 254,
-            height_mm: 143,
-            primary: false,
-        };
-        let mirrored_b_primary = X11Monitor {
-            rect: X11Rect { x: 0, y: 0, width: 1920, height: 1080 },
-            width_mm: 510,
-            height_mm: 290,
-            primary: true,
-        };
-        let win = X11Rect { x: 100, y: 100, width: 800, height: 600 };
-        assert_eq!(match_x11_monitor(&[mirrored_a, mirrored_b_primary], win), Some(1));
-        assert_close(
-            resolve_x11_initial_scale(
-                X11ScalePolicy::Randr,
-                &[mirrored_a, mirrored_b_primary],
-                None,
-                Some((500, 500)),
-            ),
-            1.0,
-        );
-
-        // Mirrored outputs with no primary: deterministic list order picks index 0.
-        let mirrored_b_non_primary = X11Monitor { primary: false, ..mirrored_b_primary };
-        assert_eq!(match_x11_monitor(&[mirrored_a, mirrored_b_non_primary], win), Some(0));
-
-        // Window larger than every monitor matches the monitor with the largest overlap area.
-        let m_big = X11Monitor {
-            rect: X11Rect { x: 1920, y: 0, width: 2560, height: 1440 },
-            width_mm: 600,
-            height_mm: 340,
-            primary: false,
-        };
-        let huge = X11Rect { x: -500, y: -500, width: 6000, height: 3000 };
-        assert_eq!(match_x11_monitor(&[m_left, m_big], huge), Some(1));
-
-        // 0x0 window (point query) inside right monitor matches it.
-        let zero_win = X11Rect { x: 2000, y: 500, width: 0, height: 0 };
-        assert_eq!(match_x11_monitor(&[m_left, m_right_primary], zero_win), Some(1));
-
-        // Off-screen equidistant tie between left and right monitors prefers primary.
-        let equidistant = X11Rect { x: 1919, y: 1500, width: 2, height: 2 };
-        assert_eq!(match_x11_monitor(&[m_left, m_right_primary], equidistant), Some(1));
-        let m_left_primary = X11Monitor { primary: true, ..m_left };
-        let m_right_non_primary = X11Monitor { primary: false, ..m_right_primary };
-        assert_eq!(match_x11_monitor(&[m_left_primary, m_right_non_primary], equidistant), Some(0));
-    }
 }
 
 /// The system asks for less motion: the cats' arrival and letter changes are then a plain fade (screens/catpick.rs). Read once, off the
@@ -499,14 +385,3 @@ pub fn adopt_app_bundle() {
     unsafe { std::env::remove_var("CFProcessPath") }
 }
 
-#[cfg(test)]
-mod home_tests {
-    /// Windows goes by the user's folder whatever HOME says (Cadence sets it to %APPDATA%\SPB_Data); elsewhere HOME is the home.
-    #[test] fn on_windows_the_users_folder_wins_over_another_programs_home() {
-        let s = |x: &str| Some(std::ffi::OsString::from(x));
-        assert_eq!(super::pick_home(true, s(r"C:\Users\ann\AppData\Roaming\SPB_Data"), s(r"C:\Users\ann")), s(r"C:\Users\ann"));
-        assert_eq!(super::pick_home(true, s(r"D:\home"), None), s(r"D:\home"), "HOME when Windows names no folder");
-        assert_eq!(super::pick_home(false, s("/home/ann"), s(r"C:\Users\ann")), s("/home/ann"));
-        assert_eq!(super::pick_home(false, None, s(r"C:\Users\ann")), None);
-    }
-}

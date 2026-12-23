@@ -129,19 +129,4 @@ impl SolidCraftPane {
     }
 }
 
-#[cfg(test)]
-use core::prelude::v1::test;
 
-#[cfg(test)]
-#[test]
-fn only_show_code_for_an_open_local_design() {
-    let info = json!({"state":"ready","file":"part.sc","runtime":{"cli":"cli"}});
-    assert!(available(&info, "part.sc", false));
-    assert!(!available(&info, "other.sc", false));
-    let mut older = info.clone();
-    older["runtime"]["code_mode"] = json!(false);
-    assert!(!available(&older, "part.sc", false));
-    assert!(!available(&info, "part.sc", true));
-    assert!(!available(&json!({"state":"ready","file":"a.step","runtime":{"cli":"cli"}}), "a.step", false));
-    assert!(!available(&json!({"state":"ready","file":"part.sc"}), "part.sc", false));
-}

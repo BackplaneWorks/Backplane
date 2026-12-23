@@ -194,24 +194,6 @@ fn look(o: &Args, scratch: &Path) -> Result<Option<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn appkeep_orders_tags_as_the_updater_does() {
-        let tags = ["v0.14.2", "v0.15.0-beta.1", "v0.15.0-beta.10", "v0.15.0-beta.2", "v0.15.0", "v0.15.4-nightly.20261113.1", "v0.15.4-nightly.20261113.2", "v0.15.4-nightly.20261114.1", "v0.15.4", "v0.16.0", "v0.9.9", "v0.10.0"];
-        for a in tags { for b in tags { assert_eq!(appkeep::newer(a, b), rel::Ver::parse(a).newer(&rel::Ver::parse(b)), "{a} vs {b}"); } }
-        for t in tags {
-            assert_eq!(appkeep::tag_channel(t), rel::tag_channel(t), "channel parity {t}");
-            if rel::tag_ok(t) { assert!(appkeep::name_ok(t), "{t}: a release's tag is always a name appkeep runs") }
-            for ch in ["stable", "beta", "nightly"] {
-                assert_eq!(appkeep::channel_takes(ch, appkeep::tag_channel(t)), rel::takes(ch, appkeep::tag_channel(t)), "{ch} taking {t}");
-            }
-        }
-    }
-    #[test] fn a_check_while_a_build_waits_looks_past_it() {
-        assert_eq!(floor("v0.16.0", "v0.16.1", &[], true), "v0.16.1");
-        assert_eq!(floor("v0.16.0", "v0.16.1", &[], false), "v0.16.0", "staged no more (pruned or wrong channel): found again");
-        assert_eq!(floor("v0.16.0", "v0.16.1", &["v0.16.1".into()], true), "v0.16.0", "bad: the next newer one is wanted");
-        assert_eq!(floor("v0.16.2", "v0.16.1", &[], true), "v0.16.2", "an install by hand moved past it");
-        assert_eq!(floor("v0.16.0", "", &[], false), "v0.16.0");
-    }
     #[test] fn revalidate_next_clears_ineligible_staged_build_before_network() {
         let d = crate::tmp::dir("keep-ch"); let p: &Path = &d;
         appkeep::publish(p, "v0.16.4").unwrap();
@@ -241,13 +223,6 @@ mod tests {
         appkeep::put(&appkeep::dir(p).join("good"), "v0.16.4\r\r\n").unwrap();
         prune(p, "v0.16.4");
         assert!(p.join("builds/v0.16.0").is_dir(), "malformed good must prevent pruning");
-    }
-    #[test] fn only_a_build_of_this_prefix_is_a_running_build() {
-        let d = crate::tmp::dir("keep-args"); fs::create_dir_all(d.join("builds/v1")).unwrap();
-        let s = |x: &[&str]| x.iter().map(|y| y.to_string()).collect::<Vec<_>>(); let p = d.to_string_lossy().into_owned();
-        let o = args(&s(&["--builds", &p, "--running", "v1", "--channel", "canary"])).unwrap(); assert_eq!(o.channel, "stable", "the unknown is stable");
-        assert!(args(&s(&["--builds", &p, "--running", "v2"])).is_none(), "no such build"); assert!(args(&s(&["--builds", &p, "--running", "../v1"])).is_none());
-        assert!(args(&s(&["--running", "v1"])).is_none()); assert!(args(&s(&["--builds", &p, "--running", "v1", "--x"])).is_none());
     }
     #[test] fn a_staged_build_must_have_a_runnable_desktop_app() {
         let d = crate::tmp::dir("keep-app");

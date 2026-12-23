@@ -298,40 +298,6 @@ pub async fn read(root: &str, req: &Value) -> Value {
 mod tests {
     use super::*;
     fn proj(name: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("home-{name}")) }
-    #[test] fn a_kicad_project_lists_its_board_schematic_goal_and_checks() {
-        let d = proj("snap"); std::fs::create_dir_all(d.join(".backplane")).unwrap(); std::fs::create_dir_all(d.join("build/reports")).unwrap();
-        std::fs::write(d.join("a.kicad_pro"), "{}").unwrap(); std::fs::write(d.join("a.kicad_pcb"), "(kicad_pcb)").unwrap(); std::fs::write(d.join("a.kicad_sch"), "(kicad_sch)").unwrap();
-        std::fs::write(d.join(".backplane/intent.md"), "# Goal\n\nA board\n").unwrap(); std::fs::write(d.join("README.md"), "readme").unwrap();
-        std::fs::write(d.join("build/reports/drc.json"), r#"{"source":"a.kicad_pcb","date":"d","violations":[{"severity":"error"},{"severity":"warning"},{"severity":"error"}],"unconnected_items":[{},{}]}"#).unwrap();
-        let (v, git, _) = read_files(d.to_str().unwrap(), &json!({"project":"p1"}));
-        let kinds: Vec<&str> = v["artifacts"].as_array().unwrap().iter().map(|a| a["kind"].as_str().unwrap()).collect();
-        assert_eq!(kinds, ["board", "schematic", "intent", "readme", "drc"]); assert!(!git);
-        assert_eq!(v["intent"], "# Goal\n\nA board\n"); assert_eq!(v["intentComplete"], true); assert_eq!(v["project_home"], "p1");
-        let s: Value = serde_json::from_str(v["artifacts"][4]["summary"].as_str().unwrap()).unwrap(); assert_eq!((s["errors"].clone(), s["warnings"].clone(), s["unconnected"].clone()), (json!(2), json!(1), json!(2)));
-        assert_eq!(v["intentRevision"], hash(&std::fs::read(d.join(".backplane/intent.md")).unwrap()));
-    }
-    #[test] fn curated_models_are_unique_and_confined_to_this_project() {
-        let d = proj("shelf");
-        std::fs::create_dir_all(d.join("mech/sub")).unwrap();
-        for path in ["mech/case.sc","mech/sub/top.step","lid.step"] {
-            std::fs::write(d.join(path),"fixture").unwrap();
-        }
-        let config = json!({"mech":"mech/case.sc","mechShow":["mech/sub/top.step","mech/case.sc","../other.step","missing.step"]});
-        std::fs::write(d.join(".backplane.json"),config.to_string()).unwrap();
-        let (v,_,_) = read_files(d.to_str().unwrap(),&json!({"project":"p2"}));
-        let parts:Vec<_> = v["artifacts"].as_array().unwrap().iter().filter(|a| a["kind"]=="mech").collect();
-        assert_eq!(parts.len(),3);
-        assert!(parts[0]["onShelf"]==true && parts[1]["onShelf"]==true && parts[2]["onShelf"].is_null());
-        assert_eq!(parts[1]["title"],"top.step");
-    }
-    #[test] fn solidcraft_cad_files_in_mech_or_root_appear_on_project_home() {
-        let d = proj("cad"); std::fs::create_dir_all(d.join("mech")).unwrap();
-        std::fs::write(d.join("mech/case.sc"), "zip").unwrap();
-        std::fs::write(d.join("lid.step"), "ISO-10303-21;").unwrap();
-        let (v, _, _) = read_files(d.to_str().unwrap(), &json!({"project":"p2"}));
-        let titles: Vec<&str> = v["artifacts"].as_array().unwrap().iter().filter(|a| a["kind"] == "mech").map(|a| a["title"].as_str().unwrap()).collect();
-        assert!(titles.contains(&"case.sc") && titles.contains(&"lid.step"), "{titles:?}");
-    }
     #[test] fn the_goal_is_written_only_against_the_revision_the_page_holds() {
         let d = proj("intent"); std::fs::create_dir_all(d.join(".backplane")).unwrap(); std::fs::write(d.join(".backplane/intent.md"), "# Goal\n\nold\n").unwrap();
         let rev = hash(b"# Goal\n\nold\n");

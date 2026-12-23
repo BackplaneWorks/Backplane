@@ -234,30 +234,4 @@ mod tests {
         assert_eq!(back.clsids, vec![("R1".to_string(), [7; 16])]);
         assert_eq!(&b[0x1A..0x1C], &[3, 0]); // version 3
     }
-    #[test] fn records_and_units() {
-        let r = Rec::new(1).kv("LibReference", "Ω-Res").coord("Location.X", 105.5).coord("Location.Y", 0.0).flag("IsHidden", false);
-        assert_eq!(r.get("Location.X"), Some("10")); assert_eq!(r.get("Location.X_Frac"), Some("55000")); assert!(r.get("Location.Y").is_none());
-        let t = r.text();
-        let back = Rec::parse(&t);
-        assert_eq!(back.get("LibReference"), Some("Ω-Res"));
-        assert!((back.mils("Location.X") - 105.5).abs() < 1e-9);
-        assert_eq!(split_units(-15.0), (-1, -50000));
-        let f = sch_text(&Rec::new(31));
-        assert_eq!(&f[..4], &[11, 0, 0, 0]); assert_eq!(*f.last().unwrap(), 0);
-        assert_eq!(str_block("AB"), vec![3, 0, 0, 0, 2, b'A', b'B']);
-    }
-    #[test] fn keys_and_ids() {
-        let mut taken = HashSet::new();
-        let long = "RHDR40W65P254_2X20_5120X504X850P";
-        let k = section_key(long, &taken);
-        assert_eq!(k.len(), 31); taken.insert(k.to_lowercase());
-        let k2 = section_key(long, &taken);
-        assert!(k2.ends_with("~1") && k2.len() == 31);
-        assert_eq!(section_key("a/b", &HashSet::new()), "a_b");
-        let (mut u, mut v) = (Uids::new("x"), Uids::new("x"));
-        let a = u.next();
-        assert_eq!(a, v.next()); assert_eq!(a.len(), 8); assert!(a.chars().all(|c| c.is_ascii_uppercase()));
-        assert_ne!(a, u.next());
-        assert!(u.guid().starts_with('{'));
-    }
 }

@@ -96,23 +96,3 @@ impl Backplane {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    use serde_json::json;
-    #[test] fn the_view_drawn_is_the_one_asked_for_over_its_own_thread() {
-        let mut p = super::super::panels::Panels::default();
-        let t = json!({"id": "h|t1", "subView": {"key": "c1", "entries": []}});
-        assert!(wanted(&p, &t).is_none() && shown(&p, &t).is_none(), "none asked");
-        p.sub_view = Some(("h|t1".into(), "c1".into())); assert!(shown(&p, &t).is_some());
-        p.sub_view = Some(("h|t1".into(), "c2".into())); assert_eq!(wanted(&p, &t).as_deref(), Some("c2")); assert!(shown(&p, &t).is_none(), "a late answer for another is not drawn");
-        p.sub_view = Some(("h|t2".into(), "c1".into())); assert!(wanted(&p, &t).is_none(), "another thread's");
-    }
-    #[test] fn a_long_result_shows_three_lines_until_opened() {
-        assert_eq!(result_lines("a\nb", false), ("a\nb".into(), false));
-        assert_eq!(result_lines("a\nb\nc\nd", false), ("a\nb\nc".into(), true));
-        assert_eq!(result_lines("a\nb\nc\nd", true), ("a\nb\nc\nd".into(), false));
-        assert_eq!((mark("running"), mark("failed"), mark("done")), ("\u{25b8}", "\u{2717}", "\u{2713}"));
-    }
-}

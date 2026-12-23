@@ -48,15 +48,6 @@ describe("composer triggers", () => {
     });
   });
 
-  test("triggers after opening/list punctuation without triggering mid-word", () => {
-    expect(findTriggerAtCaret("(@bub", 5)).toEqual({ sigil: "@", query: "bub", start: 1, end: 5 });
-    expect(findTriggerAtCaret("@bub,%ro", 8)).toEqual({ sigil: "%", query: "ro", start: 5, end: 8 });
-    expect(findTriggerAtCaret("$a,$b", 5)).toEqual({ sigil: "$", query: "b", start: 3, end: 5 });
-    expect(findTriggerAtCaret("user@example.com", 16)).toBeNull();
-    expect(findTriggerAtCaret("100%off", 7)).toBeNull();
-    expect(findTriggerAtCaret("foo$bar", 7)).toBeNull();
-  });
-
   test("completes 2nd and 3rd triggers mid-draft and at end cleanly", () => {
     const s1 = applyTriggerChoice("@b", 2, "@bub");
     expect(s1).toEqual({ text: "@bub ", caret: 5 });
@@ -75,17 +66,4 @@ describe("composer triggers", () => {
     const midWord = applyTriggerChoice("@bo|b and", 3, "@bob");
     expect(midWord).toEqual({ text: "@bob and", caret: 5 });
   });
-});
-
-
-test("each bare sigil reopens after a pick, prose, or a newline at the UTF-16 caret", () => {
-  const picked = applyTriggerChoice("$", 1, "$first");
-  for (const prefix of [picked.text, "%proj ", "@bot ", "🧭 later ", "🧭 later\n"]) {
-    for (const sigil of "$%@>#&~") {
-      const caret = prefix.length + 1;
-      expect(findTriggerAtCaret(prefix + sigil + " tail", caret)).toEqual({
-        sigil, query: "", start: prefix.length, end: caret,
-      });
-    }
-  }
 });

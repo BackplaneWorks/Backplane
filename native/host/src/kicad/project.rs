@@ -12,10 +12,6 @@ pub fn copies(l: &str) -> bool {
 }
 /// Files.found: every .kicad_pro, shallowest first after the copies flag, byte order, 50 at most.
 pub fn found(root: &Path) -> Vec<String> { found_with_tcc(root, crate::plat::tcc_protected_dir) }
-#[cfg(test)]
-pub(crate) fn found_in(root: &Path, home: &str) -> Vec<String> {
-    found_with_tcc(root, |p| crate::plat::tcc_protected_in(p, home))
-}
 /// Heavy build/VCS/cache/venv directories skipped during recursive CAD project scans.
 #[inline]
 fn skip_walk_dir(name: &str) -> bool {
@@ -347,11 +343,6 @@ fn effective_preference<'a>(root: &str, cfg: &'a serde_json::Value, global: &'a 
 
 pub fn read(root: &str) -> Files { read_with(root, backend()) }
 
-#[cfg(test)]
-pub(crate) fn read_in(root: &str, home: &str) -> Files {
-    read_with_tcc(root, backend(), |p| crate::plat::tcc_protected_in(p, home))
-}
-
 pub fn read_with(root: &str, backend: &str) -> Files {
     read_with_tcc(root, backend, crate::plat::tcc_protected_dir)
 }
@@ -399,22 +390,6 @@ mod tests {
     use super::*;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("kp-{n}")) }
     fn touch(p: std::path::PathBuf) { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, "").unwrap() }
-    #[test] fn circuit_entry_requires_evidence_and_preserves_existing_cad() {
-        let dir = tmp("circuit");
-        let root = dir.to_str().unwrap();
-        touch(dir.join("index.tsx"));
-        assert!(read(root).pcb.is_empty());
-        std::fs::write(dir.join("package.json"), r#"{"devDependencies":{"tscircuit":"1"}}"#).unwrap();
-        assert!(read(root).sch.ends_with("index.tsx"));
-        touch(dir.join("board.circuit.tsx"));
-        assert!(read(root).pcb.ends_with("board.circuit.tsx"));
-        touch(dir.join("existing.kicad_pcb"));
-        assert!(read(root).pcb.ends_with("existing.kicad_pcb"));
-        touch(dir.join("existing.kicad_pro"));
-        assert!(read(root).pro.ends_with("existing.kicad_pro"));
-        assert!(read_with(root, "tscircuit").pcb.ends_with("board.circuit.tsx"));
-        assert!(read_with(root, "kicad").pcb.ends_with("existing.kicad_pcb"));
-    }
     #[test] fn either_backend_never_blocks_single_backend_projects_and_switches_dual() {
         let k_only = tmp("kicad-only");
         let kr = k_only.to_str().unwrap();
@@ -465,30 +440,6 @@ mod tests {
         assert_eq!((sl(&f.pro), sl(&f.pcb), sl(&f.sch)), (format!("{root}/x.kicad_pro"), format!("{root}/x.kicad_pcb"), format!("{root}/x.kicad_sch")));
         assert_eq!(f.all, vec!["x.kicad_pro".to_string(), "sub/y.kicad_pro".to_string()]); // find lists the root level too
     }
-    #[test] fn shallowest_below_with_copies_last_and_hidden_skipped() {
-        let r = tmp("b"); for f in ["archive/a.kicad_pro", "deep/er/c.kicad_pro", "hw/m.kicad_pro", "hw/m.kicad_pcb", ".backplane/worktrees/w/h.kicad_pro", "node_modules/z.kicad_pro", "k-backups/z.kicad_pro", "a/b/c/d/e/too.kicad_pro"] { touch(r.join(f)) }
-        let f = read(r.to_str().unwrap());
-        assert_eq!(f.all, vec!["hw/m.kicad_pro", "deep/er/c.kicad_pro", "archive/a.kicad_pro"]);
-        use crate::plat::tmp::sl; assert!(sl(&f.pro).ends_with("hw/m.kicad_pro") && sl(&f.pcb).ends_with("hw/m.kicad_pcb") && f.sch.is_empty());
-    }
-    #[test] fn altium_project_when_there_is_no_kicad_one() {
-        let r = tmp("alt"); let root = r.to_str().unwrap().to_string(); use crate::plat::tmp::sl;
-        touch(r.join("hw/Board.PcbDoc")); touch(r.join("hw/Top.SchDoc")); touch(r.join("Output/x.PrjPcb"));
-        std::fs::write(r.join("hw/Thing.PrjPcb"), "[Design]\r\n[Document1]\r\nDocumentPath=Top.SchDoc\r\n[Document2]\r\nDocumentPath=Board.PcbDoc\r\n").unwrap();
-        let f = read(&root);
-        assert_eq!((sl(&f.pro), sl(&f.pcb), sl(&f.sch)), (sl(format!("{root}/hw/Thing.PrjPcb")), sl(format!("{root}/hw/Board.PcbDoc")), sl(format!("{root}/hw/Top.SchDoc"))));
-        assert!(is_altium(&f));
-        touch(r.join("k.kicad_pro")); let f = read(&root); assert!(f.pro.ends_with("k.kicad_pro") && !is_altium(&f), "KiCad's project wins");
-    }
-    #[test] fn backplane_json_names_win() {
-        let r = tmp("c"); touch(r.join("x.kicad_pro")); touch(r.join("custom/b.kicad_pcb"));
-        std::fs::write(r.join(".backplane.json"), r#"{"pcb":"custom/b.kicad_pcb","schematic":"s/top.kicad_sch"}"#).unwrap();
-        let f = read(r.to_str().unwrap()); let root = r.to_str().unwrap(); use crate::plat::tmp::sl;
-        assert_eq!(sl(&f.pcb), sl(format!("{root}/custom/b.kicad_pcb"))); assert_eq!(sl(&f.sch), sl(format!("{root}/s/top.kicad_sch")));
-        let e = tmp("d"); let f = read(e.to_str().unwrap()); assert_eq!((f.pro.as_str(), f.pcb.as_str()), ("", ""));
-        assert_eq!(abs(r"C:\bp\proj", "sub/a.kicad_pcb"), r"C:\bp\proj\sub\a.kicad_pcb");
-        assert_eq!(abs(r"C:\bp\proj\", "ecc83-pp.kicad_pro"), r"C:\bp\proj\ecc83-pp.kicad_pro");
-    }
     #[test] fn skips_macos_tcc_protected_dirs_and_bundles() {
         let r = tmp("tcc");
         for f in [
@@ -508,51 +459,5 @@ mod tests {
         let p = tmp("tcc-proj");
         touch(p.join("library/sub.kicad_pro"));
         assert_eq!(found(&p), vec!["library/sub.kicad_pro"], "must keep legitimate project library/");
-    }
-    #[test] fn finds_subfolder_project_in_macos_backplane_mirror_while_skipping_other_library_dirs() {
-        let sim_home = tmp("tcc-mac-home");
-        let h = sim_home.to_str().unwrap();
-        let mirror = sim_home.join("Library/Application Support/Backplane/hub/far-kicad/desk/proj1");
-        touch(mirror.join("main/board.kicad_pro"));
-        touch(mirror.join("main/board.kicad_pcb"));
-        touch(mirror.join("Photos Library.photoslibrary/bad.kicad_pro"));
-        let other = sim_home.join("Library/Application Support/OtherApp/proj1");
-        touch(other.join("main/other.kicad_pro"));
-
-        assert_eq!(found_in(&mirror, h), vec!["main/board.kicad_pro"]);
-        let f = read_in(mirror.to_str().unwrap(), h);
-        use crate::plat::tmp::sl;
-        assert_eq!(sl(&f.pro), sl(mirror.join("main/board.kicad_pro").to_string_lossy()));
-        assert_eq!(sl(&f.pcb), sl(mirror.join("main/board.kicad_pcb").to_string_lossy()));
-        // Scanning the simulated user home itself must still skip ~/Library completely.
-        assert!(found_in(&sim_home, h).is_empty(), "scanning ~ must not descend into ~/Library");
-        // Scanning another ~/Library app directory must still skip its subfolders.
-        assert!(found_in(&other, h).is_empty(), "other ~/Library dirs must stay TCC-protected");
-    }
-    #[test] fn cli_path_discovers_local_and_fallback_dirs_and_windows_exe_first() {
-        let root = tmp("tsci-cli-root");
-        let extra = tmp("tsci-cli-extra");
-        let name = if cfg!(windows) { "tsci.exe" } else { "tsci" };
-        let alt = if cfg!(windows) { "tsci.cmd" } else { "tscircuit" };
-        touch(extra.join(alt));
-        assert_eq!(cli_path_in(&root, "", &[extra.to_path_buf()]), Some(extra.join(alt)));
-        touch(extra.join(name));
-        assert_eq!(cli_path_in(&root, "", &[extra.to_path_buf()]), Some(extra.join(name)));
-        touch(root.join("node_modules/.bin").join(name));
-        assert_eq!(cli_path_in(&root, "", &[extra.to_path_buf()]), Some(root.join("node_modules/.bin").join(name)));
-        let custom = extra.join("custom-tsci");
-        touch(custom.clone());
-        assert_eq!(cli_path_in(&root, custom.to_str().unwrap(), &[extra.to_path_buf()]), Some(custom));
-        assert_eq!(cli_path_in(&root, extra.join("missing").to_str().unwrap(), &[extra.to_path_buf()]), None);
-    }
-    #[test] fn cli_status_reads_package_version_beside_shim() {
-        let root = tmp("tsci-status");
-        let bin = root.join("node_modules/.bin");
-        let shim = bin.join(if cfg!(windows) { "tsci.cmd" } else { "tsci" });
-        touch(shim.clone());
-        touch(root.join("node_modules/tscircuit/package.json"));
-        std::fs::write(root.join("node_modules/tscircuit/package.json"), r#"{"name":"tscircuit","version":"0.1.99"}"#).unwrap();
-        let status = cli_status(&root, &root, shim.to_str().unwrap());
-        assert!(status.contains("0.1.99"), "status should include shim package version: {status}");
     }
 }

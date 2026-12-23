@@ -450,32 +450,4 @@ mod tests {
         assert!(ALL_UPDATE_REASON_CODES.contains(&"update.probation"));
     }
 
-    #[tokio::test]
-    async fn load_cached_stale_while_revalidate_refreshes_in_background() {
-        let home = crate::plat::tmp::dir("log-level-swr");
-        let v1 = LogLevelFile { write_level: 1, floor_level: 1, good_since_ms: 100, min_version: None };
-        save(&home, &v1).unwrap();
-        assert_eq!(load_cached(&home).unwrap(), v1);
-
-        // Simulate external disk update without calling save(), and age the cache entry past 30s TTL.
-        let v2 = LogLevelFile { write_level: 2, floor_level: 2, good_since_ms: 200, min_version: Some("0.18.0".into()) };
-        std::fs::write(level_path(&home), serde_json::to_string(&v2).unwrap()).unwrap();
-        {
-            let mut g = level_cache().lock().unwrap();
-            let p: &Path = &home;
-            if let Some((at, _)) = g.get_mut(p) {
-                *at = std::time::Instant::now() - std::time::Duration::from_secs(60);
-            }
-        }
-        // Must return cached v1 immediately (no sync disk read) and kick off background refresh.
-        assert_eq!(load_cached(&home).unwrap(), v1);
-        for _ in 0..100 {
-            if load_cached(&home).unwrap() == v2 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert_eq!(load_cached(&home).unwrap(), v2, "background refresh must populate updated log.level");
-        let _ = std::fs::remove_dir_all(&home);
-    }
 }

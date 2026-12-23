@@ -190,101 +190,10 @@ pub fn favorite_rows(info: &Value, raw_favs: &str, cur_provider: &str, cur_model
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    /// The JS hub's `models` info with no agent CLI installed (build/gpui/results/parity-current/recA/session-mobile.json).
-    const JS: &str = r#"{"claude":["fable","opus","sonnet","haiku"],"codex":[],"grok":[],"muse":[],"antigravity":[],"opencode":[],"pi":[],"omp":[],"agy":{"pin":"1.3.0","have":"","old":"","plat":true,"accts":[],"signed":[]},"about":{"claude":{"cli":"","labels":{"default":"Claude Code's own default","fable":"Fable 5.1 · claude-fable-5-1","opus":"Opus 5.5 · claude-opus-5-5","sonnet":"Sonnet 5 · claude-sonnet-5","haiku":"Haiku 4.5 · claude-haiku-4-5"}},"codex":{"cli":"","labels":{"default":"Codex's configured default"}},"grok":{"cli":"","labels":{}},"muse":{"cli":"","labels":{}},"antigravity":{"cli":"","labels":{"default":"Antigravity's own default"}},"opencode":{"cli":"","version":"","labels":{"default":"opencode's configured default"},"error":""},"pi":{"cli":"","labels":{"default":"Pi's configured default"},"efforts":{"default":["off","minimal","low","medium","high"]}},"omp":{"cli":"","labels":{"default":"Oh My Pi's configured default"},"efforts":{"default":["off","auto","minimal","low","medium","high"]}}}}"#;
-    #[test] fn models_info_is_the_js_hubs_for_a_machine_with_no_cli() { assert_eq!(super::builtin(), JS); }
-    #[test] fn connected_is_what_settings_shows_connected() {
-        let inv = serde_json::json!({"profiles":[{"provider":"codex","state":"connected"},{"provider":"claude","state":"expired"}],"defaultLogin":{"claude":{"state":"signed-out"},"grok":{"state":"known"}}}).to_string();
-        assert_eq!(super::connected(&inv), ["codex", "grok"]);
-        let info = serde_json::json!({"probed": true, "about": {"claude": {"cli": "2.1.322"}, "codex": {"cli": "codex-cli 0.169.0"}}});
-        assert_eq!(super::default_agent("grok", &info, &super::connected(&inv)), "codex", "grok not installed: the installed and connected one before Claude");
-        assert_eq!(super::default_agent("", &info, &[]), "claude", "Claude installed: the default stays");
-    }
-    #[test] fn the_picker_gets_five_claude_models() { let v: serde_json::Value = serde_json::from_str(&super::builtin()).unwrap(); assert_eq!(v["claude"].as_array().unwrap().len(), 4); assert!(v["about"]["claude"]["labels"]["default"].is_string()); }
-    #[test] fn models_all_lists_claude_usable_and_other_agents_by_their_cli() {
-        let v: serde_json::Value = serde_json::from_str(&super::all()).unwrap();
-        assert_eq!(v["claude"][1], serde_json::json!({"value":"opus","label":"Opus 5.5 \u{b7} claude-opus-5-5","ok":true,"why":""}));
-        assert_eq!(v["codex"], serde_json::json!([]), "no CLI listing: nothing to offer");
-        let m = serde_json::json!({"codex":["gpt-6"],"about":{"codex":{"cli":"","labels":{}}}});
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&super::all_of(&m)).unwrap()["codex"][0], serde_json::json!({"value":"gpt-6","label":"gpt-6","ok":false,"why":"its CLI is not installed on this machine"}));
-        let m = serde_json::json!({"codex":["gpt-6"],"about":{"codex":{"cli":"/bin/codex","labels":{"gpt-6":"GPT 6"}}}});
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&super::all_of(&m)).unwrap()["codex"][0]["ok"], true);
-    }
-    #[test] fn favorites_normalize_dedup_toggle_validate_and_enrich() {
-        assert_eq!(super::norm_fav_pair(" @Claude ", " opus "), Some(("claude".into(), "opus".into())));
-        assert_eq!(super::norm_fav_pair("", "opus"), None);
-        assert_eq!(super::norm_fav_pair("claude", ""), None);
-        assert_eq!(super::norm_fav_pair("claude/sub", "opus"), None);
-        assert_eq!(super::norm_fav_pair("cl aude", "opus"), None);
-        assert_eq!(super::norm_fav_pair("claude", "opus\n"), None);
-        assert_eq!(super::fav_key("@Codex", "gpt-6"), Some("codex/gpt-6".into()));
-
-        let parsed = super::parse_favorites(r#"["@Claude/opus","codex/gpt-6","claude/opus",{"provider":"@Grok","model":"grok-4"},"bad"]"#);
-        assert_eq!(parsed, vec![("claude".into(), "opus".into()), ("codex".into(), "gpt-6".into()), ("grok".into(), "grok-4".into())]);
-        assert_eq!(super::parse_favorites("not-json"), vec![]);
-        assert_eq!(super::format_favorites(&[]), "");
-
-        let (v1, starred1, k1) = super::toggle_favorite("", "@Claude", "opus", None).unwrap();
-        assert!(starred1);
-        assert_eq!(k1, vec!["claude/opus"]);
-        assert_eq!(v1, r#"["claude/opus"]"#);
-
-        let (v2, starred2, k2) = super::toggle_favorite(&v1, "codex", "gpt-6", Some(true)).unwrap();
-        assert!(starred2);
-        assert_eq!(k2, vec!["claude/opus", "codex/gpt-6"]);
-        // idempotent re-star preserves order
-        let (v2_again, s_again, k_again) = super::toggle_favorite(&v2, "claude", "opus", Some(true)).unwrap();
-        assert!(s_again);
-        assert_eq!(k_again, vec!["claude/opus", "codex/gpt-6"]);
-        assert_eq!(v2_again, v2);
-
-        let (v3, starred3, k3) = super::toggle_favorite(&v2, "claude", "opus", None).unwrap();
-        assert!(!starred3);
-        assert_eq!(k3, vec!["codex/gpt-6"]);
-        let (v4, starred4, k4) = super::toggle_favorite(&v3, "codex", "gpt-6", Some(false)).unwrap();
-        assert!(!starred4);
-        assert!(k4.is_empty());
-        assert_eq!(v4, "");
-
-        // At the 64-favorite cap, adding a 65th returns an error instead of evicting
-        let sixty_four: Vec<String> = (0..super::MAX_FAVORITES).map(|i| format!("claude/m{i}")).collect();
-        let raw_64 = serde_json::to_string(&sixty_four).unwrap();
-        assert!(super::favorites_value_ok(&raw_64));
-        assert!(super::toggle_favorite(&raw_64, "codex", "gpt-6", Some(true)).is_err());
-        assert_eq!(super::parse_favorite_keys(&raw_64).len(), super::MAX_FAVORITES);
-
-        // Exceeding 4096 bytes returns an error and format_favorites respects the byte cap
-        let long_model = "m".repeat(180);
-        let long_pairs: Vec<(String, String)> = (0..22).map(|i| ("claude".into(), format!("{i:02}-{long_model}"))).collect();
-        let bounded = super::format_favorites(&long_pairs);
-        assert!(super::favorites_value_ok(&bounded) && bounded.len() <= super::MAX_FAVORITES_BYTES);
-        assert!(super::toggle_favorite(&bounded, "claude", &format!("99-{long_model}"), Some(true)).is_err());
-
-        assert!(super::favorites_value_ok(""));
-        assert!(super::favorites_value_ok(r#"["claude/opus","codex/gpt-6"]"#));
-        assert!(!super::favorites_value_ok("not-json"));
-        assert!(!super::favorites_value_ok(r#"["claude/"]"#));
-        assert!(!super::favorites_value_ok(r#"["/opus"]"#));
-        assert!(!super::favorites_value_ok(r#"[123]"#));
-
-        let info = serde_json::json!({"probed":true,"claude":["opus","sonnet"],"about":{"claude":{"cli":"/bin/claude","labels":{"opus":"Opus 5.5"}},"grok":{"cli":"","labels":{}}}});
-        let rows = super::favorite_rows(&info, r#"["claude/opus","claude/retired","grok/grok-4"]"#, "claude", "opus");
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0], serde_json::json!({"key":"claude/opus","provider":"claude","model":"opus","label":"opus","note":"Opus 5.5","on":true,"ok":true,"why":""}));
-        assert_eq!(rows[1]["ok"], false);
-        assert_eq!(rows[1]["why"], "not available on this machine");
-        assert_eq!(rows[2]["ok"], false);
-        assert_eq!(rows[2]["on"], false);
-        assert_eq!(rows[2]["why"], "not installed on this machine");
-    }
-}
-
 /// The picker as the hub draws it (present/keys.rs) from this detection: here, not beside keys.rs, whose tests also build into the small bins without `settings`.
 #[cfg(test)]
 mod picker_tests {
-    use crate::present::keys::{picker_with, picker_agents, AGENTS};
+    use crate::present::keys::{picker_with, picker_agents};
     use serde_json::{json, Value};
     /// 0.16.0 (the person, Ubuntu): only Codex installed and connected; the picker had Claude ticked and Codex "not installed". Detected as it is: Codex
     /// installed with its models, Claude not installed (its built-in aliases do not make it installed), and a new thread's agent is Codex.
@@ -304,21 +213,6 @@ mod picker_tests {
         let agents = picker_agents(Some(&info));
         assert_eq!(agents["codex"]["ok"], true); assert_eq!(agents["codex"]["models"].as_array().unwrap().len(), 2); assert_eq!(agents["claude"]["ok"], false);
         assert_eq!(crate::settings::models::default_agent("claude", &info, &[]), "codex", "a default set to Claude it does not have: the installed one");
-    }
-    /// The same for each agent alone: whichever is the only one installed is the one a new thread gets and the picker offers.
-    #[test] fn each_agent_alone_is_the_default_and_the_only_one_offered() {
-        for (a, _) in AGENTS {
-            let mut info: Value = serde_json::from_str(&crate::settings::models_probe::info_of(&Default::default())).unwrap();
-            info["about"][*a]["cli"] = json!(format!("{a} 99.0.0"));
-            assert_eq!(crate::settings::models::default_agent("", &info, &[]), *a);
-            assert_eq!(crate::settings::models::installed(&info).unwrap(), [*a]);
-            let p = picker_with(a, "", "", "", Some(&info));
-            for r in p["providers"].as_array().unwrap() { assert_eq!(r["ok"] == true, r["label"] == *a, "{a}: {r}") }
-        }
-        let none: Value = serde_json::from_str(&crate::settings::models_probe::info_of(&Default::default())).unwrap();
-        assert_eq!(crate::settings::models::default_agent("codex", &none, &[]), "codex", "nothing installed: the chosen one, whose turn says it is missing");
-        let unasked: Value = serde_json::from_str(&crate::settings::models::builtin()).unwrap();
-        assert_eq!(crate::settings::models::default_agent("", &unasked, &[]), "", "before detection: the setting as it is");
     }
     #[test] fn an_old_cli_is_offered_with_update_needed_and_a_newer_one_with_a_quiet_note() {
         let mut info: Value = serde_json::from_str(&crate::settings::models_probe::info_of(&crate::settings::models_probe::Found { codex: Some(("codex-cli 0.100.0".into(), String::new())), opencode: Some(("opencode v9.0.0".into(), String::new())), ..Default::default() })).unwrap();

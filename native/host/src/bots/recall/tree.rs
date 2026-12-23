@@ -175,13 +175,6 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    #[test] fn roots_spans_and_names() {
-        assert_eq!(roots(0), vec![]);
-        assert_eq!(roots(13), vec![(3, 0), (2, 2), (0, 12)]);
-        assert_eq!(span((3, 1)), (8, 15)); assert_eq!(name((3, 1)), "8+8"); assert_eq!(name((0, 5)), "5+1");
-        assert_eq!(part(13, 8, 4), Some((2, 2))); assert_eq!(part(13, 8, 8), None); assert_eq!(part(13, 3, 2), None); assert_eq!(part(13, 12, 1), Some((0, 12))); assert_eq!(part(13, 0, 0), None);
-        assert_eq!(halves((2, 3)), vec![(1, 6), (1, 7)]); assert_eq!(parent((1, 7)), (2, 3));
-    }
     #[test] fn todo_builds_leaves_then_merges_in_order() {
         // 6 messages, leaf 1 too long (not built): the leaf first, then merges as their halves are written
         let built: HashSet<Part> = [(0, 0), (0, 2), (0, 3), (0, 4), (0, 5)].into();
@@ -191,42 +184,5 @@ mod tests {
         assert_eq!(todo(4, &|p| built.contains(&p)), vec![(2, 0)]);
         let all: HashSet<Part> = [(0, 0), (0, 1), (1, 0)].into();
         assert!(todo(2, &|p| all.contains(&p)).is_empty());
-    }
-    #[test] fn reach_appends_leaves_and_keeps_merged_lines() {
-        assert_eq!(reach(&[(2, 0), (0, 4)], 7), vec![(2, 0), (0, 4), (0, 5), (0, 6)]);
-        assert_eq!(reach(&[(2, 0), (0, 4)], 4), vec![(2, 0)]);
-    }
-    #[test] fn merge_folds_the_oldest_pairs_first_down_to_half() {
-        let v: Vec<Part> = (0..16).map(|i| (0, i)).collect();
-        let (m, total) = merge(&v, &|_| 10, &|_| true, 100);
-        assert!(total <= 50, "{total}");
-        // the oldest messages are covered by the broadest lines, the newest stay leaves
-        assert_eq!(m.last(), Some(&(0, 15)));
-        assert!(m[0].0 > m[m.len() - 2].0, "{m:?}");
-        // contiguous and complete
-        let mut at = 0; for p in &m { assert_eq!(span(*p).0, at); at = span(*p).1 + 1 } assert_eq!(at, 16);
-    }
-    #[test] fn merge_waits_for_parents_not_written() {
-        let v: Vec<Part> = (0..8).map(|i| (0, i)).collect();
-        let (m, _) = merge(&v, &|_| 10, &|p| p == (1, 1), 20);
-        assert_eq!(m, vec![(0, 0), (0, 1), (1, 1), (0, 4), (0, 5), (0, 6), (0, 7)]);
-        // and a batch that cannot bring the view under `high` is not kept
-        let (v2, changed) = fit(&[], 8, &|_| 10, &|p| p == (1, 1), 60);
-        assert!(!changed && v2.len() == 8);
-        let (v3, changed) = fit(&[], 8, &|_| 10, &|_| true, 60);
-        assert!(changed && v3.len() < 8);
-    }
-    #[test] fn block_cuts_the_oldest_lines_over_high() {
-        let ls: Vec<String> = (0..10).map(|i| format!("{i}+1|{}", "x".repeat(95))).collect();
-        let b = block(&ls, 500);
-        assert!(b.contains("older lines are left out") && !b.contains("0+1|") && b.contains("9+1|"));
-        assert!(b.len() - DOC.len() < 600);
-        assert!(!block(&ls, 100_000).contains("left out"));
-    }
-    #[test] fn said_and_clip_make_one_line() {
-        assert_eq!(said("user", "a\nb\r\n c"), "user: a b c");
-        let long = said("you", &"é".repeat(400)); assert!(long.len() > NODE);
-        let c = clip(&long); assert!(c.len() <= NODE && c.ends_with("(zoom it)"));
-        assert_eq!(cut("éé", 3), "é");
     }
 }

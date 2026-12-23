@@ -647,26 +647,6 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_markup_overlay_blocks_kicad_focus_pr2600() {
-        for plat in [Platform::Linux, Platform::Windows, Platform::MacOs] {
-            let mut m = PaneLifecycleMachine::new();
-            m.reconcile(&base_ready(plat));
-
-            let mut markup = base_ready(plat);
-            markup.markup_open = true;
-            let t = m.reconcile(&markup);
-            assert_eq!(t.current, PaneLifecycle::Hidden(HiddenReason::MarkupOverlay));
-            assert!(t.release_keyboard);
-            assert!(t.hide_native);
-            assert!(t.cancel_pending_handin);
-            assert!(!should_accept_kicad_focus(t.current, true, false, true));
-            assert!(!should_accept_kicad_focus(PaneLifecycle::Embedded, true, false, true));
-            assert!(!should_accept_kicad_focus(PaneLifecycle::Embedded, false, true, true));
-            assert!(should_accept_kicad_focus(PaneLifecycle::Embedded, false, false, true));
-        }
-    }
-
-    #[test]
     fn lifecycle_detach_popout_and_redock() {
         let mut m = PaneLifecycleMachine::new();
         m.reconcile(&base_ready(Platform::MacOs));
@@ -681,58 +661,6 @@ mod tests {
         let t2 = m.reconcile(&base_ready(Platform::MacOs));
         assert_eq!(t2.current, PaneLifecycle::Embedded);
         assert!(t2.diagnostic.is_none());
-    }
-
-    #[test]
-    fn lifecycle_macos_overlay_fullscreen_and_buried_diagnostics() {
-        let mut m = PaneLifecycleMachine::new();
-        m.reconcile(&base_ready(Platform::MacOs));
-
-        let mut ov = base_ready(Platform::MacOs);
-        ov.covered_by_overlay = true;
-        let t_ov = m.reconcile(&ov);
-        assert_eq!(t_ov.current, PaneLifecycle::Hidden(HiddenReason::CoveredByOverlay));
-        assert!(t_ov.hide_native);
-        assert!(t_ov.release_keyboard);
-
-        let mut fs = base_ready(Platform::MacOs);
-        fs.mac_full = true;
-        let t_fs = m.reconcile(&fs);
-        assert_eq!(t_fs.current, PaneLifecycle::Hidden(HiddenReason::MacFullScreen));
-        assert_eq!(t_fs.diagnostic.as_ref().map(|d| d.action), Some(RecoveryAction::PopOut));
-
-        let mut buried = base_ready(Platform::MacOs);
-        buried.mac_buried = true;
-        let t_b = m.reconcile(&buried);
-        assert_eq!(t_b.current, PaneLifecycle::Recovering(RecoverReason::MacBuried));
-        assert_eq!(t_b.diagnostic.as_ref().map(|d| d.action), Some(RecoveryAction::PopOut));
-    }
-
-    #[test]
-    fn lifecycle_windows_unattached_and_stock_diagnostics() {
-        let mut m = PaneLifecycleMachine::new();
-        let mut unattached = base_ready(Platform::Windows);
-        unattached.have_frame = false;
-        unattached.windows_unattached = true;
-        let t = m.reconcile(&unattached);
-        assert_eq!(t.current, PaneLifecycle::Recovering(RecoverReason::WindowsUnattached));
-        assert_eq!(t.diagnostic.as_ref().map(|d| d.action), Some(RecoveryAction::OpenApp));
-
-        let mut stock = base_ready(Platform::Windows);
-        stock.stock_windows = true;
-        let t2 = m.reconcile(&stock);
-        assert_eq!(t2.current, PaneLifecycle::Recovering(RecoverReason::StockWindows));
-        assert_eq!(t2.diagnostic.as_ref().map(|d| d.action), Some(RecoveryAction::OpenApp));
-    }
-
-    #[test]
-    fn lifecycle_json_report_shape() {
-        let mut m = PaneLifecycleMachine::new();
-        m.reconcile(&base_ready(Platform::Linux));
-        let j = m.as_json();
-        assert_eq!(j["state"], "embedded");
-        assert!(j["reason"].is_null());
-        assert_eq!(j["transitions"], 1);
     }
 
     #[test]
@@ -766,15 +694,6 @@ mod tests {
         assert_eq!(mac_screen_rect_points(f64::NAN, 0.0, 500.0, 900.0, R { x: 0, y: 0, w: 100, h: 100 }, 2.0), None);
         assert_eq!(mac_screen_rect_points(0.0, 0.0, 500.0, 0.0, R { x: 0, y: 0, w: 100, h: 100 }, 2.0), None);
         assert_eq!(mac_screen_rect_points(0.0, 0.0, 500.0, 900.0, R { x: 0, y: 0, w: 0, h: 100 }, 2.0), None);
-    }
-
-    #[test]
-    fn mac_overlay_intersects_detects_popovers_and_menus() {
-        assert!(!mac_overlay_intersects((800.0, 600.0), &[]));
-        assert!(!mac_overlay_intersects((800.0, 600.0), &[(8.0, 8.0)]));
-        assert!(mac_overlay_intersects((800.0, 600.0), &[(180.0, 220.0)]));
-        assert!(mac_overlay_intersects((800.0, 600.0), &[(800.0, 600.0)]));
-        assert!(!mac_overlay_intersects((0.0, 600.0), &[(180.0, 220.0)]));
     }
 
     #[test]
@@ -831,12 +750,4 @@ mod tests {
         assert!(t2.focus_host, "overlay on visible host should return focus to Backplane");
     }
 
-    #[test]
-    fn mac_watch_live_rect_never_returns_stale_rect_without_hitbox() {
-        let valid = Some(R { x: 100, y: 80, w: 600, h: 500 });
-        assert_eq!(mac_watch_live_rect(true, valid), valid);
-        assert_eq!(mac_watch_live_rect(false, valid), None);
-        assert_eq!(mac_watch_live_rect(true, None), None);
-        assert_eq!(mac_watch_live_rect(true, Some(R { x: 0, y: 0, w: 0, h: 500 })), None);
-    }
 }

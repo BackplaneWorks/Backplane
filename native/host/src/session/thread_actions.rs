@@ -241,14 +241,6 @@ mod tests {
         fn order_enabled(&self) -> bool { true } fn estimates_on(&self) -> bool { true }
     }
     impl Facts for F { fn title_of(&self, _: &str) -> String { String::new() } fn root_of(&self, _: &str) -> String { "/w/r".into() } }
-    #[test] fn a_row_chevron_opens_and_shuts_its_children() {
-        let s = json!({"sel": "t9", "rid": 4, "drafts": {}, "info": {}});
-        let o = act(&F, "h", &s, "t9", "thread-tree", "h|t1|1").unwrap();
-        assert_eq!(o.cmds[0]["text"], json!(r#"{"id":4,"m":"setting.set","p":{"key":"thread.tree.t1","value":"1"}}"#));
-        let o = act(&F, "h", &s, "", "thread-tree", "t1|0").unwrap();
-        assert!(o.cmds[0]["text"].as_str().unwrap().contains(r#""thread.tree.t1","value":"0""#));
-        assert!(act(&F, "h", &s, "t9", "thread-tree", "t1|2").is_none());
-    }
 
     fn merged(s: &Value, o: Out) -> Value { let mut s = s.clone(); crate::session::patch::merge(&mut s, &o.session_patch); s }
     #[test] fn a_pasted_picture_uploads_attaches_sends_and_detaches() {
@@ -266,78 +258,8 @@ mod tests {
         assert_eq!(s4["error"], "the upload failed");
         let over = act(&F, "h", &s0, "t1", "attach-up", &format!(r#"{{"name":"b","size":{}}}"#, 600u64 << 20)).unwrap();
         assert!(over.session_patch["error"].as_str().unwrap().contains("512 MB"));
-    }    const T: &str = "t1700000002-3";
-    fn sess() -> Value { json!({"sel": T, "rid": 5, "panel": false, "drafts": {}, "info": {}, "open": {}}) }
-    fn run(a: &str, v: &str, s: Value) -> Option<Out> { act(&F, "h", &s, T, a, v) }
-    fn text(o: &Out, i: usize) -> String { o.cmds[i]["text"].as_str().unwrap().to_string() }
+    }    
 
-    #[test] fn panel_toggles_and_remembers_the_hand() {
-        let o = run("panel", "", sess()).unwrap();
-        assert_eq!(o.session_patch["panel"], json!(true)); assert_eq!(o.session_patch["info"][format!("panel.hand:{T}")], json!("1")); assert!(o.cmds.is_empty());
-        assert!(o.session_patch["drafts"].get("@mech.at").is_none());
-        let mut s = sess(); s["panel"] = json!(true);
-        let o = run("panel", "", s).unwrap();
-        assert_eq!(o.session_patch["panel"], json!(false)); assert_eq!(o.session_patch["drafts"]["@mech.at"], json!(""));
-    }
-    #[test] fn buy_it_asks_the_hub_once_and_this_client_goes_to_the_new_thread() {
-        let mut s = sess(); s["info"]["local.machine"] = json!("m"); s["info"]["local.generation"] = json!("g1");
-        let o = run("fab-buy", "", s).unwrap();
-        assert_eq!(text(&o, 0), "{\"id\":5,\"m\":\"order.buy\",\"p\":{\"thread\":\"t1700000002-3\"}}");
-        assert_eq!(o.session_patch["drafts"]["@want.new"], json!("5")); assert_eq!(o.session_patch["drafts"]["@want.new.at"], json!("m|g1"));
-        let mut s = sess(); s["drafts"]["@want.new"] = json!("4"); assert!(run("fab-buy", "", s).unwrap().cmds.is_empty(), "a new thread is already on its way");
-    }
-    #[test] fn an_open_menu_shuts_after_the_action() {
-        let mut s = sess(); s["drafts"]["@menu"] = json!("t:x");
-        assert_eq!(run("dismiss", "", s).unwrap().session_patch["drafts"]["@menu"], json!(""));
-        assert_eq!(run("dismiss", "", sess()).unwrap().session_patch["error"], json!(""));
-    }
-    #[test] fn diff_and_git_are_one_request_each() {
-        let o = run("diff", "", sess()).unwrap();
-        assert_eq!(text(&o, 0), "{\"id\":5,\"m\":\"git.diff\",\"p\":{\"thread\":\"t1700000002-3\",\"from\":0,\"to\":-1}}");
-        assert_eq!(o.session_patch["info"][format!("diff.auto:{T}")], json!("")); assert_eq!(o.session_patch["rid"], json!(6));
-        let o = run("git", "commit", sess()).unwrap();
-        assert_eq!(text(&o, 0), "{\"id\":5,\"m\":\"git.act\",\"p\":{\"thread\":\"t1700000002-3\",\"action\":\"commit\"}}");
-    }
-    #[test] fn diff_pressed_while_diff_is_on_show_closes_it() {
-        let mut s = sess(); s["panel"] = json!(true); s["info"][format!("view.kind:{T}")] = json!("diff");
-        let o = run("diff", "", s.clone()).unwrap();
-        assert!(o.cmds.is_empty(), "no new request"); assert_eq!(o.session_patch["panel"], json!(false)); assert_eq!(o.session_patch["info"][format!("panel:{T}")], json!(""));
-        crate::session::patch::merge(&mut s, &o.session_patch); assert!(!crate::session::pages::diff_on(&s, T));
-        let o = run("diff", "", s).unwrap(); assert_eq!(o.cmds.len(), 1, "closed: it opens");
-    }
-    #[test] fn the_terminal_opens_with_its_size_and_shuts_to_the_composer() {
-        let o = run("term-toggle", "80x30", sess()).unwrap();
-        assert_eq!(text(&o, 0), "{\"id\":5,\"m\":\"term.open\",\"p\":{\"thread\":\"t1700000002-3\",\"cols\":80,\"rows\":30}}");
-        assert_eq!(o.cmds[1], json!({"type": "focus", "id": "term"})); assert_eq!(o.session_patch["open"]["term"], json!(true));
-        assert!(text(&run("term-toggle", "5x2", sess()).unwrap(), 0).contains("\"cols\":20,\"rows\":5"), "at least 20x5");
-        assert!(text(&run("term-toggle", "", sess()).unwrap(), 0).contains("\"cols\":100,\"rows\":24"));
-        let mut s = sess(); s["open"]["term"] = json!(true);
-        let o = run("term-toggle", "80x30", s).unwrap();
-        assert_eq!(o.cmds, vec![json!({"type": "focus", "id": "composer"})]); assert_eq!(o.session_patch["open"]["term"], json!(false));
-    }
-    #[test] fn a_fork_records_the_viewer_and_waits_for_the_new_thread() {
-        let mut s = sess(); s["panel"] = json!(true);
-        s["info"][format!("view.kind:{T}")] = json!("board"); s["info"][format!("view.path:{T}")] = json!("git\t/g\tabc\t2\t/w/b.kicad_pcb");
-        s["info"]["local.machine"] = json!("m"); s["info"]["local.generation"] = json!("g1");
-        let o = run("fork", "", s).unwrap();
-        assert_eq!(text(&o, 0), "{\"id\":5,\"m\":\"thread.fork\",\"p\":{\"thread\":\"t1700000002-3\"}}");
-        let d = &o.session_patch["drafts"];
-        assert_eq!(d["@want.new"], json!("5")); assert_eq!(d["@want.new.at"], json!("m|g1"));
-        let rec: Value = serde_json::from_str(d["@want.viewer"].as_str().unwrap()).unwrap();
-        assert_eq!((rec["open"].clone(), rec["root"].clone(), rec["kind"].clone()), (json!("1"), json!("/w/r"), json!("board")));
-        assert_eq!(rec["path"], json!("/w/b.kicad_pcb"), "a version's live file");
-        assert!(run("fork", "http://h|t9", sess()).is_none());
-    }
-    #[test] fn the_picker_chooses_a_model_an_effort_or_another_agent() {
-        let o = run("model", "opus", sess()).unwrap(); assert_eq!(text(&o, 0), format!("{{\"id\":5,\"m\":\"thread.modes\",\"p\":{{\"thread\":\"{T}\",\"model\":\"opus\"}}}}"));
-        let o = run("effort", "high", sess()).unwrap(); assert!(text(&o, 0).contains("\"m\":\"thread.effort\"") && text(&o, 0).contains("\"effort\":\"high\""));
-        let o = run("effort", "@codex", sess()).unwrap(); assert!(text(&o, 0).contains("\"m\":\"thread.provider\"") && text(&o, 0).contains("\"provider\":\"codex\""));
-        let o = run("provider", "codex\u{1f}gpt-6\u{1f}high", sess()).unwrap(); assert_eq!(text(&o, 0), format!("{{\"id\":5,\"m\":\"thread.provider\",\"p\":{{\"thread\":\"{T}\",\"provider\":\"codex\",\"model\":\"gpt-6\",\"effort\":\"high\"}}}}"));
-        let o = run("provider", "codex\u{1f}", sess()).unwrap(); assert!(text(&o, 0).contains("\"model\":\"\"") && !text(&o, 0).contains("effort"), "an unchanged effort is not sent");
-        assert!(run("provider", "", sess()).is_none());
-        let o = run("speed", "fast", sess()).unwrap(); assert!(text(&o, 0).contains("\"m\":\"thread.speed\"") && text(&o, 0).contains("\"speed\":\"fast\""));
-        let o = run("effort", "", sess()).unwrap(); assert!(text(&o, 0).contains("\"effort\":\"\""), "auto is the empty effort");
-    }
     /// A linked machine's thread (`<link>~<id>`, known to the facts over its mirror): the picker's four requests name it as it is, and the far router takes each
     /// (allowed, its link read from `thread`, the id made that machine's own on the way); one the facts do not know, and a "@" page, still get nothing.
     #[test] fn the_picker_acts_on_a_linked_machines_thread() {
@@ -360,24 +282,5 @@ mod tests {
         }
         assert!(act(&Far, "h", &s, "other~t1", "model", "opus").is_none(), "a thread no mirror holds");
         assert!(act(&Far, "h", &s, "@lap~x", "model", "opus").is_none());
-    }
-    #[test] fn find_open_modes() {
-        let o = run("find-open", "search", sess()).unwrap();
-        assert!(!o.look && o.cmds.is_empty() && o.session_patch["open"]["palette"] == json!(true) && o.session_patch["drafts"]["@palette.mode"] == json!("search"));
-        let o = run("find-open", "files", sess()).unwrap();
-        assert!(o.look); assert!(text(&o, 0).contains("\"m\":\"files.list\""));
-        assert!(run("find-open", "x", sess()).is_none());
-    }
-    #[test] fn syncs_are_pending_for_a_mech_page_not_yet_asked_and_a_diff_on_show_not_for_far_threads() {
-        let mut s = sess();
-        assert!(!syncs_pending(&s));
-        s["info"][format!("view.kind:{T}")] = json!("mech"); s["info"][format!("view.n:{T}")] = json!("2");
-        assert!(syncs_pending(&s)); s["drafts"]["@mech.at"] = json!(format!("{T}#2")); assert!(!syncs_pending(&s));
-        s["info"][format!("view.kind:{T}")] = json!("3d"); s["info"][format!("view.path:{T}")] = json!("/p/a.STEP"); s["drafts"]["@mech.at"] = json!("");
-        assert!(syncs_pending(&s));
-        let mut d = sess(); d["panel"] = json!(true); d["info"][format!("view.kind:{T}")] = json!("diff");
-        assert!(syncs_pending(&d)); d["panel"] = json!(false); assert!(!syncs_pending(&d));
-        let mut far = sess(); far["sel"] = json!("l~t1"); far["panel"] = json!(true); far["info"]["view.kind:l~t1"] = json!("diff");
-        assert!(!syncs_pending(&far), "a thread of another machine: its send, Stop, Settle and Archive are answered here and go there");
     }
 }

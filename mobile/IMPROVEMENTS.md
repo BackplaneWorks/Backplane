@@ -63,19 +63,6 @@ no matching safe exported production journal. Parent-owned local/web diagnostics
 can be selected and reviewed in the hub browser. Native does not claim to attach
 samples it cannot actually collect safely.
 
-Offline checks, with no external issue or sign-in requests:
-
-```sh
-JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 uv run --no-project --offline mobile/tests/improvements/check.py
-```
-
-The check compiles/runs the actual Kotlin model using cached Gradle compiler
-jars and runs Foundation Swift model tests if `swiftc` is available. Shared
-format/normalization tests belong to the parent's `issue-report` checks. It
-does not open a URL. Model checks cover target migration, screenshot default,
-evidence gating, exact body/URL parity, destination restrictions and
-duplicate-opening receipts.
-
 On this Linux host, Kotlin model checks pass. Swift compiler/Xcode
 are unavailable, so the iOS model executable and SwiftUI build were not run.
 Android `:app:compileDebugKotlin` passed offline using Java 17, two workers and

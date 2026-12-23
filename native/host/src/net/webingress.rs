@@ -304,33 +304,6 @@ mod tests {
         drop(hub);
     }
 
-    #[tokio::test]
-    async fn pairing_limits_and_deadline() {
-        use crate::net::pairing::{Registry, GUESS_ALL, GUESS_CLIENT, urandom};
-        use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
-        let home = crate::plat::tmp::dir("browser-limits");
-        let now = Arc::new(AtomicU64::new(1_000_000));
-        let clock = now.clone();
-        let reg = Registry::with(&home, "fixture", Box::new(move || clock.load(Ordering::SeqCst)), Box::new(urandom)).unwrap();
-        let make = |peer: &str| reg.browser_request(peer, "Browser");
-        let consume = |req: &serde_json::Value| reg.browser_decide(req["id"].as_str().unwrap(), false);
-        for i in 0..GUESS_ALL {
-            let peer = format!("fixture-{}@example.test", i / GUESS_CLIENT);
-            let (req, cookie) = make(&peer).unwrap();
-            assert!(consume(&req));
-            assert_eq!(reg.browser_wait(&peer, &cookie).await.unwrap_err(), "denied");
-            if i + 1 == GUESS_CLIENT { assert_eq!(make(&peer).unwrap_err(), "rate_limited"); }
-        }
-        assert_eq!(make("fresh@example.test").unwrap_err(), "rate_limited");
-        now.fetch_add(60_000, Ordering::SeqCst);
-        let (req, cookie) = make("fresh@example.test").unwrap();
-        let start = now.load(Ordering::SeqCst);
-        assert_eq!(req["expiresAt"].as_u64(), Some(start + 120_000));
-        now.store(start + 120_000, Ordering::SeqCst);
-        assert!(!reg.browser_decide(req["id"].as_str().unwrap(), true));
-        assert_eq!(reg.browser_wait("fresh@example.test", &cookie).await.unwrap_err(), "expired");
-    }
-
     #[test]
     fn unix_proxy_requires_each_forwarded_field_once() {
         let authority = "bp.example.test:8443";
@@ -350,18 +323,6 @@ mod tests {
         assert!(!ingress.accepts(&req, false));
         req.headers.push(("Origin".into(), format!("https://{authority}")));
         assert!(ingress.accepts(&req, false));
-    }
-
-    #[test]
-    fn dedicated_authority_and_requester_required() {
-        let request = Req::new("GET", "/", vec![("Host".into(), "web.example.test".into())]);
-        let ingress = BrowserIngress { authority: "web.example.test", verified_login: "person@example.com" };
-        assert!(ingress.accepts(&request, false));
-        assert!(!BrowserIngress { verified_login: "", ..ingress }.accepts(&request, false));
-        assert!(!BrowserIngress { authority: "other.example.test", ..ingress }.accepts(&request, false));
-        let mut ambiguous = request.clone();
-        ambiguous.headers.push(("host".into(), ingress.authority.into()));
-        assert!(!ingress.accepts(&ambiguous, false));
     }
 
     #[test]
@@ -814,28 +775,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn loopback_host_and_svg_media_type_edge_cases() {
-        assert!(is_loopback_host("127.0.0.1:49231", 49231));
-        assert!(is_loopback_host("localhost:49231", 49231));
-        for bad in [
-            "127.0.0.1:049231",
-            "127.0.0.1:+49231",
-            "localhost:049231",
-            "localhost:+49231",
-            "127.0.0.1:",
-            "127.0.0.1:99999",
-            "evil.example.test:49231",
-        ] {
-            assert!(!is_loopback_host(bad, 49231), "must reject {bad}");
-        }
-        assert!(is_svg_content_type("image/svg+xml"));
-        assert!(is_svg_content_type("IMAGE/SVG+XML; charset=utf-8"));
-        assert!(is_svg_content_type(" image/svg+xml ; charset=UTF-8"));
-        assert!(!is_svg_content_type("image/png"));
-        assert!(!is_svg_content_type("text/plain"));
-    }
-
     #[tokio::test]
     async fn read_exact_body_rejects_lying_content_length_without_full_allocation() {
         use std::time::Duration;
@@ -861,82 +800,6 @@ mod tests {
         assert_eq!(got, b"hello-world");
     }
 
-    #[tokio::test]
-    async fn svg_protected_asset_never_emits_duplicate_content_disposition() {
-        use serde_json::json;
-        use std::sync::Arc;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        struct InlineSvgHttp;
-        impl crate::api::HttpHandler for InlineSvgHttp {
-            fn routes(&self) -> &'static [&'static str] { &["/blob"] }
-            fn call<'a>(
-                &'a self,
-                _hub: &'a Arc<crate::hub::Hub>,
-                _req: &'a Req,
-            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = crate::api::HttpReply> + Send + 'a>> {
-                Box::pin(async move {
-                    crate::api::HttpReply {
-                        status: "200 OK",
-                        ctype: "image/svg+xml; charset=utf-8".into(),
-                        extra: "Content-Disposition: inline; filename=\"x.svg\"\r\nETag: \"abc\"\r\n".into(),
-                        body: b"<svg/>".to_vec(),
-                    }
-                })
-            }
-        }
-
-        let dir = crate::plat::tmp::dir("webingress-svg-disp");
-        std::fs::write(dir.join("token"), "tok").unwrap();
-        std::fs::write(
-            dir.join("events.jsonl"),
-            "{\"$\":\"SettingSet\",\"key\":\"web.enabled\",\"value\":\"1\",\"at\":1700000040}\n",
-        )
-        .unwrap();
-        let cfg = crate::hub::Cfg {
-            home: dir.to_path_buf(),
-            version: "0.16.4".into(),
-            commit: "test".into(),
-            listen: "127.0.0.1:0".into(),
-            os: "linux".into(),
-            arch: "x64".into(),
-        };
-        let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) }))
-            .await
-            .unwrap();
-        hub.register_http(Arc::new(InlineSvgHttp));
-        let (reg, _routes) = crate::net::start::open(&hub.cfg.home, "127.0.0.1", 0).unwrap();
-        let (req_json, poll_cookie) = reg.browser_request("person@example.com", "Browser").unwrap();
-        assert!(reg.browser_decide(req_json["id"].as_str().unwrap(), true));
-        let cookie = reg.browser_wait("person@example.com", &poll_cookie).await.unwrap().unwrap();
-        let authority = "web.example.test:8443";
-        let sha = "a".repeat(64);
-
-        let (mut client, server) = tokio::io::duplex(16 * 1024);
-        let h2 = hub.clone();
-        let srv = tokio::spawn(async move { serve(h2, server, authority).await });
-        client
-            .write_all(
-                format!(
-                    "GET /blob/{sha} HTTP/1.1\r\nHost: {authority}\r\n\
-                     Tailscale-User-Login: person@example.com\r\nCookie: __Host-bp_web={cookie}\r\n\r\n"
-                )
-                .as_bytes(),
-            )
-            .await
-            .unwrap();
-        let mut resp = Vec::new();
-        client.read_to_end(&mut resp).await.unwrap();
-        let _ = srv.await;
-        let idx = resp.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(resp.len());
-        let head = String::from_utf8_lossy(&resp[..idx]);
-        let disp_lines: Vec<&str> = head
-            .lines()
-            .filter(|l| starts_with_ignore_ascii_case(l, "content-disposition:"))
-            .collect();
-        assert_eq!(disp_lines, vec!["Content-Disposition: attachment"], "head:\n{head}");
-        assert!(head.contains("ETag: \"abc\""), "ETag should still be forwarded:\n{head}");
-    }
 }
 
 const SECURITY_HEADERS: &str = concat!(

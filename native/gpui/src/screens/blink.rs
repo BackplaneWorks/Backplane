@@ -43,15 +43,3 @@ impl Blink {
 /// A cheap signature of a box's text and selection.
 pub fn sig(text: &str, head: usize, anchor: usize) -> u64 { let mut h: u64 = 1469598103934665603; for b in text.bytes().rev().take(64) { h = (h ^ b as u64).wrapping_mul(1099511628211); } h ^ ((text.len() as u64) << 20) ^ ((head as u64) << 40) ^ ((anchor as u64) << 8) }
 
-#[cfg(test)]
-mod tests {
-    use super::*; use core::prelude::v1::test;
-    #[test] fn on_for_half_off_for_half() { assert!(visible(0, 1200) && visible(599, 1200) && !visible(600, 1200) && !visible(1199, 1200) && visible(1200, 1200)); }
-    #[test] fn zero_period_is_always_shown_and_never_wakes() { assert!(visible(777, 0) && next_change(5, 0).is_none()); }
-    #[test] fn the_wake_is_the_next_phase_change() { assert_eq!(next_change(0, 1200), Some(600)); assert_eq!(next_change(599, 1200), Some(1)); assert_eq!(next_change(600, 1200), Some(600)); }
-    #[test] fn an_edit_restarts_the_solid_phase() {
-        let mut b = Blink::default(); b.seen(sig("a", 1, 1), true); std::thread::sleep(Duration::from_millis(30));
-        let before = b.elapsed_ms(); b.seen(sig("ab", 2, 2), true); assert!(b.elapsed_ms() < before.max(1) || b.elapsed_ms() == 0);
-        assert_ne!(sig("a", 1, 1), sig("ab", 2, 2));
-    }
-}

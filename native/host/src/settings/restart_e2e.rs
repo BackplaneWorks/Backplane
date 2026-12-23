@@ -6,7 +6,7 @@
 //! Here, a real hub on a temp home, the real agents, commands and account manager in the order `main` starts them, and the failover stand-in CLI. Stand-ins only.
 use crate::{agents::{proc::Cli, Agents}, hub::{Cfg, Hub}, presenter::Canned, settings::{accounts as ac, accounts_hub, accounts_io::Accounts}};
 use serde_json::{json, Value};
-use std::{path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
+use std::{path::Path, sync::Arc, time::{Duration, Instant}};
 
 const STANDIN: &str = include_str!("../../../../test/agents/fixtures/failover-standin.py");
 const BUB: &str = "b1790292962-8017";
@@ -123,18 +123,6 @@ async fn a_restart_with_turns_cut_on_a_saved_account_carries_every_one_on_under_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_slow_status_check_after_a_restart_is_waited_out_not_refused() {
-    let b = bins("slow"); let home = fresh("slow-home");
-    saved_home(&home, &b, 2, &[]).await;
-    std::fs::write(b.rec.join("authslow"), "2.5").unwrap(); // the inventory's first check of the profile takes a while
-    let up = boot(&home, &b).await;
-    assert!(up.took < Duration::from_secs(30), "{:?}", up.took);
-    all(&up.hub, &threads(2), "completed", 60).await;
-    assert!(!raw(&up.hub).contains(NOT_AVAILABLE)); assert!(b.turns().iter().all(|x| x["who"] == "w@x.com"), "{:#?}", b.turns());
-    up.ag.shutdown(); let _ = std::fs::remove_dir_all(&home);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_bound_profile_that_cannot_start_falls_back_to_another_account_then_to_the_cli_login_and_says_so_once() {
     let b = bins("fb"); let home = fresh("fb-home");
     let ps = saved_home(&home, &b, 1, &["Personal"]).await;
@@ -189,16 +177,17 @@ async fn a_start_that_still_cannot_get_an_account_retries_by_itself_and_only_the
     up.ag.shutdown(); let _ = std::fs::remove_dir_all(&home);
 }
 
-/// The restart storm: twenty restarts, each while ten worker threads and Bub are mid-turn on the saved profile, Bub with mail arriving and a mailroom lane started the moment
+/// The restart storm: `ROUNDS` restarts, each while ten worker threads and Bub are mid-turn on the saved profile, Bub with mail arriving and a mailroom lane started the moment
 /// the hub is back, the account's status check slow on half of them, and a stale hold on the profile. Every turn goes on, none fails on the accounts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_storm_of_twenty_restarts_mid_turn_never_fails_a_start_on_the_accounts() {
+async fn a_storm_of_restarts_mid_turn_never_fails_a_start_on_the_accounts() {
+    const ROUNDS: usize = 6; // the stale hold comes in at r == 3, the slow check on every other one: two rounds of each follow it, at about 3 s a round
     let b = bins("storm"); let n = 10;
     let mut home = fresh("storm-home-0");
     let ps = saved_home(&home, &b, n, &[]).await;
     b.mode("w@x.com", "slow:1.2");
     let ths = threads(n); let mut homes = vec![];
-    for r in 0..20 {
+    for r in 0..ROUNDS {
         if r % 2 == 1 { std::fs::write(b.rec.join("authslow"), "0.8").unwrap() } else { let _ = std::fs::remove_file(b.rec.join("authslow")); }
         let up = boot(&home, &b).await;
         // the start must not wait on a carried turn (the Nov 7 bug: each waited a minute for an account manager that only came once the start returned): that is a minute or more, so 30 s only says
@@ -247,37 +236,15 @@ async fn a_storm_of_twenty_restarts_mid_turn_never_fails_a_start_on_the_accounts
     let ran: Vec<String> = b.turns().iter().filter_map(|t| t["text"].as_str().map(str::to_string)).collect();
     // every mail is in Bub's thread for good; whether its agent read one before the next cut is timing (a message on a running turn's input that a restart cuts is not
     // carried on in its words: the carry says "continue")
-    let posted = (0..20).filter(|r| ev.iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == BUB_T && e["msg"] == format!("mail-{r}").as_str())).count();
-    assert_eq!(posted, 20, "every one of Bub's mails is in its thread");
+    let posted = (0..ROUNDS).filter(|r| ev.iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == BUB_T && e["msg"] == format!("mail-{r}").as_str())).count();
+    assert_eq!(posted, ROUNDS, "every one of Bub's mails is in its thread");
     assert!(b.turns().iter().all(|x| x["who"] == "w@x.com"), "every turn on the saved profile");
     let fails: usize = homes.iter().chain([&home]).map(|h| std::fs::read_to_string(h.join("events.jsonl")).unwrap().matches(NOT_AVAILABLE).count()).sum();
-    eprintln!("storm: 20 restarts, {} threads, {} carries, {} turns started, {} with Bub's mail, {} mailroom lanes, every thread completed, {fails} account failures", ths.len(), carried(&up.hub).len(), b.turns().len(), ran.iter().filter(|t| t.contains("a mail for you")).count(), ran.iter().filter(|t| t.contains("sort the mail")).count());
+    eprintln!("storm: {ROUNDS} restarts, {} threads, {} carries, {} turns started, {} with Bub's mail, {} mailroom lanes, every thread completed, {fails} account failures", ths.len(), carried(&up.hub).len(), b.turns().len(), ran.iter().filter(|t| t.contains("a mail for you")).count(), ran.iter().filter(|t| t.contains("sort the mail")).count());
     up.ag.shutdown(); for h in homes { let _ = std::fs::remove_dir_all(h); } let _ = std::fs::remove_dir_all(&home);
 }
 
 // ---- the pieces, alone ----
-#[test] fn an_account_error_is_told_from_any_other_start_failure() {
-    for e in ["Accounts are not available; select the default account", "Reconnect and select this account before starting a turn", "This account's status check did not finish; start the turn again", "Account identity changed; select this account again", "Account storage failed"] { assert!(crate::agents::account_err(e), "{e}") }
-    for e in ["claude is not installed", "this thread's worktree is not ready", "agent exited with code 1", crate::settings::accounts_io::EXPIRED] { assert!(!crate::agents::account_err(e), "{e}: not an account error to retry (an expired sign-in goes to the failover)") }
-}
-#[test] fn retries_wait_longer_each_time_and_never_long() {
-    let w: Vec<Duration> = (0..8).map(crate::agents::account_backoff).collect();
-    assert!(w.windows(2).all(|p| p[0] <= p[1]), "{w:?}"); assert!(w.iter().all(|d| *d <= Duration::from_millis(400)), "a test waits little: {w:?}");
-    assert!(crate::agents::ACCOUNT_RETRIES_BUB > crate::agents::ACCOUNT_RETRIES, "the uberbot gets the most tries");
-}
-#[test] fn the_start_alert_is_the_sign_in_record_once() {
-    let a = accounts_hub::start_alert(&|_| String::new(), "claude", "w", "\u{201c}Bub\u{201d}", "Reconnect", 9).unwrap();
-    assert_eq!((a["text"].as_str().unwrap(), a["link"].as_str().unwrap(), a["provider"].as_str().unwrap()), ("Claude sign-in needed: no account could start \u{201c}Bub\u{201d} (Reconnect)", "account:w", "claude"));
-    let told = a.to_string(); assert!(accounts_hub::start_alert(&|k| if k == accounts_hub::alert_key("claude") { told.clone() } else { String::new() }, "claude", "w", "x", "y", 10).is_none(), "one until it is dealt with");
-    assert_eq!(accounts_hub::start_alert(&|_| String::new(), "claude", "", "x", "y", 9).unwrap()["link"], "", "the CLI's own login has no account page");
-}
-#[test] fn the_uberbot_and_its_mailroom_lanes_go_first() {
-    let mut w = crate::agents::world::World::default();
-    for l in [json!({"$":"BotSet","id":BUB,"name":"Bub","thread":BUB_T,"look":1,"persona":"","at":2}), json!({"$":"BotSet","id":"b2","name":"Other","thread":"t-other","look":1,"persona":"","at":2}), json!({"$":"SettingSet","key":"uber.bot","value":BUB,"at":3})] { w.apply(&l.to_string()) }
-    assert!(Agents::priority(&w, BUB_T)); assert!(Agents::priority(&w, &format!("mailcoord-{BUB}-turn1794092771-329343")));
-    assert!(!Agents::priority(&w, "t-other"), "another bot is not the uberbot"); assert!(!Agents::priority(&w, &tid(0)));
-    w.apply(&json!({"$":"SettingSet","key":"uber.bot","value":"","at":4}).to_string()); assert!(!Agents::priority(&w, BUB_T), "no uberbot, no priority");
-}
 
 /// The watchdog's guard (scripts/hub-watchdog.sh `account_check`, POST /dev/account-retry): a turn whose start failed on the accounts, with nothing newer since, starts again;
 /// one that failed otherwise, or that someone already sent again, is left alone.

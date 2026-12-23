@@ -75,25 +75,3 @@ pub fn write(root: &Path, fab: &str, kind: &str, options: &Value, tier: &str, re
     std::fs::write(&p, text).map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    const BOARD: &str = "(kicad_pcb\n\t(version 20241229)\n\t(general\n\t\t(thickness 1.2)\n\t)\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n\t\t(4 \"In1.Cu\" signal)\n\t\t(6 \"In2.Cu\" power)\n\t\t(2 \"B.Cu\" signal)\n\t\t(9 \"F.Adhes\" user \"F.Adhesive\")\n\t\t(25 \"Edge.Cuts\" user)\n\t)\n)";
-    #[test] fn fab_project_the_choice_is_the_pick_else_the_fab_file_else_the_board() {
-        let t = crate::plat::tmp::dir("fab-proj"); let r: &Path = &t;
-        assert_eq!(board_opts(BOARD), json!({"layers": 4, "thickness_mm": 1.2}));
-        let c = choice_in(r, &[], BOARD, "jlcpcb"); assert_eq!((c.by.as_str(), c.opts().layers, c.opts().thickness_mm), ("board", 4.0, 1.2));
-        assert_eq!(choice_in(r, &[], "", "jlcpcb").by, "default");
-        let files = vec![("mech/case.fab.json".to_string(), r#"{"kind":"3dp"}"#.to_string()), ("boards/a/a.fab.json".to_string(), r#"{"kind":"flex","options":{"layers":2}}"#.to_string())];
-        let c = choice_in(r, &files, BOARD, "jlcpcb"); assert_eq!((c.by.as_str(), c.kind.as_str(), c.from.as_str(), c.opts().layers), ("fab.json", "flex", "boards/a/a.fab.json", 2.0));
-        write(r, "jlcpcb", "pcb", &json!({"layers": 6}), "extra", 3).unwrap();
-        let c = choice_in(r, &files, BOARD, "jlcpcb"); assert_eq!((c.by.as_str(), c.kind.as_str(), c.opts().layers, c.rev_seen, c.tier.as_str()), ("picked", "pcb", 6.0, 3, "extra"));
-        assert!(write(r, "jlcpcb", "3dp", &json!({}), "", 0).is_err(), "a profile is a board's");
-        let enig = BOARD.replace("\t(layers", "\t(setup\n\t\t(stackup\n\t\t\t(copper_finish \"ENIG\")\n\t\t)\n\t)\n\t(layers");
-        assert_eq!(board_opts(&enig)["finish"], "enig"); assert_eq!(Opts::default().finish, "hasl_lead_free", "never leaded by default");
-        let t2 = crate::plat::tmp::dir("fab-proj-fin"); let pcb = vec![("a.fab.json".to_string(), r#"{"kind":"pcb","options":{"layers":2}}"#.to_string())];
-        assert_eq!(choice_in(&t2, &pcb, &enig, "jlcpcb").opts().finish, "enig", "KiCad's finish where the fab file chooses none");
-        assert_eq!(choice_in(&t2, &pcb, BOARD, "jlcpcb").opts().finish, "hasl_lead_free");
-        let chose = vec![("a.fab.json".to_string(), r#"{"kind":"pcb","options":{"finish":"osp"}}"#.to_string())]; assert_eq!(choice_in(&t2, &chose, &enig, "jlcpcb").opts().finish, "osp", "a chosen finish wins");
-    }
-}

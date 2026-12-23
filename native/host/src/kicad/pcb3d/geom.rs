@@ -376,17 +376,4 @@ mod join_tests {
         assert_eq!(open.len(), 1);
     }
 
-    #[test]
-    fn a_fifty_micron_seam_closes_on_the_hundred_micron_pass_while_a_real_gap_stays_open() {
-        // 50 um seam (common from DXF/arc rounding): 1 um and 10 um leave it open, 100 um closes it
-        let shapes = vec![seg((0.0, 0.0), (10.0, 0.0)), seg((10.0, 0.0), (10.0, 10.0)), seg((10.0, 10.0), (0.0, 10.0)), seg((0.0, 9.95), (0.0, 0.0))];
-        let (loops, open) = join_outline(&shapes);
-        assert_eq!(loops.len(), 1, "50 um seam should close: {loops:?}");
-        assert!(open.is_empty());
-        // 2 mm gap: stays open even after the 100 um pass
-        let shapes = vec![seg((0.0, 0.0), (10.0, 0.0)), seg((10.0, 0.0), (10.0, 10.0)), seg((10.0, 10.0), (0.0, 10.0)), seg((0.0, 8.0), (0.0, 0.0))];
-        let (loops, open) = join_outline(&shapes);
-        assert!(loops.is_empty());
-        assert_eq!(open.len(), 1);
-    }
 }

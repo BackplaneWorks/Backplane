@@ -561,32 +561,6 @@ pub fn start(hub: &Arc<Hub>, ag: Option<&Arc<crate::agents::Agents>>) {
     policy::start(hub);
 }
 
-/// The outputs of a project folder (REVIEW_ROOT, a copy) against a fresh export with KICAD_CLI: by hand only.
-#[cfg(test)]
-#[test] #[ignore] fn review_outputs_on_a_copy() {
-    let (Ok(root), Ok(cli)) = (std::env::var("REVIEW_ROOT"), std::env::var("KICAD_CLI")) else { return };
-    let r = Path::new(&root); let (o, _) = newest_outputs(r); let o = o.unwrap(); let pcb = crate::files::kicad::project::read(&root).pcb;
-    let t = crate::plat::tmp::dir("review-export"); let t0 = std::time::Instant::now();
-    println!("OUTPUTS {} {:?} in {} ms", o.dir, stale_vs_export(&cli, &pcb, &t.join("x"), &r.join(&o.dir)), t0.elapsed().as_millis());
-}
-/// The judged evidence of a project folder (REVIEW_ROOT, a copy), printed: by hand only.
-#[cfg(test)]
-#[test] #[ignore] fn review_judged_on_a_copy() {
-    let Ok(root) = std::env::var("REVIEW_ROOT") else { return };
-    let rt = tokio::runtime::Runtime::new().unwrap(); let v = rt.block_on(judged_evidence(Path::new(&root))).unwrap();
-    println!("JUDGED {} parts, {} more", v["parts"].as_array().unwrap().len(), v["more"]);
-    for p in v["parts"].as_array().unwrap().iter().take(6) { println!("  {} {} pins {} pads {} pitch {} ds {}", p["reference"], p["mpn"], p["symbol_pins"].as_array().unwrap().len(), p["pads"]["count"], p["pads"]["pitch_mm"], !p["datasheet"].as_str().unwrap_or("").is_empty()) }
-}
-/// A run of the file checks on a project folder named by REVIEW_ROOT (a copy), printed: by hand only.
-#[cfg(test)]
-#[test] #[ignore] fn review_run_on_a_copy() {
-    let Ok(root) = std::env::var("REVIEW_ROOT") else { return };
-    let pro = crate::files::kicad::project::read(&root).pro; let sch = crate::files::kicad::bompanel::sch_of(&pro);
-    let lines = crate::files::kicad::bompanel::lines(&crate::files::kicad::bompanel::parts_now(&pro, &sch).0);
-    let h = crate::plat::tmp::dir("review-copy"); let (fs, sk) = run_files(&h, Path::new(&root), &lines, false);
-    let v = run_json(0, "save", "", &Value::Null, &fs, &sk, 0);
-    println!("REVIEW {} {}", v["counts"], v["by_source"]); for f in v["findings"].as_array().unwrap() { println!("  {} [{}] {} | {}", f["severity"], f["source"], f["title"], f["anchors"].as_array().map_or(0, Vec::len)) } for s in sk { println!("  skipped: {s}") }
-}
 #[cfg(test)]
 mod tests {
     use super::*;

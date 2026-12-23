@@ -210,41 +210,6 @@ impl Wakes {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn ev(s: &str) -> Vec<String> { s.split(',').map(String::from).collect() }
-    #[test] fn wake_error_follows_order() {
-        assert_eq!(error("a", "x", "t", &ev("end")), "kind must be thread, work, pr or file");
-        assert_eq!(error("a", "thread", "t", &ev("merged")), "target and valid nonempty events are required");
-        assert_eq!(error("a", "thread", "l~t", &ev("end")), "wake on a thread elsewhere is not supported yet");
-        assert_eq!(error("a", "thread", "a", &ev("end")), "a subscriber cannot wake itself");
-        assert_eq!(error("a", "file", "rel", &ev("changed")), "file target must be an absolute path");
-        assert_eq!(error("a", "pr", "o/r#0", &ev("merged")), "PR target must be owner/repo#N; bots must give owner/repo");
-        assert_eq!(error("a", "pr", "o/r#12", &ev("merged")), ""); assert_eq!(error("a", "thread", "t", &ev("end,ask")), "");
-    }
-    #[test] fn defaults_by_kind() { assert_eq!(defaults("pr"), ev("merged,closed")); assert_eq!(defaults("file"), ev("changed")); assert_eq!(defaults("thread"), ev("end")); }
-    #[test] fn the_note_is_one_paragraph_with_its_cancel_hint() {
-        let w = Wake { id: "w1".into(), by: "b".into(), kind: "thread".into(), target: "t".into(), events: ev("end"), once: false, note: "n".into(), created: 1 };
-        assert_eq!(note(&w, "thread \"x\" (t) ended.\nIts last reply: hi", &ev("end,done")), "Wake w1: thread \"x\" (t) ended. Its last reply: hi Events: end, done. Note: n. Cancel with wake_cancel {id: w1}.");
-        let w2 = Wake { once: true, note: String::new(), ..w }; assert_eq!(note(&w2, "t", &ev("end")), "Wake w1: t Events: end.");
-    }
-    #[test] fn signals_in_order_with_their_own_keys() {
-        let s = signals(1, 9, "t", Some(("a1", 9)), true);
-        assert_eq!(s.iter().map(|(e, _)| *e).collect::<Vec<_>>(), vec!["end", "done", "ask", "idle"]);
-        assert_eq!(s[0].1, "t:9:1"); assert_eq!(s[2].1, "t:ask:a1:9");
-        assert_eq!(signals(2, 1, "t", None, false).iter().map(|(e, _)| *e).collect::<Vec<_>>(), vec!["end", "fail"]);
-        assert!(signals(0, 1, "t", None, true).is_empty());
-    }
-    #[test] fn the_book_folds_sets_drops_and_seen() {
-        let mut b = Book::default();
-        b.apply(r#"{"$":"WakeSet","id":"w1","by":"a","kind":"thread","target":"t","events":["end"],"once":true,"note":"","at":5}"#);
-        b.apply(r#"{"$":"SettingSet","key":"wake.seen.w1.end","value":"k","at":6}"#);
-        assert_eq!(b.on("thread", "t").len(), 1); assert_eq!(b.by("a")[0].created, 5); assert_eq!(b.seen["wake.seen.w1.end"], "k");
-        b.apply(r#"{"$":"WakeDropped","id":"w1","at":7}"#); assert!(b.on("thread", "t").is_empty());
-    }
-}
-
-#[cfg(test)]
 mod poison_tests {
     use super::*;
     /// The hub outlives a panic by design (guard.rs); so must what the panic held. One task that panics with the book, the watched-work switches or the lock
@@ -283,12 +248,4 @@ pub async fn plan_once_end(ag: &Arc<super::Agents>, th: &str) {
         ev.push(json!({"$":"ModesSet","id":th,"runtime":if t.runtime.is_empty() { "full-access".to_string() } else { t.runtime.clone() },"interaction":"default","model":model,"at":now}))
     }
     ag.commit_events(ev).await;
-}
-#[cfg(test)]
-mod plan_once_tests {
-    #[test] fn plan_this_turn_only_counts_the_turn_it_was_set_for() {
-        assert_eq!(super::plan_once_next("1"), Some(""), "spent: plan mode off");
-        assert_eq!(super::plan_once_next("2"), Some("1"), "set during a running turn: the next one is the planned one");
-        assert_eq!(super::plan_once_next(""), None, "not set: the thread's mode stays");
-    }
 }

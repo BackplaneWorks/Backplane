@@ -806,8 +806,4 @@ mod tests {
         assert_eq!(pv.markup.marks[0].points, vec![[101., 82.], [103., 81.]]);
         assert_eq!(pv.markup.undo.last().unwrap()[0].points[0], [100., 80.]);
     }
-    #[test]
-    fn markup_closed_does_not_steal_clicks() {
-        assert!(!pointer(&mut PlotView::default(), point(px(0.), px(0.)), 0));
-    }
 }

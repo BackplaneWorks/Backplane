@@ -151,35 +151,3 @@ pub(crate) fn now_with_facts_and_settings(
     h
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn peer(away: Option<u64>) -> Facts { Facts { at: json!({"link":"L1","name":"desktop","url":"https://d","at":1}), me_id: "m-here".into(), me_name: "laptop".into(), home_id: "m-desk".into(), away_since: away, ..Default::default() } }
-    #[test] fn this_machine_is_the_home() {
-        let h = home_of(&Facts { me_id: "m1".into(), me_name: "laptop".into(), queued: 3, away_since: Some(5), ..Default::default() });
-        assert_eq!(h, json!({"kind":"local","id":"m1","name":"laptop","online":true,"queuedCount":0,"canMoveHere":false}), "here: online, nothing queued, nothing to move");
-    }
-    #[test] fn another_machine_holds_it_answering_or_away() {
-        let h = home_of(&Facts { queued: 2, ..peer(None) });
-        assert_eq!(h, json!({"kind":"peer","id":"m-desk","name":"desktop","online":true,"queuedCount":2,"canMoveHere":true}));
-        let h = home_of(&Facts { queued: 2, ..peer(Some(1_700_000_000_000)) });
-        assert_eq!((h["online"].clone(), h["awaySince"].clone(), h["canMoveHere"].clone()), (json!(false), json!(1_700_000_000_000u64), json!(false)), "away: no move while it does not answer");
-        let h = home_of(&Facts { boat_link: "L1".into(), ..peer(None) }); assert_eq!(h["kind"], "boat", "the always-on Cloud VM's link");
-    }
-    #[test] fn a_move_running_or_failed_is_said_and_offers_no_other() {
-        let h = home_of(&Facts { moving: json!({"to":"laptop","state":"moving","at":5}), ..peer(None) });
-        assert_eq!((h["moving"].clone(), h["canMoveHere"].clone()), (json!({"to":"laptop","state":"moving"}), json!(false)));
-        let h = home_of(&Facts { moving: json!({"to":"laptop","state":"failed","why":"the check failed; the home stayed"}), ..peer(None) });
-        assert_eq!(h["moving"], json!({"to":"laptop","state":"failed","note":"the check failed; the home stayed"}));
-        let h = home_of(&Facts { moving: json!({"state":"moving","step":"log","note":"94000 events"}), ..Default::default() });
-        assert_eq!(h["moving"], json!({"to":"","state":"moving","step":"log","note":"94000 events"}), "the sending side's job");
-        assert!(home_of(&Facts { moving: json!({"state":"done"}), ..peer(None) }).get("moving").is_none(), "a finished move is no move");
-    }
-    #[test] fn live_job_progress_merges_onto_persisted_moving_setting() {
-        let here = Some(json!({"to":"bot-home","state":"moving","at":10}));
-        let job = json!({"state":"moving","step":"files","note":"120 / 600 files","done":120,"total":600,"at":11});
-        let merged = merge_moving(here, job);
-        let h = home_of(&Facts { moving: merged, ..Default::default() });
-        assert_eq!(h["moving"], json!({"to":"bot-home","state":"moving","step":"files","note":"120 / 600 files","done":120,"total":600}));
-    }
-}

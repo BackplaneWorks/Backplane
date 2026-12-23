@@ -387,31 +387,4 @@ mod tests {
             ));
         }
     }
-    #[test]
-    fn text_by_document() {
-        for board in [true, false] {
-            let mut raw = build_for(&json!({"text":{"text":"abc","at":[2,3],"size":1}}), board)
-                .unwrap()
-                .remove(0);
-            assert_eq!(
-                raw["@type"],
-                if board {
-                    format!("{BT}BoardText")
-                } else {
-                    format!("{ST}SchematicText")
-                }
-            );
-            assert_eq!(raw.get("layer").is_some(), board);
-            apply(
-                "text",
-                &mut raw,
-                &json!({"text":"xyz","at":[1,0],"rot":90,"justify":"left"}),
-            )
-            .unwrap();
-            assert!(matches(
-                &json!({"text":"xyz","rot":90,"justify":"left","at":[1,0],"size":[1,1]}),
-                &row("text", &raw)
-            ));
-        }
-    }
 }

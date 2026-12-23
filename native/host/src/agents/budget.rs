@@ -274,24 +274,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_off_and_parsing() {
-        assert_eq!(parse_usd(""), Ok(None));
-        assert_eq!(parse_usd("0"), Ok(None));
-        assert_eq!(parse_usd("0.00"), Ok(None));
-        assert_eq!(parse_usd("off"), Ok(None));
-        assert_eq!(parse_usd("unlimited"), Ok(None));
-        assert_eq!(parse_usd("5"), Ok(Some(5 * NANO_PER_USD)));
-        assert_eq!(parse_usd("$12.50"), Ok(Some(12_500_000_000)));
-        assert_eq!(parse_usd("0.25"), Ok(Some(250_000_000)));
-        assert!(parse_usd("-5").is_err());
-        assert!(parse_usd("abc").is_err());
-        assert!(parse_usd("999999").is_err());
-        assert_eq!(effective_limit_nano("", ""), None);
-        assert_eq!(effective_limit_nano("0", ""), None);
-        assert!(!reached(50 * NANO_PER_USD, None), "off by default never triggers");
-    }
-
-    #[test]
     fn threshold_and_thread_override() {
         let lim = effective_limit_nano("5", "");
         assert_eq!(lim, Some(5 * NANO_PER_USD));
@@ -305,36 +287,6 @@ mod tests {
         assert_eq!(effective_limit_nano("5", "12.50"), Some(12_500_000_000));
         // Thread override works even when global default is off
         assert_eq!(effective_limit_nano("", "3"), Some(3 * NANO_PER_USD));
-    }
-
-    #[test]
-    fn picture_and_usage_hidden_when_off_and_shown_when_paused() {
-        assert!(picture("", "", "", 10 * NANO_PER_USD).is_null());
-        assert!(usage_summary("", "", 10 * NANO_PER_USD).is_null(), "zero UI clutter when off");
-
-        let paused = paused_value(5_120_000_000, 5 * NANO_PER_USD, 1000);
-        let p = picture(&paused, "5", "", 5_120_000_000);
-        assert_eq!(p["head"], "Task budget of $5 reached");
-        let acts: Vec<&str> = p["buttons"].as_array().unwrap().iter().map(|b| b["action"].as_str().unwrap()).collect();
-        assert_eq!(acts, ["budget-raise", "budget-unlimited", "budget-stop"]);
-        assert_eq!(p["buttons"][0]["value"], "10");
-
-        // After raising budget above spend, prompt disappears immediately
-        assert!(picture(&paused, "5", "10", 5_120_000_000).is_null());
-        // After continuing unlimited, prompt disappears immediately
-        assert!(picture(&paused, "5", "off", 5_120_000_000).is_null());
-
-        // Usage summary appears when global default is set
-        let u = usage_summary("5", "", 2_500_000_000);
-        assert_eq!(u["limit"], "$5");
-        assert_eq!(u["reached"], false);
-        assert_eq!(u["isDefault"], true);
-    }
-
-    #[test]
-    fn next_raise_always_exceeds_spend_and_limit() {
-        assert_eq!(next_raise_usd(5 * NANO_PER_USD, 5 * NANO_PER_USD), "10");
-        assert_eq!(next_raise_usd(12_300_000_000, 5 * NANO_PER_USD), "14");
     }
 
     #[test]

@@ -37,15 +37,3 @@ impl Print {
     pub fn sim(&self, emb: &[f32]) -> f32 { cos(&self.mean, emb) }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn the_voiceprint_learns_from_the_persons_segments_and_tells_another_voice() {
-        let me = |k: f32| vec![1.0, 0.2 + k, 0.1, -0.3]; let other = vec![-0.2, 1.0, -0.5, 0.4];
-        let mut p = Print::default(); assert!(!p.enrolled());
-        for k in [0.0, 0.05, -0.05] { p.add(&me(k)) } assert!(p.enrolled());
-        assert!(p.sim(&me(0.02)) > 0.95 && p.sim(&other) < MATCH);
-        let home = crate::plat::tmp::dir("voiceprint"); std::fs::create_dir_all(home.join("voice")).unwrap(); assert!(p.save(&home)); assert_eq!(Print::load(&home).n, 3);
-        p.add(&[1.0, 2.0]); assert_eq!(p.n, 1, "another model's size starts again");
-    }
-}

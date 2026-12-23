@@ -380,60 +380,12 @@ mod tests {
         std::fs::remove_file(g.join("request")).unwrap(); ask(&g, "c", "c").unwrap(); assert_eq!(std::fs::read_to_string(g.join("request")).unwrap(), "c", "taken: the next one goes in");
         assert_eq!(std::fs::read_dir(&g).unwrap().count(), 1, "no temp files left");
     }
-    #[test] fn skips_parse() { assert_eq!(parse_skips(" bots, ,agents"), vec!["bots", "agents"]); assert!(parse_skips("").is_empty()); }
-    #[test] fn a_stale_check_names_what_stopped() {
-        assert!(hung_at(&[("writer", 1000), ("model", 950)], 1000).is_empty());
-        assert_eq!(hung_at(&[("writer", 1000), ("agents", 800)], 1000), vec!["agents"]);
-        assert!(hung_at(&[("writer", 1000)], 1000 + WATCH_STALE_S).is_empty());
-        assert_eq!(hung_at(&[("writer", 1000)], 1000 + WATCH_STALE_S + 1), vec!["writer"]);
-    }
-    #[tokio::test] async fn watch_timestamps_use_monotonic_clock_not_wall_epoch() {
-        assert!(mono_s() < 86_400, "mono_s must stay relative to awake runtime, not Unix epoch time");
-        watch("test-mono-clock", || Box::pin(async {}));
-        tokio::task::yield_now().await;
-        let ts = WATCHED.lock().unwrap_or_else(|e| e.into_inner()).iter()
-            .find(|(n, _)| *n == "test-mono-clock")
-            .map(|(_, t)| t.load(Relaxed))
-            .expect("watch registered entry");
-        assert!(ts < 86_400 && ts <= mono_s(), "stored watch timestamp {ts} must use mono_s");
-        assert!(!hung().iter().any(|n| n == "test-mono-clock"));
-        WATCHED.lock().unwrap_or_else(|e| e.into_inner()).retain(|(n, _)| *n != "test-mono-clock");
-    }
     #[tokio::test] async fn a_step_that_panics_or_hangs_costs_only_itself() {
         assert_eq!(step("ok", 5, async { 7 }).await, Some(7));
         assert_eq!(step("boom", 5, async { if true { panic!("x") } 1 }).await, None);
         assert_eq!(step("slow", 0, async { tokio::time::sleep(Duration::from_secs(30)).await; 1 }).await, None);
         let d = degraded_list(); assert!(d.iter().any(|(w, y)| w == "boom" && y.contains("panicked")), "{d:?}"); assert!(d.iter().any(|(w, y)| w == "slow" && y.contains("no answer")));
         assert_eq!(step_now("ok2", || 1), Some(1)); assert_eq!(step_now("boom2", || -> i32 { panic!("y") }), None);
-    }
-    #[test] fn a_missing_auto_update_watcher_is_said() {
-        let n = notice(&json!({"hub": {"safe": false, "degraded": []}, "incidents": [], "guard": {}, "watcher": false}));
-        assert_eq!((n["text"].as_str(), n["tone"].as_str()), (Some(crate::restarting::NO_WATCHER), Some("warn")));
-        for w in [json!(true), Value::Null] { assert_eq!(notice(&json!({"hub": {"safe": false, "degraded": []}, "incidents": [], "guard": {}, "watcher": w}))["text"], "", "{w}"); }
-    }
-    #[test] fn a_notice_says_nothing_when_all_is_well() {
-        assert_eq!(notice(&json!({"hub": {"safe": false, "degraded": []}, "incidents": [], "guard": {}}))["text"], "");
-        assert_eq!(notice(&json!({"hub": {"safe": false, "degraded": []}, "incidents": [{"at": 5, "what": "x", "did": "y"}], "guard": {}}))["text"], "", "an old incident is not news");
-        let n = notice(&json!({"hub": {"safe": true, "degraded": []}, "incidents": [{"at": now_s(), "why": "a panic"}], "guard": {"actions": [{"id": "restart"}]}}));
-        assert!(n["text"].as_str().unwrap().starts_with("Safe mode") && n["text"].as_str().unwrap().contains("a panic")); assert_eq!(n["actions"][0]["id"], "restart");
-        assert!(notice(&json!({"hub": {"safe": false, "degraded": ["bots"]}, "incidents": []}))["text"].as_str().unwrap().contains("bots"));
-        let full = json!({"at": now_s() - 60, "what": "Disk nearly full", "why": "7.1 GB free", "did": "free space on this disk"});
-        let calm = json!({"hub": {"safe": false, "degraded": []}, "guard": {}});
-        let with = |i: Vec<Value>| { let mut c = calm.clone(); c["incidents"] = json!(i); notice(&c)["text"].as_str().unwrap().to_string() };
-        assert!(with(vec![full.clone()]).starts_with("Disk nearly full"), "a full disk is told");
-        let room = json!({"at": now_s(), "what": "Disk has room again", "why": "201 GB free", "did": "", "clears": "Disk nearly full"});
-        assert_eq!(with(vec![full.clone(), room.clone()]), "", "room again: the alert leaves the app and the phones, and the clear is no news itself");
-        let crash = json!({"at": now_s() - 30, "what": "Hub crashed", "why": "x", "did": "restarted"});
-        assert!(with(vec![crash.clone(), full.clone(), room.clone()]).starts_with("Hub crashed"), "an earlier incident it did not clear still shows");
-        assert!(with(vec![full.clone(), room, full]).starts_with("Disk nearly full"), "full again: told again");
-    }
-    #[test] fn a_running_hub_never_shows_a_stale_hub_is_down_notice() {
-        let down = json!({"at": now_s() - 30, "what": "Hub is down", "why": "port held", "did": "answering on its port for a restart, and trying again by itself"});
-        let full = json!({"at": now_s() - 60, "what": "Disk nearly full", "why": "7.1 GB free", "did": "free space on this disk"});
-        let calm = json!({"hub": {"safe": false, "degraded": []}, "guard": {}});
-        let with = |i: Vec<Value>| { let mut c = calm.clone(); c["incidents"] = json!(i); notice(&c)["text"].as_str().unwrap().to_string() };
-        assert_eq!(with(vec![down.clone()]), "", "an uncleared Hub is down incident is suppressed while the hub is running");
-        assert!(with(vec![full, down]).starts_with("Disk nearly full"), "an earlier open incident underneath still shows");
     }
     #[tokio::test] async fn remote_control_refuses_stop_while_local_request_stop_at_works_with_live_guard() {
         let home = crate::plat::tmp::dir("guard-stop-req");

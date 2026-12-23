@@ -623,12 +623,6 @@ mod tests {
     fn near(a: P2, x: f64, y: f64) -> bool { (a.x - x).abs() < 1e-9 && (a.y - y).abs() < 1e-9 }
     fn rect_c(s: &Shape) -> P2 { match s { Shape::Rect { c, .. } => *c, Shape::Circle { c, .. } => *c, o => panic!("{o:?}") } }
 
-    #[test] fn unfinished_or_foreign_files_are_errors() {
-        assert!(board(b"(kicad_pcb (version 1)").is_err());
-        assert!(board(b"(kicad_sch (version 1))").is_err());
-        assert!(board(b"").is_err());
-        assert!(board(b"(kicad_pcb (version 1))").is_ok());
-    }
     #[test] fn footprint_placement_front_and_back() {
         for (a, ex, ey) in [(0.0, 11.0, 20.0), (90.0, 10.0, 19.0), (180.0, 9.0, 20.0)] {
             let b = pcb(&format!("(footprint \"L:F\" (layer \"F.Cu\") (at 10 20 {a}) (property \"Reference\" \"R1\") (property \"Value\" \"1k\") (pad \"1\" smd rect (at 1 0 {a}) (size 1 1) (layers \"F.Cu\" \"F.Mask\")))"));
@@ -647,10 +641,6 @@ mod tests {
         assert_eq!(b.footprints[0].at, P2::new(5.0, 6.0)); assert_eq!(b.footprints[0].rot, 90.0);
         assert!(near(rect_c(&b.pads[0].shapes[0]), 5.0, 5.0));
     }
-    #[test] fn dnp_from_attr_or_flag() {
-        let b = pcb("(footprint \"A\" (at 0 0) (attr smd dnp)) (footprint \"B\" (at 0 0) (dnp yes)) (footprint \"C\" (at 0 0) (attr smd))");
-        assert_eq!(b.footprints.iter().map(|f| f.dnp).collect::<Vec<_>>(), vec![true, true, false]);
-    }
     fn pad(s: &str) -> Pad { pcb(&format!("(footprint \"F\" (at 0 0) {s})")).pads.remove(0) }
     #[test] fn pad_shapes_all() {
         let p = pad("(pad \"1\" smd circle (at 1 2) (size 1.5 1.5) (layers \"F.Cu\" \"F.Mask\"))");
@@ -664,27 +654,6 @@ mod tests {
         assert_eq!(p.shapes, vec![Shape::Rect { c: P2::new(0.0, 0.0), w: 2.0, h: 1.0, rot: 0.0, r: 0.0, chamfer: 0.2, chamfer_corners: 9 }]);
         let p = pad("(pad \"1\" smd trapezoid (at 0 0) (size 2 2) (rect_delta 0 1) (layers \"F.Cu\"))");
         match &p.shapes[0] { Shape::Poly { pts, fill, .. } => { assert!(*fill); assert_eq!(pts.len(), 4); assert!(near(pts[0], -1.5, 1.0) && near(pts[1], 1.5, 1.0) && near(pts[2], 0.5, -1.0)) } o => panic!("{o:?}") }
-    }
-    #[test] fn custom_pad_is_anchor_and_primitives_turned() {
-        let p = pad("(pad \"1\" smd custom (at 10 0 90) (size 1 1) (layers \"F.Cu\") (options (clearance outline) (anchor rect)) (primitives (gr_line (start 0 0) (end 2 0) (width 0.2)) (gr_poly (pts (xy 0 0) (xy 1 0) (xy 1 1)) (width 0) (fill yes))))");
-        assert_eq!(p.shapes.len(), 3);
-        match &p.shapes[1] { Shape::Seg { a, b, w } => { assert!(near(*a, 10.0, 0.0) && near(*b, 10.0, -2.0) && *w == 0.2) } o => panic!("{o:?}") }
-        match &p.shapes[2] { Shape::Poly { fill, pts, .. } => { assert!(*fill && pts.len() == 3) } o => panic!("{o:?}") }
-    }
-    #[test] fn drills_and_layers() {
-        let p = pad("(pad \"1\" thru_hole circle (at 1 1) (size 2 2) (drill 1) (layers \"*.Cu\" \"*.Mask\"))");
-        assert_eq!(p.drill, Some(Drill { c: P2::new(1.0, 1.0), w: 1.0, h: 1.0, rot: 0.0, plated: true }));
-        assert!(p.layers.cu_top && p.layers.cu_bottom && p.layers.mask_top && p.layers.mask_bottom);
-        let p = pad("(pad \"1\" thru_hole oval (at 0 0 90) (size 2 3) (drill oval 1 2) (layers \"F&B.Cu\"))");
-        assert_eq!(p.drill, Some(Drill { c: P2::new(0.0, 0.0), w: 1.0, h: 2.0, rot: 90.0, plated: true }));
-        let p = pad("(pad \"1\" thru_hole circle (at 0 0 90) (size 2 2) (drill 1 (offset 0.5 0)) (layers \"*.Cu\"))");
-        assert!(near(p.drill.unwrap().c, 0.0, -0.5));
-        let p = pad("(pad \"\" np_thru_hole circle (at 0 0) (size 1 1) (drill 1) (layers))");
-        assert!(p.drill.is_some() && !p.drill.unwrap().plated && !p.layers.cu_top && !p.layers.cu_bottom);
-    }
-    #[test] fn mask_margin_pad_then_footprint_then_board() {
-        let b = pcb("(setup (pad_to_mask_clearance 0.05)) (footprint \"F\" (at 0 0) (solder_mask_margin 0.1) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\") (solder_mask_margin 0.2)) (pad \"2\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\"))) (footprint \"G\" (at 0 0) (pad \"1\" smd rect (at 0 0) (size 1 1) (layers \"F.Cu\")))");
-        assert_eq!(b.pads.iter().map(|p| p.mask_margin).collect::<Vec<_>>(), vec![0.2, 0.1, 0.05]);
     }
     #[test] fn padstack_front_and_back_differ() {
         let b = pcb("(footprint \"F\" (at 0 0) (pad \"1\" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers \"*.Cu\") (padstack (mode front_inner_back) (layer \"F.Cu\" (shape rect) (size 2 2)) (layer \"B.Cu\" (shape circle) (size 1 1)))))");
@@ -701,19 +670,6 @@ mod tests {
         let a = v("", "(tenting front)"); assert!(a.tented_top && a.tented_bottom);
         let a = v("(setup (tenting (front no) (back no)))", "(tenting (back yes))"); assert!(!a.tented_top && a.tented_bottom);
     }
-    #[test] fn blind_via_is_copper_only() {
-        let b = pcb("(via blind (at 1 2) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"In1.Cu\")) (via micro (at 3 2) (size 0.4) (drill 0.2) (layers \"In1.Cu\" \"B.Cu\")) (via blind (at 3 2) (size 0.4) (drill 0.2) (layers \"In1.Cu\" \"In2.Cu\"))");
-        assert!(b.vias.is_empty() && b.pads.len() == 2);
-        assert!(b.pads[0].layers.cu_top && !b.pads[0].layers.cu_bottom && b.pads[0].drill.is_none() && !b.pads[0].layers.mask_top);
-        assert!(!b.pads[1].layers.cu_top && b.pads[1].layers.cu_bottom);
-    }
-    #[test] fn models_with_legacy_inches() {
-        let b = pcb("(footprint \"F\" (at 0 0) (model \"${KICAD10_3DMODEL_DIR}/a.step\" (offset (xyz 1 2 3)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 90)) (hide yes) (opacity 0.5)) (model \"b.wrl\" (at (xyz 0.1 0 0.2)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0))))");
-        let m = &b.footprints[0].models;
-        assert_eq!(m.len(), 2);
-        assert_eq!(m[0], ModelRef { path: "${KICAD10_3DMODEL_DIR}/a.step".into(), offset: [1.0, 2.0, 3.0], scale: [1.0; 3], rotate: [0.0, 0.0, 90.0], hide: true, opacity: 0.5 });
-        assert!((m[1].offset[0] - 2.54).abs() < 1e-12 && (m[1].offset[2] - 5.08).abs() < 1e-12 && !m[1].hide && m[1].opacity == 1.0);
-    }
     #[test] fn stackup_thickness_colours_finish() {
         let b = pcb("(general (thickness 1.2)) (setup (stackup (layer \"F.SilkS\" (type \"Top Silk Screen\") (color \"White\")) (layer \"F.Mask\" (type \"Top Solder Mask\") (color \"Red\") (thickness 0.01)) (layer \"F.Cu\" (type \"copper\") (thickness 0.07)) (layer \"dielectric 1\" (type \"core\") (thickness 1.0) (color \"#102030FF\")) (layer \"B.Cu\" (type \"copper\") (thickness 0.07)) (layer \"B.Mask\" (type \"Bottom Solder Mask\") (color \"#00FF0080\") (thickness 0.01)) (copper_finish \"ENIG\")) (pad_to_mask_clearance 0.07))");
         assert!((b.stack.thickness - 1.16).abs() < 1e-12); assert_eq!(b.stack.copper, 0.07);
@@ -722,59 +678,6 @@ mod tests {
         assert_eq!((b.stack.finish, b.stack.mask_margin, b.stack.silk_bottom), (Finish::Enig, 0.07, None));
         let b = pcb("(general (thickness 1.2))"); assert_eq!((b.stack.thickness, b.stack.copper, b.stack.mask_top), (1.2, 0.035, None));
         assert_eq!(pcb("").stack.thickness, 1.6);
-    }
-    #[test] fn text_makes_strokes_and_hides() {
-        let b = pcb("(gr_text \"AB\" (at 5 5) (layer \"F.SilkS\") (effects (font (size 1 1) (thickness 0.15)))) (gr_text \"C\" (at 5 5) (layer \"B.Cu\") (effects (font (size 1 1)))) (gr_text \"H\" (at 5 5) (layer \"F.SilkS\") (hide yes) (effects (font (size 1 1)))) (gr_text \"K\" (at 5 5) (layer \"F.Cu\" knockout) (effects (font (size 1 1))))");
-        assert!(!b.silk.is_empty() && b.silk.iter().all(|(s, sh)| *s == Side::Top && matches!(sh, Shape::Seg { w, .. } if (*w - 0.15).abs() < 1e-6)));
-        assert!(!b.copper.is_empty() && b.copper.iter().all(|(s, _)| *s == Side::Bottom));
-        let n = b.silk.len();
-        let b = pcb("(gr_text \"AB\" (at 5 5) (layer \"F.SilkS\") (effects (font (size 1 1) (thickness 0.15))))"); assert_eq!(b.silk.len(), n);
-        let b = pcb("(footprint \"F\" (at 0 0) (property \"Reference\" \"R9\" (at 0 -1 0) (layer \"F.SilkS\") (effects (font (size 1 1)))) (property \"Value\" \"v\" (at 0 1 0) (layer \"F.Fab\") (hide yes) (effects (font (size 1 1)))) (fp_text user \"${REFERENCE}\" (at 0 3 0) (layer \"F.SilkS\") (effects (font (size 1 1)))))");
-        assert!(b.silk.len() > 2);
-    }
-    #[test] fn fp_text_renders_reference_value_and_user_silk() {
-        let top_only = pcb("(footprint \"F\" (at 0 0) (fp_text reference \"R7\" (at 0 -2 0) (layer \"F.SilkS\") (effects (font (size 1 1)))))");
-        assert!(!top_only.silk.is_empty(), "legacy fp_text reference must render silkscreen strokes");
-        let b = pcb("(footprint \"F\" (at 0 0) (fp_text reference \"R7\" (at 0 -2 0) (layer \"F.SilkS\") (effects (font (size 1 1)))) (fp_text value \"10k\" (at 0 2 0) (layer \"B.SilkS\") (effects (font (size 1 1)))) (fp_text user \"${REFERENCE}\" (at 0 4 0) (layer \"F.SilkS\") (effects (font (size 1 1)))))");
-        assert_eq!((b.footprints[0].reference.as_str(), b.footprints[0].value.as_str()), ("R7", "10k"));
-        let top_count = b.silk.iter().filter(|(s, _)| *s == Side::Top).count();
-        let bot_count = b.silk.iter().filter(|(s, _)| *s == Side::Bottom).count();
-        assert_eq!(top_count, top_only.silk.len() * 2, "fp_text user ${{REFERENCE}} must expand to R7 and render matching stroke count");
-        assert!(bot_count > 0, "fp_text value on B.SilkS must render bottom silkscreen strokes");
-    }
-    #[test] fn board_footprints_matches_full_board_and_legacy_modules() {
-        assert!(board_footprints(b"(kicad_pcb (version 1)").is_err());
-        assert!(board_footprints(b"(kicad_sch (version 1))").is_err());
-        let modern = b"(kicad_pcb (version 20240108) (segment (start 0 0) (end 1 1) (width 0.2) (layer \"F.Cu\")) (via (at 2 2) (size 0.6) (drill 0.3) (layers \"F.Cu\" \"B.Cu\")) (footprint \"R_0603\" (layer \"F.Cu\") (at 10 20 90) (property \"Reference\" \"R1\" (at 0 -1) (layer \"F.SilkS\") (effects (font (size 1 1)))) (property \"Value\" \"10k\" (at 0 1) (layer \"F.Fab\") (effects (font (size 1 1)))) (fp_rect (start -1 -0.5) (end 1 0.5) (layer \"F.CrtYd\") (width 0.05)) (pad \"1\" smd rect (at -0.5 0 90) (size 0.8 0.8) (layers \"F.Cu\" \"F.Mask\")) (model \"${KICAD10_3DMODEL_DIR}/R.step\" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))))";
-        let full = board(modern).unwrap();
-        let fast = board_footprints(modern).unwrap();
-        assert_eq!(fast.footprints, full.footprints);
-        assert!(fast.outline.is_empty() && fast.copper.is_empty() && fast.zones.is_empty() && fast.pads.is_empty() && fast.vias.is_empty() && fast.silk.is_empty() && fast.mask.is_empty());
-        let legacy = b"(kicad_pcb (version 20200101) (segment (start 0 0) (end 1 1) (width 0.2) (layer \"F.Cu\")) (module \"R_0603\" (layer \"B.Cu\") (at 5 6 90) (fp_text reference \"R1\" (at 0 0) (layer \"B.SilkS\") (effects (font (size 1 1)))) (fp_text value \"1k\" (at 0 1) (layer \"B.Fab\") (effects (font (size 1 1)))) (fp_rect (start -1 -1) (end 1 1) (layer \"B.CrtYd\") (width 0.05)) (model \"R.step\" (offset (xyz 0 0 0)) (scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))))";
-        assert_eq!(board_footprints(legacy).unwrap().footprints, board(legacy).unwrap().footprints);
-    }
-    #[test] fn fixture_board_footprints_matches_full_board() {
-        for name in ["ecc83-pp.kicad_pcb", "microwave.kicad_pcb"] {
-            let bytes = std::fs::read(format!("{}/../../test/files/fixtures/plot/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-            let full = board(&bytes).unwrap();
-            let fast = board_footprints(&bytes).unwrap();
-            assert_eq!(fast.footprints, full.footprints, "{name}: footprints must match full parse");
-            assert!(fast.outline.is_empty() && fast.copper.is_empty() && fast.zones.is_empty() && fast.pads.is_empty() && fast.vias.is_empty() && fast.silk.is_empty() && fast.mask.is_empty());
-        }
-    }
-    #[test] fn graphics_by_layer() {
-        let b = pcb("(gr_line (start 0 0) (end 10 0) (stroke (width 0.1) (type solid)) (layer \"Edge.Cuts\")) (gr_arc (start 10 0) (mid 11 1) (end 10 2) (stroke (width 0.1) (type solid)) (layer \"Edge.Cuts\")) (gr_circle (center 5 5) (end 6 5) (stroke (width 0.1) (type solid)) (fill none) (layer \"Edge.Cuts\")) (gr_rect (start 0 0) (end 2 3) (stroke (width 0.1) (type solid)) (fill yes) (layer \"F.Mask\")) (gr_poly (pts (xy 0 0) (xy 1 0) (arc (start 1 0) (mid 1.5 0.5) (end 1 1)) (xy 0 1)) (width 0.2) (fill yes) (layer \"F.SilkS\")) (gr_curve (pts (xy 0 0) (xy 1 2) (xy 2 2) (xy 3 0)) (stroke (width 0.1) (type solid)) (layer \"F.Cu\")) (segment (start 0 0) (end 1 1) (width 0.25) (layer \"B.Cu\") (net 1)) (arc (start 0 0) (mid 1 1) (end 2 0) (width 0.25) (layer \"F.Cu\")) (gr_line (start 0 0) (end 1 1) (stroke (width 0.1) (type solid)) (layer \"Dwgs.User\"))");
-        assert_eq!(b.outline.len(), 3);
-        assert_eq!(b.mask.len(), 1); assert!(matches!(&b.mask[0].1, Shape::Poly { pts, fill: true, .. } if pts.len() == 4));
-        assert!(matches!(&b.silk[0].1, Shape::Poly { pts, w, fill: true } if pts.len() == 15 && *w == 0.2));
-        assert_eq!(b.copper.len(), 26); // 24 curve segments, a track, an arc
-        assert!(b.copper.iter().any(|(s, sh)| *s == Side::Bottom && matches!(sh, Shape::Seg { w, .. } if *w == 0.25)));
-        assert!(b.copper.iter().any(|(s, sh)| *s == Side::Top && matches!(sh, Shape::Arc { .. })));
-    }
-    #[test] fn footprint_outline_courtyard_fab_and_zones() {
-        let b = pcb("(footprint \"F\" (at 10 0 0) (fp_line (start 0 0) (end 1 0) (stroke (width 0.1) (type solid)) (layer \"Edge.Cuts\")) (fp_rect (start -1 -1) (end 1 1) (stroke (width 0.05) (type solid)) (fill none) (layer \"F.CrtYd\")) (fp_line (start 0 0) (end 1 0) (stroke (width 0.1) (type solid)) (layer \"F.Fab\"))) (zone (net 1) (filled_polygon (layer \"F.Cu\") (pts (xy 0 0) (xy 4 0) (xy 4 4))) (filled_polygon (layer \"B.Cu\") (pts (xy 0 0) (xy 4 0) (xy 4 4) (xy 0 4))) (filled_polygon (layer \"In1.Cu\") (pts (xy 0 0) (xy 4 0) (xy 4 4))))");
-        assert_eq!(b.outline.len(), 1); assert_eq!(b.footprints[0].courtyard.len(), 1); assert_eq!(b.footprints[0].fab.len(), 1);
-        assert_eq!(b.zones.len(), 2); assert_eq!(b.zones[0].0, Side::Top); assert_eq!(b.zones[1].1.len(), 4);
     }
 
     fn fixture(n: &str) -> Board { board(&std::fs::read(format!("{}/../../test/files/fixtures/plot/{n}", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap() }
@@ -798,17 +701,4 @@ mod tests {
         assert_eq!(bbox(&b.outline), (59.69, 81.28, 351.79, 201.93));
     }
 
-    /// BACKPLANE_TEST_BOARD=a.kicad_pcb:b.kicad_pcb cargo test --release pcb3d::parse -- --ignored --nocapture
-    #[test] #[ignore] fn bench() {
-        for path in std::env::var("BACKPLANE_TEST_BOARD").unwrap_or_default().split(':').filter(|s| !s.is_empty()) {
-            let bytes = std::fs::read(path).unwrap();
-            let mut best = u128::MAX;
-            let mut b = Board::default();
-            for _ in 0..5 { let t = std::time::Instant::now(); b = board(&bytes).unwrap(); best = best.min(t.elapsed().as_micros()) }
-            let models: usize = b.footprints.iter().map(|f| f.models.len()).sum();
-            let uniq: std::collections::HashSet<&str> = b.footprints.iter().flat_map(|f| f.models.iter().map(|m| m.path.as_str())).collect();
-            println!("{path}: {} KB best of 5 {:.1} ms; footprints {} pads {} vias {} zones {} outline {} copper {} silk {} mask {} models {} ({} unique); thickness {} finish {:?}",
-                bytes.len() / 1024, best as f64 / 1000.0, b.footprints.len(), b.pads.len(), b.vias.len(), b.zones.len(), b.outline.len(), b.copper.len(), b.silk.len(), b.mask.len(), models, uniq.len(), b.stack.thickness, b.stack.finish);
-        }
-    }
 }

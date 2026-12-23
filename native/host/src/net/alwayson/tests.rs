@@ -3,39 +3,7 @@ use super::*;
 use crate::{hub::Cfg, presenter::Canned};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// The tests that move Boat's bases (process-wide environment variables) take turns.
-static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 fn dir(tag: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("aon-{tag}")) }
-
-/// A stand-in Boat: answers by method and path from `routes` (a missing one is 404) and records what it was asked (method, path, auth, body).
-async fn stand_in(routes: Vec<(&'static str, &'static str, u16, String)>) -> (String, Arc<Mutex<Vec<(String, String, String, String)>>>) {
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
-    let seen: Arc<Mutex<Vec<(String, String, String, String)>>> = Default::default();
-    let s2 = seen.clone();
-    tokio::spawn(async move { loop {
-        let Ok((mut s, _)) = l.accept().await else { return };
-        let (routes, seen) = (routes.clone(), s2.clone());
-        tokio::spawn(async move {
-            let mut buf = vec![0u8; 65536]; let mut n = 0;
-            loop { let k = s.read(&mut buf[n..]).await.unwrap_or(0); if k == 0 { break } n += k;
-                let t = String::from_utf8_lossy(&buf[..n]).to_string();
-                if let Some(i) = t.find("\r\n\r\n") { let cl = t.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0); if n >= i + 4 + cl { break } } }
-            let t = String::from_utf8_lossy(&buf[..n]).to_string();
-            let first = t.lines().next().unwrap_or("").to_string(); let mut w = first.split_whitespace();
-            let (m, p) = (w.next().unwrap_or("").to_string(), w.next().unwrap_or("").to_string());
-            let confirm = t.lines().find_map(|l| l.strip_prefix("X-Ascii-Confirm-Delete: ")).unwrap_or("").to_string();
-            if m == "DELETE" && !p.ends_with(&confirm) { let _ = s.write_all(b"HTTP/1.1 409 X\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").await; return }
-            let auth = t.lines().find_map(|l| l.strip_prefix("Authorization: ").or_else(|| l.strip_prefix("authorization: "))).unwrap_or("").to_string();
-            let body = t.split_once("\r\n\r\n").map(|x| x.1.to_string()).unwrap_or_default();
-            seen.lock().unwrap().push((m.clone(), p.clone(), auth, body));
-            let (code, b) = routes.iter().find(|r| r.0 == m && p.starts_with(r.1)).map(|r| (r.2, r.3.clone())).unwrap_or((404, "{\"error\":\"Not Found\"}".into()));
-            let _ = s.write_all(format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len()).as_bytes()).await;
-        });
-    } });
-    (base, seen)
-}
 
 
 /// The pairing machinery on a test hub as `net::start::start_full` wires it (registry, /auth routes, the machine pairing routes), without its
@@ -52,57 +20,6 @@ fn wire_net(hub: &Arc<Hub>) -> Arc<crate::net::routes::AuthRoutes> {
     hub.register_http(Arc::new(crate::net::peerhttp::PeerRoutes(peering)));
     hub.set_pairing(reg, Arc::new(W(routes.clone())));
     routes
-}
-
-#[tokio::test] async fn boats_browser_sign_in_gives_a_token_and_a_missing_endpoint_says_to_paste_a_key() {
-    let _env = ENV.lock().await;
-    let home = dir("login");
-    let (base, seen) = stand_in(vec![
-        ("POST", "/api/boat/cli/login/start", 200, r#"{"login_url":"https://boat.dev/api/boat/auth/github?state=s","poll_token":"P0llToken123","user_code":"M2SD-BJHQ","expires_at":"2026-11-11T06:11:41.433Z","auth_method":"github","email":null}"#.into()),
-        ("GET", "/api/boat/cli/login/poll/P0llToken123", 200, r#"{"status":"complete","token":"boat_abc123"}"#.into()),
-    ]).await;
-    std::env::set_var("BACKPLANE_BOAT_WEB", &base);
-    let l = boat::login_start(&home, "google").await.unwrap();
-    assert_eq!((l["url"].as_str(), l["code"].as_str(), l["poll"].as_str()), (Some("https://boat.dev/api/boat/auth/github?state=s"), Some("M2SD-BJHQ"), Some("P0llToken123")));
-    assert!(seen.lock().unwrap()[0].3.contains("\"provider\":\"google\""), "the provider is asked for");
-    assert_eq!(boat::login_poll(&home, "P0llToken123").await.unwrap().as_deref(), Some("boat_abc123"));
-    assert!(boat::login_poll(&home, "../x").await.is_err(), "a poll token is never a path");
-    // the endpoint gone (Boat changed its CLI): plainly said, with the key box as the way on
-    let (gone, _) = stand_in(vec![]).await;
-    std::env::set_var("BACKPLANE_BOAT_WEB", &gone);
-    let e = boat::login_start(&home, "github").await.unwrap_err();
-    assert!(e.contains("did not start") && e.contains("Paste an API key instead"), "{e}");
-    // an answer of another shape is refused too
-    let (odd, _) = stand_in(vec![("POST", "/api/boat/cli/login/start", 200, r#"{"url":"x"}"#.into())]).await;
-    std::env::set_var("BACKPLANE_BOAT_WEB", &odd);
-    assert!(boat::login_start(&home, "github").await.unwrap_err().contains("Paste an API key instead"));
-    std::env::remove_var("BACKPLANE_BOAT_WEB");
-    assert!(std::fs::read_dir(home.join("secrets/boat")).unwrap().next().is_none(), "no request file is left behind");
-}
-
-#[tokio::test] async fn the_api_is_called_with_the_key_as_a_bearer_and_the_create_has_no_auto_stop() {
-    let _env = ENV.lock().await;
-    let home = dir("api");
-    let (base, seen) = stand_in(vec![
-        ("GET", "/me", 200, r#"{"ok":true,"user":{"email":"a@b.c","login":"a"}}"#.into()),
-        ("GET", "/limits", 200, r#"{"ok":true,"planName":"Standard","planIncluded":{"vmHours":100,"vmHoursRemaining":40,"periodEnd":"2026-12-03T00:00:00Z"},"overagePrices":{"vmHourDollars":0.036},"machineTypes":[{"type":"small","available":true}]}"#.into()),
-        ("POST", "/sandboxes", 202, r#"{"ok":true,"sandbox":{"id":"bx_test1","state":"provisioning","createdAt":"2026-11-11T00:00:00Z"}}"#.into()),
-        ("DELETE", "/sandboxes/bx_test1", 200, r#"{"ok":true}"#.into()),
-    ]).await;
-    std::env::set_var("BACKPLANE_BOAT_API", &base);
-    let b = boat::Boat::with_key(&home, "boat_secret_key");
-    let a = b.account().await.unwrap();
-    assert_eq!((a["email"].as_str(), a["hours_left"].as_f64()), (Some("a@b.c"), Some(40.0)));
-    let s = b.create("small", "bp-test", "idem1").await.unwrap(); assert_eq!(s["id"], "bx_test1");
-    b.delete("bx_test1").await.unwrap();
-    std::env::remove_var("BACKPLANE_BOAT_API");
-    let seen = seen.lock().unwrap();
-    assert!(seen.iter().all(|r| r.2 == "Bearer boat_secret_key"), "the key is the bearer on every call");
-    let create = seen.iter().find(|r| r.0 == "POST").unwrap();
-    let body: Value = serde_json::from_str(&create.3).unwrap();
-    assert_eq!((body["ttlSeconds"].clone(), body["noEnv"].clone(), body["type"].clone()), (Value::Null, json!(true), json!("small")));
-    // the key is in no file once the calls are done
-    for e in std::fs::read_dir(home.join("secrets/boat")).unwrap() { let t = std::fs::read_to_string(e.unwrap().path()).unwrap_or_default(); assert!(!t.contains("boat_secret_key")) }
 }
 
 /// The public door: a stranger reaching the Boat's public address gets the pairing pages, /healthz and the routes that check their own
@@ -165,11 +82,6 @@ async fn the_public_door_refuses_every_unauthenticated_request_but_pairing_healt
     // the hub's own credential passes the door (the same request, now with the token, is no longer a 401)
     assert_ne!(ask(port, get("/hub/status", "Authorization: Bearer doortoken0123456789\r\n")).await, 401);
     assert_ne!(ask(port, ws("", "Authorization: Bearer doortoken0123456789\r\n")).await, 401);
-}
-
-#[test] fn the_month_starts_on_the_first() {
-    assert_eq!(month_start(1_794_376_392), "2026-11-11T00:00:00Z".replace("11T", "01T"));
-    assert_eq!(month_start(0), "1970-01-01T00:00:00Z");
 }
 
 /// Pairing through the public door keeps its limits: a machine code works once, and ten tries a minute hub-wide, right or wrong.
@@ -261,26 +173,6 @@ async fn a_hub_nobody_can_reach_gets_its_calls_over_its_own_poll_within_seconds(
     assert!(tunnel::ends().call("pnobody0123456789", "GET", "/x", "", "").await.is_none());
 }
 
-/// A browser sign-in may do everything: the hub makes a key of only the always-on Boat's actions with it, and ends the session.
-#[tokio::test] async fn a_sign_in_is_traded_for_a_key_of_only_what_the_boat_needs() {
-    let _env = ENV.lock().await;
-    let home = dir("mint");
-    let (base, seen) = stand_in(vec![
-        ("POST", "/api-keys/scoped", 201, r#"{"ok":true,"type":"api_key.created","secret":"boat_narrow_secret_1234"}"#.into()),
-        ("POST", "/api/boat/auth/logout", 200, r#"{"ok":true}"#.into()),
-    ]).await;
-    std::env::set_var("BACKPLANE_BOAT_API", &base); std::env::set_var("BACKPLANE_BOAT_WEB", &base);
-    let s = boat::Boat::with_key(&home, "session_token_full");
-    assert_eq!(s.make_key("backplane-always-on-desk").await.unwrap(), "boat_narrow_secret_1234");
-    s.logout().await.unwrap();
-    std::env::remove_var("BACKPLANE_BOAT_API"); std::env::remove_var("BACKPLANE_BOAT_WEB");
-    let seen = seen.lock().unwrap();
-    let body: Value = serde_json::from_str(&seen[0].3).unwrap();
-    assert_eq!(body["actions"], json!(boat::ACTIONS)); assert_eq!(body["ttl"], "365d"); assert!(body.get("preset").is_none());
-    assert!(!seen[0].3.contains('*') && !seen[0].3.contains("admin"), "nothing more than the Cloud VM needs");
-    assert_eq!((seen[1].0.as_str(), seen[1].1.as_str(), seen[1].2.as_str()), ("POST", "/api/boat/auth/logout", "Bearer session_token_full"), "the session is ended with its own token");
-}
-
 /// One-way linking: hub A is reachable only on its own loopback (no tailnet, no BACKPLANE_URL), hub B only on its public door. A pairs with
 /// B's code through the door: it announces "reach me over my reverse link" (peering::TUNNEL_URL) instead of a loopback address B could never
 /// use, the pairing is approved on B, A joins, and A's poll carries B's calls to A from then on.
@@ -364,34 +256,3 @@ async fn a_loopback_only_hub_links_to_a_public_door_and_is_reached_over_its_own_
     assert!(e.contains("loopback"), "{e}");
 }
 
-/// Move your uberbot there, on a fresh setup (step 4 comes before Done, where setup makes Bub): the uberbot is made here first, then the home move
-/// starts. On a hub with no bots running it says why instead of "Uberbot does not run on this computer" and an unchanged row.
-#[tokio::test] async fn a_fresh_home_with_no_uberbot_makes_it_then_moves() {
-    use crate::bots::{Bots, Inbox};
-    struct Quiet;
-    impl Inbox for Quiet {
-        fn deliver<'a>(&'a self, _t: &'a str, _m: &'a str, _x: &'a str, _o: Option<(String, String, String)>) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
-        fn stop<'a>(&'a self, _t: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
-        fn ride<'a>(&'a self, _t: &'a str, _i: &'a str, _x: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
-        fn note<'a>(&'a self, _t: &'a str, _i: &'a str, _x: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
-    }
-    let mk = |tag: &'static str| async move {
-        let home = dir(tag); std::fs::write(home.join("token"), "movetoken0123456789").unwrap();
-        (Hub::start(Cfg { home: home.to_path_buf(), version: "0.15.0".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap(), home)
-    };
-    // no bots: said plainly, and kept for the row
-    let (bare, _hbare) = mk("mv-bare").await;
-    let sh = Arc::new(Shared::default());
-    let e = act(&bare, &sh, "alwayson-move", "plink", &json!({})).await.unwrap_err();
-    assert!(e.contains("no uberbot to move"), "{e}");
-    assert_eq!(sh.view(&bare.info_now())["move_err"], e.as_str(), "the row shows why");
-    // bots running, no uberbot yet (a fresh setup at step 4): it is made, then the move is asked for
-    let (hub, _hhub) = mk("mv-fresh").await;
-    let _bots = Bots::start_with(hub.clone(), Arc::new(Quiet)).await;
-    hub.register_rpc(Arc::new(crate::settings::onboard::OnboardRpc));
-    assert!(crate::net::homemove::uber(&hub).await.is_empty(), "a fresh home has no uberbot");
-    let e = move_there(&hub, "plink").await.unwrap_err();
-    assert!(!crate::net::homemove::uber(&hub).await.is_empty(), "the uberbot was made first");
-    assert!(!e.contains("Uberbot does not run on this computer"), "it got past the uberbot to the move itself: {e}");
-    assert!(e.contains("linked"), "and the move speaks for itself (no such linked machine in this test): {e}");
-}

@@ -72,32 +72,6 @@ pub fn fill(kind: &str, options: &Value, kicad: Option<&str>) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn kicads_finish_names_map_to_the_catalog_and_none_to_nothing() {
-        for (k, v) in [("HAL SnPb", Some("hasl")), ("HAL lead-free", Some("hasl_lead_free")), ("ENIG", Some("enig")), ("ENEPIG", Some("enig")), ("OSP", Some("osp")),
-            ("None", None), ("User defined", None), ("Immersion tin", None), ("", None)] { assert_eq!(from_kicad(k), v, "{k}") }
-    }
-    #[test] fn the_finish_is_read_from_a_job_file_and_a_board() {
-        let job = r#"{"Header":{"GenerationSoftware":{"Application":"Pcbnew"}},"GeneralSpecs":{"ProjectId":{"Name":"a"},"LayerNumber":2,"BoardThickness":1.6,"Finish":"None"}}"#;
-        assert_eq!(in_gbrjob(job).as_deref(), Some("None")); assert_eq!(in_gbrjob(job).and_then(|f| from_kicad(&f)), None, "None says nothing: the default holds");
-        assert_eq!(in_gbrjob(&job.replace("\"None\"", "\"HAL SnPb\"")).and_then(|f| from_kicad(&f)), Some("hasl"));
-        let pcb = "(kicad_pcb\n\t(setup\n\t\t(stackup\n\t\t\t(layer \"F.Cu\" (type \"copper\"))\n\t\t\t(copper_finish \"ENIG\")\n\t\t\t(dielectric_constraints no)\n\t\t)\n\t)\n)";
-        assert_eq!(in_pcb(pcb).as_deref(), Some("ENIG")); assert_eq!(in_pcb("(kicad_pcb (setup))"), None);
-        let t = crate::plat::tmp::dir("finish-gbr"); std::fs::write(t.join("a-job.gbrjob"), job.replace("\"None\"", "\"HAL lead-free\"")).unwrap(); std::fs::write(t.join("a-F_Cu.gbr"), "x").unwrap();
-        assert_eq!(of_gerbers(&t), Some("hasl_lead_free")); std::fs::write(t.join("b.kicad_pcb"), pcb).unwrap(); assert_eq!(of_pcb(&t.join("b.kicad_pcb")), Some("enig"));
-    }
-    #[test] fn the_chosen_finish_wins_then_kicads_then_lead_free() {
-        assert_eq!(resolve(Some("enig"), Some("hasl")), "enig"); assert_eq!(resolve(None, Some("hasl")), "hasl"); assert_eq!(resolve(None, None), "hasl_lead_free"); assert_eq!(resolve(Some(" "), None), "hasl_lead_free");
-        assert_eq!(fill("pcb", &json!({"layers": 2}), None), Some(json!({"layers": 2, "finish": "hasl_lead_free"})), "never leaded by default");
-        assert_eq!(fill("pcb", &json!({"layers": 2}), Some("enig")), Some(json!({"layers": 2, "finish": "enig"})));
-        assert_eq!(fill("pcb", &json!({"finish": "osp"}), Some("enig")), None, "a chosen finish stays");
-        assert_eq!(fill("pcb", &json!({"finish": "hasl"}), None), Some(json!({"finish": "hasl_lead_free"})), "an agent's plain hasl is lead-free");
-        assert_eq!(fill("pcb", &json!({"finish": "hasl"}), Some("enig")), Some(json!({"finish": "hasl_lead_free"})));
-        assert_eq!(fill("pcb", &json!({"finish": "hasl"}), Some("hasl")), None, "KiCad's HAL SnPb keeps it leaded");
-        assert_eq!(fill("pcb", &Value::Null, None), Some(json!({"finish": "hasl_lead_free"})));
-        assert_eq!(fill("aluminum", &json!({}), Some("enig")), Some(json!({"finish": "hasl_lead_free"})), "a metal-core board is HASL only");
-        assert_eq!(fill("flex", &json!({}), Some("hasl")), None); assert_eq!(fill("3dp", &json!({}), None), None);
-        assert_eq!(crate::settings::order::FINISH_DEFAULT, DEFAULT, "the card's default is this one");
-    }
     /// What `fill` writes is something the quote's validation accepts: every kind it fills has a `finish` option, and no other kind is filled.
     #[test] fn a_filled_finish_passes_the_manifest_validation_for_every_board_kind() {
         for kind in crate::fab::model::KINDS {

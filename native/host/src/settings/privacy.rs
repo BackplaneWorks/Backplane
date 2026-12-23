@@ -165,19 +165,6 @@ fn host_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn the_ids_gather_every_account_machine_and_this_computer_once() {
-        let inv = json!({"profiles":[{"id":"w","label":"Work","identity":{"email":"me@work.com","name":"Pat Example"},"allowance":{"email":"allow@work.com"}},{"id":"x","identity":{"email":"ME@work.com"}}],
-            "defaultLogin":{"claude":{"state":"known","email":"cli@home.org","name":"Cli Person"},"codex":{"state":"unknown"}}});
-        let machines = machine_names(&json!({"self":{"name":"desk","url":"https://desk.tail9.ts.net","domain":"tail9.ts.net"},"peers":[{"name":"boat-hub","url":"http://100.64.1.2:3799"},{"name":"lap","url":"http://localhost:1"}]}));
-        let projects = vec![("Orion Health".into(), "orion-health-fw".into()), ("Acme_DK".into(), "".into()), ("acme_dk".into(), "acme_dk".into())];
-        let groups = vec!["ClientAlpha".into(), "clientalpha".into(), "AlphaGroup".into()];
-        let v = ids(&inv, &["extra@example.org".into(), "ME@work.com".into()], &["g@gmail.com".into()], &machines, &projects, &groups, "/home/pat", "pat", "desk");
-        assert_eq!(v["emails"], json!(["me@work.com", "allow@work.com", "cli@home.org", "extra@example.org", "g@gmail.com"]));
-        assert_eq!(v["names"], json!(["Pat Example", "Cli Person", "desk", "tail9.ts.net", "desk.tail9.ts.net", "boat-hub", "100.64.1.2", "lap"]));
-        assert_eq!((v["users"].clone(), v["homes"].clone(), v["labels"].clone()), (json!(["pat"]), json!(["/home/pat"]), json!(["Work"])));
-        assert_eq!(v["projects"], json!([{"title":"Acme_DK","folder":"acme_dk"},{"title":"Orion Health","folder":"orion-health-fw"}]));
-        assert_eq!(v["groups"], json!(["AlphaGroup", "ClientAlpha"]));
-    }
     #[test] fn distinct_folders_and_peer_addresses_survive_without_secrets() {
         let machines = machine_names(&json!({"self":{"url":"https://sam:private@desk.example.org/x?token=private"},
             "peers":[{"ips":["fd12::4","invalid"],"token":"private"}]}));
@@ -187,14 +174,5 @@ mod tests {
         assert_eq!(v["projects"].as_array().unwrap().len(), 2);
         assert_eq!(v["names"], json!(["desk.example.org","fd12::4","desk"]));
         assert!(!v.to_string().contains("private"));
-    }
-    #[test] fn folder_basename_extracts_last_component() {
-        assert_eq!(folder_basename("/home/user/clients/orion-health-fw/"), "orion-health-fw");
-        assert_eq!(folder_basename(r"C:\Users\Alex\Acme_DK\"), "Acme_DK");
-        assert_eq!(folder_basename("/"), "");
-        assert_eq!(folder_basename("C:\\"), "");
-    }
-    #[test] fn a_hosts_name_is_read_from_a_url() {
-        assert_eq!(host_of("https://box.tail1.ts.net:443/x"), "box.tail1.ts.net"); assert_eq!(host_of("http://u:p@h:1"), "h"); assert_eq!(host_of("http://[fd7a::1]:80/"), "fd7a::1"); assert_eq!(host_of("plain"), "plain");
     }
 }

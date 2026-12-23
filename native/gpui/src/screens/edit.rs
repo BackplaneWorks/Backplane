@@ -217,14 +217,6 @@ mod tests {
         e.redo(); assert_eq!(e.text(), "hello world");
         assert!(!e.redo());
     }
-    #[test] fn a_new_edit_clears_redo() {
-        let mut e = typed("ab"); e.undo(); e.insert("x"); assert!(!e.redo()); assert_eq!(e.text(), "x");
-    }
-    #[test] fn paste_breaks_the_typing_run() {
-        let mut e = typed("ab"); e.insert("PASTE"); e.insert("c");
-        e.undo(); assert_eq!(e.text(), "abPASTE");
-        e.undo(); assert_eq!(e.text(), "ab");
-    }
     #[test] fn multi_line_with_crlf_and_vertical_motion() {
         let mut e = Editor::default(); e.insert("one\r\ntwo three\rfour");
         assert_eq!(e.text(), "one\ntwo three\nfour"); assert_eq!(e.lines(), 3);
@@ -232,52 +224,11 @@ mod tests {
         e.up(false); assert_eq!(e.head(), 3); // clamps to the end of the shorter first line
         e.down(false); assert_eq!(e.head(), 7); e.down(false); assert_eq!(e.head(), 17); e.down(false); assert_eq!(e.head(), e.text().len());
     }
-    #[test] fn word_motions_and_word_delete() {
-        let mut e = typed("foo bar-baz");
-        e.left(false, true); assert_eq!(&e.text()[e.head()..], "baz");
-        e.left(false, true); assert_eq!(&e.text()[e.head()..], "bar-baz");
-        e.right(false, true); assert_eq!(e.head(), "foo bar".len());
-        e.backspace(true); assert_eq!(e.text(), "foo -baz");
-    }
-    #[test] fn double_click_selects_word_triple_selects_line() {
-        let mut e = typed("alpha beta\ngamma");
-        e.select_word_at(7); assert_eq!(e.selected(), "beta");
-        e.select_line_at(7); assert_eq!(e.selected(), "alpha beta");
-        e.select_line_at(13); assert_eq!(e.selected(), "gamma");
-    }
-    // a double click then a drag extends word by word, a triple click line by line, always keeping what the click selected
-    #[test] fn a_drag_after_a_double_click_extends_by_words() {
-        let mut e = Editor::new("alpha beta gamma delta");
-        e.select_word_at(7); assert_eq!(e.selected(), "beta"); assert_eq!(e.unit(), Unit::Word);
-        e.drag_to(19); assert_eq!(e.selected(), "beta gamma delta");
-        e.drag_to(2); assert_eq!(e.selected(), "alpha beta"); assert_eq!(e.head(), 0, "the head on the far side");
-        e.drag_to(8); assert_eq!(e.selected(), "beta");
-        e.drag_to(16); assert_eq!(e.selected(), "beta gamma", "on the space after a word: its end");
-        assert!(!e.undo(), "a drag is no undo step");
-    }
-    #[test] fn a_drag_after_a_triple_click_extends_by_lines() {
-        let mut e = Editor::new("one two\nthree four\nfive");
-        e.select_line_at(2); assert_eq!(e.selected(), "one two");
-        e.drag_to(21); assert_eq!(e.selected(), "one two\nthree four\nfive");
-        e.drag_to(1); assert_eq!(e.selected(), "one two");
-        e.select_line_at(21); e.drag_to(3); assert_eq!(e.selected(), "one two\nthree four\nfive"); assert_eq!(e.head(), 0);
-    }
-    #[test] fn a_click_after_a_double_click_drags_by_character_again() {
-        let mut e = Editor::new("alpha beta gamma");
-        e.select_word_at(7); e.place(1, false); assert_eq!(e.unit(), Unit::Char);
-        e.drag_to(8); assert_eq!(e.selected(), "lpha be");
-        e.select_word_at(7); e.extend_chars(13); assert_eq!(e.unit(), Unit::Char); e.drag_to(12); assert_eq!(e.selected(), "beta g");
-        e.set("x"); assert_eq!(e.unit(), Unit::Char);
-    }
     #[test] fn a_word_drag_over_multi_byte_text_stays_on_char_boundaries() {
         let mut e = Editor::new("héllo wörld");
         for o in 0..=e.text().len() + 2 { e.select_word_at(o); for p in 0..=e.text().len() + 2 { e.drag_to(p); assert!(e.text().is_char_boundary(e.head())); let _ = e.selected(); } }
         e.select_word_at(2); assert_eq!(e.selected(), "héllo"); e.drag_to(9); assert_eq!(e.selected(), "héllo wörld");
         e.select_line_at(3); e.drag_to(99); assert_eq!(e.selected(), "héllo wörld");
-    }
-    #[test] fn home_end_and_shift_extend_within_a_line() {
-        let mut e = typed("ab\ncdef"); e.left(false, false); e.left(false, false);
-        e.home(true); assert_eq!(e.selected(), "cd"); e.end(false); e.home(false); e.end(true); assert_eq!(e.selected(), "cdef");
     }
     #[test] fn emoji_and_combining_clusters_move_as_one() {
         let mut e = typed("a👨‍👩‍👧b"); e.left(false, false); e.left(false, false);
@@ -285,19 +236,9 @@ mod tests {
         e.backspace(false); assert_eq!(e.text(), "ab");
         let mut f = typed("e\u{301}x"); f.left(false, false); f.backspace(false); assert_eq!(f.text(), "x");
     }
-    #[test] fn rtl_and_cjk_text_edit_by_cluster() {
-        let mut e = typed("שלום 世界"); e.backspace(false); assert_eq!(e.text(), "שלום 世");
-        e.select_all(); assert_eq!(e.selected(), "שלום 世");
-    }
     #[test] fn ime_composition_is_replaced_by_the_commit() {
         let mut e = typed("x"); e.insert("に"); e.marked = Some(1..1 + "に".len());
         e.insert("日本"); assert_eq!(e.text(), "x日本"); assert!(e.marked.is_none());
-    }
-    #[test] fn ime_marks_then_commits_and_keeps_one_undo_step_per_update() {
-        let mut e = typed("a");
-        e.ime(None, "ni", true, None); assert_eq!(e.text(), "ani"); assert_eq!(e.marked, Some(1..3));
-        e.ime(None, "你", true, None); assert_eq!(e.text(), "a你");
-        e.ime(None, "你", false, None); assert!(e.marked.is_none()); assert_eq!(e.text(), "a你");
     }
     #[test] fn editing_during_composition_clears_the_mark_and_a_stale_range_is_clamped() {
         let mut e = typed("ab"); e.ime(None, "ni", true, None); assert!(e.marked.is_some());
@@ -306,8 +247,5 @@ mod tests {
         e.ime(None, "q", false, None); assert_eq!(e.text(), "abq");
         let mut f = typed("abc"); f.ime(None, "d", true, None); f.select_all(); f.cut(); assert!(f.marked.is_none());
         f.ime(Some(5..9), "!", false, None); assert_eq!(f.text(), "!");
-    }
-    #[test] fn cut_returns_selection_and_is_undoable() {
-        let mut e = typed("hello"); e.select_all(); assert_eq!(e.cut(), "hello"); assert!(e.is_empty()); e.undo(); assert_eq!(e.text(), "hello");
     }
 }

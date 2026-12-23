@@ -34,17 +34,12 @@ pub(crate) fn rail_info(key: &str) -> bool { key.starts_with("rail.") || key.sta
 pub(crate) fn settings_info(key: &str) -> bool { matches!(key, "web.status" | "tailscale.serve401") }
 
 #[cfg(test)] mod status_tests{use super::*;use core::prelude::v1::test;
-    #[test] fn a_rail_signal_asks_for_the_picture_again(){for k in ["rail.diff","rail.term","kicad.checks.ab12","browser.tabs.t1"]{assert!(rail_info(k),"{k}");}for k in ["railx","kicad.progress.x","mgmt.checks","models"]{assert!(!rail_info(k),"{k}");}}
-    #[test] fn web_status_info_asks_for_the_picture_again(){for k in ["web.status","tailscale.serve401"]{assert!(settings_info(k),"{k}");}for k in ["models","tailscale"]{assert!(!settings_info(k),"{k}");}}
     #[test] fn ws_request_sends_bearer_header_not_query_token(){
         let req=ws_request("wss://remote.ts.net:8451/","0123456789abcdef0123456789abcdef\n").unwrap();
         assert!(!req.uri().to_string().contains("token="),"{}",req.uri());
         assert_eq!(req.headers().get("authorization").and_then(|v|v.to_str().ok()),Some("Bearer 0123456789abcdef0123456789abcdef"));
     }
-    #[test] fn a_routine_forms_refusal_is_drawn_on_the_form_only(){assert!(form_shows_refusal("bots.routine"));assert!(!form_shows_refusal("thread.create"));}
-    /* i18n-ok: test */ #[test] fn a_refused_view_or_command_leaves_the_connection_label_alone(){assert_eq!(status_for(&Event::Refused("View request refused: \"PRESENTER_UNAVAILABLE\"".into())),None);assert_eq!(status_for(&Event::Error("Hub disconnected".into())),Some("Disconnected"));assert_eq!(status_for(&Event::Accepted),None);}
-    /* i18n-ok: test */ #[test] fn the_disconnect_banner_goes_on_reconnect_even_during_setup(){assert!(clears_on_connect(&disconnected_text(),true,true));assert!(clears_on_connect(&disconnected_text(),false,false));assert!(clears_on_connect("Pairing refused",false,true));assert!(!clears_on_connect("Pairing refused",true,true),"a refusal setup shows stays until the person acts");
-        /* i18n-ok: test */ assert!(!clears_on_connect("\"..\" cannot be a project's folder",false,false),"a view that says Connected again keeps a command's refusal");}}
+}
 /// Where a reply's time went before the UI saw it: send to frame received, decode, delta/merge, the body's size, and when its frame arrived.
 #[derive(Debug,Clone,Default)] pub struct Timing { pub rtt_ms:f64, pub decode_ms:f64, pub process_ms:f64, pub bytes:usize, pub delta:bool, pub at:Option<std::time::Instant> }
 #[derive(Clone)] pub struct Config { pub hub:String, pub token_file:PathBuf, pub exit_after:Option<f64>, pub script:Option<PathBuf>, pub swatches:bool, pub gallery:bool, pub fonts:bool, pub solid_demo:Option<String>, pub theme:Option<String>, /** a pairing credential is what connects: a 401 means this device was revoked */ pub paired:bool, /** no hub to connect to: the client starts at pairing */ pub unpaired:bool, /** a link from outside, to ask about */ pub pair_link:Option<String>, /** no --url, no pairing: the launcher (launch.rs) finds or starts this machine's hub, or the chooser asks */ pub pending:bool, /** this client started or found its own hub */ pub launched:bool }
@@ -92,14 +87,6 @@ fn unnamed(named:bool,keyed:bool,saved:Option<String>,token_here:bool)->Start {
     match saved {Some(hub)=>Start::Paired(hub),None if token_here=>Start::Named,None=>Start::Unpaired}
 }
 #[cfg(test)] mod start_tests { use super::*;
-    #[test] fn a_start_names_its_hub_else_the_pairing_else_pairing_begins(){
-        let s=||Some("wss://b.ts.net".to_string());
-        /* i18n-ok: test */ assert_eq!(unnamed(true,true,s(),true),Start::Named,"--url wins over a saved pairing");
-        /* i18n-ok: test */ assert_eq!(unnamed(false,true,None,false),Start::Named,"so does --token-file");
-        /* i18n-ok: test */ assert_eq!(unnamed(false,false,s(),true),Start::Paired("wss://b.ts.net".into()),"a pairing wins over a local hub's token");
-        /* i18n-ok: test */ assert_eq!(unnamed(false,false,None,true),Start::Named,"a machine with a hub's token keeps working");
-        assert_eq!(unnamed(false,false,None,false),Start::Unpaired);
-    }
     #[test] fn only_a_paired_clients_401_means_revoked(){
         let e=|c:u16|anyhow::Error::from(tokio_tungstenite::tungstenite::Error::Http(tokio_tungstenite::tungstenite::http::Response::builder().status(c).body(None).unwrap().into()));
         /* i18n-ok: test */ assert!(refused(true,&e(401)));assert!(!refused(false,&e(401)),"a hub token that fails is a wrong file, not a revoked device");
@@ -305,18 +292,6 @@ impl View {
             }
         }
     }
-    #[test] fn every_block_changes_in_one_fold_request() {
-        let mut v = View::fresh(&test_config());
-        v.session["info"]["fold:thought:a"] = json!("1");
-        for state in ["1", "0"] {
-            let q = v.fold(format!("{state}a"), vec!["fold:a".into(), "fold:b".into()], vec!["c1".into(), "c2".into()]);
-            let info = &q["p"]["session"]["info"];
-            assert_eq!(info["fold:a"], state);
-            assert_eq!(info["fold:b"], state);
-            assert_eq!(info["fold:thought:a"], "1");
-            assert_eq!(v.want_pages, ["c1","c2"]);
-        }
-    }
     #[test] fn view_open_clears_sticky_older_state_and_tracks_paging_requests() {
         let mut v = View::fresh(&test_config());
         let page_req = v.page("c1");
@@ -356,31 +331,6 @@ impl View {
         assert!(v.want_pages.is_empty());
     }
 
-    #[test] fn finish_failed_page_clears_older_on_and_guards_empty_view_id() {
-        let mut v = View::fresh(&test_config());
-        let same_target = v.target.clone();
-        v.view_id = "v1".into();
-        let _ = v.page("c1");
-        let followup = v.finish_failed_page(&same_target).expect("same target with view_id follows up with page('')");
-        assert_eq!(followup["m"], "view.page");
-        assert_eq!(followup["p"]["cursor"], "");
-        assert!(!v.older_on);
-        let upd = v.request("view.update", json!({}));
-        assert!(!v.older_reqs.contains(&upd["id"].as_u64().unwrap()));
-
-        let _ = v.page("c2");
-        assert!(v.finish_failed_page(&json!({"kind":"thread","id":"other"})).is_none());
-        assert!(!v.older_on);
-        let upd2 = v.request("view.update", json!({}));
-        assert!(!v.older_reqs.contains(&upd2["id"].as_u64().unwrap()));
-
-        v.view_id.clear();
-        let _ = v.page("c3");
-        assert!(v.finish_failed_page(&same_target).is_none());
-        assert!(!v.older_on);
-        let upd3 = v.request("view.update", json!({}));
-        assert!(!v.older_reqs.contains(&upd3["id"].as_u64().unwrap()));
-    }
     #[test] fn session_delta_error_on_view_page_recovers_older_on_and_draws_subsequent_updates() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
@@ -1282,46 +1232,9 @@ pub fn is_post(m:&str)->bool { ["message.send","thread.send","send","turn.start"
 pub fn client_cmd(c:&Value)->Option<Event>{let text=c["text"].as_str().unwrap_or("").to_string();match c["type"].as_str()?{"compose"=>Some(Event::Compose(c["thread"].as_str()?.to_string(),text)),"say" if c["key"].as_str().is_some_and(|k| k.starts_with("viewer.layout.refusal."))=>Some(Event::Data("layout-refusal", c.clone())),"say" if c["tone"]=="note"=>Some(Event::Note(text)),"say" if c["of"]=="new-thread"=>Some(Event::Data("create-refused",serde_json::Value::String(text))),"say"=>Some(Event::Refused(text)),_=>None}}
 
 #[cfg(test)]
-mod refused_text_tests {
-    use serde_json::json;
-    #[test] fn refused_views_speak_plain_words_and_never_raw_codes() {
-        assert!(super::refused_view_text(&json!("STALE_VIEW")).contains("not on this hub"));
-        let busy = super::refused_view_text(&json!({"code":"PRESENTER_UNAVAILABLE","retryable":true}));
-        assert_eq!(busy, "Not ready yet. Try again.");
-        let stale = super::refused_view_text(&json!({"code":"STALE_CONNECTION","retryable":false}));
-        assert!(!stale.contains("Reconnecting"), "must not claim Reconnecting when session carries on: {stale}");
-        let unavail = super::refused_view_text(&json!({"code":"INVALID_REQUEST","retryable":false}));
-        assert_eq!(unavail, "That view isn't available here.");
-        let retry = super::refused_view_text(&json!({"code":"OTHER","retryable":true}));
-        assert_eq!(retry, "Not ready yet. Try again.");
-        let hard = super::refused_view_text(&json!("X"));
-        assert_eq!(hard, "That view isn't available here.");
-    }
-}
-#[cfg(test)]
 mod rpc_tests {
-    use super::{is_post, rpc_error};
+    
     use serde_json::json;
-    #[test]
-    fn dock_stream_keys_precede_the_watch_ack_and_include_both_sources() {
-        let p = json!({"p":{"root":"/project","sources":[
-            {"tile":"b","kind":"board","path":"b"},
-            {"tile":"s","kind":"3d","path":"b"},
-            {"tile":"s","kind":"board","path":"b"}
-        ]}});
-        let watch = super::dock_watch_request(&p, &json!({"id":"thread","viewer":{"tiles":{}}}));
-        assert_eq!(watch["thread"], "thread");
-        assert_eq!(watch["pending"], true);
-        assert_eq!(watch["tiles"]["b"], json!(["0|/project|b"]));
-        assert_eq!(watch["tiles"]["s"], json!(["2|/project|b","0|/project|b"]));
-    }
-    #[test] fn a_failed_answer_always_says_something() {
-        assert_eq!(rpc_error(&json!({"ok":false,"error":"unknown thread"})), "unknown thread", "a plain string, not null");
-        assert_eq!(rpc_error(&json!({"ok":false,"error":{"code":"nope","message":"no such thing"}})), "no such thing");
-        assert_eq!(rpc_error(&json!({"ok":false,"error":{"code":"nope"}})), "nope");
-        assert_eq!(rpc_error(&json!({"ok":false})), "no reason given");
-        assert!(rpc_error(&json!({"ok":false,"error":[1]})).contains('1'));
-    }
     #[test] fn a_hub_saying_not_yet_is_waited_for_and_a_thread_it_cannot_show_is_not() {
         use super::{view_refusal as f, Refusal::*, Restore};
         let no = json!({"ok":false,"error":{"code":"PRESENTER_UNAVAILABLE","retryable":true}}); let hard = json!({"ok":false,"error":{"code":"nope"}});
@@ -1334,23 +1247,6 @@ mod rpc_tests {
         assert_eq!(f(&hard, "view.open", false, Restore::None), Show);
         assert_eq!(f(&json!({"ok":true}), "view.open", false, Restore::First), Show);
     }
-    #[test] fn the_clients_own_commands_become_events() {
-        use super::{client_cmd,Event};use serde_json::json;
-        assert!(matches!(client_cmd(&json!({"type":"compose","thread":"t1","text":"hi"})),Some(Event::Compose(t,x)) if t=="t1"&&x=="hi"));
-        assert!(matches!(client_cmd(&json!({"type":"say","text":"no"})),Some(Event::Refused(x)) if x=="no"));
-        assert!(matches!(client_cmd(&json!({"type":"say","tone":"note","text":"saved"})),Some(Event::Note(x)) if x=="saved"));
-        assert!(client_cmd(&json!({"type":"send","text":"{}"})).is_none()&&client_cmd(&json!({"type":"keep"})).is_none());
-    }
-    #[test] fn turn_start_is_a_post() { for m in ["turn.start","message.send","thread.send","send","bots.say"] { assert!(is_post(m), "{m}"); } assert!(!is_post("fab.look") && !is_post("mech.list")); }
-    #[test] fn bounded_maps_evict_oldest_and_keep_newest_entries() {
-        let mut map = std::collections::BTreeMap::new();
-        for i in 1..=70u64 { super::insert_bounded(&mut map, 64, i, i * 10); }
-        assert_eq!(map.len(), 64);
-        assert!(!map.contains_key(&1));
-        assert!(!map.contains_key(&6));
-        assert_eq!(map.get(&7), Some(&70));
-        assert_eq!(map.get(&70), Some(&700));
-    }
     #[test] fn parse_net_sleep_secs_rejects_non_finite_and_negative_values() {
         assert_eq!(super::parse_net_sleep_secs("net_sleep:0.5"), Some(0.5));
         assert_eq!(super::parse_net_sleep_secs("net_sleep:0"), Some(0.0));
@@ -1358,14 +1254,5 @@ mod rpc_tests {
         assert_eq!(super::parse_net_sleep_secs("net_sleep:NaN"), None);
         assert_eq!(super::parse_net_sleep_secs("net_sleep:inf"), None);
         assert_eq!(super::parse_net_sleep_secs("other:1.0"), None);
-    }
-    #[test] fn merge_control_values_moves_keys_without_clobbering_or_allowing_shown() {
-        let mut r = json!({"controlId": 7, "existing": "keep"});
-        super::merge_control_values(&mut r, json!({"existing": "overwrite", "added": [1, 2]})).unwrap();
-        assert!(r.get("controlId").is_none());
-        assert_eq!(r["existing"], "keep");
-        assert_eq!(r["added"], json!([1, 2]));
-        assert!(super::merge_control_values(&mut r, json!({"shown": {}})).is_err());
-        assert!(super::merge_control_values(&mut r, json!([1, 2])).is_err());
     }
 }

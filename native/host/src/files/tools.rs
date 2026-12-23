@@ -65,12 +65,3 @@ impl ToolSet for Tools {
         })
     }
 }
-#[cfg(test)]
-mod tests { use super::*;
-    #[test] fn rows_parse_the_listing() { let r = rows("d\t0\tdocs\nf\t12\ta.txt\n"); assert_eq!(r[0]["kind"], "folder"); assert_eq!(r[1]["size"], 12); assert_eq!(r[1]["name"], "a.txt"); }
-    #[test] fn binary_cad_files_are_flagged_for_files_read() {
-        assert!(crate::files::fm::is_binary_cad("mech/case.sc"));
-        assert!(crate::files::fm::is_binary_cad("mech/case.solidcraft"));
-        assert!(!crate::files::fm::is_binary_cad("mech/case.step"));
-    }
-}

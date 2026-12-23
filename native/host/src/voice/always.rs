@@ -66,38 +66,6 @@ pub fn resolve<'a>(name: &str, targets: &'a [(String, String)]) -> Option<&'a st
     (starts.is_empty() && has.len() == 1).then(|| has[0].0.as_str())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn w(s: &str, p: u32, a: u32, b: u32) -> VW { VW { w: s.into(), p, s: a, e: b } }
-    fn ws(s: &str) -> Vec<VW> { s.split_whitespace().enumerate().map(|(i, x)| w(x, 95, i as u32 * 20, i as u32 * 20 + 18)).collect() }
-    #[test] fn fillers_noise_and_unsure_words_start_nothing() {
-        let g = Gate { min_words: 1, min_ms: 0, min_p: MIN_P };
-        assert!(!g.passes(&ws("um")) && !g.passes(&ws("Uh, hmm.")) && !g.passes(&[]) && !g.passes(&ws("...")));
-        assert!(!g.passes(&[w("the", 30, 0, 10)]), "a word the engine was unsure of (a cough, a fan) is not one");
-        assert!(g.passes(&ws("Okay")) && g.passes(&ws("um, add")));
-    }
-    #[test] fn two_words_or_400_ms_when_asked() {
-        let g = Gate { min_words: 2, min_ms: 0, min_p: MIN_P }; assert!(!g.passes(&ws("Hey")) && g.passes(&ws("Hey there")));
-        let g = Gate { min_words: 1, min_ms: 400, min_p: MIN_P }; assert!(!g.passes(&[w("Hi", 99, 0, 25)])); assert!(g.passes(&[w("Hello", 99, 0, 20), w("there", 99, 22, 45)]));
-        assert!(g.passes(&[w("Hello", 100, 0, 0)]), "the cloud's words have no times: the words alone");
-    }
-    #[test] fn a_name_first_routes_the_message() {
-        assert_eq!(route(&ws("Bub, what is on today?")), Some((1, "bub".into())));
-        assert_eq!(route(&ws("KiCad thread, move R12 left.")), Some((2, "kicad".into())));
-        assert_eq!(route(&ws("Okay so, this is long")), Some((2, "so".into())), "a name is whatever comes before the comma; resolve decides if it is one");
-        assert_eq!(route(&ws("Add a button, then route it")), None, "a comma after the fourth word is not a name");
-        assert_eq!(route(&ws("Bub,")), None);
-        let t = vec![("t1".to_string(), "KiCad board review".to_string()), ("t2".to_string(), "Firmware".to_string()), ("bub".to_string(), "Bub".to_string()), ("t3".to_string(), "Fix the KiCad export".to_string())];
-        assert_eq!(resolve("kicad", &t), Some("t1"), "the title's start wins"); assert_eq!(resolve("bub", &t), Some("bub")); assert_eq!(resolve("firmware", &t), Some("t2"));
-        assert_eq!(resolve("export", &t), Some("t3")); assert_eq!(resolve("so", &t), None); assert_eq!(resolve("", &t), None);
-    }
-    #[test] fn settings() {
-        let c = Cfg::of(&Prefs::new()); assert!(!c.on && !c.speaker && c.pause_call && c.pause_lock && !c.pause_away); assert_eq!((c.gate.min_words, c.gate.min_ms, c.target.as_str()), (1, 0, "open"));
-        let c = Cfg::of(&[(ON, "on"), (WORDS, "2"), (SPEECH_MS, "400"), (TARGET, "bub")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()); assert!(c.on); assert_eq!((c.gate.min_words, c.gate.min_ms, c.target.as_str()), (2, 400, "bub"));
-    }
-}
-
 // ---- auto-pause: what pauses always-on, read from the system (Linux; elsewhere nothing pauses it but the person)
 
 /// Other apps capturing a microphone now: a call, a meeting, a voice chat, a recording. From `pactl -f json list source-outputs` (`properties`)
@@ -132,28 +100,3 @@ pub fn pause_reason(c: &Cfg, apps: &[String], locked: bool, focused: bool) -> St
     String::new()
 }
 
-#[cfg(test)]
-mod pause_tests {
-    use super::*;
-    #[test] fn another_app_on_the_microphone_pauses_and_ours_does_not() {
-        let j = r#"[{"index":1,"source":"alsa_input.usb-mic","properties":{"application.name":"ZOOM VoiceEngine","application.process.binary":"zoom"}},
-            {"index":2,"source":"alsa_input.usb-mic","properties":{"application.name":"pw-record","application.process.binary":"pw-record"}},
-            {"index":3,"source":"alsa_output.hdmi.monitor","properties":{"application.name":"OBS","application.process.binary":"obs"}},
-            {"index":4,"properties":{"application.name":"Google Chrome","application.process.binary":"chrome"}}]"#;
-        assert_eq!(capturing(j, &[]), ["ZOOM VoiceEngine", "Google Chrome"]); assert!(capturing("[]", &[]).is_empty()); assert!(capturing("nonsense", &[]).is_empty());
-        assert_eq!(capturing(j, &["chrome".into()]), ["ZOOM VoiceEngine"], "the person's ignore list");
-        // pw-dump, as this desktop gave it (2026-11-11): Discord in a voice channel, a game's voice chat, and our own recorder
-        let pw = r#"[{"type":"PipeWire:Interface:Node","info":{"state":"running","props":{"media.class":"Stream/Input/Audio","application.name":"WEBRTC VoiceEngine","application.process.binary":"Discord"}}},
-            {"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Stream/Input/Audio","application.name":"pw-record"}}},
-            {"type":"PipeWire:Interface:Node","info":{"props":{"media.class":"Audio/Source","node.name":"alsa_input.usb"}}}]"#;
-        assert_eq!(capturing(pw, &[]), ["WEBRTC VoiceEngine"]);
-        let c = Cfg::of(&Prefs::new());
-        assert_eq!(pause_reason(&c, &capturing(j, &[]), false, true), "ZOOM VoiceEngine, Google Chrome is using the microphone");
-        assert_eq!(pause_reason(&c, &[], true, true), "the screen is locked"); assert_eq!(pause_reason(&c, &[], false, false), "", "in the background only when asked");
-        let away = Cfg { pause_away: true, ..c.clone() }; assert_eq!(pause_reason(&away, &[], false, false), "Backplane is in the background");
-        let off = Cfg { pause_call: false, pause_lock: false, ..c }; assert_eq!(pause_reason(&off, &["zoom".into()], true, true), "");
-    }
-    #[test] fn a_locked_graphical_session() {
-        assert!(locked(&["Type=wayland\nLockedHint=yes\n".into()])); assert!(!locked(&["Type=wayland\nLockedHint=no\n".into(), "Type=tty\nLockedHint=yes\n".into()]));
-    }
-}

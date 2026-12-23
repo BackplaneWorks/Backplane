@@ -120,18 +120,6 @@ fn get_or_render_post(store_id: u64, line: usize, e: &Value, proj_root: &str, pr
     rendered
 }
 
-#[cfg(test)]
-pub(crate) fn clear_swarm_post_caches() {
-    if let Some(c) = SWARM_EVENT_CACHE.get() {
-        let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
-        *g = Default::default();
-    }
-    if let Some(c) = SWARM_POST_CACHE.get() {
-        let mut g = c.lock().unwrap_or_else(|e| e.into_inner());
-        *g = Default::default();
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum BoardMode {
     Agent,

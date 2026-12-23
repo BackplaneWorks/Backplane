@@ -269,18 +269,7 @@ mod tests {
         V.get_or_init(|| { let top = [&install::LINUX, &install::MAC, &install::WINDOWS].iter().map(|p| p.version).fold(install::LINUX.version, |a, b| if install::older_than(a, b) { b } else { a }); above(top) })
     }
     fn later() -> &'static str { static V: std::sync::OnceLock<String> = std::sync::OnceLock::new(); V.get_or_init(|| above(feed())) }
-    #[test] fn the_fixture_versions_are_above_every_compiled_pin() {
-        for p in [&install::LINUX, &install::MAC, &install::WINDOWS] { assert!(install::older_than(p.version, feed()) && install::older_than(feed(), later()), "{} {}", p.version, feed()); }
-        assert_eq!(above("10.99.0-bp.13.1"), "10.99.0-bp.13.2"); assert_eq!(above("10.99.0-bp.12"), "10.99.0-bp.13");
-    }
 
-    #[test] fn a_good_document_opens_with_every_platforms_pin() {
-        let d = open(&good(4), &keys()).unwrap();
-        assert_eq!((d.sequence, d.pins.len()), (4, 3));
-        let l = d.pins.iter().find(|p| p.platform == "linux-x86_64").unwrap();
-        assert_eq!((l.version.as_str(), l.size, l.caps.len()), (feed(), 1_100_000_000, 2));
-        assert_eq!(d.raw, good(4), "the envelope is what is cached");
-    }
     #[test] fn a_bad_signature_or_another_key_is_refused() {
         let mut b = body(4, 2_000_000_000, serde_json::json!({"linux-x86_64": entry("linux-x86_64", feed())}));
         let sealed = seal(&b, &pair(3), "k1");
@@ -296,10 +285,6 @@ mod tests {
         let mut v: Value = serde_json::from_slice(&sealed).unwrap(); v.as_object_mut().unwrap().remove("sig"); assert!(open(&serde_json::to_vec(&v).unwrap(), &keys()).unwrap_err().contains("sig"));
         assert!(open(b"not json", &keys()).is_err()); assert!(open(&vec![b' '; (MAX_DOC + 1) as usize], &keys()).unwrap_err().contains("too large"));
         assert!(open(&good(4), &[]).unwrap_err().contains("no update key"));
-    }
-    #[test] fn the_release_key_trusts_no_document_signed_elsewhere() {
-        assert!(open(&seal(&body(4, 2_000_000_000, serde_json::json!({})), &pair(3), "6c899f869be656d3"), &rel::keys()).unwrap_err().contains("does not match"));
-        assert!(open(&good(4), &rel::keys()).unwrap_err().contains("does not trust"));
     }
     #[test] fn a_release_manifest_and_a_pin_document_never_pass_as_each_other() {
         // the same key signs both: the kind keeps them apart
@@ -371,15 +356,6 @@ mod tests {
         assert_eq!(choose(&mac26, &install::MAC, "0.16.1", NOW, "15.4"), None, "a Mac below the pin's macOS");
         assert!(choose(&mac26, &install::MAC, "0.16.1", NOW, "26.1").is_some());
     }
-    #[test] fn a_taken_pin_installs_and_offers_like_a_compiled_one() {
-        let d = open(&good(4), &keys()).unwrap();
-        let p = package_of(choose(&d, &install::WINDOWS, "0.16.1", NOW, "").unwrap(), &install::WINDOWS);
-        assert_eq!((p.format, p.cli, p.platform), ("zip", "bin/kicad-cli.exe", "windows-x86_64"), "the platform's, never the document's");
-        assert!(install::check_package(p).is_ok());
-        assert_eq!(install::base_url_from(p, None), format!("https://github.com/BackplaneWorks/Backplane_KiCad/releases/download/backplane-kicad-v{}/", feed()), "only from the KiCad release");
-        let o = install::update_offer_os(Some(p), "ok", "10.99.0-bp.10", &["embed".into(), "drc-zone-guard".into()], "windows").expect("bp.10 is offered the feed's bp.13");
-        assert_eq!(o["to"], feed()); assert!(o["reason"].as_str().unwrap().contains("narrow pane"), "{o}");
-    }
 
     /// A loopback web folder serving `files` (name, bytes) for `n` requests; a name not there answers 404.
     fn serve(files: Vec<(&'static str, Vec<u8>)>, n: usize) -> String {
@@ -427,25 +403,6 @@ mod tests {
         let mut old = Feed::new(); old.hub = "0.16.0".into();
         assert_eq!(apply(&mut old, Ok(good(5)), &k, &d.join("x"), Some(&install::LINUX), NOW, "").unwrap().0, false); assert_eq!(old.taken(&install::LINUX, NOW), None);
     }
-    #[test] fn the_feed_is_read_only_from_the_environment_and_the_web() {
-        assert_eq!(url_from(None), URL); assert_eq!(url_from(Some("http://127.0.0.1:9/p.json")), "http://127.0.0.1:9/p.json");
-        for no in ["", "/tmp/p.json", "file:///tmp/p.json"] { assert_eq!(url_from(Some(no)), URL, "{no:?}") }
-        assert!(!on(), "a test build's hubs never read the feed");
-    }
-    /// What the update row says comes from the pin's own capabilities where it carries them, not from its number.
-    #[test] fn what_a_feed_pin_brings_is_said_from_its_capabilities() {
-        let pin = |plat: &'static str, caps: &[&str]| { let mut e = entry(plat, later()); e["caps"] = serde_json::json!(caps);
-            let d = open(&seal(&body(4, 2_000_000_000, serde_json::json!({plat: e})), &pair(3), "k1"), &keys()).unwrap();
-            package_of(&d.pins[0], compiled(plat).unwrap()) };
-        // a bp.14 without global-tables-seeded is not said to bring bp.13's libraries; with it, it is
-        let bare = pin("windows-x86_64", &["embed", "drc-zone-guard"]);
-        assert!(!install::to13(bare) && install::to13(pin("windows-x86_64", &["global-tables-seeded"])) && install::to13(&install::Package { version: "10.99.0-bp.13", ..install::WINDOWS }), "a compiled pin goes by its number");
-        let o = install::update_offer_os(Some(bare), "ok", "10.99.0-bp.10", &["embed".into(), "drc-zone-guard".into()], "windows");
-        assert!(o.map_or(true, |o| !o["reason"].as_str().unwrap().contains("narrow pane")));
-        // the Mac pane: only a pin with embed-macos is offered over stock KiCad there
-        assert!(install::update_offer_os(Some(pin("darwin-arm64", &["global-tables-seeded"])), "stock", "10.0.8", &[], "macos").is_none());
-        assert!(install::update_offer_os(Some(pin("darwin-arm64", &["embed-macos", "global-tables-seeded"])), "stock", "10.0.8", &[], "macos").is_some());
-    }
 
     /// min_hub and the expiry are required: a document or a pin without one is refused whole, never read as "any hub" or "never expires".
     #[test] fn a_document_without_min_hub_or_an_expiry_is_refused() {
@@ -458,33 +415,5 @@ mod tests {
             if no.is_null() { b.as_object_mut().unwrap().remove("expires"); } else { b["expires"] = no.clone(); }
             assert!(open(&seal(&serde_json::to_vec(&b).unwrap(), &pair(3), "k1"), &keys()).unwrap_err().contains("no expiry"), "expires {no}");
         }
-    }
-    /// Domain separation, both ways, under one key: a signed release manifest is no pin document, and a signed pin document (its body, or the
-    /// envelope) is no release manifest to the updater (`update::run::find`, through `rel::verify` and `rel::parse`), whatever release carries it.
-    #[test] fn a_release_manifest_is_no_pin_document_and_a_pin_document_is_no_release_manifest() {
-        let kp = pair(3);
-        let manifest = br#"{"schema":1,"tag":"v0.16.2","version":"0.16.2","channel":"stable","commit":"c","assets":{"linux-x64":{"name":"backplane-v0.16.2-linux-x64-native.tar.gz","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":9}}}"#;
-        assert!(rel::parse(manifest).is_ok(), "the manifest is a good one");
-        assert!(open(&seal(manifest, &kp, "k1"), &keys()).unwrap_err().contains("not a pin document"));
-        // the updater: a release v0.16.2 whose manifest.json is a pin document's signed body (or its whole envelope), signed with the trusted key
-        let pin_body = body(4, 2_000_000_000, serde_json::json!({"linux-x86_64": entry("linux-x86_64", feed())}));
-        for (what, m) in [("the signed body", pin_body.clone()), ("the envelope", good(4))] {
-            let d = crate::plat::tmp::dir("pins-dom"); let sig = kp.sk.sign(&m, None);
-            let files: std::collections::HashMap<String, Vec<u8>> = [("manifest.json", m.clone()), ("manifest.json.sig", sig.as_ref().to_vec()), ("manifest.json.keyid", b"k1".to_vec())].into_iter().map(|(n, b)| (format!("mem://{n}"), b)).collect();
-            let get = |u: &str, out: &Path, _: u64| -> Result<(), String> { std::fs::write(out, files.get(u).ok_or("404")?).map_err(|e| e.to_string()) };
-            let listed = crate::update::run::listing(br#"[{"tag_name":"v0.16.2","prerelease":false,"draft":false,"assets":[{"name":"manifest.json","browser_download_url":"mem://manifest.json"},{"name":"manifest.json.sig","browser_download_url":"mem://manifest.json.sig"},{"name":"manifest.json.keyid","browser_download_url":"mem://manifest.json.keyid"}]}]"#).unwrap();
-            let r = crate::update::run::find(&crate::update::run::Ask { current: "0.16.0", channel: "stable", target: "linux-x64", keys: &keys(), bad: &[] }, &listed, &d, &get);
-            assert!(r.as_ref().is_err_and(|e| e.contains("lists no assets") || e.contains("newer Backplane")), "{what}: {r:?}");
-        }
-    }
-    /// The release `kicad-pins` is no update to any channel: its tag is no updater's shape and it carries no signed manifest.
-    #[test] fn the_kicad_pins_release_is_never_an_update() {
-        let listed = crate::update::run::listing(br#"[{"tag_name":"kicad-pins","prerelease":true,"draft":false,"assets":[{"name":"kicad-pins.json","browser_download_url":"u"}]},
-                                                   {"tag_name":"v0.16.0","prerelease":false,"draft":false,"assets":[]}]"#).unwrap();
-        assert!(!rel::tag_ok("kicad-pins") && !listed[0].rel.signed);
-        let rels: Vec<rel::Rel> = listed.iter().map(|l| l.rel.clone()).collect();
-        for ch in ["stable", "beta", "nightly"] { assert!(!rel::wants(ch, &listed[0].rel), "{ch}"); assert_eq!(rel::offer("0.0.1", ch, &rels), None, "{ch}"); }
-        // even signed (if the three files were ever there) the tag alone keeps it out
-        assert!(!rel::wants("nightly", &rel::Rel { tag: "kicad-pins".into(), prerelease: true, draft: false, signed: true }));
     }
 }

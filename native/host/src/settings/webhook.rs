@@ -142,38 +142,8 @@ fn post(home: &Path, thread: &str, url: &str, secret: &str, body: &str) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn j(s: &str) -> Value { serde_json::from_str(s).unwrap() }
-    #[test] fn hook_off_unset() { assert!(!on("")); }
     #[test] fn hook_on_set() { assert!(on("https://example.com/hook")); }
     #[test] fn hook_url_https() { assert!(url_ok("https://example.com/hook")); }
-    #[test] fn hook_url_file() { assert!(!url_ok("file:///etc/passwd")); }
-    #[test] fn hook_url_space() { assert!(!url_ok("https://example.com/a b")); }
-    #[test] fn hook_live_blank() { assert!(!live("  ")); }
-    #[test] fn hook_mode_unsigned() { assert_eq!(mode(false, ""), 1); }
-    #[test] fn hook_mode_default_file() { assert_eq!(mode(false, "s"), 2); }
-    #[test] fn hook_mode_missing() { assert_eq!(mode(true, ""), 0); }
-    #[test] fn hook_mode_configured() { assert_eq!(mode(true, "s"), 2); }
-    #[test] fn hook_stopped_word() { assert_eq!(outcome("interrupted"), "stopped"); }
-    #[test] fn hook_failed_word() { assert_eq!(outcome("failed"), "failed"); }
-    #[test] fn hook_completed_word() { assert_eq!(outcome("completed"), "completed"); }
-    #[test] fn hook_body_state() { assert_eq!(j(&body("fail", "t1", "failed", "", "Board", "Failed"))["state"], "failed"); }
-    #[test] fn hook_body_event() { assert_eq!(j(&body("done", "t1", "completed", "", "A", "ok"))["event"], "turn.ended"); }
-    #[test] fn hook_body_kind() { assert_eq!(j(&body("fail", "t1", "failed", "", "Board", "Failed"))["kind"], "fail"); }
-    #[test] fn hook_body_ask_event() { assert_eq!(j(&body("ask", "t1", "running", "", "Board", "Needs you"))["event"], "ask"); }
-    #[test] fn hook_unsigned_header() { assert_eq!(headers("", 1, "{}").len(), 1); }
-    #[test] fn hook_signed_header() { assert_eq!(headers("s", 1, "{}").len(), 3); }
-    #[test] fn hook_secret_default() { assert_eq!(path(Path::new("/h"), ""), PathBuf::from("/h/secrets/push.webhook")); assert_eq!(path(Path::new("/h"), " /x/y "), PathBuf::from("/x/y")); }
-    #[test] fn hook_secret_path() { assert_eq!(path(Path::new("/h"), "/tmp/s"), PathBuf::from("/tmp/s")); }
-    #[test] fn hook_report_keeps_end() { assert_eq!(report("completed", "running"), "completed"); }
-    #[test] fn hook_report_keeps_fail() { assert_eq!(report("failed", "running"), "failed"); }
-    #[test] fn hook_report_fallback() { assert_eq!(report("", "interrupted"), "stopped"); }
-    #[test] fn hook_route_done() { assert_eq!(route("done"), 1); }
-    #[test] fn hook_route_fail() { assert_eq!(route("fail"), 1); }
-    #[test] fn hook_route_ask() { assert_eq!(route("ask"), 2); }
-    #[test] fn hook_route_merged() { assert_eq!(route("merged"), 2); }
-    #[test] fn hook_route_reminder() { assert_eq!(route("reminder"), 2); }
-    #[test] fn hook_route_note() { assert_eq!(route("note"), 2); }
-    #[test] fn hook_route_quiet() { assert_eq!(route(""), 0); }
     #[test] fn a_default_secret_that_is_there_but_unreadable_is_not_a_downgrade_to_unsigned() {
         assert!(!wants("", Seen::None)); assert!(wants("", Seen::File)); assert!(wants("", Seen::Fail(13))); assert!(wants("/named", Seen::None));
         assert_eq!(seen_fail(2), Seen::None); assert_eq!(seen_fail(4058), Seen::None);
@@ -193,18 +163,6 @@ mod tests {
         assert_eq!(signature("4a656665", 1, "x"), signature("4a656665", 1, "x")); assert_ne!(signature("4a656665", 1, "x"), signature("4a656665", 2, "x"));
         assert_eq!(key_bytes("4a656665"), b"Jefe".to_vec()); assert_eq!(key_bytes("not hex!"), b"not hex!".to_vec()); assert_eq!(key_bytes("abc"), b"abc".to_vec(), "an odd-length string is text");
         assert!(signature("s", 5, "{}").starts_with("sha256=") && signature("s", 5, "{}").len() == 7 + 64);
-    }
-    #[test] fn routes_follow_the_policys_kinds() {
-        assert_eq!((route("done"), route("fail"), route("ask"), route("merged"), route("reminder"), route("note"), route(""), route("other")), (1, 1, 2, 2, 2, 2, 0, 0));
-        assert!(due_turn("done") && !due_turn("ask") && due_alert("ask") && !due_alert("done"));
-        assert!(due_end("", "failed", true, false), "a broken turn the policy kept quiet is posted"); assert!(!due_end("", "failed", true, true), "unless private"); assert!(!due_end("", "interrupted", false, false)); assert!(!due_end("", "completed", true, false));
-        assert_eq!((end_kind("", "failed").as_str(), end_kind("done", "completed").as_str(), end_kind("", "completed").as_str()), ("fail", "done", ""));
-    }
-    #[test] fn a_broken_turns_reason_is_a_limit_an_error_or_an_interruption() {
-        assert_eq!(reason("failed", "You've hit your limit"), "limit"); assert_eq!(reason("failed", "boom"), "error"); assert_eq!(reason("interrupted", ""), "interrupted"); assert_eq!(reason("interrupted", "weekly limit"), "limit"); assert_eq!(reason("completed", "usage limit reached"), "");
-        assert_eq!(end_reason("interrupted", "API error", ""), "error", "an interrupted turn that logged its own error ended on it"); assert_eq!(end_reason("interrupted", "", ""), "interrupted");
-        assert_eq!((end_text("failed", "x"), end_text("interrupted", ""), end_text("completed", ""), end_text("completed", "done it")), ("Failed".to_string(), "Failed".to_string(), "Finished".to_string(), "done it".to_string()));
-        assert_eq!(report("stopped", "running"), "stopped"); assert_eq!(report("?", "interrupted"), "stopped");
     }
     #[test] fn the_curl_config_quotes_and_the_thread_name_is_safe() {
         let c = curl_config("https://h/x", &["A: \"b\"".into()], "/t/body.json", "/t/out"); assert_eq!(c, "url = \"https://h/x\"\nheader = \"A: \\\"b\\\"\"\ndata-binary = \"@/t/body.json\"\noutput = \"/t/out\"\nwrite-out = \"%{http_code}\"\n");

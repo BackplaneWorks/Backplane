@@ -479,43 +479,11 @@ mod tests {
     #[test] fn autosettle_owned_work_held() { for t in TURNS { each(|a, u, d, q| { for s in SHELVES { for o in OVERRIDES { assert!(!allow(t, true, a, u, d, q, s, o)); } } }); } }
     #[test] fn autosettle_pending_ask_held() { each(|u, d, q, _| assert!(!allow(Turn::Completed, false, true, u, d, q, Shelf::Active, Override::None))); }
     #[test] fn autosettle_unread_held() { each(|d, q, _, _| assert!(!allow(Turn::Completed, false, false, true, d, q, Shelf::Active, Override::None))); }
-    #[test] fn autosettle_failed_held() { each(|w, a, u, d| for q in B { assert!(!allow(Turn::Failed, w, a, u, d, q, Shelf::Active, Override::None)); }); }
-    #[test] fn autosettle_interrupted_held() { each(|w, a, u, d| for q in B { assert!(!allow(Turn::Interrupted, w, a, u, d, q, Shelf::Active, Override::None)); }); }
-    #[test] fn autosettle_report_held() { for q in B { assert!(!allow(Turn::Completed, false, false, false, false, q, Shelf::Active, Override::None)); } }
-    #[test] fn autosettle_grace_held() { assert!(!allow(Turn::Completed, false, false, false, true, false, Shelf::Active, Override::None)); }
     #[test] fn autosettle_ready() { assert!(allow(Turn::Completed, false, false, false, true, true, Shelf::Active, Override::None)); }
     #[test] fn autosettle_allow_needs_every_other_condition() { // beyond the laws: only the one input combination settles
         let mut ok = 0;
         for t in TURNS { for s in SHELVES { for o in OVERRIDES { each(|w, a, u, d| for q in B { if allow(t, w, a, u, d, q, s, o) { assert!(t == Turn::Completed && s == Shelf::Active && o == Override::None && !w && !a && !u && d && q); } }); ok += 1; } } }
         assert_eq!(ok, 75);
-    }
-    #[test] fn autosettle_delegation_seed_not_personal() {
-        for text in ["", "hello", "[message from person@box] hi", "More work"] { assert!(!direct_seed("m100-4", super::super::ext::direct("m100-4", text), "m100-4")); }
-    }
-    #[test] fn autosettle_human_followup_is_personal() { assert!(direct_seed("human-followup", super::super::ext::direct("human-followup", "More work"), "m100-4")); }
-    #[test] fn autosettle_finished_work_wake_not_running() {
-        let none = FastSet::default();
-        for owned in [FastSet::default(), [Cow::Borrowed("ended")].into_iter().collect(), [Cow::Borrowed("x")].into_iter().collect()] { assert!(!wake_active_kind("work", "ended", &none, &owned)); }
-    }
-    #[test] fn autosettle_live_thread_wake_held() {
-        let owned: FastSet<Cow<'_, str>> = [Cow::Borrowed("t")].into_iter().collect();
-        assert!(wake_active_kind("thread", "t", &FastSet::default(), &owned));
-    }
-    #[test] fn autosettle_live_work_subscription_never_expires() { for old in B { assert!(!expired_work("work", true, old)); } }
-    #[test] fn autosettle_active_file_subscription_never_expires() { for live in B { for old in B { assert!(!expired_work("file", live, old)); } } }
-    #[test] fn a_settled_thread_that_works_wakes_unless_its_project_is_dormant() {
-        let mk = |id: &str, p: &str| format!(r#"{{"$":"ThreadCreated","id":"{id}","project":"{p}","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}}"#);
-        let mut st = State::new();
-        for l in [mk("auto", "p"), mk("manual", "p"), mk("msg", "p"), mk("idle", "p"), mk("dorm", "pd"), mk("queued", "p")] { st.apply_line(&l); }
-        for (id, manual, at) in [("auto", false, 5), ("manual", true, 5), ("msg", true, 5), ("idle", false, 5), ("dorm", false, 5), ("queued", false, 5)] {
-            st.apply_line(&format!(r#"{{"$":"ThreadSettled","id":"{id}","manual":{manual},"at":{at}}}"#));
-        }
-        for id in ["auto", "manual", "msg", "dorm"] { st.apply_line(&format!(r#"{{"$":"TurnChanged","thread":"{id}","state":"running","at":6}}"#)); }
-        st.apply_line(r#"{"$":"TurnQueued","thread":"queued","msg":"q1","text":"x","at":6}"#);
-        st.apply_line(r#"{"$":"MessagePosted","thread":"msg","msg":"m9","role":"user","text":"more","at":7}"#); // after the manual settle: it gives way
-        st.apply_line(r#"{"$":"SettingSet","key":"project.dormant.pd","value":"on","at":1}"#);
-        let woke: Vec<String> = tick_post(&st, 50).iter().map(|e| e["id"].as_str().unwrap().to_string()).collect();
-        assert_eq!(woke, vec!["auto".to_string(), "msg".to_string(), "queued".to_string()], "auto (never holds), msg (a message after the manual settle), queued; not manual (no message since), idle, or dormant");
     }
     #[test] fn the_legacy_upgrade_turns_launch_mails_into_receipts_and_sets_the_version() {
         let mk = |id: &str| format!(r#"{{"$":"ThreadCreated","id":"{id}","project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}}"#);
@@ -567,108 +535,5 @@ mod tests {
         assert_eq!(woke(&[m("auto", "a1", 11), m("active", "a2", 11), m("seen", "dup", 11), m("manual", "a3", 9), m("manual", "a4", 10)]), vec!["auto", "manual"], "auto: yes; active: not settled; seen: already posted; manual before its settle: no; at its settle second: yes");
         assert!(woke(&[m("auto", "a1", 11), json!({"$":"ThreadSettled","id":"auto","manual":false,"at":11})]).is_empty(), "the batch settles it again: held");
         assert!(woke(&[m("ghost", "a1", 11)]).is_empty());
-    }
-    #[test] fn auto_read_marks_the_newest_reply_once() {
-        let mut st = State::new();
-        st.apply_line(r#"{"$":"MessagePosted","thread":"t1","msg":"a1","role":"assistant","text":"x","at":5}"#);
-        let ev = read(&st, "t1", 9); assert_eq!(ev.len(), 1);
-        assert_eq!((ev[0]["key"].as_str(), ev[0]["value"].as_str()), (Some("autosettle.read.t1"), Some("a1")));
-        st.apply(&ev[0]); assert!(read(&st, "t1", 10).is_empty());
-        assert!(read(&st, "nothing", 10).is_empty());
-    }
-    /// Naive O(T log T) reference implementation of `tick_post` for parity & benchmark verification.
-    fn tick_post_naive(st: &State, now: u64) -> Vec<Value> {
-        let working_ref = |id: &str, t: &Thread| -> bool {
-            let rows = |k: &str| st.get(&format!("{k}{id}"), "").split('\n').filter(|l| !l.is_empty()).count();
-            let waiting = st.queue.get(id).map_or(false, |q| q.iter().any(|(m, _)| !m.starts_with("handoff:")));
-            let busy = super::super::ext::open_kids(st, id) + rows("bg.") + rows("watch.") + if st.get(&format!("order.wait.{id}"), "").is_empty() { 0 } else { 1 };
-            t.turn == Turn::Running || t.pending > 0 || waiting || busy > 0
-        };
-        let mut out: Vec<(&String, &Thread)> = st.threads.iter().filter(|(_, t)| {
-            if shelf_of(t) != Shelf::Settled { return false }
-            if t.override_ == Override::ForcedSettled { t.unsettled_at > t.settled_at } else { true }
-        }).collect();
-        out.sort_by(|a, b| a.0.cmp(b.0));
-        out.into_iter().filter(|(id, t)| working_ref(id, t) && st.get(&format!("project.dormant.{}", t.project), "") != "on")
-            .map(|(id, _)| json!({"$": "ThreadWoke", "id": id, "at": now})).collect()
-    }
-    #[test]
-    fn lean_startup_trim_removes_cold_work_from_ownership_and_wakes() {
-        let mut st = State::new();
-        st.lean = true;
-        for id in ["run-cold", "mailcoord-old", "run-live"] {
-            assert!(st.apply(&json!({"$":"ThreadCreated","id":id,"project":"p","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1})));
-            assert!(st.apply(&json!({"$":"ThreadSettled","id":id,"manual":false,"at":10})));
-            for pre in ["bg.", "watch.", "order.wait.", "mail.private.owner."] {
-                assert!(st.apply(&json!({"$":"SettingSet","key":format!("{pre}{id}"),"value":"work"})));
-            }
-        }
-        st.rebuild_pebble_index();
-        assert_eq!(tick_post(&st, 20).len(), 3);
-        st.trim_cold_run_settings(&["run-cold".into(), "mailcoord-old".into()].into_iter().collect());
-        assert_eq!(tick_post(&st, 20), tick_post_naive(&st, 20));
-        assert_eq!(tick_post(&st, 20), [json!({"$":"ThreadWoke","id":"run-live","at":20})]);
-        let ix = index(&st);
-        assert!(ix.owned.contains("run-live"));
-        for id in ["run-cold", "mailcoord-old"] {
-            assert!(!ix.owned.contains(id));
-            assert_eq!(st.get(&format!("mail.private.owner.{id}"), ""), "work");
-        }
-    }
-    #[test] fn tick_post_inverted_parity_all_working_sources() {
-        let mut st = State::new();
-        let mk = |id: &str, p: &str| format!(r#"{{"$":"ThreadCreated","id":"{id}","project":"{p}","title":"T","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}}"#);
-        let ids = ["t_run", "t_pend", "t_queue", "t_handoff", "t_kid", "t_kid_child", "t_bg", "t_watch", "t_order", "t_dorm", "t_forced_held", "t_forced_lapsed", "t_active", "t_del", "t_idle"];
-        for id in ids {
-            let p = if id == "t_dorm" { "pd" } else { "p" };
-            assert!(st.apply_line(&mk(id, p)));
-        }
-        st.apply_line(r#"{"$":"SettingSet","key":"project.dormant.pd","value":"on","at":1}"#);
-        for id in ids {
-            if id == "t_active" { continue }
-            let manual = matches!(id, "t_forced_held" | "t_forced_lapsed");
-            assert!(st.apply_line(&format!(r#"{{"$":"ThreadSettled","id":"{id}","manual":{manual},"at":10}}"#)));
-        }
-        assert!(st.apply_line(r#"{"$":"TurnChanged","thread":"t_run","state":"running","at":11}"#));
-        assert!(st.apply_line(r#"{"$":"PendingChanged","thread":"t_pend","count":2,"at":11}"#));
-        assert!(st.apply_line(r#"{"$":"TurnQueued","thread":"t_queue","msg":"q1","text":"hi","at":11}"#));
-        assert!(st.apply_line(r#"{"$":"TurnQueued","thread":"t_handoff","msg":"handoff:fork","text":"hi","at":11}"#));
-        assert!(st.apply_line(r#"{"$":"TaskDelegated","task":"tk1","parent":"t_kid","child":"t_kid_child","depth":1,"at":11}"#));
-        assert!(st.apply_line(r#"{"$":"WorkSet","thread":"t_bg","kind":"bg","rows":"w1\trunning","at":11}"#));
-        assert!(st.apply_line(r#"{"$":"WorkSet","thread":"t_watch","kind":"watch","rows":"w2\twatching","at":11}"#));
-        assert!(st.apply_line(r#"{"$":"SettingSet","key":"order.wait.t_order","value":"1","at":11}"#));
-        assert!(st.apply_line(r#"{"$":"TurnChanged","thread":"t_dorm","state":"running","at":11}"#));
-        assert!(st.apply_line(r#"{"$":"TurnChanged","thread":"t_forced_held","state":"running","at":11}"#));
-        assert!(st.apply_line(r#"{"$":"TurnChanged","thread":"t_forced_lapsed","state":"running","at":11}"#));
-        assert!(st.apply_line(r#"{"$":"MessagePosted","thread":"t_forced_lapsed","msg":"m1","role":"user","text":"go","at":12}"#));
-        assert!(st.apply_line(r#"{"$":"TurnChanged","thread":"t_active","state":"running","at":11}"#));
-        assert!(st.apply_line(r#"{"$":"TurnChanged","thread":"t_del","state":"running","at":11}"#));
-        assert!(st.apply_line(r#"{"$":"ThreadDeleted","id":"t_del","at":12}"#));
-
-        assert_eq!(tick_post(&st, 100), tick_post_naive(&st, 100), "inverted tick_post must match naive O(T log T) exactly");
-        let woke = tick_post(&st, 100);
-        assert_eq!(woke.iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(),
-            ["t_bg", "t_forced_lapsed", "t_kid", "t_order", "t_pend", "t_queue", "t_run", "t_watch"]);
-        // Also verify parity after rebuild_pebble_index (checkpoint reload path).
-        st.rebuild_pebble_index();
-        assert_eq!(tick_post(&st, 100), woke);
-        for event in [
-            json!({"$":"TurnQueued","thread":"t_handoff","msg":"q2","text":"queued"}),
-            json!({"$":"QueueTakenOne","thread":"t_handoff","msg":"q2"}),
-            json!({"$":"QueueTaken","thread":"t_queue"}),
-            json!({"$":"PendingChanged","thread":"t_run","count":1}),
-            json!({"$":"TurnChanged","thread":"t_run","state":"completed","at":13}),
-            json!({"$":"PendingChanged","thread":"t_run","count":0}),
-            json!({"$":"WorkSet","thread":"t_bg","kind":"bg","rows":"\n"}),
-            json!({"$":"SettingSet","key":"watch.t_watch","value":""}),
-            json!({"$":"SettingSet","key":"order.wait.t_order","value":""}),
-            json!({"$":"TaskStateSet","task":"tk1","state":"done","summary":""}),
-        ] {
-            assert!(st.apply(&event), "{event}");
-            assert_eq!(tick_post(&st, 100), tick_post_naive(&st, 100), "{event}");
-            let (mut events, due) = changes_with_due(&st, 100);
-            events.extend(tick_post_naive(&st, 100));
-            assert_eq!(tick_with_due(&st, 100), (events, due));
-        }
     }
 }

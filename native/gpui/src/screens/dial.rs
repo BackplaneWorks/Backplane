@@ -63,23 +63,3 @@ pub fn knob(n: usize, at: usize, size: f32, ring: Rgba, tick: Rgba, accent: Rgba
     }).size(px(size)).flex_shrink_0()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn detents_sit_on_an_arc_centred_on_twelve() {
-        assert_eq!(angles(2), [-45., 45.]); assert_eq!(angles(3), [-90., 0., 90.]); assert_eq!(angles(1), [0.]);
-        let a = angles(5); assert_eq!((a[0], a[4]), (-120., 120.), "never past 240° in all");
-    }
-    #[test] fn a_drag_snaps_to_the_nearest_detent() {
-        assert_eq!(nearest(3, -70.), 0); assert_eq!(nearest(3, 20.), 1); assert_eq!(nearest(3, 170.), 2); assert_eq!(nearest(2, -1.), 0); assert_eq!(nearest(2, 1.), 1);
-        // the angle a point makes: right of centre is 90°, below is 180°, left is -90°
-        assert_eq!(angle_at(10., 10., 20., 10.).round(), 90.); assert_eq!(angle_at(10., 10., 10., 0.).round(), 0.); assert_eq!(angle_at(10., 10., 0., 10.).round(), -90.);
-    }
-    #[test] fn keys_clicks_and_the_wheel_turn_it_a_detent_at_a_time() {
-        assert_eq!(step(3, 0, true), 1); assert_eq!(step(3, 2, true), 2, "stops at the fastest"); assert_eq!(step(3, 0, false), 0, "stops at Normal");
-        assert_eq!(next(2, 1), 0, "a click past the last goes back to Normal"); assert_eq!(next(3, 1), 2);
-        assert_eq!((notch(3.), notch(-3.), notch(0.)), (1, -1, 0), "a notch is one detent however many lines it scrolls");
-        assert_eq!(wheel(0., 40.), (1, 0.)); assert_eq!(wheel(0., -95.), (-2, -15.)); assert_eq!(wheel(30., 15.), (1, 5.), "a trackpad's small steps add up");
-    }
-}

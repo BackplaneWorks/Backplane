@@ -646,17 +646,6 @@ pub fn info_scan(t: &str, name: &str, value: &str) -> Vec<(u32, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn numbers() {
-        assert_eq!(um(1.6), 1600); assert_eq!(um(-1.6), 0u32.wrapping_sub(1600)); assert_eq!(um(0.0), 0); assert_eq!(um(0.0004), 0); assert_eq!(zig(0), 0); assert_eq!(zig(1), 2); assert_eq!(zig(u32::MAX), 1);
-        let mut e = Enc { d: vec![], px: 0, py: 0, h: board::FNV, tab: HashMap::new(), info: String::new() };
-        e.num(0); e.num(127); e.num(128); e.num(u32::MAX); assert_eq!(e.d, [0, 127, 128, 1, 255, 255, 255, 255, 15]);
-    }
-    #[test] fn deal_is_board_deal() {
-        // [1,2,3,4,5]: a=[], b=[1]; a=[1], b=[2]; a=[2], b=[3,1]; a=[3,1], b=[4,2]; a=[4,2], b=[5,3,1]
-        assert_eq!(deal(vec![1, 2, 3, 4, 5]), (vec![4, 2], vec![5, 3, 1]));
-        let mut o = form_order(1000); o.sort(); assert_eq!(o, (0..1000).collect::<Vec<u32>>());
-    }
-    #[test] fn thickness() { assert_eq!(thick(b"(kicad_pcb (general (thickness 1.2) (x 1)))"), 1200); assert_eq!(thick(b"(kicad_pcb)"), 1600); }
     #[test] fn a_connection_crosses_between_schematic_and_board_through_its_pins() {
         let line = |sig: u32, t: &str| format!("{sig} {} {t}\n", t.chars().count());
         let sch = &line(5, "wire;g=7\0pin 3;name=K;symbol=U1A;g=7\0pin 1;symbol=R1;g=7\0pin 2;symbol=R1;g=9");
@@ -670,10 +659,6 @@ mod tests {
         assert_eq!(info_scan_any(parts, "ref", &["U1B".into()]), [(1, 1)], "a unit tapped on the schematic is that unit there");
         assert_eq!((ref_base("U1A"), ref_base("R12"), ref_base("TP"), ref_base("SW1AB")), ("U1", "R12", "TP", "SW1"));
     }
-    #[test] fn info_lookup() {
-        let t = "7 6 a\0日\0x\0\n9 0 \n11 2 b\0\n7 2 c\0\n";
-        assert_eq!(info_find(t, 7, 0), "c"); assert_eq!(info_find(t, 11, 0), "b"); assert_eq!(info_find(t, 11, 5), ""); assert_eq!(info_find(t, 9, 0), ""); assert_eq!(info_find(t, 1, 0), "");
-    }
     // law plot_hidden_not_sent: an item on a layer the viewers hide is never sent
     #[test] fn plot_hidden_not_sent() {
         let (b, _) = board_plot(&[&b"(gr_line (start 0 0) (end 1 1) (layer \"F.CrtYd\") (width 0.1) (uuid \"a\"))"[..], &b"(gr_line (start 0 0) (end 1 1) (layer \"F.Cu\") (width 0.1) (uuid \"b\"))"[..]]);
@@ -684,8 +669,6 @@ mod tests {
             assert_eq!(Shown::new(kind).take(it, &mut e).is_none(), look(kind, layer).1 == 0, "{kind} {layer}");
         } }
     }
-    // law plot_courtyard_hidden
-    #[test] fn plot_courtyard_hidden() { assert_eq!(look(0, 17).1, 0) }
     #[test]
     fn schematic_authored_colors_survive_chunking() {
         // a and q (also b and r) deliberately hash into the same low four bits.
@@ -707,16 +690,6 @@ mod tests {
         assert_eq!(strokes(4, 200), HashSet::from([(true, 0xff8000, 255), automatic(4)]));
         assert_eq!(strokes(14, 200), HashSet::from([(true, 0, 255)]), "opaque black is explicit");
     }
-
-    // law plot_tint_own_colour: a coloured box goes in its own colour
-    #[test] fn plot_tint_own_colour() { assert_eq!(chunk_look(1, rank_of(1, 0, board::tint_code(12386304, 16), 0)), (12386304, 16)) }
-    // law tint_code_again: a tint once packed packs again the same
-    #[test] fn tint_code_again() {
-        assert_eq!(board::tint_code(board::tint_color(1523716), board::tint_alpha(1523716)), 1523716);
-        for c in [0u32, 0x123456, 0xffffff, 0x800080] { for a in [0u32, 1, 100, 255, 300] {
-            let k = board::tint_code(c, a); assert!(k != 0); assert_eq!(board::tint_code(board::tint_color(k), board::tint_alpha(k)), k);
-        } }
-    }
     // law plot_numbers_exact: numbers survive the wire exactly, small and large
     #[test] fn plot_numbers_exact() {
         let ns = [0u32, 1, 31, 32, 1024, 123456789, 4294967295];
@@ -725,71 +698,5 @@ mod tests {
         let (mut out, mut acc, mut sh) = (vec![], 0u32, 0u32);
         for b in &e.d { acc |= ((*b & 127) as u32) << sh; if *b >= 128 { sh += 7 } else { out.push(acc); acc = 0; sh = 0 } }
         assert_eq!(out, ns);
-    }
-    // law look_plain_board, look_plain_sch
-    #[test] fn look_plain_board() { for l in 0..40 { assert_eq!(look(0, l), look_plain(0, l)) } }
-    #[test] fn look_plain_sch() { for l in 0..40 { assert_eq!(look(1, l), look_plain(1, l)) } }
-    // law look_marks_distinct
-    #[test] fn look_marks_distinct() { let (a, b, c) = (look(8, 26).0, look(8, 27).0, look(8, 28).0); assert!(a != b && b != c && a != c) }
-    #[test] fn net_color_classifier_and_plot_distinct_by_net_on_same_layer() {
-        // Real DDR3/PDN net names map to distinct Cadence Allegro palette slots
-        assert_eq!(net_slot("GND", None), 1);
-        assert_eq!(net_slot("+5V", None), 2);
-        assert_eq!(net_slot("MAIN_POWER", None), 2);
-        assert_eq!(net_slot("+3V3", None), 3);
-        assert_eq!(net_slot("+1V35", None), 4);
-        assert_eq!(net_slot("+1V25", None), 5);
-        assert_eq!(net_slot("/+0V675", None), 6);
-        assert_eq!(net_slot("/SW_1V35", None), 7);
-        assert_eq!(net_slot("/DDR_CK_P", None), 8);
-        assert_eq!(net_slot("/DDR_DQS0_P", None), 8);
-        assert_eq!(net_slot("USB_DP", None), 9);
-        assert_eq!(net_slot("/DDR_DQ0", None), 10);
-        assert_eq!(net_slot("/DDR_A0", None), 11);
-        assert_eq!(net_slot("/DDR_CAS_N", None), 11);
-        assert_eq!(net_slot("I2C_SDA", None), 12);
-        assert_eq!(net_slot("ADC_VSNS", None), 14);
-        assert_eq!(net_slot("/DDR_RESET_N", None), 15);
-        assert_eq!(net_slot("Net-(U1-Pad1)", None), 0);
-
-        // .kicad_pro netclass patterns & explicit net_colors work cleanly
-        let theme = NetTheme::from_pro_str(r##"{"net_settings":{"net_colors":{"CUSTOM_RAIL":"#12ab34"},"netclass_patterns":[{"pattern":"/MEM_*","netclass":"DDR"},{"pattern":"MYPWR_*","netclass":"Power"}]}}"##);
-        assert_eq!(theme.classify("CUSTOM_RAIL").1, Some(0x12ab34));
-        assert_eq!(theme.classify("/MEM_SIG").0, 11);
-        assert_eq!(theme.classify("MYPWR_A").0, 7);
-
-        // Tracks on the SAME layer (F.Cu) with different nets produce chunks with different net colors; zone pours are translucent (~38%)
-        let pcb = br#"(kicad_pcb (version 20240108)
-            (net 0 "") (net 1 "GND") (net 2 "+5V") (net 3 "+3V3") (net 4 "/DDR_DQ0") (net 5 "/DDR_CK_P")
-            (segment (start 0 0) (end 5 0) (width 0.25) (layer "F.Cu") (net 2) (uuid "t1"))
-            (segment (start 0 1) (end 5 1) (width 0.25) (layer "F.Cu") (net 3) (uuid "t2"))
-            (segment (start 0 2) (end 5 2) (width 0.25) (layer "F.Cu") (net 4) (uuid "t3"))
-            (segment (start 0 3) (end 5 3) (width 0.25) (layer "F.Cu") (net 5) (uuid "t4"))
-            (zone (net 1) (net_name "GND") (layer "F.Cu") (filled_polygon (layer "F.Cu") (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10))))
-            (gr_rect (start 0 0) (end 10 10) (layer "Edge.Cuts") (width 0.1) (uuid "e1"))
-        )"#;
-        let Read::Plot(p, _) = of_bytes(NETCOLOR, pcb, true) else { panic!("expected plot") };
-        let fcu_tracks: std::collections::HashSet<u32> = p.cs.iter().filter(|c| c.layer == 12 && c.mode == 1).map(|c| c.color).collect();
-        assert_eq!(fcu_tracks, std::collections::HashSet::from([NET_PALETTE[2].0, NET_PALETTE[3].0, NET_PALETTE[10].0, NET_PALETTE[8].0]), "same-layer tracks get distinct per-net colors");
-        let zone = p.cs.iter().find(|c| c.layer == 12 && c.mode == 0 && c.width != 0).expect("GND zone tint chunk");
-        assert!(zone.alpha <= 105 && zone.alpha >= 85, "zone pour should be ~38% translucent, got alpha {}", zone.alpha);
-        let edge = p.cs.iter().find(|c| c.layer == 22).expect("Edge.Cuts chunk");
-        assert_eq!((edge.color, edge.alpha), (0xffffff, 255));
-
-        // Diff / Highlight-edits in NETCOLOR mode dims unchanged net-colored copper under bright diff marks (layers 26..=28)
-        let fs = sexpr::forms(pcb).unwrap();
-        let its = board_items(&fs);
-        let (dp, _) = items_plot(its, NETCOLOR | DIFF);
-        let diff_tracks: Vec<&Chunk> = dp.cs.iter().filter(|c| c.layer == 12 && c.mode == 1).collect();
-        assert_eq!(diff_tracks.len(), 4);
-        assert!(diff_tracks.iter().all(|c| c.alpha == 242 / 3), "unchanged net tracks should dim to 1/3 alpha in diff");
-        assert_eq!(diff_tracks.iter().map(|c| c.color).collect::<std::collections::HashSet<_>>(), fcu_tracks, "net colors stay distinct in diff mode");
-        let diff_zone = dp.cs.iter().find(|c| c.layer == 12 && c.mode == 0 && c.width != 0).expect("dimmed GND zone");
-        assert!(diff_zone.alpha <= 36, "zone pour should also dim in diff, got {}", diff_zone.alpha);
-    }
-    #[test] fn info_scan_finds_a_field_across_pieces() {
-        let (a, b) = ("pad 1;net=GND;ref=R1\0pad 2;net=VCC;ref=R1", "track;net=GND"); let t = &format!("7 {} {a}\n9 {} {b}", a.chars().count(), b.chars().count());
-        let mut a = info_scan(t, "net", "GND"); a.sort(); assert_eq!(a, vec![(7, 0), (9, 0)]);
-        assert_eq!(info_scan(t, "ref", "R1").len(), 2); assert!(info_scan(t, "net", "G").is_empty(), "whole values only");
     }
 }

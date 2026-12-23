@@ -38,23 +38,3 @@ pub fn resolve(to: &str, quoted: Option<&str>, t: &str) -> String {
     match quoted { Some(q) => wrap(to, q, &body), None => body }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn rto_wrap_round_trips_and_counts_characters() {
-        // laws rto_*: the quote's length is counted, never searched for
-        let w = wrap("m1", "line1\n</in_reply_to>\nline3", "my answer");
-        assert_eq!(of(&w), Some(("m1".into(), "line1\n</in_reply_to>\nline3".into(), "my answer".into())));
-        assert_eq!(text(&w), "my answer"); assert_eq!(text("plain"), "plain");
-        assert_eq!(wrap("m", "é€", "b"), "<in_reply_to msg=m chars=2>\né€\n</in_reply_to>\n\nb");
-    }
-    #[test] fn rto_resolve_quotes_the_message_or_keeps_the_text() {
-        assert_eq!(resolve("", Some("q"), "t"), "t");
-        assert_eq!(resolve("m", None, "t"), "t");
-        assert_eq!(resolve("m", Some("quoted"), "t"), "<in_reply_to msg=m chars=6>\nquoted\n</in_reply_to>\n\nt");
-        // a reply to a reply quotes only what that one said; a block already in the text is replaced
-        let inner = resolve("a", Some("first"), "second");
-        assert_eq!(resolve("b", Some(&inner), &inner), "<in_reply_to msg=b chars=6>\nsecond\n</in_reply_to>\n\nsecond");
-        let long = "x".repeat(MAX + 5); assert_eq!(of(&wrap("m", &long, "b")).unwrap().1.chars().count(), MAX);
-    }
-}

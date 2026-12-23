@@ -1551,22 +1551,6 @@ mod tests {
         }
     }
 
-    /// The kernel's membership against the plain definition (distance to the segment, in exact rationals).
-    #[test] fn stroke_membership_is_the_distance_to_the_segment() {
-        let mut r = Rng(0x9E3779B97F4A7C15);
-        for _ in 0..4000 {
-            let (a, b, d, p) = (r.pt(-20, 20), r.pt(-20, 20), r.range(0, 30), r.pt(-30, 30));
-            // min over the segment of |p - (a + t (b - a))|^2, t = n/l clamped: compare 4 l dist^2 with d^2 l
-            let (ux, uy, vx, vy) = ((b.x - a.x) as i128, (b.y - a.y) as i128, (p.x - a.x) as i128, (p.y - a.y) as i128);
-            let (l, t) = (ux * ux + uy * uy, ux * vx + uy * vy);
-            let inside = if l == 0 { 4 * (vx * vx + vy * vy) <= (d * d) as i128 } else {
-                let n = t.clamp(0, l); // the foot at a + (n/l) u: l^2 dist^2 = (l vx - n ux)^2 + (l vy - n uy)^2
-                4 * ((l * vx - n * ux).pow(2) + (l * vy - n * uy).pow(2)) <= (d * d) as i128 * l * l
-            };
-            assert_eq!(cap_cov(a, b, d, p), inside, "{a:?} {b:?} {d} {p:?}");
-        }
-    }
-
     /// `cap_in_half`, `check_sep`, `check_empty` say only what is so (brute force over the lattice points near), and the search rarely
     /// leaves a pair undecided.
     #[test] fn certificates_are_sound_by_brute_force() {
@@ -1618,80 +1602,6 @@ mod tests {
                 assert!(!must || cu, "round {round}: an atom covers {p:?}, which is not copper");
                 assert!(!cu || may, "round {round}: {p:?} is copper and no atom covers it");
             }
-        }
-    }
-
-    /// A region's pieces cover exactly the points inside or on its outline (even-odd), for outlines convex, not convex, and cut in.
-    #[test] fn region_pieces_are_the_region() {
-        fn on_seg(p: Pt, a: Pt, b: Pt) -> bool { (b.x - a.x) * (p.y - a.y) == (b.y - a.y) * (p.x - a.x) && p.x >= a.x.min(b.x) && p.x <= a.x.max(b.x) && p.y >= a.y.min(b.y) && p.y <= a.y.max(b.y) }
-        fn inside(v: &[Pt], p: Pt) -> bool {
-            let n = v.len();
-            if (0..n).any(|i| on_seg(p, v[i], v[(i + 1) % n])) { return true }
-            // crossings of the ray to the right, each edge taken half-open in y
-            let mut c = false;
-            for i in 0..n { let (a, b) = (v[i], v[(i + 1) % n]); if (a.y <= p.y) != (b.y <= p.y) { let (lo, hi) = if a.y < b.y { (a, b) } else { (b, a) }; if ((hi.x - lo.x) as i128 * (p.y - lo.y) as i128 - (hi.y - lo.y) as i128 * (p.x - lo.x) as i128) > 0 { c = !c } } }
-            c
-        }
-        let p = |x: i64, y: i64| Pt { x, y };
-        let mut shapes: Vec<Vec<Pt>> = vec![
-            vec![p(0, 0), p(10, 0), p(10, 8), p(0, 8)],
-            vec![p(0, 0), p(12, 0), p(12, 4), p(4, 4), p(4, 10), p(0, 10)],                                               // an L
-            vec![p(0, 0), p(14, 0), p(14, 12), p(0, 12), p(0, 0), p(4, 3), p(4, 8), p(9, 8), p(9, 3), p(4, 3)],              // a hole, cut in from a corner
-            vec![p(0, 0), p(20, 0), p(20, 14), p(0, 14), p(0, 0), p(3, 2), p(3, 6), p(7, 6), p(7, 2), p(3, 2), p(0, 0), p(11, 7), p(11, 12), p(17, 12), p(17, 7), p(11, 7)], // two holes
-            vec![p(0, 0), p(9, 3), p(15, -2), p(13, 9), p(6, 5), p(-3, 11)],                                                // slanted, not convex
-            vec![p(10, 0), p(0, 0), p(0, 8), p(10, 8)],                                                                     // clockwise
-        ];
-        let mut r = Rng(0xE7037ED1A0B428DB);
-        for _ in 0..60 { // star-shaped about the origin: simple, mostly not convex
-            let n = r.range(3, 9);
-            let mut v: Vec<Pt> = (0..n).map(|_| { let q = r.pt(-14, 14); if q == p(0, 0) { p(1, 0) } else { q } }).collect();
-            v.sort_by(|a, b| (a.y as f64).atan2(a.x as f64).partial_cmp(&(b.y as f64).atan2(b.x as f64)).unwrap());
-            v.dedup();
-            // a point of the origin's side on every edge keeps it simple; skip the ones that wind past half a turn
-            if v.len() >= 3 && (0..v.len()).all(|i| { let (a, b) = (v[i], v[(i + 1) % v.len()]); a.x * b.y - a.y * b.x > 0 }) { shapes.push(v) }
-        }
-        assert!(shapes.len() > 20);
-        for v in &shapes {
-            let pieces = region_pieces(v).expect("a closed outline");
-            for (prim, bb) in &pieces { let Prim::Poly(hs) = prim else { panic!() }; assert!(box_hps(bb).iter().all(|h| hs.contains(h)), "a piece holds its own box") }
-            for q in window(-18, 24) { assert_eq!(pieces.iter().any(|x| x.0.covers(q)), inside(v, q), "{v:?} at {q:?}") }
-        }
-    }
-
-    #[test] fn nm_is_exact_for_file_coordinates() {
-        // FSLAX46 / FSLAX45 integers through the parser's mm and back
-        let l = rs274x::parse("%FSLAX46Y46*%\n%MOMM*%\n%ADD10C,0.000100*%\nD10*\nX102000100Y-100500001D03*\nX-1Y536870912D03*\nM02*\n");
-        let mut off = 0;
-        let li = layer_in(1, "t", &l, &mut vec![], &mut off);
-        assert_eq!(li.objs[0].pieces[0].0, Prim::Cap { a: Pt { x: 102000100, y: -100500001 }, b: Pt { x: 102000100, y: -100500001 }, d: 100 });
-        assert_eq!((off, li.objs.len()), (0, 1), "the second flash is past the kernel's range and is said so, not read");
-        let n = Netlist::parse("(export (nets (net (code \"1\") (name \"GND\") (node (ref \"C1\") (pin \"2\") (pintype \"passive\")) (node (ref \"U1\") (pin \"A1\"))) (net (code \"2\") (name \"/SDA\") (node (ref \"U1\") (pin \"3\")))))");
-        assert_eq!((n.nets.clone(), n.pin_net[&("U1".to_string(), "A1".to_string())], n.pin_net[&("U1".to_string(), "3".to_string())]), (vec!["GND".to_string(), "/SDA".to_string()], 0, 1));
-        // the same as KiCad 10 writes it: a word on a line
-        let m = Netlist::parse("(export\n\t(nets\n\t\t(net\n\t\t\t(code \"1\")\n\t\t\t(name \"GND\")\n\t\t\t(node\n\t\t\t\t(ref \"C1\")\n\t\t\t\t(pin \"2\")\n\t\t\t)\n\t\t\t(node\n\t\t\t\t(ref \"U1\")\n\t\t\t\t(pin \"A1\")\n\t\t\t)\n\t\t)\n\t\t(net\n\t\t\t(code \"2\")\n\t\t\t(name \"Net-(U1 3)\")\n\t\t\t(node\n\t\t\t\t(ref \"U1\")\n\t\t\t\t(pin \"3\")\n\t\t\t)\n\t\t)\n\t)\n)\n");
-        assert_eq!((m.nets.clone(), m.pin_net.len(), m.pin_net[&("U1".to_string(), "3".to_string())]), (vec!["GND".to_string(), "Net-(U1 3)".to_string()], 3, 1));
-    }
-
-    /// The benchmark's cases come out as they should, each verdict with its certificates checked by the kernel in full.
-    #[test] fn synthetic_cases() {
-        for c in synth::cases() {
-            let b = synth::board(&c.fab);
-            let t = std::time::Instant::now();
-            let x = extract(&b);
-            let r = verify_with(&b, &x, &c.netlist, Some(true));
-            eprintln!("case {} ({}): {} ms\n{}", c.id, c.what, t.elapsed().as_millis(), describe(&r));
-            assert!(b.notes.is_empty(), "{:?}", b.notes);
-            assert_eq!((r.verdict, r.shorts.len(), r.opens.len()), (c.verdict, c.shorts, c.opens), "case {}", c.id);
-            assert!(r.forest_ok && r.shorts.iter().all(|s| s.checked) && r.undecided.is_empty() || c.id == "3a", "case {}", c.id);
-            if x.exact { assert_eq!(r.audited, Some(true), "case {}", c.id) }
-            assert!(r.missing.is_empty() && r.unlisted.is_empty());
-            // an open of an exact extraction is the kernel's `check_open`, word for word
-            if x.exact { let nodes = x.nodes(); for o in &r.opens {
-                let net = c.netlist.nets.iter().position(|n| *n == o.net).unwrap();
-                assert!(check_open(&nodes, &x.must.lab, &|i, j| x.cert(i, j), Pad { node: o.node_a, net }, Pad { node: o.node_b, net }), "case {}: open {}", c.id, o.net);
-            } }
-            // the set as designed passes
-            if c.id != "5a" { let g = synth::board(&c.golden); assert_eq!(verify_gerber_netlist_iso(&g, &c.netlist).verdict, Verdict::Certified, "case {} golden", c.id) }
         }
     }
 

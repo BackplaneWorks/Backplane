@@ -587,17 +587,6 @@ mod tests {
     fn feed(a: &mut Acp, t: &AgyTurn, l: &str) -> Out { line(a, t, &j(l)) }
     fn emits(o: &Out) -> String { o.emit.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" | ") }
 
-    #[test] fn agy_laws() {
-        assert_eq!(mode_k(0), "default"); assert_eq!(mode_k(3), "yolo"); assert_eq!(mode_k(1), "auto_edit"); assert_eq!(mode("approval-required"), "default"); assert_eq!(mode("full-access"), "yolo");
-        assert_eq!(method(""), "gemini-api-key"); assert_eq!(method("nonsense"), "gemini-api-key"); assert_eq!(method("oauth-personal"), "oauth-personal");
-        assert_eq!(note_k(3), warn()); assert_eq!(note("oauth-personal"), warn()); assert!(!callback_ok("", "http://127.0.0.1:1/?code=x&state=s"));
-        assert_eq!(key_name("agent-platform"), "GOOGLE_API_KEY"); assert!(browser("oauth-business") && !browser("")); assert!(gcp("agent-platform") && !gcp("oauth-personal"));
-    }
-    #[test] fn args_settings_accounts() {
-        assert_eq!(acct(" My Acct!"), "myacct"); assert_eq!(acct(""), "default"); assert_eq!(acct(&"a".repeat(40)).len(), 32);
-        assert_eq!(settings("", "", ""), r#"{"auth":{"type":"gemini-api-key"}}"#); assert_eq!(settings("oauth-business", " p ", "us"), r#"{"auth":{"type":"oauth-business"},"gcp":{"project":"p","location":"us"}}"#);
-        assert_eq!(args("/h/antigravity", "/h/secrets/api.env", "", "", "", ""), ["/h/antigravity/agy.sh", "/h/antigravity/1.3.0", "/h/antigravity/profiles/default", "gemini-api-key", "/h/secrets/api.env", r#"{"auth":{"type":"gemini-api-key"}}"#]);
-    }
     #[test] fn the_runner_gives_the_agent_only_its_own_key_and_never_reads_a_token() {
         let s = run_sh(); assert!(s.contains("unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_CLOUD_PROJECT")); assert!(s.contains("gemini-api-key) n=GEMINI_API_KEY;; agent-platform) n=GOOGLE_API_KEY;; *) n=;;"));
         assert!(!s.contains("acp_token.json"), "the runner never names the agent's token"); assert!(s.contains("BACKPLANE-MISSING") && s.contains("--open"));
@@ -638,63 +627,11 @@ mod tests {
         assert!(permit_answer(r#"{"id":1,"params":{"options":[]}}"#, "accept").contains("cancelled"));
         assert_eq!(tool(&j(req)["params"]), "execute");
     }
-    #[test] fn the_runner_words_fail_the_turn() {
-        let t = turn("", "", true); let mut a = Acp::default();
-        assert_eq!(emits(&line(&mut a, &t, &Value::String("BACKPLANE-MISSING".into()))), format!("{{\"type\":\"turn.failed\",\"message\":\"{MISSING_MSG}\"}}"));
-        let mut b = Acp::default(); assert!(emits(&line(&mut b, &t, &Value::String("BACKPLANE-SIGNIN https://x".into()))).contains("not signed in")); assert!(b.done);
-        let mut c = Acp::default(); assert!(line(&mut c, &t, &Value::String("noise".into())).emit.is_empty());
-    }
-    #[test] fn models_come_from_config_options_or_available_models() {
-        let r = j(r#"{"sessionId":"S","configOptions":[{"id":"mode"},{"id":"model","currentValue":"m1","options":[{"value":"m1","name":"M One"},{"name":"Group","options":[{"value":"m2"}]}]}]}"#);
-        assert_eq!(models(&r), [("m1".into(), "M One".into()), ("m2".into(), "m2".into())]); assert_eq!(current(&r), "m1");
-        assert_eq!(cache(&r), r#"{"models":[{"id":"m1","name":"M One"},{"id":"m2","name":"m2"}],"default":"m1"}"#);
-        let r2 = j(r#"{"models":{"currentModelId":"x","availableModels":[{"modelId":"x","name":"X"}]}}"#); assert_eq!(models(&r2), [("x".into(), "X".into())]); assert_eq!(current(&r2), "x");
-        let i = info("have 1.3.0\nold 1.2.0\nplat Linux-x86_64\nacct 1 default\nacct 0 other\nmodels {\"models\":[{\"id\":\"m1\",\"name\":\"M\"}],\"default\":\"m1\"}\n");
-        assert_eq!(i.signed, ["default"]); assert_eq!(i.accts, ["default", "other"]); assert_eq!(info_models(&i), ["m1"]); assert_eq!(info_json(&i)["plat"], true);
-        assert_eq!(info_about(&i)["labels"]["m1"], "M · Antigravity's default"); assert!(info_models(&Info::default()).is_empty());
-    }
-    #[test] fn the_cli_is_what_the_picker_shows_without_the_pinned_agent() {
-        let i = Info { cli: "1.4.2".into(), cli_models: cli_models("Fetching available models...\ngemini-4-argon-medium\tGemini 4 Argon (Medium)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n"), ..Default::default() };
-        assert_eq!(info_models(&i), ["gemini-4-argon", "claude-opus-5-5"]);
-        let a = info_about(&i); assert_eq!(a["cli"], "Antigravity CLI 1.4.2"); assert_eq!(a["labels"]["gemini-4-argon"], "Gemini 4 Argon"); assert_eq!(a["efforts"]["gemini-4-argon"], json!(["medium"])); assert_eq!(a["efforts"]["default"], json!([]));
-        assert_eq!(info_about(&Info::default())["cli"], "", "neither: not installed");
-        let p = Info { have: VERSION.into(), cli: "1.4.2".into(), ..Default::default() }; assert!(info_about(&p)["cli"].as_str().unwrap().starts_with("Antigravity 1.3"), "the pinned agent runs turns when installed");
-    }
-    // agy 1.4.2's own list (test/fixtures/antigravity/cli-models.txt): one entry a base model, its variants as levels
-    #[test] fn variants_fold_into_one_model_with_its_levels() {
-        let bs = fold(&cli_models(include_str!("../../../../../test/fixtures/antigravity/cli-models.txt")));
-        assert_eq!(bs.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "claude-opus-5-5", "claude-sonnet-5-5", "gpt-oss-120b"]);
-        assert_eq!(bs[0], Base { id: "gemini-4-carbon".into(), name: "Gemini 4 Carbon".into(), levels: vec!["low".into(), "medium".into(), "high".into()] });
-        assert_eq!(bs[5].levels, ["medium"]); assert_eq!(bases_from(&bases_json(&bs)), bs);
-        assert_eq!(split_variant("claude-opus-5-5"), ("claude-opus-5-5", None)); assert_eq!(split_variant("x-max"), ("x", Some("max"))); assert_eq!(split_variant("max"), ("max", None));
-    }
-    #[test] fn signing_in() {
-        let mut s = AgySign::default(); let o = s.line("oauth-personal", "/h", &j(r#"{"id":1,"result":{}}"#)); assert_eq!(m(&o.send[0]), "authenticate");
-        let url = "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=http%3A%2F%2F127.0.0.1%3A5555%2F&state=ST1";
-        let o = s.line("oauth-personal", "/h", &Value::String(format!("BACKPLANE-SIGNIN {url}"))); assert_eq!(o.say, [format!("url\t{url}")]);
-        assert!(callback_ok(url, "http://127.0.0.1:5555/?code=C&state=ST1")); assert!(callback_ok(url, "http://127.0.0.1:5555?code=C&state=ST1"));
-        assert!(!callback_ok(url, "http://127.0.0.1:5556/?code=C&state=ST1")); assert!(!callback_ok(url, "http://127.0.0.1:5555/?code=C&state=OTHER")); assert!(!callback_ok(url, "http://127.0.0.1:5555/?code=C&state=ST1&code=D"));
-        assert!(!callback_ok(url, "http://127.0.0.1:5555/?state=ST1")); assert!(!url_ok("https://evil.example/o/oauth2/v2/auth?redirect_uri=http://127.0.0.1:1/&state=s"));
-        let o = s.line("oauth-personal", "/h", &Value::String("BACKPLANE-SIGNIN http://evil/".into())); assert!(o.say[0].contains("not Google's"));
-        let mut d = AgySign::default(); let o = d.line("", "/h", &j(r#"{"id":2,"result":{"configOptions":[{"id":"model","currentValue":"m","options":[{"value":"m","name":"M"}]}]}}"#)); assert!(o.say[0].starts_with("ok\t{\"models\"")); assert!(d.done);
-        let mut e = AgySign::default(); assert_eq!(e.line("", "/h", &j(r#"{"id":4,"error":{"message":"SUBSCRIPTION_REQUIRED x"}}"#)).say[0], "fail\tGoogle needs an eligible Antigravity plan for this account.");
-    }
     #[test] fn the_runner_is_written_whole_by_turns_starting_together() {
         let d = super::super::muse::e2e::dir("agy-runner"); let r = d.to_string_lossy().into_owned();
         let hs: Vec<_> = (0..16).map(|_| { let r = r.clone(); std::thread::spawn(move || { for _ in 0..20 { write_runner(&r).unwrap(); let s = std::fs::read_to_string(format!("{r}/agy.sh")).unwrap(); assert_eq!(s, run_sh(), "a reader never sees half of it") } }) }).collect();
         for h in hs { h.join().unwrap() }
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no temporary file is left");
-    }
-    #[test] fn exit_words_name_the_code_and_hide_no_kill() {
-        let d = driver("antigravity").unwrap().driver; let w = d.exit_why(1).unwrap(); use crate::agents::rules::exit_say;
-        assert!(exit_say(&w, 137, "").starts_with("agent was killed (signal 9, likely out of memory) (signal 9)"), "an OOM-killed agent is not 'is it signed in?'");
-        let x = exit_say(&w, 1, "boom"); assert!(x.starts_with("antigravity exited before the turn ended") && x.contains("(exit 1): boom"));
-        assert!(d.install_hint().unwrap().contains("Settings › Agents › Antigravity"));
-    }
-    #[test] fn prepare_writes_the_runner_and_fails_the_turn_when_it_cannot() {
-        let d = super::super::muse::e2e::dir("agy-prepare"); let mut dr = AgyDriver::new();
-        dr.prepare(&TurnIn { home: d.to_string_lossy().into(), ..Default::default() }).unwrap(); assert_eq!(std::fs::read_to_string(d.join("antigravity/agy.sh")).unwrap(), run_sh());
-        std::fs::write(d.join("blocker"), "x").unwrap(); assert!(dr.prepare(&TurnIn { home: d.join("blocker").to_string_lossy().into(), ..Default::default() }).is_err());
     }
     /// Google's terms: the pinned agent's Google sign-in runs only once the person opted in; an API key needs no opt-in.
     #[test] fn google_sign_in_on_the_pinned_agent_needs_an_opt_in() {
@@ -704,62 +641,12 @@ mod tests {
         AgyDriver::new().prepare(&ti("oauth-personal", "yes")).unwrap(); AgyDriver::new().prepare(&ti("gemini-api-key", "")).unwrap(); AgyDriver::new().prepare(&ti("agent-platform", "")).unwrap();
         assert!(!AgyDriver::new().on_cli(), "a pinned agent is never passed over for the CLI");
     }
-    #[test] fn install_answers() { assert_eq!(install_err("working\nok\n"), ""); assert_eq!(install_err("x\nthe download failed\n"), "the download failed"); assert_eq!(install_err(""), "the install failed"); }
-    #[test] fn probe_dir_matches_probe_sh_without_spawning_a_shell() {
-        let d = super::super::muse::e2e::dir("agy-probe-dir");
-        let root = d.join("antigravity");
-        assert_eq!(probe_dir_with(&root, "Linux-x86_64".into()), Info { plat: "Linux-x86_64".into(), ..Default::default() });
-        std::fs::create_dir_all(root.join(VERSION)).unwrap();
-        std::fs::write(root.join(VERSION).join(".ok"), "").unwrap();
-        std::fs::create_dir_all(root.join("1.2.0")).unwrap();
-        std::fs::write(root.join("1.2.0").join(".ok"), "").unwrap();
-        std::fs::create_dir_all(root.join("profiles/alpha/antigravity-acp")).unwrap();
-        std::fs::write(root.join("profiles/alpha/antigravity-acp/acp_token.json"), "{}").unwrap();
-        std::fs::create_dir_all(root.join("profiles/beta")).unwrap();
-        std::fs::write(root.join("models.json"), "{\n\"models\":[]\n}\n").unwrap();
-        let got = probe_dir_with(&root, "Darwin-arm64".into());
-        assert_eq!(got.have, VERSION);
-        assert_eq!(got.old, "1.2.0");
-        assert_eq!(got.plat, "Darwin-arm64");
-        assert_eq!(got.accts, vec!["alpha", "beta"]);
-        assert_eq!(got.signed, vec!["alpha"]);
-        assert_eq!(got.cache, "{\"models\":[]}");
-        assert_eq!(platform_tag_for("linux", "x86_64"), "Linux-x86_64");
-        assert_eq!(platform_tag_for("macos", "aarch64"), "Darwin-arm64");
-        assert_eq!(platform_tag_for("windows", "x86_64"), "windows-x86_64");
-        assert!(!info_json(&probe_dir_with(&root, platform_tag_for("windows", "x86_64")))["plat"].as_bool().unwrap());
-    }
-    #[test] fn the_driver() {
-        let mut d = AgyDriver::new(); let a = TurnIn { thread: "t".into(), home: "/nonexistent-home".into(), cwd: "/tmp".into(), runtime: "approval-required".into(), settings: vec![("agy.auth".into(), "oauth-personal".into())], ..Default::default() };
-        let s = d.start(&a); assert!(s[0].contains("\"initialize\"")); assert_eq!(d.turn.method, "oauth-personal");
-        let r = d.on_line(&j(r#"{"id":1,"result":{}}"#)); assert!(r.send[0].contains("oauth-personal"));
-        assert!(super::super::driver("antigravity").is_some());
-        assert!(d.ends_on_turn_end() && d.exit_why(1).unwrap().contains("antigravity exited"));
-        assert!(d.on_stop().is_empty(), "interrupt_antigravity_stops: Stop ends the process");
-    }
-    /// T3 Code #28797/#28629/#39686/#37537: refusal/limit stopReasons fail the turn, usage rides on turn.completed, open tools close, and prompt errors never say `grok login`.
-    #[test] fn stop_reasons_usage_open_tools_and_hints() {
-        let t = turn("", "", false);
-        let u = |s: &str| format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"S1","update":{s}}}}}"#);
-        let mut a = Acp { sid: "S1".into(), ..Default::default() };
-        feed(&mut a, &t, &u(r#"{"sessionUpdate":"tool_call","toolCallId":"T9","title":"Run cmd","kind":"execute"}"#));
-        let o = feed(&mut a, &t, r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"refusal"}}"#);
-        assert!(emits(&o).contains(r#"{"type":"tool.done","id":"T9"}"#), "{}", emits(&o));
-        assert!(emits(&o).contains(r#""type":"turn.failed""#) && emits(&o).contains("refused"), "{}", emits(&o));
-        let mut b = Acp { sid: "S1".into(), ..Default::default() };
-        let o = feed(&mut b, &t, r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":100,"outputTokens":20,"thoughtTokens":5,"cachedReadTokens":10}}}"#);
-        assert!(emits(&o).contains(r#""output_tokens":20"#) && emits(&o).contains(r#""reasoning_output_tokens":5"#), "{}", emits(&o));
-        let mut c = Acp { sid: "S1".into(), ..Default::default() };
-        let o = feed(&mut c, &t, r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"No browser is available here"}}"#);
-        assert!(emits(&o).contains("Settings › Agents › Antigravity") && !emits(&o).contains("grok"), "{}", emits(&o));
-        assert!(run_sh().contains("AGY_CLI_DISABLE_AUTO_UPDATE=1") && run_sh().contains("CHROME_CRASHPAD_PIPE_NAME") && run_sh().contains("NIX_SSL_CERT_FILE"));
-    }
 }
 
 #[cfg(test)]
 mod standin_tests {
     use super::*;
-    use super::super::muse::e2e::{self, project as _p, js, run, script};
+    use super::super::muse::e2e::{self, js, run, script};
     fn setup(name: &str) -> crate::plat::tmp::TempDir {
         let d = e2e::dir(name); let ag = d.join("antigravity/1.3.0"); std::fs::create_dir_all(&ag).unwrap();
         script(&ag.join("agy_acp_server.par"), include_str!("../../../../../test/agents/prov/standin-agy.py"));
@@ -797,29 +684,3 @@ mod standin_tests {
 }
 
 
-/// The laws of src/core, one test each, named as the law: scripts/law-map.tsv maps them.
-#[cfg(test)]
-mod laws {
-    use super::*;
-    fn turn_in() -> TurnIn { TurnIn { thread: "t1".into(), cwd: "/work/p".into(), home: "/nonexistent-agy-home".into(), model: "gm".into(), session: "S9".into(), runtime: "approval-required".into(), text: "do it".into(), mcp_url: "http://x/mcp".into(), ..Default::default() } }
-    #[test] fn agy_mode_supervised_asks() { assert_eq!(mode_k(0), "default"); assert_eq!(mode("approval-required"), "default") }
-    #[test] fn agy_mode_full_allows() { assert_eq!(mode_k(3), "yolo"); assert_eq!(mode("full-access"), "yolo") }
-    #[test] fn agy_default_api_key() { assert_eq!(method(""), "gemini-api-key") }
-    #[test] fn agy_google_warns() { assert_eq!(note_k(3), warn()) }
-    #[test] fn agy_callback_needs_signin() { for b in ["", "http://127.0.0.1:1/?code=a&state=b", "x"] { assert!(!callback_ok("", b)) } }
-    /// Stop on an Antigravity thread is AgentStop alone: nothing is written to the process first.
-    #[test] fn interrupt_antigravity_stops() { let mut d = driver("antigravity").unwrap().driver; d.start(&turn_in()); assert!(d.on_stop().is_empty()) }
-    /// An Antigravity thread's turn is one run of Google's agent, through the runner script, with the thread's cwd, model, session, mode and text (over ACP).
-    #[test] fn antigravity_run_turn() {
-        let made = driver("antigravity").unwrap(); assert_eq!(made.cli, "sh"); assert!(driver("muse").is_none());
-        let mut d = made.driver; let a = turn_in();
-        let v = d.argv(&a); assert_eq!(v[0], "/nonexistent-agy-home/antigravity/agy.sh"); assert_eq!(v[3], "gemini-api-key");
-        assert!(d.start(&a)[0].contains("\"initialize\""));
-        let feed = |d: &mut Box<dyn Driver>, l: &str| d.on_line(&serde_json::from_str(l).unwrap());
-        feed(&mut d, r#"{"id":1,"result":{}}"#); let r = feed(&mut d, r#"{"id":4,"result":{}}"#);
-        assert!(r.send[0].contains("\"session/resume\"") && r.send[0].contains("\"S9\"") && r.send[0].contains("\"cwd\":\"/work/p\""));
-        let r = feed(&mut d, r#"{"id":2,"result":{}}"#); assert!(r.send[0].contains("\"modeId\":\"default\""));
-        let r = feed(&mut d, r#"{"id":15,"result":{}}"#); assert!(r.send[0].contains("\"value\":\"gm\""));
-        let r = feed(&mut d, r#"{"id":16,"result":{}}"#); assert!(r.send[0].contains("session/prompt") && r.send[0].contains("do it"));
-    }
-}

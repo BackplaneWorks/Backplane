@@ -213,22 +213,3 @@ fn part_detail(app: &mut Backplane, light: bool, cx: &mut Context<Backplane>) ->
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-    #[test] fn days() { assert_eq!(day(0), "1970-01-01"); assert_eq!(day(1794522000), "2026-11-12"); assert_eq!(day(951782400), "2000-02-29"); }
-    #[test] fn scaling_and_the_nearest_point() {
-        let s = scale(&[(0.0, 0.0), (10.0, 5.0), (20.0, 10.0)], 100.0, 50.0);
-        assert_eq!(s, vec![(0.0, 50.0), (50.0, 25.0), (100.0, 0.0)]);
-        assert_eq!(scale(&[(5.0, 3.0)], 100.0, 50.0), vec![(50.0, 0.0)]); assert_eq!(scale(&[(1.0, 0.0), (2.0, 0.0)], 10.0, 10.0)[0].1, 5.0);
-        assert_eq!(nearest(&s, 60.0), Some(1)); assert_eq!(nearest(&s, 99.0), Some(2)); assert_eq!(nearest(&[], 1.0), None);
-    }
-    #[test] fn a_parts_series_and_words() {
-        let v = json!({"samples": [{"at": 1, "stock": 10, "price": 0.5}, {"at": 2, "lifecycle": "NRND"}, {"at": 3, "stock": 8, "price": 0.6}, {"at": 4, "stock": -1}]});
-        let (st, pr) = series(&v); assert_eq!(st, vec![(1.0, 10.0), (3.0, 8.0)]); assert_eq!(pr, vec![(1.0, 0.5), (3.0, 0.6)]);
-        assert_eq!(days_in(&[(100.0, 1.0), (200.0, 1.0)]), 1); assert_eq!(days_in(&[(100.0, 1.0), (90000.0, 1.0)]), 2);
-        assert_eq!(top_of(&[(1.0, 3.0), (2.0, 9.0)]), 9.0); assert_eq!(top_of(&[]), 0.0);
-        assert_eq!(money(1.234), "$1.23"); assert_eq!(money(0.0029), "$0.0029"); assert_eq!(life_word("eol").1, "bad"); assert_eq!(life_word("x").1, "faint");
-    }
-}

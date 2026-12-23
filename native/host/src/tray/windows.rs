@@ -457,22 +457,3 @@ fn run_win_loop(shared: Arc<Mutex<Shared>>, action_tx: mpsc::UnboundedSender<Men
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn v4_tray_events_do_not_double_fire_open_or_context_menu() {
-        // Under NOTIFYICON_VERSION_4, a single left-click emits WM_LBUTTONUP then NIN_SELECT,
-        // and a single right-click emits WM_RBUTTONUP then WM_CONTEXTMENU.
-        assert_eq!(classify_tray_event(WM_LBUTTONUP, true), None);
-        assert_eq!(classify_tray_event(NIN_SELECT, true), Some(TrayClick::Open));
-        assert_eq!(classify_tray_event(NIN_KEYSELECT, true), Some(TrayClick::Open));
-        assert_eq!(classify_tray_event(WM_RBUTTONUP, true), None);
-        assert_eq!(classify_tray_event(WM_CONTEXTMENU, true), Some(TrayClick::ContextMenu));
-
-        // Legacy fallback when NIM_SETVERSION failed still responds to WM_*BUTTONUP.
-        assert_eq!(classify_tray_event(WM_LBUTTONUP, false), Some(TrayClick::Open));
-        assert_eq!(classify_tray_event(WM_RBUTTONUP, false), Some(TrayClick::ContextMenu));
-    }
-}

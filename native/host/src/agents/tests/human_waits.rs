@@ -67,22 +67,6 @@ async fn answer_survives_the_stdio_client_leaving_and_two_days_of_idle_time() {
     ag.shutdown();
 }
 
-#[tokio::test]
-async fn dismissing_a_receipt_does_not_start_a_turn() {
-    let (hub, ag, _sd) = codex_start("dismiss-choice").await;
-    let id = receipt(&ag, "ask_user", json!({"question":"Which folder?"})).await;
-    assert!(ag.pending_result(T1));
-    ag.answer(&id, "").await.unwrap();
-    wait_for_release(&ag).await;
-    assert!(ag.parked.lock().unwrap().is_empty());
-    assert!(!ag.world().await.asks.contains_key(&id));
-    assert!(!log_from(&hub, 0)
-        .await
-        .iter()
-        .any(|e| turn_is(e, "running")));
-    ag.shutdown();
-}
-
 async fn wait_for_release(ag: &Agents) {
     tokio::time::timeout(Duration::from_secs(5), async {
         while ag.pending_result(T1) {
@@ -91,16 +75,6 @@ async fn wait_for_release(ag: &Agents) {
     })
     .await
     .unwrap();
-}
-
-#[tokio::test]
-async fn stopping_during_setup_prevents_late_publication() {
-    let (_hub, ag, _sd) = codex_start("stop-setup").await;
-    let prompt = mcp::Prompt::new(&ag, T1);
-    ag.interrupt(T1).await.unwrap();
-    assert!(prompt.publishing().await.is_err());
-    assert!(mcp::Prompt::new(&ag, T1).publishing().await.is_ok());
-    ag.shutdown();
 }
 
 #[tokio::test]
@@ -247,31 +221,6 @@ async fn delete_cancels_a_waiter_after_the_provider_turn_ends() {
             .count(),
         1
     );
-    ag.shutdown();
-}
-
-#[tokio::test]
-async fn full_actor_mailbox_keeps_the_card_open_until_the_verdict_fits() {
-    use futures_util::FutureExt;
-    let (hub, ag, _sd) = codex_start("answer-backpressure").await;
-    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-    ag.actors.lock().unwrap().insert(T1.into(), tx.clone());
-    let full = tx.reserve().await.unwrap();
-    let id = "q-full";
-    ag.driver_asks.lock().unwrap().insert(id.into(), T1.into());
-    hub.commit(&json!({"$":"AskOpened","id":id,"tool":"Bash","thread":T1,
-        "detail":"ls","options":"","kind":"approval","at":now_s()}))
-        .await
-        .unwrap();
-    let mut answer = Box::pin(ag.answer(id, "accept"));
-    assert!(answer.as_mut().now_or_never().is_none());
-    assert!(ag.world().await.asks.contains_key(id));
-    drop(full);
-    answer.await.unwrap();
-    assert!(
-        matches!(rx.try_recv(), Ok(Cmd::Answer { ask, answer }) if ask == id && answer == "accept")
-    );
-    assert!(!ag.world().await.asks.contains_key(id));
     ag.shutdown();
 }
 

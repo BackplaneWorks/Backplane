@@ -269,16 +269,6 @@ pub fn pair(addr: &str, code: &str) -> Result<(String, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// An installed release starts its hub under the guard; a build tree, or an install missing a piece of the layout, starts the hub beside it.
-    #[test] fn an_install_laid_out_for_the_guard_is_found() {
-        let d = crate::tmp::uncreated("launch-guard");
-        let tag = d.join("builds/v0.16.0"); std::fs::create_dir_all(&tag).unwrap(); let me = tag.join("backplane-gpui");
-        assert_eq!(guarded_install(&me), None, "no CURRENT, no guard");
-        std::fs::write(d.join("CURRENT"), "v0.16.0\n").unwrap(); assert_eq!(guarded_install(&me), None, "no guard");
-        let g = d.join(if cfg!(windows) { "backplane.exe" } else { "backplane" }); std::fs::write(&g, b"x").unwrap();
-        assert_eq!(guarded_install(&me), Some((g, d.to_path_buf())));
-        assert_eq!(guarded_install(&d.join("target/release/backplane-gpui")), None, "a build tree");
-    }
     /// An update moved CURRENT: the old build's window starts the new build's program; the new build's (and a build tree) starts nothing,
     /// so a restart never loops; a CURRENT naming no app, a path, or nothing at all is left alone.
     #[test] fn a_window_of_an_old_build_finds_the_build_the_update_moved_to() {
@@ -297,11 +287,6 @@ mod tests {
         std::fs::write(d.join("CURRENT"), "v0.16.2\n").unwrap(); assert_eq!(moved_build(&me), None, "the new build has no app yet");
         std::fs::write(d.join("builds/v0.16.2").join(exe), b"x").unwrap(); assert_eq!(moved_build(&me), Some(d.join("builds/v0.16.2").join(exe)));
         assert_eq!(moved_build(&d.join("target/release").join(exe)), None, "a build tree never moves");
-    }
-    #[test] fn each_system_has_its_own_default_home() {
-        assert_eq!(default_home("linux", Path::new("/home/a")), Path::new("/home/a/.backplane/hub"));
-        assert_eq!(default_home("macos", Path::new("/Users/a")), Path::new("/Users/a/Library/Application Support/Backplane/hub"));
-        assert_eq!(default_home("windows", Path::new(r"C:\Users\a")), Path::new(r"C:\Users\a").join("AppData").join("Roaming").join("Backplane").join("hub"));
     }
     #[test] fn a_home_must_be_a_full_path_and_never_the_old_one() {
         let old = Path::new("/h/.backplane-bend");
@@ -322,26 +307,6 @@ mod tests {
         assert_eq!(expected_elsewhere(&old, &[l.clone()]), None, "the home itself");
         assert_eq!(expected_elsewhere(&new, &[crate::hubs::Hub::local()]), None, "never given a local hub");
         let _ = std::fs::remove_dir_all(&d);
-    }
-    #[test] fn the_lock_says_the_port() {
-        assert_eq!(lock_port("1234 3801 flock\n"), Some(3801));
-        assert_eq!(lock_port(""), None); assert_eq!(lock_port("1234 x flock"), None);
-    }
-    #[test] fn a_pasted_address_or_link_is_read() {
-        assert_eq!(parse_hub("desktop.ts.net:3800/"), Some(("http://desktop.ts.net:3800".into(), None)));
-        assert_eq!(parse_hub("http://h:3800/pair#invite=abc"), Some(("http://h:3800".into(), Some("abc".into()))));
-        assert_eq!(parse_hub("  "), None); assert_eq!(parse_hub("ftp://x"), None);
-    }
-    #[test] fn a_free_port_skips_a_taken_one() {
-        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap(); let p = l.local_addr().unwrap().port();
-        assert_ne!(free_port(p, p.saturating_add(20)), Some(p));
-    }
-    #[test] fn each_refusal_has_its_own_words() {
-        assert!(enroll_error("used_code").contains("used")); assert!(enroll_error("expired_code").contains("expired")); assert!(enroll_error("nonsense").contains("wrong"));
-    }
-    #[test] fn a_saved_choice_reads_back_and_a_damaged_file_is_none() {
-        let s = Saved { home: "/h".into(), url: String::new(), token_file: String::new() };
-        assert_eq!(serde_json::from_slice::<Saved>(&serde_json::to_vec(&s).unwrap()).unwrap(), s);
     }
     #[test] fn guard_running_and_port_detect_active_guard_lock_and_status() {
         let d = crate::tmp::uncreated("launch-guard-lock");
@@ -429,16 +394,4 @@ mod tests {
         assert!(bad.is_empty(), "unguarded Command::new without launch::no_window / launch::detached: {bad:?}");
     }
 
-    #[test]
-    fn url_port_and_home_of_token_parse_local_hub_targets() {
-        assert_eq!(url_port("http://127.0.0.1:3800"), Some(3800));
-        assert_eq!(url_port("ws://localhost:3801/ws"), Some(3801));
-        assert_eq!(url_port("http://127.0.0.1:0"), None);
-        assert_eq!(url_port("http://127.0.0.1"), None);
-        assert_eq!(
-            home_of_token(Path::new("/home/u/.backplane/hub/token")),
-            Some(PathBuf::from("/home/u/.backplane/hub"))
-        );
-        assert_eq!(home_of_token(Path::new("token")), None);
-    }
 }

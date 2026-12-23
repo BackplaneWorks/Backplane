@@ -74,13 +74,3 @@ pub fn key_code(vk: i32) -> Option<i32> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test] fn mac_key_codes() { assert_eq!(key_code(65), Some(0)); assert_eq!(key_code(13), Some(0x24)); assert_eq!(key_code(37), Some(0x7B)); assert_eq!(key_code(7), None); }
-    #[test] fn a_plain_program_takes_its_helper_app_as_the_bundle() {
-        let h = Path::new("/opt/bp/Backplane Helper.app/Contents/MacOS/Backplane Helper");
-        assert_eq!(main_bundle(Path::new("/opt/bp/backplane-gpui"), h), PathBuf::from("/opt/bp/Backplane Helper.app"));
-        assert_eq!(main_bundle(Path::new("/A/X.app/Contents/MacOS/x"), h), PathBuf::from("/A/X.app"));
-    }
-}

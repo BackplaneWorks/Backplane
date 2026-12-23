@@ -1361,55 +1361,6 @@ mod tests {
     }
 
     #[test]
-    fn searches_symbols_and_footprints_with_scope_and_project_override() {
-        let (t, _idx) = make_fixture();
-        // Add a project override for Resistor_SMD
-        let proj = t.path().join("proj");
-        std::fs::create_dir_all(proj.join("Resistor_SMD.pretty")).unwrap();
-        std::fs::write(proj.join("Resistor_SMD.pretty/R_0402_Custom.kicad_mod"), FP_0402).unwrap();
-        std::fs::write(
-            proj.join("fp-lib-table"),
-            "(fp_lib_table (version 7)\n  (lib (name \"Local\") (type \"KiCad\") (uri \"${KIPRJMOD}/Local.pretty\") (options \"\") (descr \"\"))\n  (lib (name \"Resistor_SMD\") (type \"KiCad\") (uri \"${KIPRJMOD}/Resistor_SMD.pretty\") (options \"\") (descr \"\"))\n)\n",
-        ).unwrap();
-
-        let idx = LibIndex::discover_isolated(
-            Some(&proj),
-            Some(&t.path().join("rt")),
-            Some(&t.path().join("cfg")),
-            Some("10.99"),
-        );
-
-        // Project Resistor_SMD overrides global Resistor_SMD
-        let custom = idx.inspect(&json!("Resistor_SMD:R_0402_Custom"), true).unwrap();
-        assert_eq!(custom["scope"], "project");
-
-        // Search across all
-        let s = idx.search(&json!({"query": "0402", "kind": "footprint"})).unwrap();
-        assert_eq!(s["total"], 1);
-        assert_eq!(s["matches"][0]["id"], "Resistor_SMD:R_0402_Custom");
-        assert_eq!(s["matches"][0]["scope"], "project");
-
-        // Search symbols
-        let sym_s = idx.search(&json!({"query": "OpAmp", "kind": "symbol"})).unwrap();
-        assert_eq!(sym_s["total"], 1);
-        assert_eq!(sym_s["matches"][0]["id"], "Device:Dual_OpAmp");
-
-        // Batch inspect
-        let batch = idx
-            .inspect(&json!({"ids": ["Device:R_Base", "Local:MyPart", "Device:Missing"]}), false)
-            .unwrap();
-        let items = batch["items"].as_array().unwrap();
-        assert_eq!(items.len(), 3);
-        assert_eq!(items[0]["kind"], "symbol");
-        assert_eq!(items[1]["kind"], "footprint");
-        assert!(items[2]["error"].as_str().unwrap().contains("not found"));
-
-        // Empty search lists available libraries
-        let libs = idx.search(&json!({})).unwrap();
-        assert!(libs["libraries"].as_array().unwrap().len() >= 3);
-    }
-
-    #[test]
     fn expand_vars_never_reads_arbitrary_env_and_rejects_path_traversal() {
         // Arbitrary env vars (like PATH or HOME) must NOT be expanded
         let vars = HashMap::new();

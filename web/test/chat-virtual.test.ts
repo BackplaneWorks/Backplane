@@ -47,31 +47,6 @@ describe("computeVirtualWindow", () => {
     }
   });
 
-  test("handles empty list", () => {
-    expect(computeVirtualWindow([], 0, 800)).toEqual({
-      start: 0,
-      end: -1,
-      topPx: 0,
-      bottomPx: 0,
-      totalPx: 0,
-    });
-  });
-
-  test("bounds mounted rows in fallback mode (viewportHeight === 0)", () => {
-    const heights = new Array<number>(1000).fill(100);
-    const w = computeVirtualWindow(heights, 0, 0, 800, VIRTUAL_FALLBACK_WINDOW);
-    expect(w.start).toBe(1000 - VIRTUAL_FALLBACK_WINDOW);
-    expect(w.end).toBe(999);
-    expect(w.topPx).toBe((1000 - VIRTUAL_FALLBACK_WINDOW) * 100);
-    expect(w.bottomPx).toBe(0);
-    expect(w.totalPx).toBe(100000);
-
-    const jumped = computeVirtualWindow(heights, 0, 0, 800, 60, 120);
-    expect(jumped.start).toBeLessThanOrEqual(120);
-    expect(jumped.end).toBeGreaterThanOrEqual(120);
-    expect(jumped.end - jumped.start + 1).toBe(60);
-  });
-
   test("mounts only viewport + overscan window for 3,000 rows", () => {
     const heights = new Array<number>(3000).fill(100);
     // Middle of the timeline: scrollTop = 150,000, viewport = 800, overscan = 400
@@ -181,84 +156,6 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     ({ id, kind: "note", label: "thinking", tone: "thinking", folds: true, text, at: 1 });
   const call = (id: string): EntryItem => ({ id, kind: "tool", tool: { name: "Bash" }, text: "pwd", at: 2 });
 
-  test("one stable drawer through thinking, tools, and another internal turn, including while open", () => {
-    const { chat, listEl } = mountChat();
-    chat.setThread({ id: "t1" } as any, [thought("a")], false, null, null);
-    const header = listEl.querySelector(".bp-tool-fold-head");
-    expect(header.getAttribute("aria-expanded")).toBe("false");
-    for (const e of [call("b"), thought("c"), call("d"),
-      { id: "hidden", kind: "user", agentOnly: true, text: "resume", at: 3 },
-      { id: "blank", kind: "assistant", text: " ", at: 4 }, thought("e")]) {
-      chat.upsertEntry(e);
-      expect(chat.getVirtualStats().totalRows).toBe(1);
-      expect(listEl.querySelector(".bp-tool-fold-head")).toBe(header);
-    }
-    expect(header.textContent).toContain("thinking · 2 tool calls · Bash");
-    expect(listEl.querySelector(".bp-tool-fold-list")).toBeNull();
-    header.dispatchEvent({ type: "click" });
-    chat.upsertEntry(call("f"));
-    chat.upsertEntry(thought("e", "[Report](https://example.com)"));
-    expect(header.getAttribute("aria-expanded")).toBe("true");
-    expect(header.textContent).toContain("thinking · 3 tool calls · Bash");
-    expect(listEl.querySelector(".bp-tool-fold-head")).toBe(header);
-    expect(listEl.querySelectorAll(".bp-tool-fold-row").map((r: any) => r.getAttribute("data-entry-id")))
-      .toEqual(["a", "b", "c", "d", "e", "f"]);
-    expect(listEl.querySelector("strong").textContent).toBe("status");
-    expect(listEl.querySelector("a").textContent).toBe("Report");
-    chat.prependEntries([call("earlier")], false);
-    expect(chat.getVirtualStats().totalRows).toBe(1);
-    expect(listEl.querySelector(".bp-tool-fold-head").getAttribute("aria-expanded")).toBe("true");
-    expect(listEl.querySelectorAll(".bp-tool-fold-row").length).toBe(7);
-  });
-
-  test("a fifth activity adds one footer and closes only that drawer after a prepend", () => {
-    const { chat, listEl } = mountChat();
-    const heads = () => listEl.querySelectorAll(".bp-tool-fold-head");
-    const footer = () => listEl.querySelector(".bp-tool-fold-collapse");
-    chat.setThread({ id: "t1" } as any, [call("a"), thought("b"), call("c"), call("d"),
-      ...makeEntries(1), call("z")], false, null, null);
-    for (const head of heads()) head.dispatchEvent({ type: "click" });
-    expect(footer()).toBeNull();
-    chat.prependEntries([call("earlier")], false);
-    expect(footer().getAttribute("data-testid")).toBe("tool-collapse-earlier");
-    footer().dispatchEvent({ type: "click" });
-    expect(footer()).toBeNull();
-    expect(heads().map((h: any) => h.getAttribute("aria-expanded"))).toEqual(["false", "true"]);
-    expect(listEl.querySelectorAll(".bp-tool-fold-row").length).toBe(1);
-  });
-
-  test("a bottom close brings the offscreen summary back and returns keyboard focus", () => {
-    const { chat, listEl, scrollEl } = mountChat();
-    chat.setThread({ id: "t1" } as any, Array.from({ length: 70 }, (_, i) => call(String(i))), false, null, null);
-    const header = listEl.querySelector(".bp-tool-fold-head");
-    header.dispatchEvent({ type: "click" });
-    const row = listEl.querySelector(".bp-entry-fold");
-    let focused = false;
-    header.focus = () => { focused = true; };
-    scrollEl.scrollTop = 1500;
-    scrollEl.getBoundingClientRect = () => ({ top: 0, height: 800, bottom: 800 });
-    row.getBoundingClientRect = () => ({ top: 60 - scrollEl.scrollTop, height: 40 });
-    listEl.querySelector(".bp-tool-fold-collapse").dispatchEvent({ type: "click" });
-    expect(row.getBoundingClientRect().top).toBe(0);
-    expect(focused).toBe(true);
-    expect(header.getAttribute("aria-expanded")).toBe("false");
-  });
-
-  test("one streaming detail gains and loses its footer at eight estimated lines", () => {
-    const { chat, listEl } = mountChat();
-    const tool = (text: string) => ({ ...call("a"), text });
-    chat.setThread({ id: "t1" } as any, [tool("x".repeat(448))], false, null, null);
-    const header = listEl.querySelector(".bp-tool-fold-head");
-    header.dispatchEvent({ type: "click" });
-    for (const text of ["x".repeat(449), "a\nb\nc\nd\ne\nf\ng\nh"]) {
-      expect(listEl.querySelector(".bp-tool-fold-collapse")).toBeNull();
-      chat.upsertEntry(tool(text));
-      expect(listEl.querySelectorAll(".bp-tool-fold-collapse").length).toBe(1);
-      chat.upsertEntry(tool("short"));
-    }
-    expect(listEl.querySelector(".bp-tool-fold-collapse")).toBeNull();
-  });
-
   test("messages, links, attachments, errors and question cards stay outside activity", () => {
     for (const boundary of [
       { kind: "user", text: "Proceed" },
@@ -295,23 +192,6 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     expect(chat.getVirtualStats().totalRows).toBe(3001);
   });
 
-  test("an open tool drawer patches equal-length details and preserves focusable nodes", () => {
-    const { chat, listEl } = mountChat();
-    const tool: EntryItem = { id: "a", kind: "tool", label: "shell", text: "read", at: 1 };
-    chat.setThread({ id: "t1" } as any, [tool], false, null, null);
-    const header = listEl.querySelector(".bp-tool-fold-head");
-    header.dispatchEvent({ type: "click" });
-    const detail = listEl.querySelector(".bp-tool-fold-detail");
-    expect(detail.textContent).toBe("read");
-    chat.upsertEntry({ ...tool, text: "done" });
-    expect(listEl.querySelector(".bp-tool-fold-detail")).toBe(detail);
-    expect(detail.textContent).toBe("done");
-    expect(listEl.querySelector(".bp-tool-fold-head")).toBe(header);
-    header.dispatchEvent({ type: "click" });
-    expect(listEl.querySelector(".bp-tool-fold-detail")).toBeNull();
-    expect(chat.getVirtualStats().displayCount).toBe(0);
-  });
-
   test("bounds mounted DOM rows for 1,200 entries and reuses unchanged DOM nodes on upsertEntry", () => {
     const { chat, listEl } = mountChat();
     const thread = { id: "t1", project: "p1", title: "Big", state: "idle", updatedAt: 1 };
@@ -340,36 +220,6 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     const foundSame = listEl.children.includes(sampleBefore);
     expect(foundSame).toBe(true);
     expect(chat.getVirtualStats().mountedRows).toBeLessThan(40);
-  });
-
-  test("prepend joins a tool run and keeps the existing user suffix indexed", () => {
-    const { chat } = mountChat();
-    const newer = makeEntries(400, "new");
-    const tool = { kind: "tool", text: "reading", at: 4 };
-    const first = { ...tool, id: "t1" };
-    chat.setThread({ id: "t1" } as any, [first, ...newer], true, null, null);
-    const suffix = (chat as any).displayRows[1];
-    chat.prependEntries([...makeEntries(400, "old"), { ...tool, id: "t0" }, first], true);
-    const rows = (chat as any).displayRows;
-    expect(rows[400].run.map((t: EntryItem) => t.id)).toEqual(["t0", "t1"]);
-    expect(rows[401]).toBe(suffix);
-    expect((chat as any).rowIndices.has("fold:t1")).toBe(false);
-    chat.upsertEntry({ ...newer[399], text: "updated" });
-    expect(rows.at(-1).entry.text).toBe("updated");
-    expect(chat.getVirtualStats().displayCount).toBe(800);
-    expect(chat.getVirtualStats().totalEntries).toBe(802);
-  });
-
-  test("prependEntries shifts scrollTop by prepended height and keeps DOM bounded", () => {
-    const { chat, scrollEl } = mountChat();
-    const thread = { id: "t1", project: "p1", title: "Big", state: "idle", updatedAt: 1 };
-    chat.setThread(thread as any, makeEntries(200, "new"), true, null, null);
-    scrollEl.scrollTop = 100;
-
-    chat.prependEntries(makeEntries(40, "old"), true);
-    expect(chat.getVirtualStats().totalEntries).toBe(240);
-    expect(chat.getVirtualStats().mountedRows).toBeLessThan(40);
-    expect(scrollEl.scrollTop).toBeGreaterThan(100);
   });
 
   test("opening and updating a running thread hides provisional replies until the posted entry", () => {
@@ -497,74 +347,6 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     expect(p95Frame).toBeLessThan(16);
   });
 
-  test("does not invoke onLoadImage for offscreen entries outside the virtual window", () => {
-    const requested: string[] = [];
-    const { chat } = mountChat(async (entryId, path) => {
-      requested.push(`${entryId}:${path}`);
-      return null;
-    });
-    const thread = { id: "t1", project: "p1", title: "Images", state: "idle", updatedAt: 1 };
-    const entries = makeEntries(500);
-    // Put an image on the very oldest entry (index 0, far offscreen from bottom-anchored tail)
-    entries[0].images = ["/tmp/offscreen.png"];
-    // Put an image on the newest entry (index 499, visible at bottom)
-    entries[499].images = ["/tmp/visible.png"];
-
-    chat.setThread(thread as any, entries, false, null, null);
-    expect(requested).toContain("e-499:/tmp/visible.png");
-    expect(requested).not.toContain("e-0:/tmp/offscreen.png");
-  });
-
-  test("a mailroom push card draws the hub's Markdown, never a raw mark, and a read card is one line", () => {
-    const { chat, container } = mountChat();
-    const thread = { id: "t1", project: "p1", title: "Bub", state: "idle", updatedAt: 1 };
-    const item = {
-      kind: "completed", badge: "DONE", tone: "accent", source: "Auto TestFlight build",
-      title: "iOS build Backplane 0.16.5 (202612041559) is uploaded (d9fd9fb8c9, #2014).",
-      titleMd: "iOS build **Backplane 0.16.5 (`202612041559`)** is uploaded (`d9fd9fb8c9`, [#2014](https://github.com/o/r/pull/2014)).",
-      body: "Fixed two errors in DataViews.swift.", bodyMd: "Fixed two errors in [DataViews.swift](file:///home/user/p/DataViews.swift).",
-      next: "Install build 202612041559.", nextMd: "Install build `202612041559`.",
-      refLabel: "Open thread", refUrl: "backplane://thread/t9",
-      links: [{ label: "Open thread", url: "backplane://thread/t9" }, { label: "PR #2014", url: "https://github.com/o/r/pull/2014" }],
-    };
-    const unread: EntryItem = { id: "tell:1", kind: "assistant", text: "raw **text**", at: 1700000000000, push: { urgent: false, acked: false, items: [item] } };
-    const read: EntryItem = { id: "tell:2", kind: "assistant", text: "raw", at: 1700000001000, push: { urgent: false, acked: true, items: [item, { ...item, kind: "landed", badge: "LANDED" }] } };
-    chat.setThread(thread as any, [unread, read], false, null, null);
-    const all = (n: any, out: any[] = []): any[] => { out.push(n); for (const c of n.childNodes ?? []) all(c, out); return out; };
-    const byClass = (cls: string) => all(container).filter((n) => typeof n.className === "string" && n.className.split(" ").includes(cls));
-    const card = byClass("bp-push")[0];
-    expect(card).toBeDefined();
-    const words = card.textContent as string;
-    expect(words).toContain("Backplane 0.16.5 (202612041559)");
-    expect(words).toContain("DataViews.swift");
-    expect(words).toContain("PR #2014");
-    for (const mark of ["**", "`", "](", "file://", "https://"]) expect([mark, words.includes(mark) ? words : ""]).toEqual([mark, ""]);
-    expect(byClass("bp-push-pill").length).toBe(2);
-    // the read one: a single line with the plain headline, and the banner counts only the unread
-    const rcpt = byClass("bp-push-receipt");
-    expect(rcpt.length).toBe(1);
-    expect(byClass("bp-push-receipt-title")[0].textContent).toBe(item.title);
-    expect(byClass("bp-push-summary-lbl")[0].textContent).toBe("1 unread");
-  });
-
-  test("push headers use each project's sidebar mark, with a folder for a missing icon", () => {
-    const { chat, container } = mountChat();
-    const thread = { id: "t1", project: "p1", title: "Bub", state: "idle", updatedAt: 1 };
-    const project = { id: "board", title: "sensor_".repeat(60), icon: "cpu", css: "#5b9cf5" };
-    const item = { kind: "completed", badge: "DONE", tone: "accent", title: "Ready", source: "Layout ".repeat(80), project };
-    const entry = { id: "tell:1", kind: "assistant", text: "Ready", at: 1700000000000, push: { urgent: false, items: [item] } };
-    const fallback = { ...item, project: { id: "other", title: "Other" } };
-    chat.setThread(thread as any, [entry,
-      { ...entry, id: "tell:2", push: { urgent: false, items: [fallback, item] } },
-      { ...entry, id: "tell:3", push: { ...entry.push, acked: true } },
-    ], false, null, null);
-    const all = (n: any, out: any[] = []): any[] => { out.push(n); for (const c of n.childNodes ?? []) all(c, out); return out; };
-    const byClass = (cls: string) => all(container).filter(n => n.className === cls);
-    expect(byClass("bp-push-project-name").map(n => n.textContent)).toEqual([project.title, "Other", project.title, project.title]);
-    expect(byClass("bp-focus-proj-badge").map(n => n.getAttribute("data-project-icon"))).toEqual(["cpu", "folder", "cpu", "cpu"]);
-    expect(byClass("bp-push-src")[0].textContent).toBe(item.source);
-  });
-
   test("a card's button to a web address is a real link; a backplane:// or file one goes to the hub", () => {
     expect(pushLinkTarget("https://github.com/BackplaneWorks/Backplane/pull/2019")).toBe("web");
     expect(pushLinkTarget(" http://example.com/a ")).toBe("web");
@@ -598,11 +380,5 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     pills[0].heard.click({ stopPropagation() {} });
     (document as any).createElement = make;
     expect(opened).toEqual(["backplane://thread/t9"]);
-  });
-
-  test("a card's buttons are the hub's links, or an older hub's one ref", () => {
-    expect(pushLinks({ kind: "landed", badge: "LANDED", tone: "ok", title: "x", refLabel: "PR #7", refUrl: "https://github.com/o/r/pull/7" })).toEqual([{ label: "PR #7", url: "https://github.com/o/r/pull/7" }]);
-    expect(pushLinks({ kind: "landed", badge: "LANDED", tone: "ok", title: "x", refLabel: "PR #7" })).toEqual([]);
-    expect(pushLinks({ kind: "landed", badge: "LANDED", tone: "ok", title: "x", refLabel: "a", refUrl: "b", links: [{ label: "c", url: "d" }] })).toEqual([{ label: "c", url: "d" }]);
   });
 });

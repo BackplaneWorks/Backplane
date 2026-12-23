@@ -4,7 +4,7 @@
 //! runs off a copy to show the fakes are reachable (the check can fail).
 #[cfg(test)]
 use crate::{hub::{Cfg, Hub}, presenter::Canned};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::{path::{Path, PathBuf}, sync::Arc}; use crate::plat::fs::PermissionsExt;
 
 const PROBE: &str = "BP_SETTINGS_COPY_PROBE";

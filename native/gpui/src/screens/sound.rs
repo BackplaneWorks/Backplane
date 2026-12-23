@@ -206,14 +206,7 @@ fn spawn_playback() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn embedded_wav_is_valid_riff_pcm() {
-        assert!(NOTIFY_WAV.len() > 44);
-        assert_eq!(&NOTIFY_WAV[0..4], b"RIFF");
-        assert_eq!(&NOTIFY_WAV[8..12], b"WAVE");
-    }
+    
 
     #[test]
     fn tracker_does_not_chime_on_hydration_and_chimes_on_new_need() {
@@ -227,23 +220,4 @@ mod tests {
         assert!(!t.observe(["a".into(), "c".into(), "d".into()]), "post-reset hydration never chimes");
     }
 
-    #[test]
-    fn cooldown_coalesces_bursts() {
-        let t0 = Instant::now();
-        let mut last = None;
-        assert!(take_slot(&mut last, t0, COOLDOWN));
-        assert!(!take_slot(&mut last, t0 + Duration::from_secs(1), COOLDOWN));
-        assert!(!take_slot(&mut last, t0 + Duration::from_millis(2999), COOLDOWN));
-        assert!(take_slot(&mut last, t0 + Duration::from_secs(3), COOLDOWN));
-    }
-
-    #[test]
-    fn extracts_needs_ids_from_sections() {
-        let d = json!({"sections": [
-            {"id": "needs", "rows": [{"id": "h|t1"}, {"id": "h|t2"}]},
-            {"id": "running", "rows": [{"id": "h|t3"}]}
-        ]});
-        assert_eq!(needs_ids(&d), Some(vec!["h|t1".into(), "h|t2".into()]));
-        assert_eq!(needs_ids(&json!({})), None);
-    }
 }

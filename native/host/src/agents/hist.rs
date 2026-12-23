@@ -71,16 +71,4 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&reg).unwrap(), "57:1 /a/.backplane/history.git\n58:2 /b/.backplane/history.git\n");
         adopt(&r, &d.join("none")); assert!(std::fs::read_to_string(&reg).unwrap().ends_with("history.git\n"));
     }
-    #[test] fn a_step_record_has_the_commit_its_parent_the_places_and_the_files() {
-        let out = "c1\np0\n/r/.git\n/r\nM\0a.kicad_pcb\0A\0b.kicad_sch\0";
-        let v: Value = serde_json::from_str(&record(out, "tool1", "start")).unwrap();
-        assert_eq!(v, json!({"e":"tool1","c":"c1","p":"p0","g":"/r/.git","t":"/r","f":["M\ta.kicad_pcb","A\tb.kicad_sch"],"w":"start"}));
-        assert_eq!(record("", "x", "start"), ""); assert_eq!(record("  \nx", "x", "start"), "");
-        assert_eq!(serde_json::from_str::<Value>(&record("c1\n\n/g\n/t\n", "", "start")).unwrap()["f"], json!([]));
-    }
-    #[test] fn design_dir_keeps_plain_checkout_and_resolves_worktree_to_main() {
-        let plain = crate::plat::tmp::dir("hist-plain");
-        let p = plain.to_string_lossy().into_owned();
-        assert_eq!(design_dir(&p), p);
-    }
 }

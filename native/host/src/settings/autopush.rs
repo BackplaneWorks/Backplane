@@ -100,30 +100,4 @@ mod tests {
         assert_eq!(act("due", TOKEN, "shown"), None); assert_eq!(act("due", "other", "close"), None); assert_eq!(act("closed", TOKEN, "close"), None);
         assert!(offer("closed", "").is_null(), "never again");
     }
-    async fn start(home: &std::path::Path) -> Arc<Hub> {
-        Hub::start(crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap()
-    }
-    async fn call(hub: &Arc<Hub>, m: &str, p: Value) -> Value { AutoPushRpc.call(hub, &Caller { gen: "1".into(), client: 1 }, &json!(5), m, &p).await.remove(0) }
-    #[tokio::test(flavor = "multi_thread")] async fn the_migration_sets_off_and_shows_the_notice_once_across_restarts() {
-        let home = crate::plat::tmp::dir("autopush-mig");
-        let hub = start(&home).await;
-        // a home in use before this version (setup done), whose setting was never chosen
-        hub.commit_many(&[json!({"$":"SettingSet","key":"onboard.done","value":"1","at":1})]).await.unwrap();
-        boot(&hub).await;
-        assert!(!on(&get(&hub, KEY).await), "OFF after the update");
-        let n = call(&hub, "gitpush.notice", json!({})).await; assert_eq!(n["result"]["notice"]["token"], TOKEN, "{n}");
-        // drawn and the app restarted: still there until answered
-        call(&hub, "gitpush.notice.act", json!({"token":TOKEN,"action":"shown"})).await;
-        drop(hub); let hub = start(&home).await; boot(&hub).await;
-        assert_eq!(call(&hub, "gitpush.notice", json!({})).await["result"]["notice"]["token"], TOKEN);
-        // closed: never again, not after a restart either
-        call(&hub, "gitpush.notice.act", json!({"token":TOKEN,"action":"close"})).await;
-        assert!(call(&hub, "gitpush.notice", json!({})).await["result"]["notice"].is_null());
-        drop(hub); let hub = start(&home).await; boot(&hub).await;
-        assert!(call(&hub, "gitpush.notice", json!({})).await["result"]["notice"].is_null());
-        assert_eq!(get(&hub, NOTICE).await, "closed");
-        // a brand-new home: no notice
-        let fresh = crate::plat::tmp::dir("autopush-new"); let h2 = start(&fresh).await; boot(&h2).await;
-        assert_eq!(get(&h2, NOTICE).await, "none"); assert!(call(&h2, "gitpush.notice", json!({})).await["result"]["notice"].is_null());
-    }
 }

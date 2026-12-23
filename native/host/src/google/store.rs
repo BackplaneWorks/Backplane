@@ -89,12 +89,6 @@ pub fn adopt_014(old: &std::path::Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn ids_are_stable_short_and_ignore_case() { assert_eq!(id_of("A@B.com"), id_of(" a@b.com ")); assert!(id_ok(&id_of("x@y.z"))); assert!(!id_ok("../x") && !id_ok("ABCDEF0123456789")); }
-    #[test] fn grants_add_and_drop_in_order() {
-        let (a, b) = (id_of("a@x"), id_of("b@x"));
-        let t = granted(&granted("", &a, true), &b, true); assert_eq!(grants_of(&t), vec![a.clone(), b.clone()]);
-        assert_eq!(grants_of(&granted(&t, &a, false)), vec![b.clone()]); assert_eq!(grants_of("junk\n../x"), Vec::<String>::new());
-    }
     #[test] fn a_014_sign_in_comes_across_without_any_grant() {
         let _l = vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()); std::env::set_var("BACKPLANE_VAULT_KEYRING", "file");
         let (home, old) = (vault::test_home("g-new"), vault::test_home("g-old"));

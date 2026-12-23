@@ -5,7 +5,7 @@ import org.json.JSONObject
 
 /**
  * The devices page's opaque state (devices.page, devices.page.act): the latest one the hub returned goes back with every call;
- * another hub starts with none, and a reply that comes back from the hub the phone has left is dropped. Pure: DevicesPageTest.
+ * another hub starts with none, and a reply that comes back from the hub the phone has left is dropped. Pure.
  */
 class DevicesState {
     var hub = ""; private set

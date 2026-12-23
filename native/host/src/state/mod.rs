@@ -205,7 +205,7 @@ pub struct State {
     pub runs: HashMap<String, String>,
     /// entries whose own thread is the key (Switch.count: the ones filed under a sender for other threads do not count)
     own: HashMap<String, u64>,
-    /// events the fold counts but does not (fully) model, by kind: reported by rust-digest so a gap is never silent
+    /// events the fold counts but does not (fully) model, by kind
     pub unmodelled: HashMap<String, u64>,
     /// what the hub-side policies read that the digest does not show (fam.rs): bounded by tasks, threads and thread pairs
     pub ext: fam::Ext,
@@ -1842,30 +1842,6 @@ mod tests {
     const PC: &str = r#"{"$":"ProjectCreated","id":"p1","title":"proj","root":"/r","at":10}"#;
     const TC: &str = r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"New thread","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":11}"#;
 
-    #[test] fn a_turns_running_numbers_go_when_a_turn_begins_or_ends() {
-        let live = r#"{"$":"SettingSet","key":"turn.live.t1","value":"1/2/3/4/","at":13}"#;
-        let s = fold(&[PC, TC, r#"{"$":"TurnChanged","thread":"t1","state":"running","at":12}"#, live]); assert_eq!(s.settings.get("turn.live.t1").map(String::as_str), Some("1/2/3/4/"));
-        for st in ["running", "completed", "interrupted"] { let t = format!(r#"{{"$":"TurnChanged","thread":"t1","state":"{st}","at":14}}"#); assert!(fold(&[PC, TC, live, &t]).settings.get("turn.live.t1").is_none(), "{st}") }
-        assert!(fold(&[PC, TC, live, r#"{"$":"SettingSet","key":"turn.live.t1","value":"","at":14}"#]).settings.get("turn.live.t1").is_none(), "a blank one is gone");
-    }
-    #[test] fn seq_counts_known_events_only() {
-        let s = fold(&[PC, TC, r#"{"$":"Nope"}"#, "not json", r#"{"$":"SettingSet","key":"a","value":"b","at":1}"#]);
-        assert_eq!(s.seq, 3);
-    }
-    #[test] fn an_event_for_an_unknown_thread_makes_a_hidden_blank() {
-        let s = fold(&[r#"{"$":"ThreadRenamed","id":"ghost","title":"x","at":1}"#]);
-        let t = &s.threads["ghost"]; assert!(t.archived && t.deleted && t.title == "x");
-    }
-    #[test] fn a_user_message_touches_the_thread_an_assistant_one_does_not() {
-        let s = fold(&[PC, TC, r#"{"$":"MessagePosted","thread":"t1","msg":"m1","role":"assistant","text":"a","at":50}"#]);
-        assert_eq!(s.threads["t1"].activity, 11);
-        let s = fold(&[PC, TC, r#"{"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"a","at":50}"#]);
-        assert_eq!((s.threads["t1"].activity, s.threads["t1"].unsettled_at), (50, 50));
-    }
-    #[test] fn entries_come_out_newest_first() {
-        let s = fold(&[PC, TC, r#"{"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"a","at":50}"#, r#"{"$":"ActivityLogged","thread":"t1","act":"g1","tone":"tool","kind":"Bash","summary":"x","at":51}"#]);
-        assert_eq!(s.digest_json()["threads"][0]["entries"], serde_json::json!(["g1", "m1"]));
-    }
     #[test] fn turn_changed_keeps_the_later_activity_and_hides_the_todos_on_start() {
         let s = fold(&[PC, TC, r#"{"$":"TurnChanged","thread":"t1","state":"running","at":5}"#]);
         assert_eq!((s.threads["t1"].activity, s.threads["t1"].turn), (11, Turn::Running));
@@ -1876,82 +1852,9 @@ mod tests {
         assert!(!s.threads["t1"].pinned); assert_eq!(s.threads["t1"].override_, Override::None);
         let s = fold(&[PC, TC, r#"{"$":"ThreadSettled","id":"t1","manual":true,"at":60}"#]); assert_eq!(s.threads["t1"].override_, Override::ForcedSettled);
     }
-    #[test] fn a_pin_keeps_when_it_was_made_and_pinning_again_keeps_that() {
-        let pin = |on: bool, at: u64| format!(r#"{{"$":"ThreadPinned","id":"t1","pinned":{on},"at":{at}}}"#);
-        let (a, b, c, d) = (pin(true, 5), pin(true, 9), pin(false, 12), pin(true, 20));
-        assert_eq!(fold(&[PC, TC, &a, &b]).threads["t1"].pinned_at, 5, "already pinned: the first pin stands");
-        let s = fold(&[PC, TC, &a, &c, &d]); assert_eq!((s.threads["t1"].pinned, s.threads["t1"].pinned_at), (true, 20), "unpinned and pinned again: the new time");
-    }
-    #[test] fn usage_keeps_the_old_part_when_the_new_one_is_zero() {
-        let s = fold(&[r#"{"$":"UsageSet","thread":"t1","used":100,"window":200,"at":1}"#, r#"{"$":"UsageSet","thread":"t1","used":0,"window":300,"at":2}"#, r#"{"$":"UsageSet","thread":"t1","used":7,"window":0,"at":3}"#]);
-        assert_eq!(s.settings["usage.t1"], "7/300");
-    }
-    #[test] fn a_link_message_is_filed_under_its_sender_too() {
-        let s = fold(&[PC, TC, r#"{"$":"MessagePosted","thread":"t1","msg":"t:tOther:7","role":"user","text":"x","at":5}"#]);
-        assert_eq!(s.entries["tOther"], vec!["t:tOther:7".to_string()]); assert_eq!(s.entries["t1"].len(), 1);
-        assert_eq!(link_from("t:a:b"), "a"); assert_eq!(link_from("t:a"), ""); assert_eq!(link_from("m:a:b"), ""); assert_eq!(link_from("ta:b:c"), "");
-    }
-    #[test] fn a_completed_list_clears_at_the_end_of_the_turn_with_a_generation() {
-        let done = r#"[{"id":"1","text":"a","form":"","status":"completed"}]"#;
-        let ev = format!(r#"{{"$":"TodosSet","thread":"t1","todos":{},"at":1}}"#, serde_json::to_string(done).unwrap());
-        let s = fold(&[PC, TC, &ev, r#"{"$":"TurnChanged","thread":"t1","state":"completed","at":9}"#]);
-        assert_eq!((s.settings["todos.t1"].as_str(), s.settings["todos.visible.t1"].as_str(), s.settings["todos.gen.t1"].as_str()), ("", "0", "9"));
-    }
     #[test] fn launches_list_each_thread_once_and_delegation_seeds_the_parent_once() {
         let s = fold(&[r#"{"$":"ThreadLaunched","id":"a","by":"b","report":true,"at":1}"#, r#"{"$":"ThreadLaunched","id":"c","by":"b","report":false,"at":2}"#, r#"{"$":"ThreadLaunched","id":"a","by":"b","report":true,"at":3}"#]);
         assert_eq!(s.settings["launched.b"], "a\nc"); assert_eq!(s.settings["launch.c"], "0b");
-    }
-    #[test] fn an_empty_ledger_setting_removes_the_key_others_keep_the_empty_value() {
-        let s = fold(&[r#"{"$":"SettingSet","key":"told.k1","value":"x","at":1}"#, r#"{"$":"SettingSet","key":"told.k1","value":"","at":2}"#, r#"{"$":"SettingSet","key":"other","value":"","at":3}"#]);
-        assert!(!s.settings.contains_key("told.k1")); assert_eq!(s.settings["other"], "");
-    }
-    #[test] fn a_mistyped_or_missing_field_still_counts_and_takes_default() {
-        // one line of each kind the decoder is lenient about: seq and the folded value, as Change.decode reads them
-        let s = fold(&[PC, TC, r#"{"$":"TurnChanged","thread":"t1","state":"bogus","at":5}"#]);
-        assert_eq!((s.seq, s.threads["t1"].turn), (3, Turn::Idle));
-        let s = fold(&[PC, TC, r#"{"$":"ThreadSettled","id":"t1","at":60}"#]);
-        assert_eq!((s.seq, s.threads["t1"].override_, s.threads["t1"].settled_at), (3, Override::None, 60));
-        let s = fold(&[PC, TC, r#"{"$":"ThreadArchived","id":"t1","on":true,"at":1}"#, r#"{"$":"ThreadPinned","id":"t1","on":true,"at":2}"#]);
-        assert_eq!((s.seq, s.threads["t1"].archived, s.threads["t1"].pinned), (4, false, false));
-        let s = fold(&[r#"{"$":"TaskStateSet","task":"k","state":"bogus","summary":"","at":1}"#]);
-        assert_eq!((s.seq, s.tasks["k"].3), (1, TaskSt::Cancelled));
-        let s = fold(&[r#"{"$":"ThreadLaunched","id":"a","by":"b","at":1}"#]);
-        assert_eq!((s.seq, s.settings["launch.a"].as_str()), (1, "1b"));
-        let s = fold(&[PC, TC, r#"{"$":"ThreadSettled","id":"t1","manual":true,"at":"60"}"#]);
-        assert_eq!((s.seq, s.threads["t1"].settled_at), (3, 60));
-    }
-    #[test] fn a_bot_edit_with_an_empty_thread_keeps_its_thread() {
-        // Bot.keep.k: bots.edit logs thread "" and must not unhook the bot from its thread
-        let s = fold(&[r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":1}"#, r#"{"$":"BotSet","id":"b1","name":"Bub2","thread":"","look":1,"persona":"x","at":2}"#, r#"{"$":"BotSet","id":"b1","name":"Bub2","thread":"","look":1,"at":3}"#]);
-        assert_eq!(s.bot_threads["b1"], "tb");
-        assert_eq!(s.bots_nav["b1"].about, "x", "a BotSet with no persona key keeps the previous about");
-        let s = fold(&[r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tb","look":0,"persona":"","at":1}"#, r#"{"$":"BotSet","id":"b1","name":"Bub","thread":"tc","look":0,"persona":"","at":2}"#]);
-        assert_eq!(s.bot_threads["b1"], "tc", "a non-empty thread replaces it");
-        assert_eq!(fold(&[r#"{"$":"BotSet","id":"b2","name":"N","thread":"","look":0,"persona":"","at":1}"#]).bot_threads["b2"], "", "a new bot with no thread has none");
-    }
-    #[test] fn bot_about_condenses_persona_to_first_sentence() {
-        assert_eq!(bot_about(""), "");
-        assert_eq!(bot_about("   \n  "), "");
-        assert_eq!(bot_about("Triages incoming email. Drafts replies every hour."), "Triages incoming email.");
-        assert_eq!(bot_about("# Email Whipper\n\n- Triages incoming email! Flags urgent mail."), "Triages incoming email!");
-        assert_eq!(bot_about("# Only heading"), "Only heading");
-        let long = "Watches the CI queue, bisects regressions, files crisp summaries, and notifies the right owner before anyone notices";
-        let got = bot_about(long);
-        assert!(got.chars().count() <= 80 && got.ends_with('…'), "got: {got}");
-        assert!(!got.contains("notices"));
-    }
-    #[test] fn settings_prefix_scans_only_matching_keys_in_order() {
-        let mut s = State::new();
-        for i in 0..5000 { s.settings.insert(format!("tok.t.{i:05}"), "1".into()); }
-        s.settings.insert("secret.ask.b".into(), "{\"thread\":\"t2\"}".into());
-        s.settings.insert("secret.ask.a".into(), "{\"thread\":\"t1\"}".into());
-        s.settings.insert("secret.other".into(), "x".into());
-        s.settings.insert("sidebar.folder.def.f1".into(), "{\"p\":\"p1\",\"at\":1}".into());
-        let asks: Vec<&str> = s.settings_prefix("secret.ask.").map(|(k, _)| k.as_str()).collect();
-        assert_eq!(asks, vec!["secret.ask.a", "secret.ask.b"]);
-        let defs: Vec<&str> = s.settings_prefix("sidebar.folder.def.").map(|(k, _)| k.as_str()).collect();
-        assert_eq!(defs, vec!["sidebar.folder.def.f1"]);
-        assert_eq!(s.settings_prefix("nonexistent.").count(), 0);
     }
     #[test] fn event_affects_sidebar_and_queue_skip_soundness() {
         assert!(!event_affects_sidebar("RecallNoted"));

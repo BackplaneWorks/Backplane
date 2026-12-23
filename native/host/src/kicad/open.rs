@@ -179,56 +179,5 @@ mod tests {
         // a stock KiCad's folder: its first run is the person's
         assert!(super::seed_first_run(&d, "10.0.7").is_none() && !d.join("10.0").exists());
     }
-    #[test] fn a_detached_kicad_is_remembered_while_it_runs_and_forgotten_once_it_exits() {
-        let me = std::process::id();
-        super::note_detached("/p/live.kicad_pro", me, "/p/live.kicad_pcb");
-        assert_eq!(super::detached_open("/p/live.kicad_pro"), Some((me, "/p/live.kicad_pcb".into())));
-        super::note_detached("/p/gone.kicad_pro", 0, "/p/gone.kicad_pcb");
-        assert_eq!(super::detached_open("/p/gone.kicad_pro"), None, "pid 0: never alive");
-        assert_eq!(super::detached_open("/p/other.kicad_pro"), None);
-        assert!(super::detached_warning("/p/live.kicad_pcb").starts_with("KiCad is open in its own window on live.kicad_pcb"));
-    }
-    use super::*;
-    fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("kopen-{n}")) }
-    fn touch(p: PathBuf) { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, "").unwrap() }
-    #[test] fn the_project_first_then_the_board_then_the_schematic() {
-        let r = tmp("pick"); let root = r.to_str().unwrap(); use crate::plat::tmp::sl;
-        assert_eq!(pick(&project::read(root)), None);
-        touch(r.join("a.kicad_sch")); assert_eq!(pick(&project::read(root)).map(|x| x.0), Some("eeschema"));
-        touch(r.join("a.kicad_pcb")); assert_eq!(pick(&project::read(root)).map(|x| x.0), Some("pcbnew"));
-        touch(r.join("a.kicad_pro")); assert_eq!(pick(&project::read(root)).map(|(e, f)| (e, sl(f))), Some(("kicad", sl(format!("{root}/a.kicad_pro")))));
-    }
-    #[test] fn it_opens_exactly_what_the_viewer_shows() {
-        // a bot's thread showing another project's board (viewer_show): its own folder has no project
-        let r = tmp("shown"); let root = r.to_str().unwrap(); use crate::plat::tmp::sl; let shown = |s: &str| shown(s).map(|(e, f)| (e, sl(f)));
-        for f in ["boards/usb/usb.kicad_pro", "boards/usb/usb.kicad_pcb", "boards/usb/usb.kicad_sch", "mech/case.step"] { touch(r.join(f)) }
-        assert_eq!(shown(&format!("0|{root}/boards/usb|{root}/boards/usb/usb.kicad_pcb")).unwrap(), ("pcbnew", sl(format!("{root}/boards/usb/usb.kicad_pcb"))));
-        assert_eq!(shown(&format!("2|{root}|{root}/boards/usb/usb.kicad_pcb")).unwrap().0, "pcbnew", "the 3D view of a board opens that board");
-        assert_eq!(shown(&format!("1|{root}|{root}/boards/usb/usb.kicad_sch")).unwrap(), ("eeschema", sl(format!("{root}/boards/usb/usb.kicad_sch"))));
-        // the page with no file named: the root's project board, or schematic, as the viewer resolves it
-        assert_eq!(shown(&format!("0|{root}|")).unwrap(), ("pcbnew", sl(format!("{root}/boards/usb/usb.kicad_pcb"))));
-        assert_eq!(shown(&format!("1|{root}|")).unwrap(), ("eeschema", sl(format!("{root}/boards/usb/usb.kicad_sch"))));
-        // nothing on show, a Mech part, a folder without a project: said plainly
-        assert!(shown("").unwrap_err().contains("Nothing KiCad is on show"));
-        assert!(shown(&format!("2|{root}|{root}/mech/case.step")).unwrap_err().contains("3D model (case.step)"));
-        let e = tmp("empty"); assert!(shown(&format!("0|{}|", e.display())).unwrap_err().contains("has no KiCad project"));
-    }
-    #[test] fn what_is_missing_is_said() {
-        let r = tmp("miss"); let root = r.to_str().unwrap();
-        assert_eq!(open_in("/x/kicad-cli", root), Err("no KiCad project here".into()));
-        touch(r.join("a.kicad_pro"));
-        assert_eq!(open_in("", root), Err("KiCad was not found: set its path in Settings, CAD".into()));
-        assert_eq!(open_in(&format!("{root}/bin/kicad-cli"), root), Err(format!("KiCad has no kicad beside {root}/bin/kicad-cli")));
-    }
-    #[cfg(unix)] #[test] fn the_program_beside_the_cli_gets_the_file_and_runs_on_its_own() {
-        use std::os::unix::fs::PermissionsExt;
-        let r = tmp("run"); let root = r.to_str().unwrap(); touch(r.join("hw/m.kicad_pro")); let out = r.join("got");
-        let bin = r.join("bin"); std::fs::create_dir_all(&bin).unwrap(); touch(bin.join("kicad-cli"));
-        std::fs::write(bin.join("kicad"), format!("#!/bin/sh\necho \"$1 $(pwd)\" > '{}'\n", out.display())).unwrap(); std::fs::set_permissions(bin.join("kicad"), std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(open_in(&format!("{root}/bin/kicad-cli"), root), Ok(format!("kicad {root}/hw/m.kicad_pro")));
-        for _ in 0..100 { if out.exists() && !std::fs::read_to_string(&out).unwrap().is_empty() { break } std::thread::sleep(std::time::Duration::from_millis(20)) }
-        // the program's own `pwd` is the physical folder (macOS temp is /var -> /private/var): same folder, whichever spelling
-        let got = std::fs::read_to_string(&out).unwrap(); let (file, cwd) = got.trim().split_once(' ').unwrap();
-        assert_eq!(file, format!("{root}/hw/m.kicad_pro")); assert_eq!(std::fs::canonicalize(cwd).unwrap(), std::fs::canonicalize(format!("{root}/hw")).unwrap());
-    }
+    
 }

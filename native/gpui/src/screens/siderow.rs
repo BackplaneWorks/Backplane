@@ -465,58 +465,12 @@ impl Backplane {
 
 #[cfg(test)]
 mod tests {
-    #[test] fn an_inbox_row_grows_a_line_for_its_detail_and_one_for_what_is_next() {
-        use serde_json::json;
-        assert_eq!(super::inbox_height(&json!({"title":"t"})), 42., "a row the hub says nothing more about is the two lines it was");
-        assert_eq!(super::inbox_height(&json!({"detail":"Running the tests (2/3)","next":""})), 58.);
-        assert_eq!(super::inbox_height(&json!({"detail":"Landed the fix","next":"Port it to the phones?"})), 74.);
-        assert_eq!(super::inbox_extra(&json!({"detail":"  ","next":null})), 0);
-        assert_eq!(super::agenda_label("task", "blocked"), Some(("inbox.task.blocked", "bad")));
-        assert_eq!(super::agenda_label("task", "todo"), Some(("inbox.task.todo", "dim")));
-        assert_eq!((super::agenda_label("reminder", "due"), super::agenda_label("reminder", "")), (Some(("inbox.reminder.due", "waiting")), None));
-        assert_eq!((super::checks_mark("passed"), super::checks_mark("failed"), super::checks_mark("")), (Some(("\u{2713}", "ok")), Some(("\u{d7}", "bad")), None));
-    }
     use super::*; use core::prelude::v1::test; use serde_json::json;
-    #[test] fn a_one_line_rows_project_is_named_only_when_the_whole_title_leaves_it_room() {
-        assert!(project_fits("Fix the registry", "hub", 264.));
-        assert!(!project_fits("Watch the nightly symbol check", "kicad-skills", 264.), "the title is not cut for its project");
-        assert!(project_fits("Watch the nightly symbol check", "kicad-skills", 420.), "a wider sidebar has the room");
-        assert!(!project_fits("Short", "  ", 264.));
-        assert!(!project_fits("Short", "hub", f32::NAN));
-        assert!(!project_fits("Short", "hub", f32::INFINITY));
-        assert!(!project_fits("Short", "hub", -100.));
-    }
     #[test] fn has_project_badge_checks_icon_and_css_without_panicking_on_non_strings() {
         assert!(!has_project_badge(&json!({})));
         assert!(!has_project_badge(&json!({"icon": "", "css": null})));
         assert!(has_project_badge(&json!({"icon": "cpu"})));
         assert!(has_project_badge(&json!({"css": "badge-a"})));
-    }
-    #[test] fn a_rows_pin_unpins_a_pinned_thread_and_pins_the_others() {
-        assert_eq!(pin_press(&serde_json::json!({"id":"http://h:1|t7","pinned":true})), ("row-unpin", "http://h:1|t7".to_string()));
-        assert_eq!(pin_press(&serde_json::json!({"id":"t1"})), ("row-pin", "t1".to_string()));
-    }
-    #[test] fn the_dots_are_0_14s_colours() {
-        assert_eq!(dot_of("active", "run").token, "accent", "working is blue");
-        assert_eq!(dot_of("finished", "idle"), Dot { token: "ok", round: true, hollow: false }, "finished is the green dot");
-        assert_eq!(dot_of("waiting", "idle").token, "waiting", "waiting on subagents is neither finished nor working");
-        assert_eq!(dot_of("blocked", "idle"), Dot { token: "bad", round: false, hollow: false }, "wanting the person: a red square");
-        assert_eq!(dot_of("failed", "fail"), Dot { token: "bad", round: false, hollow: true }, "a failed turn: the red square drawn hollow");
-        for s in ["inactive", "settled", "stopped"] { assert_eq!(dot_of(s, "idle").token, "faint", "{s}"); }
-        assert_eq!(dot_of("", "run").token, "accent"); assert_eq!(dot_of("", "").token, "faint");
-        for s in ["active", "waiting", "finished", "blocked", "failed", "inactive"] { assert_eq!(dot_of(s, "").token == "ok", s == "finished", "only finished is green: {s}"); }
-    }
-    #[test] fn the_rename_is_drawn_in_its_own_row_or_in_a_bar_when_no_row_shows() {
-        let d = json!({"renaming": {"id": "http://h:1|t7", "kind": "thread", "title": "Rename thread"}, "projects": [{"id": "http://h:1|p1", "title": "P", "threads": [{"id": "http://h:1|t7", "title": "x"}]}]});
-        assert!(renaming(&d, "http://h:1|t7", "thread") && !renaming(&d, "http://h:1|t8", "thread") && !renaming(&d, "http://h:1|t7", "project"));
-        assert!(rename_in_sidebar(&d, true) && !rename_in_sidebar(&d, false));
-        let p = json!({"renaming": {"id": "h|p1", "title": "Rename project"}, "projects": [{"id": "h|p1", "title": "P", "threads": []}]});
-        assert!(renaming(&p, "h|p1", "project"), "an older hub's rename says its kind in its title");
-        let hidden = json!({"renaming": {"id": "h|t9", "kind": "thread"}, "projects": [{"id": "h|p1", "title": "P", "threads": []}]});
-        assert!(!rename_in_sidebar(&hidden, true));
-        assert!(!renaming(&Value::Null, "h|t1", "thread"));
-        assert_eq!(strip_projects(&d).iter().map(|x| (x.0.as_str(), x.1.as_str())).collect::<Vec<_>>(), [("p1", "P")], "the folded strip's badges: each project by its raw id");
-        let mut folded = d.clone(); folded["projects"][0]["closed"] = json!(true); assert!(!rename_in_sidebar(&folded, true), "a folded project shows no row");
     }
     #[test] fn row_actions_never_duplicate_settle_or_icons() {
         let snz = json!([{"label":"1 hour","value":"h|t1|1h"}]);

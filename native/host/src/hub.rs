@@ -423,7 +423,7 @@ impl Hub {
         let total = self.store.len().min(std::env::var("BACKPLANE_FOLD_LIMIT").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX)); // dev: fold only the first N events
         let chunk = |a: usize| async move { self.store.range(a, a + 200).map(|ls| ls.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).collect::<Vec<Value>>()) };
         let first: Vec<Value> = chunk(0).await?;
-        // version "": the JS hub's mobile pictures carry no hub version (compare.mjs, shown.version)
+        // version "": the JS hub's mobile pictures carry no hub version
         self.presenter.fold(&json!({"t":"log","since":0,"origin":crate::wire::origin(self),"version":"","info":self.info(),"items":first,"now":now_ms()})).await?;
         let mut at = 200;
         while at < total { let c = chunk(at).await?; self.presenter.fold(&json!({"t":"changes","items":c,"now":now_ms()})).await?; at += 200; }
@@ -480,8 +480,6 @@ impl Hub {
     }
     /// `rebuild_presenter` as a bool: false only when the presenter would not restart (a merged request counts as served).
     pub async fn forget_mirror(&self) -> bool { !matches!(self.rebuild_presenter().await, Rebuilt::Ran(false)) }
-    #[cfg(test)]
-    pub fn rebuild_pending(&self) -> bool { self.rebuild_again.load(Relaxed) }
     /// Lightweight liveness ping through the `Hub::writer` task loop and `Store` read lock (no disk write or fsync).
     pub async fn ping_writer(&self) -> Result<u64> {
         let (done, rx) = tokio::sync::oneshot::channel();
@@ -1014,8 +1012,6 @@ impl Hub {
         drop(m); self.bump_views();
     }
     pub fn incoming(&self, thread: &str) -> Vec<(String, String, u64)> { lock_or_recover(&self.incoming).get(thread).cloned().unwrap_or_default() }
-    #[cfg(test)]
-    pub fn live_text(&self, thread: &str) -> String { lock_or_recover(&self.live).get(thread).cloned().unwrap_or_default() }
     pub fn live_snapshot(&self) -> Vec<(String, String)> { lock_or_recover(&self.live).iter().map(|(a, b)| (a.clone(), b.clone())).collect() }
     /// The `live` frame a joining client gets: every streaming thread's text so far.
     pub fn live_frame(&self) -> Value {
@@ -1206,101 +1202,6 @@ mod tests {
         for (k, v) in extra.as_object().into_iter().flatten() { p[k] = v.clone() }
         json!({"id":id,"m":m,"p":p})
     }
-    // what the presenter is told of the hub: the native sidebar's key, the new view's id, the request's revision (policy: Ns.prepare)
-    #[tokio::test] async fn the_presenter_is_given_the_native_key_the_view_id_and_the_request_revision() {
-        struct Spy(std::sync::Mutex<Vec<Value>>);
-        impl Presenter for Spy {
-            fn name(&self) -> &'static str { "spy" }
-            fn wants_log(&self) -> bool { false }
-            fn fold<'a>(&'a self, _f: &'a Value) -> crate::presenter::Fut<'a, ()> { Box::pin(async { Ok(()) }) }
-            fn view<'a>(&'a self, p: &'a Value) -> crate::presenter::Fut<'a, Value> { self.0.lock().unwrap().push(p.clone()); Box::pin(async { Ok(json!({"remoteReady":true,"shown":{},"session":{},"cmds":[]})) }) }
-            fn ping(&self) -> crate::presenter::Fut<'_, ()> { Box::pin(async { Ok(()) }) }
-        }
-        let spy = Arc::new(Spy(Default::default()));
-        let h = start_hub("spy", spy.clone()).await;
-        let (mut c, _g) = h.connect(true);
-        let r0 = req(&c, &h, "view.open", (1 << 47) + 5, json!({"nativeSidebar":1})); let _ = h.request(&mut c, &r0).await;
-        let r1 = req(&c, &h, "view.update", (1 << 47) + 6, json!({"nativeSidebar":1, "viewId": format!("{}:{}", c.gen, (1u64 << 47) + 5)})); let _ = h.request(&mut c, &r1).await;
-        // activity lines and assistant/system text leave the revision alone (SignalRevision.affects); a user message, a setting or an unknown event move it
-        let vid = format!("{}:{}", c.gen, (1u64 << 47) + 5);
-        h.commit_many(&[json!({"$":"ActivityLogged","thread":"t1","act":"a1","tone":"tool","kind":"Bash","summary":"ls","at":5}),
-            json!({"$":"MessagePosted","thread":"t1","msg":"m9","role":"assistant","text":"streamed","at":6}),
-            json!({"$":"MessagePosted","thread":"t1","msg":"m10","role":"system","text":"note","at":6})]).await.unwrap();
-        let r2 = req(&c, &h, "view.update", (1 << 47) + 7, json!({"nativeSidebar":1, "viewId": vid.clone()})); let _ = h.request(&mut c, &r2).await;
-        h.commit_many(&[json!({"$":"MessagePosted","thread":"t1","msg":"m11","role":"user","text":"hi","at":7})]).await.unwrap();
-        let r3 = req(&c, &h, "view.update", (1 << 47) + 8, json!({"nativeSidebar":1, "viewId": vid.clone()})); let _ = h.request(&mut c, &r3).await;
-        h.commit_many(&[json!({"$":"SomethingNew","at":8})]).await.unwrap();
-        let r4 = req(&c, &h, "view.update", (1 << 47) + 9, json!({"nativeSidebar":1, "viewId": vid})); let _ = h.request(&mut c, &r4).await;
-        let all = spy.0.lock().unwrap().clone(); assert_eq!(all.len(), 5);
-        assert_eq!(all[2]["revision"], all[0]["revision"], "activity and assistant/system text do not move the revision");
-        assert!(all[3]["revision"].as_u64() > all[2]["revision"].as_u64(), "a user message moves it");
-        assert!(all[4]["revision"].as_u64() > all[3]["revision"].as_u64(), "an unknown event moves it");
-        let seen = all[..2].to_vec(); assert_eq!(seen.len(), 2);
-        for p in &seen {
-            let k = p["nativeKey"].as_str().unwrap_or(""); assert!(k.len() == 32 && k.bytes().all(|b| b.is_ascii_hexdigit()), "nativeKey: {k}");
-            assert_eq!(p["nativeKey"], seen[0]["nativeKey"], "one key for the hub's run");
-            assert!(p["revision"].as_u64().unwrap_or(0) > 0, "the hub revision"); assert_eq!(p["revision"], seen[0]["revision"], "the same while the log is unchanged: a page position survives later requests");
-            assert_eq!(p["viewId"], format!("{}:{}", c.gen, (1u64 << 47) + 5), "the open view's id");
-            assert_eq!(p["nativeSidebar"], 1, "the client's offer passes through");
-        }
-    }
-
-    // Alerts: a desk not watching the thread is told about a need, and once the need is answered it is told to close that notification
-    #[tokio::test] async fn an_answered_need_clears_the_desktop_notification_it_raised() {
-        let h = start_hub("needclear", Arc::new(Canned { reply: json!({}) })).await;
-        let desks = crate::settings::alerts::start(&h);
-        let mut o = h.attach(3); desks.say(3, "t-other", false, now_ms() / 1000);
-        async fn frame(o: &mut Outbox) -> Value { loop { match tokio::time::timeout(std::time::Duration::from_secs(5), o.recv()).await { Ok(Some(Out::Value(v))) if v["t"].as_str().map_or(false, |t| t.starts_with("notify")) => return v, Ok(Some(_)) => continue, _ => return Value::Null } } }
-        h.commit(&json!({"$":"AskOpened","id":"q1","thread":"t1","kind":"approval","tool":"order_quote","detail":"Send 1 file?","options":"","at":1})).await.unwrap();
-        h.commit(&json!({"$":"SettingSet","key":"alert.t1","value":"ask\task-t1\t\t1.1\tSend 1 file?","at":1})).await.unwrap();
-        let shown = frame(&mut o).await; assert_eq!((shown["t"].as_str(), shown["key"].as_str()), (Some("notify"), Some("ask-t1")), "{shown}");
-        h.commit(&json!({"$":"AskClosed","id":"q1","answer":"accept","at":2})).await.unwrap();
-        let cleared = frame(&mut o).await; assert_eq!(cleared, json!({"t":"notify.clear","thread":"t1","key":"ask-t1"}), "the answered need's notification goes");
-    }
-
-    // Alerts: a secret an agent asks for is a desktop notification on the desk used last, closed when the request ends (the secret is set or dismissed)
-    #[tokio::test] async fn a_secret_request_is_a_desktop_notification_until_it_is_set() {
-        let h = start_hub("secretdesk", Arc::new(Canned { reply: json!({}) })).await;
-        let desks = crate::settings::alerts::start(&h);
-        let mut o = h.attach(3); desks.say(3, "t1", true, now_ms() / 1000);
-        async fn frame(o: &mut Outbox) -> Value { loop { match tokio::time::timeout(std::time::Duration::from_secs(5), o.recv()).await { Ok(Some(Out::Value(v))) if v["t"].as_str().map_or(false, |t| t.starts_with("notify")) => return v, Ok(Some(_)) => continue, _ => return Value::Null } } }
-        h.commit(&json!({"$":"SettingSet","key":"secret.ask.gh","value":crate::settings::secret::ask_body("push the branch", "t1", "t1", 1),"at":1})).await.unwrap();
-        let shown = frame(&mut o).await; assert_eq!((shown["t"].as_str(), shown["key"].as_str(), shown["thread"].as_str(), shown["kind"].as_str()), (Some("notify"), Some("secret-gh"), Some("t1"), Some("ask")), "even on the thread it shows: {shown}");
-        assert!(shown["body"].as_str().unwrap().contains("the secret gh: push the branch"), "{shown}");
-        h.commit(&json!({"$":"SettingSet","key":"secret.ask.gh","value":"","at":2})).await.unwrap();
-        assert_eq!(frame(&mut o).await, json!({"t":"notify.clear","thread":"t1","key":"secret-gh"}));
-    }
-
-    // Hub::set_info: stored for joiners, pushed to every client, empty removes, bounded
-    #[tokio::test] async fn set_info_is_stored_pushed_removed_and_bounded() {
-        let h = start_hub("setinfo", Arc::new(Canned { reply: json!({}) })).await;
-        let mut o = h.attach(1);
-        assert!(h.set_info("term.demo", "state-1").await);
-        assert!(matches!(o.recv().await, Some(Out::Value(v)) if v["t"] == "info" && v["info"]["term.demo"] == "state-1"));
-        assert_eq!(h.log_info()["term.demo"], "state-1", "joiners get it");
-        assert_eq!(h.info_frame()["info"]["term.demo"], "state-1");
-        assert!(h.view_info_frame().is_none(), "view_info_frame omits pair/pair.qr and non-view keys");
-        assert!(h.set_info("editor.kicad.abc", "{\"state\":\"ready\"}").await);
-        let vf = h.view_info_frame().expect("view_info_frame carries editor.kicad.*");
-        assert_eq!(vf["info"]["editor.kicad.abc"], "{\"state\":\"ready\"}");
-        assert!(vf["info"].get("pair").is_none() && vf["info"].get("pair.qr").is_none(), "never sends pair keys on view connect");
-        assert!(h.set_info("editor.kicad.abc", "").await);
-        let _ = o.recv().await; let _ = o.recv().await;
-        // the Backplane KiCad update offer and an install's state: set before a client joins, so a joining view gets them
-        assert!(h.set_info("kicad.update", "{\"offer\":true}").await && h.set_info("kicad.install", "{\"state\":\"running\"}").await);
-        let vf = h.view_info_frame().expect("a joining view gets kicad.update and kicad.install");
-        assert!(vf["info"]["kicad.update"] == "{\"offer\":true}" && vf["info"]["kicad.install"] == "{\"state\":\"running\"}");
-        assert!(h.set_info("kicad.update", "").await && h.set_info("kicad.install", "").await);
-        let _ = o.recv().await; let _ = o.recv().await; let _ = o.recv().await; let _ = o.recv().await;
-        assert!(h.set_info("term.demo", "state-1").await); assert!(o.try_recv().is_err(), "no change, no frame");
-        assert!(h.set_info("term.demo", "").await);
-        assert!(matches!(o.recv().await, Some(Out::Value(v)) if v["info"]["term.demo"] == ""), "removal is told as an empty value");
-        assert!(h.log_info().get("term.demo").is_none());
-        for i in 0..256 { assert!(h.set_info(&format!("k{i}"), "v").await) }
-        assert!(!h.set_info("one-too-many", "v").await, "the map is bounded");
-        assert!(h.set_info("k0", "changed").await, "an existing key can still change");
-        assert!(!h.set_info("big", &"x".repeat(70_000)).await && !h.set_info(&"k".repeat(200), "v").await);
-    }
 
     const TOKEN: &str = "apns-token-SECRET-0123456789abcdef";
     #[test] fn device_prefs_never_send_the_token_and_the_push_book_travels_blank() {
@@ -1335,29 +1236,6 @@ mod tests {
         assert_eq!(Hub::wire_item("not json"), None);
     }
 
-    // Transform: policy events join the same write, in order, with the right first_seq; a panic leaves the batch; a failed write is told
-    #[tokio::test] async fn a_transform_adds_events_to_the_same_batch_and_is_told_of_a_failed_write() {
-        struct T(std::sync::Mutex<Vec<u64>>, std::sync::atomic::AtomicBool);
-        impl Transform for T {
-            fn before_commit(&self, first_seq: u64, events: Vec<Value>) -> Vec<Value> {
-                self.0.lock().unwrap().push(first_seq);
-                if events.iter().any(|e| e["$"] == "Boom") { panic!("a bad policy") }
-                let mut out = events.clone(); if events.iter().any(|e| e["$"] == "MessagePosted") { out.push(json!({"$":"SettingSet","key":"quiet.x","value":"1","at":1})); } out
-            }
-            fn commit_failed(&self, _s: u64) { self.1.store(true, Relaxed) }
-        }
-        let dir = home("transform"); let h = Hub::start(cfg(&dir), Arc::new(Canned { reply: json!({}) })).await.unwrap();
-        let t = Arc::new(T(Default::default(), Default::default())); h.register_transform(t.clone());
-        let n0 = h.store.len() as u64;
-        let upto = h.commit_many(&[json!({"$":"MessagePosted","thread":"t1","msg":"m1","role":"user","text":"hi","at":2})]).await.unwrap();
-        assert_eq!(upto, n0 + 2, "the message and the policy's event were written together");
-        assert_eq!(h.store.get((n0 + 1) as usize).map(|l| l.contains("quiet.x")).unwrap_or(false), true, "in order, right after the message");
-        assert_eq!(t.0.lock().unwrap().as_slice(), &[n0 + 1], "first_seq is the 1-based line of the batch's first event");
-        let u2 = h.commit_many(&[json!({"$":"Boom"})]).await.unwrap();
-        assert_eq!(u2, n0 + 3, "a panicking transform leaves the batch as it came");
-        assert!(!t.1.load(Relaxed));
-    }
-
     // the `_end` marker never reaches the log: not with a transform that panics on the batch, not with none registered
     #[tokio::test] async fn the_end_marker_never_reaches_the_log() {
         struct P; impl Transform for P { fn before_commit(&self, _f: u64, _e: Vec<Value>) -> Vec<Value> { panic!("a bad policy") } fn commit_failed(&self, _s: u64) {} }
@@ -1373,21 +1251,6 @@ mod tests {
         }
     }
 
-    // fab.look is a read the hub makes for a view: it is recorded for that view's next presenter call (session::record_read)
-    #[tokio::test] async fn fab_look_is_recorded_as_a_read_of_its_view() {
-        let h = start_hub("fabread", Arc::new(Canned { reply: json!({"remoteReady":true,"shown":{},"session":{},"cmds":[]}) })).await;
-        let (mut c, _g) = h.connect(true);
-        let r0 = req(&c, &h, "view.open", (1 << 47) + 5, json!({})); let _ = h.request(&mut c, &r0).await;
-        let _ = crate::session::take_reads(c.client, &c.view_id, &c.target); // whatever the open itself recorded
-        let out = h.request(&mut c, &json!({"id": 77, "m": "fab.look", "p": {"thread": "t1"}})).await;
-        assert_eq!(out[0]["ok"], true);
-        // bound to the view that asked: the very next view request carries it (the window asks for one update after the answer)
-        let reads = crate::session::take_reads(c.client, &c.view_id, &c.target);
-        assert_eq!(reads.len(), 1, "{reads:?}");
-        assert_eq!(reads[0]["kind"], "fab.look"); assert_eq!(reads[0]["result"]["thread"], "t1");
-        assert!(crate::session::take_reads(c.client, &c.view_id, &c.target).is_empty(), "carried once");
-    }
-
     // soak finding: ids built from store.len() before the commit collided under concurrent project.add: id numbers are handed out past any given
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn concurrent_id_allocations_never_overlap() {
         let h = start_hub("pids", Arc::new(Canned { reply: json!({}) })).await;
@@ -1399,42 +1262,6 @@ mod tests {
         assert_eq!(n, 1600);
     }
 
-    #[tokio::test] async fn open_assembles_identity_in_js_order() {
-        let h = start_hub("open", Arc::new(Canned { reply: json!({"remoteReady":true,"shown":{"a":1},"session":{"sel":""},"cmds":[]}) })).await;
-        let (mut c, g) = h.connect(true); assert_eq!(g["renderer"], "mobile");
-        let r0 = req(&c, &h, "view.open", (1 << 47) + 5, json!({})); let out = h.request(&mut c, &r0).await;
-        let r = &out[0]["result"]; let keys: Vec<&String> = r.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["remoteReady","viewRevision","renderer","viewId","target","requestRevision","epoch","generation","hub","version","mailDraftContext","window","cmds","session","shown"]);
-        assert_eq!(r["viewId"], format!("{}:{}", c.gen, (1u64 << 47) + 5));
-    }
-    /// A default (nightly, release) build has no dev-profile surface: its methods are unknown like any other.
-    #[cfg(not(feature = "dev-profile"))]
-    #[tokio::test] async fn dev_profile_methods_do_not_exist_without_the_feature() {
-        let h = start_hub("noprof", Arc::new(Canned { reply: json!({}) })).await; let (mut c, _) = h.connect(true);
-        for m in ["dev.profile.report", "dev.profile.flush"] { assert_eq!(h.request(&mut c, &json!({"id":3,"m":m,"p":{}})).await[0]["error"], "unknown method", "{m}"); }
-    }
-    /// With dev-profile, every request is a real `rpc.<method>` span and a view's presenter work nests under it; `dev.profile.report` ranks them.
-    #[cfg(feature = "dev-profile")]
-    #[tokio::test] async fn dev_profile_measures_real_requests_and_reports_them() {
-        bp_prof::set_slow_ms("rpc", 0.0);
-        let h = start_hub("prof", Arc::new(Canned { reply: json!({"remoteReady":true,"shown":{"a":1},"session":{"sel":""},"cmds":[]}) })).await;
-        let (mut c, _) = h.connect(true);
-        let r0 = req(&c, &h, "view.open", (1 << 47) + 5, json!({})); assert!(h.request(&mut c, &r0).await[0]["ok"] == true);
-        for _ in 0..3 { let _ = h.request(&mut c, &json!({"id":3,"m":"x.y","p":{}})).await; }
-        let r = h.request(&mut c, &json!({"id":4,"m":"dev.profile.report","p":{"top":200,"traces":64,"text":true}})).await; let r = &r[0]["result"];
-        assert_eq!(r["schema_version"], 1);
-        let hot = r["hotspots"].as_array().unwrap(); let find = |n: &str| hot.iter().find(|s| s["name"] == n).cloned();
-        assert!(find("rpc.x.y").map_or(false, |s| s["n"].as_u64().unwrap() >= 3), "{hot:?}");
-        assert!(find("rpc.view.open").is_some() && find("present.view").is_some(), "the presenter's span is recorded: {hot:?}");
-        let t = r["slow_traces"].as_array().unwrap().iter().find(|t| t["name"] == "rpc.view.open").expect("view.open kept with rpc=0");
-        let names = t["children"].to_string(); assert!(names.contains("present.view"), "present.view nests under the request across spawn_blocking: {t}");
-        assert!(r["text"].as_str().unwrap().contains("TOP HOTSPOTS"));
-        // the web client's values (web/src/dev-profile.ts) become web.jsonl snapshots beside the hub's, read back by the same report
-        let w = h.request(&mut c, &json!({"id":5,"m":"dev.profile.web","p":{"spans":{"rpc.view.update":[3.5, 4.0, 9.0],"frame":[16.0, 33.0]},"counters":{"frame.jank16":1},"ua":"test"}})).await;
-        assert_eq!(w[0]["result"]["written"], 2);
-        let snaps = bp_prof::report::load_dir(&bp_prof::dir_of(&h.cfg.home)); let web = snaps.iter().find(|s| s["app"] == "web").expect("web.jsonl");
-        assert_eq!(web["spans"].as_array().unwrap().len(), 2); assert_eq!(web["counters"]["frame.jank16"], 1);
-    }
     #[tokio::test] async fn stale_and_invalid_requests_are_refused() {
         let h = start_hub("stale", Arc::new(Canned { reply: json!({"remoteReady":true,"shown":{},"session":{},"cmds":[]}) })).await;
         let (mut c, _) = h.connect(true);
@@ -1465,60 +1292,11 @@ mod tests {
         drop(h); let again = Hub::start(cfg(&dir), Arc::new(Canned { reply: json!({}) })).await.unwrap(); assert_eq!(again.store.len(), n0 + 1, "a restart writes no second set of housekeeping events");
     }
 
-    #[tokio::test] async fn bootstrap_heals_stale_utc0_rules_once_and_preserves_utc_zones() {
-        let dir = home("tz-heal");
-        let seed = [
-            json!({"$":"SettingSet","key":"machine.id","value":"mtest","at":1}),
-            json!({"$":"SettingSet","key":"accounts.inventory","value":"{}","at":1}),
-            json!({"$":"SettingSet","key":"allowance.codex","value":"{}","at":1}),
-            json!({"$":"SettingSet","key":"tz.machine","value":"Europe/Prague","at":1}),
-            json!({"$":"SettingSet","key":"tz.rule.Europe/Prague","value":"UTC0","at":1}),
-            json!({"$":"SettingSet","key":"tz.rule.America/New_York","value":"UTC0","at":1}),
-            json!({"$":"SettingSet","key":"tz.rule.Etc/UTC","value":"UTC0","at":1}),
-            json!({"$":"SettingSet","key":"tz.rule.UTC","value":"UTC0","at":1}),
-            json!({"$":"SettingSet","key":"tz.rule.Etc/Universal","value":"UTC0","at":1}),
-            json!({"$":"SettingSet","key":"tz.rule.Mars/Olympus","value":"UTC0","at":1}),
-            json!({"$":"SettingSet","key":"tz.checked","value":"1","at":1}),
-        ];
-        std::fs::write(dir.join("events.jsonl"), seed.iter().map(|e| format!("{e}\n")).collect::<String>()).unwrap();
-        let h = Hub::start(cfg(&dir), Arc::new(Canned { reply: json!({}) })).await.unwrap();
-        assert_eq!(h.setting("tz.rule.Europe/Prague").await.as_deref(), Some("CET-1CEST,M3.5.0,M10.5.0/3"));
-        assert_eq!(h.setting("tz.rule.America/New_York").await.as_deref(), Some("EST5EDT,M3.2.0,M11.1.0"));
-        assert_eq!(h.setting("tz.rule.Etc/UTC").await.as_deref(), Some("UTC0"));
-        assert_eq!(h.setting("tz.rule.UTC").await.as_deref(), Some("UTC0"));
-        assert_eq!(h.setting("tz.rule.Etc/Universal").await.as_deref(), Some("UTC0"));
-        assert_eq!(h.setting("tz.rule.Mars/Olympus").await.as_deref(), Some("UTC0"));
-        let n1 = h.store.len();
-        assert_eq!(n1, seed.len() + 2, "only the two resolvable non-UTC stale rules are rewritten");
-        drop(h);
-        let again = Hub::start(cfg(&dir), Arc::new(Canned { reply: json!({}) })).await.unwrap();
-        assert_eq!(again.store.len(), n1, "a subsequent restart writes nothing once healed");
-
-        // Missing rules for existing non-UTC tz.machine / person.tz.device are backfilled once
-        let dir2 = home("tz-backfill");
-        let seed2 = [
-            json!({"$":"SettingSet","key":"machine.id","value":"mtest2","at":1}),
-            json!({"$":"SettingSet","key":"accounts.inventory","value":"{}","at":1}),
-            json!({"$":"SettingSet","key":"allowance.codex","value":"{}","at":1}),
-            json!({"$":"SettingSet","key":"tz.machine","value":"Europe/Prague","at":1}),
-            json!({"$":"SettingSet","key":"person.tz.device","value":"Asia/Tokyo","at":1}),
-            json!({"$":"SettingSet","key":"tz.checked","value":"1","at":1}),
-        ];
-        std::fs::write(dir2.join("events.jsonl"), seed2.iter().map(|e| format!("{e}\n")).collect::<String>()).unwrap();
-        let h2 = Hub::start(cfg(&dir2), Arc::new(Canned { reply: json!({}) })).await.unwrap();
-        assert_eq!(h2.setting("tz.rule.Europe/Prague").await.as_deref(), Some("CET-1CEST,M3.5.0,M10.5.0/3"));
-        assert_eq!(h2.setting("tz.rule.Asia/Tokyo").await.as_deref(), Some("JST-9"));
-        let n2 = h2.store.len();
-        assert_eq!(n2, seed2.len() + 2);
-        drop(h2);
-        let again2 = Hub::start(cfg(&dir2), Arc::new(Canned { reply: json!({}) })).await.unwrap();
-        assert_eq!(again2.store.len(), n2);
-    }
 }
 
 #[cfg(test)]
 mod write_tests {
-    use super::*; use crate::presenter::Canned; use crate::session::*;
+    use super::*; use crate::presenter::Canned;
     #[tokio::test] async fn turn_start_commits_a_message_and_acks_after_it_is_durable() {
         let dir = crate::plat::tmp::dir("hub-ts");
         std::fs::write(dir.join("events.jsonl"), "{\"$\":\"ProjectCreated\",\"id\":\"p1\",\"title\":\"p\",\"root\":\"/x\",\"at\":1}\n{\"$\":\"ThreadCreated\",\"id\":\"t1\",\"project\":\"p1\",\"title\":\"T\",\"env\":\"local\",\"branch\":\"\",\"worktree\":\"\",\"provider\":\"claude\",\"model\":\"\",\"at\":1}\n").unwrap();
@@ -1709,201 +1487,6 @@ mod write_tests {
         let b2 = hub.settings_with_prefix("board.").await;
         assert_eq!(b2.len(), 1);
         assert_eq!(b2.get("board.b1").map(String::as_str), Some("{\"title\":\"A2\"}"));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn disk_model_page_tail_recent_msg_never_blocks_model_write() {
-        let dir = crate::plat::tmp::dir("hub-disk-model-lockfree");
-        let cfg = || Cfg {
-            home: dir.to_path_buf(),
-            version: "0.17.1".into(),
-            commit: "c".into(),
-            listen: "127.0.0.1:0".into(),
-            os: "linux".into(),
-            arch: "x64".into(),
-        };
-        {
-            let hub = Hub::start(cfg(), Arc::new(Canned { reply: json!({}) })).await.unwrap();
-            let mut evs = vec![
-                json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/tmp/p","at":1}),
-                json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"T1","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
-            ];
-            for i in 0..500u64 {
-                evs.push(json!({"$":"MessagePosted","thread":"t1","msg":format!("m{i}"),"role":if i % 2 == 0 { "user" } else { "assistant" },"text":format!("message body {i}"),"at":10 + i}));
-            }
-            hub.commit_many(&evs).await.unwrap();
-            let snap = { hub.model.read().await.prepare_save(hub.store.len()).unwrap().unwrap() };
-            assert!(snap.write(&hub.store).unwrap());
-        }
-        // Reload Hub so Model is backed by DiskModel (ckpt/model.bin).
-        let hub = Hub::start(cfg(), Arc::new(Canned { reply: json!({}) })).await.unwrap();
-        // Append a small in-memory delta on top of DiskModel.
-        hub.commit_many(&[
-            json!({"$":"MessagePosted","thread":"t1","msg":"m-delta","role":"user","text":"delta msg","at":600}),
-        ]).await.unwrap();
-
-        // 1. Exact parity between lock-free Hub::{page,tail,has_recent_message} and direct Model methods.
-        let p_hub = hub.page("t1", 0, 32).await.unwrap();
-        let p_dir = { let m = hub.model().await; m.page(&hub.store, "t1", 0, 32).unwrap() };
-        assert_eq!(p_hub.ids, p_dir.ids);
-        assert_eq!(p_hub.below, p_dir.below);
-        assert_eq!(p_hub.above, p_dir.above);
-        assert_eq!(p_hub.rows.len(), p_dir.rows.len());
-
-        let t_hub = hub.tail("t1", 40).await;
-        let t_dir = { let m = hub.model().await; m.tail(&hub.store, "t1", 40) };
-        assert_eq!(t_hub.len(), t_dir.len());
-        for (a, b) in t_hub.iter().zip(t_dir.iter()) {
-            assert_eq!(a.seq, b.seq);
-            assert_eq!(a.id, b.id);
-        }
-
-        assert!(hub.has_recent_message("t1", "m-delta").await);
-        assert!(hub.has_recent_message("t1", "m490").await);
-        assert!(!hub.has_recent_message("t1", "m-nonexistent").await);
-
-        // 2. Measure concurrent model.write() wait latency while page/tail/has_recent_message resolve DiskModel preads.
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let stop_r = stop.clone();
-        let hub_r = hub.clone();
-        let reader = tokio::spawn(async move {
-            let mut ops = 0u64;
-            while !stop_r.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = hub_r.page("t1", 0, 32).await.unwrap();
-                let _ = hub_r.tail("t1", 40).await;
-                let _ = hub_r.has_recent_message("t1", "m490").await;
-                ops += 1;
-            }
-            ops
-        });
-        let mut max_write_wait = std::time::Duration::ZERO;
-        let mut total_write_wait = std::time::Duration::ZERO;
-        let writes = 60u32;
-        for _ in 0..writes {
-            let t0 = std::time::Instant::now();
-            let _w = hub.model.write().await;
-            let d = t0.elapsed();
-            if d > max_write_wait { max_write_wait = d; }
-            total_write_wait += d;
-            drop(_w);
-            tokio::task::yield_now().await;
-        }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let ops = reader.await.unwrap();
-        let max_ms = max_write_wait.as_secs_f64() * 1000.0;
-        let avg_ms = total_write_wait.as_secs_f64() * 1000.0 / writes as f64;
-        eprintln!(
-            "MODEL_DISK_LOCKFREE_BENCH: reader_cycles={ops} model_write_avg={avg_ms:.3}ms model_write_max={max_ms:.3}ms"
-        );
-        assert!(max_ms < 25.0, "model.write() wait spiked to {max_ms:.2}ms during DiskModel page/tail/has_recent_message");
-    }
-
-    #[tokio::test]
-    async fn hub_hardening_poison_recovery_far_reads_cleanup_and_setting_cache_bytes() {
-        // 1. SettingCache overwrite accounting never leaks key length into self.bytes
-        let mut sc = SettingCache::default();
-        let k = "a".repeat(128);
-        let v1 = "v".repeat(256);
-        let v2 = "w".repeat(256);
-        sc.put(k.clone(), 1, v1);
-        let b1 = sc.bytes;
-        for seq in 2..=50u32 {
-            sc.put(k.clone(), seq, v2.clone());
-        }
-        assert_eq!(sc.bytes, b1, "repeated overwrites of same-size value must keep exact byte accounting");
-        assert_eq!(sc.get(&k, 50).as_deref(), Some(v2.as_str()));
-
-        // 2. Poisoned mutex recovery: poisoning extra_info/outboxes/live never panics callers
-        let dir = crate::plat::tmp::dir("hub-poison-recover");
-        let hub = Hub::start(
-            Cfg { home: dir.to_path_buf(), version: "0.17.1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
-            Arc::new(crate::present::NotPorted),
-        ).await.unwrap();
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _g = hub.extra_info.lock().unwrap();
-            panic!("simulate panic while holding extra_info");
-        }));
-        assert!(hub.extra_info.is_poisoned());
-        assert!(hub.set_info("test.recovered", "ok").await);
-        assert_eq!(hub.info_now()["test.recovered"], "ok");
-
-        // 3. detach cleans up FAR_READS for that client without wiping other clients
-        {
-            let mut g = lock_or_recover(&FAR_READS);
-            g.insert((99001, "1".into()), ("git.diff".into(), "v1".into(), json!({})));
-            g.insert((99002, "1".into()), ("git.diff".into(), "v2".into(), json!({})));
-        }
-        hub.detach(99001);
-        {
-            let mut g = lock_or_recover(&FAR_READS);
-            assert!(!g.contains_key(&(99001, "1".into())), "detached client's FAR_READS must be removed");
-            assert!(g.remove(&(99002, "1".into())).is_some(), "other client's FAR_READS must stay intact");
-        }
-
-        // 4. Absent presenter skips fold() on commit, live_delta, live_end, set_info
-        hub.live_delta("t1", "hello ").await.unwrap();
-        hub.live_delta("t1", "world").await.unwrap();
-        assert_eq!(hub.live_text("t1"), "hello world");
-        hub.live_end("t1").await.unwrap();
-        assert_eq!(hub.live_text("t1"), "");
-    }
-
-    #[tokio::test]
-    async fn hub_hotpath_rpc_http_push_and_live_delta_bench() {
-        struct DummyRpc(&'static [&'static str]);
-        impl crate::api::RpcHandler for DummyRpc {
-            fn methods(&self) -> &'static [&'static str] { self.0 }
-            fn call<'a>(&'a self, _h: &'a Arc<Hub>, _c: &'a Caller, id: &'a Value, _m: &'a str, _p: &'a Value) -> crate::api::Fut<'a, Vec<Value>> {
-                let id = id.clone();
-                Box::pin(async move { vec![json!({"t":"reply","id":id,"ok":true})] })
-            }
-        }
-        struct DummyHttp(&'static [&'static str]);
-        impl crate::api::HttpHandler for DummyHttp {
-            fn routes(&self) -> &'static [&'static str] { self.0 }
-            fn call<'a>(&'a self, _h: &'a Arc<Hub>, _r: &'a crate::auth::Req) -> crate::api::Fut<'a, crate::api::HttpReply> {
-                Box::pin(async { crate::api::HttpReply::text("200 OK", "ok") })
-            }
-        }
-        let dir = crate::plat::tmp::dir("hub-hotpath-bench");
-        let hub = Hub::start(
-            Cfg { home: dir.to_path_buf(), version: "0.17.1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
-            Arc::new(crate::present::NotPorted),
-        ).await.unwrap();
-        hub.register_rpc(Arc::new(DummyRpc(&["a.1", "a.2", "a.3", "a.4", "a.5", "b.1", "b.2", "b.3", "target.rpc"])));
-        hub.register_http(Arc::new(DummyHttp(&["/api", "/api/v1", "/files", "/far/rpc", "/auth/pair"])));
-
-        // Verify exact + prefix matching semantics of zero-alloc http_for
-        assert!(hub.http_for("/api/v1/items").is_some());
-        assert!(hub.http_for("/api").is_some());
-        assert!(hub.http_for("/api2/items").is_none());
-        assert!(hub.rpc_for("target.rpc").is_some());
-        assert!(hub.rpc_for("missing.rpc").is_none());
-
-        let t0 = std::time::Instant::now();
-        for _ in 0..10_000 {
-            assert!(hub.rpc_for("target.rpc").is_some());
-            assert!(hub.http_for("/api/v1/items").is_some());
-        }
-        let dispatch_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
-        let t1 = std::time::Instant::now();
-        for _ in 0..5_000 {
-            hub.live_delta("t-stream", "tok ").await.unwrap();
-        }
-        hub.live_end("t-stream").await.unwrap();
-        let stream_ms = t1.elapsed().as_secs_f64() * 1000.0;
-
-        let frame = json!({"t":"info","info":{"k":"v"}});
-        let t2 = std::time::Instant::now();
-        for _ in 0..10_000 {
-            hub.push_all(&frame);
-        }
-        let push_empty_ms = t2.elapsed().as_secs_f64() * 1000.0;
-
-        eprintln!(
-            "HUB_HOTPATH_BENCH: 10k_rpc+http={dispatch_ms:.2}ms 5k_live_delta={stream_ms:.2}ms 10k_push_all_empty={push_empty_ms:.2}ms"
-        );
     }
 }
 

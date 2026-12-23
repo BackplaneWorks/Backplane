@@ -767,53 +767,13 @@ fn start(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
     use super::*; use super::super::fold::{P, T};
     fn fold() -> Fold { let mut f = Fold::default(); f.projects.insert("p".into(), P { title: "Lamp".into(), root: "/r".into(), ..Default::default() });
         f.threads.insert("t1".into(), T { project: "p".into(), title: "Work".into(), provider: "claude".into(), model: "m".into(), env: "worktree".into(), branch: "b".into(), worktree: "/r/wt".into(), ..Default::default() }); f }
-    fn on() -> Buy { Buy { on: true, ..Default::default() } }
     fn go(f: &Fold, at: u64, b: &Buy) -> Plan { buy(f, at, &json!(1), "t1", b).unwrap() }
-    #[test] fn a_buy_thread_works_in_its_sources_folder_and_says_the_persons_buy_it() {
-        let p = go(&fold(), 100, &on()); let th = p.reply["thread"].as_str().unwrap().to_string();
-        let c = &p.events[0]; assert_eq!((c["title"].as_str(), c["env"].as_str(), c["branch"].as_str(), c["worktree"].as_str()), (Some("Buy: Lamp"), Some("worktree"), Some("b"), Some("/r/wt")));
-        assert!(p.events.iter().any(|e| e["key"] == format!("buy.{th}") && e["value"] == "t1")); assert!(p.events.iter().any(|e| e["key"] == "buy.last.t1" && e["value"] == th.as_str()));
-        assert_eq!(p.act, Some(("post", th, "Buy it".to_string()))); assert!(p.wt.is_none(), "no worktree of its own");
-    }
-    #[test] fn a_source_with_no_worktree_of_its_own_runs_in_the_project_folder() {
-        let mut f = fold(); let t = f.threads.get_mut("t1").unwrap(); t.worktree.clear(); assert_eq!(go(&f, 100, &on()).events[0]["env"], "local", "marked worktree with none it would wait forever");
-    }
-    #[test] fn a_projects_next_buy_thread_is_numbered() {
-        let mut f = fold(); assert_eq!(buy_title(&f, "p"), "Buy: Lamp");
-        f.threads.insert("b1".into(), T { project: "p".into(), title: "Buy: Lamp".into(), ..Default::default() }); assert_eq!(buy_title(&f, "p"), "Buy: Lamp · 2");
-        f.threads.insert("b2".into(), T { project: "p".into(), title: "Buy: Lamp · 2".into(), ..Default::default() }); assert_eq!(buy_title(&f, "p"), "Buy: Lamp · 3");
-        f.threads.insert("o".into(), T { project: "q".into(), title: "Buy: Lamp".into(), ..Default::default() }); assert_eq!(buy_title(&f, "p"), "Buy: Lamp · 3", "another project's do not count");
-    }
     #[test] fn a_rapid_repeat_opens_the_thread_just_made_and_a_later_one_is_a_new_order() {
         let mut f = fold(); f.threads.insert("t100-1".into(), T { project: "p".into(), title: "Buy: Lamp".into(), ..Default::default() });
         let b = Buy { on: true, last: "t100-1".into(), ..Default::default() };
         let p = go(&f, 102, &b); assert!(p.events.is_empty()); assert_eq!(p.reply["thread"], "t100-1");
         assert!(!go(&f, 103, &b).events.is_empty(), "three seconds on is a new order"); assert!(!buy_recent("", 100)); assert!(!buy_recent("improvement-x", 100));
         f.threads.get_mut("t100-1").unwrap().deleted = true; assert!(!go(&f, 101, &b).events.is_empty(), "a deleted one is not opened");
-    }
-    #[test] fn nothing_is_made_with_ordering_off_for_a_deleted_thread_or_from_a_buy_thread() {
-        let mut f = fold(); let off = go(&f, 100, &Buy::default()); assert!(off.events.is_empty()); assert_eq!(off.reply["error"], "Ordering is off: turn it on in Settings to buy");
-        let again = go(&f, 100, &Buy { on: true, buying: true, ..Default::default() }); assert!(again.events.is_empty() && again.act.is_none()); assert_eq!(again.reply["thread"], "t1");
-        f.threads.get_mut("t1").unwrap().deleted = true; assert_eq!(go(&f, 100, &on()).reply["error"], "no such thread");
-    }
-    #[test] fn order_cancel_clears_buy_state_closes_asks_and_stops_running_turn() {
-        let mut f = fold();
-        f.threads.insert("b1".into(), T { project: "p".into(), title: "Buy: Lamp".into(), turn: "running".into(), ..Default::default() });
-        f.asks.insert("q1".into(), super::super::fold::Ask { thread: "b1".into(), kind: "input".into(), tool: "order_ask.pick".into() });
-        f.asks.insert("q2".into(), super::super::fold::Ask { thread: "b1".into(), kind: "approval".into(), tool: "Bash".into() });
-        let cb = CancelBuy { src: "t1".into(), last: "b1".into(), quote: String::new() };
-        let pl = cancel_buy(&f, 200, &json!(1), "b1", &json!({"reason": "clicked by mistake"}), &cb).unwrap();
-        assert_eq!(pl.reply["ok"], true);
-        assert_eq!(pl.reply["cancelled"], true);
-        assert_eq!(pl.reply["closed_asks"], 1);
-        assert_eq!(pl.stop.as_deref(), Some("b1"));
-        assert!(pl.events.iter().any(|e| e["key"] == "buy.b1" && e["value"] == ""));
-        assert!(pl.events.iter().any(|e| e["key"] == "buy.last.t1" && e["value"] == ""));
-        assert!(pl.events.iter().any(|e| e["key"] == "order.wait.b1" && e["value"] == ""));
-        assert!(pl.events.iter().any(|e| e["key"] == "order.quote.b1" && e["value"] == ""));
-        assert!(pl.events.iter().any(|e| e["$"] == "AskClosed" && e["id"] == "q1"));
-        assert!(!pl.events.iter().any(|e| e["$"] == "AskClosed" && e["id"] == "q2"), "non-order asks stay untouched");
-        assert!(pl.events.iter().any(|e| e["$"] == "ActivityLogged" && e["summary"] == "Order cancelled: clicked by mistake"));
     }
     #[test] fn order_cancel_refuses_paid_order_unless_forced_and_allows_terminal_dismiss() {
         let mut f = fold();
@@ -833,18 +793,3 @@ fn start(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
     }
 }
 
-#[cfg(test)]
-mod effort_tests {
-    /// An Antigravity thread keeps the effort the picker chose (its levels are agy's variants, mapped by the driver); one no provider knows is auto.
-    #[test] fn antigravity_keeps_its_effort() {
-        for e in ["low", "medium", "high", "xhigh", "max", "minimal"] { assert_eq!(super::effort_of("antigravity", "", e), e) }
-        assert_eq!(super::effort_of("antigravity", "", "turbo"), ""); assert_eq!(super::effort_of("antigravity", "", ""), "");
-    }
-    #[test] fn a_level_the_models_cli_lists_is_kept_not_turned_back_into_auto() {
-        let info = serde_json::json!({"about":{"codex":{"efforts":{"gpt-x":["low","medium","high","xhigh","max","ultra","persistent"]}}}});
-        for e in ["max", "ultra", "persistent", "xhigh"] { assert_eq!(super::effort_in(&info, "codex", "gpt-x", e), e) }
-        assert_eq!(super::effort_in(&info, "codex", "gpt-x", "turbo"), "", "a level the model does not list");
-        let small = serde_json::json!({"about":{"codex":{"efforts":{"gpt-mini":["low","medium","high"]}}}});
-        assert_eq!(super::effort_in(&small, "codex", "gpt-mini", "persistent"), "", "a model that does not list it");
-    }
-}

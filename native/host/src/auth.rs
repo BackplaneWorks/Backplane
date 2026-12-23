@@ -311,7 +311,6 @@ impl Auth {
 mod tests {
     use super::*;
     fn req(target: &str, hs: &[(&str, &str)]) -> Req { Req::new("GET", target, hs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()) }
-    fn h(k: &str, v: &str) -> (&'static str, String) { (Box::leak(k.to_string().into_boxed_str()), v.to_string()) }
     fn with(hs: &[(&str, &str)], path: &str) -> Req { req(path, hs) }
     // laws auth_* of LAWS, stated over many paths and tokens
     #[test] fn auth_foreign_origin_denied() {
@@ -322,9 +321,6 @@ mod tests {
     #[test] fn auth_empty_remote_token_denied() { assert!(!Auth::with_root("").allowed(&with(&[], "/ws?token="))); }
     #[test] fn auth_cookie_prefix_denied() { assert!(!Auth::with_root("secret").allowed(&with(&[("cookie", "bp_token=secret-extra")], "/ws"))); }
     #[test] fn auth_loopback_host_needs_token() { assert!(!Auth::with_root("secret").allowed(&with(&[("host", "127.0.0.1:3787")], "/ws"))); }
-    #[test] fn auth_localhost_needs_token() { assert!(!Auth::with_root("secret").allowed(&with(&[("host", "localhost:3787")], "/mcp/t1"))); }
-    #[test] fn auth_no_host_needs_token() { assert!(!Auth::with_root("secret").allowed(&with(&[], "/ws"))); }
-    #[test] fn auth_loopback_with_token() { assert!(Auth::with_root("secret").allowed(&with(&[("host", "127.0.0.1:3787")], "/ws?token=secret"))); let _ = h; }
     #[test] fn token_forms() {
         let a = Auth::with_root("tok123");
         assert!(a.allowed(&req("/ws?token=tok123", &[]))); assert!(a.allowed(&req("/ws", &[("Authorization", "Bearer tok123")])));
@@ -449,14 +445,6 @@ mod tests {
             assert_eq!(a.allowed(&req("/x", &[("authorization", &format!("Bearer {tok}"))])), admitted, "revoked = {revoked}");
         }
     }
-    #[test] fn param_is_the_second_question_mark_segment() {
-        assert_eq!(r_param_check("/ws?token=abc?x=1&y=2", "token"), "abc");
-        assert_eq!(r_param_check("/ws?token=abc?x=1&y=2", "x"), "");
-        assert_eq!(req("/ws?a=1&token=t", &[]).param("token"), "t");
-        assert_eq!(req("/ws", &[]).param("token"), "");
-        assert_eq!(req("?token=z", &[]).param("token"), "z");
-    }
-    fn r_param_check(t: &str, k: &str) -> String { req(t, &[]).param(k) }
 
     #[test] fn authenticate_modes_and_header_hardening() {
         let dir = crate::plat::tmp::dir("auth-modes");

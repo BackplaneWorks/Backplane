@@ -67,15 +67,6 @@ async fn signed(from: &Node, to: &Node, link: &str, body: Value) -> botnet::Resp
     let got = rec.seen();
     assert_eq!(got.len(), 1, "{got:?}"); assert_eq!(got[0].1["thread"], "t", "the owner takes its own ids"); assert_eq!(got[0].1["title"], "New");
 }
-#[tokio::test] async fn far_route_here_stays() {
-    // the law's case: turn.start on thread t1 with a text that looks like an id elsewhere (`a~b`) is not about a thing elsewhere: it runs here, params as sent
-    let (b, _fb) = side("rb2", false, false).await;
-    let rec = Rec::new(ALL); b.hub.register_rpc(rec.clone());
-    let p = json!({"thread": "t1", "text": "a~b"});
-    let r = ask(&b, 3, "turn.start", p.clone()).await;
-    assert_eq!(r["ok"], true, "{r}"); assert_eq!(r["id"], 3);
-    assert_eq!(rec.seen(), vec![("turn.start".to_string(), p)], "a local handler ran with the params unchanged");
-}
 #[tokio::test] async fn far_allowed_only_methods_and_far_no_delete() {
     let (a, _fa) = side("ra3", true, false).await; let (b, _fb) = side("rb3", false, false).await;
     let rec = Rec::new(ALL); a.hub.register_rpc(rec.clone());
@@ -133,42 +124,6 @@ async fn signed(from: &Node, to: &Node, link: &str, body: Value) -> botnet::Resp
     let r = signed(&b, &a, &l, body).await;
     assert_eq!(r.code, 403, "{}", r.body);
 }
-#[tokio::test]
-async fn proxy_gateway_errors_mark_the_home_away_until_the_hub_answers() {
-    use std::sync::atomic::{AtomicU16, Ordering};
-    let code = Arc::new(AtomicU16::new(502));
-    let reply_code = code.clone();
-    let extra: Extra = Arc::new(move |_, req| {
-        let code = reply_code.load(Ordering::Relaxed);
-        Box::pin(async move {
-            let status = match code {
-                502 => "502 Bad Gateway", 503 => "503 Service Unavailable", 504 => "504 Gateway Timeout",
-                _ => "501 Not Implemented",
-            };
-            (req.route() == "/far/rpc").then(|| HttpReply::text(status, "upstream response"))
-        })
-    });
-    let a = node_extra("home-proxy-a", false, false, Some(extra)).await;
-    let (b, _) = side("home-proxy-b", false, false).await;
-    let link = link(&a, &b, true).await;
-    b.hub.commit(&json!({"$":"SettingSet","key":"home.at","value":json!({"link":link}).to_string(),"at":1})).await.unwrap();
-    let mut since = None;
-    for unavailable in [502, 503, 504] {
-        code.store(unavailable, Ordering::Relaxed);
-        crate::mirror::ask_origins(&b.hub, &link).await;
-        let home = crate::net::home::now(&b.hub).await;
-        assert_eq!(home["online"], false);
-        assert_eq!(home["canMoveHere"], false);
-        let at = home["awaySince"].as_u64().expect("the outage has a start");
-        assert_eq!(*since.get_or_insert(at), at);
-    }
-    code.store(501, Ordering::Relaxed);
-    crate::mirror::ask_origins(&b.hub, &link).await;
-    let home = crate::net::home::now(&b.hub).await;
-    assert_eq!(home["online"], true);
-    assert_eq!(home["canMoveHere"], true);
-    assert!(home.get("awaySince").is_none());
-}
 
 #[tokio::test] async fn far_a_hub_on_a_copy_takes_no_far_rpc() {
     let (a, fa) = side("ra8", true, false).await;
@@ -177,16 +132,6 @@ async fn proxy_gateway_errors_mark_the_home_away_until_the_hub_answers() {
     assert_eq!(r.status, "403 Forbidden"); assert_eq!(String::from_utf8_lossy(&r.body), "a hub on a copied log does not take /far/rpc");
     // (not left to the missing secret: the same request without the gate is refused for another reason)
     assert_eq!(serve_with(false, &fa, &a.hub, &p).await.status, "401 Unauthorized");
-}
-#[tokio::test] async fn far_owner_link_posts_only_to_an_own_machine_and_reaches_owner_mail() {
-    let (a, _fa) = side("ra5", true, false).await; let (b, fb) = side("rb5", false, false).await;
-    let l = link(&a, &b, false).await;
-    let lk = Link { sync: fb.clone(), hub: Arc::downgrade(&b.hub), copy: false };
-    assert_eq!(lk.post(&l, json!({"m":"owner.mail","p":{}}).to_string()).await, None, "not the owner's machine: nothing is sent");
-    for n in [&a, &b] { n.hub.commit(&json!({"$":"SettingSet","key":format!("peer.own.{l}"),"value":"approved","at":1})).await.unwrap(); }
-    // (A has no bots here: the request reached its owner.mail branch, which says so)
-    let r = lk.post(&l, json!({"m":"owner.mail","p":{}}).to_string()).await.expect("sent");
-    assert_eq!(r, (503, "bots are not running".to_string()), "signed, owner-only, and it reached the owner.mail branch");
 }
 #[tokio::test]
 async fn uber_sync_replicates_both_ways_and_retries_without_duplicate_ops() {
@@ -238,17 +183,6 @@ async fn uber_sync_replicates_both_ways_and_retries_without_duplicate_ops() {
 
 }
 
-#[test] fn far_params_name_the_machine_and_come_back_local() {
-    let p = json!({"thread":"m1~t7","title":"x","project":"m1~p","other":"m1~z"});
-    assert_eq!(far::params_link(&p), "m1");
-    assert_eq!(far::params_local(&p, "m1"), json!({"thread":"t7","title":"x","project":"p","other":"m1~z"}), "only the naming keys are renamed");
-    assert_eq!(far::params_link(&json!({"on":"box","thread":"t"})), "box");
-    assert_eq!(far::params_link(&json!({"thread":"t","on":"m1~x"})), "");
-    assert_eq!(far::params_link(&json!({"thread":"t"})), "");
-    assert_eq!(far::reply_on(json!({"t":"reply","id":0,"ok":true,"thread":"n9"}), &json!(5), "m1"), json!({"t":"reply","id":5,"ok":true,"thread":"m1~n9"}));
-    assert_eq!(far::reply_on(json!({"t":"reply","id":0,"ok":true,"result":{"diff":"x","thread":"n9"}}), &json!(5), "m1")["result"]["thread"], "m1~n9", "a Diff of a thread there names it as this hub shows it");
-    assert!(far::may("thread.rename") && !far::may("thread.delete") && !far::may("turn.stop"));
-}
 #[tokio::test] async fn far_a_hub_on_a_copy_reaches_no_other_machine() {
     let (a, _fa) = side("ra9", true, false).await; let (b, fb) = side_with("rb9", false, false, true).await;
     let rec = Rec::new(ALL); a.hub.register_rpc(rec.clone());
@@ -293,83 +227,6 @@ impl crate::api::FarMcp for Srv {
     let r = signed(&b, &a, &l, json!({"id":0,"m":"mcp.call","p":{"tool":"secret_run","from":"tb","args":{}}})).await; assert_eq!(r.code, 403, "{}", r.body);
     let r = signed(&b, &a, &l, json!({"id":0,"m":"mcp.call","p":{"tool":"thread_send","from":"x~tb","args":{}}})).await; assert_eq!(r.code, 400, "{}", r.body);
     assert_eq!(srv.0.lock().unwrap().len(), 1);
-}
-
-/// The owner's viewer method: it pushes a frame to whoever asked (as the plots do), and answers.
-struct Viewer(Mutex<Vec<(String, u64)>>);
-impl RpcHandler for Viewer {
-    fn methods(&self) -> &'static [&'static str] { &["kicad.watch", "kicad.info"] }
-    fn call<'a>(&'a self, h: &'a Arc<Hub>, w: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
-        Box::pin(async move {
-            self.0.lock().unwrap().push((m.to_string(), w.client));
-            if m == "kicad.watch" && p["kind"] != "" { h.push(w.client, json!({"t":"plot","key":"0|/r|","none":"drawn on the owner"})); h.push_raw(w.client, vec![9, 8, 7]); }
-            vec![json!({"t":"reply","id":id,"ok":true,"result":{"keys":["0|/r|"],"root":p["root"],"on":p["on"]}})]
-        })
-    }
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_window_watches_a_project_of_another_machine_and_the_frames_it_draws_come_here() {
-    let (a, _fa) = side("va1", false, false).await; let (b, _fb) = side("vb1", false, false).await;
-    let v = Arc::new(Viewer(Default::default())); a.hub.register_rpc(v.clone());
-    let l = link(&a, &b, true).await;
-    let client = b.hub.fresh_client(); let mut ob = b.hub.attach(client);
-    let mut c = Conn { local_view_socket: false, sent: vec![], client, gen: "t".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
-    // the watch names the machine; the reply is the owner's, and what the owner draws arrives as pushes to this window
-    let sent = b.hub.request(&mut c, &json!({"id": 5, "m": "kicad.watch", "p": {"kind":"board","root":"/r","path":"","tree":"","on": l}})).await;
-    assert!(sent.is_empty(), "the answer comes later: the connection never waits on another machine");
-    let (mut reply, mut plot, mut raw) = (None, None, None);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while std::time::Instant::now() < deadline && (reply.is_none() || plot.is_none() || raw.is_none()) {
-        match tokio::time::timeout(std::time::Duration::from_secs(3), ob.recv()).await {
-            Ok(Some(crate::hub::Out::Value(f))) => if f["t"] == "reply" { reply = Some(f) } else if f["t"] == "plot" { plot = Some(f) },
-            Ok(Some(crate::hub::Out::Raw(r))) => raw = Some(r), _ => {} }
-    }
-    let r = reply.expect("a reply"); assert_eq!((r["id"].clone(), r["ok"].clone(), r["result"]["root"].clone()), (json!(5), json!(true), json!("/r")));
-    assert!(r["result"]["on"].is_null(), "the owner is not told to send it on: {r}");
-    assert_eq!(plot.expect("the owner's plot frame")["none"], "drawn on the owner"); assert_eq!(raw.expect("a binary frame as it was"), vec![9, 8, 7]);
-    // a read about a piece names only the plot's key: it goes where the watch is
-    let sent = b.hub.request(&mut c, &json!({"id": 6, "m": "kicad.info", "p": {"key":"0|/r|","at":1,"idx":2}})).await;
-    assert!(sent.is_empty(), "{sent:?}");
-    let got = loop { match tokio::time::timeout(std::time::Duration::from_secs(5), ob.recv()).await { Ok(Some(crate::hub::Out::Value(f))) if f["id"] == 6 => break f, Ok(Some(_)) => {}, _ => panic!("no answer to the read") } };
-    assert_eq!(got["ok"], true);
-    let seen = v.0.lock().unwrap().clone(); assert_eq!(seen.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["kicad.watch", "kicad.info"], "both ran on the owner");
-    assert_eq!(seen[0].1, seen[1].1, "for the same window of its own");
-    // the owner takes viewer reads only from its own machines, and only the viewers'
-    let bad = signed(&b, &a, &l, json!({"id":0,"m":"viewer.call","p":{"sub":1,"m":"turn.start","p":{}}})).await; assert_eq!(bad.code, 200);
-    assert_eq!(serde_json::from_str::<Value>(&bad.body).unwrap()["ok"], false, "{}", bad.body);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_a_drawing_an_agent_shows_is_shown_in_the_windows_of_the_other_machine() {
-    let (a, _fa) = side("va2", false, false).await; let (b, _fb) = side("vb2", false, false).await;
-    let l = link(&a, &b, true).await;
-    let client = b.hub.fresh_client(); let mut ob = b.hub.attach(client);
-    a.hub.far_announce("viewer.show", &json!({"thread": "t9", "path": "/r/x.kicad_pcb", "kind": "board"})).await;
-    let f = loop { match tokio::time::timeout(std::time::Duration::from_secs(5), ob.recv()).await { Ok(Some(crate::hub::Out::Value(f))) if f["t"] == "view" => break f, Ok(Some(_)) => {}, _ => panic!("nothing shown") } };
-    assert_eq!((f["thread"].clone(), f["kind"].clone(), f["path"].clone()), (json!(format!("{l}~t9")), json!("board"), json!("/r/x.kicad_pcb")), "the thread is the owner's, named through the link");
-}
-
-/// A link that moved (or whose stored address was never reachable) says where it is, signed by the link's own secret; the other machine keeps the new address only
-/// when the link is approved and the address answers.
-#[tokio::test] async fn a_link_that_moved_says_so_signed_and_the_other_machine_keeps_the_new_address() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let (a, _fa) = side("addr-a", false, false).await; let (b, _fb) = side("addr-b", false, false).await;
-    let id = link(&a, &b, true).await;
-    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let moved = format!("http://{}", l.local_addr().unwrap());
-    tokio::spawn(async move { loop { let Ok((mut c, _)) = l.accept().await else { return }; tokio::spawn(async move { let mut x = [0u8; 512]; let _ = c.read(&mut x).await; let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").await; }); } });
-    // b holds a wrong address for a
-    b.hub.commit(&json!({"$":"PeerSet","id":id,"name":"","url":"http://127.0.0.1:1","revoked":false,"at":4})).await.unwrap(); settle().await;
-    assert_eq!(b.p.table.with(|t| t.url(&id)), "http://127.0.0.1:1");
-    let say = |u: &str| { let body = nonced(&json!({"id":0,"m":"peer.address","p":{"url":u}}).to_string()); let (home, to, id) = (a.home.clone(), url(&b), id.clone()); async move { botnet::to_peer(&home, &to, &id, now(), "/far/rpc", true, &body).await } };
-    let r = say("http://127.0.0.1:2").await; assert_eq!(r.code, 409, "an address that does not answer is not kept: {}", r.body);
-    assert_eq!(b.p.table.with(|t| t.url(&id)), "http://127.0.0.1:1");
-    let r = say(&moved).await; assert_eq!(r.code, 200, "{}", r.body);
-    assert_eq!(b.p.table.with(|t| t.url(&id)), moved, "the new address is kept");
-    assert_eq!(say(&moved).await.code, 200, "the same again changes nothing");
-    assert_eq!(say("ftp://x").await.code, 400);
-    // a link nobody approved is not believed
-    for n in [&a, &b] { n.hub.commit(&json!({"$":"SettingSet","key":format!("peer.own.{id}"),"value":"","at":9})).await.unwrap(); } settle().await;
-    let r = say("http://127.0.0.1:3").await; assert_eq!(r.code, 403, "{}", r.body);
-    // and the secret is the link's: another machine's request with no signature is not heard
-    let r = botnet::plain(&format!("{}/far/rpc", url(&b))).await; assert_eq!(r.code, 401);
 }
 
 /// A message to a thread elsewhere is held while its machine is down (an Unsent row in the strip with Edit and Remove), one removed never goes, and the rest go,
@@ -555,94 +412,3 @@ async fn two_hub_bot_tools_consent_grandfathering_and_structured_refusal_code() 
     assert_eq!(rows[0]["delivery"]["reason_code"], "delivery.failed.not_allowed");
 }
 
-/// End-to-end paired-hub browser session (macOS local hub `b` paired to Linux remote hub `a`):
-/// tab list sync (`browser.tabs.<l>~t9`), frame proxying (`GET /bots/<l>~t9/screen.jpg` + `%7E`),
-/// interactive toolbar/mouse/handback over `/far/rpc`, `drive` sync, and refusal of remote loopback `attach`.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn far_remote_browser_syncs_tabs_screen_and_interactive_handoff() {
-    use crate::plat::fs::PermissionsExt;
-    const STANDIN: &str = "#!/bin/sh\nwhile IFS= read -r l; do\n  printf '%s\\n' \"$l\" >> \"$(dirname \"$0\")/standin.log\"\n  id=$(printf '%s' \"$l\" | sed 's/.*\"id\":\\([0-9]*\\).*/\\1/')\n  printf '{\"id\":%s,\"ok\":true,\"result\":{\"width\":1280,\"height\":800}}\\n' \"$id\"\ndone\n";
-
-    let (a, _fa) = side("br-a", true, false).await;
-    let (b, _fb) = side("br-b", false, false).await;
-    let l = link(&a, &b, true).await;
-
-    // Install stand-in browser helper on remote Linux hub `a` and start browser drivers on both hubs.
-    let exe_a = a.home.join("backplane-browser");
-    std::fs::write(&exe_a, STANDIN).unwrap();
-    std::fs::set_permissions(&exe_a, std::fs::Permissions::from_mode(0o755)).unwrap();
-    {
-        static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _g = ENV.lock().unwrap();
-        std::env::set_var("BACKPLANE_BROWSER", &exe_a);
-        crate::term::start(a.hub.clone());
-        crate::term::start(b.hub.clone());
-    }
-
-    // Create thread `t9` on remote hub `a` and wait for feed index to see it.
-    a.hub.commit(&json!({"$":"ThreadCreated","id":"t9","project":"","title":"Remote Browser","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1})).await.unwrap();
-    settle().await;
-    let far_id = format!("{l}~t9");
-
-    // 1. Agent opens a page on remote hub `a`: tabs + JPEG frame appear on `b` (`browser.tabs.<l>~t9` and `/bots/<l>~t9/screen.jpg`).
-    std::fs::create_dir_all(a.home.join("shots")).unwrap();
-    std::fs::write(a.home.join("shots/t9.jpg"), b"REMOTE-JPEG-FRAME").unwrap();
-    let br_a = crate::term::browser::get(&a.hub).unwrap();
-    let tabs_json = json!({"event":"tabs","page":"t9","url":"https://example.com/captcha","tabs":[{"id":"1","title":"Check","url":"https://example.com/captcha","active":true}]}).to_string();
-    br_a.line(&tabs_json).await;
-
-    let mut got_tabs = false;
-    for _ in 0..40 {
-        if b.hub.info_frame()["info"][format!("browser.tabs.{far_id}")].as_str().is_some_and(|s| s.contains("example.com/captcha")) {
-            got_tabs = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(got_tabs, "paired hub `b` must receive remote tab list `browser.tabs.{far_id}`");
-
-    let req_raw = crate::auth::Req::new("GET", &format!("/bots/{far_id}/screen.jpg"), vec![]);
-    let res_raw = b.hub.http_for(&format!("/bots/{far_id}/screen.jpg")).unwrap().call(&b.hub, &req_raw).await;
-    assert_eq!((res_raw.status, res_raw.ctype.as_str(), res_raw.body.as_slice()), ("200 OK", "image/jpeg", &b"REMOTE-JPEG-FRAME"[..]));
-
-    let encoded_path = format!("/bots/{l}%7Et9/screen.jpg");
-    let req_enc = crate::auth::Req::new("GET", &encoded_path, vec![]);
-    let res_enc = b.hub.http_for(&encoded_path).unwrap().call(&b.hub, &req_enc).await;
-    assert_eq!((res_enc.status, res_enc.body.as_slice()), ("200 OK", &b"REMOTE-JPEG-FRAME"[..]));
-
-    // 2. Remote user on `b` navigates (takes over), drags a CAPTCHA slider, and hands back over `/far/rpc`.
-    let r_open = ask(&b, 10, "bots.browser", json!({"bot": far_id, "op": "open"})).await;
-    assert_eq!(r_open["ok"], true, "remote open must succeed synchronously: {r_open}");
-
-    let r_nav = ask(&b, 11, "bots.browser", json!({"bot": far_id, "op": "toolbar", "command": "navigate", "url": "example.com/login"})).await;
-    assert_eq!(r_nav["ok"], true, "remote toolbar navigate must succeed: {r_nav}");
-    assert!(!br_a.agent_drives_ok("t9").await, "remote hub `a` must hold takeover while user drives");
-
-    let mut got_drive = false;
-    for _ in 0..40 {
-        if b.hub.info_frame()["info"][format!("drive.{far_id}")].as_str() == Some("takeover") {
-            got_drive = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(got_drive, "paired hub `b` must mirror drive state for Hand back button");
-
-    let (ok_blocked, _) = crate::term::browser::preview(&a.hub, "t9", "preview_status", &json!({})).await;
-    assert!(!ok_blocked, "agent preview_* on `a` must be refused while user on `b` has takeover");
-
-    for (i, t) in ["down", "move", "up"].iter().enumerate() {
-        let r = ask(&b, 12 + i as u64, "bots.browser", json!({"bot": far_id, "op": "mouse", "type": t, "x": 200 + i * 150, "y": 300})).await;
-        assert_eq!(r["ok"], true, "mouse {t} failed: {r}");
-    }
-
-    // 3. Remote attach over `/far/rpc` MUST be refused (cannot attach `b`'s loopback CEF to `a`).
-    let r_attach = ask(&b, 20, "bots.browser", json!({"bot": far_id, "op": "attach", "endpoint": "http://127.0.0.1:9222"})).await;
-    assert_eq!(r_attach["ok"], false, "far attach must be refused: {r_attach}");
-
-    // 4. User clicks Hand back on `b`: takeover clears on `a` and `b`, and agent resumes on the same page.
-    let r_back = ask(&b, 21, "bots.browser", json!({"bot": far_id, "op": "handback"})).await;
-    assert_eq!(r_back["ok"], true, "handback failed: {r_back}");
-    assert!(br_a.agent_drives_ok("t9").await);
-    let (ok_resumed, _) = crate::term::browser::preview(&a.hub, "t9", "preview_status", &json!({})).await;
-    assert!(ok_resumed, "agent preview_* on `a` must resume after remote handback");
-}

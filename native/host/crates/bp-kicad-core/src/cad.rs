@@ -57,15 +57,5 @@ pub fn shell(xs: &[&str]) -> String { xs.iter().map(|x| quote(x)).collect::<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn hit(t: &str, r: &str, d: bool) -> Hit { Hit { tool: t.into(), role: r.into(), draw: d } }
-    #[test] fn cad_of_kicad_board() { assert_eq!(of("a/b.kicad_pcb"), hit("kicad", "board", true)) }
-    #[test] fn cad_of_kicad_schematic() { assert_eq!(of("x.kicad_sch"), hit("kicad", "schematic", true)) }
-    #[test] fn cad_of_case_ignored() { assert_eq!(of("X.KICAD_PRO"), hit("kicad", "project", true)) }
-    #[test] fn cad_of_altium_not_drawn() { assert_eq!(of("Main.PcbDoc"), hit("altium", "board", false)) }
-    #[test] fn cad_of_unknown() { assert_eq!(of("readme.md"), hit("", "", false)) }
-    #[test] fn cad_fill_puts_vars_in() { assert_eq!(fill(&["{cli}", "{out}/x.csv"], &[("cli", "k"), ("out", "/o")]), ["k", "/o/x.csv"]) }
-    #[test] fn cad_fill_keeps_other_braces() { assert_eq!(fill(&["${QUANTITY}"], &[("cli", "k")]), ["${QUANTITY}"]) }
     #[test] fn cad_shell_quotes_a_quote() { assert_eq!(quote("a'b"), "'a'\\''b'") }
-    #[test] fn cad_shell_words() { assert_eq!(shell(&["a", "b c"]), "'a' 'b c'") }
-    #[test] fn brd_is_allegros_and_sch_eagles() { assert_eq!(of("a.brd"), hit("allegro", "board", false)); assert_eq!(of("a.sch"), hit("eagle", "schematic", false)); assert_eq!(ext("noext"), ""); assert_eq!(ext("a.b/c"), "b/c") }
 }

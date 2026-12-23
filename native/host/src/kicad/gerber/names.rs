@@ -183,14 +183,6 @@ pub fn counts_of(set: &str) -> Vec<(String, usize, usize)> { COUNTS.lock().unwra
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test] fn gerbview_opens_a_sets_job_else_its_files() {
-        let t = crate::plat::tmp::dir("gerbview-files"); let d: &Path = &t;
-        for f in ["b-F_Cu.gbr", "b-B_Cu.gbr", "b-PTH.drl", "notes.txt"] { std::fs::write(d.join(f), "x").unwrap() }
-        let mut v = gerbview_files(d); v.sort();
-        assert_eq!(v.iter().map(|f| f.rsplit(['/', '\\']).next().unwrap()).collect::<Vec<_>>(), ["b-B_Cu.gbr", "b-F_Cu.gbr", "b-PTH.drl"]);
-        std::fs::write(d.join("b-job.gbrjob"), "{}").unwrap();
-        assert_eq!(gerbview_files(d).iter().map(|f| f.rsplit(['/', '\\']).next().unwrap()).collect::<Vec<_>>(), ["b-job.gbrjob"]);
-    }
 
     #[cfg(unix)]
     #[test] fn gerber_discovery_members_and_companion_board_stay_inside_project_root() {

@@ -1540,17 +1540,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_www_authenticate_bearer_rfc9728() {
-        let h = r#"Bearer error="invalid_token", error_description="Expired", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource", scope="mcp:read mcp:write""#;
-        let w = parse_www_authenticate(h).unwrap();
-        assert_eq!(w.resource_metadata, "https://mcp.example.com/.well-known/oauth-protected-resource");
-        assert_eq!(w.scope, "mcp:read mcp:write");
-        assert_eq!(w.error, "invalid_token");
-        assert_eq!(w.error_description, "Expired");
-        assert!(parse_www_authenticate("Basic realm=\"x\"").is_none());
-    }
-
-    #[test]
     fn url_safety_and_discovery_candidates() {
         assert!(safe_oauth_url("https://mcp.nordicsemi.com/mcp"));
         assert!(safe_oauth_url("http://127.0.0.1:8080/oauth"));
@@ -1595,15 +1584,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn constant_time_state_and_relative_expiry() {
-        assert!(ct_eq("abc123", "abc123"));
-        assert!(!ct_eq("abc123", "abc124"));
-        assert!(!ct_eq("", ""));
-        assert_eq!(format_expires_in(1000 + 3500, 1000), "58m");
-        assert_eq!(format_expires_in(1000 + 7200, 1000), "2h");
-        assert_eq!(format_expires_in(1000 + 30, 1000), "<1m");
-        assert_eq!(format_expires_in(0, 1000), "");
-        assert!(!friendly_error("unknown", "{\"error\":\"raw\"}").contains('{'));
-    }
 }

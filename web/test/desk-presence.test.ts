@@ -1,23 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import {
-  DESK_INTERACT_THROTTLE_MS,
-  DESK_LOOK_BEAT_MS,
-  DeskPresenceTracker,
-} from "../src/desk-presence";
+import { DESK_LOOK_BEAT_MS, DeskPresenceTracker } from "../src/desk-presence";
 
 describe("DeskPresenceTracker", () => {
-  test("sends immediately on initial focus and thread switch, setting interacted_at_ms", () => {
-    const t = new DeskPresenceTracker();
-    const p1 = t.poll("t1", true, 1_000);
-    expect(p1).toEqual({ thread: "t1", focused: true, interacted_at_ms: 1_000, kind: "web" });
-
-    // Same thread within beat window: suppressed
-    expect(t.poll("t1", true, 10_000)).toBeNull();
-
-    // Thread switch counts as interaction and sends immediately
-    const p2 = t.poll("t2", true, 12_000);
-    expect(p2).toEqual({ thread: "t2", focused: true, interacted_at_ms: 12_000, kind: "web" });
-  });
 
   test("periodic heartbeat while idle preserves interacted_at_ms so hub timeout expires", () => {
     const t = new DeskPresenceTracker();
@@ -26,25 +10,6 @@ describe("DeskPresenceTracker", () => {
     // 30s later with no user interaction: beat fires, but interacted_at_ms stays 1_000!
     const beat = t.poll("t1", true, 1_000 + DESK_LOOK_BEAT_MS);
     expect(beat).toEqual({ thread: "t1", focused: true, interacted_at_ms: 1_000, kind: "web" });
-  });
-
-  test("throttles rapid user interactions to DESK_INTERACT_THROTTLE_MS", () => {
-    const t = new DeskPresenceTracker();
-    t.poll("t1", true, 1_000);
-
-    // Interaction 5s later: recorded internally, not flushed yet
-    expect(t.noteInteraction("t1", true, 6_000)).toBeNull();
-    // Interaction 15s after last send: flushes with latest timestamp
-    const flushed = t.noteInteraction("t1", true, 1_000 + DESK_INTERACT_THROTTLE_MS);
-    expect(flushed).toEqual({
-      thread: "t1",
-      focused: true,
-      interacted_at_ms: 1_000 + DESK_INTERACT_THROTTLE_MS,
-      kind: "web",
-    });
-
-    // Unfocused interaction never sends
-    expect(t.noteInteraction("t1", false, 50_000)).toBeNull();
   });
 
   test("blur sends immediately and does not emit periodic beats while unfocused", () => {

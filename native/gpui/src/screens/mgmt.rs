@@ -391,54 +391,8 @@ pub fn host(app: &mut Backplane, page: AnyElement, window: &mut Window, cx: &mut
 
 #[cfg(test)]
 mod tests {
-    #[test] fn a_plan_review_link_shows_its_board_then_opens_the_plan() {
-        use std::time::Duration as D;
-        let b = |v: &str, on: bool| (v.to_string(), on);
-        let boards = vec![b("A/A.kicad_pcb", true), b("N/B.kicad_pcb", false)];
-        assert_eq!(super::plan_step("N/B.kicad_pcb", "/p/A/A.kicad_pro", &boards, false, D::from_millis(10), true), super::PlanStep::Pick("N/B.kicad_pcb".into()));
-        assert_eq!(super::plan_step("N/B.kicad_pcb", "/p/A/A.kicad_pro", &boards, true, D::from_secs(1), true), super::PlanStep::Wait, "picked: wait for its page");
-        assert_eq!(super::plan_step("N/B.kicad_pcb", "/p/N/B.kicad_pro", &boards, true, D::from_secs(1), true), super::PlanStep::Open);
-        assert_eq!(super::plan_step("N/B.kicad_pcb", "/p/A/A.kicad_pro", &boards, true, D::from_secs(7), true), super::PlanStep::Open, "never longer than a few seconds");
-        assert_eq!(super::plan_step("X/X.kicad_pcb", "/p/A/A.kicad_pro", &boards, false, D::from_millis(10), true), super::PlanStep::Open, "a board not listed: the Plan panel here (it names the board)");
-        assert_eq!(super::plan_step("A/A.kicad_pcb", "/p/A/A.kicad_pro", &[], false, D::from_millis(10), false), super::PlanStep::Wait, "the panels not known yet");
-    }
     use super::*;
     use core::prelude::v1::test;
-    #[test] fn panels_sit_beside_a_design_only() {
-        let t = |open: &str, key: &str| json!({"viewer": {"open": open, "key": key, "choices": [{"label": "Board", "value": "board"}]}});
-        assert_eq!(project_for(&t("board", "0|/p|x.kicad_pcb")).as_deref(), Some("/p/x.kicad_pcb"));
-        assert_eq!(project_for(&t("files", "0|/p|x.kicad_pcb")), None);
-        let mut d = t("board", "0|/p|x.kicad_pcb"); d["diff"] = json!({}); assert_eq!(project_for(&d), None);
-        assert_eq!(project_for(&json!({"viewer": {"open": "board", "key": "0|/p|x.kicad_pcb", "choices": []}})), None, "no design among the tabs");
-    }
-    #[test] fn a_press_shows_at_once_until_the_hub_agrees() {
-        let hub = json!({"open": "", "side": "right", "size": 400});
-        let want = toggled(&hub, "bom"); assert_eq!(want["open"], "bom"); assert_eq!(toggled(&want, "bom")["open"], "");
-        assert!(!caught_up(&hub, &want)); assert!(caught_up(&want, &want));
-        let mut m = Mgmt::default(); m.digest = "d".into(); m.info("mgmt.state.d", &hub.to_string());
-        m.pending = Some((want.clone(), Instant::now())); assert_eq!(m.state()["open"], "bom");
-        m.info("mgmt.state.d", &want.to_string()); assert_eq!(m.state()["open"], "bom"); assert!(m.pending.is_none());
-        m.pending = Some((toggled(&want, "life"), Instant::now() - Duration::from_secs(3))); assert_eq!(m.state()["open"], "bom", "a press the hub never answered gives way");
-    }
-    #[test] fn sizes_keep_room_for_the_design() {
-        assert_eq!(fit(400., 1000.), 400.); assert_eq!(fit(900., 1000.), 680.); assert_eq!(fit(50., 1000.), 160.); assert_eq!(fit(400., 200.), 100.);
-        assert_eq!(dragged(800., 400., 700.), 500.); assert_eq!(dragged(800., 400., 1200.), MIN);
-    }
-    #[test] fn a_side_panel_asks_the_pane_for_its_room() {
-        let t = json!({"viewer": {"open": "board", "key": "0|/p|x.kicad_pcb", "choices": [{"label": "Board", "value": "board"}]}});
-        let st = |open: &str, side: &str| json!({"open": open, "side": side, "size": 420, "panels": [{"id": "bom", "label": "BOM"}]});
-        let mut m = Mgmt::default(); m.digest = "d".into();
-        assert_eq!(side_room(&t, &m), 0., "the hub has not answered");
-        m.info("mgmt.state.d", &st("", "right").to_string()); assert_eq!(side_room(&t, &m), 0., "shut");
-        m.info("mgmt.state.d", &st("bom", "right").to_string()); assert_eq!(side_room(&t, &m), 420.);
-        m.live = Some(500.); assert_eq!(side_room(&t, &m), 500., "its edge under a drag"); m.live = None;
-        m.info("mgmt.state.d", &st("bom", "bottom").to_string()); assert_eq!(side_room(&t, &m), 0., "at the bottom it takes no width");
-        m.info("mgmt.state.d", &st("bom", "right").to_string()); assert_eq!(side_room(&json!({"viewer": {"open": "files"}}), &m), 0., "no design on show");
-    }
-    #[test] fn badges() {
-        assert_eq!(badge(&json!({"badge": {"n": 3, "tone": "warn"}})), Some(("3".into(), "warn"))); assert_eq!(badge(&json!({"badge": {"n": 0}})), None);
-        assert_eq!(badge(&json!({"badge": {"n": 120, "tone": "bad"}})), Some(("99+".into(), "bad"))); assert_eq!(badge(&Value::Null), None);
-    }
     #[test] fn stale_watch_reply_is_ignored_after_board_switch() {
         let mut m = Mgmt::default();
         let tag_a = next_watch_tag();

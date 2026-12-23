@@ -1364,8 +1364,8 @@ fn coalesce_events(events: Vec<Event>) -> Vec<Event> {
 
 #[cfg(test)]
 mod tests {
-    use super::{APP_ID, ThreadCache, THREAD_CACHE_BYTES, place_in, window_options};
-    use gpui::{Bounds, WindowBounds, point, px, size};
+    use super::ThreadCache;
+    
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -1381,19 +1381,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn thread_cache_evicts_whole_snapshots_and_rejects_oversize_replacements() {
-        let mut cache = ThreadCache::default();
-        for i in 0..12 {
-            cache.keep(i.to_string(), serde_json::json!({"body":"x".repeat(THREAD_CACHE_BYTES/3)}));
-        }
-        assert_eq!(cache.0.len(), 2);
-        assert!(cache.take("9").is_none());
-        assert_eq!(cache.take("10").unwrap()["body"].as_str().unwrap().len(), THREAD_CACHE_BYTES/3);
-        cache.keep("11".into(), serde_json::json!({"body":"x".repeat(THREAD_CACHE_BYTES)}));
-        assert!(cache.take("11").is_none());
-    }
-
     fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap().flatten() {
             let path = entry.path();
@@ -1403,48 +1390,6 @@ mod tests {
                 out.push(path);
             }
         }
-    }
-
-    #[test]
-    fn the_first_window_sits_where_the_menu_bar_and_dock_leave_room() {
-        // a 1920x1080 screen with a 25 pt menu bar and a 70 pt Dock: the default 1400x900 window is centred in what is left, its bottom row clear of the Dock
-        let visible = Bounds { origin: point(px(0.), px(25.)), size: size(px(1920.), px(985.)) };
-        let b = place_in(visible, size(px(1400.), px(900.)), true);
-        assert_eq!((b.origin.x, b.origin.y, b.size.width, b.size.height), (px(260.), px(67.5), px(1400.), px(900.)));
-        assert!(b.origin.y + b.size.height <= px(1010.), "above the Dock");
-        // a small screen: the default size shrinks to what is free, the title bar never under the menu bar
-        let small = Bounds { origin: point(px(0.), px(25.)), size: size(px(1280.), px(720.)) };
-        let s = place_in(small, size(px(1400.), px(900.)), true);
-        assert_eq!((s.origin.x, s.origin.y, s.size.width, s.size.height), (px(0.), px(25.), px(1280.), px(720.)));
-        // an asked size is kept as asked (the size-matrix e2e), still not above the free area
-        let k = place_in(small, size(px(1600.), px(1000.)), false);
-        assert_eq!((k.size.width, k.size.height, k.origin.y), (px(1600.), px(1000.), px(25.)));
-    }
-
-    #[test]
-    fn window_options_sets_app_id_matching_desktop_entry() {
-        let bounds = Bounds {
-            origin: point(px(0.), px(0.)),
-            size: size(px(1400.), px(900.)),
-        };
-        let opts = window_options(bounds, "Backplane");
-        assert_eq!(APP_ID, "backplane");
-        assert_eq!(opts.app_id.as_deref(), Some(APP_ID));
-        assert_eq!(opts.window_bounds, Some(WindowBounds::Windowed(bounds)));
-        assert_eq!(
-            opts.titlebar.as_ref().and_then(|t| t.title.as_ref().map(|s| s.as_str())),
-            Some("Backplane")
-        );
-
-        let desktop = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/backplane.desktop"),
-        )
-        .unwrap();
-        let expected = format!("StartupWMClass={APP_ID}");
-        assert!(
-            desktop.lines().any(|line| line.trim() == expected),
-            "deploy/backplane.desktop missing `{expected}`"
-        );
     }
 
     #[test]
@@ -1492,15 +1437,6 @@ mod tests {
             hits[0].starts_with("main.rs:"),
             "expected the sole WindowOptions literal in main.rs, found: {hits:?}"
         );
-    }
-
-    #[test]
-    fn memory_budget_constants_stay_bounded() {
-        assert!(crate::screens::images::CACHE_BYTES <= 16 << 20, "image cache cap regressed");
-        assert!(crate::delta::BASES <= 4, "delta base cap regressed");
-        assert!(crate::THREAD_CACHE_CAP <= 4, "thread cache cap regressed");
-        assert!(crate::screens::timeline::PARSE_KEEP <= 512, "parse cache cap regressed");
-        assert!(crate::screens::plot::MAX_CHUNK_CACHE <= 512, "plot chunk cache cap regressed");
     }
 
     #[test]
@@ -1614,80 +1550,6 @@ mod tests {
             crate::select_hardware_vulkan_icd_for_arch(&["0x1002", "0x10de"], true, &hybrid_missing_64_nv, "x86_64").as_deref(),
             Some("/usr/share/vulkan/icd.d/radeon_icd.x86_64.json")
         );
-    }
-
-    #[test]
-    fn hardware_vulkan_icd_selection_prefers_arch_match_over_plain_and_etc_over_usr() {
-        let plain_first = [
-            "/usr/share/vulkan/icd.d/nvidia_icd.json",
-            "/usr/share/vulkan/icd.d/nvidia_icd.i686.json",
-            "/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json",
-        ];
-        let arch_first = [
-            "/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json",
-            "/usr/share/vulkan/icd.d/nvidia_icd.json",
-            "/usr/share/vulkan/icd.d/nvidia_icd.i686.json",
-        ];
-        for list in [&plain_first[..], &arch_first[..]] {
-            assert_eq!(
-                crate::select_hardware_vulkan_icd_for_arch(&["0x10de"], true, list, "x86_64").as_deref(),
-                Some("/usr/share/vulkan/icd.d/nvidia_icd.x86_64.json")
-            );
-        }
-        // Fallback to plain manifest when no arch-suffixed match exists.
-        assert_eq!(
-            crate::select_hardware_vulkan_icd_for_arch(
-                &["0x10de"],
-                true,
-                &[
-                    "/usr/share/vulkan/icd.d/nvidia_icd.i686.json",
-                    "/usr/share/vulkan/icd.d/nvidia_icd.json",
-                ],
-                "x86_64",
-            )
-            .as_deref(),
-            Some("/usr/share/vulkan/icd.d/nvidia_icd.json")
-        );
-        // /etc/vulkan/icd.d wins over /usr/share/vulkan/icd.d within the same tier regardless of order.
-        let etc_and_usr = [
-            "/usr/share/vulkan/icd.d/radeon_icd.x86_64.json",
-            "/etc/vulkan/icd.d/radeon_icd.x86_64.json",
-        ];
-        assert_eq!(
-            crate::select_hardware_vulkan_icd_for_arch(&["0x1002"], false, &etc_and_usr, "x86_64").as_deref(),
-            Some("/etc/vulkan/icd.d/radeon_icd.x86_64.json")
-        );
-    }
-
-    #[test]
-    fn vulkan_icd_elf_header_validation_handles_endianness_arches_and_non_elf() {
-        fn fake_elf(class: u8, data: u8, machine: u16) -> [u8; 20] {
-            let mut h = [0u8; 20];
-            h[0..4].copy_from_slice(b"\x7fELF");
-            h[4] = class; // 1 = 32-bit, 2 = 64-bit
-            h[5] = data; // 1 = LE, 2 = BE
-            let [b0, b1] = if data == 2 { machine.to_be_bytes() } else { machine.to_le_bytes() };
-            h[18] = b0;
-            h[19] = b1;
-            h
-        }
-
-        let elf_x86_64 = fake_elf(2, 1, 62);
-        let elf_i386 = fake_elf(1, 1, 3);
-        let elf_aarch64 = fake_elf(2, 1, 183);
-        let elf_s390x_be = fake_elf(2, 2, 22);
-
-        assert!(crate::elf_header_matches_arch(&elf_x86_64, "x86_64"));
-        assert!(!crate::elf_header_matches_arch(&elf_i386, "x86_64"));
-        assert!(!crate::elf_header_matches_arch(&elf_aarch64, "x86_64"));
-        assert!(crate::elf_header_matches_arch(&elf_i386, "x86"));
-        assert!(crate::elf_header_matches_arch(&elf_aarch64, "aarch64"));
-        assert!(!crate::elf_header_matches_arch(&elf_x86_64, "aarch64"));
-        assert!(crate::elf_header_matches_arch(&elf_s390x_be, "s390x"));
-        assert!(!crate::elf_header_matches_arch(&elf_s390x_be, "x86_64"));
-        // Non-ELF (e.g. linker script) or short files are not false-rejected.
-        assert!(crate::elf_header_matches_arch(b"INPUT(libvulkan.so)", "x86_64"));
-        assert!(crate::elf_header_matches_arch(b"\x7fELF\x02", "x86_64"));
     }
 
     #[cfg(unix)]

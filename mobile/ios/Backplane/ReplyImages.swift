@@ -4,7 +4,7 @@ import Foundation
 // list: native/host/src/files/mimg.rs `paths`); this decides where they go. A line that is only pictures (a bare path, in backticks, a list,
 // bold, parentheses, `![alt](path)`, or a bare file name under a folder line) is not drawn as text: each run of such lines becomes one slot, a
 // single picture or a carousel, where the run was. A picture named only inside a sentence keeps its sentence and is drawn after it (`loose`).
-// Foundation only, so Tests/ReplyImagesTests.swift compiles it alone.
+// Foundation only.
 enum ReplyImages {
     /// What stands for slot n in the text: a paragraph of its own, "\u{FFFC}n".
     static let mark: Character = "\u{FFFC}"

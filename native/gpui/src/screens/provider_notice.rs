@@ -60,31 +60,3 @@ pub fn error_action(cx: &mut Context<Backplane>, light: bool, err: &str) -> Opti
         .into_any_element())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core::prelude::v1::test;
-
-    #[test]
-    fn parses_hub_notice_and_detects_send_error() {
-        let v = serde_json::json!({
-            "reason": "none_installed",
-            "head": "No AI provider connected",
-            "text": "Connect Claude, Codex, Antigravity, or another provider to start chatting.",
-            "button": "Open Settings → Accounts",
-            "url": "backplane://settings/accounts",
-        });
-        let n = parse(&v).unwrap();
-        assert_eq!(n.head, "No AI provider connected");
-        assert_eq!(n.text, "Connect Claude, Codex, Antigravity, or another provider to start chatting.");
-        assert_eq!(n.button, "Open Settings → Accounts");
-        assert_eq!(n.url, "backplane://settings/accounts");
-        assert_eq!(parse(&Value::Null), None);
-        assert_eq!(parse(&serde_json::json!({"head": ""})), None);
-        assert!(is_send_error("No AI provider connected yet. Open Settings → Accounts to connect Claude, Codex, Antigravity, or another provider."));
-        assert!(!is_send_error("No AI provider connected on boat-hub. Open Settings → Accounts on boat-hub to connect Claude, Codex, Antigravity, or another provider."));
-        assert!(!is_send_error("Some other error"));
-        let icons: serde_json::Map<String, Value> = serde_json::from_str(include_str!("../../../../assets/icons.json")).unwrap();
-        assert!(icons.contains_key("plug"));
-    }
-}

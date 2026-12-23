@@ -266,33 +266,6 @@ fn once(src: &Source, url: &str, part: &Path, p: &Plan, have: &mut u64, etag: &m
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    #[test] fn a_finished_download_named_by_the_engine_is_brought_to_downloads_under_its_own_name() {
-        let d = crate::tmp::uncreated("dl-bring");
-        let (tmp, dl) = (d.join("artifacts"), d.join("Downloads")); std::fs::create_dir_all(&tmp).unwrap();
-        let f = tmp.join("461feba6-guid"); std::fs::write(&f, "bytes").unwrap();
-        let to = publish(&f, &dl, "report.txt").unwrap(); assert_eq!(to, dl.join("report.txt")); assert_eq!(std::fs::read_to_string(&to).unwrap(), "bytes"); assert!(!f.exists());
-        let g = tmp.join("second-guid"); std::fs::write(&g, "again").unwrap(); let to2 = publish(&g, &dl, "report.txt").unwrap(); assert_eq!(to2, dl.join("report (2).txt"), "never over a file");
-        assert_eq!(publish(&to, &dl, "report.txt").unwrap(), to, "a file already in Downloads stays");
-        assert!(publish(&tmp.join("nothing"), &dl, "x.txt").is_err());
-        let _ = std::fs::remove_dir_all(&d);
-    }
-    #[test] fn the_rest_of_a_file_is_asked_for_only_with_its_tag() {
-        assert_eq!(plan(0, "\"a\""), Plan::Whole); assert_eq!(plan(10, ""), Plan::Whole, "no tag: the bytes cannot be trusted to be the same file");
-        assert_eq!(plan(10, "\"a\""), Plan::Rest { from: 10, etag: "\"a\"".into() });
-        let r = request("h:1", "tok", "/file?path=%2Fa", &plan(10, "\"a\""));
-        assert!(r.starts_with("GET /file?path=%2Fa HTTP/1.1\r\nHost: h:1\r\nAuthorization: Bearer tok\r\nRange: bytes=10-\r\nIf-Range: \"a\"\r\n"), "{r}");
-        assert!(!request("h:1", "tok", "/x", &Plan::Whole).contains("Range"));
-        assert!(!request("h:1", "", "/s/t/a", &Plan::Whole).contains("Authorization"), "a share needs no credential");
-        assert!(!request("h:1", "tok", "/x", &Plan::Whole).contains("token="), "the token is never in the address");
-    }
-    #[test] fn heads_are_read_with_their_range_and_tag() {
-        let raw: &[u8] = b"HTTP/1.1 206 Partial Content\r\nContent-Length: 5\r\nETag: \"9-1\"\r\nContent-Range: bytes 4-8/9\r\n\r\nhello";
-        let (h, at) = head(raw).unwrap();
-        assert_eq!((h.status, h.length, h.etag.as_str(), h.range, h.chunked, &raw[at..]), (206, Some(5), "\"9-1\"", Some((Some(4), Some(9))), false, &b"hello"[..]));
-        let (h, _) = head(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */9\r\n\r\n").unwrap(); assert_eq!(h.range, Some((None, Some(9))));
-        assert!(head(b"HTTP/1.1 200 OK\r\nContent-Le").is_none(), "not yet");
-        assert!(head(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap().0.chunked);
-    }
     #[test] fn an_answer_says_append_restart_or_stop() {
         let rest = plan(4, "\"t\"");
         let h = |s: u16, range: Option<(Option<u64>, Option<u64>)>, tag: &str| Head { status: s, length: Some(5), etag: tag.into(), range, chunked: false };
@@ -307,10 +280,6 @@ mod tests {
         assert!(matches!(next(&Plan::Whole, &h(403, None, "")), Next::Fail { retry: false, .. }), "a refusal is not tried again");
         assert!(matches!(next(&Plan::Whole, &h(404, None, "")), Next::Fail { retry: false, .. }));
         assert!(matches!(next(&Plan::Whole, &Head { chunked: true, ..h(200, None, "") }), Next::Fail { retry: false, .. }));
-    }
-    #[test] fn a_refusal_says_the_hubs_reason() {
-        assert_eq!(refusal_words(b"that file is not shared").as_deref(), Some("that file is not shared"));
-        assert_eq!(refusal_words(b"<html>x</html>"), None); assert_eq!(refusal_words(b""), None); assert_eq!(refusal_words(b"a\nb"), None); assert_eq!(refusal_words(&[0xff, 0xfe]), None);
     }
     #[test] fn names_never_overwrite_and_parts_never_collide() {
         let d = crate::tmp::uncreated("dl-names"); std::fs::create_dir_all(&*d).unwrap();

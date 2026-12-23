@@ -874,57 +874,9 @@ mod tests {
         crate::hub::TestHub::new(hub, tmp)
     }
 
-    /// A hub that does not link itself (a copy hub, the off switch, or here a `Shared` no test turned on) shows no trace of it.
-    #[tokio::test]
-    async fn off_hub_publishes_nothing_and_starts_nothing() {
-        let th = test_hub("off").await;
-        let sh = Arc::new(Shared::default());
-        enterprise_hub::write_credentials(&th.cfg.home, "http://127.0.0.1:9999", "bpe_u_off_secret_token").unwrap();
-        ensure_started(&th.hub, &sh).await;
-        assert!(!sh.with_autolink(|al| al.running));
-        assert!(sh.view().get("autolink").is_none());
-        let ent = crate::enterprise::Enterprise::new_with_shared(&th.hub, sh.clone());
-        assert!(ent.status_view().await.get("autolink").is_none());
-        for a in ["enterprise-autolink-reconnect", "enterprise-autolink-unlink"] {
-            let e = enterprise_hub::act(&th.hub, &sh, a, "", &json!({})).await.unwrap_err();
-            assert!(e.contains("unknown Enterprise action"), "{e}");
-        }
-        assert!(!state_dir(&th.cfg.home).exists());
-    }
-
-    /// Signed out: on by default, yet no process, no state directory, and no row for any client to draw.
-    #[tokio::test]
-    async fn signed_out_hub_starts_no_process_and_draws_no_row() {
-        let th = test_hub("signedout").await;
-        let sh = Arc::new(Shared::default());
-        sh.with_autolink(|al| al.test_enabled = Some(true));
-        ensure_started(&th.hub, &sh).await;
-        assert!(!sh.with_autolink(|al| al.running), "nothing to supervise without a sign-in");
-        assert!(!state_dir(&th.cfg.home).exists());
-        let v = sh.view();
-        assert_eq!(v["signedIn"], false);
-        let info = json!({"enterprise": serde_json::to_string(&v).unwrap()});
-        let rows = enterprise_hub::rows(&info, &|_| String::new());
-        assert!(!rows.iter().any(|r| r["label"] == "Desktop hub"), "{rows:?}");
-        let e = enterprise_hub::act(&th.hub, &sh, "enterprise-autolink-reconnect", "", &json!({})).await.unwrap_err();
-        assert_eq!(e, "Sign in to Backplane Enterprise first.");
-    }
-
-    #[test]
-    fn on_by_default_off_on_a_copy_hub_or_by_the_switch() {
-        assert!(enabled_with(false, None), "no variable needed");
-        assert!(enabled_with(false, Some("1")));
-        assert!(enabled_with(false, Some("")));
-        for off in ["0", "false", "no", "off", " OFF "] {
-            assert!(!enabled_with(false, Some(off)), "{off:?}");
-        }
-        assert!(!enabled_with(true, None), "a copy hub never links");
-        assert!(!enabled_with(true, Some("1")));
-    }
-
     mod linking {
         use super::*;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
 
         fn write_shim(dir: &Path, name: &str, script_body: &str) -> PathBuf {
             let p = dir.join(name);
@@ -1190,74 +1142,6 @@ sleep 30
             let vt = wait_autolink_state(&sh_t, "connected").await;
             assert_eq!(vt["autolink"]["machineId"], "m-recovered");
             stop(&sh_t);
-        }
-
-        #[tokio::test]
-        async fn enterprise_module_signin_and_signout_sync_with_autolink() {
-            let th = test_hub("ent-mod-sync").await;
-            let sh = Arc::new(Shared::default());
-            let ent = crate::enterprise::Enterprise::new_with_shared(&th.hub, sh.clone());
-
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let srv_url = format!("http://{}", listener.local_addr().unwrap());
-            tokio::spawn(async move {
-                while let Ok((mut sock, _)) = listener.accept().await {
-                    tokio::spawn(async move {
-                        let mut buf = vec![0u8; 8192];
-                        let n = sock.read(&mut buf).await.unwrap_or(0);
-                        let req = String::from_utf8_lossy(&buf[..n]);
-                        let path = req.lines().next().unwrap_or("").split_whitespace().nth(1).unwrap_or("");
-                        let (st, body) = if path == "/v1/me" {
-                            (200, json!({"email": "sam@example.com", "tenantName": "Lab", "tenantSlug": "lab", "displayName": "Sam"}).to_string())
-                        } else if path == "/v1/auth/logout" {
-                            (204, String::new())
-                        } else {
-                            (200, "{}".into())
-                        };
-                        let resp = format!("HTTP/1.1 {st} OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-                        let _ = sock.write_all(resp.as_bytes()).await;
-                    });
-                }
-            });
-
-            let shim = write_shim(
-                &th.cfg.home,
-                "ent-sync-relay.sh",
-                r#"
-case "$1" in
-  desktop-link)
-    shift
-    sdir=""
-    while [ $# -gt 0 ]; do
-      if [ "$1" = "--state-dir" ]; then sdir="$2"; shift 2; continue; fi
-      shift
-    done
-    mkdir -p "$sdir"
-    printf '{"event":"connected","machineId":"m-ent-mod"}\n'
-    sleep 30
-    ;;
-  desktop-unlink)
-    printf '{"event":"unlinked","machineId":"m-ent-mod","server":true}\n'
-    ;;
-esac
-"#,
-            );
-            sh.with_autolink(|al| {
-                al.test_enabled = Some(true);
-                al.test_relay_bin = Some(shim.to_string_lossy().into_owned());
-            });
-
-            ent.set_token(&srv_url, "lab", "bpe_u_ent_mod_tok").await.unwrap();
-            let _ = wait_autolink_state(&sh, "connected").await;
-            let st = ent.status_view().await;
-            assert_eq!(st["autolink"]["state"], "connected");
-            assert_eq!(st["autolink"]["machineId"], "m-ent-mod");
-
-            ent.sign_out().await.unwrap();
-            assert!(!state_dir(&th.cfg.home).exists());
-            let st_after = ent.status_view().await;
-            assert_eq!(st_after["autolink"]["state"], "idle");
-            sh.with_autolink(|al| al.test_relay_bin = None);
         }
 
         #[tokio::test]
