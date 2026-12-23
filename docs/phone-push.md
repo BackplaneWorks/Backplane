@@ -44,7 +44,7 @@ In order:
 1. **Repeat.** `needs_you` and `done` text said in the last day is refused against the told records. A reminder or digest may repeat.
 2. **Quiet hours.** `notify.quiet` (`HH:MM-HH:MM`, default `22:00-07:00`, `off` to turn off), in the person's zone, America/New_York when the hub knows none. An order waits for the end. `notify.quiet.urgent` `on` lets `needs_you` pass.
 3. **Burst.** After a push, others wait `push.burst.s` (120) and go as one.
-4. **Mute.** `device.prefs {token, mute}`. A muted device hears only what `notify.quiet.urgent` lets through.
+4. **Mute.** `device.prefs {token, mute}` (and `private`: that phone's Focus hides names; docs/PHONE-DATA.md). A muted device hears only what `notify.quiet.urgent` lets through.
 
 A collapsed push links its items' thread when they share one, else the uberbot's. Held items are kept in `push.book`, so a restart keeps them.
 

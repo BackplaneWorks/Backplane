@@ -3,6 +3,194 @@
 
 extension Tr {
     static let catalog = #"""
+native.permission.speech	Backplane turns your speech into text on this phone when you talk to an agent.	エージェントに話しかけるとき、このiPhoneで音声を文字にします。	Backplane convierte tu voz en texto en este teléfono cuando hablas con un agente.
+surface.unpaired	Pair Backplane with a computer first: open the app and scan its code.	先にコンピューターとペアリングしてください。アプリを開いてコードを読み取ります。	Primero vincula Backplane con un ordenador: abre la app y escanea su código.
+surface.offline	Your computer did not answer. Check that it is on and reachable.	コンピューターから応答がありません。電源と接続を確認してください。	Tu ordenador no respondió. Comprueba que esté encendido y accesible.
+surface.stale	Not up to date	最新ではありません	Sin actualizar
+surface.stale.short	Offline	オフライン	Sin conexión
+surface.done.short	Done	完了	Hecho
+surface.active	{n, plural, one {# running} other {# running}}	{n, plural, other {#件 実行中}}	{n, plural, one {# en marcha} other {# en marcha}}
+surface.needs.count	{n, plural, one {# needs you} other {# need you}}	{n, plural, other {#件 確認待ち}}	{n, plural, one {# te espera} other {# te esperan}}
+surface.more	{n, plural, one {and # more} other {and # more}}	{n, plural, other {ほか#件}}	{n, plural, one {y # más} other {y # más}}
+surface.brief.waiting	{n, plural, one {One request is waiting for you.} other {# requests are waiting for you.}}	{n, plural, other {#件の確認待ちがあります。}}	{n, plural, one {Una solicitud te espera.} other {# solicitudes te esperan.}}
+surface.brief.first	The first is from {title}.	最初は「{title}」からです。	La primera es de {title}.
+surface.brief.running	{n, plural, one {One agent is running.} other {# agents are running.}}	{n, plural, other {#件のエージェントが実行中です。}}	{n, plural, one {Un agente está trabajando.} other {# agentes están trabajando.}}
+surface.brief.thread	{title}: {doing}.	{title}：{doing}。	{title}: {doing}.
+surface.brief.idle	Nothing is running and nothing needs you.	実行中も確認待ちもありません。	Nada en marcha y nada te espera.
+surface.brief.away	{n, plural, one {One computer did not answer.} other {# computers did not answer.}}	{n, plural, other {#台のコンピューターから応答がありません。}}	{n, plural, one {Un ordenador no respondió.} other {# ordenadores no respondieron.}}
+surface.ask.hidden	Request hidden by Streamer Mode	配信モードのため内容を隠しています	Solicitud oculta por el modo Streamer
+surface.ask.question	{title} asks: {text}	{title}からの質問：{text}	{title} pregunta: {text}
+surface.ask.says	{title} wants to run: {text}	{title}が実行の許可を求めています：{text}	{title} quiere ejecutar: {text}
+surface.ask.risky	This one can change things you cannot undo. Review it on your phone.	元に戻せない変更の可能性があります。iPhoneで確認してください。	Esta puede hacer cambios irreversibles. Revísala en el teléfono.
+surface.say.code	There is code in the thread.	コードはスレッドにあります。	Hay código en el hilo.
+surface.say.link	a link	リンク	un enlace
+surface.say.more	The rest is in the thread.	続きはスレッドにあります。	El resto está en el hilo.
+surface.talk.nobody	There is no thread to talk to yet. Start one in Backplane.	話しかけるスレッドがまだありません。Backplaneで作成してください。	Aún no hay un hilo con el que hablar. Crea uno en Backplane.
+surface.sent	Sent	送信済み	Enviado
+surface.sending	Sending	送信中	Enviando
+surface.not.sent	Not sent	未送信	No enviado
+surface.allowed	Allowed	許可しました	Permitido
+surface.denied	Denied	拒否しました	Denegado
+surface.stopped	Stopped	停止	Detenido
+surface.allowing	Allowing	許可を送信中	Permitiendo
+surface.denying	Denying	拒否を送信中	Denegando
+surface.stopping	Stopping	停止中	Deteniendo
+surface.risk.high	Read before allowing	許可の前に内容を確認	Léela antes de permitir
+surface.hidden	Hidden by Streamer Mode	配信モードで非表示	Oculto por el modo Streamer
+surface.hidden.note	It shows again when Streamer Mode is off.	配信モードを切ると表示されます。	Volverá a verse al apagar el modo Streamer.
+surface.hidden.thread	Private thread	非公開スレッド	Hilo privado
+surface.needs	Needs you	要対応	Te necesita
+surface.needs.you	Needs you	要対応	Te necesita
+surface.needs.none	Nothing needs you	対応待ちなし	Nada te necesita
+surface.agents	Active agents	実行中のエージェント	Agentes activos
+surface.threads.none	Nothing is running	実行中のスレッドはありません	Nada en marcha
+surface.pulse	Projects	プロジェクト	Proyectos
+surface.quiet	No activity	動きなし	Sin actividad
+surface.open.thread	Open thread	スレッドを開く	Abrir hilo
+surface.mute.hour	Mute for 1 hour	1時間ミュート	Silenciar 1 hora
+surface.talk	Talk	話す	Hablar
+surface.talk.hold	Talk, or hold to speak	タップか長押しで話す	Hablar, o mantén pulsado
+surface.voice.reply	Reply by voice	声で返信	Responder por voz
+surface.voice.listening	Listening	聞き取り中	Escuchando
+surface.voice.thinking	Thinking	考えています	Pensando
+surface.voice.speaking	Speaking	話しています	Hablando
+surface.voice.idle	Tap to talk	タップして話す	Toca para hablar
+surface.voice.trouble	Something is in the way	開始できません	Algo lo impide
+surface.voice.release	Release to send	離すと送信	Suelta para enviar
+surface.voice.with	Talking to	話し相手	Hablando con
+surface.voice.interrupt	Interrupt	さえぎる	Interrumpir
+surface.voice.hint.send	It sends when you pause. Tap to send now.	話し終えると送信します。タップですぐ送信。	Se envía cuando haces una pausa. Toca para enviar ya.
+surface.voice.hint.interrupt	Tap to interrupt and speak	タップでさえぎって話す	Toca para interrumpir y hablar
+surface.voice.mic	Backplane cannot use the microphone. Allow it in the phone's Settings.	マイクを使えません。iPhoneの設定で許可してください。	Backplane no puede usar el micrófono. Permítelo en los Ajustes del teléfono.
+surface.voice.speech	Speech recognition is off or not available for this language. Check the phone's Settings.	音声認識がオフか、この言語に対応していません。iPhoneの設定を確認してください。	El reconocimiento de voz está apagado o no existe para este idioma. Revisa los Ajustes del teléfono.
+surface.voice.unheard	I did not hear anything. Tap the microphone to try again.	聞き取れませんでした。マイクをタップしてもう一度お試しください。	No oí nada. Toca el micrófono para intentarlo de nuevo.
+surface.voice.settings	Open Settings	設定を開く	Abrir Ajustes
+surface.voice.long	It is still working. I will notify you when it is done.	まだ作業中です。終わったら通知します。	Sigue trabajando. Te avisaré cuando termine.
+surface.voice.done	Done.	完了しました。	Listo.
+surface.recent	Recent	最近	Recientes
+surface.voice.end	End conversation	会話を終了	Terminar conversación
+surface.widget.asked	Asked for fresh data	最新データを依頼しました	Datos nuevos pedidos
+surface.widget.fresh	Widgets refreshed	ウィジェットを更新しました	Widgets actualizados
+surface.widget.hidden	Private widget	非公開ウィジェット	Widget privado
+surface.widget.gone	This widget was deleted	このウィジェットは削除されました	Este widget se eliminó
+surface.widget.gone.note	Touch and hold to choose another.	長押しして別のものを選んでください。	Mantén pulsado para elegir otro.
+surface.widget.choose	Choose a widget	ウィジェットを選択	Elige un widget
+surface.widget.choose.note	Touch and hold, then Edit Widget. Tap to make one.	長押しして「ウィジェットを編集」。タップで作成できます。	Mantén pulsado y elige Editar widget. Toca para crear uno.
+surface.size.small	Small	小	Pequeño
+surface.size.medium	Medium	標準	Medio
+surface.size.large	Large	大	Grande
+surface.size.lock	Lock Screen	ロック画面	Pantalla bloqueada
+surface.studio	Widgets	ウィジェット	Widgets
+surface.studio.subtitle	Your own widgets, made by asking	言葉で作る自分だけのウィジェット	Tus widgets, creados con palabras
+surface.studio.yours	Your widgets	自分のウィジェット	Tus widgets
+surface.studio.empty	None yet. Say what you want to see and Bub makes it.	まだありません。見たいものを伝えるとBubが作ります。	Aún no hay. Di qué quieres ver y Bub lo crea.
+surface.studio.make	Make a widget	ウィジェットを作る	Crear un widget
+surface.studio.make.go	Ask Bub to make it	Bubに頼む	Pedírselo a Bub
+surface.studio.hint	Tests passing on each project, with a week of history	プロジェクトごとのテスト合格率と1週間の推移	Pruebas superadas por proyecto, con una semana de historial
+surface.studio.asked	Bub is on it. The widget appears here when it is ready.	Bubが作業中です。できるとここに表示されます。	Bub está en ello. El widget aparecerá aquí cuando esté listo.
+surface.studio.change	Say what should change.	変えたいことを伝えてください。	Di qué debe cambiar.
+surface.studio.change.hint	Make the number bigger and add open pull requests	数字を大きくして、未対応のプルリクエストも表示	Agranda el número y añade las solicitudes abiertas
+surface.studio.remove.ask	Delete the widget “{title}”?	ウィジェット「{title}」を削除しますか？	¿Eliminar el widget «{title}»?
+surface.studio.add	To put one on the Home Screen: touch and hold the Home Screen, tap Edit, Add Widget, then Backplane. Choose Personal widget, and touch and hold it to pick which one.	ホーム画面に置くには、ホーム画面を長押しして「編集」「ウィジェットを追加」からBackplaneを選びます。Personal widgetを置いたら、長押しして表示するものを選びます。	Para ponerlo en la pantalla de inicio: mantenla pulsada, toca Editar, Añadir widget y Backplane. Elige Widget personal y mantenlo pulsado para decidir cuál.
+surface.set.title	Action Button & CarPlay	アクションボタンとCarPlay	Botón de acción y CarPlay
+surface.set.subtitle	Voice, Dynamic Island, the car	音声、Dynamic Island、車	Voz, Dynamic Island, el coche
+surface.set.voice	Voice	音声	Voz
+surface.set.talk	Talk goes to	話しかける相手	Hablar va a
+surface.set.talk.note	For the Action button, Control Center, Siri and the car	アクションボタン、コントロールセンター、Siri、車で共通	Para el botón de acción, el centro de control, Siri y el coche
+surface.set.bub	Bub	Bub	Bub
+surface.set.last	Last active thread	最後に動いたスレッド	Último hilo activo
+surface.set.readback	Read answers aloud	回答を読み上げる	Leer las respuestas
+surface.set.readback.note	After each answer it listens again	回答のあと、また聞き取ります	Tras cada respuesta vuelve a escuchar
+surface.set.button	Action button	アクションボタン	Botón de acción
+surface.set.step1	Open the phone's Settings and tap Action Button.	iPhoneの設定で「アクションボタン」を開きます。	Abre los Ajustes del teléfono y toca Botón de acción.
+surface.set.step2	Swipe to Shortcut and tap Choose a Shortcut.	「ショートカット」までスワイプし、「ショートカットを選択」をタップします。	Desliza hasta Atajo y toca Elegir un atajo.
+surface.set.step3	Pick Backplane, then Talk.	Backplaneを選び、「Talk」を選びます。	Elige Backplane y luego Talk.
+surface.set.button.note	On a phone without the button, add Talk to Backplane to Control Center or the Lock Screen (iOS 18).	ボタンのない機種では、コントロールセンターかロック画面にTalk to Backplaneを追加できます（iOS 18）。	Sin ese botón, añade Talk to Backplane al centro de control o a la pantalla bloqueada (iOS 18).
+surface.set.try	Try it now	今すぐ試す	Probar ahora
+surface.set.island	Dynamic Island	Dynamic Island	Dynamic Island
+surface.set.island.note	See where running agents and requests will show. The preview uses example names and its buttons are safe to press.	実行中のエージェントと確認待ちの表示場所を確かめられます。名前は例で、ボタンを押しても何も実行されません。	Mira dónde aparecerán los agentes y las solicitudes. La muestra usa nombres de ejemplo y sus botones no hacen nada real.
+surface.set.preview	Preview Live Activity	ライブアクティビティを試す	Ver una muestra
+surface.set.preview.on	It is on. Go to the Home Screen or lock the phone; a request comes in a few seconds.	開始しました。ホーム画面に戻るかロックしてください。数秒後に確認待ちが届きます。	Está en marcha. Ve a la pantalla de inicio o bloquea el teléfono; en unos segundos llega una solicitud.
+surface.set.car	CarPlay	CarPlay	CarPlay
+surface.set.car.on	Ready for CarPlay	CarPlayに対応しています	Listo para CarPlay
+surface.set.car.off	CarPlay is not in this build yet	このビルドはまだCarPlayに対応していません	Esta versión aún no incluye CarPlay
+surface.set.car.note	Talk, hear what needs you, and answer simple requests. Risky ones wait for your phone.	会話、確認待ちの読み上げ、簡単な許可ができます。慎重な判断が必要なものはiPhoneに残します。	Habla, escucha qué te espera y responde solicitudes sencillas. Las delicadas esperan al teléfono.
+surface.preview.off	Live Activities are off for Backplane. Turn them on in the phone's Settings, Backplane.	Backplaneのライブアクティビティがオフです。iPhoneの設定のBackplaneでオンにしてください。	Las actividades en vivo están apagadas para Backplane. Actívalas en Ajustes, Backplane.
+surface.preview.first	USB-C power board, revision F layout review	USB-C電源基板 Rev Fのレイアウト確認	Placa de alimentación USB-C, revisión F
+surface.preview.second	Bootloader recovery tests	ブートローダー復旧テスト	Pruebas de recuperación del arranque
+surface.preview.third	Battery charger sourcing	充電回路の部品選定	Componentes del cargador
+surface.preview.summary	All 214 checks pass. The charger footprint matches the datasheet, and revision F is ready to order.	214件のチェックに合格。充電ICのフットプリントはデータシートと一致し、Rev Fは発注できます。	Las 214 comprobaciones pasan. La huella del cargador coincide con la hoja de datos y la revisión F está lista para pedir.
+surface.siri.hidden	Done. The answer is hidden by Streamer Mode.	完了しました。回答は配信モードで隠しています。	Listo. El modo Streamer oculta la respuesta.
+surface.siri.working	Still working on it. I will notify you when it is done.	作業中です。終わったら通知します。	Sigue en ello. Te avisaré cuando termine.
+surface.siri.review	Open it to decide.	開いて判断してください。	Ábrela para decidir.
+surface.siri.sure	Allow it?	許可しますか？	¿La permito?
+surface.siri.deny	Deny it?	拒否しますか？	¿La deniego?
+surface.siri.which	Which one should I stop?	どれを停止しますか？	¿Cuál detengo?
+surface.car.talk	Talk	話す	Hablar
+surface.car.active	Active	進行中	Activos
+surface.car.projects	Projects	プロジェクト	Proyectos
+surface.car.talk.to	Talk to {name}	{name}と話す	Hablar con {name}
+surface.car.talk.note	Speak, and hear the answer	話しかけて回答を聞く	Habla y escucha la respuesta
+surface.car.last	Last thread	最後のスレッド	Último hilo
+surface.car.brief	Read me the status	状況を読み上げる	Léeme el estado
+surface.car.read	Read	読む	Leer
+surface.car.answer	Answer	答える	Responder
+surface.car.steer	Speak	話す	Hablar
+surface.car.defer	Later	後で	Más tarde
+surface.car.deferred	It waits on your phone	iPhoneに残しました	Te espera en el teléfono
+surface.car.risky	Review this on your phone	iPhoneで確認してください	Revísala en el teléfono
+surface.car.stop.ask	Stop {title}?	{title}を停止しますか？	¿Detener {title}?
+surface.car.unpaired	Not paired yet	未ペアリング	Sin vincular
+surface.car.offline	Computer unreachable	コンピューターに接続できません	Ordenador inaccesible
+surface.car.connecting	Connecting	接続中	Conectando
+surface.car.retry	Try again	再試行	Intentar de nuevo
+surface.car.noprojects	No projects yet	プロジェクトはまだありません	Sin proyectos aún
+surface.computer	Computer {n, number}	コンピュータ{n, number}	Ordenador {n, number}
+surface.car.phone	You can do that when parked.	停車中に設定できます。	Puedes hacerlo al aparcar.
+surface.quick.talk	Talk to Bub	Bubと話す	Hablar con Bub
+surface.quick.new	New thread	新しいスレッド	Hilo nuevo
+surface.quick.resume	Resume last project	前回のプロジェクトを再開	Volver al último proyecto
+surface.needs.waiting	{n, plural, one {# request waiting} other {# requests waiting}}	{n}件が待機中	{n, plural, one {# solicitud en espera} other {# solicitudes en espera}}
+surface.project.away	Project on a computer that is away	接続できないコンピュータのプロジェクト	Proyecto en un ordenador sin conexión
+surface.focus.urgent	Only what needs you	対応が必要なものだけ	Solo lo que te necesita
+surface.focus.voice	Voice first	音声優先	Primero la voz
+surface.focus.projects	{n, plural, one {# priority project} other {# priority projects}}	優先プロジェクト{n}件	{n, plural, one {# proyecto prioritario} other {# proyectos prioritarios}}
+surface.focus.none	No filter	フィルタなし	Sin filtro
+surface.focus.now	On now:	現在オン:	Activo ahora:
+surface.focus.hides	Names hidden	名前を非表示	Nombres ocultos
+surface.focus.hides.note	A Focus is hiding names on this iPhone now. Your own setting is kept and returns when the Focus ends.	集中モードがこのiPhoneで名前を隠しています。元の設定は保たれ、集中モードが終わると戻ります。	Un modo de concentración oculta los nombres en este iPhone. Tu ajuste se conserva y vuelve cuando termine.
+surface.focus.filtered	Filtered by Focus	集中モードで絞り込み中	Filtrado por Concentración
+surface.focus.left	{n, plural, one {# thread not shown} other {# threads not shown}}	{n}件のスレッドを非表示	{n, plural, one {# hilo sin mostrar} other {# hilos sin mostrar}}
+surface.set.focus	Focus filter	集中モードフィルタ	Filtro de concentración
+surface.set.focus.note	A Focus can hide names, let only what needs you or chosen projects through, and read answers aloud. It holds for this iPhone only. A request waiting for you always comes through.	集中モードで名前を隠したり、対応が必要なものや選んだプロジェクトだけを通したり、回答を読み上げたりできます。このiPhoneだけに適用されます。あなたを待つリクエストは必ず届きます。	Un modo de concentración puede ocultar nombres, dejar pasar solo lo que te necesita o los proyectos elegidos, y leer las respuestas en voz alta. Solo afecta a este iPhone. Una solicitud que te espera siempre llega.
+surface.set.focus.step1	Open Settings, Focus, and choose a Focus, such as Work or Driving.	「設定」の「集中モード」を開き、仕事や運転などを選びます。	Abre Ajustes, Concentración, y elige un modo, como Trabajo o Conducir.
+surface.set.focus.step2	Under Focus Filters, tap Add Filter, then Backplane.	「集中モードフィルタ」の「フィルタを追加」から「Backplane」を選びます。	En Filtros de concentración, toca Añadir filtro y luego Backplane.
+surface.set.share	Share to Backplane	Backplaneに共有	Compartir en Backplane
+surface.set.share.note	Send a PDF, picture, link or text from any app to Bub, a thread or a project.	どのアプリからでもPDF、画像、リンク、テキストをBub、スレッド、プロジェクトに送れます。	Envía un PDF, una imagen, un enlace o un texto desde cualquier app a Bub, a un hilo o a un proyecto.
+surface.set.share.step1	In any app, tap Share, then Backplane.	アプリで「共有」をタップし、「Backplane」を選びます。	En cualquier app, toca Compartir y luego Backplane.
+surface.set.share.step2	Not in the row? Tap More at its end and add Backplane.	見つからない場合は、列の最後の「その他」から追加します。	¿No aparece? Toca Más al final de la fila y añade Backplane.
+surface.car.pair	Open Backplane on your phone when parked	停車中にiPhoneでBackplaneを開いてください	Abre Backplane en el teléfono cuando estés aparcado
+surface.share.title	Share to Backplane	Backplaneに共有	Compartir en Backplane
+surface.share.reading	Looking for your computers	コンピュータを探しています	Buscando tus ordenadores
+surface.share.unpaired	Open the Backplane app and scan your computer''s code. Then share again.	Backplaneアプリを開いてコンピュータのコードを読み取り、もう一度共有してください。	Abre la app Backplane y escanea el código de tu ordenador. Después, comparte de nuevo.
+surface.share.nothing	Nothing to send	送信できるものがありません	No hay nada que enviar
+surface.share.nothing.note	This app shared nothing Backplane can take. Try sharing the file itself.	Backplaneが受け取れる内容がありません。ファイル自体を共有してみてください。	Esta app no compartió nada que Backplane pueda recibir. Prueba a compartir el archivo.
+surface.share.text	Text	テキスト	Texto
+surface.share.bub	Bub	Bub	Bub
+surface.share.threads	Active and recent threads	実行中と最近のスレッド	Hilos activos y recientes
+surface.share.projects	New thread in a project	プロジェクトに新しいスレッド	Hilo nuevo en un proyecto
+surface.share.new	new thread	新しいスレッド	hilo nuevo
+surface.share.to	Send to	送信先	Enviar a
+surface.share.words	Message	メッセージ	Mensaje
+surface.share.words.hint	What should happen with it? (optional)	どうしてほしいですか？（任意）	¿Qué hay que hacer con esto? (opcional)
+surface.share.model	Model	モデル	Modelo
+surface.share.model.own	Your usual model	いつものモデル	Tu modelo habitual
+surface.share.limit	Files up to {mb, number} MB	1ファイル{mb, number} MBまで	Archivos de hasta {mb, number} MB
+surface.share.away	Not reachable now: {names}	現在接続できません: {names}	Sin conexión ahora: {names}
+surface.share.second	The first message may have arrived after all. Send now and the changed one goes as a second message.	最初のメッセージは届いている可能性があります。今送信すると、変更後の内容は2通目として送られます。	Puede que el primer mensaje sí haya llegado. Si envías ahora, el cambiado irá como un segundo mensaje.
+surface.share.kept	Your message and files are still here.	メッセージとファイルはそのまま残っています。	Tu mensaje y tus archivos siguen aquí.
+surface.share.hidden	Names are hidden. The two letters tell them apart.	名前は非表示です。2文字の記号で見分けられます。	Los nombres están ocultos. Las dos letras los distinguen.
+surface.share.hidden.project	Private project	非公開プロジェクト	Proyecto privado
 ios.sections.running	{n, number} running	{n, number}件実行中	{n, number} ejecutándose
 ios.alerts.ask	Bub can alert you when a thread needs you.	スレッドがあなたを必要とするとき、Bub が通知できます。	Bub puede avisarte cuando un hilo te necesite.
 ios.alerts.allow	Allow alerts	通知を許可	Permitir alertas
@@ -9877,6 +10065,63 @@ web.media.copy.unsupported	This browser cannot copy this file type.	このブラ
 
     /// android.hub.tools.not.allowed.what.tries.to = Not allowed: what {bot} tries to run on {name} is refused.
     static func android_hub_tools_not_allowed_what_tries_to(bot: String, name: String) -> String { f("android.hub.tools.not.allowed.what.tries.to", ["bot": bot, "name": name]) }
+
+    /// surface.active = {n, plural, one {# running} other {# running}}
+    static func surface_active(n: Int) -> String { f("surface.active", ["n": String(n)]) }
+
+    /// surface.needs.count = {n, plural, one {# needs you} other {# need you}}
+    static func surface_needs_count(n: Int) -> String { f("surface.needs.count", ["n": String(n)]) }
+
+    /// surface.more = {n, plural, one {and # more} other {and # more}}
+    static func surface_more(n: Int) -> String { f("surface.more", ["n": String(n)]) }
+
+    /// surface.brief.waiting = {n, plural, one {One request is waiting for you.} other {# requests are waiting for you.}}
+    static func surface_brief_waiting(n: Int) -> String { f("surface.brief.waiting", ["n": String(n)]) }
+
+    /// surface.brief.first = The first is from {title}.
+    static func surface_brief_first(title: String) -> String { f("surface.brief.first", ["title": title]) }
+
+    /// surface.brief.running = {n, plural, one {One agent is running.} other {# agents are running.}}
+    static func surface_brief_running(n: Int) -> String { f("surface.brief.running", ["n": String(n)]) }
+
+    /// surface.brief.thread = {title}: {doing}.
+    static func surface_brief_thread(title: String, doing: String) -> String { f("surface.brief.thread", ["title": title, "doing": doing]) }
+
+    /// surface.brief.away = {n, plural, one {One computer did not answer.} other {# computers did not answer.}}
+    static func surface_brief_away(n: Int) -> String { f("surface.brief.away", ["n": String(n)]) }
+
+    /// surface.ask.question = {title} asks: {text}
+    static func surface_ask_question(title: String, text: String) -> String { f("surface.ask.question", ["title": title, "text": text]) }
+
+    /// surface.ask.says = {title} wants to run: {text}
+    static func surface_ask_says(title: String, text: String) -> String { f("surface.ask.says", ["title": title, "text": text]) }
+
+    /// surface.studio.remove.ask = Delete the widget “{title}”?
+    static func surface_studio_remove_ask(title: String) -> String { f("surface.studio.remove.ask", ["title": title]) }
+
+    /// surface.car.talk.to = Talk to {name}
+    static func surface_car_talk_to(name: String) -> String { f("surface.car.talk.to", ["name": name]) }
+
+    /// surface.car.stop.ask = Stop {title}?
+    static func surface_car_stop_ask(title: String) -> String { f("surface.car.stop.ask", ["title": title]) }
+
+    /// surface.computer = Computer {n, number}
+    static func surface_computer(n: Int) -> String { f("surface.computer", ["n": String(n)]) }
+
+    /// surface.needs.waiting = {n, plural, one {# request waiting} other {# requests waiting}}
+    static func surface_needs_waiting(n: Int) -> String { f("surface.needs.waiting", ["n": String(n)]) }
+
+    /// surface.focus.projects = {n, plural, one {# priority project} other {# priority projects}}
+    static func surface_focus_projects(n: Int) -> String { f("surface.focus.projects", ["n": String(n)]) }
+
+    /// surface.focus.left = {n, plural, one {# thread not shown} other {# threads not shown}}
+    static func surface_focus_left(n: Int) -> String { f("surface.focus.left", ["n": String(n)]) }
+
+    /// surface.share.limit = Files up to {mb, number} MB
+    static func surface_share_limit(mb: Int) -> String { f("surface.share.limit", ["mb": String(mb)]) }
+
+    /// surface.share.away = Not reachable now: {names}
+    static func surface_share_away(names: String) -> String { f("surface.share.away", ["names": names]) }
 
     /// ios.sections.running = {n, number} running
     static func ios_sections_running(n: Int) -> String { f("ios.sections.running", ["n": String(n)]) }

@@ -75,6 +75,7 @@ run_outbox() {
 # Start outbox (swift test) early since it is the longest single test.
 run_outbox
 run wire-json WireJSONTests.swift "" WireJSON.swift DataModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
+run surface SurfaceTests.swift "" ../Shared/Glance.swift ../Shared/WidgetBlueprint.swift ../Shared/HubWire.swift ../Shared/SurfaceVault.swift ../Shared/SurfaceRoute.swift ../Shared/FocusFilter.swift ../Shared/HomeActions.swift ../Shared/ShareJob.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run hub-list HubListTests.swift "$ROOT/test/mobile/hubs_cases.json" HubList.swift
 run enterprise EnterpriseLogicTests.swift "$ROOT/test/mobile/enterprise_cases.json" EnterpriseLogic.swift
 run thread-groups ThreadGroupsTests.swift "" ThreadGroups.swift

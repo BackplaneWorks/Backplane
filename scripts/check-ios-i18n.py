@@ -161,7 +161,7 @@ def main():
         if len(p) != 3 or not p[2]: sys.exit(f"i18n-allow.txt:{n}: want `File.swift | literal | reason`")
         allow.append((p[0], p[1], n))
     used_allow, bad = set(), []
-    files = sorted(list((IOS / "Backplane").rglob("*.swift")) + list((IOS / "Island").rglob("*.swift")) + list((IOS / "Shared").rglob("*.swift")))
+    files = sorted(list((IOS / "Backplane").rglob("*.swift")) + list((IOS / "Island").rglob("*.swift")) + list((IOS / "Shared").rglob("*.swift")) + list((IOS / "Share").rglob("*.swift")))
     for f in files:
         if f.name in ("Tr.swift", "TrCatalog.swift"): continue
         toks = tokens(f.read_text(encoding="utf8"))

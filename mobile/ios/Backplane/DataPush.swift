@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import UserNotifications
+import WidgetKit
 #endif
 
 // The app's side of phone push (native/host/src/push). The hub decides everything: what is sent, when, the badge and what clears. This takes a token, opens what is tapped,
@@ -129,7 +130,16 @@ struct PushTarget: Equatable {
 final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ app: UIApplication, didFinishLaunchingWithOptions o: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        // before the first window, and in a launch with none: a notification's button, a Live Activity's, Siri and the car all act through it
+        MainActor.assumeIsolated { SurfaceCenter.shared.start() }
         return true
+    }
+    /// The car's scene as Info.plist has it; the phone's stays SwiftUI's, with a delegate that hears the icon's menu.
+    func application(_ app: UIApplication, configurationForConnecting s: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        if s.role == .carTemplateApplication { return UISceneConfiguration(name: "CarPlay", sessionRole: s.role) }
+        let c = UISceneConfiguration(name: nil, sessionRole: s.role)
+        if s.role == .windowApplication { c.delegateClass = PhoneScene.self }
+        return c
     }
     func application(_ app: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
         let hex = token.map { String(format: "%02x", $0) }.joined()
@@ -140,25 +150,39 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
     nonisolated func application(_ app: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any], fetchCompletionHandler done: @escaping (UIBackgroundFetchResult) -> Void) {
         let keys = info["clear"] as? [String] ?? []
         let badge = (info["aps"] as? [String: Any])?["badge"] as? Int
-        guard !keys.isEmpty || badge != nil else { done(.noData); return }
+        let ask = info["dismiss_ask"] as? String ?? "", thread = info["dismiss_thread"] as? String ?? "", widgets = !(info["widgets"] as? [String] ?? []).isEmpty
+        guard !keys.isEmpty || badge != nil || !ask.isEmpty || !thread.isEmpty || widgets else { done(.noData); return }
         nonisolated(unsafe) let finish = done   // UIKit's closure, called once, on the main actor below
-        Task { @MainActor in await DataClient.shared.cleared(keys, badge: badge); finish(.newData) }
+        Task { @MainActor in
+            if widgets { WidgetCenter.shared.reloadAllTimelines() }
+            if !keys.isEmpty || badge != nil || !ask.isEmpty || !thread.isEmpty { await DataClient.shared.cleared(keys, badge: badge, ask: ask, thread: thread) }
+            finish(.newData)
+        }
     }
     // in front: quiet for the thread on screen. Completion-handler forms, finished on the main thread: UIKit asserts that its completion runs there, and the async forms
     // run off it (a tapped alert crashed the app with "Call must be made on main thread")
     nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
-        let target = PushTarget.parse(userInfo: n.request.content.userInfo)
+        let c = n.request.content, target = PushTarget.parse(userInfo: c.userInfo), title = c.title, body = c.body, category = c.categoryIdentifier
+        nonisolated(unsafe) let info = c.userInfo
+        // the car has no such card: iOS shows its own there
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
+                guard !CarPlayScene.connected else { done([.banner, .list]); return }
                 let quietHere = !target.thread.isEmpty && DataClient.shared.viewing == target.thread
                     && target.sub.isEmpty && target.room.isEmpty && target.account.isEmpty && target.settings.isEmpty
-                done(quietHere ? [] : [.banner, .list])
+                // for another thread: a card with the same buttons over the app, and the alert kept in Notification Center
+                if !quietHere { SurfaceCenter.shared.toast(SurfaceToast(info: info, title: title, body: body, category: category)) }
+                done(quietHere ? [] : [.list])
             }
         }
     }
     nonisolated func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
-        let target = PushTarget.parse(userInfo: r.notification.request.content.userInfo)
-        DispatchQueue.main.async { MainActor.assumeIsolated { DataClient.shared.openPush(target); done() } }
+        nonisolated(unsafe) let content = r.notification.request.content, finish = done
+        let target = PushTarget.parse(userInfo: content.userInfo), action = r.actionIdentifier, text = (r as? UNTextInputNotificationResponse)?.userText ?? ""
+        Task { @MainActor in
+            if await !AlertActions.take(action, text: text, content: content), action != UNNotificationDismissActionIdentifier { DataClient.shared.openPush(target) }
+            finish()
+        }
     }
 }
 

@@ -4,5 +4,14 @@
 <dict>
 	<key>aps-environment</key>
 	<string>development</string>
+	<!-- a request waiting for the person may break through a Focus -->
+	<key>com.apple.developer.usernotifications.time-sensitive</key>
+	<true/>
+	<!-- the app's own group stays first: it is the default one, where the pairings already are. The second is shared with the widget extension (Shared/SurfaceVault.swift) -->
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+		<string>$(AppIdentifierPrefix)$(BASE_BUNDLE_ID).shared</string>
+	</array>
 </dict>
 </plist>

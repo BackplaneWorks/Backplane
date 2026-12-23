@@ -27,7 +27,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets"];
 /// The second-machine prompt as a client draws it (the object the desktop view carries as `shown.secondMachinePrompt`), null when there is
 /// none: no bot, or no machine waiting for the person's yes or not-now.
 async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
@@ -178,8 +178,17 @@ pub(crate) fn quick_approval(hub: &Hub, thread:&str, id:&str) -> Option<String> 
     let tool=s(&event,"tool");
     let detail=s(&event,"detail").trim();
     if s(&event,"kind")!="approval" || detail.is_empty() || !matches!(tool,"Edit"|"Write"|"Read"|"Bash") { return None }
+    // one tap outside the app is only for what costs nothing to allow
+    if crate::push::glance::risk("approval", tool, detail) != crate::push::glance::Risk::Low { return None }
     let text=format!("{tool}: {detail}");
     (text.chars().count()<=64 && !text.chars().any(char::is_control)).then_some(text)
+}
+/// An open ask's kind and what allowing it can cost (`push/glance.rs`); both empty when it is closed.
+pub(crate) fn ask_risk(hub: &Hub, id: &str) -> (String, &'static str) {
+    if id.is_empty() { return Default::default() }
+    let Some((_, _, seq)) = open_ask_index(hub).into_iter().find(|(a, ..)| a == id) else { return Default::default() };
+    let e: Value = hub.store.get(seq).ok().and_then(|l| serde_json::from_str(&l).ok()).unwrap_or(Value::Null);
+    (s(&e, "kind").to_string(), crate::push::glance::risk(s(&e, "kind"), s(&e, "tool"), s(&e, "detail")).word())
 }
 /// Whether `thread` currently has any open ask.
 pub fn thread_has_open_ask(hub: &Hub, thread: &str) -> bool { open_ask_index(hub).into_iter().any(|(_, t, _)| t == thread) }
@@ -1735,6 +1744,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
         // job's rows, the approval cards and the grants they leave, a memory edited on two machines, the second-machine prompt
         "bot.tasks.get" | "bot.tasks.act" | "approval.cards.get" | "approval.cards.act" | "approval.grants.get" | "approval.grants.revoke"
         | "bot.memory.conflicts" | "bot.memory.resolve" | "prompt.second_machine.get" | "prompt.second_machine.act"
+        | "glance.get" | "push.mute" | "widgets.list" | "widgets.get" | "widgets.save" | "widgets.delete" | "widgets.act"
         | "focus.get" | "focus.decision.act" | "focus.radar.act" | "focus.brief.generate" | "focus.overnight.launch" | "focus.pillar.save" | "focus.setting.set" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
         "streamer.set" => {
             let on = p["on"].as_bool().ok_or_else(|| err("expected boolean on"))?;

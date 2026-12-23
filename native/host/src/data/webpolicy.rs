@@ -109,6 +109,9 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "fleet.update.settings"
         | "focus.overnight.launch"
         | "focus.pillar.save"
+        | "widgets.save"
+        | "widgets.delete"
+        | "widgets.act"
         | "focus.setting.set"
         | "limits.set"
         | "solidcraft.web.install"
@@ -126,6 +129,9 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "approval.cards.get"
         | "approval.grants.get"
         | "focus.get"
+        | "glance.get"
+        | "widgets.list"
+        | "widgets.get"
         | "bot.memory.conflicts"
         | "prompt.second_machine.get"
         | "cat.rig"
@@ -252,6 +258,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "push.prefs"
         | "push.seen"
         | "push.state"
+        | "push.mute"
         | "notify.page"
         | "notify.page.act" => Denied,
         // Native Devices can approve, revoke and change ingress; its page also renders pending comparison codes.

@@ -316,15 +316,11 @@ final class DataClient {
             pairingUnavailable = true
         }
         #if DEBUG || BP_MEASURE
-        if let l = ProcessInfo.processInfo.environment["BACKPLANE_LINK"] { links = l.split(separator: " ").map(String.init); pairingUnavailable = false }
+        if let l = ProcessInfo.processInfo.environment["BACKPLANE_LINK"] { links = l.split(separator: " ").map(String.init); pairingUnavailable = false; if ProcessInfo.processInfo.environment["BACKPLANE_LINK_KEEP"] == "1" { PairingStore.save(links) } }
         #endif
         restoreStreamerNames()
         loadCache()
         voice.client = self
-        IslandDecision.answer = { [weak self] key, params in
-            guard let self else { return false }
-            return await self.islandRPC("ask.answer", params, hub: key)
-        }
         watchIslands()
         machines.client = self
         notify.client = self
@@ -1124,27 +1120,47 @@ final class DataClient {
     private var streamerChoices = (try? JSONDecoder().decode([String: StreamerChoice].self,
         from: UserDefaults.standard.data(forKey: "privacy.streamer") ?? Data())) ?? [:]
     private var streamerChoice: StreamerChoice { streamerChoices[usingKey] ?? StreamerChoice() }
-    var streamer: Bool { streamerChoice.on }
+    var streamer: Bool { streamerChoice.on || focusHides }
+    /// The person's own switch, which a Focus never touches.
+    var streamerOwn: Bool { streamerChoice.on }
+    /// A Focus on this phone hides names now (SurfaceCenter).
+    private(set) var focusHides = false
+    func hush(_ on: Bool) {
+        guard on != focusHides else { return }
+        if on && !streamer { clearOutside() }
+        focusHides = on
+        restoreStreamerNames()
+    }
+    /// The paired hubs under Streamer Mode, as chosen on this phone.
+    var streamerHubs: Set<String> { focusHides ? Set(links.compactMap { Pairing.key($0) }) : Set(streamerChoices.filter { $0.value.on }.keys) }
     var streamerMasks: [String: StreamerMask] = [:]
     @ObservationIgnored private var streamerSending = false
 
     private func saveStreamer(_ choice: StreamerChoice) {
-        if choice.on && !streamer {
-            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
-            UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
-            for activity in Island.activities {
-                Task { await activity.end(nil, dismissalPolicy: .immediate) }
-            }
-        }
+        if choice.on && !streamer { clearOutside() }
         streamerChoices[usingKey] = choice
         restoreStreamerNames()
         UserDefaults.standard.set(try? JSONEncoder().encode(streamerChoices), forKey: "privacy.streamer")
+    }
+    /// Nothing with a name on it stays in Notification Center or on the Lock Screen.
+    private func clearOutside() {
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+            UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+            // the Live Activity stays, with nothing on it: the hub's next word is redacted too
+            for activity in Island.activities {
+                var s = activity.content.state
+                s.private = true; s.approvalText = nil; s.quick = nil; s.tool = nil; s.summary = nil
+                s.lines = s.lines.map { .init(thread: $0.thread, title: "•••", doing: "Working", startedAt: $0.startedAt) }
+                Task { await activity.update(ActivityContent(state: s, staleDate: activity.content.staleDate)) }
+            }
     }
 
     func setStreamer(_ on: Bool) {
         var choice = streamerChoice
         choice.choose(on)
+        let was = streamer, waiting = SurfaceCenter.shared.whole.pendingCount
         saveStreamer(choice)
+        if on, !was, waiting > 0 { AlertActions.remind(waiting) }
         flushStreamer()
     }
 
@@ -1158,7 +1174,7 @@ final class DataClient {
 
     private func flushStreamer() {
         guard !streamerSending, streamerChoice.pending, conn == .online, has("streamer") else { return }
-        let g = gen, key = usingKey, value = streamer
+        let g = gen, key = usingKey, value = streamerChoice.on
         streamerSending = true
         Task {
             guard g == gen, key == usingKey else { return }
@@ -2442,10 +2458,15 @@ final class DataClient {
 
     // MARK: alerts: only what the hub's gate lets through reaches here (native/host/src/push): an APNs push, or the same on the socket for a phone with no token
     private func notified(_ o: [String: Any]) {
-        guard !streamer else { return }
+        guard !streamer else {
+            if UIApplication.shared.applicationState == .active { SurfaceCenter.shared.toast(SurfaceToast(info: o, title: "", body: "", category: Self.category(o))) }
+            return
+        }
         let soundOn = notifySoundEnabled && AppSettings.shared.alertSound && (o["sound"] as? Bool ?? true)
         if UIApplication.shared.applicationState == .active {
             if needsSoundTracker.takeSlot(enabled: soundOn) { NotifySound.play() }
+            let t = SurfaceToast(info: o, title: o["title"] as? String ?? "", body: o["body"] as? String ?? "", category: Self.category(o))
+            if t.thread != viewing || !t.target.sub.isEmpty { SurfaceCenter.shared.toast(t) }
             return
         }
         guard pushToken == nil else { return }
@@ -2466,16 +2487,33 @@ final class DataClient {
         if let sub = (o["subKey"] as? String) ?? (o["sub"] as? String), !sub.isEmpty { info["sub"] = sub }
         if let room = o["room"] as? String, !room.isEmpty { info["room"] = room }
         if let kind = o["kind"] as? String, !kind.isEmpty { info["kind"] = kind }
+        if let quick = o["quick"] as? String, !quick.isEmpty { info["quick"] = quick }
         n.userInfo = info
+        n.categoryIdentifier = Self.category(o)
+        n.interruptionLevel = o["kind"] as? String == "needs_you" ? .timeSensitive : o["kind"] as? String == "digest" ? .passive : .active
         if let b = o["badge"] as? Int { n.badge = NSNumber(value: b) }
+        n.filterCriteria = FocusRule.criteria(needs: o["kind"] as? String == "needs_you", project: o["project"] as? String ?? "", hidden: false)
         if soundOn { n.sound = NotifySound.notificationSound }
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: key, content: n, trigger: nil))
     }
-    /// A clear from the hub: what was dealt with leaves this phone, by its key.
-    func cleared(_ keys: [String], badge: Int?) async {
+    /// Which buttons an alert that came on the socket has: the category APNs would have named (native/host/src/push/mod.rs `treat`).
+    private static func category(_ o: [String: Any]) -> String {
+        func s(_ k: String) -> String { o[k] as? String ?? "" }
+        if let c = o["category"] as? String, !c.isEmpty { return c }
+        if !s("ask").isEmpty { return s("quick").isEmpty ? "APPROVAL_REVIEW" : "APPROVAL_ASK" }
+        if s("thread").isEmpty || s("kind") == "digest" { return "OPEN" }
+        return s("kind") == "needs_you" ? "THREAD_REPLY" : "THREAD_DONE"
+    }
+    /// A clear from the hub: what was dealt with leaves this phone, by its key, by its request, or by its thread.
+    func cleared(_ keys: [String], badge: Int?, ask: String = "", thread: String = "") async {
+        SurfaceCenter.shared.toastGone(ask: ask, thread: thread)
+        await SurfaceCenter.shared.load()
         let c = UNUserNotificationCenter.current()
         if let badge { try? await c.setBadgeCount(badge) }
-        let gone = await c.deliveredNotifications().filter { keys.contains($0.request.content.userInfo["key"] as? String ?? "") }.map(\.request.identifier)
+        let gone = await c.deliveredNotifications().filter { n in
+            let i = n.request.content.userInfo
+            return keys.contains(i["key"] as? String ?? "") || (!ask.isEmpty && i["ask"] as? String == ask) || (!thread.isEmpty && i["thread"] as? String == thread && (i["ask"] as? String ?? "").isEmpty)
+        }.map(\.request.identifier)
         if !gone.isEmpty { c.removeDeliveredNotifications(withIdentifiers: gone) }
     }
     private struct PushState: Decodable { var keys: [String]; var badge: Int; var quiet: String; var urgent: Bool }
@@ -2543,11 +2581,22 @@ final class DataClient {
         await EnterprisePush.shared.registerDevice(token: t, env: env, bundle: Bundle.main.bundleIdentifier ?? "", muted: !AppSettings.shared.alerts)
     }
     var apnsToken: String? { pushToken }
+    /// Names this phone to a hub in place of a token, on every hub it is paired with.
+    static var installation: String {
+        let d = UserDefaults.standard, id = d.string(forKey: "island.installation") ?? UUID().uuidString
+        d.set(id, forKey: "island.installation"); return id
+    }
+    /// What a hub needs to know to write this phone's pushes: whether it is muted, and whether its Focus hides names.
+    func devicePrefs(hide: Bool) -> [String: Any] {
+        var p: [String: Any] = ["installation": Self.installation, "private": hide, "mute": !AppSettings.shared.alerts]
+        if let t = pushToken { p["token"] = t }
+        return p
+    }
     /// This phone's switch: off, only what the person let through reaches it.
     func pushMute() async {
         if !AppSettings.shared.alerts { await syncIslands() }
         guard has("push"), let t = pushToken else { return }
-        _ = try? await call("device.prefs", ["token": t, "mute": !AppSettings.shared.alerts], as: DEmpty.self)
+        _ = try? await call("device.prefs", devicePrefs(hide: focusHides).merging(["token": t]) { _, b in b }, as: DEmpty.self)
         await registerEnterprise()
     }
     func setQuiet(_ spec: String) async { quiet = spec; _ = try? await call("push.prefs", ["notify.quiet": spec], as: DEmpty.self) }
@@ -2762,7 +2811,9 @@ extension DataClient {
         Task {
             for await state in activity.activityStateUpdates {
                 if state == .stale {
-                    await activity.end(nil, dismissalPolicy: .immediate)
+                    // it says it is stale; asked now, the hub may answer, and a quarter of an hour of silence takes it away
+                    SurfaceCenter.shared.refresh()
+                    Task { try? await Task.sleep(for: .seconds(900)); if activity.activityState == .stale { await activity.end(nil, dismissalPolicy: .immediate) } }
                 }
                 if state == .ended || state == .dismissed {
                     islandObservers.remove(activity.id)
@@ -2783,7 +2834,7 @@ extension DataClient {
             await registerIsland(token, kind: "start", hub: key)
         }
         for activity in Island.activities where activity.attributes.hub == key {
-            if activity.activityState == .stale || !AppSettings.shared.alerts {
+            if !AppSettings.shared.alerts {
                 await activity.end(nil, dismissalPolicy: .immediate)
             } else if let data = activity.pushToken {
                 await registerIsland(data, kind: "activity", hub: key)
@@ -2798,9 +2849,7 @@ extension DataClient {
             await islandRPC("device.drop", ["token": hex], hub: hub)
             return
         }
-        let defaults = UserDefaults.standard
-        let installation = defaults.string(forKey: "island.installation") ?? UUID().uuidString
-        defaults.set(installation, forKey: "island.installation")
+        let installation = Self.installation
         await islandRPC("device.register", [
             "token": hex, "platform": "ios", "kind": kind, "hubKey": hub,
             "installation": installation, "env": APNsEnv.current(),
@@ -2851,38 +2900,14 @@ extension DataClient {
     fileprivate func exerciseIsland(_ scenario: String) async {
         for a in Activity<IslandAttributes>.activities { await a.end(nil, dismissalPolicy: .immediate) }
         try? await Task.sleep(for: .seconds(1))
-        let review = scenario == "approval" || scenario == "single"
-        let secondary = scenario == "minimal"
-        let state = IslandAttributes.ContentState(
-            running: 4, startedAt: Int(Date.now.timeIntervalSince1970) - 274,
-            approvalId: review ? "approval-2" : "",
-            approvalText: review ? "Edit: Allow the charger footprint change on Rev F?" : nil, quick: review ? "Edit: Allow the charger footprint change on Rev F?" : nil, pending: review ? (scenario == "single" ? 1 : 2) : 0,
-            headline: review ? "Needs approval" : "Working",
-            lines: [
-                .init(thread: "t1", title: secondary ? "Sensor board · Rev C" : "USB-C power delivery · Rev F / controller validation", doing: review ? "Review approval" : "Checking differential pair lengths across the USB-C connector and controller"),
-                .init(thread: "t2", title: "Bootloader recovery tests", doing: "Running tests"),
-                .init(thread: "t3", title: "Battery charger", doing: "Routing")
-            ])
         do {
-            if scenario == "single" {
-                // Test stand-in for an acknowledged ask.answer. The intent still runs in the app.
-                IslandDecision.answer = { key, params in
-                    guard key == "sim-0", params["thread"] == "t1", params["ask"] == "approval-2",
-                          params["quick"] == state.quick,
-                          let current = Island.activities.first(where: { $0.attributes.hub == key }) else { return false }
-                    let result = params["answer"] == "accept" ? "Approved" : "Denied"
-                    let next = IslandAttributes.ContentState(running: 4, startedAt: state.startedAt, headline: "Working",
-                        lines: [.init(thread: "t1", title: state.lines[0].title, doing: result)] + Array(state.lines.dropFirst()))
-                    await current.update(ActivityContent(state: next, staleDate: nil))
-                    return true
-                }
-            }
-            let activity = try Island.request(attributes: IslandAttributes(hub: "sim-0"),
-                                              content: ActivityContent(state: state, staleDate: scenario == "stale" ? .now.addingTimeInterval(-600) : nil))
-            if scenario == "end" {
-                try? await Task.sleep(for: .seconds(3))
-                let done = IslandAttributes.ContentState(running: 0, startedAt: state.startedAt, finishedAt: Int(Date.now.timeIntervalSince1970), headline: "Finished", lines: [.init(thread: "t1", title: state.lines[0].title, doing: "Checks completed")])
-                await activity.end(ActivityContent(state: done, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(45)))
+            let s = IslandPreview.state(["approval": "needs", "end": "done"][scenario] ?? scenario)
+            let a = try Island.request(attributes: IslandAttributes(hub: IslandPreview.hub), content: ActivityContent(state: scenario == "end" ? IslandPreview.state("single") : s, staleDate: nil))
+            if scenario == "stale" { try? await Task.sleep(for: .seconds(1)); await a.update(ActivityContent(state: s, staleDate: .now.addingTimeInterval(-60))) }
+            if scenario == "end" { try? await Task.sleep(for: .seconds(4)); await a.end(ActivityContent(state: s, staleDate: nil), dismissalPolicy: .after(.now.addingTimeInterval(120))) }
+            if scenario == "voice" {
+                await a.end(nil, dismissalPolicy: .immediate)
+                _ = try Activity.request(attributes: VoiceAttributes(name: "Bub"), content: ActivityContent(state: .init(phase: "speaking", since: .now, words: IslandPreview.state("done").summary ?? ""), staleDate: nil))
             }
         } catch { print("Simulator Live Activity failed: \(error)") }
     }

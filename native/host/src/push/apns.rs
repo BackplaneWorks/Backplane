@@ -30,8 +30,34 @@ impl Frame {
         if !s.room.is_empty() { payload["room"] = json!(s.room); }
         Frame { push_type: "alert", priority: 10, collapse, payload }
     }
+    /// How an iPhone treats the alert: which buttons it shows (`category`), whether it may break through a Focus (`interruption-level`), and where it stands in a
+    /// summary (`relevance-score`). `quick` is the whole request when it may be answered from the notification; `risk` tells the app what to ask first.
+    pub fn treated(mut self, t: &super::Treat, quick: &str) -> Frame {
+        let aps = &mut self.payload["aps"];
+        aps["category"] = json!(t.category); aps["interruption-level"] = json!(t.level); aps["relevance-score"] = json!(t.relevance);
+        if t.level == "passive" { if let Some(o) = aps.as_object_mut() { o.remove("sound"); } }
+        if !quick.is_empty() { self.payload["quick"] = json!(quick); }
+        if !t.risk.is_empty() { self.payload["risk"] = json!(t.risk); }
+        self
+    }
+    /// What an iPhone's Focus filter reads while the app is not running (`UNNotificationContent.filterCriteria`): whether it waits on the person, the project, and whether its
+    /// words are hidden. The app's predicate looks for these words (Shared/FocusFilter.swift).
+    pub fn criteria(mut self, needs: bool, project: &str, hidden: bool) -> Frame {
+        // a request also wakes the app, so the counts under its icon and in its widgets are of now
+        if needs { self.payload["aps"]["content-available"] = json!(1); }
+        self.payload["aps"]["filter-criteria"] = json!(format!("{} project={project} {}", if needs { "needs" } else { "news" }, if hidden { "hidden" } else { "named" }));
+        self
+    }
     /// A silent clear: the badge, and the notifications to take away. It shows nothing.
     pub fn clear(keys: &[String], badge: u64) -> Frame { Frame { push_type: "background", priority: 5, collapse: String::new(), payload: json!({"aps":{"content-available":1,"badge":badge},"clear":keys}) } }
+    /// The clear, saying what was dealt with: a phone takes away what it shows for that ask or thread even when it never kept the key.
+    pub fn dismissing(mut self, d: &super::Dealt) -> Frame {
+        if !d.ask.is_empty() { self.payload["dismiss_ask"] = json!(d.ask); }
+        if !d.thread.is_empty() { self.payload["dismiss_thread"] = json!(d.thread); }
+        self
+    }
+    /// A silent word that personal widgets changed: the app reloads their timelines. It shows nothing and leaves the badge alone.
+    pub fn widgets(ids: &[String]) -> Frame { Frame { push_type: "background", priority: 5, collapse: String::new(), payload: json!({"aps":{"content-available":1},"widgets":ids}) } }
 }
 
 pub fn host(env: &str) -> &'static str { if env == "sandbox" { "https://api.sandbox.push.apple.com" } else { "https://api.push.apple.com" } }
