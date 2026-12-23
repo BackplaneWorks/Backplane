@@ -896,35 +896,52 @@ impl Hub {
         if idxs.is_empty() {
             return out;
         }
+        // Offload larger prefix/batch scans (>16 misses) to `spawn_blocking` so archive reads
+        // and JSON parsing never stall Tokio async workers.
+        let fetched: Vec<(String, u32, String)> = if idxs.len() > 16 {
+            let store = self.store.clone();
+            tokio::task::spawn_blocking(move || Self::fetch_settings_lines(&store, keys, miss_seqs, idxs))
+                .await
+                .unwrap_or_default()
+        } else {
+            Self::fetch_settings_lines(&self.store, keys, miss_seqs, idxs)
+        };
+        if !fetched.is_empty() {
+            let mut cache = lock_or_recover(&self.setting_cache);
+            for (k, seq, val) in fetched {
+                out.insert(k.clone(), val.clone());
+                cache.put(k, seq, val);
+            }
+        }
+        out
+    }
+    fn fetch_settings_lines(
+        store: &Store,
+        keys: Vec<String>,
+        miss_seqs: Vec<u32>,
+        idxs: Vec<usize>,
+    ) -> Vec<(String, u32, String)> {
         let mut fetched: Vec<(String, u32, String)> = Vec::with_capacity(keys.len());
-        if let Ok(lines) = self.store.get_many(&idxs) {
+        if let Ok(lines) = store.get_many(&idxs) {
             for ((k, seq), line) in keys.into_iter().zip(miss_seqs).zip(lines) {
                 if let Some(val) = serde_json::from_str::<Value>(&line)
                     .ok()
                     .and_then(|v| v["value"].as_str().map(str::to_string))
                 {
-                    out.insert(k.clone(), val.clone());
                     fetched.push((k, seq, val));
                 }
             }
         } else {
             for ((k, seq), idx) in keys.into_iter().zip(miss_seqs).zip(idxs) {
-                if let Some(val) = self.store.get(idx).ok()
+                if let Some(val) = store.get(idx).ok()
                     .and_then(|l| serde_json::from_str::<Value>(&l).ok())
                     .and_then(|v| v["value"].as_str().map(str::to_string))
                 {
-                    out.insert(k.clone(), val.clone());
                     fetched.push((k, seq, val));
                 }
             }
         }
-        if !fetched.is_empty() {
-            let mut cache = lock_or_recover(&self.setting_cache);
-            for (k, seq, val) in fetched {
-                cache.put(k, seq, val);
-            }
-        }
-        out
+        fetched
     }
     /// Read all settings whose key starts with `prefix`, off the `model.read()` lock.
     pub async fn settings_with_prefix(&self, prefix: &str) -> std::collections::BTreeMap<String, String> {
