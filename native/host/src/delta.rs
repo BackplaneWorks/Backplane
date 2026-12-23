@@ -1381,8 +1381,8 @@ mod tests {
         new_m.insert("bots".into(), bots_val.clone());
         new_m.insert("sideTabs".into(), tabs_val.clone());
 
-        let old_inv = Arc::new(InvValues { rooms: Arc::clone(&rooms_arc), groups_to: Arc::clone(&groups_arc), jump: Packed::from_hot(old_j.clone()) });
-        let new_inv = Arc::new(InvValues { rooms: Arc::clone(&rooms_arc), groups_to: Arc::clone(&groups_arc), jump: Packed::from_hot(new_j.clone()) });
+        let old_inv = Arc::new(InvValues::new(Arc::clone(&rooms_arc), Arc::clone(&groups_arc), Packed::from_hot(old_j.clone())));
+        let new_inv = Arc::new(InvValues::new(Arc::clone(&rooms_arc), Arc::clone(&groups_arc), Packed::from_hot(new_j.clone())));
         let old_snap = SnapFields { charge: Default::default(), id: 1, inv_id: 1, fields: old_m.into(), core: None, inv: Some(old_inv), first_bot_name: None };
         let new_snap = SnapFields { charge: Default::default(), id: 2, inv_id: 2, fields: new_m.into(), core: None, inv: Some(new_inv), first_bot_name: None };
 

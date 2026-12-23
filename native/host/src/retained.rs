@@ -145,9 +145,15 @@ struct Buffers {
 }
 static POOL: Mutex<Vec<Buffers>> = Mutex::new(Vec::new());
 
-pub(crate) fn release_buffers() {
+/// Drain only the transient deflate/parse scratch buffers (`POOL`), leaving the
+/// bounded hot-decoded tiers (`HOT_PACKED`, `HOT_PROCESSED_BLOCKS`) warm for active clients.
+pub(crate) fn release_scratch_buffers() {
     let buffers = std::mem::take(&mut *POOL.lock().unwrap_or_else(|e| e.into_inner()));
     drop(buffers);
+}
+
+pub(crate) fn release_buffers() {
+    release_scratch_buffers();
     release_hot_packed();
     crate::present::thread::release_hot_processed_blocks();
 }

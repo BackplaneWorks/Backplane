@@ -1033,6 +1033,7 @@ struct UsageCacheEntry {
     usage_global_rev: u64,
     usage_acct_rev: u64,
     usage_thread_rev: u64,
+    usage_nonlive_thread_rev: u64,
     usage_kids_global_rev: u64,
     usage_kids_rev: u64,
     id: String,
@@ -1040,8 +1041,7 @@ struct UsageCacheEntry {
     next_quota_reset: u64,
     built_now_gt_zero: bool,
     was_running: bool,
-    is_bot: bool,
-    nonlive_fp: u64,
+    usage_s: String,
     chip_tv_sum: String,
     self_mix: String,
     kid_mix: String,
@@ -1050,49 +1050,6 @@ struct UsageCacheEntry {
     valid_until: u64,
     usage: Value,
     chip: String,
-}
-
-fn hash_nonlive_inputs(
-    provider: &str,
-    model: &str,
-    running: bool,
-    usage_s: &str,
-    last_s: &str,
-    self_tv: &str,
-    self_mix: &str,
-    speed_s: &str,
-    tier_s: &str,
-    models_s: &str,
-    ring_s: &str,
-    today_s: &str,
-    effort_s: &str,
-    began: u64,
-    handed: u64,
-    why: &str,
-    last_dur_ms: u64,
-    budget_thread_s: &str,
-) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    provider.hash(&mut h);
-    model.hash(&mut h);
-    running.hash(&mut h);
-    usage_s.hash(&mut h);
-    last_s.hash(&mut h);
-    self_tv.hash(&mut h);
-    self_mix.hash(&mut h);
-    speed_s.hash(&mut h);
-    tier_s.hash(&mut h);
-    models_s.hash(&mut h);
-    ring_s.hash(&mut h);
-    today_s.hash(&mut h);
-    effort_s.hash(&mut h);
-    began.hash(&mut h);
-    handed.hash(&mut h);
-    why.hash(&mut h);
-    last_dur_ms.hash(&mut h);
-    budget_thread_s.hash(&mut h);
-    h.finish()
 }
 
 static USAGE_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<UsageCacheEntry>>> =
@@ -1124,7 +1081,7 @@ const KID_ROLLUP_CACHE_CAP: usize = 64;
 fn compact_kid_mix(raw_mixes: &[&str]) -> String {
     use std::fmt::Write as _;
     let mut priced: Vec<(&str, [u64; 10])> = Vec::new();
-    let mut priced_idx: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut priced_idx: crate::state::FastMap<&str, usize> = Default::default();
     let mut unpriced: Vec<&str> = Vec::new();
     for mix in raw_mixes {
         for line in mix.split('\n') {
@@ -1261,6 +1218,10 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     let bot_id = st.pebble.bot_of_thread(id);
     let usage_acct_rev = if bot_id.is_some() { st.usage_acct_rev } else { 0 };
     let usage_thread_rev = st.usage_thread_rev(id);
+    let usage_nonlive_thread_rev = st.usage_nonlive_thread_rev(id);
+    let usage_kids_global_rev = st.usage_kids_global_rev;
+    let usage_kids_rev = st.usage_kids_rev(id);
+    let running = t.turn == crate::state::Turn::Running;
     let day_num = now / 86_400;
     if let Ok(mut cache) = USAGE_CACHE.lock() {
         if let Some(pos) = cache.iter().position(|e| {
@@ -1268,7 +1229,6 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
                 && e.state_id == state_id
                 && e.usage_global_rev == usage_global_rev
                 && e.usage_acct_rev == usage_acct_rev
-                && e.usage_thread_rev == usage_thread_rev
                 && e.id == id
         }) {
             let last = cache.len() - 1;
@@ -1277,15 +1237,56 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
                 cache.push(e);
             }
             let hit = cache.last_mut().unwrap();
-            if now >= hit.valid_from && now < hit.valid_until {
-                return (hit.usage.clone(), hit.chip.clone());
-            }
-            // Fast in-place `ago`-only patch when only relative timestamps crossed a minute/hour/day
-            // boundary while UTC day and quota window resets are unchanged.
-            if now > 0 && hit.built_now_gt_zero && day_num == hit.day_num && now < hit.next_quota_reset {
-                hit.ago_meta.patch_in_place(&mut hit.usage, now);
-                hit.valid_from = now;
-                hit.valid_until = hit.ago_meta.compute_valid_until(now);
+            if hit.usage_thread_rev == usage_thread_rev {
+                if now >= hit.valid_from && now < hit.valid_until {
+                    return (hit.usage.clone(), hit.chip.clone());
+                }
+                // Fast in-place `ago`-only patch when only relative timestamps crossed a minute/hour/day
+                // boundary while UTC day and quota window resets are unchanged.
+                if now > 0 && hit.built_now_gt_zero && day_num == hit.day_num && now < hit.next_quota_reset {
+                    hit.ago_meta.patch_in_place(&mut hit.usage, now);
+                    hit.valid_from = now;
+                    hit.valid_until = hit.ago_meta.compute_valid_until(now);
+                    return (hit.usage.clone(), hit.chip.clone());
+                }
+            } else if running
+                && now > 0
+                && hit.was_running
+                && hit.built_now_gt_zero
+                && hit.day_num == day_num
+                && now < hit.next_quota_reset
+                && hit.usage_nonlive_thread_rev == usage_nonlive_thread_rev
+                && hit.usage_kids_global_rev == usage_kids_global_rev
+                && hit.usage_kids_rev == usage_kids_rev
+            {
+                // O(1) in-place `turn.live.<id>` streaming patch for BOTH normal threads and bot
+                // threads: reads only `turn.live.<id>` (1 BTreeMap lookup instead of 15) and skips
+                // rebuilding `modelRoles`, `totals`, `sparkBars`, `feeds`/`mems`, `binding_quota_window`,
+                // `efficiency`, and `insights`.
+                let lv = live(st, id);
+                if let Some(turns) = hit.usage.get_mut("turns").and_then(Value::as_array_mut) {
+                    let has_live = turns.first().and_then(|v| v.get("live")).and_then(Value::as_bool) == Some(true);
+                    match (has_live, ts::live_turn_json(&lv)) {
+                        (true, Some(lt)) => turns[0] = lt,
+                        (false, Some(lt)) => turns.insert(0, lt),
+                        (true, None) => { turns.remove(0); }
+                        (false, None) => {}
+                    }
+                }
+                if now < hit.valid_from || now >= hit.valid_until {
+                    hit.ago_meta.patch_in_place(&mut hit.usage, now);
+                    hit.valid_from = now;
+                    hit.valid_until = hit.ago_meta.compute_valid_until(now);
+                }
+                let chip = if hit.kid_mix.is_empty() {
+                    ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str()], Some(&crate::agents::prices::estimate))
+                } else if hit.self_mix.is_empty() {
+                    ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
+                } else {
+                    ts::chip_with_prices_mixes(&hit.usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str(), hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
+                };
+                hit.usage_thread_rev = usage_thread_rev;
+                hit.chip = chip;
                 return (hit.usage.clone(), hit.chip.clone());
             }
         }
@@ -1307,7 +1308,6 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
         tok_owned = format!("tok.{tok_ep}{tok_rc}.");
         tok_owned.as_str()
     };
-    let running = t.turn == crate::state::Turn::Running;
     let lv = live(st, id);
     let sess_ref = st.ext.sess.get(id);
     let sess_began = sess_ref.map_or(0, |s| s.began);
@@ -1338,67 +1338,6 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
     } else {
         ""
     };
-    let nonlive_fp = hash_nonlive_inputs(
-        &t.provider, &t.model, running, usage_s, last_s, self_tv, self_mix,
-        speed_s, tier_s, models_s, ring_s, today_s, effort_s,
-        sess_began, sess_handed, sess_why, last_dur_ms, budget_thread_s,
-    );
-    let usage_kids_global_rev = st.usage_kids_global_rev;
-    let usage_kids_rev = st.usage_kids_rev(id);
-
-    // Fast in-place `turn.live.<id>` streaming patch: when only `turn.live.<id>` (and optionally `ago`)
-    // changed on a running non-bot thread, patch `turns[0]` and recompute `chip` without rebuilding
-    // `modelRoles`, `totals`, `sparkBars`, `binding_quota_window`, `efficiency`, or `insights`.
-    if running && bot_id.is_none() && now > 0 {
-        if let Ok(mut cache) = USAGE_CACHE.lock() {
-            if let Some(pos) = cache.iter().position(|e| {
-                e.st_ptr == st_ptr
-                    && e.state_id == state_id
-                    && e.usage_global_rev == usage_global_rev
-                    && e.usage_acct_rev == usage_acct_rev
-                    && e.usage_kids_global_rev == usage_kids_global_rev
-                    && e.usage_kids_rev == usage_kids_rev
-                    && e.id == id
-                    && !e.is_bot
-                    && e.was_running
-                    && e.built_now_gt_zero
-                    && e.day_num == day_num
-                    && now < e.next_quota_reset
-                    && e.nonlive_fp == nonlive_fp
-            }) {
-                let last = cache.len() - 1;
-                if pos != last {
-                    let e = cache.remove(pos);
-                    cache.push(e);
-                }
-                let hit = cache.last_mut().unwrap();
-                if let Some(turns) = hit.usage.get_mut("turns").and_then(Value::as_array_mut) {
-                    let has_live = turns.first().and_then(|v| v.get("live")).and_then(Value::as_bool) == Some(true);
-                    match (has_live, ts::live_turn_json(&lv)) {
-                        (true, Some(lt)) => turns[0] = lt,
-                        (false, Some(lt)) => turns.insert(0, lt),
-                        (true, None) => { turns.remove(0); }
-                        (false, None) => {}
-                    }
-                }
-                if now < hit.valid_from || now >= hit.valid_until {
-                    hit.ago_meta.patch_in_place(&mut hit.usage, now);
-                    hit.valid_from = now;
-                    hit.valid_until = hit.ago_meta.compute_valid_until(now);
-                }
-                let chip = if hit.kid_mix.is_empty() {
-                    ts::chip_with_prices_mixes(usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str()], Some(&crate::agents::prices::estimate))
-                } else if hit.self_mix.is_empty() {
-                    ts::chip_with_prices_mixes(usage_s, &hit.chip_tv_sum, &lv, &[hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
-                } else {
-                    ts::chip_with_prices_mixes(usage_s, &hit.chip_tv_sum, &lv, &[hit.self_mix.as_str(), hit.kid_mix.as_str()], Some(&crate::agents::prices::estimate))
-                };
-                hit.usage_thread_rev = usage_thread_rev;
-                hit.chip = chip;
-                return (hit.usage.clone(), hit.chip.clone());
-            }
-        }
-    }
 
     let mut bot_inv_parsed: Option<Arc<Value>> = None;
     let bot = bot_id.map(|b| {
@@ -1516,6 +1455,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             usage_global_rev,
             usage_acct_rev,
             usage_thread_rev,
+            usage_nonlive_thread_rev,
             usage_kids_global_rev,
             usage_kids_rev,
             id: id.to_string(),
@@ -1523,8 +1463,7 @@ pub fn usage_and_chip(st: &State, id: &str, now: u64) -> (Value, String) {
             next_quota_reset,
             built_now_gt_zero: now > 0,
             was_running: running,
-            is_bot: bot_id.is_some(),
-            nonlive_fp,
+            usage_s: usage_s.to_string(),
             chip_tv_sum,
             self_mix: self_mix.to_string(),
             kid_mix,
@@ -1662,7 +1601,7 @@ pub(crate) fn task_tree_refs<'a>(st: &'a State, id: &'a str) -> Vec<&'a str> {
     }
     let mut out: Vec<&'a str> = Vec::new();
     let mut todo: Vec<&'a str> = vec![id];
-    let mut seen: std::collections::HashSet<&'a str> = std::collections::HashSet::with_capacity(16);
+    let mut seen: crate::state::FastSet<&'a str> = crate::state::FastSet::with_capacity_and_hasher(16, Default::default());
     seen.insert(id);
     let mut kids: Vec<&'a str> = Vec::new();
     while let Some(p) = todo.pop() {
@@ -2103,6 +2042,56 @@ mod tests {
             miss_us / live_us.max(0.1),
             miss_us / hit_us.max(0.1),
         );
+    }
+
+    #[test]
+    fn usage_and_chip_live_streaming_fast_path_matches_full_rebuild_for_thread_and_bot() {
+        let now: u64 = 1_780_000_000;
+        let mut st = State::new();
+        st.lean = true;
+        st.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/p","at":now - 1000}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Work","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-5-5","at":now - 500}));
+        st.apply(&json!({"$":"ThreadCreated","id":"tbub","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"claude-opus-5-5","at":now - 500}));
+        st.apply(&json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tbub","look":0,"persona":"","at":now - 499}));
+        st.apply(&json!({"$":"SettingSet","key":"uber.bot","value":"b1","at":now - 498}));
+        for tid in ["t1", "tbub"] {
+            st.apply(&json!({"$":"TurnChanged","thread":tid,"state":"running","at":now - 10}));
+            st.apply(&json!({"$":"SettingSet","key":format!("usage.{tid}"),"value":"40000/200000","at":now - 20}));
+            st.apply(&json!({"$":"SettingSet","key":format!("tok.t.{tid}"),"value":"5/10000/50000/2000/3000/0/800000000/5/5","at":now - 20}));
+            st.apply(&json!({"$":"SettingSet","key":format!("tok.tm.{tid}"),"value":"claude|claude-opus-5-5\t5/10000/50000/2000/3000/0/800000000/5/5/0/0","at":now - 20}));
+            st.apply(&json!({"$":"SettingSet","key":format!("turn.last.{tid}"),"value":"2000/10000/500/600/0/160000000/1779999900/c/claude|claude-opus-5-5","at":now - 20}));
+        }
+        st.apply(&json!({"$":"MemorySaved","bot":"b1","key":"k1","kind":"pref","text":"be concise","at":now - 100}));
+
+        let check_parity = |st: &State, tid: &str, t_now: u64| {
+            let cached = usage_and_chip(st, tid, t_now);
+            let fresh_st = st.clone();
+            let fresh = usage_and_chip(&fresh_st, tid, t_now);
+            assert_eq!(cached, fresh, "streaming fast-path mismatch for {tid} at {t_now}");
+        };
+
+        for tid in ["t1", "tbub"] {
+            // Prime cache
+            check_parity(&st, tid, now);
+            // Stream several turn.live updates (including ago boundary crossing + empty -> non-empty -> empty)
+            for (step, (val, dt)) in [
+                ("500/1000/0/100/5000000", 5u64),
+                ("900/2000/100/250/9000000", 65),
+                ("", 70),
+                ("1200/3000/0/400/", 75),
+            ].into_iter().enumerate() {
+                let nl_before = st.usage_nonlive_thread_rev(tid);
+                st.apply(&json!({"$":"SettingSet","key":format!("turn.live.{tid}"),"value":val,"at":now + dt}));
+                assert_eq!(st.usage_nonlive_thread_rev(tid), nl_before, "turn.live must not bump usage_nonlive_thread_rev (step {step})");
+                check_parity(&st, tid, now + dt);
+            }
+        }
+
+        // Non-live bot mutation (MemorySaved) MUST bump usage_nonlive_thread_rev and invalidate cleanly
+        let nl_bot = st.usage_nonlive_thread_rev("tbub");
+        st.apply(&json!({"$":"MemorySaved","bot":"b1","key":"k2","kind":"user","text":"likes rust","at":now + 80}));
+        assert_ne!(st.usage_nonlive_thread_rev("tbub"), nl_bot);
+        check_parity(&st, "tbub", now + 80);
     }
 }
 
