@@ -246,20 +246,49 @@ pub(crate) fn curl(home: &Path, url: &str, headers: &[String], body: Option<&str
 /// Everything a card needs of the hub (Buy.look's options).
 pub struct Opts { pub estimates: bool, pub server: String, pub buy_threads: Vec<String> }
 pub async fn opts(hub: &Arc<Hub>, thread: &str) -> Opts {
-    let on = hub.setting("order.enabled").await.unwrap_or_default() != "off";
-    let g = |k: &'static str| async move { hub.setting(k).await.unwrap_or_default() };
-    let tel_off = crate::settings::telemetry::off(&g("telemetry.share").await, &g("telemetry.usage.asked").await, &g("onboard.usage").await);
-    // telemetry off: nothing goes to the order server unasked (no estimate, no health check)
-    let est = on && !tel_off && hub.setting("order.estimates").await.filter(|s| !s.is_empty()).unwrap_or_else(|| "on".into()) != "off";
-    let server = server_of(&hub.setting("order.server").await.unwrap_or_default());
-    // the project's buy threads (their ids), so the card can say what of it was ordered
-    let ids: Vec<String> = {
-        let buy_snap = { hub.model().await.settings_snapshot(&["buy."], &[]) };
-        let buy_ids: Vec<String> = buy_snap.resolve_seqs().into_keys().filter_map(|k| k.strip_prefix("buy.").map(str::to_string)).collect();
+    const EXACT: [&str; 6] = [
+        "order.enabled",
+        "telemetry.share",
+        "telemetry.usage.asked",
+        "onboard.usage",
+        "order.estimates",
+        "order.server",
+    ];
+    let (project, snap) = {
         let m = hub.model().await;
         let project = m.threads.get(thread).map(|t| t.project.clone()).unwrap_or_default();
+        let snap = m.settings_snapshot(&["buy."], &EXACT);
+        (project, snap)
+    };
+    let resolved = snap.resolve_seqs();
+    let mut exact_pairs: Vec<(String, u32)> = Vec::with_capacity(EXACT.len());
+    for &k in &EXACT {
+        if let Some(&s) = resolved.get(k).filter(|&&s| s > 0) {
+            exact_pairs.push((k.to_string(), s));
+        }
+    }
+    let exact_vals: std::collections::HashMap<String, String> = if exact_pairs.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        let vals = hub.settings_by_key_seqs(&exact_pairs);
+        exact_pairs.into_iter().map(|(k, _)| k).zip(vals).collect()
+    };
+    let g = |k: &str| exact_vals.get(k).map(String::as_str).unwrap_or("");
+    let on = g("order.enabled") != "off";
+    let tel_off = crate::settings::telemetry::off(g("telemetry.share"), g("telemetry.usage.asked"), g("onboard.usage"));
+    // telemetry off: nothing goes to the order server unasked (no estimate, no health check)
+    let est_raw = g("order.estimates");
+    let est = on && !tel_off && (if est_raw.is_empty() { "on" } else { est_raw }) != "off";
+    let server = server_of(g("order.server"));
+    // the project's buy threads (their ids), so the card can say what of it was ordered
+    let buy_ids: Vec<String> = resolved.into_keys().filter_map(|k| k.strip_prefix("buy.").map(str::to_string)).collect();
+    let ids: Vec<String> = if buy_ids.is_empty() {
+        Vec::new()
+    } else {
+        let m = hub.model().await;
         let mut v: Vec<String> = buy_ids.into_iter().filter(|id| m.threads.get(id).map_or(false, |t| t.project == project)).collect();
-        v.sort(); v
+        v.sort();
+        v
     };
     Opts { estimates: est, server, buy_threads: ids }
 }

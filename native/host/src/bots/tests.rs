@@ -1197,6 +1197,78 @@ async fn owner_outbox_skips_held_queued_local_tickets_and_routes_on_unhold() {
     until(&hub, |l| l.iter().any(|e| e["$"] == "RunSet" && e["conv"] == conv.as_str())).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn owner_legacy_reads_hub_store_emits_zero_commits_when_pending_restores_cleared_and_heals_zombie() {
+    let (hub, bots, _r) = start("owner-legacy-fix", "").await;
+    let r = rpc(&hub, "bots.create", json!({"name":"bub","uber":true})).await;
+    assert_eq!(r["ok"], true);
+    until(&hub, |l| l.iter().any(|e| e["$"] == "UberSet") && l.iter().any(|e| e["$"] == "WorktreeSet")).await;
+    assert!(bots.uber_init_now(now_s()).await > 0);
+    let ub = bots.world_read().await.uber_bot();
+    let conv = format!("system:{ub}");
+
+    // Hold the conversation and file 5 inbound mails so they sit in triage.queue.* with valid owner.mail.* tickets.
+    hub.commit(&json!({"$":"SettingSet","key":super::mail::route::Ctx::hold_key(&ub, &conv),"value":"held","at":now_s()})).await.unwrap();
+    for i in 0..5 {
+        let res = rpc(&hub, "mail.send", json!({"to":format!("bot:{ub}"),"conv":conv,"text":format!("queued {i}")})).await;
+        assert_eq!(res["ok"], true, "{res}");
+    }
+    bots.idle().await;
+    assert_eq!(bots.owner_records().await.len(), 5);
+
+    // 1. All 5 tickets are already pending in Hub/Store (even though World::kept() excludes owner.mail.pending.* / owner.mail.local.*):
+    //    owner_legacy() MUST emit 0 commits!
+    let len0 = hub.store.len();
+    bots.owner_legacy().await;
+    bots.idle().await;
+    assert_eq!(hub.store.len(), len0, "owner_legacy() must emit 0 commits when queued items already have pending tickets");
+
+    // 2. Clear one pending ticket (simulating a stop that cleared pending without removing from triage.queue.*):
+    //    owner_legacy() must restore ONLY that valid ticket from owner.mail.local.* in Hub/Store and never emit owner:["","",""].
+    let recs = bots.owner_records().await;
+    let target_key = mail::owner::key(&recs[0]);
+    let target_id = recs[0]["id"].as_str().unwrap().to_string();
+    hub.commit(&json!({"$":"SettingSet","key":mail::owner::pending_key(&target_key),"value":"","at":now_s()})).await.unwrap();
+    bots.idle().await;
+    assert_eq!(bots.owner_records().await.len(), 4);
+
+    let len1 = hub.store.len();
+    bots.owner_legacy().await;
+    bots.idle().await;
+    assert_eq!(hub.store.len() - len1, 3, "owner_legacy() should restore exactly 1 ticket (3 SettingSet events)");
+    assert_eq!(bots.owner_records().await.len(), 5, "cleared pending ticket must be restored");
+    let restored: Value = serde_json::from_str(&hub.setting(&mail::owner::pending_key(&target_key)).await.unwrap()).unwrap();
+    assert_eq!(restored["id"].as_str(), Some(target_id.as_str()));
+    assert!(hub.setting(&mail::owner::map_key("")).await.unwrap_or_default().is_empty(), "must never emit owner.mail.id.");
+
+    // Second owner_legacy() call must again emit 0 commits.
+    let len2 = hub.store.len();
+    bots.owner_legacy().await;
+    assert_eq!(hub.store.len(), len2, "second owner_legacy() must emit 0 commits");
+
+    // 3. Pre-existing zombie keys from earlier hubs must be self-healed once, then 0 commits thereafter.
+    let zombie = r#"owner:["","",""]"#;
+    hub.commit_many(&[
+        json!({"$":"SettingSet","key":mail::owner::pending_key(zombie),"value":"{\"uid\":null}","at":now_s()}),
+        json!({"$":"SettingSet","key":mail::owner::map_key(""),"value":zombie,"at":now_s()}),
+    ]).await.unwrap();
+    bots.idle().await;
+
+    let len3 = hub.store.len();
+    bots.owner_legacy().await;
+    bots.idle().await;
+    assert_eq!(hub.store.len() - len3, 2, "owner_legacy() should self-heal both zombie keys once");
+    assert_eq!(hub.setting(&mail::owner::pending_key(zombie)).await.unwrap_or_default(), "");
+    assert_eq!(hub.setting(&mail::owner::map_key("")).await.unwrap_or_default(), "");
+
+    let len4 = hub.store.len();
+    bots.owner_legacy().await;
+    assert_eq!(hub.store.len(), len4, "post-heal owner_legacy() must emit 0 commits");
+
+    // 4. Defensive guard in register(): invalid/null ticket produces 0 events.
+    assert!(mail::owner::register(&mail::owner::attempt(&Value::Null, "", 1, "s"), now_s()).is_empty());
+}
+
 pub(crate) async fn start_recording(hub: Arc<Hub>) -> Arc<Bots> {
     Bots::start_with(hub, Arc::new(Arc::new(Rec::default()))).await
 }

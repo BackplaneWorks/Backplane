@@ -37,8 +37,22 @@ pub fn receipt_key(sender: &str, term: u64, k: &str) -> String { format!("owner.
 fn hold_key(bot: &str, conv: &str) -> String { format!("triage.hold.{}", show(&json!([bot, conv]))) }
 fn queue_key(bot: &str, conv: &str) -> String { format!("triage.queue.{}", show(&json!([bot, conv]))) }
 
+/// Zombie key produced by earlier `owner_legacy()` boots when `owner.mail.local.*` was absent from `World::settings`.
+const ZOMBIE_OWNER_KEY: &str = r#"owner:["","",""]"#;
+
+fn is_valid_ticket(r: &Value) -> bool {
+    !gs(r, "id").is_empty()
+        && !gs(r, "uid").is_empty()
+        && r["mail"].is_object()
+        && !gs(&r["mail"], "id").is_empty()
+}
+
 /// Owner.register: the mapping from the mail's id, the local copy and the pending ticket
-pub fn register(r: &Value, now: u64) -> Vec<Value> { let k = key(r); vec![set(&map_key(gs(r, "id")), &k, now), set(&local_key(&k), &show(r), now), set(&pending_key(&k), &show(r), now)] }
+pub fn register(r: &Value, now: u64) -> Vec<Value> {
+    if !is_valid_ticket(r) { return vec![] }
+    let k = key(r);
+    vec![set(&map_key(gs(r, "id")), &k, now), set(&local_key(&k), &show(r), now), set(&pending_key(&k), &show(r), now)]
+}
 
 /// Owner.remote: this machine has an uberbot of the same conversation and is not its holder
 pub fn remote(w: &World) -> bool { w.ub_on() && !w.holder_me() }
@@ -155,7 +169,7 @@ impl Bots {
                 records.into_iter().filter(|r| {
                     if !gs(r, "to").is_empty() { return true }
                     let (conv, id) = (gs(r, "conv"), gs(r, "id"));
-                    if conv.is_empty() || id.is_empty() { return true }
+                    if conv.is_empty() || id.is_empty() { return false }
                     let Some(hdr) = w.mail.headers(conv).iter().find(|h| h.id == id) else { return true };
                     let only_owner = hdr.to == ub_addr || (hdr.to.starts_with("room:") && !mail_on);
                     if !only_owner || hdr.kind == "launch" || super::done::triage_end_thread(id).is_some() { return true }
@@ -220,42 +234,136 @@ impl Bots {
             }
         }
     }
-    /// Owner.legacy (OwnerJob's start): every queued input of the uberbot has a ticket: one written before tickets existed gets its first, one a stop put back gets its own again
+    /// Owner.legacy (OwnerJob's start): every queued input of the uberbot has a ticket: one written before tickets existed gets its first, one a stop put back gets its own again.
+    /// Reads `owner.mail.pending.*` and `owner.mail.local.*` from `Hub`/`Store` (since `World::kept()` intentionally excludes them) and self-heals any legacy `owner:["","",""]` zombie keys once.
     pub async fn owner_legacy(&self) {
         if crate::copy::on() { return }
         let _tx = self.tx_lock().await;
-        let settings = { self.world_read().await.settings.clone() };
-        let mut entries = settings.entries_with_prefix("triage.queue.");
-        entries.sort_by(|a, b| b.0.cmp(&a.0));
-        let non_empty: Vec<(String, String, Vec<String>)> = entries.into_iter().filter_map(|(k, raw)| {
-            if raw.len() <= 2 { return None }
-            let parts: Vec<String> = serde_json::from_str(&k[13..]).ok()?;
-            let [bot, conv] = <[String; 2]>::try_from(parts).ok()?;
-            let ids: Vec<String> = serde_json::from_str(&raw).ok()?;
-            (!ids.is_empty()).then_some((bot, conv, ids))
-        }).collect();
-        if non_empty.is_empty() { return }
-        let (evs, to_track) = {
-            let w = self.world_read().await; let (now, seq) = (now_s(), self.hub.store.len());
-            let mut evs = vec![];
-            let mut to_track = vec![];
-            for (bot, conv, ids) in non_empty {
+        let (now, seq) = (now_s(), self.hub.store.len());
+        let (ub, uid, me, term, candidates) = {
+            let w = self.world_read().await;
+            let mut entries = w.settings.entries_with_prefix("triage.queue.");
+            entries.sort_by(|a, b| b.0.cmp(&a.0));
+            let mut candidates: Vec<(String, Body)> = Vec::new();
+            for (k, raw) in entries {
+                if raw.len() <= 2 { continue }
+                let Ok(parts) = serde_json::from_str::<Vec<String>>(&k[13..]) else { continue };
+                let Ok([bot, conv]) = <[String; 2]>::try_from(parts) else { continue };
                 if !w.triage_owner(&bot) { continue }
+                let Ok(ids) = serde_json::from_str::<Vec<String>>(&raw) else { continue };
+                if ids.is_empty() { continue }
+                let headers = w.mail.headers(&conv);
+                let conv_rec = w.mail.conv(&conv);
                 for id in ids {
-                    let Some(m) = w.mail.headers(&conv).iter().find(|h| h.id == id).cloned() else { continue };
-                    let key = settings.get(&map_key(&id)).map(|v| v.into_owned()).unwrap_or_default();
-                    if key.is_empty() { to_track.push((w.uber_bot(), w.uid(), w.me(), w.lease().1, Body { conv: w.mail.conv(&conv), mail: m, text: String::new() })) }
-                    else if settings.get(&pending_key(&key)).map_or(true, |v| v.is_empty()) { // Owner.waiting.known
-                        let prior: Value = serde_json::from_str(&settings.get(&local_key(&key)).map(|v| v.into_owned()).unwrap_or_default()).unwrap_or(Value::Null);
-                        evs.extend(register(&attempt(&prior, "", w.lease().1, &format!("{now}:{seq}")), now));
-                    }
+                    let Some(m) = headers.iter().find(|h| h.id == id).cloned() else { continue };
+                    let existing_key = w.settings.get(&map_key(&id)).map(|v| v.into_owned()).unwrap_or_default();
+                    candidates.push((existing_key, Body { conv: conv_rec.clone(), mail: m, text: String::new() }));
                 }
             }
-            (evs, to_track)
+            (w.uber_bot(), w.uid(), w.me(), w.lease().1, candidates)
         };
-        let mut evs = evs;
-        for (ub, uid, me, term, b) in &to_track {
-            evs.extend(self.owner_track_snap(ub, uid, me, *term, b).await);
+
+        let zombie_pending = pending_key(ZOMBIE_OWNER_KEY);
+        let zombie_map = map_key("");
+        let mut evs: Vec<Value> = Vec::new();
+
+        // Batch-resolve `owner.mail.pending.*`, `owner.mail.local.*`, and zombie `owner.mail.id.` off `bots.world`.
+        let snap = {
+            self.hub.model().await.settings_snapshot(&["owner.mail.pending.", "owner.mail.local."], &[&zombie_map])
+        };
+        let resolved_seqs = snap.resolve_seqs();
+
+        // First batch read: zombie keys + `pending_key(&existing_key)` for all candidates that already have a map key.
+        let mut batch1_keys: Vec<(String, u32)> = Vec::new();
+        let mut seen_b1: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for zk in [&zombie_pending, &zombie_map] {
+            if let Some(&s) = resolved_seqs.get(zk.as_str()).filter(|&&s| s > 0) {
+                if seen_b1.insert(zk.clone()) {
+                    batch1_keys.push((zk.clone(), s));
+                }
+            }
+        }
+        for (existing_key, _) in &candidates {
+            if existing_key.is_empty() { continue }
+            let pk = pending_key(existing_key);
+            if let Some(&s) = resolved_seqs.get(&pk).filter(|&&s| s > 0) {
+                if seen_b1.insert(pk.clone()) {
+                    batch1_keys.push((pk, s));
+                }
+            }
+        }
+        let batch1_vals: std::collections::HashMap<String, String> = if batch1_keys.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            let vals = self.hub.settings_by_key_seqs(&batch1_keys);
+            batch1_keys.into_iter().map(|(k, _)| k).zip(vals).collect()
+        };
+
+        // Self-heal pre-existing zombie keys once (only if currently non-empty in Hub/Store).
+        if batch1_vals.get(&zombie_pending).is_some_and(|v| !v.is_empty()) {
+            evs.push(set(&zombie_pending, "", now));
+        }
+        if batch1_vals.get(&zombie_map).is_some_and(|v| v == ZOMBIE_OWNER_KEY) {
+            evs.push(set(&zombie_map, "", now));
+        }
+
+        // Second batch read: `local_key(&existing_key)` only for candidates whose `pending_key` is missing/empty.
+        let mut batch2_keys: Vec<(String, u32)> = Vec::new();
+        let mut seen_b2: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (existing_key, _) in &candidates {
+            if existing_key.is_empty() { continue }
+            let pk = pending_key(existing_key);
+            if batch1_vals.get(&pk).is_some_and(|v| !v.is_empty()) { continue }
+            let lk = local_key(existing_key);
+            if let Some(&s) = resolved_seqs.get(&lk).filter(|&&s| s > 0) {
+                if seen_b2.insert(lk.clone()) {
+                    batch2_keys.push((lk, s));
+                }
+            }
+        }
+        let batch2_vals: std::collections::HashMap<String, String> = if batch2_keys.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            let vals = self.hub.settings_by_key_seqs(&batch2_keys);
+            batch2_keys.into_iter().map(|(k, _)| k).zip(vals).collect()
+        };
+
+        let stamp = format!("{now}:{seq}");
+        for (existing_key, body) in &candidates {
+            if existing_key.is_empty() {
+                evs.extend(self.owner_track_snap(&ub, &uid, &me, term, body).await);
+                continue;
+            }
+            let pk = pending_key(existing_key);
+            if batch1_vals.get(&pk).is_some_and(|v| !v.is_empty()) {
+                continue;
+            }
+            let lk = local_key(existing_key);
+            let prior: Value = batch2_vals
+                .get(&lk)
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .unwrap_or(Value::Null);
+            if is_valid_ticket(&prior) {
+                evs.extend(register(&attempt(&prior, "", term, &stamp), now));
+            } else {
+                // Corrupt/missing local ticket: rebuild from the real Body instead of emitting owner:["","",""].
+                let addr_str = format!("bot:{ub}");
+                let m = &body.mail;
+                let addressed = m.to == addr_str || body.conv.parts.iter().any(|p| *p == addr_str);
+                let inbound = m.from != addr_str && (m.to == addr_str || m.to.starts_with("room:"));
+                if addressed && inbound && !uid.is_empty() && !m.id.is_empty() {
+                    let rec = json!({
+                        "uid": uid,
+                        "origin": me,
+                        "mail": super::file::mail_json(m),
+                        "conversation": super::file::conv_json(&body.conv),
+                        "id": m.id,
+                        "conv": m.conv,
+                        "stamp": format!("{}:{}:{}", m.at, seq, term),
+                    });
+                    evs.extend(register(&rec, m.at));
+                }
+            }
         }
         if !evs.is_empty() { self.owner_commit(evs).await }
     }

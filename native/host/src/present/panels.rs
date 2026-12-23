@@ -77,18 +77,23 @@ fn first_line(t: &str, n: usize) -> String { let l = t.trim().split('\n').next()
 /// Bg.mark and Bg.outcome write them), as each call's `{type, model, ask, since, until, steps, tokens, outcome, last, shown}`: what it was asked, its
 /// type and model, when it started and ended, how many steps it took, its newest step and newest few (oldest first). Nothing guessed: a field the log has not got is empty.
 pub fn sub_log(rows: &[(String, String, String, u64)]) -> Value {
+    sub_log_iter(rows.iter().map(|(c, k, t, a)| (c.as_str(), k.as_str(), t.as_str(), *a)))
+}
+
+/// Streaming zero-clone variant of `sub_log` for callers holding borrowed or `Arc`-shared rows.
+pub fn sub_log_iter<'a>(rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str, u64)>) -> Value {
     let mut m = serde_json::Map::new();
     for (call, kind, text, at) in rows {
         if call.is_empty() { continue }
-        let o = m.entry(call.clone()).or_insert_with(|| json!({"type": "", "model": "", "ask": "", "since": 0, "until": 0, "steps": 0, "tokens": 0, "outcome": "", "last": null, "shown": [], "title": "", "kind": "", "end": "", "about": false}));
+        let o = m.entry(call.to_string()).or_insert_with(|| json!({"type": "", "model": "", "ask": "", "since": 0, "until": 0, "steps": 0, "tokens": 0, "outcome": "", "last": null, "shown": [], "title": "", "kind": "", "end": "", "about": false}));
         // newest first: the oldest start stays, with what it was called and its kind ("start:subagent")
         if kind.starts_with("start") { o["since"] = json!(at); o["title"] = json!(first_line(text, 160)); o["kind"] = json!(kind.strip_prefix("start:").unwrap_or("")); continue }
-        match kind.as_str() {
+        match kind {
             "end" => { if o["until"] == 0 { o["until"] = json!(at); o["end"] = json!(text.trim()) } }
             "about" => { if o["ask"] == "" { let a: Value = serde_json::from_str(text).unwrap_or(Value::Null);
                 o["type"] = json!(a["type"].as_str().unwrap_or("")); o["model"] = json!(a["model"].as_str().unwrap_or("")); o["ask"] = json!(a["prompt"].as_str().unwrap_or("").trim());
                 o["about"] = json!(true); if o["title"] == "" { o["title"] = json!(first_line(a["description"].as_str().unwrap_or(""), 160)) }
-                if o["since"] == 0 || o["since"].as_u64().unwrap_or(0) > *at { o["since"] = json!(at) } } }
+                if o["since"] == 0 || o["since"].as_u64().unwrap_or(0) > at { o["since"] = json!(at) } } }
             // a tool's result is no step of its own; a foreground subagent's answer ends it (Sub.reply)
             "result" => {}
             "reply" => { if o["until"] == 0 { let a: Value = serde_json::from_str(text).unwrap_or(Value::Null); o["until"] = json!(at);
@@ -97,7 +102,7 @@ pub fn sub_log(rows: &[(String, String, String, u64)]) -> Value {
                 o["outcome"] = json!(a["summary"].as_str().unwrap_or("").trim()); o["tokens"] = json!(a["usage"]["total_tokens"].as_u64().unwrap_or(0)); } }
             _ => {
                 let n = o["steps"].as_u64().unwrap_or(0); o["steps"] = json!(n + 1);
-                if o["since"] == 0 || o["since"].as_u64().unwrap_or(0) > *at { o["since"] = json!(at) }
+                if o["since"] == 0 || o["since"].as_u64().unwrap_or(0) > at { o["since"] = json!(at) }
                 let step = json!({"kind": if kind == "say" { "Said".to_string() } else { super::thread::shown_name(kind) }, "text": first_line(text, 200)});
                 if n == 0 { o["last"] = step.clone() }
                 if (n as usize) < SHOWN { if let Some(a) = o["shown"].as_array_mut() { a.insert(0, step) } }
