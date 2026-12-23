@@ -513,6 +513,15 @@ fn step2glb(cache: &Cache, tool: &str, workers: Option<usize>, jobs: Vec<Job>, s
     failed.into_inner().unwrap_or_default()
 }
 
+fn freecad_worker_cmd(program: &str, gui: bool, nice: i32, py: &Path, list: &Path) -> std::process::Command {
+    let mut c = nice_cmd(program, nice);
+    stepglb::headless(&mut c);
+    if gui { c.arg(py).env("BP_GUI", "1"); }
+    else { c.args(stepglb::console_args(program)).args(["-c", "import os; exec(open(os.environ['BP_PY']).read())"]).env("BP_PY", py); }
+    c.env("BP_JOBS", list).envs(stepglb::NORMAL.env());
+    c
+}
+
 /// One FreeCAD flavour over `jobs`: K worker processes sharing a job file, outputs polled and published as they appear.
 fn freecad(opts: Opts, cache: &Cache, gui: bool, program: &str, jobs: Vec<Job>, stop: &AtomicBool, on_ready: &(dyn Fn(&str, Result<PathBuf, String>) + Sync)) -> Failed {
     let Ok(stage) = stepglb::stage(&cache.dir.join("batch").to_string_lossy(), "b-") else { return jobs.into_iter().map(|j| (j, "cannot make a folder in the model cache".into())).collect() };
@@ -528,12 +537,7 @@ fn freecad(opts: Opts, cache: &Cache, gui: bool, program: &str, jobs: Vec<Job>, 
     }
     let mut pending: Vec<usize> = (0..jobs.len()).collect();
     let spawn = |n: usize| -> Vec<std::process::Child> {
-        (0..n).filter_map(|_| {
-            let mut c = nice_cmd(program, opts.nice);
-            if gui { stepglb::soft_gl(&mut c); c.arg(&py).env("QT_QPA_PLATFORM", "offscreen").env("BP_GUI", "1"); }
-            else { c.args(["-c", "import os; exec(open(os.environ['BP_PY']).read())"]).env("BP_PY", &py); }
-            c.env("BP_JOBS", &list).envs(stepglb::NORMAL.env()).spawn().ok()
-        }).collect()
+        (0..n).filter_map(|_| freecad_worker_cmd(program, gui, opts.nice, &py, &list).spawn().ok()).collect()
     };
     let mut rounds = 0;
     'rounds: while !pending.is_empty() && rounds < ROUNDS {
@@ -851,6 +855,28 @@ mod tests {
         let n = Mutex::new(0); let stop = AtomicBool::new(true);
         convert(&Cache::new(d.join("other")), vec![jobs[0].clone(), jobs[0].clone()], &tools, &stop, |_, _| *n.lock().unwrap() += 1);
         assert_eq!(*n.lock().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test] fn freecad_batch_workers_run_headless_and_pass_appimage_console_arg() {
+        let d = dir("fc-worker");
+        let ai = d.join("FreeCAD.AppImage");
+        std::fs::write(&ai, b"\x7fELF\x02\x01\x01\x00AI\x02rest").unwrap();
+        let (py, list) = (d.join("batch.py"), d.join("jobs.txt"));
+        for gui in [true, false] {
+            let c = freecad_worker_cmd(&ai.to_string_lossy(), gui, 0, &py, &list);
+            let env: Vec<(String, Option<String>)> = c.get_envs().map(|(k, v)| (k.to_string_lossy().into(), v.map(|v| v.to_string_lossy().into()))).collect();
+            assert!(env.contains(&("QT_QPA_PLATFORM".into(), Some("offscreen".into()))), "gui={gui}: {env:?}");
+            assert!(env.contains(&("FREECAD_QT_QPA_PLATFORM".into(), Some("offscreen".into()))), "gui={gui}: {env:?}");
+            assert!(env.iter().any(|(k, v)| k == "FREECAD_USER_HOME" && v.is_some()), "gui={gui}: {env:?}");
+            let raw_args: Vec<String> = c.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+            let args = if c.get_program() == "nice" { &raw_args[3..] } else { &raw_args[..] };
+            if gui {
+                assert_eq!(args, [py.to_string_lossy()]);
+            } else {
+                assert_eq!(args.first().map(String::as_str), Some("freecadcmd"), "AppImage console must pass freecadcmd first: {args:?}");
+                assert_eq!(args.get(1).map(String::as_str), Some("-c"));
+            }
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

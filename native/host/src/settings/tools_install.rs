@@ -248,7 +248,16 @@ get "$tmp/rel.json" https://api.github.com/repos/FreeCAD/FreeCAD/releases/latest
 # the API answers on one line: one field per line, then the tag, the asset's name and the digest that follows it
 tr ',{}' '\n\n\n' < "$tmp/rel.json" | tr -d ' \r' > "$tmp/fields"
 tag=$(sed -n 's/^"tag_name":"\([^"]*\)".*/\1/p' "$tmp/fields" | head -n 1)
-asset=$(sed -n 's/^"name":"\(FreeCAD_[^"]*-'"$sys"'-[^"]*\.'"$ext"'\)"$/\1/p' "$tmp/fields" | head -n 1)
+# FreeCAD_<tag>-<system>[<oldest macOS it runs on>]-<arch>[-<more>].<ext>: newest stable build this macOS runs, any where the name gives no version
+mac=; case "$sys" in macOS-*) mac=$(sw_vers -productVersion | cut -d. -f1) ;; esac
+asset=$(sed -n 's/^"name":"\(FreeCAD_[^"]*\.'"$ext"'\)"$/\1/p' "$tmp/fields" | awk -v os="${sys%%-*}" -v arch="${sys#*-}" -v mac="$mac" '
+  match($0, "-" os "[0-9]*-" arch "[-.]") {
+    s = substr($0, RSTART + length(os) + 1); v = (s ~ /^[0-9]/) ? s + 0 : 0
+    ex = (substr($0, RSTART + RLENGTH - 1, 1) == ".")
+    st = ($0 !~ /-experimental[-.]/)
+    if (v <= mac + 0 && (best == "" || st > best_st || (st == best_st && (v > top || (v == top && ex > best_ex))))) { best = $0; top = v; best_ex = ex; best_st = st }
+  }
+  END { print best }')
 [ -n "$tag" ] && [ -n "$asset" ] || fail "The latest FreeCAD release has no download for $sys"
 case "$tag$asset" in *[!A-Za-z0-9._-]*) fail 'Unexpected FreeCAD release name' ;; esac
 want=$(awk -v n="\"name\":\"$asset\"" '$0==n { f=1 } f && index($0, "\"digest\":\"sha256:") == 1 { sub(/^"digest":"sha256:/, ""); sub(/".*/, ""); print; exit }' "$tmp/fields")
@@ -862,6 +871,66 @@ mod tests {
         assert!(!ok && out.trim_end().ends_with("Codex size mismatch"), "{out}");
         assert!(!dest.join("codex").exists(), "nothing placed");
         assert!(!dest.join("codex-code-mode-host").exists(), "first asset also withheld on size mismatch");
+        let _ = std::fs::remove_dir_all(&r);
+    }
+    /// The real FreeCAD script against a stand-in `curl`, release list and `sw_vers`: the asset it asked for (none is served, so it stops there).
+    #[cfg(unix)] fn freecad_asset(r: &Path, bin: &Path, serve: &Path, sys: &str, macos: &str, names: &[&str]) -> Option<String> {
+        let assets: Vec<Value> = names.iter().map(|n| json!({"name": n, "digest": format!("sha256:{}", "0".repeat(64))})).collect();
+        std::fs::write(serve.join("latest"), json!({"tag_name": "9.9", "assets": assets}).to_string()).unwrap();
+        std::fs::write(serve.join("macos"), format!("{macos}\n")).unwrap();
+        let o = std::process::Command::new("sh").arg("-c").arg(FREECAD_SH).arg("sh").arg(sys).arg(r.join("freecad"))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display())).output().unwrap();
+        let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+        if err == format!("The latest FreeCAD release has no download for {sys}") { return None }
+        Some(err.strip_prefix("Could not download ").unwrap_or_else(|| panic!("{err}")).to_string())
+    }
+    #[cfg(unix)] #[test] fn the_freecad_script_finds_the_build_for_this_system_in_old_and_new_release_names() {
+        let r = tmp("freecad-names");
+        let serve = r.join("serve"); std::fs::create_dir_all(&serve).unwrap();
+        let bin = serve_curl(&r, &serve);
+        // Write sw_vers once reading from a data file so parallel runs never hit ETXTBSY rewriting the stub.
+        exe(&bin.join("sw_vers"), &format!("#!/bin/sh\ncat {}/macos\n", serve.display()));
+        let old = ["FreeCAD_1.1.4-Linux-aarch64-py311.AppImage", "FreeCAD_1.1.4-Linux-x86_64-py311.AppImage",
+            "FreeCAD_1.1.4-Linux-x86_64-py311.AppImage-SHA256.txt", "FreeCAD_1.1.4-Linux-x86_64-py311.AppImage.zsync",
+            "FreeCAD_1.1.4-macOS-arm64-py311.dmg", "FreeCAD_1.1.4-macOS-arm64-py311.dmg-SHA256.txt", "FreeCAD_1.1.4-macOS-x86_64-py311.dmg"];
+        let new = ["FreeCAD_26.3-Linux-aarch64.AppImage", "FreeCAD_26.3-Linux-x86_64.AppImage.zsync", "FreeCAD_26.3-Linux-x86_64.AppImage",
+            "FreeCAD_26.3-macOS10-x86_64.dmg", "FreeCAD_26.3-macOS11-arm64.dmg", "FreeCAD_26.3-macOS15-arm64.dmg", "FreeCAD_26.3-Windows-x86_64.7z"];
+        let pick = |sys: &str, macos: &str, names: &[&str]| freecad_asset(&r, &bin, &serve, sys, macos, names);
+        for (sys, macos, a, b) in [("Linux-x86_64", "", old[1], new[2]), ("Linux-aarch64", "", old[0], new[0]), ("macOS-x86_64", "10.15", old[6], new[3]),
+            ("macOS-x86_64", "13.6", old[6], new[3]), ("macOS-arm64", "14.7.1", old[4], new[4]), ("macOS-arm64", "15.0", old[4], new[5]), ("macOS-arm64", "26.1", old[4], new[5])] {
+            assert_eq!(pick(sys, macos, &old).as_deref(), Some(a), "{sys} {macos}");
+            assert_eq!(pick(sys, macos, &new).as_deref(), Some(b), "{sys} {macos}");
+        }
+        assert_eq!(pick("macOS-arm64", "14.7.1", &new[5..]), None, "a build for a later macOS only is not one for this Mac");
+        // reverse order: newest compatible build still wins
+        let rev = ["FreeCAD_26.3-macOS15-arm64.dmg", "FreeCAD_26.3-macOS11-arm64.dmg"];
+        assert_eq!(pick("macOS-arm64", "14.7.1", &rev).as_deref(), Some(rev[1]));
+        assert_eq!(pick("macOS-arm64", "15.0", &rev).as_deref(), Some(rev[0]));
+        // plain build beats suffixed build at equal OS version, and stable beats -experimental even on a newer macOS target
+        let exp = ["FreeCAD_26.3-Linux-x86_64-py312.AppImage", "FreeCAD_26.3-Linux-x86_64.AppImage",
+            "FreeCAD_26.3-macOS15-arm64-experimental.dmg", "FreeCAD_26.3-macOS11-arm64.dmg"];
+        assert_eq!(pick("Linux-x86_64", "", &exp).as_deref(), Some(exp[1]));
+        assert_eq!(pick("macOS-arm64", "15.0", &exp).as_deref(), Some(exp[3]));
+        let _ = std::fs::remove_dir_all(&r);
+    }
+    #[cfg(unix)] #[test] fn the_freecad_script_unpacks_a_linux_appimage_and_records_freecadcmd() {
+        use sha2::{Digest, Sha256};
+        let r = tmp("freecad-unpack");
+        let serve = r.join("serve"); std::fs::create_dir_all(&serve).unwrap();
+        let asset = "FreeCAD_26.3-Linux-x86_64.AppImage";
+        let body = "#!/bin/sh\n[ \"$1\" = --appimage-extract ] || exit 2\nmkdir -p squashfs-root/usr/bin\nprintf '#!/bin/sh\\necho FreeCAD 26.3.0\\n' > squashfs-root/usr/bin/freecadcmd\nchmod +x squashfs-root/usr/bin/freecadcmd\n";
+        std::fs::write(serve.join(asset), body).unwrap();
+        let digest = hex::encode(Sha256::digest(body.as_bytes()));
+        std::fs::write(serve.join("latest"), json!({"tag_name": "26.3", "assets": [{"name": asset, "digest": format!("sha256:{digest}")}]}).to_string()).unwrap();
+        let bin = serve_curl(&r, &serve);
+        let dest = r.join("freecad");
+        let o = std::process::Command::new("sh").arg("-c").arg(FREECAD_SH).arg("sh").arg("Linux-x86_64").arg(&dest)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display())).output().unwrap();
+        assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        let expected = dest.join("26.3/usr/bin/freecadcmd");
+        assert_eq!(std::fs::read_to_string(dest.join("command")).unwrap().trim(), expected.to_string_lossy());
+        let v = std::process::Command::new(&expected).arg("--version").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&v.stdout).trim(), "FreeCAD 26.3.0");
         let _ = std::fs::remove_dir_all(&r);
     }
     #[test] fn the_codex_pins_are_whole_and_the_notice_names_the_vendor_script() {
