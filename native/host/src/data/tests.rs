@@ -1209,8 +1209,11 @@ async fn boot_unshared_policies(hub: &Arc<Hub>) -> Arc<crate::statehost::Policie
     pol
 }
 
+static SIDEBAR_CACHE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sidebar_sections_cache_hit_miss_and_invalidation_parity() {
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
     let (h, _port) = up("sec-cache").await;
     let _pol = boot_unshared_policies(&h.hub).await;
     let now = 1_700_000_050u64; // 40s after t1 (at 1700000010), 20s after t3 (1700000030)
@@ -1686,6 +1689,7 @@ async fn bench_perf_rpcs_and_list() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sidebar_sections_parity_and_shared_join_cache() {
+    let _cache_guard = SIDEBAR_CACHE_TEST_LOCK.lock().await;
     let (h, _port) = up("sidebar-sections-parity").await;
     let _pol = boot_unshared_policies(&h.hub).await;
     h.mirrors().set_here("desktop");

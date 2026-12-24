@@ -861,16 +861,28 @@ impl crate::api::RpcHandler for PushRpc {
                 let home = self.0.bots.world_read().await.triage_thread();
                 let urgent = hub.setting(QUIET_URGENT).await.as_deref() == Some("on");
                 let sound = sound_on(hub.setting(SOUND).await.as_deref());
-                let m = hub.model.read().await;
-                for key in keys.iter().rev().take(40) {
-                    let rows: Vec<_> = book.open.iter().filter(|i| &i.key == key).cloned().collect();
-                    let title = m.threads.get(&rows[0].thread).map(|t| t.title.as_str()).unwrap_or("");
-                    let mut say = collapse(&rows, title, &home, "");
+                let items: Vec<(&String, Say, String)> = {
+                    let m = hub.model().await;
+                    keys.iter().rev().take(40).map(|key| {
+                        let rows: Vec<_> = book.open.iter().filter(|i| &i.key == key).cloned().collect();
+                        let title = m.threads.get(&rows[0].thread).map(|t| t.title.as_str()).unwrap_or("");
+                        let mut say = collapse(&rows, title, &home, "");
+                        let root = if streamer {
+                            say.title = "Backplane".into();
+                            say.body = "•••".into();
+                            String::new()
+                        } else {
+                            crate::data::thread_root(&m, &say.thread)
+                        };
+                        (key, say, root)
+                    }).collect()
+                };
+                for (key, say, root) in items {
                     let quick = if streamer {
-                        say.title = "Backplane".into();
-                        say.body = "•••".into();
                         String::new()
-                    } else { crate::data::quick_approval(hub,&crate::data::thread_root(&m,&say.thread),&say.thread,&say.ask).unwrap_or_default() };
+                    } else {
+                        crate::data::quick_approval(hub, &root, &say.thread, &say.ask).unwrap_or_default()
+                    };
                     pending.push(json!({"quick":quick,"through":urgent && say.reason=="needs_you","key":key,"title":say.title,"body":say.body,"thread":say.thread,"ask":say.ask,"subKey":say.sub,"room":say.room,"link":say.link,"kind":say.reason,"hub":hub_url(),"sound":sound}));
                 }
             }

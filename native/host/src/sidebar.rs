@@ -617,32 +617,36 @@ fn tree_shelves_owned<'a>(
     s: Shelves<'a>,
     proj_has_kid: bool,
     child_display_parent: &crate::state::FastMap<&'a str, &'a str>,
+    kids_by: &crate::state::FastMap<&'a str, Vec<&'a str>>,
 ) -> Shelves<'a> {
     if !proj_has_kid || child_display_parent.is_empty() { return s }
-    let total_live = s.pinned.len() + s.active.len() + s.snoozed.len() + s.settled.len();
+    let tree_cap = (child_display_parent.len() + kids_by.len()).min(s.pinned.len() + s.active.len() + s.snoozed.len() + s.settled.len());
     let roots = |v: &[&'a str], seen: &mut crate::state::FastSet<&'a str>| -> Vec<&'a str> {
         let mut out = Vec::with_capacity(v.len());
         for &id in v {
-            // Fast path: threads with no display parent are always their own root; skip
-            // `display_parent` / `parent_raw` / `chain_ok` and `st.threads.get_key_value`.
-            let k = if !child_display_parent.contains_key(id) {
+            // Fast path: standalone threads (neither a display child nor a display parent) are always
+            // their own unique root and can never collide in `seen`, avoiding 10k+ HashSet inserts.
+            if !child_display_parent.contains_key(id) {
+                if !kids_by.contains_key(id) || seen.insert(id) {
+                    out.push(id);
+                }
+                continue;
+            }
+            let r = root(st, id);
+            let k = if std::ptr::eq(r, id) || r == id {
                 id
             } else {
-                let r = root(st, id);
-                if std::ptr::eq(r, id) || r == id {
-                    id
-                } else {
-                    let Some((k, _)) = st.threads.get_key_value(r) else { continue };
-                    k.as_str()
-                }
+                let Some((k, _)) = st.threads.get_key_value(r) else { continue };
+                k.as_str()
             };
             if seen.insert(k) { out.push(k); }
         }
         out
     };
-    let mut seen: crate::state::FastSet<&'a str> = crate::state::FastSet::with_capacity_and_hasher(total_live, Default::default());
+    let mut seen: crate::state::FastSet<&'a str> = crate::state::FastSet::with_capacity_and_hasher(tree_cap, Default::default());
     let pinned = roots(&s.pinned, &mut seen); let active = roots(&s.active, &mut seen); let snoozed = roots(&s.snoozed, &mut seen); let settled = roots(&s.settled, &mut seen);
-    let mut seen_h: crate::state::FastSet<&'a str> = crate::state::FastSet::with_capacity_and_hasher(s.hidden.len(), Default::default()); let hidden = roots(&s.hidden, &mut seen_h);
+    let mut seen_h: crate::state::FastSet<&'a str> = crate::state::FastSet::with_capacity_and_hasher(s.hidden.len().min(child_display_parent.len() + kids_by.len()), Default::default());
+    let hidden = roots(&s.hidden, &mut seen_h);
     Shelves { pinned, active, settled, hidden, snoozed }
 }
 
@@ -692,17 +696,19 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
     let mut projects_with_kids: crate::state::FastSet<&str> = crate::state::FastSet::default();
     let mut child_display_parent: crate::state::FastMap<&str, &str> = crate::state::FastMap::default();
     if st.pebble.thread_parents().next().is_some() {
-        let mut all: Vec<(&str, &Thread)> = st.pebble.thread_parents()
-            .filter_map(|(i, _)| st.threads.get_key_value(i).map(|(k, t)| (k.as_str(), t)))
-            .collect();
-        all.sort_unstable_by(|a, b| tree_before(*a, *b));
-        child_display_parent.reserve(all.len());
-        for (id, t) in all {
+        for (i, _) in st.pebble.thread_parents() {
+            let Some((k, t)) = st.threads.get_key_value(i) else { continue };
+            let id = k.as_str();
             projects_with_kids.insert(t.project.as_str());
             let p = display_parent(st, id);
             if !p.is_empty() {
                 child_display_parent.insert(id, p);
                 kids_by.entry(p).or_default().push(id);
+            }
+        }
+        for kids in kids_by.values_mut() {
+            if kids.len() > 1 {
+                kids.sort_unstable_by(|a, b| tree_before((*a, &st.threads[*a]), (*b, &st.threads[*b])));
             }
         }
     }
@@ -720,6 +726,7 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         need_settled_sort: bool,
         collect_settled: bool,
         settled_count: usize,
+        standalone_settled: usize,
         pinned: Vec<(&'a str, &'a Thread)>,
         active: Vec<(&'a str, &'a Thread)>,
         settled_pairs: Vec<(&'a str, &'a Thread)>,
@@ -736,7 +743,7 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         let proj_has_kid = projects_with_kids.contains(id.as_str());
         let is_open = o.open.contains(id.as_str());
         let need_settled_sort = proj_has_kid && (is_open || !o.query.is_empty());
-        let collect_settled = need_closed_settled || proj_has_kid || is_open || !o.query.is_empty();
+        let collect_settled = need_closed_settled || is_open || !o.query.is_empty();
         let idx = buckets.len();
         proj_idx.insert(id.as_str(), idx);
         let cap_settled = if !collect_settled || need_settled_sort { 0 } else { st.pebble.project_threads(id.as_str()).map_or(0, |s| s.len()) };
@@ -748,6 +755,7 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
             need_settled_sort,
             collect_settled,
             settled_count: 0,
+            standalone_settled: 0,
             pinned: Vec::new(),
             active: Vec::new(),
             settled_pairs: Vec::new(),
@@ -784,8 +792,17 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
             Shelf::Active => b.active.push((id.as_str(), t)),
             Shelf::Settled => {
                 b.settled_count += 1;
-                if b.need_settled_sort { b.settled_pairs.push((id.as_str(), t)) }
-                else if b.collect_settled { b.settled_raw.push(id.as_str()) }
+                if b.need_settled_sort {
+                    b.settled_pairs.push((id.as_str(), t));
+                } else if b.collect_settled {
+                    b.settled_raw.push(id.as_str());
+                } else if b.proj_has_kid {
+                    if child_display_parent.contains_key(id.as_str()) || kids_by.contains_key(id.as_str()) {
+                        b.settled_raw.push(id.as_str());
+                    } else {
+                        b.standalone_settled += 1;
+                    }
+                }
             }
             Shelf::Hidden => b.hidden.push(id.as_str()),
             Shelf::Snoozed => b.snoozed.push((id.as_str(), until)),
@@ -822,8 +839,8 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
             hidden: b.hidden,
             snoozed: b.snoozed.into_iter().map(|(id, _)| id).collect(),
         };
-        let sh = tree_shelves_owned(st, raw, b.proj_has_kid, &child_display_parent);
-        let settled_count = if b.proj_has_kid { sh.settled.len() } else { b.settled_count };
+        let sh = tree_shelves_owned(st, raw, b.proj_has_kid, &child_display_parent, &kids_by);
+        let settled_count = if b.proj_has_kid { b.standalone_settled + sh.settled.len() } else { b.settled_count };
         let key = if has_order_keys { kbuf.clear(); kbuf.push_str("project:"); kbuf.push_str(b.id); order_key_hex(st, &kbuf, "active") } else { "" };
         ps.push(Planned { id: b.id, created: b.created, latest: b.latest, key, sh, settled_sorted: b.need_settled_sort, settled_count, proj_has_kid: b.proj_has_kid });
     }
@@ -1260,6 +1277,42 @@ mod tests {
         let s = fold(&[PC, &tc("a", 11), &tc("b", 12), r#"{"$":"SettingSet","key":"thread.parent.b","value":"a","at":13}"#, r#"{"$":"SettingSet","key":"thread.tree.a","value":"1","at":14}"#]);
         let open = HashSet::new(); let v = projects(&s, &opts(&open, 100));
         let rows = v[0]["threads"].as_array().unwrap(); assert_eq!(rows.len(), 2); assert_eq!((rows[0]["id"].as_str().unwrap(), rows[0]["children"].as_u64().unwrap()), ("h|a", 1)); assert_eq!((rows[1]["id"].as_str().unwrap(), rows[1]["depth"].as_u64().unwrap()), ("h|b", 1));
+    }
+
+    #[test] fn plan_for_mode_closed_with_trees_matches_full_plan() {
+        let mut lines: Vec<String> = vec![PC.into()];
+        // Active parent + settled child (root promoted to active, must NOT count in settled)
+        lines.push(tc("p_act", 50));
+        lines.push(tc("c_set", 40));
+        lines.push(r#"{"$":"ThreadSettled","id":"c_set","manual":true,"at":45}"#.into());
+        lines.push(r#"{"$":"SettingSet","key":"thread.parent.c_set","value":"p_act","at":46}"#.into());
+        // Settled parent + 2 settled children (all collapse to 1 settled root)
+        lines.push(tc("p_set", 30));
+        lines.push(tc("c_set1", 31));
+        lines.push(tc("c_set2", 32));
+        lines.push(r#"{"$":"ThreadSettled","id":"p_set","manual":true,"at":35}"#.into());
+        lines.push(r#"{"$":"ThreadSettled","id":"c_set1","manual":true,"at":36}"#.into());
+        lines.push(r#"{"$":"ThreadSettled","id":"c_set2","manual":true,"at":37}"#.into());
+        lines.push(r#"{"$":"SettingSet","key":"thread.parent.c_set1","value":"p_set","at":38}"#.into());
+        lines.push(r#"{"$":"SettingSet","key":"thread.parent.c_set2","value":"p_set","at":39}"#.into());
+        // 30 standalone settled threads
+        for i in 0..30u64 {
+            let tid = format!("s_{i:02}");
+            lines.push(tc(&tid, 10 + i));
+            lines.push(format!(r#"{{"$":"ThreadSettled","id":"{tid}","manual":true,"at":{}}}"#, 20 + i));
+        }
+        let s = fold(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        let open = HashSet::new();
+        let o = opts(&open, 100);
+        let full = plan_for_mode(&s, &o, true);
+        let fast = plan_for_mode(&s, &o, false);
+        assert_eq!(full.ids(), fast.ids());
+        let mut choose = |_k: &str, ids: &[&str]| ((0..ids.len()).collect::<Vec<_>>(), Value::Null);
+        let j_full = full.project("p1", &mut choose).unwrap();
+        let j_fast = fast.project("p1", &mut choose).unwrap();
+        assert_eq!(j_fast, j_full, "plan_for_mode(false) must match plan_for_mode(true) identically");
+        // 1 settled tree root (`p_set`) + 30 standalone settled threads = 31
+        assert_eq!(j_fast["settledCount"].as_u64(), Some(31));
     }
 }
 

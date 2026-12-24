@@ -164,6 +164,23 @@ pub fn hardware_cached(root: &str) -> bool {
             return v;
         }
     }
+    if crate::present::sections::is_nonblocking_hw() {
+        let inf = HW_INFLIGHT.get_or_init(Default::default);
+        if inf.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_string()) {
+            let r = root.to_string();
+            let work = move || {
+                let fresh = hardware(&r);
+                HW.get_or_init(Default::default).write().unwrap_or_else(|e| e.into_inner()).insert(r.clone(), (std::time::Instant::now(), fresh));
+                HW_INFLIGHT.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&r);
+            };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(work);
+            } else {
+                std::thread::spawn(work);
+            }
+        }
+        return false;
+    }
     let v = hardware(root);
     m.write().unwrap_or_else(|e| e.into_inner()).insert(root.to_string(), (std::time::Instant::now(), v));
     v

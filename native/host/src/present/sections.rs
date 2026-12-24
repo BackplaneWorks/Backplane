@@ -1151,7 +1151,9 @@ impl<'a> SwarmCache<'a> {
                     let (label, tone) = badge(word, want_str);
                     let settle = if machine.is_empty() && !l.settled && word != "running" && !l.asking { qid(c.hub, room) } else { String::new() };
                     let menu = if machine.is_empty() { swarm_menu(c.hub, room, state_str, word, l.settled, l.asking) } else { json!([]) };
+                    let (remote, spans) = swarm_spans(s, p, room, &nav.threads);
                     let r = json!({
+                        "remote": remote, "spans": spans,
                         "id": qid(c.hub, room), "name": nav.name, "state": state_str, "members": nav.threads.len(),
                         "working": l.working, "monitoring": l.monitoring, "settled": l.settled,
                         "ago": crate::sidebar::ago(c.now, nav.last), "nav": format!("@room:{room}"),
@@ -1229,33 +1231,36 @@ fn swarms_of(p: &MergedProject, c: &Ctx) -> Vec<SwarmEntry> {
 }
 
 /// Finished (`done` / `stopped`) swarms of a project for Project Page `Done` and Ctrl+K (`jump`), newest first.
-fn ended_swarms_of(p: &MergedProject, c: &Ctx) -> Vec<Value> {
-    let mut states: Vec<&State> = p.threads.iter().filter_map(|t| t.src).collect();
+fn ended_swarm_row(p: &MergedProject, s: &State, machine: &str, room: &str, nav: &crate::state::RoomNav, c: &Ctx) -> Value {
+    let done = nav.state == "done";
+    let (word, say_w, label, tone, status) = if done { ("done", "Done", "Done", "ok", "finished") } else { ("idle", "Stopped", "Stopped", "", "inactive") };
+    json!({
+        "id": qid(c.hub, room), "name": nav.name, "state": nav.state, "members": nav.threads.len(),
+        "working": 0, "monitoring": false, "settled": true,
+        "ago": crate::sidebar::ago(c.now, nav.last), "nav": format!("@room:{room}"),
+        "kind": "swarm", "word": word, "title": nav.name, "say": say_w, "detail": super::home::swarm_detail(s, &nav.threads),
+        "need": Value::Null, "want": "", "label": label, "tone": tone, "status": status, "glyph": if done { "circle-check" } else { "layers" },
+        "settle": "", "menu": [],
+        "machine": machine, "mark": mark_of(p, machine),
+        "project": p.name, "projectKey": p.key, "off": false, "activity": nav.last
+    })
+}
+
+fn for_each_ended_swarm_of<'a>(p: &'a MergedProject<'a>, mut f: impl FnMut(&'a State, &'a str, &'a String, &'a crate::state::RoomNav)) {
+    let mut states: Vec<&'a State> = p.threads.iter().filter_map(|t| t.src).collect();
     if let Some((s, _)) = &p.settings_of { states.push(s); }
     states.dedup_by(|a, b| std::ptr::eq(*a, *b));
-    let mut seen: Vec<*const State> = vec![]; let mut out = vec![];
+    let mut seen: Vec<*const State> = vec![];
     for s in states {
         if seen.contains(&(s as *const State)) { continue } seen.push(s as *const State);
         for (machine, pid) in p.ids.iter().filter(|(_, pid)| s.projects.contains_key(pid.as_str())) {
             let mut rooms: Vec<(&String, &crate::state::RoomNav)> = s.rooms_nav.iter().filter(|(_, r)| r.swarm() && !r.swarm_live() && r.project == *pid).collect();
             rooms.sort_by(|a, b| b.1.last.cmp(&a.1.last).then(b.0.cmp(a.0)));
             for (room, nav) in rooms {
-                let done = nav.state == "done";
-                let (word, say_w, label, tone, status) = if done { ("done", "Done", "Done", "ok", "finished") } else { ("idle", "Stopped", "Stopped", "", "inactive") };
-                out.push(json!({
-                    "id": qid(c.hub, room), "name": nav.name, "state": nav.state, "members": nav.threads.len(),
-                    "working": 0, "monitoring": false, "settled": true,
-                    "ago": crate::sidebar::ago(c.now, nav.last), "nav": format!("@room:{room}"),
-                    "kind": "swarm", "word": word, "title": nav.name, "say": say_w, "detail": super::home::swarm_detail(s, &nav.threads),
-                    "need": Value::Null, "want": "", "label": label, "tone": tone, "status": status, "glyph": if done { "circle-check" } else { "layers" },
-                    "settle": "", "menu": [],
-                    "machine": machine, "mark": mark_of(p, machine),
-                    "project": p.name, "projectKey": p.key, "off": false, "activity": nav.last
-                }));
+                f(s, machine, room, nav);
             }
         }
     }
-    out
 }
 fn text_of<'a>(v: &'a Value, k: &str) -> &'a str { v[k].as_str().unwrap_or("") }
 
@@ -1555,6 +1560,7 @@ impl NonblockingHwGuard {
 impl Drop for NonblockingHwGuard {
     fn drop(&mut self) { NONBLOCKING_HW.with(|c| c.set(self.0)); }
 }
+pub(crate) fn is_nonblocking_hw() -> bool { NONBLOCKING_HW.with(|c| c.get()) }
 /// True while a full-project-list `warm_hardware_cache_async` sweep is queued or running.
 /// While set, `hardware()` serves stale cached entries immediately with zero mutex locks and zero `spawn_blocking` calls.
 static HW_WARM_ALL_INFLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -1963,9 +1969,26 @@ pub fn build_and_jump_cached_with_chats(
     cached_groups_to: Option<Value>,
     cached_chats: Option<Value>,
 ) -> (Value, Value, Value, Option<Value>) {
+    let (s, j, g, ch, _) = build_and_jump_cached_with_page(st, rows, bub, c, cached_jump, cached_groups_to, cached_chats, None);
+    (s, j, g, ch)
+}
+
+/// Like `build_and_jump_cached_with_chats`, plus an optional project page request `Some((project_key, done_open))`
+/// built in the same pass reusing `facts_build`, `SwarmCache`, `swarms_by_proj`, `Groups`, and `SidebarLookups`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_and_jump_cached_with_page(
+    st: &State,
+    rows: &[MergedProject],
+    bub: &Value,
+    c: &Ctx,
+    cached_jump: Option<Value>,
+    cached_groups_to: Option<Value>,
+    cached_chats: Option<Value>,
+    page_req: Option<(&str, bool)>,
+) -> (Value, Value, Value, Option<Value>, Option<Value>) {
     let need_jump = cached_jump.is_none();
     let need_groups = cached_groups_to.is_none();
-    let (sections, built_groups_to, built_chats, facts_build, facts_flags, facts_jump_overrides, swarm_cache, swarms_by_proj) = {
+    let (sections, built_groups_to, built_chats, built_page, facts_build, facts_flags, facts_jump_overrides, swarm_cache, swarms_by_proj) = {
         prof!("present.sections");
         let has_remote_projects = rows.iter().any(|p| p.ids.iter().any(|(m, _)| !m.is_empty()));
         let hidden_map: crate::state::FastMap<&str, u64> = if has_remote_projects {
@@ -2100,8 +2123,8 @@ pub fn build_and_jump_cached_with_chats(
         }
         let sc = SwarmCache::from_states(unique_states);
         let sbp: Vec<Vec<SwarmEntry>> = rows.iter().map(|p| sc.swarms_of(p, c)).collect();
-        let (sections, built_groups_to, built_chats) = build_with(st, rows, bub, c, &fb, Some(&fflags), &sc, &sbp, need_groups, cached_chats);
-        (sections, built_groups_to, built_chats, fb, fflags, fj_overrides, sc, sbp)
+        let (sections, built_groups_to, built_chats, built_page) = build_with(st, rows, bub, c, &fb, Some(&fflags), &sc, &sbp, need_groups, cached_chats, page_req);
+        (sections, built_groups_to, built_chats, built_page, fb, fflags, fj_overrides, sc, sbp)
     };
     let jump_val = match cached_jump {
         Some(j) => j,
@@ -2114,10 +2137,11 @@ pub fn build_and_jump_cached_with_chats(
         Some(g) => g,
         None => built_groups_to.unwrap_or_else(|| move_targets(st, rows)),
     };
-    (sections, jump_val, groups_to_val, built_chats)
+    (sections, jump_val, groups_to_val, built_chats, built_page)
 }
 
-fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &[Vec<Th>], facts_flags: Option<&[ProjFlags]>, swarm_cache: &SwarmCache, swarms_by_proj: &[Vec<SwarmEntry>], want_groups_to: bool, cached_chats: Option<Value>) -> (Value, Option<Value>, Option<Value>) {
+#[allow(clippy::too_many_arguments)]
+fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of: &[Vec<Th>], facts_flags: Option<&[ProjFlags]>, swarm_cache: &SwarmCache, swarms_by_proj: &[Vec<SwarmEntry>], want_groups_to: bool, cached_chats: Option<Value>, page_req: Option<(&str, bool)>) -> (Value, Option<Value>, Option<Value>, Option<Value>) {
     let peering_live = peering_live_targets();
     let mut move_projs_cache: Option<(Vec<(&str, &str)>, Vec<serde_json::Map<String, Value>>)> = None;
     let lookups = SidebarLookups::of(st);
@@ -2624,11 +2648,30 @@ fn build_with(st: &State, rows: &[MergedProject], bub: &Value, c: &Ctx, facts_of
             r["more"] = json!(n.saturating_sub(recent_peek.len())); r["summary"] = json!(""); r["rows"] = Value::Array(recent_peek); } }
     }
     let groups_to = want_groups_to.then(|| move_targets_from(&all));
+    let built_page = page_req.map(|(page_key, done_open)| {
+        prof!("present.sections.page");
+        match rows.iter().position(|p| p.key == page_key) {
+            Some(pi) => page_with(
+                st,
+                &rows[pi],
+                &facts_of[pi],
+                &swarms_by_proj[pi],
+                swarm_cache,
+                &all,
+                &groups_list,
+                &lookups,
+                waits_by_proj[pi].as_ref(),
+                c,
+                done_open,
+            ),
+            None => Value::Null,
+        }
+    });
     // each section says which of the sidebar's tabs it is under (`tab_of`)
     for x in out.iter_mut() { let id = text_of(x, "id").to_string(); let t = tab_of(&id); if !t.is_empty() { x["tab"] = json!(t); }
         if SHUTS.contains(&id.as_str()) { *x = shuttable(x.take(), c); }
         let g = section_glyph(&id); if !g.is_empty() { x["glyph"] = json!(g); } }
-    (Value::Array(out), groups_to, built_chats)
+    (Value::Array(out), groups_to, built_chats, built_page)
 }
 
 /// The sidebar's tab a section is under: Focus holds whose move it is (the person's, the agents', the world's, what finished, what is idle),
@@ -2706,9 +2749,94 @@ pub fn move_targets(st: &State, rows: &[MergedProject]) -> Value {
 /// The page's red line when this machine's folder of the project is not there (moved, deleted, a drive not mounted); "" otherwise.
 /// Only this machine's folder is checked; a copy of a log (root "/") and Chats have none to lose.
 pub fn folder_gone(p: &MergedProject) -> &'static str {
-    let gone = p.here.as_deref().is_some_and(|id| id != crate::sidebar::CHATS) && !crate::copy::on() && std::path::Path::new(&p.folder).is_absolute() && !std::path::Path::new(&p.folder).is_dir();
+    let gone = p.here.as_deref().is_some_and(|id| id != crate::sidebar::CHATS)
+        && !crate::copy::on()
+        && std::path::Path::new(&p.folder).is_absolute()
+        && crate::data::folder_gone_cached(&p.folder, is_nonblocking_hw());
     if gone { "This folder is gone." } else { "" }
 }
+
+#[allow(clippy::too_many_arguments)]
+fn page_with<'a>(
+    st: &State,
+    p: &'a MergedProject<'a>,
+    ths: &[Th<'a>],
+    live_swarms: &[SwarmEntry],
+    swarm_cache: &SwarmCache<'a>,
+    all: &Groups,
+    groups_list: &[(String, String)],
+    lookups: &SidebarLookups<'_>,
+    wait: Option<&Wait>,
+    c: &Ctx,
+    done_open: bool,
+) -> Value {
+    let older_open = c.open.contains("page-older");
+    let done_keep = if !done_open { 0 } else if older_open { PAGE + JUMP } else { PAGE };
+    let (mut running, mut needs, mut recent, mut done) = (vec![], vec![], vec![], vec![]);
+    for x in live_swarms {
+        if x.settled { done.push(x.row.clone()) }
+        else if x.word == "running" { running.push(x.row.clone()) }
+        else if matches!(x.word, "needs" | "failed") { needs.push(x.row.clone()) }
+        else { recent.push(x.row.clone()) }
+    }
+    let mut done_total = done.len();
+    if done.len() > done_keep { done.truncate(done_keep); }
+    swarm_cache.for_each_ended_swarm(p, |s, machine, room, nav| {
+        done_total += 1;
+        if done.len() < done_keep {
+            done.push(ended_swarm_row(p, s, machine, room, nav, c));
+        }
+    });
+    for f in ths {
+        if f.needs {
+            needs.push(thread_row(c.hub, c.now, p, f));
+        } else if matches!(f.word, "running" | "monitoring" | "limit") {
+            running.push(thread_row(c.hub, c.now, p, f));
+        } else if f.settled || (f.word == "done" && !f.show) {
+            done_total += 1;
+            if done.len() < done_keep {
+                done.push(thread_row(c.hub, c.now, p, f));
+            }
+        } else if recent.len() < PAGE {
+            recent.push(thread_row(c.hub, c.now, p, f));
+        }
+    }
+    let gid = all.of_project_with(p, lookups);
+    // Done lists its newest PAGE rows; the rest are behind "Older (m)" under it (`page-older`), so a long project hides none of its threads
+    let n = done_total; recent.truncate(PAGE); done.truncate(PAGE + JUMP);
+    let older: Vec<Value> = if done.len() > PAGE { done.split_off(PAGE) } else { vec![] };
+    let m = n.saturating_sub(PAGE);
+    let mut head = super::merged::row_json(p);
+    head["pinned"] = json!(lookups.pinned_at(&p.key) > 0);
+    head["group"] = json!(gid);
+    head["groupName"] = json!(all.name(st, &gid));
+    head["menu"] = project_menu_with_wait(st, p, &gid, groups_list, c.now, wait, Some(lookups));
+    head["newThread"] = json!(p.here.clone().unwrap_or_default());
+    // what a client's page head draws (the shape of a sidebar project row): its id here, else on the newest machine
+    head["id"] = json!(qid(c.hub, &pid_of(p))); head["title"] = json!(p.name); head["root"] = json!(p.folder); head["nav"] = json!(p.key);
+    head["gone"] = json!(folder_gone(p));
+    // what the project's threads cost, all of them (present/keys.rs `project_usage`): the page's chip and its panel
+    head["usage"] = super::keys::project_usage(st, p.here.as_deref().unwrap_or(""));
+    let with_rows = |mut section: Value, rows: Vec<Value>| {
+        section["rows"] = Value::Array(rows);
+        section
+    };
+    let mut sections = vec![
+        with_rows(json!({"id":"running","title":"Running"}), running),
+        with_rows(json!({"id":"needs","title":"Needs you"}), needs),
+        with_rows(json!({"id":"recent","title":"Recent"}), recent),
+        with_rows(json!({"id":"done","title":format!("Done ({n})"),"count":n,"fold":true,"open":done_open,"toggle":"page-done"}), done),
+    ];
+    if m > 0 {
+        sections.push(with_rows(json!({"id":"older","title":format!("Older ({m})"),"count":if done_open { m } else { 0 },"fold":true,"open":older_open,"toggle":"page-older"}), older));
+    }
+    let mut page = json!({"key":p.key});
+    page["project"] = head;
+    page["sections"] = Value::Array(sections);
+    page["moveTo"] = move_targets_from(all);
+    page
+}
+
 pub fn page(st: &State, rows: &[MergedProject], key: &str, c: &Ctx, done_open: bool) -> Value {
     prof!("present.sections.page");
     let Some(p) = rows.iter().find(|p| p.key == key) else { return Value::Null };
@@ -2767,9 +2895,14 @@ pub fn page(st: &State, rows: &[MergedProject], key: &str, c: &Ctx, done_open: b
         else if matches!(x.word, "needs" | "failed") { needs.push(x.row) }
         else { recent.push(x.row) }
     }
-    done.extend(ended_swarms_of(p, c));
     let mut done_total = done.len();
     if done.len() > done_keep { done.truncate(done_keep); }
+    for_each_ended_swarm_of(p, |s, machine, room, nav| {
+        done_total += 1;
+        if done.len() < done_keep {
+            done.push(ended_swarm_row(p, s, machine, room, nav, c));
+        }
+    });
     for f in &ths {
         if f.needs {
             needs.push(thread_row(c.hub, c.now, p, f));

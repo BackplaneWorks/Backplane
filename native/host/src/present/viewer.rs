@@ -1701,6 +1701,10 @@ struct RootScan {
     mech: bool,
     has_project_sch: bool,
     backends: crate::files::kicad::project::Backends,
+    default_pcb_rel: String,
+    default_board: bool,
+    default_sch_rel: String,
+    default_schematic: bool,
 }
 
 static ROOT_SCAN_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -1825,11 +1829,15 @@ fn scan_root_uncached(root: &str) -> CachedRootScan {
         && !files.sch.is_empty()
         && std::path::Path::new(&files.sch).is_file();
     let backends = crate::files::kicad::project::backends(root);
+    let default_pcb_rel = viewer_identity::relative(root, &files.pcb).unwrap_or_default();
+    let default_board = !default_pcb_rel.is_empty() && std::path::Path::new(root).join(&default_pcb_rel).is_file();
+    let default_sch_rel = viewer_identity::relative(root, &files.sch).unwrap_or_default();
+    let default_schematic = !default_sch_rel.is_empty() && std::path::Path::new(root).join(&default_sch_rel).is_file();
     let extra_dirs = extra_dirs_for(root, &files, &newest);
     let stamp = root_stamp(root, &extra_dirs);
     CachedRootScan {
         gen: ROOT_SCAN_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        scan: RootScan { files, newest, mech, has_project_sch, backends },
+        scan: RootScan { files, newest, mech, has_project_sch, backends, default_pcb_rel, default_board, default_sch_rel, default_schematic },
         backend_gen: bgen,
         stamp,
         extra_dirs,
@@ -2142,7 +2150,7 @@ fn working_file(file: &str) -> &str {
 fn rail_sources_for(root: &str, selected: &str, kind: &str, file: &str, sheet: &str) -> RailSources {
     use std::path::Path;
     if root.is_empty() { return RailSources::default(); }
-    let RootScan { files, newest, mech, has_project_sch, backends } = cached_root_scan(root);
+    let RootScan { files, newest, mech, has_project_sch, backends, default_pcb_rel, default_board, default_sch_rel, default_schematic } = cached_root_scan(root);
     let file = working_file(file);
     let board_path = if matches!(kind,"board"|"3d") && !file.is_empty() { file } else if selected.is_empty() { &files.pcb } else { selected };
     let root_sheet = if selected.is_empty() || files.sch.to_ascii_lowercase().ends_with(".schdoc") {
@@ -2155,8 +2163,16 @@ fn rail_sources_for(root: &str, selected: &str, kind: &str, file: &str, sheet: &
         let exists = !rel.is_empty() && Path::new(root).join(&rel).is_file();
         (rel, exists)
     };
-    let (pcb, board) = doc(board_path);
-    let (sch, schematic) = doc(sheet_path);
+    let (pcb, board) = if board_path == files.pcb.as_str() {
+        (default_pcb_rel, default_board)
+    } else {
+        doc(board_path)
+    };
+    let (sch, schematic) = if sheet_path == files.sch.as_str() {
+        (default_sch_rel, default_schematic)
+    } else {
+        doc(sheet_path)
+    };
     let gerber_set = newest.as_ref().map(|(path, _)| path.to_string_lossy().into_owned()).unwrap_or_default();
     let docs = json!({"board":pcb, "hasBoard":board, "sheet":sch, "hasSheet":schematic});
     let has_project_sch = if selected.is_empty() && sheet.is_empty() && file.is_empty() {

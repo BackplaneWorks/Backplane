@@ -217,6 +217,8 @@ pub struct PebbleIndex {
     threads_by_project: HashMap<String, HashSet<String>>,
     /// thread_id -> project_id for ALL non-deleted threads (including run_hidden), preventing leaks in threads_by_project
     thread_project: FastMap<String, String>,
+    /// project_id -> Some((best_live_thread_id, activity)) or None when invalidated by delete/archive/move of the best thread
+    project_best_live: FastMap<String, Option<(String, u64)>>,
 
     // --- Fast per-thread hot-setting indexes (avoids format! + 140k BTreeMap lookup per thread) ---
     auth_wait: HashSet<String>,
@@ -575,6 +577,22 @@ impl PebbleIndex {
                 let mut set = HashSet::new();
                 set.insert(id.clone());
                 idx.threads_by_project.insert(t.project.clone(), set);
+            }
+            if !t.archived {
+                match idx.project_best_live.get_mut(&t.project) {
+                    Some(Some((best_id, best_at))) => {
+                        if (t.activity, id.as_str()) > (*best_at, best_id.as_str()) {
+                            *best_id = id.clone();
+                            *best_at = t.activity;
+                        }
+                    }
+                    Some(slot @ None) => {
+                        *slot = Some((id.clone(), t.activity));
+                    }
+                    None => {
+                        idx.project_best_live.insert(t.project.clone(), Some((id.clone(), t.activity)));
+                    }
+                }
             }
             if st.run_hidden_fast(id, has_runs) {
                 continue;
@@ -1161,12 +1179,40 @@ impl PebbleIndex {
                         self.threads_by_project.remove(&old_proj);
                     }
                 }
+                if let Some(slot) = self.project_best_live.get_mut(&old_proj) {
+                    if slot.as_ref().is_some_and(|(b, _)| b == id) {
+                        *slot = None;
+                    }
+                }
                 self.thread_project.insert(id.to_string(), t.project.clone());
                 self.threads_by_project.entry(t.project.clone()).or_default().insert(id.to_string());
             }
         } else {
             self.thread_project.insert(id.to_string(), t.project.clone());
             self.threads_by_project.entry(t.project.clone()).or_default().insert(id.to_string());
+        }
+        if t.deleted || t.archived {
+            if let Some(slot) = self.project_best_live.get_mut(&t.project) {
+                if slot.as_ref().is_some_and(|(b, _)| b == id) {
+                    *slot = None;
+                }
+            }
+        } else {
+            match self.project_best_live.get_mut(&t.project) {
+                Some(slot @ Some(_)) => {
+                    let (best_id, best_at) = slot.as_mut().unwrap();
+                    if (t.activity, id) > (*best_at, best_id.as_str()) {
+                        *best_id = id.to_string();
+                        *best_at = t.activity;
+                    } else if best_id == id && t.activity < *best_at {
+                        *slot = None;
+                    }
+                }
+                Some(None) => {}
+                None => {
+                    self.project_best_live.insert(t.project.clone(), Some((id.to_string(), t.activity)));
+                }
+            }
         }
 
         if run_hidden {
@@ -1293,8 +1339,24 @@ impl PebbleIndex {
                     self.threads_by_project.remove(&old_proj);
                 }
             }
+            if let Some(slot) = self.project_best_live.get_mut(&old_proj) {
+                if slot.as_ref().is_some_and(|(b, _)| b == id) {
+                    *slot = None;
+                }
+            }
         }
         self.remove_thread_slot(id);
+    }
+
+    /// O(1) lookup for the most-recent live (`!archived && !deleted`) thread in `pid` (matching `rail::host` tie-break `(activity, id)`).
+    /// Returns `Some("")` when `pid` has no live threads, `Some(id)` when known exact, or `None` when invalidated and caller should fall back to scanning.
+    #[inline]
+    pub fn project_best_live(&self, pid: &str) -> Option<&str> {
+        match self.project_best_live.get(pid) {
+            None => Some(""),
+            Some(Some((id, _))) => Some(id.as_str()),
+            Some(None) => None,
+        }
     }
 
     fn remove_thread_slot(&mut self, id: &str) {
