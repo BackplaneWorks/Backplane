@@ -422,7 +422,7 @@ fn sandbox(st: &State, session: &Value, info: &Value) -> Vec<Value> {
     view::rows(&get, &view::Page { caps: caps.as_ref(), projects: &projects, home: &home, draft: &typed })
 }
 
-const PROVIDERS: &[&str] = &["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp"];
+const PROVIDERS: &[&str] = &["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp", "deepseek"];
 /// Collect all model ids for `prov` (default sentinel first, deduplicated, no artificial truncation cap),
 /// keeping `current` in the list when `keep_current` is true.
 fn model_ids<'a>(models: &'a Value, prov: &str, default_val: &'a str, current: &'a str, keep_current: bool) -> Vec<&'a str> {

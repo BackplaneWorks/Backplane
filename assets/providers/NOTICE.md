@@ -12,6 +12,7 @@ Checked 2026-11-18 against each upstream; where the source says "official artwor
 | grok.svg | Grok | The glyph (two paths) of the app icon https://grok.com/images/favicon.svg, cropped and rescaled to 24x24 without its tile, blur and shadow. Official artwork | No open licence found; xAI's trademark. Shown to identify the agent |
 | antigravity.svg | Antigravity | The arch of the favicon https://antigravity.google/favicon.svg, rescaled to 24x24 with its gradient and glow dropped (one tint). Official artwork | No open licence found; Google's trademark. Shown to identify the agent |
 | omp.svg | Oh My Pi | `assets/icon.svg` of https://github.com/can1357/oh-my-pi (a pi sign with a plug), redrawn as one path in one tint: the plug is a separate block under the right leg, where the original overlaps it in another colour | MIT (the repository, Copyright Mario Zechner and Can Bölük) |
+| deepseek.svg | DeepSeek Harness | simple-icons `icons/deepseek.svg` 16.41.0, its source is https://www.deepseek.com | CC0 1.0 (the data); trademark of DeepSeek |
 | codex.svg | Codex | OpenAI's blossom mark (`viewBox="0 0 256 260"`, single path) | OpenAI's trademark. Shown to identify the agent |
 
 ## What is not an official mark

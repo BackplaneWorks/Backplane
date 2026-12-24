@@ -581,7 +581,7 @@ pub fn native(f: &Found, provider: &str, isolated: bool) -> bool {
         ("claude", Kind::Hub | Kind::ClaudeProject) => true,
         ("claude", Kind::ClaudeUser | Kind::ClaudePlugin) => !isolated,
         ("codex", Kind::Codex) => !isolated && f.scope != "Project",
-        ("codex" | "pi" | "omp" | "opencode", Kind::Agents) => true,
+        ("codex" | "pi" | "omp" | "opencode" | "deepseek", Kind::Agents) => true,
         ("antigravity", Kind::Agents) => f.scope == "Project",
         ("antigravity", Kind::Gemini) => f.scope == "User",
         ("pi", Kind::Pi) | ("omp", Kind::Omp | Kind::ClaudeUser | Kind::ClaudeProject | Kind::ClaudePlugin | Kind::Codex) |

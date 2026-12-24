@@ -164,6 +164,7 @@ function providerBadge(provider?: string): { mark?: string; glyph: string; color
   if (p.includes("grok")) return { mark: "grok", glyph: "X", color: "#6b7280", title: "Grok" };
   if (p.includes("muse")) return { mark: "muse", glyph: "M", color: "#8b5cf6", title: "Muse" };
   if (p.includes("opencode")) return { mark: "opencode", glyph: "C", color: "#2563eb", title: "OpenCode" };
+  if (p.includes("deepseek")) return { mark: "deepseek", glyph: "D", color: "#4d6bfe", title: "DeepSeek" };
   if (p.includes("omp") || p.includes("oh-my-pi")) return { mark: "omp", glyph: "Ω", color: "#c026d3", title: "Oh My Pi" };
   if (p === "pi" || p.startsWith("pi/") || p.startsWith("@pi")) return { mark: "pi", glyph: "π", color: "#db2777", title: "Pi" };
   return { glyph: "●", color: "var(--accent)", title: provider || "Model" };

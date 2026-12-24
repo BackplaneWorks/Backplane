@@ -141,7 +141,7 @@ fn push_real(out: &mut Vec<PathBuf>, p: &Path) { if let Some(r) = real(p) { if !
 
 /// Folders under the home an agent CLI keeps its own state in (sessions, logins, caches): writable in every profile, made when missing
 /// only by the CLI itself. A file here (`.claude.json`) is given as a file.
-pub const STATE_DIRS: &[&str] = &[".claude", ".claude.json", ".claude.json.backup", ".codex", ".grok", ".gemini", ".antigravity", ".pi", ".omp", ".opencode", ".muse", ".config/claude", ".config/opencode", ".config/codex", ".config/grok", ".config/muse", ".config/agy",
+pub const STATE_DIRS: &[&str] = &[".claude", ".claude.json", ".claude.json.backup", ".codex", ".grok", ".gemini", ".antigravity", ".pi", ".omp", ".opencode", ".muse", ".dsh", ".config/claude", ".config/opencode", ".config/codex", ".config/grok", ".config/muse", ".config/agy",
     ".local/share/claude", ".local/share/opencode", ".local/state/claude", ".local/state/opencode", ".local/share/pi", ".cache", ".npm", ".bun/install", ".cargo/registry", ".cargo/git", ".rustup/downloads", ".rustup/tmp", ".gradle", ".m2", ".cache/go-build", "go/pkg",
     "Library/Caches", "Library/Application Support/Claude", "Library/Application Support/claude", "Library/Application Support/codex", "Library/Application Support/opencode", "Library/Logs", "AppData/Local/Temp", "AppData/Roaming/Claude", "AppData/Local/claude", "AppData/Roaming/npm-cache", "AppData/Local/npm-cache"];
 /// Folders under the home that hold programs and their settings: readable in Strict (which hides the rest of the home).

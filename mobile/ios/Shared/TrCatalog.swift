@@ -4046,6 +4046,7 @@ gpui.f.name.muse	Muse Code	Muse Code	Muse Code
 gpui.f.name.opencode	OpenCode	OpenCode	OpenCode
 gpui.f.name.pi	Pi	Pi	Pi
 gpui.f.name.omp	Oh My Pi	Oh My Pi	Oh My Pi
+gpui.f.name.deepseek	DeepSeek	DeepSeek	DeepSeek
 gpui.f.name.fedora	Fedora	Fedora	Fedora
 gpui.f.name.arch	Arch	Arch	Arch
 gpui.f.name.homebrew	Homebrew	Homebrew	Homebrew

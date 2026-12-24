@@ -15,6 +15,7 @@ pub const PROVIDERS: &[&str] = &[
     "opencode",
     "pi",
     "omp",
+    "deepseek",
 ];
 
 const CLAUDE_ALIASES: &[&str] = &["opus", "sonnet", "haiku", "fable", "mythos", "opusplan"];
@@ -66,6 +67,9 @@ fn model_prefix_owner(low: &str) -> Option<&'static str> {
     if base.starts_with("muse-") {
         return Some("muse");
     }
+    if base.starts_with("deepseek-") {
+        return Some("deepseek");
+    }
     None
 }
 
@@ -94,7 +98,7 @@ fn catalog_other_has(info: &Value, provider: &str, model: &str) -> bool {
 /// Order of checks:
 /// 1. Empty / `"default"` is always compatible.
 /// 2. Target provider's own catalog allow-list (including Antigravity variant-stripped base IDs).
-/// 3. Prefix/syntax ownership (`provider/model` for opencode/pi/omp; Antigravity-hosted `gemini-*`/`claude-*`/`gpt-oss-*`
+/// 3. Prefix/syntax ownership (`provider/model` for opencode/pi/omp/deepseek; Antigravity-hosted `gemini-*`/`claude-*`/`gpt-oss-*`
 ///    even when the catalog is cold; `claude-*`/aliases, `gpt-*`/`codex-*`/`o3`, `gemini-*`, `grok-*`, `muse-*`).
 ///    Checked before other-provider catalog exclusion so `("claude", "claude-opus-5-5")` stays valid even when Antigravity also lists it.
 /// 4. Foreign catalog exclusion (rejects models listed under another provider's catalog when not listed here).
@@ -122,7 +126,7 @@ pub fn model_compatible(provider: &str, model: &str, models: Option<&Value>) -> 
     }
 
     if low.contains('/') {
-        return matches!(p, "opencode" | "pi" | "omp");
+        return matches!(p, "opencode" | "pi" | "omp" | "deepseek");
     }
     if p == "antigravity"
         && (low.starts_with("gemini-")

@@ -207,12 +207,20 @@ pub fn store_signed(text: &str) -> bool {
     let filled = |o: &Value| o.as_object().is_some_and(|m| m.values().any(|e| e.as_object().is_some_and(|e| !e.is_empty())));
     if v["providers"].is_object() { filled(&v["providers"]) } else { filled(&v) }
 }
+/// DeepSeek Harness' sign-in under its home: a key or an account in `.credentials.yaml` (each an indented entry under `refs` or `records`), or a key in `.env`.
+fn dsh_says(dir: &Path) -> &'static str {
+    let read = |n: &str| std::fs::read_to_string(dir.join(n)).unwrap_or_default();
+    let kept = read(".credentials.yaml").lines().any(|l| l.starts_with(' ') && l.contains(':') && !l.trim_start().starts_with('#'));
+    let env = read(".env").lines().any(|l| l.trim().trim_start_matches("export ").strip_prefix("DEEPSEEK_API_KEY=").is_some_and(|v| !v.trim().is_empty()));
+    if kept || env { "yes" } else { "unknown" }
+}
 /// The sign-in of a CLI with a store: "yes" when its store holds one, else "unknown" (never "no": a key in the environment signs these in
 /// with no file). Stand-in agents (`BACKPLANE_AGENTS`) are never judged by the person's own folder.
 fn store_says(cli: &crate::agents::proc::Cli, id: &str) -> &'static str {
     if cli.test_mode() { return "unknown" }
     let home = PathBuf::from(crate::plat::dirs::home_or_empty());
     if home.as_os_str().is_empty() { return "unknown" }
+    if id == "dsh" { return dsh_says(&std::env::var_os("DSH_HOME").filter(|v| !v.is_empty()).map_or_else(|| home.join(".dsh"), PathBuf::from)) }
     let Some(file) = store_file(id, &home, &|k| std::env::var(k).ok()) else { return "unknown" };
     // a store is a few KB: a huge file is not one
     let small = std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() <= 1 << 20);
@@ -236,7 +244,7 @@ async fn agents(cli: &crate::agents::proc::Cli) -> Value {
         };
         let (v_res, (signed, who)) = tokio::join!(v_fut, s_fut);
         let version = v_res.filter(|r| r.0 == 0).map_or(String::new(), |r| version_of(&r.1));
-        let support = super::agent_versions::verdict(if a.id == "agy" { "antigravity" } else { a.id }, &version); // the same verdict the picker reads
+        let support = super::agent_versions::verdict(super::agent_versions::agent(a.id), &version); // the same verdict the picker reads
         (a.id, json!({"path": path, "version": version, "signed": signed, "who": who, "support": support}))
     })).await;
     let mut m = serde_json::Map::new();

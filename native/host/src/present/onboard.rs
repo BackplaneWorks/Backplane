@@ -126,6 +126,7 @@ pub const AGENTS: &[Agent] = &[
     Agent { id: "muse", name: "Muse Code", install: &[], guide: "https://dev.meta.ai/docs/muse-code/auth", sign_in: "muse login" },
     Agent { id: "opencode", name: "OpenCode", install: &[], guide: "https://opencode.ai", sign_in: "opencode auth login" },
     Agent { id: "pi", name: "Pi", install: &[], guide: "https://pi.dev", sign_in: "pi, then /login" },
+    Agent { id: "dsh", name: "DeepSeek Harness", install: &[("linux", "npm install -g @deepseek-ai/dsh"), ("darwin", "npm install -g @deepseek-ai/dsh"), ("windows", "npm install -g @deepseek-ai/dsh")], guide: "https://deepseek-harness.github.io/deepseek-harness/en/guide/quickstart", sign_in: "dsh web, then Settings, Models" },
     Agent { id: "omp", name: "Oh My Pi", install: &[], guide: "https://github.com/can1357/oh-my-pi", sign_in: "omp, then /login" },
 ];
 fn install_cmd<'a>(a: &'a Agent, os: &str) -> &'a str { a.install.iter().find(|(p, _)| *p == os).map_or("", |(_, c)| *c) }
@@ -331,7 +332,7 @@ fn install_btns(f: &Facts, tool: &str, guide: &str) -> (String, Vec<Value>, bool
         ("running", _) => (format!("Installing. {}", if s(st, "note").is_empty() { "Starting." } else { s(st, "note") }), vec![], false),
         ("failed", _) => { let mut b = vec![btn("Try again", "ob-install", tool, true)]; b.extend(page(&p)); (format!("It did not install: {}.", s(st, "note").trim_end_matches('.')), b, true) }
         // an agent's installer says plainly what the press downloads and runs (the vendor's own script, or a pinned release)
-        (_, Some(Plan::Sh(..))) | (_, Some(Plan::Ps(_))) if matches!(tool, "claude" | "grok" | "opencode" | "codex") => ("Not installed.".to_string(), vec![btn("Install", "ob-install", tool, true)], false),
+        (_, Some(Plan::Sh(..))) | (_, Some(Plan::Ps(_))) if matches!(tool, "claude" | "grok" | "opencode" | "codex" | "dsh") => ("Not installed.".to_string(), vec![btn("Install", "ob-install", tool, true)], false),
         (_, Some(Plan::Winget(_))) | (_, Some(Plan::Sh(..))) | (_, Some(Plan::Ps(_))) | (_, Some(Plan::Direct(_))) | (_, Some(Plan::Run(..))) => (String::new(), vec![btn("Install", "ob-install", tool, true)], false),
         (_, Some(Plan::Link(u))) => (String::new(), vec![link("Download", u)], false),
         (_, None) => (String::new(), fallback(), false),

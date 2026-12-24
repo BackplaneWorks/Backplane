@@ -65,6 +65,7 @@ fn disposition(provider: &str, name: &str, dir: &Path, has_agents: bool, claude:
         ("omp", ".cursorrules") => "Native",
         ("codex" | "pi", "AGENTS.md") if overridden => "Skipped",
         ("codex" | "pi" | "opencode", "AGENTS.md") => "Native",
+        ("deepseek", "AGENTS.md" | "CLAUDE.md") => "Native",
         ("pi", "CLAUDE.md") if !overridden && !agents => "Native",
         ("opencode", "CLAUDE.md") if !has_agents && std::env::var_os("OPENCODE_DISABLE_CLAUDE_CODE_PROMPT").is_none() && std::env::var_os("OPENCODE_DISABLE_CLAUDE_CODE").is_none() => "Native",
         _ => "Injected",
@@ -198,7 +199,7 @@ mod tests {
         for (provider, agents_native, claude_native) in [
             ("claude", false, true), ("codex", true, false), ("antigravity", true, false),
             ("grok", true, false), ("opencode", true, false), ("pi", true, true),
-            ("omp", true, true),
+            ("omp", true, true), ("deepseek", true, true),
         ] {
             let (rows, prompt) = instructions(&cwd.to_string_lossy(), provider);
             assert_eq!(rows.len(), 2, "{provider}");
@@ -343,7 +344,7 @@ mod launch_tests {
         }
         let print_input = providers::agy_cli::input(&a("antigravity"));
         assert!(print_input.contains(expected) && !print_input.contains("NATIVE AGENT TEXT"));
-        for id in ["grok", "opencode", "antigravity", "muse"] {
+        for id in ["grok", "opencode", "antigravity", "muse", "deepseek"] {
             let mut driver = providers::driver(id).unwrap().driver;
             let a = a(id);
             driver.start(&a);

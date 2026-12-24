@@ -342,6 +342,9 @@ pub fn codex_plan_for(tools: &Path, tag: &str, pins: &[CodexPin]) -> Plan {
     }
     Plan::Sh(CODEX_SH, args)
 }
+/// DeepSeek Harness from npm, after a word about a Node it does not run on (its package.json: ^24.22.3 or >=26.13.1).
+pub const DSH_SH: &str = "node -e 'const [a,b,c]=process.versions.node.split(\".\").map(Number);process.exit(a===24&&(b>22||b===22&&c>=3)||a===26&&(b>13||b===13&&c>=1)||a>26?0:1)' || { echo \"DeepSeek Harness needs Node 24.22.3 or 26.13.1 and newer, not $(node --version)\"; exit 1; }; exec npm install -g @deepseek-ai/dsh";
+pub const DSH_PAGE: &str = "https://www.npmjs.com/package/@deepseek-ai/dsh";
 /// What the Install button says before it runs: whether the install is checked against a pin, or runs the vendor's own script (named, with its address).
 pub fn install_notice(tool: &str, os: &str) -> String {
     let script = match (tool, os) {
@@ -351,6 +354,7 @@ pub fn install_notice(tool: &str, os: &str) -> String {
         ("opencode", _) => Some(OPENCODE_SH), _ => None };
     match (tool, script) {
         ("codex", _) => format!("Downloads Codex's release {CODEX_TAG} from GitHub and checks its size and sha256 against Backplane's pinned values before running anything."),
+        ("dsh", _) => "Runs `npm install -g @deepseek-ai/dsh`: DeepSeek's own package from npm, a developer preview.".into(),
         (_, Some(u)) => format!("Downloads and runs the vendor's own installer script from {u}. It is not checked against a pinned checksum: the vendor publishes none."),
         _ => "Downloads and runs its vendor's own installer.".into(),
     }
@@ -397,6 +401,9 @@ pub fn plan(tool: &str, os: &str, arch: &str, winget: bool, node: bool) -> Optio
         "grok" if unix => Some(Plan::Sh(VENDOR_SH, vec![GROK_SH.into()])),
         "grok" if os == "windows" => Some(Plan::Ps(GROK_PS)),
         "opencode" if unix => Some(Plan::Sh(VENDOR_SH, vec![OPENCODE_SH.into()])),
+        // npm is the only way DeepSeek ships it, and it needs a recent Node
+        "dsh" if node && unix => Some(Plan::Sh(DSH_SH, vec![])),
+        "dsh" => Some(Plan::Link(if node { DSH_PAGE } else { "https://nodejs.org/en/download" })),
         "codex" => match codex_bundle(os, arch) {
             Some(b) => Some(codex_plan_for(&tools_dir(), CODEX_TAG, &[b.codex, b.code_mode_host])),
             // no standalone build for this system: npm only when Node is already there

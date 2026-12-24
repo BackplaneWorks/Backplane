@@ -18,11 +18,15 @@ pub const TABLE: &[Support] = &[
     Support { id: "antigravity", title: "Antigravity CLI (agy)", min: "1.5.10", tested: "1.5.10", update: &["update"], page: "https://antigravity.google" },
     Support { id: "opencode", title: "OpenCode", min: "2.3.0", tested: "2.3.0", update: &["upgrade"], page: "https://opencode.ai" },
     Support { id: "pi", title: "Pi", min: "1.4.0", tested: "1.4.0", update: &["update", "--self"], page: "https://pi.dev" },
+    // 0.3.0: the first Backplane was run against; a developer preview, whose releases break things
+    Support { id: "deepseek", title: "DeepSeek Harness (dsh)", min: "0.3.0", tested: "0.3.0", update: &[], page: "https://github.com/deepseek-ai/deepseek-harness/releases" },
     Support { id: "omp", title: "Oh My Pi", min: "18.18.8", tested: "18.18.8", update: &["update"], page: "https://github.com/can1357/oh-my-pi" },
 ];
 pub fn of(id: &str) -> Option<&'static Support> { TABLE.iter().find(|s| s.id == id) }
-/// The program an agent runs as (Antigravity's is `agy`).
-pub fn program(id: &str) -> &str { if id == "antigravity" { "agy" } else { id } }
+/// The program an agent runs as (Antigravity's is `agy`, DeepSeek's `dsh`).
+pub fn program(id: &str) -> &str { match id { "antigravity" => "agy", "deepseek" => "dsh", _ => id } }
+/// The agent a program is (setup names each by its program).
+pub fn agent(program: &str) -> &str { match program { "agy" => "antigravity", "dsh" => "deepseek", _ => program } }
 
 /// The first version number in a `--version` line ("codex-cli 0.169.0", "opencode v2.3.0", "omp/18.18.8", "2.1.322 (Claude Code)"): its parts.
 pub fn parse(line: &str) -> Option<Vec<u64>> {

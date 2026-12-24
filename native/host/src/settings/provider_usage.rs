@@ -17,13 +17,13 @@ use std::{path::Path, sync::Arc, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 /// The providers this module reads, in the failover order's sense (Antigravity before Grok), then the rest.
-pub const OTHERS: &[&str] = &["antigravity", "grok", "muse", "omp", "pi", "opencode"];
+pub const OTHERS: &[&str] = &["antigravity", "grok", "muse", "omp", "pi", "opencode", "deepseek"];
 /// How often a reading is taken.
 pub const EVERY: Duration = Duration::from_secs(300);
 /// A reading the same as the last is written again only after this long: the log keeps the change, not every look.
 pub const KEEP_S: u64 = 1800;
 /// The CLI each provider runs.
-pub fn cli_of(provider: &str) -> &str { if provider == "antigravity" { "agy" } else { provider } }
+pub fn cli_of(provider: &str) -> &str { super::agent_versions::program(provider) }
 pub fn key(provider: &str) -> String { format!("allowance.{provider}") }
 /// The last rate limit a turn of the provider met: `{scope, reason, reset, at}` (settings/driver.rs `on_limit`).
 pub fn seen_key(provider: &str) -> String { format!("allowance.seen.{provider}") }

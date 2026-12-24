@@ -233,7 +233,7 @@ fn card_rows(v: &mut Vec<Value>, x: &Value, info: &Value, ui: &Ui, now: u64, mac
     if st["used_at"].as_u64().unwrap_or(0) > 0 { v.push(row("Last used", &format!("{} by an agent ({}), {} in all", ago(st["used_at"].as_u64().unwrap_or(0), now), s(st, "used_tool"), plural(st["used_n"].as_u64().unwrap_or(0) as usize, "call")), vec![])) }
     // scope
     let mut provs = vec![btn("all", "mcp-scope", &format!("{id}|prov|"), server.providers.is_empty())];
-    for p in ["claude", "codex", "antigravity", "grok", "opencode", "muse"] { provs.push(btn(p, "mcp-scope", &format!("{id}|prov|{p}"), server.providers.iter().any(|x| x == p))) }
+    for p in ["claude", "codex", "antigravity", "grok", "opencode", "muse", "deepseek"] { provs.push(btn(p, "mcp-scope", &format!("{id}|prov|{p}"), server.providers.iter().any(|x| x == p))) }
     v.push(row("Agents", "Which providers get it.", provs));
     let projects = info["projects"].as_array().cloned().unwrap_or_default();
     if !projects.is_empty() {

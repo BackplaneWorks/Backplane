@@ -8,7 +8,7 @@ static SPEC: LazyLock<Value> = LazyLock::new(|| {
 });
 
 pub fn compact(provider: &str) -> bool {
-    matches!(provider, "pi" | "omp" | "grok" | "muse" | "opencode")
+    matches!(provider, "pi" | "omp" | "grok" | "muse" | "opencode" | "deepseek")
 }
 
 pub const GUIDE: &str = "\nFor any unlisted Backplane tool, use tool_search with a keyword or its exact name (schema=true for full help), then tool_call with name and arguments. Other MCP servers keep their own tools.";
@@ -149,7 +149,7 @@ mod tests {
         for native in ["claude", "codex", "antigravity", "gemini", "unknown"] {
             assert!(!compact(native));
         }
-        for provider in ["pi", "omp", "grok", "muse", "opencode"] {
+        for provider in ["pi", "omp", "grok", "muse", "opencode", "deepseek"] {
             assert!(compact(provider));
         }
         let fixture: Value = serde_json::from_str(super::super::mcp::TOOLS_JSON).unwrap();
