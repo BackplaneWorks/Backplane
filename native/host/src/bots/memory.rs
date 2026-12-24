@@ -1,7 +1,7 @@
 //! Durable memories. Both prompt selection and explicit recall use the same token
 //! weights. Archiving is a read-time filter, so old notes remain recoverable.
 use super::world::Mem;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 const STOP: &[&str] = &[
     "to", "of", "in", "on", "at", "is", "it", "be", "or", "as", "we", "my", "so", "no", "if", "do",
@@ -30,12 +30,50 @@ fn stem(s: &str) -> &str {
     }
 }
 
+#[inline]
+fn is_stop(w: &str) -> bool {
+    STOP.contains(&w)
+}
+
+/// Zero-allocation ASCII fast-path token visitor matching `tokens(s)` identically.
+#[inline]
+fn for_each_token(s: &str, mut f: impl FnMut(&str)) {
+    let mut stack = [0u8; 64];
+    for raw in s.split(|c: char| !c.is_alphanumeric()) {
+        if raw.len() < 2 {
+            continue;
+        }
+        if raw.is_ascii() {
+            if raw.len() <= stack.len() {
+                for (dst, &b) in stack.iter_mut().zip(raw.as_bytes()) {
+                    *dst = b.to_ascii_lowercase();
+                }
+                // SAFETY: `raw` is valid ASCII and lowercasing preserves ASCII validity.
+                let w = unsafe { std::str::from_utf8_unchecked(&stack[..raw.len()]) };
+                if !is_stop(w) {
+                    f(w);
+                }
+            } else {
+                let w = raw.to_ascii_lowercase();
+                if !is_stop(&w) {
+                    f(&w);
+                }
+            }
+        } else if raw.chars().nth(1).is_some() {
+            let w = raw.to_lowercase();
+            if !is_stop(&w) {
+                f(&w);
+            }
+        }
+    }
+}
+
 /// BM25 (k1=1.2, b=0.75) with title/tag weighting and an exact-token bonus.
 /// Keep only query terms in the per-document frequency maps. Sorted terms and a
 /// key tie-break make the ordering independent of the memory map's iteration order.
 pub fn rank<'a>(ms: &[&'a Mem], query: &str) -> Vec<(f64, &'a Mem)> {
     let words: BTreeSet<_> = tokens(query).collect();
-    let terms: HashMap<_, _> = words
+    let terms: crate::state::FastMap<&str, usize> = words
         .iter()
         .map(|t| stem(t))
         .collect::<BTreeSet<_>>()
@@ -43,28 +81,45 @@ pub fn rank<'a>(ms: &[&'a Mem], query: &str) -> Vec<(f64, &'a Mem)> {
         .enumerate()
         .map(|(i, t)| (t, i))
         .collect();
-    let mut df = vec![0usize; terms.len()];
+    let n_terms = terms.len();
+    let mut df = vec![0usize; n_terms];
     let mut total = 0usize;
-    let mut docs = Vec::with_capacity(ms.len());
+    let mut docs: Vec<(&'a Mem, usize, Vec<(usize, usize, bool)>)> = Vec::with_capacity(ms.len());
+    let mut scratch: Vec<(usize, bool)> = vec![(0, false); n_terms];
+    let mut touched: Vec<usize> = Vec::with_capacity(n_terms);
     for &m in ms {
-        let mut counts = std::collections::BTreeMap::new();
         let mut len = 0usize;
-        if !terms.is_empty() {
-            for (field, weight) in [(&m.key, 3), (&m.tags, 3), (&m.text, 1)] {
-                for word in tokens(field) {
+        if n_terms > 0 {
+            for (field, weight) in [(&m.key, 3usize), (&m.tags, 3usize), (&m.text, 1usize)] {
+                for_each_token(field, |word| {
                     len += 1;
-                    if let Some(&i) = terms.get(stem(&word)) {
-                        let entry = counts.entry(i).or_insert((0usize, false));
+                    if let Some(&i) = terms.get(stem(word)) {
+                        let entry = &mut scratch[i];
                         if entry.0 == 0 {
                             df[i] += 1;
+                            touched.push(i);
                         }
                         entry.0 += weight;
-                        entry.1 |= words.contains(&word);
+                        if !entry.1 && words.contains(word) {
+                            entry.1 = true;
+                        }
                     }
-                }
+                });
             }
         }
         total += len;
+        let counts: Vec<(usize, usize, bool)> = if touched.is_empty() {
+            Vec::new()
+        } else {
+            touched.sort_unstable();
+            let v = touched.iter().map(|&i| {
+                let (tf, exact) = scratch[i];
+                scratch[i] = (0, false);
+                (i, tf, exact)
+            }).collect();
+            touched.clear();
+            v
+        };
         docs.push((m, len, counts));
     }
     let n = ms.len() as f64;
@@ -75,7 +130,7 @@ pub fn rank<'a>(ms: &[&'a Mem], query: &str) -> Vec<(f64, &'a Mem)> {
             let norm = 1.2 * (0.25 + 0.75 * len as f64 / avg);
             let score: f64 = counts
                 .into_iter()
-                .map(|(i, (tf, exact))| {
+                .map(|(i, tf, exact)| {
                     let idf = ((n + 1.0) / (df[i] as f64 + 0.5)).ln();
                     idf * (2.2 * tf as f64 / (tf as f64 + norm) + if exact { 0.4 } else { 0.0 })
                 })

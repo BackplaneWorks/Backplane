@@ -240,18 +240,28 @@ impl Bots {
         if crate::copy::on() { return }
         let _tx = self.tx_lock().await;
         let (now, seq) = (now_s(), self.hub.store.len());
-        let (ub, uid, me, term, candidates) = {
-            let w = self.world_read().await;
-            let mut entries = w.settings.entries_with_prefix("triage.queue.");
+        // Read `triage.queue.*` from a cheap cloned `DiskMap` OFF `bots.world`, then only acquire
+        // `world_read()` for the (usually empty) non-empty queues.
+        let settings = { self.world_read().await.settings.clone() };
+        let mut raw_queues: Vec<(String, String, Vec<String>)> = Vec::new();
+        {
+            let mut entries = settings.entries_with_prefix("triage.queue.");
             entries.sort_by(|a, b| b.0.cmp(&a.0));
-            let mut candidates: Vec<(String, Body)> = Vec::new();
             for (k, raw) in entries {
                 if raw.len() <= 2 { continue }
                 let Ok(parts) = serde_json::from_str::<Vec<String>>(&k[13..]) else { continue };
                 let Ok([bot, conv]) = <[String; 2]>::try_from(parts) else { continue };
-                if !w.triage_owner(&bot) { continue }
                 let Ok(ids) = serde_json::from_str::<Vec<String>>(&raw) else { continue };
-                if ids.is_empty() { continue }
+                if !ids.is_empty() {
+                    raw_queues.push((bot, conv, ids));
+                }
+            }
+        }
+        let (ub, uid, me, term, candidates) = {
+            let w = self.world_read().await;
+            let mut candidates: Vec<(String, Body)> = Vec::new();
+            for (bot, conv, ids) in raw_queues {
+                if !w.triage_owner(&bot) { continue }
                 let headers = w.mail.headers(&conv);
                 let conv_rec = w.mail.conv(&conv);
                 for id in ids {

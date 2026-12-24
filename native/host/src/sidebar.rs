@@ -744,7 +744,6 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         snoozed: Vec<(&'a str, u64)>,
     }
     let mut buckets: Vec<Bucket<'a>> = Vec::with_capacity(st.projects.len());
-    let mut proj_idx: crate::state::FastMap<&'a str, usize> = crate::state::FastMap::with_capacity_and_hasher(st.projects.len(), Default::default());
     for (id, p) in &st.projects {
         if p.removed && id != open_project { continue }
         // Side.projs.keep: the Scratch project and Quick Chats sentinel are not listed among projects
@@ -753,9 +752,7 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
         let is_open = o.open.contains(id.as_str());
         let need_settled_sort = proj_has_kid && (is_open || !o.query.is_empty());
         let collect_settled = need_closed_settled || is_open || !o.query.is_empty();
-        let idx = buckets.len();
-        proj_idx.insert(id.as_str(), idx);
-        let cap_settled = if !collect_settled || need_settled_sort { 0 } else { st.pebble.project_threads(id.as_str()).map_or(0, |s| s.len()) };
+        let cap_settled = if !collect_settled || need_settled_sort { 0 } else { st.pebble.project_visible_count(id.as_str()) };
         buckets.push(Bucket {
             id: id.as_str(),
             created: p.created,
@@ -773,56 +770,68 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
             snoozed: Vec::new(),
         });
     }
-    // Single pass over `st.threads`: bucket directly into shelves + compute `latest`, avoiding intermediate
-    // per-project `Vec<(&str, &Thread)>` allocations and skipping `kids`/`runs`/`snooze_until` lookups via `Thread::pebble_bits`.
-    let mut last_proj: (&str, usize) = ("", usize::MAX);
-    for (id, t) in &st.threads {
-        if t.project.is_empty() { continue }
-        let bits = t.pebble_bits;
-        if (bits & crate::state::PB_RUN) != 0
-            || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id.as_str()))
-            || ((bits & crate::state::PB_TASK_CHILD) != 0
-                && has_child_parents
-                && child_display_parent.contains_key(id.as_str())
-                && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
-                    || st.pebble.has_any_non_bot_task_parent(id.as_str(), st)))
-            || crate::state::is_mail_run_id(id)
-        {
-            continue;
-        }
-        let p_str = t.project.as_str();
-        let idx = if p_str == last_proj.0 && last_proj.1 != usize::MAX {
-            last_proj.1
-        } else {
-            let Some(&i) = proj_idx.get(p_str) else { continue };
-            last_proj = (buckets[i].id, i);
-            i
-        };
-        let b = &mut buckets[idx];
-        // Side.latest: a thread's last move for its project's place; settling by hand counts
-        let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity };
-        if touched > b.latest { b.latest = touched; }
-        if t.deleted { continue }
-        let until = if has_snooze && (bits & crate::state::PB_SNOOZE) != 0 { st.snooze_until.get(id.as_str()).copied().unwrap_or(0) } else { 0 };
-        match shelf_at(t, until, o.now) {
-            Shelf::Pinned => b.pinned.push((id.as_str(), t)),
-            Shelf::Active => b.active.push((id.as_str(), t)),
-            Shelf::Settled => {
-                b.settled_count += 1;
-                if b.need_settled_sort {
-                    b.settled_pairs.push((id.as_str(), t));
-                } else if b.collect_settled {
-                    b.settled_raw.push(id.as_str());
-                } else if b.proj_has_kid {
-                    if child_display_parent.contains_key(id.as_str()) || kids_by.contains_key(id.as_str()) {
+    // Iterate only visible (non-run-hidden) threads per listed project via `PebbleIndex::project_visible_thread_ids`
+    // (skipping all 10k+ hidden mailroom runs, Scratch/Chats, and removed projects), plus deleted non-run-hidden
+    // threads for exact `b.latest` parity.
+    for b in &mut buckets {
+        for tid in st.pebble.project_visible_thread_ids(b.id) {
+            let Some((id, t)) = st.threads.get_key_value(tid) else { continue };
+            let bits = t.pebble_bits;
+            if (bits & crate::state::PB_RUN) != 0
+                || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id.as_str()))
+                || ((bits & crate::state::PB_TASK_CHILD) != 0
+                    && has_child_parents
+                    && child_display_parent.contains_key(id.as_str())
+                    && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
+                        || st.pebble.has_any_non_bot_task_parent(id.as_str(), st)))
+                || crate::state::is_mail_run_id(id)
+            {
+                continue;
+            }
+            // Side.latest: a thread's last move for its project's place; settling by hand counts
+            let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity };
+            if touched > b.latest { b.latest = touched; }
+            if t.deleted { continue }
+            let until = if has_snooze && (bits & crate::state::PB_SNOOZE) != 0 { st.snooze_until.get(id.as_str()).copied().unwrap_or(0) } else { 0 };
+            match shelf_at(t, until, o.now) {
+                Shelf::Pinned => b.pinned.push((id.as_str(), t)),
+                Shelf::Active => b.active.push((id.as_str(), t)),
+                Shelf::Settled => {
+                    b.settled_count += 1;
+                    if b.need_settled_sort {
+                        b.settled_pairs.push((id.as_str(), t));
+                    } else if b.collect_settled {
                         b.settled_raw.push(id.as_str());
-                    } else {
-                        b.standalone_settled += 1;
+                    } else if b.proj_has_kid {
+                        if child_display_parent.contains_key(id.as_str()) || kids_by.contains_key(id.as_str()) {
+                            b.settled_raw.push(id.as_str());
+                        } else {
+                            b.standalone_settled += 1;
+                        }
                     }
                 }
+                Shelf::Hidden => b.hidden.push(id.as_str()),
+                Shelf::Snoozed => b.snoozed.push((id.as_str(), until)),
             }
-            Shelf::Hidden => b.hidden.push(id.as_str()),
-            Shelf::Snoozed => b.snoozed.push((id.as_str(), until)),
+        }
+        if let Some(dels) = st.pebble.project_deleted_visible_ids(b.id) {
+            for tid in dels {
+                let Some((id, t)) = st.threads.get_key_value(tid) else { continue };
+                let bits = t.pebble_bits;
+                if (bits & crate::state::PB_RUN) != 0
+                    || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && has_swarms && st.swarm_of.contains_key(id.as_str()))
+                    || ((bits & crate::state::PB_TASK_CHILD) != 0
+                        && has_child_parents
+                        && child_display_parent.contains_key(id.as_str())
+                        && ((bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0
+                            || st.pebble.has_any_non_bot_task_parent(id.as_str(), st)))
+                    || crate::state::is_mail_run_id(id)
+                {
+                    continue;
+                }
+                let touched = if t.override_ == Override::ForcedSettled { t.activity.max(t.settled_at) } else { t.activity };
+                if touched > b.latest { b.latest = touched; }
+            }
         }
     }
     let mut ps: Vec<Planned> = Vec::with_capacity(buckets.len());
@@ -1330,6 +1339,38 @@ mod tests {
         assert_eq!(j_fast, j_full, "plan_for_mode(false) must match plan_for_mode(true) identically");
         // 1 settled tree root (`p_set`) + 30 standalone settled threads = 31
         assert_eq!(j_fast["settledCount"].as_u64(), Some(31));
+    }
+
+    #[test]
+    fn plan_for_mode_hidden_runs_and_deleted_latest_parity() {
+        let now = 2_000_000_000u64;
+        let old = now - QUIET_DAYS - 10_000;
+        let recent = now - 3600;
+        let mut st = State::new();
+        // p_del: old project whose only recent touch is a DELETED visible thread -> must stay quiet (not older!)
+        st.apply(&json!({"$":"ProjectCreated","id":"p_del","title":"Deleted Latest","root":"/r/d","at":old}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t_old","project":"p_del","title":"Old","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":old}));
+        st.apply(&json!({"$":"ThreadSettled","id":"t_old","manual":true,"at":old + 1}));
+        st.apply(&json!({"$":"ThreadCreated","id":"t_del","project":"p_del","title":"Deleted Recent","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":recent}));
+        st.apply(&json!({"$":"ThreadDeleted","id":"t_del","at":recent + 1}));
+        // p_run: old project whose only recent touch is a hidden mailroom run -> must stay older!
+        st.apply(&json!({"$":"ProjectCreated","id":"p_run","title":"Run Only","root":"/r/r","at":old}));
+        st.apply(&json!({"$":"ThreadCreated","id":"run1-1","project":"p_run","title":"Hidden Run","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":recent}));
+        st.apply(&json!({"$":"RunSet","thread":"run1-1","bot":"b1","conv":"c1","mail":"m1","at":recent}));
+        // Also test post-rebuild parity
+        let open = HashSet::new();
+        let o = opts(&open, now);
+        let (inc_ids, inc_older) = {
+            let p_inc = plan_for_mode(&st, &o, false);
+            assert!(p_inc.ids().contains(&"p_del"), "deleted visible thread must keep p_del out of older");
+            assert!(!p_inc.ids().contains(&"p_run"), "hidden run must not keep p_run out of older");
+            assert_eq!(p_inc.older_count(), 1);
+            (p_inc.ids().into_iter().map(str::to_string).collect::<Vec<_>>(), p_inc.older_count())
+        };
+        st.rebuild_pebble_index();
+        let p_reb = plan_for_mode(&st, &o, false);
+        assert_eq!(inc_ids, p_reb.ids().into_iter().map(str::to_string).collect::<Vec<_>>());
+        assert_eq!(inc_older, p_reb.older_count());
     }
 }
 

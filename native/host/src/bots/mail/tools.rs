@@ -42,7 +42,7 @@ pub fn lists(w: &World) -> HashMap<String, Vec<&'static str>> {
     let on = w.setting("mail.on", "off") == "on";
     let mut m: HashMap<String, Vec<&'static str>> = HashMap::new();
     if on { m.insert("*".into(), MAIL.iter().copied().chain(["decide", "escalate", "charter_set"]).collect()); }
-    let mut threads: Vec<String> = w.mail.runs.values().filter(|r| r.live).map(|r| r.thread.clone()).collect();
+    let mut threads: Vec<String> = w.mail.live_runs().map(|r| r.thread.clone()).collect();
     let tt = w.triage_thread(); if !tt.is_empty() { threads.push(tt) }
     for t in threads {
         let run = w.run_of(&t).filter(|r| r.live).is_some(); let private = w.private_is(&t);

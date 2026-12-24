@@ -4684,3 +4684,84 @@ pub(crate) fn trim_on_detach(no_clients_left: bool) {
     #[cfg(not(all(target_os = "linux", target_env = "gnu", not(test))))]
     let _ = no_clients_left;
 }
+
+#[cfg(test)]
+#[test]
+#[ignore]
+fn bench_scale_13500_hidden_runs() {
+    use std::time::Instant;
+    let now_s = 1_750_000_000u64;
+    let mut st = State::new();
+    for p in 0..109u32 {
+        st.apply(&json!({"$":"ProjectCreated","id":format!("p{p:03}"),"title":format!("Project {p:03}"),"root":format!("/home/user/proj/{p:03}"),"at":now_s - 500_000 + p as u64}));
+    }
+    for i in 0..3200u32 {
+        let pid = format!("p{:03}", i % 109);
+        let tid = format!("t{i:05}");
+        let at = now_s - ((i as u64) * 300);
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Visible thread {i} work item"),"env":"local","branch":"","worktree":"","provider":"claude","model":"opus","at":at}));
+        if i % 7 != 0 {
+            st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at + 10}));
+        }
+    }
+    for i in 0..10300u32 {
+        let tid = if i % 5 == 0 { format!("mailcoord-b1-{i:05}") } else { format!("run1750000000-{i:05}") };
+        let pid = if i % 3 == 0 { "p000" } else { "" };
+        let at = now_s - ((i as u64) * 60);
+        st.apply(&json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("Run {i}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"haiku","at":at}));
+        st.apply(&json!({"$":"RunSet","thread":tid,"bot":"b1","conv":format!("routine:o{i}"),"mail":format!("m{i}"),"at":at}));
+        st.apply(&json!({"$":"ThreadSettled","id":tid,"manual":false,"at":at + 5}));
+    }
+    st.rebuild_pebble_index();
+    assert_eq!(st.threads.len(), 13500);
+
+    let open_set: HashSet<String> = HashSet::from(["p000".to_string(), "p001".to_string()]);
+    let opts = sidebar::Opts { hub: "h1", now: now_s, selected: "t00001", open: &open_set, older_open: false, query: "" };
+    let _ = sidebar::plan_for_mode(&st, &opts, false);
+    let iters = 30usize;
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(sidebar::plan_for_mode(&st, &opts, false));
+    }
+    let plan_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let merged0 = super::merged::merged_projects_in(&st, &[], &|_| false, &|_| String::new(), &|_| String::new(), "desk", &[], &|_| String::new(), &|_| String::new());
+    let t1 = Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(super::merged::merged_projects_in(&st, &[], &|_| false, &|_| String::new(), &|_| String::new(), "desk", &[], &|_| String::new(), &|_| String::new()));
+    }
+    let merged_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let cm = super::merged::CachedMerged::from_merged(&merged0, &st, &[]);
+    let _ = cm.hydrate(&st, &[]);
+    let t2 = Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(cm.hydrate(&st, &[]));
+    }
+    let hydrate_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let sec_open: HashSet<String> = HashSet::new();
+    let sc = super::sections::Ctx { hub: "h1", now: now_s, query: "", open: &sec_open, selected: "t00001" };
+    let _ = super::sections::build_and_jump_cached_with_page(&st, &merged0, &Value::Null, &sc, None, None, None, None);
+    let t3 = Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(super::sections::build_and_jump_cached_with_page(&st, &merged0, &Value::Null, &sc, Some(Value::Null), Some(Value::Null), None, None));
+    }
+    let sections_ms = t3.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t4 = Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(super::sections::build_and_jump_cached_with_page(&st, &merged0, &Value::Null, &sc, None, Some(Value::Null), None, None));
+    }
+    let sec_jump_ms = t4.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    let jump_ms = (sec_jump_ms - sections_ms).max(0.0);
+
+    eprintln!(
+        "[BENCH T1 13.5k threads / 10.3k hidden runs]\n  \
+         plan_for_mode   = {plan_ms:.3} ms\n  \
+         merged_projects = {merged_ms:.3} ms\n  \
+         cached_hydrate  = {hydrate_ms:.3} ms\n  \
+         present.sections= {sections_ms:.3} ms\n  \
+         present.jump    = {jump_ms:.3} ms"
+    );
+}

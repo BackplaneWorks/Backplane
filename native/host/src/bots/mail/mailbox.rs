@@ -26,6 +26,11 @@ pub struct Box {
     pub marks: HashMap<String, Mark>,
     /// Box.names: lower-cased bot name -> id, and id -> lower-cased name
     names: HashMap<String, String>,
+    /// Secondary O(1) indexes over `runs`, rebuilt on checkpoint load (`rebuild_indexes`) and maintained in `run_set`.
+    #[serde(skip)] indexes_ready: bool,
+    #[serde(skip)] bound_mails: HashSet<String>,
+    /// bot -> sorted ascending `(at, thread)` for O(recent) `run_capped` checks without scanning 10k+ runs.
+    #[serde(skip)] recent_runs_by_bot: HashMap<String, Vec<(u64, String)>>,
 }
 
 fn parts_add(mut xs: Vec<String>, k: &str) -> Vec<String> { if !xs.iter().any(|x| x == k) { xs.insert(0, k.to_string()) } xs }
@@ -95,6 +100,48 @@ impl Box {
     /// Box.due: the marks snoozed until no later than `now`, oldest wake first
     pub fn due(&self, now: u64) -> Vec<Mark> { let mut v: Vec<Mark> = self.marks.values().filter(|m| m.status == "snoozed" && m.until > 0 && m.until <= now).cloned().collect(); v.sort_by(|a, b| a.until.cmp(&b.until).then_with(|| a.conv.cmp(&b.conv)).then_with(|| a.bot.cmp(&b.bot))); v }
     // ---- runs (Box.run_*, Box.charter, Box.decision) ----
+    pub fn rebuild_indexes(&mut self) {
+        self.bound_mails.clear();
+        self.bound_mails.reserve(self.runs.len());
+        self.recent_runs_by_bot.clear();
+        for r in self.runs.values() {
+            if !r.mail.is_empty() {
+                self.bound_mails.insert(r.mail.clone());
+            }
+            self.recent_runs_by_bot.entry(r.bot.clone()).or_default().push((r.at, r.thread.clone()));
+        }
+        for v in self.recent_runs_by_bot.values_mut() {
+            v.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        }
+        self.indexes_ready = true;
+    }
+    /// O(1) check for whether any run is already bound to `mail_id` (avoids O(all runs) linear scan).
+    pub fn has_run_for_mail(&self, mail_id: &str) -> bool {
+        if self.runs.is_empty() { return false; }
+        if self.indexes_ready {
+            if mail_id.is_empty() {
+                self.runs.values().any(|r| r.mail.is_empty())
+            } else {
+                self.bound_mails.contains(mail_id)
+            }
+        } else {
+            self.runs.values().any(|r| r.mail == mail_id)
+        }
+    }
+    /// O(live) iterator over currently live runs backed by `self.active` (avoids O(all runs) linear scan).
+    pub fn live_runs(&self) -> impl Iterator<Item = &Run> {
+        self.active.values().filter_map(|th| self.runs.get(th).filter(|r| r.live))
+    }
+    /// O(recent) iterator of thread IDs for `bot` with `r.at > since`.
+    pub fn recent_run_threads<'a>(&'a self, bot: &str, since: u64) -> Vec<&'a str> {
+        if self.runs.is_empty() { return Vec::new(); }
+        if self.indexes_ready {
+            let Some(v) = self.recent_runs_by_bot.get(bot) else { return Vec::new(); };
+            v.iter().rev().take_while(|(at, _)| *at > since).map(|(_, th)| th.as_str()).collect()
+        } else {
+            self.runs.values().filter(|r| r.bot == bot && r.at > since).map(|r| r.thread.as_str()).collect()
+        }
+    }
     pub fn run_of(&self, thread: &str) -> Option<&Run> { self.runs.get(thread) }
     /// Box.live: the thread of the bot's live run on a conversation, "" when none
     pub fn live(&self, bot: &str, conv: &str) -> String { self.active.get(&format!("{bot}/{conv}")).cloned().unwrap_or_default() }
@@ -109,8 +156,30 @@ impl Box {
     }
     /// Box.run_set (RunSet): the thread's old run and the bot's live run on that conversation end first
     pub fn run_set(&mut self, thread: &str, bot: &str, conv: &str, mail: &str, at: u64) {
+        if self.runs.is_empty() {
+            self.indexes_ready = true;
+        }
         self.run_end(thread); let old = self.live(bot, conv); self.run_end(&old);
-        self.runs.insert(thread.into(), Run { thread: thread.into(), bot: bot.into(), conv: conv.into(), mail: mail.into(), at, live: true });
+        let prev = self.runs.insert(thread.into(), Run { thread: thread.into(), bot: bot.into(), conv: conv.into(), mail: mail.into(), at, live: true });
+        if self.indexes_ready {
+            if let Some(old_r) = prev {
+                if let Some(v) = self.recent_runs_by_bot.get_mut(&old_r.bot) {
+                    if let Some(pos) = v.iter().rposition(|(t, th)| *t == old_r.at && th == &old_r.thread) {
+                        v.remove(pos);
+                    }
+                }
+            }
+            if !mail.is_empty() {
+                self.bound_mails.insert(mail.into());
+            }
+            let v = self.recent_runs_by_bot.entry(bot.into()).or_default();
+            if v.last().map_or(true, |(last_at, _)| at >= *last_at) {
+                v.push((at, thread.into()));
+            } else {
+                let pos = v.partition_point(|(t, _)| *t <= at);
+                v.insert(pos, (at, thread.into()));
+            }
+        }
         self.active.insert(format!("{bot}/{conv}"), thread.into());
         let n = self.live_n(bot); self.live_counts.insert(bot.into(), n + 1);
     }

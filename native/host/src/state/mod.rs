@@ -1657,16 +1657,17 @@ impl State {
                 let th = s(e, "thread")?; let id = s(e, "msg")?; let role = s(e, "role")?; let at = n(e, "at")?; let text = s(e, "text")?;
                 let from = link_from(id);
                 let from_ok = from.is_empty() || from == th || self.run_hidden(from);
+                let th_deleted = self.threads.get(th).is_some_and(|t| t.deleted);
                 let ended_swarm_member = self.threads.get(th).is_some_and(|t| (t.pebble_bits & PB_SWARM_MEMBER) != 0 && (t.pebble_bits & PB_LIVE_SWARM_MEMBER) == 0);
                 let bot_assistant_noop = role != "user"
                     && self.pebble.is_bot_thread(th)
                     && !self.swarm_of.contains_key(th)
                     && !visible::wants_person(self, th);
-                if role == "system" || ((self.run_hidden(th) || ended_swarm_member || bot_assistant_noop) && from_ok) {
+                if role == "system" || ((self.run_hidden(th) || th_deleted || ended_swarm_member || bot_assistant_noop) && from_ok) {
                     sidebar_skip = true;
                 }
                 let check_assistant_skip = !sidebar_skip && role == "assistant" && from_ok;
-                let (before_unread, is_live_swarm, is_running, before_skip_eligible) = if check_assistant_skip {
+                let (before_unread, is_live_swarm, is_running, before_skip_eligible, before_reply_preview) = if check_assistant_skip {
                     let th_info = self.threads.get(th).map(|t| (t.turn, t.activity, t.pebble_bits));
                     let live_sw = th_info.is_some_and(|(_, _, bits)| (bits & PB_LIVE_SWARM_MEMBER) != 0);
                     let running = th_info.is_some_and(|(turn, _, _)| turn == Turn::Running);
@@ -1691,12 +1692,26 @@ impl State {
                         } else {
                             has_in_progress_todo(self, th)
                         };
-                        (bu, live_sw, running, eligible)
+                        // For a running non-swarm thread without an in-progress todo, `home::enrich_sections`
+                        // only reads `detail(st, id, "running")` (not `refs`/`next`/`checks`), which depends
+                        // solely on `(reply_line, first_line(last_reply))`. Snapshot it to skip no-op updates.
+                        let preview = if !eligible && running && !live_sw {
+                            Some(self.ext.sum.get(th).map(|x| {
+                                if x.reply_line.trim().is_empty() {
+                                    x.last_reply.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string()
+                                } else {
+                                    x.reply_line.clone()
+                                }
+                            }).unwrap_or_default())
+                        } else {
+                            None
+                        };
+                        (bu, live_sw, running, eligible, preview)
                     } else {
-                        (false, false, false, false)
+                        (false, false, false, false, None)
                     }
                 } else {
-                    (false, false, false, false)
+                    (false, false, false, false, None)
                 };
                 if role == "user" {
                     let t = self.thread_mut(th);
@@ -1713,17 +1728,30 @@ impl State {
                     self.sync_autosettle_unread(th);
                     if check_assistant_skip
                         && (is_live_swarm || is_running)
-                        && before_skip_eligible
                         && before_unread == self.pebble.is_autosettle_unread(th)
                     {
-                        sidebar_skip = true;
+                        if before_skip_eligible {
+                            sidebar_skip = true;
+                        } else if let Some(ref prev_line) = before_reply_preview {
+                            let after_line = self.ext.sum.get(th).map(|x| {
+                                if x.reply_line.trim().is_empty() {
+                                    x.last_reply.lines().find(|l| !l.trim().is_empty()).unwrap_or("")
+                                } else {
+                                    x.reply_line.as_str()
+                                }
+                            }).unwrap_or("");
+                            if after_line == prev_line.as_str() {
+                                sidebar_skip = true;
+                            }
+                        }
                     }
                 }
             }
             "TurnChanged" => {
                 let th = s(e, "thread")?; let st = Turn::parse(s(e, "state")?).unwrap_or(Turn::Idle); let at = n(e, "at")?;
+                let th_deleted = self.threads.get(th).is_some_and(|t| t.deleted);
                 let ended_swarm_member = self.threads.get(th).is_some_and(|t| (t.pebble_bits & PB_SWARM_MEMBER) != 0 && (t.pebble_bits & PB_LIVE_SWARM_MEMBER) == 0);
-                let hidden = self.run_hidden(th) || ended_swarm_member;
+                let hidden = self.run_hidden(th) || th_deleted || ended_swarm_member;
                 let prev = self.threads.get(th).map(|t| (t.turn, t.activity));
                 self.todos_turn(st, th, at);
                 self.settings.remove(&format!("turn.live.{th}")); // a turn's running numbers are its own: one that began or ended has none yet
@@ -1791,8 +1819,14 @@ impl State {
             }
             "ThreadDeleted" => {
                 let id = s(e, "id")?;
-                if self.run_hidden(id) && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id) { sidebar_skip = true; }
-                self.thread_mut(id).deleted = true; self.pebble.remove_thread(id);
+                let run_hidden = self.run_hidden(id);
+                if run_hidden && !self.pebble.is_bot_thread(id) && !self.swarm_of.contains_key(id) { sidebar_skip = true; }
+                let proj = {
+                    let t = self.thread_mut(id);
+                    t.deleted = true;
+                    t.project.clone()
+                };
+                self.pebble.on_thread_deleted(id, &proj, run_hidden);
                 if self.lean { if let Some(sum) = self.ext.sum.get_mut(id) { sum.last_user = Default::default(); sum.last_reply = Default::default(); sum.recent_msgs = Default::default(); sum.reply_line = String::new(); } }
             }
             "WorktreeSet" => { let id = s(e, "id")?; let (b, w) = (s(e, "branch")?.to_string(), s(e, "worktree")?.to_string()); let t = self.thread_mut(id); t.worktree_mode = true; t.branch = b; t.worktree = w; }
@@ -1883,11 +1917,23 @@ impl State {
                 }
                 let from = s(e, "from")?;
                 let mut bot_moved = false;
+                let mut moved_bot_thread: Option<String> = None;
                 if let Some(bot) = self.bots_nav.get_mut(from) {
                     let bat = n(e, "at")?;
-                    if bot.talked != bat { bot_moved = true; }
+                    if bot.talked != bat {
+                        moved_bot_thread = Some(bot.thread.clone());
+                    }
                     bot.talked = bat;
                     self.pebble.on_bot_talked(from, bat);
+                }
+                if let Some(bth) = moved_bot_thread {
+                    // `bot.talked` only affects `bot_rows` ("talking" vs "working") while the bot's own
+                    // thread is actively running or has queued turns (and is not `wants_person`).
+                    let bot_busy = self.threads.get(&bth).is_some_and(|t| t.turn == Turn::Running)
+                        || self.queue.get(&bth).is_some_and(|q| !q.is_empty());
+                    if bot_busy && !visible::wants_person(self, &bth) {
+                        bot_moved = true;
+                    }
                 }
                 if !swarm_moved && !bot_moved { sidebar_skip = true; }
             }
@@ -2297,5 +2343,56 @@ mod tests {
         assert_eq!(s.jump_rev, jr, "autosettle.output/read and sidebar.wait must not bump jump_rev");
         s.apply(&serde_json::json!({"$":"MessagePosted","thread":"tj","msg":"usr1","role":"user","text":"hello","at":1014}));
         assert_ne!(s.jump_rev, jr, "user MessagePosted updates activity and must bump jump_rev");
+    }
+
+    #[test]
+    fn sidebar_rev_skips_idle_bot_room_post_and_noop_running_assistant() {
+        use serde_json::json;
+        let mut s = State::new();
+        s.apply(&json!({"$":"ProjectCreated","id":"p1","title":"P","root":"/r","at":1}));
+        s.apply(&json!({"$":"BotSet","id":"b1","name":"Bub","thread":"tb1","at":1}));
+        s.apply(&json!({"$":"ThreadCreated","id":"tb1","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}));
+        s.apply(&json!({"$":"RoomSet","id":"r1","name":"General","members":"b1","at":1}));
+        s.apply(&json!({"$":"RoomSet","id":"sw1","name":"Swarm","members":"thread:t1","kind":"swarm","project":"p1","state":"","at":1}));
+        s.apply(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Work","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}));
+        s.apply(&json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"Deleted","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}));
+        s.apply(&json!({"$":"ThreadDeleted","id":"t2","at":3}));
+
+        // 1. RoomPosted by idle bot in non-swarm room does NOT bump sidebar_rev.
+        let sr = s.sidebar_rev;
+        s.apply(&json!({"$":"RoomPosted","room":"r1","id":"rp1","from":"b1","text":"hi","at":10}));
+        assert_eq!(s.sidebar_rev, sr, "RoomPosted by idle bot in non-swarm room must not bump sidebar_rev");
+
+        // 2. RoomPosted by RUNNING bot in non-swarm room DOES bump sidebar_rev ("working" -> "talking").
+        s.apply(&json!({"$":"TurnChanged","thread":"tb1","state":"running","at":11}));
+        let sr = s.sidebar_rev;
+        s.apply(&json!({"$":"RoomPosted","room":"r1","id":"rp2","from":"b1","text":"working","at":12}));
+        assert_ne!(s.sidebar_rev, sr, "RoomPosted by running bot must bump sidebar_rev");
+
+        // 3. RoomPosted in swarm room DOES bump sidebar_rev.
+        let sr = s.sidebar_rev;
+        s.apply(&json!({"$":"RoomPosted","room":"sw1","id":"rp3","from":"person","text":"go","at":13}));
+        assert_ne!(s.sidebar_rev, sr, "RoomPosted in swarm room must bump sidebar_rev");
+
+        // 4. MessagePosted(assistant) on running thread with unchanged preview skips sidebar_rev,
+        //    while a preview-changing reply bumps it.
+        s.apply(&json!({"$":"ThreadCreated","id":"t3","project":"p1","title":"Run","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":14}));
+        s.apply(&json!({"$":"TurnChanged","thread":"t3","state":"running","at":15}));
+        // Seed unread once
+        s.apply(&json!({"$":"MessagePosted","thread":"t3","msg":"m0","role":"assistant","text":"","at":16}));
+        let sr = s.sidebar_rev;
+        s.apply(&json!({"$":"MessagePosted","thread":"t3","msg":"m1","role":"assistant","text":"","at":17}));
+        assert_eq!(s.sidebar_rev, sr, "empty assistant MessagePosted on running thread must not bump sidebar_rev");
+        s.apply(&json!({"$":"MessagePosted","thread":"t3","msg":"m2","role":"assistant","text":"First line","at":18}));
+        assert_ne!(s.sidebar_rev, sr, "preview-changing assistant MessagePosted on running thread must bump sidebar_rev");
+        let sr = s.sidebar_rev;
+        s.apply(&json!({"$":"MessagePosted","thread":"t3","msg":"m3","role":"assistant","text":"First line\nsecond line","at":19}));
+        assert_eq!(s.sidebar_rev, sr, "same-first-line assistant MessagePosted on running thread must not bump sidebar_rev");
+
+        // 5. MessagePosted(assistant) and TurnChanged on deleted thread skip sidebar_rev.
+        let sr = s.sidebar_rev;
+        s.apply(&json!({"$":"MessagePosted","thread":"t2","msg":"md1","role":"assistant","text":"late","at":20}));
+        s.apply(&json!({"$":"TurnChanged","thread":"t2","state":"completed","at":21}));
+        assert_eq!(s.sidebar_rev, sr, "events on deleted thread must not bump sidebar_rev");
     }
 }
