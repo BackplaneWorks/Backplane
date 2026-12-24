@@ -721,4 +721,44 @@ class AndroidTest(unittest.TestCase):
                                 'input tap 110 470', 'input tap 110 40'])
         self.assertNotIn('input tap 110 330', taps)  # never tapped Home's UNREAD e2e thread 0
 
+    def test_streaming_waits_for_ime_and_cleans_unfocused_or_partial_draft(self):
+        draft = 'stream a long turn for the layout check'
+        partial = 'stream a turn for layout check'  # dropped words in the middle (non-contiguous subsequence)
+        idle = composer(1)
+        unfocused_full = composer(1, draft).replace('focused="true"', 'focused="false"')
+        unfocused_partial = composer(1, partial).replace('focused="true"', 'focused="false"')
+        focused_partial = composer(1, partial)
+        # 1) type waits for keyboard_up (dumpsys input_method) *between* tapping EditText and input text.
+        busy = composer(1, working=True)
+        status, errors, actions, _ = drive('streaming', idle, composer(1, draft), busy, busy, busy, busy, idle)
+        self.assertEqual((status, errors), (0, []))
+        field_tap_idx = actions.index('input tap 110 160')
+        type_idx = next(i for i, a in enumerate(actions) if a.startswith('input text'))
+        self.assertLess(field_tap_idx, type_idx)
+        self.assertTrue(any('mInputShown' in a for a in actions[field_tap_idx + 1:type_idx]))
+        # 2) If hide_keyboard left a partial draft (even with middle keystrokes dropped) unfocused,
+        #    streaming fails on this combo, but cleanup refocuses EditText (second tap on 110 160)
+        #    and clears both sides of the caret (KEYCODE_DEL + KEYCODE_FORWARD_DEL) so subsequent
+        #    font-scale runs do not inherit a stale draft.
+        status, errors, actions, _ = drive('streaming', idle, unfocused_partial, unfocused_partial, focused_partial, idle)
+        self.assertEqual((status, errors), (1, ['streaming']))
+        self.assertEqual(actions.count('input tap 110 160'), 2)  # initial EditText tap + cleanup refocus tap
+        del_cmds = [a for a in actions if 'KEYCODE_DEL' in a]
+        self.assertEqual(len(del_cmds), 1)
+        self.assertIn('KEYCODE_MOVE_END', del_cmds[0])
+        self.assertEqual(del_cmds[0].count('KEYCODE_DEL'), len(partial))
+        self.assertEqual(del_cmds[0].count('KEYCODE_FORWARD_DEL'), len(partial))
+        # 3) If hide_keyboard unfocused the full draft and Send was not tapped (e.g. composer not idle),
+        #    cleanup still refocuses the EditText and clears the full draft cleanly.
+        no_send_unfocused = unfocused_full.replace('Send', 'Gone')
+        status, errors, actions, _ = drive(
+            'streaming', idle, no_send_unfocused, unfocused_full, composer(1, draft), idle,
+        )
+        self.assertEqual((status, errors), (1, ['streaming']))
+        self.assertEqual(actions.count('input tap 110 160'), 2)
+        del_cmds = [a for a in actions if 'KEYCODE_DEL' in a]
+        self.assertEqual(len(del_cmds), 1)
+        self.assertEqual(del_cmds[0].count('KEYCODE_DEL'), len(draft))
+        self.assertEqual(del_cmds[0].count('KEYCODE_FORWARD_DEL'), len(draft))
+
 if __name__ == '__main__': unittest.main()

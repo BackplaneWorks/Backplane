@@ -416,7 +416,10 @@ def run_steps(sc, attempt, approach, home=None):
                 _, t = tree()
                 if not on_thread(t, sc['composer']): raise ValueError('expected ' + sc['composer'])
                 field = find(t, 'EditText')
-                if not field or field['value'] != attempt.get('sample', ''): raise ValueError('unexpected draft')
+                want = attempt.get('sample', '')
+                if not field or field['value'] != want:
+                    got = field['value'] if field else None
+                    raise ValueError('unexpected draft (got %r, want %r)' % (got, want))
                 if find(t, '^working$') or find(t, '^Stop$') or not find(t, '^Send$'): raise ValueError('composer not idle')
                 n = find(t, st['tap'])
                 if st['tap'] == '^Send$': attempt['sent'] = True
@@ -432,10 +435,18 @@ def run_steps(sc, attempt, approach, home=None):
             time.sleep(0.3)
         elif 'wait' in st: time.sleep(st['wait'] / 1000)
         elif 'type' in st:
+            # Wait for the soft keyboard to finish opening after tapping EditText so slow
+            # software-rendered emulators (e.g. large landscape 1440x3120) do not drop leading
+            # keystrokes during IME startup and compactIme recomposition.
+            for _ in range(12):
+                if keyboard_up(): break
+                time.sleep(0.25)
+            time.sleep(0.3)
             attempt['sample'] = st['type']
-            sh("input text '%s'" % st['type'].replace(' ', '%s').replace("'", '')); time.sleep(0.4)
+            attempt['typed'] = True
+            sh("input text '%s'" % st['type'].replace(' ', '%s').replace("'", '')); time.sleep(0.6)
         elif 'hide_keyboard' in st:
-            if keyboard_up(): sh('input keyevent KEYCODE_BACK'); time.sleep(0.6)
+            if keyboard_up(): sh('input keyevent KEYCODE_BACK'); time.sleep(0.8)
         elif 'link' in st: open_link('pair', hub_link())
     return None
 
@@ -476,8 +487,16 @@ def cleanup(sc, attempt):
         if deleted:
             error = 'draft not cleared'
             continue
-        if field['value'] != attempt['sample'] or not field['focused']: return 'unexpected or unfocused draft'
-        sh('input keyevent ' + ' '.join(['KEYCODE_DEL'] * len(attempt['sample'])), t=remaining())
+        sample = attempt.get('sample', '')
+        it = iter(sample)
+        ours = field['value'] == sample or (attempt.get('typed') and all(ch in it for ch in field['value']))
+        if not ours: return 'unexpected or unfocused draft'
+        if not field['focused']:
+            tap_node(field, t=remaining())
+            error = 'unexpected or unfocused draft'
+            continue
+        n = len(field['value'])
+        sh('input keyevent KEYCODE_MOVE_END ' + ' '.join(['KEYCODE_DEL'] * n + ['KEYCODE_FORWARD_DEL'] * n), t=remaining())
         deleted = True
         error = 'draft deletion not verified'
     return error

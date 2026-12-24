@@ -20,6 +20,8 @@ ap.add_argument('--pictures', default='', help='write the hub picture each scree
 ap.add_argument('--allow-known', action='store_true', help='record the findings as known.json (the first run on a new platform)')
 A = ap.parse_args()
 OUT = os.path.abspath(A.out); CLIENT = os.path.abspath(A.client); HUB = os.path.abspath(A.hub); ASSETS = os.path.abspath(A.assets)
+for flag, p in (('--client', CLIENT), ('--hub', HUB)):
+    if not os.path.isfile(p): sys.exit('%s not found: %s' % (flag, p))
 SZ = json.load(open(os.path.join(HERE, 'sizes.json'))); SC = json.load(open(os.path.join(HERE, 'scenarios.json')))
 KNOWN = json.load(open(os.path.join(HERE, 'known.json'))) if os.path.exists(os.path.join(HERE, 'known.json')) else {}
 IS_WIN = A.platform == 'windows'
