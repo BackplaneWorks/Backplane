@@ -1764,13 +1764,16 @@ impl Accounts {
                         }
                     }
                     r => {
-                        // signed in some other way (a Console key), signed out, or no answer: said plainly, never a guess at who
-                        say("claude", match &r {
-                            Ok((_, d)) if d["loggedIn"] == true => json!({"state":"unknown","reason":"Claude Code is signed in without a subscription (a Console or API key): it does not say whose","email":label(d["email"].as_str().unwrap_or(""))}),
-                            Ok((_, d)) if d["loggedIn"] == false => json!({"state":"signed-out"}),
-                            _ => json!({"state":"unknown","reason":"Claude Code did not say who is signed in"}),
-                        });
-                        let mut g = self.inner.lock().unwrap(); g.default_identity.clear(); g.default_allowance = Some(json!({"provider":"claude","state":"unavailable","at":0,"attempted_at":now,"source":"claude-cli-usage","windows":[]})); g.revision += 1;
+                        let mut g = self.inner.lock().unwrap();
+                        let g = &mut *g;
+                        apply_claude_default_fallback(
+                            &r,
+                            now,
+                            &mut g.default_login,
+                            &mut g.default_identity,
+                            &mut g.default_allowance,
+                            &mut g.revision,
+                        );
                     }
                 }
             }
@@ -1789,22 +1792,102 @@ impl Accounts {
                 rpc.close().await; r
             }.await;
             let (read, limits) = match read { Ok((a, l)) => (Ok(a), l), Err(e) => (Err(e), None) };
-            {
-                let windows = limits.as_ref().map(Self::codex_windows).unwrap_or_default(); let n = now_s();
-                let mut g = self.inner.lock().unwrap();
-                let signed_in = read.as_ref().map_or(false, |a| a["account"]["type"] == "chatgpt");
-                if !signed_in { if g.default_codex_allowance.take().is_some() { g.revision += 1 } }
-                else if !windows.is_empty() {
-                    let email = read.as_ref().ok().and_then(|a| a["account"]["email"].as_str()).map(label).unwrap_or_default();
-                    let mut al = json!({"provider":"codex","state":"ok","at":n,"attempted_at":n,"auth":"chatgpt","source":"codex-app-server","windows":windows});
-                    if !email.is_empty() { al["email"] = json!(email) }
-                    g.default_codex_allowance = Some(al);
-                    g.revision += 1;
-                }
-                else if let Some(a) = g.default_codex_allowance.as_mut() { if a["state"] == "ok" { a["state"] = json!("stale"); g.revision += 1 } }
-            }
-            say("codex", codex_default_login(read));
+            let n = now_s();
+            let mut g = self.inner.lock().unwrap();
+            let g = &mut *g;
+            apply_codex_default_read(
+                read,
+                limits,
+                n,
+                &mut g.default_login,
+                &mut g.default_codex_allowance,
+                &mut g.revision,
+            );
         }
+    }
+}
+/// Update default Claude login + allowance when `claude auth status` does not report a `claude.ai` subscription.
+/// Confirmed sign-outs or non-subscription logins clear cached identity/allowance; transient probe errors
+/// preserve a previously `"known"` login and mark any cached `"ok"` allowance `"stale"` instead of dropping the row.
+fn apply_claude_default_fallback(
+    r: &Result<(i32, Value), ()>,
+    now: u64,
+    default_login: &mut HashMap<String, Value>,
+    default_identity: &mut String,
+    default_allowance: &mut Option<Value>,
+    revision: &mut u64,
+) {
+    let confirmed_login = match r {
+        Ok((_, d)) if d["loggedIn"] == true => Some(json!({"state":"unknown","reason":"Claude Code is signed in without a subscription (a Console or API key): it does not say whose","email":label(d["email"].as_str().unwrap_or(""))})),
+        Ok((_, d)) if d["loggedIn"] == false => Some(json!({"state":"signed-out"})),
+        _ => None,
+    };
+    if let Some(v) = confirmed_login {
+        if default_login.get("claude") != Some(&v) {
+            default_login.insert("claude".into(), v);
+            *revision += 1;
+        }
+        default_identity.clear();
+        *default_allowance = Some(json!({"provider":"claude","state":"unavailable","at":0,"attempted_at":now,"source":"claude-cli-usage","windows":[]}));
+        *revision += 1;
+        return;
+    }
+    if default_login.get("claude").and_then(|v| v["state"].as_str()) == Some("known") {
+        if let Some(a) = default_allowance.as_mut() {
+            if a["state"] == "ok" {
+                a["state"] = json!("stale");
+                a["attempted_at"] = json!(now);
+                *revision += 1;
+            }
+        }
+        return;
+    }
+    let unknown = json!({"state":"unknown","reason":"Claude Code did not say who is signed in"});
+    if default_login.get("claude") != Some(&unknown) {
+        default_login.insert("claude".into(), unknown);
+        *revision += 1;
+    }
+    default_identity.clear();
+    *default_allowance = Some(json!({"provider":"claude","state":"unavailable","at":0,"attempted_at":now,"source":"claude-cli-usage","windows":[]}));
+    *revision += 1;
+}
+/// Update default Codex login + allowance from `account/read` and optional `account/rateLimits/read`.
+/// Transient RPC failures (`Err(())`) preserve a previously `"known"` Codex login and mark any cached `"ok"` allowance `"stale"`.
+fn apply_codex_default_read(
+    read: Result<Value, ()>,
+    limits: Option<Value>,
+    now: u64,
+    default_login: &mut HashMap<String, Value>,
+    default_codex_allowance: &mut Option<Value>,
+    revision: &mut u64,
+) {
+    if read.is_err() && default_login.get("codex").and_then(|v| v["state"].as_str()) == Some("known") {
+        if let Some(a) = default_codex_allowance.as_mut() {
+            if a["state"] == "ok" {
+                a["state"] = json!("stale");
+                a["attempted_at"] = json!(now);
+                *revision += 1;
+            }
+        }
+        return;
+    }
+    let windows = limits.as_ref().map(Accounts::codex_windows).unwrap_or_default();
+    let signed_in = read.as_ref().map_or(false, |a| a["account"]["type"] == "chatgpt");
+    if !signed_in {
+        if default_codex_allowance.take().is_some() { *revision += 1; }
+    } else if !windows.is_empty() {
+        let email = read.as_ref().ok().and_then(|a| a["account"]["email"].as_str()).map(label).unwrap_or_default();
+        let mut al = json!({"provider":"codex","state":"ok","at":now,"attempted_at":now,"auth":"chatgpt","source":"codex-app-server","windows":windows});
+        if !email.is_empty() { al["email"] = json!(email); }
+        *default_codex_allowance = Some(al);
+        *revision += 1;
+    } else if let Some(a) = default_codex_allowance.as_mut() {
+        if a["state"] == "ok" { a["state"] = json!("stale"); *revision += 1; }
+    }
+    let v = codex_default_login(read);
+    if default_login.get("codex") != Some(&v) {
+        default_login.insert("codex".into(), v);
+        *revision += 1;
     }
 }
 /// Classify Codex's default-login `account/read` response for `defaultLogin.codex`.
@@ -2625,6 +2708,45 @@ for l in sys.stdin:
         let out_legacy = codex_default_login(Ok(json!({"account":null})));
         assert_eq!(out_legacy["state"], "signed-out");
         assert_eq!(codex_default_login(Err(()))["state"], "unknown");
+    }
+
+    #[test] fn transient_default_probe_errors_keep_known_login_and_mark_allowance_stale() {
+        let mut logins: HashMap<String, Value> = HashMap::new();
+        let mut ident = "id-hash".to_string();
+        let mut claude_al = Some(json!({"provider":"claude","state":"ok","at":100,"windows":[{"scope":"seven_day","used_pct":42.0}]}));
+        let mut rev = 1u64;
+        logins.insert("claude".into(), json!({"state":"known","email":"user@example.com","plan":"max"}));
+
+        // Transient CLI timeout must keep known login + identity + cached windows, marking allowance stale.
+        apply_claude_default_fallback(&Err(()), 200, &mut logins, &mut ident, &mut claude_al, &mut rev);
+        assert_eq!(logins["claude"]["state"], "known");
+        assert_eq!(logins["claude"]["email"], "user@example.com");
+        assert_eq!(ident, "id-hash");
+        assert_eq!(claude_al.as_ref().unwrap()["state"], "stale");
+        assert_eq!(claude_al.as_ref().unwrap()["attempted_at"], 200);
+        assert_eq!(claude_al.as_ref().unwrap()["windows"][0]["used_pct"], 42.0);
+        assert_eq!(rev, 2);
+
+        // Confirmed sign-out must still clear identity and allowance.
+        apply_claude_default_fallback(&Ok((0, json!({"loggedIn":false}))), 300, &mut logins, &mut ident, &mut claude_al, &mut rev);
+        assert_eq!(logins["claude"]["state"], "signed-out");
+        assert!(ident.is_empty());
+        assert_eq!(claude_al.as_ref().unwrap()["state"], "unavailable");
+        assert_eq!(claude_al.as_ref().unwrap()["windows"], json!([]));
+
+        // Same preservation for Codex on transient RPC failure vs explicit sign-out.
+        let mut codex_al = Some(json!({"provider":"codex","state":"ok","at":100,"windows":[{"scope":"seven_day","used_pct":21.0}]}));
+        logins.insert("codex".into(), json!({"state":"known","email":"user@example.com","plan":"plus"}));
+        let prev_rev = rev;
+        apply_codex_default_read(Err(()), None, 250, &mut logins, &mut codex_al, &mut rev);
+        assert_eq!(logins["codex"]["state"], "known");
+        assert_eq!(codex_al.as_ref().unwrap()["state"], "stale");
+        assert_eq!(codex_al.as_ref().unwrap()["windows"][0]["used_pct"], 21.0);
+        assert_eq!(rev, prev_rev + 1);
+
+        apply_codex_default_read(Ok(json!({"account":null,"requiresOpenaiAuth":true})), None, 350, &mut logins, &mut codex_al, &mut rev);
+        assert_eq!(logins["codex"]["state"], "signed-out");
+        assert!(codex_al.is_none());
     }
 
     #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn status_bg_returns_immediately_and_deduplicates_single_flight() {
