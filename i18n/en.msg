@@ -3474,7 +3474,6 @@ android.photo.bad = That photo could not be read.
 android.camera.failed = The camera did not start.
 android.camera.off = Camera access is off for Backplane. Turn it on in Settings, or choose a photo instead.
 android.message.gone = That message is no longer in this thread.
-android.load.earlier = load earlier
 android.thread.empty = Start a conversation.
 android.composer.hint = Ask anything: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw
 android.pictures.old = This hub does not take pictures yet (update it).
@@ -4495,13 +4494,11 @@ surface.quiet = No activity
 surface.open.thread = Open thread
 surface.mute.hour = Mute for 1 hour
 surface.talk = Talk
-surface.talk.hold = Talk, or hold to speak
 surface.voice.reply = Reply by voice
 surface.voice.listening = Listening
 surface.voice.thinking = Thinking
 surface.voice.speaking = Speaking
 surface.voice.idle = Tap to talk
-surface.voice.release = Release to send
 surface.voice.with = Talking to
 surface.voice.interrupt = Interrupt
 surface.voice.hint.send = It sends when you pause. Tap to send now.
@@ -4831,7 +4828,6 @@ ios.devices.lastseen = Last seen\s
 ios.pad.length.ask = Length, e.g. 40 mm
 ios.licences = Licences
 ios.links.none = Links made with Add a device, and invites made in Bots to link a machine, appear here.
-ios.thread.older = load earlier
 ios.mech.loading = Loading 3D model…
 ios.thread.detach = Move to top level
 ios.accounts.name = Name (Work, Personal)
@@ -6292,6 +6288,10 @@ push.mail.snoozed = SNOOZED
 push.mail.none = No matching mail.
 push.mail.open = Open
 push.mail.done = Done
+
+# ---- thread history: older pages load as the reader scrolls up (GPUI, iOS, Android) ----
+thread.older.failed = Could not load earlier messages
+thread.older.loading = Loading earlier…
 
 # ---- skill pills: a $skill word drawn as a pill, in a message and in the draft ----
 skill.pill.kind = skill

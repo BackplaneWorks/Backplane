@@ -41,6 +41,8 @@ struct ThreadSnapshot: Codable, Equatable {
     var older: String?
     var hashes: [String: String]
     var ids: [String]
+    /// `older` is the cursor right before the first entry kept. Not so (or a file from before this was kept): it says nothing, and the next open asks.
+    var exact: Bool?
 }
 
 /// Split, hub-isolated, atomic disk snapshot store.
@@ -226,15 +228,16 @@ enum SnapshotReconcile {
     }
 
     /// Trims a committed conversation window to at most `limit` newest entries while keeping
-    /// a consistent `older` resume cursor (#2432).
+    /// a consistent `older` resume cursor (#2432). With no page start in that window there is no such cursor: `exact` is false
+    /// and `older` nil, never the cursor of the untrimmed window, which would hide the entries between for good.
     static func trimWindowForDisk(
         entries: [DEntry],
         older: String?,
         boundaries: [PageBoundary] = [],
         limit: Int = SnapshotStore.maxSavedEntriesPerThread
-    ) -> (entries: [DEntry], older: String?) {
-        guard limit > 0 else { return ([], older) }
-        guard entries.count > limit else { return (entries, older) }
+    ) -> (entries: [DEntry], older: String?, exact: Bool) {
+        guard limit > 0 else { return ([], nil, false) }
+        guard entries.count > limit else { return (entries, older, true) }
         var indexById: [String: Int] = [:]
         indexById.reserveCapacity(entries.count)
         for (i, e) in entries.enumerated() {
@@ -248,9 +251,9 @@ enum SnapshotReconcile {
             }
         }
         if let best {
-            return (Array(entries[best.idx...]), best.cursor)
+            return (Array(entries[best.idx...]), best.cursor, true)
         }
-        return (Array(entries.suffix(limit)), older)
+        return (Array(entries.suffix(limit)), nil, false)
     }
 
     /// Computes the set of thread IDs whose snapshots should be retained on disk:
@@ -267,6 +270,11 @@ enum SnapshotReconcile {
         return keep
     }
 
+    /// Whether an open's reply says nothing new of a newest page that shows no entry at all (activity that is not shown; its ids are then []): the
+    /// page starts at the same cursor as last time. What is held is above it, whole, and stays. Otherwise there may be entries between the two,
+    /// and only the page's own cursor leads to them.
+    static func sameEmptyPage(replyIds: [String]?, page: String?, last: String?) -> Bool { replyIds?.isEmpty == true && page != nil && page == last }
+
     /// Merges a `thread.open` reply into existing cached/loaded entries without:
     /// - wiping older pages the user already loaded (`loadOlder`),
     /// - duplicating or dropping a streaming `live:true` entry when its final `replaces` entry arrives,
@@ -279,7 +287,8 @@ enum SnapshotReconcile {
         replyIds: [String]?,
         hasNext: Bool,
         replyNext: String?,
-        unchanged: Bool
+        unchanged: Bool,
+        olderUnknown: Bool = false
     ) -> ThreadMergeResult {
         if unchanged {
             return ThreadMergeResult(
@@ -316,7 +325,8 @@ enum SnapshotReconcile {
         // Preserve older pages already loaded above the newest page window.
         var olderPrefix: [DEntry] = []
         var preservedOlderCursor = false
-        if !existing.isEmpty && !freshSet.isEmpty {
+        // (entries kept with no certain cursor are dropped above the page: its own cursor is the one to go on from)
+        if !olderUnknown && !existing.isEmpty && !freshSet.isEmpty {
             let committedExisting = existing.filter { !$0.sending && !$0.failed && !replacedIds.contains($0.id) }
             if let firstOverlap = committedExisting.firstIndex(where: { freshSet.contains($0.id) }), firstOverlap > 0 {
                 olderPrefix = Array(committedExisting[..<firstOverlap])

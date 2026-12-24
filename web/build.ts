@@ -107,7 +107,6 @@ function collectI18nKeys(tsFiles: string[]): string[] {
     "gpui.refused",
     "agy.signout",
     "gpui.filter.projects.and.threads",
-    "android.load.earlier",
     "reply.to",
     "palette.settings",
     "settings.lang",

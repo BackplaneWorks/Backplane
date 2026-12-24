@@ -35,6 +35,10 @@ object DataClient {
     fun pushAck(e: DEntry, acked: Boolean) { pushAcks[e.id] = acked; scope.launch { runCatching { call("push.ack", JSONObject().put("id", e.id).put("acked", acked)) } } }
     fun pushAckAll(thread: String, list: List<DEntry>) { list.forEach { if (it.push != null) pushAcks[it.id] = true }; scope.launch { runCatching { call("push.ack_all", JSONObject().put("thread", thread)) } } }
     var older by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    /** Threads whose last older page could not be read: Retry shows until it is pressed or the hub is back. */
+    var olderFailed by mutableStateOf<Set<String>>(emptySet()); private set
+    /** Threads an older page is being read for. */
+    var olderLoading by mutableStateOf<Set<String>>(emptySet()); private set
     var listsLoaded by mutableStateOf(false); private set
     var features by mutableStateOf<Set<String>>(emptySet()); private set
     var notice by mutableStateOf(HubNotice()); private set   // hello `notice`, newer from /hub/status: the banner
@@ -312,7 +316,7 @@ object DataClient {
         shellHashes.clear(); threadHashes.clear(); threadIds.clear(); subEntriesById.clear(); subEntryIds = emptyList()
         secondMachinePrompt = null; secondMachineBusy = false; memConflicts = emptyList(); memConflictBusy = ""; memConflictError = ""
         Swarms.reset(); restarting = null; hubBack = null; notice = HubNotice(); star = null; telemetryNotice = null; noProvider = null; migrating = null; migrateOpen = false
-        projects = emptyList(); threads = emptyList(); entries = emptyMap(); older = emptyMap(); listsLoaded = false; open = null
+        projects = emptyList(); threads = emptyList(); entries = emptyMap(); older = emptyMap(); olderFailed = emptySet(); olderUnknown.clear(); pageStarts.clear(); emptyPages.clear(); listsLoaded = false; open = null
         sections = emptyList(); groupsTo = emptyList(); sideTabs = emptyList(); sectionsJson = null; groupsToJson = null; sideTabsJson = null
         chips = emptyList(); machine = ""; machinesJson = null // another hub's machines
         homeJson = null; presenceJson = null; fleetJson = null; features = emptySet(); bots = emptyList(); rooms = emptyList()
@@ -504,7 +508,7 @@ object DataClient {
                 notice = HubRescue.notice(o.optJSONObject("notice"))
                 heardMigrating(o.optJSONObject("migrating"))
                 commands = o.optJSONArray("commands")?.let { a -> (0 until a.length()).map { val w = a.getJSONObject(it); Word(w.optString("word"), w.optString("label"), w.optString("desc")) } } ?: emptyList()
-                conn = Conn.ONLINE; failure = ""; backoff = 250; plots.reset(); DataVoice.connected()
+                conn = Conn.ONLINE; olderFailed = emptySet(); failure = ""; backoff = 250; plots.reset(); DataVoice.connected()
                 restarting = null; heardBack(o.optString("hubBack"))
                 if (!onHome) downSince = 0L
                 val wsMs = if (wakeStartMs > 0L) android.os.SystemClock.elapsedRealtime() - wakeStartMs else 0L
@@ -650,22 +654,13 @@ object DataClient {
 
     // ---- sync
     private fun handleDeletedActiveThread(id: String) {
-        deletedThreads.add(id)
         if (open == id) open = null
         val s = threadSub; threadSub = 0
         if (s != 0 && conn == Conn.ONLINE) scope.launch { runCatching { call("unsubscribe", JSONObject().put("sub", s)) } }
-        threads = threads.filter { it.id != id }
-        entries = entries - id
-        older = older - id
-        threadHashes.remove(id)
-        threadIds.remove(id)
-        threadSeqs.remove(id)
-        scrollAnchors.remove(id)
+        forgetThread(id)
         threadBuys = threadBuys - id
         if (activeRoute.threadId == id) activeRoute = ActiveRoute("home", "", activeRoute.homeTab)
         closedDeletedThread = id
-        hubKey()?.let { h -> scope.launch(Dispatchers.IO) { if (this@DataClient::snapCache.isInitialized) snapCache.deleteThread(h, id) } }
-        save()
     }
 
     private suspend fun synchronise(g: Int) {
@@ -796,7 +791,9 @@ object DataClient {
             }
             listsLoaded = true; save()
             // Reconcile active thread if shell.sync revealed it was deleted while offline.
+            val gone = deletedThreads.filter { it != open && it in entries }
             open?.let { activeId -> if (activeId in deletedThreads) handleDeletedActiveThread(activeId) }
+            gone.forEach(::forgetThread)
         } else {
             listsLoaded = true
             if (shellSeq > prevShellSeq) save()
@@ -1120,16 +1117,42 @@ object DataClient {
     }
 
     private fun applyThreadSnapshot(snap: ThreadSnapshot) {
-        if (entries[snap.threadId] == null && snap.entries.isNotEmpty()) {
-            entries = entries + (snap.threadId to snap.entries)
+        // all of it or none: a file read late says nothing of what the hub has sent since
+        if (entries[snap.threadId] != null || snap.threadId in deletedThreads) return
+        if (snap.entries.isNotEmpty()) entries = entries + (snap.threadId to snap.entries)
+        if (!snap.exact) olderUnknown.add(snap.threadId)
+        else {
+            if (snap.older != null && snap.threadId !in older) older = older + (snap.threadId to snap.older)
+            pageStart(snap.threadId, snap.entries.firstOrNull()?.id, snap.older)
         }
-        if (snap.older != null && snap.threadId !in older) older = older + (snap.threadId to snap.older)
         if (snap.ids.isNotEmpty() && snap.threadId !in threadIds) threadIds[snap.threadId] = snap.ids
         if (snap.hashes.isNotEmpty() && snap.threadId !in threadHashes) threadHashes[snap.threadId] = snap.hashes
         if (snap.seq > 0L && (snap.epoch.isEmpty() || snap.epoch == hubEpoch)) {
             threadSeqs[snap.threadId] = maxOf(threadSeqs[snap.threadId] ?: 0L, snap.seq)
         }
     }
+
+    /** Every page start among the entries held: its first entry, the cursor before it. */
+    private val pageStarts = HashMap<String, HashMap<String, String?>>()
+    /** Threads read from a file that does not say what comes before its first entry ([ThreadSnapshot.exact]), until the hub has. */
+    private val olderUnknown = HashSet<String>()
+    /** The cursor of a thread's newest page, while that page shows no entry ([SnapshotCache.sameEmptyPage]). */
+    private val emptyPages = HashMap<String, String>()
+    /** Everything held of a thread that is gone. What is still on its way for it is dropped as it lands ([deletedThreads]). */
+    private fun forgetThread(id: String) {
+        deletedThreads.add(id)
+        olderRequests.remove(id)?.cancel()
+        threads = threads.filter { it.id != id }
+        entries = entries - id
+        older = older - id
+        olderFailed = olderFailed - id
+        threadHashes.remove(id); threadIds.remove(id); threadSeqs.remove(id)
+        olderUnknown.remove(id); pageStarts.remove(id); emptyPages.remove(id)
+        scrollAnchors.remove(id)
+        hubKey()?.let { h -> scope.launch(Dispatchers.IO) { if (this@DataClient::snapCache.isInitialized) snapCache.deleteThread(h, id) } }
+        save()
+    }
+    private fun pageStart(id: String, first: String?, cursor: String?) { if (!first.isNullOrEmpty()) pageStarts.getOrPut(id) { HashMap() }[first] = cursor }
 
     fun openThread(id: String) {
         open = id
@@ -1150,9 +1173,11 @@ object DataClient {
         val have = JSONObject()
         threadHashes[id]?.forEach { (k, v) -> have.put(k, v) }
         (entries[id] ?: emptyList()).forEach { e -> if (e.h.isNotEmpty()) have.put(e.id, e.h) }
+        val unknown = id in olderUnknown || threadIds[id].isNullOrEmpty()
+        if (unknown) have.remove("@ids") // not held (or of no use): the reply then has the page's ids and its cursor
         val params = JSONObject().put("thread", id).put("limit", 40).put("have", have)
         val tSeq = threadSeqs[id] ?: 0L
-        val canSeq = tSeq > 0L && hubEpoch.isNotEmpty() && (entries[id]?.isNotEmpty() == true)
+        val canSeq = !unknown && tSeq > 0L && hubEpoch.isNotEmpty() && (entries[id]?.isNotEmpty() == true)
         if (canSeq) params.put("sinceSeq", tSeq).put("epoch", hubEpoch)
         val r = try {
             call("thread.open", params)
@@ -1182,9 +1207,19 @@ object DataClient {
             val ids = r.optJSONArray("ids")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: threadIds[id]
             if (ids != null) threadIds[id] = ids
             val existing = entries[id] ?: emptyList()
-            val reconciled = SnapshotCache.reconcileThreadEntries(existing, delta, ids, unchanged = false)
-            if (reconciled !== existing) entries = entries + (id to reconciled)
-            if (r.has("next")) older = if (r.isNull("next")) older - id else older + (id to r.optString("next"))
+            val page = if (r.isNull("next")) null else r.optString("next")
+            val same = r.has("next") && id !in olderUnknown && SnapshotCache.sameEmptyPage(ids, page, emptyPages[id])
+            var reconciled = if (same) existing else SnapshotCache.reconcileThreadEntries(existing, delta, ids, unchanged = false)
+            // entries kept with no certain cursor go above the page: its own cursor is the one to go on from
+            if (id in olderUnknown && r.has("next") && ids != null) { val held = ids.toHashSet(); reconciled = reconciled.filter { it.id in held || it.sending || it.failed } }
+            if (reconciled !== existing || id !in entries) entries = entries + (id to reconciled)
+            if (r.has("next")) {
+                val next = if (same) older[id] else SnapshotCache.olderAfterOpen(reconciled, ids, older[id], page)
+                if (ids.isNullOrEmpty() && page != null) emptyPages[id] = page else emptyPages.remove(id)
+                older = if (next == null) older - id else older + (id to next)
+                olderUnknown.remove(id)
+                pageStart(id, ids?.firstOrNull(), page)
+            }
             r.optJSONObject("thread")?.let { upsert(parseThread(it)) }
             if (r.has("work")) {
                 val w = r.optJSONObject("work")
@@ -1226,16 +1261,18 @@ object DataClient {
         scope.launch {
             try {
                 val r = runCatching { call("thread.entries", JSONObject().put("thread", id).put("limit", 40)) }.getOrNull() ?: return@launch
-                if (g != gen || id == open) return@launch
+                if (g != gen || id == open || id in deletedThreads) return@launch
                 val fresh = parseEntries(r.optJSONArray("entries"))
                 val pending = (entries[id] ?: emptyList()).filter { (it.sending || it.failed) && fresh.none { f -> f.clientId != null && f.clientId == it.clientId } }
                 entries = entries + (id to fresh + pending)
                 older = if (r.isNull("next")) older - id else older + (id to r.optString("next"))
+                olderUnknown.remove(id); pageStart(id, fresh.firstOrNull()?.id, older[id])
             } finally { prefetchBusy-- }
         }
     }
     fun closeThread(id: String) {
         olderRequests.remove(id)?.cancel()
+        olderFailed = olderFailed - id
         if (open == id) open = null
         saveThreadNow(id)
         sendDeskLook(force = false)
@@ -1279,26 +1316,31 @@ object DataClient {
         flushTextDeltas()
         val g = gen
         val r = runCatching { call("thread.entries", JSONObject().put("thread", id).put("limit", 40)) }.getOrNull() ?: return
-        if (g != gen) return
+        if (g != gen || id in deletedThreads) return
         val fresh = parseEntries(r.optJSONArray("entries"))
         val pending = (entries[id] ?: emptyList()).filter { (it.sending || it.failed) && fresh.none { f -> f.clientId != null && f.clientId == it.clientId } }
         entries = entries + (id to fresh + pending)
         older = if (r.isNull("next")) older - id else older + (id to r.optString("next"))
+        olderUnknown.remove(id); pageStart(id, fresh.firstOrNull()?.id, older[id])
         runCatching { loadWork(id) }
         r.optJSONObject("thread")?.let { upsert(parseThread(it)) }
         save()
     }
-    // Keep the header and cursor stable until the response lands. Removing
-    // the header at dispatch shifts every visible row during a fling.
+    // One request per thread; the cursor stays until its page lands.
     private val olderRequests = mutableMapOf<String, Job>()
-    fun loadOlder(id: String) {
+    /** The page before what is held. After a failure only the person's own word ([retry]) asks for it again; so does the hub coming back. */
+    fun loadOlder(id: String, retry: Boolean = false) {
         val cursor = older[id] ?: return
-        if (conn != Conn.ONLINE || olderRequests[id]?.isActive == true) return
+        if (id in olderFailed && !retry) return
+        if (olderRequests[id]?.isActive == true) return
+        if (conn != Conn.ONLINE) { if (conn == Conn.OFFLINE) olderFailed = olderFailed + id; return }
+        olderFailed = olderFailed - id
         val g = gen
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val r = runCatching { call("thread.entries", JSONObject().put("thread", id).put("limit", 40).put("before", cursor)) }.getOrNull()
-                ?: return@launch
+            ensureActive() // the thread was left, or the socket went: neither is a failure to show
             if (g != gen || older[id] != cursor) return@launch
+            if (r == null) { olderFailed = olderFailed + id; return@launch }
             val page = withContext(Dispatchers.Default) {
                 parseEntries(r.optJSONArray("entries")).also { rows ->
                     for (row in rows) {
@@ -1314,9 +1356,14 @@ object DataClient {
             entries = entries + (id to (page.filter { have.add(it.id) } + current))
             val next = r.optString("next").takeUnless { r.isNull("next") || it.isEmpty() || it == cursor }
             older = if (next == null) older - id else older + (id to next)
+            pageStart(id, page.firstOrNull()?.id, next)
         }
         olderRequests[id] = job
-        job.invokeOnCompletion { if (olderRequests[id] === job) olderRequests.remove(id) }
+        olderLoading = olderLoading + id
+        job.invokeOnCompletion {
+            if (olderRequests[id] === job) olderRequests.remove(id)
+            if (id !in olderRequests) olderLoading = olderLoading - id
+        }
         job.start()
     }
 
@@ -1341,13 +1388,7 @@ object DataClient {
                 if (open == id) {
                     handleDeletedActiveThread(id)
                 } else {
-                    deletedThreads.add(id)
-                    threads = threads.filter { it.id != id }
-                    entries = entries - id
-                    older = older - id
-                    threadHashes.remove(id); threadIds.remove(id); threadSeqs.remove(id)
-                    hubKey()?.let { h -> scope.launch(Dispatchers.IO) { if (this@DataClient::snapCache.isInitialized) snapCache.deleteThread(h, id) } }
-                    save()
+                    forgetThread(id)
                 }
             }
             "project.removed" -> { val id = o.optString("id"); projects = projects.filter { it.id != id }; save() }
@@ -1392,6 +1433,7 @@ object DataClient {
         }
     }
     private fun upsert(t: DThread) {
+        deletedThreads.remove(t.id) // it is back: a linked machine's threads go and come with the link
         threads = (threads.filter { it.id != t.id } + t).sortedByDescending { it.updatedAt }; save()
     }
     private fun put(e: DEntry, tid: String) {
@@ -1665,7 +1707,7 @@ object DataClient {
         try {
             val p = JSONObject().put("thread", tid).put("action", action); if (title.isNotEmpty()) p.put("title", title)
             val r = call("thread.act", p)
-            if (action == "delete") { threads = threads.filter { it.id != tid }; entries = entries - tid }
+            if (action == "delete") forgetThread(tid)
             else r.optJSONObject("thread")?.let { upsert(parseThread(it)) }
         } catch (e: Exception) { failure = e.message ?: "" }
     }
@@ -2467,6 +2509,7 @@ object DataClient {
             val c = JSONObject(f.readText()); if (c.optString("hub") != hub) return
             projects = parseProjects(c.optJSONArray("projects")); threads = parseThreads(c.optJSONArray("threads"))
             val e = c.optJSONObject("entries"); entries = e?.keys()?.asSequence()?.associateWith { parseEntries(e.optJSONArray(it)) } ?: emptyMap()
+            olderUnknown.addAll(entries.keys) // it never said what comes before them
             c.optJSONArray("features")?.let { a -> features = (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }.toSet() }
             c.optJSONArray("sections")?.let { a -> sectionsJson = a; sections = DSection.list(a) }
             c.optJSONArray("groupsTo")?.let { a -> groupsToJson = a; groupsTo = DSection.groups(a) }
@@ -2519,6 +2562,7 @@ object DataClient {
 
     private fun buildThreadSnapshot(hub: String, tid: String): ThreadSnapshot? {
         val list = entries[tid] ?: return null
+        pageStarts[tid]?.let { s -> val held = list.mapTo(HashSet()) { it.id }; s.keys.retainAll(held) }
         return ThreadSnapshot(
             hub = hub,
             threadId = tid,
@@ -2528,6 +2572,8 @@ object DataClient {
             ids = threadIds[tid] ?: list.map { it.id },
             hashes = HashMap(threadHashes[tid] ?: emptyMap()),
             entries = list,
+            exact = tid !in olderUnknown,
+            starts = HashMap(pageStarts[tid] ?: emptyMap()),
         )
     }
 

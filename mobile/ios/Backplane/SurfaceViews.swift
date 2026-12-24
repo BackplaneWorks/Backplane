@@ -2,72 +2,29 @@ import AppIntents
 import CoreSpotlight
 import SwiftUI
 
-// The quick bar (home and threads), the list of what needs the person on every hub, the talk screen, and the card an alert makes while the app is in front.
+// What needs the person (over home and threads), the list of it on every hub, the talk screen, and the card an alert makes while the app is in front.
 
-/// Voice, what needs you, and Stop, one press away. It keeps one row while the words fit and stacks when they do not, so no text size cuts a button.
-struct QuickBar: View {
+/// The first request waiting elsewhere, over the foot of home and of a thread. Nothing waiting, or the keyboard up: no bar at all.
+struct NeedsBar: View {
     var thread = ""
-    var running = false
     @State private var center = SurfaceCenter.shared
     @State private var typing = false
     @State private var sheet = false
-    @Environment(\.dynamicTypeSize) private var size
     private var asks: [Overview.AskAt] { center.overview.asks.filter { thread.isEmpty || $0.ask.thread != thread || $0.hub != DataClient.shared.usingKey } }
-    private var stopping: Bool { center.sending[thread] == "stop" }
 
     var body: some View {
-        if !typing {
-            VStack(spacing: 8) {
-                if let a = asks.first { NeedsStrip(a: a, more: asks.count - 1) { sheet = true } }
-                let row = Group { TalkButton(thread: thread, wide: size.isAccessibilitySize); if running { stop } }
-                if size.isAccessibilitySize { VStack(spacing: 8) { row } } else { HStack(spacing: 8) { row } }
-                if let p = center.problem[thread], !thread.isEmpty { Label(p, systemImage: "exclamationmark.triangle.fill").dui(12).foregroundStyle(BackplaneDesign.bad).frame(maxWidth: .infinity, alignment: .leading) }
+        VStack(spacing: 0) {
+            if !typing, let a = asks.first {
+                NeedsStrip(a: a, more: asks.count - 1) { sheet = true }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(BackplaneDesign.panel).overlay(alignment: .top) { DLine() }
             }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(BackplaneDesign.panel).overlay(alignment: .top) { DLine() }
-            .accessibilityElement(children: .contain).accessibilityIdentifier("surface.quickbar")
-            .sheet(isPresented: $sheet) { NavigationStack { NeedsPage() }.dataSheet().presentationDetents([.medium, .large]) }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in typing = true }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in typing = false }
-        } else {
-            Color.clear.frame(height: 0).onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in typing = false }
         }
+        // on the stack, not the strip: the list stays open when its last request is answered
+        .sheet(isPresented: $sheet) { NavigationStack { NeedsPage() }.dataSheet().presentationDetents([.medium, .large]) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in typing = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in typing = false }
     }
-    private var stop: some View {
-        Button { Task { await center.stop(DataClient.shared.usingKey, thread: thread) } } label: {
-            HStack(spacing: 6) { if stopping { ProgressView().controlSize(.small) } else { Image(systemName: "stop.fill") }; Text(stopping ? Tr.k("surface.stopping") : Tr.t("Stop")) }.frame(maxWidth: size.isAccessibilitySize ? .infinity : nil)
-        }.buttonStyle(DButton(danger: true)).disabled(stopping).accessibilityIdentifier("surface.stop")
-    }
-}
-
-/// A tap starts a conversation; held down, it listens until let go and sends.
-struct TalkButton: View {
-    var thread = ""
-    var wide = false
-    @State private var center = SurfaceCenter.shared
-    @State private var down: Task<Void, Never>?
-    @State private var holding = false
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: holding ? "waveform" : "mic.fill").symbolEffect(.variableColor.iterative, isActive: holding)
-            Text(holding ? Tr.k("surface.voice.release") : Tr.k("surface.talk.hold")).lineLimit(2).minimumScaleFactor(0.8).multilineTextAlignment(.leading)
-        }
-        .dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.onAccent)
-        .padding(.horizontal, 14).padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: 44)
-        .background(BackplaneDesign.accent, in: RoundedRectangle(cornerRadius: DRadius.control)).contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 0)
-            .onChanged { _ in
-                guard down == nil else { return }
-                down = Task { try? await Task.sleep(for: .milliseconds(350)); guard !Task.isCancelled else { return }; holding = true; Haptics.impact(); center.talk(hub: thread.isEmpty ? "" : DataClient.shared.usingKey, thread: thread, hold: true) }
-            }
-            .onEnded { v in
-                down?.cancel(); down = nil
-                if holding { holding = false; if center.voice.phase == .listening { center.voice.finish() } else { center.voice.stop() } }
-                else if abs(v.translation.width) + abs(v.translation.height) < 30 { tap() }
-            })
-        .accessibilityElement(children: .ignore).accessibilityLabel(Tr.k("surface.talk")).accessibilityAddTraits(.isButton).accessibilityAction { tap() }.accessibilityIdentifier("surface.talk")
-    }
-    private func tap() { Haptics.impact(.light); center.talk(hub: thread.isEmpty ? "" : DataClient.shared.usingKey, thread: thread) }
 }
 
 /// The first request of any hub: what it is, and its answer.

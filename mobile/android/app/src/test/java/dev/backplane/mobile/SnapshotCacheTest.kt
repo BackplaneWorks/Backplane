@@ -314,4 +314,49 @@ class SnapshotCacheTest {
             dir.deleteRecursively()
         }
     }
+
+    // Read to its beginning, then kept as its newest entries: the way back up must start where the kept entries do.
+    @Test
+    fun aTrimmedThreadGoesOnFromItsOwnStartNotTheUntrimmedOnes() {
+        val dir = File.createTempFile("snap", "").let { it.delete(); it.mkdirs(); it }
+        try {
+            val cache = SnapshotCache(dir)
+            fun es(text: String) = (1..320).map { DEntry("e$it", "user", text, it.toLong()) }
+            val starts = (1..320 step 32).associate { "e$it" to if (it == 1) null else "$it" }
+            cache.saveThread(ThreadSnapshot("h", "t", entries = es("x"), older = null, starts = starts))
+            cache.loadThread("h", "t")!!.let { assertEquals("e257", it.entries.first().id); assertEquals("257", it.older); assertTrue(it.exact) }
+            // over the byte budget it is cut again, at a page start again
+            cache.saveThread(ThreadSnapshot("h", "t", entries = es("x".repeat(5000)), older = null, starts = starts))
+            cache.loadThread("h", "t")!!.let { assertEquals("e289", it.entries.first().id); assertEquals("289", it.older); assertTrue(it.exact) }
+            // no page start among them: unknown, not the beginning
+            cache.saveThread(ThreadSnapshot("h", "t", entries = es("x"), older = null))
+            cache.loadThread("h", "t")!!.let { assertEquals(80, it.entries.size); assertEquals(null, it.older); assertFalse(it.exact) }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun openingAgainKeepsTheReadersCursorWhilePagesAboveAreKept() {
+        fun es(r: IntRange) = r.map { DEntry("e$it", "user", "x", it.toLong()) }
+        val page = (65..96).map { "e$it" }
+        assertEquals("33", SnapshotCache.olderAfterOpen(es(33..96), page, mine = "33", page = "65"))
+        assertEquals("the beginning stays the beginning", null, SnapshotCache.olderAfterOpen(es(1..96), page, mine = null, page = "65"))
+        assertEquals("65", SnapshotCache.olderAfterOpen(es(65..96), page, mine = "33", page = "65"))
+        assertEquals("65", SnapshotCache.olderAfterOpen(emptyList(), page, mine = null, page = "65"))
+    }
+
+    // The hub's newest page can be all activity that is not shown: ids [], and a cursor. The pages read above it stay while it is the same page.
+    @Test
+    fun aNewestPageThatShowsNothingKeepsWhatWasReadAboveItOnlyWhileItIsTheSamePage() {
+        assertTrue(SnapshotCache.sameEmptyPage(emptyList(), page = "200", last = "200"))
+        assertFalse("rows were added: there may be entries between", SnapshotCache.sameEmptyPage(emptyList(), page = "260", last = "200"))
+        assertFalse("not known, as after a restart", SnapshotCache.sameEmptyPage(emptyList(), page = "200", last = null))
+        assertFalse("the whole thread shows nothing", SnapshotCache.sameEmptyPage(emptyList(), page = null, last = null))
+        assertFalse(SnapshotCache.sameEmptyPage(listOf("e200"), page = "200", last = "200"))
+        // and when it is not: the page's own cursor, never the one above the entries let go
+        val held = (100..150).map { DEntry("e$it", "user", "x", it.toLong()) }
+        val merged = SnapshotCache.reconcileThreadEntries(held, emptyList(), emptyList(), unchanged = false)
+        assertEquals("260", SnapshotCache.olderAfterOpen(merged, emptyList(), mine = "100", page = "260"))
+    }
 }

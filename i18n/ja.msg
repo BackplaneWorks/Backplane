@@ -3497,7 +3497,6 @@ android.photo.bad = その写真を読み込めませんでした。
 android.camera.failed = カメラを起動できませんでした。
 android.camera.off = Backplane のカメラへのアクセスがオフです。設定でオンにするか、写真を選んでください。
 android.message.gone = そのメッセージはもうこのスレッドにありません。
-android.load.earlier = 以前のメッセージを読み込む
 android.thread.empty = 会話を始めましょう。
 android.composer.hint = 何でも聞いてください: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw
 android.pictures.old = このハブはまだ画像を受け付けません（アップデートしてください）。
@@ -4518,13 +4517,11 @@ surface.quiet = 動きなし
 surface.open.thread = スレッドを開く
 surface.mute.hour = 1時間ミュート
 surface.talk = 話す
-surface.talk.hold = タップか長押しで話す
 surface.voice.reply = 声で返信
 surface.voice.listening = 聞き取り中
 surface.voice.thinking = 考えています
 surface.voice.speaking = 話しています
 surface.voice.idle = タップして話す
-surface.voice.release = 離すと送信
 surface.voice.with = 話し相手
 surface.voice.interrupt = さえぎる
 surface.voice.hint.send = 話し終えると送信します。タップですぐ送信。
@@ -4854,7 +4851,6 @@ ios.devices.lastseen = 最終接続：
 ios.pad.length.ask = 長さ（例：40 mm）
 ios.licences = ライセンス
 ios.links.none = 「デバイスを追加」で作ったリンクと、ボットでマシンをリンクするために作った招待がここに表示されます。
-ios.thread.older = 以前を読み込む
 ios.mech.loading = 3Dモデルを読み込み中…
 ios.thread.detach = トップレベルに移動
 ios.accounts.name = 名前（仕事、個人など）
@@ -6315,6 +6311,10 @@ push.mail.snoozed = スヌーズ中
 push.mail.none = 該当するメールはありません。
 push.mail.open = 開く
 push.mail.done = 完了
+
+# ---- thread history: older pages load as the reader scrolls up (GPUI, iOS, Android) ----
+thread.older.failed = 以前のメッセージを読み込めませんでした
+thread.older.loading = 以前のメッセージを読み込み中…
 
 # ---- skill pills: a $skill word drawn as a pill, in a message and in the draft ----
 skill.pill.kind = スキル

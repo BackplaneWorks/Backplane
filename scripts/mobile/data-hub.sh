@@ -79,5 +79,7 @@ EOF
   tr '\0' '\n' < /proc/$(cat $H/pid)/environ 2>/dev/null | grep -qx "BACKPLANE_AGENTS=$H/bin" || { echo "data-hub: the hub has no BACKPLANE_AGENTS=$H/bin; stopped" >&2; kill "$(cat $H/pid)" 2>/dev/null; rm -f $H/pid; exit 1; }
   curl -s -m3 http://$HOST:$PORT/hello | head -c 160; echo ;;
 link) echo "http://${LINKHOST:-10.0.2.2}:$PORT/#token=$(cat $H/home/token)" ;;
-stop) kill "$(cat $H/pid)" 2>/dev/null || true; rm -f $H/pid; echo stopped ;;
+stop) kill "$(cat $H/pid)" 2>/dev/null || true; rm -f $H/pid
+  # until its scope is gone a start is refused ("already loaded")
+  i=0; while systemctl --user is-active -q bp-data-hub-$PORT.scope && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done; echo stopped ;;
 esac

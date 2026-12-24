@@ -61,13 +61,11 @@ surface.quiet	No activity	動きなし	Sin actividad
 surface.open.thread	Open thread	スレッドを開く	Abrir hilo
 surface.mute.hour	Mute for 1 hour	1時間ミュート	Silenciar 1 hora
 surface.talk	Talk	話す	Hablar
-surface.talk.hold	Talk, or hold to speak	タップか長押しで話す	Hablar, o mantén pulsado
 surface.voice.reply	Reply by voice	声で返信	Responder por voz
 surface.voice.listening	Listening	聞き取り中	Escuchando
 surface.voice.thinking	Thinking	考えています	Pensando
 surface.voice.speaking	Speaking	話しています	Hablando
 surface.voice.idle	Tap to talk	タップして話す	Toca para hablar
-surface.voice.release	Release to send	離すと送信	Suelta para enviar
 surface.voice.with	Talking to	話し相手	Hablando con
 surface.voice.interrupt	Interrupt	さえぎる	Interrumpir
 surface.voice.hint.send	It sends when you pause. Tap to send now.	話し終えると送信します。タップですぐ送信。	Se envía cuando haces una pausa. Toca para enviar ya.
@@ -397,7 +395,6 @@ ios.devices.lastseen	Last seen\s	最終接続：	Visto por última vez\s
 ios.pad.length.ask	Length, e.g. 40 mm	長さ（例：40 mm）	Longitud, p. ej. 40 mm
 ios.licences	Licences	ライセンス	Licencias
 ios.links.none	Links made with Add a device, and invites made in Bots to link a machine, appear here.	「デバイスを追加」で作ったリンクと、ボットでマシンをリンクするために作った招待がここに表示されます。	Aquí aparecen los enlaces creados con Añadir un dispositivo y las invitaciones creadas en Bots para vincular una máquina.
-ios.thread.older	load earlier	以前を読み込む	cargar anteriores
 ios.mech.loading	Loading 3D model…	3Dモデルを読み込み中…	Cargando modelo 3D…
 ios.thread.detach	Move to top level	トップレベルに移動	Mover al nivel superior
 ios.accounts.name	Name (Work, Personal)	名前（仕事、個人など）	Nombre (Trabajo, Personal)
@@ -4147,7 +4144,6 @@ android.photo.bad	That photo could not be read.	その写真を読み込めま�
 android.camera.failed	The camera did not start.	カメラを起動できませんでした。	La cámara no inició.
 android.camera.off	Camera access is off for Backplane. Turn it on in Settings, or choose a photo instead.	Backplane のカメラへのアクセスがオフです。設定でオンにするか、写真を選んでください。	El acceso a la cámara está desactivado para Backplane. Actívalo en Ajustes o elige una foto en su lugar.
 android.message.gone	That message is no longer in this thread.	そのメッセージはもうこのスレッドにありません。	Ese mensaje ya no está en este hilo.
-android.load.earlier	load earlier	以前のメッセージを読み込む	cargar anteriores
 android.thread.empty	Start a conversation.	会話を始めましょう。	Inicia una conversación.
 android.composer.hint	Ask anything: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw	何でも聞いてください: @bot, >thread, ~machine, %project, #room, &model, $skill, /btw	Pregunta lo que sea: @bot, >hilo, ~máquina, %proyecto, #sala, &modelo, $skill, /btw
 android.pictures.old	This hub does not take pictures yet (update it).	このハブはまだ画像を受け付けません（アップデートしてください）。	Este hub aún no acepta imágenes (actualízalo).
@@ -6143,6 +6139,8 @@ push.mail.snoozed	SNOOZED	スヌーズ中	POSPUESTO
 push.mail.none	No matching mail.	該当するメールはありません。	Ningún correo coincide.
 push.mail.open	Open	開く	Abrir
 push.mail.done	Done	完了	Hecho
+thread.older.failed	Could not load earlier messages	以前のメッセージを読み込めませんでした	No se pudieron cargar los mensajes anteriores
+thread.older.loading	Loading earlier…	以前のメッセージを読み込み中…	Cargando anteriores…
 skill.pill.kind	skill	スキル	skill
 skill.pill.missing	No such skill here	ここにそのスキルはありません	Aquí no hay ninguna skill con ese nombre
 skill.pill.file	The agent reads this skill from its file	エージェントはこのスキルをファイルから読みます	El agente lee esta skill desde su archivo

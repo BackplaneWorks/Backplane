@@ -1390,18 +1390,6 @@ private fun StateStrip(t: DThread, hub: () -> Unit = {}) {
     Box(Modifier.fillMaxHeight().clickable(onClick = run).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) { DMono(label, if (on) dcs.primary else dcs.onSurfaceVariant) }
 }
 
-/**
- * When older rows prepend at the top of a thread timeline, computes the LazyColumn index
- * of the previously-topmost row (`prevFirstId`) so the viewport stays anchored instead of
- * jumping to the top of the newly prepended page. Returns null if no prepend occurred.
- */
-internal fun computePrependAnchorIndex(prevFirstId: String?, newRowIds: List<String>, hasOlderBanner: Boolean): Int? {
-    if (prevFirstId.isNullOrEmpty() || newRowIds.isEmpty()) return null
-    val shifted = newRowIds.indexOf(prevFirstId)
-    if (shifted <= 0) return null
-    return shifted + if (hasOlderBanner) 1 else 0
-}
-
 @Composable
 private fun ThreadScreen(id: String, viewer: () -> Unit, hub: () -> Unit, go: (String) -> Unit, settings: () -> Unit, openProject: (DSecRow) -> Unit = {}, back: () -> Unit) {
     // the chat's own terminal (feature termChat): a project thread's in its folder, a bot's chat (the uberbot's too) in the home folder
@@ -1426,8 +1414,9 @@ private fun ThreadScreen(id: String, viewer: () -> Unit, hub: () -> Unit, go: (S
 }
 
 internal object ThreadScroll {
+    // two screens ahead, so a page is here before a fling is
     fun inRunway(following: Boolean, first: Int, visible: Int): Boolean =
-        !following && visible > 0 && first <= visible.coerceIn(4, 16)
+        !following && visible > 0 && first <= (visible * 2).coerceIn(8, 32)
 
     fun canRestore(following: Boolean, moving: Boolean, anchor: String): Boolean =
         !following && !moving && anchor.isNotEmpty()
@@ -1436,6 +1425,56 @@ internal object ThreadScroll {
 
     fun shouldFollow(following: Boolean, moving: Boolean, canScrollForward: Boolean): Boolean =
         if (moving) !canScrollForward else following
+}
+
+/**
+ * Decides when the next older page is asked for as the reader scrolls up (iOS: ThreadScrollLogic.OlderGate). One page per cursor, and a
+ * bounded chain of pages that add little height (folded runs), so a parked reader never pulls a whole history. A new drag starts a new chain.
+ */
+internal class OlderGate(private val maxChain: Int = 4) {
+    private var chained = 0
+    private var asked: String? = null
+    private var drag = 0
+
+    /** [inside]: near the top. [ready]: the connection allows a request now (false while a failure waits for Retry). */
+    fun shouldAsk(inside: Boolean, ready: Boolean, cursor: String?, drag: Int): Boolean {
+        if (drag != this.drag) { this.drag = drag; chained = 0; asked = null }
+        if (!inside) { chained = 0; asked = null; return false }
+        if (!ready) { asked = null; return false }
+        if (cursor == null || cursor == asked || chained >= maxChain) return false
+        asked = cursor
+        chained++
+        return true
+    }
+}
+
+/** What was last composed: the rows the list has once it is laid out, and the cursor that goes with them. The two are read together: a cursor newer
+ *  than the layout would have a page asked for from where the reader was before the last one landed. */
+private class OlderPlaced(val keys: List<Any>, val extra: Int, val cursor: String?) {
+    fun laidOut(info: androidx.compose.foundation.lazy.LazyListLayoutInfo): Boolean = info.viewportSize.height > 0 && info.totalItemsCount == keys.size + extra &&
+        info.visibleItemsInfo.all { it.index >= keys.size || it.key == keys[it.index] }
+}
+
+private data class OlderRunway(val settled: Boolean, val inside: Boolean, val underfilled: Boolean, val ready: Boolean, val cursor: String?, val drag: Int)
+
+/** Older pages load unseen. This says so only when one is slow, and offers Retry only when one failed. Over the rows, not one of them, so it moves nothing. */
+@Composable
+private fun OlderNotice(id: String, modifier: Modifier) {
+    val failed = id in DataClient.olderFailed; val loading = id in DataClient.olderLoading
+    var slow by remember(id) { mutableStateOf(false) }
+    LaunchedEffect(id, loading) { slow = false; if (loading) { kotlinx.coroutines.delay(350); slow = true } }
+    if (!failed && !(loading && slow)) return
+    Row(
+        modifier.padding(top = 8.dp).clip(CircleShape).background(dcs.surface).border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(if (failed) Msg.thread_older_failed else Msg.thread_older_loading, color = dcs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp))
+        if (failed) Text(
+            Msg.tools_retry, color = dcs.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.clickable { if (DataClient.conn == DataClient.Conn.ONLINE) DataClient.loadOlder(id, retry = true) else if (DataClient.conn == DataClient.Conn.OFFLINE) DataClient.connect() }
+                .padding(horizontal = 12.dp, vertical = 12.dp).testTag("thread.older.retry"),
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1450,12 +1489,15 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     val all = DataClient.entries[id] ?: emptyList()
     val list = remember(all, queue) { if (queue.isEmpty()) all else { val q = queue.map { it.msg }.toSet(); all.filter { it.id !in q && (it.clientId == null || it.clientId !in q) } } }
     val running = thread?.state == "working" || thread?.state == "asking"
-    val rows = remember(list, running) { DataFold.rows(list, running) }
-    val hasOlderHeader = DataClient.older[id] != null
+    var openRuns by remember(id) { mutableStateOf(emptySet<String>()) }
+    var splitRuns by remember(id) { mutableStateOf(emptySet<String>()) } // every run opened on this visit (DataFold.rows)
+    val rows = remember(list, running, splitRuns) { DataFold.rows(list, running, splitRuns) }
+    val shownFolds = remember(id) { HashSet<String>() }
+    val rowKeys = remember(rows) { DataFold.keys(rows, shownFolds) }
     val initialAnchor = remember(id) { DataClient.scrollAnchor(id) }
     val initialPos = remember(id) {
-        SnapshotCache.resolveScrollAnchorIndex(initialAnchor, rows, hasOlderHeader)
-            ?: if (rows.isNotEmpty()) ((rows.size - 1 + if (hasOlderHeader) 1 else 0) to 0) else (0 to 0)
+        SnapshotCache.resolveScrollAnchorIndex(initialAnchor, rows)
+            ?: ((rows.size - 1).coerceAtLeast(0) to 0)
     }
     val state = rememberLazyListState(
         initialFirstVisibleItemIndex = initialPos.first.coerceAtLeast(0),
@@ -1469,7 +1511,6 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     var anchoredEntryId by remember(id) { mutableStateOf(initialAnchor?.entryId ?: "") }
     var anchoredOffsetPx by remember(id) { mutableStateOf(initialAnchor?.offsetPx ?: 0) }
     val latestRows by rememberUpdatedState(rows)
-    val latestHasOlder by rememberUpdatedState(hasOlderHeader)
     LaunchedEffect(state, id) {
         // During motion observe only edge transitions. Reading the pixel
         // offset here on every tick used to write two Compose states per frame.
@@ -1479,7 +1520,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 if (moving) {
                     DataClient.markFirstLocalAction("thread_scroll")
                 } else {
-                    val entryId = SnapshotCache.captureAnchorEntryId(state.firstVisibleItemIndex, latestRows, latestHasOlder)
+                    val entryId = SnapshotCache.captureAnchorEntryId(state.firstVisibleItemIndex, latestRows)
                     if (entryId.isNotEmpty()) {
                         anchoredEntryId = entryId
                         anchoredOffsetPx = state.firstVisibleItemScrollOffset
@@ -1490,28 +1531,46 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     }
     DisposableEffect(id) {
         onDispose {
-            val entryId = SnapshotCache.captureAnchorEntryId(state.firstVisibleItemIndex, latestRows, latestHasOlder).ifEmpty { anchoredEntryId }
+            val entryId = SnapshotCache.captureAnchorEntryId(state.firstVisibleItemIndex, latestRows).ifEmpty { anchoredEntryId }
             if (entryId.isNotEmpty()) DataClient.updateScrollAnchor(id, entryId, state.firstVisibleItemScrollOffset, stick)
         }
     }
-    // auto-load earlier pages when scrolling near the top (matching Web & GPUI)
+    // older pages load as the reader nears the top (matching Web & GPUI); each drag may load on
+    var drags by remember(id) { mutableIntStateOf(0) }
     LaunchedEffect(state, id) {
-        var chained = 0
-        snapshotFlow {
-            val near = ThreadScroll.inRunway(stick, state.firstVisibleItemIndex, state.layoutInfo.visibleItemsInfo.size)
-            if (near) DataClient.older[id] else null
-        }.collect { cursor ->
-            if (cursor == null) chained = 0
-            else if (chained < 4) {
-                chained++
-                DataClient.loadOlder(id)
-            }
+        var held = false
+        launch { state.interactionSource.interactions.collect { if (it is androidx.compose.foundation.interaction.DragInteraction) { held = it is androidx.compose.foundation.interaction.DragInteraction.Start; if (held) drags++ } } }
+        // TalkBack and a keyboard scroll with no finger down; the app's own moves (scrollToItem) are jumps, not scrolls back
+        snapshotFlow { state.isScrollInProgress && state.lastScrolledBackward }.collect { if (it && !held) drags++ }
+    }
+    val placed by rememberUpdatedState(OlderPlaced(rowKeys, (if (list.isEmpty() && DataClient.listsLoaded) 1 else 0) + (if (thread?.state == "working") 1 else 0), DataClient.older[id]))
+    LaunchedEffect(state, id) {
+        val gate = OlderGate(); val fill = OlderGate(maxChain = 5)
+        fun look(): OlderRunway {
+            val info = state.layoutInfo
+            val now = placed; val settled = now.laidOut(info)
+            // no rows at all is part-empty too: a page may hold only what is not shown (DataFold.rows)
+            val under = settled && !state.canScrollForward && !state.canScrollBackward
+            return OlderRunway(
+                settled, under || settled && ThreadScroll.inRunway(stick, state.firstVisibleItemIndex, info.visibleItemsInfo.size), under,
+                DataClient.conn != DataClient.Conn.CONNECTING && id !in DataClient.olderFailed, now.cursor, drags,
+            )
+        }
+        snapshotFlow { look() }.collect {
+            // decided once a page that just landed is laid out: until then the reader still looks to be at the top
+            repeat(2) { withFrameNanos { } }
+            val at = look()
+            if (!at.settled) return@collect // rows on their way in: the list says so once they are laid out
+            val ask = if (at.drag > 0) gate.shouldAsk(at.inside, at.ready, at.cursor, at.drag)
+                // no one has scrolled: only fill a screen that folded or short rows leave part empty
+                else fill.shouldAsk(at.underfilled, at.ready && DataClient.conn == DataClient.Conn.ONLINE, at.cursor, 0)
+            if (ask) DataClient.loadOlder(id)
         }
     }
     // preserve scroll anchor by stable entry ID + pixel offset whenever rows change (older prepend OR reconnect delta) while scrolled up
-    LaunchedEffect(rows.firstOrNull()?.id, rows.size, hasOlderHeader) {
+    LaunchedEffect(rows.firstOrNull()?.id, rows.size) {
         if (ThreadScroll.canRestore(stick, state.isScrollInProgress, anchoredEntryId)) {
-            val resolved = SnapshotCache.resolveScrollAnchorIndex(ScrollAnchor(anchoredEntryId, anchoredOffsetPx, stick = false), rows, hasOlderHeader)
+            val resolved = SnapshotCache.resolveScrollAnchorIndex(ScrollAnchor(anchoredEntryId, anchoredOffsetPx, stick = false), rows)
             if (resolved != null && (state.firstVisibleItemIndex != resolved.first || state.firstVisibleItemScrollOffset != resolved.second)) {
                 state.scrollToItem(resolved.first, resolved.second)
             }
@@ -1602,7 +1661,6 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             uploadVideos(vids, cleanupFiles = true)
         }
     }
-    var openRuns by remember(id) { mutableStateOf(emptySet<String>()) }
     var usageOpen by remember(id) { mutableStateOf(false) }
     thread?.let { t ->
         ThreadMenus(
@@ -1631,9 +1689,11 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         var n = 0
         while (n++ < 30) {
             val now = rowsNow; val at = now.indexOfFirst { r -> r is DRow.Entry && (r.entry.id == msg) || r is DRow.Fold && r.fold.items.any { it.id == msg } }
-            if (at >= 0) { stick = false; state.scrollToItem(at + if (DataClient.older[id] != null) 1 else 0); found = now[at].id; if (fade) { kotlinx.coroutines.delay(2500); if (found == now[at].id) found = "" }; break }
+            if (at >= 0) { stick = false; state.scrollToItem(at); found = now[at].id; if (fade) { kotlinx.coroutines.delay(2500); if (found == now[at].id) found = "" }; break }
             if (DataClient.older[id] == null) { notice = Msg.android_message_gone; break }
-            DataClient.loadOlder(id); kotlinx.coroutines.delay(400)
+            // looking for it is asking: once past an earlier failure, and no further than the next (its Retry shows)
+            if (n > 1 && id in DataClient.olderFailed) break
+            DataClient.loadOlder(id, retry = n == 1); kotlinx.coroutines.delay(400)
         }
     } }
     // Use the approval ID, even when a relay/legacy hub chose a different entry ID.
@@ -1755,29 +1815,32 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         PushBar(id, all)
         // Keep a pending question near the composer when the conversation is shorter than the pane.
         val openQuestion = list.lastOrNull()?.ask?.let { it.open && it.kind == "input" } == true
-        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("thread.list"), state = state,
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+        LazyColumn(Modifier.fillMaxSize().testTag("thread.list"), state = state,
             contentPadding = PaddingValues(vertical = 8.dp),
             verticalArrangement = if (openQuestion) Arrangement.Bottom else Arrangement.Top) {
-            if (DataClient.older[id] != null) item("older") { Box(Modifier.fillMaxWidth().clickable { DataClient.loadOlder(id) }.padding(10.dp), contentAlignment = Alignment.Center) { DMono(Msg.android_load_earlier, dfaint) } }
-            items(rows, key = { it.id }, contentType = { it is DRow.Fold }) { r ->
+            items(rows.size, key = { rowKeys[it] }, contentType = { rows[it] is DRow.Fold }) { i ->
+                val r = rows[i]
                 Box(Modifier.background(if (found == r.id) dcs.primary.copy(alpha = .16f) else Color.Transparent)) {
                 // Reset a deep offset in the shrinking lazy item on its next
                 // measure. Leave a header already on screen where it is.
                 val reveal: (Int) -> Unit = { offset ->
                     val first = state.firstVisibleItemIndex
-                    if (state.layoutInfo.visibleItemsInfo.any { it.index == first && it.key == r.id } &&
+                    if (state.layoutInfo.visibleItemsInfo.any { it.index == first && it.key == rowKeys[i] } &&
                         state.firstVisibleItemScrollOffset > offset) {
                         state.requestScrollToItem(first, offset)
                     }
                 }
                 when (r) {
                     is DRow.Entry -> EntryRow(id, r.entry, reveal = reveal, goTo = { jump(it, true) }, reply = { DataClient.startReply(id, it) })
-                    is DRow.Fold -> FoldRow(id, r.fold, openRuns, reveal) { key -> openRuns = DataFold.toggle(openRuns, key) }
+                    is DRow.Fold -> FoldRow(id, r.fold, openRuns, reveal) { key -> openRuns = DataFold.toggle(openRuns, key); splitRuns = splitRuns + key }
                 }
                 }
             }
             if (list.isEmpty() && DataClient.listsLoaded) item("empty") { DMono(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
             if (thread?.state == "working") item("working") { WorkingRow() }
+        }
+        OlderNotice(id, Modifier.align(Alignment.TopCenter))
         }
         DLine()
         if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }

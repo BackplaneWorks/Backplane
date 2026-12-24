@@ -1,6 +1,6 @@
 import Foundation
 
-// What a person needs at a glance, as the hub says it (`glance.get`, native/host/src/push/glance.rs). The Live Activity, the widgets, Siri, the quick bar and
+// What a person needs at a glance, as the hub says it (`glance.get`, native/host/src/push/glance.rs). The Live Activity, the widgets, Siri, the Needs you strip and
 // the car all read this one picture. Under Streamer Mode the hub sends it with every name and request already hidden.
 struct Glance: Codable, Hashable {
     struct Row: Codable, Hashable, Identifiable {
