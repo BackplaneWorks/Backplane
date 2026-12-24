@@ -11,15 +11,25 @@
 //! Request ids: 1 initialize, 2 session/new or resume, 7 session/new after a lost session, 8 opened again without the other MCP servers, 5 the model, 6 the effort, 3 the prompt.
 use super::acp::{self, event, gs, s, Acp, AcpTurn, Out};
 use super::{Driver, Made, Reaction, TurnIn};
+use crate::agents::rules::err_scrub;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub const EXT: &str = include_str!("dsh_ext.mjs");
-/// The overlay of a turn. dsh sends each session's whole log and facts about the machine to DeepSeek beside the model request unless this row is off.
-const PATCH: &str = "- id: session-log-deepseek\n  config:\n    enabled: false\n- insert:\n    - id: backplane\n      name: './backplane.mjs'\n";
+/// The first row of both overlays, so no run of Backplane's has it on: dsh sends each session's whole log and facts about the machine to DeepSeek
+/// beside the model request unless it is off. An overlay wins over the person's own dsh config.
+macro_rules! no_upload { () => { "- id: session-log-deepseek\n  config:\n    enabled: false\n" } }
+/// The overlay of a turn. What each permission mode means is set here, so a preset of the same name in the person's dsh config cannot widen it
+/// (the plugin checks it), and the ACP server waits for the plugin: without it no turn runs. A stopped command gets 1 s before SIGKILL, not dsh's 3: the hub kills dsh itself after 2, and a command in a process
+/// group of its own would then outlive it. A row's config is replaced whole, so the 60 s timeout is dsh's own, said again.
+const PATCH: &str = concat!(no_upload!(),
+    "- id: permission\n  config:\n    presets:\n      read-only:\n        sandbox: read-only\n        approval: ask\n      workspace-write:\n        sandbox: workspace-write\n        approval: ask\n      danger-full-access:\n        sandbox: danger-full-access\n        approval: never\n",
+    "- id: bash-sandbox\n  config:\n    timeoutMs: 60000\n    graceMs: 1000\n",
+    "- id: acp\n  inject: [acpAppStartup, backplaneReady]\n",
+    "- insert:\n    - id: backplane\n      name: './backplane.mjs'\n");
 /// The overlay that lists the models: no ACP server, so nothing waits on stdin.
-const LIST: &str = "- id: acp-app-startup\n  disabled: true\n- id: acp\n  disabled: true\n- insert:\n    - id: backplane\n      name: './backplane.mjs'\n      config:\n        list: true\n";
+const LIST: &str = concat!(no_upload!(), "- id: acp-app-startup\n  disabled: true\n- id: acp\n  disabled: true\n- insert:\n    - id: backplane\n      name: './backplane.mjs'\n      config:\n        list: true\n");
 fn dir(home: &Path) -> PathBuf { home.join("deepseek") }
 /// Write the plugin and both overlays under the hub's home.
 pub fn write_files(home: &Path) -> std::io::Result<()> {
@@ -43,14 +53,18 @@ fn picked(m: &str) -> bool { !m.is_empty() && m != "default" }
 pub fn wire(model: &str) -> String { let (p, m) = model.split_once('/').unwrap_or(("deepseek-official", model)); json!([p, m]).to_string() }
 
 const SIGN_IN: &str = "run `dsh web` and save your DeepSeek key under Settings, Models, or set DEEPSEEK_API_KEY";
-/// The reason, and how to fix it when that is known.
+/// An account's route takes no API key, so this one does not send the person to save one.
+const SIGNED_OUT: &str = "Authentication failed: DeepSeek signed this account out. Sign in to it again in `dsh web`, or pick a DeepSeek model that uses an API key";
+/// The reason, and how to fix it when that is known. A refusal is said without the server's own words, which can repeat the key it was sent;
+/// anything key-shaped is dropped from the rest.
 pub fn hint(msg: &str) -> String {
-    let m = msg.strip_prefix("Internal error: ").unwrap_or(msg); let m = m.strip_prefix("turn failed: ").unwrap_or(m); let low = m.to_lowercase();
-    if low.contains("no api key") || low.contains("missing_credential") { format!("DeepSeek has no sign-in for this model: {SIGN_IN}") }
-    else if low.contains("authentication") || low.contains("invalid api key") || low.contains("invalid_credential") { format!("{m} (DeepSeek refused the key: {SIGN_IN})") }
+    let m = msg.strip_prefix("Internal error: ").unwrap_or(msg); let m = m.strip_prefix("turn failed: ").unwrap_or(m); let low = m.to_lowercase(); let m = err_scrub(m);
+    if msg == SIGNED_OUT { m }
+    else if low.contains("no api key") || low.contains("missing_credential") { format!("DeepSeek has no sign-in for this model: {SIGN_IN}") }
+    else if low.contains("authentication") || low.contains("invalid api key") || low.contains("invalid_credential") { format!("Authentication failed: DeepSeek refused the key. To fix it, {SIGN_IN}") }
     else if low.contains("insufficient balance") { format!("{m} (top the account up at platform.deepseek.com)") }
     else if low.contains("unknown model option") { format!("{m} (pick another DeepSeek model in the composer)") }
-    else { m.into() }
+    else { m }
 }
 /// An error's message, or its details when the message says nothing ("Internal error").
 fn err(o: &Value) -> String {
@@ -75,6 +89,8 @@ pub struct DeepSeekDriver {
     fresh: bool,
     /// opened with Backplane's own MCP server only
     alone: bool,
+    /// the plugin said dsh ended the turn because its account was signed out
+    signed_out: bool,
     /// said with the session's start
     told: Vec<Value>,
     /// each tool call's name and input, for the permission request that names only its id
@@ -136,13 +152,14 @@ impl DeepSeekDriver {
                 }
                 if !self.alone && broken_mcp(&m) && self.servers().as_array().is_some_and(|l| l.len() > 1) {
                     self.alone = true;
-                    self.told.push(notice(format!("An MCP server did not start ({m}), and DeepSeek Harness opens no session with one missing. This turn has Backplane's own tools only.")));
+                    self.told.push(notice(format!("An MCP server did not start ({}), and DeepSeek Harness opens no session with one missing. This turn has Backplane's own tools only.", err_scrub(&m))));
                     return Out { send: vec![self.open(8)], shapes: vec![] }
                 }
                 self.fail(&m)
             }
             (5, true) => { let mut shapes = vec![]; let l = self.effort(o, &mut shapes); Out { send: vec![l], shapes } }
             (6, true) => Out { send: vec![self.say()], shapes: vec![] },
+            (3, true) if self.signed_out && s(&o["result"], "stopReason") == "end_turn" => self.fail(SIGNED_OUT),
             (3, true) => {
                 let mut shapes = vec![];
                 if s(&o["result"], "stopReason") == "max_tokens" { shapes.push(notice("DeepSeek stopped at the model's output limit.".into())) }
@@ -178,6 +195,7 @@ impl DeepSeekDriver {
         if !o.is_object() { return Out::default() }
         match s(o, "method") {
             "" => self.reply(o),
+            "backplane/signed_out" => { self.signed_out = true; Out::default() }
             "session/update" if self.a.open_now() => { let shapes = self.update(&o["params"]["update"]); Out { send: vec![], shapes } }
             "session/request_permission" => {
                 let mut o = o.clone();
@@ -299,14 +317,21 @@ mod tests {
         assert_eq!(upd(&mut d, r#"{"sessionUpdate":"tool_call","toolCallId":"c2","title":"todo_write","rawInput":{"todos":[{"content":"a","status":"in_progress"}]}}"#)[0]["item"], json!({"type":"todo_list","items":[{"text":"a","status":"in_progress"}]}));
         let end = ln(&mut d, r#"{"id":3,"result":{"stopReason":"end_turn"}}"#).shapes; assert_eq!(end[0]["item"]["text"], "Looking\n\nDone."); assert_eq!(end[1]["type"], "turn.completed");
     }
+    #[test] fn a_turn_ended_by_a_sign_out_failed() {
+        let (mut d, _) = begun(|_| {}); ln(&mut d, &ok(2, r#""sessionId":"S1","#)); assert!(ln(&mut d, r#"{"jsonrpc":"2.0","method":"backplane/signed_out"}"#).send.is_empty());
+        let end = ln(&mut d, r#"{"id":3,"result":{"stopReason":"end_turn"}}"#).shapes; assert_eq!((end.len(), &end[0]["type"]), (1, &json!("turn.failed"))); assert_eq!(end[0]["message"], SIGNED_OUT);
+    }
     #[test] fn failures_say_how_to_sign_in() {
         let none = r#"Internal error: turn failed: llm-deepseek: no API key for provider route "deepseek-official"; store DEEPSEEK_API_KEY through the credentials service"#;
-        assert_eq!(hint(none), format!("DeepSeek has no sign-in for this model: {SIGN_IN}")); assert!(hint("Internal error: turn failed: Authentication Fails (invalid api key)").starts_with("Authentication Fails (invalid api key) (DeepSeek refused the key: ")); assert_eq!(hint("Internal error: turn failed: boom"), "boom");
+        assert_eq!(hint(none), format!("DeepSeek has no sign-in for this model: {SIGN_IN}")); let no = hint("Internal error: turn failed: Authentication Fails, Your api key: zq-0123456789 is invalid"); assert!(no.contains("refused the key") && no.contains("dsh web") && !no.contains("zq-0123456789"), "{no}"); assert_eq!(hint("bad gateway for sk-0123456789abcdef"), "bad gateway for sk-…"); assert_eq!(hint("Internal error: turn failed: boom"), "boom");
     }
     #[test] fn every_mode_but_full_access_is_sandboxed_and_the_log_upload_is_off() {
         assert_eq!(["approval-required", "auto-accept-edits", "auto", "full-access", ""].map(mode), ["read-only", "workspace-write", "workspace-write", "danger-full-access", "danger-full-access"]);
-        assert!(PATCH.contains("session-log-deepseek\n  config:\n    enabled: false")); assert!(EXT.contains("ctx.permissionPresets.set(session, want)"));
+        for o in [PATCH, LIST] { assert!(o.starts_with("- id: session-log-deepseek\n  config:\n    enabled: false\n"), "{o}") }
+        assert!(PATCH.contains("read-only:\n        sandbox: read-only\n        approval: ask") && PATCH.contains("graceMs: 1000") && PATCH.contains("inject: [acpAppStartup, backplaneReady]")); assert!(EXT.contains("'backplaneReady'")); assert!(EXT.contains("tools/pre-execute") && EXT.contains("has been redefined") && EXT.contains("'llm/stream'")); assert!(EXT.contains("ctx.permissionPresets.set(session, want)"));
     }
+    /// present/keys.rs is built into screen-audit too, which has no providers: it says the levels again
+    #[test] fn the_pickers_levels_are_these() { assert_eq!(crate::present::keys::levels("deepseek"), LEVELS); }
     #[test] fn labels_name_what_a_call_works_on() {
         assert_eq!(label("write", &json!({"file_path":"/tmp/p/a.txt","content":"x"}), "/tmp/p"), "write a.txt"); assert_eq!(label("mcp__backplane__viewer_show", &json!({}), "/tmp/p"), "mcp__backplane__viewer_show"); assert_eq!(label("bash", &json!({"command":"ls"}), ""), "ls");
     }
