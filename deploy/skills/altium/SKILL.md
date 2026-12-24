@@ -44,6 +44,10 @@ files to the project (`project`), all in one call. On Windows with Altium runnin
 
 # Altium Designer, live
 
+Honor any `~machine` or `machine_route` pin. If unpinned, you may offload live work to a paired Windows machine
+via `thread_launch {machine}`. First check `machine_list` for an online peer with the project and verify it has
+Altium and the current design files. Keep one writer per design.
+
 If Altium is not running, `altium_status` and `altium_script` start the newest installed Altium and wait until it is up (about a
 minute); the result says so. Then open the project by path (`recipes/open_project.pas`). Never ask the person to open it.
 
