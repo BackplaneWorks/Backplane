@@ -498,7 +498,26 @@ impl ComboCache {
         };
         let effort = get(&format!("effort.{id}"));
         let want = get(&format!("speed.{id}"));
-        let speed = if want.is_empty() { "" } else { crate::agents::speed::effective(&self.info, &t.provider, &model, want) };
+        let speed = if want.is_empty() {
+            ""
+        } else {
+            let cat_opt = if matches!(t.provider.as_str(), "claude" | "codex") && !bound.is_empty() {
+                self.profiles
+                    .get(&bound)
+                    .filter(|p| p["provider"] == t.provider)
+                    .and_then(|p| p["catalog"].as_array())
+                    .filter(|cat| cat.iter().any(|c| c["id"].as_str().map_or(false, |i| !i.is_empty() && i != "default")))
+            } else {
+                None
+            };
+            match cat_opt {
+                Some(cat) => {
+                    let overlaid = with_catalog(&self.info, &t.provider, cat);
+                    crate::agents::speed::effective(&overlaid, &t.provider, &model, want)
+                }
+                None => crate::agents::speed::effective(&self.info, &t.provider, &model, want),
+            }
+        };
         combo(&snap, &t.provider, &model, effort, speed, (&acct.0, &acct.1, acct.2), &self.zone, self.now_s)
     }
 }
@@ -636,7 +655,17 @@ fn combo_of_with_info(st: &State, id: &str, now_s: u64, info: Option<&Value>, pr
     let acct = account_of_with_inv(st, id, &t.provider, snap, inv);
     let effort = st.settings.get(&format!("effort.{id}")).map(String::as_str).unwrap_or("");
     let want = st.settings.get(&format!("speed.{id}")).map(String::as_str).unwrap_or("");
-    let speed = if want.is_empty() { "" } else { match info_ref { Some(i) => crate::agents::speed::effective(i, &t.provider, &model, want), None => "" } };
+    let speed = if want.is_empty() {
+        ""
+    } else {
+        match info_ref {
+            Some(i) => {
+                let effective_info = info_for_thread_cow(st, id, i, inv);
+                crate::agents::speed::effective(&effective_info, &t.provider, &model, want)
+            }
+            None => "",
+        }
+    };
     let owned_zone;
     let zone = match pre_zone {
         Some(z) => z,
@@ -709,22 +738,47 @@ fn info_with_catalog_cached(models_id: u64, inv_id: u64, info: &Value, provider:
     Some(overlaid)
 }
 
+/// Zero-copy `Cow` overlay of a saved account profile's catalog onto `info` given its profile id (`""` = CLI's own login)
+/// and `accounts.inventory`. Shared by presentation and agent launch (`agents/mod.rs`) so Fast-mode resolution always agrees.
+pub fn info_for_profile<'a>(provider: &str, profile_id: &str, inventory: &str, info: &'a Value) -> std::borrow::Cow<'a, Value> {
+    if profile_id.is_empty() || !matches!(provider, "claude" | "codex") { return std::borrow::Cow::Borrowed(info) }
+    let Some(inv) = accounts_inventory_cached(inventory) else { return std::borrow::Cow::Borrowed(info) };
+    let Some(cat) = inv["profiles"]
+        .as_array()
+        .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(profile_id) && p["provider"] == provider))
+        .and_then(|p| p["catalog"].as_array())
+    else {
+        return std::borrow::Cow::Borrowed(info);
+    };
+    if !cat.iter().any(|c| c["id"].as_str().map_or(false, |i| !i.is_empty() && i != "default")) {
+        return std::borrow::Cow::Borrowed(info);
+    }
+    std::borrow::Cow::Owned(with_catalog(info, provider, cat))
+}
+
+/// Zero-copy `Cow` overlay for an existing thread's bound account (`account.thread.<id>.<provider>`).
+/// Respects frozen empty bindings (`{"id":"","epoch":0}`) and legacy unbound threads (`""`): both stay on the CLI's own login,
+/// matching `settings/accounts.rs` and `agents/mod.rs`.
+pub fn info_for_binding<'a>(provider: &str, thread_bind: &str, inventory: &str, info: &'a Value) -> std::borrow::Cow<'a, Value> {
+    let bound = parse_bound_id(thread_bind);
+    info_for_profile(provider, bound.as_ref(), inventory, info)
+}
+
 /// Zero-copy `Cow` variant of `info_for_thread`: borrows `info` directly when no saved-account catalog override applies.
 fn info_for_thread_cow<'a>(st: &State, id: &str, info: &'a Value, inv: Option<&Value>) -> std::borrow::Cow<'a, Value> {
     let Some(t) = st.threads.get(id) else { return std::borrow::Cow::Borrowed(info) };
     let provider = t.provider.as_str();
     if !matches!(provider, "claude" | "codex") { return std::borrow::Cow::Borrowed(info) }
     let get = |k: &str| st.settings.get(k).map(String::as_str).unwrap_or("");
-    let bind = |k: String| serde_json::from_str::<Value>(get(&k)).ok().and_then(|b| b["id"].as_str().map(str::to_string)).filter(|b| !b.is_empty());
-    let Some(bound) = bind(format!("account.thread.{id}.{provider}")).or_else(|| bind(format!("account.default.{provider}"))) else { return std::borrow::Cow::Borrowed(info) };
-    let owned_inv;
-    let inv_ref = match inv {
-        Some(v) => Some(v),
-        None => { owned_inv = accounts_inventory_cached(get("accounts.inventory")); owned_inv.as_deref() }
-    };
-    let Some(cat) = inv_ref
+    let tb = get(&format!("account.thread.{id}.{provider}"));
+    if inv.is_none() {
+        return info_for_binding(provider, tb, get("accounts.inventory"), info);
+    }
+    let bound = parse_bound_id(tb);
+    if bound.is_empty() { return std::borrow::Cow::Borrowed(info) }
+    let Some(cat) = inv
         .and_then(|v| v["profiles"].as_array())
-        .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_str()) && p["provider"] == provider))
+        .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(bound.as_ref()) && p["provider"] == provider))
         .and_then(|p| p["catalog"].as_array())
     else {
         return std::borrow::Cow::Borrowed(info);
@@ -746,6 +800,10 @@ pub fn with_catalog(info: &Value, provider: &str, cat: &[Value]) -> Value {
     let (mut labels, mut efforts) = (serde_json::Map::new(), serde_json::Map::new());
     for (k, v) in out["about"][provider]["labels"].as_object().into_iter().flatten() { if k == "default" { labels.insert(k.clone(), v.clone()); } }
     for (k, v) in out["about"][provider]["efforts"].as_object().into_iter().flatten() { if k == "default" { efforts.insert(k.clone(), v.clone()); } }
+    if let Some(d) = cat.iter().find(|c| c["id"].as_str() == Some("default")) {
+        if let Some(l) = d["label"].as_str().filter(|l| !l.is_empty() && *l != "default") { labels.insert("default".into(), json!(l)); }
+        if let Some(e) = d.get("efforts").and_then(Value::as_array) { efforts.insert("default".into(), json!(e)); }
+    }
     for c in rows {
         let id = c["id"].as_str().unwrap_or("");
         labels.insert(id.into(), json!(c["label"].as_str().filter(|l| !l.is_empty()).unwrap_or(id)));
@@ -1727,28 +1785,13 @@ pub fn keys_with_defer(
         profiles_arr.and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(thread_bound.as_str())))
     };
     let (mine_arc, catalog_inv_id, catalog_bound): (Option<Arc<Value>>, u64, String) = if let Some(info) = models.as_deref() {
-        if matches!(provider, "claude" | "codex") {
-            if !thread_bound.is_empty() {
-                match thread_profile
-                    .filter(|p| p["provider"] == provider)
-                    .and_then(|pr| info_with_catalog_cached(agents_id, inv_id, info, provider, &thread_bound, pr))
-                {
-                    Some(arc) => (Some(arc), inv_id, thread_bound.clone()),
-                    None => (None, 0, String::new()),
-                }
-            } else {
-                let dflt_b = parse_bound_id(get_k(&mut kbuf, "account.default.", provider));
-                if dflt_b.is_empty() {
-                    (None, 0, String::new())
-                } else {
-                    match profiles_arr
-                        .and_then(|arr| arr.iter().find(|p| p["id"].as_str() == Some(dflt_b.as_ref()) && p["provider"] == provider))
-                        .and_then(|pr| info_with_catalog_cached(agents_id, inv_id, info, provider, dflt_b.as_ref(), pr))
-                    {
-                        Some(arc) => (Some(arc), inv_id, dflt_b.into_owned()),
-                        None => (None, 0, String::new()),
-                    }
-                }
+        if matches!(provider, "claude" | "codex") && !thread_bound.is_empty() {
+            match thread_profile
+                .filter(|p| p["provider"] == provider)
+                .and_then(|pr| info_with_catalog_cached(agents_id, inv_id, info, provider, &thread_bound, pr))
+            {
+                Some(arc) => (Some(arc), inv_id, thread_bound.clone()),
+                None => (None, 0, String::new()),
             }
         } else {
             (None, 0, String::new())
@@ -1804,7 +1847,7 @@ pub fn keys_with_defer(
         let name = if label.is_empty() { short(email) } else if label.contains('@') { short(label) } else { label.to_string() };
         (if name.is_empty() { "account".into() } else { name }, email.to_string(), true)
     };
-    let speed = if speed_want.is_empty() { "" } else { match models_obj { Some(i) => crate::agents::speed::effective(i, provider, &combo_model, &speed_want), None => "" } };
+    let speed = if speed_want.is_empty() { "" } else { match mine_ref { Some(i) => crate::agents::speed::effective(i, provider, &combo_model, &speed_want), None => "" } };
     let owned_zone;
     let zone_ref = match zone {
         Some(z) => z,
@@ -2092,6 +2135,59 @@ mod tests {
         st.apply(&json!({"$":"MemorySaved","bot":"b1","key":"k2","kind":"user","text":"likes rust","at":now + 80}));
         assert_ne!(st.usage_nonlive_thread_rev("tbub"), nl_bot);
         check_parity(&st, "tbub", now + 80);
+    }
+
+    #[test]
+    fn with_catalog_overlays_named_account_versioned_labels_and_default() {
+        let base = json!({
+            "claude": ["opus", "sonnet"],
+            "about": {
+                "claude": {
+                    "cli": "2.1.357",
+                    "labels": {"default": "Claude Code's own default", "opus": "Opus 5.5 \u{b7} claude-opus-5-5"},
+                    "efforts": {"default": ["low", "high"]}
+                }
+            }
+        });
+        let cat = vec![
+            json!({"id": "default", "label": "Default (recommended) \u{b7} claude-opus-5-6", "efforts": ["low", "medium", "high", "max"]}),
+            json!({"id": "opus", "label": "Opus 5.6 \u{b7} claude-opus-5-6", "efforts": ["low", "medium", "high", "max"]}),
+            json!({"id": "haiku", "label": "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001", "efforts": []}),
+        ];
+        let overlaid = with_catalog(&base, "claude", &cat);
+        assert_eq!(overlaid["about"]["claude"]["labels"]["default"], "Default (recommended) \u{b7} claude-opus-5-6");
+        assert_eq!(overlaid["about"]["claude"]["labels"]["opus"], "Opus 5.6 \u{b7} claude-opus-5-6");
+        assert_eq!(overlaid["about"]["claude"]["labels"]["haiku"], "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001");
+        assert_eq!(crate::agents::speed::takes(&overlaid, "claude", "opus"), ["fast"]);
+        assert_eq!(crate::agents::speed::takes(&overlaid, "claude", ""), ["fast"]);
+        assert!(crate::agents::speed::takes(&overlaid, "claude", "haiku").is_empty());
+
+        // Legacy catalog with bare {"id":"default"} preserves existing default label and efforts
+        let legacy = vec![json!({"id": "default"}), json!({"id": "opus", "label": "Opus 5.6 \u{b7} claude-opus-5-6", "efforts": ["high"]})];
+        let kept = with_catalog(&base, "claude", &legacy);
+        assert_eq!(kept["about"]["claude"]["labels"]["default"], "Claude Code's own default");
+        assert_eq!(kept["about"]["claude"]["efforts"]["default"], json!(["low", "high"]));
+
+        // Explicit empty default efforts `[]` means "no effort supported" and must NOT inherit global efforts
+        let no_eff = vec![json!({"id": "default", "label": "Default \u{b7} claude-haiku-4-5-20251001", "efforts": []}), json!({"id": "haiku", "label": "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001", "efforts": []})];
+        let cleared = with_catalog(&base, "claude", &no_eff);
+        assert_eq!(cleared["about"]["claude"]["efforts"]["default"], json!([]));
+        assert!(model_efforts(Some(&cleared), "claude", "").is_empty());
+
+        // Account-aware speed resolution via info_for_binding matches picker even when global default is non-Fast,
+        // while frozen empty bindings ({"id":"","epoch":0}) and legacy unbound threads stay on the CLI's own login.
+        let global_sonnet = json!({
+            "claude": ["sonnet", "opus"],
+            "about": {"claude": {"cli": "2.1.357", "labels": {"default": "Default (recommended) \u{b7} claude-sonnet-5", "sonnet": "Sonnet 5 \u{b7} claude-sonnet-5", "opus": "Opus 5.6 \u{b7} claude-opus-5-6"}}}
+        });
+        let inv = json!({"profiles": [{"id": "acc-1", "provider": "claude", "catalog": cat}]}).to_string();
+        let acct_info = info_for_binding("claude", r#"{"id":"acc-1","epoch":1}"#, &inv, &global_sonnet);
+        assert!(crate::agents::speed::effective(&global_sonnet, "claude", "", "fast").is_empty());
+        assert_eq!(crate::agents::speed::effective(&acct_info, "claude", "", "fast"), "fast");
+        let frozen_cli = info_for_binding("claude", r#"{"id":"","epoch":0}"#, &inv, &global_sonnet);
+        assert!(crate::agents::speed::effective(&frozen_cli, "claude", "", "fast").is_empty());
+        let legacy_cli = info_for_binding("claude", "", &inv, &global_sonnet);
+        assert!(crate::agents::speed::effective(&legacy_cli, "claude", "", "fast").is_empty());
     }
 }
 

@@ -414,12 +414,69 @@ pub fn reconcile_fav_pending(thread: &Value, pending: &mut std::collections::BTr
 #[derive(Clone, Debug, PartialEq)]
 pub struct FavoriteItem { pub key: String, pub provider: String, pub model: String, pub label: String, pub note: String, pub on: bool, pub ok: bool, pub why: String }
 
+/// Normalize short hyphenated version numbers (`5-6`, `4-5-1`) to dotted form (`5.6`, `4.5.1`)
+/// without touching date suffixes (`-20251001`, `2025-08-07`) or non-numeric hyphens.
+pub fn normalize_versions(s: &str) -> String {
+    let low = s.to_lowercase();
+    let b = low.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'-' && i > 0 && i + 1 < b.len() && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit() {
+            let mut l = i;
+            while l > 0 && b[l - 1].is_ascii_digit() { l -= 1; }
+            let mut r = i + 1;
+            while r < b.len() && b[r].is_ascii_digit() { r += 1; }
+            let (llen, rlen) = (i - l, r - (i + 1));
+            let after_year = l >= 2 && b[l - 1] == b'-' && {
+                let mut y = l - 1;
+                while y > 0 && b[y - 1].is_ascii_digit() { y -= 1; }
+                (l - 1 - y) >= 4
+            };
+            if (1..=3).contains(&llen) && (1..=3).contains(&rlen) && !after_year {
+                out.push(b'.');
+                i += 1;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or(low)
+}
+
+fn contains_query_word(hay: &str, w: &str) -> bool {
+    if !w.contains('.') { return hay.contains(w); }
+    let lb = w.as_bytes().first().is_some_and(u8::is_ascii_digit);
+    let rb = w.as_bytes().last().is_some_and(u8::is_ascii_digit);
+    let hb = hay.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = hay[from..].find(w) {
+        let start = from + rel;
+        let end = start + w.len();
+        let ok_l = !lb || start == 0 || !hb[start - 1].is_ascii_digit();
+        let ok_r = !rb || end == hb.len() || !hb[end].is_ascii_digit();
+        if ok_l && ok_r { return true; }
+        from = start + w.chars().next().map_or(1, char::len_utf8);
+    }
+    false
+}
+
+/// Multi-word case-insensitive model query match, normalizing hyphenated version numbers (`5-6` ↔ `5.6`)
+/// with digit boundaries while excluding date suffixes like `-20251001`.
+pub fn matches_model_query(q: &str, hay: &str) -> bool {
+    let norm_q = normalize_versions(q);
+    let words: Vec<&str> = norm_q.split_whitespace().collect();
+    if words.is_empty() { return true }
+    let norm_hay = normalize_versions(hay);
+    words.iter().all(|w| contains_query_word(&norm_hay, w))
+}
+
 /// Resolve persisted favorite keys against `thread["picker"]` and `thread["pickerAgents"]`, filtered by search query `q`.
 pub fn favorite_items(thread: &Value, favs: &[String], q: &str) -> Vec<FavoriteItem> {
     let mine = parse(&thread["picker"]);
     let own = Cursor::own(&mine);
     let own_prov = bare(&own.provider).to_ascii_lowercase();
-    let words: Vec<String> = q.trim().to_lowercase().split_whitespace().map(str::to_string).collect();
     let agents = &thread["pickerAgents"];
     let mut out = Vec::new();
     for raw in favs {
@@ -447,8 +504,8 @@ pub fn favorite_items(thread: &Value, favs: &[String], q: &str) -> Vec<FavoriteI
         }
         let label = choice.as_ref().map(|c| c.label.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| m.clone());
         let note = choice.as_ref().map(|c| c.note.clone()).unwrap_or_default();
-        /* i18n-ok: search haystack */ let hay = format!("{p} {m} {label} {note}").to_lowercase();
-        if !words.iter().all(|w| hay.contains(w.as_str())) { continue }
+        /* i18n-ok: search haystack */ let hay = format!("{p} {m} {label} {note}");
+        if !matches_model_query(q, &hay) { continue }
         out.push(FavoriteItem { key: nk, on: in_own && own.model == m, provider: p, model: m, label, note, ok, why });
     }
     out
@@ -477,13 +534,12 @@ pub fn fit(menu_w: f32, room_h: f32, pct: u32) -> Fit {
     Fit { mode, s, w, agent_w, effort_w: 250. * s, list_h, menu_h, side_row: w >= 760. * s }
 }
 
-/// The model rows for a search text and the starred models of `provider`: a model stays when every word of the text is in its id, label, or note (any case); the starred
+/// The model rows for a search text and the starred models of `provider`: a model stays when every word of the text is in its id, label, or note (any case, equating `.` and `-`); the starred
 /// ones lead, the hub's order otherwise; all matching models stay scrollable without artificial truncation. The other columns are never filtered.
 pub fn arrange(sections: &[Section], provider: &str, q: &str, favs: &[String]) -> Vec<Section> {
-    let words: Vec<String> = q.trim().to_lowercase().split_whitespace().map(str::to_string).collect();
     sections.iter().map(|s| {
         if s.action != "model" { return s.clone() }
-        let mut ch: Vec<Choice> = s.choices.iter().filter(|c| { let hay = format!("{} {} {}", c.value, c.label, c.note).to_lowercase(); words.iter().all(|w| hay.contains(w.as_str())) }).cloned().collect();
+        let mut ch: Vec<Choice> = s.choices.iter().filter(|c| matches_model_query(q, &format!("{} {} {}", c.value, c.label, c.note))).cloned().collect();
         ch.sort_by_key(|c| { let key = fav_key(provider, &c.value); !favs.iter().any(|f| norm_fav_str(f) == key) }); // stable: the rest keep the hub's order
         Section { choices: ch, ..s.clone() }
     }).collect()
@@ -1190,5 +1246,33 @@ mod tests {
         );
         assert_eq!(permission_mode_rpc("", "auto"), None);
         assert_eq!(permission_mode_rpc("t-omp", ""), None);
+    }
+    #[test] fn search_matches_versioned_claude_labels_and_dot_hyphen_variants() {
+        let p = serde_json::json!({
+            "providers": [{"label": "claude", "value": "@claude", "on": true, "ok": true}],
+            "models": [
+                {"label": "default", "value": "", "note": "Default (recommended) · claude-opus-5-6"},
+                {"label": "opus", "value": "opus", "on": true, "note": "Opus 5.6 · claude-opus-5-6"},
+                {"label": "sonnet", "value": "sonnet", "note": "Sonnet 5 · claude-sonnet-5"},
+                {"label": "haiku", "value": "haiku", "note": "Haiku 4.5 · claude-haiku-4-5-20251001"},
+                {"label": "claude-opus-5-5", "value": "claude-opus-5-5", "note": "From gateway"},
+            ],
+            "efforts": [{"label": "auto", "value": ""}]
+        });
+        let secs = parse(&p);
+        let hits = |q: &str| arrange(&secs, "@claude", q, &[]).into_iter().find(|s| s.action == "model").unwrap().choices.into_iter().map(|c| c.value).collect::<Vec<_>>();
+        assert_eq!(hits("opus 5.6"), vec!["", "opus"]);
+        assert_eq!(hits("opus 5-6"), vec!["", "opus"]);
+        assert_eq!(hits("opus 5.5"), vec!["claude-opus-5-5"]);
+        assert_eq!(hits("haiku 4.5"), vec!["haiku"]);
+        assert_eq!(hits("haiku 4-5"), vec!["haiku"]);
+        assert!(hits("opus 5.9").is_empty());
+        assert!(hits("haiku 5.2").is_empty(), "5.2 must not match claude-haiku-4-5-20251001");
+        assert!(hits("haiku 5-2").is_empty(), "5-2 must not match claude-haiku-4-5-20251001");
+        assert!(matches_model_query("gpt 6-1", "gpt-6.1-sol"));
+        assert!(!matches_model_query("opus 5.6", "Opus 5.5 · claude-opus-5-5"));
+        assert!(!matches_model_query("opus 5.6", "Opus 15.6 · claude-opus-15-6"));
+        assert!(!matches_model_query("opus 5.6", "Opus 5.60 · claude-opus-5-60"));
+        assert!(!matches_model_query("gpt 8.07", "gpt-5-2025-08-07"));
     }
 }

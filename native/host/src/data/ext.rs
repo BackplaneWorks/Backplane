@@ -47,7 +47,10 @@ pub fn picker_sections_of(info: &Value, models: &Value, provider: &str, model: &
         let mut o = json!({"label":c["label"],"value":if strip { v.trim_start_matches('@') } else { v },"on":c["on"],"ok":ok,"why":if ok { "" } else { note }});
         if ok && !note.is_empty() { o["note"] = json!(note); }
         o }).collect() };
-    let mut rows = vec![json!({"label":"default","value":"","on":model.is_empty(),"ok":true,"why":""})];
+    let default_note = info["about"][provider]["labels"]["default"].as_str().unwrap_or("");
+    let mut default_row = json!({"label":"default","value":"","on":model.is_empty(),"ok":true,"why":""});
+    if !default_note.is_empty() { default_row["note"] = json!(default_note); }
+    let mut rows = vec![default_row];
     for r in models[provider].as_array().into_iter().flatten() { let v = r["value"].as_str().unwrap_or(""); if !v.is_empty() { rows.push(json!({"label":r["label"],"value":v,"on":v == model,"ok":r["ok"],"why":r["why"]})) } }
     if !model.is_empty() && !rows.iter().any(|c| c["value"] == model) { rows.push(json!({"label":model,"value":model,"on":true,"ok":true,"why":""})) }
     let efforts = plain(&k["efforts"], false);
@@ -946,6 +949,7 @@ pub(super) async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> 
             if want("%") { for (i, x) in g.projects.iter().filter(|(i, x)| !x.removed && i.as_str() != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(i)) { push("%", i, &x.title, &x.root, format!("%{}", slug(&x.title))) } }
         }
     }
+    drop(push);
     if want("&") {
         let far_link = far_link_of(p);
         let all = if !far_link.is_empty() {
@@ -953,9 +957,17 @@ pub(super) async fn mentions(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> 
         } else {
             crate::settings::models::all_value()
         };
-        for (prov, rows) in all.as_object().into_iter().flatten() { for r in rows.as_array().into_iter().flatten() { if r["ok"] == true { push("&", &format!("{prov}/{}", s(r, "value")), &format!("{prov}/{}", s(r, "value")), s(r, "label"), format!("&{prov}/{}", s(r, "value"))) } } }
+        for (prov, rows) in all.as_object().into_iter().flatten() {
+            for r in rows.as_array().into_iter().flatten() {
+                if r["ok"] != true { continue }
+                let id = format!("{prov}/{}", s(r, "value"));
+                let detail = s(r, "label");
+                if mn::matches_model_mention(&id, detail, &q) {
+                    items.push(json!({"sigil":"&","id":id,"label":id,"detail":detail,"word":format!("&{id}")}));
+                }
+            }
+        }
     }
-    drop(push);
     if want("~") { items.extend(mn::machine_choices(&mn::machines_arc(), &q, lim)); }
     items.extend(pebble_out);
     if want("$") {
@@ -1641,6 +1653,33 @@ mod pick_tests {
             std::os::unix::fs::symlink(&outside_plan, &sub_sidecar).unwrap();
             assert!(check_browser_plan_path(&roots, &home, sub_pro.to_str().unwrap()).is_err());
         }
+    }
+
+    #[test] fn picker_sections_of_carries_versioned_claude_labels_and_default_note() {
+        let info = json!({
+            "claude": ["opus", "haiku"],
+            "probed": true,
+            "about": {
+                "claude": {
+                    "cli": "2.1.357",
+                    "labels": {
+                        "default": "Default (recommended) \u{b7} claude-opus-5-6",
+                        "opus": "Opus 5.6 \u{b7} claude-opus-5-6",
+                        "haiku": "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001"
+                    },
+                    "efforts": {"default": ["low", "high"], "haiku": []}
+                }
+            }
+        });
+        let models = crate::settings::models::all_value_of(&info);
+        let out = picker_sections_of(&info, &models, "claude", "opus", "high", "", "approval-required");
+        let choices = out["sections"][0]["choices"].as_array().unwrap();
+        assert_eq!(choices[0]["label"], "default");
+        assert_eq!(choices[0]["note"], "Default (recommended) \u{b7} claude-opus-5-6");
+        assert_eq!(choices[1]["value"], "opus");
+        assert_eq!(choices[1]["label"], "Opus 5.6 \u{b7} claude-opus-5-6");
+        assert_eq!(choices[2]["value"], "haiku");
+        assert_eq!(choices[2]["label"], "Haiku 4.5 \u{b7} claude-haiku-4-5-20251001");
     }
 
 }

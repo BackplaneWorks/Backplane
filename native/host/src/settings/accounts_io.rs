@@ -875,7 +875,7 @@ impl Accounts {
         // the CLI's list lags a model the account already has: the API's list (the login's own token, read-only) adds the newest of each family
         // allow_refresh=false: claude_control just ran the CLI in this store, so do not spawn a second CLI if the stored token could not refresh.
         let api = match self.oauth_read(Some(p), true, false).await { Some(Ok(ClaudeReply::Api(b))) => b, _ => Value::Null };
-        super::models_probe::claude_extend(r["models"].as_array().cloned().unwrap_or_default(), &api).into_iter().take(40).filter(|x| x["value"].is_string()).map(|x| json!({"id":label(x["value"].as_str().unwrap_or("")),"label":label(x["displayName"].as_str().or(x["value"].as_str()).unwrap_or("")),
+        super::models_probe::claude_extend(r["models"].as_array().cloned().unwrap_or_default(), &api).into_iter().take(40).filter(|x| x["value"].is_string()).map(|x| json!({"id":label(x["value"].as_str().unwrap_or("")),"label":super::models_probe::claude_catalog_label(&x, 64),
             "efforts":x["supportedEffortLevels"].as_array().map(|a| a.iter().take(12).map(|y| json!(label(y.as_str().unwrap_or("")))).collect::<Vec<_>>()).unwrap_or_default()})).collect()
     }
     /// accounts.js claudeWindows: the windows of Claude Code's `get_usage` answer (its `rate_limits` is the usage endpoint's body).

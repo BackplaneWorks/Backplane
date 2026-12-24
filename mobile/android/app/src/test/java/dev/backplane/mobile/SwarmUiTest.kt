@@ -48,5 +48,20 @@ class SwarmUiTest {
         val swarmModels = (0 until 120).map { i -> DModel("openrouter/model-%03d".format(i), if (i == 42) "Fast Coder" else "openrouter/model-%03d".format(i), true, "") }
         assertEquals(120, ModelFilter.filterModels(swarmModels, "").size)
         assertEquals(listOf("openrouter/model-042"), ModelFilter.filterModels(swarmModels, "fast coder").map { it.value })
+
+        val claudeChoices = listOf(
+            DChoice("default", "", false, true, "", "", "Default (recommended) · claude-opus-5-6"),
+            DChoice("Opus 5.6 · claude-opus-5-6", "opus", true, true, "", "", ""),
+            DChoice("Haiku 4.5 · claude-haiku-4-5-20251001", "haiku", false, true, "", "", ""),
+        )
+        assertEquals(listOf("", "opus"), ModelFilter.filterChoices(claudeChoices, "opus 5.6").map { it.value })
+        assertEquals(listOf("", "opus"), ModelFilter.filterChoices(claudeChoices, "opus 5-6").map { it.value })
+        assertEquals(listOf("haiku"), ModelFilter.filterChoices(claudeChoices, "haiku 4.5").map { it.value })
+        assertTrue(ModelFilter.filterChoices(claudeChoices, "opus 5.5").isEmpty())
+        assertTrue(ModelFilter.filterChoices(claudeChoices, "haiku 5.2").isEmpty())
+        assertTrue(ModelFilter.filterChoices(claudeChoices, "haiku 5-2").isEmpty())
+        assertFalse(ModelFilter.matches("opus 5.6", "opus", "Opus 15.6 · claude-opus-15-6"))
+        assertFalse(ModelFilter.matches("opus 5.6", "opus", "Opus 5.60 · claude-opus-5-60"))
+        assertFalse(ModelFilter.matches("gpt 8.07", "gpt-5-2025-08-07"))
     }
 }
