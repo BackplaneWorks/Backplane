@@ -15,5 +15,6 @@
   {"live": true, "rows": [{"thought": true, "akind": "thinking", "name": "thinking", "text": "Starting"}], "label": "thinking"},
   {"live": true, "rows": [{"thought": true, "akind": "thinking", "name": "thinking", "text": "Starting"}, {"akind": "Bash", "name": "Bash", "text": "ls"}], "label": "thinking · 1 tool call · running: ls"},
   {"live": true, "rows": [{"akind": "Read", "name": "Read", "text": "log"}, {"thought": true, "akind": "thinking", "name": "thinking", "text": "Checking"}], "label": "thinking · 1 tool call · Read"},
-  {"live": false, "rows": [{"thought": true, "akind": "thinking", "name": "thinking", "text": "Starting"}, {"akind": "Bash", "name": "Bash", "text": "ls"}, {"thought": true, "akind": "thinking", "name": "thinking", "text": "Checking"}, {"akind": "Read", "name": "Read", "text": "log"}, {"step": true, "akind": "step", "name": "", "text": "{}"}], "label": "thinking · 2 tool calls · Bash, Read · 1 design change"}
+  {"live": false, "rows": [{"thought": true, "akind": "thinking", "name": "thinking", "text": "Starting"}, {"akind": "Bash", "name": "Bash", "text": "ls"}, {"thought": true, "akind": "thinking", "name": "thinking", "text": "Checking"}, {"akind": "Read", "name": "Read", "text": "log"}, {"step": true, "akind": "step", "name": "", "text": "{}"}], "label": "thinking · 2 tool calls · Bash, Read · 1 design change"},
+  {"live": true, "rows": [{"akind": "shell", "name": "shell", "text": "\n  cargo test --offline\n  echo done"}], "label": "1 tool call · running: cargo test --offline"}
 ]

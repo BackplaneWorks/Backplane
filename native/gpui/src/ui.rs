@@ -373,6 +373,13 @@ pub(crate) fn ic(light: bool, name: &'static str, size: f32, tok: &str) -> AnyEl
 fn act_whole(tone: &str) -> bool { tone.contains("error") || tone.contains("restart") || tone.contains("warn") }
 /// An activity row that is likely drawn cut (more than one line, or long): its whole text is its tooltip.
 fn act_cut(text: &str) -> bool { text.chars().nth(80).is_some() || text.trim_end().contains('\n') }
+/// Single-line preview for a live (`now`) tool call row: first non-empty line, with `" …"` when additional lines follow.
+fn live_act_line(text: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut first = lines.next().unwrap_or("").to_string();
+    if lines.next().is_some() { first.push_str(" …"); }
+    first
+}
 /// Whether the activity row `e` is one of a run of tool calls the person opened (the hub marks each with its run's id, present/thread.rs `act`): it
 /// shows the whole of its text. The call that runs now (`now`) and a subagent's row keep their one line.
 fn run_row(e: &Value) -> bool { e["run"].as_str().is_some_and(|r| !r.is_empty()) && e["now"] != true && string(e, "sub").is_empty() }
@@ -903,8 +910,15 @@ impl Backplane {
                     .child(div().flex_shrink_0().text_color(c("accent")).child(trs("Open"))).child(ic(light, "chevron-right", 12., "accent")).into_any_element()
             }
             // s03: the call that runs now, in an open fold of the running turn: its name in the accent with the live mark beside it
-            _ if !text.is_empty() && e["now"] == true => div().id(SharedString::from(format!("e-{id}"))).flex().items_center().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("text"))
-                .child(div().size(px(6.)).flex_shrink_0().bg(c("accent"))).child(activity_label().text_color(c("accent")).child(string(e, "label"))).child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(text.lines().next().unwrap_or("").to_string())).into_any_element(),
+            _ if !text.is_empty() && e["now"] == true => {
+                let line = live_act_line(text);
+                let tip = act_cut(text).then(|| text.chars().take(2000).collect::<String>());
+                div().id(SharedString::from(format!("e-{id}"))).w_full().flex().items_center().gap_2().py_1().font(art::mono_font()).text_size(crate::scale::tpx(12.)).text_color(c("text"))
+                    .child(div().size(px(6.)).flex_shrink_0().bg(c("accent")))
+                    .child(activity_label().text_color(c("accent")).child(string(e, "label")))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(line))
+                    .when_some(tip, |d, t| d.tooltip(crate::keys::tip_raw(&t, "", light))).into_any_element()
+            }
             // a thought (#1325): folded to its first line, opened by a click or Enter on it (screens/thought.rs), as a run of tool calls is
             _ if e["folds"] == true && !text.is_empty() => {
                 let body = match (e["open"] == true).then(|| self.screens.parsed.row(&id, text, e)).flatten() { Some(parsed) => { crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) }
@@ -3350,4 +3364,13 @@ mod text_bounds {
         } }
     }
 
+    #[test]
+    fn live_shell_activity_preview_and_cut_detection() {
+        assert_eq!(super::live_act_line("cargo test --offline"), "cargo test --offline");
+        assert_eq!(super::live_act_line("\n  kicad-cli sch erc ldo.kicad_sch\n  echo ok"), "kicad-cli sch erc ldo.kicad_sch …");
+        assert_eq!(super::live_act_line("   \n  "), "");
+        assert!(!super::act_cut("ls -la"));
+        assert!(super::act_cut("line1\nline2"));
+        assert!(super::act_cut(&"a".repeat(81)));
+    }
 }

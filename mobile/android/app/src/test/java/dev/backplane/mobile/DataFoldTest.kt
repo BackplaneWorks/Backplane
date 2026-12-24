@@ -65,4 +65,9 @@ class DataFoldTest {
         assertEquals(listOf("3", "4"), (rows[1] as DRow.Fold).fold.items.map { it.id })
         assertEquals("opened from its first entry it stays whole", 1, DataFold.rows(listOf(tool("3"), tool("4")), false, split = setOf("3")).size)
     }
+
+    @Test fun liveShellFoldLabelUsesFirstNonEmptyCommandLine() {
+        val label = DataFold.label(listOf(tool("1", name = "shell", text = "\n  cargo test --offline\n  echo done")), true)
+        assertEquals("1 tool call · running: cargo test --offline", label)
+    }
 }
