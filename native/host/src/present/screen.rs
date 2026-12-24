@@ -380,22 +380,25 @@ impl From<serde_json::Map<String, Value>> for SidebarMap {
     }
 }
 impl SidebarMap {
-    /// Maximum JSON nodes walked off-lock in `finish_deferred_pack` when attempting to reuse an
-    /// unchanged sidebar field (`bots`, `sideTabs`, `olderProjects`, `sidebarPages`, `conversationHistory`,
-    /// `sections`, `projects`, etc.) so `view.delta` skips unchanged subtrees in O(1) via `Arc::ptr_eq`.
-    const REUSE_NODE_BUDGET: usize = 16_384;
+    /// Maximum JSON nodes walked when attempting to reuse an unchanged small sidebar field
+    /// (`bots`, `sideTabs`, `olderProjects`, `sidebarPages`, etc.).
+    /// Large/frequently-mutated fields (`sections`, `projects`) are skipped outright so
+    /// `present.unified.pack` never wastes milliseconds walking thousands of JSON nodes on cache misses.
+    const REUSE_NODE_BUDGET: usize = 512;
 
     fn from_reusing(fields: serde_json::Map<String, Value>, prev: Option<&SidebarMap>) -> Self {
         let Some(prev) = prev else { return Self::from(fields) };
         let mut reused: Vec<(String, crate::retained::Packed)> = Vec::with_capacity(fields.len());
         let mut fresh = serde_json::Map::new();
         for (k, v) in fields {
-            if let Some(p) = prev.field(&k) {
-                if p.is_hot() {
-                    let mut budget = Self::REUSE_NODE_BUDGET;
-                    if crate::delta::value_eq_ordered_bounded(&p.get_hot(), &v, &mut budget) {
-                        reused.push((k, p.clone()));
-                        continue;
+            if !matches!(k.as_str(), "sections" | "projects") {
+                if let Some(p) = prev.field(&k) {
+                    if p.is_hot() {
+                        let mut budget = Self::REUSE_NODE_BUDGET;
+                        if crate::delta::value_eq_ordered_bounded(&p.get_hot(), &v, &mut budget) {
+                            reused.push((k, p.clone()));
+                            continue;
+                        }
                     }
                 }
             }
@@ -738,6 +741,21 @@ struct RecentCache {
     warmed_roots_key: Option<(u64, u64, usize)>,
 }
 
+/// Deferred `InvValues` assembly + `jump` packing + `groupsTo` reuse check + `RecentCache`
+/// insertion, executed off `state.read` inside `finish_deferred_pack` to eliminate the
+/// `present.jump -> present.unified.legacy` stall on `state.read`.
+struct DeferredInvBuild {
+    inv_id: u64,
+    inv_key: InvariantKey,
+    jump_cache_key: Option<JumpCacheKey>,
+    reused_jump_packed: Option<(crate::retained::Packed, u64)>,
+    jump_val: Option<Value>,
+    jump_valid_until: u64,
+    rooms_shared: Arc<Value>,
+    groups_to_val: Value,
+    reg_keep: Arc<Vec<super::merged::RegProject>>,
+}
+
 /// Deferred sidebar packing payload executed AFTER `policies.with_state` (`state.read`) and
 /// `mirrors.shown` locks are released, shortening `lock.hold.state.read` on `SidebarSnapCache` misses.
 struct DeferredSidebarPack {
@@ -747,6 +765,7 @@ struct DeferredSidebarPack {
     valid_until: u64,
     view_id: String,
     snap_key: SidebarSnapKey,
+    inv_build: Option<DeferredInvBuild>,
     core_build: Option<(SidebarCoreKey, serde_json::Map<String, Value>)>,
     shared_core: Option<Arc<CoreFields>>,
     shared_inv: Option<Arc<InvValues>>,
@@ -769,15 +788,69 @@ fn finish_deferred_pack(
         valid_until,
         view_id,
         snap_key,
+        inv_build,
         core_build,
         mut shared_core,
-        shared_inv,
+        mut shared_inv,
         fields,
         project_page_base,
         ns_local,
         reg_keep,
         defer_snap,
     } = plan;
+    if let Some(ib) = inv_build {
+        let jump_reused = ib.reused_jump_packed.is_some();
+        let (jump_packed, jump_vu) = match ib.reused_jump_packed {
+            Some((p, vu)) => (p, vu),
+            None => (
+                crate::retained::Packed::from_hot(ib.jump_val.unwrap_or(Value::Null)),
+                ib.jump_valid_until,
+            ),
+        };
+        let (prev_inv_vals, cached_rooms_bytes): (Option<Arc<InvValues>>, Option<(Arc<Value>, usize)>) = cm.lock().ok()
+            .map(|guard| (
+                guard.invariant.as_ref().map(|e| Arc::clone(&e.values)),
+                guard.rooms.as_ref().map(|(_, v, w)| (Arc::clone(v), *w)),
+            ))
+            .unwrap_or((None, None));
+        let groups_shared = match prev_inv_vals.as_ref().map(|e| Arc::clone(&e.groups_to)) {
+            Some(prev) if crate::delta::value_eq_ordered(prev.as_ref(), &ib.groups_to_val) => prev,
+            _ => Arc::new(ib.groups_to_val),
+        };
+        let static_bytes = prev_inv_vals.as_ref()
+            .filter(|prev| Arc::ptr_eq(&prev.rooms, &ib.rooms_shared) && Arc::ptr_eq(&prev.groups_to, &groups_shared))
+            .map(|prev| prev.static_bytes)
+            .unwrap_or_else(|| {
+                let rw = match cached_rooms_bytes.as_ref() {
+                    Some((rv, w)) if Arc::ptr_eq(rv, &ib.rooms_shared) => *w,
+                    _ => crate::json_budget::weight(&ib.rooms_shared),
+                };
+                rw + crate::json_budget::weight(&groups_shared)
+            });
+        let inv_vals = Arc::new(InvValues::new_with_bytes(
+            ib.rooms_shared,
+            groups_shared,
+            jump_packed.clone(),
+            static_bytes,
+        ));
+        let entry = Arc::new(InvariantEntry {
+            id: ib.inv_id,
+            key: ib.inv_key,
+            values: Arc::clone(&inv_vals),
+            jump_valid_until: jump_vu,
+            _reg_keep: ib.reg_keep,
+        });
+        let old_inv = cm.lock().ok().and_then(|mut guard| {
+            if !jump_reused {
+                if let Some(jk) = ib.jump_cache_key {
+                    guard.jump = Some(JumpCacheEntry { key: jk, valid_until: jump_vu, packed: jump_packed });
+                }
+            }
+            guard.invariant.replace(entry)
+        });
+        drop_arc_off_thread(old_inv);
+        shared_inv = Some(inv_vals);
+    }
     if let Some((ck, core_map)) = core_build {
         let prev_core: Option<Arc<CoreFields>> = cm.lock().ok()
             .and_then(|guard| guard.core.last().map(|c| Arc::clone(&c.fields)));
@@ -2098,10 +2171,11 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         return Some(plain(json!({"remoteReady":false,"nextTarget":target,"session":session,"cmds":cmds,"local":p.get("local").cloned().unwrap_or(json!({"local.native.sidebar.pages":"","local.native.sidebar.context":"","local.native.sidebar.key":"","local.native.sidebar.budget":""}))})));
     } }
     // The shared pure dispatcher owns composer/commands/select; this root owns private sidebar paging.
-    let dispatched=if action.is_empty() { None } else {
-        let store_opt=SECTION_HUB.with(|h|h.borrow().upgrade().map(|hub|hub.store.clone()));
-        crate::session::dispatch::dispatch_with_session(&crate::session::dispatch::StoreStateFacts(st,store_opt.as_ref()),p,&session)
-    };
+    // Skip all action dispatchers (including `onboard::act`, `swarmform::act`, `botforms::act`, `settings::act`)
+    // on idle `view.update` calls (`action.is_empty()`).
+    if !action.is_empty() {
+    let store_opt=SECTION_HUB.with(|h|h.borrow().upgrade().map(|hub|hub.store.clone()));
+    let dispatched=crate::session::dispatch::dispatch_with_session(&crate::session::dispatch::StoreStateFacts(st,store_opt.as_ref()),p,&session);
     if let Some(out)=dispatched {
         session=out.session; cmds=[read_cmds.clone(),out.cmds].concat();
         if action=="select" && session["drafts"].is_object() { session["drafts"]["@ppage"]=json!(""); } // a thread opened: the project page it came from shuts
@@ -2524,19 +2598,26 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         },
         _ => return refused("action.unported"),
     } }
-    // Dv.sync: an open Diff follows its thread
-    // (a thread of another machine: its turn is in that machine's mirror, so its Diff is asked again when that turn moves)
-    if !thread.is_empty() { let hold: &State=far.iter().map(|(_,f)|*f).find(|f|thread.contains('~') && f.threads.contains_key(thread)).unwrap_or(st); crate::session::pages::dv_sync(&crate::session::dispatch::StateFacts(hold),hub,&mut session,&mut cmds); }
-    // Fab.sync for every request on a thread, view.open included: the window opens a thread with view.open (no select action), and the card
-    // (Buy it in the header) comes only from fab.look. fab_tail asks only when where the thread stands changed since the last ask (@fab.at).
-    let is_chat = !thread.is_empty() && st.threads.get(thread).is_some_and(|t| t.project == sidebar::CHATS);
-    if !thread.is_empty() && !is_chat { crate::session::dispatch::fab_tail(&crate::session::dispatch::StateFacts(st),hub,&mut session,&mut cmds); }
-    // A thread is drawn only when the async session seam supplied a native window and indexed page.
-    // Composer fields are drawn from the same adopted draft that the action dispatcher patches.
-    // a thread of a linked machine is drawn from that machine's display state (its page and window come from the mirror)
-    let tst: &State=far.iter().map(|(_,f)|*f).find(|f|thread.contains('~') && f.threads.contains_key(thread)).unwrap_or(st);
-    if !thread.is_empty() && !is_chat { super::viewer::sync_gerbers(tst,hub,&mut session,&mut cmds); }
-    if thread.contains('~') && std::ptr::eq(tst,st) { return refused("thread.far-unknown") }
+    }
+    // Resolve the thread's owning state once (local `st`, or a linked machine's mirror for `<link>~<id>`).
+    let tst: &State = if thread.contains('~') {
+        far.iter().map(|(_, f)| *f).find(|f| f.threads.contains_key(thread)).unwrap_or(st)
+    } else {
+        st
+    };
+    if !thread.is_empty() {
+        // Dv.sync: an open Diff follows its thread
+        if session["info"].as_object().is_some_and(|m| !m.is_empty()) {
+            crate::session::pages::dv_sync(&crate::session::dispatch::StateFacts(tst), hub, &mut session, &mut cmds);
+        }
+        // Fab.sync & Gerbers sync for non-chat threads
+        let is_chat = st.threads.get(thread).is_some_and(|t| t.project == sidebar::CHATS);
+        if !is_chat {
+            crate::session::dispatch::fab_tail(&crate::session::dispatch::StateFacts(st), hub, &mut session, &mut cmds);
+            super::viewer::sync_gerbers(tst, hub, &mut session, &mut cmds);
+        }
+        if thread.contains('~') && std::ptr::eq(tst, st) { return refused("thread.far-unknown") }
+    }
     // A remembered layout comes back by itself: only on a client that says it can draw tiles (`tiles` in its request), once per session and thread, onto a
     // thread of this machine with nothing open in this session; any other client, or a session with a page open, is never changed.
     if action.is_empty() && p["tiles"]==true && !thread.is_empty() && !thread.contains('~') && text(&session["drafts"],&format!("@view.mem:{thread}")).is_empty() {
@@ -2549,14 +2630,15 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
     // another thread whose page may have replaced the set) a stored layout of several tiles sends its set whole; the hub keeps what stays.
     if action.is_empty() && !thread.is_empty() {
         let stayed=text(&session["drafts"],"@view.on")==thread;
-        if !stayed && !cmds.iter().any(|c|c["text"].as_str().is_some_and(|x|x.contains("kicad.watch.set"))) {
-            if let Some((c,rid))=super::viewer::selection_set(st,hub,&session) { cmds.push(c); session["rid"]=json!(rid); }
-            // a single page (Board, Schematic, 3D...) is watched again too: the connection's one watch was the last thread's
-            else if let Some(o)=super::viewer::selection_watch(tst,hub,&session) { crate::session::patch::merge(&mut session,&o.patch); cmds.extend(o.before); }
-        }
-        session["drafts"]["@view.on"]=json!(thread);
-        // the page on show was watched from a folder the thread's design is no longer shown from (it became a hardware project: viewer::rewatch_moved)
-        if stayed && text(&session,"sel")==thread && !cmds.iter().any(|c|c["text"].as_str().is_some_and(|x|x.contains("\"kicad.watch"))) {
+        if !stayed {
+            if !cmds.iter().any(|c|c["text"].as_str().is_some_and(|x|x.contains("kicad.watch.set"))) {
+                if let Some((c,rid))=super::viewer::selection_set(st,hub,&session) { cmds.push(c); session["rid"]=json!(rid); }
+                // a single page (Board, Schematic, 3D...) is watched again too: the connection's one watch was the last thread's
+                else if let Some(o)=super::viewer::selection_watch(tst,hub,&session) { crate::session::patch::merge(&mut session,&o.patch); cmds.extend(o.before); }
+            }
+            session["drafts"]["@view.on"]=json!(thread);
+        } else if text(&session,"sel")==thread && !cmds.iter().any(|c|c["text"].as_str().is_some_and(|x|x.contains("\"kicad.watch"))) {
+            // the page on show was watched from a folder the thread's design is no longer shown from (it became a hardware project: viewer::rewatch_moved)
             if let Some(o)=super::viewer::rewatch_moved(st,hub,&session) { crate::session::patch::merge(&mut session,&o.patch); cmds.extend(o.before); }
         }
     }
@@ -2979,6 +3061,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         };
         let mut shared_core: Option<Arc<CoreFields>> = None;
         let mut core_valid_until: Option<u64> = None;
+        let mut inv_build: Option<DeferredInvBuild> = None;
         let mut project_page_base: Option<(u64, Arc<Value>)> = None;
         let mut out_project_page: Option<(u64, Arc<Value>)> = None;
         let mut shown = if let (Some(core), Some(cached_jump_val), Some(cached_groups_val)) = (&cached_core, cached_jump.as_ref(), cached_groups_to.as_ref()) {
@@ -3155,82 +3238,72 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
           }
           if need_inv_store {
               if let (Some(ik), Some(cm), Some(reg)) = (inv_key, env.cache, env.reg_keep) {
-                  let mut jump_opt = Some(jump_val);
-                  let (jump_packed, valid_until) = match reused_jump_packed {
-                      Some((p, vu)) => (p, vu),
-                      None => {
-                          let vu = super::sections::jump_valid_until(rows, opts.now);
-                          let p = if zero_clone_inv {
-                              crate::retained::Packed::from_hot(jump_opt.take().unwrap())
-                          } else {
-                              crate::retained::Packed::from_hot(jump_opt.as_ref().unwrap().clone())
-                          };
-                          if let Some(jk) = jump_cache_key {
-                              if let Ok(mut guard) = cm.lock() {
-                                  guard.jump = Some(JumpCacheEntry { key: jk, valid_until: vu, packed: p.clone() });
-                              }
-                          }
-                          (p, vu)
-                      }
-                  };
-                  let (prev_inv_vals, cached_rooms_bytes): (Option<Arc<InvValues>>, Option<(Arc<Value>, usize)>) = cm.lock().ok()
-                      .map(|guard| (
-                          guard.invariant.as_ref().map(|e| Arc::clone(&e.values)),
-                          guard.rooms.as_ref().map(|(_, v, w)| (Arc::clone(v), *w)),
-                      ))
-                      .unwrap_or((None, None));
-                  let prev_groups_to = prev_inv_vals.as_ref().map(|e| Arc::clone(&e.groups_to));
-                  let new_id = next_cache_id();
-                  let make_inv = |rooms_shared: Arc<Value>, groups_shared: Arc<Value>, jump_packed: crate::retained::Packed| -> Arc<InvValues> {
-                      let static_bytes = if let Some(prev) = prev_inv_vals.as_ref() {
-                          if Arc::ptr_eq(&prev.rooms, &rooms_shared) && Arc::ptr_eq(&prev.groups_to, &groups_shared) {
-                              Some(prev.static_bytes)
-                          } else {
-                              None
-                          }
-                      } else {
-                          None
-                      };
-                      let static_bytes = static_bytes.unwrap_or_else(|| {
-                          let rw = match cached_rooms_bytes.as_ref() {
-                              Some((rv, w)) if Arc::ptr_eq(rv, &rooms_shared) => *w,
-                              _ => crate::json_budget::weight(&rooms_shared),
-                          };
-                          rw + crate::json_budget::weight(&groups_shared)
-                      });
-                      Arc::new(InvValues::new_with_bytes(rooms_shared, groups_shared, jump_packed, static_bytes))
-                  };
                   if zero_clone_inv {
-                      // Zero-clone path: share `rooms` and unchanged `groupsTo` `Arc<Value>` and move `jump` directly into shared `Arc<InvValues>`.
+                      // Zero-clone deferred path: move `jump` packing, `groupsTo` equality, `json_budget::weight`,
+                      // and `RecentCache` updates off `state.read` into `finish_deferred_pack`.
+                      let valid_until = match &reused_jump_packed {
+                          Some((_, vu)) => *vu,
+                          None => super::sections::jump_valid_until(rows, opts.now),
+                      };
                       let rooms_shared = rooms_arc.unwrap_or_else(|| {
                           let raw = shown.as_object_mut().and_then(|sm| sm.get_mut("rooms")).map(|slot| std::mem::replace(slot, Value::Null)).unwrap_or(Value::Null);
                           Arc::new(raw)
                       });
-                      let groups_shared = match prev_groups_to {
-                          Some(prev) if crate::delta::value_eq_ordered(prev.as_ref(), &groups_to_val) => prev,
-                          _ => Arc::new(groups_to_val),
-                      };
-                      let inv_vals = make_inv(rooms_shared, groups_shared, jump_packed);
-                      let entry = Arc::new(InvariantEntry {
-                          id: new_id,
-                          key: ik,
-                          values: Arc::clone(&inv_vals),
+                      let new_id = next_cache_id();
+                      let jump_reused = reused_jump_packed.is_some();
+                      inv_build = Some(DeferredInvBuild {
+                          inv_id: new_id,
+                          inv_key: ik,
+                          jump_cache_key,
+                          reused_jump_packed,
+                          jump_val: if jump_reused { None } else { Some(jump_val) },
                           jump_valid_until: valid_until,
-                          _reg_keep: Arc::clone(reg),
+                          rooms_shared,
+                          groups_to_val,
+                          reg_keep: Arc::clone(reg),
                       });
-                      let _old_inv = cm.lock().ok().and_then(|mut guard| guard.invariant.replace(entry));
-                      drop_arc_off_thread(_old_inv);
-                      shared_inv = Some(inv_vals);
                       inv_id = new_id;
                       shown["jump"] = Value::Null;
                       shown["groupsTo"] = Value::Null;
                   } else {
+                      let mut jump_opt = Some(jump_val);
+                      let (jump_packed, valid_until) = match reused_jump_packed {
+                          Some((p, vu)) => (p, vu),
+                          None => {
+                              let vu = super::sections::jump_valid_until(rows, opts.now);
+                              let p = crate::retained::Packed::from_hot(jump_opt.as_ref().unwrap().clone());
+                              if let Some(jk) = jump_cache_key {
+                                  if let Ok(mut guard) = cm.lock() {
+                                      guard.jump = Some(JumpCacheEntry { key: jk, valid_until: vu, packed: p.clone() });
+                                  }
+                              }
+                              (p, vu)
+                          }
+                      };
+                      let (prev_inv_vals, cached_rooms_bytes): (Option<Arc<InvValues>>, Option<(Arc<Value>, usize)>) = cm.lock().ok()
+                          .map(|guard| (
+                              guard.invariant.as_ref().map(|e| Arc::clone(&e.values)),
+                              guard.rooms.as_ref().map(|(_, v, w)| (Arc::clone(v), *w)),
+                          ))
+                          .unwrap_or((None, None));
+                      let prev_groups_to = prev_inv_vals.as_ref().map(|e| Arc::clone(&e.groups_to));
+                      let new_id = next_cache_id();
                       let rooms_shared = rooms_arc.unwrap_or_else(|| Arc::new(rooms_for_cache.unwrap_or(Value::Null)));
                       let groups_shared = match prev_groups_to {
                           Some(prev) if crate::delta::value_eq_ordered(prev.as_ref(), &groups_to_val) => prev,
                           _ => Arc::new(groups_to_val.clone()),
                       };
-                      let inv_vals = make_inv(rooms_shared, groups_shared, jump_packed);
+                      let static_bytes = prev_inv_vals.as_ref()
+                          .filter(|prev| Arc::ptr_eq(&prev.rooms, &rooms_shared) && Arc::ptr_eq(&prev.groups_to, &groups_shared))
+                          .map(|prev| prev.static_bytes)
+                          .unwrap_or_else(|| {
+                              let rw = match cached_rooms_bytes.as_ref() {
+                                  Some((rv, w)) if Arc::ptr_eq(rv, &rooms_shared) => *w,
+                                  _ => crate::json_budget::weight(&rooms_shared),
+                              };
+                              rw + crate::json_budget::weight(&groups_shared)
+                          });
+                      let inv_vals = Arc::new(InvValues::new_with_bytes(rooms_shared, groups_shared, jump_packed, static_bytes));
                       let entry = Arc::new(InvariantEntry {
                           id: new_id,
                           key: ik,
@@ -3327,7 +3400,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                     sidebar_valid_until(st, far, un, &shown, pp_val, hub, now_s)
                 }
             };
-            let has_shared_inv = shared_inv.is_some();
+            let has_shared_inv = shared_inv.is_some() || inv_build.is_some();
             // Extract core/snap maps out of `shown` (replacing with `Value::Null` when `defer_snap`),
             // then defer `CoreFields`/`SnapFields` packing + cache insertion off `state.read` when
             // `env.defer_post_state` is true.
@@ -3405,6 +3478,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 valid_until,
                 view_id: cur_view_id.to_string(),
                 snap_key: sk,
+                inv_build,
                 core_build,
                 shared_core,
                 shared_inv,
