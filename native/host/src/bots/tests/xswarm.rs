@@ -259,6 +259,30 @@ fn futures_now(f: impl std::future::Future<Output = Value>) -> Value { tokio::ta
     level(&p, &room).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reconnect_probe_announces_the_synthesis_before_the_posts_arrive() {
+    let p = pair("end-probe").await;
+    let (room, des, crit) = swarm(&p).await;
+    // The critic can still post to the home, but no sync can get back to the copy.
+    p.wa.up.store(false, SeqCst);
+    let text = "Keep the encoder, state machine debounce.";
+    let (ok, s) = post(&p.b, &crit, json!({"room":room,"text":text,"tags":["synthesis"]})).await;
+    assert!(ok, "{s}");
+    wait_for("the designer on the home to hear the synthesis", || p.pa.notes.lock().unwrap().iter()
+        .any(|n| n.0 == des && n.2.contains("critic posted the synthesis") && n.2.contains(text))).await;
+
+    // Deliver just the first sync after reconnect. The transition to done is the only end notice.
+    let (probe, ..) = p.a.x_payload(&room, "L1", None, false).await.unwrap();
+    assert_eq!(probe["state"], "done");
+    assert_eq!(probe["probe"], true);
+    assert_eq!(probe["posts"], json!([]));
+    let (status, reply) = p.b.far_received("L1", crate::bots::xswarm::SYNC, &probe).await;
+    assert_eq!(status, 200, "{reply}");
+    let notes = p.pb.notes.lock().unwrap();
+    assert!(notes.iter().any(|n| n.0 == crit && n.2.contains("The swarm is done: critic posted the synthesis")
+        && n.2.contains(text)), "critic on the copy got {notes:?}");
+}
+
 /// A copy that lacks a post in the middle of the board (its last post is the home's, so nothing more is owed it by position) names it when the
 /// ids are compared, and the home sends the board again: the gap is filled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_copy_that_lacks_a_post_in_the_middle_is_sent_it_again() {

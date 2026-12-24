@@ -415,7 +415,7 @@ impl Bots {
         }
     }
     /// What a sync says to the machine at `link`: (payload, the room is gone for it, more posts wait, this machine's (n, digest)). None: no such room.
-    async fn x_payload(&self, room: &str, link: &str, have: Option<&str>, with_ids: bool) -> Option<(Value, bool, bool, (u64, u64))> {
+    pub(super) async fn x_payload(&self, room: &str, link: &str, have: Option<&str>, with_ids: bool) -> Option<(Value, bool, bool, (u64, u64))> {
         let now = now_s();
         let (r, metas, claims, need, lines, used) = {
             let w = self.world_read().await;
