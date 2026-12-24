@@ -180,7 +180,7 @@ mod tests {
                     .child(div().h(px(180.)).child(app.sidebar_projects_part(window, cx)))
                     .child(div().w(px(3.)).truncate().child("Cannot fit an ellipsis"));
                 div().size_full().flex().items_start().text_size(scale::tpx(13.)).line_height(scale::tpx(20.))
-                    .font_family(app.local.font.clone()).child(side).child(chat).child(panel().child(ask).child(diff).child(notice).child(error).child(budget).child(queue).child(attachments).child(app.input.clone()).child(bar::row().child(model).child(bar::fit(div().flex_none().px_4()).child("Send"))))
+                    .font_family(app.local.face()).child(side).child(chat).child(panel().child(ask).child(diff).child(notice).child(error).child(budget).child(queue).child(attachments).child(app.input.clone()).child(bar::row().child(model).child(bar::fit(div().flex_none().px_4()).child("Send"))))
             })
         }
     }

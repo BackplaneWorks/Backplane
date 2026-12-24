@@ -70,6 +70,8 @@ pub struct Term {
     signin_conns: HashMap<String, SigninConn>,
     signin_pending: HashMap<u64, String>,
     pub open: bool,
+    /// Where the editor interface has it docked (screens/shell.rs), in the window; None: it floats.
+    pub place: Option<(f32, f32, f32, f32)>,
     /// The thread whose shell is on show ("" before the first).
     pub key: String,
     screens: HashMap<String, Screen>,
@@ -177,7 +179,8 @@ fn remote_state(state: &str) -> String {
         _ => format!("{} · {}", trs("Disconnected"), state_word(state)),
     }
 }
-fn panel_bounds(remote: bool, v: Size<Pixels>, left: f32) -> (f32,f32,f32,f32) {
+fn panel_bounds(remote: bool, v: Size<Pixels>, left: f32, place: Option<(f32, f32, f32, f32)>) -> (f32,f32,f32,f32) {
+    if let (false, Some(p)) = (remote, place) { return p }
     if remote { (0., 0., f32::from(v.width), f32::from(v.height)) }
     else { panel_in(f32::from(v.width), f32::from(v.height), left, super::viewer::RAIL_W) }
 }
@@ -268,8 +271,9 @@ fn masked_runs(runs: &[vt::VRun], masked: &str) -> Vec<vt::VRun> {
 impl Term {
     pub fn new(focus: FocusHandle) -> Term { Term { focus: Some(focus), ..Term::new_detached() } }
     pub fn new_detached() -> Term {
-        Term { remote: None, remote_name: String::new(), remote_ready: false, remote_status: String::new(), remote_tag: MACHINE_TAG, pending: HashMap::new(), signin_conns: HashMap::new(), signin_pending: HashMap::new(), open: false, key: String::new(), screens: HashMap::new(), focus: None, size: (100, 24), cell: (8., LINE_PX), grid: Rc::new(Cell::new(Bounds::default())), sel: None, dragging: false, unit: Unit::Cell, origin: None, scroll: 0, tick: 0, script: None, focus_card: None, card_focused: None, focus_panel: false, prefill: None }
+        Term { remote: None, remote_name: String::new(), remote_ready: false, remote_status: String::new(), remote_tag: MACHINE_TAG, pending: HashMap::new(), signin_conns: HashMap::new(), signin_pending: HashMap::new(), open: false, place: None, key: String::new(), screens: HashMap::new(), focus: None, size: (100, 24), cell: (8., LINE_PX), grid: Rc::new(Cell::new(Bounds::default())), sel: None, dragging: false, unit: Unit::Cell, origin: None, scroll: 0, tick: 0, script: None, focus_card: None, card_focused: None, focus_panel: false, prefill: None }
     }
+    pub fn is_remote(&self) -> bool { self.remote.is_some() }
     pub fn focused(&self, window: &Window) -> bool { self.focus.as_ref().is_some_and(|f| f.is_focused(window)) }
     pub fn take_keys(&self, window: &mut Window) { if let Some(f) = &self.focus { f.focus(window) } }
     pub fn vt(&self) -> Option<&Vt> { self.screens.get(&self.key).map(|s| &s.vt) }
@@ -516,11 +520,26 @@ impl Backplane {
         if let Some(home) = t.card(&t.key).map(|c| c.home).filter(|h| h.0 > 0) { let key = t.key.clone(); self.term_rpc("term.resize", json!({"thread": key, "cols": home.0, "rows": home.1})); }
         self.want_focus = true; self.ui_epoch += 1; self.kicad_return(cx); cx.notify(); true
     }
+    /// Its panel came on show or went behind another (screens/shell.rs): the shell with it, the keyboard where it is.
+    pub(crate) fn term_quiet(&mut self, on: bool, cx: &mut Context<Self>) {
+        if !on { self.screens.term.open = false; self.screens.term.dragging = false; return }
+        let key = self.term_chat(); if key.is_empty() { return }
+        let t = &mut self.screens.term; t.open = true; t.key = key.clone(); t.sel = None; t.scroll = 0;
+        let fresh = t.ensure(&key); let (c, r) = t.size;
+        self.term_rpc("term.open", json!({"thread": key, "cols": c, "rows": r}));
+        if fresh { self.term_rpc("term.snap", json!({"key": key})); }
+        cx.notify();
+    }
     fn term_act(&mut self, what: Toggle, window: &mut Window, cx: &mut Context<Self>) {
         match what { Toggle::Show => self.term_show(window, cx), Toggle::Focus => { self.screens.term.take_keys(window); cx.notify(); } Toggle::Hide => { self.term_hide(cx); } }
     }
     /// Ctrl+J, a backtick, the rail's Terminal button.
     pub(crate) fn term_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screens.shell.on && self.screens.term.remote.is_none() {
+            let focused = self.screens.term.open && self.screens.term.focused(window);
+            if crate::screens::shell::terminal(self, focused, cx) { self.term_show(window, cx); } else { self.kicad_return(cx); }
+            return
+        }
         let t = &self.screens.term; let what = toggle(t.open, t.focused(window)); self.term_act(what, window, cx);
     }
     /// Shift+Esc.
@@ -675,7 +694,7 @@ impl Backplane {
         let cw = window.text_system().advance(font, px(FONT_PX), 'm').map(|s| f32::from(s.width)).unwrap_or(FONT_PX * 0.6).max(1.);
         let v = window.viewport_size();
         let left = if self.screens.side_shown { self.local.sidebar_px as f32 } else { super::viewer::STRIP_W };
-        let (_, _, w, h) = panel_bounds(self.screens.term.remote.is_some(), v, left); // the box `view` draws
+        let (_, _, w, h) = panel_bounds(self.screens.term.remote.is_some(), v, left, self.screens.term.place); // the box `view` draws
         let (c, r) = grid_size(w - 2. * PAD, h - HEAD * crate::scale::s() - 2. * PAD, cw, LINE_PX);
         self.screens.term.cell = (cw, LINE_PX);
         if self.screens.term.resize(c, r) {
@@ -1046,7 +1065,7 @@ pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &c
     if !t.open { return None }
     let c = |n: &str| theme::color(light, n);
     let v = window.viewport_size();
-    let (x, y, w, h) = panel_bounds(t.remote.is_some(), v, left);
+    let (x, y, w, h) = panel_bounds(t.remote.is_some(), v, left, t.place);
     let (cw, lh) = t.cell;
     let focused = t.focused(window);
     let focus = t.focus.clone()?; let grid = t.grid.clone();

@@ -18,6 +18,19 @@ pub const DARK_JSON: &str = include_str!("../../../../../assets/kicad/colors/ame
 /// Exact verbatim upstream JSON for American Embedded Light.
 pub const LIGHT_JSON: &str = include_str!("../../../../../assets/kicad/colors/american-embedded-light.json");
 
+/// The editor interface's own canvas colours (host kicad/shellui.rs): the same layers and roles on a near-black ground, saturated so a layer
+/// is told from the next by its colour alone.
+pub const STUDIO_THEME_NAME: &str = "backplane-studio";
+pub const STUDIO_JSON: &str = include_str!("../../../../../assets/kicad/colors/backplane-studio.json");
+/// A board layer's colour by the API's name for it ("BL_In2_Cu", "BL_F_SilkS"), in the "studio", "light" or (anything else) "dark" colours.
+pub fn layer_color(colors: &str, layer: &str) -> Option<Rgba> {
+    static V: LazyLock<[Value; 3]> = LazyLock::new(|| [STUDIO_JSON, LIGHT_JSON, DARK_JSON].map(|t| serde_json::from_str(t).expect("valid colours")));
+    let v = &V[match colors { "studio" => 0, "light" => 1, _ => 2 }];
+    let l = layer.trim_start_matches("BL_").to_ascii_lowercase();
+    let c = match l.strip_suffix("_cu") { Some(c) => &v["board"]["copper"][c], None => &v["board"][l.as_str()] };
+    parse_css_rgba(c.as_str()?)
+}
+
 /// A parsed `(0xRRGGBB, alpha_0_255)` color.
 pub type Rgba = (u32, u32);
 

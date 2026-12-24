@@ -250,9 +250,14 @@ pub const CJK: &str = "Noto Sans CJK JP";
 static CJK_FACES: [&[u8]; 2] = [include_bytes!("../../../assets/fonts/noto-sans-cjk-jp/NotoSansCJKjp-Regular.subset.otf"), include_bytes!("../../../assets/fonts/noto-sans-cjk-jp/NotoSansCJKjp-Bold.subset.otf")];
 #[cfg(not(target_os = "linux"))]
 static CJK_FACES: [&[u8]; 0] = [];
+/// The editor interface's two typefaces (screens/shell.rs), both SIL OFL 1.1: DINish for its bars, tabs and headings, Roboto for everything read in bulk.
+pub const DIN: &str = "DINish"; // i18n-ok: a font name
+static DIN_FACES: [&[u8]; 4] = [include_bytes!("../../../assets/fonts/dinish/DINish-Regular.ttf"), include_bytes!("../../../assets/fonts/dinish/DINish-Medium.ttf"), include_bytes!("../../../assets/fonts/dinish/DINish-SemiBold.ttf"), include_bytes!("../../../assets/fonts/dinish/DINish-Bold.ttf")];
+static ROBOTO_FACES: [&[u8]; 4] = [include_bytes!("../../../assets/fonts/roboto/Roboto-Regular.ttf"), include_bytes!("../../../assets/fonts/roboto/Roboto-Medium.ttf"), include_bytes!("../../../assets/fonts/roboto/Roboto-SemiBold.ttf"), include_bytes!("../../../assets/fonts/roboto/Roboto-Bold.ttf")];
 /// Registers the bundled faces; logs GPUI_LOG {"font":...,"loaded":bool} for each family (loudly false when the family did not appear).
 pub fn load_fonts(cx: &mut App) {
     let mut sets: Vec<(&str, Vec<&'static [u8]>)> = vec![(MONO, vec![MONO_REGULAR, MONO_BOLD])];
+    sets.push((DIN, DIN_FACES.to_vec())); sets.push(("Roboto", ROBOTO_FACES.to_vec())); // i18n-ok: a font name
     let have_cjk = !CJK_FACES.is_empty() && cx.text_system().all_font_names().iter().any(|n| n == CJK);
     if !CJK_FACES.is_empty() && !have_cjk { sets.push((CJK, CJK_FACES.to_vec())); }
     for (family, faces) in sets {

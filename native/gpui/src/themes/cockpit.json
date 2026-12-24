@@ -1,0 +1,27 @@
+{
+  "name": "Workbench",
+  "light": false,
+  "depth": 1,
+  "corners": 3,
+  "gap": 4,
+  "density": 1,
+  "edge": 0,
+  "tabs": "raised",
+  "board": "studio",
+  "font": "Roboto",
+  "heads": "DINish",
+  "colors": {
+    "bg": "#000000",
+    "panel": "#0e0f11",
+    "raise": "#1b1c1f",
+    "line": "#303338",
+    "rule": "#1a1c1f",
+    "rail-rule": "#222427",
+    "text": "#ecedee",
+    "dim": "#a6aab0",
+    "faint": "#8e939c",
+    "accent": "#ff6a00",
+    "on-accent": "#190800",
+    "view": "#040405"
+  }
+}

@@ -49,7 +49,7 @@ pub fn gp_strip(cx: &mut Context<Backplane>, n: Option<&Notice>, light: bool) ->
     let row = div().flex().items_center().gap_2().flex_shrink_0()
         /* i18n-ok: drawn through trs in notice_btn */ .child(notice_btn("gp-settings", settings, true, light).on_click(cx.listener(|this, _, _, cx| this.gp_notice_act("settings", cx))))
         /* i18n-ok: drawn through trs in notice_btn */ .child(notice_btn("gp-close", "Close".into(), false, light).on_click(cx.listener(|this, _, _, cx| this.gp_notice_act("close", cx))));
-    Some(div().id("gp-notice").min_h(crate::scale::tpx(32.)).flex_shrink_0().flex().items_center().justify_between().gap_3().px_4().py_2().bg(c("panel")).border_t_1().border_color(c("accent"))
+    Some(div().id("gp-notice").min_h(crate::scale::tpx(32.)).flex_shrink_0().flex().items_center().justify_between().gap_3().px_4().py_2().bg(c("panel")).border_t_1().border_color(c(if crate::ui::in_studio() { "line" } else { "accent" }))
         .child(div().flex_1().min_w_0().text_size(crate::scale::tpx(12.)).text_color(c("text")).line_height(crate::scale::tpx(17.)).child(crate::i18n::trs(&n.text))).child(row).into_any_element())
 }
 /// What a press on the git push notice tells the hub.

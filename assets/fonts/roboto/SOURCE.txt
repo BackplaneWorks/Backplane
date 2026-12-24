@@ -1,0 +1,4 @@
+Roboto 3.009 (Regular, Medium, SemiBold, Bold): static instances at width 100
+Source: https://github.com/googlefonts/roboto-classic, from the variable font at native/sexcrandr/assets_src/fonts/Roboto.ttf
+Licence: SIL Open Font License 1.1 (OFL.txt), (c) 2011 The Roboto Project Authors
+Made with fontTools' varLib.instancer (wght 400, 500, 600, 700; wdth 100); family name unchanged

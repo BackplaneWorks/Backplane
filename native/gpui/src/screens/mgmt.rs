@@ -299,10 +299,18 @@ impl Render for Ghost { fn render(&mut self, _: &mut Window, _: &mut Context<Sel
 
 /// The pane's page with the panels: the strip along the bottom, the open panel at the right or the bottom. `page` is returned as it is
 /// when the pane shows no design or the hub has no panels.
-pub fn host(app: &mut Backplane, page: AnyElement, window: &mut Window, cx: &mut Context<Backplane>) -> AnyElement {
-    let Some(project) = project_for(&app.data["thread"]) else { return page };
-    want(app, &project);
-    // a plan review link pressed: its board, then the Plan panel (`plan_step`)
+/// The panels of the design on show asked for (screens/shell.rs draws them itself, not through `host`).
+pub fn watch(app: &mut Backplane) { if let Some(p) = project_for(&app.data["thread"]) { want(app, &p); } }
+/// One panel's view, drawn from the hub's data, wherever the caller puts it.
+pub fn panel_body(app: &mut Backplane, id: &str, light: bool, cx: &mut Context<Backplane>) -> AnyElement {
+    let scope = app.data["thread"]["viewer"]["designPanels"][id].clone();
+    if scope.is_object() { return shared_panel(app, id, &scope, PanelLocation::Dock { bottom: true }, light, cx) }
+    let data = app.screens.mgmt.data(id);
+    match VIEWS.iter().find(|v| v.id == id) { Some(v) => (v.body)(app, &data, light, cx), None => div().into_any_element() }
+}
+/// A plan review link pressed: its board, then the Plan panel (`plan_step`).
+pub fn plan_pending(app: &mut Backplane, cx: &mut Context<Backplane>) {
+    let Some(project) = project_for(&app.data["thread"]) else { return };
     if let Some((rel, at, picked)) = app.screens.mgmt.plan_next.clone() {
         let st = app.screens.mgmt.state();
         let loaded = st["panels"].as_array().map_or(false, |p| p.iter().any(|x| x["id"] == "plan"));
@@ -314,6 +322,10 @@ pub fn host(app: &mut Backplane, page: AnyElement, window: &mut Window, cx: &mut
             PlanStep::Wait => { cx.spawn(async move |this, cx| { cx.background_executor().timer(Duration::from_secs(1)).await; prof_cause!("mgmt.plan_wait"); let _ = this.update(cx, |_, cx| cx.notify()); }).detach(); }
         }
     }
+}
+pub fn host(app: &mut Backplane, page: AnyElement, window: &mut Window, cx: &mut Context<Backplane>) -> AnyElement {
+    let Some(project) = project_for(&app.data["thread"]) else { return page };
+    want(app, &project); plan_pending(app, cx);
     let st = app.screens.mgmt.state();
     let panels: Vec<(String, String)> = st["panels"].as_array().into_iter().flatten().map(|p| (p["id"].as_str().unwrap_or("").to_string(), p["label"].as_str().unwrap_or("").to_string())).collect();
     if panels.is_empty() { return page }

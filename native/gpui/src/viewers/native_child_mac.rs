@@ -415,3 +415,6 @@ pub fn window_meta(w: u64, _container: Option<u64>, toplevel: u64) -> Option<(u8
     let above_host = on && toplevel != 0 && (w == toplevel || crate::viewers::kicad_pane::order_plan(&stack(toplevel, w)) == crate::viewers::kicad_pane::OrderPlan::Above);
     Some((32, (r.x, r.y), 1, above_host))
 }
+
+/// The canvas is only measured on X11 so far: the frame fills the pane here.
+pub fn canvas_insets(_k: u64) -> Option<(super::Insets, (i32, i32))> { None }

@@ -1586,7 +1586,7 @@ fn swatch_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &B
                 .child(div().h(px(18.)).p(px(3.)).bg(page).flex().items_center().justify_between()
                     .child(div().w(px(26.)).h_full().bg(card)).child(div().size(px(8.)).bg(accent)))
                 .child(div().py(px(2.)).flex().items_center().justify_center().gap(px(3.)).text_size(crate::scale::tpx(11.)).text_color(c(if b.on { "text" } else { "dim" }))
-                    .when(b.on, |d| d.child(crate::art::icon("check", 10., c("accent")))).child(trs(&b.label)))
+                    .when(b.on, |d| d.child(crate::art::icon("check", 10., c("accent")))).child(div().min_w_0().truncate().child(trs(&b.label))))
         }
         "local:viewer-bg-color" => {
             let rgb = u32::from_str_radix(&b.value, 16).ok()?;
@@ -2142,12 +2142,13 @@ pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
     let mut rows = vec![
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Appearance", "", vec![]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Language", "", crate::i18n::CHOICES.iter().map(|(k, key)| b(&crate::i18n::t(key), "lang", k, l.lang == *k)).collect()),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Theme", "", lo::THEMES.iter().map(|(k, lab)| b(lab, "theme", k, l.theme == *k)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Theme", "", theme::list().iter().map(|(k, lab)| b(lab, "theme", k, l.theme == *k)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Editor interface", "Studio puts KiCad's canvas inside Backplane's own menus, tools and panels. Classic keeps KiCad's own window parts.", vec![b("Classic", "editor-shell", "off", !l.editor_shell), b("Studio", "editor-shell", "on", l.editor_shell)]),
         Row {fields:vec![editor_field(l)], ..r("Open in Editor", &editor_note, editors)}, // i18n-ok: stable row name translated by row_el
         // the text size: a slider (its stops are the setting's steps) and Reset beside it
         Row { raw: serde_json::json!({"slider": {"name": "text", "min": lo::TEXT_PCT.0, "max": lo::TEXT_PCT.1, "step": lo::TEXT_PCT.2, "value": l.text_pct}}),
             /* i18n-ok: drawn through trs by row_el, nav_title or the title */ ..r("Text size", &tf("gpui.settings.textpct", &[("pct", l.text_pct.into())]), vec![b("Reset", "text-reset", "", l.text_pct != 100)]) }, // lit when there is something to reset
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Font", "", lo::FONTS.iter().map(|(k, lab)| b(lab, "font", k, l.font == *k)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Font", "", lo::FONTS.iter().map(|(k, lab)| b(lab, "font", k, l.face().as_ref() == *k)).collect()),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("3D viewer background", "", lo::VIEWER_BGS.iter().map(|(k, lab)| b(lab, "viewer-bg", k, l.viewer_bg == *k)).collect()),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Custom background colour", lo::VIEWER_BG_SWATCHES.iter().find(|(_, c)| l.viewer_bg == "custom" && l.viewer_bg_rgb == *c).map_or("", |(lab, _)| *lab), lo::VIEWER_BG_SWATCHES.iter().map(|(lab, c)| b(lab, "viewer-bg-color", &format!("{c:06x}"), l.viewer_bg == "custom" && l.viewer_bg_rgb == *c))
             /* i18n-ok: drawn through trs by row_el */ .chain([b("Lighter", "viewer-bg-shade", "+", false), b("Darker", "viewer-bg-shade", "-", false)]).collect()),
@@ -2542,7 +2543,7 @@ mod tests {
         let pages = ["appearance", "notifications", "privacy", "@keys"];
         let on: Vec<Row> = pages.iter().flat_map(|p| device_section(p, &rows)).collect();
         let names: Vec<String> = on.iter().flat_map(|r| r.buttons.iter().filter_map(|b| b.action.strip_prefix("local:").map(str::to_string)).chain(slider_of(&r.raw).map(|s| s.name))).collect();
-        let mut expected_names = vec!["lang", "theme", "editor", "viewer-bg", "viewer-bg-color", "viewer-bg-shade", "text-reset", "font", "sidebar-width", "sidebar-open", "default-view", "notifications", "streamer", "streamer-share", "streamer-apps", "shortcut", "shortcuts-reset", "text"];
+        let mut expected_names = vec!["lang", "theme", "editor-shell", "editor", "viewer-bg", "viewer-bg-color", "viewer-bg-shade", "text-reset", "font", "sidebar-width", "sidebar-open", "default-view", "notifications", "streamer", "streamer-share", "streamer-apps", "shortcut", "shortcuts-reset", "text"];
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         expected_names.push("solid-renderer");
         for n in expected_names {
@@ -2550,7 +2551,7 @@ mod tests {
         }
         let controls = |r: &&Row| !r.buttons.is_empty() || slider_of(&r.raw).is_some();
         assert_eq!(on.iter().filter(controls).count(), rows.iter().filter(controls).count(), "every row with a control is on a page, once");
-        let mut expected_appearance = vec!["Language", "Theme", "Open in Editor", "Text size", "Font", "3D viewer background", "Custom background colour"];
+        let mut expected_appearance = vec!["Language", "Theme", "Editor interface", "Open in Editor", "Text size", "Font", "3D viewer background", "Custom background colour"];
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         expected_appearance.push("3D renderer");
         expected_appearance.extend(["Sidebar width", "Sidebar", "Opens on"]);

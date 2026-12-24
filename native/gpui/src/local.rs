@@ -4,13 +4,12 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
-/* i18n-ok: labels the settings page draws through tr; font names */ pub const THEMES: [(&str, &str); 6] = [("hub", "Hub"), ("dark", "Dark"), ("light", "Light"), ("night", "Night"), ("daylight", "Daylight"), ("warm", "Warm")];
 /// The 3D viewers' background (Mech and 3D board share it): follow the theme, or light, dark, or a colour of the person's own (docs/VIEWER-BACKGROUND.md).
 /* i18n-ok: labels the settings page draws through tr */ pub const VIEWER_BGS: [(&str, &str); 4] = [("auto", "Auto"), ("light", "Light"), ("dark", "Dark"), ("custom", "Custom")];
 /// Which renderer draws the 3D view: Auto keeps light models on integrated graphics and migrates heavy ones to a dedicated GPU when available.
 /* i18n-ok: labels the settings page draws through tr */ pub const SOLID_RENDERERS: [(&str, &str); 4] = [("auto", "Auto"), ("dedicated", "Dedicated GPU"), ("integrated", "Integrated GPU"), ("cpu", "CPU")];
 /* i18n-ok: labels the settings page draws through tr; colour names */ pub const VIEWER_BG_SWATCHES: [(&str, u32); 8] = [("Slate", 0x8a94a6), ("Graphite", 0x5a5f66), ("Sand", 0xd9cfb8), ("Sky", 0xa9c7e8), ("Mint", 0xa8d8c0), ("Rose", 0xe2b4bd), ("Plum", 0x6b5b7b), ("Navy", 0x2f4468)];
-/* i18n-ok: labels the settings page draws through tr; font names */ pub const FONTS: [(&str, &str); 3] = [("JetBrains Mono", "JetBrains Mono"), ("Noto Sans Mono CJK JP", "Noto Sans Mono"), (".SystemUIFont", "System UI")];
+/* i18n-ok: labels the settings page draws through tr; font names */ pub const FONTS: [(&str, &str); 5] = [("JetBrains Mono", "JetBrains Mono"), ("Noto Sans Mono CJK JP", "Noto Sans Mono"), (".SystemUIFont", "System UI"), ("Roboto", "Roboto"), ("DINish", "DINish")];
 /* i18n-ok: labels the settings page draws through tr; font names */ pub const VIEWS: [(&str, &str); 2] = [("last", "Where I left off"), ("list", "The thread list")];
 /// This device's app's release channels (`update::rel::channel`'s names): stable, beta, or nightly.
 pub const APP_CHANNELS: [&str; 3] = ["stable", "beta", "nightly"];
@@ -54,9 +53,16 @@ pub struct Local {
     /// The viewer in a window of its own (screens/detach.rs): whether it was out when the app last closed (it opens out again), and where that
     /// window was (x, y, width, height in logical px, and 1 when maximized; empty: never placed), kept across docking and restarts.
     pub viewer_detached: bool, pub viewer_window: Vec<f32>,
+    /// Backplane's own editor interface around KiCad's canvas (screens/shell.rs) instead of the Classic window; the theme it was turned on
+    /// over, given back when it is turned off ("": none kept)
+    pub editor_shell: bool, pub shell_was: Vec<String>,
+    /// what the person changed about a theme in the Theme panel, by the theme's id (theme.rs)
+    pub tweaks: BTreeMap<String, crate::theme::Skin>,
+    /// where that interface has its panels (screens/docking.rs, as it writes them; "": its own layout)
+    pub dock: String,
 }
 impl Default for Local {
-    fn default() -> Self { Local { diff_mode: String::new(), mech_shelf: Default::default(), lang: "auto".into(), theme: "hub".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, editor: String::new(), notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new() } }
+    fn default() -> Self { Local { tweaks: BTreeMap::new(), dock: String::new(), editor_shell: false, shell_was: Vec::new(), diff_mode: String::new(), mech_shelf: Default::default(), lang: "auto".into(), theme: "hub".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, editor: String::new(), notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new() } }
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -78,7 +84,7 @@ impl Local {
         if l.viewer_px != 0 { l.viewer_px = l.viewer_px.clamp(VIEWER_PX.0, VIEWER_PX.1); }
         if !crate::i18n::CHOICES.iter().any(|(k, _)| *k == l.lang) { l.lang = "auto".into() }
         if !l.app_channel.is_empty() && !APP_CHANNELS.contains(&l.app_channel.as_str()) { l.app_channel = String::new() }
-        if !THEMES.iter().any(|(k, _)| *k == l.theme) { l.theme = "hub".into() }
+        if !crate::theme::known(&l.theme) { l.theme = "hub".into() }
         if !VIEWER_BGS.iter().any(|(k, _)| *k == l.viewer_bg) { l.viewer_bg = "auto".into() }
         l.viewer_bg_rgb &= 0xff_ffff;
         if !SOLID_RENDERERS.iter().any(|(k, _)| *k == l.solid_renderer) { l.solid_renderer = "auto".into() }
@@ -106,7 +112,10 @@ impl Local {
     pub fn set(&mut self, name: &str, value: &str) -> bool {
         match name {
             "lang" if crate::i18n::CHOICES.iter().any(|(k, _)| *k == value) => self.lang = value.into(),
-            "theme" if THEMES.iter().any(|(k, _)| *k == value) => self.theme = value.into(),
+            "theme" if crate::theme::known(value) => self.theme = value.into(),
+            // "<what>=<value>" of the theme in force (theme.rs Skin::put; nothing after the "=": the theme's own again), or everything
+            "tweak" => { let Some((k, v)) = value.split_once('=') else { return false }; let mut t = self.tweaks.get(&self.theme).cloned().unwrap_or_default(); if !t.put(k, v) { return false } self.tweak(t); }
+            "theme-reset" => { self.tweaks.remove(&self.theme); }
             "viewer-bg" if VIEWER_BGS.iter().any(|(k, _)| *k == value) => self.viewer_bg = value.into(),
             "solid-renderer" if SOLID_RENDERERS.iter().any(|(k, _)| *k == value) => self.solid_renderer = value.into(),
             "viewer-bg-color" => { let Ok(c) = u32::from_str_radix(value.trim_start_matches('#'), 16) else { return false }; if value.trim_start_matches('#').len() != 6 { return false } self.viewer_bg_rgb = c; self.viewer_bg = "custom".into(); }
@@ -117,7 +126,15 @@ impl Local {
             // "-"/"+" a step, or a percentage (the slider), snapped to a stop and kept in the range
             "text" => self.text_pct = match value { "-" | "+" => step(self.text_pct, if value == "-" { -1 } else { 1 }, TEXT_PCT), v => { let Ok(n) = v.parse::<u32>() else { return false }; snap(n, TEXT_PCT) } },
             "text-reset" => self.text_pct = 100,
-            "font" if FONTS.iter().any(|(k, _)| *k == value) => self.font = value.into(),
+            // (a theme that brings a typeface gives way to the one chosen here)
+            "font" if FONTS.iter().any(|(k, _)| *k == value) => { self.font = value.into(); if crate::theme::brings_font(&self.theme) { let mut t = self.tweaks.get(&self.theme).cloned().unwrap_or_default(); t.put("font", value); self.tweak(t); } }
+            // turned on it brings its own theme, once: the one the person had comes back with Classic, unless they chose another meanwhile
+            "editor-shell" if matches!(value, "on" | "off") => {
+                let on = value == "on";
+                if on && !self.editor_shell { self.shell_was = vec![self.theme.clone()]; self.theme = "cockpit".into(); }
+                if !on && self.editor_shell { if let Some(t) = self.shell_was.first() { if self.theme == "cockpit" { self.theme = t.clone(); } } self.shell_was.clear(); }
+                self.editor_shell = on;
+            }
             "sidebar-width" => self.sidebar_px = step(self.sidebar_px, if value == "-" { -1 } else { 1 }, SIDEBAR_PX),
             "sidebar-open" => self.sidebar_open = value == "on",
             "notifications" => self.notifications = value == "on",
@@ -147,10 +164,14 @@ impl Local {
     pub fn renderer_mode(&self) -> crate::viewers::solid::RendererMode { crate::viewers::solid::RendererMode::parse(&self.solid_renderer) }
     pub fn font_label(&self) -> &str { FONTS.iter().find(|(k, _)| *k == self.font).map_or(FONTS[0].1, |(_, l)| l) }
     /// Whether the picture is light: this device's choice, else the hub's.
-    pub fn light(&self, hub_light: bool) -> bool { match self.theme.as_str() { "light" | "daylight" => true, "dark" | "night" | "warm" => false, _ => hub_light } }
+pub fn light(&self, hub_light: bool) -> bool { crate::theme::polarity(&self.theme).unwrap_or(hub_light) }
+    fn tweak(&mut self, t: crate::theme::Skin) { if t == Default::default() { self.tweaks.remove(&self.theme); } else { self.tweaks.insert(self.theme.clone(), t); } }
+    /// The theme chosen, with what was changed about it, is the one in force.
+    pub fn dress(&self) { crate::theme::choose(&self.theme, self.tweaks.get(&self.theme)) }
+    /// The typeface text is set in: the theme's, or the one chosen here.
+    pub fn face(&self) -> gpui::SharedString { crate::theme::font().unwrap_or_else(|| self.font.clone().into()) }
 }
 pub fn next_font(now: &str) -> &'static str { cycle(&FONTS, now) }
-pub fn next_theme(now: &str) -> &'static str { cycle(&THEMES, now) }
 
 #[cfg(test)]
 mod tests {
@@ -185,13 +206,13 @@ mod tests {
         let p = tmp("rt");
         let mut l = Local::default(); assert!(l.set("theme", "light")); assert!(l.set("text", "+")); assert!(l.set("sidebar-width", "-")); assert!(l.set("notifications", "off")); assert!(l.set("shortcut", "sidebar\u{1f}alt-s")); l.save_to(&p);
         let back = Local::read(&p); assert_eq!(back, l); assert_eq!((back.text_pct, back.sidebar_px, back.key("sidebar")), (105, 240, "alt-s".to_string()));
-        std::fs::write(&p, br#"{"text_pct":9999,"sidebar_px":1,"theme":"neon","shortcuts":{"send":"q","nope":"enter","close":"ctrl-b","models":"ctrl-shift-y","new":"secondary-q"}}"#).unwrap();
+        std::fs::write(&p, br#"{"text_pct":9999,"sidebar_px":1,"theme":"argon","shortcuts":{"send":"q","nope":"enter","close":"ctrl-b","models":"ctrl-shift-y","new":"secondary-q"}}"#).unwrap();
         let b = Local::read(&p); assert_eq!((b.text_pct, b.sidebar_px, b.theme.as_str()), (160, 180, "hub")); assert_eq!(b.key("send"), "enter", "a key that cannot be a shortcut is the default"); assert_eq!(b.key("close"), "ctrl-b", "an old stored choice still loads");
         assert_eq!(b.key("models"), "ctrl-shift-y", "a typed chord loads"); assert_eq!(b.key("new"), crate::keys::find("new").unwrap().key, "one not spelt as typed keys are is the default");
     }
     #[test] fn unknown_names_and_values_change_nothing() {
         let mut l = Local::default(); let before = l.clone();
-        assert!(!l.set("theme", "neon") && !l.set("font", "Comic") && !l.set("shortcut", "send\u{1f}q") && !l.set("shortcut-reset", "projects") && !l.set("shortcut", "nope") && !l.set("nope", "x")); assert_eq!(l, before);
+        assert!(!l.set("theme", "argon") && !l.set("font", "Comic") && !l.set("shortcut", "send\u{1f}q") && !l.set("shortcut-reset", "projects") && !l.set("shortcut", "nope") && !l.set("nope", "x")); assert_eq!(l, before);
         assert!(l.set("app-channel", "nightly") && l.app_channel == "nightly");
         assert!(l.set("app-channel", "") && l.app_channel.is_empty());
         assert!(!l.set("app-channel", "canary") && l.app_channel.is_empty());
@@ -222,11 +243,11 @@ mod tests {
         std::fs::write(&p, br#"{"solid_renderer":"dedicated"}"#).unwrap(); assert_eq!(Local::read(&p).solid_renderer, "dedicated");
         let _ = std::fs::remove_file(&p);
     }
-    #[test] fn steps_stop_at_the_ends_and_the_theme_and_font_cycle() {
+    #[test] fn steps_stop_at_the_ends_and_the_font_cycles() {
         let mut l = Local::default(); for _ in 0..20 { l.set("text", "+"); } assert_eq!(l.text_pct, 160); for _ in 0..20 { l.set("text", "-"); } assert_eq!(l.text_pct, 80);
         for (v, want) in [("100", 100), ("123", 125), ("122", 120), ("9999", 160), ("0", 80), ("157", 155), ("158", 160)] { assert!(l.set("text", v)); assert_eq!(l.text_pct, want, "{v}"); }
         assert!(!l.set("text", "big"), "not a number, no change"); assert_eq!(l.text_pct, 160);
-        assert_eq!(next_theme("hub"), "dark"); assert_eq!(next_theme("light"), "night"); assert_eq!(next_theme("warm"), "hub"); assert_eq!(next_font(FONTS[2].0), FONTS[0].0);
+        assert_eq!(next_font(FONTS[FONTS.len() - 1].0), FONTS[0].0);
         assert!(Local { theme: "light".into(), ..Default::default() }.light(false) && !Local { theme: "dark".into(), ..Default::default() }.light(true) && Local::default().light(true));
     }
     /// Local settings stay on the device: this module builds no hub command and imports none.

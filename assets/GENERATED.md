@@ -8,3 +8,5 @@ Five status glyphs were added by hand on 2026-12-03 for the sidebar's rows (pres
 
 Five shield glyphs were added by hand on 2026-12-18 for the sandbox badge (agents/sandbox/view.rs `icon`), from Lucide's shield icons made
 absolute: `shield`, `shield-check` (enforced), `shield-alert` (partly enforced), `shield-x` (blocked) and `shield-off` (off or not sandboxed).
+
+Thirty-four icons were added by hand on 2026-12-22 for the Studio editor interface (native/gpui/src/screens/shell.rs), drawn after Lucide's where it has one: `camera`, `capacitor`, `diff-pair`, `eye`, `eye-off`, `flip`, `grid`, `improve`, `list-tree`, `lock`, `magnet`, `mouse-pointer`, `move`, `no-connect`, `redo`, `refresh`, `resistor`, `rotate-ccw`, `rotate-cw`, `route`, `ruler`, `save`, `sheet`, `sliders`, `spline`, `square`, `symbol`, `table`, `tag`, `tune`, `type`, `via`, `wire` and `zone`.

@@ -1,0 +1,19 @@
+{
+  "name": "Daylight",
+  "base": "light",
+  "light": true,
+  "colors": {
+    "bg": "#f3f6f7",
+    "panel": "#ffffff",
+    "raise": "#e6efef",
+    "line": "#cbd6db",
+    "rule": "#b7c9cd",
+    "rail-rule": "#9dafb6",
+    "text": "#1d3440",
+    "dim": "#49606d",
+    "faint": "#5c7079",
+    "accent": "#066454",
+    "on-accent": "#ffffff",
+    "view": "#e0e9ed"
+  }
+}

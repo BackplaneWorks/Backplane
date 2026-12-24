@@ -512,7 +512,12 @@ impl TextLayout {
                         &truncation_suffix,
                         &mut truncated_runs,
                     );
-                    (truncated, &truncated_runs)
+                    // Backplane: the cut above adds up single glyphs. Kerning draws the line a little narrower than that, and a box
+                    // as wide as the drawn line then lost its last letters ("SOT-23-5" read "SOT-23…"): what fits as drawn is not cut.
+                    let fits = truncated != text && !text.contains('\n') && text_style.line_clamp.is_none()
+                        && text.len() < truncated.len() + 8 // only a line that all but fits is worth shaping whole
+                        && window.text_system().shape_line(text.clone(), font_size, &runs, None).width.ceil() <= truncate_width.ceil();
+                    if fits { (text.clone(), &runs) } else { (truncated, &truncated_runs) }
                 } else {
                     (text.clone(), &runs)
                 };

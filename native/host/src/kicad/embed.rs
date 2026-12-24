@@ -1912,7 +1912,12 @@ fn spawn_sync_fork_theme(me: mpsc::UnboundedSender<Msg>, pro: String, sock: Stri
     tokio::spawn(async move {
         super::ae_theme::ensure_themes_installed(&version);
         let gated = has_task_gate(&sock);
-        let o = raw_gated_for(&me, &sock, &desc, "kiapi.backplane.embed.SetTheme", payload, 5000, "", None, gated, Duration::from_secs(30), false).await;
+        // the colours are the interface's while it is on: switched meanwhile, KiCad is told the ones that hold now
+        let (mut said, mut o) = (super::shellui::themed(&pro, payload.clone()), Value::Null);
+        for _ in 0..3 {
+            o = raw_gated_for(&me, &sock, &desc, "kiapi.backplane.embed.SetTheme", said.clone(), 5000, "", None, gated, Duration::from_secs(30), false).await;
+            let now = super::shellui::themed(&pro, payload.clone()); if now == said { break } said = now;
+        }
         if o["ok"] == true {
             launched_themes().lock().unwrap().insert(key, mode.to_string());
         } else if o["superseded"] != true {
@@ -1946,6 +1951,12 @@ pub fn has_frame(pro: &str, kind: &str) -> bool { open_frames().lock().unwrap().
 /// Whether each project's ready KiCad is in a client's pane (attached to a container, not parked), kept at every publish (put_route).
 fn attached_panes() -> &'static Mutex<HashMap<String, bool>> { static P: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new(); P.get_or_init(Default::default) }
 fn attach_clients() -> &'static Mutex<HashMap<String, u64>> { static C: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new(); C.get_or_init(Default::default) }
+/// A client's own key, as `pane_key` says the holder's.
+pub fn client_pane(client: u64) -> String { super::watch::pane_key(client) }
+/// Backplane's theme for a project, as the client has it now.
+pub fn say_theme(pro: &str, mode: &str) { themes().lock().unwrap().insert(norm_pro_key(pro), mode.to_string()); }
+/// The project's theme sent to its running KiCad again (kicad/shellui.rs: the interface's canvas colours came or went).
+pub fn resync_theme(g: &GuiRoute) { spawn_sync_fork_theme(g.tx.clone(), g.pro.clone(), g.sock.clone(), g.desc.clone(), g.version.clone(), true); }
 /// The window whose pane the project's ready KiCad is in now (attached to its container, not parked), for Follow agent (kicad/follow.rs),
 /// by its key (watch::pane_key): the pane's `cid` while that client is connected (on whichever connection: a reconnect keeps it), else the
 /// attaching connection (a client with no cid). None when it is in no pane. No round trip.
@@ -2115,7 +2126,7 @@ pub async fn agent_open(gui: &GuiRoute, path: &str, wait: Duration, file_ok: boo
 }
 /// The same, as `client` (an agent's actor, `agent:<thread>`): the fork's co-editing attributes, groups and undoes its changes by it.
 /// The hub's commands that never change KiCad's selection: they do not make a later selection the hub's.
-const NEVER_SELECTS: &[&str] = &["SetAgentActivity", "SetHostMarkers", "RunChecks", "HideFrame", "AttachToParent", "Shutdown", "SaveDocument", "SetVisibleLayers", "SetActiveLayer"];
+const NEVER_SELECTS: &[&str] = &["SetAgentActivity", "SetChrome", "SetHostMarkers", "RunChecks", "HideFrame", "AttachToParent", "Shutdown", "SaveDocument", "SetVisibleLayers", "SetActiveLayer"];
 pub async fn gui_call_as(route: &GuiRoute, ty: &str, msg: Value, client: &str) -> Value { gui_call_in(route, ty, msg, client, None).await }
 /// How long a read waits on KiCad's task gate (a check or a refill running: bp.13 answers only re-entrant-safe reads meanwhile, AS_BUSY
 /// "a task is running: <what> (token <t>, ...)" for the rest, GetPlan with its derived data among them) before it is answered in words.
@@ -2149,6 +2160,7 @@ async fn send_gui_raw(route: &GuiRoute, ty: &str, msg: Value, client: &str, time
     match tokio::time::timeout_at(deadline + Duration::from_millis(1_000), r).await {
         Ok(Ok(v)) => v,
         Ok(Err(_)) => json!({"ok":false,"error":"no reply","why":"no reply","fallback":true}),
+        // (whether it was sent is not known: the actor drops a request nobody waits for any more, and one already sent goes on)
         Err(_) => json!({"ok":false,"error":format!("KiCad did not answer in {} s", timeout_ms as f64 / 1000.0),"why":"timeout"}),
     }
 }
@@ -3680,7 +3692,7 @@ impl Actor {
                     Some(dl) => {
                         let rem = dl.saturating_duration_since(tokio::time::Instant::now()).as_millis() as u64;
                         if rem == 0 {
-                            let _ = reply.send(json!({"ok":false,"error":format!("KiCad did not answer in {} s", timeout as f64 / 1000.0),"why":"timeout"}));
+                            let _ = reply.send(json!({"ok":false,"error":format!("KiCad did not answer in {} s", timeout as f64 / 1000.0),"why":"timeout","unsent":true}));
                             return;
                         }
                         timeout.min(rem).max(1)
@@ -5021,6 +5033,7 @@ fn spawn_fork_events_loop(me: mpsc::UnboundedSender<Msg>, pro: String, gen: u64,
                     let ty_n = ev["type"].as_i64().unwrap_or(0);
                     if std::env::var_os("BACKPLANE_KICAD_DEBUG").is_some() { eprintln!("kicad embed event: {ev}"); }
                     super::checkrun::on_event(&pro, ev);
+                    super::shellui::on_event(&pro, ev);
                     if super::edchecks::on_event(ev) { continue }
                     if let Some(n) = notice_of(ev) {
                         if me.send(Msg::Notice { pro: pro.clone(), gen, notice: n }).is_err() { return }
@@ -5288,6 +5301,14 @@ impl RpcHandler for EmbedRpc {
                     }
                 }
             }
+            // the Studio interface opens KiCad where the person only went to the page: never out of another window's pane, nor what they closed
+            if method == "editor.kicad.attach" && p["shell"] == true && p["auto"] == true {
+                let pic = runtime_picture_of(&resolved.pro); let want = canon_frame(p["frame"].as_str().unwrap_or("PCB"));
+                let elsewhere = pane_key(&resolved.pro).is_some_and(|k| k != client_pane(who.client));
+                if elsewhere || pic["session"] == "closedByPerson" || pic["closedFrames"].as_array().is_some_and(|c| c.iter().any(|k| k == want)) {
+                    return ok_reply(id, json!({"stale": true, "held": elsewhere, "generation": pic["generation"], "session": pic["session"]}));
+                }
+            }
             // An automatic attach is not activity by the person.
             if matches!(method, "editor.kicad.show" | "editor.kicad.attach" | "editor.kicad.prewarm") && p["auto"] != true {
                 super::checkrun::person_touched(&resolved.pro);
@@ -5369,6 +5390,7 @@ impl RpcHandler for EmbedRpc {
                 let Some(payload) = set_theme_payload(mode, has_color_theme) else {
                     return err_reply(id, "mode is light or dark")
                 };
+                let payload = super::shellui::themed(&resolved.pro, payload);
                 let o = gui_call(&gui, "kiapi.backplane.embed.SetTheme", payload).await;
                 return if o["ok"].as_bool().unwrap_or(false) {
                     launched_themes().lock().unwrap().insert(norm_pro_key(&resolved.pro), mode.to_string());

@@ -1,54 +1,199 @@
 //! Generated from the existing web theme, rather than a second palette.
 /* i18n-ok: css parsing and build checks */ include!(concat!(env!("OUT_DIR"), "/theme.rs"));
-// Device colors are shared by all windows. Keep the hub's light/dark
-// contract and inherit semantic colors (errors, diffs, etc.) from its pair.
-use std::sync::atomic::{AtomicU8, Ordering};
-static CHOICE: AtomicU8 = AtomicU8::new(0);
+// How the app looks is data: a `Skin` says some or all of it (colours, contrast, depth, corners, spacing, tabs, typefaces), over the one it starts
+// from. The built-in ones are themes/*.json; a person's own are the same files in `themes/` beside this device's settings, read again when they
+// change; what is changed in the Theme panel (screens/themes.rs) is one more Skin over the chosen theme, kept in local.rs. One `Theme` is resolved
+// from those and read by everything that draws. The hub's light / dark contract stands, and what a theme leaves out it inherits from its pair.
+use gpui::{Hsla, Rgba, SharedString, Styled};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, RwLock}};
 
-pub fn choose(name: &str) {
-    CHOICE.store(match name { "night" => 1, "daylight" => 2, "warm" => 3, _ => 0 }, Ordering::Relaxed);
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Skin {
+    /* i18n-ok: serde */ #[serde(skip_serializing_if = "String::is_empty")] pub name: String,
+    /// the theme this one starts from ("": the plain dark or light one)
+    /* i18n-ok: serde */ #[serde(skip_serializing_if = "String::is_empty")] pub base: String,
+    /// light or dark; neither: as the hub is
+    #[serde(skip_serializing_if = "Option::is_none")] pub light: Option<bool>, // i18n-ok: serde
+    /// any of the tokens of assets/web/style.css, "#rrggbb"
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")] pub colors: BTreeMap<String, String>, // i18n-ok: serde
+    /// how far lines, raised things and words stand off the panels (1: as the colours are), and all surfaces lighter or darker by this much
+    #[serde(skip_serializing_if = "Option::is_none")] pub contrast: Option<f32>, #[serde(skip_serializing_if = "Option::is_none")] pub surface: Option<f32>, // i18n-ok: serde
+    /// the primitives: how much relief they have (0: flat with a line round them), the radius of their corners and the space between panels in
+    /// px, how tall rows are, and how brightly a panel's own edge is lit
+    #[serde(skip_serializing_if = "Option::is_none")] pub depth: Option<f32>, #[serde(skip_serializing_if = "Option::is_none")] pub corners: Option<f32>, #[serde(skip_serializing_if = "Option::is_none")] pub gap: Option<f32>, #[serde(skip_serializing_if = "Option::is_none")] pub density: Option<f32>, #[serde(skip_serializing_if = "Option::is_none")] pub edge: Option<f32>, // i18n-ok: serde
+    /// "raised" or "underline"
+    #[serde(skip_serializing_if = "Option::is_none")] pub tabs: Option<String>, // i18n-ok: serde
+    /// the typefaces of the text and of bars, tabs and headings ("": the font chosen in Settings; the text's own)
+    #[serde(skip_serializing_if = "Option::is_none")] pub font: Option<String>, #[serde(skip_serializing_if = "Option::is_none")] pub heads: Option<String>, // i18n-ok: serde
+    /// the colours KiCad draws a dark board in: "studio" or "classic"
+    #[serde(skip_serializing_if = "Option::is_none")] pub board: Option<String>, // i18n-ok: serde
 }
+/// The numbers of a Skin: name, least, most, and what it is when no theme says.
+pub const DIALS: [(&str, f32, f32, f32); 7] = [("contrast", 0.6, 1.6, 1.), ("surface", -0.08, 0.2, 0.), ("depth", 0., 1.5, 0.), ("corners", 0., 9., 0.), ("gap", 1., 10., 1.), ("density", 0.85, 1.3, 1.), ("edge", 0., 1., 0.)];
+/// The colours the Theme panel offers, by what they are for.
+pub const EDITABLE: [(&str, &str); 14] = [("bg", "Window"), ("panel", "Panels"), ("raise", "Raised"), ("view", "Fields"), ("line", "Lines"), ("rule", "Dividers"), ("text", "Text"), ("dim", "Quiet text"), ("faint", "Faint text"), ("accent", "Accent"), ("on-accent", "Text on accent"), ("ok", "Good"), ("warn", "Warning"), ("bad", "Error")]; // i18n-ok: drawn through trs
+const SURFACES: [&str; 7] = ["bg", "panel", "raise", "line", "rule", "rail-rule", "view"];
 
-const SURFACES: [&str; 12] = [
-    "bg", "panel", "raise", "line", "rule", "rail-rule", "text", "dim",
-    "faint", "accent", "on-accent", "view",
-];
-
-const NIGHT: [u32;12] = [
-    0x111820,0x19232e,0x20303b,0x34404e,0x425263,0x506273,0xf1f5fa,0xafbdcc,
-    0x899eaf,0x76e0c3,0x0f2826,0x0f151c,
-];
-const DAYLIGHT: [u32;12] = [
-    0xf3f6f7,0xffffff,0xe6efef,0xcbd6db,0xb7c9cd,0x9dafb6,0x1d3440,0x49606d,
-    0x5c7079,0x066454,0xffffff,0xe0e9ed,
-];
-const WARM: [u32;12] = [
-    0x201e1c,0x2a2825,0x36302a,0x4a433a,0x615549,0x786856,0xfff7e6,0xccbdac,
-    0xae9e8d,0xfabc69,0x302110,0x181615,
-];
-
-fn surface(choice: u8, light: bool, name: &str) -> Option<u32> {
-    let colors = match (choice, light) {
-        (1, false) => &NIGHT, (2, true) => &DAYLIGHT, (3, false) => &WARM, _ => return None,
-    };
-    SURFACES.iter().position(|k| *k == name).map(|i| colors[i])
-}
-
-pub fn color(light: bool, name:&str)->gpui::Rgba {
-    if let Some(value) = surface(CHOICE.load(Ordering::Relaxed), light, name) {
-        return gpui::rgb(value)
+impl Skin {
+    fn dial_mut(&mut self, k: &str) -> Option<&mut Option<f32>> { Some(match k { "contrast" => &mut self.contrast, "surface" => &mut self.surface, "depth" => &mut self.depth, "corners" => &mut self.corners, "gap" => &mut self.gap, "density" => &mut self.density, "edge" => &mut self.edge, _ => return None }) }
+    fn dial(&self, k: &str) -> f32 { let (_, lo, hi, d) = *DIALS.iter().find(|x| x.0 == k).unwrap_or(&("", 0., 0., 0.)); self.clone().dial_mut(k).and_then(|v| *v).filter(|v| v.is_finite()).unwrap_or(d).clamp(lo, hi) }
+    /// This one with everything `top` says over it.
+    fn under(mut self, top: &Skin) -> Skin {
+        macro_rules! over { ($($f:ident)*) => { $( if top.$f.is_some() { self.$f = top.$f.clone(); } )* } }
+        over!(light contrast surface depth corners gap density edge tabs font heads board);
+        if !top.name.is_empty() { self.name = top.name.clone(); } self.base = top.base.clone();
+        // another accent has its own lettering, unless it is said too
+        if top.colors.contains_key("accent") && !top.colors.contains_key("on-accent") { self.colors.remove("on-accent"); if let Some(a) = top.colors.get("accent").and_then(|a| hex(a)) { self.colors.insert("on-accent".into(), text_of(on(a))); } }
+        self.colors.extend(top.colors.iter().map(|(k, v)| (k.clone(), v.clone()))); self
     }
-    let find=|palette:&[(&str,u32)]|palette.iter().find(|(k,_)|*k==name).map(|(_,v)|*v);
-    // A token the light block does not redefine inherits :root, as in CSS.
-    let value=if light {find(LIGHT).or_else(||find(DARK))} else {find(DARK)};
-    gpui::rgb(value.unwrap_or(0xff00ff))
+    /// One thing changed, by name ("" takes it back to the theme's). False for a name or value there is not.
+    pub fn put(&mut self, key: &str, value: &str) -> bool {
+        if let Some(t) = key.strip_prefix("color:") {
+            if !DARK.iter().any(|(k, _)| *k == t) { return false }
+            if value.is_empty() { self.colors.remove(t); return true }
+            let Some(c) = hex(value) else { return false }; self.colors.insert(t.into(), text_of(c)); return true
+        }
+        if let Some((_, lo, hi, _)) = DIALS.iter().find(|d| d.0 == key) {
+            let v = if value.is_empty() { None } else { let Some(v) = value.parse::<f32>().ok().filter(|v| v.is_finite()) else { return false }; Some((v.clamp(*lo, *hi) * 1000.).round() / 1000.) };
+            *self.dial_mut(key).unwrap() = v; return true
+        }
+        let v = (!value.is_empty()).then(|| value.to_string());
+        match key {
+            "tabs" if matches!(value, "" | "raised" | "underline") => self.tabs = v, "board" if matches!(value, "" | "studio" | "classic") => self.board = v,
+            "font" if value.is_empty() || crate::local::FONTS.iter().any(|(k, _)| *k == value) => self.font = v,
+            // "text": as the text is
+            "heads" if value == "text" => self.heads = Some(String::new()), "heads" if value.is_empty() || crate::local::FONTS.iter().any(|(k, _)| *k == value) => self.heads = v,
+            _ => return false,
+        }
+        true
+    }
+}
+fn hex(s: &str) -> Option<u32> { let h = s.trim().trim_start_matches('#'); (h.len() == 6).then(|| u32::from_str_radix(h, 16).ok()).flatten() }
+fn text_of(c: u32) -> String { format!("#{c:06x}") } // i18n-ok: a colour
+/// A colour as its "#rrggbb".
+pub fn code(c: Rgba) -> String { text_of(num(c)) }
+fn num(c: Rgba) -> u32 { let b = |v: f32| (v * 255.).round().clamp(0., 255.) as u32; b(c.r) << 16 | b(c.g) << 8 | b(c.b) }
+fn hsl(c: u32) -> Hsla { gpui::rgb(c).into() }
+fn back(h: Hsla) -> u32 { num(h.into()) }
+fn luminance(c: u32) -> f64 { let ch = |s: u32| { let v = ((c >> s) & 255) as f64 / 255.; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } }; 0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0) }
+fn ratio(a: u32, b: u32) -> f64 { let (x, y) = (luminance(a), luminance(b)); (x.max(y) + 0.05) / (x.min(y) + 0.05) }
+/// What can be read on `accent`.
+fn on(accent: u32) -> u32 { let dark = back(Hsla { l: 0.05, ..hsl(accent) }); if ratio(dark, accent) >= ratio(0xffffff, accent) { dark } else { 0xffffff } }
+
+// The themes there are -----------------------------------------------------------------------------------------------------------
+
+const BUILTIN: [(&str, &str); 10] = [("hub", include_str!("themes/hub.json")), ("cockpit", include_str!("themes/cockpit.json")), ("dark", include_str!("themes/dark.json")), ("light", include_str!("themes/light.json")), ("night", include_str!("themes/night.json")), ("daylight", include_str!("themes/daylight.json")), ("warm", include_str!("themes/warm.json")), ("graphite", include_str!("themes/graphite.json")), ("neon", include_str!("themes/neon.json")), ("contrast", include_str!("themes/contrast.json"))];
+static BUILT: LazyLock<Vec<(&'static str, Skin)>> = LazyLock::new(|| BUILTIN.iter().map(|(k, t)| (*k, serde_json::from_str(t).unwrap_or_default())).collect());
+/// The person's own, by file name without its end; one that cannot be read says why.
+#[derive(Default)]
+struct Files { sig: Vec<(PathBuf, u64, Option<std::time::SystemTime>)>, all: Vec<(String, Result<Skin, String>)> }
+static FILES: LazyLock<Mutex<Files>> = LazyLock::new(Default::default);
+pub fn dir() -> Option<PathBuf> { Some(crate::local::path()?.parent()?.join("themes")) }
+/// The person's theme files read again if one came, went or changed. True when so.
+pub fn rescan() -> bool { dir().is_some_and(|d| rescan_in(&d)) }
+fn rescan_in(d: &Path) -> bool {
+    let mut sig: Vec<_> = std::fs::read_dir(d).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| { let m = e.metadata().ok()?; Some((e.path(), m.len(), m.modified().ok())) }).filter(|(_, n, _)| *n < 65536).collect(); // i18n-ok: a file's end
+    sig.sort(); sig.truncate(100); let mut f = FILES.lock().unwrap_or_else(|e| e.into_inner()); if f.sig == sig { return false }
+    f.all = sig.iter().map(|(p, ..)| (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Skin>(&t).map_err(|e| e.to_string())))).collect(); f.sig = sig; true
+}
+fn file(id: &str) -> Option<Skin> { FILES.lock().unwrap_or_else(|e| e.into_inner()).all.iter().find(|(k, _)| k == id).and_then(|(_, s)| s.clone().ok()) }
+/// The files that are no theme, each with why.
+pub fn broken() -> Vec<(String, String)> { FILES.lock().unwrap_or_else(|e| e.into_inner()).all.iter().filter_map(|(k, s)| Some((format!("{k}.json"), s.as_ref().err()?.clone()))).collect() }
+fn own(id: &str) -> Option<Skin> { match id.strip_prefix("file:") { Some(f) => file(f), None => BUILT.iter().find(|(k, _)| *k == id).map(|(_, s)| s.clone()) } }
+/// Every theme: its id and name, the built-in ones first (their names are drawn through trs).
+pub fn list() -> Vec<(String, String)> {
+    let mut v: Vec<_> = BUILT.iter().map(|(k, s)| (k.to_string(), s.name.clone())).collect();
+    v.extend(FILES.lock().unwrap_or_else(|e| e.into_inner()).all.iter().filter_map(|(k, s)| { let s = s.as_ref().ok()?; Some((format!("file:{k}"), if s.name.is_empty() { k.clone() } else { s.name.chars().take(40).collect() })) })); v
+}
+/// A theme's id as it may stand in the settings: a file that is away for now is still the person's choice.
+pub fn known(id: &str) -> bool { BUILTIN.iter().any(|(k, _)| *k == id) || id.strip_prefix("file:").is_some_and(|f| !f.is_empty() && f.len() < 200 && !f.contains(['/', '\\'])) }
+/// The whole of theme `id`, with all it starts from under it.
+fn whole(id: &str) -> Skin {
+    let mut chain = vec![]; let mut at = id.to_string();
+    while chain.len() < 8 && !at.is_empty() { let Some(s) = own(&at).or_else(|| own(&format!("file:{at}"))) else { break }; at = s.base.clone(); chain.push(s); }
+    if chain.is_empty() { chain.push(own("hub").unwrap_or_default()); }
+    let mut out = Skin::default(); for s in chain.iter().rev() { out = out.under(s); } out
+}
+pub fn brings_font(id: &str) -> bool { whole(id).font.is_some_and(|f| !f.is_empty()) }
+/// Whether theme `id` is light or dark; None: as the hub is.
+pub fn polarity(id: &str) -> Option<bool> { static P: LazyLock<BTreeMap<&str, Option<bool>>> = LazyLock::new(|| BUILTIN.iter().map(|(k, _)| (*k, whole(k).light)).collect()); match P.get(id) { Some(p) => *p, None => whole(id).light } }
+
+// The one in force ---------------------------------------------------------------------------------------------------------------
+
+/// How the primitives are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Style { pub depth: f32, pub corners: f32, pub gap: f32, pub density: f32, pub edge: f32, pub underline: bool, pub studio_board: bool }
+#[derive(Debug, Default)]
+struct Theme { dark: Vec<(&'static str, u32)>, light: Vec<(&'static str, u32)>, style: Style, font: SharedString, heads: SharedString, skin: Skin }
+static NOW: LazyLock<RwLock<Arc<Theme>>> = LazyLock::new(|| RwLock::new(Arc::new(resolve(whole("hub")))));
+fn now() -> Arc<Theme> { NOW.read().unwrap_or_else(|e| e.into_inner()).clone() }
+
+/// The colours of `s` in one polarity. The other one of a theme that has one is the plain one (a window told to be light by the command line).
+fn palette(s: &Skin, light: bool) -> Vec<(&'static str, u32)> {
+    let mut v = tokens(light); if s.light.is_some_and(|l| l != light) { return v }
+    for (k, c) in v.iter_mut() { if let Some(x) = s.colors.get(*k).and_then(|x| hex(x)) { *c = x; } }
+    let (lift, by) = (s.dial("surface"), s.dial("contrast")); if lift == 0. && by == 1. { return v }
+    let get = |v: &[(&str, u32)], k: &str| v.iter().find(|x| x.0 == k).map_or(0, |x| x.1);
+    let was = hsl(get(&v, "panel")).l; let base = (was + lift).clamp(0., 1.);
+    for (k, c) in v.iter_mut() {
+        let mut h = hsl(*c); let away = h.l - was;
+        // the ground words stand on moves with them, so what was read on it still is
+        if SURFACES.contains(k) { h.l = (base + away * by).clamp(0., 1.); } else if matches!(*k, "text" | "dim" | "faint") { h.l = if by >= 1. { h.l + ((if light { 0. } else { 1. }) - h.l) * (by - 1.) } else { base + away * by }; } else { continue }
+        *c = back(h);
+    }
+    let grounds = [get(&v, "panel"), get(&v, "bg"), get(&v, "raise")];
+    for (k, least) in [("text", 4.5), ("dim", 3.), ("faint", 2.)] { if let Some((_, c)) = v.iter_mut().find(|x| x.0 == k) { *c = readable(*c, &grounds, least); } }
+    v
+}
+/// `c`, moved towards white or black until it reads on every one of `on`.
+fn readable(c: u32, on: &[u32], least: f64) -> u32 {
+    let worst = |c: u32| on.iter().map(|g| ratio(c, *g)).fold(f64::MAX, f64::min); if worst(c) >= least { return c }
+    let up = worst(0xffffff) >= worst(0); let mut h = hsl(c); for _ in 0..50 { h.l = (h.l + if up { 0.02 } else { -0.02 }).clamp(0., 1.); if worst(back(h)) >= least { break } } back(h)
+}
+fn resolve(s: Skin) -> Theme {
+    let style = Style { depth: s.dial("depth"), corners: s.dial("corners"), gap: s.dial("gap").round(), density: s.dial("density"), edge: s.dial("edge"), underline: s.tabs.as_deref() == Some("underline"), studio_board: s.board.as_deref() == Some("studio") };
+    let face = |f: &Option<String>| f.as_ref().map(|f| f.trim().chars().take(80).collect::<String>()).unwrap_or_default().into();
+    Theme { dark: palette(&s, false), light: palette(&s, true), style, font: face(&s.font), heads: face(&s.heads), skin: s }
+}
+/// Theme `id` with the person's changes over it is the one everything is drawn in from now on.
+pub fn choose(id: &str, changes: Option<&Skin>) { let mut s = whole(id); if let Some(c) = changes { s = s.under(c); } *NOW.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(resolve(s)); }
+pub fn style() -> Style { NOW.read().unwrap_or_else(|e| e.into_inner()).style }
+/// The theme's own typeface for text, if it brings one.
+pub fn font() -> Option<SharedString> { Some(now().font.clone()).filter(|f| !f.is_empty()) }
+/// `e` in the lettering of bars, tabs and headings.
+pub fn heads<E: Styled>(e: E) -> E { let h = now().heads.clone(); if h.is_empty() { e } else { e.font_family(h) } }
+/// `n` px of corner where the theme's are 3.
+pub fn round(n: f32) -> gpui::Pixels { gpui::px(n * style().corners / 3.) }
+/// The ground of a panel, and of a small thing on it: a flat theme's panels are the window itself, with lines between.
+pub fn ground() -> &'static str { if style().depth < 0.1 { "bg" } else { "panel" } }
+pub fn chip() -> &'static str { if style().depth < 0.1 { "panel" } else { "raise" } }
+/// What the Theme panel shows as it is now: one number, one word.
+pub fn dial(k: &str) -> f32 { now().skin.dial(k) }
+pub fn word(k: &str) -> String { let t = now(); let s = &t.skin; match k { "tabs" => s.tabs.clone(), "board" => s.board.clone(), "font" => s.font.clone(), "heads" => s.heads.clone(), _ => None }.unwrap_or_default() }
+
+pub fn color(light: bool, name: &str) -> Rgba {
+    let t = NOW.read().unwrap_or_else(|e| e.into_inner()); let v = if light { &t.light } else { &t.dark };
+    gpui::rgb(v.iter().find(|(k, _)| *k == name).map_or(0xff00ff, |(_, v)| *v))
 }
 
 /// A device theme's page, card and accent as its tile in Settings shows them; the hub's own theme for "hub".
-pub fn preview(name: &str, light: bool) -> [gpui::Rgba; 3] {
-    let (choice, lit) = match name { "dark" => (0, false), "light" => (0, true), "night" => (1, false), "daylight" => (2, true), "warm" => (3, false), _ => return ["bg", "raise", "accent"].map(|k| color(light, k)) };
-    let base = tokens(lit);
-    ["bg", "raise", "accent"].map(|k| gpui::rgb(surface(choice, lit, k).or_else(|| base.iter().find(|(n, _)| *n == k).map(|(_, v)| *v)).unwrap_or(0xff00ff)))
+pub fn preview(name: &str, light: bool) -> [Rgba; 3] {
+    let s = whole(name); let v = palette(&s, s.light.unwrap_or(light));
+    ["bg", "raise", "accent"].map(|k| gpui::rgb(v.iter().find(|x| x.0 == k).map_or(0xff00ff, |x| x.1)))
+}
+
+/// `changes` over theme `id`, kept as a file of the person's own: into the file itself when `id` is one and `over`, else a new one. Its id.
+pub fn save(id: &str, changes: &Skin, over: bool) -> Result<String, String> { save_in(&dir().ok_or("no place for settings")?, id, changes, over) } // i18n-ok: a log's word
+fn save_in(d: &Path, id: &str, changes: &Skin, over: bool) -> Result<String, String> {
+    let mut s = changes.clone(); let mut at = None;
+    if let Some(f) = id.strip_prefix("file:").filter(|_| over) { let was = file(f).ok_or("the file is gone")?; let (n, b) = (was.name.clone(), was.base.clone()); s = was.under(changes); s.name = n; s.base = b; at = Some(f.to_string()); } else { s.base = id.into(); } // i18n-ok: a log's word
+    let stem = at.unwrap_or_else(|| { let n = (1..).find(|n| !d.join(format!("my-theme-{n}.json")).exists()).unwrap_or(1); s.name = format!("{} {n}", crate::i18n::trs("My theme")); format!("my-theme-{n}") });
+    let p = d.join(format!("{stem}.json")); let tmp = p.with_extension("tmp"); // i18n-ok: a file's end
+    std::fs::create_dir_all(d).and_then(|()| std::fs::write(&tmp, serde_json::to_string_pretty(&s).unwrap_or_default() + "\n")).and_then(|()| std::fs::rename(&tmp, &p)).map_err(|e| e.to_string())?;
+    // (written twice in a moment, at the same length: read again whatever its time says)
+    FILES.lock().unwrap_or_else(|e| e.into_inner()).sig.clear(); rescan_in(d); Ok(format!("file:{stem}"))
 }
 
 /// Every token of a theme as the page resolves it: the light block over :root.
@@ -57,31 +202,42 @@ pub fn tokens(light: bool) -> Vec<(&'static str, u32)> {
 }
 #[cfg(test)] mod tests {
     use super::*;
-    #[test]
-    fn device_palettes_keep_text_legible_and_do_not_change_the_original_themes() {
-        fn luminance(c: u32) -> f64 {
-            let channel = |shift: u32| {
-                let v = ((c >> shift) & 255) as f64 / 255.;
-                if v <= 0.04045 { v/12.92 } else { ((v+0.055)/1.055).powf(2.4) }
-            };
-            0.2126*channel(16) + 0.7152*channel(8) + 0.0722*channel(0)
+    fn at(v: &[(&'static str, u32)], k: &str) -> u32 { v.iter().find(|x| x.0 == k).unwrap().1 }
+    #[test] fn the_built_in_themes_are_whole_and_their_text_reads() {
+        for (id, text) in BUILTIN {
+            let s: Skin = serde_json::from_str(text).unwrap_or_else(|e| panic!("{id}: {e}")); assert!(!s.name.is_empty(), "{id}"); // i18n-ok: a test
+            let v: serde_json::Value = serde_json::from_str(text).unwrap(); let again = serde_json::to_value(&s).unwrap(); assert_eq!(v.as_object().unwrap().len(), again.as_object().unwrap().len(), "{id}: every key is one there is"); // i18n-ok: a test
+            for (k, c) in &s.colors { assert!(DARK.iter().any(|(n, _)| n == k) && hex(c).is_some(), "{id} {k}"); } // i18n-ok: a test
+            let s = whole(id); for l in [false, true] { if s.light.is_some_and(|x| x != l) { continue } let p = palette(&s, l);
+                for g in ["bg", "panel", "raise"] { for (t, least) in [("text", 7.), ("dim", 4.5)] { assert!(ratio(at(&p, t), at(&p, g)) >= least || (id == "hub" || id == "light" || id == "dark"), "{id} {t} on {g}"); } } // i18n-ok: a test
+                assert!(ratio(at(&p, "on-accent"), at(&p, "accent")) >= 4.5, "{id}"); } // i18n-ok: a test
         }
-        for (scheme, light) in [(1,false),(2,true),(3,false)] {
-            let ratio = |a,b| {
-                let x = luminance(surface(scheme,light,a).unwrap());
-                let y = luminance(surface(scheme,light,b).unwrap());
-                (x.max(y)+0.05)/(x.min(y)+0.05)
-            };
-            for bg in ["bg","panel","raise"] {
-                for fg in ["text","dim","accent"] { assert!(ratio(bg,fg) >= 4.5); }
-            }
-            assert!(ratio("on-accent","accent") >= 4.5);
-            for name in SURFACES {
-                assert_eq!(surface(0, light, name), None);
-                assert_eq!(surface(scheme, !light, name), None);
-            }
-            assert_eq!(surface(scheme, light, "bad"), None);
-        }
+        // the plain ones are the web page's, to the last one
+        for id in ["hub", "dark"] { assert_eq!(palette(&whole(id), false), tokens(false)); } for id in ["hub", "light"] { assert_eq!(palette(&whole(id), true), tokens(true)); } // i18n-ok: a test
+        assert_eq!((polarity("hub"), polarity("night"), polarity("daylight")), (None, Some(false), Some(true))); // i18n-ok: a test
+    }
+    #[test] fn a_dark_theme_leaves_a_light_window_alone() { assert_eq!(palette(&whole("cockpit"), true), tokens(true)); } // i18n-ok: a test
+    #[test] fn whatever_the_sliders_say_the_text_can_be_read() {
+        for (id, _) in BUILTIN { for up in [-0.08f32, 0., 0.1, 0.2] { for by in [0.6f32, 1., 1.6] {
+            let mut c = Skin::default(); assert!(c.put("surface", &up.to_string()) && c.put("contrast", &by.to_string())); let s = whole(id).under(&c); let l = s.light.unwrap_or(false); let p = palette(&s, l); // i18n-ok: a test
+            for g in ["bg", "panel", "raise"] { assert!(ratio(at(&p, "text"), at(&p, g)) >= 4.4, "{id} {up} {by} {g}: {:06x} on {:06x}", at(&p, "text"), at(&p, g)); } // i18n-ok: a test
+        } } }
+    }
+    #[test] fn a_change_lies_over_the_theme_and_can_be_taken_back() {
+        let mut c = Skin::default(); assert!(c.put("color:accent", "00ff88") && c.put("depth", "0.5") && c.put("tabs", "underline") && c.put("corners", "99") && c.put("heads", "text")); // i18n-ok: a test
+        for (k, v) in [("color:nope", "ffffff"), ("color:bg", "red"), ("depth", "deep"), ("tabs", "round"), ("font", "Comic"), ("nope", "1"), ("depth", "NaN")] { assert!(!c.put(k, v), "{k}"); } // i18n-ok: a test
+        let s = whole("cockpit").under(&c); let p = palette(&s, false); assert_eq!(at(&p, "accent"), 0x00ff88); assert!(ratio(at(&p, "on-accent"), 0x00ff88) > 7., "lettering of its own"); assert_eq!(at(&p, "panel"), 0x0e0f11); // i18n-ok: a test
+        let t = resolve(s); assert_eq!((t.style.depth, t.style.corners, t.style.underline, t.font.as_ref(), t.heads.as_ref()), (0.5, 9., true, "Roboto", "")); // i18n-ok: a test
+        for k in ["color:accent", "depth", "tabs", "corners", "heads"] { assert!(c.put(k, "")); } assert_eq!(c, Skin::default()); // i18n-ok: a test
+    }
+    #[test] fn a_theme_of_ones_own_is_a_file_read_again_when_it_changes() {
+        let d = crate::tmp::file("theme-files", "x"); let d = d.parent().unwrap().join("themes"); let mut c = Skin::default(); c.put("color:accent", "#12ab34"); c.put("gap", "6"); // i18n-ok: a test
+        let id = save_in(&d, "cockpit", &c, false).unwrap(); assert_eq!(id, "file:my-theme-1"); assert!(known(&id) && list().iter().any(|(k, _)| *k == id)); // i18n-ok: a test
+        let s = whole(&id); assert_eq!((s.gap, s.depth, polarity(&id)), (Some(6.), Some(1.), Some(false))); assert_eq!(s.colors["accent"], "#12ab34"); // i18n-ok: a test
+        let mut c = Skin::default(); c.put("gap", "2"); assert_eq!(save_in(&d, &id, &c, true).unwrap(), id); let s = whole(&id); assert_eq!((s.gap, s.colors["accent"].as_str(), s.depth), (Some(2.), "#12ab34", Some(1.))); // i18n-ok: a test
+        assert!(!rescan_in(&d)); std::fs::write(d.join("bad.json"), "{").unwrap(); std::fs::write(d.join("loop.json"), r#"{"base":"file:loop","gap":3}"#).unwrap(); assert!(rescan_in(&d)); // i18n-ok: a test
+        assert_eq!(broken()[0].0, "bad.json"); assert_eq!(whole("file:loop").gap, Some(3.)); assert_eq!(whole("file:gone"), whole("hub"), "a file that is away: the plain one"); assert!(!known("file:../x") && !known("argon")); // i18n-ok: a test
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// Independent parser of src/web/style.css: every `--token: #rrggbb` of the two theme blocks must be in theme.rs exactly.

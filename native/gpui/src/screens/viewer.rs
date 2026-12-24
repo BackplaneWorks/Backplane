@@ -1718,7 +1718,8 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
         if e.read(cx).needs_theme_sync(light) { e.update(cx, |p, cx| p.set_light(light, cx)); }
         let a = acts(cx);
         let (popped, full) = (KICAD_POPPED.load(std::sync::atomic::Ordering::Relaxed), KICAD_FULL.load(std::sync::atomic::Ordering::Relaxed));
-        let screen = KICAD_SCREEN.load(std::sync::atomic::Ordering::Relaxed);
+        let (screen, shell) = (KICAD_SCREEN.load(std::sync::atomic::Ordering::Relaxed), SHELL.load(std::sync::atomic::Ordering::Relaxed));
+        let this_plain = SHELL_PLAIN.load(std::sync::atomic::Ordering::Relaxed);
         let strip = crate::viewers::kicad_pane::strip(cx, light, &e, checks, false, full, screen, |this: &mut Backplane, a, _, cx| this.kicad_strip_act(a, cx));
         let e_frame = e.read(cx).tab();
         // Keep KiCad alive while the saved plot takes over the pane. Unsaved
@@ -1773,7 +1774,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
         } else { div().flex_1().min_h_0().child(e).into_any_element() };
         // the Boards menu (a project with several boards) stays where the viewer's bar has it; a pick moves KiCad to that board (boards::edit_due)
         let boards = crate::viewers::boards::picker(cx, light, viewer, &pv.boards);
-        div().size_full().flex().flex_col().when(!screen, |d| d.child(bar(light).child(super::pane_header::embedded_title(&e_frame, &viewer["identity"], light)).children(boards).child(a))).children(update).when(!popped, |d| d.child(strip)).children(launch).child(body).into_any_element()
+        div().size_full().flex().flex_col().when(!screen, |d| d.child(bar(light).child(super::pane_header::embedded_title(&e_frame, &viewer["identity"], light)).children(boards).child(a))).children(update).when(!popped && (!shell || this_plain), |d| d.child(strip)).children(launch.filter(|_| !shell || markup_open)).child(body).into_any_element()
     }
     else if early {
         let k = open;
@@ -1922,8 +1923,13 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
 }
 /// The pane around the page on show: its width, the left edge's drag and border; `page` (the page itself, `page()`, drawn as a part of the
 /// window by ui.rs) fills the rest, so the pane's frame is known without building the page.
+/// Backplane's own editor interface is drawn round the page this frame (screens/shell.rs).
+pub static SHELL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// ... with a KiCad that keeps its own menus (not the fork, or the hub will not): the Classic row stays over it.
+pub static SHELL_PLAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn pane(cx: &mut Context<Backplane>, light: bool, thread: &Value, page: AnyElement) -> Option<AnyElement> {
     let (open, _) = pane_page(thread, false)?;
+    if SHELL.load(std::sync::atomic::Ordering::Relaxed) { return Some(div().flex_1().min_w_0().h_full().relative().flex().flex_col().when(crate::art::rects_on(), |d| d.child(crate::art::probe_rect("tile:main".into()))).child(page).into_any_element()) }
     let c = |n: &str| theme::color(light, n);
     let open = open.as_str();
     // a Split holds three pages at once, so it takes the room of a desktop: its pane is at least that wide, whatever this device chose for the others

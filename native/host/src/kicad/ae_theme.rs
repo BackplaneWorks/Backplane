@@ -31,6 +31,7 @@ pub fn is_managed_theme(name: &str) -> bool {
             | BACKPLANE_DARK_ALIAS
             | DARK_THEME_NAME
             | LIGHT_THEME_NAME
+            | ae_theme::STUDIO_THEME_NAME
     )
 }
 
@@ -141,6 +142,14 @@ pub fn ensure_themes_installed(version: &str) {
     let Some(root) = super::libtables::config_root() else { return };
     let ver = super::libtables::settings_version(version).unwrap_or_else(|| "10.99".into());
     let _ = install_color_themes(&root.join(ver));
+}
+
+/// The editor interface's own canvas colours (shellui.rs), installed the first time it is turned on.
+pub fn ensure_studio_installed(version: &str) {
+    if crate::copy::on() { return }
+    let Some(root) = super::libtables::config_root() else { return };
+    let ver = super::libtables::settings_version(version).unwrap_or_else(|| "10.99".into());
+    let _ = write_if_changed(&root.join(ver).join("colors").join(format!("{}.json", ae_theme::STUDIO_THEME_NAME)), ae_theme::STUDIO_JSON);
 }
 
 /// Sync the active Backplane KiCad runtime's settings directory (`<config_root>/<major.minor>`)

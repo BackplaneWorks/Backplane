@@ -596,6 +596,7 @@ pub async fn select(hub: &Arc<Hub>, p: &Value) -> Result<Value, String> {
     let quick = p["quick"].as_bool().unwrap_or(false);
     let mut out = select_in_kicad_steps(&files.pro, &n, zoom, show, quick, &mut st).await?;
     st.print("editor.kicad.select");
+    super::shellui::selected(&files.pro);
     out["project"] = json!(files.pro); out["probe"] = json!(probe);
     Ok(out)
 }

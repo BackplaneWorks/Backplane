@@ -1,0 +1,23 @@
+{
+  "name": "Neon",
+  "base": "cockpit",
+  "light": false,
+  "depth": 0.25,
+  "corners": 2,
+  "gap": 6,
+  "edge": 0.8,
+  "colors": {
+    "bg": "#000000",
+    "panel": "#060a0f",
+    "raise": "#101a24",
+    "line": "#1d3a4c",
+    "rule": "#132633",
+    "rail-rule": "#1a3444",
+    "text": "#e6f6fc",
+    "dim": "#93b4c3",
+    "faint": "#7393a3",
+    "accent": "#29c4f5",
+    "on-accent": "#001a24",
+    "view": "#020507"
+  }
+}
