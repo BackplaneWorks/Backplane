@@ -45,6 +45,9 @@ impl Index {
             | "QueueMoved" | "QueueTakenOne" | "TodosChanged" | "TodosSet" | "WorkSet" | "AskOpened" => th(s(e, "thread")),
             "TaskDelegated" => th(s(e, "parent")),
             "TaskStateSet" | "TaskDelivered" => th(self.tasks.get(s(e, "task")).map(String::as_str).unwrap_or("")),
+            // A toggle sends the complete current selection. No history reset
+            // is needed for old ticks on questions that have already closed.
+            "SettingSet" => far::selection_ask(e).and_then(|id| self.asks.get(id)).map(|t| th(t)).unwrap_or_default(),
             "AskClosed" => th(self.asks.get(s(e, "id")).map(String::as_str).unwrap_or("")),
             _ => String::new(),
         }

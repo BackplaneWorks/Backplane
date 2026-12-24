@@ -1171,6 +1171,8 @@ impl State {
     }
     fn set(&mut self, k: &str, v: &str) {
         if self.lean && !fam::policy::lean_keeps(k) { return }
+        // A late selection update cannot recreate a closed or unknown card's state.
+        if self.lean && k.strip_prefix("ask.sel.").is_some_and(|id| !self.asks.contains_key(id)) { return }
         let kept; let v = if self.lean { kept = fam::policy::lean_value(k, v); kept.as_str() } else { v };
         let liveness_tid = k.strip_prefix("liveness.");
         let mut liveness_sidebar_changed = false;

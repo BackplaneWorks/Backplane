@@ -133,9 +133,23 @@ fn table(variant: &str) -> Option<&'static [(&'static str, K)]> {
         _ => return None,
     })
 }
+/// The only setting a mirror needs is an ask's transient checkbox state.
+/// Accept only the index list written by sel_flip, including an empty selection.
+pub(super) fn selection_ask(c: &Value) -> Option<&str> {
+    let ask = c["key"].as_str()?.strip_prefix("ask.sel.")?;
+    let value = c["value"].as_str()?;
+    if ask.is_empty() || is(ask) { return None }
+    if !value.is_empty() && !value.split(',').all(|i| i.parse::<usize>().is_ok()) { return None }
+    Some(ask)
+}
+
 /// The owning hub's change renamed into this hub's ids; None for what stays home. `origin` rewrites the thread and
 /// project references inside a message's text (ORIGIN.Origin.show), given the text and the link.
 pub fn change(l: &str, c: &Value, origin: &dyn Fn(&str, &str) -> String) -> Option<Value> {
+    if c["$"] == "SettingSet" {
+        let ask = selection_ask(c)?;
+        return Some(json!({"$":"SettingSet", "key":format!("ask.sel.{}", id(l, ask)), "value":c["value"], "at":c["at"]}));
+    }
     let t = table(c["$"].as_str()?)?;
     let mut o: Map<String, Value> = c.as_object()?.clone();
     for (f, k) in t {
@@ -174,6 +188,7 @@ pub fn shared(o: &dyn Owned, c: &Value) -> bool {
         | "QueueMoved" | "QueueTakenOne" | "TodosChanged" | "TodosSet" | "WorkSet" | "AskOpened" => ts("thread"),
         "TaskDelegated" => ts("parent"),
         "TaskStateSet" | "TaskDelivered" => o.task_parent(f("task")).map_or(false, |p| thread_shared(o, &p)) || (o.task_parent(f("task")).is_none() && thread_shared(o, "")),
+        "SettingSet" => selection_ask(c).and_then(|a| o.ask_thread(a)).is_some_and(|t| thread_shared(o, &t)),
         "AskClosed" => o.ask_thread(f("id")).map_or(false, |t| thread_shared(o, &t)) || (o.ask_thread(f("id")).is_none() && thread_shared(o, "")),
         "BotSet" | "BotDeleted" | "RoutineSet" | "RoutineDeleted" | "RoutineFired" | "RoutinePlan" | "RoutineSlot" | "RoutineDone" | "Reminded"
         | "MemorySaved" | "MemoryForgot" | "TaskSet" | "TaskDeleted" | "SpaceSet" | "SpacePageSet" | "UberSet" => true,
