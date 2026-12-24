@@ -6,7 +6,7 @@ import UIKit
 import UserNotifications
 import WidgetKit
 
-// The app's one picture of every paired hub, for the quick bar, the talk screen, Siri, the car and the surfaces outside the app. It reads each hub's `glance.get`,
+// The app's one picture of every paired hub, for the Needs you strip, the talk screen, Siri, the car and the surfaces outside the app. It reads each hub's `glance.get`,
 // hands the hubs to the widget extension (SurfaceVault), and is the one place a request is answered or a turn stopped from any of them.
 @MainActor
 @Observable
@@ -256,11 +256,11 @@ final class SurfaceCenter {
     }
 
     // MARK: talking
-    func talk(hub: String = "", thread: String = "", hold: Bool = false) {
+    func talk(hub: String = "", thread: String = "") {
         Task {
             if !loaded { await load() }
             guard let t = target(hub: hub, thread: thread) else { voice.nobody(overview); return }
-            await voice.start(t, hold: hold)
+            await voice.start(t)
         }
     }
     func target(hub: String = "", thread: String = "") -> HandsFree.Target? {

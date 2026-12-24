@@ -57,6 +57,10 @@ data class ThreadSnapshot(
     val ids: List<String> = emptyList(),
     val hashes: Map<String, String> = emptyMap(),
     val entries: List<DEntry> = emptyList(),
+    /** `older` is the cursor right before the first entry. Not so (or a file from before this was kept): it says nothing, and the next open asks. */
+    val exact: Boolean = true,
+    /** Page starts among [entries]: a page's first entry, the cursor before it (null: the beginning). Read when a save trims; not in the file. */
+    val starts: Map<String, String?> = emptyMap(),
 )
 
 class SnapshotCache(private val rootDir: File) {
@@ -220,6 +224,28 @@ class SnapshotCache(private val rootDir: File) {
         fun isEpochChanged(prevEpoch: String, newEpoch: String): Boolean =
             prevEpoch.isNotEmpty() && newEpoch.isNotEmpty() && prevEpoch != newEpoch
 
+        class Window(val entries: List<DEntry>, val older: String?, val exact: Boolean)
+
+        /** The newest [limit] entries at most, from a page start among them, with that page's cursor. With none there the cursor is unknown (not
+         *  `exact`): never the untrimmed window's, which would hide the entries between for good. (iOS: SnapshotReconcile.trimWindowForDisk) */
+        fun trimWindow(entries: List<DEntry>, older: String?, starts: Map<String, String?>, limit: Int): Window {
+            if (entries.size <= limit) return Window(entries, older, true)
+            val from = entries.size - limit
+            for (i in from until entries.size) if (entries[i].id in starts) return Window(entries.subList(i, entries.size), starts[entries[i].id], true)
+            return Window(entries.takeLast(limit), null, false)
+        }
+
+        /** The cursor after `thread.open`: the reader's own while pages above the hub's newest one are kept, else that page's. */
+        fun olderAfterOpen(merged: List<DEntry>, serverIds: List<String>?, mine: String?, page: String?): String? {
+            val first = merged.firstOrNull()?.takeUnless { it.sending || it.failed } ?: return page
+            return if (serverIds != null && first.id !in serverIds) mine else page
+        }
+
+        /** Whether an open's reply says nothing new of a newest page that shows no entry at all (activity that is not shown; its ids are then []): the
+         *  page starts at the same cursor as last time. What is held is above it, whole, and stays. Otherwise there may be entries between the
+         *  two, and only the page's own cursor leads to them. */
+        fun sameEmptyPage(serverIds: List<String>?, page: String?, last: String?): Boolean = serverIds?.isEmpty() == true && page != null && page == last
+
         /**
          * Pure reconciliation for a thread's entry list on `thread.open` / delta reconnect.
          *
@@ -316,7 +342,7 @@ class SnapshotCache(private val rootDir: File) {
          * Find the LazyColumn item index matching a saved [ScrollAnchor] (by stable entry id, including folded tool runs).
          * Returns `null` when following the tail (`anchor.stick == true`) or when the anchor entry is not present.
          */
-        fun resolveScrollAnchorIndex(anchor: ScrollAnchor?, rows: List<DRow>, hasOlderHeader: Boolean): Pair<Int, Int>? {
+        fun resolveScrollAnchorIndex(anchor: ScrollAnchor?, rows: List<DRow>): Pair<Int, Int>? {
             if (anchor == null || anchor.stick || anchor.entryId.isEmpty()) return null
             val rowIdx = rows.indexOfFirst { r ->
                 when (r) {
@@ -325,16 +351,14 @@ class SnapshotCache(private val rootDir: File) {
                 }
             }
             if (rowIdx < 0) return null
-            val listIdx = rowIdx + if (hasOlderHeader) 1 else 0
-            return listIdx to anchor.offsetPx.coerceAtLeast(0)
+            return rowIdx to anchor.offsetPx.coerceAtLeast(0)
         }
 
         /**
          * Extract a stable entry ID from a LazyColumn's current first visible item index.
          */
-        fun captureAnchorEntryId(firstVisibleIndex: Int, rows: List<DRow>, hasOlderHeader: Boolean): String {
-            val rowIdx = firstVisibleIndex - if (hasOlderHeader) 1 else 0
-            val row = rows.getOrNull(rowIdx) ?: return ""
+        fun captureAnchorEntryId(firstVisibleIndex: Int, rows: List<DRow>): String {
+            val row = rows.getOrNull(firstVisibleIndex) ?: return ""
             return when (row) {
                 is DRow.Entry -> row.entry.id
                 is DRow.Fold -> row.fold.items.firstOrNull()?.id ?: row.id
@@ -471,20 +495,23 @@ class SnapshotCache(private val rootDir: File) {
             ids = ids,
             hashes = hashes,
             entries = parseEntries(j.optJSONArray("entries")),
+            exact = j.optBoolean("exact", false),
         )
     }.getOrNull()
 
     fun saveThread(t: ThreadSnapshot): Boolean {
-        val cleanEntries = t.entries.filter { !it.sending && !it.failed }.takeLast(MAX_THREAD_ENTRIES)
-        var keep = cleanEntries
+        val clean = t.entries.filter { !it.sending && !it.failed }
+        var limit = MAX_THREAD_ENTRIES
         while (true) {
+            val window = trimWindow(clean, t.older, t.starts, limit); val keep = window.entries
             val j = JSONObject()
                 .put("version", VERSION)
                 .put("hub", t.hub)
                 .put("thread", t.threadId)
                 .put("epoch", t.epoch)
                 .put("seq", t.seq)
-                .put("older", t.older ?: JSONObject.NULL)
+                .put("older", window.older ?: JSONObject.NULL)
+                .put("exact", t.exact && window.exact)
                 .put("ids", JSONArray(t.ids))
                 .put("hashes", JSONObject().also { o -> t.hashes.forEach { (k, v) -> o.put(k, v) } })
                 .put("entries", JSONArray(keep.map { entryToJson(it, forDisk = true) }))
@@ -493,7 +520,7 @@ class SnapshotCache(private val rootDir: File) {
                 return atomicWrite(threadFile(t.hub, t.threadId), data)
             }
             if (keep.size <= 1) return false
-            keep = keep.takeLast(maxOf(1, keep.size / 2))
+            limit = keep.size / 2
         }
     }
 

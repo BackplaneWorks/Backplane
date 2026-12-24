@@ -1,0 +1,94 @@
+# A WebSocket relay for the history checks (history-rig.sh): listen on 127.0.0.1 LPORT, forward to 127.0.0.1 RPORT. It counts a phone's
+# older-page requests (`thread.entries` with `before`) and, as a file DIR/mode says, holds each back ("hold", until the mode is another) or has the hub refuse it
+# ("fail": the method's name is changed on the way). "tail" lets it through
+# and has 40 new messages reach the phone at the end of that thread together with the page. "cut" closes every connection and takes none. DIR/pages gets a line per request: thread, cursor. LPORT+1 answers GET /mode/<mode>, /pages and /clear.
+# usage: history-relay.py LPORT RPORT DIR
+import asyncio, json, os, sys
+lp, rp, d = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+live = set()
+asked = {}   # the older-page requests on their way: request id, thread
+
+
+def mode():
+    try: return open(os.path.join(d, "mode")).read().strip()
+    except OSError: return ""
+
+
+async def pipe(r, w):
+    while data := await r.read(65536): w.write(data); await w.drain()
+
+
+async def frame(r):
+    h = await r.readexactly(2)
+    n, ext = h[1] & 127, b""
+    if n == 126: ext = await r.readexactly(2); n = int.from_bytes(ext, "big")
+    elif n == 127: ext = await r.readexactly(8); n = int.from_bytes(ext, "big")
+    mask = await r.readexactly(4) if h[1] & 128 else b""
+    return h, ext, mask, await r.readexactly(n)
+
+
+async def up(r, w):
+    """The phone's side: the handshake as it is, then frame by frame."""
+    head = await r.readuntil(b"\r\n\r\n"); w.write(head)
+    if b"upgrade: websocket" not in head.lower(): return await pipe(r, w)
+    while True:
+        h, ext, mask, body = await frame(r)
+        if mask and b"" != body:
+            plain = bytes(b ^ mask[i & 3] for i, b in enumerate(body))
+            if b"thread.entries" in plain and b'"before"' in plain:
+                q = json.loads(plain); p = q.get("p", {}); asked[q.get("id")] = p.get("thread")
+                with open(os.path.join(d, "pages"), "a") as f: f.write(f"{p.get('thread')} {p.get('before')}\n")
+                while mode() == "hold": await asyncio.sleep(0.05)
+                if mode() == "fail":
+                    plain = plain.replace(b"thread.entries", b"thread.entriez")
+                    body = bytes(b ^ mask[i & 3] for i, b in enumerate(plain))
+        w.write(h + ext + mask + body); await w.drain()
+
+
+async def down(r, w):
+    head = await r.readuntil(b"\r\n\r\n"); w.write(head)
+    if b" 101 " not in head[:20]: return await pipe(r, w)   # a plain request, as /hello
+    try:
+        while True:
+            h, ext, mask, body = await frame(r)
+            w.write(h + ext + mask + body); await w.drain()
+            if not asked or body[:1] != b"{": continue
+            thread = asked.pop(json.loads(body).get("id"), None)
+            for n in range(40) if thread and mode() == "tail" else ():
+                e = {"id": f"{thread}-tail{n}", "kind": "assistant", "text": f"Tail {n}: another reply at the end.", "at": 9999999999}
+                t = json.dumps({"t": "d", "k": "entry", "thread": thread, "entry": e}).encode()
+                w.write(b"\x81" + (bytes([len(t)]) if len(t) < 126 else b"\x7e" + len(t).to_bytes(2, "big")) + t); await w.drain(); await asyncio.sleep(0.008)
+    except asyncio.IncompleteReadError as e: w.write(e.partial)
+
+
+async def handle(r, w):
+    if mode() == "cut": w.close(); return
+    rr, rw = await asyncio.open_connection("127.0.0.1", rp)
+    live.update((w, rw))
+    jobs = [asyncio.ensure_future(up(r, rw)), asyncio.ensure_future(down(rr, w))]
+    await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+    for j in jobs: j.cancel()
+    await asyncio.gather(*jobs, return_exceptions=True)
+    for x in (w, rw): live.discard(x); x.close()
+
+
+async def control(r, w):
+    path = (await r.readline()).decode(errors="replace").split(" ")[1:2]
+    path = path[0] if path else ""
+    pages = os.path.join(d, "pages")
+    if path.startswith("/mode/"): open(os.path.join(d, "mode"), "w").write(path[6:])
+    elif path == "/clear": open(pages, "w").close()
+    out = open(pages).read().encode() if path == "/pages" and os.path.exists(pages) else b""
+    while (await r.readline()).strip(): pass
+    w.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(out) + out); await w.drain(); w.close()
+
+
+async def main():
+    await asyncio.start_server(handle, "127.0.0.1", lp)
+    await asyncio.start_server(control, "127.0.0.1", lp + 1)
+    while True:
+        await asyncio.sleep(0.2)
+        if mode() == "cut":
+            for x in list(live): x.close()
+
+asyncio.run(main())

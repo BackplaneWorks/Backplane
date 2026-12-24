@@ -49,7 +49,6 @@ final class HandsFree: NSObject {
     /// Open: the talk screen shows.
     var open = false
 
-    @ObservationIgnored private var hold = false
     @ObservationIgnored private var once = false
     @ObservationIgnored private var engine: AVAudioEngine?
     @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
@@ -79,11 +78,11 @@ final class HandsFree: NSObject {
     }
 
     // MARK: the person's presses
-    /// `hold`: it listens until `finish`, not until a pause. `once`: one message and its answer, then it ends.
-    func start(_ t: Target, hold: Bool = false, once: Bool = false) async {
+    /// `once`: one message and its answer, then it ends.
+    func start(_ t: Target, once: Bool = false) async {
         halt()
         if t != target { turns = [] }
-        target = t; self.hold = hold; self.once = once; open = true
+        target = t; self.once = once; open = true
         await listen()
     }
     func nobody(_ o: Overview) { open = true; phase = .failed(o.hubs.isEmpty ? .unpaired : o.offline ? .offline : .refused(Tr.k("surface.talk.nobody"))) }
@@ -91,7 +90,7 @@ final class HandsFree: NSObject {
     func press() {
         switch phase {
         case .listening: finish()
-        case .speaking, .failed, .idle: hold = false; Task { await listen() }
+        case .speaking, .failed, .idle: Task { await listen() }
         case .thinking: break
         }
     }
@@ -100,7 +99,7 @@ final class HandsFree: NSObject {
         guard phase == .listening else { return }
         let words = heard.trimmingCharacters(in: .whitespacesAndNewlines)
         deaf()
-        if words.isEmpty { if hold { stop() } else { phase = .failed(.unheard); release() }; return }
+        if words.isEmpty { phase = .failed(.unheard); release(); return }
         say(words)
     }
     func stop() { halt(); phase = .idle; open = false; release() }
@@ -192,13 +191,11 @@ final class HandsFree: NSObject {
         guard text != heard else { return }
         heard = text
         show()
-        guard !hold else { return }
         let mine = round
         quiet?.cancel()
         quiet = Task { try? await Task.sleep(for: .seconds(pause)); if !Task.isCancelled, mine == round { finish() } }
     }
     private func patient(_ mine: Int) {
-        guard !hold else { return }
         quiet?.cancel()
         quiet = Task {
             try? await Task.sleep(for: .seconds(patience))
@@ -251,7 +248,7 @@ final class HandsFree: NSObject {
         waiting = nil
         let again: () -> Void = { [weak self] in
             guard let self else { return }
-            if self.once || asks || self.hold { self.phase = .idle; self.release() } else { Task { await self.listen() } }
+            if self.once || asks { self.phase = .idle; self.release() } else { Task { await self.listen() } }
         }
         guard SurfaceCenter.shared.speaks, session() else { again(); return }
         phase = .speaking

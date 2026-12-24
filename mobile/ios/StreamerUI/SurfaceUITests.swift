@@ -63,7 +63,7 @@ final class SurfaceUITests: XCTestCase {
             XCUIDevice.shared.press(.home); sleep(1)
         }
     }
-    /// The app's own pages against real hubs: the quick bar, what needs the person, the talk screen, settings and the studio.
+    /// The app's own pages against real hubs: what needs the person, the talk screen, settings and the studio.
     @MainActor func testPages() async throws {
         try XCTSkipIf(link.isEmpty, "Requires SURFACE_LINK")
         let theme = env["SURFACE_THEME"] ?? "light", lang = env["SURFACE_LANG"] ?? "en", tag = env["SURFACE_TAG"] ?? theme

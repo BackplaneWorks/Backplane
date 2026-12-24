@@ -215,6 +215,31 @@ let boundaries = [
 let trimmed160 = SnapshotReconcile.trimWindowForDisk(entries: entries160, older: "1", boundaries: boundaries, limit: SnapshotStore.maxSavedEntriesPerThread)
 expect(trimmed160.entries.count == 120 && trimmed160.entries.first?.id == "h-41" && trimmed160.older == "41", "4 pages (160 > 128) snap cleanly to earliest boundary within 128 with exact cursor, got count=\(trimmed160.entries.count) first=\(trimmed160.entries.first?.id ?? "nil") older=\(trimmed160.older ?? "nil")")
 
+// The cursor of an untrimmed window never goes with a trimmed one: that hid what lies between for good.
+let noStart = SnapshotReconcile.trimWindowForDisk(entries: entries160, older: nil, boundaries: [], limit: 128)
+expect(noStart.entries.count == 128 && noStart.older == nil && !noStart.exact, "no page start in the window: the cursor is unknown, not the beginning")
+let long = (1...960).map { i in makeEntry("h-\(i)", text: "x", at: 2000 + i) }   // read to its beginning, 30 pages of 32
+let starts = stride(from: 929, through: 1, by: -32).map { SnapshotReconcile.PageBoundary(firstEntryId: "h-\($0)", cursorBefore: $0 == 1 ? nil : "\($0)") }
+let deep = SnapshotReconcile.trimWindowForDisk(entries: long, older: nil, boundaries: starts, limit: 128)
+expect(deep.exact && deep.entries.first?.id == "h-833" && deep.older == "833", "read to the beginning and saved: what is kept goes on from its own start, got \(deep.entries.first?.id ?? "nil") \(deep.older ?? "nil")")
+func reopen(_ unknown: Bool) -> SnapshotReconcile.ThreadMergeResult {
+    SnapshotReconcile.mergeThreadOpen(existing: Array(entries160.suffix(128)), existingOlder: nil, existingIds: nil, replyEntries: [],
+                                      replyIds: (129...160).map { "h-\($0)" }, hasNext: true, replyNext: "129", unchanged: false, olderUnknown: unknown)
+}
+expect(reopen(true).older == "129" && reopen(true).entries.first?.id == "h-129" && reopen(true).entries.count == 32, "a kept window with no certain cursor goes on from the page's")
+expect(reopen(false).older == nil && reopen(false).entries.count == 128, "one that has its beginning keeps it")
+// the newest page can be all activity that is not shown: ids [], and a cursor. What was read above it stays only while it is that same page
+expect(SnapshotReconcile.sameEmptyPage(replyIds: [], page: "200", last: "200"), "an empty newest page, the same: nothing new")
+expect(!SnapshotReconcile.sameEmptyPage(replyIds: [], page: "260", last: "200"), "rows were added: there may be entries between")
+expect(!SnapshotReconcile.sameEmptyPage(replyIds: [], page: "200", last: nil), "not known, as after a restart")
+expect(!SnapshotReconcile.sameEmptyPage(replyIds: [], page: nil, last: nil), "the whole thread shows nothing")
+let emptied = SnapshotReconcile.mergeThreadOpen(existing: entries160, existingOlder: "100", existingIds: [], replyEntries: [], replyIds: [], hasNext: true, replyNext: "260", unchanged: false)
+expect(emptied.entries.isEmpty && emptied.older == "260", "the entries let go are never skipped: the page's own cursor leads back to them")
+let kept = SnapshotReconcile.mergeThreadOpen(existing: entries160, existingOlder: "100", existingIds: [], replyEntries: [], replyIds: [], hasNext: true, replyNext: "200", unchanged: true)
+expect(kept.entries.count == 160 && kept.older == "100" && kept.ids.isEmpty, "the same page: all of it stays, with the reader's cursor")
+let oldFile = try JSONDecoder().decode(ThreadSnapshot.self, from: Data(#"{"version":2,"hub":"h","threadId":"t","epoch":"","seq":0,"entries":[],"hashes":{},"ids":[]}"#.utf8))
+expect(oldFile.exact == nil, "a file from before this was kept loads, its cursor not trusted")
+
 let capHub = "hub-cap.ts.net:3799"
 let bigText = String(repeating: "x", count: 4000)
 let sOld = ThreadSnapshot(hub: capHub, threadId: "t-old", epoch: "e1", seq: 1, entries: [makeEntry("a1", text: bigText)], older: nil, hashes: [:], ids: ["a1"])

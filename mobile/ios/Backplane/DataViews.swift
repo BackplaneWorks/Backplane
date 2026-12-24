@@ -1,3 +1,5 @@
+import Combine
+import GameController
 import SwiftUI
 import UIKit
 import PhotosUI
@@ -448,7 +450,7 @@ struct DataThreadsView: View {
             } else if !client.hasCachedSidebar && client.conn != .offline {
                 DLoading(text: Tr.t(client.conn == .online ? "Loading…" : "Connecting to the hub…"))
             } else if sectioned { tabs } else { list }
-            if !searching { QuickBar() }
+            if !searching { NeedsBar() }
         }
         .background(BackplaneDesign.background)
         .onAppear { client.markFirstPaint("sidebar") }
@@ -1543,30 +1545,129 @@ struct DataNewThreadSheet: View {
 
 /// One probe per conversation. The VStack lays out all rows, so its
 /// measured height includes merged folds and removal of the final header.
-@MainActor private final class DPrependPosition {
+@MainActor final class DPrependPosition {
     weak var probe: DPrependProbe.View?
-    func capture() -> Bool { probe?.capture() ?? false }
+    /// Where each row is (DRowMark): the views die with their rows.
+    let marks = NSMapTable<NSString, UIView>.strongToWeakObjects()
+    func sample() -> DScrollSample? { probe?.scroller.map(DScrollSample.init) }
+    func capture() { probe?.capture() }
+    /// iOS 17 only: SwiftUI reports no scroll geometry there, so the probe reads it from the scroll view.
+    let samples = PassthroughSubject<DScrollSample, Never>()
+    /// iOS 17 only: true as a drag begins, false once the list is at rest after it.
+    let motion = PassthroughSubject<Bool, Never>()
 }
 
-private struct DPrependProbe: UIViewRepresentable {
+struct DScrollSample {
+    let offsetY, topInset, contentHeight, viewportHeight, visibleMaxY: Double
+    @MainActor init(_ s: UIScrollView) {
+        offsetY = s.contentOffset.y; topInset = s.adjustedContentInset.top; contentHeight = s.contentSize.height
+        viewportHeight = s.bounds.height; visibleMaxY = s.contentOffset.y + s.bounds.height - s.adjustedContentInset.bottom
+    }
+}
+
+/// Behind each row of a conversation: where the row is, for the reader's place when a page lands (DPrependProbe).
+struct DRowMark: UIViewRepresentable {
+    let id: String
+    let position: DPrependPosition
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView(); v.isUserInteractionEnabled = false; v.isAccessibilityElement = false
+        position.marks.setObject(v, forKey: id as NSString)
+        return v
+    }
+    func updateUIView(_ v: UIView, context: Context) { position.marks.setObject(v, forKey: id as NSString) }
+}
+
+/// Whether SwiftUI reports the scroll itself (iOS 18). A debug run can take iOS 17's path on a newer system: BACKPLANE_SCROLL17=1.
+enum DScrollCompat {
+    @MainActor static var assisted: Bool { UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning }
+    /// VoiceOver, Switch Control and a keyboard scroll with no finger on the list: such a scroll is the reader's too (ThreadScrollLogic.movedUp).
+    @MainActor static var fingerless: Bool { assisted || GCKeyboard.coalesced != nil }
+    static let old: Bool = {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["BACKPLANE_SCROLL17"] == "1" { return true }
+        #endif
+        if #available(iOS 18.0, *) { return false }
+        return true
+    }()
+}
+
+struct DPrependProbe: UIViewRepresentable {
     let position: DPrependPosition
     final class View: UIView {
         private weak var scroll: UIScrollView?
-        private var pending: (height: CGFloat, offset: CGFloat, time: TimeInterval)?
-        func capture() -> Bool {
+        private var pending: (rows: [ThreadScrollLogic.RowPlace], height: CGFloat, offset: CGFloat, time: TimeInterval)?
+        var scroller: UIScrollView? {
             var parent = superview
             while let p = parent, !(p is UIScrollView) { parent = p.superview }
-            guard let scroller = parent as? UIScrollView, bounds.height > 0 else { return false }
-            scroll = scroller
-            pending = (bounds.height, scroller.bounds.minY, ProcessInfo.processInfo.systemUptime)
-            return true
+            return parent as? UIScrollView
+        }
+        private func minY(_ id: String, in s: UIScrollView) -> Double? {
+            guard let v = position?.marks.object(forKey: id as NSString), v.window != nil else { return nil }
+            return v.convert(v.bounds, to: s).minY
+        }
+        func capture() {
+            guard let s = scroller, bounds.height > 0 else { return }
+            scroll = s
+            var rows: [ThreadScrollLogic.RowPlace] = []
+            for case let (id as NSString, v as UIView) in (position?.marks.dictionaryRepresentation() ?? [:]) where v.window != nil {
+                let r = v.convert(v.bounds, to: s)
+                if r.maxY > s.bounds.minY, r.minY < s.bounds.maxY { rows.append(.init(id: id as String, minY: r.minY)) }
+            }
+            pending = (rows.sorted { $0.minY < $1.minY }, bounds.height, s.bounds.minY, ProcessInfo.processInfo.systemUptime)
+        }
+        // iOS 17: one sample a run loop, after layout, never from inside it
+        weak var position: DPrependPosition?
+        private var watches: [NSKeyValueObservation] = []
+        private var queued = false
+        private weak var pan: UIPanGestureRecognizer?
+        private var settle: Task<Void, Never>?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard DScrollCompat.old else { return }
+            watches = []; settle?.cancel()
+            pan?.removeTarget(self, action: nil); pan = nil
+            guard window != nil else { return }
+            guard let scroller else { return }
+            watches = [
+                scroller.observe(\.contentOffset) { [weak self] s, _ in MainActor.assumeIsolated { self?.sample(s) } },
+                scroller.observe(\.contentSize) { [weak self] s, _ in MainActor.assumeIsolated { self?.sample(s) } },
+            ]
+            // the finger itself: a drag let go at rest moves nothing, so the offset cannot tell it ended
+            pan = scroller.panGestureRecognizer
+            pan?.addTarget(self, action: #selector(panned))
+        }
+        @objc private func panned(_ g: UIPanGestureRecognizer) {
+            guard let s = g.view as? UIScrollView else { return }
+            switch g.state {
+            case .began: settle?.cancel(); position?.motion.send(true)
+            case .ended, .cancelled, .failed:
+                settle?.cancel()
+                settle = Task { [weak self, weak s] in
+                    repeat {
+                        try? await Task.sleep(for: .milliseconds(80))
+                        if Task.isCancelled { return }
+                    } while s.map { $0.isDragging || $0.isDecelerating } ?? false
+                    self?.position?.motion.send(false)
+                }
+            default: break
+            }
+        }
+        private func sample(_ s: UIScrollView) {
+            guard !queued else { return }
+            queued = true
+            DispatchQueue.main.async { [weak self, weak s] in
+                guard let self else { return }
+                queued = false
+                guard let s else { return }
+                position?.samples.send(DScrollSample(s))
+            }
         }
         override func layoutSubviews() {
             super.layoutSubviews()
             guard let prior = pending, let scroll else { return }
             pending = nil
             guard ProcessInfo.processInfo.systemUptime - prior.time < 0.5 else { return }
-            let delta = bounds.height - prior.height
+            let delta = ThreadScrollLogic.prependShift(before: prior.rows, after: { self.minY($0, in: scroll) }, grown: bounds.height - prior.height)
             guard abs(delta) > 0.25 else { return }
             // Avoid a programmatic scroll animation interrupting deceleration.
             var rect = scroll.bounds
@@ -1577,10 +1678,10 @@ private struct DPrependProbe: UIViewRepresentable {
     func makeUIView(context: Context) -> View {
         let view = View()
         view.isUserInteractionEnabled = false
-        position.probe = view
+        updateUIView(view, context: context)
         return view
     }
-    func updateUIView(_ view: View, context: Context) { position.probe = view }
+    func updateUIView(_ view: View, context: Context) { position.probe = view; view.position = position }
 }
 
 private final class DScrollGeomBox {
@@ -1591,8 +1692,9 @@ private final class DScrollGeomBox {
 }
 
 // The list's one bottom anchor (it opens at the end unless restoring a saved mid-scroll anchor, and keeps the end in view as rows grow),
-// and on iOS 18 whether the reader is at the end or actively dragging/decelerating.
+// and whether the reader is at the end or actively dragging/decelerating.
 struct DStick: ViewModifier {
+    var position: DPrependPosition?
     @Binding var atEnd: Bool
     @Binding var userScrolling: Bool
     var initialAnchorBottom: Bool = true
@@ -1600,16 +1702,31 @@ struct DStick: ViewModifier {
     var onUserDragStart: (() -> Void)? = nil
     var onScrollIdle: ((Double, Double) -> Void)? = nil
     @State private var geom = DScrollGeomBox()
+    @State private var resting: Task<Void, Never>?
+    @State private var last: ThreadScrollLogic.Place?
+    @State private var movedAt: TimeInterval = 0
+    /// A scroll with no finger on the list, once for each: `onUserDragStart` is what a finger's calls.
+    private func fingerless(_ place: ThreadScrollLogic.Place) {
+        defer { last = place }
+        guard !suppressAtEndUpdates, ThreadScrollLogic.movedUp(place, from: last) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - movedAt > 0.3 { onUserDragStart?() }
+        movedAt = now
+    }
+    private var legacyAtEnd: Bool {
+        ThreadScrollLogic.isAtEnd(contentHeight: geom.contentHeight, visibleMaxY: geom.visibleMaxY, visibleHeight: geom.visibleHeight,
+                                  previouslyAtEnd: atEnd, userScrolling: userScrolling)
+    }
 
     func body(content: Content) -> some View {
-        if #available(iOS 18, *) {
+        if #available(iOS 18, *), !DScrollCompat.old {
             content
                 .defaultScrollAnchor(initialAnchorBottom ? .bottom : .top)
-                .onScrollPhaseChange { _, newPhase in
+                .onScrollPhaseChange { oldPhase, newPhase in
                     let active = newPhase == .tracking || newPhase == .interacting || newPhase == .decelerating
                     if userScrolling != active { userScrolling = active }
                     if newPhase == .tracking || newPhase == .interacting {
-                        onUserDragStart?()
+                        if oldPhase != .tracking { onUserDragStart?() }
                     } else if newPhase == .idle {
                         if !suppressAtEndUpdates {
                             let settledAtEnd = ThreadScrollLogic.isAtEnd(
@@ -1644,8 +1761,38 @@ struct DStick: ViewModifier {
                     guard !suppressAtEndUpdates else { return }
                     if atEnd != v { atEnd = v }
                 }
+                // (nothing to report, so no work, while a finger scrolls or for a reader who only has fingers)
+                .onScrollGeometryChange(for: ThreadScrollLogic.Place?.self) { g in
+                    DScrollCompat.fingerless && !userScrolling ? .init(offset: g.contentOffset.y, height: g.contentSize.height, viewport: g.containerSize.height,
+                                                                       visible: g.containerSize.height - g.contentInsets.top - g.contentInsets.bottom) : nil
+                } action: { _, now in
+                    if let now { fingerless(now) } else { last = nil }
+                }
         } else {
-            content.defaultScrollAnchor(initialAnchorBottom ? .bottom : .top)
+            content
+                .defaultScrollAnchor(initialAnchorBottom ? .bottom : .top)
+                .onReceive(position?.samples ?? PassthroughSubject()) { s in
+                    geom.contentHeight = s.contentHeight; geom.visibleHeight = s.viewportHeight
+                    geom.visibleMinY = s.offsetY + s.topInset; geom.visibleMaxY = s.visibleMaxY
+                    // only the reader's own motion leaves the end; arriving there counts however it happened
+                    let end = legacyAtEnd
+                    if DScrollCompat.fingerless, !userScrolling { // no finger says when it ends: it has when no more comes
+                        fingerless(.init(offset: s.offsetY, height: s.contentHeight, viewport: s.viewportHeight, visible: s.visibleMaxY - s.offsetY - s.topInset))
+                        resting?.cancel()
+                        resting = Task {
+                            guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
+                            onScrollIdle?(geom.visibleMinY, geom.contentHeight)
+                        }
+                    } else { last = nil }
+                    guard !suppressAtEndUpdates, end != atEnd, end || userScrolling || DScrollCompat.fingerless else { return }
+                    atEnd = end
+                }
+                .onReceive(position?.motion ?? PassthroughSubject()) { moving in
+                    if userScrolling != moving { userScrolling = moving }
+                    if moving { onUserDragStart?(); return }
+                    if !suppressAtEndUpdates, atEnd != legacyAtEnd { atEnd = legacyAtEnd }
+                    onScrollIdle?(geom.visibleMinY, geom.contentHeight)
+                }
         }
     }
 }
@@ -1726,9 +1873,11 @@ struct DataThreadView: View {
     @State private var modelSheet = false
     @State private var noChoice = DNewThreadChoice()
     @State private var openRuns: Set<String> = []
+    @State private var splitRuns: Set<String> = [] // every run opened on this visit (DataFold.rows)
     @State private var atEnd: Bool
     @State private var userScrolling = false
     @State private var userHasScrolled = false
+    @State private var drags = 0            // the reader's drags, counted: each may load on
     @State private var anchorEntryId: String?
     @State private var restoringAnchor: Bool
     private let initialAnchorBottom: Bool
@@ -1783,7 +1932,6 @@ struct DataThreadView: View {
         return true
     }
     @State private var caret: (at: Int, rev: Int)?
-    @State private var prependAnchor: String?
     @State private var prependPosition = DPrependPosition()
     @State private var initialFillPages = 0
     // the draft's reference words of every sigil (feature skillrefs): the refs the hub gave (mentions.resolve) or a pick made, by the word as written,
@@ -1849,6 +1997,7 @@ struct DataThreadView: View {
         return Array(filtered.suffix(10))
     }
     private var running: Bool { thread?.state == "working" }
+    private var rows: [DRow] { DataFold.rows(list, running: running, split: splitRuns) }
     /// The draft's reference words the hub has not been asked about, in one line: what mentions.resolve is asked next ("" for nothing to ask).
     private var refAsk: String {
         guard client.has("skillrefs"), client.conn == .online, !id.isEmpty else { return "" }
@@ -1875,14 +2024,14 @@ struct DataThreadView: View {
     }
 
     // Keep the layout and modifier chains in separate expressions for the Swift type checker.
-    private func readEarlier() {
-        client.loadOlder(id) {
+    private func readEarlier(retry: Bool = false) {
+        client.loadOlder(id, retry: retry) {
+            if atEnd, let s = prependPosition.sample(), userHasScrolled, s.contentHeight > s.viewportHeight + 1,
+               ThreadScrollLogic.isAtTop(offsetY: s.offsetY, topInset: s.topInset) { atEnd = false } // at the top of a list hardly taller than the screen: they stay where they are
             guard !atEnd else { return }
             // Measure at delivery so motion while the request was in flight
             // is part of the retained position.
-            if !prependPosition.capture() {
-                prependAnchor = DataFold.rows(list, running: running).first?.id
-            }
+            prependPosition.capture()
         }
     }
 
@@ -1890,23 +2039,17 @@ struct DataThreadView: View {
         ScrollView {
             // A VStack, not a LazyVStack: once a message with a picture and words was sent, the lazy stack's placement never settled
             // (the main thread at 100% in LazySubviewPlacements, no view of ours re-run, the screen frozen). A page is 40 entries with
-            // tool runs folded, so the rows are few; older pages come only when asked, by the row below, never by a row appearing.
+            // tool runs folded, so the rows are few; older pages come as the reader nears the top (DTopLoadObserver), never by a row appearing:
+            // in a VStack every row appears at once, so an onAppear would pull the whole history.
             VStack(alignment: .leading, spacing: 8) {
-                // a tap, as on Android: in a VStack every row appears at once, so an onAppear here would pull the whole history page by page
-                if client.older[id] != nil {
-                    Button {
-                        atEnd = false
-                        readEarlier()
-                    } label: { Text(Tr.t("load earlier")).dui(13).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, minHeight: 36) }
-                        .buttonStyle(.plain).accessibilityIdentifier("data.thread.older")
-                }
-                ForEach(DataFold.rows(list, running: running)) { r in
+                ForEach(rows) { r in
                     switch r {
                     case .entry(let e): DataEntryRow(client: client, thread: id, entry: e, goTo: { mark = $0; findGo = $0 }, reply: { client.startReply(id, $0) })
                         // the message a find or a search hit went to
                         .background { if mark == e.id { Rectangle().fill(BackplaneDesign.accent.opacity(0.12)).overlay(alignment: .leading) { Rectangle().fill(BackplaneDesign.accent).frame(width: 2) }.padding(-4).accessibilityElement().accessibilityLabel(Tr.k("ios.thread.marked")).accessibilityIdentifier("data.thread.marked") } }
+                        .background { DRowMark(id: e.id, position: prependPosition) }
                         .id(e.id)
-                    case .fold(let f): DataFoldRow(client: client, thread: id, fold: f, openRuns: $openRuns).id(r.id)
+                    case .fold(let f): DataFoldRow(client: client, thread: id, fold: f, openRuns: $openRuns).background { DRowMark(id: r.id, position: prependPosition) }.id(r.id)
                     }
                 }
                 if list.isEmpty && client.loadedThreads.contains(id) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(BackplaneDesign.dim).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
@@ -1920,18 +2063,20 @@ struct DataThreadView: View {
             .background(DPrependProbe(position: prependPosition))
         }
         // Stay ahead of a reader even if the next page adds only a folded row.
-        .modifier(DTopLoadObserver(cursor: client.older[id]) {
-            guard ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: userHasScrolled, atEnd: atEnd, restoringAnchor: restoringAnchor, hasOlder: client.older[id] != nil) else { return }
-            readEarlier()
-        })
-        .modifier(DInitialFillObserver(enabled: fullWindowReady && atEnd && client.loadedThreads.contains(id) && client.older[id] != nil) { contentH, viewH in
+        .modifier(DTopLoadObserver(
+            position: prependPosition, cursor: client.older[id], drag: drags,
+            open: client.conn != .connecting && !client.olderFailed.contains(id),
+            ready: { ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: userHasScrolled, atEnd: atEnd, restoringAnchor: restoringAnchor, atTop: $0) },
+            onArrive: { readEarlier() }
+        ))
+        .modifier(DInitialFillObserver(position: prependPosition, cursor: client.older[id], enabled: client.conn == .online && !client.olderFailed.contains(id) && fullWindowReady && atEnd && client.loadedThreads.contains(id) && client.older[id] != nil) { contentH, viewH in
             if ThreadScrollLogic.shouldAutoFillViewport(
                 contentHeight: contentH, viewportHeight: viewH,
                 hasOlder: client.older[id] != nil, loaded: client.loadedThreads.contains(id),
-                fullWindowReady: fullWindowReady, pagesFetched: initialFillPages
-            ) {
+                fullWindowReady: fullWindowReady, pagesFetched: initialFillPages, assisted: DScrollCompat.assisted
+            ), !client.loadingOlder(id) {
                 initialFillPages += 1
-                client.loadOlder(id)
+                readEarlier() // (a run may be opened and read before it lands: their place is kept then too)
             }
         })
     }
@@ -1941,12 +2086,14 @@ struct DataThreadView: View {
             messageList
                 .environment(\.foldScroll, proxy)
                 .modifier(DStick(
+                    position: prependPosition,
                     atEnd: $atEnd,
                     userScrolling: $userScrolling,
                     initialAnchorBottom: initialAnchorBottom,
                     suppressAtEndUpdates: restoringAnchor || expandingInitialWindow,
                     onUserDragStart: {
                         userHasScrolled = true
+                        drags += 1
                         if restoringAnchor {
                             restoreTask?.cancel()
                             restoreTask = nil
@@ -1970,13 +2117,6 @@ struct DataThreadView: View {
                     }
                 ))
                 .scrollDismissesKeyboard(.interactively)
-                .onChange(of: list.first?.id) { _, _ in
-                    if let target = ThreadScrollAnchor.prependTarget(prevFirstId: prependAnchor, newIds: DataFold.rows(list, running: running).map(\.id)) {
-                        prependAnchor = nil
-                        var tx = Transaction(); tx.disablesAnimations = true
-                        withTransaction(tx) { proxy.scrollTo(target, anchor: .top) }
-                    }
-                }
                 .onChange(of: atEnd) { _, isAtEnd in
                     guard !restoringAnchor, !expandingInitialWindow else { return }
                     if isAtEnd {
@@ -2045,13 +2185,19 @@ struct DataThreadView: View {
                 // Search in thread: to the message, loading earlier pages until it is here (a few at most)
                 .task(id: findGo) {
                     guard let m = findGo else { return }
-                    for _ in 0..<30 {
+                    for n in 0..<30 {
                         if list.contains(where: { $0.id == m }) { atEnd = false; mark = m; withAnimation { proxy.scrollTo(m, anchor: .center) }; break }
                         if client.older[id] == nil { notice = "That message is no longer in this thread."; break }
-                        client.loadOlder(id); try? await Task.sleep(for: .milliseconds(400))
+                        // looking for it is asking: once past an earlier failure, and no further than the next (its Retry shows)
+                        if n > 0, client.olderFailed.contains(id) { break }
+                        readEarlier(retry: n == 0)
+                        guard (try? await Task.sleep(for: .milliseconds(400))) != nil else { return } // another search took over
                     }
                     findGo = nil
                 }
+                .onChange(of: openRuns) { _, now in splitRuns.formUnion(now) }
+                // over the rows, not one of them: it comes and goes without moving what is being read
+                .overlay(alignment: .top) { DOlderNotice(client: client, thread: id, retry: { readEarlier(retry: true) }) }
                 .overlay(alignment: .bottomTrailing) {
                     if !atEnd && !list.isEmpty {
                         Button {
@@ -2118,7 +2264,7 @@ struct DataThreadView: View {
             }
             let queued = client.queueRows(id)
             if !queued.isEmpty || client.queueError[id] != nil { DataQueueStrip(client: client, thread: id, rows: queued) }
-            QuickBar(thread: id, running: thread?.state == "working")
+            NeedsBar(thread: id)
             composer
                 .fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(1)
@@ -2246,6 +2392,8 @@ struct DataThreadView: View {
                     }.accessibilityIdentifier("data.chat.term")
                 }
             }
+            // with a draft in the box the composer's button is Send
+            if running { Button(Tr.t("Stop"), systemImage: "stop.fill") { Task { await client.interrupt(id) } }.accessibilityIdentifier("data.thread.stop") }
             if let b = buy { Button(streamed(Tr.t(b.label)), systemImage: "cart") { startBuy() } }
             // the find bar when the hub has `find`; else the older sheet of hits
             if client.has("find") { Button(Tr.k("ios.find.bar"), systemImage: "magnifyingglass") { findOpen = true; findFocus = true } }
@@ -2980,43 +3128,103 @@ struct DataWorkPanel: View {
     }
 }
 
-enum ThreadScrollAnchor {
-    /// Returns the row id to anchor on after older rows prepend ahead of `prevFirstId`.
-    static func prependTarget(prevFirstId: String?, newIds: [String]) -> String? {
-        guard let prev = prevFirstId, !prev.isEmpty, let idx = newIds.firstIndex(of: prev), idx > 0 else { return nil }
-        return prev
-    }
-}
-
-/// A bounded chain for short pages. A new cursor can trigger another
-/// request only while the reader is still in the runway.
+/// Asks for the next older page while the reader is near the top (ThreadScrollLogic.OlderGate decides).
 private struct DTopLoadObserver: ViewModifier {
+    let position: DPrependPosition
     let cursor: String?
+    let drag: Int
+    /// The connection may be asked, and no failure waits for Retry.
+    let open: Bool
+    /// Whether the reader's place allows it, given whether the list is at its very top (an under-filled one is).
+    let ready: (Bool) -> Bool
     let onArrive: () -> Void
     private struct Runway: Equatable {
-        let inside: Bool
-        let cursor: String?
+        var inside = false
+        var atTop = false
+        var ready = false
+        var cursor: String?
+        var drag = 0
     }
-    @State private var chained = 0
+    private final class Box { var gate = ThreadScrollLogic.OlderGate(); var last = Runway(); var queued = false }
+    @State private var box = Box()
+
+    private func runway(offsetY: Double, topInset: Double, contentHeight: Double, viewportHeight: Double) -> Runway {
+        let under = ThreadScrollLogic.isUnderfilled(contentHeight: contentHeight, viewportHeight: viewportHeight)
+        let inside = under || ThreadScrollLogic.isNearTop(offsetY: offsetY, topInset: topInset, contentHeight: contentHeight, viewportHeight: viewportHeight)
+        let top = under || ThreadScrollLogic.isAtTop(offsetY: offsetY, topInset: topInset)
+        return Runway(inside: inside, atTop: top, ready: open && ready(top), cursor: inside ? cursor : nil, drag: drag)
+    }
+    /// Decided after layout, on the last sample: a prepended page grows the content before the probe moves the offset, and a decision
+    /// between the two would take the reader to be at the top and pull page after page.
+    private func consider(_ r: Runway?) {
+        if let r { box.last = r }
+        guard !box.queued else { return }
+        box.queued = true
+        DispatchQueue.main.async {
+            box.queued = false
+            // as it is laid out now: a sample may still be of the place before the page that just landed
+            let last = position.sample().map { runway(offsetY: $0.offsetY, topInset: $0.topInset, contentHeight: $0.contentHeight, viewportHeight: $0.viewportHeight) } ?? box.last
+            // the reader and the connection as they are now; also right when no geometry moved (the hub is back, a page folded away unseen)
+            if box.gate.shouldAsk(inside: last.inside, ready: open && ready(last.atTop), cursor: last.inside ? cursor : nil, drag: drag) { onArrive() }
+        }
+    }
 
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
+        observed(content)
+            .onChange(of: open) { _, _ in consider(nil) }
+            .onChange(of: cursor) { _, _ in consider(nil) }
+    }
+    @ViewBuilder private func observed(_ content: Content) -> some View {
+        if #available(iOS 18.0, *), !DScrollCompat.old {
             // Sample the cursor together with the new layout. A tall page
             // moves us out of range before we can ask for another one.
             content.onScrollGeometryChange(for: Runway.self) { geo in
-                let inside = ThreadScrollLogic.isNearTop(offsetY: Double(geo.contentOffset.y),
-                    topInset: Double(geo.contentInsets.top), contentHeight: Double(geo.contentSize.height),
-                    viewportHeight: Double(geo.containerSize.height))
-                return Runway(inside: inside, cursor: inside ? cursor : nil)
-            } action: { old, new in
-                guard new.inside, new.cursor != nil else { chained = 0; return }
-                if !old.inside { chained = 0 }
-                guard chained < 4 else { return }
-                chained += 1
-                onArrive()
-            }
+                runway(offsetY: Double(geo.contentOffset.y), topInset: Double(geo.contentInsets.top),
+                       contentHeight: Double(geo.contentSize.height), viewportHeight: Double(geo.containerSize.height))
+            } action: { _, new in consider(new) }
         } else {
-            content
+            content.onReceive(position.samples) { s in
+                consider(runway(offsetY: s.offsetY, topInset: s.topInset, contentHeight: s.contentHeight, viewportHeight: s.viewportHeight))
+            }
+        }
+    }
+}
+
+/// Older pages load unseen. This says so only when one is slow, and offers Retry only when one failed.
+private struct DOlderNotice: View {
+    let client: DataClient
+    let thread: String
+    let retry: () -> Void
+    @State private var slow = false
+
+    var body: some View {
+        let failed = client.olderFailed.contains(thread), loading = client.loadingOlder(thread)
+        Group {
+            if failed {
+                HStack(spacing: 10) {
+                    Text(Tr.k("thread.older.failed")).dui(13).foregroundStyle(BackplaneDesign.dim)
+                    Button(Tr.t("Retry")) { if client.conn == .online { retry() } else if client.conn == .offline { client.connect() } }
+                        .buttonStyle(.plain).dui(13, weight: .semibold).foregroundStyle(BackplaneDesign.accentText)
+                        .frame(minHeight: 36).contentShape(Rectangle()).accessibilityIdentifier("data.thread.older.retry")
+                }.modifier(Chip())
+            } else if loading && slow {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(Tr.k("thread.older.loading")).dui(13).foregroundStyle(BackplaneDesign.dim)
+                }.frame(minHeight: 28).modifier(Chip()).allowsHitTesting(false).accessibilityIdentifier("data.thread.older.loading")
+            }
+        }
+        .task(id: loading) {
+            slow = false
+            guard loading, (try? await Task.sleep(for: .milliseconds(350))) != nil else { return }
+            slow = true
+        }
+    }
+    private struct Chip: ViewModifier {
+        func body(content: Content) -> some View {
+            content.padding(.horizontal, 12)
+                .background(BackplaneDesign.raised, in: Capsule()).overlay(Capsule().strokeBorder(BackplaneDesign.line, lineWidth: 1))
+                .padding(.top, 8)
         }
     }
 }
@@ -3024,10 +3232,25 @@ private struct DTopLoadObserver: ViewModifier {
 /// Observes `ScrollView` content vs container height on iOS 18+ so short initial thread pages can
 /// pull earlier history until the viewport is filled (#2425).
 private struct DInitialFillObserver: ViewModifier {
+    let position: DPrependPosition
+    let cursor: String?
     let enabled: Bool
     let onMeasure: (Double, Double) -> Void
+    private final class Box { var dims: [Double] = [] }
+    @State private var box = Box()
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
+        // a page that only adds to a folded run, or shows nothing, leaves the size as it was, and so may the thread's window opening: look again
+        // once it is laid out
+        observed(content).onChange(of: enabled ? cursor : nil, initial: true) { _, now in
+            guard now != nil else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(100))
+                if enabled, let s = position.sample() { onMeasure(s.contentHeight, s.viewportHeight) }
+            }
+        }
+    }
+    @ViewBuilder private func observed(_ content: Content) -> some View {
+        if #available(iOS 18.0, *), !DScrollCompat.old {
             content.onScrollGeometryChange(for: [Double].self) { geo in
                 [Double(geo.contentSize.height), Double(geo.containerSize.height)]
             } action: { _, dims in
@@ -3035,7 +3258,11 @@ private struct DInitialFillObserver: ViewModifier {
                 onMeasure(dims[0], dims[1])
             }
         } else {
-            content
+            content.onReceive(position.samples) { s in
+                let dims = [s.contentHeight, s.viewportHeight]
+                guard enabled, dims != box.dims else { return }
+                box.dims = dims; onMeasure(dims[0], dims[1])
+            }
         }
     }
 }

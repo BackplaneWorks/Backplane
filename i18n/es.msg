@@ -3475,7 +3475,6 @@ android.photo.bad = No se pudo leer esa foto.
 android.camera.failed = La cámara no inició.
 android.camera.off = El acceso a la cámara está desactivado para Backplane. Actívalo en Ajustes o elige una foto en su lugar.
 android.message.gone = Ese mensaje ya no está en este hilo.
-android.load.earlier = cargar anteriores
 android.thread.empty = Inicia una conversación.
 android.composer.hint = Pregunta lo que sea: @bot, >hilo, ~máquina, %proyecto, #sala, &modelo, $skill, /btw
 android.pictures.old = Este hub aún no acepta imágenes (actualízalo).
@@ -4497,13 +4496,11 @@ surface.quiet = Sin actividad
 surface.open.thread = Abrir hilo
 surface.mute.hour = Silenciar 1 hora
 surface.talk = Hablar
-surface.talk.hold = Hablar, o mantén pulsado
 surface.voice.reply = Responder por voz
 surface.voice.listening = Escuchando
 surface.voice.thinking = Pensando
 surface.voice.speaking = Hablando
 surface.voice.idle = Toca para hablar
-surface.voice.release = Suelta para enviar
 surface.voice.with = Hablando con
 surface.voice.interrupt = Interrumpir
 surface.voice.hint.send = Se envía cuando haces una pausa. Toca para enviar ya.
@@ -4833,7 +4830,6 @@ ios.devices.lastseen = Visto por última vez\s
 ios.pad.length.ask = Longitud, p. ej. 40 mm
 ios.licences = Licencias
 ios.links.none = Aquí aparecen los enlaces creados con Añadir un dispositivo y las invitaciones creadas en Bots para vincular una máquina.
-ios.thread.older = cargar anteriores
 ios.mech.loading = Cargando modelo 3D…
 ios.thread.detach = Mover al nivel superior
 ios.accounts.name = Nombre (Trabajo, Personal)
@@ -6292,6 +6288,10 @@ push.mail.snoozed = POSPUESTO
 push.mail.none = Ningún correo coincide.
 push.mail.open = Abrir
 push.mail.done = Hecho
+
+# ---- thread history: older pages load as the reader scrolls up (GPUI, iOS, Android) ----
+thread.older.failed = No se pudieron cargar los mensajes anteriores
+thread.older.loading = Cargando anteriores…
 
 # ---- skill pills: a $skill word drawn as a pill, in a message and in the draft ----
 skill.pill.kind = skill

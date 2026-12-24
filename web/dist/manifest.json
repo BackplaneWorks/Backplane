@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 854335,
+  "totalAssetGzipBytes": 854298,
   "styleTokensSha256": "42cabf2dec672dd07bf6bb9a646c129cee8f4e1630cd9c0dfdf28d53b35d7bae",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -23,7 +23,6 @@
     "android.hub.machines.approve",
     "android.hub.tools.can.run.builds.and.tools",
     "android.hub.tools.cannot.run.builds.and.tools",
-    "android.load.earlier",
     "android.picture.bad",
     "android.post",
     "android.sub.asked",
@@ -1092,7 +1091,7 @@
     "web.usage.empty",
     "web.usage.loading"
   ],
-  "i18nSubsetSha256": "ed3f0d560e83623326fa1ed621ea7a7a449c92ae5427317bb9b75f114c12e997",
+  "i18nSubsetSha256": "d8ae033ede38fe1b9e80252d5b8953989af44f291d6fd249784df5bf227d19b7",
   "inputs": {
     "web/src/accounts-model.ts": "38bcc76cfba71f013f1e56c8183dff40195ed0023c8f7a70108d3954515c026b",
     "web/src/accounts.ts": "3211bddb56caa47924cb2fb924d99a568bebf7fd1b0e286de325c92de5034718",
@@ -1234,7 +1233,7 @@
     "web/vendor/xterm/addon-fit.js": "bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089",
     "web/vendor/xterm/xterm.css": "ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6",
     "web/vendor/xterm/xterm.js": "1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495",
-    "web/build.ts": "6e62b7a8eab9fe447d61f380fb7f5c42c9f43c2fa2d4c371310193dca25e0664",
+    "web/build.ts": "7ab6961e9e349f6c346a88eb17157491dc9c14765ffc086c66f66c871ef92b2a",
     "assets/providers/claude.svg": "2d6fda79eb18ddccca35b799eeb3cece0dfabc22520ce3b10abd25668df9fa93",
     "assets/providers/codex.svg": "71f7c8cae66142a92f69e2681dff60da996b64e1a64495a21e14c1ef40f3b277",
     "assets/providers/grok.svg": "752909b823c8d6e0262a7495b76a09950bcd11652a46c5796b47499ada6226ec",
@@ -1249,9 +1248,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 1249064,
-      "gzipBytes": 371703,
-      "sha256": "c5aa8e8694cf4ce419745f5498e599486732a2ba50942a87f1d5211f397ffaf9"
+      "bytes": 1248964,
+      "gzipBytes": 371666,
+      "sha256": "396ae44a454301d33518a5df93ca5be145e69a8f3a10eb4b3bbd9fd9248e6cc2"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1246343,
