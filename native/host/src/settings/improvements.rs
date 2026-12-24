@@ -62,7 +62,14 @@ pub fn pick_projects(rows: &[Row], q: &str, last: &str) -> (Vec<Row>, String) {
 }
 /// Every project a request may go to: this machine's that are not removed and whose folder is there, and the shown linked machines'.
 pub async fn all_projects(hub: &Arc<Hub>) -> Vec<Row> {
-    let mut rows: Vec<Row> = { let m = hub.model().await; m.projects.iter().filter(|(id, p)| !p.removed && !p.root.is_empty() && id.as_str() != crate::sidebar::SCRATCH && std::path::Path::new(&p.root).is_dir()).map(|(id, p)| Row { id: id.clone(), title: p.title.clone(), root: p.root.clone(), machine: String::new() }).collect() };
+    let mut rows: Vec<Row> = {
+        let m = hub.model().await;
+        m.projects.iter()
+            .filter(|(id, p)| !p.removed && !p.root.is_empty() && id.as_str() != crate::sidebar::SCRATCH)
+            .map(|(id, p)| Row { id: id.clone(), title: p.title.clone(), root: p.root.clone(), machine: String::new() })
+            .collect()
+    };
+    rows.retain(|r| std::path::Path::new(&r.root).is_dir());
     hub.mirrors().shown(|far| for (name, st) in far { for (id, p) in &st.projects { if !p.removed && !p.root.is_empty() && crate::net::far::is(id) { rows.push(Row { id: id.clone(), title: p.title.clone(), root: p.root.clone(), machine: name.clone() }) } } });
     rows
 }

@@ -1534,26 +1534,34 @@ async fn sanitize_browser_plan_params(hub: &Arc<Hub>, m: &str, p: &Value) -> Res
         }
         return Err(err("pro (the project's .kicad_pro)"));
     }
-    let roots = {
+    let (proj_roots, worktrees): (Vec<String>, Vec<String>) = {
         let g = hub.model().await;
-        let mut raw_roots: Vec<String> = Vec::new();
-        for proj in g.projects.values().filter(|pr| !pr.removed && !pr.root.is_empty()) {
-            raw_roots.push(proj.root.clone());
-            raw_roots.push(crate::files::kicad::canonical::design_root(&proj.root));
-        }
-        for t in g.threads.values().filter(|t| !t.deleted && !t.worktree.is_empty()) {
-            raw_roots.push(crate::files::kicad::canonical::design_root(&t.worktree));
-        }
-        let mut out = Vec::new();
-        for r in raw_roots {
-            if let Ok(c) = crate::plat::fs::canonicalize(std::path::Path::new(&r)) {
-                if c.is_dir() && !out.contains(&c) && !too_wide_plan_root(&c) {
-                    out.push(c);
-                }
+        let prs = g.projects.values()
+            .filter(|pr| !pr.removed && !pr.root.is_empty())
+            .map(|pr| pr.root.clone())
+            .collect();
+        let wts = g.threads.values()
+            .filter(|t| !t.deleted && !t.worktree.is_empty())
+            .map(|t| t.worktree.clone())
+            .collect();
+        (prs, wts)
+    };
+    let mut raw_roots: Vec<String> = Vec::with_capacity(proj_roots.len() * 2 + worktrees.len());
+    for pr in proj_roots {
+        raw_roots.push(crate::files::kicad::canonical::design_root(&pr));
+        raw_roots.push(pr);
+    }
+    for wt in worktrees {
+        raw_roots.push(crate::files::kicad::canonical::design_root(&wt));
+    }
+    let mut roots = Vec::new();
+    for r in raw_roots {
+        if let Ok(c) = crate::plat::fs::canonicalize(std::path::Path::new(&r)) {
+            if c.is_dir() && !roots.contains(&c) && !too_wide_plan_root(&c) {
+                roots.push(c);
             }
         }
-        out
-    };
+    }
     let (real, real_pcb) = check_browser_plan_path(&roots, &hub.cfg.home, raw).map_err(err)?;
     let mut q = p.clone();
     if let Some(o) = q.as_object_mut() {

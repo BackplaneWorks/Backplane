@@ -1317,7 +1317,17 @@ impl RpcHandler for KicadRpc {
                     // the thread the edit goes as: the one this connection shows (desktop), or the one a browser names; the board must be of its
                     // project (its root, or its worktree's main copy), so a board of another project shown beside it is never saved as this thread
                     let Some(thread) = crate::session::target_thread(who.client).or_else(|| Some(s("thread")).filter(|t| !t.is_empty())) else { return fail("Open the board in a thread") };
-                    let root = { let m = hub.model().await; m.threads.get(&thread).and_then(|t| if !t.worktree.is_empty() { Some(super::canonical::design_root(&t.worktree)) } else { m.projects.get(&t.project).filter(|p| !p.removed).map(|p| p.root.clone()) }) };
+                    let root_raw = {
+                        let m = hub.model().await;
+                        m.threads.get(&thread).and_then(|t| {
+                            if !t.worktree.is_empty() {
+                                Some((true, t.worktree.clone()))
+                            } else {
+                                m.projects.get(&t.project).filter(|p| !p.removed).map(|p| (false, p.root.clone()))
+                            }
+                        })
+                    };
+                    let root = root_raw.map(|(is_wt, r)| if is_wt { super::canonical::design_root(&r) } else { r });
                     if !root.is_some_and(|r| !r.is_empty() && super::is_under(&file, &r)) { return fail("That board is not of this thread's project") }
                     let Some(ag) = super::bomedit::agents() else { return fail("The hub's agents are not running") };
                     let (ok, r) = ag.tool_kicad_edit(&thread, &json!({"path": file, "ops": [op], "message": "Optimize tracks", "show": false, "person_seen": true, "check": false})).await;

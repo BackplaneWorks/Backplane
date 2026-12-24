@@ -534,23 +534,58 @@ const FOLDER_GONE_TTL: Duration = Duration::from_secs(10);
 const FOLDER_GONE_CACHE_CAP: usize = 2048;
 static FOLDER_GONE_CACHE: std::sync::LazyLock<Mutex<HashMap<String, (std::time::Instant, bool)>>> =
     std::sync::LazyLock::new(Default::default);
+static FOLDER_GONE_INFLIGHT: std::sync::LazyLock<Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
 #[cfg(test)]
 pub(crate) fn folder_gone_cache_clear() {
     FOLDER_GONE_CACHE.lock().unwrap().clear();
+    FOLDER_GONE_INFLIGHT.lock().unwrap().clear();
 }
 
 /// A project whose folder is not there any more (moved, deleted, an unplugged drive): its row says `gone`, and a phone's project page says so in red
-/// under the path, as the desktop's page does. Cached briefly (10s) so `projects.list` and `far_pushes` avoid 100+ synchronous `Path::is_dir()` syscalls.
+/// under the path, as the desktop's page does. Cached briefly (10s) so `projects.list`, `sections::page`, and `far_pushes` avoid synchronous `Path::is_dir()` syscalls.
 pub(crate) fn folder_gone(root: &str) -> bool {
+    folder_gone_cached(root, false)
+}
+
+/// Like `folder_gone`, but when `nonblocking` is true (e.g. under `state.read`), never runs synchronous `Path::is_dir()`
+/// on stale or cold-miss entries: returns the cached value (or `false` on cold miss) and refreshes asynchronously.
+pub(crate) fn folder_gone_cached(root: &str, nonblocking: bool) -> bool {
     if root.is_empty() { return false }
     let now = std::time::Instant::now();
-    {
+    let stale_val = {
         let cache = FOLDER_GONE_CACHE.lock().unwrap();
         if let Some(&(at, gone)) = cache.get(root) {
             if now.saturating_duration_since(at) < FOLDER_GONE_TTL {
                 return gone;
             }
+            Some(gone)
+        } else {
+            None
         }
+    };
+    if nonblocking {
+        if FOLDER_GONE_INFLIGHT.lock().unwrap().insert(root.to_string()) {
+            let r = root.to_string();
+            let work = move || {
+                let gone = !std::path::Path::new(&r).is_dir();
+                let ts = std::time::Instant::now();
+                {
+                    let mut cache = FOLDER_GONE_CACHE.lock().unwrap();
+                    if cache.len() >= FOLDER_GONE_CACHE_CAP && !cache.contains_key(&r) {
+                        cache.clear();
+                    }
+                    cache.insert(r.clone(), (ts, gone));
+                }
+                FOLDER_GONE_INFLIGHT.lock().unwrap().remove(&r);
+            };
+            if let Ok(h) = tokio::runtime::Handle::try_current() {
+                h.spawn_blocking(work);
+            } else {
+                std::thread::spawn(work);
+            }
+        }
+        return stale_val.unwrap_or(false);
     }
     let gone = !std::path::Path::new(root).is_dir();
     let mut cache = FOLDER_GONE_CACHE.lock().unwrap();
@@ -1385,15 +1420,41 @@ struct SidebarSectionsEntry {
     value: Arc<Value>,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct SidebarJumpKey {
+    store_path: std::path::PathBuf,
+    jump_rev: u64,
+    mirrors_gen: u64,
+    mirrors_state_gen: u64,
+    mirrors_names: Vec<(String, String)>,
+    registry_fp: u64,
+    roots_gen: u64,
+    hw_gen: u64,
+    machine: String,
+}
+
+struct SidebarJumpEntry {
+    key: SidebarJumpKey,
+    valid_from: u64,
+    valid_until: u64,
+    value: Arc<Value>,
+}
+
 const SIDEBAR_SECTIONS_CACHE_CAP: usize = 16;
+const SIDEBAR_JUMP_CACHE_CAP: usize = 4;
 static SIDEBAR_SECTIONS_CACHE: std::sync::LazyLock<Mutex<Vec<SidebarSectionsEntry>>> =
+    std::sync::LazyLock::new(Default::default);
+static SIDEBAR_JUMP_CACHE: std::sync::LazyLock<Mutex<Vec<SidebarJumpEntry>>> =
     std::sync::LazyLock::new(Default::default);
 #[cfg(test)]
 static SIDEBAR_SECTIONS_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(test)]
 pub(super) fn sidebar_sections_cache_hits() -> u64 { SIDEBAR_SECTIONS_HITS.load(std::sync::atomic::Ordering::Relaxed) }
 #[cfg(test)]
-pub(super) fn sidebar_sections_cache_clear() { SIDEBAR_SECTIONS_CACHE.lock().unwrap().clear(); }
+pub(super) fn sidebar_sections_cache_clear() {
+    SIDEBAR_SECTIONS_CACHE.lock().unwrap().clear();
+    SIDEBAR_JUMP_CACHE.lock().unwrap().clear();
+}
 
 pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result<Value, Value> {
     prof!("data.sidebar.sections");
@@ -1475,7 +1536,36 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
     let _nb_roots = crate::mirror::NonblockingRootsGuard::enter();
     let _nb_hw = crate::present::sections::NonblockingHwGuard::enter();
     let open: std::collections::HashSet<String> = cache_key.open.iter().cloned().collect();
-    let (v, valid_until, actual_revs, warm_plan, keep_arcs) = pol.with_state(|st| {
+    let jump_key = if want_jump {
+        Some(SidebarJumpKey {
+            store_path: cache_key.store_path.clone(),
+            jump_rev: st_jump_rev,
+            mirrors_gen: cache_key.mirrors_gen,
+            mirrors_state_gen: cache_key.mirrors_state_gen,
+            mirrors_names: cache_key.mirrors_names.clone(),
+            registry_fp: cache_key.registry_fp,
+            roots_gen: cache_key.roots_gen,
+            hw_gen: cache_key.hw_gen,
+            machine: cache_key.machine.clone(),
+        })
+    } else {
+        None
+    };
+    let cached_jump_hit: Option<(Arc<Value>, u64)> = jump_key.as_ref().and_then(|jk| {
+        let mut guard = SIDEBAR_JUMP_CACHE.lock().unwrap();
+        if let Some(idx) = guard.iter().position(|e| now >= e.valid_from && now < e.valid_until && e.key == *jk) {
+            let last = guard.len() - 1;
+            if idx != last {
+                let entry = guard.remove(idx);
+                guard.push(entry);
+            }
+            let e = guard.last().unwrap();
+            Some((Arc::clone(&e.value), e.valid_until))
+        } else {
+            None
+        }
+    });
+    let (v, valid_until, actual_revs, warm_plan, keep_arcs, built_jump) = pol.with_state(|st| {
         let missing_roots = crate::mirror::missing_project_roots(
             st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
         );
@@ -1487,7 +1577,7 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
         } else {
             Vec::new()
         };
-        let (v, valid_until, keep_arcs) = mirrors.shown(|far| {
+        let (v, valid_until, keep_arcs, built_jump) = mirrors.shown(|far| {
             let pick = machines::pick_of(&cache_key.machine, far);
             let marks = mirrors.marks(far.iter().map(|(n, _)| n.as_str()).chain([here.as_str()]));
             let none = HashMap::new();
@@ -1504,35 +1594,71 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
                 }
             };
             let c = crate::present::sections::Ctx { hub: "", now, query: &cache_key.query, open: &open, selected: "" };
-            let (sections, jump, groups_to) = if pick.is_empty() {
-                crate::present::sections::build_and_jump_cached_with_groups(
+            let page_req = (!cache_key.page.is_empty()).then_some((cache_key.page.as_str(), done));
+            let reuse_jump = cached_jump_hit.as_ref().filter(|_| st.jump_rev == st_jump_rev);
+            let (sections, jump, groups_to, page_opt) = if pick.is_empty() {
+                let (s, j, g, _, p_opt) = crate::present::sections::build_and_jump_cached_with_page(
                     st,
                     rows,
                     &Value::Null,
                     &c,
-                    if want_jump { None } else { Some(Value::Null) },
+                    if !want_jump || reuse_jump.is_some() { Some(Value::Null) } else { None },
                     None,
-                )
+                    None,
+                    page_req,
+                );
+                (s, j, g, p_opt)
             } else {
                 // one machine picked (`machine`, as projects.list takes it): skip building discarded unpicked sections
                 let sections = crate::present::sections::build_picked(st, rows, &Value::Null, &c, &pick);
                 let groups_to = crate::present::sections::move_targets(st, rows);
-                let jump = if want_jump { crate::present::sections::jump(st, rows, &c) } else { Value::Null };
-                (sections, jump, groups_to)
+                let jump = if want_jump && reuse_jump.is_none() { crate::present::sections::jump(st, rows, &c) } else { Value::Null };
+                let page_opt = page_req.map(|(pk, pd)| crate::present::sections::page(st, rows, pk, &c, pd));
+                (sections, jump, groups_to, page_opt)
             };
             // the sidebar's tabs (in the person's saved order, defaulting to Focus, Projects, Crew) with their counts, as the window's `sideTabs`
             let tabs = crate::present::sections::tabs_for(st, &sections, 0);
             let mut v = json!({"sections": sections, "groupsTo": groups_to, "tabs": tabs, "machines": chips});
-            if want_jump { v["jump"] = jump; }
-            if !cache_key.page.is_empty() { v["page"] = crate::present::sections::page(st, rows, &cache_key.page, &c, done); }
+            let mut built_jump: Option<(Arc<Value>, u64)> = None;
+            let mut jump_vu = u64::MAX;
+            if want_jump {
+                if let Some((j_arc_hit, vu)) = reuse_jump {
+                    v["jump"] = (**j_arc_hit).clone();
+                    jump_vu = *vu;
+                } else {
+                    jump_vu = crate::present::sections::jump_valid_until(rows, now);
+                    if jump_vu > now {
+                        let arc_j = Arc::new(jump.clone());
+                        built_jump = Some((arc_j, jump_vu));
+                    }
+                    v["jump"] = jump;
+                }
+            }
+            if let Some(page_val) = page_opt { v["page"] = page_val; }
             let mut valid_until = crate::present::screen::sections_valid_until(st, far, &reg, &v["sections"], v.get("page"), now);
             if want_jump {
-                valid_until = valid_until.min(crate::present::sections::jump_valid_until(rows, now));
+                valid_until = valid_until.min(jump_vu);
             }
-            (v, valid_until, (j_arc, cm_arc, reg))
+            (v, valid_until, (j_arc, cm_arc, reg), built_jump)
         });
-        (v, valid_until, (st.sidebar_rev, st.jump_rev, st.proj_usage_rev), (missing_roots, missing_hw, all_roots), keep_arcs)
+        (v, valid_until, (st.sidebar_rev, st.jump_rev, st.proj_usage_rev), (missing_roots, missing_hw, all_roots), keep_arcs, built_jump)
     }).ok_or_else(|| err("state is starting"))?;
+    if let (Some(mut jk), Some((arc_j, j_vu))) = (jump_key, built_jump) {
+        let here_after = mirrors.here();
+        jk.jump_rev = actual_revs.1;
+        jk.mirrors_gen = mirrors.generation();
+        jk.mirrors_state_gen = mirrors.state_gen();
+        jk.registry_fp = crate::net::registry::remote_fingerprint(&here_after);
+        jk.roots_gen = crate::mirror::roots_cache_gen();
+        jk.hw_gen = crate::present::sections::hw_cache_gen();
+        let mut guard = SIDEBAR_JUMP_CACHE.lock().unwrap();
+        if let Some(idx) = guard.iter().position(|e| e.key == jk) {
+            guard.remove(idx);
+        } else if guard.len() >= SIDEBAR_JUMP_CACHE_CAP {
+            guard.remove(0);
+        }
+        guard.push(SidebarJumpEntry { key: jk, valid_from: now, valid_until: j_vu, value: arc_j });
+    }
     let (missing_roots, missing_hw, all_roots) = warm_plan;
     if !missing_roots.is_empty() {
         crate::mirror::warm_missing_roots_async_then(missing_roots, bump_on_warm.clone());

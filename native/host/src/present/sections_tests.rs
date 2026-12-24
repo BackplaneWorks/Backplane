@@ -379,3 +379,212 @@ fn apply_sets(s: &mut State, sets: &[(String, String)]) { for (k, v) in sets { a
     assert_eq!(titles(sec(&v, "recent")), ["T t1", "T t2"], "unread first, then the newest"); assert_eq!((sec(&v, "recent")["title"].as_str(), sec(&v, "recent")["count"].as_u64(), sec(&v, "recent")["summary"].as_str(), sec(&v, "recent")["more"].as_u64()), (Some("Recently finished"), Some(2), Some("1 unread"), Some(0))); assert!(sec(&v, "recent")["rows"][1]["unread"].is_null());
 }
 
+#[test]
+fn page_reused_matches_standalone_and_streams_ended_swarms() {
+    let mut evs = vec![
+        pc("p1", "Backplane", "/w/bp", NOW - 30 * DAY),
+        pc("p2", "Other", "/w/other", NOW - 20 * DAY),
+        set("sidebar.pin.w/bp", &NOW.to_string(), NOW),
+    ];
+    // 100 ended swarms (mix of done and stopped)
+    for i in 0..100u64 {
+        let rid = format!("sw_end_{i:03}");
+        let tid = format!("sw_end_t_{i:03}");
+        evs.push(tc(&tid, "p1", NOW - 10_000 - i * 10));
+        evs.push(json!({"$":"RoomSet","id":rid,"name":format!("Swarm {i:03}"),"kind":"swarm","project":"p1","state":if i % 2 == 0 { "done" } else { "stopped" },"members":format!("thread:{tid}"),"at":NOW - 5_000 - i * 10}));
+    }
+    // 2 live swarms (1 running, 1 settled)
+    evs.push(tc("sw_live_t1", "p1", NOW - 100));
+    evs.push(turn("sw_live_t1", "running", NOW - 50));
+    evs.push(json!({"$":"RoomSet","id":"sw_live_1","name":"Live Swarm","kind":"swarm","project":"p1","state":"active","members":"thread:sw_live_t1","at":NOW - 50}));
+    evs.push(tc("sw_live_t2", "p1", NOW - 300));
+    evs.push(turn("sw_live_t2", "completed", NOW - 250));
+    evs.push(json!({"$":"RoomSet","id":"sw_live_2","name":"Settled Swarm","kind":"swarm","project":"p1","state":"active","members":"thread:sw_live_t2","at":NOW - 250}));
+    evs.push(set("sidebar.swarm.settled.sw_live_2", &(NOW - 200).to_string(), NOW - 200));
+    // Running, needs, recent, and 50 done threads
+    evs.push(tc("t_run", "p1", NOW - 20));
+    evs.push(turn("t_run", "running", NOW - 10));
+    evs.push(tc("t_need", "p1", NOW - 30));
+    evs.push(json!({"$":"PendingChanged","thread":"t_need","count":1,"at":NOW - 25}));
+    evs.push(tc("t_idle", "p1", NOW - 40));
+    for i in 0..50u64 {
+        let tid = format!("t_done_{i:03}");
+        evs.push(tc(&tid, "p1", NOW - 1000 - i * 5));
+        evs.push(turn(&tid, "completed", NOW - 1000 - i * 5));
+    }
+    let s = st(&evs);
+    let rows = rows_of(&s);
+    let key = rows.iter().find(|r| r.here.as_deref() == Some("p1")).unwrap().key.clone();
+    let open = HashSet::new();
+    let c = Ctx { hub: "h", now: NOW, query: "", open: &open, selected: "" };
+
+    for done_open in [false, true] {
+        let standalone = page(&s, &rows, &key, &c, done_open);
+        let (_, _, _, _, reused_opt) = build_and_jump_cached_with_page(&s, &rows, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, Some((&key, done_open)));
+        let reused = reused_opt.expect("page_req should return Some(page)");
+        assert_eq!(reused, standalone, "reused page must be 100% identical to standalone page (done_open={done_open})");
+
+        let done_sec = reused["sections"].as_array().unwrap().iter().find(|x| x["id"] == "done").unwrap();
+        // 1 settled live swarm + 100 ended swarms + 50 done threads + 1 completed sw_live_t2 = 152
+        assert_eq!(done_sec["count"].as_u64(), Some(152));
+        let done_rows = done_sec["rows"].as_array().unwrap();
+        if !done_open {
+            assert!(done_rows.is_empty(), "done_open=false must emit zero rows");
+        } else {
+            assert_eq!(done_rows.len(), PAGE, "done_open=true must cap at PAGE");
+            // First row is settled live swarm, then newest ended swarms in descending `last` order
+            assert_eq!(done_rows[0]["id"], "h|sw_live_2");
+            assert_eq!(done_rows[1]["id"], "h|sw_end_000");
+            assert_eq!(done_rows[2]["id"], "h|sw_end_001");
+        }
+    }
+}
+
+/// Realistic-scale microbenchmark (~13,000 threads, 109 projects, 272 rooms / 100 ended swarms, 10 active swarm workers).
+/// Run with: `scripts/cargo-q test --release --offline perf_bench_ppage_sections_plan -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn perf_bench_ppage_sections_plan() {
+    let mut s = State::new();
+    let now = NOW;
+    for p in 0..109usize {
+        let pid = format!("p{p:03}");
+        let title = if p == 0 { "Backplane".to_string() } else { format!("Project {p:03}") };
+        let root = format!("/w/bp-bench-nonexistent-{p:03}");
+        s.apply(&pc(&pid, &title, &root, now - (p as u64 + 1) * DAY));
+    }
+    // 10,000 threads in p000 (Backplane) + 3,000 spread across the other 108 projects = 13,000 threads
+    for i in 0..10_000u64 {
+        let tid = format!("bp_t{i:05}");
+        let at = now - 100 - i * 10;
+        s.apply(&tc(&tid, "p000", at));
+        if i < 5 {
+            s.apply(&turn(&tid, "running", at));
+        } else {
+            s.apply(&turn(&tid, "completed", at));
+            s.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+        }
+    }
+    // Add 50 subthreads in p000 so `proj_has_kid == true`
+    for i in 0..50u64 {
+        let child = format!("bp_t{:05}", 100 + i);
+        let parent = format!("bp_t{:05}", 10 + (i % 10));
+        s.apply(&set(&format!("thread.parent.{child}"), &parent, now - 500));
+    }
+    for i in 0..3_000u64 {
+        let pid = format!("p{:03}", 1 + (i as usize % 108));
+        let tid = format!("o_t{i:05}");
+        let at = now - 1000 - i * 20;
+        s.apply(&tc(&tid, &pid, at));
+        s.apply(&turn(&tid, "completed", at));
+        s.apply(&json!({"$":"ThreadSettled","id":tid,"manual":true,"at":at}));
+    }
+    // 272 rooms: 100 ended swarms in p000, 1 live swarm with 10 running workers in p000, 171 other rooms
+    for i in 0..100u64 {
+        let rid = format!("sw_done_{i:03}");
+        let m = format!("bp_t{:05}", 200 + i);
+        s.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Ended Swarm {i:03}"),"kind":"swarm","project":"p000","state":"done","members":format!("thread:{m}"),"at":now - 20_000 - i * 10}));
+    }
+    let live_members: String = (0..10u64).map(|i| {
+        let tid = format!("sw_w{i:02}");
+        s.apply(&tc(&tid, "p000", now - 30 - i));
+        s.apply(&turn(&tid, "running", now - 20 - i));
+        s.apply(&set(&format!("todos.{tid}"), r#"[{"text":"Work","form":"Working","status":"in_progress"}]"#, now - 20));
+        format!("thread:{tid}")
+    }).collect::<Vec<_>>().join("\n");
+    s.apply(&json!({"$":"RoomSet","id":"sw_live","name":"Active Swarm","kind":"swarm","project":"p000","state":"active","members":live_members,"at":now - 10}));
+    for i in 0..171u64 {
+        let rid = format!("room_{i:03}");
+        s.apply(&json!({"$":"RoomSet","id":rid,"name":format!("Room {i:03}"),"kind":"room","project":"p000","state":"active","members":"","at":now - 500}));
+    }
+
+    let rows = rows_of(&s);
+    let key = rows.iter().find(|r| r.here.as_deref() == Some("p000")).unwrap().key.clone();
+    let open = HashSet::new();
+    let c = Ctx { hub: "h", now, query: "", open: &open, selected: "" };
+    let _nb = NonblockingHwGuard::enter();
+
+    // 1. sections::page reused vs standalone
+    let iters = 20;
+    let t0 = std::time::Instant::now();
+    for _ in 0..iters {
+        let _ = page(&s, &rows, &key, &c, false);
+    }
+    let standalone_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t1 = std::time::Instant::now();
+    for _ in 0..iters {
+        let _ = build_and_jump_cached_with_page(&s, &rows, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, None);
+    }
+    let build_only_ms = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t2 = std::time::Instant::now();
+    for _ in 0..iters {
+        let _ = build_and_jump_cached_with_page(&s, &rows, &Value::Null, &c, Some(Value::Null), Some(Value::Null), None, Some((&key, false)));
+    }
+    let build_plus_page_ms = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+    let incremental_page_ms = (build_plus_page_ms - build_only_ms).max(0.0);
+
+    // 2. rail::host (O(1) pebble project_best_live vs full scan) + parsed rail.diff/rail.term/browser
+    let host_iters = 500;
+    let t3 = std::time::Instant::now();
+    for _ in 0..host_iters {
+        let _ = crate::present::rail::host(
+            s.pebble.project_threads("p000").into_iter().flatten()
+                .filter_map(|id| s.threads.get(id).filter(|t| !t.archived && !t.deleted).map(|t| (id.as_str(), t.activity))),
+            "",
+        );
+    }
+    let host_scan_us = t3.elapsed().as_secs_f64() * 1e6 / host_iters as f64;
+
+    let t4 = std::time::Instant::now();
+    for _ in 0..host_iters {
+        let best = s.pebble.project_best_live("p000").unwrap();
+        std::hint::black_box(best);
+    }
+    let host_o1_us = t4.elapsed().as_secs_f64() * 1e6 / host_iters as f64;
+
+    let mut diff_map = serde_json::Map::new();
+    let mut term_map = serde_json::Map::new();
+    for i in 0..200 {
+        diff_map.insert(format!("bp_t{i:05}"), json!(i % 7));
+        term_map.insert(format!("bp_t{i:05}"), json!(if i % 2 == 0 { "run" } else { "idle" }));
+    }
+    let hub_info = json!({
+        "rail.diff": Value::Object(diff_map).to_string(),
+        "rail.term": Value::Object(term_map).to_string(),
+        "browser.tabs.bp_t00001": r#"{"tabs":[{"active":true,"title":"Docs","url":"https://example.com"}]}"#,
+    });
+    // Warm caches
+    let _ = crate::present::rail::diff_files(&hub_info, "bp_t00001");
+    let _ = crate::present::rail::terminal(&hub_info, "bp_t00001");
+    let _ = crate::present::identity_context::browser(&hub_info, "bp_t00001");
+    let t5 = std::time::Instant::now();
+    for _ in 0..5000 {
+        std::hint::black_box(crate::present::rail::diff_files(&hub_info, "bp_t00001"));
+        std::hint::black_box(crate::present::rail::terminal(&hub_info, "bp_t00001"));
+        std::hint::black_box(crate::present::identity_context::browser(&hub_info, "bp_t00001"));
+    }
+    let rail_cached_us = t5.elapsed().as_secs_f64() * 1e6 / 5000.0;
+
+    // 3. sidebar::plan_for_mode(st, &o, false) vs true
+    let o = crate::sidebar::Opts { hub: "h", now, selected: "", open: &open, older_open: false, query: "" };
+    let t6 = std::time::Instant::now();
+    for _ in 0..iters {
+        std::hint::black_box(crate::sidebar::plan_for_mode(&s, &o, false));
+    }
+    let plan_closed_ms = t6.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    eprintln!(
+        "BENCH 13k threads / 109 projects / 272 rooms (100 ended swarms):\n\
+         - sections::page standalone (done_open=false): {standalone_ms:.3} ms\n\
+         - sections::build only:                        {build_only_ms:.3} ms\n\
+         - sections::build + reused page:               {build_plus_page_ms:.3} ms (incremental page: {incremental_page_ms:.3} ms)\n\
+         - rail::host full 10k scan:                    {host_scan_us:.1} us\n\
+         - pebble.project_best_live O(1):               {host_o1_us:.3} us ({:.0}x faster)\n\
+         - rail diff+term+browser cached:               {rail_cached_us:.2} us\n\
+         - sidebar::plan_for_mode(closed, 13k+trees):   {plan_closed_ms:.3} ms",
+        host_scan_us / host_o1_us.max(0.001)
+    );
+}
+

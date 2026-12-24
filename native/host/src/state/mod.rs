@@ -390,6 +390,23 @@ const KNOWN: &[&str] = &["ProjectCreated", "ProjectRemoved", "ThreadCreated", "T
     "LockChanged", "RoutinePlan", "RoutineSlot", "RoutineDone", "Reminded", "TaskSet", "TaskDeleted", "MessageFrom", "ConvSet", "MailPosted", "MailMarked", "MailTagged",
     "RunSet", "CharterSet", "DecisionLogged", "TurnUsage", "DeployAsked", "DeployBuilt", "ThreadParentSet", "ThreadWoke", "TodosChanged", "DevicePrefs", "PushOrdered", "PushSent", "PushCleared", "ThreadProjectSet"];
 
+/// Whether `todos.<th>` has an `in_progress` item with non-empty `form` or `text` (matching `present::home::step`),
+/// kept local to `state` so standalone helper binaries and `fold_inputs` stay decoupled from `present`.
+fn has_in_progress_todo(st: &State, th: &str) -> bool {
+    let Some(raw) = st.settings.get(&format!("todos.{th}")).filter(|s| !s.is_empty()) else {
+        return false;
+    };
+    let Ok(Value::Array(xs)) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    xs.iter().any(|x| {
+        x["status"].as_str() == Some("in_progress")
+            && [x["form"].as_str().unwrap_or(""), x["text"].as_str().unwrap_or("")]
+                .iter()
+                .any(|w| !w.trim().is_empty())
+    })
+}
+
 /// Link.from: the sender in a link id "t:<from>:<n>" ("" for any other id): the second ':'-field when the first is "t" and a third follows
 fn link_from(id: &str) -> &str {
     let Some(rest) = id.strip_prefix("t:") else { return "" };
@@ -1621,14 +1638,48 @@ impl State {
             "MessagePosted" => {
                 let th = s(e, "thread")?; let id = s(e, "msg")?; let role = s(e, "role")?; let at = n(e, "at")?; let text = s(e, "text")?;
                 let from = link_from(id);
+                let from_ok = from.is_empty() || from == th || self.run_hidden(from);
                 let ended_swarm_member = self.threads.get(th).is_some_and(|t| (t.pebble_bits & PB_SWARM_MEMBER) != 0 && (t.pebble_bits & PB_LIVE_SWARM_MEMBER) == 0);
                 let bot_assistant_noop = role != "user"
                     && self.pebble.is_bot_thread(th)
                     && !self.swarm_of.contains_key(th)
                     && !visible::wants_person(self, th);
-                if (self.run_hidden(th) || ended_swarm_member || bot_assistant_noop) && (from.is_empty() || from == th || self.run_hidden(from)) {
+                if (self.run_hidden(th) || ended_swarm_member || bot_assistant_noop) && from_ok {
                     sidebar_skip = true;
                 }
+                let check_assistant_skip = !sidebar_skip && role == "assistant" && from_ok;
+                let (before_unread, is_live_swarm, is_running, before_skip_eligible) = if check_assistant_skip {
+                    let th_info = self.threads.get(th).map(|t| (t.turn, t.activity, t.pebble_bits));
+                    let live_sw = th_info.is_some_and(|(_, _, bits)| (bits & PB_LIVE_SWARM_MEMBER) != 0);
+                    let running = th_info.is_some_and(|(turn, _, _)| turn == Turn::Running);
+                    if (live_sw || running) && !visible::wants_person(self, th) {
+                        let bu = self.pebble.is_autosettle_unread(th);
+                        let eligible = if live_sw {
+                            let (my_run, my_act) = th_info.map_or((false, 0), |(tr, act, _)| (tr == Turn::Running, act));
+                            (my_run && has_in_progress_todo(self, th))
+                                || self.swarm_of.get(th)
+                                    .and_then(|room| self.rooms_nav.get(room))
+                                    .is_some_and(|nav| {
+                                        nav.threads.iter().any(|mid| {
+                                            if mid == th { return false; }
+                                            let Some(mt) = self.threads.get(mid) else { return false; };
+                                            let m_run = mt.turn == Turn::Running;
+                                            (m_run, mt.activity) > (my_run, my_act)
+                                                && ((m_run && has_in_progress_todo(self, mid))
+                                                    || self.pebble.summary(mid).is_some_and(|x| !x.trim().is_empty())
+                                                    || self.ext.sum.get(mid).is_some_and(|x| !x.reply_line.trim().is_empty() || !x.last_reply.trim().is_empty()))
+                                        })
+                                    })
+                        } else {
+                            has_in_progress_todo(self, th)
+                        };
+                        (bu, live_sw, running, eligible)
+                    } else {
+                        (false, false, false, false)
+                    }
+                } else {
+                    (false, false, false, false)
+                };
                 if role == "user" {
                     let t = self.thread_mut(th);
                     let prev_act = t.activity;
@@ -1640,7 +1691,16 @@ impl State {
                     self.sync_pebble_thread(th);
                 }
                 self.post(th, id); fam::on_post(self, th, id, at, Some((role, text)));
-                if role == "assistant" { self.sync_autosettle_unread(th); }
+                if role == "assistant" {
+                    self.sync_autosettle_unread(th);
+                    if check_assistant_skip
+                        && (is_live_swarm || is_running)
+                        && before_skip_eligible
+                        && before_unread == self.pebble.is_autosettle_unread(th)
+                    {
+                        sidebar_skip = true;
+                    }
+                }
             }
             "TurnChanged" => {
                 let th = s(e, "thread")?; let st = Turn::parse(s(e, "state")?).unwrap_or(Turn::Idle); let at = n(e, "at")?;
@@ -2163,5 +2223,45 @@ mod tests {
         assert_eq!(s.chats_rev, cr, "sidebar.visit.* and BotSet must not bump chats_rev");
         s.apply(&serde_json::json!({"$":"ThreadCreated","id":"chat1","project":"chats","title":"Quick","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":52}));
         assert_ne!(s.chats_rev, cr, "creating a Quick Chat must bump chats_rev");
+
+        // 8. MessagePosted(role == "assistant") on running thread with active todo step skips sidebar_rev
+        //    when autosettle_unread does not flip, but bumps when detail changes (no todo step).
+        s.apply(&serde_json::json!({"$":"ThreadCreated","id":"trun","project":"p1","title":"Runner","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":60}));
+        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"trun","state":"running","at":61}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"todos.trun","value":"[{\"text\":\"Step 1\",\"form\":\"Running step 1\",\"status\":\"in_progress\"}]","at":62}));
+        // First assistant message flips autosettle_unread from false -> true, so sidebar_rev MUST bump.
+        let sr = s.sidebar_rev;
+        s.apply(&serde_json::json!({"$":"MessagePosted","thread":"trun","msg":"rm1","role":"assistant","text":"first reply","at":63}));
+        assert_ne!(s.sidebar_rev, sr, "first assistant reply flipping autosettle_unread must bump sidebar_rev");
+        // Second assistant message while running with active todo step: unread stays true, todo step unchanged -> skip!
+        let sr = s.sidebar_rev;
+        assert!(has_in_progress_todo(&s, "trun"));
+        s.apply(&serde_json::json!({"$":"MessagePosted","thread":"trun","msg":"rm2","role":"assistant","text":"second reply","at":64}));
+        assert_eq!(s.sidebar_rev, sr, "running thread with active todo step must skip sidebar_rev when unread does not flip");
+        // Clear todo step: now assistant reply changes detail -> MUST bump sidebar_rev!
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"todos.trun","value":"","at":65}));
+        let sr = s.sidebar_rev;
+        s.apply(&serde_json::json!({"$":"MessagePosted","thread":"trun","msg":"rm3","role":"assistant","text":"brand new detail line","at":66}));
+        assert_ne!(s.sidebar_rev, sr, "running thread without todo whose detail changes must bump sidebar_rev");
+
+        // 9. Live swarm member assistant MessagePosted: non-leading worker skips sidebar_rev while swarm_detail is unchanged.
+        s.apply(&serde_json::json!({"$":"ThreadCreated","id":"sw1","project":"p1","title":"lead · task","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":70}));
+        s.apply(&serde_json::json!({"$":"ThreadCreated","id":"sw2","project":"p1","title":"worker · task","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":69}));
+        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"sw1","state":"running","at":71}));
+        s.apply(&serde_json::json!({"$":"TurnChanged","thread":"sw2","state":"running","at":70}));
+        s.apply(&serde_json::json!({"$":"SettingSet","key":"todos.sw1","value":"[{\"text\":\"Lead\",\"form\":\"Leading\",\"status\":\"in_progress\"}]","at":72}));
+        s.apply(&serde_json::json!({"$":"RoomSet","id":"swroom","name":"Swarm","kind":"swarm","project":"p1","state":"active","members":"thread:sw1\nthread:sw2","at":72}));
+        // Seed sw2 unread once
+        s.apply(&serde_json::json!({"$":"MessagePosted","thread":"sw2","msg":"sw2_m1","role":"assistant","text":"worker init","at":73}));
+        let sr = s.sidebar_rev;
+        s.apply(&serde_json::json!({"$":"MessagePosted","thread":"sw2","msg":"sw2_m2","role":"assistant","text":"worker update","at":74}));
+        assert_eq!(s.sidebar_rev, sr, "non-leading live swarm member assistant post must skip sidebar_rev");
+
+        // 10. PebbleIndex::project_best_live tracks exact max (activity, id) across updates, archive, and delete.
+        assert_eq!(s.pebble.project_best_live("p1"), Some("sw1"));
+        s.apply(&serde_json::json!({"$":"MessagePosted","thread":"t1","msg":"u99","role":"user","text":"bump","at":999}));
+        assert_eq!(s.pebble.project_best_live("p1"), Some("t1"));
+        s.apply(&serde_json::json!({"$":"ThreadDeleted","id":"t1","at":1000}));
+        assert_eq!(s.pebble.project_best_live("p1"), None, "deleting the best thread invalidates cache for safe fallback");
     }
 }

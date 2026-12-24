@@ -1190,11 +1190,19 @@ fn hydrate_project_page_cached(
     let usage_proj_rev = if pid.is_empty() { 0 } else { st.usage_proj_rev(pid) };
     let pr = if pid.is_empty() { None } else { st.projects.get(pid).filter(|pr| !pr.removed) };
     let (host, host_quiet, rail_flags, findings, diff_files, terminal) = if let Some(pr) = pr {
-        let host = super::rail::host(
-            st.pebble.project_threads(pid).into_iter().flatten()
-                .filter_map(|id| st.threads.get(id).filter(|t| !t.archived && !t.deleted).map(|t| (id.as_str(), t.activity))),
-            side_sel,
-        );
+        let host = if !side_sel.is_empty()
+            && st.threads.get(side_sel).is_some_and(|t| t.project == pid && !t.archived && !t.deleted)
+        {
+            side_sel.to_string()
+        } else if let Some(best) = st.pebble.project_best_live(pid) {
+            best.to_string()
+        } else {
+            super::rail::host(
+                st.pebble.project_threads(pid).into_iter().flatten()
+                    .filter_map(|id| st.threads.get(id).filter(|t| !t.archived && !t.deleted).map(|t| (id.as_str(), t.activity))),
+                side_sel,
+            )
+        };
         let root = crate::files::kicad::canonical::design_root(&pr.root);
         let src = super::viewer::rail_sources(&root);
         let findings = if src.board || src.schematic {
@@ -3113,7 +3121,9 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                   c.chats.as_ref().filter(|e| e.key == *ck && now_s < e.valid_until).map(|e| e.value.clone())
               }))
           });
-          let (sections_val, jump_val, groups_to_val, built_chats) = super::sections::build_and_jump_cached_with_chats(st, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val);
+          let ppage_key = text(&session["drafts"], "@ppage");
+          let page_req = (!ppage_key.is_empty()).then_some((ppage_key, open.contains("page-done")));
+          let (sections_val, jump_val, groups_to_val, built_chats, built_page) = super::sections::build_and_jump_cached_with_page(st, rows, &bub, &c, cached_jump, cached_groups_to, cached_chats_val, page_req);
           if let (Some(ck), Some(bc), Some(cm)) = (chats_key, built_chats, env.cache) {
               let mut valid_until = u64::MAX;
               for cid in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
@@ -3222,9 +3232,8 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
               shown["jump"] = jump_val;
               shown["groupsTo"] = groups_to_val;
           }
-          let key=text(&session["drafts"],"@ppage");
-          if !key.is_empty() {
-            let base_pp = Arc::new(super::sections::page(st,rows,key,&c,open.contains("page-done")));
+          if let Some(page_val) = built_page {
+            let base_pp = Arc::new(page_val);
             let base_id = next_cache_id();
             let (pp_id, pp_arc) = hydrate_project_page_cached(base_id, base_pp.as_ref(), st, side_sel, hub_info, env.cache);
             project_page_base = Some((base_id, base_pp));

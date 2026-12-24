@@ -49,13 +49,50 @@ pub fn room(rail: &mut Value, swarm: bool, terminal: &str) -> bool {
 /// activity): `prefer` (the one the client showed last for that project) while it is one of them, so the panes never move under the
 /// person because another thread got busier; else the most recent, the id breaking a tie; "" for a project with no thread.
 pub fn host<'a>(threads: impl Iterator<Item = (&'a str, u64)>, prefer: &str) -> String {
-    let all: Vec<(&str, u64)> = threads.collect();
-    if !prefer.is_empty() && all.iter().any(|(id, _)| *id == prefer) { return prefer.to_string() }
-    all.into_iter().max_by_key(|(id, at)| (*at, *id)).map(|(id, _)| id.to_string()).unwrap_or_default()
+    let mut best: Option<(&'a str, u64)> = None;
+    for (id, at) in threads {
+        if !prefer.is_empty() && id == prefer {
+            return prefer.to_string();
+        }
+        if best.map_or(true, |(bid, bat)| (at, id) > (bat, bid)) {
+            best = Some((id, at));
+        }
+    }
+    best.map(|(id, _)| id.to_string()).unwrap_or_default()
 }
+#[derive(Default)]
+struct ParsedTermCache {
+    raw: String,
+    map: std::collections::HashMap<String, String>,
+}
+#[derive(Default)]
+struct ParsedDiffCache {
+    raw: String,
+    map: std::collections::HashMap<String, usize>,
+}
+static RAIL_TERM_CACHE: std::sync::LazyLock<std::sync::Mutex<ParsedTermCache>> =
+    std::sync::LazyLock::new(Default::default);
+static RAIL_DIFF_CACHE: std::sync::LazyLock<std::sync::Mutex<ParsedDiffCache>> =
+    std::sync::LazyLock::new(Default::default);
+
 /// A terminal's word for `key` (a thread, or `room:<id>`) in the hub's `rail.term` info: "run", "idle" or "".
 pub fn terminal(hub_info: &Value, key: &str) -> String {
-    serde_json::from_str::<Value>(hub_info["rail.term"].as_str().unwrap_or("")).ok().and_then(|m| m[key].as_str().map(str::to_string)).unwrap_or_default()
+    let raw = hub_info["rail.term"].as_str().unwrap_or("");
+    if raw.is_empty() || key.is_empty() { return String::new() }
+    let mut guard = RAIL_TERM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.raw != raw {
+        guard.raw.clear();
+        guard.raw.push_str(raw);
+        guard.map.clear();
+        if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(raw) {
+            for (k, v) in o {
+                if let Some(s) = v.as_str() {
+                    guard.map.insert(k, s.to_string());
+                }
+            }
+        }
+    }
+    guard.map.get(key).cloned().unwrap_or_default()
 }
 /// A page with no thread open (a room's, a linked machine's bot's): every entry but the terminal cannot open, so it folds and says why.
 pub fn off(rail: &mut Value) {
@@ -68,7 +105,22 @@ pub fn off(rail: &mut Value) {
 }
 /// The files the thread changed, from the hub's `rail.diff` info: a JSON object of thread to count.
 pub fn diff_files(hub_info: &Value, thread: &str) -> usize {
-    serde_json::from_str::<Value>(hub_info["rail.diff"].as_str().unwrap_or("")).ok().and_then(|m| m[thread].as_u64()).unwrap_or(0) as usize
+    let raw = hub_info["rail.diff"].as_str().unwrap_or("");
+    if raw.is_empty() || thread.is_empty() { return 0 }
+    let mut guard = RAIL_DIFF_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.raw != raw {
+        guard.raw.clear();
+        guard.raw.push_str(raw);
+        guard.map.clear();
+        if let Ok(Value::Object(o)) = serde_json::from_str::<Value>(raw) {
+            for (k, v) in o {
+                if let Some(n) = v.as_u64() {
+                    guard.map.insert(k, n as usize);
+                }
+            }
+        }
+    }
+    guard.map.get(thread).copied().unwrap_or(0)
 }
 
 pub fn rail(input: RailInput<'_>) -> Value {
@@ -114,5 +166,40 @@ pub fn rail(input: RailInput<'_>) -> Value {
     add(&mut entries, "browser", "Browser", "globe", "work", "w", None);
     add(&mut entries, "terminal", "Terminal", "terminal", "tools", "`", None);
     Value::Array(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_streaming_matches_prefer_and_tiebreak() {
+        let items = [("t1", 100), ("t2", 200), ("t3", 200), ("t0", 50)];
+        assert_eq!(host(items.iter().copied(), "t0"), "t0");
+        assert_eq!(host(items.iter().copied(), "missing"), "t3");
+        assert_eq!(host(items.iter().copied(), ""), "t3");
+        assert_eq!(host(std::iter::empty(), "t0"), "");
+    }
+
+    #[test]
+    fn diff_files_and_terminal_caches_reflect_updates() {
+        let info1 = json!({"rail.diff": r#"{"t1":3,"t2":7}"#, "rail.term": r#"{"t1":"run","t2":"idle"}"#});
+        assert_eq!(diff_files(&info1, "t1"), 3);
+        assert_eq!(diff_files(&info1, "t2"), 7);
+        assert_eq!(diff_files(&info1, "t3"), 0);
+        assert_eq!(terminal(&info1, "t1"), "run");
+        assert_eq!(terminal(&info1, "t2"), "idle");
+        assert_eq!(terminal(&info1, "t3"), "");
+
+        let info2 = json!({"rail.diff": r#"{"t1":9}"#, "rail.term": r#"{"t1":"idle"}"#});
+        assert_eq!(diff_files(&info2, "t1"), 9);
+        assert_eq!(diff_files(&info2, "t2"), 0);
+        assert_eq!(terminal(&info2, "t1"), "idle");
+        assert_eq!(terminal(&info2, "t2"), "");
+
+        let empty = json!({});
+        assert_eq!(diff_files(&empty, "t1"), 0);
+        assert_eq!(terminal(&empty, "t1"), "");
+    }
 }
 

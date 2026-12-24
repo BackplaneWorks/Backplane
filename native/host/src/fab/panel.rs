@@ -45,8 +45,14 @@ pub fn data(v: &Value) -> Value {
 
 /// The project folder Backplane knows that holds a .kicad_pro (the deepest root that contains it).
 pub async fn root_of_pro(hub: &Arc<Hub>, pro: &str) -> Option<PathBuf> {
-    let m = hub.model().await;
-    m.projects.values().filter(|p| !p.removed && !p.root.is_empty() && Path::new(pro).starts_with(&p.root)).max_by_key(|p| p.root.len()).map(|p| PathBuf::from(crate::files::kicad::canonical::design_root(&p.root)))
+    let root = {
+        let m = hub.model().await;
+        m.projects.values()
+            .filter(|p| !p.removed && !p.root.is_empty() && Path::new(pro).starts_with(&p.root))
+            .max_by_key(|p| p.root.len())
+            .map(|p| p.root.clone())
+    }?;
+    Some(PathBuf::from(crate::files::kicad::canonical::design_root(&root)))
 }
 /// Publish the panel for a project (its .kicad_pro).
 pub async fn publish(hub: &Arc<Hub>, pro: &str) {
