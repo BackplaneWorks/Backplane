@@ -109,7 +109,7 @@ struct IdxStore {
     gen: u64,
     archive: Arc<archive::Archive>,
     hot_read: Option<Arc<File>>,
-    disk: Option<DiskIdx>,
+    disk: Option<Arc<DiskIdx>>,
     tail: Vec<Span>,
     // Readers following commits repeatedly ask for the same few lines. Keep a
     // contiguous suffix by global line number, independent of hot-log rotation.
@@ -184,7 +184,7 @@ impl Store {
         let arch_bad = archive.archived_bad();
         // the saved index (ckpt/index.bin) covers the first part of the active hot log; only the bytes past it are scanned
         let (disk, mut size, mut hot_bad) = match Self::load_index(path, arch_lines) {
-            Some((d, sc, b)) => { crate::ckpt::saved("index", arch_lines + d.lines); (Some(d), sc, b) }
+            Some((d, sc, b)) => { crate::ckpt::saved("index", arch_lines + d.lines); (Some(Arc::new(d)), sc, b) }
             None => (None, 0u64, 0usize),
         };
         let mut tail: Vec<Span> = Vec::new();
@@ -404,7 +404,7 @@ impl Store {
                 let _ = std::fs::remove_file(&tmp);
                 if disk_lines > 0 {
                     if let Ok(old_f) = File::open(&path) {
-                        idx.disk = Some(DiskIdx { file: old_f, lines: disk_lines, offs_off: old_offs_off, lens_off: old_lens_off });
+                        idx.disk = Some(Arc::new(DiskIdx { file: old_f, lines: disk_lines, offs_off: old_offs_off, lens_off: old_lens_off }));
                     }
                 }
                 return Err(e.into());
@@ -412,7 +412,7 @@ impl Store {
             let new_file = File::open(&path)?;
             let offs_off = header.len() as u64;
             let lens_off = offs_off + (total as u64) * 8;
-            idx.disk = Some(DiskIdx { file: new_file, lines: total, offs_off, lens_off });
+            idx.disk = Some(Arc::new(DiskIdx { file: new_file, lines: total, offs_off, lens_off }));
             let consumed = tail_snap.len().min(idx.tail.len());
             idx.tail.drain(..consumed);
             idx.tail.shrink_to_fit();
@@ -447,6 +447,7 @@ impl Store {
             Recent(Arc<str>),
             Archived(Arc<archive::Archive>),
             Hot(Arc<File>, u64, u32),
+            HotDisk(Arc<File>, Arc<DiskIdx>, usize),
         }
         let loc = {
             let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
@@ -459,9 +460,16 @@ impl Store {
                 if i < arch_n {
                     Loc::Archived(idx.archive.clone())
                 } else {
-                    let (off, len) = idx.hot_get(i - arch_n).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+                    let hot_i = i - arch_n;
+                    let dlines = idx.disk.as_ref().map_or(0, |d| d.lines);
                     let read = idx.hot_read.clone().ok_or_else(|| anyhow::anyhow!("hot read handle closed"))?;
-                    Loc::Hot(read, off, len)
+                    if hot_i < dlines {
+                        let disk = idx.disk.clone().ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+                        Loc::HotDisk(read, disk, hot_i)
+                    } else {
+                        let Span(off, len) = *idx.tail.get(hot_i - dlines).ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+                        Loc::Hot(read, off, len)
+                    }
                 }
             }
         };
@@ -469,6 +477,12 @@ impl Store {
             Loc::Recent(line) => Ok(clean(&line).into_owned()),
             Loc::Archived(arch) => arch.get(i),
             Loc::Hot(read, off, len) => {
+                let mut b = vec![0u8; len as usize];
+                read.read_exact_at(&mut b, off)?;
+                Ok(clean(&String::from_utf8_lossy(&b)).into_owned())
+            }
+            Loc::HotDisk(read, disk, hot_i) => {
+                let (off, len) = disk.get(hot_i)?;
                 let mut b = vec![0u8; len as usize];
                 read.read_exact_at(&mut b, off)?;
                 Ok(clean(&String::from_utf8_lossy(&b)).into_owned())
@@ -495,53 +509,83 @@ impl Store {
         let mut out = vec![String::new(); lines.len()];
         let mut recent_hits: Vec<(usize, Arc<str>)> = Vec::new();
         let mut arch_reqs: Vec<(usize, usize)> = Vec::new();
+        let mut disk_reqs: Vec<(usize, usize)> = Vec::new();
         let mut hot_spans: Vec<(usize, u64, u32)> = Vec::new();
-        let (archive, hot_read) = {
+        let (archive, hot_read, disk) = {
             let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
             let held = self.inner.held.read().unwrap_or_else(|e| e.into_inner());
             let arch_n = idx.archived_lines();
             let total = idx.len();
             let recent_start = total - idx.recent.len();
-            // The disk index is columnar. Fetch both columns once per
-            // contiguous run, instead of two preads for every message.
-            // Keep the requested order, including repeats and held lines.
-            let mut pos = 0;
-            while pos < lines.len() {
-                let i = lines[pos];
+            let dlines = idx.disk.as_ref().map_or(0, |d| d.lines);
+            // Classify all requested lines strictly in-memory under `store.idx.read`, then drop
+            // the lock BEFORE issuing any `DiskIdx` `pread`s so writers never stall behind scattered reads.
+            for (pos, &i) in lines.iter().enumerate() {
                 if i >= total { return Err(anyhow::anyhow!("no line {i}")) }
-                if held.contains(&i) {
+                if !held.is_empty() && held.contains(&i) {
                     out[pos] = QUARANTINED.to_string();
                 } else if i >= recent_start {
                     recent_hits.push((pos, Arc::clone(&idx.recent[i - recent_start])));
                 } else if i < arch_n {
                     arch_reqs.push((pos, i));
                 } else {
-                    let mut end = pos + 1;
-                    // Timeline windows usually arrive newest first.
-                    let descending = lines.get(end).is_some_and(|&next| next < i);
-                    while end < lines.len() && (arch_n..recent_start).contains(&lines[end])
-                        && !held.contains(&lines[end])
-                        && if descending { lines[end] + 1 == lines[end-1] } else { lines[end] == lines[end-1] + 1 } {
-                        end += 1;
+                    let hot_i = i - arch_n;
+                    if hot_i < dlines {
+                        disk_reqs.push((hot_i, pos));
+                    } else {
+                        let Span(o, l) = *idx.tail.get(hot_i - dlines)
+                            .ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
+                        hot_spans.push((pos, o, l));
                     }
-                    let start = i.min(lines[end-1]) - arch_n;
-                    let run = idx.hot_range(start, start + (end - pos))
-                        .ok_or_else(|| anyhow::anyhow!("no line {i}"))?;
-                    hot_spans.extend(run.into_iter().enumerate().map(|(j, (o,l))| {
-                        (if descending { end-1-j } else { pos+j }, o, l)
-                    }));
-                    pos = end;
-                    continue;
                 }
-                pos += 1;
             }
-            (idx.archive.clone(), idx.hot_read.clone())
+            let disk = if disk_reqs.is_empty() { None } else { idx.disk.clone() };
+            (idx.archive.clone(), idx.hot_read.clone(), disk)
         };
         for (pos, line) in recent_hits {
             out[pos] = clean(&line).into_owned();
         }
         if !arch_reqs.is_empty() {
             archive.get_many(&arch_reqs, &mut out)?;
+        }
+        // Coalesce nearby `DiskIdx` reads off-lock: sort by `disk_idx`, merge clusters within
+        // `MAX_IDX_GAP` (4 KiB offs / 2 KiB lens) up to `MAX_IDX_SPAN`, and issue one `offs` +
+        // one `lens` `pread` per cluster while reusing buffers.
+        if !disk_reqs.is_empty() {
+            let disk = disk.ok_or_else(|| anyhow::anyhow!("disk index missing"))?;
+            disk_reqs.sort_unstable_by_key(|&(di, _)| di);
+            const MAX_IDX_GAP: usize = 512;
+            const MAX_IDX_SPAN: usize = 8192;
+            let mut ob: Vec<u8> = Vec::new();
+            let mut lb: Vec<u8> = Vec::new();
+            hot_spans.reserve(disk_reqs.len());
+            let mut c_start = 0;
+            while c_start < disk_reqs.len() {
+                let first_di = disk_reqs[c_start].0;
+                let mut last_di = first_di;
+                let mut c_end = c_start + 1;
+                while c_end < disk_reqs.len() {
+                    let next_di = disk_reqs[c_end].0;
+                    if next_di <= last_di.saturating_add(MAX_IDX_GAP)
+                        && next_di.saturating_sub(first_di) < MAX_IDX_SPAN
+                    {
+                        last_di = next_di;
+                        c_end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let span = last_di - first_di + 1;
+                ob.resize(span * 8, 0);
+                lb.resize(span * 4, 0);
+                disk.file.read_exact_at(&mut ob, disk.offs_off + (first_di as u64) * 8)?;
+                disk.file.read_exact_at(&mut lb, disk.lens_off + (first_di as u64) * 4)?;
+                for &(di, pos) in &disk_reqs[c_start..c_end] {
+                    let k = di - first_di;
+                    hot_spans.push((pos, crate::ckpt::le64(&ob, k * 8), crate::ckpt::le32(&lb, k * 4)));
+                }
+                c_start = c_end;
+            }
         }
         if hot_spans.is_empty() { return Ok(out) }
         let hot_read = hot_read.ok_or_else(|| anyhow::anyhow!("hot read handle closed"))?;
@@ -639,9 +683,20 @@ impl Store {
             let ha = a.saturating_sub(arch_n);
             let hot_part = if b > arch_n {
                 let hb = b - arch_n;
-                let spans = idx.hot_range(ha, hb).ok_or_else(|| anyhow::anyhow!("index read failed for {a}..{b}"))?;
+                let dlines = idx.disk.as_ref().map_or(0, |d| d.lines);
+                let disk_part = if ha < dlines {
+                    let disk = idx.disk.clone().ok_or_else(|| anyhow::anyhow!("index read failed for {a}..{b}"))?;
+                    Some((disk, ha, hb.min(dlines)))
+                } else {
+                    None
+                };
+                let tail_spans: Vec<(u64, u32)> = if hb > dlines {
+                    idx.tail[ha.saturating_sub(dlines)..hb - dlines].iter().copied().map(Span::pair).collect()
+                } else {
+                    Vec::new()
+                };
                 let read = idx.hot_read.clone().ok_or_else(|| anyhow::anyhow!("hot read handle closed"))?;
-                Some((read, spans))
+                Some((read, disk_part, tail_spans))
             } else {
                 None
             };
@@ -651,7 +706,12 @@ impl Store {
         if let Some((arch, aa, ab)) = arch_part {
             out = arch.range(aa, ab, |gi| self.is_held(gi))?;
         }
-        if let Some((hot_read, spans)) = hot_part {
+        if let Some((hot_read, disk_part, tail_spans)) = hot_part {
+            let mut spans = Vec::with_capacity(disk_part.as_ref().map_or(0, |(_, da, db)| db - da) + tail_spans.len());
+            if let Some((disk, da, db)) = disk_part {
+                disk.get_range(da, db, &mut spans)?;
+            }
+            spans.extend(tail_spans);
             if !spans.is_empty() {
                 let (start, last) = (spans[0].0, *spans.last().unwrap());
                 let mut buf = vec![0u8; (last.0 + last.1 as u64 - start) as usize];
@@ -1516,6 +1576,132 @@ mod tests {
         let reopened = Store::open(&p).unwrap();
         assert_eq!(reopened.len(), before.len() + 1);
         assert_eq!(reopened.get(before.len()).unwrap(), extra);
+    }
+
+    #[test]
+    fn get_many_coalesced_disk_idx_scattered_duplicates_mixed_and_held() {
+        let d = tmp_dir("get-many-coalesced");
+        let p = d.join("events.jsonl");
+        // Write 2,000 lines and compact oldest prefix into archive, then append 1,500 hot lines
+        // and save disk index, then append 100 more lines (tail + recent) so all 4 storage tiers
+        // are populated with plenty of room for cross-cluster gaps (>512).
+        std::fs::write(&p, synth_log_bytes(2000)).unwrap();
+        let s = Store::open(&p).unwrap();
+        let rep = s.compact(&small_cfg()).unwrap();
+        assert!(rep.compacted && rep.lines_archived > 0);
+        let arch_n = s.archived_lines();
+        for i in 2000..3500 {
+            s.append(&format!(
+                "{{\"$\":\"MessagePosted\",\"thread\":\"t{}\",\"msg\":\"m{i}\",\"text\":\"disk-line-{i}\",\"at\":{i}}}",
+                i % 7
+            ))
+            .unwrap();
+        }
+        assert_eq!(s.save_index().unwrap(), 3500);
+        // Append 100 more lines (first 36 in tail outside recent, last 64 in recent).
+        for i in 3500..3600 {
+            s.append(&format!(
+                "{{\"$\":\"MessagePosted\",\"thread\":\"t{}\",\"msg\":\"m{i}\",\"text\":\"tail-line-{i}\",\"at\":{i}}}",
+                i % 7
+            ))
+            .unwrap();
+        }
+        // Quarantine one archived, one disk-indexed, and one tail line.
+        let q_arch = arch_n / 2;
+        let q_disk = arch_n + 50;
+        let q_tail = 3510;
+        s.quarantine(q_arch, "bad-arch");
+        s.quarantine(q_disk, "bad-disk");
+        s.quarantine(q_tail, "bad-tail");
+
+        let expected_all = s.all();
+        assert_eq!(expected_all.len(), 3600);
+
+        // Scattered, descending, duplicates, cross-cluster gaps (>512), and mixed tiers.
+        let req = vec![
+            3599, 3505, q_tail, arch_n + 1200, arch_n + 10, arch_n + 25,
+            arch_n + 10, // duplicate disk line
+            arch_n + 1201, arch_n + 1199, // descending near 1200
+            q_disk,
+            arch_n.saturating_sub(1), 0, q_arch,
+            arch_n + 600, arch_n + 605, // another cluster
+            3599, // duplicate recent
+            3505, // duplicate tail
+        ];
+        let got = s.get_many(&req).unwrap();
+        assert_eq!(got.len(), req.len());
+        for (pos, &idx) in req.iter().enumerate() {
+            assert_eq!(got[pos], expected_all[idx], "mismatch at pos={pos} line={idx}");
+        }
+
+        // Out-of-bounds must still return `no line {i}` error.
+        let err = s.get_many(&[0, 3600, 1]).unwrap_err();
+        assert!(err.to_string().contains("no line 3600"), "unexpected error: {err}");
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_store_get_many_scattered() {
+        use std::time::Instant;
+        let d = tmp_dir("bench-get-many-scattered");
+        let p = d.join("events.jsonl");
+        let n_lines = 40_000usize;
+        std::fs::write(&p, synth_log_bytes(n_lines)).unwrap();
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.save_index().unwrap(), n_lines);
+
+        // 500 scattered non-contiguous hot lines spanning 0..38_000 (stride ~73, well inside disk index).
+        let mut req: Vec<usize> = (0..500).map(|i| (i * 73) % 38_000).collect();
+        req.reverse(); // descending/scattered order like timeline hydration
+
+        // Warmup
+        let res = s.get_many(&req).unwrap();
+        assert_eq!(res.len(), req.len());
+
+        // Measure new coalesced off-lock `Store::get_many`
+        let iters = 30usize;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(s.get_many(&req).unwrap());
+        }
+        let new_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        // Measure `store.idx.read` hold time alone (in-memory classification only) vs old per-line `DiskIdx::get_range` under lock
+        let t_lock = Instant::now();
+        for _ in 0..iters {
+            let idx = s.inner.idx.read().unwrap();
+            let dlines = idx.disk.as_ref().map_or(0, |d| d.lines);
+            let mut disk_reqs = Vec::with_capacity(req.len());
+            for (pos, &i) in req.iter().enumerate() {
+                if i < dlines { disk_reqs.push((i, pos)); }
+            }
+            let disk = idx.disk.clone();
+            std::hint::black_box((disk_reqs, disk));
+            drop(idx);
+        }
+        let lock_hold_us = t_lock.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+        // Compare against old uncoalesced per-line `hot_range(i, i+1)` under lock (exact old behavior for non-contiguous lines)
+        let t_old = Instant::now();
+        for _ in 0..iters {
+            let idx = s.inner.idx.read().unwrap();
+            let mut spans = Vec::with_capacity(req.len());
+            for &i in &req {
+                let run = idx.hot_range(i, i + 1).unwrap();
+                spans.extend(run);
+            }
+            let hr = idx.hot_read.clone().unwrap();
+            drop(idx);
+            std::hint::black_box((spans, hr));
+        }
+        let old_idx_lock_ms = t_old.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+        eprintln!(
+            "BENCH_STORE_GET_MANY (40k disk-indexed hot lines, 500 scattered reqs):\n  \
+             old_idx_under_lock={old_idx_lock_ms:.3}ms -> new_lock_hold={lock_hold_us:.1}us ({:.1}x shorter lock hold)\n  \
+             new_get_many_total={new_ms:.3}ms",
+            (old_idx_lock_ms * 1000.0) / lock_hold_us.max(0.1),
+        );
     }
 
 }

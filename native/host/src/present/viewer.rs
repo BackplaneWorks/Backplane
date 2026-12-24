@@ -788,11 +788,13 @@ pub fn rewatch_moved(st: &State, hub: &str, session: &Value) -> Option<ViewOut> 
     let sel = s(session, "sel");
     if sel.is_empty() || sel.contains('~') { return None }
     let d = &session["drafts"];
-    let digit = match s(d, &format!("@view:{sel}")) { "board" => "0", "schematic" => "1", "3d" => "2", _ => return None };
-    if s(d, &format!("@view.gerbers:{sel}")) == "1" { return None }
-    let mut at = s(d, "@view.at").splitn(3, '|');
+    let at_raw = s(d, "@view.at");
+    if at_raw.is_empty() { return None }
+    let mut at = at_raw.splitn(3, '|');
     let (Some(k), Some(was)) = (at.next(), at.next()) else { return None };
-    if k != digit || was.is_empty() { return None }
+    if was.is_empty() || !matches!(k, "0" | "1" | "2") { return None }
+    let digit = match s(d, &format!("@view:{sel}")) { "board" => "0", "schematic" => "1", "3d" => "2", _ => return None };
+    if k != digit || s(d, &format!("@view.gerbers:{sel}")) == "1" { return None }
     let root = root_of(st, sel);
     if !moved_root(was, &root) { return None }
     view_action(st, hub, session, "retry")

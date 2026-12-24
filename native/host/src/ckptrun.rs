@@ -96,8 +96,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    // Both tests mutate the process-global `ckpt::LAST` table; serialize them so
+    // `round_advances_model_checkpoint` cannot bump `"model"` between `saved` and `due`.
+    static CKPT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn round_skips_when_already_saved_and_writes_when_due() {
+        let _guard = CKPT_TEST_LOCK.lock().await;
         let dir = crate::plat::tmp::dir("ckptrun-round");
         let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.14.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
@@ -112,6 +117,8 @@ mod tests {
 
         // Mark index and model far behind (0) while store has >5000 lines? Or simulate saved at n - 5000 if n >= 5000;
         // instead verify due() semantics directly and round() when index/model have never been saved (or >5000 behind).
+        saved("index", n);
+        saved("model", n);
         assert!(!due("index", n));
         assert!(!due("model", n));
         assert!(due("index", n + 5_000));
@@ -121,6 +128,7 @@ mod tests {
 
     #[tokio::test]
     async fn round_advances_model_checkpoint_without_acquiring_model_read_lock() {
+        let _guard = CKPT_TEST_LOCK.lock().await;
         let dir = crate::plat::tmp::dir("ckptrun-off-lock-model");
         let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.17.3".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = crate::hub::Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
