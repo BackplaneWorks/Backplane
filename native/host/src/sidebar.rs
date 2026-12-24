@@ -179,10 +179,7 @@ fn tree_rows<'a, S: std::hash::BuildHasher>(st: &'a State, roots: &[&'a str], se
             cur = p;
         }
     }
-    let tree_overrides: crate::state::FastMap<&str, bool> = st.settings_prefix("thread.tree.")
-        .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("thread.tree.").map(|id| (id, v == "1"))).flatten())
-        .collect();
-    tree_rows_pre(st, roots, kids_by, &selected_ancestors, &tree_overrides)
+    tree_rows_pre(st, roots, kids_by, &selected_ancestors)
 }
 
 fn tree_rows_pre<'a, S: std::hash::BuildHasher>(
@@ -190,9 +187,7 @@ fn tree_rows_pre<'a, S: std::hash::BuildHasher>(
     roots: &[&'a str],
     kids_by: &HashMap<&'a str, Vec<&'a str>, S>,
     selected_ancestors: &[&'a str],
-    tree_overrides: &crate::state::FastMap<&'a str, bool>,
 ) -> Vec<Row<'a>> {
-    let has_overrides = !tree_overrides.is_empty();
     let has_anc = !selected_ancestors.is_empty();
     let mut out = Vec::with_capacity(roots.len());
     let mut stack: Vec<(&str, usize)> = roots.iter().rev().map(|r| (*r, 0)).collect();
@@ -200,13 +195,9 @@ fn tree_rows_pre<'a, S: std::hash::BuildHasher>(
     while let Some((id, depth)) = stack.pop() {
         if fuel == 0 { break } fuel -= 1;
         let kids: &[&str] = kids_by.get(id).map(|v| v.as_slice()).unwrap_or(&[]);
-        let open = if has_overrides {
-            match tree_overrides.get(id) {
-                Some(&v) => v,
-                None => has_anc && selected_ancestors.contains(&id),
-            }
-        } else {
-            has_anc && selected_ancestors.contains(&id)
+        let open = match st.pebble.thread_tree_override(id) {
+            Some(v) => v,
+            None => has_anc && selected_ancestors.contains(&id),
         };
         out.push(Row { id, t: &st.threads[id], depth, expanded: open, children: kids.len() });
         if open { for k in kids.iter().rev() { stack.push((k, depth + 1)); } }
@@ -427,10 +418,7 @@ pub fn swarm_monitoring(st: &State, r: &crate::state::RoomNav) -> bool {
 }
 /// When the person settled a swarm (`sidebar.swarm.settled.<room>`), 0 for never.
 pub fn swarm_settled_at(st: &State, id: &str) -> u64 {
-    let mut k = String::with_capacity(22 + id.len());
-    k.push_str("sidebar.swarm.settled.");
-    k.push_str(id);
-    st.settings.get(k.as_str()).and_then(|v| v.parse().ok()).unwrap_or(0)
+    st.pebble.sidebar_swarm_settled(id)
 }
 /// Whether a swarm was settled by the person and has had no newer activity, active work, or open ask since.
 pub fn swarm_settled(st: &State, id: &str, r: &crate::state::RoomNav) -> bool {
@@ -476,10 +464,7 @@ pub fn live_swarms(st: &State) -> Vec<SwarmRow> {
                 if !asking && crate::state::visible::wants_person(st, t) { asking = true; }
             }
         }
-        kbuf.clear();
-        kbuf.push_str("sidebar.swarm.settled.");
-        kbuf.push_str(id);
-        let settled_at = st.settings.get(kbuf.as_str()).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        let settled_at = st.pebble.sidebar_swarm_settled(id);
         let settled = settled_at > 0 && settled_at >= r.last && working == 0 && !monitoring && !asking;
         // Fast path: healthy running/idle swarm (not paused, no failed or asking member) never produces a Need.
         // Avoids up to 128 BTreeMap `room.member.*` lookups + JSON parses per live swarm on every sidebar build.
@@ -688,7 +673,6 @@ pub struct Plan<'a> {
     swarms_by_proj: crate::state::FastMap<&'a str, Vec<(&'a String, &'a crate::state::RoomNav)>>,
     has_arch_open: bool,
     selected_ancestors: Vec<&'a str>,
-    tree_overrides: crate::state::FastMap<&'a str, bool>,
     approvals: crate::state::FastSet<&'a str>,
     older_n: usize,
 }
@@ -904,29 +888,22 @@ pub fn plan_for_mode<'a>(st: &'a State, o: &'a Opts<'a>, need_closed_settled: bo
     }
     let has_arch_open = !o.open.is_empty() && o.open.iter().any(|k| k.starts_with("arch:"));
     let mut selected_ancestors: Vec<&str> = Vec::new();
-    let tree_overrides: crate::state::FastMap<&str, bool> = if !kids_by.is_empty() {
-        if !o.selected.is_empty() {
-            let mut cur = o.selected;
-            for _ in 0..64 {
-                if cur.is_empty() { break }
-                let p = display_parent(st, cur);
-                if p.is_empty() { break }
-                selected_ancestors.push(p);
-                cur = p;
-            }
+    if !kids_by.is_empty() && !o.selected.is_empty() {
+        let mut cur = o.selected;
+        for _ in 0..64 {
+            if cur.is_empty() { break }
+            let p = display_parent(st, cur);
+            if p.is_empty() { break }
+            selected_ancestors.push(p);
+            cur = p;
         }
-        st.settings_prefix("thread.tree.")
-            .filter_map(|(k, v)| (!v.is_empty()).then(|| k.strip_prefix("thread.tree.").map(|id| (id, v == "1"))).flatten())
-            .collect()
-    } else {
-        crate::state::FastMap::default()
-    };
+    }
     let approvals: crate::state::FastSet<&str> = if st.ask_data.is_empty() {
         crate::state::FastSet::default()
     } else {
         st.ask_data.iter().filter(|a| a.2 == "approval").map(|a| a.1.as_str()).collect()
     };
-    Plan { st, o, kids_by, projects: ps, order, by_id, swarms_by_proj, has_arch_open, selected_ancestors, tree_overrides, approvals, older_n }
+    Plan { st, o, kids_by, projects: ps, order, by_id, swarms_by_proj, has_arch_open, selected_ancestors, approvals, older_n }
 }
 
 /// The Scratch chats (Conversation history), newest first, each with whether it wants attention (Legacy.live): the open one, one with an ask or a running turn,
@@ -1100,7 +1077,7 @@ impl Plan<'_> {
                 project[page] = pager;
                 continue;
             }
-            let mut rows = tree_rows_pre(st, roots, &self.kids_by, &self.selected_ancestors, &self.tree_overrides);
+            let mut rows = tree_rows_pre(st, roots, &self.kids_by, &self.selected_ancestors);
             if narrow { rows.retain(|r|r.id==o.selected || self.tree_hit(r.id)); }
             if narrow && !rows.is_empty() { match kind { "settled"=>project["open"]=json!(true), "archived"=>project["archOpen"]=json!(true), _=>{} } }
             // a search counts what it found on a folded shelf, not the whole shelf

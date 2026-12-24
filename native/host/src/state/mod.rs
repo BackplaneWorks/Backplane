@@ -173,7 +173,7 @@ impl Thread {
 #[derive(Clone, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub struct State {
     pub projects: HashMap<String, Project>,
-    pub threads: HashMap<String, Thread>,
+    pub threads: FastMap<String, Thread>,
     /// entry ids per thread, oldest first (State.mine is newest first)
     pub entries: HashMap<String, Vec<String>>,
     pub settings: BTreeMap<String, String>,
@@ -1266,6 +1266,22 @@ impl State {
         } else {
             None
         };
+        let work_tid = k.strip_prefix("bg.").or_else(|| k.strip_prefix("watch."));
+        let is_watch_key = k.starts_with("watch.");
+        let pre_watch_state = if is_watch_key {
+            work_tid.map(|tid| (self.pebble.has_active_watch(tid), self.pebble.has_nonempty_watch(tid)))
+        } else {
+            None
+        };
+        let pre_work_swarm = work_tid.and_then(|tid| {
+            let room = self.swarm_of.get(tid)?.clone();
+            let live = self.rooms_nav.get(&room).is_some_and(|r| r.swarm_live());
+            let mon = if live { self.swarm_monitoring_any(&room) } else { false };
+            let jsig = if live { self.swarm_jump_state(&room) } else { None };
+            let member_owns = self.threads.get(tid).is_some_and(|t| (t.pebble_bits & PB_OWNS_WORK) != 0);
+            let member_running = self.threads.get(tid).is_some_and(|t| t.turn == Turn::Running);
+            Some((room, live, mon, jsig, member_owns, member_running))
+        });
         match self.pebble.on_setting(k, v) {
             pebble::BitSync::None => {}
             pebble::BitSync::One(tid, bit, on) => {
@@ -1299,24 +1315,43 @@ impl State {
         if setting_affects_join(k) && !mail_private_already_hidden {
             self.join_rev = self.join_rev.wrapping_add(1);
         }
-        let bump_sidebar = if liveness_tid.is_some() {
-            liveness_sidebar_changed
+        let (bump_sidebar, work_jump_noop) = if liveness_tid.is_some() {
+            (liveness_sidebar_changed, false)
         } else if let Some((tid, bit_changed)) = pb_bool_change {
-            bit_changed && !self.run_hidden(tid)
+            (bit_changed && !self.run_hidden(tid), false)
+        } else if let Some(tid) = work_tid {
+            if let Some((ref room, live, pre_mon, pre_jsig, pre_owns, member_running)) = pre_work_swarm {
+                if !live {
+                    (false, true)
+                } else {
+                    let post_mon = self.swarm_monitoring_any(room);
+                    let mon_changed = pre_mon != post_mon;
+                    let post_owns = self.threads.get(tid).is_some_and(|t| (t.pebble_bits & PB_OWNS_WORK) != 0);
+                    let member_jump_unchanged = pre_owns == post_owns || member_running;
+                    let jump_noop = member_jump_unchanged && (!mon_changed || Self::swarm_jump_unchanged(pre_jsig, self.swarm_jump_state(room), true));
+                    (mon_changed, jump_noop)
+                }
+            } else if let Some(pre_w) = pre_watch_state {
+                let post_w = (self.pebble.has_active_watch(tid), self.pebble.has_nonempty_watch(tid));
+                let changed_w = pre_w != post_w && !self.run_hidden(tid);
+                (changed_w, !changed_w)
+            } else {
+                (!self.run_hidden(tid), false)
+            }
         } else if let Some(tid) = summary_tid {
             // Hidden runs (`run*`, `mailcoord-*`, `runs`), non-asking bot threads, and non-asking
             // non-swarm task children never display `summary.<tid>` in sidebar or jump (`ref_rev` still bumps).
-            !self.run_hidden(tid)
+            (!self.run_hidden(tid)
                 && (self.swarm_of.contains_key(tid)
                     || !(self.pebble.is_bot_thread(tid) || self.pebble.is_task_child(tid))
-                    || visible::wants_person(self, tid))
+                    || visible::wants_person(self, tid)), false)
         } else if let Some(child) = thread_parent_tid {
-            self.swarm_of.contains_key(child)
-                || !(self.run_hidden(child) && (v.is_empty() || self.run_hidden(v)))
+            (self.swarm_of.contains_key(child)
+                || !(self.run_hidden(child) && (v.is_empty() || self.run_hidden(v))), false)
         } else if mail_private_th.is_some() {
-            !mail_private_already_hidden
+            (!mail_private_already_hidden, false)
         } else if let Some(tid) = autosettle_tid {
-            autosettle_unread_changed
+            (autosettle_unread_changed
                 && !self.pebble.is_bot_thread(tid)
                 && !self.runs.contains_key(tid)
                 && !self.run_hidden(tid)
@@ -1324,9 +1359,9 @@ impl State {
                 && !tid.starts_with("mailcoord-")
                 && !self.swarm_of.contains_key(tid)
                 && !self.pebble.is_task_child(tid)
-                && self.threads.get(tid).map_or(true, |t| !t.deleted && !t.archived && t.turn != Turn::Running)
+                && self.threads.get(tid).map_or(true, |t| !t.deleted && !t.archived && t.turn != Turn::Running), false)
         } else {
-            setting_affects_sidebar(k)
+            (setting_affects_sidebar(k), false)
         };
         if bump_sidebar {
             self.sidebar_rev = self.sidebar_rev.wrapping_add(1);
@@ -1335,7 +1370,7 @@ impl State {
                 !self.swarm_of.contains_key(tid)
                     && (self.run_hidden(tid) || is_mail_run_id(tid) || self.pebble.is_bot_thread(tid))
             });
-            if !hidden_for_jump && setting_affects_jump(k) {
+            if !work_jump_noop && !hidden_for_jump && setting_affects_jump(k) {
                 self.jump_rev = self.jump_rev.wrapping_add(1);
             }
             // Bump `chats_rev` conservatively only when a sidebar-affecting setting can affect Quick Chats
@@ -1425,6 +1460,68 @@ impl State {
         self.settings
             .range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
             .take_while(move |(k, _)| k.starts_with(prefix))
+    }
+
+    /// Compact jump-output state for a live swarm room: `(working_or_monitoring, settled, has_need_factor)`
+    /// where `has_need_factor = paused || asking || any_failed`.
+    /// - When `!has_need_factor`: `need == None`, so `jump`'s `(rank, word, status, want)` depend ONLY on `(working_or_monitoring, settled)`.
+    /// - When `has_need_factor` and the mutating member is neither `Failed` (before/after) nor asking:
+    ///   `need` and `want` are unchanged, so `jump` depends ONLY on `settled` (and `has_need_factor`).
+    fn swarm_jump_state(&self, room: &str) -> Option<(bool, bool, bool)> {
+        let r = self.rooms_nav.get(room)?;
+        if !r.swarm_live() {
+            return None;
+        }
+        let mut working = false;
+        let mut monitoring = false;
+        let mut asking = false;
+        let mut any_failed = false;
+        for t in &r.threads {
+            if let Some(x) = self.threads.get(t.as_str()) {
+                if x.turn == Turn::Failed { any_failed = true; }
+                if !asking && (x.pebble_bits & PB_WANTS_PERSON) != 0 { asking = true; }
+                if x.turn == Turn::Running || (x.turn == Turn::Interrupted && (x.pebble_bits & PB_CARRY_WAIT) != 0) {
+                    working = true;
+                }
+                if !monitoring && (x.pebble_bits & PB_OWNS_WORK) != 0 {
+                    monitoring = true;
+                }
+            } else {
+                if !asking && visible::wants_person(self, t) { asking = true; }
+                if !monitoring && visible::owns_work(self, t) { monitoring = true; }
+            }
+        }
+        let settled = if working || monitoring || asking {
+            false
+        } else {
+            let at = self.pebble.sidebar_swarm_settled(room);
+            at > 0 && at >= r.last
+        };
+        let has_need_factor = r.state == "paused" || asking || any_failed;
+        Some((working || monitoring, settled, has_need_factor))
+    }
+
+    #[inline]
+    fn swarm_jump_unchanged(pre: Option<(bool, bool, bool)>, post: Option<(bool, bool, bool)>, safe_member: bool) -> bool {
+        let (Some((pre_wm, pre_set, pre_nf)), Some((post_wm, post_set, post_nf))) = (pre, post) else {
+            return false;
+        };
+        if pre_nf != post_nf || pre_set != post_set {
+            return false;
+        }
+        if !pre_nf {
+            pre_wm == post_wm
+        } else {
+            safe_member
+        }
+    }
+
+    fn swarm_monitoring_any(&self, room: &str) -> bool {
+        let Some(r) = self.rooms_nav.get(room) else { return false };
+        r.threads.iter().any(|t| match self.threads.get(t.as_str()) {
+            Some(x) => (x.pebble_bits & PB_OWNS_WORK) != 0,
+            None => visible::owns_work(self, t),
+        })
     }
 
     /// One event line. Returns false when decoder would refuse it (it then counts nowhere).
@@ -1676,6 +1773,7 @@ impl State {
                         let eligible = if live_sw {
                             let (my_run, my_act) = th_info.map_or((false, 0), |(tr, act, _)| (tr == Turn::Running, act));
                             (my_run && has_in_progress_todo(self, th))
+                                || (!my_run && self.pebble.summary(th).is_some_and(|s| !s.trim().is_empty()))
                                 || self.swarm_of.get(th)
                                     .and_then(|room| self.rooms_nav.get(room))
                                     .is_some_and(|nav| {
@@ -1694,8 +1792,10 @@ impl State {
                         };
                         // For a running non-swarm thread without an in-progress todo, `home::enrich_sections`
                         // only reads `detail(st, id, "running")` (not `refs`/`next`/`checks`), which depends
-                        // solely on `(reply_line, first_line(last_reply))`. Snapshot it to skip no-op updates.
-                        let preview = if !eligible && running && !live_sw {
+                        // solely on `(reply_line, first_line(last_reply))`. For a live swarm member without an
+                        // in-progress todo (when running) or summary (when done), `swarm_detail` likewise depends
+                        // solely on `(reply_line, first_line(last_reply))`.
+                        let preview = if !eligible && (live_sw || running) {
                             Some(self.ext.sum.get(th).map(|x| {
                                 if x.reply_line.trim().is_empty() {
                                     x.last_reply.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string()

@@ -588,3 +588,96 @@ fn perf_bench_ppage_sections_plan() {
     );
 }
 
+#[test]
+fn swarm_rev_skip_and_pebble_sidebar_lookups_parity() {
+    let mut s = State::new();
+    s.lean = true;
+    let open = HashSet::new();
+    let render = |st: &State| -> (Value, Value) {
+        let rows = merged_projects(st, &[], &|_| false, &|_| String::new(), "desk", &[]);
+        let c = Ctx { hub: "h", now: NOW, query: "", open: &open, selected: "" };
+        let (sec, jmp, _, _, _) = build_and_jump_cached_with_page(st, &rows, &Value::Null, &c, None, None, None, None);
+        (sec, jmp)
+    };
+    let assert_event_parity = |st: &mut State, ev: &Value, expect_sb_bump: Option<bool>, expect_jp_bump: Option<bool>, label: &str| {
+        let (sec_before, jmp_before) = render(st);
+        let (sr0, jr0) = (st.sidebar_rev, st.jump_rev);
+        assert!(st.apply(ev), "{label}: apply failed");
+        let sb_bumped = st.sidebar_rev != sr0;
+        let jp_bumped = st.jump_rev != jr0;
+        let (sec_after, jmp_after) = render(st);
+        if !sb_bumped {
+            assert_eq!(sec_before, sec_after, "{label}: sidebar_rev did not bump but sections::build changed!");
+        }
+        if !jp_bumped {
+            assert_eq!(jmp_before, jmp_after, "{label}: jump_rev did not bump but sections::jump changed!");
+        }
+        if let Some(exp) = expect_sb_bump {
+            assert_eq!(sb_bumped, exp, "{label}: unexpected sidebar_rev bump={sb_bumped}");
+        }
+        if let Some(exp) = expect_jp_bump {
+            assert_eq!(jp_bumped, exp, "{label}: unexpected jump_rev bump={jp_bumped}");
+        }
+    };
+
+    // Setup project + live swarm with 3 members
+    for e in [
+        pc("p1", "Board", "/w/acme/board", NOW - 1000),
+        tc("m1", "p1", NOW - 500),
+        tc("m2", "p1", NOW - 490),
+        tc("m3", "p1", NOW - 480),
+        json!({"$":"RoomSet","id":"rsw","name":"Swarm 1","kind":"swarm","state":"active","project":"p1","members":"thread:m1\nthread:m2\nthread:m3","at":NOW-400}),
+        turn("m1", "running", NOW - 300),
+        turn("m2", "running", NOW - 290),
+        set("summary.m1", "Working on schematic", NOW - 280),
+        set("summary.m2", "Checking BOM", NOW - 270),
+    ] {
+        assert!(s.apply(&e), "{e}");
+    }
+
+    // 1. Healthy swarm with 2 running members: m2 finishes -> both sidebar_rev and jump_rev bump (m2 is listed in Ctrl+K jump!)
+    assert_event_parity(&mut s, &turn("m2", "completed", NOW - 200), Some(true), Some(true), "healthy swarm 2->1 working");
+    // 2. m2 starts again -> both sidebar_rev and jump_rev bump
+    assert_event_parity(&mut s, &turn("m2", "running", NOW - 190), Some(true), Some(true), "healthy swarm 1->2 working");
+    // 3. MessagePosted(assistant) on shadowed / unchanged-detail live swarm member (after initial output): NEITHER sidebar_rev NOR jump_rev bumps!
+    assert!(s.apply(&json!({"$":"MessagePosted","thread":"m3","msg":"a0","role":"assistant","text":"init","at":NOW-175})));
+    assert_event_parity(&mut s, &json!({"$":"MessagePosted","thread":"m3","msg":"a1","role":"assistant","text":"background","at":NOW-170}), Some(false), Some(false), "swarm member shadowed assistant post");
+    // 4. WorkSet bg on running m2: monitoring false->true bumps sidebar_rev, NOT jump_rev (m2 is already running and swarm is already running)!
+    assert_event_parity(&mut s, &json!({"$":"WorkSet","thread":"m2","kind":"bg","rows":"b1\trunning","at":NOW-160}), Some(true), Some(false), "swarm bg 0->1 on running member");
+    // 5. WorkSet bg on running m1 while m2 already monitors: monitoring stays true -> NEITHER sidebar_rev NOR jump_rev bumps!
+    assert_event_parity(&mut s, &json!({"$":"WorkSet","thread":"m1","kind":"bg","rows":"b2\trunning","at":NOW-150}), Some(false), Some(false), "swarm bg 1->2 on running member");
+    // 6. WorkSet bg on running m1 updated to different running cmd: owns_work unchanged -> NEITHER bumps!
+    assert_event_parity(&mut s, &json!({"$":"WorkSet","thread":"m1","kind":"bg","rows":"b3\trunning","at":NOW-145}), Some(false), Some(false), "swarm bg cmd churn");
+    // 7. Clear bg on running m1 while m2 still monitors -> NEITHER bumps!
+    assert_event_parity(&mut s, &json!({"$":"WorkSet","thread":"m1","kind":"bg","rows":"","at":NOW-105}), Some(false), Some(false), "swarm bg 2->1");
+    // 8. Clear bg on running m2 -> monitoring true->false bumps sidebar_rev, NOT jump_rev (still running)!
+    assert_event_parity(&mut s, &json!({"$":"WorkSet","thread":"m2","kind":"bg","rows":"","at":NOW-104}), Some(true), Some(false), "swarm bg 1->0 while running");
+    // 9. WorkSet bg on IDLE m3 -> monitoring false->true AND m3 changes idle->monitoring in jump -> BOTH bump!
+    assert_event_parity(&mut s, &json!({"$":"WorkSet","thread":"m3","kind":"bg","rows":"b4\trunning","at":NOW-103}), Some(true), Some(true), "swarm bg on idle member");
+    // 10. Clear bg on m3 -> BOTH bump!
+    assert_event_parity(&mut s, &json!({"$":"WorkSet","thread":"m3","kind":"bg","rows":"","at":NOW-102}), Some(true), Some(true), "swarm bg clear on idle member");
+
+    // 11. PebbleIndex sparse sidebar.* + thread.tree.* incremental vs rebuild parity
+    for e in [
+        set("sidebar.pin.p1", &(NOW - 50).to_string(), NOW - 50),
+        set("sidebar.visit.p1", &(NOW - 40).to_string(), NOW - 40),
+        set("sidebar.fold.p1", &(NOW - 30).to_string(), NOW - 30),
+        set("sidebar.wait.p1", &format!("fab|{}|{}", NOW - 20, NOW + 86400), NOW - 20),
+        set("sidebar.group.of.p1", "folder:/w/acme", NOW - 15),
+        set("sidebar.swarm.settled.rsw", &(NOW - 10).to_string(), NOW - 10),
+        set("thread.tree.m1", "1", NOW - 5),
+    ] {
+        assert!(s.apply(&e), "{e}");
+    }
+    let (sec_inc, jmp_inc) = render(&s);
+    let plan_inc = crate::sidebar::plan_for_mode(&s, &crate::sidebar::Opts { hub: "h", now: NOW, selected: "", open: &open, older_open: false, query: "" }, false).ids().into_iter().map(str::to_string).collect::<Vec<_>>();
+    let mut s_reb = s.clone();
+    s_reb.rebuild_pebble_index();
+    let (sec_reb, jmp_reb) = render(&s_reb);
+    let plan_reb = crate::sidebar::plan_for_mode(&s_reb, &crate::sidebar::Opts { hub: "h", now: NOW, selected: "", open: &open, older_open: false, query: "" }, false).ids().into_iter().map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(sec_inc, sec_reb, "sections incremental vs rebuild parity");
+    assert_eq!(jmp_inc, jmp_reb, "jump incremental vs rebuild parity");
+    assert_eq!(plan_inc, plan_reb, "sidebar plan incremental vs rebuild parity");
+}
+
+
