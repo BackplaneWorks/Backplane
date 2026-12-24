@@ -10,6 +10,38 @@ fn msg(th: &str, n: u64) -> Value { ev(json!({"$":"MessagePosted","thread":th,"m
     ix.fold(1, &created("p9~t", "", 1)); ix.fold(2, &msg("p9~t", 2));
     assert!(ix.shared_after(0).is_empty(), "ids with a ~ are mirrors");
 }
+#[test]
+fn far_checkboxes_follow_the_owning_ask_only() {
+    let mut ix = Index::default();
+    let opened = |id: &str, thread: &str| json!({"$":"AskOpened","id":id,"thread":thread,
+        "kind":"input","tool":"ask_user","detail":"Which items?","options":"","at":2});
+    let setting = |key: &str, value: &str| json!({"$":"SettingSet","key":key,"value":value,"at":3});
+    let rows = [
+        created("t", "p", 1), opened("q1", "t"),
+        created("peer~t", "peer~p", 1), opened("q2", "peer~t"),
+        setting("ask.sel.q2", "1"), setting("ask.sel.missing", "2"),
+        setting("ask.sel.q1", "text"), setting("other.q1", "3"),
+        setting("ask.sel.q1", "0,6"), setting("ask.sel.q1", ""),
+    ];
+    for (i, row) in rows.iter().enumerate() { ix.fold(i as u32 + 1, row); }
+    assert_eq!(ix.shared_after(0), &[1, 2, 9, 10]);
+    assert_eq!(ix.last("p"), 10);
+    let rename = |e: &Value| far::change("link", e, &|text, _| text.to_owned());
+    assert!(rename(&rows[6]).is_none() && rename(&rows[7]).is_none());
+    let mirrors = crate::mirror::Mirrors::default();
+    for n in ix.shared_after(0) {
+        let change = rename(&rows[*n as usize - 1]).unwrap();
+        mirrors.fold("link", &[change]);
+        if *n >= 9 {
+            mirrors.with_thread("link~t", |st| {
+                assert_eq!(st.settings.get("ask.sel.link~q1").map(String::as_str),
+                    if *n == 9 { Some("0,6") } else { None });
+                assert!(!st.settings.contains_key("ask.sel.q1"));
+            }).unwrap();
+        }
+    }
+}
+
 #[test] fn far_epoch_is_the_signature_of_the_first_line_and_the_view() {
     // Far.history: SG.Sign.header("00", 0, first ++ "|view:4")
     let first = r#"{"$":"ProjectCreated","id":"p","title":"t","root":"/","at":1}"#;
