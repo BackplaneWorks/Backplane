@@ -17,6 +17,7 @@ use std::{collections::{HashMap, HashSet}, sync::{Arc, OnceLock, Weak}};
 /// and hidden/scratch/chats/mail-run thread creations that `merged_projects_core` skips).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct JoinStateStamp {
+    state_id: u64,
     ptr: usize,
     join_rev: u64,
     projects: usize,
@@ -24,6 +25,7 @@ struct JoinStateStamp {
 impl JoinStateStamp {
     fn of(st: &State) -> Self {
         Self {
+            state_id: st.state_id.0,
             ptr: st as *const State as usize,
             join_rev: st.join_rev,
             projects: st.projects.len(),
@@ -35,22 +37,109 @@ impl JoinStateStamp {
 struct JoinKey {
     st: JoinStateStamp,
     far: Vec<(String, JoinStateStamp)>,
+    mirrors_ptr: usize,
     mirrors_gen: u64,
-    registry_ptr: usize,
-    registry_len: usize,
+    here: String,
+    registry_fp: u64,
     roots_gen: u64,
 }
 impl JoinKey {
-    fn of(st: &State, far: &[(String, &State)], m: &crate::mirror::Mirrors, reg: &Arc<Vec<super::merged::RegProject>>) -> Self {
+    fn of(st: &State, far: &[(String, &State)], m: &crate::mirror::Mirrors, here: &str, registry_fp: u64) -> Self {
         Self {
             st: JoinStateStamp::of(st),
             far: far.iter().map(|(n, f)| (n.clone(), JoinStateStamp::of(f))).collect(),
+            mirrors_ptr: m as *const crate::mirror::Mirrors as usize,
             mirrors_gen: m.generation(),
-            registry_ptr: Arc::as_ptr(reg) as usize,
-            registry_len: reg.len(),
+            here: here.to_string(),
+            registry_fp,
             roots_gen: crate::mirror::roots_cache_gen(),
         }
     }
+}
+
+struct SharedJoinEntry {
+    key: JoinKey,
+    join: Arc<super::merged::Join>,
+    cm: Arc<super::merged::CachedMerged>,
+    _reg_keep: Arc<Vec<super::merged::RegProject>>,
+}
+
+const SHARED_JOIN_CACHE_CAP: usize = 8;
+static SHARED_JOIN_CACHE: std::sync::LazyLock<std::sync::Mutex<Vec<SharedJoinEntry>>> =
+    std::sync::LazyLock::new(Default::default);
+#[cfg(test)]
+static SHARED_JOIN_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+pub(crate) fn shared_join_cache_hits() -> u64 { SHARED_JOIN_HITS.load(std::sync::atomic::Ordering::Relaxed) }
+#[cfg(test)]
+pub(crate) fn shared_join_cache_clear() { SHARED_JOIN_CACHE.lock().unwrap().clear(); }
+
+/// Shared thread-safe `Join` + `CachedMerged` lookup keyed by `JoinKey` (using the remote-only
+/// registry fingerprint so `here`-only registry updates do not bust it). Shared across `Recent::view`,
+/// `data::sidebar_sections_at`, and `data::with_far`.
+pub(crate) fn shared_join_and_merged<'a>(
+    st: &'a State,
+    far: &[(String, &'a State)],
+    m: &crate::mirror::Mirrors,
+    reg: &Arc<Vec<super::merged::RegProject>>,
+) -> (Arc<super::merged::Join>, Arc<super::merged::CachedMerged>, Option<Vec<super::merged::MergedProject<'a>>>) {
+    let here = m.here();
+    let reg_fp = crate::net::registry::remote_fingerprint(&here);
+    let join_key = JoinKey::of(st, far, m, &here, reg_fp);
+    let hit = SHARED_JOIN_CACHE.lock().ok().and_then(|mut guard| {
+        let idx = guard.iter().position(|e| {
+            e.key == join_key
+                && (!e.cm.has_multi_far_only
+                    || (e.cm.far_revs.len() == far.len()
+                        && e.cm.far_revs.iter().zip(far.iter()).all(|(&r, (_, f))| r == f.sidebar_rev)))
+        })?;
+        let last = guard.len() - 1;
+        if idx != last {
+            let entry = guard.remove(idx);
+            guard.push(entry);
+        }
+        let e = guard.last().unwrap();
+        Some((Arc::clone(&e.join), Arc::clone(&e.cm)))
+    });
+    if let Some((j, cm)) = hit {
+        #[cfg(test)]
+        SHARED_JOIN_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return (j, cm, None);
+    }
+    prof!("present.recent.join");
+    let (j, merged) = join_full_with_merged_reg(st, far, m, reg);
+    let j_arc = Arc::new(j);
+    let cm_arc = Arc::new(super::merged::CachedMerged::from_merged(&merged, st, far));
+    // Re-read JoinKey after `join_full_with_merged_reg` so any cold `ORIGIN_CACHE`/`REPO_REL_CACHE`
+    // population that bumped `roots_gen` is reflected in the cached key (preventing an immediate second miss).
+    let fresh_join_key = JoinKey::of(st, far, m, &here, reg_fp);
+    let evicted = SHARED_JOIN_CACHE.lock().ok().and_then(|mut guard| {
+        if let Some(pos) = guard.iter().position(|e| e.key == fresh_join_key) {
+            let old = guard.remove(pos);
+            guard.push(SharedJoinEntry {
+                key: fresh_join_key,
+                join: Arc::clone(&j_arc),
+                cm: Arc::clone(&cm_arc),
+                _reg_keep: Arc::clone(reg),
+            });
+            return Some(old);
+        }
+        guard.push(SharedJoinEntry {
+            key: fresh_join_key,
+            join: Arc::clone(&j_arc),
+            cm: Arc::clone(&cm_arc),
+            _reg_keep: Arc::clone(reg),
+        });
+        if guard.len() > SHARED_JOIN_CACHE_CAP {
+            Some(guard.remove(0))
+        } else {
+            None
+        }
+    });
+    if let Some(old) = evicted {
+        drop_off_thread(old);
+    }
+    (j_arc, cm_arc, Some(merged))
 }
 
 /// Fine-grained stamp for `InvariantEntry` and `SidebarSnap`:
@@ -82,19 +171,17 @@ struct WorldKey {
     st: StateStamp,
     far: Vec<(String, StateStamp)>,
     mirrors_gen: u64,
-    registry_ptr: usize,
-    registry_len: usize,
+    registry_fp: u64,
     roots_gen: u64,
     hw_gen: u64,
 }
 impl WorldKey {
-    fn of(st: &State, far: &[(String, &State)], m: &crate::mirror::Mirrors, reg: &Arc<Vec<super::merged::RegProject>>) -> Self {
+    fn of(st: &State, far: &[(String, &State)], m: &crate::mirror::Mirrors, registry_fp: u64) -> Self {
         Self {
             st: StateStamp::of(st),
             far: far.iter().map(|(n, f)| (n.clone(), StateStamp::of(f))).collect(),
             mirrors_gen: m.generation(),
-            registry_ptr: Arc::as_ptr(reg) as usize,
-            registry_len: reg.len(),
+            registry_fp,
             roots_gen: crate::mirror::roots_cache_gen(),
             hw_gen: super::sections::hw_cache_gen(),
         }
@@ -133,12 +220,12 @@ struct JumpCacheKey {
     st_threads: usize,
     far: Vec<(String, usize, u64, usize, usize)>,
     mirrors_gen: u64,
-    registry_ptr: usize,
-    registry_len: usize,
+    registry_fp: u64,
     hub: String,
 }
 impl JumpCacheKey {
-    fn of(st: &State, far: &[(String, &State)], m: &crate::mirror::Mirrors, reg: &Arc<Vec<super::merged::RegProject>>, hub: &str) -> Self {
+    fn of(st: &State, far: &[(String, &State)], m: &crate::mirror::Mirrors, hub: &str) -> Self {
+        let here = m.here();
         Self {
             st_ptr: st as *const State as usize,
             st_jump_rev: st.jump_rev,
@@ -146,8 +233,7 @@ impl JumpCacheKey {
             st_threads: st.threads.len(),
             far: far.iter().map(|(n, f)| (n.clone(), *f as *const State as usize, f.jump_rev, f.projects.len(), f.threads.len())).collect(),
             mirrors_gen: m.generation(),
-            registry_ptr: Arc::as_ptr(reg) as usize,
-            registry_len: reg.len(),
+            registry_fp: crate::net::registry::remote_fingerprint(&here),
             hub: hub.to_string(),
         }
     }
@@ -640,7 +726,6 @@ struct ChatsCacheEntry {
 
 #[derive(Default)]
 struct RecentCache {
-    join: Option<(JoinKey, Arc<super::merged::Join>, Arc<super::merged::CachedMerged>, Arc<Vec<super::merged::RegProject>>)>,
     rooms: Option<(RoomsCacheKey, Arc<Value>)>,
     chats: Option<ChatsCacheEntry>,
     jump: Option<JumpCacheEntry>,
@@ -823,7 +908,7 @@ fn cap_wait(now: u64, until: &mut u64, w: &super::sections::Wait) {
     }
 }
 
-fn cap_rendered_ago(shown: &Value, project_page: Option<&Value>, st: &State, far: &[(String, &State)], hub: &str, now: u64, until: &mut u64) {
+fn cap_rendered_ago(shown: Option<&Value>, sections: Option<&Value>, project_page: Option<&Value>, st: &State, far: &[(String, &State)], hub: &str, now: u64, until: &mut u64) {
     let cap = |until: &mut u64, t: u64| {
         if t > now && t < *until { *until = t; }
     };
@@ -855,7 +940,7 @@ fn cap_rendered_ago(shown: &Value, project_page: Option<&Value>, st: &State, far
             if *until <= min_until { return; }
         }
     };
-    if let Some(projs) = shown.get("projects").and_then(Value::as_array) {
+    if let Some(projs) = shown.and_then(|s| s.get("projects")).and_then(Value::as_array) {
         for p in projs {
             for k in ["threads", "snoozed", "settled", "archived"] {
                 if let Some(arr) = p.get(k).and_then(Value::as_array) {
@@ -864,7 +949,7 @@ fn cap_rendered_ago(shown: &Value, project_page: Option<&Value>, st: &State, far
             }
         }
     }
-    if let Some(secs) = shown.get("sections").and_then(Value::as_array) {
+    if let Some(secs) = sections.or_else(|| shown.and_then(|s| s.get("sections"))).and_then(Value::as_array) {
         for sec in secs {
             let kind = sec.get("kind").and_then(Value::as_str).unwrap_or("");
             if let Some(rows) = sec.get("rows").and_then(Value::as_array) {
@@ -895,16 +980,16 @@ fn cap_rendered_ago(shown: &Value, project_page: Option<&Value>, st: &State, far
             }
         }
     }
-    if let Some(arr) = shown.get("active").and_then(Value::as_array) {
+    if let Some(arr) = shown.and_then(|s| s.get("active")).and_then(Value::as_array) {
         visit_thread_rows(arr, until);
     }
-    if let Some(arr) = shown.get("activeSettled").and_then(|v| v.get("rows")).and_then(Value::as_array) {
+    if let Some(arr) = shown.and_then(|s| s.get("activeSettled")).and_then(|v| v.get("rows")).and_then(Value::as_array) {
         visit_thread_rows(arr, until);
     }
-    if let Some(arr) = shown.get("legacy").and_then(Value::as_array) {
+    if let Some(arr) = shown.and_then(|s| s.get("legacy")).and_then(Value::as_array) {
         visit_thread_rows(arr, until);
     }
-    if let Some(secs) = project_page.or_else(|| shown.get("projectPage")).and_then(|v| v.get("sections")).and_then(Value::as_array) {
+    if let Some(secs) = project_page.or_else(|| shown.and_then(|s| s.get("projectPage"))).and_then(|v| v.get("sections")).and_then(Value::as_array) {
         for sec in secs {
             if let Some(rows) = sec.get("rows").and_then(Value::as_array) {
                 visit_thread_rows(rows, until);
@@ -917,7 +1002,7 @@ fn cap_rendered_ago(shown: &Value, project_page: Option<&Value>, st: &State, far
 /// inside `SidebarSnap` (`ago`, bot talking/resting, snooze, wait, swarm stale, recent/active/quiet cutoffs)
 /// could change without a state mutation. Capped at `now + 60`.
 fn sidebar_valid_until(st: &State, far: &[(String, &State)], un: &Unified, shown: &Value, project_page: Option<&Value>, hub: &str, now: u64) -> u64 {
-    let mut until = sidebar_valid_until_core(st, far, shown, project_page, hub, now);
+    let mut until = sidebar_valid_until_core(st, far, Some(shown), shown.get("sections"), project_page, hub, now);
     for r in un.rows.values() {
         if let Some(arr) = r["off"]["threads"].as_array() {
             for t in arr {
@@ -943,8 +1028,7 @@ pub(crate) fn sections_valid_until(
     project_page: Option<&Value>,
     now: u64,
 ) -> u64 {
-    let shown = serde_json::json!({"sections": sections});
-    let mut until = sidebar_valid_until_core(st, far, &shown, project_page, "", now);
+    let mut until = sidebar_valid_until_core(st, far, None, Some(sections), project_page, "", now);
     for p in reg {
         for t in &p.threads {
             if t.activity > 0 {
@@ -956,7 +1040,7 @@ pub(crate) fn sections_valid_until(
     until
 }
 
-fn sidebar_valid_until_core(st: &State, far: &[(String, &State)], shown: &Value, project_page: Option<&Value>, hub: &str, now: u64) -> u64 {
+fn sidebar_valid_until_core(st: &State, far: &[(String, &State)], shown: Option<&Value>, sections: Option<&Value>, project_page: Option<&Value>, hub: &str, now: u64) -> u64 {
     if crate::net::homemove::moving_note(setting(st, "home.moving"), now).is_some() {
         return now.saturating_add(1);
     }
@@ -1006,7 +1090,7 @@ fn sidebar_valid_until_core(st: &State, far: &[(String, &State)], shown: &Value,
         }
     }
     // Rendered `ago` labels & project `age` labels only (avoids birthday-paradox `now + 1` churn from ~8k unrendered threads).
-    cap_rendered_ago(shown, project_page, st, far, hub, now, &mut until);
+    cap_rendered_ago(shown, sections, project_page, st, far, hub, now, &mut until);
     if until <= min_until {
         return until;
     }
@@ -1383,34 +1467,15 @@ impl Recent {
             let warm_plan = (missing_roots, missing_hw, all_roots, missing_skill_cwd, missing_viewer_root);
             let (presented_opt, keep_arcs) = m.shown(|far| {
                 let reg = crate::net::registry::cached_arc();
-                let join_key = JoinKey::of(st, far, m, &reg);
-                let world_key = WorldKey::of(st, far, m, &reg);
-                let cached_join = self.cache.lock().ok()
-                    .and_then(|c| c.join.as_ref().filter(|(k, _, cm, _)| {
-                        *k == join_key && (!cm.has_multi_far_only || (cm.far_revs.len() == far.len() && cm.far_revs.iter().zip(far.iter()).all(|(&r, (_, f))| r == f.sidebar_rev)))
-                    }).map(|(_, j, cm, _)| (Arc::clone(j), Arc::clone(cm))));
-                let (j_arc, cached_merged_arc, pre_merged_opt): (Arc<super::merged::Join>, Option<Arc<super::merged::CachedMerged>>, Option<Vec<super::merged::MergedProject>>) = match cached_join {
-                    Some((j, cm)) => (j, Some(cm), None),
-                    None => {
-                        prof!("present.recent.join");
-                        let (j, merged) = join_full_with_merged_reg(st, far, m, &reg);
-                        let j_arc = Arc::new(j);
-                        let cm_arc = Arc::new(super::merged::CachedMerged::from_merged(&merged, st, far));
-                        // Re-read JoinKey after `join_full_with_merged_reg` so any cold `ORIGIN_CACHE`/`REPO_REL_CACHE`
-                        // population that bumped `roots_gen` is reflected in the cached key (preventing an immediate second miss).
-                        let fresh_join_key = JoinKey::of(st, far, m, &reg);
-                        let _old_join = self.cache.lock().ok().and_then(|mut c| {
-                            c.join.replace((fresh_join_key, Arc::clone(&j_arc), Arc::clone(&cm_arc), Arc::clone(&reg)))
-                        });
-                        if let Some(old) = _old_join { drop_off_thread(old); }
-                        (j_arc, Some(cm_arc), Some(merged))
-                    }
-                };
+                let here = m.here();
+                let reg_fp = crate::net::registry::remote_fingerprint(&here);
+                let world_key = WorldKey::of(st, far, m, reg_fp);
+                let (j_arc, cached_merged_arc, pre_merged_opt) = shared_join_and_merged(st, far, m, &reg);
+                let cached_merged_arc = Some(cached_merged_arc);
                 if need_far_origins && !far.is_empty() {
                     FAR_ORIGINS.with(|o|*o.borrow_mut()=far.iter().flat_map(|(_,f)|f.projects.keys()).map(|id|(id.clone(),m.origin(id))).collect());
                 }
                 SECTION_HUB.with(|h|*h.borrow_mut()=Arc::downgrade(&_hub));
-                let here=m.here();
                 let marks: HashMap<String,Value>=far.iter().map(|(n,_)|n).chain([&here]).map(|n|(n.clone(),m.mark(n))).collect();
                 let env = ViewEnv {
                     cache: Some(&self.cache),
@@ -1627,6 +1692,11 @@ pub fn unified_of(st: &State,far: &[(String,&State)],origin: &dyn Fn(&str)->Stri
 /// The join over this hub's mirrors and the registry: what the sidebar and data/1 draw from.
 pub fn join_full(st: &State,far: &[(String,&State)],m: &crate::mirror::Mirrors) -> super::merged::Join {
     join_full_with_merged(st, far, m).0
+}
+/// Cached O(1) `join_full` backed by the shared `Join` + `CachedMerged` cache.
+pub fn join_full_cached(st: &State, far: &[(String, &State)], m: &crate::mirror::Mirrors) -> Arc<super::merged::Join> {
+    let reg = crate::net::registry::cached_arc();
+    shared_join_and_merged(st, far, m, &reg).0
 }
 /// `join_full` also returning the `MergedProject` list so `Recent::view` can pass it straight to `sections` without recomputing `merged_projects_in` a second time.
 pub fn join_full_with_merged<'a>(st: &'a State,far: &[(String,&'a State)],m: &crate::mirror::Mirrors) -> (super::merged::Join, Vec<super::merged::MergedProject<'a>>) {
@@ -2836,7 +2906,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         });
         let zero_clone_inv = defer_snap && query.is_empty() && snap_key.is_some();
         let jump_cache_key = match (env.mirrors, env.reg_keep) {
-            (Some(m), Some(reg)) => Some(JumpCacheKey::of(st, far, m, reg, hub)),
+            (Some(m), Some(_)) => Some(JumpCacheKey::of(st, far, m, hub)),
             _ => None,
         };
         let mut reused_jump_packed: Option<(crate::retained::Packed, u64)> = None;
@@ -3221,7 +3291,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
                 let pp_val = project_page_base.as_ref().map(|(_, v)| v.as_ref());
                 if let Some(mut vu) = core_valid_until {
                     // Core valid_until already checked all 8k threads + sections + bots + legacy; only cap against `projects`.
-                    cap_rendered_ago(&shown, pp_val, st, far, hub, now_s, &mut vu);
+                    cap_rendered_ago(Some(&shown), shown.get("sections"), pp_val, st, far, hub, now_s, &mut vu);
                     vu
                 } else {
                     sidebar_valid_until(st, far, un, &shown, pp_val, hub, now_s)
@@ -4293,12 +4363,19 @@ impl Recent {
             )+ };
         }
         release!(hydrated_ppage, sidebar, core, invariant, jump, rooms, chats);
-        if let Some((key, join, merged, reg)) = c.join.take() {
-            drop((key, join));
+        let shared = std::mem::take(&mut *SHARED_JOIN_CACHE.lock().unwrap());
+        if !shared.is_empty() {
+            let mut merged_arcs = Vec::with_capacity(shared.len());
+            let mut reg_arcs = Vec::with_capacity(shared.len());
+            for e in shared {
+                drop((e.key, e.join));
+                merged_arcs.push(e.cm);
+                reg_arcs.push(e._reg_keep);
+            }
             meter.sample("without_join");
-            drop(merged);
+            drop(merged_arcs);
             meter.sample("without_merged");
-            drop(reg);
+            drop(reg_arcs);
             meter.sample("without_reg");
         }
     }

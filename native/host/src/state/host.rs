@@ -183,6 +183,8 @@ impl Policies {
     pub fn enrich_rev(&self) -> u64 { self.policy.enrich_rev() }
     /// Lock-free `(sidebar_rev, jump_rev, state_rev)` snapshot (`None` while booting or resyncing).
     pub fn state_revs(&self) -> Option<(u64, u64, u64)> { self.policy.state_revs() }
+    /// Lock-free `(join_rev, proj_usage_rev)` snapshot (`None` while booting or resyncing).
+    pub fn join_and_usage_revs(&self) -> Option<(u64, u64)> { self.policy.join_and_usage_revs() }
     /// Watchdog.line: call for every provider line of a thread's agent (the stream-json line as parsed), commit the events it returns
     pub fn line(&self, thread: &str, now_s: u64, line: &Value) -> Vec<Value> { self.policy.line(thread, now_s, line) }
     /// Watchdog.line for a batch-accumulated, pre-classified `why` string (called at most once per agent batch).

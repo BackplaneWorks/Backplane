@@ -68,6 +68,7 @@ impl Wake {
                 "SettingSet" if e["key"] == "uber.uid" || e["key"] == "home.at" => {
                     self.sync.notify_one()
                 }
+                "ProjectStateSet" => {}
                 s if s.starts_with("Project") || s.starts_with("Thread") => {
                     self.projects.notify_one()
                 }
@@ -377,4 +378,34 @@ pub(super) async fn exercise(a: &Arc<crate::hub::Hub>, b: &Arc<crate::hub::Hub>,
         b.mirrors().origin(&format!("{link}~p1")),
         "example.org/repo1"
     );
+}
+
+#[tokio::test]
+async fn project_state_set_does_not_wake_projects() {
+    let w = Wake::default();
+    w.committed(&[serde_json::json!({
+        "$": "ProjectStateSet",
+        "id": "p1",
+        "disposition": "priority",
+        "at": 100
+    })]);
+    // No permit should be stored on `w.projects`.
+    let woken = tokio::time::timeout(
+        std::time::Duration::from_millis(20),
+        w.projects.notified(),
+    )
+    .await
+    .is_ok();
+    assert!(!woken, "ProjectStateSet must not wake quiet.projects");
+
+    // ProjectCreated and ThreadCreated must still wake `w.projects`.
+    w.committed(&[serde_json::json!({"$": "ProjectCreated", "id": "p2", "title": "P2", "root": "/p2", "at": 101})]);
+    tokio::time::timeout(std::time::Duration::from_millis(50), w.projects.notified())
+        .await
+        .expect("ProjectCreated should wake quiet.projects");
+
+    w.committed(&[serde_json::json!({"$": "ThreadCreated", "id": "t2", "project": "p2", "title": "T2", "at": 102})]);
+    tokio::time::timeout(std::time::Duration::from_millis(50), w.projects.notified())
+        .await
+        .expect("ThreadCreated should wake quiet.projects");
 }

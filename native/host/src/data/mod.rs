@@ -530,9 +530,36 @@ fn build_local_project_rows(hub: &Hub, projs: &HashMap<String, ProjectSnap>, ask
         Some((id.clone(), format_project_row(id, p, stats)))
     }).collect()
 }
+const FOLDER_GONE_TTL: Duration = Duration::from_secs(10);
+const FOLDER_GONE_CACHE_CAP: usize = 2048;
+static FOLDER_GONE_CACHE: std::sync::LazyLock<Mutex<HashMap<String, (std::time::Instant, bool)>>> =
+    std::sync::LazyLock::new(Default::default);
+#[cfg(test)]
+pub(crate) fn folder_gone_cache_clear() {
+    FOLDER_GONE_CACHE.lock().unwrap().clear();
+}
+
 /// A project whose folder is not there any more (moved, deleted, an unplugged drive): its row says `gone`, and a phone's project page says so in red
-/// under the path, as the desktop's page does. Read when the row is built (one stat), never polled.
-pub(crate) fn folder_gone(root: &str) -> bool { !root.is_empty() && !std::path::Path::new(root).is_dir() }
+/// under the path, as the desktop's page does. Cached briefly (10s) so `projects.list` and `far_pushes` avoid 100+ synchronous `Path::is_dir()` syscalls.
+pub(crate) fn folder_gone(root: &str) -> bool {
+    if root.is_empty() { return false }
+    let now = std::time::Instant::now();
+    {
+        let cache = FOLDER_GONE_CACHE.lock().unwrap();
+        if let Some(&(at, gone)) = cache.get(root) {
+            if now.saturating_duration_since(at) < FOLDER_GONE_TTL {
+                return gone;
+            }
+        }
+    }
+    let gone = !std::path::Path::new(root).is_dir();
+    let mut cache = FOLDER_GONE_CACHE.lock().unwrap();
+    if cache.len() >= FOLDER_GONE_CACHE_CAP && !cache.contains_key(root) {
+        cache.clear();
+    }
+    cache.insert(root.to_string(), (now, gone));
+    gone
+}
 
 /// The linked machines' projects and threads next to this hub's: `f(shown machines, unified marks and join map, the pick)` (docs/PHONE-DATA.md, Your machines).
 pub(super) fn with_far<R>(hub: &Hub, want: &str, f: impl FnOnce(&machines::Far, &crate::present::screen::Unified, &str) -> R) -> R {
@@ -540,19 +567,13 @@ pub(super) fn with_far<R>(hub: &Hub, want: &str, f: impl FnOnce(&machines::Far, 
     m.shown(|far| {
         let pick = machines::pick_of(want, far);
         // the join stays whatever is picked: a machine picked filters the merged rows (machines::pick_rows), it never splits them
-        let join = crate::statehost::policy_for(hub).and_then(|p| p.with_state(|st| crate::present::screen::join_full(st, far, m))).unwrap_or(crate::present::merged::Join { far: HashMap::new(), rows: HashMap::new() });
+        let join = crate::statehost::policy_for(hub)
+            .and_then(|p| p.with_state(|st| crate::present::screen::join_full_cached(st, far, m)))
+            .unwrap_or_else(|| Arc::new(crate::present::merged::Join { far: HashMap::new(), rows: HashMap::new() }));
         let marks = m.marks(far.iter().map(|(n, _)| n.as_str()).chain([here.as_str()]));
-        f(far, &crate::present::screen::Unified { far: &join.far, marks: &marks, here: &here, rows: &join.rows }, &pick)
-    })
-}
-/// The machine picked and the switcher's chips alone: `with_far` without the join, for an answer that merges the projects itself.
-fn picked(hub: &Hub, want: &str) -> (String, Value) {
-    let m = hub.mirrors(); let here = m.here(); let none = HashMap::new(); let rows = HashMap::new();
-    m.shown(|far| {
-        let pick = machines::pick_of(want, far);
-        let marks = m.marks(far.iter().map(|(n, _)| n.as_str()).chain([here.as_str()]));
-        let chips = machines::chips(far, &crate::present::screen::Unified { far: &none, marks: &marks, here: &here, rows: &rows }, &pick);
-        (pick, chips)
+        let res = f(far, &crate::present::screen::Unified { far: &join.far, marks: &marks, here: &here, rows: &join.rows }, &pick);
+        crate::present::screen::drop_arc_off_thread(Some(join));
+        res
     })
 }
 /// The merged project rows from pre-built local rows (zero `state.read` and zero `is_dir()` under `mirrors.shown`).
@@ -1007,8 +1028,10 @@ fn push_projects(hub: &Hub, entries: &mut [Value]) {
     if !entries.iter().any(|e| e.get("push").is_some()) { return }
     hub.mirrors().shown(|far| {
         crate::statehost::with_state_of(hub, |local| {
-            let joined = if far.is_empty() { HashMap::new() } else { crate::present::screen::join_full(local, far, hub.mirrors()).far };
-            let projects = crate::present::mailpush::Projects { local, far, joined: &joined };
+            let joined_arc = if far.is_empty() { None } else { Some(crate::present::screen::join_full_cached(local, far, hub.mirrors())) };
+            let empty = HashMap::new();
+            let joined = joined_arc.as_ref().map_or(&empty, |j| &j.far);
+            let projects = crate::present::mailpush::Projects { local, far, joined };
             for push in entries.iter_mut().filter_map(|e| e.get_mut("push")) {
                 projects.enrich(push, |_| {});
             }
@@ -1340,11 +1363,11 @@ struct SidebarSectionsKey {
     store_path: std::path::PathBuf,
     sidebar_rev: u64,
     jump_rev: u64,
-    state_rev: u64,
+    page_usage_rev: u64,
     mirrors_gen: u64,
     mirrors_state_gen: u64,
     mirrors_names: Vec<(String, String)>,
-    registry_gen: u64,
+    registry_fp: u64,
     roots_gen: u64,
     hw_gen: u64,
     machine: String,
@@ -1375,7 +1398,10 @@ pub(super) fn sidebar_sections_cache_clear() { SIDEBAR_SECTIONS_CACHE.lock().unw
 pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result<Value, Value> {
     prof!("data.sidebar.sections");
     let Some(pol) = crate::statehost::policy_for(hub) else { return Err(err("state is starting")) };
-    let Some((st_sidebar_rev, st_jump_rev, st_rev)) = pol.state_revs() else {
+    let Some((st_sidebar_rev, st_jump_rev, _)) = pol.state_revs() else {
+        return Err(err("state is starting"));
+    };
+    let Some((_, st_proj_usage_rev)) = pol.join_and_usage_revs() else {
         return Err(err("state is starting"));
     };
     let mut open_vec: Vec<String> = p["open"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
@@ -1385,15 +1411,16 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
     let want_jump = p["jump"] == true;
     let machine = s(p, "machine").to_string();
     let mirrors = hub.mirrors();
+    let here = mirrors.here();
     let mut cache_key = SidebarSectionsKey {
         store_path: hub.store.path().to_path_buf(),
         sidebar_rev: st_sidebar_rev,
         jump_rev: if want_jump { st_jump_rev } else { 0 },
-        state_rev: if !key.is_empty() { st_rev } else { 0 },
+        page_usage_rev: if !key.is_empty() { st_proj_usage_rev } else { 0 },
         mirrors_gen: mirrors.generation(),
         mirrors_state_gen: mirrors.state_gen(),
         mirrors_names: mirrors.names(),
-        registry_gen: crate::net::registry::generation(),
+        registry_fp: crate::net::registry::remote_fingerprint(&here),
         roots_gen: crate::mirror::roots_cache_gen(),
         hw_gen: crate::present::sections::hw_cache_gen(),
         machine,
@@ -1445,73 +1472,96 @@ pub(super) fn sidebar_sections_at(hub: &Arc<Hub>, p: &Value, now: u64) -> Result
         }
         return Ok((*cached).clone());
     }
-    if let Some((missing_roots, missing_hw, all_roots)) = pol.with_state(|st| {
-        let missing = crate::mirror::missing_project_roots(
+    let _nb_roots = crate::mirror::NonblockingRootsGuard::enter();
+    let _nb_hw = crate::present::sections::NonblockingHwGuard::enter();
+    let open: std::collections::HashSet<String> = cache_key.open.iter().cloned().collect();
+    let (v, valid_until, actual_revs, warm_plan, keep_arcs) = pol.with_state(|st| {
+        let missing_roots = crate::mirror::missing_project_roots(
             st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
         );
         let missing_hw = crate::present::sections::missing_hardware_roots(
             st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.as_str()),
         );
-        let all = if roots_due || hw_due {
+        let all_roots = if roots_due || hw_due {
             st.projects.values().filter(|p| !p.removed && !p.root.is_empty()).map(|p| p.root.clone()).collect::<Vec<_>>()
         } else {
             Vec::new()
         };
-        (missing, missing_hw, all)
-    }) {
-        if !missing_roots.is_empty() {
-            crate::mirror::warm_missing_roots_async_then(missing_roots, bump_on_warm.clone());
-        }
-        if !missing_hw.is_empty() {
-            crate::present::sections::warm_missing_hardware_async_then(missing_hw, bump_on_warm.clone());
-        }
-        if !all_roots.is_empty() {
-            if roots_due && hw_due {
-                crate::mirror::warm_project_roots_async_then(all_roots.clone(), bump_on_warm.clone());
-                crate::present::sections::warm_hardware_cache_async_then(all_roots, bump_on_warm);
-            } else if roots_due {
-                crate::mirror::warm_project_roots_async_then(all_roots, bump_on_warm);
-            } else {
-                crate::present::sections::warm_hardware_cache_async_then(all_roots, bump_on_warm);
-            }
-        }
-    }
-    let _nb_roots = crate::mirror::NonblockingRootsGuard::enter();
-    let _nb_hw = crate::present::sections::NonblockingHwGuard::enter();
-    let open: std::collections::HashSet<String> = cache_key.open.iter().cloned().collect();
-    let (pick, chips) = picked(hub, &cache_key.machine);
-    let (v, valid_until, actual_revs) = pol.with_state(|st| {
-        crate::present::merged::merged_of_with_far(st, mirrors, |rows, far, reg| {
+        let (v, valid_until, keep_arcs) = mirrors.shown(|far| {
+            let pick = machines::pick_of(&cache_key.machine, far);
+            let marks = mirrors.marks(far.iter().map(|(n, _)| n.as_str()).chain([here.as_str()]));
+            let none = HashMap::new();
+            let empty_rows = HashMap::new();
+            let chips = machines::chips(far, &crate::present::screen::Unified { far: &none, marks: &marks, here: &here, rows: &empty_rows }, &pick);
+            let reg = crate::net::registry::cached_arc();
+            let (j_arc, cm_arc, pre_merged) = crate::present::screen::shared_join_and_merged(st, far, mirrors, &reg);
+            let hydrated_rows;
+            let rows: &[crate::present::merged::MergedProject] = match pre_merged {
+                Some(ref m) => m,
+                None => {
+                    hydrated_rows = cm_arc.hydrate(st, far);
+                    &hydrated_rows
+                }
+            };
             let c = crate::present::sections::Ctx { hub: "", now, query: &cache_key.query, open: &open, selected: "" };
-            let (sections, jump, groups_to) = crate::present::sections::build_and_jump_cached_with_groups(
-                st,
-                &rows,
-                &Value::Null,
-                &c,
-                if want_jump { None } else { Some(Value::Null) },
-                None,
-            );
-            // one machine picked (`machine`, as projects.list takes it): its sections; the chips the switcher draws come with them
-            let sections = if pick.is_empty() { sections } else { crate::present::sections::build_picked(st, &rows, &Value::Null, &c, &pick) };
+            let (sections, jump, groups_to) = if pick.is_empty() {
+                crate::present::sections::build_and_jump_cached_with_groups(
+                    st,
+                    rows,
+                    &Value::Null,
+                    &c,
+                    if want_jump { None } else { Some(Value::Null) },
+                    None,
+                )
+            } else {
+                // one machine picked (`machine`, as projects.list takes it): skip building discarded unpicked sections
+                let sections = crate::present::sections::build_picked(st, rows, &Value::Null, &c, &pick);
+                let groups_to = crate::present::sections::move_targets(st, rows);
+                let jump = if want_jump { crate::present::sections::jump(st, rows, &c) } else { Value::Null };
+                (sections, jump, groups_to)
+            };
             // the sidebar's tabs (in the person's saved order, defaulting to Focus, Projects, Crew) with their counts, as the window's `sideTabs`
             let tabs = crate::present::sections::tabs_for(st, &sections, 0);
             let mut v = json!({"sections": sections, "groupsTo": groups_to, "tabs": tabs, "machines": chips});
             if want_jump { v["jump"] = jump; }
-            if !cache_key.page.is_empty() { v["page"] = crate::present::sections::page(st, &rows, &cache_key.page, &c, done); }
-            let mut valid_until = crate::present::screen::sections_valid_until(st, far, reg, &v["sections"], v.get("page"), now);
+            if !cache_key.page.is_empty() { v["page"] = crate::present::sections::page(st, rows, &cache_key.page, &c, done); }
+            let mut valid_until = crate::present::screen::sections_valid_until(st, far, &reg, &v["sections"], v.get("page"), now);
             if want_jump {
-                valid_until = valid_until.min(crate::present::sections::jump_valid_until(&rows, now));
+                valid_until = valid_until.min(crate::present::sections::jump_valid_until(rows, now));
             }
-            (v, valid_until, (st.sidebar_rev, st.jump_rev, st.rev))
-        })
+            (v, valid_until, (j_arc, cm_arc, reg))
+        });
+        (v, valid_until, (st.sidebar_rev, st.jump_rev, st.proj_usage_rev), (missing_roots, missing_hw, all_roots), keep_arcs)
     }).ok_or_else(|| err("state is starting"))?;
+    let (missing_roots, missing_hw, all_roots) = warm_plan;
+    if !missing_roots.is_empty() {
+        crate::mirror::warm_missing_roots_async_then(missing_roots, bump_on_warm.clone());
+    }
+    if !missing_hw.is_empty() {
+        crate::present::sections::warm_missing_hardware_async_then(missing_hw, bump_on_warm.clone());
+    }
+    if !all_roots.is_empty() {
+        if roots_due && hw_due {
+            crate::mirror::warm_project_roots_async_then(all_roots.clone(), bump_on_warm.clone());
+            crate::present::sections::warm_hardware_cache_async_then(all_roots, bump_on_warm);
+        } else if roots_due {
+            crate::mirror::warm_project_roots_async_then(all_roots, bump_on_warm);
+        } else {
+            crate::present::sections::warm_hardware_cache_async_then(all_roots, bump_on_warm);
+        }
+    }
+    let (j_arc, cm_arc, reg_arc) = keep_arcs;
+    crate::present::screen::drop_arc_off_thread(Some(j_arc));
+    crate::present::screen::drop_arc_off_thread(Some(cm_arc));
+    crate::present::screen::drop_arc_off_thread(Some(reg_arc));
     if valid_until > now {
+        let here_after = mirrors.here();
         cache_key.sidebar_rev = actual_revs.0;
         cache_key.jump_rev = if want_jump { actual_revs.1 } else { 0 };
-        cache_key.state_rev = if !cache_key.page.is_empty() { actual_revs.2 } else { 0 };
+        cache_key.page_usage_rev = if !cache_key.page.is_empty() { actual_revs.2 } else { 0 };
         cache_key.mirrors_gen = mirrors.generation();
         cache_key.mirrors_state_gen = mirrors.state_gen();
-        cache_key.registry_gen = crate::net::registry::generation();
+        cache_key.registry_fp = crate::net::registry::remote_fingerprint(&here_after);
         cache_key.roots_gen = crate::mirror::roots_cache_gen();
         cache_key.hw_gen = crate::present::sections::hw_cache_gen();
         let arc_v = Arc::new(v.clone());
@@ -1798,35 +1848,86 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
 // ---- subscriptions ----
 #[derive(Clone, PartialEq)]
 enum Topic { Lists, Thread(String), Browser(String), Sub(String, String) }
-#[derive(Clone, PartialEq, Eq)]
-struct FarPushFp {
+/// Fingerprint of far-thread list inputs (`machines::thread_keys` + `thread_rows_batch_from_snaps`):
+/// independent of `store_len`, `st.rev`, and `sidebar_rev` so local commit churn never busts it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FarThreadsFp {
     mirrors_gen: u64,
     mirrors_state_gen: u64,
     mirrors_names: Vec<(String, String)>,
-    registry_gen: u64,
+    registry_fp: u64,
     roots_gen: u64,
-    state_revs: Option<(u64, u64)>,
-    store_len: usize,
+    join_rev: Option<u64>,
 }
-impl FarPushFp {
+impl FarThreadsFp {
     fn of(hub: &Hub) -> Self {
         let m = hub.mirrors();
-        let state_revs = crate::statehost::policy_for(hub)
-            .and_then(|p| p.state_revs())
-            .map(|(sr, _, rv)| (sr, rv));
+        let here = m.here();
+        let join_rev = crate::statehost::policy_for(hub)
+            .and_then(|p| p.join_and_usage_revs())
+            .map(|(jr, _)| jr);
         Self {
             mirrors_gen: m.generation(),
             mirrors_state_gen: m.state_gen(),
             mirrors_names: m.names(),
-            registry_gen: crate::net::registry::generation(),
+            registry_fp: crate::net::registry::remote_fingerprint(&here),
             roots_gen: crate::mirror::roots_cache_gen(),
-            state_revs,
-            store_len: hub.store.len(),
+            join_rev,
         }
     }
 }
+/// Fingerprint of merged project rows (`build_local_project_rows` + `merged_rows_from_local`):
+/// depends on `FarThreadsFp` plus local `sidebar_rev` (or `store_len` only during boot fallback),
+/// ignoring `ActivityLogged`, `TurnUsage`, `liveness.*`, `ProjectStateSet`, and `registry.m.<here>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MergedProjFp {
+    far: FarThreadsFp,
+    local_rev: Result<u64, usize>,
+}
+impl MergedProjFp {
+    fn of(hub: &Hub, far: FarThreadsFp) -> Self {
+        let local_rev = match crate::statehost::policy_for(hub).and_then(|p| p.state_revs()) {
+            Some((sr, _, _)) => Ok(sr),
+            None => Err(hub.store.len()),
+        };
+        Self { far, local_rev }
+    }
+}
+/// Zero-allocation deterministic hash of a JSON `Value` for diffing `proj_seen` in `far_pushes`.
+fn value_hash_u64(v: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn feed(v: &Value, h: &mut impl Hasher) {
+        match v {
+            Value::Null => 0u8.hash(h),
+            Value::Bool(b) => { 1u8.hash(h); b.hash(h); }
+            Value::Number(n) => {
+                2u8.hash(h);
+                if let Some(u) = n.as_u64() { 0u8.hash(h); u.hash(h); }
+                else if let Some(i) = n.as_i64() { 1u8.hash(h); i.hash(h); }
+                else if let Some(f) = n.as_f64() { 2u8.hash(h); f.to_bits().hash(h); }
+            }
+            Value::String(s) => { 3u8.hash(h); s.hash(h); }
+            Value::Array(a) => {
+                4u8.hash(h);
+                a.len().hash(h);
+                for x in a { feed(x, h); }
+            }
+            Value::Object(m) => {
+                5u8.hash(h);
+                m.len().hash(h);
+                for (k, val) in m {
+                    k.hash(h);
+                    feed(val, h);
+                }
+            }
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    feed(v, &mut h);
+    h.finish()
+}
 #[derive(Default)]
-struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, far_seen: Option<HashMap<String, String>>, proj_seen: Option<HashMap<String, String>>, far_fp: Option<FarPushFp>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
+struct Subs { far_rows: HashMap<String, (HashSet<String>, String)>, far_seen: Option<HashMap<String, String>>, proj_seen: Option<HashMap<String, u64>>, far_threads_fp: Option<FarThreadsFp>, proj_fp: Option<MergedProjFp>, next: u64, subs: Vec<(u64, Topic)>, counts: HashMap<String, (u64, u64)>, terms: HashSet<String>,
     /// `parts:1` subagent subscriptions: the parts each one's client holds (data/open.rs `sub_parts`), so a push carries only what moved
     sub_held: HashMap<u64, HashMap<String, String>> }
 impl Subs {
@@ -2097,42 +2198,67 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
     let mut out = vec![];
     let lists = subs.lists();
     if !lists.is_empty() {
-        let fp = FarPushFp::of(hub);
-        if subs.far_fp.as_ref() != Some(&fp) {
-            let projs = { let g = hub.model().await; capture_projects(&g) };
-            let asks = open_ask_counts(hub);
-            let local_rows = build_local_project_rows(hub, &projs, &asks);
+        let threads_fp = FarThreadsFp::of(hub);
+        let proj_fp = MergedProjFp::of(hub, threads_fp.clone());
+        let need_far_threads = subs.far_threads_fp.as_ref() != Some(&threads_fp);
+        let need_projs = subs.proj_fp.as_ref() != Some(&proj_fp);
+        if need_far_threads || need_projs {
+            let local_rows = if need_projs {
+                let projs = { let g = hub.model().await; capture_projects(&g) };
+                let asks = open_ask_counts(hub);
+                build_local_project_rows(hub, &projs, &asks)
+            } else {
+                Vec::new()
+            };
             let (ids, join, rows): (Vec<String>, HashMap<String, String>, HashMap<String, Value>) = with_far(hub, "", |far, un, pick| {
-                let ids: Vec<String> = machines::thread_keys(far, pick, un.far, "", false, None)
-                    .into_iter()
-                    .chain(machines::thread_keys(far, pick, un.far, "", true, None))
-                    .map(|x| x.1)
-                    .collect();
-                let rows: HashMap<String, Value> = merged_rows_from_local(local_rows, far, un).into_iter().map(|x| (x.1, x.2)).collect();
-                (ids, un.far.clone(), rows)
+                let ids: Vec<String> = if need_far_threads {
+                    machines::thread_keys(far, pick, un.far, "", false, None)
+                        .into_iter()
+                        .chain(machines::thread_keys(far, pick, un.far, "", true, None))
+                        .map(|x| x.1)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let join = if need_far_threads && !ids.is_empty() {
+                    un.far.clone()
+                } else {
+                    HashMap::new()
+                };
+                let rows: HashMap<String, Value> = if need_projs {
+                    merged_rows_from_local(local_rows, far, un).into_iter().map(|x| (x.1, x.2)).collect()
+                } else {
+                    HashMap::new()
+                };
+                (ids, join, rows)
             });
-            let first = subs.far_seen.is_none(); let seen = subs.far_seen.take().unwrap_or_default(); let mut now = HashMap::new();
-            if !ids.is_empty() {
-                let empty_snaps = HashMap::new();
-                let empty_asks = HashMap::new();
-                let mut built = thread_rows_batch_from_snaps(hub, &empty_snaps, &ids, &empty_asks, &join);
-                for id in &ids {
-                    if let Some(t) = built.remove(id) {
-                        let digest = format!("{}|{}|{}|{}|{}|{}|{}|{}", t["updatedAt"], t["state"], t["title"], t["settled"], t["archived"], t["pinned"], t["project"], t["mark"]["away"]);
-                        if !first && seen.get(id) != Some(&digest) { for &sub in &lists { out.push(d(sub, "thread", json!({"thread":t}))) } }
-                        now.insert(id.clone(), digest);
+            if need_far_threads {
+                let first = subs.far_seen.is_none(); let seen = subs.far_seen.take().unwrap_or_default(); let mut now = HashMap::new();
+                if !ids.is_empty() {
+                    let empty_snaps = HashMap::new();
+                    let empty_asks = HashMap::new();
+                    let mut built = thread_rows_batch_from_snaps(hub, &empty_snaps, &ids, &empty_asks, &join);
+                    for id in &ids {
+                        if let Some(t) = built.remove(id) {
+                            let digest = format!("{}|{}|{}|{}|{}|{}|{}|{}", t["updatedAt"], t["state"], t["title"], t["settled"], t["archived"], t["pinned"], t["project"], t["mark"]["away"]);
+                            if !first && seen.get(id) != Some(&digest) { for &sub in &lists { out.push(d(sub, "thread", json!({"thread":t}))) } }
+                            now.insert(id.clone(), digest);
+                        }
                     }
                 }
+                if !first { for id in seen.keys().filter(|i| !now.contains_key(*i)) { for &sub in &lists { out.push(d(sub, "thread.removed", json!({"id":id}))) } } }
+                subs.far_seen = Some(now);
+                subs.far_threads_fp = Some(threads_fp);
             }
-            if !first { for id in seen.keys().filter(|i| !now.contains_key(*i)) { for &sub in &lists { out.push(d(sub, "thread.removed", json!({"id":id}))) } } }
-            subs.far_seen = Some(now);
-            // the merged project rows move with no log line here (a linked machine's origins learned, it away or back, its rows from the registry): each
-            // row that changed is pushed, one that went is removed
-            let firstp = subs.proj_seen.is_none(); let before = subs.proj_seen.take().unwrap_or_default(); let mut now: HashMap<String, String> = HashMap::new();
-            for (id, r) in &rows { let digest = r.to_string(); if !firstp && before.get(id) != Some(&digest) { for &sub in &lists { out.push(d(sub, "project", json!({"project":r}))) } } now.insert(id.clone(), digest); }
-            if !firstp { for id in before.keys().filter(|i| !now.contains_key(*i)) { for &sub in &lists { out.push(d(sub, "project.removed", json!({"id":id}))) } } }
-            subs.proj_seen = Some(now);
-            subs.far_fp = Some(fp);
+            if need_projs {
+                // the merged project rows move with no log line here (a linked machine's origins learned, it away or back, its rows from the registry): each
+                // row that changed is pushed, one that went is removed
+                let firstp = subs.proj_seen.is_none(); let before = subs.proj_seen.take().unwrap_or_default(); let mut now: HashMap<String, u64> = HashMap::with_capacity(rows.len());
+                for (id, r) in &rows { let digest = value_hash_u64(r); if !firstp && before.get(id) != Some(&digest) { for &sub in &lists { out.push(d(sub, "project", json!({"project":r}))) } } now.insert(id.clone(), digest); }
+                if !firstp { for id in before.keys().filter(|i| !now.contains_key(*i)) { for &sub in &lists { out.push(d(sub, "project.removed", json!({"id":id}))) } } }
+                subs.proj_seen = Some(now);
+                subs.proj_fp = Some(proj_fp);
+            }
         }
     }
     let open: Vec<String> = subs.subs.iter().filter_map(|(_, t)| match t { Topic::Thread(x) if machines::is_far(x) => Some(x.clone()), _ => None }).collect();

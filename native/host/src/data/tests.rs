@@ -1375,14 +1375,27 @@ async fn far_pushes_parity_and_unchanged_skip() {
     let mut subs = Subs::default();
     subs.subs.push((1, Topic::Lists));
 
-    // 1. Initial seed produces no diff pushes and records fingerprint.
+    // 1. Initial seed produces no diff pushes and records both fingerprints.
     let p0 = far_pushes(&h.hub, &mut subs).await;
     assert!(p0.is_empty(), "initial seed should emit nothing: {p0:?}");
-    assert!(subs.far_fp.is_some());
+    assert!(subs.far_threads_fp.is_some());
+    assert!(subs.proj_fp.is_some());
 
     // 2. Unchanged tick skips work completely and emits nothing.
     let p1 = far_pushes(&h.hub, &mut subs).await;
     assert!(p1.is_empty());
+
+    // 2b. High-frequency local non-sidebar commits (ActivityLogged, TurnUsage, ProjectStateSet, liveness.*)
+    // must NOT bust either FarThreadsFp or MergedProjFp.
+    let fp_threads_before = subs.far_threads_fp.clone();
+    let fp_proj_before = subs.proj_fp.clone();
+    h.commit(&json!({"$":"ActivityLogged","thread":"t2","act":"a99","tone":"info","kind":"tool","summary":"bash","at":1700000102})).await.unwrap();
+    h.commit(&json!({"$":"ProjectStateSet","id":"p1","disposition":"priority","at":1700000103})).await.unwrap();
+    h.commit(&json!({"$":"SettingSet","key":"liveness.t2","value":"{\"stalled\":false}","at":1700000104})).await.unwrap();
+    let p1b = far_pushes(&h.hub, &mut subs).await;
+    assert!(p1b.is_empty());
+    assert_eq!(subs.far_threads_fp, fp_threads_before, "local churn must not bust FarThreadsFp");
+    assert_eq!(subs.proj_fp, fp_proj_before, "local churn must not bust MergedProjFp");
 
     // 3. Mirror thread update emits exact thread push.
     h.mirrors().fold("peer", &[
@@ -1669,4 +1682,313 @@ async fn bench_perf_rpcs_and_list() {
     println!("editor.kicad.theme      : disk = {:7.1} us | memo+dedup = {:5.2} us ({:.0}x faster)", theme_disk_us, theme_cached_us, theme_disk_us / theme_cached_us.max(0.01));
     println!("file.open validate      : sh   = {:7.1} us | rust = {:5.2} us ({:.0}x faster)", open_sh_us, open_rust_us, open_sh_us / open_rust_us.max(0.01));
     println!("accounts status (150ms) : sync = {:7.2} ms | bg   = {:5.3} ms ({:.0}x faster)", acct_sync_ms, acct_bg_ms, acct_sync_ms / acct_bg_ms.max(0.001));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sidebar_sections_parity_and_shared_join_cache() {
+    let (h, _port) = up("sidebar-sections-parity").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    h.mirrors().set_here("desktop");
+    h.mirrors().set_names(Arc::new(|| vec![("peer".into(), "Lab".into())]));
+    h.mirrors().fold("peer", &[
+        json!({"$":"ProjectCreated","id":"peer~p9","title":"RemoteLab","root":"/work/lab","at":1700000100}),
+        json!({"$":"ThreadCreated","id":"peer~t9","project":"peer~p9","title":"FarThread","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000101}),
+    ]);
+    h.mirrors().set_origins("peer", &[("peer~p9".into(), "".into())]);
+    let now = 1_700_000_200u64;
+
+    // Helper: compute uncached reference output via `merged_of_with_far` (old path).
+    let reference = |hub: &Arc<Hub>, p: &Value| -> Value {
+        let pol = crate::statehost::policy_for(hub).unwrap();
+        let mirrors = hub.mirrors();
+        let mut open: std::collections::HashSet<String> = p["open"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+        let _ = &mut open;
+        let (q, key, done) = (s(p, "query"), s(p, "page"), p["pageDone"] == true);
+        let want_jump = p["jump"] == true;
+        let here = mirrors.here();
+        let (pick, chips) = mirrors.shown(|far| {
+            let pick = machines::pick_of(s(p, "machine"), far);
+            let marks = mirrors.marks(far.iter().map(|(n, _)| n.as_str()).chain([here.as_str()]));
+            let none = HashMap::new();
+            let rows = HashMap::new();
+            let chips = machines::chips(far, &crate::present::screen::Unified { far: &none, marks: &marks, here: &here, rows: &rows }, &pick);
+            (pick, chips)
+        });
+        pol.with_state(|st| {
+            crate::present::merged::merged_of_with_far(st, mirrors, |rows, _, _| {
+                let c = crate::present::sections::Ctx { hub: "", now, query: q, open: &open, selected: "" };
+                let (sections, jump, groups_to) = crate::present::sections::build_and_jump_cached_with_groups(
+                    st, &rows, &Value::Null, &c, if want_jump { None } else { Some(Value::Null) }, None,
+                );
+                let sections = if pick.is_empty() { sections } else { crate::present::sections::build_picked(st, &rows, &Value::Null, &c, &pick) };
+                let tabs = crate::present::sections::tabs_for(st, &sections, 0);
+                let mut v = json!({"sections": sections, "groupsTo": groups_to, "tabs": tabs, "machines": chips});
+                if want_jump { v["jump"] = jump; }
+                if !key.is_empty() { v["page"] = crate::present::sections::page(st, &rows, key, &c, done); }
+                v
+            })
+        }).unwrap()
+    };
+
+    let cases = vec![
+        json!({}),
+        json!({"jump": true}),
+        json!({"machine": "@here"}),
+        json!({"machine": "@here", "jump": true}),
+        json!({"machine": "Lab"}),
+        json!({"machine": "Lab", "jump": true}),
+        json!({"page": "desktop/p1", "pageDone": false}),
+        json!({"page": "desktop/p1", "pageDone": true, "jump": true}),
+    ];
+    for p in &cases {
+        sidebar_sections_cache_clear();
+        crate::present::screen::shared_join_cache_clear();
+        let expected = reference(&h.hub, p);
+        // 1st call populates SHARED_JOIN_CACHE; 2nd call (after clearing only SIDEBAR_SECTIONS_CACHE) exercises CachedMerged::hydrate.
+        let got_cold = sidebar_sections_at(&h.hub, p, now).unwrap();
+        assert_eq!(got_cold, expected, "cold parity mismatch for {p}");
+        sidebar_sections_cache_clear();
+        let hits_before = crate::present::screen::shared_join_cache_hits();
+        let got_hydrated = sidebar_sections_at(&h.hub, p, now).unwrap();
+        assert!(crate::present::screen::shared_join_cache_hits() > hits_before, "expected shared join hit for {p}");
+        assert_eq!(got_hydrated, expected, "hydrated parity mismatch for {p}");
+    }
+
+    // Verify `with_far` / `join_full_cached` matches uncached `join_full`.
+    let pol = crate::statehost::policy_for(&h.hub).unwrap();
+    h.mirrors().shown(|far| {
+        pol.with_state(|st| {
+            let uncached = crate::present::screen::join_full(st, far, h.mirrors());
+            let cached = crate::present::screen::join_full_cached(st, far, h.mirrors());
+            assert_eq!(cached.far, uncached.far);
+            assert_eq!(cached.rows, uncached.rows);
+        }).unwrap();
+    });
+
+    // Verify `page` cache stays warm across ActivityLogged/ProjectStateSet/liveness.*, and busts on tok.tm.*.
+    let p_page = json!({"page": "desktop/p1"});
+    sidebar_sections_cache_clear();
+    let _ = sidebar_sections_at(&h.hub, &p_page, now).unwrap();
+    let hits0 = sidebar_sections_cache_hits();
+    h.commit(&json!({"$":"ActivityLogged","thread":"t2","act":"a1","tone":"info","kind":"tool","summary":"ls","at":now + 1})).await.unwrap();
+    h.commit(&json!({"$":"ProjectStateSet","id":"p1","disposition":"priority","at":now + 1})).await.unwrap();
+    h.commit(&json!({"$":"SettingSet","key":"liveness.t2","value":"{\"stalled\":false}","at":now + 1})).await.unwrap();
+    let _ = sidebar_sections_at(&h.hub, &p_page, now).unwrap();
+    assert_eq!(sidebar_sections_cache_hits(), hits0 + 1, "page cache must survive non-usage local churn");
+    h.commit(&json!({"$":"SettingSet","key":"tok.tm.t2","value":"claude:100,200,0,0","at":now + 2})).await.unwrap();
+    let updated = sidebar_sections_at(&h.hub, &p_page, now).unwrap();
+    assert_eq!(sidebar_sections_cache_hits(), hits0 + 1, "tok.tm.* must invalidate page cache");
+    assert_eq!(updated, reference(&h.hub, &p_page), "updated page must match reference");
+
+    // Verify `folder_gone` TTL cache + clear hook.
+    let tmp = crate::plat::tmp::dir("folder-gone-cache");
+    let sub = tmp.join("exists");
+    std::fs::create_dir_all(&sub).unwrap();
+    let sub_s = sub.to_string_lossy().to_string();
+    folder_gone_cache_clear();
+    assert!(!folder_gone(&sub_s));
+    std::fs::remove_dir_all(&sub).unwrap();
+    // Cached within TTL:
+    assert!(!folder_gone(&sub_s));
+    folder_gone_cache_clear();
+    assert!(folder_gone(&sub_s));
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Realistic-scale microbenchmark (~108 projects, ~13,000 threads, 2 linked far machines) proving
+/// before/after speedups for `data.sidebar.sections`, `data.far_pushes`, `data.projects.list`, and `present.recent.join`.
+/// Run with: `scripts/cargo-q test --offline --profile fast data::tests::bench_perf_data_sidebar_far_registry -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "perf microbenchmark: run with --profile fast or --release -- --ignored --nocapture"]
+async fn bench_perf_data_sidebar_far_registry() {
+    use std::time::Instant;
+    let dir = crate::plat::tmp::dir("bench-sidebar-far-reg");
+    std::fs::write(dir.join("token"), "tok").unwrap();
+
+    let n_projs = 108usize;
+    let n_threads = 13_000usize;
+    let base_at = 1_700_000_000u64;
+    let mut log = String::with_capacity(24 * 1024 * 1024);
+    for p in 0..n_projs {
+        use std::fmt::Write;
+        let _ = writeln!(log, r#"{{"$":"ProjectCreated","id":"p{p}","title":"Project {p}","root":"/nonexistent/bench/p{p}","at":{}}}"#, base_at + p as u64);
+    }
+    for t in 0..n_threads {
+        use std::fmt::Write;
+        let p = t % n_projs;
+        let at = base_at + 1000 + t as u64;
+        let _ = writeln!(log, r#"{{"$":"ThreadCreated","id":"t{t}","project":"p{p}","title":"Thread {t}","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":{at}}}"#);
+        if t % 3 == 0 {
+            let _ = writeln!(log, r#"{{"$":"ThreadSettled","id":"t{t}","at":{}}}"#, at + 5);
+        }
+    }
+    std::fs::write(dir.join("events.jsonl"), &log).unwrap();
+    drop(log);
+
+    let cfg = Cfg { home: dir.to_path_buf(), version: "0.17.3".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() };
+    let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    let _pol = boot_unshared_policies(&hub).await;
+    hub.mirrors().set_here("desktop");
+    hub.mirrors().set_names(Arc::new(|| vec![
+        ("far1".into(), "laptop".into()),
+        ("far2".into(), "cloud-box".into()),
+    ]));
+    for (link, off) in [("far1", 0usize), ("far2", 10usize)] {
+        let mut evs = Vec::new();
+        for p in 0..6usize {
+            let pid = format!("{link}~fp{}", p + off);
+            evs.push(json!({"$":"ProjectCreated","id":pid,"title":format!("FarProj {}", p + off),"root":format!("/far/{link}/p{p}"),"at":base_at + 500 + p as u64}));
+            for t in 0..10usize {
+                let tid = format!("{link}~ft{}_{t}", p + off);
+                evs.push(json!({"$":"ThreadCreated","id":tid,"project":pid,"title":format!("FarThread {t}"),"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":base_at + 12_000 + (p * 10 + t) as u64}));
+            }
+        }
+        hub.mirrors().fold(link, &evs);
+        let origs: Vec<(String, String)> = (0..6usize).map(|p| (format!("{link}~fp{}", p + off), String::new())).collect();
+        hub.mirrors().set_origins(link, &origs);
+    }
+
+    let now = base_at + 20_000;
+    let pol = crate::statehost::policy_for(&hub).unwrap();
+    let mirrors = hub.mirrors();
+
+    // Seed registry with desktop + 2 remote machines.
+    let mk_reg = |desk_seen: u64| {
+        vec![crate::present::merged::RegProject {
+            key: "github.com/org/shared".into(),
+            name: "Shared".into(),
+            origin: "github.com/org/shared".into(),
+            machines: vec![
+                crate::present::merged::RegMachine { machine: "desktop".into(), id: "p0".into(), folder: "/nonexistent/bench/p0".into(), seen: desk_seen },
+                crate::present::merged::RegMachine { machine: "offbox".into(), id: "ox1".into(), folder: "/off/p0".into(), seen: base_at },
+            ],
+            threads: vec![
+                crate::present::merged::RegThread { machine: "desktop".into(), id: "desktop~t0".into(), title: "Local".into(), status: "running".into(), activity: desk_seen, pinned: false },
+                crate::present::merged::RegThread { machine: "offbox".into(), id: "offbox~ot1".into(), title: "Off".into(), status: "idle".into(), activity: base_at, pinned: false },
+            ],
+        }]
+    };
+    crate::net::registry::set_cached(mk_reg(now));
+
+    // 1. data.sidebar.sections (miss): old uncached merged_of_with_far + json! clone vs new SharedJoin CachedMerged::hydrate
+    let iters = 15usize;
+    let p_sec = json!({});
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        let open = std::collections::HashSet::new();
+        let _ = pol.with_state(|st| {
+            crate::present::merged::merged_of_with_far(st, mirrors, |rows, far, reg| {
+                let c = crate::present::sections::Ctx { hub: "", now, query: "", open: &open, selected: "" };
+                let (sections, _, groups_to) = crate::present::sections::build_and_jump_cached_with_groups(st, &rows, &Value::Null, &c, Some(Value::Null), None);
+                let tabs = crate::present::sections::tabs_for(st, &sections, 0);
+                let v = json!({"sections": sections, "groupsTo": groups_to, "tabs": tabs});
+                let cloned = json!({"sections": &v["sections"]});
+                let _vu = crate::present::screen::sections_valid_until(st, far, reg, &cloned["sections"], None, now);
+                v
+            })
+        }).unwrap();
+    }
+    let sec_old_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // Warm shared join cache once, then measure sidebar_sections_at cache miss (using CachedMerged::hydrate)
+    sidebar_sections_cache_clear();
+    let _ = sidebar_sections_at(&hub, &p_sec, now).unwrap();
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        sidebar_sections_cache_clear();
+        let _ = sidebar_sections_at(&hub, &p_sec, now).unwrap();
+    }
+    let sec_new_miss_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // Measure sidebar.sections hit across local here-only registry updates + ActivityLogged churn
+    let hit_iters = 50usize;
+    let t0 = Instant::now();
+    for i in 0..hit_iters {
+        crate::net::registry::set_cached(mk_reg(now + 100 + i as u64));
+        let _ = sidebar_sections_at(&hub, &p_sec, now).unwrap();
+    }
+    let sec_hit_churn_ms = t0.elapsed().as_secs_f64() * 1000.0 / hit_iters as f64;
+
+    // 2. data.projects.list: old uncached join_full + uncached Path::is_dir vs new join_full_cached + cached folder_gone
+    let projs = { let g = hub.model().await; capture_projects(&g) };
+    let asks = open_ask_counts(&hub);
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        folder_gone_cache_clear();
+        let local_rows = build_local_project_rows(&hub, &projs, &asks);
+        let here = mirrors.here();
+        let _ = mirrors.shown(|far| {
+            let join = pol.with_state(|st| crate::present::screen::join_full(st, far, mirrors)).unwrap();
+            let marks = mirrors.marks(far.iter().map(|(n, _)| n.as_str()).chain([here.as_str()]));
+            let un = crate::present::screen::Unified { far: &join.far, marks: &marks, here: &here, rows: &join.rows };
+            merged_rows_from_local(local_rows, far, &un)
+        });
+    }
+    let proj_old_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // Warm folder_gone + shared join cache
+    let _ = build_local_project_rows(&hub, &projs, &asks);
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        let local_rows = build_local_project_rows(&hub, &projs, &asks);
+        let _ = with_far(&hub, "", |far, un, _| merged_rows_from_local(local_rows, far, un));
+    }
+    let proj_new_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // 3. data.far_pushes under local commit churn (old store_len busting every tick vs new decoupled fp skip)
+    let mut subs = Subs::default();
+    subs.subs.push((1, Topic::Lists));
+    let _ = far_pushes(&hub, &mut subs).await;
+    let fp_iters = 50usize;
+    let t0 = Instant::now();
+    for i in 0..fp_iters {
+        hub.commit(&json!({"$":"ActivityLogged","thread":"t0","act":format!("ba{i}"),"tone":"info","kind":"tool","summary":"ok","at":now + 10 + i as u64})).await.unwrap();
+        crate::net::registry::set_cached(mk_reg(now + 200 + i as u64));
+        let _ = far_pushes(&hub, &mut subs).await;
+    }
+    let fp_new_churn_ms = t0.elapsed().as_secs_f64() * 1000.0 / fp_iters as f64;
+
+    // Old far_pushes miss cost (uncached join_full + build_local_project_rows + to_string diff)
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        folder_gone_cache_clear();
+        let p = { let g = hub.model().await; capture_projects(&g) };
+        let a = open_ask_counts(&hub);
+        let lr = build_local_project_rows(&hub, &p, &a);
+        let here = mirrors.here();
+        let rows: HashMap<String, Value> = mirrors.shown(|far| {
+            let join = pol.with_state(|st| crate::present::screen::join_full(st, far, mirrors)).unwrap();
+            let marks = mirrors.marks(far.iter().map(|(n, _)| n.as_str()).chain([here.as_str()]));
+            let un = crate::present::screen::Unified { far: &join.far, marks: &marks, here: &here, rows: &join.rows };
+            merged_rows_from_local(lr, far, &un).into_iter().map(|x| (x.1, x.2)).collect()
+        });
+        let digests: HashMap<String, String> = rows.iter().map(|(k, v)| (k.clone(), v.to_string())).collect();
+        std::hint::black_box(digests);
+    }
+    let fp_old_churn_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    // 4. present.recent.join under here-only registry churn: old uncached join vs shared_join_and_merged hit
+    let t0 = Instant::now();
+    for i in 0..iters {
+        crate::net::registry::set_cached(mk_reg(now + 400 + i as u64));
+        let _ = mirrors.shown(|far| pol.with_state(|st| crate::present::screen::join_full(st, far, mirrors)).unwrap());
+    }
+    let join_old_ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+    let t0 = Instant::now();
+    for i in 0..hit_iters {
+        crate::net::registry::set_cached(mk_reg(now + 500 + i as u64));
+        let reg = crate::net::registry::cached_arc();
+        let _ = mirrors.shown(|far| pol.with_state(|st| crate::present::screen::shared_join_and_merged(st, far, mirrors, &reg).0).unwrap());
+    }
+    let join_new_ms = t0.elapsed().as_secs_f64() * 1000.0 / hit_iters as f64;
+
+    let _ = std::fs::remove_dir_all(&dir);
+
+    println!("\n=== perf/data-sidebar-far-registry benchmark (108 projects, 13,000 threads, 2 far machines) ===");
+    println!("data.sidebar.sections (miss)       : old = {:7.2} ms | new (hydrate) = {:6.2} ms ({:.1}x faster)", sec_old_ms, sec_new_miss_ms, sec_old_ms / sec_new_miss_ms.max(0.001));
+    println!("data.sidebar.sections (reg churn)  : old = {:7.2} ms | new (hit)     = {:6.3} ms ({:.0}x faster)", sec_old_ms, sec_hit_churn_ms, sec_old_ms / sec_hit_churn_ms.max(0.001));
+    println!("data.projects.list                 : old = {:7.2} ms | new           = {:6.2} ms ({:.1}x faster)", proj_old_ms, proj_new_ms, proj_old_ms / proj_new_ms.max(0.001));
+    println!("data.far_pushes (local+reg churn)  : old = {:7.2} ms | new           = {:6.3} ms ({:.0}x faster)", fp_old_churn_ms, fp_new_churn_ms, fp_old_churn_ms / fp_new_churn_ms.max(0.001));
+    println!("present.recent.join (here reg upd) : old = {:7.2} ms | new (hit)     = {:6.4} ms ({:.0}x faster)", join_old_ms, join_new_ms, join_old_ms / join_new_ms.max(0.0001));
 }

@@ -299,6 +299,8 @@ pub struct Policy {
     sidebar_rev: std::sync::atomic::AtomicU64,
     jump_rev: std::sync::atomic::AtomicU64,
     state_rev: std::sync::atomic::AtomicU64,
+    join_rev: std::sync::atomic::AtomicU64,
+    proj_usage_rev: std::sync::atomic::AtomicU64,
     line_gen: std::sync::atomic::AtomicU64,
     line_fresh: std::sync::Mutex<std::collections::HashMap<String, (u64, u64)>>,
 }
@@ -314,6 +316,8 @@ impl Policy {
             sidebar_rev: std::sync::atomic::AtomicU64::new(0),
             jump_rev: std::sync::atomic::AtomicU64::new(0),
             state_rev: std::sync::atomic::AtomicU64::new(0),
+            join_rev: std::sync::atomic::AtomicU64::new(0),
+            proj_usage_rev: std::sync::atomic::AtomicU64::new(0),
             line_gen: std::sync::atomic::AtomicU64::new(1),
             line_fresh: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
@@ -323,6 +327,8 @@ impl Policy {
         self.sidebar_rev.store(st.sidebar_rev, Ordering::Release);
         self.jump_rev.store(st.jump_rev, Ordering::Release);
         self.state_rev.store(st.rev, Ordering::Release);
+        self.join_rev.store(st.join_rev, Ordering::Release);
+        self.proj_usage_rev.store(st.proj_usage_rev, Ordering::Release);
         self.enrich_rev.store(st.enrich_rev.wrapping_add(1), Ordering::Release);
     }
     fn clear_revs(&self) {
@@ -330,6 +336,8 @@ impl Policy {
         self.sidebar_rev.store(0, Ordering::Release);
         self.jump_rev.store(0, Ordering::Release);
         self.state_rev.store(0, Ordering::Release);
+        self.join_rev.store(0, Ordering::Release);
+        self.proj_usage_rev.store(0, Ordering::Release);
     }
     /// Lock-free revision counter for `view.enrich` caching (0 while booting, non-zero once booted and bumped on enrich-affecting events).
     pub fn enrich_rev(&self) -> u64 { self.enrich_rev.load(Ordering::Acquire) }
@@ -341,6 +349,14 @@ impl Policy {
         let rv = self.state_rev.load(Ordering::Acquire);
         if !self.booted.load(Ordering::Acquire) { return None }
         Some((sr, jr, rv))
+    }
+    /// Lock-free `(join_rev, proj_usage_rev)` snapshot (`None` while booting or resyncing).
+    pub fn join_and_usage_revs(&self) -> Option<(u64, u64)> {
+        if !self.booted.load(Ordering::Acquire) { return None }
+        let jr = self.join_rev.load(Ordering::Acquire);
+        let ur = self.proj_usage_rev.load(Ordering::Acquire);
+        if !self.booted.load(Ordering::Acquire) { return None }
+        Some((jr, ur))
     }
     /// Read-only presentation over the same committed state the policies use. The closure must do no IO.
     pub fn with_state<R>(&self, f: impl FnOnce(&State) -> R) -> Option<R> {
