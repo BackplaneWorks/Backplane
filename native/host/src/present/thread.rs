@@ -2472,6 +2472,33 @@ pub(super) fn thread_with_projects(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn multi_select_redraws_from_the_desktop_lean_state() {
+        let mut st = State::new();
+        st.lean = true;
+        let (detail, spec) = crate::agents::ask::parse_input(&json!({"questions":[{
+            "question":"Which items?", "multi_select":true, "options":["A","B","C","D","E","F","G"]
+        }]})).unwrap();
+        st.apply(&json!({"$":"AskOpened","id":"q1","thread":"t1","kind":"input","tool":"ask_user",
+            "detail":detail,"options":spec.encode(),"at":1}));
+        let key = crate::agents::ask::sel_key("q1");
+        for (value, checked) in [("6", vec![6]), ("0,6", vec![0,6]), ("0", vec![0]), ("", vec![]), ("3", vec![3])] {
+            st.apply(&json!({"$":"SettingSet","key":key,"value":value,"at":2}));
+            let cards = asks_json(&st, "t1", "").unwrap();
+            let buttons = cards[0]["buttons"].as_array().unwrap();
+            for (i, button) in buttons[..7].iter().enumerate() {
+                assert_eq!(button["value"], format!("q1|toggle:{i}"));
+                assert_eq!(button["selected"], checked.contains(&i), "selection {value}, option {i}");
+            }
+            assert_eq!(buttons[7]["primary"], !checked.is_empty());
+        }
+        st.apply(&json!({"$":"AskClosed","id":"q1","answer":"","at":3}));
+        assert!(!st.settings.contains_key(&key), "closing a card drops the selection even on cancellation");
+        st.apply(&json!({"$":"SettingSet","key":key,"value":"","at":3}));
+        assert!(!st.settings.contains_key(&key));
+        assert!(asks_json(&st, "t1", "").unwrap().is_empty());
+    }
+
     /// The recorded helper replies predate s04 (a reply inside a turn keeps its time for hover) and s03 (the running call marked): put those back as the helper drew them.
     fn as_helper(v: &Value) -> Value {
         let mut v = v.clone();

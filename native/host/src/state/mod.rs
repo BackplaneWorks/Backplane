@@ -1174,7 +1174,7 @@ impl State {
         let kept; let v = if self.lean { kept = fam::policy::lean_value(k, v); kept.as_str() } else { v };
         let liveness_tid = k.strip_prefix("liveness.");
         let mut liveness_sidebar_changed = false;
-        let changed = if v.is_empty() && (blank_gone(k) || self.lean && fam::policy::gate_presence(k)) {
+        let changed = if v.is_empty() && (blank_gone(k) || self.lean && (fam::policy::gate_presence(k) || k.starts_with("ask.sel."))) {
             if let Some(old) = self.settings.remove(k) {
                 if let Some(tid) = liveness_tid {
                     if !self.run_hidden(tid) {
@@ -1879,7 +1879,11 @@ impl State {
                 if let Some(th) = self.pebble.on_ask_closed(id) {
                     let on = self.pebble.has_open_ask(&th); self.set_thread_bit(&th, PB_OPEN_ASK, on);
                 }
-                if self.lean { self.asks.remove(id); } else if let Some(a) = self.asks.get_mut(id) { a.1 = false; } else { self.asks.insert(id.into(), (String::new(), false)); } }
+                if self.lean {
+                    self.asks.remove(id);
+                    // Cancellation can close a card without a final selection update.
+                    self.settings.remove(&format!("ask.sel.{id}"));
+                } else if let Some(a) = self.asks.get_mut(id) { a.1 = false; } else { self.asks.insert(id.into(), (String::new(), false)); } }
             "TurnQueued" => { let (th, msg, text) = (s(e, "thread")?, s(e, "msg")?, s(e, "text")?);
                 let is_held = msg.starts_with("fallback:held:");
                 if !self.pebble.is_bot_thread(th) && !is_held { sidebar_skip = true; }

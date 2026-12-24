@@ -154,6 +154,39 @@ try {
     });
     assert.deepEqual(result, { overflow: [], wrapped: 5 }, `chat width ${width}`);
   }
+
+  // Hit the indicator, row padding and description in a narrow scrolling chat.
+  await page.reload();
+  await page.addStyleTag({ path: resolve(root, "web/dist/assets/style.css") });
+  await page.setViewportSize({ width: 310, height: 380 });
+  await page.evaluate(async () => {
+    const { ChatView } = await import("/chat.js");
+    const pane = document.querySelector("#chat");
+    pane.className = "bp-center";
+    pane.style.height = "100vh";
+    window.answers = [];
+    const chat = new ChatView(pane, { onAnswerAsk: (...args) => window.answers.push(args) });
+    const ask = {
+      id: "multi", kind: "input", state: "open", question: "Which items?", multi: true, allowOther: true,
+      options: Array.from("ABCDEFG", label => ({ id: label, label, description: "Include in the review" })),
+    };
+    chat.setThread({ id: "t" }, [{ id: "q", kind: "ask", ask }], false, null, null);
+  });
+  const card = page.getByTestId("ask-multi");
+  const options = card.locator(".bp-ask-opt-btn");
+  const first = options.first();
+  const mark = first.locator(".bp-ask-opt-label");
+  await mark.click({ position: { x: 5, y: 8 } });
+  assert.equal(await first.getAttribute("aria-pressed"), "true");
+  assert.equal(await mark.textContent(), "✓ A");
+  await first.click({ position: { x: 5, y: 8 } });
+  assert.equal(await mark.textContent(), "○ A");
+  await options.last().locator(".bp-ask-opt-desc").click();
+  await mark.click({ position: { x: 5, y: 8 } });
+  await card.locator("input").fill("  extra  ");
+  assert.deepEqual(await page.evaluate(() => window.answers), []);
+  await card.locator(".bp-ask-other button.primary").click();
+  assert.deepEqual(await page.evaluate(() => window.answers), [["multi", "A, G, extra"]]);
 } finally {
   await browser.close();
 }

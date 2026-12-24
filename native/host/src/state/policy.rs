@@ -28,6 +28,8 @@ pub fn gate_presence(k: &str) -> bool { GATE_PRESENCE.iter().any(|p| k.starts_wi
 // same way, key only, for Input.prune (the minute tick removes those of threads at rest); a thread's riding mail (ride.) is never kept.
 pub fn lean_keeps(k: &str) -> bool {
     if GATE_EXACT.contains(&k) || gate_presence(k) { return true }
+    // The desktop question card reads the selected indices until the ask closes.
+    if k.starts_with("ask.sel.") { return true }
     // the to-do panel reads the thread's list and whether it shows (small); the merge base (`todos.base.`) stays out
     if k.starts_with("todos.") && !k.starts_with("todos.base.") { return true }
     // The GPUI recent root and existing sidebar read only bounded navigation settings.

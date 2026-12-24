@@ -46,6 +46,15 @@ seed += [{'$': 'SettingSet', 'key': 'buy.t3', 'value': 't0', 'at': now + 3}, {'$
 # the sidebar shows only active threads (docs/ALWAYS-ON.md D11): the rows the trials press are pinned (a pin always shows), and t4 asks the person (Needs you)
 seed += [{'$': 'ThreadPinned', 'id': 't%d' % i, 'pinned': True, 'at': now + 4} for i in (1, 2, 3)]
 seed += [{'$': 'ThreadCreated', 'id': 't4', 'project': 'p1', 'title': 'Asks you', 'env': 'local', 'branch': '', 'worktree': '', 'provider': 'claude', 'model': '', 'at': now + 5}, {'$': 'PendingChanged', 'thread': 't4', 'count': 1, 'at': now + 5}]
+# The compact multi-select trial needs one visible, focused thread even on a short screen.
+if ONLY == {'F06M'}:
+    seed[:] = [e for e in seed if e.get('id') in ('p1', 't1')]
+    os.environ['BP_MCP_CALLS_FILE'] = P('calls.json')
+    options = [dict(label=l, description='Include in the review') for l in
+               ['Power', 'Connectors', 'Routing', 'Sensors', 'Protection', 'Firmware', 'Enclosure']]
+    question = dict(question='Which items should we check?', multi_select=True, options=options)
+    with open(P('calls.json'), 'w') as f:
+        json.dump([dict(name='ask_user', arguments=dict(questions=[question]))], f)
 # a rows file of its own seeds more first: ROWS_SEED names a script that adds to `seed`
 if os.environ.get('ROWS_SEED'): exec(open(os.environ['ROWS_SEED']).read())
 open(P('home/events.jsonl'), 'w').write(''.join(json.dumps(e) + '\n' for e in seed))
