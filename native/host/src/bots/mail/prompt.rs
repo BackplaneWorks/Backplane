@@ -10,7 +10,7 @@ fn identity_from(settings: &crate::ckpt::DiskMap, is_uber: bool, b: &Bot, home: 
     let persona = if b.persona.is_empty() { String::new() } else { format!("{}{}{}", T::PERSONA[0], b.persona, T::PERSONA[1]) };
     let focus_on = is_uber && settings.get(crate::bots::focus::SETTING_ENABLED).as_deref() == Some("on");
     let routing = if is_uber {
-        "\nA person's ~machine assigns execution. Follow machine_route in <references> for thread_launch and each relevant swarm_create member. Use the link in machine_route, omit machine only if local=true, resolve %project on that target and honor &provider/model there. If the target is unclear or offline, clarify or report the blocker. Never silently switch machines.\n"
+        "\nHonor ~machine and machine_route in <references>. Never silently switch machines. Clarify ambiguous targets or report blockers. For unpinned work, use machine_list to find suitable online peers and spread work when helpful.\n"
     } else { "" };
     if tier.is_frontier() {
         let k = T::WORK_FRONTIER;

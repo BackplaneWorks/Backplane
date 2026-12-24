@@ -918,6 +918,40 @@ impl mail::owner::OwnerLink for Mesh3 {
     }
     fn machines(&self) -> Vec<(String, String, String)> { (0..3).filter(|j| *j != self.me).map(|j| (format!("L{}{}", j.min(self.me), j.max(self.me)), format!("m{j}"), format!("http://m{j}:3797"))).collect() }
 }
+
+#[tokio::test]
+async fn machines_prompt_preserves_pins_and_allows_spreading_only_unpinned_work() {
+    use crate::agents::{prompt::{build, PromptEnv}, tier::ModelTier};
+
+    let (hub, bots, _) = start("machines-prompt", "").await;
+    assert!(bots.machines_prompt().is_empty());
+
+    bots.set_owner_link(Arc::new(Mesh3 {
+        me: 0, nodes: Default::default(), down: Default::default(), sent: Default::default(),
+    }));
+    hub.mirrors().set_names(Arc::new(|| vec![("L01".into(), "m1".into()), ("L02".into(), "m2".into())]));
+    hub.mirrors().set_away("L02", true);
+    let machines = bots.machines_prompt();
+    assert!(machines.starts_with("<machines>\n") && machines.ends_with("</machines>"));
+    for rule in [
+        "~machine or machine_route pins the target", "Never silently substitute another machine",
+        "~local means the composing hub", "%project and &provider/model",
+        "Without a pin, you may proactively spread", "parallel threads, swarm members or OS-specific work",
+        "First check machine_list", "here means away=false", "with the project", "Verify the required environment",
+        "resolved link as machine to thread_launch", "each relevant swarm_create member", "Omit machine only",
+        "- ~m1 (m1, link L01): here", "- ~m2 (m2, link L02): away now",
+    ] {
+        assert!(machines.contains(rule), "missing {rule:?} in {machines}");
+    }
+
+    for tier in [ModelTier::Standard, ModelTier::Frontier] {
+        for is_bot in [false, true] {
+            let prompt = build(&PromptEnv { tier, is_bot, machines: machines.clone(), ..Default::default() });
+            assert_eq!(prompt.matches(machines.as_str()).count(), 1, "{tier:?}, is_bot={is_bot}");
+        }
+    }
+}
+
 struct Three { b: Vec<Arc<Bots>>, bots: Vec<String>, th: Vec<String>, down: Arc<StdMutex<Vec<(usize, usize)>>>, sent: Arc<StdMutex<Vec<(usize, usize, String)>>>, h: Vec<crate::hub::TestHub> }
 async fn three(tag: &str) -> Three {
     let (mut h, mut b) = (vec![], vec![]);
