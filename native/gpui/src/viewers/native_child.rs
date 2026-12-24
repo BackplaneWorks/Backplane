@@ -168,6 +168,34 @@ pub fn reserved_chord_index(idx: usize) -> Option<&'static str> {
 /// not a child, with a real caption (both WS_CAPTION bits: WS_BORDER|WS_DLGFRAME), and never a popup menu (#32768) or a tooltip.
 /// A popup menu is WS_POPUP|WS_BORDER (one caption bit): taking it for a dialog re-owned and re-centred KiCad's right-click menu,
 /// which moved it off the cursor or closed it at once.
+///
+/// Style bits stripped when adopting a standalone top-level Win32 window (e.g. SolidCraft) into an embedded child container,
+/// including `WS_MAXIMIZE` and `WS_MINIMIZE` so a zoomed/minimized child cannot overflow or disappear inside the pane.
+pub const WIN_ADOPT_STRIP_STYLE: u32 =
+    0x00C0_0000 // WS_CAPTION
+    | 0x0004_0000 // WS_THICKFRAME
+    | 0x0002_0000 // WS_MINIMIZEBOX
+    | 0x0001_0000 // WS_MAXIMIZEBOX
+    | 0x0008_0000 // WS_SYSMENU
+    | 0x8000_0000 // WS_POPUP
+    | 0x0080_0000 // WS_BORDER
+    | 0x0100_0000 // WS_MAXIMIZE
+    | 0x2000_0000; // WS_MINIMIZE
+pub const WIN_CHILD_STYLE: u32 = 0x4000_0000; // WS_CHILD
+pub const WIN_CLIPSIBLINGS_STYLE: u32 = 0x0400_0000; // WS_CLIPSIBLINGS
+pub const WIN_MAXIMIZE_STYLE: u32 = 0x0100_0000; // WS_MAXIMIZE
+pub const WIN_MINIMIZE_STYLE: u32 = 0x2000_0000; // WS_MINIMIZE
+
+/// Compute the target Win32 `GWL_STYLE` for an adopted embedded child HWND.
+pub fn adopted_child_style(style: u32) -> u32 {
+    (style & !WIN_ADOPT_STRIP_STYLE) | WIN_CHILD_STYLE | WIN_CLIPSIBLINGS_STYLE
+}
+
+/// Whether an embedded Win32 child HWND needs to be restored/repositioned to fill `(0, 0, target_w, target_h)`.
+pub fn child_needs_resync(rect: R, target_w: i32, target_h: i32, style: u32) -> bool {
+    (style & (WIN_MAXIMIZE_STYLE | WIN_MINIMIZE_STYLE)) != 0
+        || (rect.x, rect.y, rect.w, rect.h) != (0, 0, target_w, target_h)
+}
 pub fn floating_dialog(style: u32, class: &str) -> bool {
     const WS_CHILD: u32 = 0x4000_0000;
     const WS_CAPTION: u32 = 0x00C0_0000;
@@ -2171,15 +2199,27 @@ mod imp {
     /// Stock cross-process top-level adoption is never used on Windows for KiCad (fork only).
     pub fn adopt(_pid: u32, _container: u64, _toplevel: u64) -> Vec<u64> { vec![] }
 
+    /// Clear `WS_MAXIMIZE`/`WS_MINIMIZE` on an adopted child HWND (e.g. if the hosted app launched maximized or the
+    /// user clicked its inner maximize button) so `SetWindowPos` can keep it bounded to `(0, 0, w, h)` inside the pane.
+    unsafe fn clear_zoom_or_iconic(w: HWND) -> bool {
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_RESTORE;
+        let st = GetWindowLongPtrW(w, GWL_STYLE) as u32;
+        let zoom_bits = super::WIN_MAXIMIZE_STYLE | super::WIN_MINIMIZE_STYLE;
+        if (st & zoom_bits) == 0 {
+            return false;
+        }
+        SetWindowLongPtrW(w, GWL_STYLE, (st & !zoom_bits) as isize);
+        ShowWindowAsync(w, SW_RESTORE);
+        true
+    }
+
     /// Adopt a standalone Win32 GUI application's main top-level window (e.g. SolidCraft) into `container`.
     /// Strips top-level window chrome, converts it to `WS_CHILD`, and reparents it under `container` so
     /// `frames(container)` and `place_shaped` manage it cleanly inside Backplane's pane.
     pub fn adopt_window(pid: u32, container: u64, toplevel: u64) -> Vec<u64> {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GWL_EXSTYLE, SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
-            WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE,
-            WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-            WS_THICKFRAME,
+            GWL_EXSTYLE, SW_RESTORE, SW_SHOWNA, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOZORDER,
+            WS_CHILD, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE,
         };
         if pid == 0 || container == 0 { return vec![] }
         let c = hwnd(container);
@@ -2228,8 +2268,8 @@ mod imp {
         for w in ctx.found {
             unsafe {
                 let st = GetWindowLongPtrW(w, GWL_STYLE) as u32;
-                let strip = WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_POPUP | WS_BORDER;
-                let new_st = (st & !strip) | WS_CHILD | WS_CLIPSIBLINGS;
+                let was_zoomed = (st & (super::WIN_MAXIMIZE_STYLE | super::WIN_MINIMIZE_STYLE)) != 0;
+                let new_st = super::adopted_child_style(st);
                 SetWindowLongPtrW(w, GWL_STYLE, new_st as isize);
                 let ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
                 let new_ex = ex & !(WS_EX_APPWINDOW | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE);
@@ -2239,6 +2279,9 @@ mod imp {
                     SetWindowLongPtrW(w, GWL_STYLE, st as isize);
                     SetWindowLongPtrW(w, GWL_EXSTYLE, ex as isize);
                     continue;
+                }
+                if was_zoomed {
+                    ShowWindowAsync(w, SW_RESTORE);
                 }
                 SetWindowPos(
                     w,
@@ -2441,7 +2484,12 @@ mod imp {
                 if managed.map_or(false, |m| !m.contains(&f.window)) { continue }
                 let kh = hwnd(f.window);
                 if Some(f.window) == show {
-                    placer::set_pos(f.window, 0, 0, 0, w, h, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS, container);
+                    let unzoomed = clear_zoom_or_iconic(kh);
+                    let mut flags = SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                    if unzoomed {
+                        flags |= windows_sys::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED;
+                    }
+                    placer::set_pos(f.window, 0, 0, 0, w, h, flags, container);
                     if managed.is_none() { ShowWindowAsync(kh, SW_SHOWNA); }
                 } else if managed.is_none() {
                     placer::cancel(f.window);
@@ -2470,10 +2518,16 @@ mod imp {
                 }
             }
             if IsWindowVisible(s) != 0 {
-                if let Some((sr, _)) = geometry(show) {
-                    if (sr.x, sr.y, sr.w, sr.h) != (0, 0, w, h) {
-                        placer::set_pos(show, 0, 0, 0, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS, container);
+                let st = GetWindowLongPtrW(s, GWL_STYLE) as u32;
+                let unzoomed = clear_zoom_or_iconic(s);
+                let need_pos = unzoomed
+                    || geometry(show).is_some_and(|(sr, _)| super::child_needs_resync(sr, w, h, st));
+                if need_pos {
+                    let mut flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                    if unzoomed {
+                        flags |= windows_sys::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED;
                     }
+                    placer::set_pos(show, 0, 0, 0, w, h, flags, container);
                 }
             }
             let mut rc = RECT::default();
@@ -3495,5 +3549,23 @@ mod tests {
         assert_eq!(q, vec![(100, Ev::Escape)]);
         assert_eq!(take_events_for(&mut q, 10, 100), vec![Ev::Escape]);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn adopted_child_style_and_resync_clear_maximize_and_minimize() {
+        // Standalone maximized top-level window (WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE)
+        let maximized_top = 0x11CF_0000;
+        let child = adopted_child_style(maximized_top);
+        assert_ne!(child & WIN_CHILD_STYLE, 0, "must set WS_CHILD");
+        assert_ne!(child & WIN_CLIPSIBLINGS_STYLE, 0, "must set WS_CLIPSIBLINGS");
+        assert_eq!(child & WIN_ADOPT_STRIP_STYLE, 0, "must strip chrome, WS_MAXIMIZE, and WS_MINIMIZE");
+        assert_ne!(child & 0x1000_0000, 0, "preserves WS_VISIBLE");
+
+        let exact = R { x: 0, y: 0, w: 1200, h: 900 };
+        assert!(!child_needs_resync(exact, 1200, 900, child));
+        assert!(child_needs_resync(R { x: 0, y: 0, w: 800, h: 600 }, 1200, 900, child), "stuck at 800x600 init rect");
+        assert!(child_needs_resync(R { x: 10, y: 0, w: 1200, h: 900 }, 1200, 900, child), "non-zero origin");
+        assert!(child_needs_resync(exact, 1200, 900, child | WIN_MAXIMIZE_STYLE), "inner maximize must trigger resync");
+        assert!(child_needs_resync(exact, 1200, 900, child | WIN_MINIMIZE_STYLE), "minimized child must trigger resync");
     }
 }
