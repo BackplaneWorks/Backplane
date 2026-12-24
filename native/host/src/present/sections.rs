@@ -151,11 +151,32 @@ fn facts_here_fast_pre<'a>(t: &'a MergedThread<'a>, uber: Option<&str>, pre: Opt
                 None => status_of_thread(st, id, th),
             };
             let se = settled_of_thread(th);
-            // a delegated child hangs under its parent: it is listed alone only when it asks the person (zero-hash via PB_NON_BOT_TASK_CHILD)
-            let kid = (bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0;
+            // a delegated child hangs under its parent: it is listed alone when it asks the person, or when it is live
+            // (`running`/`monitoring`/`limit`) while none of its parent threads is currently live or pinned in the sidebar
+            // (so a project never displays "N running" with zero reachable rows).
+            let mut kid = (bits & crate::state::PB_NON_BOT_TASK_CHILD) != 0;
             // member of a live swarm (zero-hash via PB_LIVE_SWARM_MEMBER; its live swarm's row carries it)
             let member = (bits & crate::state::PB_LIVE_SWARM_MEMBER) != 0;
             let run_hidden = (bits & crate::state::PB_RUN) != 0 || crate::state::is_mail_run_id(id);
+            if kid && !member && live(w) {
+                let parent_visible = st.pebble.task_parents_of(id).is_some_and(|parents| {
+                    parents.values().any(|pid| {
+                        let Some(pt) = st.threads.get(pid) else { return false };
+                        if pt.deleted || pt.archived { return false }
+                        let pbits = pt.pebble_bits;
+                        if (pbits & crate::state::PB_RUN) != 0 || crate::state::is_mail_run_id(pid) { return false }
+                        if pt.pinned { return true }
+                        let pw = match pre {
+                            Some(p) => status_of_thread_pre(st, pid, pt, p),
+                            None => status_of_thread(st, pid, pt),
+                        };
+                        live(pw)
+                    })
+                });
+                if !parent_visible {
+                    kid = false;
+                }
+            }
             // Fast path for plain `done`/`idle` threads: neither abnormal nor live.
             if w == "done" || w == "idle" {
                 let show = !member && !th.deleted && !th.archived && th.pinned && !run_hidden;

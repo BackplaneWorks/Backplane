@@ -588,3 +588,46 @@ fn perf_bench_ppage_sections_plan() {
     );
 }
 
+#[test]
+fn orphaned_running_task_child_surfaces_in_running_and_project_rows() {
+    // 1. Delegated child whose task finished (`TaskStateSet` -> done) and later runs a follow-up turn while its
+    //    parent thread is completed/idle (neither live nor pinned): child must surface in Focus -> Running
+    //    so the project does not display "1 running" with zero reachable rows.
+    let s_orphan = st(&[
+        pc("p1", "UltraLift", "/w/ultralift", NOW - DAY),
+        tc("t_parent", "p1", NOW - 300),
+        turn("t_parent", "completed", NOW - 200),
+        tc("t_child", "p1", NOW - 100),
+        json!({"$":"TaskDelegated","task":"tk1","parent":"t_parent","child":"t_child","depth":1,"at":NOW - 100}),
+        json!({"$":"TaskStateSet","task":"tk1","state":"done","summary":"done","at":NOW - 80}),
+        turn("t_child", "running", NOW - 30),
+    ]);
+    assert_ne!(s_orphan.threads["t_child"].pebble_bits & crate::state::PB_NON_BOT_TASK_CHILD, 0);
+    let v_orphan = build(&s_orphan, &rows_of(&s_orphan), &Value::Null, &Ctx { hub: "h", now: NOW, query: "", open: &HashSet::new(), selected: "" });
+    let run_ids: Vec<&str> = sec(&v_orphan, "running")["rows"].as_array().unwrap().iter().filter_map(|r| r["id"].as_str()).collect();
+    assert!(run_ids.contains(&"h|t_child"), "orphaned running child must appear in Running section: {run_ids:?}");
+
+    // Also in "all threads" mode (sidebar.attention = off), the orphaned running child must appear under the project row.
+    let mut s_all = s_orphan;
+    s_all.apply(&set("sidebar.attention", "off", NOW - 10));
+    let v_all = build(&s_all, &rows_of(&s_all), &Value::Null, &Ctx { hub: "h", now: NOW, query: "", open: &HashSet::new(), selected: "" });
+    let proj = &sec(&v_all, "active")["rows"][0];
+    assert_eq!(proj["running"], 1);
+    let proj_thread_ids: Vec<&str> = proj["threads"].as_array().unwrap().iter().filter_map(|r| r["id"].as_str()).collect();
+    assert!(proj_thread_ids.contains(&"h|t_child"), "orphaned running child must appear under its project row: {proj_thread_ids:?}");
+
+    // 2. Normal case: running child whose parent is still live (monitoring the active task) stays rolled up under the parent.
+    let s_live = st(&[
+        pc("p1", "UltraLift", "/w/ultralift", NOW - DAY),
+        tc("t_parent", "p1", NOW - 300),
+        turn("t_parent", "completed", NOW - 200),
+        tc("t_child", "p1", NOW - 60),
+        json!({"$":"TaskDelegated","task":"tk2","parent":"t_parent","child":"t_child","depth":1,"at":NOW - 60}),
+        turn("t_child", "running", NOW - 30),
+    ]);
+    let v_live = build(&s_live, &rows_of(&s_live), &Value::Null, &Ctx { hub: "h", now: NOW, query: "", open: &HashSet::new(), selected: "" });
+    let live_run_ids: Vec<&str> = sec(&v_live, "running")["rows"].as_array().unwrap().iter().filter_map(|r| r["id"].as_str()).collect();
+    assert!(live_run_ids.contains(&"h|t_parent"), "monitoring parent appears in Running: {live_run_ids:?}");
+    assert!(!live_run_ids.contains(&"h|t_child"), "running child with live parent stays rolled up under parent: {live_run_ids:?}");
+}
+
