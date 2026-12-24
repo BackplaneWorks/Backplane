@@ -256,10 +256,15 @@ fn open_on_windows(path: &str, reveal: bool) -> Result<(), String> {
     c.spawn().map(|_| ()).map_err(|e| format!("could not open {norm}: {e}"))
 }
 
-/// Validate and resolve a `file.open` path on Linux/Unix (matching `file_open.sh`/`file_reveal.sh`):
-/// expands `~/`, resolves relative paths against `/`, verifies existence, and checks `DISPLAY`/`WAYLAND_DISPLAY`.
+/// Pure core of `validate_linux_open`, parameterized on the existence probe so POSIX path
+/// semantics (`~/`, relative-to-`/`, error contracts) are tested identically on every OS.
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
-pub fn validate_linux_open(path: &str, home: Option<&str>, has_display: bool) -> Result<String, String> {
+fn validate_linux_open_with(
+    path: &str,
+    home: Option<&str>,
+    has_display: bool,
+    exists: impl FnOnce(&str) -> bool,
+) -> Result<String, String> {
     let expanded = if let Some(rest) = path.strip_prefix("~/") {
         let h = home.unwrap_or("");
         format!("{h}/{rest}")
@@ -267,13 +272,20 @@ pub fn validate_linux_open(path: &str, home: Option<&str>, has_display: bool) ->
         path.to_string()
     };
     let resolved = if expanded.starts_with('/') { expanded } else { format!("/{expanded}") };
-    if !std::path::Path::new(&resolved).exists() {
+    if !exists(&resolved) {
         return Err(format!("No such file: {resolved}"));
     }
     if !has_display {
         return Err("No desktop on this machine to open it on".into());
     }
     Ok(resolved)
+}
+
+/// Validate and resolve a `file.open` path on Linux/Unix (matching `file_open.sh`/`file_reveal.sh`):
+/// expands `~/`, resolves relative paths against `/`, verifies existence, and checks `DISPLAY`/`WAYLAND_DISPLAY`.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+pub fn validate_linux_open(path: &str, home: Option<&str>, has_display: bool) -> Result<String, String> {
+    validate_linux_open_with(path, home, has_display, |p| std::path::Path::new(p).exists())
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -512,6 +524,31 @@ mod tests {
     }
 
     #[test] fn validate_linux_open_preserves_error_contracts_and_tilde_expansion() {
+        let ok_file = "/home/user/doc.txt";
+        let exists = |p: &str| p == ok_file || p == "/doc.txt" || p == "/rel/doc.txt";
+        assert_eq!(validate_linux_open_with(ok_file, None, true, exists).unwrap(), ok_file);
+        assert_eq!(
+            validate_linux_open_with("~/doc.txt", Some("/home/user"), true, exists).unwrap(),
+            ok_file
+        );
+        assert_eq!(validate_linux_open_with("~/doc.txt", None, true, exists).unwrap(), "/doc.txt");
+        assert_eq!(validate_linux_open_with("rel/doc.txt", None, true, exists).unwrap(), "/rel/doc.txt");
+        assert_eq!(
+            validate_linux_open_with(ok_file, None, false, exists).unwrap_err(),
+            "No desktop on this machine to open it on"
+        );
+        assert_eq!(
+            validate_linux_open_with("/home/user/nope.txt", None, true, exists).unwrap_err(),
+            "No such file: /home/user/nope.txt"
+        );
+        assert_eq!(
+            validate_linux_open_with("/home/user/nope.txt", None, false, exists).unwrap_err(),
+            "No such file: /home/user/nope.txt"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test] fn validate_linux_open_checks_real_filesystem_on_unix() {
         let dir = crate::plat::tmp::dir("file-open-linux");
         let f = dir.join("doc.txt");
         std::fs::write(&f, "hi").unwrap();
