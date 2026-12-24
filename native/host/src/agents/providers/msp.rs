@@ -160,8 +160,8 @@ fn first(ks: &[&str], o: &Value) -> String { ks.iter().map(|k| gs(o, k)).find(|s
 pub fn cmd(it: &Value) -> String {
     let tool = it.get("tool").and_then(Value::as_str).unwrap_or("tool");
     let args: Value = serde_json::from_str(gs(it, "args")).unwrap_or(Value::Null);
-    let c = gs(&args, "command"); if !c.is_empty() { return c.to_string() }
-    let f = first(&["path", "file_path", "pattern", "query", "url"], &args);
+    if let Some(c) = super::acp::extract_command(&args, super::acp::is_shell_name(tool)) { return c }
+    let f = first(&["path", "file_path", "filePath", "pattern", "query", "url"], &args);
     if f.is_empty() { tool.to_string() } else { format!("{tool} {f}") }
 }
 
@@ -243,6 +243,7 @@ mod tests {
         assert_eq!(p(&dec)["commandId"], "01a13123-bdf5-7d51-876d-000000000057");
         assert_eq!(p(&dec)["requirementId"].to_string(), r#"{"approvalId":"01a13123-bdf5-7d51-876d-5ba7d639f788","sourceIndex":0}"#);
         assert_eq!(tool(&p(body)), "bash"); assert_eq!(detail(&p(body)), "rm -rf junk");
+        assert_eq!(cmd(&json!({"tool":"shell_execute","args":"{\"cmd\":\"git status\"}"})), "git status");
         let other = s.line(&t, &j(r#"{"jsonrpc":"2.0","id":9,"method":"userInput/request","params":{}}"#)); assert!(other.asks.is_empty() && other.send[0].contains("-32601"));
     }
 }

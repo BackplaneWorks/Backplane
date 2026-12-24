@@ -45,6 +45,7 @@ pub const NOT_INPUT: &[(&str, &str, &str)] = &[
     ("agents/wake.rs", "super::lines", "the id of a new wake; Book::apply reads only the log line"),
     ("agents/wake.rs", "super::mcp", "the wake tools' definitions; Book::apply reads only the log line"),
     ("agents/wake.rs", "super::now_s", "the clock, at a tool call; Book::apply reads only the log line"),
+    ("agents/lines.rs", "super::providers::acp", "formats live Claude tool_use summaries in tool_summary(); nothing from it is folded or saved in the AGENTS checkpoint"),
     ("agents/world.rs", "crate::bots::relocate", "cwd(), at read time; nothing from it is folded or saved"),
     ("agents/world.rs", "crate::bots::rpc", "cwd(), at read time; nothing from it is folded or saved"),
     ("agents/world.rs", "super::lockrec", "maintains serde-skipped in-memory active_locks index (rebuilt on World::load); nothing from it is saved in the checkpoint"),

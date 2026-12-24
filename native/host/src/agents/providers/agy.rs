@@ -143,9 +143,19 @@ impl AcpTurn { fn servers(&self) -> Value { if self.servers.is_array() { self.se
 /// AgyTurn
 #[derive(Clone, Debug, Default)]
 pub struct AgyTurn { pub acp: AcpTurn, pub method: String, pub mode: String, pub model: String }
-/// Acp{sid, buf, done, open_tools}
+/// Acp{sid, buf, done, open_tools, seen, finished_tools, pending_tools, perm_hints}
 #[derive(Clone, Debug, Default)]
-pub struct Acp { pub sid: String, pub buf: String, pub done: bool, pub open_tools: Vec<String> }
+pub struct Acp {
+    pub sid: String, pub buf: String, pub done: bool, pub open_tools: Vec<String>,
+    pub seen: String, pub finished_tools: String, pub pending_tools: Vec<(String, Value)>, pub perm_hints: Vec<(String, Value)>,
+}
+impl Acp {
+    fn flush_pending(&mut self, cwd: &str) -> Vec<Value> {
+        let (out, ids) = super::acp::flush_pending_from(&mut self.seen, &mut self.pending_tools, cwd);
+        for id in ids { if !self.open_tools.iter().any(|x| x == &id) { self.open_tools.push(id) } }
+        out
+    }
+}
 #[derive(Debug, Default)]
 pub struct Out { pub send: Vec<String>, pub emit: Vec<Value>, pub asks: Vec<String> }
 fn out_emit(e: Vec<Value>) -> Out { Out { emit: e, ..Default::default() } }
@@ -184,20 +194,25 @@ pub const OAUTH_REFUSED: &str = "Antigravity's pinned agent is set to sign in wi
 pub const SIGNIN_MSG: &str = "Antigravity is not signed in: sign in under Settings › Agents › Antigravity first.";
 pub const MISSING_MSG: &str = "Antigravity is not installed: install Google's Antigravity CLI (agy), or install it under Settings › Agents › Antigravity.";
 
-fn update(a: &mut Acp, u: &Value) -> Vec<Value> {
+fn update(a: &mut Acp, u: &Value, cwd: &str) -> Vec<Value> {
     match gs(u, "sessionUpdate") {
         "agent_message_chunk" => { let t = u.get("content").map(|c| gs(c, "text")).unwrap_or(""); a.buf.push_str(t); vec![event("item.delta", json!({"text": t}))] }
-        "tool_call" => { let (t, k, id) = (gs(u, "title"), gs(u, "kind"), gs(u, "toolCallId")); let c = if !t.is_empty() { t } else if !k.is_empty() { k } else { "tool" };
-            if !id.is_empty() && !a.open_tools.iter().any(|x| x == id) { a.open_tools.push(id.into()) }
-            vec![event("item.completed", json!({"item":{"type":"command_execution","id":id,"command":c}}))] }
+        "tool_call" | "tool_call_update" => {
+            let is_update = gs(u, "sessionUpdate") == "tool_call_update";
+            let (v, track) = super::acp::step_tool(&mut a.seen, &mut a.finished_tools, &mut a.pending_tools, &mut a.perm_hints, u, cwd, is_update, false);
+            if let Some((id, done)) = track {
+                if done { a.open_tools.retain(|x| x != &id); }
+                else if !a.open_tools.iter().any(|x| x == &id) { a.open_tools.push(id); }
+            }
+            v
+        }
         "plan" => { let xs: Vec<Value> = u.get("entries").and_then(Value::as_array).map(|e| e.iter().map(|x| { let s = gs(x, "status"); json!({"text":gs(x, "content"),"status":if s.is_empty() { "pending" } else { s }}) }).collect()).unwrap_or_default();
             vec![event("item.updated", json!({"item":{"type":"todo_list","items":xs}}))] }
-        "tool_call_update" => if matches!(gs(u, "status"), "completed" | "failed") { let id = gs(u, "toolCallId"); a.open_tools.retain(|x| x != id); vec![event("tool.done", json!({"id": id}))] } else { vec![] },
         _ => vec![],
     }
 }
-fn finished_with(a: &mut Acp, r: &Value) -> Vec<Value> {
-    a.done = true; let mut v = vec![];
+fn finished_with(a: &mut Acp, r: &Value, cwd: &str) -> Vec<Value> {
+    a.done = true; let mut v = a.flush_pending(cwd);
     for id in std::mem::take(&mut a.open_tools) { v.push(event("tool.done", json!({"id": id}))) }
     if !a.buf.is_empty() { v.push(event("item.completed", json!({"item":{"type":"agent_message","text":std::mem::take(&mut a.buf)}}))) }
     if let Some(why) = stop_reason_err(r) { v.push(failed(why)); return v }
@@ -224,27 +239,27 @@ pub fn permit_reply(id: &Value, params: &Value, answer: &str) -> String {
 /// The response for a parked request line (its raw text), once the person answered.
 pub fn permit_answer(body: &str, answer: &str) -> String { let v: Value = serde_json::from_str(body).unwrap_or(Value::Null); permit_reply(v.get("id").unwrap_or(&Value::Null), v.get("params").unwrap_or(&Value::Null), answer) }
 pub fn tool(params: &Value) -> String { let tc = params.get("toolCall").unwrap_or(&Value::Null); let k = gs(tc, "kind"); if k.is_empty() { let t = gs(tc, "title"); if t.is_empty() { "tool".into() } else { t.into() } } else { k.into() } }
-pub fn detail(params: &Value) -> String {
-    let tc = params.get("toolCall").unwrap_or(&Value::Null); let raw = tc.get("rawInput").unwrap_or(&Value::Null);
-    for k in ["command", "path", "file_path", "filePath"] { let s = gs(raw, k); if !s.is_empty() { return s.into() } }
-    let t = gs(tc, "title"); if !t.is_empty() { t.into() } else { raw.to_string().chars().take(400).collect() }
-}
+pub fn detail(params: &Value) -> String { super::acp::detail(params) }
 
 /// Acp.line for a method line: session/update (only once the session is open), session/request_permission, else not supported.
 fn acp_request(a: &mut Acp, t: &AcpTurn, o: &Value) -> Out {
     let id = o.get("id");
     match gs(o, "method") {
-        "session/update" => if a.sid.is_empty() { Out::default() } else { out_emit(update(a, o.get("params").and_then(|p| p.get("update")).unwrap_or(&Value::Null))) },
+        "session/update" => if a.sid.is_empty() { Out::default() } else { out_emit(update(a, o.get("params").and_then(|p| p.get("update")).unwrap_or(&Value::Null), &t.cwd)) },
         "session/request_permission" => {
+            if let Some(tc) = o.get("params").and_then(|p| p.get("toolCall")) {
+                super::acp::note_permission_hint(&a.seen, &mut a.pending_tools, &mut a.perm_hints, tc);
+            }
             if t.ask { Out { asks: vec![o.to_string()], ..Default::default() } }
             else { out_send(vec![permit_auto(id.unwrap_or(&Value::Null), o.get("params").unwrap_or(&Value::Null))]) } }
         _ => match id { Some(id) => out_send(vec![format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":-32601,\"message\":\"not supported\"}}}}")]), None => Out::default() },
     }
 }
 
-fn fail(a: &mut Acp, msg: &str) -> Out {
+fn fail(a: &mut Acp, msg: &str, cwd: &str) -> Out {
     a.done = true;
-    let mut emit: Vec<Value> = std::mem::take(&mut a.open_tools).into_iter().map(|id| event("tool.done", json!({"id": id}))).collect();
+    let mut emit = a.flush_pending(cwd);
+    for id in std::mem::take(&mut a.open_tools) { emit.push(event("tool.done", json!({"id": id}))) }
     emit.push(failed(msg)); out_emit(emit)
 }
 fn opened(fresh: bool, a: &mut Acp, t: &AgyTurn, sid: &str) -> Out { a.sid = sid.into(); Out { send: vec![set_mode(if fresh { 5 } else { 15 }, sid, &t.mode)], emit: vec![event("thread.started", json!({"thread_id": sid}))], ..Default::default() } }
@@ -261,29 +276,29 @@ fn reply(a: &mut Acp, t: &AgyTurn, o: &Value) -> Out {
         (1, true) => out_send(vec![auth(&t.method)]),
         (4, true) => out_send(vec![open(&t.acp)]),
         (2, true) => { let sid = res_sid(&t.acp.session); opened(fresh_at_open, a, t, &sid) }
-        (2, false) => if fresh_at_open { fail(a, &hint(&err_msg(o))) } else { out_send(vec![new_rpc(7, &t.acp.cwd, t.acp.servers())]) },
-        (7, true) => { let sid = o.get("result").map(|r| gs(r, "sessionId")).unwrap_or("").to_string(); opened(true, a, t, &sid) }
+        (2, false) => if fresh_at_open { fail(a, &hint(&err_msg(o)), &t.acp.cwd) } else { out_send(vec![new_rpc(7, &t.acp.cwd, t.acp.servers())]) },
+        (7, true) => { let sid = o.get("result").and_then(|r| r.get("sessionId")).and_then(Value::as_str).unwrap_or("").to_string(); opened(true, a, t, &sid) }
         (5, _) => moded(true, a, t),
         (15, _) => moded(false, a, t),
         (6, true) => say(true, a, t),
         (16, true) => say(false, a, t),
-        (6, false) | (16, false) => fail(a, &unmodel(t)),
-        (3, true) => out_emit(finished_with(a, o.get("result").unwrap_or(&Value::Null))),
-        (3, false) => fail(a, &hint(&err_msg(o))),
-        (_, false) => fail(a, &hint(&err_msg(o))),
+        (6, false) | (16, false) => fail(a, &unmodel(t), &t.acp.cwd),
+        (3, true) => out_emit(finished_with(a, o.get("result").unwrap_or(&Value::Null), &t.acp.cwd)),
+        (3, false) => fail(a, &hint(&err_msg(o)), &t.acp.cwd),
+        (_, false) => fail(a, &hint(&err_msg(o)), &t.acp.cwd),
         (_, true) => Out::default(),
     }
 }
 /// Agy.plain: a line that is not JSON: the runner's own words, or the agent's noise.
-fn plain(a: &mut Acp, line: &str) -> Out {
+fn plain(a: &mut Acp, line: &str, cwd: &str) -> Out {
     let l = line.trim();
-    if l.starts_with("BACKPLANE-SIGNIN ") { fail(a, SIGNIN_MSG) } else if l.starts_with("BACKPLANE-MISSING") { fail(a, MISSING_MSG) } else { Out::default() }
+    if l.starts_with("BACKPLANE-SIGNIN ") { fail(a, SIGNIN_MSG, cwd) } else if l.starts_with("BACKPLANE-MISSING") { fail(a, MISSING_MSG, cwd) } else { Out::default() }
 }
 /// Agy.line: one line from the agent (`None` json: the raw text of a line that did not parse).
 pub fn line(a: &mut Acp, t: &AgyTurn, o: &Value) -> Out {
     match o {
         Value::Object(_) => if gs(o, "method").is_empty() { reply(a, t, o) } else { acp_request(a, &t.acp, o) },
-        Value::String(s) => plain(a, s),
+        Value::String(s) => plain(a, s, &t.acp.cwd),
         _ => Out::default(),
     }
 }
@@ -603,6 +618,12 @@ mod tests {
         assert_eq!(emits(&feed(&mut a, &t, &u(r#"{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ECHO"}}"#))), r#"{"type":"item.delta","text":"ECHO"}"#);
         assert_eq!(emits(&feed(&mut a, &t, &u(r#"{"sessionUpdate":"tool_call","toolCallId":"T1","title":"Run ls","kind":"execute"}"#))), r#"{"type":"item.completed","item":{"type":"command_execution","id":"T1","command":"Run ls"}}"#);
         assert_eq!(emits(&feed(&mut a, &t, &u(r#"{"sessionUpdate":"tool_call_update","toolCallId":"T1","status":"completed"}"#))), r#"{"type":"tool.done","id":"T1"}"#);
+        // Bare/generic execute tool_call extracts rawInput.command immediately, and two-phase pending waits for update.
+        assert_eq!(emits(&feed(&mut a, &t, &u(r#"{"sessionUpdate":"tool_call","toolCallId":"T2","title":"execute","kind":"execute","rawInput":{"command":"kicad-cli sch erc ldo.kicad_sch"}}"#))), r#"{"type":"item.completed","item":{"type":"command_execution","id":"T2","command":"kicad-cli sch erc ldo.kicad_sch"}}"#);
+        assert_eq!(emits(&feed(&mut a, &t, &u(r#"{"sessionUpdate":"tool_call_update","toolCallId":"T2","status":"completed"}"#))), r#"{"type":"tool.done","id":"T2"}"#);
+        assert_eq!(emits(&feed(&mut a, &t, &u(r#"{"sessionUpdate":"tool_call","toolCallId":"T3","kind":"execute","status":"pending"}"#))), "");
+        assert_eq!(emits(&feed(&mut a, &t, &u(r#"{"sessionUpdate":"tool_call_update","toolCallId":"T3","status":"in_progress","rawInput":{"command":"pytest -q"}}"#))), r#"{"type":"item.completed","item":{"type":"command_execution","id":"T3","command":"pytest -q"}}"#);
+        assert_eq!(emits(&feed(&mut a, &t, &u(r#"{"sessionUpdate":"tool_call_update","toolCallId":"T3","status":"completed"}"#))), r#"{"type":"tool.done","id":"T3"}"#);
         let o = feed(&mut a, &t, r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#);
         assert_eq!(emits(&o), r#"{"type":"item.completed","item":{"type":"agent_message","text":"ECHO"}} | {"type":"turn.completed"}"#); assert!(a.done);
     }

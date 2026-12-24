@@ -111,7 +111,12 @@ impl DeepSeekDriver {
     }
     fn set(&self, id: u64, option: &str, value: &str) -> String { acp::rpc(id, "session/set_config_option", json!({"sessionId": self.a.sid, "configId": option, "value": value})) }
     fn say(&self) -> String { acp::say(self.fresh, &self.turn, &self.a.sid) }
-    fn fail(&mut self, m: &str) -> Out { self.a.done = true; Out { send: vec![], shapes: vec![acp::failed(&hint(m))] } }
+    fn fail(&mut self, m: &str) -> Out {
+        self.a.done = true;
+        let mut shapes = self.a.flush_pending(&self.turn.cwd);
+        shapes.push(acp::failed(&hint(m)));
+        Out { send: vec![], shapes }
+    }
 
     fn opened(&mut self, o: &Value) -> Out {
         self.a.sid = gs(&o["result"], "sessionId", &self.turn.session).to_string();
@@ -184,6 +189,7 @@ impl DeepSeekDriver {
             "tool_call" => {
                 let (id, name, raw) = (s(u, "toolCallId"), gs(u, "title", "tool"), &u["rawInput"]);
                 self.calls.insert(id.into(), (name.into(), raw.clone()));
+                self.a.mark_seen(id);
                 if name == "todo_write" && raw["todos"].is_array() { return vec![event("item.updated", json!({"item":{"type":"todo_list","items":acp::plan(&raw["todos"])}}))] }
                 vec![event("item.completed", json!({"item":{"type":"command_execution","id":id,"command":label(name, raw, &self.turn.cwd)}}))]
             }
@@ -210,8 +216,8 @@ impl DeepSeekDriver {
 /// A tool call's line: a shell's is its command, another's its name and what it works on.
 pub fn label(name: &str, raw: &Value, cwd: &str) -> String {
     let first = |ks: &[&str]| ks.iter().map(|k| s(raw, k)).find(|v| !v.is_empty()).unwrap_or("").to_string();
-    if matches!(name, "bash" | "pwsh") { let c = first(&["command"]); if !c.is_empty() { return c } }
-    super::opencode::say_k(name, &super::opencode::rel(cwd, &first(&["file_path", "path", "pattern", "url", "query", "name", "description"])))
+    if acp::is_shell_name(name) { if let Some(c) = acp::extract_command(raw, true) { return c } }
+    super::opencode::say_k(name, &super::opencode::rel(cwd, &first(&["file_path", "filePath", "path", "pattern", "url", "query", "name", "description"])))
 }
 
 pub const GONE: &str = "dsh exited before the turn ended (is it signed in? run `dsh web`, then Settings, Models)";
@@ -334,6 +340,13 @@ mod tests {
     #[test] fn the_pickers_levels_are_these() { assert_eq!(crate::present::keys::levels("deepseek"), LEVELS); }
     #[test] fn labels_name_what_a_call_works_on() {
         assert_eq!(label("write", &json!({"file_path":"/tmp/p/a.txt","content":"x"}), "/tmp/p"), "write a.txt"); assert_eq!(label("mcp__backplane__viewer_show", &json!({}), "/tmp/p"), "mcp__backplane__viewer_show"); assert_eq!(label("bash", &json!({"command":"ls"}), ""), "ls");
+        assert_eq!(label("shell_execute", &json!({"cmd":"cargo check"}), ""), "cargo check");
+        assert_eq!(label("execute", &json!({"command":"pytest -q"}), ""), "pytest -q");
+        // tool_call marks seen so a subsequent tool_call_update with rawInput does not duplicate the activity row.
+        let (mut d, _) = begun(|_| {}); ln(&mut d, &ok(2, r#""sessionId":"S1","#));
+        assert_eq!(upd(&mut d, r#"{"sessionUpdate":"tool_call","toolCallId":"c9","title":"bash","rawInput":{"command":"ls"}}"#), [json!({"type":"item.completed","item":{"type":"command_execution","id":"c9","command":"ls"}})]);
+        assert_eq!(upd(&mut d, r#"{"sessionUpdate":"tool_call_update","toolCallId":"c9","status":"in_progress","title":"bash","rawInput":{"command":"ls"}}"#), Vec::<Value>::new());
+        assert_eq!(upd(&mut d, r#"{"sessionUpdate":"tool_call_update","toolCallId":"c9","status":"completed"}"#), [json!({"type":"tool.done","id":"c9"})]);
     }
     #[test] fn the_model_list_is_read_from_the_plugins_line() {
         let out = "[llm] noise\n{\"backplane\":\"models\",\"models\":[{\"id\":\"deepseek-official/deepseek-flash\",\"name\":\"DeepSeek-V4.1-Flash\",\"provider\":\"DeepSeek API\",\"efforts\":[\"off\",\"max\"]}]}\n";

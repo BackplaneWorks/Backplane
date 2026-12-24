@@ -271,10 +271,12 @@ fn ev(ty: &str, kvs: Value) -> Value { let mut m = serde_json::Map::new(); m.ins
 /// A tool step's one line: the tool and what it was given (its command, path or query), as the activity row shows it.
 pub fn tool_line(info: &Value, name: &str) -> String {
     let p = info.get("parameters").unwrap_or(&Value::Null);
-    let first = ["CommandLine", "AbsolutePath", "TargetFile", "DirectoryPath", "SearchPath", "Query", "Url", "Pattern", "ServerName"].iter().map(|k| gs(p, k)).find(|s| !s.is_empty());
+    if super::acp::is_shell_name(name) {
+        if let Some(c) = super::acp::extract_command(p, true) { return c }
+    }
+    let first = ["CommandLine", "command", "cmd", "AbsolutePath", "TargetFile", "DirectoryPath", "SearchPath", "Query", "Url", "Pattern", "ServerName"].iter().map(|k| gs(p, k)).find(|s| !s.is_empty());
     let mcp = { let (s, t) = (gs(p, "ServerName"), gs(p, "ToolName")); if t.is_empty() { String::new() } else if s.is_empty() { t.to_string() } else { format!("{s}.{t}") } };
     match (name, first) {
-        ("run_command", Some(c)) => c.to_string(),
         (_, _) if !mcp.is_empty() => format!("{name} {mcp}"),
         (_, Some(x)) => format!("{name} {x}"),
         _ => name.to_string(),
@@ -546,5 +548,10 @@ mod tests {
         assert!(!fresh_args.iter().any(|a| a == "--conversation"), "fresh retry must not pass --conversation: {fresh_args:?}");
         let fresh_in = j(&input(&ti("", "auto")));
         assert!(fresh_in["message"]["content"].as_str().unwrap().contains("<backplane_instructions>"), "fresh retry includes instructions");
+    }
+    #[test] fn tool_line_extracts_shell_execute_aliases() {
+        assert_eq!(tool_line(&json!({"parameters":{"CommandLine":"cargo check"}}), "run_command"), "cargo check");
+        assert_eq!(tool_line(&json!({"parameters":{"command":"git","args":["diff","--stat"]}}), "shell_execute"), "git diff --stat");
+        assert_eq!(tool_line(&json!({"parameters":{"cmd":"pytest -q"}}), "execute"), "pytest -q");
     }
 }

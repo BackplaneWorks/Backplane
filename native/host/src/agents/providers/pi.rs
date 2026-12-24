@@ -149,7 +149,7 @@ pub fn what(args: &Value) -> String {
 }
 /// Pi.label: a call's line: a shell's is its command; Backplane's own tools by name; others their name and what they work on.
 pub fn label(name: &str, args: &Value) -> String {
-    if name == "bash" { or(gs(args, "command", ""), "bash").to_string() }
+    if super::acp::is_shell_name(name) { super::acp::extract_command(args, true).unwrap_or_else(|| name.to_string()) }
     else if name.starts_with("mcp__backplane__") { format!("backplane {}", dl::drop(name, 16)) }
     else { let w = what(args); if w.is_empty() { name.to_string() } else { format!("{name} {w}") } }
 }
@@ -374,5 +374,10 @@ mod tests {
         let mut d = PiDriver::new(); d.start(&ti("full-access"));
         let r = feed(&mut d, &[o]);
         assert!(r[0].asks().is_empty()); assert_eq!(r[0].send, vec![r#"{"type":"extension_ui_response","id":"u1","confirmed":true}"#]);
+    }
+    #[test] fn shell_alias_labels_extract_command() {
+        assert_eq!(label("shell_execute", &json!({"command":"cargo test"})), "cargo test");
+        assert_eq!(label("execute", &json!({"cmd":"ls -la"})), "ls -la");
+        assert_eq!(label("shell", &json!({"argv":["bash","-c","echo ok"]})), "echo ok");
     }
 }

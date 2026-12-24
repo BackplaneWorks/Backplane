@@ -63,7 +63,8 @@ enum DataFold {
         if !tools.isEmpty { parts.append(calls(tools.count)) }
         if let last = tools.last, live, run.last.map(isThought) != true {
             let name = last.tool?.name ?? ""
-            let first = String((last.text.split(separator: "\n", omittingEmptySubsequences: false).first ?? "").prefix(160)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let firstLine = last.text.split(separator: "\n", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+            let first = String(firstLine.prefix(160))
             let what = name == "To-do" || first.isEmpty ? name : first
             if d > 0 { parts.append(steps(d)) }
             parts.append("running: " + what)

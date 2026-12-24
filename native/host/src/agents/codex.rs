@@ -177,7 +177,7 @@ impl Cx {
                 let it = o.get("item").unwrap_or(&Value::Null); self.seq += 1; let seq = self.seq; let id = s(it, "id");
                 match s(it, "type") {
                     "agent_message" => { out.push(json!({"$":"MessagePosted","thread":th,"msg":if id.is_empty() { hub_id("c", at, seq) } else { format!("{id}-{at}-{seq}") },"role":"assistant","text":s(it, "text"),"at":at})); fx.delta_end = true }
-                    "command_execution" => out.push(json!({"$":"ActivityLogged","thread":th,"act":if id.is_empty() { hub_id("x", at, seq) } else { format!("{id}-{at}-{seq}") },"tone":"tool","kind":"shell","summary":s(it, "command"),"at":at})),
+                    "command_execution" => out.push(json!({"$":"ActivityLogged","thread":th,"act":if id.is_empty() { hub_id("x", at, seq) } else { format!("{id}-{at}-{seq}") },"tone":"tool","kind":"shell","summary":super::providers::acp::extract_command(it, true).unwrap_or_else(|| s(it, "command").to_string()),"at":at})),
                     "file_change" => out.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("f", at, seq),"tone":"tool","kind":"edit","summary":it.get("changes").map(|c| c.to_string()).unwrap_or_else(|| "null".into()),"at":at})),
                     "todo_list" => out.push(json!({"$":"TodosChanged","thread":th,"who":"agent","data":todo_data(it),"at":at})),
                     "reasoning" if self.think && !s(it, "text").trim().is_empty() => out.push(json!({"$":"ActivityLogged","thread":th,"act":format!("think:{}", if id.is_empty() { hub_id("r", at, seq) } else { format!("{id}-{at}-{seq}") }),"tone":"thinking","kind":"thinking","summary":s(it, "text"),"at":at})),
@@ -391,6 +391,14 @@ mod tests {
         let v = ride_add("", "m1", "one"); let v = ride_add(&v, "m2", "two"); assert_eq!(ride_add(&v, "m1", "again"), v);
         assert_eq!(ride_input(&v), "one\n\ntwo"); assert!(ride_block(&v).ends_with("one\n\n---\n\ntwo"));
         let d = ride_done("t", &v, "into the running turn", 5); assert_eq!(d[0]["value"], ""); assert_eq!(d[1]["act"], "ride:m2"); assert_eq!(d[1]["summary"], "Delivered into the running turn: 2 waiting message(s)");
+    }
+    #[test] fn command_execution_extracts_string_and_argv_commands() {
+        let mut cx = Cx::new("t1");
+        let fx1 = cx.codex_line(&json!({"type":"item.completed","item":{"id":"c1","type":"command_execution","command":"cargo test --offline"}}), "codex", "gpt", 10);
+        assert_eq!(fx1.events[0]["kind"], "shell");
+        assert_eq!(fx1.events[0]["summary"], "cargo test --offline");
+        let fx2 = cx.codex_line(&json!({"type":"item.completed","item":{"id":"c2","type":"command_execution","command":["/bin/bash","-lc","git status"]}}), "codex", "gpt", 11);
+        assert_eq!(fx2.events[0]["summary"], "git status");
     }
 }
 

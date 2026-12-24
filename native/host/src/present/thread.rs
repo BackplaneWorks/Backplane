@@ -288,8 +288,8 @@ fn summary_refs(run: &[&Ent], live: bool) -> activity::Summary {
         }
     }
     if let Some(last) = current.filter(|_| live) {
-        let first = last.text.split('\n').next().unwrap_or("").chars().take(160).collect::<String>();
-        result.running = Some(if todo(&last.akind) || first.trim().is_empty() { shown_name(&last.akind) } else { first.trim().to_string() });
+        let first: String = last.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(160).collect();
+        result.running = Some(if todo(&last.akind) || first.is_empty() { shown_name(&last.akind) } else { first });
     }
     result
 }
@@ -3059,6 +3059,21 @@ mod tests {
             "PERF_TIMELINE_STATE_FLIP (32 rich rows, running<->completed): uncached={uncached_ms:.3}ms -> prefix_reused={reuse_ms:.3}ms ({:.1}x)",
             uncached_ms / reuse_ms.max(0.001)
         );
+    }
+
+    #[test]
+    fn shell_tool_call_summary_and_running_header_show_command() {
+        let es = vec![
+            tl("a1", "shell", "git status", 100),
+            tl("a2", "shell", "\n  cargo test --offline\n  echo done", 101),
+        ];
+        assert_eq!(label(&es, true), "2 tool calls · running: cargo test --offline");
+        let open_rows = entries(&es, true, &|_| true, 200_000, None, &|_| 0, 0).unwrap();
+        assert_eq!(open_rows[1]["label"], "shell");
+        assert_eq!(open_rows[1]["text"], "git status");
+        assert_eq!(open_rows[2]["label"], "shell");
+        assert_eq!(open_rows[2]["now"], true);
+        assert!(open_rows[2]["text"].as_str().unwrap().contains("cargo test --offline"));
     }
 }
 

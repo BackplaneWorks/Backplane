@@ -139,7 +139,8 @@ pub fn tool_summary(name: &str, input: &Value) -> String {
     // s02: a row says what the call did; a task's update says which and what became of it ("#3 completed")
     if name == "TaskUpdate" { let id = input.get("taskId").map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string())).unwrap_or_default(); let st = pick("status").unwrap_or_default();
         let t = format!("{}{}", if id.is_empty() || id == "null" { String::new() } else { format!("#{id} ") }, st); if !t.trim().is_empty() { return t.trim().to_string() } }
-    pick("command").or_else(|| pick("file_path")).or_else(|| pick("path")).or_else(|| pick("pattern")).or_else(|| pick("description")).or_else(|| pick("question"))
+    if let Some(c) = super::providers::acp::extract_command(input, super::providers::acp::is_shell_name(name)) { return c }
+    pick("file_path").or_else(|| pick("filePath")).or_else(|| pick("path")).or_else(|| pick("pattern")).or_else(|| pick("description")).or_else(|| pick("question"))
         .or_else(|| pick("query")).or_else(|| pick("url")).or_else(|| pick("subject")).or_else(|| pick("keyword")).or_else(|| pick("q")).unwrap_or_else(|| name.to_string())
 }
 
@@ -642,5 +643,14 @@ mod tests {
         sc.see_at(&json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"w3","name":"ScheduleWakeup","input":{"stop":true}}]}}), t0);
         sc.see_at(&json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w3","content":"ok"}]}}), t0);
         assert!(!sc.active_at(t0));
+    }
+
+    #[test] fn tool_summary_extracts_shell_aliases_without_dumping_non_shell_code() {
+        assert_eq!(tool_summary("Bash", &json!({"command":"cargo test"})), "cargo test");
+        assert_eq!(tool_summary("shell_execute", &json!({"cmd":"git","args":["status","-s"]})), "git status -s");
+        assert_eq!(tool_summary("execute", &json!({"argv":["bash","-c","ls -la"]})), "ls -la");
+        // Non-shell code tools must not dump source code into the activity summary.
+        assert_eq!(tool_summary("code_run", &json!({"code":"for i in range(1000): print(i)","description":"count"})), "count");
+        assert_eq!(tool_summary("kicad_code", &json!({"code":"print(1)"})), "kicad_code");
     }
 }

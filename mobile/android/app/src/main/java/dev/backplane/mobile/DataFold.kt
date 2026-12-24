@@ -58,7 +58,7 @@ object DataFold {
         val last = tools.lastOrNull()
         if (last != null && live && !isThought(run.last())) {
             val name = last.tool?.name ?: ""
-            val first = last.text.split('\n').first().take(160).trim()
+            val first = (last.text.split('\n').map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: "").take(160)
             val what = if (name == "To-do" || first.isEmpty()) name else first
             if (d > 0) parts += steps(d)
             parts += "running: $what"
