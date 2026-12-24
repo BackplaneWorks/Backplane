@@ -685,7 +685,10 @@ static FILES_OF: OnceLock<Mutex<HashMap<String, FilesOfEntry>>> = OnceLock::new(
 #[cfg(test)]
 static XPROBE_PARSE_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(test)]
-static XPROBE_FILES_WALK_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    // files_of walks synchronously. Other tests can look up unrelated projects in parallel.
+    static XPROBE_FILES_WALK_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn file_stamp(p: &Path) -> Option<FileStamp> {
     let m = std::fs::metadata(p).ok()?;
@@ -900,7 +903,7 @@ pub fn files_of(path: &str) -> Option<project::Files> {
         }
     }
     #[cfg(test)]
-    XPROBE_FILES_WALK_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    XPROBE_FILES_WALK_COUNT.set(XPROBE_FILES_WALK_COUNT.get() + 1);
     let pro = ipc::pro_of(path);
     if pro.is_empty() {
         let watch_stamps = files_of_neg_watch_stamps(path);
@@ -1782,15 +1785,15 @@ mod tests {
         let pcb_s = pcb.to_string_lossy().to_string();
 
         // Cold call walks once for dir_s and once for pcb_s.
-        let w0 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let w0 = XPROBE_FILES_WALK_COUNT.get();
         let f1 = files_of(&dir_s).unwrap();
         assert_eq!(f1.pcb, pcb_s);
-        let w1 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let w1 = XPROBE_FILES_WALK_COUNT.get();
         assert_eq!(w1 - w0, 1);
 
         let f_pcb1 = files_of(&pcb_s).unwrap();
         assert_eq!(f_pcb1.pcb, pcb_s);
-        let w2 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let w2 = XPROBE_FILES_WALK_COUNT.get();
         assert_eq!(w2 - w1, 1);
 
         // In-place edit of .kicad_pcb and .kicad_sch must NOT invalidate FILES_OF for either dir_s or pcb_s!
@@ -1798,7 +1801,7 @@ mod tests {
         std::fs::write(&sch, "(kicad_sch (version 20231120) (label \"SDA\"))").unwrap();
         let f2 = files_of(&dir_s).unwrap();
         let f_pcb2 = files_of(&pcb_s).unwrap();
-        let w3 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let w3 = XPROBE_FILES_WALK_COUNT.get();
         assert_eq!(w3 - w2, 0, "in-place .kicad_pcb/.kicad_sch edit must stay a FILES_OF cache hit");
         assert_eq!(f2.pcb, pcb_s);
         assert_eq!(f_pcb2.pcb, pcb_s);
@@ -1806,7 +1809,7 @@ mod tests {
         // Deleting .kicad_pcb must invalidate FILES_OF immediately.
         std::fs::remove_file(&pcb).unwrap();
         let f3 = files_of(&dir_s).unwrap();
-        let w4 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let w4 = XPROBE_FILES_WALK_COUNT.get();
         assert_eq!(w4 - w3, 1, "deleting .kicad_pcb must invalidate FILES_OF");
         assert!(f3.pcb.is_empty(), "deleted .kicad_pcb must no longer be reported");
 
@@ -1818,7 +1821,7 @@ mod tests {
         // Re-creating .kicad_pcb must invalidate FILES_OF immediately.
         std::fs::write(&pcb, "(kicad_pcb (version 20240108))").unwrap();
         let f4 = files_of(&dir_s).unwrap();
-        let w5 = XPROBE_FILES_WALK_COUNT.load(std::sync::atomic::Ordering::Relaxed);
+        let w5 = XPROBE_FILES_WALK_COUNT.get();
         assert_eq!(w5 - w4, 1, "re-creating .kicad_pcb must invalidate FILES_OF");
         assert_eq!(f4.pcb, pcb_s);
 
