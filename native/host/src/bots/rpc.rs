@@ -356,7 +356,7 @@ impl Bots {
         if mask == 0 { return }
         if mask & super::world::DIRTY_THREADS != 0 {
             let mut t: std::collections::HashMap<String, String> = w.bots.values().filter(|b| !b.deleted && !b.thread.is_empty()).map(|b| (b.thread.clone(), b.id.clone())).collect();
-            t.extend(w.mail.runs.values().filter(|r| r.live).filter_map(|r| w.run_bot(&r.thread).map(|b| (r.thread.clone(), b.id.clone())))); // a run and a back office work as their bot (Bots.route: Run.bot)
+            t.extend(w.mail.live_runs().filter_map(|r| w.run_bot(&r.thread).map(|b| (r.thread.clone(), b.id.clone())))); // a run and a back office work as their bot (Bots.route: Run.bot)
             *self.threads.write().unwrap() = t;
         }
         if mask & super::world::DIRTY_MAIL_LISTS != 0 {

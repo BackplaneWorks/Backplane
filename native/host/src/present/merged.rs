@@ -173,8 +173,8 @@ fn merged_projects_core<'a>(st: &'a State, far: &[(String, &'a State)], away: &d
     let mut by: Vec<(String, Vec<Copy<'a>>)> = Vec::with_capacity(est_projs);
     let mut slot: crate::state::FastMap<String, usize> = crate::state::FastMap::with_capacity_and_hasher(est_projs, Default::default());
     let mut put = |key: String, c: Copy<'a>| { let i = *slot.entry(key.clone()).or_insert_with(|| { by.push((key, vec![])); by.len() - 1 }); by[i].1.push(c) };
-    // Group live threads into compact 24-byte `(&str, &Thread, u64)` tuples per project using FastMap
-    // and `PB_RUN` bit (avoiding 10k SipHash lookups, 10k `runs.contains_key` lookups, and sorting 120-byte `MergedThread`s).
+    // Group live non-run-hidden threads per project via `PebbleIndex::project_visible_thread_ids`,
+    // skipping all 10k+ hidden mailroom runs (`run*`/`mailcoord-*`), deleted threads, and per-thread project HashMap lookups.
     // When `include_threads` is false, compute only max `activity` per project with zero thread Vec allocations.
     let index_threads = |s: &'a State| -> crate::state::FastMap<&'a str, (u64, Vec<(&'a str, &'a crate::state::Thread, u64)>)> {
         let mut by_p: crate::state::FastMap<&'a str, (u64, Vec<(&'a str, &'a crate::state::Thread, u64)>)> = crate::state::FastMap::with_capacity_and_hasher(s.projects.len(), Default::default());
@@ -184,19 +184,19 @@ fn merged_projects_core<'a>(st: &'a State, far: &[(String, &'a State)], away: &d
             {
                 continue;
             }
-            let cap = if include_threads { s.pebble.project_threads(pid).map_or(0, |hs| hs.len()) } else { 0 };
-            by_p.insert(pid.as_str(), (0, Vec::with_capacity(cap)));
-        }
-        for (tid, t) in &s.threads {
-            if t.deleted { continue }
-            if let Some(e) = by_p.get_mut(t.project.as_str()) {
-                if (t.pebble_bits & crate::state::PB_RUN) != 0 || crate::state::is_mail_run_id(tid) { continue }
+            let cap = if include_threads { s.pebble.project_visible_count(pid) } else { 0 };
+            let mut max_act = 0u64;
+            let mut vec = Vec::with_capacity(cap);
+            for tid in s.pebble.project_visible_thread_ids(pid) {
+                let Some((k, t)) = s.threads.get_key_value(tid) else { continue };
+                if t.deleted || (t.pebble_bits & crate::state::PB_RUN) != 0 || crate::state::is_mail_run_id(k) { continue }
                 let act = t.activity.max(t.created);
-                if act > e.0 { e.0 = act; }
+                if act > max_act { max_act = act; }
                 if include_threads {
-                    e.1.push((tid.as_str(), t, act));
+                    vec.push((k.as_str(), t, act));
                 }
             }
+            by_p.insert(pid.as_str(), (max_act, vec));
         }
         by_p
     };

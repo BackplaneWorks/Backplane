@@ -217,6 +217,10 @@ pub struct PebbleIndex {
     threads_by_project: HashMap<String, HashSet<String>>,
     /// thread_id -> project_id for ALL non-deleted threads (including run_hidden), preventing leaks in threads_by_project
     thread_project: FastMap<String, String>,
+    /// project_id -> deleted non-run-hidden thread ids (for O(visible) `sidebar::plan_for_mode` `latest` parity)
+    deleted_project_threads: HashMap<String, HashSet<String>>,
+    /// thread_id -> project_id for deleted non-run-hidden threads
+    deleted_thread_project: FastMap<String, String>,
     /// project_id -> Some((best_live_thread_id, activity)) or None when invalidated by delete/archive/move of the best thread
     project_best_live: FastMap<String, Option<(String, u64)>>,
 
@@ -565,6 +569,10 @@ impl PebbleIndex {
                 idx.busy_turn_threads.insert(id.clone());
             }
             if t.deleted {
+                if !t.project.is_empty() && !st.run_hidden_fast(id, has_runs) {
+                    idx.deleted_thread_project.insert(id.clone(), t.project.clone());
+                    idx.deleted_project_threads.entry(t.project.clone()).or_default().insert(id.clone());
+                }
                 continue;
             }
             if t.pending > 0 {
@@ -1166,9 +1174,10 @@ impl PebbleIndex {
     /// Upsert a thread into the live index (or remove it if deleted or run_hidden).
     pub fn upsert_thread(&mut self, id: &str, t: &Thread, run_hidden: bool) {
         if t.deleted {
-            self.remove_thread(id);
+            self.on_thread_deleted(id, &t.project, run_hidden);
             return;
         }
+        self.clear_deleted_project_thread(id);
         // Maintain threads_by_project for all live non-deleted threads using `thread_project` so run_hidden threads never leak.
         if let Some(old_proj) = self.thread_project.get(id) {
             if old_proj != &t.project {
@@ -1330,7 +1339,27 @@ impl PebbleIndex {
         }
     }
 
+    fn clear_deleted_project_thread(&mut self, id: &str) {
+        if let Some(old_proj) = self.deleted_thread_project.remove(id) {
+            if let Some(set) = self.deleted_project_threads.get_mut(&old_proj) {
+                set.remove(id);
+                if set.is_empty() {
+                    self.deleted_project_threads.remove(&old_proj);
+                }
+            }
+        }
+    }
+
+    pub fn on_thread_deleted(&mut self, id: &str, project: &str, run_hidden: bool) {
+        self.remove_thread(id);
+        if !run_hidden && !project.is_empty() {
+            self.deleted_thread_project.insert(id.to_string(), project.to_string());
+            self.deleted_project_threads.entry(project.to_string()).or_default().insert(id.to_string());
+        }
+    }
+
     pub fn remove_thread(&mut self, id: &str) {
+        self.clear_deleted_project_thread(id);
         self.pending_threads.remove(id);
         if let Some(old_proj) = self.thread_project.remove(id) {
             if let Some(set) = self.threads_by_project.get_mut(&old_proj) {
@@ -1702,6 +1731,25 @@ impl PebbleIndex {
     #[inline]
     pub fn project_threads(&self, project: &str) -> Option<&HashSet<String>> {
         self.threads_by_project.get(project)
+    }
+
+    /// Live, non-deleted, non-run-hidden thread IDs in `project` (backed by `project_slots`, skipping all hidden mailroom runs).
+    #[inline]
+    pub fn project_visible_thread_ids<'a>(&'a self, project: &str) -> impl Iterator<Item = &'a str> {
+        self.project_slots
+            .get(project)
+            .into_iter()
+            .flat_map(move |v| v.iter().filter_map(move |&sid| self.slots[sid as usize].as_ref().map(|s| s.id.as_str())))
+    }
+
+    #[inline]
+    pub fn project_visible_count(&self, project: &str) -> usize {
+        self.project_slots.get(project).map_or(0, Vec::len)
+    }
+
+    #[inline]
+    pub fn project_deleted_visible_ids(&self, project: &str) -> Option<&HashSet<String>> {
+        self.deleted_project_threads.get(project)
     }
 
     #[inline]

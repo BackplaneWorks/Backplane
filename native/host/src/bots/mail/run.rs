@@ -51,8 +51,8 @@ impl FactsInput {
             bot_names.insert(b.id.clone(), b.name.clone());
             if !b.thread.is_empty() { bot_threads.push(b.thread.clone()); }
         }
-        let live_run_threads: Vec<String> = w.mail.runs.values()
-            .filter(|r| r.live && !r.thread.is_empty())
+        let live_run_threads: Vec<String> = w.mail.live_runs()
+            .filter(|r| !r.thread.is_empty())
             .map(|r| r.thread.clone())
             .collect();
         let open_ask_threads = w.asks.values().filter(|a| a.2).map(|a| a.0.clone()).collect();
@@ -212,7 +212,7 @@ impl Bots {
                 }
             }
         }
-        Facts { names, threads, roots, recent, set, last, status, viewed, last_output, running_or_failed: Some(running_or_failed), board_by_bot: Some(board_by_bot), triage_audit }
+        Facts { names, threads, roots, recent, set, last, status, viewed, last_output, running_or_failed: Some(running_or_failed), board_by_bot: Some(board_by_bot), triage_audit, triage_queues: None }
     }
     /// Decide on the world as it is, commit the step, let the world go
     pub(crate) async fn decide(self: &Arc<Self>, report: &[String], f: impl FnOnce(&mut Ctx) -> Step) -> Vec<RouteOut> { self.decide_with(report, |c| ((), f(c))).await.1 }
@@ -227,17 +227,40 @@ impl Bots {
         self.decide_acc_at_extra(report, &[], accounts, now_s(), f).await
     }
     async fn decide_acc_at_extra<T>(self: &Arc<Self>, report: &[String], extra: &[String], accounts: bool, now: u64, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
+        self.decide_acc_at_extra_with(report, extra, accounts, now, None, f).await
+    }
+    async fn decide_acc_at_extra_with<T>(self: &Arc<Self>, report: &[String], extra: &[String], accounts: bool, now: u64, triage_queues: Option<Vec<(String, String)>>, f: impl FnOnce(&mut Ctx) -> (T, Step)) -> (T, Vec<RouteOut>) {
         let _tx = self.tx_lock().await;
         let input = { let w = self.world_read().await; FactsInput::from_world(&w) };
-        let facts = self.facts_from_extra(input, report, extra, now).await;
-        let (t, st) = {
+        let mut facts = self.facts_from_extra(input, report, extra, now).await;
+        facts.triage_queues = triage_queues;
+        let (t, mut st, deferred_briefs) = {
             let w = self.world_read().await;
             let seq = self.hub.store.len() as u64;
-            let mut ctx = Ctx::new(&w, &facts, now, seq);
-            f(&mut ctx)
+            let mut ctx = Ctx::new_deferred(&w, &facts, now, seq);
+            let (t, st) = f(&mut ctx);
+            (t, st, ctx.take_deferred_briefs())
         };
         let cs = if accounts { self.accounts_created(st.cs).await } else { st.cs }; // Accounts.created: a run's thread starts on the default account
         if !cs.is_empty() && self.hub.commit_many(&cs).await.is_err() { eprintln!("mail: routing could not be committed"); return (t, vec![]) }
+        drop(_tx);
+        // Render deferred `run_brief`s (BM25 over memories + preferences + formatting) completely OFF `bots.world` and `tx_lock`.
+        if !deferred_briefs.is_empty() {
+            let mut by_th: std::collections::HashMap<String, String> = deferred_briefs
+                .into_iter()
+                .map(|b| {
+                    let head = b.render();
+                    (b.thread, head)
+                })
+                .collect();
+            for o in &mut st.outs {
+                if let RouteOut::RunStart { thread, head, .. } = o {
+                    if let Some(rendered) = by_th.remove(thread) {
+                        *head = rendered;
+                    }
+                }
+            }
+        }
         (t, st.outs)
     }
     /// The minute tick: an owner's queue with nothing live or held starts its next input (one the run cap kept waiting, Ctx::run_capped).
@@ -250,17 +273,22 @@ impl Bots {
             if ub.is_empty() || !w.triage_owner(&ub) { return }
             (ub, w.settings.clone())
         };
-        let has_ready = settings.entries_with_prefix("triage.queue.").into_iter().any(|(k, raw)| {
+        let queue_entries = settings.entries_with_prefix("triage.queue.");
+        let has_ready = queue_entries.iter().any(|(k, raw)| {
             if raw.len() <= 2 { return false }
             let Ok(parts) = serde_json::from_str::<Vec<String>>(&k[13..]) else { return false };
             let Ok([bot, conv]) = <[String; 2]>::try_from(parts) else { return false };
             if bot != ub { return false }
-            let non_empty = serde_json::from_str::<serde_json::Value>(&raw).ok().and_then(|v| v.as_array().map(|a| !a.is_empty())).unwrap_or(false);
+            let non_empty = serde_json::from_str::<serde_json::Value>(raw).ok().and_then(|v| v.as_array().map(|a| !a.is_empty())).unwrap_or(false);
             if !non_empty { return false }
             settings.get(&Ctx::hold_key(&bot, &conv)).map_or(true, |v| v.is_empty())
         });
         if !has_ready { return }
-        let outs = self.decide(&[], |c| { let mut st = Step::none(); for (bot, conv) in c.queues() { st.outs.push(RouteOut::RunNext { bot, conv }) } st }).await;
+        let outs = self.decide_acc_at_extra_with(&[], &[], true, now_s(), Some(queue_entries), |c| {
+            let mut st = Step::none();
+            for (bot, conv) in c.queues() { st.outs.push(RouteOut::RunNext { bot, conv }) }
+            ((), st)
+        }).await.1;
         self.perform(outs).await
     }
     /// Mail.route for a header just filed

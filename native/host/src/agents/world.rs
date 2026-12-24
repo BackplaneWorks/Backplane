@@ -114,7 +114,11 @@ impl Tk { pub fn terminal(&self) -> bool { matches!(self.state.as_str(), "done" 
 pub struct Ask { pub thread: String, pub kind: String, pub tool: String, pub detail: String, pub options: String }
 
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, /** secondary index of threads with non-empty `bg_live(bg.<th >)` so `bg_waiting()` is O(live) instead of scanning every thread's DiskMap entry under `agents.world` */ #[serde(skip)] pub(crate) bg_live_threads: std::collections::HashSet<String>, /** secondary index of non-empty `bg.<th >` raw strings so `threads_json` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) bg_nonempty: HashMap<String, String>, /** secondary index of non-empty `watch.<th >` raw strings so `threads_json` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) watch_nonempty: HashMap<String, String>, /** secondary index of all `thread.parent.<th >` overrides (including empty `""` which detaches from `parents`) */ #[serde(skip)] pub(crate) parent_overrides: HashMap<String, String>, /** secondary index of non-idle named locks so `locks_tick`/`locks_extend`/`lock_of` are O(active) instead of scanning every historical lock in `locks.names` */ #[serde(skip)] pub(crate) active_locks: std::collections::HashSet<String>, /** secondary index of threads whose `turn == "running"` so `GET /dev/turns` is O(running) instead of scanning all threads twice */ #[serde(skip)] pub(crate) running_threads: std::collections::HashSet<String>, /** secondary index of live (non-archived, non-deleted) threads whose `turn == "failed"` so `account_retry_failed` is O(failed) instead of scanning all threads */ #[serde(skip)] pub(crate) failed_threads: std::collections::HashSet<String>, /** secondary index of `limit.claude.*` settings so `World::cx` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) claude_limits: HashMap<String, String>, /** secondary index of `rule.*` settings so turn start and `rule_refusal` never scan `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) rules: HashMap<String, String>, seen: usize }
+pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): the conversation a switch or a fork owes the agent, which goes with its next turn */ #[serde(default)] pub handoffs: HashMap<String, Vec<(String, String)>>, pub home: String, pub bots: HashMap<String, (String, String, bool)>, pub rooms: HashMap<String, (String, bool)>, /** the bots' exchange rooms (bots/life.rs): a `#word` never names one */ #[serde(default)] pub eph_rooms: std::collections::HashSet<String>, pub bot_of: HashMap<String, String>, pub said_to: HashMap<String, std::collections::HashSet<String>>, pub reviews: HashMap<String, Vec<(String, String, u64)>>, pub queued: HashMap<String, Vec<String>>, pub parents: HashMap<String, String>, pub td_msgs: std::collections::HashSet<String>, pub launched: HashMap<String, (String, bool)>, pub projects: HashMap<String, (String, bool)>, pub tasks: HashMap<String, Tk>, pub deadlines: std::collections::HashSet<String>, pub asks: HashMap<String, Ask>, pub sessions: std::collections::HashSet<(String, String)>, pub threads: HashMap<String, T>, pub roots: HashMap<String, String>, pub st: crate::ckpt::DiskMap, /** each agent's own token basis on a thread ("<thread>|<provider>": `tok.basis.` as that agent last left it): a thread switched Claude → Codex → Claude takes up Claude's running cost where it was, not Codex's totals */ #[serde(default)] pub bases: HashMap<String, String>, /** secondary index of threads with non-empty `bg_live(bg.<th >)` so `bg_waiting()` is O(live) instead of scanning every thread's DiskMap entry under `agents.world` */ #[serde(skip)] pub(crate) bg_live_threads: std::collections::HashSet<String>, /** secondary index of non-empty `bg.<th >` raw strings so `threads_json` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) bg_nonempty: HashMap<String, String>, /** secondary index of non-empty `watch.<th >` raw strings so `threads_json` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) watch_nonempty: HashMap<String, String>, /** secondary index of all `thread.parent.<th >` overrides (including empty `""` which detaches from `parents`) */ #[serde(skip)] pub(crate) parent_overrides: HashMap<String, String>, /** secondary index of non-idle named locks so `locks_tick`/`locks_extend`/`lock_of` are O(active) instead of scanning every historical lock in `locks.names` */ #[serde(skip)] pub(crate) active_locks: std::collections::HashSet<String>, /** secondary index of threads whose `turn == "running"` so `GET /dev/turns` is O(running) instead of scanning all threads twice */ #[serde(skip)] pub(crate) running_threads: std::collections::HashSet<String>, /** secondary index of live (non-archived, non-deleted) threads whose `turn == "failed"` so `account_retry_failed` is O(failed) instead of scanning all threads */ #[serde(skip)] pub(crate) failed_threads: std::collections::HashSet<String>, /** secondary index of `limit.claude.*` settings so `World::cx` never scans `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) claude_limits: HashMap<String, String>,     /** secondary index of `rule.*` settings so turn start and `rule_refusal` never scan `DiskMap` under `agents.world` */ #[serde(skip)] pub(crate) rules: HashMap<String, String>,
+    /** secondary O(1) slug -> thread_ids index for live non-archived project threads (`refs::find`) */ #[serde(skip)] pub(crate) thread_slug_ready: bool,
+    #[serde(skip)] pub(crate) thread_slug_index: HashMap<String, Vec<String>>,
+    #[serde(skip)] thread_slug_of: HashMap<String, String>,
+    seen: usize }
 
 const KEYS: &[&str] = &["sandbox.", "halt.", "limits.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "account.default.", "account.fallback.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "plan.once.", "plan.ask.once."];
 fn tracked(k: &str) -> bool { KEYS.iter().any(|p| k == *p || (p.ends_with('.') && k.starts_with(p))) || k.starts_with("usage.") || k.starts_with("tok.key.") || k.starts_with("harness.") }
@@ -240,6 +244,63 @@ impl World {
             }
         }
     }
+    /// Thread slug matching `agents::refs::thread_slug` (inlined here so `agents/world.rs` keeps its exact fold inputs).
+    fn slug_of_inline(s: &str) -> String {
+        let mut out = String::with_capacity(s.len().min(40));
+        let mut dash = true;
+        for c in s.chars() {
+            if c.is_ascii_alphanumeric() {
+                out.push(c.to_ascii_lowercase());
+                dash = false;
+                if out.len() == 40 { break }
+            } else if !dash {
+                out.push('-');
+                dash = true;
+                if out.len() == 40 { break }
+            }
+        }
+        while out.ends_with('-') { out.pop(); }
+        out
+    }
+    fn thread_slug_inline(title: &str, id: &str) -> String {
+        let s = Self::slug_of_inline(title);
+        if s.is_empty() { Self::slug_of_inline(id) } else { s }
+    }
+
+    pub(crate) fn rebuild_thread_slug_index(&mut self) {
+        self.thread_slug_index.clear();
+        self.thread_slug_of.clear();
+        for (id, t) in &self.threads {
+            if t.project.is_empty() || t.archived || t.deleted { continue }
+            let s = Self::thread_slug_inline(&t.title, id);
+            self.thread_slug_of.insert(id.clone(), s.clone());
+            self.thread_slug_index.entry(s).or_default().push(id.clone());
+        }
+        self.thread_slug_ready = true;
+    }
+    fn sync_thread_slug(&mut self, id: &str) {
+        if !self.thread_slug_ready { return }
+        let want = self.threads.get(id)
+            .filter(|t| !t.project.is_empty() && !t.archived && !t.deleted)
+            .map(|t| Self::thread_slug_inline(&t.title, id));
+        if self.thread_slug_of.get(id) == want.as_ref() {
+            return;
+        }
+        if let Some(old_s) = self.thread_slug_of.remove(id) {
+            if let Some(v) = self.thread_slug_index.get_mut(&old_s) {
+                if let Some(pos) = v.iter().position(|x| x == id) {
+                    v.swap_remove(pos);
+                }
+                if v.is_empty() {
+                    self.thread_slug_index.remove(&old_s);
+                }
+            }
+        }
+        if let Some(new_s) = want {
+            self.thread_slug_of.insert(id.to_string(), new_s.clone());
+            self.thread_slug_index.entry(new_s).or_default().push(id.to_string());
+        }
+    }
     pub fn running_count(&self) -> usize { self.running_threads.len() }
     pub fn running_thread_ids(&self) -> impl Iterator<Item = &str> {
         self.running_threads.iter().map(String::as_str)
@@ -263,6 +324,7 @@ impl World {
         w.rebuild_work_and_parent_indexes();
         w.rebuild_active_locks();
         w.rebuild_running_threads();
+        w.rebuild_thread_slug_index();
         Some(w)
     }
     /// Save what is folded (the log lines `seen` covers, which the caller's `sync` has just brought up to date).
@@ -380,7 +442,7 @@ impl World {
             "TaskDelegated" => { self.tasks.insert(s("task").to_string(), Tk { parent: s("parent").to_string(), child: s("child").to_string(), depth: v.get("depth").and_then(Value::as_u64).unwrap_or(0), state: "queued".into(), provider: s("provider").to_string(), model: s("model").to_string(), ..Default::default() }); }
             "TaskStateSet" => if let Some(k) = self.tasks.get_mut(s("task")) { if !k.terminal() { k.state = s("state").to_string() } k.summary = s("summary").to_string() }, // Task.step: a terminal state sticks; the summary is replaced
             "TaskDelivered" => if let Some(k) = self.tasks.get_mut(s("task")) { k.delivered = true },
-            "ThreadCreated" => { let id = s("id").to_string(); let title = s("title").to_string(); let hw = has_hardware_intent(&title); self.running_threads.remove(&id); self.failed_threads.remove(&id); self.threads.insert(id, T { act: v.get("at").and_then(Value::as_u64).unwrap_or(0), project: s("project").to_string(), title, provider: s("provider").to_string(), model: s("model").to_string(), worktree: s("worktree").to_string(), env: s("env").to_string(), branch: s("branch").to_string(), runtime: "full-access".into(), interaction: "default".into(), turn: "idle".into(), hardware_intent: hw, ..Default::default() }); }
+            "ThreadCreated" => { if self.threads.is_empty() { self.thread_slug_ready = true; } let id = s("id").to_string(); let title = s("title").to_string(); let hw = has_hardware_intent(&title); self.running_threads.remove(&id); self.failed_threads.remove(&id); self.threads.insert(id.clone(), T { act: v.get("at").and_then(Value::as_u64).unwrap_or(0), project: s("project").to_string(), title, provider: s("provider").to_string(), model: s("model").to_string(), worktree: s("worktree").to_string(), env: s("env").to_string(), branch: s("branch").to_string(), runtime: "full-access".into(), interaction: "default".into(), turn: "idle".into(), hardware_intent: hw, ..Default::default() }); self.sync_thread_slug(&id); }
             "WorktreeSet" => if let Some(x) = self.threads.get_mut(s("id")) { x.worktree = s("worktree").to_string(); x.wt_skipped = false },
             "WorktreeSkipped" => if let Some(x) = self.threads.get_mut(s("id")) { x.worktree.clear(); x.wt_skipped = true },
             "ProviderSet" => { // State.switch.n: the old provider's session is kept as `session.<th>.<old>` and the new provider's is taken
@@ -394,13 +456,13 @@ impl World {
             }
             "ModesSet" => if let Some(x) = self.threads.get_mut(s("id")) { x.runtime = s("runtime").to_string(); x.interaction = s("interaction").to_string(); x.model = s("model").to_string() },
             "SessionSet" => if let Some(x) = self.threads.get_mut(s("id")) { x.session = s("session").to_string() },
-            "ThreadRenamed" => if let Some(x) = self.threads.get_mut(s("id")) { let title = s("title"); if has_hardware_intent(title) { x.hardware_intent = true; } x.title = title.to_string() },
-            "ThreadProjectSet" => if let Some(x) = self.threads.get_mut(s("id")) { x.project = s("project").to_string(); x.env = "local".into(); x.branch.clear(); x.worktree.clear(); x.wt_skipped = false; x.session.clear(); },
+            "ThreadRenamed" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { let title = s("title"); if has_hardware_intent(title) { x.hardware_intent = true; } x.title = title.to_string(); self.sync_thread_slug(id); } },
+            "ThreadProjectSet" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { x.project = s("project").to_string(); x.env = "local".into(); x.branch.clear(); x.worktree.clear(); x.wt_skipped = false; x.session.clear(); self.sync_thread_slug(id); } },
             "AskOpened" => { self.asks.insert(s("id").to_string(), Ask { thread: s("thread").to_string(), kind: s("kind").to_string(), tool: s("tool").to_string(), detail: s("detail").to_string(), options: s("options").to_string() }); }
             "AskClosed" => if let Some(a) = self.asks.remove(s("id")) { if a.kind == "approval" && s("answer") == "session" && !never_auto_approve(&a.tool) { self.sessions.insert((a.thread, a.tool)); } },
             // an archive is read as a manual settle (state/mod.rs says why); what the thread held goes as before, until it is brought back
-            "ThreadArchived" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { x.archived = v.get("archived").and_then(Value::as_bool).unwrap_or(false); if x.archived { x.settled = true; x.last_assistant = String::new(); self.failed_threads.remove(id); } else if x.turn == "failed" && !x.deleted { self.failed_threads.insert(id.to_string()); } } },
-            "ThreadDeleted" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { x.deleted = true; x.last_assistant = String::new(); self.failed_threads.remove(id); } },
+            "ThreadArchived" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { x.archived = v.get("archived").and_then(Value::as_bool).unwrap_or(false); if x.archived { x.settled = true; x.last_assistant = String::new(); self.failed_threads.remove(id); } else if x.turn == "failed" && !x.deleted { self.failed_threads.insert(id.to_string()); } self.sync_thread_slug(id); } },
+            "ThreadDeleted" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { x.deleted = true; x.last_assistant = String::new(); self.failed_threads.remove(id); self.sync_thread_slug(id); } },
             "ThreadSettled" => if let Some(x) = self.threads.get_mut(s("id")) { x.settled = true; x.last_assistant = String::new(); },
             "ThreadUnsettled" | "ThreadWoke" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { x.settled = false; x.archived = false; if x.turn == "failed" && !x.deleted { self.failed_threads.insert(id.to_string()); } } },
             "TurnChanged" => { let th = s("thread"); if let Some(x) = self.threads.get_mut(th) { let st = s("state"); if st == "running" && x.turn != "running" { x.running_at = v.get("at").and_then(Value::as_u64).unwrap_or(0); x.why.clear() } if st == "running" { self.running_threads.insert(th.to_string()); } else { self.running_threads.remove(th); } if st == "failed" && !x.archived && !x.deleted { self.failed_threads.insert(th.to_string()); } else { self.failed_threads.remove(th); } x.turn = st.to_string() } },

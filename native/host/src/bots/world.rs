@@ -326,6 +326,7 @@ impl World {
         if crate::ckpt::check_on() { let (s, n, a) = (store.clone(), w.seen, serde_json::to_value(&w).unwrap_or_default()); std::thread::spawn(move || { let mut f = World::default(); let _ = f.sync_to(&s, n); crate::ckpt::check("bots world", a, serde_json::to_value(&f).unwrap_or_default()) }); }
         if w.settings.len() > 2_000 { let _ = w.settings.compact_to(&crate::ckpt::dir(store.path()).join("bots_settings.bin")); }
         w.seed_recall_threads();
+        w.mail.rebuild_indexes();
         Some(w)
     }
     /// Save what is folded (the log lines `seen` covers, which the caller's `sync` has just brought up to date).

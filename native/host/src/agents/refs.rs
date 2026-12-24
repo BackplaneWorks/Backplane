@@ -164,13 +164,17 @@ pub fn find(w: &World, sel: &str, word: &str) -> Option<(Hit, String)> {
         "bot" => { let sel_bot = w.bot(sel).to_string(); let mut bs: Vec<(&String, &(String, String, bool))> = w.bots.iter().filter(|(_, b)| !b.2 && !b.0.is_empty()).collect(); bs.sort();
             bs.into_iter().find(|(id, b)| slug_of(&b.0) == slug && !(**id == sel_bot || b.1 == sel)).map(|(id, b)| (Hit { kind: "bot", id: id.clone(), name: b.0.clone() }, format!("@{}", b.0))) }
         "thread" => {
-            let here = w.threads.get(sel).map(|t| t.project.as_str()).unwrap_or("");
-            let mut best: Option<(&String, &super::world::T)> = None;
-            for (id, t) in &w.threads {
-                if t.project.is_empty() || t.archived || t.deleted || !thread_slug_matches(&t.title, id, &slug) {
-                    continue;
+            fn consider<'a>(
+                best: &mut Option<(&'a String, &'a super::world::T)>,
+                here: &str,
+                slug: &str,
+                id: &'a String,
+                t: &'a super::world::T,
+            ) {
+                if t.project.is_empty() || t.archived || t.deleted || !thread_slug_matches(&t.title, id, slug) {
+                    return;
                 }
-                let replace = match best {
+                let replace = match *best {
                     None => true,
                     Some((bid, bt)) => {
                         let key_new = ((t.project.as_str() == here) as u8, t.act);
@@ -183,7 +187,31 @@ pub fn find(w: &World, sel: &str, word: &str) -> Option<(Hit, String)> {
                     }
                 };
                 if replace {
-                    best = Some((id, t));
+                    *best = Some((id, t));
+                }
+            }
+            let here = w.threads.get(sel).map(|t| t.project.as_str()).unwrap_or("");
+            let mut best: Option<(&String, &super::world::T)> = None;
+            if w.thread_slug_ready {
+                if let Some(ids) = w.thread_slug_index.get(&slug) {
+                    for id in ids {
+                        if let Some((k, t)) = w.threads.get_key_value(id) {
+                            consider(&mut best, here, &slug, k, t);
+                        }
+                    }
+                }
+                if let Some((base, _)) = slug.rsplit_once('-') {
+                    if let Some(ids) = w.thread_slug_index.get(base) {
+                        for id in ids {
+                            if let Some((k, t)) = w.threads.get_key_value(id) {
+                                consider(&mut best, here, &slug, k, t);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (id, t) in &w.threads {
+                    consider(&mut best, here, &slug, id, t);
                 }
             }
             best.map(|(id, t)| (Hit { kind: "thread", id: id.clone(), name: t.title.clone() }, format!(">{slug}")))
@@ -524,5 +552,60 @@ mod machine_tests {
         assert!(copy.contains("~missing is unknown") && !copy.contains("~local"), "{copy}");
         let b = block(&super::mention_text(&reply, false));
         assert!(b.contains("local-id") && !b.contains("machine_route"), "{b}");
+    }
+
+    #[test]
+    fn thread_slug_index_matches_linear_scan() {
+        let mut w = super::World::default();
+        w.apply(r#"{"$":"ProjectCreated","id":"p1","title":"P1","root":"/r1","at":1}"#);
+        w.apply(r#"{"$":"ThreadCreated","id":"t1-7","project":"p1","title":"Board Layout","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":10}"#);
+        w.apply(r#"{"$":"ThreadCreated","id":"t2-9","project":"p1","title":"Board Layout","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":20}"#);
+        w.apply(r#"{"$":"ThreadCreated","id":"t3-11","project":"p1","title":"Old Name","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":30}"#);
+        w.apply(r#"{"$":"ThreadRenamed","id":"t3-11","title":"Renamed Thread","at":31}"#);
+        w.apply(r#"{"$":"ThreadCreated","id":"t4-12","project":"p1","title":"Archived","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":40}"#);
+        w.apply(r#"{"$":"ThreadArchived","id":"t4-12","archived":true,"at":41}"#);
+        assert!(w.thread_slug_ready);
+        let mut w_linear = w.clone();
+        w_linear.thread_slug_ready = false;
+        for q in [">board-layout", ">board-layout-7", ">board-layout-9", ">renamed-thread", ">old-name", ">archived", ">missing"] {
+            assert_eq!(super::find(&w, "t1-7", q), super::find(&w_linear, "t1-7", q), "mismatch for {q}");
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn bench_scale_refs_found_13500_threads() {
+        use std::time::Instant;
+        let mut w = super::World::default();
+        for p in 0..109u32 {
+            w.projects.insert(format!("p{p:03}"), (format!("Project {p:03}"), false));
+        }
+        for i in 0..3200u32 {
+            let tid = format!("t{i:05}");
+            w.threads.insert(tid, crate::agents::world::T {
+                project: format!("p{:03}", i % 109),
+                title: format!("Visible thread {i} implementation details"),
+                act: 1_750_000_000 - i as u64,
+                ..Default::default()
+            });
+        }
+        for i in 0..10300u32 {
+            let tid = format!("run1750000000-{i:05}");
+            w.threads.insert(tid, crate::agents::world::T {
+                project: String::new(),
+                title: format!("Run {i}"),
+                act: 1_750_000_000 - i as u64,
+                ..Default::default()
+            });
+        }
+        w.rebuild_thread_slug_index();
+        let text = "Check >visible-thread-42-implementation-details and >missing-one >missing-two >missing-three >missing-four >missing-five";
+        let iters = 30usize;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            std::hint::black_box(super::found(&w, "t00001", text, true));
+        }
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!("[BENCH T3 agents.refs::found 13.5k threads, 6 >slugs] = {ms:.3} ms");
     }
 }
