@@ -1,4 +1,5 @@
-//! KiStack's pinned skills (deploy/kistack, deploy/kistack.lock) compiled into this crate so hub edits never re-embed or re-hash them.
+//! KiStack's pinned skills (deploy/kistack, deploy/kistack.lock) and Neutron (deploy/neutron) compiled into this crate so hub edits never
+//! re-embed or re-hash them.
 use std::{env, fs, path::Path};
 
 fn write_if_changed(path: &Path, content: &str) {
@@ -70,4 +71,23 @@ fn main() {
     }
     out.push_str("];\n");
     write_if_changed(&Path::new(&env::var("OUT_DIR").unwrap()).join("kistack_files.rs"), &out);
+
+    // Neutron: its program and package, not its tests, project files or bytecode
+    let src = root.join("neutron");
+    println!("cargo:rerun-if-changed={}", src.join("neutron").display());
+    let mut files: Vec<_> = fs::read_dir(src.join("neutron"))
+        .expect("deploy/neutron/neutron")
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "py" || x == "json"))
+        .chain(["cli.py", "LICENSE"].map(|n| src.join(n)))
+        .collect();
+    files.sort();
+    let mut out = "/// (path under the copy, contents)\npub const FILES: &[(&str, &str)] = &[\n".to_string();
+    for p in files {
+        println!("cargo:rerun-if-changed={}", p.display());
+        let rel = p.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        out.push_str(&format!("    ({rel:?}, include_str!({:?})),\n", p.to_string_lossy()));
+    }
+    out.push_str("];\n");
+    write_if_changed(&Path::new(&env::var("OUT_DIR").unwrap()).join("neutron_files.rs"), &out);
 }

@@ -409,6 +409,30 @@ private fun SettingsSectionSummary(section: SettingsSectionId) {
     }
 }
 
+/** One experimental switch of the Labs page. [saved] gets the value the hub took. */
+@Composable
+private fun LabSwitch(key: String, title: String, detail: String, on: Boolean, enabled: Boolean, lit: Boolean, modifier: Modifier, saved: (Boolean) -> Unit) {
+    var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    SettingsCard(modifier = modifier) {
+        SettingsBlockRow(title, error.ifEmpty { detail }, highlighted = lit) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Badge { Text(Msg.settings_channel_beta) }
+                Spacer(Modifier.weight(1f))
+                Switch(checked = on, enabled = enabled && !saving, onCheckedChange = { next ->
+                    saving = true
+                    scope.launch {
+                        runCatching { DataClient.setLab(key, next) }.onSuccess { error = ""; saved(next) }
+                            .onFailure { error = it.message ?: Msg.mobile_kicad_code_save }
+                        saving = false
+                    }
+                })
+            }
+        }
+    }
+}
+
 // MARK: - Settings Sub-Page Screen
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -855,36 +879,19 @@ internal fun SettingsSubScreen(
                 }
 
                 SettingsSectionId.LABS -> {
-                    var supported by remember { mutableStateOf(false) }
-                    var enabled by remember { mutableStateOf(false) }
-                    var saving by remember { mutableStateOf(false) }
-                    var note by remember { mutableStateOf("Loading…") }
-                    val detail = Msg.mobile_kicad_code_detail
-                    val scope = rememberCoroutineScope()
+                    var config by remember { mutableStateOf<DataClient.LabsConfig?>(null) }
+                    var error by remember { mutableStateOf("") }
                     LaunchedEffect(DataClient.conn) {
-                        supported = false
-                        runCatching { DataClient.labsConfig() }.onSuccess { (available, on) ->
-                            supported = available
-                            enabled = on
-                            note = if (available) detail else Msg.mobile_kicad_code_linux
-                        }.onFailure { note = it.message ?: Msg.mobile_kicad_code_load }
+                        config = null
+                        runCatching { DataClient.labsConfig() }.onSuccess { config = it; error = "" }
+                            .onFailure { error = it.message ?: Msg.mobile_kicad_code_load }
                     }
-                    SettingsCard(modifier = anchorMod("kicad-code")) {
-                        SettingsBlockRow(Msg.mobile_kicad_code_title, note, highlighted = isLit("kicad-code")) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Badge { Text(Msg.settings_channel_beta) }
-                                Spacer(Modifier.weight(1f))
-                                Switch(checked = enabled, enabled = supported && !saving, onCheckedChange = { next ->
-                                    saving = true
-                                    scope.launch {
-                                        runCatching { DataClient.setKicadCode(next) }.onSuccess {
-                                            enabled = next
-                                            note = detail
-                                        }.onFailure { note = it.message ?: Msg.mobile_kicad_code_save }
-                                        saving = false
-                                    }
-                                })
-                            }
+                    val note = config?.let { if (it.kicadCodeSupported) Msg.mobile_kicad_code_detail else Msg.mobile_kicad_code_linux }
+                    LabSwitch("labs.kicad_code", Msg.mobile_kicad_code_title, note ?: error.ifEmpty { "Loading…" }, config?.kicadCode == true,
+                        config?.kicadCodeSupported == true, isLit("kicad-code"), anchorMod("kicad-code")) { config = config?.copy(kicadCode = it) }
+                    config?.neutron?.let { on ->
+                        LabSwitch("labs.neutron", Msg.mobile_neutron_title, Msg.mobile_neutron_detail, on, true, isLit("neutron"), anchorMod("neutron")) {
+                            config = config?.copy(neutron = it)
                         }
                     }
                 }

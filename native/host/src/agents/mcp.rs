@@ -16,7 +16,7 @@ pub use registry::Registered;
 pub use ToolSet as Registered;
 pub(crate) mod kicad_code;
 pub(crate) mod pilot;
-use super::{lines::hub_id, now_s, Agents};
+use super::{lines::hub_id, neutron, now_s, Agents};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{sync::{Arc, Weak}, time::Duration};
@@ -577,6 +577,10 @@ impl Mcp {
             tools.push(kicad_code::definition());
             always_load(&mut tools, "kicad_code");
         }
+        if neutron::enabled(ag).await && tools.iter().any(|t| t["name"] == "kicad_edit") {
+            tools.extend(neutron::tools());
+            for n in [neutron::EXEC, neutron::PLAN] { always_load(&mut tools, n) }
+        }
         if compact { super::discovery::add(&mut tools); }
         if !compact { kicad_code::compact(&mut tools); }
         (tools, compact, kicad_active)
@@ -683,6 +687,7 @@ impl Mcp {
         let (ok, body) = match name {
             "kicad_code" => kicad_code::run(&caller, &a, sock).await,
             "code_run" => pilot::run(&caller, &a, sock).await,
+            n if neutron::owns(n) => match neutron::call(ag, thread, name, &a, disconnected(sock)).await { Some(r) => r, None => return None },
             n if gate::local_read(n) => caller.read(n, &a).await,
             "tool_search" => super::discovery::search(&discovery, &a),
             super::harness_guide::TOOL_NAME => super::harness_guide::call(ag, thread, &a).await,

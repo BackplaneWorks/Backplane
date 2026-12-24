@@ -2094,12 +2094,14 @@ object DataClient {
         val r = call("limits.get", JSONObject().put("editors", true))
         return EditorsConfig(r.optString("edaBackend").ifEmpty { "auto" }, r.optString("tscircuitCli"))
     }
-    suspend fun labsConfig(): Pair<Boolean, Boolean> {
+    /** [neutron] is null on a hub older than it. */
+    data class LabsConfig(val kicadCodeSupported: Boolean, val kicadCode: Boolean, val neutron: Boolean?)
+    suspend fun labsConfig(): LabsConfig {
         val r = call("limits.get", JSONObject())
-        return r.optBoolean("kicadCodeSupported") to r.optBoolean("kicadCode")
+        return LabsConfig(r.optBoolean("kicadCodeSupported"), r.optBoolean("kicadCode"), if (r.has("neutron")) r.optBoolean("neutron") else null)
     }
-    suspend fun setKicadCode(enabled: Boolean) {
-        call("limits.set", JSONObject().put("key", "labs.kicad_code").put("value", if (enabled) "on" else "off"))
+    suspend fun setLab(key: String, enabled: Boolean) {
+        call("limits.set", JSONObject().put("key", key).put("value", if (enabled) "on" else "off"))
     }
     suspend fun setEdaBackend(value: String) {
         call("limits.set", JSONObject().put("key", "eda.backend").put("value", value))

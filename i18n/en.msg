@@ -7238,3 +7238,5 @@ settings.row.local.handler = A local handler needs the same path on this compute
 settings.row.managed.app = Managed in the desktop or phone app.
 settings.row.fleet.scope = Backplane and agent CLIs, on this computer and paired machines.
 web.media.copy.unsupported = This browser cannot copy this file type.
+mobile.neutron.title = Neutron
+mobile.neutron.detail = Let agents edit KiCad files with Python scripts and reusable recipes. Scripts run in the thread's sandbox, if it has one. Needs Python 3.11 or newer. Start a new thread to use it.

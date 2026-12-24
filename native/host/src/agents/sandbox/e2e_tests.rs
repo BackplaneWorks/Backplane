@@ -87,6 +87,8 @@ fn report(work: &Path) -> String { std::fs::read_to_string(work.join("sbx-report
         let v = badge(&hub, &ag).await;
         assert_eq!(v["ok"], true, "{v}"); assert_eq!(v["profile"], profile); assert_eq!(v["mechanism"], real.mechanism().id());
         assert!(v["writable"].as_array().is_some_and(|w| !w.is_empty()), "{v}");
+        // and a helper the hub runs for the thread is held by the same sandbox
+        crate::agents::tests::neutron::a_worker_keeps_the_sandbox(&ag, TH, &work_dir, &sd, profile).await;
     }
 
     // a machine that lost its sandbox: Strict starts nothing and says why; Workspace runs, and the badge never says "sandboxed"

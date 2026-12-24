@@ -27,6 +27,7 @@ impl RpcHandler for SettingSet {
             if key == kicad_code::SETTING && !kicad_code::SETTING_VALUES.contains(&value) {
                 return vec![json!({"t":"reply","id":id,"ok":false,"error":"KiCad Code Mode needs on or off and a supported Linux hub"})]
             }
+            if key == crate::agents::neutron::SETTING && !matches!(value, "" | "on" | "off") { return vec![json!({"t":"reply","id":id,"ok":false,"error":"Neutron is on or off"})] }
             if (key == "eda.backend" || key.starts_with(crate::files::kicad::project::PROJECT_SETTING_PREFIX)) && !matches!(value, "" | "auto" | "kicad" | "tscircuit") {
                 return vec![json!({"t":"reply","id":id,"ok":false,"error":"Choose auto, kicad or tscircuit"})]
             }

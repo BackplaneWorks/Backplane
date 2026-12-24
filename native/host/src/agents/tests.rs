@@ -1748,6 +1748,7 @@ fn watch_log(work: &Path, rows: &[String], extra: &str) -> String { base_log(wor
 #[cfg(test)] mod note;
 #[cfg(test)] mod order;
 #[cfg(all(target_os="linux", any(target_arch="x86_64", target_arch="aarch64")))] mod code_mode;
+#[cfg(test)] mod neutron;
 #[cfg(test)] mod checkpoint;
 #[cfg(test)] mod snapguard;
 

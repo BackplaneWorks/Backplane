@@ -1,0 +1,32 @@
+[
+  {
+    "name": "neutron_exec",
+    "title": "Neutron",
+    "description": "Run Python on this folder's KiCad project. `nt` is ready to use. Do a whole workflow in one call: a script that changes files gets one checkpoint, and if it raises, every design file is put back. End with an expression, or set `result`, to return data.\nRead: nt.summary() nt.footprints(filter) nt.nets(filter) nt.pad('U1.5') nt.symbols()\nBoard: nt.place_footprint('U1', x, y, rot) nt.route_track(net, ['U1.5', [x, y], 'R2.1'], layer, width) nt.route_guided nt.route_diffpair nt.route_nets nt.length_match nt.obstacles nt.add_via nt.add_zone nt.fill_zones(); `with nt.batch() as b:` b.<operation>(...) writes many at once\nSchematic: nt.add_symbol(ref, lib_id, x, y) nt.connect_pin(ref, {'1': 'GND', '2': None}) nt.sync_to_pcb()\nCheck: nt.check(['craftsmanship', 'power']) nt.erc() nt.drc() nt.render() (returns a picture) nt.undo()\nRecipes: nt.run_recipe(name, **params) nt.run_recipe_batch(name, [{...}]) nt.save_recipe(name, code, params={'ic': 'ref', 'gap': 1.0})\nFailures name what is in the way. `with nt.edit_board() as ast:` edits the file itself and mixes with all of these. Units are mm, y points down. Find the rest with neutron_plan or nt.help(name). Trusted local Python, unsandboxed.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "dry_run": { "type": "boolean", "description": "Work on a copy and report what would change" },
+        "timeout_s": { "type": "number", "description": "Default 60, at most 600" }
+      },
+      "required": ["code"],
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false }
+  },
+  {
+    "name": "neutron_plan",
+    "title": "Neutron plan",
+    "description": "Find the nt calls and recipes for a KiCad task, as signatures for neutron_exec. Instant. Put commas between steps. Without a query it lists everything.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": { "type": "string" },
+        "limit": { "type": "integer" }
+      },
+      "additionalProperties": false
+    },
+    "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false }
+  }
+]

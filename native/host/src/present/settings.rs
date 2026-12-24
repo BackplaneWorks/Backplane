@@ -40,7 +40,7 @@ const AKA: &[(&str, &[&str])] = &[
     ("voice", &["Ring", "Ring & recordings", "Pebble", "Dictation", "Microphone", "Mic", "Audio", "Speech", "Transcribe"]),
     ("machines", &["Devices", "Web UI", "Phone", "Pair a phone", "QR code", "Browser access", "Paired devices", "Shared files", "Web address", "Proxy", "LAN", "Network", "Tailscale", "Home"]),
     ("editors", &["CAD", "Hardware", "KiCad", "FreeCAD", "SolidCraft", "Mech", "3D", "Viewer", "PCB", "Schematic", "Board", "EDA"]),
-    ("labs", &["KiCad Code Mode", "Beta", "Experimental", "Scripts"]),
+    ("labs", &["KiCad Code Mode", "Neutron", "Beta", "Experimental", "Scripts"]),
     ("about", &["About and updates", "Updates", "Version", "Licences", "Privacy", "Telemetry", "Anonymous usage", "Setup", "Developer", "Import from 0.14", "First run", "Network", "Tailscale", "Proxy", "VPN", "Offline", "Firewall"]),
 ];
 fn aka(id: &str) -> String { AKA.iter().find(|(p, _)| *p == id).map_or(String::new(), |(_, a)| a.join("\n")) }
@@ -1964,7 +1964,11 @@ fn rows_of(st: &State, session: &Value, info: &Value, p: &str) -> Vec<Value> {
                 row("KiCad Code Mode", "Needs a Linux hub with sandbox support.", vec![])
             };
             r["beta"] = json!(true);
-            vec![r]
+            use crate::agents::neutron;
+            let mut n = row("Neutron", "Let agents edit KiCad files with Python scripts and reusable recipes. Scripts run in the thread's sandbox, if it has one. Needs Python 3.11 or newer. Start a new thread to use it.",
+                chips(&["off", "on"], onoff(set(st, neutron::SETTING, "off") == "on"), neutron::SETTING));
+            n["beta"] = json!(true);
+            vec![r, n]
         }
         "about" => {
             let mut r = updates(st, info);
@@ -2394,6 +2398,13 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn labs_has_a_neutron_switch_that_is_off() {
+        let row = |v: &State| rows_of(v, &json!({}), &json!({}), "labs").remove(1);
+        let off = row(&st(&[]));
+        assert_eq!((&off["label"], &off["beta"], &off["buttons"][0]["on"]), (&json!("Neutron"), &json!(true), &json!(true)));
+        assert_eq!(off["buttons"][1]["value"], "labs.neutron=on");
+        assert_eq!(row(&st(&[("labs.neutron", "on")]))["buttons"][1]["on"], true);
+    }
     fn st(kv: &[(&str, &str)]) -> State { let mut s = State::new(); for (k, v) in kv { s.settings.insert(k.to_string(), v.to_string()); } s }
     #[test] fn settings_menu_has_no_duplicate_pages_and_no_group_repeats_a_submenu_label() {
         let mut ids = std::collections::HashSet::new();

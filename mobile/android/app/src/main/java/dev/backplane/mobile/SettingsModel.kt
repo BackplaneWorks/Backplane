@@ -218,6 +218,7 @@ object SettingsCatalog {
             list += SettingsSearchEntry(SettingsSectionId.MACHINES, "devices", "Paired devices", "Phones, web access, and QR pairing", listOf("devices", "phone", "qr", "web ui", "shared files", "add device"))
         }
         if (cap.editors) list += SettingsSearchEntry(SettingsSectionId.LABS, "kicad-code", "KiCad Code Mode", "Sandboxed scripts for KiCad", listOf("labs", "beta", "experimental"))
+        if (cap.editors) list += SettingsSearchEntry(SettingsSectionId.LABS, "neutron", "Neutron", "Python scripts and recipes for KiCad", listOf("labs", "beta", "experimental"))
         // About
         list += SettingsSearchEntry(SettingsSectionId.ABOUT, "updates", "Updates", "Hub version and release channel", listOf("updates", "version", "stable", "beta", "check now", "upgrade"))
         list += SettingsSearchEntry(SettingsSectionId.ABOUT, "improvements", "Improvements", "Send feedback or ideas", listOf("improvements", "feedback", "suggestions", "bugs"))

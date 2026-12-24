@@ -2,7 +2,7 @@
 //! The guest can only submit names and argument objects. It never provides
 //! identity, origin, catalog, policy state or counters.
 use super::{fail, sv, Agents, Mcp};
-use crate::{enterprise::policy, settings::mask};
+use crate::{agents::neutron, enterprise::policy, settings::mask};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -107,7 +107,8 @@ impl Caller<'_> {
                 | "thread_wait_now"
         );
         let kicad = name == "kicad_code";
-        let strict = nested || name == "code_run" || kicad;
+        let neutron = neutron::owns(name);
+        let strict = nested || name == "code_run" || kicad || neutron;
         if (strict || !self.gen.is_empty() && !status) && !self.current() {
             return Err(Denial::new(
                 "stale process: this agent process is no longer the thread's",
@@ -131,6 +132,8 @@ impl Caller<'_> {
             && (!ag.world().await.running(self.thread)
                 || if kicad {
                     !super::kicad_code::enabled(ag).await
+                } else if neutron {
+                    !neutron::enabled(ag).await
                 } else {
                     !super::pilot::enabled(ag).await
                 })

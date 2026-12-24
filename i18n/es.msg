@@ -7238,3 +7238,5 @@ settings.row.local.handler = Un controlador local necesita la misma ruta en este
 settings.row.managed.app = Se gestiona en la app de escritorio o del teléfono.
 settings.row.fleet.scope = Backplane y las CLI de agentes, en este equipo y en los emparejados.
 web.media.copy.unsupported = Este navegador no puede copiar este tipo de archivo.
+mobile.neutron.title = Neutron
+mobile.neutron.detail = Permite que los agentes editen archivos de KiCad con scripts de Python y recetas reutilizables. Los scripts se ejecutan en el entorno aislado del hilo, si lo tiene. Necesita Python 3.11 o posterior. Inicia un hilo nuevo para usarlo.

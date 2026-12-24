@@ -1,5 +1,5 @@
 //! Settings propose / approve: an agent proposes one setting or several from a closed allowlist (`SPECS`: appearance, notifications
-//! and quiet hours, default model, CAD viewer, KiCad Code Mode, attachments, update channel, provider fallback; never a credential, account, path or port); the
+//! and quiet hours, default model, CAD viewer, KiCad Code Mode, Neutron, attachments, update channel, provider fallback; never a credential, account, path or port); the
 //! person reviews each as current → proposed with its reason and accepts all, some or none. Labels and pages are Settings' own words (a test keeps them so). The tool never applies anything. The proposal is
 //! stored in an ask (tool `settings_proposal`) with the value of each setting it was made against. A write to a proposed setting makes the proposal stale.
 //!
@@ -54,6 +54,7 @@ pub const SPECS: &[Spec] = &[
     Spec { key: "eda.backend", label: "EDA backend", page: "Editors", default: "auto", check: eda_backend },
     Spec { key: "viewer.mech", label: "Mech tab", page: "Editors", default: "solidcraft", check: mech },
     Spec { key: kicad_code::SETTING, label: "KiCad Code Mode", page: "Labs", default: "off", check: |v, _| kicad_code::SETTING_VALUES.contains(&v) },
+    Spec { key: crate::agents::neutron::SETTING, label: "Neutron", page: "Labs", default: "off", check: on_off },
     Spec { key: "files.max.mb", label: "Largest attachment (MB)", page: "General", default: "512", check: files_mb },
     Spec { key: "update.channel", label: "Update channel", page: "About", default: "stable", check: channel },
     Spec { key: "update.silent.app", label: "Backplane silent auto-update", page: "About", default: "on", check: on_off },
@@ -312,6 +313,9 @@ pub fn invalidate(batch: &[Value], open: &[(String, String)], now: u64) -> Vec<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn neutron_is_proposed_like_any_switch() {
+        assert!(prop(vec![it("labs.neutron", "off", "on")]).valid(&caps(), "claude") && !prop(vec![it("labs.neutron", "off", "yes")]).valid(&caps(), "claude"));
+    }
     fn caps() -> Value { json!({"claude":["opus","sonnet"],"codex":["gpt-6"]}) }
     fn it(k: &str, old: &str, new: &str) -> Item { Item { key: k.into(), old: old.into(), new: new.into(), reason: String::new() } }
     fn prop(items: Vec<Item>) -> Proposal { Proposal { reason: "Late nights".into(), items } }

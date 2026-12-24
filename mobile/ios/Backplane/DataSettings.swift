@@ -508,7 +508,9 @@ struct DataSettingsPageView: View {
     @State private var activeHighlight: String?
     @State private var codeMode = false
     @State private var codeSupported = false
-    @State private var codeSaving = false
+    @State private var neutron: Bool?
+    @State private var neutronError: String?
+    @State private var labSaving = false
     @State private var codeNote = "Loading…"
     @State private var edaBackend: String = "auto"
     @State private var tscircuitCli: String = ""
@@ -1053,28 +1055,26 @@ struct DataSettingsPageView: View {
     private struct LabsReply: Decodable {
         var kicadCode: Bool?
         var kicadCodeSupported: Bool?
+        var neutron: Bool?
     }
 
     private var labsPage: some View {
-        DSettingsCard {
-            DSettingsBlockRow(title: Tr.k("mobile.kicad.code.title"), subtitle: codeNote, highlighted: isLit("kicad-code")) {
-                HStack {
-                    Text(Tr.k("settings.channel.beta")).dui(12, weight: .medium).padding(.horizontal, 8).padding(.vertical, 3)
-                        .foregroundStyle(BackplaneDesign.accent).background(BackplaneDesign.raised, in: Capsule())
-                    Spacer()
-                    Toggle(Tr.k("mobile.kicad.code.title"), isOn: Binding(get: { codeMode }, set: { next in
-                        codeSaving = true
-                        Task {
-                            defer { codeSaving = false }
-                            do {
-                                let _: DEmpty = try await client.call("limits.set", ["key": "labs.kicad_code", "value": next ? "on" : "off"])
-                                codeMode = next
-                                codeNote = Self.codeDetail
-                            } catch { codeNote = error.localizedDescription }
-                        }
-                    })).labelsHidden().disabled(!codeSupported || codeSaving)
+        VStack(spacing: 12) {
+            DSettingsCard {
+                labRow("labs.kicad_code", "kicad-code", Tr.k("mobile.kicad.code.title"), codeNote, codeMode, enabled: codeSupported) { on, error in
+                    codeMode = on
+                    codeNote = error ?? Self.codeDetail
                 }
-            }.id("kicad-code")
+            }
+            // nil: the hub is older than Neutron
+            if let neutron {
+                DSettingsCard {
+                    labRow("labs.neutron", "neutron", Tr.k("mobile.neutron.title"), neutronError ?? Tr.k("mobile.neutron.detail"), neutron, enabled: true) { on, error in
+                        self.neutron = on
+                        neutronError = error
+                    }
+                }
+            }
         }.task(id: client.conn) {
             codeSupported = false
             do {
@@ -1082,8 +1082,30 @@ struct DataSettingsPageView: View {
                 codeSupported = reply.kicadCodeSupported == true
                 codeMode = reply.kicadCode == true
                 codeNote = codeSupported ? Self.codeDetail : Tr.k("mobile.kicad.code.linux")
+                neutron = reply.neutron
+                neutronError = nil
             } catch { codeNote = error.localizedDescription }
         }
+    }
+    /// One experimental switch. `done` gets the value the hub has now, and why a change was not saved.
+    private func labRow(_ key: String, _ anchor: String, _ title: String, _ note: String, _ on: Bool, enabled: Bool, done: @escaping (Bool, String?) -> Void) -> some View {
+        DSettingsBlockRow(title: title, subtitle: note, highlighted: isLit(anchor)) {
+            HStack {
+                Text(Tr.k("settings.channel.beta")).dui(12, weight: .medium).padding(.horizontal, 8).padding(.vertical, 3)
+                    .foregroundStyle(BackplaneDesign.accent).background(BackplaneDesign.raised, in: Capsule())
+                Spacer()
+                Toggle(title, isOn: Binding(get: { on }, set: { next in
+                    labSaving = true
+                    Task {
+                        defer { labSaving = false }
+                        do {
+                            let _: DEmpty = try await client.call("limits.set", ["key": key, "value": next ? "on" : "off"])
+                            done(next, nil)
+                        } catch { done(on, error.localizedDescription) }
+                    }
+                })).labelsHidden().disabled(!enabled || labSaving)
+            }
+        }.id(anchor)
     }
     private static var codeDetail: String { Tr.k("mobile.kicad.code.detail") }
 

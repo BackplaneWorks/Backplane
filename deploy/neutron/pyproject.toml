@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neutron"
+dynamic = ["version"]
+description = "A KiCad workbench for agents: one Python tool, composable calls and reusable recipes"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+dependencies = ["numpy>=1.26", "shapely>=2.0", "pillow>=10.0", "pymupdf>=1.24"]
+
+[project.optional-dependencies]
+live = ["kicad-python>=0.9"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+neutron = "neutron.server:main"
+
+[tool.setuptools]
+packages = ["neutron"]
+
+[tool.setuptools.package-data]
+neutron = ["tools.json"]
+
+[tool.setuptools.dynamic]
+version = { attr = "neutron.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -384,7 +384,7 @@ export const SETTINGS_PAGES: readonly SettingsPageMeta[] = [
   },
   {
     id: "labs", group: "system", title: "Labs", icon: "flask-conical",
-    keywords: ["beta", "kicad code mode", "experimental", "scripts", "labs", "features", "hub"],
+    keywords: ["beta", "kicad code mode", "neutron", "experimental", "scripts", "labs", "features", "hub"],
   },
   {
     id: "about",

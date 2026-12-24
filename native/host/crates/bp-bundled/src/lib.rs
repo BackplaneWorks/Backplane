@@ -1,7 +1,12 @@
-//! Bundled skills (`deploy/skills` and pinned `deploy/kistack`) isolated in their own crate so hub rebuilds never re-embed or re-hash them.
+//! Bundled skills (`deploy/skills` and pinned `deploy/kistack`) and Neutron (`deploy/neutron`) isolated in their own crate so hub rebuilds never re-embed or re-hash them.
 
 pub mod kistack {
     include!(concat!(env!("OUT_DIR"), "/kistack_files.rs"));
+}
+
+/// Neutron (`deploy/neutron`), which agents/neutron writes out and runs.
+pub mod neutron {
+    include!(concat!(env!("OUT_DIR"), "/neutron_files.rs"));
 }
 
 /// (path under `<home>/bundled`, contents)

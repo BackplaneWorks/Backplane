@@ -356,11 +356,23 @@ fn home_of(ag: &super::Agents, person_home: Option<&Path>) -> PathBuf { person_h
 /// then says), the launcher otherwise, or the words for a thread whose Strict policy this machine cannot keep. Notes what was started
 /// (view::started), so the thread's badge shows the sandbox its agent really has.
 pub async fn for_thread(ag: &super::Agents, th: &str, cwd: &str, program: &Path, env: &[(String, String)], person_home: Option<&Path>) -> Result<Option<Launch>, String> {
+    match prepare(ag, th, cwd, program, env, person_home).await {
+        Ok((None, st, ..)) if st.state == State::Off => { view::ended(th); Ok(None) }
+        Ok((l, st, rw, kinds)) => { view::started(th, st, rw, kinds); ag.hub.bump_views(); Ok(l) }
+        Err(e) => { view::ended(th); Err(e) }
+    }
+}
+/// The same sandbox for a helper the hub runs on `th`'s behalf (Neutron's worker). The thread's badge stays about its agent.
+pub async fn for_helper(ag: &super::Agents, th: &str, cwd: &str, program: &Path) -> Result<Option<Launch>, String> {
+    prepare(ag, th, cwd, program, &[], None).await.map(|x| x.0)
+}
+type Prepared = (Option<Launch>, Status, Vec<PathBuf>, Vec<&'static str>);
+async fn prepare(ag: &super::Agents, th: &str, cwd: &str, program: &Path, env: &[(String, String)], person_home: Option<&Path>) -> Result<Prepared, String> {
     let home = home_of(ag, person_home);
     let (policy, root) = { let w = ag.world().await; let project = w.threads.get(th).map(|t| t.project.clone()).unwrap_or_default();
         let get = |k: &str| w.setting(k).to_string();
         (policy::resolve(&get, &project, &home), w.roots.get(&project).cloned().unwrap_or_default()) };
-    if policy.profile == Profile::Off { view::ended(th); return Ok(None) }
+    if policy.profile == Profile::Off { return Ok((None, status(&policy, &Caps::default()), vec![], vec![])) }
     let caps = caps_now().await;
     let mut reads: Vec<PathBuf> = vec![]; reads.extend(ag.host.kistack.clone()); reads.extend(ag.host.bundled.clone());
     if let Ok(me) = std::env::current_exe() { if let Some(d) = me.parent() { reads.push(d.to_path_buf()) } }
@@ -370,11 +382,10 @@ pub async fn for_thread(ag: &super::Agents, th: &str, cwd: &str, program: &Path,
     // bwrap gives the agent a /tmp of its own; every other mechanism gets a folder of this thread's, never the machine's shared one
     let tmp = if matches!(caps.mechanism(), Mechanism::BwrapLandlock | Mechanism::Bwrap) { None } else { let (h, t) = (ag.hub.cfg.home.clone(), th.to_string()); tokio::task::spawn_blocking(move || private_tmp(&h, &t)).await.ok().flatten() };
     let cx = Ctx { cwd: Path::new(cwd), project_root: (!root.is_empty()).then(|| Path::new(&root)), home: &home, hub_home: &ag.hub.cfg.home, env, path_dirs: super::proc::search_dirs(), hub_reads: &reads, hub_port: port, bridge: bridge.as_deref(), tmp: tmp.as_deref(), program };
-    match launch(&policy, &caps, &cx) {
-        Ok(Some(l)) => { let sp = spec(&policy, &cx); let (rw, kinds) = shown_writable(&sp, &policy, &cx, matches!(caps.mechanism(), Mechanism::BwrapLandlock | Mechanism::Bwrap)); view::started(th, l.status.clone(), rw, kinds); ag.hub.bump_views(); Ok(Some(l)) }
-        Ok(None) => { view::started(th, status(&policy, &caps), vec![], vec![]); ag.hub.bump_views(); Ok(None) }
-        Err(e) => { view::ended(th); Err(e) }
-    }
+    Ok(match launch(&policy, &caps, &cx)? {
+        Some(l) => { let sp = spec(&policy, &cx); let (rw, kinds) = shown_writable(&sp, &policy, &cx, matches!(caps.mechanism(), Mechanism::BwrapLandlock | Mechanism::Bwrap)); let st = l.status.clone(); (Some(l), st, rw, kinds) }
+        None => (None, status(&policy, &caps), vec![], vec![]),
+    })
 }
 /// What of the sandbox a running agent was started with, as a word in its process key: a change starts the agent again at its next turn.
 pub async fn key_for(ag: &super::Agents, th: &str) -> String {

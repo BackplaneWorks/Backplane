@@ -7066,6 +7066,8 @@ settings.row.local.handler	A local handler needs the same path on this computer.
 settings.row.managed.app	Managed in the desktop or phone app.	デスクトップまたはスマートフォンのアプリで管理します。	Se gestiona en la app de escritorio o del teléfono.
 settings.row.fleet.scope	Backplane and agent CLIs, on this computer and paired machines.	このコンピューターとペアリング済みマシンのBackplaneとエージェントCLI。	Backplane y las CLI de agentes, en este equipo y en los emparejados.
 web.media.copy.unsupported	This browser cannot copy this file type.	このブラウザではこの種類のファイルをコピーできません。	Este navegador no puede copiar este tipo de archivo.
+mobile.neutron.title	Neutron	Neutron	Neutron
+mobile.neutron.detail	Let agents edit KiCad files with Python scripts and reusable recipes. Scripts run in the thread's sandbox, if it has one. Needs Python 3.11 or newer. Start a new thread to use it.	エージェントが Python スクリプトと再利用できるレシピで KiCad ファイルを編集できるようにします。スクリプトは、スレッドにサンドボックスがあればその中で実行されます。Python 3.11 以降が必要です。利用するには新しいスレッドを開始してください。	Permite que los agentes editen archivos de KiCad con scripts de Python y recetas reutilizables. Los scripts se ejecutan en el entorno aislado del hilo, si lo tiene. Necesita Python 3.11 o posterior. Inicia un hilo nuevo para usarlo.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

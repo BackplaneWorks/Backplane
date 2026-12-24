@@ -7261,3 +7261,5 @@ settings.row.local.handler = ローカルハンドラーには、このコンピ
 settings.row.managed.app = デスクトップまたはスマートフォンのアプリで管理します。
 settings.row.fleet.scope = このコンピューターとペアリング済みマシンのBackplaneとエージェントCLI。
 web.media.copy.unsupported = このブラウザではこの種類のファイルをコピーできません。
+mobile.neutron.title = Neutron
+mobile.neutron.detail = エージェントが Python スクリプトと再利用できるレシピで KiCad ファイルを編集できるようにします。スクリプトは、スレッドにサンドボックスがあればその中で実行されます。Python 3.11 以降が必要です。利用するには新しいスレッドを開始してください。
