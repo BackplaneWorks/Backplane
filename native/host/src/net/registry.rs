@@ -14,30 +14,102 @@ use crate::state::{State, Turn};
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::{Arc, Mutex, OnceLock, RwLock}};
 
-fn slot() -> &'static RwLock<Arc<Vec<RegProject>>> { static S: OnceLock<RwLock<Arc<Vec<RegProject>>>> = OnceLock::new(); S.get_or_init(Default::default) }
+fn slot() -> &'static RwLock<(Arc<Vec<RegProject>>, u64)> {
+    static S: OnceLock<RwLock<(Arc<Vec<RegProject>>, u64)>> = OnceLock::new();
+    S.get_or_init(|| RwLock::new((Arc::new(Vec::new()), 0)))
+}
 static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn remote_fp_cache() -> &'static Mutex<HashMap<String, (u64, u64)>> {
+    static C: OnceLock<Mutex<HashMap<String, (u64, u64)>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// Deterministic 64-bit fingerprint of all registry entries whose `machine != here`.
+/// `present::merged` skips `c.machine == here`, so updates that only touch `here`'s own
+/// `registry.m.<here>` leave this fingerprint unchanged and avoid busting `JoinKey`,
+/// `WorldKey`, `SidebarSectionsKey`, and `FarPushFp`.
+pub fn remote_fingerprint_of(reg: &[RegProject], here: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in reg {
+        let has_remote_m = p.machines.iter().any(|c| c.machine != here);
+        let has_remote_t = p.threads.iter().any(|t| t.machine != here);
+        if !has_remote_m && !has_remote_t {
+            continue;
+        }
+        0u8.hash(&mut h);
+        p.key.hash(&mut h);
+        p.name.hash(&mut h);
+        p.origin.hash(&mut h);
+        for c in &p.machines {
+            if c.machine == here { continue; }
+            1u8.hash(&mut h);
+            c.machine.hash(&mut h);
+            c.id.hash(&mut h);
+            c.folder.hash(&mut h);
+            c.seen.hash(&mut h);
+        }
+        for t in &p.threads {
+            if t.machine == here { continue; }
+            2u8.hash(&mut h);
+            t.machine.hash(&mut h);
+            t.id.hash(&mut h);
+            t.title.hash(&mut h);
+            t.status.hash(&mut h);
+            t.activity.hash(&mut h);
+            t.pinned.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// Cached O(1) remote-only registry fingerprint for `here` (ignores entries where `machine == here`).
+pub fn remote_fingerprint(here: &str) -> u64 {
+    let gen = GEN.load(std::sync::atomic::Ordering::Acquire);
+    {
+        let c = remote_fp_cache().lock().unwrap();
+        if let Some(&(g, fp)) = c.get(here) {
+            if g == gen {
+                return fp;
+            }
+        }
+    }
+    let (reg, snap_gen) = {
+        let g = slot().read().unwrap();
+        (Arc::clone(&g.0), g.1)
+    };
+    let fp = remote_fingerprint_of(&reg, here);
+    let mut c = remote_fp_cache().lock().unwrap();
+    if c.len() >= 64 && !c.contains_key(here) {
+        c.clear();
+    }
+    c.insert(here.to_string(), (snap_gen, fp));
+    fp
+}
+
 /// Monotonic generation bumped whenever the cached registry changes.
-pub fn generation() -> u64 { GEN.load(std::sync::atomic::Ordering::Relaxed) }
+pub fn generation() -> u64 { GEN.load(std::sync::atomic::Ordering::Acquire) }
 /// The merged registry as the home last sent it (empty before the first sync).
-pub fn cached() -> Vec<RegProject> { (**slot().read().unwrap()).clone() }
+pub fn cached() -> Vec<RegProject> { (*slot().read().unwrap().0).clone() }
 /// Shared `Arc` to the cached registry (avoids cloning the `Vec<RegProject>` on every view update).
-pub fn cached_arc() -> Arc<Vec<RegProject>> { slot().read().unwrap().clone() }
+pub fn cached_arc() -> Arc<Vec<RegProject>> { Arc::clone(&slot().read().unwrap().0) }
 /// Replace the cached copy (after a sync with the home). Returns `true` only when the
 /// merged registry actually changed, preserving the `Arc` identity (and downstream `JoinKey` /
 /// `WorldKey` / `SidebarSnapCache` hits) on unchanged periodic syncs.
 pub fn set_cached(v: Vec<RegProject>) -> bool {
     {
         let cur = slot().read().unwrap();
-        if **cur == v {
+        if *cur.0 == v {
             return false;
         }
     }
     let mut g = slot().write().unwrap();
-    if **g == v {
+    if *g.0 == v {
         return false;
     }
-    *g = Arc::new(v);
-    GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let next_gen = g.1.wrapping_add(1);
+    *g = (Arc::new(v), next_gen);
+    GEN.store(next_gen, std::sync::atomic::Ordering::Release);
     true
 }
 
@@ -424,10 +496,34 @@ async fn home_link(hub: &Arc<Hub>) -> Option<String> {
     let at: Value = hub.setting("home.at").await.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or(Value::Null);
     at["link"].as_str().filter(|l| !l.is_empty()).map(str::to_string)
 }
-/// What was last sent, where: (the home's link, "" this hub; the rows' digest; when).
-fn last() -> &'static Mutex<HashMap<String, (String, u64)>> { static L: OnceLock<Mutex<HashMap<String, (String, u64)>>> = OnceLock::new(); L.get_or_init(Default::default) }
-fn due(dest: &str, digest: &str, now: u64) -> bool { last().lock().unwrap().get(dest).map_or(true, |(d, at)| d != digest || now >= at + AGAIN) }
-fn sent(dest: &str, digest: &str, now: u64) { last().lock().unwrap().insert(dest.to_string(), (digest.to_string(), now)); }
+/// Minimum interval (s) between local `registry.m.<here>` commits when only thread `activity` timestamps changed.
+const ACTIVITY_THROTTLE: u64 = super::quiet::Poll::Projects.interval();
+/// Digest of `base_rows` ignoring thread `activity` timestamps (structural projects/threads/titles/statuses/pinned).
+fn structural_digest_of(base_rows: &Value) -> String {
+    let mut r = base_rows.clone();
+    r["seen"] = json!(0);
+    if let Some(arr) = r["threads"].as_array_mut() {
+        for t in arr {
+            t["activity"] = json!(0);
+        }
+    }
+    super::quiet::digest(&r)
+}
+/// What was last sent, where: (the home's link, "" this hub; the rows' digest, structural digest, when).
+fn last() -> &'static Mutex<HashMap<String, (String, String, u64)>> { static L: OnceLock<Mutex<HashMap<String, (String, String, u64)>>> = OnceLock::new(); L.get_or_init(Default::default) }
+fn due(dest: &str, digest: &str, now: u64) -> bool { last().lock().unwrap().get(dest).map_or(true, |(d, _, at)| d != digest || now >= at + AGAIN) }
+fn due_local(digest: &str, structural_digest: &str, now: u64) -> bool {
+    last().lock().unwrap().get("").map_or(true, |(d, sd, at)| {
+        if sd != structural_digest {
+            true
+        } else if d != digest {
+            now >= at + ACTIVITY_THROTTLE
+        } else {
+            now >= at + AGAIN
+        }
+    })
+}
+fn sent(dest: &str, digest: &str, structural_digest: &str, now: u64) { last().lock().unwrap().insert(dest.to_string(), (digest.to_string(), structural_digest.to_string(), now)); }
 struct RowsCache {
     machine: String,
     state_id: u64,
@@ -437,6 +533,8 @@ struct RowsCache {
     base_rows: Arc<Value>,
     /// `super::quiet::digest(&base_rows)`.
     digest: Arc<String>,
+    /// `structural_digest_of(&base_rows)` (ignores thread `activity` timestamps).
+    structural_digest: Arc<String>,
     /// Last `(state_id, registry_settings_rev)` for which local `home.is_none()` synced `cached` via `all(hub)`.
     local_synced_settings_rev: Option<(u64, u64)>,
 }
@@ -461,13 +559,13 @@ async fn cached_rows_with(
     cache: &Mutex<Option<RowsCache>>,
     reader: &impl StateReader,
     machine: &str,
-) -> Option<(Arc<Value>, Arc<String>, (u64, u64), (u64, u64), Option<(u64, u64)>)> {
+) -> Option<(Arc<Value>, Arc<String>, Arc<String>, (u64, u64), (u64, u64), Option<(u64, u64)>)> {
     let roots_gen = crate::mirror::roots_cache_gen();
     let cached = {
         let g = cache.lock().unwrap();
         g.as_ref()
             .filter(|c| c.machine == machine && c.roots_gen == roots_gen)
-            .map(|c| ((c.state_id, c.registry_rev), Arc::clone(&c.base_rows), Arc::clone(&c.digest), c.local_synced_settings_rev))
+            .map(|c| ((c.state_id, c.registry_rev), Arc::clone(&c.base_rows), Arc::clone(&c.digest), Arc::clone(&c.structural_digest), c.local_synced_settings_rev))
     };
     let cached_key = cached.as_ref().map(|x| x.0);
     let (settings_key, miss_roots) = reader.read_state(|st| {
@@ -483,8 +581,8 @@ async fn cached_rows_with(
         (skey, Some(roots))
     })?;
     let Some(roots) = miss_roots else {
-        let (key, base_rows, digest, local_synced_settings_rev) = cached.unwrap();
-        return Some((base_rows, digest, key, settings_key, local_synced_settings_rev));
+        let (key, base_rows, digest, structural_digest, local_synced_settings_rev) = cached.unwrap();
+        return Some((base_rows, digest, structural_digest, key, settings_key, local_synced_settings_rev));
     };
 
     let root_map = crate::mirror::origins_and_rels_of_roots_async(roots).await;
@@ -509,6 +607,7 @@ async fn cached_rows_with(
         (rows, (st.state_id.0, st.registry_rev), (st.state_id.0, st.registry_settings_rev), missing.get())
     })?;
     let digest = Arc::new(super::quiet::digest(&base_rows));
+    let structural_digest = Arc::new(structural_digest_of(&base_rows));
     let base_rows = Arc::new(base_rows);
     let prev_synced = {
         let mut g = cache.lock().unwrap();
@@ -521,15 +620,16 @@ async fn cached_rows_with(
                 roots_gen: roots_gen_after,
                 base_rows: Arc::clone(&base_rows),
                 digest: Arc::clone(&digest),
+                structural_digest: Arc::clone(&structural_digest),
                 local_synced_settings_rev: prev_synced,
             });
         }
         prev_synced
     };
-    Some((base_rows, digest, final_key, final_settings_key, prev_synced))
+    Some((base_rows, digest, structural_digest, final_key, final_settings_key, prev_synced))
 }
 
-async fn cached_rows(machine: &str) -> Option<(Arc<Value>, Arc<String>, (u64, u64), (u64, u64), Option<(u64, u64)>)> {
+async fn cached_rows(machine: &str) -> Option<(Arc<Value>, Arc<String>, Arc<String>, (u64, u64), (u64, u64), Option<(u64, u64)>)> {
     let policies = crate::statehost::policies()?;
     cached_rows_with(rows_cache(), policies.as_ref(), machine).await
 }
@@ -540,6 +640,7 @@ async fn send_rows(
     machine: &str,
     base_rows: &Value,
     digest: &str,
+    structural_digest: &str,
     now: u64,
     full_payload: &OnceLock<Value>,
 ) {
@@ -559,7 +660,7 @@ async fn send_rows(
         };
         if ok(code, &text) {
             plan.ack(Value::Null);
-            sent(link, digest, now);
+            sent(link, digest, structural_digest, now);
             return;
         }
     }
@@ -574,7 +675,7 @@ async fn send_rows(
     };
     if ok(code, &text) {
         plan.ack(Value::Null);
-        sent(link, digest, now)
+        sent(link, digest, structural_digest, now)
     }
 }
 
@@ -583,7 +684,7 @@ async fn send_rows(
 pub async fn tick(hub: &Arc<Hub>, machine: &str) {
     if machine.is_empty() { return }
     let now = crate::hub::now_ms() / 1000;
-    let Some((base_rows, digest, state_key, settings_key, local_synced_settings_rev)) = ({
+    let Some((base_rows, digest, structural_digest, state_key, settings_key, local_synced_settings_rev)) = ({
         prof!("net.registry.tick");
         cached_rows(machine).await
     }) else { return };
@@ -593,14 +694,14 @@ pub async fn tick(hub: &Arc<Hub>, machine: &str) {
     match &home {
         None => {
             let mut wrote_local = false;
-            if due("", &digest, now) {
+            if due_local(&digest, &structural_digest, now) {
                 let payload = full_payload.get_or_init(|| {
                     let mut rows = (*base_rows).clone();
                     rows["seen"] = json!(now);
                     json!({"rows": rows})
                 });
                 if put_with_digest(hub, &payload["rows"], Some(&digest)).await.is_ok() {
-                    sent("", &digest, now);
+                    sent("", &digest, &structural_digest, now);
                     wrote_local = true;
                 }
             }
@@ -623,7 +724,7 @@ pub async fn tick(hub: &Arc<Hub>, machine: &str) {
             }
         }
         Some(link) => {
-            send_rows(hub, link, machine, &base_rows, &digest, now, &full_payload).await;
+            send_rows(hub, link, machine, &base_rows, &digest, &structural_digest, now, &full_payload).await;
             let (code, text) = {
                 prof!("net.registry.rpc.wait");
                 hub.far_raw(link, "registry.get", &json!({})).await
@@ -643,7 +744,7 @@ pub async fn tick(hub: &Arc<Hub>, machine: &str) {
         .collect();
     if !peers.is_empty() {
         let futs = peers.iter().map(|link| {
-            send_rows(hub, link, machine, &base_rows, &digest, now, &full_payload)
+            send_rows(hub, link, machine, &base_rows, &digest, &structural_digest, now, &full_payload)
         });
         futures_util::future::join_all(futs).await;
     }
@@ -807,5 +908,81 @@ mod tests {
             body.len() / 1024,
             uncached_us / memo_us.max(0.1)
         );
+    }
+
+    #[test]
+    fn remote_fingerprint_ignores_here_only_updates_and_preserves_cached() {
+        let mk = |desk_seen: u64, desk_act: u64, lap_act: u64| {
+            vec![RegProject {
+                key: "github.com/o/bp".into(),
+                name: "Backplane".into(),
+                origin: "github.com/o/bp".into(),
+                machines: vec![
+                    RegMachine { machine: "desktop".into(), id: "p1".into(), folder: "/home/user/bp".into(), seen: desk_seen },
+                    RegMachine { machine: "laptop".into(), id: "p9".into(), folder: "/Users/user/bp".into(), seen: 1000 },
+                ],
+                threads: vec![
+                    RegThread { machine: "desktop".into(), id: "desktop~t1".into(), title: "Local".into(), status: "running".into(), activity: desk_act, pinned: false },
+                    RegThread { machine: "laptop".into(), id: "laptop~t9".into(), title: "Remote".into(), status: "idle".into(), activity: lap_act, pinned: false },
+                ],
+            }]
+        };
+        let r1 = mk(1000, 1000, 900);
+        let r2 = mk(1014, 1014, 900); // only `desktop` (`here`) changed
+        let r3 = mk(1014, 1014, 950); // `laptop` (remote) changed
+
+        let fp1 = remote_fingerprint_of(&r1, "desktop");
+        let fp2 = remote_fingerprint_of(&r2, "desktop");
+        let fp3 = remote_fingerprint_of(&r3, "desktop");
+        assert_eq!(fp1, fp2, "here-only registry updates must not change remote_fingerprint");
+        assert_ne!(fp1, fp3, "remote machine update must change remote_fingerprint");
+        // From laptop's perspective, desktop IS remote, so r1 != r2.
+        assert_ne!(remote_fingerprint_of(&r1, "laptop"), remote_fingerprint_of(&r2, "laptop"));
+
+        // Verify global `set_cached` + `remote_fingerprint` + `cached()` integration.
+        set_cached(r1.clone());
+        let g1 = generation();
+        let gfp1 = remote_fingerprint("desktop");
+        assert!(set_cached(r2.clone()));
+        assert_ne!(generation(), g1, "global generation still advances on local update");
+        assert_eq!(remote_fingerprint("desktop"), gfp1, "cached remote_fingerprint stays identical on here-only update");
+        // `cached()` still returns ALL machines including `desktop` with updated seen/activity.
+        let all_now = cached();
+        assert_eq!(all_now[0].machines.len(), 2);
+        assert_eq!(all_now[0].machines[0].seen, 1014);
+        assert!(set_cached(r3));
+        assert_ne!(remote_fingerprint("desktop"), gfp1, "remote update changes cached remote_fingerprint");
+    }
+
+    #[test]
+    fn due_local_throttles_activity_only_writes() {
+        let mk_rows = |act: u64, status: &str| {
+            json!({
+                "machine": "desktop",
+                "seen": 0,
+                "projects": [{"key": "github.com/o/bp", "name": "bp", "origin": "github.com/o/bp", "id": "p1", "folder": "/p1"}],
+                "threads": [{"key": "github.com/o/bp", "id": "t1", "title": "Work", "status": status, "activity": act, "pinned": false}]
+            })
+        };
+        let r1 = mk_rows(1000, "running");
+        let d1 = crate::net::quiet::digest(&r1);
+        let sd1 = structural_digest_of(&r1);
+        sent("", &d1, &sd1, 1000);
+
+        // Only activity moved after 14s: throttled until ACTIVITY_THROTTLE (60s).
+        let r2 = mk_rows(1014, "running");
+        let d2 = crate::net::quiet::digest(&r2);
+        let sd2 = structural_digest_of(&r2);
+        assert_ne!(d1, d2);
+        assert_eq!(sd1, sd2);
+        assert!(!due_local(&d2, &sd2, 1014), "activity-only update at +14s should be throttled");
+        assert!(due_local(&d2, &sd2, 1000 + ACTIVITY_THROTTLE), "activity-only update at +60s should be due");
+
+        // Structural change (status changed from running -> needs) at +5s: immediately due!
+        let r3 = mk_rows(1005, "needs");
+        let d3 = crate::net::quiet::digest(&r3);
+        let sd3 = structural_digest_of(&r3);
+        assert_ne!(sd1, sd3);
+        assert!(due_local(&d3, &sd3, 1005), "structural change must be immediately due");
     }
 }

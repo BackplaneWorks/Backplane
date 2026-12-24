@@ -265,6 +265,10 @@ pub struct State {
     /// Per-project monotonic usage counter (bumped when any thread in that project mutates `tok.*.tm.*` or changes project).
     #[serde(skip)]
     pub usage_proj_revs: HashMap<String, u64>,
+    /// Monotonic counter bumped whenever `usage_global_rev` or any entry in `usage_proj_revs` changes
+    /// (for lock-free `SidebarSectionsKey` invalidation when `page` is requested).
+    #[serde(skip)]
+    pub proj_usage_rev: u64,
     /// Monotonic counter bumped only when task-tree topology or `tok.epoch`/`tok.recount` changes
     /// (invalidates cached child-task token rollups in `present::keys`).
     #[serde(skip)]
@@ -880,6 +884,7 @@ impl State {
         self.jump_rev = self.jump_rev.wrapping_add(1);
         self.ref_rev = self.ref_rev.wrapping_add(1);
         self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
+        self.proj_usage_rev = self.proj_usage_rev.wrapping_add(1);
         self.usage_kids_global_rev = self.usage_kids_global_rev.wrapping_add(1);
         self.settings_usage_rev = self.settings_usage_rev.wrapping_add(1);
         self.tick_rev = self.tick_rev.wrapping_add(1);
@@ -993,6 +998,7 @@ impl State {
     }
     fn bump_usage_proj(&mut self, pid: &str) {
         if pid.is_empty() { return; }
+        self.proj_usage_rev = self.proj_usage_rev.wrapping_add(1);
         if let Some(v) = self.usage_proj_revs.get_mut(pid) {
             *v = v.wrapping_add(1);
         } else {
@@ -1356,9 +1362,11 @@ impl State {
             UsageSettingTarget::None => {}
             UsageSettingTarget::Global => {
                 self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
+                self.proj_usage_rev = self.proj_usage_rev.wrapping_add(1);
             }
             UsageSettingTarget::GlobalKids => {
                 self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
+                self.proj_usage_rev = self.proj_usage_rev.wrapping_add(1);
                 self.usage_kids_global_rev = self.usage_kids_global_rev.wrapping_add(1);
             }
             UsageSettingTarget::Acct => {
@@ -1561,6 +1569,7 @@ impl State {
                     }
                     "BotSet" | "BotDeleted" | "UberSet" => {
                         self.usage_global_rev = self.usage_global_rev.wrapping_add(1);
+                        self.proj_usage_rev = self.proj_usage_rev.wrapping_add(1);
                     }
                     _ => {}
                 }
