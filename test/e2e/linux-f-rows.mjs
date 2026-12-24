@@ -16,7 +16,7 @@ const HOME=OUT+'/home', AG=OUT+'/bin', HERE=fileURLToPath(new URL('.',import.met
 copyFileSync(HERE+'lib/standin_rows.py',AG+'/claude'); writeFileSync(`${AG}/agy`,'#!/bin/sh\nexit 1\n');
 // the other providers' stand-ins are the scripts the hub's in-process provider tests use (test/agents/): ACP for Grok and OpenCode, MSP for Muse, Pi's and Oh My Pi's RPC; Antigravity's agent is a managed install, so its stand-in sits at the installed path
 const PR=join(HERE,'..','agents');   // joined: Bun on Windows does not resolve .. in a path with both separators
-for(const [n,f] of [['codex','standin-codex.sh'],['grok','standin-acp.sh'],['opencode','standin-acp.sh'],['muse','prov/standin-muse.py'],['pi','prov-pi/standin-pi.sh'],['omp','prov-pi/standin-omp.sh']])copyFileSync(join(PR,f),`${AG}/${n}`);
+for(const [n,f] of [['dsh','standin-acp.sh'],['codex','standin-codex.sh'],['grok','standin-acp.sh'],['opencode','standin-acp.sh'],['muse','prov/standin-muse.py'],['pi','prov-pi/standin-pi.sh'],['omp','prov-pi/standin-omp.sh']])copyFileSync(join(PR,f),`${AG}/${n}`);
 mkdirSync(`${OUT}/home/antigravity/1.3.0`,{recursive:true});copyFileSync(join(PR,'prov','standin-agy.py'),`${OUT}/home/antigravity/1.3.0/agy_acp_server.par`);copyFileSync(join(PR,'prov','agy-turn.jsonl'),`${OUT}/home/antigravity/1.3.0/agy-turn.jsonl`);
 for(const f of readdirSync(AG)) chmodSync(`${AG}/${f}`,0o755);
 writeFileSync(`${AG}/sh`,'#!/bin/sh\nexec /bin/sh "$@"\n');chmodSync(`${AG}/sh`,0o755);   // with BACKPLANE_AGENTS the hub resolves every program it starts from that folder, and Antigravity's runner script is started through sh
@@ -62,7 +62,7 @@ const mk=async(title,extra={})=>(await c.rpc('thread.create',{project:P,title,en
 {const T=await mk('prov');await c.rpc('turn.start',{thread:T,text:'zqecho one'});const ok=await finished(T);
  const says=events().filter(e=>e.$==='MessagePosted'&&e.thread===T&&e.role==='assistant').map(e=>e.text).join('|');
  log('F05-claude',ok&&/echo: .*zqecho one/.test(says),`claude stand-in turn ended, echoed ${JSON.stringify(says).slice(0,80)}`);
- const PROV=[['grok','hello grok','zqask go'],['opencode','hello opencode','zqask go'],['muse','hello muse','perm please'],['pi','hello pi','zqask go'],['omp','hello omp','zqask go'],['antigravity','zq hello','zq perm please']].filter(x=>!process.env.E2E_ONLY_PROV||x[0]===process.env.E2E_ONLY_PROV);   // E2E_ONLY_PROV=name: only that provider, and the run ends after it (a stand-in looked at on its own)
+ const PROV=[['grok','hello grok','zqask go'],['opencode','hello opencode','zqask go'],['muse','hello muse','perm please'],['pi','hello pi','zqask go'],['omp','hello omp','zqask go'],['deepseek','hello deepseek','zqask go'],['antigravity','zq hello','zq perm please']].filter(x=>!process.env.E2E_ONLY_PROV||x[0]===process.env.E2E_ONLY_PROV);   // E2E_ONLY_PROV=name: only that provider, and the run ends after it (a stand-in looked at on its own)
  for(const [p,hello,ask] of PROV){
   const T1=await mk('prov-'+p,{provider:p});await c.rpc('turn.start',{thread:T1,text:hello});const done=await until(()=>turnStates(T1).some(s=>s==='completed'||s==='failed'),60000);
   const said=events().some(e=>e.$==='MessagePosted'&&e.thread===T1&&e.role==='assistant'&&(e.text||'').length>0);const st=turnStates(T1).at(-1);

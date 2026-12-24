@@ -30,7 +30,7 @@ fn mech(v: &str, _: &Ctx) -> bool { v == "solidcraft" || v == "backplane" }
 fn eda_backend(v: &str, _: &Ctx) -> bool { matches!(v, "auto" | "kicad" | "tscircuit") }
 fn files_mb(v: &str, _: &Ctx) -> bool { v.len() <= 4 && v.parse::<u64>().is_ok_and(|n| (1..=4000).contains(&n)) && !v.starts_with('0') }
 fn channel(v: &str, _: &Ctx) -> bool { matches!(v, "stable" | "beta" | "nightly") }
-pub const PROVIDERS: [&str; 8] = ["claude", "codex", "antigravity", "grok", "muse", "opencode", "pi", "omp"];
+pub const PROVIDERS: [&str; 9] = ["claude", "codex", "antigravity", "grok", "muse", "opencode", "pi", "omp", "deepseek"];
 fn provider(v: &str, _: &Ctx) -> bool { PROVIDERS.contains(&v) }
 fn model(v: &str, c: &Ctx) -> bool {
     !v.is_empty() && v.len() <= 120 && v.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '/' | ':' | '[' | ']'))

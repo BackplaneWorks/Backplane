@@ -64,7 +64,7 @@ pub fn mark_info(provider: &str) -> Option<&'static Mark> {
         let i = names.iter().position(|n| *n == provider)?;
         Some(CELLS[i].get_or_init(|| Mark { segs: parse_d(attr(svgs[i], "<path", "d").unwrap_or("")), vb: view_box(svgs[i]) }))
     }}; (@n $($name:literal),*) => { [$($name),*].len() } }
-    marks!("claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp")
+    marks!("claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp", "deepseek")
 }
 
 /// A provider's mark as path segments (`mark_info`), None for a provider without one.
@@ -504,3 +504,18 @@ mod cjk_font_tests {
     }
 }
 
+#[cfg(test)]
+mod provider_mark_tests {
+    /// Each built-in agent's mark parses, and its points stay inside its own box (a misread arc or number flies out of it).
+    #[test] fn every_agent_has_a_mark_inside_its_box() {
+        for p in ["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp", "deepseek"] {
+            let m = super::mark_info(p).unwrap_or_else(|| panic!("{p}"));
+            assert!(m.segs.len() > 3, "{p}");
+            let all: Vec<f32> = m.segs.iter().flat_map(|s| match *s {
+                super::Seg::M(x, y) | super::Seg::L(x, y) => vec![x, y], super::Seg::C(a, b, c, d, x, y) => vec![a, b, c, d, x, y],
+                super::Seg::Q(a, b, x, y) => vec![a, b, x, y], super::Seg::A(_, _, _, _, _, x, y) => vec![x, y], super::Seg::Z => vec![] }).collect();
+            let side = m.vb[2].max(m.vb[3]);
+            assert!(all.iter().all(|v| *v > -side * 0.1 && *v < side * 1.1), "{p}: {all:?}");
+        }
+    }
+}

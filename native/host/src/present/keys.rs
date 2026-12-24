@@ -82,7 +82,7 @@ pub fn is_valid_effort(e: &str) -> bool {
 }
 /// Fallback effort levels per provider when a CLI has not reported per-model efforts (`about.<provider>.efforts`).
 pub fn levels(provider: &str) -> &'static [&'static str] {
-    match provider { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "grok" => &["low", "medium", "high"],
+    match provider { "claude" => &["low", "medium", "high", "xhigh", "max"], "codex" => &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"], "grok" => &["low", "medium", "high"], "deepseek" => crate::agents::providers::deepseek::LEVELS,
         "muse" => &["minimal", "low", "medium", "high", "xhigh", "max"], "pi" => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
         "omp" => &["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"],
         "antigravity" => &["minimal", "low", "medium", "high", "xhigh", "max"], _ => &[] } // antigravity: each model shows only the variants agy has (about.efforts)
@@ -757,7 +757,7 @@ pub fn with_catalog(info: &Value, provider: &str, cat: &[Value]) -> Value {
     out
 }
 /// The agents the picker offers, in its order, with what each is (dim beside its name: 0.14's ModelPick.product).
-pub const AGENTS: &[(&str, &str)] = &[("claude", "Claude Code"), ("codex", "Codex CLI"), ("grok", "Grok CLI"), ("muse", "Muse Code"), ("antigravity", "Google"), ("opencode", "OpenCode"), ("pi", "Pi"), ("omp", "Oh My Pi")];
+pub const AGENTS: &[(&str, &str)] = &[("claude", "Claude Code"), ("codex", "Codex CLI"), ("grok", "Grok CLI"), ("muse", "Muse Code"), ("antigravity", "Google"), ("opencode", "OpenCode"), ("pi", "Pi"), ("omp", "Oh My Pi"), ("deepseek", "DeepSeek Harness")];
 /// Effort.chips.about: the levels `model` of `provider` takes, its default ("") first: every valid level its CLI reports for that model
 /// (or for `"default"` when the model has no entry of its own), falling back to `levels(provider)` when the CLI did not report any;
 /// none when the model explicitly lists `[]` or the provider takes no effort.

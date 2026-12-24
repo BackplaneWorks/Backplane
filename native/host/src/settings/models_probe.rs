@@ -2,11 +2,11 @@
 //! Settings > Agents and the `&` mentions read. Each CLI is asked the way 0.14 asked it, read-only and with no model turn:
 //!   claude: an `initialize` control request (`claude -p --strict-mcp-config --input-format stream-json`), answered before any model is called;
 //!   codex: its own cache (`~/.codex/models_cache.json`); grok: `grok models`; muse: `muse serve`'s model/list; opencode: `opencode models` and
-//!   `opencode auth list`; pi: `pi --list-models` (offline); omp: `omp models --json`; antigravity: what is installed under the home.
+//!   `opencode auth list`; pi: `pi --list-models` (offline); omp: `omp models --json`; deepseek: Backplane's own plugin in `dsh` (agents/providers/deepseek.rs); antigravity: what is installed under the home.
 //! The window opens before any of this: the hub serves the list it found last time (`<home>/models.cache`) and probes after it, then every
 //! 15 minutes; a list that changed is cached, pushed and every view is drawn again (`Hub::bump_views`). A copy of a real log probes nothing.
 //! The parsers are pure and tested; `detect` is the only part that runs programs (through proc.rs, as agents).
-use crate::agents::providers::{agy, muse, opencode};
+use crate::agents::providers::{agy, deepseek, muse, opencode};
 use crate::hub::Hub;
 use crate::proc::{self, Kind};
 use serde_json::{json, Map, Value};
@@ -186,6 +186,7 @@ pub fn version_line(out: &str) -> String { out.lines().map(str::trim).find(|l| !
 pub struct Found {
     pub claude: Option<(String, Vec<Value>)>, pub codex: Option<(String, String)>, pub grok: Option<(String, String)>, pub muse: Option<(String, Vec<Value>)>,
     pub opencode: Option<(String, String)>, pub pi: Option<(String, Vec<(String, bool)>)>, pub omp: Option<(String, Vec<Value>)>, pub agy: agy::Info,
+    pub deepseek: Option<(String, Option<Vec<Value>>)>,
 }
 /// Models.found: the `models` info (a JSON text) from what was found: None is an agent that is not installed.
 pub fn info_of(f: &Found) -> String {
@@ -198,8 +199,9 @@ pub fn info_of(f: &Found) -> String {
     let (oc, oca) = match &f.opencode { Some((v, o)) => (opencode::models(o), opencode::about(v, o)), None => (vec![], opencode::about("", "")) };
     let (pi, pia) = match &f.pi { Some((v, rows)) => (rows.iter().map(|r| r.0.clone()).collect(), pi_about(v, rows)), None => (vec![], none("pi")) };
     let (om, oma) = match &f.omp { Some((v, xs)) => (xs.iter().map(|o| gs(o, "selector").to_string()).filter(|s| !s.is_empty()).collect(), omp_about(v, xs)), None => (vec![], none("omp")) };
-    let mut info = json!({"claude": cl, "codex": cx, "grok": gk, "muse": ms, "antigravity": agy::info_models(&f.agy), "opencode": oc, "pi": pi, "omp": om, "agy": agy::info_json(&f.agy), "probed": true,
-        "about": {"claude": cla, "codex": cxa, "grok": gka, "muse": msa, "antigravity": agy::info_about(&f.agy), "opencode": oca, "pi": pia, "omp": oma}});
+    let (ds, dsa) = match &f.deepseek { Some((v, xs)) => (deepseek::models(xs.as_deref().unwrap_or_default()), deepseek::about(v, xs.as_deref())), None => (vec![], none("deepseek")) };
+    let mut info = json!({"claude": cl, "codex": cx, "grok": gk, "muse": ms, "antigravity": agy::info_models(&f.agy), "opencode": oc, "pi": pi, "omp": om, "deepseek": ds, "agy": agy::info_json(&f.agy), "probed": true,
+        "about": {"claude": cla, "codex": cxa, "grok": gka, "muse": msa, "antigravity": agy::info_about(&f.agy), "opencode": oca, "pi": pia, "omp": oma, "deepseek": dsa}});
     super::agent_versions::mark(&mut info); // each found CLI's version against the supported ones
     info.to_string()
 }
@@ -325,6 +327,10 @@ async fn detect_with(home: &Path, cli: &crate::agents::proc::Cli) -> Found {
         Some((v, out)) };
     let pi = async { let p = at("pi")?; let v = version(&p, p_env).await; let o = run(&p, &["--list-models"], &[("PI_OFFLINE", "1")], p_env, Duration::from_secs(30)).await.map_or(String::new(), |r| r.1); Some((v, pi_rows(&o))) };
     let omp = async { let p = at("omp")?; let v = version(&p, p_env).await; let o = run(&p, &["models", "--json"], &[], p_env, Duration::from_secs(30)).await.map_or(String::new(), |r| r.1); Some((v, omp_list(&o))) };
+    let ds = async { let p = at("dsh")?; let v = version(&p, p_env).await;
+        if let Err(e) = deepseek::write_files(home) { eprintln!("models: DeepSeek not listed: {e}"); return Some((v, None)) }
+        let a = deepseek::list_args(home); let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        let o = run(&p, &a, &[], p_env, Duration::from_secs(30)).await.map_or(String::new(), |r| r.1); Some((v, deepseek::catalog(&o))) };
     let ag = async {
         let root = agy::root(&home.to_string_lossy());
         let mut i = agy::probe_dir(Path::new(&root));
@@ -339,8 +345,8 @@ async fn detect_with(home: &Path, cli: &crate::agents::proc::Cli) -> Found {
             // the driver maps a thread's model and effort to agy's variant id from this list (kept only when agy listed something)
             if !i.cli_models.is_empty() { let _ = std::fs::create_dir_all(&root); let _ = std::fs::write(agy::bases_path(&home.to_string_lossy()), agy::bases_json(&agy::fold(&i.cli_models))); } } }
         i };
-    let (claude, codex, grok, muse, opencode, pi, omp, agy) = tokio::join!(claude, codex, grok, muse, oc, pi, omp, ag);
-    Found { claude, codex, grok, muse, opencode, pi, omp, agy }
+    let (claude, codex, grok, muse, opencode, pi, omp, agy, deepseek) = tokio::join!(claude, codex, grok, muse, oc, pi, omp, ag, ds);
+    Found { claude, codex, grok, muse, opencode, pi, omp, agy, deepseek }
 }
 
 /// One detection: a list that differs from the one in force is cached, pushed to every client and every view is drawn again. Answers whether it changed.

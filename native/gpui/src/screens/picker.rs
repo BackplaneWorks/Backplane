@@ -511,7 +511,7 @@ pub fn shown(thread: &Value, pick: &Pick, favs: &[String]) -> Option<Shown> {
 /// A provider's colour and fallback initial: a square of its colour with its initial. (The hub sends no artwork; these stand in.)
 pub fn mark(provider: &str) -> (u32, &'static str) {
     match provider { "claude" => (0xd97757, "A"), "codex" => (0x10a37f, "O"), "grok" => (0x6b7280, "X"), "muse" => (0x8b5cf6, "M"), "opencode" => (0x2563eb, "C"),
-        "pi" => (0xdb2777, "π"), "omp" => (0xc026d3, "Ω"), "antigravity" | "agy" => (0x4285f4, "G"), _ => (0x64748b, "?") }
+        "pi" => (0xdb2777, "π"), "omp" => (0xc026d3, "Ω"), "deepseek" => (0x4d6bfe, "D"), "antigravity" | "agy" => (0x4285f4, "G"), _ => (0x64748b, "?") }
 }
 pub fn logo(provider: &str) -> AnyElement {
     let provider = match bare(provider) { "agy" => "antigravity", p => p };

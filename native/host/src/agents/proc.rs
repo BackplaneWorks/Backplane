@@ -1299,7 +1299,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(g.path()).unwrap(), r#"{"fastMode":false}"#, "Claude's settings go to a file too");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(f.path()).unwrap()).unwrap()["mcpServers"]["backplane"]["url"], url, "Claude reads the same config from the file");
         let mut lines: Vec<(&str, Vec<String>)> = vec![("claude", ca)];
-        for p in ["codex", "grok", "muse", "opencode", "pi", "omp"] {
+        for p in ["codex", "grok", "muse", "opencode", "pi", "omp", "deepseek"] {
             let mut made = providers::driver(p).unwrap_or_else(|| panic!("{p}"));
             made.driver.prepare(&a).unwrap_or_else(|e| panic!("{p} prepare: {e}"));
             let v = made.driver.argv(&a);

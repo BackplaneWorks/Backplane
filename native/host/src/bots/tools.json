@@ -419,7 +419,7 @@
     },
     "provider": {
      "type": "string",
-     "description": "claude, codex, grok, muse, antigravity, opencode, pi or omp (default: yours)."
+     "description": "claude, codex, grok, muse, antigravity, opencode, pi, omp or deepseek (default: yours)."
     },
     "model": {
      "type": "string",

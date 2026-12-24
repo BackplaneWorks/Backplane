@@ -17,7 +17,7 @@ const STYLE_SRC = join(ROOT, "assets/web/style.css");
 const PROVIDERS_DIR = join(ROOT, "assets/providers");
 const I18N_DIR = join(ROOT, "i18n");
 const CHECK_ONLY = process.argv.includes("--check");
-const PROVIDER_MARK_NAMES = ["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp"];
+const PROVIDER_MARK_NAMES = ["claude", "codex", "grok", "muse", "antigravity", "opencode", "pi", "omp", "deepseek"];
 
 function buildProviderMarksBundle(): string {
   const marks: Record<string, { viewBox: string; d: string }> = {};

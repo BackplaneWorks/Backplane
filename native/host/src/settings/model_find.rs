@@ -150,7 +150,7 @@ pub fn resolve(info: &Value, provider: &str, raw: &str, effort: &str) -> Result<
     if let Some(r) = rs.iter().find(|r| r.id.eq_ignore_ascii_case(m)) { return Ok(Found { model: r.id.clone(), effort: check(&r.id, &effort)? }) }
     if rs.is_empty() { return Ok(Found { model: m.to_string(), effort: check(m, &effort)? }) } // nothing is known of this provider's models here: as before
     let low = m.to_ascii_lowercase();
-    let shaped = !m.contains(char::is_whitespace) && model_compatible(provider, m, Some(info)) && (model_owner(&low) == Some(provider) || (low.contains('/') && matches!(provider, "opencode" | "pi" | "omp")));
+    let shaped = !m.contains(char::is_whitespace) && model_compatible(provider, m, Some(info)) && (model_owner(&low) == Some(provider) || (low.contains('/') && matches!(provider, "opencode" | "pi" | "omp" | "deepseek")));
     // Claude's catalog is its aliases: a full id (claude-opus-5-5, opus[1m]) is Claude Code's to take as it is, unless it ends in an effort word
     if provider == "claude" && shaped && effort_word(words(m).1.last().map(String::as_str).unwrap_or("")).is_none() { return Ok(Found { model: m.to_string(), effort: check(m, &effort)? }) }
     let hint = "Call model_list for the exact ids, then give model as one of them and effort separately.";

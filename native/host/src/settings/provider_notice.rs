@@ -49,7 +49,7 @@ pub fn rewrite_remote_reply(mut frame: Value, machine: &str) -> Value {
     frame
 }
 
-const NON_ACCOUNT_PROVIDERS: &[&str] = &["grok", "muse", "antigravity", "opencode", "pi", "omp"];
+const NON_ACCOUNT_PROVIDERS: &[&str] = &["grok", "muse", "antigravity", "opencode", "pi", "omp", "deepseek"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
